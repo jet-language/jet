@@ -39,15 +39,15 @@ CranProvider: struct {
     validate_cache_authority: fn(self, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env]> ProviderError! {
         project: ctx.project_dir ?? return
         locked: pkg_lock_cran_realization(project, spec.raw) ?? return
-        current: provider_cran_cache_authority(ctx)
-        provider_ensure_locked_authority("CRAN", locked.repository, locked.authority, current)
+        current: provider_cran_cache_authority(ctx)!
+        provider_ensure_locked_authority("CRAN", locked.repository, locked.authority, current)!
     }
 
     // The exact identity a cached CRAN output must carry, from the lock.
     cache_expectation: fn(self, verification: StoreVerification, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env]> CacheExpectation? Never! {
         project: ctx.project_dir ?? return None
         locked: pkg_lock_cran_realization(project, spec.raw) ?? return None
-        authority: provider_cran_cache_authority(ctx) ?? return None
+        authority: provider_cran_cache_authority(ctx) !! return None
         ^identity: provider_cache_identity(locked.source_hash, CRAN_RECIPE_ID, ctx, authority.provenance())
         identity.platform = provider_registry_locked_platform(locked.envelope)
         Val(CacheExpectation{identity: identity, owned_output: Val(locked.output), allow_unsigned_local: true})
@@ -67,7 +67,7 @@ CranProvider: struct {
         if ctx.offline {
             return Err(ProviderError.Offline("`{spec.raw}` is not in the verified hangar and --offline forbids CRAN metadata or source fetches"))
         }
-        realized: provider_cran_realize(spec, ctx) ?? return Err(err.into_provider(RegistryErrorKind.Cran))
+        realized: provider_cran_realize(spec, ctx) !! return Err(err.into_provider(RegistryErrorKind.Cran))
         Ok(realized)
     }
 }
@@ -75,38 +75,38 @@ CranProvider: struct {
 // The CRAN fetch authority: the configured `authority.providers.cran`, else
 // the public CRAN mirrors.
 provider_cran_authority: fn(ctx: ProviderCtx) -[FS, Env]> RegistryAuthority RegistryError! {
-    RegistryAuthority.load(ctx, "cran", CRAN_DEFAULT_REPOSITORY, [String]{"cran.r-project.org", "cloud.r-project.org"})
+    RegistryAuthority.load(ctx, "cran", CRAN_DEFAULT_REPOSITORY, [String]{"cran.r-project.org", "cloud.r-project.org"})!
 }
 
 provider_cran_cache_authority: fn(ctx: ProviderCtx) -[FS, Env]> RegistryAuthority ProviderError! {
-    authority: provider_cran_authority(ctx) ?? return Err(err.into_provider(RegistryErrorKind.Cran))
+    authority: provider_cran_authority(ctx) !! return Err(err.into_provider(RegistryErrorKind.Cran))
     Ok(authority)
 }
 
 provider_cran_realize: fn(spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Realized RegistryError! {
-    authority: provider_cran_authority(ctx)
+    authority: provider_cran_authority(ctx)!
     repository: authority.registry()
     fetch_authority: authority.provenance()
-    wanted: provider_cran_parse_ref(spec.package)
-    scratch: provider_registry_scratch(ctx.store_dir, "cran", "could not create CRAN scratch")
-    ^guard: RegistryScratch{path: scratch}
+    wanted: provider_cran_parse_ref(spec.package)!
+    scratch: provider_registry_scratch(ctx.store_dir, "cran", "could not create CRAN scratch")!
+    guard: RegistryScratch{path: scratch}
     defer close(guard)
     metadata_path: files.join(scratch, "PACKAGES")
-    authority.to_path("{repository}/src/contrib/PACKAGES", metadata_path, scratch)
-    metadata: provider_registry_read_text(metadata_path, "could not read CRAN metadata")
-    records: provider_cran_parse_packages(metadata)
+    authority.to_path("{repository}/src/contrib/PACKAGES", metadata_path, scratch)!
+    metadata: provider_registry_read_text(metadata_path, "could not read CRAN metadata")!
+    records: provider_cran_parse_packages(metadata)!
     root: records.get(wanted.name) ?? return Err(RegistryError.Reason("CRAN metadata has no package `{wanted.name}`"))
     if wanted.version != root.version {
         return Err(RegistryError.Reason("CRAN metadata resolves `{wanted.name}` to {root.version}, not locked version {wanted.version}"))
     }
-    order: provider_cran_dependency_order(wanted.name, records)
+    order: provider_cran_dependency_order(wanted.name, records)!
     ^artifacts: [CranSourceArtifact]{}
     loop name in order {
         record: records.get(name) ?? return Err(RegistryError.Reason("resolved CRAN dependency `{name}` has no metadata record"))
         filename: "{record.name}_{record.version}.tar.gz"
         path: files.join(scratch, filename)
-        authority.to_path("{repository}/src/contrib/{filename}", path, scratch)
-        bytes: provider_registry_read_bytes(path, "could not read `{filename}`")
+        authority.to_path("{repository}/src/contrib/{filename}", path, scratch)!
+        bytes: provider_registry_read_bytes(path, "could not read `{filename}`")!
         artifacts.push(CranSourceArtifact{record: record, path: path, hash: pkg_sha256_hex(bytes)})
     }
     source_hash: provider_cran_closure_hash(artifacts)
@@ -124,20 +124,20 @@ provider_cran_realize: fn(spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Exec, 
         .None -> {}
     }
 
-    out_dir: provider_registry_fresh_output(ctx.store_dir, root.name, root.version, source_hash)
+    out_dir: provider_registry_fresh_output(ctx.store_dir, root.name, root.version, source_hash)!
     library: files.join(out_dir, "library")
     sources: files.join(out_dir, "sources")
-    provider_registry_create_dir_all(library, "could not stage CRAN output")
-    provider_registry_create_dir_all(sources, "could not stage CRAN output")
+    provider_registry_create_dir_all(library, "could not stage CRAN output")!
+    provider_registry_create_dir_all(sources, "could not stage CRAN output")!
     loop artifact in artifacts {
         target: files.join(sources, files.basename(artifact.path))
-        provider_registry_copy(artifact.path, target, "could not preserve CRAN source")
-        provider_registry_validate_tar_archive(target, true)
-        provider_cran_install(target, library)
+        provider_registry_copy(artifact.path, target, "could not preserve CRAN source")!
+        provider_registry_validate_tar_archive(target, true)!
+        provider_cran_install(target, library)!
     }
-    provider_cran_write_runtime_wrapper(out_dir)
-    provider_registry_write_text(files.join(out_dir, "cran.provenance"), provider_cran_render_provenance(repository, fetch_authority, source_hash, artifacts), "could not write CRAN provenance")
-    provider_registry_seal(out_dir, "could not seal CRAN output")
+    provider_cran_write_runtime_wrapper(out_dir)!
+    provider_registry_write_text(files.join(out_dir, "cran.provenance"), provider_cran_render_provenance(repository, fetch_authority, source_hash, artifacts), "could not write CRAN provenance")!
+    provider_registry_seal(out_dir, "could not seal CRAN output")!
     envelope: Envelope.for_output(out_dir, spec.raw, CRAN_RECIPE_ID)
     ^dependencies: [String]{}
     loop dependency in root.dependencies -> dependencies.push(dependency.name)
@@ -156,7 +156,7 @@ provider_cran_realize: fn(spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Exec, 
     ^facts: edges.facts
     facts["repository"] = repository
     facts["fetch.authority"] = fetch_authority
-    producer: provider_registry_producer("cran", "cran-install", source_hash, repository, fetch_authority, root.version, [String:String]{}, CRAN_RECIPE_ID, identity, facts)
+    producer: provider_registry_producer("cran", "cran-install", source_hash, repository, fetch_authority, root.version, [String:String]{}, CRAN_RECIPE_ID, identity, facts)!
     Ok(
         Realized{
             name: root.name,
@@ -302,7 +302,7 @@ provider_cran_is_base_package: fn(name: String) -> Bool Never! {
 // against the selected metadata version and refusing cycles.
 provider_cran_dependency_order: fn(root: String, records: [String:CranRecord]) -> [String] RegistryError! {
     ^walk: CranOrderWalk{records: records, active: [String]{}, done: [String]{}, out: [String]{}}
-    walk.visit(root)
+    walk.visit(root)!
     Ok(walk.out)
 }
 
@@ -331,7 +331,7 @@ CranOrderWalk: struct {
                 }
                 .None -> {}
             }
-            self.visit(dependency.name)
+            self.visit(dependency.name)!
         }
         ^_: self.active.pop()
         self.done.push(name.copy())
@@ -389,16 +389,16 @@ provider_cran_install: fn(source: String, library: String) -[Exec, Time.Wait]> R
         .env("R_LIBS_USER", library)
         .stdout(.Inherit)
         .stderr(.Inherit)
-    provider_registry_run(spec, "start provisioned R installer", "R rejected CRAN source `{source}`")
+    provider_registry_run(spec, "start provisioned R installer", "R rejected CRAN source `{source}`")!
 }
 
 // `bin/Rscript`: the provisioned Rscript with the output library first.
 provider_cran_write_runtime_wrapper: fn(out: String) -[FS, Env]> RegistryError! {
     rscript: provider_registry_which("Rscript") ?? return Err(RegistryError.Reason("provisioned Rscript was not found"))
     bin: files.join(out, "bin")
-    provider_registry_create_dir_all(bin, "could not create R runtime wrapper")
+    provider_registry_create_dir_all(bin, "could not create R runtime wrapper")!
     text: "#!/bin/sh\nroot=$(CDPATH= cd -- \"$(dirname -- \"$0\")/..\" && pwd) || exit 1\nR_LIBS_USER=\"$root/library\" exec '{provider_registry_shell_quote(rscript)}' \"$@\"\n"
-    provider_registry_write_wrapper(files.join(bin, "Rscript"), text, "R runtime wrapper")
+    provider_registry_write_wrapper(files.join(bin, "Rscript"), text, "R runtime wrapper")!
 }
 
 provider_cran_render_provenance: fn(repository: String, fetch_authority: String, source_hash: String, artifacts: [CranSourceArtifact]) -> String Never! {

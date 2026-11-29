@@ -77,14 +77,14 @@ NixProvider: struct {
             }
             if native == {
                 .Val(recipe) -> {
-                    size: provider_native_catalog_download_size(recipe)
+                    size: provider_native_catalog_download_size(recipe)!
                     plan.add_item(PlanItem{package: spec.raw, state: PlanState.New, download_bytes: size, disk_bytes: None})
                     skip
                 }
                 .None -> {}
             }
             host_system: provider_host_nix_system() ?? return Err(ProviderError.Unsupported("the host system is not supported by the signed nixpkgs index"))
-            key: provider_locked_nix_index_key(spec, table, ctx, host_system)
+            key: provider_locked_nix_index_key(spec, table, ctx, host_system)!
             verified: if index.resolve(key) == {
                 .Ok(record) -> record
                 .Err(error) -> {
@@ -101,7 +101,7 @@ NixProvider: struct {
         }
         if nix_paths.len() > 0 {
             roots: ctx.nix_roots ?? return Err(ProviderError.BadOutput("download planning has no Hangar roots for closure admission"))
-            nix: store_plan_nix_downloads(verification, roots, nix_paths, ctx.offline, ctx.progress) ?? return Err(provider_nix_cache_error(verification, roots, err))
+            nix: store_plan_nix_downloads(verification, roots, nix_paths, ctx.offline, ctx.progress) !! return Err(provider_nix_cache_error(verification, roots, err))
             plan.add_nix(nix)
         }
         Ok(plan)
@@ -124,7 +124,7 @@ NixProvider: struct {
     }
 
     realize: fn(self, verification: StoreVerification, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[IO, FS, Env, Exec, Net, Time, Time.Wait]> Realized ProviderError! {
-        self.validate_cache_authority(spec, table, ctx)
+        self.validate_cache_authority(spec, table, ctx)!
         if ctx.project_dir == {
             .Val(project) -> {
                 if files.is_dir(project) && pkg_lock_locked_nix_package(project, spec.raw) != None {
@@ -142,7 +142,7 @@ NixProvider: struct {
                     }
                 }
                 if native == {
-                    .Val(recipe) -> return provider_native_realize_catalog_recipe(spec, recipe, ctx)
+                    .Val(recipe) -> return provider_native_realize_catalog_recipe(spec, recipe, ctx)!
                     .None -> {}
                 }
             }
@@ -151,35 +151,35 @@ NixProvider: struct {
         if ctx.fixtures == {
             .Val(dir) -> {
                 path: files.join(dir, provider_fixture_name(spec))
-                stdout: files.read(path) ?? return Err(ProviderError.FixtureMissing(path))
-                ^realized: provider_parse_realization(spec, stdout)
+                stdout: files.read(path) !! return Err(ProviderError.FixtureMissing(path))
+                ^realized: provider_parse_realization(spec, stdout)!
                 realized.producer.facts[PROVIDER_NIX_NATIVE_FORMAT] = "json"
                 realized.producer.facts[PROVIDER_NIX_NATIVE_DOCUMENT] = stdout
-                return provider_finalize_nix_realization(verification, spec, table, ctx, realized)
+                return provider_finalize_nix_realization(verification, spec, table, ctx, realized)!
             }
             .None -> {}
         }
         index: ctx.nix_index ?? return Err(provider_nix_missing_index_error(spec, ctx.offline))
         host_system: provider_host_nix_system() ?? return Err(ProviderError.Unsupported("the host system is not supported by the signed nixpkgs index"))
-        key: provider_locked_nix_index_key(spec, table, ctx, host_system)
+        key: provider_locked_nix_index_key(spec, table, ctx, host_system)!
         verified: if index.resolve(key) == {
             .Ok(record) -> record
             .Err(error) -> {
                 if provider_nix_index_not_indexed(error) && nix_fallback_allowed_from_environment(ctx.offline) {
-                    return provider_realize_from_local_nix(verification, spec, table, ctx, key)
+                    return provider_realize_from_local_nix(verification, spec, table, ctx, key)!
                 }
                 return Err(ProviderError.NixIndex(error))
             }
         }
-        store_require_catalog_permission(Val(verified.trust.label()), ctx.allow_local_nix_catalog) ?? return Err(ProviderError.BadOutput(err.message()))
+        store_require_catalog_permission(Val(verified.trust.label()), ctx.allow_local_nix_catalog) !! return Err(ProviderError.BadOutput(err.message()))
         roots: ctx.nix_roots ?? return Err(ProviderError.BadOutput("index-backed Nix realization has no Hangar roots for closure admission"))
         ^requests: [NixOutputRequest]{}
         loop name in provider_sorted_keys(verified.record.outputs) {
             requests.push(NixOutputRequest{name: name.copy(), store_path: verified.record.outputs[name]})
         }
-        admitted: store_admit_nix_closure_with_progress(verification, roots, requests, ctx.offline, None, ctx.progress) ?? return Err(provider_nix_cache_error(verification, roots, err))
-        realized: provider_realization_from_index(spec, key, verified, admitted)
-        provider_finalize_nix_realization(verification, spec, table, ctx, realized)
+        admitted: store_admit_nix_closure_with_progress(verification, roots, requests, ctx.offline, None, ctx.progress) !! return Err(provider_nix_cache_error(verification, roots, err))
+        realized: provider_realization_from_index(spec, key, verified, admitted)!
+        provider_finalize_nix_realization(verification, spec, table, ctx, realized)!
     }
 }
 

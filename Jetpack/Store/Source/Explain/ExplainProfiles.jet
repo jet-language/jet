@@ -11,7 +11,7 @@ use {
 // The nearest `<project>/.jet/profiles` directory above the working
 // directory. A linked or unreadable profile state is a loss.
 store_explain_nearest_profile_generations: fn(reports: ^[ExplainReport]) -> String? Never! {
-    ^current: sys.current_dir() ?? return None
+    ^current: sys.current_dir() !! return None
     loop {
         profiles: files.join(pkg_managed_dir(current), "profiles")
         if files.stat(profiles) == {
@@ -36,14 +36,14 @@ store_explain_nearest_profile_generations: fn(reports: ^[ExplainReport]) -> Stri
 }
 
 store_explain_profile_provider_facts: fn(entry: StoreEntry, reports: ^[ExplainReport]) -> [ExplainProfile] Never! {
-    generations_root: store_explain_nearest_profile_generations(reports) ?? return [ExplainProfile]{}
+    generations_root: store_explain_nearest_profile_generations(^reports) ?? return [ExplainProfile]{}
     ^profiles: [ExplainProfile]{}
-    profile_dirs: files.list_dir(generations_root) ?? {
+    profile_dirs: files.list_dir(generations_root) !! {
         reports.push(ExplainReport.loss("profile provider facts are unavailable: could not read {generations_root}"))
         return profiles
     }
     loop profile in profile_dirs {
-        profile_info: files.stat(profile.path) ?? {
+        profile_info: files.stat(profile.path) !! {
             reports.push(ExplainReport.loss("profile provider facts are unavailable for {profile.path}: {err}"))
             skip
         }
@@ -52,21 +52,21 @@ store_explain_profile_provider_facts: fn(entry: StoreEntry, reports: ^[ExplainRe
             skip
         }
         if !profile_info.is_dir -> skip
-        store_explain_profile_generations(entry, profile.name, profile.path, profiles, reports)
+        store_explain_profile_generations(entry, profile.name, profile.path, ^profiles, ^reports)
     }
     store_explain_sorted_profiles(profiles)
 }
 
 store_explain_profile_generations: fn(entry: StoreEntry, profile_name: String, profile_path: String, profiles: ^[ExplainProfile], reports: ^[ExplainReport]) Never! {
     generation_dir: files.join(profile_path, "generations")
-    generations: files.list_dir(generation_dir) ?? {
+    generations: files.list_dir(generation_dir) !! {
         if !store_io_is_not_found(err) {
             reports.push(ExplainReport.loss("profile {profile_name} provider facts are unavailable: could not read {generation_dir}: {err}"))
         }
         return
     }
     loop generation in generations {
-        info: files.stat(generation.path) ?? {
+        info: files.stat(generation.path) !! {
             reports.push(ExplainReport.loss("profile {profile_name} generation provider facts are unavailable for {generation.path}: {err}"))
             skip
         }
@@ -76,17 +76,17 @@ store_explain_profile_generations: fn(entry: StoreEntry, profile_name: String, p
         }
         if !info.is_dir -> skip
         number: store_broker_parse_unsigned(generation.name) ?? skip
-        store_explain_generation_packages(entry, profile_name, number, files.join(generation.path, "meta.json"), profiles, reports)
+        store_explain_generation_packages(entry, profile_name, number, files.join(generation.path, "meta.json"), ^profiles, ^reports)
     }
 }
 
 store_explain_generation_packages: fn(entry: StoreEntry, profile_name: String, number: Int, metadata_path: String, profiles: ^[ExplainProfile], reports: ^[ExplainReport]) Never! {
     label: "profile {profile_name} generation {number}"
-    raw: files.read(metadata_path) ?? {
+    raw: files.read(metadata_path) !! {
         reports.push(ExplainReport.loss("{label} metadata is unavailable: {err}"))
         return
     }
-    value: json.parse(raw) ?? {
+    value: json.parse(raw) !! {
         reports.push(ExplainReport.loss("{label} metadata is invalid: {err.reason}"))
         return
     }
@@ -121,12 +121,12 @@ store_explain_generation_packages: fn(entry: StoreEntry, profile_name: String, n
             reports.push(ExplainReport.loss("{label} package {entry.reference} lacks provider facts"))
             skip
         }
-        facts: ProviderFacts.from_json_tree(facts_value) ?? {
+        facts: ProviderFacts.from_json_tree(facts_value) !! {
             reports.push(ExplainReport.loss("{label} provider facts are invalid: {err.message}"))
             skip
         }
-        store_explain_report_provider_facts(facts, reports)
-        store_explain_report_provider_validation(facts, "profile", reports)
+        store_explain_report_provider_facts(facts, ^reports)
+        store_explain_report_provider_validation(facts, "profile", ^reports)
         provider: store_explain_json_text(package, "provider") ?? ""
         comparisons: [{field: String, expected: String, actual: String}]{
             {field: "reference", expected: raw_reference, actual: facts.reference},

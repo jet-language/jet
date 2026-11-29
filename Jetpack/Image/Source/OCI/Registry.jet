@@ -57,16 +57,16 @@ RegistryRequest: struct {
 
 // Push the layout at `layout` to `reference`.
 image_push_registry: fn(layout: String, reference: String) -[FS, Env, Exec, Time.Wait]> RegistryPushReport ImageError! {
-    registry: image_parse_registry_reference(reference)
-    manifest: image_load_registry_manifest(layout)
+    registry: image_parse_registry_reference(reference)!
+    manifest: image_load_registry_manifest(layout)!
     ^blobs_uploaded: 0
     ^bytes_uploaded: 0
     loop blob in manifest.blobs {
-        probe: image_registry_request(RegistryRequest{method: "HEAD", url: "{registry.api_root}/blobs/{blob.digest}", headers: [String]{}, body: None, include_headers: false})
+        probe: image_registry_request(RegistryRequest{method: "HEAD", url: "{registry.api_root}/blobs/{blob.digest}", headers: [String]{}, body: None, include_headers: false})!
         if {
             probe.status >= 200 && probe.status < 300 -> skip
             probe.status == 404 -> {
-                image_upload_registry_blob(registry, blob)
+                image_upload_registry_blob(registry, blob)!
                 blobs_uploaded += 1
                 bytes_uploaded += blob.data.len()
             }
@@ -81,7 +81,7 @@ image_push_registry: fn(layout: String, reference: String) -[FS, Env, Exec, Time
             body: Val(manifest.raw),
             include_headers: false,
         },
-    )
+    )!
     if response.status < 200 || response.status >= 300 {
         return Err(image_invalid("registry rejected image manifest with HTTP {response.status}: {image_bounded_text(response.stderr)}"))
     }
@@ -118,11 +118,11 @@ image_parse_registry_reference: fn(reference: String) -> RegistryReference Image
             return Err(image_invalid("OCI registry repository has an empty path component"))
         }
     }
-    target: image_registry_leaf(leaf)
-    image_validate_registry_component(target.name, "OCI registry image name")
+    target: image_registry_leaf(leaf)!
+    image_validate_registry_component(target.name, "OCI registry image name")!
     parts.push(target.name)
     loop part in parts {
-        image_validate_registry_component(part, "OCI registry repository component")
+        image_validate_registry_component(part, "OCI registry repository component")!
     }
     origin: "{scheme}://{authority}"
     Ok(RegistryReference{api_root: "{origin}/v2/{parts.join("/")}", origin: origin, reference: target.reference})
@@ -139,17 +139,17 @@ image_registry_leaf: fn(leaf: String) -> RegistryLeaf ImageError! {
         if pinned.before == "" {
             return Err(image_invalid("OCI registry reference has no image name"))
         }
-        image_validate_oci_digest(pinned.after)
+        image_validate_oci_digest(pinned.after)!
         return Ok(RegistryLeaf{name: pinned.before, reference: pinned.after})
     }
     if leaf.cut_last(":") == .Val(tagged) {
         if tagged.before == "" {
             return Err(image_invalid("OCI registry reference has no image name"))
         }
-        image_validate_oci_tag(tagged.after)
+        image_validate_oci_tag(tagged.after)!
         return Ok(RegistryLeaf{name: tagged.before, reference: tagged.after})
     }
-    image_validate_oci_tag("latest")
+    image_validate_oci_tag("latest")!
     Ok(RegistryLeaf{name: leaf, reference: "latest"})
 }
 
@@ -191,7 +191,7 @@ image_validate_oci_digest: fn(digest: String) ImageError! {
     if !digest.starts_with("sha256:") {
         return Err(image_invalid("OCI registry digest must be sha256"))
     }
-    _: image_digest_hex(digest)
+    _: image_digest_hex(digest)!
 }
 
 image_is_ascii_control: fn(code: Int) -> Bool Never! { code < 32 || code == 127 }
@@ -199,37 +199,37 @@ image_is_ascii_control: fn(code: Int) -> Bool Never! { code < 32 || code == 127 
 // The manifest named by the layout's index plus its config and layer blobs,
 // every one checked against its descriptor.
 image_load_registry_manifest: fn(root: String) -[FS, Env]> RegistryManifest ImageError! {
-    _: image_load_base(root)
-    index: image_object(json.parse(image_read_text(files.join(root, "index.json"))), "OCI index")
-    descriptors: image_array(index.get("manifests"), "OCI index manifests")
+    _: image_load_base(root)!
+    index: image_object(json.parse(image_read_text(files.join(root, "index.json"))!)!, "OCI index")!
+    descriptors: image_array(index.get("manifests"), "OCI index manifests")!
     if descriptors.len() == 0 -> return Err(image_invalid("OCI index has no manifest"))
-    descriptor: image_object(descriptors[0], "OCI manifest descriptor")
-    digest: image_string_field(descriptor, "digest")
-    manifest_size: image_number_field(descriptor, "size")
-    raw: image_read_blob(root, digest)
+    descriptor: image_object(descriptors[0], "OCI manifest descriptor")!
+    digest: image_string_field(descriptor, "digest")!
+    manifest_size: image_number_field(descriptor, "size")!
+    raw: image_read_blob(root, digest)!
     if raw.len() != manifest_size {
         return Err(image_invalid("OCI manifest descriptor size mismatch"))
     }
     if image_digest_for(raw) != digest {
         return Err(image_invalid("OCI manifest descriptor digest mismatch"))
     }
-    manifest_text: String.from_bytes(raw) ?? return Err(image_invalid("OCI manifest is not UTF-8"))
-    manifest: image_object(json.parse(manifest_text), "OCI manifest")
+    manifest_text: String.from_bytes(raw) !! return Err(image_invalid("OCI manifest is not UTF-8"))
+    manifest: image_object(json.parse(manifest_text)!, "OCI manifest")!
     config_value: manifest.get("config") ?? return Err(image_invalid("OCI manifest has no config"))
-    config: image_object(config_value, "OCI config descriptor")
-    config_digest: image_string_field(config, "digest")
-    config_size: image_number_field(config, "size")
-    config_data: image_read_blob(root, config_digest)
+    config: image_object(config_value, "OCI config descriptor")!
+    config_digest: image_string_field(config, "digest")!
+    config_size: image_number_field(config, "size")!
+    config_data: image_read_blob(root, config_digest)!
     if config_data.len() != config_size {
         return Err(image_invalid("OCI config descriptor size mismatch"))
     }
     ^blobs: [RegistryBlob]{RegistryBlob{digest: config_digest, data: config_data}}
-    layers: image_array(manifest.get("layers"), "OCI manifest layers")
+    layers: image_array(manifest.get("layers"), "OCI manifest layers")!
     loop value in layers {
-        layer: image_object(value, "OCI layer descriptor")
-        layer_digest: image_string_field(layer, "digest")
-        size: image_number_field(layer, "size")
-        data: image_read_blob(root, layer_digest)
+        layer: image_object(value, "OCI layer descriptor")!
+        layer_digest: image_string_field(layer, "digest")!
+        size: image_number_field(layer, "size")!
+        data: image_read_blob(root, layer_digest)!
         if data.len() != size -> return Err(image_invalid("OCI layer descriptor size mismatch"))
         blobs.push(RegistryBlob{digest: layer_digest, data: data})
     }
@@ -245,12 +245,12 @@ image_upload_registry_blob: fn(registry: RegistryReference, blob: RegistryBlob) 
             body: None,
             include_headers: true,
         },
-    )
+    )!
     if start.status < 200 || start.status >= 300 {
         return Err(image_invalid("registry rejected blob upload start with HTTP {start.status}: {image_bounded_text(start.stderr)}"))
     }
     location: image_header_value(start.headers, "location") ?? return Err(image_invalid("registry upload response has no Location"))
-    resolved: image_resolve_registry_location(registry.origin, location)
+    resolved: image_resolve_registry_location(registry.origin, location)!
     separator: if resolved.contains("?") -> "&" else -> "?"
     response: image_registry_request(
         RegistryRequest{
@@ -260,7 +260,7 @@ image_upload_registry_blob: fn(registry: RegistryReference, blob: RegistryBlob) 
             body: Val(blob.data),
             include_headers: false,
         },
-    )
+    )!
     if response.status < 200 || response.status >= 300 {
         return Err(image_invalid("registry rejected blob upload with HTTP {response.status}: {image_bounded_text(response.stderr)}"))
     }
@@ -293,7 +293,7 @@ image_registry_request: fn(request: RegistryRequest) -[Env, Exec, Time.Wait]> Re
     argv.push(request.url)
     ^spec: process.cmd(argv).stdout(.Stream).stderr(.Capture)
     if request.body != None -> spec = spec.stdin(.Stream)
-    ^child: spec.spawn() ?? return Err(image_invalid("OCI registry adapter could not start: {err}"))
+    child: spec.spawn() !! return Err(image_invalid("OCI registry adapter could not start: {err}"))
     if request.body == .Val(body) {
         if child.stdin.write_bytes(body) == .Err(error) {
             image_abandon_registry_child(child)
@@ -303,7 +303,7 @@ image_registry_request: fn(request: RegistryRequest) -[Env, Exec, Time.Wait]> Re
     }
     ^stdout: [U8]{}
     loop {
-        chunk: child.stdout.read_bytes(65536) ?? {
+        chunk: child.stdout.read_bytes(65536) !! {
             image_abandon_registry_child(child)
             return Err(ImageError.IO(err))
         }
@@ -314,7 +314,7 @@ image_registry_request: fn(request: RegistryRequest) -[Env, Exec, Time.Wait]> Re
             return Err(image_invalid("OCI registry response exceeded its bound"))
         }
     }
-    receipt: child.wait()
+    receipt: child.wait()!
     stderr: image_bounded_bytes_text(receipt.errors.bytes())
     if !receipt.success && stdout.len() == 0 {
         return Ok(RegistryResponse{status: 0, headers: [U8]{}, stderr: stderr})
@@ -322,8 +322,8 @@ image_registry_request: fn(request: RegistryRequest) -[Env, Exec, Time.Wait]> Re
     ^separator: stdout.len() - 1
     loop separator >= 0 && (Int{stdout[separator]}) != 10 -> separator -= 1
     if separator < 0 -> return Err(image_invalid("OCI registry response has no HTTP status"))
-    status_text: String.from_bytes(stdout[(separator + 1)..<stdout.len()]) ?? return Err(image_invalid("OCI registry response has an invalid HTTP status"))
-    status: Int.parse(status_text.trim()) ?? return Err(image_invalid("OCI registry response has an invalid HTTP status"))
+    status_text: String.from_bytes(stdout[(separator + 1)..<stdout.len()]) !! return Err(image_invalid("OCI registry response has an invalid HTTP status"))
+    status: Int.parse(status_text.trim()) !! return Err(image_invalid("OCI registry response has an invalid HTTP status"))
     if status < 0 || status > 65535 {
         return Err(image_invalid("OCI registry response has an invalid HTTP status"))
     }
@@ -334,10 +334,10 @@ image_registry_request: fn(request: RegistryRequest) -[Env, Exec, Time.Wait]> Re
 // Kill and reap the child after an abandoned exchange.
 image_abandon_registry_child: fn(child: ProcessChild) -[Exec, Time.Wait]> {
     image_kill_quiet(child)
-    _: child.wait() ?? return
+    _: child.wait() !! return
 }
 
-image_kill_quiet: fn(child: ProcessChild) -[Exec]> { child.kill() ?? return }
+image_kill_quiet: fn(child: ProcessChild) -[Exec]> { child.kill() !! return }
 
 // The trimmed value of the first header line named `wanted` (ASCII
 // case-insensitive), lossily decoded.
@@ -351,7 +351,7 @@ image_header_value: fn(headers: [U8], wanted: String) -> String? Never! {
         ^colon: 0
         loop colon < line.len() && (Int{line[colon]}) != 58 -> colon += 1
         if colon >= line.len() -> skip
-        name: String.from_bytes(line[0..<colon].copy()) ?? skip
+        name: String.from_bytes(line[0..<colon].copy()) !! skip
         if pkg_ascii_lower(name.trim()) != wanted_lower -> skip
         return Val(String.from_bytes_lossy(line[(colon + 1)..<line.len()].copy()).trim())
     }

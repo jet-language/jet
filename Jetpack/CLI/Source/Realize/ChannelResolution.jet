@@ -63,7 +63,7 @@ cli_channel_sources: fn(table: SourceTable) -> [ChannelSource] Never! {
 
 // The target of a GitHub or nixpkgs provider ref.
 cli_channel_provider_target: fn(raw: String) -> String? Never! {
-    reference: ProviderRef.classify(raw) ?? return None
+    reference: ProviderRef.classify(raw) !! return None
     if reference.provider == {
         .Github | .Nixpkgs -> Val(reference.target)
         .Jetpack | .Path | .Cran | .LuaRocks | .RubyGems | .Cpan | .Packagist | .JetRegistry | .Npm | .Cargo | .PyPI | .SwiftPM | .Maven | .NuGet | .Conan | .Vcpkg | .Homebrew | .Binary | .Releases | .Named(_) -> None
@@ -153,8 +153,8 @@ cli_resolve_source_channel: fn(source: ChannelSource, flags: CLIFlags) -[FS, Env
     if source.nix_channel == .Val(channel) {
         if flags.local_nix_catalog == .Val(catalog) {
             system: provider_host_nix_system() ?? return Err(ProviderError.Channel("the host system is not supported by the local nixpkgs catalog"))
-            client: NixIndexClient.from_local_catalog(catalog, flags.offline) ?? return Err(ProviderError.NixIndex(err))
-            revision: client.local_channel_revision(channel, system) ?? return Err(ProviderError.NixIndex(err))
+            client: NixIndexClient.from_local_catalog(catalog, flags.offline) !! return Err(ProviderError.NixIndex(err))
+            revision: client.local_channel_revision(channel, system) !! return Err(ProviderError.NixIndex(err))
             return Ok("github:NixOS/nixpkgs{REF_CHANNEL_MARKER}{revision}")
         }
     }
@@ -163,7 +163,7 @@ cli_resolve_source_channel: fn(source: ChannelSource, flags: CLIFlags) -[FS, Env
     }
     // Each command applies its source table once, one resolution per source,
     // so no per-process memo stands in front of `git ls-remote`.
-    cli_resolve_channel_with_git(source)
+    cli_resolve_channel_with_git(source)!
 }
 
 // The `<base> <channel> <exact> [<download-bytes>]` rows of a fixture
@@ -171,7 +171,7 @@ cli_resolve_source_channel: fn(source: ChannelSource, flags: CLIFlags) -[FS, Env
 // are skipped by the caller that needs to.
 cli_channel_fixture_rows: fn(flags: CLIFlags) -[FS, Env]> [[String]] Never! {
     dir: cli_fixtures_for(flags) ?? return [[String]]{}
-    raw: files.read(files.join(dir, "channels.txt")) ?? return [[String]]{}
+    raw: files.read(files.join(dir, "channels.txt")) !! return [[String]]{}
     ^rows: [[String]]{}
     loop line in raw.lines() -> rows.push(trust_text_words(line))
     rows
@@ -212,7 +212,7 @@ cli_channel_download_size_from_fixture: fn(source: ChannelSource, flags: CLIFlag
     rows: cli_channel_fixture_rows(flags)
     loop columns in rows {
         if columns.len() >= 4 && cli_fixture_row_matches(source, columns) {
-            size: Int.parse(columns[3]) ?? return None
+            size: Int.parse(columns[3]) !! return None
             return Val(size)
         }
     }
@@ -240,23 +240,23 @@ cli_resolve_channel_with_git: fn(source: ChannelSource) -[Env, Exec, Time.Wait]>
     }
     url: "https://github.com/{owner}/{repo}.git"
     if source.nix_channel == .Val(channel) {
-        out: cli_git_ls_remote(url, "refs/heads/{channel}")
+        out: cli_git_ls_remote(url, "refs/heads/{channel}")!
         rev: cli_first_word(out) ?? return Err(ProviderError.Channel("no `{channel}` head found"))
         return Ok("github:NixOS/nixpkgs#{rev}")
     }
     if source.channel == {
         .Main -> {
-            out: cli_git_ls_remote(url, "refs/heads/main")
+            out: cli_git_ls_remote(url, "refs/heads/main")!
             rev: cli_first_word(out) ?? return Err(ProviderError.Channel("no `main` head found"))
             Ok("{source.base}#{rev}")
         }
         .Latest -> {
-            tags: cli_git_ls_remote(url, "refs/tags/*")
+            tags: cli_git_ls_remote(url, "refs/tags/*")!
             release_tag: cli_newest_tag(tags.lines(), None) ?? return Err(ProviderError.Channel("no release tags found for `{source.base}`"))
             Ok("{source.base}#{release_tag}")
         }
         .SemverMask(mask) -> {
-            tags: cli_git_ls_remote(url, "refs/tags/*")
+            tags: cli_git_ls_remote(url, "refs/tags/*")!
             release_tag: cli_newest_tag(tags.lines(), Val(mask)) ?? return Err(ProviderError.Channel("no tags match `{mask}` for `{source.base}`"))
             Ok("{source.base}#{release_tag}")
         }
@@ -273,7 +273,7 @@ cli_git_ls_remote: fn(url: String, pattern: String) -[Env, Exec, Time.Wait]> Str
         return Err(ProviderError.Offline("network disabled by JETPACK_DENY_NETWORK while refreshing source channels"))
     }
     spec: foundation_hardened_git_command().args_extend([String]{"ls-remote", "--refs", "--", url, pattern})
-    receipt: spec.run() ?? return Err(ProviderError.Channel("could not run `git ls-remote`: {err}"))
+    receipt: spec.run() !! return Err(ProviderError.Channel("could not run `git ls-remote`: {err}"))
     if !receipt.success {
         lines: receipt.errors.trim().lines()
         reason: if lines.len() == 0 -> "git ls-remote failed" else -> lines[lines.len() - 1]
@@ -338,7 +338,7 @@ cli_semver_nums: fn(text: String) -> [Int]? Never! {
             digits = "{digits}{code - 48}"
         }
         if digits == "" -> return None
-        out.push(Int.parse(digits) ?? return None)
+        out.push(Int.parse(digits) !! return None)
     }
     Val(out)
 }

@@ -21,7 +21,7 @@ cli_cmd_search: fn(verification: StoreVerification, theme: Theme, parsed: CLIPar
         theme.error("search needs a query", "`jet search` reads the local discovery index; it never fetches.", "write `jet search postgres`.")
         return EXIT_USAGE
     }
-    index: cli_discovery_index(verification, cache, theme, parsed) ?? return cli_update_exit_code(err)
+    index: cli_discovery_index(verification, ^cache, theme, parsed) !! return cli_update_exit_code(err)
     records: index.search(query)
     if parsed.flags.json {
         print(env_discovery_search_json(records))
@@ -45,7 +45,7 @@ cli_cmd_info: fn(verification: StoreVerification, theme: Theme, parsed: CLIParse
         theme.error("info needs a package ref", "`jet info` reads the local discovery index; it never fetches.", "write `jet info default.ripgrep`.")
         return EXIT_USAGE
     }
-    index: cli_discovery_index(verification, cache, theme, parsed) ?? return cli_update_exit_code(err)
+    index: cli_discovery_index(verification, ^cache, theme, parsed) !! return cli_update_exit_code(err)
     record: index.info(query) ?? {
         fix: if index.nearest(query) == {
             .Val(nearest) -> "try `jet info {nearest}`."
@@ -90,13 +90,13 @@ cli_discovery_index: fn(verification: StoreVerification, cache: ^WorkspaceDeclar
     }
     roots: pkg_resolve_roots()
     store_entries: store_list(verification, roots)
-    env_discovery_merge_store_entries(index, store_entries)
-    if pkg_lock_load(project_dir) == .Val(lock) -> env_discovery_merge_lock(index, lock)
+    env_discovery_merge_store_entries(^index, store_entries)
+    if pkg_lock_load(project_dir) == .Val(lock) -> env_discovery_merge_lock(^index, lock)
     if files.exists(EnvFile.path_in(project_dir)) {
-        plan: cli_load_project_plan(cache, theme)
-        env_discovery_merge_refs(index, plan.refs, cli_fixtures_for(parsed.flags), store_entries)
-        env_discovery_merge_adapters(index, plan.adapters)
-        env_discovery_write(project_dir, index) ?? {
+        plan: cli_load_project_plan(^cache, theme)!
+        env_discovery_merge_refs(^index, plan.refs, cli_fixtures_for(parsed.flags), store_entries)
+        env_discovery_merge_adapters(^index, plan.adapters)
+        env_discovery_write(project_dir, index) !! {
             theme.error("couldn't write local discovery index", err.message, "check permissions on `.jet/discovery/`.")
             return Err(CLIError.Reported(EXIT_USAGE))
         }
@@ -166,8 +166,8 @@ cli_cmd_override: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, 
         .Val(halves) -> halves.before
         .None -> reference
     }
-    workspace: cli_workspace_root(cache, cli_current_dir())
-    path: if pkg_resolve_workspace_source(cache, workspace) == {
+    workspace: cli_workspace_root(^cache, cli_current_dir())
+    path: if pkg_resolve_workspace_source(^cache, workspace) == {
         .Ok(found) -> if found == {
             .Val(source) -> source.path
             .None -> files.join(workspace, WORKSPACE_FILE)
@@ -235,7 +235,7 @@ cli_read_logs_error: fn(theme: Theme, reason: String) -[IO, Time.Wait]> Int Neve
 // verified build scratch.
 cli_shell_on_failed_build: fn(theme: Theme, roots: HangarRoots, package: String) -[IO, FS, Env, Exec, Time.Wait]> Never! {
     // A missing or unreadable attempt record means there is no shell to open.
-    attempt: recipe_debug_latest(roots.hangar_dir(), package) ?? return
+    attempt: recipe_debug_latest(roots.hangar_dir(), package) !! return
     if attempt.status != "failed" || attempt.scratch_dir == "" {
         return
     }
@@ -263,13 +263,13 @@ cli_verified_failed_scratch: fn(roots: HangarRoots, attempt: BuildAttempt, packa
     if !cli_is_real_directory(root) -> return None
     recorded: attempt.scratch_dir
     if !files.is_absolute(recorded) || !cli_is_real_directory(recorded) -> return None
-    canonical_root: files.canonicalize(root) ?? return None
-    canonical_recorded: files.canonicalize(recorded) ?? return None
+    canonical_root: files.canonicalize(root) !! return None
+    canonical_recorded: files.canonicalize(recorded) !! return None
     if canonical_recorded != files.join(canonical_root, id) -> return None
     Val(canonical_recorded)
 }
 
 cli_is_real_directory: fn(path: String) -[FS]> Bool Never! {
-    info: files.stat(path) ?? return false
+    info: files.stat(path) !! return false
     !info.is_symlink && info.is_dir
 }

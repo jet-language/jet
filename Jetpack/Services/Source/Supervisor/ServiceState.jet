@@ -179,7 +179,7 @@ services_stderr_path: fn(dir: String) -> String Never! { files.join(dir, "stderr
 
 // The recorded supervisor failure for `plan`, if any.
 services_supervisor_failure: fn(project_dir: String, plan: DevServicePlan) -[FS]> String? Never! {
-    text: services_read_text_bounded(services_supervisor_error_path(services_service_dir(project_dir, plan.name)), SERVICES_MAX_STATE_BYTES) ?? return None
+    text: services_read_text_bounded(services_supervisor_error_path(services_service_dir(project_dir, plan.name)), SERVICES_MAX_STATE_BYTES) !! return None
     error: text.trim()
     if error == "" -> return None
     Val(error)
@@ -197,7 +197,7 @@ services_supervisor_failure: fn(project_dir: String, plan: DevServicePlan) -[FS]
 services_write_atomic: fn(path: String, contents: [U8]) -[FS, Env]> IOError! {
     parent: files.dirname(path)
     directory: if parent == "" -> "." else -> parent
-    files.create_dir_all(directory)
+    files.create_dir_all(directory)!
     name: files.basename(path)
     temporary: files.join(directory, ".{if name == "" -> "state" else -> name}.tmp-{sys.pid()}")
     if services_replace_through(temporary, path, contents) == .Err(error) {
@@ -207,10 +207,10 @@ services_write_atomic: fn(path: String, contents: [U8]) -[FS, Env]> IOError! {
 }
 
 services_replace_through: fn(temporary: String, path: String, contents: [U8]) -[FS]> IOError! {
-    ^writer: files.create(temporary, if_exists: .Refuse)
-    writer.write_bytes(contents)
+    ^writer: files.create(temporary, if_exists: .Refuse)!
+    writer.write_bytes(contents)!
     close(writer)
-    files.rename(temporary, path)
+    files.rename(temporary, path)!
 }
 
 // Remove a state file; a missing file is fine and other failures are ignored.
@@ -238,15 +238,15 @@ services_state_error: fn(path: String, cause: String) -> IOError Never! {
 
 // Read a bounded regular state file (never through a final link) as UTF-8.
 services_read_text_bounded: fn(path: String, limit: Int) -[FS]> String IOError! {
-    info: files.stat(path)
+    info: files.stat(path)!
     if info.is_symlink || !info.is_file || info.size > limit {
         return Err(services_state_error(path, "service state is not a bounded regular file"))
     }
-    bytes: files.read_bytes(path)
+    bytes: files.read_bytes(path)!
     if bytes.len() > limit {
         return Err(services_state_error(path, "service state exceeded its bound while being read"))
     }
-    String.from_bytes(bytes) ?? return Err(services_state_error(path, "service state is not UTF-8"))
+    String.from_bytes(bytes) !! return Err(services_state_error(path, "service state is not UTF-8"))
 }
 
 // Split at LF and drop one trailing CR per line.
@@ -262,18 +262,18 @@ services_lines: fn(text: String) -> [String] Never! {
 
 // A PID is a non-zero `u32`.
 services_parse_pid: fn(text: String) -> Int? Never! {
-    value: Int.parse(text) ?? return None
+    value: Int.parse(text) !! return None
     if value <= 0 || value > 4294967295 -> return None
     Val(value)
 }
 
 // The saved process identity, a legacy PID-only record, or None.
 services_read_process_state: fn(dir: String) -[FS]> PersistedProcessState? ServicesError! {
-    services_read_process_state_at(services_pid_path(dir))
+    services_read_process_state_at(services_pid_path(dir))!
 }
 
 services_read_supervisor_state: fn(dir: String) -[FS]> ServiceProcessState? Never! {
-    record: services_read_process_state_at(services_supervisor_pid_path(dir)) ?? return None
+    record: services_read_process_state_at(services_supervisor_pid_path(dir)) !! return None
     services_verified_state(record)
 }
 
@@ -282,7 +282,7 @@ services_publish_supervisor_state: fn(dir: String) -[FS, Env]> Never! {
     if pid <= 0 {
         return
     }
-    start_identity: services_process_start_identity(pid) ?? return
+    start_identity: services_process_start_identity(pid) !! return
     state: ServiceProcessState{pid: pid, start_identity: start_identity, containment: None}
     services_write_atomic(services_supervisor_pid_path(dir), state.encode().bytes()).drop("supervisor pid evidence is best-effort")
 }
@@ -372,7 +372,7 @@ services_write_lifecycle: fn(dir: String, facts: LifecycleFacts) -[FS, Env]> IOE
     if facts.unit == .Val(unit) -> encoded = "{encoded}unit={unit}\n"
     if facts.guardian == .Val(guardian) -> encoded = "{encoded}guardian={guardian}\n"
     loop dependency in facts.dependencies -> encoded = "{encoded}dependency={dependency}\n"
-    services_write_atomic(services_lifecycle_path(dir), encoded.bytes())
+    services_write_atomic(services_lifecycle_path(dir), encoded.bytes())!
 }
 
 // Best-effort lifecycle publication.
@@ -448,12 +448,12 @@ services_read_lifecycle: fn(dir: String) -[FS]> LifecycleFacts? ServicesError! {
         guardian: guardian,
         dependencies: dependencies,
     }
-    services_validate_lifecycle_authority(facts, path)
+    services_validate_lifecycle_authority(facts, path)!
     Ok(Val(facts))
 }
 
 services_parse_generation: fn(text: String) -> Int? Never! {
-    value: Int.parse(text) ?? return None
+    value: Int.parse(text) !! return None
     if value < 0 -> return None
     Val(value)
 }
@@ -461,7 +461,7 @@ services_parse_generation: fn(text: String) -> Int? Never! {
 // The persisted backend, containment, unit, and guardian must be exactly the
 // facts their authority derives.
 services_validate_lifecycle_authority: fn(facts: LifecycleFacts, path: String) ServicesError! {
-    authority: services_authority_from_lifecycle(facts) ?? return Err(ServicesError.new("service lifecycle state `{path}` is invalid: {err.message}"))
+    authority: services_authority_from_lifecycle(facts) !! return Err(ServicesError.new("service lifecycle state `{path}` is invalid: {err.message}"))
     if facts.backend != authority.backend() || facts.containment != authority.containment() || facts.unit != authority.unit() || facts.guardian != authority.guardian() {
         return Err(ServicesError.new("service lifecycle state `{path}` has inconsistent authority facts"))
     }

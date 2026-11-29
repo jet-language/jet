@@ -71,15 +71,15 @@ OrphanedCanonicalObject: struct {
 }
 
 store_clean_locks: fn(roots: HangarRoots) -[FS, Env, Time]> CleanLocks StoreError! {
-    found: store_current_project_root()
+    found: store_current_project_root()!
     if found == {
         .Val(project) -> {
-            project_lock: env_runtime_project_lock(project, "hangar-clean-project")
-            hangar: env_runtime_lock(roots.root, "hangar")
+            project_lock: env_runtime_project_lock(project, "hangar-clean-project")!
+            hangar: env_runtime_lock(roots.root, "hangar")!
             Ok(CleanLocks{project: Val(project_lock), hangar: hangar})
         }
         .None -> {
-            hangar: env_runtime_lock(roots.root, "hangar")
+            hangar: env_runtime_lock(roots.root, "hangar")!
             Ok(CleanLocks{project: None, hangar: hangar})
         }
     }
@@ -88,15 +88,15 @@ store_clean_locks: fn(roots: HangarRoots) -[FS, Env, Time]> CleanLocks StoreErro
 // Roots reachable from the current directory's project lock and the lifecycle
 // journal; the caller holds the Hangar lock.
 store_live_roots_unlocked: fn(verification: StoreVerification, roots: HangarRoots) -[FS, Env, Time]> LiveRoots StoreError! {
-    cwd: files.cwd()
-    graph: store_lifecycle_closure_graph_unlocked(verification, roots)
-    store_live_roots_from_graph(roots, cwd, graph)
+    cwd: files.cwd()!
+    graph: store_lifecycle_closure_graph_unlocked(verification, roots)!
+    store_live_roots_from_graph(roots, cwd, graph)!
 }
 
 // Lock and lifecycle roots expanded through the closure graph.
 store_live_roots_from_graph: fn(roots: HangarRoots, start: String, graph: ClosureGraph) -[FS, Env, Time]> LiveRoots StoreError! {
-    ^live: store_lock_roots_from(start)
-    lifecycle: store_lifecycle_protected_targets_unlocked(roots, graph)
+    ^live: store_lock_roots_from(start)!
+    lifecycle: store_lifecycle_protected_targets_unlocked(roots, graph)!
     ^targets: live.output_hashes
     ^record_ids: graph.records.keys().to_list()
     record_ids.sort()
@@ -119,23 +119,23 @@ store_live_roots_from_graph: fn(roots: HangarRoots, start: String, graph: Closur
         }
         // A receipt is the lock's projection of the action root; reachability
         // follows the same graph closure as output and lifecycle roots.
-        loop primary in matching -> store_gc_add(targets, primary)
+        loop primary in matching -> store_gc_add(^targets, primary)
     }
     loop id in live.ids {
         record: graph.records.get(id) ?? skip
-        store_gc_add(targets, record.primary)
+        store_gc_add(^targets, record.primary)
     }
     loop id in record_ids {
         record: graph.records[id]
         meta: pkg_parse_meta(record.package_meta) ?? skip
         if live.name_versions.contains(LockNameVersion{name: meta.name, version: meta.version}) {
-            store_gc_add(targets, record.primary)
+            store_gc_add(^targets, record.primary)
         }
     }
-    loop target in lifecycle -> store_gc_add(targets, target)
+    loop target in lifecycle -> store_gc_add(^targets, target)
     loop target in targets {
         members: graph.closure(target)
-        loop member in members -> store_gc_add(live.output_hashes, member)
+        loop member in members -> store_gc_add(^live.output_hashes, member)
     }
     Ok(live)
 }
@@ -157,11 +157,11 @@ store_gc_parent: fn(path: String) -> String? Never! {
 // directory itself when it is below the filesystem root (a project preparing
 // its first lock is serialized too).
 store_current_project_root: fn() -[FS, Env]> String? StoreError! {
-    cwd: files.cwd()
+    cwd: files.cwd()!
     ^current: cwd
     loop {
         managed: pkg_managed_dir(current)
-        found: store_node_stat(managed)
+        found: store_node_stat(managed)!
         if found == {
             .Val(metadata) -> {
                 if metadata.is_symlink || !metadata.is_dir {
@@ -181,7 +181,7 @@ store_current_project_root: fn() -[FS, Env]> String? StoreError! {
 
 // The live roots named by the nearest project lock.
 store_lock_roots_from: fn(start: String) -[FS]> LiveRoots StoreError! {
-    found: store_nearest_lock_path(start)
+    found: store_nearest_lock_path(start)!
     lock_path: found ?? return Ok(LiveRoots.empty())
     raw: if files.read(lock_path) == {
         .Ok(text) -> text
@@ -204,7 +204,7 @@ store_lock_roots_from: fn(start: String) -[FS]> LiveRoots StoreError! {
                 if !store_valid_receipt_digest(receipt) {
                     return Err(StoreError.InvalidData("project lock `{lock_path}` contains an invalid Hangar receipt"))
                 }
-                store_gc_add(roots.receipts, receipt)
+                store_gc_add(^roots.receipts, receipt)
                 roots.receipt_packages.push(LockReceiptPackage{receipt: receipt, package: pkg})
             }
             .None -> {}
@@ -212,16 +212,16 @@ store_lock_roots_from: fn(start: String) -[FS]> LiveRoots StoreError! {
         if pkg.envelope == {
             .Val(envelope) -> {
                 if envelope.output_hash != "" {
-                    store_gc_add(roots.output_hashes, envelope.output_hash)
+                    store_gc_add(^roots.output_hashes, envelope.output_hash)
                 }
             }
             .None -> {}
         }
     }
     loop toolchain in lock.toolchains {
-        store_gc_add(roots.ids, toolchain.id)
+        store_gc_add(^roots.ids, toolchain.id)
         if toolchain.envelope.output_hash != "" {
-            store_gc_add(roots.output_hashes, toolchain.envelope.output_hash)
+            store_gc_add(^roots.output_hashes, toolchain.envelope.output_hash)
         }
     }
     Ok(roots)
@@ -242,7 +242,7 @@ store_nearest_lock_path: fn(start: String) -[FS]> String? StoreError! {
     ^current: start
     loop {
         managed: pkg_managed_dir(current)
-        found: store_node_stat(managed)
+        found: store_node_stat(managed)!
         if found == {
             .Val(metadata) -> {
                 if metadata.is_symlink {
@@ -252,7 +252,7 @@ store_nearest_lock_path: fn(start: String) -[FS]> String? StoreError! {
                     return Err(StoreError.InvalidData("project managed directory `{managed}` is not a directory; repair it before Hangar cleanup"))
                 }
                 lock: pkg_lock_path(current)
-                lock_found: store_node_stat(lock)
+                lock_found: store_node_stat(lock)!
                 if lock_found == {
                     .Val(lock_metadata) -> {
                         if lock_metadata.is_symlink {
@@ -292,13 +292,13 @@ store_gc_age: fn(now: Int, then: Int) -> Int Never! {
 // deletion is not live.
 store_retained_receipts: fn(roots: HangarRoots, live: LiveRoots, now: Int, retired: [String]) -[FS, Env]> [String] StoreError! {
     ^retained: live.receipts
-    entries: store_object_dirs(roots.hangar_dir())
+    entries: store_object_dirs(roots.hangar_dir())!
     loop entry in entries {
         if retired.contains(entry.name) -> skip
-        reason: store_malformed_object_reason(entry.path)
+        reason: store_malformed_object_reason(entry.path)!
         if reason != None -> skip
         metadata_path: files.join(entry.path, "meta.json")
-        found: store_node_stat(metadata_path)
+        found: store_node_stat(metadata_path)!
         if found == {
             .Val(metadata) -> {
                 if metadata.is_symlink || !metadata.is_file {
@@ -306,7 +306,7 @@ store_retained_receipts: fn(roots: HangarRoots, live: LiveRoots, now: Int, retir
                 }
             }
             .None -> {
-                members: files.list_dir(entry.path)
+                members: files.list_dir(entry.path)!
                 if members.len() == 0 -> skip
                 return Err(StoreError.InvalidData("Hangar object `{entry.name}` has no metadata; repair it before receipt cleanup"))
             }
@@ -321,15 +321,15 @@ store_retained_receipts: fn(roots: HangarRoots, live: LiveRoots, now: Int, retir
             if !store_valid_receipt_digest(meta.receipt) {
                 return Err(StoreError.InvalidData("Hangar object `{entry.name}` has an invalid receipt digest"))
             }
-            store_gc_add(retained, meta.receipt)
+            store_gc_add(^retained, meta.receipt)
         }
     }
     Ok(retained)
 }
 
 store_collect_orphaned_canonical_objects: fn(verification: StoreVerification, roots: HangarRoots, live: LiveRoots, retired: [String]) -[FS, Env]> [OrphanedCanonicalObject] StoreError! {
-    graph: store_lifecycle_closure_graph_unlocked(verification, roots)
-    store_collect_orphaned_canonical_objects_with_graph(roots, live, retired, graph)
+    graph: store_lifecycle_closure_graph_unlocked(verification, roots)!
+    store_collect_orphaned_canonical_objects_with_graph(roots, live, retired, graph)!
 }
 
 // Canonical object roots under `objects/` that no live output, lifecycle
@@ -347,19 +347,19 @@ store_collect_orphaned_canonical_objects_with_graph: fn(roots: HangarRoots, live
         names: outputs.keys()
         loop name in names {
             members: graph.closure(outputs[name])
-            loop member in members -> store_gc_add(protected, member)
+            loop member in members -> store_gc_add(^protected, member)
         }
     }
     objects: files.join(roots.hangar_dir(), STORE_OBJECTS_DIR)
-    found: store_node_stat(objects)
+    found: store_node_stat(objects)!
     pool: found ?? return Ok([OrphanedCanonicalObject]{})
     if pool.is_symlink || !pool.is_dir {
         return Err(StoreError.InvalidData("Hangar object pool is not a real directory: {objects}"))
     }
     ^orphaned: [OrphanedCanonicalObject]{}
-    items: files.list_dir(objects)
+    items: files.list_dir(objects)!
     loop item in items {
-        metadata: files.stat(item.path)
+        metadata: files.stat(item.path)!
         candidate: store_valid_receipt_digest(item.name) && !protected.contains(item.name)
         if {
             metadata.is_symlink -> {
@@ -386,26 +386,26 @@ store_remove_hangar_node: fn(verification: StoreVerification, path: String) -[FS
     is_object_node: files.basename(parent) == STORE_OBJECTS_DIR
     if is_object_node {
         hangar: files.dirname(parent)
-        if hangar != "" && hangar != parent -> store_remove_seal(verification, path, hangar)
+        if hangar != "" && hangar != parent -> store_remove_seal(verification, path, hangar)!
     }
-    metadata: files.stat(path)
+    metadata: files.stat(path)!
     if metadata.is_symlink {
         if is_object_node {
             // Removing the entry is safe and does not follow the link; only
             // direct canonical object roots reach this branch.
-            files.remove(path)
+            files.remove(path)!
             return
         }
         return Err(StoreError.InvalidData("refusing to remove Hangar symlink `{path}`"))
     }
     if {
         metadata.is_dir -> {
-            store_make_tree_writable_for_removal(path)
-            files.remove_all(path)
+            store_make_tree_writable_for_removal(path)!
+            files.remove_all(path)!
         }
         metadata.is_file -> {
-            files.set_mode(path, (metadata.mode) | 0o222)
-            files.remove(path)
+            files.set_mode(path, (metadata.mode) | 0o222)!
+            files.remove(path)!
         }
         else -> return Err(StoreError.InvalidData("refusing to remove unsupported Hangar node `{path}`"))
     }
@@ -416,16 +416,16 @@ store_remove_hangar_node: fn(verification: StoreVerification, path: String) -[FS
 // alone.
 store_sweep_receipts: fn(hangar: String, retained: [String], apply: Bool) -[FS]> CleanReport StoreError! {
     receipts: files.join(hangar, STORE_RECEIPTS_DIR)
-    found: store_node_stat(receipts)
+    found: store_node_stat(receipts)!
     directory: found ?? return Ok(CleanReport.empty())
     if directory.is_symlink || !directory.is_dir {
         return Err(StoreError.InvalidData("Hangar receipt directory is not a real directory: {receipts}"))
     }
     ^report: CleanReport.empty()
     ^changed: false
-    items: files.list_dir(receipts)
+    items: files.list_dir(receipts)!
     loop item in items {
-        metadata: files.stat(item.path)
+        metadata: files.stat(item.path)!
         if metadata.is_symlink {
             return Err(StoreError.InvalidData("Hangar receipt entry is a symlink: {item.path}"))
         }
@@ -437,106 +437,106 @@ store_sweep_receipts: fn(hangar: String, retained: [String], apply: Bool) -[FS]>
         report.removed_receipts += 1
         report.removed_receipt_bytes += metadata.size
         if apply {
-            files.remove(item.path)
+            files.remove(item.path)!
             changed = true
         }
     }
-    if apply && changed -> store_sync_store_directory(receipts)
+    if apply && changed -> store_sync_store_directory(receipts)!
     Ok(report)
 }
 
 // The read-only report `clean` would produce.
 store_clean_plan: fn(verification: StoreVerification, roots: HangarRoots) -[FS, Env, Time]> CleanReport StoreError! {
     store: roots.hangar_dir()
-    found: store_node_stat(store)
+    found: store_node_stat(store)!
     if found == None -> return Ok(CleanReport.empty())
-    store_require_real_directory(store, "Hangar root")
-    _locks: store_clean_locks(roots)
-    store_clean_plan_unlocked(verification, roots)
+    store_require_real_directory(store, "Hangar root")!
+    _locks: store_clean_locks(roots)!
+    store_clean_plan_unlocked(verification, roots)!
 }
 
 store_clean_plan_unlocked: fn(verification: StoreVerification, roots: HangarRoots) -[FS, Env, Time]> CleanReport StoreError! {
     store: roots.hangar_dir()
-    malformed: store_malformed_objects(store)
+    malformed: store_malformed_objects(store)!
     ^retired: [String]{}
-    loop object in malformed -> store_gc_add(retired, object.id)
-    graph: if retired.len() == 0 -> store_lifecycle_closure_graph_unlocked(verification, roots) else -> store_lifecycle_closure_graph_unlocked_ignoring(verification, roots, retired)
-    cwd: files.cwd()
-    live: store_live_roots_from_graph(roots, cwd, graph)
-    ^report: store_gc_sweep_scratch(store, false)
+    loop object in malformed -> store_gc_add(^retired, object.id)
+    graph: if retired.len() == 0 -> store_lifecycle_closure_graph_unlocked(verification, roots)! else -> store_lifecycle_closure_graph_unlocked_ignoring(verification, roots, retired)!
+    cwd: files.cwd()!
+    live: store_live_roots_from_graph(roots, cwd, graph)!
+    ^report: store_gc_sweep_scratch(store, false)!
     report.quarantined_objects = malformed.len()
     now: store_now_secs()
-    entries: store_object_dirs(store)
+    entries: store_object_dirs(store)!
     loop entry in entries {
-        reason: store_malformed_object_reason(entry.path)
+        reason: store_malformed_object_reason(entry.path)!
         if reason != None -> skip
         meta: store_read_meta(entry.path) ?? skip
         if store_is_live(entry.name, meta, live) -> skip
         last_used: meta.last_used_at ?? skip
         if store_gc_age(now, last_used) < STORE_STALE_AFTER_SECONDS -> skip
-        store_gc_add(retired, entry.name)
+        store_gc_add(^retired, entry.name)
         report.removed_objects += 1
         report.removed_bytes += store_dir_size(entry.path)
     }
-    orphaned: store_collect_orphaned_canonical_objects_with_graph(roots, live, retired, graph)
+    orphaned: store_collect_orphaned_canonical_objects_with_graph(roots, live, retired, graph)!
     report.removed_objects += orphaned.len()
     loop node in orphaned -> report.removed_bytes += node.bytes
-    retained: store_retained_receipts(roots, live, now, retired)
-    receipts: store_sweep_receipts(store, retained, false)
+    retained: store_retained_receipts(roots, live, now, retired)!
+    receipts: store_sweep_receipts(store, retained, false)!
     report.removed_receipts += receipts.removed_receipts
     report.removed_receipt_bytes += receipts.removed_receipt_bytes
-    duplicates: store_optimize_hangar_plan(store)
+    duplicates: store_optimize_hangar_plan(store)!
     report.optimized_files += duplicates.optimized_files
     report.optimized_bytes += duplicates.optimized_bytes
-    cas: store_optimize_objects_cas_pool_plan(roots)
+    cas: store_optimize_objects_cas_pool_plan(roots)!
     report.optimized_files += cas.optimized_files
     report.optimized_bytes += cas.optimized_bytes
     Ok(report)
 }
 
 store_clean: fn(verification: StoreVerification, roots: HangarRoots) -[FS, Env, Time]> CleanReport StoreError! {
-    _locks: store_clean_locks(roots)
-    store_clean_unlocked(verification, roots)
+    _locks: store_clean_locks(roots)!
+    store_clean_unlocked(verification, roots)!
 }
 
 store_clean_unlocked: fn(verification: StoreVerification, roots: HangarRoots) -[FS, Env, Time]> CleanReport StoreError! {
     store: roots.hangar_dir()
-    store_ensure_real_directory(store, "Hangar root")
-    malformed: store_malformed_objects(store)
-    quarantined: store_quarantine_malformed_objects(verification, roots, malformed)
-    graph: store_lifecycle_closure_graph_unlocked(verification, roots)
-    cwd: files.cwd()
-    live: store_live_roots_from_graph(roots, cwd, graph)
-    ^report: store_gc_sweep_scratch(store, true)
+    store_ensure_real_directory(store, "Hangar root")!
+    malformed: store_malformed_objects(store)!
+    quarantined: store_quarantine_malformed_objects(verification, roots, malformed)!
+    graph: store_lifecycle_closure_graph_unlocked(verification, roots)!
+    cwd: files.cwd()!
+    live: store_live_roots_from_graph(roots, cwd, graph)!
+    ^report: store_gc_sweep_scratch(store, true)!
     report.quarantined_objects = quarantined
     now: store_now_secs()
     ^retired: [String]{}
-    entries: store_object_dirs(store)
+    entries: store_object_dirs(store)!
     loop entry in entries {
         meta: store_read_meta(entry.path) ?? skip
         if store_is_live(entry.name, meta, live) -> skip
         last_used: meta.last_used_at ?? skip
         if store_gc_age(now, last_used) < STORE_STALE_AFTER_SECONDS -> skip
         bytes: store_dir_size(entry.path)
-        store_gc_add(retired, entry.name)
-        _: store_tombstone_closure_record_unlocked(verification, roots, entry.name)
-        store_remove_seal(verification, entry.path, store)
-        files.remove_all(entry.path)
+        store_gc_add(^retired, entry.name)
+        _: store_tombstone_closure_record_unlocked(verification, roots, entry.name)!
+        store_remove_seal(verification, entry.path, store)!
+        files.remove_all(entry.path)!
         report.removed_objects += 1
         report.removed_bytes += bytes
     }
-    orphaned: store_collect_orphaned_canonical_objects_with_graph(roots, live, retired, graph)
+    orphaned: store_collect_orphaned_canonical_objects_with_graph(roots, live, retired, graph)!
     loop node in orphaned {
-        store_remove_hangar_node(verification, node.path)
+        store_remove_hangar_node(verification, node.path)!
         report.removed_objects += 1
         report.removed_bytes += node.bytes
     }
-    if orphaned.len() > 0 -> store_sync_store_directory(files.join(store, STORE_OBJECTS_DIR))
-    retained: store_retained_receipts(roots, live, now, retired)
-    receipts: store_sweep_receipts(store, retained, true)
+    if orphaned.len() > 0 -> store_sync_store_directory(files.join(store, STORE_OBJECTS_DIR))!
+    retained: store_retained_receipts(roots, live, now, retired)!
+    receipts: store_sweep_receipts(store, retained, true)!
     report.removed_receipts += receipts.removed_receipts
     report.removed_receipt_bytes += receipts.removed_receipt_bytes
-    optimized: store_optimize_hangar(verification, roots)
+    optimized: store_optimize_hangar(verification, roots)!
     report.optimized_files += optimized.optimized_files
     report.optimized_bytes += optimized.optimized_bytes
     Ok(report)
@@ -545,21 +545,21 @@ store_clean_unlocked: fn(verification: StoreVerification, roots: HangarRoots) -[
 // Clean at most once a day unless JETPACK_AUTO_CLEAN_ALWAYS is set; None when
 // the stamp is fresh.
 store_maybe_auto_clean: fn(verification: StoreVerification, roots: HangarRoots) -[FS, Env, Time]> CleanReport? StoreError! {
-    _locks: store_clean_locks(roots)
+    _locks: store_clean_locks(roots)!
     hangar: roots.hangar_dir()
-    store_ensure_real_directory(hangar, "Hangar root")
+    store_ensure_real_directory(hangar, "Hangar root")!
     stamp: files.join(hangar, STORE_AUTO_CLEAN_STAMP)
     if sys.get(ENV_JETPACK_AUTO_CLEAN_ALWAYS) == None {
         if files.stat(stamp) == {
             .Ok(metadata) -> {
-                if time.unix_ns() - (metadata.modified.to_unix_ns() ?? panic("file times fit Unix nanoseconds")) < STORE_AUTO_CLEAN_AFTER_SECONDS * STORE_NANOS_PER_SECOND {
+                if time.unix_ns() - (metadata.modified.to_unix_ns() !! panic("file times fit Unix nanoseconds")) < STORE_AUTO_CLEAN_AFTER_SECONDS * STORE_NANOS_PER_SECOND {
                     return Ok(None)
                 }
             }
             .Err(_) -> {}
         }
     }
-    report: store_clean_unlocked(verification, roots)
+    report: store_clean_unlocked(verification, roots)!
     files.write(stamp, "{store_now_secs()}").drop("the auto-clean stamp is advisory; a missing stamp only cleans again sooner")
     Ok(Val(report))
 }
@@ -567,7 +567,7 @@ store_maybe_auto_clean: fn(verification: StoreVerification, roots: HangarRoots) 
 // Remove orphan build and failed-build scratch; a live build's marker protects
 // its directory.
 store_sweep_build_scratch: fn(hangar: String) -[FS, Env, Time]> CleanReport StoreError! {
-    store_gc_sweep_scratch(hangar, true)
+    store_gc_sweep_scratch(hangar, true)!
 }
 
 // Sweep the build scratch: the same walk, counting (apply false) or removing
@@ -579,20 +579,20 @@ store_gc_sweep_scratch: fn(hangar: String, apply: Bool) -[FS, Env, Time]> CleanR
         root: files.join(hangar, scratch_name)
         build: scratch_name == STORE_BUILD_SCRATCH_DIR
         label: if build -> "Hangar build scratch" else -> "Hangar failed-build scratch"
-        found: store_node_stat(root)
+        found: store_node_stat(root)!
         if found == None -> skip
-        store_require_real_directory(root, label)
-        items: files.list_dir(root)
+        store_require_real_directory(root, label)!
+        items: files.list_dir(root)!
         loop item in items {
-            metadata: files.stat(item.path)
+            metadata: files.stat(item.path)!
             if metadata.is_symlink {
                 return Err(StoreError.InvalidData("{label} entry is a symlink: {item.path}"))
             }
             if build && store_active_tmp_marker_is_live(item.path) -> skip
             bytes: store_dir_size(item.path)
             if apply {
-                current: files.stat(item.path)
-                if current.is_dir -> files.remove_all(item.path) else -> files.remove(item.path)
+                current: files.stat(item.path)!
+                if current.is_dir -> files.remove_all(item.path)! else -> files.remove(item.path)!
             }
             report.swept_tmp += 1
             report.swept_tmp_bytes += bytes
@@ -605,7 +605,7 @@ store_gc_sweep_scratch: fn(hangar: String, apply: Bool) -[FS, Env, Time]> CleanR
 // using it. An empty legacy marker is a conservative lock; a marker without a
 // pid is stale; a marker from a vanished process keeps a one-day grace period.
 store_active_tmp_marker_is_live: fn(path: String) -[FS, Env, Time]> Bool Never! {
-    contents: files.read(files.join(path, STORE_ACTIVE_TMP_MARKER)) ?? return false
+    contents: files.read(files.join(path, STORE_ACTIVE_TMP_MARKER)) !! return false
     if contents.trim() == "" -> return true
     ^pid: Int?{None}
     ^started: Int?{None}
@@ -630,9 +630,9 @@ store_active_tmp_marker_is_live: fn(path: String) -[FS, Env, Time]> Bool Never! 
 // reserved and dot names. A record that is a link fails closed.
 store_object_dirs: fn(hangar: String) -[FS]> [DirEntry] StoreError! {
     ^out: [DirEntry]{}
-    entries: files.list_dir(hangar)
+    entries: files.list_dir(hangar)!
     loop entry in entries {
-        metadata: files.stat(entry.path)
+        metadata: files.stat(entry.path)!
         if store_gc_reserved_name(entry.name) -> skip
         if metadata.is_symlink {
             return Err(StoreError.InvalidData("Hangar object entry is a symlink: {entry.path}"))
@@ -656,9 +656,9 @@ store_gc_reserved_name: fn(name: String) -> Bool Never! {
 // directories are skipped.
 store_files_under: fn(root: String) -[FS]> [String] Never! {
     ^out: [String]{}
-    entries: files.list_dir(root) ?? return out
+    entries: files.list_dir(root) !! return out
     loop entry in entries {
-        metadata: files.stat(entry.path) ?? skip
+        metadata: files.stat(entry.path) !! skip
         if {
             metadata.is_symlink -> skip
             metadata.is_dir -> {
@@ -674,6 +674,6 @@ store_files_under: fn(root: String) -[FS]> [String] Never! {
 
 // The parsed `meta.json` of a record directory.
 store_read_meta: fn(dir: String) -[FS]> ParsedMeta? Never! {
-    text: files.read(files.join(dir, "meta.json")) ?? return None
+    text: files.read(files.join(dir, "meta.json")) !! return None
     pkg_parse_meta(text)
 }

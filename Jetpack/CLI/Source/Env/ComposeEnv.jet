@@ -78,7 +78,7 @@ EnvReadyStats: struct {
 // package publications; only this post-pass writes the digest that later
 // online and offline replays use.
 cli_seal_project_producer_records: fn(verification: StoreVerification, roots: HangarRoots, project_root: String, ready_stats: EnvReadyStats) -[FS, Env, Time]> CLIError! {
-    lock_digest: provider_project_lock_digest(Val(project_root)) ?? return Err(CLIError.Other(err.message()))
+    lock_digest: provider_project_lock_digest(Val(project_root)) !! return Err(CLIError.Other(err.message()))
     if lock_digest == "" {
         return
     }
@@ -89,13 +89,13 @@ cli_seal_project_producer_records: fn(verification: StoreVerification, roots: Ha
     references.sort()
     loop reference in references {
         entry: store_find_by_reference_read_only(roots, reference) ?? skip
-        producer: ProducerRecord.decode(entry.producer_record) ?? return Err(CLIError.Other("could not decode `{reference}` producer record: {err.message()}"))
+        producer: ProducerRecord.decode(entry.producer_record) !! return Err(CLIError.Other("could not decode `{reference}` producer record: {err.message()}"))
         if producer.provider != "nix" && producer.provider != "jetpackage" -> skip
-        store_refresh_lock_digest(verification, roots, entry, lock_digest) ?? return Err(CLIError.Other("could not seal `{reference}` producer record: {err.message()}"))
+        store_refresh_lock_digest(verification, roots, entry, lock_digest) !! return Err(CLIError.Other("could not seal `{reference}` producer record: {err.message()}"))
     }
     // Checked listing completes any closure migration or compaction before
     // the caller records the environment-entry stamp for warm reuse.
-    store_list_checked(verification, roots) ?? return Err(CLIError.Other("could not finalize sealed closure state: {err.message()}"))
+    store_list_checked(verification, roots) !! return Err(CLIError.Other("could not finalize sealed closure state: {err.message()}"))
 }
 
 // Warm verified realizations by their original reference, taken over from
@@ -263,18 +263,18 @@ cli_native_environment_projection: fn(project_root: String, realized: [{name: St
 // Realize every ref in `plan` and compose the shell env. A realization
 // failure is reported here and travels as `Reported(code)`.
 cli_compose_env: fn(verification: StoreVerification, theme: Theme, roots: HangarRoots, flags: CLIFlags, plan: RunPlan) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> ShellEnv CLIError! {
-    cli_compose_env_scoped(verification, theme, roots, flags, plan, RealizeScope.Project, false)
+    cli_compose_env_scoped(verification, theme, roots, flags, plan, RealizeScope.Project, false)!
 }
 
 // A user tool installs into the user profile, so it is never reconciled
 // against the project the shell happens to stand in.
 cli_compose_env_scoped: fn(verification: StoreVerification, theme: Theme, roots: HangarRoots, flags: CLIFlags, plan: RunPlan, scope: RealizeScope, confirm_download: Bool) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> ShellEnv CLIError! {
-    composed: cli_compose_env_scoped_with_stats(verification, theme, roots, flags, plan, scope, confirm_download)
+    composed: cli_compose_env_scoped_with_stats(verification, theme, roots, flags, plan, scope, confirm_download)!
     Ok(composed.env.move())
 }
 
 cli_compose_env_scoped_with_stats: fn(verification: StoreVerification, theme: Theme, roots: HangarRoots, flags: CLIFlags, plan: RunPlan, scope: RealizeScope, confirm_download: Bool) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> {env: ShellEnv, stats: EnvReadyStats} CLIError! {
-    cli_compose_env_scoped_with_warm(verification, theme, roots, flags, plan, scope, confirm_download, None, true)
+    cli_compose_env_scoped_with_warm(verification, theme, roots, flags, plan, scope, confirm_download, None, true)!
 }
 
 // Whether the warm realizations cover every ref and adapter of the plan.
@@ -315,7 +315,7 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
     }
     // The sizes are fixed before the guard is handed to its deferred close.
     defer close(lock_diff)
-    cli_enforce_required_sandbox_policy(theme, flags.json)
+    cli_enforce_required_sandbox_policy(theme, flags.json)!
     if cli_validate_integration_facts(plan) == {
         .Err(error) -> {
             theme.error_coded("E1335", "environment integration facts are not executable", error.message(), "use the supported integration preset and keep its typed package, host, task, and grant facts intact")
@@ -358,7 +358,7 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
     loop spec in plan.refs {
         if live_tty -> live.set_aggregate_status("Resolving", completed_steps, total_steps)
         style: if live_mode -> RowStyle.Silent else -> RowStyle.Ready
-        warm_hit: cli_take_warm_realization(warm_pool, spec.raw)
+        warm_hit: cli_take_warm_realization(^warm_pool, spec.raw)
         step_outcome: if warm_hit == {
             .Val(realized) -> {
                 parts: realized.into_parts()
@@ -367,7 +367,7 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
             .None -> {
                 step_started: time.start()
                 ^slot: if live_tty -> Val(live) else -> None
-                outcome: cli_realize_ref_outcome(verification, theme, roots, flags, plan.table, spec, name_w, style, slot, scope)
+                outcome: cli_realize_ref_outcome(verification, theme, roots, flags, plan.table, spec, name_w, style, ^slot, scope)
                 if slot == .Val(updated) -> live = updated
                 if phase_timing {
                     term.eprint("TIMING step {spec.package}: {time.elapsed(step_started)}")
@@ -382,7 +382,7 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
                 if needs_stats -> ready_stats.record(entry, state)
                 // The child names the output below the descriptor its lease
                 // passes; this process reads metadata through the held handle.
-                leased_output: lease.child_path(entry.out) ?? {
+                leased_output: lease.child_path(entry.out) !! {
                     live.clear()
                     theme.error_coded("E1335", "the realized package output could not be confined to its executable lease", "{err}", "re-realize the package so Jetpack can hand only its verified lease to the child")
                     failed = true
@@ -390,7 +390,7 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
                 }
                 ^invalid_metadata: String?{None}
                 loop meta in CLI_PROVIDER_METADATA_FILES {
-                    raw: lease.read_output(meta.file) ?? skip
+                    raw: lease.read_output(meta.file) !! skip
                     value: raw.trim()
                     if value == "" -> skip
                     if cli_resolve_provider_paths(leased_output, meta.file, value.copy()) == {
@@ -431,7 +431,7 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
             theme.progress_chain("Adapt", plan.refs.len() + index + 1, total_steps, adapter.name, "adapter")
         }
         warm_reference: "adapt:{adapter.name}:{adapter.source}"
-        warm_hit: cli_take_warm_realization(warm_pool, warm_reference)
+        warm_hit: cli_take_warm_realization(^warm_pool, warm_reference)
         adapter_outcome: if warm_hit == {
             .Val(realized) -> {
                 parts: realized.into_parts()
@@ -490,7 +490,7 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
         loop entry in pack.variables -> composed_vars[entry.key] = entry.value
     }
     loop dotenv in plan.environment.lifecycle.dotenv {
-        values: cli_read_dotenv_snapshot(plan.project_root, dotenv.file, dotenv.allow) ?? {
+        values: cli_read_dotenv_snapshot(plan.project_root, dotenv.file, dotenv.allow) !! {
             live.clear()
             theme.error("couldn't load dotenv file", "{dotenv.file}: {err.message()}", "fix the dotenv path and keep each assignment in KEY=value form.")
             return Err(CLIError.Reported(EXIT_USAGE))
@@ -505,7 +505,7 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
                 return Err(CLIError.Reported(EXIT_USAGE))
             }
         }
-        hooks: env_hook_git_hooks_environment(plan.project_root, relative) ?? {
+        hooks: env_hook_git_hooks_environment(plan.project_root, relative) !! {
             live.clear()
             theme.error_coded("E1333", "the environment Git hook path is not usable", err.message(), "create an in-project hook directory and set `git_hooks_path` to its project-relative path")
             return Err(CLIError.Reported(EXIT_USAGE))
@@ -599,14 +599,14 @@ cli_reject_unprompted_acquisition: fn(verification: StoreVerification, theme: Th
     }
     planning: specs.len() > 0 || plan.adapters.len() > 0
     planning_live: planning && theme.live_enabled()
-    ^live: theme.live_region()
+    live: theme.live_region()
     if {
         planning_live -> live.set_aggregate_status("Planning", 0, specs.len() + plan.adapters.len())
         planning -> theme.status("Resolving {label} package plan...")
         else -> {}
     }
     progress: if planning_live -> Val(live.progress_handle()) else -> None
-    planned: cli_plan_downloads(verification, theme, roots, flags, plan.table, specs, scope, progress) ?? {
+    planned: cli_plan_downloads(verification, theme, roots, flags, plan.table, specs, scope, progress) !! {
         live.clear()
         return Err(err)
     }
@@ -628,12 +628,12 @@ cli_reject_unprompted_acquisition: fn(verification: StoreVerification, theme: Th
 // fetched before the confirmation gate, so it stays new.
 cli_adapter_plan_item: fn(roots: HangarRoots, ctx: ProviderCtx, adapter: AdapterPlan, table: SourceTable) -[FS, Env, Exec, Net, Time, Time.Wait, Rand]> PlanItem Never! {
     new: PlanItem{package: adapter.name, state: PlanState.New, download_bytes: None, disk_bytes: None}
-    source: ProviderRef.classify(adapter.source) ?? return new
+    source: ProviderRef.classify(adapter.source) !! return new
     if source.provider == {
         .Path -> {}
         .Jetpack | .Nixpkgs | .Github | .Cran | .LuaRocks | .RubyGems | .Cpan | .Packagist | .JetRegistry | .Npm | .Cargo | .PyPI | .SwiftPM | .Maven | .NuGet | .Conan | .Vcpkg | .Homebrew | .Binary | .Releases | .Named(_) -> return new
     }
-    expected: provider_adapter_cache_expectation(adapter, table, ctx) ?? return new
+    expected: provider_adapter_cache_expectation(adapter, table, ctx) !! return new
     reference: RunPlan.adapter_reference(adapter)
     if !store_cache_candidate_matches(roots, reference, expected) -> return new
     entry: store_find_by_reference_read_only(roots, reference) ?? return new
@@ -664,7 +664,7 @@ cli_validate_integration_facts: fn(plan: RunPlan) -[Env]> CLIError! {
             }
         }
         loop secret in fact.secrets {
-            cli_validate_task_secret_allowlist(fact.name, secret, plan.secrets)
+            cli_validate_task_secret_allowlist(fact.name, secret, plan.secrets)!
         }
         expected_provider: if fact.integration == {
             .Android | .Apple | .Editor -> "nixpkgs"
@@ -736,8 +736,8 @@ cli_validate_integration_host_check: fn(check: String, target: String) CLIError!
 
 // A checked dotenv snapshot, narrowed to `allow` when it names keys.
 cli_read_dotenv_snapshot: fn(root: String, relative: String, allow: [String]) -[FS, Env]> [String:String] CLIError! {
-    bytes: envmodel_checked_dotenv_snapshot(root, relative) ?? return Err(CLIError.InvalidData(err.message))
-    values: cli_read_dotenv(bytes)
+    bytes: envmodel_checked_dotenv_snapshot(root, relative) !! return Err(CLIError.InvalidData(err.message))
+    values: cli_read_dotenv(bytes)!
     if allow.len() == 0 -> return Ok(values)
     ^kept: [String:String]{}
     loop entry in values {
@@ -749,7 +749,7 @@ cli_read_dotenv_snapshot: fn(root: String, relative: String, allow: [String]) -[
 // `KEY=value` lines; `#` comments and blank lines are skipped, a matched
 // pair of surrounding quotes is removed.
 cli_read_dotenv: fn(bytes: [U8]) -> [String:String] CLIError! {
-    text: String.from_bytes(bytes) ?? return Err(CLIError.InvalidData("invalid utf-8 sequence"))
+    text: String.from_bytes(bytes) !! return Err(CLIError.InvalidData("invalid utf-8 sequence"))
     ^values: [String:String]{}
     lines: text.split("\n").to_list()
     loop index in 0..<lines.len() {
@@ -763,7 +763,7 @@ cli_read_dotenv: fn(bytes: [U8]) -> [String:String] CLIError! {
         }
         ^value: pair.after.trim()
         if value.len() >= 2 && ((value.starts_with("\"") && value.ends_with("\"")) || (value.starts_with("'") && value.ends_with("'"))) {
-            value = String.from_bytes(value.bytes()[1..<(value.len() - 1)]) ?? value
+            value = String.from_bytes(value.bytes()[1..<(value.len() - 1)]) !! value
         }
         values[name] = value
     }

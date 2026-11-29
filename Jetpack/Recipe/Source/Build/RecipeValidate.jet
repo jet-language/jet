@@ -72,7 +72,7 @@ RunReport: struct {
 // path `jet inspect audit` uses (audit never executes). The first violation
 // is the error.
 recipe_validate: fn(recipe: BuildRecipe, ctx: RecipeBuildContext) -[FS, Env]> RecipeDiagnostic! {
-    recipe_validate_finite(recipe, "pkg")
+    recipe_validate_finite(recipe, "pkg")!
     loop step in recipe.steps {
         if step == {
             .Fetch(url, sha256) -> {
@@ -83,14 +83,14 @@ recipe_validate: fn(recipe: BuildRecipe, ctx: RecipeBuildContext) -[FS, Env]> Re
                     return Err(RecipeDiagnostic.e1236_invalid_hash(url, sha256))
                 }
             }
-            .Exec(tool, _) -> { recipe_realized_tool(ctx.tools, tool) }
+            .Exec(tool, _) -> { recipe_realized_tool(ctx.tools, tool)! }
             .Install(src, dest) -> {
-                recipe_confined_source(ctx.source_dir, src, false)
-                recipe_confined_dest(ctx.output_root, dest)
+                recipe_confined_source(ctx.source_dir, src, false)!
+                recipe_confined_dest(ctx.output_root, dest)!
             }
             .InstallTree(src, dest) -> {
-                recipe_confined_source(ctx.source_dir, src, true)
-                recipe_confined_dest(ctx.output_root, dest)
+                recipe_confined_source(ctx.source_dir, src, true)!
+                recipe_confined_dest(ctx.output_root, dest)!
             }
         }
     }
@@ -101,7 +101,7 @@ recipe_validate: fn(recipe: BuildRecipe, ctx: RecipeBuildContext) -[FS, Env]> Re
 // capability and environment allowlists are declared on each action so the
 // action key is the complete cache identity.
 recipe_lower_to_plan: fn(recipe: BuildRecipe, package: String, tools: [String:String]) -[FS, Env, Rand]> HermeticBuildPlan RecipeDiagnostic! {
-    recipe_validate_finite(recipe, package)
+    recipe_validate_finite(recipe, package)!
     host: PlatformKey.host()
     ^plan_ctx: HermeticBuildContext.new()
     ^action_handles: [HermeticActionHandle]{}
@@ -125,7 +125,7 @@ recipe_lower_to_plan: fn(recipe: BuildRecipe, package: String, tools: [String:St
                     .with_label("fetch.sha256", sha256)
             }
             .Exec(tool, args) -> {
-                tool_path: recipe_realized_tool(tools, tool)
+                tool_path: recipe_realized_tool(tools, tool)!
                 ^argv: [String]{tool_path}
                 loop arg in args -> argv.push(arg.copy())
                 ActionSpec.new(argv)
@@ -160,8 +160,8 @@ recipe_lower_to_plan: fn(recipe: BuildRecipe, package: String, tools: [String:St
         }
         ^outputs: [String]{recipe_step_marker(package, index)}
         if step == {
-            .Install(_, dest) -> { outputs.push(recipe_declared_output_path(package, dest)) }
-            .InstallTree(_, dest) -> outputs.push(recipe_declared_output_path(package, dest))
+            .Install(_, dest) -> { outputs.push(recipe_declared_output_path(package, dest)!) }
+            .InstallTree(_, dest) -> outputs.push(recipe_declared_output_path(package, dest)!)
             .Fetch(_, _) | .Exec(_, _) -> {}
         }
         spec = spec.with_outputs(outputs)
@@ -172,13 +172,13 @@ recipe_lower_to_plan: fn(recipe: BuildRecipe, package: String, tools: [String:St
             .with_label("authority.effect", step.capability())
             .with_label("platform.os", host.os)
             .with_label("platform.arch", host.arch)
-        handle: plan_ctx.action("recipe-{package}-{index}", spec) ?? return Err(RecipeDiagnostic.new("E1238", "recipe step could not lower into BuildPlan", err.debug_text(), "fix the recipe step so it declares a valid action."))
+        handle: plan_ctx.action("recipe-{package}-{index}", spec) !! return Err(RecipeDiagnostic.new("E1238", "recipe step could not lower into BuildPlan", err.debug_text(), "fix the recipe step so it declares a valid action."))
         action_handles.push(handle)
     }
     ^package_spec: TargetSpec.new().with_metadata("profile", "default")
     loop handle in action_handles -> package_spec = package_spec.with_action(handle)
-    package_target: plan_ctx.add_package(package, package_spec) ?? return Err(RecipeDiagnostic.new("E1238", "recipe package `{package}` could not lower into BuildPlan", err.debug_text(), "choose a unique package name for the recipe target."))
-    plan: plan_ctx.plan_with_default(package_target) ?? return Err(RecipeDiagnostic.new("E1238", "recipe BuildPlan failed validation", err.debug_text(), "resolve duplicate outputs or empty steps before caching."))
+    package_target: plan_ctx.add_package(package, package_spec) !! return Err(RecipeDiagnostic.new("E1238", "recipe package `{package}` could not lower into BuildPlan", err.debug_text(), "choose a unique package name for the recipe target."))
+    plan: plan_ctx.plan_with_default(package_target) !! return Err(RecipeDiagnostic.new("E1238", "recipe BuildPlan failed validation", err.debug_text(), "resolve duplicate outputs or empty steps before caching."))
     Ok(plan)
 }
 
@@ -204,7 +204,7 @@ recipe_validate_finite: fn(recipe: BuildRecipe, package: String) RecipeDiagnosti
             .InstallTree(_, dest) -> RecipeOutputTarget{dest: dest, is_tree: true}
             .Fetch(_, _) | .Exec(_, _) -> skip
         }
-        output: recipe_declared_output_path(package, target.dest)
+        output: recipe_declared_output_path(package, target.dest)!
         if !target.is_tree && output == root {
             return Err(RecipeDiagnostic.e1238_plan("file install at recipe step {index} must declare a file below the output root"))
         }
@@ -264,7 +264,7 @@ recipe_plan_fingerprint: fn(plan: HermeticBuildPlan) -> String RecipeDiagnostic!
 // The recipe step indexes in the order the admitted execution model runs
 // them: exactly one action per finite stage, every step exactly once.
 recipe_admitted_step_order: fn(plan: HermeticBuildPlan, step_count: Int) -> [Int] RecipeDiagnostic! {
-    model: plan.execution_model() ?? return Err(RecipeDiagnostic.new("E1238", "recipe action graph is not finite and acyclic", err.debug_text(), "remove cyclic or incomplete stage dependencies before execution."))
+    model: plan.execution_model() !! return Err(RecipeDiagnostic.new("E1238", "recipe action graph is not finite and acyclic", err.debug_text(), "remove cyclic or incomplete stage dependencies before execution."))
     ^seen: [Bool]{}
     loop _ in 0..<step_count -> seen.push(false)
     ^order: [Int]{}
@@ -303,6 +303,6 @@ recipe_parse_count: fn(text: String) -> Int? Never! {
         code: Int{byte}
         if code < 48 || code > 57 -> return None
     }
-    parsed: Int.parse(text) ?? return None
+    parsed: Int.parse(text) !! return None
     Val(parsed)
 }

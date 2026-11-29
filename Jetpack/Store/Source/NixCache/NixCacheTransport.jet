@@ -129,34 +129,34 @@ NixCacheEndpoint: struct {
     from_roots: fn(roots: HangarRoots) -[FS]> NixCacheEndpoint NixCacheError! {
         endpoint_path: files.join(roots.root, STORE_NIX_ENDPOINT_CONFIG)
         key_path: files.join(roots.root, STORE_NIX_TRUST_KEY_CONFIG)
-        endpoint_present: store_nix_optional_path_present(endpoint_path)
-        key_present: store_nix_optional_path_present(key_path)
+        endpoint_present: store_nix_optional_path_present(endpoint_path)!
+        key_present: store_nix_optional_path_present(key_path)!
         if endpoint_present != key_present {
             return Err(NixCacheError.new(.Metadata, "Nix cache endpoint and trust key must be configured together"))
         }
         ^endpoint: STORE_NIX_DEFAULT_ENDPOINT
-        if endpoint_present -> endpoint = store_nix_read_config(endpoint_path).trim()
-        store_nix_validate_endpoint(endpoint)
-        store_nix_validate_endpoint_ports(endpoint)
+        if endpoint_present -> endpoint = store_nix_read_config(endpoint_path)!.trim()
+        store_nix_validate_endpoint(endpoint)!
+        store_nix_validate_endpoint_ports(endpoint)!
         ^key_text: STORE_NIX_DEFAULT_PUBLIC_KEY
         ^label: "embedded Nix cache trust key"
         if key_present {
-            key_text = store_nix_read_config(key_path)
+            key_text = store_nix_read_config(key_path)!
             label = "Nix cache trust key"
         }
-        key: NixPublicKey.parse(key_text) ?? return Err(NixCacheError.new(.Metadata, "{label} is malformed: {err.message()}"))
+        key: NixPublicKey.parse(key_text) !! return Err(NixCacheError.new(.Metadata, "{label} is malformed: {err.message()}"))
         Ok(NixCacheEndpoint{endpoint: endpoint, trusted_keys: [NixPublicKey]{key}})
     }
 
     cache_info: fn(self) -[Net, Time.Wait]> CacheInfo NixCacheError! {
-        url: self.url("nix-cache-info")
+        url: self.url("nix-cache-info")!
         bytes: if self.get(url, STORE_NIX_MAX_METADATA_BYTES) == {
             .Ok(found) -> found ?? return Err(NixCacheError.new(.Transport, "Nix cache-info endpoint is absent"))
             .Err(error) -> {
                 return Err(error)
             }
         }
-        text: String.from_bytes(bytes) ?? return Err(NixCacheError.new(.Metadata, "Nix cache-info is not UTF-8"))
+        text: String.from_bytes(bytes) !! return Err(NixCacheError.new(.Metadata, "Nix cache-info is not UTF-8"))
         ^store_dir: String?{None}
         loop line in text.lines() {
             pair: line.split_once(": ") ?? return Err(NixCacheError.new(.Metadata, "Nix cache-info has a malformed line"))
@@ -168,28 +168,28 @@ NixCacheEndpoint: struct {
             }
         }
         dir: store_dir ?? return Err(NixCacheError.new(.Metadata, "Nix cache-info has no StoreDir"))
-        store_nix_validate_store_dir(dir)
+        store_nix_validate_store_dir(dir)!
         Ok(CacheInfo{store_dir: dir})
     }
 
     // Fetch and verify one narinfo. `None` means the cache has no such path.
     narinfo: fn(self, store_path: String, store_dir: String) -[Net, Time.Wait]> FetchedInfo? NixCacheError! {
-        store_nix_validate_store_path(store_path, store_dir)
-        basename: store_nix_store_basename(store_path)
+        store_nix_validate_store_path(store_path, store_dir)!
+        basename: store_nix_store_basename(store_path)!
         key: basename.slice(0, 32)
-        url: self.url("{key}.narinfo")
+        url: self.url("{key}.narinfo")!
         bytes: if self.get(url, STORE_NIX_MAX_METADATA_BYTES) == {
             .Ok(found) -> found ?? return Ok(None)
             .Err(error) -> {
                 return Err(error)
             }
         }
-        text: String.from_bytes(bytes) ?? return Err(NixCacheError.new(.Metadata, "Nix narinfo is not UTF-8 for {store_path}"))
-        info: NixNarInfo.parse(text) ?? return Err(NixCacheError.new(store_nix_classify_narinfo_error(err.message()), "Nix narinfo is malformed for {store_path}: {err.message()}"))
+        text: String.from_bytes(bytes) !! return Err(NixCacheError.new(.Metadata, "Nix narinfo is not UTF-8 for {store_path}"))
+        info: NixNarInfo.parse(text) !! return Err(NixCacheError.new(store_nix_classify_narinfo_error(err.message()), "Nix narinfo is malformed for {store_path}: {err.message()}"))
         if info.store_path != store_path {
             return Err(NixCacheError.new(.Signature, "Nix narinfo StorePath disagrees with the requested path"))
         }
-        fingerprint: info.fingerprint(store_dir) ?? return Err(NixCacheError.new(.Signature, "Nix narinfo fingerprint is invalid for {store_path}: {err.message()}"))
+        fingerprint: info.fingerprint(store_dir) !! return Err(NixCacheError.new(.Signature, "Nix narinfo fingerprint is invalid for {store_path}: {err.message()}"))
         ^key_matches: false
         loop signature in info.signatures {
             loop trusted in self.trusted_keys {
@@ -199,23 +199,23 @@ NixCacheEndpoint: struct {
         if !key_matches {
             return Err(NixCacheError.new(.WrongKey, "Nix narinfo has no signature under a configured key name"))
         }
-        verified: info.verified_signature(store_dir, self.trusted_keys) ?? return Err(NixCacheError.new(.Signature, "Nix narinfo signature does not verify for {store_path}: {err.message()}"))
+        verified: info.verified_signature(store_dir, self.trusted_keys) !! return Err(NixCacheError.new(.Signature, "Nix narinfo signature does not verify for {store_path}: {err.message()}"))
         Ok(Val(FetchedInfo{info: info, fingerprint: fingerprint, key_id: verified.key_id, signature: verified.signature}))
     }
 
     object_url: fn(self, relative: String) -> String NixCacheError! {
-        store_nix_validate_relative_endpoint_url(relative)
+        store_nix_validate_relative_endpoint_url(relative)!
         ^base: self.endpoint
         loop base.ends_with("/") -> base = base.removesuffix("/")
         Ok("{base}/{relative}")
     }
 
-    url: fn(self, relative: String) -> String NixCacheError! { self.object_url(relative) }
+    url: fn(self, relative: String) -> String NixCacheError! { self.object_url(relative)! }
 
     // Open one response. 404 and 410 are absence; callers judge other statuses.
     open: fn(self, url: String) -[Net, Time.Wait]> HTTPResponse? NixCacheError! {
         request: http_client.request("GET", url).total_timeout(STORE_NIX_TRANSPORT_TIMEOUT_MS).redirects(0)
-        response: http_client.send(request) ?? return Err(NixCacheError.new(.Transport, "{err}"))
+        response: http_client.send(request) !! return Err(NixCacheError.new(.Transport, "{err}"))
         if response.status() == 404 || response.status() == 410 -> return Ok(None)
         Ok(Val(response))
     }
@@ -224,7 +224,7 @@ NixCacheEndpoint: struct {
     // the stored bytes. 404 and 410 are absence; callers judge other statuses.
     open_range: fn(self, url: String, first: Int, last: Int) -[Net, Time.Wait]> HTTPResponse? NixCacheError! {
         request: http_client.request("GET", url).header("Range", "bytes={first}-{last}").header("Accept-Encoding", "identity").total_timeout(STORE_NIX_TRANSPORT_TIMEOUT_MS).redirects(0)
-        response: http_client.send(request) ?? return Err(NixCacheError.new(.Transport, "{err}"))
+        response: http_client.send(request) !! return Err(NixCacheError.new(.Transport, "{err}"))
         if response.status() == 404 || response.status() == 410 -> return Ok(None)
         Ok(Val(response))
     }
@@ -243,7 +243,7 @@ NixCacheEndpoint: struct {
         }
         ^bytes: [U8]{}
         loop part in response.body().chunks(65536) {
-            chunk: part ?? return Err(NixCacheError.new(.Transport, "{err}"))
+            chunk: part !! return Err(NixCacheError.new(.Transport, "{err}"))
             bytes.extend(chunk)
             if bytes.len() > limit {
                 return Err(NixCacheError.new(.Metadata, "Nix cache response exceeds its bound"))
@@ -258,7 +258,7 @@ NixCacheEndpoint: struct {
 // must match the signed FileSize when the narinfo has one. A server that
 // ignores the range answers the whole object at once.
 store_nix_download: fn(endpoint: NixCacheEndpoint, url: String, signed_size: Int?, path: String, progress: ProgressHandle?) -[IO, FS, Net, Env, Time.Wait]> {count: Int, digest: String} NixCacheError! {
-    ^output: files.create(path, if_exists: .Refuse) ?? return Err(NixCacheError.new(.Admission, "could not stage the Nix cache object: {err}"))
+    ^output: files.create(path, if_exists: .Refuse) !! return Err(NixCacheError.new(.Admission, "could not stage the Nix cache object: {err}"))
     ^hasher: crypto.Hasher.new()
     ^count: 0
     ^size: Int?{None}
@@ -272,7 +272,7 @@ store_nix_download: fn(endpoint: NixCacheEndpoint, url: String, signed_size: Int
         }
         span: if response.status() == {
             206 -> {
-                range: store_nix_content_range(response)
+                range: store_nix_content_range(response)!
                 if range.first != count {
                     return Err(NixCacheError.new(.Transport, "Nix cache answered a different byte range"))
                 }
@@ -304,13 +304,13 @@ store_nix_download: fn(endpoint: NixCacheEndpoint, url: String, signed_size: Int
             }
         }
         loop part in response.body().chunks(65536) {
-            chunk: part ?? return Err(NixCacheError.new(.Transport, "{err}"))
+            chunk: part !! return Err(NixCacheError.new(.Transport, "{err}"))
             count += chunk.len()
             if count > span.end {
                 return Err(NixCacheError.new(.CompressedCorruption, "Nix cache response exceeded its signed byte limit"))
             }
             hasher.update(chunk)
-            output.write_bytes(chunk) ?? return Err(NixCacheError.new(.Admission, "could not stage the Nix cache object: {err}"))
+            output.write_bytes(chunk) !! return Err(NixCacheError.new(.Admission, "could not stage the Nix cache object: {err}"))
             store_nix_progress_transferred(progress, chunk.len())
         }
         if count != span.end {
@@ -318,7 +318,7 @@ store_nix_download: fn(endpoint: NixCacheEndpoint, url: String, signed_size: Int
         }
         done = count == span.size
     }
-    output.fsync() ?? return Err(NixCacheError.new(.Admission, "could not stage the Nix cache object: {err}"))
+    output.fsync() !! return Err(NixCacheError.new(.Admission, "could not stage the Nix cache object: {err}"))
     Ok({count: count, digest: "sha256:{hasher.digest()}"})
 }
 
@@ -331,9 +331,9 @@ store_nix_content_range: fn(response: HTTPResponse) -> {first: Int, last: Int, s
     }
     range: trimmed.removeprefix("bytes ").split_once("/") ?? return Err(NixCacheError.new(.Transport, "Nix cache returned a malformed Content-Range"))
     bounds: range.before.split_once("-") ?? return Err(NixCacheError.new(.Transport, "Nix cache returned a malformed Content-Range"))
-    first: Int.parse(bounds.before) ?? return Err(NixCacheError.new(.Transport, "Nix cache returned a malformed Content-Range"))
-    last: Int.parse(bounds.after) ?? return Err(NixCacheError.new(.Transport, "Nix cache returned a malformed Content-Range"))
-    size: Int.parse(range.after) ?? return Err(NixCacheError.new(.Transport, "Nix cache returned a malformed Content-Range"))
+    first: Int.parse(bounds.before) !! return Err(NixCacheError.new(.Transport, "Nix cache returned a malformed Content-Range"))
+    last: Int.parse(bounds.after) !! return Err(NixCacheError.new(.Transport, "Nix cache returned a malformed Content-Range"))
+    size: Int.parse(range.after) !! return Err(NixCacheError.new(.Transport, "Nix cache returned a malformed Content-Range"))
     if first < 0 || last < first || size <= last {
         return Err(NixCacheError.new(.Transport, "Nix cache returned a malformed Content-Range"))
     }
@@ -438,15 +438,15 @@ store_nix_validate_endpoint_ports: fn(endpoint: String) NixCacheError! {
     bracketed: authority.starts_with("[")
     if bracketed {
         split: authority.removeprefix("[").split_once("]") ?? return Err(NixCacheError.new(.PathTraversal, "Nix cache endpoint IPv6 host is malformed"))
-        if split.after.starts_with(":") -> store_nix_parse_cache_port(split.after.removeprefix(":"))
+        if split.after.starts_with(":") -> store_nix_parse_cache_port(split.after.removeprefix(":"))!
     }
     if !bracketed && authority.cut_last(":") == .Val(split) {
-        store_nix_parse_cache_port(split.after)
+        store_nix_parse_cache_port(split.after)!
     }
 }
 
 store_nix_parse_cache_port: fn(port: String) -> Int NixCacheError! {
-    value: Int.parse(port) ?? return Err(NixCacheError.new(.PathTraversal, "Nix cache endpoint port is malformed"))
+    value: Int.parse(port) !! return Err(NixCacheError.new(.PathTraversal, "Nix cache endpoint port is malformed"))
     if port.starts_with("-") || value > 65535 {
         return Err(NixCacheError.new(.PathTraversal, "Nix cache endpoint port is malformed"))
     }
@@ -519,17 +519,17 @@ store_nix_store_basename: fn(value: String) -> String NixCacheError! {
 }
 
 store_nix_store_name: fn(value: String) -> String NixCacheError! {
-    basename: store_nix_store_basename(value)
+    basename: store_nix_store_basename(value)!
     Ok(basename.slice(33, basename.bytes().len()))
 }
 
 // A one-line, bounded, regular configuration file (no symlink).
 store_nix_read_config: fn(path: String) -[FS]> String NixCacheError! {
-    info: files.stat(path) ?? return Err(store_nix_io_error(.Metadata, err))
+    info: files.stat(path) !! return Err(store_nix_io_error(.Metadata, err))
     if info.is_symlink || !info.is_file || info.size > 4096 {
         return Err(NixCacheError.new(.Metadata, "Nix cache configuration is not a bounded regular file"))
     }
-    text: files.read(path) ?? return Err(store_nix_io_error(.Metadata, err))
+    text: files.read(path) !! return Err(store_nix_io_error(.Metadata, err))
     if text.lines().len() != 1 || text.trim() == "" {
         return Err(NixCacheError.new(.Metadata, "Nix cache configuration has multiple or empty lines"))
     }
@@ -537,7 +537,7 @@ store_nix_read_config: fn(path: String) -[FS]> String NixCacheError! {
 }
 
 store_nix_optional_path_present: fn(path: String) -[FS]> Bool NixCacheError! {
-    _: files.stat(path) ?? {
+    _: files.stat(path) !! {
         if store_io_is_not_found(err) -> return Ok(false)
         return Err(store_nix_io_error(.Metadata, err))
     }

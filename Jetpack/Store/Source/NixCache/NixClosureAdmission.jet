@@ -66,24 +66,24 @@ NixClosureReceipt: struct {
 }
 
 store_admit_nix_closure: fn(verification: StoreVerification, roots: HangarRoots, outputs: [NixOutputRequest], offline: Bool) -[IO, FS, Net, Env, Time, Time.Wait]> AdmittedNixClosure NixCacheError! {
-    store_admit_nix_closure_with_progress(verification, roots, outputs, offline, None, None)
+    store_admit_nix_closure_with_progress(verification, roots, outputs, offline, None, None)!
 }
 
 // Use the same signature/NAR admission transaction for discovery and repair.
 store_admit_nix_closure_with_progress: fn(verification: StoreVerification, roots: HangarRoots, outputs: [NixOutputRequest], offline: Bool, expected_closure_receipt: String?, progress: ProgressHandle?) -[IO, FS, Net, Env, Time, Time.Wait]> AdmittedNixClosure NixCacheError! {
-    store_nix_run_admission(verification, roots, outputs, offline, expected_closure_receipt, progress, false)
+    store_nix_run_admission(verification, roots, outputs, offline, expected_closure_receipt, progress, false)!
 }
 
 // Admission for a caller that already holds the Hangar lock (doctor repair).
 // All scopes of a root share one kernel lock, so admission must not take it
 // again: the listing and the publication run under the caller's hold.
 store_admit_nix_closure_hangar_locked: fn(verification: StoreVerification, roots: HangarRoots, outputs: [NixOutputRequest], offline: Bool) -[IO, FS, Net, Env, Time, Time.Wait]> AdmittedNixClosure NixCacheError! {
-    store_nix_run_admission(verification, roots, outputs, offline, None, None, true)
+    store_nix_run_admission(verification, roots, outputs, offline, None, None, true)!
 }
 
 store_nix_run_admission: fn(verification: StoreVerification, roots: HangarRoots, outputs: [NixOutputRequest], offline: Bool, expected_closure_receipt: String?, progress: ProgressHandle?, hangar_locked: Bool) -[IO, FS, Net, Env, Time, Time.Wait]> AdmittedNixClosure NixCacheError! {
-    ^transaction: NixAdmission.new(verification, roots, expected_closure_receipt, hangar_locked)
-    admitted: transaction.admit(outputs, offline, progress) ?? {
+    ^transaction: NixAdmission.new(verification, roots, expected_closure_receipt, hangar_locked)!
+    admitted: transaction.admit(outputs, offline, progress) !! {
         transaction.rollback()
         return Err(err)
     }
@@ -101,43 +101,43 @@ NixAdmission: struct {
 
     new: fn(verification: StoreVerification, roots: HangarRoots, expected_closure_receipt: String?, hangar_locked: Bool) -[FS, Env, Time]> NixAdmission NixCacheError! {
         hangar: roots.hangar_dir()
-        store_nix_ensure_dir(hangar, .Admission)
+        store_nix_ensure_dir(hangar, .Admission)!
         stage_parent: files.join(hangar, "stage")
-        store_nix_ensure_dir(stage_parent, .Admission)
+        store_nix_ensure_dir(stage_parent, .Admission)!
         stage: files.join(stage_parent, "{STORE_NIX_STAGE_PREFIX}{store_nix_unique_suffix()}")
-        files.create_dir_all(stage) ?? return Err(store_nix_io_error(.Admission, err))
+        files.create_dir_all(stage) !! return Err(store_nix_io_error(.Admission, err))
         store_nix_sweep_dead_admission_stages(stage_parent)
         Ok(NixAdmission{verification: verification.copy(), roots: roots, expected_closure_receipt: expected_closure_receipt, hangar_locked: hangar_locked, stage: stage, committed: false})
     }
 
     admit: fn(^self, requested: [NixOutputRequest], offline: Bool, progress: ProgressHandle?) -[IO, FS, Net, Env, Time, Time.Wait]> AdmittedNixClosure NixCacheError! {
         download_started: time.start()
-        requests: store_nix_validate_requests(requested)
-        endpoint: NixCacheEndpoint.from_roots(self.roots)
+        requests: store_nix_validate_requests(requested)!
+        endpoint: NixCacheEndpoint.from_roots(self.roots)!
         ^store_dir: "/nix/store"
-        if !offline -> store_dir = endpoint.cache_info().store_dir
+        if !offline -> store_dir = endpoint.cache_info()!.store_dir
         ^listed: [StoreEntry]{}
         if self.hangar_locked {
-            listed = store_list_checked_unlocked(self.verification, self.roots) ?? return Err(store_nix_store_error(err))
+            listed = store_list_checked_unlocked(self.verification, self.roots) !! return Err(store_nix_store_error(err))
         } else {
-            listed = store_list_checked(self.verification, self.roots) ?? return Err(store_nix_store_error(err))
+            listed = store_list_checked(self.verification, self.roots) !! return Err(store_nix_store_error(err))
         }
         existing_entries: store_nix_entries_by_store_path(listed)
         ^queue: Rank<String>.new()
         loop request in requests.values() -> queue.add(request.store_path)
         ^scheduled: queue.copy()
         planned: store_nix_planned_narinfos(self.verification, self.roots, endpoint)
-        store_nix_expand_planned_closure(queue, scheduled, planned, store_dir)
+        store_nix_expand_planned_closure(^queue, ^scheduled, planned, store_dir)!
         ^fetched: [String:FetchedObject]{}
         store_nix_progress_phase(progress, "Downloading")
         store_nix_progress_objects(progress, 0, scheduled.len())
 
         loop queue.len() > 0 {
-            wave: store_nix_take_wave(queue, STORE_NIX_MAX_PARALLEL_FETCHES)
+            wave: store_nix_take_wave(^queue, STORE_NIX_MAX_PARALLEL_FETCHES)
             ^pending: [String]{}
             loop store_path in wave {
                 if fetched.has_key(store_path) -> skip
-                found: store_nix_existing_object(self.verification, self.roots, existing_entries, store_path, store_dir) ?? {
+                found: store_nix_existing_object(self.verification, self.roots, existing_entries, store_path, store_dir) !! {
                     pending.push(store_path)
                     skip
                 }
@@ -193,7 +193,7 @@ NixAdmission: struct {
             }
             downloaded_bytes += object.download_bytes
         }
-        closure_receipt: self.publish(fetched, requests, store_dir, progress)
+        closure_receipt: self.publish(^fetched, requests, store_dir, progress)!
         ^objects: [String:AdmittedNixObject]{}
         loop store_path in fetched.keys() {
             object: fetched[store_path]
@@ -225,45 +225,45 @@ NixAdmission: struct {
         info: if planned.get(store_path) == {
             .Val(known) -> known.copy()
             .None -> {
-                looked: endpoint.narinfo(store_path, store_dir)
+                looked: endpoint.narinfo(store_path, store_dir)!
                 looked ?? return Err(NixCacheError.new(.MissingReference, "a requested Nix reference returned no narinfo"))
             }
         }
-        self.fetch_object(endpoint, info, store_dir, progress)
+        self.fetch_object(endpoint, info, store_dir, progress)!
     }
 
     fetch_object: fn(self, endpoint: NixCacheEndpoint, info: FetchedInfo, store_dir: String, progress: ProgressHandle?) -[IO, FS, Net, Env, Time.Wait]> FetchedObject NixCacheError! {
-        ^verification: self.verification.copy()
+        verification: self.verification.copy()
         compression: info.info.compression
         if compression == .Xz || compression == .Bzip2 {
             return Err(NixCacheError.new(.UnsupportedCompression, "Nix cache compression is not enabled for this admission path"))
         }
         store_path: info.info.store_path
-        url: endpoint.object_url(info.info.url)
+        url: endpoint.object_url(info.info.url)!
         trees: files.join(self.stage, "trees")
-        tree: files.join(trees, store_nix_store_basename(store_path))
-        store_nix_ensure_dir(trees, .Admission)
+        tree: files.join(trees, store_nix_store_basename(store_path)!)
+        store_nix_ensure_dir(trees, .Admission)!
         downloads: files.join(self.stage, "downloads")
-        store_nix_ensure_dir(downloads, .Admission)
-        download: files.join(downloads, store_nix_store_basename(store_path))
-        fetched: store_nix_download(endpoint, url, info.info.file_size, download, progress)
-        stats: store_nix_read_nar(download, compression, tree, info.info.nar_size, store_path)
-        files.remove(download) ?? return Err(store_nix_io_error(.Admission, err))
+        store_nix_ensure_dir(downloads, .Admission)!
+        download: files.join(downloads, store_nix_store_basename(store_path)!)
+        fetched: store_nix_download(endpoint, url, info.info.file_size, download, progress)!
+        stats: store_nix_read_nar(download, compression, tree, info.info.nar_size, store_path)!
+        files.remove(download) !! return Err(store_nix_io_error(.Admission, err))
         compressed_hash: fetched.digest
         if info.info.file_hash == .Val(file_hash) {
-            expected: store_normalize_nar_hash(file_hash) ?? return Err(NixCacheError.new(.CompressedCorruption, "Nix cache FileHash is invalid for {store_path}: {err.message()}"))
-            actual: store_normalize_nar_hash(compressed_hash) ?? return Err(NixCacheError.new(.CompressedCorruption, "Nix cache compressed hash is invalid for {store_path}: {err.message()}"))
+            expected: store_normalize_nar_hash(file_hash) !! return Err(NixCacheError.new(.CompressedCorruption, "Nix cache FileHash is invalid for {store_path}: {err.message()}"))
+            actual: store_normalize_nar_hash(compressed_hash) !! return Err(NixCacheError.new(.CompressedCorruption, "Nix cache compressed hash is invalid for {store_path}: {err.message()}"))
             if expected != actual {
                 return Err(NixCacheError.new(.CompressedCorruption, "Nix cache compressed bytes do not match signed FileHash"))
             }
         }
-        actual_nar_hash: store_normalize_nar_hash(stats.digest) ?? return Err(NixCacheError.new(.NarCorruption, "Nix NAR hash is invalid for {store_path}: {err.message()}"))
-        expected_nar_hash: store_normalize_nar_hash(info.info.nar_hash) ?? return Err(NixCacheError.new(.NarCorruption, "Nix NarHash is invalid for {store_path}: {err.message()}"))
+        actual_nar_hash: store_normalize_nar_hash(stats.digest) !! return Err(NixCacheError.new(.NarCorruption, "Nix NAR hash is invalid for {store_path}: {err.message()}"))
+        expected_nar_hash: store_normalize_nar_hash(info.info.nar_hash) !! return Err(NixCacheError.new(.NarCorruption, "Nix NarHash is invalid for {store_path}: {err.message()}"))
         if actual_nar_hash != expected_nar_hash {
             return Err(NixCacheError.new(.NarCorruption, "Nix NAR bytes do not match signed NarHash"))
         }
-        store_seal_node(tree) ?? return Err(store_nix_store_error(err))
-        hangar_digest: store_verified_output_hash(verification, tree, Val(self.roots.hangar_dir()), false) ?? return Err(NixCacheError.new(.NarCorruption, "Nix staged object {store_path} could not be hashed: {err.message()}"))
+        store_seal_node(tree) !! return Err(store_nix_store_error(err))
+        hangar_digest: store_verified_output_hash(verification, tree, Val(self.roots.hangar_dir()), false) !! return Err(NixCacheError.new(.NarCorruption, "Nix staged object {store_path} could not be hashed: {err.message()}"))
         // A signed narinfo lists a self-referencing path among its own
         // references; the signed fingerprint keeps that fact, and the closure
         // graph has no self edges.
@@ -296,18 +296,18 @@ NixAdmission: struct {
     // hangar-locked admission publishes under its caller's hold.
     publish: fn(self, fetched: ^[String:FetchedObject], requests: [String:NixOutputRequest], store_dir: String, progress: ProgressHandle?) -[IO, FS, Env, Time, Time.Wait]> String NixCacheError! {
         if self.hangar_locked {
-            receipt: self.publish_locked(fetched, requests, store_dir, progress) ?? return Err(NixCacheError.new(.Admission, err.detail))
+            receipt: self.publish_locked(^fetched, requests, store_dir, progress) !! return Err(NixCacheError.new(.Admission, err.detail))
             return Ok(receipt)
         }
-        _hangar_lock: env_runtime_lock(self.roots.root, "hangar")
-        receipt: self.publish_locked(fetched, requests, store_dir, progress) ?? return Err(NixCacheError.new(.Admission, err.detail))
+        _hangar_lock: env_runtime_lock(self.roots.root, "hangar")!
+        receipt: self.publish_locked(^fetched, requests, store_dir, progress) !! return Err(NixCacheError.new(.Admission, err.detail))
         Ok(receipt)
     }
 
     publish_locked: fn(self, fetched: ^[String:FetchedObject], requests: [String:NixOutputRequest], store_dir: String, progress: ProgressHandle?) -[IO, FS, Env, Time, Time.Wait]> String NixCacheError! {
         hangar: self.roots.hangar_dir()
         objects_dir: files.join(hangar, "objects")
-        store_nix_ensure_dir(objects_dir, .Admission)
+        store_nix_ensure_dir(objects_dir, .Admission)!
         ^hangar_digests: [String:String]{}
         loop store_path in fetched.keys() {
             hangar_digests[store_path] = fetched[store_path].hangar_digest
@@ -333,8 +333,8 @@ NixAdmission: struct {
             return Err(NixCacheError.new(.Admission, "repaired Nix cache closure disagrees with its original admission receipt"))
         }
 
-        _: AdmissionTransaction.recover_unlocked(self.roots) ?? return Err(store_nix_store_error(err))
-        ^transaction: AdmissionTransaction.new(self.verification, self.roots) ?? return Err(store_nix_store_error(err))
+        _: AdmissionTransaction.recover_unlocked(self.roots) !! return Err(store_nix_store_error(err))
+        ^transaction: AdmissionTransaction.new(self.verification, self.roots) !! return Err(store_nix_store_error(err))
         loop store_path in names {
             object: fetched[store_path]
             source: object.stage ?? files.join(objects_dir, object.hangar_digest)
@@ -346,14 +346,14 @@ NixAdmission: struct {
                     allow_semantic_xattrs: false,
                     repair_corrupt: object.stage != None,
                 },
-            ) ?? return Err(store_nix_store_error(err))
+            ) !! return Err(store_nix_store_error(err))
         }
 
         ^entries: [StoreEntry]{}
         now: store_now_secs()
         loop store_path in names {
             object: fetched[store_path]
-            name: store_nix_store_name(object.store_path)
+            name: store_nix_store_name(object.store_path)!
             reference: "{name}@nixpkgs"
             identity: CacheIdentity{
                 source_fingerprint: object.proof,
@@ -371,8 +371,8 @@ NixAdmission: struct {
                 "nix.compression": object.compression,
                 "nix.output.out": object.store_path,
             }
-            producer_bytes: store_canonical_producer("nix", object.store_path, object.proof, identity, facts) ?? return Err(store_nix_store_error(err))
-            ^producer: ProducerRecord.decode(producer_bytes) ?? return Err(store_nix_store_error(err))
+            producer_bytes: store_canonical_producer("nix", object.store_path, object.proof, identity, facts) !! return Err(store_nix_store_error(err))
+            ^producer: ProducerRecord.decode(producer_bytes) !! return Err(store_nix_store_error(err))
             producer.bind_cache_provenance(reference, object.hangar_digest, identity, object.direct_reference_digests)
             // File-root and symlink-root NARs have no executable `bin` projection.
             candidate: files.join(object.hangar_path, "bin")
@@ -407,7 +407,7 @@ NixAdmission: struct {
                 },
             )
         }
-        _: transaction.commit(entries, [AdmissionReceipt]{AdmissionReceipt{digest: closure_receipt.digest, bytes: closure_receipt.bytes}}, Val(self.stage), RegistrationMode.AdmittedNix, None) ?? return Err(store_nix_store_error(err))
+        _: transaction.commit(^entries, [AdmissionReceipt]{AdmissionReceipt{digest: closure_receipt.digest, bytes: closure_receipt.bytes}}, Val(self.stage), RegistrationMode.AdmittedNix, None) !! return Err(store_nix_store_error(err))
         Ok(closure_receipt.digest)
     }
 
@@ -426,9 +426,9 @@ NixAdmission: struct {
 // canonical NAR: the decoder refuses trailing compressed bytes and the NAR
 // reader refuses trailing decoded ones.
 store_nix_read_nar: fn(path: String, compression: NixCompression, tree: String, nar_size: Int, store_path: String) -[IO, FS, Net, Env, Time.Wait]> NarStats NixCacheError! {
-    file: files.open(path) ?? return Err(store_nix_io_error(.Admission, err))
+    file: files.open(path) !! return Err(store_nix_io_error(.Admission, err))
     source: if compression == .Plain -> NarByteSource.file(file) else -> NarByteSource.zstd(zstd.reader(file))
-    stats: store_read_nar_stream_with_mode(source, tree, nar_size, true) ?? return Err(store_nix_nar_stream_error(store_path, err.message()))
+    stats: store_read_nar_stream_with_mode(source, tree, nar_size, true) !! return Err(store_nix_nar_stream_error(store_path, err.message()))
     Ok(stats)
 }
 
@@ -445,7 +445,7 @@ store_nix_validate_requests: fn(requested: [NixOutputRequest]) -> [String:NixOut
         if request.name == "" || request.name.contains("/") || request.name == "." || request.name == ".." {
             return Err(NixCacheError.new(.PathTraversal, "Nix output name is not one safe component"))
         }
-        store_nix_validate_store_path(request.store_path, "/nix/store")
+        store_nix_validate_store_path(request.store_path, "/nix/store")!
         if result.has_key(request.name) {
             return Err(NixCacheError.new(.DuplicateEntry, "Nix closure admission repeats an output name"))
         }
@@ -458,7 +458,7 @@ store_nix_validate_requests: fn(requested: [NixOutputRequest]) -> [String:NixOut
 store_nix_entries_by_store_path: fn(entries: [StoreEntry]) -> [String:StoreEntry] Never! {
     ^by_store_path: [String:StoreEntry]{}
     loop entry in entries {
-        producer: ProducerRecord.decode(entry.producer_record) ?? skip
+        producer: ProducerRecord.decode(entry.producer_record) !! skip
         store_path: producer.facts.get("nix.store-path") ?? skip
         if !by_store_path.has_key(store_path) -> by_store_path[store_path] = entry.copy()
     }
@@ -470,12 +470,12 @@ store_nix_entries_by_store_path: fn(entries: [StoreEntry]) -> [String:StoreEntry
 store_nix_existing_object: fn(verification: StoreVerification, roots: HangarRoots, entries: [String:StoreEntry], store_path: String, store_dir: String) -[FS, Env]> FetchedObject? NixCacheError! {
     entry: entries.get(store_path) ?? return Ok(None)
     output: entry.out
-    info: files.stat(output) ?? return Ok(None)
+    info: files.stat(output) !! return Ok(None)
     if !info.is_symlink && !info.is_dir && !info.is_file -> return Ok(None)
     if !store_path_starts_with(output, roots.hangar_dir()) -> return Ok(None)
-    digest: store_verified_output_hash_persistent(verification, output, Val(roots.hangar_dir()), false) ?? return Err(NixCacheError.new(.Admission, "existing Nix object {store_path} failed re-hash: {err.message()}"))
+    digest: store_verified_output_hash_persistent(verification, output, Val(roots.hangar_dir()), false) !! return Err(NixCacheError.new(.Admission, "existing Nix object {store_path} failed re-hash: {err.message()}"))
     if digest != entry.envelope.output_hash -> return Ok(None)
-    producer: ProducerRecord.decode(entry.producer_record) ?? return Err(NixCacheError.new(.Admission, err.message()))
+    producer: ProducerRecord.decode(entry.producer_record) !! return Err(NixCacheError.new(.Admission, err.message()))
     ^references: [String]{}
     recorded: producer.facts.get("nix.references") ?? ""
     loop reference in recorded.split(",") {
@@ -486,7 +486,7 @@ store_nix_existing_object: fn(verification: StoreVerification, roots: HangarRoot
     compression: producer.facts.get("nix.compression") ?? return Ok(None)
     if compression == "" -> return Ok(None)
     size_text: producer.facts.get("nix.nar-size") ?? return Ok(None)
-    unpacked_bytes: Int.parse(size_text) ?? return Ok(None)
+    unpacked_bytes: Int.parse(size_text) !! return Ok(None)
     if unpacked_bytes < 0 -> return Ok(None)
     proof: producer.facts.get("nix.proof") ?? ""
     if proof == "" || references.len() != entry.references.len() -> return Ok(None)
@@ -520,31 +520,31 @@ store_nix_closure_receipt_digest: fn(objects: [String:FetchedObject], outputs: [
     ^bytes: "nix-cache-closure-v1\n".bytes()
     ^output_names: outputs.keys().to_list()
     output_names.sort()
-    store_nix_push_u64(bytes, output_names.len())
+    store_nix_push_u64(^bytes, output_names.len())
     loop name in output_names {
         request: outputs[name]
-        store_nix_push_field(bytes, name)
-        store_nix_push_field(bytes, request.store_path)
-        store_nix_push_field(bytes, objects[request.store_path].hangar_digest)
+        store_nix_push_field(^bytes, name)
+        store_nix_push_field(^bytes, request.store_path)
+        store_nix_push_field(^bytes, objects[request.store_path].hangar_digest)
     }
     ^store_paths: objects.keys().to_list()
     store_paths.sort()
-    store_nix_push_u64(bytes, store_paths.len())
+    store_nix_push_u64(^bytes, store_paths.len())
     ^edge_count: 0
     loop store_path in store_paths {
         object: objects[store_path]
-        store_nix_push_field(bytes, store_path)
-        store_nix_push_field(bytes, object.hangar_digest)
-        store_nix_push_field(bytes, object.proof)
+        store_nix_push_field(^bytes, store_path)
+        store_nix_push_field(^bytes, object.hangar_digest)
+        store_nix_push_field(^bytes, object.proof)
         edge_count += object.references.len()
     }
-    store_nix_push_u64(bytes, edge_count)
+    store_nix_push_u64(^bytes, edge_count)
     loop store_path in store_paths {
         object: objects[store_path]
         loop index in 0..<object.references.len() {
-            store_nix_push_field(bytes, store_path)
-            store_nix_push_field(bytes, object.references[index])
-            store_nix_push_field(bytes, object.direct_reference_digests[index])
+            store_nix_push_field(^bytes, store_path)
+            store_nix_push_field(^bytes, object.references[index])
+            store_nix_push_field(^bytes, object.direct_reference_digests[index])
         }
     }
     digest: "sha256-{crypto.sha256(bytes).hex()}"
@@ -554,39 +554,39 @@ store_nix_closure_receipt_digest: fn(objects: [String:FetchedObject], outputs: [
 // `nix-narinfo-proof-v1`: the signed upstream facts one object was admitted on.
 store_nix_proof_digest: fn(endpoint: String, info: NixNarInfo, fingerprint: [U8], key_id: String, signature: [U8], references: [String]) -> String Never! {
     ^bytes: "nix-narinfo-proof-v1\n".bytes()
-    store_nix_push_bytes(bytes, endpoint.bytes())
-    store_nix_push_bytes(bytes, info.store_path.bytes())
-    store_nix_push_bytes(bytes, fingerprint)
-    store_nix_push_bytes(bytes, key_id.bytes())
-    store_nix_push_bytes(bytes, signature)
-    store_nix_push_bytes(bytes, info.url.bytes())
-    store_nix_push_bytes(bytes, info.compression.as_str().bytes())
+    store_nix_push_bytes(^bytes, endpoint.bytes())
+    store_nix_push_bytes(^bytes, info.store_path.bytes())
+    store_nix_push_bytes(^bytes, fingerprint)
+    store_nix_push_bytes(^bytes, key_id.bytes())
+    store_nix_push_bytes(^bytes, signature)
+    store_nix_push_bytes(^bytes, info.url.bytes())
+    store_nix_push_bytes(^bytes, info.compression.as_str().bytes())
     if info.file_hash == {
         .Val(value) -> {
             bytes.push(U8{1})
-            store_nix_push_field(bytes, value)
+            store_nix_push_field(^bytes, value)
         }
         .None -> bytes.push(U8{0})
     }
     if info.file_size == {
         .Val(value) -> {
             bytes.push(U8{1})
-            store_nix_push_u64(bytes, value)
+            store_nix_push_u64(^bytes, value)
         }
         .None -> bytes.push(U8{0})
     }
-    store_nix_push_field(bytes, info.nar_hash)
-    store_nix_push_u64(bytes, info.nar_size)
-    loop reference in references -> store_nix_push_field(bytes, reference)
+    store_nix_push_field(^bytes, info.nar_hash)
+    store_nix_push_u64(^bytes, info.nar_size)
+    loop reference in references -> store_nix_push_field(^bytes, reference)
     "sha256-{crypto.sha256(bytes).hex()}"
 }
 
 store_nix_push_field: fn(output: ^[U8], value: String) Never! {
-    store_nix_push_bytes(output, value.bytes())
+    store_nix_push_bytes(^output, value.bytes())
 }
 
 store_nix_push_bytes: fn(output: ^[U8], value: [U8]) Never! {
-    store_nix_push_u64(output, value.len())
+    store_nix_push_u64(^output, value.len())
     loop byte in value -> output.push(byte)
 }
 
@@ -603,7 +603,7 @@ store_nix_ensure_dir: fn(path: String, kind: NixCacheErrorKind) -[FS]> NixCacheE
         .Ok(found) -> found
         .Err(error) -> {
             if !store_io_is_not_found(error) -> return Err(store_nix_io_error(kind, error))
-            files.create_dir_all(path) ?? return Err(store_nix_io_error(kind, err))
+            files.create_dir_all(path) !! return Err(store_nix_io_error(kind, err))
             return
         }
     }
@@ -624,12 +624,12 @@ store_nix_remove_tree: fn(path: String) -[FS]> StoreError! {
         }
     }
     if info.is_symlink || info.is_file {
-        files.remove(path)
+        files.remove(path)!
         return
     }
     if info.is_dir {
-        store_make_tree_writable_for_removal(path)
-        files.remove_all(path)
+        store_make_tree_writable_for_removal(path)!
+        files.remove_all(path)!
         return
     }
     Err(StoreError.InvalidData("Nix cache staging path is not removable"))
@@ -637,7 +637,7 @@ store_nix_remove_tree: fn(path: String) -[FS]> StoreError! {
 
 // Sweep stages left by admission processes that no longer exist.
 store_nix_sweep_dead_admission_stages: fn(stage_parent: String) -[FS, Env]> Never! {
-    entries: files.list_dir(stage_parent) ?? return
+    entries: files.list_dir(stage_parent) !! return
     current_pid: sys.pid()
     loop entry in entries {
         if !store_nix_admission_stage_is_dead(entry.name, current_pid) -> skip
@@ -659,7 +659,7 @@ store_nix_admission_stage_pid: fn(name: String) -> Int? Never! {
     if !store_nix_decimal_fits(nonce, STORE_NIX_U128_MAX) || !store_nix_decimal_fits(parts.before, "4294967295") {
         return None
     }
-    pid: Int.parse(store_nix_decimal_digits(parts.before)) ?? return None
+    pid: Int.parse(store_nix_decimal_digits(parts.before)) !! return None
     if pid == 0 -> return None
     Val(pid)
 }

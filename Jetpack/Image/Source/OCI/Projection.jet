@@ -40,11 +40,11 @@ ProjectionPlan: struct {
 
 // Write the classification ledger and the plan and dossier inspection views.
 image_write_projection_artifacts: fn(layout: String, manifest_digest: String, plan: ProjectionPlan, report: ProjectionReport) -[FS, Env]> ImageError! {
-    image_write_projection_report(layout, manifest_digest, report)
-    plan_json: image_render_projection_plan(manifest_digest, plan) ?? return Err(err)
-    image_write_atomic_json(layout, "plan.json", plan_json)
-    dossier_json: image_render_projection_dossier(manifest_digest, plan, report) ?? return Err(err)
-    image_write_atomic_json(layout, "dossier.json", dossier_json)
+    image_write_projection_report(layout, manifest_digest, report)!
+    plan_json: image_render_projection_plan(manifest_digest, plan) !! return Err(err)
+    image_write_atomic_json(layout, "plan.json", plan_json)!
+    dossier_json: image_render_projection_dossier(manifest_digest, plan, report) !! return Err(err)
+    image_write_atomic_json(layout, "dossier.json", dossier_json)!
 }
 
 // Write `projection.json`: the sorted, deduplicated classification ledger.
@@ -58,13 +58,13 @@ image_write_projection_report: fn(layout: String, manifest_digest: String, repor
     document["changed"] = image_report_values(report.changed)
     document["omitted"] = image_report_values(report.omitted)
     document["rejected"] = image_report_values(report.rejected)
-    json_text: image_json_text(Dyn.Object(document)) ?? return Err(err)
+    json_text: image_json_text(Dyn.Object(document)) !! return Err(err)
     temporary: image_with_extension(path, "json.tmp-{sys.pid()}")
-    node: image_node(path) ?? OCINode.Missing
+    node: image_node(path) !! OCINode.Missing
     if node != OCINode.Missing && !node.is_file() {
         return Err(image_invalid("image projection is not a regular file"))
     }
-    image_publish_json(temporary, path, json_text)
+    image_publish_json(temporary, path, json_text)!
 }
 
 image_render_projection_plan: fn(manifest_digest: String, plan: ProjectionPlan) -> String ImageError! {
@@ -86,7 +86,7 @@ image_render_projection_plan: fn(manifest_digest: String, plan: ProjectionPlan) 
     document["base"] = Dyn.Text(if plan.base -> "local" else -> "none")
     document["lock"] = Dyn.Text(plan.lock.copy())
     document["ownership"] = image_ownership(plan)
-    image_json_text(Dyn.Object(document))
+    image_json_text(Dyn.Object(document))!
 }
 
 image_render_projection_dossier: fn(manifest_digest: String, plan: ProjectionPlan, report: ProjectionReport) -> String ImageError! {
@@ -102,7 +102,7 @@ image_render_projection_dossier: fn(manifest_digest: String, plan: ProjectionPla
     document["secret_policy"] = Dyn.Text("runtime-mount-or-reference-only")
     document["classification"] = Dyn.Object(classification)
     document["ownership"] = image_ownership(plan)
-    image_json_text(Dyn.Object(document))
+    image_json_text(Dyn.Object(document))!
 }
 
 // Who owns each fact: Hangar and `.jet/lock` for environment images, the
@@ -138,16 +138,16 @@ image_json_strings: fn(values: [String]) -> Dyn Never! {
 // temporary from an interrupted run.
 image_write_atomic_json: fn(layout: String, name: String, json_text: String) -[FS, Env]> ImageError! {
     path: files.join(layout, name)
-    node: image_node(path) ?? OCINode.Missing
+    node: image_node(path) !! OCINode.Missing
     if node != OCINode.Missing && !node.is_file() {
         return Err(image_invalid("image inspection artifact is not a regular file"))
     }
-    image_publish_json(image_with_extension(path, "tmp-{sys.pid()}"), path, json_text)
+    image_publish_json(image_with_extension(path, "tmp-{sys.pid()}"), path, json_text)!
 }
 
 image_publish_json: fn(temporary: String, path: String, json_text: String) -[FS]> ImageError! {
-    image_remove_stale_temporary(temporary)
-    image_write_new_file(temporary, json_text.bytes())
+    image_remove_stale_temporary(temporary)!
+    image_write_new_file(temporary, json_text.bytes())!
     if files.rename(temporary, path) == .Err(error) {
         image_remove_quiet(temporary)
         return Err(ImageError.IO(error))

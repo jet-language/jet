@@ -23,7 +23,7 @@ NixProjectionIndex: struct {
     from_entries: fn(entries: [StoreEntry]) -> NixProjectionIndex Never! {
         ^by_digest: [String:[StoreEntry]]{}
         loop entry in entries {
-            producer: ProducerRecord.decode(entry.producer_record) ?? skip
+            producer: ProducerRecord.decode(entry.producer_record) !! skip
             if producer.provider != "nix" -> skip
             ^digests: [String]{entry.envelope.output_hash}
             names: store_sorted_keys(entry.named_outputs)
@@ -56,7 +56,7 @@ store_reuse_entries_by_id: fn(entries: [StoreEntry]) -> [StoreEntry] Never! {
 // replaying the closure graph. An incomplete index is a warm miss.
 store_nix_store_projection_for_entry_index: fn(roots: HangarRoots, entry: StoreEntry, snapshot_root: String, index: NixProjectionIndex) -> [NixStoreProjection] StoreError! {
     if entry.producer_record == "" -> return Ok([NixStoreProjection]{})
-    producer: ProducerRecord.decode(entry.producer_record) ?? return Err(StoreError.Other("cache entry `{entry.id}` has an invalid producer record: {err.message()}"))
+    producer: ProducerRecord.decode(entry.producer_record) !! return Err(StoreError.Other("cache entry `{entry.id}` has an invalid producer record: {err.message()}"))
     if producer.provider != "nix" || !store_reuse_has_nix_store_output(producer) {
         return Ok([NixStoreProjection]{})
     }
@@ -72,7 +72,7 @@ store_nix_store_projection_for_entry_index: fn(roots: HangarRoots, entry: StoreE
         visited.push(digest.copy())
         candidates: if digest == entry.envelope.output_hash -> [StoreEntry]{entry} else -> index.by_digest.get(digest) ?? return Err(StoreError.Other("Nix closure object `{digest}` is missing from the warm reuse index"))
         loop candidate in candidates {
-            candidate_producer: ProducerRecord.decode(candidate.producer_record) ?? return Err(StoreError.Other("Nix closure entry `{candidate.id}` has invalid producer facts: {err.message()}"))
+            candidate_producer: ProducerRecord.decode(candidate.producer_record) !! return Err(StoreError.Other("Nix closure entry `{candidate.id}` has invalid producer facts: {err.message()}"))
             if candidate_producer.provider != "nix" {
                 return Err(StoreError.Other("Nix closure object `{digest}` is owned by `{candidate_producer.provider}`"))
             }
@@ -83,14 +83,14 @@ store_nix_store_projection_for_entry_index: fn(roots: HangarRoots, entry: StoreE
                 name: key.removeprefix("nix.output.")
                 if name.contains(".") -> skip
                 output_digest: if name == "out" -> candidate.envelope.output_hash else -> candidate.named_outputs.get(name) ?? return Err(StoreError.Other("Nix output `{name}` has no verified named-output digest"))
-                path: store_reuse_canonical_nix_output_path(candidate_producer, name)
+                path: store_reuse_canonical_nix_output_path(candidate_producer, name)!
                 if output_digest == digest -> output_fact = true
-                store_reuse_add_nix_projection_path(logical_digests, path, output_digest)
+                store_reuse_add_nix_projection_path(^logical_digests, path, output_digest)!
             }
             if !output_fact {
                 if store_reuse_canonical_nix_output_path(candidate_producer, "out") == {
                     .Ok(path) -> {
-                        store_reuse_add_nix_projection_path(logical_digests, path, candidate.envelope.output_hash)
+                        store_reuse_add_nix_projection_path(^logical_digests, path, candidate.envelope.output_hash)!
                     }
                     .Err(_) -> {}
                 }
@@ -102,13 +102,13 @@ store_nix_store_projection_for_entry_index: fn(roots: HangarRoots, entry: StoreE
     if logical_digests.len() == 0 {
         return Err(StoreError.Other("Nix cache entry `{entry.id}` has no canonical output path for projection"))
     }
-    store_reuse_projection_list(roots, producer, logical_digests, snapshot_root)
+    store_reuse_projection_list(roots, producer, logical_digests, snapshot_root)!
 }
 
 // The closure record in the Hangar graph names every transitive runtime object.
 store_nix_store_projection_for_entry: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry, snapshot_root: String) -> [NixStoreProjection] StoreError! {
     if entry.producer_record == "" -> return Ok([NixStoreProjection]{})
-    producer: ProducerRecord.decode(entry.producer_record) ?? return Err(StoreError.Other("cache entry `{entry.id}` has an invalid producer record: {err.message()}"))
+    producer: ProducerRecord.decode(entry.producer_record) !! return Err(StoreError.Other("cache entry `{entry.id}` has an invalid producer record: {err.message()}"))
     if producer.provider != "nix" || !store_reuse_has_nix_store_output(producer) {
         return Ok([NixStoreProjection]{})
     }
@@ -119,16 +119,16 @@ store_nix_store_projection_for_entry: fn(verification: StoreVerification, roots:
         name: key.removeprefix("nix.output.")
         if name.contains(".") -> skip
         digest: if name == "out" -> entry.envelope.output_hash else -> entry.named_outputs.get(name) ?? return Err(StoreError.Other("Nix output `{name}` has no verified named-output digest"))
-        path: store_reuse_canonical_nix_output_path(producer, name)
-        store_reuse_add_nix_projection_path(logical_digests, path, digest)
+        path: store_reuse_canonical_nix_output_path(producer, name)!
+        store_reuse_add_nix_projection_path(^logical_digests, path, digest)!
     }
     if logical_digests.len() == 0 {
         return Err(StoreError.Other("Nix cache entry `{entry.id}` has no canonical output path for projection"))
     }
-    graph: store_closure_graph_structure_unlocked(verification, roots) ?? return Err(StoreError.Other("Nix cache entry `{entry.id}`: a Hangar object in its recorded closure is unavailable: {err.message()}"))
+    graph: store_closure_graph_structure_unlocked(verification, roots) !! return Err(StoreError.Other("Nix cache entry `{entry.id}`: a Hangar object in its recorded closure is unavailable: {err.message()}"))
     if graph.records.get(entry.id) == {
         .Val(record) -> {
-            store_reuse_add_closure_objects(roots, graph, record, entry, logical_digests)
+            store_reuse_add_closure_objects(roots, graph, record, entry, ^logical_digests)!
         }
         .None -> {
             if entry.references.len() > 0 || producer.facts.has_key("nix.closure.receipt") || producer.facts.has_key("nix.cache.closure.receipt.sha256") {
@@ -136,7 +136,7 @@ store_nix_store_projection_for_entry: fn(verification: StoreVerification, roots:
             }
         }
     }
-    store_reuse_projection_list(roots, producer, logical_digests, snapshot_root)
+    store_reuse_projection_list(roots, producer, logical_digests, snapshot_root)!
 }
 
 // Every object in the closure of every named root, each with exactly one
@@ -162,7 +162,7 @@ store_reuse_add_closure_objects: fn(roots: HangarRoots, graph: ClosureGraph, rec
             return Err(StoreError.Other("Nix closure object `{digest}` is not a canonical Hangar object"))
         }
         // Admitted Nix objects are directory, regular file, or symlink roots.
-        info: files.stat(expected_path)
+        info: files.stat(expected_path)!
         if !info.is_symlink && !info.is_dir && !info.is_file {
             return Err(StoreError.Other("Nix closure object `{digest}` is not a regular Hangar node"))
         }
@@ -172,11 +172,11 @@ store_reuse_add_closure_objects: fn(roots: HangarRoots, graph: ClosureGraph, rec
             output_names: store_sorted_keys(owner.outputs)
             loop name in output_names {
                 if owner.outputs[name] != digest -> skip
-                owner_producer: ProducerRecord.decode(owner.producer_record) ?? return Err(StoreError.Other("Nix closure record `{owner.id}` has invalid producer facts: {err.message()}"))
+                owner_producer: ProducerRecord.decode(owner.producer_record) !! return Err(StoreError.Other("Nix closure record `{owner.id}` has invalid producer facts: {err.message()}"))
                 if owner_producer.provider != "nix" {
                     return Err(StoreError.Other("Nix closure object `{digest}` is owned by `{owner_producer.provider}`"))
                 }
-                path: store_reuse_canonical_nix_output_path(owner_producer, name) ?? return Err(StoreError.Other("Nix closure object `{digest}` has no canonical `{name}` output fact: {err.message()}"))
+                path: store_reuse_canonical_nix_output_path(owner_producer, name) !! return Err(StoreError.Other("Nix closure object `{digest}` has no canonical `{name}` output fact: {err.message()}"))
                 paths.push(path)
             }
         }
@@ -184,7 +184,7 @@ store_reuse_add_closure_objects: fn(roots: HangarRoots, graph: ClosureGraph, rec
         if unique.len() != 1 {
             return Err(StoreError.Other("Nix closure object `{digest}` has {unique.len()} canonical store paths"))
         }
-        store_reuse_add_nix_projection_path(logical_digests, unique[0], digest)
+        store_reuse_add_nix_projection_path(^logical_digests, unique[0], digest)!
     }
 }
 
@@ -212,7 +212,7 @@ store_reuse_projection_list: fn(roots: HangarRoots, producer: ProducerRecord, lo
     loop logical in logicals {
         digest: logical_digests[logical]
         primary: primary_logical == Val((logical))
-        source: if primary -> snapshot_root else -> store_reuse_hangar_projection_object(roots, digest, logical)
+        source: if primary -> snapshot_root else -> store_reuse_hangar_projection_object(roots, digest, logical)!
         projection.push(NixStoreProjection{logical: logical, digest: digest, primary: primary, source: source})
     }
     Ok(projection)
@@ -273,7 +273,7 @@ store_reuse_add_nix_projection_path: fn(logical_digests: ^[String:String], logic
 // symlink roots only (gcc-wrapper-info projects a symlink).
 store_reuse_hangar_projection_object: fn(roots: HangarRoots, digest: String, logical: String) -> String StoreError! {
     object: store_reuse_object_path(roots, digest)
-    info: files.stat(object) ?? return Err(StoreError.Other("Nix output `{logical}` Hangar object `{digest}` is unavailable: {err}"))
+    info: files.stat(object) !! return Err(StoreError.Other("Nix output `{logical}` Hangar object `{digest}` is unavailable: {err}"))
     if !info.is_symlink && !info.is_dir && !info.is_file {
         return Err(StoreError.Other("Nix output `{logical}` Hangar object `{digest}` is not a regular node"))
     }
@@ -281,9 +281,9 @@ store_reuse_hangar_projection_object: fn(roots: HangarRoots, digest: String, log
 }
 
 store_reuse_sealed_hangar_projection_object: fn(verification: StoreVerification, roots: HangarRoots, digest: String, logical: String) -> String StoreError! {
-    object: store_reuse_hangar_projection_object(roots, digest, logical)
+    object: store_reuse_hangar_projection_object(roots, digest, logical)!
     if sys.name() == "linux" {
-        sealed: store_check_seal(verification, object, roots.hangar_dir())
+        sealed: store_check_seal(verification, object, roots.hangar_dir())!
         if sealed != Val(digest) {
             return Err(StoreError.Other("Nix output `{logical}` Hangar object `{digest}` has no valid seal witness"))
         }
@@ -297,7 +297,7 @@ store_reuse_validate_direct_projection_seals: fn(verification: StoreVerification
     }
     loop projection in projections {
         if projection.primary -> skip
-        sealed: store_check_seal(verification, projection.source, roots.hangar_dir())
+        sealed: store_check_seal(verification, projection.source, roots.hangar_dir())!
         if sealed != Val(projection.digest) {
             return Err(StoreError.Other("Nix output `{projection.logical}` Hangar object `{projection.digest}` has no valid seal witness"))
         }
@@ -326,17 +326,17 @@ store_reuse_open_nix_projection_sources: fn(verification: StoreVerification, pro
         return Ok(OpenedNixProjection{stable: stable, bindings: bindings})
     }
     loop projection in projections {
-        info: files.stat(projection.source) ?? return Err(StoreError.Other("Nix output `{projection.logical}` Hangar object `{projection.digest}` is unavailable: {err}"))
+        info: files.stat(projection.source) !! return Err(StoreError.Other("Nix output `{projection.logical}` Hangar object `{projection.digest}` is unavailable: {err}"))
         if !info.is_symlink && !info.is_dir && !info.is_file {
             return Err(StoreError.Other("Nix projection source `{projection.source}` is not a regular node"))
         }
         if info.is_symlink {
-            target: files.read_link(projection.source) ?? return Err(StoreError.Other("Nix output `{projection.logical}` Hangar object `{projection.digest}` is unavailable: {err}"))
+            target: files.read_link(projection.source) !! return Err(StoreError.Other("Nix output `{projection.logical}` Hangar object `{projection.digest}` is unavailable: {err}"))
             stable.push(NixProjectionPath{logical: projection.logical, source: LeaseText.plain(projection.source)})
             bindings.push(NixProjectionBinding{logical: projection.logical, digest: projection.digest, primary: projection.primary, source: projection.source, handle: None, pooled: false, pinned_id: None, pinned_dir: false, symlink_target: Val(target)})
             skip
         }
-        acquired: store_reuse_acquire_pooled_projection(verification, projection, info)
+        acquired: store_reuse_acquire_pooled_projection(verification, projection, info)!
         source: store_reuse_projection_shared_source(acquired.handle, projection.source)
         stable.push(NixProjectionPath{logical: projection.logical, source: source})
         bindings.push(NixProjectionBinding{logical: projection.logical, digest: projection.digest, primary: projection.primary, source: projection.source, handle: Val(acquired.handle), pooled: acquired.pooled, pinned_id: Val(info.id), pinned_dir: info.is_dir, symlink_target: None})
@@ -373,8 +373,8 @@ store_reuse_acquire_pooled_projection: fn(verification: StoreVerification, proje
     if store_reuse_try_pooled_projection(verification, projection.source, info) == .Val(shared) {
         return Ok({handle: shared, pooled: true})
     }
-    handle: store_reuse_open_projection_handle(projection, info.is_dir)
-    opened: store_reuse_projection_handle_stat(handle)
+    handle: store_reuse_open_projection_handle(projection, info.is_dir)!
+    opened: store_reuse_projection_handle_stat(handle)!
     if opened.id != info.id {
         return Err(StoreError.Other("Nix projection source `{projection.source}` changed while opening"))
     }
@@ -412,16 +412,16 @@ store_reuse_release_pooled_projection: fn(verification: StoreVerification, sourc
 store_reuse_open_projection_handle: fn(projection: NixStoreProjection, directory: Bool) -> ProjectionHandle StoreError! {
     unavailable: "Nix output `{projection.logical}` Hangar object `{projection.digest}` is unavailable"
     if directory {
-        held: store_reuse_hold_directory(projection.source) ?? return Err(StoreError.Other("{unavailable}: {err.message()}"))
+        held: store_reuse_hold_directory(projection.source) !! return Err(StoreError.Other("{unavailable}: {err.message()}"))
         return Ok(ProjectionHandle.Directory(held))
     }
-    reader: files.open(projection.source, links: .Refuse) ?? return Err(StoreError.Other("{unavailable}: {err}"))
+    reader: files.open(projection.source, links: .Refuse) !! return Err(StoreError.Other("{unavailable}: {err}"))
     Ok(ProjectionHandle.File(reader))
 }
 
 store_reuse_projection_handle_stat: fn(handle: ProjectionHandle) -> Stat StoreError! {
     if handle == {
-        .Directory(held) -> Ok(held.stat_entry(""))
-        .File(reader) -> Ok(reader.stat())
+        .Directory(held) -> Ok(held.stat_entry("")!)
+        .File(reader) -> Ok(reader.stat()!)
     }
 }

@@ -44,13 +44,13 @@ WasmComponentPluginSpec: struct {
         if component.len() > BUILD_PLUGIN_MAX_COMPONENT_BYTES {
             return Err(cli_build_plugin_error("plugin component exceeds {BUILD_PLUGIN_MAX_COMPONENT_BYTES} bytes"))
         }
-        text: String.from_bytes(manifest) ?? return Err(cli_build_plugin_error("plugin manifest is not UTF-8"))
-        spec: WasmComponentPluginSpec.from_manifest_text(text) ?? return Err(err)
+        text: String.from_bytes(manifest) !! return Err(cli_build_plugin_error("plugin manifest is not UTF-8"))
+        spec: WasmComponentPluginSpec.from_manifest_text(text) !! return Err(err)
         actual: ContentDigest.from_bytes(component)
         if spec.component_digest.as_str() != actual.as_str() {
             return Err(cli_build_plugin_error("plugin component digest mismatch: manifest declares {spec.component_digest.as_str()}, bytes are {actual.as_str()}"))
         }
-        cli_build_plugin_validate_component(component) ?? return Err(err)
+        cli_build_plugin_validate_component(component) !! return Err(err)
         Ok(spec)
     }
 
@@ -76,11 +76,11 @@ WasmComponentPluginSpec: struct {
             }
             fields.push(key.copy())
             if key == {
-                "name" -> name = Val(cli_build_plugin_manifest_string(value, key) ?? return Err(err))
-                "version" -> version = Val(cli_build_plugin_manifest_string(value, key) ?? return Err(err))
-                "api_version" -> api_version = Val(cli_build_plugin_manifest_string(value, key) ?? return Err(err))
-                "component_digest" -> component_digest = Val(cli_build_plugin_manifest_string(value, key) ?? return Err(err))
-                "capabilities" -> requested_caps = cli_build_plugin_manifest_capabilities(value) ?? return Err(err)
+                "name" -> name = Val(cli_build_plugin_manifest_string(value, key) !! return Err(err))
+                "version" -> version = Val(cli_build_plugin_manifest_string(value, key) !! return Err(err))
+                "api_version" -> api_version = Val(cli_build_plugin_manifest_string(value, key) !! return Err(err))
+                "component_digest" -> component_digest = Val(cli_build_plugin_manifest_string(value, key) !! return Err(err))
+                "capabilities" -> requested_caps = cli_build_plugin_manifest_capabilities(value) !! return Err(err)
                 else -> return Err(cli_build_plugin_error("unknown plugin manifest field {key}"))
             }
         }
@@ -88,7 +88,7 @@ WasmComponentPluginSpec: struct {
         spec_version: version ?? return Err(cli_build_plugin_error("plugin manifest is missing version"))
         spec_api: api_version ?? return Err(cli_build_plugin_error("plugin manifest is missing api_version"))
         declared: component_digest ?? return Err(cli_build_plugin_error("plugin manifest is missing component_digest"))
-        digest: ContentDigest.parse(declared) ?? return Err(cli_build_plugin_error("invalid plugin component digest: {err.message}"))
+        digest: ContentDigest.parse(declared) !! return Err(cli_build_plugin_error("invalid plugin component digest: {err.message}"))
         if spec_api != BUILD_PLUGIN_API_VERSION {
             return Err(cli_build_plugin_error("unsupported build plugin API {spec_api}; expected {BUILD_PLUGIN_API_VERSION}"))
         }
@@ -109,7 +109,7 @@ cli_build_plugin_manifest_line: fn(line: String) -> String Never! {
         if {
             byte == (U8{92}) && quoted -> escaped = true
             byte == (U8{34}) -> quoted = !quoted
-            byte == (U8{35}) && !quoted -> return String.from_bytes(raw.slice(0, index)) ?? line
+            byte == (U8{35}) && !quoted -> return String.from_bytes(raw.slice(0, index)) !! line
             else -> {}
         }
     }
@@ -142,7 +142,7 @@ cli_build_plugin_manifest_string: fn(value: String, field: String) -> String Bui
     if escaped {
         return Err(cli_build_plugin_error("plugin manifest field {field} ends with an escape"))
     }
-    Ok(String.from_bytes(out) ?? "")
+    Ok(String.from_bytes(out) !! "")
 }
 
 // A bracketed list of quoted build abilities, kept in canonical order.
@@ -151,12 +151,12 @@ cli_build_plugin_manifest_capabilities: fn(value: String) -> [BuildEffect] Build
         return Err(cli_build_plugin_error("plugin manifest abilities must be a list"))
     }
     raw: value.bytes()
-    inner: String.from_bytes(raw.slice(1, raw.len() - 1)) ?? ""
+    inner: String.from_bytes(raw.slice(1, raw.len() - 1)) !! ""
     ^capabilities: [BuildEffect]{}
     loop part in inner.split(",") {
         item: part.trim()
         if item == "" -> skip
-        name: cli_build_plugin_manifest_string(item.copy(), "abilities") ?? return Err(err)
+        name: cli_build_plugin_manifest_string(item.copy(), "abilities") !! return Err(err)
         capability: BuildEffect.parse(name) ?? return Err(cli_build_plugin_error("unknown build ability {name}"))
         if capabilities.contains(capability) -> skip
         ^index: capabilities.len()
@@ -180,7 +180,7 @@ cli_build_plugin_validate_component: fn(bytes: [U8]) BuildPluginPackageError! {
         if id > 13 {
             return Err(cli_build_plugin_error("plugin component uses unknown section id {id}"))
         }
-        length: cli_build_plugin_read_u32_leb(bytes, offset) ?? return Err(err)
+        length: cli_build_plugin_read_u32_leb(bytes, ^offset) !! return Err(err)
         end: offset + length
         if end > bytes.len() {
             return Err(cli_build_plugin_error("plugin component section is truncated"))
@@ -213,21 +213,21 @@ cli_build_plugin_read_u32_leb: fn(bytes: [U8], offset: ^Int) -> Int BuildPluginP
 // following a final link and checked again after opening, read with one byte of
 // headroom.
 cli_read_packaged_file_bounded: fn(path: String, label: String, limit: Int) -[FS]> [U8] BuildPluginPackageError! {
-    linked: files.lstat(path) ?? return Err(cli_build_plugin_error("could not stat plugin {label}: {err}"))
+    linked: files.lstat(path) !! return Err(cli_build_plugin_error("could not stat plugin {label}: {err}"))
     if linked.is_symlink || !linked.is_file {
         return Err(cli_build_plugin_error("plugin {label} must be a regular non-symlink file"))
     }
     if linked.size > limit {
         return Err(cli_build_plugin_error("plugin {label} exceeds {limit} bytes"))
     }
-    ^reader: files.open(path, links: .Refuse) ?? return Err(cli_build_plugin_error("could not read plugin {label}: {err}"))
-    opened: reader.stat() ?? return Err(cli_build_plugin_error("could not stat plugin {label}: {err}"))
+    ^reader: files.open(path, links: .Refuse) !! return Err(cli_build_plugin_error("could not read plugin {label}: {err}"))
+    opened: reader.stat() !! return Err(cli_build_plugin_error("could not stat plugin {label}: {err}"))
     if !opened.is_file {
         return Err(cli_build_plugin_error("plugin {label} must be a regular file"))
     }
     ^bytes: [U8]{}
     loop {
-        chunk: reader.read_bytes(65536) ?? return Err(cli_build_plugin_error("could not read plugin {label}: {err}"))
+        chunk: reader.read_bytes(65536) !! return Err(cli_build_plugin_error("could not read plugin {label}: {err}"))
         if chunk.len() == 0 -> break
         loop byte in chunk -> bytes.push(byte)
         if bytes.len() > limit {

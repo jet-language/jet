@@ -63,14 +63,14 @@ cli_cmd_lock: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time
         theme.error("`jetpack lock` needs the `diff` subcommand", "the unified `.jet/lock` is inspected through one read-only diff surface", "run `jetpack lock diff [--against <rev>]`")
         return EXIT_USAGE
     }
-    root: cli_project_root(cache, cli_current_dir())
-    current: cli_read_lock(root) ?? {
+    root: cli_project_root(^cache, cli_current_dir())
+    current: cli_read_lock(root) !! {
         theme.error("could not read the current lock", err.message(), "restore a valid `.jet/lock` and run the diff again")
         return EXIT_USAGE
     }
     requested: parsed.flags.lock_against ?? ""
     revision: if requested == "" -> "HEAD" else -> requested
-    against: cli_read_lock_at_revision(root, revision) ?? {
+    against: cli_read_lock_at_revision(root, revision) !! {
         theme.error("could not read the lock at the requested revision", err.message(), "use a commit, tag, or revision that contains `.jet/lock`")
         return EXIT_USAGE
     }
@@ -186,7 +186,7 @@ cli_output_size: fn(path: String?) -[FS]> Int? Never! {
 
 cli_read_lock: fn(root: String) -[FS]> LockFile CLIError! {
     path: files.join(root, UNIFIED_LOCK_FILE)
-    raw: files.read(path) ?? return Err(CLIError.Other("`{path}`: {err}"))
+    raw: files.read(path) !! return Err(CLIError.Other("`{path}`: {err}"))
     if pkg_lock_parse(raw) == {
         .Ok(lock) -> Ok(lock)
         .Err(error) -> Err(CLIError.Other("`{path}`: {error.message()}"))
@@ -207,12 +207,12 @@ cli_read_lock_at_revision: fn(root: String, revision: String) -[FS, Env, Exec, T
     if !cli_valid_revision(revision) {
         return Err(CLIError.Other("invalid git revision `{revision}`"))
     }
-    commit_receipt: process.cmd([String]{"git", "-C", root, "rev-parse", "--verify", "--end-of-options", "{revision}^{{commit}}"}).stdout(.Capture).stderr(.Capture).run() ?? return Err(CLIError.Other("could not run git: {err}"))
+    commit_receipt: process.cmd([String]{"git", "-C", root, "rev-parse", "--verify", "--end-of-options", "{revision}^{{commit}}"}).stdout(.Capture).stderr(.Capture).run() !! return Err(CLIError.Other("could not run git: {err}"))
     if !commit_receipt.success {
         return Err(CLIError.Other(cli_command_error("git rev-parse", commit_receipt)))
     }
     commit: commit_receipt.output.trim()
-    lock_receipt: process.cmd([String]{"git", "-C", root, "show", "--format=", "--no-ext-diff", "{commit}:{UNIFIED_LOCK_FILE}"}).stdout(.Capture).stderr(.Capture).run() ?? return Err(CLIError.Other("could not run git: {err}"))
+    lock_receipt: process.cmd([String]{"git", "-C", root, "show", "--format=", "--no-ext-diff", "{commit}:{UNIFIED_LOCK_FILE}"}).stdout(.Capture).stderr(.Capture).run() !! return Err(CLIError.Other("could not run git: {err}"))
     if !lock_receipt.success {
         return Err(CLIError.Other(cli_command_error("git show", lock_receipt)))
     }

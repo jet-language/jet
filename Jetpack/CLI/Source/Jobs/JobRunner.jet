@@ -11,11 +11,11 @@ use {
 
 // `jet run <entry> -- <name> <job-args>`.
 cli_run_project_job: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed, roots: HangarRoots, project_dir: String, entry: String, job: String) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Int Never! {
-    cli_run_project_job_with_mode(verification, cache, theme, parsed, roots, project_dir, entry, job, false, false)
+    cli_run_project_job_with_mode(verification, ^cache, theme, parsed, roots, project_dir, entry, job, false, false)
 }
 
 cli_run_project_job_with_mode: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed, roots: HangarRoots, project_dir: String, entry: String, job: String, clean: Bool, silent: Bool) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Int Never! {
-    registry: cli_checked_project_job_registry(entry) ?? {
+    registry: cli_checked_project_job_registry(entry) !! {
         loop diagnostic in err.diagnostics {
             theme.error_coded(diagnostic.code, diagnostic.what, diagnostic.why, diagnostic.fix)
         }
@@ -36,7 +36,7 @@ cli_run_project_job_with_mode: fn(verification: StoreVerification, cache: ^Works
             return EXIT_USAGE
         }
     }
-    closure: registry.dependency_closure(job) ?? {
+    closure: registry.dependency_closure(job) !! {
         theme.error_coded("E1331", "job `{job}` has an invalid dependency graph", err.message, "correct the #Job `after` declarations, then rerun the job.")
         return EXIT_USAGE
     }
@@ -45,7 +45,7 @@ cli_run_project_job_with_mode: fn(verification: StoreVerification, cache: ^Works
             if !metadata.packages.contains(package) -> metadata.packages.push(package)
         }
     }
-    cli_run_project_job_leaf(verification, cache, theme, parsed, roots, project_dir, entry, job, clean, silent, metadata)
+    cli_run_project_job_leaf(verification, ^cache, theme, parsed, roots, project_dir, entry, job, clean, silent, metadata)
 }
 
 // Report a `CliError` from a helper as the command's exit code. A helper's
@@ -71,11 +71,11 @@ cli_run_project_job_leaf: fn(verification: StoreVerification, cache: ^WorkspaceD
     has_env: files.is_file(EnvFile.path_in(project_dir))
     ^plan: RunPlan.empty(cli_current_dir(), cli_builtin_table())
     if has_env {
-        plan = cli_load_project_plan_with_selections(cache, theme, parsed.flags.preset, parsed.flags.environment) ?? return cli_exit_for(theme, err)
+        plan = cli_load_project_plan_with_selections(^cache, theme, parsed.flags.preset, parsed.flags.environment) !! return cli_exit_for(theme, err)
     }
-    cli_apply_locked_channels(theme, project_dir, plan.table, parsed.flags) ?? return cli_exit_for(theme, err)
+    cli_apply_locked_channels(theme, project_dir, ^plan.table, parsed.flags) !! return cli_exit_for(theme, err)
     loop raw in metadata.packages {
-        spec: RefSpec.classify_in(raw, plan.table) ?? {
+        spec: RefSpec.classify_in(raw, plan.table) !! {
             cli_ref_error(theme, err)
             return EXIT_USAGE
         }
@@ -88,17 +88,17 @@ cli_run_project_job_leaf: fn(verification: StoreVerification, cache: ^WorkspaceD
     if trust_gate_with_environment(theme, trust_store_path(), project_dir, plan.refs, plan.table, plan.secrets, plan.environment, parsed.flags.trust) == .Val(code) {
         return code
     }
-    cli_validate_declared_secrets(theme, project_dir, plan.secrets, plan.environment.active_environment) ?? return cli_exit_for(theme, err)
+    cli_validate_declared_secrets(theme, project_dir, plan.secrets, plan.environment.active_environment) !! return cli_exit_for(theme, err)
     ^env: cli_empty_job_env()
     if has_env || plan.refs.len() > 0 {
-        env = cli_compose_env(verification, theme, roots, parsed.flags, plan) ?? return cli_exit_for(theme, err)
+        env = cli_compose_env(verification, theme, roots, parsed.flags, plan) !! return cli_exit_for(theme, err)
     }
     loop limit in metadata.limits -> env.vars[cli_task_limit_env_name(limit.key)] = limit.value
     ^task_args: cli_tail(parsed.positional, 1)
     if parsed.command == .Val(command) {
         loop arg in command -> task_args.push(arg.copy())
     }
-    job_cwd: cli_job_path(project_dir, metadata.cwd, "cwd", false) ?? {
+    job_cwd: cli_job_path(project_dir, metadata.cwd, "cwd", false) !! {
         theme.error_coded("E1330", "job `{job}` has an unsafe cwd", err.message(), "use a project-relative path without `..`.")
         return EXIT_USAGE
     }
@@ -118,21 +118,21 @@ cli_run_project_job_leaf: fn(verification: StoreVerification, cache: ^WorkspaceD
             )
             return EXIT_USAGE
         }
-        cli_validate_cached_job_metadata(project_dir, metadata) ?? {
+        cli_validate_cached_job_metadata(project_dir, metadata) !! {
             theme.error_coded("E1330", "job `{job}` has unsafe cache declarations", err.message(), "declare every project input and keep cached outputs separate from inputs, or use `cache: .Uncached`.")
             return EXIT_USAGE
         }
-        cli_validate_cached_job_environment(plan, env) ?? {
+        cli_validate_cached_job_environment(plan, env) !! {
             theme.error_coded("E1330", "job `{job}` has an unsafe cached environment", err.message(), "remove secret-bearing environment inputs, or use `cache: .Uncached`.")
             return EXIT_USAGE
         }
-        compiler: cli_resolve_job_compiler(env) ?? {
+        compiler: cli_resolve_job_compiler(^env) !! {
             theme.error_coded("E1330", "job `{job}` cannot resolve its compiler", err.message(), "make the compiler named by the job environment available, or use `cache: .Uncached`.")
             return EXIT_USAGE
         }
         jet_binary = compiler.program
         environment_hash: cli_task_environment_hash_with_env(plan.refs, plan.table, plan.secrets, plan.environment, env)
-        key: cli_task_cache_key(project_dir, entry, job, compiler.build, metadata, task_args, plan.refs, plan.table, environment_hash) ?? {
+        key: cli_task_cache_key(project_dir, entry, job, compiler.build, metadata, task_args, plan.refs, plan.table, environment_hash) !! {
             theme.error_coded("E1330", "job `{job}` has invalid cache inputs or outputs", err.message(), "use existing project-relative input and output paths.")
             return EXIT_USAGE
         }
@@ -154,7 +154,7 @@ cli_run_project_job_leaf: fn(verification: StoreVerification, cache: ^WorkspaceD
         // A strict cache key must describe the complete job environment, so
         // cached jobs run in the clean composed environment whose values are
         // in the key rather than inheriting host variables.
-        code = cli_run_job_with_access_trace(env, argv, project_dir, true, silent, trace_path) ?? {
+        code = cli_run_job_with_access_trace(^env, argv, project_dir, true, silent, trace_path) !! {
             theme.error_coded("E1330", "job `{job}` cannot prove strict cache access", err.message(), "run the cached job on a host with file-access tracing, or use `cache: .Uncached`.")
             return EXIT_USAGE
         }
@@ -199,7 +199,7 @@ cli_run_project_job_leaf: fn(verification: StoreVerification, cache: ^WorkspaceD
             )
             return EXIT_USER_ERROR
         }
-        cli_write_job_cache(project_dir, roots, metadata, key) ?? {
+        cli_write_job_cache(project_dir, roots, metadata, key) !! {
             theme.error("job completed but its cache record could not be written", err.message(), "fix permissions for `.jet/jobs` or the Jet state directory, then rerun the job.")
             return EXIT_USER_ERROR
         }
@@ -229,27 +229,27 @@ cli_resolve_job_compiler: fn(env: ^ShellEnv) -[FS, Env, Rand]> JobCompiler CLIEr
             .Err(error) -> return Err(CLIError.Other("{error}"))
         }
     }
-    path: cli_resolve_executable_path(requested)
-    build: foundation_sha256_file_hex(path) ?? return Err(CLIError.Other("couldn't hash compiler `{path}`: {err}"))
+    path: cli_resolve_executable_path(requested)!
+    build: foundation_sha256_file_hex(path) !! return Err(CLIError.Other("couldn't hash compiler `{path}`: {err}"))
     Ok(JobCompiler{program: path, build: build})
 }
 
 cli_resolve_executable_path: fn(program: String) -[FS, Env]> String CLIError! {
     search: sys.get("PATH") ?? return Err(CLIError.Other("couldn't resolve executable `{program}`: PATH is unavailable"))
-    cli_resolve_executable_path_in(program, search)
+    cli_resolve_executable_path_in(program, search)!
 }
 
 // An absolute or multi-component program is canonicalized; a bare name is
 // the first regular file along `search`.
 cli_resolve_executable_path_in: fn(program: String, search: String) -[FS, Env]> String CLIError! {
     if files.is_abs(program) || program.contains("/") {
-        resolved: files.canonicalize(program) ?? return Err(CLIError.Other("couldn't resolve executable `{program}`: {err}"))
+        resolved: files.canonicalize(program) !! return Err(CLIError.Other("couldn't resolve executable `{program}`: {err}"))
         return Ok(resolved)
     }
     loop directory in search.split(sys.pathsep()) {
         candidate: files.join(directory, program)
         if files.is_file(candidate) {
-            resolved: files.canonicalize(candidate) ?? return Err(CLIError.Other("couldn't resolve executable `{program}`: {err}"))
+            resolved: files.canonicalize(candidate) !! return Err(CLIError.Other("couldn't resolve executable `{program}`: {err}"))
             return Ok(resolved)
         }
     }
@@ -320,7 +320,7 @@ cli_job_path: fn(project_dir: String, raw: String?, field: String, allow_missing
     if files.is_abs(relative) || relative.split("/").to_list().contains("..") {
         return Err(CLIError.Other("job {field} `{relative}` must stay inside the project"))
     }
-    root: files.canonicalize(project_dir) ?? return Err(CLIError.Other("couldn't resolve project root: {err}"))
+    root: files.canonicalize(project_dir) !! return Err(CLIError.Other("couldn't resolve project root: {err}"))
     candidate: files.join(project_dir, relative)
     exists: files.exists(candidate)
     if !allow_missing && !exists {
@@ -328,11 +328,11 @@ cli_job_path: fn(project_dir: String, raw: String?, field: String, allow_missing
     }
     ^resolved: ""
     if exists {
-        resolved = files.canonicalize(candidate) ?? return Err(CLIError.Other("couldn't resolve job {field} `{relative}`: {err}"))
+        resolved = files.canonicalize(candidate) !! return Err(CLIError.Other("couldn't resolve job {field} `{relative}`: {err}"))
     } else {
         name: files.basename(candidate)
         if name == "" -> return Err(CLIError.Other("job {field} `{relative}` has no file name"))
-        parent: files.canonicalize(files.dirname(candidate)) ?? return Err(CLIError.Other("couldn't resolve job {field} parent: {err}"))
+        parent: files.canonicalize(files.dirname(candidate)) !! return Err(CLIError.Other("couldn't resolve job {field} parent: {err}"))
         resolved = files.join(parent, name)
     }
     if !cli_path_starts_with(resolved, root) {

@@ -64,11 +64,11 @@ impl ProviderFactReport {
             }
         }
         meta_fields: meta ?? [String:Dyn]{}
-        top_name: provider_nix_string_field(object, "name", "name", losses)
-        pname: provider_nix_string_field(object, "pname", "pname", losses)
-        package: provider_nix_string_field(object, "package", "package", losses)
-        meta_name: if meta == None -> None else -> provider_nix_string_field(meta_fields, "name", "meta.name", losses)
-        provider_nix_conflicting_values(conflicts, "Nix metadata declares conflicting package names", [{label: String, value: String?}]{{label: "pname", value: pname}, {label: "package", value: package}, {label: "meta.name", value: meta_name}})
+        top_name: provider_nix_string_field(object, "name", "name", ^losses)
+        pname: provider_nix_string_field(object, "pname", "pname", ^losses)
+        package: provider_nix_string_field(object, "package", "package", ^losses)
+        meta_name: if meta == None -> None else -> provider_nix_string_field(meta_fields, "name", "meta.name", ^losses)
+        provider_nix_conflicting_values(^conflicts, "Nix metadata declares conflicting package names", [{label: String, value: String?}]{{label: "pname", value: pname}, {label: "package", value: package}, {label: "meta.name", value: meta_name}})
         if top_name != None && pname != None {
             top: top_name
             short: pname
@@ -76,14 +76,14 @@ impl ProviderFactReport {
                 conflicts.push("Nix metadata declares conflicting package names: name={top} disagrees with pname={short}")
             }
         }
-        top_version: provider_nix_string_field(object, "version", "version", losses)
-        meta_version: if meta == None -> None else -> provider_nix_string_field(meta_fields, "version", "meta.version", losses)
-        provider_nix_conflicting_values(conflicts, "Nix metadata declares conflicting package versions", [{label: String, value: String?}]{{label: "version", value: top_version}, {label: "meta.version", value: meta_version}})
-        ^drv_path: provider_nix_string_field(object, "drvPath", "drvPath", losses)
+        top_version: provider_nix_string_field(object, "version", "version", ^losses)
+        meta_version: if meta == None -> None else -> provider_nix_string_field(meta_fields, "version", "meta.version", ^losses)
+        provider_nix_conflicting_values(^conflicts, "Nix metadata declares conflicting package versions", [{label: String, value: String?}]{{label: "version", value: top_version}, {label: "meta.version", value: meta_version}})
+        ^drv_path: provider_nix_string_field(object, "drvPath", "drvPath", ^losses)
         if drv_path == None {
-            drv_path = provider_nix_string_field(object, "derivationPath", "derivationPath", losses)
+            drv_path = provider_nix_string_field(object, "derivationPath", "derivationPath", ^losses)
         }
-        output_path: provider_nix_output_path(object, losses)
+        output_path: provider_nix_output_path(object, ^losses)
         identity_path: provider_graph_either(output_path, drv_path)
         path_identity: if identity_path == {
             .Val(path) -> provider_nix_path_identity(path)
@@ -107,21 +107,21 @@ impl ProviderFactReport {
             version = provider_nix_version_suffix(top_name, facts.name)
         }
         facts.version = version ?? ""
-        top_hash: provider_nix_hash_field(object, losses)
+        top_hash: provider_nix_hash_field(object, ^losses)
         ^output_hash: String?{None}
         outputs: pkg_json_object(object.get("outputs") ?? Dyn.Null) ?? [String:Dyn]{}
         if pkg_json_object(provider_graph_either(outputs.get("out"), outputs.get("bin")) ?? Dyn.Null) == {
             .Val(output) -> {
                 hash_keys: [String]{"narHash", "outputHash", "hash", "sha256"}
                 loop key in hash_keys {
-                    found: provider_nix_string_field(output, key, "outputs.out.{key}", losses) ?? skip
+                    found: provider_nix_string_field(output, key, "outputs.out.{key}", ^losses) ?? skip
                     output_hash = Val(found)
                     break
                 }
             }
             .None -> {}
         }
-        provider_nix_conflicting_values(conflicts, "Nix metadata declares conflicting integrity hashes", [{label: String, value: String?}]{{label: "native", value: top_hash}, {label: "outputs.out", value: output_hash}})
+        provider_nix_conflicting_values(^conflicts, "Nix metadata declares conflicting integrity hashes", [{label: String, value: String?}]{{label: "native", value: top_hash}, {label: "outputs.out", value: output_hash}})
         facts.integrity_hash = provider_graph_either(top_hash, output_hash) ?? ""
         dependency_fields: [{field: String, kind: String}]{
             {field: "dependencies", kind: "runtime"},
@@ -134,13 +134,13 @@ impl ProviderFactReport {
             {field: "checkInputs", kind: "check"},
             {field: "inputDrvs", kind: "input"},
         }
-        provider_nix_dependencies(facts, object, losses, dependency_fields)
-        provider_nix_hooks(facts, object, losses)
-        provider_nix_variants(facts, object, meta, losses)
-        provider_nix_license(facts, object, meta, losses)
-        provider_nix_signatures(facts, object, losses)
-        provider_nix_advisories(facts, object, meta, losses)
-        provider_nix_sources(facts, object, locked, drv_path)
+        provider_nix_dependencies(^facts, object, ^losses, dependency_fields)
+        provider_nix_hooks(^facts, object, ^losses)
+        provider_nix_variants(^facts, object, meta, ^losses)
+        provider_nix_license(^facts, object, meta, ^losses)
+        provider_nix_signatures(^facts, object, ^losses)
+        provider_nix_advisories(^facts, object, meta, ^losses)
+        provider_nix_sources(^facts, object, locked, drv_path)
         if object.get("nodes") == {
             .Val(raw_nodes) -> {
                 if pkg_json_object(raw_nodes) == {
@@ -273,7 +273,7 @@ provider_nix_output_path: fn(object: [String:Dyn], losses: ^[String]) -> String?
         return None
     }
     key: if outputs.has_key("out") -> "out" else -> "bin"
-    provider_nix_string_field(outputs, key, "outputs.{key}", losses)
+    provider_nix_string_field(outputs, key, "outputs.{key}", ^losses)
 }
 
 // The first declared top-level content hash, which must be an exact digest.
@@ -281,7 +281,7 @@ provider_nix_hash_field: fn(object: [String:Dyn], losses: ^[String]) -> String? 
     keys: [String]{"narHash", "outputHash", "hash", "sha256", "contentHash"}
     loop key in keys {
         if !object.has_key(key) -> skip
-        hash: provider_nix_string_field(object, key, key, losses)
+        hash: provider_nix_string_field(object, key, key, ^losses)
         if hash == {
             .Val(digest) -> {
                 if !provider_graph_exact_digest(digest) {
@@ -371,7 +371,7 @@ provider_nix_dependencies: fn(facts: ^MetadataFacts, object: [String:Dyn], losse
     loop entry in fields {
         value: object.get(entry.field) ?? skip
         facts.add_typed_json("provider.nix.dependency.{entry.kind}", value)
-        values: provider_nix_dependency_values(value, losses, entry.field)
+        values: provider_nix_dependency_values(value, ^losses, entry.field)
         loop item in values {
             if entry.kind == {
                 "runtime" | "propagated" -> facts.dependencies.push(item)
@@ -406,7 +406,7 @@ provider_nix_variants: fn(facts: ^MetadataFacts, object: [String:Dyn], meta: [St
     loop key in keys {
         value: object.get(key) ?? skip
         facts.add_typed_json("provider.nix.variant.{key}", value)
-        loop platform in provider_nix_string_list_value(value, key, losses) {
+        loop platform in provider_nix_string_list_value(value, key, ^losses) {
             facts.platforms.push(platform)
         }
     }
@@ -415,7 +415,7 @@ provider_nix_variants: fn(facts: ^MetadataFacts, object: [String:Dyn], meta: [St
             if fields.get("platforms") == {
                 .Val(value) -> {
                     facts.add_typed_json("provider.nix.variant.meta.platforms", value)
-                    loop platform in provider_nix_string_list_value(value, "meta.platforms", losses) {
+                    loop platform in provider_nix_string_list_value(value, "meta.platforms", ^losses) {
                         facts.platforms.push(platform)
                     }
                 }
@@ -481,7 +481,7 @@ provider_nix_signatures: fn(facts: ^MetadataFacts, object: [String:Dyn], losses:
     loop key in keys {
         value: object.get(key) ?? skip
         facts.add_typed_json("provider.nix.signature.{key}", value)
-        loop root in provider_nix_string_list_value(value, key, losses) {
+        loop root in provider_nix_string_list_value(value, key, ^losses) {
             facts.trust_roots.push(root)
         }
     }

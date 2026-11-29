@@ -44,7 +44,7 @@ ClosureJournalEntry: struct {
 }
 
 store_load_graph: fn(verification: StoreVerification, roots: HangarRoots) -> ClosureGraph StoreError! {
-    store_load_graph_mode(verification, roots, false)
+    store_load_graph_mode(verification, roots, false)!
 }
 
 // Refuse a journal that still holds an incomplete transaction.
@@ -67,32 +67,32 @@ store_journal_refuse_partial: fn(roots: HangarRoots) -> Bool StoreError! {
 // Validate committed closure state without locking, replaying, compacting,
 // or repairing its package projection.
 store_closure_graph_read_only: fn(verification: StoreVerification, roots: HangarRoots) -> ClosureGraph StoreError! {
-    if !store_journal_refuse_partial(roots) -> return Ok(ClosureGraph.empty())
-    store_load_graph_mode(verification, roots, true)
+    if !store_journal_refuse_partial(roots)! -> return Ok(ClosureGraph.empty())
+    store_load_graph_mode(verification, roots, true)!
 }
 
 // Read the closure structure without taking a lock or replaying a journal.
 // Store proofs may be unavailable, but an explanation must never repair the
 // projection merely to describe that loss.
 store_closure_graph_structure_read_only: fn(verification: StoreVerification, roots: HangarRoots) -> ClosureGraph StoreError! {
-    if !store_journal_refuse_partial(roots) -> return Ok(ClosureGraph.empty())
-    store_load_graph_structure_mode(verification, roots, true)
+    if !store_journal_refuse_partial(roots)! -> return Ok(ClosureGraph.empty())
+    store_load_graph_structure_mode(verification, roots, true)!
 }
 
 // The cleanup/lifecycle inputs: every closure object digest and the closure
 // head (a digest over every journal transaction). Each call recomputes it.
 store_lifecycle_inputs_unlocked: fn(verification: StoreVerification, roots: HangarRoots) -> {known: [String], closure_head: String} StoreError! {
-    _: store_recover_closure_journal_unlocked(verification, roots)
-    graph: store_load_graph_mode(verification, roots, true)
-    ^paths: store_journal_transaction_paths(store_journal_dir(roots))
+    _: store_recover_closure_journal_unlocked(verification, roots)!
+    graph: store_load_graph_mode(verification, roots, true)!
+    ^paths: store_journal_transaction_paths(store_journal_dir(roots))!
     paths.sort()
     ^canonical: "jet-closure-head-v1".bytes()
     canonical.push(U8{0})
     loop path in paths {
         name: files.basename(path)
-        bytes: files.read_bytes(path)
-        store_push_frame(canonical, name.bytes())
-        store_push_frame(canonical, bytes)
+        bytes: files.read_bytes(path)!
+        store_push_frame(^canonical, name.bytes())
+        store_push_frame(^canonical, bytes)
     }
     ^known: graph.objects.keys().to_list()
     known.sort()
@@ -100,16 +100,16 @@ store_lifecycle_inputs_unlocked: fn(verification: StoreVerification, roots: Hang
 }
 
 store_load_graph_mode: fn(verification: StoreVerification, roots: HangarRoots, allow_legacy: Bool) -> ClosureGraph StoreError! {
-    store_load_graph_mode_with_proofs(verification, roots, allow_legacy, true)
+    store_load_graph_mode_with_proofs(verification, roots, allow_legacy, true)!
 }
 
 store_load_graph_structure_mode: fn(verification: StoreVerification, roots: HangarRoots, allow_legacy: Bool) -> ClosureGraph StoreError! {
-    store_load_graph_mode_with_proofs(verification, roots, allow_legacy, false)
+    store_load_graph_mode_with_proofs(verification, roots, allow_legacy, false)!
 }
 
 store_load_graph_mode_with_proofs: fn(verification: StoreVerification, roots: HangarRoots, allow_legacy: Bool, validate_store_proofs: Bool) -> ClosureGraph StoreError! {
     journal: store_journal_dir(roots)
-    entries: files.list_dir(journal) ?? return Ok(ClosureGraph.empty())
+    entries: files.list_dir(journal) !! return Ok(ClosureGraph.empty())
     ^paths: [String]{}
     loop entry in entries {
         if !entry.name.ends_with(STORE_JOURNAL_TXN_SUFFIX) -> skip
@@ -121,13 +121,13 @@ store_load_graph_mode_with_proofs: fn(verification: StoreVerification, roots: Ha
     paths.sort()
     ^graph: ClosureGraph.empty()
     loop path in paths {
-        entry: store_parse_journal_entry(files.read(path)) ?? return Err(StoreError.InvalidData("closure journal `{path}`: {err.message()}"))
-        store_apply_entry(graph, entry) ?? return Err(StoreError.InvalidData(err.message()))
-        store_validate_applied_entry(roots, graph, entry, allow_legacy) ?? return Err(StoreError.InvalidData(err.message()))
+        entry: store_parse_journal_entry(files.read(path)!) !! return Err(StoreError.InvalidData("closure journal `{path}`: {err.message()}"))
+        store_apply_entry(^graph, entry) !! return Err(StoreError.InvalidData(err.message()))
+        store_validate_applied_entry(roots, graph, entry, allow_legacy) !! return Err(StoreError.InvalidData(err.message()))
     }
-    store_validate_graph_structure_mode(roots, graph, allow_legacy) ?? return Err(StoreError.InvalidData(err.message()))
+    store_validate_graph_structure_mode(roots, graph, allow_legacy) !! return Err(StoreError.InvalidData(err.message()))
     if validate_store_proofs {
-        store_validate_graph_store_proofs(verification, roots, graph, allow_legacy) ?? return Err(StoreError.InvalidData(err.message()))
+        store_validate_graph_store_proofs(verification, roots, graph, allow_legacy) !! return Err(StoreError.InvalidData(err.message()))
     }
     Ok(graph)
 }
@@ -186,9 +186,9 @@ store_apply_entry: fn(graph: ^ClosureGraph, entry: ClosureJournalEntry) StoreErr
         }
     }
     ^actions: [String:CanonicalActionRecord]{}
-    loop record in graph.sorted_records() -> store_merge_action_record(actions, record)
+    loop record in graph.sorted_records() -> store_merge_action_record(^actions, record)!
     loop record in entry.records {
-        store_merge_action_record(actions, record)
+        store_merge_action_record(^actions, record)!
         ^remaining: [String]{}
         loop id in graph.deleted_records {
             if id != record.id -> remaining.push(id.copy())
@@ -200,12 +200,12 @@ store_apply_entry: fn(graph: ^ClosureGraph, entry: ClosureJournalEntry) StoreErr
 
 // Test seam: full structure and store-proof validation.
 store_validate_graph: fn(verification: StoreVerification, roots: HangarRoots, graph: ClosureGraph) StoreError! {
-    store_validate_graph_mode(verification, roots, graph, false)
+    store_validate_graph_mode(verification, roots, graph, false)!
 }
 
 store_validate_graph_mode: fn(verification: StoreVerification, roots: HangarRoots, graph: ClosureGraph, allow_legacy: Bool) StoreError! {
-    store_validate_graph_structure_mode(roots, graph, allow_legacy)
-    store_validate_graph_store_proofs(verification, roots, graph, allow_legacy)
+    store_validate_graph_structure_mode(roots, graph, allow_legacy)!
+    store_validate_graph_store_proofs(verification, roots, graph, allow_legacy)!
 }
 
 // Shared per-object descriptor checks of full and incremental validation.
@@ -242,9 +242,9 @@ store_validate_record_shape: fn(roots: HangarRoots, graph: ClosureGraph, record:
     if allow_legacy && legacy {
         return
     }
-    ProducerRecord.decode(record.producer_record) ?? return Err(StoreError.Other("closure record `{id}` has invalid producer record: {err.message()}"))
+    ProducerRecord.decode(record.producer_record) !! return Err(StoreError.Other("closure record `{id}` has invalid producer record: {err.message()}"))
     meta: pkg_parse_meta(record.package_meta) ?? return Err(StoreError.Other("closure record `{id}` has invalid package metadata"))
-    store_validate_receipt_projection(roots, id, meta, allow_legacy)
+    store_validate_receipt_projection(roots, id, meta, allow_legacy)!
     if record.action_key != store_entry_action_key(store_entry_from_meta(id, meta)) {
         return Err(StoreError.Other("closure record `{id}` action key disagrees with package metadata"))
     }
@@ -263,7 +263,7 @@ store_validate_graph_structure_mode: fn(roots: HangarRoots, graph: ClosureGraph,
         if digest == "" || digest != object.digest || object.path == "" {
             return Err(StoreError.Other("invalid closure object descriptor `{digest}`"))
         }
-        store_validate_object_descriptor(hangar, digest, object)
+        store_validate_object_descriptor(hangar, digest, object)!
     }
     loop id in graph.deleted_records {
         if id == "" || graph.records.has_key(id) {
@@ -275,15 +275,15 @@ store_validate_graph_structure_mode: fn(roots: HangarRoots, graph: ClosureGraph,
         if record.id == "" || record.action_key == "" {
             return Err(StoreError.Other("invalid closure record `{record.id}`"))
         }
-        store_validate_record_shape(roots, graph, record, allow_legacy)
-        store_merge_action_record(actions, record)
+        store_validate_record_shape(roots, graph, record, allow_legacy)!
+        store_merge_action_record(^actions, record)!
     }
-    store_validate_universe_isolation(graph, allow_legacy)
+    store_validate_universe_isolation(graph, allow_legacy)!
 }
 
 store_validate_applied_entry: fn(roots: HangarRoots, graph: ClosureGraph, entry: ClosureJournalEntry, allow_legacy: Bool) StoreError! {
     if entry.kind == ClosureJournalKind.Snapshot {
-        return store_validate_graph_structure_mode(roots, graph, allow_legacy)
+        return store_validate_graph_structure_mode(roots, graph, allow_legacy)!
     }
     hangar: roots.hangar_dir()
     loop id in entry.deleted_records {
@@ -295,14 +295,14 @@ store_validate_applied_entry: fn(roots: HangarRoots, graph: ClosureGraph, entry:
         if object.digest == "" || object.path == "" {
             return Err(StoreError.Other("invalid closure object descriptor `{object.digest}`"))
         }
-        store_validate_object_descriptor(hangar, object.digest, object)
+        store_validate_object_descriptor(hangar, object.digest, object)!
     }
     loop record in entry.records {
         if record.id == "" || record.action_key == "" {
             return Err(StoreError.Other("invalid closure record `{record.id}`"))
         }
-        store_validate_record_shape(roots, graph, record, allow_legacy)
-        _: store_canonical_action_projection(record)
+        store_validate_record_shape(roots, graph, record, allow_legacy)!
+        _: store_canonical_action_projection(record)!
     }
 }
 
@@ -310,9 +310,9 @@ store_validate_graph_store_proofs: fn(verification: StoreVerification, roots: Ha
     loop record in graph.sorted_records() {
         if record.package_meta != "" {
             meta: pkg_parse_meta(record.package_meta) ?? return Err(StoreError.Other("closure record `{record.id}` has invalid package metadata"))
-            store_validate_receipt_projection(roots, record.id, meta, allow_legacy)
+            store_validate_receipt_projection(roots, record.id, meta, allow_legacy)!
         }
-        store_validate_record_store_proof(verification, roots, record, allow_legacy)
+        store_validate_record_store_proof(verification, roots, record, allow_legacy)!
     }
 }
 
@@ -354,7 +354,7 @@ store_validate_record_store_proof: fn(verification: StoreVerification, roots: Ha
     if (allow_legacy && legacy) || record.references.len() > 0 {
         return
     }
-    producer: ProducerRecord.decode(record.producer_record) ?? return Err(StoreError.Other("closure record `{record.id}` has invalid producer record: {err.message()}"))
+    producer: ProducerRecord.decode(record.producer_record) !! return Err(StoreError.Other("closure record `{record.id}` has invalid producer record: {err.message()}"))
     meta: pkg_parse_meta(record.package_meta) ?? return Err(StoreError.Other("closure record `{record.id}` has invalid package metadata"))
     if !store_validates_complete_closure(verification, roots, record, meta, producer) {
         return Err(StoreError.Other("closure record `{record.id}` has no dependency references or store-validated closure proof"))
@@ -368,11 +368,11 @@ store_valid_output_name: fn(name: String) -> Bool Never! {
 }
 
 store_merge_action_record: fn(actions: ^[String:CanonicalActionRecord], record: ClosureRecord) StoreError! {
-    projection: store_canonical_action_projection(record)
+    projection: store_canonical_action_projection(record)!
     if actions.get(record.action_key) == {
         .Val(existing) -> {
             ^action: existing
-            store_merge_action_projection(action, projection, record.action_key)
+            store_merge_action_projection(^action, projection, record.action_key)!
             actions[record.action_key] = action
         }
         .None -> actions[record.action_key] = projection
@@ -383,7 +383,7 @@ store_canonical_action_projection: fn(record: ClosureRecord) -> CanonicalActionR
     if record.producer_record == "" {
         return Ok(CanonicalActionRecord{outputs: record.outputs, references: record.references})
     }
-    producer: ProducerRecord.decode(record.producer_record) ?? return Err(StoreError.Other("closure record `{record.id}` has invalid producer record: {err.message()}"))
+    producer: ProducerRecord.decode(record.producer_record) !! return Err(StoreError.Other("closure record `{record.id}` has invalid producer record: {err.message()}"))
     ^outputs: [String:String]{}
     if {
         producer.provider == "nix" -> outputs = store_nix_action_outputs(producer, record)
@@ -453,8 +453,8 @@ store_validates_complete_closure: fn(verification: StoreVerification, roots: Han
             if !store_path_starts_with(output, "/nix/store") -> return false
             root: files.join(files.join(roots.hangar_dir(), record.id), STORE_NIX_GC_ROOT)
             if !files.exists(root) -> return false
-            rooted: files.canonicalize(root) ?? ""
-            resolved: files.canonicalize(output) ?? ""
+            rooted: files.canonicalize(root) !! ""
+            resolved: files.canonicalize(output) !! ""
             rooted == resolved
         }
         else -> false
@@ -462,7 +462,7 @@ store_validates_complete_closure: fn(verification: StoreVerification, roots: Han
 }
 
 store_rehashes_as_recorded: fn(verification: StoreVerification, roots: HangarRoots, meta: ParsedMeta, record: ClosureRecord) -> Bool Never! {
-    actual: store_try_entry_output_hash(verification, roots, store_entry_from_meta(record.id, meta)) ?? return false
+    actual: store_try_entry_output_hash(verification, roots, store_entry_from_meta(record.id, meta)) !! return false
     actual == record.primary
 }
 
@@ -490,33 +490,33 @@ store_entry_from_meta: fn(id: String, meta: ParsedMeta) -> StoreEntry Never! {
 
 store_append_entry: fn(roots: HangarRoots, entry: ClosureJournalEntry) -> String StoreError! {
     journal: store_journal_dir(roots)
-    store_journal_ensure_directory_durable(journal)
-    sequence: store_journal_next_sequence(journal)
-    store_journal_write_entry(journal, sequence, entry)
+    store_journal_ensure_directory_durable(journal)!
+    sequence: store_journal_next_sequence(journal)!
+    store_journal_write_entry(journal, sequence, entry)!
 }
 
 store_compact_if_needed: fn(verification: StoreVerification, roots: HangarRoots) StoreError! {
     journal: store_journal_dir(roots)
-    ^paths: store_journal_transaction_paths(journal)
+    ^paths: store_journal_transaction_paths(journal)!
     if paths.len() <= STORE_JOURNAL_COMPACT_AFTER {
         ^total_bytes: 0
         loop path in paths {
-            info: files.stat(path) ?? skip
+            info: files.stat(path) !! skip
             total_bytes += info.size
         }
         if paths.len() <= 1 || total_bytes <= STORE_JOURNAL_COMPACT_AFTER_BYTES {
             return
         }
     }
-    graph: store_load_graph_structure_mode(verification, roots, false)
+    graph: store_load_graph_structure_mode(verification, roots, false)!
     ^objects: [ClosureObject]{}
     loop digest in store_sorted_object_keys(graph.objects) -> objects.push(graph.objects[digest])
     snapshot: ClosureJournalEntry{kind: ClosureJournalKind.Snapshot, objects: objects, records: graph.sorted_records(), deleted_records: graph.deleted_records}
-    sequence: store_journal_next_sequence(journal)
-    _: store_journal_write_entry(journal, sequence, snapshot)
+    sequence: store_journal_next_sequence(journal)!
+    _: store_journal_write_entry(journal, sequence, snapshot)!
     paths.sort()
-    loop path in paths -> files.remove(path)
-    store_sync_store_directory(journal)
+    loop path in paths -> files.remove(path)!
+    store_sync_store_directory(journal)!
 }
 
 store_journal_write_entry: fn(journal: String, sequence: Int, entry: ClosureJournalEntry) -> String StoreError! {
@@ -525,10 +525,10 @@ store_journal_write_entry: fn(journal: String, sequence: Int, entry: ClosureJour
     stem: "{store_journal_pad_sequence(sequence)}-{pkg_bytes_text(checksum.bytes(), 0, 16)}"
     final_path: files.join(journal, "{stem}.txn")
     partial: files.join(journal, "{stem}.partial")
-    files.write(partial, "{text}checksum\t{checksum}\n")
-    files.fsync(partial)
-    files.rename(partial, final_path)
-    store_sync_store_directory(journal)
+    files.write(partial, "{text}checksum\t{checksum}\n")!
+    files.fsync(partial)!
+    files.rename(partial, final_path)!
+    store_sync_store_directory(journal)!
     Ok(final_path)
 }
 
@@ -540,7 +540,7 @@ store_journal_pad_sequence: fn(sequence: Int) -> String Never! {
 
 store_materialize_package_record: fn(roots: HangarRoots, record: ClosureRecord) -> Bool StoreError! {
     dir: files.join(roots.hangar_dir(), record.id)
-    files.create_dir_all(dir)
+    files.create_dir_all(dir)!
     path: files.join(dir, "meta.json")
     if files.read(path) == {
         .Ok(current) -> {
@@ -549,10 +549,10 @@ store_materialize_package_record: fn(roots: HangarRoots, record: ClosureRecord) 
         .Err(_) -> {}
     }
     tmp: files.join(dir, "meta.json.{process.current_pid()}.partial")
-    files.write(tmp, record.package_meta)
-    files.fsync(tmp)
-    files.rename(tmp, path)
-    store_sync_store_directory(dir)
+    files.write(tmp, record.package_meta)!
+    files.fsync(tmp)!
+    files.rename(tmp, path)!
+    store_sync_store_directory(dir)!
     Ok(true)
 }
 
@@ -560,8 +560,8 @@ store_remove_package_record: fn(roots: HangarRoots, id: String) -> Bool StoreErr
     dir: files.join(roots.hangar_dir(), id)
     path: files.join(dir, "meta.json")
     if !files.exists(path) -> return Ok(false)
-    files.remove(path)
-    store_sync_store_directory(dir)
+    files.remove(path)!
+    store_sync_store_directory(dir)!
     Ok(true)
 }
 
@@ -622,37 +622,37 @@ store_parse_journal_entry: fn(raw: String) -> ClosureJournalEntry StoreError! {
                 if objects.len() >= STORE_MAX_CLOSURE_OBJECTS {
                     return Err(StoreError.Other("closure transaction exceeds {STORE_MAX_CLOSURE_OBJECTS} objects"))
                 }
-                objects.push(ClosureObject{digest: store_journal_unhex(fields[1]), path: store_journal_unhex(fields[2]), external: fields[3] == "1"})
+                objects.push(ClosureObject{digest: store_journal_unhex(fields[1])!, path: store_journal_unhex(fields[2])!, external: fields[3] == "1"})
             }
             field_kind == "record" && (fields.len() == 6 || fields.len() == 4) -> {
-                id: store_journal_unhex(fields[1])
+                id: store_journal_unhex(fields[1])!
                 if records.has_key(id) {
                     return Err(StoreError.Other("duplicate closure record `{id}`"))
                 }
                 if records.len() >= STORE_MAX_CLOSURE_RECORDS {
                     return Err(StoreError.Other("closure transaction exceeds {STORE_MAX_CLOSURE_RECORDS} records"))
                 }
-                primary: store_journal_unhex(fields[2])
-                action_key: store_journal_unhex(fields[3])
-                producer_record: if fields.len() == 6 -> store_journal_unhex(fields[4]) else -> ""
-                package_meta: if fields.len() == 6 -> store_journal_unhex(fields[5]) else -> ""
+                primary: store_journal_unhex(fields[2])!
+                action_key: store_journal_unhex(fields[3])!
+                producer_record: if fields.len() == 6 -> store_journal_unhex(fields[4])! else -> ""
+                package_meta: if fields.len() == 6 -> store_journal_unhex(fields[5])! else -> ""
                 records[id] = ClosureRecord{id: id, primary: primary, action_key: action_key, outputs: [String:String]{}, references: [String]{}, producer_record: producer_record, package_meta: package_meta}
             }
             field_kind == "output" && fields.len() == 4 -> {
-                id: store_journal_unhex(fields[1])
+                id: store_journal_unhex(fields[1])!
                 ^record: records.get(id) ?? return Err(StoreError.Other("output precedes record `{id}`"))
-                name: store_journal_unhex(fields[2])
+                name: store_journal_unhex(fields[2])!
                 if record.outputs.has_key(name) {
                     return Err(StoreError.Other("duplicate output `{name}` in closure record `{id}`"))
                 }
-                record.outputs[name] = store_journal_unhex(fields[3])
+                record.outputs[name] = store_journal_unhex(fields[3])!
                 records[id] = record
             }
             field_kind == "reference" && fields.len() == 3 -> {
-                id: store_journal_unhex(fields[1])
+                id: store_journal_unhex(fields[1])!
                 ^record: records.get(id) ?? return Err(StoreError.Other("reference precedes record `{id}`"))
                 ^references: record.references.copy()
-                references.push(store_journal_unhex(fields[2]))
+                references.push(store_journal_unhex(fields[2])!)
                 record.references = store_sorted_unique(references)
                 records[id] = record
             }
@@ -660,7 +660,7 @@ store_parse_journal_entry: fn(raw: String) -> ClosureJournalEntry StoreError! {
                 if deleted_records.len() >= STORE_MAX_CLOSURE_DELETIONS {
                     return Err(StoreError.Other("closure transaction exceeds {STORE_MAX_CLOSURE_DELETIONS} deleted records"))
                 }
-                deleted_records.push(store_journal_unhex(fields[1]))
+                deleted_records.push(store_journal_unhex(fields[1])!)
             }
             else -> return Err(StoreError.Other("invalid journal line `{line}`"))
         }
@@ -684,7 +684,7 @@ store_journal_unhex: fn(value: String) -> String StoreError! {
 
 store_journal_next_sequence: fn(journal: String) -> Int StoreError! {
     ^highest: 0
-    loop path in store_journal_transaction_paths(journal) {
+    loop path in store_journal_transaction_paths(journal)! {
         name: files.basename(path)
         if name.bytes().len() < 20 -> skip
         sequence: store_parse_decimal(pkg_bytes_text(name.bytes(), 0, 20)) ?? skip
@@ -694,7 +694,7 @@ store_journal_next_sequence: fn(journal: String) -> Int StoreError! {
 }
 
 store_journal_transaction_paths: fn(journal: String) -> [String] StoreError! {
-    entries: files.list_dir(journal) ?? return Ok([String]{})
+    entries: files.list_dir(journal) !! return Ok([String]{})
     ^paths: [String]{}
     loop entry in entries {
         if !entry.name.ends_with(STORE_JOURNAL_TXN_SUFFIX) -> skip
@@ -718,11 +718,11 @@ store_journal_ensure_directory_durable: fn(path: String) StoreError! {
     if parent == "" || parent == path {
         return Err(StoreError.Other("closure database path has no parent"))
     }
-    store_journal_ensure_directory_durable(parent)
+    store_journal_ensure_directory_durable(parent)!
     if files.create_dir_all(path) == {
         .Ok(_) -> {
-            store_sync_store_directory(path)
-            store_sync_store_directory(parent)
+            store_sync_store_directory(path)!
+            store_sync_store_directory(parent)!
         }
         .Err(error) -> {
             if StoreError.IO(error).is_already_exists() && files.is_dir(path) {

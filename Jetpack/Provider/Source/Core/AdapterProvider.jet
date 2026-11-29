@@ -8,12 +8,12 @@ use files: core.files
 // source and build identity are rederived and must equal the approved
 // expectation before any executable step runs.
 provider_realize_adapter: fn(plan: AdapterPlan, ctx: ProviderCtx, expected: CacheExpectation, tools: [String:String], table: SourceTable) -[FS, Env, Exec, Net, Time, Time.Wait, Rand]> Realized ProviderError! {
-    source_ref: ProviderRef.classify(plan.source) ?? return Err(ProviderError.Adapter("adapter source `{plan.source}` is not a provider ref"))
-    staged: provider_stage_adapter_source(source_ref, ctx)
+    source_ref: ProviderRef.classify(plan.source) !! return Err(ProviderError.Adapter("adapter source `{plan.source}` is not a provider ref"))
+    staged: provider_stage_adapter_source(source_ref, ctx)!
     recipe: provider_adapter_recipe_to_build(plan.recipe)
     recipe_hash: recipe.recipe_hash()
-    source_hash: provider_tree_fingerprint(staged) ?? return Err(ProviderError.Adapter(err.message))
-    source_fingerprint: pkg_try_output_hash_of(staged) ?? return Err(ProviderError.Adapter(err.message()))
+    source_hash: provider_tree_fingerprint(staged) !! return Err(ProviderError.Adapter(err.message))
+    source_fingerprint: pkg_try_output_hash_of(staged) !! return Err(ProviderError.Adapter(err.message()))
     private_untrusted: provider_adapter_is_build(plan.recipe)
     identity_source: if private_untrusted -> source_fingerprint else -> source_hash
     build_identity: provider_adapter_action_identity(plan, recipe, identity_source, pkg_host_platform(), table)
@@ -35,14 +35,14 @@ provider_realize_adapter: fn(plan: AdapterPlan, ctx: ProviderCtx, expected: Cach
         offline: ctx.offline,
     }
     ^attempt: BuildAttempt.new(plan.name, reference, "adapter", recipe_hash, source_hash)
-    run_report: if recipe_run_logged(recipe, build_ctx, None, attempt) == {
+    run_report: if recipe_run_logged(recipe, build_ctx, None, ^attempt) == {
         .Ok(report) -> report
         .Err(diagnostic) -> {
-            return Err(provider_adapter_failure(plan, ctx, staged, out_dir, attempt, diagnostic))
+            return Err(provider_adapter_failure(plan, ctx, staged, out_dir, ^attempt, diagnostic))
         }
     }
     attempt.persist(ctx.store_dir).drop("a build log is diagnostic evidence, not an input to the realization")
-    store_seal_local_output(out_dir) ?? return Err(ProviderError.Adapter("could not seal adapter output: {err.message()}"))
+    store_seal_local_output(out_dir) !! return Err(ProviderError.Adapter("could not seal adapter output: {err.message()}"))
     bin_dir: files.join(out_dir, "bin")
     bin: if files.is_dir(bin_dir) -> bin_dir else -> ""
     envelope: Envelope.for_output(out_dir, reference, "adapter:{build_identity}")
@@ -52,7 +52,7 @@ provider_realize_adapter: fn(plan: AdapterPlan, ctx: ProviderCtx, expected: Cach
     sandbox_class: run_report.sandbox_class
     sandbox_policy: run_report.sandbox_policy
 
-    lowered: recipe_lower_to_plan(recipe, plan.name, build_ctx.tools) ?? return Err(ProviderError.Adapter(err.what))
+    lowered: recipe_lower_to_plan(recipe, plan.name, build_ctx.tools) !! return Err(ProviderError.Adapter(err.what))
     ^plan_facts: lowered.provider_plan_facts()
     plan_facts["adapter.build.dependencies"] = declared_dependencies
     plan_facts["adapter.build.identity"] = build_identity
@@ -60,7 +60,7 @@ provider_realize_adapter: fn(plan: AdapterPlan, ctx: ProviderCtx, expected: Cach
     plan_facts["adapter.build.sandbox"] = sandbox_class
     plan_facts["adapter.build.sandbox_policy"] = sandbox_policy
     if private_untrusted -> plan_facts["adapter.build.trust"] = "private-untrusted"
-    provider_plan_facts: ProviderPlanFacts.from_facts(plan_facts) ?? return Err(ProviderError.Adapter(err.message()))
+    provider_plan_facts: ProviderPlanFacts.from_facts(plan_facts) !! return Err(ProviderError.Adapter(err.message()))
     ^producer_facts: [String:String]{
         "adapter.source": plan.source,
         "build.identity": build_identity,
@@ -72,7 +72,7 @@ provider_realize_adapter: fn(plan: AdapterPlan, ctx: ProviderCtx, expected: Cach
     if private_untrusted -> producer_facts["build.trust"] = "private-untrusted"
     toolchain_facts: "declared-tools={declared_dependencies}\nbuild-identity={build_identity}\ncapabilities={declared_capabilities}\ndependencies={declared_dependencies}\nauthority={declared_authority}\nsandbox={sandbox_class}\nsandbox-policy={sandbox_policy}"
     policy_facts: "policy={identity.policy_fingerprint}\nplatform={identity.platform}"
-    producer: ProducerRecord.new("adapter", "cas:{source_fingerprint}", source_fingerprint, provider_plan_facts, toolchain_facts, policy_facts, producer_facts) ?? return Err(ProviderError.Adapter(err.message()))
+    producer: ProducerRecord.new("adapter", "cas:{source_fingerprint}", source_fingerprint, provider_plan_facts, toolchain_facts, policy_facts, producer_facts) !! return Err(ProviderError.Adapter(err.message()))
     ^realized: Realized{
         name: plan.name,
         version: "",
@@ -87,7 +87,7 @@ provider_realize_adapter: fn(plan: AdapterPlan, ctx: ProviderCtx, expected: Cach
         references: [String]{},
         producer: producer,
     }
-    provider_refresh_provider_facts(realized.producer, realized.reference)
+    provider_refresh_provider_facts(^realized.producer, realized.reference)!
     Ok(realized)
 }
 
@@ -143,14 +143,14 @@ provider_stage_adapter_source: fn(source: ProviderRef, ctx: ProviderCtx) -[FS, E
     if source.provider == {
         .Path -> {
             target: pkg_split_channel_ref(source.target).base
-            path: if files.is_abs(target) -> target else -> files.join(files.cwd() ?? "", target)
+            path: if files.is_abs(target) -> target else -> files.join(files.cwd() !! "", target)
             if !files.is_dir(path) {
                 return Err(ProviderError.Adapter("adapter source `{path}` is not a directory"))
             }
             Ok(path)
         }
         .Github -> {
-            remote: RemoteSource.parse("github:{source.target}")
+            remote: RemoteSource.parse("github:{source.target}")!
             provider_fetch_remote_repo(remote, ctx)
         }
         .Jetpack | .Nixpkgs -> Err(ProviderError.Adapter("`...@jetpack` is an index source, not source bytes; use `jetpack add <ref> --adapt` to draft a concrete adapter."))

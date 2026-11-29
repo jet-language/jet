@@ -119,7 +119,7 @@ DoctorReport: struct {
         document["kind"] = Dyn.Text("jetpack.doctor")
         document["status"] = Dyn.Text(self.health().word())
         document["checks"] = Dyn.Array(checks)
-        text: json.to_string(Dyn.Object(document)) ?? return Err(ReportError.new(err.reason))
+        text: json.to_string(Dyn.Object(document)) !! return Err(ReportError.new(err.reason))
         Ok(text)
     }
 }
@@ -170,7 +170,7 @@ cli_doctor_check_hangar: fn(verification: StoreVerification, roots: HangarRoots)
         }
         .Err(error) -> return DoctorCheck.degraded("hangar", "lock state could not be inspected ({cli_doctor_io_kind(error)})", "restore read access to the Hangar lock")
     }
-    entries: files.list_dir(hangar) ?? return DoctorCheck.broken("hangar", "unreadable ({cli_doctor_io_kind(err)})", "restore read access to the Jetpack root")
+    entries: files.list_dir(hangar) !! return DoctorCheck.broken("hangar", "unreadable ({cli_doctor_io_kind(err)})", "restore read access to the Jetpack root")
     // A journal that needs recovery must not shadow the per-object scan: a
     // specific finding (corrupt digest, missing output) is the actionable
     // diagnosis, so scan first and report the journal only when the objects
@@ -277,7 +277,7 @@ cli_doctor_registry_endpoints: fn() -[Env]> [{name: String, url: String}] Never!
     ^found: [String:String]{}
     default_url: sys.get(ENV_JET_REGISTRY_URL) ?? ""
     if default_url != "" -> found["jet"] = default_url
-    names: sys.vars() ?? [String]{}
+    names: sys.vars() !! [String]{}
     loop key in names {
         if !key.starts_with(ENV_PREFIX_JET_REGISTRY) -> skip
         rest: key.removeprefix(ENV_PREFIX_JET_REGISTRY)
@@ -325,7 +325,7 @@ cli_doctor_endpoint_reachable: fn(url: String, online: Bool) -[FS, Env, Exec, Ti
         return Err(DoctorRegistryFailure.LocalIndexMissing)
     }
     if !online -> return Ok(false)
-    cli_doctor_git_registry_probe(url)
+    cli_doctor_git_registry_probe(url)!
     Ok(true)
 }
 
@@ -337,11 +337,11 @@ cli_doctor_git_registry_probe: fn(url: String) -[Env, Exec, Time, Time.Wait]> Do
         .stdout(.Capture)
         .stderr(.Capture)
         .timeout(4s)
-    names: sys.vars() ?? [String]{}
+    names: sys.vars() !! [String]{}
     loop key in names {
         if key.starts_with(ENV_PREFIX_JET_REGISTRY) -> spec = spec.env_remove(key)
     }
-    receipt: process.run_spec(spec) ?? return Err(DoctorRegistryFailure.ClientUnavailable)
+    receipt: process.run_spec(spec) !! return Err(DoctorRegistryFailure.ClientUnavailable)
     if receipt.timed_out -> return Err(DoctorRegistryFailure.TimedOut)
     if !receipt.success -> return Err(DoctorRegistryFailure.Rejected)
 }
@@ -421,8 +421,8 @@ cli_doctor_check_signing_key: fn() -[FS, Env]> DoctorCheck Never! {
         return DoctorCheck.degraded("signing", "signing key for `{registry}` is missing or incomplete", "run `jet registry keygen` before publishing")
     }
     malformed: DoctorCheck.broken("signing", "signing key for `{registry}` is malformed", "restore the key pair from backup or rotate it deliberately with `jet registry keygen --force`")
-    size: files.getsize(secret) ?? return malformed
-    key: (files.read(public) ?? return malformed).trim()
+    size: files.getsize(secret) !! return malformed
+    key: (files.read(public) !! return malformed).trim()
     if size != 32 || key.bytes().len() != 64 || !cli_doctor_is_ascii_hex(key) -> return malformed
     if cli_doctor_key_pair_matches(secret, key) == {
         .Ok(matches) -> {
@@ -454,9 +454,9 @@ DoctorSigningKeyError: struct {
 // Derive the public key from the secret seed with Core Ed25519 and compare
 // it with the stored public key.
 cli_doctor_key_pair_matches: fn(secret: String, public_hex: String) -[FS]> Bool DoctorSigningKeyError! {
-    seed: files.read_bytes(secret) ?? return Err(DoctorSigningKeyError{detail: "{err}"})
-    public: hex.decode(public_hex) ?? return Err(DoctorSigningKeyError{detail: "{err}"})
-    key: crypto.SigningKey.from_bytes(seed) ?? return Err(DoctorSigningKeyError{detail: "{err}"})
+    seed: files.read_bytes(secret) !! return Err(DoctorSigningKeyError{detail: "{err}"})
+    public: hex.decode(public_hex) !! return Err(DoctorSigningKeyError{detail: "{err}"})
+    key: crypto.SigningKey.from_bytes(seed) !! return Err(DoctorSigningKeyError{detail: "{err}"})
     matches: key.public_key().bytes == public
     close(key)
     Ok(matches)

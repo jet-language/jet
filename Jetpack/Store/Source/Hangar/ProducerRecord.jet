@@ -19,7 +19,7 @@ ProducerRecord: struct {
 
     new: fn(provider: String, immutable_source: String, source_digest: String, plan: ProviderPlanFacts, toolchain_facts: String, policy_facts: String, facts: [String:String]) -> ProducerRecord StoreError! {
         record: ProducerRecord{provider: provider, immutable_source: immutable_source, source_digest: source_digest, plan: plan, toolchain_facts: toolchain_facts, policy_facts: policy_facts, facts: facts}
-        record.validate()
+        record.validate()!
         Ok(record)
     }
 
@@ -78,19 +78,19 @@ ProducerRecord: struct {
         ^fields: [String:String]{}
         loop index in 1..<lines.len() {
             pair: lines[index].split_once("\t") ?? return Err(StoreError.Other("producer record fact is truncated"))
-            key: store_producer_unhex(pair.before)
-            value: store_producer_unhex(pair.after)
+            key: store_producer_unhex(pair.before)!
+            value: store_producer_unhex(pair.after)!
             if fields.has_key(key) {
                 return Err(StoreError.Other("duplicate producer record fact `{key}`"))
             }
             fields[key] = value
         }
-        provider: store_producer_take(fields, "provider")
-        immutable_source: store_producer_take(fields, "immutable_source")
-        source_digest: store_producer_take(fields, "source_digest")
-        plan: ProviderPlanFacts.parse(store_producer_take(fields, "plan")) ?? return Err(StoreError.Other(err.message()))
-        toolchain_facts: store_producer_take(fields, "toolchain_facts")
-        policy_facts: store_producer_take(fields, "policy_facts")
+        provider: store_producer_take(fields, "provider")!
+        immutable_source: store_producer_take(fields, "immutable_source")!
+        source_digest: store_producer_take(fields, "source_digest")!
+        plan: ProviderPlanFacts.parse(store_producer_take(fields, "plan")!) !! return Err(StoreError.Other(err.message()))
+        toolchain_facts: store_producer_take(fields, "toolchain_facts")!
+        policy_facts: store_producer_take(fields, "policy_facts")!
         ^facts: [String:String]{}
         loop key in store_sorted_keys(fields) {
             if key == {
@@ -106,7 +106,7 @@ ProducerRecord: struct {
             if name == "" -> return Err(StoreError.Other("producer record has empty fact name"))
             facts[name] = fields[key]
         }
-        ProducerRecord.new(provider, immutable_source, source_digest, plan, toolchain_facts, policy_facts, facts)
+        ProducerRecord.new(provider, immutable_source, source_digest, plan, toolchain_facts, policy_facts, facts)!
     }
 
     validate: fn(self) StoreError! {
@@ -150,8 +150,8 @@ store_canonical_producer: fn(provider: String, immutable_source: String, source_
     recorded["action.recipe"] = identity.recipe_fingerprint
     recorded["closure.authority"] = "hangar-cas"
     recorded["cache.reproducibility"] = "attested-v1"
-    plan: ProviderPlanFacts.from_facts(recorded)
-    record: ProducerRecord.new(provider, immutable_source, source_digest, plan, "jetpack-std-provider", "policy={identity.policy_fingerprint}\nplatform={identity.platform}", recorded)
+    plan: ProviderPlanFacts.from_facts(recorded)!
+    record: ProducerRecord.new(provider, immutable_source, source_digest, plan, "jetpack-std-provider", "policy={identity.policy_fingerprint}\nplatform={identity.platform}", recorded)!
     Ok(record.encode())
 }
 
@@ -176,12 +176,12 @@ store_cache_action_identity: fn(producer: ProducerRecord, reference: String, ide
         producer.toolchain_facts,
         plan,
     }
-    loop value in values -> store_push_frame(canonical, value.bytes())
+    loop value in values -> store_push_frame(^canonical, value.bytes())
     // A sorted set keeps the signed action independent of dependency order
     // and duplicate input edges.
     closure: store_sorted_unique(references)
-    store_push_u64_be(canonical, closure.len())
-    loop member in closure -> store_push_frame(canonical, member.bytes())
+    store_push_u64_be(^canonical, closure.len())
+    loop member in closure -> store_push_frame(^canonical, member.bytes())
     "sha256:{store_sha256_hex(canonical)}"
 }
 
@@ -193,7 +193,7 @@ store_refresh_lock_digest: fn(verification: StoreVerification, roots: HangarRoot
     if lock_digest == "" {
         return Err(StoreError.InvalidData("cannot refresh a producer with an empty project lock digest"))
     }
-    ^producer: ProducerRecord.decode(entry.producer_record)
+    ^producer: ProducerRecord.decode(entry.producer_record)!
     if producer.provider == {
         "nix" | "jetpackage" -> {}
         else -> return Ok(entry.copy())
@@ -210,23 +210,23 @@ store_refresh_lock_digest: fn(verification: StoreVerification, roots: HangarRoot
         replay_facts[fact.key] = fact.value
     }
     replay_facts["nix.lock.digest"] = lock_digest
-    producer.plan = ProviderPlanFacts.from_facts(replay_facts)
+    producer.plan = ProviderPlanFacts.from_facts(replay_facts)!
     producer.bind_cache_provenance(entry.reference, entry.envelope.output_hash, entry.cache_identity, entry.references)
-    provider_refresh_provider_facts(producer, entry.reference) ?? return Err(StoreError.Other("{err}"))
+    provider_refresh_provider_facts(^producer, entry.reference) !! return Err(StoreError.Other("{err}"))
 
     ^refreshed: entry.copy()
     refreshed.producer_record = producer.encode()
-    _hangar_lock: env_runtime_lock(roots.root, "hangar")
-    store_recover_closure_journal_unlocked(verification, roots)
+    _hangar_lock: env_runtime_lock(roots.root, "hangar")!
+    store_recover_closure_journal_unlocked(verification, roots)!
     // Producer refresh changes the canonical receipt inputs. Return the
     // digest that the registration commits, so the subsequent project lock
     // projection cannot retain the pre-refresh receipt.
     refreshed.receipt = ""
-    AdmissionTransaction.recover_unlocked(roots)
-    ^transaction: AdmissionTransaction.new(verification, roots)
+    AdmissionTransaction.recover_unlocked(roots)!
+    ^transaction: AdmissionTransaction.new(verification, roots)!
     mode: if producer.provider == "nix" -> RegistrationMode.AdmittedNix else -> RegistrationMode.Native
     ^batch: [StoreEntry]{refreshed}
-    transaction.commit(batch, [AdmissionReceipt]{}, None, mode, None)
+    transaction.commit(^batch, [AdmissionReceipt]{}, None, mode, None)!
     Ok(batch[0])
 }
 
@@ -238,7 +238,7 @@ store_hook_fact_mismatch: fn(name: String, expected: String, actual: String?) ->
 store_validate_adapter_hook_producer: fn(producer: ProducerRecord, plan: AdapterPlan, table: SourceTable, expectation: CacheExpectation, require_current_backend: Bool) StoreError! {
     if plan.recipe == {
         .Build(recipe) -> {
-            store_validate_build_hook_producer(producer, plan, recipe, table, expectation, require_current_backend)
+            store_validate_build_hook_producer(producer, plan, recipe, table, expectation, require_current_backend)!
         }
         .Copy | .Prebuilt(_, _) -> {}
     }
@@ -363,8 +363,8 @@ store_validate_cached_adapter_hook: fn(entry: StoreEntry, plan: AdapterPlan, tab
     if entry.cache_identity != expectation.identity {
         return Err(StoreError.InvalidData("adapter cache identity is not the exact build-hook identity"))
     }
-    producer: ProducerRecord.decode(entry.producer_record)
-    store_validate_adapter_hook_producer(producer, plan, table, expectation, false)
+    producer: ProducerRecord.decode(entry.producer_record)!
+    store_validate_adapter_hook_producer(producer, plan, table, expectation, false)!
 }
 
 store_bind_adapter_hook_identity: fn(realized: ^Realized, plan: AdapterPlan, table: SourceTable, expectation: CacheExpectation, ctx: ProviderCtx) StoreError! {
@@ -372,7 +372,7 @@ store_bind_adapter_hook_identity: fn(realized: ^Realized, plan: AdapterPlan, tab
         .Build(_) -> {}
         .Copy | .Prebuilt(_, _) -> return
     }
-    store_validate_adapter_hook_producer(realized.producer, plan, table, expectation, true)
+    store_validate_adapter_hook_producer(realized.producer, plan, table, expectation, true)!
     subject: realized.producer.facts.get("build.identity") ?? return Err(store_hook_fact_mismatch("build.identity", "exact subject", None))
     expected: provider_adapter_cache_identity(expectation.identity.source_fingerprint, subject, ctx)
     if expected != expectation.identity {

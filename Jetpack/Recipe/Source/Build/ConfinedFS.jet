@@ -34,8 +34,8 @@ PinnedRecipeDirectory: struct {
     // without following links, creating missing components as private
     // directories.
     open_or_create: fn(path: String) -[FS, Env]> PinnedRecipeDirectory RecipeError! {
-        absolute: recipe_absolute_path(path)
-        ^directory: files.open_directory(recipe_path_anchor(absolute))
+        absolute: recipe_absolute_path(path)!
+        ^directory: files.open_directory(recipe_path_anchor(absolute))!
         names: recipe_path_names(absolute)
         loop name in names {
             if directory.open_directory(name) == {
@@ -50,7 +50,7 @@ PinnedRecipeDirectory: struct {
                             }
                         }
                     }
-                    directory = directory.open_directory(name)
+                    directory = directory.open_directory(name)!
                 }
             }
         }
@@ -61,9 +61,9 @@ PinnedRecipeDirectory: struct {
 
     // Create one exclusive private child directory named `<prefix>-<hex>`.
     exclusive_child: fn(self, prefix: String) -[FS, Rand]> RecipeChildDir RecipeError! {
-        recipe_validate_component(prefix)
+        recipe_validate_component(prefix)!
         loop _ in 0..<RECIPE_EXCLUSIVE_ATTEMPTS {
-            name: recipe_random_name(prefix)
+            name: recipe_random_name(prefix)!
             if self.directory.create_directory(name, mode: Val(RECIPE_PRIVATE_MODE)) == {
                 .Ok(_) -> return Ok(RecipeChildDir{name: name.copy(), path: files.join(self.path, name)})
                 .Err(error) -> {
@@ -76,14 +76,14 @@ PinnedRecipeDirectory: struct {
 
     // A fresh random member name; the caller creates it exclusively.
     fresh_name: fn(self, prefix: String) -[Rand]> String RecipeError! {
-        recipe_validate_component(prefix)
-        Ok(recipe_random_name(prefix))
+        recipe_validate_component(prefix)!
+        Ok(recipe_random_name(prefix)!)
     }
 
     // Whether `name` is a real directory member. A link or a non-directory
     // is an error, a missing member is false.
     existing_directory: fn(self, name: String) -[FS]> Bool RecipeError! {
-        recipe_validate_component(name)
+        recipe_validate_component(name)!
         info: if self.directory.entry_stat(name) == {
             .Ok(info) -> info
             .Err(error) -> {
@@ -101,16 +101,16 @@ PinnedRecipeDirectory: struct {
     }
 
     rename_name: fn(self, old: String, new: String) -[FS]> RecipeError! {
-        recipe_validate_component(old)
-        recipe_validate_component(new)
-        self.directory.rename(old, new)
+        recipe_validate_component(old)!
+        recipe_validate_component(new)!
+        self.directory.rename(old, new)!
     }
 
     // Atomically swap two members; false when the platform or file system
     // cannot exchange names.
     exchange_name: fn(self, old: String, new: String) -[FS]> Bool RecipeError! {
-        recipe_validate_component(old)
-        recipe_validate_component(new)
+        recipe_validate_component(old)!
+        recipe_validate_component(new)!
         if self.directory.rename(old, new, if_exists: .Swap) == {
             .Ok(_) -> Ok(true)
             .Err(error) -> {
@@ -123,23 +123,23 @@ PinnedRecipeDirectory: struct {
     // Remove a member and, for a directory, everything below it, without
     // following any link. A missing member is already removed.
     remove_name: fn(self, name: String) -[FS]> RecipeError! {
-        recipe_validate_component(name)
-        recipe_remove_member(self.directory, name)
+        recipe_validate_component(name)!
+        recipe_remove_member(self.directory, name)!
     }
 
     // Exclusively create `temporary`, write and flush `bytes`, then publish
     // it as `final`. A concurrent identical winner is accepted.
     publish_new_file: fn(self, temporary: String, final: String, bytes: [U8]) -[FS]> RecipeError! {
-        recipe_validate_component(temporary)
-        recipe_validate_component(final)
-        ^out: self.directory.create(temporary, if_exists: .Refuse)
-        out.write_bytes(bytes)
-        out.fsync()
+        recipe_validate_component(temporary)!
+        recipe_validate_component(final)!
+        ^out: self.directory.create(temporary, if_exists: .Refuse)!
+        out.write_bytes(bytes)!
+        out.fsync()!
         if self.directory.rename(temporary, final) == {
             .Ok(_) -> {}
             .Err(error) -> {
                 if !store_io_is_already_exists(error) -> return Err(RecipeError.IO(error))
-                winner: recipe_read_file_nofollow(files.join(self.path, final), RECIPE_MAX_READ_BYTES)
+                winner: recipe_read_file_nofollow(files.join(self.path, final), RECIPE_MAX_READ_BYTES)!
                 if pkg_sha256_hex(winner) != pkg_sha256_hex(bytes) {
                     return Err(RecipeError.IO(error))
                 }
@@ -148,7 +148,7 @@ PinnedRecipeDirectory: struct {
     }
 
     // Make earlier member creations, renames and removals durable.
-    sync: fn(self) -[FS]> RecipeError! { self.directory.fsync() }
+    sync: fn(self) -[FS]> RecipeError! { self.directory.fsync()! }
 }
 
 // Remove `name` under `parent` without following links.
@@ -174,9 +174,9 @@ recipe_remove_member: fn(parent: Directory, name: String) -[FS]> RecipeError! {
             }
         }
     }
-    child: parent.open_directory(name)
-    entries: child.list()
-    loop entry in entries -> recipe_remove_member(child, entry.name)
+    child: parent.open_directory(name)!
+    entries: child.list()!
+    loop entry in entries -> recipe_remove_member(child, entry.name)!
     if parent.remove_directory(name) == {
         .Ok(_) -> {}
         .Err(error) -> {
@@ -185,9 +185,9 @@ recipe_remove_member: fn(parent: Directory, name: String) -[FS]> RecipeError! {
             }
             // The name was replaced by a non-directory during cleanup:
             // remove only that replacement name, never its target.
-            replaced: parent.entry_stat(name) ?? return Err(RecipeError.IO(error))
+            replaced: parent.entry_stat(name) !! return Err(RecipeError.IO(error))
             if replaced.is_dir && !replaced.is_symlink -> return Err(RecipeError.IO(error))
-            parent.remove(name)
+            parent.remove(name)!
         }
     }
 }
@@ -201,7 +201,7 @@ recipe_validate_component: fn(value: String) RecipeError! {
 
 // `<prefix>-<32 lowercase hex>` from 16 OS random bytes.
 recipe_random_name: fn(prefix: String) -[Rand]> String RecipeError! {
-    suffix: random.token_hex(16) ?? return Err(RecipeError.Other("could not draw random recipe name bytes: {err}"))
+    suffix: random.token_hex(16) !! return Err(RecipeError.Other("could not draw random recipe name bytes: {err}"))
     Ok("{prefix}-{suffix}")
 }
 
@@ -216,7 +216,7 @@ recipe_io_is_unsupported: fn(error: IOError) -> Bool Never! {
 // Join a relative path to the current directory, then normalize lexically.
 recipe_absolute_path: fn(path: String) -[FS, Env]> String RecipeError! {
     if files.is_abs(path) -> return Ok(recipe_normalize(path))
-    Ok(recipe_normalize(files.join(files.cwd(), path)))
+    Ok(recipe_normalize(files.join(files.cwd()!, path)))
 }
 
 // The root anchor of an absolute path (`/` or a Windows drive root).
@@ -271,13 +271,13 @@ recipe_has_parent_component: fn(relative: String) -> Bool Never! {
 
 // Hold and create a directory path.
 recipe_ensure_directory: fn(path: String) -[FS, Env]> RecipeError! {
-    PinnedRecipeDirectory.open_or_create(path)
+    PinnedRecipeDirectory.open_or_create(path)!
 }
 
 // The held parent of an output root.
 recipe_output_parent: fn(output_root: String) -[FS, Env]> PinnedRecipeDirectory RecipeError! {
     parent: files.dirname(output_root)
-    PinnedRecipeDirectory.open_or_create(if parent == "" -> "." else -> parent)
+    PinnedRecipeDirectory.open_or_create(if parent == "" -> "." else -> parent)!
 }
 
 // The output root's one ordinary final name.
@@ -305,23 +305,23 @@ recipe_commit_staged_output: fn(parent: PinnedRecipeDirectory, staged_name: Stri
 // name, publish, and remove the backup.
 recipe_commit_staged_output_io: fn(parent: PinnedRecipeDirectory, staged_name: String, output_root: String) -[FS, Env, Rand]> RecipeError! {
     output_parent: files.dirname(output_root)
-    expected_parent: recipe_absolute_path(if output_parent == "" -> "." else -> output_parent)
+    expected_parent: recipe_absolute_path(if output_parent == "" -> "." else -> output_parent)!
     if expected_parent != parent.path() {
         return Err(RecipeError.InvalidInput("staged output and destination do not share one held parent"))
     }
-    output_name: recipe_output_name(output_root)
-    if !parent.existing_directory(staged_name) {
+    output_name: recipe_output_name(output_root)!
+    if !parent.existing_directory(staged_name)! {
         return Err(RecipeError.NotFound("staged recipe output disappeared before publication"))
     }
-    had_previous: parent.existing_directory(output_name)
-    if had_previous && parent.exchange_name(staged_name, output_name) {
+    had_previous: parent.existing_directory(output_name)!
+    if had_previous && parent.exchange_name(staged_name, output_name)! {
         // The old output now has the private stage name. Remove it through the
         // held parent; a child cannot turn this cleanup into a path escape.
         parent.remove_name(staged_name).drop("the replaced output is private scratch")
     } else if had_previous {
         ^backup_name: ""
         loop _ in 0..<RECIPE_EXCLUSIVE_ATTEMPTS {
-            candidate: parent.fresh_name("jet-recipe-backup")
+            candidate: parent.fresh_name("jet-recipe-backup")!
             if parent.rename_name(output_name, candidate) == {
                 .Ok(_) -> {
                     backup_name = candidate
@@ -343,42 +343,42 @@ recipe_commit_staged_output_io: fn(parent: PinnedRecipeDirectory, staged_name: S
             }
         }
         parent.remove_name(backup_name).drop("the previous output backup is private scratch")
-    } else { parent.rename_name(staged_name, output_name) }
-    parent.sync()
+    } else { parent.rename_name(staged_name, output_name)! }
+    parent.sync()!
 }
 
 // Copy a directory tree without following links; special files are refused
 // and a source that changes during the copy is an error.
 recipe_copy_tree: fn(src: String, dst: String) -[FS, Env]> RecipeError! {
-    source_info: files.stat(src)
+    source_info: files.stat(src)!
     if source_info.is_symlink {
         return Err(RecipeError.PermissionDenied("recipe tree root is a symlink or reparse point `{src}`"))
     }
     if !source_info.is_dir {
         return Err(RecipeError.InvalidInput("recipe tree root is not a directory `{src}`"))
     }
-    recipe_ensure_directory(dst)
-    names: recipe_sorted_names(src)
+    recipe_ensure_directory(dst)!
+    names: recipe_sorted_names(src)!
     loop name in names {
         from: files.join(src, name)
         to: files.join(dst, name)
-        info: files.stat(from)
+        info: files.stat(from)!
         if info.is_symlink {
             return Err(RecipeError.PermissionDenied("recipe source contains a symlink or reparse point `{from}`"))
         }
         if {
             info.is_dir -> {
-                recipe_ensure_directory(to)
-                recipe_copy_tree(from, to)
+                recipe_ensure_directory(to)!
+                recipe_copy_tree(from, to)!
             }
-            info.is_file -> recipe_copy_regular_file_nofollow(from, to, info)
+            info.is_file -> recipe_copy_regular_file_nofollow(from, to, info)!
             else -> {
                 return Err(RecipeError.PermissionDenied("recipe tree contains special file `{from}`"))
             }
         }
     }
-    after_names: recipe_sorted_names(src)
-    after_info: files.stat(src)
+    after_names: recipe_sorted_names(src)!
+    after_info: files.stat(src)!
     if after_info.id != source_info.id || names != after_names {
         return Err(RecipeError.Other("recipe source changed while copying `{src}`"))
     }
@@ -387,7 +387,7 @@ recipe_copy_tree: fn(src: String, dst: String) -[FS, Env]> RecipeError! {
 // Member names of `path` in byte order.
 recipe_sorted_names: fn(path: String) -[FS]> [String] RecipeError! {
     ^names: [String]{}
-    entries: files.list_dir(path)
+    entries: files.list_dir(path)!
     loop entry in entries -> names.push(entry.name)
     names.sort()
     Ok(names)
@@ -397,23 +397,23 @@ recipe_sorted_names: fn(path: String) -[FS]> [String] RecipeError! {
 // links at either end and a source that changes during the copy. The copy
 // keeps the source permission bits.
 recipe_copy_regular_file_nofollow: fn(src: String, dst: String, expected: Stat) -[FS, Env]> RecipeError! {
-    ^source: files.open(src, links: .Refuse)
-    opened: source.stat()
+    ^source: files.open(src, links: .Refuse)!
+    opened: source.stat()!
     if !opened.is_file || opened.id != expected.id {
         return Err(RecipeError.PermissionDenied("recipe source file changed before copy `{src}`"))
     }
-    ^destination: files.create(dst, links: .Refuse)
+    ^destination: files.create(dst, links: .Refuse)!
     loop {
-        chunk: source.read_bytes(RECIPE_COPY_CHUNK)
+        chunk: source.read_bytes(RECIPE_COPY_CHUNK)!
         if chunk.len() == 0 -> break
-        destination.write_bytes(chunk)
+        destination.write_bytes(chunk)!
     }
-    destination.fsync()
-    after: files.stat(src)
+    destination.fsync()!
+    after: files.stat(src)!
     if after.id != expected.id {
         return Err(RecipeError.Other("recipe source file changed while copying `{src}`"))
     }
-    if !sys.is_windows() -> files.set_mode(dst, expected.mode)
+    if !sys.is_windows() -> files.set_mode(dst, expected.mode)!
 }
 
 // Identity, length and modification time.
@@ -424,15 +424,15 @@ recipe_same_file_identity: fn(left: Stat, right: Stat) -> Bool Never! {
 // Read a regular file without following links, bounded by `limit`, and
 // refuse a file that changes before or during the read.
 recipe_read_file_nofollow: fn(path: String, limit: Int) -[FS]> [U8] RecipeError! {
-    expected: files.stat(path)
+    expected: files.stat(path)!
     if expected.is_symlink || !expected.is_file {
         return Err(RecipeError.InvalidData("recipe input is not a regular file `{path}`"))
     }
     if expected.size > limit {
         return Err(RecipeError.InvalidData("recipe input exceeds its size limit `{path}`"))
     }
-    ^file: files.open(path, links: .Refuse)
-    opened: file.stat()
+    ^file: files.open(path, links: .Refuse)!
+    opened: file.stat()!
     if !opened.is_file || !recipe_same_file_identity(expected, opened) {
         return Err(RecipeError.Other("recipe input changed before read `{path}`"))
     }
@@ -440,14 +440,14 @@ recipe_read_file_nofollow: fn(path: String, limit: Int) -[FS]> [U8] RecipeError!
     loop {
         remaining: limit + 1 - content.len()
         if remaining <= 0 -> break
-        chunk: file.read_bytes(if remaining < RECIPE_COPY_CHUNK -> remaining else -> RECIPE_COPY_CHUNK)
+        chunk: file.read_bytes(if remaining < RECIPE_COPY_CHUNK -> remaining else -> RECIPE_COPY_CHUNK)!
         if chunk.len() == 0 -> break
         loop byte in chunk -> content.push(byte)
     }
     if content.len() > limit {
         return Err(RecipeError.InvalidData("recipe input exceeds its size limit `{path}`"))
     }
-    after: files.stat(path)
+    after: files.stat(path)!
     if !recipe_same_file_identity(expected, after) {
         return Err(RecipeError.Other("recipe input changed while reading `{path}`"))
     }
@@ -486,7 +486,7 @@ recipe_confined_source: fn(source_root: String, source: String, directory: Bool)
 // may be any non-link), never a symlink. A `.` component names the directory
 // it is in, so `.` alone is the source root itself.
 recipe_validate_source_components: fn(source_root: String, relative: String) -[FS]> RecipeError! {
-    root_info: files.stat(source_root)
+    root_info: files.stat(source_root)!
     if root_info.is_symlink {
         return Err(RecipeError.PermissionDenied("recipe source root must not be a symlink or reparse point"))
     }
@@ -502,7 +502,7 @@ recipe_validate_source_components: fn(source_root: String, relative: String) -[F
     ^current: source_root
     loop index in 0..<components.len() {
         current = files.join(current, components[index])
-        info: files.stat(current)
+        info: files.stat(current)!
         if info.is_symlink {
             return Err(RecipeError.PermissionDenied("recipe source contains a symlink or reparse point"))
         }
@@ -532,15 +532,15 @@ recipe_confined_dest: fn(output_root: String, dest: String) -> String RecipeDiag
 recipe_realized_tool: fn(tools: [String:String], tool: String) -[FS, Env]> String RecipeDiagnostic! {
     path: tools.get(tool) ?? return Err(RecipeDiagnostic.e1238(tool))
     if !files.is_abs(path) -> return Err(RecipeDiagnostic.e1238(tool))
-    expected: files.stat(path) ?? return Err(RecipeDiagnostic.e1238(tool))
+    expected: files.stat(path) !! return Err(RecipeDiagnostic.e1238(tool))
     if expected.is_symlink || !expected.is_file -> return Err(RecipeDiagnostic.e1238(tool))
-    file: files.open(path, links: .Refuse) ?? return Err(RecipeDiagnostic.e1238(tool))
-    opened: file.stat() ?? return Err(RecipeDiagnostic.e1238(tool))
+    file: files.open(path, links: .Refuse) !! return Err(RecipeDiagnostic.e1238(tool))
+    opened: file.stat() !! return Err(RecipeDiagnostic.e1238(tool))
     if !opened.is_file || !recipe_same_file_identity(expected, opened) {
         return Err(RecipeDiagnostic.e1238(tool))
     }
     if !sys.is_windows() && (expected.mode) & 0o111 == 0 -> return Err(RecipeDiagnostic.e1238(tool))
-    after: files.stat(path) ?? return Err(RecipeDiagnostic.e1238(tool))
+    after: files.stat(path) !! return Err(RecipeDiagnostic.e1238(tool))
     if !recipe_same_file_identity(expected, after) -> return Err(RecipeDiagnostic.e1238(tool))
     Ok(path)
 }

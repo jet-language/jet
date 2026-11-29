@@ -95,30 +95,30 @@ BuildAttempt: struct {
     // Write every step's output logs, `attempt.json`, and the package's
     // `latest.json` under `<hangar>/build-logs/<package>/<id>`.
     persist: fn(^self, hangar_dir: String) -[FS, Env, Rand]> StoreError! {
-        recipe_debug_validate_id(self.id)
+        recipe_debug_validate_id(self.id)!
         package_dir: recipe_debug_log_dir(hangar_dir, self.package)
         dir: files.join(package_dir, self.id)
-        recipe_debug_ensure_real_directory(package_dir, "build log package")
-        recipe_debug_ensure_real_directory(dir, "build attempt log")
+        recipe_debug_ensure_real_directory(package_dir, "build log package")!
+        recipe_debug_ensure_real_directory(dir, "build attempt log")!
         self.log_dir = dir
         loop step in self.steps {
             stem: "{recipe_debug_two_digits(step.index)}-{recipe_debug_safe_name(step.name)}"
-            recipe_debug_write_atomic(files.join(dir, "{stem}.stdout.log"), step.stdout.bytes())
-            recipe_debug_write_atomic(files.join(dir, "{stem}.stderr.log"), step.stderr.bytes())
+            recipe_debug_write_atomic(files.join(dir, "{stem}.stdout.log"), step.stdout.bytes())!
+            recipe_debug_write_atomic(files.join(dir, "{stem}.stderr.log"), step.stderr.bytes())!
         }
         text: self.to_json()
-        recipe_debug_write_atomic(files.join(dir, "attempt.json"), text.bytes())
-        recipe_debug_write_atomic(files.join(package_dir, "latest.json"), text.bytes())
+        recipe_debug_write_atomic(files.join(dir, "attempt.json"), text.bytes())!
+        recipe_debug_write_atomic(files.join(package_dir, "latest.json"), text.bytes())!
     }
 
     // Copy the failed build's source and output trees into
     // `<hangar>/failed-scratch/<id>` through a private staging directory.
     // A symlinked output or any error leaves no recorded scratch path.
     preserve_scratch: fn(^self, hangar_dir: String, source: String, output: String) -[FS, Env, Rand]> StoreError! {
-        recipe_debug_validate_id(self.id)
+        recipe_debug_validate_id(self.id)!
         root: files.join(hangar_dir, BUILD_DEBUG_SCRATCH_ROOT)
-        recipe_debug_ensure_real_directory(root, "failed-build scratch root")
-        stage: files.join(root, "{BUILD_DEBUG_STAGE_PREFIX}{self.id}-{recipe_debug_unique_suffix()}")
+        recipe_debug_ensure_real_directory(root, "failed-build scratch root")!
+        stage: files.join(root, "{BUILD_DEBUG_STAGE_PREFIX}{self.id}-{recipe_debug_unique_suffix()!}")
         dir: files.join(root, self.id)
         if recipe_debug_stage_scratch(stage, dir, source, output) == {
             .Ok(_) -> { self.scratch_dir = dir }
@@ -153,22 +153,22 @@ BuildAttempt: struct {
 
 // Stage the scratch copy and publish it at `dir`.
 recipe_debug_stage_scratch: fn(stage: String, dir: String, source: String, output: String) -[FS]> StoreError! {
-    recipe_debug_ensure_absent(stage, "failed-build scratch staging")
-    files.create_dir_all(stage)
-    recipe_debug_copy_tree(source, files.join(stage, "source"))
+    recipe_debug_ensure_absent(stage, "failed-build scratch staging")!
+    files.create_dir_all(stage)!
+    recipe_debug_copy_tree(source, files.join(stage, "source"))!
     if files.stat(output) == {
         .Ok(info) -> {
             if info.is_symlink {
                 return Err(StoreError.InvalidData("failed-build output is a symlink; scratch preservation stopped"))
             }
-            recipe_debug_copy_tree(output, files.join(stage, "output"))
+            recipe_debug_copy_tree(output, files.join(stage, "output"))!
         }
         .Err(error) -> {
             if !store_io_is_not_found(error) -> return Err(StoreError.IO(error))
         }
     }
-    recipe_debug_ensure_absent(dir, "failed-build scratch destination")
-    files.rename(stage, dir)
+    recipe_debug_ensure_absent(dir, "failed-build scratch destination")!
+    files.rename(stage, dir)!
 }
 
 // Remove only failed-build scratch staging directories a crashed snapshot
@@ -186,15 +186,15 @@ recipe_recover_build_scratch: fn(hangar_dir: String) -[FS]> Int StoreError! {
         return Err(StoreError.InvalidData("failed-build scratch root is not a real directory"))
     }
     ^recovered: 0
-    entries: files.list_dir(root)
+    entries: files.list_dir(root)!
     loop entry in entries {
         if !entry.name.starts_with(BUILD_DEBUG_STAGE_PREFIX) -> skip
         path: files.join(root, entry.name)
-        entry_info: files.stat(path)
+        entry_info: files.stat(path)!
         if entry_info.is_symlink {
             return Err(StoreError.InvalidData("failed-build scratch stage is a symlink: {path}"))
         }
-        recipe_debug_remove_tree(path)
+        recipe_debug_remove_tree(path)!
         recovered += 1
     }
     Ok(recovered)
@@ -202,9 +202,9 @@ recipe_recover_build_scratch: fn(hangar_dir: String) -[FS]> Int StoreError! {
 
 // The package's latest recorded attempt, if any.
 recipe_debug_latest: fn(hangar_dir: String, package: String) -[FS]> BuildAttempt? StoreError! {
-    found: recipe_debug_latest_json(hangar_dir, package)
+    found: recipe_debug_latest_json(hangar_dir, package)!
     text: found ?? return Ok(None)
-    Ok(Val(recipe_debug_parse_attempt(text)))
+    Ok(Val(recipe_debug_parse_attempt(text)!))
 }
 
 // The package's latest attempt document, verbatim.
@@ -220,28 +220,28 @@ recipe_debug_latest_json: fn(hangar_dir: String, package: String) -[FS]> String?
     if info.is_symlink || !info.is_file {
         return Err(StoreError.InvalidData("latest build log is not a regular file"))
     }
-    Ok(Val(files.read(path)))
+    Ok(Val(files.read(path)!))
 }
 
 // Promote a failed attempt out of a private reproducibility root before the
 // root is removed. The published scratch tree is copied through a staging
 // directory and the attempt is re-persisted with paths in the user Hangar.
 recipe_promote_failed_attempt: fn(source_hangar: String, target_hangar: String, package: String) -[FS, Env, Rand]> Bool StoreError! {
-    found: recipe_debug_latest(source_hangar, package)
+    found: recipe_debug_latest(source_hangar, package)!
     ^attempt: found ?? return Ok(false)
     if attempt.scratch_dir == "" -> return Ok(false)
-    recipe_debug_validate_id(attempt.id)
-    source_root: files.canonicalize(files.join(source_hangar, BUILD_DEBUG_SCRATCH_ROOT))
-    source_scratch: files.canonicalize(attempt.scratch_dir)
+    recipe_debug_validate_id(attempt.id)!
+    source_root: files.canonicalize(files.join(source_hangar, BUILD_DEBUG_SCRATCH_ROOT))!
+    source_scratch: files.canonicalize(attempt.scratch_dir)!
     if source_scratch == source_root || !store_path_starts_with(source_scratch, source_root) {
         return Err(StoreError.InvalidData("failed-build scratch path escapes its private Hangar"))
     }
     target_root: files.join(target_hangar, BUILD_DEBUG_SCRATCH_ROOT)
-    recipe_debug_ensure_real_directory(target_root, "failed-build scratch root")
+    recipe_debug_ensure_real_directory(target_root, "failed-build scratch root")!
     target_scratch: files.join(target_root, attempt.id)
-    recipe_debug_ensure_absent(target_scratch, "promoted failed-build scratch")
-    stage: files.join(target_root, "{BUILD_DEBUG_STAGE_PREFIX}promote-{attempt.id}-{recipe_debug_unique_suffix()}")
-    if recipe_debug_promote_stage(stage, source_scratch, target_scratch, target_hangar, attempt) == {
+    recipe_debug_ensure_absent(target_scratch, "promoted failed-build scratch")!
+    stage: files.join(target_root, "{BUILD_DEBUG_STAGE_PREFIX}promote-{attempt.id}-{recipe_debug_unique_suffix()!}")
+    if recipe_debug_promote_stage(stage, source_scratch, target_scratch, target_hangar, ^attempt) == {
         .Ok(_) -> Ok(true)
         .Err(error) -> {
             recipe_debug_remove_tree(stage).drop("promotion staging is private")
@@ -251,11 +251,11 @@ recipe_promote_failed_attempt: fn(source_hangar: String, target_hangar: String, 
 }
 
 recipe_debug_promote_stage: fn(stage: String, source_scratch: String, target_scratch: String, target_hangar: String, attempt: ^BuildAttempt) -[FS, Env, Rand]> StoreError! {
-    recipe_debug_ensure_absent(stage, "promoted failed-build scratch staging")
-    recipe_debug_copy_tree(source_scratch, stage)
-    files.rename(stage, target_scratch)
+    recipe_debug_ensure_absent(stage, "promoted failed-build scratch staging")!
+    recipe_debug_copy_tree(source_scratch, stage)!
+    files.rename(stage, target_scratch)!
     attempt.scratch_dir = target_scratch
-    attempt.persist(target_hangar)
+    attempt.persist(target_hangar)!
 }
 
 // `jet logs` text: a header, then each step's status and trimmed output.
@@ -314,7 +314,7 @@ recipe_debug_two_digits: fn(value: Int) -> String Never! {
 
 // `<pid>-<hex>`: unique among concurrent writers.
 recipe_debug_unique_suffix: fn() -[Env, Rand]> String StoreError! {
-    token: random.token_hex(8) ?? return Err(StoreError.Other("could not draw a build-debug staging name: {err}"))
+    token: random.token_hex(8) !! return Err(StoreError.Other("could not draw a build-debug staging name: {err}"))
     Ok("{sys.pid()}-{token}")
 }
 
@@ -328,17 +328,17 @@ recipe_debug_parse_attempt: fn(text: String) -> BuildAttempt StoreError! {
     }
     object: pkg_json_object(tree) ?? return Err(StoreError.InvalidData("build attempt is not a JSON object"))
     ^attempt: BuildAttempt{
-        id: recipe_debug_str_field(object, "id"),
-        package: recipe_debug_str_field(object, "package"),
-        reference: recipe_debug_str_field(object, "reference"),
-        provider: recipe_debug_str_field(object, "provider"),
-        recipe_hash: recipe_debug_str_field(object, "recipe_hash"),
-        source_hash: recipe_debug_str_field(object, "source_hash"),
-        platform: recipe_debug_str_field(object, "platform"),
-        status: recipe_debug_str_field(object, "status"),
+        id: recipe_debug_str_field(object, "id")!,
+        package: recipe_debug_str_field(object, "package")!,
+        reference: recipe_debug_str_field(object, "reference")!,
+        provider: recipe_debug_str_field(object, "provider")!,
+        recipe_hash: recipe_debug_str_field(object, "recipe_hash")!,
+        source_hash: recipe_debug_str_field(object, "source_hash")!,
+        platform: recipe_debug_str_field(object, "platform")!,
+        status: recipe_debug_str_field(object, "status")!,
         failed_step: recipe_debug_num_field(object, "failed_step"),
-        scratch_dir: recipe_debug_str_field(object, "scratch_dir"),
-        log_dir: recipe_debug_str_field(object, "log_dir"),
+        scratch_dir: recipe_debug_str_field(object, "scratch_dir")!,
+        log_dir: recipe_debug_str_field(object, "log_dir")!,
         steps: [StepLog]{},
     }
     steps_value: object.get("steps") ?? return Ok(attempt)
@@ -349,12 +349,12 @@ recipe_debug_parse_attempt: fn(text: String) -> BuildAttempt StoreError! {
             StepLog{
                 index: recipe_debug_num_field(step, "index"),
                 total: recipe_debug_num_field(step, "total"),
-                name: recipe_debug_str_field(step, "name"),
-                command: recipe_debug_str_field(step, "command"),
-                cwd: recipe_debug_str_field(step, "cwd"),
-                status: recipe_debug_str_field(step, "status"),
-                stdout: recipe_debug_str_field(step, "stdout"),
-                stderr: recipe_debug_str_field(step, "stderr"),
+                name: recipe_debug_str_field(step, "name")!,
+                command: recipe_debug_str_field(step, "command")!,
+                cwd: recipe_debug_str_field(step, "cwd")!,
+                status: recipe_debug_str_field(step, "status")!,
+                stdout: recipe_debug_str_field(step, "stdout")!,
+                stderr: recipe_debug_str_field(step, "stderr")!,
             },
         )
     }
@@ -371,28 +371,28 @@ recipe_debug_str_field: fn(object: [String:Dyn], key: String) -> String StoreErr
 recipe_debug_num_field: fn(object: [String:Dyn], key: String) -> Int Never! {
     value: object.get(key) ?? return 0
     if value.decode<Int>() == .Ok(number) -> return if number >= 0 -> number else -> 0
-    fraction: value.decode<Float>() ?? return 0
+    fraction: value.decode<Float>() !! return 0
     if fraction >= 0.0 -> checked(Int{math.trunc(fraction)}) ?? 0 else -> 0
 }
 
 // Copy a real directory tree; links and special entries are refused.
 recipe_debug_copy_tree: fn(src: String, dst: String) -[FS]> StoreError! {
-    info: files.stat(src)
+    info: files.stat(src)!
     if info.is_symlink || !info.is_dir {
         return Err(StoreError.InvalidData("build scratch source is not a real directory: {src}"))
     }
-    files.create_dir_all(dst)
-    entries: files.list_dir(src)
+    files.create_dir_all(dst)!
+    entries: files.list_dir(src)!
     loop entry in entries {
         from: files.join(src, entry.name)
         to: files.join(dst, entry.name)
-        entry_info: files.stat(from)
+        entry_info: files.stat(from)!
         if entry_info.is_symlink {
             return Err(StoreError.InvalidData("build scratch contains a symlink: {from}"))
         }
         if {
-            entry_info.is_dir -> recipe_debug_copy_tree(from, to)
-            entry_info.is_file -> files.copyfile(from, to)
+            entry_info.is_dir -> recipe_debug_copy_tree(from, to)!
+            entry_info.is_file -> files.copyfile(from, to)!
             else -> {
                 return Err(StoreError.InvalidData("build scratch contains an unsupported entry: {from}"))
             }
@@ -410,8 +410,8 @@ recipe_debug_ensure_real_directory: fn(path: String, label: String) -[FS]> Store
         }
         .Err(error) -> {
             if !store_io_is_not_found(error) -> return Err(StoreError.IO(error))
-            files.create_dir_all(path)
-            recipe_debug_ensure_real_directory(path, label)
+            files.create_dir_all(path)!
+            recipe_debug_ensure_real_directory(path, label)!
         }
     }
 }
@@ -439,10 +439,10 @@ recipe_debug_remove_tree: fn(path: String) -[FS]> StoreError! {
             return Err(StoreError.IO(error))
         }
     }
-    if info.is_symlink || !info.is_dir -> return files.remove(path)
-    entries: files.list_dir(path)
-    loop entry in entries -> recipe_debug_remove_tree(files.join(path, entry.name))
-    files.remove_dir(path)
+    if info.is_symlink || !info.is_dir -> return files.remove(path)!
+    entries: files.list_dir(path)!
+    loop entry in entries -> recipe_debug_remove_tree(files.join(path, entry.name))!
+    files.remove_dir(path)!
 }
 
 // Write `bytes` through an exclusive partial file and an atomic rename. A
@@ -450,7 +450,7 @@ recipe_debug_remove_tree: fn(path: String) -[FS]> StoreError! {
 recipe_debug_write_atomic: fn(path: String, bytes: [U8]) -[FS, Env, Rand]> StoreError! {
     parent: files.dirname(path)
     if parent == "" -> return Err(StoreError.Other("build log path has no parent"))
-    recipe_debug_ensure_real_directory(parent, "build log parent")
+    recipe_debug_ensure_real_directory(parent, "build log parent")!
     if files.stat(path) == {
         .Ok(info) -> {
             if info.is_symlink {
@@ -461,7 +461,7 @@ recipe_debug_write_atomic: fn(path: String, bytes: [U8]) -[FS, Env, Rand]> Store
     }
     name: files.basename(path)
     if name == "" -> return Err(StoreError.Other("build log path has no file name"))
-    partial: files.join(parent, ".{name}.partial-{recipe_debug_unique_suffix()}")
+    partial: files.join(parent, ".{name}.partial-{recipe_debug_unique_suffix()!}")
     if recipe_debug_publish_partial(partial, path, bytes) == {
         .Ok(_) -> {}
         .Err(error) -> {
@@ -472,10 +472,10 @@ recipe_debug_write_atomic: fn(path: String, bytes: [U8]) -[FS, Env, Rand]> Store
 }
 
 recipe_debug_publish_partial: fn(partial: String, path: String, bytes: [U8]) -[FS]> StoreError! {
-    ^out: files.create(partial, if_exists: .Refuse)
-    out.write_bytes(bytes)
-    out.fsync()
-    files.rename(partial, path)
+    ^out: files.create(partial, if_exists: .Refuse)!
+    out.write_bytes(bytes)!
+    out.fsync()!
+    files.rename(partial, path)!
 }
 
 // Secret assignments in captured output are redacted.

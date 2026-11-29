@@ -125,21 +125,21 @@ OCINode: enum {
 // Build the OCI layout into `out_dir` (created if absent). `ref_name` is the
 // human label recorded in `index.json`; it never enters a digest.
 image_build: fn(spec: OCIBuildSpec, out_dir: String, ref_name: String) -[FS, Env]> OCIBuiltImage ImageError! {
-    image_build_with_base(spec, out_dir, ref_name, None)
+    image_build_with_base(spec, out_dir, ref_name, None)!
 }
 
 // Build an OCI layout and append the new layer to a local OCI base layout. The
 // base is a directory obtained through a separately verified transport.
 image_build_with_base: fn(spec: OCIBuildSpec, out_dir: String, ref_name: String, base: String?) -[FS, Env]> OCIBuiltImage ImageError! {
-    image_ensure_real_layout_directory(out_dir)
-    architecture: image_oci_architecture(spec.platform)
+    image_ensure_real_layout_directory(out_dir)!
+    architecture: image_oci_architecture(spec.platform)!
     layer_files: image_sorted_layer_files(spec.files)
-    image_validate_layer_files(layer_files)
+    image_validate_layer_files(layer_files)!
 
     layer_tar: image_build_tar(layer_files)
     layer_digest: pkg_sha256_hex(layer_tar)
 
-    base_layout: image_load_optional_base(base)
+    base_layout: image_load_optional_base(base)!
     if base_layout == .Val(loaded) {
         if loaded.platform != spec.platform {
             return Err(image_invalid("OCI base platform `{loaded.platform}` does not match image platform `{spec.platform}`"))
@@ -153,30 +153,30 @@ image_build_with_base: fn(spec: OCIBuildSpec, out_dir: String, ref_name: String,
     }
     diff_ids.push("sha256:{layer_digest}")
 
-    config_json: image_config_json(spec, diff_ids, architecture) ?? return Err(err)
+    config_json: image_config_json(spec, diff_ids, architecture) !! return Err(err)
     config_digest: pkg_sha256_hex(config_json.bytes())
 
     layers.push(OCILayerDescriptor{media_type: IMAGE_MEDIA_TYPE_LAYER, digest: "sha256:{layer_digest}", size: layer_tar.len()})
-    manifest_json: image_manifest_json(config_digest, config_json.bytes().len(), layers) ?? return Err(err)
+    manifest_json: image_manifest_json(config_digest, config_json.bytes().len(), layers) !! return Err(err)
     manifest_digest: pkg_sha256_hex(manifest_json.bytes())
 
-    files.create_dir_all(image_blob_dir(out_dir))
+    files.create_dir_all(image_blob_dir(out_dir))!
     if base_layout == .Val(loaded) {
         loop index in 0..<(layers.len() - 1) {
             layer: layers[index]
-            source: files.join(image_blob_dir(loaded.root), image_digest_hex(layer.digest))
-            bytes: image_read_regular_bounded(source, layer.size)
+            source: files.join(image_blob_dir(loaded.root), image_digest_hex(layer.digest)!)
+            bytes: image_read_regular_bounded(source, layer.size)!
             if bytes.len() != layer.size || image_digest_for(bytes) != layer.digest {
                 return Err(image_invalid("base OCI layer `{layer.digest}` failed its digest or size check"))
             }
-            image_write_blob(out_dir, layer.digest, bytes)
+            image_write_blob(out_dir, layer.digest, bytes)!
         }
     }
-    image_write_blob(out_dir, layer_digest, layer_tar)
-    image_write_blob(out_dir, config_digest, config_json.bytes())
-    image_write_blob(out_dir, manifest_digest, manifest_json.bytes())
-    image_write_index(out_dir, manifest_digest, manifest_json.bytes().len(), ref_name)
-    image_write_layout_file(files.join(out_dir, "oci-layout"), image_json_text(Dyn.Object(["imageLayoutVersion": Dyn.Text(IMAGE_LAYOUT_VERSION)])).bytes())
+    image_write_blob(out_dir, layer_digest, layer_tar)!
+    image_write_blob(out_dir, config_digest, config_json.bytes())!
+    image_write_blob(out_dir, manifest_digest, manifest_json.bytes())!
+    image_write_index(out_dir, manifest_digest, manifest_json.bytes().len(), ref_name)!
+    image_write_layout_file(files.join(out_dir, "oci-layout"), image_json_text(Dyn.Object(["imageLayoutVersion": Dyn.Text(IMAGE_LAYOUT_VERSION)]))!.bytes())!
 
     Ok(
         OCIBuiltImage{
@@ -191,30 +191,30 @@ image_build_with_base: fn(spec: OCIBuildSpec, out_dir: String, ref_name: String,
 // regular file is compared before reuse; symlinks and special files are never
 // allowed. This is the local half of `--push`.
 image_copy_layout: fn(source: String, destination: String) -[FS, Env, Rand]> ImageError! {
-    _: image_load_base(source)
+    _: image_load_base(source)!
     if source == destination {
         return
     }
-    canonical_source: files.canonicalize(source)
-    image_validate_real_path(destination)
+    canonical_source: files.canonicalize(source)!
+    image_validate_real_path(destination)!
     parent: files.dirname(destination)
-    image_validate_real_path(parent)
-    if !files.exists(parent) -> files.create_dir_all(parent)
+    image_validate_real_path(parent)!
+    if !files.exists(parent) -> files.create_dir_all(parent)!
     destination_exists: files.exists(destination)
-    probe: image_copy_probe(destination, parent, destination_exists)
+    probe: image_copy_probe(destination, parent, destination_exists)!
     if probe == canonical_source || image_path_starts_with(probe, canonical_source) {
         return Err(image_invalid("OCI copy destination cannot be inside the source layout"))
     }
     if destination_exists {
-        if image_same_layout(canonical_source, probe) {
+        if image_same_layout(canonical_source, probe)! {
             return
         }
         return Err(ImageError.AlreadyExists("OCI copy destination is not byte-identical; refusing an in-place merge"))
     }
     name: files.basename(destination)
     if name == "" -> return Err(image_invalid("OCI copy destination has no UTF-8 name"))
-    stage: files.join(parent, ".{name}-jet-oci-copy-{sys.pid()}-{random.token_hex(8) ?? return Err(image_invalid("OCI copy stage name: {err}"))}")
-    files.create_dir_all(stage)
+    stage: files.join(parent, ".{name}-jet-oci-copy-{sys.pid()}-{random.token_hex(8) !! return Err(image_invalid("OCI copy stage name: {err}"))}")
+    files.create_dir_all(stage)!
     if image_publish_staged_copy(canonical_source, stage, destination) == {
         .Ok(_) -> {}
         .Err(error) -> {
@@ -227,37 +227,37 @@ image_copy_layout: fn(source: String, destination: String) -[FS, Env, Rand]> Ima
 // The canonical path the destination names (or will name once created).
 image_copy_probe: fn(destination: String, parent: String, destination_exists: Bool) -[FS, Env]> String ImageError! {
     if destination_exists {
-        if image_node(destination) != OCINode.Directory {
+        if image_node(destination)! != OCINode.Directory {
             return Err(image_invalid("OCI copy destination is not a real directory"))
         }
-        return Ok(files.canonicalize(destination))
+        return Ok(files.canonicalize(destination)!)
     }
     name: files.basename(destination)
     if name == "" -> return Err(image_invalid("OCI copy destination has no name"))
-    Ok(files.join(files.canonicalize(parent), name))
+    Ok(files.join(files.canonicalize(parent)!, name))
 }
 
 image_publish_staged_copy: fn(source: String, stage: String, destination: String) -[FS, Env]> ImageError! {
-    image_copy_layout_tree(source, stage)
-    _: image_load_base(stage)
-    if (image_node(destination) ?? OCINode.Missing) != OCINode.Missing {
+    image_copy_layout_tree(source, stage)!
+    _: image_load_base(stage)!
+    if (image_node(destination) !! OCINode.Missing) != OCINode.Missing {
         return Err(ImageError.AlreadyExists("OCI copy destination appeared during staged publication"))
     }
-    files.rename(stage, destination)
+    files.rename(stage, destination)!
 }
 
 image_copy_layout_tree: fn(source: String, destination: String) -[FS, Env]> ImageError! {
     ^names: [String]{}
-    loop entry in files.list_dir(source) -> names.push(entry.name)
+    loop entry in files.list_dir(source)! -> names.push(entry.name)
     names.sort()
     loop name in names {
         from: files.join(source, name)
         to: files.join(destination, name)
-        from_node: image_existing_node(from)
+        from_node: image_existing_node(from)!
         if from_node != OCINode.Directory && !from_node.is_file() {
             return Err(image_invalid("OCI layout contains an unsupported filesystem node"))
         }
-        to_node: image_node(to) ?? OCINode.Missing
+        to_node: image_node(to) !! OCINode.Missing
         if to_node == OCINode.Symlink {
             return Err(image_invalid("OCI copy destination contains a symlink"))
         }
@@ -266,23 +266,23 @@ image_copy_layout_tree: fn(source: String, destination: String) -[FS, Env]> Imag
                 if to_node != OCINode.Missing && to_node != OCINode.Directory {
                     return Err(image_invalid("OCI copy destination has a conflicting node"))
                 }
-                files.create_dir_all(to)
-                image_copy_layout_tree(from, to)
+                files.create_dir_all(to)!
+                image_copy_layout_tree(from, to)!
             }
             to_node.is_file() -> {
-                if image_read_regular_bounded(from, IMAGE_MAX_BLOB_BYTES) != image_read_regular_bounded(to, IMAGE_MAX_BLOB_BYTES) {
+                if image_read_regular_bounded(from, IMAGE_MAX_BLOB_BYTES)! != image_read_regular_bounded(to, IMAGE_MAX_BLOB_BYTES)! {
                     return Err(ImageError.AlreadyExists("OCI copy destination has conflicting `{to}`"))
                 }
             }
             to_node != OCINode.Missing -> return Err(image_invalid("OCI copy destination has a conflicting node"))
-            else -> image_write_layout_file(to, image_read_regular_bounded(from, IMAGE_MAX_BLOB_BYTES))
+            else -> image_write_layout_file(to, image_read_regular_bounded(from, IMAGE_MAX_BLOB_BYTES)!)!
         }
     }
 }
 
 image_same_layout: fn(left: String, right: String) -[FS]> Bool ImageError! {
-    left_node: image_existing_node(left)
-    right_node: image_existing_node(right)
+    left_node: image_existing_node(left)!
+    right_node: image_existing_node(right)!
     if left_node == OCINode.Symlink || right_node == OCINode.Symlink {
         return Err(image_invalid("OCI layout contains a symlink"))
     }
@@ -290,21 +290,21 @@ image_same_layout: fn(left: String, right: String) -[FS]> Bool ImageError! {
         return Ok(false)
     }
     if left_node.is_file() {
-        return Ok(image_read_regular_bounded(left, IMAGE_MAX_BLOB_BYTES) == image_read_regular_bounded(right, IMAGE_MAX_BLOB_BYTES))
+        return Ok(image_read_regular_bounded(left, IMAGE_MAX_BLOB_BYTES)! == image_read_regular_bounded(right, IMAGE_MAX_BLOB_BYTES)!)
     }
     if left_node != OCINode.Directory {
         return Err(image_invalid("OCI layout contains an unsupported filesystem node"))
     }
     ^left_names: [String]{}
-    loop entry in files.list_dir(left) -> left_names.push(entry.name)
+    loop entry in files.list_dir(left)! -> left_names.push(entry.name)
     ^right_names: [String]{}
-    loop entry in files.list_dir(right) -> right_names.push(entry.name)
+    loop entry in files.list_dir(right)! -> right_names.push(entry.name)
     left_names.sort()
     right_names.sort()
     if left_names.len() != right_names.len() -> return Ok(false)
     loop index in 0..<left_names.len() {
         if left_names[index] != right_names[index] -> return Ok(false)
-        if !image_same_layout(files.join(left, left_names[index]), files.join(right, right_names[index])) {
+        if !image_same_layout(files.join(left, left_names[index]), files.join(right, right_names[index]))! {
             return Ok(false)
         }
     }
@@ -316,31 +316,31 @@ image_blob_dir: fn(root: String) -> String Never! {
 }
 
 image_write_blob: fn(out_dir: String, digest: String, data: [U8]) -[FS, Env]> ImageError! {
-    path: files.join(image_blob_dir(out_dir), image_digest_hex(digest))
-    existing: image_node(path) ?? OCINode.Missing
+    path: files.join(image_blob_dir(out_dir), image_digest_hex(digest)!)
+    existing: image_node(path) !! OCINode.Missing
     if existing != OCINode.Missing {
         if !existing.is_file() {
             return Err(image_invalid("OCI blob destination is not a regular file"))
         }
-        if image_read_regular_bounded(path, data.len()) == data {
+        if image_read_regular_bounded(path, data.len())! == data {
             return
         }
         return Err(ImageError.AlreadyExists("OCI blob `{digest}` already has conflicting bytes"))
     }
     temporary: image_with_extension(path, "partial-{sys.pid()}")
-    image_remove_stale_temporary(temporary)
-    result: image_link_new_blob(temporary, path, digest, data)
+    image_remove_stale_temporary(temporary)!
+    result: image_link_new_blob(temporary, path, digest, data)!
     image_remove_quiet(temporary)
     result
 }
 
 image_link_new_blob: fn(temporary: String, path: String, digest: String, data: [U8]) -[FS]> ImageError! {
-    image_write_new_file(temporary, data)
+    image_write_new_file(temporary, data)!
     if files.hard_link(temporary, path) == .Err(error) {
-        if (image_node(path) ?? OCINode.Missing) == OCINode.Missing {
+        if (image_node(path) !! OCINode.Missing) == OCINode.Missing {
             return Err(ImageError.IO(error))
         }
-        if image_read_regular_bounded(path, data.len()) != data {
+        if image_read_regular_bounded(path, data.len())! != data {
             return Err(ImageError.AlreadyExists("OCI blob `{digest}` already has conflicting bytes"))
         }
     }
@@ -357,8 +357,8 @@ image_write_index: fn(out_dir: String, manifest_digest: String, manifest_size: I
     ^index: [String:Dyn]{}
     index["schemaVersion"] = Dyn.Int(2)
     index["manifests"] = Dyn.Array([Dyn]{Dyn.Object(descriptor)})
-    text: image_json_text(Dyn.Object(index)) ?? return Err(err)
-    image_write_layout_file(files.join(out_dir, "index.json"), text.bytes())
+    text: image_json_text(Dyn.Object(index)) !! return Err(err)
+    image_write_layout_file(files.join(out_dir, "index.json"), text.bytes())!
 }
 
 // The OCI image config: `architecture`/`os`/`config`/`rootfs` only. No
@@ -392,7 +392,7 @@ image_config_json: fn(spec: OCIBuildSpec, diff_ids: [String], architecture: Stri
     document["os"] = Dyn.Text(IMAGE_OS)
     document["config"] = Dyn.Object(container)
     document["rootfs"] = Dyn.Object(rootfs)
-    image_json_text(Dyn.Object(document))
+    image_json_text(Dyn.Object(document))!
 }
 
 image_manifest_json: fn(config_digest: String, config_size: Int, layers: [OCILayerDescriptor]) -> String ImageError! {
@@ -407,7 +407,7 @@ image_manifest_json: fn(config_digest: String, config_size: Int, layers: [OCILay
     manifest["mediaType"] = Dyn.Text(IMAGE_MEDIA_TYPE_MANIFEST)
     manifest["config"] = Dyn.Object(config)
     manifest["layers"] = Dyn.Array(descriptors)
-    image_json_text(Dyn.Object(manifest))
+    image_json_text(Dyn.Object(manifest))!
 }
 
 // The OCI architecture for a Jet platform key.
@@ -431,63 +431,63 @@ image_platform_for: fn(os: String, architecture: String) -> String ImageError! {
 
 // Validate a local OCI layout and return its layers and diff IDs.
 image_load_base: fn(root: String) -[FS, Env]> OCIBaseLayout ImageError! {
-    image_validate_real_path(root)
-    root_node: image_existing_node(root)
+    image_validate_real_path(root)!
+    root_node: image_existing_node(root)!
     if root_node != OCINode.Directory || !files.is_file(files.join(root, "oci-layout")) || !files.is_file(files.join(root, "index.json")) {
         return Err(ImageError.InvalidInput("OCI base `{root}` is not a local OCI image layout"))
     }
-    layout: image_object(json.parse(image_read_text(files.join(root, "oci-layout"))), "OCI layout")
-    if image_string_field(layout, "imageLayoutVersion") != IMAGE_LAYOUT_VERSION {
+    layout: image_object(json.parse(image_read_text(files.join(root, "oci-layout"))!)!, "OCI layout")!
+    if image_string_field(layout, "imageLayoutVersion")! != IMAGE_LAYOUT_VERSION {
         return Err(image_invalid("OCI layout has an unsupported version"))
     }
-    index: image_object(json.parse(image_read_text(files.join(root, "index.json"))), "OCI index")
-    manifests: image_array(index.get("manifests"), "OCI index manifests")
+    index: image_object(json.parse(image_read_text(files.join(root, "index.json"))!)!, "OCI index")!
+    manifests: image_array(index.get("manifests"), "OCI index manifests")!
     if manifests.len() == 0 -> return Err(image_invalid("OCI base index has no manifest"))
-    descriptor: image_object(manifests[0], "OCI manifest descriptor")
-    if image_string_field(descriptor, "mediaType") != IMAGE_MEDIA_TYPE_MANIFEST {
+    descriptor: image_object(manifests[0], "OCI manifest descriptor")!
+    if image_string_field(descriptor, "mediaType")! != IMAGE_MEDIA_TYPE_MANIFEST {
         return Err(image_invalid("OCI index manifest has an unsupported media type"))
     }
-    manifest_digest: image_string_field(descriptor, "digest")
-    manifest_size: image_number_field(descriptor, "size")
-    manifest_bytes: image_read_blob(root, manifest_digest)
+    manifest_digest: image_string_field(descriptor, "digest")!
+    manifest_size: image_number_field(descriptor, "size")!
+    manifest_bytes: image_read_blob(root, manifest_digest)!
     if manifest_bytes.len() != manifest_size || image_digest_for(manifest_bytes) != manifest_digest {
         return Err(image_invalid("OCI manifest descriptor failed its digest or size check"))
     }
-    manifest_text: String.from_bytes(manifest_bytes) ?? return Err(image_invalid("OCI manifest is not UTF-8"))
-    manifest: image_object(json.parse(manifest_text), "OCI manifest")
+    manifest_text: String.from_bytes(manifest_bytes) !! return Err(image_invalid("OCI manifest is not UTF-8"))
+    manifest: image_object(json.parse(manifest_text)!, "OCI manifest")!
     ^layers: [OCILayerDescriptor]{}
-    loop value in image_array(manifest.get("layers"), "OCI manifest layers") {
-        layer: image_object(value, "OCI layer descriptor")
-        digest: image_string_field(layer, "digest")
-        media_type: image_string_field(layer, "mediaType")
-        size: image_number_field(layer, "size")
-        bytes: image_read_blob(root, digest)
+    loop value in image_array(manifest.get("layers"), "OCI manifest layers")! {
+        layer: image_object(value, "OCI layer descriptor")!
+        digest: image_string_field(layer, "digest")!
+        media_type: image_string_field(layer, "mediaType")!
+        size: image_number_field(layer, "size")!
+        bytes: image_read_blob(root, digest)!
         if bytes.len() != size || image_digest_for(bytes) != digest {
             return Err(image_invalid("OCI base layer failed its digest or size check"))
         }
         layers.push(OCILayerDescriptor{media_type: media_type, digest: digest, size: size})
     }
     config_value: manifest.get("config") ?? return Err(image_invalid("OCI manifest has no config descriptor"))
-    config_descriptor: image_object(config_value, "OCI config descriptor")
-    if image_string_field(config_descriptor, "mediaType") != IMAGE_MEDIA_TYPE_CONFIG {
+    config_descriptor: image_object(config_value, "OCI config descriptor")!
+    if image_string_field(config_descriptor, "mediaType")! != IMAGE_MEDIA_TYPE_CONFIG {
         return Err(image_invalid("OCI config has an unsupported media type"))
     }
-    config_digest: image_string_field(config_descriptor, "digest")
-    config_size: image_number_field(config_descriptor, "size")
-    config_bytes: image_read_blob(root, config_digest)
+    config_digest: image_string_field(config_descriptor, "digest")!
+    config_size: image_number_field(config_descriptor, "size")!
+    config_bytes: image_read_blob(root, config_digest)!
     if config_bytes.len() != config_size || image_digest_for(config_bytes) != config_digest {
         return Err(image_invalid("OCI config descriptor failed its digest or size check"))
     }
-    config_text: String.from_bytes(config_bytes) ?? return Err(image_invalid("OCI config is not UTF-8"))
-    config: image_object(json.parse(config_text), "OCI config")
-    platform: image_platform_for(image_string_field(config, "os"), image_string_field(config, "architecture"))
+    config_text: String.from_bytes(config_bytes) !! return Err(image_invalid("OCI config is not UTF-8"))
+    config: image_object(json.parse(config_text)!, "OCI config")!
+    platform: image_platform_for(image_string_field(config, "os")!, image_string_field(config, "architecture")!)!
     rootfs_value: config.get("rootfs") ?? return Err(image_invalid("OCI config has no rootfs"))
-    rootfs: image_object(rootfs_value, "OCI config rootfs")
+    rootfs: image_object(rootfs_value, "OCI config rootfs")!
     ^diff_ids: [String]{}
-    loop value in image_array(rootfs.get("diff_ids"), "OCI config diff_ids") {
+    loop value in image_array(rootfs.get("diff_ids"), "OCI config diff_ids")! {
         if value == {
             .Text(digest) -> {
-                image_digest_hex(digest)
+                image_digest_hex(digest)!
                 diff_ids.push(digest)
             }
             .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return Err(image_invalid("OCI config diff_ids contains a non-string"))
@@ -496,7 +496,7 @@ image_load_base: fn(root: String) -[FS, Env]> OCIBaseLayout ImageError! {
     if diff_ids.len() != layers.len() {
         return Err(image_invalid("OCI config diff_ids do not match manifest layers"))
     }
-    Ok(OCIBaseLayout{root: files.canonicalize(root), platform: platform, layers: layers, diff_ids: diff_ids})
+    Ok(OCIBaseLayout{root: files.canonicalize(root)!, platform: platform, layers: layers, diff_ids: diff_ids})
 }
 
 // Sort by path so declaration order never affects the layer (stable).
@@ -544,24 +544,24 @@ image_has_ascii_control: fn(raw: [U8]) -> Bool Never! {
 }
 
 image_read_text: fn(path: String) -[FS]> String ImageError! {
-    bytes: image_read_regular_bounded(path, IMAGE_MAX_JSON_BYTES)
-    String.from_bytes(bytes) ?? return Err(image_invalid("OCI JSON is not UTF-8"))
+    bytes: image_read_regular_bounded(path, IMAGE_MAX_JSON_BYTES)!
+    String.from_bytes(bytes) !! return Err(image_invalid("OCI JSON is not UTF-8"))
 }
 
 image_read_blob: fn(root: String, digest: String) -[FS]> [U8] ImageError! {
-    if image_node(root) != OCINode.Directory {
+    if image_node(root)! != OCINode.Directory {
         return Err(image_invalid("OCI layout root is not a real directory"))
     }
-    hex: image_digest_hex(digest)
+    hex: image_digest_hex(digest)!
     ^cursor: root.copy()
     components: [String]{"blobs", "sha256", hex}
     loop component in components {
         cursor = files.join(cursor, component)
-        if (image_node(cursor) ?? OCINode.Missing) == OCINode.Symlink {
+        if (image_node(cursor) !! OCINode.Missing) == OCINode.Symlink {
             return Err(image_invalid("OCI layout contains a symlink in its blob path"))
         }
     }
-    node: image_existing_node(cursor)
+    node: image_existing_node(cursor)!
     size: if node == {
         .File(bytes) -> bytes
         .Missing | .Directory | .Symlink | .Special -> -1
@@ -569,7 +569,7 @@ image_read_blob: fn(root: String, digest: String) -[FS]> [U8] ImageError! {
     if size < 0 || size > IMAGE_MAX_BLOB_BYTES {
         return Err(image_invalid("OCI blob is not a regular file within its limit"))
     }
-    bytes: image_read_regular_bounded(cursor, IMAGE_MAX_BLOB_BYTES)
+    bytes: image_read_regular_bounded(cursor, IMAGE_MAX_BLOB_BYTES)!
     if pkg_sha256_hex(bytes) != hex -> return Err(image_invalid("OCI blob digest mismatch"))
     Ok(bytes)
 }
@@ -605,7 +605,7 @@ image_string_field: fn(object: [String:Dyn], field_name: String) -> String Image
 image_number_field: fn(object: [String:Dyn], field_name: String) -> Int ImageError! {
     refusal: image_invalid("OCI object field `{field_name}` is not a non-negative integer")
     value: object.get(field_name) ?? return Err(refusal)
-    whole: value.decode<Int>() ?? return Err(refusal)
+    whole: value.decode<Int>() !! return Err(refusal)
     if whole < 0 -> return Err(refusal)
     Ok(whole)
 }
@@ -626,20 +626,20 @@ image_digest_hex: fn(digest: String) -> String ImageError! {
 image_digest_for: fn(bytes: [U8]) -> String Never! { "sha256:{pkg_sha256_hex(bytes)}" }
 
 image_json_text: fn(value: Dyn) -> String ImageError! {
-    text: json.to_string(value) ?? return Err(ImageError.InvalidData(err.reason))
+    text: json.to_string(value) !! return Err(ImageError.InvalidData(err.reason))
     Ok(text)
 }
 
 // Read a regular file (never through a final link) of at most `limit` bytes.
 image_read_regular_bounded: fn(path: String, limit: Int) -[FS]> [U8] ImageError! {
-    info: files.stat(path)
+    info: files.stat(path)!
     if info.is_symlink || !info.is_file || info.size > limit {
         return Err(image_invalid("OCI input is not a bounded regular file"))
     }
-    ^reader: files.open(path, links: .Refuse)
+    ^reader: files.open(path, links: .Refuse)!
     ^bytes: [U8]{}
     loop {
-        chunk: reader.read_bytes(65536)
+        chunk: reader.read_bytes(65536)!
         if chunk.len() == 0 -> break
         bytes.extend(chunk)
         if bytes.len() > limit {
@@ -666,7 +666,7 @@ image_node: fn(path: String) -[FS]> OCINode ImageError! {
 
 // `image_node`, but a missing path is the stat error.
 image_existing_node: fn(path: String) -[FS]> OCINode ImageError! {
-    node: image_node(path)
+    node: image_node(path)!
     if node == OCINode.Missing {
         if files.stat(path) == .Err(error) -> return Err(ImageError.IO(error))
     }
@@ -675,33 +675,33 @@ image_existing_node: fn(path: String) -[FS]> OCINode ImageError! {
 
 image_load_optional_base: fn(base: String?) -[FS, Env]> OCIBaseLayout? ImageError! {
     root: base ?? return Ok(None)
-    Ok(Val(image_load_base(root)))
+    Ok(Val(image_load_base(root)!))
 }
 
 image_remove_stale_temporary: fn(path: String) -[FS]> ImageError! {
-    node: image_node(path)
+    node: image_node(path)!
     if node == OCINode.Missing {
         return
     }
     if !node.is_file() -> return Err(image_invalid("OCI temporary output is not a regular file"))
-    files.remove(path)
+    files.remove(path)!
 }
 
 // Create `path`, refusing an existing entry or a final link, and sync it.
 image_write_new_file: fn(path: String, bytes: [U8]) -[FS]> ImageError! {
-    ^writer: files.create(path, if_exists: .Refuse, links: .Refuse)
-    writer.write_bytes(bytes)
-    writer.fsync()
+    ^writer: files.create(path, if_exists: .Refuse, links: .Refuse)!
+    writer.write_bytes(bytes)!
+    writer.fsync()!
 }
 
 // Publish one layout metadata file through create-new, sync, rename.
 image_write_layout_file: fn(path: String, bytes: [U8]) -[FS, Env]> ImageError! {
-    node: image_node(path) ?? OCINode.Missing
+    node: image_node(path) !! OCINode.Missing
     if node != OCINode.Missing && !node.is_file() {
         return Err(image_invalid("OCI layout metadata is not a regular file"))
     }
     temporary: image_with_extension(path, "tmp-{sys.pid()}")
-    image_remove_stale_temporary(temporary)
+    image_remove_stale_temporary(temporary)!
     if image_replace_through(temporary, path, bytes) == .Err(error) {
         image_remove_quiet(temporary)
         return Err(error)
@@ -709,8 +709,8 @@ image_write_layout_file: fn(path: String, bytes: [U8]) -[FS, Env]> ImageError! {
 }
 
 image_replace_through: fn(temporary: String, path: String, bytes: [U8]) -[FS]> ImageError! {
-    image_write_new_file(temporary, bytes)
-    files.rename(temporary, path)
+    image_write_new_file(temporary, bytes)!
+    files.rename(temporary, path)!
 }
 
 // Replace the file name's extension, if any.
@@ -732,23 +732,23 @@ image_path_starts_with: fn(path: String, prefix: String) -> Bool Never! {
 
 // Refuse `..` components and any existing symlink along `path`.
 image_validate_real_path: fn(path: String) -[FS, Env]> ImageError! {
-    ^current: if files.is_abs(path) -> "/" else -> sys.current_dir()
+    ^current: if files.is_abs(path) -> "/" else -> sys.current_dir()!
     loop component in files.split_slash(path) {
         if component == "" || component == "." -> skip
         if component == ".." -> return Err(image_invalid("OCI path contains a parent component"))
         current = files.join(current, component)
-        if (image_node(current) ?? OCINode.Missing) == OCINode.Symlink {
+        if (image_node(current) !! OCINode.Missing) == OCINode.Symlink {
             return Err(image_invalid("OCI path cannot traverse a symlink"))
         }
     }
 }
 
 image_ensure_real_layout_directory: fn(path: String) -[FS, Env]> ImageError! {
-    image_validate_real_path(path)
-    node: image_node(path)
+    image_validate_real_path(path)!
+    node: image_node(path)!
     if node == OCINode.Missing {
-        files.create_dir_all(path)
-        if image_node(path) != OCINode.Directory {
+        files.create_dir_all(path)!
+        if image_node(path)! != OCINode.Directory {
             return Err(image_invalid("OCI output path is not a real directory"))
         }
         return
@@ -778,7 +778,7 @@ image_sorted_unique_ints: fn(values: [Int]) -> [Int] Never! {
 }
 
 // Best-effort cleanup.
-image_remove_quiet: fn(path: String) -[FS]> { files.remove(path) ?? return }
+image_remove_quiet: fn(path: String) -[FS]> { files.remove(path) !! return }
 
 // Best-effort cleanup.
-image_remove_all_quiet: fn(path: String) -[FS]> { files.remove_all(path) ?? return }
+image_remove_all_quiet: fn(path: String) -[FS]> { files.remove_all(path) !! return }

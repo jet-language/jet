@@ -96,10 +96,10 @@ ShellEnv: struct {
         separator: env_shell_path_separator()
         ^seen: [String:Bool]{}
         ^parts: [String]{}
-        loop dir in self.bin_dirs -> env_shell_push_unique(seen, parts, dir)
+        loop dir in self.bin_dirs -> env_shell_push_unique(^seen, ^parts, dir)
         loop dir in base_path.split(separator) {
             if dir == "" -> skip
-            env_shell_push_unique(seen, parts, dir)
+            env_shell_push_unique(^seen, ^parts, dir)
         }
         parts.join(separator)
     }
@@ -122,13 +122,13 @@ ShellEnv: struct {
         loop lease in self.cache_leases {
             if lease.child_bin_dir() == None -> skip
             parent_bin: lease.parent_shell_bin_dir() ?? return None
-            env_shell_push_unique(seen, parts, parent_bin)
+            env_shell_push_unique(^seen, ^parts, parent_bin)
         }
-        loop dir in self.bin_dirs -> env_shell_push_unique(seen, parts, dir)
+        loop dir in self.bin_dirs -> env_shell_push_unique(^seen, ^parts, dir)
         separator: env_shell_path_separator()
         loop dir in base_path.split(separator) {
             if dir == "" -> skip
-            env_shell_push_unique(seen, parts, dir)
+            env_shell_push_unique(^seen, ^parts, dir)
         }
         Val(parts.join(separator))
     }
@@ -153,20 +153,20 @@ ShellEnv: struct {
     // The composed environment over the caller's inherited PATH.
     apply_to: fn(^self, spec: ^^ProcessSpec) -[FS, Exec, Env]> ProcessSpec StoreError! {
         base: sys.get("PATH") ?? ""
-        self.apply_to_base(spec, base)
+        self.apply_to_base(spec, base)!
     }
 
     // Only the declared environment and realized PATH. Callers clear the
     // child environment first for clean-shell checks and task probes.
     apply_clean_to: fn(^self, spec: ^^ProcessSpec) -[FS, Exec, Env]> ProcessSpec StoreError! {
-        self.apply_to_base(spec, env_shell_clean_path())
+        self.apply_to_base(spec, env_shell_clean_path())!
     }
 
     // `apply_clean_to` over a cleared child environment when `clean`, else
     // `apply_to`.
     apply_in_mode: fn(^self, spec: ^^ProcessSpec, clean: Bool) -[FS, Exec, Env]> ProcessSpec StoreError! {
-        if clean -> return self.apply_clean_to(spec.env_clear())
-        self.apply_to(spec)
+        if clean -> return self.apply_clean_to(spec.env_clear())!
+        self.apply_to(spec)!
     }
 
     // The descriptors `apply_to_base` passes, so a leased program path can
@@ -174,7 +174,7 @@ ShellEnv: struct {
     // itself; a lease that lost a handle fails there.
     planned_binding: fn(self) -> LeaseBinding Never! {
         ^binding: LeaseBinding.empty()
-        loop lease in self.cache_leases -> lease.plan_binding(binding)
+        loop lease in self.cache_leases -> lease.plan_binding(^binding)
         binding
     }
 
@@ -186,13 +186,13 @@ ShellEnv: struct {
         ^out: spec
         ^binding: LeaseBinding.empty()
         loop index in 0..<self.cache_leases.len() {
-            out = self.cache_leases[index].keep_open_for(out, binding) ?? return Err(StoreError.Other(err.message()))
+            out = self.cache_leases[index].keep_open_for(out, ^binding) !! return Err(StoreError.Other(err.message()))
         }
-        path: self.composed_path(base_path).render(binding) ?? return Err(StoreError.Other(err.message()))
+        path: self.composed_path(base_path).render(binding) !! return Err(StoreError.Other(err.message()))
         out = out.env("PATH", path)
         loop name in envmodel_sorted_keys(self.vars) -> out = out.env(name, self.vars[name])
         loop name in env_shell_lease_var_names(self.lease_vars) {
-            value: self.lease_vars[name].render(binding) ?? return Err(StoreError.Other(err.message()))
+            value: self.lease_vars[name].render(binding) !! return Err(StoreError.Other(err.message()))
             out = out.env(name, value)
         }
         loop name in self.unset_vars -> out = out.env_remove(name)
@@ -273,7 +273,7 @@ ShellEnv: struct {
                 .Val(leased) -> {
                     // The child holds the leased bin root at the descriptor this
                     // path names: `apply_in_mode` below passes it into the spec.
-                    path: leased.render(self.planned_binding()) ?? {
+                    path: leased.render(self.planned_binding()) !! {
                         Theme.resolve_choice(ColorChoice.Auto).error_coded("E1340", "could not run `{program}`", err.message(), "re-realize the package so its lease holds the executable's output")
                         return 126
                     }
@@ -315,15 +315,6 @@ ShellEnv: struct {
         }
         if options.replace_process -> self.release_leases()
         code
-    }
-
-    // Release every cache verification lease held by this composed env.
-    // Leases still held by a detached descendant stay intact for recovery.
-    release_leases: fn(^self) Never! {
-        loop {
-            lease: self.cache_leases.pop() ?? break
-            lease.release()
-        }
     }
 
     // Enter an interactive temporary shell. Returns the child's exit code.
@@ -423,7 +414,7 @@ env_shell_exit_code: fn(receipt: ProcessReceipt, signaled: Int) -> Int Never! {
 // The directory a relative command name resolves against: the child's
 // working directory, made absolute against this process's directory.
 env_shell_command_lookup_directory: fn(cwd: String?) -[FS, Env]> String Never! {
-    process_dir: sys.current_dir() ?? "."
+    process_dir: sys.current_dir() !! "."
     directory: cwd ?? return process_dir
     if files.is_absolute(directory) -> return directory
     files.join(process_dir, directory)

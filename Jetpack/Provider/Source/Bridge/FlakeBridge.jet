@@ -33,7 +33,7 @@ DevShellFacts: struct {
 // reads literal `packages`, `buildInputs`, and `nativeBuildInputs`, resolves
 // imports only below the flake project root, and keeps hooks as loss facts.
 provider_read_devshell_facts: fn(flake_dir: String, fixtures: String?) -[FS, Env]> DevShellFacts ProviderError! {
-    provider_read_devshell_output_facts(flake_dir, fixtures, "default")
+    provider_read_devshell_output_facts(flake_dir, fixtures, "default")!
 }
 
 provider_read_devshell_output_facts: fn(flake_dir: String, fixtures: String?, output: String) -[FS, Env]> DevShellFacts ProviderError! {
@@ -43,8 +43,8 @@ provider_read_devshell_output_facts: fn(flake_dir: String, fixtures: String?, ou
                 return Err(ProviderError.Unsupported("named devShell fixtures require a native flake source"))
             }
             path: files.join(dir, BRIDGE_FIXTURE_FILE)
-            stdout: files.read(path) ?? return Err(ProviderError.FixtureMissing(path))
-            return provider_parse_facts_json(stdout)
+            stdout: files.read(path) !! return Err(ProviderError.FixtureMissing(path))
+            return provider_parse_facts_json(stdout)!
         }
         .None -> {}
     }
@@ -57,10 +57,10 @@ provider_read_devshell_output_facts: fn(flake_dir: String, fixtures: String?, ou
     if flake_path == "" {
         return Err(ProviderError.Unsupported("no foreign flake file was found for native evaluation"))
     }
-    source: files.read(flake_path) ?? return Err(ProviderError.Unsupported("couldn't read `{flake_path}`: {err}"))
-    source_root: files.canonicalize(flake_dir) ?? return Err(ProviderError.Unsupported("couldn't resolve flake project root `{flake_dir}`: {err}"))
-    authority: provider_native_authority(source_root)
-    evaluation: nix_evaluate_devshell_output_with_import_authority(source, provider_bridge_host_system(), output, Val(authority)) ?? return Err(provider_projection_error(err.message()))
+    source: files.read(flake_path) !! return Err(ProviderError.Unsupported("couldn't read `{flake_path}`: {err}"))
+    source_root: files.canonicalize(flake_dir) !! return Err(ProviderError.Unsupported("couldn't resolve flake project root `{flake_dir}`: {err}"))
+    authority: provider_native_authority(source_root)!
+    evaluation: nix_evaluate_devshell_output_with_import_authority(source, provider_bridge_host_system(), output, Val(authority)) !! return Err(provider_projection_error(err.message()))
     Ok(provider_devshell_facts_from(evaluation))
 }
 
@@ -90,11 +90,11 @@ provider_bridge_host_system: fn() -[Env]> String Never! {
 // files, pinned cross targets, path-based external flakes, and verified
 // `file:` fixed-output fetches. Everything else is denied.
 provider_native_authority: fn(root: String) -[FS]> NixEvalAuthority ProviderError! {
-    authority: NixProjectImportAuthority.open(root) ?? return Err(ProviderError.Unsupported("couldn't open flake project root for native authority: {err.message()}"))
+    authority: NixProjectImportAuthority.open(root) !! return Err(ProviderError.Unsupported("couldn't open flake project root for native authority: {err.message()}"))
     Ok(
         NixEvalAuthority{
             answer: fn(request: String) -[FS]> {
-                provider_bridge_authority_answer(authority, request)
+                provider_bridge_authority_answer(authority, request)!
             },
         },
     )
@@ -102,17 +102,17 @@ provider_native_authority: fn(root: String) -[FS]> NixEvalAuthority ProviderErro
 
 provider_bridge_authority_answer: fn(authority: NixProjectImportAuthority, request: String) -[FS]> String NixEvalError! {
     if request.starts_with("@target:") {
-        return provider_target_authority(request.removeprefix("@target:"))
+        return provider_target_authority(request.removeprefix("@target:"))!
     }
     if request.starts_with("@flake:") {
-        return provider_external_flake_source(authority, request.removeprefix("@flake:"))
+        return provider_external_flake_source(authority, request.removeprefix("@flake:"))!
     }
     if request.starts_with("@flake-import:") {
         halves: request.removeprefix("@flake-import:").split_once("\n") ?? return Err(NixEvalError.Denied("external flake import authority request is malformed"))
-        return provider_external_flake_file(authority, halves.before, halves.after)
+        return provider_external_flake_file(authority, halves.before, halves.after)!
     }
-    if request.starts_with("@fetch:") -> return provider_fetch_source(authority, request)
-    text: authority.read(request) ?? return Err(NixEvalError.Denied(err.message()))
+    if request.starts_with("@fetch:") -> return provider_fetch_source(authority, request)!
+    text: authority.read(request) !! return Err(NixEvalError.Denied(err.message()))
     Ok(text)
 }
 
@@ -131,7 +131,7 @@ provider_external_flake_source: fn(authority: NixProjectImportAuthority, referen
     if !reference.starts_with("path:") {
         return Err(NixEvalError.Denied("remote external flake provider authority is not configured"))
     }
-    provider_external_flake_file(authority, reference, "flake.nix")
+    provider_external_flake_file(authority, reference, "flake.nix")!
 }
 
 // One file of a `path:` external flake inside the project.
@@ -141,10 +141,10 @@ provider_external_flake_file: fn(authority: NixProjectImportAuthority, reference
     }
     raw_root: reference.removeprefix("path:")
     root_text: raw_root.split_once("?")?.before ?? raw_root
-    root: provider_normalize_authority_path(root_text.removeprefix("./"))
-    normalized: provider_normalize_authority_path(relative)
+    root: provider_normalize_authority_path(root_text.removeprefix("./"))!
+    normalized: provider_normalize_authority_path(relative)!
     path: if root == "" -> normalized else -> "{root}/{normalized}"
-    text: authority.read(path) ?? return Err(NixEvalError.Denied(err.message()))
+    text: authority.read(path) !! return Err(NixEvalError.Denied(err.message()))
     Ok(text)
 }
 
@@ -182,14 +182,14 @@ provider_fetch_source: fn(authority: NixProjectImportAuthority, request: String)
     if !url.starts_with("file:") {
         return Err(NixEvalError.Denied("native fetch authority permits only file: sources"))
     }
-    relative: provider_normalize_authority_path(url.removeprefix("file:").removeprefix("./"))
-    source: authority.read(relative) ?? return Err(NixEvalError.Denied("could not read fetched source: {err.message()}"))
-    expected: provider_fetch_hash_hex(fields[2])
+    relative: provider_normalize_authority_path(url.removeprefix("file:").removeprefix("./"))!
+    source: authority.read(relative) !! return Err(NixEvalError.Denied("could not read fetched source: {err.message()}"))
+    expected: provider_fetch_hash_hex(fields[2])!
     actual: pkg_sha256_hex(source.bytes())
     if actual != expected {
         return Err(NixEvalError.Denied("verified fetch hash mismatch: expected {expected}, got {actual}"))
     }
-    name: provider_normalize_fetch_name(fields[3])
+    name: provider_normalize_fetch_name(fields[3])!
     method: if kind == {
         "fetchurl" -> "sha256"
         "fetchTarball" | "fetchTree" | "fetchGit" -> "r:sha256"
@@ -214,13 +214,13 @@ provider_fetch_hash_hex: fn(value: String) -> String NixEvalError! {
         return Ok(pkg_ascii_lower(value))
     }
     if value.starts_with("sha256-") {
-        bytes: base64.decode(value.removeprefix("sha256-")) ?? return Err(NixEvalError.Denied("invalid fixed-output SRI hash"))
+        bytes: base64.decode(value.removeprefix("sha256-")) !! return Err(NixEvalError.Denied("invalid fixed-output SRI hash"))
         if bytes.len() != 32 {
             return Err(NixEvalError.Denied("fixed-output SRI hash is not 256 bits"))
         }
         return Ok(pkg_hex_bytes(bytes))
     }
-    bytes: nix_nix32_decode(value) ?? return Err(NixEvalError.Denied("invalid fixed-output hash: {err.message()}"))
+    bytes: nix_nix32_decode(value) !! return Err(NixEvalError.Denied("invalid fixed-output hash: {err.message()}"))
     if bytes.len() != 32 -> return Err(NixEvalError.Denied("fixed-output hash is not 256 bits"))
     Ok(pkg_hex_bytes(bytes))
 }
@@ -228,17 +228,17 @@ provider_fetch_hash_hex: fn(value: String) -> String NixEvalError! {
 // Parse a captured devShell fixture: package lists are lossless (sorted,
 // unique), `shellHook` is required, and every other field is unmapped.
 provider_parse_facts_json: fn(text: String) -> DevShellFacts ProviderError! {
-    parsed: provider_json_parse_lenient(text)
-    object: provider_json_object(parsed.value) ?? return Err(parsed.bad_output(err.message))
+    parsed: provider_json_parse_lenient(text)!
+    object: provider_json_object(parsed.value) !! return Err(parsed.bad_output(err.message))
     ^packages: [String]{}
     ^package_field_seen: false
     package_fields: [String]{"packages", "buildInputs", "nativeBuildInputs"}
     loop field in package_fields {
         value: object.get(field) ?? skip
         package_field_seen = true
-        items: provider_json_array(value) ?? return Err(parsed.bad_output(err.message))
+        items: provider_json_array(value) !! return Err(parsed.bad_output(err.message))
         loop item in items {
-            name: provider_json_string(item) ?? return Err(parsed.bad_output(err.message))
+            name: provider_json_string(item) !! return Err(parsed.bad_output(err.message))
             packages.push(name)
         }
     }
@@ -247,7 +247,7 @@ provider_parse_facts_json: fn(text: String) -> DevShellFacts ProviderError! {
     }
     ^unmapped: [String]{}
     hook_value: object.get("shellHook") ?? return Err(parsed.bad_output("missing key `shellHook`"))
-    hook: provider_json_string(hook_value) ?? return Err(parsed.bad_output(err.message))
+    hook: provider_json_string(hook_value) !! return Err(parsed.bad_output(err.message))
     if hook.trim() != "" -> unmapped.push("shellHook")
     known: [String]{"packages", "buildInputs", "nativeBuildInputs", "shellHook"}
     loop entry in object {
@@ -305,7 +305,7 @@ provider_cmd_flake: fn(theme: Theme, dir: String, fixtures: String?) -[IO, FS, E
             return 1
         }
     }
-    if provider_bridge_commit_graph(theme, dir, flake_path, graph, facts) == {
+    if provider_bridge_commit_graph(theme, dir, flake_path, ^graph, ^facts) == {
         .Val(code) -> return code
         .None -> {}
     }
@@ -392,7 +392,7 @@ provider_bridge_commit_graph: fn(theme: Theme, dir: String, flake_path: String, 
     loop output in graph.outputs {
         label: if output.system == "" -> "{output.kind.label()}:{output.attribute}" else -> "{output.kind.label()}:{output.system}:{output.attribute}"
         if output.kind == {
-            .Package -> { provider_record_package_output_fact(facts, output, system) }
+            .Package -> { provider_record_package_output_fact(^facts, output, system) }
             .DevShell -> {
                 if (output.system != system || output.attribute != "default") && !facts.unmapped.contains(label) {
                     facts.unmapped.push(label)

@@ -91,7 +91,7 @@ cli_cmd_tool: fn(verification: StoreVerification, theme: Theme, parsed: CLIParse
         return EXIT_USAGE
     }
     if verb == {
-        .Install -> cli_tool_install(verification, cache, theme, parsed)
+        .Install -> cli_tool_install(verification, ^cache, theme, parsed)
         .List -> cli_tool_list(verification, theme)
         .Uninstall -> cli_tool_uninstall(verification, theme, parsed)
     }
@@ -140,7 +140,7 @@ cli_tool_profile_args: fn(theme: Theme, parsed: CLIParsed, verb: String, allow_g
 
 cli_tool_profile_plan: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Time.Wait]> Int Never! {
     if cli_tool_profile_args(theme, parsed, PROFILE_VERB_PLAN, false) == None -> return EXIT_USAGE
-    manifest: cli_read_tool_manifest() ?? return cli_report_tool_profile_error(theme, err)
+    manifest: cli_read_tool_manifest() !! return cli_report_tool_profile_error(theme, err)
     if parsed.flags.json {
         print(manifest.format())
         return EXIT_OK
@@ -158,7 +158,7 @@ cli_tool_profile_plan: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Time.W
 
 cli_tool_profile_build: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Int Never! {
     if cli_tool_profile_args(theme, parsed, PROFILE_VERB_BUILD, false) == None -> return EXIT_USAGE
-    generation: cli_build_tool_manifest_generation(verification, theme, parsed) ?? return cli_report_tool_profile_error(theme, err)
+    generation: cli_build_tool_manifest_generation(verification, theme, parsed) !! return cli_report_tool_profile_error(theme, err)
     if parsed.flags.json {
         print(cli_json_render(Dyn.Object(["profile": Dyn.Text(TOOL_PROFILE_NAME), "generation": Dyn.Int(generation)])))
     } else { theme.ok("user-tools profile built as generation {generation}") }
@@ -167,8 +167,8 @@ cli_tool_profile_build: fn(verification: StoreVerification, theme: Theme, parsed
 
 cli_tool_profile_switch: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Int Never! {
     if cli_tool_profile_args(theme, parsed, PROFILE_VERB_SWITCH, false) == None -> return EXIT_USAGE
-    generation: cli_build_tool_manifest_generation(verification, theme, parsed) ?? return cli_report_tool_profile_error(theme, err)
-    cli_tool_activate_under_lock(verification, generation) ?? return cli_report_tool_profile_error(theme, err)
+    generation: cli_build_tool_manifest_generation(verification, theme, parsed) !! return cli_report_tool_profile_error(theme, err)
+    cli_tool_activate_under_lock(verification, generation) !! return cli_report_tool_profile_error(theme, err)
     if parsed.flags.json {
         print(cli_json_render(Dyn.Object(["profile": Dyn.Text(TOOL_PROFILE_NAME), "current": Dyn.Int(generation)])))
     } else { theme.ok("user-tools profile switched to generation {generation}") }
@@ -176,14 +176,14 @@ cli_tool_profile_switch: fn(verification: StoreVerification, theme: Theme, parse
 }
 
 cli_tool_activate_under_lock: fn(verification: StoreVerification, generation: Int) -[FS, Env, Exec, Time, Rand]> CLIError! {
-    _lock: cli_tool_profile_lock()
-    cli_recover_tool_profile_state(verification)
-    cli_activate_tool_generation_locked(verification, generation)
+    _lock: cli_tool_profile_lock()!
+    cli_recover_tool_profile_state(verification)!
+    cli_activate_tool_generation_locked(verification, generation)!
 }
 
 cli_tool_profile_rollback: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Int Never! {
     target: cli_tool_profile_args(theme, parsed, PROFILE_VERB_ROLLBACK, true) ?? return EXIT_USAGE
-    generation: cli_tool_rollback_locked(verification, target.generation) ?? return cli_report_tool_profile_error(theme, err)
+    generation: cli_tool_rollback_locked(verification, target.generation) !! return cli_report_tool_profile_error(theme, err)
     if parsed.flags.json {
         print(cli_json_render(Dyn.Object(["profile": Dyn.Text(TOOL_PROFILE_NAME), "current": Dyn.Int(generation)])))
     } else { theme.ok("user-tools profile rolled back to generation {generation}") }
@@ -192,19 +192,19 @@ cli_tool_profile_rollback: fn(verification: StoreVerification, theme: Theme, par
 
 // The explicit target, or the newest generation older than the current one.
 cli_tool_rollback_locked: fn(verification: StoreVerification, target: Int?) -[FS, Env, Exec, Time, Rand]> Int CLIError! {
-    _lock: cli_tool_profile_lock()
-    cli_recover_tool_profile_state(verification)
-    current: cli_tool_current_generation_locked() ?? return Err(CLIError.Other("user-tools profile has no current generation to roll back"))
+    _lock: cli_tool_profile_lock()!
+    cli_recover_tool_profile_state(verification)!
+    current: cli_tool_current_generation_locked() !! return Err(CLIError.Other("user-tools profile has no current generation to roll back"))
     ^generation: target ?? 0
     if target == None {
-        loop candidate in cli_tool_generation_numbers() {
+        loop candidate in cli_tool_generation_numbers()! {
             if candidate < current && candidate > generation -> generation = candidate
         }
         if generation == 0 {
             return Err(CLIError.Other("user-tools profile has no older generation to roll back to"))
         }
     }
-    cli_activate_tool_generation_locked(verification, generation)
+    cli_activate_tool_generation_locked(verification, generation)!
     Ok(generation)
 }
 
@@ -222,21 +222,21 @@ ToolProfileUsage: struct {
 }
 
 cli_tool_profile_usage_locked: fn(verification: StoreVerification) -[FS, Env, Exec, Time, Rand]> ToolProfileUsage CLIError! {
-    _lock: cli_tool_profile_lock()
-    cli_recover_tool_profile_state(verification)
-    current: cli_tool_current_generation_locked()
+    _lock: cli_tool_profile_lock()!
+    cli_recover_tool_profile_state(verification)!
+    current: cli_tool_current_generation_locked()!
     ^generations: [ToolGenerationUsage]{}
-    loop generation in cli_tool_generation_numbers() {
-        generations.push(ToolGenerationUsage{generation: generation, bytes: cli_tool_generation_disk_bytes(generation), current: (current ?? 0) == generation})
+    loop generation in cli_tool_generation_numbers()! {
+        generations.push(ToolGenerationUsage{generation: generation, bytes: cli_tool_generation_disk_bytes(generation)!, current: (current ?? 0) == generation})
     }
-    Ok(ToolProfileUsage{generations: generations, state_bytes: cli_tool_profile_state_disk_bytes(), bin_bytes: cli_tool_profile_bin_disk_bytes()})
+    Ok(ToolProfileUsage{generations: generations, state_bytes: cli_tool_profile_state_disk_bytes()!, bin_bytes: cli_tool_profile_bin_disk_bytes()!})
 }
 
 cli_tool_profile_generations: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Time, Time.Wait, Rand]> Int Never! {
     if cli_tool_profile_args(theme, parsed, PROFILE_VERB_GENERATIONS, false) == None {
         return EXIT_USAGE
     }
-    usage: cli_tool_profile_usage_locked(verification) ?? return cli_report_tool_profile_error(theme, err)
+    usage: cli_tool_profile_usage_locked(verification) !! return cli_report_tool_profile_error(theme, err)
     ^generations_bytes: 0
     loop entry in usage.generations -> generations_bytes += entry.bytes
     profile_bytes: usage.state_bytes + usage.bin_bytes
@@ -299,12 +299,12 @@ cli_report_tool_profile_error: fn(theme: Theme, error: CLIError) -[IO, Time.Wait
 // declaration. `#latest` reaches this path only through an explicit update;
 // `#auto` is also refreshed by profile realization.
 cli_update_user_tools: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed, confirmation: ^UpdateConfirmation) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Int Never! {
-    cli_update_user_tools_with_plan(verification, theme, parsed, confirmation, false, fn() { EXIT_OK })
+    cli_update_user_tools_with_plan(verification, theme, parsed, ^confirmation, false, fn() { EXIT_OK })
 }
 
 cli_update_user_tools_with_plan: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed, confirmation: ^UpdateConfirmation, has_other_plan: Bool, apply_other: fn() -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Int Never!) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Int Never! {
     if parsed.flags.offline -> return cli_offline_refusal(theme, "update")
-    outcome: cli_update_user_tools_locked(verification, theme, parsed, confirmation, has_other_plan, apply_other) ?? return cli_report_tool_profile_error(theme, err)
+    outcome: cli_update_user_tools_locked(verification, theme, parsed, ^confirmation, has_other_plan, apply_other) !! return cli_report_tool_profile_error(theme, err)
     if outcome == {
         .Applied(changed) -> {
             if changed -> theme.ok("user-tools channel pins updated")
@@ -320,10 +320,10 @@ cli_update_user_tools_with_plan: fn(verification: StoreVerification, theme: Them
 }
 
 cli_update_user_tools_locked: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed, confirmation: ^UpdateConfirmation, has_other_plan: Bool, apply_other: fn() -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Int Never!) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> UserToolsUpdateOutcome CLIError! {
-    _lock: cli_tool_profile_lock()
-    cli_recover_tool_profile_state(verification)
-    ^manifest: cli_read_tool_manifest()
-    refreshed: cli_refresh_tool_manifest_sources(theme, parsed, manifest, true)
+    _lock: cli_tool_profile_lock()!
+    cli_recover_tool_profile_state(verification)!
+    ^manifest: cli_read_tool_manifest()!
+    refreshed: cli_refresh_tool_manifest_sources(theme, parsed, ^manifest, true)!
     if !refreshed.changed && !has_other_plan -> return Ok(UserToolsUpdateOutcome.NoChange)
     if !has_other_plan -> theme.status("Plan channel update")
     if refreshed.changed -> cli_render_tool_update_plan(theme, refreshed.updates)
@@ -331,7 +331,7 @@ cli_update_user_tools_locked: fn(verification: StoreVerification, theme: Theme, 
     if !confirmed -> return Ok(UserToolsUpdateOutcome.Canceled)
     other_code: apply_other()
     if other_code != 0 -> return Ok(UserToolsUpdateOutcome.Failed(other_code))
-    if refreshed.changed -> cli_write_tool_manifest(manifest)
+    if refreshed.changed -> cli_write_tool_manifest(manifest)!
     Ok(UserToolsUpdateOutcome.Applied{changed: refreshed.changed})
 }
 
@@ -342,7 +342,7 @@ cli_tool_install: fn(verification: StoreVerification, cache: ^WorkspaceDeclarati
     }
     channel_policy: pkg_policy_for_ref(raw)
     if cli_reject_unavailable_provider(theme, raw) == .Val(code) -> return code
-    spec: cli_classify_or_report(cache, theme, raw) ?? return EXIT_USAGE
+    spec: cli_classify_or_report(^cache, theme, raw) !! return EXIT_USAGE
     as_name: parsed.flags.as_name
     project_dir: cli_current_dir()
     // Early collision check on the projected name (package short name or --as).
@@ -352,20 +352,20 @@ cli_tool_install: fn(verification: StoreVerification, cache: ^WorkspaceDeclarati
         return EXIT_USAGE
     }
     roots: pkg_resolve_roots()
-    ^plan: RunPlan.empty(project_dir, cli_cwd_table(cache))
+    ^plan: RunPlan.empty(project_dir, cli_cwd_table(^cache))
     plan.refs.push(spec.copy())
-    ^env: cli_compose_env_scoped(verification, theme, roots, parsed.flags, plan, RealizeScope.UserProfile, false) ?? return cli_exit_for(theme, err)
+    ^env: cli_compose_env_scoped(verification, theme, roots, parsed.flags, plan, RealizeScope.UserProfile, false) !! return cli_exit_for(theme, err)
     // A positional remove stops on an empty list rather than giving None.
     if env.cache_leases.is_empty() {
         theme.error("`{spec.raw}` has no bin directory to install", "tool install projects package binaries onto PATH; this realization produced no `bin/`.", "pick a package that ships executables, or use `jetpack use <package> -- <command>` for a one-shot.")
         return EXIT_USAGE
     }
     lease: env.cache_leases.remove(0, .Slot) ?? return EXIT_USAGE
-    receipt: lease.profile_install_receipt() ?? {
+    receipt: lease.profile_install_receipt() !! {
         theme.error("couldn't pin verified tool realization", "{err}", "retry realization; Jetpack will not publish an unverified profile member.")
         return EXIT_USAGE
     }
-    bins: cli_collect_receipt_bins(receipt, as_name) ?? {
+    bins: cli_collect_receipt_bins(receipt, as_name) !! {
         theme.error("couldn't read package bin directory", err.message(), "check the realized package output and retry.")
         return EXIT_USAGE
     }
@@ -380,7 +380,7 @@ cli_tool_install: fn(verification: StoreVerification, cache: ^WorkspaceDeclarati
             return EXIT_USAGE
         }
     }
-    installed: cli_tool_project_install(verification, cache, spec, receipt, lease, bins, channel_policy) ?? {
+    installed: cli_tool_project_install(verification, ^cache, spec, receipt, lease, bins, channel_policy) !! {
         cli_report_tool_install_error(theme, err)
         return EXIT_USAGE
     }
@@ -404,7 +404,7 @@ cli_report_tool_install_error: fn(theme: Theme, error: CLIError) -[IO, Time.Wait
 }
 
 cli_tool_list: fn(verification: StoreVerification, theme: Theme) -[IO, FS, Env, Exec, Time, Time.Wait, Rand]> Int Never! {
-    tools: cli_tool_list_locked(verification) ?? {
+    tools: cli_tool_list_locked(verification) !! {
         theme.error("couldn't read installed tools", err.message(), "check `~/.jet/tools`.")
         return EXIT_USAGE
     }
@@ -421,9 +421,9 @@ cli_tool_list: fn(verification: StoreVerification, theme: Theme) -[IO, FS, Env, 
 }
 
 cli_tool_list_locked: fn(verification: StoreVerification) -[FS, Env, Exec, Time, Rand]> [InstalledUserTool] CLIError! {
-    _lock: cli_tool_profile_lock()
-    cli_recover_tool_profile_state(verification)
-    cli_read_current_tools()
+    _lock: cli_tool_profile_lock()!
+    cli_recover_tool_profile_state(verification)!
+    cli_read_current_tools()!
 }
 
 cli_tool_uninstall: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Time, Time.Wait, Rand]> Int Never! {
@@ -485,9 +485,9 @@ ToolJobCollision: struct {
 // dot-directories) for `#Job fn <name>` matching `bin`.
 cli_find_job_collision: fn(dir: String, bin: String) -[FS]> ToolJobCollision? Never! {
     ^sources: [String]{}
-    cli_collect_jet_files(dir, sources, 0)
+    cli_collect_jet_files(dir, ^sources, 0)
     loop path in sources {
-        src: files.read(path) ?? skip
+        src: files.read(path) !! skip
         loop name in cli_task_names_in(src) {
             if name == bin -> return Val(ToolJobCollision{job: name, path: path})
         }
@@ -499,10 +499,10 @@ cli_collect_jet_files: fn(dir: String, out: ^[String], depth: Int) -[FS]> Never!
     if depth > 4 {
         return
     }
-    entries: files.list_dir(dir) ?? return
+    entries: files.list_dir(dir) !! return
     loop entry in entries {
         if entry.name == "build" || entry.name == "target" || entry.name.starts_with(".") -> skip
-        if files.is_dir(entry.path) -> cli_collect_jet_files(entry.path, out, depth + 1) else if files.suffix(entry.path) == (".{FILE_EXT}") {
+        if files.is_dir(entry.path) -> cli_collect_jet_files(entry.path, ^out, depth + 1) else if files.suffix(entry.path) == (".{FILE_EXT}") {
             out.push(entry.path)
         }
     }
@@ -554,11 +554,11 @@ cli_task_colon_name: fn(raw: [U8], from: Int, fn_at: Int) -> String? Never! {
 cli_collect_receipt_bins: fn(receipt: ProfileInstallReceipt, as_name: String?) -> [ToolBinPair] CLIError! {
     ^bins: [ToolBinPair]{}
     loop member in receipt.executable_members {
-        cli_validate_bin_name(member)
+        cli_validate_bin_name(member)!
         bins.push(ToolBinPair{bin: as_name ?? member, member: member})
     }
     if as_name != None && bins.len() > 1 -> bins = [ToolBinPair]{bins[0]}
-    loop pair in bins -> cli_validate_bin_name(pair.bin)
+    loop pair in bins -> cli_validate_bin_name(pair.bin)!
     bins.sort_by(fn(left: ToolBinPair, right: ToolBinPair) { (left.bin <=> right.bin).then(left.member <=> right.member) })
     Ok(bins)
 }
@@ -566,7 +566,7 @@ cli_collect_receipt_bins: fn(receipt: ProfileInstallReceipt, as_name: String?) -
 // A manifest entry's declared bin/member pairs, each naming an executable
 // the verified receipt contains; with no declared bins, every executable.
 cli_collect_manifest_bins: fn(receipt: ProfileInstallReceipt, entry: ToolManifestEntry) -> [ToolBinPair] CLIError! {
-    if entry.bins.len() == 0 -> return cli_collect_receipt_bins(receipt, None)
+    if entry.bins.len() == 0 -> return cli_collect_receipt_bins(receipt, None)!
     members: if entry.members.len() == 0 -> entry.bins else -> entry.members
     if members.len() != entry.bins.len() {
         return Err(CLIError.Other("user-tools entry `{entry.name}` has mismatched bin/member pairs"))
@@ -576,8 +576,8 @@ cli_collect_manifest_bins: fn(receipt: ProfileInstallReceipt, entry: ToolManifes
     loop index in 0..<entry.bins.len() {
         bin: entry.bins[index]
         member: members[index]
-        cli_validate_bin_name(bin)
-        cli_validate_bin_name(member)
+        cli_validate_bin_name(bin)!
+        cli_validate_bin_name(member)!
         if seen.contains(bin) -> return Err(CLIError.Other("duplicate user-tools bin `{bin}`"))
         seen.push(bin.copy())
         if !receipt.executable_members.contains(member) {
@@ -595,8 +595,8 @@ cli_check_user_tools_drift: fn(verification: StoreVerification, theme: Theme, pa
     if !files.is_file(cli_tool_manifest_path()) || !files.is_file(cli_tool_current_path()) {
         return EXIT_OK
     }
-    manifest: cli_read_tool_manifest() ?? return EXIT_OK
-    installed: cli_read_current_tools() ?? return EXIT_OK
+    manifest: cli_read_tool_manifest() !! return EXIT_OK
+    installed: cli_read_current_tools() !! return EXIT_OK
     ^drifts: [ToolDrift]{}
     loop entry in manifest.tools {
         ^found: InstalledUserTool?{None}
@@ -622,7 +622,7 @@ cli_check_user_tools_drift: fn(verification: StoreVerification, theme: Theme, pa
         theme.status("{drift.name} drifted: installed {drift.installed_version}, pinned {drift.pinned_version}")
     }
     if parsed.flags.assume_yes {
-        cli_move_tool_pins(drifts) ?? return cli_report_tool_profile_error(theme, err)
+        cli_move_tool_pins(drifts) !! return cli_report_tool_profile_error(theme, err)
         theme.ok("moved user-tools pins to the installed identities")
         return EXIT_OK
     }
@@ -634,7 +634,7 @@ cli_check_user_tools_drift: fn(verification: StoreVerification, theme: Theme, pa
     ^restore_drifts: [ToolDrift]{}
     loop drift in drifts {
         term.eprint("  jetpack  move the pin to {drift.installed_version}? [Y/n/r=restore] ")
-        answer: term.readline() ?? skip
+        answer: term.readline() !! skip
         if pkg_ascii_lower(answer.trim()) == {
             "" | "y" | "yes" -> move_drifts.push(drift)
             "r" | "restore" -> restore_drifts.push(drift)
@@ -642,12 +642,12 @@ cli_check_user_tools_drift: fn(verification: StoreVerification, theme: Theme, pa
         }
     }
     if move_drifts.len() > 0 {
-        cli_move_tool_pins(move_drifts) ?? return cli_report_tool_profile_error(theme, err)
+        cli_move_tool_pins(move_drifts) !! return cli_report_tool_profile_error(theme, err)
         theme.ok("moved user-tools pins to the installed identities")
     }
     if restore_drifts.len() > 0 {
-        cli_restore_tool_pins(restore_drifts) ?? return cli_report_tool_profile_error(theme, err)
-        cli_build_tool_manifest_generation(verification, theme, parsed) ?? return cli_report_tool_profile_error(theme, err)
+        cli_restore_tool_pins(restore_drifts) !! return cli_report_tool_profile_error(theme, err)
+        cli_build_tool_manifest_generation(verification, theme, parsed) !! return cli_report_tool_profile_error(theme, err)
         theme.ok("restored the pinned user-tools identities")
     }
     EXIT_OK
@@ -655,8 +655,8 @@ cli_check_user_tools_drift: fn(verification: StoreVerification, theme: Theme, pa
 
 // Pin each drifted tool to the identity actually installed.
 cli_move_tool_pins: fn(drifts: [ToolDrift]) -[FS, Env, Time]> CLIError! {
-    _lock: cli_tool_profile_lock()
-    ^manifest: cli_read_tool_manifest()
+    _lock: cli_tool_profile_lock()!
+    ^manifest: cli_read_tool_manifest()!
     loop drift in drifts {
         loop index in 0..<manifest.tools.len() {
             if manifest.tools[index].name != drift.name -> skip
@@ -666,13 +666,13 @@ cli_move_tool_pins: fn(drifts: [ToolDrift]) -[FS, Env, Time]> CLIError! {
             break
         }
     }
-    cli_write_tool_manifest(manifest)
+    cli_write_tool_manifest(manifest)!
 }
 
 // Point each drifted tool's realization input back at its pin.
 cli_restore_tool_pins: fn(drifts: [ToolDrift]) -[FS, Env, Time]> CLIError! {
-    _lock: cli_tool_profile_lock()
-    ^manifest: cli_read_tool_manifest()
+    _lock: cli_tool_profile_lock()!
+    ^manifest: cli_read_tool_manifest()!
     loop drift in drifts {
         loop index in 0..<manifest.tools.len() {
             if manifest.tools[index].name != drift.name -> skip
@@ -680,7 +680,7 @@ cli_restore_tool_pins: fn(drifts: [ToolDrift]) -[FS, Env, Time]> CLIError! {
             break
         }
     }
-    cli_write_tool_manifest(manifest)
+    cli_write_tool_manifest(manifest)!
 }
 
 cli_render_tool_update_plan: fn(theme: Theme, updates: [ToolSourceUpdate]) -[IO, Time.Wait]> Never! {
@@ -749,7 +749,7 @@ cli_refresh_tool_manifest_sources: fn(theme: Theme, parsed: CLIParsed, manifest:
         }
     }
     if changed {
-        cli_refresh_manifest_tool_pins(manifest, table)
+        cli_refresh_manifest_tool_pins(^manifest, table)
         manifest.sources = cli_tool_manifest_sources_from_table(table)
     }
     Ok(ToolManifestRefresh{changed: changed, updates: updates})
@@ -758,12 +758,12 @@ cli_refresh_tool_manifest_sources: fn(theme: Theme, parsed: CLIParsed, manifest:
 // Realize every manifest entry under the user-profile scope, verify each
 // receipt, and write one new generation for the declared tools.
 cli_build_tool_manifest_generation: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Int CLIError! {
-    _lock: cli_tool_profile_lock()
-    cli_recover_tool_profile_state(verification)
-    ^manifest: cli_read_tool_manifest()
-    refreshed: cli_refresh_tool_manifest_sources(theme, parsed, manifest, false)
+    _lock: cli_tool_profile_lock()!
+    cli_recover_tool_profile_state(verification)!
+    ^manifest: cli_read_tool_manifest()!
+    refreshed: cli_refresh_tool_manifest_sources(theme, parsed, ^manifest, false)!
     ^leases: [CacheLease]{}
-    if cli_realize_tool_manifest(verification, theme, parsed, manifest, leases) == {
+    if cli_realize_tool_manifest(verification, theme, parsed, manifest, ^leases) == {
         .Ok(tools) -> if cli_write_tool_generation_locked(verification, tools, None) == {
             .Ok(generation) -> {
                 if refreshed.changed {
@@ -802,9 +802,9 @@ cli_realize_tool_manifest: fn(verification: StoreVerification, theme: Theme, par
         if cli_reject_unavailable_provider(theme, raw) == .Val(code) {
             return Err(CLIError.Other("tool manifest entry `{entry.name}` rejected with exit code {code}"))
         }
-        spec: RefSpec.classify_in(raw, table) ?? return Err(CLIError.Other("{entry.name}: {err:Debug}"))
+        spec: RefSpec.classify_in(raw, table) !! return Err(CLIError.Other("{entry.name}: {err:Debug}"))
         ^live: LiveRegion?{None}
-        outcome: cli_realize_ref_outcome(verification, theme, roots, parsed.flags, table, spec, name_w, RowStyle.Ledger, live, RealizeScope.UserProfile)
+        outcome: cli_realize_ref_outcome(verification, theme, roots, parsed.flags, table, spec, name_w, RowStyle.Ledger, ^live, RealizeScope.UserProfile)
         lease: if outcome == {
             .Realized(_, _, _, realized) -> realized.move()
             .NeedsNix(need) -> {
@@ -817,12 +817,12 @@ cli_realize_tool_manifest: fn(verification: StoreVerification, theme: Theme, par
         }
         leases.push(lease)
         held: leases.len() - 1
-        leases[held].validate()
-        receipt: leases[held].profile_install_receipt()
+        leases[held].validate()!
+        receipt: leases[held].profile_install_receipt()!
         if receipt.reference != spec.raw || receipt.output_hash == "" {
             return Err(CLIError.Other("verified user-tools receipt disagrees with `{entry.resolved}`"))
         }
-        bins: cli_collect_manifest_bins(receipt, entry)
+        bins: cli_collect_manifest_bins(receipt, entry)!
         ^bin_names: [String]{}
         ^members: [String]{}
         loop pair in bins {
@@ -848,14 +848,14 @@ cli_tool_project_install: fn(verification: StoreVerification, cache: ^WorkspaceD
         return Err(CLIError.Other("verified tool receipt disagrees with requested package"))
     }
     version: receipt.version
-    declared_sources: cli_tool_manifest_source_table(cache, spec, version, channel_policy)
-    _lock: cli_tool_profile_lock()
-    cli_recover_tool_profile_state(verification)
+    declared_sources: cli_tool_manifest_source_table(^cache, spec, version, channel_policy)
+    _lock: cli_tool_profile_lock()!
+    cli_recover_tool_profile_state(verification)!
     short: spec.short_name()
     ^new_bins: [String]{}
     loop pair in bins -> new_bins.push(pair.bin)
     ^tools: [InstalledUserTool]{}
-    loop tool in cli_read_current_tools() {
+    loop tool in cli_read_current_tools()! {
         if tool.name == short -> skip
         ^shares_bin: false
         loop old in tool.bins {
@@ -867,16 +867,16 @@ cli_tool_project_install: fn(verification: StoreVerification, cache: ^WorkspaceD
     loop pair in bins -> members.push(pair.member)
     tools.push(InstalledUserTool{name: short, version: version, source: spec.source.label(), reference: spec.raw, bins: new_bins, members: members, member_digests: [String]{}, output_hash: receipt.output_hash, store_root: receipt.store_root})
     tools.sort_by(fn(left: InstalledUserTool, right: InstalledUserTool) { (left.name <=> right.name).then(left.reference <=> right.reference) })
-    lease.validate()
-    generation: cli_write_tool_generation_locked(verification, tools, Val(ToolLiveInstall{receipt: receipt, lease: lease}))
-    cli_record_tool_manifest_locked(tools, declared_sources, Val(spec.raw), channel_policy)
+    lease.validate()!
+    generation: cli_write_tool_generation_locked(verification, tools, Val(ToolLiveInstall{receipt: receipt, lease: lease}))!
+    cli_record_tool_manifest_locked(tools, declared_sources, Val(spec.raw), channel_policy)!
     Ok(ToolInstallResult{generation: generation, version: version})
 }
 
 // The realization table recorded for an install: the project table, with the
 // native release source pinned to the installed version.
 cli_tool_manifest_source_table: fn(cache: ^WorkspaceDeclarationCache, spec: RefSpec, version: String, policy: ChannelPolicy) -[IO, FS, Env, Exec, Time.Wait]> SourceTable Never! {
-    ^table: cli_cwd_table(cache)
+    ^table: cli_cwd_table(^cache)
     if spec.source.label() == NATIVE_SOURCE_NAME && version != "" {
         ^bare: version
         loop bare.starts_with("v") -> bare = bare.removeprefix("v")
@@ -890,15 +890,15 @@ cli_tool_manifest_source_table: fn(cache: ^WorkspaceDeclarationCache, spec: RefS
 // Remove the tool named `name` (or owning bin `name`); false when none is
 // installed.
 cli_uninstall_tool: fn(verification: StoreVerification, name: String) -[FS, Env, Exec, Time, Rand]> Bool CLIError! {
-    _lock: cli_tool_profile_lock()
-    cli_recover_tool_profile_state(verification)
-    current: cli_read_current_tools()
+    _lock: cli_tool_profile_lock()!
+    cli_recover_tool_profile_state(verification)!
+    current: cli_read_current_tools()!
     ^kept: [InstalledUserTool]{}
     loop tool in current {
         if tool.name != name && !tool.bins.contains(name) -> kept.push(tool)
     }
     if kept.len() == current.len() -> return Ok(false)
-    cli_write_tool_generation_locked(verification, kept, None)
-    cli_record_tool_manifest_locked(kept, SourceTable.empty(), None, ChannelPolicy.Pinned)
+    cli_write_tool_generation_locked(verification, kept, None)!
+    cli_record_tool_manifest_locked(kept, SourceTable.empty(), None, ChannelPolicy.Pinned)!
     Ok(true)
 }

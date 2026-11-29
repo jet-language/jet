@@ -65,7 +65,7 @@ store_broker_parse_unsigned: fn(text: String) -> Int? Never! {
         code: Int{raw[index]}
         if code < 48 || code > 57 -> return None
     }
-    parsed: Int.parse(pkg_bytes_text(raw, start, raw.len())) ?? return None
+    parsed: Int.parse(pkg_bytes_text(raw, start, raw.len())) !! return None
     Val(parsed)
 }
 
@@ -80,7 +80,7 @@ store_broker_decode_hex: fn(value: String) -> [U8] StoreError! {
         digit: (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102)
         if !digit -> return Err(store_broker_invalid("shared-store field is not valid hexadecimal"))
     }
-    Ok(hex.decode(value) ?? return Err(store_broker_invalid("shared-store field is not valid hexadecimal")))
+    Ok(hex.decode(value) !! return Err(store_broker_invalid("shared-store field is not valid hexadecimal")))
 }
 
 // Non-empty, at most 4096 bytes, and free of control scalars.
@@ -91,8 +91,8 @@ store_broker_validate_text_field: fn(value: String, label: String) StoreError! {
 }
 
 store_broker_decode_text_field: fn(value: String, label: String) -> String StoreError! {
-    text: String.from_bytes(store_broker_decode_hex(value)) ?? return Err(store_broker_invalid("{label} is not UTF-8"))
-    store_broker_validate_text_field(text, "shared-store {label}")
+    text: String.from_bytes(store_broker_decode_hex(value)!) !! return Err(store_broker_invalid("{label} is not UTF-8"))
+    store_broker_validate_text_field(text, "shared-store {label}")!
     Ok(text)
 }
 
@@ -135,7 +135,7 @@ ProvenanceBinding: struct {
 
     validate: fn(self) StoreError! {
         loop field in self.fields() {
-            store_broker_validate_text_field(field.value, "shared-store provenance {field.key}")
+            store_broker_validate_text_field(field.value, "shared-store provenance {field.key}")!
         }
     }
 }
@@ -181,14 +181,14 @@ BrokerWireReader: struct {
 
     // Write `bytes` back over this exchange's stream.
     reply: fn(^self, bytes: [U8]) StoreError! {
-        if self.stream.in_place() == .Val(stream) -> return store_broker_send(stream, bytes)
+        if self.stream.in_place() == .Val(stream) -> return store_broker_send(^stream, bytes)!
         Err(StoreError.Other("an in-memory broker exchange has no stream to reply on"))
     }
 
     // Up to `limit` bytes; an empty list is end of input.
     read_some: fn(^self, limit: Int) -> [U8] StoreError! {
         if self.stream.in_place() == {
-            .Val(stream) -> Ok(net.unix_read_bytes(stream, limit) ?? return Err(store_broker_net_error(err)))
+            .Val(stream) -> Ok(net.unix_read_bytes(^stream, limit) !! return Err(store_broker_net_error(err)))
             .None -> {
                 end: if self.position + limit < self.bytes.len() -> self.position + limit else -> self.bytes.len()
                 chunk: self.bytes[self.position..<end]
@@ -202,7 +202,7 @@ BrokerWireReader: struct {
     read_exact: fn(^self, count: Int) -> [U8] StoreError! {
         ^out: [U8]{}
         loop out.len() < count {
-            chunk: self.read_some(count - out.len())
+            chunk: self.read_some(count - out.len())!
             if chunk.len() == 0 -> return Err(StoreError.Other("failed to fill whole buffer"))
             loop byte in chunk -> out.push(byte)
         }
@@ -213,7 +213,7 @@ BrokerWireReader: struct {
     read_header: fn(^self, label: String) -> [U8] StoreError! {
         ^header: [U8]{}
         loop {
-            byte: self.read_exact(1)
+            byte: self.read_exact(1)!
             header.push(byte[0])
             count: header.len()
             if count >= 2 && (Int{header[count - 1]}) == 10 && (Int{header[count - 2]}) == 10 {
@@ -230,7 +230,7 @@ BrokerWireReader: struct {
     read_bounded: fn(^self, limit: Int) -> [U8] StoreError! {
         ^out: [U8]{}
         loop out.len() < limit {
-            chunk: self.read_some(limit - out.len())
+            chunk: self.read_some(limit - out.len())!
             if chunk.len() == 0 -> break
             loop byte in chunk -> out.push(byte)
         }
@@ -247,15 +247,15 @@ store_broker_encode_write_request: fn(binding: ProvenanceBinding, credential: St
     if archive.len() > STORE_BROKER_MAX_REQUEST_BYTES {
         return Err(store_broker_invalid("shared-store archive exceeds the request limit"))
     }
-    binding.validate()
-    store_broker_validate_text_field(credential, "shared-store writer credential")
+    binding.validate()!
+    store_broker_validate_text_field(credential, "shared-store writer credential")!
     ^header: "{STORE_BROKER_REQUEST_MAGIC}\nop=write\n"
     loop field in binding.fields() {
         header = "{header}{field.key}={store_hex_bytes(field.value.bytes())}\n"
     }
     header = "{header}credential={store_hex_bytes(credential.bytes())}\nbytes={archive.len()}\n\n"
     ^out: header.bytes()
-    store_broker_append(out, archive)
+    store_broker_append(^out, archive)
     Ok(out)
 }
 
@@ -269,7 +269,7 @@ store_broker_encode_read_request: fn(reference: String) -> [U8] StoreError! {
 // The fields of one bounded header after its magic line. `allowed` names
 // every accepted key; an unknown or repeated key is refused as `prefix`.
 store_broker_header_fields: fn(header: [U8], label: String, magic: String, allowed: [String]) -> [String:String] StoreError! {
-    text: String.from_bytes(header) ?? return Err(store_broker_invalid("{label} header is not UTF-8"))
+    text: String.from_bytes(header) !! return Err(store_broker_invalid("{label} header is not UTF-8"))
     lines: store_text_lines(text)
     if lines.len() == 0 || lines[0] != magic {
         return Err(store_broker_invalid("{label} has an unknown format"))
@@ -288,8 +288,8 @@ store_broker_header_fields: fn(header: [U8], label: String, magic: String, allow
 }
 
 store_broker_read_request_header: fn(reader: ^BrokerWireReader) -> BrokerHeader StoreError! {
-    header: reader.read_header("shared-store request")
-    fields: store_broker_header_fields(header, "shared-store request", STORE_BROKER_REQUEST_MAGIC, [String]{"op", "bytes", "reference", "source", "builder", "action", "output", "platform", "sandbox", "policy", "credential"})
+    header: reader.read_header("shared-store request")!
+    fields: store_broker_header_fields(header, "shared-store request", STORE_BROKER_REQUEST_MAGIC, [String]{"op", "bytes", "reference", "source", "builder", "action", "output", "platform", "sandbox", "policy", "credential"})!
     op: fields.get("op") ?? return Err(store_broker_invalid("shared-store request has no operation"))
     if op == {
         "write" -> {
@@ -299,17 +299,17 @@ store_broker_read_request_header: fn(reader: ^BrokerWireReader) -> BrokerHeader 
                 return Err(store_broker_invalid("shared-store archive exceeds the request limit"))
             }
             binding: ProvenanceBinding{
-                reference: store_broker_write_field(fields, "reference"),
-                source: store_broker_write_field(fields, "source"),
-                builder: store_broker_write_field(fields, "builder"),
-                action: store_broker_write_field(fields, "action"),
-                output: store_broker_write_field(fields, "output"),
-                platform: store_broker_write_field(fields, "platform"),
-                sandbox: store_broker_write_field(fields, "sandbox"),
-                policy: store_broker_write_field(fields, "policy"),
+                reference: store_broker_write_field(fields, "reference")!,
+                source: store_broker_write_field(fields, "source")!,
+                builder: store_broker_write_field(fields, "builder")!,
+                action: store_broker_write_field(fields, "action")!,
+                output: store_broker_write_field(fields, "output")!,
+                platform: store_broker_write_field(fields, "platform")!,
+                sandbox: store_broker_write_field(fields, "sandbox")!,
+                policy: store_broker_write_field(fields, "policy")!,
             }
-            binding.validate()
-            credential: store_broker_write_field(fields, "credential")
+            binding.validate()!
+            credential: store_broker_write_field(fields, "credential")!
             Ok(BrokerHeader.Write(BrokerWriteHeader{length: length, binding: binding, credential: credential}))
         }
         "read" -> {
@@ -319,7 +319,7 @@ store_broker_read_request_header: fn(reader: ^BrokerWireReader) -> BrokerHeader 
                 }
             }
             encoded: fields.get("reference") ?? return Err(store_broker_invalid("shared-store read request has no reference"))
-            reference: String.from_bytes(store_broker_decode_hex(encoded)) ?? return Err(store_broker_invalid("shared-store reference is not UTF-8"))
+            reference: String.from_bytes(store_broker_decode_hex(encoded)!) !! return Err(store_broker_invalid("shared-store reference is not UTF-8"))
             if !store_broker_valid_reference(reference) {
                 return Err(store_broker_invalid("shared-store reference is invalid"))
             }
@@ -331,13 +331,13 @@ store_broker_read_request_header: fn(reader: ^BrokerWireReader) -> BrokerHeader 
 
 store_broker_write_field: fn(fields: [String:String], key: String) -> String StoreError! {
     value: fields.get(key) ?? return Err(store_broker_invalid("shared-store write request has no `{key}`"))
-    store_broker_decode_text_field(value, key)
+    store_broker_decode_text_field(value, key)!
 }
 
 store_broker_read_request: fn(reader: ^BrokerWireReader) -> BrokerRequest StoreError! {
-    if store_broker_read_request_header(reader) == {
+    if store_broker_read_request_header(^reader)! == {
         .Write(header) -> {
-            archive: reader.read_exact(header.length)
+            archive: reader.read_exact(header.length)!
             Ok(BrokerRequest.Write(BrokerWriteRequest{archive: archive, binding: header.binding, credential: header.credential}))
         }
         .Read(reference) -> Ok(BrokerRequest.Read(reference))
@@ -353,17 +353,17 @@ store_broker_encode_archive_response: fn(archive: [U8]) -> [U8] StoreError! {
         return Err(store_broker_invalid("shared-store archive exceeds the response limit"))
     }
     ^out: "{STORE_BROKER_RESPONSE_MAGIC}\nstatus=ok\nbytes={archive.len()}\n\n".bytes()
-    store_broker_append(out, archive)
+    store_broker_append(^out, archive)
     Ok(out)
 }
 
 // A status-only response to a write. `ok` is true, `missing` false.
 store_broker_read_response: fn(reader: ^BrokerWireReader) -> Bool StoreError! {
-    bytes: reader.read_bounded(STORE_BROKER_MAX_HEADER_BYTES + 1)
+    bytes: reader.read_bounded(STORE_BROKER_MAX_HEADER_BYTES + 1)!
     if bytes.len() > STORE_BROKER_MAX_HEADER_BYTES {
         return Err(store_broker_invalid("shared-store response is too large"))
     }
-    text: String.from_bytes(bytes) ?? return Err(store_broker_invalid("shared-store response is not UTF-8"))
+    text: String.from_bytes(bytes) !! return Err(store_broker_invalid("shared-store response is not UTF-8"))
     lines: store_text_lines(text)
     if lines.len() == 0 || lines[0] != STORE_BROKER_RESPONSE_MAGIC {
         return Err(store_broker_invalid("shared-store response has an unknown format"))
@@ -388,8 +388,8 @@ store_broker_read_response: fn(reader: ^BrokerWireReader) -> Bool StoreError! {
 
 // The archive of a read, or None for missing.
 store_broker_read_archive_response: fn(reader: ^BrokerWireReader) -> [U8]? StoreError! {
-    header: reader.read_header("shared-store response")
-    fields: store_broker_header_fields(header, "shared-store response", STORE_BROKER_RESPONSE_MAGIC, [String]{"status", "bytes"})
+    header: reader.read_header("shared-store response")!
+    fields: store_broker_header_fields(header, "shared-store response", STORE_BROKER_RESPONSE_MAGIC, [String]{"status", "bytes"})!
     status: fields.get("status") ?? return Err(store_broker_invalid("shared-store response has no status"))
     if status == {
         "missing" -> {
@@ -404,7 +404,7 @@ store_broker_read_archive_response: fn(reader: ^BrokerWireReader) -> [U8]? Store
             if length > STORE_BROKER_MAX_REQUEST_BYTES {
                 return Err(store_broker_invalid("shared-store archive exceeds the response limit"))
             }
-            Ok(Val(reader.read_exact(length)))
+            Ok(Val(reader.read_exact(length)!))
         }
         else -> Err(store_broker_invalid("shared-store response has an unknown status"))
     }
@@ -441,7 +441,7 @@ WriterGrant: struct {
 
     // Add one allowlisted value for `key`; a repeat is refused.
     allow: fn(^self, key: String, value: String) StoreError! {
-        store_broker_validate_text_field(value, "shared-store writer {key}")
+        store_broker_validate_text_field(value, "shared-store writer {key}")!
         repeated: if key == {
             "source" -> self.sources.contains(value)
             "builder" -> self.builders.contains(value)
@@ -517,11 +517,11 @@ store_broker_parse_writer_grant: fn(text: String) -> WriterGrant StoreError! {
                             return Err(store_broker_invalid("shared-store peer enrollment repeats `credential`"))
                         }
                         seen.push("credential")
-                        store_broker_validate_text_field(pair.after, "shared-store writer credential")
+                        store_broker_validate_text_field(pair.after, "shared-store writer credential")!
                         grant.credential = Val(pair.after)
                     }
                     "source" | "builder" | "action" | "output" | "platform" | "sandbox" | "policy" -> {
-                        grant.allow(pair.before, pair.after)
+                        grant.allow(pair.before, pair.after)!
                     }
                     else -> return Err(store_broker_invalid("shared-store peer enrollment has an unknown field"))
                 }

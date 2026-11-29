@@ -77,7 +77,7 @@ cli_update_scopes: fn(parsed: CLIParsed) -> UpdateScopes Never! {
 
 // The project root when it has an env file to update.
 cli_project_scope_root: fn(cache: ^WorkspaceDeclarationCache) -[IO, FS, Env, Exec, Time.Wait]> String? Never! {
-    root: cli_project_root(cache, cli_current_dir())
+    root: cli_project_root(^cache, cli_current_dir())
     if files.is_file(EnvFile.path_in(root)) -> return Val(root)
     None
 }
@@ -86,13 +86,13 @@ cli_cmd_update: fn(verification: StoreVerification, theme: Theme, parsed: CLIPar
     ^cache: WorkspaceDeclarationCache.new()
     ^confirmation: UpdateConfirmation.new()
     scopes: cli_update_scopes(parsed)
-    project_scope: cli_project_scope_root(cache)
+    project_scope: cli_project_scope_root(^cache)
     if scopes.deps && scopes.tools {
         if project_scope == .Val(root) -> theme.status("scope: project dependencies ({root})")
         theme.status("scope: user tools")
         ^project_plan: ProjectUpdatePlan?{None}
         if project_scope != None {
-            if cli_plan_project_update(cache, theme, parsed) == {
+            if cli_plan_project_update(^cache, theme, parsed) == {
                 .Ok(plan) -> project_plan = plan
                 .Err(error) -> return cli_update_exit_code(error)
             }
@@ -102,15 +102,15 @@ cli_cmd_update: fn(verification: StoreVerification, theme: Theme, parsed: CLIPar
             cli_render_project_update_plan(theme, plan)
         }
         has_project_plan: project_plan != None
-        return cli_update_user_tools_with_plan(verification, theme, parsed, confirmation, has_project_plan, fn() {
+        return cli_update_user_tools_with_plan(verification, theme, parsed, ^confirmation, has_project_plan, fn() {
             if project_plan == {
                 .Val(plan) -> cli_apply_project_update(theme, plan)
                 .None -> EXIT_OK
             }
         })
     }
-    if scopes.tools -> return cli_update_user_tools(verification, theme, parsed, confirmation)
-    cli_cmd_update_project(cache, theme, parsed, confirmation)
+    if scopes.tools -> return cli_update_user_tools(verification, theme, parsed, ^confirmation)
+    cli_cmd_update_project(^cache, theme, parsed, ^confirmation)
 }
 
 // The exit code a failed update plan already reported.
@@ -124,7 +124,7 @@ cli_update_exit_code: fn(error: CLIError) -> Int Never! {
 // `jetpack update --deps` / `jetpack update <source>`: resolve project
 // channel refs and move only their lock entries; nothing is realized.
 cli_cmd_update_project: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed, confirmation: ^UpdateConfirmation) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Int Never! {
-    plan: if cli_plan_project_update(cache, theme, parsed) == {
+    plan: if cli_plan_project_update(^cache, theme, parsed) == {
         .Val(found) -> found
         .None -> {
             return EXIT_OK
@@ -144,7 +144,7 @@ cli_plan_project_update: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, par
     if parsed.flags.offline && parsed.flags.local_nix_catalog == None {
         return Err(CLIError.Reported(cli_offline_refusal(theme, "update")))
     }
-    plan: cli_load_project_plan(cache, theme)
+    plan: cli_load_project_plan(^cache, theme)!
     project_dir: plan.project_root
     only: parsed.positional.get(0)
     sources: cli_channel_sources(plan.table)
@@ -246,7 +246,7 @@ cli_cmd_outdated: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, 
     ^cache: WorkspaceDeclarationCache.new()
     if parsed.flags.offline -> return cli_offline_refusal(theme, "outdated")
     project_dir: cli_current_dir()
-    plan: cli_load_project_plan(cache, theme) ?? return cli_update_exit_code(err)
+    plan: cli_load_project_plan(^cache, theme) !! return cli_update_exit_code(err)
     sources: cli_channel_sources(plan.table)
     declarations: plan.table.declarations()
     if declarations.len() == 0 {

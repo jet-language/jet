@@ -182,11 +182,11 @@ store_check_seal: fn(verification: StoreVerification, path: String, hangar: Stri
     }
     digest: store_object_digest_for_path(path, hangar) ?? return Ok(None)
     seal_path: files.join(files.join(hangar, STORE_SEALS_DIR), digest)
-    record: store_seal_read_record(seal_path) ?? return Ok(None)
+    record: store_seal_read_record(seal_path) !! return Ok(None)
     if record.digest != digest -> return Ok(None)
     root_kind: store_seal_root_kind(path) ?? return Ok(None)
     if record.root_kind != root_kind -> return Ok(None)
-    table: pkg_seal_tuple_table(path) ?? return Ok(None)
+    table: pkg_seal_tuple_table(path) !! return Ok(None)
     if table.node_count == record.tuple_count && table.digest == record.tuple_digest {
         store_seal_memo_put(verification, path, record.digest)
         return Ok(Val(record.digest))
@@ -202,28 +202,28 @@ store_write_seal: fn(verification: StoreVerification, path: String, hangar: Stri
         return Err(StoreError.InvalidInput("cannot seal a non-canonical Hangar object"))
     }
     root_kind: store_seal_root_kind(path) ?? return Err(StoreError.InvalidData("cannot seal an unsupported Hangar object root"))
-    table: pkg_seal_tuple_table(path)
+    table: pkg_seal_tuple_table(path)!
     record: "{STORE_SEAL_MAGIC}\nschema={STORE_SEAL_SCHEMA}\ndigest={digest}\nroot-kind={root_kind.as_str()}\ntuples={table.node_count}:{table.digest}\n"
     seals: files.join(hangar, STORE_SEALS_DIR)
-    store_seal_ensure_real_directory(seals, "Hangar seal directory")
+    store_seal_ensure_real_directory(seals, "Hangar seal directory")!
     target: files.join(seals, digest)
     sequence: process_sequence_take(STORE_SEAL_SEQUENCE)
     temporary: files.join(seals, ".{digest}-{process.current_pid()}-{sequence}{STORE_SEAL_PARTIAL_SUFFIX}")
-    store_seal_publish(temporary, target, record.bytes()) ?? {
+    store_seal_publish(temporary, target, record.bytes()) !! {
         files.remove(temporary).drop("the seal partial may never have been created")
         return Err(err)
     }
-    store_sync_store_directory(seals)
+    store_sync_store_directory(seals)!
     // The caller just full-hashed this object under the Hangar lock; the
     // fresh seal is the strongest verdict a command can hold.
     store_seal_memo_put(verification, path, digest)
 }
 
 store_seal_publish: fn(temporary: String, target: String, bytes: [U8]) StoreError! {
-    ^file: files.create(temporary, if_exists: .Refuse)
-    file.write_bytes(bytes)
-    file.fsync()
-    files.rename(temporary, target)
+    ^file: files.create(temporary, if_exists: .Refuse)!
+    file.write_bytes(bytes)!
+    file.fsync()!
+    files.rename(temporary, target)!
 }
 
 // Remove a seal when its canonical object is rolled back or quarantined.
@@ -239,7 +239,7 @@ store_remove_seal: fn(verification: StoreVerification, path: String, hangar: Str
             if metadata.is_symlink || !metadata.is_file {
                 return Err(StoreError.InvalidData("Hangar seal is not a regular file: {seal}"))
             }
-            files.remove(seal)
+            files.remove(seal)!
         }
         .Err(error) -> {
             if !StoreError.IO(error).is_not_found() -> return Err(StoreError.IO(error))
@@ -261,13 +261,13 @@ store_recover_seals: fn(hangar: String) -> Int StoreError! {
         return Err(StoreError.InvalidData("Hangar seal directory is not a real directory; repair the path before recovery"))
     }
     ^swept: 0
-    loop entry in files.list_dir(seals) {
+    loop entry in files.list_dir(seals)! {
         if !entry.name.starts_with(".") || !entry.name.ends_with(STORE_SEAL_PARTIAL_SUFFIX) -> skip
-        node: files.stat(entry.path)
+        node: files.stat(entry.path)!
         if node.is_symlink || !node.is_file {
             return Err(StoreError.InvalidData("Hangar seal partial is not a regular file: {entry.path}"))
         }
-        files.remove(entry.path)
+        files.remove(entry.path)!
         swept += 1
     }
     Ok(swept)
@@ -277,10 +277,10 @@ store_recover_seals: fn(hangar: String) -> Int StoreError! {
 // symlinked path to the Hangar root. The object itself is never
 // canonicalized because a symlink root is a valid admitted object shape.
 store_object_digest_for_path: fn(path: String, hangar: String) -> String? Never! {
-    objects: files.canonicalize(files.join(hangar, STORE_OBJECTS_DIR)) ?? return None
+    objects: files.canonicalize(files.join(hangar, STORE_OBJECTS_DIR)) !! return None
     parent_path: files.dirname(path)
     if parent_path == "" -> return None
-    parent: files.canonicalize(parent_path) ?? return None
+    parent: files.canonicalize(parent_path) !! return None
     if parent != objects -> return None
     name: files.basename(path)
     if !store_seal_valid_digest(name) -> return None
@@ -298,9 +298,9 @@ store_seal_read_record: fn(path: String) -> SealRecord? StoreError! {
     if metadata.is_symlink || !metadata.is_file || metadata.size > STORE_MAX_SEAL_BYTES {
         return Ok(None)
     }
-    bytes: files.read_bytes(path)
+    bytes: files.read_bytes(path)!
     if bytes.len() > STORE_MAX_SEAL_BYTES -> return Ok(None)
-    text: String.from_bytes(bytes) ?? ""
+    text: String.from_bytes(bytes) !! ""
     Ok(store_seal_parse_record(text))
 }
 
@@ -316,7 +316,7 @@ store_seal_parse_record: fn(text: String) -> SealRecord? Never! {
     tuples: lines[4].removeprefix("tuples=")
     pair: tuples.split_once(":") ?? return None
     if !store_seal_all_digits(pair.before) -> return None
-    tuple_count: Int.parse(pair.before) ?? return None
+    tuple_count: Int.parse(pair.before) !! return None
     if !store_seal_valid_digest(pair.after) -> return None
     Val(SealRecord{digest: digest, root_kind: root_kind, tuple_count: tuple_count, tuple_digest: pair.after})
 }
@@ -331,7 +331,7 @@ store_seal_all_digits: fn(text: String) -> Bool Never! {
 }
 
 store_seal_root_kind: fn(path: String) -> SealRootKind? Never! {
-    metadata: files.stat(path) ?? return None
+    metadata: files.stat(path) !! return None
     if {
         metadata.is_symlink -> Val(SealRootKind.Symlink)
         metadata.is_dir -> Val(SealRootKind.Directory)
@@ -354,8 +354,8 @@ store_seal_ensure_real_directory: fn(path: String, label: String) StoreError! {
         }
         .Err(error) -> {
             if !StoreError.IO(error).is_not_found() -> return Err(StoreError.IO(error))
-            files.create_dir_all(path)
-            created: files.stat(path)
+            files.create_dir_all(path)!
+            created: files.stat(path)!
             if created.is_symlink || !created.is_dir {
                 return Err(StoreError.InvalidData("{label} is not a real directory; repair the path before writing"))
             }

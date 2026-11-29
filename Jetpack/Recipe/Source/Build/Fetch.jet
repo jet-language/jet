@@ -53,7 +53,7 @@ recipe_do_fetch: fn(url: String, sha256: String, ctx: RecipeBuildContext, transp
     // validate too, defensively). An unchecked lock value never selects a
     // cache path.
     if !recipe_valid_sha256(sha256) -> return Err(RecipeDiagnostic.e1236_invalid_hash(url, sha256))
-    cache_root: PinnedRecipeDirectory.open_or_create(ctx.fetch_cache) ?? return Err(RecipeDiagnostic.e1236_fetch(url, "opening fetch cache: {err.message()}"))
+    cache_root: PinnedRecipeDirectory.open_or_create(ctx.fetch_cache) !! return Err(RecipeDiagnostic.e1236_fetch(url, "opening fetch cache: {err.message()}"))
     cached: files.join(cache_root.path(), sha256)
     if recipe_read_file_nofollow(cached, RECIPE_MAX_READ_BYTES) == {
         .Ok(cached_bytes) -> {
@@ -77,7 +77,7 @@ recipe_do_fetch: fn(url: String, sha256: String, ctx: RecipeBuildContext, transp
     }
     // Not cached: acquire the bytes. `file://` is offline-safe.
     bytes: if {
-        url.starts_with("file://") -> recipe_read_file_nofollow(url.removeprefix("file://"), RECIPE_MAX_READ_BYTES) ?? return Err(RecipeDiagnostic.e1236_fetch(url, err.message()))
+        url.starts_with("file://") -> recipe_read_file_nofollow(url.removeprefix("file://"), RECIPE_MAX_READ_BYTES) !! return Err(RecipeDiagnostic.e1236_fetch(url, err.message()))
         // A network fetch under `--offline` with no cache hit is ungranted.
         ctx.offline -> {
             return Err(RecipeDiagnostic.e1236_offline(url))
@@ -86,7 +86,7 @@ recipe_do_fetch: fn(url: String, sha256: String, ctx: RecipeBuildContext, transp
         // network capability. The caller must vendor or mirror the source.
         else -> {
             remote: transport ?? return Err(RecipeDiagnostic.e1236_no_transport(url))
-            remote.fetch(url) ?? return Err(RecipeDiagnostic.e1236_fetch(url, err.message()))
+            remote.fetch(url) !! return Err(RecipeDiagnostic.e1236_fetch(url, err.message()))
         }
     }
     if bytes.len() > RECIPE_MAX_READ_BYTES {
@@ -95,7 +95,7 @@ recipe_do_fetch: fn(url: String, sha256: String, ctx: RecipeBuildContext, transp
     // Verify the locked hash before the bytes are ever used.
     got: pkg_sha256_hex(bytes)
     if got != sha256 -> return Err(RecipeDiagnostic.e1236_mismatch(url, sha256, got))
-    temporary_name: cache_root.fresh_name("jet-fetch") ?? return Err(RecipeDiagnostic.e1236_fetch(url, "allocating cache staging: {err.message()}"))
+    temporary_name: cache_root.fresh_name("jet-fetch") !! return Err(RecipeDiagnostic.e1236_fetch(url, "allocating cache staging: {err.message()}"))
     if cache_root.publish_new_file(temporary_name, sha256, bytes) == {
         .Err(error) -> {
             cache_root.remove_name(temporary_name).drop("an unpublished fetch staging file is scratch")
@@ -200,15 +200,15 @@ recipe_percent_decode_ascii: fn(value: String) -> String Never! {
             high: recipe_hex_value(Int{bytes[index + 1]})
             low: recipe_hex_value(Int{bytes[index + 2]})
             if high >= 0 && low >= 0 {
-                recipe_push_latin1(decoded, high * 16 + low)
+                recipe_push_latin1(^decoded, high * 16 + low)
                 index += 3
                 skip
             }
         }
-        recipe_push_latin1(decoded, Int{bytes[index]})
+        recipe_push_latin1(^decoded, Int{bytes[index]})
         index += 1
     }
-    String.from_bytes(decoded) ?? panic("Latin-1 scalars always encode as UTF-8")
+    String.from_bytes(decoded) !! panic("Latin-1 scalars always encode as UTF-8")
 }
 
 // Append the UTF-8 encoding of the scalar U+0000..U+00FF with value `code`.

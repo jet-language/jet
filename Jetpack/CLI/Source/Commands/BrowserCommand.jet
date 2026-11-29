@@ -31,14 +31,14 @@ cli_cmd_browser: fn(verification: StoreVerification, theme: Theme, parsed: CLIPa
     }
     if verb == {
         .Lock -> cli_browser_lock(theme, parsed)
-        .Provision -> cli_browser_provision(verification, cache, theme, parsed)
+        .Provision -> cli_browser_provision(verification, ^cache, theme, parsed)
         .Resolve -> cli_browser_resolve(theme, parsed)
         .List -> cli_browser_list(theme)
     }
 }
 
 // Browser commands pin relative to the current directory.
-cli_browser_project_root: fn() -[FS, Env]> String Never! { sys.current_dir() ?? "." }
+cli_browser_project_root: fn() -[FS, Env]> String Never! { sys.current_dir() !! "." }
 
 // A browser flag from the parsed flags, else `name <value>` among the
 // positional arguments.
@@ -91,17 +91,17 @@ cli_browser_provision: fn(verification: StoreVerification, cache: ^WorkspaceDecl
         theme.error("`jetpack browser provision` needs a package ref", "provision realizes one browser package and locks its binary into `.jet/lock`.", "try `jetpack browser provision chromium@jetpack`.")
         return EXIT_USAGE
     }
-    spec: cli_classify_or_report(cache, theme, raw) ?? return EXIT_USAGE
-    engine: env_browser_normalize_engine(spec.short_name()) ?? {
+    spec: cli_classify_or_report(^cache, theme, raw) !! return EXIT_USAGE
+    engine: env_browser_normalize_engine(spec.short_name()) !! {
         theme.error("browser provision needs a supported engine package", err.message(), "package short name must be one of: {BROWSER_ENGINES.join(", ")}.")
         return EXIT_USAGE
     }
     // An engine that serves BiDi only through a WebDriver driver provisions
     // that driver from the same source, so the two versions match.
-    driver_package: env_browser_driver_package(engine) ?? ""
+    driver_package: env_browser_driver_package(engine) !! ""
     ^refs: [RefSpec]{spec}
     if driver_package != "" {
-        driver_spec: cli_classify_or_report(cache, theme, cli_browser_driver_ref(raw, driver_package)) ?? return EXIT_USAGE
+        driver_spec: cli_classify_or_report(^cache, theme, cli_browser_driver_ref(raw, driver_package)) !! return EXIT_USAGE
         refs.push(driver_spec)
     }
     roots: pkg_resolve_roots()
@@ -109,7 +109,7 @@ cli_browser_provision: fn(verification: StoreVerification, cache: ^WorkspaceDecl
         project_root: cli_current_dir(),
         refs: refs,
         adapters: [AdapterPlan]{},
-        table: cli_cwd_table(cache),
+        table: cli_cwd_table(^cache),
         label: JETPACK_PROMPT_LABEL,
         prompt_path: PromptPathMode.Short,
         prompt_strip: PromptStripMode.Off,
@@ -117,7 +117,7 @@ cli_browser_provision: fn(verification: StoreVerification, cache: ^WorkspaceDecl
         secrets: [SecretSpec]{},
         environment: EnvironmentFacts{},
     }
-    env: cli_compose_env(verification, theme, roots, parsed.flags, plan) ?? {
+    env: cli_compose_env(verification, theme, roots, parsed.flags, plan) !! {
         if err == .Reported(code) -> return code
         theme.error("couldn't compose the browser environment", err.message(), "retry the provision after fixing the reported problem.")
         return EXIT_USAGE
@@ -127,7 +127,7 @@ cli_browser_provision: fn(verification: StoreVerification, cache: ^WorkspaceDecl
     ^binary: ""
     ^driver: ""
     loop lease in env.cache_leases {
-        lease.validate() ?? {
+        lease.validate() !! {
             store_report_integrity(theme, lease.consumption_failure(err))
             return EXIT_USAGE
         }

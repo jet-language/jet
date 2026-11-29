@@ -54,7 +54,7 @@ cli_import_nix_facts: fn(source_path: String, facts_json: String) -> ImportPlan 
     version: if report.facts.version == "" || report.facts.version == "set" -> "0.1.0" else -> report.facts.version
     root_reference: if report.facts.name != "" && report.facts.version != "" && report.facts.version != "set" -> report.shared_facts().qualified_reference() else -> "{name}@nix"
     plan.packages.push(ImportedPackage{name: name, version: version})
-    cli_import_retain_normalized_root(plan, ProviderFamily.Nix, facts_json, root_reference, source_path)
+    cli_import_retain_normalized_root(^plan, ProviderFamily.Nix, facts_json, root_reference, source_path)
     if object.get("packages") == {
         .Val(packages_value) -> {
             if pkg_json_array(packages_value) == {
@@ -89,7 +89,7 @@ impl ImportPlan {
         record: pkg_json_object(value)
         if record != None {
             package_report: provider_normalize_document(ProviderFamily.Nix, pkg_json_render(value))
-            cli_import_merge_provider_projection(facts, package_report.shared_facts_for(package.provider_ref), source_path)
+            cli_import_merge_provider_projection(^facts, package_report.shared_facts_for(package.provider_ref), source_path)
         }
         facts.set_native_document("flake-facts.json", facts_json)
         facts.add_fact("package.name", ProviderFactValue.Text(package.name), source_path)
@@ -220,7 +220,7 @@ cli_import_cargo: fn(cargo_toml: String, cargo_lock: String) -> ImportPlan Never
     root_reference: if source_name != "" && source_version != "" -> "{name}@cargo{REF_CHANNEL_MARKER}version={version}" else -> "{name}@cargo"
     plan.packages.push(ImportedPackage{name: name, version: version})
     native_document: "Cargo.toml:\n{cargo_toml}\nCargo.lock:\n{cargo_lock}"
-    root_facts: cli_import_retain_normalized_root(plan, ProviderFamily.Cargo, native_document, root_reference, "Cargo.toml")
+    root_facts: cli_import_retain_normalized_root(^plan, ProviderFamily.Cargo, native_document, root_reference, "Cargo.toml")
     if cargo_lock.trim() == "" {
         plan.record_provider_finding("Cargo.lock", "Cargo.lock is missing; dependency identities remain unresolved")
     }
@@ -259,7 +259,7 @@ impl ImportPlan {
         table_source: "Cargo.toml.{section.header}"
         ^facts: ProviderFacts.for_reference("cargo", provider_ref)
         facts.set_native_document("Cargo.toml+Cargo.lock", native_document)
-        cli_import_copy_provider_projection(facts, root_facts, "provider.cargo.")
+        cli_import_copy_provider_projection(^facts, root_facts, "provider.cargo.")
         facts.add_fact("package.name", ProviderFactValue.Text(dep), table_source)
         facts.add_fact("package.dependency_kind", ProviderFactValue.Text(kind), table_source)
         if section.platform == {
@@ -308,7 +308,7 @@ cli_import_npm: fn(package_json: String) -> ImportPlan Never! {
     version: if source_version == "" -> "0.1.0" else -> source_version
     root_reference: if source_name == "" || source_version == "" -> "{name}@npm" else -> "{name}@npm{REF_CHANNEL_MARKER}version={version}"
     plan.packages.push(ImportedPackage{name: name, version: version})
-    root_facts: cli_import_retain_normalized_root(plan, ProviderFamily.Npm, package_json, root_reference, "package.json")
+    root_facts: cli_import_retain_normalized_root(^plan, ProviderFamily.Npm, package_json, root_reference, "package.json")
     kinds: [NpmDependencyKind]{NpmDependencyKind.Runtime, NpmDependencyKind.Dev, NpmDependencyKind.Optional, NpmDependencyKind.Peer}
     loop kind in kinds {
         deps: pkg_json_object(object.get(kind.field()) ?? Dyn.Null) ?? skip
@@ -362,7 +362,7 @@ impl ImportPlan {
         facts.set_native_document("package.json", package_json)
         facts.add_fact("package.name", ProviderFactValue.Text(name), field_source)
         facts.add_fact("package.dependency_kind", ProviderFactValue.Text(kind.label()), field_source)
-        cli_import_copy_provider_projection(facts, root_facts, "provider.npm.")
+        cli_import_copy_provider_projection(^facts, root_facts, "provider.npm.")
         if requested == {
             .Val(request) -> {
                 facts.add_fact("package.request", ProviderFactValue.Text(request), field_source)
@@ -470,7 +470,7 @@ cli_import_toml_value_text: fn(value: String) -> String Never! {
             quote == 34 && code == 34 && !escaped -> quote = 0
             quote == 39 && code == 39 -> quote = 0
             quote == 0 && (code == 34 || code == 39) -> quote = code
-            quote == 0 && code == 35 -> return cli_import_unquote_toml_value(String.from_bytes(bytes.slice(0, index)) ?? "")
+            quote == 0 && code == 35 -> return cli_import_unquote_toml_value(String.from_bytes(bytes.slice(0, index)) !! "")
             else -> {}
         }
         escaped = code == 92 && !escaped
@@ -487,7 +487,7 @@ cli_import_unquote_toml_value: fn(raw: String) -> String Never! {
         first: Int{bytes[0]}
         last: Int{bytes[bytes.len() - 1]}
         if (first == 34 && last == 34) || (first == 39 && last == 39) {
-            return String.from_bytes(bytes.slice(1, bytes.len() - 1)) ?? value
+            return String.from_bytes(bytes.slice(1, bytes.len() - 1)) !! value
         }
     }
     value
@@ -501,7 +501,7 @@ cli_import_trim_chars: fn(value: String, chars: String) -> String Never! {
     ^end: bytes.len()
     loop start < end && set.contains(bytes[start]) -> start += 1
     loop end > start && set.contains(bytes[end - 1]) -> end -= 1
-    String.from_bytes(bytes.slice(start, end)) ?? value
+    String.from_bytes(bytes.slice(start, end)) !! value
 }
 
 // Each dependency table header in first-seen order with its role and the

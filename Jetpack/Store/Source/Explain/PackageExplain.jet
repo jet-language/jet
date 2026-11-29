@@ -407,7 +407,7 @@ PackageExplain: struct {
         payload["liveness"] = self.liveness.to_tree()
         payload["rebuild"] = self.rebuild.to_tree()
         payload["reports"] = Dyn.Array(reports)
-        StatusEnvelope.new("explain", !conflicted).with_field("explain", Dyn.Object(payload)).json()
+        StatusEnvelope.new("explain", !conflicted).with_field("explain", Dyn.Object(payload)).json()!
     }
 
     text: fn(self) -> String Never! {
@@ -529,22 +529,22 @@ store_explain_empty_dash: fn(value: String) -> String Never! {
 // Lifecycle and output proof use the caller's operation-scoped verifier.
 store_explain_package: fn(verification: StoreVerification, roots: HangarRoots, query: String, lens: ExplainLens) -> PackageExplain? StoreError! {
     entries: store_list_read_only(roots)
-    found: store_explain_find_entry(entries, query)
-    entry: found ?? return store_explain_without_entry(roots, query, lens)
+    found: store_explain_find_entry(entries, query)!
+    entry: found ?? return store_explain_without_entry(roots, query, lens)!
     ^reports: [ExplainReport]{}
-    graph: store_explain_load_graph(verification, roots, reports)
-    receipt_ok: store_explain_receipt_projection(roots, entry, graph, reports)
-    ^provider: store_explain_provider_projection(entry, reports)
+    graph: store_explain_load_graph(verification, roots, ^reports)
+    receipt_ok: store_explain_receipt_projection(roots, entry, graph, ^reports)
+    ^provider: store_explain_provider_projection(entry, ^reports)
     if provider == {
         .Val(projected) -> {
             ^completed: projected
-            completed.locked_provider_facts = store_explain_locked_provider_facts(entry, reports)
-            completed.profile_facts = store_explain_profile_provider_facts(entry, reports)
+            completed.locked_provider_facts = store_explain_locked_provider_facts(entry, ^reports)
+            completed.profile_facts = store_explain_profile_provider_facts(entry, ^reports)
             if completed.provider_facts == {
                 .Val(source) -> {
                     if completed.locked_provider_facts == {
                         .Val(locked) -> {
-                            store_explain_compare_provider_identity(source, locked, reports)
+                            store_explain_compare_provider_identity(source, locked, ^reports)
                         }
                         .None -> {}
                     }
@@ -555,9 +555,9 @@ store_explain_package: fn(verification: StoreVerification, roots: HangarRoots, q
         }
         .None -> {}
     }
-    graph_view: store_explain_graph_projection(entries, entry, graph, reports)
-    liveness: store_explain_liveness_projection(verification, roots, entry, graph, reports)
-    rebuild: store_explain_rebuild_projection(verification, roots, entry, graph, provider, receipt_ok, reports)
+    graph_view: store_explain_graph_projection(entries, entry, graph, ^reports)
+    liveness: store_explain_liveness_projection(verification, roots, entry, graph, ^reports)
+    rebuild: store_explain_rebuild_projection(verification, roots, entry, graph, provider, receipt_ok, ^reports)
     Ok(Val(PackageExplain{schema: REPORT_SCHEMA, query: query, lens: lens.label(), entry: Val(store_explain_entry_projection(entry)), provider: provider, graph: graph_view, liveness: liveness, rebuild: rebuild, reports: reports}))
 }
 
@@ -743,7 +743,7 @@ store_explain_provider_projection: fn(entry: StoreEntry, reports: ^[ExplainRepor
         }
     }
     if facts == {
-        .Val(decoded) -> { store_explain_check_embedded_facts(entry, producer, decoded, reports) }
+        .Val(decoded) -> { store_explain_check_embedded_facts(entry, producer, decoded, ^reports) }
         .None -> {}
     }
     Val(ExplainProvider{provider: producer.provider, immutable_source: producer.immutable_source, source_digest: producer.source_digest, toolchain_facts: producer.toolchain_facts, policy_facts: producer.policy_facts, producer_facts: producer.facts, provider_facts: facts, locked_provider_facts: None, profile_facts: [ExplainProfile]{}, native_document: entry.producer_record})
@@ -780,8 +780,8 @@ store_explain_check_embedded_facts: fn(entry: StoreEntry, producer: ProducerReco
             reports.push(ExplainReport.loss("producer record has provider facts but no provider-facts digest"))
         }
     }
-    store_explain_report_provider_facts(facts, reports)
-    store_explain_report_provider_validation(facts, "producer", reports)
+    store_explain_report_provider_facts(facts, ^reports)
+    store_explain_report_provider_validation(facts, "producer", ^reports)
 }
 
 store_explain_report_provider_facts: fn(facts: ProviderFacts, reports: ^[ExplainReport]) Never! {
@@ -807,7 +807,7 @@ store_explain_report_provider_validation: fn(facts: ProviderFacts, context: Stri
 // The provider facts the nearest project lock records for this entry, or
 // None; every missing or disagreeing lock fact is reported.
 store_explain_locked_provider_facts: fn(entry: StoreEntry, reports: ^[ExplainReport]) -> ProviderFacts? Never! {
-    cwd: sys.current_dir() ?? return None
+    cwd: sys.current_dir() !! return None
     lock_path: if store_nearest_lock_path(cwd) == {
         .Ok(found) -> found ?? return None
         .Err(error) -> {
@@ -842,8 +842,8 @@ store_explain_locked_provider_facts: fn(entry: StoreEntry, reports: ^[ExplainRep
         facts_match: facts.reference == entry.reference || facts.qualified_reference() == canonical_entry || record.identity.exact == entry.reference || record.identity.exact == facts.qualified_reference()
         matches_entry: record_matches || facts_match
         if matches_entry {
-            store_explain_report_provider_facts(facts, reports)
-            store_explain_report_provider_validation(facts, "locked", reports)
+            store_explain_report_provider_facts(facts, ^reports)
+            store_explain_report_provider_validation(facts, "locked", ^reports)
         }
         ^identity_ok: true
         if record.future_fields.get("provider-facts-digest") == {
@@ -1016,7 +1016,7 @@ store_explain_owner_label: fn(entries: [StoreEntry], record: ClosureRecord) -> S
 // active lifecycle root protecting it or its closure.
 store_explain_liveness_projection: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry, graph: ClosureGraph?, reports: ^[ExplainReport]) -> ExplainLiveness Never! {
     ^reasons: [ExplainRoot]{}
-    if store_explain_project_lock_matches(entry, reports) {
+    if store_explain_project_lock_matches(entry, ^reports) {
         lock: store_explain_nearest_lock()
         id: lock ?? "nearest-project-lock"
         reasons.push(ExplainRoot{kind: "project-lock", id: id, producer: "jetpack.lock", phase: "committed", label: "current project lock", reference: entry.reference, targets: [String]{entry.envelope.output_hash}, reason: "`{id}` names or hashes this package"})
@@ -1086,15 +1086,15 @@ store_explain_root_phase: fn(phase: RootPhase) -> String Never! {
 }
 
 store_explain_nearest_lock: fn() -> String? Never! {
-    cwd: sys.current_dir() ?? return None
-    path: store_nearest_lock_path(cwd) ?? return None
+    cwd: sys.current_dir() !! return None
+    path: store_nearest_lock_path(cwd) !! return None
     Val(path)
 }
 
 // Whether the nearest project lock names this package by output hash (or
 // version when the entry has none) or holds it as a toolchain.
 store_explain_project_lock_matches: fn(entry: StoreEntry, reports: ^[ExplainReport]) -> Bool Never! {
-    cwd: sys.current_dir() ?? {
+    cwd: sys.current_dir() !! {
         reports.push(ExplainReport.loss("current project directory is unavailable; project-lock liveness cannot be checked"))
         return false
     }
@@ -1105,11 +1105,11 @@ store_explain_project_lock_matches: fn(entry: StoreEntry, reports: ^[ExplainRepo
             return false
         }
     }
-    raw: files.read(lock_path) ?? {
+    raw: files.read(lock_path) !! {
         reports.push(ExplainReport.loss("project lock `{lock_path}` is present but could not be read"))
         return false
     }
-    lock: pkg_lock_parse(raw) ?? {
+    lock: pkg_lock_parse(raw) !! {
         reports.push(ExplainReport.loss("project lock `{lock_path}` could not be parsed: {err.message()}"))
         return false
     }

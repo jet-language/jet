@@ -32,7 +32,7 @@ pkg_fetch_toolchain_root: fn(start: String) -[FS, Env]> String? Never! {
 // resolves against (pkg_inline_deps_resolve).
 pkg_fetch_batteries_dir: fn(start: String) -[FS, Env]> String? Never! {
     toolchain: pkg_fetch_toolchain_root(start) ?? return None
-    Val(files.canonicalize(files.join(toolchain, PKG_FETCH_BATTERIES_DIR)) ?? return None)
+    Val(files.canonicalize(files.join(toolchain, PKG_FETCH_BATTERIES_DIR)) !! return None)
 }
 
 // The canonical directory of the battery a version dependency `name` with
@@ -42,12 +42,12 @@ pkg_fetch_battery_dir: fn(root: String, name: String, requirement: String) -[FS,
     toolchain: pkg_fetch_toolchain_root(root) ?? return None
     directory: files.join(toolchain, "{PKG_FETCH_BATTERIES_DIR}/{name}")
     if !files.is_file(files.join(directory, PACKAGE_FILE)) -> return None
-    manifest: pkg_fetch_load_manifest(directory, name) ?? return None
+    manifest: pkg_fetch_load_manifest(directory, name) !! return None
     if manifest.package.name != name -> return None
-    wanted: pkg_fetch_requirement(name, requirement) ?? return None
+    wanted: pkg_fetch_requirement(name, requirement) !! return None
     version: publication_parse_semver(manifest.package.version) ?? return None
     if !publication_matches(wanted, version) -> return None
-    Val(files.canonicalize(directory) ?? return None)
+    Val(files.canonicalize(directory) !! return None)
 }
 
 // The lock source of the battery `name` at `version` whose tree hashes to
@@ -68,9 +68,9 @@ pkg_fetch_battery_source: fn(name: String, version: String, content_hash: String
 // The graph node of the battery at `directory`: its tree enters the source
 // store like a path dependency's, and the lock pins its version and hash.
 pkg_fetch_battery_node: fn(verification: StoreVerification, roots: HangarRoots, context: ProviderCtx, resolver: ^PackageFetchResolver, name: String, directory: String, chain: [String]) -[FS, Env, Exec, Net, Time, Time.Wait]> PackageFetchNode PackageFetchError! {
-    snapshot: pkg_source_snapshot_tree(directory) ?? return Err(PackageFetchError{diagnostic: err.diagnostic})
-    manifest: pkg_fetch_load_manifest(snapshot.path(), name)
-    result: pkg_fetch_source_node(verification, roots, context, resolver, name, pkg_fetch_battery_source(name, manifest.package.version, snapshot.content_hash), None, snapshot, chain)
+    snapshot: pkg_source_snapshot_tree(directory) !! return Err(PackageFetchError{diagnostic: err.diagnostic})
+    manifest: pkg_fetch_load_manifest(snapshot.path(), name)!
+    result: pkg_fetch_source_node(verification, roots, context, ^resolver, name, pkg_fetch_battery_source(name, manifest.package.version, snapshot.content_hash), None, snapshot, chain)!
     close(snapshot)
     result
 }
@@ -81,11 +81,11 @@ pkg_fetch_battery_node: fn(verification: StoreVerification, roots: HangarRoots, 
 pkg_fetch_locked_battery: fn(root: String, package: LockedPackage, requirement: String) -[FS, Env, Time]> String PackageFetchError! {
     name: package.name
     directory: pkg_fetch_battery_dir(root, name, requirement) ?? return Err(pkg_fetch_locked_error(name, "this toolchain ships no `{name}` battery matching `{requirement}`"))
-    snapshot: pkg_source_snapshot_tree(directory) ?? return Err(PackageFetchError{diagnostic: err.diagnostic})
+    snapshot: pkg_source_snapshot_tree(directory) !! return Err(PackageFetchError{diagnostic: err.diagnostic})
     shipped: snapshot.content_hash
     close(snapshot)
     if package.source_hash() != Val(shipped) {
         return Err(pkg_fetch_locked_error(name, "this toolchain's `{name}` battery is not the one `.jet/lock` pins"))
     }
-    pkg_fetch_locked_source(name, package, Val(directory))
+    pkg_fetch_locked_source(name, package, Val(directory))!
 }

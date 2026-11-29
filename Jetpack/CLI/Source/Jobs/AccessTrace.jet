@@ -14,7 +14,7 @@ use {
 // The private trace log of one cached run.
 cli_task_access_trace_path: fn(cache_key: String) -[Env]> String Never! {
     raw: cache_key.bytes()
-    prefix: String.from_bytes(raw[0..<(if raw.len() < 24 -> raw.len() else -> 24)]) ?? cache_key
+    prefix: String.from_bytes(raw[0..<(if raw.len() < 24 -> raw.len() else -> 24)]) !! cache_key
     files.join(sys.temp_dir(), "jet-job-access-{sys.pid()}-{prefix}.log")
 }
 
@@ -27,7 +27,7 @@ cli_run_job_with_access_trace: fn(env: ^ShellEnv, argv: [String], project_dir: S
     // lease; a host one is found along our bin dirs and the base PATH.
     tracer: if env.leases_executable("strace") -> "strace" else -> {
         base_path: if clean -> env_shell_clean_path() else -> sys.get("PATH") ?? ""
-        cli_resolve_executable_path_in("strace", env.host_path(base_path))
+        cli_resolve_executable_path_in("strace", env.host_path(base_path))!
     }
     files.remove(trace_path).drop("a stale trace from an earlier run is replaced")
     ^traced: [String]{tracer, "-f", "-qq", "-e", "trace=%file", "-o", trace_path}
@@ -51,16 +51,16 @@ cli_path_starts_with: fn(path: String, prefix: String) -> Bool Never! {
 
 // Every undeclared project path in a finished trace, sorted and unique.
 cli_task_undeclared_accesses: fn(project_dir: String, job_cwd: String, entry: String, metadata: JobMetadata, trace_path: String) -[FS, Env]> [String] CLIError! {
-    trace: files.read(trace_path) ?? return Err(CLIError.Other("couldn't read file-access trace: {err}"))
-    project_root: files.canonicalize(project_dir) ?? return Err(CLIError.Other("couldn't resolve project root for access proof: {err}"))
-    entry_path: files.canonicalize(entry) ?? return Err(CLIError.Other("couldn't resolve job entry for access proof: {err}"))
+    trace: files.read(trace_path) !! return Err(CLIError.Other("couldn't read file-access trace: {err}"))
+    project_root: files.canonicalize(project_dir) !! return Err(CLIError.Other("couldn't resolve project root for access proof: {err}"))
+    entry_path: files.canonicalize(entry) !! return Err(CLIError.Other("couldn't resolve job entry for access proof: {err}"))
     ^declared: [String]{}
     loop input in metadata.inputs {
-        declared.push(cli_job_path(project_dir, Val(input), "input", true))
+        declared.push(cli_job_path(project_dir, Val(input), "input", true)!)
     }
     ^outputs: [String]{}
     loop output in metadata.outputs {
-        outputs.push(cli_job_path(project_dir, Val(output), "output", true))
+        outputs.push(cli_job_path(project_dir, Val(output), "output", true)!)
     }
     git_dir: files.join(project_root, ".git")
     target_dir: files.join(project_root, "target")
@@ -73,7 +73,7 @@ cli_task_undeclared_accesses: fn(project_dir: String, job_cwd: String, entry: St
                 if !unexpected.contains(shown) -> unexpected.push(shown)
                 skip
             }
-            path: if files.exists(normalized) -> files.canonicalize(normalized) ?? normalized else -> normalized
+            path: if files.exists(normalized) -> files.canonicalize(normalized) !! normalized else -> normalized
             if !cli_path_starts_with(path, project_root) || cli_path_starts_with(path, git_dir) || cli_path_starts_with(path, target_dir) || path == entry_path {
                 skip
             }
@@ -143,7 +143,7 @@ cli_strace_paths: fn(line: String) -> [String] Never! {
         quoted: cli_strace_quoted_argument(args[index]) ?? skip
         decoded: cli_decode_strace_string(quoted) ?? skip
         if decoded.len() == 0 || decoded == "?".bytes() -> skip
-        paths.push(String.from_bytes(decoded) ?? skip)
+        paths.push(String.from_bytes(decoded) !! skip)
     }
     paths
 }
@@ -175,11 +175,11 @@ cli_strace_argument_tokens: fn(text: String) -> [String] Never! {
                 if depth > 0 -> depth -= 1
             }
             code == 44 && depth == 0 -> {
-                tokens.push(String.from_bytes(raw[start..<index]) ?? "")
+                tokens.push(String.from_bytes(raw[start..<index]) !! "")
                 start = index + 1
             }
             code == 41 && depth == 0 -> {
-                tokens.push(String.from_bytes(raw[start..<index]) ?? "")
+                tokens.push(String.from_bytes(raw[start..<index]) !! "")
                 break
             }
             else -> {}
@@ -199,7 +199,7 @@ cli_strace_quoted_argument: fn(argument: String) -> String? Never! {
             escaped -> escaped = false
             code == 92 -> escaped = true
             code == 34 -> {
-                text: String.from_bytes(raw[1..<index]) ?? return None
+                text: String.from_bytes(raw[1..<index]) !! return None
                 return Val(text)
             }
             else -> {}

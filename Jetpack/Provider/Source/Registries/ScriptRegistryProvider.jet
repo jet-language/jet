@@ -104,14 +104,14 @@ ScriptRegistryProvider: struct {
     validate_cache_authority: fn(self, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env]> ProviderError! {
         project: ctx.project_dir ?? return
         locked: pkg_lock_registry_realization(project, self.kind.label(), spec.raw) ?? return
-        current: provider_script_registry_cache_authority(self.kind, ctx)
-        provider_ensure_locked_authority(self.kind.title, locked.repository, locked.authority, current)
+        current: provider_script_registry_cache_authority(self.kind, ctx)!
+        provider_ensure_locked_authority(self.kind.title, locked.repository, locked.authority, current)!
     }
 
     cache_expectation: fn(self, verification: StoreVerification, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env]> CacheExpectation? Never! {
         project: ctx.project_dir ?? return None
         locked: pkg_lock_registry_realization(project, self.kind.label(), spec.raw) ?? return None
-        authority: provider_script_registry_cache_authority(self.kind, ctx) ?? return None
+        authority: provider_script_registry_cache_authority(self.kind, ctx) !! return None
         ^identity: provider_cache_identity(locked.source_hash, self.kind.recipe, ctx, authority.provenance())
         identity.platform = provider_registry_locked_platform(locked.envelope)
         Val(CacheExpectation{identity: identity, owned_output: Val(locked.output), allow_unsigned_local: true})
@@ -129,35 +129,35 @@ ScriptRegistryProvider: struct {
         if ctx.offline {
             return Err(ProviderError.Offline("`{spec.raw}` is not in verified Hangar and --offline forbids {self.kind.title} metadata or source fetches"))
         }
-        realized: provider_script_realize(self.kind, spec, ctx) ?? return Err(err.into_provider(self.kind.error_kind()))
+        realized: provider_script_realize(self.kind, spec, ctx) !! return Err(err.into_provider(self.kind.error_kind()))
         Ok(realized)
     }
 }
 
 provider_script_authority: fn(kind: ScriptRegistryKind, ctx: ProviderCtx) -[FS, Env]> RegistryAuthority RegistryError! {
-    RegistryAuthority.load(ctx, kind.label(), kind.repository, kind.fetch_authorities)
+    RegistryAuthority.load(ctx, kind.label(), kind.repository, kind.fetch_authorities)!
 }
 
 provider_script_registry_cache_authority: fn(kind: ScriptRegistryKind, ctx: ProviderCtx) -[FS, Env]> RegistryAuthority ProviderError! {
-    authority: provider_script_authority(kind, ctx) ?? return Err(err.into_provider(kind.error_kind()))
+    authority: provider_script_authority(kind, ctx) !! return Err(err.into_provider(kind.error_kind()))
     Ok(authority)
 }
 
 provider_script_realize: fn(kind: ScriptRegistryKind, spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Realized RegistryError! {
-    root_ref: provider_script_parse_ref(kind, spec.package)
-    authority: provider_script_authority(kind, ctx)
+    root_ref: provider_script_parse_ref(kind, spec.package)!
+    authority: provider_script_authority(kind, ctx)!
     repository: authority.registry()
     fetch_authority: authority.provenance()
-    scratch: provider_registry_scratch(ctx.store_dir, kind.label(), "could not create provider scratch")
-    ^guard: RegistryScratch{path: scratch}
+    scratch: provider_registry_scratch(ctx.store_dir, kind.label(), "could not create provider scratch")!
+    guard: RegistryScratch{path: scratch}
     defer close(guard)
-    packages: provider_script_resolve_closure(kind, authority, scratch, root_ref.name, root_ref.version, [String:[RegistryPackage]]{})
+    packages: provider_script_resolve_closure(kind, authority, scratch, root_ref.name, root_ref.version, [String:[RegistryPackage]]{})!
     ^artifacts: [RegistryArtifact]{}
     loop package in packages {
         path: files.join(scratch, "{provider_script_safe_filename(package.name)}-{provider_script_safe_filename(package.version)}{kind.archive_suffix}")
-        authority.to_path(package.url, path, scratch)
-        bytes: provider_registry_read_bytes(path, "could not read fetched source")
-        provider_script_verify_integrity(package, bytes)
+        authority.to_path(package.url, path, scratch)!
+        bytes: provider_registry_read_bytes(path, "could not read fetched source")!
+        provider_script_verify_integrity(package, bytes)!
         artifacts.push(RegistryArtifact{package: package, path: path, sha256: pkg_sha256_hex(bytes)})
     }
     source_hash: provider_script_closure_hash(kind, artifacts)
@@ -178,16 +178,16 @@ provider_script_realize: fn(kind: ScriptRegistryKind, spec: RefSpec, ctx: Provid
         return Err(RegistryError.Reason("resolved closure omitted root package"))
     }
     root: artifacts[artifacts.len() - 1]
-    out_dir: provider_registry_fresh_output(ctx.store_dir, provider_script_safe_filename(root.package.name), provider_script_safe_filename(root.package.version), source_hash)
+    out_dir: provider_registry_fresh_output(ctx.store_dir, provider_script_safe_filename(root.package.name), provider_script_safe_filename(root.package.version), source_hash)!
     sources: files.join(out_dir, "sources")
-    provider_registry_create_dir_all(sources, "could not stage provider output")
+    provider_registry_create_dir_all(sources, "could not stage provider output")!
     loop artifact in artifacts {
-        provider_registry_copy(artifact.path, files.join(sources, files.basename(artifact.path)), "could not preserve source archive")
-        provider_script_install_artifact(kind, artifact, out_dir, scratch)
+        provider_registry_copy(artifact.path, files.join(sources, files.basename(artifact.path)), "could not preserve source archive")!
+        provider_script_install_artifact(kind, artifact, out_dir, scratch)!
     }
-    provider_script_write_runtime_projection(kind, artifacts, out_dir)
-    provider_registry_write_text(files.join(out_dir, "{kind.label()}.provenance"), provider_script_render_provenance(kind, repository, fetch_authority, source_hash, artifacts), "could not write provenance")
-    provider_registry_seal(out_dir, "could not seal provider output")
+    provider_script_write_runtime_projection(kind, artifacts, out_dir)!
+    provider_registry_write_text(files.join(out_dir, "{kind.label()}.provenance"), provider_script_render_provenance(kind, repository, fetch_authority, source_hash, artifacts), "could not write provenance")!
+    provider_registry_seal(out_dir, "could not seal provider output")!
 
     envelope: Envelope.for_output(out_dir, spec.raw, kind.recipe)
     ^dependencies: [String]{}
@@ -210,7 +210,7 @@ provider_script_realize: fn(kind: ScriptRegistryKind, spec: RefSpec, ctx: Provid
     facts["repository"] = repository
     facts["fetch.authority"] = fetch_authority
     extra: [String:String]{"scripts": "disabled", "plugins": "disabled"}
-    producer: provider_registry_producer(kind.label(), "{kind.label()}-install", source_hash, repository, fetch_authority, root.package.version, extra, kind.recipe, identity, facts)
+    producer: provider_registry_producer(kind.label(), "{kind.label()}-install", source_hash, repository, fetch_authority, root.package.version, extra, kind.recipe, identity, facts)!
     Ok(
         Realized{
             name: provider_script_safe_filename(root.package.name),
@@ -260,10 +260,10 @@ provider_script_resolve_closure: fn(kind: ScriptRegistryKind, authority: Registr
     ^solver: ScriptRegistrySolver{kind: kind, authority: authority, scratch: scratch, candidates: candidates}
     ^constraints: [String:[String]]{}
     constraints[root] = [String]{"={version}"}
-    solution: solver.solve(constraints, [String:RegistryPackage]{})
+    solution: solver.solve(constraints, [String:RegistryPackage]{})!
     selected: solution ?? return Err(RegistryError.Reason("no complete dependency solution exists for `{root}` {version}"))
     ^walk: ScriptRegistryOrderWalk{selected: selected, active: [String]{}, done: [String]{}, out: [RegistryPackage]{}}
-    walk.visit(root)
+    walk.visit(root)!
     Ok(walk.out)
 }
 
@@ -296,7 +296,7 @@ ScriptRegistrySolver: struct {
         }
         if !found -> return Ok(Val(selected))
         if !self.candidates.has_key(pending) {
-            fetched: provider_script_fetch_candidates(self.kind, self.authority, self.scratch, pending)
+            fetched: provider_script_fetch_candidates(self.kind, self.authority, self.scratch, pending)!
             self.candidates[pending] = provider_script_sorted_candidates(fetched)
         }
         requirements: constraints.get(pending) ?? [String]{}
@@ -311,7 +311,7 @@ ScriptRegistrySolver: struct {
             }
             ^next_selected: selected
             next_selected[pending] = package
-            solution: self.solve(next_constraints, next_selected)
+            solution: self.solve(next_constraints, next_selected)!
             if solution != None -> return Ok(solution)
         }
         Ok(None)
@@ -348,7 +348,7 @@ ScriptRegistryOrderWalk: struct {
         }
         self.active.push(name.copy())
         package: self.selected.get(name) ?? return Err(RegistryError.Reason("resolved package `{name}` disappeared"))
-        loop dependency in package.dependencies -> self.visit(dependency.name)
+        loop dependency in package.dependencies -> self.visit(dependency.name)!
         ^_: self.active.pop()
         self.done.push(name.copy())
         self.out.push(package)
@@ -368,9 +368,9 @@ provider_script_fetch_candidates: fn(kind: ScriptRegistryKind, authority: Regist
 
 provider_script_install_artifact: fn(kind: ScriptRegistryKind, artifact: RegistryArtifact, out: String, scratch: String) -[FS, Exec, Time.Wait]> RegistryError! {
     if kind.family == {
-        .RubyGems -> { provider_rubygems_install(artifact, out, scratch) }
-        .Cpan -> { provider_cpan_install(artifact, out, scratch) }
-        .Packagist -> provider_packagist_install(artifact, out, scratch)
+        .RubyGems -> { provider_rubygems_install(artifact, out, scratch)! }
+        .Cpan -> { provider_cpan_install(artifact, out, scratch)! }
+        .Packagist -> provider_packagist_install(artifact, out, scratch)!
         .Core | .Nix | .Path | .Github | .JetRegistry | .Npm | .PyPI | .Cargo | .SwiftPM | .Maven | .NuGet | .Conan | .Vcpkg | .Homebrew | .Binary | .Cran | .LuaRocks | .JetPackage -> {
             Err(RegistryError.Reason("{kind.title} has no installer"))
         }
@@ -379,11 +379,11 @@ provider_script_install_artifact: fn(kind: ScriptRegistryKind, artifact: Registr
 
 provider_script_write_runtime_projection: fn(kind: ScriptRegistryKind, artifacts: [RegistryArtifact], out: String) -[FS, Env]> RegistryError! {
     if kind.family == {
-        .RubyGems -> { provider_rubygems_write_projection(artifacts, out) }
+        .RubyGems -> { provider_rubygems_write_projection(artifacts, out)! }
         .Cpan -> {
-            provider_registry_write_text(files.join(out, "perl5lib"), "lib\n", "could not write Perl runtime projection")
+            provider_registry_write_text(files.join(out, "perl5lib"), "lib\n", "could not write Perl runtime projection")!
         }
-        .Packagist -> provider_packagist_write_autoloader(artifacts, out)
+        .Packagist -> provider_packagist_write_autoloader(artifacts, out)!
         .Core | .Nix | .Path | .Github | .JetRegistry | .Npm | .PyPI | .Cargo | .SwiftPM | .Maven | .NuGet | .Conan | .Vcpkg | .Homebrew | .Binary | .Cran | .LuaRocks | .JetPackage -> {
             Err(RegistryError.Reason("{kind.title} has no runtime projection"))
         }
@@ -393,11 +393,11 @@ provider_script_write_runtime_projection: fn(kind: ScriptRegistryKind, artifacts
 // Refuse links, special files, forbidden names, and native-code suffixes
 // anywhere below an installed root.
 provider_script_reject_tree_features: fn(kind: ScriptRegistryKind, root: String, forbidden: [String]) -[FS]> RegistryError! {
-    entries: files.list_dir(root) ?? return Err(RegistryError.Reason("could not inspect installed source: {err}"))
+    entries: files.list_dir(root) !! return Err(RegistryError.Reason("could not inspect installed source: {err}"))
     ^markers: forbidden
     loop suffix in kind.native_suffixes -> markers.push(suffix.copy())
     loop entry in entries {
-        stat: files.stat(entry.path) ?? return Err(RegistryError.Reason("could not inspect installed source: {err}"))
+        stat: files.stat(entry.path) !! return Err(RegistryError.Reason("could not inspect installed source: {err}"))
         if stat.is_symlink {
             return Err(RegistryError.Reason("installed source contains a symbolic link"))
         }
@@ -409,7 +409,7 @@ provider_script_reject_tree_features: fn(kind: ScriptRegistryKind, root: String,
             }
         }
         if {
-            stat.is_dir -> provider_script_reject_tree_features(kind, entry.path, forbidden)
+            stat.is_dir -> provider_script_reject_tree_features(kind, entry.path, forbidden)!
             !stat.is_file -> return Err(RegistryError.Reason("installed source contains a special file"))
             else -> {}
         }
@@ -419,15 +419,15 @@ provider_script_reject_tree_features: fn(kind: ScriptRegistryKind, root: String,
 // Copy a tree of regular files and directories; links and special files are
 // refused.
 provider_script_copy_tree: fn(source: String, destination: String) -[FS]> RegistryError! {
-    provider_registry_create_dir_all(destination, "could not create installed package tree")
-    entries: files.list_dir(source) ?? return Err(RegistryError.Reason("could not read package tree: {err}"))
+    provider_registry_create_dir_all(destination, "could not create installed package tree")!
+    entries: files.list_dir(source) !! return Err(RegistryError.Reason("could not read package tree: {err}"))
     loop entry in entries {
-        stat: files.stat(entry.path) ?? return Err(RegistryError.Reason("could not inspect package tree: {err}"))
+        stat: files.stat(entry.path) !! return Err(RegistryError.Reason("could not inspect package tree: {err}"))
         target: files.join(destination, entry.name)
         if {
             stat.is_symlink -> return Err(RegistryError.Reason("package tree contains a symbolic link"))
-            stat.is_dir -> provider_script_copy_tree(entry.path, target)
-            stat.is_file -> provider_registry_copy(entry.path, target, "could not install package file")
+            stat.is_dir -> provider_script_copy_tree(entry.path, target)!
+            stat.is_file -> provider_registry_copy(entry.path, target, "could not install package file")!
             else -> return Err(RegistryError.Reason("package tree contains a special file"))
         }
     }
@@ -436,10 +436,10 @@ provider_script_copy_tree: fn(source: String, destination: String) -[FS]> Regist
 provider_script_verify_integrity: fn(package: RegistryPackage, bytes: [U8]) RegistryError! {
     if package.integrity == {
         .SHA256(expected) -> {
-            provider_script_check_digest("SHA-256", package, expected, pkg_sha256_hex(bytes))
+            provider_script_check_digest("SHA-256", package, expected, pkg_sha256_hex(bytes))!
         }
         .SHA1(expected) -> {
-            provider_script_check_digest("SHA-1", package, expected, crypto.sha1(bytes))
+            provider_script_check_digest("SHA-1", package, expected, crypto.sha1(bytes))!
         }
         .ImmutableGit(repository, reference) -> {
             if bytes.len() == 0 {
@@ -566,8 +566,8 @@ provider_script_json_str: fn(value: Dyn) -> String RegistryError! {
 
 // A string field, failing as `invalid metadata field `{field}`: {error}`.
 provider_script_json_string: fn(value: Dyn, field: String) -> String RegistryError! {
-    found: provider_script_json_get(value, field) ?? return Err(RegistryError.Reason("invalid metadata field `{field}`: {err.message()}"))
-    text: provider_script_json_str(found) ?? return Err(RegistryError.Reason("invalid metadata field `{field}`: {err.message()}"))
+    found: provider_script_json_get(value, field) !! return Err(RegistryError.Reason("invalid metadata field `{field}`: {err.message()}"))
+    text: provider_script_json_str(found) !! return Err(RegistryError.Reason("invalid metadata field `{field}`: {err.message()}"))
     Ok(text)
 }
 
@@ -787,14 +787,14 @@ provider_script_join_parts: fn(parts: [Int]) -> String Never! {
 // The exclusive upper bound of `~`/`~>`: bump the first component, or the
 // second-to-last for a pessimistic multi-component version.
 provider_script_upper_bound: fn(version: String, pessimistic: Bool) -> String? Never! {
-    ^parts: provider_script_numeric_parts(version) ?? return None
+    parts: provider_script_numeric_parts(version) ?? return None
     index: if pessimistic && parts.len() > 1 -> parts.len() - 2 else -> 0
     provider_script_bump(parts, index)
 }
 
 // The exclusive upper bound of `^`: bump the first non-zero component.
 provider_script_caret_upper_bound: fn(version: String) -> String? Never! {
-    ^parts: provider_script_numeric_parts(version) ?? return None
+    parts: provider_script_numeric_parts(version) ?? return None
     ^index: -1
     loop position in 0..<parts.len() {
         if parts[position] != 0 {

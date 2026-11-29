@@ -25,15 +25,15 @@ ImportCatalog: struct {
         ^names: [String]{}
         if fixtures == {
             .Val(dir) -> {
-                provider_add_catalog_json(files.join(dir, "catalog.json"), names)
-                provider_add_fixture_catalog_names(dir, names)
+                provider_add_catalog_json(files.join(dir, "catalog.json"), ^names)
+                provider_add_fixture_catalog_names(dir, ^names)
             }
             .None -> {}
         }
         if local_catalog == {
             .Val(dir) -> {
-                provider_add_catalog_json(files.join(dir, "recipes-v1.json"), names)
-                provider_add_catalog_json(files.join(dir, "catalog.json"), names)
+                provider_add_catalog_json(files.join(dir, "recipes-v1.json"), ^names)
+                provider_add_catalog_json(files.join(dir, "catalog.json"), ^names)
             }
             .None -> {}
         }
@@ -93,9 +93,9 @@ provider_last_segment: fn(item: String) -> String Never! {
 }
 
 provider_add_catalog_json: fn(path: String, names: ^[String]) -[FS]> Never! {
-    text: files.read(path) ?? return
+    text: files.read(path) !! return
     if json.parse(text) == {
-        .Ok(value) -> { provider_add_catalog_value(value, names) }
+        .Ok(value) -> { provider_add_catalog_value(value, ^names) }
         .Err(_) -> {}
     }
 }
@@ -108,7 +108,7 @@ provider_add_catalog_value: fn(value: Dyn, names: ^[String]) Never! {
             if provider_is_catalog_name(name) -> names.push(name.copy())
         }
         .Array(values) -> {
-            loop item in values -> provider_add_catalog_value(item, names)
+            loop item in values -> provider_add_catalog_value(item, ^names)
         }
         .Object(pairs) -> {
             ^fields: [String:Dyn]{}
@@ -127,7 +127,7 @@ provider_add_catalog_value: fn(value: Dyn, names: ^[String]) Never! {
             nested_fields: [String]{"packages", "records", "catalog", "recipes"}
             loop field in nested_fields {
                 if fields.get(field) == {
-                    .Val(nested) -> { provider_add_catalog_value(nested, names) }
+                    .Val(nested) -> { provider_add_catalog_value(nested, ^names) }
                     .None -> {}
                 }
             }
@@ -138,9 +138,9 @@ provider_add_catalog_value: fn(value: Dyn, names: ^[String]) Never! {
 
 // Fixture files named `<source>-<name>.<ext>` for the Nix source aliases.
 provider_add_fixture_catalog_names: fn(dir: String, names: ^[String]) -[FS]> Never! {
-    entries: files.list_dir(dir) ?? return
+    entries: files.list_dir(dir) !! return
     loop entry in entries {
-        info: files.stat(entry.path) ?? skip
+        info: files.stat(entry.path) !! skip
         if !info.is_file || info.is_symlink -> skip
         stem: files.stem(entry.name)
         prefixes: [String]{"nixpkgs-", "jetpack-", "default-", "stable-", "unstable-"}
@@ -218,17 +218,17 @@ provider_read_import_devshell_facts: fn(project_dir: String, source_path: String
     if fixtures == {
         .Val(dir) -> {
             path: files.join(dir, BRIDGE_FIXTURE_FILE)
-            stdout: files.read(path) ?? return Err(ProviderError.FixtureMissing(path))
-            return provider_parse_facts_json(stdout)
+            stdout: files.read(path) !! return Err(ProviderError.FixtureMissing(path))
+            return provider_parse_facts_json(stdout)!
         }
         .None -> {}
     }
-    source: files.read(source_path) ?? return Err(ProviderError.Unsupported("couldn't read `{source_path}`: {err}"))
+    source: files.read(source_path) !! return Err(ProviderError.Unsupported("couldn't read `{source_path}`: {err}"))
     parent: files.dirname(source_path)
     root_path: if parent == "" -> project_dir else -> parent
-    source_root: files.canonicalize(root_path) ?? return Err(ProviderError.Unsupported("couldn't resolve Nix project root `{root_path}`: {err}"))
-    authority: provider_native_authority(source_root)
-    evaluation: nix_evaluate_devshell_with_import_authority(source, provider_bridge_host_system(), Val(authority)) ?? return Err(provider_projection_error(err.message()))
+    source_root: files.canonicalize(root_path) !! return Err(ProviderError.Unsupported("couldn't resolve Nix project root `{root_path}`: {err}"))
+    authority: provider_native_authority(source_root)!
+    evaluation: nix_evaluate_devshell_with_import_authority(source, provider_bridge_host_system(), Val(authority)) !! return Err(provider_projection_error(err.message()))
     Ok(provider_devshell_facts_from(evaluation))
 }
 
@@ -311,7 +311,7 @@ provider_import_rationale: fn(file: String, provider: String, exact: String, rea
 // The imported source file's fingerprint record.
 provider_add_import_source_record: fn(lock: ^SemanticLockFile, file: String, fingerprint: String) Never! {
     key: "nix-import-source:{file}"
-    provider_retain_records_without_key(lock, key)
+    provider_retain_records_without_key(^lock, key)
     identity: LockIdentity{kind: LockRecordKind.SourceRef, key: key, exact: fingerprint, hash: fingerprint, platform: ""}
     lock.records.push(SemanticRecord.new(identity, provider_import_rationale(file, "nix-import", fingerprint, "bounded Nix devShell source fingerprint")))
 }
@@ -350,7 +350,7 @@ provider_add_import_gap_record: fn(lock: ^SemanticLockFile, file: String, gap: I
     candidate: provider_one_line(gap.candidate)
     key: "nix-import-unmapped:{item}"
     exact: "source={file};item={item};nearest={candidate}"
-    provider_retain_records_without_key(lock, key)
+    provider_retain_records_without_key(^lock, key)
     identity: LockIdentity{kind: LockRecordKind.FlakeUnsupported, key: key, exact: exact, hash: pkg_sha256_hex(exact.bytes()), platform: ""}
     lock.records.push(SemanticRecord.new(identity, provider_import_rationale(file, "nix-import", exact, "no catalog package mapping; nearest candidate is `{candidate}`")))
 }
@@ -360,7 +360,7 @@ provider_add_import_evaluator_record: fn(lock: ^SemanticLockFile, file: String, 
     ^items: [String]{}
     loop gap in gaps -> items.push(gap.item)
     exact: "packages={packages.join(",")};unmapped={items.join(",")}"
-    provider_retain_records_without_key(lock, key)
+    provider_retain_records_without_key(^lock, key)
     identity: LockIdentity{kind: LockRecordKind.FlakeEvaluator, key: key, exact: exact, hash: pkg_sha256_hex(exact.bytes()), platform: system}
     lock.records.push(SemanticRecord.new(identity, provider_import_rationale(file, "native-nix-evaluator", exact, "bounded direct Nix environment import projection")))
 }
@@ -392,11 +392,11 @@ provider_write_import_env: fn(dir: String, contents: String) -[FS, Env]> Provide
 }
 
 provider_write_then_rename: fn(temporary: String, path: String, contents: String) -[FS]> IOError! {
-    ^writer: files.create(temporary)
-    writer.write_bytes(contents.bytes())
-    writer.fsync()
+    ^writer: files.create(temporary)!
+    writer.write_bytes(contents.bytes())!
+    writer.fsync()!
     close(writer)
-    files.rename(temporary, path)
+    files.rename(temporary, path)!
 }
 
 // `jetpack import`: returns the exit code.
@@ -440,7 +440,7 @@ provider_cmd_import: fn(theme: Theme, dir: String, requested: String?, fixtures:
     }
     fingerprint: pkg_sha256_hex(source)
     ^lock: trust_semantic_lock_load(dir) ?? SemanticLockFile.empty()
-    provider_clear_import_records(lock)
+    provider_clear_import_records(^lock)
     ^source_channel: LockedSourceChannel?{None}
     if file == FOREIGN_FLAKE_FILE {
         if FlakeGraph.load(source_path) == {
@@ -455,7 +455,7 @@ provider_cmd_import: fn(theme: Theme, dir: String, requested: String?, fixtures:
             }
         }
     }
-    provider_add_import_source_record(lock, file, fingerprint)
+    provider_add_import_source_record(^lock, file, fingerprint)
     system: provider_bridge_host_system()
     loop package in packages {
         provider_ref: "{package}{REF_PROVIDER_AT}{REF_SOURCE_JETPACK}"
@@ -463,8 +463,8 @@ provider_cmd_import: fn(theme: Theme, dir: String, requested: String?, fixtures:
         lock.record_catalog_selection("env.dev", package, provider_ref, hash, system, "imported from bounded Nix devShell `{file}`")
     }
     gaps = provider_sorted_unique_gaps(gaps)
-    loop gap in gaps -> provider_add_import_gap_record(lock, file, gap)
-    provider_add_import_evaluator_record(lock, file, packages, gaps, system)
+    loop gap in gaps -> provider_add_import_gap_record(^lock, file, gap)
+    provider_add_import_evaluator_record(^lock, file, packages, gaps, system)
     if source_channel == {
         .Val(channel) -> {
             if pkg_lock_record_source_channel(dir, channel) == {

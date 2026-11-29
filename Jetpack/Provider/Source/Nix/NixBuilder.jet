@@ -96,13 +96,13 @@ NixBuildScratch: struct {
     path: String,
 
     new: fn(hangar: String, drv_path: String) -[FS, Env]> NixBuildScratch NativeNixBuildError! {
-        nix_builder_create_real_directory(hangar, "Hangar root")
+        nix_builder_create_real_directory(hangar, "Hangar root")!
         root: files.join(hangar, STORE_BUILD_SCRATCH_DIR)
-        nix_builder_create_real_directory(root, "Hangar build scratch root")
+        nix_builder_create_real_directory(root, "Hangar build scratch root")!
         sequence: process_sequence_take(NIX_BUILDER_SCRATCH_SEQUENCE)
         path: files.join(root, "native-{pkg_sha256_hex(drv_path.bytes())}-{sequence}")
-        files.create_dir_all(path) ?? return Err(NativeNixBuildError.Store("creating native build scratch: {err}"))
-        files.write(files.join(path, STORE_ACTIVE_TMP_MARKER), "pid={process.current_pid()}\n") ?? return Err(NativeNixBuildError.Store("marking native build scratch: {err}"))
+        files.create_dir_all(path) !! return Err(NativeNixBuildError.Store("creating native build scratch: {err}"))
+        files.write(files.join(path, STORE_ACTIVE_TMP_MARKER), "pid={process.current_pid()}\n") !! return Err(NativeNixBuildError.Store("marking native build scratch: {err}"))
         Ok(NixBuildScratch{path: path})
     }
 
@@ -127,13 +127,13 @@ NativeNixBuild: struct {
 provider_nix_build_derivation: fn(roots: HangarRoots, source_dir: String, evaluation: NixNativeDerivation) -[FS, Env, Exec, Time.Wait]> NativeNixBuild NativeNixBuildError! {
     status: foundation_native_sandbox_status()
     if !status.available -> return Err(NativeNixBuildError.SandboxUnavailable(status.reason))
-    nix_builder_validate_source_dir(source_dir)
-    nix_builder_validate_builder(evaluation)
+    nix_builder_validate_source_dir(source_dir)!
+    nix_builder_validate_builder(evaluation)!
     if evaluation.input_sources.len() > 0 {
         return Err(NativeNixBuildError.Invalid("derivation has {evaluation.input_sources.len()} input source(s) but no admitted Hangar input closure"))
     }
-    nix_builder_validate_literal_store_paths(evaluation)
-    scratch: NixBuildScratch.new(roots.hangar_dir(), evaluation.drv_path)
+    nix_builder_validate_literal_store_paths(evaluation)!
+    scratch: NixBuildScratch.new(roots.hangar_dir(), evaluation.drv_path)!
     if nix_builder_run_in_scratch(scratch, source_dir, evaluation) == {
         .Ok(built) -> return Ok(NativeNixBuild{drv_path: evaluation.drv_path, outputs: built.outputs, sandbox_mechanism: built.mechanism, sandbox_policy: built.policy, scratch: scratch})
         .Err(error) -> {
@@ -145,9 +145,9 @@ provider_nix_build_derivation: fn(roots: HangarRoots, source_dir: String, evalua
 
 nix_builder_run_in_scratch: fn(scratch: NixBuildScratch, source_dir: String, evaluation: NixNativeDerivation) -[FS, Env, Exec, Time.Wait]> {outputs: [String:NativeNixOutput], mechanism: String, policy: String} NativeNixBuildError! {
     output: files.join(scratch.path, "output")
-    nix_builder_create_real_directory(output, "native Nix output sandbox")
+    nix_builder_create_real_directory(output, "native Nix output sandbox")!
     names: nixeval_sorted(evaluation.outputs.keys().to_list())
-    loop name in names -> nix_builder_validate_output_name(name)
+    loop name in names -> nix_builder_validate_output_name(name)!
 
     ^env: [String:String]{}
     loop entry in evaluation.env {
@@ -159,7 +159,7 @@ nix_builder_run_in_scratch: fn(scratch: NixBuildScratch, source_dir: String, eva
         args.push(nix_builder_rewrite_output_paths(arg, evaluation, names))
     }
 
-    sandbox: foundation_run_native_sandboxed(evaluation.builder, args, source_dir, Val(output), env, false) ?? return Err(NativeNixBuildError.SandboxUnavailable(err.message()))
+    sandbox: foundation_run_native_sandboxed(evaluation.builder, args, source_dir, Val(output), env, false) !! return Err(NativeNixBuildError.SandboxUnavailable(err.message()))
     if !sandbox.receipt.success {
         return Err(NativeNixBuildError.Failed(nix_builder_command_failure(sandbox.receipt)))
     }
@@ -168,9 +168,9 @@ nix_builder_run_in_scratch: fn(scratch: NixBuildScratch, source_dir: String, eva
     loop name in names {
         declared: evaluation.outputs[name]
         path: files.join(output, name)
-        nix_builder_validate_built_output(name, path, declared)
-        store_seal_local_output(path) ?? return Err(NativeNixBuildError.Store("sealing output `{name}`: {err.message()}"))
-        digest: pkg_try_output_hash_of(path) ?? return Err(NativeNixBuildError.Store("output `{name}`: {err.message()}"))
+        nix_builder_validate_built_output(name, path, declared)!
+        store_seal_local_output(path) !! return Err(NativeNixBuildError.Store("sealing output `{name}`: {err.message()}"))
+        digest: pkg_try_output_hash_of(path) !! return Err(NativeNixBuildError.Store("output `{name}`: {err.message()}"))
         outputs[name] = NativeNixOutput{name: name.copy(), store_path: declared.path, path: path, digest: digest}
     }
     Ok({outputs: outputs, mechanism: sandbox.mechanism, policy: sandbox.policy})
@@ -193,27 +193,27 @@ nix_builder_rewrite_output_paths: fn(value: String, evaluation: NixNativeDerivat
 // the result through the native builder. The file is source input, never a
 // pinned output fixture.
 provider_nix_build_repository_output: fn(verification: StoreVerification, roots: HangarRoots, project_dir: String, flake_path: String, system: String, attribute: String, reference: String, version: String) -[FS, Env, Exec, Time, Time.Wait]> StoreEntry NativeNixBuildError! {
-    nix_builder_validate_source_dir(project_dir)
-    project: files.canonicalize(project_dir) ?? return Err(NativeNixBuildError.Invalid("canonicalizing project source: {err}"))
-    info: files.stat(flake_path) ?? return Err(NativeNixBuildError.Invalid("flake source `{flake_path}`: {err}"))
+    nix_builder_validate_source_dir(project_dir)!
+    project: files.canonicalize(project_dir) !! return Err(NativeNixBuildError.Invalid("canonicalizing project source: {err}"))
+    info: files.stat(flake_path) !! return Err(NativeNixBuildError.Invalid("flake source `{flake_path}`: {err}"))
     if info.is_symlink || !info.is_file {
         return Err(NativeNixBuildError.Invalid("flake source `{flake_path}` is not a real file"))
     }
-    flake: files.canonicalize(flake_path) ?? return Err(NativeNixBuildError.Invalid("canonicalizing flake source: {err}"))
+    flake: files.canonicalize(flake_path) !! return Err(NativeNixBuildError.Invalid("canonicalizing flake source: {err}"))
     if !foundation_paths.is_relative_to(foundation_paths.of(flake), foundation_paths.of(project)) {
         return Err(NativeNixBuildError.Invalid("flake source `{flake}` escapes project root `{project}`"))
     }
-    source: files.read(flake) ?? return Err(NativeNixBuildError.Invalid("reading flake source `{flake}`: {err}"))
-    evaluation: nix_evaluate_derivation_output(source, system, attribute) ?? return Err(NativeNixBuildError.Invalid(err.message()))
-    build: provider_nix_build_derivation(roots, project, evaluation)
-    provider_nix_admit_built_derivation(verification, roots, build, reference, version)
+    source: files.read(flake) !! return Err(NativeNixBuildError.Invalid("reading flake source `{flake}`: {err}"))
+    evaluation: nix_evaluate_derivation_output(source, system, attribute) !! return Err(NativeNixBuildError.Invalid(err.message()))
+    build: provider_nix_build_derivation(roots, project, evaluation)!
+    provider_nix_admit_built_derivation(verification, roots, build, reference, version)!
 }
 
 // Promote a native build through the same Nix Store registration as
 // substituted outputs; the build scratch is removed once the projection has
 // moved every output into Hangar (or refused them).
 provider_nix_admit_built_derivation: fn(verification: StoreVerification, roots: HangarRoots, build: NativeNixBuild, reference: String, version: String) -[FS, Env, Time]> StoreEntry NativeNixBuildError! {
-    admitted: nix_builder_admit(verification, roots, build, reference, version)
+    admitted: nix_builder_admit(verification, roots, build, reference, version)!
     build.scratch.remove()
     admitted
 }
@@ -241,7 +241,7 @@ nix_builder_admit: fn(verification: StoreVerification, roots: HangarRoots, build
         platform: pkg_host_platform(),
     }
     derivation_digest: pkg_sha256_hex(build.drv_path.bytes())
-    producer: provider_producer_record("nix", build.drv_path, derivation_digest, facts, "nix-derivation:{build.drv_path}", identity, facts) ?? return Err(NativeNixBuildError.Store("producer record: {err.message()}"))
+    producer: provider_producer_record("nix", build.drv_path, derivation_digest, facts, "nix-derivation:{build.drv_path}", identity, facts) !! return Err(NativeNixBuildError.Store("producer record: {err.message()}"))
     ^bin: ""
     if build.outputs.get("bin") == {
         .Val(output) -> { bin = files.join(output.path, "bin") }
@@ -266,12 +266,12 @@ nix_builder_admit: fn(verification: StoreVerification, roots: HangarRoots, build
         references: [String]{},
         producer: producer,
     }
-    entry: store_record_realized_mode(verification, roots, realized) ?? return Err(NativeNixBuildError.Store(err.message()))
+    entry: store_record_realized_mode(verification, roots, realized) !! return Err(NativeNixBuildError.Store(err.message()))
     Ok(entry)
 }
 
 nix_builder_validate_source_dir: fn(path: String) -[FS]> NativeNixBuildError! {
-    info: files.stat(path) ?? return Err(NativeNixBuildError.Invalid("source directory `{path}`: {err}"))
+    info: files.stat(path) !! return Err(NativeNixBuildError.Invalid("source directory `{path}`: {err}"))
     if info.is_symlink || !info.is_dir {
         return Err(NativeNixBuildError.Invalid("source directory `{path}` is not a real directory"))
     }
@@ -314,7 +314,7 @@ nix_builder_validate_output_name: fn(name: String) NativeNixBuildError! {
 // A declared output must exist and not be a symlink; a fixed output must be a
 // flat SHA-256 file with the declared hash.
 nix_builder_validate_built_output: fn(name: String, path: String, declared: NixDerivationOutput) -[FS]> NativeNixBuildError! {
-    info: files.stat(path) ?? return Err(NativeNixBuildError.Failed("declared output `{name}` is missing: {err}"))
+    info: files.stat(path) !! return Err(NativeNixBuildError.Failed("declared output `{name}` is missing: {err}"))
     if info.is_symlink {
         return Err(NativeNixBuildError.Store("declared output `{name}` is a symlink"))
     }
@@ -324,7 +324,7 @@ nix_builder_validate_built_output: fn(name: String, path: String, declared: NixD
     if declared.method_algo != "sha256" || !info.is_file {
         return Err(NativeNixBuildError.Invalid("fixed output `{name}` uses unsupported native verification method `{declared.method_algo}`"))
     }
-    bytes: files.read_bytes(path) ?? return Err(NativeNixBuildError.Store("fixed output `{name}`: {err}"))
+    bytes: files.read_bytes(path) !! return Err(NativeNixBuildError.Store("fixed output `{name}`: {err}"))
     actual: pkg_sha256_hex(bytes)
     if actual != declared.hash_hex {
         return Err(NativeNixBuildError.Store("fixed output `{name}` hash mismatch: expected `{declared.hash_hex}`, got `{actual}`"))
@@ -342,7 +342,7 @@ nix_builder_create_real_directory: fn(path: String, label: String) -[FS]> Native
             if !nix_io_is_not_found(error) {
                 return Err(NativeNixBuildError.Store("{label}: {error}"))
             }
-            files.create_dir_all(path) ?? return Err(NativeNixBuildError.Store("{label}: {err}"))
+            files.create_dir_all(path) !! return Err(NativeNixBuildError.Store("{label}: {err}"))
         }
     }
 }
@@ -369,12 +369,12 @@ nix_builder_name_from_store_path: fn(path: String) -> String Never! {
 
 // Add owner access to every non-symlink node so the tree can be removed.
 nix_builder_make_tree_writable: fn(path: String) -[FS]> Never! {
-    info: files.stat(path) ?? return
+    info: files.stat(path) !! return
     if info.is_symlink {
         return
     }
     if info.is_dir {
-        entries: files.list_dir(path) ?? [DirEntry]{}
+        entries: files.list_dir(path) !! [DirEntry]{}
         loop entry in entries -> nix_builder_make_tree_writable(entry.path)
     }
     files.set_mode(path, (info.mode) | 0o700).drop("an unwritable node is left for the scratch sweep")

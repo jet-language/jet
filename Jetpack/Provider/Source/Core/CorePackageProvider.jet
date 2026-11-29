@@ -26,7 +26,7 @@ CoreProvider: struct {
     }
 
     approval_facts: fn(self, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Exec, Net, Time, Time.Wait, Rand]> String? ProviderReason! {
-        provider_core_approval_facts(spec, table, ctx)
+        provider_core_approval_facts(spec, table, ctx)!
     }
 
     plan_downloads: fn(self, verification: StoreVerification, specs: [RefSpec], table: SourceTable, ctx: ProviderCtx) -> DownloadPlan ProviderError! {
@@ -42,7 +42,7 @@ CoreProvider: struct {
     realize: fn(self, verification: StoreVerification, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Exec, Net, Time, Time.Wait, Rand]> Realized ProviderError! {
         source_name: spec.source.label()
         upstream: table.upstream(source_name) ?? return Err(ProviderError.CoreBuild("source `{source_name}` has no upstream"))
-        repo: provider_source_repo(upstream, spec.package, ctx)
+        repo: provider_source_repo(upstream, spec.package, ctx)!
         canonical_package: if provider_find_canonical_package(repo, spec.package) == {
             .Ok(found) -> found
             .Err(error) -> {
@@ -68,16 +68,16 @@ CoreProvider: struct {
                 canonical = Val(found.facts)
             }
             .None -> {
-                src_dir = pkg_discover_module_in(repo, spec.package) ?? return Err(provider_core_discovery_error(repo, err))
+                src_dir = pkg_discover_module_in(repo, spec.package) !! return Err(provider_core_discovery_error(repo, err))
             }
         }
         if !files.is_dir(src_dir) {
             return Err(ProviderError.CoreBuild("package source {src_dir} does not exist"))
         }
-        provider_validate_core_source_tree(src_dir) ?? return Err(ProviderError.CoreBuild(err.message))
+        provider_validate_core_source_tree(src_dir) !! return Err(ProviderError.CoreBuild(err.message))
         // Content-address the materialized package so identical sources share
         // a store entry and changes get a fresh one.
-        fingerprint: provider_core_tree_fingerprint(src_dir) ?? return Err(ProviderError.CoreBuild(err.message))
+        fingerprint: provider_core_tree_fingerprint(src_dir) !! return Err(ProviderError.CoreBuild(err.message))
         toolchain: CargoToolchain.resolve_for_core(ctx.offline)
         out_dir: files.join(ctx.store_dir, "{spec.package}-{provider_prefix(fingerprint, 12)}")
         // Reuse is owned by Store verification. Reaching the provider with an
@@ -85,17 +85,17 @@ CoreProvider: struct {
         if files.exists(out_dir) || files.is_symlink(out_dir) {
             return Err(ProviderError.CoreBuild("unverified existing output {out_dir}; run `jet clean` before rebuilding"))
         }
-        provider_copy_tree(src_dir, out_dir) ?? return Err(ProviderError.CoreBuild("could not place package: {err.message}"))
+        provider_copy_tree(src_dir, out_dir) !! return Err(ProviderError.CoreBuild("could not place package: {err.message}"))
         // U10 Chunk 4: the repo manifest's `packages:` index decides what goes
         // on PATH; with no entry the kind is inferred a top-level
         // `run: fn` means executable, otherwise library.
-        manifest: if canonical == None -> provider_core_legacy_manifest(repo) else -> None
+        manifest: if canonical == None -> provider_core_legacy_manifest(repo)! else -> None
         kind: canonical_kind ?? (provider_manifest_kind(manifest, spec.package) ?? provider_infer_package_kind(out_dir))
         version: if canonical != None -> canonical_version else -> provider_core_version(None, manifest)
-        artifact: provider_core_artifact(kind, out_dir, toolchain, ctx)
-        store_seal_local_output(out_dir) ?? return Err(ProviderError.CoreBuild("could not seal package output: {err.message()}"))
+        artifact: provider_core_artifact(kind, out_dir, toolchain, ctx)!
+        store_seal_local_output(out_dir) !! return Err(ProviderError.CoreBuild("could not seal package output: {err.message()}"))
         envelope: Envelope.for_output(out_dir, spec.raw, artifact.recipe_id)
-        recipe_identity: provider_core_recipe_identity(src_dir, spec.package, manifest, kind, canonical, toolchain) ?? return Err(ProviderError.CoreBuild(err.message))
+        recipe_identity: provider_core_recipe_identity(src_dir, spec.package, manifest, kind, canonical, toolchain) !! return Err(ProviderError.CoreBuild(err.message))
         identity: provider_plain_cache_identity(fingerprint, recipe_identity, ctx)
         ^plan_facts: [String:String]{
             "action.kind": "core-build",
@@ -118,7 +118,7 @@ CoreProvider: struct {
             plan_facts["build.trust"] = "private-untrusted"
             producer_facts["build.trust"] = "private-untrusted"
         }
-        producer: provider_producer_record("core", "cas:{fingerprint}", fingerprint, plan_facts, provider_toolchain_facts(toolchain), identity, producer_facts)
+        producer: provider_producer_record("core", "cas:{fingerprint}", fingerprint, plan_facts, provider_toolchain_facts(toolchain), identity, producer_facts)!
         Ok(
             Realized{
                 name: spec.package,
@@ -161,7 +161,7 @@ provider_core_artifact: fn(kind: PackageKind, out_dir: String, toolchain: CargoT
     if ctx.offline && !tool.pinned {
         return Err(ProviderError.CoreBuild("offline Core package delivery requires a realized pinned Jet toolchain; refusing the host toolchain"))
     }
-    build: provider_build_rlib_from_cargo(out_dir, ctx.store_dir, tool, ctx.offline)
+    build: provider_build_rlib_from_cargo(out_dir, ctx.store_dir, tool, ctx.offline)!
     Ok(CoreArtifact{bin: "", rlib: build.rlib, recipe_id: "core-cargo-rlib", sandbox_class: build.sandbox_class, sandbox_policy: build.sandbox_policy})
 }
 
@@ -192,13 +192,13 @@ provider_manifest_kind: fn(manifest: PackageFacts?, package: String) -> PackageK
 // The exact identity a cached core output must carry, derived from current
 // source; any doubt yields no early cache path.
 provider_core_cache_expectation: fn(spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Exec, Net, Time, Time.Wait, Rand]> CacheExpectation? Never! {
-    resolved: provider_core_resolve_source(spec, table, ctx) ?? return None
+    resolved: provider_core_resolve_source(spec, table, ctx) !! return None
     toolchain: CargoToolchain.resolve_for_core(ctx.offline)
     if ctx.offline && files.is_file(files.join(resolved.src_dir, "Cargo.toml")) && !provider_toolchain_pinned(toolchain) {
         return None
     }
-    fingerprint: provider_core_tree_fingerprint(resolved.src_dir) ?? return None
-    recipe: provider_core_recipe_identity(resolved.src_dir, spec.package, resolved.manifest, resolved.kind, resolved.canonical, toolchain) ?? return None
+    fingerprint: provider_core_tree_fingerprint(resolved.src_dir) !! return None
+    recipe: provider_core_recipe_identity(resolved.src_dir, spec.package, resolved.manifest, resolved.kind, resolved.canonical, toolchain) !! return None
     Val(CacheExpectation{
         identity: provider_plain_cache_identity(fingerprint, recipe, ctx),
         owned_output: Val(files.join(ctx.store_dir, "{spec.package}-{provider_prefix(fingerprint, 12)}")),
@@ -226,19 +226,19 @@ CoreResolvedSource: struct {
 // cache expectation and approval subject share.
 provider_core_resolve_source: fn(spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Exec, Net, Time.Wait, Rand]> CoreResolvedSource ProviderReason! {
     upstream: table.upstream(spec.source.label()) ?? return Err(ProviderReason{message: "Core source `{spec.source.label()}` has no resolved upstream"})
-    repo: provider_source_repo(upstream, spec.package, ctx) ?? return Err(ProviderReason{message: "could not resolve Core source: {err.message()}"})
-    found: provider_find_canonical_package(repo, spec.package)
+    repo: provider_source_repo(upstream, spec.package, ctx) !! return Err(ProviderReason{message: "could not resolve Core source: {err.message()}"})
+    found: provider_find_canonical_package(repo, spec.package)!
     canonical_dir: if found == {
         .Val(package) -> provider_canonical_source_dir(package.root, package.facts)
         .None -> None
     }
-    src_dir: canonical_dir ?? (pkg_discover_module_in(repo, spec.package) ?? return Err(ProviderReason{message: "could not identify Core source: {err}"}))
-    provider_validate_core_source_tree(src_dir)
+    src_dir: canonical_dir ?? (pkg_discover_module_in(repo, spec.package) !! return Err(ProviderReason{message: "could not identify Core source: {err}"}))
+    provider_validate_core_source_tree(src_dir)!
     canonical: if found == {
         .Val(package) -> Val(package.facts)
         .None -> None
     }
-    manifest: if canonical == None -> provider_core_manifest_facts(repo) else -> None
+    manifest: if canonical == None -> provider_core_manifest_facts(repo)! else -> None
     canonical_kind: if canonical == {
         .Val(facts) -> provider_canonical_package_kind(facts, spec.package)
         .None -> None
@@ -250,14 +250,14 @@ provider_core_resolve_source: fn(spec: RefSpec, table: SourceTable, ctx: Provide
 // The exact approval subject of a core Cargo build hook; non-executing core
 // realizations need no approval.
 provider_core_approval_facts: fn(spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Exec, Net, Time, Time.Wait, Rand]> String? ProviderReason! {
-    resolved: provider_core_resolve_source(spec, table, ctx)
-    source_digest: provider_core_tree_fingerprint(resolved.src_dir)
+    resolved: provider_core_resolve_source(spec, table, ctx)!
+    source_digest: provider_core_tree_fingerprint(resolved.src_dir)!
     if resolved.kind != PackageKind.Library || !files.is_file(files.join(resolved.src_dir, "Cargo.toml")) {
         return Ok(None)
     }
     toolchain: CargoToolchain.resolve_for_core(ctx.offline)
     if ctx.offline && !provider_toolchain_pinned(toolchain) -> return Ok(None)
-    recipe: provider_core_recipe_identity(resolved.src_dir, spec.package, resolved.manifest, resolved.kind, resolved.canonical, toolchain)
+    recipe: provider_core_recipe_identity(resolved.src_dir, spec.package, resolved.manifest, resolved.kind, resolved.canonical, toolchain)!
     authority: "jet-core-build-hook.v1\npackage={spec.package}\nprovider={resolved.upstream}\nsource={spec.raw}\nsource_digest={source_digest}\nplatform={pkg_host_platform()}\nrecipe={recipe}\ncapabilities=exec:cargo\n"
     Ok(Val("build-sha256:{pkg_sha256_hex(authority.bytes())}"))
 }
@@ -283,7 +283,7 @@ CargoBuildScratch: struct {
                 if !store_io_is_not_found(error) {
                     return Err(CargoBuildError.Failed("could not inspect build scratch root: {error}"))
                 }
-                files.create_dir_all(root) ?? return Err(CargoBuildError.Failed("could not create build scratch root: {err}"))
+                files.create_dir_all(root) !! return Err(CargoBuildError.Failed("could not create build scratch root: {err}"))
             }
         }
         nonce: process_sequence_take(PROVIDER_BUILD_SCRATCH_SEQUENCE)
@@ -297,13 +297,13 @@ CargoBuildScratch: struct {
                 if store_active_tmp_marker_is_live(path) {
                     return Err(CargoBuildError.Failed("build scratch path is already active: {path}"))
                 }
-                files.remove_all(path) ?? return Err(CargoBuildError.Failed("could not clear build scratch: {err}"))
+                files.remove_all(path) !! return Err(CargoBuildError.Failed("could not clear build scratch: {err}"))
             }
             .Err(_) -> {}
         }
-        files.create_dir_all(path) ?? return Err(CargoBuildError.Failed("could not create build scratch: {err}"))
+        files.create_dir_all(path) !! return Err(CargoBuildError.Failed("could not create build scratch: {err}"))
         started: time.unix_ns() /% 1000000000
-        files.write(files.join(path, STORE_ACTIVE_TMP_MARKER), "pid={pid}\nstarted={started}\n") ?? return Err(CargoBuildError.Failed("could not mark build scratch active: {err}"))
+        files.write(files.join(path, STORE_ACTIVE_TMP_MARKER), "pid={pid}\nstarted={started}\n") !! return Err(CargoBuildError.Failed("could not mark build scratch active: {err}"))
         Ok(CargoBuildScratch{path: path})
     }
 
@@ -368,8 +368,8 @@ provider_build_rlib_from_cargo: fn(pkg_dir: String, hangar_dir: String, toolchai
         }
     }
     if toolchain.pinned {
-        hangar: files.canonicalize(hangar_dir) ?? return Err(CargoBuildError.Failed("could not resolve the immutable tool closure: {err}"))
-        cargo: files.canonicalize(toolchain.cargo) ?? return Err(CargoBuildError.Failed("could not resolve pinned cargo in the immutable tool closure: {err}"))
+        hangar: files.canonicalize(hangar_dir) !! return Err(CargoBuildError.Failed("could not resolve the immutable tool closure: {err}"))
+        cargo: files.canonicalize(toolchain.cargo) !! return Err(CargoBuildError.Failed("could not resolve pinned cargo in the immutable tool closure: {err}"))
         if !foundation_paths.is_relative_to(foundation_paths.of(cargo), foundation_paths.of(hangar)) {
             return Err(CargoBuildError.Failed("pinned cargo is outside the immutable tool closure"))
         }
@@ -379,7 +379,7 @@ provider_build_rlib_from_cargo: fn(pkg_dir: String, hangar_dir: String, toolchai
         .None -> {}
     }
     cache_key: if files.basename(pkg_dir) == "" -> "pkg" else -> files.basename(pkg_dir)
-    scratch: CargoBuildScratch.new(hangar_dir, cache_key)
+    scratch: CargoBuildScratch.new(hangar_dir, cache_key)!
     if provider_build_rlib_in_scratch(pkg_dir, scratch, toolchain, offline) == {
         .Ok(receipt) -> {
             scratch.remove()
@@ -397,15 +397,15 @@ provider_build_rlib_from_cargo: fn(pkg_dir: String, hangar_dir: String, toolchai
 provider_build_rlib_in_scratch: fn(pkg_dir: String, scratch: CargoBuildScratch, toolchain: CargoToolchain, offline: Bool) -[FS, Env, Exec, Time.Wait]> CargoBuildReceipt CargoBuildError! {
     ^args: [String]{"build", "--lib", "--release", "--manifest-path", "/work/source/Cargo.toml", "--locked"}
     if offline -> args.push("--offline")
-    files.create_dir_all(files.join(scratch.path, "home")) ?? return Err(CargoBuildError.Failed("could not create Cargo home: {err}"))
-    files.create_dir_all(files.join(scratch.path, "cargo-home")) ?? return Err(CargoBuildError.Failed("could not create Cargo cache home: {err}"))
+    files.create_dir_all(files.join(scratch.path, "home")) !! return Err(CargoBuildError.Failed("could not create Cargo home: {err}"))
+    files.create_dir_all(files.join(scratch.path, "cargo-home")) !! return Err(CargoBuildError.Failed("could not create Cargo cache home: {err}"))
     env: [String:String]{
         "CARGO_HOME": "/work/output/cargo-home",
         "CARGO_TARGET_DIR": "/work/output",
         "HOME": "/work/output/home",
         "SOURCE_DATE_EPOCH": "0",
     }
-    sandboxed: foundation_run_native_sandboxed(toolchain.cargo, args, pkg_dir, Val(scratch.path), env, false) ?? return Err(CargoBuildError.SandboxUnavailable("Core Cargo action could not enter the native sandbox: {err.message()}"))
+    sandboxed: foundation_run_native_sandboxed(toolchain.cargo, args, pkg_dir, Val(scratch.path), env, false) !! return Err(CargoBuildError.SandboxUnavailable("Core Cargo action could not enter the native sandbox: {err.message()}"))
     receipt: sandboxed.receipt
     if !receipt.success {
         stderr: receipt.errors.trim()
@@ -414,7 +414,7 @@ provider_build_rlib_in_scratch: fn(pkg_dir: String, scratch: CargoBuildScratch, 
         return Err(CargoBuildError.Failed("pinned cargo failed with exit status: {receipt.code}{separator}{detail}"))
     }
     release: files.join(scratch.path, "release")
-    entries: files.list_dir(release) ?? return Err(CargoBuildError.Failed("sandboxed cargo produced no release directory: {err}"))
+    entries: files.list_dir(release) !! return Err(CargoBuildError.Failed("sandboxed cargo produced no release directory: {err}"))
     ^built: ""
     loop entry in entries {
         if built == "" && provider_is_lib_rlib(entry.name) -> built = entry.path
@@ -423,13 +423,13 @@ provider_build_rlib_in_scratch: fn(pkg_dir: String, scratch: CargoBuildScratch, 
         return Err(CargoBuildError.Failed("sandboxed cargo produced no lib*.rlib artifact"))
     }
     destination: files.join(pkg_dir, files.basename(built))
-    files.copy2(built, destination) ?? return Err(CargoBuildError.Failed("could not copy rlib into package object: {err}"))
+    files.copy2(built, destination) !! return Err(CargoBuildError.Failed("could not copy rlib into package object: {err}"))
     Ok(CargoBuildReceipt{rlib: destination, sandbox_class: sandboxed.mechanism, sandbox_policy: sandboxed.policy})
 }
 
 // A `lib*.rlib` already sitting in an object root (a cache hit).
 provider_find_rlib_in: fn(pkg_dir: String) -[FS]> String? Never! {
-    entries: files.list_dir(pkg_dir) ?? return None
+    entries: files.list_dir(pkg_dir) !! return None
     loop entry in entries {
         if provider_is_lib_rlib(entry.name) -> return Val(entry.path)
     }

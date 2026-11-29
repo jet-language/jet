@@ -90,8 +90,8 @@ recipe_toolchain_configured_endpoint: fn(root: String) -[FS, Env]> String? Recip
     if info.is_symlink || !info.is_file || info.size > 4096 {
         return Err(RecipeError.Update("toolchain endpoint config is not a regular file"))
     }
-    bytes: files.read_bytes(path) ?? return Err(RecipeError.Update("read toolchain endpoint config: {err}"))
-    value: String.from_bytes(bytes) ?? return Err(RecipeError.Update("toolchain endpoint config is not UTF-8"))
+    bytes: files.read_bytes(path) !! return Err(RecipeError.Update("read toolchain endpoint config: {err}"))
+    value: String.from_bytes(bytes) !! return Err(RecipeError.Update("toolchain endpoint config is not UTF-8"))
     Ok(Val(value.trim()))
 }
 
@@ -106,10 +106,10 @@ recipe_update_parse_endpoint: fn(raw: String) -[FS, Env]> ToolchainEndpoint Reci
         if !files.is_abs(path) {
             return Err(RecipeError.Update("file toolchain endpoint must name an absolute directory"))
         }
-        recipe_update_validate_local_root(path)
+        recipe_update_validate_local_root(path)!
         return Ok(ToolchainEndpoint.File(path))
     }
-    origin: recipe_update_parse_http_url(raw)
+    origin: recipe_update_parse_http_url(raw)!
     if origin.scheme == "http" && !origin.is_loopback() {
         return Err(RecipeError.Update("plain HTTP toolchain endpoints must use loopback"))
     }
@@ -146,7 +146,7 @@ recipe_update_parse_http_url: fn(raw: String) -> ToolchainHTTPOrigin RecipeError
     if authority == "" || (suffix != "" && !suffix.starts_with("/") && !suffix.starts_with("?")) {
         return Err(RecipeError.Update("toolchain URL has an invalid authority or path"))
     }
-    parsed: recipe_update_parse_http_authority(authority, default_port)
+    parsed: recipe_update_parse_http_authority(authority, default_port)!
     Ok(ToolchainHTTPOrigin{scheme: scheme, host: parsed.host, port: parsed.port})
 }
 
@@ -163,11 +163,11 @@ recipe_update_parse_http_authority: fn(authority: String, default_port: Int) -> 
     }
     if authority.starts_with("[") {
         closing: authority.split_once("]") ?? return Err(RecipeError.Update("toolchain URL has an invalid IPv6 authority"))
-        address: ip.parse_ipv6(closing.before.removeprefix("[")) ?? return Err(RecipeError.Update("toolchain URL has an invalid IPv6 authority"))
+        address: ip.parse_ipv6(closing.before.removeprefix("[")) !! return Err(RecipeError.Update("toolchain URL has an invalid IPv6 authority"))
         trailing: closing.after
         port: if {
             trailing == "" -> default_port
-            trailing.starts_with(":") -> recipe_update_parse_http_port(trailing.removeprefix(":"))
+            trailing.starts_with(":") -> recipe_update_parse_http_port(trailing.removeprefix(":"))!
             else -> {
                 return Err(RecipeError.Update("toolchain URL has an invalid IPv6 authority"))
             }
@@ -185,7 +185,7 @@ recipe_update_parse_http_authority: fn(authority: String, default_port: Int) -> 
                 return Err(RecipeError.Update("toolchain URL must bracket an IPv6 address"))
             }
             host = parts.before
-            port = recipe_update_parse_http_port(parts.after)
+            port = recipe_update_parse_http_port(parts.after)!
         }
         .None -> {}
     }
@@ -210,7 +210,7 @@ recipe_update_parse_http_port: fn(raw: String) -> Int RecipeError! {
     if raw == "" || !recipe_update_all_digits(raw) {
         return Err(RecipeError.Update("toolchain URL has an invalid port"))
     }
-    port: Int.parse(raw) ?? return Err(RecipeError.Update("toolchain URL has an invalid port"))
+    port: Int.parse(raw) !! return Err(RecipeError.Update("toolchain URL has an invalid port"))
     if port > 65535 -> return Err(RecipeError.Update("toolchain URL has an invalid port"))
     Ok(port)
 }
@@ -218,7 +218,7 @@ recipe_update_parse_http_port: fn(raw: String) -> Int RecipeError! {
 // One redirect hop: the current URL and the Location target must both keep
 // the allowed scheme, host and port.
 recipe_update_resolve_redirect: fn(allowed: ToolchainHTTPOrigin, current: String, location: String) -> String RecipeError! {
-    current_origin: recipe_update_parse_http_url(current)
+    current_origin: recipe_update_parse_http_url(current)!
     if !current_origin.same_as(allowed) {
         return Err(RecipeError.Update("toolchain redirect changed scheme or origin"))
     }
@@ -230,7 +230,7 @@ recipe_update_resolve_redirect: fn(allowed: ToolchainHTTPOrigin, current: String
             return Err(RecipeError.Update("toolchain redirect Location must be an absolute or root-relative URL"))
         }
     }
-    if !recipe_update_parse_http_url(next).same_as(allowed) {
+    if !recipe_update_parse_http_url(next)!.same_as(allowed) {
         return Err(RecipeError.Update("toolchain redirect changed scheme or origin"))
     }
     Ok(next)
@@ -238,7 +238,7 @@ recipe_update_resolve_redirect: fn(allowed: ToolchainHTTPOrigin, current: String
 
 // Read at most `limit` bytes of `relative` from the endpoint.
 recipe_update_fetch_bytes: fn(endpoint: ToolchainEndpoint, relative: String, limit: Int, label: String) -[FS, Env, Net, Time.Wait]> [U8] RecipeError! {
-    recipe_update_validate_relative_path(relative)
+    recipe_update_validate_relative_path(relative)!
     if endpoint == {
         .File(root) -> recipe_update_read_local_path(root, relative, limit, label)
         .HTTP(http) -> {
@@ -260,14 +260,14 @@ recipe_update_fetch_http: fn(http: ToolchainHTTPEndpoint, url: String, limit: In
     ^hops: 0
     loop {
         request: http_client.request("GET", current).total_timeout(TOOLCHAIN_FETCH_TIMEOUT_SECONDS * 1000).redirects(0)
-        response: http_client.send(request) ?? return Err(RecipeError.Other("{current}: {err}"))
+        response: http_client.send(request) !! return Err(RecipeError.Other("{current}: {err}"))
         status: response.status()
         if status == 301 || status == 302 || status == 303 || status == 307 || status == 308 {
             if hops >= TOOLCHAIN_FETCH_MAX_REDIRECTS {
                 return Err(RecipeError.Other("{url}: too many redirects (limit {TOOLCHAIN_FETCH_MAX_REDIRECTS})"))
             }
             location: response.header("location") ?? return Err(RecipeError.Other("{current}: redirect without Location"))
-            current = recipe_update_resolve_redirect(http.origin, current, location) ?? return Err(RecipeError.Other("{current}: {err.message()}"))
+            current = recipe_update_resolve_redirect(http.origin, current, location) !! return Err(RecipeError.Other("{current}: {err.message()}"))
             hops += 1
             skip
         }
@@ -294,7 +294,7 @@ recipe_update_fetch_http: fn(http: ToolchainHTTPEndpoint, url: String, limit: In
         }
         ^bytes: [U8]{}
         loop part in response.body().chunks(TOOLCHAIN_READ_CHUNK) {
-            chunk: part ?? return Err(RecipeError.Other("{url}: could not read response: {err}"))
+            chunk: part !! return Err(RecipeError.Other("{url}: could not read response: {err}"))
             loop byte in chunk -> bytes.push(byte)
             if bytes.len() > limit {
                 return Err(RecipeError.Other("{url}: response exceeds its size bound"))
@@ -326,25 +326,25 @@ recipe_update_read_local_path: fn(root: String, relative: String, limit: Int, la
     parts: relative.split("/").to_list()
     loop component in parts {
         path = files.join(path, component)
-        info: files.stat(path) ?? return Err(RecipeError.Update("read {label}: {err}"))
+        info: files.stat(path) !! return Err(RecipeError.Update("read {label}: {err}"))
         if info.is_symlink -> return Err(RecipeError.Update("{label} path traverses a symlink"))
     }
-    recipe_update_read_local_file(path, limit, label)
+    recipe_update_read_local_file(path, limit, label)!
 }
 
 // Read a regular local file of at most `limit` bytes with no link anywhere
 // on its path.
 recipe_update_read_local_file: fn(path: String, limit: Int, label: String) -[FS, Env]> [U8] RecipeError! {
-    recipe_update_validate_no_symlink_ancestors(path, label)
-    info: files.stat(path) ?? return Err(RecipeError.Update("read {label}: {err}"))
+    recipe_update_validate_no_symlink_ancestors(path, label)!
+    info: files.stat(path) !! return Err(RecipeError.Update("read {label}: {err}"))
     if info.is_symlink || !info.is_file {
         return Err(RecipeError.Update("{label} is not a regular file"))
     }
     if info.size > limit -> return Err(RecipeError.Update("{label} exceeds its bound"))
-    ^file: files.open(path, links: .Refuse) ?? return Err(RecipeError.Update("open {label}: {err}"))
+    ^file: files.open(path, links: .Refuse) !! return Err(RecipeError.Update("open {label}: {err}"))
     ^bytes: [U8]{}
     loop {
-        chunk: file.read_bytes(TOOLCHAIN_READ_CHUNK) ?? return Err(RecipeError.Update("read {label}: {err}"))
+        chunk: file.read_bytes(TOOLCHAIN_READ_CHUNK) !! return Err(RecipeError.Update("read {label}: {err}"))
         if chunk.len() == 0 -> break
         loop byte in chunk -> bytes.push(byte)
         if bytes.len() > limit -> return Err(RecipeError.Update("{label} exceeds its bound"))
@@ -355,7 +355,7 @@ recipe_update_read_local_file: fn(path: String, limit: Int, label: String) -[FS,
 // The accepted update state, or None when none was recorded yet.
 recipe_update_read_state: fn(path: String) -[FS, Env]> ToolchainUpdateState? RecipeError! {
     if path == "" -> return Err(RecipeError.Update("toolchain update state path is empty"))
-    recipe_update_validate_no_symlink_ancestors(path, "toolchain update state")
+    recipe_update_validate_no_symlink_ancestors(path, "toolchain update state")!
     info: if files.stat(path) == {
         .Ok(info) -> info
         .Err(error) -> {
@@ -366,8 +366,8 @@ recipe_update_read_state: fn(path: String) -[FS, Env]> ToolchainUpdateState? Rec
     if info.is_symlink || !info.is_file {
         return Err(RecipeError.Update("toolchain update state is not a regular file"))
     }
-    bytes: recipe_update_read_local_file(path, TOOLCHAIN_MAX_STATE_BYTES, "toolchain update state")
-    Ok(Val(ToolchainUpdateState.parse(bytes)))
+    bytes: recipe_update_read_local_file(path, TOOLCHAIN_MAX_STATE_BYTES, "toolchain update state")!
+    Ok(Val(ToolchainUpdateState.parse(bytes)!))
 }
 
 // Durably replace the update state through an exclusive partial file.
@@ -375,9 +375,9 @@ recipe_update_write_state: fn(path: String, state: ToolchainUpdateState) -[FS, E
     if path == "" -> return Err(RecipeError.Update("toolchain update state path is empty"))
     parent: files.dirname(path)
     if parent == "" -> return Err(RecipeError.Update("toolchain update state has no parent"))
-    recipe_update_validate_no_symlink_ancestors(parent, "toolchain update state directory")
-    files.create_dir_all(parent) ?? return Err(RecipeError.Update("create toolchain state directory: {err}"))
-    recipe_update_validate_no_symlink_ancestors(path, "toolchain update state")
+    recipe_update_validate_no_symlink_ancestors(parent, "toolchain update state directory")!
+    files.create_dir_all(parent) !! return Err(RecipeError.Update("create toolchain state directory: {err}"))
+    recipe_update_validate_no_symlink_ancestors(path, "toolchain update state")!
     if files.stat(path) == {
         .Ok(info) -> {
             if info.is_symlink || !info.is_file {
@@ -402,8 +402,8 @@ recipe_update_write_state: fn(path: String, state: ToolchainUpdateState) -[FS, E
             }
         }
     }
-    ^out: files.create(partial, if_exists: .Refuse) ?? return Err(RecipeError.Update("stage toolchain update state: {err}"))
-    if recipe_update_write_all_synced(out, state.canonical().bytes()) == {
+    ^out: files.create(partial, if_exists: .Refuse) !! return Err(RecipeError.Update("stage toolchain update state: {err}"))
+    if recipe_update_write_all_synced(^out, state.canonical().bytes()) == {
         .Ok(_) -> {}
         .Err(error) -> {
             files.remove(partial).drop("the partial state file is private")
@@ -418,17 +418,17 @@ recipe_update_write_state: fn(path: String, state: ToolchainUpdateState) -[FS, E
             return Err(RecipeError.Update("activate toolchain update state: {error}"))
         }
     }
-    recipe_update_sync_parent(parent)
+    recipe_update_sync_parent(parent)!
 }
 
 recipe_update_write_all_synced: fn(out: ^FileWriter, bytes: [U8]) -[FS]> IOError! {
-    out.write_bytes(bytes)
-    out.fsync()
+    out.write_bytes(bytes)!
+    out.fsync()!
 }
 
 // Make a rename inside `parent` durable (folder fsync).
 recipe_update_sync_parent: fn(parent: String) -[FS]> RecipeError! {
-    files.fsync(parent) ?? return Err(RecipeError.Update("fsync executable parent: {err}"))
+    files.fsync(parent) !! return Err(RecipeError.Update("fsync executable parent: {err}"))
 }
 
 // Refuse `..` components and any symlink or non-directory ancestor from the
@@ -436,7 +436,7 @@ recipe_update_sync_parent: fn(parent: String) -[FS]> RecipeError! {
 recipe_update_validate_no_symlink_ancestors: fn(path: String, label: String) -[FS, Env]> RecipeError! {
     if path == "" -> return Err(RecipeError.Update("{label} path is empty"))
     if recipe_has_parent_component(path) -> return Err(RecipeError.Update("{label} path is unsafe"))
-    ^probe: if files.is_abs(path) -> path else -> files.join(files.cwd() ?? return Err(RecipeError.Update("inspect {label}: {err}")), path)
+    ^probe: if files.is_abs(path) -> path else -> files.join(files.cwd() !! return Err(RecipeError.Update("inspect {label}: {err}")), path)
     ^descendant_requires_directory: false
     loop {
         if files.stat(probe) == {
@@ -464,8 +464,8 @@ recipe_update_validate_no_symlink_ancestors: fn(path: String, label: String) -[F
 
 // A `file://` endpoint root is a real directory with no linked ancestor.
 recipe_update_validate_local_root: fn(path: String) -[FS, Env]> RecipeError! {
-    recipe_update_validate_no_symlink_ancestors(path, "toolchain endpoint")
-    info: files.stat(path) ?? return Err(RecipeError.Update("inspect toolchain endpoint: {err}"))
+    recipe_update_validate_no_symlink_ancestors(path, "toolchain endpoint")!
+    info: files.stat(path) !! return Err(RecipeError.Update("inspect toolchain endpoint: {err}"))
     if info.is_symlink || !info.is_dir {
         return Err(RecipeError.Update("file toolchain endpoint is not a real directory"))
     }
@@ -474,13 +474,13 @@ recipe_update_validate_local_root: fn(path: String) -[FS, Env]> RecipeError! {
 // Read the trusted toolchain key: one `key-id:base64` line in the published
 // trust-file format, decoded to a 32-byte Ed25519 key.
 recipe_update_read_public_key: fn(path: String) -[FS, Env]> ToolchainTrustedKey RecipeError! {
-    bytes: recipe_update_read_local_file(path, 4096, "toolchain public key")
-    text: String.from_bytes(bytes) ?? return Err(RecipeError.Update("toolchain public key is not UTF-8"))
-    key: PublicTrustKey.from_nix_line("toolchain", text.trim()) ?? return Err(RecipeError.Update("toolchain public key is invalid: {err.message()}"))
-    decoded: base64.decode(key.public_key) ?? return Err(RecipeError.Update("toolchain public key is not base64"))
+    bytes: recipe_update_read_local_file(path, 4096, "toolchain public key")!
+    text: String.from_bytes(bytes) !! return Err(RecipeError.Update("toolchain public key is not UTF-8"))
+    key: PublicTrustKey.from_nix_line("toolchain", text.trim()) !! return Err(RecipeError.Update("toolchain public key is invalid: {err.message()}"))
+    decoded: base64.decode(key.public_key) !! return Err(RecipeError.Update("toolchain public key is not base64"))
     if decoded.len() != 32 {
         return Err(RecipeError.Update("toolchain public key must be 32 bytes"))
     }
-    verify_key: crypto.VerifyKey.from_bytes(decoded) ?? return Err(RecipeError.Update("toolchain public key is invalid Ed25519"))
+    verify_key: crypto.VerifyKey.from_bytes(decoded) !! return Err(RecipeError.Update("toolchain public key is invalid Ed25519"))
     Ok(ToolchainTrustedKey{key_id: key.key_id, key: verify_key})
 }

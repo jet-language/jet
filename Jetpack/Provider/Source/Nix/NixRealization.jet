@@ -44,8 +44,8 @@ provider_project_lock_digest: fn(project: String?) -[FS]> String ProviderError! 
             return Err(ProviderError.BadOutput("could not read project lock `{path}`: {error}"))
         }
     }
-    text: String.from_bytes(raw) ?? return Err(ProviderError.BadOutput("project lock `{path}` is not valid UTF-8"))
-    ^lock: pkg_lock_parse(text) ?? return Err(ProviderError.BadOutput("could not parse project lock `{path}`: {err.message()}"))
+    text: String.from_bytes(raw) !! return Err(ProviderError.BadOutput("project lock `{path}` is not valid UTF-8"))
+    ^lock: pkg_lock_parse(text) !! return Err(ProviderError.BadOutput("could not parse project lock `{path}`: {err.message()}"))
     loop index in 0..<lock.packages.len() -> lock.packages[index].receipt = None
     Ok(pkg_sha256_hex(pkg_lock_write(lock).bytes()))
 }
@@ -107,7 +107,7 @@ provider_admitted_output_digest: fn(verification: StoreVerification, ctx: Provid
         .Ok(_) -> {}
         .Err(_) -> return None
     }
-    sealed: store_check_seal(verification, expected, hangar) ?? return None
+    sealed: store_check_seal(verification, expected, hangar) !! return None
     if path == expected && digest != "" && sealed == Val((digest)) -> return Val(digest)
     None
 }
@@ -120,13 +120,13 @@ provider_hash_output_bytes: fn(verification: StoreVerification, ctx: ProviderCtx
             hangar: roots.hangar_dir()
             objects: files.join(hangar, STORE_OBJECTS_DIR)
             if foundation_paths.is_relative_to(foundation_paths.of(path), foundation_paths.of(objects)) {
-                digest: store_verified_output_hash_persistent(verification, path, Val(hangar), false) ?? return Err(ProviderReason{message: err.message()})
+                digest: store_verified_output_hash_persistent(verification, path, Val(hangar), false) !! return Err(ProviderReason{message: err.message()})
                 return Ok(digest)
             }
         }
         .None -> {}
     }
-    digest: pkg_try_output_hash_of(path) ?? return Err(ProviderReason{message: err.message()})
+    digest: pkg_try_output_hash_of(path) !! return Err(ProviderReason{message: err.message()})
     Ok(digest)
 }
 
@@ -142,7 +142,7 @@ provider_prepare_nix_identity: fn(verification: StoreVerification, spec: RefSpec
         }
         digest: if provider_admitted_output_digest(verification, ctx, realized, name, path) == {
             .Val(admitted) -> admitted
-            .None -> provider_hash_output_bytes(verification, ctx, path) ?? return Err(ProviderError.Ingest("Nix output `{name}` at `{path}` could not be hashed from its bytes: {err.message}"))
+            .None -> provider_hash_output_bytes(verification, ctx, path) !! return Err(ProviderError.Ingest("Nix output `{name}` at `{path}` could not be hashed from its bytes: {err.message}"))
         }
         if digest.trim() == "" {
             return Err(ProviderError.BadOutput("Nix output `{name}` at `{path}` has an empty byte digest"))
@@ -174,7 +174,7 @@ provider_prepare_nix_identity: fn(verification: StoreVerification, spec: RefSpec
             normalized_node: parts.node,
             normalized_alias: parts.alias,
             normalized_query: parts.query,
-            lock_digest: provider_project_lock_digest(ctx.project_dir),
+            lock_digest: provider_project_lock_digest(ctx.project_dir)!,
             named_output_digests: digests,
             envelope_digest: provider_envelope_digest(envelope),
             cache_identity: cache_identity,
@@ -294,11 +294,11 @@ provider_validate_nix_lock_before_store: fn(ctx: ProviderCtx, realized: Realized
     expected: realized.producer.facts.get("nix.lock.digest") ?? return Err(ProviderError.BadOutput("Nix realization is missing its prepared lock digest"))
     if ctx.project_dir == {
         .Val(project) -> {
-            if files.is_dir(project) -> provider_validate_project_lock_layout(project)
+            if files.is_dir(project) -> provider_validate_project_lock_layout(project)!
         }
         .None -> {}
     }
-    current: provider_project_lock_digest(ctx.project_dir)
+    current: provider_project_lock_digest(ctx.project_dir)!
     if current != expected {
         return Err(ProviderError.BadOutput("Nix project lock changed before Store registration: prepared `{expected}`, current `{current}`"))
     }
@@ -322,24 +322,24 @@ provider_nix_closure_record: fn(entry: StoreEntry, producer: ProducerRecord, pro
             return Err(ProviderError.BadOutput("Nix realization has no recognized index authority tier"))
         }
     }
-    size_text: provider_required_nix_fact(producer, "nix.nar-size")
+    size_text: provider_required_nix_fact(producer, "nix.nar-size")!
     size: provider_parse_u64(size_text) ?? return Err(ProviderError.BadOutput("Nix realization has an invalid NAR size"))
     record: NixClosureRecord{
-        channel: provider_required_nix_fact(producer, "nix.index.channel"),
-        revision: provider_required_nix_fact(producer, "nix.index.revision"),
-        system: provider_required_nix_fact(producer, "nix.index.system"),
-        index_authority: provider_required_nix_fact(producer, authority_fact),
-        derivation: provider_required_nix_fact(producer, "nix.derivation.sha256"),
+        channel: provider_required_nix_fact(producer, "nix.index.channel")!,
+        revision: provider_required_nix_fact(producer, "nix.index.revision")!,
+        system: provider_required_nix_fact(producer, "nix.index.system")!,
+        index_authority: provider_required_nix_fact(producer, authority_fact)!,
+        derivation: provider_required_nix_fact(producer, "nix.derivation.sha256")!,
         output: entry.envelope.output_hash,
-        nar_hash: provider_required_nix_fact(producer, "nix.nar-hash"),
+        nar_hash: provider_required_nix_fact(producer, "nix.nar-hash")!,
         size: size,
-        compression: provider_required_nix_fact(producer, "nix.compression"),
+        compression: provider_required_nix_fact(producer, "nix.compression")!,
         references: entry.references,
-        upstream_proof: provider_required_nix_fact(producer, "nix.proof"),
-        cache_key: provider_required_nix_fact(producer, "nix.cache.key"),
+        upstream_proof: provider_required_nix_fact(producer, "nix.proof")!,
+        cache_key: provider_required_nix_fact(producer, "nix.cache.key")!,
         project_cas_bundle: project_cas_bundle,
     }
-    record.validate() ?? return Err(ProviderError.BadOutput(err.message()))
+    record.validate() !! return Err(ProviderError.BadOutput(err.message()))
     Ok(record)
 }
 
@@ -349,7 +349,7 @@ provider_record_nix_lock_after_store: fn(verification: StoreVerification, ctx: P
     project: ctx.project_dir ?? return Ok(entry)
     if !files.is_dir(project) -> return Ok(entry)
     if entry.reference == "" || entry.envelope.output_hash == "" -> return Ok(entry)
-    producer: ProducerRecord.decode(entry.producer_record) ?? return Ok(entry)
+    producer: ProducerRecord.decode(entry.producer_record) !! return Ok(entry)
     // A project lock pins a catalog closure, so only an index-backed
     // realization (one carrying its signed index revision) publishes one; a
     // fixture provider result has no catalog to pin.
@@ -358,8 +358,8 @@ provider_record_nix_lock_after_store: fn(verification: StoreVerification, ctx: P
     if !nix_realization && !local_native -> return Ok(entry)
 
     expected_lock_digest: producer.facts.get("nix.lock.digest") ?? return Err(ProviderError.BadOutput("Nix Store entry is missing its prepared lock digest"))
-    provider_validate_project_lock_layout(project)
-    current_lock_digest: provider_project_lock_digest(Val(project))
+    provider_validate_project_lock_layout(project)!
+    current_lock_digest: provider_project_lock_digest(Val(project))!
     if current_lock_digest != expected_lock_digest {
         return Err(ProviderError.BadOutput("Nix project lock changed after Store registration: prepared `{expected_lock_digest}`, current `{current_lock_digest}`"))
     }
@@ -375,8 +375,8 @@ provider_record_nix_lock_after_store: fn(verification: StoreVerification, ctx: P
             catalog_tier: "not-applicable",
             catalog_trust: "local-unofficial",
         }
-        project_lock: env_runtime_project_lock(project, "local-nix-lock-publication") ?? return Err(ProviderError.BadOutput("{err}"))
-        locked_digest: provider_project_lock_digest(Val(project)) ?? return Err(ProviderError.BadOutput(err.message()))
+        project_lock: env_runtime_project_lock(project, "local-nix-lock-publication") !! return Err(ProviderError.BadOutput("{err}"))
+        locked_digest: provider_project_lock_digest(Val(project)) !! return Err(ProviderError.BadOutput(err.message()))
         if locked_digest != expected_lock_digest {
             return Err(ProviderError.BadOutput("project lock changed during local provider publication"))
         }
@@ -389,12 +389,12 @@ provider_record_nix_lock_after_store: fn(verification: StoreVerification, ctx: P
         ^locked_producer: producer
         locked_producer.policy_facts = "policy={entry.cache_identity.policy_fingerprint}\nplatform={entry.cache_identity.platform}"
         locked_entry.producer_record = locked_producer.encode()
-        published_digest: provider_project_lock_digest(Val(project)) ?? return Err(ProviderError.BadOutput(err.message()))
-        refreshed: store_refresh_lock_digest(verification, roots, locked_entry, published_digest) ?? return Err(ProviderError.BadOutput(err.message()))
+        published_digest: provider_project_lock_digest(Val(project)) !! return Err(ProviderError.BadOutput(err.message()))
+        refreshed: store_refresh_lock_digest(verification, roots, locked_entry, published_digest) !! return Err(ProviderError.BadOutput(err.message()))
         return Ok(refreshed)
     }
-    project_cas_bundle: store_publish_nix_cas_bundle(verification, project, roots, entry.id) ?? return Err(ProviderError.BadOutput("could not publish portable Nix CAS bundle: {err.message()}"))
-    nix_closure: provider_nix_closure_record(entry, producer, project_cas_bundle)
+    project_cas_bundle: store_publish_nix_cas_bundle(verification, project, roots, entry.id) !! return Err(ProviderError.BadOutput("could not publish portable Nix CAS bundle: {err.message()}"))
+    nix_closure: provider_nix_closure_record(entry, producer, project_cas_bundle)!
     local_import: producer.facts.has_key("nix.fallback.provenance")
     catalog_tier: producer.facts.get("nix.index.tier") ?? (if local_import -> "local-import" else -> "")
     catalog_trust: producer.facts.get("nix.index.trust") ?? (if local_import -> "unverified-local-nix" else -> "")
@@ -412,12 +412,12 @@ provider_record_nix_lock_after_store: fn(verification: StoreVerification, ctx: P
     plan_facts["nix.project-cas-bundle"] = nix_closure.project_cas_bundle
     // This updated witness is registered even when publication preserves an
     // identical lock; the lock-digest refresh fills and seals it.
-    locked_producer.plan = ProviderPlanFacts.from_facts(provider_without_keys(plan_facts, [String]{"nix.lock.digest"})) ?? return Err(ProviderError.BadOutput(err.message()))
+    locked_producer.plan = ProviderPlanFacts.from_facts(provider_without_keys(plan_facts, [String]{"nix.lock.digest"})) !! return Err(ProviderError.BadOutput(err.message()))
     locked_producer.policy_facts = "policy={lock_entry.cache_identity.policy_fingerprint}\nplatform={lock_entry.cache_identity.platform}"
     lock_entry.producer_record = locked_producer.encode()
 
-    _project_lock: env_runtime_project_lock(project, "nix-lock-publication") ?? return Err(ProviderError.BadOutput("{err}"))
-    locked_digest: provider_project_lock_digest(Val(project)) ?? return Err(ProviderError.BadOutput(err.message()))
+    _project_lock: env_runtime_project_lock(project, "nix-lock-publication") !! return Err(ProviderError.BadOutput("{err}"))
+    locked_digest: provider_project_lock_digest(Val(project)) !! return Err(ProviderError.BadOutput(err.message()))
     if locked_digest != expected_lock_digest {
         return Err(ProviderError.BadOutput("Nix project lock changed during Store publication: prepared `{expected_lock_digest}`, current `{locked_digest}`"))
     }
@@ -429,9 +429,9 @@ provider_record_nix_lock_after_store: fn(verification: StoreVerification, ctx: P
         catalog_tier: catalog_tier,
         catalog_trust: catalog_trust,
     }
-    pkg_lock_record_nix_realization(project, lock_entry.name, lock_entry.version, lock_entry.reference, lock_entry.envelope.output_hash, nix_closure, lock_envelope) ?? return Err(ProviderError.BadOutput(err.message()))
-    published_digest: provider_project_lock_digest(Val(project)) ?? return Err(ProviderError.BadOutput(err.message()))
-    refreshed: store_refresh_lock_digest(verification, roots, lock_entry, published_digest) ?? return Err(ProviderError.BadOutput(err.message()))
+    pkg_lock_record_nix_realization(project, lock_entry.name, lock_entry.version, lock_entry.reference, lock_entry.envelope.output_hash, nix_closure, lock_envelope) !! return Err(ProviderError.BadOutput(err.message()))
+    published_digest: provider_project_lock_digest(Val(project)) !! return Err(ProviderError.BadOutput(err.message()))
+    refreshed: store_refresh_lock_digest(verification, roots, lock_entry, published_digest) !! return Err(ProviderError.BadOutput(err.message()))
     Ok(refreshed)
 }
 
@@ -493,7 +493,7 @@ provider_locked_nix_index_key_for_project: fn(spec: RefSpec, table: SourceTable,
 }
 
 provider_locked_nix_index_key: fn(spec: RefSpec, table: SourceTable, ctx: ProviderCtx, host_system: String) -[FS]> NixIndexKey ProviderError! {
-    provider_locked_nix_index_key_for_project(spec, table, ctx.project_dir, host_system)
+    provider_locked_nix_index_key_for_project(spec, table, ctx.project_dir, host_system)!
 }
 
 provider_has_locked_nix_index_key: fn(spec: RefSpec, table: SourceTable, project_dir: String?, host_system: String?) -[FS]> Bool Never! {
@@ -513,7 +513,7 @@ provider_parse_u64: fn(text: String) -> Int? Never! {
         code: Int{byte}
         if code < 48 || code > 57 -> return None
     }
-    parsed: Int.parse(digits) ?? return None
+    parsed: Int.parse(digits) !! return None
     Val(parsed)
 }
 
@@ -539,8 +539,8 @@ provider_realize_from_local_nix: fn(verification: StoreVerification, spec: RefSp
             return Err(ProviderError.Unsupported("local Nix fallback requires a Jetpack-backed Nix source"))
         }
     }
-    invocation: nix_fallback_run(project, source_name, key.revision, key.system, key.attrpath, ctx.offline) ?? return Err(ProviderError.BuildFailed("local Nix fallback failed: {err.message()}"))
-    ^realized: provider_parse_realization(spec, invocation.stdout)
+    invocation: nix_fallback_run(project, source_name, key.revision, key.system, key.attrpath, ctx.offline) !! return Err(ProviderError.BuildFailed("local Nix fallback failed: {err.message()}"))
+    ^realized: provider_parse_realization(spec, invocation.stdout)!
     realized.producer.facts[PROVIDER_NIX_NATIVE_FORMAT] = "jet-local-nix-v1"
     realized.producer.facts[PROVIDER_NIX_NATIVE_DOCUMENT] = invocation.stdout
     loop key_name in provider_sorted_keys(invocation.facts) {
@@ -550,7 +550,7 @@ provider_realize_from_local_nix: fn(verification: StoreVerification, spec: RefSp
         .Val(provenance) -> { realized.envelope.provenance = "local-nix:{provenance}" }
         .None -> {}
     }
-    provider_finalize_nix_realization(verification, spec, table, ctx, realized)
+    provider_finalize_nix_realization(verification, spec, table, ctx, realized)!
 }
 
 // A native cache admission failure as E1350, naming the missing Nix
@@ -565,9 +565,9 @@ provider_nix_cache_error: fn(verification: StoreVerification, roots: HangarRoots
 }
 
 provider_missing_nix_store_path: fn(verification: StoreVerification, roots: HangarRoots) -[FS, Env, Time]> String? Never! {
-    entries: store_list_checked(verification, roots) ?? return None
+    entries: store_list_checked(verification, roots) !! return None
     loop entry in entries {
-        producer: ProducerRecord.decode(entry.producer_record) ?? skip
+        producer: ProducerRecord.decode(entry.producer_record) !! skip
         store_path: producer.facts.get("nix.store-path") ?? skip
         matches: if store_try_entry_output_hash(verification, roots, entry) == {
             .Ok(digest) -> digest == entry.envelope.output_hash
@@ -585,7 +585,7 @@ provider_finalize_nix_realization: fn(verification: StoreVerification, spec: Ref
         .Val(progress) -> { progress.phase("Registering") }
         .None -> {}
     }
-    identity: provider_prepare_nix_identity(verification, spec, table, ctx, realized)
+    identity: provider_prepare_nix_identity(verification, spec, table, ctx, realized)!
     ^finalized: realized
     // The envelope carries the primary output's byte digest, the same digest
     // Store registration recomputes; a provider-side spelling never stands in.
@@ -599,9 +599,9 @@ provider_finalize_nix_realization: fn(verification: StoreVerification, spec: Ref
         facts[key] = prepared[key]
         plan_facts[key] = prepared[key]
     }
-    plan: ProviderPlanFacts.from_facts(plan_facts) ?? return Err(ProviderError.BadOutput(err.message()))
+    plan: ProviderPlanFacts.from_facts(plan_facts) !! return Err(ProviderError.BadOutput(err.message()))
     policy: "policy={finalized.cache_identity.policy_fingerprint}\nplatform={finalized.cache_identity.platform}"
-    finalized.producer = ProducerRecord.new(previous.provider, previous.immutable_source, previous.source_digest, plan, previous.toolchain_facts, policy, facts) ?? return Err(ProviderError.BadOutput(err.message()))
+    finalized.producer = ProducerRecord.new(previous.provider, previous.immutable_source, previous.source_digest, plan, previous.toolchain_facts, policy, facts) !! return Err(ProviderError.BadOutput(err.message()))
     Ok(finalized)
 }
 
@@ -737,7 +737,7 @@ provider_realization_from_index: fn(spec: RefSpec, key: NixIndexKey, verified: N
     facts["nix.nar-size"] = "{primary_object.size}"
     facts["nix.compression"] = primary_object.compression
     facts["nix.proof"] = primary_object.upstream_proof_sha256
-    producer: provider_producer_record("nix", record.drv_path, pkg_sha256_hex(record.drv_path.bytes()), replay_facts, "nix-derivation:{record.drv_path}", provisional, facts)
+    producer: provider_producer_record("nix", record.drv_path, pkg_sha256_hex(record.drv_path.bytes()), replay_facts, "nix-derivation:{record.drv_path}", provisional, facts)!
     ^references: [String]{}
     loop output_name in admitted_names {
         loop digest in admitted.outputs[output_name].direct_reference_digests {
@@ -772,8 +772,8 @@ provider_realization_from_index: fn(spec: RefSpec, key: NixIndexKey, verified: N
 // `outputs` object and an exact `drvPath`. `out` is the canonical primary;
 // `bin` remains a named output.
 provider_parse_realization: fn(spec: RefSpec, stdout: String) -[FS, Env]> Realized ProviderError! {
-    parsed: provider_json_parse_lenient(stdout)
-    results: provider_json_array(parsed.value) ?? return Err(parsed.bad_output(err.message))
+    parsed: provider_json_parse_lenient(stdout)!
+    results: provider_json_array(parsed.value) !! return Err(parsed.bad_output(err.message))
     if results.len() != 1 {
         return Err(parsed.bad_output("provider produced {results.len()} build results; expected exactly one"))
     }
@@ -784,17 +784,17 @@ provider_parse_realization: fn(spec: RefSpec, stdout: String) -[FS, Env]> Realiz
             return Err(parsed.bad_output("could not import fallback state: {error.message()}"))
         }
     }
-    outputs_value: provider_json_get(first, "outputs") ?? return Err(parsed.bad_output(err.message))
-    outputs: provider_json_object(outputs_value) ?? return Err(parsed.bad_output(err.message))
-    drv_value: provider_json_get(first, "drvPath") ?? return Err(parsed.bad_output(err.message))
-    drv_path: provider_json_string(drv_value) ?? return Err(parsed.bad_output(err.message))
+    outputs_value: provider_json_get(first, "outputs") !! return Err(parsed.bad_output(err.message))
+    outputs: provider_json_object(outputs_value) !! return Err(parsed.bad_output(err.message))
+    drv_value: provider_json_get(first, "drvPath") !! return Err(parsed.bad_output(err.message))
+    drv_path: provider_json_string(drv_value) !! return Err(parsed.bad_output(err.message))
     if drv_path.trim() == "" {
         return Err(parsed.bad_output("provider output had no exact `drvPath`"))
     }
 
     ^named_outputs: [String:String]{}
     loop entry in outputs {
-        path: provider_json_string(entry.value) ?? return Err(parsed.bad_output(err.message))
+        path: provider_json_string(entry.value) !! return Err(parsed.bad_output(err.message))
         named_outputs[entry.key] = path
     }
     out_value: outputs.get("out") ?? (outputs.get("bin") ?? return Err(parsed.bad_output("provider output had no `out`/`bin` store path")))
@@ -838,7 +838,7 @@ provider_parse_realization: fn(spec: RefSpec, stdout: String) -[FS, Env]> Realiz
     }
     // The `.drv` path is Nix's canonical input/action identity. Realized
     // outputs are consequences and never enter the derivation digest.
-    producer: provider_producer_record("nix", drv_path, pkg_sha256_hex(drv_path.bytes()), replay_facts, "nix-derivation:{drv_path}", provisional, facts)
+    producer: provider_producer_record("nix", drv_path, pkg_sha256_hex(drv_path.bytes()), replay_facts, "nix-derivation:{drv_path}", provisional, facts)!
     version: provider_nix_store_version(out, name)
     if spec.package.split_once("#version=") == {
         .Val(selector) -> {
@@ -877,7 +877,7 @@ provider_nix_store_version: fn(out: String, name: String) -> String Never! {
     base: trimmed.cut_last("/")?.after ?? trimmed
     raw: base.bytes()
     if raw.len() < PROVIDER_NIX_HASH_LEN -> return ""
-    ^rest: String.from_bytes(raw[PROVIDER_NIX_HASH_LEN..<raw.len()]) ?? return ""
+    ^rest: String.from_bytes(raw[PROVIDER_NIX_HASH_LEN..<raw.len()]) !! return ""
     if rest.starts_with("-") -> rest = rest.removeprefix("-")
     if !rest.starts_with("{name}-") -> return ""
     ^version: rest.removeprefix("{name}-")

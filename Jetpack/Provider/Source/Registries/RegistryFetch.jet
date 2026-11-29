@@ -155,7 +155,7 @@ provider_registry_archive_root: fn(unpack: String) -[FS]> String RegistryError! 
 // `defer close(guard)`.
 provider_registry_scratch: fn(store: String, label: String, context: String) -[FS, Env, Rand]> String RegistryError! {
     parent: files.join(store, STORE_BUILD_SCRATCH_DIR)
-    provider_registry_create_dir_all(parent, context)
+    provider_registry_create_dir_all(parent, context)!
     if provider_exclusive_temp_dir(parent, "{label}-{process.current_pid()}-") == {
         .Ok(path) -> Ok(path)
         .Err(error) -> Err(RegistryError.Reason("{context}: {error}"))
@@ -199,7 +199,7 @@ provider_registry_which: fn(tool: String) -[FS, Env]> String? Never! { files.whi
 // Run one provisioned tool and require success: `could not {action}: {error}`
 // when it cannot start, `failure` when it exits unsuccessfully.
 provider_registry_run: fn(spec: ProcessSpec, action: String, failure: String) -[Exec, Time.Wait]> RegistryError! {
-    receipt: spec.run() ?? return Err(RegistryError.Reason("could not {action}: {err}"))
+    receipt: spec.run() !! return Err(RegistryError.Reason("could not {action}: {err}"))
     if !receipt.success -> return Err(RegistryError.Reason(failure))
 }
 
@@ -272,7 +272,7 @@ provider_registry_parse_u64: fn(text: String) -> Int? Never! {
         code: Int{byte}
         if code < 48 || code > 57 -> return None
     }
-    parsed: Int.parse(digits) ?? return None
+    parsed: Int.parse(digits) !! return None
     Val(parsed)
 }
 
@@ -385,7 +385,7 @@ provider_registry_producer: fn(provider: String, action_kind: String, source_has
         "package.version": version,
     }
     loop entry in extra_plan_facts -> plan_facts[entry.key] = entry.value
-    record: provider_producer_record(provider, "cas:{source_hash}", source_hash, plan_facts, recipe, identity, facts) ?? return Err(RegistryError.Reason("invalid producer record: CoreBuild({pkg_debug_str(err.message())})"))
+    record: provider_producer_record(provider, "cas:{source_hash}", source_hash, plan_facts, recipe, identity, facts) !! return Err(RegistryError.Reason("invalid producer record: CoreBuild({pkg_debug_str(err.message())})"))
     Ok(record)
 }
 
@@ -401,8 +401,8 @@ provider_registry_fresh_output: fn(store: String, name: String, version: String,
 
 // Write an executable POSIX wrapper (mode 0755).
 provider_registry_write_wrapper: fn(path: String, text: String, label: String) -[FS]> RegistryError! {
-    provider_registry_write_text(path, text, "could not write {label}")
-    provider_registry_set_mode(path, 0o755, "could not make {label} executable")
+    provider_registry_write_text(path, text, "could not write {label}")!
+    provider_registry_set_mode(path, 0o755, "could not make {label} executable")!
 }
 
 // `value` quoted for a single-quoted POSIX shell word body (`'` -> `'\''`).
@@ -450,10 +450,10 @@ RegistryAuthority: struct {
             }
             .None -> {}
         }
-        ^normalized_allow: [String]{provider_registry_authority_of(registry)}
-        loop value in allow -> normalized_allow.push(provider_registry_normalize_authority(value))
+        ^normalized_allow: [String]{provider_registry_authority_of(registry)!}
+        loop value in allow -> normalized_allow.push(provider_registry_normalize_authority(value)!)
         ^normalized_deny: [String]{}
-        loop value in deny -> normalized_deny.push(provider_registry_normalize_authority(value))
+        loop value in deny -> normalized_deny.push(provider_registry_normalize_authority(value)!)
         normalized_allow = provider_sorted_unique(normalized_allow)
         normalized_deny = provider_sorted_unique(normalized_deny)
         loop value in normalized_deny {
@@ -462,7 +462,7 @@ RegistryAuthority: struct {
             }
         }
         result: RegistryAuthority{provider: provider, registry: registry, allow: normalized_allow, deny: normalized_deny}
-        result.check_url(result.registry)
+        result.check_url(result.registry)!
         Ok(result)
     }
 
@@ -476,17 +476,17 @@ RegistryAuthority: struct {
     // Fetch `url` as UTF-8 text through scratch.
     text: fn(self, url: String, scratch: String) -[Net, Time.Wait, FS]> String RegistryError! {
         path: files.join(scratch, "fetch-{provider_registry_stable_suffix(url)}-metadata")
-        self.to_path(url, path, scratch)
-        bytes: provider_registry_read_bytes(path, "could not read fetch")
-        String.from_bytes(bytes) ?? return Err(RegistryError.Reason("metadata from `{url}` is not UTF-8"))
+        self.to_path(url, path, scratch)!
+        bytes: provider_registry_read_bytes(path, "could not read fetch")!
+        String.from_bytes(bytes) !! return Err(RegistryError.Reason("metadata from `{url}` is not UTF-8"))
     }
 
     // Fetch `url` into `destination`. The body lands in scratch first, so a
     // refused hop, failed status, or oversized body never creates the
     // destination.
     to_path: fn(self, url: String, destination: String, scratch: String) -[Net, Time.Wait, FS]> RegistryError! {
-        self.check_url(url)
-        response: self.get_checked(url)
+        self.check_url(url)!
+        response: self.get_checked(url)!
         status: response.status()
         if status < 200 || status >= 300 {
             return Err(RegistryError.Reason("fetch `{url}` returned HTTP {status}"))
@@ -502,17 +502,17 @@ RegistryAuthority: struct {
             .Ok(_) -> {}
             .Err(error) -> { return Err(RegistryError.Reason("could not fetch `{url}`: {error}")) }
         }
-        provider_registry_ensure_download_budget(body_path)
+        provider_registry_ensure_download_budget(body_path)!
         if files.rename(body_path, destination) == {
             .Ok(_) -> {}
             .Err(_) -> {
-                provider_registry_copy(body_path, destination, "could not preserve fetched bytes")
+                provider_registry_copy(body_path, destination, "could not preserve fetched bytes")!
             }
         }
     }
 
     check_url: fn(self, url: String) RegistryError! {
-        authority: provider_registry_authority_of(url)
+        authority: provider_registry_authority_of(url)!
         if self.deny.contains(authority) || !self.allow.contains(authority) {
             return Err(RegistryError.Reason("authority.providers.{self.provider} does not authorize `{authority}`"))
         }
@@ -540,8 +540,8 @@ RegistryAuthority: struct {
                 return Err(RegistryError.Reason("fetch `{url}` exceeded {PROVIDER_FETCH_MAX_REDIRECTS} redirects"))
             }
             location: response.header("location") ?? return Err(RegistryError.Reason("fetch `{current}` redirected without a Location"))
-            current = provider_registry_redirect_target(current, location)
-            self.check_url(current)
+            current = provider_registry_redirect_target(current, location)!
+            self.check_url(current)!
             hops += 1
         }
     }
@@ -554,7 +554,7 @@ provider_registry_redirect_target: fn(current: String, location: String) -> Stri
     if location.starts_with("https://") -> return Ok(location)
     if location.starts_with("//") -> return Ok("https:{location}")
     if location.starts_with("/") {
-        return Ok("https://{provider_registry_authority_of(current)}{location}")
+        return Ok("https://{provider_registry_authority_of(current)!}{location}")
     }
     Err(RegistryError.Reason("redirect from `{current}` must name an absolute or root-relative HTTPS URL"))
 }
@@ -591,7 +591,7 @@ provider_registry_authority_of: fn(url: String) -> String RegistryError! {
     }
     if provider_registry_ipv4_octets(authority) == {
         .Val(octets) -> {
-            address: ip.ipv4(octets[0], octets[1], octets[2], octets[3]) ?? return Err(RegistryError.Reason("provider URL has invalid authority `{authority}`"))
+            address: ip.ipv4(octets[0], octets[1], octets[2], octets[3]) !! return Err(RegistryError.Reason("provider URL has invalid authority `{authority}`"))
             if !ip.is_global(address) {
                 return Err(RegistryError.Reason("provider URL targets a non-public address `{authority}`"))
             }
@@ -640,11 +640,11 @@ provider_registry_valid_host: fn(authority: String) -> Bool Never! {
 
 // A configured allow/deny entry: a URL or a bare authority.
 provider_registry_normalize_authority: fn(value: String) -> String RegistryError! {
-    if value.contains("://") -> return provider_registry_authority_of(value)
+    if value.contains("://") -> return provider_registry_authority_of(value)!
     if value == "" || value.contains("/") || value.contains("@") || value.contains("\\") || value.contains("?") || value.contains("#") {
         return Err(RegistryError.Reason("invalid provider authority `{value}`"))
     }
-    provider_registry_authority_of("https://{value}")
+    provider_registry_authority_of("https://{value}")!
 }
 
 // ── Download and archive budgets ──
@@ -665,9 +665,9 @@ provider_registry_ensure_download_budget: fn(path: String) -[FS]> RegistryError!
 // raw headers within the entry, payload, and total budgets, and a listing of
 // only safe relative regular files and directories.
 provider_registry_validate_tar_archive: fn(path: String, gzipped: Bool) -[FS]> RegistryError! {
-    stream: provider_registry_tar_stream(path, gzipped)
-    provider_registry_preflight_tar(stream, gzipped)
-    listing: provider_registry_tar_entries(stream)
+    stream: provider_registry_tar_stream(path, gzipped)!
+    provider_registry_preflight_tar(stream, gzipped)!
+    listing: provider_registry_tar_entries(stream)!
     ^count: 0
     loop entry in listing {
         count += 1
@@ -700,10 +700,10 @@ provider_registry_validate_tar_archive: fn(path: String, gzipped: Bool) -[FS]> R
 // archive decodes through `gzip.decompress`, whose output Core caps at
 // 64 MiB; the download budget bounds the input.
 provider_registry_tar_stream: fn(path: String, gzipped: Bool) -[FS]> [U8] RegistryError! {
-    provider_registry_ensure_download_budget(path)
-    raw: provider_registry_read_bytes(path, "could not open archive")
+    provider_registry_ensure_download_budget(path)!
+    raw: provider_registry_read_bytes(path, "could not open archive")!
     if !gzipped -> return Ok(raw)
-    decoded: gzip.decompress(raw) ?? return Err(RegistryError.Reason("source is not a readable gzip tar archive"))
+    decoded: gzip.decompress(raw) !! return Err(RegistryError.Reason("source is not a readable gzip tar archive"))
     Ok(decoded)
 }
 
@@ -711,8 +711,8 @@ provider_registry_tar_stream: fn(path: String, gzipped: Bool) -[FS]> [U8] Regist
 // marker of a gzip stream at most the pipe capacity may follow.
 provider_registry_preflight_tar: fn(stream: [U8], gzipped: Bool) RegistryError! {
     ^preflight: RegistryTarPreflight.new()
-    preflight.feed(stream)
-    preflight.finish()
+    preflight.feed(stream)!
+    preflight.finish()!
     if gzipped && preflight.trailing > PROVIDER_TAR_TRAILER_BYTES {
         return Err(RegistryError.Reason("source is not a readable gzip tar archive"))
     }
@@ -755,7 +755,7 @@ RegistryTarPreflight: struct {
                 }
                 self.remaining -= count
                 index += count
-                if self.remaining == 0 -> self.finish_payload()
+                if self.remaining == 0 -> self.finish_payload()!
                 skip
             }
             need: PROVIDER_TAR_BLOCK - self.pending.len()
@@ -766,7 +766,7 @@ RegistryTarPreflight: struct {
             if self.pending.len() == PROVIDER_TAR_BLOCK {
                 header: self.pending
                 self.pending = [U8]{}
-                self.header(header)
+                self.header(header)!
             }
         }
     }
@@ -798,13 +798,13 @@ RegistryTarPreflight: struct {
         if self.entries > PROVIDER_MAX_ARCHIVE_ENTRIES {
             return Err(RegistryError.Reason("source archive has too many entries"))
         }
-        stored: provider_registry_tar_number(header[124..<136])
+        stored: provider_registry_tar_number(header[124..<136])!
         kind: Int{header[156]}
         // `x`, `g`, `L`, `K`: PAX records and GNU long names/links.
         metadata: kind == 120 || kind == 103 || kind == 76 || kind == 75
         logical: if self.pax_logical_size == {
             .Val(size) -> size
-            .None -> if kind == 83 -> provider_registry_tar_number(header[483..<495]) ?? stored else -> stored
+            .None -> if kind == 83 -> provider_registry_tar_number(header[483..<495]) !! stored else -> stored
         }
         self.pax_logical_size = None
         if logical > PROVIDER_MAX_ARCHIVE_ENTRY_BYTES {
@@ -821,7 +821,7 @@ RegistryTarPreflight: struct {
         self.capture = [U8]{}
         self.capture_left = if metadata -> stored else -> 0
         self.capture_kind = if metadata -> kind else -> -1
-        if self.remaining == 0 -> self.finish_payload()
+        if self.remaining == 0 -> self.finish_payload()!
     }
 
     // A PAX record set names the logical size of the next entry.
@@ -831,7 +831,7 @@ RegistryTarPreflight: struct {
         if kind != 120 && kind != 103 {
             return
         }
-        text: String.from_bytes(self.capture) ?? return Err(RegistryError.Reason("tar PAX metadata is not UTF-8"))
+        text: String.from_bytes(self.capture) !! return Err(RegistryError.Reason("tar PAX metadata is not UTF-8"))
         self.pax_logical_size = provider_registry_pax_logical_size(text)
         if self.pax_logical_size == {
             .Val(size) -> {
@@ -874,7 +874,7 @@ provider_registry_tar_number: fn(field: View<U8>) -> Int RegistryError! {
     ^end: field.len()
     loop start < end && (Int{field[start]} == 0 || Int{field[start]} == 32) -> start += 1
     loop end > start && (Int{field[end - 1]} == 0 || Int{field[end - 1]} == 32) -> end -= 1
-    text: String.from_bytes(field[start..<end].copy()) ?? return Err(RegistryError.Reason("tar size is not ASCII"))
+    text: String.from_bytes(field[start..<end].copy()) !! return Err(RegistryError.Reason("tar size is not ASCII"))
     digits: text.removeprefix("+")
     if text == "" -> return Ok(0)
     if digits == "" -> return Err(RegistryError.Reason("tar size is malformed"))
@@ -941,7 +941,7 @@ provider_registry_tar_members: fn(stream: [U8]) -> [RegistryTarMember] RegistryE
         header: stream[at..<(at + PROVIDER_TAR_BLOCK)]
         if provider_registry_tar_zero(header.copy()) -> break
         if !provider_registry_tar_checksum_valid(header.copy()) -> return Err(unreadable)
-        stored: provider_registry_tar_number(header[124..<136])
+        stored: provider_registry_tar_number(header[124..<136])!
         start: at + PROVIDER_TAR_BLOCK
         if stored > PROVIDER_MAX_ARCHIVE_ENTRY_BYTES || stored > stream.len() - start {
             return Err(unreadable)
@@ -951,23 +951,23 @@ provider_registry_tar_members: fn(stream: [U8]) -> [RegistryTarMember] RegistryE
         payload: stream[start..<(start + stored)]
         if flag == {
             120 -> {
-                named: provider_registry_pax_path(payload.copy())
+                named: provider_registry_pax_path(payload.copy())!
                 if named != None -> pending_name = named
                 skip
             }
             76 -> {
-                pending_name = Val(provider_registry_tar_text(payload.copy()))
+                pending_name = Val(provider_registry_tar_text(payload.copy())!)
                 skip
             }
             103 | 75 -> skip
             else -> {}
         }
-        name: pending_name ?? provider_registry_tar_header_name(header.copy())
+        name: pending_name ?? provider_registry_tar_header_name(header.copy())!
         pending_name = None
         if name.bytes().len() > PROVIDER_MAX_ARCHIVE_PATH_BYTES {
             return Err(RegistryError.Reason("source archive path exceeds {PROVIDER_MAX_ARCHIVE_PATH_BYTES} bytes"))
         }
-        mode: provider_registry_tar_number(header[100..<108])
+        mode: provider_registry_tar_number(header[100..<108])!
         members.push(RegistryTarMember{entry: RegistryTarEntry{name: name.copy(), kind: provider_registry_tar_kind(flag, name), size: stored}, mode: mode, start: start})
     }
     if pending_name != None -> return Err(unreadable)
@@ -1000,15 +1000,15 @@ provider_registry_tar_checksum_valid: fn(header: [U8]) -> Bool Never! {
 provider_registry_tar_text: fn(field: [U8]) -> String RegistryError! {
     ^end: 0
     loop end < field.len() && (Int{field[end]}) != 0 -> end += 1
-    text: String.from_bytes(field[0..<end]) ?? return Err(RegistryError.Reason("tar entry name is not UTF-8"))
+    text: String.from_bytes(field[0..<end]) !! return Err(RegistryError.Reason("tar entry name is not UTF-8"))
     Ok(text)
 }
 
 // The header name, joined to the ustar prefix when the header has one.
 provider_registry_tar_header_name: fn(header: [U8]) -> String RegistryError! {
-    name: provider_registry_tar_text(header[0..<100])
+    name: provider_registry_tar_text(header[0..<100])!
     if header[257..<262] != "ustar".bytes() -> return Ok(name)
-    prefix: provider_registry_tar_text(header[345..<500])
+    prefix: provider_registry_tar_text(header[345..<500])!
     if prefix == "" -> return Ok(name)
     Ok("{prefix}/{name}")
 }
@@ -1023,12 +1023,12 @@ provider_registry_pax_path: fn(records: [U8]) -> String? RegistryError! {
         ^space: at
         loop space < records.len() && (Int{records[space]}) != 32 -> space += 1
         if space == records.len() -> return Err(bad)
-        digits: String.from_bytes(records[at..<space]) ?? return Err(bad)
+        digits: String.from_bytes(records[at..<space]) !! return Err(bad)
         length: provider_registry_parse_u64(digits) ?? return Err(bad)
         if length <= space - at + 1 || length > records.len() - at -> return Err(bad)
         end: at + length - 1
         if (Int{records[end]}) != 10 -> return Err(bad)
-        text: String.from_bytes(records[(space + 1)..<end]) ?? return Err(RegistryError.Reason("tar PAX metadata is not UTF-8"))
+        text: String.from_bytes(records[(space + 1)..<end]) !! return Err(RegistryError.Reason("tar PAX metadata is not UTF-8"))
         field: text.split_once("=") ?? return Err(bad)
         if field.before == "path" -> found = Val(field.after)
         at += length
@@ -1038,27 +1038,27 @@ provider_registry_pax_path: fn(records: [U8]) -> String? RegistryError! {
 
 provider_registry_tar_entries: fn(stream: [U8]) -> [RegistryTarEntry] RegistryError! {
     ^listing: [RegistryTarEntry]{}
-    loop member in provider_registry_tar_members(stream) -> listing.push(member.entry)
+    loop member in provider_registry_tar_members(stream)! -> listing.push(member.entry)
     Ok(listing)
 }
 
 // Every entry of the archive, stopping one past the entry budget so the caller
 // reports it.
 provider_registry_tar_listing: fn(path: String, gzipped: Bool) -[FS]> [RegistryTarEntry] RegistryError! {
-    provider_registry_tar_entries(provider_registry_tar_stream(path, gzipped))
+    provider_registry_tar_entries(provider_registry_tar_stream(path, gzipped)!)!
 }
 
 // Extract a validated archive of regular files and directories under
 // `destination`.
 provider_registry_extract_tar: fn(path: String, gzipped: Bool, destination: String) -[FS]> RegistryError! {
-    stream: provider_registry_tar_stream(path, gzipped)
-    members: provider_registry_tar_members(stream)
+    stream: provider_registry_tar_stream(path, gzipped)!
+    members: provider_registry_tar_members(stream)!
     if members.len() > PROVIDER_MAX_ARCHIVE_ENTRIES {
         return Err(RegistryError.Reason("source archive has too many entries"))
     }
     loop member in members {
         entry: member.entry
-        prepared: provider_registry_prepare_entry(entry.name, entry.kind, destination)
+        prepared: provider_registry_prepare_entry(entry.name, entry.kind, destination)!
         target: prepared ?? skip
         ^out: if files.create(target, if_exists: .Replace, mode: (member.mode) & 0o777) == {
             .Ok(writer) -> writer
@@ -1066,7 +1066,7 @@ provider_registry_extract_tar: fn(path: String, gzipped: Bool, destination: Stri
                 return Err(RegistryError.Reason("could not create `{entry.name}`: {error}"))
             }
         }
-        out.write_bytes(stream[member.start..<(member.start + entry.size)]) ?? return Err(RegistryError.Reason("could not write `{entry.name}`"))
+        out.write_bytes(stream[member.start..<(member.start + entry.size)]) !! return Err(RegistryError.Reason("could not write `{entry.name}`"))
     }
 }
 
@@ -1081,11 +1081,11 @@ provider_registry_prepare_entry: fn(name: String, kind: RegistryTarKind, destina
     target: files.join(destination, trimmed)
     if kind == {
         .Directory -> {
-            provider_registry_create_dir_all(target, "could not create `{trimmed}`")
+            provider_registry_create_dir_all(target, "could not create `{trimmed}`")!
             Ok(None)
         }
         .File -> {
-            provider_registry_create_dir_all(files.dirname(target), "could not create `{trimmed}`")
+            provider_registry_create_dir_all(files.dirname(target), "could not create `{trimmed}`")!
             Ok(Val(target))
         }
         .Symlink | .Hardlink | .Special -> Err(RegistryError.Reason("source archives may contain only regular files and directories"))

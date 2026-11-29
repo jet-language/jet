@@ -30,7 +30,7 @@ provider_realize_foreign_dependencies: fn(verification: StoreVerification, roots
     loop name in names {
         if manifest.dependencies[name] == {
             .Foreign(language, reference) -> {
-                realized.push(provider_realize_foreign_one(verification, roots, project_root, name, language, reference, ctx))
+                realized.push(provider_realize_foreign_one(verification, roots, project_root, name, language, reference, ctx)!)
             }
             .Path(_) | .Git(_, _) | .Registry(_) -> {}
         }
@@ -39,17 +39,17 @@ provider_realize_foreign_dependencies: fn(verification: StoreVerification, roots
 }
 
 provider_realize_foreign_one: fn(verification: StoreVerification, roots: HangarRoots, project_root: String, name: String, language: String, reference: String, ctx: ProviderCtx) -[FS, Env, Time]> ForeignRealization ProviderError! {
-    provider_validate_library_name(name)
-    spec: ProviderRef.classify(reference) ?? return Err(ProviderError.ForeignProjection("foreign dependency {name} has an invalid provider ref {reference}: {err}"))
-    source: provider_foreign_artifact_root(project_root, spec, ctx, name)
+    provider_validate_library_name(name)!
+    spec: ProviderRef.classify(reference) !! return Err(ProviderError.ForeignProjection("foreign dependency {name} has an invalid provider ref {reference}: {err}"))
+    source: provider_foreign_artifact_root(project_root, spec, ctx, name)!
     expected_binding: provider_foreign_binding_in(source, language, name)
-    provider_require_regular_file(expected_binding, "generated foreign binding")
+    provider_require_regular_file(expected_binding, "generated foreign binding")!
     descriptor: pkg_binder_descriptor(language) ?? return Err(ProviderError.ForeignProjection("foreign dependency {name} has no binder descriptor for {language}"))
-    provider_require_descriptor_stamp(expected_binding, descriptor.stamp())
+    provider_require_descriptor_stamp(expected_binding, descriptor.stamp())!
 
     foreign_reference: "{language}{REF_PROVIDER_AT}{reference}"
     version: provider_foreign_exact_version(spec) ?? return Err(ProviderError.ForeignProjection("foreign dependency {name} must pin its provider package with `#version=...`"))
-    source_fingerprint: foundation_try_tree_hash(source) ?? return Err(ProviderError.ForeignProjection("foreign dependency {name} source tree `{source}` could not be hashed: {err.message()}"))
+    source_fingerprint: foundation_try_tree_hash(source) !! return Err(ProviderError.ForeignProjection("foreign dependency {name} source tree `{source}` could not be hashed: {err.message()}"))
     identity: CacheIdentity{
         source_fingerprint: source_fingerprint,
         recipe_fingerprint: pkg_sha256_hex("foreign-binding-projection-v1".bytes()),
@@ -67,17 +67,17 @@ provider_realize_foreign_one: fn(verification: StoreVerification, roots: HangarR
         provenance: "foreign-provider-v1 language={language} provider={spec.provider.label()} reference={reference}",
         platform_artifact_kind: "",
     }
-    ingested: store_ingest_tree(verification, roots, request) ?? return Err(ProviderError.Ingest(err.what()))
+    ingested: store_ingest_tree(verification, roots, request) !! return Err(ProviderError.Ingest(err.what()))
     entry: ingested.entry
     stored_binding: provider_foreign_binding_in(entry.out, language, name)
-    provider_require_regular_file(stored_binding, "verified foreign binding")
-    provider_require_descriptor_stamp(stored_binding, descriptor.stamp())
+    provider_require_regular_file(stored_binding, "verified foreign binding")!
+    provider_require_descriptor_stamp(stored_binding, descriptor.stamp())!
 
     binding: provider_foreign_binding_path(project_root, language, name)
-    provider_copy_verified_file(stored_binding, binding)
+    provider_copy_verified_file(stored_binding, binding)!
     provenance: provider_foreign_provenance_path(project_root, language, name)
     provenance_text: "schema = foreign-binding-v1\nlanguage = {language}\nname = {name}\nreference = {foreign_reference}\ndescriptor = {descriptor.stamp()}\nstore-id = {entry.id}\noutput-hash = {entry.envelope.output_hash}\n"
-    provider_write_verified_file(provenance, provenance_text.bytes())
+    provider_write_verified_file(provenance, provenance_text.bytes())!
     Ok(ForeignRealization{name: name, language: language, reference: reference, provider_reference: foreign_reference, entry: entry, binding: binding, provenance: provenance})
 }
 
@@ -109,7 +109,7 @@ provider_foreign_artifact_root: fn(project_root: String, spec: ProviderRef, ctx:
             files.join(files.join(files.join(fixtures, "foreign"), spec.provider.label()), provider_safe_ref_name(name, spec.target))
         }
     }
-    provider_require_directory(candidate, "foreign provider artifact")
+    provider_require_directory(candidate, "foreign provider artifact")!
     Ok(candidate)
 }
 
@@ -141,14 +141,14 @@ provider_validate_library_name: fn(name: String) ProviderError! {
 }
 
 provider_require_directory: fn(path: String, label: String) -[FS]> ProviderError! {
-    info: files.stat(path) ?? return Err(ProviderError.ForeignProjection("{label} {path} is unavailable: {err}"))
+    info: files.stat(path) !! return Err(ProviderError.ForeignProjection("{label} {path} is unavailable: {err}"))
     if info.is_symlink || !info.is_dir {
         return Err(ProviderError.ForeignProjection("{label} {path} is not a real directory"))
     }
 }
 
 provider_require_regular_file: fn(path: String, label: String) -[FS]> ProviderError! {
-    info: files.stat(path) ?? return Err(ProviderError.ForeignProjection("{label} {path} is unavailable: {err}"))
+    info: files.stat(path) !! return Err(ProviderError.ForeignProjection("{label} {path} is unavailable: {err}"))
     if info.is_symlink || !info.is_file {
         return Err(ProviderError.ForeignProjection("{label} {path} is not a regular file"))
     }
@@ -157,7 +157,7 @@ provider_require_regular_file: fn(path: String, label: String) -[FS]> ProviderEr
 // The binding's `// jet-ffi-descriptor=` line must equal the current
 // descriptor stamp.
 provider_require_descriptor_stamp: fn(path: String, expected: String) -[FS]> ProviderError! {
-    source: files.read(path) ?? return Err(ProviderError.ForeignProjection("could not read generated foreign binding {path}: {err}"))
+    source: files.read(path) !! return Err(ProviderError.ForeignProjection("could not read generated foreign binding {path}: {err}"))
     ^actual: String?{None}
     loop line in source.split("\n") {
         if actual == None && line.starts_with("// jet-ffi-descriptor=") {
@@ -170,11 +170,11 @@ provider_require_descriptor_stamp: fn(path: String, expected: String) -[FS]> Pro
 }
 
 provider_copy_verified_file: fn(source: String, destination: String) -[FS, Env]> ProviderError! {
-    bytes: files.read_bytes(source) ?? return Err(ProviderError.ForeignProjection("could not read verified binding {source}: {err}"))
+    bytes: files.read_bytes(source) !! return Err(ProviderError.ForeignProjection("could not read verified binding {source}: {err}"))
     if bytes.len() == 0 {
         return Err(ProviderError.ForeignProjection("verified binding {source} is empty"))
     }
-    provider_write_verified_file(destination, bytes)
+    provider_write_verified_file(destination, bytes)!
 }
 
 // Publish `bytes` through an exclusively created temporary sibling, synced
@@ -182,7 +182,7 @@ provider_copy_verified_file: fn(source: String, destination: String) -[FS, Env]>
 provider_write_verified_file: fn(destination: String, bytes: [U8]) -[FS, Env]> ProviderError! {
     parent: files.dirname(destination)
     if parent != "" {
-        files.create_dir_all(parent) ?? return Err(ProviderError.ForeignProjection("could not create binding directory {parent}: {err}"))
+        files.create_dir_all(parent) !! return Err(ProviderError.ForeignProjection("could not create binding directory {parent}: {err}"))
     }
     if files.stat(destination) == {
         .Ok(info) -> {
@@ -198,7 +198,7 @@ provider_write_verified_file: fn(destination: String, bytes: [U8]) -[FS, Env]> P
     }
     digest: pkg_sha256_hex(bytes)
     temporary: files.join(parent, ".{file_name}.{sys.pid()}-{provider_prefix(digest, 12)}.tmp")
-    writer: files.create(temporary, if_exists: .Refuse) ?? return Err(ProviderError.ForeignProjection("could not stage binding {temporary}: {err}"))
+    writer: files.create(temporary, if_exists: .Refuse) !! return Err(ProviderError.ForeignProjection("could not stage binding {temporary}: {err}"))
     if provider_write_synced(writer, bytes) == {
         .Ok(_) -> {}
         .Err(error) -> {
@@ -217,7 +217,7 @@ provider_write_verified_file: fn(destination: String, bytes: [U8]) -[FS, Env]> P
 
 provider_write_synced: fn(writer: ^^FileWriter, bytes: [U8]) -[FS]> IOError! {
     ^held: writer
-    held.write_bytes(bytes)
-    held.fsync()
+    held.write_bytes(bytes)!
+    held.fsync()!
     close(held)
 }

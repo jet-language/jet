@@ -21,7 +21,7 @@ CcInvocation: struct {
 
 // `jet cc` / `jet c++` entry, reached from the CLI before flag parsing.
 cli_cc_main: fn(verification: StoreVerification, verb: String, args: [String]) -[FS, Env, Exec, IO, Net, Time, Time.Wait, Rand]> Int {
-    options: cli_cc_parse_args(verb, args) ?? {
+    options: cli_cc_parse_args(verb, args) !! {
         cli_cc_report_usage_error(verb, err.message)
         return EXIT_USAGE
     }
@@ -29,14 +29,14 @@ cli_cc_main: fn(verification: StoreVerification, verb: String, args: [String]) -
         print(cli_cc_usage(verb))
         return EXIT_OK
     }
-    project_root: cli_cc_resolve_project_root(options) ?? {
+    project_root: cli_cc_resolve_project_root(options) !! {
         cli_cc_report_operational_error("C/C++ driver could not determine the project root", err.message, "run the driver from an accessible project directory")
         return EXIT_USER_ERROR
     }
     target: options.target ?? "native"
     fixtures: provider_fixtures_from_env(options.fixtures)
     reference: if target == "native" || target == "host" -> "cc-toolchain@jetpack" else -> "cc-toolchain@jetpack#target={target}"
-    spec: RefSpec.classify(reference) ?? {
+    spec: RefSpec.classify(reference) !! {
         cli_cc_report_usage_error(verb, "invalid target selection: {err}")
         return EXIT_USAGE
     }
@@ -64,7 +64,7 @@ cli_cc_main: fn(verification: StoreVerification, verb: String, args: [String]) -
     // facts. A compile checks its own invocation and project input set first,
     // so a local mistake is reported before any toolchain is fetched.
     if options.version || options.probe != None || (options.verbose && options.sources.len() == 0) {
-        descriptor: cli_cc_resolve_toolchain(verification, roots, spec, fixtures, options.offline, project_root) ?? {
+        descriptor: cli_cc_resolve_toolchain(verification, roots, spec, fixtures, options.offline, project_root) !! {
             cli_cc_report_provider_error(err)
             return EXIT_USER_ERROR
         }
@@ -84,21 +84,21 @@ cli_cc_main: fn(verification: StoreVerification, verb: String, args: [String]) -
         return EXIT_OK
     }
 
-    ^invocation: cli_cc_build_invocation(project_root, verb, options) ?? {
+    ^invocation: cli_cc_build_invocation(project_root, verb, options) !! {
         cli_cc_report_usage_error(verb, err.message)
         return EXIT_USAGE
     }
-    project_inputs: cli_cc_collect_project_inputs(project_root, invocation.outputs, invocation.ignored_root) ?? {
+    project_inputs: cli_cc_collect_project_inputs(project_root, invocation.outputs, invocation.ignored_root) !! {
         cli_cc_report_project_input_error(verb, project_root, err)
         return EXIT_USAGE
     }
     invocation.inputs = cli_cc_declared_inputs(project_inputs, invocation.sources)
-    descriptor: cli_cc_resolve_toolchain(verification, roots, spec, fixtures, options.offline, project_root) ?? {
+    descriptor: cli_cc_resolve_toolchain(verification, roots, spec, fixtures, options.offline, project_root) !! {
         cli_cc_report_provider_error(err)
         return EXIT_USER_ERROR
     }
     ^build: HermeticBuildContext.new()
-    toolchain: build.toolchain("cc-toolchain", cli_cc_toolchain_spec(descriptor)) ?? {
+    toolchain: build.toolchain("cc-toolchain", cli_cc_toolchain_spec(descriptor)) !! {
         cli_cc_report_operational_error("C/C++ toolchain could not enter the build graph", err.debug_text(), "repair the pinned Hangar descriptor and retry")
         return EXIT_USER_ERROR
     }
@@ -120,7 +120,7 @@ cli_cc_main: fn(verification: StoreVerification, verb: String, args: [String]) -
         .with_label("cc.target", descriptor.target)
         .with_label("cc.bundle", descriptor.bundle_sha256)
     if !options.compile_only -> action = action.with_pool(BuildResourcePool.Linker)
-    action_handle: build.action("cc", action) ?? {
+    action_handle: build.action("cc", action) !! {
         cli_cc_report_operational_error("C/C++ invocation could not enter the build graph", err.debug_text(), "check the declared source and output paths")
         return EXIT_USER_ERROR
     }
@@ -128,11 +128,11 @@ cli_cc_main: fn(verification: StoreVerification, verb: String, args: [String]) -
     loop source in invocation.sources -> target_spec = target_spec.with_source(source)
     loop input in invocation.inputs -> target_spec = target_spec.with_input(input)
     loop output in invocation.outputs -> target_spec = target_spec.with_output(output)
-    build_target: build.add_executable("cc-output", target_spec) ?? {
+    build_target: build.add_executable("cc-output", target_spec) !! {
         cli_cc_report_operational_error("C/C++ invocation could not create its build target", err.debug_text(), "check the declared source and output paths")
         return EXIT_USER_ERROR
     }
-    plan: build.plan_with_default(build_target) ?? {
+    plan: build.plan_with_default(build_target) !! {
         cli_cc_report_operational_error("C/C++ invocation produced an invalid build graph", err.debug_text(), "check the declared source and output paths")
         return EXIT_USER_ERROR
     }
@@ -168,17 +168,17 @@ cli_cc_main: fn(verification: StoreVerification, verb: String, args: [String]) -
 // project-relative paths. The declared inputs are the sources until
 // `cli_cc_declared_inputs` adds the project input set.
 cli_cc_build_invocation: fn(project_root: String, verb: String, options: DriverOptions) -[FS, Env]> CcInvocation CLIToolError! {
-    build_root: cli_cc_resolve_build_root(project_root, options)
+    build_root: cli_cc_resolve_build_root(project_root, options)!
     explicit_build_root: options.build_root != None
     ^sources: [String]{}
     loop source in options.sources {
-        sources.push(cli_cc_validate_source(project_root, options.working_dir, source))
+        sources.push(cli_cc_validate_source(project_root, options.working_dir, source)!)
     }
     if (options.output ?? "") == "-" {
         return Err(CLIToolError.new("`-o -` cannot produce a declared file output"))
     }
     output: if options.output == {
-        .Val(raw) -> Val(cli_cc_normalize_output_path(raw, project_root, build_root, options.working_dir, explicit_build_root, "-o"))
+        .Val(raw) -> Val(cli_cc_normalize_output_path(raw, project_root, build_root, options.working_dir, explicit_build_root, "-o")!)
         .None -> None
     }
     if output == {
@@ -193,7 +193,7 @@ cli_cc_build_invocation: fn(project_root: String, verb: String, options: DriverO
         return Err(CLIToolError.new("`-MF -` cannot produce a declared dependency file"))
     }
     depfile: if options.depfile == {
-        .Val(raw) -> Val(cli_cc_normalize_output_path(raw, project_root, build_root, options.working_dir, explicit_build_root, "-MF"))
+        .Val(raw) -> Val(cli_cc_normalize_output_path(raw, project_root, build_root, options.working_dir, explicit_build_root, "-MF")!)
         .None -> None
     }
     if depfile == {
@@ -229,11 +229,11 @@ cli_cc_build_invocation: fn(project_root: String, verb: String, options: DriverO
             return Err(CLIToolError.new("dependency generation is only supported with `-c`"))
         }
         link_default: if sys.is_windows() -> "a.exe" else -> "a.out"
-        outputs.push(output ?? cli_cc_normalize_output_path(link_default, project_root, build_root, options.working_dir, explicit_build_root, "link output"))
+        outputs.push(output ?? cli_cc_normalize_output_path(link_default, project_root, build_root, options.working_dir, explicit_build_root, "link output")!)
     }
     ^unique_outputs: [String]{}
     loop declared in outputs {
-        cli_cc_validate_relative_path(declared, "output")
+        cli_cc_validate_relative_path(declared, "output")!
         if unique_outputs.contains(declared) {
             return Err(CLIToolError.new("duplicate declared output `{declared}`"))
         }
@@ -243,7 +243,7 @@ cli_cc_build_invocation: fn(project_root: String, verb: String, options: DriverO
         }
     }
     dep_target: if options.dep_target == {
-        .Val(raw) -> Val(cli_cc_normalize_output_path(raw, project_root, build_root, options.working_dir, explicit_build_root, "dep target"))
+        .Val(raw) -> Val(cli_cc_normalize_output_path(raw, project_root, build_root, options.working_dir, explicit_build_root, "dep target")!)
         .None -> None
     }
     ignored_build_root: if explicit_build_root && build_root != project_root -> Val(build_root) else -> None
@@ -278,7 +278,7 @@ cli_cc_build_invocation: fn(project_root: String, verb: String, options: DriverO
             return Err(CLIToolError.new("driver path option changed during normalization"))
         }
         raw: if operand.prefix == "" -> argument else -> argument.removeprefix(operand.prefix)
-        normalized: cli_cc_normalize_working_path(raw, project_root, options.working_dir, "include/library path")
+        normalized: cli_cc_normalize_working_path(raw, project_root, options.working_dir, "include/library path")!
         normalized_argv[operand.index] = "{operand.prefix}{normalized}"
     }
     ^argv: [String]{verb}
@@ -319,7 +319,7 @@ cli_cc_declared_inputs: fn(project_inputs: [String], sources: [String]) -> [Stri
 // through the provider when the Hangar has no descriptor yet.
 cli_cc_resolve_toolchain: fn(verification: StoreVerification, roots: HangarRoots, spec: RefSpec, fixtures: String?, offline: Bool, project_root: String) -[FS, Env, Exec, IO, Net, Time, Time.Wait, Rand]> CcToolchainDescriptor ProviderError! {
     hangar: roots.hangar_dir()
-    target: provider_cc_toolchain_requested_target(spec) ?? return Err(ProviderError.Unsupported(err.message()))
+    target: provider_cc_toolchain_requested_target(spec) !! return Err(ProviderError.Unsupported(err.message()))
     if provider_cc_toolchain_resolve_for_target(verification, hangar, target, fixtures != None) == {
         .Ok(descriptor) -> return Ok(descriptor)
         .Err(error) -> {
@@ -328,11 +328,11 @@ cli_cc_resolve_toolchain: fn(verification: StoreVerification, roots: HangarRoots
             }
         }
     }
-    provider_cc_ensure_real_directory(hangar) ?? return Err(ProviderError.BadOutput(err.message()))
-    normalized: provider_cc_normalize_target(target) ?? return Err(ProviderError.Unsupported(err.message()))
+    provider_cc_ensure_real_directory(hangar) !! return Err(ProviderError.BadOutput(err.message()))
+    normalized: provider_cc_normalize_target(target) !! return Err(ProviderError.Unsupported(err.message()))
     lock_dir: files.join(hangar, "{STORE_BUILD_SCRATCH_DIR}/cc-target")
-    files.create_dir_all(lock_dir) ?? return Err(ProviderError.BadOutput("create C toolchain target lock directory: {err}"))
-    _held: files.lock(files.join(lock_dir, "{CC_TOOLCHAIN_PACKAGE}-{normalized}.lock")) ?? return Err(ProviderError.BadOutput("lock C toolchain target `{normalized}`: {err}"))
+    files.create_dir_all(lock_dir) !! return Err(ProviderError.BadOutput("create C toolchain target lock directory: {err}"))
+    _held: files.lock(files.join(lock_dir, "{CC_TOOLCHAIN_PACKAGE}-{normalized}.lock")) !! return Err(ProviderError.BadOutput("lock C toolchain target `{normalized}`: {err}"))
     if provider_cc_toolchain_resolve_for_target(verification, hangar, target, fixtures != None) == {
         .Ok(descriptor) -> return Ok(descriptor)
         .Err(error) -> {
@@ -351,39 +351,39 @@ cli_cc_resolve_toolchain: fn(verification: StoreVerification, roots: HangarRoots
         allow_local_nix_catalog: false,
     }
     table: SourceTable.empty()
-    realized: provider_realize(verification, spec, table, ctx)
+    realized: provider_realize(verification, spec, table, ctx)!
     if realized.source_state == {
         .Downloaded | .Substituted -> {
-            store_record_realized_mode(verification, roots, realized) ?? return Err(ProviderError.BadOutput(err.message()))
+            store_record_realized_mode(verification, roots, realized) !! return Err(ProviderError.BadOutput(err.message()))
         }
         .Built | .Cached -> {}
     }
-    provider_cc_toolchain_resolve_for_target(verification, hangar, target, fixtures != None) ?? return Err(ProviderError.BadOutput(err.message()))
+    provider_cc_toolchain_resolve_for_target(verification, hangar, target, fixtures != None) !! return Err(ProviderError.BadOutput(err.message()))
 }
 
 // `raw` resolved against `base_root`, kept inside `allowed_root`, free of
 // existing symlinks, and returned relative to `output_root`.
 cli_cc_normalize_scoped_path: fn(raw: String, allowed_root: String, base_root: String, output_root: String, label: String) -[FS]> String CLIToolError! {
-    candidate: cli_cc_absolutize_lexically(base_root, raw, label)
+    candidate: cli_cc_absolutize_lexically(base_root, raw, label)!
     if !cli_cc_path_starts_with(candidate, allowed_root) {
         return Err(CLIToolError.new("{label} path {raw} must stay inside {allowed_root}"))
     }
-    cli_cc_reject_existing_symlinks(allowed_root, candidate, label)
+    cli_cc_reject_existing_symlinks(allowed_root, candidate, label)!
     relative_parts: cli_cc_path_strip_prefix(candidate, output_root) ?? return Err(CLIToolError.new("{label} path {raw} is outside the project root"))
     relative: relative_parts.join("/")
-    cli_cc_validate_relative_path(relative, label)
+    cli_cc_validate_relative_path(relative, label)!
     Ok(relative)
 }
 
 cli_cc_normalize_working_path: fn(raw: String, project_root: String, working_dir: String, label: String) -[FS]> String CLIToolError! {
-    cli_cc_normalize_scoped_path(raw, project_root, working_dir, project_root, label)
+    cli_cc_normalize_scoped_path(raw, project_root, working_dir, project_root, label)!
 }
 
 // An output path inside the build root, relative to the project root. A
 // relative path resolves against the explicit build root when one is given.
 cli_cc_normalize_output_path: fn(raw: String, project_root: String, build_root: String, working_dir: String, explicit_build_root: Bool, label: String) -[FS]> String CLIToolError! {
     base: if explicit_build_root -> build_root else -> working_dir
-    cli_cc_normalize_scoped_path(raw, build_root, base, project_root, label)
+    cli_cc_normalize_scoped_path(raw, build_root, base, project_root, label)!
 }
 
 // Rewrite an option operand, keeping an attached option prefix (`-oout.o`).
@@ -395,17 +395,17 @@ cli_cc_replace_option_operand: fn(argument: String, option: String, value: Strin
 }
 
 cli_cc_resolve_project_root: fn(options: DriverOptions) -[FS, Env]> String CLIToolError! {
-    cwd: sys.current_dir() ?? return Err(CLIToolError.new("could not determine the current directory: {err}"))
-    current: files.canonicalize(cwd) ?? return Err(CLIToolError.new("could not canonicalize the current directory: {err}"))
+    cwd: sys.current_dir() !! return Err(CLIToolError.new("could not determine the current directory: {err}"))
+    current: files.canonicalize(cwd) !! return Err(CLIToolError.new("could not canonicalize the current directory: {err}"))
     raw: options.project_root ?? current
-    path: cli_cc_absolutize_lexically(current, raw, "project root")
-    cli_cc_canonical_real_directory(path, "project root")
+    path: cli_cc_absolutize_lexically(current, raw, "project root")!
+    cli_cc_canonical_real_directory(path, "project root")!
 }
 
 cli_cc_resolve_build_root: fn(project_root: String, options: DriverOptions) -[FS, Env]> String CLIToolError! {
     raw: options.build_root ?? return Ok(project_root)
-    path: cli_cc_absolutize_lexically(options.working_dir, raw, "build root")
-    canonical: cli_cc_canonical_real_directory(path, "build root")
+    path: cli_cc_absolutize_lexically(options.working_dir, raw, "build root")!
+    canonical: cli_cc_canonical_real_directory(path, "build root")!
     if !cli_cc_path_starts_with(canonical, project_root) {
         return Err(CLIToolError.new("build root {canonical} must be inside project root {project_root}"))
     }
@@ -414,8 +414,8 @@ cli_cc_resolve_build_root: fn(project_root: String, options: DriverOptions) -[FS
 
 // A source operand as a project-relative path to an existing regular file.
 cli_cc_validate_source: fn(root: String, working_dir: String, raw: String) -[FS]> String CLIToolError! {
-    source: cli_cc_normalize_working_path(raw, root, working_dir, "source")
-    metadata: files.stat(files.join(root, source)) ?? return Err(CLIToolError.new("source {source} is unavailable: {err}"))
+    source: cli_cc_normalize_working_path(raw, root, working_dir, "source")!
+    metadata: files.stat(files.join(root, source)) !! return Err(CLIToolError.new("source {source} is unavailable: {err}"))
     if metadata.is_symlink || !metadata.is_file {
         return Err(CLIToolError.new("source {source} is not a regular file"))
     }
@@ -443,7 +443,7 @@ CcProjectInputError: struct {
 // and the explicit build root, in name order, within the input bounds.
 cli_cc_collect_project_inputs: fn(root: String, excluded: [String], ignored_root: String?) -[FS]> [String] CcProjectInputError! {
     ^walk: CcProjectInputWalk{root: root, excluded: excluded, ignored_root: ignored_root, inputs: [String]{}, bytes: 0}
-    walk.visit(root)
+    walk.visit(root)!
     Ok(walk.inputs)
 }
 
@@ -455,13 +455,13 @@ CcProjectInputWalk: struct {
     bytes: Int,
 
     visit: fn(^self, directory: String) -[FS]> CcProjectInputError! {
-        ^entries: files.list_dir(directory) ?? return Err(CcProjectInputError.unreadable("read project inputs in `{directory}`: {err}"))
+        ^entries: files.list_dir(directory) !! return Err(CcProjectInputError.unreadable("read project inputs in `{directory}`: {err}"))
         entries.sort_by(fn(left: files.DirEntry, right: files.DirEntry) { left.name <=> right.name })
         loop entry in entries {
             path: entry.path
             relative_parts: cli_cc_path_strip_prefix(path, self.root) ?? return Err(CcProjectInputError.unreadable("project input `{path}` escaped the project root"))
             relative: relative_parts.join("/")
-            metadata: files.stat(path) ?? return Err(CcProjectInputError.unreadable("inspect project input `{relative}`: {err}"))
+            metadata: files.stat(path) !! return Err(CcProjectInputError.unreadable("inspect project input `{relative}`: {err}"))
             if metadata.is_symlink -> skip
             if metadata.is_dir {
                 if (self.ignored_root ?? "") == path -> skip
@@ -469,7 +469,7 @@ CcProjectInputWalk: struct {
                     ".git" | ".jet" | "target" | "build" | "CMakeFiles" -> skip
                     else -> {}
                 }
-                self.visit(path)
+                self.visit(path)!
                 skip
             }
             if !metadata.is_file || self.excluded.contains(relative) -> skip
@@ -493,18 +493,18 @@ cli_cc_mark_link_outputs_executable: fn(project_root: String, outputs: [String])
     loop output in outputs {
         path: files.join(project_root, output)
         if sys.is_windows() {
-            metadata: files.stat(path) ?? return Err(CLIToolError.new("inspect link output `{output}`: {err}"))
+            metadata: files.stat(path) !! return Err(CLIToolError.new("inspect link output `{output}`: {err}"))
             if metadata.is_symlink || !metadata.is_file {
                 return Err(CLIToolError.new("link output `{output}` is not a regular file"))
             }
             skip
         }
-        reader: files.open(path, links: .Refuse) ?? return Err(CLIToolError.new("open link output `{output}`: {err}"))
-        metadata: reader.stat() ?? return Err(CLIToolError.new("inspect link output `{output}`: {err}"))
+        reader: files.open(path, links: .Refuse) !! return Err(CLIToolError.new("open link output `{output}`: {err}"))
+        metadata: reader.stat() !! return Err(CLIToolError.new("inspect link output `{output}`: {err}"))
         if !metadata.is_file {
             return Err(CLIToolError.new("link output `{output}` is not a regular file"))
         }
-        files.set_mode(path, (metadata.mode) | 0o111) ?? return Err(CLIToolError.new("set executable mode on link output `{output}`: {err}"))
+        files.set_mode(path, (metadata.mode) | 0o111) !! return Err(CLIToolError.new("set executable mode on link output `{output}`: {err}"))
     }
 }
 

@@ -59,12 +59,12 @@ ServicesVerb: enum {
 // Values stay inside the secrets store and are dropped immediately;
 // composition is installed as a names/template plan, never as a vault row.
 cli_validate_declared_secrets: fn(theme: Theme, project_dir: String, specs: [SecretSpec], active_environment: String?) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> CLIError! {
-    cli_validate_declared_secrets_with_reuse(theme, project_dir, specs, active_environment, false)
+    cli_validate_declared_secrets_with_reuse(theme, project_dir, specs, active_environment, false)!
 }
 
 cli_validate_declared_secrets_with_reuse: fn(theme: Theme, project_dir: String, specs: [SecretSpec], active_environment: String?, reuse_verified_store: Bool) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> CLIError! {
     environment: active_environment ?? "dynamic"
-    trust_secrets_write_runtime_plan(project_dir, specs) ?? {
+    trust_secrets_write_runtime_plan(project_dir, specs) !! {
         theme.error("couldn't install the secret read plan", err.message(), "fix the project `.jet` directory and try activation again.")
         return Err(CLIError.Reported(EXIT_USAGE))
     }
@@ -76,7 +76,7 @@ cli_validate_declared_secrets_with_reuse: fn(theme: Theme, project_dir: String, 
         ^missing: String?{None}
         if !reuse_verified_store {
             ^visiting: [String]{}
-            if cli_secret_activation_missing(project_dir, spec, specs, visiting) == {
+            if cli_secret_activation_missing(project_dir, spec, specs, ^visiting) == {
                 .Val(name) -> { missing = Val(name) }
                 .None -> {}
                 .Err(error) -> {
@@ -94,7 +94,7 @@ cli_validate_declared_secrets_with_reuse: fn(theme: Theme, project_dir: String, 
         }
         if spec.rotation == {
             .MaxAge(seconds) -> {
-                cli_check_secret_rotation(theme, project_dir, spec, environment, seconds)
+                cli_check_secret_rotation(theme, project_dir, spec, environment, seconds)!
             }
             .Unset -> {}
         }
@@ -146,7 +146,7 @@ cli_secret_activation_missing: fn(project_dir: String, spec: SecretSpec, specs: 
                     _: visiting.pop()
                     return Ok(Val(input))
                 }
-                nested: cli_secret_activation_missing(project_dir, found, specs, visiting)
+                nested: cli_secret_activation_missing(project_dir, found, specs, ^visiting)!
                 if nested != None {
                     _: visiting.pop()
                     return Ok(nested)
@@ -165,7 +165,7 @@ cli_service_before_start: fn(verification: StoreVerification, cache: ^WorkspaceD
         theme.error_coded("E1262", "service `{svc.name}` has a field Jet doesn't recognize: `{field}`", SERVICES_UNKNOWN_FIELD_WHY, SERVICES_UNKNOWN_FIELD_FIX)
         return Err(ServicesError{message: "service `{svc.name}` has an unsupported field"})
     }
-    if !cli_run_before_start_jobs(verification, cache, theme, parsed, roots, project_dir, entry, svc) {
+    if !cli_run_before_start_jobs(verification, ^cache, theme, parsed, roots, project_dir, entry, svc) {
         return Err(ServicesError{message: "before_start task for service `{svc.name}` failed"})
     }
 }
@@ -186,7 +186,7 @@ cli_report_service_start_error: fn(theme: Theme, title: String, error: String) -
 cli_run_before_start_jobs: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed, roots: HangarRoots, project_dir: String, entry: String, service: DevServicePlan) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Bool Never! {
     loop job in service.before_start {
         job_parsed: CLIParsed{flags: parsed.flags, positional: [String]{job.copy()}, command: None}
-        code: cli_run_project_job(verification, cache, theme, job_parsed, roots, project_dir, entry, job)
+        code: cli_run_project_job(verification, ^cache, theme, job_parsed, roots, project_dir, entry, job)
         if code != 0 {
             theme.error("service `{service.name}` prerequisite job `{job}` failed", "the service was not started because its declared finite job did not complete.", "fix the job, then run the service again.")
             return false
@@ -208,18 +208,18 @@ LifecycleHookMode: struct {
 // commands and services. The normal short form names a checked `#Job fn`;
 // only an explicit record command uses the expert trust-gated hook escape.
 cli_run_lifecycle_hooks: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed, roots: HangarRoots, project_dir: String, entry: String, env: ^ShellEnv, hooks: [HookSpec], phase: String) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> CLIError! {
-    cli_run_lifecycle_hooks_with_mode(verification, cache, theme, parsed, roots, project_dir, entry, env, hooks, phase, LifecycleHookMode{clean: false, strict: false, silent: false})
+    cli_run_lifecycle_hooks_with_mode(verification, ^cache, theme, parsed, roots, project_dir, entry, ^env, hooks, phase, LifecycleHookMode{clean: false, strict: false, silent: false})!
 }
 
 // Shell activation: job stdout must not corrupt the generated export script.
 cli_run_lifecycle_hooks_silent: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed, roots: HangarRoots, project_dir: String, entry: String, env: ^ShellEnv, hooks: [HookSpec], phase: String) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> CLIError! {
-    cli_run_lifecycle_hooks_with_mode(verification, cache, theme, parsed, roots, project_dir, entry, env, hooks, phase, LifecycleHookMode{clean: false, strict: false, silent: true})
+    cli_run_lifecycle_hooks_with_mode(verification, ^cache, theme, parsed, roots, project_dir, entry, ^env, hooks, phase, LifecycleHookMode{clean: false, strict: false, silent: true})!
 }
 
 // `jet env test`: only the declared environment is visible, so a check cannot
 // pass because a host variable or host-installed executable leaked in.
 cli_run_lifecycle_hooks_clean: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed, roots: HangarRoots, project_dir: String, entry: String, env: ^ShellEnv, hooks: [HookSpec], phase: String) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> CLIError! {
-    cli_run_lifecycle_hooks_with_mode(verification, cache, theme, parsed, roots, project_dir, entry, env, hooks, phase, LifecycleHookMode{clean: true, strict: true, silent: true})
+    cli_run_lifecycle_hooks_with_mode(verification, ^cache, theme, parsed, roots, project_dir, entry, ^env, hooks, phase, LifecycleHookMode{clean: true, strict: true, silent: true})!
 }
 
 cli_run_lifecycle_hooks_with_mode: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed, roots: HangarRoots, project_dir: String, entry: String, env: ^ShellEnv, hooks: [HookSpec], phase: String, mode: LifecycleHookMode) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> CLIError! {
@@ -227,14 +227,14 @@ cli_run_lifecycle_hooks_with_mode: fn(verification: StoreVerification, cache: ^W
         if hook.action == {
             .Task(job) -> {
                 job_parsed: CLIParsed{flags: parsed.flags, positional: [String]{job.copy()}, command: None}
-                code: cli_run_project_job_with_mode(verification, cache, theme, job_parsed, roots, project_dir, entry, job, mode.clean, mode.silent)
+                code: cli_run_project_job_with_mode(verification, ^cache, theme, job_parsed, roots, project_dir, entry, job, mode.clean, mode.silent)
                 if code != 0 {
                     theme.error("lifecycle {phase} job `{job}` failed", "the job returned exit code {code}", "fix the job or remove it from the environment lifecycle.")
                     return Err(CLIError.Reported(code))
                 }
             }
             .Command(command) -> {
-                cli_run_lifecycle_command(theme, project_dir, env, hook, command, phase, mode)
+                cli_run_lifecycle_command(theme, project_dir, ^env, hook, command, phase, mode)!
             }
         }
     }
@@ -254,11 +254,11 @@ cli_run_lifecycle_command: fn(theme: Theme, project_dir: String, env: ^ShellEnv,
         theme.error("lifecycle {phase} hook '{hook.name}' has an unsafe cwd", "hook working directories must stay inside the project", "use a project-relative path without `..`.")
         return Err(CLIError.Reported(EXIT_USAGE))
     }
-    project_root: files.canonicalize(project_dir) ?? {
+    project_root: files.canonicalize(project_dir) !! {
         theme.error("couldn't resolve lifecycle {phase} hook '{hook.name}' project root", "{err}", "run the hook from an existing project directory.")
         return Err(CLIError.Reported(EXIT_USAGE))
     }
-    cwd: files.canonicalize(requested) ?? {
+    cwd: files.canonicalize(requested) !! {
         theme.error("lifecycle {phase} hook '{hook.name}' has an unusable cwd", "{err}", "use an existing project-relative directory.")
         return Err(CLIError.Reported(EXIT_USAGE))
     }
@@ -267,11 +267,11 @@ cli_run_lifecycle_command: fn(theme: Theme, project_dir: String, env: ^ShellEnv,
         return Err(CLIError.Reported(EXIT_USAGE))
     }
     ^spec: process.shell(command).cwd(cwd).stdout(.Capture).stderr(.Capture)
-    spec = env.apply_in_mode(spec, mode.clean) ?? {
+    spec = env.apply_in_mode(spec, mode.clean) !! {
         theme.error("couldn't run {phase} hook '{hook.name}'", err.message(), "re-realize the leased packages, then run the hook again.")
         return Err(CLIError.Reported(EXIT_USAGE))
     }
-    receipt: spec.run() ?? {
+    receipt: spec.run() !! {
         theme.error("couldn't run {phase} hook '{hook.name}'", "{err}", "check the hook command and its working directory.")
         return Err(CLIError.Reported(EXIT_USAGE))
     }
@@ -308,7 +308,7 @@ cli_service_health_timeout: fn() -[Env]> time.Duration Never! {
 // The dependency-closed start order for one named service, or every
 // declared service in dependency order.
 cli_selected_service_order: fn(services: [DevServicePlan], name: String?) -> [Int] ServicesError! {
-    order: services_dependency_order(services)
+    order: services_dependency_order(services)!
     wanted: name ?? return Ok(order)
     ^target: -1
     loop index in 0..<services.len() {
@@ -364,7 +364,7 @@ cli_cmd_services: fn(verification: StoreVerification, theme: Theme, parsed: CLIP
         return EXIT_USAGE
     }
     name: parsed.positional.get(1)
-    plan: cli_load_project_plan_with_selections(cache, theme, parsed.flags.preset, parsed.flags.environment) ?? return cli_exit_for(theme, err)
+    plan: cli_load_project_plan_with_selections(^cache, theme, parsed.flags.preset, parsed.flags.environment) !! return cli_exit_for(theme, err)
     // Every service state and lifecycle operation stays anchored at the plan's
     // owning env.jet when the command runs below it.
     project_dir: plan.project_root
@@ -374,7 +374,7 @@ cli_cmd_services: fn(verification: StoreVerification, theme: Theme, parsed: CLIP
             if trust_gate_with_environment(theme, trust_store_path(), project_dir, plan.refs, plan.table, plan.secrets, plan.environment, parsed.flags.trust) == .Val(code) {
                 return code
             }
-            cli_validate_declared_secrets(theme, project_dir, plan.secrets, plan.environment.active_environment) ?? return cli_exit_for(theme, err)
+            cli_validate_declared_secrets(theme, project_dir, plan.secrets, plan.environment.active_environment) !! return cli_exit_for(theme, err)
         }
     }
     ^targets: [DevServicePlan]{}
@@ -402,12 +402,12 @@ cli_cmd_services: fn(verification: StoreVerification, theme: Theme, parsed: CLIP
     }
     if known == {
         .Logs -> cli_services_logs(theme, project_dir, name)
-        .Up -> cli_services_up(verification, cache, theme, parsed, plan, name)
-        .Restart -> cli_services_restart(verification, cache, theme, parsed, plan, name)
+        .Up -> cli_services_up(verification, ^cache, theme, parsed, plan, name)
+        .Restart -> cli_services_restart(verification, ^cache, theme, parsed, plan, name)
         .Down -> cli_services_down(theme, plan, name)
         .Health -> cli_services_health(verification, theme, parsed, plan, targets)
         .Wait -> cli_services_wait(verification, theme, parsed, plan, name)
-        .Watch -> cli_services_watch(verification, cache, theme, parsed, plan, name)
+        .Watch -> cli_services_watch(verification, ^cache, theme, parsed, plan, name)
     }
 }
 
@@ -425,11 +425,11 @@ cli_services_up: fn(verification: StoreVerification, cache: ^WorkspaceDeclaratio
     project_dir: plan.project_root
     roots: pkg_resolve_roots()
     if roots.dev_mode -> theme.detail(theme.gray("user-owned hangar active"))
-    ^env: cli_compose_env(verification, theme, roots, parsed.flags, plan) ?? return cli_exit_for(theme, err)
+    ^env: cli_compose_env(verification, theme, roots, parsed.flags, plan) !! return cli_exit_for(theme, err)
     order: cli_services_order_or_report(theme, plan.dev_services, name, SERVICES_ORDER_FIX_DECLARE) ?? return EXIT_USAGE
     entry: cli_find_project_entry(project_dir)
-    before_start: fn(svc: DevServicePlan) { cli_service_before_start(verification, cache, theme, parsed, roots, project_dir, entry, svc) }
-    started: services_up_ordered_with(ServiceHost.Platform, project_dir, env, plan.dev_services, order, cli_service_health_timeout(), before_start) ?? {
+    before_start: fn(svc: DevServicePlan) { cli_service_before_start(verification, ^cache, theme, parsed, roots, project_dir, entry, svc)! }
+    started: services_up_ordered_with(ServiceHost.Platform, project_dir, ^env, plan.dev_services, order, cli_service_health_timeout(), before_start) !! {
         cli_report_service_start_error(theme, "couldn't start services", err.message)
         return EXIT_USAGE
     }
@@ -440,11 +440,11 @@ cli_services_up: fn(verification: StoreVerification, cache: ^WorkspaceDeclaratio
 cli_services_restart: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed, plan: RunPlan, name: String?) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Int Never! {
     project_dir: plan.project_root
     roots: pkg_resolve_roots()
-    ^env: cli_compose_env(verification, theme, roots, parsed.flags, plan) ?? return cli_exit_for(theme, err)
+    ^env: cli_compose_env(verification, theme, roots, parsed.flags, plan) !! return cli_exit_for(theme, err)
     order: cli_services_order_or_report(theme, plan.dev_services, name, SERVICES_ORDER_FIX_CYCLES) ?? return EXIT_USAGE
     entry: cli_find_project_entry(project_dir)
-    before_start: fn(svc: DevServicePlan) { cli_service_before_start(verification, cache, theme, parsed, roots, project_dir, entry, svc) }
-    restarted: services_restart_ordered_with(ServiceHost.Platform, project_dir, env, plan.dev_services, order, cli_service_health_timeout(), before_start) ?? {
+    before_start: fn(svc: DevServicePlan) { cli_service_before_start(verification, ^cache, theme, parsed, roots, project_dir, entry, svc)! }
+    restarted: services_restart_ordered_with(ServiceHost.Platform, project_dir, ^env, plan.dev_services, order, cli_service_health_timeout(), before_start) !! {
         theme.error("couldn't restart services", err.message, "check the service logs, readiness declarations, and restart policy.")
         return EXIT_USAGE
     }
@@ -454,7 +454,7 @@ cli_services_restart: fn(verification: StoreVerification, cache: ^WorkspaceDecla
 
 cli_services_down: fn(theme: Theme, plan: RunPlan, name: String?) -[IO, FS, Env, Exec, Time, Time.Wait, Rand]> Int Never! {
     order: cli_services_order_or_report(theme, plan.dev_services, name, SERVICES_ORDER_FIX_DECLARE) ?? return EXIT_USAGE
-    services_down_ordered(ServiceHost.Platform, plan.project_root, plan.dev_services, order) ?? {
+    services_down_ordered(ServiceHost.Platform, plan.project_root, plan.dev_services, order) !! {
         theme.error("couldn't stop services", err.message, "inspect the service logs and state.")
         return EXIT_USAGE
     }
@@ -480,12 +480,12 @@ cli_service_health_label: fn(health: ServiceHealth, json: Bool) -> {label: Strin
 cli_services_health: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed, plan: RunPlan, targets: [DevServicePlan]) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Int Never! {
     project_dir: plan.project_root
     roots: pkg_resolve_roots()
-    ^env: cli_compose_env(verification, theme, roots, parsed.flags, plan) ?? return cli_exit_for(theme, err)
+    ^env: cli_compose_env(verification, theme, roots, parsed.flags, plan) !! return cli_exit_for(theme, err)
     ^all_healthy: true
     if parsed.flags.json {
         ^records: [Dyn]{}
         loop svc in targets {
-            state: cli_service_health_label(services_health_one(project_dir, env, svc), true)
+            state: cli_service_health_label(services_health_one(project_dir, ^env, svc), true)
             all_healthy = all_healthy && state.healthy
             lifecycle: if services_lifecycle_tree(project_dir, svc.name) == {
                 .Val(tree) -> tree
@@ -501,7 +501,7 @@ cli_services_health: fn(verification: StoreVerification, theme: Theme, parsed: C
         return if all_healthy -> EXIT_OK else -> EXIT_USER_ERROR
     }
     loop svc in targets {
-        state: cli_service_health_label(services_health_one(project_dir, env, svc), false)
+        state: cli_service_health_label(services_health_one(project_dir, ^env, svc), false)
         all_healthy = all_healthy && state.healthy
         if state.healthy -> theme.ok("service `{svc.name}`: {state.label}") else {
             theme.error("service `{svc.name}`: {state.label}", "", "")
@@ -513,11 +513,11 @@ cli_services_health: fn(verification: StoreVerification, theme: Theme, parsed: C
 cli_services_wait: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed, plan: RunPlan, name: String?) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Int Never! {
     project_dir: plan.project_root
     roots: pkg_resolve_roots()
-    ^env: cli_compose_env(verification, theme, roots, parsed.flags, plan) ?? return cli_exit_for(theme, err)
+    ^env: cli_compose_env(verification, theme, roots, parsed.flags, plan) !! return cli_exit_for(theme, err)
     order: cli_services_order_or_report(theme, plan.dev_services, name, SERVICES_ORDER_FIX_CYCLES) ?? return EXIT_USAGE
     loop index in order {
         svc: plan.dev_services[index]
-        if !services_wait_healthy(project_dir, env, svc, cli_service_health_timeout()) {
+        if !services_wait_healthy(project_dir, ^env, svc, cli_service_health_timeout()) {
             theme.error_coded("E1261", "service `{svc.name}` is not ready", "jet waited for the service's typed readiness contract and it did not pass.", "start it with `jet services up {svc.name}` or inspect its logs.")
             return EXIT_USER_ERROR
         }
@@ -529,11 +529,11 @@ cli_services_wait: fn(verification: StoreVerification, theme: Theme, parsed: CLI
 cli_services_watch: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed, plan: RunPlan, name: String?) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Int Never! {
     project_dir: plan.project_root
     roots: pkg_resolve_roots()
-    ^env: cli_compose_env(verification, theme, roots, parsed.flags, plan) ?? return cli_exit_for(theme, err)
+    ^env: cli_compose_env(verification, theme, roots, parsed.flags, plan) !! return cli_exit_for(theme, err)
     order: cli_services_order_or_report(theme, plan.dev_services, name, SERVICES_ORDER_FIX_CYCLES) ?? return EXIT_USAGE
     entry: cli_find_project_entry(project_dir)
-    before_start: fn(svc: DevServicePlan) { cli_service_before_start(verification, cache, theme, parsed, roots, project_dir, entry, svc) }
-    changed: services_watch_once_ordered_with(ServiceHost.Platform, project_dir, env, plan.dev_services, order, cli_service_health_timeout(), before_start) ?? {
+    before_start: fn(svc: DevServicePlan) { cli_service_before_start(verification, ^cache, theme, parsed, roots, project_dir, entry, svc)! }
+    changed: services_watch_once_ordered_with(ServiceHost.Platform, project_dir, ^env, plan.dev_services, order, cli_service_health_timeout(), before_start) !! {
         theme.error("couldn't watch services", err.message, "declare project-relative files in `watch` and inspect the service lifecycle error.")
         return EXIT_USAGE
     }
@@ -558,7 +558,7 @@ cli_cmd_service_probe: fn(verification: StoreVerification, theme: Theme, parsed:
         return EXIT_USAGE
     }
     name: parsed.positional[0]
-    plan: cli_load_project_plan_with_selections(cache, theme, parsed.flags.preset, parsed.flags.environment) ?? return cli_exit_for(theme, err)
+    plan: cli_load_project_plan_with_selections(^cache, theme, parsed.flags.preset, parsed.flags.environment) !! return cli_exit_for(theme, err)
     ^found: DevServicePlan?{None}
     loop service in plan.dev_services {
         if found == None && service.name == name -> found = Val(service)
@@ -575,10 +575,10 @@ cli_cmd_service_probe: fn(verification: StoreVerification, theme: Theme, parsed:
     if trust_gate_with_environment(theme, trust_store_path(), project_dir, plan.refs, plan.table, plan.secrets, plan.environment, parsed.flags.trust) == .Val(code) {
         return code
     }
-    cli_validate_declared_secrets(theme, project_dir, plan.secrets, plan.environment.active_environment) ?? return cli_exit_for(theme, err)
+    cli_validate_declared_secrets(theme, project_dir, plan.secrets, plan.environment.active_environment) !! return cli_exit_for(theme, err)
     roots: pkg_resolve_roots()
-    ^env: cli_compose_env(verification, theme, roots, parsed.flags, plan) ?? return cli_exit_for(theme, err)
-    samples: services_measure_readiness(ServiceHost.Platform, project_dir, env, service, SERVICES_PROBE_SAMPLES) ?? {
+    ^env: cli_compose_env(verification, theme, roots, parsed.flags, plan) !! return cli_exit_for(theme, err)
+    samples: services_measure_readiness(ServiceHost.Platform, project_dir, ^env, service, SERVICES_PROBE_SAMPLES) !! {
         theme.error("couldn't measure service `{name}`", err.message, "check the service run, shutdown, and readiness declarations.")
         return EXIT_USAGE
     }
@@ -597,5 +597,5 @@ cli_hex_bytes: fn(bytes: [U8]) -> String Never! {
         out.push(digits[code /% 16])
         out.push(digits[code % 16])
     }
-    String.from_bytes(out) ?? ""
+    String.from_bytes(out) !! ""
 }

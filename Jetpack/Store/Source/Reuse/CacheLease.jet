@@ -35,7 +35,7 @@ store_lease_child_fd_path: fn(fd: Int) -> String Never! {
 // NUL cannot occur in a path, argument, or environment value, so a token
 // that `render` did not resolve can never name a file.
 store_lease_token_mark: fn() -> String Never! {
-    String.from_bytes([U8]{U8{0}}) ?? panic("NUL is one UTF-8 byte")
+    String.from_bytes([U8]{U8{0}}) !! panic("NUL is one UTF-8 byte")
 }
 
 // The token standing for the directory reserved at `fd` inside LeaseText.
@@ -170,7 +170,7 @@ LeasedDirectory: struct {
         // receiver would own, and close, the lease's descriptor.
         if self.directory == {
             .Val(directory) -> {
-                passed: directory.pass_to(spec, self.child_fd) ?? return Err(LeaseHandoffError.Pass(err))
+                passed: directory.pass_to(spec, self.child_fd) !! return Err(LeaseHandoffError.Pass(err))
                 binding.fds.push(self.child_fd)
                 Ok(passed)
             }
@@ -181,7 +181,7 @@ LeasedDirectory: struct {
     // Open the regular file `relative` through the held handle.
     open_file: fn(self, relative: String) -> FileReader IOError! {
         if self.directory == {
-            .Val(directory) -> directory.open(relative)
+            .Val(directory) -> directory.open(relative)!
             .None -> Err(store_lease_handle_lost(self.path))
         }
     }
@@ -190,14 +190,14 @@ LeasedDirectory: struct {
     // directory itself.
     stat_entry: fn(self, relative: String) -> Stat IOError! {
         if self.directory == {
-            .Val(directory) -> if relative == "" -> directory.stat() else -> directory.entry_stat(relative)
+            .Val(directory) -> if relative == "" -> directory.stat()! else -> directory.entry_stat(relative)!
             .None -> Err(store_lease_handle_lost(self.path))
         }
     }
 
     read_link: fn(self, relative: String) -> String IOError! {
         if self.directory == {
-            .Val(directory) -> directory.read_link(relative)
+            .Val(directory) -> directory.read_link(relative)!
             .None -> Err(store_lease_handle_lost(self.path))
         }
     }
@@ -206,9 +206,9 @@ LeasedDirectory: struct {
     list: fn(self, relative: String) -> [DirectoryEntry] IOError! {
         if self.directory == {
             .Val(directory) -> {
-                if relative == "" -> return directory.list()
-                nested: directory.open_directory(relative)
-                nested.list()
+                if relative == "" -> return directory.list()!
+                nested: directory.open_directory(relative)!
+                nested.list()!
             }
             .None -> Err(store_lease_handle_lost(self.path))
         }
@@ -218,7 +218,7 @@ LeasedDirectory: struct {
     // can die first: a wrapper's is the mount keeper's /proc root.
     link_entries: fn(self) -> [String] IOError! {
         ^out: [String]{}
-        loop entry in self.list("") -> out.push("{entry.name}\t{self.read_link(entry.name)}")
+        loop entry in self.list("")! -> out.push("{entry.name}\t{self.read_link(entry.name)!}")
         Ok(out)
     }
 }
@@ -276,7 +276,7 @@ NixProjectionBinding: struct {
             .Val(shared) -> {
                 guard: shared.guard_read()
                 if guard.value == {
-                    .Directory(held) -> held.pass_into(spec, binding)
+                    .Directory(held) -> held.pass_into(spec, ^binding)!
                     .File(_) -> Ok(spec)
                 }
             }
@@ -371,15 +371,15 @@ CacheLease: struct {
         ^out: spec
         if sys.family() != "windows" {
             if self.snapshot_dir == {
-                .Val(held) -> { out = held.pass_into(out, binding) }
+                .Val(held) -> { out = held.pass_into(out, ^binding)! }
                 .None -> {}
             }
             if self.wrapper_directory_handle == {
-                .Val(held) -> { out = held.pass_into(out, binding) }
+                .Val(held) -> { out = held.pass_into(out, ^binding)! }
                 .None -> {}
             }
             loop index in 0..<self.nix_projection_bindings.len() {
-                out = self.nix_projection_bindings[index].pass_into(out, binding)
+                out = self.nix_projection_bindings[index].pass_into(out, ^binding)!
             }
             // The lock is lent: the spec duplicates its descriptor and the
             // lease keeps its own.
@@ -441,7 +441,7 @@ CacheLease: struct {
         if files.is_abs(bin) || store_path_components(bin).contains("..") -> return None
         expected: self.parent_shell_root() ?? return None
         bin_path: files.join(expected, bin)
-        bin_info: files.stat(bin_path) ?? return None
+        bin_info: files.stat(bin_path) !! return None
         if bin_info.is_symlink || !bin_info.is_dir -> return None
         if sys.family() != "windows" && (bin_info.mode) & 0o222 != 0 -> return None
         Val(bin_path)
@@ -451,20 +451,20 @@ CacheLease: struct {
     // and immutable: the only root a parent shell may name once this
     // process, and its leases, are gone.
     parent_shell_root: fn(self) -> String? Never! {
-        ^verification: self.verification
+        verification: self.verification
         if self.consumption_status_value != ConsumptionStatus.Consumable || self.expected_digest == "" || self.expected_digest.contains("/") || self.expected_digest.contains("\\") {
             return None
         }
         hangar: files.join(self.store_root, "hangar")
         expected: files.join(files.join(hangar, STORE_OBJECTS_DIR), self.expected_digest)
         if !store_reuse_same_path(self.out, expected) -> return None
-        object_info: files.stat(expected) ?? return None
+        object_info: files.stat(expected) !! return None
         if object_info.is_symlink || !object_info.is_dir -> return None
         if sys.family() != "windows" && (object_info.mode) & 0o222 != 0 -> return None
         seal: files.join(files.join(hangar, STORE_SEALS_DIR), self.expected_digest)
-        sealed: store_check_seal(verification, expected, hangar) ?? return None
+        sealed: store_check_seal(verification, expected, hangar) !! return None
         if sealed != self.expected_digest -> return None
-        seal_info: files.stat(seal) ?? return None
+        seal_info: files.stat(seal) !! return None
         if !seal_info.is_file -> return None
         Val(expected)
     }
@@ -516,7 +516,7 @@ CacheLease: struct {
     original_reference: fn(self) -> String Never! { self.reference }
 
     profile_install_receipt: fn(self) -> ProfileInstallReceipt IOError! {
-        self.validate()
+        self.validate()!
         ^members: [String]{}
         loop executable in self.executables -> members.push(executable.relative)
         members.sort()
@@ -530,26 +530,26 @@ CacheLease: struct {
     // lease, opens the resolved member no-follow and verifies its recorded
     // file identity before streaming).
     copy_profile_executable: fn(^self, member: String, destination: String) -> ProfileExecutableProof IOError! {
-        self.validate()
+        self.validate()!
         index: store_lease_member_index(self.executables, member) ?? return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val("verified receipt lost executable member")}))
         expected_id: self.executables[index].id
         resolved_path: self.executables[index].resolved_path
         if self.executables[index].file.in_place() == {
             .Val(input) -> {
-                if input.stat().id != expected_id {
+                if input.stat()!.id != expected_id {
                     return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val("leased executable member changed")}))
                 }
-                store_reuse_copy_open_profile_file(input, destination)
+                store_reuse_copy_open_profile_file(^input, destination)!
             }
             .None -> {
                 if !self.direct_cas || resolved_path == "" {
                     return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val("verified receipt lost executable member")}))
                 }
-                ^input: files.open(resolved_path, links: .Refuse)
-                if input.stat().id != expected_id {
+                ^input: files.open(resolved_path, links: .Refuse)!
+                if input.stat()!.id != expected_id {
                     return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val("leased executable member changed")}))
                 }
-                store_reuse_copy_open_profile_file(input, destination)
+                store_reuse_copy_open_profile_file(^input, destination)!
             }
         }
     }
@@ -576,12 +576,12 @@ CacheLease: struct {
     executable_for: fn(self, requested: String) -> LeaseText? Never! { self.executable(requested) }
 
     executable_for_command: fn(self, requested: String) -> LeaseText? IOError! {
-        caller_dir: sys.current_dir() ?? "."
-        self.executable_for_command_at(requested, caller_dir)
+        caller_dir: sys.current_dir() !! "."
+        self.executable_for_command_at(requested, caller_dir)!
     }
 
     executable_for_command_at: fn(self, requested: String, caller_dir: String) -> LeaseText? IOError! {
-        self.require_consumable()
+        self.require_consumable()!
         resolved: if files.is_abs(requested) -> requested else -> files.join(caller_dir, requested)
         if self.executable_index_at(requested, resolved) == {
             .Val(index) -> return Ok(self.executable_child_text(index))
@@ -614,21 +614,21 @@ CacheLease: struct {
     // checked against its recorded file identity); None when it names no
     // member of this lease.
     executable_digest_for_command: fn(^self, requested: String) -> String? IOError! {
-        if self.executable_for_command(requested) == None -> return Ok(None)
-        self.validate()
-        caller_dir: sys.current_dir() ?? "."
+        if self.executable_for_command(requested)! == None -> return Ok(None)
+        self.validate()!
+        caller_dir: sys.current_dir() !! "."
         resolved: if files.is_abs(requested) -> requested else -> files.join(caller_dir, requested)
         index: self.executable_index_at(requested, resolved) ?? return Ok(None)
         expected_id: self.executables[index].id
         resolved_path: self.executables[index].resolved_path
         if self.executables[index].file.in_place() == {
-            .Val(input) -> store_lease_hash_open_executable(input, expected_id)
+            .Val(input) -> store_lease_hash_open_executable(^input, expected_id)!
             .None -> {
                 if !self.direct_cas || resolved_path == "" {
                     return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val("verified receipt lost executable member")}))
                 }
-                ^input: files.open(resolved_path, links: .Refuse)
-                store_lease_hash_open_executable(input, expected_id)
+                ^input: files.open(resolved_path, links: .Refuse)!
+                store_lease_hash_open_executable(^input, expected_id)!
             }
         }
     }
@@ -662,7 +662,7 @@ CacheLease: struct {
     // canonical source of a root no directory handle holds. Anything outside
     // every leased output is refused.
     child_path: fn(self, path: String) -> LeaseText IOError! {
-        self.validate()
+        self.validate()!
         leased: store_lease_output_for(self.leased_output_roots, path) ?? return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val("consumer path `{path}` escapes leased output `{self.out}`")}))
         if store_path_components(leased.relative).contains("..") {
             return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val("leased consumer path contains parent traversal")}))
@@ -682,49 +682,49 @@ CacheLease: struct {
     // A fresh read handle on the regular file `relative` in the primary
     // output, opened through the held output directory.
     open_output: fn(self, relative: String) -> FileReader IOError! {
-        self.require_consumable()
+        self.require_consumable()!
         if self.snapshot_dir == {
-            .Val(held) -> held.open_file(relative)
+            .Val(held) -> held.open_file(relative)!
             .None -> Err(store_lease_handle_lost(self.snapshot_root))
         }
     }
 
     // The text of the regular file `relative` in the primary output.
     read_output: fn(self, relative: String) -> String IOError! {
-        ^input: self.open_output(relative)
+        ^input: self.open_output(relative)!
         ^bytes: [U8]{}
         loop {
-            chunk: input.read_bytes(65536)
+            chunk: input.read_bytes(65536)!
             if chunk.len() == 0 -> break
             bytes.extend(chunk)
         }
-        text: String.from_bytes(bytes) ?? return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val("leased output member `{relative}` is not UTF-8")}))
+        text: String.from_bytes(bytes) !! return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val("leased output member `{relative}` is not UTF-8")}))
         Ok(text)
     }
 
     // Describe `relative` in the primary output without following a final
     // link; "" is the output root.
     output_entry: fn(self, relative: String) -> Stat IOError! {
-        self.require_consumable()
+        self.require_consumable()!
         if self.snapshot_dir == {
-            .Val(held) -> held.stat_entry(relative)
+            .Val(held) -> held.stat_entry(relative)!
             .None -> Err(store_lease_handle_lost(self.snapshot_root))
         }
     }
 
     // The entries of `relative` in the primary output; "" lists the root.
     list_output: fn(self, relative: String) -> [DirectoryEntry] IOError! {
-        self.require_consumable()
+        self.require_consumable()!
         if self.snapshot_dir == {
-            .Val(held) -> held.list(relative)
+            .Val(held) -> held.list(relative)!
             .None -> Err(store_lease_handle_lost(self.snapshot_root))
         }
     }
 
     read_output_link: fn(self, relative: String) -> String IOError! {
-        self.require_consumable()
+        self.require_consumable()!
         if self.snapshot_dir == {
-            .Val(held) -> held.read_link(relative)
+            .Val(held) -> held.read_link(relative)!
             .None -> Err(store_lease_handle_lost(self.snapshot_root))
         }
     }
@@ -732,13 +732,13 @@ CacheLease: struct {
     // Revalidate immediately before handing paths to a child consumer. The
     // archive reader uses no-follow handles and rejects concurrent mutation.
     validate: fn(self) IOError! {
-        self.require_consumable()
+        self.require_consumable()!
         if self.direct_cas {
             expected: files.join(files.join(files.join(self.store_root, "hangar"), STORE_OBJECTS_DIR), self.expected_digest)
             if !store_reuse_same_path(self.snapshot_root, expected) {
                 return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val("direct CAS lease does not name its digest path")}))
             }
-            info: files.stat(self.snapshot_root)
+            info: files.stat(self.snapshot_root)!
             if info.is_symlink || !info.is_dir {
                 return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val("direct CAS lease root is not a real directory")}))
             }
@@ -752,22 +752,22 @@ CacheLease: struct {
             }
         } else {
             if self.protocol_lease_id != "" {
-                protocol: ExecutableLeaseProtocol.open(self.store_root)
-                protocol.validate_snapshot(self.protocol_lease_id, self.protocol_generation, self.protocol_owner_scope, self.snapshot_root, self.expected_digest)
+                protocol: ExecutableLeaseProtocol.open(self.store_root)!
+                protocol.validate_snapshot(self.protocol_lease_id, self.protocol_generation, self.protocol_owner_scope, self.snapshot_root, self.expected_digest)!
             }
-            actual: pkg_try_output_hash_of(self.snapshot_root) ?? return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val(err.message())}))
+            actual: pkg_try_output_hash_of(self.snapshot_root) !! return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val(err.message())}))
             if actual != self.expected_digest {
                 return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val("leased output changed: expected {self.expected_digest}, got {actual}")}))
             }
         }
         if sys.name() == "linux" {
-            loop binding in self.nix_projection_bindings -> self.validate_binding(binding)
+            loop binding in self.nix_projection_bindings -> self.validate_binding(binding)!
             if self.wrapper_directory_handle == {
                 .Val(wrapper) -> {
                     bin: self.bin_relative ?? return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val("lease executable wrappers have no bin directory")}))
                     at: self.bin_output_index ?? return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val("lease executable wrappers have no bin root")}))
                     root_fd: self.leased_output_roots[at].child_fd ?? return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val("lease executable wrappers have no held bin root")}))
-                    store_lease_validate_wrappers(wrapper.link_entries(), root_fd, bin, self.executables)
+                    store_lease_validate_wrappers(wrapper.link_entries()!, root_fd, bin, self.executables)!
                 }
                 .None -> {}
             }
@@ -775,8 +775,8 @@ CacheLease: struct {
     }
 
     validate_binding: fn(self, binding: NixProjectionBinding) IOError! {
-        ^verification: self.verification
-        info: files.stat(binding.source)
+        verification: self.verification
+        info: files.stat(binding.source)!
         if !info.is_symlink && !info.is_dir && !info.is_file {
             return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val("Nix projection source `{binding.source}` is not a regular node")}))
         }
@@ -797,7 +797,7 @@ CacheLease: struct {
                 if !info.is_symlink {
                     return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val("Nix projection source `{binding.source}` changed while leased")}))
                 }
-                current: files.read_link(binding.source)
+                current: files.read_link(binding.source)!
                 if current != target {
                     return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val("Nix projection source `{binding.source}` changed while leased")}))
                 }
@@ -818,7 +818,7 @@ CacheLease: struct {
             return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val("Nix projection `{binding.logical}` does not use its canonical Hangar object")}))
         }
         if !self.direct_cas {
-            actual: store_verified_output_hash_persistent(verification, binding.source, Val(hangar), false) ?? return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val(err.message())}))
+            actual: store_verified_output_hash_persistent(verification, binding.source, Val(hangar), false) !! return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val(err.message())}))
             if actual != binding.digest {
                 return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val("Nix projection `{binding.logical}` changed: expected {binding.digest}, got {actual}")}))
             }
@@ -872,7 +872,7 @@ CacheLease: struct {
         if !removed || lease.protocol_lease_id == "" || lease.protocol_owner_lock == None {
             return
         }
-        protocol: ExecutableLeaseProtocol.open(lease.store_root) ?? return
+        protocol: ExecutableLeaseProtocol.open(lease.store_root) !! return
         released: if protocol.release(lease.protocol_lease_id, lease.protocol_generation, lease.protocol_owner_scope) == {
             .Ok(_) -> true
             .Err(_) -> false
@@ -888,13 +888,13 @@ CacheLease: struct {
 }
 
 store_lease_hash_open_executable: fn(input: ^FileReader, expected_id: FileID) -> String? IOError! {
-    if input.stat().id != expected_id {
+    if input.stat()!.id != expected_id {
         return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val("leased executable member changed")}))
     }
-    input.seek(0)
+    input.seek(0)!
     ^hasher: StreamingSHA256.new()
     loop {
-        chunk: input.read_bytes(65536)
+        chunk: input.read_bytes(65536)!
         if chunk.len() == 0 -> break
         hasher.update(chunk)
     }

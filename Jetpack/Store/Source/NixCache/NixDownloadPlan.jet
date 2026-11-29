@@ -63,13 +63,13 @@ store_nix_take_wave: fn(queue: ^Rank<String>, limit: Int) -> [String] Never! {
 // NAR. Each wave is walked in sorted order, so results and first failures are
 // deterministic.
 store_plan_nix_downloads: fn(verification: StoreVerification, roots: HangarRoots, store_paths: [String], offline: Bool, progress: ProgressHandle?) -[IO, FS, Net, Env, Time, Time.Wait]> NixDownloadPlan NixCacheError! {
-    endpoint: NixCacheEndpoint.from_roots(roots)
+    endpoint: NixCacheEndpoint.from_roots(roots)!
     ^store_dir: "/nix/store"
     ^cache_info_loaded: offline
-    existing_entries: store_nix_entries_by_store_path(store_list_checked(verification, roots) ?? return Err(store_nix_store_error(err)))
+    existing_entries: store_nix_entries_by_store_path(store_list_checked(verification, roots) !! return Err(store_nix_store_error(err)))
     ^queue: Rank<String>.new()
     loop store_path in store_paths {
-        store_nix_validate_store_path(store_path, store_dir)
+        store_nix_validate_store_path(store_path, store_dir)!
         queue.add(store_path.copy())
     }
     ^scheduled: queue.copy()
@@ -80,14 +80,14 @@ store_plan_nix_downloads: fn(verification: StoreVerification, roots: HangarRoots
     store_nix_progress_objects(progress, 0, scheduled.len())
 
     loop queue.len() > 0 {
-        wave: store_nix_take_wave(queue, STORE_NIX_MAX_PARALLEL_METADATA_FETCHES)
+        wave: store_nix_take_wave(^queue, STORE_NIX_MAX_PARALLEL_METADATA_FETCHES)
         ^pending: [String]{}
         loop store_path in wave {
-            if store_nix_existing_object(verification, roots, existing_entries, store_path, store_dir) == {
+            if store_nix_existing_object(verification, roots, existing_entries, store_path, store_dir)! == {
                 .Val(existing) -> {
-                    plan.cached = store_nix_checked_add(plan.cached, 1, "Nix closure cached package count overflowed")
-                    plan.disk_bytes = store_nix_checked_add(plan.disk_bytes, existing.unpacked_bytes, "Nix closure on-disk size overflowed")
-                    plan.items.push(NixPlanItem{package: store_nix_store_name(store_path), state: .Cached, download_bytes: 0, disk_bytes: existing.unpacked_bytes})
+                    plan.cached = store_nix_checked_add(plan.cached, 1, "Nix closure cached package count overflowed")!
+                    plan.disk_bytes = store_nix_checked_add(plan.disk_bytes, existing.unpacked_bytes, "Nix closure on-disk size overflowed")!
+                    plan.items.push(NixPlanItem{package: store_nix_store_name(store_path)!, state: .Cached, download_bytes: 0, disk_bytes: existing.unpacked_bytes})
                     loop reference in existing.references {
                         if !scheduled.has(reference) {
                             scheduled.add(reference.copy())
@@ -105,9 +105,9 @@ store_plan_nix_downloads: fn(verification: StoreVerification, roots: HangarRoots
             return Err(NixCacheError.new(.MissingReference, "offline admission found no complete verified Hangar object"))
         }
         if !cache_info_loaded {
-            store_dir = endpoint.cache_info().store_dir
+            store_dir = endpoint.cache_info()!.store_dir
             loop store_path in scheduled.to_list() {
-                store_nix_validate_store_path(store_path, store_dir)
+                store_nix_validate_store_path(store_path, store_dir)!
             }
             cache_info_loaded = true
         }
@@ -139,22 +139,22 @@ store_plan_nix_downloads: fn(verification: StoreVerification, roots: HangarRoots
             info: fetched[store_path]
             planned[store_path] = info.copy()
             file_size: info.info.file_size ?? return Err(NixCacheError.new(.Metadata, "Nix narinfo has no signed FileSize for download planning"))
-            plan.download_bytes = store_nix_checked_add(plan.download_bytes, file_size, "Nix closure download size overflowed")
-            plan.disk_bytes = store_nix_checked_add(plan.disk_bytes, info.info.nar_size, "Nix closure on-disk size overflowed")
+            plan.download_bytes = store_nix_checked_add(plan.download_bytes, file_size, "Nix closure download size overflowed")!
+            plan.disk_bytes = store_nix_checked_add(plan.disk_bytes, info.info.nar_size, "Nix closure on-disk size overflowed")!
             repaired: existing_entries.has_key(store_path)
             if {
                 repaired -> {
-                    plan.repaired = store_nix_checked_add(plan.repaired, 1, "Nix closure repaired package count overflowed")
+                    plan.repaired = store_nix_checked_add(plan.repaired, 1, "Nix closure repaired package count overflowed")!
                 }
                 else -> {
-                    plan.new = store_nix_checked_add(plan.new, 1, "Nix closure new package count overflowed")
+                    plan.new = store_nix_checked_add(plan.new, 1, "Nix closure new package count overflowed")!
                 }
             }
             state: if repaired -> PlanState.Repaired else -> PlanState.New
-            plan.items.push(NixPlanItem{package: store_nix_store_name(store_path), state: state, download_bytes: file_size, disk_bytes: info.info.nar_size})
+            plan.items.push(NixPlanItem{package: store_nix_store_name(store_path)!, state: state, download_bytes: file_size, disk_bytes: info.info.nar_size})
             loop name in info.info.references {
                 reference: "{store_dir}/{name}"
-                store_nix_validate_store_path(reference, store_dir)
+                store_nix_validate_store_path(reference, store_dir)!
                 if !scheduled.has(reference) {
                     scheduled.add(reference.copy())
                     queue.add(reference)
@@ -202,7 +202,7 @@ store_nix_expand_planned_closure: fn(queue: ^Rank<String>, scheduled: ^Rank<Stri
         info: infos.get(store_path) ?? skip
         loop name in info.info.references {
             reference: "{store_dir}/{name}"
-            store_nix_validate_store_path(reference, store_dir)
+            store_nix_validate_store_path(reference, store_dir)!
             if !scheduled.has(reference) {
                 scheduled.add(reference.copy())
                 queue.add(reference.copy())
@@ -225,10 +225,10 @@ store_nix_throughput_path: fn(roots: HangarRoots) -> String Never! {
 
 // Bytes per second from the last admission, when a sane value is recorded.
 store_nix_recent_throughput: fn(roots: HangarRoots) -[FS]> Int? Never! {
-    bytes: files.read_bytes(store_nix_throughput_path(roots)) ?? return None
+    bytes: files.read_bytes(store_nix_throughput_path(roots)) !! return None
     if bytes.len() > 32 -> return None
-    text: String.from_bytes(bytes) ?? return None
-    rate: Int.parse(text.trim()) ?? return None
+    text: String.from_bytes(bytes) !! return None
+    rate: Int.parse(text.trim()) !! return None
     if rate > 0 -> return Val(rate)
     None
 }
@@ -244,6 +244,6 @@ store_nix_remember_throughput: fn(roots: HangarRoots, bytes: Int, elapsed: time.
         return
     }
     path: store_nix_throughput_path(roots)
-    files.create_dir_all(files.dirname(path)) ?? return
-    files.write(path, "{rate}\n") ?? return
+    files.create_dir_all(files.dirname(path)) !! return
+    files.write(path, "{rate}\n") !! return
 }

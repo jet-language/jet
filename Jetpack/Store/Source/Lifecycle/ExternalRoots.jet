@@ -56,7 +56,7 @@ store_external_root_validate_label: fn(label: String) StoreError! {
 }
 
 store_external_root_manual_id: fn(principal: ProducerID, label: String) -> RootID StoreError! {
-    RootID.new("manual:{principal.as_str()}:{label}")
+    RootID.new("manual:{principal.as_str()}:{label}")!
 }
 
 // Length-framed principal, label and reference, then the closure targets,
@@ -67,12 +67,12 @@ store_external_root_manual_witness: fn(principal: ProducerID, label: String, ref
     loop value in framed -> canonical.push("{value.bytes().len()}\n{value}\n")
     loop target in targets -> canonical.push("{target}\n")
     text: canonical.join("")
-    RootWitness.new("sha256-{pkg_sha256_hex(text.bytes())}")
+    RootWitness.new("sha256-{pkg_sha256_hex(text.bytes())}")!
 }
 
 // The sorted closure of the Hangar entry whose reference is `reference`.
 store_external_root_targets_unlocked: fn(roots: HangarRoots, reference: String, graph: ClosureGraph) -[FS, Env]> [String] StoreError! {
-    entries: store_list_unlocked(roots)
+    entries: store_list_unlocked(roots)!
     loop entry in entries {
         if entry.reference != reference -> skip
         targets: store_lifecycle_sorted_set(graph.closure(entry.envelope.output_hash))
@@ -85,9 +85,9 @@ store_external_root_targets_unlocked: fn(roots: HangarRoots, reference: String, 
 }
 
 store_external_root_targets_locked: fn(verification: StoreVerification, roots: HangarRoots, reference: String) -[FS, Env, Time]> [String] StoreError! {
-    _session: store_lifecycle_session(verification, roots)
-    graph: store_lifecycle_closure_graph_unlocked(verification, roots)
-    store_external_root_targets_unlocked(roots, reference, graph)
+    _session: store_lifecycle_session(verification, roots)!
+    graph: store_lifecycle_closure_graph_unlocked(verification, roots)!
+    store_external_root_targets_unlocked(roots, reference, graph)!
 }
 
 store_external_root_targets: fn(verification: StoreVerification, roots: HangarRoots, reference: String) -[FS, Env, Time]> [String] ExternalRootError! {
@@ -110,7 +110,7 @@ store_external_root_is_missing_reference: fn(error: StoreError, reference: Strin
 }
 
 store_external_root_closure_size: fn(verification: StoreVerification, roots: HangarRoots, reference: String) -[FS, Env, Time]> Int ExternalRootError! {
-    targets: store_external_root_targets(verification, roots, reference)
+    targets: store_external_root_targets(verification, roots, reference)!
     Ok(targets.len())
 }
 
@@ -133,13 +133,13 @@ store_external_root_map_error: fn(label: String, error: StoreError) -> ExternalR
 }
 
 store_external_root_register_locked: fn(verification: StoreVerification, roots: HangarRoots, id: RootID, producer: ProducerID, label: String, reference: String, metadata: RootMetadata, expected_etag: String?, expected: RootEtag?, at: Int) -[FS, Env, Time]> LifecycleSnapshot StoreError! {
-    session: store_lifecycle_session(verification, roots)
-    graph: store_lifecycle_closure_graph_unlocked(verification, roots)
-    targets: store_external_root_targets_unlocked(roots, reference, graph)
-    witness: store_external_root_manual_witness(producer, label, reference, targets)
-    identity: RootIdentity.new(RootKind.Manual, id, producer, Incarnation.new(1), witness)
+    session: store_lifecycle_session(verification, roots)!
+    graph: store_lifecycle_closure_graph_unlocked(verification, roots)!
+    targets: store_external_root_targets_unlocked(roots, reference, graph)!
+    witness: store_external_root_manual_witness(producer, label, reference, targets)!
+    identity: RootIdentity.new(RootKind.Manual, id, producer, Incarnation.new(1)!, witness)
     update: RootUpdate{identity: identity, targets: targets, metadata: metadata, expected_etag: expected_etag, at: LifecycleTimestamp.from_unix_seconds(at)}
-    store_lifecycle_atomic_update_unlocked(roots, update, expected, session.known, session.closure_head)
+    store_lifecycle_atomic_update_unlocked(roots, update, expected, session.known, session.closure_head)!
 }
 
 store_external_root_register_snapshot: fn(verification: StoreVerification, roots: HangarRoots, id: RootID, producer: ProducerID, label: String, reference: String, metadata: RootMetadata, expected_etag: String?, expected: RootEtag?, at: Int) -[FS, Env, Time]> LifecycleSnapshot ExternalRootError! {
@@ -159,35 +159,35 @@ store_external_root_register_snapshot: fn(verification: StoreVerification, roots
 // prepare/commit sequence; this adapter resolves the reference to its complete
 // closure.
 store_register_external_root_at: fn(verification: StoreVerification, roots: HangarRoots, principal: String, label: String, reference: String, expires_at: Int?, expected_etag: String?, at: Int) -[FS, Env, Time]> ExternalRootView ExternalRootError! {
-    store_external_root_validate_label(label)
-    producer: ProducerID.new(principal)
+    store_external_root_validate_label(label)!
+    producer: ProducerID.new(principal)!
     expiry: if expires_at == {
         .Val(seconds) -> Val(LifecycleTimestamp.from_unix_seconds(seconds))
         .None -> None
     }
-    metadata: RootMetadata.manual(label, reference, expiry)
-    id: store_external_root_manual_id(producer, label)
+    metadata: RootMetadata.manual(label, reference, expiry)!
+    id: store_external_root_manual_id(producer, label)!
     ^expected: RootEtag?{None}
     if expected_etag == {
-        .Val(text) -> { expected = Val(RootEtag.parse(text)) }
+        .Val(text) -> { expected = Val(RootEtag.parse(text)!) }
         .None -> {}
     }
-    snapshot: store_external_root_register_snapshot(verification, roots, id, producer, label, reference, metadata, expected_etag, expected, at)
+    snapshot: store_external_root_register_snapshot(verification, roots, id, producer, label, reference, metadata, expected_etag, expected, at)!
     root: snapshot.roots.get(id.as_str()) ?? return Err(ExternalRootError.Store(StoreError.InvalidData("manual lifecycle root `{label}` disappeared after update")))
-    Ok(store_external_root_view(root))
+    Ok(store_external_root_view(root)!)
 }
 
 // The principal's live manual roots.
 store_list_external_roots: fn(verification: StoreVerification, roots: HangarRoots, principal: String) -[FS, Env, Time]> [ExternalRootView] ExternalRootError! {
-    producer: ProducerID.new(principal)
-    snapshot: store_lifecycle_snapshot(verification, roots)
+    producer: ProducerID.new(principal)!
+    snapshot: store_lifecycle_snapshot(verification, roots)!
     ^views: [ExternalRootView]{}
     live_roots: snapshot.root_list()
     loop root in live_roots {
         if root.identity.kind != RootKind.Manual || root.identity.producer != producer || root.phase == RootPhase.Tombstoned {
             skip
         }
-        views.push(store_external_root_view(root))
+        views.push(store_external_root_view(root)!)
     }
     Ok(views)
 }
@@ -200,10 +200,10 @@ store_external_root_remove: fn(verification: StoreVerification, roots: HangarRoo
 }
 
 store_unregister_external_root_at: fn(verification: StoreVerification, roots: HangarRoots, principal: String, label: String, expected_etag: String, at: Int) -[FS, Env, Time]> ExternalRootError! {
-    store_external_root_validate_label(label)
-    producer: ProducerID.new(principal)
-    id: store_external_root_manual_id(producer, label)
-    snapshot: store_lifecycle_snapshot(verification, roots)
+    store_external_root_validate_label(label)!
+    producer: ProducerID.new(principal)!
+    id: store_external_root_manual_id(producer, label)!
+    snapshot: store_lifecycle_snapshot(verification, roots)!
     if !snapshot.roots.has_key(id.as_str()) {
         return Err(ExternalRootError.Store(StoreError.NotFound("external root `{label}` was not found")))
     }
@@ -211,18 +211,18 @@ store_unregister_external_root_at: fn(verification: StoreVerification, roots: Ha
     if root.identity.kind != RootKind.Manual || root.identity.producer != producer {
         return Err(ExternalRootError.Store(StoreError.PermissionDenied("external root `{label}` is owned by another producer")))
     }
-    store_external_root_remove(verification, roots, id, label, expected_etag, at)
+    store_external_root_remove(verification, roots, id, label, expected_etag, at)!
 }
 
 // Prepare the immutable root of one profile generation; None when it is already
 // committed, otherwise the exact incarnation and witness the caller must
 // commit.
 store_reconcile_profile_generation_root: fn(verification: StoreVerification, roots: HangarRoots, owner: String, profile: String, generation: Int, witness: String, targets: [String], at: Int) -[FS, Env, Time]> PreparedProfileGenerationRoot? StoreError! {
-    id: RootID.new("profile-generation:{owner}:{profile}:{generation}")
-    incarnation: Incarnation.new(1)
-    root_witness: RootWitness.new(witness)
-    identity: RootIdentity.new(RootKind.ProfileGeneration, id, ProducerID.new("jetpack-profile-generation"), incarnation, root_witness)
-    snapshot: store_lifecycle_prepare_if_absent(verification, roots, identity, store_lifecycle_sorted_set(targets), LifecycleTimestamp.from_unix_seconds(at))
+    id: RootID.new("profile-generation:{owner}:{profile}:{generation}")!
+    incarnation: Incarnation.new(1)!
+    root_witness: RootWitness.new(witness)!
+    identity: RootIdentity.new(RootKind.ProfileGeneration, id, ProducerID.new("jetpack-profile-generation")!, incarnation, root_witness)
+    snapshot: store_lifecycle_prepare_if_absent(verification, roots, identity, store_lifecycle_sorted_set(targets), LifecycleTimestamp.from_unix_seconds(at))!
     root: snapshot.roots.get(id.as_str()) ?? return Err(StoreError.Other("generation root disappeared after prepare"))
     if root.phase == RootPhase.Committed -> return Ok(None)
     Ok(Val(PreparedProfileGenerationRoot{id: id, incarnation: incarnation, witness: root_witness}))

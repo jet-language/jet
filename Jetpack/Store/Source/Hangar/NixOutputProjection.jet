@@ -35,8 +35,8 @@ store_canonical_graph_digest: fn(roots: HangarRoots, graph: ClosureGraph, source
 // derived from the locked object digest. They are not host store paths and
 // are never copied into the project lock.
 store_record_locked_nix: fn(verification: StoreVerification, roots: HangarRoots, name: String, version: String, reference: String, lock_envelope: LockEnvelope, closure: NixClosureRecord, object_digests: [String], lock_digest: String) -> StoreEntry StoreError! {
-    closure.validate() ?? return Err(StoreError.Other(err.message()))
-    lock_envelope.validate_nix_catalog() ?? return Err(StoreError.Other(err.message()))
+    closure.validate() !! return Err(StoreError.Other(err.message()))
+    lock_envelope.validate_nix_catalog() !! return Err(StoreError.Other(err.message()))
     if lock_envelope.catalog_tier != "local-unofficial" {
         return Err(StoreError.Other("cold Nix bytes cannot establish signed index authority"))
     }
@@ -55,7 +55,7 @@ store_record_locked_nix: fn(verification: StoreVerification, roots: HangarRoots,
         }
         if digests.contains(digest) -> skip
         digests.push(digest.copy())
-        actual: pkg_try_output_hash_of_in_hangar(files.join(object_root, digest), hangar, false) ?? return Err(StoreError.Other(err.message()))
+        actual: pkg_try_output_hash_of_in_hangar(files.join(object_root, digest), hangar, false) !! return Err(StoreError.Other(err.message()))
         if actual != digest {
             return Err(StoreError.Other("locked Nix CAS object `{digest}` re-hashed as `{actual}`"))
         }
@@ -76,11 +76,11 @@ store_record_locked_nix: fn(verification: StoreVerification, roots: HangarRoots,
         platform: lock_envelope.platform,
     }
 
-    _hangar_lock: env_runtime_lock(roots.root, "hangar")
-    _: AdmissionTransaction.recover_unlocked(roots)
+    _hangar_lock: env_runtime_lock(roots.root, "hangar")!
+    _: AdmissionTransaction.recover_unlocked(roots)!
     ^entries: [StoreEntry]{}
     loop digest in digests {
-        producer: store_locked_nix_producer(reference, lock_envelope, closure, lock_digest, cache_identity, digest, [String]{})
+        producer: store_locked_nix_producer(reference, lock_envelope, closure, lock_digest, cache_identity, digest, [String]{})!
         ^identity: cache_identity.copy()
         identity.source_fingerprint = digest.copy()
         entries.push(
@@ -107,7 +107,7 @@ store_record_locked_nix: fn(verification: StoreVerification, roots: HangarRoots,
 
     output: files.join(object_root, closure.output)
     output_bin: files.join(output, "bin")
-    primary_producer: store_locked_nix_producer(reference, lock_envelope, closure, lock_digest, cache_identity, closure.output, closure.references)
+    primary_producer: store_locked_nix_producer(reference, lock_envelope, closure, lock_digest, cache_identity, closure.output, closure.references)!
     entries.push(
         StoreEntry{
             id: store_content_addressed_entry_id(name, version, reference, closure.output),
@@ -129,8 +129,8 @@ store_record_locked_nix: fn(verification: StoreVerification, roots: HangarRoots,
         },
     )
     primary_index: entries.len() - 1
-    ^transaction: AdmissionTransaction.new(verification, roots)
-    _: transaction.commit(entries, [AdmissionReceipt]{}, None, RegistrationMode.AdmittedNix, None)
+    ^transaction: AdmissionTransaction.new(verification, roots)!
+    _: transaction.commit(^entries, [AdmissionReceipt]{}, None, RegistrationMode.AdmittedNix, None)!
     Ok(entries[primary_index])
 }
 
@@ -166,9 +166,9 @@ store_locked_nix_producer: fn(reference: String, lock_envelope: LockEnvelope, cl
     facts["nix.cache.recipe_fingerprint"] = cache_identity.recipe_fingerprint
     facts["nix.cache.policy_fingerprint"] = closure.cache_key
     facts["nix.cache.platform"] = lock_envelope.platform
-    plan: ProviderPlanFacts.from_facts(facts)
+    plan: ProviderPlanFacts.from_facts(facts)!
     drv_path: facts.get("nix.drv_path") ?? return Err(StoreError.Other("locked Nix producer lost derivation identity"))
-    ^producer: ProducerRecord.new("nix", "locked-nix:{closure.derivation}", closure.derivation, plan, "nix-derivation:{drv_path}", "policy={closure.cache_key}\nplatform={lock_envelope.platform}", facts)
+    ^producer: ProducerRecord.new("nix", "locked-nix:{closure.derivation}", closure.derivation, plan, "nix-derivation:{drv_path}", "policy={closure.cache_key}\nplatform={lock_envelope.platform}", facts)!
     ^identity: cache_identity
     identity.source_fingerprint = output
     producer.bind_cache_provenance(reference, output, identity, refs)
@@ -184,7 +184,7 @@ store_project_nix_outputs_unlocked: fn(roots: HangarRoots, realized: Realized, g
     loop name in store_sorted_keys(realized.named_outputs) {
         source: realized.named_outputs[name]
         trusted_digest: store_canonical_graph_digest(roots, graph, source)
-        digest: trusted_digest ?? pkg_try_output_hash_of(source) ?? return Err(StoreError.Other(err.message()))
+        digest: trusted_digest ?? pkg_try_output_hash_of(source) !! return Err(StoreError.Other(err.message()))
         if name == "out" && digest != realized.envelope.output_hash {
             return Err(StoreError.Other("Nix primary output changed during Store projection: expected {realized.envelope.output_hash}, got {digest}"))
         }
@@ -193,7 +193,7 @@ store_project_nix_outputs_unlocked: fn(roots: HangarRoots, realized: Realized, g
             if seen_sources.get(source) == {
                 .Val(existing) -> { canonical = existing }
                 .None -> {
-                    canonical = store_project_nix_output_unlocked(roots, source, digest, transaction)
+                    canonical = store_project_nix_output_unlocked(roots, source, digest, ^transaction)!
                     seen_sources[source] = canonical.copy()
                 }
             }
@@ -225,18 +225,18 @@ store_project_nix_output_unlocked: fn(roots: HangarRoots, source: String, digest
     if store_path_starts_with(source, objects) && source != destination {
         return Err(StoreError.Other("canonical object path `{source}` disagrees with digest `{digest}`"))
     }
-    bytes: store_admission_size(source)
-    transaction.stage_object(AdmissionObject{source: source, digest: digest, bytes: bytes, allow_semantic_xattrs: false, repair_corrupt: false})
+    bytes: store_admission_size(source)!
+    transaction.stage_object(AdmissionObject{source: source, digest: digest, bytes: bytes, allow_semantic_xattrs: false, repair_corrupt: false})!
 }
 
 // Test/support projection entry point. Durable publication is delegated to
 // the same Hangar transaction used by realized registration.
 store_project_external_output_unlocked: fn(verification: StoreVerification, roots: HangarRoots, source: String, digest: String) -> String StoreError! {
-    _: AdmissionTransaction.recover_unlocked(roots)
-    ^transaction: AdmissionTransaction.new(verification, roots)
-    bytes: store_admission_size(source)
-    destination: transaction.stage_object(AdmissionObject{source: source, digest: digest, bytes: bytes, allow_semantic_xattrs: false, repair_corrupt: false})
-    _: transaction.commit_objects(None)
+    _: AdmissionTransaction.recover_unlocked(roots)!
+    ^transaction: AdmissionTransaction.new(verification, roots)!
+    bytes: store_admission_size(source)!
+    destination: transaction.stage_object(AdmissionObject{source: source, digest: digest, bytes: bytes, allow_semantic_xattrs: false, repair_corrupt: false})!
+    _: transaction.commit_objects(None)!
     Ok(destination)
 }
 
@@ -246,7 +246,7 @@ store_stage_local_output_unlocked: fn(roots: HangarRoots, out: String, bin: Stri
     }
     hangar: roots.hangar_dir()
     if !store_path_starts_with(out, hangar) {
-        actual: pkg_try_output_hash_of(out) ?? return Err(StoreError.Other(err.message()))
+        actual: pkg_try_output_hash_of(out) !! return Err(StoreError.Other(err.message()))
         if actual != digest {
             return Err(StoreError.Other("provider output `{out}` re-hashed as `{actual}`, expected `{digest}`"))
         }
@@ -254,12 +254,12 @@ store_stage_local_output_unlocked: fn(roots: HangarRoots, out: String, bin: Stri
     }
     objects: files.join(hangar, STORE_OBJECTS_DIR)
     destination: files.join(objects, digest)
-    store_ensure_real_directory(objects, "Hangar object pool") ?? return Err(err.with_message("creating canonical object directory: {err.message()}"))
+    store_ensure_real_directory(objects, "Hangar object pool") !! return Err(err.with_message("creating canonical object directory: {err.message()}"))
     if store_path_starts_with(out, objects) && out != destination {
         return Err(StoreError.Other("canonical object path `{out}` disagrees with digest `{digest}`"))
     }
-    bytes: store_admission_size(out)
-    _: transaction.stage_object(AdmissionObject{source: out, digest: digest, bytes: bytes, allow_semantic_xattrs: false, repair_corrupt: false})
+    bytes: store_admission_size(out)!
+    _: transaction.stage_object(AdmissionObject{source: out, digest: digest, bytes: bytes, allow_semantic_xattrs: false, repair_corrupt: false})!
     Ok({out: destination, bin: store_remap_local_member(out, destination, bin), rlib: store_remap_local_member(out, destination, rlib)})
 }
 
@@ -272,10 +272,10 @@ store_remap_local_member: fn(source: String, destination: String, member: String
 // Test seam: canonicalize a local output into the Hangar object pool.
 store_canonicalize_local_output_unlocked: fn(verification: StoreVerification, roots: HangarRoots, out: String, bin: String, rlib: String, digest: String) -> {out: String, bin: String, rlib: String} StoreError! {
     if digest == "" || out.starts_with("/nix/store") -> return Ok({out: out, bin: bin, rlib: rlib})
-    _: AdmissionTransaction.recover_unlocked(roots)
-    ^transaction: AdmissionTransaction.new(verification, roots)
-    projected: store_stage_local_output_unlocked(roots, out, bin, rlib, digest, transaction)
-    _: transaction.commit_objects(Val(out))
+    _: AdmissionTransaction.recover_unlocked(roots)!
+    ^transaction: AdmissionTransaction.new(verification, roots)!
+    projected: store_stage_local_output_unlocked(roots, out, bin, rlib, digest, ^transaction)!
+    _: transaction.commit_objects(Val(out))!
     Ok(projected)
 }
 
@@ -291,22 +291,22 @@ store_replay_locked_nix_package: fn(verification: StoreVerification, roots: Hang
             return Err(RealizeError.LockedNix(StoreError.Other(error.message())))
         }
     }
-    lock_digest: provider_project_lock_digest(ctx.project_dir) ?? return Err(RealizeError.Provider(err))
+    lock_digest: provider_project_lock_digest(ctx.project_dir) !! return Err(RealizeError.Provider(err))
     // A lock is editable intent, not evidence of index signing. Reuse the
     // original self-verified admission and its canonical Nix paths before
     // considering portable byte replay.
     if store_find_by_reference_read_only(roots, spec.raw) == {
-        .Val(candidate) -> return store_replay_recorded_nix(verification, roots, ctx, spec, project, found, candidate, lock_digest)
+        .Val(candidate) -> return store_replay_recorded_nix(verification, roots, ctx, spec, project, found, candidate, lock_digest)!
         .None -> {}
     }
     if found.envelope.catalog_tier == "official-signed" {
         return Err(RealizeError.LockedNix(StoreError.Other("locked Nix signed authority is unavailable; cold bytes cannot establish index signing")))
     }
-    store_require_catalog_permission(Val(found.envelope.catalog_tier), ctx.allow_local_nix_catalog) ?? return Err(RealizeError.LockedNix(err))
-    imported: store_import_nix_cas_bundle_checked(verification, project, roots, found.closure.project_cas_bundle, found.closure, found.envelope) ?? return Err(RealizeError.LockedNix(err))
-    entry: store_record_locked_nix(verification, roots, found.name, found.version, spec.raw, found.envelope, found.closure, imported.digests, lock_digest) ?? return Err(RealizeError.LockedNix(err))
-    store_authorize_and_project_realization(ctx, entry)
-    lease: store_snapshot_lease(verification, roots, entry) ?? return Err(RealizeError.Store(err))
+    store_require_catalog_permission(Val(found.envelope.catalog_tier), ctx.allow_local_nix_catalog) !! return Err(RealizeError.LockedNix(err))
+    imported: store_import_nix_cas_bundle_checked(verification, project, roots, found.closure.project_cas_bundle, found.closure, found.envelope) !! return Err(RealizeError.LockedNix(err))
+    entry: store_record_locked_nix(verification, roots, found.name, found.version, spec.raw, found.envelope, found.closure, imported.digests, lock_digest) !! return Err(RealizeError.LockedNix(err))
+    store_authorize_and_project_realization(ctx, entry)!
+    lease: store_snapshot_lease(verification, roots, entry) !! return Err(RealizeError.Store(err))
     Ok(Val(VerifiedRealization{entry: entry, source_state_value: SourceState.Cached, lease: lease}))
 }
 
@@ -316,9 +316,9 @@ store_locked_nix_error: fn(text: String) -> RealizeError Never! {
 
 // The recorded-admission leg of locked Nix replay.
 store_replay_recorded_nix: fn(verification: StoreVerification, roots: HangarRoots, ctx: ProviderCtx, spec: RefSpec, project: String, found: {name: String, version: String, closure: NixClosureRecord, envelope: LockEnvelope}, candidate: StoreEntry, lock_digest: String) -> VerifiedRealization? RealizeError! {
-    producer: ProducerRecord.decode(candidate.producer_record) ?? return Err(RealizeError.LockedNix(err))
+    producer: ProducerRecord.decode(candidate.producer_record) !! return Err(RealizeError.LockedNix(err))
     bundle: producer.facts.get("nix.project-cas-bundle") ?? return Err(store_locked_nix_error("locked Nix admission lacks its original portable identity"))
-    admitted: provider_nix_closure_record(candidate, producer, bundle) ?? return Err(RealizeError.Provider(err))
+    admitted: provider_nix_closure_record(candidate, producer, bundle) !! return Err(RealizeError.Provider(err))
     admitted_envelope: LockEnvelope{
         output_hash: candidate.envelope.output_hash,
         platform: candidate.envelope.platform,
@@ -327,7 +327,7 @@ store_replay_recorded_nix: fn(verification: StoreVerification, roots: HangarRoot
         catalog_tier: producer.facts.get("nix.index.tier") ?? "",
         catalog_trust: producer.facts.get("nix.index.trust") ?? "",
     }
-    admitted_envelope.validate_nix_catalog() ?? return Err(store_locked_nix_error(err.message()))
+    admitted_envelope.validate_nix_catalog() !! return Err(store_locked_nix_error(err.message()))
     if producer.provider != "nix" || candidate.name != found.name || candidate.version != found.version || candidate.reference != spec.raw || candidate.cache_identity.source_fingerprint != found.closure.output || candidate.cache_identity.policy_fingerprint != found.closure.cache_key || admitted != found.closure || admitted_envelope != found.envelope {
         return Err(store_locked_nix_error("locked Nix identity or catalog trust disagrees with recorded Hangar admission"))
     }
@@ -342,7 +342,7 @@ store_replay_recorded_nix: fn(verification: StoreVerification, roots: HangarRoot
         // Only closure damage is repairable here. Neither an editable lock
         // nor a failed producer/output proof authorizes cache acquisition.
         if store_verify_cache_entry(verification, roots, candidate, spec.raw, expectation).admission_trusted() {
-            store_require_catalog_permission(producer.facts.get("nix.index.tier"), ctx.allow_local_nix_catalog) ?? return Err(RealizeError.LockedNix(err))
+            store_require_catalog_permission(producer.facts.get("nix.index.tier"), ctx.allow_local_nix_catalog) !! return Err(RealizeError.LockedNix(err))
             receipt: producer.facts.get("nix.cache.closure.receipt.sha256") ?? ""
             if receipt == "" {
                 return Err(store_locked_nix_error("locked Nix admission lacks its original signed-cache closure receipt"))
@@ -358,7 +358,7 @@ store_replay_recorded_nix: fn(verification: StoreVerification, roots: HangarRoot
             }
             // The canonical admission transaction checks this original
             // receipt before publishing any repaired object or proof.
-            store_admit_nix_closure_with_progress(verification, roots, requests, false, Val(receipt), ctx.progress) ?? return Err(store_locked_nix_error(err.message()))
+            store_admit_nix_closure_with_progress(verification, roots, requests, false, Val(receipt), ctx.progress) !! return Err(store_locked_nix_error(err.message()))
             checked = if store_find_verified_user_profile_by_reference(verification, roots, spec.raw) == {
                 .Ok(value) -> value
                 .Err(error) -> {
@@ -377,9 +377,9 @@ store_replay_recorded_nix: fn(verification: StoreVerification, roots: HangarRoot
     if hit.entry != candidate {
         return Err(store_locked_nix_error("locked Nix admission changed during verified reuse or repair"))
     }
-    store_require_catalog_permission(producer.facts.get("nix.index.tier"), ctx.allow_local_nix_catalog) ?? return Err(RealizeError.LockedNix(err))
-    hit.entry = store_refresh_locked_entry(verification, roots, ctx, spec, project, found, hit.entry, lock_digest) ?? return Err(RealizeError.Store(err))
-    store_authorize_and_project_realization(ctx, hit.entry)
+    store_require_catalog_permission(producer.facts.get("nix.index.tier"), ctx.allow_local_nix_catalog) !! return Err(RealizeError.LockedNix(err))
+    hit.entry = store_refresh_locked_entry(verification, roots, ctx, spec, project, found, hit.entry, lock_digest) !! return Err(RealizeError.Store(err))
+    store_authorize_and_project_realization(ctx, hit.entry)!
     Ok(Val(hit))
 }
 
@@ -417,8 +417,8 @@ store_locked_nix_missing_members: fn(roots: HangarRoots, candidate: StoreEntry) 
 // Refresh the producer's lock digest only while the project lock still
 // names the same identity.
 store_refresh_locked_entry: fn(verification: StoreVerification, roots: HangarRoots, ctx: ProviderCtx, spec: RefSpec, project: String, found: {name: String, version: String, closure: NixClosureRecord, envelope: LockEnvelope}, entry: StoreEntry, lock_digest: String) -> StoreEntry StoreError! {
-    _project_lock: env_runtime_project_lock(project, "nix-verified-reuse")
-    current: provider_project_lock_digest(Val(project)) ?? return Err(StoreError.Other("{err}"))
+    _project_lock: env_runtime_project_lock(project, "nix-verified-reuse")!
+    current: provider_project_lock_digest(Val(project)) !! return Err(StoreError.Other("{err}"))
     current_package: if pkg_lock_locked_nix_package_strict(project, spec.raw) == {
         .Ok(value) -> value
         .Err(error) -> {
@@ -432,5 +432,5 @@ store_refresh_locked_entry: fn(verification: StoreVerification, roots: HangarRoo
     if current != lock_digest || !identity_unchanged {
         return Err(StoreError.Other("locked Nix identity changed during verified reuse"))
     }
-    store_refresh_lock_digest(verification, roots, entry, lock_digest)
+    store_refresh_lock_digest(verification, roots, entry, lock_digest)!
 }

@@ -69,7 +69,7 @@ cli_package_dependency_cli_error: fn(code: String, what: String, fix: String?, c
     report: diagnostic_from_registry(code, None, what, row.why, fix ?? row.fix)
     exit_code: if code == "E2102" -> EXIT_USAGE else -> EXIT_USER_ERROR
     if json {
-        line: StatusEnvelope.new("cli", false).with_reports([ReportEnvelope]{cli_diagnostic_to_report(report, ReportPath.from_process(""))}).json_line() ?? return PackageDependencyError{output: PackageDependencyOutput{stderr: "Status JSON: {err.message}\n", exit_code: EXIT_USAGE}}
+        line: StatusEnvelope.new("cli", false).with_reports([ReportEnvelope]{cli_diagnostic_to_report(report, ReportPath.from_process(""))}).json_line() !! return PackageDependencyError{output: PackageDependencyOutput{stderr: "Status JSON: {err.message}\n", exit_code: EXIT_USAGE}}
         return PackageDependencyError{output: PackageDependencyOutput{stdout: line, exit_code: exit_code}}
     }
     PackageDependencyError{output: PackageDependencyOutput{stderr: diagnostic_render_all("", "", [Diagnostic]{report}, color), exit_code: exit_code}}
@@ -169,9 +169,9 @@ cli_package_dependency_add_spec: fn(raw: [String], name: String?, color: Bool, j
 }
 
 cli_package_dependency_read: fn(path: String, color: Bool, json: Bool) -[FS, Env]> {raw: String, authority: FoundationFileAuthority} PackageDependencyError! {
-    ^authority: foundation_open_file_authority(files.dirname(path), files.basename(path)) ?? return Err(cli_package_dependency_cli_error("E2105", "couldn't read {path}: {err}", None, color, json))
-    bytes: authority.read_bounded(MAX_TREE_FILE_BYTES) ?? return Err(cli_package_dependency_cli_error("E2105", "couldn't read {path}: {err}", None, color, json))
-    raw: String.from_bytes(bytes) ?? return Err(cli_package_dependency_cli_error("E2105", "couldn't read {path}: stream did not contain valid UTF-8", None, color, json))
+    ^authority: foundation_open_file_authority(files.dirname(path), files.basename(path)) !! return Err(cli_package_dependency_cli_error("E2105", "couldn't read {path}: {err}", None, color, json))
+    bytes: authority.read_bounded(MAX_TREE_FILE_BYTES) !! return Err(cli_package_dependency_cli_error("E2105", "couldn't read {path}: {err}", None, color, json))
+    raw: String.from_bytes(bytes) !! return Err(cli_package_dependency_cli_error("E2105", "couldn't read {path}: stream did not contain valid UTF-8", None, color, json))
     Ok({raw: raw, authority: authority})
 }
 
@@ -181,22 +181,22 @@ cli_package_dependency_read: fn(path: String, color: Bool, json: Bool) -[FS, Env
 cli_package_dependency_input: fn(root: String, entry: String, color: Bool, json: Bool) -[FS, Env]> PackageDependencyInput PackageDependencyError! {
     ^cache: WorkspaceDeclarationCache.new()
     if !files.exists(entry) {
-        rooted: if pkg_package_facts_for_root(cache, root) == {
+        rooted: if pkg_package_facts_for_root(^cache, root) == {
             .Ok(value) -> value
             .Err(error) -> {
                 return Err(cli_package_dependency_source_error(PACKAGE_FILE, "", error.diagnostic))
             }
         }
-        return cli_package_dependency_root_input(root, rooted ?? return Err(cli_package_dependency_cli_error("E2105", "couldn't resolve package facts for {root}", None, color, json)), color, json)
+        return cli_package_dependency_root_input(root, rooted ?? return Err(cli_package_dependency_cli_error("E2105", "couldn't resolve package facts for {root}", None, color, json)), color, json)!
     }
-    source: cli_package_dependency_read(entry, color, json)
+    source: cli_package_dependency_read(entry, color, json)!
     inline: if pkg_extract_inline_package(source.raw) == {
         .Ok(value) -> value
         .Err(error) -> {
             return Err(cli_package_dependency_source_error(entry, source.raw, error.diagnostic()))
         }
     }
-    found: if pkg_package_facts_for_entry(cache, entry) == {
+    found: if pkg_package_facts_for_entry(^cache, entry) == {
         .Ok(value) -> value
         .Err(error) -> {
             return Err(cli_package_dependency_source_error(entry, source.raw, error.diagnostic))
@@ -204,10 +204,10 @@ cli_package_dependency_input: fn(root: String, entry: String, color: Bool, json:
     }
     facts: found ?? return Err(cli_package_dependency_cli_error("E2105", "couldn't resolve package facts for {entry}", None, color, json))
     if inline == .Val(block) {
-        manifest: pkg_to_manifest(facts, block.body(source.raw)) ?? return Err(cli_package_dependency_source_error(entry, block.body(source.raw), err.diagnostic))
+        manifest: pkg_to_manifest(facts, block.body(source.raw)) !! return Err(cli_package_dependency_source_error(entry, block.body(source.raw), err.diagnostic))
         return Ok(PackageDependencyInput{path: entry, raw: source.raw, inline: inline, manifest: manifest, authority: source.authority.move()})
     }
-    cli_package_dependency_root_input(root, facts, color, json)
+    cli_package_dependency_root_input(root, facts, color, json)!
 }
 
 // The root's `package.jet` as the carrier of `facts`.
@@ -219,8 +219,8 @@ cli_package_dependency_root_input: fn(root: String, facts: PackageFacts, color: 
         }
     }
     path: located ?? return Err(cli_package_dependency_cli_error("E2105", "couldn't locate {PACKAGE_FILE}", None, color, json))
-    carrier: cli_package_dependency_read(path, color, json)
-    manifest: pkg_to_manifest(facts, carrier.raw) ?? return Err(cli_package_dependency_source_error(path, carrier.raw, err.diagnostic))
+    carrier: cli_package_dependency_read(path, color, json)!
+    manifest: pkg_to_manifest(facts, carrier.raw) !! return Err(cli_package_dependency_source_error(path, carrier.raw, err.diagnostic))
     Ok(PackageDependencyInput{path: path, raw: carrier.raw, inline: None, manifest: manifest, authority: carrier.authority.move()})
 }
 
@@ -238,15 +238,15 @@ cli_package_dependency_edit: fn(input: PackageDependencyInput, name: String, spe
 cli_package_dependency_publish: fn(input: PackageDependencyInput, updated: String) -[FS, Env, Time]> PackageDependencyWriteError! {
     parent: files.dirname(input.path)
     name: files.basename(input.path)
-    resolver: AuthorityResolver.open(parent) ?? return Err(PackageDependencyWriteError{message: "could not open package source authority: {err.message()}"})
-    current: resolver.checked_file(name) ?? return Err(PackageDependencyWriteError{message: "could not check {input.path}: {err.message()}"})
-    raw: current.text() ?? return Err(PackageDependencyWriteError{message: "could not read {input.path}: {err.message()}"})
+    resolver: AuthorityResolver.open(parent) !! return Err(PackageDependencyWriteError{message: "could not open package source authority: {err.message()}"})
+    current: resolver.checked_file(name) !! return Err(PackageDependencyWriteError{message: "could not check {input.path}: {err.message()}"})
+    raw: current.text() !! return Err(PackageDependencyWriteError{message: "could not read {input.path}: {err.message()}"})
     if raw != input.raw {
         return Err(PackageDependencyWriteError{message: "{input.path} changed while the package edit was prepared"})
     }
-    resolver.revalidate_file(current) ?? return Err(PackageDependencyWriteError{message: "package source changed before writing: {err.message()}"})
-    input.authority.revalidate() ?? return Err(PackageDependencyWriteError{message: "package source changed before writing: {err}"})
-    foundation_write_file_nofollow_at_root(parent, name, updated.bytes(), Val(fn() { input.authority.revalidate() })) ?? return Err(PackageDependencyWriteError{message: cli_package_dependency_publication_error(input.path, err)})
+    resolver.revalidate_file(current) !! return Err(PackageDependencyWriteError{message: "package source changed before writing: {err.message()}"})
+    input.authority.revalidate() !! return Err(PackageDependencyWriteError{message: "package source changed before writing: {err}"})
+    foundation_write_file_nofollow_at_root(parent, name, updated.bytes(), Val(fn() { input.authority.revalidate()! })) !! return Err(PackageDependencyWriteError{message: cli_package_dependency_publication_error(input.path, err)})
 }
 
 cli_package_dependency_publication_error: fn(path: String, failure: FoundationPublicationError) -> String Never! {
@@ -296,7 +296,7 @@ cli_package_dependency_edit_success: fn(command: String, name: String, path: Str
 // jet's working directory.
 cli_package_dependency_script_lock: fn(root: String, script: String, offline: Bool, quiet: Bool, color: Bool, json: Bool) -[FS, Env, Exec, Net, Time, Time.Wait]> PackageDependencyOutput Never! {
     path: if script.starts_with("/") -> script else -> files.join(root, script)
-    source: cli_package_dependency_read(path, color, json) ?? return err.output
+    source: cli_package_dependency_read(path, color, json) !! return err.output
     parsed: parse_source(source.raw.bytes())
     loop diagnostic in parsed.diagnostics {
         if diagnostic.severity == DIAGNOSTIC_ERROR {
@@ -319,14 +319,14 @@ cli_package_dependency_script_lock: fn(root: String, script: String, offline: Bo
                 if offline || !missed {
                     return PackageDependencyOutput{stderr: diagnostic_render_all(script, source.raw, [Diagnostic]{pkg_inline_deps_e1253(dep, reason)}, color), exit_code: EXIT_USER_ERROR}
                 }
-                cli_package_dependency_inline_fetch(script, script_dir, dep) ?? return cli_package_dependency_source_error(script, source.raw, err.diagnostic).output
-                pkg_inline_deps_resolve(dep, script_dir, batteries) ?? return PackageDependencyOutput{stderr: diagnostic_render_all(script, source.raw, [Diagnostic]{pkg_inline_deps_e1253(dep, err)}, color), exit_code: EXIT_USER_ERROR}
+                cli_package_dependency_inline_fetch(script, script_dir, dep) !! return cli_package_dependency_source_error(script, source.raw, err.diagnostic).output
+                pkg_inline_deps_resolve(dep, script_dir, batteries) !! return PackageDependencyOutput{stderr: diagnostic_render_all(script, source.raw, [Diagnostic]{pkg_inline_deps_e1253(dep, err)}, color), exit_code: EXIT_USER_ERROR}
             }
         }
         deps.push(LockedInlineDep{name: dep.name, selector: dep.selector, resolved: resolved.resolved_version, content_hash: resolved.content_hash})
     }
-    script_hash: pkg_inline_deps_file_hash(path) ?? return cli_package_dependency_cli_error("E2105", "couldn't hash {script}: {err}", None, color, json).output
-    env_script_lock_write(path, ScriptLockFile{version: SCRIPT_LOCK_VERSION, script_hash: script_hash, deps: deps}) ?? return cli_package_dependency_cli_error("E2105", "couldn't write {env_script_lock_sidecar_path(script)}: {err}", None, color, json).output
+    script_hash: pkg_inline_deps_file_hash(path) !! return cli_package_dependency_cli_error("E2105", "couldn't hash {script}: {err}", None, color, json).output
+    env_script_lock_write(path, ScriptLockFile{version: SCRIPT_LOCK_VERSION, script_hash: script_hash, deps: deps}) !! return cli_package_dependency_cli_error("E2105", "couldn't write {env_script_lock_sidecar_path(script)}: {err}", None, color, json).output
     if quiet -> return PackageDependencyOutput{}
     PackageDependencyOutput{stdout: "Locked {script} in {env_script_lock_sidecar_path(script)}\n"}
 }
@@ -336,7 +336,7 @@ cli_package_dependency_script_lock: fn(root: String, script: String, offline: Bo
 // verified artifact is ingested into Hangar, and its tree is copied to the
 // script's managed `.jet/inline-deps/<name>/<version>/` folder.
 cli_package_dependency_inline_fetch: fn(script: String, script_dir: String, dep: InlineDep) -[FS, Env, Exec, Net, Time, Time.Wait]> PackageFetchError! {
-    root: files.canonicalize(script_dir) ?? return Err(pkg_fetch_error("E1224", "couldn't open the script directory", "{err}", "restore the script's directory"))
+    root: files.canonicalize(script_dir) !! return Err(pkg_fetch_error("E1224", "couldn't open the script directory", "{err}", "restore the script's directory"))
     parts: pkg_inline_deps_numeric_version(dep.selector) ?? return Err(pkg_fetch_registry_error(dep.name, "invalid inline selector `{dep.selector}`"))
     ^words: [String]{}
     loop part in parts -> words.push("{part}")
@@ -344,23 +344,23 @@ cli_package_dependency_inline_fetch: fn(script: String, script_dir: String, dep:
     roots: pkg_resolve_roots()
     context: ProviderCtx{fixtures: provider_fixtures_from_env(None), store_dir: roots.hangar_dir(), offline: false, project_dir: Val(root), nix_index: None, nix_roots: None, allow_local_nix_catalog: false}
     ^resolver: PackageFetchResolver{root: root, previous: None, options: PackageFetchOptions{}, policy: PackagePolicy.default(), nodes: [String:PackageFetchNode]{}, versions: [String:PackageFetchVersion]{}, visiting: [String]{}, registry_plan: [String:PublicationIndexEntry]{}, update_scope: pkg_fetch_update_scope(None, PackageFetchOptions{}), foreign: [String:ForeignRealization]{}, advisory_loaded: false, advisory: None}
-    ^verification: StoreVerification.new()
-    pkg_fetch_resolve(verification, roots, context, resolver, dep.name, DepSpec.Registry(requirement), root, [String]{"{script} (script)", dep.name})
+    verification: StoreVerification.new()
+    pkg_fetch_resolve(verification, roots, context, ^resolver, dep.name, DepSpec.Registry(requirement), root, [String]{"{script} (script)", dep.name})!
     node: resolver.nodes[dep.name]
-    cli_package_dependency_inline_copy(root, dep.name, node.package.version, node.directory) ?? return Err(pkg_fetch_error("E1224", "couldn't copy `{dep.name}` into .jet/inline-deps", "{err}", "make the script directory writable, then run the script again"))
+    cli_package_dependency_inline_copy(root, dep.name, node.package.version, node.directory) !! return Err(pkg_fetch_error("E1224", "couldn't copy `{dep.name}` into .jet/inline-deps", "{err}", "make the script directory writable, then run the script again"))
 }
 
 // Stage the verified tree beside its final name, then rename it into place;
 // a failed copy leaves no partial version directory.
 cli_package_dependency_inline_copy: fn(root: String, name: String, version: String, source: String) -[FS, Env, Time]> IOError! {
-    project: foundation_open_directory_authority(root)
-    package: project.child(".jet", true).child("inline-deps", true).child(name, true)
+    project: foundation_open_directory_authority(root)!
+    package: project.child(".jet", true)!.child("inline-deps", true)!.child(name, true)!
     if package.child(version) == .Ok(_) {
         return
     }
-    stage: package.private_child("fetch")
+    stage: package.private_child("fetch")!
     stage_name: files.basename(stage.path())
-    if stage.copy_tree_from(foundation_open_directory_authority(source), reject_hardlinks: false) == .Err(error) {
+    if stage.copy_tree_from(foundation_open_directory_authority(source)!, reject_hardlinks: false) == .Err(error) {
         package.remove_tree(stage_name).drop("the copy error is the primary failure")
         return Err(error)
     }
@@ -374,7 +374,7 @@ cli_package_dependency_inline_copy: fn(root: String, name: String, version: Stri
 // success silent; the lock check of `jet build --locked` runs that way.
 cli_package_dependency: fn(root: String, entry: String, raw: [String], color: Bool, json: Bool) -[FS, Env, Exec, Net, Time, Time.Wait]> PackageDependencyOutput Never! {
     command: raw[0]
-    words: cli_package_dependency_words(raw, color, json) ?? return err.output
+    words: cli_package_dependency_words(raw, color, json) !! return err.output
     quiet: raw.contains("--quiet") || raw.contains("-q")
     if command == "fetch" && cli_package_dependency_flag(raw, "--lock") == .Val(script) {
         return cli_package_dependency_script_lock(root, script, raw.contains("--offline"), quiet, color, json)
@@ -384,26 +384,26 @@ cli_package_dependency: fn(root: String, entry: String, raw: [String], color: Bo
         ^name: ""
         ^spec: DepSpec?{None}
         if command == "add" {
-            selected: cli_package_dependency_add_spec(raw, words.get(1), color, json) ?? return err.output
+            selected: cli_package_dependency_add_spec(raw, words.get(1), color, json) !! return err.output
             name = selected.name
             spec = Val(selected.spec)
         } else {
             name = words.get(1) ?? return cli_package_dependency_cli_error("E2104", "`jet remove` needs a dependency name", Val("try `jet remove mylib`"), color, json).output
         }
-        input: cli_package_dependency_input(root, entry, color, json) ?? return err.output
+        input: cli_package_dependency_input(root, entry, color, json) !! return err.output
         if command == "remove" && input.manifest.dependencies.get(name) == None {
             return cli_package_dependency_cli_error("E2104", "dependency `{name}` is not present in {files.basename(input.path)}", Val("remove a dependency listed in {files.basename(input.path)}, or add `{name}` first"), color, json).output
         }
-        cli_package_dependency_publish(input, cli_package_dependency_edit(input, name, spec)) ?? return cli_package_dependency_cli_error("E2105", "couldn't write {input.path}: {err.message}", None, color, json).output
+        cli_package_dependency_publish(input, cli_package_dependency_edit(input, name, spec)) !! return cli_package_dependency_cli_error("E2105", "couldn't write {input.path}: {err.message}", None, color, json).output
         if !quiet -> prefix = cli_package_dependency_edit_success(command, name, input.path)
     }
     options: PackageFetchOptions{locked: command == "fetch" && (raw.contains("--locked") || raw.contains("--offline")), update: command == "update", update_dep: if command == "update" -> words.get(1) else -> None}
-    input: cli_package_dependency_input(root, entry, color, json) ?? {
+    input: cli_package_dependency_input(root, entry, color, json) !! {
         failed: err.output
         return PackageDependencyOutput{stdout: "{prefix}{failed.stdout}", stderr: failed.stderr, exit_code: failed.exit_code}
     }
-    ^verification: StoreVerification.new()
-    fetched: pkg_fetch(verification, root, input.manifest, pkg_lock_load(root), options) ?? {
+    verification: StoreVerification.new()
+    fetched: pkg_fetch(verification, root, input.manifest, pkg_lock_load(root), options) !! {
         failed: cli_package_dependency_source_error(input.path, input.raw, err.diagnostic).output
         return PackageDependencyOutput{stdout: prefix, stderr: failed.stderr, exit_code: failed.exit_code}
     }
@@ -422,13 +422,13 @@ cli_package_dependency: fn(root: String, entry: String, raw: [String], color: Bo
 cli_package_dependency_vendor: fn(root: String, raw: [String], fetched: PackageFetchResult, quiet: Bool, color: Bool, json: Bool) -[FS, Env, Time]> PackageDependencyOutput Never! {
     chosen: cli_package_dependency_flag(raw, "--vendor-dir") ?? "vendor"
     target: if chosen.starts_with("/") -> chosen else -> files.join(root, chosen)
-    files.create_dir_all(target) ?? return cli_package_dependency_cli_error("E2105", "couldn't create the vendor directory {target}: {err}", None, color, json).output
+    files.create_dir_all(target) !! return cli_package_dependency_cli_error("E2105", "couldn't create the vendor directory {target}: {err}", None, color, json).output
     ^names: fetched.directories.keys().to_list()
     names.sort()
     ^entries: [Dyn]{}
     loop name in names {
         source: fetched.directories.get(name) ?? skip
-        cli_package_dependency_vendor_copy(target, name, source) ?? return cli_package_dependency_cli_error("E2105", "couldn't copy `{name}` into {target}: {err}", Val("vendored dependency trees hold only regular files and directories; fix `{name}`'s source, then run `jet registry vendor` again"), color, json).output
+        cli_package_dependency_vendor_copy(target, name, source) !! return cli_package_dependency_cli_error("E2105", "couldn't copy `{name}` into {target}: {err}", Val("vendored dependency trees hold only regular files and directories; fix `{name}`'s source, then run `jet registry vendor` again"), color, json).output
         loop package in fetched.lock.packages {
             if package.name == name {
                 entries.push(Dyn.Object(["name": Dyn.Text(package.name), "version": Dyn.Text(package.version), "fingerprint": Dyn.Text(package.fingerprint)]))
@@ -436,7 +436,7 @@ cli_package_dependency_vendor: fn(root: String, raw: [String], fetched: PackageF
         }
     }
     manifest: "{pkg_json_render_pretty(Dyn.Object(["vendor_format": Dyn.Int(1), "packages": Dyn.Array(entries)]))}\n"
-    foundation_write_file_nofollow_at_root(target, "manifest.json", manifest.bytes(), None) ?? return cli_package_dependency_cli_error("E2105", cli_package_dependency_publication_error(files.join(target, "manifest.json"), err), None, color, json).output
+    foundation_write_file_nofollow_at_root(target, "manifest.json", manifest.bytes(), None) !! return cli_package_dependency_cli_error("E2105", cli_package_dependency_publication_error(files.join(target, "manifest.json"), err), None, color, json).output
     if quiet -> return PackageDependencyOutput{}
     if names.len() == 0 {
         return PackageDependencyOutput{stdout: "Vendor: no dependencies to copy\n"}
@@ -453,22 +453,22 @@ cli_package_dependency_vendor: fn(root: String, raw: [String], fetched: PackageF
 // stale one replaced. A symlink or special file in the source refuses the
 // copy and leaves nothing behind.
 cli_package_dependency_vendor_copy: fn(target: String, name: String, source: String) -[FS, Env, Time]> IOError! {
-    vendor: foundation_open_directory_authority(target)
-    origin: foundation_open_directory_authority(source)
-    expected: origin.tree_hash()
+    vendor: foundation_open_directory_authority(target)!
+    origin: foundation_open_directory_authority(source)!
+    expected: origin.tree_hash()!
     if vendor.child(name) == .Ok(existing) {
-        if (existing.tree_hash() ?? "") == expected {
+        if (existing.tree_hash() !! "") == expected {
             return
         }
-        vendor.remove_tree(name)
+        vendor.remove_tree(name)!
     }
-    stage: vendor.private_child("vendor")
+    stage: vendor.private_child("vendor")!
     stage_name: files.basename(stage.path())
     if stage.copy_tree_from(origin, reject_hardlinks: false) == .Err(error) {
         vendor.remove_tree(stage_name).drop("the copy error is the primary failure")
         return Err(error)
     }
-    if (stage.tree_hash() ?? "") != expected {
+    if (stage.tree_hash() !! "") != expected {
         vendor.remove_tree(stage_name).drop("the hash mismatch is the primary failure")
         return Err(IOError.Other(IOContext{operation: .Write, resource: Val(files.join(target, name)), os_code: None, cause: Val("the staged vendor copy does not match the source tree")}))
     }

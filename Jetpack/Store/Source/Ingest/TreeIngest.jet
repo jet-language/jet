@@ -22,7 +22,7 @@ DigestStamp: struct {
 }
 
 store_object_stamp: fn(info: files.Stat) -> DigestStamp Never! {
-    DigestStamp{device: info.id.device, inode: info.id.inode, size: info.size, modified_ns: info.modified.to_unix_ns() ?? panic("file times fit Unix nanoseconds")}
+    DigestStamp{device: info.id.device, inode: info.id.inode, size: info.size, modified_ns: info.modified.to_unix_ns() !! panic("file times fit Unix nanoseconds")}
 }
 
 // One memoized digest: which kind of digest it is, and the stamp it holds for.
@@ -67,12 +67,12 @@ VerificationStatus: struct {
 }
 
 store_try_entry_output_hash: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry) -[FS, Env]> String StoreError! {
-    store_try_entry_output_hash_with_options(verification, roots, entry, false)
+    store_try_entry_output_hash_with_options(verification, roots, entry, false)!
 }
 
 store_try_entry_output_hash_with_options: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry, force_full: Bool) -[FS, Env]> String StoreError! {
     hangar: roots.hangar_dir()
-    canonical_hangar: files.canonicalize(hangar) ?? hangar
+    canonical_hangar: files.canonicalize(hangar) !! hangar
     hangar_root: if store_path_starts_with(entry.out, hangar) || store_path_starts_with(entry.out, canonical_hangar) -> Val(canonical_hangar) else -> None
     verified: if store_verified_output_hash_with_options(verification, entry.out, hangar_root, entry.platform_artifact_kind != "", force_full, !force_full) == {
         .Ok(value) -> value
@@ -88,15 +88,15 @@ store_try_entry_output_hash_with_options: fn(verification: StoreVerification, ro
 
 // Memoized canonical output digest for staging and compatibility helpers.
 store_verified_output_hash: fn(verification: StoreVerification, path: String, hangar_root: String?, allow_semantic_xattrs: Bool) -[FS, Env]> String StoreError! {
-    stamp: store_object_stamp(files.stat(path))
+    stamp: store_object_stamp(files.stat(path)!)
     key: store_output_digest_key(path, store_normalize_memo_root(hangar_root), allow_semantic_xattrs)
     memo: store_verified_digest_get(verification, key)
     if memo == .Val(cached) && cached.stamp == stamp {
-        store_probe_output_readable(path)
+        store_probe_output_readable(path)!
         return Ok(cached.digest)
     }
     store_note_verified_digest_miss(verification, path)
-    digest: store_hash_output_content(path, hangar_root, allow_semantic_xattrs)
+    digest: store_hash_output_content(path, hangar_root, allow_semantic_xattrs)!
     store_verified_digest_put(verification, key, VerifiedDigestMemo{path: path, stamp: stamp, digest: digest})
     Ok(digest)
 }
@@ -105,21 +105,21 @@ store_verified_output_hash: fn(verification: StoreVerification, path: String, ha
 // malformed, or drifting seal takes the full canonical hash path and writes
 // a fresh seal only when that hash agrees with the canonical object name.
 store_verified_output_hash_persistent: fn(verification: StoreVerification, path: String, hangar_root: String?, allow_semantic_xattrs: Bool) -[FS, Env]> String StoreError! {
-    Ok(store_verified_output_hash_persistent_with_status(verification, path, hangar_root, allow_semantic_xattrs, false).digest)
+    Ok(store_verified_output_hash_persistent_with_status(verification, path, hangar_root, allow_semantic_xattrs, false)!.digest)
 }
 
 // Full cryptographic verification for `jetpack hangar verify`: bypasses the
 // seal and the memo, then refreshes the seal after a clean hash.
 store_full_verified_output_hash: fn(verification: StoreVerification, path: String, hangar_root: String, allow_semantic_xattrs: Bool) -[FS, Env]> String StoreError! {
-    Ok(store_verified_output_hash_persistent_with_status(verification, path, Val(hangar_root), allow_semantic_xattrs, true).digest)
+    Ok(store_verified_output_hash_persistent_with_status(verification, path, Val(hangar_root), allow_semantic_xattrs, true)!.digest)
 }
 
 // Doctor's read-only form of the seal decision: never mutates the Hangar.
 store_read_only_output_hash: fn(verification: StoreVerification, path: String, hangar_root: String?, allow_semantic_xattrs: Bool) -[FS, Env]> String StoreError! {
-    if hangar_root == .Val(root) && store_check_seal(verification, path, root) == .Val(digest) {
+    if hangar_root == .Val(root) && store_check_seal(verification, path, root)! == .Val(digest) {
         return Ok(digest)
     }
-    store_hash_output_content(path, hangar_root, allow_semantic_xattrs)
+    store_hash_output_content(path, hangar_root, allow_semantic_xattrs)!
 }
 
 VerifiedOutputHash: struct {
@@ -128,22 +128,22 @@ VerifiedOutputHash: struct {
 }
 
 store_verified_output_hash_persistent_with_status: fn(verification: StoreVerification, path: String, hangar_root: String?, allow_semantic_xattrs: Bool, force_full: Bool) -[FS, Env]> VerifiedOutputHash StoreError! {
-    store_verified_output_hash_with_options(verification, path, hangar_root, allow_semantic_xattrs, force_full, true)
+    store_verified_output_hash_with_options(verification, path, hangar_root, allow_semantic_xattrs, force_full, true)!
 }
 
 store_verified_output_hash_with_options: fn(verification: StoreVerification, path: String, hangar_root: String?, allow_semantic_xattrs: Bool, force_full: Bool, write_seal: Bool) -[FS, Env]> VerifiedOutputHash StoreError! {
-    if !force_full && hangar_root == .Val(root) && store_check_seal(verification, path, root) == .Val(digest) {
+    if !force_full && hangar_root == .Val(root) && store_check_seal(verification, path, root)! == .Val(digest) {
         return Ok(VerifiedOutputHash{digest: digest, status: VerificationStatus{reused: true, resealed: false, reseal_needed: false}})
     }
     store_note_verified_digest_miss(verification, path)
-    digest: store_hash_output_content(path, hangar_root, allow_semantic_xattrs)
+    digest: store_hash_output_content(path, hangar_root, allow_semantic_xattrs)!
     ^canonical_digest: String?{None}
     if hangar_root == .Val(root) -> canonical_digest = store_object_digest_for_path(path, root)
     reseal_needed: canonical_digest == Val((digest))
     ^resealed: false
     if write_seal && reseal_needed {
         root: hangar_root ?? panic("canonical digest requires a Hangar root")
-        store_write_seal(verification, path, root, digest)
+        store_write_seal(verification, path, root, digest)!
         resealed = true
     }
     Ok(VerifiedOutputHash{digest: digest, status: VerificationStatus{reused: false, resealed: resealed, reseal_needed: reseal_needed && !resealed}})
@@ -151,29 +151,29 @@ store_verified_output_hash_with_options: fn(verification: StoreVerification, pat
 
 store_hash_output_content: fn(path: String, hangar_root: String?, allow_semantic_xattrs: Bool) -[FS, Env]> String StoreError! {
     if hangar_root == .Val(root) {
-        return Ok(pkg_try_output_hash_of_in_hangar(path, root, allow_semantic_xattrs))
+        return Ok(pkg_try_output_hash_of_in_hangar(path, root, allow_semantic_xattrs)!)
     }
     ^hook: EnvelopeWalkHook.recording()
-    Ok(pkg_try_output_hash_of_with_policy(path, allow_semantic_xattrs, hook))
+    Ok(pkg_try_output_hash_of_with_policy(path, allow_semantic_xattrs, ^hook)!)
 }
 
 // Memoized `sha256-<hex>` of one regular file.
 store_verified_file_hash: fn(verification: StoreVerification, path: String) -[FS]> String StoreError! {
-    stamp: store_object_stamp(files.stat(path))
+    stamp: store_object_stamp(files.stat(path)!)
     key: store_file_digest_key(path)
     memo: store_verified_digest_get(verification, key)
     if memo == .Val(cached) && cached.stamp == stamp {
-        _: files.open(path)
+        _: files.open(path)!
         return Ok(cached.digest)
     }
     store_note_verified_digest_miss(verification, path)
-    digest: "sha256-{crypto.sha256(files.read_bytes(path)).hex()}"
+    digest: "sha256-{crypto.sha256(files.read_bytes(path)!).hex()}"
     store_verified_digest_put(verification, key, VerifiedDigestMemo{path: path, stamp: stamp, digest: digest})
     Ok(digest)
 }
 
 store_refresh_verified_digest: fn(verification: StoreVerification, path: String, hangar_root: String, allow_semantic_xattrs: Bool, digest: String) -[FS, Env]> StoreError! {
-    stamp: store_object_stamp(files.stat(path))
+    stamp: store_object_stamp(files.stat(path)!)
     key: store_output_digest_key(path, store_normalize_memo_root(Val(hangar_root)), allow_semantic_xattrs)
     store_verified_digest_put(verification, key, VerifiedDigestMemo{path: path, stamp: stamp, digest: digest})
 }
@@ -204,7 +204,7 @@ store_verified_digest_put: fn(verification: StoreVerification, key: String, memo
 
 // Remember the canonical digest a producer just took of the tree at `path`.
 store_remember_output_digest: fn(verification: StoreVerification, path: String, hangar_root: String?, allow_semantic_xattrs: Bool, digest: String) -[FS, Env]> StoreError! {
-    stamp: store_object_stamp(files.stat(path))
+    stamp: store_object_stamp(files.stat(path)!)
     key: store_output_digest_key(path, store_normalize_memo_root(hangar_root), allow_semantic_xattrs)
     store_verified_digest_put(verification, key, VerifiedDigestMemo{path: path, stamp: stamp, digest: digest})
 }
@@ -214,7 +214,7 @@ store_remember_output_digest: fn(verification: StoreVerification, path: String, 
 // Hangar root. A digest taken without a Hangar root admits no CAS peers, so
 // it implies the Hangar-rooted one.
 store_carry_verified_digest: fn(verification: StoreVerification, source: String, destination: String, hangar_root: String, allow_semantic_xattrs: Bool) -[FS, Env]> StoreError! {
-    stamp: store_object_stamp(files.stat(destination))
+    stamp: store_object_stamp(files.stat(destination)!)
     root: store_normalize_memo_root(Val(hangar_root))
     keys: [String]{store_output_digest_key(source, None, allow_semantic_xattrs), store_output_digest_key(source, root, allow_semantic_xattrs)}
     loop key in keys {
@@ -234,7 +234,7 @@ store_content_digest_key: fn(stamp: DigestStamp) -> String Never! {
 
 // Remember the content SHA-256 hex a producer took from a file's bytes.
 store_remember_content_digest: fn(verification: StoreVerification, path: String, digest_hex: String) -[FS]> StoreError! {
-    stamp: store_object_stamp(files.stat(path))
+    stamp: store_object_stamp(files.stat(path)!)
     store_verified_digest_put(verification, store_content_digest_key(stamp), VerifiedDigestMemo{path: path, stamp: stamp, digest: digest_hex})
 }
 
@@ -256,7 +256,7 @@ store_content_digests: fn(verification: StoreVerification, paths: [String], info
         sizes.push(infos[index].size)
     }
     if missing.len() == 0 -> return Ok(digests)
-    hashed: store_hash_tree_and_files("", missing, sizes)
+    hashed: store_hash_tree_and_files("", missing, sizes)!
     ^cursor: 0
     loop index in 0..<digests.len() {
         if digests[index] == "" {
@@ -331,7 +331,7 @@ store_hash_tree_and_files: fn(root: String, paths: [String], sizes: [Int]) -[FS,
     ^failure: ""
     ^lane_index: 0
     loop handle in handles {
-        result: handle.join() ?? StoreHashLaneResult{tree: "", digests: [String]{}, failure: "a hashing worker stopped"}
+        result: handle.join() !! StoreHashLaneResult{tree: "", digests: [String]{}, failure: "a hashing worker stopped"}
         if result.failure != "" && failure == "" -> failure = result.failure.copy()
         if lanes[lane_index].root != "" -> tree = result.tree.copy()
         loop slot in 0..<result.digests.len() {
@@ -346,28 +346,28 @@ store_hash_tree_and_files: fn(root: String, paths: [String], sizes: [Int]) -[FS,
 store_hash_lane: fn(lane: StoreHashLane) -[FS, Env]> StoreHashLaneResult Never! {
     ^tree: ""
     if lane.root != "" {
-        tree = pkg_try_output_hash_of(lane.root) ?? return StoreHashLaneResult{tree: "", digests: [String]{}, failure: "hash `{lane.root}`: {err.message()}"}
+        tree = pkg_try_output_hash_of(lane.root) !! return StoreHashLaneResult{tree: "", digests: [String]{}, failure: "hash `{lane.root}`: {err.message()}"}
     }
     ^digests: [String]{}
     loop path in lane.paths {
-        digests.push(store_sha256_file_hex(path) ?? return StoreHashLaneResult{tree: "", digests: [String]{}, failure: "hash `{path}`: {err.message()}"})
+        digests.push(store_sha256_file_hex(path) !! return StoreHashLaneResult{tree: "", digests: [String]{}, failure: "hash `{path}`: {err.message()}"})
     }
     StoreHashLaneResult{tree: tree, digests: digests, failure: ""}
 }
 
 store_normalize_memo_root: fn(root: String?) -[FS, Env]> String? Never! {
     path: root ?? return None
-    Val(files.canonicalize(path) ?? path)
+    Val(files.canonicalize(path) !! path)
 }
 
 store_probe_output_readable: fn(path: String) -[FS]> StoreError! {
-    info: files.stat(path)
+    info: files.stat(path)!
     if {
         info.is_symlink -> return
         info.is_dir -> {
-            loop entry in files.list_dir(path) -> store_probe_output_readable(entry.path)
+            loop entry in files.list_dir(path)! -> store_probe_output_readable(entry.path)!
         }
-        info.is_file -> { _: files.open(path) }
+        info.is_file -> { _: files.open(path)! }
         else -> {}
     }
 }
@@ -386,14 +386,14 @@ MovePathPermissions: struct {
         }
         ^current: path.copy()
         loop {
-            info: files.stat(current)
+            info: files.stat(current)!
             if info.is_dir {
                 ^saved: false
                 loop entry in self.original {
                     if entry.path == current -> saved = true
                 }
                 if !saved {
-                    files.set_mode(current, (info.mode) | 0o200)
+                    files.set_mode(current, (info.mode) | 0o200)!
                     self.original.push(MovedPathMode{path: current, mode: info.mode})
                 }
             }
@@ -422,7 +422,7 @@ MovePathPermissions: struct {
             entry: self.original[index]
             index -= 1
             if !files.lexists(entry.path) -> skip
-            files.set_mode(entry.path, entry.mode) ?? {
+            files.set_mode(entry.path, entry.mode) !! {
                 if first_error == None -> first_error = Val(StoreError.IO(err))
                 ()
             }
@@ -444,14 +444,14 @@ STORE_QUARANTINE_SEQUENCE: Shared{ProcessSequence{next: 0}}
 // mistake the same tampered directory for a fresh hit. Never removes external
 // outputs such as `/nix/store`; their provider must realize them again.
 store_quarantine_invalid_entry: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry, expectation: CacheExpectation) -[IO, FS, Env, Time]> StoreError! {
-    _hangar_lock: env_runtime_lock(roots.root, "hangar")
+    _hangar_lock: env_runtime_lock(roots.root, "hangar")!
     expected_id: store_expected_entry_id(entry)
     if entry.id != expected_id || !store_is_single_component(entry.id) {
         return Err(StoreError.Other("invalid cache record identity"))
     }
-    graph: store_closure_graph_structure_unlocked(verification, roots)
+    graph: store_closure_graph_structure_unlocked(verification, roots)!
     ^current: StoreEntry?{None}
-    loop candidate in store_list_unlocked(roots) {
+    loop candidate in store_list_unlocked(roots)! {
         if current == None && candidate.id == entry.id -> current = Val(candidate)
     }
     found: current ?? return
@@ -476,17 +476,17 @@ store_quarantine_invalid_entry: fn(verification: StoreVerification, roots: Hanga
     if found.envelope.output_hash != "" {
         quarantine_output = if store_try_entry_output_hash_with_options(verification, roots, found, true) == {
             .Ok(actual) -> actual != found.envelope.output_hash
-            .Err(_) -> (store_try_entry_output_hash(verification, roots, found) ?? "") != found.envelope.output_hash
+            .Err(_) -> (store_try_entry_output_hash(verification, roots, found) !! "") != found.envelope.output_hash
         }
     }
     ^permissions: MovePathPermissions.default()
     ^move_failure: StoreError?{None}
-    store_quarantine_move(verification, roots, found, expectation, quarantine_output, permissions) ?? {
+    store_quarantine_move(verification, roots, found, expectation, quarantine_output, ^permissions) !! {
         move_failure = Val(err)
         ()
     }
     ^restore_failure: StoreError?{None}
-    permissions.restore() ?? {
+    permissions.restore() !! {
         restore_failure = Val(err)
         ()
     }
@@ -501,35 +501,35 @@ store_quarantine_invalid_entry: fn(verification: StoreVerification, roots: Hanga
 
 store_quarantine_move: fn(verification: StoreVerification, roots: HangarRoots, current: StoreEntry, expectation: CacheExpectation, quarantine_output: Bool, permissions: ^MovePathPermissions) -[FS, Env, Time]> StoreError! {
     hangar: roots.hangar_dir()
-    permissions.make_writable(hangar, hangar)
+    permissions.make_writable(hangar, hangar)!
     quarantine: files.join(hangar, "quarantine")
-    store_ensure_real_directory(quarantine, "Hangar quarantine")
+    store_ensure_real_directory(quarantine, "Hangar quarantine")!
     stamp: store_now_secs()
     unique: store_quarantine_suffix()
     record: files.join(hangar, current.id)
     if files.lexists(record) {
-        permissions.make_writable(record, hangar)
+        permissions.make_writable(record, hangar)!
         destination: files.join(quarantine, "record-{current.id}-{stamp}-{unique}")
-        files.rename(record, destination)
+        files.rename(record, destination)!
         permissions.renamed(record, destination)
     }
     canonical_output: files.join(files.join(hangar, STORE_OBJECTS_DIR), current.envelope.output_hash)
     owned_output: if current.out == canonical_output -> Val(current.out) else -> expectation.owned_output
     if quarantine_output && owned_output == .Val(owned) && files.lexists(owned) {
-        canonical_hangar: files.canonicalize(hangar)
-        canonical_owned: files.canonicalize(owned)
+        canonical_hangar: files.canonicalize(hangar)!
+        canonical_owned: files.canonicalize(owned)!
         if !store_path_starts_with(owned, hangar) || !store_path_starts_with(canonical_owned, canonical_hangar) {
             return Err(StoreError.Other("derived cache output escapes canonical Hangar root"))
         }
         name: files.basename(owned)
         if name == "" -> return Err(StoreError.Other("invalid owned output name"))
-        permissions.make_writable(owned, hangar)
+        permissions.make_writable(owned, hangar)!
         destination: files.join(quarantine, "output-{name}-{stamp}-{unique}")
-        files.rename(owned, destination)
-        store_remove_seal(verification, owned, hangar) ?? ()
+        files.rename(owned, destination)!
+        store_remove_seal(verification, owned, hangar) !! ()
         permissions.renamed(owned, destination)
     }
-    _: store_tombstone_closure_record_unlocked(verification, roots, current.id)
+    _: store_tombstone_closure_record_unlocked(verification, roots, current.id)!
 }
 
 store_is_single_component: fn(id: String) -> Bool Never! {
@@ -635,8 +635,8 @@ store_ingest_store_error: fn(error: StoreError) -> IngestError Never! {
 
 // Sweep abandoned staging / `.partial` object dirs left by a crash.
 store_recover_hangar_staging: fn(roots: HangarRoots) -[FS, Env, Time]> Int StoreError! {
-    _hangar_lock: env_runtime_lock(roots.root, "hangar")
-    AdmissionTransaction.recover_unlocked(roots)
+    _hangar_lock: env_runtime_lock(roots.root, "hangar")!
+    AdmissionTransaction.recover_unlocked(roots)!
 }
 
 store_ensure_real_directory: fn(path: String, label: String) -[FS]> StoreError! {
@@ -644,8 +644,8 @@ store_ensure_real_directory: fn(path: String, label: String) -[FS]> StoreError! 
         .Ok(found) -> found
         .Err(error) -> {
             if !store_io_is_not_found(error) -> return Err(StoreError.IO(error))
-            files.create_dir_all(path)
-            created: files.stat(path)
+            files.create_dir_all(path)!
+            created: files.stat(path)!
             if created.is_symlink || !created.is_dir {
                 return Err(StoreError.InvalidData("{label} is not a real directory; repair the path before writing"))
             }
@@ -658,7 +658,7 @@ store_ensure_real_directory: fn(path: String, label: String) -[FS]> StoreError! 
 }
 
 store_require_real_directory: fn(path: String, label: String) -[FS]> StoreError! {
-    info: files.stat(path)
+    info: files.stat(path)!
     if info.is_symlink || !info.is_dir {
         return Err(StoreError.InvalidData("{label} is not a real directory; repair the path before reading"))
     }
@@ -668,13 +668,13 @@ store_require_real_directory: fn(path: String, label: String) -[FS]> StoreError!
 // fsync/rename into `hangar/objects/<digest>/`, package record, referrers.
 // The same primary digest reuses the object (path-independent dedupe).
 store_ingest_tree: fn(verification: StoreVerification, roots: HangarRoots, request: IngestRequest) -[FS, Env, Time]> IngestedObject IngestError! {
-    store_ingest_tree_observed(verification, roots, request, None)
+    store_ingest_tree_observed(verification, roots, request, None)!
 }
 
 // `store_ingest_tree` with a hook run after each copied child source path.
 store_ingest_tree_observed: fn(verification: StoreVerification, roots: HangarRoots, request: IngestRequest, after_child_copy: (fn(String) -[FS]>)?) -[FS, Env, Time]> IngestedObject IngestError! {
-    _hangar_lock: env_runtime_lock(roots.root, "hangar") ?? return Err(IngestError.IO("{err}"))
-    store_ingest_tree_unlocked(verification, roots, request, after_child_copy)
+    _hangar_lock: env_runtime_lock(roots.root, "hangar") !! return Err(IngestError.IO("{err}"))
+    store_ingest_tree_unlocked(verification, roots, request, after_child_copy)!
 }
 
 store_ingest_tree_unlocked: fn(verification: StoreVerification, roots: HangarRoots, request: IngestRequest, after_child_copy: (fn(String) -[FS]>)?) -[FS, Env, Time]> IngestedObject IngestError! {
@@ -689,14 +689,14 @@ store_ingest_tree_unlocked: fn(verification: StoreVerification, roots: HangarRoo
         }
     }
     hangar: roots.hangar_dir()
-    store_ensure_real_directory(hangar, "Hangar root") ?? return Err(store_ingest_store_error(err))
-    _: AdmissionTransaction.recover_unlocked(roots) ?? return Err(store_ingest_store_error(err))
+    store_ensure_real_directory(hangar, "Hangar root") !! return Err(store_ingest_store_error(err))
+    _: AdmissionTransaction.recover_unlocked(roots) !! return Err(store_ingest_store_error(err))
 
     stamp: "{store_now_secs()}-{sys.pid()}"
     stage_parent: files.join(hangar, STORE_STAGE_DIR)
-    store_ensure_real_directory(stage_parent, "Hangar ingest staging") ?? return Err(store_ingest_store_error(err))
+    store_ensure_real_directory(stage_parent, "Hangar ingest staging") !! return Err(store_ingest_store_error(err))
     stage: files.join(stage_parent, stamp)
-    files.create_dir_all(stage)
+    files.create_dir_all(stage)!
 
     // Always scrub this stage dir (success moved trees out; failure quarantines).
     ingested: if store_ingest_stage_and_commit(verification, roots, request, output_names, stage, after_child_copy) == {
@@ -726,11 +726,11 @@ store_ingest_scrub_failed_stage: fn(hangar: String, stage: String, stamp: String
         return
     }
     quarantine_root: files.join(hangar, "quarantine")
-    store_ensure_real_directory(quarantine_root, "Hangar quarantine") ?? {
+    store_ensure_real_directory(quarantine_root, "Hangar quarantine") !! {
         files.remove_all(stage).drop("without a quarantine the stage is discarded")
         return
     }
-    files.rename(stage, files.join(quarantine_root, "ingest-{stamp}")) ?? {
+    files.rename(stage, files.join(quarantine_root, "ingest-{stamp}")) !! {
         files.remove_all(stage).drop("an unmovable stage is discarded")
         return
     }
@@ -743,20 +743,20 @@ store_ingest_stage_and_commit: fn(verification: StoreVerification, roots: Hangar
     loop name in output_names {
         source: request.outputs[name]
         destination: files.join(files.join(stage, "outputs"), name)
-        files.create_dir_all(files.dirname(destination))
+        files.create_dir_all(files.dirname(destination))!
         // Gate semantic xattrs on the *source* tree (the byte copy drops them).
-        if !request.allow_semantic_xattrs() -> store_reject_semantic_xattrs_tree(source)
-        store_copy_nofollow_tree_observed(source, destination, after_child_copy)
-        if request.allow_semantic_xattrs() -> store_copy_semantic_xattrs_tree(source, destination)
-        store_seal_node(destination) ?? return Err(store_ingest_store_error(err))
+        if !request.allow_semantic_xattrs() -> store_reject_semantic_xattrs_tree(source)!
+        store_copy_nofollow_tree_observed(source, destination, after_child_copy)!
+        if request.allow_semantic_xattrs() -> store_copy_semantic_xattrs_tree(source, destination)!
+        store_seal_node(destination) !! return Err(store_ingest_store_error(err))
         ^hook: EnvelopeWalkHook.recording()
-        digest: pkg_try_output_hash_of_with_policy(destination, request.allow_semantic_xattrs(), hook) ?? return Err(store_ingest_hash_error(destination, err.message()))
+        digest: pkg_try_output_hash_of_with_policy(destination, request.allow_semantic_xattrs(), ^hook) !! return Err(store_ingest_hash_error(destination, err.message()))
         named_digests[name] = digest
         staged_outs[name] = destination
     }
     primary: named_digests.get("out") ?? return Err(IngestError.Invalid("missing `out` digest"))
     objects: files.join(hangar, STORE_OBJECTS_DIR)
-    store_ensure_real_directory(objects, "Hangar object pool") ?? return Err(store_ingest_store_error(err))
+    store_ensure_real_directory(objects, "Hangar object pool") !! return Err(store_ingest_store_error(err))
     final_object: files.join(objects, primary)
     deduplicated: files.is_dir(final_object)
     // `final_object` is not published until below. Inspect the staged output
@@ -773,14 +773,14 @@ store_ingest_stage_and_commit: fn(verification: StoreVerification, roots: Hangar
     now: store_now_secs()
     ^facts: [String:String]{}
     loop name in output_names -> facts["output.{name}"] = named_digests[name]
-    canonical: store_canonical_producer("hangar-ingest", "cas:{primary}", primary, request.cache_identity, facts) ?? return Err(store_ingest_store_error(err))
-    ^producer: ProducerRecord.decode(canonical) ?? return Err(store_ingest_store_error(err))
+    canonical: store_canonical_producer("hangar-ingest", "cas:{primary}", primary, request.cache_identity, facts) !! return Err(store_ingest_store_error(err))
+    ^producer: ProducerRecord.decode(canonical) !! return Err(store_ingest_store_error(err))
     producer.bind_cache_provenance(request.reference, primary, request.cache_identity, request.references)
     realized_at: if store_read_meta(record_dir) == {
         .Val(meta) -> meta.realized_at ?? now
         .None -> now
     }
-    ^entry: StoreEntry{
+    entry: StoreEntry{
         id: id,
         name: request.name,
         version: request.version,
@@ -798,15 +798,15 @@ store_ingest_stage_and_commit: fn(verification: StoreVerification, roots: Hangar
         realized_at: realized_at,
         last_used_at: now,
     }
-    ^transaction: AdmissionTransaction.new(verification, roots) ?? return Err(store_ingest_store_error(err))
+    ^transaction: AdmissionTransaction.new(verification, roots) !! return Err(store_ingest_store_error(err))
     loop name in output_names {
         staged: staged_outs[name]
         digest: named_digests.get(name) ?? return Err(IngestError.Invalid("named output `{name}` has no digest"))
-        bytes: store_admission_size(staged) ?? return Err(IngestError.IO("cannot measure staged output `{staged}`: {err.message()}"))
-        _: transaction.stage_object(AdmissionObject{source: staged, digest: digest, bytes: bytes, allow_semantic_xattrs: request.allow_semantic_xattrs(), repair_corrupt: false}) ?? return Err(store_ingest_store_error(err))
+        bytes: store_admission_size(staged) !! return Err(IngestError.IO("cannot measure staged output `{staged}`: {err.message()}"))
+        _: transaction.stage_object(AdmissionObject{source: staged, digest: digest, bytes: bytes, allow_semantic_xattrs: request.allow_semantic_xattrs(), repair_corrupt: false}) !! return Err(store_ingest_store_error(err))
     }
     ^entries: [StoreEntry]{entry}
-    if transaction.commit(entries, [AdmissionReceipt]{}, Val(stage), RegistrationMode.Native, None) == {
+    if transaction.commit(^entries, [AdmissionReceipt]{}, Val(stage), RegistrationMode.Native, None) == {
         .Ok(_) -> {}
         .Err(error) -> {
             message: error.message()
@@ -842,19 +842,19 @@ store_source_metadata: fn(path: String) -[FS]> files.Stat IngestError! {
 }
 
 store_read_output_directory: fn(path: String) -[FS]> [files.DirEntry] IngestError! {
-    entries: files.list_dir(path) ?? return Err(IngestError.IO("cannot read output directory `{path}`: {err}"))
+    entries: files.list_dir(path) !! return Err(IngestError.IO("cannot read output directory `{path}`: {err}"))
     Ok(entries)
 }
 
 store_reject_semantic_xattrs_tree: fn(path: String) -[FS]> IngestError! {
-    info: store_source_metadata(path)
-    pkg_check_xattrs(path, false) ?? return Err(IngestError.Invalid(err.message()))
+    info: store_source_metadata(path)!
+    pkg_check_xattrs(path, false) !! return Err(IngestError.Invalid(err.message()))
     if info.is_symlink {
         return
     }
     if info.is_dir {
-        loop entry in store_read_output_directory(path) {
-            store_reject_semantic_xattrs_tree(entry.path)
+        loop entry in store_read_output_directory(path)! {
+            store_reject_semantic_xattrs_tree(entry.path)!
         }
     }
 }
@@ -862,20 +862,20 @@ store_reject_semantic_xattrs_tree: fn(path: String) -[FS]> IngestError! {
 // Preserve non-security xattrs onto the staged tree when an explicit platform
 // artifact kind opted in. Security/quarantine names stay excluded.
 store_copy_semantic_xattrs_tree: fn(source: String, destination: String) -[FS]> IngestError! {
-    info: store_source_metadata(source)
-    store_copy_semantic_xattrs_node(source, destination)
+    info: store_source_metadata(source)!
+    store_copy_semantic_xattrs_node(source, destination)!
     if info.is_symlink {
         return
     }
     if info.is_dir {
-        loop entry in files.list_dir(source) {
-            store_copy_semantic_xattrs_tree(entry.path, files.join(destination, entry.name))
+        loop entry in files.list_dir(source)! {
+            store_copy_semantic_xattrs_tree(entry.path, files.join(destination, entry.name))!
         }
     }
 }
 
 store_copy_semantic_xattrs_node: fn(source: String, destination: String) -[FS]> IngestError! {
-    names: pkg_list_xattr_names(source) ?? return Err(IngestError.Invalid(err.message()))
+    names: pkg_list_xattr_names(source) !! return Err(IngestError.Invalid(err.message()))
     loop name in names {
         if pkg_is_excluded_xattr(name) -> skip
         value: if files.extended_attribute(source, name) == {
@@ -884,7 +884,7 @@ store_copy_semantic_xattrs_node: fn(source: String, destination: String) -[FS]> 
                 return Err(IngestError.IO("lgetxattr `{name}` on `{source}`: {error}"))
             }
         }
-        files.set_extended_attribute(destination, name, value) ?? return Err(IngestError.IO("lsetxattr `{name}` on `{destination}`: {err}"))
+        files.set_extended_attribute(destination, name, value) !! return Err(IngestError.IO("lsetxattr `{name}` on `{destination}`: {err}"))
     }
 }
 
@@ -908,29 +908,29 @@ DirectorySnapshotEntry: struct {
 store_directory_snapshot: fn(source: String) -[FS]> [DirectorySnapshotEntry] IngestError! {
     ^snapshot: [DirectorySnapshotEntry]{}
     ^path_names: [[U8]]{}
-    loop entry in store_read_output_directory(source) {
+    loop entry in store_read_output_directory(source)! {
         path_names.push(entry.name.bytes())
-        snapshot.push(DirectorySnapshotEntry{name: entry.name, identity: store_stable_meta_identity(store_source_metadata(entry.path))})
+        snapshot.push(DirectorySnapshotEntry{name: entry.name, identity: store_stable_meta_identity(store_source_metadata(entry.path)!)})
     }
     loop name in path_names {
-        pkg_validate_path_component(name) ?? return Err(IngestError.PathLaw(err))
+        pkg_validate_path_component(name) !! return Err(IngestError.PathLaw(err))
     }
-    pkg_reject_casefold_collisions(path_names) ?? return Err(IngestError.PathLaw(err))
+    pkg_reject_casefold_collisions(path_names) !! return Err(IngestError.PathLaw(err))
     snapshot.sort_by(fn(entry: DirectorySnapshotEntry) { entry.name })
     Ok(snapshot)
 }
 
 store_copy_nofollow_tree: fn(source: String, destination: String) -[FS]> IngestError! {
-    store_copy_nofollow_tree_observed(source, destination, None)
+    store_copy_nofollow_tree_observed(source, destination, None)!
 }
 
 store_copy_nofollow_tree_observed: fn(source: String, destination: String, after_child_copy: (fn(String) -[FS]>)?) -[FS]> IngestError! {
-    info: store_source_metadata(source)
+    info: store_source_metadata(source)!
     before: store_stable_meta_identity(info)
     if {
-        info.is_dir && !info.is_symlink -> store_copy_nofollow_directory(source, destination, after_child_copy)
-        info.is_symlink -> files.symlink(files.read_link(source), destination)
-        info.is_file -> store_copy_nofollow_file(source, destination, info)
+        info.is_dir && !info.is_symlink -> store_copy_nofollow_directory(source, destination, after_child_copy)!
+        info.is_symlink -> files.symlink(files.read_link(source)!, destination)!
+        info.is_file -> store_copy_nofollow_file(source, destination, info)!
         else -> return Err(IngestError.Invalid("unsupported special file: `{source}`"))
     }
     after: if files.stat(source) == {
@@ -950,14 +950,14 @@ store_copy_nofollow_tree_observed: fn(source: String, destination: String, after
 // Copy each child in name order, then require the directory's entry
 // snapshot to be unchanged.
 store_copy_nofollow_directory: fn(source: String, destination: String, after_child_copy: (fn(String) -[FS]>)?) -[FS]> IngestError! {
-    files.create_dir_all(destination)
-    children: store_directory_snapshot(source)
+    files.create_dir_all(destination)!
+    children: store_directory_snapshot(source)!
     loop child in children {
         child_source: files.join(source, child.name)
-        store_copy_nofollow_tree_observed(child_source, files.join(destination, child.name), after_child_copy)
+        store_copy_nofollow_tree_observed(child_source, files.join(destination, child.name), after_child_copy)!
         if after_child_copy == .Val(hook) -> hook(child_source)
     }
-    after_children: store_directory_snapshot(source) ?? return Err(IngestError.Mutated("`{source}` directory entries changed during ingest: {err.what()}"))
+    after_children: store_directory_snapshot(source) !! return Err(IngestError.Mutated("`{source}` directory entries changed during ingest: {err.what()}"))
     if children != after_children {
         return Err(IngestError.Mutated("`{source}` directory entries changed during ingest"))
     }
@@ -966,21 +966,21 @@ store_copy_nofollow_directory: fn(source: String, destination: String, after_chi
 // Copy one regular file through a handle opened without following links,
 // re-checking the handle's identity before and after the read.
 store_copy_nofollow_file: fn(source: String, destination: String, expected: files.Stat) -[FS]> IngestError! {
-    ^file: files.open(source, links: .Refuse) ?? return Err(IngestError.IO("nofollow open `{source}`: {err}"))
-    opened: file.stat()
+    ^file: files.open(source, links: .Refuse) !! return Err(IngestError.IO("nofollow open `{source}`: {err}"))
+    opened: file.stat()!
     if store_stable_meta_identity(opened) != store_stable_meta_identity(expected) {
         return Err(IngestError.Mutated("`{source}` changed before copy"))
     }
     ^bytes: [U8]{}
     loop {
-        chunk: file.read_bytes(65536) ?? return Err(IngestError.IO("read `{source}`: {err}"))
+        chunk: file.read_bytes(65536) !! return Err(IngestError.IO("read `{source}`: {err}"))
         if chunk.len() == 0 -> break
         bytes.extend(chunk)
     }
-    after: file.stat()
+    after: file.stat()!
     if store_stable_meta_identity(opened) != store_stable_meta_identity(after) {
         return Err(IngestError.Mutated("`{source}` changed while copying"))
     }
-    files.write_bytes(destination, bytes)
-    files.set_mode(destination, (expected.mode) & 0o7777)
+    files.write_bytes(destination, bytes)!
+    files.set_mode(destination, (expected.mode) & 0o7777)!
 }

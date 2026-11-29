@@ -49,15 +49,15 @@ LuaRocksProvider: struct {
     validate_cache_authority: fn(self, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env]> ProviderError! {
         project: ctx.project_dir ?? return
         locked: pkg_lock_luarocks_realization(project, spec.raw) ?? return
-        current: provider_luarocks_cache_authority(ctx)
-        provider_ensure_locked_authority("LuaRocks", locked.repository, locked.authority, current)
+        current: provider_luarocks_cache_authority(ctx)!
+        provider_ensure_locked_authority("LuaRocks", locked.repository, locked.authority, current)!
     }
 
     // The exact identity a cached LuaRocks output must carry, from the lock.
     cache_expectation: fn(self, verification: StoreVerification, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env]> CacheExpectation? Never! {
         project: ctx.project_dir ?? return None
         locked: pkg_lock_luarocks_realization(project, spec.raw) ?? return None
-        authority: provider_luarocks_cache_authority(ctx) ?? return None
+        authority: provider_luarocks_cache_authority(ctx) !! return None
         ^identity: provider_cache_identity(locked.source_hash, LUAROCKS_RECIPE_ID, ctx, authority.provenance())
         identity.platform = provider_registry_locked_platform(locked.envelope)
         Val(CacheExpectation{identity: identity, owned_output: Val(locked.output), allow_unsigned_local: true})
@@ -77,7 +77,7 @@ LuaRocksProvider: struct {
         if ctx.offline {
             return Err(ProviderError.Offline("`{spec.raw}` is not in the verified hangar and --offline forbids LuaRocks metadata or source fetches"))
         }
-        realized: provider_luarocks_realize(spec, ctx) ?? return Err(err.into_provider(RegistryErrorKind.LuaRocks))
+        realized: provider_luarocks_realize(spec, ctx) !! return Err(err.into_provider(RegistryErrorKind.LuaRocks))
         Ok(realized)
     }
 }
@@ -86,40 +86,40 @@ LuaRocksProvider: struct {
 // `authority.providers.luarocks`, else luarocks.org and the GitHub hosts
 // rockspecs commonly point at.
 provider_luarocks_authority: fn(ctx: ProviderCtx) -[FS, Env]> RegistryAuthority RegistryError! {
-    RegistryAuthority.load(ctx, "luarocks", LUAROCKS_DEFAULT_REPOSITORY, [String]{"luarocks.org", "github.com", "codeload.github.com", "raw.githubusercontent.com"})
+    RegistryAuthority.load(ctx, "luarocks", LUAROCKS_DEFAULT_REPOSITORY, [String]{"luarocks.org", "github.com", "codeload.github.com", "raw.githubusercontent.com"})!
 }
 
 provider_luarocks_cache_authority: fn(ctx: ProviderCtx) -[FS, Env]> RegistryAuthority ProviderError! {
-    authority: provider_luarocks_authority(ctx) ?? return Err(err.into_provider(RegistryErrorKind.LuaRocks))
+    authority: provider_luarocks_authority(ctx) !! return Err(err.into_provider(RegistryErrorKind.LuaRocks))
     Ok(authority)
 }
 
 provider_luarocks_realize: fn(spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Realized RegistryError! {
-    authority: provider_luarocks_authority(ctx)
+    authority: provider_luarocks_authority(ctx)!
     repository: authority.registry()
     fetch_authority: authority.provenance()
-    root_ref: provider_luarocks_parse_ref(spec.package)
-    scratch: provider_registry_scratch(ctx.store_dir, "luarocks", "could not create LuaRocks scratch")
-    ^guard: RegistryScratch{path: scratch}
+    root_ref: provider_luarocks_parse_ref(spec.package)!
+    scratch: provider_registry_scratch(ctx.store_dir, "luarocks", "could not create LuaRocks scratch")!
+    guard: RegistryScratch{path: scratch}
     defer close(guard)
     manifest_path: files.join(scratch, "manifest-5.4")
-    authority.to_path("{repository}/manifest-5.4", manifest_path, scratch)
-    manifest: provider_registry_read_text(manifest_path, "could not read LuaRocks manifest")
-    provider_luarocks_require_manifest_version(manifest, root_ref.name, root_ref.version)
+    authority.to_path("{repository}/manifest-5.4", manifest_path, scratch)!
+    manifest: provider_registry_read_text(manifest_path, "could not read LuaRocks manifest")!
+    provider_luarocks_require_manifest_version(manifest, root_ref.name, root_ref.version)!
 
     ^resolver: LuaRocksResolver{authority: authority, repository: repository, manifest: manifest, scratch: scratch, specs: [String:LuaRockspec]{}, active: [String]{}}
-    resolver.resolve(root_ref.name, root_ref.version)
+    resolver.resolve(root_ref.name, root_ref.version)!
     specs: resolver.specs
-    order: provider_luarocks_dependency_order(root_ref.name, specs)
+    order: provider_luarocks_dependency_order(root_ref.name, specs)!
     ^artifacts: [LuaRocksArtifact]{}
     loop name in order {
         rockspec: specs.get(name) ?? return Err(RegistryError.Reason("resolved LuaRocks dependency `{name}` has no rockspec"))
         rockspec_path: files.join(scratch, "{rockspec.name}-{rockspec.version}.rockspec")
-        rockspec_bytes: provider_registry_read_bytes(rockspec_path, "could not reread rockspec")
-        source_name: provider_luarocks_safe_url_basename(rockspec.source_url)
+        rockspec_bytes: provider_registry_read_bytes(rockspec_path, "could not reread rockspec")!
+        source_name: provider_luarocks_safe_url_basename(rockspec.source_url)!
         source_path: files.join(scratch, "{rockspec.name}-{source_name}")
-        authority.to_path(rockspec.source_url, source_path, scratch)
-        source_bytes: provider_registry_read_bytes(source_path, "could not read LuaRocks source")
+        authority.to_path(rockspec.source_url, source_path, scratch)!
+        source_bytes: provider_registry_read_bytes(source_path, "could not read LuaRocks source")!
         source_hash: pkg_sha256_hex(source_bytes)
         if source_hash != rockspec.source_hash {
             return Err(RegistryError.Reason("LuaRocks source hash mismatch for `{rockspec.name}` (rockspec {rockspec.source_hash}, fetched {source_hash})"))
@@ -142,19 +142,19 @@ provider_luarocks_realize: fn(spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Ex
     }
 
     root: specs.get(root_ref.name) ?? return Err(RegistryError.Reason("resolved LuaRocks root `{root_ref.name}` has no rockspec"))
-    out_dir: provider_registry_fresh_output(ctx.store_dir, root.name, root.version, source_hash)
+    out_dir: provider_registry_fresh_output(ctx.store_dir, root.name, root.version, source_hash)!
     lua_dir: files.join(out_dir, "share/lua/5.4")
     c_dir: files.join(out_dir, "lib/lua/5.4")
     sources: files.join(out_dir, "sources")
-    provider_registry_create_dir_all(lua_dir, "could not stage LuaRocks output")
-    provider_registry_create_dir_all(c_dir, "could not stage LuaRocks output")
-    provider_registry_create_dir_all(sources, "could not stage LuaRocks output")
+    provider_registry_create_dir_all(lua_dir, "could not stage LuaRocks output")!
+    provider_registry_create_dir_all(c_dir, "could not stage LuaRocks output")!
+    provider_registry_create_dir_all(sources, "could not stage LuaRocks output")!
     loop artifact in artifacts {
-        provider_luarocks_preserve_and_install(artifact, sources, lua_dir, scratch)
+        provider_luarocks_preserve_and_install(artifact, sources, lua_dir, scratch)!
     }
-    provider_luarocks_write_runtime_files(out_dir)
-    provider_registry_write_text(files.join(out_dir, "luarocks.provenance"), provider_luarocks_render_provenance(repository, fetch_authority, source_hash, artifacts), "could not write LuaRocks provenance")
-    provider_registry_seal(out_dir, "could not seal LuaRocks output")
+    provider_luarocks_write_runtime_files(out_dir)!
+    provider_registry_write_text(files.join(out_dir, "luarocks.provenance"), provider_luarocks_render_provenance(repository, fetch_authority, source_hash, artifacts), "could not write LuaRocks provenance")!
+    provider_registry_seal(out_dir, "could not seal LuaRocks output")!
     envelope: Envelope.for_output(out_dir, spec.raw, LUAROCKS_RECIPE_ID)
     ^dependencies: [String]{}
     loop name in order {
@@ -177,7 +177,7 @@ provider_luarocks_realize: fn(spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Ex
     ^facts: edges.facts
     facts["repository"] = repository
     facts["fetch.authority"] = fetch_authority
-    producer: provider_registry_producer("luarocks", "luarocks-install", source_hash, repository, fetch_authority, root.version, [String:String]{}, LUAROCKS_RECIPE_ID, identity, facts)
+    producer: provider_registry_producer("luarocks", "luarocks-install", source_hash, repository, fetch_authority, root.version, [String:String]{}, LUAROCKS_RECIPE_ID, identity, facts)!
     Ok(
         Realized{
             name: root.name,
@@ -257,20 +257,20 @@ LuaRocksResolver: struct {
             return Err(RegistryError.Reason("LuaRocks dependency cycle includes `{name}`"))
         }
         self.active.push(name.copy())
-        provider_luarocks_require_manifest_version(self.manifest, name, version)
+        provider_luarocks_require_manifest_version(self.manifest, name, version)!
         path: files.join(self.scratch, "{name}-{version}.rockspec")
-        self.authority.to_path("{self.repository}/{name}-{version}.rockspec", path, self.scratch)
-        raw: provider_registry_read_text(path, "could not read `{name}` rockspec")
-        spec: provider_luarocks_parse_rockspec(raw)
+        self.authority.to_path("{self.repository}/{name}-{version}.rockspec", path, self.scratch)!
+        raw: provider_registry_read_text(path, "could not read `{name}` rockspec")!
+        spec: provider_luarocks_parse_rockspec(raw)!
         if spec.name != name || spec.version != version {
             return Err(RegistryError.Reason("rockspec identity drift: requested `{name}` `{version}`, got `{spec.name}` `{spec.version}`"))
         }
-        provider_luarocks_ensure_platform_supported(spec.platforms)
+        provider_luarocks_ensure_platform_supported(spec.platforms)!
         dependencies: spec.dependencies
         self.specs[name] = spec
         loop dependency in dependencies {
             if dependency.name == "lua" -> skip
-            versions: provider_luarocks_manifest_versions(self.manifest, dependency.name)
+            versions: provider_luarocks_manifest_versions(self.manifest, dependency.name)!
             ^selected: ""
             ^found: false
             loop candidate in versions {
@@ -285,7 +285,7 @@ LuaRocksResolver: struct {
             if !found {
                 return Err(RegistryError.Reason("LuaRocks dependency `{dependency.name}` has no manifest version satisfying {provider_luarocks_render_requirements(dependency.requirements)}"))
             }
-            self.resolve(dependency.name, selected)
+            self.resolve(dependency.name, selected)!
         }
         ^_: self.active.pop()
     }
@@ -294,30 +294,30 @@ LuaRocksResolver: struct {
 // Parse and check one rockspec: exact identity, a SHA-256 source, builtin
 // `.lua` module maps only.
 provider_luarocks_parse_rockspec: fn(raw: String) -> LuaRockspec RegistryError! {
-    name: provider_luarocks_assignment_string(raw, "package")
-    version: provider_luarocks_assignment_string(raw, "version")
+    name: provider_luarocks_assignment_string(raw, "package")!
+    version: provider_luarocks_assignment_string(raw, "version")!
     if !provider_luarocks_valid_component(name) || !provider_luarocks_valid_component(version) {
         return Err(RegistryError.Reason("rockspec contains unsafe package identity"))
     }
-    source: provider_luarocks_assignment_table(raw, "source")
-    source_url: provider_luarocks_table_string(source, "url")
-    source_hash: provider_luarocks_table_string(source, "sha256")
+    source: provider_luarocks_assignment_table(raw, "source")!
+    source_url: provider_luarocks_table_string(source, "url")!
+    source_hash: provider_luarocks_table_string(source, "sha256")!
     if !provider_registry_valid_hex(source_hash, 64) {
         return Err(RegistryError.Reason("rockspec `{name}` needs a SHA-256 source hash"))
     }
     dependencies: if provider_luarocks_assignment_table_optional(raw, "dependencies") == {
-        .Val(table) -> provider_luarocks_parse_dependencies(table)
+        .Val(table) -> provider_luarocks_parse_dependencies(table)!
         .None -> [LuaRocksDependency]{}
     }
     platforms: if provider_luarocks_assignment_table_optional(raw, "supported_platforms") == {
-        .Val(table) -> provider_luarocks_string_values(table)
+        .Val(table) -> provider_luarocks_string_values(table)!
         .None -> [String]{}
     }
-    build: provider_luarocks_assignment_table(raw, "build")
-    if provider_luarocks_table_string(build, "type") != "builtin" {
+    build: provider_luarocks_assignment_table(raw, "build")!
+    if provider_luarocks_table_string(build, "type")! != "builtin" {
         return Err(RegistryError.Reason("LuaRocks package `{name}` uses a native or command build; this provider currently accepts only auditable builtin module maps"))
     }
-    modules: provider_luarocks_keyed_strings(provider_luarocks_table_table(build, "modules"))
+    modules: provider_luarocks_keyed_strings(provider_luarocks_table_table(build, "modules")!)!
     if modules.len() == 0 {
         return Err(RegistryError.Reason("rockspec `{name}` has no installable modules"))
     }
@@ -334,7 +334,7 @@ provider_luarocks_parse_rockspec: fn(raw: String) -> LuaRockspec RegistryError! 
 // `"name op version, op version"` entries, sorted by name.
 provider_luarocks_parse_dependencies: fn(raw: String) -> [LuaRocksDependency] RegistryError! {
     ^out: [LuaRocksDependency]{}
-    items: provider_luarocks_string_values(raw)
+    items: provider_luarocks_string_values(raw)!
     loop item in items {
         words: provider_registry_words(item)
         if words.len() == 0 -> skip
@@ -369,7 +369,7 @@ provider_luarocks_parse_dependencies: fn(raw: String) -> [LuaRocksDependency] Re
 // Dependencies before dependents, each once, `lua` itself excluded.
 provider_luarocks_dependency_order: fn(root: String, specs: [String:LuaRockspec]) -> [String] RegistryError! {
     ^walk: LuaRocksOrderWalk{specs: specs, active: [String]{}, done: [String]{}, out: [String]{}}
-    walk.visit(root)
+    walk.visit(root)!
     Ok(walk.out)
 }
 
@@ -389,7 +389,7 @@ LuaRocksOrderWalk: struct {
         self.active.push(name.copy())
         spec: self.specs.get(name) ?? return Err(RegistryError.Reason("missing resolved LuaRocks dependency `{name}`"))
         loop dependency in spec.dependencies {
-            if dependency.name != "lua" -> self.visit(dependency.name)
+            if dependency.name != "lua" -> self.visit(dependency.name)!
         }
         ^_: self.active.pop()
         self.done.push(name.copy())
@@ -400,13 +400,13 @@ LuaRocksOrderWalk: struct {
 // Preserve the rockspec and source archive, unpack the validated archive,
 // and copy every mapped module into `share/lua/5.4`.
 provider_luarocks_preserve_and_install: fn(artifact: LuaRocksArtifact, sources: String, lua_dir: String, scratch: String) -[FS]> RegistryError! {
-    provider_registry_copy(artifact.rockspec_path, files.join(sources, files.basename(artifact.rockspec_path)), "could not preserve LuaRocks source")
-    provider_registry_copy(artifact.source_path, files.join(sources, files.basename(artifact.source_path)), "could not preserve LuaRocks source")
+    provider_registry_copy(artifact.rockspec_path, files.join(sources, files.basename(artifact.rockspec_path)), "could not preserve LuaRocks source")!
+    provider_registry_copy(artifact.source_path, files.join(sources, files.basename(artifact.source_path)), "could not preserve LuaRocks source")!
     unpack: files.join(scratch, "unpack-{artifact.spec.name}")
-    provider_registry_create_dir_all(unpack, "could not create LuaRocks unpack directory")
-    provider_luarocks_validate_archive(artifact.source_path)
-    provider_registry_extract_tar(artifact.source_path, true, unpack) ?? return Err(RegistryError.Reason("could not unpack source for `{artifact.spec.name}`"))
-    root: provider_registry_archive_root(unpack)
+    provider_registry_create_dir_all(unpack, "could not create LuaRocks unpack directory")!
+    provider_luarocks_validate_archive(artifact.source_path)!
+    provider_registry_extract_tar(artifact.source_path, true, unpack) !! return Err(RegistryError.Reason("could not unpack source for `{artifact.spec.name}`"))
+    root: provider_registry_archive_root(unpack)!
     module_names: provider_luarocks_sorted_keys(artifact.spec.modules)
     loop module_name in module_names {
         relative: artifact.spec.modules[module_name]
@@ -415,16 +415,16 @@ provider_luarocks_preserve_and_install: fn(artifact: LuaRocksArtifact, sources: 
             return Err(RegistryError.Reason("module `{module_name}` source `{relative}` is missing"))
         }
         target: files.join(lua_dir, "{module_name.replace(".", "/")}.lua")
-        provider_registry_create_dir_all(files.dirname(target), "could not create module directory")
-        provider_registry_copy(source, target, "could not install module `{module_name}`")
+        provider_registry_create_dir_all(files.dirname(target), "could not create module directory")!
+        provider_registry_copy(source, target, "could not install module `{module_name}`")!
     }
 }
 
 // A rock archive must pass the shared source-archive budget and hold only
 // safe relative paths and no links.
 provider_luarocks_validate_archive: fn(path: String) -[FS]> RegistryError! {
-    provider_registry_validate_tar_archive(path, true)
-    listing: provider_registry_tar_listing(path, true) ?? return Err(RegistryError.Reason("LuaRocks source is not a readable tar.gz archive"))
+    provider_registry_validate_tar_archive(path, true)!
+    listing: provider_registry_tar_listing(path, true) !! return Err(RegistryError.Reason("LuaRocks source is not a readable tar.gz archive"))
     loop entry in listing {
         if entry.name == "" || !provider_registry_safe_relative(entry.name) {
             return Err(RegistryError.Reason("LuaRocks archive contains unsafe path `{entry.name}`"))
@@ -441,13 +441,13 @@ provider_luarocks_validate_archive: fn(path: String) -[FS]> RegistryError! {
 // `lua-path`, `lua-cpath`, and `bin/lua-with-rocks`, which runs the
 // provisioned Lua 5.4 with the output's module trees first.
 provider_luarocks_write_runtime_files: fn(out: String) -[FS, Env]> RegistryError! {
-    provider_registry_write_text(files.join(out, "lua-path"), "share/lua/5.4/?.lua;share/lua/5.4/?/init.lua\n", "could not write Lua module search paths")
-    provider_registry_write_text(files.join(out, "lua-cpath"), "lib/lua/5.4/?.so\n", "could not write Lua module search paths")
+    provider_registry_write_text(files.join(out, "lua-path"), "share/lua/5.4/?.lua;share/lua/5.4/?/init.lua\n", "could not write Lua module search paths")!
+    provider_registry_write_text(files.join(out, "lua-cpath"), "lib/lua/5.4/?.so\n", "could not write Lua module search paths")!
     lua: provider_registry_which("lua") ?? return Err(RegistryError.Reason("provisioned Lua 5.4 was not found"))
     bin: files.join(out, "bin")
-    provider_registry_create_dir_all(bin, "could not create LuaRocks wrapper directory")
+    provider_registry_create_dir_all(bin, "could not create LuaRocks wrapper directory")!
     text: "#!/bin/sh\nroot=$(CDPATH= cd -- \"$(dirname -- \"$0\")/..\" && pwd) || exit 1\nLUA_PATH=\"$root/share/lua/5.4/?.lua;$root/share/lua/5.4/?/init.lua;;\" LUA_CPATH=\"$root/lib/lua/5.4/?.so;;\" exec '{provider_registry_shell_quote(lua)}' \"$@\"\n"
-    provider_registry_write_wrapper(files.join(bin, "lua-with-rocks"), text, "Lua runtime wrapper")
+    provider_registry_write_wrapper(files.join(bin, "lua-with-rocks"), text, "Lua runtime wrapper")!
 }
 
 // The last path segment of a source URL (query dropped), refused unless it
@@ -563,7 +563,7 @@ provider_luarocks_render_requirements: fn(requirements: [{operator: String, want
 
 provider_luarocks_assignment_string: fn(raw: String, key: String) -> String RegistryError! {
     value: provider_luarocks_assignment_value(raw, key) ?? return Err(RegistryError.Reason("rockspec has no `{key}` field"))
-    quoted: provider_luarocks_parse_quoted(value)
+    quoted: provider_luarocks_parse_quoted(value)!
     Ok(quoted.value)
 }
 
@@ -599,13 +599,13 @@ provider_luarocks_assignment_value: fn(raw: String, key: String) -> String? Neve
 
 provider_luarocks_table_string: fn(raw: String, key: String) -> String RegistryError! {
     value: provider_luarocks_assignment_value(raw, key) ?? return Err(RegistryError.Reason("table has no `{key}` field"))
-    quoted: provider_luarocks_parse_quoted(value)
+    quoted: provider_luarocks_parse_quoted(value)!
     Ok(quoted.value)
 }
 
 provider_luarocks_table_table: fn(raw: String, key: String) -> String RegistryError! {
     value: provider_luarocks_assignment_value(raw, key) ?? return Err(RegistryError.Reason("table has no `{key}` table"))
-    table: provider_luarocks_balanced_table(value)
+    table: provider_luarocks_balanced_table(value)!
     Ok(table.inner)
 }
 
@@ -689,7 +689,7 @@ provider_luarocks_string_values: fn(raw: String) -> [String] RegistryError! {
     loop index < bytes.len() {
         code: Int{bytes[index]}
         if code == 39 || code == 34 {
-            quoted: provider_luarocks_parse_quoted(provider_registry_tail(raw, index))
+            quoted: provider_luarocks_parse_quoted(provider_registry_tail(raw, index))!
             out.push(quoted.value)
             index += quoted.used
         } else { index += 1 }
@@ -712,9 +712,9 @@ provider_luarocks_keyed_strings: fn(raw: String) -> [String:String] RegistryErro
         if written_key.starts_with("[") {
             ^unbracketed: written_key
             loop unbracketed.starts_with("[") -> unbracketed = unbracketed.removeprefix("[")
-            key = provider_luarocks_parse_quoted(unbracketed).value
+            key = provider_luarocks_parse_quoted(unbracketed)!.value
         }
-        value: provider_luarocks_parse_quoted(pair.after).value
+        value: provider_luarocks_parse_quoted(pair.after)!.value
         if out.has_key(key) -> return Err(RegistryError.Reason("duplicate module `{key}`"))
         out[key] = value
     }
@@ -732,14 +732,14 @@ provider_luarocks_valid_module_name: fn(value: String) -> Bool Never! {
 
 // The manifest versions of `name`, sorted and without repeats.
 provider_luarocks_manifest_versions: fn(raw: String, name: String) -> [String] RegistryError! {
-    repository: provider_luarocks_assignment_table(raw, "repository")
+    repository: provider_luarocks_assignment_table(raw, "repository")!
     package: provider_luarocks_keyed_table(repository, name) ?? return Err(RegistryError.Reason("LuaRocks manifest has no package `{name}`"))
     ^versions: [String]{}
     ^cursor: package
     loop {
         open: provider_registry_find(cursor, "[\"", 0) ?? provider_registry_find(cursor, "['", 0) ?? break
         cursor = provider_registry_tail(cursor, open + 1)
-        quoted: provider_luarocks_parse_quoted(cursor)
+        quoted: provider_luarocks_parse_quoted(cursor)!
         cursor = provider_registry_tail(cursor, quoted.used)
         if provider_luarocks_valid_component(quoted.value) -> versions.push(quoted.value)
     }
@@ -755,7 +755,7 @@ provider_luarocks_manifest_versions: fn(raw: String, name: String) -> [String] R
 }
 
 provider_luarocks_require_manifest_version: fn(raw: String, name: String, version: String) RegistryError! {
-    versions: provider_luarocks_manifest_versions(raw, name)
+    versions: provider_luarocks_manifest_versions(raw, name)!
     if !versions.contains(version) {
         return Err(RegistryError.Reason("LuaRocks manifest has no `{name}` version `{version}`"))
     }

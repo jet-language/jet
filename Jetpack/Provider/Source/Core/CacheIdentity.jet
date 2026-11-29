@@ -10,8 +10,8 @@ use {
 // One producer record for a provider realization; the policy facts bind the
 // cache identity's policy fingerprint and platform.
 provider_producer_record: fn(provider: String, immutable_source: String, source_digest: String, plan_facts: [String:String], toolchain_facts: String, identity: CacheIdentity, facts: [String:String]) -> ProducerRecord ProviderError! {
-    plan: ProviderPlanFacts.from_facts(plan_facts) ?? return Err(ProviderError.CoreBuild(err.message()))
-    record: ProducerRecord.new(provider, immutable_source, source_digest, plan, toolchain_facts, "policy={identity.policy_fingerprint}\nplatform={identity.platform}", facts) ?? return Err(ProviderError.CoreBuild(err.message()))
+    plan: ProviderPlanFacts.from_facts(plan_facts) !! return Err(ProviderError.CoreBuild(err.message()))
+    record: ProducerRecord.new(provider, immutable_source, source_digest, plan, toolchain_facts, "policy={identity.policy_fingerprint}\nplatform={identity.platform}", facts) !! return Err(ProviderError.CoreBuild(err.message()))
     Ok(record)
 }
 
@@ -24,7 +24,7 @@ provider_refresh_provider_facts: fn(producer: ^ProducerRecord, reference: String
     carriers: [String]{PROVIDER_SHARED_FACTS, PROVIDER_SHARED_FACTS_DIGEST}
     ^native: producer
     native.facts = provider_without_keys(producer.facts, carriers)
-    native.plan = ProviderPlanFacts.from_facts(provider_without_keys(producer.plan.facts(), carriers)) ?? return Err(ProviderError.BadOutput(err.message()))
+    native.plan = ProviderPlanFacts.from_facts(provider_without_keys(producer.plan.facts(), carriers)) !! return Err(ProviderError.BadOutput(err.message()))
 
     ^shared: ProviderFacts.for_reference(producer.provider, reference)
     shared.set_resolved_source(producer.immutable_source)
@@ -46,7 +46,7 @@ provider_refresh_provider_facts: fn(producer: ^ProducerRecord, reference: String
     loop extra in extras {
         shared.add_fact(extra.key, ProviderFactValue.Text(extra.value), "jet-producer-record-v1")
     }
-    shared.validate() ?? return Err(ProviderError.BadOutput(err.message))
+    shared.validate() !! return Err(ProviderError.BadOutput(err.message))
     producer.facts[PROVIDER_SHARED_FACTS] = shared.to_json()
     producer.facts[PROVIDER_SHARED_FACTS_DIGEST] = shared.digest()
 }
@@ -118,11 +118,11 @@ provider_adapter_cache_identity: fn(source_digest: String, action_identity: Stri
 // Staging reads the declared source; the output path follows only from those
 // bytes and the normalized recipe.
 provider_adapter_cache_expectation: fn(plan: AdapterPlan, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Exec, Net, Time, Time.Wait, Rand]> CacheExpectation ProviderError! {
-    source_ref: ProviderRef.classify(plan.source) ?? return Err(ProviderError.Adapter("adapter source `{plan.source}` is not a provider ref"))
-    staged: provider_stage_adapter_source(source_ref, ctx)
+    source_ref: ProviderRef.classify(plan.source) !! return Err(ProviderError.Adapter("adapter source `{plan.source}` is not a provider ref"))
+    staged: provider_stage_adapter_source(source_ref, ctx)!
     recipe: provider_adapter_recipe_to_build(plan.recipe)
-    source_hash: provider_tree_fingerprint(staged) ?? return Err(ProviderError.Adapter(err.message))
-    source_fingerprint: pkg_try_output_hash_of(staged) ?? return Err(ProviderError.Adapter(err.message()))
+    source_hash: provider_tree_fingerprint(staged) !! return Err(ProviderError.Adapter(err.message))
+    source_fingerprint: pkg_try_output_hash_of(staged) !! return Err(ProviderError.Adapter(err.message()))
     identity_source: if plan.recipe == {
         .Build(_) -> source_fingerprint
         .Copy | .Prebuilt(_, _) -> source_hash
