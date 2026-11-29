@@ -1,0 +1,389 @@
+// Compiler-private part of core.math: the exact arithmetic its correctly
+// rounded functions share. Double-double sums and products, the 64- and
+// 128-bit unsigned words and 192-bit floats of the CORE-MATH ports, and the
+// bit-level floor, ceil, trunc and ties-to-even rounding of a Float.
+use {
+    core.math.[NAN, copysign, fabs, fma, from_bits, is_nan, to_bits, __from_bits_i64, __to_bits_i64]
+}
+
+// Double-double helpers of the CORE-MATH ports: a value is hi + lo, and every
+// fma recovers the exact rounding error of a product.
+priv fast_two_sum: fn(x: Float, y: Float) -> {hi: Float, lo: Float} Never! {
+    s: x + y
+    {hi: s, lo: y - (s - x)}
+}
+
+priv fast_two_sub: fn(x: Float, y: Float) -> {hi: Float, lo: Float} Never! {
+    s: x - y
+    {hi: s, lo: (x - s) - y}
+}
+
+// hi + lo = x + y exactly, for any order of magnitude (Knuth's two-sum).
+priv two_sum: fn(x: Float, y: Float) -> {hi: Float, lo: Float} Never! {
+    s: x + y
+    xa: s - y
+    ya: s - xa
+    {hi: s, lo: (x - xa) + (y - ya)}
+}
+
+// (xh + xl) + (yh + yl), the high parts summed exactly in either order.
+priv two_sum_dd: fn(xh: Float, xl: Float, yh: Float, yl: Float) -> {hi: Float, lo: Float} Never! {
+    t: two_sum(xh, yh)
+    {hi: t.hi, lo: (xl + yl) + t.lo}
+}
+
+priv fast_sum_ddd: fn(xh: Float, xl: Float, c: Float) -> {hi: Float, lo: Float} Never! {
+    t: fast_two_sum(xh, c)
+    {hi: t.hi, lo: xl + t.lo}
+}
+
+// (xh + xl) + (yh + yl), the high parts summed fast (|xh| >= |yh|).
+priv fast_sum_dd: fn(xh: Float, xl: Float, yh: Float, yl: Float) -> {hi: Float, lo: Float} Never! {
+    t: fast_two_sum(xh, yh)
+    {hi: t.hi, lo: (xl + yl) + t.lo}
+}
+
+priv add_dd: fn(xh: Float, xl: Float, ch: Float, cl: Float) -> {hi: Float, lo: Float} Never! {
+    s: xh + ch
+    d: s - xh
+    {hi: s, lo: ((ch - d) + (xh + (d - s))) + (xl + cl)}
+}
+
+priv mul_dd: fn(xh: Float, xl: Float, ch: Float, cl: Float) -> {hi: Float, lo: Float} Never! {
+    ahlh: ch * xl
+    alhh: cl * xh
+    ahhh: ch * xh
+    fast_two_sum(ahhh, fma(ch, xh, -ahhh) + (alhh + ahlh))
+}
+
+priv mul_dd_d: fn(xh: Float, xl: Float, c: Float) -> {hi: Float, lo: Float} Never! {
+    ahhh: c * xh
+    ahhl: fma(c, xh, -ahhh) + c * xl
+    h: ahhh + ahhl
+    {hi: h, lo: (ahhh - h) + ahhl}
+}
+
+// The double-double polynomial c[0] + x * (c[1] + ...) of n pairs (hi, lo)
+// of `c`, with `l` added to the last coefficient.
+priv poly_dd: fn(xh: Float, xl: Float, c: [Float], n: Int, l: Float) -> {hi: Float, lo: Float} Never! {
+    ^i: n - 1
+    ^ch: c[2 * i] + l
+    ^cl: ((c[2 * i] - ch) + l) + c[2 * i + 1]
+    loop i > 0 {
+        i -= 1
+        p: mul_dd(xh, xl, ch, cl)
+        th: p.hi + c[2 * i]
+        tl: (c[2 * i] - th) + p.hi
+        ch = th
+        cl = p.lo + (tl + c[2 * i + 1])
+    }
+    {hi: ch, lo: cl}
+}
+
+// a (bh + bl), the low product's rounding folded into lo.
+priv s_mul: fn(a: Float, bh: Float, bl: Float) -> {hi: Float, lo: Float} Never! {
+    h: a * bh
+    {hi: h, lo: fma(a, bl, fma(a, bh, -h))}
+}
+
+// (ah + al) (bh + bl) less al bl.
+priv d_mul: fn(ah: Float, al: Float, bh: Float, bl: Float) -> {hi: Float, lo: Float} Never! {
+    h: ah * bh
+    {hi: h, lo: fma(al, bh, fma(ah, bl, fma(ah, bh, -h)))}
+}
+
+// x (c0 + x (c1 + ... x (c(n-1) + x (h + l)))), each ci the double-double
+// c[2i] + c[2i + 1]: one s_mul and fast two-sum per step.
+priv horner_dd_x: fn(x: Float, h0: Float, l0: Float, c: [Float], n: Int) -> {hi: Float, lo: Float} Never! {
+    ^h: h0
+    ^l: l0
+    ^i: n
+    loop i > 0 {
+        i -= 1
+        p: s_mul(x, h, l)
+        s: c[2 * i] + p.hi
+        l = p.lo + ((p.hi - (s - c[2 * i])) + c[2 * i + 1])
+        h = s
+    }
+    s_mul(x, h, l)
+}
+
+// c x for 0 < |x| <= 2^-104 and c = ch + cl: the product is taken at x 2^106,
+// so the double-double keeps its low part, and scaled back with one rounding.
+priv mul_dd_tiny: fn(x: Float, ch: Float, cl: Float) -> Float Never! {
+    p: s_mul(x * Float{8.112963841460668e31}, ch, cl)
+    h2: (p.hi + p.lo) * Float{1.232595164407831e-32}
+    fma(fma(-h2, Float{8.112963841460668e31}, p.hi) + p.lo, Float{1.232595164407831e-32}, h2)
+}
+
+// From t's rows (x, result, correction) sorted by x, result + correction for
+// the row of x, or NaN when x has none: the hard cases of a CORE-MATH port.
+priv hard_case: fn(t: [Float], x: Float) -> Float Never! {
+    ^a: 0
+    ^b: t.len() /% 3
+    loop a + 1 != b {
+        c: (a + b) >> 1
+        if t[3 * c] <= x { a = c } else { b = c }
+    }
+    if x == t[3 * a] { return t[3 * a + 1] + t[3 * a + 2] }
+    NAN
+}
+
+// y1 with a zero fraction would let y0 + y1 tie: step it one ulp toward y2
+// so the sum rounds as the exact y0 + y1 + y2 does.
+priv sticky_step: fn(y1: Float, y2: Float) -> Float Never! {
+    b: to_bits(y1)
+    if b & 0xF_FFFF_FFFF_FFFF != 0 { return y1 }
+    if (to_bits(y2) < 0) != (b < 0) { return from_bits(wrap_i64(b - 1)) }
+    from_bits(wrap_i64(b + 1))
+}
+
+// The 64-bit two's complement word of v, as C's int64_t cast of a uint64_t.
+priv wrap_i64: fn(v: Int) -> Int Never! {
+    w: v & 0xFFFF_FFFF_FFFF_FFFF
+    if w > 0x7FFF_FFFF_FFFF_FFFF { return w - 0xFFFF_FFFF_FFFF_FFFF - 1 }
+    w
+}
+
+// sin, cos, tan, sin_pi, cos_pi and tan_pi of an infinity are NaN; a NaN
+// stays NaN.
+priv pi_trig_special: fn(n: Float) -> Float Never! {
+    if is_nan(n) { return n + n }
+    from_bits(0x7FF8_0000_0000_0000)
+}
+
+// 64- and 128-bit unsigned words of the CORE-MATH ports as Ints: the high
+// word of a product, C's wraparound, and leading zeros.
+priv muuh: fn(a: Int, b: Int) -> Int Never! { (a * b) >> 64 }
+
+priv mul_high: fn(a: Int, b: Int) -> Int Never! { (a * b) >> 64 }
+
+priv u128: fn(v: Int) -> Int Never! { v & 0xFFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF }
+
+priv wrap_i128: fn(v: Int) -> Int Never! {
+    w: u128(v)
+    if w > 0x7FFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF {
+        return w - 0xFFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF - 1
+    }
+    w
+}
+
+priv clz64: fn(v: Int) -> Int Never! { 64 - exact_bit_length(v) }
+
+// The high 128 bits of a * b, from the three partial products that reach them.
+priv mul_hi128: fn(a: Int, b: Int) -> Int Never! {
+    ah: a >> 64
+    al: a & 0xFFFF_FFFF_FFFF_FFFF
+    bh: b >> 64
+    bl: b & 0xFFFF_FFFF_FFFF_FFFF
+    u128(ah * bh + ((al * bh) >> 64) + ((ah * bl) >> 64))
+}
+
+// a * b / 2^64 for a 64-bit a and a 128-bit b, truncated per partial product.
+priv mul_hi64_128: fn(a: Int, b: Int) -> Int Never! {
+    u128(a * (b >> 64) + ((a * (b & 0xFFFF_FFFF_FFFF_FFFF)) >> 64))
+}
+
+// The high 128 bits of a^2, from the two partial products that reach them.
+priv sqr_hi128: fn(a: Int) -> Int Never! {
+    ah: a >> 64
+    u128(ah * ah + (((a & 0xFFFF_FFFF_FFFF_FFFF) * ah) >> 63))
+}
+
+// The 192-bit floats of CORE-MATH's tint.h, for atan2_pi's accurate path:
+// (-1)^sgn sig 2^(ex - 192), with sig 0 or in [2^191, 2^192). Each operation
+// truncates as tint.h does, so its error bounds hold.
+priv tint_coef: fn(t: [Int], i: Int) -> {sig: Int, ex: Int, sgn: Int} Never! {
+    {sig: t[3 * i], ex: t[3 * i + 1], sgn: t[3 * i + 2]}
+}
+
+// a b within 10 units of the last place: of the partial products below the
+// top 192 bits, only the carries of the next 64 count.
+priv tint_mul: fn(a: {sig: Int, ex: Int, sgn: Int}, b: {sig: Int, ex: Int, sgn: Int}) -> {sig: Int, ex: Int, sgn: Int} Never! {
+    w: 0xFFFF_FFFF_FFFF_FFFF
+    ah: a.sig >> 128
+    am: (a.sig >> 64) & w
+    al: a.sig & w
+    bh: b.sig >> 128
+    bm: (b.sig >> 64) & w
+    bl: b.sig & w
+    r: ((ah * bh) << 64) + ah * bm + am * bh + ((ah * bl) >> 64) + ((am * bm) >> 64) + ((al * bh) >> 64)
+    sgn: if a.sgn == b.sgn { 0 } else { 1 }
+    if (r >> 191) == 0 { return {sig: r << 1, ex: a.ex + b.ex - 1, sgn: sgn} }
+    {sig: r, ex: a.ex + b.ex, sgn: sgn}
+}
+
+// -1, 0 or 1 as |a| is below, at or above |b|.
+priv tint_cmp_abs: fn(a: {sig: Int, ex: Int, sgn: Int}, b: {sig: Int, ex: Int, sgn: Int}) -> Int Never! {
+    if (a.sig >> 128) == 0 {
+        if (b.sig >> 128) == 0 { return 0 }
+        return -1
+    }
+    if (b.sig >> 128) == 0 { return 1 }
+    if a.ex != b.ex {
+        if a.ex > b.ex { return 1 }
+        return -1
+    }
+    if a.sig == b.sig { return 0 }
+    if a.sig > b.sig { 1 } else { -1 }
+}
+
+// a + b within 2 units of the last place: the smaller is truncated to the
+// larger's last place.
+priv tint_add: fn(a0: {sig: Int, ex: Int, sgn: Int}, b0: {sig: Int, ex: Int, sgn: Int}) -> {sig: Int, ex: Int, sgn: Int} Never! {
+    c: tint_cmp_abs(a0, b0)
+    if c == 0 {
+        if a0.sgn != b0.sgn { return {sig: 0, ex: -1076, sgn: 0} }
+        return {sig: a0.sig, ex: a0.ex + 1, sgn: a0.sgn}
+    }
+    a: if c < 0 { b0 } else { a0 }
+    b: if c < 0 { a0 } else { b0 }
+    sh: a.ex - b.ex
+    t: b.sig >> sh
+    if a.sgn == b.sgn {
+        s: a.sig + t
+        if (s >> 192) != 0 { return {sig: s >> 1, ex: a.ex + 1, sgn: a.sgn} }
+        return {sig: s, ex: a.ex, sgn: a.sgn}
+    }
+    d: a.sig - t
+    lz: 192 - exact_bit_length(d)
+    if lz <= 1 || sh == 0 { return {sig: d << lz, ex: a.ex - lz, sgn: a.sgn} }
+    // a cancellation of 2 or more bits needs sh = 1: subtract again with b's
+    // truncated bit kept
+    e: ((a.sig << lz) - (b.sig << (lz - sh))) & (1 << 192) - 1
+    le: 192 - exact_bit_length(e)
+    {sig: e << le, ex: a.ex - lz - le, sgn: a.sgn}
+}
+
+// The 192-bit float of nonzero finite x, exactly.
+priv tint_from_float: fn(x: Float) -> {sig: Int, ex: Int, sgn: Int} Never! {
+    u: to_bits(x)
+    sgn: if u < 0 { 1 } else { 0 }
+    ax: u & 0x7FFF_FFFF_FFFF_FFFF
+    e: ax >> 52
+    if e == 0 {
+        lz: clz64(ax)
+        return {sig: ax << (lz + 128), ex: -1010 - lz, sgn: sgn}
+    }
+    {sig: ((ax & 0xF_FFFF_FFFF_FFFF) + 0x10_0000_0000_0000) << 139, ex: e - 1022, sgn: sgn}
+}
+
+// a rounded to nearest, for |a| < 2^1024: err bounds a's error in units of
+// its last place, and is 0 when a is a Float. The CORE-MATH worst-case
+// search found no atan2pi argument whose error interval holds a rounding
+// boundary, where tint.h stops.
+priv tint_to_float: fn(a: {sig: Int, ex: Int, sgn: Int}, err: Int) -> Float Never! {
+    s: if a.sgn == 1 { Float{-1.0} } else { Float{1.0} }
+    if a.ex <= -1074 {
+        // below 2^-1074: 0 up to 2^-1075, else 2^-1074
+        if a.ex < -1074 || a.sig == (1 << 191) { return s * from_bits(1) * Float{0.5} }
+        return s * from_bits(1) * Float{0.75}
+    }
+    ^sig: a.sig
+    ^ex: a.ex
+    if ex <= -1022 {
+        // keep the shifted-out bits as a sticky bit, as tint.h does
+        k: -1021 - ex
+        sticky: if sig & (1 << k) - 1 != 0 { 1 } else { 0 }
+        sig = (sig >> k) | sticky
+        ex = -1021
+    }
+    low: (sig >> 128) & 0x7FF
+    ^l: Float{0.0}
+    if err != 0 {
+        l = Float{0.75}
+        if low < 0x400 { l = Float{0.25} } else if low == 0x400 && sig & (1 << 128) - 1 == 0 {
+            l = Float{0.5}
+        }
+    }
+    h: fma(l, s, s * Float{sig >> 139}) * Float{2.220446049250313e-16}
+    h * from_bits((ex + 1022) << 52)
+}
+
+// 1/a within 2^-103.9 when 1 <= 1/a <= 2: one Newton step from the Float
+// reciprocal.
+priv tint_inv: fn(a: {sig: Int, ex: Int, sgn: Int}) -> {sig: Int, ex: Int, sgn: Int} Never! {
+    d: tint_to_float(a, 0)
+    small: fabs(d) < Float{1.0}
+    r0: tint_from_float(Float{1.0} / (d * (if small { Float{9007199254740992.0} } else { Float{0.25} })))
+    r: {sig: r0.sig, ex: r0.ex + (if small { 53 } else { -2 }), sgn: r0.sgn}
+    q: tint_mul(a, r)
+    e: tint_add({sig: 1 << 191, ex: 1, sgn: 0}, {sig: q.sig, ex: q.ex, sgn: 1 - q.sgn})
+    tint_add(r, tint_mul(r, e))
+}
+
+// b / a within 2^-185.53 relatively (Karp-Markstein).
+priv tint_div: fn(b: {sig: Int, ex: Int, sgn: Int}, a: {sig: Int, ex: Int, sgn: Int}) -> {sig: Int, ex: Int, sgn: Int} Never! {
+    y: tint_inv(a)
+    r: tint_mul(y, b)
+    q: tint_mul(a, r)
+    e: tint_add(b, {sig: q.sig, ex: q.ex, sgn: 1 - q.sgn})
+    tint_add(r, tint_mul(y, e))
+}
+
+// floor.c, ceil.c and trunc.c from musl 1.2.5, the Float directions of
+// Roundable: a magnitude below 2^52 plus and minus 2^52 is rounded to a whole
+// number, and the difference tells which way it went. A NaN, an infinity, a
+// zero and a whole Float are themselves.
+priv float_floor: fn(x: Float) -> Float Never! {
+    bits: __to_bits_i64(x)
+    e: (bits >> 52) & 0x7FF
+    if e >= 1075 || x == 0.0 { return x }
+    y: if bits < 0 { x - 4503599627370496.0 + 4503599627370496.0 - x } else { x + 4503599627370496.0 - 4503599627370496.0 - x }
+    if e <= 1022 { return if bits < 0 { Float{-1.0} } else { Float{0.0} } }
+    if y > 0.0 { return x + y - 1.0 }
+    x + y
+}
+
+priv float_ceil: fn(x: Float) -> Float Never! {
+    bits: __to_bits_i64(x)
+    e: (bits >> 52) & 0x7FF
+    if e >= 1075 || x == 0.0 { return x }
+    y: if bits < 0 { x - 4503599627370496.0 + 4503599627370496.0 - x } else { x + 4503599627370496.0 - 4503599627370496.0 - x }
+    if e <= 1022 { return if bits < 0 { Float{-0.0} } else { Float{1.0} } }
+    if y < 0.0 { return x + y + 1.0 }
+    x + y
+}
+
+// trunc clears the fraction bits below the unit, in I64 like the rest of
+// Core's bit work (an Int mask past 2^62 would be a boxed big Int).
+priv float_trunc: fn(x: Float) -> Float Never! {
+    bits: __to_bits_i64(x)
+    ^e: ((bits >> 52) & 0x7FF) - 1011
+    if e >= 64 { return x }
+    if e < 12 { e = 1 }
+    fraction: I64{0x7FFF_FFFF_FFFF_FFFF} >> (e - 1)
+    if (bits & fraction) == 0 { return x }
+    __from_bits_i64(bits & (fraction ~ -1))
+}
+
+// A whole t with |t| < 2^51 as an I64: t + 0x1.8p52 is exact, and its bits
+// are 0x1.8p52's plus t.
+priv whole_i64: fn(t: Float) -> I64 Never! {
+    __to_bits_i64(t + Float{6755399441055744.0}) - 0x4338_0000_0000_0000
+}
+
+// The Float of an I64 e with |e| < 2^51, exactly: whole_i64's inverse.
+priv float_i64: fn(e: I64) -> Float Never! {
+    __from_bits_i64(e + 0x4338_0000_0000_0000) - Float{6755399441055744.0}
+}
+
+/// The integral Float nearest `n`, ties to the even one (C23 roundeven); an
+/// infinity, a NaN or a whole `n` is itself, and the sign of zero is kept.
+priv round_ties_even: fn(n: Float) -> Float Never! {
+    a: fabs(n)
+    if !(a < Float{4503599627370496.0}) { return n }
+    // a + 2^52 lands where the unit is 1, so its rounding (to nearest, ties
+    // to the even integer, 2^52 being even) is a's.
+    copysign((a + Float{4503599627370496.0}) - Float{4503599627370496.0}, n)
+}
+
+priv exact_bit_length: fn(value: Int) -> Int Never! {
+    ^remaining: value
+    ^length: 0
+    loop remaining != 0 {
+        remaining = remaining >> 1
+        length += 1
+    }
+    length
+}

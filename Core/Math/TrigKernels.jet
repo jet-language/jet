@@ -1,0 +1,1450 @@
+// Compiler-private part of core.math: the kernels of its correctly rounded
+// circular trigonometric functions (CORE-MATH sin, cos, tan, their pi-scaled
+// forms, their inverses, atan2 and atan2_pi). Each reduces its argument, tries
+// a fast path with an error bound, and falls back to an accurate path.
+use {
+    core.math.[INFINITY, NAN, copysign, fabs, fma, from_bits, is_nan, sqrt, to_bits]
+    __core_math_trig_tables.[SINCOS_T, SINCOS_PS, SINCOS_PC, SINCOS_S2U, SINCOS_C2U, SINCOS_U1, SINCOS_U2, TAN_S, TAN_C, TAN_PS, TAN_PC, TAN_SC, SINCOS_PI_SN, SINCOS_PI_SM, SINCOS_PI_CM, SINCOS_PI_FINE_SN, SINCOS_PI_FINE_SM, SINCOS_PI_FINE_CM, SINPI_ZERO_C, COSPI_ZERO_C, PI_REFINE_S, PI_REFINE_C, TANPI_T, TANPI_HARD, ATAN_HARD, ASIN_CC, ASIN_S, ASIN_RC, ASIN_HARD, ATANPI_A, ATANPI_TINY_HARD, ATANPI_HARD, ATANPI_REFINE_C, ASINPI_ACC_S, ASINPI_SMALL_HARD, ACOSPI_T2, ACOSPI_HARD, ATAN2PI_P, ATAN2PI_Q, ATAN2PI_FAST, ATAN2PI_POINT, ATAN2PI_ERR]
+    __core_math_precise.[add_dd, clz64, exact_bit_length, fast_sum_dd, fast_two_sub, fast_two_sum, float_floor, float_trunc, mul_dd, mul_dd_d, mul_hi128, mul_hi64_128, mul_high, muuh, poly_dd, round_ties_even, s_mul, sqr_hi128, sticky_step, tint_add, tint_coef, tint_div, tint_from_float, tint_mul, tint_to_float, u128, whole_i64, wrap_i128, wrap_i64]
+    __core_math_exp_log_kernels.[exp_cr_muldd, exp_m1_cr_opolydd]
+}
+
+// sin and cos (CORE-MATH sin.c, cos.c). The fast paths reduce x by k pi/2^14
+// (|x| < 2^31) or by k 2pi/2^15 (sincos_reduce), read sin and cos of the grid
+// point from two double-double tables and add a short polynomial in the rest;
+// when the error bound cannot decide the rounding, the accurate path reduces
+// x/(2pi) in 128-bit fixed point and evaluates there.
+priv sin_moderate: fn(x: Float) -> Float Never! {
+    ax: fabs(x)
+    k: round_ties_even(Float{5215.189175235227} * ax)
+    r: fma(k, Float{-0.00019174759848570515}, ax) + k * Float{-7.474650873702107e-21}
+    r2: r * r
+    j: whole_i64(k)
+    neg: if (x < Float{0.0}) { 1 } else { 0 }
+    g: sin_grid(Int{(j >> 7) & 0x7F}, Int{j & 0x7F})
+    sh: r * (Float{1.0} - Float{0.16666666659950335} * r2)
+    ch: r2 * (Float{-0.5} + Float{0.041666666655141404} * r2)
+    f: sincos_round(g.hi, g.lo + g.hi * ch + g.other * sh, neg ~ Int{(j >> 14) & 1}, Float{1.0122043719688889e-19})
+    if !is_nan(f) { return f }
+    if (ax < Float{1.52587890625e-5}) { return sin_small_accurate(x) }
+    sin_accurate(x)
+}
+
+priv sin_large: fn(x: Float) -> Float Never! {
+    red: sincos_reduce(fabs(x))
+    r: red.r
+    r2: r * r
+    neg: if (x > Float{0.0}) { 0 } else { 1 }
+    g: sin_grid((red.j >> 7) & 0x7F, red.j & 0x7F)
+    sh: r * (Float{6.283185307179586} - Float{41.341700961418276} * r2)
+    ch: r2 * (Float{-19.739208802178716} + Float{64.93938786554104} * r2)
+    f: sincos_round(g.hi, g.lo + g.hi * ch + g.other * sh, neg ~ red.j >> 14, Float{1.088437337221776e-19})
+    if !is_nan(f) { return f }
+    sin_accurate(x)
+}
+
+priv cos_moderate: fn(x: Float) -> Float Never! {
+    k: round_ties_even(Float{5215.189175235227} * x)
+    r: fma(k, Float{-0.00019174759848570515}, x) + k * Float{-7.474650873702107e-21}
+    r2: r * r
+    j: whole_i64(k)
+    g: cos_grid(Int{(j >> 7) & 0x7F}, Int{j & 0x7F})
+    sh: r * (Float{1.0} - Float{0.16666666659950335} * r2)
+    ch: r2 * (Float{-0.5} + Float{0.041666666655141404} * r2)
+    f: sincos_round(g.hi, g.lo + g.hi * ch - g.other * sh, Int{(j >> 14) & 1}, Float{1.0122043719688889e-19})
+    if !is_nan(f) { return f }
+    cos_accurate(x)
+}
+
+priv cos_large: fn(x: Float) -> Float Never! {
+    red: sincos_reduce(x)
+    r: red.r
+    r2: r * r
+    g: cos_grid((red.j >> 7) & 0x7F, red.j & 0x7F)
+    sh: r * (Float{6.283185307179586} - Float{41.341700961418276} * r2)
+    ch: r2 * (Float{-19.739208802178716} + Float{64.93938786554104} * r2)
+    f: sincos_round(g.hi, g.lo + g.hi * ch - g.other * sh, red.j >> 14, Float{1.088437337221776e-19})
+    if !is_nan(f) { return f }
+    cos_accurate(x)
+}
+
+// sin(t1 + t2) as hi + lo and cos(t1 + t2) as other, for t1 = i1 pi/2^7 and
+// t2 = i2 pi/2^14.
+priv sin_grid: fn(i1: Int, i2: Int) -> {hi: Float, lo: Float, other: Float} Never! {
+    a: 4 * i1
+    b: 4 * i2
+    s1: exp_cr_muldd(SINCOS_U1[a], SINCOS_U1[a + 1], SINCOS_U2[b + 2], SINCOS_U2[b + 3])
+    s2: exp_cr_muldd(SINCOS_U2[b], SINCOS_U2[b + 1], SINCOS_U1[a + 2], SINCOS_U1[a + 3])
+    s: fast_sum_dd(s1.hi, s1.lo, s2.hi, s2.lo)
+    {hi: s.hi, lo: s.lo, other: SINCOS_U1[a + 2] * SINCOS_U2[b + 2] - SINCOS_U1[a] * SINCOS_U2[b]}
+}
+
+// cos(t1 + t2) as hi + lo and sin(t1 + t2) as other, as sin_grid.
+priv cos_grid: fn(i1: Int, i2: Int) -> {hi: Float, lo: Float, other: Float} Never! {
+    a: 4 * i1
+    b: 4 * i2
+    c1: exp_cr_muldd(SINCOS_U1[a + 2], SINCOS_U1[a + 3], SINCOS_U2[b + 2], SINCOS_U2[b + 3])
+    c2: exp_cr_muldd(SINCOS_U2[b], SINCOS_U2[b + 1], SINCOS_U1[a], SINCOS_U1[a + 1])
+    c: fast_sum_dd(c1.hi, c1.lo, -c2.hi, -c2.lo)
+    {hi: c.hi, lo: c.lo, other: SINCOS_U1[a] * SINCOS_U2[b + 2] + SINCOS_U1[a + 2] * SINCOS_U2[b]}
+}
+
+// (-1)^s (fh + fl) when fl - eps and fl + eps round alike with fh; NaN when
+// the fast path cannot decide.
+priv sincos_round: fn(fh: Float, fl: Float, s: Int, eps: Float) -> Float Never! {
+    sg: if s == 1 { Float{-1.0} } else { Float{1.0} }
+    h: sg * fh
+    l: sg * fl
+    lb: h + (l - eps)
+    if lb == h + (l + eps) { return lb }
+    NAN
+}
+
+// For x >= 2^31: x/(2pi) mod 1 = j/2^15 + r + s with 0 <= r < 2^-15 and
+// 0 <= s < 2^-67.988.
+priv sincos_reduce: fn(x: Float) -> {j: Int, r: Float} Never! {
+    b: to_bits(x)
+    e: b >> 52
+    m: b & 0xF_FFFF_FFFF_FFFF | 0x10_0000_0000_0000
+    i: (e - 1011) >> 6
+    w: (SINCOS_T[i] << 128) + (SINCOS_T[i + 1] << 64) + SINCOS_T[i + 2]
+    v: ((w << ((e - 1011) & 0x3F)) >> 64) & 0xFFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF
+    // rounded to nearest by 2^59 + 2^52 below the 15 + 53 bits kept
+    u: u128(m * v + 0x1_0000_0000_0000_0000_0000_0000_0000 + 0x810_0000_0000_0000)
+    {j: u >> 113, r: Float{(u >> 60) & 0x1F_FFFF_FFFF_FFFF} * Float{3.3881317890172014e-21} - Float{1.52587890625e-5}}
+}
+
+// For |x| >= 2^-27: x/(2pi) mod 1 = k/2^13 + (-1)^neg r/2^128 + eps with
+// |r/2^128| <= 2^-14 and 0 <= eps < 2^-127.999.
+priv sincos_reduce_acc: fn(x: Float) -> {k: Int, r: Int, neg: Bool} Never! {
+    b: to_bits(x) & 0x7FFF_FFFF_FFFF_FFFF
+    e: b >> 52
+    m: b & 0xF_FFFF_FFFF_FFFF | 0x10_0000_0000_0000
+    i: ((e - 947) /% 64) - 1
+    t0: if i >= 0 { SINCOS_T[i] } else { 0 }
+    w: (t0 << 192) + (SINCOS_T[i + 1] << 128) + (SINCOS_T[i + 2] << 64) + SINCOS_T[i + 3]
+    v: ((w << ((e - 1011) % 64)) >> 64) & 0xFFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF
+    u0: u128(m * (v >> 64) + ((m * (v & 0xFFFF_FFFF_FFFF_FFFF)) >> 64))
+    k: u0 >> 115
+    u: u0 & 0x7_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF
+    // k rounded to nearest, so that |r/2^128| < 2^-14
+    if (u >> 114) == 1 {
+        return {k: (k + 1) & 0x1FFF, r: 0x8_0000_0000_0000_0000_0000_0000_0000 - u, neg: true}
+    }
+    {k: k, r: u, neg: false}
+}
+
+// sin(2 pi r)/2^128 for 0 <= r < 2^-14, given u = 8 r, u2 = u^2, u2h = its
+// top word and u4 = u^4, all in 2^-128 fixed point.
+priv sincos_ps: fn(u: Int, u2: Int, u2h: Int, u4: Int) -> Int Never! {
+    sh: mul_hi128(SINCOS_PS[2] - SINCOS_PS[3] * u2h, u4)
+    s: u128(SINCOS_PS[0] - mul_hi128(SINCOS_PS[1], u2) + sh)
+    mul_hi128(s, u)
+}
+
+// cos(2 pi r)/2^128, as sincos_ps.
+priv sincos_pc: fn(u2: Int, u2h: Int, u4: Int) -> Int Never! {
+    sh: SINCOS_PC[2] - mul_hi128(SINCOS_PC[3] - u2h * SINCOS_PC[4], u2)
+    u128(SINCOS_PC[0] - mul_hi128(SINCOS_PC[1], u2) + mul_hi128(sh, u4))
+}
+
+// sin(pi i/2^6) in 2^-128 units for 0 <= i <= 32, the last capped to 2^128 - 1.
+priv sincos_s1u: fn(i: Int) -> Int Never! {
+    if i == 0 { return 0 }
+    if i == 32 { return 0xFFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF }
+    asin_pi_acc_s(2 * i - 1)
+}
+
+// (|sin z|, |cos z|) for z = k pi/2^12 mod pi, i1 = k/2^6 mod 2^6 and
+// i2 = k mod 2^6, in 2^-128 units.
+priv sincos_acc_grid: fn(i1: Int, i2: Int) -> {s: Int, c: Int} Never! {
+    s1: if i1 <= 32 { sincos_s1u(i1) } else { sincos_s1u(64 - i1) }
+    c1: if i1 <= 32 { sincos_s1u(32 - i1) } else { sincos_s1u(i1 - 32) }
+    sa: mul_hi128(s1, SINCOS_C2U[i2])
+    sb: mul_hi128(c1, SINCOS_S2U[i2])
+    ca: mul_hi128(c1, SINCOS_C2U[i2])
+    cb: mul_hi128(s1, SINCOS_S2U[i2])
+    if i1 < 32 { return {s: u128(sa + sb), c: u128(ca - cb)} }
+    {s: u128(sa - sb), c: u128(ca + cb)}
+}
+
+// (-1)^s r/2^128 rounded to nearest, for r/2^128 above 2^-64 (the closest a
+// binary64 comes to a multiple of pi/2 is 2^-60.888).
+priv sincos_u128_to_float: fn(r: Int, s: Int) -> Float Never! {
+    sh: clz64(r >> 64)
+    v0: from_bits((970 - sh) << 52)
+    v: if s == 1 { -v0 } else { v0 }
+    low: if (r >> (74 - sh)) & 1 == 1 { Float{0.75} } else { Float{0.375} }
+    Float{r >> (75 - sh)} * v + low * v
+}
+
+// sin's accurate path for |x| >= 2^-16.
+priv sin_accurate: fn(x: Float) -> Float Never! {
+    red: sincos_reduce_acc(x)
+    r: red.r << 3
+    u2: mul_hi128(r, r)
+    u4: mul_hi128(u2, u2)
+    i1: (red.k >> 6) & 0x3F
+    g: sincos_acc_grid(i1, red.k & 0x3F)
+    p: mul_hi128(g.s, sincos_pc(u2, u2 >> 64, u4))
+    q: mul_hi128(g.c, sincos_ps(r, u2, u2 >> 64, u4))
+    sbit: (if (x > Float{0.0}) { 0 } else { 1 }) ~ red.k >> 12
+    // p = sin(z) cos(r) >= 0; q = |cos(z) sin(r)|, positive when i1 < 32 and r >= 0
+    if (i1 < 32) != red.neg { return sincos_u128_to_float(u128(p + q), sbit) }
+    if p < q { return sincos_u128_to_float(q - p, 1 - sbit) }
+    sincos_u128_to_float(p - q, sbit)
+}
+
+// sin's accurate path for |x| < 2^-16: x + c3 x^3 + c5 x^5, c3 a double-double.
+priv sin_small_accurate: fn(x: Float) -> Float Never! {
+    x2h: x * x
+    x2l: fma(x, x, -x2h)
+    h: Float{0.00833333333327091} * x2h + Float{-9.251854266180608e-18}
+    a: fast_two_sum(Float{-0.16666666666666666}, h)
+    b: exp_cr_muldd(a.hi, a.lo, x2h, x2l)
+    c: exp_cr_muldd(b.hi, b.lo, x, Float{0.0})
+    d: fast_two_sum(x, c.hi)
+    d.hi + (c.lo + d.lo)
+}
+
+// cos's accurate path for x >= 2^-27, x positive.
+priv cos_accurate: fn(x: Float) -> Float Never! {
+    red: sincos_reduce_acc(x)
+    r: red.r << 3
+    u2: mul_hi128(r, r)
+    u4: mul_hi128(u2, u2)
+    i1: (red.k >> 6) & 0x3F
+    g: sincos_acc_grid(i1, red.k & 0x3F)
+    p: mul_hi128(g.c, sincos_pc(u2, u2 >> 64, u4))
+    q: mul_hi128(g.s, sincos_ps(r, u2, u2 >> 64, u4))
+    sbit: (red.k >> 12) & 1
+    flip: if i1 >= 32 { 1 } else { 0 }
+    // p = |cos(z)| cos(r), cos(z) <= 0 when i1 >= 32; q = sin(z) sin(r), r's sign
+    if (i1 >= 32) != red.neg { return cos_listed(x, u128(p + q), sbit ~ flip) }
+    if p <= q { return cos_listed(x, q - p, (1 - sbit) ~ flip) }
+    cos_listed(x, p - q, sbit ~ flip)
+}
+
+// cos's four hard cases near 0, which the 128-bit result cannot round: their
+// results agree with the result's top 72 to 88 bits beyond the round bit.
+priv cos_listed: fn(x: Float, c: Int, s: Int) -> Float Never! {
+    ret: sincos_u128_to_float(c, s)
+    if (c + 5) & 0xFFFF_FFFF_FFFF_FFFF > 3 { return ret }
+    if (x == Float{1.788139343261721e-7}) { return 0.999999999999984 }
+    if (x == Float{3.5762786865234566e-7}) { return 0.999999999999936 }
+    if (x == Float{7.152557373047027e-7}) { return 0.9999999999997442 }
+    if (x == Float{1.0728836059570827e-6}) { return 0.9999999999994245 }
+    ret
+}
+
+// 2^k for -1022 <= k <= 1023.
+priv tan_p2: fn(k: Int) -> Float Never! { from_bits((k + 1023) << 52) }
+
+// v 2^-128 truncated to 53 bits, for 0 <= v < 2^128.
+priv tan_trunc53: fn(v: Int) -> Float Never! {
+    if v == 0 { return Float{0.0} }
+    hi: v >> 64
+    n: if hi != 0 { 128 - clz64(hi) } else { 64 - clz64(v) }
+    if n <= 53 { return Float{v} * tan_p2(-128) }
+    Float{v >> (n - 53)} * tan_p2(n - 181)
+}
+
+// x/(2pi) mod 1 as i/2^11 + h + l within 2^-104.815, 0 <= h < 2^-11, for x >
+// 1.3538603431225862e-8: beyond 2pi from 128 bits of the fraction, h and l
+// truncated from them as tan.c's set_dd does.
+priv tan_reduce_fast: fn(x: Float) -> {i: Int, h: Float, l: Float} Never! {
+    ^h: Float{0.0}
+    ^l: Float{0.0}
+    if (x <= Float{6.283185307179585}) {
+        h = Float{0.15915494309189535} * x
+        l = fma(Float{-9.839338337591243e-18}, x, fma(Float{0.15915494309189535}, x, -h))
+    } else {
+        b: to_bits(x)
+        e: b >> 52
+        m: b & 0xF_FFFF_FFFF_FFFF | 0x10_0000_0000_0000
+        ^c: 0
+        ^sh: 0
+        if e <= 1074 {
+            c = ((m * SINCOS_T[1]) << 64) + m * SINCOS_T[2] + ((m * SINCOS_T[3]) >> 64)
+            sh = 1075 - e
+        } else {
+            i: (e - 1075) >> 6
+            c = (((m * SINCOS_T[i + 1]) << 128) + ((m * SINCOS_T[i + 2]) << 64) + m * SINCOS_T[i + 3] + ((m * SINCOS_T[i + 4]) >> 64)) & (1 << 192) - 1
+            sh = 1139 + 64 * i - e
+        }
+        r: (c >> sh) & (1 << 128) - 1
+        if r != 0 {
+            rh: r >> 64
+            n: if rh != 0 { 128 - clz64(rh) } else { 64 - clz64(r) }
+            if n <= 53 { h = Float{r} * tan_p2(-128) } else {
+                top: r >> (n - 53)
+                h = Float{top} * tan_p2(n - 181)
+                // only the 64 bits after h's 53 reach l
+                cut: if n > 117 { n - 117 } else { 0 }
+                l = tan_trunc53(((r - (top << (n - 53))) >> cut) << cut)
+            }
+        }
+    }
+    k: float_floor(h * Float{2048.0})
+    {i: checked(Int{k}) ?? 0, h: fma(k, Float{-0.00048828125}, h), l: l}
+}
+
+// tan x as hi + lo within |err| (CORE-MATH tan_fast): sin2pi and cos2pi of
+// the reduced argument from TAN_SC's points and short polynomials, then
+// their ratio; err 1 where the reduced argument is too small.
+priv tan_fast: fn(x: Float) -> {hi: Float, lo: Float, err: Float} Never! {
+    red: tan_reduce_fast(fabs(x))
+    // pi <= x mod 2pi: tan(x - pi); pi/2 <= x mod pi: -cot(x - pi/2)
+    flip: red.i & 0x200 != 0
+    ^is_tan: !flip
+    neg: (x < Float{0.0}) != flip
+    ^i: red.i & 0x1FF
+    ^h: red.h
+    ^l: red.l
+    if i & 0x100 != 0 {
+        // pi/4 <= x mod pi/2: cot(pi/2 - x)
+        is_tan = !is_tan
+        i = 0x1FF - i
+        h = Float{0.00048828125} - h
+        l = -l
+    }
+    if i == 0 && (h < Float{7.275957614183426e-12}) {
+        return {hi: Float{0.0}, lo: Float{0.0}, err: Float{1.0}}
+    }
+    t: fast_two_sum(h - TAN_SC[3 * i], l)
+    uh: t.hi * t.hi
+    ul: fma(t.hi + t.hi, t.lo, fma(t.hi, t.hi, -uh))
+    // sin2pi(t) within 2^-71.61 and cos2pi(t) within 2^-69.96, relatively
+    ps0: fma(fma(Float{-76.77083125858339}, uh, Float{81.60524929831949}), uh, Float{-41.34170224039976})
+    ps1: s_mul(ps0, uh, ul)
+    ps2: fast_two_sum(Float{6.283185307179586}, ps1.hi)
+    pl: ps1.lo + (Float{2.4492937487389357e-16} + ps2.lo)
+    psm: ps2.hi * t.hi
+    sh: psm
+    sl: fma(ps2.hi, t.lo, fma(pl, t.hi, fma(ps2.hi, t.hi, -psm)))
+    pc0: fma(fma(Float{-85.41188646817469}, uh, Float{64.93939400729349}), uh, Float{-19.739208802178716})
+    pc1: s_mul(pc0, uh, ul)
+    pc2: fast_two_sum(Float{1.0}, pc1.hi)
+    ch: pc2.hi
+    cl: pc1.lo + (Float{-1.0396311785461432e-23} + pc2.lo)
+    si: TAN_SC[3 * i + 1]
+    ci: TAN_SC[3 * i + 2]
+    // sin2pi and cos2pi of the whole reduced argument
+    s0: s_mul(ci, sh, sl)
+    c0: s_mul(si, ch, cl)
+    p1: fast_two_sum(c0.hi, s0.hi)
+    l1: p1.lo + (s0.lo + c0.lo)
+    c1: s_mul(ci, ch, cl)
+    s1: s_mul(si, sh, sl)
+    p2: fast_two_sum(c1.hi, -s1.hi)
+    l2: p2.lo + (c1.lo - s1.lo)
+    bh: if is_tan { p1.hi } else { p2.hi }
+    bl: if is_tan { l1 } else { l2 }
+    ah: if is_tan { p2.hi } else { p1.hi }
+    al: if is_tan { l2 } else { l1 }
+    // (bh + bl) / (ah + al) within 2^-96.99 (Karp-Markstein)
+    y: Float{1.0} / ah
+    qh: bh * y
+    ql: y * (fma(ah, -qh, bh) + fma(al, -qh, bl))
+    sg: if neg { Float{-1.0} } else { Float{1.0} }
+    rh: qh * sg
+    {hi: rh, lo: ql * sg, err: rh * Float{1.4928955695357043e-20}}
+}
+
+// The 192-bit float of a TAN_S, TAN_C, TAN_PS or TAN_PC entry.
+priv tan_coef: fn(t: [Int], i: Int) -> {sig: Int, ex: Int, sgn: Int} Never! {
+    {sig: t[3 * i] << 64, ex: t[3 * i + 1], sgn: t[3 * i + 2]}
+}
+
+// tan x when the fast path cannot round (CORE-MATH tan_accurate): x/(2pi)
+// mod 1 to 192 bits as i/2^11 + X, then sin2pi and cos2pi of X by
+// polynomials and of i/2^11 from tables, and their ratio, in 192-bit floats
+// (tan.c's 128-bit ones, more precise).
+priv tan_accurate: fn(x: Float) -> Float Never! {
+    // the two arguments whose tan lies closest to a rounding boundary
+    ax: fabs(x)
+    if (ax == Float{4.470348358154178e-7}) {
+        return copysign(Float{4.4703483581544753e-7} + Float{2.6469779601696883e-23}, x)
+    }
+    if (ax == Float{8.940696716307641e-7}) {
+        return copysign(Float{8.940696716310023e-7} + Float{-7.828575563803332e-45}, x)
+    }
+    b: to_bits(ax)
+    e: b >> 52
+    m: b & 0xF_FFFF_FFFF_FFFF | 0x10_0000_0000_0000
+    // 1/(2pi)'s words before k0 only add whole numbers; five words keep the
+    // fraction's error below 2^-204
+    q: (e - 1075) >> 6
+    k0: if q > 0 { q } else { 0 }
+    w: (SINCOS_T[k0 + 1] << 256) + (SINCOS_T[k0 + 2] << 192) + (SINCOS_T[k0 + 3] << 128) + (SINCOS_T[k0 + 4] << 64) + SINCOS_T[k0 + 5]
+    sh: 1075 + 64 * (k0 + 5) - e
+    f: ((m * w) & (1 << sh) - 1) >> (sh - 192)
+    ^is_tan: true
+    ^neg: x < Float{0.0}
+    ^i: (f >> 181) & 0x3FF
+    ^xr: f & (1 << 181) - 1
+    if i & 0x200 != 0 {
+        // pi/2 <= x mod pi: -1/tan(x - pi/2)
+        is_tan = false
+        neg = !neg
+        i &= 0x1FF
+    }
+    if i & 0x100 != 0 {
+        // pi/4 <= x mod pi/2: 1/tan(pi/2 - x)
+        is_tan = !is_tan
+        xr = (1 << 181) - xr
+        i = 0x1FF - i
+    }
+    xn: exact_bit_length(xr)
+    xt: if xr == 0 { {sig: 0, ex: -1076, sgn: 0} } else { {sig: xr << (192 - xn), ex: xn - 192, sgn: 0} }
+    x2: tint_mul(xt, xt)
+    ^u: tint_mul(x2, tan_coef(TAN_PC, 5))
+    ^v: tint_mul(x2, tan_coef(TAN_PS, 5))
+    ^j: 4
+    loop j >= 0 {
+        u = tint_add(u, tan_coef(TAN_PC, j))
+        v = tint_add(v, tan_coef(TAN_PS, j))
+        if j > 0 {
+            u = tint_mul(u, x2)
+            v = tint_mul(v, x2)
+        }
+        j -= 1
+    }
+    // cos2pi(X) and sin2pi(X)
+    v = tint_mul(v, xt)
+    si: tan_coef(TAN_S, i)
+    ci: tan_coef(TAN_C, i)
+    s: tint_add(tint_mul(si, u), tint_mul(ci, v))
+    sv: tint_mul(si, v)
+    c: tint_add(tint_mul(ci, u), {sig: sv.sig, ex: sv.ex, sgn: 1 - sv.sgn})
+    r: if is_tan { tint_div(s, c) } else { tint_div(c, s) }
+    // within 86 units of tan.c's 128-bit last place
+    rs: if neg { 1 - r.sgn } else { r.sgn }
+    tint_to_float({sig: r.sig, ex: r.ex, sgn: rs}, 86)
+}
+
+// sin(pi * x) for 0 < |x| <= 0x1.2p-5.
+priv sin_pi_small: fn(x: Float) -> Float Never! {
+    ph: Float{3.141592653589793}
+    pl: Float{1.2246467991473532e-16}
+    if (fabs(x) < Float{5.551115123125783e-17}) {
+        if (fabs(x) < Float{1.0261342003245941e-289}) {
+            // scaled up by 2^106 so a subnormal result rounds once
+            t: x * Float{8.112963841460668e31}
+            zh: ph * t
+            zl: fma(ph, t, -zh) + pl * t
+            rs: (zh + zl) * Float{1.232595164407831e-32}
+            rt: rs * Float{8.112963841460668e31}
+            return fma((zh - rt) + zl, Float{1.232595164407831e-32}, rs)
+        }
+        zh: ph * x
+        return zh + (fma(ph, x, -zh) + pl * x)
+    }
+    zh: ph * x
+    x2: x * x
+    x4: x2 * x2
+    eps: x * (x2 * Float{7.105427357601002e-15} + Float{1.9721522630525295e-31})
+    zl: fma(ph, x, -zh) + pl * x + x2 * x * ((Float{-5.1677127800499685} + x2 * Float{2.550164039866476}) + x4 * (Float{-0.5992645046958942} + x2 * Float{0.08212311566377814}))
+    lb: (zl - eps) + zh
+    ub: (zl + eps) + zh
+    if lb == ub { return lb }
+    sin_pi_zero(x)
+}
+
+// sin(pi * x) for 0 < |x| <= 0x1.2p-5 in double-double, for the cases the
+// fast path cannot round.
+priv sin_pi_zero: fn(x: Float) -> Float Never! {
+    x2: x * x
+    dx2: fma(x, x, -x2)
+    x3: x2 * x
+    dx3: fma(x2, x, -x3) + dx2 * x
+    f: poly_dd(x2, dx2, SINPI_ZERO_C, 4, x2 * (Float{-0.007370430945706094} + x2 * (Float{0.0004663027978725982} + x2 * Float{-0.0000219114224108643})))
+    p: mul_dd(f.hi, f.lo, x3, dx3)
+    // pi = pi0 + pi1 + pi2 with pi0 short, so pi0 * x rounds to y0 + y0l
+    pi0: Float{3.140625}
+    y: pi0 * x
+    b: from_bits((to_bits(y) & 0xF_FFFF_FFFF_FFFF) + (85 << 51))
+    y0: (y + b) - b
+    y0l: fma(pi0, x, -y0)
+    y1: Float{0.0009676535897932385} * x
+    y2: fma(Float{0.0009676535897932385}, x, -y1) + Float{-5.016557612668332e-20} * x
+    s1: add_dd(y1, y2, y0l, 0.0)
+    s2: add_dd(s1.hi, s1.lo, p.hi, p.lo)
+    t0: fast_two_sum(y0, s2.hi)
+    t1: fast_two_sum(t0.lo, s2.lo)
+    t0.hi + sticky_step(t1.hi, t1.lo)
+}
+
+// cos(pi * x) for 0 < |x| <= 2^-12.
+priv cos_pi_small: fn(x: Float, ax: Int) -> Float Never! {
+    if ax <= 0x3E2C_CF64_29BE_6621 { return Float{1.0} - Float{2.7755575615628914e-17} }
+    x2: x * x
+    x4: x2 * x2
+    eps: x2 * Float{5.773159728050814e-15}
+    p: x2 * ((Float{-4.934802200544677} + x2 * Float{4.058712126397995}) + x4 * (Float{-1.3352627150260947} + x2 * Float{0.2352676329578543}))
+    lb: (p - eps) + Float{1.0}
+    ub: (p + eps) + Float{1.0}
+    if lb == ub { return lb }
+    cos_pi_zero(x)
+}
+
+// cos(pi * x) for 0 < |x| <= 2^-12 in double-double, for the cases the fast
+// path cannot round.
+priv cos_pi_zero: fn(x: Float) -> Float Never! {
+    x2: x * x
+    dx2: fma(x, x, -x2)
+    f: poly_dd(x2, dx2, COSPI_ZERO_C, 2, x2 * (Float{-1.3352627688545893} + x2 * Float{0.23533062651336675}))
+    p: mul_dd(x2, dx2, f.hi, f.lo)
+    y: fast_two_sum(Float{1.0}, p.hi)
+    z: fast_two_sum(y.lo, p.lo)
+    y.hi + sticky_step(z.hi, z.lo)
+}
+
+// The main path of sin_pi and cos_pi: x is iq/2048 of a half turn plus
+// `below`, the bits of x under that grid point as a signed 64-bit word in
+// units of 2^-63 of a 1/2048 step.
+priv pi_trig_reduced: fn(iq: Int, below: Int, hard_iq: [Int], hard: [Float]) -> Float Never! {
+    z: approx(wrap_i64(below))
+    z2: z * z
+    fs: Float{8.31572651388319e-23} + z2 * (Float{-9.584056014373668e-68} + z2 * Float{3.3137499508959674e-113})
+    fc: Float{-3.4575653726849915e-45} + z2 * Float{1.9924596591260817e-90}
+    t: sincos_pi_coarse(iq)
+    er: fabs(z) * Float{9.4039548065783e-38} + Float{3.308722450212111e-24}
+    r: t.sl + t.sh * (z2 * fc) + t.ch * (z * fs)
+    lb: (r - er) + t.sh
+    ub: (r + er) + t.sh
+    if lb == ub { return lb }
+    pi_trig_refine(iq, z, hard_iq, hard)
+}
+
+// The double-double evaluation behind pi_trig_reduced; the few inputs
+// it cannot round are tabulated as (iq, x, result, correction).
+priv pi_trig_refine: fn(iq: Int, z: Float, hard_iq: [Int], hard: [Float]) -> Float Never! {
+    x: z * Float{1.0842021724855044e-19}
+    x2: x * x
+    dx2: fma(x, x, -x2)
+    s0: poly_dd(x2, dx2, PI_REFINE_S, 3, Float{-1.268991980402342e-22} * x2)
+    s: mul_dd_d(s0.hi, s0.lo, x * Float{0.000244140625})
+    c0: poly_dd(x2, dx2, PI_REFINE_C, 2, x2 * (Float{-2.827528896154601e-22} + Float{2.9702900969209974e-30} * x2))
+    c: mul_dd(c0.hi, c0.lo, x2, dx2)
+    b: sincos_pi_fine(iq)
+    cs: mul_dd(c.hi, c.lo, b.sh, b.sl)
+    sc: mul_dd(s.hi, s.lo, b.ch, b.cl)
+    t: fast_two_sum(sc.hi, cs.hi)
+    u: fast_two_sum(b.sh, t.hi)
+    low: (b.sl + (t.lo + (cs.lo + sc.lo))) + u.lo
+    tail: to_bits(low) & 0xF_FFFF_FFFF_FFFF
+    if tail == 0xF_FFFF_FFFF_FFFF || tail == 0 {
+        sign: if iq > 2048 { Float{-1.0} } else { Float{1.0} }
+        q: iq & 0x7FF
+        ^i: 0
+        loop i < hard_iq.len() {
+            hx: hard[3 * i]
+            if (x == hx && q == hard_iq[i]) || (x == -hx && q == 2048 - hard_iq[i]) {
+                return sign * hard[3 * i + 1] + sign * hard[3 * i + 2]
+            }
+            i += 1
+        }
+    }
+    u.hi + low
+}
+
+// sin and cos of iq/2048 of a half turn (iq mod 4096) as double-doubles,
+// from a 32-step table and a 32-step fine table: about 2^-80 relative.
+priv sincos_pi_coarse: fn(iq: Int) -> {sh: Float, sl: Float, ch: Float, cl: Float} Never! {
+    q: iq & 0xFFF
+    j: if q & 0x400 != 0 { 1024 - (q & 0x3FF) } else { q & 0x3FF }
+    a: 2 * (j >> 5)
+    b: 64 - a
+    c: 2 * (j & 31)
+    sbh: SINCOS_PI_SN[a]
+    sbl: SINCOS_PI_SN[a + 1]
+    cbh: SINCOS_PI_SN[b]
+    cbl: SINCOS_PI_SN[b + 1]
+    slh: SINCOS_PI_SM[c]
+    sll: SINCOS_PI_SM[c + 1]
+    clh: SINCOS_PI_CM[c]
+    cll: SINCOS_PI_CM[c + 1]
+    sb: sbh + sbl
+    cb: cbh + cbl
+    ch: cbh * clh - sbh * slh
+    cl: clh * cbl - slh * sbl + cb * cll - sb * sll
+    sh: sbh * clh + cbh * slh
+    sl: slh * cbl + clh * sbl + cb * sll + sb * cll
+    tch: ch + cl
+    tsh: sh + sl
+    sincos_pi_signed(q, tsh, (sh - tsh) + sl, tch, (ch - tch) + cl)
+}
+
+// sincos_pi_coarse to about 2^-106 relative, for the refinement paths.
+priv sincos_pi_fine: fn(iq: Int) -> {sh: Float, sl: Float, ch: Float, cl: Float} Never! {
+    q: iq & 0xFFF
+    j: if q & 0x400 != 0 { 1024 - (q & 0x3FF) } else { q & 0x3FF }
+    a: 2 * (j >> 5)
+    b: 64 - a
+    c: 2 * (j & 31)
+    sbh: SINCOS_PI_FINE_SN[a]
+    sbl: SINCOS_PI_FINE_SN[a + 1]
+    cbh: SINCOS_PI_FINE_SN[b]
+    cbl: SINCOS_PI_FINE_SN[b + 1]
+    slh: SINCOS_PI_FINE_SM[c]
+    sll: SINCOS_PI_FINE_SM[c + 1]
+    clh: SINCOS_PI_FINE_CM[c]
+    cll: SINCOS_PI_FINE_CM[c + 1]
+    cc: mul_dd(clh, cll, cbh, cbl)
+    ss: mul_dd(slh, sll, sbh, sbl)
+    cs: mul_dd(clh, cll, sbh, sbl)
+    sc: mul_dd(slh, sll, cbh, cbl)
+    tc: fast_two_sum(ss.hi, cc.hi)
+    tcl: tc.lo + (cc.lo + ss.lo)
+    ts: fast_two_sum(-sc.hi, cs.hi)
+    tsl: ts.lo + (cs.lo - sc.lo)
+    c2: fast_two_sum(cbh, -tc.hi)
+    s2: fast_two_sum(sbh, -ts.hi)
+    sincos_pi_signed(q, s2.hi, (sbl - tsl) + s2.lo, c2.hi, (cbl - tcl) + c2.lo)
+}
+
+// The quadrant signs of a first-quadrant sin and cos pair.
+priv sincos_pi_signed: fn(q: Int, sh: Float, sl: Float, ch: Float, cl: Float) -> {sh: Float, sl: Float, ch: Float, cl: Float} Never! {
+    ss: if q & 0x800 != 0 { Float{-1.0} } else { Float{1.0} }
+    cs: if (q + 1024) & 0x800 != 0 { Float{-1.0} } else { Float{1.0} }
+    {sh: ss * sh, sl: ss * sl, ch: cs * ch, cl: cs * cl}
+}
+
+// tan_pi where x is a multiple of 1/4: jq counts quarter turns.
+priv tan_pi_pole_or_zero: fn(jq: Int, sgn: Int) -> Float Never! {
+    if jq & 1 != 0 {
+        if jq & 2 != 0 { return -INFINITY }
+        return INFINITY
+    }
+    if (jq ~ sgn) & 2 != 0 { return Float{-0.0} }
+    Float{0.0}
+}
+
+// (n + t) / (1 - n * t) for the table's tan n of the grid point iq/64 and
+// tan t of the rest, or -1/t at the grid's pole; `ms` < 0 flips n's sign.
+priv tan_pi_combine: fn(iq: Int, ms: Int, th: Float, tl: Float) -> {hi: Float, lo: Float} Never! {
+    if iq == 32 {
+        ith: Float{-1.0} / th
+        return {hi: ith, lo: (fma(ith, th, Float{1.0}) + tl * ith) * ith}
+    }
+    sign: if ms < 0 { Float{-1.0} } else { Float{1.0} }
+    nl0: TANPI_T[2 * iq] * sign
+    nh0: TANPI_T[2 * iq + 1] * sign
+    m: mul_dd(th, tl, nh0, nl0)
+    d: fast_two_sub(Float{1.0}, m.hi)
+    ml: d.lo - m.lo
+    nn: fast_two_sum(nh0, th)
+    nl: nl0 + (nn.lo + tl)
+    imh: Float{1.0} / d.hi
+    hi: nn.hi * imh
+    {hi: hi, lo: fma(nn.hi, imh, -hi) + (nl + nn.hi * (fma(-d.hi, imh, Float{1.0}) - ml * imh)) * imh}
+}
+
+// tan_pi's hard cases, keyed by |x| reduced into [0, 1/2]; `f` otherwise.
+priv tan_pi_hard: fn(x: Float, f: Float) -> Float Never! {
+    bits: to_bits(x)
+    aix: bits & 0x7FFF_FFFF_FFFF_FFFF
+    ^ax: fabs(x)
+    e: (aix >> 52) - 1022
+    ^p: 0
+    if e >= 0 {
+        ax -= from_bits(aix & 0xFFFF_FFFF_FFFF_FFFF - (0xFFFF_FFFF_FFFF_FFFF >> (12 + e)))
+        p = ((aix | 0x10_0000_0000_0000) >> (52 - e)) & 1
+        if p != 0 { ax = Float{0.5} - ax }
+    }
+    sign: if (p != 0) != (bits < 0) { Float{-1.0} } else { Float{1.0} }
+    ^lo: 0
+    ^hi: TANPI_HARD.len() /% 3 - 1
+    loop lo <= hi {
+        mid: (lo + hi) /% 2
+        v: TANPI_HARD[3 * mid]
+        if v == ax { return sign * TANPI_HARD[3 * mid + 1] + sign * TANPI_HARD[3 * mid + 2] }
+        if v < ax { lo = mid + 1 } else { hi = mid - 1 }
+    }
+    f
+}
+
+// atan_pi for |x| < 2^-54, zero included: x/pi rounded once, and its two
+// hard cases.
+priv atan_pi_small: fn(x: Float) -> Float Never! {
+    if to_bits(x) & 0x7FFF_FFFF_FFFF_FFFF == 0 { return x }
+    t: Float{2.409919865102884e-181}
+    if (fabs(x) == Float{3.0310430961963293e-308}) {
+        if (x > Float{0.0}) { return fma(-t, t, Float{9.64810982968418e-309}) }
+        return fma(t, t, Float{-9.64810982968418e-309})
+    }
+    ax: to_bits(x) & 0x7FFF_FFFF_FFFF_FFFF
+    eb: ax >> 52
+    if ax & 0xF_FFFF_FFFF_FFFF == 0x5_9AF9_A119_4EFE && eb > 2 {
+        // every +-0x1.59af9a1194efep-e sits next to a rounding boundary
+        v: from_bits(((eb - 2) << 52) | 0xB_8241_98B9_4A89)
+        if (x > Float{0.0}) { return fma(t, t, v) }
+        return fma(-t, t, -v)
+    }
+    ph: Float{0.3183098861837907}
+    h: x * ph
+    // scaled up by 2^106 so the correction cannot underflow
+    s: Float{8.112963841460668e31}
+    corr: fma(x * s, Float{-1.9678676675182486e-17}, fma(x * s, ph, -h * s))
+    // h + corr * 2^-106, rounded once
+    fma(corr, Float{1.232595164407831e-32}, h)
+}
+
+// atan_pi for 2^-54 <= |x| < 1.3242242857813835e-8: x/pi - x^3/(3 pi) in
+// double-double, and its hard cases.
+priv atan_pi_tiny: fn(x: Float) -> Float Never! {
+    ph: Float{0.3183098861837907}
+    h: x * ph
+    l: fma(Float{-0.1061032953945969} * x, x * x, fma(x, Float{-1.9678676675182486e-17}, fma(x, ph, -h)))
+    ax: fabs(x)
+    sx: copysign(Float{1.0}, x)
+    ^k: 0
+    loop k < ATANPI_TINY_HARD.len() {
+        if ax == ATANPI_TINY_HARD[k] {
+            return ATANPI_TINY_HARD[k + 1] * sx + ATANPI_TINY_HARD[k + 2] * sx
+        }
+        k += 3
+    }
+    h + l
+}
+
+// atan_pi for |x| > 1826816: +-1/2 - 1/(pi x) + 1/(3 pi x^3) in
+// double-double.
+priv atan_pi_asympt: fn(x: Float) -> Float Never! {
+    yh: Float{1.0} / x
+    yl: yh * fma(yh, -x, Float{1.0})
+    p: mul_dd(yh, yl, Float{0.3183098861837907}, Float{-1.9678676675182486e-17})
+    l: fma(Float{0.1061032953945969} * yh, yh * yh, -p.lo)
+    s: fast_two_sum(copysign(Float{0.5}, x), -p.hi)
+    t: fast_two_sum(s.lo, l)
+    ^m: t.hi
+    if (fabs(m) == Float{2.7755575615628914e-17}) {
+        // half an ulp of the result: the tail settles the tie
+        m = if (m * t.lo > Float{0.0}) { copysign(Float{2.775557561562892e-17}, m) } else { copysign(Float{2.775557561562891e-17}, m) }
+    }
+    s.hi + m
+}
+
+// atan_pi to about 2^-107 relative for the inputs the fast paths cannot
+// round; `a` approximates atan(x). The hardest inputs are tabulated.
+priv atan_pi_refine: fn(x: Float, a: Float) -> Float Never! {
+    ax: fabs(x)
+    if (ax > Float{1826816.0}) { return atan_pi_asympt(x) }
+    if (ax < Float{1.3242242857813835e-8}) { return atan_pi_tiny(x) }
+    sx: copysign(Float{1.0}, x)
+    ^k: 0
+    loop k < ATANPI_HARD.len() {
+        if ax == ATANPI_HARD[k] { return ATANPI_HARD[k + 1] * sx + ATANPI_HARD[k + 2] * sx }
+        k += 3
+    }
+    i: (to_bits(fabs(a) * Float{81.48733086305042} + Float{256.5}) >> 44) & 0xFF
+    ^h: Float{0.0}
+    ^hl: Float{0.0}
+    if i == 128 {
+        h = Float{-1.0} / x
+        hl = fma(h, x, Float{1.0}) * h
+    } else {
+        // (x - t) / (1 + x t) for the table's t = tan(i pi / 256)
+        ta: copysign(ATANPI_A[2 * i], x)
+        zta: x * ta
+        ztal: fma(x, ta, -zta)
+        zmta: x - ta
+        v: Float{1.0} + zta
+        d: Float{1.0} - v
+        ev: ((d + zta) - ((d + v) - Float{1.0})) + ztal
+        r: Float{1.0} / v
+        rl: (fma(r, -v, Float{1.0}) - ev * r) * r
+        h = r * zmta
+        hl = fma(r, zmta, -h) + rl * zmta
+    }
+    h2: mul_dd(h, hl, h, hl)
+    h4: h2.hi * h2.hi
+    h3: mul_dd(h, hl, h2.hi, h2.lo)
+    fl: h2.hi * ((Float{0.1111111111111111} + h2.hi * Float{-0.09090909090907358}) + h4 * (Float{0.07692307637971313} + h2.hi * Float{-0.06665779689246536}))
+    f0: poly_dd(h2.hi, h2.lo, ATANPI_REFINE_C, 3, fl)
+    f: mul_dd(h3.hi, h3.lo, f0.hi, f0.lo)
+    ^ah: h
+    ^al: f.hi
+    ^at: f.lo
+    if i != 0 {
+        id: copysign(approx(i), x)
+        df: if i < 128 { sx * ATANPI_A[2 * i + 1] } else { Float{0.0} }
+        ah = Float{0.012271846303085088} * id
+        s1: add_dd(Float{4.21117410793604e-17} * id, Float{-9.794523599166037e-32} * id, df, Float{0.0})
+        s2: add_dd(s1.hi, s1.lo, h, hl)
+        s3: add_dd(s2.hi, s2.lo, f.hi, f.lo)
+        al = s3.hi
+        at = s3.lo
+    }
+    v: fast_two_sum(ah, al)
+    w: fast_two_sum(v.lo, at)
+    p: mul_dd(v.hi, w.hi, Float{0.3183098861837907}, Float{-1.9678676675182486e-17})
+    p.lo + p.hi
+}
+
+// atan to about 2^-107 relative for the inputs atan's fast paths cannot
+// round, |x| >= 2^-27; `a` approximates atan(x). An exact midpoint is nudged
+// by the tail's sign; the hardest inputs are tabulated.
+priv atan_refine: fn(x: Float, a: Float) -> Float Never! {
+    i: (to_bits(fabs(a) * Float{81.48733086305042} + Float{256.5}) >> 44) & 0xFF
+    ^h: Float{0.0}
+    ^hl: Float{0.0}
+    if i == 128 {
+        h = Float{-1.0} / x
+        hl = fma(h, x, Float{1.0}) * h
+    } else {
+        // (x - t) / (1 + x t) for the table's t = tan(i pi / 256)
+        ta: copysign(ATANPI_A[2 * i], x)
+        zta: x * ta
+        ztal: fma(x, ta, -zta)
+        zmta: x - ta
+        v: Float{1.0} + zta
+        d: Float{1.0} - v
+        ev: ((d + zta) - ((d + v) - Float{1.0})) + ztal
+        r: Float{1.0} / v
+        rl: (fma(r, -v, Float{1.0}) - ev * r) * r
+        h = r * zmta
+        hl = fma(r, zmta, -h) + rl * zmta
+    }
+    h2: mul_dd(h, hl, h, hl)
+    h4: h2.hi * h2.hi
+    h3: mul_dd(h, hl, h2.hi, h2.lo)
+    fl: h2.hi * ((Float{0.1111111111111111} + h2.hi * Float{-0.09090909090907358}) + h4 * (Float{0.07692307637971313} + h2.hi * Float{-0.06665779689246536}))
+    f0: poly_dd(h2.hi, h2.lo, ATANPI_REFINE_C, 3, fl)
+    f: mul_dd(h3.hi, h3.lo, f0.hi, f0.lo)
+    sx: copysign(Float{1.0}, x)
+    ^ah: h
+    ^al: f.hi
+    ^at: f.lo
+    if i != 0 {
+        id: copysign(approx(i), x)
+        df: if i < 128 { sx * ATANPI_A[2 * i + 1] } else { Float{0.0} }
+        ah = Float{0.012271846303085088} * id
+        s1: add_dd(Float{4.21117410793604e-17} * id, Float{-9.794523599166037e-32} * id, df, Float{0.0})
+        s2: add_dd(s1.hi, s1.lo, h, hl)
+        s3: add_dd(s2.hi, s2.lo, f.hi, f.lo)
+        al = s3.hi
+        at = s3.lo
+    }
+    v: fast_two_sum(ah, al)
+    w: fast_two_sum(v.lo, at)
+    ^b1: to_bits(w.hi)
+    de: ((to_bits(v.hi) >> 52) & 0x7FF) - ((b1 >> 52) & 0x7FF)
+    if (b1 + 1) & 0xF_FFFF_FFFF_FFFF <= 2 || de < 0 || de > 103 {
+        ax: fabs(x)
+        ^k: 0
+        loop k < ATAN_HARD.len() {
+            if ax == ATAN_HARD[k] { return sx * ATAN_HARD[k + 1] + sx * ATAN_HARD[k + 2] }
+            k += 3
+        }
+        if b1 & 0xF_FFFF_FFFF_FFFF == 0 {
+            b1 = if (to_bits(w.lo) < 0) != (b1 < 0) { b1 - 1 } else { b1 + 1 }
+        }
+    }
+    from_bits(b1) + v.hi
+}
+
+// asin's and acos's fast path: f0 + asin(z + zl), asin(z)/z being piece j's
+// polynomial at t = z^2 - j/128; the bounds (lb, ub) are eps apart.
+priv asin_core: fn(jd: Float, t: Float, z: Float, zl: Float, f0h: Float, f0l: Float, eps: Float) -> {lb: Float, ub: Float} Never! {
+    c: ASIN_CC
+    b: 8 * (checked(Int{jd}) ?? 0)
+    t2: t * t
+    d: t * ((c[b + 2] + t * c[b + 3]) + t2 * ((c[b + 4] + t * c[b + 5]) + t2 * (c[b + 6] + t * c[b + 7])))
+    f: exp_cr_muldd(z, zl, c[b], c[b + 1] + d)
+    s: fast_sum_dd(f0h, f0l, f.hi, f.lo)
+    {lb: s.hi + (s.lo - eps), ub: s.hi + (s.lo + eps)}
+}
+
+// For |x| = sin(phi), |x| cos(j pi/64) - sqrt(1 - x^2) sin(j pi/64) =
+// sin(phi - j pi/64) as a double-double: the rotation both refinements share.
+priv asin_rotate: fn(x: Float, j: Int) -> {hi: Float, lo: Float} Never! {
+    s2: x * x
+    dx2: fma(x, x, -s2)
+    c2a: fast_two_sum(Float{1.0}, -s2)
+    c2: fast_two_sum(c2a.hi, c2a.lo - dx2)
+    ch: sqrt(c2.hi)
+    cl: (c2.lo - fma(ch, ch, -c2.hi)) * (Float{0.5} / ch)
+    s: ASIN_S
+    bc: 2 * (32 - j)
+    sh: s[2 * j + 1]
+    sl: s[2 * j]
+    dsh: fabs(x) - sh
+    dch: ch - s[bc + 1]
+    dcl: cl - s[bc]
+    // both products rounded to multiples of 2^-56, so their difference is exact
+    magic: Float{0.09375}
+    sc: fma(sh, dch, magic) - magic
+    dsc: fma(sh, dch, -sc)
+    cs: fma(s[bc + 1], dsh, magic) - magic
+    dcs: fma(s[bc + 1], dsh, -cs)
+    dv: ((s[bc + 1] * -sl + s[bc] * dsh) - (sh * dcl + sl * dch)) - (dsc - dcs)
+    fast_two_sum(cs - sc, dv)
+}
+
+// asin(sg (v + dv)) as a double-double for the small rotated v.
+priv asin_series: fn(v: Float, dv: Float, sg: Float) -> {hi: Float, lo: Float} Never! {
+    v2: exp_cr_muldd(v, dv, v, dv)
+    fl: v2.hi * (Float{0.022372159104814857} + v2.hi * (Float{0.017352737142070387} + v2.hi * Float{0.013992707164303743}))
+    f: exp_m1_cr_opolydd(v2.hi, v2.lo, ASIN_RC, 0, 5, fl)
+    exp_cr_muldd(v * sg, dv * sg, f.hi, f.lo)
+}
+
+// (ph + pl + ps) renormalized by two rounds of fast two-sums.
+priv asin_renorm: fn(ph: Float, pl: Float, ps: Float) -> {hi: Float, mid: Float, lo: Float} Never! {
+    a: fast_two_sum(ph, pl)
+    b: fast_two_sum(a.lo, ps)
+    c: fast_two_sum(a.hi, b.hi)
+    d: fast_two_sum(c.lo, b.lo)
+    {hi: c.hi, mid: d.hi, lo: d.lo}
+}
+
+// asin to about 2^-149 for the inputs the fast path cannot round: phi
+// approximates asin(x), x = sin(j pi/64 + delta); the hardest are tabulated.
+priv asin_refine: fn(x: Float, phi: Float) -> Float Never! {
+    jf: round_ties_even(fabs(phi) * Float{20.371832715762604})
+    r: asin_rotate(x, checked(Int{jf}) ?? 0)
+    sg: copysign(Float{1.0}, x)
+    f: asin_series(r.hi, r.lo, sg)
+    jt: jf * sg
+    // pi/64 as h + l + s within 2^-155; jt h and jt l are exact
+    s: fast_sum_dd(f.hi, f.lo, Float{1.684469643174416e-16} * jt, Float{-3.917809439666406e-31} * jt)
+    p: asin_renorm(jt * Float{0.04908738521234035}, s.hi, s.lo)
+    tn: ((to_bits(p.hi) & 0x7FF0_0000_0000_0000) - (53 << 52)) & 0xFFFF_FFFF_FFFF_FFFF
+    gap: (tn - (to_bits(p.mid) & 0x7FFF_FFFF_FFFF_FFFF)) & 0xFFFF_FFFF_FFFF_FFFF
+    res: p.hi + p.mid
+    if gap > 2 && (gap >> 52) <= 47 { return res }
+    ax: fabs(x)
+    ^k: 0
+    loop k < ASIN_HARD.len() {
+        if ax == ASIN_HARD[k] { return sg * ASIN_HARD[k + 1] + sg * ASIN_HARD[k + 2] }
+        k += 3
+    }
+    res
+}
+
+// acos to about 2^-149 for the inputs the fast path cannot round: phi
+// approximates acos(x), x = cos(pi/2 -+ j pi/64 - delta). A tail on a
+// rounding boundary is nudged by the next term's sign; five inputs are listed.
+priv acos_refine: fn(x: Float, phi: Float) -> Float Never! {
+    jf: round_ties_even(fabs(phi - Float{1.5707963267948966}) * Float{20.371832715762604})
+    r: asin_rotate(x, checked(Int{jf}) ?? 0)
+    sg: copysign(Float{1.0}, x)
+    f: asin_series(r.hi, r.lo, -sg)
+    jt: Float{32.0} - jf * sg
+    // f + (jt l + jt s) with a two-sum, as f may be the larger
+    pl0: Float{1.684469643174416e-16} * jt
+    sh: f.hi + pl0
+    ap: sh - pl0
+    bp: sh - ap
+    tail: (f.hi - ap) + (pl0 - bp)
+    p: asin_renorm(jt * Float{0.04908738521234035}, sh, (f.lo + Float{-3.917809439666406e-31} * jt) + tail)
+    ^tb: to_bits(p.mid)
+    e0: ((tb >> 52) & 0x7FF) - 1023
+    e1: 52 - (107 + e0)
+    e: if e1 < 0 { 0 } else if e1 > 52 { 52 } else { e1 }
+    m: (1 << 52) - (1 << e)
+    half: if e == 0 { 1 << 63 } else { 1 << (e - 1) }
+    if (tb + half) & m != 0 { return p.hi + p.mid }
+    if (x == Float{0.999999999999936}) {
+        return Float{3.5762786865234566e-7} + Float{1.3234889800848443e-23}
+    }
+    if (x == Float{0.08298723566019295}) {
+        return Float{1.4877135408445967} + Float{5.551115123125783e-17}
+    }
+    if (x == Float{0.0009717008771394217}) {
+        return Float{1.5698246257648432} + Float{1.6653345369377348e-16}
+    }
+    if (x == Float{0.999999999999984}) {
+        return Float{1.788139343261721e-7} + Float{6.617444900424222e-24}
+    }
+    if (x == Float{0.038214879531014476}) {
+        return Float{1.5325721397906955} - Float{1.5407439555097887e-33}
+    }
+    tb = if (to_bits(p.lo) < 0) != (tb < 0) { tb - 1 } else { tb + 1 }
+    p.hi + from_bits(tb)
+}
+
+// asin_pi for |x| < 2^-53, zero included: x / pi in double-double, rounded
+// once, and its hard cases.
+priv asin_pi_tiny: fn(x: Float) -> Float Never! {
+    if (x == Float{0.0}) { return x }
+    au: to_bits(x) & 0x7FFF_FFFF_FFFF_FFFF
+    t: Float{2.409919865102884e-181}
+    if (au << 12) & 0xFFFF_FFFF_FFFF_FFFF == 0x59AF_9A11_94EF_E000 {
+        // every +-0x1.59af9a1194efep-e sits next to a rounding boundary
+        one: if (x > Float{0.0}) { Float{1.0} } else { Float{-1.0} }
+        s: from_bits(to_bits(one) - ((0x3C9 - (au >> 52)) << 52))
+        return fma(Float{1.5407439555097885e-33}, s, Float{2.3860092221731257e-17} * s)
+    }
+    if au == 0x35_CBA8_9AF1_F855 {
+        if (x > Float{0.0}) { return fma(t, -t, Float{3.859243931873672e-308}) }
+        return fma(t, t, Float{-3.859243931873672e-308})
+    }
+    if au == 0x15_CBA8_9AF1_F855 {
+        if (x > Float{0.0}) { return fma(-t, t, Float{9.64810982968418e-309}) }
+        return fma(t, t, Float{-9.64810982968418e-309})
+    }
+    if au == 0x16_8E64_8254_9DB1 {
+        if (x > Float{0.0}) { return fma(t, t, Float{9.984835630268913e-309}) }
+        return fma(-t, t, Float{-9.984835630268913e-309})
+    }
+    if au == 0x25_CBA8_9AF1_F855 {
+        if (x > Float{0.0}) { return fma(-t, t, Float{1.929621965936836e-308}) }
+        return fma(t, t, Float{-1.929621965936836e-308})
+    }
+    // h is exact: x times the high part of 1/pi before any scaling
+    h: x * Float{0.3183098861837907}
+    sx: x * Float{8.112963841460668e31}
+    ^l: fma(sx, Float{0.3183098861837907}, -h * Float{8.112963841460668e31})
+    l = fma(sx, Float{-1.9678676675182486e-17}, l)
+    fma(l, Float{1.232595164407831e-32}, h)
+}
+
+// asin_pi for 2^-53 <= |x| < 2^-26: x / pi + x^3 / (6 pi) in double-double,
+// and its hard cases.
+priv asin_pi_small: fn(x: Float) -> Float Never! {
+    ax: fabs(x)
+    ^i: 0
+    loop i < 18 {
+        if (ax == ASINPI_SMALL_HARD[3 * i]) {
+            r: ASINPI_SMALL_HARD[3 * i + 1] + ASINPI_SMALL_HARD[3 * i + 2]
+            if (x > Float{0.0}) { return r }
+            return -r
+        }
+        i += 1
+    }
+    ch: Float{0.3183098861837907}
+    l: fma(Float{0.05305164769729846}, x * x, Float{-1.967867667518249e-17})
+    hh: ch * x
+    ^ll: fma(ch, x, -hh)
+    ll = fma(l, x, ll)
+    hh + ll
+}
+
+// asin_pi when the fast path cannot round: asin(|x|) in 128-bit fixed point
+// to within a few units of 2^-127, with no early exit.
+priv asin_pi_acc: fn(x: Float) -> Float Never! {
+    u: to_bits(x) & 0xFFFF_FFFF_FFFF_FFFF
+    ^se: ((u >> 52) & 0x7FF) - 0x3FF
+    ax: fabs(x)
+    sm: (u << 11) & 0xFFFF_FFFF_FFFF_FFFF | 0x8000_0000_0000_0000
+    ^fi: 0
+    if (ax < Float{0.0131875}) {
+        // asin(y) = y + y^3 P(y^2), y = |x| scaled into [0, 2^-6)
+        fi = u128(((sm >> 1) << 64) + mul_hi64_128(sm >> 1, asin_pi_poly((sm * sm) >> (-14 - 2 * se))))
+        se += 0x3FF
+    } else {
+        xx: fma(x, -x, Float{1.0})
+        c: sqrt(xx)
+        ixx: (Float{1.0} / xx) * c
+        x2: x * x
+        ^c0: Float{63.96459584605448} + ax * Float{-39.39065080729959}
+        c2: Float{23.579467473196825} + ax * Float{-7.445150988059025}
+        c0 += x2 * c2
+        indx: ((to_bits(c0 * c + Float{64.0}) & 0xF_FFFF_FFFF_FFFF) + 0x2000_0000_0000) >> 46
+        cu: to_bits(c)
+        cm: (cu << 11) & 0xFFFF_FFFF_FFFF_FFFF | 0x8000_0000_0000_0000
+        ce: (cu >> 52) - 0x3FF
+        // two Newton steps take sqrt(1 - x^2) to 128 bits as cmv
+        ^s: u128(u128((sm * sm) << (52 + 2 * se)) + u128((cm * cm) << (52 + 2 * ce)))
+        iu: to_bits(ixx)
+        ixm: iu & 0xF_FFFF_FFFF_FFFF | 0x10_0000_0000_0000
+        ixe: (iu >> 52) - 0x3FF
+        dc: mul_high(wrap_i64(s >> 64), ixm)
+        s = u128(s - u128((dc * (cm >> 1)) << 13))
+        sc: 28 - 2 * ixe
+        dsm3: if sc >= 0 { (dc * dc) >> sc } else { u128((dc * dc) << -sc) }
+        s = u128(s + dsm3)
+        k: ixe - ce
+        ss: 24 + k
+        // dc 2^ss; C builds it from two words, which only works for ss < 64
+        ^cmv: u128((cm << 64) - (dc << ss))
+        dc2: mul_high(wrap_i64(s >> 14), ixm)
+        ss2: 26 - k
+        cmv = if ss2 >= 0 { u128(cmv - (dc2 >> ss2)) } else { u128(cmv - (dc2 << -ss2)) }
+        // y_i = (64 - indx) pi / 128 plus asin of the rotated remainder
+        fi = u128(0x0324_3F6A_8885_A308_D313_198A_2E03_7073 * (64 - indx))
+        if indx == 0 {
+            cmv = cmv >> (-ce - 7)
+            cmv = u128(cmv + mul_hi128(cmv, asin_pi_poly(sqr_hi128(cmv))))
+            fi = u128(fi - (cmv >> 7))
+        } else {
+            v: wrap_i128(mul_hi64_128(sm >> -se, asin_pi_acc_s(indx - 1)) - (mul_hi128(cmv, asin_pi_acc_s(63 - indx)) >> -ce))
+            vu: u128(v)
+            ^v2: sqr_hi128(vu)
+            if v < 0 { v2 = u128(v2 - (v + v)) }
+            p: asin_pi_poly(u128(v2 << 14))
+            ^w: mul_hi128(p, vu)
+            if v < 0 { w -= p }
+            fi = u128(fi + v + w)
+        }
+        se = 0x3FE
+    }
+    asin_pi_round(asin_pi_div_pi(fi), se, u & 0x8000_0000_0000_0000)
+}
+
+// asin(x) - x for x / 2^128 in [0, 2^-6): x^3 / 6 + ... in 2^128 units.
+priv asin_pi_poly: fn(x: Int) -> Int Never! {
+    xh: x >> 64
+    m: 0xFFFF_FFFF_FFFF_FFFF
+    tl: (muuh(xh, (0x5BA2_E8BA_2E8A_D9B7 + muuh(xh, (0x4_713B_13B2_9079 + muuh(xh, (0x39_3331_E196 + muuh(xh, 0x2F5_C315)) & m)) & m)) & m) + 0x1C71_C71C_71C7_6217) & m
+    t: (0x7C7 << 64) + tl
+    c2: u128(0xB6_DB6D_B6DB_6DB6_DB6D_A950 + mul_hi128(x, t))
+    c1: u128(0x13_3333_3333_3333_3333_3333_3484 + mul_hi128(x, c2))
+    mul_hi128(x, u128(0x2_AAAA_AAAA_AAAA_AAAA_AAAA_AAAA_AAA5 + mul_hi128(x, c1)))
+}
+
+// fi / pi in the same 2^127 fixed point, with 1/pi rounded down to 127 bits.
+priv asin_pi_div_pi: fn(fi: Int) -> Int Never! {
+    bh: fi >> 64
+    bl: fi & 0xFFFF_FFFF_FFFF_FFFF
+    u128(0x517C_C1B7_2722_0A94 * bh + ((0x517C_C1B7_2722_0A94 * bl) >> 64) + ((0xFE13_ABE8_FA9A_6EE0 * bh) >> 64))
+}
+
+// The Float of fi / 2^127 scaled by 2^(e - 0x3FE), rounded to nearest from
+// its top bits, with sign bit xsign.
+priv asin_pi_round: fn(fi: Int, e: Int, xsign: Int) -> Float Never! {
+    bh: fi >> 64
+    nz: clz64(bh)
+    rnd: (bh >> (10 - nz)) & 1
+    from_bits(wrap_i64((bh >> (11 - nz)) + (((e - nz) << 52) | rnd) + xsign))
+}
+
+priv asin_pi_acc_s: fn(i: Int) -> Int Never! {
+    (ASINPI_ACC_S[2 * i] << 64) + ASINPI_ACC_S[2 * i + 1]
+}
+
+// sqrt(x) as a double-double for 0 <= x <= 0.25, within 2^-102.677 relatively.
+priv sqrt_dd: fn(x: Float) -> {hi: Float, lo: Float} Never! {
+    h: sqrt(x)
+    {hi: h, lo: -fma(h, h, -x) / (h + h)}
+}
+
+// (h + l) / pi as a double-double: the product with 1/pi's double-double,
+// without the l * lo term.
+priv acos_pi_div_pi: fn(h: Float, l: Float) -> {hi: Float, lo: Float} Never! {
+    ph: Float{0.3183098861837907}
+    hi: h * ph
+    ^lo: fma(h, ph, -hi)
+    lo = fma(h, Float{-1.9678676675182486e-17}, lo)
+    {hi: hi, lo: fma(l, ph, lo)}
+}
+
+// The double-double ACOSPI_T2 polynomial of piece i at y.
+priv acos_pi_poly: fn(i: Int, y: Float, ordered: Bool) -> {hi: Float, lo: Float} Never! {
+    p: 21 * i
+    ^h: ACOSPI_T2[p + 19]
+    ^l: Float{0.0}
+    ^j: 10
+    loop j >= 0 {
+        if j >= 8 {
+            h = ACOSPI_T2[p + 8 + j] + h * y
+            l = Float{0.0}
+        } else {
+            uh: h * y
+            ul: fma(h, y, -uh) + l * y
+            c: ACOSPI_T2[p + 2 * j]
+            // the first piece's even coefficients are tiny: add the larger first
+            s: if !ordered && fabs(c) < fabs(uh) { fast_two_sum(uh, c) } else { fast_two_sum(c, uh) }
+            h = s.hi
+            l = s.lo + (ACOSPI_T2[p + 2 * j + 1] + ul)
+        }
+        j -= 1
+    }
+    {hi: h, lo: l}
+}
+
+// acos_pi when the fast path cannot round, for |x| < 1: degree-11
+// polynomials with double-double coefficients, and the hard cases.
+priv acos_pi_accurate: fn(x: Float) -> Float Never! {
+    ax: fabs(x)
+    w: Float{1.0} + ax
+    i: if (w == Float{2.0}) { 127 } else { (to_bits(w) >> 45) & 127 }
+    if i < 64 {
+        ^a: 0
+        ^b: 114
+        loop a + 1 != b {
+            c: (a + b) >> 1
+            if (ACOSPI_HARD[3 * c] <= x) { a = c } else { b = c }
+        }
+        if (x == ACOSPI_HARD[3 * a]) {
+            hi: ACOSPI_HARD[3 * a + 1]
+            return hi + hi * Float{5.551115123125783e-17} * ACOSPI_HARD[3 * a + 2]
+        }
+        // acos_pi rounds to 1/2 here
+        if (ax <= Float{8.71967124502158e-17}) { return fma(x, Float{-0.125}, Float{0.5}) }
+        // acos(x) = pi/2 -+ (h + l)
+        q: acos_pi_poly(i, ax - ACOSPI_T2[21 * i + 20], false)
+        h: if (x < Float{0.0}) { -q.hi } else { q.hi }
+        l: if (x < Float{0.0}) { -q.lo } else { q.lo }
+        u: fast_two_sum(Float{1.5707963267948966}, h)
+        r: acos_pi_div_pi(u.hi, u.lo + (Float{6.123233995736766e-17} + l))
+        return r.hi + r.lo
+    }
+    if (x == Float{0.8499410982757903}) {
+        return Float{0.1766374250800131} - Float{3.355268964844986e-33}
+    }
+    if (x == Float{0.9479560751507496}) {
+        return Float{0.10314588628040941} - Float{1.4858952376020977e-33}
+    }
+    // acos(x) = sqrt(1 - |x|) (h + l), or pi minus it
+    s: sqrt_dd(Float{1.0} - ax)
+    q: acos_pi_poly(i, ax - ACOSPI_T2[21 * i + 20], true)
+    ^u: s.hi * q.hi
+    ^v: fma(s.hi, q.hi, -u) + (s.lo * q.hi + s.hi * q.lo)
+    if (x < Float{0.0}) {
+        t: fast_two_sum(Float{3.141592653589793}, -u)
+        u = t.hi
+        v = (t.lo + Float{1.2246467991473532e-16}) - v
+    }
+    r: acos_pi_div_pi(u, v)
+    r.hi + r.lo
+}
+
+// The fast path of atan2_pi(y, x): (hi, lo) within err relatively, from z =
+// y/x or x/y in [0, 1] and a degree-7 polynomial of atan(z) on z's 1/64 piece
+// (degree 9 on the first).
+priv atan2_pi_fast: fn(y0: Float, x0: Float) -> {hi: Float, lo: Float, err: Float} Never! {
+    vy: to_bits(y0)
+    vx: to_bits(x0)
+    ay: vy & 0x7FFF_FFFF_FFFF_FFFF
+    ax: vx & 0x7FFF_FFFF_FFFF_FFFF
+    if ax == ay {
+        ^v: Float{0.75}
+        if y0 == x0 { v = if (x0 > Float{0.0}) { Float{0.25} } else { Float{-0.75} } } else if (x0 > Float{0.0}) {
+            v = Float{-0.25}
+        }
+        return {hi: v, lo: Float{0.0}, err: Float{0.0}}
+    }
+    inv: ay > ax
+    negz: (vy < 0) != (vx < 0)
+    y: if inv { x0 } else { y0 }
+    x: if inv { y0 } else { x0 }
+    // y/x as qh + ql within 2^-98.41 relatively (Karp-Markstein)
+    r: Float{1.0} / x
+    qh: y * r
+    ql: r * fma(x, -qh, y)
+    neg: qh < Float{0.0}
+    sz: if neg { Float{-1.0} } else { Float{1.0} }
+    zh0: if neg { -qh } else { qh }
+    zl: if neg { -ql } else { ql }
+    i: checked(Int{float_trunc(Float{64.0} * zh0)}) ?? 0
+    b: 10 * i
+    zh: zh0 - ATAN2PI_POINT[i]
+    z: zh + zl
+    ^h: if i == 0 { fma(Float{0.11105902526508889}, z * z, ATAN2PI_FAST[9]) } else { ATAN2PI_FAST[b + 9] }
+    ^j: 6
+    loop j >= 2 {
+        h = fma(h, z, ATAN2PI_FAST[b + 2 + j])
+        j -= 1
+    }
+    // degree 1: h (zh + zl) plus its double-double coefficient
+    m: h * zh
+    ml: fma(h, zl, fma(h, zh, -m))
+    s1: fast_two_sum(ATAN2PI_FAST[b + 2], m)
+    l1: ml + (s1.lo + ATAN2PI_FAST[b + 3])
+    // degree 0: (s1.hi + l1) (zh + zl) plus its double-double coefficient
+    n: s1.hi * zh
+    nl: fma(s1.hi, zl, fma(l1, zh, fma(s1.hi, zh, -n)))
+    s0: fast_two_sum(ATAN2PI_FAST[b], n)
+    l0: nl + (s0.lo + ATAN2PI_FAST[b + 1])
+    // atan_pi(|z|), then its sign
+    ph: s0.hi * Float{0.3183098861837907}
+    pl: fma(s0.hi, Float{-1.9678676675182486e-17}, fma(l0, Float{0.3183098861837907}, fma(s0.hi, Float{0.3183098861837907}, -ph)))
+    ^hi: ph * sz
+    ^lo: pl * sz
+    if inv {
+        // +-1/2 - atan_pi(x/y)
+        c: if negz { Float{-0.5} } else { Float{0.5} }
+        t: fast_two_sum(c, -hi)
+        hi = t.hi
+        lo = t.lo - lo
+    }
+    if (x0 < Float{0.0}) {
+        // the opposite quadrant: plus or minus 1
+        c: if negz { Float{1.0} } else { Float{-1.0} }
+        t: fast_two_sum(c, hi)
+        hi = t.hi
+        lo = t.lo + lo
+    }
+    {hi: hi, lo: lo, err: ATAN2PI_ERR[i]}
+}
+
+// atan2_pi(y, x) when the fast path cannot round: z P(z) / Q(z) for z = y/x
+// or x/y in [0, 1] in 192-bit floats, then the quadrant.
+priv atan2_pi_accurate: fn(y: Float, x: Float) -> Float Never! {
+    absy: fabs(y)
+    absx: fabs(x)
+    if absy == absx {
+        if (y > Float{0.0}) {
+            if (x > Float{0.0}) { return Float{0.25} }
+            return Float{0.75}
+        }
+        if (x < Float{0.0}) { return Float{-0.75} }
+        return Float{-0.25}
+    }
+    inv: absy > absx
+    ex: (to_bits(x) >> 52) & 0x7FF
+    ey: (to_bits(y) >> 52) & 0x7FF
+    // beyond |y/x| = 2^54 the result rounds next to +-1/2, and below 2^-54
+    // with x < 0 next to +-1
+    if inv && ey - ex > 54 {
+        if (x > Float{0.0}) {
+            if (y > Float{0.0}) { return Float{0.5} - Float{2.7755575615628914e-17} }
+            return Float{-0.5} + Float{2.7755575615628914e-17}
+        }
+        if (y > Float{0.0}) { return Float{0.5} + Float{5.551115123125783e-17} }
+        return Float{-0.5} - Float{5.551115123125783e-17}
+    }
+    if !inv && (x < Float{0.0}) && ey - ex < -54 {
+        if (y > Float{0.0}) { return Float{1.0} - Float{5.551115123125783e-17} }
+        return Float{-1.0} + Float{5.551115123125783e-17}
+    }
+    q: if inv { tint_div(tint_from_float(x), tint_from_float(y)) } else { tint_div(tint_from_float(y), tint_from_float(x)) }
+    z: {sig: q.sig, ex: q.ex, sgn: 0}
+    ^p: tint_coef(ATAN2PI_P, 29)
+    ^d: tint_coef(ATAN2PI_Q, 29)
+    ^i: 28
+    loop i >= 0 {
+        p = tint_add(tint_mul(p, z), tint_coef(ATAN2PI_P, i))
+        d = tint_add(tint_mul(d, z), tint_coef(ATAN2PI_Q, i))
+        i -= 1
+    }
+    // atan_pi(|z|) within 683 units of the last place
+    t: tint_mul(tint_div(tint_mul(p, z), d), {sig: 0xa2f9_836e_4e44_1529_fc27_57d1_f534_ddc0_db62_9599_3c43_9042, ex: -1, sgn: 0})
+    ^w: {sig: t.sig, ex: t.ex, sgn: q.sgn}
+    ^err: 683
+    if inv {
+        // +-1/2 - atan_pi(x/y)
+        half: {sig: 1 << 191, ex: 0, sgn: 0}
+        if q.sgn == 0 { w = tint_add(half, {sig: w.sig, ex: w.ex, sgn: 1}) } else {
+            v: tint_add(half, w)
+            w = {sig: v.sig, ex: v.ex, sgn: 1}
+        }
+        err = 346
+    }
+    if (x < Float{0.0}) {
+        // the opposite quadrant: plus or minus 1
+        one: {sig: 1 << 191, ex: 1, sgn: 0}
+        if w.sgn == 0 {
+            v: tint_add(one, {sig: w.sig, ex: w.ex, sgn: 1})
+            w = {sig: v.sig, ex: v.ex, sgn: 1}
+        } else { w = tint_add(one, w) }
+        err = 177
+    }
+    tint_to_float(w, err)
+}
+
+// atan2(y0, x0) when the fast path cannot round: (y - t0 x) / (x + t0 y) as
+// a double-double, through degree 9 of atan's series.
+priv atan2_refine: fn(y0: Float, x0: Float, x: Float, y: Float, t0: Float, fh: Float, fl: Float, sg: Float) -> Float Never! {
+    dh: y * t0
+    d: fast_two_sum(x, dh)
+    rdh: Float{1.0} / d.hi
+    dl: fma(y, t0, -dh) + d.lo
+    nh: x * t0
+    nl: fma(x, t0, -nh)
+    dt: y - nh
+    y1: dt + nh
+    tail: if y1 == y { -nl } else { (y - y1) - nl }
+    n: fast_two_sum(dt, tail)
+    zh: n.hi * rdh
+    z2: zh * zh
+    zl: rdh * (fma(d.hi, -zh, n.hi) + (n.lo - (n.hi * rdh) * dl)) + zh * z2 * ((Float{-0.3333333333333333} + z2 * Float{0.19999999999974255}) + (z2 * z2) * (Float{-0.14285713816496304} + z2 * Float{0.11107620301764512}))
+    e: Float{1.1102230246251565e-15} * (fabs(zh) * z2 + Float{4.440892098500626e-16})
+    f: fast_sum_dd(fh, fl, zh * sg, zl * sg)
+    ub: f.hi + (f.lo + e)
+    if f.hi + (f.lo - e) == ub { return ub }
+    atan2_accurate(y0, x0)
+}
+
+// atan2 at zeros, infinities and NaNs.
+priv atan2_special: fn(y: Float, x: Float) -> Float Never! {
+    inf: 0x7FF0_0000_0000_0000
+    ay: to_bits(y) & 0x7FFF_FFFF_FFFF_FFFF
+    ax: to_bits(x) & 0x7FFF_FFFF_FFFF_FFFF
+    if ay >= inf || ax >= inf {
+        if ay > inf || ax > inf { return y + x }
+        if ay == inf && ax == inf {
+            if (x < Float{0.0}) {
+                return copysign(Float{2.356194490192345}, y) + copysign(Float{5.551115123125783e-17}, y)
+            }
+            return copysign(Float{0.7853981633974483}, y) + copysign(Float{2.7755575615628914e-17}, y)
+        }
+        if ax == inf {
+            if (x < Float{0.0}) {
+                return copysign(Float{3.141592653589793}, y) + copysign(Float{1.2246467991473532e-16}, y)
+            }
+            return copysign(Float{0.0}, y)
+        }
+        return copysign(Float{1.5707963267948966}, y) + copysign(Float{6.123233995736766e-17}, y)
+    }
+    if ay == 0 {
+        // +-0 for x = +0 or x > 0, else +-pi
+        if to_bits(x) >= 0 { return y }
+        if to_bits(y) >= 0 { return Float{3.141592653589793} + Float{1.2246467991473532e-16} }
+        return Float{-3.141592653589793} - Float{1.2246467991473532e-16}
+    }
+    if (y > Float{0.0}) { return Float{1.5707963267948966} + Float{6.123233995736766e-17} }
+    Float{-1.5707963267948966} - Float{6.123233995736766e-17}
+}
+
+// atan2(y, x) when the double-double path cannot round: z P(z) / Q(z) for
+// z = y/x or x/y in [0, 1] in 192-bit floats, then the quadrant.
+priv atan2_accurate: fn(y: Float, x: Float) -> Float Never! {
+    t: y / x
+    if (t == Float{0.0}) {
+        // |y/x| <= 2^-1075
+        if (x > Float{0.0}) { return t }
+        if (y > Float{0.0}) { return Float{3.141592653589793} + Float{1.2246467991473532e-16} }
+        return Float{-3.141592653589793} - Float{1.2246467991473532e-16}
+    }
+    if (x > Float{0.0}) && (fabs(t) <= Float{1.3538603431225864e-8}) && (fma(t, x, -y) == Float{0.0}) {
+        // t = y/x exactly (rescaled by 2^105 when t x - y may underflow):
+        // atan(t) rounds as t - t 2^-54 does
+        if (fabs(y) >= Float{3.610388751729659e-276}) || (fma(t * Float{4.056481920730334e31}, x, -y * Float{4.056481920730334e31}) == Float{0.0}) {
+            return fma(t, Float{-5.551115123125783e-17}, t)
+        }
+    }
+    inv: fabs(y) > fabs(x)
+    q: if inv { tint_div(tint_from_float(x), tint_from_float(y)) } else { tint_div(tint_from_float(y), tint_from_float(x)) }
+    // |y/x| < 2^-96 and x > 0: atan(y/x) rounds as y/x nudged toward 0 does
+    if !inv && (x > Float{0.0}) && q.ex <= -96 {
+        return tint_to_float({sig: q.sig - 2, ex: q.ex, sgn: q.sgn}, 1)
+    }
+    z: {sig: q.sig, ex: q.ex, sgn: 0}
+    ^p: tint_coef(ATAN2PI_P, 29)
+    ^d: tint_coef(ATAN2PI_Q, 29)
+    ^i: 28
+    loop i >= 0 {
+        p = tint_add(tint_mul(p, z), tint_coef(ATAN2PI_P, i))
+        d = tint_add(tint_mul(d, z), tint_coef(ATAN2PI_Q, i))
+        i -= 1
+    }
+    // atan(|z|) within 662 units of the last place
+    r: tint_div(tint_mul(p, z), d)
+    ^w: {sig: r.sig, ex: r.ex, sgn: q.sgn}
+    ^err: 662
+    pis: 0xc90f_daa2_2168_c234_c4c6_628b_80dc_1cd1_2902_4e08_8a67_cc74
+    if inv {
+        // +-pi/2 - atan(x/y)
+        pi2: {sig: pis, ex: 1, sgn: 0}
+        if q.sgn == 0 { w = tint_add(pi2, {sig: w.sig, ex: w.ex, sgn: 1}) } else {
+            v: tint_add(pi2, w)
+            w = {sig: v.sig, ex: v.ex, sgn: 1}
+        }
+        err = 524
+    }
+    if (x < Float{0.0}) {
+        // the opposite quadrant: plus or minus pi
+        pi: {sig: pis, ex: 2, sgn: 0}
+        if w.sgn == 0 {
+            v: tint_add(pi, {sig: w.sig, ex: w.ex, sgn: 1})
+            w = {sig: v.sig, ex: v.ex, sgn: 1}
+        } else { w = tint_add(pi, w) }
+        err = 266
+    }
+    tint_to_float(w, err)
+}
