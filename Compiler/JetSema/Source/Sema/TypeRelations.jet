@@ -1806,6 +1806,82 @@ sema_type_func_unknown_names: fn(graph: SemaRegistrationGraph, caller: Int, func
     }
 }
 
+// Whether `ty`, written in module row `caller`, names a type that names
+// nothing (sema_type_unknown_written_names). A declaration whose written
+// header does is poisoned: its E0119 is the one report, and a use of it checks
+// to nothing instead of reporting what the misspelling implies downstream.
+sema_type_names_nothing: fn(graph: SemaRegistrationGraph, caller: Int, ty: Type, generic_names: [String]) -> Bool {
+    ^found: [Diagnostic]{}
+    sema_type_unknown_written_names(graph, caller, ty, Span{start: 0, end: 0}, generic_names, ^found)
+    found.len() > 0
+}
+
+// Whether the written header of `func`, a function or method of module row
+// `caller`, is poisoned: a parameter or return type names nothing
+// (sema_type_func_unknown_names), or a generic bound names no trait
+// (sema_type_bound_names_nothing).
+sema_type_func_header_names_nothing: fn(graph: SemaRegistrationGraph, caller: Int, func: Func, owner_names: [String]) -> Bool {
+    ^found: [Diagnostic]{}
+    sema_type_func_unknown_names(graph, caller, func, owner_names, ^found)
+    if found.len() > 0 { return true }
+    loop param in func.type_params {
+        loop bound in param.bounds {
+            if sema_type_bound_names_nothing(graph, graph.modules[caller].module_identity, bound) { return true }
+        }
+    }
+    false
+}
+
+// Whether a written generic bound of module `module_identity` names nothing
+// a bound can name: outside Core, on a settled program graph, a plain name
+// that is no compiler-owned trait, bare core name or built-in type, and
+// resolves to no declaration (sema_type_graph_bound_symbol). A qualified or
+// applied bound (`mem.Allocator`, `Quantity<Length>`) resolves through its
+// own route and is never judged here.
+sema_type_bound_names_nothing: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, bound: String) -> Bool {
+    if graph.mode != .Program || module_is_core(module_identity) || !sema_registration_identity_settled(graph, module_identity) { return false }
+    if bound.contains(".") || bound.contains("<") || bound.contains("(") || bound.contains(" ") { return false }
+    if owned_trait(bound) != None || core_bare_source_module(bound) != None || sema_marker_rules_builtin_type(bound) != None {
+        return false
+    }
+    sema_type_graph_bound_symbol(graph, module_identity, bound) == None
+}
+
+// Whether the nominal `ty` names has an `impl` block, in its body or on its
+// own, whose trait names nothing: that block's E0923 is the one report, and
+// the type is not judged against a bound it may have meant to implement.
+sema_type_impl_names_nothing: fn(graph: SemaRegistrationGraph, ty: Type) -> Bool {
+    ^name: ""
+    if ty == .Named(written) { name = type_unqualified_name(written) }
+    if ty == .Apply(written, _) { name = type_unqualified_name(written) }
+    if name == "" || graph.mode != .Program { return false }
+    loop module_row in graph.modules {
+        loop nominal in module_row.nominals {
+            if nominal.symbol.name != name { skip }
+            item: sema_registration_nominal_source_item(nominal.source) ?? skip
+            ^blocks: [TraitImplBlock]{}
+            if item == .Struct(definition) { blocks = definition.trait_impls.copy() }
+            if item == .Enum(definition) { blocks = definition.trait_impls.copy() }
+            loop block in blocks {
+                if !block.compiler_generated && sema_type_trait_name_nothing(graph, module_row.module_identity, block.trait_name) { return true }
+            }
+        }
+        loop implementation in module_row.impls {
+            if implementation.target_type_name != name || implementation.trait_symbol != None { skip }
+            trait_name: implementation.trait_name ?? skip
+            if !implementation.compiler_generated && sema_type_trait_name_nothing(graph, implementation.source_module_identity, trait_name) { return true }
+        }
+    }
+    false
+}
+
+// Whether an `impl` block's trait name resolves to nothing at all in module
+// `module_identity` (the E0923 rule, sema_checked_coherence_trait_known).
+sema_type_trait_name_nothing: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, trait_name: String) -> Bool {
+    if owned_trait(trait_name) != None || core_bare_source_module(trait_name) != None { return false }
+    sema_type_graph_lookup_symbol(graph, module_identity, trait_name) == None
+}
+
 sema_type_is_scalar_resolved: fn(ty: Type) -> Bool Never! {
     if ty == {
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 | .Measure(_) -> true

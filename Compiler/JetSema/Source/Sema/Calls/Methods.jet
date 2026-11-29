@@ -582,6 +582,9 @@ sema_call_try_type_param_hook_method: fn(receiver_value: TExpr, method: String, 
         if sema_call_trait_row_declares(graph, row, method) { return unhandled }
     }
     if hook_trait == None {
+        // A parameter whose bound names nothing reported that bound at its
+        // declaration; the trait the method needs is the misspelled one.
+        if current.poisoned { return rejected }
         missing: sema_call_type_param_method_trait(check.program.*, method) ?? return unhandled
         check.diagnostics.push(sema_error("E0901", span, "calling `{method}` needs `{missing}`", "methods on a type parameter require that bound", "add `<T: {missing}>` to the generic parameter list"))
         if owned_trait_operator_hook(missing) != (Val(method)) || (method != "compare" && method != "equal") {
@@ -1062,10 +1065,38 @@ sema_call_builtin_trait: fn(graph: SemaRegistrationGraph, owner: SymbolID) -> Bo
     builtin.id == owner
 }
 
+// Whether the registered method `id`'s written header is poisoned in its
+// declaring module (sema_type_func_header_names_nothing). An impl method
+// whose target type is declared in another module is never judged here: its
+// owner's type parameters are not in reach.
+sema_call_method_header_poisoned: fn(graph: SemaRegistrationGraph, id: SymbolID) -> Bool {
+    row: sema_registration_callable_row_of(graph, id) ?? return false
+    if row == .NominalMethod(module_index, owner, index) {
+        nominal: graph.modules[module_index].nominals[owner]
+        if nominal.methods[index].declaration.compiler_generated { return false }
+        owner_names: [loop param in nominal.generic_params { param.name }]
+        return sema_type_func_header_names_nothing(graph, module_index, nominal.methods[index].declaration, owner_names)
+    }
+    if row == .ImplMethod(module_index, owner, index) {
+        implementation: graph.modules[module_index].impls[owner]
+        if implementation.compiler_generated { return false }
+        loop nominal in graph.modules[module_index].nominals {
+            if nominal.symbol.name == implementation.target_type_name {
+                owner_names: [loop param in nominal.generic_params { param.name }]
+                return sema_type_func_header_names_nothing(graph, module_index, implementation.methods[index].declaration, owner_names)
+            }
+        }
+    }
+    false
+}
+
 sema_call_method_checked_from_value: fn(check: ^SemaBodyCheck, receiver: Expr, receiver_value: TExpr, candidate: SemaCallMethodCandidate, args: [CallArg], defaults: [SemaCallDefaultValue], expected: Type?, span: Span) -> SemaCallChecked? {
     // Declaration existence selects the method namespace. Check the chosen
     // registered identity's visibility here, never while filtering candidates.
     graph: check.program.registration_graph
+    // A method whose written header names nothing already failed at its
+    // declaration; a call to it checks to nothing, as a function's does.
+    if sema_call_method_header_poisoned(graph, candidate.method.symbol) { return None }
     // Snapshot: a lone program registers no callable, so a method keeps its own declaration's rules.
     if graph.mode == .Program {
         ^visible: Bool?{None}

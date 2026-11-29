@@ -3066,17 +3066,25 @@ sema_checked_type_has_boxed_edge: fn(definition: TTypeDef, edge: String) -> Bool
 sema_checked_generic_params: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, params: [SemaRegistrationGenericParam], diagnostics: ^[Diagnostic]) -> [TGenericParam] {
     result: [loop parameter in params {
         ^bounds: [SymbolID]{}
+        ^poisoned: false
         loop bound in parameter.bounds {
-            // An unregistered bound name is never rejected at the declaration
-            // (`T: Clone`); it carries no trait identity, so it is dropped.
-            symbol: sema_type_graph_bound_symbol(graph, module_row.module_identity, bound) ?? skip
+            // A bound that names nothing at all is reported here, once
+            // (sema_type_bound_names_nothing); any other unregistered bound
+            // name carries no trait identity, so it is dropped.
+            symbol: sema_type_graph_bound_symbol(graph, module_row.module_identity, bound) ?? {
+                if sema_type_bound_names_nothing(graph, module_row.module_identity, bound) {
+                    diagnostics.push(sema_function_unknown_bound(graph, module_row.module_identity, bound, parameter.name, parameter.span))
+                    poisoned = true
+                }
+                skip
+            }
             if sema_resolved_kind(graph, symbol) != SymbolKind.Trait {
                 diagnostics.push(sema_error("E0301", parameter.span, "the generic bound `{bound}` is not a trait", "generic bounds refer to trait contracts", "use a trait name as the generic bound"))
                 skip
             }
             bounds.push(sema_resolved_id(graph, symbol))
         }
-        TGenericParam{name: parameter.name, bounds: bounds, number: parameter.number}
+        TGenericParam{name: parameter.name, bounds: bounds, number: parameter.number, poisoned: poisoned}
     }]
     result
 }
@@ -3641,6 +3649,11 @@ sema_checked_validate_trait_contract: fn(graph: SemaRegistrationGraph, module_ro
         // here. A compiler-owned trait's contract row states its receiver, and
         // that check (sema_owned_method_matches) owns it.
         receiver_differs: owned_trait(trait_name) == None && !sema_checked_receiver_matches(graph.modules[trait_ref.module_index].nominals[trait_ref.row].trait_methods[expected_index].declaration.params, actual.declaration.params)
+        // A trait or impl method whose written header names nothing reported
+        // that at its declaration (E0119); its contract is not compared.
+        if (signature_differs || receiver_differs) && sema_checked_contract_header_poisoned(graph, module_row, trait_ref, expected_index, actual.declaration, target_type) {
+            skip
+        }
         if signature_differs || receiver_differs {
             expected_declaration: graph.modules[trait_ref.module_index].nominals[trait_ref.row].trait_methods[expected_index].declaration
             written: sema_checked_trait_method_expected(expected_declaration, associated_names, associated_types)
@@ -3651,6 +3664,62 @@ sema_checked_validate_trait_contract: fn(graph: SemaRegistrationGraph, module_ro
         resolved: sema_type_associated(graph, target_type, trait_name, associated.name, module_row.module_identity)
         if resolved == None && graph.complete {
             diagnostics.push(sema_error("E0913", associated.span, "associated type `{associated.name}` is not resolved for this impl", "associated types are checked against one trait implementation", "declare the associated type in the trait and provide one concrete value"))
+        }
+    }
+}
+
+// Whether either side of one trait-contract comparison has a written header
+// that names nothing: the trait's method (sema_checked_trait_method_names_nothing)
+// or the implementing method (sema_type_func_header_names_nothing).
+sema_checked_contract_header_poisoned: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, trait_ref: SemaRegistrationRowRef, expected_index: Int, actual: Func, target_type: Type) -> Bool {
+    trait_nominal: graph.modules[trait_ref.module_index].nominals[trait_ref.row]
+    trait_names: [loop param in trait_nominal.generic_params { param.name }]
+    if sema_checked_trait_method_names_nothing(graph, trait_ref.module_index, trait_nominal.trait_methods[expected_index].declaration, trait_names) {
+        return true
+    }
+    impl_index: sema_registration_module_index(graph, module_row.module_identity) ?? return false
+    ^owner_names: [String]{}
+    if target_type == .Apply(_, args) {
+        loop arg in args {
+            if arg == .Named(name) { owner_names.push(name.copy()) }
+        }
+    }
+    target_name: type_name(target_type)
+    loop nominal in module_row.nominals {
+        if nominal.symbol.name == target_name || target_name.starts_with("{nominal.symbol.name}<") {
+            loop param in nominal.generic_params { owner_names.push(param.name) }
+        }
+    }
+    sema_type_func_header_names_nothing(graph, impl_index, actual, owner_names)
+}
+
+// Whether trait method `method`, declared in module row `module_index` with
+// the trait's type parameters `generic_names`, writes a parameter or return
+// type that names nothing (sema_type_names_nothing).
+sema_checked_trait_method_names_nothing: fn(graph: SemaRegistrationGraph, module_index: Int, method: TraitMethodSig, generic_names: [String]) -> Bool {
+    ^names: generic_names.copy()
+    loop param in method.type_params { names.push(param.name) }
+    loop param in method.params {
+        if sema_type_names_nothing(graph, module_index, param.ty, names) { return true }
+    }
+    if method.return_type == .Val(ty) {
+        return sema_type_names_nothing(graph, module_index, ty, names)
+    }
+    false
+}
+
+// E0119 at each trait method parameter or return type that names nothing:
+// the trait's declaration is where the misspelling is reported, not each
+// impl whose contract would then look mismatched (E0907).
+sema_checked_trait_method_type_names: fn(graph: SemaRegistrationGraph, module_index: Int, definition: TraitDef, diagnostics: ^[Diagnostic]) {
+    loop method in definition.methods {
+        ^names: [loop param in definition.type_params { param.name }]
+        loop param in method.type_params { names.push(param.name) }
+        loop param in method.params {
+            sema_type_unknown_written_names(graph, module_index, param.ty, param.ty_span, names, ^diagnostics)
+        }
+        if method.return_type == .Val(ty) {
+            sema_type_unknown_written_names(graph, module_index, ty, method.span, names, ^diagnostics)
         }
     }
 }
@@ -4735,6 +4804,7 @@ sema_checked_declaration_facts: fn(graph: SemaRegistrationGraph, module_index: I
             }
             if item == .Trait(value) {
                 sema_trait_constants_check_trait(graph, module_row.module_identity, value, ^diagnostics)
+                sema_checked_trait_method_type_names(graph, module_index, value, ^diagnostics)
             }
             sema_checked_add_nested_impls(graph, module_row, item, ^impls, ^diagnostics)
             loop block in sema_registration_item_trait_blocks(item) {

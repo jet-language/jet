@@ -274,12 +274,31 @@ sema_stmt_return_lift_arm: fn(body: [Stmt], value: Expr, return_type: Type?, che
 sema_stmt_check_return_value: fn(value: Expr, return_type: Type?, check: ^SemaBodyCheck) -> TExpr? {
     diagnostic_start: check.diagnostics.len()
     checked: sema_stmt_check_return_value_typed(value, return_type, ^check)
+    // A written return type that names nothing already failed with its
+    // one E0119; the value is not measured against a poisoned type, whether
+    // or not it checked.
+    poisoned: sema_stmt_return_type_poisoned(return_type, check)
     if checked == .Val(returned) {
         if check.state.context_borrows.len() > 0 {
             sema_ownership_check_returned_context_borrow_escape(returned, expr_span(value), check.state, ^check.diagnostics)
         }
-    } else {
+    } else if !poisoned {
         sema_stmt_value_return_mismatch(value, return_type, diagnostic_start, ^check)
+    }
+    if poisoned {
+        // A call's span is its name's (expr_span), and a mismatch at the
+        // value spans its receiver too, so any overlap is the value's.
+        value_span: expr_span(value)
+        ^index: check.diagnostics.len()
+        loop index > diagnostic_start {
+            index -= 1
+            mismatch: check.diagnostics[index].code == "E0108" || check.diagnostics[index].code == "E0113"
+            if mismatch && check.diagnostics[index].span == .Val(at) {
+                if at.start < value_span.end && at.end > value_span.start {
+                    ^_: check.diagnostics.remove(index, .Slot)
+                }
+            }
+        }
     }
     checked
 }
@@ -610,21 +629,18 @@ sema_stmt_value_return_mismatch: fn(value: Expr, return_type: Type?, diagnostic_
     }
     value_span: expr_span(value)
     mismatch_index: sema_value_mismatch_index(check.diagnostics, diagnostic_start, value_span) ?? return
-    // I47: a written return type that names nothing already failed with its
-    // one E0119; the body's value is not measured against a poisoned type.
-    if sema_stmt_return_type_poisoned(return_type, value_span, check) {
-        ^_: check.diagnostics.remove(mismatch_index, .Slot)
-        return
-    }
     // The value's own type, inferred without the return type as a target.
     ^probe_diagnostics: [Diagnostic]{}
     offered: sema_probe_expression(value, None, ^check, ^probe_diagnostics) ?? return
     check.diagnostics[mismatch_index] = sema_return_value_mismatch(sema_stmt_return_owner(check.context), sema_stmt_return_required_type(return_type), check.context.return_alias, offered.ty, value_span)
 }
 
-// Whether the written return type names a type that names nothing in this
-// module (sema_type_unknown_written_names).
-sema_stmt_return_type_poisoned: fn(return_type: Type?, span: Span, check: SemaBodyCheck) -> Bool {
+// Whether the return type a value here is measured against names a type that
+// names nothing: the named function's written one
+// (SemaCheckContext.return_type_poisoned), or `return_type` in this module
+// (sema_type_names_nothing).
+sema_stmt_return_type_poisoned: fn(return_type: Type?, check: SemaBodyCheck) -> Bool {
+    if check.context.return_type_poisoned && sema_stmt_return_owner(check.context) != None { return true }
     declared: return_type ?? return false
     graph: check.program.registration_graph
     row: sema_scope_caller_row(check.environment.*, graph)
@@ -632,9 +648,7 @@ sema_stmt_return_type_poisoned: fn(return_type: Type?, span: Span, check: SemaBo
     ^generic_names: [String]{}
     loop param in check.environment.generic_params { generic_names.push(param.name.copy()) }
     loop param in check.context.generic_params { generic_names.push(param.name.copy()) }
-    ^found: [Diagnostic]{}
-    sema_type_unknown_written_names(graph, row, declared, span, generic_names, ^found)
-    found.len() > 0
+    sema_type_names_nothing(graph, row, declared, generic_names)
 }
 
 // The named function a `return` here leaves, or None inside a lambda's body:

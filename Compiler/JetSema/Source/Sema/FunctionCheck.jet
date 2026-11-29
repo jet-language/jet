@@ -170,6 +170,7 @@ sema_function_generic_params: fn(func: Func, graph: SemaRegistrationGraph, modul
     loop index < func.type_params.len() {
         parameter: func.type_params[index]
         ^bounds: [SymbolID]{}
+        ^poisoned: false
         ^bound_index: 0
         loop bound_index < parameter.bounds.len() {
             bound: parameter.bounds[bound_index]
@@ -180,13 +181,19 @@ sema_function_generic_params: fn(func: Func, graph: SemaRegistrationGraph, modul
                 complete = false
                 skip
             }
-            // A generic bound registers as its written name, and an
-            // unregistered one is never rejected at the declaration
-            // (Tests/UI embedded_generic_method_scope: `T: Clone`); such a
-            // bound has no trait identity to carry, so a settled module
-            // drops it (sema_registration_identity_settled).
+            // A generic bound registers as its written name. One that names
+            // nothing at all is reported here, once, and poisons the
+            // parameter: neither a call of this function nor a method call
+            // on the parameter reports what the misspelling implies. Any
+            // other unregistered bound has no trait identity to carry, so a
+            // settled module drops it (sema_registration_identity_settled).
             resolved: sema_type_graph_bound_symbol(graph, module_identity, bound) ?? {
                 if !sema_registration_identity_settled(graph, module_identity) { complete = false }
+                if sema_type_bound_names_nothing(graph, module_identity, bound) {
+                    diagnostics.push(sema_function_unknown_bound(graph, module_identity, bound, parameter.name, parameter.name_span))
+                    poisoned = true
+                    complete = false
+                }
                 skip
             }
             if sema_resolved_kind(graph, resolved) != SymbolKind.Trait {
@@ -196,10 +203,52 @@ sema_function_generic_params: fn(func: Func, graph: SemaRegistrationGraph, modul
             }
             bounds.push(sema_resolved_id(graph, resolved))
         }
-        params.push(TGenericParam{name: parameter.name, bounds: bounds, number: parameter.prep != None})
+        params.push(TGenericParam{name: parameter.name, bounds: bounds, number: parameter.prep != None, poisoned: poisoned})
         index += 1
     }
     return params
+}
+
+// E0904 at a written generic bound that names nothing
+// (sema_type_bound_names_nothing) on the type parameter `param` written at
+// `name_span`, with the module's closest trait name.
+sema_function_unknown_bound: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, bound: String, param: String, name_span: Span) -> Diagnostic {
+    ^span: name_span
+    ^fix: "declare or import the trait `{bound}`, or correct the bound's spelling"
+    if sema_registration_module_index(graph, module_identity) == .Val(row) {
+        span = sema_function_bound_word_span(graph, row, name_span, bound) ?? name_span
+        traits: [loop symbol in graph.modules[row].symbols if symbol.kind == SymbolKind.Trait { symbol.name }]
+        if sema_taint_closest(bound, traits) == .Val(closest) {
+            fix = "did you mean `{closest}`?"
+        }
+    }
+    sema_error("E0904", span, "no trait named `{bound}` is in scope for the bound on `{param}`", "a generic bound names a declared or imported trait", fix)
+}
+
+// The span of the bound `word` written after the type parameter at
+// `name_span` (`Stepp` in `<T: Stepp>`), read from the module's source; None
+// when that source is not the text the spans index or the bound list ends
+// first.
+sema_function_bound_word_span: fn(graph: SemaRegistrationGraph, row: Int, name_span: Span, word: String) -> Span? {
+    source_row: sema_span_source_row(graph, row)
+    if source_row < 0 { return None }
+    bytes: graph.modules[source_row].source_bytes
+    letters: word.bytes()
+    ^at: name_span.start
+    loop at < bytes.len() && bytes[at] != (U8{58}) && bytes[at] != (U8{62}) { at += 1 }
+    loop at + letters.len() <= bytes.len() {
+        if bytes[at] == (U8{62}) || bytes[at] == (U8{44}) || bytes[at] == (U8{40}) { return None }
+        ^matches: true
+        loop index in 0..<letters.len() {
+            if bytes[at + index] != letters[index] {
+                matches = false
+                break
+            }
+        }
+        if matches { return Val(Span{start: at, end: at + letters.len()}) }
+        at += 1
+    }
+    None
 }
 
 sema_function_merge_generic_params: fn(enclosing: [TGenericParam], current: [TGenericParam]) -> [TGenericParam] Never! {
@@ -977,6 +1026,9 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
             sema_stmt_value_block_tail_lints(func.body, !func.compiler_generated && !module_is_core(updated.module_identity), updated, program, ^check.context.fallback_tables, ^check.diagnostics)
         }
         check.context.declared_emit_types = sema_function_declared_emit_types(func, updated, program, module_identity, generic_params)
+        if func.return_type == .Val(written_return) {
+            check.context.return_type_poisoned = sema_function_type_names_nothing(written_return, generic_names, updated, program)
+        }
         statements: sema_check_statements(func.body, Val(effective_return), ^check, 0)
         check.context.declared_emit_types = [Type]{}
         // The caller's group joins every task this body spawned into a `Group`
@@ -1225,20 +1277,13 @@ sema_function_declared_emit_types: fn(func: Func, env: SemaScopeEnvironment, pro
     elements
 }
 
-// I47: whether `func`'s written header names a type that names nothing in its
-// module (sema_type_unknown_written_names). Its E0119 is the one report: the
-// body's parameters and bindings, typed from that header, give no unused or
-// never-written lint.
+// Whether `func`'s written header is poisoned in its module
+// (sema_type_func_header_names_nothing). Its one report is at the header:
+// the body's parameters and bindings, typed from that header, give no unused
+// or never-written lint.
 sema_function_header_poisoned: fn(func: Func, generic_names: [String], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
     graph: program.registration_graph
     row: sema_scope_caller_row(environment, graph)
     if row < 0 || row >= graph.modules.len() { return false }
-    ^found: [Diagnostic]{}
-    loop param in func.params {
-        sema_type_unknown_written_names(graph, row, param.ty, param.ty_span, generic_names, ^found)
-    }
-    if func.return_type == .Val(declared) {
-        sema_type_unknown_written_names(graph, row, declared, func.span, generic_names, ^found)
-    }
-    found.len() > 0
+    sema_type_func_header_names_nothing(graph, row, func, generic_names)
 }

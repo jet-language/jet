@@ -339,7 +339,7 @@ sema_call_resolve_direct: fn(name: String, type_args: [Type], check: ^SemaBodyCh
     // I47: a header whose written type names nothing already failed with its
     // one E0119 at the declaration. A call to it checks to nothing, so the
     // bindings it feeds stay poisoned instead of cascading into mismatches.
-    if sema_call_header_poisoned(check, symbol.id, signature, span) { return None }
+    if sema_call_header_poisoned(check, symbol.id, signature) { return None }
 
     // Only the callee's type parameters: its declaration is never copied.
     generic_params_source: sema_scope_declaration_function_type_params(check, symbol.id)
@@ -370,19 +370,24 @@ sema_call_resolve_direct: fn(name: String, type_args: [Type], check: ^SemaBodyCh
 }
 
 // Whether the function `id`'s declared signature writes a type that names
-// nothing in its own module (sema_type_unknown_written_names): its header
-// already failed, and every use of it is poisoned.
-sema_call_header_poisoned: fn(check: SemaBodyCheck, id: SymbolID, signature: Type, span: Span) -> Bool {
+// nothing in its own module (sema_type_names_nothing), or a generic bound that
+// names no trait (sema_type_bound_names_nothing): its header already failed,
+// and every use of it is poisoned.
+sema_call_header_poisoned: fn(check: SemaBodyCheck, id: SymbolID, signature: Type) -> Bool {
     graph: check.program.registration_graph
     site: sema_scope_declaration_site(check.environment.*, check.program.*, id) ?? return false
     ^row: -1
     if site == .Function(module_index, _) { row = module_index }
     if site == .Local(_) { row = sema_scope_caller_row(check.environment.*, graph) }
     if row < 0 || row >= graph.modules.len() { return false }
-    generic_names: [loop param in sema_scope_declaration_function_type_params(check, id) { param.name.copy() }]
-    ^found: [Diagnostic]{}
-    sema_type_unknown_written_names(graph, row, signature, span, generic_names, ^found)
-    found.len() > 0
+    type_params: sema_scope_declaration_function_type_params(check, id)
+    loop param in type_params {
+        loop bound in param.bounds {
+            if sema_type_bound_names_nothing(graph, graph.modules[row].module_identity, bound) { return true }
+        }
+    }
+    generic_names: [loop param in type_params { param.name.copy() }]
+    sema_type_names_nothing(graph, row, signature, generic_names)
 }
 
 // A call whose type-argument count doesn't match leaves the callee's type
