@@ -55,6 +55,7 @@ use jet_foundation.[
     CodeModule,
     FactDecl,
     compiler_threads_heaviest_first,
+    owned_trait_codec,
     owned_trait_codec_marker,
     owned_trait_bounds_pure,
     ImportDecl,
@@ -653,11 +654,20 @@ sema_comptime_bound_args_add: fn(graph: SemaRegistrationGraph, callee: SymbolID,
     }
 }
 
+// A codec bound (`T: Encode`, `T: Decode`) also reaches the codec of each
+// nominal type the argument holds, as an element, member or argument
+// (`json.to_string<[Shape]>` encodes each Shape), by owner type with no call
+// fact; an unbounded parameter reaches no codec.
 sema_comptime_bound_params_add: fn(graph: SemaRegistrationGraph, params: [TypeParam], type_args: [Type], module_identity: ModuleID, found: ^[{module_identity: ModuleID, key: String}]) {
     loop (position, arg) in type_args {
         if position >= params.len() { break }
         loop bound in params[position].bounds {
             sema_comptime_trait_methods_add(graph, arg, bound, module_identity, ^found)
+            parts: bound.split(".").to_list()
+            trait_name: parts[parts.len() - 1]
+            if owned_trait_codec(trait_name) {
+                sema_comptime_codec_methods_add(graph, arg, module_identity, trait_name == "Encode", trait_name == "Decode", ^found)
+            }
         }
     }
 }
