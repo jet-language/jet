@@ -1,0 +1,211 @@
+// `jet check Core/<file>.jet` must load a Core source exactly as `jet test`
+// does: the same Core package root, the same Core module and the same
+// diagnostics. This sweep runs both verbs on every `source_module` path of
+// Compiler/Prelude/Core.rows and compares each diagnostic header with its
+// `-->` location, in order. `jet test` alone also reports Jet.NoTestsFound for
+// a source with no `#Test` block; that row is a test verdict, not a check
+// diagnostic, and is left out. `jet test` alone also compiles the source's
+// doc examples, appended after its last line (Doctests.jet), so a diagnostic
+// located past that line is a doctest failure: it is listed apart and is no
+// parity difference. Each run reads the checkout's Core (`JET_TOOLCHAIN_ROOT`),
+// so a checkout checks on a `$JET` built before it.
+//
+// JET=/path/to/jet jet Tools/Agent/CoreCheckParity.jet [--jobs N] [--only Core/A/A.jet,Core/B/B.jet]
+// Exit 0 when every path agrees; 1 lists every path whose diagnostics differ.
+use {
+    files: core.files
+    process: core.process
+    sys: core.sys
+    time: core.time
+}
+
+TOOL: "/Tools/Agent/CoreCheckParity.jet"
+
+CORE_ROWS: "Compiler/Prelude/Core.rows"
+
+MAX_JOBS: 8
+
+RUN_TIMEOUT_MS: 900000
+
+// Diagnostics only `jet test` reports, about the tests rather than the source.
+TEST_VERDICTS: [String]{"Jet.NoTestsFound"}
+
+#Error
+ParityError: struct {
+    message: String,
+
+    impl Display {
+        display: fn(self) -> String { self.message.copy() }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { self.message.copy() }
+    }
+}
+
+problem: fn(message: String) -> ParityError Never! { ParityError{message: message} }
+
+run: fn() {
+    code: main(process.args()) !! process.fail(2, "core-check-parity: {err.message}")
+    process.exit(code)
+}
+
+// The checkout holding this script, or else the one around the working directory.
+repo_root: fn() -[Env, FS]> String ParityError! {
+    script: sys.executable()
+    if script.ends_with(TOOL) { return script.removesuffix(TOOL) }
+    ^dir: files.cwd() !! return Err(problem("the working directory cannot be read: {err}"))
+    loop {
+        if files.exists("{dir}{TOOL}") { return dir }
+        if dir == "/" || dir == "" { return Err(problem("run from inside the Jet checkout")) }
+        dir = files.dirname(dir)
+    }
+}
+
+option: fn(args: [String], name: String) -> String? Never! {
+    loop at in 0..<args.len() {
+        if args[at] == name {
+            return if at + 1 < args.len() { Val(args[at + 1].copy()) } else { None }
+        }
+    }
+    None
+}
+
+// The `path` of every `source_module` row, in Core.rows order.
+source_paths: fn(rows: String) -> [String] Never! {
+    ^paths: [String]{}
+    loop line in rows.split("\n") {
+        if !line.starts_with("source_module ") { skip }
+        words: line.split(" ").to_list()
+        loop at in 0..<words.len() {
+            if words[at] == "path" && at + 1 < words.len() {
+                paths.push(words[at + 1].copy())
+                break
+            }
+        }
+    }
+    paths
+}
+
+// Each `Error`/`Warning` header with its `-->` location, in output order,
+// without the test verdicts.
+diagnostics: fn(output: String) -> [String] Never! {
+    lines: output.split("\n").to_list()
+    ^found: [String]{}
+    loop index in 0..<lines.len() {
+        line: lines[index]
+        if !line.starts_with("Error: ") && !line.starts_with("Warning: ") { skip }
+        if TEST_VERDICTS.any(fn(code) { line.contains(": {code}:") }) { skip }
+        ^at: ""
+        if index + 1 < lines.len() && lines[index + 1].trim_start().starts_with("--> ") { at = " {lines[index + 1].trim()}" }
+        found.push("{line}{at}")
+    }
+    found
+}
+
+// Whether diagnostic `entry` is located in `path` past its `lines` lines:
+// in the doc examples `jet test` appends to the source.
+in_doctest: fn(entry: String, path: String, lines: Int) -> Bool Never! {
+    marker: " --> <corelib>/{path}:"
+    at: entry.find(marker) ?? return false
+    rest: entry.slice(at + marker.len(), entry.len())
+    colon: rest.find(":") ?? rest.len()
+    line: Int.parse(rest.slice(0, colon)) !! return false
+    line > lines
+}
+
+// The first line where `checked` and `tested` part, or "" when they agree.
+first_difference: fn(checked: [String], tested: [String]) -> String Never! {
+    shared: if checked.len() < tested.len() { checked.len() } else { tested.len() }
+    loop at in 0..<shared {
+        if checked[at] != tested[at] { return "check: {checked[at]} | test: {tested[at]}" }
+    }
+    if checked.len() > shared { return "check only: {checked[shared]}" }
+    if tested.len() > shared { return "test only: {tested[shared]}" }
+    ""
+}
+
+verb_spec: fn(jet: String, root: String, verb: String, path: String) -> ProcessSpec Never! {
+    process.cmd([String]{jet, verb, path}).cwd(root).env("NO_COLOR", "1").env("JET_TOOLCHAIN_ROOT", root)
+        .timeout(time.duration_ms(RUN_TIMEOUT_MS)).output_limit(16777216)
+}
+
+main: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int ParityError! {
+    jet: process.env_nonempty("JET") ?? ""
+    if jet == "" || !files.exists(jet) { return Err(problem("JET must name the admitted native jet compiler")) }
+    jobs_text: option(args, "--jobs") ?? "4"
+    jobs: Int.parse(jobs_text) !! 0
+    if jobs < 1 || jobs > MAX_JOBS || "{jobs}" != jobs_text { return Err(problem("--jobs takes 1..{MAX_JOBS}")) }
+    root: repo_root() !! return Err(err)
+    rows: files.read("{root}/{CORE_ROWS}") !! return Err(problem("`{CORE_ROWS}` cannot be read: {err}"))
+    known: source_paths(rows)
+    paths: if option(args, "--only") == .Val(only) { only.split(",").to_list().filter(fn(path) { path != "" }) } else { known.copy() }
+    unknown: paths.filter(fn(path) { !known.contains(path) })
+    if unknown.len() > 0 { return Err(problem("not a Core.rows source_module path: {unknown.join(", ")}")) }
+    ^specs: [ProcessSpec]{}
+    loop path in paths {
+        specs.push(verb_spec(jet, root, "check", path))
+        specs.push(verb_spec(jet, root, "test", path))
+    }
+    ran: process.run_all(specs, jobs) !! return Err(problem("the runs cannot start: {err}"))
+    ^differing: 0
+    ^doctest_paths: 0
+    loop at in 0..<paths.len() {
+        ^seen: [[String]]{}
+        loop verb in 0..<2 {
+            seen.push(
+                if ran[2 * at + verb] == {
+                    .Ok(receipt) -> if receipt.signal != None || receipt.timed_out { [String]{"killed or timed out"} } else { diagnostics("{receipt.output}{receipt.errors}") }
+                    .Err(failure) -> [String]{"spawn failed: {failure}"}
+                },
+            )
+        }
+        source: files.read("{root}/{paths[at]}") !! return Err(problem("`{paths[at]}` cannot be read: {err}"))
+        lines: source.split("\n").to_list().len()
+        doctests: seen[1].filter(fn(entry) { in_doctest(entry, paths[at], lines) })
+        if doctests.len() > 0 {
+            doctest_paths += 1
+            print("{paths[at]}: doctest ({doctests.len()} diagnostics, jet test only): {doctests[0]}")
+        }
+        difference: first_difference(seen[0], seen[1].filter(fn(entry) { !in_doctest(entry, paths[at], lines) }))
+        if difference != "" {
+            differing += 1
+            print("{paths[at]}: {difference}")
+        }
+    }
+    print("core check parity: {paths.len()} paths, {paths.len() - differing} agree, {differing} differ; {doctest_paths} with doctest failures")
+    if differing > 0 { 1 } else { 0 }
+}
+
+#Test("source paths come from the source_module rows") {
+    rows: "// header\nmodule core.x exports {{ a }}\nsource_module app path Core/App/App.jet alias app owns {{ a }}\nsource_module core.debug path Core/Debug/Debug.jet alias core_core_debug owns {{  }}\n"
+    assert_eq(source_paths(rows), [String]{"Core/App/App.jet", "Core/Debug/Debug.jet"})
+}
+
+#Test("diagnostics keep each header with its location and drop test verdicts") {
+    output: [String]{
+        "Warning: Jet.UnusedImport: Import `x` is never used.",
+        "  --> <corelib>/Core/X/X.jet:3:5",
+        "    |",
+        "Error: Jet.NoTestsFound: No `#Test` blocks found to run",
+        " Why: Add at least one top-level block",
+        "Error: Jet.TypeMismatch: no",
+        "a test: pass",
+    }.join("\n")
+    assert_eq(diagnostics(output), [String]{"Warning: Jet.UnusedImport: Import `x` is never used. --> <corelib>/Core/X/X.jet:3:5", "Error: Jet.TypeMismatch: no"})
+}
+
+#Test("the first difference names the verb that reports the extra diagnostic") {
+    assert_eq(first_difference([String]{"a", "b"}, [String]{"a", "b"}), "")
+    assert_eq(first_difference([String]{"a", "b"}, [String]{"a", "c"}), "check: b | test: c")
+    assert_eq(first_difference([String]{"a", "b"}, [String]{"a"}), "check only: b")
+    assert_eq(first_difference([String]{}, [String]{"a"}), "test only: a")
+}
+
+#Test("a location past the source's last line is in its doc examples") {
+    entry: "Error: Jet.CallMarkRequired: x --> <corelib>/Core/Sys/Sys.jet:2951:37"
+    assert(in_doctest(entry, "Core/Sys/Sys.jet", 2913))
+    assert(!in_doctest(entry, "Core/Sys/Sys.jet", 3000))
+    assert(!in_doctest(entry, "Core/Data/Loader.jet", 10))
+    assert(!in_doctest("Error: Jet.TypeMismatch: no", "Core/Sys/Sys.jet", 1))
+}

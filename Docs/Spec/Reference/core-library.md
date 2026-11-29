@@ -590,6 +590,11 @@ regenerate the registry and `Compiler/Prelude/CoreTraits.rows`
 corpus and any examples that exercise the contract. The registry and loader
 list are the executable authority; this reference explains the durable rules
 and points to those files instead of duplicating their generated details.
+`jet check Core/<Module>/<File>.jet` loads that source as the Core module it
+is, exactly as `jet test` does, so both report the same diagnostics;
+`JET=<jet> jet Tools/Agent/CoreCheckParity.jet` checks this for every
+`source_module` path in `Core.rows` and lists any doc example that only
+`jet test` compiles and that fails.
 The audited intrinsic/ABI kernel is the only provider seam; ordinary Core packages remain Jet source. Archive byte-format calls cross that seam only where the source implementation requires them.
 
 `core.net.tls` separates `tls.connect(host, port)` (which dials TCP and runs a

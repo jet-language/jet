@@ -1,5 +1,5 @@
 // Read-only unsafe inspection over module rows.
-use jet_foundation.[Diagnostic, MARKER_UNSAFE, Span, Expr, Call, CallArg, Field, Func, ImplDef, Item, Program, Stmt, Type, GateSet, PolicyDeclaration, EffectivePolicy, PolicyKey, PolicyScope, PolicyValue, policy_resolve_with_gates, policy_default_gate_value, policy_gate_allows, policy_gate_forbidding, policy_scope_name, policy_value_display]
+use jet_foundation.[Diagnostic, MARKER_UNSAFE, Span, Expr, Call, CallArg, Field, Func, ImplDef, Item, Program, Stmt, Type, GateSet, PolicyDeclaration, EffectivePolicy, PolicyKey, PolicyScope, PolicyValue, policy_resolve_with_gates, policy_default_gate_value, policy_gate_allows, policy_gate_forbidding, policy_scope_name, policy_value_display, type_nominal_heads_equal]
 
 SemaGateModule: struct {
     source: String,
@@ -496,12 +496,19 @@ sema_unsafe_kernel_function: fn(function: Func, owner: String, fields: [Field], 
     }
 }
 
-// An `Int`, 64-bit integer or pointer: a type that can carry an address.
+// Core's Ptr head: a compiler-provided core.mem export
+// (Compiler/Prelude/Intrinsics.rows), not a declared type, so it has no
+// core_type_head row; type_nominal_heads_equal still accepts only its bare
+// export and `<corelib>/core.mem.Ptr`.
+SEMA_CORE_PTR: "Ptr"
+
+// An `Int`, 64-bit integer or pointer (Core's `Ptr`, by its bare export or
+// its Core identity): a type that can carry an address.
 sema_unsafe_address_type: fn(ty: Type) -> Bool Never! {
     if ty == {
         .Int -> true
         .IntN(_, bits) -> bits == 64
-        .Apply(name, _) -> name == "Ptr" || name.ends_with(".Ptr")
+        .Apply(name, _) -> type_nominal_heads_equal(name, SEMA_CORE_PTR)
         .Option(inner) -> sema_unsafe_address_type(inner)
         .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
