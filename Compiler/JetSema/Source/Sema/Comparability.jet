@@ -28,6 +28,7 @@ use jet_foundation.[
     module_is_core,
     module_text,
     symbol_key_leaf,
+    type_written_head,
 ]
 
 // One comparability query. A recursive type (`Expr: enum { Neg(inner: Expr) }`)
@@ -193,6 +194,7 @@ sema_comparability_auto_blocked_type: fn(graph: SemaRegistrationGraph, module_id
             }
             false
         }
+        .Never -> sema_comparability_auto_blocked_named(graph, module_identity, ty, "Never", trait_name, ^visited)
         .Named(name) -> sema_comparability_auto_blocked_named(graph, module_identity, ty, name, trait_name, ^visited)
         // A generic type renders by its own selection, then each argument in
         // turn. Equality on one keeps its registered rule
@@ -372,7 +374,8 @@ sema_comparability_native_ordering: fn(environment: SemaScopeEnvironment, progra
             }
             true
         }
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(ty)
             leaf: sema_serde_named_leaf(name)
             if leaf == "U8" || leaf == "Ordering" { return true }
             definition: sema_comparability_definition(environment, program, module_identity, name) ?? return false
@@ -416,7 +419,8 @@ sema_comparability_structural: fn(environment: SemaScopeEnvironment, program: Se
             }
             true
         }
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(ty)
             leaf: sema_serde_named_leaf(name)
             if leaf == "U8" || leaf == "Ordering" || sema_comparability_encoding_value(leaf) {
                 return true
@@ -509,7 +513,8 @@ sema_comparability_definition_incomparable_field: fn(environment: SemaScopeEnvir
 
 sema_comparability_incomparable_field: fn(check: SemaBodyCheck, module_identity: ModuleID, ty: Type, query: ^SemaComparabilityQuery) -> String? {
     if ty == {
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(ty)
             definition: sema_comparability_definition(check.environment.*, check.program.*, module_identity, name) ?? return None
             if query.visited.get(definition.key) == None { query.visited[definition.key] = true }
             sema_comparability_definition_incomparable_field(check.environment.*, check.program.*, definition, ^query)
@@ -610,7 +615,8 @@ sema_type_equatable: fn(environment: SemaScopeEnvironment, program: SemaProgramT
         .Int | .Bool | .Float | .String | .Char | .IntN(_, _) | .Float32 -> true
         .Option(inner) | .List(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) | .InlineRange(inner, _, _) -> sema_type_equatable(environment, program, inner)
         .Result(ok, err) | .Map(ok, _, err) -> sema_type_equatable(environment, program, ok) && sema_type_equatable(environment, program, err)
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(ty)
             leaf: sema_serde_named_leaf(name)
             if leaf == "U8" || leaf == "Ordering" || sema_comparability_encoding_value(leaf) || sema_comparability_data_equatable_value(leaf) {
                 return true
@@ -782,7 +788,7 @@ sema_type_check_declared_map_keys: fn(environment: SemaScopeEnvironment, program
             }
             valid
         }
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> true
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> true
     }
 }
 
@@ -800,7 +806,8 @@ sema_comparability_map_key: fn(environment: SemaScopeEnvironment, program: SemaP
             }
             true
         }
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(ty)
             if sema_serde_named_leaf(name) == "U8" { return true }
             definition: sema_comparability_definition(environment, program, module_identity, name) ?? return false
             if query.visited.get(definition.key) == .Val(answer) { return answer }
@@ -1008,7 +1015,8 @@ sema_comparability_hashable: fn(environment: SemaScopeEnvironment, program: Sema
             }
             true
         }
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(ty)
             if sema_serde_named_leaf(name) == "U8" { return true }
             definition: sema_comparability_definition(environment, program, module_identity, name) ?? return false
             if query.visited.get(definition.key) == .Val(answer) { return answer }

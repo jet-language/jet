@@ -75,6 +75,7 @@ use jet_foundation.[
     name_index,
     name_intern,
     name_table_sized,
+    type_written_head,
 ]
 
 SemaOwnershipProjection: enum {
@@ -872,7 +873,8 @@ sema_ownership_type_is_copy: fn(ty: Type) -> Bool Never! {
         .Tuple(fields) -> sema_ownership_type_tuple_is_copy(fields)
         .FixedList(inner, _) -> sema_ownership_type_is_copy(inner)
         .InlineRange(_, _, _) -> true
-        .Named(name) -> name == "Unit" || name == "Never" || name == "IOOperation"
+        .Never -> true
+        .Named(name) -> name == "Unit" || name == "IOOperation"
         .Apply(name, args) -> name == "@" && args.len() == 1
         .String | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Union(_) | .Case(_, _) -> false
     }
@@ -896,7 +898,7 @@ sema_ownership_type_is_scalar: fn(ty: Type) -> Bool Never! {
         .Int | .Float | .Bool | .Float32 | .IntN(_, _) | .Quantity(_, _) -> true
         .Tagged(_, inner) | .InlineRange(inner, _, _) -> sema_ownership_type_is_scalar(inner)
         .Apply(name, args) -> name == "Ptr" && args.len() == 1
-        .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) | .Measure(_) -> false
+        .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) | .Measure(_) -> false
     }
 }
 
@@ -1009,7 +1011,7 @@ sema_ownership_type_cloneable: fn(ty: Type) -> Bool? {
         .List(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Quantity(inner, _) -> sema_ownership_type_cloneable(inner)
         .Map(key, _, value) | .Result(key, value) -> sema_ownership_types_cloneable([Type]{key, value})
         .Tuple(fields) -> sema_ownership_types_cloneable([loop field in fields { field.ty }])
-        .Named(_) | .Apply(_, _) | .TraitObject(_) | .Fn(_, _, _, _, _, _) -> None
+        .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Fn(_, _, _, _, _, _) -> None
         .Int | .Float | .Bool | .Char | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Measure(_) -> Val(false)
     }
 }
@@ -2357,7 +2359,7 @@ sema_ownership_consumed_view_owner: fn(place: SemaOwnershipPlace, scopes: SemaSc
         ty: scopes.bindings[binding_index].symbol.ty ?? return true
         if ty == {
             .Apply(name, args) -> return !((name == "View" || name == "ViewMut") && args.len() == 1)
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return true
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return true
         }
     }
     false
@@ -2594,7 +2596,7 @@ sema_ownership_list_view_element_spans: fn(elements: [Expr]) -> [Span] Never! {
 sema_ownership_check_list_view_element_aliases: fn(check: ^SemaBodyCheck, elements: [Expr], element_ty: Type) {
     direct_mutable: if element_ty == {
         .Apply(name, _) -> name == "ViewMut"
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
     ^previous: [SemaOwnershipPlace]{}
     ^previous_writes: [Bool]{}
@@ -2995,6 +2997,7 @@ sema_ownership_diag_moved: fn(place: String, origin: SemaOwnershipMoveOrigin, sp
     // has no copy to give, so a note says to acquire a new one instead.
     if consumer == "`close`" && origin.moved_ty == .Val(ty) {
         if ty == {
+            .Never -> return diagnostic_with_detail(labeled, " Note: acquire a new `{sema_call_reflection_leaf_name("Never")}` resource; closed resources cannot be copied or reused")
             .Named(name) | .Apply(name, _) -> return diagnostic_with_detail(labeled, " Note: acquire a new `{sema_call_reflection_leaf_name(name)}` resource; closed resources cannot be copied or reused")
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
         }
@@ -3012,7 +3015,8 @@ sema_ownership_one_pass_note: fn(place: String, ty: Type) -> String Never! {
             leaf: sema_call_reflection_leaf_name(name)
             if leaf == "Iter" || leaf == "ViewIter" { materializer = ".to_list()" }
         }
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(ty)
             if sema_call_reflection_leaf_name(name) == "Body" { materializer = ".text(limit)" }
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
@@ -4533,7 +4537,7 @@ sema_ownership_is_window_type: fn(ty: Type) -> Bool Never! {
     if ty == {
         .Apply(name, _) -> name == "ViewMut" || name == "ComputeViewMut"
         .Tagged(_, inner) -> sema_ownership_is_window_type(inner)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
@@ -4927,7 +4931,8 @@ sema_ownership_binding_captured: fn(scopes: SemaScopeTable, binding: SemaScopeBi
 
 sema_ownership_type_mentions_generic: fn(ty: Type, generic_params: [TGenericParam]) -> Bool Never! {
     if ty == {
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(ty)
             loop param in generic_params {
                 if param.name == name { return true }
             }

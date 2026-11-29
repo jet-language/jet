@@ -48,6 +48,7 @@ use jet_foundation.[
     type_identity_equal,
     type_name,
     module_is_core,
+    type_written_head,
 ]
 
 sema_expression_unit_literal_type_name: fn(name: String) -> String Never! {
@@ -229,9 +230,9 @@ sema_expression_list_trait_coercion: fn(ty: Type) -> Type? {
     if ty == {
         .List(element) | .FixedList(element, _) -> if element == {
             .TraitObject(bounds) -> if bounds.len() == 1 { Val(element) } else { None }
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
         }
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
 }
 
@@ -393,7 +394,7 @@ sema_expression_list_elements: fn(elements: [Expr], expected_element: Type?, che
                 normalized: sema_expr_expected_type(sema_expr_unwrap_tag(checked.ty), check.environment.*, check.program.*)
                 spread_element: if normalized == {
                     .List(inner) -> inner
-                    .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
+                    .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
                         check.diagnostics.push(sema_error("E1311", spread_span, "spread needs a list, not `{type_name(normalized)}`", "list spread `[...xs, y]` expands a list's elements in place", "spread a `[T]` value here"))
                         return None
                     }
@@ -578,7 +579,8 @@ sema_expression_list: fn(expr: Expr, elements: [Expr], span: Span, expected: Typ
     if expected == .Val(expected_ty) {
         normalized: sema_expr_expected_type(sema_expr_unwrap_tag(expected_ty), check.environment.*, check.program.*)
         if normalized == {
-            .Named(name) -> {
+            .Named(_) | .Never -> {
+                name: type_written_head(normalized)
                 if name == "Dyn" {
                     expected_element = Val(sema_dyn_type())
                     result_ty = Val(Type.List{element: sema_dyn_type()})
@@ -627,7 +629,7 @@ sema_expression_list: fn(expr: Expr, elements: [Expr], span: Span, expected: Typ
     mutable_view_elements: if expected_element == {
         .Val(element_ty) -> if element_ty == {
             .Apply(name, _) -> name == "ViewMut"
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
         .None -> false
     }
@@ -655,7 +657,7 @@ sema_expression_list: fn(expr: Expr, elements: [Expr], span: Span, expected: Typ
     if has_spread {
         element_type: if ty == {
             .List(element) -> element
-            .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
+            .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
                 check.context.incomplete_reasons.push("checked list spread result is not a growable list")
                 return None
             }
@@ -706,7 +708,8 @@ sema_expression_map: fn(expr: Expr, entries: [ExprPair], span: Span, expected: T
     if expected == .Val(expected_ty) {
         normalized: sema_expr_unwrap_tag(expected_ty)
         if normalized == {
-            .Named(name) -> {
+            .Named(_) | .Never -> {
+                name: type_written_head(normalized)
                 if name == "Dyn" {
                     expected_key = Val(Type.String)
                     expected_value = Val(sema_dyn_type())
@@ -1076,7 +1079,7 @@ sema_expression_index_inner: fn(base: Expr, index: Expr, ast_kind: IndexKind, re
         .FixedList(_, _) -> Val(Type.Int)
         .Map(key, _, _) -> Val(key)
         .Apply(name, args) -> if (name == "View" || name == "ViewMut") && args.len() == 1 { Val(Type.Int) } else if name == "Slots" && args.len() == 1 { Val(Type.Apply{name: "ID", args: [Type]{args[0]}}) } else { None }
-        .Named(_) -> if sema_call_math_lane_name(base_ty) != None { Val(Type.Int) } else { None }
+        .Named(_) | .Never -> if sema_call_math_lane_name(base_ty) != None { Val(Type.Int) } else { None }
         .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
     // The positional `Int` is only a hint, so a named or written-type index
@@ -1162,7 +1165,7 @@ sema_expression_index_inner: fn(base: Expr, index: Expr, ast_kind: IndexKind, re
         }
         element: if base_ty == {
             .List(item) | .FixedList(item, _) -> Val(item)
-            .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+            .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
         }
         if element == .Val(item) {
             // L0501: a list window copies its range, so one taken on every loop
@@ -1297,7 +1300,7 @@ sema_expression_index_inner: fn(base: Expr, index: Expr, ast_kind: IndexKind, re
             check.diagnostics.push(sema_error("E0503", span, "strings aren't indexed with `[ ]`", "text is counted in characters — walk them with `.chars()` or take a piece with `.slice(start..end)`", "e.g. `loop c in s.chars() {{ }}` or `s.slice(0..2)`"))
             return None
         }
-        .Int | .Float | .Bool | .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        .Int | .Float | .Bool | .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     // A type with an `Index` impl reads `base[key]` as its `get(key)`, and a
     // key it has no value for stops the program like a missing map key.
@@ -1383,7 +1386,7 @@ sema_expression_index_mismatch: fn(base_ty: Type, offered: Type, span: Span) -> 
                 return Val(sema_error("E0112", span, "`Slots` indexes need a matching `ID<T>`, not {sema_type_show(offered)}", "a slot is only reached through the `ID<T>` its own `.add()` returned", "index with the `ID<T>` handle from `.add(...)`"))
             }
         }
-        .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     if sema_call_math_lane_name(base_ty) != None {
         return Val(sema_error("E0505", span, "lane indexes must be {sema_type_show(Type.Int)}, not {sema_type_show(offered)}", "a SIMD lane is read by position with a whole-number index starting at 0", "use an Int index, like `v[0]`"))
@@ -1397,7 +1400,7 @@ sema_expression_index_mismatch: fn(base_ty: Type, offered: Type, span: Span) -> 
 // its impl never routes `[ ]`.
 sema_expression_index_hook: fn(check: SemaBodyCheck, ty: Type, role: String) -> Bool {
     if ty == {
-        .Named(_) | .Apply(_, _) -> {}
+        .Named(_) | .Never | .Apply(_, _) -> {}
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
     }
     owned: owned_trait_for_role(role) ?? return false
@@ -1520,7 +1523,7 @@ sema_expression_slice: fn(base: Expr, start: Expr, end: Expr, range: Expr?, span
                 .List(element) -> { result_ty = Val(Type.List{element: element}) }
                 .FixedList(element, _) -> { result_ty = Val(Type.List{element: element}) }
                 .String -> result_ty = Val(Type.String)
-                .Int | .Float | .Bool | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
+                .Int | .Float | .Bool | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
                     result_ty = sema_expression_view_subrange_type(checked_base.ty)
                 }
             }
@@ -1537,7 +1540,7 @@ sema_expression_slice: fn(base: Expr, start: Expr, end: Expr, range: Expr?, span
                 .List(element) -> { result_ty = Val(Type.List{element: element}) }
                 .FixedList(element, _) -> { result_ty = Val(Type.List{element: element}) }
                 .String -> result_ty = Val(Type.String)
-                .Int | .Float | .Bool | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
+                .Int | .Float | .Bool | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
                     result_ty = sema_expression_view_subrange_type(checked_base.ty)
                 }
             }
@@ -1641,6 +1644,8 @@ sema_expression_interpolation_auto_printable: fn(ty: Type, check: SemaBodyCheck)
 sema_expression_displayable: fn(ty: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
     if sema_call_reflection_secret_bearing(ty) || sema_call_reflection_one_pass(ty) { return false }
     if ty == {
+        // No Never value exists, so its hole never shows anything.
+        .Never -> return true
         .Named(name) -> {
             graph: program.registration_graph
             // Snapshot: a lone program's nominal facts are unknown, so the type is not refused.
@@ -1730,7 +1735,8 @@ sema_expression_one_pass_fix: fn(ty: Type) -> String Never! {
                 return "materialize it first: add `.to_list()` before the interpolation"
             }
         }
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(ty)
             if sema_call_reflection_leaf_name(name) == "Body" {
                 return "materialize it first: add `.text(limit)` before the interpolation"
             }

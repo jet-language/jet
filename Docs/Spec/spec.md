@@ -198,8 +198,14 @@ vocabulary](vocabulary.md).
   `impl Marker { … }` block in its body. `Marker` is a Core trait
   (core.prelude) whose constants are the settings: `sites: [Site]`,
   `repeatable: Bool{false}`, `owns_menu: Bool{false}`,
-  `inherits: Bool{false}`, `resolution: MarkerResolution{.SiteBound}` and
-  `scopes: [MarkerScope]{[]}`. The block gives them as `name: value`
+  `inherits: Bool{false}`, `resolution: MarkerResolution{.SiteBound}`,
+  `scopes: [MarkerScope]{[]}` and `jumps: MarkerJumps{.Transparent}`. The
+  `jumps` setting is the body's jump class under the composition laws' Law 8
+  (`.Sealed`: no `return`, `break`, `skip` or failure may leave it, E0519;
+  `.Unwinding`: jumps leave after the exited scopes' cleanup;
+  `.Transparent`: jumps pass through). Every Prelude marker with a `.Block` or
+  `.Statement` site writes it, and the compiler build refuses one that does
+  not, so a new body marker can't land unclassified. The block gives them as `name: value`
   (`sites: [...]`, `repeatable: true`, …), checked like any trait
   constants (E0933-E0937), and code reads them as `T.sites`
   (Examples/Metaprogramming/Attributes/MarkerSettings.jet). `group` and
@@ -336,7 +342,7 @@ vocabulary](vocabulary.md).
   and `#loop` writes its items once per value (D-META-BODY1=A).
   A package marker reads its target, adds checked items and rejects code;
   only Jet's Prelude markers set the checking settings `scopes`,
-  `inherits`, `resolution`, `owns_menu` and `companion`, which in a
+  `inherits`, `resolution`, `owns_menu`, `companion` and `jumps`, which in a
   package marker are E0936 (D-MARKER-LAW1=A).
   A fixed named group instead is a field-less marker struct whose block sets
   `group: #[Inline, Scalar]`; it has at least two members and no parameters,

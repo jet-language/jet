@@ -39,6 +39,10 @@ MARKER_SOURCE_SCOPES: [String]{"Organization", "Package", "Module", "Function", 
 // `Marker.resolution`), by name and in order: edit it, then copy it here.
 MARKER_SOURCE_RESOLUTIONS: [String]{"SiteBound", "Override", "Merge", "Tighten"}
 
+// `MarkerJumps` in Core/Prelude/Prelude.jet (the type of `Marker.jumps`), by
+// name and in order: edit it, then copy it here.
+MARKER_SOURCE_JUMPS: [String]{"Sealed", "Unwinding", "Transparent"}
+
 // Tracks bracket depth and string literals so a separator inside either is
 // never mistaken for a top-level one.
 MarkerSourceScan: struct {
@@ -172,6 +176,14 @@ marker_source_resolution: fn(written: String, line: String) -> String Never! {
     name: marker_source_unprefixed(written)
     if !MARKER_SOURCE_RESOLUTIONS.contains(name) {
         build_time_refused("`{name}` is not a resolution, in {line}")
+    }
+    name
+}
+
+marker_source_jumps: fn(written: String, line: String) -> String Never! {
+    name: marker_source_unprefixed(written)
+    if !MARKER_SOURCE_JUMPS.contains(name) {
+        build_time_refused("`{name}` is not a jump class, in {line}")
     }
     name
 }
@@ -329,6 +341,7 @@ marker_source_declaration: fn(name: String, body: String) -> TAppliedRule? Never
     ^owns_menu: false
     ^inherits: false
     ^resolution: "SiteBound"
+    ^jumps: String?{None}
     ^companion_site: TAppliedRuleCompanionSite?{None}
     ^group: false
     loop entry in marker_source_members(block) {
@@ -347,6 +360,7 @@ marker_source_declaration: fn(name: String, body: String) -> TAppliedRule? Never
             "owns_menu" -> owns_menu = marker_source_flag(value, context)
             "inherits" -> inherits = marker_source_flag(value, context)
             "resolution" -> resolution = marker_source_resolution(value, context)
+            "jumps" -> jumps = Val(marker_source_jumps(value, context))
             "companion" -> {
                 parts: marker_source_list(value)
                 if parts.len() != 2 {
@@ -360,6 +374,11 @@ marker_source_declaration: fn(name: String, body: String) -> TAppliedRule? Never
         }
     }
     if group || sites.contains("TypeUse") { return None }
+    // A body marker's jump class is part of its row, so a new block or
+    // statement marker can't be added without choosing one.
+    if jumps == None && (sites.contains("Block") || sites.contains("Statement")) {
+        build_time_refused("`{name}` has a block or statement site, so its `impl Marker` must give `jumps: .Sealed`, `.Unwinding` or `.Transparent`")
+    }
     ^params: [TAppliedRuleParameter]{}
     ^variadic: TAppliedRuleArgKind?{None}
     ^variadic_source_type: String?{None}
@@ -402,6 +421,7 @@ marker_source_declaration: fn(name: String, body: String) -> TAppliedRule? Never
         companion_site: companion_site,
         inherits: inherits,
         resolution: resolution,
+        jumps: jumps ?? "Transparent",
     })
 }
 

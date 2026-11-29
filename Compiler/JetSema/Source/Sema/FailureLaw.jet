@@ -786,7 +786,7 @@ sema_error_conversion_local_types: fn(items: [Item]) -> [String] Never! {
 sema_error_conversion_function: fn(name: String, param_name: String, from_span: Span, to_ty: String, to_span: Span, source: Type, body: [Stmt], body_span: Span) -> Func Never! {
     ^function: ast_func(name, from_span, Span{start: from_span.start, end: body_span.end})
     function.params = [Param]{Param{convention: AccessConvention.Move, root: false, name: param_name, name_span: from_span, public_label: None, zone: ParamZone.Either, ty: source, ty_span: from_span, default: None, variadic: false, variadic_bound_list: None, declared_view_from_names: None, declared_footprint: None}}
-    function.return_type = Val(Type.Result{ok: Type.Named{name: to_ty}, err: Type.Named{name: "Never"}})
+    function.return_type = Val(Type.Result{ok: Type.Named{name: to_ty}, err: Type.Never})
     function.return_type_span = Val(to_span)
     function.body = body
     function
@@ -993,7 +993,7 @@ sema_error_conversion_hook_route: fn(plain_types: [String], target: String, targ
     if hook.params.len() == 0 || hook.params[0].name == "self" { return None }
     if hook.return_type == .Val(returned) {
         if returned == .Result(_, failure) {
-            if failure != (Type.Named{name: "Never"}) { return None }
+            if failure != (Type.Never) { return None }
         }
     }
     if plain_types.contains(target) || !(foundation_named_type(target) == .Named(_)) || sema_registration_builtin_scalar(target) != None {
@@ -1486,8 +1486,9 @@ sema_failure_markers_name_error: fn(markers: [Marker]) -> Bool Never! {
 
 sema_failure_domain_is_error: fn(ty: Type, seen: [Int], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool Never! {
     if ty == {
+        .Never -> return true
         .Named(name) -> {
-            if name == "Err" || name == "Never" { return true }
+            if name == "Err" { return true }
             declared: sema_failure_nominal_is_error(sema_error_conversion_leaf(name), seen, environment, program)
             if declared == .Val(value) { return value }
             return sema_core_error_type(name)
@@ -1517,10 +1518,12 @@ sema_failure_domain_is_error: fn(ty: Type, seen: [Int], environment: SemaScopeEn
 // as a callable's success slot.
 sema_check_failure_contract_type: fn(ty: Type, span: Span, in_return: Bool, generic_names: [String], environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) {
     if ty == {
-        .Named(name) -> {
-            if name == "Never" && !in_return {
+        .Never -> {
+            if !in_return {
                 diagnostics.push(sema_error("E2422", span, "`Never` cannot be used in a value position.", "`Never` has no values; only a function return slot or function-type return slot may promise it.", "Move `Never` to a function return type, or use `()`/another value type."))
             }
+        }
+        .Named(name) -> {
             sema_check_private_module_type(name, span, environment, program, ^diagnostics)
             // The IOError context's `IOOperation` enum and `IOContext` record
             // are Core's to name, as a `priv` type is its module's: an
@@ -1842,6 +1845,7 @@ sema_failure_written_name_unknown: fn(name: String, generic_names: [String], env
 sema_union_member_open: fn(ty: Type, generic_names: [String]) -> Bool Never! {
     if ty == {
         .TraitObject(_) | .Fn(_, _, _, _, _, _) -> true
+        .Never -> generic_names.contains("Never")
         .Named(name) -> generic_names.contains(name)
         .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .FixedList(inner, _) | .Case(_, inner) -> sema_union_member_open(inner, generic_names)
         .Map(key, _, value) -> sema_union_member_open(key, generic_names) || sema_union_member_open(value, generic_names)
@@ -1877,6 +1881,7 @@ sema_check_function_failure_contracts: fn(func: Func, environment: SemaScopeEnvi
 // Every nominal name a declared type mentions, in walk order.
 sema_public_failure_collect_named: fn(ty: Type, out: ^[String]) Never! {
     if ty == {
+        .Never -> { out.push("Never") }
         .Named(name) -> { out.push(name.copy()) }
         .Apply(name, args) -> {
             out.push(name.copy())
@@ -2060,12 +2065,12 @@ sema_stmt_never_return_rejected: fn(value: Expr?, return_type: Type?, function_n
     declared: return_type ?? return false
     ^allows_failure: false
     never_success: if sema_expr_unwrap_tag(declared) == {
-        .Named(name) -> name == "Never"
+        .Never -> true
         .Result(ok, _) -> {
-            allows_failure = ok == Type.Named{name: "Never"}
+            allows_failure = ok == Type.Never
             allows_failure
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
     if !never_success { return false }
     returned: value ?? {
@@ -2112,11 +2117,11 @@ sema_never_expr_diverges: fn(expr: Expr, environment: SemaScopeEnvironment, prog
 // A callee's declared return: `Never Never!` has no failure route, so its call
 // diverges like `Never`; a fallible `Never E!` call can still return its `Err`.
 sema_never_callee_return_diverges: fn(ret: Type) -> Bool Never! {
-    never: Type.Named{name: "Never"}
+    never: Type.Never
     declared: sema_expr_unwrap_tag(ret)
     if declared == {
         .Result(ok, err) -> ok == never && err == never
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> declared == never
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> declared == never
     }
 }
 
@@ -2157,9 +2162,9 @@ sema_never_module_call_diverges: fn(receiver: Expr, method: String, environment:
 sema_function_promises_never: fn(func: Func) -> Bool {
     declared: func.return_type ?? return false
     if declared == {
-        .Named(name) -> name == "Never"
-        .Result(ok, _) -> ok == Type.Named{name: "Never"}
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .Never -> true
+        .Result(ok, _) -> ok == Type.Never
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
@@ -2211,6 +2216,6 @@ sema_fallback_err_denial_for: fn(subject: Type) -> String? {
     if sema_expr_unwrap_tag(subject) == {
         .Result(_, _) -> None
         .Option(_) -> Val("E0408")
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> Val("E0409")
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> Val("E0409")
     }
 }

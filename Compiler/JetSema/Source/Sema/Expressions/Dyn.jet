@@ -19,6 +19,7 @@ use jet_foundation.[
     expr_span,
     type_name,
     module_is_core,
+    type_written_head,
 ]
 
 sema_dyn_type: fn() -> Type Never! { Type.Named{name: "Dyn"} }
@@ -44,6 +45,7 @@ sema_dyn_condition_error: fn(span: Span) -> Diagnostic {
 sema_dyn_wrappable: fn(ty: Type) -> Bool Never! {
     if ty == {
         .Int | .Float | .String | .Bool -> true
+        .Never -> false
         .Named(name) -> name == "Dyn" || name == "DateTime" || name == "ZonedDateTime"
         .List(element) | .FixedList(element, _) -> element == (Type.IntN{signed: false, bits: 8}) || sema_dyn_wrappable(element)
         .Map(key, _, value) -> key == Type.String && sema_dyn_wrappable(value)
@@ -145,6 +147,7 @@ sema_data_is_json_name: fn(name: String) -> Bool Never! {
 
 sema_data_type_name: fn(ty: Type) -> String? {
     if ty == {
+        .Never -> Val("Never")
         .Named(name) -> Val(name)
         .Apply(name, _) -> Val(name)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
@@ -349,10 +352,10 @@ sema_data_is_object_pairs_type: fn(ty: Type) -> Bool Never! {
         .List(element) -> {
             if element == {
                 .Tuple(fields) -> return fields.len() == 2 && fields[0].name == "key" && fields[0].ty == Type.String && fields[1].name == "value" && sema_data_is_json_name(sema_data_type_name(fields[1].ty) ?? "")
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
+                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
             }
         }
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
+        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
     }
 }
 
@@ -458,7 +461,8 @@ sema_dyn_try_method: fn(receiver: Expr, receiver_value: TExpr, resolved_ty: Type
         return sema_data_check_encode(receiver, receiver_value, method, args, type_args, span, expected, ^check)
     }
     if resolved_ty == {
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(resolved_ty)
             if sema_data_is_json_name(name) {
                 if name == "Dyn" {
                     special: sema_dyn_try_member(receiver, receiver_value, method, args, type_args, span, expected, ^check)

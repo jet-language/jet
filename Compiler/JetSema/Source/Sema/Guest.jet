@@ -87,7 +87,7 @@ sema_guest_scalar: fn(ty: Type) -> JetLibScalar? Never! {
         .Float -> Val(JetLibScalar.Float)
         .Bool -> Val(JetLibScalar.Bool)
         .String -> Val(JetLibScalar.Text)
-        .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+        .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
 }
 
@@ -117,7 +117,7 @@ sema_guest_export_return_type: fn(return_type: Type?) -> Type? Never! {
 // a plain `T`, and `Never!` alone publishes no result.
 sema_guest_c_return_type: fn(return_type: Type?) -> Type? Never! {
     written: return_type ?? return None
-    if written == .Result(ok, err) && err == (Type.Named{name: "Never"}) {
+    if written == .Result(ok, err) && err == (Type.Never) {
         if ok == (Type.Named{name: "Unit"}) { return None }
         return Val(ok)
     }
@@ -140,7 +140,7 @@ sema_guest_check_c_signature: fn(graph: SemaRegistrationGraph, module_index: Int
         return_span: function.return_type_span ?? function.name_span
         pointer_return: if return_type == {
             .Apply(name, _) -> name == "Ptr"
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
         if {
             pointer_return -> {
@@ -188,6 +188,7 @@ sema_guest_library_component_type: fn(graph: SemaRegistrationGraph, module_ident
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 -> true
         .List(inner) | .Option(inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Tagged(_, inner) -> sema_guest_library_component_type(graph, module_identity, inner, ^seen)
         .Result(ok, err) -> sema_guest_library_component_type(graph, module_identity, ok, ^seen) && sema_guest_library_component_type(graph, module_identity, err, ^seen)
+        .Never -> sema_guest_library_component_named(graph, module_identity, ty, "Never", ^seen)
         .Named(name) -> sema_guest_library_component_named(graph, module_identity, ty, name, ^seen)
         .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
@@ -316,7 +317,7 @@ sema_guest_runtime_only_read: fn(package_identity: String, function: Func) -> St
 sema_guest_runtime_scalar: fn(ty: Type) -> Bool Never! {
     if ty == {
         .Int | .Float | .Bool | .IntN(_, _) -> true
-        .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
@@ -347,7 +348,7 @@ sema_guest_core_leaf_handle: fn(name: String) -> Bool Never! {
 sema_guest_runtime_value: fn(ty: Type) -> Bool Never! {
     if ty == {
         .String -> true
-        .Named(_) -> sema_guest_runtime_handle(ty)
+        .Named(_) | .Never -> sema_guest_runtime_handle(ty)
         .List(item) -> item == Type.String || sema_guest_runtime_scalar(item) || sema_guest_runtime_handle(item) || (item == .List(_) && sema_guest_runtime_value(item))
         .Int | .Float | .Bool | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> sema_guest_runtime_scalar(ty)
     }
@@ -384,8 +385,8 @@ sema_guest_runtime_result: fn(ty: Type) -> Bool Never! {
         .Tuple(fields) -> sema_guest_runtime_tuple(fields)
         .Result(ok, err) -> (ok == Type.Named{name: "Unit"} || sema_guest_runtime_item(ok)) && (err == Type.Named{name: "Err"} || sema_guest_runtime_handle(err))
         .Apply(name, args) -> RUNTIME_GENERIC_HANDLES.contains(name) && args.len() == 1
-        .Named(name) -> name == "Never" || sema_guest_runtime_value(ty)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> sema_guest_runtime_value(ty)
+        .Never -> true
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> sema_guest_runtime_value(ty)
     }
 }
 
@@ -597,9 +598,9 @@ sema_service_import_outside_core: fn(function: Func, provider: String) -> Diagno
 sema_guest_declared_carrier: fn(return_type: Type?) -> String? Never! {
     written: return_type ?? return None
     if written == {
-        .Result(ok, err) -> if err == (Type.Named{name: "Never"}) { None } else { if type_is_failure_inferred_mark(err) { Val("{type_name(ok)} Err!") } else { Val("{type_name(ok)} {type_name(err)}!") } }
+        .Result(ok, err) -> if err == (Type.Never) { None } else { if type_is_failure_inferred_mark(err) { Val("{type_name(ok)} Err!") } else { Val("{type_name(ok)} {type_name(err)}!") } }
         .Option(value) -> Val("{type_name(value)}?")
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
 }
 

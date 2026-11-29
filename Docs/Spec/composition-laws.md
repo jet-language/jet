@@ -97,10 +97,10 @@ moved every source to braces. Arm tables, hole tables, type tables and the
 - Bare value-position loops build a `List` today (`Spellings.jet:82`: "a bare one
   builds a List and ignores the expected type"). Point 1 reverses that. The
   `Head{loop …}` form becomes the only collecting form.
-- `Never` is not a variant of `Type`. The variant list at `Types.jet:1744` and the
-  exhaustive arms at `Types.jet:1872–1927` have no `.Never`. `Never` is spelled
-  `Type.Named{name: "Never"}` (see `Expressions/Control.jet:1385`) and is also used
-  as an error-contract head (`-> String Never!`, `Types.jet:1861`).
+- `Never` is a variant of `Type` (`Type.Never`, `Types.jet:35`), so every
+  exhaustive `Type` match names it. It is also used as an error-contract head
+  (`-> String Never!`). The lift exemption is `Expressions/Expected.jet:175`: a
+  `Never` value fits every slot and is never wrapped.
 - Loop labels are registered as snake-case names (`Spellings.jet:292`).
 - **Status.** Point 1's wrappers are live: `[loop x in xs { f(x) }]`,
   `Set<T>{loop … { … }}` and `[K: V]{loop … { k: v }}` collect, a `->` loop
@@ -111,7 +111,9 @@ moved every source to braces. Arm tables, hole tables, type tables and the
   every exhaustive match over `Type`; `type_identity_equal` alone has about 20 arm
   lists. That migration cost is real but mechanical. While `Never` stays
   `Named("Never")`, a user type named `Never` in a module would alias it. That is a
-  soundness hole, and it must be a criterion.
+  soundness hole, and it must be a criterion. **Status.** Live: `Never` is a
+  reserved type name, so declaring a type or alias named `Never` is E0106
+  (`Tests/UI/never_reserved_struct.jet`, `Tests/UI/never_reserved_alias.jet`).
 - **G2.2.** `break(x)` vs `break (x)` is whitespace-sensitive. A formatter that
   normalizes spacing must never rewrite one into the other. `jet fmt` needs a
   round-trip test for both spellings, and E-diagnostics are needed for
@@ -285,6 +287,14 @@ enclosing construct falls into one of three classes:
   observable cleanup order on O0, O1 and O2.
 - **G8.3.** Every marked block in Law 9 must be assigned a class in the registry
   row, not in code, so that adding a new marker forces a classification.
+  **Status.** Live: `impl Marker` carries `jumps: MarkerJumps` (`.Sealed`,
+  `.Unwinding`, `.Transparent`), every Prelude marker with a `.Block` or
+  `.Statement` site writes it in `Compiler/Prelude/Markers.jet`, and the
+  compiler build refuses a row that leaves it out. The sealed check for
+  `#Off`, `#On`, `#Pre`, `#Post` and any other switched marker reads the row.
+  `defer { … }`, `#run { … }`, `#Task` and `task.group` are compiler forms, not
+  registry rows, so their class stays with the compiler (sealed for the first
+  two, unwinding for the last two). A package marker can't set `jumps` (E0936).
 
 ## Law 9: Uniform coverage
 

@@ -86,6 +86,7 @@ use jet_foundation.[
     name_pair_slot,
     name_table_sized,
     NameTable,
+    type_written_head,
 ]
 
 // Selects each declaration's codecs from its explicit derives and this module's
@@ -224,7 +225,8 @@ sema_serde_items_codable: fn(items: [Item], facts: SemaDeriveItemIndex, ty: Type
         .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN(_, _) -> true
         .List(inner) | .Option(inner) | .Shared(inner) | .FixedList(inner, _) -> sema_serde_items_codable(items, facts, inner, trait_name, auto)
         .Map(key, _, value) -> key == Type.String && sema_serde_items_codable(items, facts, value, trait_name, auto)
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(ty)
             if name == "Decimal" || name == "Date" || name == "LocalDate" || name == "LocalTime" || name == "DateTime" || name == "Duration" {
                 return true
             }
@@ -1002,6 +1004,7 @@ sema_serde_items_zero_expr: fn(ty: Type, span: Span) -> Expr Never! {
         .Option(_) -> Expr.Absent{span: span, id: AST_NODE_GENERATED}
         .List(_) | .Map(_, _, _) -> Expr.ListLit{elements: [Expr]{}, span: span, id: AST_NODE_GENERATED}
         .Apply(name, args) -> sema_serde_items_struct_literal(name, args.copy(), [ExprField]{}, span)
+        .Never -> sema_serde_items_struct_literal("Never", [Type]{}, [ExprField]{}, span)
         .Named(name) -> sema_serde_items_struct_literal(name, [Type]{}, [ExprField]{}, span)
         .Tagged(_, inner) -> sema_serde_items_zero_expr(inner, span)
         .Char | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> sema_serde_items_struct_literal(type_name(ty), [Type]{}, [ExprField]{}, span)
@@ -1429,7 +1432,7 @@ sema_serde_items_migration_codec: fn(definition: StructDef, items: [Item], block
 // default contract would stay fallible and the walk's inline `.encode()` of
 // the call would see a Result; the helper states `T Never!` instead.
 sema_serde_items_migration_total: fn(ty: Type) -> Type Never! {
-    Type.Result{ok: ty.copy(), err: Type.Named{name: "Never"}}
+    Type.Result{ok: ty.copy(), err: Type.Never}
 }
 
 // The derived `decode` of a migrating struct: the current shape, else the
@@ -2171,6 +2174,7 @@ sema_codec_demand_type: fn(graph: SemaRegistrationGraph, trait_name: String, ty:
 // and the elements of its containers.
 sema_codec_type_names: fn(ty: Type, names: ^[String]) Never! {
     if ty == {
+        .Never -> { names.push(sema_serde_named_leaf("Never")) }
         .Named(name) -> { names.push(sema_serde_named_leaf(name)) }
         .Apply(name, args) -> {
             names.push(sema_serde_named_leaf(name))

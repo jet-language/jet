@@ -30,6 +30,7 @@ use jet_foundation.[
     type_identity_equal,
     type_name,
     type_unqualified_name,
+    type_written_head,
 ]
 
 SemaSourceOrigin: enum {
@@ -680,7 +681,7 @@ sema_slot_holds_mismatch: fn(slot: String, holder: String, required: Type, offer
 sema_integer_narrowing_fix: fn(want: Type, got: Type) -> String? {
     fixed: if want == {
         .IntN(_, _) -> true
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
     if !fixed { return None }
     target: type_name(want)
@@ -745,6 +746,7 @@ sema_type_show: fn(ty: Type) -> String Never! {
         .Bool -> "Bool (true or false)"
         .String -> "String (text)"
         .Char -> "Char (one character)"
+        .Never -> "`Never`"
         .Named(name) -> if name == "Decimal" { "Decimal (an exact base-10 number)" } else { "`{name}`" }
         .Measure(measure) -> "{measure_expression(measure)} (a compile-time measure)"
         .Apply(name, args) -> {
@@ -786,7 +788,8 @@ sema_type_show_with_article: fn(ty: Type) -> String Never! {
 // quoted twice.
 sema_type_show_quoted: fn(ty: Type) -> String Never! {
     if ty == {
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(ty)
             if name != "Decimal" { return "`{name}`" }
         }
         .Apply(_, _) -> return "`{type_name(ty)}`"
@@ -811,7 +814,8 @@ sema_type_int_range_text: fn(signed: Bool, bits: Int) -> String Never! {
 // The last path segment of a nominal type, or "" for any other type.
 sema_type_nominal_leaf: fn(ty: Type) -> String Never! {
     if ty == {
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(ty)
             ^parts: name.split(".").to_list()
             if parts.len() < 2 { parts = name.split(".").to_list() }
             parts[parts.len() - 1]
@@ -845,7 +849,8 @@ sema_type_fix_hint: fn(want: Type, got: Type) -> String Never! {
             if sema_type_nominal_leaf(got) == "Fraction" { return "use `/%` to divide and round down, or convert the Fraction explicitly" }
         }
         .String -> return "put the value in text with interpolation: \"{{x}}\""
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(want)
             if name.ends_with(".RNG") { return "use RNG here" }
         }
         .Bool | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
@@ -896,7 +901,7 @@ sema_return_value_mismatch: fn(function: String?, want: Type, want_alias: String
     // The failure solver wraps even a written infallible result in
     // `T Never!`. That erased error rail is not part of the value contract,
     // and must not hide the concrete conversion/wrapping advice for T.
-    required: if want == .Result(success, error) && sema_expr_unwrap_tag(error) == (Type.Named{name: "Never"}) { success } else { want }
+    required: if want == .Result(success, error) && sema_expr_unwrap_tag(error) == (Type.Never) { success } else { want }
     if sema_once_fn_mismatch(required, got, span) == .Val(once_fn) { return once_fn }
     if sema_nested_fn_failure_mismatch(required, got, span) == .Val(nested_fn) { return nested_fn }
     want_name: type_name(required)
@@ -949,6 +954,7 @@ sema_is_expiring_secret_member_type: fn(ty: Type) -> Bool Never! {
             if inner == .Named(name) { return sema_expiring_secret_leaf(name) }
             false
         }
+        .Never -> sema_expiring_secret_leaf(sema_core_crypto_leaf("Never") ?? "")
         .Named(name) -> sema_expiring_secret_leaf(sema_core_crypto_leaf(name) ?? "")
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
@@ -985,7 +991,7 @@ sema_contains_expiring_secret_loan: fn(ty: Type) -> Bool Never! {
             }
             false
         }
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 

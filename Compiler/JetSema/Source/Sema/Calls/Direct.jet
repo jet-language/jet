@@ -42,6 +42,7 @@ use {
         Func,
         foundation_named_type,
         module_is_core,
+        type_written_head,
     ]
     jet_parser.[parser_service_import]
 }
@@ -147,7 +148,7 @@ sema_call_check_special_approx: fn(call: Call, expected: Type?, check: ^SemaBody
     target: if expected == {
         .Val(expected_type) -> if expected_type == {
             .Float32 -> Type.Float32
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> Type.Float
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> Type.Float
         }
         .None -> Type.Float
     }
@@ -169,7 +170,8 @@ sema_call_debug_traceable: fn(ty: Type, check: SemaBodyCheck) -> Bool Never! {
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 | .Quantity(_, _) -> true
         .Option(inner) | .List(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) | .InlineRange(inner, _, _) -> sema_call_debug_traceable(inner, check)
         .Result(ok, err) | .Map(ok, _, err) -> sema_call_debug_traceable(ok, check) && sema_call_debug_traceable(err, check)
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(ty)
             if sema_call_reflection_leaf_name(name) == "Unit" || sema_call_reflection_core_shown(name) || sema_call_reflection_leaf_name(name) == "Err" {
                 return true
             }
@@ -757,7 +759,7 @@ sema_call_ambient_record_io: fn(api: String, result_type: Type, span: Span, chec
 // measurement-unit family (sema_expression_displayable), so the `Unit` value
 // of a function without `->` has no display.
 sema_call_ambient_printable: fn(ty: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool Never! {
-    if ty == (Type.Named{name: "Never"}) { return true }
+    if ty == (Type.Never) { return true }
     sema_expression_typed_literal_printable(ty, environment, program) || sema_expression_displayable(ty, environment, program)
 }
 
@@ -774,7 +776,8 @@ sema_call_ambient_print_refusal: fn(ty: Type, span: Span) -> Diagnostic Never! {
                     fix = "materialize it first: add `.to_list()` before printing; `.lazy()` or another Iter source enters the one-pass plane"
                 }
             }
-            .Named(name) -> {
+            .Named(_) | .Never -> {
+                name: type_written_head(ty)
                 if sema_call_reflection_leaf_name(name) == "Body" {
                     fix = "materialize it first: add `.text(limit)` before printing"
                 }
@@ -923,7 +926,7 @@ sema_call_eval_show_item: fn(ty: Type) -> Type? Never! {
     if ty == {
         .List(element) -> Val(element)
         .Apply(name, args) -> if name == "Iter" && args.len() == 1 { Val(args[0]) } else { None }
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
 }
 
@@ -1134,7 +1137,7 @@ sema_call_check_ambient_panic: fn(call: Call, check: ^SemaBodyCheck) -> SemaDire
     text: message ?? return SemaDirectSpecialCheck{handled: true, value: None}
     ^location: sema_expression_panic_location(check.environment.*, check.program.*, check.scopes, call.name_span)
     location.locals = sema_expression_panic_locals(check.scopes, call.name_span)
-    stop: sema_tree_node(Type.Named{name: "Never"}, TExprKind.RequireStop{kind: TRequireKind.Panic{msg: text}, location: location, always_stops: true}, call.name_span)
+    stop: sema_tree_node(Type.Never, TExprKind.RequireStop{kind: TRequireKind.Panic{msg: text}, location: location, always_stops: true}, call.name_span)
     SemaDirectSpecialCheck{handled: true, value: Val(stop)}
 }
 
@@ -1423,7 +1426,7 @@ sema_call_default_err_result: fn(expected: Type?) -> Type? {
     normalized: sema_expr_unwrap_tag(expected_value)
     if normalized == {
         .Result(ok, err) -> Val(Type.Result{ok: ok, err: err})
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
 }
 
@@ -1542,7 +1545,7 @@ sema_call_default_err_constructor: fn(call: Call, expected: Type?, wrap_result: 
             value: sema_tree_node(Type.Result{ok: ok, err: err}, TExprKind.Err{value: payload}, span)
             sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> Val(payload)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> Val(payload)
     }
 }
 
@@ -1887,7 +1890,7 @@ sema_type_never_numeric: fn(ty: Type) -> Bool Never! {
     if ty == {
         .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Tuple(_) | .FixedList(_, _) -> true
         .Tagged(_, inner) -> sema_type_never_numeric(inner)
-        .Int | .Float | .Named(_) | .Measure(_) | .Apply(_, _) | .Quantity(_, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Shared(_) | .Union(_) | .Case(_, _) -> false
+        .Int | .Float | .Named(_) | .Never | .Measure(_) | .Apply(_, _) | .Quantity(_, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Shared(_) | .Union(_) | .Case(_, _) -> false
     }
 }
 
@@ -1916,9 +1919,7 @@ sema_call_lambda_return_fact: fn(argument: Int, required: Type, lambda_ty: Type)
         lambda_value = Val(lambda_ret ?? Type.Named{name: "Unit"})
     }
     value: lambda_value ?? return None
-    if value == .Named(name) {
-        if name == "Never" { return None }
-    }
+    if value == .Never { return None }
     if ret == .Result(ok, _) {
         if value == .Result(value_ok, _) {
             return Val(SemaCallLambdaReturn{argument: argument, required: ok, value: value_ok})
@@ -1971,7 +1972,7 @@ sema_call_lambda_failure_facts: fn(facts: ^SemaCallInferenceFacts, generic_param
                                     if param.name == name { generic = true }
                                 }
                                 if generic {
-                                    ^failure: Type.Named{name: "Never"}
+                                    ^failure: Type.Never
                                     ^probe_diagnostics: [Diagnostic]{}
                                     value: sema_probe_expression(args[index].expr, None, ^check, ^probe_diagnostics)
                                     if value == .Val(checked) {

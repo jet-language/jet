@@ -32,6 +32,7 @@ use jet_foundation.[
     builtin_carrier_consumes,
     builtin_carrier_declares,
     expr_span,
+    type_written_head,
 ]
 
 // A value holding a task handle, a `#SingleUse` struct or enum, or the Core
@@ -41,6 +42,7 @@ use jet_foundation.[
 sema_single_use_type: fn(ty: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
     if sema_stmt_for_in_type_requires_owned_iteration(ty) { return true }
     if ty == {
+        .Never -> return sema_single_use_declared("Never", environment, program) || sema_single_use_holder(ty, environment, program)
         .Named(name) -> return sema_single_use_declared(name, environment, program) || sema_single_use_holder(ty, environment, program)
         .Apply(name, args) -> {
             if name == "View" || name == "ViewMut" { return false }
@@ -167,7 +169,8 @@ sema_single_use_duty_fields: fn(ty: Type, check: SemaBodyCheck) -> [String] {
                 }
             }
         }
-        .Named(name) | .Apply(name, _) -> {
+        .Named(_) | .Apply(_, _) | .Never -> {
+            name: type_written_head(ty)
             if sema_single_use_declared(name, check.environment.*, check.program.*) { return fields }
             graph: check.program.registration_graph
             caller: sema_type_module_row(graph, check.environment.module_identity)
@@ -218,6 +221,7 @@ sema_single_use_argument: fn(state: SemaOwnershipState, expr: Expr, scopes: Sema
 sema_single_use_lendable: fn(ty: Type, check: SemaBodyCheck) -> Bool {
     if sema_stmt_for_in_type_requires_owned_iteration(ty) { return false }
     if ty == {
+        .Never -> return !sema_single_use_declared("Never", check.environment.*, check.program.*)
         .Named(name) -> return !sema_single_use_declared(name, check.environment.*, check.program.*)
         .Apply(name, args) -> {
             if sema_single_use_declared(name, check.environment.*, check.program.*) { return false }

@@ -50,6 +50,7 @@ use jet_foundation.[
     typed_lit_body_as_dsl,
     owned_trait_codec_names,
     ModuleID,
+    type_written_head,
 ]
 
 sema_http_marker_leaf: fn(name: String) -> String Never! {
@@ -459,7 +460,7 @@ sema_app_remote_call: fn(receiver: Expr, service: Type, shown: String, declarati
     raised_return: sema_type_resolve_declared(graph, returned, service_module)
     // A method that can't fail (`T Never!`) is called as one that answers
     // `T`: it has no error to encode.
-    answer: if declared_return == .Result(ok, .Named(never)) && never == "Never" { ok } else { declared_return }
+    answer: if declared_return == .Result(ok, .Never) { ok } else { declared_return }
     lowered: if {
         answer == .Result(ok, failure) -> sema_app_remote_fallible(remote, hidden, wire, ok, failure, raised_return, method_span)
         answer == (Type.Named{name: "Unit"}) -> sema_app_remote_method_call(remote, SEMA_APP_REMOTE_WRITE_VALUE, [Type]{}, wire, method_span)
@@ -1227,7 +1228,7 @@ sema_app_mount_reply: fn(args_name: String, statements: ^[Stmt], invocation: ^^E
     replied: "{args_name}_value"
     reply_type: if {
         declared_return == .Result(ok, err) -> {
-            reply: if err == (Type.Named{name: "Never"}) { "__failed" } else { "__reply_err" }
+            reply: if err == (Type.Never) { "__failed" } else { "__reply_err" }
             failed: Expr.MethodCall{receiver: sema_app_remote_ident(args_name, span), method: reply, method_span: span, owner_type_args: [Type]{}, type_args: [Type]{err}, args: [CallArg]{sema_http_mount_arg(sema_app_remote_ident("err", span), span)}, id: AST_NODE_GENERATED}
             settled: Expr.OrFallback{value: invocation, fallback: OrFallback.Return{value: Val(Expr.Ok{value: failed, span: span, id: AST_NODE_GENERATED}), span: span}, is_option: false, span: span, id: AST_NODE_GENERATED}
             statements.push(Stmt.Val{binding: ast_binding(replied, span, false, settled, None)})
@@ -1422,7 +1423,7 @@ sema_http_unmounted_warnings: fn(graph: SemaRegistrationGraph, modules: [SemaGra
 
 sema_call_http_nominal_leaf: fn(ty: Type) -> String Never! {
     if ty == {
-        .Named(_) -> sema_type_nominal_leaf(ty)
+        .Named(_) | .Never -> sema_type_nominal_leaf(ty)
         .Tagged(_, inner) -> sema_call_http_nominal_leaf(inner)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
     }
@@ -1982,7 +1983,8 @@ priv sema_http_route_schema_type_in: fn(ty: Type, check: SemaBodyCheck, module_i
             }
             return Val("{{\"oneOf\":[{schemas.join(",")}]}}")
         }
-        .Named(name) | .Apply(name, _) -> {
+        .Named(_) | .Apply(_, _) | .Never -> {
+            name: type_written_head(ty)
             leaf: sema_call_http_nominal_leaf(Type.Named{name: name})
             if leaf == "Any" || leaf == "JSON" { return Val("{{}}") }
             if leaf == "Null" || leaf == "Unit" { return Val("{{\"type\":\"null\"}}") }

@@ -41,6 +41,7 @@ use jet_foundation.[
     name_index,
     name_intern,
     name_table_sized,
+    type_written_head,
 ]
 
 SemaCopyIntent: enum {
@@ -398,7 +399,7 @@ sema_copy_walk_key: fn(identity: String, actual: Type) -> String Never! {
             joined: names.join(", ")
             "{identity}<{joined}>"
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> identity
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> identity
     }
 }
 
@@ -456,7 +457,8 @@ sema_copy_primitive_layout: fn(ty: Type) -> {size: Int, align: Int}? Never! {
         .InlineRange(base, _, _) -> sema_copy_primitive_layout(base)
         .Tagged(marker, inner) -> if marker == (TagMarker.Internal{internal_tag: InternalTag.AllocatorView}) || marker == (TagMarker.Internal{internal_tag: InternalTag.SharedGuardRead}) || marker == (TagMarker.Internal{internal_tag: InternalTag.SharedGuardEdit}) { None } else { sema_copy_primitive_layout(inner) }
         .Apply(name, args) -> if (name == "Ptr" || name == "@") && args.len() == 1 { Val({size: 8, align: 8}) } else { None }
-        .Named(name) -> if name == "Unit" || name == "Never" { Val({size: 0, align: 1}) } else if name == "IOOperation" { Val({size: 8, align: 8}) } else if name == "Range" { Val({size: 24, align: 8}) } else { None }
+        .Never -> Val({size: 0, align: 1})
+        .Named(name) -> if name == "Unit" { Val({size: 0, align: 1}) } else if name == "IOOperation" { Val({size: 8, align: 8}) } else if name == "Range" { Val({size: 24, align: 8}) } else { None }
         .String | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) -> None
     }
 }
@@ -476,7 +478,7 @@ sema_copy_owned_view_type: fn(ty: Type, string_view: Bool) -> {ty: Type, materia
                 return {materialized: true, ty: Type.List{element: args[0]}}
             }
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     {materialized: false, ty: ty}
 }
@@ -493,7 +495,7 @@ sema_copy_generic_bindings: fn(nominal: SemaRegistrationNominal, actual: Type) -
             parameters: sema_inference_registration_params(nominal.generic_params)
             return {bindings: sema_inference_bindings_for_type_args(parameters, args), complete: true}
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return {bindings: [SemaInferenceBinding]{}, complete: false}
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return {bindings: [SemaInferenceBinding]{}, complete: false}
     }
 }
 
@@ -598,7 +600,8 @@ sema_copy_generic_bound: fn(param: TGenericParam, bound_name: String, graph: Sem
 
 sema_copy_generic_param_facts: fn(ty: Type, params: [TGenericParam], graph: SemaRegistrationGraph) -> SemaCopyTypeFacts? {
     if ty == {
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(ty)
             loop param in params {
                 if param.name == name {
                     resource: sema_copy_generic_bound(param, "Close", graph)
@@ -621,6 +624,7 @@ sema_copy_type_facts: fn(
 ) -> SemaCopyTypeFacts Never! {
     if sema_copy_generic_param_facts(ty, generic_params, graph) == .Val(facts) { return facts }
     if ty == {
+        .Never -> sema_copy_type_facts_sized(true, true, false, false, false, false, true, 0, 1)
         .Int | .Float | .Bool | .IntN(_, _) | .Float32 | .Char | .Measure(_) -> {
             layout: sema_copy_primitive_layout(ty) ?? {size: 8, align: 8}
             sema_copy_type_facts_sized(true, true, false, false, false, false, true, layout.size, layout.align)
@@ -773,7 +777,7 @@ sema_copy_named_facts: fn(
         sema_copy_handle_without_clone(name) -> sema_copy_type_facts_known(false, false, false, false, true, false, true)
         name == "Clock" -> sema_copy_type_facts_known(false, true, false, true, false, false, true)
         name == "Range" -> sema_copy_type_facts_sized(true, true, false, false, false, false, true, 24, 8)
-        name == "Unit" || name == "Never" -> sema_copy_type_facts_sized(true, true, false, false, false, false, true, 0, 1)
+        name == "Unit" -> sema_copy_type_facts_sized(true, true, false, false, false, false, true, 0, 1)
         sema_copy_named_is_core(name) -> sema_copy_type_facts_known(false, true, false, false, false, false, true)
         // A compiler value is one word naming it in the evaluator's host
         // table; a copy copies that word.
@@ -1167,7 +1171,7 @@ sema_copy_apply_facts: fn(
 sema_copy_is_copy: fn(ty: Type, env: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) -> Bool Never! {
     if sema_ownership_type_is_copy(ty) { return true }
     if ty == {
-        .Named(_) | .Apply(_, _) | .Tuple(_) | .Option(_) | .Result(_, _) | .FixedList(_, _) | .Tagged(_, _) -> {
+        .Named(_) | .Never | .Apply(_, _) | .Tuple(_) | .Option(_) | .Result(_, _) | .FixedList(_, _) | .Tagged(_, _) -> {
             caller: sema_type_module_row(program.registration_graph, env.module_identity)
             ^walk: sema_copy_walk()
             facts: sema_copy_type_facts(ty, program.registration_graph, program.copy_facts, caller, generic_params, ^walk)
@@ -1206,7 +1210,7 @@ sema_copy_classify: fn(
     accepted: source_facts.complete && target_facts.complete && !source_facts.resource && (source_facts.copyable || target_facts.cloneable)
     memory: if owned.ty == {
         .Shared(_) -> SemaCopyMemoryKind.RetainRelease
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> if target_facts.heap { SemaCopyMemoryKind.Allocation } else { SemaCopyMemoryKind.NoEvent }
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> if target_facts.heap { SemaCopyMemoryKind.Allocation } else { SemaCopyMemoryKind.NoEvent }
     }
     SemaCopyFacts{
         source: source,
@@ -1246,7 +1250,7 @@ sema_copy_hidden_fact_of: fn(ty: Type, hidden: CopyFact, check: SemaBodyCheck, g
 sema_copy_observable_clock: fn(ty: Type, check: SemaBodyCheck, generic_params: [TGenericParam]) -> Bool Never! {
     if ty == {
         .Int | .Float | .Bool | .IntN(_, _) | .Float32 | .Char | .String -> return false
-        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     graph: check.program.registration_graph
     caller: sema_type_module_row(graph, check.environment.module_identity)
@@ -1301,7 +1305,7 @@ sema_copy_names_deterministic_clock: fn(ty: Type) -> Bool Never! {
             }
             false
         }
-        .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 | .Quantity(_, _) | .Measure(_) | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Named(_) -> false
+        .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 | .Quantity(_, _) | .Measure(_) | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Named(_) | .Never -> false
     }
 }
 
@@ -1332,7 +1336,8 @@ sema_copy_holds_fork_walk: fn(ty: Type, graph: SemaRegistrationGraph, caller: In
             }
             false
         }
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(ty)
             loop parameter in generic_params {
                 if parameter.name == name { return false }
             }
@@ -1366,6 +1371,7 @@ sema_copy_fork_row: fn(ty: Type, check: SemaBodyCheck) -> SemaRegistrationRowRef
 
 sema_copy_fork_row_at: fn(ty: Type, graph: SemaRegistrationGraph, caller: Int) -> SemaRegistrationRowRef? {
     name: if ty == {
+        .Never -> "Never"
         .Named(found) -> found
         .Apply(found, _) -> found
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
@@ -1439,7 +1445,7 @@ SEMA_COPY_DECLARED_WALK: 256
 // SEMA_COPY_DECLARED_WALK instances.
 sema_copy_holds_declared: fn(ty: Type, graph: SemaRegistrationGraph, caller: Int, seen: ^[String], hook: MarkerHook) -> Bool {
     if ty == {
-        .Named(_) | .Apply(_, _) -> {
+        .Named(_) | .Never | .Apply(_, _) -> {
             row: sema_copy_fork_row_at(ty, graph, caller) ?? return sema_copy_carrier_declares(ty, hook)
             nominal: graph.modules[row.module_index].nominals[row.row]
             if sema_copy_nominal_declares(nominal, hook) { return true }
@@ -1484,7 +1490,8 @@ sema_copy_acts_when_dropped: fn(ty: Type, check: SemaBodyCheck, generic_params: 
     if sema_copy_carrier_declares(ty, MarkerHook.SingleUse) { return true }
     if ty == {
         .Int | .Float | .Bool | .IntN(_, _) | .Float32 | .Char | .String | .Fn(_, _, _, _, _, _) -> return false
-        .Named(name) | .Apply(name, _) -> {
+        .Named(_) | .Apply(_, _) | .Never -> {
+            name: type_written_head(ty)
             if name == "SharedGuard" || name == "ProcessChild" || type_nominal_heads_equal(name, SEMA_CORE_TEMP_DIR) {
                 return true
             }
@@ -1578,7 +1585,7 @@ sema_copy_diagnostic: fn(facts: SemaCopyFacts, span: Span) -> Diagnostic? {
                     shown = "{name}<{type_name(args[0])}>"
                 }
             }
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
         }
     }
     if {

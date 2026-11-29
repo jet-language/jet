@@ -12,6 +12,7 @@ use jet_foundation.[
     expr_span,
     type_name,
     core_module_has_type,
+    type_written_head,
 ]
 
 sema_expr_try_method_static_routes: fn(receiver: Expr, method: String, method_span: Span, owner_type_args: [Type], type_args: [Type], args: [CallArg], expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck Never! {
@@ -180,7 +181,8 @@ sema_expr_try_method_special_routes: fn(receiver: Expr, receiver_value: TExpr, m
             if builtin.handled { return builtin }
             return SemaMethodSpecialCheck{handled: false, value: None}
         }
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(receiver_value.ty)
             graph: check.program.registration_graph
             if sema_registration_is_ordinary_user_type(graph, name) {
                 if method == "encode" || method == "encode_stored" {
@@ -285,13 +287,13 @@ sema_expr_try_method_special_routes: fn(receiver: Expr, receiver_value: TExpr, m
 sema_expr_inferred_new_owner: fn(expected: Type?) -> Type? {
     ty: expected ?? return None
     if ty == {
-        .Named(_) | .Apply(_, _) -> Val(ty)
+        .Named(_) | .Never | .Apply(_, _) -> Val(ty)
         .Shared(inner) -> Val(Type.Apply{name: "Shared", args: [Type]{inner}})
         .List(inner) -> Val(Type.Apply{name: "List", args: [Type]{inner}})
         .Map(key, _, value) -> Val(Type.Apply{name: "Map", args: [Type]{key, value}})
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 -> Val(Type.Named{name: type_name(ty)})
         .Tagged(_, inner) -> if inner == {
-            .Named(_) | .Apply(_, _) -> Val(inner)
+            .Named(_) | .Never | .Apply(_, _) -> Val(inner)
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
         }
         .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None

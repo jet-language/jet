@@ -47,6 +47,7 @@ use {
     type_is_failure_inferred_mark,
     type_structural_head_names,
     type_with_effective_parameter_fn_return,
+    type_written_head,
     ]
     jet_parser.[parse_type_text]
 }
@@ -138,20 +139,13 @@ sema_failure_carrier: fn(return_type: Type?) -> TFailureCarrier Never! {
     }
     ty: return_type
     if ty == {
-        .Named(name) -> {
-            if name == "Never" { return TFailureCarrier.Diverges{value: ty} }
-        }
+        .Never -> return TFailureCarrier.Diverges{value: ty}
         .Option(value) -> return TFailureCarrier.Optional{value: value}
         .Result(ok, err) -> {
-            if err == {
-                .Named(name) -> {
-                    if name == "Never" { return TFailureCarrier.Infallible }
-                }
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
-            }
+            if err == .Never { return TFailureCarrier.Infallible }
             return TFailureCarrier.Result{success: ok, error: err}
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     TFailureCarrier.Result{success: ty, error: Type.Named{name: "Err"}}
 }
@@ -162,7 +156,7 @@ sema_function_returns_value: fn(effective_return: Type) -> Bool Never! {
     success: if effective_return == {
         // copy: `ok` is a payload of read parameter `effective_return`, which keeps the original; the assigned `success` owns this one
         .Result(ok, _) -> ok.copy()
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> effective_return
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> effective_return
     }
     if success == (Type.Named{name: "Unit"}) { return false }
     if effective_return == .Apply(name, _) && name == "Stream" { return false }
@@ -223,7 +217,8 @@ sema_function_merge_generic_params: fn(enclosing: [TGenericParam], current: [TGe
 
 sema_function_normalize_owner_type: fn(graph: SemaRegistrationGraph, owner_type: Type, caller_module_identity: ModuleID) -> Type Never! {
     if owner_type == {
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(owner_type)
             nominal_row: sema_type_resolve_nominal_row(graph, owner_type, caller_module_identity) ?? return owner_type
             nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
             // An impl of an imported type (`impl math.Decimal.Shown`) names it
@@ -258,7 +253,7 @@ sema_function_owner_generic_params: fn(graph: SemaRegistrationGraph, owner_type:
     nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
     owner_args: if normalized_owner_type == {
         .Apply(_, args) -> args
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> [Type]{}
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> [Type]{}
     }
     if nominal.generic_params.len() != owner_args.len() {
         if nominal.generic_params.len() > 0 || owner_args.len() > 0 { complete = false }
@@ -497,6 +492,7 @@ sema_function_resolve_declared: fn(environment: SemaScopeEnvironment, program: S
 // check to nothing and add no follow-on report.
 sema_function_type_names_nothing: fn(ty: Type, generic_names: [String], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
     if ty == {
+        .Never -> sema_failure_written_name_unknown("Never", generic_names, environment, program)
         .Named(name) -> sema_failure_written_name_unknown(name, generic_names, environment, program)
         .Apply(name, args) -> {
             if sema_failure_written_name_unknown(name, generic_names, environment, program) {
@@ -668,7 +664,7 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
     // The written success names E0113's alias: a `T Never!` or `T Err!`
     // return shows as T.
     if func.return_type == .Val(written) {
-        check.context.return_alias = if written == .Result(success, error) && (sema_expr_unwrap_tag(error) == (Type.Named{name: "Never"}) || error == (Type.Named{name: "Err"}) || type_is_failure_inferred_mark(error)) { sema_call_alias_shown(success, updated, program) } else { sema_call_alias_shown(written, updated, program) }
+        check.context.return_alias = if written == .Result(success, error) && (sema_expr_unwrap_tag(error) == (Type.Never) || error == (Type.Named{name: "Err"}) || type_is_failure_inferred_mark(error)) { sema_call_alias_shown(success, updated, program) } else { sema_call_alias_shown(written, updated, program) }
     }
     // The union solve reads this body's inferred route as
     // sema_failure_union_infer does: a top-level `Err!` candidate.

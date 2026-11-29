@@ -659,7 +659,8 @@ sema_collection_kind: fn(ty: Type) -> SemaCollectionKind? {
             }
             None
         }
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(ty)
             if name == "Bits" { return Val(SemaCollectionKind.Bits) }
             None
         }
@@ -747,7 +748,7 @@ collection_row_takes_argument: fn(row: CollectionOperationRow, index: Int) -> Bo
 // E0106: the reserved built-in type vocabulary; this table is its only home.
 // Source-owned Core declarations are admitted by registration, not by
 // weakening this predicate for users or for unrelated Core modules.
-SEMA_RESERVED_TYPES: [String]{"HashMap", "BTreeMap", "Map", "Char", "Bits", "Bytes", "Set", "Rank", "PriorityQueue", "Cache", "Iter", "ViewIter", "MemoStats", "RemoveBy", "Ordering", "Range", "SharedGuard", "Shared.Weak", "Condition", "Tally", "Queue", "Decimal", "Duration", "RangeError", "ExpiringValue", "Authority", "Validate", "BuildContext", "BuildError", "ProgramInfo", "Cell", "CellReadGuard", "CellEditGuard", "Solver", "Unit"}
+SEMA_RESERVED_TYPES: [String]{"HashMap", "BTreeMap", "Map", "Char", "Bits", "Bytes", "Set", "Rank", "PriorityQueue", "Cache", "Iter", "ViewIter", "MemoStats", "RemoveBy", "Ordering", "Range", "SharedGuard", "Shared.Weak", "Condition", "Tally", "Queue", "Decimal", "Duration", "RangeError", "ExpiringValue", "Authority", "Validate", "BuildContext", "BuildError", "ProgramInfo", "Cell", "CellReadGuard", "CellEditGuard", "Solver", "Unit", "Never"}
 
 sema_reserved_type_name: fn(name: String) -> Bool Never! { SEMA_RESERVED_TYPES.contains(name) }
 
@@ -950,7 +951,7 @@ sema_collection_method_result_type: fn(contract: SemaCollectionMethodContract, c
         // A Result callback's first error ends a sequence `each` (`Unit E!`).
         .Unit -> {
             if contract.row.op == .SeqEach && callback == .Result(_, err) {
-                if err != (Type.Named{name: "Never"}) {
+                if err != (Type.Never) {
                     return Val(Type.Result{ok: Type.Named{name: "Unit"}, err: err})
                 }
             }
@@ -982,19 +983,19 @@ sema_collection_method_result_type: fn(contract: SemaCollectionMethodContract, c
         .LazyScan -> Val(sema_collection_output_iter(contract, callback))
         .LazyFilterMap -> if callback == {
             .Option(payload) | .Result(payload, _) -> Val(sema_collection_output_iter(contract, payload))
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
         }
         // A Result callback's error ends the mapping (`[U] E!`); a `Never`
         // error cannot, and any other callback, an Option one included, is
         // the element type itself.
         .Mapped -> if callback == {
             .Result(ok, err) -> {
-                if err == (Type.Named{name: "Never"}) {
+                if err == (Type.Never) {
                     return Val(if eager { Type.List{element: ok} } else { sema_collection_output_iter(contract, ok) })
                 }
                 Val(Type.Result{ok: if eager { Type.List{element: ok} } else { sema_collection_output_iter(contract, ok) }, err: err})
             }
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> Val(if eager { Type.List{element: callback} } else { sema_collection_output_iter(contract, callback) })
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> Val(if eager { Type.List{element: callback} } else { sema_collection_output_iter(contract, callback) })
         }
         .Filtered -> {
             filtered: if eager { Type.List{element: element} } else { sema_collection_output_iter(contract, element) }
@@ -1002,10 +1003,10 @@ sema_collection_method_result_type: fn(contract: SemaCollectionMethodContract, c
         }
         .ListMapped -> if callback == {
             .Result(ok, err) -> {
-                if err == (Type.Named{name: "Never"}) { return Val(Type.List{element: ok}) }
+                if err == (Type.Never) { return Val(Type.List{element: ok}) }
                 Val(Type.Result{ok: Type.List{element: ok}, err: err})
             }
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> Val(Type.List{element: callback})
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> Val(Type.List{element: callback})
         }
         .ListFiltered -> sema_collection_filtered(Type.List{element: element}, callback)
         .EntryMapped -> Val(Type.Map{key: key, key_span: None, value: callback})
@@ -1018,13 +1019,13 @@ sema_collection_method_result_type: fn(contract: SemaCollectionMethodContract, c
         .FlatMapped -> {
             inner: if callback == {
                 .List(value) | .FixedList(value, _) -> Val(value)
-                .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+                .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
             } ?? return None
             Val(if family == CollectionReceivers.List { Type.List{element: inner} } else { sema_collection_output_iter(contract, inner) })
         }
         .Flattened -> if element == {
             .List(inner) | .FixedList(inner, _) -> Val(if family == CollectionReceivers.List { Type.List{element: inner} } else { sema_collection_output_iter(contract, inner) })
-            .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+            .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
         }
         .Folded -> {
             if callback_return != None { return Val(callback) }
@@ -1032,7 +1033,7 @@ sema_collection_method_result_type: fn(contract: SemaCollectionMethodContract, c
         }
         .Sorted -> if callback == {
             .Result(_, err) -> Val(Type.Result{ok: Type.Named{name: "Unit"}, err: err})
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> Val(Type.Named{name: "Unit"})
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> Val(Type.Named{name: "Unit"})
         }
         .Grouped -> Val(Type.Map{key: callback, key_span: None, value: Type.List{element: element}})
         .CountedBy -> Val(Type.Map{key: callback, key_span: None, value: Type.Int})
@@ -1043,7 +1044,7 @@ sema_collection_method_result_type: fn(contract: SemaCollectionMethodContract, c
                 output: [loop field in fields { TypeTupleField{name: field.name, ty: Type.List{element: field.ty}} }]
                 Val(Type.Tuple{fields: output})
             }
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
         }
         .SplitPair -> Val(Type.Tuple{fields: [TypeTupleField]{TypeTupleField{name: "left", ty: Type.List{element: element}}, TypeTupleField{name: "right", ty: Type.List{element: element}}}})
         .WriteViewPair -> Val(Type.Result{ok: Type.Tuple{fields: [TypeTupleField]{TypeTupleField{name: "left", ty: Type.Apply{name: "ViewMut", args: [Type]{element}}}, TypeTupleField{name: "right", ty: Type.Apply{name: "ViewMut", args: [Type]{element}}}}}, err: Type.String})
@@ -1054,7 +1055,7 @@ sema_collection_method_result_type: fn(contract: SemaCollectionMethodContract, c
         .TryCollected -> if element == {
             .Result(ok, err) -> Val(Type.Result{ok: Type.List{element: ok}, err: err})
             .Option(inner) -> Val(Type.Option{inner: Type.List{element: inner}})
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
         }
     }
 }
@@ -1063,10 +1064,10 @@ sema_collection_filtered: fn(filtered: Type, callback: Type) -> Type? {
     if callback == {
         .Result(ok, err) -> {
             if ok != Type.Bool { return None }
-            if err == (Type.Named{name: "Never"}) { return Val(filtered) }
+            if err == (Type.Never) { return Val(filtered) }
             return Val(Type.Result{ok: filtered, err: err})
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     if callback != Type.Bool { return None }
     Val(filtered)
@@ -1081,8 +1082,8 @@ sema_collection_method_operation: fn(contract: SemaCollectionMethodContract, arg
     is_f32: element == Type.Float32
     callback: callback_return ?? Type.Named{name: "Unit"}
     fallible: if callback == {
-        .Result(_, error) -> error != Type.Named{name: "Never"}
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .Result(_, error) -> error != Type.Never
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
     remove_mode: if argument_count == 1 { TListRemoveMode.Value } else { literal_remove_mode ?? TListRemoveMode.Dynamic }
     if contract.row.op == {

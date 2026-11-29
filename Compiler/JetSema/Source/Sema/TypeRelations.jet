@@ -99,6 +99,7 @@ use jet_foundation.[
     ir_host_value_name,
     ir_runtime_handle_row,
     builtin_carrier_declaration,
+    type_written_head,
 ]
 
 sema_type_arguments_have_open_shape: fn(types: [Type]) -> Bool Never! {
@@ -129,7 +130,7 @@ sema_union_member_has_open_shape: fn(ty: Type) -> Bool Never! {
         .Apply(_, args) -> sema_type_arguments_have_open_shape(args)
         .Union(members) -> sema_type_arguments_have_open_shape(members)
         .Tuple(fields) -> sema_type_tuple_fields_have_open_shape(fields)
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> false
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
@@ -161,7 +162,8 @@ sema_function_type_has_forbidden_never: fn(params: [Type], ret: Type?) -> Bool N
 // Successful callable returns and failure-side `Never!` are the exceptions.
 sema_type_has_forbidden_never: fn(ty: Type, allow_success_never: Bool) -> Bool Never! {
     if ty == {
-        .Named(name) -> name == "Never" && !allow_success_never
+        .Never -> !allow_success_never
+        .Named(_) -> false
         .List(inner) -> sema_type_has_forbidden_never(inner, false)
         .Shared(inner) -> sema_type_has_forbidden_never(inner, false)
         .Option(inner) -> sema_type_has_forbidden_never(inner, false)
@@ -339,7 +341,7 @@ sema_type_function_obligations_parts: fn(effect_bound: [EffectRowEntry]?, param_
 sema_type_function_obligations: fn(ty: Type) -> FunctionObligations? {
     if ty == {
         .Fn(_, _, effect_bound, param_contract, call_metadata, return_view_provenance) -> sema_type_function_obligations_parts(effect_bound, param_contract, call_metadata, return_view_provenance)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
 }
 
@@ -373,7 +375,7 @@ sema_type_obligations_nested: fn(required: Type, offered: Type) -> Bool Never! {
                         }
                     }
                 }
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
             }
             return true
         }
@@ -441,11 +443,11 @@ sema_type_obligations_nested: fn(required: Type, offered: Type) -> Bool Never! {
             }
         }
         .Tagged(marker, inner) -> return marker == TagMarker.Internal{internal_tag: InternalTag.CoreCryptoNominal} || sema_type_obligations_nested(inner, offered)
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Apply(_, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Measure(_) -> {}
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Measure(_) -> {}
     }
     if offered == {
         .Tagged(marker, inner) -> marker == TagMarker.Internal{internal_tag: InternalTag.CoreCryptoNominal} || sema_type_obligations_nested(required, inner)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> true
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> true
     }
 }
 
@@ -549,7 +551,7 @@ sema_type_carrier_compatible: fn(required: Type, offered: Type) -> Bool Never! {
                 return sema_function_types_compatible(required, offered)
             }
         }
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Measure(_) -> {}
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Measure(_) -> {}
     }
     if offered == .Tagged(offered_marker, offered_inner) {
         if offered_marker == (TagMarker.Internal{internal_tag: InternalTag.CoreCryptoNominal}) {
@@ -591,10 +593,10 @@ sema_function_types_compatible: fn(required: Type, offered: Type) -> Bool Never!
                     } }
                     return return_compatible && sema_effect_bound_compatible(required_effects, offered_effects)
                 }
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
             }
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     false
 }
@@ -634,12 +636,12 @@ sema_type_once_fn_gap: fn(required: Type, offered: Type) -> Bool Never! {
         }
         .FixedList(re, _) -> if off == .FixedList(oe, _) { sema_type_once_fn_gap(re, oe) } else { false }
         .Case(rn, rp) -> if off == .Case(on, op) && rn == on { sema_type_once_fn_gap(rp, op) } else { false }
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Apply(_, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Quantity(_, _) | .Measure(_) -> false
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
 sema_fn_return_is_never: fn(ret: Type?) -> Bool Never! {
-    if ret == .Val(value) { return value == (Type.Named{name: "Never"}) }
+    if ret == .Val(value) { return value == (Type.Never) }
     false
 }
 
@@ -649,7 +651,7 @@ sema_fn_return_is_never: fn(ret: Type?) -> Bool Never! {
 sema_never_failing_return_fits: fn(required: Type, offered: Type) -> Bool Never! {
     if required == .Result(required_ok, _) {
         if offered == .Result(offered_ok, offered_err) {
-            return offered_err == (Type.Named{name: "Never"}) && sema_type_carrier_compatible(required_ok, offered_ok)
+            return offered_err == (Type.Never) && sema_type_carrier_compatible(required_ok, offered_ok)
         }
         if offered == .Option(_) { return sema_type_carrier_compatible(required_ok, offered) }
     }
@@ -763,7 +765,7 @@ sema_type_nested_fn_failure_gap: fn(required: Type, offered: Type, nested: Bool)
                 return sema_type_nested_fn_failure_gap(required_payload, offered_payload, true)
             }
         }
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> {}
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> {}
     }
     None
 }
@@ -829,7 +831,7 @@ sema_type_fn_failure_blind: fn(ty: Type) -> Type Never! {
         .Tuple(fields) -> Type.Tuple{fields: [loop field in fields { TypeTupleField{name: field.name, ty: sema_type_fn_failure_blind(field.ty)} }]}
         .Tagged(marker, inner) -> Type.Tagged{marker: marker.copy(), inner: sema_type_fn_failure_blind(inner)}
         .Case(name, payload) -> Type.Case{name: name, payload: sema_type_fn_failure_blind(payload)}
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> ty.copy()
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> ty.copy()
     }
 }
 
@@ -863,7 +865,7 @@ sema_type_assignable: fn(required: Type, offered: Type) -> Bool Never! {
         // A record whose members are the same named members in another
         // order converts by value. A container of it does not.
         .Tuple(_) -> return sema_type_record_converts(required, offered)
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     false
 }
@@ -1077,6 +1079,7 @@ SemaTypeAliasCycleRow: struct {
 
 sema_type_alias_references: fn(ty: Type, names: ^[String]) Never! {
     if ty == {
+        .Never -> { names.push("Never") }
         .Named(name) -> { names.push(name.copy()) }
         .Apply(name, args) -> {
             names.push(name.copy())
@@ -1194,7 +1197,7 @@ sema_type_written_name_unknown: fn(graph: SemaRegistrationGraph, caller: Int, na
         return sema_type_qualified_name_unknown(graph, caller, name, qualified.before, qualified.after)
     }
     if foundation_named_type(name) != (Type.Named{name: name}) { return false }
-    if name == "Self" || name == "Shared" || name == "Unit" || name == "Never" || name == "Err" || name == "Dyn" || name == "_" || name == "()" || name == "str" || name == "bytes" || name == "Complex" || name == "Quaternion" {
+    if name == "Self" || name == "Shared" || name == "Unit" || name == "Err" || name == "Dyn" || name == "_" || name == "()" || name == "str" || name == "bytes" || name == "Complex" || name == "Quaternion" {
         return false
     }
     if sema_reserved_type_name(name) || core_root_type(name) || sema_registration_core_builtin_is_name(name) || sema_registration_compiler_builtin_row(graph, name) != None || sema_type_builtin_trait_symbol(name) != None {
@@ -1498,6 +1501,7 @@ sema_type_graph_declares_assoc_type: fn(graph: SemaRegistrationGraph, name: Stri
 // mismatch against it is no second error (#6294, #5540).
 sema_type_names_undeclared: fn(graph: SemaRegistrationGraph, caller: Int, ty: Type, generic_names: [String]) -> Bool {
     if ty == {
+        .Never -> sema_type_written_name_unknown(graph, caller, "Never", generic_names) && !sema_type_graph_declares_name(graph, "Never")
         .Named(name) -> sema_type_written_name_unknown(graph, caller, name, generic_names) && !sema_type_graph_declares_name(graph, name)
         .Apply(name, args) -> {
             if sema_type_written_name_unknown(graph, caller, name, generic_names) && !sema_type_graph_declares_name(graph, name) {
@@ -1556,7 +1560,8 @@ sema_type_bare_generic_params: fn(graph: SemaRegistrationGraph, caller: Int, nam
 // a type position names one instance, so it spells the type arguments.
 sema_type_bare_generic_names: fn(graph: SemaRegistrationGraph, caller: Int, ty: Type, span: Span, generic_names: [String], diagnostics: ^[Diagnostic]) {
     if ty == {
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(ty)
             if sema_type_bare_generic_params(graph, caller, name, generic_names) == .Val(params) {
                 example: [loop _ in params { "Int" }]
                 diagnostics.push(sema_error("E0104", span, "`{name}` needs its type arguments", "`{name}<{params.join(", ")}>` is generic, and a type position names one of its instances", "write the types it holds, as in `{name}<{example.join(", ")}>`"))
@@ -1639,7 +1644,8 @@ sema_type_graph_declares_name: fn(graph: SemaRegistrationGraph, name: String) ->
 // named union case whose name another member of its union takes.
 sema_type_unknown_written_names: fn(graph: SemaRegistrationGraph, caller: Int, ty: Type, span: Span, generic_names: [String], diagnostics: ^[Diagnostic]) {
     if ty == {
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(ty)
             if sema_type_written_name_unknown(graph, caller, name, generic_names) {
                 diagnostics.push(sema_unknown_type_name(name, span, sema_type_declared_names(graph, caller), sema_source_word_span(graph, caller, span, name)))
             }
@@ -1759,7 +1765,7 @@ sema_type_unknown_measure_names: fn(graph: SemaRegistrationGraph, caller: Int, t
                 sema_type_unknown_measure_names(graph, caller, field.ty, span, generic_names, ^diagnostics)
             }
         }
-        .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> {}
+        .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> {}
     }
 }
 
@@ -1803,7 +1809,7 @@ sema_type_func_unknown_names: fn(graph: SemaRegistrationGraph, caller: Int, func
 sema_type_is_scalar_resolved: fn(ty: Type) -> Bool Never! {
     if ty == {
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 | .Measure(_) -> true
-        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) -> false
+        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) -> false
     }
 }
 
@@ -1816,6 +1822,7 @@ sema_type_resolve_declared_recursive: fn(graph: SemaRegistrationGraph, ty: Type,
 // sema_type_resolve_declared_recursive on a registered graph's rows.
 sema_type_resolve_declared_rows: fn(graph: SemaRegistrationGraph, ty: Type, caller: Int, generic_params: [TGenericParam]) -> Type Never! {
     if ty == {
+        .Never -> ty
         .Named(name) -> if sema_type_name_is_generic(generic_params, name) { ty } else { sema_type_graph_resolve_named(graph, name, caller) }
         .Apply(name, args) -> {
             rewritten: [loop arg in args { sema_type_resolve_type_argument(graph, arg, caller, generic_params) }]
@@ -2470,6 +2477,7 @@ sema_type_graph_leaf: fn(name: String) -> String Never! {
 
 sema_type_graph_base_name: fn(ty: Type) -> String? {
     if ty == {
+        .Never -> Val("Never")
         .Named(name) -> Val(name)
         .Apply(name, _) -> Val(name)
         .Tagged(_, inner) -> sema_type_graph_base_name(inner)
@@ -2486,6 +2494,7 @@ sema_type_graph_base_name: fn(ty: Type) -> String? {
 // scope, where a program type of that name would answer.
 sema_type_is_builtin_handle: fn(ty: Type, name: String) -> Bool Never! {
     if ty == {
+        .Never -> "Never" == name && symbol_builtin(SymbolKind.Type, name) != None
         .Named(actual) | .Apply(actual, _) -> actual == name && symbol_builtin(SymbolKind.Type, name) != None
         .Tagged(_, inner) -> sema_type_is_builtin_handle(inner, name)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
@@ -2734,7 +2743,8 @@ sema_type_graph_trait_blocks_match: fn(graph: SemaRegistrationGraph, module_iden
 
 sema_type_bound_satisfied_resolved: fn(graph: SemaRegistrationGraph, actual_resolved: Type, bound_name: String, caller: Int, generic_params: [TGenericParam]) -> Bool? {
     if actual_resolved == {
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(actual_resolved)
             if sema_type_name_is_generic(generic_params, name) { return None }
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
@@ -2761,6 +2771,7 @@ sema_type_bound_satisfied_resolved: fn(graph: SemaRegistrationGraph, actual_reso
 sema_type_bound_satisfied_builtin_target: fn(graph: SemaRegistrationGraph, actual_resolved: Type, bound_name: String, caller: Int) -> Bool? {
     builtin: if actual_resolved == {
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 | .List(_) | .Map(_, _, _) | .FixedList(_, _) | .Option(_) | .Tuple(_) | .Fn(_, _, _, _, _, _) -> true
+        .Never -> ir_runtime_handle_row("Never") != None
         .Named(name) -> ir_runtime_handle_row(name) != None
         .Shared(_) | .Result(_, _) | .Apply(_, _) | .TraitObject(_) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
@@ -2947,7 +2958,8 @@ sema_type_builtin_bound_satisfied: fn(graph: SemaRegistrationGraph, actual_resol
         // compiler-owned bound trait is met by a function.
         .Fn(_, _, _, _, _, _) -> return Val(false)
         .Tagged(_, inner) -> return sema_type_bound_satisfied_at(graph, inner, bound_name, caller, generic_params)
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(actual_resolved)
             if sema_type_name_is_generic(generic_params, name) { return None }
             if core_exact_number(name) && core_precise_meets(name, bound_name) {
                 return Val(true)
@@ -3106,7 +3118,7 @@ sema_type_bound_satisfied_at: fn(graph: SemaRegistrationGraph, actual: Type, bou
     if bound_name == "Printable" {
         if actual_resolved == {
             .List(inner) | .Option(inner) | .FixedList(inner, _) -> return sema_type_bound_satisfied_at(graph, inner, bound_name, caller, generic_params)
-            .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+            .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
         }
         if sema_type_resolve_nominal_row_at(graph, actual_resolved, caller) != None && sema_type_bound_satisfied_at(graph, actual_resolved, "Display", caller, generic_params) == (Val(true)) {
             return Val(true)
@@ -3117,7 +3129,7 @@ sema_type_bound_satisfied_at: fn(graph: SemaRegistrationGraph, actual: Type, bou
     // impl.
     scalar: if actual_resolved == {
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 -> true
-        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
     if sema_type_builtin_trait_symbol(bound_name) != None && (scalar || sema_type_graph_trait_symbol_at(graph, caller, bound_name) == None) {
         return sema_type_builtin_bound_satisfied(graph, actual_resolved, bound_name, caller, generic_params)
@@ -3147,7 +3159,7 @@ sema_type_codec_structural_bound: fn(graph: SemaRegistrationGraph, actual_resolv
             }
             return Val(true)
         }
-        .Named(_) | .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        .Named(_) | .Never | .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     None
 }
@@ -3186,6 +3198,7 @@ sema_type_bound_satisfied: fn(graph: SemaRegistrationGraph, actual: Type, bound_
 
 sema_type_generic_bound_satisfied: fn(graph: SemaRegistrationGraph, actual_resolved: Type, bound_name: String, caller: Int, generic_params: [TGenericParam]) -> Bool? {
     actual_name: if actual_resolved == {
+        .Never -> Val("Never")
         .Named(name) -> Val(name)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
@@ -3228,6 +3241,7 @@ sema_type_same_named: fn(required: Type, offered: Type) -> Bool Never! {
         .Char -> offered == Type.Char
         .Float32 -> offered == Type.Float32
         .IntN(s1, b1) -> if offered == .IntN(s2, b2) { s1 == s2 && b1 == b2 } else { false }
+        .Never -> offered == Type.Never
         .Named(name) -> if offered == .Named(other) { name != "" && name == other } else { false }
         .List(a) -> if offered == .List(b) { sema_type_same_named(a, b) } else { false }
         .Option(a) -> if offered == .Option(b) { sema_type_same_named(a, b) } else { false }
@@ -3279,7 +3293,7 @@ sema_type_assignable_in_graph_at: fn(graph: SemaRegistrationGraph, required: Typ
             }
             Val(true)
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> Val(sema_type_assignable(sema_type_core_leaf_form(graph, required_resolved, caller), sema_type_core_leaf_form(graph, offered_resolved, caller)))
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> Val(sema_type_assignable(sema_type_core_leaf_form(graph, required_resolved, caller), sema_type_core_leaf_form(graph, offered_resolved, caller)))
     }
 }
 
@@ -3293,6 +3307,7 @@ sema_type_assignable_in_graph_at: fn(graph: SemaRegistrationGraph, required: Typ
 // canonical identity.
 sema_type_core_leaf_form: fn(graph: SemaRegistrationGraph, ty: Type, caller: Int) -> Type Never! {
     if ty == {
+        .Never -> ty
         .Named(name) -> if sema_type_core_leaf_name(graph, name, caller) == .Val(leaf) { Type.Named{name: leaf} } else { ty }
         .Apply(name, args) -> Type.Apply{name: name, args: [loop arg in args { sema_type_core_leaf_form(graph, arg, caller) }]}
         .List(inner) -> Type.List{element: sema_type_core_leaf_form(graph, inner, caller)}
@@ -3335,6 +3350,7 @@ sema_type_core_leaf_name: fn(graph: SemaRegistrationGraph, name: String, caller:
 // and a program that declares no such name, read the row as before.
 sema_type_core_row_form: fn(graph: SemaRegistrationGraph, ty: Type, caller: Int) -> Type Never! {
     if ty == {
+        .Never -> ty
         .Named(name) -> if sema_type_core_row_owner(graph, name, caller) == .Val(owner) { sema_type_graph_resolve_named(graph, name, owner) } else { ty }
         .Apply(name, args) -> {
             owner: sema_type_core_row_owner(graph, name, caller)
@@ -3451,5 +3467,5 @@ sema_type_resolve_failure: fn(graph: SemaRegistrationGraph, return_type: Type?, 
             return sema_type_resolve_declared(graph, error, caller_module_identity)
         }
     }
-    sema_type_resolve_declared(graph, Type.Named{name: "Never"}, caller_module_identity)
+    Type.Never
 }

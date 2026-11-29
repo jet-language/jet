@@ -12,6 +12,7 @@ use jet_foundation.[
     symbol_key_leaf,
     symbol_key_names,
     type_name,
+    type_written_head,
 ]
 
 SemaSerdeDirection: enum {
@@ -113,7 +114,7 @@ sema_serde_lack: fn(check: SemaBodyCheck, ty: Type, direction: SemaSerdeDirectio
         .Map(key, _, value) -> if key == Type.String { sema_serde_lack(check, value, direction) } else { None }
         .Union(members) -> sema_serde_lack_first(check, members, direction)
         .Apply(_, args) -> sema_serde_lack_first(check, args, direction)
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
     found: inner ?? return Val(sema_serde_lack_of(check, ty, direction))
     Val(found)
@@ -206,6 +207,7 @@ sema_serde_generic_bound: fn(environment: SemaScopeEnvironment, program: SemaPro
 
 sema_serde_mentions_parameter: fn(ty: Type, name: String) -> Bool Never! {
     if ty == {
+        .Never -> "Never" == name
         .Named(candidate) -> candidate == name
         .List(inner) | .Shared(inner) | .Option(inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Tagged(_, inner) | .Case(_, inner) -> sema_serde_mentions_parameter(inner, name)
         .Map(key, _, value) | .Result(key, value) -> sema_serde_mentions_parameter(key, name) || sema_serde_mentions_parameter(value, name)
@@ -330,7 +332,8 @@ sema_serde_type_is_admissible_in: fn(environment: SemaScopeEnvironment, program:
             true
         }
         .Tagged(_, _) | .Case(_, _) -> false
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(resolved)
             if sema_serde_builtin_codec_name(name) { return true }
             // Core's ZonedDateTime declares both codecs (core.time, as the
             // `Dyn.DateTime` payload), wherever its name is written.
@@ -372,7 +375,8 @@ sema_serde_shape_fix: fn(ty: Type, codec: String) -> String? Never! {
             return sema_serde_shape_fix(value, codec)
         }
         .List(inner) | .Option(inner) | .Shared(inner) | .FixedList(inner, _) -> return sema_serde_shape_fix(inner, codec)
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(ty)
             if sema_reserved_type_name(name) && !sema_serde_builtin_codec_name(name) {
                 return Val("`{name}` is built into the compiler without `{codec}`, and no impl can add it; convert the value to a type that has `{codec}` first")
             }

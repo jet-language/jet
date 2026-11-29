@@ -1,4 +1,4 @@
-use jet_foundation.[AccessConvention, Type, ast_comptime_generated_path, measure_expression]
+use jet_foundation.[AccessConvention, Type, ast_comptime_generated_path, measure_expression, type_written_head]
 
 jet_driver_rust_foreign_rust_type: fn(ty: Type, user_types: [String]) -> String Never! {
     if ty == {
@@ -18,7 +18,8 @@ jet_driver_rust_foreign_rust_type: fn(ty: Type, user_types: [String]) -> String 
         // A type with no Rust spelling crosses as an opaque box. FFI sema
         // refuses an anonymous union, and a type measure is no FFI surface type.
         .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .Union(_) | .Case(_, _) | .Measure(_) -> "Box<dyn std::any::Any>"
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(ty)
             if name == "Error" { return "String" }
             if user_types.contains(name) { return ast_comptime_generated_path(name) }
             name
@@ -63,7 +64,7 @@ jet_driver_rust_foreign_scalar_type: fn(ty: Type) -> String? Never! {
         .Bool -> Val("bool")
         .Char -> Val("u32")
         .InlineRange(base, _, _) | .Tagged(_, base) | .Quantity(base, _) -> jet_driver_rust_foreign_scalar_type(base)
-        .String | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) | .Measure(_) -> None
+        .String | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) | .Measure(_) -> None
     }
 }
 
@@ -108,7 +109,7 @@ jet_driver_rust_foreign_trampoline: fn(function: JetDriverRustForeignFunction, r
                 body.push("    let p{index} = String::from_utf8(p{index}_bytes).unwrap_or_else(|_| ffi_panic());")
                 expr = "p{index}"
             }
-            .Named(_) -> {
+            .Named(_) | .Never -> {
                 record_ty: jet_driver_rust_foreign_cabi_record_type(ty, record_names) ?? return None
                 body.push("    let p{index}_ptr = args[{index}].ptr;")
                 body.push("    if p{index}_ptr.is_null() {{ ffi_panic(); }}")
@@ -142,7 +143,7 @@ jet_driver_rust_foreign_trampoline: fn(function: JetDriverRustForeignFunction, r
                 .Float32 -> body.push("    out.value = ({call}).to_bits() as u64;")
                 .Bool -> body.push("    out.value = u64::from({call});")
                 .Char -> body.push("    out.value = ({call}) as u32 as u64;")
-                .Named(_) -> {
+                .Named(_) | .Never -> {
                     record_ty: jet_driver_rust_foreign_cabi_record_type(ty, record_names) ?? return None
                     body.push("    let result = {call};")
                     body.push("    let bytes = unsafe {{ std::slice::from_raw_parts(")

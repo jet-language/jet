@@ -122,7 +122,7 @@ sema_coverage_payload_type: fn(subject_ty: Type, key: String, field: Int, check:
             if key == "Ok" { return Val(ok) }
             if key == "Err" { return Val(err) }
         }
-        .Named(_) | .Apply(_, _) -> {
+        .Named(_) | .Never | .Apply(_, _) -> {
             graph: check.program.registration_graph
             nominal_row: sema_pattern_nominal_row(graph, check.environment.module_identity, subject_ty) ?? return None
             nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
@@ -146,7 +146,7 @@ sema_coverage_payload_type: fn(subject_ty: Type, key: String, field: Int, check:
 
 sema_coverage_is_closed: fn(ty: Type) -> Bool Never! {
     if ty == {
-        .Named(_) | .Apply(_, _) | .Option(_) | .Result(_, _) | .Union(_) | .Case(_, _) | .List(_) | .FixedList(_, _) | .Map(_, _, _) -> true
+        .Named(_) | .Never | .Apply(_, _) | .Option(_) | .Result(_, _) | .Union(_) | .Case(_, _) | .List(_) | .FixedList(_, _) | .Map(_, _, _) -> true
         .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
@@ -325,14 +325,14 @@ sema_coverage_integer_interval: fn(ty: Type) -> SemaIntegerRange? {
     if ty == {
         .InlineRange(_, lo, hi) -> Val(SemaIntegerRange{lo: lo, hi: hi})
         .IntN(signed, bits) -> if bits <= 0 || bits > 32 { None } else { Val(sema_expr_integer_range(signed, bits)) }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
 }
 
 sema_coverage_is_open_scalar: fn(ty: Type) -> Bool Never! {
     if ty == {
         .Int | .Char | .IntN(_, _) | .InlineRange(_, _, _) -> true
-        .Float | .Bool | .String | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .Float | .Bool | .String | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
@@ -342,6 +342,7 @@ sema_coverage_is_open_scalar: fn(ty: Type) -> Bool Never! {
 sema_coverage_compiler_enum: fn(ty: Type) -> [String]? {
     ^name: ""
     if ty == {
+        .Never -> name = "Never"
         .Named(value) -> name = value
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
     }
@@ -353,7 +354,7 @@ sema_coverage_compiler_enum: fn(ty: Type) -> [String]? {
 sema_coverage_missing: fn(subject_ty: Type, keys: [String], check: SemaBodyCheck) -> [String] Never! {
     ^missing: [String]{}
     if subject_ty == {
-        .Named(_) | .Apply(_, _) -> {
+        .Named(_) | .Never | .Apply(_, _) -> {
             graph: check.program.registration_graph
             // Snapshot: a lone program registers no enum, so no named case is missing.
             if graph.mode == .Snapshot { return missing }
@@ -828,7 +829,7 @@ sema_coverage_is_else_table: fn(check: SemaBodyCheck, span: Span) -> Bool {
 sema_coverage_is_closed_set: fn(ty: Type, check: SemaBodyCheck) -> Bool Never! {
     if ty == {
         .Option(_) | .Result(_, _) | .Union(_) | .Case(_, _) -> return true
-        .Named(_) | .Apply(_, _) -> {}
+        .Named(_) | .Never | .Apply(_, _) -> {}
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Quantity(_, _) | .Measure(_) -> return false
     }
     // Snapshot: a lone program registers no enum, so no named type is a closed set.
@@ -918,7 +919,7 @@ sema_coverage_shape_tests_open_enum: fn(subject_ty: Type, shape: TPatternShape, 
             ^elem: Type?{None}
             if plain == {
                 .List(e) | .FixedList(e, _) -> elem = Val(e)
-                .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+                .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
             }
             if elem == .Val(elem_ty) {
                 loop item in items {
@@ -1057,7 +1058,7 @@ sema_coverage_case_pattern: fn(subject_ty: Type, name: String, check: SemaBodyCh
             return Val(".{name}")
         }
         .Case(_, _) -> return Val(".{name}")
-        .Named(_) | .Apply(_, _) -> {}
+        .Named(_) | .Never | .Apply(_, _) -> {}
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Quantity(_, _) | .Measure(_) -> return None
     }
     // The case's payload as pattern checking resolves it, so a Core enum with
@@ -1363,7 +1364,7 @@ sema_pattern_matrix_constructors: fn(ty: Type, check: SemaBodyCheck) -> [SemaPat
                 {name: "Err", payload: [Type]{err}},
             }
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     names: sema_coverage_missing(ty, [String]{}, check)
     ^constructors: [SemaPatternCoverageConstructor]{}
@@ -1451,7 +1452,7 @@ sema_pattern_matrix_complete: fn(written_rows: [SemaPatternCoverageRow], types: 
             }
             return sema_pattern_matrix_complete(settled, tail, check)
         }
-        .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     graph: check.program.registration_graph
     if sema_pattern_nominal_row(graph, check.environment.module_identity, ty) == .Val(owner) {

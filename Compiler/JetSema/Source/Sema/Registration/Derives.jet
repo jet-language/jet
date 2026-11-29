@@ -126,6 +126,7 @@ use {
         owned_trait_structural_names,
         sha256_hex,
         type_name,
+        type_written_head,
     ]
     jet_parser.[
         parse_source,
@@ -793,6 +794,7 @@ sema_derive_paste_refused: fn(expansion: ^SemaDeriveExpansion, text: String, spa
 sema_derive_expand_type: fn(expansion: ^SemaDeriveExpansion, ty: Type) -> Type Never! {
     zero: Span{start: 0, end: 0}
     if ty == {
+        .Never -> Type.Never
         .Named(name) -> {
             expanded: sema_derive_expand_name(^expansion, name, zero)
             // A value that names a built-in scalar no file can rebind
@@ -2398,6 +2400,7 @@ sema_derive_replace_provider_type: fn(ty: Type, type_param: String, owner_type: 
         // copy: the replaced type is a new owned Type. `owner_type` is reused for every matching
         // node of this provider type, and an unmatched `ty` stays in the provider signature, which
         // the caller keeps.
+        .Never -> ty.copy()
         .Named(name) -> if name == type_param { owner_type.copy() } else { ty.copy() }
         .List(inner) -> Type.List{element: sema_derive_replace_provider_type(inner, type_param, owner_type)}
         .Case(name, payload) -> Type.Case{name: name, payload: sema_derive_replace_provider_type(payload, type_param, owner_type)}
@@ -2756,6 +2759,7 @@ sema_derive_native_ordering_ready: fn(ty: Type) -> Bool {
             }
             true
         }
+        .Never -> false
         .Named(name) -> name == "U8" || name == "Ordering"
         .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .InlineRange(_, _, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
@@ -2802,7 +2806,8 @@ sema_derive_type_ready: fn(readiness: ^SemaDeriveReadiness, items: [Item], ty: T
         }
         .InlineRange(inner, _, _) -> sema_derive_type_ready(^readiness, items, inner, type_params)
         .Quantity(inner, _) -> !codec && sema_derive_type_ready(^readiness, items, inner, type_params)
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(ty)
             // A wire-reaching type parameter gains the codec bound on the
             // generated impl (S55), so it never blocks a codec.
             loop param in type_params {
@@ -3381,7 +3386,7 @@ sema_derive_distinct_base_has: fn(environment: SemaScopeEnvironment, program: Se
 // quantity base brings its own operator impls, which the operators check.
 sema_derive_numeric_base: fn(ty: Type) -> Bool Never! {
     if ty == {
-        .Int | .IntN(_, _) | .Float | .Float32 | .Named(_) | .Apply(_, _) | .Quantity(_, _) | .Measure(_) -> true
+        .Int | .IntN(_, _) | .Float | .Float32 | .Named(_) | .Never | .Apply(_, _) | .Quantity(_, _) | .Measure(_) -> true
         .Tagged(_, inner) | .InlineRange(inner, _, _) -> sema_derive_numeric_base(inner)
         .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) -> false
     }
@@ -3532,7 +3537,7 @@ sema_derive_unordered_type: fn(ty: Type) -> Type? Never! {
             }
             None
         }
-        .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .IntN(_, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> None
+        .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .IntN(_, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> None
     }
 }
 
@@ -3803,6 +3808,6 @@ sema_derive_holds_function: fn(ty: Type) -> Bool Never! {
                 break true
             }
         } ?? false
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Apply(_, _) | .TraitObject(_) | .IntN(_, _) | .Float32 | .InlineRange(_, _, _) | .Quantity(_, _) | .Measure(_) -> false
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .IntN(_, _) | .Float32 | .InlineRange(_, _, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }

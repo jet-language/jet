@@ -51,6 +51,7 @@ use jet_foundation.[
     checked_generated_local,
     checked_symbol_local,
     type_name,
+    registration_marker_seals,
 ]
 
 SemaContractDeclaration: struct {
@@ -117,7 +118,7 @@ sema_contract_result_mode: fn(carrier: Type, binding: Type) -> TContractResultMo
         .Result(_, _) -> TContractResultMode.ResultPayload
         .Option(_) -> TContractResultMode.OptionPayload
         .Tagged(_, inner) -> sema_contract_result_mode(inner, binding)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> TContractResultMode.Direct
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> TContractResultMode.Direct
     }
 }
 
@@ -656,10 +657,11 @@ sema_contract_check_expr: fn(expr: Expr, expected: Type, kind: String, forbid_re
     }
     ^checked_scopes: sema_scope_snapshot(check.scopes)
     checked_scopes.position_free = true
-    // A condition is a claim checked around a call, never code of it, so no
-    // jump or failure may leave it (E0519).
-    construct: if kind == "Pre" { "#Pre" } else { "#Post" }
-    checked_scopes.sealed_body = Val(SemaSealedFrame{construct: construct, loop_depth: checked_scopes.loop_depth, labels: checked_scopes.loop_labels.len()})
+    // A condition is a claim checked around a call, never code of it, so its
+    // registry row seals it: no jump or failure may leave it (E0519).
+    if registration_marker_seals(kind) {
+        checked_scopes.sealed_body = Val(SemaSealedFrame{construct: "#{kind}", loop_depth: checked_scopes.loop_depth, labels: checked_scopes.loop_labels.len()})
+    }
     ^checked_state: sema_ownership_state_snapshot(check.state)
     ^checked_context: sema_check_context_snapshot(check.context)
     sema_check_delta_pass(^check.context.type_delta, ^checked_context.type_delta)
@@ -705,6 +707,7 @@ sema_contract_check_expr: fn(expr: Expr, expected: Type, kind: String, forbid_re
 
 sema_contract_type_name: fn(ty: Type) -> String? {
     if ty == {
+        .Never -> Val("Never")
         .Named(name) -> Val(name)
         .Tagged(_, inner) -> sema_contract_type_name(inner)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
@@ -1235,7 +1238,7 @@ sema_contract_required_post_answer: fn(func: Func, clause: ContractClause, recal
     // permits no errors is computed the same way.
     unsettled: failure_contract_of_function(func.return_type, func.return_type_span) == .Default(_, _) && !sema_failure_solved(check.program.*)
     carrier: sema_effective_return_type(func.return_type)
-    cannot_fail: carrier == Type.Result{ok: sema_contract_success_type(func.return_type), err: Type.Named{name: "Never"}}
+    cannot_fail: carrier == Type.Result{ok: sema_contract_success_type(func.return_type), err: Type.Never}
     if !unsettled && !cannot_fail && sema_contract_result_mode(carrier, sema_contract_success_type(func.return_type)) != TContractResultMode.Direct {
         return sema_contract_fails(None, "`result` names the success value of a call that can fail, which building does not compute")
     }

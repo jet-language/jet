@@ -644,6 +644,7 @@ jet_target_layout_native_type: fn(engine: TargetLayoutEngine, ty: Type, owner_qu
         }
         .List(_) -> Val(ByteLayout{size: 24, alignment: 8, stride: 24})
         .InlineRange(base, _, _) | .Tagged(_, base) | .Quantity(base, _) -> jet_target_layout_native_type(engine, base, owner_qualified_name, ^query)
+        .Never -> jet_target_layout_native_named(engine, "Never", owner_qualified_name, ^query)
         .Named(name) -> jet_target_layout_native_named(engine, name, owner_qualified_name, ^query)
         .Apply(name, args) -> if (name == "Ptr" && args.len() == 1) || jet_target_layout_bit_set(engine, name, args, owner_qualified_name) { Val(jet_target_layout_scalar(8)) } else { None }
         .Tuple(fields) -> jet_target_layout_native_record(engine, fields, owner_qualified_name, ^query).bytes
@@ -922,6 +923,7 @@ jet_target_layout_type_inner: fn(engine: TargetLayoutEngine, ty: Type, owner_qua
             Val(ByteLayout{size: size, alignment: element_layout.alignment, stride: size})
         }
         .InlineRange(base, _, _) | .Tagged(_, base) | .Quantity(base, _) -> jet_target_layout_type_inner(engine, base, owner_qualified_name, ^query)
+        .Never -> jet_target_layout_named_type(engine, "Never", [Type]{}, owner_qualified_name, ^query)
         .Named(name) -> jet_target_layout_named_type(engine, name, [Type]{}, owner_qualified_name, ^query)
         .Apply(name, args) -> {
             if name == "Ptr" && args.len() == 1 {
@@ -1143,7 +1145,8 @@ jet_target_layout_atomic_scalar_type: fn(ty: Type) -> Bool Never! {
     if ty == {
         .Bool | .Int -> true
         .IntN(_, bits) -> bits == 32 || bits == 64
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(ty)
             if name == "Bool" { return true }
             numeric: jet_target_layout_numeric_type(name) ?? return false
             jet_target_layout_atomic_scalar_type(numeric)
@@ -1156,6 +1159,7 @@ jet_target_layout_atomic_add_type: fn(ty: Type) -> Bool Never! {
     if !jet_target_layout_atomic_scalar_type(ty) { return false }
     if ty == {
         .Bool -> false
+        .Never -> true
         .Named(name) -> name != "Bool"
         .Int | .Float | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> true
     }

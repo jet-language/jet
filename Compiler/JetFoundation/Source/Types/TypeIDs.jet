@@ -65,6 +65,9 @@ TypeKind: enum {
     Case,
     Quantity,
     Measure,
+    // The one `Never` row (TYPE_ID_NEVER). It keeps the name `Never` in its
+    // name word, so a nominal text read of it spells `Never`.
+    Never,
 }
 
 TypeColumns: struct {
@@ -167,7 +170,7 @@ interner: fn() -> Interner Never! {
     _: type_intern_scalar(^result, TypeKind.Char, U32{0}, U32{0}, U32{0})
     _: type_intern_scalar(^result, TypeKind.Float32, U32{0}, U32{0}, U32{0})
     _: type_intern_scalar(^result, TypeKind.Named, NAME_UNIT.id, U32{0}, U32{0})
-    _: type_intern_scalar(^result, TypeKind.Named, NAME_NEVER.id, U32{0}, U32{0})
+    _: type_intern_scalar(^result, TypeKind.Never, NAME_NEVER.id, U32{0}, U32{0})
     loop signed in 0..<2 {
         ^bits: 8
         loop bits <= 64 {
@@ -306,9 +309,9 @@ type_id_well_known: fn(ty: Type) -> TypeID Never! {
         .String -> TYPE_ID_STRING
         .Char -> TYPE_ID_CHAR
         .Float32 -> TYPE_ID_FLOAT32
+        .Never -> TYPE_ID_NEVER
         .Named(name) -> {
             if name == "Unit" { return TYPE_ID_UNIT }
-            if name == "Never" { return TYPE_ID_NEVER }
             if name == "Pointer" { return TYPE_ID_POINTER }
             type_none()
         }
@@ -398,6 +401,7 @@ type_kind_code: fn(kind: TypeKind) -> U8 Never! {
         .Case -> U8{22}
         .Quantity -> U8{23}
         .Measure -> U8{24}
+        .Never -> U8{25}
     }
 }
 
@@ -429,6 +433,7 @@ type_kind_of_code: fn(code: U8) -> TypeKind Never! {
         22 -> TypeKind.Case
         23 -> TypeKind.Quantity
         24 -> TypeKind.Measure
+        25 -> TypeKind.Never
         else -> panic("no type has a kind")
     }
 }
@@ -529,7 +534,7 @@ type_core_identity_bare_head: fn(text: String) -> String? Never! {
 type_compute_canonical: fn(table: ^Interner, row: Int, kind: TypeKind, a: U32, b: U32, side: U32) -> U32 Never! {
     none: U32{0}
     if kind == {
-        .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN | .Measure | .TraitObject -> U32{row}
+        .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN | .Measure | .TraitObject | .Never -> U32{row}
         .Named -> {
             leaf: type_core_identity_bare_head(name_text(table.names, Name{id: a})) ?? return U32{row}
             type_id_named(^table, leaf).id
@@ -718,7 +723,8 @@ type_find_syntax: fn(table: Interner, ty: Type) -> TypeID Never! {
     if wk.id != 0 { return wk }
     none: U32{0}
     if ty == {
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(ty)
             found: name_find(table.names, name) ?? return type_none()
             type_find_scalar(table, TypeKind.Named, found.id, none, none) ?? type_none()
         }
@@ -926,9 +932,9 @@ type_intern_syntax: fn(table: ^Interner, ty: Type) -> TypeID Never! {
             side: if effect_bound == None && param_contract == None && call_metadata == None && return_view_provenance == None { none } else { type_sides_intern(^table.functions, ty, type_fn_side_hash(ty)) }
             type_intern(^table, TypeKind.Fn, result, none, side, children)
         }
+        .Never -> TYPE_ID_NEVER
         .Named(name) -> {
             if name == "Unit" { return TYPE_ID_UNIT }
-            if name == "Never" { return TYPE_ID_NEVER }
             name_id: name_intern(^table.names, name)
             type_intern_scalar(^table, TypeKind.Named, name_id.id, none, none)
         }
@@ -1031,6 +1037,7 @@ type_syntax: fn(table: Interner, id: TypeID) -> Type Never! {
             ret: if type_is_none(result) { Type?{None} } else { Val(type_syntax(table, result)) }
             Type.Fn{params: params, ret: ret, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
         }
+        .Never -> Type.Never
         .Named -> Type.Named{name: name_text(table.names, type_a_name(table, id))}
         .Apply -> {
             args: [loop index in 0..<type_child_count(table, id) { type_syntax(table, type_child_type(table, id, index)) }]
@@ -1070,7 +1077,7 @@ type_syntax: fn(table: Interner, id: TypeID) -> Type Never! {
 type_merged_a: fn(remap: InternerRemap, kind: TypeKind, word: U32) -> U32 Never! {
     if kind == {
         .List | .Map | .Shared | .Option | .Result | .Fn | .FixedList | .InlineRange | .Tagged | .Quantity -> type_merged_type(remap, word)
-        .Named | .Apply | .Case -> type_merged_name(remap, word)
+        .Named | .Never | .Apply | .Case -> type_merged_name(remap, word)
         .Int | .Float | .Bool | .String | .Char | .TraitObject | .Tuple | .IntN | .Float32 | .Union | .Measure -> word
     }
 }
@@ -1079,7 +1086,7 @@ type_merged_a: fn(remap: InternerRemap, kind: TypeKind, word: U32) -> U32 Never!
 type_b_is_type: fn(kind: TypeKind) -> Bool Never! {
     if kind == {
         .Map | .Result | .Case -> true
-        .Int | .Float | .Bool | .String | .Char | .List | .Shared | .Option | .Fn | .Named | .Apply | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Quantity | .Measure -> false
+        .Int | .Float | .Bool | .String | .Char | .List | .Shared | .Option | .Fn | .Named | .Never | .Apply | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Quantity | .Measure -> false
     }
 }
 
@@ -1089,7 +1096,7 @@ type_child_is_type: fn(kind: TypeKind, index: Int) -> Bool Never! {
     if kind == {
         .Tuple -> index % 2 == 1
         .TraitObject -> false
-        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .Named | .Apply | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> true
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .Named | .Never | .Apply | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> true
     }
 }
 
@@ -1161,7 +1168,7 @@ interner_merge: fn(into: ^Interner, worker: ^Interner) -> InternerRemap Never! {
             .Quantity -> type_remap_side(side, marks.dimensions, dimensions)
             .Tagged -> type_remap_side(side, marks.tags, tags)
             .Fn -> type_remap_side(side, marks.functions, functions)
-            .Int | .Float | .Bool | .String | .Char | .List | .Shared | .Option | .Result | .Named | .Apply | .TraitObject | .Tuple | .IntN | .Float32 | .Union | .Case -> side
+            .Int | .Float | .Bool | .String | .Char | .List | .Shared | .Option | .Result | .Named | .Never | .Apply | .TraitObject | .Tuple | .IntN | .Float32 | .Union | .Case -> side
         }
         ^children: [U32]{}
         first: worker.types.first[row]
@@ -1353,14 +1360,14 @@ delta_side_in_shared: fn(kind: TypeKind, side: U32, base: InternerMarks) -> Bool
         .Quantity -> row <= base.dimensions
         .Tagged -> row <= base.tags
         .Fn -> row <= base.functions
-        .Int | .Float | .Bool | .String | .Char | .List | .Shared | .Option | .Result | .Named | .Apply | .TraitObject | .Tuple | .IntN | .Float32 | .Union | .Case -> true
+        .Int | .Float | .Bool | .String | .Char | .List | .Shared | .Option | .Result | .Named | .Never | .Apply | .TraitObject | .Tuple | .IntN | .Float32 | .Union | .Case -> true
     }
 }
 
 delta_a_in_shared: fn(kind: TypeKind, a: U32, base: InternerMarks) -> Bool Never! {
     if kind == {
         .List | .Map | .Shared | .Option | .Result | .Fn | .FixedList | .InlineRange | .Tagged | .Quantity -> Int{a} < base.types
-        .Named | .Apply | .Case -> Int{a} < base.names
+        .Named | .Never | .Apply | .Case -> Int{a} < base.names
         .Int | .Float | .Bool | .String | .Char | .TraitObject | .Tuple | .IntN | .Float32 | .Union | .Measure -> true
     }
 }
@@ -1368,7 +1375,7 @@ delta_a_in_shared: fn(kind: TypeKind, a: U32, base: InternerMarks) -> Bool Never
 delta_compute_canonical: fn(shared: Interner, delta: ^InternerDelta, own_row: Int, full_id: U32, kind: TypeKind, a: U32, b: U32, side: U32) -> U32 Never! {
     none: U32{0}
     if kind == {
-        .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN | .Measure | .TraitObject -> full_id
+        .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN | .Measure | .TraitObject | .Never -> full_id
         .Named -> {
             leaf: type_core_identity_bare_head(delta_name_text(shared, delta, Name{id: a})) ?? return full_id
             name_id: delta_name_intern(shared, ^delta, leaf)
@@ -1596,9 +1603,9 @@ delta_type_intern_syntax: fn(shared: Interner, delta: ^InternerDelta, ty: Type) 
             side: if effect_bound == None && param_contract == None && call_metadata == None && return_view_provenance == None { none } else { delta_sides_intern(shared.functions, ^delta.functions, delta.base.functions, ty, type_fn_side_hash(ty)) }
             delta_type_intern(shared, ^delta, TypeKind.Fn, result, none, side, children)
         }
+        .Never -> TYPE_ID_NEVER
         .Named(name) -> {
             if name == "Unit" { return TYPE_ID_UNIT }
-            if name == "Never" { return TYPE_ID_NEVER }
             name_id: delta_name_intern(shared, ^delta, name)
             delta_type_intern_scalar(shared, ^delta, TypeKind.Named, name_id.id, none, none)
         }
@@ -1706,6 +1713,7 @@ delta_type_syntax: fn(shared: Interner, delta: InternerDelta, id: TypeID) -> Typ
             ret: if type_is_none(result) { Type?{None} } else { Val(delta_type_syntax(shared, delta, result)) }
             Type.Fn{params: params, ret: ret, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
         }
+        .Never -> Type.Never
         .Named -> Type.Named{name: delta_name_text(shared, delta, Name{id: delta_type_a(shared, delta, id)})}
         .Apply -> {
             args: [loop index in 0..<delta_type_child_count(shared, delta, id) { delta_type_syntax(shared, delta, TypeID{id: delta_type_child(shared, delta, id, index)}) }]
@@ -1772,7 +1780,7 @@ interner_merge_delta: fn(into: ^Interner, delta: ^InternerDelta) -> InternerRema
             .Quantity -> type_remap_side(side, marks.dimensions, dimensions)
             .Tagged -> type_remap_side(side, marks.tags, tags)
             .Fn -> type_remap_side(side, marks.functions, functions)
-            .Int | .Float | .Bool | .String | .Char | .List | .Shared | .Option | .Result | .Named | .Apply | .TraitObject | .Tuple | .IntN | .Float32 | .Union | .Case -> side
+            .Int | .Float | .Bool | .String | .Char | .List | .Shared | .Option | .Result | .Named | .Never | .Apply | .TraitObject | .Tuple | .IntN | .Float32 | .Union | .Case -> side
         }
         count: delta.types.count[row]
         if {
@@ -1809,7 +1817,7 @@ interner_merge_delta: fn(into: ^Interner, delta: ^InternerDelta) -> InternerRema
 #Test("the well-known types are their constants") {
     ^table: interner()
     assert_eq(type_intern_syntax(^table, Type.Named{name: "Unit"}), TYPE_ID_UNIT)
-    assert_eq(type_intern_syntax(^table, Type.Named{name: "Never"}), TYPE_ID_NEVER)
+    assert_eq(type_intern_syntax(^table, Type.Never), TYPE_ID_NEVER)
     assert_eq(type_intern_syntax(^table, Type.IntN{signed: true, bits: 8}), TYPE_ID_I8)
     assert_eq(type_intern_syntax(^table, Type.IntN{signed: true, bits: 64}), TYPE_ID_I64)
     assert_eq(type_intern_syntax(^table, Type.IntN{signed: false, bits: 8}), TYPE_ID_U8)
@@ -1828,7 +1836,7 @@ interner_merge_delta: fn(into: ^Interner, delta: ^InternerDelta) -> InternerRema
         Type.TraitObject{bounds: [String]{"Show", "Eq"}},
         Type.Tuple{fields: [TypeTupleField]{TypeTupleField{name: "x", ty: Type.Int}, TypeTupleField{name: "y", ty: Type.Float32}}},
         Type.InlineRange{base: Type.Int, lo: -5, hi: 5},
-        Type.Union{members: [Type]{Type.Case{name: "Some", payload: Type.Int}, Type.Named{name: "Never"}}},
+        Type.Union{members: [Type]{Type.Case{name: "Some", payload: Type.Int}, Type.Never}},
         Type.Tagged{marker: TagMarker.User{name: "Celsius"}, inner: Type.Float},
     }
     loop shape in shapes {

@@ -1,6 +1,6 @@
 // The IR builder's runtime routes: Core calls and builtin methods through
 // the route table (argument and result carriers, payloads).
-use jet_foundation.[RUNTIME_GENERIC_HANDLES, AccessConvention, FunctionCallMetadata, Span, SymbolID, Type, TypeTupleField, TBuiltinOp, BodyCallArg, BodyHandleOp, TCapture, TCaptureFacts, TClosureOp, TEffectFacts, TEffectSpan, NodeKind, TFailureCarrier, BodyFnValueKind, BodyLambda, BodyLambdaBody, TTryConvert, checked_builtin_mutates_receiver, checked_generated_local, function_param_writes, type_carrier_identity, decl_id_index, ir_native_type, ir_record_schema_row]
+use jet_foundation.[RUNTIME_GENERIC_HANDLES, AccessConvention, FunctionCallMetadata, Span, SymbolID, Type, TypeTupleField, TBuiltinOp, BodyCallArg, BodyHandleOp, TCapture, TCaptureFacts, TClosureOp, TEffectFacts, TEffectSpan, NodeKind, TFailureCarrier, BodyFnValueKind, BodyLambda, BodyLambdaBody, TTryConvert, checked_builtin_mutates_receiver, checked_generated_local, function_param_writes, type_carrier_identity, decl_id_index, ir_native_type, ir_record_schema_row, type_written_head]
 
 // A buffer of `bytes` bytes (a slot) for elements of row `element` to
 // replace the one of the List at `list`, null when `try` and refused. In a
@@ -6237,7 +6237,7 @@ ir_reader_read_row: fn(m: ^IRModule, p: IRProgram, read: IRReaderRead, ok: IRRou
     if ir_untag(result) == .Result(success, _) { ok_ty = success } else { return -1 }
     if ir_untag(ok_ty) == {
         .IntN(_, _) | .Float | .Float32 -> {}
-        .Int | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return -1
+        .Int | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return -1
     }
     row: ir_value_type(^m, p, ok_ty) ?? return -1
     kind: m.types[row].kind
@@ -6763,7 +6763,7 @@ ir_route_result_of: fn(returned: Type?) -> IRRouteResult? Never! {
         return Val(IRRouteResult.Plain{carrier: IRRouteCarrier.Unit})
     }
     if ir_untag(ty) == .Result(ok, err) {
-        if err == (Type.Named{name: "Never"}) { return ir_route_result_of(Val(ok)) }
+        if err == (Type.Never) { return ir_route_result_of(Val(ok)) }
         // The default Err crosses as its message text (ir_route_result
         // builds the Err); an error the runtime holds as a handle crosses as
         // that handle.
@@ -6822,7 +6822,8 @@ ir_route_carrier_of: fn(ty: Type) -> IRRouteCarrier? Never! {
             }
             Val(IRRouteCarrier.Tuple{items: items})
         }
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(ir_untag(ty))
             handle: ir_runtime_handle(name) ?? return None
             loop record in IR_WORD_RECORDS {
                 if record.runtime == handle.runtime { return Val(IRRouteCarrier.Word) }
@@ -6896,7 +6897,7 @@ ir_route_carrier_of: fn(ty: Type) -> IRRouteCarrier? Never! {
 
 // A binding that stops (`-> Never`) routes as a Unit result.
 #Test("a binding's Never result routes") {
-    stop: ir_route_of_signature("jet_raw_probe", [Type]{Type.String, Type.String}, [Bool]{false, false}, Val(Type.Named{name: "Never"})) ?? panic("no Never route")
+    stop: ir_route_of_signature("jet_raw_probe", [Type]{Type.String, Type.String}, [Bool]{false, false}, Val(Type.Never)) ?? panic("no Never route")
     assert(stop.result == IRRouteResult.Plain{carrier: IRRouteCarrier.Unit})
 }
 

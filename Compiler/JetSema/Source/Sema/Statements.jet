@@ -39,6 +39,7 @@ use jet_foundation.[
     symbol_key_text,
     checked_symbol_local,
     type_name,
+    registration_marker_seals,
 ]
 
 SemaStatementResult: struct {
@@ -182,7 +183,7 @@ sema_stmt_check_value_block_end: fn(statements: [Stmt], checked: [TStmt], expect
 // gives no value where `expected` is a value, with no error of its own there.
 sema_stmt_ends_in_unit_statement: fn(checked: [TStmt], expected: Type?, span: Span, diagnostics: [Diagnostic]) -> Bool {
     wanted: expected ?? return false
-    if sema_expr_unwrap_tag(wanted) == (Type.Named{name: "Unit"}) || wanted == (Type.Named{name: "Never"}) { return false }
+    if sema_expr_unwrap_tag(wanted) == (Type.Named{name: "Unit"}) || wanted == (Type.Never) { return false }
     if checked.len() == 0 { return false }
     ^gives_nothing: false
     if checked[checked.len() - 1] == .ExprStmt(value, _) {
@@ -1127,7 +1128,7 @@ sema_check_statements: fn(statements: [Stmt], return_type: Type?, check: ^SemaBo
 // Whether a checked statement is an expression statement of type `Never`;
 // read in place so the last output row is not copied.
 sema_stmt_checked_never: fn(statement: TStmt) -> Bool Never! {
-    if statement == .ExprStmt(value, _) { return value.ty == (Type.Named{name: "Never"}) }
+    if statement == .ExprStmt(value, _) { return value.ty == (Type.Never) }
     false
 }
 
@@ -1467,10 +1468,11 @@ sema_stmt_check_scoped_statement: fn(statement: Stmt, return_type: Type?, check:
                     if kept && marker.name == MARKER_ON {
                         check.scopes.deep_check = Val(SemaDeepFrame{loop_depth: check.scopes.loop_depth, labels: check.scopes.loop_labels.len(), bindings: check.scopes.bindings.len(), exits: true})
                     }
-                    // An `#Off` body is in some builds and not others, so no
-                    // jump may leave it, kept or erased.
-                    if marker.name == MARKER_OFF {
-                        check.scopes.sealed_body = Val(SemaSealedFrame{construct: "#Off", loop_depth: check.scopes.loop_depth, labels: check.scopes.loop_labels.len()})
+                    // A sealed body (`#Off` is in some builds and not others,
+                    // `#On(.Deep)` only where deep checks are kept) lets no
+                    // jump leave it, kept or erased; its registry row says so.
+                    if registration_marker_seals(marker.name) {
+                        check.scopes.sealed_body = Val(SemaSealedFrame{construct: "#{marker.name}", loop_depth: check.scopes.loop_depth, labels: check.scopes.loop_labels.len()})
                     }
                     ^erased_state: sema_ownership_state_snapshot(check.state)
                     erased_mark: sema_check_context_mark(^check.context)
@@ -1509,9 +1511,15 @@ sema_stmt_check_scoped_statement: fn(statement: Stmt, return_type: Type?, check:
                         kept -> output.push(TStmt.DeepCheck{body: checked.value, span: span})
                     }
                 }
-                // Any other switched marker's body checks as a plain block.
+                // Any other switched marker's body checks as a plain block,
+                // sealed when its registry row is.
                 else -> {
+                    sealed_mark: sema_scope_mark(^check.scopes)
+                    if registration_marker_seals(marker.name) {
+                        check.scopes.sealed_body = Val(SemaSealedFrame{construct: "#{marker.name}", loop_depth: check.scopes.loop_depth, labels: check.scopes.loop_labels.len()})
+                    }
                     nested: sema_stmt_check_block(body, return_type, ^check, "switched@{span.start}", loop_depth)
+                    sema_scope_rollback(^check.scopes, sealed_mark)
                     if {
                         !nested.complete -> complete = false
                         else -> output.push(TStmt.Region{body: nested.value, span: span})

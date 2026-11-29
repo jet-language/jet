@@ -130,6 +130,7 @@ use {
         unit_family_distinct_defs,
         access_sigil,
         CModule,
+        type_written_head,
     ]
     jet_parser.[parser_guest_import_symbol, parser_service_import]
 }
@@ -400,10 +401,10 @@ sema_checked_effects: fn(effects: [EffectRowEntry]?) -> [TEffectSpan]? {
 sema_checked_failure: fn(return_type: Type?) -> TFailureCarrier Never! {
     ty: return_type ?? return TFailureCarrier.Result{success: Type.Named{name: "Unit"}, error: Type.Named{name: "Err"}}
     if ty == {
-        .Named(name) -> if name == "Never" { TFailureCarrier.Diverges{value: ty} } else { TFailureCarrier.Result{success: ty, error: Type.Named{name: "Err"}} }
+        .Never -> TFailureCarrier.Diverges{value: ty}
         .Option(value) -> TFailureCarrier.Optional{value: value}
-        .Result(ok, err) -> if err == (Type.Named{name: "Never"}) { TFailureCarrier.Infallible } else { TFailureCarrier.Result{success: ok, error: err} }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> TFailureCarrier.Result{success: ty, error: Type.Named{name: "Err"}}
+        .Result(ok, err) -> if err == (Type.Never) { TFailureCarrier.Infallible } else { TFailureCarrier.Result{success: ok, error: err} }
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> TFailureCarrier.Result{success: ty, error: Type.Named{name: "Err"}}
     }
 }
 
@@ -944,7 +945,8 @@ priv sema_checked_foreign_type_seen: fn(graph: SemaRegistrationGraph, ty: Type, 
             if ret == .Val(returned) { sema_checked_foreign_type_seen(graph, returned, caller_module, c_abi, generated, handles, ^seen) } else { true }
         }
         .Apply(name, args) -> c_abi && name == "Ptr" && args.len() == 1 && sema_checked_foreign_type_seen(graph, args[0], caller_module, c_abi, false, handles, ^seen)
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(qualified)
             if sema_checked_foreign_builtin_type(name) { return true }
             nominal_row: sema_type_resolve_nominal_row(graph, qualified, caller_module) ?? return false
             sema_checked_foreign_nominal_type_seen(graph, graph.modules[nominal_row.module_index].nominals[nominal_row.row], c_abi, generated, handles, ^seen)
@@ -1004,7 +1006,7 @@ priv sema_checked_foreign_by_reference_field_seen: fn(graph: SemaRegistrationGra
             "I8" | "I16" | "I32" | "I64" | "U8" | "U16" | "U32" | "U64" | "Float" | "F64" | "F32" | "Bool" -> true
             else -> sema_checked_foreign_by_reference_struct_seen(graph, ty, caller_module, ^seen)
         }
-        .Int | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .Int | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
@@ -1052,7 +1054,8 @@ sema_checked_foreign_c_struct_field_size: fn(graph: SemaRegistrationGraph, ty: T
         .Bool -> Val(1)
         .IntN(_, bits) -> if bits <= 8 { Val(1) } else if bits <= 16 { Val(2) } else if bits <= 32 { Val(4) } else if bits <= 64 { Val(8) } else { None }
         .Tagged(_, inner) -> sema_checked_foreign_c_struct_field_size(graph, inner, module_identity)
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(qualified)
             if name == "Int" || name == "Char" || name == "I64" || name == "U64" || name == "ISize" || name == "USize" { return Val(8) }
             if name == "I32" || name == "U32" { return Val(4) }
             if name == "I16" || name == "U16" { return Val(2) }
@@ -1104,7 +1107,8 @@ sema_checked_foreign_c_marshals: fn(graph: SemaRegistrationGraph, ty: Type, modu
         .Option(_) | .Tuple(_) | .Map(_, _, _) | .Result(_, _) | .Shared(_) | .Union(_) | .Case(_, _) | .FixedList(_, _) -> false
         .Apply(name, args) -> !(name == "Ptr" && args.len() == 1)
         .Tagged(_, inner) -> sema_checked_foreign_c_marshals(graph, inner, module_identity, written)
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(qualified)
             if name == "Int" || name == "String" || name == "Char" || name == "Bool" {
                 return !written
             }
@@ -1143,7 +1147,8 @@ sema_checked_foreign_c_array_element: fn(graph: SemaRegistrationGraph, ty: Type,
         .Int | .String | .Char | .List(_) | .Option(_) | .Tuple(_) | .Map(_, _, _) | .Result(_, _) | .Shared(_) | .Union(_) | .Case(_, _) | .FixedList(_, _) | .Fn(_, _, _, _, _, _) -> false
         .Apply(name, args) -> !(name == "Ptr" && args.len() == 1)
         .Tagged(_, inner) -> sema_checked_foreign_c_array_element(graph, inner, module_identity)
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(qualified)
             if name == "Int" || name == "String" || name == "Char" { return false }
             if sema_checked_foreign_builtin_type(name) { return true }
             nominal_row: sema_type_resolve_nominal_row(graph, qualified, module_identity) ?? return true
@@ -1172,7 +1177,7 @@ sema_checked_foreign_type_error: fn(ty: Type, span: Span, c_abi: Bool) -> Diagno
 sema_checked_foreign_integer_type: fn(ty: Type) -> Bool Never! {
     if ty == {
         .Int | .IntN(_, _) | .InlineRange(_, _, _) -> true
-        .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
@@ -1208,13 +1213,13 @@ sema_checked_foreign_bridge_scalar_type: fn(ty: Type) -> Bool Never! {
     if ty == {
         .Int | .IntN(_, _) | .Float | .Float32 | .Bool -> true
         .InlineRange(base, _, _) | .Tagged(_, base) | .Quantity(base, _) -> sema_checked_foreign_bridge_scalar_type(base)
-        .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) | .Measure(_) -> false
+        .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) | .Measure(_) -> false
     }
 }
 
 sema_checked_foreign_bridge_array_element: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, ty: Type, handles: [SemaCheckedForeignHandle]) -> Bool Never! {
     if ty == {
-        .Int | .IntN(_, _) | .Float | .Float32 | .Bool | .Char | .InlineRange(_, _, _) | .Tagged(_, _) | .Quantity(_, _) | .Named(_) -> !sema_checked_foreign_bridge_handle_type(graph, module_identity, ty, handles)
+        .Int | .IntN(_, _) | .Float | .Float32 | .Bool | .Char | .InlineRange(_, _, _) | .Tagged(_, _) | .Quantity(_, _) | .Named(_) | .Never -> !sema_checked_foreign_bridge_handle_type(graph, module_identity, ty, handles)
         .String | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Union(_) | .Case(_, _) | .Measure(_) -> false
     }
 }
@@ -1250,7 +1255,7 @@ sema_checked_foreign_bridge_generated_shape: fn(graph: SemaRegistrationGraph, mo
                     return false
                 }
             }
-            .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
+            .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
                 if parameter.convention == {
                     .Read -> {}
                     .Write -> {
@@ -1259,7 +1264,7 @@ sema_checked_foreign_bridge_generated_shape: fn(graph: SemaRegistrationGraph, mo
                             .Val(return_value) -> {
                                 if return_value == {
                                     .List(_) -> return_is_list = true
-                                    .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+                                    .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
                                 }
                             }
                             .None -> {}
@@ -1281,7 +1286,7 @@ sema_checked_foreign_bridge_generated_shape: fn(graph: SemaRegistrationGraph, mo
         .Val(return_value) -> {
             if return_value == {
                 .List(_) -> return sema_checked_foreign_bridge_return_count(params)
-                .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+                .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
             }
         }
         .None -> {}
@@ -1344,7 +1349,7 @@ sema_checked_foreign_bridge_legacy_shape: fn(graph: SemaRegistrationGraph, modul
                 }
                 .Bool -> return params.len() == 0 || sema_checked_foreign_bridge_types_equal(params, [Type]{Type.Bool}) || sema_checked_foreign_bridge_one_handle(graph, module_identity, params, handles)
                 .String -> return sema_checked_foreign_bridge_types_equal(params, [Type]{Type.String}) || sema_checked_foreign_bridge_types_equal(params, [Type]{Type.Int, Type.String}) || sema_checked_foreign_bridge_types_equal(params, [Type]{Type.Int, Type.String, Type.Int}) || sema_checked_foreign_bridge_one_handle(graph, module_identity, params, handles)
-                .Named(_) -> return params.len() == 0 && sema_checked_foreign_bridge_handle_type(graph, module_identity, return_type ?? Type.Named{name: "Unit"}, handles)
+                .Named(_) | .Never -> return params.len() == 0 && sema_checked_foreign_bridge_handle_type(graph, module_identity, return_type ?? Type.Named{name: "Unit"}, handles)
                 .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
             }
         }
@@ -1440,7 +1445,7 @@ sema_checked_foreign_signature: fn(graph: SemaRegistrationGraph, module_identity
         return_span: registered.declaration.return_type_span ?? registered.declaration.name_span
         pointer_return: if return_type == {
             .Apply(name, _) -> c_abi && name == "Ptr"
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
         if {
             pointer_return -> {
@@ -1457,7 +1462,7 @@ sema_checked_foreign_signature: fn(graph: SemaRegistrationGraph, module_identity
         ^generated_list_return: false
         if return_type == {
             .List(_) -> generated_list_return = true
-            .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+            .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
         }
         if c_abi && registered.declaration.generated && generated_list_return && !sema_checked_foreign_has_array_length(registered.declaration.params) {
             diagnostics.push(sema_checked_foreign_type_error(return_type, return_span, c_abi))
@@ -1684,6 +1689,7 @@ sema_checked_inline_ffi_scalar: fn(ty: Type) -> Bool Never! {
         .Int | .Float | .Float32 | .Bool -> true
         .IntN(_, bits) -> bits == 8 || bits == 16 || bits == 32 || bits == 64
         .InlineRange(_, _, _) -> true
+        .Never -> false
         .Named(name) -> name == "Unit"
         .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
@@ -1695,7 +1701,7 @@ sema_checked_inline_asm_integer: fn(ty: Type) -> Bool Never! {
         .Int -> true
         .IntN(_, bits) -> bits == 8 || bits == 16 || bits == 32 || bits == 64
         .InlineRange(_, _, _) -> true
-        .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
@@ -2018,7 +2024,7 @@ sema_checked_guest_import_foreign_row: fn(graph: SemaRegistrationGraph, module_r
     // An import that writes no failure contract, or `T Never!`, can't fail (a
     // C function cannot fail); the C value is that plain success.
     ^written: registered.declaration.return_type
-    if written == .Val(.Result(ok, err)) && err == (Type.Named{name: "Never"}) { written = Val(ok) }
+    if written == .Val(.Result(ok, err)) && err == (Type.Never) { written = Val(ok) }
     return_type: sema_checked_foreign_return_type(graph, module_identity, written)
     bridge_eligible: service == None && sema_guest_import_bridge_compatible(registered.declaration)
     // A runtime binding crosses the runtime's route carriers (#6615).
@@ -2466,6 +2472,7 @@ sema_checked_enum_fields: fn(graph: SemaRegistrationGraph, module_row: SemaRegis
 
 sema_checked_type_contains_name: fn(ty: Type, names: [String]) -> Bool Never! {
     if ty == {
+        .Never -> sema_checked_has_name(names, "Never")
         .Named(name) -> sema_checked_has_name(names, name)
         .Apply(name, args) -> {
             if sema_checked_has_name(names, name) { return true }
@@ -2511,7 +2518,7 @@ sema_checked_layout_is_c: fn(layout: StructLayout?) -> Bool Never! {
 sema_checked_type_is_growable: fn(ty: Type) -> Bool Never! {
     if ty == {
         .String | .List(_) | .Map(_, _, _) -> true
-        .Int | .Float | .Bool | .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .Int | .Float | .Bool | .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
@@ -2544,7 +2551,7 @@ sema_checked_type_is_float: fn(ty: Type) -> Bool Never! {
         .Float | .Float32 -> true
         .Tagged(_, inner) -> sema_checked_type_is_float(inner)
         .Quantity(base, _) -> sema_checked_type_is_float(base)
-        .Int | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Union(_) | .Case(_, _) | .Measure(_) -> false
+        .Int | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Union(_) | .Case(_, _) | .Measure(_) -> false
     }
 }
 
@@ -2652,7 +2659,8 @@ sema_checked_constructor_result: fn(ty: Type, owner: String, leaf: String) -> Bo
     if ty == {
         .Option(inner) -> sema_checked_constructor_result(inner, owner, leaf)
         .Result(ok, _) -> sema_checked_constructor_result(ok, owner, leaf)
-        .Named(name) | .Apply(name, _) -> {
+        .Named(_) | .Apply(_, _) | .Never -> {
+            name: type_written_head(ty)
             if name == owner || name == leaf || leaf.ends_with(".{name}") { return true }
             loop part in name.split(".") {
                 if part == leaf { return true }
@@ -2838,7 +2846,8 @@ sema_checked_variants: fn(graph: SemaRegistrationGraph, module_row: SemaRegistra
 // type. Only struct and enum nominals are nodes: no other type has fields.
 sema_checked_box_targets: fn(graph: SemaRegistrationGraph, ty: Type, caller_module: ModuleID, nodes: [U32:Int], targets: ^[Int]) Never! {
     if ty == {
-        .Named(name) | .Apply(name, _) -> {
+        .Named(_) | .Apply(_, _) | .Never -> {
+            name: type_written_head(ty)
             row: sema_type_resolve_nominal_row(graph, Type.Named{name: name}, caller_module) ?? return
             node: nodes.get(graph.modules[row.module_index].nominals[row.row].symbol.id.id) ?? return
             targets.push(node)
@@ -3120,7 +3129,7 @@ sema_checked_item_span: fn(item: Item) -> Span Never! {
 // structs are traversed.
 sema_checked_shared_reaches: fn(graph: SemaRegistrationGraph, owner: SymbolID, caller: ModuleID, ty: Type, memo: ^[U32:Bool], active: ^[U32:Bool]) -> {reaches: Bool, cut: Bool} Never! {
     if ty == {
-        .Named(_) -> {
+        .Named(_) | .Never -> {
             row: sema_type_resolve_nominal_row(graph, ty, caller) ?? return {cut: false, reaches: false}
             key: graph.modules[row.module_index].nominals[row.row].symbol.id.id
             // Two single-level matches read the declaration in place; a nested
@@ -3227,7 +3236,7 @@ sema_checked_shared_witness: fn(graph: SemaRegistrationGraph, owner: SymbolID, c
             }
             None
         }
-        .Named(_) -> {
+        .Named(_) | .Never -> {
             row: sema_type_resolve_nominal_row(graph, ty, caller) ?? return None
             key: graph.modules[row.module_index].nominals[row.row].symbol.id.id
             if walk.clear.has_key(key) { return None }
@@ -3831,6 +3840,7 @@ sema_checked_coherence_local_trait: fn(graph: SemaRegistrationGraph, module_row:
 
 sema_checked_coherence_rhs_local: fn(state: SemaCheckedCoherence, rhs: Type) -> Bool Never! {
     if rhs == {
+        .Never -> sema_checked_coherence_local_type(state, "Never")
         .Named(name) | .Apply(name, _) -> sema_checked_coherence_local_type(state, name)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
@@ -4319,7 +4329,7 @@ sema_checked_typed_scalar_literal_type: fn(value: Expr) -> Type? {
         ty: head ?? return None
         if ty == {
             .Int | .IntN(_, _) | .Float | .Float32 | .Bool -> {}
-            .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
+            .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
                 return None
             }
         }
@@ -4629,7 +4639,8 @@ sema_checked_layout_type_resolution: fn(graph: SemaRegistrationGraph, module_row
 
 sema_checked_layout_type_resolutions: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, owner_qualified_name: String, generic_params: [TypeParam], ty: Type, resolutions: ^[TargetLayoutNameResolution]) Never! {
     if ty == {
-        .Named(name) -> {
+        .Named(_) | .Never -> {
+            name: type_written_head(ty)
             sema_checked_layout_type_resolution(graph, module_row, owner_qualified_name, name, generic_params, ^resolutions)
         }
         .Apply(name, args) -> {
