@@ -48,6 +48,17 @@ ir_core_reach_generated_codec: fn(function: FnBody) -> Bool {
     function.synthetic && !ir_core_reach_is_top_level(function.kind) && (function.name == "encode" || function.name == "decode" || function.name == "__read" || function.name == "encode_stored" || function.name == "decode_stored")
 }
 
+// Whether a function is a compiler-generated method of a module outside
+// Core: a `#CLI` projection such as the `impl T.core.args.CLIDecode` method
+// or `merge`, or a derive. A trait call (`T.__jet_cli_decode()` in
+// core.args' `decode<T>`) names the trait's method, never this
+// implementation: the instance lowering selects it by owner type
+// (BuildTraits ir_method_key), so a checked one is rooted, as an authored
+// method is. Core's own generated methods stay pruned with its derives.
+ir_core_reach_generated_method: fn(function: FnBody) -> Bool {
+    function.synthetic && !module_is_core(function.module_identity) && !ir_core_reach_is_top_level(function.kind)
+}
+
 // A `#Context(print: …)` block roots the Core format trait implementations
 // print's styled Int and Float text calls (BuildTypes.jet
 // ir_print_style_impl_used): only a program that sets a style calls them.
@@ -626,9 +637,12 @@ ir_core_reach_template_key: fn(key: String) -> String {
 // `==`/`<` on its owner into a keyed method call). An unreached derive then
 // loses its impl row, so no impl is emitted for a runtime-backed Core carrier
 // (`Cursor` -> `JetCursor`, `URL`/`MIME` -> `jet_std`). A derived
-// Encode/Decode body is the exception: sema checks it only on demand, and
+// Encode/Decode body is one exception: sema checks it only on demand, and
 // lowering finds it by owner type (ir_core_reach_generated_codec), so it is
-// rooted.
+// rooted. A generated method outside Core (the `#CLI` `CLIDecode` impl) is
+// the other: a trait call names the trait's method, and lowering selects the
+// implementation by owner type (ir_core_reach_generated_method), so it is
+// rooted too.
 //
 // The bodies are read in waves on the threads `threads` admits
 // (ir_core_reach_root_targets): first the roots' bodies, nearly every kept
@@ -678,7 +692,7 @@ ir_reachable_core_rows: fn(functions: ^[FnBody], decls: DeclTable, symbols: ^[Sy
             if core && ir_codec_decode_role(function.role) {
                 ir_core_reach_source_set(^source_keys, function.role, function.key)
             }
-            rooted: !core_modules.has_key(function.module_identity.id) || ir_core_reach_has(rooted_keys, function.key) || (!ir_core_reach_is_top_level(function.kind) && !function.synthetic) || ir_core_reach_generated_codec(function) || ir_core_role_target(function)
+            rooted: !core_modules.has_key(function.module_identity.id) || ir_core_reach_has(rooted_keys, function.key) || (!ir_core_reach_is_top_level(function.kind) && !function.synthetic) || ir_core_reach_generated_codec(function) || ir_core_reach_generated_method(function) || ir_core_role_target(function)
             reachable.push(rooted)
             if rooted {
                 roots.push(index)
@@ -701,7 +715,7 @@ ir_reachable_core_rows: fn(functions: ^[FnBody], decls: DeclTable, symbols: ^[Sy
                 if core && ir_codec_decode_role(function.role) {
                     ir_core_reach_source_set(^source_keys, function.role, function.key)
                 }
-                rooted: !core_modules.has_key(function.module_identity.id) || ir_core_reach_has(rooted_keys, function.key) || (!ir_core_reach_is_top_level(function.kind) && !function.synthetic) || ir_core_reach_generated_codec(function) || ir_core_role_target(function)
+                rooted: !core_modules.has_key(function.module_identity.id) || ir_core_reach_has(rooted_keys, function.key) || (!ir_core_reach_is_top_level(function.kind) && !function.synthetic) || ir_core_reach_generated_codec(function) || ir_core_reach_generated_method(function) || ir_core_role_target(function)
                 reachable.push(rooted)
                 if rooted {
                     roots.push(index)
