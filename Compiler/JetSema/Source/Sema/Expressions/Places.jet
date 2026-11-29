@@ -80,6 +80,7 @@ sema_expression_index_kind: fn(kind: IndexKind, base: Type) -> TIndexKind Never!
         .User(name) -> TIndexKind.User{name: name}
         .LayoutField(name) -> TIndexKind.LayoutField{name: name}
         .Pool -> TIndexKind.Pool
+        .Get -> TIndexKind.Get
     }
 }
 
@@ -1926,7 +1927,7 @@ sema_expression_optional_field: fn(base: Expr, member: String, member_span: Span
     inner_ty: if checked_base.ty == {
         .Option(value) -> value
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-            check.diagnostics.push(sema_error("E0047", member_span, "`?.` needs an optional on the left, but this is `{sema_registration_serde_label(checked_base.ty)}`", "optional chaining short-circuits a `T?` to absent on a missing link", "use plain `.` here, or make the value optional first"))
+            check.diagnostics.push(sema_expression_optional_chain_error(base, checked_base.ty, member_span))
             return None
         }
     }
@@ -1964,7 +1965,7 @@ sema_expression_optional_method_call: fn(opt_expr: Expr, receiver: Expr, method:
     inner_ty: if checked_base.ty == {
         .Option(value) -> value
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-            check.diagnostics.push(sema_error("E0047", method_span, "`?.` needs an optional on the left, but this is `{sema_registration_serde_label(checked_base.ty)}`", "optional chaining short-circuits a `T?` to absent on a missing link", "use plain `.` here, or make the value optional first"))
+            check.diagnostics.push(sema_expression_optional_chain_error(receiver, checked_base.ty, method_span))
             return None
         }
     }
@@ -2002,4 +2003,20 @@ sema_expression_optional_method_call: fn(opt_expr: Expr, receiver: Expr, method:
     binding: checked_symbol_local(name, receiver_span, symbol.id, inner_ty)
     value: sema_tree_node(result_ty, TExprKind.OptMethodCall{base: checked_base, binding: binding, call: call, flatten: flatten}, span)
     sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)
+}
+
+// E0047 for `?.` after `base`, a value of type `ty` that is never missing. A
+// collection element read by `c[key]`, which stops on a missing key, gets
+// the edit to its optional lookup `c.get(key)`.
+sema_expression_optional_chain_error: fn(base: Expr, ty: Type, span: Span) -> Diagnostic {
+    plain: sema_error("E0047", span, "`?.` needs an optional on the left, but this is `{sema_registration_serde_label(ty)}`", "optional chaining short-circuits a `T?` to absent on a missing link", "use plain `.` here, or make the value optional first")
+    if base == .Index(_, index, bracket_span, _, _) {
+        // A range selects a window, which `get` does not.
+        if index == .Range(_, _, _, _, _) { return plain }
+        ^formatter: jfmt_new(ast_program(), "", [Token]{}, false)
+        jfmt_fmt_expr(^formatter, index, 0)
+        reported: sema_error("E0047", span, "`?.` needs an optional on the left, but `[key]` gives `{sema_registration_serde_label(ty)}`", "`c[key]` stops the program when the key finds nothing, so its element is never missing; `c.get(key)` gives `T?`, which `?.` reads", "write `c.get(key)?.` for an element that may be missing")
+        return diagnostic_with_edit(reported, TextEdit{span: bracket_span, new_text: ".get({jfmt_out_text(formatter)})"})
+    }
+    plain
 }

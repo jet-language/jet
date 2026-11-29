@@ -785,6 +785,9 @@ OptionalChainOnNonOptional: struct {
         safety_class: .Opinion,
         safety_reason: "On a value that is never None, `?.` could act like `.` and run safely, so the refusal only flags a misleading spelling.",
         meaning: "Optional chaining (`?.`) on a value that can't be missing",
+        structured_fix: .SourceEdit,
+        no_fix: None,
+        fix_safety: .NeedsReview,
 
         what: fn(self) -> String { "`?.` is used on a value that isn't optional" }
 
@@ -792,7 +795,7 @@ OptionalChainOnNonOptional: struct {
             "Optional chaining stops at a missing link, so its left side must be a `T?` that can be missing"
         }
 
-        fix: fn(self) -> String { "Make the left operand optional (`T?`) before using `?.`." }
+        fix: fn(self) -> String { "Make the left operand optional (`T?`) before using `?.`; for a collection element, write `c.get(key)?.` instead of `c[key]?.`." }
     }
 }
 
@@ -3527,6 +3530,52 @@ TypestateMarkerRetired: struct {
 
         fix: fn(self) -> String {
             "Run `jet fix` to write each marker's states into its signature and its moves into the state list of `{self.type}`"
+        }
+    }
+}
+
+GetPlaceReceiver: struct {
+    receiver: String,
+
+    impl Diagnostic {
+        code: "E0176",
+        safety_class: .Soundness,
+        safety_reason: "Only a list, a view, a map and `Slots` hold the element their `get` finds; any other `get` returns a computed value, which has no storage to write.",
+        expert_path: "none: no opt-in writes into a value without storage",
+        meaning: "A write through `c.get(k)?.` on a receiver whose `get` finds no stored element",
+        no_fix: .Design,
+
+        what: fn(self) -> String { "`.get(key)?.` can only be written through on a list, a view, a map or `Slots`, not `{self.receiver}`" }
+
+        why: fn(self) -> String {
+            "A write through `get` changes the element the collection stores at the key; the `get` of any other type returns a computed value, so the write would have no storage to change"
+        }
+
+        fix: fn(self) -> String {
+            "Bind the value with `^item: c.get(key) ?? fallback`, change `item`, then store it back the way the type offers"
+        }
+    }
+}
+
+GetPlaceValueWritesCollection: struct {
+    collection: String,
+
+    impl Diagnostic {
+        code: "E0177",
+        safety_class: .Soundness,
+        safety_reason: "The element is found before the value runs; a value that changes the collection could remove or move that element, so the write would land on storage that no longer holds it.",
+        expert_path: "none: no opt-in writes through a lookup the value invalidated",
+        meaning: "The value of a `c.get(k)?.` write changes `c`",
+        no_fix: .Behavior,
+
+        what: fn(self) -> String { "the value written through `{self.collection}.get(…)?.` changes `{self.collection}`" }
+
+        why: fn(self) -> String {
+            "`get` finds the element before the value runs, so a value that adds to, removes from or moves `{self.collection}` could leave the write aimed at an element that is gone or has moved"
+        }
+
+        fix: fn(self) -> String {
+            "Compute the value into a name first, then write it: `value: …` and then `{self.collection}.get(key)?.field = value`"
         }
     }
 }

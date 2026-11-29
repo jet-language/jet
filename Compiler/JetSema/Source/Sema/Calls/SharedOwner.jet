@@ -450,11 +450,13 @@ sema_call_try_cell_method: fn(receiver: Expr, receiver_value: TExpr, name: Strin
 }
 
 // The Slots methods: `slots.add(value)` consumes a `T` and returns its `ID<T>`,
-// `slots.remove(id)` returns the removed `T?`, `slots.has(id)` answers whether
-// `id` still names a live value of this store, `slots.ids()` lists every live
-// `ID<T>`. `add` and `remove` change the store, so like `slots[id] = v` they need
-// a writable binding (a changeable binding or a `^` parameter); the call site needs no
-// `^` mark. Each lowers to the plain `JetSlots<T>` method.
+// `slots.get(id)` returns a copy of the live `T` `id` names (None for a
+// removed slot or an ID another store made), `slots.remove(id)` returns the
+// removed `T?`, `slots.has(id)` answers whether `id` still names a live value
+// of this store, `slots.ids()` lists every live `ID<T>`. `add` and `remove`
+// change the store, so like `slots[id] = v` they need a writable binding (a
+// changeable binding or a `^` parameter); the call site needs no `^` mark.
+// Each lowers to the plain `JetSlots<T>` method.
 sema_call_pool_method: fn(receiver: Expr, receiver_value: TExpr, element: Type, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     failed: SemaMethodSpecialCheck{handled: true, value: None}
     id_type: Type.Apply{name: "ID", args: [Type]{element}}
@@ -468,11 +470,13 @@ sema_call_pool_method: fn(receiver: Expr, receiver_value: TExpr, element: Type, 
                 why: if {
                     method == "add" -> "adding to `Slots` needs exactly one value"
                     method == "has" -> "asking `Slots` about a value needs exactly one `ID<T>`"
+                    method == "get" -> "reading a value from `Slots` needs exactly one `ID<T>`"
                     else -> "removing from `Slots` needs exactly one `ID<T>`"
                 }
                 fix: if {
                     method == "add" -> "call `.add(value)` with the value to store"
                     method == "has" -> "call `.has(id)` with the `ID<T>` to ask about"
+                    method == "get" -> "call `.get(id)` with the `ID<T>` to read"
                     else -> "call `.remove(id)` with the `ID<T>` to remove"
                 }
                 check.diagnostics.push(sema_error("E0104", span, "`{method}` expects 1 argument, got {args.len()}", why, fix))
@@ -487,13 +491,14 @@ sema_call_pool_method: fn(receiver: Expr, receiver_value: TExpr, element: Type, 
         }
         return sema_call_shared_owner_host_value(receiver_value, method, [TExpr]{}, Type.List{element: id_type}, span, expected, ^check)
     }
-    if method == "has" {
+    if method == "has" || method == "get" {
         if !sema_ownership_check_call_receiver(^check, receiver, AccessConvention.Read, span) {
             return failed
         }
         checked_id: sema_check_expression(args[0].expr, Val(id_type), ^check) ?? return failed
         id_value: sema_expr_expected(checked_id, Val(id_type), check.environment.*, check.program.*, ^check.diagnostics) ?? return failed
-        return sema_call_shared_owner_host_value(receiver_value, method, [TExpr]{id_value}, Type.Bool, span, expected, ^check)
+        result: if method == "has" { Type.Bool } else { Type.Option{inner: element} }
+        return sema_call_shared_owner_host_value(receiver_value, method, [TExpr]{id_value}, result, span, expected, ^check)
     }
     ^updated_args: args
     slot: if method == "add" { element } else { id_type }
@@ -538,7 +543,7 @@ sema_call_try_shared_owner_method: fn(receiver: Expr, receiver_value: TExpr, met
             }
         }
         .Apply(name, type_args) -> {
-            if name == "Slots" && type_args.len() == 1 && (method == "add" || method == "remove" || method == "has" || method == "ids") {
+            if name == "Slots" && type_args.len() == 1 && (method == "add" || method == "get" || method == "remove" || method == "has" || method == "ids") {
                 return sema_call_pool_method(receiver, receiver_value, type_args[0], method, args, span, expected, ^check)
             }
             cell: sema_call_try_cell_method(receiver, receiver_value, name, type_args, method, args, span, expected, ^check)

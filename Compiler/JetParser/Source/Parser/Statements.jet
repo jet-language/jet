@@ -2625,9 +2625,15 @@ parser_assignment_binop: fn(kind: Int) -> BinOp? {
 }
 
 // S17: an assignment target is a name, an indexed slot or a field place,
-// after any parentheses; a compound update of anything else is E0165.
+// after any parentheses; a compound update of anything else is E0165. A
+// place reached through one `c.get(k)?.` step is a field place over the Get
+// index of `c` at `k`.
 parser_expression_lvalue: fn(state: ^JetParserState, expr: ^^Expr, fallback_span: Span, operator: Token) -> LValue {
     bad_span: expr_span(expr)
+    if parser_is_get_place(expr) {
+        place: parser_get_place(expr)
+        return parser_expression_lvalue(^state, ^^place, fallback_span, operator)
+    }
     if expr == {
         .Paren(inner, _, _) -> return parser_expression_lvalue(^state, inner, fallback_span, operator)
         .Ident(name, span, _) -> return LValue.Local{name: name, name_span: span}
@@ -2645,6 +2651,41 @@ parser_expression_lvalue: fn(state: ^JetParserState, expr: ^^Expr, fallback_span
         }
     }
     LValue.Local{name: "__jet_error", name_span: fallback_span}
+}
+
+// A field or index chain over exactly one `c.get(k)?.member` step: `get`
+// with one plain key and nothing else optional between it and the target.
+parser_is_get_place: fn(expr: Expr) -> Bool {
+    if expr == .Field(base, _, _, _) { return parser_is_get_place(base) }
+    if expr == .Index(base, _, _, _, _) { return parser_is_get_place(base) }
+    if expr == .OptField(base, _, _, flatten, _, _) && !flatten {
+        if base == .MethodCall(_, method, _, owner_type_args, type_args, args, _) {
+            return method == "get" && owner_type_args.len() == 0 && type_args.len() == 0 && args.len() == 1 && args[0].convention == AccessConvention.Read && args[0].label == None && !args[0].spread
+        }
+    }
+    false
+}
+
+// The chain `parser_is_get_place` accepts, its `c.get(k)?.member` step made
+// the field `member` of the Get index of `c` at `k`, spanned at `get(k)`.
+parser_get_place: fn(expr: Expr) -> Expr {
+    if expr == .Field(base, member, span, id) {
+        return Expr.Field{base: parser_get_place(base), member: member, span: span, id: id}
+    }
+    if expr == .Index(base, index, span, kind, id) {
+        // copy: `index` is a payload of read parameter `expr`, which keeps the original; the new Expr.Index owns this one
+        return Expr.Index{base: parser_get_place(base), index: index.copy(), span: span, kind: kind, id: id}
+    }
+    if expr == .OptField(base, member, member_span, _, _, id) {
+        if base == .MethodCall(receiver, _, method_span, _, _, args, call_id) {
+            key_span: Span{start: method_span.start, end: member_span.start - 2}
+            // copy: `receiver` and the key are payloads of read parameter `expr`, which keeps the originals; the new Expr.Index owns these
+            getter: Expr.Index{base: receiver.copy(), index: args[0].expr.copy(), span: key_span, kind: IndexKind.Get, id: call_id}
+            return Expr.Field{base: getter, member: member, span: member_span, id: id}
+        }
+    }
+    // copy: only the shapes above reach here, and the caller keeps `expr`
+    expr.copy()
 }
 
 // S6-R: a statement ends at its line terminator, or before a closing `}` or

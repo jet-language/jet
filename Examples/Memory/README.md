@@ -37,6 +37,7 @@ Run a lesson from the repository root, for example `jet run Examples/Memory/<Les
 - [CacheLinePadding](Allocation/CacheLinePadding.jet) — `#build.cpu.cache_line` is the cache-line size of the selected CPU in bytes.
 - [ContextAllocator](Allocation/ContextAllocator.jet) — A user allocator serving a block: inside `#Context(allocator: a)`, the values the code makes come from `a`.
 - [FixedBacking](Allocation/FixedBacking.jet) — `mem.Fixed.over(bytes)` allocates typed values inside a caller-owned buffer.
+- [PoolForeignID](Allocation/PoolForeignID.jet) — Slots: indexing with an ID another store made (a copy's included) stops the program and says so, apart from a removed slot.
 - [PoolStaleID](Allocation/PoolStaleID.jet) — Slots: a stale `Id<T>` — its slot was removed — panics at runtime, mirroring the array-out-of-bounds panic precedent (jet_index_vec/jet_pool_get): a…
 - [ProgramAllocator](Allocation/ProgramAllocator/) — package.jet wraps the hidden system heap once for the whole hosted program.
 - [TryAllocation](Allocation/TryAllocation.jet) — Fallible allocation is a value.

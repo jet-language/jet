@@ -1501,7 +1501,15 @@ sema_stmt_check_place_assignment: fn(target: LValue, checked_place: ^^TExpr, op:
     }
     value_diagnostics: check.diagnostics.len()
     value_reasons: check.context.incomplete_reasons.len()
+    value_references: check.state.references.len()
     checked_value_or: sema_check_expression(expr, expected, ^check)
+    if sema_stmt_get_place_collection(target) == .Val(collection) {
+        if sema_stmt_value_changes_root(collection, value_references, check) {
+            name: sema_ownership_expr_root_name(collection) ?? "the collection"
+            check.diagnostics.push(sema_error("E0177", expr_span(expr), "the value written through `{name}.get(…)?.` changes `{name}`", "`get` finds the element before the value runs, so a value that adds to, removes from or moves `{name}` could leave the write aimed at an element that is gone or has moved", "compute the value into a name first, then write it: `value: …` and then `{name}.get(key)?.field = value`"))
+            return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 18")
+        }
+    }
     if op == None {
         sema_stmt_field_write_mismatch(target, place.ty, expr, value_diagnostics, ^check)
     }
@@ -1575,6 +1583,36 @@ sema_stmt_check_place_assignment: fn(target: LValue, checked_place: ^^TExpr, op:
         }
     }
     Val(TStmt.Assign{place: TPlace.Expr{value: place}, op: tree_op, value: assigned, line: line, span: assign_span})
+}
+
+// The collection `c` of a `c.get(key)?.path` target: the base of the Get
+// index the parser made of its `c.get(key)?.` step.
+sema_stmt_get_place_collection: fn(target: LValue) -> Expr? {
+    if target == .Field(base, _, _) { return sema_stmt_get_index_collection(base) }
+    if target == .Index(base, _, _, _) { return sema_stmt_get_index_collection(base) }
+    None
+}
+
+sema_stmt_get_index_collection: fn(place: Expr) -> Expr? {
+    if place == .Index(base, _, _, kind, _) {
+        if kind == IndexKind.Get { return Val(base.copy()) }
+        return sema_stmt_get_index_collection(base)
+    }
+    if place == .Field(base, _, _, _) { return sema_stmt_get_index_collection(base) }
+    None
+}
+
+// Whether the value checked since reference row `first` wrote or moved the
+// binding at the root of `collection`.
+sema_stmt_value_changes_root: fn(collection: Expr, first: Int, check: SemaBodyCheck) -> Bool {
+    name: sema_ownership_expr_root_name(collection) ?? return false
+    binding: sema_scope_resolve_index_at(check.scopes, name, expr_span(collection)) ?? return false
+    root: check.scopes.bindings[binding].symbol.id
+    loop row in first..<check.state.references.len() {
+        reference: check.state.references[row]
+        if reference.def_id.id == root.id && (reference.kind == AccessConvention.Write || reference.kind == AccessConvention.Move) { return true }
+    }
+    false
 }
 
 // A plain field write whose value doesn't fit the field reports about the

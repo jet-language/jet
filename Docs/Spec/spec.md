@@ -2972,15 +2972,33 @@ synchronized cross-boundary state (D-LOCALCELL1=A).
 
 `Slots<T>` is a generational value store and `ID<T>` is copyable index-plus-generation
 data. The store owns each `T`; an `ID<T>` never accesses `T` by itself. `add`
-returns an ID, `slots[id]` indexes for read or write, `has(id)` answers whether
-the ID still names a live entry of this store, and `ids()` walks live entries.
-Removing an entry bumps its generation and returns `T?`. Each store tags the
-generations it hands out, so an ID from another store of the same element type
-reads as stale: `has` is false, `remove` returns `None`, and indexing stops.
-Indexing a stale ID panics, like an array bounds failure, rather than silently
-reading old storage. `add`, `remove` and `slots[id] = v` change the store, so
+returns an ID, `slots[id]` indexes for read or write, `get(id)` gives a copy of
+the value as `T?`, `has(id)` answers whether the ID still names a live entry of
+this store, and `ids()` walks live entries. Removing an entry bumps its
+generation and returns `T?`.
+
+Every store, and every copy of one, has a lineage of its own, and each entry
+carries the lineage tag of the store that added it. An ID made before a copy
+names the same value in both copies (each copy's writes and removals stay its
+own); an ID made after a copy names a value only in the copy that made it, and
+two copies never hand out the same ID. An ID the store did not make reads as
+missing, like a removed one: `has` is false, `get` and `remove` return `None`,
+and indexing stops, naming the other store ("this ID was made by another store
+(or by a copy of this one)") apart from a removed slot. Indexing a missing ID
+panics, like an array bounds failure, rather than silently reading old or
+foreign storage. `add`, `remove` and `slots[id] = v` change the store, so
 they need a writable binding: a changeable binding or a `^` parameter. Through
 an unmarked parameter, `add` and `remove` are **E0205**.
+
+`c.get(key)` is the one optional lookup of a list, a map, a view and `Slots`;
+`c[key]` stops where the key finds nothing, so `c[key]?.` is **E0047**, whose
+fix rewrites it to `c.get(key)?.`. Followed by `?.`, `get` is also a place:
+`c.get(key)?.field = v` and `c.get(key)?.field op= v` evaluate the collection,
+then the key, then look the element up once; only on a hit does `v` run and
+the write land, with the same write access `c[key]` needs. A value that writes
+or moves `c` is **E0177**, and on a type whose `get` is not one of these four
+the write is **E0176**. A binding `m: c.get(key)` holds a copy. On a
+collection of `T?`, `get` gives `T??`.
 
 ```jet
 Player: struct {

@@ -17,7 +17,9 @@ Jet's everyday model has three state holders. Reach for these first — every co
 3. **`Pool` / `Slots<T>` with generational `ID<T>`** — graphs, cyclic structures, and entity tables.
    - Store nodes in one owner (`Slots<Node>` or a `Pool` allocator) and link them with generational `ID<Node>` values.
    - Removed slots advance their generation, so stale IDs never silently alias a reused slot and reference cycles cannot leak.
-   - See `Examples/Memory/EntityWorld.jet`, `Examples/Memory/EntityTree.jet`, and `Examples/Memory/Allocation/PoolStaleID.jet`.
+   - A copy of a store is a store of its own: an ID either side makes after the copy is missing on the other side, never another entry.
+   - `world.get(id)?.hp -= 1` writes only when `id` is live in `world`; `world[id]` stops on a missing ID.
+   - See `Examples/Memory/EntityWorld.jet`, `Examples/Memory/EntityTree.jet`, `Examples/Collections/PoolCopies.jet`, `Examples/Collections/OptionalGet.jet`, and `Examples/Memory/Allocation/PoolStaleID.jet`.
 
 ## Expert State Holders
 

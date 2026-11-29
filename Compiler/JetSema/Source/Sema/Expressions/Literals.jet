@@ -1142,6 +1142,9 @@ sema_expression_index_inner: fn(base: Expr, index: Expr, ast_kind: IndexKind, re
         line: sema_source_line_at(check.environment.source_segments, checked_index.span) ?? 0
         checked_index = sema_expr_numeric_conversion(checked_index, Type.Int, checked_index.span, line) ?? return None
     }
+    if ast_kind == IndexKind.Get {
+        return sema_expression_get_place(base_ty, checked_base, checked_index, expr_span(index), span, ^check)
+    }
     // `tree[key]` / `tree[i]` on a `Dyn` reads an object member or array
     // position as a checked Dyn.
     if sema_dyn_is_type(sema_expr_expected_type(base_ty, check.environment.*, check.program.*)) {
@@ -1316,6 +1319,41 @@ sema_expression_index_inner: fn(base: Expr, index: Expr, ast_kind: IndexKind, re
     kind: sema_expression_index_kind(resolved_kind, base_ty)
     value: sema_tree_node(result_ty ?? Type.Named{name: "Unit"}, TExprKind.Index{base: checked_base, index: checked_index, kind: kind, access: AccessConvention.Read, checked_call: None, location: sema_expression_panic_location(check.environment.*, check.program.*, check.scopes, span)}, span)
     sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)
+}
+
+// The element `c.get(key)?.path` writes (the parser's Get index of `c` at
+// `key`): a list, view, map or `Slots` element, typed as the element. The
+// lookup finds it once, and a write runs only when it finds one
+// (ir_get_assign); reading or writing it needs the access `c[key]` needs.
+sema_expression_get_place: fn(base_ty: Type, checked_base: TExpr, checked_index: TExpr, index_span: Span, span: Span, check: ^SemaBodyCheck) -> TExpr? {
+    ^element: Type?{None}
+    ^positional: false
+    if base_ty == .List(item) {
+        element = Val(item)
+        positional = true
+    }
+    if base_ty == .Map(_, _, value) { element = Val(value) }
+    if base_ty == .Apply(name, args) {
+        if (name == "View" || name == "ViewMut") && args.len() == 1 {
+            element = Val(args[0])
+            positional = true
+        }
+        if name == "Slots" && args.len() == 1 {
+            id_type: Type.Apply{name: "ID", args: [Type]{args[0]}}
+            if !type_identity_equal(checked_index.ty, id_type) {
+                check.diagnostics.push(sema_error("E0112", index_span, "`Slots` indexes need a matching `ID<T>`, not {sema_type_show(checked_index.ty)}", "a slot is only reached through the `ID<T>` its own `.add()` returned", "index with the `ID<T>` handle from `.add(...)`"))
+                return None
+            }
+            element = Val(args[0])
+        }
+    }
+    item: element ?? {
+        check.diagnostics.push(sema_error("E0176", span, "`.get(key)?.` can only be written through on a list, a view, a map or `Slots`, not {sema_type_show(base_ty)}", "a write through `get` changes the element the collection stores at the key; the `get` of any other type returns a computed value, so the write would have no storage to change", "bind the value with `^item: c.get(key) ?? fallback`, change `item`, then store it back the way the type offers"))
+        return None
+    }
+    if positional && !sema_expression_integer_index(checked_index, index_span, ^check.diagnostics) { return None }
+    location: sema_expression_panic_location(check.environment.*, check.program.*, check.scopes, span)
+    Val(sema_tree_node(item, TExprKind.Index{base: checked_base, index: checked_index, kind: TIndexKind.Get, access: AccessConvention.Read, checked_call: None, location: location}, span))
 }
 
 // Whether `name` is a number parameter (`<N: Int>`) of the body being checked.

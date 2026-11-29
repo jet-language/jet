@@ -1679,6 +1679,9 @@ ir_union_assigned: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, row:
 // place's path, or keeps a copy of it, must not find the place's address or
 // unique buffer already taken.
 ir_assign_place: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, op: BinOp?, value: Int, span: Span) Never! {
+    if ir_get_place(p, b, place) == .Val(getter) {
+        if !ir_get_hit_open(b, getter) { return ir_get_assign(^m, p, ^b, place, getter, op, value, span) }
+    }
     value_ty: ir_ty(m, p, b, value)
     if ir_body_node(p, b, place).kind == .Field(receiver, field) {
         if ir_rows_field_assign(^m, p, ^b, receiver, field.name, op, value, span) {
@@ -1825,6 +1828,126 @@ ir_assign_place: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, op: B
     }
     place_kind: ir_expr_kind_name(ir_body_node(p, b, place).kind)
     ir_fail(^b, span, "assignment to {place_kind} place")
+}
+
+// The Get index (TIndexKind.Get) a `c.get(key)?.path` write place passes
+// through: the parser's place for its `c.get(key)?.` step.
+ir_get_place: fn(p: IRProgram, b: IRBuilder, place: Int) -> Int? Never! {
+    node: ir_body_node(p, b, place)
+    if node.kind == .Field(receiver, _) { return ir_get_place(p, b, receiver) }
+    if node.kind == .Index(base, _, kind, _, _, _) {
+        if kind == .Get { return Val(place) }
+        return ir_get_place(p, b, base)
+    }
+    if node.kind == .HostCall(call) {
+        if call == .TupleIndex(receiver, _) { return ir_get_place(p, b, receiver) }
+    }
+    None
+}
+
+// Whether the lookup of Get index `node` is the one being written through.
+ir_get_hit_open: fn(b: IRBuilder, node: Int) -> Bool Never! {
+    loop hit in b.get_hits {
+        if hit.node == node { return true }
+    }
+    false
+}
+
+// `c.get(key)?.path (op)= value`: the collection's place, the key, then one
+// lookup. Only where it finds the element do the value and the write run,
+// in the order a place write keeps (ir_assign_place): the value first, then
+// the place, whose collection is made its own and whose element is the one
+// the lookup found (ir_get_address). A miss runs neither.
+ir_get_assign: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, getter: Int, op: BinOp?, value: Int, span: Span) Never! {
+    node: ir_body_node(p, b, getter)
+    if node.kind == .Index(base, index, _, _, _, _) {
+        ^write_backs: [IRWriteBack]{}
+        base_ty: ir_ty(m, p, b, base)
+        collection: ir_place_address(^m, p, ^b, base, ^write_backs, span)
+        if ir_failed(b) || collection < 0 || ir_kind_of(m, b, collection) != .Aggregate {
+            ir_write_backs(^m, p, ^b, write_backs, span)
+            if ir_failed(b) { return }
+            return ir_fail(^b, span, "a `get` write into {ir_type_name(base_ty)}")
+        }
+        ^found: -1
+        ^at: -1
+        // A key the lookup reads and then drops.
+        ^key: -1
+        if ir_pool_inner(base_ty) == .Val(inner) {
+            shape: ir_pool_shape(^m, p, inner) ?? return ir_fail(^b, span, "a `get` write into {ir_type_name(base_ty)}")
+            at = ir_expr(^m, p, ^b, index)
+            if ir_failed(b) || at < 0 { return ir_write_backs(^m, p, ^b, write_backs, span) }
+            entries: ir_pool_entries(m, ^b, shape, collection)
+            found = ir_pool_find(^m, ^b, shape, entries, at).live
+            key = at
+        } else if ir_map_shape(^m, p, b.f.slot_type[collection]) == .Val(shape) {
+            key = ir_value_as(^m, p, ^b, index, shape.key.ty, span)
+            if ir_failed(b) || key < 0 { return ir_write_backs(^m, p, ^b, write_backs, span) }
+            word_row: ir_word_row(^m)
+            position: ir_map_call(^m, p, ^b, b.f.slot_type[collection], "map.find", [Int]{collection, key}, word_row)
+            at = ir_temp(m, ^b, word_row)
+            ir_emit(^b.f, IROp.Copy, at, position, -1, -1, b.line)
+            none: ir_word_const(^m, ^b, 0)
+            found = ir_bool_op(^m, ^b, IROp.Ge, at, none)
+        } else {
+            position: ir_expr(^m, p, ^b, index)
+            if ir_failed(b) || position < 0 { return ir_write_backs(^m, p, ^b, write_backs, span) }
+            at = ir_native_index(^m, p, ^b, position, span)
+            if ir_failed(b) { return ir_write_backs(^m, p, ^b, write_backs, span) }
+            length: ir_list_length(^m, ^b, collection)
+            found = ir_index_order(^m, ^b, IROp.Lt, at, length)
+        }
+        before: ir_own_states(b, b.bindings.len())
+        ir_open_if(^b.f, found, b.line)
+        // copy: the hit keeps the collection's type while its write is built.
+        b.get_hits.push(IRGetHit{node: getter, ty: base_ty.copy(), collection: collection, at: at})
+        ir_assign_place(^m, p, ^b, place, op, value, span)
+        ^_: b.get_hits.pop()
+        ir_end_tested(^m, ^b, before)
+        if key >= 0 { ir_release(m, ^b, key) }
+        ir_write_backs(^m, p, ^b, write_backs, span)
+        return
+    }
+    ir_fail(^b, span, "a `get` write without its Get index")
+}
+
+// The write address of the element Get index `node` found, inside the
+// write its lookup opened (ir_get_assign): the collection is made its own,
+// then the element's storage is addressed as an indexed write's is.
+ir_get_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, node: Int, place_ty: Type, span: Span) -> Int Never! {
+    ^hit: -1
+    loop open in 0..<b.get_hits.len() {
+        if b.get_hits[open].node == node { hit = open }
+    }
+    if hit < 0 { return ir_fail_slot(^b, span, "a `get` write place outside its lookup") }
+    // copy: the hit stays open while the element is addressed.
+    found: b.get_hits[hit].copy()
+    row: ir_value_type(^m, p, place_ty) ?? return ir_type_fail(^b, span, place_ty)
+    ^element: -1
+    if ir_pool_inner(found.ty) == .Val(inner) {
+        shape: ir_pool_shape(^m, p, inner) ?? return ir_type_fail(^b, span, found.ty)
+        entries: ir_pool_own_entries(^m, p, ^b, shape, found.collection)
+        word_row: ir_word_row(^m)
+        index: ir_load_at(m, ^b, found.at, shape.id_index, word_row)
+        data: ir_load_word(^m, ^b, entries, 16)
+        entry: ir_element_address(^m, ^b, data, index, ir_list_stride(m, shape.entry))
+        element = ir_pool_value_address(^m, p, ^b, shape, entry, true)
+    } else if ir_map_shape(^m, p, b.f.slot_type[found.collection]) == .Val(shape) {
+        ir_make_unique(^m, p, ^b, found.collection)
+        entries: ir_load_word(^m, ^b, found.collection, 16)
+        entry: ir_element_address(^m, ^b, entries, found.at, shape.stride)
+        element = ir_address_at(^m, ^b, entry, shape.value.offset)
+    } else {
+        ir_make_unique(^m, p, ^b, found.collection)
+        data: ir_list_data(^m, ^b, found.collection)
+        element = ir_element_address(^m, ^b, data, found.at, ir_list_stride(m, row))
+    }
+    // A scalar element's address is a Pointer; an Aggregate element's slot
+    // holds its address.
+    address_row: if m.types[row].kind == .Aggregate { row } else { ir_pointer_row(^m) }
+    address: ir_temp(m, ^b, address_row)
+    ir_emit(^b.f, IROp.Offset, address, element, 0, -1, b.line)
+    address
 }
 
 // `storage (op)= value` for module storage `key`: the value, then the
@@ -2788,6 +2911,15 @@ ir_expr_slot_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, 
         .RequireStop(kind, location, always_stops) -> return ir_require_stop(^m, p, ^b, kind, location, always_stops, span)
         .ClosureMethod(receiver, operation, args) -> return ir_closure_method(^m, p, ^b, expression_ty, receiver, operation, args, span)
         .Index(base, index, kind, _, _, _) -> {
+            // `c.get(key)?.path` read inside its write (a compound update
+            // under an `#Overflow` mode): the element the lookup found.
+            if kind == .Get {
+                element_row: ir_value_type(^m, p, expression_ty) ?? return ir_type_fail(^b, span, expression_ty)
+                address: ir_get_address(^m, p, ^b, expression, expression_ty, span)
+                if ir_failed(b) || address < 0 { return -1 }
+                if m.types[element_row].kind == .Aggregate { return address }
+                return ir_load_at(m, ^b, address, 0, element_row)
+            }
             if kind == .Map { return ir_map_index(^m, p, ^b, base, index, span) }
             if kind == .MapOr { return ir_map_slot_read(^m, p, ^b, base, index, span) }
             if kind == .List {
@@ -5122,7 +5254,7 @@ ir_place_needs_address_in: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, node: Bo
         .Borrow(inner, _) -> return ir_place_needs_address(^m, p, b, inner)
         .Move(inner) -> return ir_place_needs_address(^m, p, b, inner)
         .Field(receiver, field) -> return ir_place_boxed_member(^m, p, b, receiver, field.name) || ir_place_enum_shared(^m, p, b, receiver) || ir_place_needs_address(^m, p, b, receiver)
-        .Index(_, _, kind, _, _, _) -> return kind == .List || kind == .FixedListProof || kind == .Map || kind == .MapOr
+        .Index(_, _, kind, _, _, _) -> return kind == .List || kind == .FixedListProof || kind == .Map || kind == .MapOr || kind == .Get
         .PoolSlot(_, _, _, _, _, _) -> return true
         .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> return false
     }
@@ -5242,6 +5374,8 @@ ir_place_address_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, n
         }
     }
     if node.kind == .Index(base, index, kind, _, _, _) {
+        // `c.get(key)?.path`: the element its write's lookup found.
+        if kind == .Get { return ir_get_address(^m, p, ^b, place, place_ty, span) }
         if kind == .Map || kind == .MapOr {
             return ir_map_place_address(^m, p, ^b, base, index, kind == .MapOr, ^backs, span)
         }
@@ -5278,7 +5412,7 @@ ir_place_address_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, n
     }
     if node.kind == .PoolSlot(pool, id, _, _, line, source_line) {
         // `^pool[id]`: the live value's own storage, written in place.
-        payload: ir_pool_slot_address(^m, p, ^b, pool, id, line, source_line, span)
+        payload: ir_pool_slot_address(^m, p, ^b, pool, id, true, line, source_line, span)
         if ir_failed(b) || payload < 0 { return -1 }
         row: ir_value_type(^m, p, place_ty) ?? return ir_type_fail(^b, span, place_ty)
         pointer_row: ir_pointer_row(^m)
@@ -9487,6 +9621,7 @@ ir_comptime: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, value: TCom
             }
         }
     }
+    if ir_pool_inner(ty) != None { return ir_pool_comptime(^m, p, ^b, ty, value, span) }
     row: ir_value_type(^m, p, ty) ?? return ir_type_fail(^b, span, ty)
     if ir_host_value_row(m, p, row) != None || ir_type_handle_row(m, p, row) {
         return ir_host_literal(^m, ^b, row, value)
@@ -9535,12 +9670,7 @@ ir_comptime: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, value: TCom
             return ir_fail_slot(^b, span, "present constant of {ir_type_name(ty)}")
         }
         .List(values) -> {
-            // A Slots<T> is laid out as the List of its entries.
-            ^element_ty: ir_sequence_element(ty)
-            if element_ty == None {
-                if ir_pool_inner(ty) == .Val(inner) { element_ty = Val(ir_pool_entry_type(inner)) }
-            }
-            if element_ty == .Val(element) {
+            if ir_sequence_element(ty) == .Val(element) {
                 element_row: ir_value_type(^m, p, element) ?? return ir_type_fail(^b, span, element)
                 ^elements: [Int]{}
                 loop item in values {

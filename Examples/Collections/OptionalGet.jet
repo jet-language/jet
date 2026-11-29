@@ -1,0 +1,94 @@
+// `c.get(key)` is the one optional lookup on lists, maps, views and `Slots`:
+// it gives `T?`, `None` where the key finds nothing. Followed by `?.` it is
+// also a place: `c.get(key)?.field = value` looks the element up once and
+// writes only where it finds one. The collection and the key come first,
+// then the lookup; the value runs only on a hit.
+Hero: struct {
+    name: String,
+    hp: Int,
+}
+
+// Counts how often the value of a write runs.
+tick: fn(calls: ^Int) -> Int {
+    calls += 1
+    1
+}
+
+// Says when a key or a value runs.
+trace: fn(label: String, value: Int) -> Int {
+    print("  {label}")
+    value
+}
+
+// A write through a view lands in the list it borrows.
+heal_first: fn(team: ViewMut<Hero>) {
+    team.get(0)?.hp += 10
+    team.get(5)?.hp += 10
+}
+
+seat: fn(seats: [Hero?], at: Int) -> String {
+    found: seats.get(at) ?? return "no seat {at}"
+    "seat {at}: {found?.name ?? "empty"}"
+}
+
+run: fn() {
+    ^calls: 0
+
+    // A list: a hit writes, a miss skips the write and its value.
+    ^party: [Hero{name: "Ada", hp: 10}, Hero{name: "Bo", hp: 8}]
+    party.get(1)?.hp -= 3
+    party.get(7)?.hp = tick(^calls)
+    print("party: {party[0].hp} {party[1].hp}, value ran {calls} times")
+    print("party.get(7): {party.get(7)?.name ?? "nobody"}")
+
+    // The key runs, then the lookup; the value only after a hit.
+    print("hit:")
+    party.get(trace("key 0", 0))?.hp = trace("value", 11)
+    print("miss:")
+    party.get(trace("key 5", 5))?.hp = trace("value", 12)
+    print("party[0].hp: {party[0].hp}")
+
+    // A copy of the list keeps its own elements: the write lands in `party`
+    // only.
+    saved: party
+    party.get(0)?.name = "Zed"
+    party.get(9)?.name = "nobody {tick(^calls)}"
+    print("party[0]: {party[0].name}, saved[0]: {saved[0].name}, value ran {calls} times")
+
+    // A map, by key.
+    ^roster: [String:Hero]{"lead": Hero{name: "Cy", hp: 12}}
+    roster.get("lead")?.hp += tick(^calls)
+    roster.get("spare")?.hp += tick(^calls)
+    print("lead hp: {roster["lead"].hp}, value ran {calls} times")
+
+    // A write view over the list.
+    team: party[0..<party.len()].in_place()
+    heal_first(team)
+    print("after heal: {party[0].hp}")
+
+    // Slots: a live ID writes; a removed one and one another store made
+    // read as missing, so their writes do nothing.
+    ^world: Slots<Hero>.new()
+    bob: world.add(Hero{name: "Bob", hp: 20})
+    gone: world.add(Hero{name: "Gus", hp: 5})
+    _: world.remove(gone)
+    ^replay: world.copy()
+    rem: replay.add(Hero{name: "Rem", hp: 1})
+    world.get(bob)?.hp -= 1
+    world.get(gone)?.hp = tick(^calls)
+    world.get(rem)?.hp = tick(^calls)
+    print("bob: {world.get(bob)?.hp ?? -1}, gone: {world.get(gone)?.name ?? "missing"}, rem: {world.get(rem)?.name ?? "missing"}, value ran {calls} times")
+    print("bob in replay: {replay[bob].hp}")
+
+    // A binding takes a copy: later writes to the store leave it alone.
+    kept: world.get(bob)
+    world.get(bob)?.hp = 0
+    print("kept: {kept?.hp ?? -1}, now: {world[bob].hp}")
+
+    // A list of optionals gives `Hero??`: a missing seat is the outer None,
+    // an empty seat the inner one.
+    seats: [Hero?]{Val(Hero{name: "Dee", hp: 4}), None}
+    print(seat(seats, 0))
+    print(seat(seats, 1))
+    print(seat(seats, 2))
+}
