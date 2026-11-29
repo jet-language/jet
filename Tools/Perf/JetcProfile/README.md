@@ -5,7 +5,7 @@ Attach to a running jet; it is never started or restarted:
 jet Tools/Perf/JetcProfile/Live/run.jet -- <pid> [<window>]
 ```
 `Live.sh <pid> [<window>]` is its shell original. `jet perf attach
---for=<window>` samples the process, and the processes it started (a `jet
+--for <window>` samples the process, and the processes it started (a `jet
 check`'s compile-time work runs in one), from outside it for the window,
 `500ms` or `20s`, 20 seconds when none is given, or until the process exits:
 one sample per millisecond of each thread's CPU time, each frame named by the

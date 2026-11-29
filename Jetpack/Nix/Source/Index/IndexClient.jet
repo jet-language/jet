@@ -62,7 +62,7 @@ NixIndexClient: struct {
     priv transport: NixIndexTransport,
 
     from_roots: fn(roots: HangarRoots) -[FS, Env, Net]> NixIndexClient NixIndexError! {
-        NixIndexClient.from_roots_with_mode(roots, false)
+        NixIndexClient.from_roots_with_mode(roots, false)!
     }
 
     // The endpoint this client read at construction; later config rewrites
@@ -72,25 +72,25 @@ NixIndexClient: struct {
     // The configured official index: an explicit endpoint and trust key must
     // both be installed under the Hangar root, and the test key is refused.
     from_roots_with_mode: fn(roots: HangarRoots, offline: Bool) -[FS, Env, Net]> NixIndexClient NixIndexError! {
-        nix_index_ensure_real_directory(roots.root)
+        nix_index_ensure_real_directory(roots.root)!
         trust_path: files.join(roots.root, NIX_INDEX_TRUST_CONFIG)
         endpoint_path: files.join(roots.root, NIX_INDEX_ENDPOINT_CONFIG)
         parents: [String]{files.dirname(trust_path), files.dirname(endpoint_path)}
         loop parent in parents {
-            if nix_index_path_exists(parent) -> nix_index_ensure_real_directory(parent)
+            if nix_index_path_exists(parent)! -> nix_index_ensure_real_directory(parent)!
         }
-        trust_exists: nix_index_path_exists(trust_path)
-        endpoint_exists: nix_index_path_exists(endpoint_path)
+        trust_exists: nix_index_path_exists(trust_path)!
+        endpoint_exists: nix_index_path_exists(endpoint_path)!
         if !trust_exists && !endpoint_exists {
             return Err(NixIndexError.Invalid("signed nixpkgs index endpoint and public key must be configured explicitly"))
         }
         if !trust_exists || !endpoint_exists {
             return Err(NixIndexError.Invalid("nix index endpoint and public-key overrides must be installed together"))
         }
-        trust: nix_index_read_regular(trust_path, 4096)
+        trust: nix_index_read_regular(trust_path, 4096)!
         text: String.from_bytes(trust) !! return Err(NixIndexError.Invalid("nix index public key is not UTF-8"))
         parts: text.trim().split_once(":") ?? return Err(NixIndexError.Invalid("nix index public key must be key-id:base64-public-key"))
-        key_id: nix_index_nonempty_text(parts.before, "nix index key id")
+        key_id: nix_index_nonempty_text(parts.before, "nix index key id")!
         if key_id == NIX_INDEX_TEST_KEY_ID {
             return Err(NixIndexError.Invalid("nix index trust root `{NIX_INDEX_TEST_KEY_ID}` is test-only and cannot be used for official signed indexes"))
         }
@@ -98,23 +98,23 @@ NixIndexClient: struct {
         if key_bytes.len() != 32 {
             return Err(NixIndexError.Invalid("nix index public key must be 32 bytes"))
         }
-        endpoint_bytes: nix_index_read_regular(endpoint_path, 4096)
+        endpoint_bytes: nix_index_read_regular(endpoint_path, 4096)!
         endpoint_text: String.from_bytes(endpoint_bytes) !! return Err(NixIndexError.Invalid("nix index endpoint is not UTF-8"))
-        endpoint: nix_index_parse_endpoint(endpoint_text.trim())
+        endpoint: nix_index_parse_endpoint(endpoint_text.trim())!
         public_key: crypto.VerifyKey.from_bytes(key_bytes) !! return Err(NixIndexError.Invalid("nix index public key is invalid"))
-        transport: nix_index_native_transport(endpoint)
+        transport: nix_index_native_transport(endpoint)!
         Ok(NixIndexClient{endpoint: endpoint, root: roots.root, key_id: key_id, public_key: Val(public_key), local_catalog: false, offline: offline, clock: NixIndexClock.System, transport: transport})
     }
 
     // An explicit local, unsigned catalog directory.
     from_local_catalog: fn(catalog: String, offline: Bool) -[FS]> NixIndexClient NixIndexError! {
-        if !nix_index_path_exists(catalog) {
+        if !nix_index_path_exists(catalog)! {
             return Err(NixIndexError.Invalid("local unofficial nixpkgs catalog `{catalog}` does not exist"))
         }
-        nix_index_ensure_real_directory(catalog)
+        nix_index_ensure_real_directory(catalog)!
         transport: NixIndexTransport{
             get_bounded: fn(url: String, max_bytes: Int) -[Net, Time.Wait]> {
-                nix_index_unconfigured_get(url, max_bytes)
+                nix_index_unconfigured_get(url, max_bytes)!
             },
         }
         Ok(NixIndexClient{endpoint: "", root: catalog, key_id: "", public_key: None, local_catalog: true, offline: offline, clock: NixIndexClock.System, transport: transport})
@@ -122,16 +122,16 @@ NixIndexClient: struct {
 
     // A signed client over an explicit transport and clock.
     with_transport: fn(root: String, endpoint: String, key_id: String, public_key: [U8], transport: ^^NixIndexTransport, clock: NixIndexClock, offline: Bool) -> NixIndexClient NixIndexError! {
-        parsed: nix_index_parse_endpoint(endpoint)
+        parsed: nix_index_parse_endpoint(endpoint)!
         key: crypto.VerifyKey.from_bytes(public_key) !! return Err(NixIndexError.Invalid("test index public key is invalid"))
         Ok(NixIndexClient{endpoint: parsed, root: root, key_id: key_id, public_key: Val(key), local_catalog: false, offline: offline, clock: clock, transport: transport.move()})
     }
 
     resolve: fn(self, key: NixIndexKey) -[FS, Env, Net, Time, Time.Wait]> NixVerifiedIndexRecord NixIndexError! {
-        nix_index_validate_key(key)
-        if self.local_catalog -> return self.resolve_local_catalog(key)
+        nix_index_validate_key(key)!
+        if self.local_catalog -> return self.resolve_local_catalog(key)!
         now: self.clock.now_unix()
-        manifest: self.current_manifest(key.channel, now)
+        manifest: self.current_manifest(key.channel, now)!
         if manifest.manifest.issued_unix > now + NIX_INDEX_MAX_MANIFEST_FUTURE_SKEW_SECONDS {
             return Err(NixIndexError.Invalid("signed nixpkgs channel manifest is too far in the future"))
         }
@@ -139,7 +139,7 @@ NixIndexClient: struct {
             return Err(NixIndexError.Invalid("signed nixpkgs channel manifest is expired"))
         }
         target: manifest.manifest.target_for(key.revision, key.system) ?? return Err(NixIndexError.Invalid("manifest has no target for {key.channel}@{key.revision} on {key.system}"))
-        cached: self.load_target(key, target)
+        cached: self.load_target(key, target)!
         ^compressed: [U8]{}
         ^signature_bytes: [U8]{}
         if cached == {
@@ -151,31 +151,31 @@ NixIndexClient: struct {
                 if self.offline {
                     return Err(NixIndexError.Offline("signed nixpkgs index target is not cached for {key.revision} on {key.system}"))
                 }
-                compressed = self.transport.get_bounded(target.url, target.compressed_length)
-                nix_index_verify_digest_and_length(compressed, target.compressed_length, target.sha256, "nix index target")
-                signature_bytes = self.transport.get_bounded(target.signature_url, NIX_INDEX_MAX_SIGNATURE_BYTES)
+                compressed = self.transport.get_bounded(target.url, target.compressed_length)!
+                nix_index_verify_digest_and_length(compressed, target.compressed_length, target.sha256, "nix index target")!
+                signature_bytes = self.transport.get_bounded(target.signature_url, NIX_INDEX_MAX_SIGNATURE_BYTES)!
                 if pkg_sha256_hex(signature_bytes) != target.signature_sha256 {
                     return Err(NixIndexError.Invalid("nix index signature sidecar digest disagrees with manifest"))
                 }
             }
         }
-        decoded: nix_index_zstd_decode_bounded(compressed, NIX_INDEX_MAX_DECODED_BYTES)
+        decoded: nix_index_zstd_decode_bounded(compressed, NIX_INDEX_MAX_DECODED_BYTES)!
         if decoded.len() != target.decoded_length {
             return Err(NixIndexError.Invalid("nix index decoded length disagrees with manifest"))
         }
-        signature: NixIndexSignature.parse(signature_bytes)
+        signature: NixIndexSignature.parse(signature_bytes)!
         public_key: self.public_key ?? return Err(NixIndexError.Invalid("signed index has no verifier"))
-        nix_index_verify_index_signature(public_key, self.key_id, signature, decoded)
-        document: NixIndexDocument.parse(decoded)
-        document.validate()
+        nix_index_verify_index_signature(public_key, self.key_id, signature, decoded)!
+        document: NixIndexDocument.parse(decoded)!
+        document.validate()!
         if document.channel != key.channel || document.revision != key.revision || document.system != key.system {
             return Err(NixIndexError.Invalid("signed nixpkgs index target disagrees with its requested key"))
         }
         if document.records.len() != target.record_count {
             return Err(NixIndexError.Invalid("nix index record count disagrees with manifest"))
         }
-        if cached == None -> self.cache_target_atomically(key, target, compressed, signature_bytes)
-        self.cache_manifest_atomically(key.channel, manifest)
+        if cached == None -> self.cache_target_atomically(key, target, compressed, signature_bytes)!
+        self.cache_manifest_atomically(key.channel, manifest)!
         record: document.record_for(key.attrpath) ?? return Err(document.not_indexed(key))
         proof: NixIndexProof{
             schema: NIX_INDEX_SCHEMA,
@@ -216,7 +216,7 @@ NixIndexClient: struct {
                 if self.offline -> return Err(error)
             }
         }
-        self.fetch_manifest(channel_value)
+        self.fetch_manifest(channel_value)!
     }
 
     // Resolve a local channel's revision from its explicit manifest, or from
@@ -226,12 +226,12 @@ NixIndexClient: struct {
         if !self.local_catalog {
             return Err(NixIndexError.Invalid("channel revision lookup requires a local nixpkgs catalog"))
         }
-        nix_index_validate_channel(channel_value)
-        nix_index_validate_system(system)
+        nix_index_validate_channel(channel_value)!
+        nix_index_validate_system(system)!
         path: files.join(files.join(files.join(self.root, "v1"), channel_value), "manifest.json")
-        if nix_index_path_exists(path) {
-            bytes: nix_index_read_regular(path, NIX_INDEX_MAX_MANIFEST_BYTES)
-            manifest: NixIndexChannelManifest.parse(bytes)
+        if nix_index_path_exists(path)! {
+            bytes: nix_index_read_regular(path, NIX_INDEX_MAX_MANIFEST_BYTES)!
+            manifest: NixIndexChannelManifest.parse(bytes)!
             if manifest.channel != channel_value {
                 return Err(NixIndexError.Invalid("local nixpkgs channel manifest disagrees with its requested channel"))
             }
@@ -241,7 +241,7 @@ NixIndexClient: struct {
             return Err(NixIndexError.Invalid("local nixpkgs channel manifest has no target for {channel_value} on {system}"))
         }
         index_root: files.join(self.root, NIX_INDEX_LOCAL_INDEX_ROOT)
-        nix_index_ensure_real_directory(index_root)
+        nix_index_ensure_real_directory(index_root)!
         entries: files.list_dir(index_root) !! return Err(NixIndexError.Transport("read local index: {err}"))
         ^revision: String?{None}
         loop index in 0..<entries.len() {
@@ -249,10 +249,10 @@ NixIndexClient: struct {
                 return Err(NixIndexError.Invalid("local catalog has too many revisions"))
             }
             candidate: entries[index].name
-            nix_index_validate_revision(candidate)
-            nix_index_ensure_real_directory(entries[index].path)
-            if !nix_index_path_exists(files.join(entries[index].path, system)) -> skip
-            _: self.load_local_index(NixIndexKey{channel: channel_value, revision: candidate, system: system, attrpath: [String]{}})
+            nix_index_validate_revision(candidate)!
+            nix_index_ensure_real_directory(entries[index].path)!
+            if !nix_index_path_exists(files.join(entries[index].path, system))! -> skip
+            _: self.load_local_index(NixIndexKey{channel: channel_value, revision: candidate, system: system, attrpath: [String]{}})!
             if revision != None {
                 return Err(NixIndexError.Invalid("local catalog has multiple revisions; provide an explicit channel manifest"))
             }
@@ -268,8 +268,8 @@ NixIndexClient: struct {
     resolve_native_recipe: fn(self, package: String) -[FS]> NixNativeRecipe? NixIndexError! {
         if !self.local_catalog -> return Ok(None)
         path: files.join(self.root, NIX_INDEX_LOCAL_NATIVE_RECIPE_ROOT)
-        if !nix_index_path_exists(path) -> return Ok(None)
-        recipes: nix_index_parse_local_native_recipes(nix_index_read_regular(path, NIX_INDEX_MAX_NATIVE_RECIPE_BYTES))
+        if !nix_index_path_exists(path)! -> return Ok(None)
+        recipes: nix_index_parse_local_native_recipes(nix_index_read_regular(path, NIX_INDEX_MAX_NATIVE_RECIPE_BYTES)!)!
         ^name: package
         ^requested: String?{None}
         if package.split_once("#version=") == {
@@ -309,10 +309,10 @@ NixIndexClient: struct {
     // its digest.
     load_local_index: fn(self, key: NixIndexKey) -[FS]> {digest: String, document: NixIndexDocument} NixIndexError! {
         target_dir: files.join(files.join(files.join(self.root, NIX_INDEX_LOCAL_INDEX_ROOT), key.revision), key.system)
-        if !nix_index_path_exists(target_dir) {
+        if !nix_index_path_exists(target_dir)! {
             return Err(NixIndexError.Invalid("local unofficial nixpkgs catalog has no target for {key.revision} on {key.system}"))
         }
-        nix_index_ensure_real_directory(target_dir)
+        nix_index_ensure_real_directory(target_dir)!
         entries: files.list_dir(target_dir) !! return Err(NixIndexError.Transport("read local unofficial nixpkgs catalog target directory {target_dir}: {err}"))
         ^found_digest: String?{None}
         ^found_document: NixIndexDocument?{None}
@@ -326,11 +326,11 @@ NixIndexClient: struct {
             if !nix_is_lower_hex(digest, 64) {
                 return Err(NixIndexError.Invalid("local unofficial nixpkgs catalog target digest is malformed"))
             }
-            compressed: nix_index_read_regular(entry.path, NIX_INDEX_MAX_COMPRESSED_BYTES)
-            nix_index_verify_digest_and_length(compressed, compressed.len(), digest, "local unofficial nixpkgs catalog target")
-            decoded: nix_index_zstd_decode_bounded(compressed, NIX_INDEX_MAX_DECODED_BYTES)
-            document: NixIndexDocument.parse(decoded)
-            document.validate()
+            compressed: nix_index_read_regular(entry.path, NIX_INDEX_MAX_COMPRESSED_BYTES)!
+            nix_index_verify_digest_and_length(compressed, compressed.len(), digest, "local unofficial nixpkgs catalog target")!
+            decoded: nix_index_zstd_decode_bounded(compressed, NIX_INDEX_MAX_DECODED_BYTES)!
+            document: NixIndexDocument.parse(decoded)!
+            document.validate()!
             if document.channel != key.channel || document.revision != key.revision || document.system != key.system {
                 return Err(NixIndexError.Invalid("local unofficial nixpkgs catalog target disagrees with its requested key"))
             }
@@ -346,7 +346,7 @@ NixIndexClient: struct {
     }
 
     resolve_local_catalog: fn(self, key: NixIndexKey) -[FS]> NixVerifiedIndexRecord NixIndexError! {
-        target: self.load_local_index(key)
+        target: self.load_local_index(key)!
         record: target.document.record_for(key.attrpath) ?? return Err(target.document.not_indexed(key))
         proof: NixIndexProof{
             schema: NIX_INDEX_SCHEMA,
@@ -365,47 +365,47 @@ NixIndexClient: struct {
     }
 
     load_manifest: fn(self, channel_value: String) -[FS]> NixIndexCachedManifest? NixIndexError! {
-        directory: self.manifest_dir(channel_value)
+        directory: self.manifest_dir(channel_value)!
         bytes_path: files.join(directory, "current.json")
         signature_path: files.join(directory, "current.sig.json")
-        bytes_exists: nix_index_path_exists(bytes_path)
-        signature_exists: nix_index_path_exists(signature_path)
+        bytes_exists: nix_index_path_exists(bytes_path)!
+        signature_exists: nix_index_path_exists(signature_path)!
         if !bytes_exists && !signature_exists -> return Ok(None)
         if !bytes_exists || !signature_exists {
             return Err(NixIndexError.Invalid("cached nix index manifest is missing its signature pair"))
         }
-        bytes: nix_index_read_regular(bytes_path, NIX_INDEX_MAX_MANIFEST_BYTES)
-        signature_bytes: nix_index_read_regular(signature_path, NIX_INDEX_MAX_SIGNATURE_BYTES)
-        manifest: NixIndexChannelManifest.parse(bytes)
-        manifest.validate()
+        bytes: nix_index_read_regular(bytes_path, NIX_INDEX_MAX_MANIFEST_BYTES)!
+        signature_bytes: nix_index_read_regular(signature_path, NIX_INDEX_MAX_SIGNATURE_BYTES)!
+        manifest: NixIndexChannelManifest.parse(bytes)!
+        manifest.validate()!
         if manifest.channel != channel_value {
             return Err(NixIndexError.Invalid("cached nixpkgs channel manifest disagrees with requested channel"))
         }
         public_key: self.public_key ?? return Err(NixIndexError.Invalid("signed index has no verifier"))
-        nix_index_verify_manifest_signature(public_key, self.key_id, signature_bytes, bytes)
-        self.check_generation(channel_value, manifest, bytes)
+        nix_index_verify_manifest_signature(public_key, self.key_id, signature_bytes, bytes)!
+        self.check_generation(channel_value, manifest, bytes)!
         Ok(Val(NixIndexCachedManifest{manifest: manifest, bytes: bytes, signature_bytes: signature_bytes}))
     }
 
     fetch_manifest: fn(self, channel_value: String) -[FS, Net, Time.Wait]> NixIndexCachedManifest NixIndexError! {
         base: "{self.endpoint}/v1/{channel_value}/manifest.json"
-        bytes: self.transport.get_bounded(base, NIX_INDEX_MAX_MANIFEST_BYTES)
-        signature_bytes: self.transport.get_bounded("{base}.sig.json", NIX_INDEX_MAX_SIGNATURE_BYTES)
-        manifest: NixIndexChannelManifest.parse(bytes)
-        manifest.validate()
+        bytes: self.transport.get_bounded(base, NIX_INDEX_MAX_MANIFEST_BYTES)!
+        signature_bytes: self.transport.get_bounded("{base}.sig.json", NIX_INDEX_MAX_SIGNATURE_BYTES)!
+        manifest: NixIndexChannelManifest.parse(bytes)!
+        manifest.validate()!
         if manifest.channel != channel_value {
             return Err(NixIndexError.Invalid("signed nixpkgs channel manifest disagrees with requested channel"))
         }
         public_key: self.public_key ?? return Err(NixIndexError.Invalid("signed index has no verifier"))
-        nix_index_verify_manifest_signature(public_key, self.key_id, signature_bytes, bytes)
-        self.check_generation(channel_value, manifest, bytes)
+        nix_index_verify_manifest_signature(public_key, self.key_id, signature_bytes, bytes)!
+        self.check_generation(channel_value, manifest, bytes)!
         Ok(NixIndexCachedManifest{manifest: manifest, bytes: bytes, signature_bytes: signature_bytes})
     }
 
     // Refuse a manifest older than the recorded highest generation, or a
     // different manifest at that same generation.
     check_generation: fn(self, channel_value: String, manifest: NixIndexChannelManifest, bytes: [U8]) -[FS]> NixIndexError! {
-        found: self.load_highest_generation(channel_value)
+        found: self.load_highest_generation(channel_value)!
         highest: found ?? return
         if manifest.generation < highest.generation || (manifest.generation == highest.generation && pkg_sha256_hex(bytes) != highest.digest) {
             return Err(NixIndexError.Invalid("signed nixpkgs channel manifest rolled back or forked"))
@@ -413,17 +413,17 @@ NixIndexClient: struct {
     }
 
     load_target: fn(self, key: NixIndexKey, target: NixIndexManifestTarget) -[FS]> {compressed: [U8], signature: [U8]}? NixIndexError! {
-        bytes_path: self.target_path(key, target.sha256)
+        bytes_path: self.target_path(key, target.sha256)!
         signature_path: "{bytes_path}.sig.json"
-        bytes_exists: nix_index_path_exists(bytes_path)
-        signature_exists: nix_index_path_exists(signature_path)
+        bytes_exists: nix_index_path_exists(bytes_path)!
+        signature_exists: nix_index_path_exists(signature_path)!
         if !bytes_exists && !signature_exists -> return Ok(None)
         if !bytes_exists || !signature_exists {
             return Err(NixIndexError.Invalid("cached nix index target is missing its signature pair"))
         }
-        bytes: nix_index_read_regular(bytes_path, NIX_INDEX_MAX_COMPRESSED_BYTES)
-        nix_index_verify_digest_and_length(bytes, target.compressed_length, target.sha256, "cached nix index target")
-        signature: nix_index_read_regular(signature_path, NIX_INDEX_MAX_SIGNATURE_BYTES)
+        bytes: nix_index_read_regular(bytes_path, NIX_INDEX_MAX_COMPRESSED_BYTES)!
+        nix_index_verify_digest_and_length(bytes, target.compressed_length, target.sha256, "cached nix index target")!
+        signature: nix_index_read_regular(signature_path, NIX_INDEX_MAX_SIGNATURE_BYTES)!
         if pkg_sha256_hex(signature) != target.signature_sha256 {
             return Err(NixIndexError.Invalid("cached nix index signature sidecar digest disagrees with manifest"))
         }
@@ -431,37 +431,37 @@ NixIndexClient: struct {
     }
 
     cache_manifest_atomically: fn(self, channel_value: String, manifest: NixIndexCachedManifest) -[FS, Env]> NixIndexError! {
-        directory: self.manifest_dir(channel_value)
-        nix_index_ensure_real_directory(directory)
+        directory: self.manifest_dir(channel_value)!
+        nix_index_ensure_real_directory(directory)!
         generation: manifest.manifest.generation
-        nix_index_write_atomic(files.join(directory, "{generation}.json"), manifest.bytes, false)
-        nix_index_write_atomic(files.join(directory, "{generation}.sig.json"), manifest.signature_bytes, false)
+        nix_index_write_atomic(files.join(directory, "{generation}.json"), manifest.bytes, false)!
+        nix_index_write_atomic(files.join(directory, "{generation}.sig.json"), manifest.signature_bytes, false)!
         // Advance the monotonic replay floor before exposing the new current
         // pair: a crash can leave an old current pair, never make it
         // authoritative again.
-        self.record_highest_generation_atomically(channel_value, manifest.manifest, manifest.bytes)
-        nix_index_write_atomic(files.join(directory, "current.json"), manifest.bytes, true)
-        nix_index_write_atomic(files.join(directory, "current.sig.json"), manifest.signature_bytes, true)
+        self.record_highest_generation_atomically(channel_value, manifest.manifest, manifest.bytes)!
+        nix_index_write_atomic(files.join(directory, "current.json"), manifest.bytes, true)!
+        nix_index_write_atomic(files.join(directory, "current.sig.json"), manifest.signature_bytes, true)!
     }
 
     cache_target_atomically: fn(self, key: NixIndexKey, target: NixIndexManifestTarget, bytes: [U8], signature: [U8]) -[FS, Env]> NixIndexError! {
-        path: self.target_path(key, target.sha256)
-        nix_index_ensure_real_directory(files.dirname(path))
-        nix_index_write_atomic(path, bytes, false)
-        nix_index_write_atomic("{path}.sig.json", signature, false)
+        path: self.target_path(key, target.sha256)!
+        nix_index_ensure_real_directory(files.dirname(path))!
+        nix_index_write_atomic(path, bytes, false)!
+        nix_index_write_atomic("{path}.sig.json", signature, false)!
     }
 
     record_highest_generation_atomically: fn(self, channel_value: String, manifest: NixIndexChannelManifest, bytes: [U8]) -[FS, Env]> NixIndexError! {
-        directory: self.generation_dir(channel_value)
-        nix_index_ensure_real_directory(directory)
+        directory: self.generation_dir(channel_value)!
+        nix_index_ensure_real_directory(directory)!
         state: "{manifest.generation}\n{pkg_sha256_hex(bytes)}\n"
-        nix_index_write_atomic(files.join(directory, "highest"), state.bytes(), true)
+        nix_index_write_atomic(files.join(directory, "highest"), state.bytes(), true)!
     }
 
     load_highest_generation: fn(self, channel_value: String) -[FS]> {generation: Int, digest: String}? NixIndexError! {
-        path: files.join(self.generation_dir(channel_value), "highest")
-        if !nix_index_path_exists(path) -> return Ok(None)
-        bytes: nix_index_read_regular(path, 256)
+        path: files.join(self.generation_dir(channel_value)!, "highest")
+        if !nix_index_path_exists(path)! -> return Ok(None)
+        bytes: nix_index_read_regular(path, 256)!
         text: String.from_bytes(bytes) !! return Err(NixIndexError.Invalid("nix index rollback state is not UTF-8"))
         lines: nix_text_lines(text)
         if lines.len() == 0 {
@@ -478,17 +478,17 @@ NixIndexClient: struct {
     }
 
     manifest_dir: fn(self, channel_value: String) -> String NixIndexError! {
-        nix_index_validate_channel(channel_value)
+        nix_index_validate_channel(channel_value)!
         Ok(files.join(files.join(files.join(self.root, NIX_INDEX_ROOT), "manifests"), channel_value))
     }
 
     generation_dir: fn(self, channel_value: String) -> String NixIndexError! {
-        nix_index_validate_channel(channel_value)
+        nix_index_validate_channel(channel_value)!
         Ok(files.join(files.join(files.join(self.root, NIX_INDEX_ROOT), "generations"), channel_value))
     }
 
     target_path: fn(self, key: NixIndexKey, digest: String) -> String NixIndexError! {
-        nix_index_validate_key(key)
+        nix_index_validate_key(key)!
         if !nix_is_lower_hex(digest, 64) {
             return Err(NixIndexError.Invalid("nix index target digest is malformed"))
         }
@@ -508,19 +508,19 @@ NixIndexCachedManifest: struct {
 // configured scheme. Core's HTTP client has no destination-address policy,
 // so no public-address or loopback-only pin is enforced here.
 nix_index_native_transport: fn(endpoint: String) -> NixIndexTransport NixIndexError! {
-    configured: nix_index_parse_network_url(endpoint)
+    configured: nix_index_parse_network_url(endpoint)!
     scheme: configured.scheme
     Ok(
         NixIndexTransport{
             get_bounded: fn(url: String, max_bytes: Int) -[Net, Time.Wait]> {
-                nix_index_native_get(scheme, url, max_bytes)
+                nix_index_native_get(scheme, url, max_bytes)!
             },
         },
     )
 }
 
 nix_index_native_get: fn(scheme: String, url: String, max_bytes: Int) -[Net, Time.Wait]> [U8] NixIndexError! {
-    requested: nix_index_parse_network_url(url)
+    requested: nix_index_parse_network_url(url)!
     if requested.scheme != scheme {
         return Err(NixIndexError.Transport("signed nix index target changes the endpoint scheme"))
     }
@@ -543,7 +543,7 @@ nix_index_native_get: fn(scheme: String, url: String, max_bytes: Int) -[Net, Tim
 }
 
 // The transport of a local catalog client: it never reaches the network.
-nix_index_unconfigured_get: fn(url: String, max_bytes: Int) -[Net, Time.Wait]> [U8] NixIndexError! {
+nix_index_unconfigured_get: fn(_url: String, _max_bytes: Int) -[Net, Time.Wait]> [U8] NixIndexError! {
     Err(NixIndexError.Transport("native index transport has no configured endpoint"))
 }
 
@@ -572,19 +572,22 @@ nix_index_parse_network_url: fn(url: String) -> {scheme: String, host: String, p
     ^host: ""
     ^port: default_port
     bracketed: authority.starts_with("[")
-    if bracketed {
-        inner: authority.removeprefix("[").split_once("]") ?? return Err(NixIndexError.Invalid("nix index IPv6 host is malformed"))
-        host = inner.before
-        if inner.after.starts_with(":") {
-            port = nix_index_parse_index_port(inner.after.removeprefix(":"))
-        }
-    } else {
-        if authority.cut_last(":") == {
-            .Val(pieces) -> {
-                host = pieces.before
-                port = nix_index_parse_index_port(pieces.after)
+    if {
+        bracketed -> {
+            inner: authority.removeprefix("[").split_once("]") ?? return Err(NixIndexError.Invalid("nix index IPv6 host is malformed"))
+            host = inner.before
+            if inner.after.starts_with(":") {
+                port = nix_index_parse_index_port(inner.after.removeprefix(":"))!
             }
-            .None -> host = authority
+        }
+        else -> {
+            if authority.cut_last(":") == {
+                .Val(pieces) -> {
+                    host = pieces.before
+                    port = nix_index_parse_index_port(pieces.after)!
+                }
+                .None -> host = authority
+            }
         }
     }
     if host == "" || (!bracketed && host.contains(":")) || nix_text_has_whitespace(host) {
@@ -639,10 +642,10 @@ nix_io_is_already_exists: fn(error: IOError) -> Bool Never! {
 
 nix_index_path_exists: fn(path: String) -[FS]> Bool NixIndexError! {
     if files.stat(path) == {
-        .Ok(_) -> return Ok(true)
+        .Ok(_) -> Ok(true)
         .Err(error) -> {
             if nix_io_is_not_found(error) -> return Ok(false)
-            return Err(NixIndexError.Transport("inspect {path}: {error}"))
+            Err(NixIndexError.Transport("inspect {path}: {error}"))
         }
     }
 }
@@ -708,14 +711,14 @@ nix_index_read_regular: fn(path: String, limit: Int) -[FS]> [U8] NixIndexError! 
 nix_index_write_atomic: fn(path: String, bytes: [U8], replace: Bool) -[FS, Env]> NixIndexError! {
     parent: files.dirname(path)
     if parent == "" -> return Err(NixIndexError.Invalid("nix index state file has no parent"))
-    nix_index_ensure_real_directory(parent)
+    nix_index_ensure_real_directory(parent)!
     if files.stat(path) == {
         .Ok(info) -> {
             if info.is_symlink || !info.is_file {
                 return Err(NixIndexError.Invalid("nix index state file `{path}` is not regular"))
             }
             if !replace {
-                current: nix_index_read_regular(path, bytes.len())
+                current: nix_index_read_regular(path, bytes.len())!
                 if current == bytes {
                     return
                 }

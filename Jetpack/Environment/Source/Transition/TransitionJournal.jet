@@ -67,7 +67,7 @@ env_transition_read_regular: fn(path: String) -[FS]> [U8] EnvironmentError! {
     if info.is_symlink || !info.is_file {
         return Err(env_transition_error("{path} must be a regular file"))
     }
-    env_transition_read_bounded(path)
+    env_transition_read_bounded(path)!
 }
 
 // The current state of a transition path: its bytes, or None when absent.
@@ -77,7 +77,7 @@ env_transition_read_state: fn(path: String) -[FS]> [U8]? EnvironmentError! {
             if info.is_symlink {
                 return Err(env_transition_error("{path} is a symlink; refusing a path-ambiguous transition"))
             }
-            if info.is_file -> return Ok(Val(env_transition_read_bounded(path)))
+            if info.is_file -> return Ok(Val(env_transition_read_bounded(path)!))
             if info.is_dir {
                 return Err(env_transition_error("{path} is a directory, not a transition file"))
             }
@@ -136,12 +136,12 @@ env_transition_relative_inside: fn(root: String, path: String) -[FS]> String Env
         return Err(env_transition_error("fold needs a generated transition file"))
     }
     normalized: parts.join("/")
-    env_transition_safe_path(root, normalized)
+    env_transition_safe_path(root, normalized)!
     Ok(normalized)
 }
 
 env_transition_ensure_new_file: fn(root: String, relative: String) -[FS]> EnvironmentError! {
-    path: env_transition_safe_path(root, relative)
+    path: env_transition_safe_path(root, relative)!
     if files.stat(path) == .Ok(_) {
         return Err(env_transition_error("transition destination {relative} already exists"))
     }
@@ -159,8 +159,8 @@ env_transition_ensure_new_file: fn(root: String, relative: String) -[FS]> Enviro
 }
 
 env_transition_remove_regular: fn(root: String, path: String) -[FS, Env]> EnvironmentError! {
-    relative: env_transition_relative_inside(root, path)
-    env_transition_safe_path(root, relative)
+    relative: env_transition_relative_inside(root, path)!
+    env_transition_safe_path(root, relative)!
     if files.stat(path) == {
         .Ok(info) -> {
             if info.is_symlink || !info.is_file {
@@ -181,14 +181,14 @@ env_transition_remove_regular: fn(root: String, path: String) -[FS, Env]> Enviro
 
 // Move `path` to `state`: exact bytes, or absent.
 env_transition_apply_state: fn(root: String, path: String, state: [U8]?) -[FS, Env]> EnvironmentError! {
-    env_transition_relative_inside(root, path)
+    env_transition_relative_inside(root, path)!
     if state == {
         .Val(bytes) -> {
             parent: files.dirname(path)
-            env_transition_create_real_dirs(root, if parent == "" -> root else -> parent)
-            env_transition_write_atomic(path, bytes)
+            env_transition_create_real_dirs(root, if parent == "" -> root else -> parent)!
+            env_transition_write_atomic(path, bytes)!
         }
-        .None -> env_transition_remove_regular(root, path)
+        .None -> env_transition_remove_regular(root, path)!
     }
 }
 
@@ -244,9 +244,9 @@ env_transition_write_atomic: fn(path: String, bytes: [U8]) -[FS, Env]> Environme
 }
 
 env_transition_stage: fn(temp: String, bytes: [U8]) -[FS]> IOError! {
-    ^output: files.create(temp, if_exists: .Refuse)
-    output.write_bytes(bytes)
-    output.fsync()
+    ^output: files.create(temp, if_exists: .Refuse)!
+    output.write_bytes(bytes)!
+    output.fsync()!
 }
 
 // A directory sync makes a create, remove, or rename inside it durable.
@@ -254,7 +254,7 @@ env_transition_sync_directory: fn(path: String) -[FS, Env]> IOError! {
     if !sys.is_unix() {
         return
     }
-    files.fsync(path)
+    files.fsync(path)!
 }
 
 env_transition_journal_path: fn(root: String, operation: String, changes: [TransitionFileChange]) -> String Never! {
@@ -290,7 +290,7 @@ env_transition_encode_journal: fn(journal: TransitionJournal) -> [U8] Never! {
 }
 
 env_transition_read_journal: fn(path: String) -[FS]> TransitionJournal EnvironmentError! {
-    bytes: env_transition_read_regular(path)
+    bytes: env_transition_read_regular(path)!
     if bytes.len() > TRANSITION_MAX_JOURNAL_BYTES {
         return Err(env_transition_error("journal {path} exceeds the {TRANSITION_MAX_JOURNAL_BYTES}-byte limit"))
     }
@@ -299,12 +299,12 @@ env_transition_read_journal: fn(path: String) -[FS]> TransitionJournal Environme
     if lines.len() == 0 || lines[0] != TRANSITION_JOURNAL_HEADER {
         return Err(env_transition_error("journal {path} has an unknown format"))
     }
-    operation: env_transition_journal_value(lines, 1, "operation", path)
-    before_fingerprint: env_transition_journal_value(lines, 2, "before", path)
-    after_fingerprint: env_transition_journal_value(lines, 3, "after", path)
-    env_transition_validate_journal_operation(operation, path)
-    env_transition_validate_journal_fingerprint(before_fingerprint, "before", path)
-    env_transition_validate_journal_fingerprint(after_fingerprint, "after", path)
+    operation: env_transition_journal_value(lines, 1, "operation", path)!
+    before_fingerprint: env_transition_journal_value(lines, 2, "before", path)!
+    after_fingerprint: env_transition_journal_value(lines, 3, "after", path)!
+    env_transition_validate_journal_operation(operation, path)!
+    env_transition_validate_journal_fingerprint(before_fingerprint, "before", path)!
+    env_transition_validate_journal_fingerprint(after_fingerprint, "after", path)!
     ^changes: [TransitionFileChange]{}
     ^seen: [String:Bool]{}
     loop index in 4..<lines.len() {
@@ -321,8 +321,8 @@ env_transition_read_journal: fn(path: String) -[FS]> TransitionJournal Environme
             return Err(env_transition_error("journal {path} repeats file {relative}"))
         }
         seen[relative] = true
-        before: env_transition_decode_state(if parts.len() > 1 -> Val(parts[1]) else -> None, path)
-        after: env_transition_decode_state(if parts.len() > 2 -> Val(parts[2]) else -> None, path)
+        before: env_transition_decode_state(if parts.len() > 1 -> Val(parts[1]) else -> None, path)!
+        after: env_transition_decode_state(if parts.len() > 2 -> Val(parts[2]) else -> None, path)!
         if parts.len() > 3 {
             return Err(env_transition_error("journal {path} has an extra file field"))
         }

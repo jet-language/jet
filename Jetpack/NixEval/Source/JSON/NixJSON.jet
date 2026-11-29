@@ -53,7 +53,7 @@ NixEvalJSON: struct {
     parse: fn(input: String) -> NixEvalJSON NixEvalError! {
         ^parser: NixEvalJSONParser{bytes: input.bytes(), position: 0, nodes: [NixEvalJSONNode]{}}
         parser.skip_whitespace()
-        root: parser.value(0)
+        root: parser.value(0)!
         parser.skip_whitespace()
         if parser.position != parser.bytes.len() {
             return Err(NixEvalError.JSON("trailing characters after JSON value"))
@@ -149,22 +149,22 @@ NixEvalJSONParser: struct {
         self.skip_whitespace()
         next: self.peek()
         if next == {
-            123 -> self.object(depth)
-            91 -> self.array(depth)
+            123 -> self.object(depth)!
+            91 -> self.array(depth)!
             34 -> {
-                text: self.string()
+                text: self.string()!
                 self.add(NixEvalJSONNode.Str(text))
             }
-            116 | 102 -> self.boolean()
-            110 -> self.null()
-            else -> self.number_or_unexpected(next)
+            116 | 102 -> self.boolean()!
+            110 -> self.null()!
+            else -> self.number_or_unexpected(next)!
         }
     }
 
     // A number when `next` can start one; otherwise the reference error for
     // the character at the cursor.
     number_or_unexpected: fn(^self, next: Int) -> Int NixEvalError! {
-        if next == 45 || nixeval_is_ascii_digit(next) -> return self.number()
+        if next == 45 || nixeval_is_ascii_digit(next) -> return self.number()!
         if next < 0 -> return Err(NixEvalError.JSON("unexpected end of input"))
         width: nixeval_scalar_width(self.bytes, self.position)
         character: nixeval_slice(self.bytes, self.position, self.position + width)
@@ -182,10 +182,10 @@ NixEvalJSONParser: struct {
         loop {
             self.skip_whitespace()
             if self.peek() != 34 -> return Err(NixEvalError.JSON("expected a string key in object"))
-            key: self.string()
+            key: self.string()!
             self.skip_whitespace()
             if self.bump() != 58 -> return Err(NixEvalError.JSON("expected `:` after object key"))
-            child: self.value(depth + 1)
+            child: self.value(depth + 1)!
             if fields.get(key) != None {
                 return Err(NixEvalError.JSON("duplicate object key `{key}`"))
             }
@@ -207,7 +207,7 @@ NixEvalJSONParser: struct {
             return Ok(self.add(NixEvalJSONNode.Array(items)))
         }
         loop {
-            items.push(self.value(depth + 1))
+            items.push(self.value(depth + 1)!)
             self.skip_whitespace()
             separator: self.bump()
             if separator == 93 -> break
@@ -232,15 +232,15 @@ NixEvalJSONParser: struct {
                 self.position += 1
                 escaped: self.bump()
                 if escaped == {
-                    34 -> nixeval_push_byte(out, 34)
-                    92 -> nixeval_push_byte(out, 92)
-                    47 -> nixeval_push_byte(out, 47)
-                    110 -> nixeval_push_byte(out, 10)
-                    116 -> nixeval_push_byte(out, 9)
-                    114 -> nixeval_push_byte(out, 13)
-                    98 -> nixeval_push_byte(out, 8)
-                    102 -> nixeval_push_byte(out, 12)
-                    117 -> nixeval_push_scalar(out, self.unicode_escape())
+                    34 -> nixeval_push_byte(^out, 34)
+                    92 -> nixeval_push_byte(^out, 92)
+                    47 -> nixeval_push_byte(^out, 47)
+                    110 -> nixeval_push_byte(^out, 10)
+                    116 -> nixeval_push_byte(^out, 9)
+                    114 -> nixeval_push_byte(^out, 13)
+                    98 -> nixeval_push_byte(^out, 8)
+                    102 -> nixeval_push_byte(^out, 12)
+                    117 -> nixeval_push_scalar(^out, self.unicode_escape()!)
                     else -> return Err(NixEvalError.JSON("invalid escape in string"))
                 }
                 skip
@@ -252,12 +252,12 @@ NixEvalJSONParser: struct {
     }
 
     unicode_escape: fn(^self) -> Int NixEvalError! {
-        codepoint: self.hex4()
+        codepoint: self.hex4()!
         if codepoint >= 55296 && codepoint <= 56319 {
             if self.bump() != 92 || self.bump() != 117 {
                 return Err(NixEvalError.JSON("unpaired surrogate in string"))
             }
-            low: self.hex4()
+            low: self.hex4()!
             if low < 56320 || low > 57343 {
                 return Err(NixEvalError.JSON("unpaired surrogate in string"))
             }

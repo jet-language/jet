@@ -103,7 +103,7 @@ JetCLIReplStatus: enum {
 
 // What a session fixes when it starts: the invocation's authority rows
 // (`-A`, `--allow`, `--deny`), deep checks (`--deep-checks`), and explicit
-// color preference (`--color=always|never|auto`).
+// color preference (`--color always|never|auto`).
 JetCLIReplOptions: struct {
     invocation: JetCLIInvocationAuthority?{None},
     deep_checks: DeepChecks{DeepChecks{}},
@@ -680,7 +680,7 @@ jet_cli_repl_refusal: fn(session: ^JetCLIReplSession, required: [String]) -> Dia
     None
 }
 
-// The invocation rows a turn's child runs under: `--deny=IO` would refuse the
+// The invocation rows a turn's child runs under: `--deny IO` would refuse the
 // REPL's own console, so IO rows are dropped from the deny list.
 jet_cli_repl_rows: fn(invocation: JetCLIInvocationAuthority?) -> JetCLIInvocationAuthority? Never! {
     rows: invocation ?? return None
@@ -768,11 +768,11 @@ jet_cli_repl_moves: fn(session: JetCLIReplSession, tables: ASTTables, body: [Stm
 // --- the child ----------------------------------------------------------------
 
 jet_cli_repl_child_argv: fn(session: JetCLIReplSession) -> [String] {
-    ^argv: [String]{repl_sys.executable(), JET_CLI_REPL_CHILD_VERB, "--session={session.nonce}"}
+    ^argv: [String]{repl_sys.executable(), JET_CLI_REPL_CHILD_VERB, "--session", session.nonce}
     if session.invocation == .Val(rows) {
         if rows.all -> argv.push("-A")
-        if rows.allow.len() > 0 -> argv.push("--allow={rows.allow.join(",")}")
-        if rows.deny.len() > 0 -> argv.push("--deny={rows.deny.join(",")}")
+        if rows.allow.len() > 0 -> argv.extend([String]{"--allow", rows.allow.join(",")})
+        if rows.deny.len() > 0 -> argv.extend([String]{"--deny", rows.deny.join(",")})
     }
     argv
 }
@@ -897,7 +897,7 @@ jet_cli_repl_parse_outcome: fn(session: JetCLIReplSession, stdout: String, stder
     JetCLIReplOutcome.Done{stdout: user_out, stderr: turn_err, values: values}
 }
 
-// `jet __jet_repl_run_stdin --session=<nonce>`: run one REPL turn's binary,
+// `jet __jet_repl_run_stdin --session <nonce>`: run one REPL turn's binary,
 // whose path stdin holds as `<byte length>\n<path>`, in place of this process
 // as `jet run` runs a program from a file, under the session's authority
 // rows (a read grant confines it). Returns only when it can't.
@@ -922,17 +922,18 @@ jet_cli_repl_child_failed: fn(what: String) -> JetDriverVerbOutput Never! {
 jet_cli_repl_child_plan: fn(raw: [String]) -> JetCLIPlan Never! {
     ^session: ""
     ^rows: [String]{}
-    loop (index, argument) in raw {
-        if index == 0 -> skip
-        if {
-            argument.starts_with("--session=") -> {
-                session = jet_cli_repl_bytes(argument, 10, argument.count_bytes())
-            }
-            else -> { rows.push(argument.copy()) }
+    ^index: 1
+    loop index < raw.len() {
+        if raw[index] == "--session" && index + 1 < raw.len() {
+            session = raw[index + 1].copy()  // copy: the command line keeps its word.
+            index += 2
+            skip
         }
+        rows.push(raw[index].copy())
+        index += 1
     }
     if session == "" {
-        return jet_cli_fail("E2104", "`jet {JET_CLI_REPL_CHILD_VERB}` needs `--session=<nonce>`", jet_cli_why("E2104"), "this command runs one `jet repl` turn; start `jet repl` instead", false, JET_DRIVER_EXIT_USAGE)
+        return jet_cli_fail("E2104", "`jet {JET_CLI_REPL_CHILD_VERB}` needs `--session <nonce>`", jet_cli_why("E2104"), "this command runs one `jet repl` turn; start `jet repl` instead", false, JET_DRIVER_EXIT_USAGE)
     }
     if jet_cli_authority_flags(rows, false) == {
         .Rows(invocation) -> JetCLIPlan.ReplChild{invocation: invocation}
@@ -1948,29 +1949,17 @@ jet_cli_repl: fn(project: String?, preload: String?, options: JetCLIReplOptions,
 // flag the registry does not give `repl` is refused, so a misspelled `--deny`
 // never leaves the session with authority it was meant to drop.
 jet_cli_repl_plan: fn(jet_argv: [String], args: [String], color: Bool) -> JetCLIPlan Never! {
-    ^console: false
-    ^color_mode: JET_CLI_REPL_COLOR_AUTO
-    loop argument in jet_argv {
-        if argument == "--color" || argument == "--color=always" {
-            color_mode = JET_CLI_REPL_COLOR_ALWAYS
-            skip
+    color_mode: if jet_cli_option_value(jet_argv, "--color") == {
+        .Val(value) -> {
+            if value == {
+                "always" -> JET_CLI_REPL_COLOR_ALWAYS
+                "never" -> JET_CLI_REPL_COLOR_NEVER
+                else -> JET_CLI_REPL_COLOR_AUTO
+            }
         }
-        if argument == "--no-color" || argument == "--color=never" {
-            color_mode = JET_CLI_REPL_COLOR_NEVER
-            skip
-        }
-        if argument == "--color=auto" {
-            color_mode = JET_CLI_REPL_COLOR_AUTO
-            skip
-        }
-        if argument == "--console" || argument == "--console-ttl" || argument.starts_with("--console-ttl=") || argument == "--sandbox" || argument.starts_with("--sandbox=") {
-            console = true
-            skip
-        }
-        if argument.starts_with("--console") {
-            return jet_cli_fail("E2102", "unknown `jet repl` console option `{argument}`", jet_cli_why("E2102"), "use `--console`, `--sandbox data`, or `--console-ttl <milliseconds>", color, JET_DRIVER_EXIT_USAGE)
-        }
+        .None -> JET_CLI_REPL_COLOR_AUTO
     }
+    console: jet_argv.contains("--console") || jet_argv.contains("--console-ttl") || jet_argv.contains("--sandbox")
     if console -> return jet_cli_not_ported("repl --console", color)
     if jet_cli_check_flags(jet_argv, "repl", color) == .Val(refusal) -> return refusal
     project: jet_cli_option_value(jet_argv, "--project")

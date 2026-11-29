@@ -1618,7 +1618,7 @@ runtime behavior (D-CANVASMETA1).
 ### Target selection and build-time embedding
 
 `#Target(OS.Linux | MacOS | Windows)` gates an `impl` to a native operating
-system. `jet build --target=<triple>` emits only matching implementations and
+system. `jet build --target <triple>` emits only matching implementations and
 uses the host OS by default. Ungated code can select the surviving implementation
 with the compiler-known switch
 
@@ -3446,7 +3446,7 @@ it, and every function that can call it inherits it; an open-world call
 outside Core reaches it as well, so an opaque callee fails closed. Core's own
 gates are vetted and sealed, so calling Core never reaches `Unsafe`.
 `-[!Unsafe]>`, a cap's `!Unsafe`, `authority: { deny: [Unsafe] }` and
-`--deny=Unsafe` each refuse every such path with E0749, which prints the call
+`--deny Unsafe` each refuse every such path with E0749, which prints the call
 path to the function that opens the gate and the gate's `file:line`. `Unsafe`
 never has to be granted, and naming it in a positive row grants nothing
 (D-MEMRAW-EFFECT1).
@@ -3670,13 +3670,13 @@ carries the same effect list as structured detail: one `run.effects` status
 on stderr whose `effects` field lists the noticed rights, beside
 `required_effects`, on every run with an effect to name.
 `-A` (`--allow-all`) acknowledges every effect and hides
-the notice. `--allow=R` acknowledges `R`, leaving it out of the notice; a
-scoped right (`--allow='FS.Read("data/")'`) still confines the run through the host sandbox,
+the notice. `--allow R` acknowledges `R`, leaving it out of the notice; a
+scoped right (`--allow 'FS.Read("data/")'`) still confines the run through the host sandbox,
 and so does the same right in the package's `authority.allow` row.
-`--deny=R` wins over every grant: a run that reaches a denied effect stops
+`--deny R` wins over every grant: a run that reaches a denied effect stops
 with E1803 before host state changes. A host read that runs under another
 effect's row is denied only as [host-reads.md](Reference/host-reads.md)
-classifies it. `--deny=FS.Read`, for example, does not stop the reads that
+classifies it. `--deny FS.Read`, for example, does not stop the reads that
 page places under the operation making them: the resolver's `/etc/hosts` and
 `/etc/resolv.conf` under `Net`, the `/proc`, `/sys` and `/etc/group` facts
 `core.sys` reads under `Env`, the running process's own `/proc/self` entries,
@@ -3727,9 +3727,9 @@ own `allow` rows acknowledge nothing. A yes is kept with the pinned bytes, and
 changed bytes or new effects ask again. Without a terminal it stops before
 running, and the Fix names the `-A` command.
 
-Command-line authority uses one rights surface: `--allow=<RIGHTS>` and
-`--deny=<RIGHTS>`, where the value is a comma-separated list of canonical roots
-or leaves, such as `--allow=FS.Read,Time`. The spaced form is also accepted.
+Command-line authority uses one rights surface: `--allow <RIGHTS>` and
+`--deny <RIGHTS>`, where the value is a comma-separated list of canonical roots
+or leaves, such as `--allow FS.Read,Time`. The spaced form is also accepted.
 `-A` (`--allow-all`) is `--allow` with every right; a deny still wins over it.
 The CLI has no per-effect flag family: all authority uses this one rights
 surface (D-RIGHTS-CLI1).
@@ -6514,7 +6514,7 @@ crate (D-TERM1, D-DEFER1).
 reports files that would change and exits nonzero without writing them;
 `--diff` adds unified diffs and is itself a check, so it never writes either.
 `jet fmt -` reads source from stdin
-and writes formatted source to stdout; `--stdin-path=<label>` supplies the
+and writes formatted source to stdout; `--stdin-path <label>` supplies the
 reported source name. These commands lay source out with the lexer, parser,
 and printer, and insert the required marks from a checked compile of the
 file's package, so a file that does not check keeps its text and reports why.
@@ -6580,9 +6580,9 @@ optional of a generatable type, or a non-generic, unvalidated struct whose
 stored fields are all generatable and which does not hold itself; any other type reports E0613,
 whose reason names the field that has no generator. `jet test` runs
 the body on 200 generated cases, each behind the same unwind boundary as a
-claim; the generated grade, `jet test --grade=generated`, runs each property
-on `--iterations=<n>` cases instead (1000 when unset) from the base seed
-`--seed=<n>` (the fixed 0 when unset, unless `JET_PROP_SEED` names one), so a
+claim; the generated grade, `jet test --grade generated`, runs each property
+on `--iterations <n>` cases instead (1000 when unset) from the base seed
+`--seed <n>` (the fixed 0 when unset, unless `JET_PROP_SEED` names one), so a
 graded run is reproducible; `iterations` or `seed` without `grade` is refused.
 Every generated value comes from one recorded sequence of bounded
 choices. The first failing case is shrunk: spans of choices are deleted and
@@ -6651,7 +6651,7 @@ enums, structured optionals/results, or text appends a `diff:` section naming
 each differing path (`field`, `outer.inner`, `[index]`, `["key"]`, extra and
 missing list/map entries, multi-line `line N:` unified entries, and single-line
 `at char N:` offsets), bounded to 32 leaf differences. Plain top-level scalars
-and `--backtrace=off` keep their compact stop output unchanged, and raw stop
+and `--backtrace off` keep their compact stop output unchanged, and raw stop
 messages (`.expect_fail(message:)`) preserve `expected: <right>, got: <left>`.
 `assert` and `assert_eq` remain standard ambient builtins in the editor
 grammars (`Tools/Editors/jet.tmGrammar`, `Tools/Editors/TreeSitter/grammar.js`,
@@ -6714,22 +6714,23 @@ package's checked project set, not only the entry file, and run the aggregate
 file-local and run once per member. A directory without a package manifest is
 walked recursively for `*.jet` files. A package-level `test: fn` override owns
 the command unless `--show-default` requests the stock harness.
-The default child-output policy is `--capture=failed`; choose `all` or `none`
+The default child-output policy is `--capture failed`; choose `all` or `none`
 explicitly. Every `jet test` runs its tests: no result is stored, and no
 stored result stands in for a run. `--docs` selects checked documentation examples.
-`--watch`, `--where=<expr>`, `--filter=<substring>`, `--shuffle[=<seed>]`,
-`--serial`, `--coverage`, `--update-snapshots` (or `-u`), `--release`, and
-`--profile=<name>` select the corresponding test-run behavior. Browser claims
-use `--browser=<engines>`, `--browser-retries=<n>` (0 to 5, 0 for none),
-`--browser-reporter=<text|json|html>`, `--browser-ui`, `--browser-visual`, and
-`--browser-trace`. `jet test --browser-scaffold=<name>` runs no test: it
+`--watch`, `--where <expr>`, `--filter <substring>`, `--shuffle <seed>`,
+`--serial`, `--coverage`, `--update-snapshots` (or `-u`),
+`--release`, and `--profile <name>` select the corresponding test-run behavior.
+Browser claims use `--browser-engines <engine>` (once per engine),
+`--browser-retries <n>` (0 to 5, 0 for none),
+`--browser-reporter <text|json|html>`, `--browser-ui`, `--browser-visual`, and
+`--browser-trace`. `jet test --browser-scaffold <name>` runs no test: it
 creates the project `<name>` as `jet new` does, with an app that `jet dev`
 serves, a `browser-tests.conf` naming its browsers and that `jet dev` server
 (reused when it is already serving, else started for the run), and a first
 passing browser test. A test opens only a browser `.jet/lock` pins, so the
 next step is `jetpack browser lock <engine>`, then `jet test`.
 
-A package names test profiles in `package.jet`, and `--profile=<name>` or
+A package names test profiles in `package.jet`, and `--profile <name>` or
 `defaults: { test: <name> }` selects one. Test and build profiles share one
 namespace, so a test profile can't take the name of a stock or declared build
 profile. `tests` is the built-in suite, every `#Test` of the package; stock
@@ -6943,7 +6944,7 @@ goes on with the access unchecked, `off` drops the check. It applies only to
 the built package's own code; dependencies and Core keep their fatal checks.
 `report` and `off` remove a memory-safety check, so each is a `check_removal`
 gate (see One audited-gate law): the command prints a `note:` naming it
-(`--quiet` drops it), `jet inspect gates FILE --bounds=off` lists it, and a
+(`--quiet` drops it), `jet inspect gates FILE --bounds off` lists it, and a
 package or organization `policy: { check_removal: .Forbid }` refuses it with
 E3415 before the native program is built; a single file's inline `package:`
 block is that package's policy too. Jai's `null` and `casts` checks have no row: a
@@ -6955,7 +6956,8 @@ obligation (I1), and a conversion is total or returns an Optional
 
 The `debug_info` and `small` rows hold a Bool: a profile field writes
 `debug_info: false`, `build: fn` writes `b.debug_info(false)`, and the flag
-writes `--debug-info=false`; a bare `--small` or `--debug-info` means `true`.
+writes `--debug-info false` (its value is the next word, as `split` is one
+too); `--small` means `true` and `--no-small` means `false`.
 `debug_info` (stock `true`) says whether the image carries DWARF debug info
 and the location table crash reports read (`.debug_jetline`). Both describe
 only the functions the image holds: the link drops the debug records of the
@@ -7005,7 +7007,7 @@ doesn't hold is E2115.
 `jet run`, `jet dev` and `jet test` keep the debug info in the image under
 `split`, as under `true`, so their crash reports name functions and lines.
 `backtrace: full` stays legal with `split`. A user who wants the debug info
-in a release image writes `--debug-info=true` or `debug_info: true` in a
+in a release image writes `--debug-info true` or `debug_info: true` in a
 `release` profile.
 `jet debug` of an image without DWARF of its own follows its
 `.gnu_debuglink`: it reads the named file beside the image, else, for an
@@ -7025,10 +7027,10 @@ Every deep check is off by default, in every profile (D-DEEP-CHECK1). `jet
 run`, `jet dev`, `jet test`, `jet build`, `jet debug` and `jet repl` take
 `--deep-checks`: the bare
 flag keeps every deep check of the program and its Jet libraries, and
-`--deep-checks=<scope>` keeps those of one declaration and everything under
+`--deep-checks-in <scope>` keeps those of one declaration and everything under
 it. A scope is a dotted path, `<package>(.<name>)*`: the package's declared
 `package.jet` name, then its module, type and function names, all joined by
-`.` (`--deep-checks=tree`, `tree.run`, `tree.balance.rebuild`,
+`.` (`--deep-checks-in tree`, `tree.run`, `tree.balance.rebuild`,
 `tree.balance.Tree.rebalance`). Code outside a named package has no scope,
 so only the bare flag keeps its deep checks. The flag repeats, and the
 scopes add up. An empty or malformed scope, such as `tree::run` or
@@ -7102,7 +7104,8 @@ exactly as `x == .Val(v) ?? { … }` does. Examples:
 `small` (stock `false`) favors a smaller binary: with `true` the optimizer
 inlines only within the O1 limits (callee size and per-caller budget, and no
 once-called callees) at any `optimize` level, so inlining grows the code no
-more than `optimize: O1` does. `jet build --small` is `--small=true`. Jai's
+more than `optimize: O1` does. `jet build --small` sets it `true` and
+`--no-small` sets it `false`. Jai's
 `min_size` has no row, since the native backend has no separate size pass. The
 command-line help describes the flag as “Favor a smaller binary”; it does not
 promise a particular byte-size ratio (S15). Example:
@@ -7127,7 +7130,7 @@ a recursive callee, a callee that writes a parameter, an `#FFI(asm)` leaf,
 or a callee from another file whose arithmetic can stop (a division by a
 constant other than 0 and -1 cannot).
 `build: fn` writes `b.inline(.AlwaysMarked)`, and the
-flag writes `--inline=always_marked`. Example:
+flag writes `--inline always_marked`. Example:
 [`Tests/Run/Tooling/BuildInline`](../../Tests/Run/Tooling/BuildInline/run.jet).
 
 ### Fault reports and unreached functions
@@ -7138,7 +7141,7 @@ image's debug info. `brief` prints only the faulting frame. A stack-overflow
 report names the innermost Jet function and its line under both `full` and
 `brief`. `off` prints no frame: the report is the stop line alone, for example
 `Stop: Jet.StackOverflow: Stack overflow`. Naming frames needs `debug_info`, so writing
-`backtrace: full` (in a profile, in `build: fn` or as `--backtrace=full`)
+`backtrace: full` (in a profile, in `build: fn` or as `--backtrace full`)
 together with `debug_info: false` is refused with E2104. The stock `full` under
 `debug_info: false` prints the return addresses instead. A program stop (a
 `panic`, a failed `assert` or `assert_eq`, a bounds or arithmetic stop)
@@ -7171,7 +7174,7 @@ lowered body reaches it, under either setting and in every command but
 `jet test`, as a Core function is: an unreached one costs the build nothing
 past its check.
 `build: fn` writes `b.backtrace(.Brief)` and `b.dead_code(.Keep)`, and the
-flags write `--backtrace=brief` and `--dead-code=keep`. Example:
+flags write `--backtrace brief` and `--dead-code keep`. Example:
 [`Tests/Run/Tooling/BuildBacktrace`](../../Tests/Run/Tooling/BuildBacktrace/run.jet).
 
 `zones` (stock `keep`) says whether the image keeps its `core.perf` zone
@@ -7191,7 +7194,7 @@ Where the system refuses to rewrite the program's code, zones stay off and
 the trace says why. `strip` leaves the zone sites out: the image never
 records a zone, and no profiler can turn them on. Frame marks, plots and
 `core.log` spans are kept under both. `build: fn` writes `b.zones(.Strip)`,
-and the flag writes `--zones=strip`. Cases:
+and the flag writes `--zones strip`. Cases:
 [`Tests/Cases/Perf/zones_strip_setting_leaves_no_site.case`](../../Tests/Cases/Perf/zones_strip_setting_leaves_no_site.case),
 [`Tests/Cases/Perf/zone_sites_are_patched_jumps.case`](../../Tests/Cases/Perf/zone_sites_are_patched_jumps.case),
 [`Tests/Cases/Perf/zone_only_code_is_laid_after_hot_code.case`](../../Tests/Cases/Perf/zone_only_code_is_laid_after_hot_code.case),
@@ -7217,9 +7220,9 @@ has no checked allocator: `true` with `os: web` is refused (E2104).
 The `output_dir`, `libs`, `link_args`, `os` and `min_os` rows place the
 executable, add native link inputs and name the target. `output_dir` and
 `min_os` hold a string (`output_dir: "dist"`, `b.output_dir("dist")`,
-`--output-dir=dist`); `libs` and `link_args` hold a list of strings
+`--output-dir dist`); `libs` and `link_args` hold a list of strings
 (`libs: ["z"]`, `b.libs(["z"])`), and each flag adds one item
-(`--libs=z --libs=bz2`). `build: fn` writes a string or list literal.
+(`--libs z --libs bz2`). `build: fn` writes a string or list literal.
 
 `output_dir` (stock `""`, which is `.jet/build`) is the directory `jet build`
 writes its executables to, under the package root unless it is absolute. It
@@ -7235,7 +7238,7 @@ first), `-l<name>` (a library, as in `libs`) and `.a` archive paths, under the
 package root unless absolute. The native linker takes no flags and reads `ar`
 archives only, so any other word is refused with E2104. Link inputs the
 program's own declarations don't name are a `link_override` gate (see One
-audited-gate law): `jet inspect gates FILE --link-args=-lz` lists it, and a
+audited-gate law): `jet inspect gates FILE --link-args -lz` lists it, and a
 package or organization `policy: { link_override: .Forbid }` refuses it with
 E3415 before the program is linked.
 
@@ -7253,9 +7256,9 @@ module path and a function name joined by `.`, naming a `#On(build.link)`
 function for `link` and `#On(build.before_write)` functions for `post_link`.
 A profile writes `link: tools.relink` and `post_link: [tools.sign]`, unquoted;
 `build: fn` writes `b.link(tools.relink)` (`b.link(.Default)` for the stock)
-and `b.post_link([tools.sign])`; the flags write `--link=tools.relink` and
-one `--post-link=tools.sign` per step. A value that is no hook path, such as
-`--link=relink`, is refused with E2104.
+and `b.post_link([tools.sign])`; the flags write `--link tools.relink` and
+one `--post-link tools.sign` per step. A value that is no hook path, such as
+`--link relink`, is refused with E2104.
 
 `jet build` runs the link hook on each executable it writes, on every build.
 It writes the link inputs, the program object, the runtime and any C or Core
@@ -7717,7 +7720,7 @@ authoritative until each JT0101 omission is resolved
 
 ## Web development dashboard
 
-`jet dev <file.jet> --target=web` exposes one status snapshot at
+`jet dev <file.jet> --target web` exposes one status snapshot at
 `/__jet_dev_status`. The terminal dashboard and browser corner strip render the
 same status words, client count, build time, and diagnostic. Browser clients use
 tab-scoped identities with a short polling lease, so the count represents live
@@ -7880,7 +7883,7 @@ run: fn(args: ServeArgs) {
 program, on a field describes its option, and on a callable member describes
 its command. Descriptions preserve embedded line breaks. `#Arg(flag_only:,
 short:, env:)` is the one command-input field marker (D-CLI-ARG1). `#CLI(Standard)` additionally registers
-`--verbose`/`-v`, `--quiet`/`-q`, `--color=auto|always|never`, and `--version`.
+`--verbose`/`-v`, `--quiet`/`-q`, `--color auto|always|never`, and `--version`.
 Plain `#CLI` always registers `--help`.
 
 `run` is the reserved program entry name. A typed `run: fn(args: T)` is an
@@ -8580,7 +8583,7 @@ Example:
 [`Tests/Cases/BuildEntry/run_steps_keep_a_committed_output.case`](../../Tests/Cases/BuildEntry/run_steps_keep_a_committed_output.case).
 `.timeout(10min)` bounds how long the step may run. The `action_timeout` build
 option (stock `30s`; the profile field `action_timeout: 10min`, the call
-`b.action_timeout(10min)` and the flag `--action-timeout=10min`) bounds every
+`b.action_timeout(10min)` and the flag `--action-timeout 10min`) bounds every
 step that sets no limit of its own. Both take a whole number and one unit
 (`ns`, `us`, `ms`, `s`, `min` or `h`) that comes to at least 1ms, and no cache
 key names the limit. On Linux the limit is CPU time: the step's process tree
@@ -8657,7 +8660,7 @@ the `core.build` `BuildGraph` it ran: its targets, steps with their keys, files
 and the compiler's own nodes, with each step that ran marked a cache miss in
 `cache_hit` (`cache_hits` lists none, since no step's outputs come from the
 store). A compile node's key covers the options its target was built with:
-each option not at its stock value (`-O2`, `--inline=off`, a `b.optimize`
+each option not at its stock value (`-O2`, `--inline off`, a `b.optimize`
 of `build: fn` or of a dependency's function it calls, the `os` of the
 target's toolchain) is one more input, `options:<name=value;...>`, and the
 link node follows the compile node's key. Two builds whose options differ in
@@ -8698,7 +8701,7 @@ release. Each must pass its probe. With neither usable the build is E3505,
 whose message names why each failed, not an unsandboxed run. Example:
 [`Tests/Cases/BuildEntry/build_step_without_any_usable_bubblewrap_names_both.case`](../../Tests/Cases/BuildEntry/build_step_without_any_usable_bubblewrap_names_both.case).
 Build authority uses the same
-`--allow=<RIGHTS>` and `--deny=<RIGHTS>` surface as other commands. Every
+`--allow <RIGHTS>` and `--deny <RIGHTS>` surface as other commands. Every
 effectful action or probe is inside an active `#Impure("reason")` region;
 signature declaration and effective grant are checked before execution.
 
@@ -8721,7 +8724,7 @@ inspection: `on` writes them, `off` writes none. A module written there that
 was edited by hand since, so its bytes are neither this build's module nor
 the hash the lock records for it, stops the build with E3510 and stays as it
 is. The option is the profile field
-`write_generated: on`, the flag `--write-generated=on` (which replaces the
+`write_generated: on`, the flag `--write-generated on` (which replaces the
 retired `--emit-generated`) and the `build: fn` call `b.write_generated(.On)`.
 Example:
 [`Examples/Metaprogramming/BuildTime/BuildWriteGenerated`](../../Examples/Metaprogramming/BuildTime/BuildWriteGenerated/run.jet).
@@ -8915,7 +8918,7 @@ calls are E0956.
 Facts have one reader. `query(source: FactSource, kind: FactKind)` answers the
 executable schema (`schema()`), a checked program (`b.program`) and a recorded
 run (`receipt(path)`) as typed rows, and `jet inspect facts
---store=<schema|program|run>` renders that same call: the command checks a
+--store <schema|program|run>` renders that same call: the command checks a
 program that calls `query` and prints the rows it returns, so the command and a
 build read the same rows, with the same identities and errors, on every
 optimization level. No tool or command answers a fact question another way

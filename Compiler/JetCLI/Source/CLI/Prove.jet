@@ -150,62 +150,70 @@ jet_cli_prove_parse: fn(words: [String]) -> JetCLIProveRequest JetCLIProveRefusa
     ^replay: String?{None}
     ^save: String?{None}
     ^unsave: String?{None}
+    ^capture_to: String?{None}
     ^index: 0
     loop index < words.len() {
         // copy: each word stays in `words` (no move out of an element, E0225).
         word: words[index].copy()
         next_word: if index + 1 < words.len() -> words[index + 1].copy() else -> ""
-        has_value: index + 1 < words.len() && !next_word.starts_with("-")
+        has_value: index + 1 < words.len()
         index += 1
-        if CLI_GLOBAL_FLAGS.contains(word) || word.starts_with("--color=") -> skip
-        if jet_cli_prove_capture_flag(word) == .Val(found) {
-            if capture != None || replay != None {
-                return Err(jet_cli_prove_one_of("--capture", "--replay"))
-            }
-            capture = Val(found)
+        if word == "--color" {
+            if has_value -> index += 1
             skip
         }
-        if word == "--replay" || word.starts_with("--replay=") {
-            if capture != None || replay != None {
-                return Err(jet_cli_prove_one_of("--capture", "--replay"))
+        if CLI_GLOBAL_FLAGS.contains(word) -> skip
+        if word == "--capture-replay" || word == "--capture-sensitive" {
+            if replay != None {
+                return Err(jet_cli_prove_one_of(word, "--replay"))
             }
-            if word != "--replay" {
-                replay = Val(word.removeprefix("--replay="))
-                skip
+            if capture != None {
+                return Err(jet_cli_prove_one_of("--capture-replay", "--capture-sensitive"))
+            }
+            capture = Val(JetCLIProveCapture{path: None, sensitive: word == "--capture-sensitive"})
+            skip
+        }
+        if word == "--capture-to" {
+            if replay != None {
+                return Err(jet_cli_prove_one_of("--capture-to", "--replay"))
             }
             if !has_value {
-                return Err(jet_cli_prove_refusal("E2104", "`--replay` needs a `.jetproof-replay` artifact path", "write `jet prove TARGET --replay=path/to/run.jetproof-replay`", JET_DRIVER_EXIT_USAGE))
+                return Err(jet_cli_prove_refusal("E2104", "`--capture-to` needs a `.jetproof-replay` artifact path", "write `jet prove TARGET --capture-to path/to/run.jetproof-replay`", JET_DRIVER_EXIT_USAGE))
+            }
+            capture_to = Val(next_word)
+            index += 1
+            skip
+        }
+        if word == "--replay" {
+            if capture != None || capture_to != None || replay != None {
+                return Err(jet_cli_prove_one_of("--capture-replay", "--replay"))
+            }
+            if !has_value {
+                return Err(jet_cli_prove_refusal("E2104", "`--replay` needs a `.jetproof-replay` artifact path", "write `jet prove TARGET --replay path/to/run.jetproof-replay`", JET_DRIVER_EXIT_USAGE))
             }
             replay = Val(next_word)
             index += 1
             skip
         }
-        if word == "--save" || word.starts_with("--save=") || word == "--unsave" || word.starts_with("--unsave=") {
-            name: if word.starts_with("--save") -> "--save" else -> "--unsave"
-            ^value: word.removeprefix("{name}=")
-            if word == name {
-                value = if has_value -> next_word else -> ""
-                if has_value -> index += 1
-            }
+        if word == "--save" || word == "--unsave" {
+            value: if has_value -> next_word else -> ""
+            if has_value -> index += 1
             if value == "" {
-                needs: if name == "--save" -> "a replay artifact id or path" else -> "a replay artifact id"
-                return Err(jet_cli_prove_refusal("E2104", "`{name}` needs {needs}", "write `jet prove TARGET {name}=ARTIFACT`", JET_DRIVER_EXIT_USAGE))
+                needs: if word == "--save" -> "a replay artifact id or path" else -> "a replay artifact id"
+                return Err(jet_cli_prove_refusal("E2104", "`{word}` needs {needs}", "write `jet prove TARGET {word} ARTIFACT`", JET_DRIVER_EXIT_USAGE))
             }
             if save != None || unsave != None {
                 return Err(jet_cli_prove_one_of("--save", "--unsave"))
             }
             if {
-                name == "--save" -> save = Val(value)
+                word == "--save" -> save = Val(value)
                 else -> unsave = Val(value)
             }
             skip
         }
-        if word == "--lens" || word.starts_with("--lens=") {
-            ^value: word.removeprefix("--lens=")
-            if word == "--lens" {
-                value = next_word
-                if index < words.len() -> index += 1
-            }
+        if word == "--lens" {
+            value: next_word
+            if has_value -> index += 1
             if !jet_cli_proof_lenses().contains(value) {
                 target: if positionals.len() > 0 -> positionals[0].copy() else -> "TARGET"
                 return Err(
@@ -229,24 +237,16 @@ jet_cli_prove_parse: fn(words: [String]) -> JetCLIProveRequest JetCLIProveRefusa
     if positionals.len() != 1 {
         return Err(jet_cli_prove_refusal("E2104", "`jet prove` needs exactly one file, package, or workspace target", "run `jet prove path/to/program.jet`", JET_DRIVER_EXIT_USAGE))
     }
+    // `--capture-to PATH` captures at PATH, sensitive with `--capture-sensitive`.
+    if capture_to.move() == .Val(path) {
+        sensitive: if capture == .Val(found) -> found.sensitive else -> false
+        capture = Val(JetCLIProveCapture{path: Val(path), sensitive: sensitive})
+    }
     Ok(JetCLIProveRequest{target: positionals[0].copy(), lenses: lenses, capture: capture, replay: replay, save: save, unsave: unsave})
 }
 
 jet_cli_prove_one_of: fn(first: String, second: String) -> JetCLIProveRefusal Never! {
     jet_cli_prove_refusal("E2104", "`jet prove` accepts at most one of `{first}` / `{second}`", "keep `{first}` or `{second}`, not both", JET_DRIVER_EXIT_USAGE)
-}
-
-// `parse_capture_flag`: a capture path uses the `=` form only.
-jet_cli_prove_capture_flag: fn(word: String) -> JetCLIProveCapture? Never! {
-    if word == "--capture" -> return Val(JetCLIProveCapture{path: None, sensitive: false})
-    if word.starts_with("--capture=") {
-        return Val(JetCLIProveCapture{path: Val(word.removeprefix("--capture=")), sensitive: false})
-    }
-    if word == "--capture-sensitive" -> return Val(JetCLIProveCapture{path: None, sensitive: true})
-    if word.starts_with("--capture-sensitive=") {
-        return Val(JetCLIProveCapture{path: Val(word.removeprefix("--capture-sensitive=")), sensitive: true})
-    }
-    None
 }
 
 // `resolve_target`: a `.jet` file, or a directory that is a package (it holds

@@ -1919,7 +1919,7 @@ jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLo
             break
         }
     }
-    // With per-function detail (`--trace-detail=functions`) each function the
+    // With per-function detail (`--trace-detail functions`) each function the
     // IR builder receives is one `ir.function` event, so a trace names every
     // body a compile lowers.
     if trace_sink == .Val(sink) {
@@ -2889,7 +2889,7 @@ jet_cli_finish: fn(output: JetDriverVerbOutput, trace_sink: JetCLITraceSink?{Non
 // jet runs this on its main thread).
 // Launching its own path again runs it the way it runs now: this jet, this
 // profile and build-option flags, this invocation's authority
-// (`jet run [--profile=…] [-O0|-O1|-O2] [--log=…] [--deep-checks=…] [--gate=…] [-A] [--allow=…] [--deny=…]`).
+// (`jet run [--profile …] [-O0|-O1|-O2] [--log …] [--deep-checks-in …] [--gate …] [-A] [--allow …] [--deny …]`).
 // A run confined by `FS.Read("<path>")` grants, its package's or this
 // invocation's (jet_cli_merged_read_scope), reads only the paths of
 // `read_scope`, and JET_READ_SCOPE names them, so the runtime's refusal of
@@ -2899,19 +2899,21 @@ jet_cli_launch_plan: fn(file: String, program_args: [String], options: BuildOpti
     ^argv: [String]{executable}
     loop argument in program_args -> argv.push(argument.copy())
     ^relaunch: [String]{cli_sys.executable(), "run"}
-    if options.profile != "" -> relaunch.push("--profile={options.profile}")
+    if options.profile != "" -> relaunch.extend([String]{"--profile", options.profile.copy()})  // copy: the options keep their profile.
     loop choice in options.written {
-        if choice.layer == BuildOptionLayer.Flag -> relaunch.push(choice.written)
+        if choice.layer == BuildOptionLayer.Flag {
+            loop word in choice.written.split(" ") -> relaunch.push(word)
+        }
     }
-    loop setting in options.settings -> relaunch.push("--set={setting.name}={setting.value}")
+    loop setting in options.settings -> relaunch.extend([String]{"--set", "{setting.name}={setting.value}"})
     if options.observe -> relaunch.push("--observe")
-    if options.log != "" -> relaunch.push("--log={options.log}")
+    if options.log != "" -> relaunch.extend([String]{"--log", options.log.copy()})  // copy: the options keep their filter.
     loop word in deep_checks_flags(options.deep_checks) -> relaunch.push(word)
-    loop key in options.gates -> relaunch.push("--gate={policy_key_name(key)}=allow")
+    loop key in options.gates -> relaunch.extend([String]{"--gate", "{policy_key_name(key)}=allow"})
     if invocation == .Val(rows) {
         if rows.all -> relaunch.push("-A")
-        if rows.allow.len() > 0 -> relaunch.push("--allow={rows.allow.join(",")}")
-        if rows.deny.len() > 0 -> relaunch.push("--deny={rows.deny.join(",")}")
+        if rows.allow.len() > 0 -> relaunch.extend([String]{"--allow", rows.allow.join(",")})
+        if rows.deny.len() > 0 -> relaunch.extend([String]{"--deny", rows.deny.join(",")})
     }
     ^env_vars: vars
     if read_scope.len() > 0 {
@@ -3088,11 +3090,11 @@ jet_cli_launch: fn(executable: X64Executable, file: String, binary: String, prog
     jet_cli_launch_failed(x64_file_exec(binary, launch), color)
 }
 
-// `jet run --record=NAME`: the program runs in a child, its runtime writing
+// `jet run --record NAME`: the program runs in a child, its runtime writing
 // every capability result and the order of its sync events to the scratch
 // file JET_RECORD names when it exits (JetRuntime RecordReplay.jet), and
 // the log is published as the RunSync frames of the replay artifact
-// `.jet/replays/NAME.jetproof-replay` that `jet debug --replay=NAME` re-runs.
+// `.jet/replays/NAME.jetproof-replay` that `jet debug --replay NAME` re-runs.
 // The recording binds the entry before its run starts, so a bad or taken
 // NAME refuses with nothing run; jet then ends as the program ended.
 jet_cli_run_recorded: fn(executable: X64Executable, file: String, program_args: [String], options: BuildOptions, invocation: JetCLIInvocationAuthority?, read_scope: [String], vars: ^^[JetCLIEnvVar], color: Bool) -> JetDriverVerbOutput {
@@ -3540,7 +3542,7 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
     // core.browser's test config reads the run's browser settings from these
     // variables over browser-tests.conf, so a flag, the package's test
     // profile or a `t.browser_*` call overrides the conf.
-    if test_settings_get(options.settings, "browser") == .Val(engines) {
+    if test_settings_get(options.settings, "browser_engines") == .Val(engines) {
         spec = spec.env(ENV_JET_TEST_BROWSERS, engines)
     }
     if test_settings_get(options.settings, "browser_retries") == .Val(retries) {
@@ -4683,7 +4685,7 @@ jet_cli_fmt_relative: fn(path: String, root: String) -> String Never! {
 // ---- `jet fmt --lang` ----
 
 // Flags the environment run takes unchanged.
-JET_CLI_EXTERNAL_FMT_FORWARDED: [String]{"--trust", "--offline", "--online", "--no-color", "--json", "--flake", "--pure", "--yes", "-y"}
+JET_CLI_EXTERNAL_FMT_FORWARDED: [String]{"--trust", "--offline", "--online", "--json", "--flake", "--pure", "--yes", "-y"}
 
 // `text` with every leading copy of the string `prefix` removed.
 jet_cli_trim_start_matches: fn(text: String, prefix: String) -> String Never! {
@@ -4906,14 +4908,13 @@ jet_cli_external_fmt: fn(raw: [String], color: Bool) -> JetDriverVerbOutput {
                 index += 1
                 language = if index < raw.len() -> Val(raw[index]) else -> None
             }
-            argument.starts_with("--lang=") -> language = Val(jet_cli_trim_start_matches(argument, "--lang="))
             argument == "--check" -> check_only = true
             argument == "--diff" || argument == "--dry-run" -> {
                 check_only = true
                 show_diff = true
             }
             argument == "--changed" -> changed_only = true
-            argument == "--fixtures" || argument == "--preset" || argument == "--env" -> {
+            argument == "--fixtures" || argument == "--preset" || argument == "--env" || argument == "--color" -> {
                 index += 1
                 if index >= raw.len() {
                     return jet_cli_external_fmt_fail("E2104", "{argument} needs a value", "these options select the realized environment", "pass a value after the option", color, JET_DRIVER_EXIT_USAGE)
@@ -4923,21 +4924,7 @@ jet_cli_external_fmt: fn(raw: [String], color: Bool) -> JetDriverVerbOutput {
                 child_flags.push(argument.copy())
                 child_flags.push(raw[index])
             }
-            argument.starts_with("--fixtures=") -> {
-                child_flags.push("--fixtures")
-                child_flags.push(jet_cli_trim_start_matches(argument, "--fixtures="))
-            }
-            argument.starts_with("--preset=") -> {
-                preset = Val(jet_cli_trim_start_matches(argument, "--preset="))
-                child_flags.push("--preset")
-                child_flags.push(jet_cli_trim_start_matches(argument, "--preset="))
-            }
-            argument.starts_with("--env=") -> {
-                environment = Val(jet_cli_trim_start_matches(argument, "--env="))
-                child_flags.push("--env")
-                child_flags.push(jet_cli_trim_start_matches(argument, "--env="))
-            }
-            JET_CLI_EXTERNAL_FMT_FORWARDED.contains(argument) || argument.starts_with("--color=") -> child_flags.push(argument.copy())
+            JET_CLI_EXTERNAL_FMT_FORWARDED.contains(argument) -> child_flags.push(argument.copy())
             argument == "--" -> return jet_cli_external_fmt_fail("E2104", "jet fmt --lang does not accept a command separator", "Jet supplies the staged files to the environment formatter", "pass formatter input paths before `--`", color, JET_DRIVER_EXIT_USAGE)
             argument.starts_with("-") -> return jet_cli_external_fmt_fail("E2102", "unknown external formatter option `{argument}`", "Jet forwards only environment selection and formatter mode flags", "run `jet fmt --help` or remove the unknown option", color, JET_DRIVER_EXIT_USAGE)
             else -> explicit_paths.push(argument.copy())
@@ -5490,7 +5477,7 @@ jet_cli_execute: fn(plan: ^^JetCLIPlan, trace_sink: JetCLITraceSink?{None}, reco
     output
 }
 
-// Dispatch `JetCLIPlan.Session`: `--listen=-`, `jet self lsp --serve`, or `jet dev --serve`.
+// Dispatch `JetCLIPlan.Session`: `--listen -`, `jet self lsp --serve`, or `jet dev --serve`.
 jet_cli_session_dispatch: fn(mode: JetCLISessionMode, raw: [String], color: Bool, trace_sink: JetCLITraceSink?) -> JetDriverVerbOutput {
     if mode == {
         .Listen(verb) -> jet_cli_session_listen(verb, raw, color)

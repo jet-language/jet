@@ -74,7 +74,7 @@
 // with SEED then JET, the next with JET then SEED, so both see the same
 // machine, after --warmups unmeasured compiles of each per mode (default
 // 1), so no round pays alone for a cold cache; every compile runs under
-// `jet perf attach --lens=counts` of --tool (default JET), which counts its
+// `jet perf attach --lens counts` of --tool (default JET), which counts its
 // user-mode instructions and cycles and reports its CPU, in
 // <work>/{seed,new}-<mode>.<n>, its trace there as `counts.jettrace`. The
 // gate judges only what load cannot move much: per mode, CPU (user +
@@ -97,7 +97,7 @@
 // builds of `jet build --profile dev Compiler`, the previous batch's
 // (directory PREVIOUS) and this one's (CURRENT). Each directory holds the
 // build's trace (`trace.txt`, from --trace), GNU `time -v`'s report on it
-// (`time.txt`), the trace `jet perf attach --lens=counts --out
+// (`time.txt`), the trace `jet perf attach --lens counts --out
 // counts.jettrace` wrote of it (`counts.jettrace`), and the compiler the
 // batch built (`tree/Compiler/JetCLI/.jet/build/jet`). It judges only what
 // load cannot move much. First, the builds' user-mode instructions: one
@@ -107,7 +107,7 @@
 // the two built compilers. It runs --runs rounds (default 3), alternating
 // which compiler goes first. In each round both compile CURRENT's tree in
 // each --modes mode (default check) under the current compiler's
-// `jet perf attach --lens=counts`, as the --against form runs them, in
+// `jet perf attach --lens counts`, as the --against form runs them, in
 // <work>/{previous,current}-<mode>.<n>; --cpus, --threads, --memory and
 // --timeout are as in the first form, and CompilerPackages.jet runs with the
 // current compiler. Per mode the A/B judges instructions, failing over +3%
@@ -659,7 +659,7 @@ slot_dir: fn(options: Options, compiler: String, mode: String, repeat: Int) -> S
 }
 
 // One compile of the corpus by `jet`. In a speed gate (`compiler` set) it
-// runs under `jet perf attach --lens=counts` of --tool, which counts its
+// runs under `jet perf attach --lens counts` of --tool, which counts its
 // user-mode instructions and cycles (trace_counts) and its CPU.
 measure: fn(options: Options, inputs: [String], lines: Int, jet: String, identity: String, compiler: String, mode: String, repeat: Int) -> Run {
     base: slot_dir(options, compiler, mode, repeat)
@@ -680,9 +680,9 @@ measure: fn(options: Options, inputs: [String], lines: Int, jet: String, identit
         failed.note = problem
         return failed
     }
-    ^argv: if compiler == "" -> [String]{jet} else -> [String]{options.tool, "perf", "attach", "--lens=counts", "--quiet", "--out", counts_file, "--", jet}
+    ^argv: if compiler == "" -> [String]{jet} else -> [String]{options.tool, "perf", "attach", "--lens", "counts", "--quiet", "--out", counts_file, "--", jet}
     argv.extend(mode_args(mode, options.threads))
-    argv.push("--trace={trace_file}")
+    argv.extend([String]{"--trace-file", trace_file.copy()})
     ^spec: process.cmd(argv).cwd(project).env("JET_TOOLCHAIN_ROOT", project).env("JET_STORE_DIR", store).env("XDG_CACHE_HOME", cache)
     if identity != "" -> spec = spec.env("JET_COMPILER_IDENTITY", identity)
     spec = spec.memory_scope(options.memory).timeout(time.duration_seconds(options.timeout)).output_limit(GIB)
@@ -711,7 +711,7 @@ measure: fn(options: Options, inputs: [String], lines: Int, jet: String, identit
     run
 }
 
-// A `jet perf attach --lens=counts` trace's `counts` receipt section: the
+// A `jet perf attach --lens counts` trace's `counts` receipt section: the
 // command's user-mode instructions and cycles (null where the machine
 // couldn't count them) and its CPU, user and system, every child it waited
 // for included.
@@ -2372,7 +2372,7 @@ cell_sample: fn(options: Options, inputs: [String], jet: String, identity: Strin
         sample.problems.push(problem)
         return sample
     }
-    ^argv: [String]{jet, "build", "--color=never", "--trace={trace_file}"}
+    ^argv: [String]{jet, "build", "--color", "never", "--trace-file", trace_file.copy()}
     if arm == "single" -> argv.extend([String]{"--threads", "1"})
     argv.push(prepared.program.entry.copy())
     ^spec: process.cmd(argv).cwd(project).env("JET_STORE_DIR", store).env("XDG_CACHE_HOME", cache).env("NO_COLOR", "1").env("TMPDIR", dir)
@@ -2858,7 +2858,7 @@ gate_rounds: fn(new_cpu: [Float], new_instructions: Int, new_bodies_ms: Int) -> 
     assert_eq(trace_counts("").instructions_u, None)
 }
 
-// A planted `jet perf attach --lens=counts` trace of a compile, its counts
+// A planted `jet perf attach --lens counts` trace of a compile, its counts
 // `instructions` and `cycles` as JSON.
 planted_counts: fn(instructions: String, cycles: String) -> String {
     "{{\"content\":{{\"profile\":{{}},\"receipt_sections\":[{{\"digest\":\"d\",\"name\":\"counts\",\"type_name\":\"JetPerfCounts\",\"value\":{{\"cpu_ns\":31877000000,\"cycles_u\":{cycles},\"errno\":null,\"instructions_u\":{instructions},\"paranoid\":2,\"peak_rss_bytes\":5120000000,\"reason\":null,\"scaled\":false,\"status\":\"counted\",\"wall_ns\":9000}}}}]}},\"schema\":\"jet.trace\",\"trace_id\":\"t\",\"version\":1}}"

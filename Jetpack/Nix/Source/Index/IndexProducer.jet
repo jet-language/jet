@@ -36,41 +36,41 @@ nix_index_generated_document: fn(channel_value: String, revision: String, system
         wires.push(NixIndexRecordWire.from_record(record))
     }
     document: NixIndexDocument{schema: NIX_INDEX_SCHEMA, channel: channel_value, revision: revision, system: system, released_unix: released_unix, records: wires, coverage: NixIndexCoverage{indexed: indexed, not_indexed: misses}}
-    document.validate()
+    document.validate()!
     Ok(document)
 }
 
 // Parse the differential oracle for one pinned revision and system.
 nix_index_parse_oracle_for_producer: fn(bytes: [U8], system: String, revision: String) -> [NixIndexOracleCandidate] NixIndexError! {
-    nix_index_validate_revision(revision)
+    nix_index_validate_revision(revision)!
     text: String.from_bytes(bytes) !! return Err(NixIndexError.Invalid("oracle output is not UTF-8"))
-    value: nix_index_parse_json(text, "parse oracle JSON")
+    value: nix_index_parse_json(text, "parse oracle JSON")!
     map: pkg_json_object(value) ?? return Err(NixIndexError.Invalid("oracle output must be an object with revision, system, and records"))
-    nix_index_reject_unknown(map, [String]{"revision", "system", "records"})
-    if nix_index_string_field(map, "revision") != revision {
+    nix_index_reject_unknown(map, [String]{"revision", "system", "records"})!
+    if nix_index_string_field(map, "revision")! != revision {
         return Err(NixIndexError.Invalid("oracle has the wrong pinned revision"))
     }
-    if nix_index_string_field(map, "system") != system {
+    if nix_index_string_field(map, "system")! != system {
         return Err(NixIndexError.Invalid("oracle has the wrong system"))
     }
     ^candidates: [NixIndexOracleCandidate]{}
-    records: nix_index_value_array(nix_index_field(map, "records"), "oracle records")
-    loop item in records -> candidates.push(nix_index_parse_oracle_record(item, system))
+    records: nix_index_value_array(nix_index_field(map, "records")!, "oracle records")!
+    loop item in records -> candidates.push(nix_index_parse_oracle_record(item, system)!)
     Ok(candidates)
 }
 
 nix_index_parse_oracle_record: fn(value: Dyn, system: String) -> NixIndexOracleCandidate NixIndexError! {
-    map: nix_index_object(value, "oracle record")
-    nix_index_reject_unknown(map, [String]{"system", "attrpath", "version", "drvPath", "outputs", "cache"})
+    map: nix_index_object(value, "oracle record")!
+    nix_index_reject_unknown(map, [String]{"system", "attrpath", "version", "drvPath", "outputs", "cache"})!
     if map.get("system") == {
         .Val(declared) -> {
-            if nix_index_string_value(declared, "oracle record system") != system {
+            if nix_index_string_value(declared, "oracle record system")! != system {
                 return Err(NixIndexError.Invalid("oracle record has the wrong system"))
             }
         }
         .None -> {}
     }
-    outputs: nix_index_parse_oracle_outputs(nix_index_field(map, "outputs"))
+    outputs: nix_index_parse_oracle_outputs(nix_index_field(map, "outputs")!)!
     ^names: [String]{}
     ^paths: [String]{}
     ^by_name: [String:String]{}
@@ -86,12 +86,12 @@ nix_index_parse_oracle_record: fn(value: Dyn, system: String) -> NixIndexOracleC
         by_name[output.name] = output.store_path
     }
     record: NixIndexRecord{
-        attrpath: nix_index_parse_attrpath(nix_index_field(map, "attrpath")),
-        version: nix_index_string_field(map, "version"),
-        drv_path: nix_index_string_field(map, "drvPath"),
+        attrpath: nix_index_parse_attrpath(nix_index_field(map, "attrpath")!)!,
+        version: nix_index_string_field(map, "version")!,
+        drv_path: nix_index_string_field(map, "drvPath")!,
         outputs: nixeval_key_ordered(by_name),
     }
-    nix_index_validate_oracle_record(record)
+    nix_index_validate_oracle_record(record)!
     ^cache_admitted: false
     if map.get("cache") == {
         .Val(flag) -> {
@@ -107,15 +107,15 @@ nix_index_parse_oracle_outputs: fn(value: Dyn) -> [NixIndexOutputWire] NixIndexE
     ^outputs: [NixIndexOutputWire]{}
     if value == {
         .Array(items) -> {
-            loop item in items -> outputs.push(nix_index_parse_output(item))
+            loop item in items -> outputs.push(nix_index_parse_output(item)!)
         }
         .Object(entries) -> {
             loop entry in entries {
-                output: nix_index_object(entry.value, "oracle output")
-                nix_index_reject_unknown(output, [String]{"path", "storePath"})
+                output: nix_index_object(entry.value, "oracle output")!
+                nix_index_reject_unknown(output, [String]{"path", "storePath"})!
                 ^store_path: String?{None}
                 loop field in output {
-                    store_path = Val(nix_index_string_value(field.value, "oracle output path"))
+                    store_path = Val(nix_index_string_value(field.value, "oracle output path")!)
                     break
                 }
                 path: store_path ?? return Err(NixIndexError.Invalid("oracle output is missing its store path"))
@@ -128,11 +128,11 @@ nix_index_parse_oracle_outputs: fn(value: Dyn) -> [NixIndexOutputWire] NixIndexE
 }
 
 nix_index_validate_oracle_record: fn(record: NixIndexRecord) NixIndexError! {
-    nix_index_validate_attrpath(record.attrpath)
+    nix_index_validate_attrpath(record.attrpath)!
     if pkg_text_has_control(record.version) {
         return Err(NixIndexError.Invalid("oracle record version contains a control character"))
     }
-    nix_index_validate_store_path(record.drv_path, true)
+    nix_index_validate_store_path(record.drv_path, true)!
     if record.outputs.len() == 0 {
         return Err(NixIndexError.Invalid("oracle record has no outputs"))
     }
@@ -143,7 +143,7 @@ nix_index_validate_oracle_record: fn(record: NixIndexRecord) NixIndexError! {
             return Err(NixIndexError.Invalid("oracle record has an empty output name"))
         }
         path: record.outputs[name]
-        nix_index_validate_store_path(path, false)
+        nix_index_validate_store_path(path, false)!
         if paths.contains(path) {
             return Err(NixIndexError.Invalid("oracle record repeats an output path"))
         }
@@ -153,15 +153,15 @@ nix_index_validate_oracle_record: fn(record: NixIndexRecord) NixIndexError! {
 
 // Generate from the oracle and the channel's store-path inventory.
 nix_index_producer_generate: fn(channel_value: String, system: String, revision: String, released_unix: Int, oracle: [NixIndexOracleCandidate], store_paths: [String]) -> {decoded: [U8], compressed: [U8], report: String} NixIndexError! {
-    nix_index_producer_generate_with_hydra_paths(channel_value, system, revision, released_unix, oracle, store_paths, [String]{})
+    nix_index_producer_generate_with_hydra_paths(channel_value, system, revision, released_unix, oracle, store_paths, [String]{})!
 }
 
 // Generate, additionally requiring Hydra-built output paths when that
 // inventory is non-empty.
 nix_index_producer_generate_with_hydra_paths: fn(channel_value: String, system: String, revision: String, released_unix: Int, oracle: [NixIndexOracleCandidate], store_paths: [String], hydra_output_paths: [String]) -> {decoded: [U8], compressed: [U8], report: String} NixIndexError! {
-    nix_index_validate_channel(channel_value)
-    nix_index_validate_system(system)
-    nix_index_validate_revision(revision)
+    nix_index_validate_channel(channel_value)!
+    nix_index_validate_system(system)!
+    nix_index_validate_revision(revision)!
     ^records: [NixIndexRecord]{}
     ^not_indexed: [NixIndexCoverageMiss]{}
     loop candidate in oracle {
@@ -173,8 +173,8 @@ nix_index_producer_generate_with_hydra_paths: fn(channel_value: String, system: 
             .None -> records.push(candidate.record)
         }
     }
-    document: nix_index_generated_document(channel_value, revision, system, released_unix, records, not_indexed)
-    decoded: document.canonical_bytes()
+    document: nix_index_generated_document(channel_value, revision, system, released_unix, records, not_indexed)!
+    decoded: document.canonical_bytes()!
     compressed: nix_index_zstd_encode(decoded)
     if compressed.len() > NIX_INDEX_MAX_COMPRESSED_BYTES || decoded.len() > NIX_INDEX_MAX_DECODED_BYTES {
         return Err(NixIndexError.Invalid("generated nix index exceeds format bounds"))
@@ -224,7 +224,7 @@ nix_index_generation_report: fn(decoded: [U8], compressed: [U8], document: NixIn
 
 // The indexed and not-indexed attribute paths of one decoded index.
 nix_index_producer_coverage_report: fn(decoded: [U8]) -> String NixIndexError! {
-    document: NixIndexDocument.parse(decoded)
+    document: NixIndexDocument.parse(decoded)!
     ^indexed: [Dyn]{}
     loop attrpath in document.coverage.indexed -> indexed.push(pkg_json_texts(attrpath))
     ^misses: [Dyn]{}
@@ -247,40 +247,40 @@ nix_index_producer_coverage_report: fn(decoded: [U8]) -> String NixIndexError! {
 }
 
 nix_index_decode_index_records_for_producer: fn(bytes: [U8]) -> [NixIndexRecord] NixIndexError! {
-    document: NixIndexDocument.parse(nix_index_maybe_decode(bytes))
+    document: NixIndexDocument.parse(nix_index_maybe_decode(bytes)!)!
     ^records: [NixIndexRecord]{}
     loop record in document.records -> records.push(record.record())
     Ok(records)
 }
 
 nix_index_producer_index_identity: fn(bytes: [U8]) -> {channel: String, revision: String, system: String} NixIndexError! {
-    document: NixIndexDocument.parse(nix_index_maybe_decode(bytes))
+    document: NixIndexDocument.parse(nix_index_maybe_decode(bytes)!)!
     Ok({channel: document.channel, revision: document.revision, system: document.system})
 }
 
 nix_index_producer_target_measurements: fn(bytes: [U8]) -> {decoded_length: Int, record_count: Int} NixIndexError! {
-    decoded: nix_index_maybe_decode(bytes)
-    document: NixIndexDocument.parse(decoded)
+    decoded: nix_index_maybe_decode(bytes)!
+    document: NixIndexDocument.parse(decoded)!
     Ok({decoded_length: decoded.len(), record_count: document.records.len()})
 }
 
 // The canonical channel manifest over `targets`.
 nix_index_producer_manifest_bytes: fn(channel_value: String, generation: Int, issued_unix: Int, expires_unix: Int, targets: [NixIndexManifestTarget]) -> [U8] NixIndexError! {
     manifest: NixIndexChannelManifest{schema: NIX_INDEX_SCHEMA, channel: channel_value, generation: generation, issued_unix: issued_unix, expires_unix: expires_unix, targets: targets}
-    manifest.canonical_bytes()
+    manifest.canonical_bytes()!
 }
 
 // A canonical index and its compressed target for fixtures.
 nix_index_canonical_test_index: fn(channel_value: String, revision: String, system: String, released_unix: Int, records: [NixIndexRecord], not_indexed: [NixIndexCoverageMiss]) -> {decoded: [U8], compressed: [U8]} NixIndexError! {
-    document: nix_index_generated_document(channel_value, revision, system, released_unix, records, not_indexed)
-    decoded: document.canonical_bytes()
+    document: nix_index_generated_document(channel_value, revision, system, released_unix, records, not_indexed)!
+    decoded: document.canonical_bytes()!
     Ok({decoded: decoded, compressed: nix_index_zstd_encode(decoded)})
 }
 
 // The manifest target describing one published index under `endpoint`.
 nix_index_target_for: fn(revision: String, system: String, endpoint: String, compressed: [U8], decoded: [U8], signature_bytes: [U8], record_count: Int) -> NixIndexManifestTarget NixIndexError! {
-    nix_index_validate_revision(revision)
-    nix_index_validate_system(system)
+    nix_index_validate_revision(revision)!
+    nix_index_validate_system(system)!
     digest: pkg_sha256_hex(compressed)
     url: "{endpoint}/index-v1/{revision}/{system}/{digest}.json.zst"
     Ok(

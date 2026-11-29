@@ -58,59 +58,59 @@ NixDerivation: struct {
         ^cursor: NixATermCursor{bytes: aterm.bytes(), position: "Derive(".bytes().len()}
 
         ^outputs: [String:NixDerivationOutput]{}
-        if cursor.list_open() {
+        if cursor.list_open()! {
             loop {
-                cursor.consume("(")
-                name: cursor.raw_string()
-                cursor.consume(",")
-                path: cursor.raw_string()
-                cursor.consume(",")
-                method_algo: cursor.raw_string()
-                cursor.consume(",")
-                hash_hex: cursor.raw_string()
-                cursor.consume(")")
+                cursor.consume("(")!
+                name: cursor.raw_string()!
+                cursor.consume(",")!
+                path: cursor.raw_string()!
+                cursor.consume(",")!
+                method_algo: cursor.raw_string()!
+                cursor.consume(",")!
+                hash_hex: cursor.raw_string()!
+                cursor.consume(")")!
                 outputs[name] = NixDerivationOutput{name: name.copy(), path: path, method_algo: method_algo, hash_hex: hash_hex}
-                if !cursor.list_next() -> break
+                if !cursor.list_next()! -> break
             }
         }
-        cursor.consume(",")
+        cursor.consume(",")!
 
         ^input_drvs: [NixInputDrv]{}
-        if cursor.list_open() {
+        if cursor.list_open()! {
             loop {
-                cursor.consume("(")
-                path: cursor.raw_string()
-                cursor.consume(",")
+                cursor.consume("(")!
+                path: cursor.raw_string()!
+                cursor.consume(",")!
                 if (cursor.peek() ?? "") == "(" {
                     return Err(NixError.DrvUnsupported("dynamic derivation input childMap (xp-dyn-drv)"))
                 }
-                input_drvs.push(NixInputDrv{path: path, outputs: nixeval_sorted_unique(cursor.raw_strings())})
-                cursor.consume(")")
-                if !cursor.list_next() -> break
+                input_drvs.push(NixInputDrv{path: path, outputs: nixeval_sorted_unique(cursor.raw_strings()!)})
+                cursor.consume(")")!
+                if !cursor.list_next()! -> break
             }
         }
-        cursor.consume(",")
-        input_srcs: nixeval_sorted_unique(cursor.raw_strings())
-        cursor.consume(",")
-        platform: cursor.raw_string()
-        cursor.consume(",")
-        builder: cursor.escaped_string()
-        cursor.consume(",")
-        args: cursor.escaped_strings()
-        cursor.consume(",")
+        cursor.consume(",")!
+        input_srcs: nixeval_sorted_unique(cursor.raw_strings()!)
+        cursor.consume(",")!
+        platform: cursor.raw_string()!
+        cursor.consume(",")!
+        builder: cursor.escaped_string()!
+        cursor.consume(",")!
+        args: cursor.escaped_strings()!
+        cursor.consume(",")!
         ^env: [String:String]{}
-        if cursor.list_open() {
+        if cursor.list_open()! {
             loop {
-                cursor.consume("(")
-                key: cursor.escaped_string()
-                cursor.consume(",")
-                value: cursor.escaped_string()
-                cursor.consume(")")
+                cursor.consume("(")!
+                key: cursor.escaped_string()!
+                cursor.consume(",")!
+                value: cursor.escaped_string()!
+                cursor.consume(")")!
                 env[key] = value
-                if !cursor.list_next() -> break
+                if !cursor.list_next()! -> break
             }
         }
-        cursor.consume(")")
+        cursor.consume(")")!
 
         // Store-path order matches Nix's map iteration for a byte-exact encode.
         input_drvs.sort_by(fn(input) { input.path })
@@ -175,18 +175,18 @@ nix_aterm_raw: fn(text: String) -> String Never! { "\"{text}\"" }
 // Escaped ATerm string (Nix `printString`): `\\`, `\"`, `\n`, `\r`, `\t`.
 nix_aterm_escaped: fn(text: String) -> String Never! {
     ^out: [U8]{}
-    nixeval_push_byte(out, 34)
+    nixeval_push_byte(^out, 34)
     loop byte in text.bytes() {
         if (Int{byte}) == {
-            34 -> nixeval_push_text(out, "\\\"")
-            92 -> nixeval_push_text(out, "\\\\")
-            10 -> nixeval_push_text(out, "\\n")
-            13 -> nixeval_push_text(out, "\\r")
-            9 -> nixeval_push_text(out, "\\t")
+            34 -> nixeval_push_text(^out, "\\\"")
+            92 -> nixeval_push_text(^out, "\\\\")
+            10 -> nixeval_push_text(^out, "\\n")
+            13 -> nixeval_push_text(^out, "\\r")
+            9 -> nixeval_push_text(^out, "\\t")
             else -> out.push(byte)
         }
     }
-    nixeval_push_byte(out, 34)
+    nixeval_push_byte(^out, 34)
     String.from_bytes(out) !! panic("escaping keeps UTF-8 text UTF-8")
 }
 
@@ -222,7 +222,7 @@ NixATermCursor: struct {
     }
 
     raw_string: fn(^self) -> String NixError! {
-        self.consume("\"")
+        self.consume("\"")!
         start: self.position
         loop self.position < self.bytes.len() {
             if (Int{self.bytes[self.position]}) == 34 {
@@ -236,7 +236,7 @@ NixATermCursor: struct {
     }
 
     escaped_string: fn(^self) -> String NixError! {
-        self.consume("\"")
+        self.consume("\"")!
         ^out: [U8]{}
         loop self.position < self.bytes.len() {
             scalar: self.bump() ?? return Err(NixError.DrvParse("unterminated escaped string"))
@@ -245,13 +245,13 @@ NixATermCursor: struct {
                 "\\" -> {
                     escaped: self.bump() ?? return Err(NixError.DrvParse("truncated escape"))
                     if escaped == {
-                        "n" -> nixeval_push_byte(out, 10)
-                        "r" -> nixeval_push_byte(out, 13)
-                        "t" -> nixeval_push_byte(out, 9)
-                        else -> nixeval_push_text(out, escaped)
+                        "n" -> nixeval_push_byte(^out, 10)
+                        "r" -> nixeval_push_byte(^out, 13)
+                        "t" -> nixeval_push_byte(^out, 9)
+                        else -> nixeval_push_text(^out, escaped)
                     }
                 }
-                else -> nixeval_push_text(out, scalar)
+                else -> nixeval_push_text(^out, scalar)
             }
         }
         Err(NixError.DrvParse("unterminated escaped string"))
@@ -259,7 +259,7 @@ NixATermCursor: struct {
 
     // Consume `[`; true when list items follow, false after an empty `[]`.
     list_open: fn(^self) -> Bool NixError! {
-        self.consume("[")
+        self.consume("[")!
         if (self.peek() ?? "") == "]" {
             self.position += 1
             return Ok(false)
@@ -286,10 +286,10 @@ NixATermCursor: struct {
 
     raw_strings: fn(^self) -> [String] NixError! {
         ^items: [String]{}
-        if self.list_open() {
+        if self.list_open()! {
             loop {
-                items.push(self.raw_string())
-                if !self.list_next() -> break
+                items.push(self.raw_string()!)
+                if !self.list_next()! -> break
             }
         }
         Ok(items)
@@ -297,10 +297,10 @@ NixATermCursor: struct {
 
     escaped_strings: fn(^self) -> [String] NixError! {
         ^items: [String]{}
-        if self.list_open() {
+        if self.list_open()! {
             loop {
-                items.push(self.escaped_string())
-                if !self.list_next() -> break
+                items.push(self.escaped_string()!)
+                if !self.list_next()! -> break
             }
         }
         Ok(items)

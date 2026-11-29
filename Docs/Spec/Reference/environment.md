@@ -36,7 +36,7 @@ one exists instead of adding another spelling for the same job.
 <!-- BEGIN GENERATED ENVIRONMENT VARIABLES: User (Tools/Agent/EnvironmentRows.jet; edit Compiler/JetFoundation/Source/Registry/EnvironmentVariables.jet) -->
 | Variable | Accepted value | Effect |
 | --- | --- | --- |
-| `JETPACK_BIN` | executable path | Names the `jetpack` engine that `jet`'s engine verbs (`fetch`, `add`, `env`, `trust`, …) run. The lookup order is `JETPACK_BIN`, then the `jetpack` beside the running `jet`, then `PATH`; a `JETPACK_BIN` that names no executable file refuses with Jet.MissingEngine instead of falling through. `jet test --jetpack=<path>` (the `jetpack` test setting) sets it for every corpus row it runs, which otherwise get the engine this order finds for the jet under test. The name predates the `JET_<AREA>_<SETTING>` convention; it matches the `JETPACK_BIN` that Jetpack's process claims already use. |
+| `JETPACK_BIN` | executable path | Names the `jetpack` engine that `jet`'s engine verbs (`fetch`, `add`, `env`, `trust`, …) run. The lookup order is `JETPACK_BIN`, then the `jetpack` beside the running `jet`, then `PATH`; a `JETPACK_BIN` that names no executable file refuses with Jet.MissingEngine instead of falling through. `jet test --jetpack <path>` (the `jetpack` test setting) sets it for every corpus row it runs, which otherwise get the engine this order finds for the jet under test. The name predates the `JET_<AREA>_<SETTING>` convention; it matches the `JETPACK_BIN` that Jetpack's process claims already use. |
 | `JETPACK_DENY_NETWORK` | any non-empty value | Keeps `jetpack` off the network: a provider fetch, a source-channel refresh, a toolchain update or a pinned-bubblewrap download fails as offline instead. |
 | `JETPACK_HANGAR_MAX_BYTES` | positive byte count | The Hangar's largest size (128 GiB when unset). It wins over the Hangar's `config/hangar-max-bytes`. |
 | `JETPACK_NIX_FALLBACK_BIN` | executable path | Names the Nix a local Nix fallback runs, instead of the one on `PATH`. |
@@ -51,14 +51,14 @@ one exists instead of adding another spelling for the same job.
 | `JET_CC_PACK_URL` | `https://` or `file://` URL | Names where `jet cc` and `jet env fetch-toolchain` fetch this jet's C toolchain pack when it is neither in the Hangar nor beside jet, instead of the jet release. The pack must still hash to the SHA-256 jet embeds; a `file://` pack is a local copy and works offline. |
 | `JET_ENV_DISABLE` | any non-empty value | The escape for `jet env hook`; suppresses automatic activation in the current shell and drops environment that hook already activated. |
 | `JET_FFI_CACHE_DIR` | path | Overrides the hidden Rust FFI bridge cache directory. |
-| `JET_FUZZ_ITERATIONS` | positive integer | Sets the generated fuzz-case limit: the cases each property test runs (200 when unset). `jet test --grade=generated --iterations=<n>` sets it on the test harness (1000 when `--iterations` is unset). |
+| `JET_FUZZ_ITERATIONS` | positive integer | Sets the generated fuzz-case limit: the cases each property test runs (200 when unset). `jet test --grade generated --iterations <n>` sets it on the test harness (1000 when `--iterations` is unset). |
 | `JET_HELP_SHELL_PREFILL` | any value | Set by the `jet env hook` and branded-shell widgets (bare `jet`, Alt-?) when they run bare `jet` with stdout captured: the command picker still opens while stdin and stderr are a terminal, and prints the picked command line on stdout for the shell to put in its edit buffer, never running it. Unset, a picked line is only named on stderr. |
 | `JET_INSPECT` | `1` | Turns on a release deployment's devtools inspection. |
 | `JET_INSPECT_ALLOWLIST` | comma-separated networks | The networks (at most 64) a release deployment's devtools inspection answers. |
 | `JET_INSPECT_TOKEN` | token | The token a release deployment's devtools inspection requires. |
 | `JET_KEYS_DIR` | path | Overrides the signing-key directory used by publishing and secrets tooling. |
 | `JET_PACKAGE_STORE_DIR` | path | Overrides the package-store directory. |
-| `JET_PROP_SEED` | integer from 0 to 2^63-1 | Replays a property-test run with the seed its failure report printed. `jet test --grade=generated --seed=<n>` sets it on the test harness (the fixed 0 when `--seed` is unset and the caller sets none). `jet prove` runs every property from this seed, else from one derived from the program's inputs, and names it in each property row as `effectiveSeed`. |
+| `JET_PROP_SEED` | integer from 0 to 2^63-1 | Replays a property-test run with the seed its failure report printed. `jet test --grade generated --seed <n>` sets it on the test harness (the fixed 0 when `--seed` is unset and the caller sets none). `jet prove` runs every property from this seed, else from one derived from the program's inputs, and names it in each property row as `effectiveSeed`. |
 | `JET_REGISTRY_*` | URL, or `true` | `JET_REGISTRY_<NAME>_URL` names the endpoint of the registry `<name>` (in lowercase); `JET_REGISTRY_<NAME>_MIRROR=true` marks that registry a mirror. No Git that `jetpack` runs sees a `JET_REGISTRY_` variable. |
 | `JET_REGISTRY_CACHE_DIR` | path | Overrides the local registry-index cache. |
 | `JET_REGISTRY_NAME` | registry name | Selects the named registry used by Jetpack doctor checks. |
@@ -70,7 +70,7 @@ one exists instead of adding another spelling for the same job.
 | `JET_ROOT` | path | Overrides the installed Jet runtime-data root. |
 | `JET_SCHEDULER_THREADS` | positive integer | Sets the generated program's scheduler worker count. |
 | `JET_TARGET` | target triple | The target an environment's task facts, its entry receipt and a foreign bridge record, instead of the host's. |
-| `JET_TEST_BROWSERS` | engines, comma-separated | Selects the engines browser tests open, instead of browser-tests.conf's `browsers`; prefer `jet test --browser`. |
+| `JET_TEST_BROWSERS` | engines, comma-separated | Selects the engines browser tests open, instead of browser-tests.conf's `browsers`; prefer `jet test --browser-engines`. |
 | `JET_TEST_BROWSER_UI` | `1` | Records every browser test attempt with its page payloads and writes the report.html viewer beside the report; prefer `jet test --browser-ui`. |
 | `JET_TEST_FILTER` | test-name substring | Selects generated `jet test` cases; prefer the corresponding CLI flag. |
 | `JET_TEST_REPORTER` | `text`, `json` or `html` | Selects the browser test report format, instead of browser-tests.conf's `reporter`; prefer `jet test --browser-reporter`. |
@@ -93,26 +93,31 @@ section says), then its variable, then its
 flag typed on the command line: each replaces the one before. A relative path
 in a settings file is under that file's directory. A repeated flag
 adds its values within the one place that wins. A boolean variable is on with
-`1` or `true` and off with any other value; a boolean flag is on bare or with
-`=true`, off with `=off` or `=false`. A list variable separates its values with
-commas. `jet env vars` lists every control with its value and the source that
-set it, and `jet env vars --command=build -- --trace` shows them as that
-command line would see them; `--json` writes them as the `env.vars` status
+`1` or `true` and off with any other value; a boolean flag is on bare
+(`--trace`) and off with its `--no-` form (`--no-trace`), and a flag's value is
+always the next word (`--trace-file out.json`), never joined with `=`. A
+control and the value flag of it (`--trace` and `--trace-file`) are one
+setting: one place that sets it two ways (`--no-trace --trace-file out.json`,
+or `JET_TRACE=0` with `JET_TRACE_FILE`) is refused with E2104. A list variable
+separates its values with commas. `jet env vars` lists every control with its
+value and the source that set it, and `jet env vars --command build -- --trace`
+shows them as that command line would see them; `--json` writes them as the `env.vars` status
 object. A URL's user and password never appear in that list.
 
 | Flag | Variable | Commands | Accepted value | Effect |
 | --- | --- | --- | --- | --- |
-| `--keep-going` | `JET_KEEP_GOING` | build, run, check, test, emit | boolean | Goes on past the first failure through every phase, and reports every failure (on by default; pass `--keep-going=off` or set `<command>.keep_going = false` to stop at the first failing phase). |
-| `--keep-going-report=PATH` | `JET_KEEP_GOING_REPORT` | build, run, check, test, emit | path | Writes the `--keep-going` failure census, one TSV row per failure, to PATH. |
-| `--keep-going-skip=ITEM` | `JET_KEEP_GOING_SKIP` | build, run, check, test, emit | list | Leaves ITEM out of the `--keep-going` collector. |
-| `--trace[=FILE]` | `JET_TRACE_FILE` | build, run, check, test, emit | bare, `off`, or a path | Streams the compiler's phases and progress to stderr, or to FILE (each `%p` in it this process's id); `off` streams nothing. |
-| `--trace-detail=DETAIL` | `JET_TRACE_DETAIL` | build, run, check, test, emit | `phases` or `functions` | Says what the trace shows: the phases, or each function as well. |
-| `--phase-counters` | `JET_PHASE_COUNTERS` | build, run, check, test, emit | boolean | Also prints each trace counter on stderr. |
-| `--opt-dump=FUNCTION` | `JET_OPT_DUMP` | build, run, test, inspect decisions | list of function names | Prints the slot IR of each named function before and after the optimizer's passes, at O0 (the inline Int facts only), O1 and O2. |
-| `--opt-disable=PASS` | `JET_OPT_DISABLE` | build, run, test, inspect decisions | list of optimizer pass names | Skips the named optimizer passes; any other name is refused with the list of passes. |
-| `--opt-verify` | `JET_OPT_VERIFY` | build, run, test, inspect decisions | boolean | Checks each function with IR Lint after every optimizer pass. |
-| `--opt-ssa-stress` | `JET_OPT_SSA_STRESS` | build, run, test, inspect decisions | boolean | Moves every SSA value out of SSA through a fresh slot. |
-| `--memory-ledger=PATH` | `JET_MEMORY_LEDGER` | audit memory, fix memory | path | Reads the memory ledger at PATH. |
+| `--[no-]keep-going` | `JET_KEEP_GOING` | build, run, check, test, emit | boolean | Goes on past the first failure through every phase, and reports every failure (on by default; pass `--no-keep-going` or set `<command>.keep_going = false` to stop at the first failing phase). |
+| `--keep-going-report PATH` | `JET_KEEP_GOING_REPORT` | build, run, check, test, emit | path | Writes the `--keep-going` failure census, one TSV row per failure, to PATH. |
+| `--keep-going-skip ITEM` | `JET_KEEP_GOING_SKIP` | build, run, check, test, emit | list | Leaves ITEM out of the `--keep-going` collector. |
+| `--[no-]trace` | `JET_TRACE` | build, run, check, test, emit | boolean | Streams the compiler's phases and progress to stderr; `--no-trace` streams nothing. |
+| `--trace-file FILE` | `JET_TRACE_FILE` | build, run, check, test, emit | path | Streams the compiler trace to FILE instead of stderr (each `%p` in it this process's id; `-` is stderr). |
+| `--trace-detail DETAIL` | `JET_TRACE_DETAIL` | build, run, check, test, emit | `phases` or `functions` | Says what the trace shows: the phases, or each function as well. |
+| `--[no-]phase-counters` | `JET_PHASE_COUNTERS` | build, run, check, test, emit | boolean | Also prints each trace counter on stderr. |
+| `--opt-dump FUNCTION` | `JET_OPT_DUMP` | build, run, test, inspect decisions | list of function names | Prints the slot IR of each named function before and after the optimizer's passes, at O0 (the inline Int facts only), O1 and O2. |
+| `--opt-disable PASS` | `JET_OPT_DISABLE` | build, run, test, inspect decisions | list of optimizer pass names | Skips the named optimizer passes; any other name is refused with the list of passes. |
+| `--[no-]opt-verify` | `JET_OPT_VERIFY` | build, run, test, inspect decisions | boolean | Checks each function with IR Lint after every optimizer pass. |
+| `--[no-]opt-ssa-stress` | `JET_OPT_SSA_STRESS` | build, run, test, inspect decisions | boolean | Moves every SSA value out of SSA through a fresh slot. |
+| `--memory-ledger PATH` | `JET_MEMORY_LEDGER` | audit memory, fix memory | path | Reads the memory ledger at PATH. |
 
 ## Maintainer and CI controls
 
@@ -162,7 +167,7 @@ object. A URL's user and password never appear in that list.
 | `JET_ORCHESTRATOR_DIR` | path | The directory the orchestrator's batch tools (`Batch10.jet`, `Integrate10.jet`, `StreamB10.jet`) run `Integrate10.jet` from. Unset, the running tool's own directory. |
 | `JET_PERF_MAP` | `1` | **Internal** profiling aid for `jet run` and `jet dev`: before a program runs from memory, jet writes `/tmp/perf-<pid>.map` from its image's symbol table, so `perf report` shows its function names (`Compiler/JetBackend/Source/Image/Loader.jet`, `x64_image_perf_map`). Unset, nothing is written. |
 | `JET_PROFILE_OUT` | path | The directory the live compiler profile (`Tools/Perf/JetcProfile/Live`) writes its `jet perf attach` trace and view to. Unset, `$JET_SCRATCH_ROOT/sol/SolJetcProfile/jetc-<pid>-<time>`. |
-| `JET_READ_SCOPE` | comma-separated paths | **Set by jet** for a program that `jet run --allow='FS.Read("<path>")'`, or the same right in its package's `authority.allow` row, confines to reading those paths: a read the confinement refuses fails with `PermissionDenied`, and its cause names Jet.ApplicationAuthorityDenied and these paths (`Compiler/JetRuntime/Source/CompilerFS.jet`). Setting it yourself confines nothing; it only changes that wording. |
+| `JET_READ_SCOPE` | comma-separated paths | **Set by jet** for a program that `jet run --allow 'FS.Read("<path>")'`, or the same right in its package's `authority.allow` row, confines to reading those paths: a read the confinement refuses fails with `PermissionDenied`, and its cause names Jet.ApplicationAuthorityDenied and these paths (`Compiler/JetRuntime/Source/CompilerFS.jet`). Setting it yourself confines nothing; it only changes that wording. |
 | `JET_RECHECK_VERIFY` | `1` | **Internal** compiler test switch: each body comptime pass that lands its local values in the bodies holding them, instead of checking the whole program again (`Compiler/JetSema/Source/Sema/Comptime/LocalSplice.jet`), also checks the whole program again, and any difference between the two results stops the compile as an internal compiler problem that names the first differing rows. |
 | `JET_RELEASE_LOCK_HELD` | `1` | **Set by** `Tools/Release/Admit.jet` for the run it starts in the release slot, which inherits its release lock. |
 | `JET_RELEASE_SLOT` | empty | Set empty, `Tools/Release/Admit.jet` runs the gate in place instead of again under `Tools/Agent/Chain.jet slot --release`. |
@@ -324,8 +329,8 @@ the text before it.
 | `JET_RECEIPT_DIGEST` | `Compiler/JetRuntime/Source/ReceiptSections.jet` | The digest of the receipt a program's receipt sections extend. |
 | `JET_RECEIPT_DIR` | `Compiler/JetRuntime/Source/ReceiptSections.jet` | The directory a program's receipt sections are written to. |
 | `JET_RECEIPT_WITNESS` | `Jetpack/TrustRoot/Source/CacheReceipts.jet` | The witness new cache receipts record; without it, `ci` under CI, else the local account. |
-| `JET_RECORD` | `Compiler/JetRuntime/Source/RecordReplay.jet` | The file `jet run --record=NAME` and `jet debug --record=NAME` have their program write its sync-order log to at exit: every synchronization in the order the run made them (a spawn, a join, a Shared permit, a channel operation, a select's arm, a print) and each input's value (a clock read, entropy, an environment value), for `jet debug --replay=NAME`. |
-| `JET_REPLAY` | `Compiler/JetRuntime/Source/RecordReplay.jet` | The recording `jet debug --replay=NAME` has its program replay: each task waits for the recorded turn of each of its synchronizations and reads the recorded inputs, and the first synchronization that differs from the recording stops the program with where it diverged. |
+| `JET_RECORD` | `Compiler/JetRuntime/Source/RecordReplay.jet` | The file `jet run --record NAME` and `jet debug --record NAME` have their program write its sync-order log to at exit: every synchronization in the order the run made them (a spawn, a join, a Shared permit, a channel operation, a select's arm, a print) and each input's value (a clock read, entropy, an environment value), for `jet debug --replay NAME`. |
+| `JET_REPLAY` | `Compiler/JetRuntime/Source/RecordReplay.jet` | The recording `jet debug --replay NAME` has its program replay: each task waits for the recorded turn of each of its synchronizations and reads the recorded inputs, and the first synchronization that differs from the recording stops the program with where it diverged. |
 | `JET_RUN_JSON` | `Compiler/JetRuntime/Source/JourneyTLS.jet` | Set to `1` for the program a `jet run --json` or `jet dev --json` launches: an unhandled failure the entry returns is reported as one `jet.err/v1` line on stderr, with its origin and each hop's file, line and column. |
 | `JET_RUST_MUSL_AR` | `Compiler/JetCLI/Source/CLI/RustForeign.jet` | The archiver of Rust foreign builds against musl. |
 | `JET_RUST_MUSL_LINKER` | `Compiler/JetCLI/Source/CLI/RustForeign.jet` | The linker of Rust foreign builds against musl. |

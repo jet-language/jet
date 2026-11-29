@@ -155,7 +155,7 @@ JetCLIPlan: enum {
 }
 
 // The compiler session modes dispatched by `JetCLIPlan.Session`:
-// `--listen=-` over stdio, `jet self lsp --serve`, and `jet dev --serve`.
+// `--listen -` over stdio, `jet self lsp --serve`, and `jet dev --serve`.
 JetCLISessionMode: enum {
     Listen(verb: String),
     LSPServe,
@@ -275,7 +275,7 @@ SEMA_OUTPUT_INTENT_COUNT: #run effect_vocabulary_view_count("Compiler/JetSema/So
 // accessibility lints, the cognitive-complexity view or the hidden-cost lints
 // of the entry (`jet_cli_lint_reports`, `run_lint_a11y`,
 // `run_lint_complexity`, `run_lint_cost`); `category` is `report`,
-// `a11y`, `complexity` or `cost`, `raw` is the jet argv (`--max=N`),
+// `a11y`, `complexity` or `cost`, `raw` is the jet argv (`--max N`),
 // `notice` is resolution's stderr.
 // `jet fmt [paths…] [-] [-- paths…]`.
 // `jet fmt --lang <language>`: the environment formatter over staged files;
@@ -344,7 +344,7 @@ SEMA_OUTPUT_INTENT_COUNT: #run effect_vocabulary_view_count("Compiler/JetSema/So
 // `preload` is its first positional, `options` what the session fixes
 // when it starts.
 // `jet self lsp` (LSP.jet): the language server over stdin and stdout.
-// `jet __jet_repl_run_stdin --session=<nonce>` (Repl.jet): the private
+// `jet __jet_repl_run_stdin --session <nonce>` (Repl.jet): the private
 // child that runs one REPL turn's binary; never in help.
 // `jet eval <expression>` (Repl.jet): one REPL turn.
 // `jet prove TARGET [--lens L]... [--capture | --capture-sensitive |
@@ -487,101 +487,6 @@ PACKAGE_DEPENDENCY_COMMAND_COUNT: #run effect_vocabulary_list_view_count("Jetpac
 
 PACKAGE_DEPENDENCY_OUTPUT_FLAG_COUNT: #run effect_vocabulary_list_view_count("Jetpack/CLI/Source/Hosts/PackageDependencyHost.jet", effect_vocabulary_list_strings("Jetpack/CLI/Source/Hosts/PackageDependencyHost.jet", embed_file("toolchain:Jetpack/CLI/Source/Hosts/PackageDependencyHost.jet"), "PACKAGE_DEPENDENCY_OUTPUT_FLAGS"), "PACKAGE_DEPENDENCY_OUTPUT_FLAGS", CLI_GLOBAL_FLAGS, "CLI_GLOBAL_FLAGS", [String]{"-q", "--verbose", "-v"})
 
-// Flags whose value is the next argv word.
-JET_CLI_SEPARATE_VALUE_FLAGS: [String]{
-    "-p",
-    "--fixtures",
-    "--env",
-    "--preset",
-    "--set",
-    "--builder",
-    "--out",
-    "--output",
-    "--profile",
-    "--target",
-    "--endpoint",
-    "--channel",
-    "--platform",
-    "--trust-key",
-    "--gate",
-    "--allow",
-    "--deny",
-    "--scope",
-    "--live",
-    "--attach",
-    "--replay",
-    "--project",
-    "--console-ttl",
-    "--app",
-    "--share",
-    "--token",
-    "--base-receipt",
-    "--receipt",
-    "--head-receipt",
-    "--after-receipt",
-    "--canvas-host",
-    "--canvas-port",
-    "--canvas-transport",
-    "--canvas-authority",
-    "--where",
-    "--capture",
-    "--browser",
-    "--browser-retries",
-    "--browser-reporter",
-    "--filter",
-    "--shuffle",
-    "--verify",
-    "--template",
-    "--path",
-    "--route",
-    "--up",
-    "--sql",
-    "--sort",
-    "--threads",
-    "--listen",
-    "--session",
-    "--fn",
-    "--symbol",
-    "-o",
-    "--markers",
-    "--edition",
-    "--break",
-    "--stdin",
-    "--do",
-    "--file",
-}
-
-// `--name=value` spellings that never become positional words.
-JET_CLI_VALUE_PREFIXES: [String]{
-    "--verify=",
-    "--out=",
-    "--output=",
-    "--where=",
-    "--capture=",
-    "--endpoint=",
-    "--channel=",
-    "--platform=",
-    "--trust-key=",
-    "--set=",
-    "--scope=",
-    "--kind=",
-    "--live=",
-    "--replay=",
-    "--target=",
-    "--app=",
-    "--share=",
-    "--token=",
-    "--canvas-host=",
-    "--canvas-port=",
-    "--canvas-transport=",
-    "--canvas-authority=",
-    "--threads=",
-    "--fn=",
-    "--symbol=",
-    "--markers=",
-    "--edition=",
-}
-
 // Flags an external formatter accepts with `jet fmt --lang`: the ones the
 // environment run takes unchanged (Host.jet), then the three that pick the
 // environment and take a value. Only `--` flags reach this check, so the
@@ -716,25 +621,30 @@ jet_cli_debug_quote: fn(value: String) -> String Never! {
     "\"{value.replace("\\", "\\\\").replace("\"", "\\\"")}\""
 }
 
-// The value of `--flag=value` or `--flag value`.
+// The value of `--flag value` among `items` before `--`: the word after the
+// last `flag`. The word after any value flag is its value, never a flag.
 jet_cli_option_value: fn(items: [String], flag: String) -> String? Never! {
+    ^found: String?{None}
+    ^value_next: false
     loop (index, item) in items {
-        if item.starts_with("{flag}=") -> return Val(item.slice(flag.len() + 1..<item.len()))
-        if item == flag {
-            if index + 1 < items.len() -> return Val(items[index + 1])
-            return None
+        if value_next {
+            value_next = false
+            skip
         }
+        if item == "--" -> break
+        if item == flag {
+            found = if index + 1 < items.len() -> String?{Val(items[index + 1])} else -> String?{None}
+            value_next = true
+            skip
+        }
+        value_next = jet_cli_value_flag(item)
     }
-    None
+    found
 }
 
 // The `jet help --sort` value; "frequency" when no order is asked for.
 jet_cli_help_order: fn(jet_argv: [String]) -> String Never! {
-    ^asked: false
-    loop item in jet_argv {
-        if item == "--sort" || item.starts_with("--sort=") -> asked = true
-    }
-    if !asked -> return "frequency"
+    if !jet_argv.contains("--sort") -> return "frequency"
     jet_cli_option_value(jet_argv, "--sort") ?? ""
 }
 
@@ -754,15 +664,10 @@ jet_cli_positionals: fn(jet_argv: [String]) -> [String] Never! {
             skip_next = false
             skip
         }
-        if JET_CLI_SEPARATE_VALUE_FLAGS.contains(argument) {
+        if jet_cli_value_flag(argument) {
             skip_next = true
             skip
         }
-        ^prefixed: false
-        loop prefix in JET_CLI_VALUE_PREFIXES {
-            if argument.starts_with(prefix) -> prefixed = true
-        }
-        if prefixed -> skip
         // `jet explain ->`: a syntax token that starts with `-` stays a query.
         explain_token: explain && argument.starts_with("-") && !argument.starts_with("--") && argument != "-"
         if argument == "-" || !argument.starts_with("-") || explain_token {
@@ -772,87 +677,104 @@ jet_cli_positionals: fn(jet_argv: [String]) -> [String] Never! {
     positionals
 }
 
+// The registry name of a flag word: `--small` for `--no-small`, else the
+// word.
+jet_cli_flag_name: fn(word: String) -> String Never! {
+    spec: jet_cli_flag_spec(word) ?? return word.copy()  // copy: the command line keeps its word.
+    spec.long.copy()  // copy: the registry keeps its row.
+}
+
+// The front door's check of every flag word in the jet-owned words `owned`:
+// E2102 for a spelling jet retired (jet_cli_retired_flag), `--flag=value`
+// among them; E2104 for a value flag with no word after it, and for two flags
+// that set one setting two ways (jet_cli_flag_conflict_refusal). The word
+// after a value flag is its value, never a flag. The check stops at the job
+// name of `jet <job> …`, whose later words are the job's, and leaves a
+// syntax token `jet explain` reads (`->`, `-=`) to it.
+jet_cli_flag_words_refusal: fn(owned: [String], color: Bool) -[FS]> JetCLIPlan? Never! {
+    ^command: ""
+    ^value_of: ""
+    ^flags: [String]{}
+    loop word in owned {
+        if value_of != "" {
+            value_of = ""
+            skip
+        }
+        if !word.starts_with("-") || word == "-" {
+            if command != "" -> skip
+            command = word.copy()  // copy: the command line keeps its word.
+            if !jet_cli_is_builtin(word) && !jet_cli_looks_like_source(word) -> break
+            skip
+        }
+        if command == "explain" && !word.starts_with("--") -> skip
+        if jet_cli_retired_flag(word, command) == .Val(replacement) {
+            return Val(jet_cli_fail("E2102", "`{word}` is not how jet writes this flag", "jet writes every flag one way, with its value as the next word (`--flag value`), so a command line, a settings file and the help read alike", "write `{replacement}`", color, JET_DRIVER_EXIT_USAGE))
+        }
+        flags.push(word.copy())  // copy: the command line keeps its word.
+        if jet_cli_value_flag(word) -> value_of = word.copy()  // copy: the command line keeps its word.
+    }
+    if value_of != "" {
+        return Val(jet_cli_fail("E2104", "`{value_of}` needs a value", jet_cli_why("E2104"), "write the value as the next word: `{value_of} VALUE`", color, JET_DRIVER_EXIT_USAGE))
+    }
+    jet_cli_flag_conflict_refusal(flags, color)
+}
+
+// E2104 for two flags among `words` that set one setting two ways
+// (jet_cli_flag_conflict).
+jet_cli_flag_conflict_refusal: fn(words: [String], color: Bool) -> JetCLIPlan? Never! {
+    pair: jet_cli_flag_conflict(words) ?? return None
+    Val(jet_cli_fail("E2104", "`{pair.first}` and `{pair.second}` set one setting two ways", jet_cli_why("E2104"), "keep one of `{pair.first}` and `{pair.second}`", color, JET_DRIVER_EXIT_USAGE))
+}
+
 // `check_flags`: the first flag no registry row has teaches E2102, a `--flag`
 // and a single-dash word alike. The first registered flag whose own registry
 // row scopes it to other commands (`--canvas` is dev's, `-o` cc's) is E2104.
 // A single-dash flag (`-A`, `-O1`) goes wherever jet accepts it. The word
-// after a separate-value flag is its value, never a flag.
+// after a value flag is its value, never a flag.
 jet_cli_check_flags: fn(jet_argv: [String], command: String, color: Bool) -> JetCLIPlan? Never! {
-    ^external_fmt: false
-    if command == "fmt" {
-        loop argument in jet_argv {
-            if argument == "--lang" || argument.starts_with("--lang=") -> external_fmt = true
-        }
-    }
+    external_fmt: command == "fmt" && jet_argv.contains("--lang")
     // `jet debug --build` and `jet emit --asm` run under the same build
     // options as `jet build`, so they accept build's flags too.
     emit_asm: command == "emit" && jet_argv.contains("--asm")
     also: if (command == "debug" && jet_argv.contains("--build")) || emit_asm -> "build" else -> command
     ^value_next: false
-    loop argument in jet_argv {
+    loop (index, argument) in jet_argv {
         if value_next {
             value_next = false
             skip
         }
-        if JET_CLI_SEPARATE_VALUE_FLAGS.contains(argument) -> value_next = true
+        value_next = jet_cli_value_flag(argument)
         if !argument.starts_with("-") || argument == "-" || argument == "--" -> skip
-        head: argument.split("=").to_list()[0]
-        if jet_cli_is_help_flag(head) -> skip
-        if command == "emit" && head == "--view" {
+        if jet_cli_is_help_flag(argument) -> skip
+        if command == "emit" && argument == "--view" {
             return Val(jet_cli_fail("E2104", "`--view` belongs to `jet inspect code`, not `jet emit`", "`jet emit --asm` always emits pre-link compiler assembly directly from source", "drop `--view` from `jet emit --asm`, or use `jet inspect code` for artifact views", color, JET_DRIVER_EXIT_USAGE))
         }
         if !argument.starts_with("--") {
-            if !jet_cli_is_known_flag(head) {
-                return Val(jet_cli_unknown_flag(head, command, color))
-            }
-            if jet_cli_flag_spec(head) == .Val(spec) {
-                if emit_asm && head == "-o" -> skip
+            if jet_cli_flag_spec(argument) == .Val(spec) {
+                if emit_asm && argument == "-o" -> skip
                 takers: jet_cli_flag_commands(spec.help) ?? skip
                 if !jet_cli_flag_takes(spec, command) && !jet_cli_flag_takes(spec, also) {
-                    return Val(jet_cli_misplaced_flag(head, command, takers, color))
-                }
-            }
-            skip
-        }
-        if external_fmt && JET_CLI_EXTERNAL_FMT_FLAGS.contains(head) -> skip
-        if jet_cli_flag_spec(head) == .Val(spec) {
-            emit_out: emit_asm && (head == "--out" || head == "--output")
-            if !(command == "run" && head == "--preview") && !emit_out && !jet_cli_flag_takes(spec, command) && !jet_cli_flag_takes(spec, also) {
-                return Val(jet_cli_misplaced_flag(head, command, jet_cli_flag_commands(spec.help) ?? [String]{}, color))
-            }
-            if jet_cli_control_of_flag(head) != None {
-                if jet_cli_control_refusal(argument, head, color) == .Val(refusal) {
-                    return Val(refusal)
+                    return Val(jet_cli_misplaced_flag(argument, command, takers, color))
                 }
                 skip
             }
-            if jet_cli_flag_value_refusal(argument, head, spec, color) == .Val(refusal) {
-                return Val(refusal)
+            return Val(jet_cli_unknown_flag(argument.split("=").to_list()[0], command, color))
+        }
+        if external_fmt && JET_CLI_EXTERNAL_FMT_FLAGS.contains(argument) -> skip
+        if jet_cli_flag_spec(argument) == .Val(spec) {
+            emit_out: emit_asm && (argument == "--out" || argument == "--output")
+            if !(command == "run" && argument == "--preview") && !emit_out && !jet_cli_flag_takes(spec, command) && !jet_cli_flag_takes(spec, also) {
+                return Val(jet_cli_misplaced_flag(argument, command, jet_cli_flag_commands(spec.help) ?? [String]{}, color))
             }
+            value: if index + 1 < jet_argv.len() -> String?{Val(jet_argv[index + 1])} else -> String?{None}
+            if jet_cli_control_refusal(spec.long, value, color) == .Val(refusal) -> return Val(refusal)
             skip
         }
+        head: argument.split("=").to_list()[0]
         if build_option_flag_refusal(head) == .Val(refusal) {
             return Val(jet_cli_fail("E2102", "`{head}` isn't a build option jet has", refusal.law, "drop `{head}`", color, JET_DRIVER_EXIT_USAGE))
         }
         return Val(jet_cli_unknown_flag(head, command, color))
-    }
-    None
-}
-
-// E2104 for a value written after a flag whose registry row takes none: a
-// Switch takes no `=value` (`--check=true`), and a Bool takes only `=true`
-// or `=false`. Never ignored, so a value cannot quietly turn a flag off.
-jet_cli_flag_value_refusal: fn(argument: String, head: String, spec: JetCLIFlagSpec, color: Bool) -> JetCLIPlan? Never! {
-    if argument == head -> return None
-    value: argument.slice(head.len() + 1..<argument.len())
-    if spec.value == {
-        .Switch -> return Val(jet_cli_fail("E2104", "`{head}` takes no value, but `{argument}` gives it one", jet_cli_why("E2104"), "write `{head}` alone", color, JET_DRIVER_EXIT_USAGE))
-        .Bool -> {
-            if value != "true" && value != "false" {
-                return Val(jet_cli_fail("E2104", "`{head}` takes `=true` or `=false`, not `={value}`", jet_cli_why("E2104"), "write `{head}` or `{head}=false`", color, JET_DRIVER_EXIT_USAGE))
-            }
-        }
-        .Value | .Optional | .Repeated -> {}
     }
     None
 }
@@ -1063,7 +985,7 @@ jet_cli_shorthand_file: fn(argv: [String]) -[FS]> Int? Never! {
             skip
         }
         if argument == "--" -> return None
-        if JET_CLI_SEPARATE_VALUE_FLAGS.contains(argument) {
+        if jet_cli_value_flag(argument) {
             skip_next = true
             skip
         }
@@ -1093,7 +1015,7 @@ jet_cli_eval_flag_at: fn(argv: [String]) -> Int? Never! {
             skip
         }
         if argument == "--" || !argument.starts_with("-") || argument == "-" -> return None
-        if JET_CLI_SEPARATE_VALUE_FLAGS.contains(argument) -> skip_next = true
+        if jet_cli_value_flag(argument) -> skip_next = true
     }
     None
 }
@@ -1114,7 +1036,7 @@ jet_cli_stdin_source_at: fn(argv: [String]) -> Int? Never! {
             return None
         }
         if argument.starts_with("-") {
-            if JET_CLI_SEPARATE_VALUE_FLAGS.contains(argument) -> skip_next = true
+            if jet_cli_value_flag(argument) -> skip_next = true
             skip
         }
         if command || argument != "run" -> return None
@@ -1142,7 +1064,7 @@ jet_cli_eval_code_at: fn(argv: [String]) -[FS]> {verb: Int, code: Int}? Never! {
         }
         if argument == "--" -> return None
         if argument.starts_with("-") && argument != "-" {
-            if JET_CLI_SEPARATE_VALUE_FLAGS.contains(argument) -> skip_next = true
+            if jet_cli_value_flag(argument) -> skip_next = true
             skip
         }
         if verb == .Val(at) {
@@ -1158,25 +1080,21 @@ jet_cli_eval_code_at: fn(argv: [String]) -[FS]> {verb: Int, code: Int}? Never! {
 // The commands that compile, and so take `--threads N`.
 JET_CLI_THREADS_COMMANDS: [String]{"build", "run", "check", "test", "dev", "inspect"}
 
-// `--threads N` (or `--threads=N`) before `--`: `None` when absent, else the
-// cap, or the usage error that names the flag.
+// `--threads N` before `--`: `None` when absent, else the cap, or the usage
+// error that names the flag.
 // `--jobs` and `-j`, the spelling other build tools use, are refused on the
 // compiling commands with a pointer to `--threads`; `jet jobs` is unchanged,
-// and `jet test --jobs=<n>` is its corpus pool's width (TestSettings.jet).
+// and `jet test --jobs <n>` is its corpus pool's width (TestSettings.jet).
 jet_cli_threads: fn(jet_argv: [String], command: String, color: Bool) -> JetCLIThreads Never! {
     compiling: JET_CLI_THREADS_COMMANDS.contains(command)
     loop (index, argument) in jet_argv {
-        jobs_flag: argument == "--jobs" || argument.starts_with("--jobs=") || argument == "-j" || (argument.starts_with("-j") && argument.len() > 2)
-        pool_width: command == "test" && argument.starts_with("--jobs=")
+        jobs_flag: argument == "--jobs" || argument == "-j" || (argument.starts_with("-j") && argument.len() > 2)
+        pool_width: command == "test" && argument == "--jobs"
         if compiling && jobs_flag && !pool_width {
-            return JetCLIThreads.Refused{plan: jet_cli_fail("E2102", "`{argument.split("=").to_list()[0]}` isn't a flag jet understands", "`jet jobs` runs your project's named jobs; the compiler's thread cap is `--threads`", "write `--threads N` to cap the compiler at N threads", color, JET_DRIVER_EXIT_USAGE)}
+            return JetCLIThreads.Refused{plan: jet_cli_fail("E2102", "`{argument}` isn't a flag jet understands", "`jet jobs` runs your project's named jobs; the compiler's thread cap is `--threads`", "write `--threads N` to cap the compiler at N threads", color, JET_DRIVER_EXIT_USAGE)}
         }
-        ^value: String?{None}
-        if argument.starts_with("--threads=") -> value = Val(argument.slice(10..<argument.len()))
-        if argument == "--threads" {
-            value = Val(if index + 1 < jet_argv.len() -> jet_argv[index + 1] else -> "")
-        }
-        text: value ?? skip
+        if argument != "--threads" -> skip
+        text: if index + 1 < jet_argv.len() -> jet_argv[index + 1] else -> ""
         if !compiling {
             return JetCLIThreads.Refused{plan: jet_cli_fail("E2104", "`--threads` is only valid with a command that compiles", jet_cli_why("E2104"), "use it with `jet build`, `run`, `check`, `test`, `dev`, or `inspect`", color, JET_DRIVER_EXIT_USAGE)}
         }
@@ -1197,12 +1115,12 @@ JetCLIThreads: enum {
 #Test("every jet test setting flag gets past the compiler's --jobs and -j refusal") {
     loop row in JET_TEST_SETTINGS {
         flag: test_setting_flag(row.name)
-        if jet_cli_threads_refused([String]{"test", "{flag}=1"}, "test") {
-            panic("`jet test {flag}=1` is refused as a thread cap")
+        if jet_cli_threads_refused([String]{"test", flag, "1"}, "test") {
+            panic("`jet test {flag} 1` is refused as a thread cap")
         }
     }
-    assert(jet_cli_threads_refused([String]{"build", "--jobs=2"}, "build"))
-    assert(jet_cli_threads_refused([String]{"test", "--jobs", "2"}, "test"))
+    assert(jet_cli_threads_refused([String]{"build", "--jobs", "2"}, "build"))
+    assert(!jet_cli_threads_refused([String]{"test", "--jobs", "2"}, "test"))
     assert(jet_cli_threads_refused([String]{"test", "-j4"}, "test"))
 }
 
@@ -1280,9 +1198,8 @@ jet_cli_check: fn(jet_argv: [String], args: [String], command: String, color: Bo
 // alias (Docs/reference/cli.md).
 jet_cli_jobs: fn(jet_argv: [String], args: [String], color: Bool, quiet: Bool, threads: Int?, json: Bool) -[FS, Env]> JetCLIPlan Never! {
     loop argument in jet_argv {
-        flag: argument.split("=").to_list()[0]
-        if flag == "--graph" || flag == "--status" || flag == "--explain" || flag == "--watch" {
-            return jet_cli_not_ported("jobs {flag}", color)
+        if argument == "--graph" || argument == "--status" || argument == "--explain" || argument == "--watch" || argument == "--no-watch" {
+            return jet_cli_not_ported("jobs {argument}", color)
         }
     }
     if args.len() > 1 {
@@ -1492,7 +1409,7 @@ jet_cli_check_profile: fn(jet_argv: [String], files: [String], sources: [String]
 // `<dir>/<member>`.
 jet_cli_doc: fn(jet_argv: [String], args: [String], color: Bool, quiet: Bool, json: Bool, check: Bool) -[FS, Env]> JetCLIPlan Never! {
     ^out: String?{None}
-    if jet_argv.any(fn(item) { item == "--out" || item.starts_with("--out=") }) {
+    if jet_argv.contains("--out") {
         written: jet_cli_option_value(jet_argv, "--out") ?? ""
         if written == "" || written.starts_with("-") {
             return jet_cli_fail("E2104", "`jet doc --out` needs a directory", jet_cli_why("E2104"), "name the directory for the pages: `jet doc --out docs`", color, JET_DRIVER_EXIT_USAGE)
@@ -1522,20 +1439,13 @@ JetCLITargetFlag: enum {
     Named(name: String),
 }
 
-// `--target` with no value, or with a flag where the value belongs.
+// `--target` with no value.
 
-// `parse_target_flag`: `--target=<v>` or `--target <v>`.
+// `parse_target_flag`: `--target <v>`.
 jet_cli_target_flag: fn(jet_argv: [String]) -> JetCLITargetFlag Never! {
     loop (index, argument) in jet_argv {
-        if argument.starts_with("--target=") {
-            value: argument.slice(9..<argument.len())
-            if value == "" -> return JetCLITargetFlag.Missing
-            return JetCLITargetFlag.Named{name: value}
-        }
         if argument == "--target" {
-            if index + 1 >= jet_argv.len() || jet_argv[index + 1].starts_with("-") {
-                return JetCLITargetFlag.Missing
-            }
+            if index + 1 >= jet_argv.len() || jet_argv[index + 1] == "" -> return JetCLITargetFlag.Missing
             return JetCLITargetFlag.Named{name: jet_argv[index + 1]}
         }
     }
@@ -1558,14 +1468,13 @@ jet_cli_option_flags_refusal: fn(jet_argv: [String], color: Bool) -> JetCLIPlan?
     None
 }
 
-// The selected build profile, "" for none: `--release` is `--profile=release`
+// The selected build profile, "" for none: `--release` is `--profile release`
 // and wins over another `--profile`.
 jet_cli_profile_name: fn(jet_argv: [String]) -> String Never! {
     ^profile: ""
     loop (index, argument) in jet_argv {
         if argument == "--" -> break
         if argument == "--release" -> return "release"
-        if argument.starts_with("--profile=") -> profile = argument.slice(10..<argument.len())
         if argument == "--profile" && index + 1 < jet_argv.len() -> profile = jet_argv[index + 1]
     }
     profile
@@ -1585,7 +1494,7 @@ jet_cli_checked_machine: fn(name: String) -> String? Never! {
 // for a host build.
 jet_cli_build_machine_refusal: fn(options: BuildOptions, color: Bool) -> JetDriverVerbOutput? Never! {
     if options.target_machine == "" -> return None
-    Val(jet_cli_not_ported_output("build --target={options.target_machine}", color))
+    Val(jet_cli_not_ported_output("build --target {options.target_machine}", color))
 }
 
 // The build options `command` compiles `file`
@@ -1689,7 +1598,7 @@ jet_cli_build_options: fn(jet_argv: [String], command: String, file: String, sou
     if os_web {
         written.insert(0, BuildOptionChoice{name: "optimize", value: build_options_value(build_options_stock("dev"), "optimize"), layer: BuildOptionLayer.Stock, written: "", site: "", pinned: false})
     }
-    // `jet build --target=<machine>` of a declared machine checks the program
+    // `jet build --target <machine>` of a declared machine checks the program
     // for that machine (BuildOptions.target_machine); the browser's machine,
     // `wasm.browser`, is the web build's.
     ^machine: ""
@@ -1723,7 +1632,7 @@ jet_cli_build_options: fn(jet_argv: [String], command: String, file: String, sou
     }
     // The partition report is a web build's: a native build has none to show.
     if command == "build" && !web && !flags.any(fn(flag) { flag.name == "os" && flag.value == "web" }) && jet_cli_flag_before_separator(jet_argv, "--explain-partition") {
-        return JetCLIBuildOptions.Refused{plan: jet_cli_fail("E2104", "`--explain-partition` requires `--target=web`", jet_cli_why("E2104"), "add `--target=web`, or drop `--explain-partition`", color, JET_DRIVER_EXIT_USAGE)}
+        return JetCLIBuildOptions.Refused{plan: jet_cli_fail("E2104", "`--explain-partition` requires `--target web`", jet_cli_why("E2104"), "add `--target web`, or drop `--explain-partition`", color, JET_DRIVER_EXIT_USAGE)}
     }
     if build_options_resolve(command, profile, written) == {
         .Refused(code, what, fix) -> JetCLIBuildOptions.Refused{plan: jet_cli_fail(code, what, jet_cli_why(code), fix, color, JET_DRIVER_EXIT_USAGE)}
@@ -1759,20 +1668,15 @@ JetCLISettingFlags: enum {
     Refused(plan: JetCLIPlan),
 }
 
-// `--set name=value` and `--set=name=value`, in argv order: each the
-// command-line writer of one setting the package declares. A word that is
-// not `name=value` is a usage error (E2104); the driver refuses a name the
-// package does not declare.
+// `--set name=value`, in argv order: each the command-line writer of one
+// setting the package declares. A word that is not `name=value` is a usage
+// error (E2104); the driver refuses a name the package does not declare.
 jet_cli_setting_flags: fn(jet_argv: [String], color: Bool) -> JetCLISettingFlags Never! {
     ^settings: [BuildSettingOverride]{}
     loop (index, argument) in jet_argv {
         if argument == "--" -> break
-        ^written: String?{None}
-        if argument.starts_with("--set=") -> written = Val(argument.removeprefix("--set="))
-        if argument == "--set" {
-            written = Val(if index + 1 < jet_argv.len() -> jet_argv[index + 1].copy() else -> "")
-        }
-        word: written ?? skip
+        if argument != "--set" -> skip
+        word: if index + 1 < jet_argv.len() -> jet_argv[index + 1] else -> ""
         parts: word.split("=").to_list()
         if parts.len() < 2 || parts[0].trim() == "" {
             return JetCLISettingFlags.Refused{plan: jet_cli_fail("E2104", "`--set {word}` isn't `name=value`", jet_cli_why("E2104"), "write `--set name=value` for a setting the package declares", color, JET_DRIVER_EXIT_USAGE)}
@@ -1789,19 +1693,15 @@ JetCLIGateFlags: enum {
     Refused(plan: JetCLIPlan),
 }
 
-// `--gate name=allow` and `--gate=name=allow`, in argv order: each opens one
-// audited gate for the compile (policy_gate_parse); an owning `.Forbid` still
-// refuses it (E3415). Any other word is a usage error (E2104).
+// `--gate name=allow`, in argv order: each opens one audited gate for the
+// compile (policy_gate_parse); an owning `.Forbid` still refuses it (E3415).
+// Any other word is a usage error (E2104).
 jet_cli_gate_flags: fn(jet_argv: [String], color: Bool) -> JetCLIGateFlags Never! {
     ^gates: [PolicyKey]{}
     loop (index, argument) in jet_argv {
         if argument == "--" -> break
-        ^written: String?{None}
-        if argument.starts_with("--gate=") -> written = Val(argument.removeprefix("--gate="))
-        if argument == "--gate" {
-            written = Val(if index + 1 < jet_argv.len() -> jet_argv[index + 1].copy() else -> "")
-        }
-        spec: written ?? skip
+        if argument != "--gate" -> skip
+        spec: if index + 1 < jet_argv.len() -> jet_argv[index + 1] else -> ""
         key: if policy_gate_parse(spec) == {
             .Ok(found) -> found
             .Err(error) -> {
@@ -1858,7 +1758,7 @@ jet_cli_with_build_options: fn(plan: ^^JetCLIPlan, jet_argv: [String], quiet: Bo
                     // A package build runs its `build: fn` on the host, which
                     // does not check for a declared machine yet.
                     if options.target_machine != "" {
-                        return jet_cli_not_ported("build --target={options.target_machine}", color)
+                        return jet_cli_not_ported("build --target {options.target_machine}", color)
                     }
                     return JetCLIPlan.BuildPackage{file: file.move(), color: color, options: options.move(), build_args: build_args.move(), threads: threads, invocation: invocation.move(), notice: "{notice}{notes}", locked: None}
                 }
@@ -1873,11 +1773,11 @@ jet_cli_with_build_options: fn(plan: ^^JetCLIPlan, jet_argv: [String], quiet: Bo
                     ^observed: options.move()
                     observed.observe = !watch && jet_cli_flag_before_separator(jet_argv, "--observe")
                     if !watch {
-                        observed.record = jet_cli_record_flag(jet_argv) ?? return jet_cli_fail("E2104", "`--record` needs a NAME", jet_cli_why("E2104"), "write `--record=NAME` with letters, digits, `-`, or `_`", color, JET_DRIVER_EXIT_USAGE)
+                        observed.record = jet_cli_record_flag(jet_argv) ?? return jet_cli_fail("E2104", "`--record` needs a NAME", jet_cli_why("E2104"), "write `--record NAME` with letters, digits, `-`, or `_`", color, JET_DRIVER_EXIT_USAGE)
                     }
-                    observed.log = jet_cli_log_flag(jet_argv) ?? return jet_cli_fail("E2104", "`--log` needs a level filter", jet_cli_why("E2104"), "write `--log=warn,shop.db=debug`: {LOG_FILTER_FIX}", color, JET_DRIVER_EXIT_USAGE)
+                    observed.log = jet_cli_log_flag(jet_argv) ?? return jet_cli_fail("E2104", "`--log` needs a level filter", jet_cli_why("E2104"), "write `--log warn,shop.db=debug`: {LOG_FILTER_FIX}", color, JET_DRIVER_EXIT_USAGE)
                     if log_filter_bad_pair(observed.log) == .Val(pair) {
-                        return jet_cli_fail("E2104", "`--log={observed.log}`: `{pair}` is not a log filter pair", jet_cli_why("E2104"), LOG_FILTER_FIX, color, JET_DRIVER_EXIT_USAGE)
+                        return jet_cli_fail("E2104", "`--log {observed.log}`: `{pair}` is not a log filter pair", jet_cli_why("E2104"), LOG_FILTER_FIX, color, JET_DRIVER_EXIT_USAGE)
                     }
                     return JetCLIPlan.Run{file: file.move(), source: source.move(), color: color, options: observed, verbose: verbose, json: json, threads: threads, program_args: program_args.move(), invocation: invocation.move(), notice: "{notice}{notes}", watch: watch, entry: entry.move()}
                 }
@@ -1918,39 +1818,22 @@ jet_cli_authority_flags: fn(jet_argv: [String], color: Bool) -> JetCLIAuthorityF
             index += 1
             skip
         }
-        ^kind: ""
-        ^inline: String?{None}
-        if {
-            argument.starts_with("--allow=") -> {
-                kind = "allow"
-                inline = Val(argument.slice(8..<argument.len()))
-            }
-            argument.starts_with("--deny=") -> {
-                kind = "deny"
-                inline = Val(argument.slice(7..<argument.len()))
-            }
-            argument == "--allow" -> kind = "allow"
-            argument == "--deny" -> kind = "deny"
-            else -> {}
-        }
+        kind: if { argument == "--allow" -> "allow", argument == "--deny" -> "deny", else -> "" }
         if kind == "" {
             index += 1
             skip
         }
-        ^value: ""
-        if inline == .Val(text) -> value = text else {
-            if index + 1 >= jet_argv.len() || jet_argv[index + 1].starts_with("-") {
-                return JetCLIAuthorityFlags.Refused{plan: jet_cli_fail("E2104", "`--{kind}` needs a comma-separated rights value", "authority is read before the program's own arguments", "use `--{kind}=FS.Read,Time`", color, JET_DRIVER_EXIT_USAGE)}
-            }
-            index += 1
-            value = jet_argv[index]
+        if index + 1 >= jet_argv.len() {
+            return JetCLIAuthorityFlags.Refused{plan: jet_cli_fail("E2104", "`--{kind}` needs a comma-separated rights value", "authority is read before the program's own arguments", "use `--{kind} FS.Read,Time`", color, JET_DRIVER_EXIT_USAGE)}
         }
+        index += 1
+        value: jet_argv[index]
         if value.trim() == "" {
-            return JetCLIAuthorityFlags.Refused{plan: jet_cli_fail("E2104", "`--{kind}` needs a non-empty rights value", "authority names one or more effect roots or leaves", "use `--{kind}=FS.Read,Time`", color, JET_DRIVER_EXIT_USAGE)}
+            return JetCLIAuthorityFlags.Refused{plan: jet_cli_fail("E2104", "`--{kind}` needs a non-empty rights value", "authority names one or more effect roots or leaves", "use `--{kind} FS.Read,Time`", color, JET_DRIVER_EXIT_USAGE)}
         }
         loop raw in value.split(",") {
             right: raw.trim()
-            canonical: jet_cli_parse_right(right.copy()) ?? return JetCLIAuthorityFlags.Refused{plan: jet_cli_fail("E2104", "unknown authority right `{right}`", "authority names match the canonical effect roots and leaves", "use `--{kind}=FS.Read,Time`", color, JET_DRIVER_EXIT_USAGE)}
+            canonical: jet_cli_parse_right(right.copy()) ?? return JetCLIAuthorityFlags.Refused{plan: jet_cli_fail("E2104", "unknown authority right `{right}`", "authority names match the canonical effect roots and leaves", "use `--{kind} FS.Read,Time`", color, JET_DRIVER_EXIT_USAGE)}
             if {
                 kind == "allow" -> {
                     if !allow.contains(canonical) -> allow.push(canonical)
@@ -1964,7 +1847,7 @@ jet_cli_authority_flags: fn(jet_argv: [String], color: Bool) -> JetCLIAuthorityF
     }
     loop right in allow {
         if deny.contains(right) {
-            return JetCLIAuthorityFlags.Refused{plan: jet_cli_fail("E2104", "authority right `{right}` is both allowed and denied", "the same exact effective right cannot be granted and denied in one invocation", "remove one of `--allow={right}` or `--deny={right}`", color, JET_DRIVER_EXIT_USAGE)}
+            return JetCLIAuthorityFlags.Refused{plan: jet_cli_fail("E2104", "authority right `{right}` is both allowed and denied", "the same exact effective right cannot be granted and denied in one invocation", "remove one of `--allow {right}` or `--deny {right}`", color, JET_DRIVER_EXIT_USAGE)}
         }
     }
     if !all && allow.len() == 0 && deny.len() == 0 {
@@ -2027,11 +1910,9 @@ jet_cli_locked_build: fn(raw: [String], jet_argv: [String], args: [String], pass
 // `--` are refused when no `build: fn` runs to read them.
 jet_cli_build_entry: fn(jet_argv: [String], args: [String], passthrough: [String]?, color: Bool, quiet: Bool, threads: Int?, json: Bool) -[FS, Env]> JetCLIPlan Never! {
     if jet_cli_option_flags_refusal(jet_argv, color) == .Val(refusal) -> return refusal
-    loop argument in jet_argv {
-        head: argument.split("=").to_list()[0]
-        if head.starts_with("-") && !jet_cli_form_ported("build {head}") {
-            return jet_cli_not_ported("build {head}", color)
-        }
+    loop argument in jet_cli_flag_words(jet_argv) {
+        name: jet_cli_flag_name(argument)
+        if !jet_cli_form_ported("build {name}") -> return jet_cli_not_ported("build {name}", color)
     }
     ^invocation: JetCLIInvocationAuthority?{None}
     if jet_cli_authority_flags(jet_argv, color) == {
@@ -2040,12 +1921,12 @@ jet_cli_build_entry: fn(jet_argv: [String], args: [String], passthrough: [String
     }
     if jet_cli_target_flag(jet_argv) == {
         .Absent -> {}
-        .Missing -> return jet_cli_fail("E2104", "`--target` needs a value", jet_cli_why("E2104"), "write `--target=<triple>` or `--target <triple>` before the source file", color, JET_DRIVER_EXIT_USAGE)
+        .Missing -> return jet_cli_fail("E2104", "`--target` needs a value", jet_cli_why("E2104"), "write `--target <triple>` before the source file", color, JET_DRIVER_EXIT_USAGE)
         .Named(name) -> {
             // A declared machine is checked for first; its image is refused
             // after the check (jet_cli_build_machine_refusal).
-            if !jet_cli_form_ported("build --target={name}") && jet_cli_checked_machine(name) == None {
-                return jet_cli_not_ported("build --target={name}", color)
+            if !jet_cli_form_ported("build --target {name}") && jet_cli_checked_machine(name) == None {
+                return jet_cli_not_ported("build --target {name}", color)
             }
         }
     }
@@ -2158,16 +2039,13 @@ jet_cli_native_source_plan: fn(jet_argv: [String], file: String, language: Strin
     named: if language == "c" -> "C" else -> "C++"
     ^release: false
     ^explicit: ""
-    loop argument in jet_argv {
-        if argument == "--" -> break
-        if !argument.starts_with("-") || argument == "-" -> skip
-        head: argument.split("=").to_list()[0]
-        if head == {
+    loop argument in jet_cli_flag_words(jet_argv) {
+        if argument == {
             "--release" -> release = true
-            "--color" | "--no-color" | "--quiet" | "-q" -> {}
+            "--color" | "--quiet" | "-q" -> {}
             else -> {
                 if build_option_level_of_flag(argument) == None {
-                    return jet_cli_fail("E2104", "`jet {command} {file}` compiles {named}, which takes no `{head}`", jet_cli_why("E2104"), "remove `{head}`; a C or C++ file takes `--release`, `-O0`, `-O1` or `-O2`", color, JET_DRIVER_EXIT_USAGE)
+                    return jet_cli_fail("E2104", "`jet {command} {file}` compiles {named}, which takes no `{argument}`", jet_cli_why("E2104"), "remove `{argument}`; a C or C++ file takes `--release`, `-O0`, `-O1` or `-O2`", color, JET_DRIVER_EXIT_USAGE)
                 }
                 if explicit != "" && explicit != argument {
                     return jet_cli_fail("E2104", "`{explicit}` and `{argument}` disagree", jet_cli_why("E2104"), "pass one of `-O0`, `-O1` or `-O2`", color, JET_DRIVER_EXIT_USAGE)
@@ -2189,17 +2067,16 @@ jet_cli_native_source_plan: fn(jet_argv: [String], file: String, language: Strin
 // (jet_cli_run_control) (`--observe`, `--sha256` and
 // `-e` are a run's alone and `--port` is a dev's alone: the other command
 // refuses them as scoped to the one that owns them). `--sha256` pins a URL
-// target's first fetch and is refused on a local path; a bare `--port` is
-// refused for its missing value. `-e` is honored before a run's target
-// (jet_cli_eval_flag_at) and refused after it. `--record=NAME` is honored
-// on a run (jet_cli_record_flag) and refused on a dev until its port lands.
-// Any other registered flag on
+// target's first fetch and is refused on a local path. `-e` is honored before
+// a run's target (jet_cli_eval_flag_at) and refused after it. `--record NAME`
+// is honored on a run (jet_cli_record_flag) and refused on a dev until its
+// port lands. Any other registered flag on
 // a run is refused until its port lands, never ignored; an unregistered one,
 // a single-dash word too, is refused by E2102: on `jet run` and the
 // `jet <file>` shorthand by jet_cli_check_flags, on `jet dev` by
 // jet_cli_run_entry. The flags every command accepts (CLI_GLOBAL_FLAGS)
 // are among them.
-JET_CLI_RUN_PORTED_FLAGS: #run CLI_GLOBAL_FLAGS.concat([String]{"--release", "--profile", "--verbose", "-v", "--no-color", "--threads", "--allow", "--allow-all", "-A", "--deny", "-p", "--show-default", "--no-prepare", "--set", "--gate", "--log", "--observe", "--preview", "-e", "--sha256", "--port", "--deep-checks", "--listen", "--serve", "--session"})
+JET_CLI_RUN_PORTED_FLAGS: #run CLI_GLOBAL_FLAGS.concat([String]{"--release", "--profile", "--verbose", "-v", "--threads", "--allow", "--allow-all", "-A", "--deny", "-p", "--show-default", "--prepare", "--set", "--gate", "--log", "--observe", "--preview", "-e", "--sha256", "--port", "--deep-checks", "--deep-checks-in", "--listen", "--serve", "--session"})
 
 // A compiler control (CLIControls.jet) `jet run` or `jet dev` takes: its row
 // scopes it to `command`, and the command model ports the form.
@@ -2209,28 +2086,31 @@ jet_cli_run_control: fn(head: String, command: String) -> Bool Never! {
     jet_cli_flag_takes(spec, command) && jet_cli_form_ported("{command} {head}")
 }
 
-// `--log=<filter>` of `jet run` and `jet dev`, the last one before `--`: the
+// `--log <filter>` of `jet run` and `jet dev`, the last one before `--`: the
 // core.log level filter the program starts with, above JET_LOG
-// (Core/Log/Log.jet); "" when none is given, None for a bare `--log`.
+// (Core/Log/Log.jet); "" when none is given, None for a `--log` with no word
+// after it.
 jet_cli_log_flag: fn(jet_argv: [String]) -> String? Never! {
     ^filter: ""
-    loop argument in jet_argv {
+    loop (index, argument) in jet_argv {
         if argument == "--" -> break
-        if argument == "--log" -> return None
-        if argument.starts_with("--log=") -> filter = argument.removeprefix("--log=").trim()
+        if argument != "--log" -> skip
+        if index + 1 >= jet_argv.len() || jet_argv[index + 1] == "--" -> return None
+        filter = jet_argv[index + 1].trim()
     }
     Val(filter)
 }
 
-// `--record=<NAME>` of `jet run`, the last one before `--`: the replay the
+// `--record <NAME>` of `jet run`, the last one before `--`: the replay the
 // run records (Host.jet jet_cli_run_recorded); "" when none is given, None
-// for a bare `--record` or an empty NAME.
+// for a `--record` with no NAME after it.
 jet_cli_record_flag: fn(jet_argv: [String]) -> String? Never! {
     ^name: ""
-    loop argument in jet_argv {
+    loop (index, argument) in jet_argv {
         if argument == "--" -> break
-        if argument == "--record" || argument == "--record=" -> return None
-        if argument.starts_with("--record=") -> name = argument.removeprefix("--record=")
+        if argument != "--record" -> skip
+        if index + 1 >= jet_argv.len() || jet_argv[index + 1] == "--" || jet_argv[index + 1] == "" -> return None
+        name = jet_argv[index + 1].copy()  // copy: the command line keeps its word.
     }
     Val(name)
 }
@@ -2247,7 +2127,7 @@ jet_cli_run: fn(jet_argv: [String], args: [String], passthrough: [String]?, shor
 // standalone `--` (`passthrough`), or else the positional words after the
 // target. A `jet dev` (`watch`) resolves its own command home and starts at the
 // `dev: fn` its target declares, unless `--show-default` asks for the stock
-// entry; `--watch=off` runs it once instead of rerunning it on every change.
+// entry; `--no-watch` runs it once instead of rerunning it on every change.
 jet_cli_run_entry: fn(jet_argv: [String], args: [String], passthrough: [String]?, shorthand: Bool, watch: Bool, color: Bool, quiet: Bool, verbose: Bool, threads: Int?) -[FS, Env, Exec]> JetCLIPlan Never! {
     if jet_cli_option_flags_refusal(jet_argv, color) == .Val(refusal) -> return refusal
     if !watch && !shorthand && args.len() > 1 {
@@ -2256,41 +2136,32 @@ jet_cli_run_entry: fn(jet_argv: [String], args: [String], passthrough: [String]?
         }
     }
     ^keep_watching: watch
-    loop argument in jet_argv {
-        if !argument.starts_with("-") || argument == "-" -> skip
-        if watch && (argument == "--watch" || argument == "--watch=on") -> skip
+    loop argument in jet_cli_flag_words(jet_argv) {
+        if watch && argument == "--watch" -> skip
         if watch && (argument == "--observe" || argument == "-e") {
             return jet_cli_misplaced_flag(argument, "dev", [String]{"run"}, color)
         }
-        if watch && argument == "--watch=off" {
+        if watch && argument == "--no-watch" {
             keep_watching = false
             skip
         }
-        head: argument.split("=").to_list()[0]
-        if head == "-e" {
+        if argument == "-e" {
             return jet_cli_fail("E2104", "`-e` runs code in place of a program, so it comes before any", jet_cli_why("E2104"), "run the code alone: `jet -e 'print(1 + 2)'` or `jet run -e 'print(1 + 2)'`", color, JET_DRIVER_EXIT_USAGE)
         }
-        if head == "--sha256" && !watch {
-            if argument == "--sha256" {
-                return jet_cli_fail("E2104", "`--sha256` needs its value", jet_cli_why("E2104"), "write `--sha256=<64 hex digits>` before the URL", color, JET_DRIVER_EXIT_USAGE)
-            }
+        if argument == "--sha256" && !watch {
             return jet_cli_fail("E2104", "`--sha256` pins the first fetch of a URL, and `{if args.len() > 1 -> args[1] else -> "."}` is a local path", jet_cli_why("E2104"), "drop `--sha256`; a local file runs as it is on disk", color, JET_DRIVER_EXIT_USAGE)
         }
-        if watch && head == "--port" {
-            if argument == "--port" {
-                return jet_cli_fail("E2104", "`--port` needs its value", jet_cli_why("E2104"), "write `--port=8080`, or leave it out to let the preview listener choose a port", color, JET_DRIVER_EXIT_USAGE)
-            }
-            skip
-        }
+        if watch && argument == "--port" -> skip
         command: if watch -> "dev" else -> "run"
-        if head == "--record" && !watch -> skip
-        if JET_CLI_RUN_PORTED_FLAGS.contains(head) || build_option_flag_row(head) != None || jet_cli_run_control(head, command) {
+        if argument == "--record" && !watch -> skip
+        name: jet_cli_flag_name(argument)
+        if JET_CLI_RUN_PORTED_FLAGS.contains(name) || build_option_flag_row(name) != None || jet_cli_run_control(name, command) {
             skip
         }
         // `jet run` and the `jet <file>` shorthand refused an unknown flag
         // already (jet_cli_check_flags); `jet dev` checks its own here.
-        if !jet_cli_is_known_flag(head) -> return jet_cli_unknown_flag(head, command, color)
-        return jet_cli_not_ported("{command} {head}", color)
+        if !jet_cli_is_known_flag(argument) -> return jet_cli_unknown_flag(argument, command, color)
+        return jet_cli_not_ported("{command} {name}", color)
     }
     // `dispatch_nixpkgs_run`: `jet run <package>@nixpkgs`.
     if !shorthand && args.len() > 1 {
@@ -2324,7 +2195,7 @@ jet_cli_run_entry: fn(jet_argv: [String], args: [String], passthrough: [String]?
             // `jet dev` of a browser program serves its web build, which
             // starts no program to read words, so they are refused.
             if watch && jet_cli_dev_web_selected(jet_argv, source) {
-                port: jet_cli_dev_web_port(jet_argv) ?? return jet_cli_fail("E2104", "`--port` needs a TCP port number from 0 to 65535", jet_cli_why("E2104"), "write `--port=8080`, or leave it out to let the preview listener choose a port", color, JET_DRIVER_EXIT_USAGE)
+                port: jet_cli_dev_web_port(jet_argv) ?? return jet_cli_fail("E2104", "`--port` needs a TCP port number from 0 to 65535", jet_cli_why("E2104"), "write `--port 8080`, or leave it out to let the preview listener choose a port", color, JET_DRIVER_EXIT_USAGE)
                 unread: passthrough ?? jet_cli_tail(args, 2)
                 if unread.len() > 0 {
                     extra: unread.join(" ")
@@ -2336,7 +2207,7 @@ jet_cli_run_entry: fn(jet_argv: [String], args: [String], passthrough: [String]?
             // explicit `--target` asks for a native run of it. A full-stack
             // App entry is a server, and `jet run` serves it.
             if !watch && jet_cli_target_flag(jet_argv) == .Absent && jet_cli_declares_web_target(source) && !jet_cli_declares_web_app(source) {
-                return jet_cli_fail("E-WEB-RUN", "`jet run` cannot execute a web-targeted program natively", "The web target produces browser artifacts, not a native console executable", "Use `jet dev <file.jet>` for the live browser loop, or `jet build --target=web <file.jet>` for web artifacts", color, JET_DRIVER_EXIT_USER_ERROR)
+                return jet_cli_fail("E-WEB-RUN", "`jet run` cannot execute a web-targeted program natively", "The web target produces browser artifacts, not a native console executable", "Use `jet dev <file.jet>` for the live browser loop, or `jet build --target web <file.jet>` for web artifacts", color, JET_DRIVER_EXIT_USER_ERROR)
             }
             program_args: passthrough ?? jet_cli_tail(args, 2)
             selects_dev: watch && !jet_argv.contains("--show-default") && jet_cli_top_level_function_lines(source, "dev").len() > 0
@@ -2364,16 +2235,15 @@ jet_cli_run_entry: fn(jet_argv: [String], args: [String], passthrough: [String]?
 }
 
 // `jet run <url>` and `jet run <package>` (RemoteRun.jet): a local run's
-// flags, plus `--sha256=<hex>` on a URL and `--locked`. The host fetches,
+// flags, plus `--sha256 <hex>` on a URL and `--locked`. The host fetches,
 // pins and runs the target (jet_cli_remote_run_host).
 jet_cli_remote_run_plan: fn(target: JetCLIRemoteRunTarget, jet_argv: [String], args: [String], passthrough: [String]?, color: Bool, quiet: Bool, verbose: Bool, threads: Int?) -> JetCLIPlan Never! {
     registry: if target == {
         .URL(_) -> false
         .Registry(_, _) -> true
     }
-    loop argument in jet_argv {
-        if !argument.starts_with("-") || argument == "-" -> skip
-        head: argument.split("=").to_list()[0]
+    loop argument in jet_cli_flag_words(jet_argv) {
+        head: jet_cli_flag_name(argument)
         if head == "-e" {
             return jet_cli_fail("E2104", "`-e` runs code in place of a program, so it can't run `{args[1]}`", jet_cli_why("E2104"), "run the code alone: `jet -e 'print(1 + 2)'`, or drop `-e` to run `{args[1]}`", color, JET_DRIVER_EXIT_USAGE)
         }
@@ -2381,12 +2251,9 @@ jet_cli_remote_run_plan: fn(target: JetCLIRemoteRunTarget, jet_argv: [String], a
             if registry {
                 return jet_cli_fail("E2104", "`--sha256` pins the first fetch of a URL, and `{args[1]}` is a registry package", jet_cli_why("E2104"), "drop `--sha256`; the registry's signed index pins a package version", color, JET_DRIVER_EXIT_USAGE)
             }
-            if argument == "--sha256" {
-                return jet_cli_fail("E2104", "`--sha256` needs its value", jet_cli_why("E2104"), "write `--sha256=<64 hex digits>`", color, JET_DRIVER_EXIT_USAGE)
-            }
             skip
         }
-        if head == "--locked" || JET_CLI_RUN_PORTED_FLAGS.contains(head) || build_option_flag_row(head) != None || jet_cli_run_control(head, "run") || !jet_cli_is_known_flag(head) {
+        if head == "--locked" || JET_CLI_RUN_PORTED_FLAGS.contains(head) || build_option_flag_row(head) != None || jet_cli_run_control(head, "run") || !jet_cli_is_known_flag(argument) {
             skip
         }
         return jet_cli_not_ported("run {head}", color)
@@ -2404,16 +2271,16 @@ jet_cli_dev_web_selected: fn(jet_argv: [String], source: String) -> Bool Never! 
     jet_cli_declares_web_target(source) || jet_cli_dev_web_port_word(jet_argv) != None
 }
 
-// The `--port=N` word of a `jet dev` before its program's `--`, if any.
+// The `--port N` value of a `jet dev` before its program's `--`, if any.
 jet_cli_dev_web_port_word: fn(jet_argv: [String]) -> String? Never! {
-    loop argument in jet_argv {
+    loop (index, argument) in jet_argv {
         if argument == "--" -> break
-        if argument.starts_with("--port=") -> return Val(argument.removeprefix("--port="))
+        if argument == "--port" && index + 1 < jet_argv.len() -> return Val(jet_argv[index + 1])
     }
     None
 }
 
-// The preview listener's port: `--port=N`, else 0 (the listener picks one);
+// The preview listener's port: `--port N`, else 0 (the listener picks one);
 // None for a word that isn't a TCP port number.
 jet_cli_dev_web_port: fn(jet_argv: [String]) -> Int? Never! {
     word: jet_cli_dev_web_port_word(jet_argv) ?? return Val(0)
@@ -2426,13 +2293,13 @@ jet_cli_test_option_error: fn(what: String, color: Bool) -> JetCLIPlan Never! {
     jet_cli_fail("E2104", what, jet_cli_why("E2104"), "use the canonical `jet test` flag spelling", color, JET_DRIVER_EXIT_USAGE)
 }
 
-// `jet test --browser-scaffold=<name>`: creates the browser test project
+// `jet test --browser-scaffold <name>`: creates the browser test project
 // `name` and runs no test. It is `jet new`'s project with the `browser-test`
 // starter (Host.jet jet_cli_new_extra_files): an app `jet dev` serves, the
 // browser test settings that reuse that server, and a first passing test.
 jet_cli_test_browser_scaffold: fn(jet_argv: [String], name: String, color: Bool, quiet: Bool) -[FS]> JetCLIPlan Never! {
     if name == "" {
-        return jet_cli_fail("E2104", "`--browser-scaffold` needs a value", jet_cli_why("E2104"), "write `--browser-scaffold=<name>`, the new project's folder", color, JET_DRIVER_EXIT_USAGE)
+        return jet_cli_fail("E2104", "`--browser-scaffold` needs a value", jet_cli_why("E2104"), "write `--browser-scaffold <name>`, the new project's folder", color, JET_DRIVER_EXIT_USAGE)
     }
     // A separate value belongs to its flag, as in jet_cli_test.
     ^index: 0
@@ -2443,12 +2310,12 @@ jet_cli_test_browser_scaffold: fn(jet_argv: [String], name: String, color: Bool,
             index += 1
             skip
         }
-        if argument == "--profile" || argument == "--threads" || argument == "--color" || argument == "--set" {
+        if jet_cli_value_flag(argument) {
             index += 2
             skip
         }
         if !argument.starts_with("-") {
-            return jet_cli_fail("E2104", "`--browser-scaffold` creates a project and runs no tests, so it takes no target or filter, not `{argument}`", jet_cli_why("E2104"), "run `jet test --browser-scaffold={name}` alone, then `jet test` in the project", color, JET_DRIVER_EXIT_USAGE)
+            return jet_cli_fail("E2104", "`--browser-scaffold` creates a project and runs no tests, so it takes no target or filter, not `{argument}`", jet_cli_why("E2104"), "run `jet test --browser-scaffold {name}` alone, then `jet test` in the project", color, JET_DRIVER_EXIT_USAGE)
         }
         index += 1
     }
@@ -2474,10 +2341,11 @@ jet_cli_test: fn(jet_argv: [String], color: Bool, quiet: Bool, verbose: Bool, th
     if jet_cli_option_flags_refusal(jet_cli_test_build_argv(jet_argv, ""), color) == .Val(refusal) {
         return refusal
     }
-    loop argument in jet_argv {
+    loop (index, argument) in jet_argv {
         if argument == "--" -> break
-        if argument == "--browser-scaffold" || argument.starts_with("--browser-scaffold=") {
-            return jet_cli_test_browser_scaffold(jet_argv, argument.removeprefix("--browser-scaffold").removeprefix("="), color, quiet)
+        if argument == "--browser-scaffold" {
+            name: if index + 1 < jet_argv.len() -> jet_argv[index + 1] else -> ""
+            return jet_cli_test_browser_scaffold(jet_argv, name, color, quiet)
         }
     }
     ^options: JetCLITestOptions{build: build_options_stock("test"), capture: "failed", filter: None, shuffle_seed: None, serial: false, trace_tiers: false, update_snapshots: false, docs: false, measure: false, json: false, profile: "", project_root: None, status: ""}
@@ -2494,44 +2362,34 @@ jet_cli_test: fn(jet_argv: [String], color: Bool, quiet: Bool, verbose: Bool, th
             skip
         }
         if argument == "--" -> break
-        name: argument.split("=").to_list()[0]
-        ^inline: String?{None}
-        if name.len() < argument.len() {
-            inline = Val(argument.slice(name.len() + 1..<argument.len()))
-        }
-        if test_setting_flag_row(name) == .Val(row) {
-            if !row.ported -> return jet_cli_not_ported("test {name}", color)
-            // A bare `--shuffle` seeds from the clock, which the Jet host
-            // does not read yet.
-            if name == "--shuffle" && inline == None {
-                return jet_cli_not_ported("test <--shuffle without a seed>", color)
-            }
-            ^raw: inline ?? ""
+        if test_setting_flag_row(argument) == .Val(row) {
+            levels: row.kind == TestSettingKind.Levels
+            spelled: if levels -> argument.copy() else -> test_setting_flag(row.name)
+            if !row.ported -> return jet_cli_not_ported("test {spelled}", color)
+            ^raw: ""
             if {
-                row.kind == TestSettingKind.Levels -> {
+                levels -> {
                     // Each level flag (`-O0 -O2`) adds its level.
-                    if inline != None {
-                        return jet_cli_test_option_error("`{name}` takes no value", color)
-                    }
-                    raw = build_option_level_of_flag(name) ?? ""
+                    raw = build_option_level_of_flag(argument) ?? ""
                     if test_settings_get(flags, row.name) == .Val(earlier) {
                         raw = "{earlier},{raw}"
                     }
                 }
-                inline == None -> {
-                    if row.kind == TestSettingKind.Switch -> raw = "true" else {
-                        if !JET_CLI_SEPARATE_VALUE_FLAGS.contains(name) || index + 1 >= jet_argv.len() {
-                            return jet_cli_test_option_error("`{name}` needs a value", color)
-                        }
-                        index += 1
-                        raw = jet_argv[index].copy()
+                row.kind == TestSettingKind.Switch -> raw = if argument.starts_with("--no-") -> "false" else -> "true"
+                else -> {
+                    if index + 1 >= jet_argv.len() {
+                        return jet_cli_test_option_error("`{spelled}` needs a value", color)
+                    }
+                    index += 1
+                    raw = jet_argv[index].copy()
+                    // Each List flag (`--browser-engines firefox`) adds its names.
+                    if row.kind == TestSettingKind.List && test_settings_get(flags, row.name) == .Val(earlier) {
+                        raw = "{earlier},{raw}"
                     }
                 }
             }
-            levels: row.kind == TestSettingKind.Levels
-            spelled: if levels -> name.copy() else -> test_setting_flag(row.name)
             hint: test_setting_hint(row)
-            fix: if levels -> "pass each of {test_setting_flag_text(row)} at most once" else -> "write `{spelled}=` with {hint}"
+            fix: if levels -> "pass each of {test_setting_flag_text(row)} at most once" else -> "write {hint} after `{spelled}`"
             value: test_setting_value(row, raw) ?? return jet_cli_fail("E2104", "`{spelled}` needs {hint}, not `{raw}`", jet_cli_why("E2104"), fix, color, JET_DRIVER_EXIT_USAGE)
             if row.name == "filter" && test_settings_get(flags, "filter") == .Val(previous) && previous != value {
                 return jet_cli_test_option_error("conflicting test filters `{previous}` and `{value}`", color)
@@ -2543,12 +2401,13 @@ jet_cli_test: fn(jet_argv: [String], color: Bool, quiet: Bool, verbose: Bool, th
         // A separate value is the flag's, never the target or filter; `--set`
         // writes a package setting the build options read
         // (jet_cli_setting_flags); `-p` picks a workspace member.
-        if (name == "--profile" || name == "--threads" || name == "--color" || name == "--set" || name == "-p") && inline == None {
+        if jet_cli_value_flag(argument) {
             if index + 1 >= jet_argv.len() {
-                return jet_cli_test_option_error("`{name}` needs a value", color)
+                return jet_cli_test_option_error("`{argument}` needs a value", color)
             }
             index += 1
         }
+        name: if jet_cli_flag_spec(argument) == .Val(spec) -> spec.long.copy() else -> argument.copy()  // copy: the command line keeps its word.
         if {
             name.starts_with("-") && !jet_cli_form_ported("test {name}") -> return jet_cli_not_ported("test {name}", color)
             name == "--show-default" -> show_default = true
@@ -2687,21 +2546,22 @@ jet_cli_workspace_runs_plan: fn(command: String, jet_argv: [String], target_at: 
                 skip = true
                 skip
             }
-            if argument.starts_with("-p=") || (out != None && argument.starts_with("--out=")) {
-                skip
-            }
         }
         rest.push(argument.copy())
     }
-    if color && !rest.any(fn(argument) { argument == "--color" || argument.starts_with("--color=") }) {
-        rest.push("--color=always")
+    if color && !rest.contains("--color") {
+        rest.push("--color")
+        rest.push("always")
     }
     ^member_args: [[String]]{}
     ^at: 0
     loop directory in directories {
         // The command word is a literal, so no member's words copy it.
         ^args: [String]{if command == "doc" -> "doc" else -> "test", directory}
-        if out == .Val(pages) -> args.push("--out={jet_cli_entry_join(pages, names[at])}")
+        if out == .Val(pages) {
+            args.push("--out")
+            args.push(jet_cli_entry_join(pages, names[at]))
+        }
         loop argument in rest -> args.push(argument)
         member_args.push(args)
         at += 1
@@ -2718,7 +2578,7 @@ jet_cli_target_at: fn(jet_argv: [String], command: String) -> Int Never! {
         argument: jet_argv[index]
         if argument == "--" -> return -1
         if !argument.starts_with("-") -> return index
-        if JET_CLI_SEPARATE_VALUE_FLAGS.contains(argument) -> index += 1
+        if jet_cli_value_flag(argument) -> index += 1
         index += 1
     }
     -1
@@ -2947,9 +2807,9 @@ jet_cli_emit: fn(jet_argv: [String], args: [String], color: Bool, quiet: Bool, j
     ^asked_symbol: false
     ^asked_out: false
     loop argument in jet_argv {
-        if argument == "--fn" || argument.starts_with("--fn=") -> asked_fn = true
-        if argument == "--symbol" || argument.starts_with("--symbol=") -> asked_symbol = true
-        if argument == "-o" || argument == "--out" || argument == "--output" || argument.starts_with("--out=") || argument.starts_with("--output=") -> asked_out = true
+        if argument == "--fn" -> asked_fn = true
+        if argument == "--symbol" -> asked_symbol = true
+        if argument == "-o" || argument == "--out" || argument == "--output" -> asked_out = true
     }
     if asked_fn && asked_symbol {
         return jet_cli_fail("E2104", "`--fn` and `--symbol` cannot be combined", "`jet emit` takes a single selector naming the function or symbol to print", "use `--symbol <name>` with `--asm`, or `--fn <name>` with `--ast`/`--ir`", color, JET_DRIVER_EXIT_USAGE)
@@ -2988,10 +2848,10 @@ jet_cli_emit: fn(jet_argv: [String], args: [String], color: Bool, quiet: Bool, j
         }
         if jet_cli_target_flag(jet_argv) == {
             .Absent -> {}
-            .Missing -> return jet_cli_fail("E2104", "`--target` needs a value", jet_cli_why("E2104"), "write `--target=<triple>` or `--target <triple>` before the source file", color, JET_DRIVER_EXIT_USAGE)
+            .Missing -> return jet_cli_fail("E2104", "`--target` needs a value", jet_cli_why("E2104"), "write `--target <triple>` before the source file", color, JET_DRIVER_EXIT_USAGE)
             .Named(name) -> {
-                if !jet_cli_form_ported("build --target={name}") && jet_cli_checked_machine(name) == None {
-                    return jet_cli_not_ported("emit --asm --target={name}", color)
+                if !jet_cli_form_ported("build --target {name}") && jet_cli_checked_machine(name) == None {
+                    return jet_cli_not_ported("emit --asm --target {name}", color)
                 }
             }
         }
@@ -3072,10 +2932,7 @@ jet_cli_new: fn(jet_argv: [String], args: [String], color: Bool, quiet: Bool, js
         return jet_cli_new_app_plan(name, jet_argv, args, color, quiet, json)
     }
     ^template: ""
-    ^asks_template: false
-    loop argument in jet_argv {
-        if argument == "--template" || argument.starts_with("--template=") -> asks_template = true
-    }
+    asks_template: jet_argv.contains("--template")
     if asks_template {
         template = jet_cli_option_value(jet_argv, "--template") ?? ""
         if !JET_CLI_NEW_TEMPLATES.contains(template) {
@@ -3101,21 +2958,11 @@ jet_cli_new_plan: fn(name: String, template: String, annotated: Bool, quiet: Boo
 // the whole command line from `fmt`, `--` included); otherwise native `.jet`
 // formatting. Every word after `--` is a path, never a flag.
 jet_cli_fmt: fn(argv: [String], jet_argv: [String], args: [String], passthrough: [String]?, color: Bool) -> JetCLIPlan Never! {
-    loop argument in jet_argv {
-        if argument == "--lang" || argument.starts_with("--lang=") {
-            return JetCLIPlan.FmtLang{argv: argv, color: color}
-        }
-    }
+    if jet_argv.contains("--lang") -> return JetCLIPlan.FmtLang{argv: argv, color: color}
     // `--diff` and `--dry-run` preview, as `--check` does: none of the three
     // writes a file (`jet fmt --lang` reads them the same way).
     preview: jet_argv.contains("--check") || jet_argv.contains("--check-lines") || jet_argv.contains("--diff") || jet_argv.contains("--dry-run")
-    ^stdin_path: String?{None}
-    loop argument in jet_argv {
-        if argument.starts_with("--stdin-path=") {
-            stdin_path = Val(argument.slice(13..<argument.len()))
-            break
-        }
-    }
+    stdin_path: jet_cli_option_value(jet_argv, "--stdin-path")
     ^paths: [String]{}
     ^stdin_mode: false
     loop index in 1..<args.len() {
@@ -3249,19 +3096,19 @@ jet_cli_plan_with: fn(raw: [String], discovery: ^WorkspaceDeclarationCache) -[FS
     }
     // A REPL turn's child (Repl.jet), started only by `jet repl`.
     if raw.len() > 0 && raw[0] == JET_CLI_REPL_CHILD_VERB -> return jet_cli_repl_child_plan(raw)
-    // Output flags, parsed once from the jet-owned prefix before `--`.
+    // Every flag word typed as jet writes flags, then the output flags,
+    // parsed once from the jet-owned prefix before `--`.
     owned: jet_cli_owned_flags(raw)
+    if jet_cli_flag_words_refusal(owned, false) == .Val(refusal) -> return refusal
+    if jet_cli_control_environment_conflict(false) == .Val(refusal) -> return refusal
     ^color: false
-    loop argument in owned {
-        if argument == "--color" -> color = true
-        if argument == "--no-color" -> color = false
-        if argument.starts_with("--color=") {
-            value: argument.slice(8..<argument.len())
-            if value == {
-                "always" -> color = true
-                "auto" | "never" -> color = false
-                else -> return jet_cli_report_done("", "E2104", "invalid color request {jet_cli_debug_quote(value)}; expected auto, always, or never", jet_cli_why("E2104"), "Write `--color=auto`, `--color=always`, or `--color=never`", false, JET_DRIVER_EXIT_USAGE)
-            }
+    loop (index, argument) in owned {
+        if argument != "--color" -> skip
+        value: if index + 1 < owned.len() -> owned[index + 1] else -> ""
+        if value == {
+            "always" -> color = true
+            "auto" | "never" -> color = false
+            else -> return jet_cli_report_done("", "E2104", "invalid color request {jet_cli_debug_quote(value)}; expected auto, always, or never", jet_cli_why("E2104"), "Write `--color auto`, `--color always`, or `--color never`", false, JET_DRIVER_EXIT_USAGE)
         }
     }
     ^quiet: owned.contains("--quiet")
@@ -3406,14 +3253,17 @@ jet_cli_plan_with: fn(raw: [String], discovery: ^WorkspaceDeclarationCache) -[FS
                 if words.len() > 0 {
                     at: jet_cli_shorthand_file(argv) ?? separator
                     ^remembered: jet_cli_prefix(argv, at)
-                    loop item in words {
+                    loop (position, item) in words {
                         if item == "--quiet" -> quiet = true
                         if item == "--verbose" -> verbose = true
                         if item == "--json" -> json = true
-                        if item == "--color" || item == "--color=always" -> color = true
-                        if item == "--color=auto" || item == "--color=never" -> color = false
-                        if item.starts_with("--color=") && item != "--color=auto" && item != "--color=always" && item != "--color=never" {
-                            return jet_cli_report_done("", "E2104", "invalid color request {jet_cli_debug_quote(item.slice(8..<item.len()))}; expected auto, always, or never", jet_cli_why("E2104"), "Set the `color` setting to \"auto\", \"always\", or \"never\"", false, JET_DRIVER_EXIT_USAGE)
+                        if item == "--color" {
+                            value: if position + 1 < words.len() -> words[position + 1] else -> ""
+                            if value == {
+                                "always" -> color = true
+                                "auto" | "never" -> color = false
+                                else -> return jet_cli_report_done("", "E2104", "invalid color request {jet_cli_debug_quote(value)}; expected auto, always, or never", jet_cli_why("E2104"), "Set the `color` setting to \"auto\", \"always\", or \"never\"", false, JET_DRIVER_EXIT_USAGE)
+                            }
                         }
                         remembered.push(item.copy())  // copy: the settings keep their words.
                     }
@@ -3433,16 +3283,8 @@ jet_cli_plan_with: fn(raw: [String], discovery: ^WorkspaceDeclarationCache) -[FS
     }
     ^output_name: String?{None}
     loop (index, argument) in jet_argv {
-        if argument.starts_with("--output=") {
-            output_name = Val(argument.slice(9..<argument.len()))
-            break
-        }
         if argument == "--output" {
-            ^value: ""
-            if index + 1 < jet_argv.len() && !jet_argv[index + 1].starts_with("-") {
-                value = jet_argv[index + 1]
-            }
-            output_name = Val(value)
+            output_name = Val(if index + 1 < jet_argv.len() -> jet_argv[index + 1].copy() else -> "")
             break
         }
     }
@@ -3511,21 +3353,21 @@ jet_cli_plan_with: fn(raw: [String], discovery: ^WorkspaceDeclarationCache) -[FS
     if command != "dev" && jet_argv.contains("--canvas") {
         return jet_cli_fail("E2104", "`--canvas` is only valid with `jet dev`", jet_cli_why("E2104"), "run `jet dev <file.jet> --canvas` to open the Canvas IDE", color, JET_DRIVER_EXIT_USAGE)
     }
-    // Validate `--session=auto|off|required` on commands that accept it.
+    // Validate `--session auto|off|required` on commands that accept it.
     if jet_cli_session_policy_from(jet_argv) == .Invalid(bad_policy) {
-        return jet_cli_fail("E2104", "invalid `--session` policy `{bad_policy}`; expected `auto`, `off`, or `required`", jet_cli_why("E2104"), "Write `--session=auto`, `--session=off`, or `--session=required`", color, JET_DRIVER_EXIT_USAGE)
+        return jet_cli_fail("E2104", "invalid `--session` policy `{bad_policy}`; expected `auto`, `off`, or `required`", jet_cli_why("E2104"), "Write `--session auto`, `--session off`, or `--session required`", color, JET_DRIVER_EXIT_USAGE)
     }
-    // Validate `--listen=<addr>` on `check|build|test|run|dev`: only `-` (stdio)
+    // Validate `--listen <addr>` on `check|build|test|run|dev`: only `-` (stdio)
     // is accepted; socket endpoints stay `--serve` only.
     if jet_cli_session_listen_from(jet_argv) == .Val(listen_addr) {
         if listen_addr != "-" {
-            return jet_cli_fail("E2104", "`--listen` only accepts `-` (standard input and output), not `{listen_addr}`", jet_cli_why("E2104"), "Write `--listen=-` to speak `jet.session.v1` on stdio, or use `jet dev --serve` / `jet self lsp --serve` for a workspace socket", color, JET_DRIVER_EXIT_USAGE)
+            return jet_cli_fail("E2104", "`--listen` only accepts `-` (standard input and output), not `{listen_addr}`", jet_cli_why("E2104"), "Write `--listen -` to speak `jet.session.v1` on stdio, or use `jet dev --serve` / `jet self lsp --serve` for a workspace socket", color, JET_DRIVER_EXIT_USAGE)
         }
         if jet_cli_has(jet_argv, "--watch") {
-            return jet_cli_fail("E2104", "`--listen=-` cannot be combined with `--watch`", jet_cli_why("E2104"), "Drop `--watch`; send `update` requests over the session stream instead", color, JET_DRIVER_EXIT_USAGE)
+            return jet_cli_fail("E2104", "`--listen -` cannot be combined with `--watch`", jet_cli_why("E2104"), "Drop `--watch`; send `update` requests over the session stream instead", color, JET_DRIVER_EXIT_USAGE)
         }
         if jet_argv.contains("--serve") {
-            return jet_cli_fail("E2104", "`--listen=-` cannot be combined with `--serve`", jet_cli_why("E2104"), "Choose either `--listen=-` for stdio or `--serve` for a workspace socket", color, JET_DRIVER_EXIT_USAGE)
+            return jet_cli_fail("E2104", "`--listen -` cannot be combined with `--serve`", jet_cli_why("E2104"), "Choose either `--listen -` for stdio or `--serve` for a workspace socket", color, JET_DRIVER_EXIT_USAGE)
         }
         return JetCLIPlan.Session{mode: JetCLISessionMode.Listen{verb: command}, raw: argv, color: color}
     }
@@ -3698,8 +3540,8 @@ jet_cli_plan_with: fn(raw: [String], discovery: ^WorkspaceDeclarationCache) -[FS
             ^asked_markers: false
             ^asked_edition: false
             loop word in jet_argv {
-                if word == "--markers" || word.starts_with("--markers=") -> asked_markers = true
-                if word == "--edition" || word.starts_with("--edition=") -> asked_edition = true
+                if word == "--markers" -> asked_markers = true
+                if word == "--edition" -> asked_edition = true
             }
             if asked_markers && markers != "inside" && markers != "above" {
                 return jet_cli_fail("E2104", "`{markers}` is not a `jet fix --markers` placement", jet_cli_why("E2104"), "write `jet fix --markers inside <file>` or `jet fix --markers above <file>`", color, JET_DRIVER_EXIT_USAGE)
@@ -3718,7 +3560,7 @@ jet_cli_plan_with: fn(raw: [String], discovery: ^WorkspaceDeclarationCache) -[FS
                 // refused rather than run as a plain fix.
             }
             if asked_edition && edition != JET_DRIVER_EDITION {
-                return jet_cli_fail("E2104", "`jet fix --edition={edition}` is not built: this jet migrates to edition {JET_DRIVER_EDITION} only", jet_cli_why("E2104"), "drop `--edition`, or write `jet fix --edition={JET_DRIVER_EDITION} <file>`", color, JET_DRIVER_EXIT_USAGE)
+                return jet_cli_fail("E2104", "`jet fix --edition {edition}` is not built: this jet migrates to edition {JET_DRIVER_EDITION} only", jet_cli_why("E2104"), "drop `--edition`, or write `jet fix --edition {JET_DRIVER_EDITION} <file>`", color, JET_DRIVER_EXIT_USAGE)
             }
             target: args[1]
             ^file: target

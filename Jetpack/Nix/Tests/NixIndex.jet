@@ -139,11 +139,11 @@ nix_test_signed_fixture_at: fn(endpoint: String) -[FS]> NixTestSignedFixture {
 }
 
 nix_test_signed_client: fn(fixture: NixTestSignedFixture, endpoint: String, responses: [String:[U8]], clock: NixIndexClock, offline: Bool) -> NixIndexClient {
-    NixIndexClient.with_transport(fixture.root, endpoint, "test-key", fixture.public_key, nix_test_map_transport(responses), clock, offline) !! panic("test client")
+    NixIndexClient.with_transport(fixture.root, endpoint, "test-key", fixture.public_key, nix_test_map_transport(responses)!, clock, offline) !! panic("test client")
 }
 
-nix_test_install_local_index: fn(root: String, channel: String, revision: String, system: String) -[FS]> {path: String, compressed: [U8]} {
-    built: nix_index_canonical_test_index(channel, revision, system, 1, [NixIndexRecord]{nix_test_ripgrep_record()}, [NixIndexCoverageMiss]{}) !! panic("test index")
+nix_test_install_local_index: fn(root: String, channel_value: String, revision: String, system: String) -[FS]> {path: String, compressed: [U8]} {
+    built: nix_index_canonical_test_index(channel_value, revision, system, 1, [NixIndexRecord]{nix_test_ripgrep_record()}, [NixIndexCoverageMiss]{}) !! panic("test index")
     directory: files.join(files.join(files.join(root, NIX_INDEX_LOCAL_INDEX_ROOT), revision), "x86_64-linux")
     files.create_dir_all(directory) !! panic("index directory")
     path: files.join(directory, "{pkg_sha256_hex(built.compressed)}.json.zst")
@@ -165,8 +165,8 @@ nix_test_invalid_detail: fn(error: NixIndexError) -> String {
     }
 }
 
-nix_test_revision_error: fn(client: NixIndexClient, channel: String, system: String) -[FS]> NixIndexError {
-    if client.local_channel_revision(channel, system) == {
+nix_test_revision_error: fn(client: NixIndexClient, channel_value: String, system: String) -[FS]> NixIndexError {
+    if client.local_channel_revision(channel_value, system) == {
         .Ok(_) -> panic("local channel revision must fail closed")
         .Err(error) -> error
     }
@@ -277,7 +277,7 @@ nix_test_generation_rejected: fn(client: NixIndexClient, generation: Int, issued
 
 #Test("nix index resolves exact ripgrep record") {
     fixture: nix_test_signed_fixture_at(NIX_TEST_LOOPBACK_ENDPOINT)
-    client: nix_test_signed_client(fixture, NIX_TEST_LOOPBACK_ENDPOINT, fixture.responses, NixIndexClock.Fixed(NIX_TEST_FIXTURE_NOW), false)
+    client: nix_test_signed_client(fixture, NIX_TEST_LOOPBACK_ENDPOINT, fixture.responses, NixIndexClock.Fixed(NIX_TEST_FIXTURE_NOW), false)!
     resolved: client.resolve(nix_test_ripgrep_key()) !! panic("signed resolution")
     assert_eq(resolved.record, nix_test_ripgrep_record())
     assert_eq(resolved.proof.revision, NIX_TEST_INDEX_REVISION)
@@ -293,7 +293,7 @@ nix_test_generation_rejected: fn(client: NixIndexClient, generation: Int, issued
 #Test("nix index resolves documented official endpoint layout") {
     endpoint: "https://index.jet-lang.dev"
     fixture: nix_test_signed_fixture_at(endpoint)
-    client: nix_test_signed_client(fixture, endpoint, fixture.responses, NixIndexClock.Fixed(NIX_TEST_FIXTURE_NOW), false)
+    client: nix_test_signed_client(fixture, endpoint, fixture.responses, NixIndexClock.Fixed(NIX_TEST_FIXTURE_NOW), false)!
     resolved: client.resolve(nix_test_ripgrep_key()) !! panic("signed resolution")
     assert_eq(resolved.record, nix_test_ripgrep_record())
     assert(fixture.responses.get("{endpoint}/v1/nixpkgs-unstable/manifest.json") != None)
@@ -371,7 +371,7 @@ nix_test_generation_rejected: fn(client: NixIndexClient, generation: Int, issued
     manifest: fixture.responses.get(manifest_url) ?? panic("served manifest")
     ^responses: fixture.responses
     responses["{manifest_url}.sig.json"] = nix_index_signature_sidecar("test-key", nix_test_sign(nix_test_seed(8), nix_index_manifest_signature_request(manifest)))
-    client: nix_test_signed_client(fixture, NIX_TEST_LOOPBACK_ENDPOINT, responses, NixIndexClock.Fixed(NIX_TEST_FIXTURE_NOW), false)
+    client: nix_test_signed_client(fixture, NIX_TEST_LOOPBACK_ENDPOINT, responses, NixIndexClock.Fixed(NIX_TEST_FIXTURE_NOW), false)!
     error: nix_test_resolve_error(client, nix_test_ripgrep_key())
     assert_eq(error.code(), 1348)
     assert_eq(nix_test_invalid_detail(error), "nix index manifest signature verification failed")
@@ -411,7 +411,7 @@ nix_test_generation_rejected: fn(client: NixIndexClient, generation: Int, issued
     }
 
     fixture: nix_test_signed_fixture_at(NIX_TEST_LOOPBACK_ENDPOINT)
-    client: nix_test_signed_client(fixture, NIX_TEST_LOOPBACK_ENDPOINT, fixture.responses, NixIndexClock.Fixed(NIX_TEST_FIXTURE_NOW), false)
+    client: nix_test_signed_client(fixture, NIX_TEST_LOOPBACK_ENDPOINT, fixture.responses, NixIndexClock.Fixed(NIX_TEST_FIXTURE_NOW), false)!
     ^key: nix_test_ripgrep_key()
     _: client.resolve(key) !! panic("signed resolution")
     assert(nix_test_generation_rejected(client, 0, 1723000000, "stale"))
@@ -438,7 +438,7 @@ nix_test_generation_rejected: fn(client: NixIndexClient, generation: Int, issued
 
 #Test("nix index whole refresh retains targets and rejects rollback") {
     fixture: nix_test_signed_fixture_at(NIX_TEST_LOOPBACK_ENDPOINT)
-    client: nix_test_signed_client(fixture, NIX_TEST_LOOPBACK_ENDPOINT, fixture.responses, NixIndexClock.Fixed(NIX_TEST_FIXTURE_NOW), false)
+    client: nix_test_signed_client(fixture, NIX_TEST_LOOPBACK_ENDPOINT, fixture.responses, NixIndexClock.Fixed(NIX_TEST_FIXTURE_NOW), false)!
     _: client.resolve(nix_test_ripgrep_key()) !! panic("signed resolution")
     state: if client.load_highest_generation("nixpkgs-unstable") == {
         .Ok(found) -> found
@@ -454,9 +454,9 @@ nix_test_generation_rejected: fn(client: NixIndexClient, generation: Int, issued
 
 #Test("nix index offline rejects expired cached manifest") {
     fixture: nix_test_signed_fixture_at(NIX_TEST_LOOPBACK_ENDPOINT)
-    online: nix_test_signed_client(fixture, NIX_TEST_LOOPBACK_ENDPOINT, fixture.responses, NixIndexClock.Fixed(NIX_TEST_FIXTURE_NOW), false)
+    online: nix_test_signed_client(fixture, NIX_TEST_LOOPBACK_ENDPOINT, fixture.responses, NixIndexClock.Fixed(NIX_TEST_FIXTURE_NOW), false)!
     _: online.resolve(nix_test_ripgrep_key()) !! panic("signed resolution")
-    offline: nix_test_signed_client(fixture, NIX_TEST_LOOPBACK_ENDPOINT, fixture.responses, NixIndexClock.Fixed(1724604800), true)
+    offline: nix_test_signed_client(fixture, NIX_TEST_LOOPBACK_ENDPOINT, fixture.responses, NixIndexClock.Fixed(1724604800), true)!
     error: nix_test_resolve_error(offline, nix_test_ripgrep_key())
     assert_eq(error.code(), 1276)
     if error == {

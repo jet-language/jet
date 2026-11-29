@@ -16,11 +16,11 @@ impl NixEvaluator {
     apply_builtin: fn(^self, builtin: NixEvalBuiltin, argument: NixEvalValue) -> NixEvalValue NixEvalError! {
         if builtin == {
             .AttrNames -> {
-                fields: nixeval_attribute_set(argument, "attribute set")
+                fields: nixeval_attribute_set(argument, "attribute set")!
                 self.attribute_names(fields)
             }
             .AttrValues -> {
-                fields: nixeval_attribute_set(argument, "attribute set")
+                fields: nixeval_attribute_set(argument, "attribute set")!
                 ^values: [Int]{}
                 loop name in nixeval_sorted(fields.keys().to_list()) -> values.push(fields[name])
                 NixEvalValue.List(values)
@@ -34,28 +34,28 @@ impl NixEvaluator {
             .IsPath -> NixEvalValue.Bool(builtin.admits(argument))
             .IsString -> NixEvalValue.Bool(builtin.admits(argument))
             .Length -> {
-                values: nixeval_list(argument, "list")
+                values: nixeval_list(argument, "list")!
                 NixEvalValue.Integer(values.len())
             }
             .Head -> {
-                values: nixeval_list(argument, "list")
+                values: nixeval_list(argument, "list")!
                 if values.len() == 0 {
                     return Err(NixEvalError.Invalid("head called on an empty list"))
                 }
-                self.force(values[0])
+                self.force(values[0])!
             }
             .Tail -> {
-                values: nixeval_list(argument, "list")
+                values: nixeval_list(argument, "list")!
                 if values.len() == 0 {
                     return Err(NixEvalError.Invalid("tail called on an empty list"))
                 }
                 NixEvalValue.List(values[1..<values.len()])
             }
             .ConcatLists -> {
-                lists: nixeval_list(argument, "list of lists")
+                lists: nixeval_list(argument, "list of lists")!
                 ^flattened: [Int]{}
                 loop list in lists {
-                    forced: self.force(list)
+                    forced: self.force(list)!
                     items: forced.list_items() ?? return Err(NixEvalError.TypeMismatch{expected: "list of lists", actual: "non-list item"})
                     loop item in items -> flattened.push(item)
                 }
@@ -69,33 +69,33 @@ impl NixEvaluator {
             .ReplaceStrings -> self.partial(NixEvalOperation.ReplaceStrings, argument)
             .Substring -> self.partial(NixEvalOperation.Substring, argument)
             .BaseNameOf -> {
-                value: argument.plain_string()
+                value: argument.plain_string()!
                 NixEvalValue.Str(nixeval_last_segment(value, "/"))
             }
             .DirOf -> {
-                value: argument.plain_string()
+                value: argument.plain_string()!
                 NixEvalValue.Str(nixeval_directory(value))
             }
             .StringLength -> {
-                value: argument.plain_string()
+                value: argument.plain_string()!
                 NixEvalValue.Integer(nixeval_scalar_count(value))
             }
             .ToJSON -> {
-                encoded: self.encode_json(argument, 0)
+                encoded: self.encode_json(argument, 0)!
                 NixEvalValue.Str(encoded)
             }
             .FromJSON -> {
-                text: argument.plain_string()
-                self.from_json(text)
+                text: argument.plain_string()!
+                self.from_json(text)!
             }
             .StorePath -> {
-                path: argument.plain_string()
+                path: argument.plain_string()!
                 if !nixeval_is_store_path(path) {
                     return Err(NixEvalError.Unsupported("builtins.storePath requires a canonical /nix/store path"))
                 }
                 NixEvalValue.Contextual{value: path.copy(), contexts: [String]{"path:{path}"}}
             }
-            .Throw -> nixeval_throw(argument)
+            .Throw -> nixeval_throw(argument)!
         }
     }
 
@@ -112,13 +112,13 @@ impl NixEvaluator {
     // limit; every other JSON failure is an invalid expression.
     from_json: fn(^self, text: String) -> NixEvalValue NixEvalError! {
         if NixEvalJSON.parse(text) == {
-            .Ok(document) -> return self.json_to_value(document, document.root, 0)
+            .Ok(document) -> self.json_to_value(document, document.root, 0)!
             .Err(error) -> {
                 reason: error.message()
                 if reason == "JSON value is too deeply nested" {
                     return Err(NixEvalError.ResourceLimit(reason))
                 }
-                return Err(NixEvalError.Invalid(reason))
+                Err(NixEvalError.Invalid(reason))
             }
         }
     }
@@ -134,46 +134,46 @@ impl NixEvaluator {
         if arguments.len() > operation.arity() {
             return Err(NixEvalError.Invalid("builtin received too many arguments"))
         }
-        first: self.force(arguments[0])
-        second: self.force(arguments[1])
+        first: self.force(arguments[0])!
+        second: self.force(arguments[1])!
         if operation == {
             .GetAttr -> {
-                name: first.plain_string()
-                fields: nixeval_attribute_set(second, "attribute set")
+                name: first.plain_string()!
+                fields: nixeval_attribute_set(second, "attribute set")!
                 binding: self.attr_field(fields, name) ?? return Err(NixEvalError.Missing(name))
-                self.force(binding)
+                self.force(binding)!
             }
             .HasAttr -> {
-                name: first.plain_string()
-                fields: nixeval_attribute_set(second, "attribute set")
+                name: first.plain_string()!
+                fields: nixeval_attribute_set(second, "attribute set")!
                 found: self.attr_field(fields, name)
                 NixEvalValue.Bool(found != None)
             }
             .Map | .Filter -> {
-                values: nixeval_list(second, "list")
+                values: nixeval_list(second, "list")!
                 keep_matches: operation == NixEvalOperation.Filter
                 ^output: [Int]{}
                 loop value in values {
-                    result: self.apply(first, value)
+                    result: self.apply(first, value)!
                     if !keep_matches {
                         output.push(self.value_thunk(result))
                         skip
                     }
-                    keep: nixeval_predicate(result)
+                    keep: nixeval_predicate(result)!
                     if keep -> output.push(value)
                 }
                 NixEvalValue.List(output)
             }
             .ConcatStringsSep -> {
-                separator: first.plain_string()
-                values: nixeval_list(second, "list")
+                separator: first.plain_string()!
+                values: nixeval_list(second, "list")!
                 ^output: [U8]{}
                 ^contexts: [String]{}
                 loop index in 0..<values.len() {
-                    if index > 0 -> nixeval_push_text(output, separator)
-                    forced: self.force(values[index])
-                    text: forced.stringify()
-                    nixeval_push_text(output, text.value)
+                    if index > 0 -> nixeval_push_text(^output, separator)
+                    forced: self.force(values[index])!
+                    text: forced.stringify()!
+                    nixeval_push_text(^output, text.value)
                     loop context in text.contexts {
                         if !nixeval_contains_text(contexts, context) -> contexts.push(context)
                     }
@@ -181,20 +181,20 @@ impl NixEvaluator {
                 NixEvalText{value: String.from_bytes(output) !! "", contexts: contexts}.into_value()
             }
             .ReplaceStrings -> {
-                from: self.string_list(first)
-                to: self.string_list(second)
+                from: self.string_list(first)!
+                to: self.string_list(second)!
                 if from.len() != to.len() {
                     return Err(NixEvalError.Invalid("replaceStrings requires equal search and replacement lists"))
                 }
-                subject_value: self.force(arguments[2])
-                subject: subject_value.stringify()
+                subject_value: self.force(arguments[2])!
+                subject: subject_value.stringify()!
                 bytes: subject.value.bytes()
                 ^output: [U8]{}
                 ^position: 0
                 loop position < bytes.len() {
                     matched: nixeval_first_match(bytes, from, position)
                     if matched >= 0 {
-                        nixeval_push_text(output, to[matched])
+                        nixeval_push_text(^output, to[matched])
                         position += from[matched].bytes().len()
                         skip
                     }
@@ -205,10 +205,10 @@ impl NixEvaluator {
                 NixEvalText{value: String.from_bytes(output) !! "", contexts: subject.contexts}.into_value()
             }
             .Substring -> {
-                start: nixeval_integer(first, "integer substring start")
-                length: nixeval_integer(second, "integer substring length")
-                subject_value: self.force(arguments[2])
-                subject: subject_value.stringify()
+                start: nixeval_integer(first, "integer substring start")!
+                length: nixeval_integer(second, "integer substring length")!
+                subject_value: self.force(arguments[2])!
+                subject: subject_value.stringify()!
                 if start < 0 {
                     return Err(NixEvalError.Invalid("negative start position in substring"))
                 }
@@ -230,32 +230,32 @@ impl NixEvaluator {
     }
 
     string_list: fn(^self, value: NixEvalValue) -> [String] NixEvalError! {
-        items: nixeval_list(value, "string list")
+        items: nixeval_list(value, "string list")!
         ^strings: [String]{}
         loop item in items {
-            forced: self.force(item)
-            strings.push(forced.plain_string())
+            forced: self.force(item)!
+            strings.push(forced.plain_string()!)
         }
         Ok(strings)
     }
 
     apply_fetch: fn(^self, fetcher: NixEvalFetcher, argument: NixEvalValue) -> NixEvalValue NixEvalError! {
-        fields: nixeval_attribute_set(argument, "fixed-output fetcher attribute set")
+        fields: nixeval_attribute_set(argument, "fixed-output fetcher attribute set")!
         if self.authority == None {
             return Err(NixEvalError.Unsupported("fixed-output fetchers require explicit fetch authority and verified bytes"))
         }
-        url_field: self.first_string_field(fields, [String]{"url", "uri"})
+        url_field: self.first_string_field(fields, [String]{"url", "uri"})!
         url: url_field ?? return Err(NixEvalError.Missing("url"))
-        hash_field: self.first_string_field(fields, [String]{"hash", "sha256", "narHash"})
+        hash_field: self.first_string_field(fields, [String]{"hash", "sha256", "narHash"})!
         hash: hash_field ?? return Err(NixEvalError.Unsupported("fixed-output fetchers require a declared hash"))
-        name_field: self.first_string_field(fields, [String]{"name"})
+        name_field: self.first_string_field(fields, [String]{"name"})!
         name: name_field ?? nixeval_fetch_name(url)
-        revision_field: self.first_string_field(fields, [String]{"rev", "ref"})
+        revision_field: self.first_string_field(fields, [String]{"rev", "ref"})!
         revision: revision_field ?? ""
         if !nixeval_is_request_text(url) || !nixeval_is_request_text(hash) || !nixeval_is_request_text(name) || !nixeval_is_request_text(revision) {
             return Err(NixEvalError.ResourceLimit("fixed-output fetcher authority request is too large"))
         }
-        path: self.ask(NixEvalRequest.Fetch{kind: fetcher.name(), url: url, hash: hash, name: name, revision: revision})
+        path: self.ask(NixEvalRequest.Fetch{kind: fetcher.name(), url: url, hash: hash, name: name, revision: revision})!
         if !nixeval_is_store_path(path) {
             return Err(NixEvalError.Invalid("fixed-output fetch authority returned a non-store path"))
         }
@@ -265,9 +265,9 @@ impl NixEvaluator {
     // The plain string of the first present field among `names`.
     first_string_field: fn(^self, fields: [String:Int], names: [String]) -> String? NixEvalError! {
         loop name in names {
-            found: self.field_value(fields, name)
+            found: self.field_value(fields, name)!
             value: found ?? skip
-            return Ok(Val(value.plain_string()))
+            return Ok(Val(value.plain_string()!))
         }
         Ok(None)
     }
@@ -340,7 +340,7 @@ nixeval_predicate: fn(value: NixEvalValue) -> Bool NixEvalError! {
 
 // `builtins.throw` always fails with its message.
 nixeval_throw: fn(argument: NixEvalValue) -> NixEvalValue NixEvalError! {
-    message: argument.plain_string()
+    message: argument.plain_string()!
     Err(NixEvalError.Invalid("foreign flake evaluation threw: {message}"))
 }
 

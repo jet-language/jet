@@ -526,7 +526,7 @@ function jetCheckCommand(jetBin) {
 }
 
 function jetRunCommand(jetBin, args) {
-  return [...jetPrefix(jetBin), "run", "--profile=debug", "candidate.jet", "--", ...args];
+  return [...jetPrefix(jetBin), "run", "--profile", "debug", "candidate.jet", "--", ...args];
 }
 
 function fixedFailure(phase, result) {

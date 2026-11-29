@@ -292,14 +292,14 @@ Embeds: struct {
 // sources), for the compiler-slice check.
 assemble: fn(config: Config, members: [String]) -> Assembled Err! {
     ^embeds: Embeds{copies: [String]{}, targets: [String:String]{}}
-    registered: read_manifest(config, "sources.list", embeds)
+    registered: read_manifest(config, "sources.list", ^embeds)!
     drift: slice_drift(config.root, members)
     if drift.len() > 0 {
         ^listed: [String]{}
         loop problem in drift -> listed.push("  {problem}")
         return Err("the Jetpack compiler slice drifted from the compiler's packages:\n{listed.join("\n")}")
     }
-    tests: read_manifest(config, "tests.list", embeds)
+    tests: read_manifest(config, "tests.list", ^embeds)!
     if config.areas == .Val(selected) {
         listing: files.read("{config.root}/Jetpack/Bootstrap/sources.list") !! return Err("cannot read Jetpack/Bootstrap/sources.list: {err}")
         ^known: [String:Bool]{}
@@ -407,15 +407,19 @@ assemble: fn(config: Config, members: [String]) -> Assembled Err! {
     ^next_line: 1
     ^mapped: [Mapped]{}
     loop entry in units {
-        append(output, "// [jet-bootstrap source: {entry.path}]\n")
+        append(^output, "// [jet-bootstrap source: {entry.path}]\n")
         next_line += 1
         packages_blanked: blank_package_imports(unblock_uses(entry.text), PACKAGE_NAMES)
-        members_kept: blank_repeated_members(packages_blanked, seen_members)
-        imports_kept: blank_repeated_imports(members_kept, seen_imports)
-        judged: if config.mode == "hosted" -> false else if config.own == .Val(own) -> entry.section == own else -> true
+        members_kept: blank_repeated_members(packages_blanked, ^seen_members)
+        imports_kept: blank_repeated_imports(members_kept, ^seen_imports)
+        judged: if {
+            config.mode == "hosted" -> false
+            config.own == .Val(own) -> entry.section == own
+            else -> true
+        }
         text: if judged -> imports_kept else -> allow_members(imports_kept)
         if test_paths.get(entry.path) ?? false {
-            render_tests(text, entry.path, entry.section, claims, claim_seen) !! return Err(err.message)
+            render_tests(text, entry.path, entry.section, ^claims, ^claim_seen) !! return Err(err.message)
         }
         body: text.bytes()
         body_bytes: body.len()
@@ -833,7 +837,7 @@ read_manifest: fn(config: Config, name: String, embeds: ^Embeds) -> [Entry] Err!
         owned: if config.own == .Val(own) -> section == own else -> false
         bytes: if config.deps_from_head && !owned -> head_file(config.root, source_path) !! return Err(err.message) else -> live_source(config.root, source_path, place) !! return Err(err.message)
         source_text: String.from_bytes(bytes) !! return Err("{source_path}: source is not valid UTF-8")
-        rebased: rebase_embeds(config.root, source_text, source_path, place, embeds) !! return Err(err.message)
+        rebased: rebase_embeds(config.root, source_text, source_path, place, ^embeds) !! return Err(err.message)
         entries.push(Entry{path: source_path, bytes: bytes, text: rebased, place: place, section: section.copy()})  // copy: every entry of the section records it
     }
     if misplaced.len() > 0 -> return Err(misplaced.join("\njetpack-bootstrap: "))
@@ -1513,7 +1517,7 @@ variants: fn(source: String) -> [String] {
         }
         body: enum_body(raw, at)
         if body.end > 0 {
-            variant_names(raw, body.start, body.end, names)
+            variant_names(raw, body.start, body.end, ^names)
             resume = body.end + 1
         }
         at += 1
@@ -1629,13 +1633,13 @@ referenced: fn(source: String) -> Referenced {
 }
 
 is_upper: fn(byte: U8) -> Bool {
-    code: Int{byte}
-    code >= 65 && code <= 90
+    code_value: Int{byte}
+    code_value >= 65 && code_value <= 90
 }
 
 is_digit: fn(byte: U8) -> Bool {
-    code: Int{byte}
-    code >= 48 && code <= 57
+    code_value: Int{byte}
+    code_value >= 48 && code_value <= 57
 }
 
 is_space: fn(b: U8) -> Bool {
@@ -1643,8 +1647,8 @@ is_space: fn(b: U8) -> Bool {
 }
 
 is_ident_start: fn(byte: U8) -> Bool {
-    code: Int{byte}
-    (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 95
+    code_value: Int{byte}
+    (code_value >= 65 && code_value <= 90) || (code_value >= 97 && code_value <= 122) || code_value == 95
 }
 
 is_ident_byte: fn(byte: U8) -> Bool { is_ident_start(byte) || is_digit(byte) }
@@ -1693,17 +1697,17 @@ next_line_at: fn(raw: [U8], at: Int) -> Int {
 // UTF-16 unit.
 blank: fn(text: String) -> String {
     ^out: [U8]{}
-    blank_into(out, text.bytes(), 0, text.bytes().len())
+    blank_into(^out, text.bytes(), 0, text.bytes().len())
     String.from_bytes(out) !! ""
 }
 
 blank_into: fn(out: ^[U8], raw: [U8], start: Int, end: Int) {
     loop at in start..<end {
-        code: Int{raw[at]}
+        code_value: Int{raw[at]}
         if {
-            code == 10 -> out.push(U8{10})
-            code < 128 || (code >= 192 && code < 240) -> out.push(U8{32})
-            code >= 240 -> {
+            code_value == 10 -> out.push(U8{10})
+            code_value < 128 || (code_value >= 192 && code_value < 240) -> out.push(U8{32})
+            code_value >= 240 -> {
                 out.push(U8{32})
                 out.push(U8{32})
             }
@@ -1743,9 +1747,9 @@ blank_package_imports: fn(text: String, names: [String]) -> String {
     loop at < raw.len() {
         end: package_import_end(raw, at, names)
         start: if end >= 0 -> end else -> at
-        if end >= 0 -> blank_into(out, raw, at, end)
+        if end >= 0 -> blank_into(^out, raw, at, end)
         stop: next_line_at(raw, start)
-        copy_into(out, raw, start, stop)
+        copy_into(^out, raw, start, stop)
         at = stop
     }
     String.from_bytes(out) !! ""
@@ -1784,11 +1788,11 @@ blank_repeated_members: fn(text: String, seen: ^[String:Bool]) -> String {
             path: text_of(raw, at + 4, group.module_end)
             whole: text_of(raw, at, group.end)
             members: text_of(raw, group.open + 1, group.end - 1)
-            out.extend(member_imports(whole, path, members, seen).bytes())
+            out.extend(member_imports(whole, path, members, ^seen).bytes())
             start = group.end
         }
         stop: next_line_at(raw, start)
-        copy_into(out, raw, start, stop)
+        copy_into(^out, raw, start, stop)
         at = stop
     }
     String.from_bytes(out) !! ""
@@ -1904,8 +1908,8 @@ unblock_uses: fn(text: String) -> String {
             first: if rest.count_bytes() > 0 -> rest.bytes()[0] else -> U8{0}
             if is_ident_start(first) || first == (U8{34}) -> lines[at] = "{indent}use {rest}"
         }
-        code: line.partition("//").head
-        loop b in code.bytes() {
+        code_value: line.partition("//").head
+        loop b in code_value.bytes() {
             if b == (U8{91}) -> depth += 1
             if b == (U8{93}) -> depth -= 1
         }
@@ -1938,19 +1942,22 @@ allow_members: fn(text: String) -> String {
             allow: member_allow(raw, at)
             above: if at == 0 -> 0 else -> line_start(raw, at - 1)
             merged: if allow == "" || at == 0 -> "" else -> marker_with(text_of(raw, above, at - 1).trim_end(), allow)
-            if merged != "" {
-                copy_into(out, raw, copied, above)
-                append(out, merged)
-                copied = at - 1
-            } else if allow != "" {
-                copy_into(out, raw, copied, at)
-                append(out, "#{allow} ")
-                copied = at
+            if {
+                merged != "" -> {
+                    copy_into(^out, raw, copied, above)
+                    append(^out, merged)
+                    copied = at - 1
+                }
+                allow != "" -> {
+                    copy_into(^out, raw, copied, at)
+                    append(^out, "#{allow} ")
+                    copied = at
+                }
             }
         }
         at = literal_end(raw, at)
     }
-    copy_into(out, raw, copied, raw.len())
+    copy_into(^out, raw, copied, raw.len())
     String.from_bytes(out) !! text.copy()  // copy: the caller keeps its text
 }
 
@@ -2203,14 +2210,14 @@ read_map: fn(root: String, mode: String) -> Dyn {
 #Test("embeds are rebased onto staged copies inside the project and toolchain names stay") {
     root: "/repo"
     ^embeds: Embeds{copies: [String]{}, targets: [String:String]{}}
-    text: rebase_embeds(root, "a: embed_file(\"data/x.txt\")\nb: embed_file(\"../y.bin\")\n", "Jetpack/Env/Source/A.jet", "sources.list:1", embeds) !! panic(err.message)
+    text: rebase_embeds(root, "a: embed_file(\"data/x.txt\")\nb: embed_file(\"../y.bin\")\n", "Jetpack/Env/Source/A.jet", "sources.list:1", ^embeds) !! panic(err.message)
     assert_eq(text, "a: embed_file(\"embedded/Jetpack/Env/Source/data/x.txt.embed\")\nb: embed_file(\"embedded/Jetpack/Env/y.bin.embed\")\n")
     assert_eq(embeds.copies.join(","), "embedded/Jetpack/Env/Source/data/x.txt.embed,embedded/Jetpack/Env/y.bin.embed")
-    assert(rebase_embeds(root, "embed_file(\"../../../../x\")", "Jetpack/Env/Source/A.jet", "sources.list:1", embeds) == .Err(_))
+    assert(rebase_embeds(root, "embed_file(\"../../../../x\")", "Jetpack/Env/Source/A.jet", "sources.list:1", ^embeds) == .Err(_))
     // A `toolchain:` name reads the staged toolchain tree, and jet refuses one
     // that leaves it (E0957), so neither is copied.
     toolchain: "c: embed_file(\"toolchain:Compiler/Prelude/Effects.jet\")\nd: embed_file(\"toolchain:../x\")\ne: embed_file(\"toolchain:{{PATH}}\")\n"
-    assert_eq(rebase_embeds(root, toolchain, "Jetpack/Env/Source/A.jet", "sources.list:2", embeds) !! panic(err.message), toolchain)
+    assert_eq(rebase_embeds(root, toolchain, "Jetpack/Env/Source/A.jet", "sources.list:2", ^embeds) !! panic(err.message), toolchain)
     assert_eq(embeds.copies.len(), 2)
 }
 
@@ -2297,8 +2304,8 @@ compiler_fixture: fn(items: String) -> String {
 #Test("package imports and repeated Core imports blank in place") {
     ^seen_imports: [String:Bool]{}
     ^seen_members: [String:Bool]{}
-    first: blank_repeated_imports(blank_repeated_members(blank_package_imports(unblock_uses("use files: core.files\nuse core.text.[Text, Rune]\n"), PACKAGE_NAMES), seen_members), seen_imports)
-    second: blank_repeated_imports(blank_repeated_members(blank_package_imports(unblock_uses("use jet_foundation.[found]\nuse jetpack_nix_eval.Row  \nuse {{\n    core.text.[Rune, Glyph]\n    files: core.files\n}}\n"), PACKAGE_NAMES), seen_members), seen_imports)
+    first: blank_repeated_imports(blank_repeated_members(blank_package_imports(unblock_uses("use files: core.files\nuse core.text.[Text, Rune]\n"), PACKAGE_NAMES), ^seen_members), ^seen_imports)
+    second: blank_repeated_imports(blank_repeated_members(blank_package_imports(unblock_uses("use jet_foundation.[found]\nuse jetpack_nix_eval.Row  \nuse {{\n    core.text.[Rune, Glyph]\n    files: core.files\n}}\n"), PACKAGE_NAMES), ^seen_members), ^seen_imports)
     assert_eq(first, "use files: core.files\nuse core.text.[Text, Rune]\n")
     assert_eq(second, "                          \n                          \n     \nuse core.text.[      Glyph]\n                     \n \n")
 }

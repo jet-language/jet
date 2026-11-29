@@ -10,7 +10,7 @@
 // yes to. Before the first instruction the effect notice becomes a question
 // (EffectNotice.jet jet_cli_remote_run_consent): pinned bytes already
 // accepted with these effects run silently, and changed bytes or new
-// effects ask again. `--sha256=<hex>` pins a URL's first fetch; `--locked`
+// effects ask again. `--sha256 <hex>` pins a URL's first fetch; `--locked`
 // refuses any fetch or re-resolution.
 use {
     jet_driver.[JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR, JetDriverVerbOutput]
@@ -114,16 +114,11 @@ jet_cli_remote_run_package_name: fn(name: String) -> Bool Never! {
     true
 }
 
-// The `--sha256=<hex>` value, lower-cased; None when absent. A malformed one
+// The `--sha256 <hex>` value, lower-cased; None when absent. A malformed one
 // is refused by the front door (jet_cli_remote_run_plan).
 jet_cli_remote_run_sha256: fn(jet_argv: [String]) -> String? Never! {
-    loop argument in jet_argv {
-        if argument == "--" -> break
-        if argument.starts_with("--sha256=") {
-            return Val(argument.removeprefix("--sha256=").trim().to_lower())
-        }
-    }
-    None
+    value: jet_cli_option_value(jet_argv, "--sha256") ?? return None
+    Val(value.trim().to_lower())
 }
 
 jet_cli_remote_run_hex: fn(value: String) -> Bool Never! {
@@ -163,14 +158,23 @@ jet_cli_remote_run_host: fn(target: JetCLIRemoteRunTarget, jet_argv: [String], a
     loop index in 2..<args.len() -> entry_args.push(args[index])
     ^entry_argv: [String]{}
     ^replaced: false
+    ^drop_value: false
     loop word in jet_argv {
+        if drop_value {
+            drop_value = false
+            skip
+        }
         if word == "--" -> replaced = true
         if !replaced && word == args[1] {
             entry_argv.push(origin.pin.entry)
             replaced = true
             skip
         }
-        if word == "--locked" || word.starts_with("--sha256=") -> skip
+        if word == "--locked" -> skip
+        if word == "--sha256" {
+            drop_value = true
+            skip
+        }
         entry_argv.push(word.copy())
     }
     plan: jet_cli_run(entry_argv, entry_args, passthrough, false, false, color, quiet, verbose, threads)
@@ -203,7 +207,7 @@ jet_cli_remote_run_url: fn(url: String, sha256: String?, locked: Bool, color: Bo
     }
     if sha256 == .Val(want) {
         if !jet_cli_remote_run_hex(want) {
-            return jet_cli_remote_run_refused("`--sha256={want}` isn't a sha256", "`--sha256` takes the 64 hex digits of the file's sha256.", "write `--sha256=<64 hex digits>`", color)
+            return jet_cli_remote_run_refused("`--sha256 {want}` isn't a sha256", "`--sha256` takes the 64 hex digits of the file's sha256.", "write `--sha256 <64 hex digits>`", color)
         }
     }
     name: jet_cli_remote_run_file_name(parsed.path())
@@ -227,7 +231,7 @@ jet_cli_remote_run_url: fn(url: String, sha256: String?, locked: Bool, color: Bo
     body: jet_cli_remote_run_fetch(url, host, parsed) !! return jet_cli_remote_run_refused("couldn't fetch `{url}`: {err.message}", "Jet fetches a remote target over https before anything runs, and nothing ran.", "check the address and the network, then run it again", color)
     hex: remote_run_crypto.sha256(body).hex()
     if sha256 == .Val(want) && want != hex {
-        return jet_cli_remote_run_refused("the bytes at `{url}` don't match `--sha256`", "`--sha256={want}` pins the first fetch, and the server sent bytes whose sha256 is {hex}.", "check the `--sha256` value with the file's author", color)
+        return jet_cli_remote_run_refused("the bytes at `{url}` don't match `--sha256`", "`--sha256 {want}` pins the first fetch, and the server sent bytes whose sha256 is {hex}.", "check the `--sha256` value with the file's author", color)
     }
     entry: jet_cli_remote_run_store(hex, name, body) !! return jet_cli_remote_run_refused("couldn't store `{url}` in the Hangar: {err.message}", "Jet runs a remote target only from its pinned copy.", "make the Hangar directory writable, then run it again", color)
     content_hash: "sha256-{hex}"

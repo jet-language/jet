@@ -1,5 +1,5 @@
 // The one `jet test` settings table. By one naming rule a
-// row is the flag `--shard=3/8` (`_` is `-` in a flag), the TestProfile field
+// row is the flag `--shard 3/8` (`_` is `-` in a flag), the TestProfile field
 // `shard: 3/8` in package.jet and the call `t.shard(3, 8)` on the `Test` value
 // of test.jet's `test: fn`. One order holds, as for build options:
 // the selected test profile, then `test: fn`, then the
@@ -12,20 +12,23 @@
 // what is built; `--threads`, `--trace`, `--json`, `--color` and `--quiet` are
 // jet-wide; `--help`, `--show-default` and `--browser-scaffold` are actions.
 
-// How a row's value is written. Switch: the bare flag `--serial` (or
-// `--serial=false`), the field `serial: true`, the call `t.serial()` (or
-// `t.serial(false)`). Count: a whole number of at least 1; Seed: of at least
-// 0 (`--shuffle=7`, `shuffle: 7`, `t.shuffle(7)`); Retries: from 0 to 5,
-// 0 for none (`--browser-retries=0`). Text and Path: nonempty
-// text (`--results=r.json`, `results: "r.json"`, `t.results("r.json")`).
-// Capture: failed, all or none. Shard: I/N with 1 <= I <= N <= 4096
-// (`--shard=3/8`, `shard: 3/8`, `t.shard(3, 8)`). Levels: the levels of the
-// Level build option of the same name, each flag one more level
-// (`-O0 -O2`, `optimize: [O0, O2]`, `t.optimize(["O0", "O2"])`).
-// Duration: a positive `ms`, `s` or `m`
-// duration (`--time-limit=60s`, `time_limit: 60s`, `t.time_limit("60s")`).
-// Size: a positive size in `k`, `m` or `g` (also `kib`, `mib`, `gib`) units
-// (`--memory=16G`, `memory: 16gib`, `t.memory("16G")`).
+// How a row's value is written; a flag's value is always the next word. Switch:
+// the bare flag `--serial` (or `--no-serial`), the field `serial: true`, the
+// call `t.serial()` (or `t.serial(false)`). Count: a whole number of at least
+// 1; Seed: of at least 0 (`--shuffle 7`, `shuffle: 7`, `t.shuffle(7)`);
+// Retries: from 0 to 5, 0 for none (`--browser-retries 0`). Text and Path:
+// nonempty text (`--results r.json`, `results: "r.json"`,
+// `t.results("r.json")`). Capture: failed, all or none. Shard: I/N with
+// 1 <= I <= N <= 4096 (`--shard 3/8`, `shard: 3/8`, `t.shard(3, 8)`). Levels:
+// the levels of the Level build option of the same name, each flag one more
+// level (`-O0 -O2`, `optimize: [O0, O2]`, `t.optimize(["O0", "O2"])`). List:
+// nonempty names, each flag one more (`--browser-engines chromium
+// --browser-engines firefox`, `browser_engines: [chromium, firefox]`,
+// `t.browser_engines(["chromium", "firefox"])`). Duration: a positive `ms`,
+// `s` or `m` duration (`--time-limit 60s`, `time_limit: 60s`,
+// `t.time_limit("60s")`). Size: a positive size in `k`, `m` or `g` (also
+// `kib`, `mib`, `gib`) units (`--memory 16G`, `memory: 16gib`,
+// `t.memory("16G")`).
 TestSettingKind: enum {
     Switch,
     Count,
@@ -36,6 +39,7 @@ TestSettingKind: enum {
     Capture,
     Shard,
     Levels,
+    List,
     Duration,
     Size,
 }
@@ -128,7 +132,7 @@ JET_TEST_SETTINGS: #run { [TestSettingRow]{
     // core.browser's test config reads these from the test process's
     // JET_TEST_BROWSERS, JET_TEST_RETRIES, JET_TEST_REPORTER,
     // JET_TEST_BROWSER_UI and JET_TEST_TRACE, over browser-tests.conf.
-    {name: "browser", kind: TestSettingKind.Text, ported: true, help: "Select browser engines for tests"},
+    {name: "browser_engines", kind: TestSettingKind.List, ported: true, help: "Select the browser engines the browser tests open"},
     {name: "browser_retries", kind: TestSettingKind.Retries, ported: true, help: "Retry each browser attempt up to five times"},
     {name: "browser_reporter", kind: TestSettingKind.Text, ported: true, help: "Browser report format: text, json, or html"},
     {name: "browser_ui", kind: TestSettingKind.Switch, ported: true, help: "Write/open the local browser report viewer"},
@@ -145,13 +149,17 @@ test_setting_row: fn(name: String) -> TestSettingRow? {
 
 test_setting_flag: fn(name: String) -> String Never! { "--{name.replace("_", "-")}" }
 
-// The row a flag (`--shard` or `--shard=3/8`, `-u`, a level flag `-O2`)
-// names.
+// The row a flag (`--shard`, `-u`, a level flag `-O2`, or the off form
+// `--no-serial` of a Switch row) names.
 test_setting_flag_row: fn(argument: String) -> TestSettingRow? {
-    head: argument.split("=").to_list()[0]
-    if head == "-u" -> return test_setting_row("update_snapshots")
+    if argument == "-u" -> return test_setting_row("update_snapshots")
+    if argument.starts_with("--no-") {
+        row: test_setting_flag_row("--{argument.removeprefix("--no-")}") ?? return None
+        if row.kind == TestSettingKind.Switch && row.typed == "" -> return Val(row)
+        return None
+    }
     loop row in JET_TEST_SETTINGS {
-        ^named: row.kind != TestSettingKind.Levels && test_setting_flag(row.name) == head
+        ^named: row.kind != TestSettingKind.Levels && test_setting_flag(row.name) == argument
         if row.kind == TestSettingKind.Levels {
             loop level in test_setting_levels(row) {
                 if build_option_level_flag(level) == argument -> named = true
@@ -180,15 +188,16 @@ test_setting_flag_text: fn(row: TestSettingRow) -> String Never! {
 test_setting_spellings: fn(row: TestSettingRow) -> String Never! {
     flag: test_setting_flag(row.name)
     if row.kind == {
-        .Switch -> "{flag}, `{row.name}: true`, `t.{row.name}()`"
-        .Count | .Retries -> "{flag}=<n>, `{row.name}: 4`, `t.{row.name}(4)`"
-        .Seed -> "{flag}=<n>, `{row.name}: 7`, `t.{row.name}(7)`"
-        .Text | .Path -> "{flag}=<text>, `{row.name}: \"x\"`, `t.{row.name}(\"x\")`"
-        .Capture -> "{flag}=all, `{row.name}: all`, `t.{row.name}(\"all\")`"
-        .Shard -> "{flag}=3/8, `{row.name}: 3/8`, `t.{row.name}(3, 8)`"
+        .Switch -> if row.typed == "" -> "--[no-]{row.name.replace("_", "-")}, `{row.name}: true`, `t.{row.name}()`" else -> "{flag}, `{row.name}: true`, `t.{row.name}()`"
+        .Count | .Retries -> "{flag} <n>, `{row.name}: 4`, `t.{row.name}(4)`"
+        .Seed -> "{flag} <n>, `{row.name}: 7`, `t.{row.name}(7)`"
+        .Text | .Path -> "{flag} <text>, `{row.name}: \"x\"`, `t.{row.name}(\"x\")`"
+        .Capture -> "{flag} all, `{row.name}: all`, `t.{row.name}(\"all\")`"
+        .Shard -> "{flag} 3/8, `{row.name}: 3/8`, `t.{row.name}(3, 8)`"
         .Levels -> test_setting_levels_spellings(row.name, test_setting_levels(row))
-        .Duration -> "{flag}=60s, `{row.name}: 60s`, `t.{row.name}(\"60s\")`"
-        .Size -> "{flag}=16G, `{row.name}: 16gib`, `t.{row.name}(\"16G\")`"
+        .List -> "{flag} <name> (repeatable), `{row.name}: [a, b]`, `t.{row.name}([\"a\", \"b\"])`"
+        .Duration -> "{flag} 60s, `{row.name}: 60s`, `t.{row.name}(\"60s\")`"
+        .Size -> "{flag} 16G, `{row.name}: 16gib`, `t.{row.name}(\"16G\")`"
     }
 }
 
@@ -213,6 +222,7 @@ test_setting_hint: fn(row: TestSettingRow) -> String Never! {
         .Capture -> "failed, all or none"
         .Shard -> "I/N with 1 <= I <= N, such as `2/4`"
         .Levels -> "optimize levels from {build_option_join(test_setting_levels(row))}, each at most once"
+        .List -> "a list of names such as `[chromium, firefox]`, each at most once"
         .Duration -> "a positive duration such as `60s`, `1500ms` or `2m`"
         .Size -> "a positive size such as `16G`, `8gib` or `512mib`"
     }
@@ -221,8 +231,8 @@ test_setting_hint: fn(row: TestSettingRow) -> String Never! {
 // The canonical text of `text` as a value of `row`, None when it is none
 // (test_setting_hint says what the row takes). Switch is `true`/`false`;
 // Count, Seed and Retries are decimal; Capture is failed, all or none (failure,
-// failures and off are accepted); Shard is `I/N`; Levels is the levels
-// joined by `,` (written `O0,O2`, `[O0, O2]` or `["O0", "O2"]`);
+// failures and off are accepted); Shard is `I/N`; Levels and List are the
+// items joined by `,` (written `O0,O2`, `[O0, O2]` or `["O0", "O2"]`);
 // Duration is whole milliseconds, `<n>ms`; Size is whole bytes.
 test_setting_value: fn(row: TestSettingRow, text: String) -> String? Never! {
     trimmed: text.trim()
@@ -256,16 +266,17 @@ test_setting_value: fn(row: TestSettingRow, text: String) -> String? Never! {
             if index < 1 || index > count || count > 4096 -> return None
             Val("{index}/{count}")
         }
-        .Levels -> {
+        .Levels | .List -> {
             inner: if trimmed.starts_with("[") && trimmed.ends_with("]") -> trimmed.slice(1..<trimmed.len() - 1) else -> trimmed
-            ^levels: [String]{}
+            ^items: [String]{}
             loop part in inner.split(",").to_list() {
-                level: part.trim().replace("\"", "")
-                if !test_setting_levels(row).contains(level) -> return None
-                if levels.contains(level) -> return None
-                levels.push(level)
+                item: part.trim().replace("\"", "")
+                if row.kind == TestSettingKind.Levels && !test_setting_levels(row).contains(item) -> return None
+                if item == "" || item.contains(" ") || item.contains("\t") || item.contains("\n") -> return None
+                if items.contains(item) -> return None
+                items.push(item)
             }
-            Val(levels.join(","))
+            Val(items.join(","))
         }
         .Duration -> {
             ^unit: 1000
@@ -446,9 +457,14 @@ test_settings_parse_lines: fn(text: String, source: String) -> [TestSetting] Tes
     row: test_setting_row("update_snapshots") ?? panic("update_snapshots row")
     assert_eq(test_setting_flag(row.name), "--update-snapshots")
     assert_eq((test_setting_flag_row("-u") ?? panic("-u row")).name, "update_snapshots")
-    assert_eq((test_setting_flag_row("--shard=3/8") ?? panic("shard row")).name, "shard")
+    assert_eq((test_setting_flag_row("--shard") ?? panic("shard row")).name, "shard")
+    assert(test_setting_flag_row("--shard=3/8") == None)
+    assert_eq((test_setting_flag_row("--no-serial") ?? panic("serial row")).name, "serial")
+    assert(test_setting_flag_row("--no-shard") == None)
+    assert(test_setting_flag_row("--no-update-snapshots") == None)
     assert(test_setting_flag_row("--profile") == None)
-    assert_eq(test_setting_spellings(test_setting_row("shard") ?? panic("shard row")), "--shard=3/8, `shard: 3/8`, `t.shard(3, 8)`")
+    assert_eq(test_setting_spellings(test_setting_row("shard") ?? panic("shard row")), "--shard 3/8, `shard: 3/8`, `t.shard(3, 8)`")
+    assert_eq(test_setting_spellings(test_setting_row("serial") ?? panic("serial row")), "--[no-]serial, `serial: true`, `t.serial()`")
     assert_eq((test_setting_flag_row("-O1") ?? panic("optimize row")).name, "optimize")
     assert(test_setting_flag_row("-O3") == None)
     assert_eq(test_setting_spellings(test_setting_row("optimize") ?? panic("optimize row")), "-O0 -O2, `optimize: [O0, O2]`, `t.optimize([\"O0\", \"O2\"])`")
@@ -466,6 +482,9 @@ test_settings_parse_lines: fn(text: String, source: String) -> [TestSetting] Tes
     assert_eq(test_setting_value(levels, "[\"O1\"]") ?? "", "O1")
     assert_eq(test_setting_value(levels, "O0,O0") ?? "refused", "refused")
     assert_eq(test_setting_value(levels, "none") ?? "refused", "refused")
+    engines: test_setting_row("browser_engines") ?? panic("browser_engines row")
+    assert_eq(test_setting_value(engines, "[chromium, firefox]") ?? "", "chromium,firefox")
+    assert_eq(test_setting_value(engines, "[]") ?? "refused", "refused")
     limit: test_setting_row("time_limit") ?? panic("time_limit row")
     assert_eq(test_setting_value(limit, "2m") ?? "", "120000ms")
     assert_eq(test_setting_value(limit, "0s") ?? "refused", "refused")

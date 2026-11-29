@@ -220,7 +220,7 @@ function argvFor(config, compiler, run) {
     return { argv: scope(['env', '-i', ...Object.entries(env).map(([k, v]) => `${k}=${v}`), compiler.path]), env: process.env };
   }
   if (compiler.kind === 'jet') {
-    return { argv: scope([compiler.path, config.jetCommand, '--color=never', `--trace=${run.trace}`, '--phase-counters', path.join(run.project, 'main.jet')]), env: { ...process.env, ...common } };
+    return { argv: scope([compiler.path, config.jetCommand, '--color', 'never', '--trace-file', run.trace, '--phase-counters', path.join(run.project, 'main.jet')]), env: { ...process.env, ...common } };
   }
   const command = compiler.template.replace(/\{([a-z]+)\}/g, (_, key) => {
     const values = { project: run.project, entry: path.join(run.project, 'main.jet'), n: run.n, trace: run.trace, dir: run.dir };

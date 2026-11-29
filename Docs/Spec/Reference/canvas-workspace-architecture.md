@@ -16,7 +16,7 @@ source files, `package.jet`, `workspace.jet`, environment source such as
 source transactions, then projects the resulting source again.
 
 The single-file flows remain direct: `jet run foo.jet` and
-`jet dev foo.jet --target=web` do not require a project asset. Canvas discovers
+`jet dev foo.jet --target web` do not require a project asset. Canvas discovers
 workspace mode when the entry file belongs to a package or workspace, or when
 the user selects that mode explicitly.
 

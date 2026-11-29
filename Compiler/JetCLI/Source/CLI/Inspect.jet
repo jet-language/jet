@@ -120,12 +120,6 @@ jet_cli_inspect_pid: fn(value: String) -> Int? Never! {
     Val(pid)
 }
 
-// `inspect_flag_takes_value`: only a bare flag consumes the next word; a joined
-// `--flag=value` leaves the target intact.
-jet_cli_inspect_flag_takes_value: fn(argument: String) -> Bool Never! {
-    [String]{"--before", "--color", "--facts", "--gate", "--kind", "--output", "--profile", "--scope", "--set", "--target", "--topic", "--threads"}.contains(argument)
-}
-
 // `parse_inspect_args` over the normalized argv (`inspect <plane> ...`). The
 // live scope is `--live PID` on a plane and `--attach PID` on `live`.
 jet_cli_inspect_parse: fn(argv: [String]) -> JetCLIInspectParse Never! {
@@ -144,10 +138,10 @@ jet_cli_inspect_parse: fn(argv: [String]) -> JetCLIInspectParse Never! {
     ^index: 2
     loop index < argv.len() {
         argument: argv[index]
-        if plane == "live" && (argument == "--live" || argument.starts_with("--live=")) {
+        if plane == "live" && argument == "--live" {
             return JetCLIInspectParse.Failed{message: "`jet inspect live` names its process with `--attach PID`"}
         }
-        if plane != "live" && (argument == "--attach" || argument.starts_with("--attach=")) {
+        if plane != "live" && argument == "--attach" {
             return JetCLIInspectParse.Failed{message: "`--attach` belongs to `jet inspect live`; another plane reads a live process with `--live PID`"}
         }
         if argument == scope_flag {
@@ -165,17 +159,6 @@ jet_cli_inspect_parse: fn(argv: [String]) -> JetCLIInspectParse Never! {
             index += 2
             skip
         }
-        if argument.starts_with("{scope_flag}=") {
-            value: argument.slice(scope_flag.len() + 1..<argument.len())
-            pid: jet_cli_inspect_pid(value) ?? return JetCLIInspectParse.Failed{message: "`{scope_flag}` expects a positive process id, got `{value}`"}
-            if pid == 0 {
-                return JetCLIInspectParse.Failed{message: "`{scope_flag}` expects a positive process id"}
-            }
-            live = Val(pid)
-            options.push(argument.copy())
-            index += 1
-            skip
-        }
         if argument == "--replay" {
             if index + 1 >= argv.len() || argv[index + 1].starts_with("-") {
                 return JetCLIInspectParse.Failed{message: "`--replay` needs a replay artifact path"}
@@ -187,22 +170,12 @@ jet_cli_inspect_parse: fn(argv: [String]) -> JetCLIInspectParse Never! {
             index += 2
             skip
         }
-        if argument.starts_with("--replay=") {
-            value: argument.slice(9..<argument.len())
-            if value == "" {
-                return JetCLIInspectParse.Failed{message: "`--replay` needs a replay artifact path"}
-            }
-            replay = Val(value)
-            options.push(argument.copy())
-            index += 1
-            skip
-        }
         if argument == "--" {
             return JetCLIInspectParse.Failed{message: "inspect planes do not accept a `--` command tail"}
         }
         if argument.starts_with("-") {
             options.push(argument.copy())
-            if jet_cli_inspect_flag_takes_value(argument) && index + 1 < argv.len() && !argv[index + 1].starts_with("-") {
+            if jet_cli_value_flag(argument) && index + 1 < argv.len() {
                 options.push(argv[index + 1])
                 index += 2
                 skip
@@ -267,7 +240,7 @@ jet_cli_inspect_run: fn(request: JetCLIInspectRequest, color: Bool, json: Bool, 
     }
     if plane == "build" {
         loop option in request.options {
-            if option == "--coverage" || option.starts_with("--coverage=") {
+            if option == "--coverage" {
                 return jet_cli_inspect_coverage(json, color)
             }
         }
@@ -322,7 +295,7 @@ jet_cli_inspect_run: fn(request: JetCLIInspectRequest, color: Bool, json: Bool, 
 // `jet inspect decisions`, `memory` and `choices` up to the projection: the
 // profile name (`--release` wins over `--profile`, default `debug`, the name
 // a plain `jet build` compiles under), which with the build option flags over
-// it (`--inline=off`) selects the optimization level, the scope name, and the
+// it (`--inline off`) selects the optimization level, the scope name, and the
 // resolved entry.
 jet_cli_inspect_decisions: fn(request: JetCLIInspectRequest, color: Bool, json: Bool, threads: Int?) -[FS, Env]> JetCLIPlan Never! {
     plane: request.plane
@@ -332,7 +305,6 @@ jet_cli_inspect_decisions: fn(request: JetCLIInspectRequest, color: Bool, json: 
     loop index < request.options.len() {
         option: request.options[index]
         if option == "--release" -> release = true
-        if option.starts_with("--profile=") -> chosen = option.slice(10..<option.len())
         if option == "--profile" && index + 1 < request.options.len() {
             chosen = request.options[index + 1]
             index += 1
@@ -449,22 +421,29 @@ jet_cli_inspect: fn(argv: [String], jet_argv: [String], args: [String], color: B
     jet_cli_not_ported(jet_cli_dispatch_form(args), color)
 }
 
-// `run_impact` up to the check: `--depth=N` and exactly an entry file and a
+// `run_impact` up to the check: `--depth N` and exactly an entry file and a
 // symbol; the host checks the absolute entry and walks its semantic index
 // (`jet_cli_inspect_impact_report`).
 jet_cli_inspect_impact: fn(argv: [String], color: Bool, json: Bool, threads: Int?) -[FS, Env]> JetCLIPlan Never! {
     input_fix: "correct the named argument or input, then run the command again"
     ^depth: 3
     ^positional: [String]{}
+    ^value_of: ""
     loop argument in jet_cli_tail(argv, 1) {
-        if {
-            argument.starts_with("--depth=") -> {
-                depth = jet_cli_inspect_count(argument.slice(8..<argument.len())) ?? return jet_cli_fail("E2104", "`--depth` must be a positive integer", jet_cli_why("E2104"), input_fix, color, JET_DRIVER_EXIT_USER_ERROR)
-            }
-            else -> {
-                if !argument.starts_with("-") -> positional.push(argument)
-            }
+        if value_of == "--depth" {
+            depth = jet_cli_inspect_count(argument) ?? return jet_cli_fail("E2104", "`--depth` must be a positive integer", jet_cli_why("E2104"), input_fix, color, JET_DRIVER_EXIT_USER_ERROR)
+            value_of = ""
+            skip
         }
+        if value_of != "" {
+            value_of = ""
+            skip
+        }
+        if jet_cli_value_flag(argument) {
+            value_of = argument.copy()  // copy: the command line keeps its word.
+            skip
+        }
+        if !argument.starts_with("-") -> positional.push(argument)
     }
     if positional.len() != 2 {
         return jet_cli_fail("E2104", "`jet inspect impact` needs an entry file and a symbol name", jet_cli_why("E2104"), "jet inspect impact Examples/ErrorsAndEffects/Effects/Effects.jet report", color, JET_DRIVER_EXIT_USER_ERROR)
@@ -493,7 +472,7 @@ JetCLIInspectJob: struct {
     // A bare or directory scope (a project check, `CheckScope.Project`) rather
     // than an explicitly named file.
     project: Bool,
-    // The `jet inspect impact` transitive walk limit (`--depth=N`).
+    // The `jet inspect impact` transitive walk limit (`--depth N`).
     depth: Int{3},
     // `provenance`: the manifest root whose `.jet/lock` the report reads.
     root: String{""},
@@ -1738,7 +1717,7 @@ jet_cli_inspect_replay_artifact: fn(job: JetCLIInspectJob, artifact: String, abs
     directory: jet_cli_parent(absolute) ?? "."
     ^root: directory
     if jet_cli_find_package_root(directory, job.color) == .Root(found) -> root = found
-    name_fix: "write `--replay=NAME` with a valid replay name or artifact path"
+    name_fix: "write `--replay NAME` with a valid replay name or artifact path"
     ^path: ""
     if {
         artifact.ends_with(".jetproof-replay") || artifact.contains("/") -> {

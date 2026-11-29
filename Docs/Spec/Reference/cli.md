@@ -15,11 +15,11 @@ jet run [-A] [<file.jet|dir>] [--no-prepare] [-- <args>] Run a program or projec
 jet build [<file.jet|dir>]           Create a native executable
 jet check [<file.jet|dir>]           Check code without creating a binary
 jet inspect <command>                Explore code, builds, packages, and bindings
-jet test [<file.jet|dir>] [<filter>] [--profile=<name>] [--filter=<text>] [--shard=<i/n>] [--list] [--results=<file>] [-O0|-O1|-O2...] [--time-limit=<duration>] [--compiler=<jet>] [--capture=<failed|all|none>] [--docs] [-u] Run tests
+jet test [<file.jet|dir>] [<filter>] [--profile <name>] [--filter <text>] [--shard <i/n>] [--list] [--results <file>] [-O0|-O1|-O2...] [--time-limit <duration>] [--compiler <jet>] [--capture <failed|all|none>] [--docs] [-u] Run tests
 jet fmt [args]                       Format Jet and configured project files
 jet explain <NAME|FACT> [file]       Explain a diagnostic, build fact, generic-module value, or typed cost
 jet dev [<file.jet|dir>] [-- <args>] Watch and run a program
-jet repl [<file.jet>] [--project <dir>] [--allow=<RIGHTS>] [--deny=<RIGHTS>] Try Jet code interactively
+jet repl [<file.jet>] [--project <dir>] [--allow <RIGHTS>] [--deny <RIGHTS>] Try Jet code interactively
 jet self <command>                   Manage the Jet installation and editor tools
 jet fix <file.jet|dir>               Apply safe automatic fixes, including `fix memory`
 jet services [args]                  Manage development services
@@ -63,7 +63,7 @@ jet crash < <report.txt>             Name the functions and lines of a release c
 jet try <plan.json>                  Speculatively apply a plan and re-check its claims
 jet remote [args]                    Manage host-owned remote builders
 jet remove [args]                    Remove a dependency
-jet test-compare <corpus.json> [--relation=<name>] [--json] Compare one recorded observation corpus against its relation
+jet test-compare <corpus.json> [--relation <name>] [--json] Compare one recorded observation corpus against its relation
 jet fill <file.jet[:line]>           Propose checked code for typed goals
 jet bridge [args]                    Convert an existing Nix flake to Jet
 jet config [args]                    Manage Jet settings and trust
@@ -82,12 +82,19 @@ jet primer [--json] [--check] [--list-sections] [--section <name>] Print the gen
   functions and Core's own lints.
 - **Project jobs:** Package-declared tasks in `package.jet` run through the CLI
   with typed inputs from the command registry.
-- **Shared option spellings:** Common flags (`--json`, `--color=auto|always|never`,
+- **Shared option spellings:** Common flags (`--json`, `--color auto|always|never`,
   `--profile`, `--target`, `--keep-going`, `--jobs`, `--memory`) keep one
   spelling and meaning across all commands.
+- **One flag syntax:** A flag's value is always the next word
+  (`--profile dev`); `--flag=value` is refused with E2102, whose fix writes the
+  flag as jet does. An on/off flag is on bare (`--watch`) and off with its
+  `--no-` form (`--no-watch`); help and completions list the pair as one row,
+  `--[no-]watch`. A switch and the value flag of the same setting (`--trace`
+  and `--trace-file`, `--deep-checks` and `--deep-checks-in`) are one setting:
+  one place that sets it two ways is refused with E2104.
 - **TTY & determinism:** Color and progress appear only on a TTY. `NO_COLOR` /
-  `--color=never` forces plain deterministic ANSI-free output; `FORCE_COLOR` /
-  `--color=always` forces color.
+  `--color never` forces plain deterministic ANSI-free output; `FORCE_COLOR` /
+  `--color always` forces color.
 - **Published schemas:** `--json` emits versioned, machine-parseable schemas
   defined in `Compiler/JetCLI/`; breaking schema changes require an explicit
   version bump.

@@ -17,35 +17,35 @@ nixeval_derivation_reserved_fields: fn() -> [String] Never! {
 impl NixEvaluator {
     derivation: fn(^self, source: String) -> NixEvalDerivation NixEvalError! {
         if self.derivation_steps(source) == {
-            .Ok(request) -> return Ok(request)
-            .Err(error) -> return Err(nixeval_public_error(error))
+            .Ok(request) -> Ok(request)
+            .Err(error) -> Err(nixeval_public_error(error))
         }
     }
 
     derivation_steps: fn(^self, source: String) -> NixEvalDerivation NixEvalError! {
-        root: self.evaluate_source(source, "")
-        self.derivation_evaluation(root)
+        root: self.evaluate_source(source, "")!
+        self.derivation_evaluation(root)!
     }
 
     derivation_output: fn(^self, source: String, attribute: String) -> NixEvalDerivation NixEvalError! {
         if self.derivation_output_steps(source, attribute) == {
-            .Ok(request) -> return Ok(request)
-            .Err(error) -> return Err(nixeval_public_error(error))
+            .Ok(request) -> Ok(request)
+            .Err(error) -> Err(nixeval_public_error(error))
         }
     }
 
     // packages.<system>.<attribute>, falling back to legacyPackages only when
     // the first path is missing.
     derivation_output_steps: fn(^self, source: String, attribute: String) -> NixEvalDerivation NixEvalError! {
-        root: self.evaluate_source(source, "")
+        root: self.evaluate_source(source, "")!
         if self.resolve_path(root, [String]{"packages", self.system, attribute}) == {
-            .Ok(output) -> return self.derivation_evaluation(output)
+            .Ok(output) -> return self.derivation_evaluation(output)!
             .Err(error) -> {
                 if !error.is_missing() -> return Err(error)
             }
         }
-        legacy: self.resolve_path(root, [String]{"legacyPackages", self.system, attribute})
-        self.derivation_evaluation(legacy)
+        legacy: self.resolve_path(root, [String]{"legacyPackages", self.system, attribute})!
+        self.derivation_evaluation(legacy)!
     }
 
     derivation_evaluation: fn(^self, value: NixEvalValue) -> NixEvalDerivation NixEvalError! {
@@ -53,7 +53,7 @@ impl NixEvaluator {
             .Derivation(fields, request) -> {
                 if request == {
                     .Val(evaluated) -> return Ok(evaluated)
-                    .None -> return self.derivation_from_fields(fields)
+                    .None -> return self.derivation_from_fields(fields)!
                 }
             }
             .Null | .Bool(_) | .Integer(_) | .Str(_) | .Contextual(_, _) | .Path(_) | .Package(_) | .Packages(_) | .CrossPackages(_) | .BuiltinsNamespace | .LibraryNamespace | .List(_) | .AttrSet(_) | .Function(_, _) | .Native(_) -> {}
@@ -64,7 +64,7 @@ impl NixEvaluator {
     derivation_from_value: fn(^self, value: NixEvalValue, strict: Bool) -> NixEvalValue NixEvalError! {
         fields: value.attr_fields() ?? return Err(NixEvalError.TypeMismatch{expected: "derivation attribute set", actual: value.type_name()})
         if !strict -> return Ok(NixEvalValue.Derivation{fields: fields, request: None})
-        request: self.derivation_from_fields(fields)
+        request: self.derivation_from_fields(fields)!
         Ok(NixEvalValue.Derivation{fields: fields, request: Val(request)})
     }
 
@@ -77,7 +77,7 @@ impl NixEvaluator {
         if field == {
             "type" -> Val(self.value_thunk(NixEvalValue.Str("derivation")))
             "name" | "system" | "builder" | "args" -> {
-                value: self.derivation_attribute(fields, request, field)
+                value: self.derivation_attribute(fields, request, field)!
                 Val(self.value_thunk(value))
             }
             else -> self.derivation_env_field(fields, request, field)
@@ -102,7 +102,7 @@ impl NixEvaluator {
         if request == {
             .Val(evaluated) -> Ok(self.request_field(evaluated, field))
             .None -> {
-                found: self.field_value(fields, field)
+                found: self.field_value(fields, field)!
                 value: found ?? return Err(NixEvalError.Missing(field))
                 Ok(value)
             }
@@ -127,31 +127,31 @@ impl NixEvaluator {
 
     field_value: fn(^self, fields: [String:Int], name: String) -> NixEvalValue? NixEvalError! {
         binding: self.attr_field(fields, name) ?? return Ok(None)
-        value: self.force(binding)
+        value: self.force(binding)!
         Ok(Val(value))
     }
 
     required_string_field: fn(^self, fields: [String:Int], name: String) -> String NixEvalError! {
-        found: self.field_value(fields, name)
+        found: self.field_value(fields, name)!
         value: found ?? return Err(NixEvalError.Missing(name))
-        nixeval_derivation_string(value)
+        nixeval_derivation_string(value)!
     }
 
     optional_string_field: fn(^self, fields: [String:Int], name: String) -> String? NixEvalError! {
-        found: self.field_value(fields, name)
+        found: self.field_value(fields, name)!
         value: found ?? return Ok(None)
-        text: nixeval_derivation_string(value)
+        text: nixeval_derivation_string(value)!
         Ok(Val(text))
     }
 
     derivation_from_fields: fn(^self, fields: [String:Int]) -> NixEvalDerivation NixEvalError! {
-        name: self.required_string_field(fields, "name")
-        nixeval_validate_derivation_name(name)
-        system: self.required_string_field(fields, "system")
-        builder: self.required_string_field(fields, "builder")
+        name: self.required_string_field(fields, "name")!
+        nixeval_validate_derivation_name(name)!
+        system: self.required_string_field(fields, "system")!
+        builder: self.required_string_field(fields, "builder")!
         ^input_sources: [String]{}
         ^args: [String]{}
-        args_value: self.field_value(fields, "args")
+        args_value: self.field_value(fields, "args")!
         if args_value == {
             .Val(value) -> {
                 if value == {
@@ -160,9 +160,9 @@ impl NixEvaluator {
                             return Err(NixEvalError.ResourceLimit("derivation has more than {NIXEVAL_MAX_DERIVATION_ARGS} arguments"))
                         }
                         loop item in values {
-                            forced: self.force(item)
-                            text: forced.stringify()
-                            nixeval_record_derivation_contexts(text.contexts, input_sources)
+                            forced: self.force(item)!
+                            text: forced.stringify()!
+                            nixeval_record_derivation_contexts(text.contexts, ^input_sources)!
                             args.push(text.value)
                         }
                     }
@@ -174,15 +174,15 @@ impl NixEvaluator {
 
         outputs_declared: fields.get("outputs") != None
         ^output_names: [String]{"out"}
-        outputs_value: self.field_value(fields, "outputs")
+        outputs_value: self.field_value(fields, "outputs")!
         if outputs_value == {
             .Val(value) -> {
                 if value == {
                     .List(values) -> {
                         output_names = [String]{}
                         loop item in values {
-                            forced: self.force(item)
-                            output_names.push(nixeval_derivation_string(forced))
+                            forced: self.force(item)!
+                            output_names.push(nixeval_derivation_string(forced)!)
                         }
                     }
                     .Null | .Bool(_) | .Integer(_) | .Str(_) | .Contextual(_, _) | .Path(_) | .Package(_) | .Packages(_) | .CrossPackages(_) | .BuiltinsNamespace | .LibraryNamespace | .AttrSet(_) | .Derivation(_, _) | .Function(_, _) | .Native(_) -> return Err(NixEvalError.TypeMismatch{expected: "derivation output list", actual: value.type_name()})
@@ -195,16 +195,16 @@ impl NixEvaluator {
         }
         ^seen: [String]{}
         loop output_name in output_names {
-            nixeval_validate_derivation_output_name(output_name)
+            nixeval_validate_derivation_output_name(output_name)!
             if nixeval_contains_text(seen, output_name) {
                 return Err(NixEvalError.Invalid("derivation declares duplicate output `{output_name}`"))
             }
             seen.push(output_name)
         }
 
-        output_hash: self.optional_string_field(fields, "outputHash")
-        output_hash_algo: self.optional_string_field(fields, "outputHashAlgo")
-        output_hash_mode: self.optional_string_field(fields, "outputHashMode")
+        output_hash: self.optional_string_field(fields, "outputHash")!
+        output_hash_algo: self.optional_string_field(fields, "outputHashAlgo")!
+        output_hash_mode: self.optional_string_field(fields, "outputHashMode")!
         ^method_algo: ""
         ^hash_hex: ""
         if output_hash == {
@@ -219,7 +219,7 @@ impl NixEvaluator {
                     "recursive" -> method_algo = "r:{algo}"
                     else -> return Err(NixEvalError.Unsupported("unsupported fixed-output hash mode `{mode}`"))
                 }
-                hash_hex = nixeval_normalize_hash_hex(hash)
+                hash_hex = nixeval_normalize_hash_hex(hash)!
             }
             .None -> {
                 if output_hash_algo != None || output_hash_mode != None {
@@ -228,7 +228,7 @@ impl NixEvaluator {
             }
         }
 
-        ignore_value: self.field_value(fields, "__ignoreNulls")
+        ignore_value: self.field_value(fields, "__ignoreNulls")!
         ignore_nulls: (ignore_value ?? NixEvalValue.Null) == NixEvalValue.Bool(true)
         ^env: [String:String]{}
         reserved: nixeval_derivation_reserved_fields()
@@ -236,13 +236,13 @@ impl NixEvaluator {
             if nixeval_contains_text(reserved, field) || nixeval_contains_text(output_names, field) {
                 skip
             }
-            value: self.force(fields[field])
+            value: self.force(fields[field])!
             if value == NixEvalValue.Null {
                 if ignore_nulls -> skip
                 return Err(NixEvalError.Invalid("derivation environment field `{field}` is null"))
             }
-            text: value.stringify()
-            nixeval_record_derivation_contexts(text.contexts, input_sources)
+            text: value.stringify()!
+            nixeval_record_derivation_contexts(text.contexts, ^input_sources)!
             env[field] = text.value
             if env.len() > NIXEVAL_MAX_DERIVATION_ENV {
                 return Err(NixEvalError.ResourceLimit("derivation has more than {NIXEVAL_MAX_DERIVATION_ENV} environment fields"))
@@ -272,9 +272,9 @@ impl NixEvaluator {
 
 // Coerce a derivation string field; its contexts must still be canonical.
 nixeval_derivation_string: fn(value: NixEvalValue) -> String NixEvalError! {
-    text: value.stringify()
+    text: value.stringify()!
     ^discarded: [String]{}
-    nixeval_record_derivation_contexts(text.contexts, discarded)
+    nixeval_record_derivation_contexts(text.contexts, ^discarded)!
     Ok(text.value)
 }
 

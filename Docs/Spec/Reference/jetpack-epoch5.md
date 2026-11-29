@@ -466,7 +466,7 @@ trust add <pattern>` pre-authorizes it). Its required secrets are checked
 report healthy (E1261) before `jet dev <entry>` runs in the environment.
 Jetpack reads `--trust`, `--offline`, `--yes`, `--env`, `--preset`,
 `--fixtures` and `--local-nix-catalog`. Every other word, such as
-`--watch=off` or the program's `-- <args>`, goes to `jet dev <entry>`.
+`--no-watch` or the program's `-- <args>`, goes to `jet dev <entry>`.
 
 ## Foreign flakes and bounded projection
 

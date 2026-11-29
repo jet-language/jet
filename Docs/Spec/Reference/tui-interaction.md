@@ -59,7 +59,7 @@ shape rather than inventing a second navigation model.
 Terminal color is semantic, not decorative. All color decisions use the shared
 `ColorChoice` and `Theme` policy in
 [`Terminal.jet`](../../../Jetpack/Foundation/Source/Terminal.jet). The CLI accepts
-`--color=auto`, `--color=always`, and `--color=never`.
+`--color auto`, `--color always`, and `--color never`.
 
 Resolution order is:
 
@@ -114,7 +114,7 @@ the same one-home renderer rather than formatting private copies of a report.
 Before treating a terminal surface as complete, capture these modes:
 
 - a real TTY with normal color;
-- a real TTY with `--color=never`;
+- a real TTY with `--color never`;
 - a pipe with default color policy;
 - a pipe with `NO_COLOR` present;
 - a narrow terminal (`COLUMNS=60`);

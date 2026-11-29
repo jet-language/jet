@@ -55,11 +55,11 @@ mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-(cd "$here" && "$jet" build --quiet -O2 --output-dir="$out/bin" lines.jet) || { echo "jet build failed" >&2; exit 1; }
+(cd "$here" && "$jet" build --quiet -O2 --output-dir "$out/bin" lines.jet) || { echo "jet build failed" >&2; exit 1; }
 bin=$out/bin/lines
 programs=(jet jet-flush)
 if [ -n "$before_jet" ]; then
-  (cd "$here" && "$before_jet" build --quiet -O2 --output-dir="$out/before" lines.jet) || { echo "before jet build failed" >&2; exit 1; }
+  (cd "$here" && "$before_jet" build --quiet -O2 --output-dir "$out/before" lines.jet) || { echo "before jet build failed" >&2; exit 1; }
   programs+=(jet-before)
 fi
 programs+=(python3 python3-u)

@@ -561,7 +561,7 @@ clean_destination
 
 jet_args=(build --lib --locked --output "$output")
 if [[ -n "$profile" ]]; then
-    jet_args+=("--profile=$profile")
+    jet_args+=(--profile "$profile")
 fi
 jet_args+=("$entry_rel")
 if command -v setsid >/dev/null 2>&1; then

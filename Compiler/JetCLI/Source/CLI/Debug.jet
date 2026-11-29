@@ -6,7 +6,7 @@
 // program_entry), or with `--break <file.jet>:<line>` (repeatable) at the
 // first of those lines the
 // program reaches, then reads one command a line; the end of stdin runs the
-// program to its end, and `quit` ends it early (E2204). `--stdin=FILE` is
+// program to its end, and `quit` ends it early (E2204). `--stdin FILE` is
 // the program's standard input, opened again at each start: a file, a
 // named pipe or a shell's `<(producer)`. Without it, a stdin that is a
 // terminal is the program's too, read by it while it runs; otherwise the
@@ -38,8 +38,8 @@
 // 1 when the console refused a command, or the program ended with a
 // failing status or a signal; `--dap` takes no `--do`.
 //
-// `--replay=NAME` runs the program under the recording `jet run
-// --record=NAME` made (`.jet/replays/NAME.jetproof-replay`, or a
+// `--replay NAME` runs the program under the recording `jet run
+// --record NAME` made (`.jet/replays/NAME.jetproof-replay`, or a
 // project-relative `.jetproof-replay` path): its runtime answers every
 // recorded input with the recorded value and holds each task at a sync event
 // until the recorded order gives it its turn (JetRuntime RecordReplay.jet),
@@ -50,9 +50,9 @@
 // is not the one recorded is refused (E3621); under `--dap` the adapter
 // answers each request with the refusal.
 //
-// `--record=NAME` debugs a source file while its runtime records the run as
-// `jet run --record=NAME` does: the same `.jet/replays/NAME.jetproof-replay`,
-// published once the program has ended, which `--replay=NAME` then replays
+// `--record NAME` debugs a source file while its runtime records the run as
+// `jet run --record NAME` does: the same `.jet/replays/NAME.jetproof-replay`,
+// published once the program has ended, which `--replay NAME` then replays
 // (jet_cli_debug_record_begin).
 //
 // `--build` debugs the build `jet build` runs with the same words instead
@@ -74,7 +74,7 @@ use {
 // The end of the console's answer to a command it doesn't know when its
 // stdin is not a terminal: the program reads none of the console's input,
 // whose lines are commands, so a line meant for the program reads as one.
-JET_CLI_DEBUG_STDIN_NOTE: "The program doesn't read the console's input: `--stdin=FILE` gives it FILE as its standard input.\n"
+JET_CLI_DEBUG_STDIN_NOTE: "The program doesn't read the console's input: `--stdin FILE` gives it FILE as its standard input.\n"
 
 jet_cli_debug: fn(jet_argv: [String], args: [String], passthrough: [String]?, color: Bool) -[FS, Env, Exec, IO, Net, Time, Rand, FFI.C, FFI.Asm]> JetCLIPlan Never! {
     ^dap: false
@@ -84,45 +84,42 @@ jet_cli_debug: fn(jet_argv: [String], args: [String], passthrough: [String]?, co
     ^replay_at: -1
     ^stdin_at: -1
     ^dos: [String]{}
+    ^value_next: false
     loop (index, flag) in jet_argv {
-        if flag == "--do" || flag.starts_with("--do=") {
-            command: if flag == "--do" && index + 1 < jet_argv.len() -> jet_argv[index + 1] else -> flag.after("--do=")
-            if command.trim() == "" {
-                return jet_cli_fail("E2104", "`--do` needs a COMMAND", jet_cli_why("E2104"), "write `--do COMMAND` with a console command, as `--do symbols` or `--do 'disas main'`", color, JET_DRIVER_EXIT_USAGE)
-            }
-            dos.push("{command.trim()}")
+        if value_next {
+            value_next = false
             skip
         }
-        if flag == "--attach" || flag.starts_with("--attach=") {
-            value: if flag == "--attach" && index + 1 < jet_argv.len() -> jet_argv[index + 1] else -> flag.after("--attach=")
+        if flag == "--" -> break
+        value_next = jet_cli_value_flag(flag)
+        value: if value_next && index + 1 < jet_argv.len() -> jet_argv[index + 1] else -> ""
+        if flag == "--do" {
+            if value.trim() == "" {
+                return jet_cli_fail("E2104", "`--do` needs a COMMAND", jet_cli_why("E2104"), "write `--do COMMAND` with a console command, as `--do symbols` or `--do 'disas main'`", color, JET_DRIVER_EXIT_USAGE)
+            }
+            dos.push("{value.trim()}")
+            skip
+        }
+        if flag == "--attach" {
             attach = Int.parse(value) !! return jet_cli_fail("E2104", "`--attach {value}` isn't a process id", jet_cli_why("E2104"), "name the running program's process id, as `jet debug --attach 4242`", color, JET_DRIVER_EXIT_USAGE)
             skip
         }
         if flag == "--raw-frames" -> return jet_cli_not_ported("debug --raw-frames", color)
-        if flag == "--replay" || flag.starts_with("--replay=") -> replay_at = index
-        if flag == "--stdin" || flag.starts_with("--stdin=") -> stdin_at = index
+        if flag == "--replay" -> replay_at = index
+        if flag == "--stdin" -> stdin_at = index
         if flag == "--dap" -> dap = true
         if flag == "--build" -> build = true
-        if flag != "--break" && !flag.starts_with("--break=") -> skip
-        spec: if flag == "--break" && index + 1 < jet_argv.len() -> jet_argv[index + 1] else -> flag.after("--break=")
-        wanted: jet_cli_debug_break(spec) ?? return jet_cli_fail("E2104", "`--break {spec}` isn't a breakpoint jet understands", jet_cli_why("E2104"), "write the file and the line, as `--break main.jet:12`", color, JET_DRIVER_EXIT_USAGE)
+        if flag != "--break" -> skip
+        wanted: jet_cli_debug_break(value) ?? return jet_cli_fail("E2104", "`--break {value}` isn't a breakpoint jet understands", jet_cli_why("E2104"), "write the file and the line, as `--break main.jet:12`", color, JET_DRIVER_EXIT_USAGE)
         breaks.push(wanted)
     }
-    replay: if {
-        replay_at < 0 -> ""
-        jet_argv[replay_at] == "--replay" && replay_at + 1 < jet_argv.len() -> jet_argv[replay_at + 1]
-        else -> jet_argv[replay_at].after("--replay=")
-    }
+    replay: if replay_at >= 0 && replay_at + 1 < jet_argv.len() -> jet_argv[replay_at + 1] else -> ""
     if replay_at >= 0 && replay == "" {
-        return jet_cli_fail("E2104", "`--replay` needs a NAME", jet_cli_why("E2104"), "write `--replay=NAME`, the NAME of a `jet run --record=NAME` recording", color, JET_DRIVER_EXIT_USAGE)
+        return jet_cli_fail("E2104", "`--replay` needs a NAME", jet_cli_why("E2104"), "write `--replay NAME`, the NAME of a `jet run --record NAME` recording", color, JET_DRIVER_EXIT_USAGE)
     }
-    input: if {
-        stdin_at < 0 -> ""
-        jet_argv[stdin_at] == "--stdin" && stdin_at + 1 < jet_argv.len() -> jet_argv[stdin_at + 1]
-        else -> jet_argv[stdin_at].after("--stdin=")
-    }
+    input: if stdin_at >= 0 && stdin_at + 1 < jet_argv.len() -> jet_argv[stdin_at + 1] else -> ""
     if stdin_at >= 0 && input == "" {
-        return jet_cli_fail("E2104", "`--stdin` needs a FILE", jet_cli_why("E2104"), "write `--stdin=FILE`, the file the program reads as its standard input", color, JET_DRIVER_EXIT_USAGE)
+        return jet_cli_fail("E2104", "`--stdin` needs a FILE", jet_cli_why("E2104"), "write `--stdin FILE`, the file the program reads as its standard input", color, JET_DRIVER_EXIT_USAGE)
     }
     if input != "" && dap {
         return jet_cli_fail("E2104", "`--stdin` gives the console's program its input, but `--dap` takes it from the editor", jet_cli_why("E2104"), "drop `--stdin`, and set `stdin` in the editor's launch configuration", color, JET_DRIVER_EXIT_USAGE)
@@ -133,9 +130,9 @@ jet_cli_debug: fn(jet_argv: [String], args: [String], passthrough: [String]?, co
     if input != "" && replay != "" {
         return jet_cli_fail("E2104", "`--replay` answers the program's input from its recording, so it takes no `--stdin`", jet_cli_why("E2104"), "drop `--stdin`: the replay reads what the recorded run read", color, JET_DRIVER_EXIT_USAGE)
     }
-    record: jet_cli_record_flag(jet_argv) ?? return jet_cli_fail("E2104", "`--record` needs a NAME", jet_cli_why("E2104"), "write `--record=NAME` with letters, digits, `-`, or `_`", color, JET_DRIVER_EXIT_USAGE)
+    record: jet_cli_record_flag(jet_argv) ?? return jet_cli_fail("E2104", "`--record` needs a NAME", jet_cli_why("E2104"), "write `--record NAME` with letters, digits, `-`, or `_`", color, JET_DRIVER_EXIT_USAGE)
     if record != "" && replay != "" {
-        return jet_cli_fail("E2104", "`--record` makes a new recording, but `--replay` reruns one already made", jet_cli_why("E2104"), "record first with `jet debug --record={record} <file.jet>`, then replay it with `jet debug --replay={record} <file.jet>`", color, JET_DRIVER_EXIT_USAGE)
+        return jet_cli_fail("E2104", "`--record` makes a new recording, but `--replay` reruns one already made", jet_cli_why("E2104"), "record first with `jet debug --record {record} <file.jet>`, then replay it with `jet debug --replay {record} <file.jet>`", color, JET_DRIVER_EXIT_USAGE)
     }
     if dap && breaks.len() > 0 {
         return jet_cli_fail("E2104", "`--break` sets the console's breakpoints, but `--dap` takes them from the editor", jet_cli_why("E2104"), "drop `--break`, and set the breakpoints in the editor", color, JET_DRIVER_EXIT_USAGE)
@@ -155,13 +152,13 @@ jet_cli_debug: fn(jet_argv: [String], args: [String], passthrough: [String]?, co
             return jet_cli_fail("E2104", "`--attach` debugs a program already running, so it takes no `--dap`, `--break` or program arguments", jet_cli_why("E2104"), "run `jet debug --attach PID` alone, and set breakpoints at the `(Jet)` prompt; an editor attaches with the adapter's `attach` request", color, JET_DRIVER_EXIT_USAGE)
         }
         if replay != "" {
-            return jet_cli_fail("E2104", "`--attach` debugs a program already running, so it has no recording to replay", jet_cli_why("E2104"), "drop `--replay`, or replay the program: `jet debug --replay={replay} <file.jet|image>`", color, JET_DRIVER_EXIT_USAGE)
+            return jet_cli_fail("E2104", "`--attach` debugs a program already running, so it has no recording to replay", jet_cli_why("E2104"), "drop `--replay`, or replay the program: `jet debug --replay {replay} <file.jet|image>`", color, JET_DRIVER_EXIT_USAGE)
         }
         if record != "" {
-            return jet_cli_fail("E2104", "`--attach` takes a program already running, so its run can't be recorded from its start", jet_cli_why("E2104"), "drop `--record`, or record a new run: `jet debug --record={record} <file.jet>`", color, JET_DRIVER_EXIT_USAGE)
+            return jet_cli_fail("E2104", "`--attach` takes a program already running, so its run can't be recorded from its start", jet_cli_why("E2104"), "drop `--record`, or record a new run: `jet debug --record {record} <file.jet>`", color, JET_DRIVER_EXIT_USAGE)
         }
         if input != "" {
-            return jet_cli_fail("E2104", "`--attach` takes a program already running, which reads its own standard input", jet_cli_why("E2104"), "drop `--stdin`, or debug a new run of the program: `jet debug <file.jet> --stdin={input}`", color, JET_DRIVER_EXIT_USAGE)
+            return jet_cli_fail("E2104", "`--attach` takes a program already running, which reads its own standard input", jet_cli_why("E2104"), "drop `--stdin`, or debug a new run of the program: `jet debug <file.jet> --stdin {input}`", color, JET_DRIVER_EXIT_USAGE)
         }
         if args.len() > 1 {
             return jet_cli_fail("E2104", "`jet debug --attach` takes the process id alone, but got `{args[1]}` too", jet_cli_why("E2104"), "Run `jet debug --attach PID`; the image's own line table names its source.", color, JET_DRIVER_EXIT_USAGE)
@@ -178,13 +175,13 @@ jet_cli_debug: fn(jet_argv: [String], args: [String], passthrough: [String]?, co
     }
     if attach < 0 && args[1].ends_with(".jetdump") {
         if replay != "" {
-            return jet_cli_fail("E2104", "a crash dump runs nothing to replay", jet_cli_why("E2104"), "drop `--replay`, or replay the program: `jet debug --replay={replay} <file.jet|image>`", color, JET_DRIVER_EXIT_USAGE)
+            return jet_cli_fail("E2104", "a crash dump runs nothing to replay", jet_cli_why("E2104"), "drop `--replay`, or replay the program: `jet debug --replay {replay} <file.jet|image>`", color, JET_DRIVER_EXIT_USAGE)
         }
         if record != "" {
-            return jet_cli_fail("E2104", "a crash dump runs nothing to record", jet_cli_why("E2104"), "drop `--record`, or record the program: `jet debug --record={record} <file.jet>`", color, JET_DRIVER_EXIT_USAGE)
+            return jet_cli_fail("E2104", "a crash dump runs nothing to record", jet_cli_why("E2104"), "drop `--record`, or record the program: `jet debug --record {record} <file.jet>`", color, JET_DRIVER_EXIT_USAGE)
         }
         if input != "" {
-            return jet_cli_fail("E2104", "a crash dump runs nothing to read `--stdin`", jet_cli_why("E2104"), "drop `--stdin`, or debug the program: `jet debug <file.jet> --stdin={input}`", color, JET_DRIVER_EXIT_USAGE)
+            return jet_cli_fail("E2104", "a crash dump runs nothing to read `--stdin`", jet_cli_why("E2104"), "drop `--stdin`, or debug the program: `jet debug <file.jet> --stdin {input}`", color, JET_DRIVER_EXIT_USAGE)
         }
         return jet_cli_debug_dump(args[1], dos, color)
     }
@@ -192,7 +189,7 @@ jet_cli_debug: fn(jet_argv: [String], args: [String], passthrough: [String]?, co
         return jet_cli_fail("E2105", "couldn't open `{input}`, the program's standard input", jet_cli_why("E2105"), "check that the file exists and is readable, then run the command again", color, JET_DRIVER_EXIT_USER_ERROR)
     }
     if input != "" && !cli_term.stdin().is_tty() && (cli_files.samefile(input, "/dev/stdin") !! false) {
-        return jet_cli_fail("E2104", "`--stdin={input}` names the console's own stdin, which carries its commands", jet_cli_why("E2104"), "give the program another file, or the console its commands through another pipe", color, JET_DRIVER_EXIT_USAGE)
+        return jet_cli_fail("E2104", "`--stdin {input}` names the console's own stdin, which carries its commands", jet_cli_why("E2104"), "give the program another file, or the console its commands through another pipe", color, JET_DRIVER_EXIT_USAGE)
     }
     scratch: cli_files.temp_dir("jet-debug") !! return jet_cli_fail("E2105", "couldn't create the debug build directory: {err}", jet_cli_why("E2105"), "check that the temporary directory is writable, then run the command again", color, JET_DRIVER_EXIT_USER_ERROR)
     plan: if attach >= 0 -> jet_cli_debug_attach(attach, scratch.path, deep_checks, dos, color) else -> jet_cli_debug_target(args[1], scratch.path, deep_checks, breaks, program_args, input, dap, replay, record, dos, color)
@@ -223,7 +220,7 @@ jet_cli_debug_target: fn(entry: String, scratch: String, deep_checks: DeepChecks
     env: jet_cli_debug_replay_env(replay, entry, scratch, ^recorded) !! return jet_cli_debug_unbegun(err, dap: dap, color: color)
     if program_args.len() > 0 && !jet_cli_debug_same_args(program_args, recorded) {
         shown: if recorded.len() == 0 -> "no arguments" else -> "`{recorded.join(" ")}`"
-        return jet_cli_debug_unbegun(JetCLIProveRefusal{code: "E2104", what: "`--replay={replay}` reruns a run that had other program arguments", why: "the recording ran with {shown}, and a replay reproduces that run, so it takes its arguments from the recording", fix: "drop the words after `--`", exit_code: JET_DRIVER_EXIT_USAGE}, dap: dap, color: color)
+        return jet_cli_debug_unbegun(JetCLIProveRefusal{code: "E2104", what: "`--replay {replay}` reruns a run that had other program arguments", why: "the recording ran with {shown}, and a replay reproduces that run, so it takes its arguments from the recording", fix: "drop the words after `--`", exit_code: JET_DRIVER_EXIT_USAGE}, dap: dap, color: color)
     }
     jet_cli_debug_launch(entry, scratch, deep_checks, breaks, recorded, input, dap, Val(env), None, dos, color)
 }
@@ -237,8 +234,8 @@ JetCLIDebugRecord: struct {
     log: String,
 }
 
-// `--record=NAME`: the recording of a debug session of the source file
-// `entry`, made as `jet run --record=NAME` makes one (Host.jet
+// `--record NAME`: the recording of a debug session of the source file
+// `entry`, made as `jet run --record NAME` makes one (Host.jet
 // jet_cli_run_recorded). It binds `entry` before the build, so a bad or
 // taken NAME refuses with nothing run; the program then starts with
 // JET_RECORD naming `log`, a file in `scratch` (and no JET_REPLAY), and the
@@ -247,7 +244,7 @@ JetCLIDebugRecord: struct {
 // to bind, so it is refused.
 jet_cli_debug_record_begin: fn(name: String, entry: String, scratch: String) -> JetCLIDebugRecord JetCLIProveRefusal! {
     if !entry.ends_with(".jet") {
-        return Err(JetCLIProveRefusal{code: "E2104", what: "`jet debug --record` records a run of a `.jet` source file, but `{entry}` is a built image", why: "a recording binds the source its run was built from, and an image names none", fix: "record the source with `jet debug --record={name} <file.jet>`, then replay this image with `jet debug --replay={name} {entry}`", exit_code: JET_DRIVER_EXIT_USAGE})
+        return Err(JetCLIProveRefusal{code: "E2104", what: "`jet debug --record` records a run of a `.jet` source file, but `{entry}` is a built image", why: "a recording binds the source its run was built from, and an image names none", fix: "record the source with `jet debug --record {name} <file.jet>`, then replay this image with `jet debug --replay {name} {entry}`", exit_code: JET_DRIVER_EXIT_USAGE})
     }
     begun: jet_cli_replay_record_begin(entry, [String]{entry}, name, "", [BuildSettingOverride]{}) !! return Err(err)
     Ok(JetCLIDebugRecord{record: begun, log: cli_files.join(scratch, "sync.log")})
@@ -286,7 +283,7 @@ jet_cli_debug_launch: fn(entry: String, scratch: String, deep_checks: DeepChecks
     jet_cli_debug_session(entry, "", [String]{}, scratch, breaks, program_args, input, deep_checks, dap, env, record, dos, color, jet_cli_debug_eval_held_slot())
 }
 
-// The environment of a `--replay=NAME` run of `entry`: jet's own, with
+// The environment of a `--replay NAME` run of `entry`: jet's own, with
 // JET_REPLAY naming the recording's sync-order log, written into `scratch`,
 // and no JET_RECORD. The program arguments the run was recorded with go to
 // `args`. NAME is a recording of the project a source `entry` is
@@ -299,23 +296,23 @@ jet_cli_debug_replay_env: fn(name: String, entry: String, scratch: String, args:
     path_given: name.ends_with(".jetproof-replay")
     problem: if path_given -> jet_cli_replay_input_problem(name) else -> jet_cli_replay_name_problem(name)
     if problem == .Val(why) {
-        return Err(JetCLIProveRefusal{code: "E2104", what: "`--replay={name}` names no recording", why: why, fix: "write `--replay=NAME`, the NAME of a `jet run --record=NAME` recording", exit_code: JET_DRIVER_EXIT_USAGE})
+        return Err(JetCLIProveRefusal{code: "E2104", what: "`--replay {name}` names no recording", why: why, fix: "write `--replay NAME`, the NAME of a `jet run --record NAME` recording", exit_code: JET_DRIVER_EXIT_USAGE})
     }
     relative: if path_given -> name else -> jet_cli_replay_record_path(name)
     ^cache: WorkspaceDeclarationCache.new()
     start: if entry.ends_with(".jet") -> jet_cli_parent(cli_files.realpath(entry) !! entry) ?? "." else -> "."
     root: jet_cli_receipt_project_root(^cache, start)
     if !cli_files.lexists(jet_cli_entry_join(root, relative)) {
-        return Err(jet_cli_replay_refusal("E3622", "no recording `{relative}`", "`jet debug --replay={name}` reads it in the project at `{root}`, where it isn't", "record the run first with `jet run --record={name} <file.jet>`"))
+        return Err(jet_cli_replay_refusal("E3622", "no recording `{relative}`", "`jet debug --replay {name}` reads it in the project at `{root}`, where it isn't", "record the run first with `jet run --record {name} <file.jet>`"))
     }
     artifact: jet_cli_replay_verify_file(root, relative, relative) !! return Err(jet_cli_replay_fault_refusal(err))
     if artifact.sync.len() == 0 {
-        return Err(JetCLIProveRefusal{code: "E2104", what: "`{relative}` holds no run to replay", why: "it is a recording `jet test --record` made, which has no sync-order log", fix: "replay a recording `jet run --record=NAME` made", exit_code: JET_DRIVER_EXIT_USAGE})
+        return Err(JetCLIProveRefusal{code: "E2104", what: "`{relative}` holds no run to replay", why: "it is a recording `jet test --record` made, which has no sync-order log", fix: "replay a recording `jet run --record NAME` made", exit_code: JET_DRIVER_EXIT_USAGE})
     }
     if entry.ends_with(".jet") {
         now: jet_cli_replay_source_identity(entry, [String]{entry}) !! return Err(err)
         if jet_cli_replay_field_value(artifact.identity, "source_digest") != now.identity.source_digest {
-            return Err(jet_cli_replay_refusal("E3621", "replay semantic identity does not match", "`{entry}` is not the source `{relative}` recorded: the recorded `source_digest` differs from this source's", "replay the source as it was recorded, or record this one with `jet run --record={name} {entry}`"))
+            return Err(jet_cli_replay_refusal("E3621", "replay semantic identity does not match", "`{entry}` is not the source `{relative}` recorded: the recorded `source_digest` differs from this source's", "replay the source as it was recorded, or record this one with `jet run --record {name} {entry}`"))
         }
     }
     loop arg in artifact.args -> args.push("{arg}")
@@ -398,7 +395,7 @@ jet_cli_debug_session: fn(image: String, entry: String, lines: [String], scratch
         return jet_cli_fail(refused.code, refused.what, refused.why, refused.fix, color, refused.exit_code)
     }
     session.env = env
-    // `--stdin=FILE` is the program's standard input, opened again at each
+    // `--stdin FILE` is the program's standard input, opened again at each
     // start. Without it, a console on a terminal shares it with the
     // program, as a shell's job does: the program reads it while it runs
     // and the console while it is stopped. Otherwise the console's stdin

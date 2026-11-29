@@ -180,7 +180,7 @@ jet test run.jet
 To request the passing-test lines in the terminal, use the capture option:
 
 ```sh
-jet test run.jet --capture=all
+jet test run.jet --capture all
 ```
 
 The canonical source prints:
@@ -269,7 +269,7 @@ Bare `jet`, with no command, prints the command palette: every command under
 its category, as static text, when no terminal is attached. On a terminal it
 opens the command picker instead: type to search, Tab for a command's usage
 and flags, F1 for the reference, Enter to pick, Escape to leave. `jet help`
-adds each command's usage and the flags. `--color=never` or `NO_COLOR` keeps
+adds each command's usage and the flags. `--color never` or `NO_COLOR` keeps
 captured output plain. Only `jet repl` starts the REPL.
 
 

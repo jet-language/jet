@@ -477,7 +477,6 @@ jet_cli_digest: fn(options: [String], color: Bool, json: Bool) -[FS, Env]> JetCL
         if {
             argument == "--json" -> {}
             argument == "--list-topics" -> list_topics = true
-            argument.starts_with("--topic=") -> topic = Val(argument.slice(8..<argument.len()))
             argument == "--topic" -> {
                 if index + 1 >= options.len() || options[index + 1].starts_with("-") {
                     return jet_cli_inspect_b_fail("E2104", "`--topic` needs a value", "write `--topic <name>`; use `--list-topics` to discover names", color, json, JET_DRIVER_EXIT_USAGE)
@@ -533,7 +532,7 @@ JET_CLI_ENGINE_PROTOCOL_FLAG: "--engine-protocol"
 JET_CLI_ROOT_ENGINE_DISPATCH_PID_ENV: ENV_JET_INTERNAL_ROOT_DISPATCH_PID
 
 // Names the `jetpack` engine every engine verb runs, ahead of the lookup.
-// `jet test --jetpack=<path>` sets it for the corpora a run executes.
+// `jet test --jetpack <path>` sets it for the corpora a run executes.
 JET_CLI_JETPACK_BIN_ENV: ENV_JETPACK_BIN
 
 // `find_engine_binary`, the one lookup order for an engine: `JETPACK_BIN`
@@ -546,7 +545,7 @@ jet_cli_find_engine_binary: fn(name: String) -[FS, Env]> String? Never! {
 }
 
 // The same order with `jet` standing for the running jet: `jet test
-// --compiler=<jet>` finds the engine that ships beside the jet under test.
+// --compiler <jet>` finds the engine that ships beside the jet under test.
 jet_cli_find_engine_binary_for: fn(name: String, jet: String) -[FS, Env]> String? Never! {
     if name == JET_CLI_JETPACK_BINARY {
         if jet_cli_named_engine() == .Val(named) -> return jet_cli_engine_candidate(named)
@@ -688,20 +687,11 @@ jet_cli_io_error_text: fn(failure: IOError) -> String Never! {
 // at the first step that needs the missing subsystem, never guessing its
 // result.
 
-// The first word that is not a flag.
+// The first word that is no flag and no value flag's value.
 jet_cli_inspect_first_positional: fn(args: [String]) -> String? Never! {
-    loop argument in args {
-        if !argument.starts_with("-") -> return Val(argument)
-    }
-    None
-}
-
-jet_cli_inspect_positionals: fn(args: [String]) -> [String] Never! {
-    ^found: [String]{}
-    loop argument in args {
-        if !argument.starts_with("-") -> found.push(argument.copy())
-    }
-    found
+    operands: jet_cli_operands(args)
+    if operands.len() == 0 -> return None
+    Val(operands[0].copy())  // copy: the operand list keeps its word.
 }
 
 // `cwd.join(raw)` for a relative path.
@@ -744,7 +734,7 @@ jet_cli_inspect_env: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> Jet
             skip_value = false
             skip
         }
-        if argument == "--profile" || argument == "--target" || argument == "--scope" || argument == "--kind" {
+        if argument == "--scope" || argument == "--kind" || jet_cli_value_flag(argument) {
             skip_value = true
             skip
         }
@@ -844,9 +834,7 @@ jet_cli_semindex: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> JetCLI
 // entry, the second an optional Output address; the host selects the Output
 // through the canonical query.
 jet_cli_inspect_output: fn(args: [String], color: Bool, json: Bool) -> JetCLIPlan Never! {
-    // copy: each positional (owner: the caller's `args`, a read parameter: no move out of it,
-    // E0201) is copied into the filtered list (owner: `positionals`).
-    positionals: loop argument in args if !argument.starts_with("-") -> argument.copy()
+    positionals: jet_cli_operands(args)
     if positionals.len() == 0 {
         return jet_cli_inspect_b_fail("E2104", "`jet inspect output` needs an entry file", "run `jet inspect output Examples/Tooling/OutputCallable.jet`", color, json, JET_DRIVER_EXIT_USAGE)
     }
@@ -901,7 +889,7 @@ jet_cli_schema: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPl
 // <log.json>`: the host plans, applies, and replays over jet_cli's semantic
 // index (Codemod.jet).
 jet_cli_codemod: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> JetCLIPlan Never! {
-    positional: jet_cli_inspect_positionals(args)
+    positional: jet_cli_operands(args)
     dry_run: args.contains("--dry-run")
     yes: args.contains("--yes")
     if {

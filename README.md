@@ -83,7 +83,7 @@ What that one file shows:
 - **Programs ask before they touch your machine.** The `package:` line grants
   file reading and nothing else. Delete it and Jet refuses to read the file
   until you allow it, either in that line or for one run with
-  `jet run --allow=FS.Read`.
+  `jet run --allow FS.Read`.
 - **One way to declare anything.** Types, functions and values are all written
   `name: value`, and `^name: value` is the one way to make something
   changeable.

@@ -1,4 +1,4 @@
-// Stdio `jet.session.v1` NDJSON server for `jet check|build|test|run|dev --listen=-`.
+// Stdio `jet.session.v1` NDJSON server for `jet check|build|test|run|dev --listen -`.
 // Sends an initial `hello` line with the toolchain identity, then answers
 // `hello`, `update`, typed verb ops, `cancel`, and `exit` one JSON object per line.
 // Malformed lines and lines exceeding 1 MiB receive a `jet.report/v4` E2104 line
@@ -17,7 +17,7 @@ use {
     ]
 }
 
-// Mutable session state for one `--listen=-` stdio loop.
+// Mutable session state for one `--listen -` stdio loop.
 JetSessionListenState: struct {
     verb: String,
     base_argv: [String],
@@ -28,7 +28,7 @@ JetSessionListenState: struct {
     attached_desc: JetSessionDescriptor?,
 }
 
-// Strip `--listen=<val>`, `--listen <val>`, `--session=<val>`, and `--session <val>`
+// Strip `--listen <val>` and `--session <val>`
 // from `raw` so `base_argv` holds the plain command words for each `update`.
 jet_cli_session_strip_listen_flags: fn(raw: [String]) -> [String] Never! {
     ^out: [String]{}
@@ -49,7 +49,6 @@ jet_cli_session_strip_listen_flags: fn(raw: [String]) -> [String] Never! {
                 skip_next = true
                 skip
             }
-            if word.starts_with("--listen=") || word.starts_with("--session=") -> skip
         }
         out.push("{word}")
     }
@@ -148,13 +147,13 @@ jet_cli_session_build_words: fn(cmd_words: [String], with_json: Bool) -> [String
     loop i in 1..<cmd_words.len() {
         word: cmd_words[i]
         // Drop run/dev-only flags when compiling a binary for `run`/`dev`.
-        if word == "--watch" || word.starts_with("--watch=") -> skip
+        if word == "--watch" || word == "--no-watch" -> skip
         out.push("{word}")
     }
     out
 }
 
-// Handle `check` / `update` on `jet check --listen=-`.
+// Handle `check` / `update` on `jet check --listen -`.
 jet_cli_session_do_check: fn(state: ^JetSessionListenState, req_id: Int, seq: ^Int) {
     ^cmd_words: [String]{}
     ^prog_args: [String]{}
@@ -172,7 +171,7 @@ jet_cli_session_do_check: fn(state: ^JetSessionListenState, req_id: Int, seq: ^I
     ^_: jet_cli_session_send_line(1, jet_cli_session_response_line(Val(req_id), status, output.exit_code))
 }
 
-// Handle `build` / `update` on `jet build --listen=-`.
+// Handle `build` / `update` on `jet build --listen -`.
 jet_cli_session_do_build: fn(state: ^JetSessionListenState, req_id: Int, seq: ^Int) {
     ^cmd_words: [String]{}
     ^prog_args: [String]{}
@@ -210,7 +209,7 @@ jet_cli_session_strip_status_lines: fn(text: String) -> String Never! {
     out
 }
 
-// Handle `test` / `update` on `jet test --listen=-`.
+// Handle `test` / `update` on `jet test --listen -`.
 jet_cli_session_do_test: fn(state: ^JetSessionListenState, req_id: Int, seq: ^Int, filter_override: String?) {
     ^cmd_words: [String]{}
     ^prog_args: [String]{}
@@ -219,7 +218,7 @@ jet_cli_session_do_test: fn(state: ^JetSessionListenState, req_id: Int, seq: ^In
     if !cmd_words.contains("--json") -> argv.push("--json")
     loop i in 1..<cmd_words.len() -> argv.push("{cmd_words[i]}")
     if filter_override == .Val(flt) && flt != "" {
-        argv.push("--filter={flt}")
+        argv.extend([String]{"--filter", flt.copy()})  // copy: the request keeps its filter.
     }
     seq += 1
     ^_: jet_cli_session_send_line(1, jet_cli_session_event_line(req_id, seq, "test.started"))
@@ -234,7 +233,7 @@ jet_cli_session_do_test: fn(state: ^JetSessionListenState, req_id: Int, seq: ^In
     ^_: jet_cli_session_send_line(1, jet_cli_session_response_line(Val(req_id), status, output.exit_code))
 }
 
-// Handle `run` / `update` on `jet run --listen=-` and `dev` / `dev.update` on `jet dev --listen=-`.
+// Handle `run` / `update` on `jet run --listen -` and `dev` / `dev.update` on `jet dev --listen -`.
 // Cancels any previous child, builds the newest sources, runs the built binary
 // with empty stdin, and streams stdout/stderr as `run.output` events.
 jet_cli_session_do_run_or_dev: fn(state: ^JetSessionListenState, req_id: Int, seq: ^Int, is_dev: Bool) {
@@ -277,7 +276,7 @@ jet_cli_session_do_run_or_dev: fn(state: ^JetSessionListenState, req_id: Int, se
         ^_: jet_cli_session_send_line(1, jet_cli_session_response_line(Val(req_id), "failed", 1))
         return
     }
-    // Empty stdin per ratified `jet run --listen=-` contract.
+    // Empty stdin per ratified `jet run --listen -` contract.
     child.stdin.close()
     receipt: child.wait() !! {
         report: jet_cli_session_report_line("E2105", "could not wait for program `{binary}`: {err}", jet_cli_why("E2105"), "retry the update request")
@@ -293,14 +292,14 @@ jet_cli_session_do_run_or_dev: fn(state: ^JetSessionListenState, req_id: Int, se
     ^_: jet_cli_session_send_line(1, jet_cli_session_response_line(Val(req_id), status, receipt.code))
 }
 
-// Entry point for `jet check|build|test|run|dev --listen=-`.
+// Entry point for `jet check|build|test|run|dev --listen -`.
 jet_cli_session_listen: fn(verb: String, raw: [String], color: Bool) -> JetDriverVerbOutput {
     owned: jet_cli_owned_flags(raw)
     ^policy: "auto"
     if jet_cli_session_policy_from(owned) == {
         .Policy(val) -> { policy = val }
         .Invalid(bad) -> {
-            return jet_cli_report_output("", "E2104", "invalid `--session` value `{bad}`; expected `auto`, `off`, or `required`", jet_cli_why("E2104"), "Write `--session=auto`, `--session=off`, or `--session=required`", color, JET_DRIVER_EXIT_USAGE)
+            return jet_cli_report_output("", "E2104", "invalid `--session` value `{bad}`; expected `auto`, `off`, or `required`", jet_cli_why("E2104"), "Write `--session auto`, `--session off`, or `--session required`", color, JET_DRIVER_EXIT_USAGE)
         }
     }
     ^attached: false
@@ -308,7 +307,7 @@ jet_cli_session_listen: fn(verb: String, raw: [String], color: Bool) -> JetDrive
     ^session_id: ""
     ^attached_desc: JetSessionDescriptor?{None}
     // `check`, `build`, `test`, `run` join a running workspace session under `--session`;
-    // `dev --listen=-` always keeps its own compiler.
+    // `dev --listen -` always keeps its own compiler.
     if verb != "dev" && policy != "off" {
         root: jet_cli_session_root_for_argv(raw)
         probe: jet_cli_session_probe(root)
@@ -321,12 +320,12 @@ jet_cli_session_listen: fn(verb: String, raw: [String], color: Bool) -> JetDrive
             }
             .Unavailable(reason) -> {
                 if policy == "required" {
-                    return jet_cli_report_output("", "E2104", "{reason} for `{root}`", jet_cli_why("E2104"), "Start `jet self lsp --serve` or `jet dev --serve` in this workspace, or pass `--session=off`", color, JET_DRIVER_EXIT_USAGE)
+                    return jet_cli_report_output("", "E2104", "{reason} for `{root}`", jet_cli_why("E2104"), "Start `jet self lsp --serve` or `jet dev --serve` in this workspace, or pass `--session off`", color, JET_DRIVER_EXIT_USAGE)
                 }
             }
             .Mismatch(reason) -> {
                 if policy == "required" {
-                    return jet_cli_report_output("", "E2104", "{reason}", jet_cli_why("E2104"), "Restart the workspace session with this toolchain, or pass `--session=off`", color, JET_DRIVER_EXIT_USAGE)
+                    return jet_cli_report_output("", "E2104", "{reason}", jet_cli_why("E2104"), "Restart the workspace session with this toolchain, or pass `--session off`", color, JET_DRIVER_EXIT_USAGE)
                 }
             }
             .Rejected(reason) -> {

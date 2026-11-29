@@ -238,7 +238,7 @@ CENSUS_CPUS: "8-31"
 
 HEAVY_STACK: "--stack=1073741824:1073741824"
 
-// The census runs Tests/Guards as GUARD_SHARDS `--shard=I/N` runs at once.
+// The census runs Tests/Guards as GUARD_SHARDS `--shard I/N` runs at once.
 GUARD_SHARDS: 4
 
 // The guard packages under Tests/Guards (each with its own package.jet, so a
@@ -1303,7 +1303,7 @@ core_bodies_pass: fn(out: String, self_jet: String, identity: String) -[Exec, FS
     }
     files.write("{dir}/hello.jet", CORE_BODIES_HELLO) !! ()
     env: [Setting]{Setting{name: "JET_COMPILER_IDENTITY", value: identity.copy()}}
-    code: run_spec(process.cmd([String]{self_jet, "check", "--trace={dir}/hello.trace", "--phase-counters", "hello.jet"}).env_remove("JET_TOOLCHAIN_ROOT"), self_jet, dir, env, log)
+    code: run_spec(process.cmd([String]{self_jet, "check", "--trace-file", "{dir}/hello.trace", "--phase-counters", "hello.jet"}).env_remove("JET_TOOLCHAIN_ROOT"), self_jet, dir, env, log)
     files.remove_all(dir) !! ()
     errors: files.read("{log}.err") !! ""
     counts: core_bodies_counts(errors)
@@ -1367,7 +1367,7 @@ compile_pass: fn(name: String, snap: String, out: String, memory: String, second
     report: "{out}/{name}-keep-going.tsv"
     ^args: argv.copy()
     args.push("--keep-going")
-    args.push("--keep-going-report={report}")
+    args.extend([String]{"--keep-going-report", report.copy()})
     code: run_heavy(snap, seconds, memory, CENSUS_CPUS, args, compile_env(identity, snap), "{out}/{name}")
     rows: report_rows(report)
     ^lines: [String]{"{name} rc={code} rows={rows}"}
@@ -1418,7 +1418,7 @@ guards_by: fn(snap: String, out: String, jet: String, identity: String) -[Exec, 
 // Shard `shard` of GUARD_SHARDS of Tests/Guards, run by `jet` behind the
 // dev shell: its failing tests, and whether it finished.
 guard_shard: fn(snap: String, out: String, jet: String, identity: String, shard: Int) -[Exec, FS, Time, Time.Wait]> PassRun Never! {
-    guard_test(snap, jet, identity, "{out}/guards.{shard}", GUARD_MEMORY, [String]{"Tests/Guards", "--shard={shard}/{GUARD_SHARDS}"}, "shard {shard}/{GUARD_SHARDS}")
+    guard_test(snap, jet, identity, "{out}/guards.{shard}", GUARD_MEMORY, [String]{"Tests/Guards", "--shard", "{shard}/{GUARD_SHARDS}"}, "shard {shard}/{GUARD_SHARDS}")
 }
 
 // The GUARD_PACKAGES package `name`, run whole like a shard.
@@ -2953,7 +2953,7 @@ prebuild_gate: fn(dir: String, applied: [Applied], work: String, log: String) -[
     ^specs: [ProcessSpec]{}
     loop at in 0..<packages.len() {
         report: "{work}/gate-{at}.tsv"
-        argv: capped(GATE_GIB, [String]{"{seed}/jet", "check", "--keep-going", "--keep-going-report={report}", "--threads", "8", "{dir}/{packages[at]}"})
+        argv: capped(GATE_GIB, [String]{"{seed}/jet", "check", "--keep-going", "--keep-going-report", report, "--threads", "8", "{dir}/{packages[at]}"})
         ^spec: process.cmd(argv).cwd(cwd).timeout(time.duration_seconds(1200)).output_limit(268435456)
         loop setting in compile_env(identity, dir) -> spec = spec.env(setting.name, setting.value)
         specs.push(spec)
@@ -3170,7 +3170,7 @@ train_tests: fn(dir: String, pre: String, composed: Composed, work: String, log:
                 if entry.line == whole -> listed = true
             }
             if !listed {
-                lines.push(TestLine{line: "{whole} --jobs=8", owners: [String]{}, train: true, code: -1})
+                lines.push(TestLine{line: "{whole} --jobs 8", owners: [String]{}, train: true, code: -1})
             }
         }
     }
@@ -4202,7 +4202,7 @@ golden_census: fn(repo: String, base: String, sha: String, dir: String, work: St
     cpus: process.env_nonempty("SLOT_CPUS") ?? ""
     ^argv: [String]{"systemd-run", "--user", "--scope", "-q", "--expand-environment=no", "-p", "MemoryMax=24G", "-p", "MemorySwapMax=0", "timeout", "7200", "prlimit", "--core=0", HEAVY_STACK, "--"}
     if cpus != "" -> argv.extend([String]{"taskset", "-c", cpus})
-    argv.extend([String]{"{dir}/jet", "{tree}/Tools/Agent/JetEnv.jet", "{dir}/jet", "test", "Compiler", "--profile", "golden", "-O0", "--cases={selection}", "--jobs=6", "--time-limit=120s", "--results={results}"})
+    argv.extend([String]{"{dir}/jet", "{tree}/Tools/Agent/JetEnv.jet", "{dir}/jet", "test", "Compiler", "--profile", "golden", "-O0", "--cases", selection, "--jobs", "6", "--time-limit", "120s", "--results", results.copy()})
     ^env: compile_env(identity, tree)
     env.push(Setting{name: "JET_TEST_STATE_DIR", value: "{work}/state"})
     env.push(Setting{name: "TMPDIR", value: "{work}/tmp"})
@@ -4214,7 +4214,7 @@ golden_census: fn(repo: String, base: String, sha: String, dir: String, work: St
         counts != "" -> {
             files.rename(results, "{dir}/goldens.json.tmp") !! ()
             files.rename("{dir}/goldens.json.tmp", "{dir}/goldens.json") !! ()
-            meta: [String]{"commit={sha}", "compiler={dir}/jet", "identity={identity}", "examples={rows.len()}", "exclude={exclude.join(" ")}", "args=--profile golden -O0 --cases --jobs=6 --time-limit=120s", "rc={code}", "secs={secs}", "cpus={cpus}", "counts={counts}", "finished={stamp()}"}
+            meta: [String]{"commit={sha}", "compiler={dir}/jet", "identity={identity}", "examples={rows.len()}", "exclude={exclude.join(" ")}", "args=--profile golden -O0 --cases --jobs 6 --time-limit 120s", "rc={code}", "secs={secs}", "cpus={cpus}", "counts={counts}", "finished={stamp()}"}
             files.write("{dir}/goldens.meta", "{meta.join("\n")}\n") !! ()
             print("{stamp()} goldens {short_sha(sha)}: {counts} in {secs}s")
         }

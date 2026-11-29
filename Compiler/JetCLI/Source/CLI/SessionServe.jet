@@ -1,5 +1,5 @@
 // Workspace session owner server loop and CLI client attachment (`--serve` and
-// `--session=auto|off|required`). The owner serves authenticated same-UID,
+// `--session auto|off|required`). The owner serves authenticated same-UID,
 // matching-nonce, matching-toolchain requests in-process over its private Unix
 // domain socket; clients forward an explicit invocation envelope (argv, cwd,
 // allowlisted env, tty) and stream exact stdout/stderr and exit code back.
@@ -41,6 +41,7 @@ JET_SESSION_ENV_ALLOWLIST: [String]{
     "JET_KEEP_GOING",
     "JET_KEEP_GOING_REPORT",
     "JET_KEEP_GOING_SKIP",
+    "JET_TRACE",
     "JET_TRACE_FILE",
     "JET_TRACE_DETAIL",
     "JET_PHASE_COUNTERS",
@@ -62,7 +63,7 @@ JetSessionAttachResult: enum {
     Refused(output: JetDriverVerbOutput),
 }
 
-// Result of probing an existing workspace session endpoint for `--listen=-` or
+// Result of probing an existing workspace session endpoint for `--listen -` or
 // a secondary `--serve` client.
 JetSessionProbe: enum {
     Attached(desc: JetSessionDescriptor, owner_pid: Int),
@@ -90,13 +91,13 @@ jet_cli_session_env_get: fn(entries: [JetCLIEnvVar], name: String) -> String? Ne
     None
 }
 
-// Result of parsing `--session=<mode>`.
+// Result of parsing `--session <mode>`.
 JetSessionPolicyParse: enum {
     Policy(value: String),
     Invalid(value: String),
 }
 
-// Strip `--session=...` / `--session <val>` from an argv list before forwarding
+// Strip `--session <val>` from an argv list before forwarding
 // to the owner server so the server executes locally without re-attaching.
 jet_cli_session_strip_policy_flag: fn(raw: [String]) -> [String] Never! {
     ^out: [String]{}
@@ -117,7 +118,6 @@ jet_cli_session_strip_policy_flag: fn(raw: [String]) -> [String] Never! {
                 skip_next = true
                 skip
             }
-            if word.starts_with("--session=") -> skip
         }
         out.push("{word}")
     }
@@ -136,9 +136,6 @@ jet_cli_session_policy_from: fn(jet_argv: [String]) -> JetSessionPolicyParse Nev
             idx += 2
             skip
         }
-        if word.starts_with("--session=") {
-            policy = word.slice(10..<word.len())
-        }
         idx += 1
     }
     if policy != "auto" && policy != "off" && policy != "required" {
@@ -155,9 +152,6 @@ jet_cli_session_listen_from: fn(jet_argv: [String]) -> String? Never! {
         if word == "--listen" {
             if idx + 1 < jet_argv.len() -> return Val(jet_argv[idx + 1])
             return Val("")
-        }
-        if word.starts_with("--listen=") {
-            return Val(word.slice(9..<word.len()))
         }
         idx += 1
     }
@@ -527,18 +521,18 @@ jet_cli_session_remote_invoke: fn(desc: JetSessionDescriptor, argv: [String], re
 }
 
 // Attempt to attach a plain CLI invocation (`jet check|build|test`) to a
-// running workspace `--serve` owner according to `--session=auto|off|required`.
+// running workspace `--serve` owner according to `--session auto|off|required`.
 jet_cli_session_try_attach: fn(raw: [String]) -> JetSessionAttachResult {
     if jet_cli_session_attachable_verb(raw) == None -> return JetSessionAttachResult.Fallback
     owned: jet_cli_owned_flags(raw)
     verbose: owned.contains("--verbose") || owned.contains("-v")
-    color: owned.contains("--color") || owned.contains("--color=always")
+    color: (jet_cli_option_value(owned, "--color") ?? "") == "always"
     json: jet_cli_wants_json(owned)
     ^policy: "auto"
     if jet_cli_session_policy_from(owned) == {
         .Policy(val) -> { policy = val }
         .Invalid(bad) -> {
-            report: jet_cli_report_output("", "E2104", "invalid `--session` value `{bad}`; expected `auto`, `off`, or `required`", jet_cli_why("E2104"), "Write `--session=auto`, `--session=off`, or `--session=required`", color, JET_DRIVER_EXIT_USAGE)
+            report: jet_cli_report_output("", "E2104", "invalid `--session` value `{bad}`; expected `auto`, `off`, or `required`", jet_cli_why("E2104"), "Write `--session auto`, `--session off`, or `--session required`", color, JET_DRIVER_EXIT_USAGE)
             return JetSessionAttachResult.Refused{output: jet_cli_json_outcome(json, report)}
         }
     }
@@ -548,7 +542,7 @@ jet_cli_session_try_attach: fn(raw: [String]) -> JetSessionAttachResult {
     if probe == {
         .Unavailable(_) -> {
             if policy == "required" {
-                report: jet_cli_report_output("", "E2104", "no workspace session is running for `{root}`", jet_cli_why("E2104"), "Start `jet self lsp --serve` or `jet dev --serve` in this workspace, or use `--session=auto`", color, JET_DRIVER_EXIT_USAGE)
+                report: jet_cli_report_output("", "E2104", "no workspace session is running for `{root}`", jet_cli_why("E2104"), "Start `jet self lsp --serve` or `jet dev --serve` in this workspace, or use `--session auto`", color, JET_DRIVER_EXIT_USAGE)
                 return JetSessionAttachResult.Refused{output: jet_cli_json_outcome(json, report)}
             }
             if verbose && !json {
@@ -558,7 +552,7 @@ jet_cli_session_try_attach: fn(raw: [String]) -> JetSessionAttachResult {
         }
         .Mismatch(reason) -> {
             if policy == "required" {
-                report: jet_cli_report_output("", "E2104", "{reason}", jet_cli_why("E2104"), "Restart the workspace session with this toolchain, or use `--session=off`", color, JET_DRIVER_EXIT_USAGE)
+                report: jet_cli_report_output("", "E2104", "{reason}", jet_cli_why("E2104"), "Restart the workspace session with this toolchain, or use `--session off`", color, JET_DRIVER_EXIT_USAGE)
                 return JetSessionAttachResult.Refused{output: jet_cli_json_outcome(json, report)}
             }
             if verbose && !json {
@@ -583,7 +577,7 @@ jet_cli_session_try_attach: fn(raw: [String]) -> JetSessionAttachResult {
                 return JetSessionAttachResult.Completed{exit_code: ran.exit_code}
             }
             if policy == "required" {
-                report: jet_cli_report_output("", "E2104", "workspace session disconnected before finishing the request", jet_cli_why("E2104"), "Restart the workspace session or run with `--session=off`", color, JET_DRIVER_EXIT_USAGE)
+                report: jet_cli_report_output("", "E2104", "workspace session disconnected before finishing the request", jet_cli_why("E2104"), "Restart the workspace session or run with `--session off`", color, JET_DRIVER_EXIT_USAGE)
                 return JetSessionAttachResult.Refused{output: jet_cli_json_outcome(json, report)}
             }
             if verbose && !json {

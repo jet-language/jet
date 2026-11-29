@@ -235,8 +235,8 @@ host kill or abort skips all three mechanisms; finalizers registered after the
 stop are never run.
 
 Presentation is TTY-aware (E2-M3): color and progress appear only when
-the relevant stream is a terminal. `NO_COLOR` and `--color=never` force
-plain output; `FORCE_COLOR` and `--color=always` force color; `--color=auto`
+the relevant stream is a terminal. `NO_COLOR` and `--color never` force
+plain output; `FORCE_COLOR` and `--color always` force color; `--color auto`
 (the default) defers to TTY detection. Piped or CI output is always plain,
 deterministic, ANSI-free bytes — scripts never parse escape sequences.
 
@@ -311,7 +311,7 @@ UI `@jetpack_e1250` copies its program as `main.jet` into a private scratch
 package with `name: "e1250_fixture"`, `version: "1"` and `jet: "a0.9"`; it runs
 public `jet build main.jet --offline`, requires a nonzero refusal, and compares
 combined stdout/stderr. `@web_target` uses public
-`jet build FILE --target=web`, not an internal compiler hook. Target availability
+`jet build FILE --target web`, not an internal compiler hook. Target availability
 prerequisites do not substitute for a fixture's intended web semantic diagnostic.
 `@a11y_cli` uses public `jet lint --a11y FILE`, the only surface of the
 accessibility lints (E2930/E2931), requires a nonzero exit, and compares the

@@ -74,8 +74,8 @@ command_layers_refused: fn(directory: String, config: String?) -> [Diagnostic] N
 #Test("the user file comes first, the nearest package wins, and a relative path is its file's") {
     root: command_layers_scratch("both")
     config: "{root}/config"
-    command_layers_write(jet_cli_user_settings_file(config), "// my defaults\ncommands: {{\n    \"fmt.check\": true,\n    \"check.trace\": \"user-trace.json\",\n}}\n")
-    command_layers_write("{root}/shop/package.jet", "name: \"shop\"\nversion: \"0.1.0\"\ncommands: {{\n    \"check.trace\": \"out/trace.json\",\n    \"run.deny\": [\"net\", \"exec\"],\n}}\n")
+    command_layers_write(jet_cli_user_settings_file(config), "// my defaults\ncommands: {{\n    \"fmt.check\": true,\n    \"check.trace_file\": \"user-trace.json\",\n}}\n")
+    command_layers_write("{root}/shop/package.jet", "name: \"shop\"\nversion: \"0.1.0\"\ncommands: {{\n    \"check.trace_file\": \"out/trace.json\",\n    \"run.deny\": [\"net\", \"exec\"],\n}}\n")
     layers_test_files.create_dir_all("{root}/shop/src/deep") !! panic("create {root}/shop/src/deep: {err}")
     layers: command_layers_read("{root}/shop/src/deep", Val(config))
     assert_eq(layers.len(), 2)
@@ -90,7 +90,7 @@ command_layers_refused: fn(directory: String, config: String?) -> [Diagnostic] N
     assert_eq(command_layers_shown(layers[1].settings[1].value), "net,exec")
     // The package's trace replaces the user's; a list is never merged.
     if jet_cli_command_settings_words("check", [String]{"check"}, layers) == {
-        .Words(words) -> { assert_eq(words, [String]{"--trace={root}/shop/out/trace.json"}) }
+        .Words(words) -> { assert_eq(words, [String]{"--trace-file", "{root}/shop/out/trace.json"}) }
         .Refused(reports) -> panic("refused: {reports[0].what}")
     }
     if jet_cli_command_settings_words("fmt", [String]{"fmt"}, layers) == {
@@ -101,10 +101,28 @@ command_layers_refused: fn(directory: String, config: String?) -> [Diagnostic] N
 
 #Test("an off trace stays off, and an absolute path stays as written") {
     root: command_layers_scratch("off")
-    command_layers_write("{root}/package.jet", "name: \"shop\"\ncommands: {{ \"check.trace\": \"off\", \"build.trace\": \"/var/trace.json\" }}\n")
+    command_layers_write("{root}/package.jet", "name: \"shop\"\ncommands: {{ \"check.trace\": false, \"build.trace_file\": \"/var/trace.json\" }}\n")
     layers: command_layers_read(root, None)
-    assert_eq(command_layers_shown(layers[0].settings[0].value), "off")
+    assert_eq(command_layers_shown(layers[0].settings[0].value), "false")
     assert_eq(command_layers_shown(layers[0].settings[1].value), "/var/trace.json")
+    if jet_cli_command_settings_words("check", [String]{"check"}, layers) == {
+        .Words(words) -> { assert_eq(words, [String]{"--no-trace"}) }
+        .Refused(reports) -> panic("refused: {reports[0].what}")
+    }
+}
+
+#Test("one layer that sets one setting two ways is refused, and a string on a switch names its key") {
+    root: command_layers_scratch("two-ways")
+    command_layers_write("{root}/package.jet", "name: \"shop\"\ncommands: {{ \"check.trace\": false, \"check.trace_file\": \"t.json\", \"build.trace\": \"out.json\" }}\n")
+    if jet_cli_command_settings_words("check", [String]{"check"}, command_layers_read(root, None)) == {
+        .Words(words) -> panic("not refused: {words.join(" ")}")
+        .Refused(reports) -> {
+            assert_eq(reports.len(), 2)
+            assert_eq(reports[0].code, "E2104")
+            assert(reports[0].what.starts_with("`check.trace` and `check.trace_file` in ") && reports[0].what.ends_with("set one setting two ways."), "the conflict names both keys: {reports[0].what}")
+            assert_eq(reports[1].fix, "Write `build.trace_file` as \"out.json\" in place of `build.trace`.")
+        }
+    }
 }
 
 #Test("a package's other fields don't stop its commands block, and only the nearest package counts") {
@@ -140,13 +158,13 @@ command_layers_refused: fn(directory: String, config: String?) -> [Diagnostic] N
 
 #Test("the settings word is the command a command line dispatches") {
     assert_eq(jet_cli_settings_word([String]{"check", "--json", "main.jet"}) ?? "-", "check")
-    assert_eq(jet_cli_settings_word([String]{"--color=never", "fmt"}) ?? "-", "fmt")
+    assert_eq(jet_cli_settings_word([String]{"--color", "never", "fmt"}) ?? "-", "fmt")
     assert_eq(jet_cli_settings_word([String]{"no-such-command"}) ?? "-", "-")
     assert_eq(jet_cli_settings_word([String]{}) ?? "-", "-")
 }
 
 #Test("a compiler control's setting words are its reader's, the rest the front door's") {
-    words: [String]{"--trace=t.json", "--release", "-p", "server", "--keep-going"}
-    assert_eq(jet_cli_settings_controls(words, true), [String]{"--trace=t.json", "--keep-going"})
+    words: [String]{"--trace-file", "t.json", "--release", "-p", "server", "--keep-going", "--no-trace"}
+    assert_eq(jet_cli_settings_controls(words, true), [String]{"--trace-file", "t.json", "--keep-going", "--no-trace"})
     assert_eq(jet_cli_settings_controls(words, false), [String]{"--release", "-p", "server"})
 }

@@ -35,10 +35,10 @@ Run these commands from the package root after the relevant bind step:
 
 ```sh
 jet check run.jet
-jet build --profile=debug run.jet
-jet test --coverage --profile=debug run.jet
-jet run --profile=debug run.jet
-jet perf run run.jet --profile=debug --out .jet/profile.jettrace
+jet build --profile debug run.jet
+jet test --coverage --profile debug run.jet
+jet run --profile debug run.jet
+jet perf run run.jet --profile debug --out .jet/profile.jettrace
 jet perf view .jet/profile.jettrace --json
 jet debug run.jet
 ```
@@ -55,7 +55,7 @@ The release-profile run is available when the host fixture needs the optimized
 boundary:
 
 ```sh
-jet run --profile=release run.jet
+jet run --profile release run.jet
 ```
 
 ## Bind commands

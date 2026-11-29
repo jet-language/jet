@@ -33,8 +33,8 @@ use {
 env_workspace_lock_write: fn(cache: ^WorkspaceDeclarationCache, workspace_root: String, plan: WorkspacePlan) -[FS, Env, Exec, Time, Time.Wait]> EnvironmentError! {
     // Refusal precedes the process lock too, whose acquisition can create
     // filesystem state.
-    pkg_check_workspace_overlay_gates(cache, workspace_root, plan.overlay_policy) !! return Err(EnvironmentError.Gate(err))
-    if env_workspace_lock_write_locked(cache, workspace_root, plan) == .Err(error) {
+    pkg_check_workspace_overlay_gates(^cache, workspace_root, plan.overlay_policy) !! return Err(EnvironmentError.Gate(err))
+    if env_workspace_lock_write_locked(^cache, workspace_root, plan) == .Err(error) {
         return Err(EnvironmentError.Other("could not write workspace lock: {error.message()}"))
     }
 }
@@ -44,7 +44,7 @@ env_workspace_lock_invalid: fn(text: String) -> EnvironmentError Never! {
 }
 
 env_workspace_lock_write_locked: fn(cache: ^WorkspaceDeclarationCache, workspace_root: String, plan: WorkspacePlan) -[FS, Env, Exec, Time, Time.Wait]> EnvironmentError! {
-    guard: env_runtime_project_lock(workspace_root, "workspace-lock")
+    guard: env_runtime_project_lock(workspace_root, "workspace-lock")!
     resolver: AuthorityResolver.open(workspace_root) !! return Err(env_workspace_lock_invalid("workspace authority cannot be opened: {err.message()}"))
     ^existing_lock: CheckedFile?{None}
     if resolver.checked_file(PKG_WORKSPACE_LOCK) == {
@@ -62,7 +62,7 @@ env_workspace_lock_write_locked: fn(cache: ^WorkspaceDeclarationCache, workspace
         lock = pkg_lock_parse(raw) !! return Err(env_workspace_lock_invalid("existing lock is malformed: {err.message()}"))
     }
     lock.version = PKG_LOCK_VERSION
-    source: if resolver.resolve_workspace_source(cache) == {
+    source: if resolver.resolve_workspace_source(^cache) == {
         .Ok(found) -> found
         .Err(error) -> {
             return Err(env_workspace_lock_invalid("workspace authority cannot be resolved: {error.message()}"))
@@ -92,7 +92,7 @@ env_workspace_lock_write_locked: fn(cache: ^WorkspaceDeclarationCache, workspace
     }
     ^members: [LockedWorkspaceMember]{}
     loop member in plan.members {
-        members.push(env_workspace_lock_member(resolver, member, source_digest))
+        members.push(env_workspace_lock_member(resolver, member, source_digest)!)
     }
     lock.workspace_members = members
     if source == .Val(checked) {
@@ -125,7 +125,7 @@ env_workspace_lock_write_locked: fn(cache: ^WorkspaceDeclarationCache, workspace
             }
         }
     }
-    pkg_lock_ensure_build_stamp(workspace_root, lock)
+    pkg_lock_ensure_build_stamp(workspace_root, ^lock)
     pkg_lock_write_atomically(workspace_root, pkg_lock_write(lock).bytes()) !! return Err(EnvironmentError.Other(err.message()))
     close(guard)
 }

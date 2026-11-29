@@ -73,7 +73,7 @@ publication_advisory_test_feed: fn(records: String) -> PublicationAdvisoryFeed N
     key: "00".repeat(32)
     id: publication_advisory_key_id(key) ?? panic("key id")
     if publication_parse_advisory_feed("{PUBLICATION_ADVISORY_FEED_MAGIC}\nfeed|1|100|200000|86400|{id}|{key}|sig\n{records}") == {
-        .Ok(feed) -> return feed
+        .Ok(feed) -> feed
         .Err(error) -> panic(error.diagnostic.what)
     }
 }
@@ -86,7 +86,7 @@ publication_advisory_test_signed_feed: fn(seed: [U8]) -> PublicationAdvisoryFeed
     ^feed: publication_advisory_test_feed("")
     feed.public_key = public
     feed.key_id = publication_advisory_key_id(public) ?? panic("valid key")
-    feed.signature = publication_sign_bytes(seed, publication_advisory_crypto.sha256(publication_advisory_feed_payload(feed).bytes()).hex())
+    feed.signature = publication_sign_bytes(seed, publication_advisory_crypto.sha256(publication_advisory_feed_payload(feed).bytes()).hex())!
     Ok(feed)
 }
 
@@ -105,28 +105,28 @@ publication_advisory_test_lock: fn(name: String, version: String, source: LockSo
 publication_advisory_test_parse_error: fn(text: String) -> Diagnostic Never! {
     if publication_parse_advisory_feed(text) == {
         .Ok(_) -> panic("expected malformed feed")
-        .Err(error) -> return error.diagnostic
+        .Err(error) -> error.diagnostic
     }
 }
 
 publication_advisory_test_trust_error: fn(text: String) -> Diagnostic Never! {
     if publication_parse_advisory_trust(text) == {
         .Ok(_) -> panic("expected malformed trust")
-        .Err(error) -> return error.diagnostic
+        .Err(error) -> error.diagnostic
     }
 }
 
 publication_advisory_test_verify_error: fn(feed: PublicationAdvisoryFeed, trust: PublicationAdvisoryTrustRoot, now: Int) -> Diagnostic Never! {
     if publication_verify_advisory_feed(feed, trust, now) == {
         .Ok(_) -> panic("expected rejected feed")
-        .Err(error) -> return error.diagnostic
+        .Err(error) -> error.diagnostic
     }
 }
 
 publication_advisory_test_authorization_error: fn(policy: PublicationAdvisoryPolicy, package: String, version: String, exception: PackagePolicyException?) -> Diagnostic Never! {
     if publication_authorize_registry_candidate_with_source_exception(policy, package, version, exception) == {
         .Ok(_) -> panic("expected denied candidate")
-        .Err(error) -> return error.diagnostic
+        .Err(error) -> error.diagnostic
     }
 }
 
@@ -218,14 +218,14 @@ publication_advisory_test_authorization_error: fn(policy: PublicationAdvisoryPol
 }
 
 #Test("publication advisory authorization maturity exact exceptions and advisory precedence") {
-    ^feed: publication_advisory_test_feed("release|freshlib#1.2.0|100|third-party\n")
+    feed: publication_advisory_test_feed("release|freshlib#1.2.0|100|third-party\n")
     ^policy: publication_advisory_test_policy(feed, 200)
     immature: publication_advisory_test_authorization_error(policy, "freshlib", "1.2.0", None)
     assert_eq(immature.code, "E2609")
     assert(immature.what.contains("freshlib#1.2.0"))
     assert_eq(publication_advisory_test_authorization_error(policy, "freshlib", "bad", None).code, "E2610")
     assert_eq(publication_advisory_test_authorization_error(policy, "freshlib", "1.2.1", None).code, "E2610")
-    ^exception: PackagePolicyException{id: "JSA-2026-0001", scope: "freshlib#1.2.0", reason: "urgent security fix", expires_at: 1000}
+    exception: PackagePolicyException{id: "JSA-2026-0001", scope: "freshlib#1.2.0", reason: "urgent security fix", expires_at: 1000}
     publication_authorize_registry_candidate_with_source_exception(policy, "freshlib", "1.2.0", Val(exception)) !! panic("active source exception")
     loop invalid in
         ([PackagePolicyException]{PackagePolicyException{id: "", scope: exception.scope, reason: exception.reason, expires_at: 1000}, PackagePolicyException{id: exception.id, scope: "freshlib#1.2.1", reason: exception.reason, expires_at: 1000}, PackagePolicyException{id: exception.id, scope: exception.scope, reason: " ", expires_at: 1000}, PackagePolicyException{id: exception.id, scope: exception.scope, reason: exception.reason, expires_at: 200}}) {

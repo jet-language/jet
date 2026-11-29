@@ -15,9 +15,9 @@ question it answers.
 | Surface | Question answered | Start here | Flag or recorder | Artifact envelope and convergence |
 |---|---|---|---|---|
 | Live scheduler | What runs, waits, or queues now? | `jet run app.jet --observe`, then `jet inspect live --attach <pid>` (the task tree with each task's name, open log spans and arena allocations, channel depths and waiters, deadlines and effect counts, redrawn every second; `--once` prints one view), or `jet inspect structure --live <pid>` or another named inspect plane | `--observe` publishes bounded `jet.devtools.v1` facts. Use `--json` for a machine projection. Attaching to a process run without `--observe`, or owned by another user, is refused with `E2105` before anything of it is read. | The live snapshot is `jet-observe-<pid>.json` in the host temporary directory. Despite the `.json` name, it holds the runtime's raw records, which `jet inspect` decodes. It carries freshness and process identity and exposes no unpublished values. |
-| Wall-clock session | Which symbols consume wall time, CPU, task, lock, or I/O time? | `jet perf run app.jet`, then `jet perf view <trace.jettrace>` | `jet perf run`, `jet perf test`, and `jet perf attach <pid> --source app.jet` record sessions; `jet perf attach <pid>` alone samples which functions a process started without `--observe`, the jet CLI included, spends its CPU in. The ratified user-verb recorder is `--record=<name>` on `run`, `dev`, and `test`. | The default artifact is `.jet/perf/<stamp>-<short-id>.jettrace`, with schema `jet.trace` v3. |
-| Browser rows | Which browser, WebAssembly, or DOM rows consume time? | `jet dev --target=web`, then `jet perf attach <pid>` | The dev server sends bounded, payload-free relay rows; `jet perf attach` requests collection. | The request transport uses `jet.browser.request.v1`; `jet perf attach` merges rows into the canonical `.jettrace` rather than creating a second trace format. |
-| Log records | Which modules log, at which level, and who set it? | `jet explain log`, then `JET_LOG=warn,shop.db=debug jet run .` or `jet run --log=warn,shop.db=debug .` | `--log=<filter>` on `run` and `dev` sets the top `core.log` level filter, above `JET_LOG`, the code's `set_level` and the package's `log:` field. | Records go to the `core.log` sink; each carries its `module`. The ladder is in `Docs/Spec/Reference/core-library.md` under `core.log`. |
+| Wall-clock session | Which symbols consume wall time, CPU, task, lock, or I/O time? | `jet perf run app.jet`, then `jet perf view <trace.jettrace>` | `jet perf run`, `jet perf test`, and `jet perf attach <pid> --source app.jet` record sessions; `jet perf attach <pid>` alone samples which functions a process started without `--observe`, the jet CLI included, spends its CPU in. The ratified user-verb recorder is `--record <name>` on `run`, `dev`, and `test`. | The default artifact is `.jet/perf/<stamp>-<short-id>.jettrace`, with schema `jet.trace` v3. |
+| Browser rows | Which browser, WebAssembly, or DOM rows consume time? | `jet dev --target web`, then `jet perf attach <pid>` | The dev server sends bounded, payload-free relay rows; `jet perf attach` requests collection. | The request transport uses `jet.browser.request.v1`; `jet perf attach` merges rows into the canonical `.jettrace` rather than creating a second trace format. |
+| Log records | Which modules log, at which level, and who set it? | `jet explain log`, then `JET_LOG=warn,shop.db=debug jet run .` or `jet run --log warn,shop.db=debug .` | `--log <filter>` on `run` and `dev` sets the top `core.log` level filter, above `JET_LOG`, the code's `set_level` and the package's `log:` field. | Records go to the `core.log` sink; each carries its `module`. The ladder is in `Docs/Spec/Reference/core-library.md` under `core.log`. |
 
 The scheduler's internal I/O-quiescence predicate is not a census of every
 host operation. It tests `active == 0 && allocated == retired` for the IOCP
@@ -325,10 +325,10 @@ the task clock's 8 kHz, and
 Tests/Cases/Perf/timer_fallback_states_its_cap_and_why.case shows the timer a
 causal experiment keeps.
 
-`jet perf run` takes `--lens=<lenses>`, comma-separated: `cpu`, the
+`jet perf run` takes `--lens <lenses>`, comma-separated: `cpu`, the
 program's CPU time and the default, `memory`, its memory behavior,
 `alloc`, its live heap, and `topdown`, why its hot lines are slow on the
-CPU; `--lens=cpu,memory,alloc,topdown` takes all four in one run. `jet perf
+CPU; `--lens cpu,memory,alloc,topdown` takes all four in one run. `jet perf
 test` takes only `cpu`, and a word that names no lens is refused with the
 four it may name. Under `memory` the
 runtime opens four counters of the program's main thread
@@ -555,9 +555,9 @@ turned on. A zone still open when the program stops or calls
 
 `jet perf compare base.jettrace head.jettrace` sets the last heap snapshot
 of each trace against each other when both kept one, and
-`--heap=<base>..<head>` names the two: the base trace's snapshot `<base>`
+`--heap <base>..<head>` names the two: the base trace's snapshot `<base>`
 and the head trace's `<head>`, both of one trace when it names only one
-(`jet perf compare run.jettrace --heap=start..filled`). A name alone picks
+(`jet perf compare run.jettrace --heap start..filled`). A name alone picks
 the last snapshot of that name, and `name#k` its k-th; a name the trace
 never kept is refused with the names it kept. Compare prints `Heap start
 -> filled: blocks 1->101 · bytes 1344->57344` and then each type and place
@@ -846,7 +846,7 @@ names the capture's settings: `allowlist`, the privacy fields the trace keeps
 sampled, else its `lenses` (`["cpu"]`, `["memory"]` or `["cpu","memory"]`),
 `allocations` `call-sites`, and under the `cpu` lens `clock` `cpu`,
 `interval_us`, the CPU time each sample stands for (125 under `jet perf run`,
-10000 for an attach's flight ring, 125 for its `--zones=` window), and `pc`,
+10000 for an attach's flight ring, 125 for its `--zones` window), and `pc`,
 which are null without it. `pc` names what each
 sample was charged by: `source` `ibs_op` or `pebs` with `precise` true and
 `skid` null for a precise sampler, `task_clock` with `precise` false and
@@ -907,12 +907,12 @@ The sampler line says what a share can mean: a precise sampler (`ibs_op`,
 the one their interrupt landed on, often after the one that spent the time
 (the skid), and the line says precise samples need `perf_event_paranoid` at
 most 1. A run that captured counters adds a column per counter, each
-instruction's share of the function's events. `--instructions=NAME` lists
+instruction's share of the function's events. `--instructions-in NAME` lists
 each function of that symbol and each run of a function of that name
 inlined into another, whose header adds `inlined into run on line 14`. A
 run nested in another run is inlined into that run, and the header then
 names the function whose code holds both: `inlined into run on line 15 in
-entry`. `--instructions=FILE:LINE` (`fib.jet:7`) lists the instructions of
+entry`. `--instructions-in FILE:LINE` (`fib.jet:7`) lists the instructions of
 that line in each function sampled there. A line's heading names the
 function whose code its instructions are, the inlined one inside a run. A
 cut function lists its sampled instructions as `(code not kept)`. `--json`
@@ -1018,7 +1018,7 @@ example.
 
 An attach that can't run is refused by its cause. A process that isn't
 running, or runs without publishing what the attach reads (no live snapshot,
-no flight ring, or no live list for `--lens=alloc`), is E2124
+no flight ring, or no live list for `--lens alloc`), is E2124
 (`Jet.AttachTargetNotObserved`, exit 1), with the command that starts it
 observed. With no pid, the attach takes the one observed program of this
 user's that runs: one whose live snapshot in the temporary directory is its
@@ -1027,8 +1027,8 @@ observed program, no pid and several, two pids, or a word that isn't a pid)
 is E2125 (`Jet.AttachWhichProcess`, exit 2); with several, it lists each
 pid and source. Without `--source`, the attach names the program's rows in
 the source its run published, read from the program's working directory.
-A flag that conflicts with the others, such as `--lens=alloc` without
-`--source`, or `--follow` with `--zones=`, `--for=` or `--lens=alloc`, is
+A flag that conflicts with the others, such as `--lens alloc` without
+`--source`, or `--follow` with `--zones`, `--for` or `--lens alloc`, is
 `Jet.InvalidCommandInput` (exit 2).
 Tests/Cases/Perf/attach_names_each_refusal.case is the worked example.
 
@@ -1037,7 +1037,7 @@ program started without `--observe` does, is sampled from outside: `jet perf
 attach <pid>` with no `--source` asks the kernel to sample the CPU time of
 each thread of it and of the processes it started, and theirs (a `jet
 check` runs its compile-time work in one), every millisecond for a second,
-or for the window `--for=<duration>` gives (`--for=20s`; whole `ms` or `s`,
+or for the window `--for <duration>` gives (`--for 20s`; whole `ms` or `s`,
 at most 10 minutes, D-PERF-ATTACH-WINDOW1),
 each sample its frame-pointer call chain, and names the frames by the
 functions of the ELF images of each process's executable: its own, and
@@ -1070,10 +1070,10 @@ this way. When the kernel won't sample it (another user's process, or
 `perf_event_paranoid` above 2), the attach is E2124 with the flag to start
 it with. The window ends early when the process exits: the section's
 `exited_ms` says how far into it, and the view prints `exited 420 ms into
-the 3000 ms window` after the `functions` line. `--for=` reads nothing a
+the 3000 ms window` after the `functions` line. `--for` reads nothing a
 program publishes, so with `--source`, or on a devserver browser session,
-it is refused (`Jet.InvalidCommandInput`, exit 2); `--zones=` is that path's
-window. On a program run with `--observe`, `--for=` without `--source`
+it is refused (`Jet.InvalidCommandInput`, exit 2); `--zones` is that path's
+window. On a program run with `--observe`, `--for` without `--source`
 samples it from outside the same way, for that window, and the trace's run
 window is the samplers' own.
 Tests/Cases/Perf/attach_samples_a_plain_jet_process.case is the worked
@@ -1135,7 +1135,7 @@ profile's coverage. Tests/Cases/Perf/attach_samples_a_command.case and
 Tests/Cases/Perf/attach_profiles_a_commands_phases.case are the worked
 examples.
 
-`jet perf attach --lens=counts -- <command>` counts a command's work from
+`jet perf attach --lens counts -- <command>` counts a command's work from
 its start (D-PERF-TARGET1): jet starts the command, opens two of the
 kernel's counters on it before it runs, user-mode instructions and cycles,
 with `inherit`, so every thread and child process it starts adds into them,
@@ -1159,14 +1159,14 @@ still runs: `status` is `unavailable`, with the kernel's `errno`, the
 `paranoid` level and the `reason`, and the line reads `counts unavailable
 errno=13 perf_event_paranoid=3 cpu_ns=… peak_rss_bytes=… · the kernel
 refused this user the counters; set the sysctl kernel.perf_event_paranoid
-to 2 or lower`. A count missing the start would mislead, so `--lens=counts`
+to 2 or lower`. A count missing the start would mislead, so `--lens counts`
 on a pid is refused (`Jet.UnknownFlag`, exit 2) with the `--` form as its
-fix; so are `--for=`, `--zones=`, `--source` and `--lens=alloc` with a
+fix; so are `--for`, `--zones`, `--source` and `--lens alloc` with a
 command, and a pid with a command (`Jet.AttachWhichProcess`). A program
 that can't be started is `Jet.DriverOperationFailed` (exit 1).
 Tests/Cases/Perf/attach_counts_a_command.case is the worked example.
 
-`jet perf attach --lens=syscalls -- <command>` traces each system call of a
+`jet perf attach --lens syscalls -- <command>` traces each system call of a
 command, and of every thread and process it starts, from its start to its
 end (D-PERF-TARGET1), with no tracer but jet. jet starts the command traced
 as a whole: each call stops it twice, as it enters and as it returns, and
@@ -1193,9 +1193,9 @@ jet) the command still runs, untraced: `status` is `unavailable`, with the
 kernel's `errno`, the `ptrace_scope` and the `reason`, and the line reads
 `syscalls unavailable errno=1 ptrace_scope=3 · <reason>`. Each stop costs
 the command a round trip to jet's trace helper, so a traced command runs
-slower the more calls it makes; `--lens=counts,syscalls` counts it too,
+slower the more calls it makes; `--lens counts,syscalls` counts it too,
 and the counts then include that cost. A trace missing the start would
-mislead, so `--lens=syscalls` on a pid is refused (`Jet.UnknownFlag`,
+mislead, so `--lens syscalls` on a pid is refused (`Jet.UnknownFlag`,
 exit 2) with the `--` form as its fix.
 Tests/Cases/Perf/attach_traces_a_commands_syscalls.case is the worked
 example.
@@ -1203,7 +1203,7 @@ example.
 An attach's profile run window is the attach's own window on the program,
 `live`, not the run since it started, whatever it read: it opens before the
 attach's first read of the program (its live snapshot) and closes after its
-last (its flight ring, the end of a `--zones=` window, a heap snapshot's
+last (its flight ring, the end of a `--zones` window, a heap snapshot's
 answer, a browser relay's rows). Its wall time is on jet's monotonic clock
 and its CPU is the program's: the sum of each thread's run time in
 `/proc/<pid>/task/<tid>/schedstat`, to the nanosecond, at each end, a thread
@@ -1225,7 +1225,7 @@ trace holds is their own, so the run window is the CPU they stand for. An
 outside sample's window is its samplers': it opens once the kernel's
 samplers are open and closes before they are closed, and its CPU is the
 schedstat run time of the threads they sampled, the named process's and
-its children's. A `--zones=` window's is the program's: from its opening
+its children's. A `--zones` window's is the program's: from its opening
 to its close on the program's monotonic clock, as its window row in
 `.spans` names them, about the duration asked for, and its CPU is the
 process's CPU-time clock in it, to the nanosecond, the time of threads
@@ -1261,7 +1261,7 @@ Tests/Cases/Perf/flight_ring_keeps_the_last_turn.case is the worked example.
 
 `core.perf` zones, frame marks and plots stay off in such a run: each zone
 site tests one runtime word and calls nothing while it is clear.
-`jet perf attach <pid> --source app.jet --zones=500ms` turns them on for the
+`jet perf attach <pid> --source app.jet --zones 500ms` turns them on for the
 window. It leaves its own lease, `jet-flight-<pid>.samples.zones.<its pid>`,
 then the trigger every attach shares, `jet-flight-<pid>.samples.zones`,
 beside the ring, and rewrites both every 250 ms while the window lasts. An
@@ -1308,7 +1308,7 @@ last of them, marks the end in the header and removes the file. A reader
 that holds it open keeps reading until it closes it.
 
 `jet perf attach [<pid>] --follow` holds a zones window open until Ctrl-C
-or the program's end. It leaves its lease and the trigger as `--zones=`
+or the program's end. It leaves its lease and the trigger as `--zones`
 does, then links the live file under its own name,
 `jet-perf-attach-<its pid>-<pid>-<ns>.live`, so it reads on after the
 program removes its own. Every millisecond it reads the slots' new
@@ -1346,8 +1346,8 @@ pid. Tests/Cases/Perf/profiling_leaves_no_files.case and
 Tests/Cases/Perf/spans_file_is_bounded.case are the worked examples.
 
 `jet run --observe --checked-alloc app.jet` keeps the live list as a `jet
-perf run --lens=alloc` does, which `jet perf attach <pid> --source app.jet
---lens=alloc` snapshots while the program runs. It leaves
+perf run --lens alloc` does, which `jet perf attach <pid> --source app.jet
+--lens alloc` snapshots while the program runs. It leaves
 `jet-flight-<pid>.samples.heap-request` beside the ring, which the
 writer's next publication notices as it looks for the zones request: it
 takes the snapshot on the writer's thread, named `attach`, with the live
@@ -1538,7 +1538,7 @@ it does not turn an unavailable panel or command into a silent no-op.
 function its image's `main` runs (`run`, a script's statements, or an -O2
 image's entry wrapper that keeps `run` inlined), or at `--break
 <file>:<line>`, and reads one command a line at the `(Jet) ` prompt.
-`--stdin=FILE` (or `--stdin FILE`) is the program's standard input, opened
+`--stdin FILE` is the program's standard input, opened
 again from its start at each run and restart: a file, a named pipe or a
 shell's `<(producer)`, while the console keeps reading its commands from
 its own stdin, so a piped session drives the program and the console
@@ -1546,7 +1546,7 @@ apart. Without it, when its stdin is a terminal, the program shares it, as
 a shell's job does: the program reads the terminal while it runs and the
 console while it is stopped. Otherwise the program's stdin is empty, so
 its reads end at once, and the console's answer to a command it doesn't
-know says that `--stdin=FILE` gives the program its input. `--stdin` is
+know says that `--stdin FILE` gives the program its input. `--stdin` is
 refused with `--dap`, `--attach`, `--replay` and a `.jetdump`, and when
 it names the console's own piped stdin (E2104); a FILE that can't be read
 is E2105. `jet debug --dap` keeps stdin for its protocol: its program reads
@@ -2007,7 +2007,7 @@ local or field, no bytes, no free debug register) is refused with E2237
 
 ## Recorder boundary
 
-D-RUN-RECORD1=A ratifies `--record=<name>` on `run`, `dev`, and `test` as the
+D-RUN-RECORD1=A ratifies `--record <name>` on `run`, `dev`, and `test` as the
 user-verb recorder. The name is not a path, and the artifact is written under
 `.jet/replays/<name>.jetproof-replay`. This guide does not add a second
 recording flag; live snapshots, wall-clock sessions, and browser
@@ -2016,8 +2016,8 @@ losing meaning.
 
 ## Replaying a recording
 
-`jet debug --replay=<name> <file.jet|image>` runs the program behind the
-debugger console (or `--dap`) under the recording `jet run --record=<name>`
+`jet debug --replay <name> <file.jet|image>` runs the program behind the
+debugger console (or `--dap`) under the recording `jet run --record <name>`
 made, read from `.jet/replays/<name>.jetproof-replay` in the project of a
 source entry, or of the working directory for an image; a project-relative
 `.jetproof-replay` path names one directly. The recording is not changed.
@@ -2040,15 +2040,15 @@ An image binds no source, so it replays unchecked. Under `--dap` each of
 these answers every request but `initialize` with the refusal, its
 `jetCode` naming the code, then ends the session.
 
-`jet debug --record=<name> <file.jet>` makes the same recording under the
+`jet debug --record <name> <file.jet>` makes the same recording under the
 debugger: the program runs behind the console (or `--dap`) with
-`JET_RECORD` naming a scratch file, as `jet run --record=<name>` runs it,
+`JET_RECORD` naming a scratch file, as `jet run --record <name>` runs it,
 and once it has ended jet publishes `.jet/replays/<name>.jetproof-replay`
 with the arguments it ran with and says so on stderr. The recording holds
 the run as it went under the debugger (a stop may change which task gets a
 lock first, and the log keeps the order that happened; `print` runs with
 the recording paused, so it records nothing), so `jet debug
---replay=<name>` replays it as it replays a `jet run` one. The NAME is
+--replay <name>` replays it as it replays a `jet run` one. The NAME is
 checked before the build, as `jet run` checks it; a built image is refused,
 since the recording binds the source it was built from; and a session that
 ends the program early (`quit`, an editor's disconnect) publishes nothing.
@@ -2225,7 +2225,7 @@ replay diverged at sync event 7: recorded edit of Shared value 1 by task 2, got 
 ```
 
 Only a program that links the runtime's observation start records or
-replays. `jet run --record=<name>` links it, runs the program in a child with
+replays. `jet run --record <name>` links it, runs the program in a child with
 `JET_RECORD` naming a scratch file, and writes the log into
 `.jet/replays/<name>.jetproof-replay` as `RunSync` frames
 (`Docs/Spec/proof-replay-decisions.md`). The artifact is written with mode

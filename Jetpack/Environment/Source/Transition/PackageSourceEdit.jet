@@ -68,8 +68,12 @@ env_transition_source_entries: fn(source: String) -> [TransitionSourceEntry] Nev
             skip
         }
         if quoted {
-            if escaped -> escaped = false else if byte == 92 -> escaped = true else if byte == 34 {
-                quoted = false
+            if {
+                escaped -> escaped = false
+                byte == 92 -> escaped = true
+                byte == 34 -> {
+                    quoted = false
+                }
             }
             skip
         }
@@ -110,8 +114,12 @@ env_transition_source_field: fn(raw: String) -> String? Never! {
     loop index in 0..<bytes.len() {
         byte: Int{bytes[index]}
         if quoted {
-            if escaped -> escaped = false else if byte == 92 -> escaped = true else if byte == 34 {
-                quoted = false
+            if {
+                escaped -> escaped = false
+                byte == 92 -> escaped = true
+                byte == 34 -> {
+                    quoted = false
+                }
             }
             skip
         }
@@ -207,14 +215,22 @@ env_transition_matching_delimiter: fn(value: [U8], open: Int, left: Int, right: 
     loop index in open..<value.len() {
         byte: Int{value[index]}
         if quoted {
-            if escaped -> escaped = false else if byte == 92 -> escaped = true else if byte == 34 {
-                quoted = false
+            if {
+                escaped -> escaped = false
+                byte == 92 -> escaped = true
+                byte == 34 -> {
+                    quoted = false
+                }
             }
             skip
         }
-        if byte == 34 -> quoted = true else if byte == left -> depth += 1 else if byte == right {
-            depth -= 1
-            if depth == 0 -> return Val(index)
+        if {
+            byte == 34 -> quoted = true
+            byte == left -> depth += 1
+            byte == right -> {
+                depth -= 1
+                if depth == 0 -> return Val(index)
+            }
         }
     }
     None
@@ -281,9 +297,9 @@ env_transition_add_list_reference: fn(source: String, field: String, reference: 
         loop inner.ends_with("]") -> inner = inner.removesuffix("]")
         items: inner.trim()
         list: if items == "" -> "[{env_transition_quote(reference)}]" else -> "[{items}, {env_transition_quote(reference)}]"
-        return env_transition_set_or_add_field(source, field, list)
+        return env_transition_set_or_add_field(source, field, list)!
     }
-    env_transition_set_or_add_field(source, field, "[{env_transition_quote(reference)}]")
+    env_transition_set_or_add_field(source, field, "[{env_transition_quote(reference)}]")!
 }
 
 env_transition_add_config_reference: fn(source: String, existing: [String], destination: String) -> String EnvironmentError! {
@@ -291,7 +307,7 @@ env_transition_add_config_reference: fn(source: String, existing: [String], dest
     if existing.contains(reference) {
         return Err(env_transition_error("Config {reference} is already listed"))
     }
-    env_transition_add_list_reference(source, "configs", reference, "configs is not a closed list; migration stopped before writing")
+    env_transition_add_list_reference(source, "configs", reference, "configs is not a closed list; migration stopped before writing")!
 }
 
 env_transition_add_member_reference: fn(source: String, existing: [MemberRef], destination: String) -> String EnvironmentError! {
@@ -307,7 +323,7 @@ env_transition_add_member_reference: fn(source: String, existing: [MemberRef], d
             .Find(_) -> {}
         }
     }
-    env_transition_add_list_reference(source, "members", reference, "members uses discovery; adding one extracted member would be ambiguous")
+    env_transition_add_list_reference(source, "members", reference, "members uses discovery; adding one extracted member would be ambiguous")!
 }
 
 env_transition_render_config: fn(name: String, field: String, value: String) -> String Never! {
@@ -343,25 +359,34 @@ env_transition_strip_comments: fn(value: String) -> String Never! {
         byte: raw[index]
         code: Int{byte}
         index += 1
-        if quoted {
-            output.push(byte)
-            if escaped -> escaped = false else if code == 92 -> escaped = true else if code == 34 {
-                quoted = false
-            }
-        } else if code == 34 {
-            quoted = true
-            output.push(byte)
-        } else if code == 47 && pkg_bytes_code(raw, index) == 47 {
-            index += 1
-            loop index < raw.len() {
-                comment: raw[index]
-                index += 1
-                if (Int{comment}) == 10 {
-                    output.push(comment)
-                    break
+        if {
+            quoted -> {
+                output.push(byte)
+                if {
+                    escaped -> escaped = false
+                    code == 92 -> escaped = true
+                    code == 34 -> {
+                        quoted = false
+                    }
                 }
             }
-        } else { output.push(byte) }
+            code == 34 -> {
+                quoted = true
+                output.push(byte)
+            }
+            code == 47 && pkg_bytes_code(raw, index) == 47 -> {
+                index += 1
+                loop index < raw.len() {
+                    comment: raw[index]
+                    index += 1
+                    if (Int{comment}) == 10 {
+                        output.push(comment)
+                        break
+                    }
+                }
+            }
+            else -> { output.push(byte) }
+        }
     }
     pkg_bytes_text(output, 0, output.len())
 }
@@ -385,45 +410,58 @@ env_transition_mask_comments: fn(value: String) -> String Never! {
             skip
         }
         if block_depth > 0 {
-            if code == 47 && next_code == 42 {
-                bytes[index] = U8{32}
-                bytes[index + 1] = U8{32}
-                block_depth += 1
-                index += 2
-            } else if code == 42 && next_code == 47 {
-                bytes[index] = U8{32}
-                bytes[index + 1] = U8{32}
-                block_depth -= 1
-                index += 2
-            } else {
-                if code != 10 -> bytes[index] = U8{32}
-                index += 1
+            if {
+                code == 47 && next_code == 42 -> {
+                    bytes[index] = U8{32}
+                    bytes[index + 1] = U8{32}
+                    block_depth += 1
+                    index += 2
+                }
+                code == 42 && next_code == 47 -> {
+                    bytes[index] = U8{32}
+                    bytes[index + 1] = U8{32}
+                    block_depth -= 1
+                    index += 2
+                }
+                else -> {
+                    if code != 10 -> bytes[index] = U8{32}
+                    index += 1
+                }
             }
             skip
         }
         if quoted {
             if code != 10 -> bytes[index] = U8{32}
-            if escaped -> escaped = false else if code == 92 -> escaped = true else if code == 34 {
-                quoted = false
+            if {
+                escaped -> escaped = false
+                code == 92 -> escaped = true
+                code == 34 -> {
+                    quoted = false
+                }
             }
             index += 1
             skip
         }
-        if code == 34 {
-            bytes[index] = U8{32}
-            quoted = true
-            index += 1
-        } else if code == 47 && next_code == 47 {
-            bytes[index] = U8{32}
-            bytes[index + 1] = U8{32}
-            line_comment = true
-            index += 2
-        } else if code == 47 && next_code == 42 {
-            bytes[index] = U8{32}
-            bytes[index + 1] = U8{32}
-            block_depth = 1
-            index += 2
-        } else { index += 1 }
+        if {
+            code == 34 -> {
+                bytes[index] = U8{32}
+                quoted = true
+                index += 1
+            }
+            code == 47 && next_code == 47 -> {
+                bytes[index] = U8{32}
+                bytes[index + 1] = U8{32}
+                line_comment = true
+                index += 2
+            }
+            code == 47 && next_code == 42 -> {
+                bytes[index] = U8{32}
+                bytes[index + 1] = U8{32}
+                block_depth = 1
+                index += 2
+            }
+            else -> { index += 1 }
+        }
     }
     pkg_bytes_text(bytes, 0, bytes.len())
 }

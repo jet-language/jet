@@ -838,7 +838,7 @@ function buildArm({ binary, source, scratchRoot, label, timeoutMs = DEFAULT_TIME
   const buildRoot = mkdtempSync(path.join(scratchRoot, `build-${label}-`));
   writeFileSync(path.join(buildRoot, "main.jet"), source, "utf8");
   const outputDir = path.join(buildRoot, "bin");
-  const result = spawnSync(binary, ["build", "-O2", "--quiet", `--output-dir=${outputDir}`, "main.jet"], {
+  const result = spawnSync(binary, ["build", "-O2", "--quiet", "--output-dir", outputDir, "main.jet"], {
     cwd: buildRoot,
     env: { ...process.env, JET_TEST_SCRATCH_DIR: scratchRoot },
     timeout: timeoutMs,

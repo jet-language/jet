@@ -97,11 +97,135 @@ jet_cli_is_builtin: fn(name: String) -> Bool Never! {
 }
 
 jet_cli_is_known_flag: fn(flag: String) -> Bool Never! {
-    head: flag.split("=").to_list()[0]
-    loop spec in JET_CLI_FLAGS {
-        if spec.long == head -> return true
+    jet_cli_flag_spec(flag) != None
+}
+
+// Does `spec` have the off form `--no-<name>`: a `--` Switch that is a
+// setting (no `typed` reason), so a later layer can turn it off.
+jet_cli_flag_pairs: fn(spec: JetCLIFlagSpec) -> Bool Never! {
+    spec.value == .Switch && spec.typed == "" && spec.long.starts_with("--") && !spec.long.starts_with("--no-")
+}
+
+// The off form of a paired Switch: `--small` is `--no-small`.
+jet_cli_flag_off: fn(long: String) -> String Never! { "--no-{long.slice(2..<long.len())}" }
+
+// A flag as help, completions and man show it: one row `--[no-]small` for a
+// pair, else the flag.
+jet_cli_flag_shown: fn(spec: JetCLIFlagSpec) -> String Never! {
+    if jet_cli_flag_pairs(spec) -> return "--[no-]{spec.long.slice(2..<spec.long.len())}"
+    spec.long.copy()  // copy: the registry keeps its row.
+}
+
+// Is `word` a flag whose value is the next word (a Value or Repeated row)?
+jet_cli_value_flag: fn(word: String) -> Bool Never! {
+    spec: jet_cli_flag_spec(word) ?? return false
+    spec.value != .Switch
+}
+
+// The words of `args` that are no flag and no value flag's value: a word
+// that starts with `-` is a flag, and the word after a value flag
+// (`--color never`) is its value.
+jet_cli_operands: fn(args: [String]) -> [String] Never! {
+    ^operands: [String]{}
+    ^value_next: false
+    loop word in args {
+        if value_next {
+            value_next = false
+            skip
+        }
+        if word.starts_with("-") {
+            value_next = jet_cli_value_flag(word)
+            skip
+        }
+        operands.push(word.copy())  // copy: the command line keeps its word.
     }
-    false
+    operands
+}
+
+// Two flags among the flag words `words` that set one setting two ways: an
+// off form (`--no-trace`) with its on form or a value flag `of` it
+// (`--trace-file`), or a Switch with no off form (`--deep-checks`) with a
+// value flag `of` it (`--deep-checks-in`). A value flag's next word is its
+// value, never a flag. None when every setting is set one way.
+jet_cli_flag_conflict: fn(words: [String]) -> {first: String, second: String}? Never! {
+    flags: jet_cli_flag_words(words)
+    loop word in flags {
+        spec: jet_cli_flag_spec(word) ?? skip
+        off: word != spec.long
+        if !off && (spec.value != .Switch || jet_cli_flag_pairs(spec)) -> skip
+        loop other in flags {
+            other_spec: jet_cli_flag_spec(other) ?? skip
+            same: off && other == spec.long
+            member: other_spec.of != "" && other_spec.of == spec.long
+            if same || member -> return Val({first: word.copy(), second: other.copy()})  // copy: the caller keeps its words.
+        }
+    }
+    None
+}
+
+// The flag words of `jet_argv` before `--`: each word that starts with `-`
+// but bare `-`, leaving out the word after a value flag, its value.
+jet_cli_flag_words: fn(jet_argv: [String]) -> [String] Never! {
+    ^flags: [String]{}
+    ^value_next: false
+    loop argument in jet_argv {
+        if value_next {
+            value_next = false
+            skip
+        }
+        if argument == "--" -> break
+        if !argument.starts_with("-") || argument == "-" -> skip
+        flags.push(argument.copy())  // copy: the command line keeps its word.
+        value_next = jet_cli_value_flag(argument)
+    }
+    flags
+}
+
+// A flag word typed in a spelling jet retired, with the words that replace
+// it, given the command it is typed for (`--version=` is the bundle's for
+// `package` and the migration's for `new`; `jet prove` captures a replay with
+// `--capture-replay`, as `--capture` is `jet test`'s value flag). Every `=`
+// spelling is one: a value is always the next word. None when `word` is
+// written as jet writes it, or when it joins an `=` value to a flag no row has
+// and `command` checks its flags against the registry (jet_cli_check_flags
+// names that flag).
+jet_cli_retired_flag: fn(word: String, command: String) -> String? Never! {
+    if word == "--no-color" -> return Val("--color never")
+    if word == "--force-color" -> return Val("--color always")
+    if command == "prove" && word == "--capture" -> return Val("--capture-replay")
+    if !word.starts_with("-") || !word.contains("=") -> return None
+    head: word.split("=").to_list()[0]
+    written: word.slice(head.len() + 1..<word.len())
+    value: if written == "" -> "VALUE" else -> written
+    off: value == "off" || value == "false"
+    on: value == "on" || value == "true"
+    if command == "prove" && head == "--capture" -> return Val("--capture-to {value}")
+    if command == "prove" && head == "--capture-sensitive" -> return Val("--capture-sensitive --capture-to {value}")
+    if head == {
+        "--trace" -> {
+            if off -> return Val("--no-trace")
+            if on -> return Val("--trace")
+            return Val("--trace-file {value}")
+        }
+        "--watch" -> return Val(if off -> "--no-watch" else -> "--watch")
+        "--deep-checks" -> return Val("--deep-checks-in {value}")
+        "--browser" -> {
+            engines: loop engine in value.split(",").to_list() -> "--browser-engines {engine.trim()}"
+            return Val(engines.join(" "))
+        }
+        "--export" -> return Val("--export-preset {value}")
+        "--instructions" -> return Val("--instructions-in {value}")
+        "--version" -> return Val(if command == "new" -> "--migration-version {value}" else -> "--bundle-version {value}")
+        "--lock" -> return Val("--lock-policy {value}")
+        else -> {}
+    }
+    if jet_cli_flag_spec(head) == .Val(spec) {
+        if spec.value != .Switch -> return Val("{head} {value}")
+        if off && jet_cli_flag_pairs(spec) -> return Val(jet_cli_flag_off(head))
+        return Val(head)
+    }
+    if command == "" || CLI_OWNS_FLAGS.contains(command) -> return Val(if on -> head.copy() else -> "{head} {value}")
+    None
 }
 
 // The first closest candidate within distance 3 and at most its own length.
@@ -129,8 +253,11 @@ jet_cli_closest_command: fn(name: String) -> String? Never! {
 
 jet_cli_closest_flag: fn(flag: String) -> String? Never! {
     ^names: [String]{}
-    loop spec in JET_CLI_FLAGS -> names.push(spec.long)
-    jet_cli_closest(flag.split("=").to_list()[0], names)
+    loop spec in JET_CLI_FLAGS {
+        names.push(spec.long)
+        if jet_cli_flag_pairs(spec) -> names.push(jet_cli_flag_off(spec.long))
+    }
+    jet_cli_closest(flag, names)
 }
 
 // `registry` -> `Registry`; each hyphen-separated part is capitalized.
@@ -272,7 +399,7 @@ jet_cli_word_group: fn(word: String) -> String? Never! {
 jet_cli_flag_takes: fn(spec: JetCLIFlagSpec, command: String) -> Bool Never! {
     short_prefix: "Short form of "
     if spec.help.starts_with(short_prefix) {
-        long: spec.help.slice(short_prefix.len()..<spec.help.len()).split("=").to_list()[0]
+        long: spec.help.slice(short_prefix.len()..<spec.help.len())
         loop other in JET_CLI_FLAGS {
             if other.long == long -> return jet_cli_flag_takes(other, command)
         }
@@ -305,7 +432,7 @@ jet_cli_flags_for_command: fn(name: String) -> [JetCLIFlagSpec] Never! {
         shown: jet_cli_flag_ported_help(spec) ?? skip
         help: jet_cli_flag_help_for(shown, name)
         if help == "" && !global -> skip
-        flags.push(JetCLIFlagSpec{long: spec.long, help: if help == "" -> shown else -> help})
+        flags.push(JetCLIFlagSpec{long: spec.long, help: if help == "" -> shown else -> help, value: spec.value, typed: spec.typed, of: spec.of})
     }
     flags
 }
@@ -332,9 +459,9 @@ jet_cli_flag_help_for: fn(help: String, name: String) -> String Never! {
     texts.join("; ")
 }
 
-// The words of a command-model form: `=` is a space.
+// The words of a command-model form.
 jet_cli_form_words: fn(form: String) -> [String] Never! {
-    form.replace("=", " ").split(" ").filter(fn(word) { word != "" }).to_list()
+    form.split(" ").filter(fn(word) { word != "" }).to_list()
 }
 
 // How closely the model row `row` decides `form`, whose words are `words`: -1
@@ -459,11 +586,16 @@ jet_cli_not_built_page: fn() -> String Never! {
     out
 }
 
-// The registry row of a known flag (`--flag` or `--flag=value`).
+// The registry row of a known flag, or of the paired Switch whose off form
+// (`--no-small`) `flag` is. A flag is a whole word: its value is the next.
 jet_cli_flag_spec: fn(flag: String) -> JetCLIFlagSpec? Never! {
-    head: flag.split("=").to_list()[0]
     loop spec in JET_CLI_FLAGS {
-        if spec.long == head -> return Val(spec.copy())
+        if spec.long == flag -> return Val(spec.copy())
+    }
+    if !flag.starts_with("--no-") -> return None
+    on: "--{flag.slice(5..<flag.len())}"
+    loop spec in JET_CLI_FLAGS {
+        if spec.long == on && jet_cli_flag_pairs(spec) -> return Val(spec.copy())
     }
     None
 }
@@ -549,7 +681,7 @@ jet_cli_usage_page: fn(order: String, version: String) -> String Never! {
     out = "{out}\nFlags:\n"
     loop spec in JET_CLI_FLAGS {
         help: jet_cli_flag_ported_help(spec) ?? skip
-        out = "{out}  {jet_cli_pad(spec.long, 28)} {help}\n"
+        out = "{out}  {jet_cli_pad(jet_cli_flag_shown(spec), 28)} {help}\n"
     }
     out
 }
@@ -590,7 +722,7 @@ jet_cli_palette: fn(version_line: String) -> String Never! {
 
 jet_cli_flag_help_rows: fn(flags: [JetCLIFlagSpec]) -> String Never! {
     ^out: ""
-    loop spec in flags -> out = "{out}  {jet_cli_pad(spec.long, 28)} {spec.help}\n"
+    loop spec in flags -> out = "{out}  {jet_cli_pad(jet_cli_flag_shown(spec), 28)} {spec.help}\n"
     out
 }
 

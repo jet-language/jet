@@ -33,7 +33,7 @@ MemberSelectError: struct {
 }
 
 impl AuthorityError -> MemberSelectError {
-    return MemberSelectError{diagnostic: self.diagnostic()}
+    MemberSelectError{diagnostic: self.diagnostic()}
 }
 
 // The CLI selection request for a workspace command.
@@ -67,10 +67,10 @@ env_select_members: fn(root: String, plan: WorkspacePlan, request: SelectRequest
     }
     if request.affected || request.affected_since != None {
         changed: if request.affected_since == {
-            .Val(git_ref) -> env_members_changed_since(root, plan, git_ref)
+            .Val(git_ref) -> env_members_changed_since(root, plan, git_ref)!
             .None -> env_members_affected_vs_cache(root, plan)
         }
-        with_dependents: env_close_under_dependents(root, plan, changed)
+        with_dependents: env_close_under_dependents(root, plan, changed)!
         loop name in with_dependents {
             if !selected.contains(name) -> selected.push(name)
         }
@@ -88,13 +88,13 @@ env_select_members: fn(root: String, plan: WorkspacePlan, request: SelectRequest
 // order. Package resolution owns dependency-cycle diagnostics, so a cycle
 // keeps stable source order here.
 env_dependency_order: fn(root: String, members: [WorkspacePlanMember]) -[FS, Env]> [WorkspacePlanMember] MemberSelectError! {
-    resolver: AuthorityResolver.open(root)
-    Ok(env_dependency_order_checked(resolver, members))
+    resolver: AuthorityResolver.open(root)!
+    Ok(env_dependency_order_checked(resolver, members)!)
 }
 
 env_dependency_order_checked: fn(resolver: AuthorityResolver, members: [WorkspacePlanMember]) -[FS, Env]> [WorkspacePlanMember] AuthorityError! {
     ^ordered: [WorkspacePlanMember]{}
-    pairs: env_dependency_order_packages_checked(resolver, members)
+    pairs: env_dependency_order_packages_checked(resolver, members)!
     loop pair in pairs -> ordered.push(pair.member)
     Ok(ordered)
 }
@@ -112,8 +112,8 @@ env_dependency_order_packages_checked: fn(resolver: AuthorityResolver, members: 
     }
     ^packages: [Int:CheckedPackage]{}
     loop index in 0..<count {
-        checked: resolver.checked_package(members[index].path)
-        resolver.revalidate_member(checked.member)
+        checked: resolver.checked_package(members[index].path)!
+        resolver.revalidate_member(checked.member)!
         ^seen: [Int]{}
         loop dependency_name in checked.facts.deps.keys() {
             dependency: env_member_index(members, dependency_name) ?? skip
@@ -152,7 +152,7 @@ env_dependency_order_packages_checked: fn(resolver: AuthorityResolver, members: 
     loop index in 0..<count {
         if !emitted[index] -> order.push(index)
     }
-    resolver.revalidate_root()
+    resolver.revalidate_root()!
     ^out: [{member: WorkspacePlanMember, package: CheckedPackage}]{}
     loop index in order {
         package: packages.remove(index) ?? panic("each member is ordered exactly once")
@@ -230,7 +230,7 @@ env_member_current_hash: fn(resolver: AuthorityResolver?, member: WorkspacePlanM
 }
 
 env_members_changed_since: fn(root: String, plan: WorkspacePlan, git_ref: String) -[FS, Exec, Time.Wait]> [String] MemberSelectError! {
-    env_resolve_git_ref(root, git_ref)
+    env_resolve_git_ref(root, git_ref)!
     receipt: process.cmd([String]{"git", "diff", "--name-only", git_ref, "--"}).cwd(root).stdout(.Capture).stderr(.Capture).run() !! return Err(env_e1292_bad_ref(git_ref, [String]{}, "git could not be run"))
     if !receipt.success {
         return Err(env_e1292_bad_ref(git_ref, env_suggest_git_refs(root, git_ref), "git diff against that ref failed"))
@@ -272,7 +272,7 @@ env_suggest_git_refs: fn(root: String, query: String) -[FS, Exec, Time.Wait]> [S
 }
 
 env_close_under_dependents: fn(root: String, plan: WorkspacePlan, seeds: [String]) -[FS, Env]> [String] MemberSelectError! {
-    reverse: env_reverse_dependents(root, plan)
+    reverse: env_reverse_dependents(root, plan)!
     ^out: seeds
     ^stack: seeds
     loop stack.len() > 0 {
@@ -290,19 +290,19 @@ env_close_under_dependents: fn(root: String, plan: WorkspacePlan, seeds: [String
 
 // Member name -> the members that depend on it (direct `package.jet` deps).
 env_reverse_dependents: fn(root: String, plan: WorkspacePlan) -[FS, Env]> [String:[String]] MemberSelectError! {
-    resolver: AuthorityResolver.open(root)
+    resolver: AuthorityResolver.open(root)!
     names: env_member_names(plan)
     ^reverse: [String:[String]]{}
     loop member in plan.members {
-        checked: resolver.checked_member(member.path)
-        resolver.revalidate_member(checked)
+        checked: resolver.checked_member(member.path)!
+        resolver.revalidate_member(checked)!
         loop dependency_name in checked.manifest.facts.deps.keys() {
             if !names.contains(dependency_name) -> skip
             if !reverse.has_key(dependency_name) -> reverse[dependency_name] = [String]{}
             reverse[dependency_name].push(member.name)
         }
     }
-    resolver.revalidate_root()
+    resolver.revalidate_root()!
     Ok(reverse)
 }
 

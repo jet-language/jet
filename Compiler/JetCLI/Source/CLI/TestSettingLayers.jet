@@ -122,7 +122,7 @@ jet_cli_test_settings_refusal: fn(settings: [TestSetting], corpus: Bool, color: 
         if test_settings_get(settings, "grade") != None || test_settings_get(settings, name) == None {
             skip
         }
-        return Val(jet_cli_fail("E2104", "`{name}` ({jet_cli_test_setting_source(settings, name)}) steers the generated grade, and this run has no `grade`", jet_cli_why("E2104"), "add `--grade=generated`, or drop `{test_setting_flag(name)}`", color, JET_DRIVER_EXIT_USAGE))
+        return Val(jet_cli_fail("E2104", "`{name}` ({jet_cli_test_setting_source(settings, name)}) steers the generated grade, and this run has no `grade`", jet_cli_why("E2104"), "add `--grade generated`, or drop `{test_setting_flag(name)}`", color, JET_DRIVER_EXIT_USAGE))
     }
     if test_settings_get(settings, "cases") == .Val(list) {
         _: cli_files.read(list) !! return Val(jet_cli_fail("E2104", "the `cases` file `{list}` ({jet_cli_test_setting_source(settings, "cases")}) can't be read: {err}", jet_cli_why("E2104"), "name a file that lists one test name or corpus row id per line", color, JET_DRIVER_EXIT_USER_ERROR))
@@ -145,7 +145,7 @@ jet_cli_test_settings_notice: fn(settings: [TestSetting]) -> String Never! {
     "jet test: settings {shown}\n"
 }
 
-// Whether `argument` writes a setting the parent keeps (`-O2`, `--jobs=4`,
+// Whether `argument` writes a setting the parent keeps (`-O2`, `--jobs`,
 // `--diagnostic-coverage`, …), so a child's words leave it out.
 jet_cli_test_parent_word: fn(argument: String) -> Bool Never! {
     row: test_setting_flag_row(argument) ?? return false
@@ -153,7 +153,8 @@ jet_cli_test_parent_word: fn(argument: String) -> Bool Never! {
 }
 
 // `jet_argv`'s words for a child `jet test`, without the `--profile` choice
-// and the settings the parent keeps; words after `--` stay as written.
+// and the settings the parent keeps, each with its value word; words after
+// `--` stay as written.
 jet_cli_test_child_words: fn(jet_argv: [String]) -> [String] Never! {
     ^words: [String]{"test"}
     ^index: 1
@@ -163,14 +164,11 @@ jet_cli_test_child_words: fn(jet_argv: [String]) -> [String] Never! {
             loop rest in index..<jet_argv.len() -> words.push(jet_argv[rest].copy())
             break
         }
-        if argument == "--profile" {
-            index += 2
-            skip
+        width: if jet_cli_value_flag(argument) && index + 1 < jet_argv.len() -> 2 else -> 1
+        if argument != "--profile" && !jet_cli_test_parent_word(argument) {
+            loop at in index..<index + width -> words.push(jet_argv[at].copy())
         }
-        if !argument.starts_with("--profile=") && !jet_cli_test_parent_word(argument) {
-            words.push(argument.copy())
-        }
-        index += 1
+        index += width
     }
     words
 }
@@ -379,14 +377,14 @@ jet_cli_test_results_write: fn(path: String, results: [KitCaseResult], suites: [
 }
 
 #Test("child words drop the profile choice and the settings the parent keeps") {
-    argv: [String]{"test", "pkg", "--profile", "ui", "-O0", "-O2", "--shard=2/4", "--compiler=base/jet", "--results=r.json", "--jobs=4", "--diagnostic-coverage", "--", "-O1"}
-    assert_eq(jet_cli_test_child_words(argv), [String]{"test", "pkg", "--shard=2/4", "--", "-O1"})
-    assert_eq(jet_cli_test_build_argv(argv, "O2"), [String]{"test", "pkg", "--profile", "ui", "--shard=2/4", "--compiler=base/jet", "--results=r.json", "--jobs=4", "--diagnostic-coverage", "-O2", "--", "-O1"})
+    argv: [String]{"test", "pkg", "--profile", "ui", "-O0", "-O2", "--shard", "2/4", "--compiler", "base/jet", "--results", "r.json", "--jobs", "4", "--diagnostic-coverage", "--", "-O1"}
+    assert_eq(jet_cli_test_child_words(argv), [String]{"test", "pkg", "--shard", "2/4", "--", "-O1"})
+    assert_eq(jet_cli_test_build_argv(argv, "O2"), [String]{"test", "pkg", "--profile", "ui", "--shard", "2/4", "--compiler", "base/jet", "--results", "r.json", "--jobs", "4", "--diagnostic-coverage", "-O2", "--", "-O1"})
 }
 
 #Test("a run of several levels writes one results document and hands each child a report file") {
     settings: [TestSetting]{TestSetting{name: "optimize", value: "O0,O2", source: "flag"}, TestSetting{name: "results", value: "r.json", source: "flag"}, TestSetting{name: "jobs", value: "4", source: "flag"}}
-    plan: jet_cli_test_settings_fan_out([String]{"test", "pkg", "-O0", "-O2", "--results=r.json"}, settings, true) ?? panic("two levels fan out")
+    plan: jet_cli_test_settings_fan_out([String]{"test", "pkg", "-O0", "-O2", "--results", "r.json"}, settings, true) ?? panic("two levels fan out")
     if plan == {
         .TestWorkspace(names, member_args, envs, executable, heading, results, tiers, quiet) -> {
             assert_eq(names, [String]{"optimize O0", "optimize O2"})

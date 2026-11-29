@@ -18,10 +18,10 @@ IDs are citations, not alternate names for commands or formats.
 
 **Rule.** `jet prove TARGET` accepts exactly one file, package, or workspace
 target. `TARGET` is the only positional argument. The command may select a
-lens with repeated `--lens VALUE` or `--lens=VALUE`, print machine output with
-`--json`, consume a validated replay with `--replay ARTIFACT` or
-`--replay=ARTIFACT`, or capture with `--capture`, `--capture=ARTIFACT`,
-`--capture-sensitive`, or `--capture-sensitive=ARTIFACT`. Capture and replay
+lens with repeated `--lens VALUE`, print machine output with
+`--json`, consume a validated replay with `--replay ARTIFACT`, or capture
+with `--capture-replay`, `--capture-to ARTIFACT`, `--capture-sensitive`, or
+`--capture-sensitive --capture-to ARTIFACT`. Capture and replay
 are mutually exclusive. The proof surface does not create `jet replay`, alter
 `jet run`, or add `out`, `encrypt`, `key`, or `case` flags. (D-PROVE-REPLAY1=A)
 
@@ -34,8 +34,8 @@ producer.
 
 ```sh
 jet prove src/payments.jet --json
-jet prove src/payments.jet --capture=traces/run.jetproof-replay
-jet prove src/payments.jet --replay=traces/run.jetproof-replay --json
+jet prove src/payments.jet --capture-to traces/run.jetproof-replay
+jet prove src/payments.jet --replay traces/run.jetproof-replay --json
 jet prove src/payments.jet --lens solver --json
 ```
 
@@ -291,8 +291,8 @@ full byte sequence.
 `jet prove TARGET --replay ARTIFACT`; it reads a validated
 `.jetproof-replay`, grants no ambient effect, and never captures or mutates the
 artifact. Capture is a complete invocation using the safe flag form
-`jet prove TARGET --capture[=ARTIFACT]` or the sensitive counterpart
-`--capture-sensitive[=ARTIFACT]`. Relative paths are project-relative,
+`jet prove TARGET --capture-replay` (or `--capture-to ARTIFACT`) or the
+sensitive counterpart `--capture-sensitive` (with `--capture-to ARTIFACT`). Relative paths are project-relative,
 forward-slash paths ending in `.jetproof-replay`; explicit paths must be
 nonexistent. The flag form is the executable closed surface; `jet prove capture`
 is not an alias.
@@ -374,7 +374,7 @@ valid.
 
 The source codec writes `TimeWall` and, when a recorded run is supplied,
 optional `RunAct` frames; its header marks that extension as `recorded_run`.
-A `jet run --record=NAME` artifact carries its run's sync-order log
+A `jet run --record NAME` artifact carries its run's sync-order log
 (`Compiler/JetRuntime/Source/RecordReplay.jet`) after the `TimeWall` frame as
 `RunSync` frames of at most 512 KiB each, numbered from zero in order.
 
@@ -496,7 +496,7 @@ The replay code allocation keeps these What/Why/Fix meanings:
 | E3627 | `replay capture refused sensitive data` | raw or tainted data would be stored without the required consent | provide sanitized input or use the approved sensitive path |
 | E3628 | `replay capture exceeded its artifact limit` | actual frames or bytes exceed the bound | reduce the captured input |
 | E3629 | `replay artifact could not be finalized` | the exact destination, race, or filesystem durability check failed | fix the path and retry |
-| E3630 | `the recording name {name} is taken, and nothing ran` | `--record=NAME` names an existing recording, which a recording never replaces; it is refused before the program runs | choose another NAME, or remove the old recording and record again |
+| E3630 | `the recording name {name} is taken, and nothing ran` | `--record NAME` names an existing recording, which a recording never replaces; it is refused before the program runs | choose another NAME, or remove the old recording and record again |
 
 E3620–E3630 exit 1; usage is 2, captured or replayed E3001 is 70, and ICE is
 101. The registry and snapshots use the same meanings (for example, the

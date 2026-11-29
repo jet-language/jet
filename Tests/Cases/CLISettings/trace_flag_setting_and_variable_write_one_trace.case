@@ -1,10 +1,14 @@
 # The trace family has one effect however it is given. The flag
-# --trace=FILE, its setting `check.trace` in the user settings file, and the
-# variable JET_TRACE_FILE each make `jet check` write its trace to the file.
-# A typed --trace=off beats the setting.
+# --trace-file FILE, its setting `check.trace_file` in the user settings file,
+# and the variable JET_TRACE_FILE each make `jet check` write its trace to the
+# file. A typed --no-trace beats the setting. The family is one setting:
+# --no-trace with --trace-file, JET_TRACE=0 with JET_TRACE_FILE, or a settings
+# file with `check.trace: false` and `check.trace_file` sets it two ways, and
+# jet refuses each with E2104. The retired --trace=FILE and --trace=off are
+# refused with E2102, whose fix names the flag that replaced them.
 fixture: TraceFlagSettingAndVariableWriteOneTrace.fixture
 env: NO_COLOR=1
-step: jet check main.jet --trace=flag.json
+step: jet check main.jet --trace-file flag.json
 exit: 0
 file: flag.json ~ "check" # the flag writes the trace
 mkdir: config/jet
@@ -14,7 +18,7 @@ env: XDG_CONFIG_HOME={work}/config
 exit: 0
 file: config/jet/trace.json ~ "check" # the setting writes it at a path relative to the settings file
 remove: config/jet/trace.json
-step: jet check main.jet --trace=off
+step: jet check main.jet --no-trace
 env: XDG_CONFIG_HOME={work}/config
 exit: 0
 file: config/jet/trace.json absent # the typed flag wins over the setting
@@ -22,3 +26,26 @@ step: jet check main.jet
 env: JET_TRACE_FILE={work}/variable.json
 exit: 0
 file: variable.json ~ "check" # the variable writes it too
+step: jet check main.jet --no-trace --trace-file both.json
+exit: 2
+stderr: ~ "`--no-trace` and `--trace-file` set one setting two ways" # one command line, one setting, two ways
+file: both.json absent # nothing ran
+step: jet check main.jet
+env: JET_TRACE=0
+env: JET_TRACE_FILE={work}/env-both.json
+exit: 2
+stderr: ~ "`JET_TRACE=0` turns trace off, and `JET_TRACE_FILE` turns it on" # the variables conflict as the flags do
+file: env-both.json absent # nothing ran
+copy: conflict.settings config/jet/settings.jet
+step: jet check main.jet
+env: XDG_CONFIG_HOME={work}/config
+exit: 2
+stderr: ~ "set one setting two ways" # one settings file, one setting, two ways
+file: config/jet/trace.json absent # nothing ran
+step: jet check main.jet --trace=flag.json
+exit: 2
+stderr: ~ "`--trace=flag.json` is not how jet writes this flag" # the retired file spelling is E2102
+stderr: ~ "Write `--trace-file flag.json`" # and its fix names the file flag
+step: jet check main.jet --trace=off
+exit: 2
+stderr: ~ "Write `--no-trace`" # the retired off spelling names the off flag

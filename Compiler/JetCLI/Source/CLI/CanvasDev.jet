@@ -63,10 +63,8 @@ JET_CLI_CANVAS_INTERRUPTED: "interrupted"
 // environment boundary, then the entry check `jet dev` makes. A refused check
 // (a missing file among them) is the plan, and no Canvas starts.
 jet_cli_dev_canvas_plan: fn(jet_argv: [String], args: [String], color: Bool, quiet: Bool, threads: Int?) -[FS, Env, Exec]> JetCLIPlan Never! {
-    loop argument in jet_argv {
-        if argument == "--" -> break
-        if !argument.starts_with("-") || argument == "-" -> skip
-        head: argument.partition("=").head
+    loop argument in jet_cli_flag_words(jet_argv) {
+        head: jet_cli_flag_name(argument)
         if head == "--canvas" || head == "--canvas-host" || head == "--canvas-port" || jet_cli_run_control(head, "dev") {
             skip
         }
@@ -75,9 +73,9 @@ jet_cli_dev_canvas_plan: fn(jet_argv: [String], args: [String], color: Bool, qui
     }
     host: jet_cli_option_value(jet_argv, "--canvas-host") ?? "127.0.0.1"
     if host == "" || host.starts_with("-") {
-        return jet_cli_fail("E2104", "`--canvas-host` needs a host name or address", jet_cli_why("E2104"), "write `--canvas-host=127.0.0.1`, or leave it out to listen on loopback", color, JET_DRIVER_EXIT_USAGE)
+        return jet_cli_fail("E2104", "`--canvas-host` needs a host name or address", jet_cli_why("E2104"), "write `--canvas-host 127.0.0.1`, or leave it out to listen on loopback", color, JET_DRIVER_EXIT_USAGE)
     }
-    port: jet_cli_dev_canvas_port(jet_argv) ?? return jet_cli_fail("E2104", "`--canvas-port` needs a TCP port number from 0 to 65535", jet_cli_why("E2104"), "write `--canvas-port=8080`, or leave it out to let the Canvas listener choose a port", color, JET_DRIVER_EXIT_USAGE)
+    port: jet_cli_dev_canvas_port(jet_argv) ?? return jet_cli_fail("E2104", "`--canvas-port` needs a TCP port number from 0 to 65535", jet_cli_why("E2104"), "write `--canvas-port 8080`, or leave it out to let the Canvas listener choose a port", color, JET_DRIVER_EXIT_USAGE)
     target: if args.len() > 1 -> args[1] else -> "."
     if jet_cli_env_boundary_refusal(target, jet_argv, color) == .Val(refusal) -> return refusal
     entry: jet_cli_check(jet_argv, args, "dev", color, quiet, threads, false)
@@ -98,11 +96,10 @@ jet_cli_dev_canvas_port: fn(jet_argv: [String]) -> Int? Never! {
 // `--canvas-host` or `--canvas-port` on a `jet dev` without `--canvas`: a
 // listener flag with no Canvas to listen for is refused, never ignored.
 jet_cli_dev_canvas_flag_alone: fn(jet_argv: [String], color: Bool) -> JetCLIPlan? Never! {
-    loop argument in jet_argv {
-        if argument == "--" -> break
-        head: argument.partition("=").head
-        if head != "--canvas-host" && head != "--canvas-port" -> skip
-        return Val(jet_cli_fail("E2104", "`{head}` is only valid with `jet dev --canvas`", jet_cli_why("E2104"), "add `--canvas`: `jet dev <file.jet> --canvas {argument}`", color, JET_DRIVER_EXIT_USAGE))
+    loop argument in jet_cli_flag_words(jet_argv) {
+        if argument != "--canvas-host" && argument != "--canvas-port" -> skip
+        value: jet_cli_option_value(jet_argv, argument) ?? ""
+        return Val(jet_cli_fail("E2104", "`{argument}` is only valid with `jet dev --canvas`", jet_cli_why("E2104"), "add `--canvas`: `jet dev <file.jet> --canvas {argument} {value}`", color, JET_DRIVER_EXIT_USAGE))
     }
     None
 }
@@ -116,7 +113,7 @@ jet_cli_dev_canvas_loop: fn(file: String, color: Bool, host: String, port: Int) 
     parent: jet_cli_parent(file) ?? "."
     root: jet_cli_manifest_root(parent) ?? parent
     source_id: jet_cli_dev_canvas_source_id(root, file)
-    fix: "pass a free port with `--canvas-port=N`, or leave `--canvas-port` out to let the Canvas listener choose one"
+    fix: "pass a free port with `--canvas-port N`, or leave `--canvas-port` out to let the Canvas listener choose one"
     state: canvas_host_new(file, source_id, host) !! return JetDriverVerbOutput{stdout: "", stderr: jet_cli_report("E2105", err.message, jet_cli_why("E2105"), "run `jet dev {file} --canvas` again", color), exit_code: JET_DRIVER_EXIT_USER_ERROR}
     ^stamp: jet_cli_dev_stamp(root, [String]{})
     jet_cli_dev_canvas_project(state, file, source_id)!

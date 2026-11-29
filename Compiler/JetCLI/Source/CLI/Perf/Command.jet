@@ -38,14 +38,23 @@ jet_cli_perf: fn(argv: [String], color: Bool) -[FS, Env, Exec, IO, Time, FFI.Asm
     ^help: false
     ^quiet: false
     ^passthrough: false
+    ^color_value: false
     // The front door already read the output flags; words after `--` are the
     // program's, never perf's.
     loop word in jet_cli_tail(argv, 2) {
         if !passthrough {
+            if color_value {
+                color_value = false
+                skip
+            }
             if word == "--" -> passthrough = true
             if jet_cli_is_help_flag(word) -> help = true
-            if word == "--quiet" -> quiet = true
-            if word == "--quiet" || word == "--color" || word == "--no-color" || word.starts_with("--color=") {
+            if word == "--quiet" {
+                quiet = true
+                skip
+            }
+            if word == "--color" {
+                color_value = true
                 skip
             }
         }
@@ -106,25 +115,25 @@ jet_cli_perf_read: fn(path: String) -[FS]> CanonicalJSON JetTraceError! {
     Ok(trace)
 }
 
-// `view`: text, `--json` or `--html`, with `--frames=jet|all`, of a
+// `view`: text, `--json` or `--html`, with `--frames jet|all`, of a
 // `.jettrace`, or text or `--html` of a pprof or OTLP/JSON export of one
 // (PeerExport.jet jet_cli_perf_import). The text and HTML per-line tables of
 // a trace show each line's typed cost facts (LineCosts.jet). `--retained-by
 // <type>` shows instead what retains the live blocks of that type in each
 // heap snapshot of a trace (jet_cli_perf_heap_retention_lines), and
-// `--instructions[=NAME|FILE:LINE]` the code its samples landed in
-// (Instructions.jet jet_cli_perf_instructions_view).
+// `--instructions` the code its samples landed in, in the hottest function or
+// `--instructions-in NAME|FILE:LINE` (Instructions.jet
+// jet_cli_perf_instructions_view).
 jet_cli_perf_view: fn(args: [String], color: Bool) -[FS, Env, Exec, Time]> JetDriverVerbOutput Never! {
     extension: artifact_extension()
-    usage: "run `jet perf view <path{extension}|path.pb.gz|path.json> [--json|--html] [--frames=jet|all]`, `jet perf view <path{extension}> --retained-by <type>`, or `jet perf view <path{extension}> --instructions[=NAME|FILE:LINE] [--json|--html]`"
+    usage: "run `jet perf view <path{extension}|path.pb.gz|path.json> [--json|--html] [--frames jet|all]`, `jet perf view <path{extension}> --retained-by <type>`, or `jet perf view <path{extension}> [--instructions | --instructions-in NAME|FILE:LINE] [--json|--html]`"
     ^path: String?{None}
     ^mode: "text"
     ^frames: "jet"
     // `--instructions`'s function or line, "" for the hottest function.
     ^instructions: String?{None}
-    // The argument that holds `--retained-by`'s type, from byte `retained_from`.
+    // The argument that holds `--retained-by`'s type.
     ^retained_at: -1
-    ^retained_from: 0
     ^skip: false
     loop (index, arg) in args {
         if skip {
@@ -136,21 +145,22 @@ jet_cli_perf_view: fn(args: [String], color: Bool) -[FS, Env, Exec, Time]> JetDr
                 return jet_cli_perf_error("`--retained-by` needs a type", usage, color)
             }
             retained_at = index + 1
-            retained_from = 0
             skip = true
             skip
         }
-        if arg.starts_with("--retained-by=") {
-            retained_at = index
-            retained_from = 14
-            skip
-        }
-        if arg == "--instructions" {
-            instructions = Val("")
-            skip
-        }
-        if arg.starts_with("--instructions=") {
-            instructions = Val(arg.slice(15..<arg.len()))
+        if arg == "--instructions" || arg == "--instructions-in" {
+            if instructions != None {
+                return jet_cli_perf_error("`--instructions` and `--instructions-in` set one setting two ways", "keep one of `--instructions` and `--instructions-in`", color)
+            }
+            if arg == "--instructions" {
+                instructions = Val("")
+                skip
+            }
+            if index + 1 >= args.len() {
+                return jet_cli_perf_error("`--instructions-in` needs a function NAME or a FILE:LINE", usage, color)
+            }
+            instructions = Val(args[index + 1].copy())  // copy: the argument list keeps its word.
+            skip = true
             skip
         }
         if arg == "--json" {
@@ -159,14 +169,6 @@ jet_cli_perf_view: fn(args: [String], color: Bool) -[FS, Env, Exec, Time]> JetDr
         }
         if arg == "--html" {
             mode = "html"
-            skip
-        }
-        if arg.starts_with("--frames=") {
-            value: arg.slice(9..<arg.len())
-            if value != "jet" && value != "all" {
-                return jet_cli_perf_error("`--frames` accepts only `jet` or `all`", JET_CLI_PERF_FIX, color)
-            }
-            frames = value
             skip
         }
         if arg == "--frames" {
@@ -221,7 +223,7 @@ jet_cli_perf_view: fn(args: [String], color: Bool) -[FS, Env, Exec, Time]> JetDr
         if mode != "text" || frames != "jet" {
             return jet_cli_perf_error("`--retained-by` shows text only, without `--json`, `--html` or `--frames`", usage, color)
         }
-        wanted: args[retained_at].slice(retained_from..<args[retained_at].len())
+        wanted: args[retained_at]
         if wanted == "" -> return jet_cli_perf_error("`--retained-by` needs a type", usage, color)
         snapshots: jet_cli_perf_heap_snapshots(trace)
         lines: jet_cli_perf_heap_retention_lines(snapshots, wanted)
@@ -314,7 +316,7 @@ jet_cli_perf_view_text: fn(trace: CanonicalJSON, frames: String, flame: [String]
     loop line in jet_cli_perf_game_lines(trace) -> out = "{out}{line}\n"
     loop line in jet_cli_perf_receipt_lines(trace) -> out = "{out}{line}\n"
     if frames == "all" {
-        out = "{out}generated-frames: none retained in .jettrace (hidden unless captured under --frames=all)\n"
+        out = "{out}generated-frames: none retained in .jettrace (hidden unless captured under --frames all)\n"
     }
     loop note in notes -> out = "{out}{note}\n"
     out = "{out}{jet_cli_perf_view_sections(flame, timeline, table, color)}"
@@ -472,10 +474,6 @@ jet_cli_perf_compare: fn(args: [String], color: Bool) -[FS, Env]> JetDriverVerbO
             json = true
             skip
         }
-        if arg.starts_with("--baseline=") {
-            baseline = Val(arg.slice(11..<arg.len()))
-            skip
-        }
         if arg == "--baseline" || arg == "--heap" {
             if index + 1 >= args.len() {
                 needs: if arg == "--heap" -> "two heap snapshots, `<base>..<head>`" else -> "a pinned baseline name"
@@ -485,10 +483,6 @@ jet_cli_perf_compare: fn(args: [String], color: Bool) -[FS, Env]> JetDriverVerbO
             value: args[index + 1].copy()
             if arg == "--heap" -> heap = Val(value) else -> baseline = Val(value)
             skip = true
-            skip
-        }
-        if arg.starts_with("--heap=") {
-            heap = Val(arg.slice(7..<arg.len()))
             skip
         }
         if arg.starts_with("-") {
@@ -715,7 +709,7 @@ jet_cli_perf_heap_retention_lines: fn(snapshots: [JetCLIPerfHeapSnapshot], wante
 // `; they keep <types>`, the types `--retained-by` can name in `snapshots`.
 jet_cli_perf_heap_types: fn(snapshots: [JetCLIPerfHeapSnapshot]) -> String Never! {
     if snapshots.len() == 0 {
-        return "; it kept no heap snapshot, as only `jet perf run --lens=alloc` keeps them"
+        return "; it kept no heap snapshot, as only `jet perf run --lens alloc` keeps them"
     }
     ^types: [String]{}
     loop snapshot in snapshots {
@@ -865,7 +859,7 @@ jet_cli_perf_heap_pick: fn(snapshots: [JetCLIPerfHeapSnapshot], wanted: String) 
 // `; it kept <names>`, the snapshots a `--heap` name can pick.
 jet_cli_perf_heap_kept: fn(snapshots: [JetCLIPerfHeapSnapshot]) -> String Never! {
     if snapshots.len() == 0 {
-        return "; it kept none, as only `jet perf run --lens=alloc` keeps them"
+        return "; it kept none, as only `jet perf run --lens alloc` keeps them"
     }
     names: loop snapshot in snapshots -> "{snapshot.name}"
     "; it kept {names.join(", ")}"

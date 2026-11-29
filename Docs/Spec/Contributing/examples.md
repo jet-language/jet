@@ -81,18 +81,18 @@ jet test Compiler --profile full                            # every package's an
 jet test Compiler --profile corpora                         # all three corpora, no #Tests
 jet test Compiler --profile golden Basics/FizzBuzz          # rows whose ID contains the filter
 JET_CI_EVIDENCE_DIR=/disk/scratch jet test Compiler --profile golden  # writes golden.json
-jet test Compiler --profile ui --shard=2/4 --results=ui-2.json        # one slice, one verdict document
+jet test Compiler --profile ui --shard 2/4 --results ui-2.json        # one slice, one verdict document
 ```
 
 The selected suites share one pool sized by cores and free memory. Rows print
 as cases finish; the reports and the failing rows keep suite-then-path order.
 A profile's `jobs:`, `memory:`, `filter:`, `cases:`, `shard:`, `opt_in:`,
 `optimize:` (O0 is o0, O1 o1, O2 o2) and `baseline:` (the known-failing
-ledger) shape the run; each is also a `jet test` flag (`--jobs=8`,
-`--memory=16G`, `--cases=ids.txt`, `--shard=2/4`, `--opt-in`,
-`-O0 -O2`, `--time-limit=90s`) that overrides the profile. Census
+ledger) shape the run; each is also a `jet test` flag (`--jobs 8`,
+`--memory 16G`, `--cases ids.txt`, `--shard 2/4`, `--opt-in`,
+`-O0 -O2`, `--time-limit 90s`) that overrides the profile. Census
 and release tooling that shards, lists or reports across processes passes
-`--shard`, `--list`, `--results` and `--compiler=<jet under test>` to the
+`--shard`, `--list`, `--results` and `--compiler <jet under test>` to the
 same command.
 
 `o0` runs through `jet run`; `o1` builds an ordinary artifact; `o2`
@@ -276,7 +276,7 @@ jet test Compiler --profile golden Examples/Basics/FizzBuzz.jet -u
 A sharded profile refuses `-u`. Only the first selected tier writes. `-u`
 blesses what the profile and its filter, `--cases` list or positional filter
 select. UI/lint blessings also refuse fewer rendered diagnostics unless
-`--allow-shrink=ID[,ID…]` names the row. The kit prints the blessed selection
+`--allow-shrink ID[,ID…]` names the row. The kit prints the blessed selection
 and the reason for the commit message. Blessing never weakens a `one-of`
 contract.
 
@@ -314,7 +314,7 @@ host-specific fixtures stay visible in the census.
 The corpus pass alone is the `corpora` test profile of the compiler workspace:
 
 ```sh
-jet test Compiler --profile corpora --results=corpora.json
+jet test Compiler --profile corpora --results corpora.json
 ```
 
 The codec/file runner's `--test CodecCSV|CodecEnv|DynCodec|CompilerFileLeaves`

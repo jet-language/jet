@@ -2576,7 +2576,7 @@ function emptyJetTiers(entry, dev, reason) {
 function jetTierCommands(entry, tier, jetBin) {
   const prefix = tier === "run"
     ? [jetBin, "run", "run.jet", "--"]
-    : [jetBin, "dev", "--watch=off", "run.jet", "--"];
+    : [jetBin, "dev", "--no-watch", "run.jet", "--"];
   if (entry.mode === "batch-steps") return (entry.spec?.steps ?? []).map((args) => [...prefix, ...args]);
   return [[...prefix, ...(entry.spec?.args ?? [])]];
 }
@@ -3051,7 +3051,7 @@ async function stageEntry(entryDir, entry, runDir, jetBin, selectedRuns, dev, st
     if (entry.mode === "service") {
       const commandFor = (port) => tier === "run"
         ? [jetBin, "run", "run.jet", "--", String(port)]
-        : [jetBin, "dev", "--watch=off", "run.jet", "--", String(port)];
+        : [jetBin, "dev", "--no-watch", "run.jet", "--", String(port)];
       const tierRow = {
         applicable: true,
         required: policy.required,

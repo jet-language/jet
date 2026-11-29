@@ -57,7 +57,7 @@ jet test Compiler --profile golden
 It runs each golden at every optimization level: `O0` is `jet run`, and
 `O1` and `O2` check the same golden through `jet build` and the built
 binary (same stdin, arguments and working directory). `-O0`
-narrows a run to the first, `--filter=Basics/` to one area.
+narrows a run to the first, `--filter Basics/` to one area.
 
 The suite reads the central known-failing ledger (`Tests/known-failing.tsv`)
 and a `# KNOWN-FAILING` header in an example's `.case`. An owned failure

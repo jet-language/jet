@@ -227,7 +227,7 @@ advisory until accepted.
 
 Borrowed-return repairs teach the provenance spelling `-> View<T> from source`
 and a view derived from that source, not shared ownership as a substitute.
-Build authority repairs use `--allow=Effect` (for example `--allow=Exec`);
+Build authority repairs use `--allow Effect` (for example `--allow Exec`);
 action stderr is decoded from the structured report before terminal rendering,
 so its line breaks remain actual lines rather than JSON escapes.
 
@@ -264,8 +264,8 @@ process's end, and a fault inside the report itself takes the signal's
 default action at once. After either report, a program with a task, a
 recording or an observer names the faulting task (`Task: 2 (label)`, or
 `Task: none (a runtime thread)`) and writes its recording's sync-order log,
-so `jet run --record=NAME` keeps a faulting run and `jet debug
---replay=NAME` reruns it to the fault. Under `--observe` it writes the typed
+so `jet run --record NAME` keeps a faulting run and `jet debug
+--replay NAME` reruns it to the fault. Under `--observe` it writes the typed
 dump (observability.md) at the faulting instruction, where `jet debug
 <dump>` opens it.
 
@@ -378,8 +378,8 @@ declared services can back, such as `core.time`'s clocks or `core.term`'s
 reads and writes, is checked against the selected machine instead: each
 service the operation needs that the machine's profile lacks is E3311 at the
 first use in each module (`sema_target_capability_check` in
-`Compiler/JetSema/Source/Sema/TargetDenials.jet`). `jet build --target=<machine>`
-and `jet check --target=<machine>` select the machine; `board.sensor_v1`
+`Compiler/JetSema/Source/Sema/TargetDenials.jet`). `jet build --target <machine>`
+and `jet check --target <machine>` select the machine; `board.sensor_v1`
 declares a monotonic clock, so `time.instant()` is accepted for it and
 `time.now()` is refused, as `Tests/UI/target_missing_capability_e3311.stderr`
 shows.
@@ -498,7 +498,7 @@ jet test Compiler --profile ui Tests/UI/example.jet -u
 
 Blessing creates or updates that fixture's snapshot from actual tool output.
 A lower diagnostic count is refused unless the reviewed invocation names the
-fixture in `--allow-shrink=Tests/UI/example.jet`. A sharded profile refuses `-u`.
+fixture in `--allow-shrink Tests/UI/example.jet`. A sharded profile refuses `-u`.
 Expected files are read-only in ordinary runs.
 
 

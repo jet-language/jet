@@ -1299,7 +1299,7 @@ run: fn() {
     _: bytes
 }
 
-// `jet fix --edition=2027` preserves named relaxations, then audits forms no allowance can preserve.
+// `jet fix --edition 2027` preserves named relaxations, then audits forms no allowance can preserve.
 ```
 
 ## Byte-to-text and hex

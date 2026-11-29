@@ -53,7 +53,7 @@ function build(jet, source, dir, counted) {
   if (counted && text === source) throw new Error("the pair source has no `package: {` line to take the counting allocator");
   writeFileSync(path.join(dir, "main.jet"), text);
   const out = path.join(dir, "out");
-  const built = run(jet, ["build", "-O2", "--quiet", `--output-dir=${out}`, "main.jet"], { cwd: dir });
+  const built = run(jet, ["build", "-O2", "--quiet", "--output-dir", out, "main.jet"], { cwd: dir });
   const binary = path.join(out, "main");
   if (built.status !== 0 || !existsSync(binary)) throw new Error(`build ${dir} failed:\n${built.stdout}${built.stderr}`);
   return binary;

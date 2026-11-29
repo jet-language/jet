@@ -64,7 +64,7 @@
 //   speed     the train speed gate (#5479 c5): Tools/Perf/CompileThroughput/Throughput.jet
 //             --against the chain's seed, s2 and the seed each compiling COMMIT's compiler
 //             corpus 3 rounds at the default level, each compile counted by the
-//             candidate's `jet perf attach --lens=counts`. A rise over 10% in CPU,
+//             candidate's `jet perf attach --lens counts`. A rise over 10% in CPU,
 //             instructions:u or a top-level phase's process
 //             CPU fails, and so does an INCONCLUSIVE verdict, unless a
 //             `speed<TAB>gate<TAB>*<TAB>#card<TAB>reason` disposition records the owner's
@@ -282,10 +282,10 @@ shard_pool: fn(options: AdmitOptions, processes: Int, slot_memory: String, slot_
     parsed: Int.parse(digits) !! 0
     gib: if parsed > 0 -> parsed else -> 16
     share: gib /% processes
-    ^pool: [String]{"--memory={if share < 1 -> 1 else -> share}G"}
+    ^pool: [String]{"--memory", "{if share < 1 -> 1 else -> share}G"}
     threads: cpu_count(slot_cpus)
     jobs: if options.jobs > 0 -> options.jobs else -> threads /% processes
-    if options.jobs > 0 || threads > 0 -> pool.push("--jobs={if jobs < 1 -> 1 else -> jobs}")
+    if options.jobs > 0 || threads > 0 -> pool.extend([String]{"--jobs", "{if jobs < 1 -> 1 else -> jobs}"})
     pool
 }
 
@@ -1444,11 +1444,11 @@ suite_batch: fn(ctx: Ctx, side: String, profile: String, label_tag: String, extr
         vars: suite_vars(ctx.vars, ctx.tree, root, identity, jet)
         // Suite rows run host tools (C compilers, interpreters) that only
         // the dev shell supplies until jet does.
-        ^argv: in_dev_shell(ctx.candidate.jet, ctx.tree, false, [String]{ctx.candidate.jet.copy(), "test", files.join(ctx.tree, "Compiler"), "--profile", profile.copy(), "--compiler={jet}", "--results={files.join(kit, "{label}.json")}"})
-        if count > 1 -> argv.push("--shard={index}/{count}")
+        ^argv: in_dev_shell(ctx.candidate.jet, ctx.tree, false, [String]{ctx.candidate.jet.copy(), "test", files.join(ctx.tree, "Compiler"), "--profile", profile.copy(), "--compiler", jet.copy(), "--results", files.join(kit, "{label}.json")})
+        if count > 1 -> argv.extend([String]{"--shard", "{index}/{count}"})
         argv.extend(shard_pool(ctx.options, count, sys.get("SLOT_MEMORY_MAX") ?? "", sys.get("SLOT_CPUS") ?? ""))
-        if ctx.options.filter != "" && !listed -> argv.push("--filter={ctx.options.filter}")
-        if ctx.options.timeout > 0 -> argv.push("--time-limit={ctx.options.timeout}s")
+        if ctx.options.filter != "" && !listed -> argv.extend([String]{"--filter", ctx.options.filter.copy()})
+        if ctx.options.timeout > 0 -> argv.extend([String]{"--time-limit", "{ctx.options.timeout}s"})
         argv.extend(extra.copy())
         out.labels.push(label.copy())
         out.jobs.push(Job{argv: argv, cwd: ctx.tree.copy(), vars: vars, log: files.join(kit, "{label}.log"), seconds: 12 * 3600})
@@ -1976,7 +1976,7 @@ release_rows: fn(ctx: ^Ctx, candidate: SuiteRun) -[Env, Exec, FS, IO, Time, Time
     if wanted.len() > 0 {
         list: files.join(ctx.work, "kit/release-picks.txt")
         files.write(list, keys_text(wanted)) !! ()
-        batch: suite_batch(ctx, "release", CORPORA_PROFILE, "picked", [String]{"--cases={list}"}, if wanted.len() < ctx.options.shards -> wanted.len() else -> ctx.options.shards)
+        batch: suite_batch(ctx, "release", CORPORA_PROFILE, "picked", [String]{"--cases", list}, if wanted.len() < ctx.options.shards -> wanted.len() else -> ctx.options.shards)
         fresh = suite_rows(ctx, batch, run_batch(batch.jobs.copy()))
         out.rows.extend(fresh.rows.copy())
         out.error = fresh.error.copy()
@@ -2050,7 +2050,7 @@ reused_suites: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> Never! {
         if ids.len() > 0 {
             list: files.join(ctx.work, "kit/rerun-{suite}.txt")
             files.write(list, keys_text(ids)) !! ()
-            fresh: suite_run(ctx, "candidate", suite, "rerun", [String]{"--cases={list}"})
+            fresh: suite_run(ctx, "candidate", suite, "rerun", [String]{"--cases", list})
             rows = merged_rows(after, fresh.rows, ids)
             if fresh.error != "" -> errors.push("{suite}: {fresh.error}")
         }
@@ -2099,7 +2099,7 @@ judge_suites: fn(ctx: ^Ctx, kit: [String], release: [SuiteRun], candidate: [Suit
     if lines.len() > 0 {
         ids: files.join(ctx.work, "kit/retry.txt")
         files.write(ids, keys_text(lines)) !! ()
-        again = suite_run(ctx, "candidate", CORPORA_PROFILE, "retry", [String]{"--cases={ids}"})
+        again = suite_run(ctx, "candidate", CORPORA_PROFILE, "retry", [String]{"--cases", ids})
     }
     loop (index, suite) in kit {
         if release[index].error != "" || candidate[index].error != "" {

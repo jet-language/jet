@@ -203,10 +203,10 @@ function complexityForDirectory(directory) {
 function modeArgs(workload, mode) {
   const entry = workload.entry;
   if (mode === "check") return ["check", entry];
-  if (mode === "run") return ["run", entry, "--watch=off"];
-  if (mode === "run-interpret") return ["run", "--interpret", entry, "--watch=off"];
+  if (mode === "run") return ["run", entry, "--no-watch"];
+  if (mode === "run-interpret") return ["run", "--interpret", entry, "--no-watch"];
   if (mode === "build") return ["build", entry, "--release"];
-  if (mode === "run-release") return ["run", "--release", entry, "--watch=off"];
+  if (mode === "run-release") return ["run", "--release", entry, "--no-watch"];
   throw new Error(`unsupported mode: ${mode}`);
 }
 
