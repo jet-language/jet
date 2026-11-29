@@ -195,7 +195,7 @@ failure_line: fn(text: String) -> String {
 // filter selects are built and run, by the #Test names their sources
 // declare, and the engine unit only when one of its claims is selected. A
 // filtered run reports no coverage row: it ran part of the #Tests.
-package_suite_rows: fn(rows: TestRows) Err! {
+package_suite_rows: fn(rows: TestRows) {
     setup: suite_setup(rows) ?? return
     members: workspace_members(setup) !! {
         rows.fail("Compiler", err.message)
@@ -251,7 +251,10 @@ package_suite_rows: fn(rows: TestRows) Err! {
         specs.push(jet_command(setup, setup.jet, args).env(ENV_JET_BIN, setup.jet))
         paths.push(run)
     }
-    results: pool_runs(setup, "compiler-packages", paths, specs)!
+    results: pool_runs(setup, "compiler-packages", paths, specs) !! {
+        rows.fail("Compiler", "couldn't run the package pool: {err.message}")
+        return
+    }
     ^ran: [String:[String]]{}
     ^broke: [String]{}
     loop (index, run) in runs {
@@ -767,7 +770,7 @@ test_names: fn(text: String) -> [String] {
 // can't import; Tests/Guards/closed_lists.jet fails when the two differ.
 CORE_LEVELS: [String]{"O0", "O1", "O2"}
 
-core_rows: fn(rows: TestRows) Err! {
+core_rows: fn(rows: TestRows) {
     setup: suite_setup(rows) ?? return
     ^paths: [String]{}
     jet_sources(setup.checkout, "Core", ^paths) !! {
@@ -814,7 +817,10 @@ core_rows: fn(rows: TestRows) Err! {
     if specs.len() == 0 {
         return
     }
-    results: pool_runs(setup, "compiler-core", run_ids, specs)!
+    results: pool_runs(setup, "compiler-core", run_ids, specs) !! {
+        rows.fail("Core", "couldn't run the core pool: {err.message}")
+        return
+    }
     loop (index, run) in runs {
         if results[index].receipt == {
             .Val(receipt) -> { ^_: package_rows(rows, ids[run], receipt) }
@@ -853,7 +859,7 @@ CensusRun: struct {
     args: [String],
 }
 
-inline_census_rows: fn(rows: TestRows) Err! {
+inline_census_rows: fn(rows: TestRows) {
     setup: suite_setup(rows) ?? return
     scratch: files.temp_dir("jet-inline-census") !! {
         rows.fail("inline census", "couldn't create a scratch directory: {err}")
@@ -922,7 +928,10 @@ inline_census_rows: fn(rows: TestRows) Err! {
         keys.push("{ids[run.row]} {run.args[run.file]}")
         specs.push(jet_command(setup, setup.jet, run.args).env("JET_TRACE_FILE", trace).env("JET_PHASE_COUNTERS", "1"))
     }
-    results: pool_runs(setup, "compiler-inline-census", keys, specs)!
+    results: pool_runs(setup, "compiler-inline-census", keys, specs) !! {
+        rows.fail("inline census", "couldn't run the pool: {err.message}")
+        return
+    }
     loop (row, id) in ids {
         ^counted: 0
         ^left: [String]{}

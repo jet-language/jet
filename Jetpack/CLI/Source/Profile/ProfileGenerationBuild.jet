@@ -318,7 +318,7 @@ cli_ensure_collision_selection_current: fn(previous: [PackageGenerationRecord], 
     if previous.len() == 0 {
         return
     }
-    record: cli_package_collision_record(previous[previous.len() - 1].metadata, path) !! return
+    record: (cli_package_collision_record(previous[previous.len() - 1].metadata, path) !! None) ?? return
     previous_provider: record.selected ?? return
     if previous_provider != provider {
         return
@@ -582,7 +582,7 @@ cli_next_package_generation: fn(state: String) -[FS]> Int CLIError! {
 // Every complete generation, ascending; abandoned stages are removed first.
 cli_read_package_generations: fn(verification: StoreVerification, state: String) -[FS, Env, Time]> [PackageGenerationRecord] CLIError! {
     directory: cli_package_generations_dir(state)
-    info: cli_stat_optional(directory) !! return Ok([PackageGenerationRecord]{})
+    info: (cli_stat_optional(directory) !! None) ?? return Ok([PackageGenerationRecord]{})
     if info.is_symlink || !info.is_dir {
         return Err(CLIError.Other("profile generations path is not a real directory"))
     }
@@ -598,7 +598,7 @@ cli_read_package_generations: fn(verification: StoreVerification, state: String)
     ^records: [PackageGenerationRecord]{}
     loop generation in numbers {
         complete: files.join(files.join(directory, "{generation}"), PACKAGE_PROFILE_COMPLETE_FILE)
-        marker: cli_stat_optional(complete) !! skip
+        marker: (cli_stat_optional(complete) !! None) ?? skip
         if marker.is_symlink || !marker.is_file {
             return Err(CLIError.Other("profile generation completion marker is not a regular file"))
         }
@@ -717,7 +717,7 @@ cli_validate_package_generation_entry: fn(package: [String:Dyn]) -> String CLIEr
 // The published pointer, verified against the generation it names.
 cli_read_package_current_pointer: fn(verification: StoreVerification, state: String) -[FS, Env, Time]> PackageGenerationPointer? CLIError! {
     path: files.join(state, PACKAGE_PROFILE_CURRENT_FILE)
-    info: cli_stat_optional(path) !! return Ok(None)
+    info: (cli_stat_optional(path) !! None) ?? return Ok(None)
     if info.is_symlink || !info.is_file {
         return Err(CLIError.Other("profile current pointer is not a regular file"))
     }
@@ -755,7 +755,7 @@ cli_activate_package_generation: fn(verification: StoreVerification, project_dir
     cli_write_synced(partial, pointer.bytes())!
     cli_finalize_profile_pointer(partial, files.join(state, PACKAGE_PROFILE_CURRENT_FILE))!
     store_sync_store_directory(state) !! return Err(CLIError.Store(err))
-    current: cli_read_package_current_pointer(verification, state) !! return Err(CLIError.Other("profile current pointer disappeared after publication"))
+    current: (cli_read_package_current_pointer(verification, state) !! None) ?? return Err(CLIError.Other("profile current pointer disappeared after publication"))
     if current.generation != generation || current.witness != record.witness {
         return Err(CLIError.Other("profile current pointer failed post-write verification"))
     }
@@ -774,13 +774,13 @@ cli_dev_shell_projection: fn(verification: StoreVerification, project_dir: Strin
     }
     if !declared { return Ok(None) }
     state: cli_package_profile_state_dir(project_dir, name)
-    current: cli_read_package_current_pointer(verification, state) !! return Err(CLIError.Other("package profile `{name}` has no active generation; run `jet profile build {name}` then `jet profile switch {name}`"))
+    current: (cli_read_package_current_pointer(verification, state) !! None) ?? return Err(CLIError.Other("package profile `{name}` has no active generation; run `jet profile build {name}` then `jet profile switch {name}`"))
     record: cli_read_package_generation_record(verification, state, current.generation)!
     if record.witness != current.witness {
         return Err(CLIError.Other("package profile current pointer disagrees with its generation"))
     }
     bin: files.join(files.join(files.join(cli_package_generations_dir(state), "{current.generation}"), PACKAGE_PROFILE_ROOTFS_DIR), "bin")
-    info: cli_stat_optional(bin) !! return Ok(None)
+    info: (cli_stat_optional(bin) !! None) ?? return Ok(None)
     if info.is_symlink || !info.is_dir {
         return Err(CLIError.Other("package profile shell projection is not a real bin directory"))
     }
