@@ -1,0 +1,55 @@
+// A call through a generic bound is failure-checked as a direct call is: the
+// bound's method declares its contract, so a method that can fail needs the
+// call's `!` (or `?` on an interpolation selector), and the failure the
+// implementation returns reaches the caller as any other call's does.
+#Error
+GaugeError: enum { Broken }
+
+check: fn(level: Int) -> Int GaugeError! {
+    if level < 0 -> return Err(GaugeError.Broken)
+    Ok(level)
+}
+
+Gauge: struct {
+    level: Int,
+    impl HexFormat {
+        hex: fn(self, digits: Int) -> String {
+            n: check(self.level)!
+            "hex<{n:Hex(digits)}>"
+        }
+    }
+}
+
+Reading: trait {
+    read: fn(self) -> Int GaugeError!,
+}
+
+impl Gauge.Reading {
+    read: fn(self) -> Int GaugeError! { check(self.level)! }
+}
+
+// `value.hex(2)` can fail: HexFormat's `hex` writes no `Never!`.
+in_hex: fn<T: HexFormat>(value: T) -> String { value.hex(2)! }
+
+// The same call written as a selector takes `?`.
+in_text: fn<T: HexFormat>(value: T) -> String { "<{value:Hex(2)?}>" }
+
+// A typed contract passes its own error up.
+doubled: fn<T: Reading>(value: T) -> Int GaugeError! { value.read()! * 2 }
+
+shown: fn(result: Int GaugeError!) -> String Never! {
+    if result == {
+        .Ok(v) -> "ok {v}"
+        .Err(e) -> "failed {e}"
+    }
+}
+
+run: fn() {
+    print(in_hex(Gauge{level: 3}) !! "failed")
+    print(in_hex(Gauge{level: -1}) !! "generic failed: {err}")
+    print(in_hex(255) !! "failed")
+    print(in_text(Gauge{level: 10}) !! "failed")
+    print(in_text(Gauge{level: -1}) !! "selector failed: {err}")
+    print(shown(doubled(Gauge{level: 4})))
+    print(shown(doubled(Gauge{level: -4})))
+}
