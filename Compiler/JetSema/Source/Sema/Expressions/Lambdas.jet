@@ -1805,6 +1805,14 @@ sema_expression_lambda_type_is_result: fn(ty: Type) -> Bool Never! {
     false
 }
 
+// A body whose last line never produces a value (an `if` whose every arm
+// returns) hands back what its `return`s gave: that row is the callback's
+// type, not `Never`, so a task joins to the value it returned.
+sema_expression_lambda_diverging_tail: fn(tail: Type, returned: Type?) -> Type {
+    if tail == .Never && returned == .Val(row) && !(row == .Result(_, _)) { return row.copy() }
+    tail.copy()
+}
+
 sema_expression_lambda: fn(lambda: Lambda, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
     if sema_expression_lambda_expects_http_handler(expected, check) {
         return sema_expression_lambda_http_handler(lambda, expected, ^check)
@@ -2391,7 +2399,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
                 }
                 return None
             }
-            body_result_ty = checked.ty
+            body_result_ty = sema_expression_lambda_diverging_tail(checked.ty, lambda_context.callback_return_row)
             executable = Val(TLambdaBody.Expr{value: checked})
         }
         .Block(statements) -> {
@@ -2456,12 +2464,13 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
                         return None
                     }
                     // An earlier `return` gave an open callback its type; the
-                    // last line hands back the same type.
-                    if !inline_loop && lambda_context.callback_return_row == .Val(row) && !(row == .Result(_, _)) && !sema_type_assignable(row, checked_tail.ty) {
+                    // last line hands back the same type, or never produces a
+                    // value (an `if` whose every arm returns).
+                    if !inline_loop && lambda_context.callback_return_row == .Val(row) && !(row == .Result(_, _)) && !(checked_tail.ty == .Never) && !sema_type_assignable(row, checked_tail.ty) {
                         check.diagnostics.push(sema_callback_return_mismatch(row, checked_tail.ty, expr_span(tail)))
                         return None
                     }
-                    body_result_ty = checked_tail.ty
+                    body_result_ty = sema_expression_lambda_diverging_tail(checked_tail.ty, lambda_context.callback_return_row)
                     checked_body.push(TStmt.Return{value: Val(checked_tail), span: expr_span(tail)})
                 }
                 else -> {
