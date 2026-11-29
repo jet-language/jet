@@ -44,6 +44,7 @@ use {
     symbol_mint,
     symbol_none,
     checked_symbol_local,
+    type_is_failure_inferred_mark,
     type_structural_head_names,
     type_with_effective_parameter_fn_return,
     ]
@@ -649,29 +650,31 @@ sema_function_check_pass: fn(func: Func, owner_key: String, function_kind: TFunc
     check.context.number_retypes_known = number_known
     check.context.generic_params = generic_params
     check.state.copy_generics = generic_params
-    if func.return_type != None {
-        check.context.failure_contract_source = sema_failure_contract_source(func.return_type)
-    }
+    check.context.failure_contract_source = sema_failure_contract_source(func.return_type)
     if func.return_type == .Val(.Result(success, _)) {
         // copy: `success` is a payload of `func`, which keeps the original; the repair fact owns this one
         if func.return_type_span == .Val(return_span) {
             check.context.failure_repair = Val(SemaFailureRepair{return_span: return_span, success: success.copy(), declaration_end: func.span.end})
         }
     }
+    // A written body whose signature writes no failure contract permits no
+    // errors; one passing up out of it is E2429, whose repair writes `Err!`
+    // there.
+    if !raw_protocol_return && !func.compiler_generated && func.contract_at >= 0 && sema_return_writes_no_contract(func.return_type) {
+        check.context.unwritten_failure_at = func.contract_at
+    }
     // A lifted inline-module member reports its own body under its source name.
     check.context.function_name = sema_inline_member_source_name(func.name)
-    // The written success names E0113's alias: the failure solver's `T Never!`
-    // and the default `T Err!` both show as T.
+    // The written success names E0113's alias: a `T Never!` or `T Err!`
+    // return shows as T.
     if func.return_type == .Val(written) {
-        check.context.return_alias = if written == .Result(success, error) && (sema_expr_unwrap_tag(error) == (Type.Named{name: "Never"}) || error == (Type.Named{name: "Err"})) { sema_call_alias_shown(success, updated, program) } else { sema_call_alias_shown(written, updated, program) }
+        check.context.return_alias = if written == .Result(success, error) && (sema_expr_unwrap_tag(error) == (Type.Named{name: "Never"}) || error == (Type.Named{name: "Err"}) || type_is_failure_inferred_mark(error)) { sema_call_alias_shown(success, updated, program) } else { sema_call_alias_shown(written, updated, program) }
     }
-    // #6281 c176: the union solve reads this body's default `Err` route as
-    // sema_failure_union_infer does: a top-level candidate other than the
-    // entry `run`, which keeps the `Unit Err!` exit contract.
+    // The union solve reads this body's inferred route as
+    // sema_failure_union_infer does: a top-level `Err!` candidate.
     // Snapshot: a lone program's check infers no failure union.
     if function_kind == .TopLevel && sema_failure_inference_candidate(func) && program.registration_graph.mode == .Program {
-        graph: program.registration_graph
-        check.context.failure_union_inferable = func.name != "run" || graph.entry_module_identity != module_identity
+        check.context.failure_union_inferable = true
     }
     check.context.arithmetic_policy = sema_function_arithmetic_policy(func.markers)
     check.context.runtime_policy = sema_function_runtime_policy(func.markers)

@@ -42,6 +42,7 @@ use jet_foundation.[
     TComptimeValue,
     TLocal,
     Type,
+    type_is_failure_inferred_mark,
     AST_EMPTY_CALL_ARG_FLAGS,
     expr_span,
     failure_contract_of_function,
@@ -102,8 +103,12 @@ sema_contract_fails: fn(condition: Bool?, reason: String) -> SemaContractAnswer 
     SemaContractAnswer{verdict: SemaContractVerdict.Fails, condition: condition, reason: reason}
 }
 
+// What `#Post`'s `result` binds: the written success type, and for a written
+// `Err!`, whose failures are inferred, the success payload of the carrier.
 sema_contract_success_type: fn(return_type: Type?) -> Type Never! {
-    return_type ?? Type.Named{name: "Unit"}
+    written: return_type ?? return Type.Named{name: "Unit"}
+    if written == .Result(ok, err) && type_is_failure_inferred_mark(err) { return ok.copy() }
+    written.copy()
 }
 
 sema_contract_result_mode: fn(carrier: Type, binding: Type) -> TContractResultMode Never! {
@@ -1223,12 +1228,15 @@ sema_contract_required_answer: fn(marker: String, condition: Expr, source_span: 
 // span, and a later check decides `cond` with `result` holding that value.
 sema_contract_required_post_answer: fn(func: Func, clause: ContractClause, recall: SemaContractRecall?, call_span: Span, check: ^SemaBodyCheck, reads: ^[U32:Bool]) -> SemaContractAnswer {
     written: recall ?? return sema_contract_fails(None, "only a call by name is computed again while building, and this call goes through a method or a function value")
-    // An unannotated callee keeps the default `Err!` until the bundle failure
-    // solve settles it, so before the solve its call is computed like any
-    // other, `result` holds its success value, and a failure while building
-    // is reported below as one.
+    // A callee whose body writes `Err!` keeps the open `Err!` until the
+    // bundle failure solve settles it, so before the solve its call is
+    // computed like any other, `result` holds its success value, and a
+    // failure while building is reported below as one. A callee that
+    // permits no errors is computed the same way.
     unsettled: failure_contract_of_function(func.return_type, func.return_type_span) == .Default(_, _) && !sema_failure_solved(check.program.*)
-    if !unsettled && sema_contract_result_mode(sema_effective_return_type(func.return_type), sema_contract_success_type(func.return_type)) != TContractResultMode.Direct {
+    carrier: sema_effective_return_type(func.return_type)
+    cannot_fail: carrier == Type.Result{ok: sema_contract_success_type(func.return_type), err: Type.Named{name: "Never"}}
+    if !unsettled && !cannot_fail && sema_contract_result_mode(carrier, sema_contract_success_type(func.return_type)) != TContractResultMode.Direct {
         return sema_contract_fails(None, "`result` names the success value of a call that can fail, which building does not compute")
     }
     owner: sema_scope_function_owner_key(check.scopes)
@@ -1240,7 +1248,7 @@ sema_contract_required_post_answer: fn(func: Func, clause: ContractClause, recal
         }
     }
     sema_scope_enter(^check.scopes, ^check.state, owner)
-    result_type: if unsettled { sema_contract_success_type(func.return_type) } else { written.result_type }
+    result_type: if unsettled || cannot_fail { sema_contract_success_type(func.return_type) } else { written.result_type }
     result_symbol: sema_contract_result_binding_symbol(check.environment.*, check.program.*, ^check.context, owner, result_type, call_span)
     result_key: sema_symbol_key(check.program.*, check.context, result_symbol.id)
     if !sema_scope_declare_local(^check.scopes, result_symbol, result_key, false, AccessConvention.Read, None, false) {

@@ -77,6 +77,7 @@ Do not hand-edit these rows. Add or change a spelling in Spellings.jet, then rer
 | `value.method` | bound method value: where a function type or an optional one is expected (an argument, a struct field, a list element, a return value), a method read without parentheses is the method with its receiver bound, the lambda `fn(a) { value.method(a) }` checked against that type; the receiver is evaluated once and kept as a closure keeps a capture, so a `^self` method over a copied receiver is refused; anywhere else, a union included, the read is a forgotten call, and a type with both a field and a method of the name makes it an error naming both |
 | `-[…]` | effect row on a callable; a signature has, after its parameters, nothing or exactly one arrow, `->` or `-[Effects]>`, then its optional result type, then its optional error contract (`load: fn(p: Path) -[FS.Read]> String IOError!`); a unit function that can fail writes the arrow and its contract alone (`save: fn(p: Path) -[FS.Write]> IOError!`), and a contract written before the arrow is not Jet syntax |
 | `!` | error-contract mark after its error type (`E!`, `(A \| B)!`); deny-only root in an effect row; touching a value, the Fallible propagation of a `T E!` failure (`call()!`), and `!(text)` propagates it with one context frame |
+| `Err!` | failure contract that leaves its errors unnamed, written like any contract after the result (`find_user: fn(id: Int) -> Int Err!`), after the parameters of a unit function (`save: fn(p: Path) Err!`) or after an effect row (`-[FS.Write]> Err!`, `-[FS.Read]> String Err!`); on a function with a Jet body the compiler infers the failures the body lets escape, an empty set returns no errors, and the set passes as `Err` wherever a caller reads the error as `Err` (a function value keeps its set); a trait method slot, an `#Import`/`#FFI` declaration and a function type have no body, so there `Err!` passes any error; a lone `!` contract and `-> T!` are not Jet syntax (E0003, repaired to `Err!`); a function that writes no contract can't fail (E2429 when a failure would escape, repaired to `Err!`), except the program entry `run` and `#Test` bodies, which keep `Err!` |
 | `?` | optional type mark after its type (`T?`); touching an optional call, name or field in a function that returns `T?`, the Optional early return of `None` (`find(id)?`, `opt?`); a fallible `T E!` value takes `!` (E0403) |
 | `??` | fallback for an absent optional value (`opt ?? value`, `opt ?? return`); a fallible `T E!` value takes `!!` (E0403) |
 | `!!` | error recovery of a `T E!` value: `!! value`, `!! { … err … }` with the failure bound as `err`, `!! skip`, `!! break` or `!! return`; a plain optional takes `??` (E0403) |
@@ -140,6 +141,38 @@ heads (`parse_parts` and `check_parts`). Core surfaces that define a grammar
 under `Syntax/` (such as `Core/Net/Syntax/URL.jet` and
 `Core/Regex/Syntax/Regex.jet`) use that grammar directly as both parser and
 checked-head validator without hand-written parser fallbacks.
+
+### Inferred failure contracts
+
+**D-FAIL-INFER-MARK1=A — inferred errors are opted into** *(ratified
+2026-11-28, card #7054)*: an ordinary function that writes no failure contract
+returns no errors, as `T Never!` does, and `jet fmt` drops a redundant
+`Never!` on a function, a method and a function type. It keeps the one a
+top-level `run` writes, since the entry's `run` that writes none has `Err!`
+(the contract `run: fn() Err!` writes), and the one a lambda writes, since a
+lambda that writes none has its errors inferred. A failure escaping a body
+that writes no contract is E2429, once per function at its first failure,
+with an edit that writes `Err!`. Only the program entry `run` and `#Test`
+bodies may fail without writing a contract; a library function named `run`
+and the helpers of a test file do not.
+The retired `Jet.RetiredBareFailure` identity stays retired.
+
+**Owner ruling on the inferred spelling, `Err!` everywhere** *(2026-11-28,
+card #7054)*: the owner ruled "no put it everywhere for consistency. no plain
+! for 'inferred error' it should be Err!". The contract whose errors are not
+named is always written `Err!`, the same way after every arrow: `-> T Err!`
+and `-[E]> T Err!` for a result, `fn(…) Err!` and `-[E]> Err!` for a unit
+function. On a function with a Jet body the compiler infers the failures the
+body lets escape; the set passes as `Err` wherever a caller reads the error
+as `Err`, an exhaustive match sees the precise set, and an empty set returns
+no errors. A function value keeps its set: like a function that names its
+errors, it is not a `fn(…) Err!` value. A
+trait method slot, an `#Import`/`#FFI` declaration and a function type have no
+body, so there `Err!` passes any error. A lone `!` contract (`fn(…) !`,
+`-[E]> !`) and `-> T!`/`-> T !` are not Jet syntax: E0003 refuses them with an
+edit that writes `Err!`. `-[E]> C!` stays a unit function failing with `C`,
+and a unit function with no effect row writes its contract after the
+parameters, never after `->`.
 
 ### Guard-pinned rulings
 

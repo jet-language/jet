@@ -1173,7 +1173,7 @@ and ownership are checked on the member the call selects, on every tier.
 Counter: struct {
     value: Int,
     step: fn(Int) -> Int,
-    step: fn(self, amount: Int) -> Int Never! { self.value + amount }
+    step: fn(self, amount: Int) -> Int { self.value + amount }
 }
 
 run: fn() {
@@ -2046,12 +2046,12 @@ obligations at every container depth; storage never erases those requirements.
 Whether a function type's functions can fail is part of its value type wherever
 it appears inside another type. A single function value converts between its
 failing and non-failing forms where it is passed, stored or returned: a
-function-typed parameter `f: fn(Int) -> Int` takes the implicit `Err`
-contract, and a named function of either form fills it. A converted value
-passes each argument on the same way, so a non-failing function argument
-widens into the failing form the value's parameter takes: `read: fn(f: fn(Int)
--> Int) -> Int` fills a `fn(fn(Int) -> Int) -> Int` field. Nothing narrows a
-failing argument for a parameter that cannot fail. The functions a list, map,
+function-typed parameter `f: fn(Int) -> Int Err!` takes a function that can
+fail, and a named function of either form fills it. A converted value passes
+each argument on the same way, so a non-failing function argument widens into
+the failing form the value's parameter takes. Nothing narrows a failing
+argument for a parameter that cannot fail: `f: fn(Int) -> Int` writes no
+contract, so only a function that can't fail fills it. The functions a list, map,
 optional or tuple holds, or a function returns, keep the form they were made
 with, so `[fn(Int) -> Int]` and `[fn(Int) -> Int Err!]` are different value
 types, and passing one where the other is required reports **E0638**. A
@@ -2167,33 +2167,55 @@ The lambda diagnostics are covered by `Tests/UI/lambda_*.jet` and
 
 ### Failure contracts and propagation
 
-A fallible value has one shared result carrier. A success type `T` uses the
-implicit default error family `Err` when it is used in a fallible context. Add
-`?` after the success type when success may be absent, and add `!` after a
-named error domain. The supported forms are:
+A fallible value has one shared result carrier. Add `?` after the success type
+when success may be absent, and add `!` after a named error domain. A function
+signature writes the errors it may fail with after its result; one that
+writes none can't fail. The supported forms are:
 
-- `T` — a non-optional success with the implicit `Err` failure route;
+- `T` — a non-optional success that can't fail; on a signature it is `T Never!`;
 - `T? E!` — an optional success with error `E`;
 - `T E!` — a non-optional success with error `E`;
 - `E!` — unit success with error `E`.
 - `T (E1 | E2)!` — an explicit error union; mark the success type optional for
   `T? (E1 | E2)!`. (D-UNIONTYPE1=A)
+- `T Err!` — a non-optional success whose errors are not named; unit
+  `fn(…) Err!` is the unit form.
 
-A failure union may name one of the function's own type parameters beside the
-errors the function owns: `total: fn<T, E>(rows: [T], weigh: fn(T) -> Int E!)
--> Int (ShopError | E)!` fails with its own `ShopError` or with whatever
-`weigh` fails with. Each call reads the union at its binding of `E`: a
-callback that can't fail binds `Never`, which leaves `ShopError!`; a member
-named twice is one, and a bound union's members join it, so
-`E = ShopError | KeyError` gives `(ShopError | KeyError)!`. Every other member
-must still be an error domain (E2417). (D-CALLBACK-ERR1=A)
+A function that writes no failure contract, such as `parse: fn(text: String)
+-> Int` or `log: fn(line: String)`, permits no errors, exactly as
+`-> Int Never!` and a unit `Never!` do; `jet fmt` writes those without the
+`Never!`, and the same holds for a method and a function type, so
+`fn(Int) -> Int` is `fn(Int) -> Int Never!`. `Never!` stays where it is not
+the default: a top-level `run` keeps it, since the entry's `run` that writes
+none has `Err!`, and so does a lambda, whose errors are inferred when
+it writes none. A failure passing up out of a function that writes no
+contract is E2429, reported once per function at its first failure; its edit
+writes `Err!`. On a function with a Jet body, `Err!` asks for the failures the
+body lets escape to be inferred: the function fails with the typed set its
+body propagates, and an exhaustive match on the failure sees the precise set.
+The set passes as `Err` wherever `Err` is expected: a `!` into an `Err`
+contract, and a failure value (a handler's `err`, an `.Err(e)` binding) given
+as an `Err` argument, bound or returned as `Err`, compared with an `Err`, or
+read for a field only `Err` has (`err.message`). Each member converts through
+its declared `impl Err.From(…)` or the Prelude's; a member with neither is
+E2402 at that read. A body whose inferred set is empty returns no errors. A
+function value keeps its set: like a function that names
+its errors, it is not a `fn(…) Err!` value. A trait method slot, an `#Import` or
+`#FFI` declaration and a function type have no body, so there `Err!` passes
+any error. The contract is spelled the same after every arrow: `-> T Err!`,
+`-[IO]> T Err!`, and for a unit function `fn(…) Err!` or `-[IO]> Err!`. A lone
+`!` contract (`fn(…) !`, `-[IO]> !`) and `-> T!` are not Jet syntax; E0003
+refuses them with an edit that writes `Err!`.
 
-The explicit `!` must name an error domain; ordinary failure leaves the error
-contract implicit. The entry function `run: fn()` has the default fallible
-`Result<(), Err>` carrier, so it may propagate a standard-library failure
-without writing a return annotation. Pin an entry to an application error with
-`run: fn() StoreError! { ... }` when that distinction is part of the interface.
-(D-FAILURE-FOUNDATION1, D-FAIL-EXIT1)
+Only the program entry and test bodies may fail without writing a contract:
+the entry module's `run: fn()` that writes none has `Err!`, the contract
+`run: fn() Err!` writes, so it may propagate a standard-library failure without
+a return annotation, and a `#Test` body has the `Result<(), Err>` carrier. A
+library function named `run` and the helpers of a test file follow the
+ordinary rule. Pin an entry to an application error
+with `run: fn() StoreError! { ... }` when that distinction is part of the
+interface. (D-FAILURE-FOUNDATION1, D-FAIL-EXIT1, D-FAIL-INFER-MARK1=A; the
+owner's ruling on card #7054 spells the inferred contract `Err!`)
 
 Construct the two sides with `Ok(value)` and `Err(error)`. These are contextual
 calls: a user declaration named `Ok` or `Err` takes precedence. `Ok()` is
@@ -2233,8 +2255,8 @@ D-FAIL-CONV1, D-FAIL-CONV2, D-CONVERT-TRAIT1)
 
 A failure needs no declared conversion to reach the default `Err` when its
 type has text to give: a Core error family member, a showable type the
-program marks `#Error` (the type minted from an unannotated function's
-`Err(.Case(…))` cases is one), or a union of those and `Err`. The failure's
+program marks `#Error` (the type minted from the `Err(.Case(…))` cases of a
+function that writes `Err!` is one), or a union of those and `Err`. The failure's
 text becomes the `Err` message, and an unhandled report names the conversion
 (`conversion: FindError -> Err`); a union's own `Err` member passes through
 whole, code and cause kept. A declared conversion wins over this route. A
@@ -2296,6 +2318,12 @@ failure is handled locally with `!!` or a `.Ok`/`.Err` pattern does not
 propagate and takes no `!`. `jet fmt` writes missing `!` marks and removes
 stale ones as part of normal formatting.
 
+A call through a generic bound (`value.hex(2)`, or `{value:Hex(2)?}`, on a
+`T: HexFormat`) fails as the bound's trait method declares, since any impl may
+stand behind it. It takes its mark like a direct call, E0434 when it is left
+off, and a caller whose contract has no route from the trait's failure domain
+refuses the call (E2404) instead of passing the failure up unmarked.
+
 A `T Never!` call supplies `T` in an ordinary value position, including a
 source field default evaluated by a generated codec. The codec checks the
 default's payload type, not `Result<T, Never>`; an explicit result slot still
@@ -2337,15 +2365,15 @@ Every error crosses boundaries with two distinct audiences: external callers
 
 ```jet
 Describe: trait {
-    public: fn(self) -> String Never!,
-    detail: fn(self) -> String Never!,
+    public: fn(self) -> String,
+    detail: fn(self) -> String,
 }
 ```
 
-- `public(self) -> String Never!` returns safe, caller-facing text. It must
+- `public(self) -> String` returns safe, caller-facing text. It must
   never include causes, filesystem paths, stack or guest trap frames, SQL
   queries, internal host addresses, OS error codes, or secret values.
-- `detail(self) -> String Never!` returns the full operator-facing diagnostic
+- `detail(self) -> String` returns the full operator-facing diagnostic
   description, including any cause chain.
 
 The default `Err` implements `Describe` with safe defaults: `Err.public()`
@@ -2434,9 +2462,9 @@ return type is written and the last line does not match it, E0113 reports
 the value's type or shape and names the conversion or wrap; the declared
 return type is the contract and is never the suggested fix.
 
-An infallible unit call written with no return arrow and `Never!` also has
-no result to lose: its checked `Result<Unit, Never>` carrier is classified by
-its `Unit` success value. This does not expose effects intentionally hidden
+An infallible unit call, whose callee writes no return and no contract, also
+has no result to lose: its checked `Result<Unit, Never>` carrier is classified
+by its `Unit` success value. This does not expose effects intentionally hidden
 by an audited `#Unsafe` block or change the callee's public effect row.
 
 ## Physical dimensions
@@ -8650,7 +8678,7 @@ neither a file, a generated module, nor an output a build action declares
 it after the graph runs.
 
 ```jet
-build: fn(b: Build) -[Exec, FS]> {
+build: fn(b: Build) -[Exec, FS]> Err! {
     #Impure("run declared toolchain probe and step") {
         shell: b.probe("shell", "find_program", "sh")!
         native: b.toolchain("native", "x86_64-linux")!

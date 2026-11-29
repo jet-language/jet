@@ -47,6 +47,7 @@ use {
         typed_lit_body_as_dsl,
         task_form_of,
         task_form_spelling,
+        type_is_failure_inferred_mark,
         type_name,
     ]
     jet_lexer.[
@@ -794,6 +795,7 @@ jfmt_fmt_type_at: fn(f: ^JetFmt, ty: Type, source: Span?) {
             }
             jfmt_comma_end(^f, multiline, param_source)
             jfmt_write(^f, ")")
+            shown_ret: jfmt_callable_result(ret)
             if {
                 effect_bound == .Val(bound) -> {
                     jfmt_write(^f, " -[")
@@ -803,7 +805,7 @@ jfmt_fmt_type_at: fn(f: ^JetFmt, ty: Type, source: Span?) {
                     }
                     jfmt_fmt_effect_row(^f, bound, row_source)
                     jfmt_write(^f, "]>")
-                    if ret == .Val(returned) {
+                    if shown_ret == .Val(returned) {
                         if {
                             jfmt_is_unit_fallible_type(returned) -> {
                                 jfmt_fmt_unit_fallible_return(^f, returned)
@@ -815,7 +817,7 @@ jfmt_fmt_type_at: fn(f: ^JetFmt, ty: Type, source: Span?) {
                         }
                     }
                 }
-                ret == .Val(returned) -> {
+                shown_ret == .Val(returned) -> {
                     if {
                         jfmt_is_unit_fallible_type(returned) -> {
                             jfmt_fmt_unit_fallible_return(^f, returned)
@@ -1015,10 +1017,24 @@ jfmt_fmt_marked_type: fn(f: ^JetFmt, ty: Type) {
     }
 }
 
-// The error contract `E!` / `(E1 | E2)!`.
+// The error contract `E!` / `(E1 | E2)!`; one the compiler infers was
+// written `Err!`.
 jfmt_fmt_error_contract: fn(f: ^JetFmt, err_type: Type) {
-    jfmt_fmt_marked_type(^f, err_type)
+    if type_is_failure_inferred_mark(err_type) { jfmt_write(^f, "Err") } else { jfmt_fmt_marked_type(^f, err_type) }
     jfmt_write(^f, "!")
+}
+
+// A callable's result as it is written. A contract that permits no errors is
+// the default, so `-> Int Never!` is written `-> Int` and a unit `Never!` not
+// at all.
+jfmt_callable_result: fn(ret: Type?) -> Type? {
+    if ret == .Val(.Result(ok, err)) && err == (Type.Named{name: "Never"}) {
+        if jfmt_is_unit_type(ok) { return None }
+        // copy: `ok` is a payload of read parameter `ret`; the result owns this one
+        return Val(ok.copy())
+    }
+    // copy: `ret` is a read parameter; the result owns this one
+    ret.copy()
 }
 
 jfmt_fmt_unit_fallible_return: fn(f: ^JetFmt, ty: Type) {

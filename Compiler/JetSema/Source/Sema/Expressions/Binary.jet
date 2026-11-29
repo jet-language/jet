@@ -77,6 +77,14 @@ sema_expr_check_binary: fn(op: BinOp, left: Expr, right: Expr, span: Span, expec
         checked_lhs: sema_check_expression(left, left_expected, ^check) ?? return None
         return sema_expr_check_binary_operands(op, left, right, span, expected, checked_lhs, ^check, checked_right: Val(checked_rhs))
     }
+    // A failure value compared with an `Err` is read as `Err`
+    // (sema_failure_err_coercion); the `Err` side is checked first to tell.
+    if (op == BinOp.Eq || op == BinOp.Ne) && !sema_expr_wants_expected_form(right) && sema_failure_set_value(left, check) != None {
+        checked_rhs: sema_check_expression(right, None, ^check) ?? return None
+        left_expected: if sema_expr_unwrap_tag(checked_rhs.ty) == (Type.Named{name: "Err"}) { Type?{Val(Type.Named{name: "Err"})} } else { Type?{None} }
+        checked_lhs: sema_check_expression(left, left_expected, ^check) ?? return None
+        return sema_expr_check_binary_operands(op, left, right, span, expected, checked_lhs, ^check, checked_right: Val(checked_rhs))
+    }
     lhs_dec: sema_expr_decimal_lhs_expected(op, sema_expr_decimal_literal_operand(left, true), right, expected, ^check)
     lhs_expected: if lhs_dec != None { Val(lhs_dec) } else { sema_expr_fixed_int_expected(op, left, expected) }
     checked_lhs: sema_check_expression(left, lhs_expected, ^check) ?? return None
@@ -160,6 +168,9 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
             // read the type name as a `Type` value.
             (op == BinOp.Eq || op == BinOp.Ne) && sema_type_value_operand(right) && sema_type_value_resolved(checked_lhs.ty, check) != None -> {
                 rhs_expected = Val(sema_expr_rhs_hint(op, checked_lhs.ty, right))
+            }
+            (op == BinOp.Eq || op == BinOp.Ne) && sema_expr_unwrap_tag(checked_lhs.ty) == (Type.Named{name: "Err"}) && sema_failure_set_value(right, check) != None -> {
+                rhs_expected = Val(Type.Named{name: "Err"})
             }
             op != BinOp.Shl && op != BinOp.Shr && sema_expr_fixed_int_expected(op, right, expected) != None -> {
                 rhs_expected = sema_expr_fixed_int_expected(op, right, expected)

@@ -502,7 +502,7 @@ Query: struct<T> {
     // Grouped row counts over an `Int` key: runs a single SQL `GROUP BY` query
     // when `column` names a table's field column and the source supports SQL
     // grouping, otherwise reads the query's rows and counts in memory.
-    __count_by_int: fn(self, column: String, key: ^^fn(T) -[]> Int) -[DB.Read, FS.Read]> [Int:Int] DataError! {
+    __count_by_int: fn(self, column: String, key: ^^fn(T) -[]> Int Err!) -[DB.Read, FS.Read]> [Int:Int] DataError! {
         if column != "" {
             if query_count_by_sql<T>(self, column, "", [String]{}) == {
                 .Ok(found) -> {
@@ -539,7 +539,7 @@ Query: struct<T> {
         Ok(out)
     }
 
-    __count_by_string: fn(self, column: String, key: ^^fn(T) -[]> String) -[DB.Read, FS.Read]> [String:Int] DataError! {
+    __count_by_string: fn(self, column: String, key: ^^fn(T) -[]> String Err!) -[DB.Read, FS.Read]> [String:Int] DataError! {
         if column != "" {
             if query_count_by_sql<T>(self, column, "", [String]{}) == {
                 .Ok(found) -> {
@@ -570,7 +570,7 @@ Query: struct<T> {
         Ok(out)
     }
 
-    __count_by_bool: fn(self, column: String, key: ^^fn(T) -[]> Bool) -[DB.Read, FS.Read]> [Bool:Int] DataError! {
+    __count_by_bool: fn(self, column: String, key: ^^fn(T) -[]> Bool Err!) -[DB.Read, FS.Read]> [Bool:Int] DataError! {
         if column != "" {
             if query_count_by_sql<T>(self, column, "", [String]{}) == {
                 .Ok(found) -> {
@@ -1149,7 +1149,7 @@ JetDataPlotPlan: struct {
 
 // The rows of `rows` tracked under `key`; two rows with one key fail, and so
 // do more rows than `max_output_rows`.
-track: fn<T, K: Comparable>(rows: [T], key: ^^fn(T) -> K) -> DataTracked<T, K> DataError! {
+track: fn<T, K: Comparable>(rows: [T], key: ^^fn(T) -> K Err!) -> DataTracked<T, K> DataError! {
     limit: DataLimits.safe().max_output_rows
     if rows.len() > limit {
         return Err(data_error(DataErrorKind.Limit, "{rows.len()} rows exceed max_output_rows {limit}", "data.track"))
@@ -1687,7 +1687,7 @@ priv __query_collect: fn<T>(query: Query<T>) -> [T] DataError! {
 // with `values` bound to its `?`s in order, or `""` when the compiler could
 // not write it so, and then `values` is unused (QueryCell). They come before
 // the predicate, which may take the locals they read.
-#Builtin.Role(.QueryFilter) priv __query_filter: fn<T>(query: Query<T>, condition: String, values: [String], predicate: ^^fn(T) -> Bool) -> Query<T> Never! {
+#Builtin.Role(.QueryFilter) priv __query_filter: fn<T>(query: Query<T>, condition: String, values: [String], predicate: ^^fn(T) -> Bool Err!) -> Query<T> Never! {
     keep: Shared{QueryKeyCell<T, Bool>{
         key: fn(row: T) {
             kept: predicate(row) !! return Err(data_error(DataErrorKind.State, "filter callback failed", "query.filter"))
@@ -1739,7 +1739,7 @@ priv __query_collect: fn<T>(query: Query<T>) -> [T] DataError! {
 }
 
 // A stable sort by the String key, bounded by `max_sort_rows`.
-priv __query_sort_by: fn<T>(query: Query<T>, key: ^^fn(T) -[]> String) -> Query<T> Never! {
+priv __query_sort_by: fn<T>(query: Query<T>, key: ^^fn(T) -[]> String Err!) -> Query<T> Never! {
     key_cell: Shared{QueryKeyCell<T, String>{
         key: fn(row: T) {
             text: key(row) !! return Err(data_error(DataErrorKind.State, "sort key callback failed", "query.sort_by"))
@@ -1847,7 +1847,7 @@ priv query_merge_order: fn(keys: [String], sql_order: Bool, descending: Bool) ->
     order
 }
 
-priv __query_map: fn<T, U>(query: Query<T>, mapper: ^^fn(T) -> U) -> Query<U> Never! {
+priv __query_map: fn<T, U>(query: Query<T>, mapper: ^^fn(T) -> U Err!) -> Query<U> Never! {
     map_cell: Shared{QueryKeyCell<T, U>{
         key: fn(row: T) {
             value: mapper(row) !! return Err(data_error(DataErrorKind.State, "map callback failed", "query.map"))
@@ -1878,7 +1878,7 @@ priv __query_map: fn<T, U>(query: Query<T>, mapper: ^^fn(T) -> U) -> Query<U> Ne
 }
 
 // The first minimum or maximum key in row order; an empty query has none.
-priv query_extreme: fn<T, V: Comparable>(query: Query<T>, key: ^^fn(T) -> V, maximum: Bool) -> Query<V> Never! {
+priv query_extreme: fn<T, V: Comparable>(query: Query<T>, key: ^^fn(T) -> V Err!, maximum: Bool) -> Query<V> Never! {
     step: if maximum { "max" } else { "min" }
     operation: "query.{step}"
     key_operation: operation.copy()
@@ -1992,7 +1992,7 @@ priv query_join: fn<T, U, O>(left: Query<T>, right: Query<U>, join: Shared<Watch
 
 // A join key callback; a key that fails is the query's Decode error, since
 // a query fails only with DataError.
-priv query_join_cell: fn<T>(key: ^^fn(T) -> String, side: String, api: String) -> Shared<QueryKeyCell<T, String>> Never! {
+priv query_join_cell: fn<T>(key: ^^fn(T) -> String Err!, side: String, api: String) -> Shared<QueryKeyCell<T, String>> Never! {
     Shared{QueryKeyCell<T, String>{
         key: fn(row: T) {
             found: key(row) !! return Err(data_error(DataErrorKind.Decode, "{side} join key failed", api))
@@ -2011,7 +2011,7 @@ priv query_join_keys: fn<T>(rows: [T], key: Shared<QueryKeyCell<T, String>>) -> 
     Ok(keys)
 }
 
-priv __query_group_by: fn<T, K: Comparable>(query: Query<T>, key: ^^fn(T) -> K) -> DataGroupedQuery<T, K> Never! {
+priv __query_group_by: fn<T, K: Comparable>(query: Query<T>, key: ^^fn(T) -> K Err!) -> DataGroupedQuery<T, K> Never! {
     DataGroupedQuery<T, K>{
         __query: query,
         __key: Shared{QueryKeyCell<T, K>{
@@ -2089,7 +2089,7 @@ priv __group_count: fn<T, K: Comparable>(grouped: DataGroupedQuery<T, K>) -> Que
 // supplies its own addition to the shared reducer. `mode` is the watch mode
 // of a maintained sum: "recomputed" for a float sum, whose groups a watch
 // adds up again whenever one of their rows changes.
-priv __group_sum: fn<T, K: Comparable, V>(grouped: DataGroupedQuery<T, K>, value: ^^fn(T) -> V, add: ^^fn(V, V) -> V, mode: String) -> Query<Group<K, V>> Never! {
+priv __group_sum: fn<T, K: Comparable, V>(grouped: DataGroupedQuery<T, K>, value: ^^fn(T) -> V Err!, add: ^^fn(V, V) -> V Err!, mode: String) -> Query<Group<K, V>> Never! {
     value_cell: Shared{QueryKeyCell<T, V>{
         key: fn(row: T) {
             found: value(row) !! return Err(data_error(DataErrorKind.State, "group value callback failed", "query.group_by.sum"))
@@ -2199,7 +2199,7 @@ priv group_total: fn<V>(values: [V], add: Shared<QueryAddCell<V>>) -> V DataErro
     __group_sum<T, K, U64>(grouped, value, fn(left: U64, right: U64) { left + right }, "incremental")
 }
 
-priv __group_mean: fn<T, K: Comparable>(grouped: DataGroupedQuery<T, K>, value: ^^fn(T) -> Float) -> Query<Group<K, Float>> Never! {
+priv __group_mean: fn<T, K: Comparable>(grouped: DataGroupedQuery<T, K>, value: ^^fn(T) -> Float Err!) -> Query<Group<K, Float>> Never! {
     value_cell: Shared{QueryKeyCell<T, Float>{
         key: fn(row: T) {
             found: value(row) !! return Err(data_error(DataErrorKind.State, "group value callback failed", "query.group_by.mean"))

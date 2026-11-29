@@ -72,14 +72,14 @@ implements, and one function that admits an implementation.
 
 ```jet
 Shape: trait {
-    area: fn(self) -> Float Never!,
+    area: fn(self) -> Float,
 }
 
 Square: struct {
     side: Float,
 
     impl Shape {
-        area: fn(self) -> Float Never! { self.side * self.side }
+        area: fn(self) -> Float { self.side * self.side }
     }
 }
 ```

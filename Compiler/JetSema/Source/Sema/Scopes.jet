@@ -1074,6 +1074,10 @@ SemaCheckContext: struct {
     // Where E2404's repair edits go: the caller's written `T E!` return and
     // the end of its declaration. None when no fallible return was written.
     failure_repair: SemaFailureRepair?,
+    // Where the repair's contract goes when the enclosing callable writes no
+    // failure contract, so a failure passing up out of it is E2429; -1
+    // otherwise.
+    unwritten_failure_at: Int,
     // The enclosing named callable, for the return verdicts.
     function_name: String,
     // How E0113 names that callable's return type when it is written as a
@@ -1118,8 +1122,8 @@ SemaCheckContext: struct {
     failure_union_cases: [SemaFailureCase]{[SemaFailureCase]{}},
     failure_union_edges: [String]{[String]{}},
     failure_union_general: Bool{false},
-    // #6281 c176: a top-level body whose default `Err` route the union solve
-    // infers (sema_failure_inference_candidate, not the entry `run`). A typed
+    // A top-level body that writes `Err!`, whose route the union solve
+    // infers (sema_failure_inference_candidate). A typed
     // failure it records projects it onto a typed contract and checks it
     // again, so this pass's reports are replaced (sema_failure_recheck_modules).
     failure_union_inferable: Bool{false},
@@ -1823,6 +1827,7 @@ sema_check_context_init: fn() -> SemaCheckContext Never! {
         inferred_failure_carrier: None,
         failure_contract_source: "no declared failure contract",
         failure_repair: None,
+        unwritten_failure_at: -1,
         function_name: "",
         return_alias: None,
         fallback_err_denial: None,
@@ -1972,6 +1977,7 @@ sema_check_context_snapshot: fn(source: SemaCheckContext) -> SemaCheckContext Ne
         callback_return_row: source.callback_return_row,
         failure_contract_source: source.failure_contract_source,
         failure_repair: source.failure_repair,
+        unwritten_failure_at: source.unwritten_failure_at,
         function_name: source.function_name,
         return_alias: source.return_alias,
         fallback_err_denial: source.fallback_err_denial,
@@ -2107,6 +2113,7 @@ SemaCheckContextSaved: struct {
     callback_return_row: Type?,
     failure_contract_source: String,
     failure_repair: SemaFailureRepair?,
+    unwritten_failure_at: Int,
     function_name: String,
     return_alias: String?,
     fallback_err_denial: String?,
@@ -2208,6 +2215,7 @@ sema_check_context_save: fn(context: SemaCheckContext) -> SemaCheckContextMark N
             callback_return_row: context.callback_return_row,
             failure_contract_source: context.failure_contract_source,
             failure_repair: context.failure_repair,
+            unwritten_failure_at: context.unwritten_failure_at,
             function_name: context.function_name,
             return_alias: context.return_alias,
             fallback_err_denial: context.fallback_err_denial,
@@ -2333,6 +2341,7 @@ sema_check_context_rollback: fn(context: ^SemaCheckContext, mark: ^^SemaCheckCon
     context.callback_return_row = saved.callback_return_row.move()
     context.failure_contract_source = saved.failure_contract_source.move()
     context.failure_repair = saved.failure_repair.move()
+    context.unwritten_failure_at = saved.unwritten_failure_at
     context.function_name = saved.function_name.move()
     context.return_alias = saved.return_alias.move()
     context.fallback_err_denial = saved.fallback_err_denial.move()

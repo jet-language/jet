@@ -63,6 +63,7 @@ use jet_foundation.[
     boundary_head_carrier_module,
     symbol_builtin,
     type_identity_equal,
+    type_is_failure_inferred_mark,
     type_is_unit_callable_return,
     type_with_effective_fn_returns,
     core_source_owns_type,
@@ -807,6 +808,31 @@ sema_fn_return_success: fn(value: Type) -> Type Never! {
     value.copy()
 }
 
+// `ty` with every function type inside it as its success-only form, so two
+// types that differ only in whether the functions they hold can fail compare
+// equal (E0638 names that difference).
+sema_type_fn_failure_blind: fn(ty: Type) -> Type Never! {
+    if ty == {
+        .Fn(params, ret, effect_bound, param_contract, call_metadata, return_view_provenance) -> {
+            blind_params: [loop param in params { sema_type_fn_failure_blind(param) }]
+            blind_ret: if ret == .Val(value) { Val(sema_type_fn_failure_blind(sema_fn_return_success(value))) } else { None }
+            Type.Fn{params: blind_params, ret: blind_ret, effect_bound: effect_bound.copy(), param_contract: param_contract.copy(), call_metadata: call_metadata.copy(), return_view_provenance: return_view_provenance.copy()}
+        }
+        .List(inner) -> Type.List{element: sema_type_fn_failure_blind(inner)}
+        .Option(inner) -> Type.Option{inner: sema_type_fn_failure_blind(inner)}
+        .Shared(inner) -> Type.Shared{inner: sema_type_fn_failure_blind(inner)}
+        .Map(key, key_span, value) -> Type.Map{key: sema_type_fn_failure_blind(key), key_span: key_span.copy(), value: sema_type_fn_failure_blind(value)}
+        .FixedList(element, length) -> Type.FixedList{elem: sema_type_fn_failure_blind(element), len: length.copy()}
+        .Result(ok, err) -> Type.Result{ok: sema_type_fn_failure_blind(ok), err: sema_type_fn_failure_blind(err)}
+        .Apply(name, args) -> Type.Apply{name: name, args: [loop arg in args { sema_type_fn_failure_blind(arg) }]}
+        .Union(members) -> Type.Union{members: [loop member in members { sema_type_fn_failure_blind(member) }]}
+        .Tuple(fields) -> Type.Tuple{fields: [loop field in fields { TypeTupleField{name: field.name, ty: sema_type_fn_failure_blind(field.ty)} }]}
+        .Tagged(marker, inner) -> Type.Tagged{marker: marker.copy(), inner: sema_type_fn_failure_blind(inner)}
+        .Case(name, payload) -> Type.Case{name: name, payload: sema_type_fn_failure_blind(payload)}
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> ty.copy()
+    }
+}
+
 // State-free assignment cases. Nominal aliases, trait implementation, and
 // knowledge-loss gates require the module registries owned by the full checker.
 sema_type_assignable: fn(required: Type, offered: Type) -> Bool Never! {
@@ -1150,7 +1176,8 @@ sema_type_alias_cycles_check: fn(graph: ^SemaRegistrationGraph) Never! {
 }
 
 // Whether `name`, written as a type in module row `caller`, names nothing:
-// no primitive, type parameter, associated type, compiler or Core carrier
+// no primitive, type parameter, the mark a written `Err!` leaves for its
+// inferred errors, associated type, compiler or Core carrier
 // the checker types itself, compiler-owned bound trait, Core export, or
 // declared or imported type
 // (#6294). A qualified spelling is judged by its module
@@ -1160,7 +1187,7 @@ sema_type_written_name_unknown: fn(graph: SemaRegistrationGraph, caller: Int, na
     if !graph.complete || caller < 0 || module_is_core(graph.modules[caller].module_identity) {
         return false
     }
-    if name == "" || name.contains(":") || name.contains("$") || generic_names.contains(name) {
+    if name == "" || name.contains(":") || name.contains("$") || generic_names.contains(name) || type_is_failure_inferred_mark(Type.Named{name: name}) {
         return false
     }
     if name.split_once(".") == .Val(qualified) {

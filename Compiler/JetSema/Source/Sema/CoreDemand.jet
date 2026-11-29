@@ -50,6 +50,7 @@ use jet_foundation.[
     Diagnostic,
     Expr,
     FnBody,
+    failure_into_err_node,
     Func,
     NamedSpan,
     Stmt,
@@ -345,7 +346,7 @@ sema_core_demand_names_new: fn() -> SemaCoreDemandNames Never! {
 // before the next one and gives the comptime functions the landing adds that
 // next round (jet_driver_land_local_values), so the full recheck, which reads
 // every value and function from the start, demands in the same order.
-sema_core_demand_waves: fn(owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], checked_types: [TTypeDef], host_hooks: SemaHostHookAccess?, threads: CompilerThreads, trace_sink: CompilerTraceSink?, tally: ^SemaCoreDemandTally, carried: ^[SemaPassFacts], modules: ^[SemaGraphModuleResult]) -> SemaRegistrationGraph {
+sema_core_demand_waves: fn(owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], checked_types: [TTypeDef], host_hooks: SemaHostHookAccess?, threads: CompilerThreads, trace_sink: CompilerTraceSink?, tally: ^SemaCoreDemandTally, carried: ^[SemaPassFacts], modules: ^[SemaGraphModuleResult]) -> SemaRegistrationGraph Err! {
     ^graph: owned.move()
     round: tally.rounds
     tally.rounds += 1
@@ -535,7 +536,7 @@ sema_core_text_count: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModule
 // wave is the graph's core_wave_rows, in the modules `first_affected`; each
 // later one is what the bodies before it name (sema_core_demand_named). The
 // pass ends when a wave names nothing new, with core_wave_rows empty.
-sema_core_demand_pass: fn(owned: ^^SemaRegistrationGraph, first_affected: ^^[Int], values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], checked_types: [TTypeDef], host_hooks: SemaHostHookAccess?, threads: CompilerThreads, trace_sink: CompilerTraceSink?, tally: ^SemaCoreDemandTally, carried: ^[SemaPassFacts], modules: ^[SemaGraphModuleResult]) -> SemaRegistrationGraph {
+sema_core_demand_pass: fn(owned: ^^SemaRegistrationGraph, first_affected: ^^[Int], values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], checked_types: [TTypeDef], host_hooks: SemaHostHookAccess?, threads: CompilerThreads, trace_sink: CompilerTraceSink?, tally: ^SemaCoreDemandTally, carried: ^[SemaPassFacts], modules: ^[SemaGraphModuleResult]) -> SemaRegistrationGraph Err! {
     graph: owned.move()
     ^size: sema_core_wave_size(graph.core_wave_rows)
     shared_state: sema_finalize_pass_open(graph, values, checked_types, threads, trace_sink, ^carried)
@@ -1610,9 +1611,12 @@ sema_core_demand_body_names: fn(function: FnBody, decls: DeclTable, symbols: Sym
 
 // The names checked body `function` holds that may name a function, into
 // `reads` in tree node order. A body's own id names no Core body, so it adds
-// no name.
+// no name. A read of a failure value as `Err` names its conversion routine.
 sema_core_demand_body_reads: fn(function: FnBody, reads: ^SemaCoreDemandReads) Never! {
     loop idx in 0..<function.tree.nodes.len() {
+        if failure_into_err_node(function.tree, function.tree.nodes[idx].kind) == .Val(read) {
+            reads.names.push(SemaCoreDemandRead{decl: None, symbol: None, conversion: [String]{read.key}})
+        }
         sema_core_demand_expr_reads(function.tree.nodes[idx], ^reads)
     }
 }

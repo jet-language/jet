@@ -487,7 +487,7 @@ jet_cli_repl_options: fn(session: JetCLIReplSession) -> BuildOptions Never! {
     options
 }
 
-jet_cli_repl_check: fn(session: JetCLIReplSession, source: String, input_start: Int) -> JetCLIReplChecked {
+jet_cli_repl_check: fn(session: JetCLIReplSession, source: String, input_start: Int) -> JetCLIReplChecked Err! {
     repl_files.write(session.anchor, source) !! return JetCLIReplChecked.Refused{report: jet_cli_repl_unwritable(session, "{err}")}
     prepared: jet_cli_prepare_overlays(session.anchor, session.anchor, [JetDriverSourceDocument]{JetDriverSourceDocument{path: session.anchor, source: source}}, session.color, None, JetDriverCompileMode.Program)
     compiled: jet_cli_compile_executable(prepared, None, jet_cli_repl_options(session), None, None, session.color)!
@@ -519,7 +519,7 @@ jet_cli_repl_checked: fn(session: JetCLIReplSession, result: JetDriverCompileRes
 // `gate` the session's authority gate then names or refuses the effects the
 // program needs (jet_cli_repl_refusal); every program also passes the
 // authority check a run makes.
-jet_cli_repl_build: fn(session: ^JetCLIReplSession, program: JetCLIReplSource, input_start: Int, gate: Bool) -> JetCLIReplChecked {
+jet_cli_repl_build: fn(session: ^JetCLIReplSession, program: JetCLIReplSource, input_start: Int, gate: Bool) -> JetCLIReplChecked Err! {
     repl_files.write(session.anchor, program.text) !! return JetCLIReplChecked.Refused{report: jet_cli_repl_unwritable(session, "{err}")}
     prepared: jet_cli_prepare_overlays(session.anchor, session.anchor, [JetDriverSourceDocument]{JetDriverSourceDocument{path: session.anchor, source: program.text}}, session.color, None, JetDriverCompileMode.Program)
     options: jet_cli_repl_options(session)
@@ -1093,7 +1093,7 @@ jet_cli_repl_is_string: fn(ty: Type?) -> Bool Never! {
 // the statements bind. An echo binds the last statement, the one after the
 // last line break or `;` the parser ends a statement at, so `a(); b` echoes
 // `b`.
-jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, tables: ASTTables, body: [StmtNode], suppress: Bool, echo: Bool, check_source: String) -> JetCLIReplTurnResult {
+jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, tables: ASTTables, body: [StmtNode], suppress: Bool, echo: Bool, check_source: String) -> JetCLIReplTurnResult Err! {
     echo_name: "jet_repl_echo_{session.nonce}_{session.step}"
     starts: statement_starts(lex(check_source.bytes()).tokens)
     last: starts[starts.len() - 1]
@@ -1248,17 +1248,17 @@ jet_cli_repl_recover_lost_bindings: fn(session: ^JetCLIReplSession) -> String {
 }
 
 // One accepted item: checked with the session's items.
-jet_cli_repl_item: fn(session: ^JetCLIReplSession, text: String, source: String) {
+jet_cli_repl_item: fn(session: ^JetCLIReplSession, text: String, source: String) Err! {
     checking: jet_cli_repl_source(session, "", source, false, false, "", [JetCLIReplReport]{}, [String]{})
     jet_cli_repl_declaration(^session, text, checking.text, checking.item_at, source, false)!
 }
 
-jet_cli_repl_import: fn(session: ^JetCLIReplSession, text: String, source: String) {
+jet_cli_repl_import: fn(session: ^JetCLIReplSession, text: String, source: String) Err! {
     checking: jet_cli_repl_source(session, source, "", false, false, "", [JetCLIReplReport]{}, [String]{})
     jet_cli_repl_declaration(^session, text, checking.text, checking.import_at, source, true)!
 }
 
-jet_cli_repl_declaration: fn(session: ^JetCLIReplSession, text: String, program: String, input_start: Int, source: String, import: Bool) {
+jet_cli_repl_declaration: fn(session: ^JetCLIReplSession, text: String, program: String, input_start: Int, source: String, import: Bool) Err! {
     checked: jet_cli_repl_check(session, program, input_start)!
     kind: if import { JET_CLI_REPL_KIND_IMPORT } else { JET_CLI_REPL_KIND_ITEM }
     if checked == {
@@ -1281,7 +1281,7 @@ jet_cli_repl_declaration: fn(session: ^JetCLIReplSession, text: String, program:
 }
 
 // `execute_line`: one submitted input. False when the session ends.
-jet_cli_repl_line: fn(session: ^JetCLIReplSession, text: String) -> Bool {
+jet_cli_repl_line: fn(session: ^JetCLIReplSession, text: String) -> Bool Err! {
     session.step += 1
     jet_cli_repl_note_print(^session, text)
     classified: repl_classify(text, session.step)
@@ -1303,7 +1303,7 @@ jet_cli_repl_line: fn(session: ^JetCLIReplSession, text: String) -> Bool {
     !session.exit_requested
 }
 
-jet_cli_repl_turn: fn(session: ^JetCLIReplSession, text: String, tables: ASTTables, body: [StmtNode], suppress: Bool, echo: Bool, check_source: String) {
+jet_cli_repl_turn: fn(session: ^JetCLIReplSession, text: String, tables: ASTTables, body: [StmtNode], suppress: Bool, echo: Bool, check_source: String) Err! {
     session.last_turn_effects = false
     result: jet_cli_repl_stmts(^session, tables, body, suppress, echo, check_source)!
     if result == {
@@ -1355,7 +1355,7 @@ jet_cli_repl_functions: fn(items: [String]) -> [String] {
 
 // `run_session_program`: the session's statements (or its own `run`) as one
 // program, outside the turn loop. Its problems are named as a run names them.
-jet_cli_repl_run_program: fn(session: ^JetCLIReplSession, statements: String) -> String {
+jet_cli_repl_run_program: fn(session: ^JetCLIReplSession, statements: String) -> String Err! {
     // The replayed statements bind the session's `^` names.
     ^held_names: [String]{}
     if statements != "run()" {
@@ -1382,7 +1382,7 @@ jet_cli_repl_ran_program: fn(session: ^JetCLIReplSession, binary: String) -> Str
     }
 }
 
-jet_cli_repl_load: fn(session: ^JetCLIReplSession, path: String, run_entry: Bool) {
+jet_cli_repl_load: fn(session: ^JetCLIReplSession, path: String, run_entry: Bool) Err! {
     source: repl_files.read(path) !! {
         jet_cli_repl_err("Error: couldn't read `{path}`: {err}\n")
         return
@@ -1610,7 +1610,7 @@ jet_cli_repl_clone_strings: fn(items: [String]) -> [String] Never! {
 
 // Re-executes one turn during replay without appending a duplicate turn entry.
 // Returns true on success (updating `session.turns[index]`).
-jet_cli_repl_replay_one: fn(session: ^JetCLIReplSession, index: Int, source: String, emit: Bool) -> Bool {
+jet_cli_repl_replay_one: fn(session: ^JetCLIReplSession, index: Int, source: String, emit: Bool) -> Bool Err! {
     session.step += 1
     classified: repl_classify(source, session.step)
     if classified == {
@@ -1700,7 +1700,7 @@ jet_cli_repl_replay_one: fn(session: ^JetCLIReplSession, index: Int, source: Str
 // `edited_source`) and downstream turns. When a downstream turn is effectful,
 // `ask_effect` receives its 1-based id and returns true to run or false to
 // skip and mark that turn and all later turns stale.
-jet_cli_repl_replay_from: fn(session: ^JetCLIReplSession, target_index: Int, edited_source: String, ask_effect: fn(^JetCLIReplSession, Int) -> Bool) {
+jet_cli_repl_replay_from: fn(session: ^JetCLIReplSession, target_index: Int, edited_source: String, ask_effect: fn(^JetCLIReplSession, Int) -> Bool Err!) Err! {
     if target_index < 0 || target_index >= session.turns.len() { return }
     replacement: if edited_source.trim() == "" { "{session.turns[target_index].source}" } else { "{edited_source}" }
     session.turns[target_index].source = replacement
@@ -1745,7 +1745,7 @@ jet_cli_repl_replay_from: fn(session: ^JetCLIReplSession, target_index: Int, edi
     }
 }
 
-jet_cli_repl_rerun_cooked: fn(session: ^JetCLIReplSession, argument: String?) {
+jet_cli_repl_rerun_cooked: fn(session: ^JetCLIReplSession, argument: String?) Err! {
     index: jet_cli_repl_turn_index(session, argument) ?? return
     original: "{session.turns[index].source}"
     jet_cli_repl_write_out(session, "Edit turn {index + 1} [{original}]: ")
@@ -1762,7 +1762,7 @@ jet_cli_repl_rerun_cooked: fn(session: ^JetCLIReplSession, argument: String?) {
     })!
 }
 
-jet_cli_repl_meta: fn(session: ^JetCLIReplSession, command: String, argument: String?) -> Bool {
+jet_cli_repl_meta: fn(session: ^JetCLIReplSession, command: String, argument: String?) -> Bool Err! {
     if command == {
         "quit" | "q" | "exit" -> {
             jet_cli_repl_write_out(session, "Bye\n")
@@ -1892,7 +1892,7 @@ jet_cli_repl_no_session: fn(color: Bool) -> JetDriverVerbOutput Never! {
 // `jet repl [file.jet] [--project <dir>]`: enters raw TTY interactive mode
 // when stdin and stdout are terminals; falls back to the cooked line loop
 // otherwise.
-jet_cli_repl: fn(project: String?, preload: String?, options: JetCLIReplOptions, color: Bool) -> JetDriverVerbOutput {
+jet_cli_repl: fn(project: String?, preload: String?, options: JetCLIReplOptions, color: Bool) -> JetDriverVerbOutput Err! {
     effective_color: jet_cli_repl_resolve_color(
         options.color_mode,
         color,
@@ -1993,7 +1993,7 @@ jet_cli_repl_eval_json: fn(shown: String, ty: Type?) -> JetCLIStatusValue {
 
 // `jet eval <expression>` (`run_eval_expression`, `eval_once`): one REPL turn
 // with no granted authority.
-jet_cli_eval_expression: fn(source: String, color: Bool, json: Bool) -> JetDriverVerbOutput {
+jet_cli_eval_expression: fn(source: String, color: Bool, json: Bool) -> JetDriverVerbOutput Err! {
     ^session: jet_cli_repl_session(None, JetCLIReplOptions{}, color) ?? return jet_cli_repl_no_session(color)
     session.step = 1
     trimmed: source.trim()

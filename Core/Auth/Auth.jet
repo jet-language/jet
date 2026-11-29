@@ -791,7 +791,7 @@ priv OAuthConfig: struct {
 }
 
 /// A fresh session: opaque `sess-<64 hex>` id and the one cookie shape.
-priv new_session: fn(user_id: String, now_ms: Int, ttl_ms: Int) -[Rand]> Session {
+priv new_session: fn(user_id: String, now_ms: Int, ttl_ms: Int) -[Rand]> Session Err! {
     expires_at: expiry(now_ms, ttl_ms)!
     id: opaque_token("sess")!
     Ok(Session{id: id, user_id: user_id, cookie: session_cookie_mint(id), expires_at: expires_at})
@@ -807,14 +807,14 @@ priv session_cookie_mint: fn(id: String) -> String Never! {
     "jet_session={id}; HttpOnly; Secure; SameSite=Lax; Path=/"
 }
 
-priv opaque_token: fn(prefix: String) -[Rand]> String {
+priv opaque_token: fn(prefix: String) -[Rand]> String Err! {
     hex: random.token_hex(32) !! return Err("cryptographic entropy is unavailable")
     Ok("{prefix}-{hex}")
 }
 
 /// `now_ms + ttl_ms` in the signed 64-bit millisecond range; the lifetime
 /// must be positive.
-priv expiry: fn(now_ms: Int, ttl_ms: Int) -> Int {
+priv expiry: fn(now_ms: Int, ttl_ms: Int) -> Int Err! {
     if ttl_ms <= 0 { return Err("auth lifetime must be positive") }
     checked_i64(now_ms + ttl_ms) ?? return Err("auth lifetime is out of range")
 }
@@ -964,7 +964,7 @@ priv is_alnum: fn(n: Int) -> Bool Never! {
 /// Provider secret and expected issuer/audience from the environment:
 /// `JET_OAUTH_<PROVIDER>_SECRET` (at least 32 bytes) is required; issuer and
 /// audience default to the provider name.
-priv oauth_config: fn(provider: String) -[Env]> OAuthConfig {
+priv oauth_config: fn(provider: String) -[Env]> OAuthConfig Err! {
     raw: provider.bytes()
     if raw.len() == 0 || raw.len() > 64 { return Err("OAuth provider is invalid") }
     ^upper: [U8]{}
@@ -986,7 +986,7 @@ priv oauth_config: fn(provider: String) -[Env]> OAuthConfig {
 
 /// Verify an HS256 provider assertion bound to the stored state nonce and
 /// return its subject.
-priv oauth_verify: fn(nonce: String, assertion: String, now_ms: Int, config: OAuthConfig) -> String {
+priv oauth_verify: fn(nonce: String, assertion: String, now_ms: Int, config: OAuthConfig) -> String Err! {
     if assertion.bytes().len() > 65536 { return Err("OAuth assertion is too large") }
     parts: split_dot(assertion)
     if parts.len() != 3 || parts[0].len() == 0 || parts[1].len() == 0 || parts[2].len() == 0 {
@@ -1026,7 +1026,7 @@ priv oauth_verify: fn(nonce: String, assertion: String, now_ms: Int, config: OAu
     Ok(subject)
 }
 
-priv oauth_b64: fn(text: String) -> [U8] {
+priv oauth_b64: fn(text: String) -> [U8] Err! {
     raw: text.bytes()
     if raw.len() == 0 || raw.len() > 16384 || raw.len() %% 4 == 1 {
         return Err("OAuth assertion encoding is invalid")
@@ -1067,7 +1067,7 @@ priv JSONText: struct {
     next: Int,
 }
 
-priv oauth_claims: fn(text: String) -> OAuthClaims {
+priv oauth_claims: fn(text: String) -> OAuthClaims Err! {
     raw: text.bytes()
     if raw.len() > 32768 { return Err("OAuth assertion payload is too large") }
     ^claims: OAuthClaims{alg: None, nonce: None, iss: None, aud: None, sub: None, exp: None, iat: None}

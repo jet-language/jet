@@ -1,0 +1,69 @@
+// `Err!` on a body infers the set of failures it can leave. A handler's
+// `err` keeps that precise set for a pattern table, and reads as the default
+// `Err` wherever one is expected: a field only `Err` has, or an `Err`
+// argument. Each member passes through its own conversion into `Err`, the
+// declared `impl Err.From(…)` or the Prelude's.
+#Error
+StoreErr: enum {
+    Missing,
+    Locked(String),
+}
+
+impl Err.From(StoreErr) {
+    from: fn(error: StoreErr) -> Err {
+        return Err("store unavailable", code: "E_STORE")
+    }
+}
+
+#Error
+QuotaErr: enum {
+    Exceeded(Int),
+
+    impl Display {
+        display: fn(self) -> String {
+            if self == {
+                .Exceeded(limit) -> "quota of {limit} exceeded"
+            }
+        }
+    }
+}
+
+read_store: fn(key: String) -> Int StoreErr! {
+    if key == "" { return Err(StoreErr.Missing) }
+    if key == "locked" { return Err(StoreErr.Locked(key)) }
+    key.len()
+}
+
+charge: fn(amount: Int) -> Int QuotaErr! {
+    if amount > 10 { return Err(QuotaErr.Exceeded(10)) }
+    amount
+}
+
+// Infers `StoreErr | QuotaErr`.
+reserve: fn(key: String) -> Int Err! {
+    size: read_store(key)!
+    charge(size)!
+}
+
+summary: fn(error: Err) -> String { "{error.message} [{error.code ?? "no code"}]" }
+
+attempt: fn(key: String) {
+    value: reserve(key) !! {
+        kind: if err == {
+            .Missing -> "missing"
+            .Locked(name) -> "locked {name}"
+            .Exceeded(limit) -> "over {limit}"
+        }
+        print("{kind}: {err.message}")
+        print("  as Err: {summary(err)}")
+        0
+    }
+    print("{key}: {value}")
+}
+
+run: fn() {
+    attempt("abc")
+    attempt("")
+    attempt("locked")
+    attempt("a much longer key")
+}

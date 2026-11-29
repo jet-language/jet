@@ -681,7 +681,7 @@ jfmt_write_verbatim_marker_lines: fn(f: ^JetFmt, start: Int, end: Int, markers: 
 
 jfmt_fmt_item: fn(f: ^JetFmt, item: Item) {
     if item == {
-        .Func(value) -> { jfmt_fmt_func(^f, value) }
+        .Func(value) -> { jfmt_fmt_func(^f, value, value.name == "run" && value.external_type == None) }
         .Struct(value) -> { jfmt_fmt_struct(^f, value) }
         .Enum(value) -> { jfmt_fmt_enum(^f, value) }
         .Impl(i) -> {
@@ -1346,7 +1346,8 @@ jfmt_fmt_trait: fn(f: ^JetFmt, t: TraitDef) {
         param_source: jfmt_source_list_span_after(f, m.name_span.end, JFMT_DELIM_PAREN)
         jfmt_fmt_param_list(^f, m.params, param_source)
         jfmt_write(^f, ")")
-        unit_fallible: if m.return_type == .Val(ret) { jfmt_is_unit_fallible_type(ret) } else { false }
+        method_result: jfmt_callable_result(m.return_type)
+        unit_fallible: if method_result == .Val(ret) { jfmt_is_unit_fallible_type(ret) } else { false }
         if {
             m.declared_effects == .Val(effects) -> {
                 source: jfmt_source_effect_row_span_after(f, m.name_span.end)
@@ -1361,8 +1362,8 @@ jfmt_fmt_trait: fn(f: ^JetFmt, t: TraitDef) {
                 jfmt_write(^f, "]>")
             }
         }
-        if unit_fallible && m.return_type == .Val(ret) { jfmt_fmt_unit_fallible_return(^f, ret) }
-        if !unit_fallible && m.return_type == .Val(ret) {
+        if unit_fallible && method_result == .Val(ret) { jfmt_fmt_unit_fallible_return(^f, ret) }
+        if !unit_fallible && method_result == .Val(ret) {
             if {
                 m.declared_effects != None || m.is_pure -> {
                     jfmt_write(^f, " ")
@@ -1840,7 +1841,7 @@ jfmt_fmt_impl_body: fn(f: ^JetFmt, assoc_types: [NamedType], constants: [ImplCon
             else -> {
                 method: methods[member.index]
                 jfmt_emit_leading_declaration(^f, method.name_span.start)
-                jfmt_fmt_func(^f, method)
+                jfmt_fmt_func(^f, method, false)
             }
         }
     }
@@ -1893,7 +1894,8 @@ jfmt_fmt_callable_markers: fn(f: ^JetFmt, markers: [Marker]) {
     }
 }
 
-jfmt_fmt_func: fn(f: ^JetFmt, func: Func) {
+// `entry`: a top-level `run`, which may be the program entry.
+jfmt_fmt_func: fn(f: ^JetFmt, func: Func, entry: Bool) {
     jfmt_fmt_callable_markers(^f, func.markers)
     // (card #2789), respelled by preserve
     // the build-time callable mark on capability constructors. It sits after
@@ -1938,7 +1940,11 @@ jfmt_fmt_func: fn(f: ^JetFmt, func: Func) {
         jfmt_fmt_param_list(^f, func.params, param_source)
     }
     jfmt_write(^f, ")")
-    unit_fallible: if func.return_type == .Val(ret) { jfmt_is_unit_fallible_type(ret) } else { false }
+    // The program entry's `run` that writes no contract keeps the `Err`
+    // route, so a top-level `run` keeps the `Never!` it writes; on any other
+    // function `Never!` is the default and is not written.
+    result: if entry { func.return_type.copy() } else { jfmt_callable_result(func.return_type) }
+    unit_fallible: if result == .Val(ret) { jfmt_is_unit_fallible_type(ret) } else { false }
     has_effect_row: func.declared_effects != None || func.effect_via != None || func.is_pure
     if has_effect_row {
         if {
@@ -1963,16 +1969,16 @@ jfmt_fmt_func: fn(f: ^JetFmt, func: Func) {
             jfmt_write(^f, via.name)
             jfmt_write(^f, "]>")
         }
-        if !unit_fallible && func.return_type == .Val(ret) {
+        if !unit_fallible && result == .Val(ret) {
             jfmt_write(^f, " ")
             jfmt_fmt_type_at(^f, ret, func.return_type_span)
         }
-    } else if !unit_fallible && func.return_type == .Val(ret) {
+    } else if !unit_fallible && result == .Val(ret) {
         jfmt_write(^f, " -> ")
         jfmt_fmt_type_at(^f, ret, func.return_type_span)
     }
     // The unit error contract follows the effect row.
-    if unit_fallible && func.return_type == .Val(ret) { jfmt_fmt_unit_fallible_return(^f, ret) }
+    if unit_fallible && result == .Val(ret) { jfmt_fmt_unit_fallible_return(^f, ret) }
     if func.declared_return_view_provenance == .Val(map) {
         jfmt_fmt_declared_return_view_from(^f, map, func.params)
     }
@@ -2339,7 +2345,7 @@ jfmt_fmt_type_body_member: fn(f: ^JetFmt, member: JetFmtMember, body: JetFmtType
         member.kind == JFMT_MEMBER_METHOD -> {
             method: body.methods[member.index]
             jfmt_emit_leading_declaration(^f, method.name_span.start)
-            jfmt_fmt_func(^f, method)
+            jfmt_fmt_func(^f, method, false)
         }
         member.kind == JFMT_MEMBER_VALIDATE -> {
             jfmt_emit_leading(^f, member.start)
@@ -2439,7 +2445,7 @@ jfmt_fmt_marker_impl: fn(f: ^JetFmt, declaration: MarkerDecl, impls: [TraitImplB
             jfmt_newline(^f)
         }
         jfmt_emit_leading(^f, methods[index].span.start)
-        jfmt_fmt_func(^f, methods[index])
+        jfmt_fmt_func(^f, methods[index], false)
         rows += 1
     }
     if check == .Val(index) {

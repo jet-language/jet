@@ -82,19 +82,24 @@ FailureContract: enum {
     Inferred(success: Type, error: Type),
 }
 
-// #3708: no contract was written and sema proved the failure set empty;
-// the `ProvenUnreachable` carrier with inferred provenance.
-// No contract was written and sema inferred the
-// typed failures (one member or their union) that reach the function.
+// A `Default` contract is a written `Err!` on a function with a Jet body
+// (`-> T Err!`, unit `fn(…) Err!`): sema infers the failures the body lets
+// escape, and checks the body against `Err` until it has. A return that
+// writes no contract permits no errors (`ProvenUnreachable`), as a written
+// `Never!` does.
+// No contract was solved yet: sema proved the inferred failure set empty
+// (`InferredNever`), or inferred the typed failures (one member or their
+// union) that reach the function (`Inferred`).
 
 // The contract a written return type declares.
 failure_contract_from_return_type: fn(return_type: Type?) -> FailureContract Never! {
-    declared: return_type ?? return FailureContract.Default{success: Type.Named{name: "Unit"}, error: Type.Named{name: "Err"}}
+    declared: return_type ?? return FailureContract.ProvenUnreachable{success: Type.Named{name: "Unit"}}
     if declared == {
         .Named(name) -> {
             if name == "Never" { return FailureContract.DeclaredNever }
         }
         .Result(ok, err) -> {
+            if type_is_failure_inferred_mark(err) { return FailureContract.Default{success: ok, error: Type.Named{name: "Err"}} }
             if err == .Named(name) && name == "Never" {
                 return FailureContract.ProvenUnreachable{success: ok}
             }
@@ -103,16 +108,16 @@ failure_contract_from_return_type: fn(return_type: Type?) -> FailureContract Nev
         .Option(success) -> return FailureContract.Optional{success: success}
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
-    FailureContract.Default{success: declared, error: Type.Named{name: "Err"}}
+    FailureContract.ProvenUnreachable{success: declared}
 }
 
-// Sema projects a solved contract onto the declaration with no written span, so
-// a span-less `T Never!` is the inferred-empty set and a span-less typed error
-// is an inferred union. The defaulted `run` keeps its span-less `Err!` as an
-// explicit contract.
+// Sema projects a solved contract onto a declaration whose body wrote
+// `Err!`, as a result with no written span: a span-less `T Never!` is the
+// inferred-empty set and a span-less typed error is an inferred union. The
+// program entry keeps its span-less `Err!` as an explicit contract.
 failure_contract_of_function: fn(return_type: Type?, return_type_span: Span?) -> FailureContract Never! {
     contract: failure_contract_from_return_type(return_type)
-    if return_type_span != None { return contract }
+    if return_type_span != None || !(return_type == .Val(.Result(_, _))) { return contract }
     if contract == {
         .ProvenUnreachable(success) -> return FailureContract.InferredNever{success: success}
         .Explicit(success, error) -> {
@@ -136,9 +141,9 @@ failure_contract_effective_type: fn(contract: FailureContract) -> Type Never! {
 }
 
 // The contract a reader is shown: the one the declaration wrote. Sema projects
-// a solved contract onto a declaration that wrote none (InferredNever,
-// Inferred); that declaration still has the implicit default `Err`, so tools
-// show the default and never the solved set.
+// a solved contract onto a declaration whose body wrote `Err!`
+// (InferredNever, Inferred); that declaration still shows its `Err!`, never
+// the solved set.
 failure_contract_written: fn(contract: FailureContract) -> FailureContract Never! {
     if contract == {
         .InferredNever(success) | .Inferred(success, _) -> FailureContract.Default{success: success, error: Type.Named{name: "Err"}}
@@ -147,39 +152,45 @@ failure_contract_written: fn(contract: FailureContract) -> FailureContract Never
     }
 }
 
-// The failure route tools render for a callable (failure_contract_written).
+// The failure route tools render for a callable (failure_contract_written):
+// a written `Err!` as written.
 failure_contract_shown_type: fn(contract: FailureContract) -> Type Never! {
-    failure_contract_effective_type(failure_contract_written(contract))
+    written: failure_contract_written(contract)
+    if written == .Default(success, _) { return Type.Result{ok: success, err: type_failure_inferred_mark()} }
+    failure_contract_effective_type(written)
 }
 
 // The name of the failure contract tools show for a callable: its shown
 // route (failure_contract_shown_type) with the error always spelled. A
-// signature's `-> Int` leaves the implicit default `Err` unwritten, but its
-// contract is `Int Err!`, as a unit one's is `Err!`.
+// signature's `-> Int` writes no contract, but its contract is `Int Never!`,
+// as a unit one's is `Never!`.
 failure_contract_shown_name: fn(contract: FailureContract) -> String Never! {
     type_failure_name(failure_contract_shown_type(contract))
 }
 
 // The return a signature shows: the failure route the callable gives its
-// callers, as Jet writes it (type_name leaves the implicit default `Err`
-// unwritten), so a contract sema inferred shows the set it solved, its
-// types named as the source names them. A unit-success implicit default
-// writes no return type: None.
+// callers, as Jet writes it (type_name leaves a contract that permits no
+// errors unwritten), so a contract sema inferred shows the set it solved,
+// its types named as the source names them. A unit-success return that
+// permits no errors writes no return type: None.
 failure_contract_signature_return: fn(contract: FailureContract) -> Type? Never! {
-    if contract == .Default(success, _) && success == (Type.Named{name: "Unit"}) { return None }
+    if contract == .ProvenUnreachable(success) && success == (Type.Named{name: "Unit"}) { return None }
     Val(type_identity_unqualified_nominals(failure_contract_effective_type(contract)))
 }
 
 #Test("a signature's return writes the failure its callers get") {
     written: Val(Span{start: 0, end: 1})
-    assert(failure_contract_signature_return(failure_contract_of_function(None, None)) == None, "a unit implicit default writes no return")
+    assert(failure_contract_signature_return(failure_contract_of_function(None, None)) == None, "a unit return that permits no errors writes no return")
     shown: fn(contract: FailureContract) -> String { type_name(failure_contract_signature_return(contract) ?? panic("no return")) }
     assert_eq(shown(failure_contract_of_function(Val(Type.Int), written)), "Int")
     assert_eq(shown(failure_contract_of_function(Val(Type.Result{ok: Type.Int, err: Type.Named{name: "Bad"}}), written)), "Int Bad!")
-    // Sema solved these contracts for declarations that wrote none.
+    assert_eq(shown(failure_contract_of_function(Val(Type.Result{ok: Type.Int, err: type_failure_inferred_mark()}), written)), "Int Err!")
+    // Sema solved these contracts for declarations whose bodies wrote `Err!`.
     assert_eq(shown(failure_contract_of_function(Val(Type.Result{ok: Type.Int, err: Type.Named{name: "module:3:app:src/geo.jet.Bad"}}), None)), "Int Bad!")
     assert_eq(shown(failure_contract_of_function(Val(Type.Result{ok: Type.Named{name: "Unit"}, err: Type.Named{name: "Bad"}}), None)), "Bad!")
-    assert_eq(shown(failure_contract_of_function(Val(Type.Result{ok: Type.Int, err: Type.Named{name: "Never"}}), None)), "Int Never!")
+    assert_eq(shown(failure_contract_of_function(Val(Type.Result{ok: Type.Int, err: Type.Named{name: "Never"}}), None)), "Int")
+    assert_eq(failure_contract_shown_name(failure_contract_of_function(Val(Type.Result{ok: Type.Int, err: Type.Named{name: "Never"}}), None)), "Int Err!")
+    assert_eq(failure_contract_shown_name(failure_contract_of_function(Val(Type.Int), written)), "Int Never!")
 }
 
 // Stable tooling projection of where the shown failure route came from;
@@ -187,13 +198,13 @@ failure_contract_signature_return: fn(contract: FailureContract) -> Type? Never!
 // Error contracts render in the suffix form only.
 failure_contract_source: fn(contract: FailureContract) -> String Never! {
     if failure_contract_written(contract) == {
-        .Default(_, _) -> "implicit default Err!"
+        .Default(_, _) -> "inferred Err!"
         .Optional(_) -> "optional success"
         .Explicit(_, error) -> "explicit {type_marked_name(error)}!"
         .Converted(_, source, target) -> "converted {type_name(source)} -> {type_name(target)}"
         .DeclaredNever -> "declared Never return"
-        .ProvenUnreachable(_) -> "explicit Never! (proven unreachable)"
-        .InferredNever(_) | .Inferred(_, _) -> "implicit default Err!"
+        .ProvenUnreachable(_) -> "no errors"
+        .InferredNever(_) | .Inferred(_, _) -> "inferred Err!"
     }
 }
 

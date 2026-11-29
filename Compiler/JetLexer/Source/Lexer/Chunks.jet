@@ -93,17 +93,17 @@ LexerChunkOutput: struct {
     literal_base: Int,
 }
 
-lex_threads: fn(source: [U8], threads: CompilerThreads) -> LexedThreads {
+lex_threads: fn(source: [U8], threads: CompilerThreads) -> LexedThreads Err! {
     lex_with_terminators_threads(source, false, false, threads)!
 }
 
-lex_generated_threads: fn(source: [U8], threads: CompilerThreads) -> LexedThreads {
+lex_generated_threads: fn(source: [U8], threads: CompilerThreads) -> LexedThreads Err! {
     lex_with_terminators_threads(source, false, true, threads)!
 }
 
 // Lexes `source` into verified per-chunk `LexedChunk`s without flattening
 // tokens or merging `TokenTables`.
-lex_chunks_threads: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool, threads: CompilerThreads) -> LexedChunks {
+lex_chunks_threads: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool, threads: CompilerThreads) -> LexedChunks Err! {
     outputs: lexer_lex_source_chunks(source, config_surface, allow_reserved_identifiers, threads)!
     ^has_fences: false
     ^chunks: [LexedChunk]{}
@@ -244,7 +244,7 @@ lexer_chunk_cut: fn(source: [U8], target: Int) -> Int Never! {
 
 // Computes verified per-chunk lex outputs for `source`, using contiguous-run
 // merge fallback on any unproven chunk so all unaffected chunks stay untouched.
-lexer_lex_source_chunks: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool, threads: CompilerThreads) -> [LexerChunkOutput] {
+lexer_lex_source_chunks: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool, threads: CompilerThreads) -> [LexerChunkOutput] Err! {
     workers: compiler_threads_admit(threads, source.len(), source.len(), LEXER_CHUNK_MIN_BYTES, LEXER_CHUNK_MIN_BYTES * LEXER_CHUNK_SCRATCH_PER_SOURCE_BYTE, 0)
     if workers <= 1 {
         return [LexerChunkOutput]{lexer_lex_chunk_range(source, config_surface, allow_reserved_identifiers, 0, source.len())}
@@ -334,7 +334,7 @@ lexer_lex_source_chunks: fn(source: [U8], config_surface: Bool, allow_reserved_i
 }
 
 // lex_with_terminators on the admitted compiler threads.
-lex_with_terminators_threads: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool, threads: CompilerThreads) -> LexedThreads {
+lex_with_terminators_threads: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool, threads: CompilerThreads) -> LexedThreads Err! {
     ^chunks: lexer_lex_source_chunks(source, config_surface, allow_reserved_identifiers, threads)!
     if chunks.len() == 1 && chunks.pop() == .Val(popped) {
         ^only: popped
@@ -419,7 +419,7 @@ lexer_chunk_part_take: fn(part: Shared<LexerChunkPart>) -> LexerChunkOutput {
 
 // Lexes `parts[from..]`, one task per part and the last part on this
 // thread; `source` is read-borrowed across the `task.group` with zero copy.
-lexer_lex_chunk_parts: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool, parts: [Shared<LexerChunkPart>], from: Int) -> Int {
+lexer_lex_chunk_parts: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool, parts: [Shared<LexerChunkPart>], from: Int) -> Int Err! {
     if from >= parts.len() - 1 {
         return lexer_lex_chunk_part(source, config_surface, allow_reserved_identifiers, parts[from])
     }
@@ -499,7 +499,7 @@ lexer_lex_chunk_part: fn(source: [U8], config_surface: Bool, allow_reserved_iden
 
 // Remaps `parts[from..]` onto the joined tables, one task per part and the
 // last part on this thread; returns how many parts remapped.
-lexer_remap_chunk_parts: fn(parts: [Shared<LexerChunkPart>], from: Int) -> Int {
+lexer_remap_chunk_parts: fn(parts: [Shared<LexerChunkPart>], from: Int) -> Int Err! {
     if from >= parts.len() - 1 { return lexer_remap_chunk_part(parts[from]) }
     ^remapped: 0
     task.group lexer_remap_threads {

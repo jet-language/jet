@@ -1090,7 +1090,7 @@ sema_check_module_summary_scopes: fn(environment: ^SemaScopeEnvironment, program
 // body whichever thread checks it and whatever was checked before it; the
 // joined bodies are placed by job position, last first, as the body loop
 // pops them.
-sema_check_bodies_parallel: fn(shared: Shared<SemaCheckShared>, module_index_value: Int, scopes: ^^SemaScopeTable, jobs: [SemaBodyJob], weights: [Int], workers: Int, trace_sink: CompilerTraceSink?) -> SemaPreparedBodies {
+sema_check_bodies_parallel: fn(shared: Shared<SemaCheckShared>, module_index_value: Int, scopes: ^^SemaScopeTable, jobs: [SemaBodyJob], weights: [Int], workers: Int, trace_sink: CompilerTraceSink?) -> SemaPreparedBodies Err! {
     ^prepared: SemaPreparedBodies{scopes: [SemaScopeTable]{}, bodies: [SemaParallelBody]{}}
     ^plan_jobs: [SemaBodyJob]{}
     loop position in 0..<jobs.len() { plan_jobs.push(jobs[position]) }
@@ -1215,7 +1215,7 @@ sema_check_body_part_guarded: fn(shared: Shared<SemaCheckShared>, slot: Shared<S
 // Checks on `slots[from..]`, one task per slot and the last slot on this
 // thread, the one that reports the pass's progress to `trace_sink`; returns
 // how many bodies they checked.
-sema_check_body_parts: fn(shared: Shared<SemaCheckShared>, slots: [Shared<SemaBodyPart>], plan: Shared<SemaBodyPlan>, queue: SemaBodyQueue, from: Int, module_index_value: Int, trace_sink: CompilerTraceSink?) -> Int {
+sema_check_body_parts: fn(shared: Shared<SemaCheckShared>, slots: [Shared<SemaBodyPart>], plan: Shared<SemaBodyPlan>, queue: SemaBodyQueue, from: Int, module_index_value: Int, trace_sink: CompilerTraceSink?) -> Int Err! {
     if from >= slots.len() - 1 {
         if trace_sink == None {
             return sema_check_body_part_guarded(shared, slots[from], plan, queue, module_index_value)!
@@ -1250,7 +1250,7 @@ SemaWaveKind: enum {
 // (sema_check_body_stream_stop) and the lead stops waiting; the stream's lead
 // (sema_check_body_stream_lead) runs on this thread and stops the threads once
 // it checked every module.
-sema_check_body_stream_parts: fn(shared: Shared<SemaCheckShared>, cells: SemaStreamCells, handle: SemaStreamHandle, tasks: Int, environment: ^SemaScopeEnvironment, host_hooks: SemaHostHookAccess?, args: SemaStreamFinishArgs, kind: SemaWaveKind, phase: String, trace_sink: CompilerTraceSink?, slot_of_orig: [Int], modules: ^[SemaGraphModuleResult], checked_functions: ^Int, done: ^Int) {
+sema_check_body_stream_parts: fn(shared: Shared<SemaCheckShared>, cells: SemaStreamCells, handle: SemaStreamHandle, tasks: Int, environment: ^SemaScopeEnvironment, host_hooks: SemaHostHookAccess?, args: SemaStreamFinishArgs, kind: SemaWaveKind, phase: String, trace_sink: CompilerTraceSink?, slot_of_orig: [Int], modules: ^[SemaGraphModuleResult], checked_functions: ^Int, done: ^Int) Err! {
     if tasks <= 0 {
         // Deferred so a panic of the lead stops the threads too: they would
         // otherwise wait for work forever and the stream's join never end.
@@ -1662,7 +1662,7 @@ sema_check_body_stream_scan_range: fn(environment: SemaScopeEnvironment, program
     out
 }
 
-sema_check_body_stream_scan_parts: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, selected: [Int], args: SemaStreamFinishArgs, kind: SemaWaveKind, method_job_bytes: Int, from: Int, workers: Int) -> [[SemaStreamModuleScan]] {
+sema_check_body_stream_scan_parts: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, selected: [Int], args: SemaStreamFinishArgs, kind: SemaWaveKind, method_job_bytes: Int, from: Int, workers: Int) -> [[SemaStreamModuleScan]] Err! {
     ^done: [[SemaStreamModuleScan]]{}
     n: selected.len()
     lo: from * n /% workers
@@ -1680,7 +1680,7 @@ sema_check_body_stream_scan_parts: fn(environment: SemaScopeEnvironment, program
     done
 }
 
-sema_check_body_stream_scan_in_shared: fn(shared_state: Shared<SemaCheckShared>, selected: [Int], args: SemaStreamFinishArgs, kind: SemaWaveKind, method_job_bytes: Int, threads: CompilerThreads) -> [SemaStreamModuleScan] {
+sema_check_body_stream_scan_in_shared: fn(shared_state: Shared<SemaCheckShared>, selected: [Int], args: SemaStreamFinishArgs, kind: SemaWaveKind, method_job_bytes: Int, threads: CompilerThreads) -> [SemaStreamModuleScan] Err! {
     inputs: shared_state.guard_read()
     ^max_workers: compiler_threads_limit(threads)
     cap: selected.len() /% 32
@@ -1705,7 +1705,7 @@ sema_check_body_stream_scan_in_shared: fn(shared_state: Shared<SemaCheckShared>,
 // strict original module order at the end. For demand waves (`Core`, `Codec`,
 // `Derive`), modules stream in selected order.
 // Returns how many functions the modules checked.
-sema_check_body_stream: fn(shared_state: Shared<SemaCheckShared>, host_hooks: SemaHostHookAccess?, selected: [Int], values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, pending_obligations: Bool, threads: CompilerThreads, phase: String, trace_sink: CompilerTraceSink?, kind: SemaWaveKind, starts: ^[SemaDeclarationCheck], modules: ^[SemaGraphModuleResult]) -> Int {
+sema_check_body_stream: fn(shared_state: Shared<SemaCheckShared>, host_hooks: SemaHostHookAccess?, selected: [Int], values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, pending_obligations: Bool, threads: CompilerThreads, phase: String, trace_sink: CompilerTraceSink?, kind: SemaWaveKind, starts: ^[SemaDeclarationCheck], modules: ^[SemaGraphModuleResult]) -> Int Err! {
     method_job_bytes: if {
         kind == SemaWaveKind.Codec -> SEMA_CODEC_JOB_BYTES
         kind == SemaWaveKind.Derive -> SEMA_DERIVE_JOB_BYTES
@@ -2234,7 +2234,7 @@ sema_check_registered_module_scope_rows: fn(environment: SemaScopeEnvironment, p
     sema_check_module_scope_rows(graph, module_index_value)
 }
 
-sema_check_prepare_module: fn(shared_state: Shared<SemaCheckShared>, host_hooks: SemaHostHookAccess?, module_index_value: Int, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, jobs: [SemaBodyJob], weights: [Int], workers: Int, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaPreparedBodies {
+sema_check_prepare_module: fn(shared_state: Shared<SemaCheckShared>, host_hooks: SemaHostHookAccess?, module_index_value: Int, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, jobs: [SemaBodyJob], weights: [Int], workers: Int, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaPreparedBodies Err! {
     if workers <= 1 { return sema_check_prepared_none() }
     ^environment: sema_check_shared_take_environment(shared_state)
     program: sema_check_shared_take_program(shared_state)
@@ -2245,7 +2245,7 @@ sema_check_prepare_module: fn(shared_state: Shared<SemaCheckShared>, host_hooks:
     sema_check_bodies_parallel(shared_state, module_index_value, scopes, jobs, weights, workers, trace_sink)!
 }
 
-sema_check_module_in_shared: fn(shared_state: Shared<SemaCheckShared>, host_hooks: SemaHostHookAccess?, module_index_value: Int, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, pending_obligations: Bool, prepared: ^^SemaPreparedBodies, threads: CompilerThreads, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaGraphModuleResult {
+sema_check_module_in_shared: fn(shared_state: Shared<SemaCheckShared>, host_hooks: SemaHostHookAccess?, module_index_value: Int, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, pending_obligations: Bool, prepared: ^^SemaPreparedBodies, threads: CompilerThreads, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaGraphModuleResult Err! {
     environment: sema_check_shared_take_environment(shared_state)
     program: sema_check_shared_take_program(shared_state)
     memory_plan: sema_check_shared_take_memory_plan(shared_state)

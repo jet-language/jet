@@ -1798,21 +1798,23 @@ type_application_name: fn(name: String, args: [Type]) -> String Never! {
 }
 
 // Both type marks follow the type they mark: `T?`,
-// `Int ParseError!`, `(A | B)!`, and unit-fallible `SaveError!`.
+// `Int ParseError!`, `(A | B)!`, and unit-fallible `SaveError!`. A result
+// that permits no errors writes no contract (`Int`), and one whose errors
+// the compiler infers shows the `Err!` it was written with.
 result_surface_name: fn(ok: Type, failure: Type) -> String Never! {
-    default_error: failure == Type.Named{name: "Err"}
     unit_success: ok == Type.Named{name: "Unit"}
+    if failure == Type.Named{name: "Never"} { return type_name(ok) }
+    if type_is_failure_inferred_mark(failure) { return if unit_success { "Err!" } else { "{type_marked_name(ok)} Err!" } }
     if unit_success { return "{type_marked_name(failure)}!" }
-    if !default_error { return "{type_marked_name(ok)} {type_marked_name(failure)}!" }
-    type_name(ok)
+    "{type_marked_name(ok)} {type_marked_name(failure)}!"
 }
 
 // `ty` as type_name spells it, but with the error always spelled: a
-// Result of the implicit default `Err` is `Int Err!`, which type_name
-// leaves as `Int`, as a signature's `-> Int` does.
+// Result that permits no errors is `Int Never!`, which type_name leaves as
+// `Int`, as a signature's `-> Int` does.
 type_failure_name: fn(ty: Type) -> String Never! {
-    if ty == .Result(ok, err) && err == (Type.Named{name: "Err"}) && ok != (Type.Named{name: "Unit"}) {
-        return "{type_marked_name(ok)} Err!"
+    if ty == .Result(ok, err) && err == (Type.Named{name: "Never"}) {
+        return if ok == (Type.Named{name: "Unit"}) { "Never!" } else { "{type_marked_name(ok)} Never!" }
     }
     type_name(ty)
 }
@@ -1834,7 +1836,7 @@ type_marked_name: fn(ty: Type) -> String Never! {
 type_is_unit_callable_return: fn(ty: Type) -> Bool Never! {
     if ty == {
         .Named(name) -> name == "Unit"
-        .Result(ok, err) -> ok == Type.Named{name: "Unit"} && err == Type.Named{name: "Err"}
+        .Result(ok, err) -> ok == Type.Named{name: "Unit"} && err == Type.Named{name: "Never"}
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
@@ -2119,13 +2121,13 @@ type_with_effective_fn_returns: fn(ty: Type) -> Type Never! {
 
 // A parameter's written type as its callee holds it. A function-typed
 // parameter (`f: fn(Int) -> Int`), and each function-typed parameter of that
-// type, carries the inferred failure contract, so a declared function and a
-// written function type agree on how they fail. A function type inside a
-// container (`[fn(Int) -> Int]`, `(fn(Int) -> Int)?`) or returned by one
-// keeps its written return, as the same type does on a binding or a typed
-// literal. The fn-value adapter converts one function value between its
-// failing and non-failing forms; it never converts the functions a
-// collection already holds (#6281 c123).
+// type, carries its effective callable return (effective_callable_return), so
+// a declared function and a written function type agree on how they fail. A
+// function type inside a container (`[fn(Int) -> Int]`, `(fn(Int) -> Int)?`)
+// or returned by one keeps its written return, as the same type does on a
+// binding or a typed literal. The fn-value adapter converts one function
+// value between its failing and non-failing forms; it never converts the
+// functions a collection already holds (#6281 c123).
 type_with_effective_parameter_fn_return: fn(ty: Type) -> Type Never! {
     if ty == {
         .Fn(params, ret, effect_bound, param_contract, call_metadata, return_view_provenance) -> {
@@ -2138,14 +2140,23 @@ type_with_effective_parameter_fn_return: fn(ty: Type) -> Type Never! {
     }
 }
 
+// A callable's return as its callers get it. A return that writes no
+// contract permits no errors: `fn(Int) -> Int` is `fn(Int) -> Int Never!`.
 effective_callable_return: fn(ty: Type) -> Type Never! {
     if ty == {
-        .Named(name) -> if name == "Never" { ty } else { Type.Result{ok: ty, err: Type.Named{name: "Err"}} }
+        .Named(name) -> if name == "Never" { ty } else { Type.Result{ok: ty, err: Type.Named{name: "Never"}} }
         .Option(_) -> ty
         .Result(_, _) -> ty
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> Type.Result{ok: ty, err: Type.Named{name: "Err"}}
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> Type.Result{ok: ty, err: Type.Named{name: "Never"}}
     }
 }
+
+// A written `Err!` on a function with a Jet body asks the checker to infer
+// the failures its body lets escape. The parser writes it as the error half
+// of the result, a name no source can spell.
+type_failure_inferred_mark: fn() -> Type { Type.Named{name: "!"} }
+
+type_is_failure_inferred_mark: fn(ty: Type) -> Bool { ty == Type.Named{name: "!"} }
 
 compute_dimension_type: fn(value: Int) -> Type Never! {
     Type.Measure{measure: Measure.Literal{kind: "shape", value: value}}

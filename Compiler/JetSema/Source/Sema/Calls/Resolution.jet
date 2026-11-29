@@ -605,24 +605,6 @@ sema_call_trait_signature_with_receiver: fn(signature: Type, receiver_type: Type
     }
 }
 
-// The call exposes the method's declared success value, as
-// `checked_return_types(..).0`. The trait ABI keeps the effective failure
-// carrier, which IR lowering propagates at the call, so a declared `-> Bool`
-// never auto-propagates an implicit `Err` in the caller. With no written return
-// the call keeps the registered `Unit Err!` (or a raw protocol's `Unit`).
-sema_call_trait_dispatch_signature: fn(signature: Type, declared_return: Type?) -> Type Never! {
-    // copy: the dispatch signature is a new owned Type. Without a declared return it equals
-    // `signature`, the trait method's signature (a read parameter), which stays in the trait.
-    declared: declared_return ?? return signature.copy()
-    if signature == {
-        // copy: `metadata` and `provenance` are payloads of read parameter `signature`, which keeps the originals; the new Type.Fn's fields own `metadata` and `provenance`
-        .Fn(params, _, effects, contract, metadata, provenance) -> Type.Fn{params: params, ret: Val(declared), effect_bound: effects, param_contract: contract, call_metadata: metadata.copy(), return_view_provenance: provenance.copy()}
-        // copy: the dispatch signature is a new owned Type. For other kinds it equals `signature`,
-        // the trait method's signature (a read parameter), which stays in the trait.
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> signature.copy()
-    }
-}
-
 sema_call_trait_method_candidate_from_registration: fn(graph: SemaRegistrationGraph, trait_nominal: SemaRegistrationNominal, method: SemaRegistrationTraitMethod, receiver_type: Type, type_args: [Type], caller_module: ModuleID, generic_params: [TGenericParam], span: Span, diagnostics: ^[Diagnostic]) -> SemaCallMethodCandidate? {
     if type_args.len() > 0 {
         diagnostics.push(sema_error("E0119", span, "`{method.declaration.name}` is not generic", "trait method declarations do not carry independent type parameters", "remove the explicit method type arguments"))
@@ -631,11 +613,15 @@ sema_call_trait_method_candidate_from_registration: fn(graph: SemaRegistrationGr
     if method.parameters.len() == 0 || method.declaration.params.len() == 0 || method.declaration.params[0].name != "self" {
         return None
     }
-    dispatched: sema_call_trait_dispatch_signature(method.signature, method.declaration.return_type)
-    // A call on a bounded type parameter hands back that parameter where the
-    // trait writes `Self`, so `fn<T: Roundable>(n: T) -> T { n.rounded(mode) }`
-    // returns a T. A trait object keeps `Self`.
-    own: if receiver_type == .TraitObject(_) { dispatched } else { sema_inference_substitute_type(dispatched, [String]{"Self"}, [Type]{receiver_type.copy()}) }
+    // The call's signature is the trait method's registered one, its return
+    // the declared contract's failure route, so a call through a bound or a
+    // trait object is failure-checked as a direct call is: a method that can
+    // fail needs the call's `!`. A call on a bounded type parameter hands
+    // back that parameter where the trait writes `Self`, so
+    // `fn<T: Roundable>(n: T) -> T { n.rounded(mode) }` returns a T. A trait
+    // object keeps `Self`.
+    // copy: the trait keeps its registered signature; the candidate owns this one.
+    own: if receiver_type == .TraitObject(_) { method.signature.copy() } else { sema_inference_substitute_type(method.signature, [String]{"Self"}, [Type]{receiver_type.copy()}) }
     declared_signature: sema_type_resolve_declared_with_generics(graph, own, caller_module, generic_params)
     signature: sema_call_trait_signature_with_receiver(declared_signature, receiver_type) ?? return None
     reference: TMethodRef{symbol: method.symbol.id, name: method.declaration.name, mangled: false, trait_owner: Val(trait_nominal.symbol.id), operator_identity: None}
@@ -749,7 +735,7 @@ sema_call_owned_trait_method_candidate: fn(graph: SemaRegistrationGraph, bound: 
         return None
     }
     // The row's return is the written one, a `T E!` included, as a registered
-    // trait method's declared return is (sema_call_trait_dispatch_signature),
+    // trait method's is (sema_call_trait_method_candidate_from_registration),
     // so `source.read(n) ?? ...` takes the read's IOError.
     ret: if found.returns == {
         .Val(returned) -> Val(sema_type_resolve_declared_with_generics(graph, returned, caller_module, generic_params))

@@ -120,24 +120,6 @@ sema_core_seal_failure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModu
             edges.push([loop edge in facts.edges { sema_core_seal_row(graph, edge) ?? -1 }])
         }
     }
-    // A per-callable `#Import(c)` declaration's body is empty: a candidate
-    // with no edge, as sema_failure_solve has it.
-    loop module_index in 0..<graph.modules.len() {
-        if module_index == entry_index { skip }
-        loop function_index in 0..<graph.modules[module_index].functions.len() {
-            declaration: graph.modules[module_index].functions[function_index].declaration
-            if !sema_function_is_guest_import(declaration) || !sema_failure_inference_candidate(declaration) {
-                skip
-            }
-            key: symbol_table_key(graph.symbols, graph.modules[module_index].functions[function_index].symbol.id)
-            row: sema_core_seal_row(graph, key) ?? skip
-            if seal.infallible.get(row) != None { skip }
-            seal.infallible[row] = true
-            seal.keys.push(key)
-            rows.push(row)
-            edges.push([Int]{})
-        }
-    }
     sema_core_seal_fixpoint(^seal.infallible, rows, edges)
     ^inferred: [String]{}
     loop key in seal.keys {
@@ -186,13 +168,12 @@ sema_core_seal_fixpoint: fn(inferred: ^[Int:Bool], rows: [Int], edges: [[Int]]) 
     }
 }
 
-// The union rows of sema_failure_union_infer (the unannotated top-level
-// functions, but the entry module's `run`), joined over their edges: a row
+// The union rows of sema_failure_union_infer (the top-level functions whose
+// bodies write `Err!`), joined over their edges: a row
 // is unclean when it, or a row it reaches, holds a member or mints a case,
 // and general when it is, or an edge leaves the rows or reaches a general
 // one.
 sema_core_seal_unions: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], seal: ^SemaCoreSealFailure) Never! {
-    entry_index: sema_registration_module_index(graph, graph.entry_module_identity) ?? -1
     ^rows: [Int]{}
     ^edges: [[Int]]{}
     loop module_result in modules {
@@ -200,9 +181,6 @@ sema_core_seal_unions: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModul
         loop facts in module_result.failure_facts {
             function_row: sema_failure_function_row(graph, module_index, facts.function_key)
             if function_row < 0 || !sema_failure_inference_candidate(graph.modules[module_index].functions[function_row].declaration) {
-                skip
-            }
-            if module_index == entry_index && graph.modules[module_index].functions[function_row].declaration.name == "run" {
                 skip
             }
             row: sema_core_seal_row(graph, facts.function_key) ?? skip

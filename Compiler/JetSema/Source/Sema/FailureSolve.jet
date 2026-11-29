@@ -1,6 +1,6 @@
-// Failure inference: the failure contracts sema infers for functions that
-// write none, solved over the program, and the diagnostics that wait on the
-// solve.
+// Failure inference: the failure contracts sema infers for functions whose
+// bodies write `Err!`, solved over the program, and the diagnostics that
+// wait on the solve.
 use jet_foundation.[
     FnBody,
     CompilerThreads,
@@ -20,34 +20,25 @@ use jet_foundation.[
     compiler_threads_partition,
     symbol_find,
     symbol_is_local,
-    symbol_table_key,
     CodeModule,
     FactDecl,
 ]
 
-// #3708: a function whose failure contract sema may infer. No contract was
-// written, and nothing else owns its return protocol. A computed field's
-// generated getter is the user's formula, so its failures are inferred like a
-// written method's: a read of `path: String -> stored_path` is no failure
-// source. A `#Memo` field's helper is not: its contract is fixed when it is
-// generated (sema_computed_field_memo_helper_func), because a contract inferred
-// after its body was checked would leave the body built for the other one.
+// A function whose failure contract sema infers: its body writes `Err!`
+// (`-> T Err!`), and nothing else owns its return protocol.
 sema_failure_inference_candidate: fn(func: Func) -> Bool Never! {
     if !sema_failure_contract_is_default(func.return_type) { return false }
-    if func.return_type == .Val(.Apply(name, _)) && name == "Stream" { return false }
-    if sema_computed_field_memo_helper_function(func) { return false }
-    (!func.compiler_generated || sema_computed_field_getter_function(func)) && !func.is_comptime && !func.is_job && func.every == None && func.inline_foreign == None && func.pre.len() == 0 && func.post.len() == 0 && func.web_marker == None && func.external_type == None
+    !func.compiler_generated && !func.is_comptime && !func.is_job && func.every == None && func.inline_foreign == None && func.pre.len() == 0 && func.post.len() == 0 && func.web_marker == None && func.external_type == None
 }
 
-// #3708 "Every function has the structured Error
-// route by default. Sema removes it when impossible." After every body is
-// checked, a greatest fixpoint over the bundle's propagation edges finds the
-// unannotated top-level functions and inherent methods whose failure set is
-// empty. A function used as a value keeps its declared callable type, and a
-// body with a failure source of its own stays fallible. The candidates of
-// each part of the modules `bounds` splits (sema_failure_module_bounds) are
-// found on its own thread, and the parts join in module order, so the solve
-// is the same for any thread count. Returns the inferred-infallible keys.
+// After every body is checked, a greatest fixpoint over the bundle's
+// propagation edges finds the top-level functions and inherent methods that
+// write `Err!` and whose failure set is empty: those return no errors.
+// A function used as a value keeps its declared callable type, and a body
+// with a failure source of its own stays fallible. The candidates of each
+// part of the modules `bounds` splits (sema_failure_module_bounds) are found
+// on its own thread, and the parts join in module order, so the solve is the
+// same for any thread count. Returns the inferred-infallible keys.
 sema_failure_solve: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], bounds: [Int]) -> [String] Never! {
     ^address_taken: [U32:Bool]{}
     loop module_result in modules {
@@ -60,33 +51,6 @@ sema_failure_solve: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleRe
     ^candidates: [SemaFunctionFailureFacts]{}
     loop part in sema_failure_candidate_parts(graph, modules, address_taken, bounds, 0) {
         candidates.extend(part)
-    }
-    // Every declared function is checked as a body job; a per-callable
-    // `#Import(c)` declaration returns before its (empty) body, so its summary
-    // has no failure source and no edge. An unannotated import is therefore a
-    // candidate the solve proves infallible (a C function cannot fail) and
-    // projects onto `T Never!`, instead of an edge no fact ever resolves.
-    ^imports: [String]{}
-    loop module_index_value in 0..<graph.modules.len() {
-        loop row in 0..<graph.modules[module_index_value].functions.len() {
-            if !sema_function_is_guest_import(graph.modules[module_index_value].functions[row].declaration) {
-                skip
-            }
-            id: graph.modules[module_index_value].functions[row].symbol.id
-            if address_taken.get(id.id) != None || !sema_failure_inference_candidate(graph.modules[module_index_value].functions[row].declaration) {
-                skip
-            }
-            imports.push(symbol_table_key(graph.symbols, id))
-        }
-    }
-    if imports.len() > 0 {
-        ^taken: name_table_sized(candidates.len() + imports.len() + 1)
-        loop facts in candidates { ^_: name_intern(^taken, facts.function_key) }
-        loop key in imports.move() {
-            if name_find(taken, key) != None { skip }
-            ^_: name_intern(^taken, key)
-            candidates.push(SemaFunctionFailureFacts{function_key: key, direct: false, edges: [String]{}})
-        }
     }
     sema_failure_fixpoint(candidates)
 }
@@ -378,10 +342,11 @@ sema_failure_union_settle_reports: fn(diagnostics: ^[Diagnostic]) Never! {
 
 // E2404 repeated sites: every call of one callee whose failure domain has no
 // route into the same caller domain is one root, reported once at its first
-// site. `seen` carries the reported domains across the bundle's report lists.
+// site. E2429 is one root per callable that writes no failure contract.
+// `seen` carries the reported roots across the bundle's report lists.
 sema_failure_domain_dedupe: fn(diagnostics: ^[Diagnostic], seen: ^NameTable) Never! {
     repeated: loop diagnostic in diagnostics {
-        if diagnostic.code == "E2404" {
+        if diagnostic.code == "E2404" || diagnostic.code == "E2429" {
             break true
         }
     } ?? false
@@ -393,7 +358,9 @@ sema_failure_domain_dedupe: fn(diagnostics: ^[Diagnostic], seen: ^NameTable) Nev
     ^repeats: [Int]{}
     loop (index, diagnostic) in diagnostics {
         detail: diagnostic.detail ?? ""
-        if diagnostic.code != "E2404" || !detail.starts_with("failure-domain:") { skip }
+        domain: diagnostic.code == "E2404" && detail.starts_with("failure-domain:")
+        unwritten: diagnostic.code == "E2429" && detail.starts_with("unwritten-failure:")
+        if !domain && !unwritten { skip }
         key: detail.split("\n").to_list()[0]
         if name_find(seen, key) != None {
             repeats.push(index)
@@ -481,7 +448,7 @@ sema_comptime_failure_closure_settle: fn(graph: SemaRegistrationGraph, closure: 
 }
 
 // The diagnostic `diagnostic` defers to the failure solve: the key of the
-// unannotated callee it names (`sema_failure_defer_obligation`).
+// callee writing `Err!` it names (`sema_failure_defer_obligation`).
 sema_failure_obligation_callee: fn(diagnostic: Diagnostic, mark: String) -> String? Never! {
     detail: diagnostic.detail ?? return None
     if !detail.starts_with(mark) { return None }
@@ -490,8 +457,8 @@ sema_failure_obligation_callee: fn(diagnostic: Diagnostic, mark: String) -> Stri
 }
 
 // Whether a function check reported an error a keep-going trap answers for.
-// Before the failure solve (`pending_obligations`) an obligation against an
-// unannotated callee is not one yet: the solve discharges it, or the module
+// Before the failure solve (`pending_obligations`) an obligation against a
+// callee writing `Err!` is not one yet: the solve discharges it, or the module
 // that keeps it is checked again (`sema_failure_recheck_modules`).
 sema_check_function_failed: fn(diagnostics: [Diagnostic], start: Int, pending_obligations: Bool) -> Bool Never! {
     mark: sema_failure_obligation_mark()

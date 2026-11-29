@@ -51,7 +51,7 @@ jet_cli_fix_round: fn(fixes: [JetCLIFix], repairs: [JetCLIFix], all: Bool) -> Je
 // (JetDriverCompileRequest.doc_core_on_demand). A file the fixes leave
 // unchanged is read from disk. It is checked as a shipped artifact is, so
 // each `debug` trace a build would refuse (E3405) brings its unwrap edit.
-jet_cli_fix_compile: fn(file: String, source: String, files: [JetCLIFixFile], texts: [String?]) -> JetCLICompiled {
+jet_cli_fix_compile: fn(file: String, source: String, files: [JetCLIFixFile], texts: [String?]) -> JetCLICompiled Err! {
     ^overlays: [JetDriverSourceDocument]{JetDriverSourceDocument{path: file, source: source}}
     loop (row, other) in files {
         if {
@@ -89,7 +89,7 @@ jet_cli_fix_overlay: fn(path: String, text: String) -> JetDriverSourceDocument N
 // compile's definition facts too. `repairs` repair only the errors
 // `fresh_against`, the errors before the fixes, does not hold
 // (jet_cli_fix_new_errors); every error's when it is empty.
-jet_cli_fix_collect: fn(file: String, source: String, files: [JetCLIFixFile], texts: [String?], all: Bool, scope: String, facts: Bool{false}, fresh_against: [String]{[String]{}}, color: Bool{false}, parse_json: Bool{false}) -> JetCLIFixQuery {
+jet_cli_fix_collect: fn(file: String, source: String, files: [JetCLIFixFile], texts: [String?], all: Bool, scope: String, facts: Bool{false}, fresh_against: [String]{[String]{}}, color: Bool{false}, parse_json: Bool{false}) -> JetCLIFixQuery Err! {
     ^diagnostics: [Diagnostic]{}
     ^swept: [Diagnostic]{}
     ^errors: [String]{}
@@ -288,7 +288,7 @@ jet_cli_fix_error: fn(diagnostic: Diagnostic, canonical: String) -> String Never
 // package's `build: fn` runs with `file` reading `source`, presented in
 // their files; none when the package has no build or it fails. A finding's
 // `syntax.rewrite` fix is its edit.
-jet_cli_fix_build_findings: fn(file: String, source: String) -> [Diagnostic] {
+jet_cli_fix_build_findings: fn(file: String, source: String) -> [Diagnostic] Err! {
     if jet_cli_prepare_overlays(file, file, [JetDriverSourceDocument]{JetDriverSourceDocument{path: file, source: source}}, false, None, JetDriverCompileMode.Doc) == {
         .Refused(_) -> [Diagnostic]{}
         .Prepared(request, _) -> {
@@ -306,7 +306,7 @@ jet_cli_fix_build_findings: fn(file: String, source: String) -> [Diagnostic] {
 // The errors of `file` with `source` as its text and the file table `files`
 // with `texts`, and of the package folder `scope` sweeps
 // (jet_cli_fix_collect); a file the compiler refuses is one error.
-jet_cli_fix_errors: fn(file: String, source: String, files: [JetCLIFixFile], texts: [String?], scope: String) -> [String] {
+jet_cli_fix_errors: fn(file: String, source: String, files: [JetCLIFixFile], texts: [String?], scope: String) -> [String] Err! {
     if jet_cli_fix_collect(file, source, files, texts, false, scope)! == {
         .Fixes(_, errors, _, _, _) -> errors
         .Refused(_) -> [String]{"the compiler refused the edited file"}
@@ -443,7 +443,7 @@ jet_cli_fix_settle: fn(files: ^[JetCLIFixFile], texts: ^^[String?]) Never! {
 // differ from the ones the other fixes were read from, so each fix rolled
 // back after it waits for the next round (`deferred`). A fix none of whose
 // edits can apply goes to `refused`.
-jet_cli_fix_checked: fn(file: String, source: String, files: [JetCLIFixFile], fixes: [JetCLIFix], baseline: [String], rejected: ^[JetCLIFixSkip], refused: ^[JetCLIFixSkip], scope: String) -> JetCLIFixApply {
+jet_cli_fix_checked: fn(file: String, source: String, files: [JetCLIFixFile], fixes: [JetCLIFix], baseline: [String], rejected: ^[JetCLIFixSkip], refused: ^[JetCLIFixSkip], scope: String) -> JetCLIFixApply Err! {
     whole: jet_cli_fix_apply_non_overlapping(source, files, fixes, jet_cli_fix_all(fixes))
     loop refusal in whole.refused { jet_cli_fix_skip(^refused, fixes[refusal.fix], refusal.reason) }
     if !jet_cli_fix_changes(whole, source, files) || jet_cli_fix_added(jet_cli_fix_errors(file, whole.source, files, whole.texts, scope)!, baseline) == None {
@@ -487,7 +487,7 @@ JET_CLI_FIX_CHAIN_ROUNDS: 4
 // error in that text means the fix itself is wrong. Kept into `trial` when
 // the files then report no error `baseline` does not (jet_cli_fix_added)
 // and differ from the ones `trial` kept; else the whole chain is rolled back.
-jet_cli_fix_chain: fn(trial: ^JetCLIFixTrial, files: [JetCLIFixFile], fixes: [JetCLIFix], baseline: [String], index: Int) -> Bool {
+jet_cli_fix_chain: fn(trial: ^JetCLIFixTrial, files: [JetCLIFixFile], fixes: [JetCLIFix], baseline: [String], index: Int) -> Bool Err! {
     ^chosen: [Int]{}
     loop earlier in trial.kept { chosen.push(earlier) }
     chosen.push(index)
@@ -621,7 +621,7 @@ JetCLIFixTrial: struct {
 // else, when `part` is one fix, recorded in `trial.failed` with the first
 // error it adds, or tried again by halves (jet_cli_fix_halves). A set that
 // changes nothing more is left out.
-jet_cli_fix_bisect: fn(trial: ^JetCLIFixTrial, files: [JetCLIFixFile], fixes: [JetCLIFix], baseline: [String], part: [Int]) {
+jet_cli_fix_bisect: fn(trial: ^JetCLIFixTrial, files: [JetCLIFixFile], fixes: [JetCLIFix], baseline: [String], part: [Int]) Err! {
     ^chosen: [Int]{}
     loop earlier in trial.kept { chosen.push(earlier) }
     loop index in part { chosen.push(index) }
@@ -676,7 +676,7 @@ jet_cli_fix_new_errors: fn(errors: [String], baseline: [String]) -> [Bool] Never
 // The fixes at `part`, which add errors together on top of the ones `trial`
 // kept, tried as two halves in order (jet_cli_fix_bisect); one fix is tried
 // again alone, for the error it adds.
-jet_cli_fix_halves: fn(trial: ^JetCLIFixTrial, files: [JetCLIFixFile], fixes: [JetCLIFix], baseline: [String], part: [Int]) {
+jet_cli_fix_halves: fn(trial: ^JetCLIFixTrial, files: [JetCLIFixFile], fixes: [JetCLIFix], baseline: [String], part: [Int]) Err! {
     if part.len() == 1 {
         jet_cli_fix_bisect(^trial, files, fixes, baseline, part)!
         return
@@ -742,7 +742,7 @@ JetCLIFixMode: enum {
 // `jet fix <target>`: a file, or a package's folder. A folder fixes its
 // package entry and sweeps each source file under it from the same check
 // (jet_cli_fix_collect `scope`), and names each file it fixes.
-jet_cli_fix_run: fn(target: String, dry_run: Bool, all: Bool, markers: String, mode: JetCLIFixMode, color: Bool, quiet: Bool, json: Bool) -> JetDriverVerbOutput {
+jet_cli_fix_run: fn(target: String, dry_run: Bool, all: Bool, markers: String, mode: JetCLIFixMode, color: Bool, quiet: Bool, json: Bool) -> JetDriverVerbOutput Err! {
     file: jet_cli_fix_entry(target) ?? return jet_cli_report_output("", "E2105", "can't find the package entry of `{target}`", jet_cli_why("E2105"), "correct the named problem, then run the command again", color, JET_DRIVER_EXIT_USER_ERROR)
     scope: if cli_files.is_dir(target) { jet_cli_overlay_path(target) } else { "" }
     before: cli_files.read(file) !! return jet_cli_report_output("", "E2105", "can't find the file `{file}`", jet_cli_why("E2105"), "correct the named problem, then run the command again", color, JET_DRIVER_EXIT_USER_ERROR)

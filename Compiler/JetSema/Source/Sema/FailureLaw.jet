@@ -32,6 +32,7 @@ use {
         TYPE_NAMES,
         MARKER_ERROR,
         Marker,
+        NodeKind,
         PatSlot,
         Pattern,
         Param,
@@ -53,6 +54,9 @@ use {
         body_node_index,
         core_module_export,
         core_module_has_type,
+        core_record_field,
+        FAILURE_INTO_ERR_METHOD,
+        failure_into_err_node,
         diagnostic_with_edit,
         diagnostic_with_edit_grade,
         expr_span,
@@ -63,6 +67,7 @@ use {
         symbol_find,
         symbol_key_text,
         symbol_none,
+        type_is_failure_inferred_mark,
         type_name,
         type_union_member_tag,
         foundation_named_type,
@@ -355,6 +360,162 @@ sema_catch_all_err_check_body: fn(caught: SemaCatchAllErr, body: [Stmt], return_
     loop statement in rest.value { bound.value.push(statement) }
     bound.complete = rest.complete
     bound
+}
+
+// A failure value where `Err` is expected. One rule covers every such
+// place: an argument, an annotated binding, a returned value, a compared
+// operand, and a field read that only `Err` answers (`err.message` on a
+// failure whose own type has no `message`). The value passes as `Err`
+// through each member's `impl Err.From(…)`, the declared one or the
+// Prelude's, exactly as `!` converts it into an `Err` route; a set member
+// passes through its own conversion behind a table on the set. A pattern
+// table on the value still sees its precise type. `handled` with no value
+// means the coercion was refused and reported.
+SemaFailureErrCoercion: struct {
+    handled: Bool,
+    value: TExpr?,
+}
+
+sema_failure_err_coercion: fn(expr: Expr, expected: Type?, check: ^SemaBodyCheck) -> SemaFailureErrCoercion {
+    unhandled: SemaFailureErrCoercion{handled: false, value: None}
+    if expr == .Field(base, member, span, id) {
+        // Only `Err`'s own fields can be answered through the conversion.
+        if member != "message" && member != "code" && member != "cause" { return unhandled }
+        set: sema_failure_set_value(base, check) ?? return unhandled
+        if sema_failure_set_reads_field(set, member, ^check) { return unhandled }
+        converted: sema_failure_set_into_err(base, set, expr_span(base), ^check) ?? return SemaFailureErrCoercion{handled: true, value: None}
+        read: Expr.Field{base: converted, member: member, span: span, id: id}
+        return SemaFailureErrCoercion{handled: true, value: sema_check_expression(read, expected, ^check)}
+    }
+    if !(expr == .Ident(_, _, _)) { return unhandled }
+    wanted: expected ?? return unhandled
+    // An optional `Err` place (`^last: Err?{None}`, then `last = err`) takes
+    // the failure as its present value.
+    place: if sema_expr_unwrap_tag(wanted) == .Option(inner) { sema_expr_unwrap_tag(inner) } else { sema_expr_unwrap_tag(wanted) }
+    if place != (Type.Named{name: "Err"}) { return unhandled }
+    set: sema_failure_set_value(expr, check) ?? return unhandled
+    converted: sema_failure_set_into_err(expr, set, expr_span(expr), ^check) ?? return SemaFailureErrCoercion{handled: true, value: None}
+    SemaFailureErrCoercion{handled: true, value: sema_check_expression(converted, expected, ^check)}
+}
+
+// The failure type a bare name holds: an `#Error` type, a Core error, or a
+// set of them (with or without `Err` itself). `Err` alone is no set.
+sema_failure_set_value: fn(expr: Expr, check: SemaBodyCheck) -> Type? {
+    if expr == .Ident(name, _, _) {
+        index: sema_scope_resolve_index(check.scopes, name) ?? return None
+        ty: sema_expr_unwrap_tag(check.scopes.bindings[index].symbol.ty ?? return None)
+        if sema_failure_set_type(ty, check) { return Val(ty) }
+    }
+    None
+}
+
+sema_failure_set_type: fn(ty: Type, check: SemaBodyCheck) -> Bool {
+    if ty == (Type.Named{name: "Err"}) { return false }
+    if ty == .Union(members) {
+        if members.len() == 0 { return false }
+        loop member in members {
+            if sema_expr_unwrap_tag(member) == (Type.Named{name: "Err"}) { skip }
+            if !sema_failure_set_type(sema_expr_unwrap_tag(member), check) { return false }
+        }
+        return true
+    }
+    if ty == .Named(_) || ty == .Apply(_, _) {
+        return sema_core_error_family_source(ty) || sema_program_error_nominal(ty, check.environment.*, check.program.*)
+    }
+    false
+}
+
+// Whether `member` is a field the failure type declares itself: a struct's
+// field or an enum's shared field. A set has no fields of its own.
+sema_failure_set_reads_field: fn(set: Type, member: String, check: ^SemaBodyCheck) -> Bool {
+    ^name: ""
+    if set == .Named(owner) { name = owner }
+    if set == .Apply(owner, _) { name = owner }
+    if name == "" { return false }
+    owner: sema_expression_type_symbol(^check.scopes, check.environment.*, check.program.*, name) ?? sema_expression_carrier_type_symbol(check.environment.*, check.program.*, name) ?? return true
+    if sema_scope_declaration_struct(check.environment.*, check.program.*, owner.id) == .Val(definition) {
+        loop field in definition.fields {
+            if field.name == member { return true }
+        }
+        return false
+    }
+    if sema_scope_declaration_enum_env(check.environment.*, check.program.*, owner.id) == .Val(definition) {
+        loop field in definition.fields {
+            if field.name == member { return true }
+        }
+        return false
+    }
+    core_record_field(name, member) != None
+}
+
+// `value` (a bare name holding `set`) as an `Err`: one member's conversion
+// applied to it, or for a set a table whose arm per member applies that
+// member's. None, reported, when a member has no conversion into `Err`.
+sema_failure_set_into_err: fn(value: Expr, set: Type, span: Span, check: ^SemaBodyCheck) -> Expr? {
+    if set == .Union(members) {
+        subject: if value == .Ident(name, _, _) { name } else {
+            return None
+        }
+        payload: "{SEMA_CATCH_ALL_ERR_PREFIX}{subject}_member"
+        ^chain: Expr.NoElse{span: span, id: AST_NODE_GENERATED}
+        ^position: members.len() - 1
+        loop position >= 0 {
+            held: Expr.Ident{name: "{payload}", span: span, id: AST_NODE_GENERATED}
+            converted: sema_failure_member_into_err(held, members[position], span, check) ?? {
+                check.diagnostics.push(sema_failure_set_unconverted(set, members[position], span))
+                return None
+            }
+            test: Expr.PatternTest{subject: Expr.Ident{name: subject, span: span, id: AST_NODE_GENERATED}, pattern: Pattern.Variant{variant: sema_pattern_union_tag(members, members[position]), bindings: [PatSlot]{PatSlot.Bind{name: "{payload}", span: span}}, leading_dot: true, span: span}, span: span, id: AST_NODE_GENERATED}
+            chain = Expr.If{cond: test, then_body: [Stmt]{}, then_value: converted, else_body: [Stmt]{}, else_value: chain, span: span, id: AST_NODE_GENERATED}
+            position -= 1
+        }
+        return Val(chain)
+    }
+    converted: sema_failure_member_into_err(value, set, span, check) ?? {
+        check.diagnostics.push(sema_failure_set_unconverted(set, set, span))
+        return None
+    }
+    Val(converted)
+}
+
+// One failure type's conversion into `Err` applied to `value`: `Err` itself
+// as it is, a `String` as the message, else the routine a `!` into an `Err`
+// contract calls (the module's declared `impl Err.From(T)` or the
+// Prelude's), checked as the host method that keeps the failure on the Err
+// (FAILURE_INTO_ERR_METHOD). A conversion that takes the value takes a copy,
+// so the failure stays readable after the read.
+sema_failure_member_into_err: fn(value: Expr, member: Type, span: Span, check: SemaBodyCheck) -> Expr? {
+    normalized: sema_expr_unwrap_tag(member)
+    taken: Expr.Copy{value: value, span: span, id: AST_NODE_GENERATED}
+    if normalized == (Type.Named{name: "Err"}) { return Val(taken) }
+    if normalized == Type.String { return Val(sema_failure_err_call("Err", taken, span)) }
+    target: Type.Named{name: "Err"}
+    key: sema_failure_declared_conversion(member, target, check.environment.*, check.program.*, check.scopes) ?? sema_prelude_error_conversion_key(member, target, check.environment.*, check.program.*) ?? return None
+    Val(Expr.MethodCall{receiver: taken, method: "{FAILURE_INTO_ERR_METHOD}{key}", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{member.copy()}, args: [CallArg]{}, id: AST_NODE_GENERATED})
+}
+
+// The host method a read of a failure value as `Err` checks as
+// (sema_failure_member_into_err): an `Err` the lowering builds through the
+// routine the method names, from the failure value. Its one argument is the
+// failure type as the set names it (`source`), the spelling the routine's
+// key is made from, so the Prelude demand walk injects that routine.
+sema_failure_into_err_check: fn(receiver_value: TExpr, method: String, source: Type, span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    named: sema_node(^check.context, Type.String, NodeKind.TypePath{ty: source}, span)
+    value: sema_tree_node(Type.Named{name: "Err"}, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: method, args: [TExpr]{named}}}, span)
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected_owned(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
+}
+
+sema_failure_err_call: fn(name: String, argument: Expr, span: Span) -> Expr {
+    passed: CallArg{convention: AccessConvention.Read, expr: argument, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+    Expr.Call{call: Call{name: name, name_span: span, type_args: [Type]{}, args: [CallArg]{passed}}, id: AST_NODE_GENERATED}
+}
+
+// E2402 at a place that reads a failure value as `Err` when a member of its
+// type has no conversion into `Err`.
+sema_failure_set_unconverted: fn(set: Type, member: Type, span: Span) -> Diagnostic {
+    name: type_name(member)
+    written: if sema_expr_unwrap_tag(member) == .Apply(head, _) { sema_error_conversion_leaf(head) } else { name }
+    sema_error("E2402", span, "This `{type_name(set)}` failure is read as `Err`, but can't convert `{name}` into `Err` — no conversion exists", "a failure reads as `Err` through each of its types' `impl Err.From(…)`, declared or the Prelude's, and `{name}` has neither", "add `impl Err.From({written}) {{ … }}`, or match the failure by its cases before reading it as `Err`")
 }
 
 // An arm for a failure type the subject can no longer fail with: its failure
@@ -1009,10 +1170,12 @@ SemaPreludeDemandWalk: struct {
 }
 
 // Fast flat pre-check: true only when `tree.nodes` holds at least one `.Try`
-// or `.TryWithContext` node. Most functions hold none, so they skip both the
-// Shared state allocation and the recursive AST walk.
+// or `.TryWithContext` node, or a read of a failure value as `Err`. Most
+// functions hold none, so they skip both the Shared state allocation and the
+// recursive AST walk.
 sema_prelude_tree_has_try: fn(tree: BodyTree) -> Bool Never! {
     loop i in 0..<tree.nodes.len() {
+        if failure_into_err_node(tree, tree.nodes[i].kind) != None { return true }
         if tree.nodes[i].kind == {
             .Try(_, conversion, _) | .TryWithContext(_, _, conversion, _, _, _) -> {
                 if conversion == {
@@ -1036,6 +1199,9 @@ sema_prelude_conversion_check_conversion: fn(state: Shared<SemaPreludeDemandWalk
 
 sema_prelude_conversion_walk_expr: fn(state: Shared<SemaPreludeDemandWalk>, tree: BodyTree, expression: Int) {
     idx: body_node_index(tree, expression)
+    if failure_into_err_node(tree, tree.nodes[idx].kind) == .Val(read) {
+        sema_prelude_conversion_demand_push(state, read.key, read.source, tree.nodes[idx].span)
+    }
     if tree.nodes[idx].kind == {
         .Try(_, value, _) -> {
             sema_prelude_conversion_check_conversion(state, value, tree.nodes[idx].span)
@@ -1059,6 +1225,18 @@ sema_prelude_conversion_demand_add: fn(state: Shared<SemaPreludeDemandWalk>, key
     if key != expected || target != (Type.Named{name: "Err"}) {
         return
     }
+    loop demand in permit.value.demands {
+        if demand.key == key {
+            return
+        }
+    }
+    permit.value.demands.push(SemaPreludeConversionDemand{key: key, source: source, site: site})
+}
+
+// A failure read as `Err` carries the routine key its check made
+// (sema_failure_member_into_err), so the key is the demand as written.
+sema_prelude_conversion_demand_push: fn(state: Shared<SemaPreludeDemandWalk>, key: String, source: Type, site: Span) {
+    permit: state.guard_edit()
     loop demand in permit.value.demands {
         if demand.key == key {
             return
@@ -1395,6 +1573,9 @@ sema_check_failure_contract_type: fn(ty: Type, span: Span, in_return: Bool, gene
         }
         .Result(ok, error) -> {
             sema_check_failure_contract_type(ok, span, in_return, generic_names, environment, program, ^diagnostics)
+            // A body's written `Err!` names no domain to check: its errors
+            // are inferred.
+            if type_is_failure_inferred_mark(error) { return }
             // A failure union may name the function's type parameters beside
             // its errors (`(ShopError | E)!`): a call binds each to its
             // callback's failure and reads the union again

@@ -8,6 +8,7 @@ use {
         BodyTree,
         CompilerThreads,
         CompilerTraceSink,
+        failure_into_err_node,
         FnBody,
         NodeKind,
         StmtKind,
@@ -260,6 +261,11 @@ ir_core_reach_stmt_keys: fn(interner: Interner, tree: BodyTree, statements: [Int
 // callee row (`decl_rows` by its DeclID row) goes straight to `targets`.
 // Children are walked by the caller.
 ir_core_reach_expr_keys: fn(interner: Interner, tree: BodyTree, expression: Int, functions: [FnBody], symbols: SymbolTable, keys: ^[String], source_keys: IRReachSources, decl_rows: [Int], targets: ^[Int]) Never! {
+    // A failure read as `Err` calls its conversion routine by key, with no
+    // call node, as a `!` does.
+    if failure_into_err_node(tree, tree.nodes[body_node_index(tree, expression)].kind) == .Val(read) {
+        ir_core_reach_add(^keys, read.key)
+    }
     if tree.nodes[body_node_index(tree, expression)].kind == {
         .Call(callee, _, args) -> {
             index: callee.row.index()
@@ -447,8 +453,9 @@ ir_core_add_role: fn(found: ^[String], role: ^^String?) Never! {
 // function named as a value (`probe: pkg_lua_render_probe`), a direct call
 // Sema rewrote to its Core source function (`math.sqrt(x)` checks as the
 // `core.math.sqrt` Core row, then calls core.math's source `sqrt`), and the
-// declared error conversion a `?` calls (`impl Source -> Target`). A
-// compile-time body queues each for lowering itself. Each key once, in tree order.
+// declared error conversion a `?` or a read of a failure value as `Err`
+// calls (`impl Source -> Target`). A compile-time body queues each for
+// lowering itself. Each key once, in tree order.
 ir_named_function_keys: fn(tree: BodyTree, roots: [Int], body: [Int], decls: DeclTable, symbols: SymbolTable) -> [String] Never! {
     ^keys: [String]{}
     loop root in roots { ir_named_function_tree(tree, root, ^keys, decls, symbols) }
@@ -460,6 +467,9 @@ ir_named_function_keys: fn(tree: BodyTree, roots: [Int], body: [Int], decls: Dec
 
 ir_named_function_tree: fn(tree: BodyTree, expression: Int, keys: ^[String], decls: DeclTable, symbols: SymbolTable) Never! {
     idx: body_node_index(tree, expression)
+    if failure_into_err_node(tree, tree.nodes[idx].kind) == .Val(read) {
+        if !keys.contains(read.key) { keys.push(read.key) }
+    }
     if tree.nodes[idx].kind == {
         .ConstRef(symbol) -> {
             key: symbol_key(symbols, tree.symbols, symbol)
@@ -619,7 +629,7 @@ ir_core_reach_template_key: fn(key: String) -> String Never! {
 // traced compile the calling thread reports the rows read so far to
 // `trace_sink` as `lower` progress, of the candidate rows: a candidate no
 // kept body names is never read, so the count can end below the total.
-ir_reachable_core_rows: fn(functions: ^[FnBody], decls: DeclTable, symbols: ^[SymbolTable], interners: ^[Interner], candidates: ^^[Bool], core_module_identities: [ModuleID], rooted_keys: NameTable, held: ^^IRReachHeld, threads: CompilerThreads, trace_sink: CompilerTraceSink?) -> [Bool] {
+ir_reachable_core_rows: fn(functions: ^[FnBody], decls: DeclTable, symbols: ^[SymbolTable], interners: ^[Interner], candidates: ^^[Bool], core_module_identities: [ModuleID], rooted_keys: NameTable, held: ^^IRReachHeld, threads: CompilerThreads, trace_sink: CompilerTraceSink?) -> [Bool] Err! {
     if core_module_identities.len() == 0 { return candidates }
     ^core_modules: [U32:Bool]{}
     loop identity in core_module_identities { core_modules[identity.id] = true }
@@ -741,7 +751,7 @@ ir_core_reach_decl_range: fn(functions: [FnBody], decls: DeclTable, symbols: Sym
     IRCoreReachDeclPart{decl_indices: decl_indices.move(), fn_rows: fn_rows.move()}
 }
 
-ir_core_reach_decl_threads: fn(functions: [FnBody], decls: DeclTable, symbols: SymbolTable, candidates: [Bool], starts: [Int], ends: [Int], at: Int) -> [IRCoreReachDeclPart] {
+ir_core_reach_decl_threads: fn(functions: [FnBody], decls: DeclTable, symbols: SymbolTable, candidates: [Bool], starts: [Int], ends: [Int], at: Int) -> [IRCoreReachDeclPart] Err! {
     if at >= starts.len() { return [IRCoreReachDeclPart]{} }
     if at + 1 == starts.len() {
         return [IRCoreReachDeclPart]{ir_core_reach_decl_range(functions, decls, symbols, candidates, starts[at], ends[at])}
@@ -756,7 +766,7 @@ ir_core_reach_decl_threads: fn(functions: [FnBody], decls: DeclTable, symbols: S
     out
 }
 
-ir_core_reach_decl_parts: fn(functions: [FnBody], decls: DeclTable, symbols: SymbolTable, candidates: [Bool], workers: Int) -> [IRCoreReachDeclPart] {
+ir_core_reach_decl_parts: fn(functions: [FnBody], decls: DeclTable, symbols: SymbolTable, candidates: [Bool], workers: Int) -> [IRCoreReachDeclPart] Err! {
     count: functions.len()
     ^starts: [Int]{}
     ^ends: [Int]{}
@@ -892,7 +902,7 @@ IR_REACH_PROGRESS_STRIDE: 64
 // `threads` admits for their source bytes (`weights`, one per row), in
 // consecutive parts each thread claims until none is left, joined in part
 // order.
-ir_core_reach_root_targets: fn(slot: Shared<IRReachShared>, rows: [Int], weights: [Int], threads: CompilerThreads, progress: IRReachProgress, trace_sink: CompilerTraceSink?) -> [Int] {
+ir_core_reach_root_targets: fn(slot: Shared<IRReachShared>, rows: [Int], weights: [Int], threads: CompilerThreads, progress: IRReachProgress, trace_sink: CompilerTraceSink?) -> [Int] Err! {
     ^total: 0
     loop weight in weights { total += weight }
     workers: compiler_threads_admit(threads, weights.len(), total, IR_REACH_MIN_BYTES_PER_THREAD, 0, 0)
@@ -914,7 +924,7 @@ ir_core_reach_root_targets: fn(slot: Shared<IRReachShared>, rows: [Int], weights
 // Runs claiming threads `from..<workers`, one task each and the last on this
 // thread, the one that reports `lower` progress to `trace_sink`, and moves
 // every part a thread returned into `parts`.
-ir_core_reach_claimers: fn(slot: Shared<IRReachShared>, rows: [Int], bounds: [Int], queue: IRPartQueue, from: Int, workers: Int, parts: ^[[Int]], progress: IRReachProgress, trace_sink: CompilerTraceSink?) {
+ir_core_reach_claimers: fn(slot: Shared<IRReachShared>, rows: [Int], bounds: [Int], queue: IRPartQueue, from: Int, workers: Int, parts: ^[[Int]], progress: IRReachProgress, trace_sink: CompilerTraceSink?) Err! {
     if from >= workers - 1 {
         ^own: ir_core_reach_claimed(slot, rows, bounds, queue, progress, trace_sink)
         ir_core_reach_place(^own, ^parts)

@@ -4,7 +4,7 @@
 use {
     jet_foundation.[AccessConvention, BinEndian, BinMatchPart, BinOp, BodyNode, COMPTIME_SITE_TRAIT, DeclID, Span, StrMatchPart, SymbolID, Type, TBinaryPatternPart, TBuiltinOp, BodyCallArg, TCanonicalField, TComptimeEnumArg, TComptimeField, TComptimeKey, TComptimeMapEntry, TComptimeValue, TDestructureBinding, BodyEnumArg, BodyEnumPayload, NodeKind, FnBody, TFuncKind, BodyHandleOp, BodyIfCond, BodyLambda, BodyListSpreadPart, TLocal, BodyMapPatternEntry, BodyMatchArm, TMethodRef, BodyMixedArm, BodyNestedPattern, TNumericOp, BodyOrFallback, TPanicLoc, BodyPattern, BodyPatternBinding, BodyPatternShape, BodyRangeArm, BodyRequireKind, TStaticOwner, BodyStrPart, BodyStructFieldValue, TTextPatternPart, TTryConvert, TypeTupleField, comptime_site_constant_key, measure_literal_value, body_each_expr_child, body_each_or_fallback_child, body_each_stmt_child, body_node_index, body_stmt, checked_generated_local, checked_user_local, type_carrier_identity, StmtKind]
     jet_foundation.[AutoVectorizationFacts, FunctionCallMetadata, core_identity_is, function_param_writes, ir_host_value_name, name_column_get, name_column_set, number_argument_value, symbol_key_names, symbol_none, type_is_once_fn]
-    jet_foundation.[ComponentSignatureDescriptor, ComponentTypeDescriptor, ComponentTypeField]
+    jet_foundation.[ComponentSignatureDescriptor, ComponentTypeDescriptor, ComponentTypeField, FAILURE_INTO_ERR_METHOD]
     jet_backend.[ERR_CONTEXT, ERR_CONTEXT_BYTES, ERR_CONVERSIONS, ERR_CONVERSION_BYTES, ERR_DETAILS, ERR_DETAILS_BYTES, ERR_DETAILS_END, ERR_DETAILS_FIELDS, ERR_DETAILS_HAS_SPAN, ERR_DETAILS_START, ERR_DETAILS_VARIANT, ERR_FIELD_BYTES, ERR_IDENTITY, ERR_PAYLOAD]
     jet_sema.[sema_type_def_instance_type]
 }
@@ -2767,6 +2767,9 @@ ir_expr_slot_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, 
                 if kind == .Unwrap { return ir_option_unwrap(^m, p, ^b, inner, span) }
             }
             if call == .Method(receiver, method, args) {
+                if method.starts_with(FAILURE_INTO_ERR_METHOD) {
+                    return ir_failure_into_err(^m, p, ^b, receiver, method.slice(FAILURE_INTO_ERR_METHOD.len(), method.len()), span)
+                }
                 if method == "as" && args.len() == 0 && ir_default_err(p, ir_ty(m, p, b, receiver)) {
                     return ir_err_as(^m, p, ^b, expression_ty, receiver, span)
                 }
@@ -9852,6 +9855,20 @@ ir_comptime_struct: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, row:
 ir_comptime_answered_member: fn(ty: Type, field: String) -> Bool Never! {
     if ir_untag(ty) == (Type.Named{name: "TypeId"}) { return field == "handle" || field == "table" }
     ir_untag(ty) == (Type.Named{name: "MarkerArgInfo"}) && field == "value"
+}
+
+// A failure value read as the default Err (Sema
+// sema_failure_member_into_err): the failure converted through the routine
+// `function_name`, as a `!` into an `Err` contract converts it
+// (ir_try_convert_typed), so the Err keeps the failure's own value and its
+// `source -> Err` step.
+ir_failure_into_err: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, function_name: String, span: Span) -> Int Never! {
+    source: ir_ty(m, p, b, receiver)
+    source_row: ir_value_type(^m, p, source) ?? return ir_type_fail(^b, span, source)
+    value: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || value < 0 { return -1 }
+    payload: ir_own(^m, p, ^b, value)
+    ir_try_convert_typed(^m, p, ^b, payload, source, source_row, function_name, Type.Named{name: "Err"}, span)
 }
 
 // `err.as<T>()` (the host method `as` on the default Err): a fresh `T?`

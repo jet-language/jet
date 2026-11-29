@@ -814,6 +814,35 @@ TTryConvert: enum {
     TypedIntoUnion(fn_name: String, source: Type, target: Type, enum_name: String, tag: String),
 }
 
+// A failure value read as the default `Err` (an argument, a binding, a
+// returned or compared value) converts the way a `!` into an `Err` contract
+// does: through its conversion routine, keeping the failure's own value and
+// its `source -> Err` step on the Err. The checked tree holds it as the host
+// method `FAILURE_INTO_ERR_METHOD` followed by the routine's key, on the
+// failure value, with the failure's type as its one argument (a type path).
+FAILURE_INTO_ERR_METHOD: "__jet_into_err "
+
+FailureIntoErr: struct {
+    // The conversion routine's symbol key.
+    key: String,
+    // The failure type it converts.
+    source: Type,
+}
+
+// The conversion a checked node that reads a failure value as `Err` names,
+// or None for any other node.
+failure_into_err_node: fn(tree: BodyTree, kind: NodeKind) -> FailureIntoErr? Never! {
+    if kind == .HostCall(call) {
+        if call == .Method(_, method, args) {
+            if !method.starts_with(FAILURE_INTO_ERR_METHOD) || args.len() != 1 { return None }
+            if body_node(tree, args[0]).kind == .TypePath(source) {
+                return Val(FailureIntoErr{key: method.slice(FAILURE_INTO_ERR_METHOD.len(), method.len()), source: source})
+            }
+        }
+    }
+    None
+}
+
 // A union error whose every member is a member of the enclosing union.
 // A failure outside an open union contract (`(ParseError | Err)!`):
 // `fn_name` converts it into `target`, the union's `Err` member, which

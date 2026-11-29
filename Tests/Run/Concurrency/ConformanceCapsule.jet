@@ -24,7 +24,7 @@ failure_label: fn(error: TaskFailure) -> String {
 
 // Capacity one: the second send is still blocked after a bounded wait and
 // completes only after the receiver drains the slot.
-backpressure_cell: fn() {
+backpressure_cell: fn() Err! {
     { sender: tx, receiver: values }: channel<Int>(capacity: 1)
     { sender: started_tx, receiver: started }: channel<Int>(capacity: 4)
     { sender: sent_tx, receiver: sent }: channel<Int>(capacity: 4)
@@ -47,7 +47,7 @@ backpressure_cell: fn() {
     sender.join() !! panic(failure_label(err))
 }
 
-worker: fn(id: Int, token: Int, token_tx: Sender<Int>, events: Sender<Int>) -> Int {
+worker: fn(id: Int, token: Int, token_tx: Sender<Int>, events: Sender<Int>) -> Int Err! {
     events.send(1)!
     time.sleep(20ms)
     events.send(-1)!
@@ -57,7 +57,7 @@ worker: fn(id: Int, token: Int, token_tx: Sender<Int>, events: Sender<Int>) -> I
 
 // Two tokens bound the pool. Workers log +1/-1 while holding a token; the
 // running maximum over the log is the observed in-flight bound.
-worker_limit_cell: fn() {
+worker_limit_cell: fn() Err! {
     { sender: token_tx, receiver: tokens }: channel<Int>(capacity: 2)
     { sender: events_tx, receiver: events }: channel<Int>(capacity: 16)
     token_tx.send(1)!
@@ -118,7 +118,7 @@ fail_late: fn(reason: String) -> Int {
     return 0
 }
 
-sibling: fn(done: Sender<Int>) -> Int {
+sibling: fn(done: Sender<Int>) -> Int Err! {
     time.sleep(200ms)
     done.send(1)!
     1
@@ -126,7 +126,7 @@ sibling: fn(done: Sender<Int>) -> Int {
 
 // task.all: first failure keeps its identity; the sibling is canceled at
 // its sleep wait point and never reports completion.
-failfast_cell: fn() {
+failfast_cell: fn() Err! {
     { sender: done_tx, receiver: done }: channel<Int>(capacity: 2)
     _: task.all {fail_fast("first"), fail_late("second"), sibling(done_tx)!} !! {
         print("failfast: error {failure_label(err)}")
@@ -149,7 +149,7 @@ cancel_sentinel: fn() -> Int {
 // waits for it), and stays inside until the race's cancel has reached it,
 // however late the race sees its winner: the sentinel ends canceled only
 // then. The held cancel then stops the loser at the shield's exit.
-shielded: fn(entered: Sender<Int>) -> Int {
+shielded: fn(entered: Sender<Int>) -> Int Err! {
     task.group watch {
         sentinel: task cancel_sentinel()
         #Shield {
@@ -170,7 +170,7 @@ quick: fn(entered: Receiver<Int>) -> Int {
     7
 }
 
-shield_cell: fn() {
+shield_cell: fn() Err! {
     { sender: entered_tx, receiver: entered }: channel<Int>(capacity: 1)
     task.group g {
         winner: task.race {shielded(entered_tx)!, quick(entered)} !! panic("race")

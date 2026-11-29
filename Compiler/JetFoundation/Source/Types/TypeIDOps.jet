@@ -344,7 +344,7 @@ type_id_is_compute_tensor_family: fn(table: Interner, id: TypeID) -> Bool Never!
 type_id_is_unit_callable_return: fn(table: Interner, id: TypeID) -> Bool Never! {
     if id.id == TYPE_ID_UNIT.id { return true }
     if type_kind(table, id) == TypeKind.Result {
-        return type_a_type(table, id).id == TYPE_ID_UNIT.id && type_id_is_named_text(table, type_b_type(table, id), "Err")
+        return type_a_type(table, id).id == TYPE_ID_UNIT.id && type_b_type(table, id).id == TYPE_ID_NEVER.id
     }
     false
 }
@@ -512,22 +512,17 @@ type_id_name: fn(table: Interner, id: TypeID) -> String Never! {
 }
 
 type_id_result_surface_name: fn(table: Interner, ok: TypeID, failure: TypeID) -> String Never! {
-    default_error: type_id_is_named_text(table, failure, "Err")
     unit_success: ok.id == TYPE_ID_UNIT.id
+    if failure.id == TYPE_ID_NEVER.id { return type_id_name(table, ok) }
+    if type_id_is_named_text(table, failure, "!") { return if unit_success { "Err!" } else { "{type_id_marked_name(table, ok)} Err!" } }
     if unit_success { return "{type_id_marked_name(table, failure)}!" }
-    if !default_error {
-        return "{type_id_marked_name(table, ok)} {type_id_marked_name(table, failure)}!"
-    }
-    type_id_name(table, ok)
+    "{type_id_marked_name(table, ok)} {type_id_marked_name(table, failure)}!"
 }
 
 type_id_failure_name: fn(table: Interner, id: TypeID) -> String Never! {
-    if type_kind(table, id) == TypeKind.Result {
+    if type_kind(table, id) == TypeKind.Result && type_b_type(table, id).id == TYPE_ID_NEVER.id {
         ok: type_a_type(table, id)
-        err: type_b_type(table, id)
-        if type_id_is_named_text(table, err, "Err") && ok.id != TYPE_ID_UNIT.id {
-            return "{type_id_marked_name(table, ok)} Err!"
-        }
+        return if ok.id == TYPE_ID_UNIT.id { "Never!" } else { "{type_id_marked_name(table, ok)} Never!" }
     }
     type_id_name(table, id)
 }
@@ -817,8 +812,7 @@ type_id_effective_callable_return: fn(table: ^Interner, id: TypeID) -> TypeID Ne
     if id.id == TYPE_ID_NEVER.id { return TypeID{id: id.id} }
     kind: type_kind(table, id)
     if kind == TypeKind.Option || kind == TypeKind.Result { return TypeID{id: id.id} }
-    err_id: type_id_named(^table, "Err")
-    type_id_result(^table, id, err_id)
+    type_id_result(^table, id, TYPE_ID_NEVER)
 }
 
 type_id_with_effective_parameter_fn_return: fn(table: ^Interner, id: TypeID) -> TypeID Never! {

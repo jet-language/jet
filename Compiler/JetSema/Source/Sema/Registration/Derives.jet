@@ -2963,7 +2963,7 @@ sema_derive_foreign_scan_range: fn(inputs: [SemaRegistrationModuleInput], from: 
     SemaDeriveForeignScan{indexes: indexes.move(), held_names: held_names.move()}
 }
 
-sema_derive_foreign_scan_spawn: fn(inputs: [SemaRegistrationModuleInput], part: Int, workers: Int, indexes: ^[SemaDeriveItemIndex], held_names: ^[[String]]) {
+sema_derive_foreign_scan_spawn: fn(inputs: [SemaRegistrationModuleInput], part: Int, workers: Int, indexes: ^[SemaDeriveItemIndex], held_names: ^[[String]]) Err! {
     from: part * inputs.len() /% workers
     to: (part + 1) * inputs.len() /% workers
     if part + 1 >= workers {
@@ -2985,7 +2985,7 @@ sema_derive_foreign_scan_spawn: fn(inputs: [SemaRegistrationModuleInput], part: 
     }
 }
 
-sema_derive_foreign_codecs: fn(inputs: [SemaRegistrationModuleInput], threads: CompilerThreads) -> [SemaCodecNames] {
+sema_derive_foreign_codecs: fn(inputs: [SemaRegistrationModuleInput], threads: CompilerThreads) -> [SemaCodecNames] Err! {
     ^indexes: [SemaDeriveItemIndex]{}
     ^held_names: [[String]]{}
     workers: compiler_threads_admit(threads, inputs.len(), inputs.len(), 32, 0, 0)
@@ -3551,11 +3551,6 @@ sema_computed_field_getter_function: fn(func: Func) -> Bool Never! {
     func.compiler_generated && func.name.starts_with("__computed_")
 }
 
-// The `#Memo` helper of a computed field (sema_computed_field_memo_helper_func).
-sema_computed_field_memo_helper_function: fn(func: Func) -> Bool Never! {
-    sema_computed_field_getter_function(func) && func.name.ends_with("__memo")
-}
-
 // A formula that only reads values (sibling fields, literals, operators)
 // makes a getter with the empty effect row (`-[]>`), so a contract may read
 // the field. A call or a member read anywhere in it (another type's computed
@@ -3638,12 +3633,7 @@ sema_derive_computed_getters: fn(items: ^[Item]) {
                         },
                     }
                     reads_only: sema_computed_formula_reads_only(formula, definition.fields, 0)
-                    ^return_type: Type?{Val(field.ty)}
-                    if reads_only && sema_failure_contract_is_default(return_type) {
-                        ok_type: return_type ?? Type.Named{name: "Unit"}
-                        return_type = Val(Type.Result{ok: ok_type, err: Type.Named{name: "Never"}})
-                    }
-                    getter.return_type = return_type
+                    getter.return_type = Val(field.ty)
                     getter.return_type_span = Val(field.ty_span)
                     ^value: sema_inline_rewrite_expr(^rewrite, formula)
                     // A field `#Memo` with arguments is refused (E0382) and keeps no store.
@@ -3671,11 +3661,8 @@ sema_derive_computed_getters: fn(items: ^[Item]) {
 // as the getter's rewrite reads them through `self`. A formula that reads
 // `self` also takes the receiver, so the whole value is part of the key.
 //
-// The helper's failure contract is fixed here, before its body is checked,
-// so the body is built for the contract the function returns with (it is no
-// failure inference candidate, sema_failure_inference_candidate). A formula
-// that only reads values has no failure source: `T Never!`. Any other keeps
-// the default `T !` of its written type.
+// The helper's failure contract is the field's written type, like the
+// getter's: a field type that writes no contract permits no errors.
 sema_computed_field_memo_helper_func: fn(definition: StructDef, field: Field, marker: Marker, formula: Expr) -> Func {
     named: [loop site in comptime_walk_identifiers(formula) { site.name }]
     ^helper: ast_func(sema_computed_field_memo_helper(field.name), field.name_span, field.name_span)
@@ -3692,12 +3679,7 @@ sema_computed_field_memo_helper_func: fn(definition: StructDef, field: Field, ma
     }
     helper.params = params
     reads_only: sema_computed_formula_reads_only(formula, definition.fields, 0)
-    ^return_type: Type?{Val(field.ty.copy())}
-    if reads_only && sema_failure_contract_is_default(return_type) {
-        ok_type: return_type ?? Type.Named{name: "Unit"}
-        return_type = Val(Type.Result{ok: ok_type, err: Type.Named{name: "Never"}})
-    }
-    helper.return_type = return_type
+    helper.return_type = Val(field.ty.copy())
     helper.return_type_span = Val(field.ty_span)
     helper.body = [Stmt]{Stmt.Return{value: Val(formula.copy()), span: field.name_span}}
     if reads_only {

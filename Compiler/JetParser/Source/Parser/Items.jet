@@ -92,6 +92,7 @@ use {
         target_os_gates,
         target_os_key,
         target_os_named,
+        type_failure_inferred_mark,
         type_name,
         type_structural_head_names,
     ]
@@ -1357,6 +1358,7 @@ parser_parse_function: fn(state: ^JetParserState, modifiers: ParsedItemModifiers
         parser_add_error_code(^state, "E0436", func_name_span, "a {kind} can't be named `{func_name}`", "`x.{func_name}()` is the compiler's own {verb} a named value, so a {kind} with that name would be shadowed at every call", "rename the {kind} and its calls, for example to `emit_{func_name}`")
     }
     signature: parser_parse_callable_result(^state)
+    contract_at: parser_lookahead(^state, -1).span.end
     ^return_type: signature.return_type
     ^return_type_span: signature.return_type_span
     declared_effects: signature.effects
@@ -1446,6 +1448,7 @@ parser_parse_function: fn(state: ^JetParserState, modifiers: ParsedItemModifiers
     func.params = params
     func.return_type = return_type
     func.return_type_span = return_type_span
+    func.contract_at = contract_at
     func.declared_effects = declared_effects
     func.effect_via = effect_via
     func.declared_return_view_provenance = declared_return_view
@@ -1504,6 +1507,12 @@ parser_parse_function: fn(state: ^JetParserState, modifiers: ParsedItemModifiers
             if parser_current_kind(^state) == TOKEN_SEMI { signature_end = parser_bump(^state).span }
             func.span = parser_cover(modifiers.start_span, signature_end)
         }
+    }
+    // A written `Err!` on a Jet body leaves its errors for the compiler to
+    // infer; a declaration with no Jet body passes any error.
+    if has_body && !is_ffi && !guest_import && !service_import {
+        inferred: parser_written_err_inferred(func.return_type)
+        if inferred != None { func.return_type = inferred }
     }
     // copy: the markers are read while the function they mark is updated.
     markers: func.markers.copy()
@@ -1919,10 +1928,12 @@ parser_result_type_follows_arrow: fn(state: ^JetParserState) -> Bool {
     clean && !failed && boundary
 }
 
-// The result after the one arrow. Current forms are `-> T`,
-// `-[E]> T`, unit `-[E]>` and unit-fallible `E!`, which also follows an
-// effect row (`-[E]> C!`). A `->` with no type after it is left for the
-// body parser, so `f: fn() -> expr` still reads as a one-line body.
+// The result after the one arrow. Current forms are `-> T`, `-[E]> T`,
+// unit `-[E]>`, unit-fallible `C!` after the parameters or an effect row
+// (`fn(…) C!`, `-[E]> C!`), and a result with its contract (`-> T C!`).
+// `-> T!` and a lone `!` are no contract: both are refused with a repair
+// that writes `Err!`. A `->` with no type after it is left for the body
+// parser, so `f: fn() -> expr` still reads as a one-line body.
 parser_parse_callable_result: fn(state: ^JetParserState) -> ParsedCallableResult {
     prefix_effect: parser_func_effect_starts_here(^state)
     effects: parser_parse_opt_func_effects(^state)
@@ -1948,16 +1959,31 @@ parser_parse_callable_result: fn(state: ^JetParserState) -> ParsedCallableResult
         }
         else -> { result = parser_parse_unit_fallible_return(^state) }
     }
+    if result == None && parser_current_kind(^state) == TOKEN_BANG { parser_refuse_lone_failure_mark(^state) }
     ^return_type: Type?{None}
     ^return_type_span: Span?{None}
     if result == .Val(parsed) {
-        return_type = Val(parsed.ty)
         return_type_span = Val(parsed.span)
+        ^written: parsed.ty
         if plain_arrow && parser_is_unit_fallible(parsed.ty) {
-            parser_add_error_code(^state, "E0003", parsed.span, "a unit-fallible signature has no `->`", "a function that can fail but returns no value has no result payload for an arrow to introduce", "write `save: fn(path: String) IOError!`, or omit the contract for implicit `Err`")
+            parser_refuse_arrow_marked_result(^state, parsed.span)
+            // Read as its repair, `-> T Err!`, so the body still checks.
+            if parsed.ty == .Result(_, err) { written = Type.Result{ok: err, err: Type.Named{name: "Err"}} }
         }
+        return_type = Val(written)
     }
     ParsedCallableResult{return_type: return_type.move(), return_type_span: return_type_span.move(), effects: effects.effects, via: effects.via, prefix_effect: prefix_effect.move(), plain_arrow: plain_arrow}
+}
+
+// A written `Err!` leaves the errors unnamed. On a function with a Jet body
+// the compiler infers them from the body (the inferred mark, None when the
+// return writes some other contract); everywhere else (`#Import`/`#FFI`, a
+// trait slot, a function type) any error may pass.
+parser_written_err_inferred: fn(return_type: Type?) -> Type? {
+    if return_type == .Val(.Result(ok, err)) && err == (Type.Named{name: "Err"}) {
+        return Val(Type.Result{ok: ok.copy(), err: type_failure_inferred_mark()})
+    }
+    None
 }
 
 // The marker that opens a recovered one-line function body. A `->` here is

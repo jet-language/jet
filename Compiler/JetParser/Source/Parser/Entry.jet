@@ -195,12 +195,12 @@ parse_dsl_reparse_struct_diagnostics: fn(source: [U8], head_name: String, raw_sp
 // `parse_source` on the admitted compiler threads: lexes into per-chunk
 // `LexedChunk`s and parses each chunk directly with its own `TokenTables`,
 // `tokens`, `line_starts` and chunk source slice, joining in source order.
-parse_source_threads: fn(source: [U8], threads: CompilerThreads) -> ParseResult {
+parse_source_threads: fn(source: [U8], threads: CompilerThreads) -> ParseResult Err! {
     parser_join_effect_impls(parser_parse_source_lines_threads(source, false, threads)!)
 }
 
 // `parse_generated_source` on the admitted compiler threads.
-parse_generated_source_threads: fn(source: [U8], threads: CompilerThreads) -> ParseResult {
+parse_generated_source_threads: fn(source: [U8], threads: CompilerThreads) -> ParseResult Err! {
     parser_join_effect_impls(parser_parse_source_lines_threads(source, true, threads)!)
 }
 
@@ -269,7 +269,7 @@ parse_lexed_with_source: fn(lexed: ^^Lexed, source: [U8], line_starts: [Int]) ->
 // each later run starting with the terminator of the item before it and
 // then an item head, delimiters nesting within every run), where the cut
 // scan itself runs in parallel; `[0, tokens.len()]` scans on this thread.
-parse_lexed_with_source_threads: fn(lexed: ^^Lexed, source: [U8], line_starts: [Int], runs: [Int], threads: CompilerThreads) -> ParseResult {
+parse_lexed_with_source_threads: fn(lexed: ^^Lexed, source: [U8], line_starts: [Int], runs: [Int], threads: CompilerThreads) -> ParseResult Err! {
     parser_join_effect_impls(parser_parse_lexed_lines_threads(lexed, source, line_starts, runs, false, threads)!)
 }
 
@@ -315,7 +315,7 @@ parser_parse_lexed_lines: fn(input: ^^Lexed, source: [U8], line_starts: [Int], a
 // without flattening tokens or merging `TokenTables`, runs parallel per-chunk
 // `ColonDeclarations`, validation, parsing, and post-passes, and falls back
 // to one-thread parsing on fences, whole-file directives, or parse errors.
-parser_parse_source_lines_threads: fn(source: [U8], allow_reserved_identifiers: Bool, threads: CompilerThreads) -> ParseResult {
+parser_parse_source_lines_threads: fn(source: [U8], allow_reserved_identifiers: Bool, threads: CompilerThreads) -> ParseResult Err! {
     ^lexed_chunks: lex_chunks_threads(source, false, allow_reserved_identifiers, threads)!
     chunk_count: lexed_chunks.chunks.len()
     if chunk_count == 0 {
@@ -372,7 +372,7 @@ parser_parse_source_lines_threads: fn(source: [U8], allow_reserved_identifiers: 
 // map-reduce `ColonDeclarations`, validates boundaries, parses, and runs
 // post-passes in parallel. Any file with fences routes through whole-file
 // `FencedNames` expansion so `ParserFenceBudget` remains exact.
-parser_parse_lexed_lines_threads: fn(input: ^^Lexed, source: [U8], line_starts: [Int], runs: [Int], allow_environment_reads: Bool, threads: CompilerThreads) -> ParseResult {
+parser_parse_lexed_lines_threads: fn(input: ^^Lexed, source: [U8], line_starts: [Int], runs: [Int], allow_environment_reads: Bool, threads: CompilerThreads) -> ParseResult Err! {
     lexed: input.move()
     source_end: if lexed.tokens.len() > 0 { lexed.tokens[lexed.tokens.len() - 1].span.start } else { 0 }
     tokens: lexed.tokens.move()
@@ -389,7 +389,7 @@ parser_parse_lexed_lines_threads: fn(input: ^^Lexed, source: [U8], line_starts: 
 // `ColonDeclarations` and post-passes, and falls back to untouched original
 // `tokens`/`tables` if any chunk reports fences, whole-file rules, or errors.
 // Runs that fit the workers are the chunk bounds as they are.
-parser_parse_runs_threads: fn(input: ^^[Token], tables_input: ^^TokenTables, lexer_diagnostics: ^^[Diagnostic], source_end: Int, line_starts: [Int], source: [U8], runs: [Int], allow_environment_reads: Bool, threads: CompilerThreads) -> ParseResult {
+parser_parse_runs_threads: fn(input: ^^[Token], tables_input: ^^TokenTables, lexer_diagnostics: ^^[Diagnostic], source_end: Int, line_starts: [Int], source: [U8], runs: [Int], allow_environment_reads: Bool, threads: CompilerThreads) -> ParseResult Err! {
     tokens: input.move()
     ^tables: tables_input.move()
     diagnostics: lexer_diagnostics.move()
@@ -407,7 +407,7 @@ parser_parse_runs_threads: fn(input: ^^[Token], tables_input: ^^TokenTables, lex
 
 // parser_parse_runs_threads over the chunk token `bounds` (`[0, b1, …,
 // tokens.len()]`, each on a run start).
-parser_parse_run_chunks: fn(input: ^^[Token], tables_input: ^^TokenTables, lexer_diagnostics: ^^[Diagnostic], source_end: Int, line_starts: [Int], source: [U8], bounds: [Int], threads: CompilerThreads, allow_environment_reads: Bool{false}) -> ParseResult {
+parser_parse_run_chunks: fn(input: ^^[Token], tables_input: ^^TokenTables, lexer_diagnostics: ^^[Diagnostic], source_end: Int, line_starts: [Int], source: [U8], bounds: [Int], threads: CompilerThreads, allow_environment_reads: Bool{false}) -> ParseResult Err! {
     tokens: input.move()
     ^tables: tables_input.move()
     diagnostics: lexer_diagnostics.move()
@@ -435,13 +435,13 @@ parser_parse_run_chunks: fn(input: ^^[Token], tables_input: ^^TokenTables, lexer
 
 // The one-run route: colon declarations and whole-file fence expansion first,
 // then chunked parsing when `parser_chunk_bounds` admits multiple chunks.
-parser_parse_tokens_threads: fn(input: ^^[Token], tables_input: ^^TokenTables, lexer_diagnostics: ^^[Diagnostic], source_end: Int, line_starts: [Int], source: [U8], allow_environment_reads: Bool, threads: CompilerThreads) -> ParseResult {
+parser_parse_tokens_threads: fn(input: ^^[Token], tables_input: ^^TokenTables, lexer_diagnostics: ^^[Diagnostic], source_end: Int, line_starts: [Int], source: [U8], allow_environment_reads: Bool, threads: CompilerThreads) -> ParseResult Err! {
     ^tables: tables_input.move()
     prepared: parser_prepare_tokens(input, ^tables)
     parser_parse_expansion_threads(prepared, tables, lexer_diagnostics, source_end, line_starts, source, allow_environment_reads, threads)!
 }
 
-parser_parse_expansion_threads: fn(input: ^^ParserFenceExpansion, tables_input: ^^TokenTables, lexer_diagnostics: ^^[Diagnostic], source_end: Int, line_starts: [Int], source: [U8], allow_environment_reads: Bool, threads: CompilerThreads) -> ParseResult {
+parser_parse_expansion_threads: fn(input: ^^ParserFenceExpansion, tables_input: ^^TokenTables, lexer_diagnostics: ^^[Diagnostic], source_end: Int, line_starts: [Int], source: [U8], allow_environment_reads: Bool, threads: CompilerThreads) -> ParseResult Err! {
     tables: tables_input.move()
     diagnostics: lexer_diagnostics.move()
     prepared: input.move()
@@ -939,7 +939,7 @@ parser_prepare_sliced_slot: fn(tokens: [Token], tables: TokenTables, source: [U8
     1
 }
 
-parser_prepare_sliced_slots: fn(tokens: [Token], tables: TokenTables, source: [U8], line_starts: [Int], expect_leading_semi: Bool, slots: [Shared<ParserChunkSlot>], from: Int) -> Int {
+parser_prepare_sliced_slots: fn(tokens: [Token], tables: TokenTables, source: [U8], line_starts: [Int], expect_leading_semi: Bool, slots: [Shared<ParserChunkSlot>], from: Int) -> Int Err! {
     if from >= slots.len() - 1 {
         return parser_prepare_sliced_slot(tokens, tables, source, line_starts, expect_leading_semi, slots[from])
     }
@@ -970,7 +970,7 @@ parser_prepare_direct_slot: fn(source: [U8], slot: Shared<ParserChunkSlot>) -> I
     1
 }
 
-parser_prepare_direct_slots: fn(source: [U8], slots: [Shared<ParserChunkSlot>], from: Int) -> Int {
+parser_prepare_direct_slots: fn(source: [U8], slots: [Shared<ParserChunkSlot>], from: Int) -> Int Err! {
     if from >= slots.len() - 1 { return parser_prepare_direct_slot(source, slots[from]) }
     ^prepared: 0
     task.group parser_prepare_direct_threads {
@@ -1110,7 +1110,7 @@ parser_parse_slot_part: fn(marker_scopes: [ParserMarkerScope], source_end: Int, 
     1
 }
 
-parser_parse_slot_parts: fn(marker_scopes: [ParserMarkerScope], source_end: Int, allow_environment_reads: Bool, slots: [Shared<ParserChunkSlot>], from: Int) -> Int {
+parser_parse_slot_parts: fn(marker_scopes: [ParserMarkerScope], source_end: Int, allow_environment_reads: Bool, slots: [Shared<ParserChunkSlot>], from: Int) -> Int Err! {
     if from >= slots.len() - 1 {
         return parser_parse_slot_part(marker_scopes, source_end, allow_environment_reads, slots[from])
     }
@@ -1179,7 +1179,7 @@ parser_reduce_used_import_names: fn(imports: [ImportDecl], items: [Item], output
 // and compact join over already-prepared `slots`. The joined program takes
 // `fenced_statements`; an outcome that isn't `ok` hands them back in its
 // result's program for the caller's one-thread parse.
-parser_finish_prepared_slots: fn(slots: [Shared<ParserChunkSlot>], source: [U8], source_end: Int, allow_environment_reads: Bool, lexer_diagnostics: [Diagnostic], fenced_input: ^^[FencedStatement]) -> ParserChunksOutcome {
+parser_finish_prepared_slots: fn(slots: [Shared<ParserChunkSlot>], source: [U8], source_end: Int, allow_environment_reads: Bool, lexer_diagnostics: [Diagnostic], fenced_input: ^^[FencedStatement]) -> ParserChunksOutcome Err! {
     fenced_statements: fenced_input.move()
     chunk_count: slots.len()
     ^whole: false
@@ -1323,7 +1323,7 @@ parser_chunks_unjoined: fn(fenced: ^^[FencedStatement]) -> ParseResult {
 // Parses the fence-expanded stream as the chunks `bounds` names, on one
 // thread per chunk with compact per-chunk `TokenTables` and `source` slices,
 // and joins the chunk programs in chunk order.
-parser_parse_chunked: fn(input: ^^ParserFenceExpansion, bounds: [Int], lexer_diagnostics: [Diagnostic], source_end: Int, line_starts: [Int], source: [U8], allow_environment_reads: Bool, tables: ^^TokenTables) -> ParseResult {
+parser_parse_chunked: fn(input: ^^ParserFenceExpansion, bounds: [Int], lexer_diagnostics: [Diagnostic], source_end: Int, line_starts: [Int], source: [U8], allow_environment_reads: Bool, tables: ^^TokenTables) -> ParseResult Err! {
     ^prepared: input.move()
     tokens: prepared.tokens.move()
     owned_tables: tables.move()

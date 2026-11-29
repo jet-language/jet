@@ -66,7 +66,7 @@ jet_driver_parse_user_unit: fn(text: String, retain_demand: Bool) -> JetDriverPa
 // source chunks (lex_threads, which also yields the newline table) and its
 // parse splits at item boundaries (parse_lexed_with_source_threads).
 // Fallible like every thread-spawning step of the parse wave.
-jet_driver_parse_user_unit_threads: fn(text: String, retain_demand: Bool, threads: CompilerThreads, shared: NameTable, own: ^NameTable) -> JetDriverParsedUnit {
+jet_driver_parse_user_unit_threads: fn(text: String, retain_demand: Bool, threads: CompilerThreads, shared: NameTable, own: ^NameTable) -> JetDriverParsedUnit Err! {
     // The one copy of the file's bytes: the carrier scan reads it, the mask
     // blanks it in place, the lexer and parser read it.
     ^source: text.bytes()
@@ -223,7 +223,7 @@ jet_driver_parse_job_bytes: fn(job: JetDriverParseJob) -> Int Never! {
 // `threads` are the compiler threads a parse may split one unit across
 // (parse_lexed_with_source_threads); a wave that already runs its
 // units on several threads parses each unit on one.
-jet_driver_parse_one: fn(job: JetDriverParseJob, threads: CompilerThreads) -> JetDriverParsedUnit {
+jet_driver_parse_one: fn(job: JetDriverParseJob, threads: CompilerThreads) -> JetDriverParsedUnit Err! {
     ^own: name_table()
     jet_driver_parse_unit(job, threads, name_table(), ^own)!
 }
@@ -231,7 +231,7 @@ jet_driver_parse_one: fn(job: JetDriverParseJob, threads: CompilerThreads) -> Je
 // jet_driver_parse_one for one unit of a wave: its spellings' Strings come
 // from the load's spelling pool (name_pool_adopt): `shared`, and `own`,
 // which gains the ones it met first.
-jet_driver_parse_unit: fn(job: JetDriverParseJob, threads: CompilerThreads, shared: NameTable, own: ^NameTable) -> JetDriverParsedUnit {
+jet_driver_parse_unit: fn(job: JetDriverParseJob, threads: CompilerThreads, shared: NameTable, own: ^NameTable) -> JetDriverParsedUnit Err! {
     if job == {
         .Source(text) -> jet_driver_parse_user_unit_threads(text, true, threads, shared, ^own)!
         .RuntimeEntry(text) -> jet_driver_parse_core_source(text, "", [String]{}, true, true, None, threads, shared, ^own)!
@@ -259,7 +259,7 @@ jet_driver_parse_unit: fn(job: JetDriverParseJob, threads: CompilerThreads, shar
 // hold other declarations than its rows do, it parses whole. A whole parse
 // with `keep_dropped` hands back the items it leaves out
 // (jet_driver_parse_core_text).
-jet_driver_parse_core_source: fn(text: String, module_name: String, owned_members: [String], runtime: Bool, entry: Bool, interface: JetDriverCoreInterfaceUnit?, threads: CompilerThreads, shared: NameTable, own: ^NameTable, keep_dropped: Bool{false}) -> JetDriverParsedUnit {
+jet_driver_parse_core_source: fn(text: String, module_name: String, owned_members: [String], runtime: Bool, entry: Bool, interface: JetDriverCoreInterfaceUnit?, threads: CompilerThreads, shared: NameTable, own: ^NameTable, keep_dropped: Bool{false}) -> JetDriverParsedUnit Err! {
     source: text.bytes()
     rows: interface ?? jet_driver_core_interface_none()
     lazy: !entry && jet_driver_core_interface_matches(rows, module_name, source)
@@ -288,7 +288,7 @@ jet_driver_core_heads_unit: fn(program: Program, rows: ^^JetDriverCoreInterfaceU
 // outside an entry) come back as `dropped`, each at its place among the
 // parsed items (`dropped_at`), so the Core interface rebuilds the whole
 // parse from them (jet_driver_core_interface_rows).
-jet_driver_parse_core_text: fn(text: String, text_bytes: ^^[U8], module_name: String, owned_members: [String], rows: ^^JetDriverCoreInterfaceUnit, threads: CompilerThreads, shared: NameTable, own: ^NameTable, runtime: Bool{false}, entry: Bool{false}, lazy: Bool{false}, keep_dropped: Bool{false}, no_hold: Bool{false}) -> JetDriverParsedUnit {
+jet_driver_parse_core_text: fn(text: String, text_bytes: ^^[U8], module_name: String, owned_members: [String], rows: ^^JetDriverCoreInterfaceUnit, threads: CompilerThreads, shared: NameTable, own: ^NameTable, runtime: Bool{false}, entry: Bool{false}, lazy: Bool{false}, keep_dropped: Bool{false}, no_hold: Bool{false}) -> JetDriverParsedUnit Err! {
     ^source: text_bytes.move()
     carrier: jet_driver_inline_package_threads(text, source, threads)!
     if carrier.found { jet_driver_blank_bytes(^source, carrier.start, carrier.end) }
@@ -411,7 +411,7 @@ jet_driver_parse_core_text: fn(text: String, text_bytes: ^^[U8], module_name: St
 // - an `impl X -> Err` conversion is a Core error family row: the compiler
 //   injects the routine for a family member (FailureLaw.jet
 //   sema_prelude_error_conversion), so X must be one and the target `Err`.
-jet_driver_parse_prelude_source: fn(text: String, threads: CompilerThreads, shared: NameTable, own: ^NameTable) -> JetDriverParsedUnit {
+jet_driver_parse_prelude_source: fn(text: String, threads: CompilerThreads, shared: NameTable, own: ^NameTable) -> JetDriverParsedUnit Err! {
     ^unit: jet_driver_parse_core_source(text, "", [String]{}, true, true, None, threads, shared, ^own)!
     unit.parsed.program.items = jet_driver_prelude_checked_items(compiler_take_rows<Item>(^unit.parsed.program.items), "", text, ^unit.parsed.diagnostics)
     unit

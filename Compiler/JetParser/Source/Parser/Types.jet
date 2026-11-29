@@ -165,6 +165,26 @@ parser_scan_contract_member: fn(state: JetParserState, start: Int) -> Int Never!
     index
 }
 
+// A contract names its errors, and `Err!` leaves them unnamed, so a lone
+// `!` after the parameters or an effect row (`fn(String) !`, `-[IO]> !`) is
+// no contract; the repair writes `Err!` there. The `!` is consumed so the
+// rest of the signature still parses.
+parser_refuse_lone_failure_mark: fn(state: ^JetParserState) {
+    bang: parser_bump(^state)
+    parser_add_error_code_edit(^state, "E0003", bang.span, "a lone `!` is no failure contract", "a failure contract names its errors, and `Err!` leaves them unnamed: on a function with a body the compiler infers them, and elsewhere any error may pass", "write `Err!`, or name the errors, such as `IOError!`", TextEdit{span: bang.span, new_text: "Err!"})
+}
+
+// After a plain arrow a contract follows the result type, so `-> T!` (or
+// `-> T !`) is neither a result with unnamed errors nor a unit function
+// failing with `T`; the repair writes `-> T Err!`, and a unit function writes
+// its contract after the parameters (`fn(…) T!`). `span` covers `T!`, the
+// last token parsed.
+parser_refuse_arrow_marked_result: fn(state: ^JetParserState, span: Span) {
+    bang: parser_lookahead(^state, -1).span
+    result_end: parser_lookahead(^state, -2).span.end
+    parser_add_error_code_edit(^state, "E0003", span, "a failure contract after `->` follows a result type", "after a plain arrow `T!` would be read either as a result with unnamed errors or as a unit function failing with `T`, and Jet writes neither that way", "write `-> T Err!` for a result whose errors go unnamed, or `fn(…) T!` with no `->` for a unit function that fails with `T`", TextEdit{span: Span{start: result_end, end: bang.end}, new_text: " Err!"})
+}
+
 // Does an error contract start here? -1 when none, 0 for
 // `E!` or `(A | B)!`, and 1 for the rejected unparenthesized `A | B!`.
 parser_suffix_contract_ahead: fn(state: ^JetParserState) -> Int Never! {
@@ -907,9 +927,10 @@ parser_parse_function_type_with_once: fn(state: ^JetParserState, depth: Int, sta
         returned = Val(parsed.ty)
         end = parsed.span
         if arrow_return && parser_is_unit_fallible(parsed.ty) {
-            parser_add_error_code(^state, "E0003", parsed.span, "a unit-fallible signature has no `->`", "a function that can fail but returns no value has no result payload for an arrow to introduce", "write `save: fn(path: String) IOError!`, or omit the contract for implicit `Err`")
+            if effect_bound == None { parser_refuse_arrow_marked_result(^state, parsed.span) }
         }
     }
+    if result == None && parser_current_kind(^state) == TOKEN_BANG { parser_refuse_lone_failure_mark(^state) }
     owners: [loop index in 0..<names.len() { if names[index] == "" { "_{index}" } else { names[index] } }]
     return_view: parser_parse_opt_declared_view_from(^state, owners)
     // An effect row comes right after the parameters; one after the result

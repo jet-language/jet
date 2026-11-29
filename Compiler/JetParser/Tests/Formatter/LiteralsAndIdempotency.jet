@@ -109,3 +109,54 @@ run: fn(flag: Bool, alpha: Int, beta: Int, gamma: Int) -> Int {
     assert(formatted.contains("on_event(fn() {{}})"))
     assert_eq(jet_format_source(formatted, false).text, formatted)
 }
+
+#Test("fmt drops a redundant Never! and keeps Err!, a run's Never! and a lambda's") {
+    source: `parse: fn(text: String) -> Int Never! {
+    text.len()
+}
+
+log: fn(line: String) Never! {
+    print(line)
+}
+
+apply: fn(f: fn(Int) -> Int Never!) -> Int Never! {
+    f(1)
+}
+
+count: fn(text: String) -> Int Err! {
+    parse(text)
+}
+
+Meter: struct {
+    base: Int,
+
+    run: fn(self) -> Int Never! {
+        self.base
+    }
+}
+
+Hook: struct {
+    react: fn(Int) -[IO]> Never!,
+}
+
+Sink: trait {
+    flush: fn(self) Never!,
+}
+
+run: fn() Never! {
+    f: fn(n) -> Int Never! { n }
+    log("{apply(f)}")
+}
+`
+    formatted: jet_format_source(source, false).text
+    assert(formatted.contains("parse: fn(text: String) -> Int {{"), "a value result drops Never!")
+    assert(formatted.contains("log: fn(line: String) {{"), "a unit result drops Never!")
+    assert(formatted.contains("apply: fn(f: fn(Int) -> Int) -> Int {{"), "a function type drops Never!")
+    assert(formatted.contains("count: fn(text: String) -> Int Err! {{"), "Err! stays")
+    assert(formatted.contains("    run: fn(self) -> Int {{"), "a method named run drops Never!")
+    assert(formatted.contains("react: fn(Int) -[IO]>") && !formatted.contains("-[IO]> Never!"), "a unit function type drops Never!")
+    assert(formatted.contains("flush: fn(self)") && !formatted.contains("fn(self) Never!"), "a unit trait slot drops Never!")
+    assert(formatted.contains("\nrun: fn() Never! {{"), "the entry's run keeps the Never! it writes")
+    assert(formatted.contains("f: fn(n) -> Int Never! {{"), "a lambda, whose errors are inferred, keeps Never!")
+    assert_eq(jet_format_source(formatted, false).text, formatted)
+}

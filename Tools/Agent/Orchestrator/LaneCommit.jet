@@ -46,9 +46,9 @@ command: fn(l: Lander, line: Sh) -> ProcessSpec {
 }
 
 // Whether `line`, its errors discarded, exits 0.
-quiet: fn(l: Lander, line: Sh) -> Bool { command(l, line).stderr(.Capture).run()!.code == 0 }
+quiet: fn(l: Lander, line: Sh) -> Bool Err! { command(l, line).stderr(.Capture).run()!.code == 0 }
 
-short_head: fn(l: Lander) -> String {
+short_head: fn(l: Lander) -> String Err! {
     command(l, Sh{git rev-parse --short HEAD}).run()!.output.trim()
 }
 
@@ -58,7 +58,7 @@ short_head: fn(l: Lander) -> String {
 // old and new path, so dropping each record's counts leaves every path.
 NUMSTAT_COUNTS: Regex{^[^\t]*\t[^\t]*\t}
 
-files_of: fn(l: Lander, patch: String) -> [String] {
+files_of: fn(l: Lander, patch: String) -> [String] Err! {
     numstat: command(l, Sh{git apply --numstat -z {patch}}).stderr(.Capture).run()!.output.split(String.from_bytes([U8]{"\x00"}) !! "").map(fn(part) { NUMSTAT_COUNTS.replace_first(part, "") }).to_list()
     renames: files.read_or(patch, "").lines().filter(fn(line) { line.starts_with("rename from ") }).map(fn(line) { line.removeprefix("rename from ") })
     [String]{}.union(numstat.concat(renames).filter(fn(path) { path != "" }))
@@ -68,7 +68,7 @@ files_of: fn(l: Lander, patch: String) -> [String] {
 listed: fn(paths: [String]) -> String { paths.map(fn(path) { "{path}\n" }).join("") }
 
 // Ends job `job` with exit status `code` and output `text`.
-finish: fn(job: String, code: Int, text: String) {
+finish: fn(job: String, code: Int, text: String) Err! {
     ^done: files.best_effort()
     done.remove("{job}/applied")
     files.write("{job}/out", "{text}\n")!
@@ -76,7 +76,7 @@ finish: fn(job: String, code: Int, text: String) {
     files.touch("{job}/result")!
 }
 
-revert_job: fn(l: Lander, job: String) {
+revert_job: fn(l: Lander, job: String) Err! {
     ^_: command(l, Sh{git apply -R {"{job}/patch"}}).run()!
     loop path in files.read("{job}/files")!.lines() {
         target: "{l.worktree}/{path}"
@@ -98,7 +98,7 @@ jobs_in: fn(queue: String) -> [String] {
 // A lock holder interrupted mid-batch must not leave patches applied in the
 // shared tree: revert every job still marked applied (newest first) whose
 // paths still differ from HEAD (a committed job matches HEAD).
-interrupted: fn(l: Lander) {
+interrupted: fn(l: Lander) Err! {
     if !files.is_dir(l.worktree) {
         return
     }
@@ -122,7 +122,7 @@ Interrupt: struct {
 }
 
 // A drain step boundary: after a held signal, revert and end with 143.
-checkpoint: fn(l: Lander, stop: Shared<Interrupt>) {
+checkpoint: fn(l: Lander, stop: Shared<Interrupt>) Err! {
     if !stop.guard_read().value.signaled {
         return
     }
@@ -145,7 +145,7 @@ pre_running: fn(stop: Shared<Interrupt>, pre: ProcessChild?) {
 
 // Precommit's run over `paths`, stdout and stderr together. A held signal
 // stops it, and the step after it reverts.
-run_pre: fn(l: Lander, stop: Shared<Interrupt>, paths: [String]) -> ProcessReceipt {
+run_pre: fn(l: Lander, stop: Shared<Interrupt>, paths: [String]) -> ProcessReceipt Err! {
     pre: command(l, Sh{bash {l.precommit}}.extend(paths)).stdout(.Capture).stderr(.Stdout).spawn()!
     pre_running(stop.copy(), Val(pre.copy()))
     receipt: pre.wait()!
@@ -159,7 +159,7 @@ pre_failed: fn(pre: ProcessReceipt) -> String {
     "{pre.output.trim_end().last_lines(20).join("\n")}\nlane-commit: precommit failed; reverted"
 }
 
-commit_job: fn(l: Lander, stop: Shared<Interrupt>, job: String) {
+commit_job: fn(l: Lander, stop: Shared<Interrupt>, job: String) Err! {
     checkpoint(l, stop)!
     paths: files.read("{job}/files")!.lines()
     ^_: command(l, Sh{git add -A -f --}.extend(paths.copy())).run()!
@@ -227,7 +227,7 @@ alive: fn(pid: String) -> Bool {
     true
 }
 
-drain: fn(l: Lander, stop: Shared<Interrupt>) {
+drain: fn(l: Lander, stop: Shared<Interrupt>) Err! {
     if !files.is_dir(l.worktree) {
         return
     }
@@ -280,7 +280,7 @@ drain: fn(l: Lander, stop: Shared<Interrupt>) {
 // One drain with TERM, INT and HUP held, as the original's trap around it: a
 // watcher marks the arrival and stops the precommit, and the drain's next
 // step reverts. Closing gives the signals their default action back.
-drain_trapped: fn(l: Lander) {
+drain_trapped: fn(l: Lander) Err! {
     stop: Shared{Interrupt{signaled: false, pre: None}}
     trap: process.signals([process.ProcessSignal]{.Term, .Int, .Hup}) !! process.fail(1, "lane-commit: cannot take SIGTERM, SIGINT and SIGHUP")
     arrivals: trap.receiver.copy()

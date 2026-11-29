@@ -9,20 +9,24 @@ use jet_foundation.[Diagnostic, DIAGNOSTIC_LINT, Program, ast_comptime_generated
 // the offset that ends a label the parser names (`__jet_value_loop_62`), the
 // braced bodies the parser lists by position (`block_spans`, which grows
 // when the formatter braces an arm body), the `else` arms sema's fix edits
-// rewrite in place (`else_arms`: spans plus the table's written layout), and
+// rewrite in place (`else_arms`: spans plus the table's written layout), the
+// offset where a function's failure contract is written (`contract_at`), and
 // the offsets of a debug trace site (`name_start`, `close_end`; its `text`
 // stays, because the trace prints it). Two spellings the formatter makes
 // canonical are blanked too, because nothing reads them for meaning: whether
 // a loop body was written after `->` or in braces (`arrow_body`, which sema
 // only saves and restores), and grouping parentheses (a `Paren` node stands
 // for its value: the tree already holds the grouping, and sema and lowering
-// look through it).
+// look through it). A written `Never!` contract is blanked too, as the
+// formatter drops the redundant one: `-> Int Never!` reads as `-> Int`, and a
+// unit `fn(…) Never!` (a trait slot's and a function type's too) as a
+// function that writes no return.
 // Quoted text is compared as written.
 jfmt_structure: fn(program: Program) -> String Never! {
     shown: "{program:Debug}"
     bytes: shown.bytes()
     span_head: "Span {{ start: ".bytes()
-    number_heads: [[U8]]{"id: ".bytes(), "name_start: ".bytes(), "close_end: ".bytes()}
+    number_heads: [[U8]]{"id: ".bytes(), "name_start: ".bytes(), "close_end: ".bytes(), "contract_at: ".bytes()}
     list_heads: [[U8]]{"block_spans: [".bytes(), "else_arms: [".bytes()}
     label_head: "\"{ast_comptime_generated_name("")}".bytes()
     arrow_head: "arrow_body: ".bytes()
@@ -96,7 +100,37 @@ jfmt_structure: fn(program: Program) -> String Never! {
         out.push(bytes[at])
         at += 1
     }
+    jfmt_structure_never_blanked(String.from_bytes_lossy(out))
+}
+
+jfmt_structure_never_blanked: fn(shown: String) -> String {
+    unit_never: "Val(Result {{ ok: Named {{ name: \"Unit\" }}, err: Named {{ name: \"Never\" }} }})"
+    function: shown.replace("{unit_never}, return_type_span: Val(S)", "None, return_type_span: None")
+    unit: function.replace("{unit_never}, span: S, default_body:", "None, span: S, default_body:").replace("ret: {unit_never}, effect_bound:", "ret: None, effect_bound:")
+    ^out: [U8]{}
+    bytes: unit.bytes()
+    jfmt_structure_never_range(bytes, 0, bytes.len(), ^out)
     String.from_bytes_lossy(out)
+}
+
+// `bytes[from..<to]` with each `Result {{ ok: T, err: Never }}` written as `T`.
+jfmt_structure_never_range: fn(bytes: [U8], from: Int, to: Int, out: ^[U8]) {
+    head: "Result {{ ok: ".bytes()
+    tail: ", err: Named {{ name: \"Never\" }} }}".bytes()
+    ^at: from
+    loop at < to {
+        if jfmt_structure_holds(bytes, at, head) && (at == 0 || !jfmt_structure_name_byte(bytes[at - 1])) {
+            close: jfmt_structure_node_close(bytes, at + head.len())
+            tail_at: close + 1 - tail.len()
+            if close < to && tail_at > at + head.len() && jfmt_structure_holds(bytes, tail_at, tail) {
+                jfmt_structure_never_range(bytes, at + head.len(), tail_at, ^out)
+                at = close + 1
+                skip
+            }
+        }
+        out.push(bytes[at])
+        at += 1
+    }
 }
 
 jfmt_structure_head_at: fn(bytes: [U8], at: Int, heads: [[U8]]) -> [U8]? Never! {

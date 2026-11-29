@@ -454,7 +454,7 @@ with `b.error`, which fails the build before anything runs. A generator feeds
 the names it checked to `b.generate`:
 
 ```jet
-build: fn(b: Build) {
+build: fn(b: Build) Err! {
     ^checked: [String]{}
     loop binding in b.program.foreign() {
         if !binding.verified {
@@ -467,7 +467,7 @@ build: fn(b: Build) {
     }
     b.generate("checked_bindings") {
         checked_bindings: fn() -> [String] { #{checked} }
-    }
+    }!
 }
 ```
 
@@ -499,13 +499,13 @@ that local's value into the generated items as a Jet literal, so build
 reflection can feed generated code:
 
 ```jet
-build: fn(b: Build) {
+build: fn(b: Build) Err! {
     loop function in b.program.functions() {
         if function.name == "wrapped" {
             operation: function.arithmetic[0].operation
             b.generate("reflection_values") {
                 reflected_operation: fn() -> String { #{operation} }
-            }
+            }!
         }
     }
 }

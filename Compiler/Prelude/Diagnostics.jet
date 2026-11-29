@@ -7047,7 +7047,7 @@ RetiredInfixFallible: struct {
         }
 
         fix: fn(self) -> String {
-            "Write `Entry? StoreError!`, `Int (DbError | TimeoutError)!`, or `IOError!`; remove a bare `!` contract because failure is implicit."
+            "Write `Entry? StoreError!`, `Int (DbError | TimeoutError)!`, or `IOError!`; write `Err!` for the default error family."
         }
     }
 }
@@ -7056,7 +7056,7 @@ RetiredBareFailure: struct {
     impl Diagnostic {
         code: "E-ERR-DEFAULT",
         status: .Retired,
-        meaning: "Retired bare default failure contract; use implicit failure",
+        meaning: "Retired bare default failure contract; `Err!` names the default",
         detail: true,
         structured_fix: .Remove{text: "!"},
         no_fix: None,
@@ -7065,11 +7065,11 @@ RetiredBareFailure: struct {
         what: fn(self) -> String { "`!` is a retired bare default failure contract." }
 
         why: fn(self) -> String {
-            "Ordinary fallible functions use the implicit default `Err` contract; the `!` mark only follows a named error domain."
+            "The retired bare `!` stood for the default `Err` contract; a contract names its errors, and `Err!` leaves them unnamed, which on a function with a body has the compiler infer them."
         }
 
         fix: fn(self) -> String {
-            "Remove `!`; failure is implicit, or name an explicit domain such as `IOError!`."
+            "Write `Err!` for the default error family, or name an explicit domain such as `IOError!`."
         }
     }
 }
@@ -22011,6 +22011,37 @@ ErrorNotPropagatable: struct {
 
         fix: fn(self) -> String {
             "Declare the caller with `{self.source}` as its failure domain, or add `impl {self.target}.From({self.source}) {{ … }}`; otherwise handle `{self.callee}` locally with `!!`"
+        }
+    }
+}
+
+UnwrittenFailureContract: struct {
+    culprit: String,
+    source: String,
+    function: String,
+
+    impl Diagnostic {
+        code: "E2429",
+        safety_class: .Soundness,
+        safety_reason: "A function that writes no failure contract can't fail, so a failure leaving it would be outside its declared type.",
+        expert_path: "none: the signature writes the errors the function may fail with",
+        stage: [.Compile],
+        meaning: "A failure passing up out of a function that writes no failure contract",
+        detail: true,
+        structured_fix: .SuggestedSourceEdit,
+        no_fix: None,
+        fix_safety: .NeedsReview,
+
+        what: fn(self) -> String {
+            "{self.culprit} fails with `{self.source}`, but `{self.function}` writes no failure contract"
+        }
+
+        why: fn(self) -> String {
+            "A function that writes no failure contract can't fail, so the failure has no route out of `{self.function}`"
+        }
+
+        fix: fn(self) -> String {
+            "Write `Err!` in `{self.function}`'s signature to let the compiler infer its errors, or name the errors it fails with; otherwise handle the failure here"
         }
     }
 }

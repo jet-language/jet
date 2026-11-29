@@ -955,8 +955,8 @@ sema_failure_method_key: fn(graph: SemaRegistrationGraph, key: ^^String) -> Stri
     None
 }
 
-// For a declared function `id`: whether it is an ordinary body with no failure
-// contract written (sema_failure_callee); None when `id` declares no function.
+// For a declared function `id`: whether it is an ordinary body that writes
+// `Err!` (sema_failure_callee); None when `id` declares no function.
 // A graph function is read at its row: resolving the declaration copied the
 // callee's whole body on every failing call.
 sema_failure_callee_inferable: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, id: SymbolID) -> Bool? {
@@ -975,10 +975,9 @@ sema_failure_function_inferable: fn(func: Func) -> Bool {
 }
 
 // Whether the callee of `expr` declares a failure route on its declared return:
-// a direct call of a function with no written return (the default `Err` route)
-// or a written fallible one. A written plain return (`-> Int`) declares none
-// even though the call carries the default route; any other fallible source
-// declares its own.
+// a direct call of a function that writes a fallible return (`-> T E!`,
+// `-> T Err!`). A return that writes no contract (`-> Int`, or none)
+// declares none; any other fallible source declares its own.
 sema_failure_source_declares_failure: fn(expr: Expr?, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable) -> Bool {
     source: expr ?? return true
     if source == {
@@ -1001,7 +1000,7 @@ sema_failure_source_declares_failure: fn(expr: Expr?, environment: SemaScopeEnvi
 }
 
 sema_failure_written_return_fails: fn(return_type: Type?) -> Bool Never! {
-    written: return_type ?? return true
+    written: return_type ?? return false
     if sema_expr_unwrap_tag(written) == .Result(_, error) {
         return sema_expr_unwrap_tag(error) != (Type.Named{name: "Never"})
     }
@@ -1093,7 +1092,7 @@ sema_failure_declaration_inferred_never: fn(declaration: Func) -> Bool Never! {
     failure_contract_of_function(declaration.return_type, declaration.return_type_span) == .InferredNever(_)
 }
 
-// Whether the bundle failure solve has settled the unannotated contracts
+// Whether the bundle failure solve has settled the inferred contracts
 // this check reads (the recheck pass).
 sema_failure_solved: fn(program: SemaProgramTables) -> Bool Never! {
     graph: program.registration_graph
@@ -1128,6 +1127,9 @@ sema_failure_domain_mismatch: fn(expr: Expr?, span: Span, source: Type, target: 
     // (`NetError | TaskFailure`) domain on either side has no conversion
     // `impl` to suggest either.
     infallible: sema_expr_unwrap_tag(target) == (Type.Named{name: "Never"})
+    if infallible && context.unwritten_failure_at >= 0 {
+        return sema_failure_unwritten_contract(span, "`{callee}`", source_name, context)
+    }
     convertible: !infallible && !sema_failure_unnamed_domain(source) && !sema_failure_unnamed_domain(target)
     conversion_fix: if convertible { ", or add `impl {target_name}.From({source_name}) {{ … }}`" } else { "" }
     fix: if infallible { "The caller is declared `Never!`, so it can't fail: declare `{source_name}!` in its return type, or handle `{callee}` locally with `!!`" } else { "Declare the caller with `{source_name}` as its failure domain{conversion_fix}; otherwise handle `{callee}` locally with `!!`" }
@@ -1146,6 +1148,27 @@ sema_failure_domain_mismatch: fn(expr: Expr?, span: Span, source: Type, target: 
     if !convertible { return retyped }
     conversion: "\n\nimpl {target_name}.From({source_name}) {{\n    from: fn(error: {source_name}) -> {target_name} {{\n    }}\n}}"
     diagnostic_with_alternative_edit(retyped, TextEdit{span: Span{start: repair.declaration_end, end: repair.declaration_end}, new_text: conversion})
+}
+
+// E2429: a failure passes up out of a callable that writes no failure
+// contract, which permits none. `culprit` names what fails and `source_name`
+// what it fails with ("" when only the contract could name it). The
+// `unwritten-failure:` detail keys the bundle-level dedupe to one report per
+// callable, at its first failure; the repair writes `Err!`, whose errors the
+// compiler infers from the body.
+sema_failure_unwritten_contract: fn(span: Span, culprit: String, source_name: String, context: SemaCheckContext) -> Diagnostic {
+    function: context.function_name
+    at: context.unwritten_failure_at
+    what: if source_name == "" { "{culprit} fails, but `{function}` writes no failure contract" } else { "{culprit} fails with `{source_name}`, but `{function}` writes no failure contract" }
+    diagnostic: sema_error(
+        "E2429",
+        span,
+        what,
+        "A function that writes no failure contract can't fail, so the failure has no route out of `{function}`",
+        "Write `Err!` in `{function}`'s signature to let the compiler infer its errors, or name the errors it fails with; otherwise handle the failure here",
+    )
+    detailed: diagnostic_with_detail(diagnostic, "unwritten-failure:{function}@{at}")
+    diagnostic_with_edit_grade(detailed, TextEdit{span: Span{start: at, end: at}, new_text: " Err!"}, DiagnosticFixApplicability.Suggested, DiagnosticFixSafety.NeedsReview)
 }
 
 // Whether a failure domain is a list of errors (the `[FieldError]` of a typed
@@ -1260,6 +1283,13 @@ sema_expression_propagation_conversion: fn(operand_ty: Type, source_expr: Expr?,
                 }
             }
             target: sema_failure_parent_error(error, scopes, ^context) ?? {
+                // A spawned task body's failure leaves through its function,
+                // so one that writes no contract takes the `Err!` repair.
+                if context.unwritten_failure_at >= 0 {
+                    culprit: sema_failure_call_provenance(source_expr, environment, program, scopes).callee
+                    diagnostics.push(sema_failure_unwritten_contract(span, "`{culprit}`", sema_failure_conversion_leaf(error), context))
+                    return sema_failure_defer_obligation(callee, ^diagnostics)
+                }
                 diagnostics.push(sema_failure_no_carrier(error, span, implicit))
                 return sema_failure_defer_obligation(callee, ^diagnostics)
             }
@@ -2085,6 +2115,9 @@ sema_expression_or_fallback_route: fn(fallback: OrFallback, span: Span, subject_
                         check.diagnostics.push(sema_error("E0405", return_span, "`?? return` can't return a value here", "this function returns nothing, so `return` can't carry a value", "drop the value, or add a return type before `->`"))
                         return None
                     }
+                    // An `Err(…)` returned past a contract that permits no
+                    // errors is that contract's report, as for a `return`.
+                    if sema_stmt_never_contract_returns_err(returned_expr, returned_expr, ^check) { return None }
                     checked_return: sema_stmt_check_return_value(returned_expr, return_type, ^check) ?? return None
                     may_hold_view: sema_stmt_type_may_hold_view(check.program.*, check.environment.module_identity, checked_return.ty)
                     if !sema_stmt_record_return_views(returned_expr, checked_return.ty, may_hold_view, check.scopes, ^check.state, ^check.context, ^check.diagnostics) {

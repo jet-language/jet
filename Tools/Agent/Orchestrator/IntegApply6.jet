@@ -53,7 +53,7 @@ stop: fn(line: String, code: Int) -> Never {
 // auto gc started by one SUB's commit raced the next commit and broke HEAD
 // (every later .rebased and regen.patch came out empty while APPLIED still
 // printed).
-based: fn(tree: String, worktree: String) -> Bool {
+based: fn(tree: String, worktree: String) -> Bool Err! {
     if !(Sh{git -C {tree} init -q}.ok()) { return false }
     files.append_all("{tree}/.git/config", "[user]\n\tname = integ\n\temail = integ@local\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n")!
     common: Sh{git -C {worktree} rev-parse --path-format=absolute --git-common-dir}.run()!
@@ -91,7 +91,7 @@ marker_mode: fn(path: String) -> String {
 }
 
 // A scratch directory holding the base, ours and theirs of an unmerged `path` as `b`, `o` and `t`.
-stages: fn(tree: String, path: String) -> String {
+stages: fn(tree: String, path: String) -> String Err! {
     work: files.mkdtemp("integ-apply")!
     files.write("{work}/b", Sh{git -C {tree} show {":1:{path}"}}.run()!.output)!
     files.write("{work}/o", Sh{git -C {tree} show {":2:{path}"}}.run()!.output)!
@@ -104,7 +104,7 @@ stages: fn(tree: String, path: String) -> String {
 // else "lines" when linemerge.mjs merges neighboring-line edits (and name
 // additions to one `{ a, b }` set line) line by line, its result in
 // I/linemerge.tmp; else "none".
-staged_mode: fn(tree: String, integ: String, g: String, path: String) -> String {
+staged_mode: fn(tree: String, integ: String, g: String, path: String) -> String Err! {
     work: stages(tree, path)!
     diff3: Sh{git merge-file --diff3 -p {"{work}/o"} {"{work}/b"} {"{work}/t"}}.run()!.output.lines()
     hunks: diff3.count_where(fn(line) { line.starts_with("<<<<<<< ") })
@@ -121,14 +121,14 @@ staged_mode: fn(tree: String, integ: String, g: String, path: String) -> String 
 }
 
 // Records SUB `name` as not applied, `note` after its name.
-failed: fn(integ: String, name: String, note: String{""}) {
+failed: fn(integ: String, name: String, note: String{""}) Err! {
     print("NOAPPLY {name}{note}")
     files.write("{integ}/{name}.status", "NOAPPLY\n")!
     files.append_all("{integ}/failed", "{name}\n")!
 }
 
 // Applies SUB `sub`; whether it applied.
-apply_sub: fn(tree: String, integ: String, g: String, sub: String, order: ^[String], failures: ^[String]) -> Bool {
+apply_sub: fn(tree: String, integ: String, g: String, sub: String, order: ^[String], failures: ^[String]) -> Bool Err! {
     s: sub.removesuffix("/")
     n: files.basename(s)
     listed: Sh{git apply --numstat {"{s}/patch"}}.run()!.output.tsv_records().map(fn(cells) { cells.get(2) ?? "" })
@@ -239,7 +239,7 @@ apply_sub: fn(tree: String, integ: String, g: String, sub: String, order: ^[Stri
 
 // Regenerates every generated file an applied SUB touched, with the seed,
 // from the composed sources.
-regenerate: fn(tree: String, integ: String) {
+regenerate: fn(tree: String, integ: String) Err! {
     seed: files.canonicalize(roots.all()!["JET_SEED"])!
     // The runtime generator outputs (RuntimeCExports and the rest) go stale whenever a SUB changes a runtime
     // export, and no SUB names them: regenerate them in every batch.

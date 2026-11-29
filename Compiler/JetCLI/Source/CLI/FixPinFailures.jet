@@ -1,15 +1,16 @@
 // `jet fix --pin-failures`: each function whose failure contract the checker
-// infers is written with that contract, so the inferred set becomes the
-// written one. A function that cannot fail gets `Never!`; one that can gets
-// its failure type, `Err!`, a union such as `(ParseError | Err)!`, or the
-// `#Error enum` the checker minted from its `Err(.Case(…))` cases, which is
-// written right after the declaration that holds the function. Only the
-// unannotated top-level functions and inherent methods the inference reads
-// are pinned; a written contract stays as written.
+// infers, one whose body writes `Err!`, is written with that contract, so
+// the inferred set becomes the written one. A function that cannot fail
+// loses its `Err!`; one that can gets its failure type in the `Err!`'s
+// place, a union such as `(ParseError | Err)!`, or the `#Error enum` the
+// checker minted from its `Err(.Case(…))` cases, which is written right after
+// the declaration that holds the function. Only the top-level functions and
+// inherent methods the inference reads are pinned; a named contract stays as
+// written.
 use {
     jet_driver.[JetDriverCompileMode, JetDriverDocModule, JetDriverVerbOutput, jet_driver_apply_edits, JET_DRIVER_EXIT_USER_ERROR]
     jet_foundation.[EnumDef, Func, Span, TextEdit, TFailureCarrier, Type, VariantPayload, ast_program, type_unqualified_nominals]
-    jet_lexer.[lex, Token, TOKEN_LBRACE, TOKEN_LBRACKET, TOKEN_LPAREN, TOKEN_RBRACKET, TOKEN_RPAREN]
+    jet_lexer.[lex, Token, TOKEN_BANG]
     jet_parser.[jfmt_fmt_error_contract, jfmt_fmt_type, jfmt_new, jfmt_out_text, parse_source]
     jet_sema.[sema_failure_inference_candidate]
     jet_semindex.[semindex_function_key]
@@ -29,7 +30,7 @@ JetCLIPinFacts: struct {
     minted: [String:EnumDef],
 }
 
-jet_cli_fix_pin_failures: fn(file: String, before: String, color: Bool) -> JetCLIFixPinned {
+jet_cli_fix_pin_failures: fn(file: String, before: String, color: Bool) -> JetCLIFixPinned Err! {
     if jet_cli_compile_file(file, false, None, JetDriverCompileMode.Doc)! == {
         .Refused(refusal) -> JetCLIFixPinned.Refused{output: refusal}
         .Compiled(result, _) -> {
@@ -63,10 +64,9 @@ jet_cli_pin_facts: fn(modules: [JetDriverDocModule], entry: String) -> JetCLIPin
     facts
 }
 
-// The pins of `before`: one contract after each pinned function's return
-// type (or before its body when it writes none), and each minted enum it
-// fails with after the top-level declaration holding it. `None` when
-// nothing is pinned.
+// The pins of `before`: each pinned function's `Err!` replaced by its
+// contract, and each minted enum it fails with after the top-level
+// declaration holding it. `None` when nothing is pinned.
 jet_cli_pin_apply: fn(before: String, facts: JetCLIPinFacts) -> JetCLIFixApply? {
     parsed: parse_source(before.bytes())
     if jet_cli_errors(parsed.diagnostics).len() > 0 { return None }
@@ -132,19 +132,30 @@ jet_cli_pin_function: fn(function: Func, local: String, end: Int, tokens: [Token
             return
         }
     }
-    contract: jet_cli_pin_contract_text(error)
-    if function.return_type_span == {
-        .Val(written) -> {
-            edits.push(TextEdit{span: Span{start: written.end, end: written.end}, new_text: " {contract}"})
+    // `Err!` ends the written return; one that can't fail drops it with the
+    // space before it.
+    mark: function.return_type_span ?? return
+    ^before_err: -1
+    ^previous_start: -1
+    ^previous_end: -1
+    ^found: false
+    loop token in tokens {
+        if !jet_cli_fix_meaningful(token) { skip }
+        if token.kind == TOKEN_BANG && token.span.end == mark.end {
+            found = true
+            break
         }
-        None -> {
-            open: jet_cli_pin_body_open(tokens, function)
-            if open < 0 {
-                return
-            }
-            edits.push(TextEdit{span: Span{start: open, end: open}, new_text: "{contract} "})
-        }
+        before_err = previous_end
+        previous_start = token.span.start
+        previous_end = token.span.end
     }
+    err_start: previous_start
+    if !found || err_start < 0 || before_err < 0 { return }
+    if error == (Type.Named{name: "Never"}) {
+        edits.push(TextEdit{span: Span{start: before_err, end: mark.end}, new_text: ""})
+        return
+    }
+    edits.push(TextEdit{span: Span{start: err_start, end: mark.end}, new_text: jet_cli_pin_contract_text(error)})
     if error == {
         .Named(name) -> { jet_cli_pin_mint(name, end, facts, ^declared, ^tails) }
         .Union(members) -> {
@@ -174,27 +185,7 @@ jet_cli_pin_mint: fn(name: String, end: Int, facts: JetCLIPinFacts, declared: ^[
     if !merged { tails.push(TextEdit{span: Span{start: end, end: end}, new_text: text}) }
 }
 
-// Where `function`'s body opens: the first `{` after its parameter list
-// outside parentheses and brackets, or -1.
-jet_cli_pin_body_open: fn(tokens: [Token], function: Func) -> Int Never! {
-    ^depth: 0
-    ^closed: false
-    loop token in tokens {
-        if token.span.start < function.name_span.end || !jet_cli_fix_meaningful(token) { skip }
-        if token.span.start >= function.span.end { return -1 }
-        if {
-            token.kind == TOKEN_LPAREN || token.kind == TOKEN_LBRACKET -> depth += 1
-            token.kind == TOKEN_RPAREN || token.kind == TOKEN_RBRACKET -> {
-                depth -= 1
-                if depth == 0 { closed = true }
-            }
-            closed && depth == 0 && token.kind == TOKEN_LBRACE -> return token.span.start
-        }
-    }
-    -1
-}
-
-// `error` as a written contract: `Never!`, `ParseError!`, `(ParseError | Err)!`.
+// `error` as a written contract: `ParseError!`, `(ParseError | Err)!`.
 jet_cli_pin_contract_text: fn(error: Type) -> String {
     ^formatter: jfmt_new(ast_program(), "", [Token]{}, false)
     jfmt_fmt_error_contract(^formatter, error)
