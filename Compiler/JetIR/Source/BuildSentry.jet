@@ -40,8 +40,8 @@ ir_unsafe_scope: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, gate: TUnsafeGate
     save: ir_sentry_save(^m, ^b)
     file: ir_static_text(^m, ^b, gate.file)
     reason: ir_static_text(^m, ^b, gate.reason)
-    enabled: ir_word_const(^m, ^b, if gate.enabled -> 1 else -> 0)
-    fenced: ir_word_const(^m, ^b, if gate.fenced -> 1 else -> 0)
+    enabled: ir_word_const(^m, ^b, if gate.enabled { 1 } else { 0 })
+    fenced: ir_word_const(^m, ^b, if gate.fenced { 1 } else { 0 })
     line: ir_word_const(^m, ^b, gate.line)
     _: ir_runtime(^m, ^b, "jet_rt_sentry_scope_enter", [Int]{save, enabled, fenced, file[0], file[1], line, reason[0], reason[1]}, -1)
     ir_sentry_body(^m, p, ^b, save, body, true)
@@ -55,7 +55,7 @@ ir_sentry_policy: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, enabled: Bool, b
         return
     }
     save: ir_sentry_save(^m, ^b)
-    flag: ir_word_const(^m, ^b, if enabled -> 1 else -> 0)
+    flag: ir_word_const(^m, ^b, if enabled { 1 } else { 0 })
     _: ir_runtime(^m, ^b, "jet_rt_sentry_policy_enter", [Int]{save, flag}, -1)
     ir_sentry_body(^m, p, ^b, save, body, false)
 }
@@ -96,7 +96,7 @@ ir_sentry_frame: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) Never! {
 
 ir_nodes_take_raw_addresses: fn(nodes: [BodyNode]) -> Bool Never! {
     loop node in nodes {
-        if node.kind == .RawOf(_) || node.kind == .RawAddressOf(_) -> return true
+        if node.kind == .RawOf(_) || node.kind == .RawAddressOf(_) { return true }
     }
     false
 }
@@ -116,7 +116,7 @@ ir_sentry_register: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, address: Int, 
 // checks it first and stops on a fault, reporting `operation` ("": a plain
 // `read`) at the access's `span`.
 ir_sentry_access: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pointer: Int, row: Int, operation: String, span: Span) -> Int Never! {
-    if !p.sentries || m.types[row].kind == .Unit -> return pointer
+    if !p.sentries || m.types[row].kind == .Unit { return pointer }
     bytes: m.types[row].size
     alignment: m.types[row].align
     size: ir_word_const(^m, ^b, bytes)
@@ -137,7 +137,7 @@ ir_sentry_range: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pointer: Int, byt
     word_row: ir_word_row(^m)
     address: ir_temp(m, ^b, word_row)
     ir_emit(^b.f, IROp.Copy, address, pointer, -1, -1, b.line)
-    if !p.sentries -> return address
+    if !p.sentries { return address }
     alignment: m.types[row].align
     align: ir_word_const(^m, ^b, alignment)
     name: ir_static_text(^m, ^b, operation)
@@ -153,11 +153,11 @@ ir_sentry_range: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, pointer: Int, byt
 ir_sentry_site: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, span: Span) -> Int Never! {
     ^gated: false
     loop frame in b.transactions {
-        if frame.gate -> gated = true
+        if frame.gate { gated = true }
     }
-    line: if gated -> (ir_source_line_of(p, b.f.source_file, span.start) ?? 0) else -> 0
-    column: if gated -> (ir_source_column(p, b.f.source_file, span.start) ?? 0) else -> 0
-    packed: if line < 1 || line > 4294967295 || column < 1 || column > 2147483647 -> 0 else -> line + column * 4294967296
+    line: if gated { (ir_source_line_of(p, b.f.source_file, span.start) ?? 0) } else { 0 }
+    column: if gated { (ir_source_column(p, b.f.source_file, span.start) ?? 0) } else { 0 }
+    packed: if line < 1 || line > 4294967295 || column < 1 || column > 2147483647 { 0 } else { line + column * 4294967296 }
     ir_word_const(^m, ^b, packed)
 }
 
@@ -166,23 +166,23 @@ ir_sentry_site: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, span: Span) -> Int
 // operation's own name. The written value moves into the pointee.
 ir_core_volatile: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, member: String, args: [Int], type_args: [Type], span: Span) -> Int Never! {
     writes: member == "volatile_write"
-    arity: if writes -> 2 else -> 1
+    arity: if writes { 2 } else { 1 }
     if type_args.len() != 1 || args.len() != arity {
         return ir_fail_slot(^b, span, "core.mem.{member} without its checked element type and arguments")
     }
     element_ty: type_args[0].copy()
     row: ir_value_type(^m, p, element_ty) ?? return ir_type_fail(^b, span, element_ty)
     pointer: ir_expr(^m, p, ^b, args[0])
-    if ir_failed(b) || pointer < 0 -> return -1
+    if ir_failed(b) || pointer < 0 { return -1 }
     if !writes {
         address: ir_sentry_access(^m, p, ^b, pointer, row, member, span)
         return ir_load_at(m, ^b, address, 0, row)
     }
     ^value: ir_expr(^m, p, ^b, args[1])
-    if ir_failed(b) -> return -1
+    if ir_failed(b) { return -1 }
     address: ir_sentry_access(^m, p, ^b, pointer, row, member, span)
     drops: m.types[row].drop != ""
-    if value >= 0 && drops && !b.fresh[value] -> value = ir_clone(^m, ^b, value, row)
+    if value >= 0 && drops && !b.fresh[value] { value = ir_clone(^m, ^b, value, row) }
     ir_store_at(^m, p, ^b, address, 0, value)
     return -1
 }
@@ -201,13 +201,13 @@ ir_core_mem_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, member: String,
     element_ty: type_args[0].copy()
     row: ir_value_type(^m, p, element_ty) ?? return ir_type_fail(^b, span, element_ty)
     target: ir_expr(^m, p, ^b, args[0])
-    if ir_failed(b) || target < 0 -> return -1
+    if ir_failed(b) || target < 0 { return -1 }
     second: ir_expr(^m, p, ^b, args[1])
-    if ir_failed(b) || second < 0 -> return -1
+    if ir_failed(b) || second < 0 { return -1 }
     counted: ir_expr(^m, p, ^b, args[2])
-    if ir_failed(b) || counted < 0 -> return -1
+    if ir_failed(b) || counted < 0 { return -1 }
     count: ir_native_index(^m, p, ^b, counted, span)
-    if ir_failed(b) -> return -1
+    if ir_failed(b) { return -1 }
     ir_release(m, ^b, counted)
     stride: ir_list_stride(m, row)
     copies: member == "copy"
@@ -224,7 +224,7 @@ ir_core_mem_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, member: String,
         } else { ir_core_mem_fill(^m, p, ^b, to, second, row, count, total) }
         ir_end(^b.f, b.line)
     }
-    if !copies -> ir_release(m, ^b, second)
+    if !copies { ir_release(m, ^b, second) }
     return -1
 }
 
@@ -246,13 +246,13 @@ ir_core_list_append: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], 
     row: ir_value_type(^m, p, type_args[0]) ?? return ir_type_fail(^b, span, type_args[0])
     ^backs: [IRWriteBack]{}
     list: ir_place_address(^m, p, ^b, args[0], ^backs, span)
-    if ir_failed(b) || list < 0 -> return -1
+    if ir_failed(b) || list < 0 { return -1 }
     pointer: ir_expr(^m, p, ^b, args[1])
-    if ir_failed(b) || pointer < 0 -> return -1
+    if ir_failed(b) || pointer < 0 { return -1 }
     counted: ir_expr(^m, p, ^b, args[2])
-    if ir_failed(b) || counted < 0 -> return -1
+    if ir_failed(b) || counted < 0 { return -1 }
     count: ir_native_index(^m, p, ^b, counted, span)
-    if ir_failed(b) -> return -1
+    if ir_failed(b) { return -1 }
     ir_release(m, ^b, counted)
     stride: ir_list_stride(m, row)
     bool_row: ir_type_row(^m, Type.Bool) ?? 0
@@ -262,7 +262,7 @@ ir_core_list_append: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], 
     whole: ir_bool_op(^m, ^b, IROp.Le, zero, count)
     ir_open_if(^b.f, whole, b.line)
     // The most elements whose bytes a word counts.
-    limit: ir_word_const(^m, ^b, if stride > 0 -> 9223372036854775807 /% stride else -> 9223372036854775807)
+    limit: ir_word_const(^m, ^b, if stride > 0 { 9223372036854775807 /% stride } else { 9223372036854775807 })
     length: ir_load_word(^m, ^b, list, 0)
     room: ir_word_op(^m, ^b, IROp.Sub, limit, length)
     fits: ir_bool_op(^m, ^b, IROp.Le, count, room)
@@ -333,25 +333,25 @@ ir_core_list_copy: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], ty
     }
     row: ir_value_type(^m, p, type_args[0]) ?? return ir_type_fail(^b, span, type_args[0])
     target: ir_expr(^m, p, ^b, args[0])
-    if ir_failed(b) || target < 0 -> return -1
+    if ir_failed(b) || target < 0 { return -1 }
     list: ir_expr(^m, p, ^b, args[1])
-    if ir_failed(b) || list < 0 -> return -1
+    if ir_failed(b) || list < 0 { return -1 }
     first: ir_expr(^m, p, ^b, args[2])
-    if ir_failed(b) || first < 0 -> return -1
+    if ir_failed(b) || first < 0 { return -1 }
     start: ir_native_index(^m, p, ^b, first, span)
-    if ir_failed(b) -> return -1
+    if ir_failed(b) { return -1 }
     ir_release(m, ^b, first)
     counted: ir_expr(^m, p, ^b, args[3])
-    if ir_failed(b) || counted < 0 -> return -1
+    if ir_failed(b) || counted < 0 { return -1 }
     count: ir_native_index(^m, p, ^b, counted, span)
-    if ir_failed(b) -> return -1
+    if ir_failed(b) { return -1 }
     ir_release(m, ^b, counted)
     finish: ir_word_op(^m, ^b, IROp.Add, start, count)
     bool_row: ir_type_row(^m, Type.Bool) ?? 0
     exclusive: ir_temp(m, ^b, bool_row)
     ir_emit(^b.f, IROp.Const, exclusive, 1, -1, -1, b.line)
     ^stop_args: [Int]{start, finish, exclusive, ir_list_length(^m, ^b, list)}
-    loop value in ir_location(^m, ^b, b.line) -> stop_args.push(value)
+    loop value in ir_location(^m, ^b, b.line) { stop_args.push(value) }
     word_row: ir_word_row(^m)
     _: ir_runtime(^m, ^b, "jet_rt_slice_end", stop_args, word_row)
     stride: ir_list_stride(m, row)
@@ -386,8 +386,8 @@ ir_core_mem_fill: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, to: Int, value: 
             _: ir_runtime(^m, ^b, "jet_rt_mem_fill_bytes", [Int]{to, value, total}, -1)
             return
         }
-        source: if aggregate -> ir_address_at(^m, ^b, value, 0) else -> ir_out_slot(^m, ^b, (stride + 7) /% 8)
-        if !aggregate -> ir_emit(^b.f, IROp.Store, -1, source, 0, value, b.line)
+        source: if aggregate { ir_address_at(^m, ^b, value, 0) } else { ir_out_slot(^m, ^b, (stride + 7) /% 8) }
+        if !aggregate { ir_emit(^b.f, IROp.Store, -1, source, 0, value, b.line) }
         width: ir_word_const(^m, ^b, stride)
         _: ir_runtime(^m, ^b, "jet_rt_mem_fill", [Int]{to, source, width, total}, -1)
         return
@@ -420,14 +420,14 @@ ir_core_alloc_raw: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], sp
     result_ty: Type.Option{inner: pointer_ty}
     row: ir_value_type(^m, p, result_ty) ?? return ir_type_fail(^b, span, result_ty)
     sized: ir_expr(^m, p, ^b, args[0])
-    if ir_failed(b) || sized < 0 -> return -1
+    if ir_failed(b) || sized < 0 { return -1 }
     aligned: ir_expr(^m, p, ^b, args[1])
-    if ir_failed(b) || aligned < 0 -> return -1
+    if ir_failed(b) || aligned < 0 { return -1 }
     size: ir_native_index(^m, p, ^b, sized, span)
-    if ir_failed(b) -> return -1
+    if ir_failed(b) { return -1 }
     ir_release(m, ^b, sized)
     align: ir_native_index(^m, p, ^b, aligned, span)
-    if ir_failed(b) -> return -1
+    if ir_failed(b) { return -1 }
     ir_release(m, ^b, aligned)
     word_row: ir_word_row(^m)
     start: ir_temp(m, ^b, word_row)
@@ -500,7 +500,7 @@ ir_core_free_raw: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], spa
     byte_ty: Type.IntN{signed: false, bits: 8}
     byte_row: ir_value_type(^m, p, byte_ty) ?? return ir_type_fail(^b, span, byte_ty)
     pointer: ir_expr(^m, p, ^b, args[0])
-    if ir_failed(b) || pointer < 0 -> return -1
+    if ir_failed(b) || pointer < 0 { return -1 }
     one: ir_word_const(^m, ^b, 1)
     start: ir_sentry_range(^m, p, ^b, pointer, one, byte_row, "free_raw", span)
     room: ir_word_const(^m, ^b, 24)
@@ -512,13 +512,13 @@ ir_core_free_raw: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, args: [Int], spa
     ir_open_if(^b.f, tagged, b.line)
     exact: ir_word_op(^m, ^b, IROp.Shr, marked, one)
     ir_emit(^b.f, IROp.Store, -1, header, 0, one, b.line)
-    if p.sentries -> _: ir_runtime(^m, ^b, "jet_rt_sentry_quarantine", [Int]{start, exact}, -1)
+    if p.sentries { _: ir_runtime(^m, ^b, "jet_rt_sentry_quarantine", [Int]{start, exact}, -1) }
     eight: ir_word_const(^m, ^b, 8)
     _: ir_runtime(^m, ^b, "jet_rt_free", [Int]{start, exact, eight}, -1)
     ir_else(^b.f, b.line)
     size: ir_load_word(^m, ^b, header, 8)
     align: ir_load_word(^m, ^b, header, 16)
-    if p.sentries -> _: ir_runtime(^m, ^b, "jet_rt_sentry_quarantine", [Int]{start, size}, -1)
+    if p.sentries { _: ir_runtime(^m, ^b, "jet_rt_sentry_quarantine", [Int]{start, size}, -1) }
     head: ir_core_raw_head(^m, ^b, align)
     base: ir_word_op(^m, ^b, IROp.Sub, start, head)
     total: ir_word_op(^m, ^b, IROp.Add, size, head)
@@ -539,18 +539,18 @@ ir_core_mapping: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, fresh: Bool, args
     if !p.sentries {
         loop arg in args {
             value: ir_expr(^m, p, ^b, arg)
-            if ir_failed(b) -> return -1
-            if value >= 0 -> ir_release(m, ^b, value)
+            if ir_failed(b) { return -1 }
+            if value >= 0 { ir_release(m, ^b, value) }
         }
         return -1
     }
     words: ir_core_native_words(^m, p, ^b, args, span)
-    if ir_failed(b) -> return -1
+    if ir_failed(b) { return -1 }
     below: ir_word_const(^m, ^b, 4095)
     mask: ir_word_const(^m, ^b, -4096)
     over: ir_word_op(^m, ^b, IROp.Add, words[1], below)
     pages: ir_word_op(^m, ^b, IROp.BitAnd, over, mask)
-    symbol: if fresh -> "jet_rt_sentry_register_allocation" else -> "jet_rt_sentry_unmap"
+    symbol: if fresh { "jet_rt_sentry_register_allocation" } else { "jet_rt_sentry_unmap" }
     _: ir_runtime(^m, ^b, symbol, [Int]{words[0], pages}, -1)
     return -1
 }

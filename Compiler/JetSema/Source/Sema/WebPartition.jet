@@ -67,7 +67,7 @@ sema_web_partition_check: fn(modules: ^[SemaGraphModuleResult], graph: SemaRegis
         registration: sema_registration_module_index(graph, modules[module_index].module_identity) ?? skip
         program: graph.modules[registration].program
         is_entry: graph.modules[registration].module_identity == graph.entry_module_identity
-        file_prefix: if is_entry -> String?{None} else -> Val(graph.modules[registration].module_name)
+        file_prefix: if is_entry { String?{None} } else { Val(graph.modules[registration].module_name) }
         spans: sema_web_rows(modules[module_index].functions)
         sema_web_collect(program.items, program.web_target_ceiling, None, None, file_prefix, module_index, registration, spans, ^metas, ^types, active: active)
     }
@@ -89,12 +89,12 @@ sema_web_partition_check: fn(modules: ^[SemaGraphModuleResult], graph: SemaRegis
         browser: sema_web_uses_browser(modules, meta)
         shared.push(!browser && module_is_core(graph.modules[meta.registration].module_identity))
         bucket: sema_web_bucket(meta, browser: browser)
-        if bucket == .JS -> any_js = true
+        if bucket == .JS { any_js = true }
         if meta.row >= 0 && (modules[meta.slot].functions[meta.row].endpoint != "" || modules[meta.slot].functions[meta.row].system_run != "") {
             any_server = true
         }
         buckets.push(bucket)
-        if active -> reasons.push(sema_web_bucket_reason(meta, browser: browser))
+        if active { reasons.push(sema_web_bucket_reason(meta, browser: browser)) }
     }
     // The metas by function key (a later one of a key wins), and each
     // caller's call edges as metas, resolved once for the closure and the
@@ -108,9 +108,9 @@ sema_web_partition_check: fn(modules: ^[SemaGraphModuleResult], graph: SemaRegis
         ^keys: name_table_sized(64)
         ^meta_of: [Int]{-1}
         loop at in 0..<metas.len() {
-            if metas[at].row < 0 -> skip
+            if metas[at].row < 0 { skip }
             id: name_index(name_intern(^keys, modules[metas[at].slot].functions[metas[at].row].key))
-            if id == meta_of.len() -> meta_of.push(at) else -> meta_of[id] = at
+            if id == meta_of.len() { meta_of.push(at) } else { meta_of[id] = at }
         }
         edges: sema_web_resolve_edges(modules, metas, keys, meta_of, threads)!
         callee_first = edges.first.move()
@@ -125,7 +125,7 @@ sema_web_partition_check: fn(modules: ^[SemaGraphModuleResult], graph: SemaRegis
                 callee: callees[edge]
                 if buckets[caller] == .Wasm && buckets[callee] == .JS && metas[caller].marker == None && metas[caller].ceiling == None {
                     buckets[caller] = WebBucket.JS
-                    if active -> reasons[caller] = "calls `{metas[callee].name}`, which runs in JS"
+                    if active { reasons[caller] = "calls `{metas[callee].name}`, which runs in JS" }
                     changed = true
                 } else if buckets[caller] == .JS && buckets[callee] == .Wasm && metas[callee].marker == None && metas[callee].ceiling == None && !shared[callee] {
                     buckets[callee] = WebBucket.JS
@@ -138,7 +138,7 @@ sema_web_partition_check: fn(modules: ^[SemaGraphModuleResult], graph: SemaRegis
         }
     }
     loop at in 0..<metas.len() {
-        if metas[at].row < 0 -> skip
+        if metas[at].row < 0 { skip }
         modules[metas[at].slot].functions[metas[at].row].web_bucket = Val(buckets[at])
         if active {
             modules[metas[at].slot].functions[metas[at].row].web_reason = reasons[at].copy()
@@ -171,9 +171,9 @@ sema_web_partition_check: fn(modules: ^[SemaGraphModuleResult], graph: SemaRegis
         }
         loop edge in callee_first[at]..<callee_first[at + 1] {
             callee: callees[edge]
-            if buckets[at] == buckets[callee] -> skip
+            if buckets[at] == buckets[callee] { skip }
             // The one sanctioned crossing: JS calling a `#Export(wasm)`.
-            if buckets[at] == .JS && metas[callee].marker == .Val(.WasmExport) -> skip
+            if buckets[at] == .JS && metas[callee].marker == .Val(.WasmExport) { skip }
             // A Core callee is no crossing: a browser API reached from a Wasm
             // pin is the E-WEB-TARGET-BROWSER above, and a Core helper that
             // uses no `Browser` serves both sides, whichever caller pulled its
@@ -183,9 +183,9 @@ sema_web_partition_check: fn(modules: ^[SemaGraphModuleResult], graph: SemaRegis
             }
             found.push(sema_error("E-WEB-CROSS-PARTITION", meta.name_span, "`{meta.key}` is compiled to {sema_web_bucket_name(buckets[at])} but calls `{metas[callee].name}`, which lives in {sema_web_bucket_name(buckets[callee])}", "the web backend keeps DOM/view code in JS and compute in WASM; a direct call across that boundary is not allowed yet", "move the call behind a generated bridge, colocate both functions in the same bucket, or adjust their `#Target(Wasm|JS)` markers"))
         }
-        if found.len() == 0 -> skip
+        if found.len() == 0 { skip }
         sema_attach_diagnostic_source_locations(^found, 0, graph.modules[meta.registration].source_segments)
-        loop diagnostic in found -> diagnostics.push(diagnostic)
+        loop diagnostic in found { diagnostics.push(diagnostic) }
     }
 }
 
@@ -195,7 +195,7 @@ SEMA_WEB_SERVER_RESOURCES: [String]{"DB", "Secret"}
 // The effect roots placed at the app boundary, by index: the page's
 // `Browser` first, then each of SEMA_WEB_SERVER_RESOURCES.
 sema_web_placed_root: fn(index: Int) -> String Never! {
-    if index == 0 -> return "Browser"
+    if index == 0 { return "Browser" }
     SEMA_WEB_SERVER_RESOURCES[index - 1]
 }
 
@@ -216,7 +216,7 @@ sema_web_placement_check: fn(modules: [SemaGraphModuleResult], graph: SemaRegist
     // server's in a program that opts in.
     ^reaches: [[Bool]]{}
     loop index in 0..<sema_web_placed_root_count() {
-        if index > 0 && !active -> break
+        if index > 0 && !active { break }
         reaches.push(sema_web_reach(modules, metas, callers, index))
     }
     // The server resource each meta's function reaches when it is JS code
@@ -239,11 +239,11 @@ sema_web_placement_check: fn(modules: [SemaGraphModuleResult], graph: SemaRegist
     ^reported: name_table_sized(metas.len() * 2)
     loop at in 0..<metas.len() {
         meta: metas[at]
-        if meta.row < 0 || module_is_core(graph.modules[meta.registration].module_identity) -> skip
+        if meta.row < 0 || module_is_core(graph.modules[meta.registration].module_identity) { skip }
         function: modules[meta.slot].functions[meta.row]
-        if name_find(reported, function.key) != None -> skip
+        if name_find(reported, function.key) != None { skip }
         name: sema_app_caller_name(function)
-        marker: if function.endpoint != "" -> function.endpoint else -> function.system_run
+        marker: if function.endpoint != "" { function.endpoint } else { function.system_run }
         ^found: [Diagnostic]{}
         if marker != "" && reaches[0][at] {
             entry: sema_diagnostic_row("E2824")
@@ -259,10 +259,10 @@ sema_web_placement_check: fn(modules: [SemaGraphModuleResult], graph: SemaRegist
                 found.push(sema_error("E2823", meta.name_span, entry.what.replace("{{function}}", name).replace("{{resource}}", reached[at]), entry.why, entry.fix.replace("{{function}}", name).replace("{{resource}}", reached[at])))
             }
         }
-        if found.len() == 0 -> skip
+        if found.len() == 0 { skip }
         ^_: name_intern(^reported, function.key)
         sema_attach_diagnostic_source_locations(^found, 0, graph.modules[meta.registration].source_segments)
-        loop diagnostic in found -> diagnostics.push(diagnostic)
+        loop diagnostic in found { diagnostics.push(diagnostic) }
     }
 }
 
@@ -270,13 +270,13 @@ sema_web_placement_check: fn(modules: [SemaGraphModuleResult], graph: SemaRegist
 // callees[first[at]..<first[at + 1]] are the metas that call meta `at`.
 sema_web_callers: fn(count: Int, callee_first: [Int], callees: [Int]) -> SemaWebEdges Never! {
     ^first: [Int]{}
-    loop _ in 0..<count + 1 -> first.push(0)
-    loop callee in callees -> first[callee + 1] = first[callee + 1] + 1
-    loop at in 0..<count -> first[at + 1] = first[at + 1] + first[at]
+    loop _ in 0..<count + 1 { first.push(0) }
+    loop callee in callees { first[callee + 1] = first[callee + 1] + 1 }
+    loop at in 0..<count { first[at + 1] = first[at + 1] + first[at] }
     ^slot: [Int]{}
-    loop at in 0..<count -> slot.push(first[at])
+    loop at in 0..<count { slot.push(first[at]) }
     ^callers: [Int]{}
-    loop _ in callees -> callers.push(0)
+    loop _ in callees { callers.push(0) }
     loop caller in 0..<count {
         loop edge in callee_first[caller]..<callee_first[caller + 1] {
             callee: callees[edge]
@@ -299,7 +299,7 @@ sema_web_reach: fn(modules: [SemaGraphModuleResult], metas: [SemaWebMeta], calle
     loop (at, meta) in metas {
         own: meta.declared[index] || (meta.row >= 0 && sema_web_has_root(modules[meta.slot].functions[meta.row].effects.direct, root))
         reached.push(own)
-        if own -> pending.push(at)
+        if own { pending.push(at) }
     }
     ^cursor: 0
     loop cursor < pending.len() {
@@ -307,7 +307,7 @@ sema_web_reach: fn(modules: [SemaGraphModuleResult], metas: [SemaWebMeta], calle
         cursor += 1
         loop edge in callers.first[callee]..<callers.first[callee + 1] {
             caller: callers.callees[edge]
-            if reached[caller] -> skip
+            if reached[caller] { skip }
             reached[caller] = true
             pending.push(caller)
         }
@@ -335,7 +335,7 @@ sema_web_resolve_edges: fn(modules: [SemaGraphModuleResult], metas: [SemaWebMeta
     ^weights: [Int]{}
     ^work: 0
     loop meta in metas {
-        count: if meta.row < 0 -> 0 else -> modules[meta.slot].functions[meta.row].effects.call_edges.len()
+        count: if meta.row < 0 { 0 } else { modules[meta.slot].functions[meta.row].effects.call_edges.len() }
         weights.push(count)
         work += count
     }
@@ -344,8 +344,8 @@ sema_web_resolve_edges: fn(modules: [SemaGraphModuleResult], metas: [SemaWebMeta
     ^edges: SemaWebEdges{first: [Int]{}, callees: [Int]{}}
     loop part in sema_web_resolve_parts(modules, metas, keys, meta_of, bounds, 0)! {
         base: edges.callees.len()
-        loop start in part.first -> edges.first.push(base + start)
-        loop callee in part.callees -> edges.callees.push(callee)
+        loop start in part.first { edges.first.push(base + start) }
+        loop callee in part.callees { edges.callees.push(callee) }
     }
     edges.first.push(edges.callees.len())
     edges
@@ -356,7 +356,7 @@ sema_web_resolve_edges: fn(modules: [SemaGraphModuleResult], metas: [SemaWebMeta
 // way, and the last on this one.
 sema_web_resolve_parts: fn(modules: [SemaGraphModuleResult], metas: [SemaWebMeta], keys: NameTable, meta_of: [Int], bounds: [Int], part: Int) -> [SemaWebEdges] {
     ^done: [SemaWebEdges]{}
-    if part + 1 >= bounds.len() -> return done
+    if part + 1 >= bounds.len() { return done }
     if part + 2 == bounds.len() {
         done.push(sema_web_resolve_part(modules, metas, keys, meta_of, bounds[part], bounds[part + 1]))
         return done
@@ -365,7 +365,7 @@ sema_web_resolve_parts: fn(modules: [SemaGraphModuleResult], metas: [SemaWebMeta
         head: task sema_web_resolve_part(modules, metas, keys, meta_of, bounds[part], bounds[part + 1])
         rest: sema_web_resolve_parts(modules, metas, keys, meta_of, bounds, part + 1)!
         done.push(compiler_threads_joined(head))
-        loop edges in rest.move() -> done.push(edges)
+        loop edges in rest.move() { done.push(edges) }
     }
     done
 }
@@ -376,10 +376,10 @@ sema_web_resolve_part: fn(modules: [SemaGraphModuleResult], metas: [SemaWebMeta]
     ^edges: SemaWebEdges{first: [Int]{}, callees: [Int]{}}
     loop at in start..<end {
         edges.first.push(edges.callees.len())
-        if metas[at].row < 0 -> skip
+        if metas[at].row < 0 { skip }
         loop edge in modules[metas[at].slot].functions[metas[at].row].effects.call_edges {
             found: name_find(keys, edge) ?? skip
-            if meta_of[name_index(found)] >= 0 -> edges.callees.push(meta_of[name_index(found)])
+            if meta_of[name_index(found)] >= 0 { edges.callees.push(meta_of[name_index(found)]) }
         }
     }
     edges
@@ -403,26 +403,26 @@ sema_web_items_marked: fn(items: [Item]) -> Bool Never! {
     loop item in items {
         if item == {
             .Func(function) -> {
-                if function.web_marker != None -> return true
+                if function.web_marker != None { return true }
             }
             .Struct(structure) -> {
-                if sema_web_methods_marked(structure.methods) -> return true
+                if sema_web_methods_marked(structure.methods) { return true }
                 loop implementation in structure.trait_impls {
-                    if sema_web_methods_marked(implementation.methods) -> return true
+                    if sema_web_methods_marked(implementation.methods) { return true }
                 }
             }
             .Enum(enumeration) -> {
-                if sema_web_methods_marked(enumeration.methods) -> return true
+                if sema_web_methods_marked(enumeration.methods) { return true }
                 loop implementation in enumeration.trait_impls {
-                    if sema_web_methods_marked(implementation.methods) -> return true
+                    if sema_web_methods_marked(implementation.methods) { return true }
                 }
             }
             .Impl(implementation) -> {
-                if sema_web_methods_marked(implementation.methods) -> return true
+                if sema_web_methods_marked(implementation.methods) { return true }
             }
             .CodeModule(code_module) -> {
                 if code_module.body == .Val(body) {
-                    if sema_web_items_marked(body) -> return true
+                    if sema_web_items_marked(body) { return true }
                 }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -433,7 +433,7 @@ sema_web_items_marked: fn(items: [Item]) -> Bool Never! {
 
 sema_web_methods_marked: fn(methods: [Func]) -> Bool Never! {
     loop method in methods {
-        if method.web_marker != None -> return true
+        if method.web_marker != None { return true }
     }
     false
 }
@@ -506,13 +506,13 @@ SemaWebRows: struct {
 }
 
 sema_web_rows: fn(functions: [FnBody]) -> SemaWebRows Never! {
-    sema_web_rows_of(loop function in functions -> function.source_span)
+    sema_web_rows_of([loop function in functions { function.source_span }])
 }
 
 sema_web_rows_of: fn(spans: ^^[Span]) -> SemaWebRows Never! {
     ^starts: [Int:Int]{}
     loop (at, span) in spans {
-        if starts.get(span.start) == None -> starts[span.start] = at
+        if starts.get(span.start) == None { starts[span.start] = at }
     }
     SemaWebRows{spans: spans.move(), starts: starts.move()}
 }
@@ -522,7 +522,7 @@ sema_web_row: fn(rows: SemaWebRows, span: Span) -> Int Never! {
     first: rows.starts.get(span.start) ?? return -1
     // Bodies may share a start but not an end: the first whose span matches.
     loop at in first..<rows.spans.len() {
-        if rows.spans[at] == span -> return at
+        if rows.spans[at] == span { return at }
     }
     -1
 }
@@ -547,25 +547,25 @@ sema_web_push: fn(function: Func, owner: String?, file_ceiling: WebBucket?, modu
     ^name: ""
     ^key: ""
     if active {
-        name = if owner == .Val(owner_name) -> "{owner_name}.{function.name}" else -> function.name
+        name = if owner == .Val(owner_name) { "{owner_name}.{function.name}" } else { function.name }
         key = name
-        if module_prefix == .Val(module_name) -> key = "{module_name}.{name}" else if file_prefix == .Val(alias) {
+        if module_prefix == .Val(module_name) { key = "{module_name}.{name}" } else if file_prefix == .Val(alias) {
             key = "{alias}.{name}"
         }
     }
     // Only a `#Export(wasm)` signature is checked for ABI safety.
     ^params: [Type]{}
     if function.web_marker == .Val(.WasmExport) {
-        loop param in function.params -> params.push(param.ty)
+        loop param in function.params { params.push(param.ty) }
     }
     ceiling: sema_web_ceiling_or(module_ceiling, file_ceiling)
     // Which placed roots (sema_web_placed_root) its written row holds.
-    ^declared: (loop _ in 0..<sema_web_placed_root_count() -> false)
+    ^declared: ([loop _ in 0..<sema_web_placed_root_count() { false }])
     if function.declared_effects == .Val(entries) {
         loop entry in entries {
             loop index in 0..<declared.len() {
                 root: sema_web_placed_root(index)
-                if entry.name == root || entry.name.starts_with("{root}.") -> declared[index] = true
+                if entry.name == root || entry.name.starts_with("{root}.") { declared[index] = true }
             }
         }
     }
@@ -573,14 +573,14 @@ sema_web_push: fn(function: Func, owner: String?, file_ceiling: WebBucket?, modu
 }
 
 sema_web_ceiling_or: fn(first: WebBucket?, second: WebBucket?) -> WebBucket? Never! {
-    if first == .Val(bucket) -> return Val(bucket)
-    if second == .Val(bucket) -> return Val(bucket)
+    if first == .Val(bucket) { return Val(bucket) }
+    if second == .Val(bucket) { return Val(bucket) }
     None
 }
 
 // Whether `meta`'s checked body uses the `Browser` effect.
 sema_web_uses_browser: fn(modules: [SemaGraphModuleResult], meta: SemaWebMeta) -> Bool Never! {
-    if meta.row < 0 -> return false
+    if meta.row < 0 { return false }
     sema_web_has_root(modules[meta.slot].functions[meta.row].effects.solved, "Browser")
 }
 
@@ -588,14 +588,14 @@ sema_web_uses_browser: fn(modules: [SemaGraphModuleResult], meta: SemaWebMeta) -
 // effect, the ceiling, a `Stream` result (a JS generator), then Wasm.
 sema_web_bucket: fn(meta: SemaWebMeta, browser: Bool{false}) -> WebBucket Never! {
     if meta.marker == .Val(marker) {
-        if marker == .JS -> return WebBucket.JS
+        if marker == .JS { return WebBucket.JS }
         return WebBucket.Wasm
     }
-    if browser -> return WebBucket.JS
-    if meta.ceiling == .Val(ceiling) -> return ceiling
+    if browser { return WebBucket.JS }
+    if meta.ceiling == .Val(ceiling) { return ceiling }
     if meta.ret == .Val(ret) {
         if ret == .Apply(name, args) {
-            if name == "Stream" && args.len() == 1 -> return WebBucket.JS
+            if name == "Stream" && args.len() == 1 { return WebBucket.JS }
         }
     }
     WebBucket.Wasm
@@ -611,7 +611,7 @@ sema_web_bucket_reason: fn(meta: SemaWebMeta, browser: Bool{false}) -> String Ne
         }
         return "pinned by `{pin}`"
     }
-    if browser -> return "uses the `Browser` effect"
+    if browser { return "uses the `Browser` effect" }
     if meta.ceiling == .Val(ceiling) {
         return "its module's `#Target({sema_web_bucket_name(ceiling)})` ceiling"
     }
@@ -627,13 +627,13 @@ sema_web_bucket_reason: fn(meta: SemaWebMeta, browser: Bool{false}) -> String Ne
 
 sema_web_has_root: fn(effects: [String], root: String) -> Bool Never! {
     loop row in effects {
-        if row == root || row.starts_with("{root}.") -> return true
+        if row == root || row.starts_with("{root}.") { return true }
     }
     false
 }
 
 sema_web_bucket_name: fn(bucket: WebBucket) -> String Never! {
-    if bucket == .JS -> return "JS"
+    if bucket == .JS { return "JS" }
     "Wasm"
 }
 
@@ -660,26 +660,26 @@ sema_web_codable_named: fn(name: String, args: [Type], types: SemaWebTypes) -> B
     type_id: name_index(name_find(types.names, name) ?? return false)
     if types.struct_at[type_id] >= 0 {
         structure: types.structs[types.struct_at[type_id]]
-        if !sema_web_codable(structure.derives) -> return false
+        if !sema_web_codable(structure.derives) { return false }
         if structure.type_params.len() > 0 && args.len() > 0 {
-            if args.len() != structure.type_params.len() -> return false
+            if args.len() != structure.type_params.len() { return false }
             loop arg in args {
-                if !sema_web_abi_safe(arg, types) -> return false
+                if !sema_web_abi_safe(arg, types) { return false }
             }
             return true
         }
         loop field in structure.fields {
-            if !sema_web_abi_safe(field.ty, types) -> return false
+            if !sema_web_abi_safe(field.ty, types) { return false }
         }
         return true
     }
     if types.enum_at[type_id] >= 0 {
         enumeration: types.enums[types.enum_at[type_id]]
-        if !sema_web_codable(enumeration.derives) -> return false
+        if !sema_web_codable(enumeration.derives) { return false }
         if enumeration.type_params.len() > 0 && args.len() > 0 {
-            if args.len() != enumeration.type_params.len() -> return false
+            if args.len() != enumeration.type_params.len() { return false }
             loop arg in args {
-                if !sema_web_abi_safe(arg, types) -> return false
+                if !sema_web_abi_safe(arg, types) { return false }
             }
             return true
         }
@@ -687,11 +687,11 @@ sema_web_codable_named: fn(name: String, args: [Type], types: SemaWebTypes) -> B
             if variant.payload == {
                 .Unit -> {}
                 .Single(payload, _) -> {
-                    if !sema_web_abi_safe(payload, types) -> return false
+                    if !sema_web_abi_safe(payload, types) { return false }
                 }
                 .Named(fields) -> {
                     loop field in fields {
-                        if !sema_web_abi_safe(field.ty, types) -> return false
+                        if !sema_web_abi_safe(field.ty, types) { return false }
                     }
                 }
             }
@@ -705,23 +705,23 @@ sema_web_codable_named: fn(name: String, args: [Type], types: SemaWebTypes) -> B
 // family marker (`Codable`) that derives them.
 sema_web_codable: fn(derives: [NamedSpan]) -> Bool Never! {
     codecs: owned_trait_codec_names()
-    ^covered: (loop _ in 0..<codecs.len() -> false)
+    ^covered: ([loop _ in 0..<codecs.len() { false }])
     loop marker in derives {
         family: owned_trait_family(marker.name)
         if family.len() == 0 {
             loop (index, codec) in codecs {
-                if codec == marker.name -> covered[index] = true
+                if codec == marker.name { covered[index] = true }
             }
         } else {
             loop member in family {
                 loop (index, codec) in codecs {
-                    if codec == member -> covered[index] = true
+                    if codec == member { covered[index] = true }
                 }
             }
         }
     }
     loop has in covered {
-        if !has -> return false
+        if !has { return false }
     }
     true
 }
@@ -744,12 +744,12 @@ sema_web_type_show: fn(ty: Type) -> String Never! {
 }
 
 sema_web_type_debug_list: fn(types: [Type]) -> String Never! {
-    shown: loop ty in types -> sema_web_type_debug(ty)
+    shown: [loop ty in types { sema_web_type_debug(ty) }]
     "[{shown.join(", ")}]"
 }
 
 sema_web_type_debug_option: fn(ty: Type?) -> String Never! {
-    if ty == .Val(inner) -> return "Some({sema_web_type_debug(inner)})"
+    if ty == .Val(inner) { return "Some({sema_web_type_debug(inner)})" }
     "None"
 }
 
@@ -776,6 +776,6 @@ sema_web_type_debug: fn(ty: Type) -> String Never! {
 }
 
 sema_web_fn_debug: fn(params: [Type], ret: Type?, effect_bound: [EffectRowEntry]?) -> String Never! {
-    bound: if effect_bound == None -> "None" else -> "Some(..)"
+    bound: if effect_bound == None { "None" } else { "Some(..)" }
     "Fn {{ params: {sema_web_type_debug_list(params)}, ret: {sema_web_type_debug_option(ret)}, effect_bound: {bound} }}"
 }

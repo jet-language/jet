@@ -46,7 +46,7 @@ area: fn(width: Int, height: Int) -> Int { width * height }
 run: fn() {
     cells: #run area(WIDTH, HEIGHT)
     #run {
-        if cells > 100 -> panic("the grid is too large")
+        if cells > 100 { panic("the grid is too large") }
     }
     print("cells: {cells}")
 }
@@ -784,8 +784,8 @@ run: fn() {
     print(value.type_name())
     print(value.path())
     print(value.display())
-    loop field in value.fields() ->
-        print("{field.name()}:{field.value().type_name()}")
+    loop field in value.fields() {
+        print("{field.name()}:{field.value().type_name()}") }
 }
 ```
 

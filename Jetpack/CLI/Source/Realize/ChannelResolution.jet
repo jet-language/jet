@@ -33,7 +33,7 @@ cli_channel_sources: fn(table: SourceTable) -> [ChannelSource] Never! {
         policy: table.channel_policy(decl.name)
         raw: table.source_ref(decl.name) ?? split.base
         ^nix_channel: cli_nixpkgs_channel(raw)
-        if nix_channel == None -> nix_channel = cli_nixpkgs_channel(split.base)
+        if nix_channel == None { nix_channel = cli_nixpkgs_channel(split.base) }
         ^tracked: split.channel
         if tracked == None && (policy.moves() || nix_channel != None) {
             tracked = Val(ChannelRef.Latest)
@@ -45,7 +45,7 @@ cli_channel_sources: fn(table: SourceTable) -> [ChannelSource] Never! {
             else -> split.base
         }
         pinned: policy == ChannelPolicy.Pinned
-        lock_channel: if pinned -> nix_channel ?? channel.as_str() else -> channel.as_str()
+        lock_channel: if pinned { nix_channel ?? channel.as_str() } else { channel.as_str() }
         sources.push(
             ChannelSource{
                 name: decl.name,
@@ -75,20 +75,20 @@ cli_channel_provider_target: fn(raw: String) -> String? Never! {
 // out of this discovery pass.
 cli_nixpkgs_channel: fn(raw: String) -> String? Never! {
     target: cli_channel_provider_target(raw) ?? {
-        if !raw.starts_with("github:NixOS/nixpkgs/") -> return None
+        if !raw.starts_with("github:NixOS/nixpkgs/") { return None }
         raw.removeprefix("github:NixOS/nixpkgs/")
     }
     declared: target.split_once(REF_CHANNEL_MARKER)?.before ?? target
     channel: declared.removeprefix("NixOS/nixpkgs/")
-    if channel == "" || channel.contains("/") -> return None
-    if channel.bytes().len() == 40 && cli_is_lower_hex(channel) -> return None
+    if channel == "" || channel.contains("/") { return None }
+    if channel.bytes().len() == 40 && cli_is_lower_hex(channel) { return None }
     Val(channel)
 }
 
 cli_is_lower_hex: fn(text: String) -> Bool Never! {
     loop byte in text.bytes() {
         code: Int{byte}
-        if !((code >= 48 && code <= 57) || (code >= 97 && code <= 102)) -> return false
+        if !((code >= 48 && code <= 57) || (code >= 97 && code <= 102)) { return false }
     }
     true
 }
@@ -149,7 +149,7 @@ cli_report_unlocked_channel: fn(theme: Theme, name: String, channel: String) -[I
 // then the explicit local nixpkgs catalog, then `git ls-remote` (memoized
 // per command). Offline and CI runs never resolve over the network.
 cli_resolve_source_channel: fn(source: ChannelSource, flags: CLIFlags) -[FS, Env, Exec, Net, Time, Time.Wait]> String ProviderError! {
-    if cli_resolve_channel_from_fixture(source, flags) == .Val(exact) -> return Ok(exact)
+    if cli_resolve_channel_from_fixture(source, flags) == .Val(exact) { return Ok(exact) }
     if source.nix_channel == .Val(channel) {
         if flags.local_nix_catalog == .Val(catalog) {
             system: provider_host_nix_system() ?? return Err(ProviderError.Channel("the host system is not supported by the local nixpkgs catalog"))
@@ -173,7 +173,7 @@ cli_channel_fixture_rows: fn(flags: CLIFlags) -[FS, Env]> [[String]] Never! {
     dir: cli_fixtures_for(flags) ?? return [[String]]{}
     raw: files.read(files.join(dir, "channels.txt")) !! return [[String]]{}
     ^rows: [[String]]{}
-    loop line in raw.lines() -> rows.push(trust_text_words(line))
+    loop line in raw.lines() { rows.push(trust_text_words(line)) }
     rows
 }
 
@@ -181,9 +181,9 @@ cli_channel_fixture_rows: fn(flags: CLIFlags) -[FS, Env]> [[String]] Never! {
 // Jetpack source resolves through its nixpkgs provenance, the base its exact
 // lock entry records, so a `nixpkgs:<pkg>` row answers `jetpack:<pkg>`.
 cli_fixture_row_matches: fn(source: ChannelSource, columns: [String]) -> Bool Never! {
-    if columns[0] != cli_channel_provenance_base(source.base) -> return false
+    if columns[0] != cli_channel_provenance_base(source.base) { return false }
     if source.nix_channel == .Val(nix) {
-        if columns[1] == nix -> return true
+        if columns[1] == nix { return true }
     }
     columns[1] == source.channel.as_str()
 }
@@ -192,14 +192,14 @@ cli_fixture_row_matches: fn(source: ChannelSource, columns: [String]) -> Bool Ne
 // `nixpkgs:<pkg>`, every other base is itself.
 cli_channel_provenance_base: fn(base: String) -> String Never! {
     jetpack_prefix: "{REF_SOURCE_JETPACK}{REF_SEPARATOR}"
-    if !base.starts_with(jetpack_prefix) -> return base.copy()
+    if !base.starts_with(jetpack_prefix) { return base.copy() }
     "{REF_SOURCE_NIXPKGS}{REF_SEPARATOR}{base.removeprefix(jetpack_prefix)}"
 }
 
 cli_resolve_channel_from_fixture: fn(source: ChannelSource, flags: CLIFlags) -[FS, Env]> String? Never! {
     rows: cli_channel_fixture_rows(flags)
     loop columns in rows {
-        if columns.len() == 0 || columns[0].starts_with("#") -> skip
+        if columns.len() == 0 || columns[0].starts_with("#") { skip }
         if columns.len() >= 3 && cli_fixture_row_matches(source, columns) {
             return Val(cli_exact_upstream(source.base, columns[2]))
         }
@@ -222,7 +222,7 @@ cli_channel_download_size_from_fixture: fn(source: ChannelSource, flags: CLIFlag
 // An exact selector keeps its own provider form; a bare revision is pinned
 // onto the base.
 cli_exact_upstream: fn(base: String, exact: String) -> String Never! {
-    if exact.contains(REF_SEPARATOR) -> return exact.copy()
+    if exact.contains(REF_SEPARATOR) { return exact.copy() }
     "{base}#{exact}"
 }
 
@@ -233,8 +233,8 @@ cli_resolve_channel_with_git: fn(source: ChannelSource) -[Env, Exec, Time.Wait]>
         return Err(ProviderError.Channel("source `{source.name}` uses `{source.base}`; only GitHub source channels can be resolved without fixture metadata today"))
     }
     parts: source.base.removeprefix("github:").split("/").to_list()
-    owner: if parts.len() > 0 -> parts[0] else -> ""
-    repo: if parts.len() > 1 -> parts[1] else -> ""
+    owner: if parts.len() > 0 { parts[0] } else { "" }
+    repo: if parts.len() > 1 { parts[1] } else { "" }
     if owner == "" || repo == "" {
         return Err(ProviderError.Channel("`{source.base}` is not a GitHub repo source"))
     }
@@ -264,7 +264,7 @@ cli_resolve_channel_with_git: fn(source: ChannelSource) -[Env, Exec, Time.Wait]>
 }
 
 cli_first_word: fn(text: String) -> String? Never! {
-    loop word in trust_text_words(text) -> return Val(word)
+    loop word in trust_text_words(text) { return Val(word) }
     None
 }
 
@@ -276,7 +276,7 @@ cli_git_ls_remote: fn(url: String, pattern: String) -[Env, Exec, Time.Wait]> Str
     receipt: spec.run() !! return Err(ProviderError.Channel("could not run `git ls-remote`: {err}"))
     if !receipt.success {
         lines: receipt.errors.trim().lines()
-        reason: if lines.len() == 0 -> "git ls-remote failed" else -> lines[lines.len() - 1]
+        reason: if lines.len() == 0 { "git ls-remote failed" } else { lines[lines.len() - 1] }
         return Err(ProviderError.Channel(reason))
     }
     Ok(receipt.output)
@@ -306,7 +306,7 @@ cli_newest_tag: fn(lines: [String], mask: String?) -> String? Never! {
         release_tag: tail.trim()
         nums: cli_semver_nums(release_tag.copy()) ?? skip
         if major == .Val(wanted) {
-            if nums.len() == 0 || nums[0] != wanted -> skip
+            if nums.len() == 0 || nums[0] != wanted { skip }
         }
         if best == None || cli_version_greater(nums, best_nums) {
             best_nums = nums
@@ -318,9 +318,9 @@ cli_newest_tag: fn(lines: [String], mask: String?) -> String? Never! {
 
 // Lexicographic `[u64]` order.
 cli_version_greater: fn(left: [Int], right: [Int]) -> Bool Never! {
-    shared_len: if left.len() < right.len() -> left.len() else -> right.len()
+    shared_len: if left.len() < right.len() { left.len() } else { right.len() }
     loop index in 0..<shared_len {
-        if left[index] != right[index] -> return left[index] > right[index]
+        if left[index] != right[index] { return left[index] > right[index] }
     }
     left.len() > right.len()
 }
@@ -334,10 +334,10 @@ cli_semver_nums: fn(text: String) -> [Int]? Never! {
         ^digits: ""
         loop byte in part.bytes() {
             code: Int{byte}
-            if code < 48 || code > 57 -> break
+            if code < 48 || code > 57 { break }
             digits = "{digits}{code - 48}"
         }
-        if digits == "" -> return None
+        if digits == "" { return None }
         out.push(Int.parse(digits) !! return None)
     }
     Val(out)

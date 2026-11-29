@@ -89,7 +89,7 @@ TerminalCapabilityFacts: struct {
             .Auto -> is_tty && !term_is_dumb && !no_color
         }
         ^profile: TUIColorProfile.ANSI16
-        if !enabled -> profile = .ASCII else if colorterm_name == "truecolor" || colorterm_name == "24bit" {
+        if !enabled { profile = .ASCII } else if colorterm_name == "truecolor" || colorterm_name == "24bit" {
             profile = .TrueColor
         } else if term_name.contains("256color") { profile = .ANSI256 }
         TerminalCapabilityFacts{profile: profile, mode: mode, is_tty: is_tty, term_is_dumb: term_is_dumb, no_color: no_color}
@@ -229,7 +229,7 @@ TerminalStyleFingerprintFacts: struct {
 
     dependency: fn(self, kind: TerminalStyleDependencyKind, id: String) -> TerminalStyleDependency? {
         loop dependency in self.dependencies {
-            if dependency.kind == kind && dependency.id == id -> return Val(dependency)
+            if dependency.kind == kind && dependency.id == id { return Val(dependency) }
         }
         None
     }
@@ -238,7 +238,7 @@ TerminalStyleFingerprintFacts: struct {
     same_dependencies_of: fn(self, other: TerminalStyleFingerprintFacts, kind: TerminalStyleDependencyKind) -> Bool Never! {
         ^theirs: 0
         loop dependency in self.dependencies {
-            if dependency.kind != kind -> skip
+            if dependency.kind != kind { skip }
             loop theirs < other.dependencies.len() && other.dependencies[theirs].kind != kind {
                 theirs += 1
             }
@@ -248,7 +248,7 @@ TerminalStyleFingerprintFacts: struct {
             theirs += 1
         }
         loop theirs < other.dependencies.len() {
-            if other.dependencies[theirs].kind == kind -> return false
+            if other.dependencies[theirs].kind == kind { return false }
             theirs += 1
         }
         true
@@ -295,11 +295,11 @@ TerminalStyleEdit: struct {
     bound_source: fn(self) -> TerminalStyleEdit {
         ^edit_value: self
         bytes: edit_value.source.bytes()
-        if bytes.len() <= MAX_TERMINAL_STYLE_SOURCE_BYTES -> return edit_value
+        if bytes.len() <= MAX_TERMINAL_STYLE_SOURCE_BYTES { return edit_value }
         ^end: 0
         loop end < bytes.len() {
             next_end: end + terminal_style_char_len(bytes[end])
-            if next_end > MAX_TERMINAL_STYLE_SOURCE_BYTES -> break
+            if next_end > MAX_TERMINAL_STYLE_SOURCE_BYTES { break }
             end = next_end
         }
         edit_value.source = String.from_bytes(bytes.slice(0, end)) !! ""
@@ -374,7 +374,7 @@ TerminalStyleDocument: struct {
         loop raw_line in source.split("\n").to_list() {
             line_number += 1
             line: raw_line.trim()
-            if line == "" || line.starts_with("#") || line.starts_with(COMMENT_PREFIX) -> skip
+            if line == "" || line.starts_with("#") || line.starts_with(COMMENT_PREFIX) { skip }
             pair: raw_line.split_once("=") ?? return Err(terminal_style_parse_error(line_number, .InvalidStyle, "expected role=value"))
             role: TerminalStyleRole.parse(pair.before.trim()) ?? return Err(terminal_style_parse_error(line_number, .InvalidStyle, "unknown semantic style role"))
             if roles.get(role.as_str()) != None {
@@ -405,7 +405,7 @@ TerminalStyleParseError: struct {
 
     impl Display {
         display: fn(self) -> String {
-            if self.line == 0 -> return "{self.code.as_str()}: {self.message}"
+            if self.line == 0 { return "{self.code.as_str()}: {self.message}" }
             "{self.code.as_str()} at line {self.line}: {self.message}"
         }
     }
@@ -420,7 +420,7 @@ TerminalStyleValueError: struct { message: String }
 
 // `plain`, a named color or attribute, or `;`-separated numeric SGR codes up to 255.
 terminal_style_parse_value: fn(value: String) -> TerminalStyleValue TerminalStyleValueError! {
-    if value == "plain" -> return TerminalStyleValue.Plain
+    if value == "plain" { return TerminalStyleValue.Plain }
     codes: if value == {
         "black" -> "30"
         "red" -> "31"
@@ -444,14 +444,14 @@ terminal_style_parse_value: fn(value: String) -> TerminalStyleValue TerminalStyl
         }
         ^numeric: true
         loop byte in part.bytes() {
-            if byte < 48 || byte > 57 -> numeric = false
+            if byte < 48 || byte > 57 { numeric = false }
         }
         // Up to five digits always fits a 16-bit code; wider values are not codes at all.
         code: Int.parse(part) !! -1
         if !numeric || code < 0 || code > 65535 {
             return Err(TerminalStyleValueError{message: "style SGR value has a non-numeric code"})
         }
-        if code > 255 -> return Err(TerminalStyleValueError{message: "style SGR code exceeds 255"})
+        if code > 255 { return Err(TerminalStyleValueError{message: "style SGR code exceeds 255"}) }
         normalized.push("{code}")
     }
     TerminalStyleValue.Sgr{codes: normalized.join(";")}
@@ -469,7 +469,7 @@ TerminalStyleSnapshot: struct {
 
     paint: fn(self, role: TerminalStyleRole, text: ^^String) -> String {
         value: self.roles.get(role.as_str()) ?? return text.move()
-        if !self.facts.capabilities.color_enabled() -> return text.move()
+        if !self.facts.capabilities.color_enabled() { return text.move() }
         value.paint(text)
     }
 }
@@ -508,7 +508,7 @@ terminal_style_classify_change: fn(previous: TerminalStyleSnapshot?, next: Termi
     if prior.facts.type_fingerprint != next.facts.type_fingerprint || !prior.facts.same_dependencies_of(next.facts, .ValueType) {
         return .RestartRequired{reason: .TypeFingerprintChanged}
     }
-    if prior.facts.fingerprint == next.facts.fingerprint -> return .Unchanged
+    if prior.facts.fingerprint == next.facts.fingerprint { return .Unchanged }
     style_inputs_changed: prior.facts.source_fingerprint != next.facts.source_fingerprint || prior.facts.dependencies != next.facts.dependencies
     if !style_inputs_changed && prior.facts.capabilities != next.facts.capabilities {
         return .CapabilityOnly
@@ -527,7 +527,7 @@ TerminalStyleErrorFact: struct {
         if self.message.bytes().len() > MAX_TERMINAL_STYLE_ERROR_BYTES || self.source_id.bytes().len() > MAX_TERMINAL_STYLE_ID_BYTES {
             return false
         }
-        if self.attempted_fingerprint == .Val(fingerprint) -> return fingerprint.bytes().len() == 64
+        if self.attempted_fingerprint == .Val(fingerprint) { return fingerprint.bytes().len() == 64 }
         true
     }
 
@@ -620,10 +620,10 @@ TerminalStyleReload: struct {
     }
 
     unsubscribe: fn(^self, id: TerminalStyleSubscriberID) -> Bool {
-        if self.subscribers.get(id.value) == None -> return false
+        if self.subscribers.get(id.value) == None { return false }
         ^remaining: [Int:[TerminalStyleReloadNotification]]{}
         loop (key, mailbox) in self.subscribers {
-            if key != id.value -> remaining[key] = mailbox
+            if key != id.value { remaining[key] = mailbox }
         }
         self.subscribers = remaining
         true
@@ -647,7 +647,7 @@ TerminalStyleReload: struct {
             ^mailbox: self.subscribers[id]
             if mailbox.len() >= MAX_TERMINAL_STYLE_NOTIFICATIONS {
                 first: mailbox.len() - MAX_TERMINAL_STYLE_NOTIFICATIONS + 1
-                mailbox = loop index in first..<mailbox.len() -> mailbox[index]
+                mailbox = [loop index in first..<mailbox.len() { mailbox[index] }]
             }
             mailbox.push(notification.copy())
             self.subscribers[id] = mailbox
@@ -746,7 +746,7 @@ terminal_style_build_snapshot: fn(edit_value: TerminalStyleEdit) -> TerminalStyl
 }
 
 terminal_style_identity_problem: fn(value: String) -> String? {
-    if value == "" -> return Val("style identity must not be empty")
+    if value == "" { return Val("style identity must not be empty") }
     if value.bytes().len() > MAX_TERMINAL_STYLE_ID_BYTES {
         return Val("style identity exceeds {MAX_TERMINAL_STYLE_ID_BYTES} bytes")
     }
@@ -758,9 +758,9 @@ terminal_style_identity_problem: fn(value: String) -> String? {
 
 terminal_style_is_sha256: fn(value: String) -> Bool {
     bytes: value.bytes()
-    if bytes.len() != 64 -> return false
+    if bytes.len() != 64 { return false }
     loop byte in bytes {
-        if !((byte >= 48 && byte <= 57) || (byte >= 97 && byte <= 102)) -> return false
+        if !((byte >= 48 && byte <= 57) || (byte >= 97 && byte <= 102)) { return false }
     }
     true
 }
@@ -771,7 +771,7 @@ terminal_style_validate_fingerprint_text: fn(value: String, label: String) Termi
     }
 }
 
-terminal_style_flag: fn(value: Bool) -> Int { if value -> 1 else -> 0 }
+terminal_style_flag: fn(value: Bool) -> Int { if value { 1 } else { 0 } }
 
 terminal_style_digest: fn(bytes: [U8]) -> String {
     sha256_hex_bytes(sha256_bytes(bytes[0..<bytes.len()]))
@@ -784,9 +784,9 @@ terminal_style_frame: fn(output: ^[U8], value: String) {
 
 // The UTF-8 sequence length a lead byte starts.
 terminal_style_char_len: fn(lead: U8) -> Int {
-    if lead < 128 -> return 1
-    if lead < 224 -> return 2
-    if lead < 240 -> return 3
+    if lead < 128 { return 1 }
+    if lead < 224 { return 2 }
+    if lead < 240 { return 3 }
     4
 }
 
@@ -798,11 +798,11 @@ terminal_style_bounded_text: fn(value: String, max_bytes: Int) -> String {
     loop index < bytes.len() {
         lead: bytes[index]
         width: terminal_style_char_len(lead)
-        end: if index + width > bytes.len() -> bytes.len() else -> index + width
+        end: if index + width > bytes.len() { bytes.len() } else { index + width }
         control: (width == 1 && (lead < 32 || lead == 127)) || (width == 2 && lead == 194 && end > index + 1 && bytes[index + 1] < 160)
         if !control {
-            if out.len() + (end - index) > max_bytes -> break
-            loop position in index..<end -> out.push(bytes[position])
+            if out.len() + (end - index) > max_bytes { break }
+            loop position in index..<end { out.push(bytes[position]) }
         }
         index = end
     }
@@ -862,7 +862,7 @@ TerminalStyleHostAdapter: struct {
             identity_changed = previous.source_id != source.source_id
         }
         self.source = Val(source)
-        if identity_changed -> self.reload.reset()
+        if identity_changed { self.reload.reset() }
     }
 
     apply_json: fn(^self, body: String) -> TerminalStyleHostResponse {
@@ -890,10 +890,10 @@ terminal_style_parse_request: fn(body: String, source: TerminalStyleHostSource, 
     style_source: recording_text(source_value) ?? return Err(TerminalStyleHostOutcome.Unavailable{reason: .MissingSource})
     ^edit_value: TerminalStyleEdit.new(source.source_id, style_source).with_capabilities(source.capabilities)
     if recording_lookup(fields, "layout_fingerprint") == .Val(layout) {
-        if recording_text(layout) == .Val(text) -> edit_value = edit_value.with_layout_fingerprint(text)
+        if recording_text(layout) == .Val(text) { edit_value = edit_value.with_layout_fingerprint(text) }
     }
     if recording_lookup(fields, "type_fingerprint") == .Val(value_type) {
-        if recording_text(value_type) == .Val(text) -> edit_value = edit_value.with_type_fingerprint(text)
+        if recording_text(value_type) == .Val(text) { edit_value = edit_value.with_type_fingerprint(text) }
     }
     entries_value: recording_lookup(fields, "dependencies") ?? return edit_value
     entries: if entries_value == {

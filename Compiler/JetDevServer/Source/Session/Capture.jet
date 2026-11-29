@@ -198,7 +198,7 @@ CaptureBudget: struct {
     }
 
     validate: fn(self) CaptureBudgetError! {
-        if self.max_bytes == (U64{0}) -> return Err(CaptureBudgetError.ZeroByteLimit)
+        if self.max_bytes == (U64{0}) { return Err(CaptureBudgetError.ZeroByteLimit) }
     }
 
     // #4433: native compiler loses method type parameters; keep the public
@@ -288,8 +288,8 @@ plan_eviction_inner: fn<I: RecordIndexRetention>(budget: CaptureBudget, records:
     ^retained_bytes: U64{0}
     loop record in records {
         id: record.artifact_id()
-        if id.len() == 0 -> return Err(CaptureBudgetError.EmptyArtifactID)
-        if seen.has_key(id) -> return Err(CaptureBudgetError.DuplicateArtifactID{id: id.move()})
+        if id.len() == 0 { return Err(CaptureBudgetError.EmptyArtifactID) }
+        if seen.has_key(id) { return Err(CaptureBudgetError.DuplicateArtifactID{id: id.move()}) }
         seen[id] = true
         if record.evictable() {
             retained_bytes = capture_checked_add(retained_bytes, record.size_bytes()) ?? return Err(CaptureBudgetError.ArithmeticOverflow)
@@ -297,8 +297,8 @@ plan_eviction_inner: fn<I: RecordIndexRetention>(budget: CaptureBudget, records:
     }
     if incoming == .Val(record) {
         id: record.artifact_id()
-        if id.len() == 0 -> return Err(CaptureBudgetError.EmptyArtifactID)
-        if seen.has_key(id) -> return Err(CaptureBudgetError.DuplicateArtifactID{id: id.move()})
+        if id.len() == 0 { return Err(CaptureBudgetError.EmptyArtifactID) }
+        if seen.has_key(id) { return Err(CaptureBudgetError.DuplicateArtifactID{id: id.move()}) }
         seen[id] = true
         size_bytes: record.size_bytes()
         if record.evictable() {
@@ -310,7 +310,7 @@ plan_eviction_inner: fn<I: RecordIndexRetention>(budget: CaptureBudget, records:
     }
     ^order: [Int]{}
     loop index in 0..<records.len() {
-        if records[index].evictable() -> order.push(index)
+        if records[index].evictable() { order.push(index) }
     }
     // Stable bottom-up mergesort of indices by (sequence, id), O(n log n).
     ^scratch: order.copy()
@@ -319,18 +319,18 @@ plan_eviction_inner: fn<I: RecordIndexRetention>(budget: CaptureBudget, records:
     loop width < order.len() {
         // Swap the two buffers' roles, not their contents. Moving and then
         // reinitializing loop locals currently hits night12 E0121.
-        if in_scratch -> capture_merge_indices<I>(records, order: scratch, scratch: ^order, width: width) else {
+        if in_scratch { capture_merge_indices<I>(records, order: scratch, scratch: ^order, width: width) } else {
             capture_merge_indices<I>(records, order, ^scratch, width)
         }
         in_scratch = !in_scratch
         width *= 2
     }
-    if in_scratch -> order = scratch.move()
+    if in_scratch { order = scratch.move() }
     ^evicted: [CaptureEviction]{}
     loop index in order {
-        if retained_bytes <= budget.max_bytes -> break
+        if retained_bytes <= budget.max_bytes { break }
         size: records[index].size_bytes()
-        if size > retained_bytes -> return Err(CaptureBudgetError.ArithmeticOverflow)
+        if size > retained_bytes { return Err(CaptureBudgetError.ArithmeticOverflow) }
         retained_bytes -= size
         evicted.push(CaptureEviction{artifact_id: records[index].artifact_id(), recorded_sequence: records[index].recorded_sequence(), size_bytes: size})
     }
@@ -342,7 +342,7 @@ plan_eviction_inner: fn<I: RecordIndexRetention>(budget: CaptureBudget, records:
 
 // No wrapping intermediate.
 capture_checked_add: fn(left: U64, right: U64) -> U64? Never! {
-    if right > (U64{18446744073709551615}) - left -> return None
+    if right > (U64{18446744073709551615}) - left { return None }
     Val(left + right)
 }
 
@@ -351,8 +351,8 @@ capture_checked_add: fn(left: U64, right: U64) -> U64? Never! {
 capture_merge_indices: fn<I: RecordIndexRetention>(records: [I], order: [Int], scratch: ^[Int], width: Int) Never! {
     ^start: 0
     loop start < order.len() {
-        middle: if start + width < order.len() -> start + width else -> order.len()
-        end: if middle + width < order.len() -> middle + width else -> order.len()
+        middle: if start + width < order.len() { start + width } else { order.len() }
+        end: if middle + width < order.len() { middle + width } else { order.len() }
         ^left: start
         ^right: middle
         ^out: start
@@ -363,7 +363,7 @@ capture_merge_indices: fn<I: RecordIndexRetention>(records: [I], order: [Int], s
                 right_seq: records[order[right]].recorded_sequence()
                 take_left = left_seq < right_seq || (left_seq == right_seq && records[order[left]].artifact_id() <= records[order[right]].artifact_id())
             }
-            if left >= middle -> take_left = false
+            if left >= middle { take_left = false }
             if take_left {
                 scratch[out] = order[left]
                 left += 1

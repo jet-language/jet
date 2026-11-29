@@ -181,7 +181,7 @@ unmapping: fn(address: Int, bytes: Int) Never! { core.mem.unmapping(address, byt
 // bounds is a bare load, any other one compare against the length.
 #[Inline(Always), Unsafe("`pointer` names `count` live, aligned Ts that `owner` keeps alive and unchanged by anything else while the View lives")]
 window: fn<T, O>(owner: O, pointer: *T, count: Int) -> View<T> Never! from owner {
-    __view_from_raw<T, O>(owner, pointer, if count < 0 -> 0 else -> count)
+    __view_from_raw<T, O>(owner, pointer, if count < 0 { 0 } else { count })
 }
 
 // The bare View header `window` builds: no check and no call. A compiler
@@ -259,20 +259,20 @@ Region: struct {
     /// A region of `bytes` of fresh private memory. A size of zero or less,
     /// or a system refusal, is an AllocError.
     reserve: fn(bytes: Int) -> Region AllocError! {
-        if bytes <= 0 -> return Err(AllocError{requested_bytes: bytes, allocator: "Region"})
+        if bytes <= 0 { return Err(AllocError{requested_bytes: bytes, allocator: "Region"}) }
         ^address: 0
         #Unsafe("the runtime maps fresh private pages that no other owner can see; the region unmaps them once, at close") {
             address = __region_reserve(bytes)
-            if address != 0 -> mapped(address, bytes)
+            if address != 0 { mapped(address, bytes) }
         }
-        if address == 0 -> return Err(AllocError{requested_bytes: bytes, allocator: "Region"})
+        if address == 0 { return Err(AllocError{requested_bytes: bytes, allocator: "Region"}) }
         Ok(Region{base: address, size: bytes, cursor: 0, mapped: true})
     }
 
     /// A region over `bytes` of memory at `address` that the caller owns.
     #Unsafe("`address` names `bytes` of live, writable memory that nothing else reads or writes while the region and its blocks live")
     adopt: fn(address: Int, bytes: Int) -> Region Never! {
-        Region{base: address, size: if bytes < 0 -> 0 else -> bytes, cursor: 0, mapped: false}
+        Region{base: address, size: if bytes < 0 { 0 } else { bytes }, cursor: 0, mapped: false}
     }
 
     /// The first address of the region.
@@ -288,13 +288,13 @@ Region: struct {
     /// of two. None when the size or alignment is invalid, or the region has
     /// no room left.
     claim: fn(^self, size: Int, align: Int) -> Block? Never! {
-        if size <= 0 || align <= 0 || align & align - 1 != 0 -> return None
+        if size <= 0 || align <= 0 || align & align - 1 != 0 { return None }
         mask: align - 1
         limit: self.base + self.size
         next: self.base + self.cursor
-        if mask > limit - next -> return None
+        if mask > limit - next { return None }
         start: (next + mask) &~ mask
-        if size > limit - start -> return None
+        if size > limit - start { return None }
         self.cursor = start + size - self.base
         Val(Block{address: start, size: size})
     }
@@ -414,9 +414,9 @@ Allocator: trait {
 priv __ContextAllocator: struct {
     impl Allocator {
         allocate: fn(^self, size: Int, align: Int) -> Block AllocError! {
-            if size <= 0 -> return Err(AllocError{requested_bytes: size, allocator: "context"})
+            if size <= 0 { return Err(AllocError{requested_bytes: size, allocator: "context"}) }
             address: __context_take(size, align)
-            if address == 0 -> return Err(AllocError{requested_bytes: size, allocator: "context"})
+            if address == 0 { return Err(AllocError{requested_bytes: size, allocator: "context"}) }
             Ok(Block{address: address, size: size})
         }
 
@@ -428,7 +428,7 @@ priv __ContextAllocator: struct {
         }
 
         resize: fn(^self, block: ^Block, new_size: Int) -> Bool Never! {
-            if new_size <= 0 || new_size > __context_room(block.address) -> return false
+            if new_size <= 0 || new_size > __context_room(block.address) { return false }
             block.size = new_size
             true
         }

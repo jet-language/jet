@@ -37,13 +37,13 @@ read_all: fn(dir: String, matching: String) -> String {
 
 // The lines a patch adds, trimmed.
 added: fn(patch: String) -> [String] {
-    loop line in patch.lines().filter(fn(line) { line.starts_with("+") && !line.starts_with("++") }) -> line.removeprefix("+").trim()
+    [loop line in patch.lines().filter(fn(line) { line.starts_with("+") && !line.starts_with("++") }) { line.removeprefix("+").trim() }]
 }
 
 // A SUB's lead: its name up to the last `-`.
 lead: fn(name: String) -> String {
     parts: name.rpartition("-")
-    if parts.sep == "" -> name else -> parts.head
+    if parts.sep == "" { name } else { parts.head }
 }
 
 // Whether a line `patch` adds holds a word `word` matches.
@@ -58,9 +58,9 @@ quarantine: fn(integ: String, run: [String], hits: [Bool]) -> {blamed: [String],
     ^keep: [String]{}
     loop at in 0..<run.len() {
         name: files.basename(run[at])
-        if files.read_or("{integ}/{name}.status", "").trim() == "NOAPPLY" -> skip
+        if files.read_or("{integ}/{name}.status", "").trim() == "NOAPPLY" { skip }
         his: lead(name)
-        if hits[at] || blamed.any(fn(other) { lead(other) == his }) -> blamed.push(name) else {
+        if hits[at] || blamed.any(fn(other) { lead(other) == his }) { blamed.push(name) } else {
             keep.push(run[at])
         }
     }
@@ -71,7 +71,7 @@ quarantine: fn(integ: String, run: [String], hits: [Bool]) -> {blamed: [String],
 census_rows: fn(integ: String) -> [String] {
     text: "{read_all("{integ}/census", "*keep-going.tsv")!}{files.read_or("{integ}/census.out", "")}"
     place: regex.compile(":[0-9.]*$")!
-    loop cells in text.tsv_records().filter(fn(cells) { cells.len() > 1 }) -> place.replace(cells[1].replace("<corelib>/", ""), "").removesuffix(".jet")
+    [loop cells in text.tsv_records().filter(fn(cells) { cells.len() > 1 }) { place.replace(cells[1].replace("<corelib>/", ""), "").removesuffix(".jet") }]
 }
 
 // The source lines quoted under Error headings (not warnings or notes) in census/*.err, trimmed, longer than 8.
@@ -105,8 +105,8 @@ run: fn() {
     loop given in args.slice(1, args.len()) {
         sub: given.removesuffix("/")
         seeds: files.read_or("{sub}/meta", "").lines().filter(fn(line) { line.starts_with("seed:") })
-        seed: if seeds.len() > 0 -> seeds[0].removeprefix("seed:").trim() else -> ""
-        if seed != "" && seed != "none" -> print("HELD {files.basename(sub)} (seed: {seed})") else {
+        seed: if seeds.len() > 0 { seeds[0].removeprefix("seed:").trim() } else { "" }
+        if seed != "" && seed != "none" { print("HELD {files.basename(sub)} (seed: {seed})") } else {
             run.push(sub)
         }
     }
@@ -118,16 +118,16 @@ run: fn() {
     if files.is_file("{integ}/REGENFAIL") {
         // Blame the SUBs whose added lines carry a name the failing generator quotes (`core.math.__from_bits_f32` gives
         // __from_bits_f32), with every later SUB of the same lead.
-        names: (loop m in regex.compile("`([^`]+)`")!.matches(read_all(integ, "regen.*.out")!) -> m.groups[0].rpartition(".").tail).filter(fn(name) { name.len() > 3 })
-        word: regex.compile("\\b({(loop name in names -> regex.escape(name)).join("|")})\\b")!
-        split: quarantine(integ, run, loop sub in run -> names.len() > 0 && adds_word(files.read_or("{sub}/patch", ""), word))
+        names: ([loop m in regex.compile("`([^`]+)`")!.matches(read_all(integ, "regen.*.out")!) { m.groups[0].rpartition(".").tail }]).filter(fn(name) { name.len() > 3 })
+        word: regex.compile("\\b({([loop name in names { regex.escape(name) }]).join("|")})\\b")!
+        split: quarantine(integ, run, [loop sub in run { names.len() > 0 && adds_word(files.read_or("{sub}/patch", ""), word) }])
         if split.blamed.len() == 0 {
             fail("batch: a generator failed but no submission adds a name it quotes; see {integ}/REPORT.md", 1)
         }
         print("QUARANTINED (regen) {split.blamed.join(" ")}")
         process.exit(Sh{jet -A {integrate} {"{batch}-r"}}.extend(split.keep).status()!)
     }
-    if files.read_or("{integ}/REPORT.md", "").has_line_prefix("Census rc=0 ") -> process.exit(0)
+    if files.read_or("{integ}/REPORT.md", "").has_line_prefix("Census rc=0 ") { process.exit(0) }
     rows: census_rows(integ)!
     errors: error_lines(integ)!
     ^hits: [Bool]{}
@@ -135,14 +135,14 @@ run: fn() {
         name: files.basename(sub)
         paths: files.read_or("{integ}/{name}.files", "").lines().filter(fn(path) { path != "" })
         rebased: files.read_or("{integ}/{name}.rebased", "")
-        hits.push(paths.concat(loop path in paths -> path.removesuffix(".jet")).any(fn(line) { rows.contains(line) }) || added(if rebased != "" -> rebased else -> files.read_or("{sub}/patch", "")).any(fn(line) { errors.contains(line) }))
+        hits.push(paths.concat([loop path in paths { path.removesuffix(".jet") }]).any(fn(line) { rows.contains(line) }) || added(if rebased != "" { rebased } else { files.read_or("{sub}/patch", "") }).any(fn(line) { errors.contains(line) }))
     }
     split: quarantine(integ, run, hits)
     if split.blamed.len() == 0 {
         fail("batch: the census failed but no row or error line names a submission; see {integ}/REPORT.md", 1)
     }
     print("QUARANTINED {split.blamed.join(" ")}")
-    if split.keep.len() == 0 -> process.exit(1)
+    if split.keep.len() == 0 { process.exit(1) }
     code: Sh{jet -A {integrate} {"{batch}-r"}}.extend(split.keep).status()!
-    if code != 0 -> process.exit(code)
+    if code != 0 { process.exit(code) }
 }

@@ -54,19 +54,19 @@ JetDriverDSLHeadInfo: struct {
 
 // Entry point called right after `jet_driver_load_reach` only when parse errors exist.
 jet_driver_dsl_recover_parse_errors: fn(request: JetDriverCompileRequest, load: ^JetDriverLoadResult) {
-    if !jet_driver_has_errors(load.diagnostics) -> return
-    if load.failed_stage != Val(JetDriverStage.Parse) -> return
+    if !jet_driver_has_errors(load.diagnostics) { return }
+    if load.failed_stage != Val(JetDriverStage.Parse) { return }
     source_positions: jet_driver_source_file_positions(load.source_files)
     ^any_recovered: false
     loop mod_idx in 0..<load.modules.len() {
         unit_idx: load.modules[mod_idx].source_unit_index
-        if unit_idx < 0 || unit_idx >= load.source_units.len() -> skip
+        if unit_idx < 0 || unit_idx >= load.source_units.len() { skip }
         unit: load.source_units[unit_idx]
-        if jet_driver_unit_is_core(unit) || jet_driver_unit_is_compiler_prelude(unit) -> skip
+        if jet_driver_unit_is_core(unit) || jet_driver_unit_is_compiler_prelude(unit) { skip }
         source: jet_driver_source_text_at(load.source_files, source_positions, unit.path)
-        if source.count_bytes() == 0 -> skip
+        if source.count_bytes() == 0 { skip }
         first_err: jet_driver_dsl_first_error_offset(load.diagnostics, unit.path)
-        if first_err < 0 -> skip
+        if first_err < 0 { skip }
         ^overrides: [Int:Int]{}
         ^current_diags: jet_driver_dsl_unit_diagnostics(load.diagnostics, unit.path)
         ^current_program: load.modules[mod_idx].program.copy()
@@ -77,11 +77,11 @@ jet_driver_dsl_recover_parse_errors: fn(request: JetDriverCompileRequest, load: 
         loop round < 16 {
             round += 1
             candidates: jet_driver_dsl_find_candidates(source.bytes(), current_first_err, overrides)
-            if candidates.len() == 0 -> break
+            if candidates.len() == 0 { break }
             ^found_override: false
             loop cand in candidates {
                 info: jet_driver_dsl_head_info(load, cand.head)
-                if !info.is_dsl -> skip
+                if !info.is_dsl { skip }
                 if info.has_scan_end || info.has_grammar {
                     scanned: jet_driver_dsl_eval_scan_end(request, load, mod_idx, cand.head, info.has_scan_end, source, cand.open_brace + 1, current_first_err)!
                     if scanned == .Val(end_pos) && end_pos > cand.open_brace && end_pos < source.count_bytes() && (Int{source.bytes()[end_pos]}) == 125 {
@@ -109,7 +109,7 @@ jet_driver_dsl_recover_parse_errors: fn(request: JetDriverCompileRequest, load: 
                     }
                 }
                 if unbalanced_diag == None && jet_driver_dsl_has_later_rbrace(source.bytes(), current_first_err) {
-                    err_span: Span{start: cand.head_start, end: if cand.early_close > cand.head_start -> cand.early_close + 1 else -> cand.open_brace + 1}
+                    err_span: Span{start: cand.head_start, end: if cand.early_close > cand.head_start { cand.early_close + 1 } else { cand.open_brace + 1 }}
                     diag: diagnostic_from_registry(
                         "E2727",
                         err_span,
@@ -120,7 +120,7 @@ jet_driver_dsl_recover_parse_errors: fn(request: JetDriverCompileRequest, load: 
                     unbalanced_diag = Val(diagnostic_with_source_path(diag, unit.path, 0))
                 }
             }
-            if resolved_unit || !found_override -> break
+            if resolved_unit || !found_override { break }
         }
         if overrides.len() > 0 && any_recovered {
             jet_driver_bind_dependency_imports(^current_program, unit, load.packages)
@@ -156,10 +156,10 @@ jet_driver_dsl_override_spans: fn(overrides: [Int:Int]) -> [Span] Never! {
 jet_driver_dsl_first_error_offset: fn(diagnostics: [Diagnostic], path: String) -> Int Never! {
     ^best: -1
     loop d in diagnostics {
-        if d.source_path != path -> skip
-        if d.severity != 1 -> skip
+        if d.source_path != path { skip }
+        if d.severity != 1 { skip }
         if d.span == .Val(sp) {
-            if best < 0 || sp.start < best -> best = sp.start
+            if best < 0 || sp.start < best { best = sp.start }
         }
     }
     best
@@ -168,7 +168,7 @@ jet_driver_dsl_first_error_offset: fn(diagnostics: [Diagnostic], path: String) -
 jet_driver_dsl_unit_diagnostics: fn(diagnostics: [Diagnostic], path: String) -> [Diagnostic] Never! {
     ^out: [Diagnostic]{}
     loop d in diagnostics {
-        if d.source_path == path -> out.push(d.copy())
+        if d.source_path == path { out.push(d.copy()) }
     }
     out
 }
@@ -176,7 +176,7 @@ jet_driver_dsl_unit_diagnostics: fn(diagnostics: [Diagnostic], path: String) -> 
 jet_driver_dsl_error_count: fn(diagnostics: [Diagnostic]) -> Int Never! {
     ^count: 0
     loop d in diagnostics {
-        if d.severity == 1 -> count += 1
+        if d.severity == 1 { count += 1 }
     }
     count
 }
@@ -184,20 +184,20 @@ jet_driver_dsl_error_count: fn(diagnostics: [Diagnostic]) -> Int Never! {
 jet_driver_dsl_replace_unit_diagnostics: fn(diagnostics: ^[Diagnostic], path: String, replacement: [Diagnostic]) Never! {
     ^kept: [Diagnostic]{}
     loop d in diagnostics {
-        if d.source_path != path -> kept.push(d.copy())
+        if d.source_path != path { kept.push(d.copy()) }
     }
-    loop d in replacement -> kept.push(d.copy())
+    loop d in replacement { kept.push(d.copy()) }
     diagnostics.clear()
-    loop d in kept -> diagnostics.push(d)
+    loop d in kept { diagnostics.push(d) }
 }
 
 jet_driver_dsl_has_later_rbrace: fn(bytes: [U8], from: Int) -> Bool Never! {
-    ^i: if from < 0 -> 0 else -> from
+    ^i: if from < 0 { 0 } else { from }
     ^newlines: 0
     loop i < bytes.len() && newlines < 6 {
         b: Int{bytes[i]}
-        if b == 125 -> return true
-        if b == 10 -> newlines += 1
+        if b == 125 { return true }
+        if b == 10 { newlines += 1 }
         i += 1
     }
     false
@@ -213,13 +213,13 @@ jet_driver_dsl_is_ident: fn(b: Int) -> Bool Never! {
 // brace precedes the error and whose Stage-1 closing brace sits near/before the error.
 jet_driver_dsl_find_candidates: fn(bytes: [U8], err_offset: Int, overrides: [Int:Int]) -> [JetDriverDSLCandidate] Never! {
     ^all: [JetDriverDSLCandidate]{}
-    limit: if err_offset < bytes.len() -> err_offset else -> bytes.len()
+    limit: if err_offset < bytes.len() { err_offset } else { bytes.len() }
     ^i: 0
     loop i < limit {
         b: Int{bytes[i]}
         // Skip comments and normal strings while locating candidate heads.
         if b == 47 && i + 1 < limit && (Int{bytes[i + 1]}) == 47 {
-            loop i < limit && (Int{bytes[i]}) != 10 -> i += 1
+            loop i < limit && (Int{bytes[i]}) != 10 { i += 1 }
             skip
         }
         if b == 34 {
@@ -239,7 +239,7 @@ jet_driver_dsl_find_candidates: fn(bytes: [U8], err_offset: Int, overrides: [Int
         }
         if jet_driver_dsl_is_upper(b) && (i == 0 || !jet_driver_dsl_is_ident(Int{bytes[i - 1]})) {
             start: i
-            loop i < limit && jet_driver_dsl_is_ident(Int{bytes[i]}) -> i += 1
+            loop i < limit && jet_driver_dsl_is_ident(Int{bytes[i]}) { i += 1 }
             if i < limit && (Int{bytes[i]}) == 123 {
                 open_pos: i
                 if overrides.get(open_pos) == .Val(skip_end) {
@@ -252,12 +252,12 @@ jet_driver_dsl_find_candidates: fn(bytes: [U8], err_offset: Int, overrides: [Int
                 ^j: open_pos + 1
                 loop j < bytes.len() && depth > 0 {
                     cb: Int{bytes[j]}
-                    if cb == 123 -> depth += 1
-                    else if cb == 125 -> depth -= 1
-                    if depth == 0 -> break
+                    if cb == 123 { depth += 1
+                    } else if cb == 125 { depth -= 1 }
+                    if depth == 0 { break }
                     j += 1
                 }
-                early_close: if depth == 0 -> j else -> -1
+                early_close: if depth == 0 { j } else { -1 }
                 if early_close < 0 || (early_close <= err_offset + 2 && err_offset - early_close < 256) {
                     all.push(JetDriverDSLCandidate{head: head, head_start: start, open_brace: open_pos, early_close: early_close})
                 }
@@ -284,32 +284,32 @@ jet_driver_dsl_head_info: fn(load: JetDriverLoadResult, head: String) -> JetDriv
         loop item in loaded.program.items {
             if item == .Impl(imp) {
                 trait_name: imp.trait_name ?? skip
-                if trait_name != "DSL" && trait_name != "core.prelude.DSL" -> skip
+                if trait_name != "DSL" && trait_name != "core.prelude.DSL" { skip }
                 target_name: imp.type_name
-                if target_name != head && !target_name.ends_with(".{head}") -> skip
+                if target_name != head && !target_name.ends_with(".{head}") { skip }
                 is_dsl = true
                 loop m in imp.methods {
-                    if m.name == "scan_end" -> has_scan_end = true
-                    if m.name == "grammar" -> has_grammar = true
+                    if m.name == "scan_end" { has_scan_end = true }
+                    if m.name == "grammar" { has_grammar = true }
                 }
             } else if item == .Struct(s) {
-                if s.name != head -> skip
+                if s.name != head { skip }
                 loop block in s.trait_impls {
-                    if block.trait_name != "DSL" && block.trait_name != "core.prelude.DSL" -> skip
+                    if block.trait_name != "DSL" && block.trait_name != "core.prelude.DSL" { skip }
                     is_dsl = true
                     loop m in block.methods {
-                        if m.name == "scan_end" -> has_scan_end = true
-                        if m.name == "grammar" -> has_grammar = true
+                        if m.name == "scan_end" { has_scan_end = true }
+                        if m.name == "grammar" { has_grammar = true }
                     }
                 }
             } else if item == .Enum(e) {
-                if e.name != head -> skip
+                if e.name != head { skip }
                 loop block in e.trait_impls {
-                    if block.trait_name != "DSL" && block.trait_name != "core.prelude.DSL" -> skip
+                    if block.trait_name != "DSL" && block.trait_name != "core.prelude.DSL" { skip }
                     is_dsl = true
                     loop m in block.methods {
-                        if m.name == "scan_end" -> has_scan_end = true
-                        if m.name == "grammar" -> has_grammar = true
+                        if m.name == "scan_end" { has_scan_end = true }
+                        if m.name == "grammar" { has_grammar = true }
                     }
                 }
             }
@@ -335,7 +335,7 @@ jet_driver_dsl_eval_scan_end: fn(
     span: Span{start: 0, end: 0}
     src_lit: Expr.Str{parts: [StrPart]{StrPart.Lit{text: source}}, span: span, id: AST_NODE_GENERATED}
     start_lit: Expr.Int{value: start, span: span, width: None, raw: None, id: AST_NODE_GENERATED}
-    raw_probe: if has_scan_end -> {
+    raw_probe: if has_scan_end {
         Expr.MethodCall{
             receiver: Expr.Ident{name: head, span: span, id: AST_NODE_GENERATED},
             method: "scan_end",
@@ -348,7 +348,7 @@ jet_driver_dsl_eval_scan_end: fn(
             },
             id: AST_NODE_GENERATED,
         }
-    } else -> {
+    } else {
         // `grammar()` already returns `Grammar?`, which `dsl_scan_end_opt` takes as is.
         grammar_call: Expr.MethodCall{
             receiver: Expr.Ident{name: head, span: span, id: AST_NODE_GENERATED},
@@ -404,7 +404,7 @@ jet_driver_dsl_eval_scan_end: fn(
     // module while keeping all types, impls, imports, and clean helpers intact.
     ^kept_items: [Item]{}
     loop item in probe_load.modules[failing_mod_idx].program.items {
-        if item == .Func(f) && (f.name == "run" || (f.span.start <= err_offset && err_offset <= f.span.end + 1024)) -> skip
+        if item == .Func(f) && (f.name == "run" || (f.span.start <= err_offset && err_offset <= f.span.end + 1024)) { skip }
         kept_items.push(item)
     }
     kept_items.push(probe_const)

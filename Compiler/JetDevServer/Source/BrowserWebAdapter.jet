@@ -104,12 +104,12 @@ BrowserWebState: struct {
         self.receipts = projection.command_receipts
         sequence: projection.sequence
         ^apply: true
-        if self.host.sequence == .Val(current) -> apply = sequence > current
+        if self.host.sequence == .Val(current) { apply = sequence > current }
         if apply {
-            panels: loop panel in canonical_panels -> browser_web_panel_fact(panel)
+            panels: [loop panel in canonical_panels { browser_web_panel_fact(panel) }]
             ^revision: self.host.revision ?? 0
             stated: Int.parse(projection.revision) !! sequence
-            if stated > revision -> revision = stated
+            if stated > revision { revision = stated }
             event: BrowserHostEvent.new(self.host.session_id, revision, sequence, projection.observed_at, panels)
             self.host.apply_event(event) !! return Err("browser projection rejected event: {err}")
         }
@@ -134,7 +134,7 @@ browser_web_sync_session: fn(state: ^BrowserWebState, session: ResidentDevSessio
     projection: session.devtools_events_since(state.host.sequence)
     panels: session.devtools_panels(.BrowserInApp, JetDevtoolsPanelCapability.all()) !! return Err("browser panel catalog rejected projection: {err}")
     state.tools.source = session.canvas_port() != 0
-    state.tools.source_reason = if state.tools.source -> None else -> Val(SOURCE_TOOLS_OFF_REASON)
+    state.tools.source_reason = if state.tools.source { None } else { Val(SOURCE_TOOLS_OFF_REASON) }
     state.sync(projection, panels)!
 }
 
@@ -170,9 +170,9 @@ browser_web_panel_fact: fn(panel: JetDevtoolsPanelProjection) -> BrowserPanelFac
     descriptor: panel.availability.descriptor
     ^status: "available"
     if panel.availability.is_available() {
-        if panel.events.len() > 0 -> status = panel.events[panel.events.len() - 1].kind()
+        if panel.events.len() > 0 { status = panel.events[panel.events.len() - 1].kind() }
     } else {
-        reasons: loop reason in panel.availability.unavailable_reasons() -> reason.as_str()
+        reasons: [loop reason in panel.availability.unavailable_reasons() { reason.as_str() }]
         status = "unavailable:{reasons.join(",")}"
     }
     shown: browser_web_bounded_text(status, "unavailable", MAX_BROWSER_TEXT)
@@ -198,24 +198,24 @@ browser_web_panel_fact: fn(panel: JetDevtoolsPanelProjection) -> BrowserPanelFac
 browser_web_bounded_optional: fn(value: String?, limit: Int) -> String? {
     text: value ?? return None
     bounded: browser_web_bounded_text(text, "", limit)
-    if bounded == "" -> return None
+    if bounded == "" { return None }
     Val(bounded)
 }
 
 // Control characters become spaces; the text stops at a character boundary
 // within `limit` bytes. Empty text shows `fallback`.
 browser_web_bounded_text: fn(value: String, fallback: String, limit: Int) -> String {
-    source: if value == "" -> fallback else -> value
+    source: if value == "" { fallback } else { value }
     ^pieces: [String]{}
     ^used: 0
     loop character in source.chars() {
-        text: if browser_web_is_control("{character}") -> " " else -> "{character}"
+        text: if browser_web_is_control("{character}") { " " } else { "{character}" }
         width: text.bytes().len()
-        if used + width > limit -> break
+        if used + width > limit { break }
         used += width
         pieces.push(text)
     }
-    if used == 0 -> return "{fallback}"
+    if used == 0 { return "{fallback}" }
     pieces.join("")
 }
 
@@ -226,7 +226,7 @@ browser_web_bounded_value: fn(value: String) -> String {
 // One character's UTF-8 text is a C0 or C1 control.
 browser_web_is_control: fn(text: String) -> Bool {
     bytes: text.bytes()
-    if bytes.len() == 1 -> return bytes[0] < 32 || bytes[0] == 127
+    if bytes.len() == 1 { return bytes[0] < 32 || bytes[0] == 127 }
     bytes.len() == 2 && bytes[0] == 194 && bytes[1] < 160
 }
 
@@ -235,27 +235,27 @@ browser_web_view_json: fn(state: BrowserWebState, placement: BrowserPlacement) -
 }
 
 browser_web_release_json: fn(projection: DevtoolsProjection, panels: [JetDevtoolsPanelProjection]) -> String {
-    rows: loop panel in panels -> browser_web_release_panel_json(panel)
+    rows: [loop panel in panels { browser_web_release_panel_json(panel) }]
     "{{\"protocol\":{foundation_json_quote(projection.protocol)},\"kind\":\"devtools.release\",\"session_id\":{foundation_json_quote(projection.session_id)},\"source_id\":{browser_web_maybe(projection.source_id)},\"build_id\":{browser_web_maybe(projection.build_id)},\"revision\":{foundation_json_quote(projection.revision)},\"lifecycle\":{foundation_json_quote(projection.status.state.as_str())},\"read_only\":true,\"payloads_redacted\":true,\"panels\":[{rows.join(",")}]}}"
 }
 
 browser_web_release_panel_json: fn(panel: JetDevtoolsPanelProjection) -> String {
     descriptor: panel.availability.descriptor
-    capabilities: loop capability in descriptor.required_capabilities -> foundation_json_quote(capability.as_str())
+    capabilities: [loop capability in descriptor.required_capabilities { foundation_json_quote(capability.as_str()) }]
     "{{\"id\":{foundation_json_quote(descriptor.id.as_str())},\"title\":{foundation_json_quote(descriptor.title)},\"available\":{browser_web_flag(panel.availability.is_available())},\"capabilities\":[{capabilities.join(",")}]}}"
 }
 
 browser_web_frame_json: fn(frame: BrowserDevtoolsFrame) -> String {
     ^cursor: Int?{None}
-    if frame.cursor == .Val(at) -> cursor = Val(at.sequence)
+    if frame.cursor == .Val(at) { cursor = Val(at.sequence) }
     tools: "{{\"source\":{{\"available\":{browser_web_flag(frame.tools.source)},\"reason\":{browser_web_maybe(frame.tools.source_reason)}}},\"rebuild\":{{\"available\":{browser_web_flag(frame.tools.rebuild)},\"reason\":{browser_web_maybe(frame.tools.rebuild_reason)}}}}}"
-    receipts: loop receipt in frame.receipts -> "{{\"sequence\":{receipt.sequence},\"request_id\":{foundation_json_quote(receipt.request_id)},\"kind\":{foundation_json_quote(receipt.kind)},\"status\":{foundation_json_quote(receipt.status)},\"error\":{browser_web_maybe(receipt.error)}}}"
+    receipts: [loop receipt in frame.receipts { "{{\"sequence\":{receipt.sequence},\"request_id\":{foundation_json_quote(receipt.request_id)},\"kind\":{foundation_json_quote(receipt.kind)},\"status\":{foundation_json_quote(receipt.status)},\"error\":{browser_web_maybe(receipt.error)}}}" }]
     ^selection: "null"
     if frame.selection == .Val(selected) {
         selection = "{{\"panel_id\":{foundation_json_quote(selected.panel_id)},\"node_id\":{browser_web_maybe(selected.node_id)}}}"
     }
-    panels: loop panel in frame.panels -> "{{\"panel_id\":{foundation_json_quote(panel.panel_id)},\"title\":{foundation_json_quote(panel.title)},\"freshness_ms\":{panel.freshness_ms},\"status\":{foundation_json_quote(panel.status)},\"cursor\":{browser_web_maybe_int(panel.cursor)},\"open\":{browser_web_flag(panel.open)},\"dock\":{foundation_json_quote(panel.dock.as_str())},\"nodes\":[{browser_web_nodes_json(panel.nodes)}]}}"
-    elements: loop element in frame.elements -> "{{\"id\":{foundation_json_quote(element.id)},\"kind\":{foundation_json_quote(element.kind)},\"panel_id\":{browser_web_maybe(element.panel_id)},\"node_id\":{browser_web_maybe(element.node_id)},\"label\":{foundation_json_quote(element.label)},\"value\":{browser_web_maybe(element.value)},\"status\":{browser_web_maybe(element.status)}}}"
+    panels: [loop panel in frame.panels { "{{\"panel_id\":{foundation_json_quote(panel.panel_id)},\"title\":{foundation_json_quote(panel.title)},\"freshness_ms\":{panel.freshness_ms},\"status\":{foundation_json_quote(panel.status)},\"cursor\":{browser_web_maybe_int(panel.cursor)},\"open\":{browser_web_flag(panel.open)},\"dock\":{foundation_json_quote(panel.dock.as_str())},\"nodes\":[{browser_web_nodes_json(panel.nodes)}]}}" }]
+    elements: [loop element in frame.elements { "{{\"id\":{foundation_json_quote(element.id)},\"kind\":{foundation_json_quote(element.kind)},\"panel_id\":{browser_web_maybe(element.panel_id)},\"node_id\":{browser_web_maybe(element.node_id)},\"label\":{foundation_json_quote(element.label)},\"value\":{browser_web_maybe(element.value)},\"status\":{browser_web_maybe(element.status)}}}" }]
     identity: "\"session_id\":{foundation_json_quote(frame.session_id)},\"source_id\":{browser_web_maybe(frame.source_id)},\"build_id\":{browser_web_maybe(frame.build_id)},\"revision\":{foundation_json_quote(frame.revision)},\"world_id\":{browser_web_maybe(frame.world_id)}"
     "{{\"schema\":{foundation_json_quote(BROWSER_PAGE_SCHEMA)},\"protocol\":{foundation_json_quote(frame.protocol)},\"placement\":{foundation_json_quote(frame.placement.as_str())},\"route\":{foundation_json_quote(frame.route)},{identity},\"sequence\":{browser_web_maybe_int(frame.sequence)},\"cursor\":{browser_web_maybe_int(cursor)},\"state\":{foundation_json_quote(frame.state.as_str())},\"status\":{browser_web_status_json(frame.status)},\"tools\":{tools},\"receipts\":[{receipts.join(",")}],\"selection\":{selection},\"panels\":[{panels.join(",")}],\"elements\":[{elements.join(",")}]}}"
 }
@@ -265,12 +265,12 @@ browser_web_status_json: fn(status: DevtoolsStatusFact) -> String {
 }
 
 browser_web_nodes_json: fn(nodes: [BrowserNode]) -> String {
-    rows: loop node in nodes -> "{{\"id\":{foundation_json_quote(node.id)},\"kind\":{foundation_json_quote(node.kind.as_str())},\"label\":{foundation_json_quote(node.label)},\"value\":{browser_web_maybe(node.value)},\"status\":{browser_web_maybe(node.status)},\"children\":[{browser_web_nodes_json(node.children)}]}}"
+    rows: [loop node in nodes { "{{\"id\":{foundation_json_quote(node.id)},\"kind\":{foundation_json_quote(node.kind.as_str())},\"label\":{foundation_json_quote(node.label)},\"value\":{browser_web_maybe(node.value)},\"status\":{browser_web_maybe(node.status)},\"children\":[{browser_web_nodes_json(node.children)}]}}" }]
     rows.join(",")
 }
 
 browser_web_event_json: fn(event: BrowserHostEvent) -> String {
-    panels: loop panel in event.panels -> "{{\"panel_id\":{foundation_json_quote(panel.panel_id)},\"title\":{foundation_json_quote(panel.title)},\"freshness_ms\":{panel.freshness_ms},\"status\":{foundation_json_quote(panel.status)},\"cursor\":{browser_web_maybe_int(panel.cursor)},\"nodes\":[{browser_web_nodes_json(panel.nodes)}]}}"
+    panels: [loop panel in event.panels { "{{\"panel_id\":{foundation_json_quote(panel.panel_id)},\"title\":{foundation_json_quote(panel.title)},\"freshness_ms\":{panel.freshness_ms},\"status\":{foundation_json_quote(panel.status)},\"cursor\":{browser_web_maybe_int(panel.cursor)},\"nodes\":[{browser_web_nodes_json(panel.nodes)}]}}" }]
     "{{\"protocol\":{foundation_json_quote(event.protocol)},\"session_id\":{foundation_json_quote(event.session_id)},\"revision\":{event.revision},\"sequence\":{event.sequence},\"observed_at_ms\":{event.observed_at_ms},\"panels\":[{panels.join(",")}]}}"
 }
 
@@ -280,9 +280,9 @@ browser_web_reconnect_json: fn(state: BrowserWebState, after: Int?, reset: Bool,
     ^events: [String]{}
     if !truncation {
         ^cursor: BrowserReconnectCursor?{None}
-        if after == .Val(at) -> cursor = Val(BrowserReconnectCursor{sequence: at})
+        if after == .Val(at) { cursor = Val(BrowserReconnectCursor{sequence: at}) }
         replay: state.host.resume_from(cursor) !! return Err("{err}")
-        loop event in replay.events -> events.push(browser_web_event_json(event))
+        loop event in replay.events { events.push(browser_web_event_json(event)) }
     }
     view: browser_web_view_json(state, BrowserPlacement.Workbench)
     Ok("{{\"schema\":{foundation_json_quote(BROWSER_PAGE_SCHEMA)},\"protocol\":{foundation_json_quote(JET_DEVTOOLS_PROTOCOL)},\"session_id\":{foundation_json_quote(state.host.session_id)},\"from\":{browser_web_maybe_int(after)},\"cursor\":{browser_web_maybe_int(state.host.sequence)},\"reset\":{browser_web_flag(reset)},\"truncation\":{browser_web_flag(truncation)},\"complete\":{browser_web_flag(!truncation)},\"events\":[{events.join(",")}],\"view\":{view}}}")
@@ -298,7 +298,7 @@ browser_web_maybe_int: fn(value: Int?) -> String {
     "{number}"
 }
 
-browser_web_flag: fn(value: Bool) -> String { if value -> "true" else -> "false" }
+browser_web_flag: fn(value: Bool) -> String { if value { "true" } else { "false" } }
 
 PAGE_CSS: `
 :root{color-scheme:dark;--bg:#0F1013;--raised:#17191D;--raised-2:#1D2026;--well:#0A0B0D;--line:#30343C;--ink:#F6F5F2;--dim:#9B9EA8;--red:#E8232A;--ok:#56C271;--amber:#E3A43B;--sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",system-ui,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
@@ -457,8 +457,8 @@ browser_web_panel_available: fn(panel: BrowserPanelView) -> Bool {
 
 browser_web_unavailable_reason_text: fn(status: String) -> String {
     ^rest: status
-    if rest.starts_with("unavailable:") -> rest = status.slice(12, status.len())
-    reasons: loop reason in rest.split(",").to_list() -> browser_web_reason_text(reason)
+    if rest.starts_with("unavailable:") { rest = status.slice(12, status.len()) }
+    reasons: [loop reason in rest.split(",").to_list() { browser_web_reason_text(reason) }]
     reasons.join(", ")
 }
 
@@ -476,11 +476,11 @@ browser_web_diagnostic_file: fn(diagnostic: String) -> String? {
     ^pieces: [String]{}
     loop character in parts.after.trim().chars() {
         text: "{character}"
-        if text == " " || text == "\n" || text == "\t" || text == "\r" || text == ":" -> break
+        if text == " " || text == "\n" || text == "\t" || text == "\r" || text == ":" { break }
         pieces.push(text)
     }
     file: pieces.join("")
-    if file.ends_with(".jet") -> return Val(file)
+    if file.ends_with(".jet") { return Val(file) }
     None
 }
 
@@ -491,12 +491,12 @@ browser_web_render_page: fn(state: BrowserWebState, placement: BrowserPlacement)
     ^any_open: false
     ^any_available: false
     loop panel in frame.panels {
-        if !browser_web_panel_available(panel) -> skip
+        if !browser_web_panel_available(panel) { skip }
         any_available = true
-        if panel.open -> any_open = true
+        if panel.open { any_open = true }
     }
     state_word: frame.status.state.as_str()
-    title_suffix: if workbench -> " workbench" else -> ""
+    title_suffix: if workbench { " workbench" } else { "" }
     ^html: [String]{}
     html.push("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'\"><title>Jet devtools{title_suffix}</title><style>")
     html.push(PAGE_CSS)
@@ -508,7 +508,7 @@ browser_web_render_page: fn(state: BrowserWebState, placement: BrowserPlacement)
     browser_web_render_attention(^html, frame)
     browser_web_render_source_tool(^html, frame)
     html.push("<div class=\"body\"><section class=\"facts\" data-scroll aria-label=\"Facts\">")
-    if !workbench -> browser_web_render_selected(^html, frame)
+    if !workbench { browser_web_render_selected(^html, frame) }
     loop index in 0..<BROWSER_WEB_INTENT_GROUPS {
         browser_web_render_group(^html, frame, index, workbench, any_open)
     }
@@ -518,7 +518,7 @@ browser_web_render_page: fn(state: BrowserWebState, placement: BrowserPlacement)
         html.push("<p class=\"empty\">No live panels are available on this host.</p>")
     }
     html.push("</section>")
-    if workbench -> browser_web_render_inspector(^html, frame)
+    if workbench { browser_web_render_inspector(^html, frame) }
     html.push("</div><script>const S=JSON.parse(\"{browser_web_js_string(state_json)}\");")
     html.push(PAGE_JS)
     html.push("</script></main></body></html>")
@@ -531,11 +531,11 @@ browser_web_render_group: fn(html: ^[String], frame: BrowserDevtoolsFrame, index
     ^open_count: 0
     ^selected_here: false
     loop panel in frame.panels {
-        if browser_web_intent_group(panel.panel_id) != index -> skip
+        if browser_web_intent_group(panel.panel_id) != index { skip }
         member_count += 1
-        if !browser_web_panel_available(panel) -> skip
+        if !browser_web_panel_available(panel) { skip }
         available_count += 1
-        if panel.open -> open_count += 1
+        if panel.open { open_count += 1 }
     }
     if member_count == 0 {
         return
@@ -546,11 +546,11 @@ browser_web_render_group: fn(html: ^[String], frame: BrowserDevtoolsFrame, index
     failing: frame.status.state == .Building || frame.status.state == .Error
     forced: selected_here || open_count > 0 || (!workbench && index == 0 && failing)
     initially_open: forced || (workbench && index == 0 && !any_open && frame.selection == None)
-    active: if forced -> " data-active=\"true\"" else -> ""
-    open_attribute: if initially_open -> " open" else -> ""
+    active: if forced { " data-active=\"true\"" } else { "" }
+    open_attribute: if initially_open { " open" } else { "" }
     ^meta: "{available_count} available"
-    if selected_here -> meta = "Selected" else if open_count > 0 {
-        suffix: if available_count == 1 -> "" else -> "s"
+    if selected_here { meta = "Selected" } else if open_count > 0 {
+        suffix: if available_count == 1 { "" } else { "s" }
         meta = "{open_count} open · {available_count} panel{suffix}"
     }
     html.push("<details class=\"group\" data-intent=\"{index}\"{active}{open_attribute}><summary data-focus=\"intent:{index}\"><span class=\"group-label\">{browser_web_html_escape(browser_web_intent_label(index))}</span><span class=\"group-meta\">{meta}</span></summary><div class=\"group-body\">")
@@ -619,9 +619,9 @@ browser_web_render_attention: fn(html: ^[String], frame: BrowserDevtoolsFrame) {
     }
     html.push("<span class=\"receipt\" role=\"status\"></span><span class=\"result\" role=\"status\"></span>")
     ^reasons: [String]{}
-    if frame.tools.source_reason == .Val(reason) -> reasons.push("{reason}")
+    if frame.tools.source_reason == .Val(reason) { reasons.push("{reason}") }
     if !frame.tools.rebuild {
-        if frame.tools.rebuild_reason == .Val(reason) -> reasons.push("{reason}")
+        if frame.tools.rebuild_reason == .Val(reason) { reasons.push("{reason}") }
     }
     if reasons.len() > 0 {
         why: reasons.join(" ")
@@ -640,10 +640,10 @@ browser_web_render_source_tool: fn(html: ^[String], frame: BrowserDevtoolsFrame)
 browser_web_render_panel: fn(html: ^[String], panel: BrowserPanelView, selection: BrowserSelection?) {
     ^node_id: String?{None}
     if selection == .Val(selected) {
-        if selected.panel_id == panel.panel_id -> node_id = selected.node_id
+        if selected.panel_id == panel.panel_id { node_id = selected.node_id }
     }
-    open: if panel.open -> "true" else -> "false"
-    layout: if panel.open -> "close" else -> "open"
+    open: if panel.open { "true" } else { "false" }
+    layout: if panel.open { "close" } else { "open" }
     id: browser_web_html_escape(panel.panel_id)
     html.push("<article class=\"panel\" data-panel-id=\"{id}\" data-open=\"{open}\"><header><h2><button class=\"toggle\" data-layout=\"{layout}\" data-panel=\"{id}\" data-focus=\"toggle:{id}\" aria-expanded=\"{open}\"><span class=\"chev\"></span>{browser_web_html_escape(panel.title)}</button></h2><small>{browser_web_html_escape(panel.status)}</small></header>")
     if panel.open {
@@ -678,7 +678,7 @@ browser_web_render_inspector: fn(html: ^[String], frame: BrowserDevtoolsFrame) {
 
 browser_web_find_panel: fn(panels: [BrowserPanelView], panel_id: String) -> BrowserPanelView? {
     loop panel in panels {
-        if panel.panel_id == panel_id -> return Val(panel)
+        if panel.panel_id == panel_id { return Val(panel) }
     }
     None
 }
@@ -696,7 +696,7 @@ browser_web_render_focus: fn(html: ^[String], panel: BrowserPanelView, node_id: 
 browser_web_crumbs: fn(nodes: [BrowserNode], node_id: String, path: ^[BrowserWebCrumb]) -> Bool {
     loop node in nodes {
         path.push(BrowserWebCrumb{id: "{node.id}", label: "{node.label}"})
-        if node.id == node_id || browser_web_crumbs(node.children, node_id, ^path) -> return true
+        if node.id == node_id || browser_web_crumbs(node.children, node_id, ^path) { return true }
         _: path.pop()
     }
     false
@@ -719,7 +719,7 @@ browser_web_render_found: fn(html: ^[String], panel_id: String, nodes: [BrowserN
             browser_web_render_node_detail(^html, panel_id, node)
             return true
         }
-        if browser_web_render_found(^html, panel_id, node.children, node_id) -> return true
+        if browser_web_render_found(^html, panel_id, node.children, node_id) { return true }
     }
     false
 }
@@ -736,12 +736,12 @@ browser_web_render_node_detail: fn(html: ^[String], panel_id: String, node: Brow
     }
     ^leaves: 0
     loop child in node.children {
-        if browser_web_is_leaf(child) -> leaves += 1
+        if browser_web_is_leaf(child) { leaves += 1 }
     }
     if leaves > 0 {
         html.push("<dl class=\"kv\">")
         loop child in node.children {
-            if !browser_web_is_leaf(child) -> skip
+            if !browser_web_is_leaf(child) { skip }
             value: child.value ?? ""
             html.push("<dt>{browser_web_html_escape(child.label)}</dt><dd>{browser_web_html_escape(value)}</dd>")
         }
@@ -761,14 +761,14 @@ browser_web_is_leaf: fn(node: BrowserNode) -> Bool {
 browser_web_render_nodes: fn(html: ^[String], panel_id: String, nodes: [BrowserNode], selected: String?, skip_leaves: Bool) {
     panel: browser_web_html_escape(panel_id)
     loop node in nodes {
-        if skip_leaves && browser_web_is_leaf(node) -> skip
+        if skip_leaves && browser_web_is_leaf(node) { skip }
         ^is_selected: false
-        if selected == .Val(selected_id) -> is_selected = selected_id == node.id
-        marked: if is_selected || browser_web_contains_node(node.children, selected) -> "true" else -> "false"
-        pressed: if is_selected -> "true" else -> "false"
+        if selected == .Val(selected_id) { is_selected = selected_id == node.id }
+        marked: if is_selected || browser_web_contains_node(node.children, selected) { "true" } else { "false" }
+        pressed: if is_selected { "true" } else { "false" }
         id: browser_web_html_escape(node.id)
         ^status: ""
-        if node.status == .Val(text) -> status = "<b>{browser_web_html_escape(text)}</b>"
+        if node.status == .Val(text) { status = "<b>{browser_web_html_escape(text)}</b>" }
         html.push("<li data-selected=\"{marked}\"><button class=\"node\" data-select=\"1\" data-panel=\"{panel}\" data-node=\"{id}\" data-focus=\"node:{panel}:{id}\" aria-pressed=\"{pressed}\"><span class=\"lbl\">{browser_web_html_escape(node.label)}</span>{status}</button></li>")
     }
 }
@@ -776,7 +776,7 @@ browser_web_render_nodes: fn(html: ^[String], panel_id: String, nodes: [BrowserN
 browser_web_contains_node: fn(nodes: [BrowserNode], node_id: String?) -> Bool {
     id: node_id ?? return false
     loop node in nodes {
-        if node.id == id || browser_web_contains_node(node.children, node_id) -> return true
+        if node.id == id || browser_web_contains_node(node.children, node_id) { return true }
     }
     false
 }
@@ -786,7 +786,7 @@ browser_web_contains_node: fn(nodes: [BrowserNode], node_id: String?) -> Bool {
 browser_web_parse_selection: fn(payload: [U8]) -> DevtoolsSelectionFact? Err! {
     object: browser_web_body_object(payload, "browser selection")!
     value: recording_lookup(object, "selection") ?? return Err("browser selection body must include selection")
-    if value == .Null -> return Ok(None)
+    if value == .Null { return Ok(None) }
     selection: recording_object_fields(value) ?? return Err("browser selection must be an object or null")
     panel_id: browser_web_string(selection, "panel_id", "browser selection")!
     ^item_key: ""
@@ -800,7 +800,7 @@ browser_web_parse_selection: fn(payload: [U8]) -> DevtoolsSelectionFact? Err! {
 
 browser_web_parse_action: fn(payload: [U8], default_placement: BrowserPlacement) -> BrowserHostAction Err! {
     object: browser_web_body_object(payload, "browser action")!
-    name: if recording_lookup(object, "action") != None -> browser_web_string(object, "action", "browser action")! else -> browser_web_string(object, "op", "browser action")!
+    name: if recording_lookup(object, "action") != None { browser_web_string(object, "action", "browser action")! } else { browser_web_string(object, "op", "browser action")! }
     ^placement: default_placement
     if recording_lookup(object, "placement") == .Val(value) {
         placement = browser_web_placement(value)!
@@ -819,12 +819,12 @@ browser_web_source_grant: fn(object: [{key: String, value: Dyn}]) -> BrowserSour
     grant: browser_web_nested(object, "grant")!
     source: browser_web_nested(grant, "source")!
     ^function: String?{None}
-    if recording_lookup(source, "function") == .Val(value) -> function = recording_text(value)
+    if recording_lookup(source, "function") == .Val(value) { function = recording_text(value) }
     ^column: 0
     if recording_lookup(source, "column") == .Val(value) {
         column = foundation_json_integer(value) ?? 0
     }
-    if column < 0 -> column = 0
+    if column < 0 { column = 0 }
     location: BrowserSourceLocation{source_id: browser_web_string(source, "source_id", "browser action")!, line: browser_web_count(source, "line")!, column: column, function: function}
     Ok(BrowserSourceGrant{session_id: browser_web_string(grant, "session_id", "browser action")!, revision: browser_web_count(grant, "revision")!, panel_id: browser_web_string(grant, "panel_id", "browser action")!, node_id: browser_web_string(grant, "node_id", "browser action")!, source: location})
 }
@@ -835,7 +835,7 @@ browser_web_action_grant: fn(object: [{key: String, value: Dyn}]) -> BrowserActi
 }
 
 browser_web_body_object: fn(payload: [U8], what: String) -> [{key: String, value: Dyn}] Err! {
-    if payload.len() > MAX_REQUEST_BODY_BYTES -> return Err("{what} body is not valid bounded JSON")
+    if payload.len() > MAX_REQUEST_BODY_BYTES { return Err("{what} body is not valid bounded JSON") }
     text: String.from_bytes(payload) !! return Err("{what} body must be UTF-8 JSON")
     root: foundation_json_parse(text) !! return Err("{what} body is not valid bounded JSON")
     fields: recording_object_fields(root) ?? return Err("{what} body must be an object")
@@ -851,14 +851,14 @@ browser_web_nested: fn(object: [{key: String, value: Dyn}], key: String) -> [{ke
 browser_web_string: fn(object: [{key: String, value: Dyn}], key: String, what: String) -> String Err! {
     value: recording_lookup(object, key) ?? return Err("{what} is missing `{key}`")
     text: recording_text(value) ?? return Err("{what} `{key}` must be a string")
-    if text == "" -> return Err("{what} `{key}` must not be empty")
+    if text == "" { return Err("{what} `{key}` must not be empty") }
     Ok(text)
 }
 
 browser_web_count: fn(object: [{key: String, value: Dyn}], key: String) -> Int Err! {
     value: recording_lookup(object, key) ?? return Err("browser action is missing `{key}`")
     number: foundation_json_integer(value) ?? return Err("browser action `{key}` must be a non-negative integer")
-    if number < 0 -> return Err("browser action `{key}` must be a non-negative integer")
+    if number < 0 { return Err("browser action `{key}` must be a non-negative integer") }
     Ok(number)
 }
 
@@ -909,7 +909,7 @@ browser_web_html_escape: fn(value: String) -> String {
                 ">" -> "&gt;"
                 "\"" -> "&quot;"
                 "'" -> "&#39;"
-                else -> if browser_web_is_control(text) -> " " else -> text
+                else -> if browser_web_is_control(text) { " " } else { text }
             },
         )
     }
@@ -941,9 +941,9 @@ browser_web_js_string: fn(value: String) -> String {
 
 // U+2028, U+2029 and the remaining controls as `\u` escapes.
 browser_web_js_scalar: fn(text: String, bytes: [U8]) -> String {
-    if bytes.len() == 3 && bytes[0] == 226 && bytes[1] == 128 && bytes[2] == 168 -> return "\\u2028"
-    if bytes.len() == 3 && bytes[0] == 226 && bytes[1] == 128 && bytes[2] == 169 -> return "\\u2029"
-    if !browser_web_is_control(text) -> return "{text}"
+    if bytes.len() == 3 && bytes[0] == 226 && bytes[1] == 128 && bytes[2] == 168 { return "\\u2028" }
+    if bytes.len() == 3 && bytes[0] == 226 && bytes[1] == 128 && bytes[2] == 169 { return "\\u2029" }
+    if !browser_web_is_control(text) { return "{text}" }
     "\\u00{browser_web_hex_byte(Int{bytes[bytes.len() - 1]})}"
 }
 

@@ -12,7 +12,7 @@ use {
 // The minimal host-independent PATH available to clean child processes.
 // Declared Jet bins are prepended by the caller.
 env_shell_clean_path: fn() -[Env]> String Never! {
-    if sys.is_windows() -> return "C:\\Windows\\System32;C:\\Windows"
+    if sys.is_windows() { return "C:\\Windows\\System32;C:\\Windows" }
     "/usr/bin:/bin"
 }
 
@@ -82,9 +82,9 @@ ShellEnv: struct {
             bin: lease.child_bin_dir() ?? skip
             parts.push(bin)
         }
-        loop dir in self.bin_dirs -> parts.push(LeaseText.plain(dir))
+        loop dir in self.bin_dirs { parts.push(LeaseText.plain(dir)) }
         loop dir in base_path.split(separator) {
-            if dir == "" -> skip
+            if dir == "" { skip }
             parts.push(LeaseText.plain(dir))
         }
         LeaseText.join_unique(parts, separator)
@@ -96,9 +96,9 @@ ShellEnv: struct {
         separator: env_shell_path_separator()
         ^seen: [String:Bool]{}
         ^parts: [String]{}
-        loop dir in self.bin_dirs -> env_shell_push_unique(^seen, ^parts, dir)
+        loop dir in self.bin_dirs { env_shell_push_unique(^seen, ^parts, dir) }
         loop dir in base_path.split(separator) {
-            if dir == "" -> skip
+            if dir == "" { skip }
             env_shell_push_unique(^seen, ^parts, dir)
         }
         parts.join(separator)
@@ -107,7 +107,7 @@ ShellEnv: struct {
     // Whether a lease provides executable `name`.
     leases_executable: fn(self, name: String) -> Bool Never! {
         loop lease in self.cache_leases {
-            if lease.executable_for(name) != None -> return true
+            if lease.executable_for(name) != None { return true }
         }
         false
     }
@@ -120,14 +120,14 @@ ShellEnv: struct {
         ^seen: [String:Bool]{}
         ^parts: [String]{}
         loop lease in self.cache_leases {
-            if lease.child_bin_dir() == None -> skip
+            if lease.child_bin_dir() == None { skip }
             parent_bin: lease.parent_shell_bin_dir() ?? return None
             env_shell_push_unique(^seen, ^parts, parent_bin)
         }
-        loop dir in self.bin_dirs -> env_shell_push_unique(^seen, ^parts, dir)
+        loop dir in self.bin_dirs { env_shell_push_unique(^seen, ^parts, dir) }
         separator: env_shell_path_separator()
         loop dir in base_path.split(separator) {
-            if dir == "" -> skip
+            if dir == "" { skip }
             env_shell_push_unique(^seen, ^parts, dir)
         }
         Val(parts.join(separator))
@@ -138,11 +138,11 @@ ShellEnv: struct {
     // leased variable has no durable root.
     parent_vars: fn(self) -[FS, Env, Rand]> [String:String]? Never! {
         ^out: self.vars
-        if self.lease_vars.len() == 0 -> return Val(out)
+        if self.lease_vars.len() == 0 { return Val(out) }
         ^roots: [Int:String]{}
         loop lease in self.cache_leases {
             durable: lease.durable_roots() ?? return None
-            loop fd in durable.keys().to_list() -> roots[fd] = durable[fd]
+            loop fd in durable.keys().to_list() { roots[fd] = durable[fd] }
         }
         loop name in env_shell_lease_var_names(self.lease_vars) {
             out[name] = self.lease_vars[name].render_durable(roots) ?? return None
@@ -165,7 +165,7 @@ ShellEnv: struct {
     // `apply_clean_to` over a cleared child environment when `clean`, else
     // `apply_to`.
     apply_in_mode: fn(^self, spec: ^^ProcessSpec, clean: Bool) -[FS, Exec, Env]> ProcessSpec StoreError! {
-        if clean -> return self.apply_clean_to(spec.env_clear())!
+        if clean { return self.apply_clean_to(spec.env_clear())! }
         self.apply_to(spec)!
     }
 
@@ -174,7 +174,7 @@ ShellEnv: struct {
     // itself; a lease that lost a handle fails there.
     planned_binding: fn(self) -> LeaseBinding Never! {
         ^binding: LeaseBinding.empty()
-        loop lease in self.cache_leases -> lease.plan_binding(^binding)
+        loop lease in self.cache_leases { lease.plan_binding(^binding) }
         binding
     }
 
@@ -190,14 +190,14 @@ ShellEnv: struct {
         }
         path: self.composed_path(base_path).render(binding) !! return Err(StoreError.Other(err.message()))
         out = out.env("PATH", path)
-        loop name in envmodel_sorted_keys(self.vars) -> out = out.env(name, self.vars[name])
+        loop name in envmodel_sorted_keys(self.vars) { out = out.env(name, self.vars[name]) }
         loop name in env_shell_lease_var_names(self.lease_vars) {
             value: self.lease_vars[name].render(binding) !! return Err(StoreError.Other(err.message()))
             out = out.env(name, value)
         }
-        loop name in self.unset_vars -> out = out.env_remove(name)
+        loop name in self.unset_vars { out = out.env_remove(name) }
         out = out.env(JETPACK_ENV_MARKER, "1").env(JETPACK_REF_VAR, self.refs.join(" "))
-        if self.vars.get(ENV_JET_ROOT) == .Val(root) -> out = out.env(ENV_HOOK_ACTIVE_DIR_VAR, root)
+        if self.vars.get(ENV_JET_ROOT) == .Val(root) { out = out.env(ENV_HOOK_ACTIVE_DIR_VAR, root) }
         Ok(out)
     }
 
@@ -250,8 +250,8 @@ ShellEnv: struct {
     }
 
     run_command_in_mode: fn(^self, cmd_args: [String], cwd: String?, options: ShellRunOptions) -[IO, FS, Env, Exec, Rand, Time, Time.Wait]> Int Never! {
-        if !self.validate_cache(Theme.resolve_choice(ColorChoice.Never)) -> return 126
-        if cmd_args.len() == 0 -> return 0
+        if !self.validate_cache(Theme.resolve_choice(ColorChoice.Never)) { return 126 }
+        if cmd_args.len() == 0 { return 0 }
         program: cmd_args[0]
         rest: cmd_args[1..<cmd_args.len()]
         caller_dir: env_shell_command_lookup_directory(cwd)
@@ -259,7 +259,7 @@ ShellEnv: struct {
         loop lease in self.cache_leases {
             if lease.executable_for_command_at(program, caller_dir) == {
                 .Ok(found) -> {
-                    if stable_program == None -> stable_program = found
+                    if stable_program == None { stable_program = found }
                 }
                 .Err(error) -> {
                     Theme.resolve_choice(ColorChoice.Auto).error_coded("E1340", "could not run `{program}`", "{error}", "use a recorded executable member or a caller-approved system path")
@@ -289,7 +289,7 @@ ShellEnv: struct {
         scratch: launch.scratch
         defer close(scratch)
         ^spec: launch.spec
-        if cwd == .Val(directory) -> spec = spec.cwd(directory)
+        if cwd == .Val(directory) { spec = spec.cwd(directory) }
         spec = if self.apply_in_mode(spec, options.clean) == {
             .Ok(ready) -> ready
             .Err(error) -> {
@@ -300,20 +300,20 @@ ShellEnv: struct {
         spec = spec.stdin(.Inherit).stderr(.Inherit)
         // A silent child's stdout is discarded; Core has no null stream, so
         // the bytes are captured and dropped with the receipt.
-        spec = if options.silent -> spec.stdout(.Capture) else -> spec.stdout(.Inherit)
-        suffix: if options.clean -> " in a clean env" else -> ""
+        spec = if options.silent { spec.stdout(.Capture) } else { spec.stdout(.Inherit) }
+        suffix: if options.clean { " in a clean env" } else { "" }
         // Core has no process replacement (`exec`), so even a lease-resolved
         // `exec_command` runs as a waited child: it gets a new pid, and a
         // signal sent to this process is not delivered to it. Its status is
         // forwarded exactly, a signal death as 128+n like a shell reports.
         code: if spec.run() == {
-            .Ok(receipt) -> if options.replace_process -> env_shell_exit_code(receipt, 128 + (receipt.signal ?? 0)) else -> env_shell_exit_code(receipt, 1)
+            .Ok(receipt) -> if options.replace_process { env_shell_exit_code(receipt, 128 + (receipt.signal ?? 0)) } else { env_shell_exit_code(receipt, 1) }
             .Err(error) -> {
                 Theme.resolve_choice(ColorChoice.Auto).error("could not run `{program}`{suffix}", "{error}", "check that the command exists in this environment and can start")
                 EXIT_USER_ERROR
             }
         }
-        if options.replace_process -> self.release_leases()
+        if options.replace_process { self.release_leases() }
         code
     }
 
@@ -330,7 +330,7 @@ ShellEnv: struct {
     }
 
     enter_with_mode: fn(^self, theme: Theme, kind: ShellKind, clean: Bool) -[IO, FS, Env, Exec, Rand, Time, Time.Wait]> Int Never! {
-        if !self.validate_cache(theme) -> return 126
+        if !self.validate_cache(theme) { return 126 }
         // The threshold rule, the signature moment of `jet env`: one quiet
         // line in and one mirrored line out, so the temporary shell reads as
         // a room walked into and back out of.
@@ -360,7 +360,7 @@ ShellEnv: struct {
         // Keep the user-controlled label out of shell source: the generated
         // prompt reads this value through a fixed, quoted print.
         spec = spec.env(ENV_SHELL_PROMPT_LABEL_ENV, self.label)
-        spec = if theme.color -> spec.env_remove("NO_COLOR") else -> spec.env("NO_COLOR", "")
+        spec = if theme.color { spec.env_remove("NO_COLOR") } else { spec.env("NO_COLOR", "") }
         // Per-shell prompt and init wiring; scratch files end with the shell.
         if kind == {
             .Bash -> {
@@ -407,7 +407,7 @@ ShellLaunch: struct {
 // A signal-terminated child has no exit code, so the caller's fallback stands
 // in for it.
 env_shell_exit_code: fn(receipt: ProcessReceipt, signaled: Int) -> Int Never! {
-    if receipt.signal != None -> return signaled
+    if receipt.signal != None { return signaled }
     receipt.code
 }
 
@@ -416,6 +416,6 @@ env_shell_exit_code: fn(receipt: ProcessReceipt, signaled: Int) -> Int Never! {
 env_shell_command_lookup_directory: fn(cwd: String?) -[FS, Env]> String Never! {
     process_dir: sys.current_dir() !! "."
     directory: cwd ?? return process_dir
-    if files.is_absolute(directory) -> return directory
+    if files.is_absolute(directory) { return directory }
     files.join(process_dir, directory)
 }

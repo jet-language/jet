@@ -172,8 +172,8 @@ SemaDeriveReport: struct {
 // A template paste `#{name}` names the binding `name`; a `$fact` member is
 // the compiler fact `fact`.
 sema_derive_bare: fn(name: String) -> String Never! {
-    if sema_derive_splice(name) && name.ends_with("}}") -> return name.slice(2, name.len() - 1)
-    if name.starts_with("$") -> String.from_bytes(name.bytes()[1..<name.bytes().len()]) !! name.copy() else -> name.copy()
+    if sema_derive_splice(name) && name.ends_with("}}") { return name.slice(2, name.len() - 1) }
+    if name.starts_with("$") { String.from_bytes(name.bytes()[1..<name.bytes().len()]) !! name.copy() } else { name.copy() }
 }
 
 // Whether `name` is a template paste `#{name}`, which the lexer reads as one
@@ -186,7 +186,7 @@ sema_derive_layout_selector: fn(index: Expr) -> String? Never! {
     if index == .Ident(name, _, _) {
         nul: String.from_bytes([U8]{U8{0}}) !! ""
         prefix: "{nul}jet.layout.selector."
-        if !name.starts_with(prefix) -> return None
+        if !name.starts_with(prefix) { return None }
         text: String.from_bytes(name.bytes()[prefix.count_bytes()..<name.bytes().len()]) !! return None
         return Val(text)
     }
@@ -199,7 +199,7 @@ sema_derive_scope_index: fn(expansion: SemaDeriveExpansion, name: String) -> Int
     key: sema_derive_bare(name)
     ^index: expansion.scope.len() - 1
     loop index >= 0 {
-        if expansion.scope[index].name == key -> return Val(index)
+        if expansion.scope[index].name == key { return Val(index) }
         index -= 1
     }
     None
@@ -211,14 +211,14 @@ sema_derive_scope_value: fn(expansion: SemaDeriveExpansion, name: String) -> CtV
 }
 
 sema_derive_fail: fn(expansion: ^SemaDeriveExpansion, diagnostic: Diagnostic) Never! {
-    if expansion.failure == None -> expansion.failure = Val(diagnostic)
+    if expansion.failure == None { expansion.failure = Val(diagnostic) }
 }
 
 sema_derive_struct_field: fn(value: CtValue, name: String) -> CtValue? Never! {
     if value == .Struct(_, fields) {
         key: sema_derive_bare(name)
         loop field in fields {
-            if field.name == key -> return Val(field.value)
+            if field.name == key { return Val(field.value) }
         }
     }
     None
@@ -239,7 +239,7 @@ sema_derive_static_value: fn(expansion: SemaDeriveExpansion, expression: Expr) -
         .StructLit(type_name, _, _, _, fields, _, _, _) -> sema_derive_static_struct(expansion, type_name, fields)
         .TypedLit(head, body, _, _) -> sema_derive_static_typed(expansion, head, body)
         .EnumLit(type_name, variant, _, args, _, _, _) -> {
-            if args.len() != 0 -> return None
+            if args.len() != 0 { return None }
             Val(CtValue.Enum{type_name: type_name, variant: sema_derive_bare(variant), args: [CtEnumArg]{}})
         }
         .Present(value, _, _) -> {
@@ -247,7 +247,7 @@ sema_derive_static_value: fn(expansion: SemaDeriveExpansion, expression: Expr) -
             Val(CtValue.Present{value: inner})
         }
         .Unary(op, operand, _, _) -> {
-            if op != UnOp.Not -> return None
+            if op != UnOp.Not { return None }
             inner: sema_derive_static_value(expansion, operand) ?? return None
             if inner == {
                 .Bool(value) -> Val(CtValue.Bool{value: !value})
@@ -257,7 +257,7 @@ sema_derive_static_value: fn(expansion: SemaDeriveExpansion, expression: Expr) -
         .Binary(op, left, right, _, _) -> {
             if op == BinOp.Eq || op == BinOp.Ne {
                 if sema_derive_static_absence(expansion, left, right) == .Val(missing) {
-                    return Val(CtValue.Bool{value: if op == BinOp.Eq -> missing else -> !missing})
+                    return Val(CtValue.Bool{value: if op == BinOp.Eq { missing } else { !missing }})
                 }
             }
             lhs: sema_derive_static_value(expansion, left) ?? return None
@@ -265,22 +265,22 @@ sema_derive_static_value: fn(expansion: SemaDeriveExpansion, expression: Expr) -
             sema_derive_static_binary(op, lhs, rhs)
         }
         .ListLit(elements, _, _) -> {
-            values: loop element in elements -> {
+            values: [loop element in elements {
                 value: sema_derive_static_value(expansion, element) ?? return None
                 value
-            }
+            }]
             Val(CtValue.List{values: values})
         }
         .Paren(value, _, _) | .Copy(value, _, _) -> sema_derive_static_value(expansion, value)
         .Ident(name, _, _) -> sema_derive_scope_value(expansion, name)
         .ComptimeName(name, _, value, _) -> {
-            if value == .Val(known) -> return Val(known)
+            if value == .Val(known) { return Val(known) }
             sema_derive_scope_value(expansion, name)
         }
         .Field(base, member, _, _) -> {
             owner: sema_derive_static_value(expansion, base) ?? return None
             direct: sema_derive_struct_field(owner, member)
-            if direct != None || !member.starts_with("$") -> return direct
+            if direct != None || !member.starts_with("$") { return direct }
             sema_derive_fact_read(owner, sema_derive_bare(member))
         }
         .Index(base, index, _, _, _) -> {
@@ -292,14 +292,14 @@ sema_derive_static_value: fn(expansion: SemaDeriveExpansion, expression: Expr) -
             position: sema_derive_static_value(expansion, index) ?? return None
             if owner == .List(values) {
                 if position == .Int(at) {
-                    if at >= 0 && at < values.len() -> return Val(values[at])
+                    if at >= 0 && at < values.len() { return Val(values[at]) }
                 }
             }
             // `info[.Circle]`: a field row, else an enum's case row.
             if position == .Enum(_, variant, selector_args) {
                 if selector_args.len() == 0 {
                     field_row: sema_derive_named_row(owner, "fields", variant)
-                    if field_row != None -> return field_row
+                    if field_row != None { return field_row }
                     return sema_derive_named_row(owner, "cases", variant)
                 }
             }
@@ -358,7 +358,7 @@ sema_derive_static_absence: fn(expansion: SemaDeriveExpansion, left: Expr, right
 // Whether `expression` is the written `None`, which parses as the bare
 // variant `None` with no arguments.
 sema_derive_none_literal: fn(expression: Expr) -> Bool Never! {
-    if expression == .Absent(_, _) -> return true
+    if expression == .Absent(_, _) { return true }
     if expression == .EnumLit(type_name, variant, _, args, _, _, _) {
         return type_name == "" && variant == "None" && args.len() == 0
     }
@@ -386,7 +386,7 @@ sema_derive_ct_scalar: fn(value: CtValue) -> Bool Never! {
 // written owner `Kind.Name` must agree with the value's).
 sema_derive_static_pattern_test: fn(expansion: SemaDeriveExpansion, subject: Expr, pattern: Pattern) -> CtValue? Never! {
     if pattern == .Variant(variant, bindings, _, _) {
-        if bindings.len() != 0 -> return None
+        if bindings.len() != 0 { return None }
         value: sema_derive_static_value(expansion, subject) ?? return None
         if variant == "None" {
             missing: sema_derive_ct_absent(value) ?? return None
@@ -406,11 +406,11 @@ sema_derive_static_pattern_test: fn(expansion: SemaDeriveExpansion, subject: Exp
 
 sema_derive_static_length: fn(owner: CtValue) -> CtValue? Never! {
     ^count: -1
-    if owner == .List(values) -> count = values.len()
-    if owner == .Bytes(bytes) -> count = bytes.len()
-    if owner == .Map(entries) -> count = entries.len()
-    if owner == .Str(text) -> count = text.chars().len()
-    if count < 0 -> return None
+    if owner == .List(values) { count = values.len() }
+    if owner == .Bytes(bytes) { count = bytes.len() }
+    if owner == .Map(entries) { count = entries.len() }
+    if owner == .Str(text) { count = text.chars().len() }
+    if count < 0 { return None }
     Val(CtValue.Int{value: count})
 }
 
@@ -426,28 +426,28 @@ sema_derive_static_method: fn(expansion: SemaDeriveExpansion, receiver: Expr, me
             part: sema_derive_static_value(expansion, args[0].expr) ?? return None
             if part == .Str(needle) {
                 ^found: text.contains(needle)
-                if method == "starts_with" -> found = text.starts_with(needle)
-                if method == "ends_with" -> found = text.ends_with(needle)
+                if method == "starts_with" { found = text.starts_with(needle) }
+                if method == "ends_with" { found = text.ends_with(needle) }
                 return Val(CtValue.Bool{value: found})
             }
             return None
         }
     }
     if args.len() == 0 {
-        if method == "len" -> return sema_derive_static_length(owner)
-        if method == "reflect" && sema_derive_named_type(owner) == "TypeInfo" -> return Val(owner)
+        if method == "len" { return sema_derive_static_length(owner) }
+        if method == "reflect" && sema_derive_named_type(owner) == "TypeInfo" { return Val(owner) }
         return None
     }
-    if args.len() != 1 -> return None
+    if args.len() != 1 { return None }
     if method == "marker" {
         written: sema_derive_marker_name(args[0].expr) ?? return None
         return Val(sema_derive_marker_value(owner, written))
     }
     argument: sema_derive_static_value(expansion, args[0].expr) ?? return None
     ^wanted: ""
-    if argument == .Str(text) -> wanted = text
-    if wanted == "" -> return None
-    if method == "key" -> return Val(sema_derive_format_key(owner, wanted))
+    if argument == .Str(text) { wanted = text }
+    if wanted == "" { return None }
+    if method == "key" { return Val(sema_derive_format_key(owner, wanted)) }
     if method == "has_method" {
         return Val(CtValue.Bool{value: sema_derive_named_row(owner, "methods", wanted) != None})
     }
@@ -455,13 +455,13 @@ sema_derive_static_method: fn(expansion: SemaDeriveExpansion, receiver: Expr, me
 }
 
 sema_derive_named_type: fn(value: CtValue) -> String Never! {
-    if value == .Struct(owner, _) -> return owner
+    if value == .Struct(owner, _) { return owner }
     ""
 }
 
 // The marker struct a template's `marker(T)` names: `T` or a dotted path.
 sema_derive_marker_name: fn(expression: Expr) -> String? Never! {
-    if expression == .Ident(name, _, _) -> return Val(name.copy())
+    if expression == .Ident(name, _, _) { return Val(name.copy()) }
     if expression == .Field(base, member, _, _) {
         owner: sema_derive_marker_name(base) ?? return None
         return Val("{owner}.{member}")
@@ -472,7 +472,7 @@ sema_derive_marker_name: fn(expression: Expr) -> String? Never! {
 // The last segment of a marker name (`Web.Route` is `Route`).
 sema_derive_marker_leaf: fn(name: String) -> String Never! {
     parts: name.split(".").to_list()
-    if parts.len() == 0 -> return name.copy()
+    if parts.len() == 0 { return name.copy() }
     parts[parts.len() - 1].copy()
 }
 
@@ -483,18 +483,18 @@ sema_derive_marker_leaf: fn(name: String) -> String Never! {
 sema_derive_marker_value: fn(owner: CtValue, written: String) -> CtValue Never! {
     wanted: sema_derive_marker_leaf(written)
     absent: CtValue.Failed{report: CtReport.Clean{ty: Type.Named{name: written}}}
-    rows: if sema_derive_struct_field(owner, "markers") == .Val(.List(values)) -> values else -> {
+    rows: if sema_derive_struct_field(owner, "markers") == .Val(.List(values)) { values } else {
         return absent
     }
     loop row in rows {
-        name: if sema_derive_struct_field(row, "name") == .Val(.Str(text)) -> text else -> {
+        name: if sema_derive_struct_field(row, "name") == .Val(.Str(text)) { text } else {
             skip
         }
-        if sema_derive_marker_leaf(name) != wanted -> skip
+        if sema_derive_marker_leaf(name) != wanted { skip }
         ^fields: [NamedCtValue]{}
         if sema_derive_struct_field(row, "args") == .Val(.List(arguments)) {
             loop argument in arguments {
-                label: if sema_derive_struct_field(argument, "name") == .Val(.Str(text)) -> text else -> {
+                label: if sema_derive_struct_field(argument, "name") == .Val(.Str(text)) { text } else {
                     skip
                 }
                 value: sema_derive_struct_field(argument, "value") ?? skip
@@ -512,22 +512,22 @@ sema_derive_marker_value: fn(owner: CtValue, written: String) -> CtValue Never! 
 // jet_eval_reflection_format_key.
 sema_derive_format_key: fn(owner: CtValue, format: String) -> CtValue Never! {
     absent: CtValue.Failed{report: CtReport.Clean{ty: Type.String}}
-    rows: if sema_derive_struct_field(owner, "markers") == .Val(.List(values)) -> values else -> {
+    rows: if sema_derive_struct_field(owner, "markers") == .Val(.List(values)) { values } else {
         return absent
     }
     loop row in rows {
-        name: if sema_derive_struct_field(row, "name") == .Val(.Str(text)) -> text else -> {
+        name: if sema_derive_struct_field(row, "name") == .Val(.Str(text)) { text } else {
             skip
         }
-        if sema_derive_marker_leaf(name) != "Rename" -> skip
-        arguments: if sema_derive_struct_field(row, "args") == .Val(.List(values)) -> values else -> {
+        if sema_derive_marker_leaf(name) != "Rename" { skip }
+        arguments: if sema_derive_struct_field(row, "args") == .Val(.List(values)) { values } else {
             skip
         }
         loop argument in arguments {
-            label: if sema_derive_struct_field(argument, "name") == .Val(.Str(written)) -> written else -> {
+            label: if sema_derive_struct_field(argument, "name") == .Val(.Str(written)) { written } else {
                 skip
             }
-            if label != format -> skip
+            if label != format { skip }
             if sema_derive_struct_field(argument, "value") == .Val(.Str(key)) {
                 return CtValue.Present{value: CtValue.Str{value: key}}
             }
@@ -545,7 +545,7 @@ sema_derive_static_str: fn(expansion: SemaDeriveExpansion, parts: [StrPart]) -> 
             skip
         }
         if part == .Interp(inner, format) {
-            if format != None -> return None
+            if format != None { return None }
             value: sema_derive_static_value(expansion, inner) ?? return None
             rendered: sema_derive_static_text(value) ?? return None
             text = "{text}{rendered}"
@@ -558,14 +558,14 @@ sema_derive_static_str: fn(expansion: SemaDeriveExpansion, parts: [StrPart]) -> 
 
 sema_derive_static_typed: fn(expansion: SemaDeriveExpansion, head: Type?, body: TypedLitBody) -> CtValue? Never! {
     if body == .Elements(elements) {
-        values: loop element in elements -> {
+        values: [loop element in elements {
             value: sema_derive_static_value(expansion, element) ?? return None
             value
-        }
+        }]
         return Val(CtValue.List{values: values})
     }
     if body == .Fields(fields) {
-        if head == .Val(.Named(owner)) -> return sema_derive_static_struct(expansion, owner, fields)
+        if head == .Val(.Named(owner)) { return sema_derive_static_struct(expansion, owner, fields) }
     }
     if body == .Empty {
         if head == .Val(.Named(owner)) {
@@ -585,10 +585,10 @@ sema_derive_static_text: fn(value: CtValue) -> String? Never! {
 }
 
 sema_derive_static_struct: fn(expansion: SemaDeriveExpansion, type_name_value: String, fields: [ExprField]) -> CtValue? Never! {
-    values: loop field in fields -> {
+    values: [loop field in fields {
         value: sema_derive_static_value(expansion, field.value) ?? return None
         NamedCtValue{name: field.name, value: value}
-    }
+    }]
     Val(CtValue.Struct{type_name: type_name_value, fields: values})
 }
 
@@ -599,7 +599,7 @@ sema_derive_named_row: fn(owner: CtValue, rows: String, name: String) -> CtValue
         key: sema_derive_bare(name)
         loop value in values {
             if sema_derive_struct_field(value, "name") == .Val(.Str(text)) {
-                if text == key -> return Val(value)
+                if text == key { return Val(value) }
             }
         }
     }
@@ -621,7 +621,7 @@ sema_derive_fact_read: fn(owner: CtValue, read: String) -> CtValue? Never! {
     }
     fact: sema_derive_named_row(owner, "facts", read) ?? return None
     value: sema_derive_struct_field(fact, "value") ?? return None
-    if sema_derive_struct_field(value, read) == .Val(.Present(detail)) -> return Val(detail)
+    if sema_derive_struct_field(value, read) == .Val(.Present(detail)) { return Val(detail) }
     None
 }
 
@@ -643,22 +643,22 @@ sema_derive_ct_int: fn(value: CtValue) -> Int? Never! {
 sema_derive_ct_scalar_equal: fn(lhs: CtValue, rhs: CtValue) -> Bool? Never! {
     if lhs == {
         .Int(a) -> {
-            if rhs == .Int(b) -> return Val(a == b)
+            if rhs == .Int(b) { return Val(a == b) }
         }
         .Bool(a) -> {
-            if rhs == .Bool(b) -> return Val(a == b)
+            if rhs == .Bool(b) { return Val(a == b) }
         }
         .Char(a) -> {
-            if rhs == .Char(b) -> return Val(a == b)
+            if rhs == .Char(b) { return Val(a == b) }
         }
         .Str(a) -> {
-            if rhs == .Str(b) -> return Val(a == b)
+            if rhs == .Str(b) { return Val(a == b) }
         }
         // A unit variant compares by variant; a leading-dot literal carries no
         // owner name, so only two named owners must also agree.
         .Enum(left_type, left_variant, left_args) -> {
             if rhs == .Enum(right_type, right_variant, right_args) {
-                if left_args.len() != 0 || right_args.len() != 0 -> return None
+                if left_args.len() != 0 || right_args.len() != 0 { return None }
                 if left_type != "" && right_type != "" && left_type != right_type {
                     return Val(false)
                 }
@@ -676,11 +676,11 @@ sema_derive_static_binary: fn(op: BinOp, lhs: CtValue, rhs: CtValue) -> CtValue?
         .And | .Or -> {
             left: sema_derive_ct_bool(lhs) ?? return None
             right: sema_derive_ct_bool(rhs) ?? return None
-            result = if op == BinOp.And -> left && right else -> left || right
+            result = if op == BinOp.And { left && right } else { left || right }
         }
         .Eq | .Ne -> {
             equal: sema_derive_ct_scalar_equal(lhs, rhs) ?? return None
-            result = if op == BinOp.Ne -> !equal else -> equal
+            result = if op == BinOp.Ne { !equal } else { equal }
         }
         .Lt | .Gt | .Le | .Ge -> {
             a: sema_derive_ct_int(lhs) ?? return None
@@ -710,14 +710,14 @@ sema_derive_literal_expr: fn(value: CtValue, span: Span) -> Expr? Never! {
         // which sema checks from the embedded value.
         .Failed(_) -> Val(Expr.ComptimeName{name: "", span: span, value: Val(value), id: AST_NODE_GENERATED})
         .Enum(_, _, args) -> {
-            if args.len() != 0 -> return None
+            if args.len() != 0 { return None }
             Val(Expr.ComptimeName{name: "", span: span, value: Val(value), id: AST_NODE_GENERATED})
         }
         .List(values) -> {
-            elements: loop item in values -> {
+            elements: [loop item in values {
                 element: sema_derive_literal_expr(item, span) ?? return None
                 element
-            }
+            }]
             Val(Expr.ListLit{elements: elements, span: span, id: AST_NODE_GENERATED})
         }
         .Present(inner) -> {
@@ -730,10 +730,10 @@ sema_derive_literal_expr: fn(value: CtValue, span: Span) -> Expr? Never! {
             if core_record_literal_fields(type_name) == None && core_record_field_types(type_name) != None {
                 return Val(Expr.ComptimeName{name: "", span: span, value: Val(value), id: AST_NODE_GENERATED})
             }
-            expanded: loop field in fields -> {
+            expanded: [loop field in fields {
                 element: sema_derive_literal_expr(field.value, span) ?? return None
                 ExprField{name: field.name, name_span: span, value: element}
-            }
+            }]
             Val(Expr.StructLit{type_name: type_name, type_args: [Type]{}, import_ns: None, as_trait: None, fields: expanded, inferred: false, span: span, id: AST_NODE_GENERATED})
         }
         .Float(_) | .BigInt(_) | .Bytes(_) | .Map(_) | .Closure(_) -> None
@@ -750,7 +750,7 @@ sema_derive_expand_name: fn(expansion: ^SemaDeriveExpansion, name: String, span:
     if value == {
         .Str(text) -> {
             if !sema_derive_paste_refused(^expansion, text, span) {
-                if expansion.definition_module != "" -> expansion.pasted.push(text.copy())
+                if expansion.definition_module != "" { expansion.pasted.push(text.copy()) }
                 return text
             }
         }
@@ -766,7 +766,7 @@ sema_derive_expand_name: fn(expansion: ^SemaDeriveExpansion, name: String, span:
                     sema_derive_fail(^expansion, sema_error("E0956", span, "compile-time name `${binding}` has no text name", "a generated item name needs the reflected value's `name` field", "bind the name to a String value"))
                 }
                 if spelled == .Val(text) && !sema_derive_paste_refused(^expansion, text, span) {
-                    if expansion.definition_module != "" -> expansion.pasted.push(text.copy())
+                    if expansion.definition_module != "" { expansion.pasted.push(text.copy()) }
                     return text
                 }
             }
@@ -785,7 +785,7 @@ sema_derive_expand_name: fn(expansion: ^SemaDeriveExpansion, name: String, span:
 // E0067 the lexer reports, and the one a `#code` paste gets when its text is
 // read back. Only Core's own templates paste one.
 sema_derive_paste_refused: fn(expansion: ^SemaDeriveExpansion, text: String, span: Span) -> Bool Never! {
-    if expansion.reserved_pastes || !text.starts_with("__") -> return false
+    if expansion.reserved_pastes || !text.starts_with("__") { return false }
     sema_derive_fail(^expansion, sema_error("E0067", span, "`{text}` is reserved for Jet", "double-underscore names belong to the compiler, generated binders, debugger, serializer, and tools", "rename it without the second leading underscore"))
     true
 }
@@ -802,7 +802,7 @@ sema_derive_expand_type: fn(expansion: ^SemaDeriveExpansion, ty: Type) -> Type N
             // it: it resolves where the item lands, to the program's own
             // `U8` there, else to Core's size (sema_type_graph_resolve_named).
             if expanded != name && foundation_size_alias(expanded) == None {
-                if sema_registration_builtin_scalar(expanded) == .Val(scalar) -> return scalar
+                if sema_registration_builtin_scalar(expanded) == .Val(scalar) { return scalar }
             }
             Type.Named{name: expanded}
         }
@@ -818,19 +818,19 @@ sema_derive_expand_type: fn(expansion: ^SemaDeriveExpansion, ty: Type) -> Type N
         .Map(key, key_span, value) -> Type.Map{key: sema_derive_expand_type(^expansion, key), key_span: key_span.copy(), value: sema_derive_expand_type(^expansion, value)}
         .Result(ok, err) -> Type.Result{ok: sema_derive_expand_type(^expansion, ok), err: sema_derive_expand_type(^expansion, err)}
         .Fn(params, ret, effect_bound, param_contract, call_metadata, return_view_provenance) -> {
-            expanded: loop param in params -> sema_derive_expand_type(^expansion, param)
+            expanded: [loop param in params { sema_derive_expand_type(^expansion, param) }]
             Type.Fn{params: expanded, ret: ret.map(fn(value) { sema_derive_expand_type(^expansion, value) }), effect_bound: effect_bound, param_contract: param_contract, call_metadata: call_metadata, return_view_provenance: return_view_provenance}
         }
         .Apply(name, args) -> {
-            expanded: loop arg in args -> sema_derive_expand_type(^expansion, arg)
+            expanded: [loop arg in args { sema_derive_expand_type(^expansion, arg) }]
             Type.Apply{name: sema_derive_expand_name(^expansion, name, zero), args: expanded}
         }
         .Tuple(fields) -> {
-            expanded: loop field in fields -> TypeTupleField{name: field.name, ty: sema_derive_expand_type(^expansion, field.ty)}
+            expanded: [loop field in fields { TypeTupleField{name: field.name, ty: sema_derive_expand_type(^expansion, field.ty)} }]
             Type.Tuple{fields: expanded}
         }
         .Union(members) -> {
-            expanded: loop member in members -> sema_derive_expand_type(^expansion, member)
+            expanded: [loop member in members { sema_derive_expand_type(^expansion, member) }]
             Type.Union{members: expanded}
         }
         // copy: `dimension` is a payload of read parameter `ty`, which keeps the original; field `dimension` of the new Type.Quantity owns this one
@@ -843,7 +843,7 @@ sema_derive_expand_type: fn(expansion: ^SemaDeriveExpansion, ty: Type) -> Type N
 }
 
 sema_derive_expand_types: fn(expansion: ^SemaDeriveExpansion, types: [Type]) -> [Type] Never! {
-    expanded: loop ty in types -> sema_derive_expand_type(^expansion, ty)
+    expanded: [loop ty in types { sema_derive_expand_type(^expansion, ty) }]
     expanded
 }
 
@@ -853,7 +853,7 @@ sema_derive_expand_types: fn(expansion: ^SemaDeriveExpansion, types: [Type]) -> 
 // and `self.#{field}` / `rhs.#{field}` inside that arm read the same locals.
 
 sema_derive_reflected_name: fn(value: CtValue) -> String? Never! {
-    if sema_derive_struct_field(value, "name") == .Val(.Str(text)) -> return Val(text)
+    if sema_derive_struct_field(value, "name") == .Val(.Str(text)) { return Val(text) }
     None
 }
 
@@ -866,7 +866,7 @@ sema_derive_is_variant: fn(value: CtValue) -> Bool Never! {
 // (`Net.Packet` for a grouped case), so an arm's bindings and its field reads
 // agree and two groups' leaves of one name stay apart.
 sema_derive_reflected_variant_name: fn(expansion: SemaDeriveExpansion, value: CtValue) -> String? Never! {
-    if !sema_derive_is_variant(value) -> return None
+    if !sema_derive_is_variant(value) { return None }
     sema_derive_case_spelling(expansion, value)
 }
 
@@ -876,19 +876,19 @@ sema_derive_reflected_variant_name: fn(expansion: SemaDeriveExpansion, value: Ct
 sema_derive_case_fields: fn(value: CtValue) -> [CtValue] Never! {
     payload: sema_derive_struct_field(value, "payload") ?? return [CtValue]{}
     if payload == .Enum(_, variant, args) {
-        if args.len() != 1 -> return [CtValue]{}
+        if args.len() != 1 { return [CtValue]{} }
         if variant == "Single" {
             return [CtValue]{sema_derive_ct_struct("FieldInfo", [NamedCtValue]{sema_derive_ct_str("name", "value"), NamedCtValue{name: "type", value: args[0].value}})}
         }
-        if args[0].value == .List(rows) -> return rows
+        if args[0].value == .List(rows) { return rows }
     }
     [CtValue]{}
 }
 
 sema_derive_field_info_payload: fn(value: CtValue) -> [CtValue]? Never! {
-    if !sema_derive_is_variant(value) -> return None
+    if !sema_derive_is_variant(value) { return None }
     payload: sema_derive_case_fields(value)
-    if payload.len() == 0 -> return None
+    if payload.len() == 0 { return None }
     Val(payload)
 }
 
@@ -898,7 +898,7 @@ sema_derive_case_spelling_in: fn(owner: CtValue, value: CtValue) -> String? Neve
     if sema_derive_struct_field(owner, "path") == .Val(.Str(type_path)) {
         if sema_derive_struct_field(value, "path") == .Val(.Str(case_path)) {
             prefix: "{type_path}."
-            if case_path.starts_with(prefix) -> return Val(case_path.removeprefix(prefix))
+            if case_path.starts_with(prefix) { return Val(case_path.removeprefix(prefix)) }
         }
     }
     None
@@ -908,8 +908,8 @@ sema_derive_case_spelling_in: fn(owner: CtValue, value: CtValue) -> String? Neve
 // leaf name.
 sema_derive_case_spelling: fn(expansion: SemaDeriveExpansion, value: CtValue) -> String? Never! {
     loop entry in expansion.scope {
-        if sema_derive_named_type(entry.value) != "TypeInfo" -> skip
-        if sema_derive_case_spelling_in(entry.value, value) == .Val(text) -> return Val(text)
+        if sema_derive_named_type(entry.value) != "TypeInfo" { skip }
+        if sema_derive_case_spelling_in(entry.value, value) == .Val(text) { return Val(text) }
     }
     sema_derive_reflected_name(value)
 }
@@ -918,9 +918,9 @@ sema_derive_case_spelling: fn(expansion: SemaDeriveExpansion, value: CtValue) ->
 // out would copy the whole reflected type once per case arm.
 sema_derive_type_info_variant_payload: fn(value: CtValue, variant: String) -> [CtValue]? Never! {
     if value == .Struct(type_name, fields) {
-        if type_name != "TypeInfo" -> return None
+        if type_name != "TypeInfo" { return None }
         loop field in fields {
-            if field.name != "cases" -> skip
+            if field.name != "cases" { skip }
             if field.value == .List(cases) {
                 loop info in cases {
                     if (sema_derive_case_spelling_in(value, info) ?? "") == variant {
@@ -938,17 +938,17 @@ sema_derive_variant_payload_fields: fn(expansion: SemaDeriveExpansion, variant: 
     key: sema_derive_bare(variant)
     if sema_derive_scope_index(expansion, key) == .Val(index) {
         ^payload: sema_derive_field_info_payload(expansion.scope[index].value)
-        if payload != None -> return payload
+        if payload != None { return payload }
         payload = sema_derive_type_info_variant_payload(expansion.scope[index].value, key)
-        if payload != None -> return payload
+        if payload != None { return payload }
     }
     loop entry in expansion.scope {
         ^payload: sema_derive_type_info_variant_payload(entry.value, key)
-        if payload != None -> return payload
-        if !sema_derive_is_variant(entry.value) -> skip
+        if payload != None { return payload }
+        if !sema_derive_is_variant(entry.value) { skip }
         if (sema_derive_case_spelling(expansion, entry.value) ?? "") == key {
             payload = sema_derive_field_info_payload(entry.value)
-            if payload != None -> return payload
+            if payload != None { return payload }
         }
     }
     None
@@ -958,7 +958,7 @@ sema_derive_payload_binding_owner: fn(expansion: SemaDeriveExpansion, variant: S
     key: sema_derive_bare(variant)
     loop entry in expansion.scope {
         name: sema_derive_reflected_variant_name(expansion, entry.value) ?? skip
-        if entry.name == key || name == key -> return "{entry.name}_{name}"
+        if entry.name == key || name == key { return "{entry.name}_{name}" }
     }
     key
 }
@@ -971,8 +971,8 @@ sema_derive_loop_side: fn(subject: Expr?) -> String? Never! {
         .ComptimeName(text, _, _, _) -> name = text
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return None
     }
-    if name == "self" -> return Val("left")
-    if name == "rhs" -> return Val("right")
+    if name == "self" { return Val("left") }
+    if name == "rhs" { return Val("right") }
     Val(sema_derive_bare(name))
 }
 
@@ -987,18 +987,18 @@ sema_derive_side_payload_owner: fn(expansion: SemaDeriveExpansion, side: String,
         right = sema_derive_reflected_variant_name(expansion, value)
     }
     if side == "left" {
-        if left == .Val(name) -> return "left_{name}"
+        if left == .Val(name) { return "left_{name}" }
         return "left_{key}"
     }
     if side == "right" {
         if left == .Val(left_name) {
-            if right == .Val(right_name) -> return "right_{left_name}_{right_name}"
+            if right == .Val(right_name) { return "right_{left_name}_{right_name}" }
         }
-        if right == .Val(right_name) -> return "right_{right_name}"
+        if right == .Val(right_name) { return "right_{right_name}" }
         // `if rhs == { .#{left} -> … }` matches `rhs` against the arm's own
         // variant; the field reads below name the same locals.
         if left == .Val(left_name) {
-            if key == "left" -> return "right_{left_name}"
+            if key == "left" { return "right_{left_name}" }
         }
         return "right_{key}"
     }
@@ -1012,7 +1012,7 @@ sema_derive_payload_owner_for_subject: fn(expansion: SemaDeriveExpansion, subjec
 
 sema_derive_enum_shared_field_count: fn(expansion: SemaDeriveExpansion) -> Int Never! {
     loop entry in expansion.scope {
-        if sema_derive_named_type(entry.value) != "TypeInfo" -> skip
+        if sema_derive_named_type(entry.value) != "TypeInfo" { skip }
         if sema_derive_struct_field(entry.value, "fields") == .Val(.List(fields)) {
             return fields.len()
         }
@@ -1024,12 +1024,12 @@ sema_derive_enum_shared_field_count: fn(expansion: SemaDeriveExpansion) -> Int N
 // literal variant in the template (`.Equal` of `Ordering`) names its own enum,
 // even when the deriving type has a variant of the same name.
 sema_derive_fill_variant_bindings: fn(expansion: SemaDeriveExpansion, variant: String, bindings: [PatSlot], span: Span, subject: Expr?, spliced: Bool) -> [PatSlot] Never! {
-    if bindings.len() != 0 || !spliced -> return bindings.copy()
+    if bindings.len() != 0 || !spliced { return bindings.copy() }
     payload: sema_derive_variant_payload_fields(expansion, variant) ?? return bindings.copy()
     owner: sema_derive_payload_owner_for_subject(expansion, subject, variant)
     ^filled: [PatSlot]{}
     shared_count: sema_derive_enum_shared_field_count(expansion)
-    loop _ in 0..<shared_count -> filled.push(PatSlot.Wildcard)
+    loop _ in 0..<shared_count { filled.push(PatSlot.Wildcard) }
     loop field in payload {
         field_name: sema_derive_reflected_name(field) ?? "value"
         filled.push(PatSlot.Bind{name: "{owner}_{field_name}", span: span})
@@ -1043,8 +1043,8 @@ sema_derive_field_payload_owner: fn(expansion: SemaDeriveExpansion, binding: Str
     name: binding ?? return None
     left_value: sema_derive_scope_value(expansion, "left") ?? return None
     left: sema_derive_reflected_variant_name(expansion, left_value) ?? return None
-    if name == "self" -> return Val("left_{left}")
-    if name != "rhs" -> return None
+    if name == "self" { return Val("left_{left}") }
+    if name != "rhs" { return None }
     if sema_derive_scope_value(expansion, "right") == .Val(right_value) {
         if sema_derive_reflected_variant_name(expansion, right_value) == .Val(right) {
             return Val("right_{left}_{right}")
@@ -1059,7 +1059,7 @@ sema_derive_field_payload_owner: fn(expansion: SemaDeriveExpansion, binding: Str
 sema_derive_expand_pattern: fn(expansion: ^SemaDeriveExpansion, pattern: Pattern, subject: Expr?) -> Pattern Never! {
     if pattern == {
         .Or(alternatives, span) -> {
-            expanded: loop alternative in alternatives -> sema_derive_expand_pattern(^expansion, alternative, None)
+            expanded: [loop alternative in alternatives { sema_derive_expand_pattern(^expansion, alternative, None) }]
             Pattern.Or{alternatives: expanded, span: span}
         }
         .StrMatch(parts, span) -> Pattern.StrMatch{parts: sema_derive_expand_str_match_parts(^expansion, parts), span: span}
@@ -1111,7 +1111,7 @@ sema_derive_coerce_enum_arm: fn(expansion: SemaDeriveExpansion, cond: Expr, subj
         .Binary(op, _, right, _, _) -> {
             // copy: the derive template condition is expanded once per deriving declaration, so the
             // template keeps `cond` and a non-equality condition is copied into this expansion.
-            if op != BinOp.Eq -> return cond.copy()
+            if op != BinOp.Eq { return cond.copy() }
             if right == .EnumLit(_, variant, _, args, _, span, _) {
                 return sema_derive_pattern_test_from_enum_lit(expansion, subject, variant, args, span, spliced)
             }
@@ -1125,7 +1125,7 @@ sema_derive_coerce_enum_arm: fn(expansion: SemaDeriveExpansion, cond: Expr, subj
 
 // The template arm condition names a spliced variant: `.#{left}` or `== .#{left}`.
 sema_derive_cond_splices_variant: fn(cond: Expr) -> Bool Never! {
-    if cond == .EnumLit(_, variant, _, _, _, _, _) -> return sema_derive_splice(variant)
+    if cond == .EnumLit(_, variant, _, _, _, _, _) { return sema_derive_splice(variant) }
     if cond == .Binary(op, _, right, _, _) {
         if op == BinOp.Eq && right == .EnumLit(_, variant, _, _, _, _, _) {
             return sema_derive_splice(variant)
@@ -1138,7 +1138,7 @@ sema_derive_cond_splices_variant: fn(cond: Expr) -> Bool Never! {
 // Expressions.
 
 sema_derive_expand_exprs: fn(expansion: ^SemaDeriveExpansion, expressions: [Expr]) -> [Expr] Never! {
-    expanded: loop expression in expressions -> sema_derive_expand_expr(^expansion, expression)
+    expanded: [loop expression in expressions { sema_derive_expand_expr(^expansion, expression) }]
     expanded
 }
 
@@ -1150,21 +1150,21 @@ sema_derive_expand_optional_expr: fn(expansion: ^SemaDeriveExpansion, expression
 }
 
 sema_derive_expand_call_args: fn(expansion: ^SemaDeriveExpansion, args: [CallArg]) -> [CallArg] Never! {
-    expanded: loop arg in args -> {
+    expanded: [loop arg in args {
         ^updated: arg.copy()
         updated.expr = sema_derive_expand_expr(^expansion, arg.expr)
         updated
-    }
+    }]
     expanded
 }
 
 sema_derive_expand_fields: fn(expansion: ^SemaDeriveExpansion, fields: [ExprField]) -> [ExprField] Never! {
-    expanded: loop field in fields -> ExprField{name: field.name, name_span: field.name_span, value: sema_derive_expand_expr(^expansion, field.value)}
+    expanded: [loop field in fields { ExprField{name: field.name, name_span: field.name_span, value: sema_derive_expand_expr(^expansion, field.value)} }]
     expanded
 }
 
 sema_derive_expand_pairs: fn(expansion: ^SemaDeriveExpansion, entries: [ExprPair]) -> [ExprPair] Never! {
-    expanded: loop entry in entries -> ExprPair{key: sema_derive_expand_expr(^expansion, entry.key), value: sema_derive_expand_expr(^expansion, entry.value)}
+    expanded: [loop entry in entries { ExprPair{key: sema_derive_expand_expr(^expansion, entry.key), value: sema_derive_expand_expr(^expansion, entry.value)} }]
     expanded
 }
 
@@ -1188,11 +1188,11 @@ sema_derive_expand_str_parts: fn(expansion: ^SemaDeriveExpansion, parts: [StrPar
 sema_derive_expand_hole: fn(expansion: ^SemaDeriveExpansion, expression: Expr) -> Expr Never! {
     if expression == .Ident(name, span, _) {
         if sema_derive_scope_value(expansion, name) == .Val(value) {
-            if sema_derive_literal_expr(value, span) == .Val(literal) -> return literal
+            if sema_derive_literal_expr(value, span) == .Val(literal) { return literal }
         }
     }
     if sema_derive_static_value(expansion, expression) == .Val(value) {
-        if sema_derive_literal_expr(value, expr_span(expression)) == .Val(literal) -> return literal
+        if sema_derive_literal_expr(value, expr_span(expression)) == .Val(literal) { return literal }
     }
     sema_derive_expand_expr(^expansion, expression)
 }
@@ -1226,7 +1226,7 @@ sema_derive_expand_lambda: fn(expansion: ^SemaDeriveExpansion, lambda: Lambda) -
 sema_derive_expand_expr: fn(expansion: ^SemaDeriveExpansion, expression: Expr) -> Expr Never! {
     // copy: after a failed expansion the template expression is returned unchanged, but the
     // template keeps it for the next deriving declaration, so this expansion gets its own copy.
-    if expansion.failure != None -> return expression.copy()
+    if expansion.failure != None { return expression.copy() }
     sema_derive_expand_expr_node(^expansion, expression)
 }
 
@@ -1244,7 +1244,7 @@ sema_derive_expand_expr_node: fn(expansion: ^SemaDeriveExpansion, expression: Ex
         .Ident(name, span, _) -> {
             // copy: a name that is no paste is unchanged, but the derive template keeps it for the
             // next deriving declaration, so this expansion gets its own copy.
-            if !sema_derive_splice(name) -> return expression.copy()
+            if !sema_derive_splice(name) { return expression.copy() }
             // copy: an unbound paste stays as written, but the derive template keeps it for the
             // next deriving declaration, so this expansion gets its own copy.
             value: sema_derive_scope_value(expansion, name) ?? return expression.copy()
@@ -1272,7 +1272,7 @@ sema_derive_expand_expr_node: fn(expansion: ^SemaDeriveExpansion, expression: Ex
             // `T.reflect()` over the template's own reflected handle is the handle.
             if method == "reflect" && args.len() == 0 && owner_type_args.len() == 0 && type_args.len() == 0 {
                 folded: sema_derive_reflect_literal(expansion, receiver, method_span)
-                if folded == .Val(literal) -> return literal
+                if folded == .Val(literal) { return literal }
             }
             // A known-time scalar read (`m.signature.params.len()`) is its
             // literal.
@@ -1305,13 +1305,13 @@ sema_derive_expand_expr_node: fn(expansion: ^SemaDeriveExpansion, expression: Ex
             // `f.marker(Since)?.version ?? 1` over a reflected fact is that
             // fact's literal.
             if sema_derive_static_value(expansion, expression) == .Val(known) {
-                if sema_derive_literal_expr(known, span) == .Val(literal) -> return literal
+                if sema_derive_literal_expr(known, span) == .Val(literal) { return literal }
             }
             return Expr.OrFallback{value: sema_derive_expand_expr(^expansion, value), fallback: sema_derive_expand_or_fallback(^expansion, fallback), is_option: is_option, span: span, id: node}
         }
         .If(cond, then_body, then_value, else_body, else_value, span, node) -> return Expr.If{cond: sema_derive_expand_expr(^expansion, cond), then_body: sema_derive_expand_stmts(^expansion, then_body), then_value: sema_derive_expand_expr(^expansion, then_value), else_body: sema_derive_expand_stmts(^expansion, else_body), else_value: sema_derive_expand_expr(^expansion, else_value), span: span, id: node}
         .TupleLit(fields, span, ty, node) -> {
-            expanded: loop field in fields -> TupleField{name: field.name, value: sema_derive_expand_expr(^expansion, field.value)}
+            expanded: [loop field in fields { TupleField{name: field.name, value: sema_derive_expand_expr(^expansion, field.value)} }]
             return Expr.TupleLit{fields: expanded, span: span, ty: ty, id: node}
         }
         .Lambda(lambda, node) -> return Expr.Lambda{lambda: sema_derive_expand_lambda(^expansion, lambda), id: node}
@@ -1320,7 +1320,7 @@ sema_derive_expand_expr_node: fn(expansion: ^SemaDeriveExpansion, expression: Ex
         .ComptimeName(name, span, value, _) -> {
             // copy: a bound name stays as written, but the derive template keeps it for the next
             // deriving declaration, so this expansion gets its own copy.
-            if value != None -> return expression.copy()
+            if value != None { return expression.copy() }
             // copy: an unbound name stays as written, but the derive template keeps it for the next
             // deriving declaration, so this expansion gets its own copy.
             bound: sema_derive_scope_value(expansion, name) ?? return expression.copy()
@@ -1331,7 +1331,7 @@ sema_derive_expand_expr_node: fn(expansion: ^SemaDeriveExpansion, expression: Ex
         .Paren(value, span, node) -> return Expr.Paren{value: sema_derive_expand_expr(^expansion, value), span: span, id: node}
         .Pipe(head, steps, span, node) -> {
             expanded_head: sema_derive_expand_expr(^expansion, head)
-            expanded: loop step in steps -> PipeStep{name: step.name, value: sema_derive_expand_expr(^expansion, step.value), reads: step.reads, span: step.span}
+            expanded: [loop step in steps { PipeStep{name: step.name, value: sema_derive_expand_expr(^expansion, step.value), reads: step.reads, span: step.span} }]
             return Expr.Pipe{head: expanded_head, steps: expanded, span: span, id: node}
         }
         .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .TypeValue(_, _, _) -> {}
@@ -1350,7 +1350,7 @@ sema_derive_reflect_literal: fn(expansion: SemaDeriveExpansion, receiver: Expr, 
     }
     value: sema_derive_scope_value(expansion, name) ?? return None
     if value == .Struct(type_name, _) {
-        if type_name == "TypeInfo" -> return sema_derive_literal_expr(value, span)
+        if type_name == "TypeInfo" { return sema_derive_literal_expr(value, span) }
     }
     None
 }
@@ -1397,7 +1397,7 @@ sema_derive_expand_field: fn(expansion: ^SemaDeriveExpansion, base: Expr, member
     if base == {
         .Ident(name, _, _) -> { binding = Val(name) }
         .ComptimeName(name, _, value, _) -> {
-            if value == None -> binding = Val(name)
+            if value == None { binding = Val(name) }
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
     }
@@ -1405,7 +1405,7 @@ sema_derive_expand_field: fn(expansion: ^SemaDeriveExpansion, base: Expr, member
     // that value's literal.
     if sema_derive_static_value(expansion, base) == .Val(owner) {
         if sema_derive_struct_field(owner, member) == .Val(value) {
-            if sema_derive_literal_expr(value, span) == .Val(literal) -> return literal
+            if sema_derive_literal_expr(value, span) == .Val(literal) { return literal }
         }
     }
     // A pasted member `x.#{name}` splices its binding; any other member stays
@@ -1426,7 +1426,7 @@ sema_derive_expand_field: fn(expansion: ^SemaDeriveExpansion, base: Expr, member
 sema_derive_expand_stmts: fn(expansion: ^SemaDeriveExpansion, stmts: [Stmt]) -> [Stmt] Never! {
     ^out: [Stmt]{}
     loop stmt in stmts {
-        if expansion.failure != None -> return out
+        if expansion.failure != None { return out }
         sema_derive_expand_stmt_into(^expansion, stmt, ^out)
     }
     out
@@ -1434,12 +1434,12 @@ sema_derive_expand_stmts: fn(expansion: ^SemaDeriveExpansion, stmts: [Stmt]) -> 
 
 sema_derive_prep_if_selected: fn(expansion: ^SemaDeriveExpansion, cond: Expr, cond_span: Span) -> Bool Never! {
     expanded: sema_derive_expand_expr(^expansion, cond)
-    if expansion.failure != None -> return false
+    if expansion.failure != None { return false }
     value: sema_derive_static_value(expansion, expanded) ?? {
         sema_derive_fail(^expansion, sema_error("E0956", cond_span, "a `#if` condition in a derive template is not a known-time value", "derive template conditions compare reflected facts and literals already in the template scope", "compare reflected facts such as `T.$kind == \"enum\"` or `field.$type == T.reflect().name`"))
         return false
     }
-    if value == .Bool(selected) -> return selected
+    if value == .Bool(selected) { return selected }
     sema_derive_fail(^expansion, sema_error("E0989", cond_span, "a `#if` condition must be Bool, not another type", "the condition selects a branch at compile time — it must be true or false", "write a Bool known-time expression, like `#if flag {{ … }}`"))
     false
 }
@@ -1448,7 +1448,7 @@ sema_derive_expand_stmt_into: fn(expansion: ^SemaDeriveExpansion, stmt: Stmt, ou
     if stmt == {
         .ComptimeIf(cond, cond_span, then_body, else_body, _, _) -> {
             // Select first; only the chosen branch is ever expanded.
-            chosen: if sema_derive_prep_if_selected(^expansion, cond, cond_span) -> then_body else -> else_body ?? [Stmt]{}
+            chosen: if sema_derive_prep_if_selected(^expansion, cond, cond_span) { then_body } else { else_body ?? [Stmt]{} }
             loop inner in chosen {
                 if expansion.failure != None {
                     return
@@ -1495,23 +1495,23 @@ sema_derive_expand_loop_block: fn(expansion: ^SemaDeriveExpansion, body: [Stmt],
                 expansion.scope.push(NamedCtValue{name: var.copy(), value: value})
                 ^iteration: [Stmt]{}
                 loop inner in loop_body {
-                    if expansion.failure != None -> break
+                    if expansion.failure != None { break }
                     sema_derive_expand_stmt_into(^expansion, inner, ^iteration)
                 }
-                loop expansion.scope.len() > depth -> ^_: expansion.scope.pop()
+                loop expansion.scope.len() > depth { ^_: expansion.scope.pop() }
                 if expansion.failure != None {
                     return
                 }
                 if declares_local {
                     out.push(Stmt.ComptimeIf{cond: Expr.Bool{value: true, span: span, id: AST_NODE_GENERATED}, cond_span: span, then_body: iteration, else_body: None, span: span, selected_then: Val(true)})
                 } else {
-                    loop inner in iteration -> out.push(inner)
+                    loop inner in iteration { out.push(inner) }
                 }
             }
             return
         }
     }
-    loop inner in sema_derive_expand_stmts(^expansion, body) -> out.push(inner)
+    loop inner in sema_derive_expand_stmts(^expansion, body) { out.push(inner) }
 }
 
 // A reflected list, or a closed list of written type names as text bindings.
@@ -1533,11 +1533,11 @@ sema_derive_loop_values: fn(expansion: SemaDeriveExpansion, source: Expr) -> [Ct
                         }
                     }
                 }
-                if names.len() == elements.len() -> value = Val(CtValue.List{values: names})
+                if names.len() == elements.len() { value = Val(CtValue.List{values: names}) }
             }
         }
     }
-    if value == .Val(.List(values)) -> return Val(values)
+    if value == .Val(.List(values)) { return Val(values) }
     None
 }
 
@@ -1558,14 +1558,14 @@ sema_derive_expand_binding: fn(expansion: ^SemaDeriveExpansion, binding: Binding
 }
 
 sema_derive_expand_arms: fn(expansion: ^SemaDeriveExpansion, subject: Expr, arms: [SwitchArm]) -> [SwitchArm] Never! {
-    expanded: loop arm in arms -> {
+    expanded: [loop arm in arms {
         ^cond: sema_derive_expand_expr(^expansion, arm.cond)
         cond = sema_derive_coerce_enum_arm(expansion, cond, subject, sema_derive_cond_splices_variant(arm.cond))
         if cond == .PatternTest(test_subject, pattern, test_span, _) {
             cond = Expr.PatternTest{subject: test_subject.copy(), pattern: sema_derive_expand_pattern(^expansion, pattern, Val(test_subject)), span: test_span, id: AST_NODE_GENERATED}
         }
         SwitchArm{cond: cond, body: sema_derive_expand_stmts(^expansion, arm.body), span: arm.span, through: arm.through}
-    }
+    }]
     expanded
 }
 
@@ -1580,7 +1580,7 @@ sema_derive_expand_lvalue: fn(expansion: ^SemaDeriveExpansion, target: LValue) -
     if target == {
         .Index(base, index, span, kind) -> LValue.Index{base: sema_derive_expand_expr(^expansion, base), index: sema_derive_expand_expr(^expansion, index), span: span, kind: kind}
         // A pasted target member `out.#{name} = …` splices its binding like a read does.
-        .Field(base, field, span) -> LValue.Field{base: sema_derive_expand_expr(^expansion, base), field: if sema_derive_splice(field) && sema_derive_scope_index(expansion, field) != None -> sema_derive_expand_name(^expansion, field, span) else -> field, span: span}
+        .Field(base, field, span) -> LValue.Field{base: sema_derive_expand_expr(^expansion, base), field: if sema_derive_splice(field) && sema_derive_scope_index(expansion, field) != None { sema_derive_expand_name(^expansion, field, span) } else { field }, span: span}
         // copy: the assignment target is unchanged by expansion, but the derive template keeps it
         // for the next deriving declaration, so this expansion gets its own copy.
         .Local(_, _) -> target.copy()
@@ -1617,7 +1617,7 @@ sema_derive_expand_stmt: fn(expansion: ^SemaDeriveExpansion, stmt: Stmt) -> Stmt
         .Loop(body, span, arrow_body, label) -> Stmt.Loop{body: sema_derive_expand_stmts(^expansion, body), span: span, arrow_body: arrow_body, label: label.copy()}
         .CountedLoop(init, cond, step, body, span, arrow_body, label) -> {
             ^expanded_step: Stmt?{None}
-            if step == .Val(value) -> expanded_step = Val(sema_derive_expand_stmt(^expansion, value))
+            if step == .Val(value) { expanded_step = Val(sema_derive_expand_stmt(^expansion, value)) }
             Stmt.CountedLoop{init: sema_derive_expand_binding(^expansion, init), cond: sema_derive_expand_expr(^expansion, cond), step: expanded_step, body: sema_derive_expand_stmts(^expansion, body), span: span, arrow_body: arrow_body, label: label}
         }
         // copy: `audit` is a payload of read parameter `stmt`, which keeps the original; field `audit` of the new Stmt.Unsafe owns this one
@@ -1638,7 +1638,7 @@ sema_derive_expand_stmt: fn(expansion: ^SemaDeriveExpansion, stmt: Stmt) -> Stmt
         .ComptimeIf(cond, cond_span, then_body, else_body, span, selected_then) -> Stmt.ComptimeIf{cond: cond.copy(), cond_span: cond_span, then_body: sema_derive_expand_stmts(^expansion, then_body), else_body: sema_derive_expand_optional_body(^expansion, else_body), span: span, selected_then: selected_then}
         .ComptimeBlock(body, is_template_loop, span) -> Stmt.ComptimeBlock{body: sema_derive_expand_stmts(^expansion, body), is_template_loop: is_template_loop, span: span}
         .ContextBlock(fields, body, span) -> {
-            expanded: loop field in fields -> ContextField{name: field.name, value: sema_derive_expand_expr(^expansion, field.value), span: field.span}
+            expanded: [loop field in fields { ContextField{name: field.name, value: sema_derive_expand_expr(^expansion, field.value), span: field.span} }]
             Stmt.ContextBlock{fields: expanded, body: sema_derive_expand_stmts(^expansion, body), span: span}
         }
         .Live(body, span) -> Stmt.Live{body: sema_derive_expand_stmts(^expansion, body), span: span}
@@ -1672,7 +1672,7 @@ sema_derive_expand_markers: fn(expansion: ^SemaDeriveExpansion, markers: ^[Marke
 // A clause is rebuilt around its expanded condition and message, so neither
 // template expression is copied only to be replaced.
 sema_derive_expand_clauses: fn(expansion: ^SemaDeriveExpansion, clauses: [ContractClause]) -> [ContractClause] Never! {
-    loop clause in clauses -> ContractClause{cond: sema_derive_expand_expr(^expansion, clause.cond), message_expr: sema_derive_expand_expr(^expansion, clause.message_expr), message_span: clause.message_span, span: clause.span, required: clause.required}
+    [loop clause in clauses { ContractClause{cond: sema_derive_expand_expr(^expansion, clause.cond), message_expr: sema_derive_expand_expr(^expansion, clause.message_expr), message_span: clause.message_span, span: clause.span, required: clause.required} }]
 }
 
 sema_derive_expand_params: fn(expansion: ^SemaDeriveExpansion, params: ^[Param]) Never! {
@@ -1703,16 +1703,16 @@ sema_derive_expand_func: fn(expansion: ^SemaDeriveExpansion, function: Func) -> 
 }
 
 sema_derive_expand_funcs: fn(expansion: ^SemaDeriveExpansion, functions: [Func]) -> [Func] Never! {
-    expanded: loop function in functions -> sema_derive_expand_func(^expansion, function)
+    expanded: [loop function in functions { sema_derive_expand_func(^expansion, function) }]
     expanded
 }
 
 sema_derive_expand_named_types: fn(expansion: ^SemaDeriveExpansion, types: [NamedType]) -> [NamedType] Never! {
-    loop entry in types -> NamedType{name: entry.name, span: entry.span, ty: sema_derive_expand_type(^expansion, entry.ty)}
+    [loop entry in types { NamedType{name: entry.name, span: entry.span, ty: sema_derive_expand_type(^expansion, entry.ty)} }]
 }
 
 sema_derive_expand_impl_constants: fn(expansion: ^SemaDeriveExpansion, constants: [ImplConstValue]) -> [ImplConstValue] Never! {
-    loop constant in constants -> ImplConstValue{name: constant.name, name_span: constant.name_span, value: sema_derive_expand_expr(^expansion, constant.value), span: constant.span}
+    [loop constant in constants { ImplConstValue{name: constant.name, name_span: constant.name_span, value: sema_derive_expand_expr(^expansion, constant.value), span: constant.span} }]
 }
 
 sema_derive_expand_trait_blocks: fn(expansion: ^SemaDeriveExpansion, blocks: ^[TraitImplBlock]) Never! {
@@ -1736,7 +1736,7 @@ sema_derive_test_static_name: fn(name_expr: Expr?) -> String? Never! {
             if part == {
                 .Lit(piece) -> text = "{text}{piece}"
                 .Interp(value, format) -> {
-                    if format != None -> return None
+                    if format != None { return None }
                     if value == {
                         .Int(number, _, _, _, _) -> text = "{text}{number}"
                         .Bool(flag, _, _) -> text = "{text}{flag}"
@@ -1816,7 +1816,7 @@ sema_derive_expand_item: fn(expansion: ^SemaDeriveExpansion, item: Item) -> Item
                     .Unit -> VariantPayload.Unit
                     .Single(ty, span) -> VariantPayload.Single{ty: sema_derive_expand_type(^expansion, ty), span: span}
                     .Named(fields) -> {
-                        expanded_fields: loop field in fields -> VariantField{name: sema_derive_expand_name(^expansion, field.name, field.name_span), name_span: field.name_span, ty: sema_derive_expand_type(^expansion, field.ty), ty_span: field.ty_span}
+                        expanded_fields: [loop field in fields { VariantField{name: sema_derive_expand_name(^expansion, field.name, field.name_span), name_span: field.name_span, ty: sema_derive_expand_type(^expansion, field.ty), ty_span: field.ty_span} }]
                         VariantPayload.Named{fields: expanded_fields}
                     }
                 }
@@ -1843,7 +1843,7 @@ sema_derive_expand_body: fn(expansion: ^SemaDeriveExpansion, body: [DeriveBodyIt
         if expansion.failure != None {
             return
         }
-        if expansion.origin != None -> sema_derive_debug_stop(expansion, body_item)
+        if expansion.origin != None { sema_derive_debug_stop(expansion, body_item) }
         if body_item == {
             .Stmt(stmt) -> {
                 if stmt == .Val(binding) {
@@ -1883,20 +1883,20 @@ sema_derive_expand_body: fn(expansion: ^SemaDeriveExpansion, body: [DeriveBodyIt
                 loop value in values {
                     expansion.scope.push(NamedCtValue{name: var.copy(), value: value})
                     sema_derive_expand_body(^expansion, loop_body, ^out)
-                    loop expansion.scope.len() > depth -> ^_: expansion.scope.pop()
+                    loop expansion.scope.len() > depth { ^_: expansion.scope.pop() }
                     if expansion.failure != None {
                         return
                     }
                 }
             }
             .If(cond, cond_span, then_body, else_body, _) -> {
-                chosen: if sema_derive_prep_if_selected(^expansion, cond, cond_span) -> then_body else -> else_body ?? [DeriveBodyItem]{}
+                chosen: if sema_derive_prep_if_selected(^expansion, cond, cond_span) { then_body } else { else_body ?? [DeriveBodyItem]{} }
                 if expansion.failure != None {
                     return
                 }
                 depth: expansion.scope.len()
                 sema_derive_expand_body(^expansion, chosen, ^out)
-                loop expansion.scope.len() > depth -> ^_: expansion.scope.pop()
+                loop expansion.scope.len() > depth { ^_: expansion.scope.pop() }
             }
         }
     }
@@ -1926,9 +1926,9 @@ sema_derive_debug_stop: fn(expansion: SemaDeriveExpansion, body_item: DeriveBody
     ^locals: [BuildDebugLocal]{}
     loop index in 0..<expansion.scope.len() {
         bound: expansion.scope[expansion.scope.len() - 1 - index]
-        if sema_derive_debug_shown(locals, bound.name) -> skip
+        if sema_derive_debug_shown(locals, bound.name) { skip }
         ^text: ast_comptime_value_debug(bound.value)
-        if text.len() > 200 -> text = "{text.slice(0, 200)}..."
+        if text.len() > 200 { text = "{text.slice(0, 200)}..." }
         locals.push(BuildDebugLocal{name: bound.name.copy(), text: text})
     }
     locals.reverse()
@@ -1939,7 +1939,7 @@ sema_derive_debug_stop: fn(expansion: SemaDeriveExpansion, body_item: DeriveBody
 // hides an outer one of the same name.
 sema_derive_debug_shown: fn(locals: [BuildDebugLocal], name: String) -> Bool Never! {
     loop local in locals {
-        if local.name == name -> return true
+        if local.name == name { return true }
     }
     false
 }
@@ -1950,7 +1950,7 @@ sema_derive_binding_failure: fn(expansion: SemaDeriveExpansion, span: Span, init
     if init == .Index(base, index, _, _, _) {
         ^field: sema_derive_layout_selector(index)
         if index == .EnumLit(_, variant, _, args, _, _, _) {
-            if args.len() == 0 -> field = Val(sema_derive_bare(variant))
+            if args.len() == 0 { field = Val(sema_derive_bare(variant)) }
         }
         if field == .Val(name) {
             if sema_derive_static_value(expansion, base) == .Val(owner) {
@@ -1983,10 +1983,10 @@ sema_derive_unsupported: fn(span: Span, what: String) -> Diagnostic Never! {
 sema_derive_exec_stmts: fn(expansion: ^SemaDeriveExpansion, stmts: [Stmt]) Never! {
     depth: expansion.scope.len()
     loop stmt in stmts {
-        if expansion.failure != None -> break
+        if expansion.failure != None { break }
         sema_derive_exec_stmt(^expansion, stmt)
     }
-    loop expansion.scope.len() > depth -> ^_: expansion.scope.pop()
+    loop expansion.scope.len() > depth { ^_: expansion.scope.pop() }
 }
 
 sema_derive_exec_stmt: fn(expansion: ^SemaDeriveExpansion, stmt: Stmt) Never! {
@@ -1996,7 +1996,7 @@ sema_derive_exec_stmt: fn(expansion: ^SemaDeriveExpansion, stmt: Stmt) Never! {
         // subject): the first arm whose known-time condition holds runs.
         .Switch(subject, arms, else_body, span) -> {
             ^subjectless: false
-            if subject == .Bool(value, _, _) -> subjectless = value
+            if subject == .Bool(value, _, _) { subjectless = value }
             if !subjectless {
                 sema_derive_fail(^expansion, sema_derive_unsupported(span, "a template arm table with a subject"))
                 return
@@ -2007,7 +2007,7 @@ sema_derive_exec_stmt: fn(expansion: ^SemaDeriveExpansion, stmt: Stmt) Never! {
                     return
                 }
                 ^taken: false
-                if selected == .Bool(flag) -> taken = flag else {
+                if selected == .Bool(flag) { taken = flag } else {
                     sema_derive_fail(^expansion, sema_derive_unsupported(expr_span(arm.cond), "a template `if` condition that is not a Bool"))
                     return
                 }
@@ -2016,7 +2016,7 @@ sema_derive_exec_stmt: fn(expansion: ^SemaDeriveExpansion, stmt: Stmt) Never! {
                     return
                 }
             }
-            if else_body == .Val(body) -> sema_derive_exec_stmts(^expansion, body)
+            if else_body == .Val(body) { sema_derive_exec_stmts(^expansion, body) }
         }
         .Val(binding) -> {
             value: sema_derive_static_value(expansion, binding.init) ?? {
@@ -2043,18 +2043,18 @@ sema_derive_exec_expr: fn(expansion: ^SemaDeriveExpansion, expression: Expr) Nev
                 depth: expansion.scope.len()
                 if taken {
                     sema_derive_exec_stmts(^expansion, then_body)
-                    if expansion.failure == None -> sema_derive_exec_expr(^expansion, then_value)
+                    if expansion.failure == None { sema_derive_exec_expr(^expansion, then_value) }
                 } else {
                     sema_derive_exec_stmts(^expansion, else_body)
-                    if expansion.failure == None -> sema_derive_exec_expr(^expansion, else_value)
+                    if expansion.failure == None { sema_derive_exec_expr(^expansion, else_value) }
                 }
-                loop expansion.scope.len() > depth -> ^_: expansion.scope.pop()
+                loop expansion.scope.len() > depth { ^_: expansion.scope.pop() }
                 return
             }
             sema_derive_fail(^expansion, sema_derive_unsupported(expr_span(cond), "a template `if` condition that is not a Bool"))
         }
         .Call(call, _) -> {
-            if call.name == "reject" -> sema_derive_reject(^expansion, call.args, call.name_span) else {
+            if call.name == "reject" { sema_derive_reject(^expansion, call.args, call.name_span) } else {
                 sema_derive_exec_value(^expansion, expression)
             }
         }
@@ -2082,8 +2082,8 @@ sema_derive_exec_value: fn(expansion: ^SemaDeriveExpansion, expression: Expr) Ne
 sema_derive_reject: fn(expansion: ^SemaDeriveExpansion, args: [CallArg], span: Span) Never! {
     ^shaped: (args.len() == 1 || args.len() == 2) && args[0].label == None && !args[0].spread
     if shaped && args.len() == 2 {
-        placed: if args[1].label == .Val(label) -> label.name == "at" else -> false
-        if args[1].spread || !placed -> shaped = false
+        placed: if args[1].label == .Val(label) { label.name == "at" } else { false }
+        if args[1].spread || !placed { shaped = false }
     }
     if !shaped {
         sema_derive_fail(^expansion, sema_derive_unsupported(span, "`reject` with anything but one diagnostic value and, optionally, `at:` a reflected part"))
@@ -2100,7 +2100,7 @@ sema_derive_reject: fn(expansion: ^SemaDeriveExpansion, args: [CallArg], span: S
             return
         }
     }
-    value_type: if value == .Struct(name, _) -> name else -> sema_derive_value_type_name(value)
+    value_type: if value == .Struct(name, _) { name } else { sema_derive_value_type_name(value) }
     report: sema_derive_report(expansion, value_type) ?? {
         sema_derive_fail(^expansion, sema_error("E0905", expr_span(args[0].expr), "`{value_type}` does not implement `Diagnostic`", "`reject` raises a diagnostic value; its type's `Diagnostic` impl gives the code and the texts", "reject with a value whose type has an `impl {value_type}.Diagnostic`"))
         return
@@ -2127,16 +2127,16 @@ sema_derive_report_diagnostic: fn(report: SemaDeriveReport, site: Span, texts: [
     loop constant in report.definition.constants {
         known: sema_derive_static_value(SemaDeriveExpansion{scope: [NamedCtValue]{}, failure: None}, constant.value)
         if constant.name == "code" {
-            if known == .Val(.Str(text)) -> code = text
-            if known == .Val(.Present(.Str(text))) -> code = text
+            if known == .Val(.Str(text)) { code = text }
+            if known == .Val(.Present(.Str(text))) { code = text }
         }
         if constant.name == "severity" {
             if known == .Val(.Enum(_, variant, _)) {
-                if variant == "Warning" || variant == "Lint" -> severity = DIAGNOSTIC_LINT
+                if variant == "Warning" || variant == "Lint" { severity = DIAGNOSTIC_LINT }
             }
         }
     }
-    if diagnostic_registry_row(code) != None -> return diagnostic_from_registry(code, Val(site), texts[0], texts[1], texts[2])
+    if diagnostic_registry_row(code) != None { return diagnostic_from_registry(code, Val(site), texts[0], texts[1], texts[2]) }
     Diagnostic{severity: severity, code: code, span: Val(site), what: diagnostic_sentence_case_line(texts[0]), why: diagnostic_sentence_case_line(texts[1]), fix: diagnostic_sentence_case_line(texts[2])}
 }
 
@@ -2165,13 +2165,13 @@ sema_derive_report: fn(expansion: SemaDeriveExpansion, value_type: String) -> Se
 // A `Diagnostic` text method: one string literal whose holes read `self` fields.
 sema_derive_report_text: fn(definition: ImplDef, name: String, value: CtValue) -> String? Never! {
     loop method in definition.methods {
-        if method.name != name -> skip
-        if method.body.len() != 1 -> return None
+        if method.name != name { skip }
+        if method.body.len() != 1 { return None }
         if method.body[0] == .Expr(literal) {
             if literal == .Str(_, _, _) {
                 scope: [NamedCtValue]{NamedCtValue{name: "self", value: value}}
                 known: sema_derive_static_value(SemaDeriveExpansion{scope: scope, failure: None}, literal) ?? return None
-                if known == .Str(text) -> return Val(text)
+                if known == .Str(text) { return Val(text) }
             }
         }
         return None
@@ -2192,7 +2192,7 @@ sema_derive_expand_provider_body: fn(body: [DeriveBodyItem], type_info: CtValue,
 // `reserved_pastes` is false for a package's rule (sema_derive_paste_refused).
 sema_derive_expand_rule_body: fn(body: [DeriveBodyItem], type_param: String, type_info: CtValue, receiver: CtValue?, reports: [SemaDeriveReport], site: Span?, definition_module: String, diagnostics: ^[Diagnostic], origin: SemaTemplateOrigin?{None}, reserved_pastes: Bool{true}) -> [Item]? {
     ^scope: [NamedCtValue]{}
-    if receiver == .Val(value) -> scope.push(NamedCtValue{name: "self", value: value})
+    if receiver == .Val(value) { scope.push(NamedCtValue{name: "self", value: value}) }
     if sema_derive_struct_field(type_info, "name") == .Val(.Str(name)) {
         scope.push(NamedCtValue{name: "name", value: CtValue.Str{value: name}})
     }
@@ -2228,17 +2228,17 @@ sema_derive_expand_scoped: fn(body: [DeriveBodyItem], scope: [NamedCtValue], rep
 sema_author_facing_diagnostics: fn(anchor: Span, generated: [Diagnostic], diagnostics: ^[Diagnostic]) {
     ^kept: [Diagnostic]{}
     loop diagnostic in generated {
-        if diagnostic.severity != DIAGNOSTIC_ERROR -> skip
+        if diagnostic.severity != DIAGNOSTIC_ERROR { skip }
         if kept.len() > 0 {
             previous: kept[kept.len() - 1]
-            if previous.code == diagnostic.code && previous.what == diagnostic.what -> skip
+            if previous.code == diagnostic.code && previous.what == diagnostic.what { skip }
         }
         ^anchored: diagnostic
         anchored.span = Val(anchor)
         anchored.labels = [DiagnosticLabel]{}
         kept.push(anchored)
     }
-    loop diagnostic in kept -> diagnostics.push(diagnostic)
+    loop diagnostic in kept { diagnostics.push(diagnostic) }
 }
 
 // ---------------------------------------------------------------------------
@@ -2256,14 +2256,14 @@ sema_derive_builtin_providers: fn() -> [MarkerDecl] SemaPreludeTextError! {
     }
     ^providers: [MarkerDecl]{}
     loop item in parsed.program.items {
-        if item == .MarkerDecl(provider) && provider.body != None -> providers.push(provider)
+        if item == .MarkerDecl(provider) && provider.body != None { providers.push(provider) }
     }
     Ok(providers)
 }
 
 sema_derive_provider: fn(providers: [MarkerDecl], trait_name: String) -> MarkerDecl? {
     loop provider in providers {
-        if provider.name == trait_name -> return Val(provider)
+        if provider.name == trait_name { return Val(provider) }
     }
     None
 }
@@ -2333,14 +2333,14 @@ sema_derive_type_info: fn(name: String, kind: String, fields: [CtValue], cases: 
 }
 
 sema_derive_struct_type_info: fn(definition: StructDef, table: Interner, types: ^[InternerDelta]) -> CtValue {
-    fields: loop field_index in 0..<definition.fields.len() -> {
-        if definition.fields[field_index].computed != None -> skip
+    fields: [loop field_index in 0..<definition.fields.len() {
+        if definition.fields[field_index].computed != None { skip }
         ^default: Span?{None}
         if definition.fields[field_index].default == .Val(expression) {
             default = Val(expr_source_span(expression))
         }
         sema_derive_field_info(definition.fields[field_index].name, definition.fields[field_index].ty, definition.fields[field_index].is_pub, default, table, ^types)
-    }
+    }]
     sema_derive_type_info(definition.name, "Struct", fields, [CtValue]{}, [CtValue]{}, None, table, ^types)
 }
 
@@ -2359,7 +2359,7 @@ sema_derive_enum_type_info: fn(definition: EnumDef, table: Interner, types: ^[In
     ^shared_fields: [CtValue]{}
     loop field in definition.fields {
         ^default_span: Span?{None}
-        if field.default == .Val(expression) -> default_span = Val(expr_source_span(expression))
+        if field.default == .Val(expression) { default_span = Val(expr_source_span(expression)) }
         shared_fields.push(sema_derive_field_info(field.name, field.ty, field.is_pub, default_span, table, ^types))
     }
     ^cases: [CtValue]{}
@@ -2368,11 +2368,11 @@ sema_derive_enum_type_info: fn(definition: EnumDef, table: Interner, types: ^[In
             .Unit -> CtValue.Enum{type_name: "CasePayload", variant: "Unit", args: [CtEnumArg]{}}
             .Single(payload_type, _) -> CtValue.Enum{type_name: "CasePayload", variant: "Single", args: [CtEnumArg]{CtEnumArg{label: None, value: sema_derive_type_id([SemaTypeIDHead]{}, payload_type, table, ^types)}}}
             .Named(named) -> {
-                fields: loop field in named -> sema_derive_field_info(field.name, field.ty, definition.is_pub, None, table, ^types)
+                fields: [loop field in named { sema_derive_field_info(field.name, field.ty, definition.is_pub, None, table, ^types) }]
                 CtValue.Enum{type_name: "CasePayload", variant: "Named", args: [CtEnumArg]{CtEnumArg{label: None, value: CtValue.List{values: fields}}}}
             }
         }
-        leaf: if variant.name.cut_last(".") == .Val(parts) -> parts.after else -> variant.name
+        leaf: if variant.name.cut_last(".") == .Val(parts) { parts.after } else { variant.name }
         cases.push(
             sema_derive_ct_struct(
                 "CaseInfo",
@@ -2398,7 +2398,7 @@ sema_derive_replace_provider_type: fn(ty: Type, type_param: String, owner_type: 
         // copy: the replaced type is a new owned Type. `owner_type` is reused for every matching
         // node of this provider type, and an unmatched `ty` stays in the provider signature, which
         // the caller keeps.
-        .Named(name) -> if name == type_param -> owner_type.copy() else -> ty.copy()
+        .Named(name) -> if name == type_param { owner_type.copy() } else { ty.copy() }
         .List(inner) -> Type.List{element: sema_derive_replace_provider_type(inner, type_param, owner_type)}
         .Case(name, payload) -> Type.Case{name: name, payload: sema_derive_replace_provider_type(payload, type_param, owner_type)}
         .Shared(inner) -> Type.Shared{inner: sema_derive_replace_provider_type(inner, type_param, owner_type)}
@@ -2414,19 +2414,19 @@ sema_derive_replace_provider_type: fn(ty: Type, type_param: String, owner_type: 
         .Map(key, key_span, value) -> Type.Map{key: sema_derive_replace_provider_type(key, type_param, owner_type), key_span: key_span.copy(), value: sema_derive_replace_provider_type(value, type_param, owner_type)}
         .Result(ok, err) -> Type.Result{ok: sema_derive_replace_provider_type(ok, type_param, owner_type), err: sema_derive_replace_provider_type(err, type_param, owner_type)}
         .Fn(params, ret, effect_bound, param_contract, call_metadata, return_view_provenance) -> {
-            replaced: loop param in params -> sema_derive_replace_provider_type(param, type_param, owner_type)
+            replaced: [loop param in params { sema_derive_replace_provider_type(param, type_param, owner_type) }]
             Type.Fn{params: replaced, ret: ret.map(fn(value) { sema_derive_replace_provider_type(value, type_param, owner_type) }), effect_bound: effect_bound, param_contract: param_contract, call_metadata: call_metadata, return_view_provenance: return_view_provenance}
         }
         .Apply(name, args) -> {
-            replaced: loop arg in args -> sema_derive_replace_provider_type(arg, type_param, owner_type)
+            replaced: [loop arg in args { sema_derive_replace_provider_type(arg, type_param, owner_type) }]
             Type.Apply{name: name, args: replaced}
         }
         .Union(members) -> {
-            replaced: loop member in members -> sema_derive_replace_provider_type(member, type_param, owner_type)
+            replaced: [loop member in members { sema_derive_replace_provider_type(member, type_param, owner_type) }]
             Type.Union{members: replaced}
         }
         .Tuple(fields) -> {
-            replaced: loop field in fields -> TypeTupleField{name: field.name, ty: sema_derive_replace_provider_type(field.ty, type_param, owner_type)}
+            replaced: [loop field in fields { TypeTupleField{name: field.name, ty: sema_derive_replace_provider_type(field.ty, type_param, owner_type)} }]
             Type.Tuple{fields: replaced}
         }
         // copy: other type kinds are unchanged, but `ty` stays in the provider signature (the
@@ -2436,8 +2436,8 @@ sema_derive_replace_provider_type: fn(ty: Type, type_param: String, owner_type: 
 }
 
 sema_derive_owner_type: fn(name: String, type_params: [TypeParam]) -> Type {
-    if type_params.len() == 0 -> return Type.Named{name: name}
-    args: loop param in type_params -> Type.Named{name: param.name}
+    if type_params.len() == 0 { return Type.Named{name: name} }
+    args: [loop param in type_params { Type.Named{name: param.name} }]
     Type.Apply{name: name, args: args}
 }
 
@@ -2479,13 +2479,13 @@ sema_derive_expand_builtin_provider: fn(providers: [MarkerDecl], trait_name: Str
             }
         }
     }
-    if methods.len() == 0 -> return None
+    if methods.len() == 0 { return None }
     Val(TraitImplBlock{trait_name: trait_name, trait_span: target_span, operator_rhs: None, operator_marker: None, methods: methods, compiler_generated: true, assoc_type_impls: [NamedType]{}, constants: [ImplConstValue]{}})
 }
 
 sema_derive_has_name: fn(derives: [NamedSpan], name: String) -> Bool {
     loop entry in derives {
-        if entry.name == name -> return true
+        if entry.name == name { return true }
     }
     false
 }
@@ -2578,14 +2578,14 @@ sema_derive_index_pair: fn(index: ^SemaDeriveItemIndex, type_name_value: String,
 
 sema_derive_index_nominal: fn(index: ^SemaDeriveItemIndex, name: String, position: Int) Never! {
     id: sema_derive_index_id(^index, name)
-    if index.nominal_rows[id] < 0 -> index.nominal_rows[id] = position
+    if index.nominal_rows[id] < 0 { index.nominal_rows[id] = position }
 }
 
 // The position of the first struct, enum, or distinct `index` declares as
 // `name`.
 sema_derive_nominal_row: fn(index: SemaDeriveItemIndex, name: String) -> Int? Never! {
     row: index.nominal_rows[sema_derive_index_find(index, name)]
-    if row < 0 -> return None
+    if row < 0 { return None }
     Val(row)
 }
 
@@ -2613,8 +2613,8 @@ sema_derive_index_codec_methods: fn(index: ^SemaDeriveItemIndex, type_name_value
 // item, or a derived inline block).
 sema_derive_impl_flags: fn(existing: Int, generated: Bool) -> Int Never! {
     flags: existing
-    bit: if generated -> 2 else -> 1
-    if flags == 3 || flags == bit -> return flags
+    bit: if generated { 2 } else { 1 }
+    if flags == 3 || flags == bit { return flags }
     flags + bit
 }
 
@@ -2673,13 +2673,13 @@ sema_codec_names_has: fn(codecs: SemaCodecNames, trait_name: String, leaf: Strin
 sema_derive_candidate: fn(readiness: SemaDeriveReadiness, name: String) -> Int? Never! {
     found: name_find(readiness.candidate_names, name) ?? return None
     node: readiness.candidate_nodes[name_index(found)]
-    if node < 0 -> return None
+    if node < 0 { return None }
     Val(node)
 }
 
 sema_derive_candidate_add: fn(readiness: ^SemaDeriveReadiness, name: String, node: Int) Never! {
     id: name_index(name_intern(^readiness.candidate_names, name))
-    if id == readiness.candidate_nodes.len() -> readiness.candidate_nodes.push(node) else {
+    if id == readiness.candidate_nodes.len() { readiness.candidate_nodes.push(node) } else {
         readiness.candidate_nodes[id] = node
     }
 }
@@ -2704,7 +2704,7 @@ sema_derive_builtin_supports: fn(name: String, trait_name: String) -> Bool {
     if name == "DateTime" || name == "LocalDate" || name == "LocalTime" || name == "Duration" || name == "Instant" || name == "ZonedDateTime" {
         return true
     }
-    if trait_name == "Comparable" -> return name == "Decimal"
+    if trait_name == "Comparable" { return name == "Decimal" }
     name == "Range" || name == "TLSVersion" || name == "EncodingErrorKind" || name == "EncodingFormat" || name == "EncodingCause" || name == "EncodingError" || name == "EncodingLimits" || name == "DataError" || name == "DataErrorKind" || name == "DataLimits" || name == "ComputeError"
 }
 
@@ -2719,7 +2719,7 @@ sema_derive_implements: fn(readiness: ^SemaDeriveReadiness, items: [Item], name:
         readiness.relied_on.push(node)
         return true
     }
-    if sema_derive_builtin_supports(name, readiness.trait_name) -> return true
+    if sema_derive_builtin_supports(name, readiness.trait_name) { return true }
     if sema_derive_has_trait_impl(readiness.indexes[readiness.module], name, readiness.trait_name) {
         return true
     }
@@ -2736,7 +2736,7 @@ sema_derive_implements: fn(readiness: ^SemaDeriveReadiness, items: [Item], name:
 // candidate of that name (`global`), else the codec the other modules give it.
 // No other capability reaches across modules.
 sema_derive_foreign_ready: fn(readiness: ^SemaDeriveReadiness, name: String) -> Bool {
-    if !owned_trait_codec(readiness.trait_name) -> return false
+    if !owned_trait_codec(readiness.trait_name) { return false }
     leaf: sema_serde_named_leaf(name)
     if readiness.global && sema_derive_candidate(readiness, leaf) == .Val(node) {
         readiness.relied_on.push(node)
@@ -2752,7 +2752,7 @@ sema_derive_native_ordering_ready: fn(ty: Type) -> Bool {
         .Result(ok, err) -> sema_derive_native_ordering_ready(ok) && sema_derive_native_ordering_ready(err)
         .Tuple(fields) -> {
             loop field in fields {
-                if !sema_derive_native_ordering_ready(field.ty) -> return false
+                if !sema_derive_native_ordering_ready(field.ty) { return false }
             }
             true
         }
@@ -2767,38 +2767,38 @@ sema_derive_type_ready: fn(readiness: ^SemaDeriveReadiness, items: [Item], ty: T
     // carrier, a compile-time measure, or a map keyed by anything but `String`.
     codec: owned_trait_codec(readiness.trait_name)
     if ty == {
-        .List(inner) | .Option(inner) | .FixedList(inner, _) -> if comparable -> sema_derive_native_ordering_ready(ty) else -> sema_derive_type_ready(^readiness, items, inner, type_params)
+        .List(inner) | .Option(inner) | .FixedList(inner, _) -> if comparable { sema_derive_native_ordering_ready(ty) } else { sema_derive_type_ready(^readiness, items, inner, type_params) }
         .Result(ok, err) -> {
-            if codec -> return false
-            if comparable -> sema_derive_native_ordering_ready(ty) else -> sema_derive_type_ready(^readiness, items, ok, type_params) && sema_derive_type_ready(^readiness, items, err, type_params)
+            if codec { return false }
+            if comparable { sema_derive_native_ordering_ready(ty) } else { sema_derive_type_ready(^readiness, items, ok, type_params) && sema_derive_type_ready(^readiness, items, err, type_params) }
         }
         .Map(key, _, value) -> !comparable && (!codec || key == Type.String) && sema_derive_type_ready(^readiness, items, key, type_params) && sema_derive_type_ready(^readiness, items, value, type_params)
         .Tuple(fields) -> {
-            if codec -> return false
-            if comparable -> return sema_derive_native_ordering_ready(ty)
+            if codec { return false }
+            if comparable { return sema_derive_native_ordering_ready(ty) }
             loop field in fields {
-                if !sema_derive_type_ready(^readiness, items, field.ty, type_params) -> return false
+                if !sema_derive_type_ready(^readiness, items, field.ty, type_params) { return false }
             }
             true
         }
         .Union(members) -> {
-            if comparable -> return sema_derive_native_ordering_ready(ty)
+            if comparable { return sema_derive_native_ordering_ready(ty) }
             loop member in members {
-                if !sema_derive_type_ready(^readiness, items, member, type_params) -> return false
+                if !sema_derive_type_ready(^readiness, items, member, type_params) { return false }
             }
             true
         }
         .Apply(name, args) -> {
-            if comparable -> return false
-            if !sema_derive_implements(^readiness, items, name) -> return false
+            if comparable { return false }
+            if !sema_derive_implements(^readiness, items, name) { return false }
             loop arg in args {
-                if !sema_derive_type_ready(^readiness, items, arg, type_params) -> return false
+                if !sema_derive_type_ready(^readiness, items, arg, type_params) { return false }
             }
             true
         }
         .Tagged(_, inner) | .Case(_, inner) -> {
-            if codec -> return false
-            if comparable -> sema_derive_native_ordering_ready(ty) else -> sema_derive_type_ready(^readiness, items, inner, type_params)
+            if codec { return false }
+            if comparable { sema_derive_native_ordering_ready(ty) } else { sema_derive_type_ready(^readiness, items, inner, type_params) }
         }
         .InlineRange(inner, _, _) -> sema_derive_type_ready(^readiness, items, inner, type_params)
         .Quantity(inner, _) -> !codec && sema_derive_type_ready(^readiness, items, inner, type_params)
@@ -2806,7 +2806,7 @@ sema_derive_type_ready: fn(readiness: ^SemaDeriveReadiness, items: [Item], ty: T
             // A wire-reaching type parameter gains the codec bound on the
             // generated impl (S55), so it never blocks a codec.
             loop param in type_params {
-                if param.name == name -> return codec || param.bounds.contains(readiness.trait_name)
+                if param.name == name { return codec || param.bounds.contains(readiness.trait_name) }
             }
             sema_derive_implements(^readiness, items, name)
         }
@@ -2821,7 +2821,7 @@ sema_derive_fields_ready: fn(readiness: ^SemaDeriveReadiness, items: [Item], ite
     if item == {
         .Struct(definition) -> {
             loop field in definition.fields {
-                if field.computed != None -> skip
+                if field.computed != None { skip }
                 if !sema_derive_type_ready(^readiness, items, field.ty, definition.type_params) {
                     return false
                 }
@@ -2870,7 +2870,7 @@ sema_derive_fields_ready: fn(readiness: ^SemaDeriveReadiness, items: [Item], ite
 sema_derive_auto_selected: fn(items: [Item], index: SemaDeriveItemIndex, trait_name: String, foreign: SemaCodecNames) -> NameTable {
     ^readiness: SemaDeriveReadiness{indexes: [SemaDeriveItemIndex]{index}, module: 0, trait_name: trait_name, candidate_names: name_table_sized(items.len() + 1), candidate_nodes: [Int]{-1}, relied_on: [Int]{}, foreign: foreign, global: false}
     ^names: [String]{}
-    nodes: loop item in items -> {
+    nodes: [loop item in items {
         ^name: ""
         ^requested: false
         if item == {
@@ -2883,7 +2883,7 @@ sema_derive_auto_selected: fn(items: [Item], index: SemaDeriveItemIndex, trait_n
                 requested = sema_type_metadata_enum_auto_ok(definition) && (owned_trait_requested(definition.type_markers, trait_name) ?? definition.auto_derive_default)
             }
             .Distinct(definition) -> {
-                if !owned_trait_codec(trait_name) -> skip
+                if !owned_trait_codec(trait_name) { skip }
                 name = definition.name
                 requested = owned_trait_requested(definition.type_markers, trait_name) ?? definition.auto_derive_default
             }
@@ -2897,7 +2897,7 @@ sema_derive_auto_selected: fn(items: [Item], index: SemaDeriveItemIndex, trait_n
         sema_derive_candidate_add(^readiness, name, names.len())
         names.push(name)
         item.copy()
-    }
+    }]
     ^failed: [Bool]{}
     ^dependents: [[Int]]{}
     loop _ in names {
@@ -2908,14 +2908,14 @@ sema_derive_auto_selected: fn(items: [Item], index: SemaDeriveItemIndex, trait_n
         readiness.relied_on = [Int]{}
         if sema_derive_fields_ready(^readiness, items, item) {
             loop dependency in readiness.relied_on {
-                if dependency != node -> dependents[dependency].push(node)
+                if dependency != node { dependents[dependency].push(node) }
             }
         } else { failed[node] = true }
     }
     sema_derive_fail_dependents(^failed, dependents)
     ^selected: name_table_sized(names.len() + 1)
     loop (node, name) in names {
-        if !failed[node] -> ^_: name_intern(^selected, name)
+        if !failed[node] { ^_: name_intern(^selected, name) }
     }
     selected
 }
@@ -2924,7 +2924,7 @@ sema_derive_auto_selected: fn(items: [Item], index: SemaDeriveItemIndex, trait_n
 sema_derive_fail_dependents: fn(failed: ^[Bool], dependents: [[Int]]) {
     ^pending: [Int]{}
     loop (node, is_failed) in failed {
-        if is_failed -> pending.push(node)
+        if is_failed { pending.push(node) }
     }
     loop pending.len() > 0 {
         node: pending.pop() ?? break
@@ -2957,7 +2957,7 @@ sema_derive_foreign_scan_range: fn(inputs: [SemaRegistrationModuleInput], from: 
     loop index in from..<to {
         indexes.push(sema_derive_item_index(inputs[index].program.items))
         ^names: [String]{}
-        loop item in inputs[index].program.items -> sema_derive_held_type_names(item, ^names)
+        loop item in inputs[index].program.items { sema_derive_held_type_names(item, ^names) }
         held_names.push(names.move())
     }
     SemaDeriveForeignScan{indexes: indexes.move(), held_names: held_names.move()}
@@ -2997,8 +2997,8 @@ sema_derive_foreign_codecs: fn(inputs: [SemaRegistrationModuleInput], threads: C
     ^readiness: SemaDeriveReadiness{indexes: indexes.move(), module: 0, trait_name: "", candidate_names: name_table_sized(4), candidate_nodes: [Int]{-1}, relied_on: [Int]{}, foreign: SemaCodecNames{}, global: true}
     ^ready: SemaCodecNames{names: name_table_sized(inputs.len() * 4 + 4)}
     codecs: [String]{"Encode", "Decode"}
-    loop trait_name in codecs -> sema_derive_codec_ready(^readiness, inputs, trait_name, ^ready)
-    tables: loop names in held_names -> {
+    loop trait_name in codecs { sema_derive_codec_ready(^readiness, inputs, trait_name, ^ready) }
+    tables: [loop names in held_names {
         ^table: SemaCodecNames{names: name_table_sized(names.len() + 3)}
         loop name in names {
             loop trait_name in codecs {
@@ -3008,7 +3008,7 @@ sema_derive_foreign_codecs: fn(inputs: [SemaRegistrationModuleInput], threads: C
             }
         }
         table.move()
-    }
+    }]
     tables
 }
 
@@ -3074,7 +3074,7 @@ sema_derive_codec_ready: fn(readiness: ^SemaDeriveReadiness, inputs: [SemaRegist
             node_positions.push(position)
         }
     }
-    loop leaf in written -> sema_codec_names_add(^readiness.foreign, trait_name, leaf)
+    loop leaf in written { sema_codec_names_add(^readiness.foreign, trait_name, leaf) }
     ^failed: [Bool]{}
     ^dependents: [[Int]]{}
     loop _ in names {
@@ -3086,15 +3086,15 @@ sema_derive_codec_ready: fn(readiness: ^SemaDeriveReadiness, inputs: [SemaRegist
         readiness.relied_on = [Int]{}
         if sema_derive_fields_ready(^readiness, inputs[module_index].program.items, inputs[module_index].program.items[node_positions[node]]) {
             loop dependency in readiness.relied_on {
-                if dependency != node -> dependents[dependency].push(node)
+                if dependency != node { dependents[dependency].push(node) }
             }
         } else { failed[node] = true }
     }
     sema_derive_fail_dependents(^failed, dependents)
     loop (node, name) in names {
-        if !failed[node] -> sema_codec_names_add(^ready, trait_name, name)
+        if !failed[node] { sema_codec_names_add(^ready, trait_name, name) }
     }
-    loop leaf in written -> sema_codec_names_add(^ready, trait_name, leaf)
+    loop leaf in written { sema_codec_names_add(^ready, trait_name, leaf) }
 }
 
 // The nominal leaf names a declaration's stored fields, variant payloads,
@@ -3103,7 +3103,7 @@ sema_derive_held_type_names: fn(item: Item, names: ^[String]) Never! {
     if item == {
         .Struct(definition) -> {
             loop field in definition.fields {
-                if field.computed == None -> sema_codec_type_names(field.ty, ^names)
+                if field.computed == None { sema_codec_type_names(field.ty, ^names) }
             }
         }
         .Enum(definition) -> {
@@ -3112,7 +3112,7 @@ sema_derive_held_type_names: fn(item: Item, names: ^[String]) Never! {
                     .Unit -> {}
                     .Single(ty, _) -> { sema_codec_type_names(ty, ^names) }
                     .Named(fields) -> {
-                        loop field in fields -> sema_codec_type_names(field.ty, ^names)
+                        loop field in fields { sema_codec_type_names(field.ty, ^names) }
                     }
                 }
             }
@@ -3153,17 +3153,17 @@ sema_derive_expand_builtin_items_with: fn(items: ^[Item], diagnostics: ^[Diagnos
         // A `#Comparable` over a value with no order at all is one E0905 at
         // the marker; its derived bodies are not expanded, so no `<` error
         // follows from inside them.
-        if sema_derive_unordered_comparable(items[index], ^diagnostics) -> skip
+        if sema_derive_unordered_comparable(items[index], ^diagnostics) { skip }
         blocks: sema_derive_builtin_blocks(items[index], facts, auto_equatable, auto_comparable, table, ^types, ^generated, ^memo, ^diagnostics)
-        if blocks.len() == 0 -> skip
+        if blocks.len() == 0 { skip }
         if items[index].in_place() == .Struct(definition) {
-            loop block in blocks -> definition.trait_impls.push(block)
+            loop block in blocks { definition.trait_impls.push(block) }
         }
         if items[index].in_place() == .Enum(definition) {
-            loop block in blocks -> definition.trait_impls.push(block)
+            loop block in blocks { definition.trait_impls.push(block) }
         }
     }
-    loop item in generated -> items.push(item)
+    loop item in generated { items.push(item) }
 }
 
 // The derive templates' expansions of one module's registration
@@ -3264,7 +3264,7 @@ sema_derive_memo_hash: fn(key: [U8]) -> U64 Never! {
     // The offset basis 0xcbf29ce484222325, built from two halves that each
     // fit an Int literal (JetFoundation Hash/StableID.jet).
     ^hash: (wrapping(U64{0xcbf29ce4} * U64{0x100000000})) ~ U64{0x84222325}
-    loop byte in key -> hash = wrapping((hash ~ U64{byte}) * prime)
+    loop byte in key { hash = wrapping((hash ~ U64{byte}) * prime) }
     hash
 }
 
@@ -3277,7 +3277,7 @@ sema_derive_memo_take: fn(memo: ^SemaDeriveMemo, found: Int) -> [Item]? Never! {
     memo.reader.end = memo.bytes.len()
     memo.reader.failed = false
     expanded: body_codec_get_list_item(memo.bytes, ^memo.reader)
-    if memo.reader.failed -> return None
+    if memo.reader.failed { return None }
     Val(expanded)
 }
 
@@ -3317,8 +3317,8 @@ sema_derive_memo_read: fn(bytes: ^^[U8], at: Int, modules: ^^[ModuleID], strings
         memo.keys.push(key)
         memo.starts.push(start)
     }
-    if input.failed -> return None
-    loop index in 0..<count -> memo.starts[index] = memo.starts[index] + input.at
+    if input.failed { return None }
+    loop index in 0..<count { memo.starts[index] = memo.starts[index] + input.at }
     memo.reader.modules = modules.move()
     memo.reader.strings = strings.move()
     memo.reader.indexed = true
@@ -3357,8 +3357,8 @@ sema_derive_check_distinct_forwards: fn(environment: SemaScopeEnvironment, progr
             base: sema_type_resolve_declared(graph, definition.base, environment.module_identity)
             ^reported: [Span]{}
             loop derived in definition.derives {
-                if reported.contains(derived.span) -> skip
-                if sema_derive_distinct_base_has(environment, program, derived.name, base) -> skip
+                if reported.contains(derived.span) { skip }
+                if sema_derive_distinct_base_has(environment, program, derived.name, base) { skip }
                 reported.push(derived.span)
                 diagnostics.push(sema_derive_distinct_forward_error(definition.name, type_name(definition.base), derived.name, derived.span))
             }
@@ -3405,7 +3405,7 @@ SemaDistinctForwards: struct {
 
 // The forwarded source `forwards` holds for distinct `name`.
 sema_derive_distinct_forward: fn(forwards: SemaDistinctForwards, name: String) -> String? Never! {
-    if name == "" -> return None
+    if name == "" { return None }
     found: name_find(forwards.names, name) ?? return None
     Val(forwards.sources[name_index(found)])
 }
@@ -3425,7 +3425,7 @@ sema_derive_distinct_forward_source: fn(items: [Item]) -> SemaDistinctForwards {
         }
     }
     ^output: SemaDistinctForwards{names: name_table_sized(names.len() + 1), sources: [String]{""}}
-    if names.len() == 0 -> return output
+    if names.len() == 0 { return output }
     ^expanded: [Item]{}
     loop item in items {
         if item == .Impl(implementation) {
@@ -3440,7 +3440,7 @@ sema_derive_distinct_forward_source: fn(items: [Item]) -> SemaDistinctForwards {
     ^problems: [Diagnostic]{}
     sema_derive_expand_builtin_items(^expanded, ^problems)
     ^buckets: [[Item]]{}
-    loop _ in 0..<names.len() -> buckets.push([Item]{})
+    loop _ in 0..<names.len() { buckets.push([Item]{}) }
     ^appended: [Item]{}
     loop expanded.len() > count {
         item: expanded.pop() ?? break
@@ -3457,13 +3457,13 @@ sema_derive_distinct_forward_source: fn(items: [Item]) -> SemaDistinctForwards {
                 }
             }
         }
-        if slot >= 0 -> buckets[slot].push(item)
+        if slot >= 0 { buckets[slot].push(item) }
     }
     loop name_index_value in 0..<names.len() {
         if buckets[name_index_value].len() > 0 {
             id: name_index(name_intern(^output.names, names[name_index_value]))
             text: sema_build_generate_format(buckets[name_index_value])
-            if id == output.sources.len() -> output.sources.push(text) else {
+            if id == output.sources.len() { output.sources.push(text) } else {
                 output.sources[id] = text
             }
         }
@@ -3477,8 +3477,8 @@ sema_derive_item_unordered_type: fn(item: Item) -> Type? Never! {
     if item == {
         .Struct(definition) -> {
             loop field in definition.fields {
-                if field.computed != None -> skip
-                if sema_derive_unordered_type(field.ty) == .Val(held) -> return Val(held)
+                if field.computed != None { skip }
+                if sema_derive_unordered_type(field.ty) == .Val(held) { return Val(held) }
             }
         }
         .Enum(definition) -> {
@@ -3486,7 +3486,7 @@ sema_derive_item_unordered_type: fn(item: Item) -> Type? Never! {
                 if variant.payload == {
                     .Unit -> {}
                     .Single(ty, _) -> {
-                        if sema_derive_unordered_type(ty) == .Val(held) -> return Val(held)
+                        if sema_derive_unordered_type(ty) == .Val(held) { return Val(held) }
                     }
                     .Named(named) -> {
                         loop field in named {
@@ -3506,7 +3506,7 @@ sema_derive_item_unordered_type: fn(item: Item) -> Type? Never! {
 
 sema_derive_comparable_marker: fn(derives: [NamedSpan]) -> Span? Never! {
     loop derived in derives {
-        if derived.name == "Comparable" -> return Val(derived.span)
+        if derived.name == "Comparable" { return Val(derived.span) }
     }
     None
 }
@@ -3517,18 +3517,18 @@ sema_derive_unordered_type: fn(ty: Type) -> Type? Never! {
         .Map(_, _, _) | .Fn(_, _, _, _, _, _) -> Val(ty)
         .List(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) | .InlineRange(inner, _, _) -> sema_derive_unordered_type(inner)
         .Result(ok, error) -> {
-            if sema_derive_unordered_type(ok) == .Val(held) -> return Val(held)
+            if sema_derive_unordered_type(ok) == .Val(held) { return Val(held) }
             sema_derive_unordered_type(error)
         }
         .Tuple(members) -> {
             loop member in members {
-                if sema_derive_unordered_type(member.ty) == .Val(held) -> return Val(held)
+                if sema_derive_unordered_type(member.ty) == .Val(held) { return Val(held) }
             }
             None
         }
         .Union(members) -> {
             loop member in members {
-                if sema_derive_unordered_type(member) == .Val(held) -> return Val(held)
+                if sema_derive_unordered_type(member) == .Val(held) { return Val(held) }
             }
             None
         }
@@ -3567,9 +3567,9 @@ sema_computed_formula_reads_only: fn(formula: Expr, fields: [Field], depth: Int)
         .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .Absent(_, _) -> true
         .Ident(name, _, _) -> {
             loop field in fields {
-                if field.name != name -> skip
+                if field.name != name { skip }
                 sibling: field.computed ?? return true
-                if depth >= fields.len() -> return false
+                if depth >= fields.len() { return false }
                 return sema_computed_formula_reads_only(sibling, fields, depth + 1)
             }
             true
@@ -3660,7 +3660,7 @@ sema_derive_computed_getters: fn(items: ^[Item]) {
                     getters.push(getter)
                 }
             }
-            loop getter in getters -> definition.methods.push(getter)
+            loop getter in getters { definition.methods.push(getter) }
         }
     }
 }
@@ -3677,7 +3677,7 @@ sema_derive_computed_getters: fn(items: ^[Item]) {
 // that only reads values has no failure source: `T Never!`. Any other keeps
 // the default `T !` of its written type.
 sema_computed_field_memo_helper_func: fn(definition: StructDef, field: Field, marker: Marker, formula: Expr) -> Func {
-    named: loop site in comptime_walk_identifiers(formula) -> site.name
+    named: [loop site in comptime_walk_identifiers(formula) { site.name }]
     ^helper: ast_func(sema_computed_field_memo_helper(field.name), field.name_span, field.name_span)
     helper.compiler_generated = true
     helper.markers = [Marker]{marker}
@@ -3714,8 +3714,8 @@ sema_computed_field_memo_call: fn(definition: StructDef, field: Field, helper: F
     span: field.name_span
     ^receiver: Expr.Ident{name: definition.name, span: span, id: AST_NODE_GENERATED}
     ^owner_args: [Type]{}
-    loop parameter in definition.type_params -> owner_args.push(Type.Named{name: parameter.name})
-    args: loop parameter in helper.params -> {
+    loop parameter in definition.type_params { owner_args.push(Type.Named{name: parameter.name}) }
+    args: [loop parameter in helper.params {
         self_value: Expr.Ident{name: "self", span: span, id: AST_NODE_GENERATED}
         if parameter.name == "self" {
             receiver = self_value
@@ -3723,7 +3723,7 @@ sema_computed_field_memo_call: fn(definition: StructDef, field: Field, helper: F
             skip
         }
         CallArg{convention: AccessConvention.Read, expr: Expr.Field{base: self_value, member: parameter.name, span: span, id: AST_NODE_GENERATED}, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
-    }
+    }]
     Expr.MethodCall{receiver: receiver, method: helper.name, method_span: span, owner_type_args: owner_args, type_args: [Type]{}, args: args, id: AST_NODE_GENERATED}
 }
 
@@ -3756,12 +3756,12 @@ sema_derive_builtin_blocks: fn(item: Item, facts: SemaDeriveItemIndex, auto_equa
             keyed: sema_derive_has_trait_impl(facts, definition.name, "KeyBy")
             equatable: keyed || sema_derive_has_name(definition.derives, "Equatable") || name_find(auto_equatable, definition.name) != None
             comparable: keyed || sema_derive_has_name(definition.derives, "Comparable") || name_find(auto_comparable, definition.name) != None
-            if !equatable && !comparable -> return blocks.move()
+            if !equatable && !comparable { return blocks.move() }
             owner_type: sema_derive_owner_type(definition.name, definition.type_params)
-            type_info: if keyed -> sema_derive_key_type_info(definition.name, "Struct", table, ^types) else -> sema_derive_struct_type_info(definition, table, ^types)
+            type_info: if keyed { sema_derive_key_type_info(definition.name, "Struct", table, ^types) } else { sema_derive_struct_type_info(definition, table, ^types) }
             loop trait_name in owned_trait_structural_names() {
                 wanted: (trait_name == "Equatable" && equatable) || (trait_name == "Comparable" && comparable)
-                if !wanted || sema_derive_has_trait_impl(facts, definition.name, trait_name) -> skip
+                if !wanted || sema_derive_has_trait_impl(facts, definition.name, trait_name) { skip }
                 block: sema_derive_expand_builtin_provider(SEMA_PRELUDE_DERIVE_PROVIDERS, trait_name, definition.name, definition.name_span, owner_type, type_info, ^memo, ^diagnostics) ?? skip
                 blocks.push(block)
             }
@@ -3770,12 +3770,12 @@ sema_derive_builtin_blocks: fn(item: Item, facts: SemaDeriveItemIndex, auto_equa
             keyed: sema_derive_has_trait_impl(facts, definition.name, "KeyBy")
             equatable: keyed || sema_derive_has_name(definition.derives, "Equatable") || name_find(auto_equatable, definition.name) != None
             comparable: keyed || sema_derive_has_name(definition.derives, "Comparable") || name_find(auto_comparable, definition.name) != None
-            if !equatable && !comparable -> return blocks.move()
+            if !equatable && !comparable { return blocks.move() }
             owner_type: sema_derive_owner_type(definition.name, definition.type_params)
-            type_info: if keyed -> sema_derive_key_type_info(definition.name, "Enum", table, ^types) else -> sema_derive_enum_type_info(definition, table, ^types)
+            type_info: if keyed { sema_derive_key_type_info(definition.name, "Enum", table, ^types) } else { sema_derive_enum_type_info(definition, table, ^types) }
             loop trait_name in owned_trait_structural_names() {
                 wanted: (trait_name == "Equatable" && equatable) || (trait_name == "Comparable" && comparable)
-                if !wanted || sema_derive_has_trait_impl(facts, definition.name, trait_name) -> skip
+                if !wanted || sema_derive_has_trait_impl(facts, definition.name, trait_name) { skip }
                 block: sema_derive_expand_builtin_provider(SEMA_PRELUDE_DERIVE_PROVIDERS, trait_name, definition.name, definition.name_span, owner_type, type_info, ^memo, ^diagnostics) ?? skip
                 blocks.push(block)
             }
@@ -3784,7 +3784,7 @@ sema_derive_builtin_blocks: fn(item: Item, facts: SemaDeriveItemIndex, auto_equa
             // A distinct over another distinct is rejected elsewhere; it
             // derives nothing here.
             if definition.base == .Named(base) {
-                if facts.distinct[sema_derive_index_find(facts, base)] -> return blocks.move()
+                if facts.distinct[sema_derive_index_find(facts, base)] { return blocks.move() }
             }
             owner_type: Type.Named{name: definition.name}
             type_info: sema_derive_distinct_type_info(definition, table, ^types)
@@ -3794,8 +3794,8 @@ sema_derive_builtin_blocks: fn(item: Item, facts: SemaDeriveItemIndex, auto_equa
                 }
                 // A function has no equality, so a distinct holding one
                 // forwards none; `==` on it is refused where it is written.
-                if trait_name == "Equatable" && sema_derive_holds_function(definition.base) -> skip
-                if sema_derive_has_trait_impl(facts, definition.name, trait_name) -> skip
+                if trait_name == "Equatable" && sema_derive_holds_function(definition.base) { skip }
+                if sema_derive_has_trait_impl(facts, definition.name, trait_name) { skip }
                 block: sema_derive_expand_builtin_provider(SEMA_PRELUDE_DERIVE_PROVIDERS, trait_name, definition.name, definition.name_span, owner_type, type_info, ^memo, ^diagnostics) ?? skip
                 generated.push(Item.Impl{value: ImplDef{span: definition.name_span, type_name: definition.name, type_span: definition.name_span, trait_name: Val(trait_name), trait_span: Val(definition.name_span), operator_rhs: None, operator_marker: None, methods: block.methods.move(), delegation_field: None, assoc_type_impls: [NamedType]{}, constants: [ImplConstValue]{}, is_generated_serde: false, os_target: None}})
             }

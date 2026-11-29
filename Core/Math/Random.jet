@@ -14,7 +14,7 @@ use {
 }
 
 priv nonfinite: fn(value: Float) -> Bool Never! {
-    if math.is_finite(value) -> return false
+    if math.is_finite(value) { return false }
     true
 }
 
@@ -83,7 +83,7 @@ priv split_key_step: fn(seed: U64, key: Int | String) -> U64 Never! {
 
 priv derive_split_seed: fn(parent_seed: U64, keys: [Int | String]) -> U64 Never! {
     ^derived: parent_seed
-    loop key in keys -> derived = split_key_step(derived, key)
+    loop key in keys { derived = split_key_step(derived, key) }
     derived
 }
 
@@ -91,24 +91,24 @@ priv derive_split_seed: fn(parent_seed: U64, keys: [Int | String]) -> U64 Never!
 // exact native stream: a modulo-only draw would bias the result and consume
 // a different number of words for large bounds.
 priv seeded_bounded: fn(state: ^U64, bound: U64) -> U64 Never! {
-    if bound == (U64{0}) -> return seeded_next(^state)
+    if bound == (U64{0}) { return seeded_next(^state) }
     threshold: wrapping(U64{0} - bound) %% bound
     loop {
         product: Int{seeded_next(^state)} * Int{bound}
         low: U64{product & 18446744073709551615}
-        if low >= threshold -> return U64{product >> 64}
+        if low >= threshold { return U64{product >> 64} }
     }
 }
 
 // The public capability checks its endpoints at the signed-64 boundary.
 // This kernel preserves that domain, including its wrapped inclusive width.
 priv __seeded_int: fn(state: ^U64, low: Int, high: Int) -> Int? Never! {
-    if high < low -> return None
-    if high == low -> return Val(low)
+    if high < low { return None }
+    if high == low { return Val(low) }
     width: U64{(high - low + 1) & 18446744073709551615}
     offset: Int{seeded_bounded(^state, width)}
     ^value: (low + offset) & 18446744073709551615
-    if value > C_MASK63 -> value -= 18446744073709551616
+    if value > C_MASK63 { value -= 18446744073709551616 }
     Val(value)
 }
 
@@ -125,14 +125,14 @@ RNG: struct {
     int: fn(^self, low: Int, high: Int) -> Int Never! {
         lower: Int{I64{low}}
         upper: Int{I64{high}}
-        if upper < lower -> core.math.__numeric_stop("RNG.int requires low <= high")
+        if upper < lower { core.math.__numeric_stop("RNG.int requires low <= high") }
         __seeded_int(^self.state, lower, upper) !! core.math.__numeric_stop("RNG.int requires low <= high")
     }
 
     float: fn(^self) -> Float Never! { seeded_unit(^self.state) }
 
     float_range: fn(^self, low: Float, high: Float) -> Float Never! {
-        if !(high > low) -> return low
+        if !(high > low) { return low }
         low + (high - low) * self.float()
     }
 
@@ -141,8 +141,8 @@ RNG: struct {
     // Public bool(p)'s existing arity-1 row targets this reserved
     // method; the zero-argument coin draw uses bool(), not a default p=0.5.
     __bool_p: fn(^self, probability: Float) -> Bool Never! {
-        if probability <= 0.0 || math.is_nan(probability) -> return false
-        if probability >= 1.0 -> return true
+        if probability <= 0.0 || math.is_nan(probability) { return false }
+        if probability >= 1.0 { return true }
         self.float() < probability
     }
 
@@ -156,7 +156,7 @@ RNG: struct {
     }
 
     exponential: fn(^self, lambda: Float) -> Float Never! {
-        if lambda <= 0.0 || math.is_nan(lambda) -> return 0.0
+        if lambda <= 0.0 || math.is_nan(lambda) { return 0.0 }
         sample: self.float_open()
         return -math.ln(sample) / lambda
     }
@@ -164,7 +164,7 @@ RNG: struct {
     bytes: fn(^self, count: Int) -> [U8] Never! {
         length: Int{I64{count}}
         ^out: [U8]{}
-        loop _ in 0..<length -> out.push(U8{seeded_next(^self.state) & U64{255}})
+        loop _ in 0..<length { out.push(U8{seeded_next(^self.state) & U64{255}}) }
         out
     }
 
@@ -174,27 +174,27 @@ RNG: struct {
     /// keys, never on call order or prior draws, and `self` is never mutated.
     split: fn(self, key: Int | String, rest: ...(Int | String)) -> RNG Never! {
         ^derived: split_key_step(self.root_seed, key)
-        loop k in rest -> derived = split_key_step(derived, k)
+        loop k in rest { derived = split_key_step(derived, k) }
         RNG{state: derived, root_seed: derived}
     }
 
     pick: fn<T>(^self, items: [T]) -> T? Never! {
-        if items.len() == 0 -> return None
+        if items.len() == 0 { return None }
         Val(items[self.int(0, items.len() - 1)].copy())
     }
 
     weighted_pick: fn<T>(^self, items: [T], weights: [Float]) -> T? Never! {
-        if items.len() == 0 || items.len() != weights.len() -> return None
+        if items.len() == 0 || items.len() != weights.len() { return None }
         ^total: Float{0.0}
         loop weight in weights {
-            if math.is_finite(weight) && weight > 0.0 -> total += weight
+            if math.is_finite(weight) && weight > 0.0 { total += weight }
         }
-        if total <= 0.0 -> return None
+        if total <= 0.0 { return None }
         ^needle: self.float_range(0.0, total)
         loop index in 0..<items.len() {
             ^weight: Float{0.0}
-            if math.is_finite(weights[index]) && weights[index] > 0.0 -> weight = weights[index]
-            if needle < weight -> return Val(items[index].copy())
+            if math.is_finite(weights[index]) && weights[index] > 0.0 { weight = weights[index] }
+            if needle < weight { return Val(items[index].copy()) }
             needle -= weight
         }
         Val(items[items.len() - 1].copy())
@@ -202,9 +202,9 @@ RNG: struct {
 
     sample: fn<T>(^self, items: [T], count: Int) -> [T] Never! {
         ^want: Int{I64{count}}
-        if want < 0 -> want = 0
-        if want > items.len() -> want = items.len()
-        if want == 0 -> return [T]{}
+        if want < 0 { want = 0 }
+        if want > items.len() { want = items.len() }
+        if want == 0 { return [T]{} }
         ^pool: items.copy()
         loop index in 0..<want {
             picked: self.int(index, pool.len() - 1)
@@ -212,7 +212,7 @@ RNG: struct {
         }
         // Clone excludes Close owners; discard excess values without a second
         // buffer or a new List truncation/growth seam.
-        loop pool.len() > want -> ^_: pool.pop()
+        loop pool.len() > want { ^_: pool.pop() }
         pool
     }
 
@@ -239,7 +239,7 @@ priv __word: fn() -[Rand]> Int Never! {
         word = (word ~ (word << 7)) & 18446744073709551615
         word ~= (word >> 9)
         word = (word * 11400714819323198485) & 18446744073709551615
-        if rt.rng_try_update(previous, U64{word}) -> return word
+        if rt.rng_try_update(previous, U64{word}) { return word }
     }
 }
 
@@ -251,7 +251,7 @@ priv unit: fn() -[Rand]> Float Never! { Float{__word() >> 11} / C_BASE53_FLOAT }
 
 priv unit_open: fn() -[Rand]> Float {
     u: unit()
-    if u <= (Float{0.0}) -> return (Float{1.0}) / C_BASE53_FLOAT
+    if u <= (Float{0.0}) { return (Float{1.0}) / C_BASE53_FLOAT }
     u
 }
 
@@ -264,16 +264,16 @@ priv full_word64: fn() -[Rand]> Int Never! {
 // Unbiased offset in 0..<span. Rejection over base-2^63 digits covers every
 // representable range without modulo bias.
 priv bounded: fn(span: Int) -[Rand]> Int Never! {
-    if span <= 1 -> return 0
+    if span <= 1 { return 0 }
     if span <= C_BASE63 {
         limit: C_BASE63 - (C_BASE63 %% span)
         loop {
             draw: next_bits63()
-            if draw < limit -> return draw %% span
+            if draw < limit { return draw %% span }
         }
     }
     ^space: C_BASE63
-    loop space < span -> space *= C_BASE63
+    loop space < span { space *= C_BASE63 }
     limit: space - (space %% span)
     loop {
         ^draw: 0
@@ -282,14 +282,14 @@ priv bounded: fn(span: Int) -[Rand]> Int Never! {
             draw += next_bits63() * factor
             factor *= C_BASE63
         }
-        if draw < limit -> return draw %% span
+        if draw < limit { return draw %% span }
     }
 }
 
 priv normalize_angle: fn(angle: Float) -> Float Never! {
     tau: math.TAU
     reduced: math.fmod(angle, tau)
-    if reduced < (Float{0.0}) -> return reduced + tau
+    if reduced < (Float{0.0}) { return reduced + tau }
     reduced
 }
 
@@ -301,7 +301,7 @@ seed: fn(value: Int) -[Rand]> Never! { rt.seed(value) }
 /// child stream as `rng(seed_value).split(keys...)`.
 rng: fn(seed_value: Int, keys: ...(Int | String)) -> RNG Never! {
     base: U64{Int{I64{seed_value}} & 18446744073709551615}
-    if keys.len() == 0 -> return RNG{state: base, root_seed: base}
+    if keys.len() == 0 { return RNG{state: base, root_seed: base} }
     derived: derive_split_seed(base, keys)
     RNG{state: derived, root_seed: derived}
 }
@@ -309,7 +309,7 @@ rng: fn(seed_value: Int, keys: ...(Int | String)) -> RNG Never! {
 /// Inclusive integer range. An empty range (`lo > hi`) returns `lo` and does
 /// not consume the stream.
 int: fn(lo: Int, hi: Int) -[Rand]> Int Never! {
-    if lo >= hi -> return lo
+    if lo >= hi { return lo }
     span: hi - lo + 1
     if span <= 0 {
         // The only overflowing inclusive width is the complete signed domain.
@@ -323,19 +323,19 @@ float: fn() -[Rand]> Float Never! { unit() }
 
 /// Uniform in `[lo, hi)`. Invalid or reversed bounds return `lo` without a draw.
 float_range: fn(lo: Float, hi: Float) -[Rand]> Float Never! {
-    if nonfinite(lo) || nonfinite(hi) || hi <= lo -> return lo
+    if nonfinite(lo) || nonfinite(hi) || hi <= lo { return lo }
     u: unit()
-    if lo >= (Float{0.0}) || hi <= (Float{0.0}) -> return lo + (hi - lo) * u
+    if lo >= (Float{0.0}) || hi <= (Float{0.0}) { return lo + (hi - lo) * u }
     negative: -lo
     positive: hi
     if positive >= negative {
         probability: (Float{1.0}) / ((Float{1.0}) + negative / positive)
-        if u < probability -> return positive * (u / probability)
+        if u < probability { return positive * (u / probability) }
         return lo * ((u - probability) / ((Float{1.0}) - probability))
     }
     ratio: positive / negative
     probability: ratio / ((Float{1.0}) + ratio)
-    if u < probability -> return positive * (u / probability)
+    if u < probability { return positive * (u / probability) }
     lo * ((u - probability) / ((Float{1.0}) - probability))
 }
 
@@ -344,47 +344,47 @@ bool: fn() -[Rand]> Bool Never! { (next_bits63() % 2) == 1 }
 /// Seeded pseudo-random bytes. Negative lengths are an empty request.
 bytes: fn(n: Int) -[Rand]> [U8] Never! {
     ^out: [U8]{}
-    if n <= 0 -> return out
+    if n <= 0 { return out }
     loop {
-        if out.len() >= n -> return out
+        if out.len() >= n { return out }
         word: full_word64()
         loop k in 0..<8 {
-            if out.len() >= n -> return out
+            if out.len() >= n { return out }
             out.push(wrapping(U8{word >> (k * 8)}))
         }
     }
 }
 
 pick: fn<T>(items: [T]) -[Rand]> T? Never! {
-    if items.len() == 0 -> return None
+    if items.len() == 0 { return None }
     Val(items[int(0, items.len() - 1)].copy())
 }
 
 /// Weighted selection. Length mismatches, negative/non-finite weights, and a
 /// zero total are absent. Zero weights remain valid and are never selected.
 weighted_pick: fn<T>(items: [T], weights: [Float]) -[Rand]> T? Never! {
-    if items.len() == 0 || items.len() != weights.len() -> return None
+    if items.len() == 0 || items.len() != weights.len() { return None }
     ^maximum: Float{0.0}
     loop w in weights {
-        if nonfinite(w) || w < (Float{0.0}) -> return None
-        if w > maximum -> maximum = w
+        if nonfinite(w) || w < (Float{0.0}) { return None }
+        if w > maximum { maximum = w }
     }
-    if maximum <= (Float{0.0}) -> return None
+    if maximum <= (Float{0.0}) { return None }
     ^total: Float{0.0}
-    loop w in weights -> total += w / maximum
-    if nonfinite(total) || total <= (Float{0.0}) -> return None
+    loop w in weights { total += w / maximum }
+    if nonfinite(total) || total <= (Float{0.0}) { return None }
     draw: unit() * total
     ^acc: Float{0.0}
     ^last: -1
     loop i in 0..<items.len() {
         w: weights[i]
-        if w <= (Float{0.0}) -> skip
+        if w <= (Float{0.0}) { skip }
         scaled: w / maximum
         acc += scaled
         last = i
-        if draw < acc -> return Val(items[i].copy())
+        if draw < acc { return Val(items[i].copy()) }
     }
-    if last < 0 -> return None
+    if last < 0 { return None }
     Val(items[last].copy())
 }
 
@@ -409,11 +409,11 @@ shuffle: fn(items: ^[Int]) -[Rand]> Never! {
 /// and O(k) draws.
 sample: fn(items: [Int], n: Int) -[Rand]> [Int] Never! {
     ^out: [Int]{}
-    if n <= 0 || items.len() == 0 -> return out
+    if n <= 0 || items.len() == 0 { return out }
     ^pool: [Int]{}
-    loop x in items -> pool.push(x)
+    loop x in items { pool.push(x) }
     ^want: n
-    if want > pool.len() -> want = pool.len()
+    if want > pool.len() { want = pool.len() }
     ^i: 0
     loop i < want {
         j: int(i, pool.len() - 1)
@@ -428,15 +428,15 @@ sample: fn(items: [Int], n: Int) -[Rand]> [Int] Never! {
 
 /// Box–Muller normal draw. Invalid parameters return a finite degenerate value.
 normal: fn(mean: Float, stddev: Float) -[Rand]> Float Never! {
-    if nonfinite(mean) -> return (Float{0.0})
-    if nonfinite(stddev) || stddev <= (Float{0.0}) -> return mean
+    if nonfinite(mean) { return (Float{0.0}) }
+    if nonfinite(stddev) || stddev <= (Float{0.0}) { return mean }
     u1: unit_open()
     u2: unit()
     mean + stddev * math.sqrt((Float{-2.0}) * math.ln(u1)) * math.cos(math.TAU * u2)
 }
 
 exponential: fn(lambda: Float) -[Rand]> Float Never! {
-    if nonfinite(lambda) || lambda <= (Float{0.0}) -> return (Float{0.0})
+    if nonfinite(lambda) || lambda <= (Float{0.0}) { return (Float{0.0}) }
     return -math.ln(unit_open()) / lambda
 }
 
@@ -457,12 +457,12 @@ randbytes: fn(n: Int) -[Rand]> [U8] Never! { bytes(n) }
 
 /// Draw `k` low-order random bits. Non-positive widths return zero.
 getrandbits: fn(k: Int) -[Rand]> Int Never! {
-    if k <= 0 -> return 0
+    if k <= 0 { return 0 }
     ^out: 0
     ^remaining: k
     loop remaining > 0 {
         ^chunk: remaining
-        if chunk > 63 -> chunk = 63
+        if chunk > 63 { chunk = 63 }
         out = ((out << chunk)) ~ ((next_bits63()) & ((1 << chunk) - 1))
         remaining -= chunk
     }
@@ -470,18 +470,18 @@ getrandbits: fn(k: Int) -[Rand]> Int Never! {
 }
 
 randrange: fn(start: Int, stop: Int) -[Rand]> Int Never! {
-    if stop <= start -> return start
+    if stop <= start { return start }
     int(start, stop - 1)
 }
 
 choice: fn(items: [Int]) -[Rand]> Int? Never! {
-    if items.len() == 0 -> return None
+    if items.len() == 0 { return None }
     Val(items[int(0, items.len() - 1)])
 }
 
 choices: fn(items: [Int], n: Int) -[Rand]> [Int] Never! {
     ^out: [Int]{}
-    if items.len() == 0 || n <= 0 -> return out
+    if items.len() == 0 || n <= 0 { return out }
     loop _ in 0..<n {
         value: choice(items) ?? return out
         out.push(value)
@@ -490,21 +490,21 @@ choices: fn(items: [Int], n: Int) -[Rand]> [Int] Never! {
 }
 
 triangular: fn(low: Float, high: Float, mode: Float) -[Rand]> Float Never! {
-    if nonfinite(low) || nonfinite(high) -> return (Float{0.0})
-    if high <= low -> return low
+    if nonfinite(low) || nonfinite(high) { return (Float{0.0}) }
+    if high <= low { return low }
     ^peak: mode
-    if peak != peak || nonfinite(peak) -> peak = low / (Float{2.0}) + high / (Float{2.0})
-    if peak < low -> peak = low
-    if peak > high -> peak = high
+    if peak != peak || nonfinite(peak) { peak = low / (Float{2.0}) + high / (Float{2.0}) }
+    if peak < low { peak = low }
+    if peak > high { peak = high }
     ^scale: math.fabs(low)
-    if math.fabs(high) > scale -> scale = math.fabs(high)
-    if scale <= (Float{0.0}) -> return low
+    if math.fabs(high) > scale { scale = math.fabs(high) }
+    if scale <= (Float{0.0}) { return low }
     lower: low / scale
     upper: high / scale
     apex: peak / scale
     u: unit()
     cut: (apex - lower) / (upper - lower)
-    if u <= cut -> return (lower + math.sqrt(u * (upper - lower) * (apex - lower))) * scale
+    if u <= cut { return (lower + math.sqrt(u * (upper - lower) * (apex - lower))) * scale }
     (upper - math.sqrt(((Float{1.0}) - u) * (upper - lower) * (upper - apex))) * scale
 }
 
@@ -515,7 +515,7 @@ gammavariate: fn(alpha: Float, beta: Float) -[Rand]> Float Never! {
     nine: Float{9.0}
     half: Float{0.5}
     epsilon: Float{0.0331}
-    if nonfinite(alpha) || nonfinite(beta) || alpha <= zero || beta <= zero -> return zero
+    if nonfinite(alpha) || nonfinite(beta) || alpha <= zero || beta <= zero { return zero }
     if alpha < one {
         return gammavariate(alpha + one, beta) * math.exp(math.ln(unit_open()) / alpha)
     }
@@ -524,10 +524,10 @@ gammavariate: fn(alpha: Float, beta: Float) -[Rand]> Float Never! {
     loop {
         x: normal(zero, one)
         v0: one + c * x
-        if v0 <= zero -> skip
+        if v0 <= zero { skip }
         sample_scale: v0 * v0 * v0
         u: unit_open()
-        if u < one - epsilon * x * x * x * x -> return beta * d * sample_scale
+        if u < one - epsilon * x * x * x * x { return beta * d * sample_scale }
         if math.ln(u) < half * x * x + d * (one - sample_scale + math.ln(sample_scale)) {
             return beta * d * sample_scale
         }
@@ -541,21 +541,21 @@ betavariate: fn(alpha: Float, beta: Float) -[Rand]> Float Never! {
     a: gammavariate(alpha, (Float{1.0}))
     b: gammavariate(beta, (Float{1.0}))
     ^scale: a
-    if b > scale -> scale = b
-    if scale <= (Float{0.0}) || nonfinite(scale) -> return (Float{0.0})
+    if b > scale { scale = b }
+    if scale <= (Float{0.0}) || nonfinite(scale) { return (Float{0.0}) }
     an: a / scale
     bn: b / scale
-    if an + bn <= (Float{0.0}) -> return (Float{0.0})
+    if an + bn <= (Float{0.0}) { return (Float{0.0}) }
     an / (an + bn)
 }
 
 lognormvariate: fn(mean: Float, sigma: Float) -[Rand]> Float Never! {
-    if nonfinite(mean) || nonfinite(sigma) -> return (Float{0.0})
+    if nonfinite(mean) || nonfinite(sigma) { return (Float{0.0}) }
     math.exp(normal(mean, sigma))
 }
 
 paretovariate: fn(alpha: Float) -[Rand]> Float Never! {
-    if nonfinite(alpha) || alpha <= (Float{0.0}) -> return (Float{0.0})
+    if nonfinite(alpha) || alpha <= (Float{0.0}) { return (Float{0.0}) }
     math.exp(-math.ln(unit_open()) / alpha)
 }
 
@@ -567,8 +567,8 @@ weibullvariate: fn(alpha: Float, beta: Float) -[Rand]> Float Never! {
 }
 
 vonmisesvariate: fn(mu: Float, kappa: Float) -[Rand]> Float Never! {
-    if mu != mu || nonfinite(mu) -> return (Float{0.0})
-    if kappa != kappa || nonfinite(kappa) || kappa < (Float{0.0}) -> return normalize_angle(mu)
+    if mu != mu || nonfinite(mu) { return (Float{0.0}) }
+    if kappa != kappa || nonfinite(kappa) || kappa < (Float{0.0}) { return normalize_angle(mu) }
     if kappa <= (Float{0.00000001}) {
         return normalize_angle(mu + math.TAU * ((Float{2.0}) * unit() - (Float{1.0})))
     }
@@ -580,19 +580,19 @@ vonmisesvariate: fn(mu: Float, kappa: Float) -[Rand]> Float Never! {
         f: ((Float{1.0}) + r * z) / (r + z)
         c: kappa * (r - f)
         u2: unit()
-        if u2 >= c * ((Float{2.0}) - c) && u2 > c * math.exp((Float{1.0}) - c) -> skip
+        if u2 >= c * ((Float{2.0}) - c) && u2 > c * math.exp((Float{1.0}) - c) { skip }
         ^angle: mu
-        if unit() > (Float{0.5}) -> angle += math.acos(f) else -> angle -= math.acos(f)
+        if unit() > (Float{0.5}) { angle += math.acos(f) } else { angle -= math.acos(f) }
         return normalize_angle(angle)
     }
 }
 
 binomialvariate: fn(n: Int, p: Float) -[Rand]> Int Never! {
-    if n <= 0 || nonfinite(p) || p <= (Float{0.0}) -> return 0
-    if p >= (Float{1.0}) -> return n
+    if n <= 0 || nonfinite(p) || p <= (Float{0.0}) { return 0 }
+    if p >= (Float{1.0}) { return n }
     ^successes: 0
     loop _ in 0..<n {
-        if unit() < p -> successes += 1
+        if unit() < p { successes += 1 }
     }
     successes
 }
@@ -632,7 +632,7 @@ priv RNGAnswer: struct {
     ^stream: rng(0)
     loop index in 0..<answers.len() {
         answer: answers[index]
-        if index %% 2 == 0 -> stream = rng(answer.seed)
+        if index %% 2 == 0 { stream = rng(answer.seed) }
         assert_eq(stream.int(1, 100), answer.small)
         assert_eq(stream.float(), answer.unit)
         assert_eq(stream.int(-3000000000000000000, 6000000000000000000), answer.wide)
@@ -733,7 +733,7 @@ priv RNGAnswer: struct {
     rejection: [Int]{1474913046063446144, 8007990562831494530, 2014432356388812461, 7384525663493887953, 3135310438806241001, 5704490196125334486, 1889885825713147102, 4735243383115555698}
     full: [Int]{4456085495900499605, -6273545944727883517, -4084088288392011950, -2874173976596520044, -8521839250712812558, 6792609088808213254, -5194507324077150883, 5545679290133000100}
     ^stream: rng(42)
-    loop expected in small -> assert_eq(stream.int(1, 100), expected)
+    loop expected in small { assert_eq(stream.int(1, 100), expected) }
     assert_eq(stream.state, U64{17418742259747381458})
     stream = rng(42)
     loop expected in wide {
@@ -741,7 +741,7 @@ priv RNGAnswer: struct {
     }
     assert_eq(stream.state, U64{17418742259747381458})
     stream = rng(42)
-    loop expected in rejection -> assert_eq(stream.int(-1, 9223372036854775807), expected)
+    loop expected in rejection { assert_eq(stream.int(-1, 9223372036854775807), expected) }
     assert_eq(stream.state, U64{635340061525167419})
     stream = rng(42)
     loop expected in full {
@@ -774,10 +774,10 @@ priv RNGAnswer: struct {
         [Int]{0, 1, 3, 2, 4},
     }
     ^stream: rng(42)
-    loop expected in picks -> assert_eq(stream.pick(items), Val(expected))
+    loop expected in picks { assert_eq(stream.pick(items), Val(expected)) }
     assert_eq(stream.state, U64{17418742259747381458})
     stream = rng(42)
-    loop expected in samples -> assert_eq(stream.sample(items, 3), expected)
+    loop expected in samples { assert_eq(stream.sample(items, 3), expected) }
     assert_eq(stream.state, U64{15362738631823041058})
     stream = rng(42)
     loop expected in shuffles {
@@ -868,7 +868,7 @@ priv RNGAnswer: struct {
         ^x: v
         ^n: 0
         loop x != (U64{0}) {
-            if (x & U64{1}) == (U64{1}) -> n += 1
+            if (x & U64{1}) == (U64{1}) { n += 1 }
             x = x >> 1
         }
         n

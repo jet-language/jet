@@ -43,7 +43,7 @@ brace_layout1_file: fn(path: String, text: String, source: Bool) -[]> MigrationO
     if source || path.ends_with(".jet") || path.ends_with(".template") {
         return brace_layout1_source(path, text)
     }
-    if path.ends_with(".md") -> return brace_layout1_markdown(path, text)
+    if path.ends_with(".md") { return brace_layout1_markdown(path, text) }
     MigrationOutcome{text: text, rewritten: 0, skipped: [String]{}}
 }
 
@@ -59,15 +59,15 @@ brace_layout1_source: fn(path: String, text: String) -[]> MigrationOutcome {
     ^skipped: [String]{}
     ^missing: 0
     loop diagnostic in parse_generated_source(bytes).diagnostics {
-        if !diagnostic.what.starts_with(BRACE_LAYOUT1_MISSING) -> skip
+        if !diagnostic.what.starts_with(BRACE_LAYOUT1_MISSING) { skip }
         span: diagnostic.span ?? skip
-        if span.start < carrier || edits.any(fn(edit) { edit.start == span.start }) -> skip
+        if span.start < carrier || edits.any(fn(edit) { edit.start == span.start }) { skip }
         edits.push(LambdaShapeEdit{start: span.start, end: span.start, text: ","})
         missing += 1
     }
     ^rewritten: missing
     loop token in lex_generated(bytes).tokens {
-        if token.kind != TOKEN_RAW_STRING && token.kind != TOKEN_STRING -> skip
+        if token.kind != TOKEN_RAW_STRING && token.kind != TOKEN_STRING { skip }
         if brace_layout1_quoted(path, bytes, token, ^skipped) == .Val(quoted_edit) {
             rewritten += quoted_edit.rewritten
             edits.push(LambdaShapeEdit{start: quoted_edit.start, end: quoted_edit.end, text: quoted_edit.text})
@@ -101,8 +101,8 @@ brace_layout1_source: fn(path: String, text: String) -[]> MigrationOutcome {
 // source, which spells the reserved `__name` namespace, in the library lane.
 brace_layout1_closed: fn(text: String) -[]> LambdaShapeQuoted? {
     ^formatted: jet_format_source(text, false)
-    if !formatted.ok -> formatted = jet_format_library_source(text, false)
-    if !formatted.ok || formatted.text == text -> return None
+    if !formatted.ok { formatted = jet_format_library_source(text, false) }
+    if !formatted.ok || formatted.text == text { return None }
     bytes: text.bytes()
     carrier: brace_layout1_carrier_end(bytes)
     ^edits: [LambdaShapeEdit]{}
@@ -111,17 +111,17 @@ brace_layout1_closed: fn(text: String) -[]> LambdaShapeQuoted? {
             edits.push(LambdaShapeEdit{start: end, end: end, text: ","})
         }
     }
-    if edits.len() == 0 -> return None
+    if edits.len() == 0 { return None }
     closed: lambda_shape1_apply(bytes, ^edits) ?? return None
-    if lambda_shape1_errors(closed) > lambda_shape1_errors(text) -> return None
+    if lambda_shape1_errors(closed) > lambda_shape1_errors(text) { return None }
     Val(LambdaShapeQuoted{start: 0, end: bytes.len(), text: closed, rewritten: edits.len()})
 }
 
 // Whether a line ends between `at` and the next `}`.
 brace_layout1_breaks: fn(bytes: [U8], at: Int) -[]> Bool {
     loop index in at..<bytes.len() {
-        if bytes[index] == 10 -> return true
-        if bytes[index] == 125 -> return false
+        if bytes[index] == 10 { return true }
+        if bytes[index] == 125 { return false }
     }
     false
 }
@@ -133,13 +133,13 @@ brace_layout1_carrier_end: fn(bytes: [U8]) -[]> Int {
     if tokens.len() < 3 || tokens[0].kind != TOKEN_IDENT || tokens[1].kind != TOKEN_COLON || tokens[2].kind != TOKEN_LBRACE {
         return 0
     }
-    if lambda_shape1_text(bytes, tokens[0].span.start, tokens[0].span.end) != "package" -> return 0
+    if lambda_shape1_text(bytes, tokens[0].span.start, tokens[0].span.end) != "package" { return 0 }
     ^depth: 0
     loop token in tokens {
-        if token.kind == TOKEN_LBRACE -> depth += 1
+        if token.kind == TOKEN_LBRACE { depth += 1 }
         if token.kind == TOKEN_RBRACE {
             depth -= 1
-            if depth == 0 -> return token.span.end
+            if depth == 0 { return token.span.end }
         }
     }
     0
@@ -188,9 +188,9 @@ brace_layout1_tokens: fn(bytes: [U8]) -[]> [Token] {
 // Whether two tokens have the same kind and spelling.
 brace_layout1_same: fn(old_bytes: [U8], old: Token, new_bytes: [U8], new: Token) -[]> Bool {
     length: old.span.end - old.span.start
-    if old.kind != new.kind || new.span.end - new.span.start != length -> return false
+    if old.kind != new.kind || new.span.end - new.span.start != length { return false }
     loop offset in 0..<length {
-        if old_bytes[old.span.start + offset] != new_bytes[new.span.start + offset] -> return false
+        if old_bytes[old.span.start + offset] != new_bytes[new.span.start + offset] { return false }
     }
     true
 }
@@ -202,10 +202,10 @@ brace_layout1_resync: fn(old_bytes: [U8], old: [Token], new_bytes: [U8], new: [T
     loop skipped in 1..(2 * BRACE_LAYOUT1_RESYNC) {
         loop old_skip in 0..skipped {
             new_skip: skipped - old_skip
-            if old_skip > BRACE_LAYOUT1_RESYNC || new_skip > BRACE_LAYOUT1_RESYNC -> skip
+            if old_skip > BRACE_LAYOUT1_RESYNC || new_skip > BRACE_LAYOUT1_RESYNC { skip }
             from_old: at.old + old_skip
             from_new: at.new + new_skip
-            if from_old + 3 > old.len() || from_new + 3 > new.len() -> skip
+            if from_old + 3 > old.len() || from_new + 3 > new.len() { skip }
             ^agree: true
             loop offset in 0..<3 {
                 if !brace_layout1_same(old_bytes, old[from_old + offset], new_bytes, new[from_new + offset]) {
@@ -213,7 +213,7 @@ brace_layout1_resync: fn(old_bytes: [U8], old: [Token], new_bytes: [U8], new: [T
                     break
                 }
             }
-            if agree -> return Val(BraceLayoutAt{old: from_old, new: from_new})
+            if agree { return Val(BraceLayoutAt{old: from_old, new: from_new}) }
         }
     }
     None
@@ -225,16 +225,16 @@ brace_layout1_resync: fn(old_bytes: [U8], old: [Token], new_bytes: [U8], new: [T
 brace_layout1_quoted: fn(path: String, bytes: [U8], token: Token, skipped: ^[String]) -[]> LambdaShapeQuoted? {
     quote: paren_tuple1_quote_width(bytes, token)
     inner: paren_tuple1_quoted_text(bytes, token) ?? return None
-    if !inner.contains("{{") -> return None
+    if !inner.contains("{{") { return None }
     outcome: brace_layout1_source("{path}:{lambda_shape1_line(bytes, token.span.start)}", inner)
-    if outcome.rewritten == 0 -> return None
+    if outcome.rewritten == 0 { return None }
     parsed: parse_generated_source(outcome.text.bytes())
     if parsed.program.items.len() == 0 || parsed.diagnostics.any(fn(d) { d.code.starts_with("E") }) {
         return None
     }
     skipped.extend(outcome.skipped.move())
     count: outcome.rewritten
-    replaced: if token.kind == TOKEN_RAW_STRING -> outcome.text.move() else -> lambda_shape1_quote(outcome.text)
+    replaced: if token.kind == TOKEN_RAW_STRING { outcome.text.move() } else { lambda_shape1_quote(outcome.text) }
     if token.kind == TOKEN_RAW_STRING && replaced.contains(lambda_shape1_text(bytes, token.span.start, token.span.start + quote)) {
         return None
     }
@@ -256,7 +256,7 @@ brace_layout1_markdown: fn(path: String, text: String) -[]> MigrationOutcome {
             edits.push(LambdaShapeEdit{start: fence.start, end: fence.end, text: outcome.text.move()})
         }
     }
-    if edits.len() == 0 -> return MigrationOutcome{text: text, rewritten: 0, skipped: skipped}
+    if edits.len() == 0 { return MigrationOutcome{text: text, rewritten: 0, skipped: skipped} }
     result: lambda_shape1_apply(bytes, ^edits) ?? {
         skipped.push("{path}: overlapping edits, file left alone")
         return MigrationOutcome{text: text, rewritten: 0, skipped: skipped}
@@ -268,7 +268,7 @@ brace_layout1_markdown: fn(path: String, text: String) -[]> MigrationOutcome {
 // means, or None when it does. The parser refuses a missing comma, so
 // `before` is read in the rewrite's own terms: the plan's rewrite of it.
 brace_layout1_same_meaning: fn(path: String, before: String, after: String, source: Bool) -[]> String? {
-    if before == after -> return None
+    if before == after { return None }
     if !source && !path.ends_with(".jet") && !path.ends_with(".template") && !path.ends_with(".md") {
         return Val("the plan rewrites no such file")
     }

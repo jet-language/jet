@@ -194,15 +194,15 @@ run: fn(args: Args) Err! {
     // Static mode is the default even when the environment names a command;
     // only --run starts a process.
     requested_root: files.expanduser(args.scratch_root ?? files.join(roots.value("JET_STATE_ROOT"), "enum-codec-bench"))
-    scratch_root: if measuring -> safe_scratch_root(root, requested_root) ?? usage_error(err.message) else -> path_text(requested_root)
+    scratch_root: if measuring { safe_scratch_root(root, requested_root) ?? usage_error(err.message) } else { path_text(requested_root) }
     bench: Bench{root: root, command: command, scratch: "", samples: args.samples, rounds: args.rounds, timeout_seconds: timeout, memory_limit_mib: args.memory_limit_mib, max_output_bytes: args.max_output_bytes, profile: args.profile}
-    unmeasured: if command == "" -> "runtime requested without an existing canonical codec command; no command was executed" else -> "static/dry mode selected; provide --run and an existing canonical codec command to measure this cell"
-    cells: if measuring -> measured_cells(bench, scratch_root) ?? usage_error(err.message) else -> static_cells(unmeasured)
+    unmeasured: if command == "" { "runtime requested without an existing canonical codec command; no command was executed" } else { "static/dry mode selected; provide --run and an existing canonical codec command to measure this cell" }
+    cells: if measuring { measured_cells(bench, scratch_root) ?? usage_error(err.message) } else { static_cells(unmeasured) }
     report: Dyn{
         [String:Dyn]{
             "benchmark": "enum-codec-wave-a-v1",
             "card": 3151,
-            "mode": if args.run -> "run" else -> "dry-run",
+            "mode": if args.run { "run" } else { "dry-run" },
             "protocol_version": PROTOCOL_VERSION,
             "harness": HARNESS,
             "static_validation": static_validation() ?? usage_error("workload validation failed: {err.message}"),
@@ -251,7 +251,7 @@ path_text: fn(path: String) -> String Never! {
 // it; then created.
 safe_scratch_root: fn(root: String, raw: String) -> String Err! {
     resolved: resolve(files.resolve(raw))
-    if resolved == "/" -> return Err("scratch root must not be the filesystem root")
+    if resolved == "/" { return Err("scratch root must not be the filesystem root") }
     if within(resolved, resolve("/tmp")) {
         return Err("scratch root must not be /tmp or a child of /tmp")
     }
@@ -264,14 +264,14 @@ safe_scratch_root: fn(root: String, raw: String) -> String Err! {
 
 // `path` with every symbolic link of its existing part resolved.
 resolve: fn(path: String) -> String Never! {
-    if files.exists(path) -> return files.realpath(path) ?? path.copy()
+    if files.exists(path) { return files.realpath(path) ?? path.copy() }
     parent: files.dirname(path)
-    if parent == path -> return path.copy()
+    if parent == path { return path.copy() }
     files.join(resolve(parent), files.basename(path))
 }
 
 within: fn(path: String, parent: String) -> Bool Never! {
-    path == parent || path.starts_with(if parent.ends_with("/") -> parent.copy() else -> "{parent}/")
+    path == parent || path.starts_with(if parent.ends_with("/") { parent.copy() } else { "{parent}/" })
 }
 
 static_validation: fn() -> Dyn Err! {
@@ -306,7 +306,7 @@ workload_description: fn() -> Dyn Never! {
         cases.push(entry)
     }
     ^payload_by_form: Dyn{[String:Dyn]{}}
-    loop form in FORMS -> payload_by_form[form] = Dyn.Text(WIRE_PAYLOADS[form]["payload"])
+    loop form in FORMS { payload_by_form[form] = Dyn.Text(WIRE_PAYLOADS[form]["payload"]) }
     Dyn{
         [String:Dyn]{
             "id": "enum-codec-wave-a-v1",
@@ -324,14 +324,14 @@ workload_description: fn() -> Dyn Never! {
 
 wires: fn(form: String, cases: [String]) -> Dyn Never! {
     ^out: Dyn{[String:Dyn]{}}
-    loop case in cases -> out[case] = Dyn.Text(WIRE_PAYLOADS[form][case])
+    loop case in cases { out[case] = Dyn.Text(WIRE_PAYLOADS[form][case]) }
     out
 }
 
 // A metadata value: the option when it is given and not empty, else the
 // environment variable when it is set and not empty, else "unavailable".
 setting: fn(given: String?, name: String) -> String Never! {
-    if given == .Val(value) && value != "" -> return value.copy()
+    if given == .Val(value) && value != "" { return value.copy() }
     process.env_nonempty(name) ?? "unavailable"
 }
 
@@ -346,7 +346,7 @@ metadata: fn(args: Args, command: String) -> Dyn Never! {
                 [String:Dyn]{
                     "name": compiler,
                     "version": Dyn.Text(setting(args.compiler_version, "JET_ENUM_CODEC_COMPILER_VERSION")),
-                    "source": if compiler != "unavailable" -> "environment-or-cli" else -> "unavailable",
+                    "source": if compiler != "unavailable" { "environment-or-cli" } else { "unavailable" },
                 }
             },
             "toolchain": Dyn{[String:Dyn]{"name": Dyn.Text(setting(args.toolchain, "JET_ENUM_CODEC_TOOLCHAIN"))}},
@@ -355,24 +355,24 @@ metadata: fn(args: Args, command: String) -> Dyn Never! {
                     "name": Dyn.Text(setting(args.library, "JET_ENUM_CODEC_LIBRARY")),
                     "version": Dyn.Text(setting(args.library_version, "JET_ENUM_CODEC_LIBRARY_VERSION")),
                     "entrypoint": Dyn.Text(process.env_get("JET_ENUM_CODEC_ENTRYPOINT") ?? ENTRYPOINT),
-                    "status": if configured -> "provided-command-not-verified" else -> "canonical-entrypoint-not-provided",
+                    "status": if configured { "provided-command-not-verified" } else { "canonical-entrypoint-not-provided" },
                 }
             },
             "optimized": Dyn{
                 [String:Dyn]{
                     "requested_profile": args.profile,
                     "requested": release,
-                    "verified": if optimized == .Val(text) -> Dyn.Bool(TRUTHY.contains(text.trim().lower())) else -> Dyn.Null,
+                    "verified": if optimized == .Val(text) { Dyn.Bool(TRUTHY.contains(text.trim().lower())) } else { Dyn.Null },
                     "settings": Dyn{
                         [String:Dyn]{
                             "profile": args.profile,
-                            "debug_assertions": if release -> Dyn.Bool(false) else -> Dyn.Null,
+                            "debug_assertions": if release { Dyn.Bool(false) } else { Dyn.Null },
                             "lto": Dyn.Text(process.env_get("JET_ENUM_CODEC_LTO") ?? "unavailable"),
                         }
                     },
                 }
             },
-            "command": Dyn{[String:Dyn]{"configured": configured, "template": if configured -> Dyn.Text(command.copy()) else -> Dyn.Text("unavailable")}},
+            "command": Dyn{[String:Dyn]{"configured": configured, "template": if configured { Dyn.Text(command.copy()) } else { Dyn.Text("unavailable") }}},
             "repository_commit": Dyn.Text(process.env_get("JET_ENUM_CODEC_COMMIT") ?? "unavailable"),
         }
     }
@@ -409,8 +409,8 @@ base_cell: fn(form: String, case: String, operation: String) -> Matrix Never! {
         field_status: FieldStatus{
             encoded_bytes: "fixture",
             allocation_count: "unavailable",
-            encode_median_ns: if operation == "decode" -> "not_applicable" else -> "unavailable",
-            decode_median_ns: if operation == "encode" -> "not_applicable" else -> "unavailable",
+            encode_median_ns: if operation == "decode" { "not_applicable" } else { "unavailable" },
+            decode_median_ns: if operation == "encode" { "not_applicable" } else { "unavailable" },
         },
     }
 }
@@ -439,7 +439,7 @@ cell_tree: fn(cell: Matrix) -> Dyn Never! {
     ^tree: cell.encode()
     loop key in
         ["process_wall_median_ns", "codec_median_ns", "encode_median_ns", "decode_median_ns", "encode_time_ns", "decode_time_ns", "allocation_count", "allocation_median"] {
-        if tree.get(key) == .None -> tree[key] = Dyn.Null
+        if tree.get(key) == .None { tree[key] = Dyn.Null }
     }
     tree
 }
@@ -485,7 +485,7 @@ measure_all: fn(bench: Bench) -> [Matrix] Err! {
         loop case in CASES {
             loop operation in OPERATIONS {
                 base: base_cell(form, case, operation)
-                cell: if fixed_reason(form, case, operation) == .Val(fixed) -> with_reason(base, fixed) else -> measure_cell(bench, base)
+                cell: if fixed_reason(form, case, operation) == .Val(fixed) { with_reason(base, fixed) } else { measure_cell(bench, base) }
                 cells.push(cell)
             }
         }
@@ -501,7 +501,7 @@ measure_cell: fn(bench: Bench, base: Matrix) -> Matrix Err! {
     wire: "{stem}.wire"
     ^samples: [Sample]{}
     loop index in 0..<bench.samples {
-        samples.push(sample(bench, cell, if cell.operation == "encode" -> source else -> wire, if cell.operation == "encode" -> wire else -> source, index))
+        samples.push(sample(bench, cell, if cell.operation == "encode" { source } else { wire }, if cell.operation == "encode" { wire } else { source }, index))
     }
     cell.sample_results = samples.map(fn(one) { one.tree.copy() })
     statuses: samples.map(fn(one) { one.status.copy() })
@@ -516,19 +516,19 @@ measure_cell: fn(bench: Bench, base: Matrix) -> Matrix Err! {
     if verdict.status == "measured" {
         cell.process_wall_median_ns = median(samples.map(fn(one) { Val(one.wall_ns) }))
         cell.codec_median_ns = median(samples.map(fn(one) { one.codec_ns }))
-        cell.timing_status = if cell.codec_median_ns != None -> "adapter_codec_and_process_wall" else -> "process_wall_only;adapter_codec_ns_unavailable"
+        cell.timing_status = if cell.codec_median_ns != None { "adapter_codec_and_process_wall" } else { "process_wall_only;adapter_codec_ns_unavailable" }
         cell.allocation_median = median(samples.map(fn(one) { one.allocation_count }))
         cell.allocation_count = cell.allocation_median
-        cell.allocation_status = if cell.allocation_median != None -> "measured" else -> "adapter_allocation_count_unavailable"
-        cell.encoded_bytes_status = if cell.operation == "encode" -> "verified" else -> "fixture"
+        cell.allocation_status = if cell.allocation_median != None { "measured" } else { "adapter_allocation_count_unavailable" }
+        cell.encoded_bytes_status = if cell.operation == "encode" { "verified" } else { "fixture" }
     }
-    if cell.operation == "encode" -> cell.encode_median_ns = cell.codec_median_ns else {
+    if cell.operation == "encode" { cell.encode_median_ns = cell.codec_median_ns } else {
         cell.decode_median_ns = cell.codec_median_ns
     }
     cell.encode_time_ns = cell.encode_median_ns
     cell.decode_time_ns = cell.decode_median_ns
-    if cell.encode_median_ns != None -> cell.field_status.encode_median_ns = "measured"
-    if cell.decode_median_ns != None -> cell.field_status.decode_median_ns = "measured"
+    if cell.encode_median_ns != None { cell.field_status.encode_median_ns = "measured" }
+    if cell.decode_median_ns != None { cell.field_status.decode_median_ns = "measured" }
     Ok(cell)
 }
 
@@ -537,12 +537,12 @@ measure_cell: fn(bench: Bench, base: Matrix) -> Matrix Err! {
 median: fn(values: [Int?]) -> Int? Never! {
     ^present: [Int]{}
     loop value in values {
-        if value == .Val(number) -> present.push(number) else -> return None
+        if value == .Val(number) { present.push(number) } else { return None }
     }
     ^sorted: present.copy()
     sorted.sort()
     middle: sorted.len() /% 2
-    if sorted.len() % 2 == 1 -> Val(sorted[middle]) else -> Val((sorted[middle - 1] + sorted[middle]) /% 2)
+    if sorted.len() % 2 == 1 { Val(sorted[middle]) } else { Val((sorted[middle - 1] + sorted[middle]) /% 2) }
 }
 
 // One sample: its report row, and what the cell's medians read from it.
@@ -565,7 +565,7 @@ sample: fn(bench: Bench, cell: Matrix, input: String, expected: String, index: I
     output: "{stem}.output"
     metrics_path: "{stem}.metrics.json"
     loop stale in [output, metrics_path] {
-        if files.exists(stale) -> files.remove(stale)
+        if files.exists(stale) { files.remove(stale) }
     }
     values: [
         "operation": cell.operation,
@@ -592,10 +592,10 @@ sample: fn(bench: Bench, cell: Matrix, input: String, expected: String, index: I
     }
     wall_ns: time.elapsed(watch).ns
     tree["wall_ns"] = wall_ns
-    returncode: if receipt.signal == .Val(number) -> -number else -> receipt.code
+    returncode: if receipt.signal == .Val(number) { -number } else { receipt.code }
     tree["returncode"] = returncode
     if receipt.limit_hit == .Val(.Output) {
-        stream: if receipt.output.bytes().len() > bench.max_output_bytes -> "stdout" else -> "stderr"
+        stream: if receipt.output.bytes().len() > bench.max_output_bytes { "stdout" } else { "stderr" }
         return Ok(errored(tree, "adapter output exceeded {bench.max_output_bytes} bytes: {files.basename(stem)}.{stream}"))
     }
     read: load_metrics(metrics_path, bench.max_output_bytes) ?? return Ok(errored(tree, err.message))
@@ -615,7 +615,7 @@ sample: fn(bench: Bench, cell: Matrix, input: String, expected: String, index: I
             actual != cell.wire_payload.bytes() -> {status: "error", reason: "canonical encode output differs from the fixed wire fixture"}
             else -> {status: "measured", reason: "canonical encode output matched the fixed wire fixture"}
         }
-        if verdict.status == "measured" -> tree["stdout_bytes"] = receipt.output.bytes().len()
+        if verdict.status == "measured" { tree["stdout_bytes"] = receipt.output.bytes().len() }
         return Ok(judged(tree, verdict, wall_ns, read))
     }
     accepting: cell.decode_expectation == "accept"
@@ -643,7 +643,7 @@ judged: fn(tree: Dyn, verdict: {status: String, reason: String}, wall_ns: Int, r
 }
 
 optional: fn(value: Int?) -> Dyn Never! {
-    if value == .Val(number) -> Dyn.Int(number) else -> Dyn.Null
+    if value == .Val(number) { Dyn.Int(number) } else { Dyn.Null }
 }
 
 // A sample the adapter protocol or the fixture check failed, which reports
@@ -659,7 +659,7 @@ errored: fn(tree: Dyn, reason: String) -> Sample Never! {
 
 // A file's bytes, empty when it is missing; longer than `limit` is refused.
 read_bounded: fn(path: String, limit: Int) -> [U8] Err! {
-    if !files.exists(path) -> return Ok([U8]{})
+    if !files.exists(path) { return Ok([U8]{}) }
     bytes: files.read_bytes(path) ?? return Ok([U8]{})
     if bytes.len() > limit {
         return Err("adapter output exceeded {limit} bytes: {files.basename(path)}")
@@ -671,10 +671,10 @@ read_bounded: fn(path: String, limit: Int) -> [U8] Err! {
 // `codec_ns` and `allocation_count` must be non-negative integers.
 load_metrics: fn(path: String, limit: Int) -> Metrics Err! {
     raw: read_bounded(path, limit)
-    if raw.len() == 0 -> return Ok(Metrics{codec_ns: None, allocation_count: None})
+    if raw.len() == 0 { return Ok(Metrics{codec_ns: None, allocation_count: None}) }
     text: String.from_bytes(raw) ?? return Err("metrics file is not JSON: {files.basename(path)}")
     value: json.parse(text) ?? return Err("metrics file is not JSON: {files.basename(path)}")
-    if !(value == .Object(_)) -> return Err("metrics JSON must be an object")
+    if !(value == .Object(_)) { return Err("metrics JSON must be an object") }
     codec_ns: count(value, "codec_ns")
     allocation_count: count(value, "allocation_count")
     Ok(Metrics{codec_ns: codec_ns, allocation_count: allocation_count})
@@ -682,7 +682,7 @@ load_metrics: fn(path: String, limit: Int) -> Metrics Err! {
 
 count: fn(metrics: Dyn, field: String) -> Int? Err! {
     value: metrics.get(field) ?? return Ok(None)
-    if value == .Int(number) && number >= 0 -> return Ok(Val(number))
+    if value == .Int(number) && number >= 0 { return Ok(Val(number)) }
     // A JSON integer parses as its digits.
     if value == .Number(digits) && DIGITS.full_match(digits) {
         return Ok(Val(Int.parse(digits) ?? 0))
@@ -696,10 +696,10 @@ count: fn(metrics: Dyn, field: String) -> Int? Err! {
 command_argv: fn(command: String, values: [String:String]) -> [String] Err! {
     left: WORD.replace(command, "").trim()
     if left != "" {
-        return Err("invalid command quoting: {if left.ends_with("\\") -> "No escaped character" else -> "No closing quotation"}")
+        return Err("invalid command quoting: {if left.ends_with("\\") { "No escaped character" } else { "No closing quotation" }}")
     }
     parts: WORD.find_all(command).map(fn(word) { unquote(word) })
-    if parts.len() == 0 -> return Err("configured command is empty")
+    if parts.len() == 0 { return Err("configured command is empty") }
     ^argv: [String]{}
     ^placeholder: false
     loop part in parts {
@@ -770,16 +770,16 @@ general: fn(value: Float) -> String Never! {
     exponent: checked(Int{math.floor(math.log10(value))}) ?? 0
     if exponent < -4 || exponent >= 6 {
         mantissa: trimmed(fmt.decimal(value / math.pow_n(10.0, exponent), 5))
-        sign: if exponent < 0 -> "-" else -> "+"
-        return "{mantissa}e{sign}{"{if exponent < 0 -> -exponent else -> exponent}".pad_start(2, "0")}"
+        sign: if exponent < 0 { "-" } else { "+" }
+        return "{mantissa}e{sign}{"{if exponent < 0 { -exponent } else { exponent }}".pad_start(2, "0")}"
     }
     trimmed(fmt.decimal(value, max(0, 5 - exponent)))
 }
 
 trimmed: fn(text: String) -> String Never! {
-    if !text.contains(".") -> return text.copy()
+    if !text.contains(".") { return text.copy() }
     ^out: text.copy()
-    loop out.ends_with("0") -> out = out.remove_suffix("0")
+    loop out.ends_with("0") { out = out.remove_suffix("0") }
     out.remove_suffix(".")
 }
 
@@ -793,7 +793,7 @@ summarize: fn(cells: [Matrix]) -> Dyn Never! {
             unavailable.push(Dyn{[String:Dyn]{"id": cell.id, "status": cell.status, "reason": cell.reason}})
         }
     }
-    loop entry in tally -> counts[entry.key] = entry.value
+    loop entry in tally { counts[entry.key] = entry.value }
     measured: tally.get("measured") ?? 0
     status: if {
         tally.has_key("error") || tally.has_key("timeout") -> "error"

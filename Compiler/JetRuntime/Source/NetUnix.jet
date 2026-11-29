@@ -5,7 +5,7 @@
 // descriptor and the SO_PEERCRED triple of a connected stream.
 
 net_unix_path_refused: fn(status: I64, operation: I64, path: I64, error: I64) -> I64 {
-    message: if (status == HOST_UNIX_PATH_NUL) -> rt_static_text(" failed: paths must not contain interior null bytes") else -> rt_static_text(" failed: path must be shorter than SUN_LEN")
+    message: if (status == HOST_UNIX_PATH_NUL) { rt_static_text(" failed: paths must not contain interior null bytes") } else { rt_static_text(" failed: path must be shorter than SUN_LEN") }
     net_route_fail_take(NET_ERROR_INVALID_INPUT, operation, path, net_route_message(operation, message), I64{0}, error)
 }
 
@@ -57,24 +57,24 @@ net_unix_read_result: fn(stream: I64, word: I64, output: I64, length: I64, text:
     operation: rt_static_text("unix read")
     limit: host_native_int(word)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    if !net_tcp_direction_open(stream, true, operation, error) -> return I64{0}
+    if !net_tcp_direction_open(stream, true, operation, error) { return I64{0} }
     if (limit <= I64{0}) {
         return net_route_fail_take(NET_ERROR_INVALID_INPUT, operation, I64{0}, jet_rt_string_clone(rt_static_text("unix read limit must be positive")), I64{0}, error)
     }
-    cap: if (limit < I64{16777216}) -> limit else -> I64{16777216}
+    cap: if (limit < I64{16777216}) { limit } else { I64{16777216} }
     if (!text && net_carry_bytes(stream, cap, output, length)) { return I64{1} }
     scratch: jet_rt_alloc(I64{48}, I64{8})
     net_tcp_deadline(stream, true, wrapping(scratch + I64{32}))
     size: net_read_size(stream, cap, text)
     block: net_read_buffer_take(stream, size)
     bytes: wrapping(block + I64{8})
-    ^filled: if text -> net_carry_take(stream, bytes) else -> I64{0}
+    ^filled: if text { net_carry_take(stream, bytes) } else { I64{0} }
     ^result: I64{-1}
     if (filled > I64{0}) {
         result = net_read_text_publish(stream, bytes, filled, false, false, rt_static_text("unix read text"), output, error)
     }
     loop result < (I64{0}) {
-        want: if (filled < cap) -> cap - filled else -> size - filled
+        want: if (filled < cap) { cap - filled } else { size - filled }
         count: jet_socket_read_raw(jet_socket_stream_fd_raw(stream), wrapping(bytes + filled * RT_HOST_U8_STRIDE), want, scratch)
         if (count >= I64{0}) {
             if text {
@@ -116,7 +116,7 @@ net_unix_read_result: fn(stream: I64, word: I64, output: I64, length: I64, text:
 #Export(c) jet_net_unix_read_bytes_deadline: fn(stream: I64, limit: I64, deadline: I64, output: I64, length: I64, error: I64) -> I64 {
     milliseconds: net_deadline_millis(deadline)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    if !net_tcp_timeout_valid(milliseconds, rt_static_text("unix read"), error) -> return I64{0}
+    if !net_tcp_timeout_valid(milliseconds, rt_static_text("unix read"), error) { return I64{0} }
     save: jet_rt_alloc(I64{16}, I64{8})
     net_route_deadline_push(milliseconds, save)
     result: net_unix_read_result(stream, limit, output, length, false, error)
@@ -133,7 +133,7 @@ net_unix_read_result: fn(stream: I64, word: I64, output: I64, length: I64, text:
 // count is produced, waiting for writability on WouldBlock/Interrupted.
 net_unix_write_slice: fn(stream: I64, data_value: I64, length: I64, scratch: I64, error: I64) -> I64 {
     operation: rt_static_text("unix write")
-    if !net_tcp_direction_open(stream, false, operation, error) -> return I64{-1}
+    if !net_tcp_direction_open(stream, false, operation, error) { return I64{-1} }
     loop {
         count: jet_socket_write_raw(jet_socket_stream_fd_raw(stream), data_value, length, scratch)
         if (count >= I64{0}) { return count }
@@ -190,7 +190,7 @@ net_unix_write_all: fn(stream: I64, data_value: I64, length: I64, error: I64) ->
 
 #Export(c) jet_net_unix_write: fn(stream: I64, text: I64, error: I64) -> I64 {
     length: rt_text_len(text)
-    bytes: if (RT_HOST_U8_STRIDE == I64{1} || length == I64{0}) -> rt_text_data(text) else -> jet_rt_alloc(length * RT_HOST_U8_STRIDE, I64{8})
+    bytes: if (RT_HOST_U8_STRIDE == I64{1} || length == I64{0}) { rt_text_data(text) } else { jet_rt_alloc(length * RT_HOST_U8_STRIDE, I64{8}) }
     if (RT_HOST_U8_STRIDE != I64{1} && length != I64{0}) {
         ^at: I64{0}
         loop at < length {
@@ -248,7 +248,7 @@ net_unix_fd_space: fn(count: I64) -> I64 { I64{16} + ((count * I64{4} + I64{7}) 
 // writable wait. Returns the bytes the kernel took, or -1 with `error` set.
 net_unix_send_fds_once: fn(stream: I64, data_value: I64, length: I64, fds: I64, count: I64, scratch: I64, wait: I64, error: I64) -> I64 {
     operation: rt_static_text("unix send")
-    if !net_tcp_direction_open(stream, false, operation, error) -> return I64{-1}
+    if !net_tcp_direction_open(stream, false, operation, error) { return I64{-1} }
     thread_zero(scratch, NET_UNIX_FD_SCRATCH)
     net_put(scratch, I64{16}, wrapping(scratch + I64{56}))
     net_put(scratch, I64{24}, I64{1})
@@ -298,7 +298,7 @@ net_unix_send_fds_once: fn(stream: I64, data_value: I64, length: I64, fds: I64, 
     if (count > NET_UNIX_MAX_FDS) {
         return net_route_fail_take(NET_ERROR_INVALID_INPUT, operation, I64{0}, jet_rt_string_clone(rt_static_text("unix send carries at most 253 descriptors")), I64{0}, error)
     }
-    packed: if (RT_HOST_U8_STRIDE == I64{1}) -> data_value else -> jet_rt_alloc(length, I64{8})
+    packed: if (RT_HOST_U8_STRIDE == I64{1}) { data_value } else { jet_rt_alloc(length, I64{8}) }
     if (RT_HOST_U8_STRIDE != I64{1}) { net_copy_packed(data_value, length, packed) }
     scratch: jet_rt_alloc(NET_UNIX_FD_SCRATCH, I64{8})
     wait: jet_rt_alloc(I64{48}, I64{8})
@@ -336,11 +336,11 @@ net_unix_send_fds_once: fn(stream: I64, data_value: I64, length: I64, fds: I64, 
     operation: rt_static_text("unix receive")
     limit: host_native_int(word)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    if !net_tcp_direction_open(stream, true, operation, error) -> return I64{0}
+    if !net_tcp_direction_open(stream, true, operation, error) { return I64{0} }
     if (limit <= I64{0}) {
         return net_route_fail_take(NET_ERROR_INVALID_INPUT, operation, I64{0}, jet_rt_string_clone(rt_static_text("unix receive limit must be positive")), I64{0}, error)
     }
-    cap: if (limit < I64{16777216}) -> limit else -> I64{16777216}
+    cap: if (limit < I64{16777216}) { limit } else { I64{16777216} }
     // Room for the payload, every descriptor one control message can carry and the count byte.
     room: cap + NET_UNIX_MAX_FDS * I64{8} + I64{1}
     ^bytes: jet_rt_alloc_8(room)
@@ -374,7 +374,7 @@ net_unix_send_fds_once: fn(stream: I64, data_value: I64, length: I64, fds: I64, 
                     ^index: I64{0}
                     loop index < carried {
                         descriptor: net_load_uint(wrapping(header + I64{16} + index * I64{4}), I64{4})
-                        filed: if (truncated || refused || fds >= NET_UNIX_MAX_FDS) -> I64{-1} else -> host_descriptor_insert(descriptor, I64{0}, I64{0})
+                        filed: if (truncated || refused || fds >= NET_UNIX_MAX_FDS) { I64{-1} } else { host_descriptor_insert(descriptor, I64{0}, I64{0}) }
                         if (filed < I64{0}) {
                             refused = true
                             ^_: host_call(I64{3}, descriptor, I64{0}, I64{0})
@@ -433,7 +433,7 @@ net_unix_fd_option: fn(descriptor: I64, option: I64) -> I64 {
     }
     value: net_load_uint(scratch, I64{4})
     jet_rt_free(scratch, I64{16}, I64{8})
-    if (result < I64{0}) -> I64{-1} else -> value
+    if (result < I64{0}) { I64{-1} } else { value }
 }
 
 // UnixListener.from_raw_fd, validated: the descriptor must be a listening
@@ -455,7 +455,7 @@ net_unix_fd_option: fn(descriptor: I64, option: I64) -> I64 {
     ^status: host_call(I64{72}, descriptor, I64{2}, I64{1})
     if (status >= I64{0}) {
         flags: host_call(I64{72}, descriptor, I64{3}, I64{0})
-        status = if (flags < I64{0}) -> flags else -> host_call(I64{72}, descriptor, I64{4}, flags | I64{2048})
+        status = if (flags < I64{0}) { flags } else { host_call(I64{72}, descriptor, I64{4}, flags | I64{2048}) }
     }
     if (status < I64{0}) { return net_route_errno(operation, I64{0}, -status, error) }
     net_put(output, I64{0}, jet_socket_listener_from_fd_raw(jet_fd_adopt_unbuffered_raw(descriptor, I64{0})))
@@ -466,7 +466,7 @@ net_unix_fd_option: fn(descriptor: I64, option: I64) -> I64 {
 // Each export reads one field (offset 0 pid, 4 uid, 8 gid).
 net_unix_peer_field: fn(stream: I64, offset: I64, output: I64, error: I64) -> I64 {
     operation: rt_static_text("unix peer credentials")
-    if !net_route_stream_open(stream, operation, error) -> return I64{0}
+    if !net_route_stream_open(stream, operation, error) { return I64{0} }
     scratch: jet_rt_alloc(I64{24}, I64{8})
     thread_zero(scratch, I64{24})
     net_store_uint(wrapping(scratch + I64{16}), I64{4}, I64{12})
@@ -509,7 +509,7 @@ net_unix_peer_field: fn(stream: I64, offset: I64, output: I64, error: I64) -> I6
 // fails with EBADF.
 #Export(c) jet_net_unix_wait_wake_raw: fn(stream: I64, wake: I64, timeout: I64, output: I64, error: I64) -> I64 {
     token: host_native_int(wake)
-    descriptor: if (token < I64{0}) -> I64{-1} else -> host_descriptor_number(token)
+    descriptor: if (token < I64{0}) { I64{-1} } else { host_descriptor_number(token) }
     if (token >= I64{0} && descriptor < I64{0}) {
         return net_route_errno(rt_static_text("unix wait"), I64{0}, I64{9}, error)
     }
@@ -521,7 +521,7 @@ net_unix_peer_field: fn(stream: I64, offset: I64, output: I64, error: I64) -> I6
 net_unix_wait: fn(stream: I64, wake: I64, limit: I64, output: I64, error: I64) -> I64 {
     operation: rt_static_text("unix wait")
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    if !net_tcp_direction_open(stream, true, operation, error) -> return I64{0}
+    if !net_tcp_direction_open(stream, true, operation, error) { return I64{0} }
     // The stream's pollfd at 0, the wake's at 8, timespec at 16, clock
     // sample at 32.
     scratch: jet_rt_alloc(I64{48}, I64{8})
@@ -529,7 +529,7 @@ net_unix_wait: fn(stream: I64, wake: I64, limit: I64, output: I64, error: I64) -
     if (limit >= I64{0}) {
         sync_clock_read(I64{1}, wrapping(scratch + I64{32}))
         now: net_word(scratch, I64{32}) * I64{1000000000} + net_word(scratch, I64{40})
-        end = if (limit > I64{9223372036854775807} - now) -> I64{9223372036854775807} else -> now + limit
+        end = if (limit > I64{9223372036854775807} - now) { I64{9223372036854775807} } else { now + limit }
     }
     state: jet_socket_stream_fd_raw(stream)
     ^result: I64{0}
@@ -538,7 +538,7 @@ net_unix_wait: fn(stream: I64, wake: I64, limit: I64, output: I64, error: I64) -
         if (end >= I64{0}) {
             sync_clock_read(I64{1}, wrapping(scratch + I64{32}))
             now: net_word(scratch, I64{32}) * I64{1000000000} + net_word(scratch, I64{40})
-            left = if (end > now) -> end - now else -> I64{0}
+            left = if (end > now) { end - now } else { I64{0} }
             net_put(scratch, I64{16}, left /% I64{1000000000})
             net_put(scratch, I64{24}, left %% I64{1000000000})
         }
@@ -549,7 +549,7 @@ net_unix_wait: fn(stream: I64, wake: I64, limit: I64, output: I64, error: I64) -
             net_put(scratch, I64{0}, fd_word(state, I64{8}) & I64{4294967295} | I64{1} << I64{32})
             net_put(scratch, I64{8}, wake & I64{4294967295} | I64{1} << I64{32})
             #Unsafe("the FD72 lock keeps the stream's descriptor live and unreused for the whole ppoll; the caller's Fd keeps the wake descriptor open; scratch lends the pollfds and timespec") {
-                ready = host_syscall(I64{271}, scratch, I64{2}, if (left < I64{0}) -> I64{0} else -> wrapping(scratch + I64{16}), I64{0}, I64{8}, I64{0})
+                ready = host_syscall(I64{271}, scratch, I64{2}, if (left < I64{0}) { I64{0} } else { wrapping(scratch + I64{16}) }, I64{0}, I64{8}, I64{0})
             }
         }
         fd_unlock(state)
@@ -559,9 +559,9 @@ net_unix_wait: fn(stream: I64, wake: I64, limit: I64, output: I64, error: I64) -
             break
         }
         // A pollfd's revents is its top 16 bits.
-        readable: if ((net_word(scratch, I64{0}) >> I64{48} & I64{65535}) != I64{0}) -> I64{1} else -> I64{0}
-        woken: if ((net_word(scratch, I64{8}) >> I64{48} & I64{65535}) != I64{0}) -> I64{2} else -> I64{0}
-        rt_text_store(output, jet_int_owned_from_i64(if (ready > I64{0}) -> readable | woken else -> I64{0}))
+        readable: if ((net_word(scratch, I64{0}) >> I64{48} & I64{65535}) != I64{0}) { I64{1} } else { I64{0} }
+        woken: if ((net_word(scratch, I64{8}) >> I64{48} & I64{65535}) != I64{0}) { I64{2} } else { I64{0} }
+        rt_text_store(output, jet_int_owned_from_i64(if (ready > I64{0}) { readable | woken } else { I64{0} }))
         result = I64{1}
         break
     }

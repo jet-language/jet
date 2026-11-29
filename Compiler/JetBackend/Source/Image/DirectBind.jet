@@ -61,38 +61,38 @@ x64_bind_functions_debug_at: fn(name: String, program: ^^X64ObjectModule, functi
 // false, with `exe` unfinished, when the object route must make it.
 link_direct_bind: fn(c: ^LinkContext, exe: ^X64Executable, program: X64ObjectModule, functions: [X64CompiledFunction], debug_value: [X64FunctionDebug], program_base: Int, gap_at: Int, gap: Int) -> Bool Never! {
     ^view: link_image_view(^c, 1, gap_at, gap)
-    if c.errors.len() > 0 || view.exports_slots == 0 -> return false
-    if program_base & LINK_PAGE - 1 != 0 || program_base < view.program_base -> return false
+    if c.errors.len() > 0 || view.exports_slots == 0 { return false }
+    if program_base & LINK_PAGE - 1 != 0 || program_base < view.program_base { return false }
     view.program_base = program_base
     c.base = view.base
-    if functions.len() == 0 || debug_value.len() != functions.len() -> return false
+    if functions.len() == 0 || debug_value.len() != functions.len() { return false }
     // Per function id + 1 its first row, as the object writer finds a
     // call's target; `main` is id -1.
     ^max_id: -1
     loop function in functions {
-        if function.id.value < -1 -> return false
-        if function.id.value > max_id -> max_id = function.id.value
+        if function.id.value < -1 { return false }
+        if function.id.value > max_id { max_id = function.id.value }
     }
     ^function_rows: [Int]{}
-    loop _ in 0..<(max_id + 2) -> function_rows.push(-1)
+    loop _ in 0..<(max_id + 2) { function_rows.push(-1) }
     loop (index, function) in functions {
-        if function_rows[function.id.value + 1] < 0 -> function_rows[function.id.value + 1] = index
+        if function_rows[function.id.value + 1] < 0 { function_rows[function.id.value + 1] = index }
     }
     main_row: function_rows[0]
-    if main_row < 0 -> return false
+    if main_row < 0 { return false }
     // The object's `.text`: each function on its alignment, in order.
     ^offsets: [Int]{}
     ^sizes: [Int]{}
     ^text_size: 0
     ^text_align: X64_FUNCTION_ALIGN
     loop function in functions {
-        if function.align > text_align -> text_align = function.align
-        loop text_size % function.align != 0 -> text_size += 1
+        if function.align > text_align { text_align = function.align }
+        loop text_size % function.align != 0 { text_size += 1 }
         offsets.push(text_size)
         sizes.push(function.code.len())
         text_size += function.code.len()
     }
-    if !x64_fits_i32(text_size) -> return false
+    if !x64_fits_i32(text_size) { return false }
     // The object's `.data` and `.rodata` (x64_object_data_place), and which
     // of them the bind loads: those the code reaches, and `.rodata` when
     // `.data` is loaded and reaches it.
@@ -113,8 +113,8 @@ link_direct_bind: fn(c: ^LinkContext, exe: ^X64Executable, program: X64ObjectMod
                 }
             }
             if reloc.kind == X64_RELOC_DATA {
-                if reloc.target < 0 || reloc.target >= program.data.len() -> return false
-                if x64_object_read_only(program.data[reloc.target]) -> rodata_live = true else {
+                if reloc.target < 0 || reloc.target >= program.data.len() { return false }
+                if x64_object_read_only(program.data[reloc.target]) { rodata_live = true } else {
                     data_live = true
                 }
                 x64_object_data_place(program.data, reloc.target, ^placed, ^order)
@@ -130,25 +130,25 @@ link_direct_bind: fn(c: ^LinkContext, exe: ^X64Executable, program: X64ObjectMod
         if {
             x64_object_read_only(object) -> {
                 elf64_pad(^rodata, object.align)
-                if object.align > rodata_align -> rodata_align = object.align
+                if object.align > rodata_align { rodata_align = object.align }
                 data_offsets[index] = rodata.len()
                 rodata.extend(object.bytes)
             }
             else -> {
                 elf64_pad(^data, object.align)
-                if object.align > data_align -> data_align = object.align
+                if object.align > data_align { data_align = object.align }
                 data_offsets[index] = data.len()
                 data.extend(object.bytes)
             }
         }
     }
     loop (index, object) in program.data {
-        if !placed[index] -> skip
+        if !placed[index] { skip }
         loop reloc in object.relocs {
             if reloc.offset < 0 || reloc.offset % 8 != 0 || reloc.offset > object.bytes.len() - 8 {
                 return false
             }
-            if reloc.target.value < 0 || reloc.target.value >= program.data.len() -> return false
+            if reloc.target.value < 0 || reloc.target.value >= program.data.len() { return false }
             if data_live && x64_object_read_only(program.data[reloc.target.value]) {
                 rodata_live = true
             }
@@ -156,7 +156,7 @@ link_direct_bind: fn(c: ^LinkContext, exe: ^X64Executable, program: X64ObjectMod
     }
     // A loaded section of no bytes still moves what follows to its
     // alignment; the object route lays it out.
-    if (data_live && data.len() == 0) || (rodata_live && rodata.len() == 0) -> return false
+    if (data_live && data.len() == 0) || (rodata_live && rodata.len() == 0) { return false }
     eh: dwarf_eh_frame(debug_value, offsets, sizes, X64DwarfSymbols{text: ELF64_OBJECT_SYMBOL_TEXT, abbrev: ELF64_OBJECT_SYMBOL_ABBREV, line: ELF64_OBJECT_SYMBOL_LINE, loclists: ELF64_OBJECT_SYMBOL_LOCLISTS, addr: ELF64_OBJECT_SYMBOL_ADDR, rnglists: ELF64_OBJECT_SYMBOL_RNGLISTS, functions: [Int]{}})
     frames: link_image_defines(c, view, "__register_frame_info")
     startup: link_bind_startup(frames)
@@ -165,7 +165,7 @@ link_direct_bind: fn(c: ^LinkContext, exe: ^X64Executable, program: X64ObjectMod
     // the startup's, from the next page; `.data` and the startup's `.bss`
     // writable from the page after.
     has_rw: data_live || frames
-    phnum: view.phnum + 2 + (if has_rw -> 1 else -> 0)
+    phnum: view.phnum + 2 + (if has_rw { 1 } else { 0 })
     ^addr: program_base + LINK_PHDR_SIZE * phnum
     ^rodata_at: addr
     if rodata_live {
@@ -227,7 +227,7 @@ link_direct_bind: fn(c: ^LinkContext, exe: ^X64Executable, program: X64ObjectMod
     exe.tail_at = origin
     ^out: [U8]{}
     ^elf: link_bind_header(^c, ^exe, ^out, view, layout, start)
-    if c.errors.len() > 0 -> return false
+    if c.errors.len() > 0 { return false }
     // The loaded bytes, as link_write_contents writes them: zeros before
     // data, int3 before code.
     if rodata_live {
@@ -239,10 +239,10 @@ link_direct_bind: fn(c: ^LinkContext, exe: ^X64Executable, program: X64ObjectMod
     out.extend(eh.bytes)
     loop rela in eh.relas {
         value: code_at + rela.addend - (eh_start + rela.at)
-        if !link_fits32(value) -> return false
+        if !link_fits32(value) { return false }
         link_put32(^out, eh_from + rela.at, value)
     }
-    loop _ in 0..<4 -> out.push(U8{0})
+    loop _ in 0..<4 { out.push(U8{0}) }
     link_pad_to(^out, code_at - program_base, 0xcc)
     code_from: out.len()
     // Each import's address in the image by its id in `names`, once looked up.
@@ -255,13 +255,13 @@ link_direct_bind: fn(c: ^LinkContext, exe: ^X64Executable, program: X64ObjectMod
         loop reloc in function.relocs {
             target: if reloc.kind == {
                 X64_RELOC_FUNCTION -> code_at + offsets[function_rows[reloc.target + 1]]
-                X64_RELOC_DATA -> (if x64_object_read_only(program.data[reloc.target]) -> rodata_at else -> data_at) + data_offsets[reloc.target]
+                X64_RELOC_DATA -> (if x64_object_read_only(program.data[reloc.target]) { rodata_at } else { data_at }) + data_offsets[reloc.target]
                 else -> link_direct_import(c, view, ^names, ^looked, ^import_at, x64_reloc_symbol(reloc, program.runtime_symbols))
             }
-            if target < 0 -> return false
+            if target < 0 { return false }
             place: code_at + offsets[index] + reloc.at
             value: target - 4 - place
-            if !link_fits32(value) -> return false
+            if !link_fits32(value) { return false }
             link_put32(^out, code_from + offsets[index] + reloc.at, value)
         }
     }
@@ -271,14 +271,14 @@ link_direct_bind: fn(c: ^LinkContext, exe: ^X64Executable, program: X64ObjectMod
     loop (k, at) in startup.rel_at {
         rel_name: startup.rel_names[k]
         kind: startup.rel_types[k]
-        if kind != LINK_R_PC32 && kind != LINK_R_PLT32 -> return false
+        if kind != LINK_R_PC32 && kind != LINK_R_PLT32 { return false }
         ^target: link_direct_startup_address(startup, rel_name, startup_at, bss_at)
-        if rel_name == "__jet_bind_eh" -> target = eh_start
-        if rel_name == "main" -> target = main_at
-        if target < 0 -> target = link_direct_import(c, view, ^names, ^looked, ^import_at, rel_name)
-        if target < 0 -> return false
+        if rel_name == "__jet_bind_eh" { target = eh_start }
+        if rel_name == "main" { target = main_at }
+        if target < 0 { target = link_direct_import(c, view, ^names, ^looked, ^import_at, rel_name) }
+        if target < 0 { return false }
         value: target + startup.rel_addends[k] - (startup_at + at)
-        if !link_fits32(value) -> return false
+        if !link_fits32(value) { return false }
         link_put32(^out, startup_from + at, value)
     }
     link_pad_to(^out, rw_start - program_base, 0)
@@ -287,40 +287,40 @@ link_direct_bind: fn(c: ^LinkContext, exe: ^X64Executable, program: X64ObjectMod
         data_from: out.len()
         out.extend(data)
         loop (index, object) in program.data {
-            if !placed[index] -> skip
+            if !placed[index] { skip }
             loop reloc in object.relocs {
                 row: reloc.target.value
-                section: if x64_object_read_only(program.data[row]) -> rodata_at else -> data_at
+                section: if x64_object_read_only(program.data[row]) { rodata_at } else { data_at }
                 link_put64(^out, data_from + data_offsets[index] + reloc.offset, section + data_offsets[row] + reloc.addend)
             }
         }
     }
-    if has_rw -> link_pad_to(^out, file_end - program_base, 0)
+    if has_rw { link_pad_to(^out, file_end - program_base, 0) }
     // The tail, as link_bind_sections writes it without debug sections.
     ^headers: link_bind_image_headers(c, view)
     ^extents: [[Int]]{}
-    loop _ in 0..<LINK_CLASSES -> extents.push([Int]{0, 0})
-    if rodata_live -> extents[LINK_RODATA] = [Int]{rodata_at, rodata_end}
+    loop _ in 0..<LINK_CLASSES { extents.push([Int]{0, 0}) }
+    if rodata_live { extents[LINK_RODATA] = [Int]{rodata_at, rodata_end} }
     extents[LINK_EH] = [Int]{eh_start, eh_start + eh_size}
     extents[LINK_TEXT] = [Int]{code_at, text_end}
-    if data_live -> extents[LINK_DATA] = [Int]{data_at, file_end}
-    if has_rw -> extents[LINK_BSS] = [Int]{file_end, mem_end}
+    if data_live { extents[LINK_DATA] = [Int]{data_at, file_end} }
+    if has_rw { extents[LINK_BSS] = [Int]{file_end, mem_end} }
     class_headers: link_bind_class_headers(^headers, extents, rw_start, 0, c.base)
     text_header: class_headers[LINK_TEXT]
     ^symbol_names: [U8]{}
     ^locals: [U8]{}
     loop (index, function) in functions {
-        if function.id.value == -1 || function.name == "" -> skip
+        if function.id.value == -1 || function.name == "" { skip }
         link_image_symbol(^locals, ^symbol_names, 1, function.name, 2, text_header, code_at + offsets[index], function.code.len())
     }
     ^globals: [U8]{}
     link_image_symbol(^globals, ^symbol_names, 1, "main", 0x12, text_header, main_at, functions[main_row].code.len())
     loop (k, def_name) in startup.def_names {
         section: startup.def_sections[k]
-        if section != 1 && section != 3 -> return false
-        header: if section == 1 -> text_header else -> class_headers[LINK_BSS]
-        if header < 0 -> skip
-        link_image_symbol(^globals, ^symbol_names, 1, def_name, if section == 1 -> 0x12 else -> 0x11, header, link_direct_startup_address(startup, def_name, startup_at, bss_at), 0)
+        if section != 1 && section != 3 { return false }
+        header: if section == 1 { text_header } else { class_headers[LINK_BSS] }
+        if header < 0 { skip }
+        link_image_symbol(^globals, ^symbol_names, 1, def_name, if section == 1 { 0x12 } else { 0x11 }, header, link_direct_startup_address(startup, def_name, startup_at, bss_at), 0)
     }
     link_bind_symbols(^out, origin, ^headers, locals, globals, symbol_names, ^elf)
     exe.tail = out
@@ -333,10 +333,10 @@ link_direct_bind: fn(c: ^LinkContext, exe: ^X64Executable, program: X64ObjectMod
 // and its `.bss` at `bss_at`; -1 when it defines no `name`.
 link_direct_startup_address: fn(startup: LinkSynth, name: String, text_at: Int, bss_at: Int) -> Int Never! {
     loop (k, defined) in startup.def_names {
-        if defined != name -> skip
+        if defined != name { skip }
         section: startup.def_sections[k]
-        if section == 1 -> return text_at + startup.def_values[k]
-        if section == 3 -> return bss_at + startup.def_values[k]
+        if section == 1 { return text_at + startup.def_values[k] }
+        if section == 3 { return bss_at + startup.def_values[k] }
         return -1
     }
     -1
@@ -356,7 +356,7 @@ link_direct_import: fn(c: LinkContext, view: LinkImageView, names: ^NameTable, l
         looked[id] = true
         if symbol != "main" && !symbol.starts_with("__jet_bind") {
             k: link_image_export(c, view, symbol)
-            if k >= 0 -> import_at[id] = link_s64(c.bufs, 1, view.symtab_at + 24 * k + 8)
+            if k >= 0 { import_at[id] = link_s64(c.bufs, 1, view.symtab_at + 24 * k + 8) }
         }
     }
     import_at[id]

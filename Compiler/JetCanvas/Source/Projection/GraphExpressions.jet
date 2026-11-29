@@ -24,7 +24,7 @@ expr_source_end: fn(tables: ASTTables, expr: ExprNode) -> Int {
     if ast_expr(tables, expr) == .Binary(_, left, right, _, _) {
         left_end: expr_source_end(tables, left)
         right_end: expr_source_end(tables, right)
-        return if left_end > right_end -> left_end else -> right_end
+        return if left_end > right_end { left_end } else { right_end }
     }
     ast_expr_span(tables, expr).end
 }
@@ -34,17 +34,17 @@ expr_source_end: fn(tables: ASTTables, expr: ExprNode) -> Int {
 binding_source_span: fn(tables: ASTTables, src: String, binding: Binding) -> Span {
     bytes: src.bytes()
     ^init_end: expr_source_end(tables, binding.init)
-    loop init_end < bytes.len() && is_space_byte(Int{bytes[init_end]}) -> init_end += 1
-    if init_end < bytes.len() && bytes[init_end] == 40 -> init_end += 1
+    loop init_end < bytes.len() && is_space_byte(Int{bytes[init_end]}) { init_end += 1 }
+    if init_end < bytes.len() && bytes[init_end] == 40 { init_end += 1 }
     init_span: span_through_closing_parens(src, Span{start: ast_expr_span(tables, binding.init).start, end: init_end})
     Span{start: binding.name_span.start, end: init_span.end}
 }
 
 binding_init_span: fn(tables: ASTTables, src: String, binding: Binding) -> Span {
     end: expr_source_end(tables, binding.init)
-    ^start: if binding.sigil_span == .Val(sigil) -> sigil.end else -> ast_expr_span(tables, binding.init).start
+    ^start: if binding.sigil_span == .Val(sigil) { sigil.end } else { ast_expr_span(tables, binding.init).start }
     bytes: src.bytes()
-    loop start < end && start < bytes.len() && is_space_byte(Int{bytes[start]}) -> start += 1
+    loop start < end && start < bytes.len() && is_space_byte(Int{bytes[start]}) { start += 1 }
     Span{start: start, end: end}
 }
 
@@ -70,7 +70,7 @@ connect_expr_to_input_with_span: fn(g: ^GraphBuilder, index: SemIndex, src: Stri
 }
 
 is_binary: fn(tables: ASTTables, expr: ExprNode) -> Bool Never! {
-    if ast_expr(tables, expr) == .Binary(_, _, _, _, _) -> return true
+    if ast_expr(tables, expr) == .Binary(_, _, _, _, _) { return true }
     false
 }
 
@@ -94,7 +94,7 @@ project_value_node: fn(g: ^GraphBuilder, index: SemIndex, src: String, expr: Exp
         .Place(inner, _, _, _) -> project_value_node(^g, index, src, inner, ordinal, role, x, y)
         .Ident(name, span, _) -> {
             key: getter_key(index, name, span)
-            if g.getter_pins.get(key) == .Val(pin) -> return Val(pin)
+            if g.getter_pins.get(key) == .Val(pin) { return Val(pin) }
             base_node_id: "{g.graph_id}:value:get:{canvas_ident_fragment(name)}"
             ^node_id: base_node_id
             loop node in g.nodes {
@@ -124,7 +124,7 @@ project_value_node: fn(g: ^GraphBuilder, index: SemIndex, src: String, expr: Exp
 // index resolves it, else the name at this span.
 getter_key: fn(index: SemIndex, name: String, span: Span) -> String Never! {
     loop reference in index.references {
-        if reference.span != span || reference.name != name -> skip
+        if reference.span != span || reference.name != name { skip }
         target: reference.target ?? break
         return "{name}@{target.module_path}:{target.def_span.start}:{target.def_span.end}"
     }
@@ -134,14 +134,14 @@ getter_key: fn(index: SemIndex, name: String, span: Span) -> String Never! {
 // Whether the method a call at `span` resolves to declares an empty effect row.
 method_is_pure: fn(index: SemIndex, span: Span) -> Bool Never! {
     loop reference in index.references {
-        if reference.span != span -> skip
+        if reference.span != span { skip }
         target: reference.target ?? return false
         loop definition in index.definitions {
             if definition.def.module_path != target.module_path || definition.def.def_span != target.def_span {
                 skip
             }
             if definition.def.kind == .Function(callable) {
-                if callable.effects == .Val(row) -> return row.len() == 0
+                if callable.effects == .Val(row) { return row.len() == 0 }
             }
             return false
         }
@@ -156,9 +156,9 @@ canvas_ident_fragment: fn(name: String) -> String Never! {
     ^out: [U8]{}
     loop b in name.bytes() {
         // A UTF-8 continuation byte belongs to the character its lead byte began.
-        if b >= 128 && b < 192 -> skip
+        if b >= 128 && b < 192 { skip }
         word: (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
-        if word -> out.push(b) else -> out.push(95)
+        if word { out.push(b) } else { out.push(95) }
     }
     String.from_bytes(out) !! name
 }
@@ -190,7 +190,7 @@ project_expr_node: fn(g: ^GraphBuilder, index: SemIndex, src: String, expr: Expr
         .Call(call, _) -> {
             node_id: "{g.graph_id}:expr:{ordinal}:call:{call.name}"
             exec: placement == .Exec || call_has_effects(index, call.name)
-            add_node(^g, node_id, if exec -> "function_exec" else -> "function_pure", call.name, call.name_span, x, y, effect_badges(index, call.name), [String]{"insert_call", "source_jump"})
+            add_node(^g, node_id, if exec { "function_exec" } else { "function_pure" }, call.name, call.name_span, x, y, effect_badges(index, call.name), [String]{"insert_call", "source_jump"})
             loop (i, arg) in call.args {
                 arg_type: expr_type(g, index, arg.expr)
                 input: add_pin(^g, node_id, "arg{i + 1}", "input", arg_type, access_sigil(arg.convention), false)
@@ -202,12 +202,12 @@ project_expr_node: fn(g: ^GraphBuilder, index: SemIndex, src: String, expr: Expr
         .MethodCall(receiver, method, method_span, _, _, args, _) -> {
             node_id: "{g.graph_id}:expr:{ordinal}:method:{method}"
             variant_like: starts_uppercase(method)
-            archetype: if variant_like || method_is_pure(index, method_span) -> "function_pure" else -> "function_exec"
+            archetype: if variant_like || method_is_pure(index, method_span) { "function_pure" } else { "function_exec" }
             ^affordances: [String]{"insert_call", "source_jump"}
             if ((method == "image" || method == "sound") && game_assets_receiver(g.tables, receiver)) || method == "component" {
                 affordances.push("edit_game_selection")
             }
-            add_node(^g, node_id, if variant_like -> "variant" else -> archetype, if variant_like -> method else -> ".{method}", method_span, x, y, [String]{}, affordances)
+            add_node(^g, node_id, if variant_like { "variant" } else { archetype }, if variant_like { method } else { ".{method}" }, method_span, x, y, [String]{}, affordances)
             receiver_type: expr_type(g, index, receiver)
             recv_pin: add_pin(^g, node_id, "self", "input", receiver_type, "", false)
             connect_expr_to_input(^g, index, src, receiver, ordinal * 1000 + 1, "self", node_id, recv_pin, x - 220, y)

@@ -96,13 +96,13 @@ priv xxh_p5: fn() -> U64 Never! { U64{2870177450012600261} }
 /// is smallest per block. Input above the 64 MiB codec budget is
 /// `ZstdFileError.Unsupported`, never an empty buffer.
 compress: fn(data: [U8]) -> [U8] ZstdFileError! {
-    if data.len() > C_OUTPUT_MAX -> return Err(ZstdFileError.Unsupported)
+    if data.len() > C_OUTPUT_MAX { return Err(ZstdFileError.Unsupported) }
     ^out: [U8]{}
     put32(^out, C_MAGIC)
     // Frame_Header_Descriptor: FCS_Flag = 11 (8-byte size), single segment, no checksum
     out.push(U8{0xE0})
     n: data.len()
-    loop k in 0..<8 -> out.push(wrapping(U8{n >> (k * 8)}))
+    loop k in 0..<8 { out.push(wrapping(U8{n >> (k * 8)})) }
     if n == 0 {
         zenc_header(^out, 0, 0, 1)
         return Ok(out)
@@ -153,7 +153,7 @@ priv zfse_prev: fn(table: ZFse, symbols: Int) -> [Int] Never! {
     loop i in 0..<size {
         from: table.base[i]
         row: table.symbols[i] * size
-        loop state in from..<from + (1 << table.bits[i]) -> prev[row + state] = i
+        loop state in from..<from + (1 << table.bits[i]) { prev[row + state] = i }
     }
     prev
 }
@@ -177,7 +177,7 @@ priv ZBits: struct {
     // The end marker bit, then the last partial byte.
     close: fn(^self, out: ^[U8]) Never! {
         self.put(^out, 1, 1)
-        if self.count > 0 -> out.push(wrapping(U8{self.acc}))
+        if self.count > 0 { out.push(wrapping(U8{self.acc})) }
     }
 }
 
@@ -196,11 +196,11 @@ priv zhash4: fn(data: [U8], at: Int) -> Int Never! {
 // else compressed when that is smaller than the bytes, else raw.
 priv zenc_block: fn(data: [U8], start: Int, end: Int, last: Bool, heads: ^[Int], tables: ZEnc, out: ^[U8]) Never! {
     size: end - start
-    flag: if last -> 1 else -> 0
+    flag: if last { 1 } else { 0 }
     ^run: size > 1
     ^k: start + 1
     loop run && k < end {
-        if data[k] != data[start] -> run = false
+        if data[k] != data[start] { run = false }
         k += 1
     }
     if run {
@@ -211,11 +211,11 @@ priv zenc_block: fn(data: [U8], start: Int, end: Int, last: Bool, heads: ^[Int],
     body: zenc_compressed(data, start, end, ^heads, tables)
     if body.len() < size {
         zenc_header(^out, body.len(), 2, flag)
-        loop byte in body -> out.push(byte)
+        loop byte in body { out.push(byte) }
         return
     }
     zenc_header(^out, size, 0, flag)
-    loop at in start..<end -> out.push(data[at])
+    loop at in start..<end { out.push(data[at]) }
 }
 
 // A compressed block's content (RFC 8878 3.1.1.3): the literals raw, then
@@ -239,22 +239,22 @@ priv zenc_compressed: fn(data: [U8], start: Int, end: Int, heads: ^[Int], tables
             skip
         }
         ^length: C_MATCH_MIN
-        loop p + length < end && data[candidate + length] == data[p + length] -> length += 1
-        loop at in anchor..<p -> literals.push(data[at])
+        loop p + length < end && data[candidate + length] == data[p + length] { length += 1 }
+        loop at in anchor..<p { literals.push(data[at]) }
         lengths.push(p - anchor)
         matches.push(length)
         offsets.push(p - candidate + 3)
         indexed: zmin(p + length, end - C_MATCH_MIN + 1)
-        loop q in p + 1..<indexed -> heads[zhash4(data, q)] = q
+        loop q in p + 1..<indexed { heads[zhash4(data, q)] = q }
         p += length
         anchor = p
     }
-    loop at in anchor..<end -> literals.push(data[at])
+    loop at in anchor..<end { literals.push(data[at]) }
     ^body: [U8]{}
     zenc_literals(^body, literals.len())
-    loop byte in literals -> body.push(byte)
+    loop byte in literals { body.push(byte) }
     count: lengths.len()
-    if count < 128 -> body.push(wrapping(U8{count})) else if count < 32512 {
+    if count < 128 { body.push(wrapping(U8{count})) } else if count < 32512 {
         body.push(wrapping(U8{(count >> 8) + 128}))
         body.push(wrapping(U8{count}))
     } else {
@@ -262,7 +262,7 @@ priv zenc_compressed: fn(data: [U8], start: Int, end: Int, heads: ^[Int], tables
         body.push(wrapping(U8{count - 32512}))
         body.push(wrapping(U8{(count - 32512) >> 8}))
     }
-    if count == 0 -> return body
+    if count == 0 { return body }
     // Symbol_Compression_Modes: predefined literal length, offset and match
     // length tables.
     body.push(U8{0})
@@ -272,7 +272,7 @@ priv zenc_compressed: fn(data: [U8], start: Int, end: Int, heads: ^[Int], tables
 
 // The raw literals section header (RFC 8878 3.1.1.3.1.1).
 priv zenc_literals: fn(out: ^[U8], size: Int) Never! {
-    if size < 32 -> out.push(wrapping(U8{size << 3})) else if size < 4096 {
+    if size < 32 { out.push(wrapping(U8{size << 3})) } else if size < 4096 {
         out.push(wrapping(U8{(size << 4) | 4}))
         out.push(wrapping(U8{size >> 4}))
     } else {
@@ -323,16 +323,16 @@ priv zenc_sequences: fn(out: ^[U8], lengths: [Int], matches: [Int], offsets: [In
 }
 
 priv zll_code: fn(length: Int) -> Int Never! {
-    if length < 16 -> return length
+    if length < 16 { return length }
     ^code: 35
-    loop C_LL_BASE[code] > length -> code -= 1
+    loop C_LL_BASE[code] > length { code -= 1 }
     code
 }
 
 priv zml_code: fn(length: Int) -> Int Never! {
-    if length < 35 -> return length - 3
+    if length < 35 { return length - 3 }
     ^code: 52
-    loop C_ML_BASE[code] > length -> code -= 1
+    loop C_ML_BASE[code] > length { code -= 1 }
     code
 }
 
@@ -341,15 +341,15 @@ priv zml_code: fn(length: Int) -> Int Never! {
 /// mismatch `ZstdFileError.Checksum`, and output above the 64 MiB codec budget
 /// or a dictionary frame `ZstdFileError.Unsupported`.
 decompress: fn(data: [U8]) -> [U8] ZstdFileError! {
-    if data.len() < 5 -> return Err(ZstdFileError.Malformed)
+    if data.len() < 5 { return Err(ZstdFileError.Malformed) }
     ^decoder: decoder()
     decoder.feed(data)
     ^out: [U8]{}
     loop {
         chunk: decoder.read_bytes(C_BLOCK_MAX)!
-        if chunk.len() == 0 -> break
-        if chunk.len() > C_OUTPUT_MAX - out.len() -> return Err(ZstdFileError.Unsupported)
-        loop byte in chunk -> out.push(byte)
+        if chunk.len() == 0 { break }
+        if chunk.len() > C_OUTPUT_MAX - out.len() { return Err(ZstdFileError.Unsupported) }
+        loop byte in chunk { out.push(byte) }
     }
     decoder.finish()!
     Ok(out)
@@ -376,14 +376,14 @@ ZstdDecoder: struct {
             self.input = self.input[self.consumed..<self.input.len()].copy()
             self.consumed = 0
         }
-        loop byte in bytes -> self.input.push(byte)
+        loop byte in bytes { self.input.push(byte) }
     }
 
     read_bytes: fn(^self, limit: Int) -> [U8] ZstdFileError! {
-        if limit <= 0 -> return Ok([U8]{})
+        if limit <= 0 { return Ok([U8]{}) }
         loop self.ready >= self.state.out.len() {
             progressed: self.step()!
-            if !progressed -> return Ok([U8]{})
+            if !progressed { return Ok([U8]{}) }
         }
         stop: zmin(self.state.out.len(), self.ready + limit)
         out: self.state.out[self.ready..<stop].copy()
@@ -407,16 +407,16 @@ ZstdDecoder: struct {
     step: fn(^self) -> Bool ZstdFileError! {
         available: self.input.len() - self.consumed
         if self.phase == 0 {
-            if available < 4 -> return Ok(false)
+            if available < 4 { return Ok(false) }
             magic: read_u32le(self.input, self.consumed)
             if (magic >> 4) == (C_SKIPPABLE >> 4) {
-                if available < 8 -> return Ok(false)
+                if available < 8 { return Ok(false) }
                 skip: read_u32le(self.input, self.consumed + 4)
-                if available - 8 < skip -> return Ok(false)
+                if available - 8 < skip { return Ok(false) }
                 self.consumed += 8 + skip
                 return Ok(true)
             }
-            if magic != C_MAGIC -> return Err(ZstdFileError.Malformed)
+            if magic != C_MAGIC { return Err(ZstdFileError.Malformed) }
             found: zframe_header(self.input, self.consumed + 4)!
             frame: found ?? return Ok(false)
             self.consumed += 4 + frame.size
@@ -431,7 +431,7 @@ ZstdDecoder: struct {
         if self.phase == 1 {
             before: self.state.out.len()
             block: self.state.next_block(self.input, self.consumed, self.frame.window)!
-            if block.after < 0 -> return Ok(false)
+            if block.after < 0 { return Ok(false) }
             self.consumed = block.after
             self.hash.update(self.state.out, before, self.state.out.len())
             self.produced += self.state.out.len() - before
@@ -442,11 +442,11 @@ ZstdDecoder: struct {
                 if self.frame.content >= 0 && self.produced != self.frame.content {
                     return Err(ZstdFileError.Malformed)
                 }
-                self.phase = if self.frame.checksum -> 2 else -> 0
+                self.phase = if self.frame.checksum { 2 } else { 0 }
             }
             return Ok(true)
         }
-        if available < 4 -> return Ok(false)
+        if available < 4 { return Ok(false) }
         if read_u32le(self.input, self.consumed) != self.hash.digest() {
             return Err(ZstdFileError.Checksum)
         }
@@ -472,7 +472,7 @@ ZstdReader: struct {
     read_bytes: fn(^self, limit: Int) -[FS.Read]> [U8] ZstdFileError! {
         loop {
             out: self.decoder.read_bytes(limit)!
-            if out.len() > 0 || limit <= 0 || self.ended -> return Ok(out)
+            if out.len() > 0 || limit <= 0 || self.ended { return Ok(out) }
             chunk: self.file.read_bytes(C_READ_CHUNK) !! return Err(ZstdFileError.Read)
             if chunk.len() == 0 {
                 self.ended = true
@@ -501,25 +501,25 @@ priv ZFrame: struct {
 // The frame header after the magic number at `data[start..]`; `None` while
 // more bytes are needed.
 priv zframe_header: fn(data: [U8], start: Int) -> ZFrame? ZstdFileError! {
-    if start >= data.len() -> return Ok(None)
+    if start >= data.len() { return Ok(None) }
     descriptor: u8_int(data[start])
-    if descriptor & 8 != 0 -> return Err(ZstdFileError.Malformed)
+    if descriptor & 8 != 0 { return Err(ZstdFileError.Malformed) }
     single: descriptor & 32 != 0
     dictionary_flag: descriptor & 3
     content_flag: descriptor >> 6
     ^dictionary_bytes: 0
-    if dictionary_flag == 1 -> dictionary_bytes = 1
-    if dictionary_flag == 2 -> dictionary_bytes = 2
-    if dictionary_flag == 3 -> dictionary_bytes = 4
+    if dictionary_flag == 1 { dictionary_bytes = 1 }
+    if dictionary_flag == 2 { dictionary_bytes = 2 }
+    if dictionary_flag == 3 { dictionary_bytes = 4 }
     ^content_bytes: 0
-    if content_flag == 0 && single -> content_bytes = 1
-    if content_flag == 1 -> content_bytes = 2
-    if content_flag == 2 -> content_bytes = 4
-    if content_flag == 3 -> content_bytes = 8
+    if content_flag == 0 && single { content_bytes = 1 }
+    if content_flag == 1 { content_bytes = 2 }
+    if content_flag == 2 { content_bytes = 4 }
+    if content_flag == 3 { content_bytes = 8 }
     ^window_bytes: 1
-    if single -> window_bytes = 0
+    if single { window_bytes = 0 }
     size: 1 + window_bytes + dictionary_bytes + content_bytes
-    if start + size > data.len() -> return Ok(None)
+    if start + size > data.len() { return Ok(None) }
     ^i: start + 1
     ^window: 0
     if !single {
@@ -529,18 +529,18 @@ priv zframe_header: fn(data: [U8], start: Int) -> ZFrame? ZstdFileError! {
         i += 1
     }
     ^dictionary: 0
-    loop k in 0..<dictionary_bytes -> dictionary |= u8_int(data[i + k]) << (8 * k)
-    if dictionary != 0 -> return Err(ZstdFileError.Unsupported)
+    loop k in 0..<dictionary_bytes { dictionary |= u8_int(data[i + k]) << (8 * k) }
+    if dictionary != 0 { return Err(ZstdFileError.Unsupported) }
     i += dictionary_bytes
     ^content: -1
     if content_bytes > 0 {
-        if content_bytes == 8 && u8_int(data[i + 7]) >= 128 -> return Err(ZstdFileError.Unsupported)
+        if content_bytes == 8 && u8_int(data[i + 7]) >= 128 { return Err(ZstdFileError.Unsupported) }
         content = 0
-        loop k in 0..<content_bytes -> content |= u8_int(data[i + k]) << (8 * k)
-        if content_bytes == 2 -> content += 256
+        loop k in 0..<content_bytes { content |= u8_int(data[i + k]) << (8 * k) }
+        if content_bytes == 2 { content += 256 }
     }
-    if single -> window = content
-    if window > C_WINDOW_MAX || content > C_OUTPUT_MAX -> return Err(ZstdFileError.Unsupported)
+    if single { window = content }
+    if window > C_WINDOW_MAX || content > C_OUTPUT_MAX { return Err(ZstdFileError.Unsupported) }
     Ok(Val(ZFrame{size: size, content: content, window: window, checksum: descriptor & 4 != 0}))
 }
 
@@ -563,27 +563,27 @@ priv ZState: struct {
 
     // Decode the block at `data[start..]` onto `out`.
     next_block: fn(^self, data: [U8], start: Int, window: Int) -> ZBlock ZstdFileError! {
-        if start + 3 > data.len() -> return Ok(ZBlock{after: -1, last: false})
+        if start + 3 > data.len() { return Ok(ZBlock{after: -1, last: false}) }
         header: u8_int(data[start]) | u8_int(data[start + 1]) << 8 | u8_int(data[start + 2]) << 16
         last: header & 1 != 0
         kind: (header >> 1) & 3
         size: header >> 3
         limit: zmin(window, C_BLOCK_MAX)
-        if kind == 3 || size > limit -> return Err(ZstdFileError.Malformed)
+        if kind == 3 || size > limit { return Err(ZstdFileError.Malformed) }
         p: start + 3
         if kind == 1 {
-            if p >= data.len() -> return Ok(ZBlock{after: -1, last: false})
+            if p >= data.len() { return Ok(ZBlock{after: -1, last: false}) }
             byte: data[p]
-            loop _ in 0..<size -> self.out.push(byte)
+            loop _ in 0..<size { self.out.push(byte) }
             return Ok(ZBlock{after: p + 1, last: last})
         }
-        if p + size > data.len() -> return Ok(ZBlock{after: -1, last: false})
+        if p + size > data.len() { return Ok(ZBlock{after: -1, last: false}) }
         if kind == 0 {
-            loop k in p..<p + size -> self.out.push(data[k])
+            loop k in p..<p + size { self.out.push(data[k]) }
         } else {
             before: self.out.len()
             self.compressed(data, p, p + size)!
-            if self.out.len() - before > limit -> return Err(ZstdFileError.Malformed)
+            if self.out.len() - before > limit { return Err(ZstdFileError.Malformed) }
         }
         Ok(ZBlock{after: p + size, last: last})
     }
@@ -593,44 +593,44 @@ priv ZState: struct {
         ^literals: [U8]{}
         used: self.literals(data, start, end, ^literals)!
         ^p: start + used
-        if p >= end -> return Err(ZstdFileError.Malformed)
+        if p >= end { return Err(ZstdFileError.Malformed) }
         first: u8_int(data[p])
         ^count: 0
         if first < 128 {
             count = first
             p += 1
         } else if first < 255 {
-            if p + 2 > end -> return Err(ZstdFileError.Malformed)
+            if p + 2 > end { return Err(ZstdFileError.Malformed) }
             count = ((first - 128) << 8) + u8_int(data[p + 1])
             p += 2
         } else {
-            if p + 3 > end -> return Err(ZstdFileError.Malformed)
+            if p + 3 > end { return Err(ZstdFileError.Malformed) }
             count = u8_int(data[p + 1]) + (u8_int(data[p + 2]) << 8) + 32512
             p += 3
         }
         if count == 0 {
-            if p != end -> return Err(ZstdFileError.Malformed)
-            loop byte in literals -> self.out.push(byte)
+            if p != end { return Err(ZstdFileError.Malformed) }
+            loop byte in literals { self.out.push(byte) }
             return
         }
-        if p >= end -> return Err(ZstdFileError.Malformed)
+        if p >= end { return Err(ZstdFileError.Malformed) }
         modes: u8_int(data[p])
         p += 1
-        if modes & 3 != 0 -> return Err(ZstdFileError.Malformed)
+        if modes & 3 != 0 { return Err(ZstdFileError.Malformed) }
         ll: zseq_table(data, p, end, modes >> 6, 0)!
         p += ll.size
         if ll.log == -2 {
-            if self.ll.log < 0 -> return Err(ZstdFileError.Malformed)
+            if self.ll.log < 0 { return Err(ZstdFileError.Malformed) }
         } else { self.ll = ll }
         of: zseq_table(data, p, end, (modes >> 4) & 3, 1)!
         p += of.size
         if of.log == -2 {
-            if self.of.log < 0 -> return Err(ZstdFileError.Malformed)
+            if self.of.log < 0 { return Err(ZstdFileError.Malformed) }
         } else { self.of = of }
         ml: zseq_table(data, p, end, (modes >> 2) & 3, 2)!
         p += ml.size
         if ml.log == -2 {
-            if self.ml.log < 0 -> return Err(ZstdFileError.Malformed)
+            if self.ml.log < 0 { return Err(ZstdFileError.Malformed) }
         } else { self.ml = ml }
         ^stream: zback(data, p, end)!
         ^ll_state: stream.read(data, self.ll.log)
@@ -641,7 +641,7 @@ priv ZState: struct {
             ll_code: self.ll.symbols[ll_state]
             of_code: self.of.symbols[of_state]
             ml_code: self.ml.symbols[ml_state]
-            if ll_code > 35 || ml_code > 52 || of_code > 31 -> return Err(ZstdFileError.Malformed)
+            if ll_code > 35 || ml_code > 52 || of_code > 31 { return Err(ZstdFileError.Malformed) }
             offset_value: (1 << of_code) + stream.read(data, of_code)
             match_length: C_ML_BASE[ml_code] + stream.read(data, C_ML_BITS[ml_code])
             literal_length: C_LL_BASE[ll_code] + stream.read(data, C_LL_BITS[ll_code])
@@ -658,28 +658,28 @@ priv ZState: struct {
                 self.rep[0] = offset
             } else {
                 ^slot: offset_value - 1
-                if literal_length == 0 -> slot += 1
-                if slot == 0 -> offset = self.rep[0] else {
-                    if slot < 3 -> offset = self.rep[slot] else -> offset = self.rep[0] - 1
-                    if slot > 1 -> self.rep[2] = self.rep[1]
+                if literal_length == 0 { slot += 1 }
+                if slot == 0 { offset = self.rep[0] } else {
+                    if slot < 3 { offset = self.rep[slot] } else { offset = self.rep[0] - 1 }
+                    if slot > 1 { self.rep[2] = self.rep[1] }
                     self.rep[1] = self.rep[0]
                     self.rep[0] = offset
                 }
             }
-            if literal_length > literals.len() - cursor -> return Err(ZstdFileError.Malformed)
-            loop k in cursor..<cursor + literal_length -> self.out.push(literals[k])
+            if literal_length > literals.len() - cursor { return Err(ZstdFileError.Malformed) }
+            loop k in cursor..<cursor + literal_length { self.out.push(literals[k]) }
             cursor += literal_length
-            if offset <= 0 || offset > self.out.len() -> return Err(ZstdFileError.Malformed)
-            loop _ in 0..<match_length -> self.out.push(self.out[self.out.len() - offset])
+            if offset <= 0 || offset > self.out.len() { return Err(ZstdFileError.Malformed) }
+            loop _ in 0..<match_length { self.out.push(self.out[self.out.len() - offset]) }
         }
-        if stream.offset != 0 -> return Err(ZstdFileError.Malformed)
-        loop k in cursor..<literals.len() -> self.out.push(literals[k])
+        if stream.offset != 0 { return Err(ZstdFileError.Malformed) }
+        loop k in cursor..<literals.len() { self.out.push(literals[k]) }
     }
 
     // The literals section (RFC 8878 3.1.1.3.1) onto `literals`; returns its
     // byte length.
     literals: fn(^self, data: [U8], start: Int, end: Int, literals: ^[U8]) -> Int ZstdFileError! {
-        if start >= end -> return Err(ZstdFileError.Malformed)
+        if start >= end { return Err(ZstdFileError.Malformed) }
         first: u8_int(data[start])
         kind: first & 3
         format: (first >> 2) & 3
@@ -687,32 +687,32 @@ priv ZState: struct {
             ^header: 1
             ^size: first >> 3
             if format == 1 {
-                if start + 2 > end -> return Err(ZstdFileError.Malformed)
+                if start + 2 > end { return Err(ZstdFileError.Malformed) }
                 header = 2
                 size = (first >> 4) + (u8_int(data[start + 1]) << 4)
             } else if format == 3 {
-                if start + 3 > end -> return Err(ZstdFileError.Malformed)
+                if start + 3 > end { return Err(ZstdFileError.Malformed) }
                 header = 3
                 size = (first >> 4) + (u8_int(data[start + 1]) << 4) + (u8_int(data[start + 2]) << 12)
             }
-            if size > C_BLOCK_MAX -> return Err(ZstdFileError.Malformed)
+            if size > C_BLOCK_MAX { return Err(ZstdFileError.Malformed) }
             p: start + header
             if kind == 0 {
-                if p + size > end -> return Err(ZstdFileError.Malformed)
-                loop k in p..<p + size -> literals.push(data[k])
+                if p + size > end { return Err(ZstdFileError.Malformed) }
+                loop k in p..<p + size { literals.push(data[k]) }
                 return Ok(header + size)
             }
-            if p >= end -> return Err(ZstdFileError.Malformed)
+            if p >= end { return Err(ZstdFileError.Malformed) }
             byte: data[p]
-            loop _ in 0..<size -> literals.push(byte)
+            loop _ in 0..<size { literals.push(byte) }
             return Ok(header + 1)
         }
         ^header: 3
-        if format == 2 -> header = 4
-        if format == 3 -> header = 5
-        if start + header > end -> return Err(ZstdFileError.Malformed)
+        if format == 2 { header = 4 }
+        if format == 3 { header = 5 }
+        if start + header > end { return Err(ZstdFileError.Malformed) }
         ^bits: 0
-        loop k in 0..<header -> bits |= u8_int(data[start + k]) << (8 * k)
+        loop k in 0..<header { bits |= u8_int(data[start + k]) << (8 * k) }
         ^size: 0
         ^compressed: 0
         if format <= 1 {
@@ -725,25 +725,25 @@ priv ZState: struct {
             size = (bits >> 4) & 262143
             compressed = (bits >> 22) & 262143
         }
-        if size > C_BLOCK_MAX -> return Err(ZstdFileError.Malformed)
+        if size > C_BLOCK_MAX { return Err(ZstdFileError.Malformed) }
         ^p: start + header
         stop: p + compressed
-        if stop > end -> return Err(ZstdFileError.Malformed)
+        if stop > end { return Err(ZstdFileError.Malformed) }
         if kind == 2 {
             table: zhuf_read(data, p, stop)!
             p += table.size
             self.huf = table
         } else if self.huf.max_bits == 0 { return Err(ZstdFileError.Malformed) }
-        if format == 0 -> zhuf_stream(data, p, stop, self.huf, size, ^literals)! else {
-            if p + 6 > stop -> return Err(ZstdFileError.Malformed)
+        if format == 0 { zhuf_stream(data, p, stop, self.huf, size, ^literals)! } else {
+            if p + 6 > stop { return Err(ZstdFileError.Malformed) }
             a: p + 6
             b: a + read_u16le(data, p)
             c: b + read_u16le(data, p + 2)
             d: c + read_u16le(data, p + 4)
-            if d > stop -> return Err(ZstdFileError.Malformed)
+            if d > stop { return Err(ZstdFileError.Malformed) }
             each: (size + 3) >> 2
             rest: size - 3 * each
-            if rest < 0 -> return Err(ZstdFileError.Malformed)
+            if rest < 0 { return Err(ZstdFileError.Malformed) }
             zhuf_stream(data, a, b, self.huf, each, ^literals)!
             zhuf_stream(data, b, c, self.huf, each, ^literals)!
             zhuf_stream(data, c, d, self.huf, each, ^literals)!
@@ -762,9 +762,9 @@ priv zstate: fn() -> ZState Never! {
 // `n` (0..=32) bits of the little-endian bit string `data[start..<end]` from
 // bit `pos` (relative to `start`); bits outside the string read as zero.
 priv zbits: fn(data: [U8], start: Int, end: Int, pos: Int, n: Int) -> Int Never! {
-    if n <= 0 -> return 0
+    if n <= 0 { return 0 }
     if pos < 0 {
-        if pos + n <= 0 -> return 0
+        if pos + n <= 0 { return 0 }
         return zbits(data, start, end, 0, n + pos) << (0 - pos)
     }
     first: start + (pos >> 3)
@@ -773,7 +773,7 @@ priv zbits: fn(data: [U8], start: Int, end: Int, pos: Int, n: Int) -> Int Never!
     ^acc: 0
     loop k in 0..<count {
         at: first + k
-        if at < end -> acc |= u8_int(data[at]) << (8 * k)
+        if at < end { acc |= u8_int(data[at]) << (8 * k) }
     }
     (acc >> shift) & (1 << n) - 1
 }
@@ -793,9 +793,9 @@ priv ZBack: struct {
 // The backward stream over `data[start..<end]`: the final byte's highest set
 // bit marks its first bit.
 priv zback: fn(data: [U8], start: Int, end: Int) -> ZBack ZstdFileError! {
-    if end <= start -> return Err(ZstdFileError.Malformed)
+    if end <= start { return Err(ZstdFileError.Malformed) }
     last: u8_int(data[end - 1])
-    if last == 0 -> return Err(ZstdFileError.Malformed)
+    if last == 0 { return Err(ZstdFileError.Malformed) }
     Ok(ZBack{start: start, end: end, offset: (end - start - 1) * 8 + zhigh(last)})
 }
 
@@ -810,13 +810,13 @@ priv zhigh: fn(x: Int) -> Int Never! {
     n
 }
 
-priv zmin: fn(a: Int, b: Int) -> Int Never! { if a < b -> a else -> b }
+priv zmin: fn(a: Int, b: Int) -> Int Never! { if a < b { a } else { b } }
 
-priv zmax: fn(a: Int, b: Int) -> Int Never! { if a > b -> a else -> b }
+priv zmax: fn(a: Int, b: Int) -> Int Never! { if a > b { a } else { b } }
 
 priv zfill: fn(n: Int, value: Int) -> [Int] Never! {
     ^out: [Int]{}
-    loop _ in 0..<n -> out.push(value)
+    loop _ in 0..<n { out.push(value) }
     out
 }
 
@@ -853,15 +853,15 @@ priv zfse_build: fn(counts: [Int], log: Int, description: Int) -> ZFse ZstdFileE
     mask: size - 1
     ^position: 0
     loop s in 0..<counts.len() {
-        if counts[s] <= 0 -> skip
+        if counts[s] <= 0 { skip }
         following[s] = counts[s]
         loop _ in 0..<counts[s] {
             symbols[position] = s
             position = (position + step) & mask
-            loop position > high -> position = (position + step) & mask
+            loop position > high { position = (position + step) & mask }
         }
     }
-    if position != 0 -> return Err(ZstdFileError.Malformed)
+    if position != 0 { return Err(ZstdFileError.Malformed) }
     ^bits: zfill(size, 0)
     ^base: zfill(size, 0)
     loop i in 0..<size {
@@ -879,7 +879,7 @@ priv zfse_build: fn(counts: [Int], log: Int, description: Int) -> ZFse ZstdFileE
 priv zfse_read: fn(data: [U8], start: Int, end: Int, max_log: Int, max_symbols: Int) -> ZFse ZstdFileError! {
     log: 5 + zbits(data, start, end, 0, 4)
     ^pos: 4
-    if log > max_log -> return Err(ZstdFileError.Malformed)
+    if log > max_log { return Err(ZstdFileError.Malformed) }
     ^remaining: 1 << log
     ^counts: [Int]{}
     loop remaining > 0 && counts.len() < max_symbols {
@@ -893,7 +893,7 @@ priv zfse_read: fn(data: [U8], start: Int, end: Int, max_log: Int, max_symbols: 
             value &= low_mask
         } else if value > low_mask { value -= threshold }
         count: value - 1
-        if count < 0 -> remaining += count else -> remaining -= count
+        if count < 0 { remaining += count } else { remaining -= count }
         counts.push(count)
         if count == 0 {
             ^repeat: zbits(data, start, end, pos, 2)
@@ -904,20 +904,20 @@ priv zfse_read: fn(data: [U8], start: Int, end: Int, max_log: Int, max_symbols: 
                     counts.push(0)
                     k += 1
                 }
-                if repeat != 3 -> break
+                if repeat != 3 { break }
                 repeat = zbits(data, start, end, pos, 2)
                 pos += 2
             }
         }
     }
     size: (pos + 7) >> 3
-    if remaining != 0 || start + size > end -> return Err(ZstdFileError.Malformed)
+    if remaining != 0 || start + size > end { return Err(ZstdFileError.Malformed) }
     zfse_build(counts, log, size)!
 }
 
 priv zseq_symbols: fn(kind: Int) -> Int Never! {
-    if kind == 0 -> return 36
-    if kind == 1 -> return 32
+    if kind == 0 { return 36 }
+    if kind == 1 { return 32 }
     53
 }
 
@@ -926,18 +926,18 @@ priv zseq_symbols: fn(kind: Int) -> Int Never! {
 // or repeated (log -2).
 priv zseq_table: fn(data: [U8], start: Int, end: Int, mode: Int, kind: Int) -> ZFse ZstdFileError! {
     if mode == 0 {
-        if kind == 0 -> return zfse_build(C_LL_DEFAULT, 6, 0)!
-        if kind == 1 -> return zfse_build(C_OF_DEFAULT, 5, 0)!
+        if kind == 0 { return zfse_build(C_LL_DEFAULT, 6, 0)! }
+        if kind == 1 { return zfse_build(C_OF_DEFAULT, 5, 0)! }
         return zfse_build(C_ML_DEFAULT, 6, 0)!
     }
     if mode == 1 {
-        if start >= end -> return Err(ZstdFileError.Malformed)
+        if start >= end { return Err(ZstdFileError.Malformed) }
         symbol: u8_int(data[start])
-        if symbol >= zseq_symbols(kind) -> return Err(ZstdFileError.Malformed)
+        if symbol >= zseq_symbols(kind) { return Err(ZstdFileError.Malformed) }
         return Ok(ZFse{log: 0, symbols: [Int]{symbol}, bits: [Int]{0}, base: [Int]{0}, size: 1})
     }
     if mode == 2 {
-        max_log: if kind == 1 -> 8 else -> 9
+        max_log: if kind == 1 { 8 } else { 9 }
         return zfse_read(data, start, end, max_log, zseq_symbols(kind))!
     }
     Ok(ZFse{log: -2, symbols: [Int]{}, bits: [Int]{}, base: [Int]{}, size: 0})
@@ -950,7 +950,7 @@ priv zfse_weights: fn(data: [U8], start: Int, end: Int, table: ZFse) -> [Int] Zs
     ^two: stream.read(data, table.log)
     ^out: [Int]{}
     loop {
-        if out.len() > 255 -> return Err(ZstdFileError.Malformed)
+        if out.len() > 255 { return Err(ZstdFileError.Malformed) }
         out.push(table.symbols[one])
         one = table.base[one] + stream.read(data, table.bits[one])
         if stream.offset < 0 {
@@ -964,7 +964,7 @@ priv zfse_weights: fn(data: [U8], start: Int, end: Int, table: ZFse) -> [Int] Zs
             break
         }
     }
-    if out.len() > 255 -> return Err(ZstdFileError.Malformed)
+    if out.len() > 255 { return Err(ZstdFileError.Malformed) }
     Ok(out)
 }
 
@@ -983,21 +983,21 @@ priv zhuf_none: fn() -> ZHuf Never! { ZHuf{max_bits: 0, symbols: [Int]{}, bits: 
 
 // A Huffman tree description (RFC 8878 4.2.1) at `data[start..<end]`.
 priv zhuf_read: fn(data: [U8], start: Int, end: Int) -> ZHuf ZstdFileError! {
-    if start >= end -> return Err(ZstdFileError.Malformed)
+    if start >= end { return Err(ZstdFileError.Malformed) }
     header: u8_int(data[start])
     ^weights: [Int]{}
     ^size: 0
     if header >= 128 {
         count: header - 127
         bytes: (count + 1) >> 1
-        if start + 1 + bytes > end -> return Err(ZstdFileError.Malformed)
+        if start + 1 + bytes > end { return Err(ZstdFileError.Malformed) }
         loop i in 0..<count {
             byte: u8_int(data[start + 1 + (i >> 1)])
-            if i & 1 == 0 -> weights.push(byte >> 4) else -> weights.push(byte & 15)
+            if i & 1 == 0 { weights.push(byte >> 4) } else { weights.push(byte & 15) }
         }
         size = 1 + bytes
     } else {
-        if header == 0 || start + 1 + header > end -> return Err(ZstdFileError.Malformed)
+        if header == 0 || start + 1 + header > end { return Err(ZstdFileError.Malformed) }
         description: zfse_read(data, start + 1, start + 1 + header, 6, 256)!
         weights = zfse_weights(data, start + 1 + description.size, start + 1 + header, description)!
         size = 1 + header
@@ -1010,40 +1010,40 @@ priv zhuf_read: fn(data: [U8], start: Int, end: Int) -> ZHuf ZstdFileError! {
 priv zhuf_build: fn(weights: [Int], description: Int) -> ZHuf ZstdFileError! {
     ^total: 0
     loop weight in weights {
-        if weight > 11 -> return Err(ZstdFileError.Malformed)
-        if weight > 0 -> total += 1 << (weight - 1)
+        if weight > 11 { return Err(ZstdFileError.Malformed) }
+        if weight > 0 { total += 1 << (weight - 1) }
     }
-    if total == 0 -> return Err(ZstdFileError.Malformed)
+    if total == 0 { return Err(ZstdFileError.Malformed) }
     max_bits: zhigh(total) + 1
-    if max_bits > 11 -> return Err(ZstdFileError.Malformed)
+    if max_bits > 11 { return Err(ZstdFileError.Malformed) }
     left: (1 << max_bits) - total
-    if left & left - 1 != 0 -> return Err(ZstdFileError.Malformed)
+    if left & left - 1 != 0 { return Err(ZstdFileError.Malformed) }
     ^lengths: [Int]{}
     loop weight in weights {
-        if weight > 0 -> lengths.push(max_bits + 1 - weight) else -> lengths.push(0)
+        if weight > 0 { lengths.push(max_bits + 1 - weight) } else { lengths.push(0) }
     }
     lengths.push(max_bits - zhigh(left))
     size: 1 << max_bits
     ^rank_count: zfill(max_bits + 1, 0)
     loop length in lengths {
-        if length > 0 -> rank_count[length] = rank_count[length] + 1
+        if length > 0 { rank_count[length] = rank_count[length] + 1 }
     }
     ^rank: zfill(max_bits + 1, 0)
     ^bits: zfill(size, 0)
     ^width: max_bits
     loop width >= 1 {
         rank[width - 1] = rank[width] + rank_count[width] * (1 << (max_bits - width))
-        loop i in rank[width]..<rank[width - 1] -> bits[i] = width
+        loop i in rank[width]..<rank[width - 1] { bits[i] = width }
         width -= 1
     }
-    if rank[0] != size -> return Err(ZstdFileError.Malformed)
+    if rank[0] != size { return Err(ZstdFileError.Malformed) }
     ^symbols: zfill(size, 0)
     loop symbol in 0..<lengths.len() {
         length: lengths[symbol]
-        if length == 0 -> skip
+        if length == 0 { skip }
         code: rank[length]
         stride: 1 << (max_bits - length)
-        loop i in code..<code + stride -> symbols[i] = symbol
+        loop i in code..<code + stride { symbols[i] = symbol }
         rank[length] = code + stride
     }
     Ok(ZHuf{max_bits: max_bits, symbols: symbols, bits: bits, size: description})
@@ -1059,7 +1059,7 @@ priv zhuf_stream: fn(data: [U8], start: Int, end: Int, table: ZHuf, count: Int, 
         width: table.bits[state]
         state = ((state << width) + stream.read(data, width)) & mask
     }
-    if stream.offset != 0 - table.max_bits -> return Err(ZstdFileError.Malformed)
+    if stream.offset != 0 - table.max_bits { return Err(ZstdFileError.Malformed) }
 }
 
 // ── XXH64 (content checksum) ──

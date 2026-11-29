@@ -28,7 +28,7 @@ jet_cli_perf_pb_int: fn(out: ^[U8], field: Int, value: Int) Never! {
 jet_cli_perf_pb_message: fn(out: ^[U8], field: Int, body: [U8]) Never! {
     jet_cli_perf_pb_key(^out, field, 2)
     record_put_uvarint(^out, body.len())
-    loop byte in body -> out.push(byte)
+    loop byte in body { out.push(byte) }
 }
 
 jet_cli_perf_pb_text: fn(out: ^[U8], field: Int, text: String) Never! {
@@ -39,7 +39,7 @@ jet_cli_perf_pb_text: fn(out: ^[U8], field: Int, text: String) Never! {
 // A packed repeated varint field.
 jet_cli_perf_pb_packed: fn(out: ^[U8], field: Int, values: [Int]) Never! {
     ^body: [U8]{}
-    loop value in values -> record_put_uvarint(^body, value)
+    loop value in values { record_put_uvarint(^body, value) }
     jet_cli_perf_pb_message(^out, field, body)
 }
 
@@ -47,7 +47,7 @@ jet_cli_perf_pb_packed: fn(out: ^[U8], field: Int, values: [Int]) Never! {
 // is "", adding it when it is new.
 jet_cli_perf_pprof_string: fn(strings: ^[String], text: ^^String) -> Int Never! {
     loop (index, known) in strings {
-        if known == text -> return index
+        if known == text { return index }
     }
     strings.push(text)
     strings.len() - 1
@@ -113,15 +113,15 @@ jet_cli_perf_pprof_profile: fn(trace: CanonicalJSON) -> [U8] Never! {
     ^strings: totals.names.move()
     ^out: [U8]{}
     jet_cli_perf_pb_message(^out, 1, jet_cli_perf_pprof_value_type(^strings, "samples", "count"))
-    loop byte in samples -> out.push(byte)
-    loop byte in locations -> out.push(byte)
-    loop byte in functions -> out.push(byte)
+    loop byte in samples { out.push(byte) }
+    loop byte in locations { out.push(byte) }
+    loop byte in functions { out.push(byte) }
     period_type: jet_cli_perf_pprof_value_type(^strings, "cpu", "nanoseconds")
     interval: jet_cli_perf_sample_us(trace)
     comment: jet_cli_perf_pprof_string(^strings, "jet perf {trace_id(trace) !! "trace"}: one location per source line; inclusive samples, allocations and counter events are not carried")
-    loop text in strings -> jet_cli_perf_pb_text(^out, 6, text)
+    loop text in strings { jet_cli_perf_pb_text(^out, 6, text) }
     jet_cli_perf_pb_message(^out, 11, period_type)
-    if interval == .Val(each) -> jet_cli_perf_pb_int(^out, 12, each * 1000)
+    if interval == .Val(each) { jet_cli_perf_pb_int(^out, 12, each * 1000) }
     jet_cli_perf_pb_packed(^out, 13, [Int]{comment})
     out
 }
@@ -148,7 +148,7 @@ jet_cli_perf_hex16: fn(value: Int) -> String Never! {
 // no wall-clock origin.
 jet_cli_perf_otlp: fn(trace: CanonicalJSON) -> String Never! {
     id: trace_id(trace) !! ""
-    trace_hex: if id.len() >= 32 -> id.slice(0..<32) else -> "00000000000000000000000000000001"
+    trace_hex: if id.len() >= 32 { id.slice(0..<32) } else { "00000000000000000000000000000001" }
     ^spans: [perf_log.TraceSpan]{}
     ^rows: 0
     if jet_cli_perf_rows(trace, "spans") == .Ok(items) {
@@ -156,11 +156,11 @@ jet_cli_perf_otlp: fn(trace: CanonicalJSON) -> String Never! {
         // Each task's span, so a child's parent resolves in any row order.
         ^tasks: [Int:Int]{}
         loop (index, item) in items {
-            if (jet_cli_perf_member_text(item, "kind") ?? "") != "task_observed" -> skip
-            if jet_cli_perf_member_number(item, "task_id") == .Val(task) -> tasks[task] = index + 1
+            if (jet_cli_perf_member_text(item, "kind") ?? "") != "task_observed" { skip }
+            if jet_cli_perf_member_number(item, "task_id") == .Val(task) { tasks[task] = index + 1 }
         }
         loop (index, item) in items {
-            if (jet_cli_perf_member_text(item, "status") ?? "") != "captured" -> skip
+            if (jet_cli_perf_member_text(item, "status") ?? "") != "captured" { skip }
             start: jet_cli_perf_member_number(item, "start_ns") ?? skip
             end: jet_cli_perf_member_number(item, "end_ns") ?? skip
             kind: jet_cli_perf_member_text(item, "kind") ?? "span"
@@ -178,9 +178,9 @@ jet_cli_perf_otlp: fn(trace: CanonicalJSON) -> String Never! {
                 }
             }
             stack: jet_cli_perf_wait_stack_text(item)
-            if stack.len() > 0 -> attributes.push(perf_log.field("jet.wait_stack", stack))
+            if stack.len() > 0 { attributes.push(perf_log.field("jet.wait_stack", stack)) }
             waker: jet_cli_perf_member_text(item, "waker") ?? ""
-            if waker.len() > 0 -> attributes.push(perf_log.field("jet.waker", waker))
+            if waker.len() > 0 { attributes.push(perf_log.field("jet.waker", waker)) }
             ^parent: ""
             if kind == "task_observed" && jet_cli_perf_member_number(item, "parent_task_id") == .Val(task) && tasks.has_key(task) {
                 parent = jet_cli_perf_hex16(tasks[task])
@@ -240,7 +240,7 @@ jet_cli_perf_import: fn(path: String) -[FS]> JetCLIPerfImport JetCLIReadError! {
         text: String.from_bytes(bytes) !! return Err(jet_cli_read_error("`{path}` is not UTF-8"))
         return jet_cli_perf_otlp_read(text)!
     }
-    if !perf_gzip.is_gzip(bytes) -> return jet_cli_perf_pprof_read(bytes)!
+    if !perf_gzip.is_gzip(bytes) { return jet_cli_perf_pprof_read(bytes)! }
     raw: perf_gzip.decompress(bytes) !! return Err(jet_cli_read_error("`{path}` is not a valid gzip file"))
     jet_cli_perf_pprof_read(raw)!
 }
@@ -269,7 +269,7 @@ jet_cli_perf_pprof_read: fn(bytes: [U8]) -> JetCLIPerfImport JetCLIReadError! {
             skip
         }
         if field == 13 {
-            loop at in jet_cli_perf_pb_ints(bytes, ^cursor, wire) -> comments.push(at)
+            loop at in jet_cli_perf_pb_ints(bytes, ^cursor, wire) { comments.push(at) }
             skip
         }
         if wire != 2 || (field != 2 && field != 4 && field != 5 && field != 6) {
@@ -296,20 +296,20 @@ jet_cli_perf_pprof_read: fn(bytes: [U8]) -> JetCLIPerfImport JetCLIReadError! {
     malformed: jet_cli_read_error("the pprof profile names a location, function or string it does not hold")
     ^rows: [JetCLIPerfLineTotal]{}
     loop sample in sampled {
-        if !location_function.has_key(sample.location) -> return Err(malformed)
+        if !location_function.has_key(sample.location) { return Err(malformed) }
         function: location_function[sample.location]
-        if !function_name.has_key(function) -> return Err(malformed)
+        if !function_name.has_key(function) { return Err(malformed) }
         name: function_name[function]
         file: function_file[function]
-        if name >= strings.len() || file >= strings.len() -> return Err(malformed)
+        if name >= strings.len() || file >= strings.len() { return Err(malformed) }
         rows.push(JetCLIPerfLineTotal{path: file, line: location_line[sample.location], function: name, samples: sample.value})
     }
     ^notes: [String]{}
     loop at in comments {
-        if at >= strings.len() -> return Err(malformed)
+        if at >= strings.len() { return Err(malformed) }
         notes.push("comment {strings[at]}")
     }
-    interval: if period >= 1000 -> Val(period /% 1000) else -> Int?{None}
+    interval: if period >= 1000 { Val(period /% 1000) } else { Int?{None} }
     Ok(JetCLIPerfImport{format: "pprof", totals: JetCLIPerfLineTotals{names: strings, rows: rows}, timeline: [String]{}, notes: notes, interval_us: interval})
 }
 
@@ -326,7 +326,7 @@ jet_cli_perf_pprof_sample: fn(bytes: [U8], cursor: ^RecordCursor) -> {location: 
             skip
         }
         values: jet_cli_perf_pb_ints(bytes, ^cursor, key & 7)
-        if field == 1 && location < 0 && values.len() > 0 -> location = values[0]
+        if field == 1 && location < 0 && values.len() > 0 { location = values[0] }
         if field == 2 && !valued && values.len() > 0 {
             value = values[0]
             valued = true
@@ -352,10 +352,10 @@ jet_cli_perf_pprof_location: fn(bytes: [U8], cursor: ^RecordCursor, functions: ^
                 cursor.end = cursor.at + size
                 loop cursor.at < cursor.end && cursor.problem == None {
                     inner: record_read_uvarint(bytes, ^cursor)
-                    value: if inner & 7 == 0 -> record_read_uvarint(bytes, ^cursor) else -> 0
-                    if inner & 7 != 0 -> jet_cli_perf_pb_skip(bytes, ^cursor, inner & 7)
-                    if !lined && inner == 8 -> function = value
-                    if !lined && inner == 16 -> line = value
+                    value: if inner & 7 == 0 { record_read_uvarint(bytes, ^cursor) } else { 0 }
+                    if inner & 7 != 0 { jet_cli_perf_pb_skip(bytes, ^cursor, inner & 7) }
+                    if !lined && inner == 8 { function = value }
+                    if !lined && inner == 16 { line = value }
                 }
                 cursor.end = outer
                 lined = true
@@ -428,7 +428,7 @@ jet_cli_perf_pb_skip: fn(bytes: [U8], cursor: ^RecordCursor, wire: Int) Never! {
         }
     }
     if size > cursor.end - cursor.at {
-        if cursor.problem == None -> cursor.problem = Val("a field overruns its message")
+        if cursor.problem == None { cursor.problem = Val("a field overruns its message") }
         return
     }
     cursor.at += size
@@ -444,14 +444,14 @@ jet_cli_perf_otlp_read: fn(text: String) -> JetCLIPerfImport JetCLIReadError! {
     ^timeline: [String]{}
     ^spans: 0
     loop line in text.split("\n") {
-        if line.trim() == "" -> skip
+        if line.trim() == "" { skip }
         request: perf_json.parse(line) !! return Err(jet_cli_read_error("an OTLP/JSON line is not JSON"))
         if jet_cli_perf_optional(request, "resourceSpans") == .Val(resources) {
             loop resource in jet_cli_perf_array(resources)! {
                 loop scope in jet_cli_perf_array(jet_cli_perf_field(resource, "scopeSpans")!)! {
                     loop span in jet_cli_perf_array(jet_cli_perf_field(scope, "spans")!)! {
                         spans += 1
-                        if timeline.len() >= 16 -> skip
+                        if timeline.len() >= 16 { skip }
                         name: jet_cli_perf_text(jet_cli_perf_field(span, "name")!)!
                         start: jet_cli_perf_otlp_int(jet_cli_perf_field(span, "startTimeUnixNano")!)!
                         end: jet_cli_perf_otlp_int(jet_cli_perf_field(span, "endTimeUnixNano")!)!
@@ -459,7 +459,7 @@ jet_cli_perf_otlp_read: fn(text: String) -> JetCLIPerfImport JetCLIReadError! {
                         if jet_cli_perf_otlp_attribute(span, "jet.kind")! == .Val(kind) {
                             browser = jet_cli_perf_text(jet_cli_perf_field(kind, "stringValue")!)! == "browser"
                         }
-                        timeline.push(if browser -> "[{start}+{end - start}] {name}" else -> "[{start}..{end}] {name}")
+                        timeline.push(if browser { "[{start}+{end - start}] {name}" } else { "[{start}..{end}] {name}" })
                     }
                 }
             }
@@ -488,7 +488,7 @@ jet_cli_perf_otlp_read: fn(text: String) -> JetCLIPerfImport JetCLIReadError! {
         }
     }
     ^notes: [String]{"spans count={spans}"}
-    if spans > timeline.len() -> notes.push("timeline shows the first {timeline.len()} spans")
+    if spans > timeline.len() { notes.push("timeline shows the first {timeline.len()} spans") }
     Ok(JetCLIPerfImport{format: "otlp", totals: JetCLIPerfLineTotals{names: names, rows: rows}, timeline: timeline, notes: notes, interval_us: None})
 }
 

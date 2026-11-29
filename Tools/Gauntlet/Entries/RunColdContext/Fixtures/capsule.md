@@ -55,7 +55,7 @@ run: fn() { print("{double(21)}") }
 ### 4. Branching
 
 ```jet
-run: fn() { print(if 2 > 1 -> "yes" else -> "no") }
+run: fn() { print(if 2 > 1 { "yes" } else { "no" }) }
 ```
 
 ### 5. Loop and mutation
@@ -63,7 +63,7 @@ run: fn() { print(if 2 > 1 -> "yes" else -> "no") }
 ```jet
 run: fn() {
     ^total: 0
-    loop n in 1..=3 -> total += n
+    loop n in 1..=3 { total += n }
     print("{total}")
 }
 ```

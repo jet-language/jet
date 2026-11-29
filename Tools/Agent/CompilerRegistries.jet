@@ -224,10 +224,10 @@ run: fn() {
     args: process.args()
     repo: repo_root()
     options: parse_options(args)
-    head: if options.command == "manifest" -> options.head.copy() else -> manifest_head(options.manifest)
+    head: if options.command == "manifest" { options.head.copy() } else { manifest_head(options.manifest) }
     use_pinned_source(repo, head, args)
-    if options.command == "manifest" -> return generate(repo, options)
-    if options.command == "run" -> return run_registries(repo, options)
+    if options.command == "manifest" { return generate(repo, options) }
+    if options.command == "run" { return run_registries(repo, options) }
     fail(USAGE)
 }
 
@@ -241,11 +241,11 @@ scratch_root: fn() -[Env, FS]> String Never! { roots.value("JET_SCRATCH_ROOT") }
 // The checkout holding this script, or else the one around the working directory.
 repo_root: fn() -[Env, Exec, FS, IO]> String Never! {
     script: sys.executable()
-    if script.ends_with(TOOL) -> return script.removesuffix(TOOL)
+    if script.ends_with(TOOL) { return script.removesuffix(TOOL) }
     ^dir: files.cwd() !! "/"
     loop {
-        if files.exists("{dir}/Tools/Agent/ProofSource.jet") -> return dir
-        if dir == "/" || dir == "" -> return fail("run from inside the Jet checkout")
+        if files.exists("{dir}/Tools/Agent/ProofSource.jet") { return dir }
+        if dir == "/" || dir == "" { return fail("run from inside the Jet checkout") }
         dir = files.dirname(dir)
     }
 }
@@ -256,7 +256,7 @@ absolute: fn(path: String) -[Env, Exec, FS, IO]> String Never! {
 
 parse_options: fn(args: [String]) -[Env, Exec, FS, IO]> Options Never! {
     ^options: Options{command: "", head: "", jet: "", manifest: "", receipt: "", out: "", runtime: "", shard: ""}
-    if args.len() == 0 -> return fail(USAGE)
+    if args.len() == 0 { return fail(USAGE) }
     options.command = args[0].copy()
     ^at: 1
     if options.command == "manifest" && args.len() > 1 {
@@ -265,10 +265,10 @@ parse_options: fn(args: [String]) -[Env, Exec, FS, IO]> Options Never! {
     }
     loop at < args.len() {
         name: args[at]
-        value: if at + 1 < args.len() -> args[at + 1].copy() else -> ""
-        if !FLAGS.contains(name) || value == "" -> return fail(USAGE)
-        if name == "--shard" && options.command != "run" -> return fail(USAGE)
-        if name == "--shard" -> options.shard = value else {
+        value: if at + 1 < args.len() { args[at + 1].copy() } else { "" }
+        if !FLAGS.contains(name) || value == "" { return fail(USAGE) }
+        if name == "--shard" && options.command != "run" { return fail(USAGE) }
+        if name == "--shard" { options.shard = value } else {
             resolved: absolute(value)
             if {
                 name == "--jet" -> options.jet = resolved
@@ -283,13 +283,13 @@ parse_options: fn(args: [String]) -[Env, Exec, FS, IO]> Options Never! {
     }
     if options.command == "run" && options.jet == "" {
         jet: process.env_nonempty("JET") ?? ""
-        if jet != "" -> options.jet = absolute(jet)
+        if jet != "" { options.jet = absolute(jet) }
     }
     options
 }
 
 manifest_head: fn(path: String) -[Env, Exec, FS, IO]> String Never! {
-    if path == "" -> return ""
+    if path == "" { return "" }
     text: files.read(path) !! return fail("`{path}` cannot be read: {err}")
     tree: json.parse(text) !! return fail("`{path}` is not JSON: {err}")
     text_field(tree, "head")
@@ -307,7 +307,7 @@ pinned: fn(source: String, head: String) -[Env, Exec, FS, IO, Time, Time.Wait]> 
     ran: process.cmd([String]{jet_cli(), "{source}/Tools/Agent/ProofSource.jet", "check", source, head}).cwd(source).run() !! return Err(problem("the proof source check cannot start: {err}"))
     if ran.code != 0 || ran.signal != None {
         reason: ran.errors.trim()
-        return Err(problem(if reason != "" -> reason.copy() else -> "proof source check failed for {source}"))
+        return Err(problem(if reason != "" { reason.copy() } else { "proof source check failed for {source}" }))
     }
     ran.output.trim().copy()
 }
@@ -320,7 +320,7 @@ current_head: fn(repo: String) -[Env, Exec, FS, IO, Time, Time.Wait]> String Pro
 }
 
 use_pinned_source: fn(repo: String, head: String, args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> () {
-    if !is_full_sha(head) -> return fail("registry source requires a full committed SHA")
+    if !is_full_sha(head) { return fail("registry source requires a full committed SHA") }
     if files.exists(proof_path(repo)) {
         pinned(repo, head) !! return fail(err.message)
         return
@@ -332,31 +332,31 @@ use_pinned_source: fn(repo: String, head: String, args: [String]) -[Env, Exec, F
     source: exported.output.trim().copy()
     pinned(source, head) !! return fail(err.message)
     ^argv: [String]{jet_cli(), "{source}{TOOL}"}
-    loop arg in args -> argv.push(arg.copy())
+    loop arg in args { argv.push(arg.copy()) }
     child: process.cmd(argv).cwd(source).stdout(.Inherit).stderr(.Inherit).run() !! return fail("the pinned copy cannot start: {err}")
-    process.exit(if child.signal != None -> 1 else -> child.code)
+    process.exit(if child.signal != None { 1 } else { child.code })
 }
 
 // --- inventory ---------------------------------------------------------------
 
 primary_rank: fn(scalar: String) -> Int Never! {
     folded: scalar.lower()
-    if folded.count_bytes() == 1 && ROOT_PRIMARY_ORDER.find(folded) == .Val(at) -> return at
+    if folded.count_bytes() == 1 && ROOT_PRIMARY_ORDER.find(folded) == .Val(at) { return at }
     ^rank: 0
-    loop byte in folded.bytes() -> rank = rank * 256 + (Int{byte})
+    loop byte in folded.bytes() { rank = rank * 256 + (Int{byte}) }
     ROOT_PRIMARY_ORDER.count_bytes() + rank
 }
 
 primary_ranks: fn(name: String) -> [Int] Never! {
     ^ranks: [Int]{}
-    loop scalar in name.chars() -> ranks.push(primary_rank("{scalar}"))
+    loop scalar in name.chars() { ranks.push(primary_rank("{scalar}")) }
     ranks
 }
 
 // Primary rank first; on a tie lowercase sorts before uppercase.
 collate: fn(left: String, right: String) -> Ordering Never! {
     primary: primary_ranks(left) <=> primary_ranks(right)
-    if primary != .Equal -> return primary
+    if primary != .Equal { return primary }
     right <=> left
 }
 
@@ -373,22 +373,22 @@ files_under: fn(repo: String, directory: String, extension: String) -[Env, Exec,
             return fail("registry inventory must not follow symlinks: {repo}/{path}")
         }
         if meta.is_dir {
-            loop nested in files_under(repo, path, extension) -> out.push(nested)
+            loop nested in files_under(repo, path, extension) { out.push(nested) }
         } else if entry.name.ends_with(extension) && entry.name != "package.jet" { out.push(path) }
     }
     out
 }
 
 blank_bytes: fn(out: ^[U8], raw: [U8], start: Int, end: Int) Never! {
-    stop: if end < raw.len() -> end else -> raw.len()
-    loop at in start..<stop -> out.push(if raw[at] == (U8{10}) -> U8{10} else -> U8{32})
+    stop: if end < raw.len() { end } else { raw.len() }
+    loop at in start..<stop { out.push(if raw[at] == (U8{10}) { U8{10} } else { U8{32} }) }
 }
 
 starts_at: fn(raw: [U8], at: Int, word: String) -> Bool Never! {
     needle: word.bytes()
-    if at + needle.len() > raw.len() -> return false
+    if at + needle.len() > raw.len() { return false }
     loop k in 0..<needle.len() {
-        if raw[at + k] != needle[k] -> return false
+        if raw[at + k] != needle[k] { return false }
     }
     true
 }
@@ -396,7 +396,7 @@ starts_at: fn(raw: [U8], at: Int, word: String) -> Bool Never! {
 index_of: fn(raw: [U8], word: String, from: Int) -> Int Never! {
     ^at: from
     loop at < raw.len() {
-        if starts_at(raw, at, word) -> return at
+        if starts_at(raw, at, word) { return at }
         at += 1
     }
     -1
@@ -413,7 +413,7 @@ code_mask: fn(raw: [U8]) -> [U8] Never! {
         start: i
         b: raw[i]
         if starts_at(raw, i, "//") {
-            loop i < n && raw[i] != (U8{10}) -> i += 1
+            loop i < n && raw[i] != (U8{10}) { i += 1 }
             blank_bytes(^out, raw, start, i)
         } else if starts_at(raw, i, "/*") {
             i += 2
@@ -430,7 +430,7 @@ code_mask: fn(raw: [U8]) -> [U8] Never! {
             blank_bytes(^out, raw, start, i)
         } else if starts_at(raw, i, "\"\"\"") {
             end: index_of(raw, "\"\"\"", i + 3)
-            i = if end < 0 -> n else -> end + 3
+            i = if end < 0 { n } else { end + 3 }
             blank_bytes(^out, raw, start, i)
         } else if b == (U8{34}) || b == (U8{96}) || b == (U8{39}) {
             i += 1
@@ -441,7 +441,7 @@ code_mask: fn(raw: [U8]) -> [U8] Never! {
                 }
                 closing: raw[i] == b
                 i += 1
-                if closing -> break
+                if closing { break }
             }
             blank_bytes(^out, raw, start, i)
         } else {
@@ -458,7 +458,7 @@ is_space: fn(b: U8) -> Bool Never! {
 
 skip_space: fn(raw: [U8], from: Int) -> Int Never! {
     ^at: from
-    loop at < raw.len() && is_space(raw[at]) -> at += 1
+    loop at < raw.len() && is_space(raw[at]) { at += 1 }
     at
 }
 
@@ -470,10 +470,10 @@ tests_in: fn(text: String) -> [String] Problem! {
     ^at: 0
     loop {
         found: index_of(masked, "#Test", at)
-        if found < 0 -> break
+        if found < 0 { break }
         at = found + 5
         open: skip_space(masked, at)
-        if open >= masked.len() || masked[open] != (U8{40}) -> skip
+        if open >= masked.len() || masked[open] != (U8{40}) { skip }
         quote: skip_space(raw, open + 1)
         if quote >= raw.len() || raw[quote] != (U8{34}) {
             return Err(problem("registry Test must have an exact literal name"))
@@ -491,10 +491,10 @@ tests_in: fn(text: String) -> [String] Problem! {
             }
             end += 1
         }
-        if !closed -> return Err(problem("registry Test must have an exact literal name"))
+        if !closed { return Err(problem("registry Test must have an exact literal name")) }
         literal: String.from_bytes(raw.slice(quote, end + 1)) !! return Err(problem("registry Test must have an exact literal name"))
         parsed: json.parse(literal) !! return Err(problem("registry Test name {literal} is not a JSON string literal: {err}"))
-        if parsed == .Text(name) -> names.push(name.copy()) else {
+        if parsed == .Text(name) { names.push(name.copy()) } else {
             return Err(problem("registry Test must have an exact literal name"))
         }
     }
@@ -525,7 +525,7 @@ inventory: fn(repo: String) -[Env, Exec, FS, IO]> [Census] Never! {
     ^packages: files.list_dir("{repo}/Compiler") !! return fail("Compiler cannot be listed: {err}")
     packages.sort_by(fn(left: DirEntry, right: DirEntry) { collate(left.name, right.name) })
     loop item in packages {
-        if !item.is_dir || !files.is_dir("{repo}/Compiler/{item.name}/Tests") -> skip
+        if !item.is_dir || !files.is_dir("{repo}/Compiler/{item.name}/Tests") { skip }
         loop source in files_under(repo, "Compiler/{item.name}/Tests", ".jet") {
             text: files.read("{repo}/{source}") !! return fail("`{source}` cannot be read: {err}")
             masked: String.from_bytes(code_mask(text.bytes())) !! return fail("`{source}` masks to invalid UTF-8")
@@ -533,7 +533,7 @@ inventory: fn(repo: String) -[Env, Exec, FS, IO]> [Census] Never! {
             entry: shapes.entry.is_match(masked)
             abi_registry: source.ends_with("Tests.jet") && shapes.abi.is_match(masked)
             nested_input: shapes.nested.is_match(source)
-            role: if !nested_input && (names.len() > 0 || entry || abi_registry) -> "registry" else -> "support-or-fixture"
+            role: if !nested_input && (names.len() > 0 || entry || abi_registry) { "registry" } else { "support-or-fixture" }
             found.push(Census{package: item.name.copy(), source: source, sha256: crypto.sha256(text.bytes()).hex(), names: names, entry: entry, role: role})
         }
     }
@@ -564,9 +564,9 @@ texts: fn(items: [String]) -> Dyn Never! {
 registry_rows: fn(census: [Census]) -> [Registry] Never! {
     ^rows: [Registry]{}
     loop row in census {
-        if row.role != "registry" -> skip
+        if row.role != "registry" { skip }
         id: row.source.removeprefix("Compiler/").removesuffix(".jet")
-        rows.push(Registry{row: row.copy(), id: id.copy(), mode: if row.names.len() > 0 -> "test" else -> "run"})
+        rows.push(Registry{row: row.copy(), id: id.copy(), mode: if row.names.len() > 0 { "test" } else { "run" }})
         if row.names.len() > 0 && row.entry {
             rows.push(Registry{row: row.copy(), id: "{id}.run", mode: "run"})
         }
@@ -637,15 +637,15 @@ unblock_uses: fn(text: String) -> String Never! {
         row: "{indent}    "
         if depth == 0 && line.starts_with(row) {
             rest: line.removeprefix(row)
-            first: if rest.count_bytes() > 0 -> rest.bytes()[0] else -> U8{0}
+            first: if rest.count_bytes() > 0 { rest.bytes()[0] } else { U8{0} }
             if (first >= (U8{65}) && first <= (U8{90})) || (first >= (U8{97}) && first <= (U8{122})) || first == (U8{95}) || first == (U8{34}) {
                 lines[at] = "{indent}use {rest}"
             }
         }
         code: line.partition("//").head
         loop b in code.bytes() {
-            if b == (U8{91}) -> depth += 1
-            if b == (U8{93}) -> depth -= 1
+            if b == (U8{91}) { depth += 1 }
+            if b == (U8{93}) { depth -= 1 }
         }
     }
     lines.join("\n")
@@ -686,15 +686,15 @@ spec: fn(kind: String, name: String, runner: String) -> Spec Never! {
 }
 
 runner_call: fn(mode: String, witness: String, expected: String) -> RunnerCall Never! {
-    RunnerCall{mode: mode, witness: if witness == "" -> "" else -> "{RT}{witness}.c", expected: "{expected}\n"}
+    RunnerCall{mode: mode, witness: if witness == "" { "" } else { "{RT}{witness}.c" }, expected: "{expected}\n"}
 }
 
 // The fragments a plain transport's unit composes, in order: the Shared
 // transaction, condition and observe witnesses build on the channel one, and
 // every crypto witness links the one object all the crypto fragments compose.
 plain_fragments: fn(name: String) -> [String] Never! {
-    if WORLD_SENTRY.contains(name) -> return WORLD_SENTRY.copy()
-    if CRYPTO.contains(name) -> return CRYPTO.copy()
+    if WORLD_SENTRY.contains(name) { return WORLD_SENTRY.copy() }
+    if CRYPTO.contains(name) { return CRYPTO.copy() }
     if name == {
         "SharedThread" -> [String]{"Thread", "SharedThread"}
         "Stm" -> [String]{"Channel", "Stm"}
@@ -746,8 +746,8 @@ sync_expected: fn(name: String) -> String Never! {
         "STM dropped uncommitted root releases second-thread gate ok",
         "Shared try/timed guard attempts ok",
     }
-    if name != "Stm" -> lines.push("Condition FIFO/drain/pending/wait/cancel/unheld access+drop ok")
-    if name == "Observe" -> lines.push("Observe parked/exit publication/owned once ok")
+    if name != "Stm" { lines.push("Condition FIFO/drain/pending/wait/cancel/unheld access+drop ok") }
+    if name == "Observe" { lines.push("Observe parked/exit publication/owned once ok") }
     "{lines.join("\n")}\n"
 }
 
@@ -755,8 +755,8 @@ sync_expected: fn(name: String) -> String Never! {
 // every focused review edge restores the allocator's live payload total.
 collections_stop_expected: fn() -> String Never! {
     ^out: ""
-    loop family in 0..<13 -> out = "{out}family {family}: live payloads restored\n"
-    loop edge in 0..<11 -> out = "{out}review {edge}: live payloads restored\n"
+    loop family in 0..<13 { out = "{out}family {family}: live payloads restored\n" }
+    loop edge in 0..<11 { out = "{out}review {edge}: live payloads restored\n" }
     out
 }
 
@@ -780,7 +780,7 @@ collections_stop_unit: fn(unit: String) -> String Problem! {
         segments.push(segment.replace("jet_rt_free(", "coll_stop_free(").replace("jet_rt_progress_state_advance(", "coll_stop_progress_advance("))
         instrumented = true
     }
-    if !instrumented -> return Err(problem("the unit has no canonical iterator source boundary"))
+    if !instrumented { return Err(problem("the unit has no canonical iterator source boundary")) }
     Ok(segments.join(marker))
 }
 
@@ -838,7 +838,7 @@ specification: fn(id: String) -> Spec? Never! {
             "CollectionsStop" -> Val({call: None, witness: "{RT}collections-stop.c", expected: collections_stop_expected()})
             "ProcessExecution" | "TerminalProcess" -> Val({call: None, witness: "{RT}{name}Witness.c", expected: ""})
             "CodecCSV" | "CodecEnv" | "DynCodec" | "CompilerFileLeaves" -> Val({call: None, witness: "", expected: ""})
-            else -> if CRYPTO.contains(name) -> Val({call: None, witness: "{RT}{name}Witness.c", expected: ""}) else -> None
+            else -> if CRYPTO.contains(name) { Val({call: None, witness: "{RT}{name}Witness.c", expected: ""}) } else { None }
         }
         if plain == .Val(table) {
             ^found: spec("plain", name, RUNTIME_UNIT_TOOL)
@@ -853,7 +853,7 @@ specification: fn(id: String) -> Spec? Never! {
             }
             return Val(found)
         }
-        if C_FIXTURES.contains(name) -> return Val(spec("c", name, RUNTIME_UNIT_TOOL))
+        if C_FIXTURES.contains(name) { return Val(spec("c", name, RUNTIME_UNIT_TOOL)) }
         calls: runner_calls(name)
         if calls.len() > 0 {
             ^found: spec("runner", name, "{RT}{name}.jet")
@@ -883,7 +883,7 @@ specification: fn(id: String) -> Spec? Never! {
         found.expected = "native_c: native O0/O2 identical\n"
         return Val(found)
     }
-    if !id.starts_with("JetBackend/Tests/") -> return None
+    if !id.starts_with("JetBackend/Tests/") { return None }
     name: id.removeprefix("JetBackend/Tests/")
     if name == "LinkIndexes" {
         return Val(spec("indices", "", "{BE}LinkIndexes.fixture/LinkIndexes.jet"))
@@ -915,13 +915,13 @@ spec_dyn: fn(found: Spec, runner_sha256: String) -> Dyn Never! {
             entries["expected"] = Dyn.Text(found.expected.copy())
         }
         if found.kind == "plain" {
-            entries["call"] = if found.call == .Val(call) -> Dyn.Text(call.copy()) else -> Dyn.Null
-            if found.ended == .Val(ended) -> entries["ended"] = Dyn.Text(ended.copy())
+            entries["call"] = if found.call == .Val(call) { Dyn.Text(call.copy()) } else { Dyn.Null }
+            if found.ended == .Val(ended) { entries["ended"] = Dyn.Text(ended.copy()) }
             entries["fragments"] = texts(found.fragments)
             entries["cflags"] = texts(found.cflags)
         }
         entries["runner"] = Dyn.Text(found.runner.copy())
-        if found.witness != "" -> entries["witness"] = Dyn.Text(found.witness.copy())
+        if found.witness != "" { entries["witness"] = Dyn.Text(found.witness.copy()) }
         if found.expected_file != "" {
             entries["expectedFile"] = Dyn.Text(found.expected_file.copy())
         }
@@ -954,17 +954,17 @@ prepare_transport: fn(repo: String, registry: Registry, out: String, adapter: St
     home: "Compiler/{transport_key(id)}"
     found: specification(transport_key(id)) ?? return None
     ^sources: [String]{row.source.copy()}
-    if found.witness != "" -> sources.push(found.witness.copy())
-    if found.expected_file != "" -> sources.push(found.expected_file.copy())
+    if found.witness != "" { sources.push(found.witness.copy()) }
+    if found.expected_file != "" { sources.push(found.expected_file.copy()) }
     if found.kind == "plain" && CRYPTO.contains(found.name) {
         sources.extend(crypto_inputs(found.name))
     }
     loop name in found.fragments {
         fragment: "{RT}Fragments.fixture/{name}Tests.jet"
-        if !sources.contains(fragment) -> sources.push(fragment)
+        if !sources.contains(fragment) { sources.push(fragment) }
     }
     if found.fragments == WORLD_SENTRY {
-        loop name in WORLD_SENTRY_LINKED -> sources.push("{RT}{name}.c")
+        loop name in WORLD_SENTRY_LINKED { sources.push("{RT}{name}.c") }
     }
     if found.kind == "plain" && found.name == "SharedPublication" {
         sources.push("{RT}{PUBLICATION_LINKED}.c")
@@ -975,7 +975,7 @@ prepare_transport: fn(repo: String, registry: Registry, out: String, adapter: St
         }
     }
     witness: "{home}.c"
-    if found.kind == "c" && files.exists("{repo}/{witness}") -> sources.push(witness)
+    if found.kind == "c" && files.exists("{repo}/{witness}") { sources.push(witness) }
     if found.kind == "indices" || found.kind == "roots" || found.kind == "link" || found.kind == "cli" {
         sources.push("{files.dirname(found.runner)}/package.jet")
         if found.kind == "roots" || found.kind == "link" {
@@ -1006,8 +1006,8 @@ prepare_transport: fn(repo: String, registry: Registry, out: String, adapter: St
 
 // The argument vectors the C driver of a `c` transport runs with.
 driver_runs: fn(found: Spec, out: String) -> [[String]] Never! {
-    if found.name == "CompilerEnv" -> return [[String]]{[String]{}, [String]{"empty"}}
-    if found.name == "CompilerRoutes" -> return [[String]]{[String]{out.copy()}}
+    if found.name == "CompilerEnv" { return [[String]]{[String]{}, [String]{"empty"}} }
+    if found.name == "CompilerRoutes" { return [[String]]{[String]{out.copy()}} }
     [[String]]{[String]{}}
 }
 
@@ -1027,20 +1027,20 @@ codec_export: fn(name: String) -> String Never! {
 // file-leaf export takes the path it writes, which the driver then unlinks.
 codec_driver: fn(name: String, export: String) -> String Never! {
     leaves: name == "CompilerFileLeaves"
-    signature: if leaves -> "int64_t" else -> "void"
-    call: if leaves -> "Text *path = jet_rt_string_from_static(fixture_path, (int64_t)strlen(fixture_path));\nfixture_result = {export}((int64_t)(intptr_t)path);\njet_rt_string_drop(path);" else -> "fixture_result = {export}();"
-    declaration: if leaves -> "static char *fixture_path;\n" else -> ""
-    setup: if leaves -> "if (argc != 2) return 99;\nfixture_path = argv[1];\n" else -> ""
-    cleanup: if leaves -> "if (unlink(fixture_path) != 0 && fixture_result == 0 && status == 0) return 98;\n" else -> ""
+    signature: if leaves { "int64_t" } else { "void" }
+    call: if leaves { "Text *path = jet_rt_string_from_static(fixture_path, (int64_t)strlen(fixture_path));\nfixture_result = {export}((int64_t)(intptr_t)path);\njet_rt_string_drop(path);" } else { "fixture_result = {export}();" }
+    declaration: if leaves { "static char *fixture_path;\n" } else { "" }
+    setup: if leaves { "if (argc != 2) return 99;\nfixture_path = argv[1];\n" } else { "" }
+    cleanup: if leaves { "if (unlink(fixture_path) != 0 && fixture_result == 0 && status == 0) return 98;\n" } else { "" }
     "#include <stdint.h>\n#include <string.h>\n#include <unistd.h>\ntypedef struct Text Text;\nextern char **environ;\nextern void jet_rt_host_arguments(int64_t, char **, char **);\nextern int32_t jet_rt_main(void (*body)(void));\nextern Text *jet_rt_string_from_static(const void *, int64_t);\nextern void jet_rt_string_drop(Text *);\nextern int64_t {export}({signature});\nstatic int64_t fixture_result;\n{declaration}static void exercise(void) {{\n{call}\n}}\nint main(int argc, char **argv) {{\n{setup}jet_rt_host_arguments(argc, argv, environ);\nint32_t status = jet_rt_main(exercise);\n{cleanup}return status != 0 ? status : (int)fixture_result;\n}}\n"
 }
 
 // The committed inputs a crypto row's verdict reads beside its witness.
 crypto_inputs: fn(name: String) -> [String] Never! {
-    if name == "AgeV1" -> return [String]{"{RT}AgeV1Fixtures.json"}
-    if !CRYPTO_FROZEN.contains(name) -> return [String]{}
+    if name == "AgeV1" { return [String]{"{RT}AgeV1Fixtures.json"} }
+    if !CRYPTO_FROZEN.contains(name) { return [String]{} }
     ^inputs: [String]{"{RT}{name}Fixtures.json"}
-    if name == "CryptoOSEntropy" -> inputs.push("{RT}CryptoOSEntropyWorld.stderr")
+    if name == "CryptoOSEntropy" { inputs.push("{RT}CryptoOSEntropyWorld.stderr") }
     inputs
 }
 
@@ -1132,16 +1132,16 @@ trap_literal: fn(repo: String, name: String) -[FS]> String Problem! {
     line: index_of(raw, static_head, 0)
     if line >= 0 {
         end: index_of(raw, "\n}}", line + 1)
-        if end < 0 -> return Err(problem("missing frozen trap literal {name}"))
+        if end < 0 { return Err(problem("missing frozen trap literal {name}")) }
         source: String.from_bytes(raw.slice(line, end)) !! return Err(problem("trap literal {name} is not UTF-8"))
         decoded: static_text_literal(source, "trap literal {name}") !! return Err(err)
         return Ok(decoded)
     }
     open: index_of(raw, "\n{name}: fn() {{\n", 0)
-    if open < 0 -> return Err(problem("missing frozen trap literal {name}"))
+    if open < 0 { return Err(problem("missing frozen trap literal {name}")) }
     start: open + "\n{name}: fn() {{\n".count_bytes()
     close: index_of(raw, "\n}}", start - 1)
-    if close < 0 -> return Err(problem("missing frozen trap literal {name}"))
+    if close < 0 { return Err(problem("missing frozen trap literal {name}")) }
     body: String.from_bytes(raw.slice(start, close + 1)) !! return Err(problem("trap literal {name} is not UTF-8"))
     row: regex.compile("trap_write_word\\(I64\\{{(-?\\d+)\\}}, I64\\{{(\\d+)\\}}\\)") !! return Err(problem("trap pattern: {err}"))
     ^bytes: [U8]{}
@@ -1163,9 +1163,9 @@ scheduler_literal: fn(repo: String, name: String) -[FS]> String Problem! {
     text: files.read("{repo}/Compiler/JetRuntime/Source/SchedulerMessages.jet") !! return Err(problem("SchedulerMessages.jet cannot be read: {err}"))
     raw: "\n{text}".bytes()
     open: index_of(raw, "\n{name}: fn() -> I64 {{\n", 0)
-    if open < 0 -> return Err(problem("missing frozen scheduler literal {name}"))
+    if open < 0 { return Err(problem("missing frozen scheduler literal {name}")) }
     close: index_of(raw, "\n}}", open + 1)
-    if close < 0 -> return Err(problem("missing frozen scheduler literal {name}"))
+    if close < 0 { return Err(problem("missing frozen scheduler literal {name}")) }
     body: String.from_bytes(raw.slice(open, close)) !! return Err(problem("scheduler literal {name} is not UTF-8"))
     sized: regex.compile("scheduler_text_new\\(I64\\{{(\\d+)\\}}\\)") !! return Err(problem("scheduler pattern: {err}"))
     ^length: -1
@@ -1194,10 +1194,10 @@ registry_spec: fn(argv: [String], cwd: String, repo: String, extra: [Setting], t
     ^spec: process.cmd(argv).cwd(cwd).timeout(time.duration_ms(timeout_ms)).output_limit(134217728)
     keys: process.env_keys() !! [String]{}
     loop name in keys {
-        if strips_registry(name) -> spec = spec.env_remove(name)
+        if strips_registry(name) { spec = spec.env_remove(name) }
     }
     spec = spec.env("JET_TOOLCHAIN_ROOT", repo).env("JET_TEST_JSON", "1").env("NO_COLOR", "1").env("TERM", "dumb")
-    loop setting in extra -> spec = spec.env(setting.name, setting.value)
+    loop setting in extra { spec = spec.env(setting.name, setting.value) }
     spec
 }
 
@@ -1210,7 +1210,7 @@ registry_timeout_ms: fn() -[Env]> Int Never! {
 }
 
 signal_dyn: fn(value: Int?) -> Dyn Never! {
-    if value == .Val(number) -> return Dyn.Int(number)
+    if value == .Val(number) { return Dyn.Int(number) }
     Dyn.Null
 }
 
@@ -1218,14 +1218,14 @@ signal_dyn: fn(value: Int?) -> Dyn Never! {
 // `expected` (or a signal or timeout) fails the transport.
 execute: fn(lane: ^Lane, command: String, args: [String], cwd: String, extra: [Setting], expected: Int, timeout_ms: Int) -[Env, Exec, FS, IO, Time, Time.Wait]> Ran Problem! {
     ^argv: [String]{command.copy()}
-    loop arg in args -> argv.push(arg.copy())
+    loop arg in args { argv.push(arg.copy()) }
     ^spec: process.cmd(argv).cwd(cwd).timeout(time.duration_ms(timeout_ms)).output_limit(134217728)
     keys: process.env_keys() !! [String]{}
     loop name in keys {
-        if strips_transport(name) -> spec = spec.env_remove(name)
+        if strips_transport(name) { spec = spec.env_remove(name) }
     }
     spec = spec.env("JET_TOOLCHAIN_ROOT", lane.repo).env("JET", lane.jet).env("NO_COLOR", "1").env("TERM", "dumb")
-    loop setting in extra -> spec = spec.env(setting.name, setting.value)
+    loop setting in extra { spec = spec.env(setting.name, setting.value) }
     prefix: "{lane.log_dir}/{lane.id.replace("/", "_")}-{lane.evidence.len()}"
     receipt: spec.run() !! {
         files.write("{prefix}.stdout", "") !! return Err(problem("`{prefix}.stdout` cannot be written: {err}"))
@@ -1235,8 +1235,8 @@ execute: fn(lane: ^Lane, command: String, args: [String], cwd: String, extra: [S
     }
     files.write("{prefix}.stdout", receipt.output) !! return Err(problem("`{prefix}.stdout` cannot be written: {err}"))
     files.write("{prefix}.stderr", receipt.errors) !! return Err(problem("`{prefix}.stderr` cannot be written: {err}"))
-    code: if receipt.signal != None || receipt.timed_out -> Dyn.Null else -> Dyn.Int(receipt.code)
-    failure: if receipt.timed_out -> Dyn.Text("timed out after {timeout_ms} ms") else -> Dyn.Null
+    code: if receipt.signal != None || receipt.timed_out { Dyn.Null } else { Dyn.Int(receipt.code) }
+    failure: if receipt.timed_out { Dyn.Text("timed out after {timeout_ms} ms") } else { Dyn.Null }
     lane.evidence.push(evidence_row(command, args, cwd, code, signal_dyn(receipt.signal), failure, prefix))
     if receipt.timed_out {
         return Err(problem("{command}: timed out after {timeout_ms} ms; see {prefix}"))
@@ -1244,7 +1244,7 @@ execute: fn(lane: ^Lane, command: String, args: [String], cwd: String, extra: [S
     if receipt.signal == .Val(number) {
         return Err(problem("{command}: signal {number}; see {prefix}"))
     }
-    if receipt.code != expected -> return Err(problem("{command}: {receipt.code}; see {prefix}"))
+    if receipt.code != expected { return Err(problem("{command}: {receipt.code}; see {prefix}")) }
     Ran{code: receipt.code, signal: None, timed_out: false, stdout: receipt.output.copy(), stderr: receipt.errors.copy()}
 }
 
@@ -1266,14 +1266,14 @@ evidence_row: fn(command: String, args: [String], cwd: String, code: Dyn, signal
 // A repository Jet tool, run by the jet running this script (jet_cli).
 jet_tool: fn(lane: ^Lane, script: String, args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Ran Problem! {
     ^argv: [String]{"{lane.repo}/{script}"}
-    loop arg in args -> argv.push(arg.copy())
+    loop arg in args { argv.push(arg.copy()) }
     binary: jet_cli()
     cwd: lane.out.copy()
     execute(^lane, binary, argv, cwd, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) !! return Err(err)
 }
 
 exact: fn(ran: Ran, stdout: String, stderr: String) Problem! {
-    if ran.stdout == stdout && ran.stderr == stderr -> return Ok()
+    if ran.stdout == stdout && ran.stderr == stderr { return Ok() }
     shown: json.dumps(Dyn.Object([String:Dyn]{"stdout": Dyn.Text(ran.stdout.copy()), "stderr": Dyn.Text(ran.stderr.copy()), "expectedStdout": Dyn.Text(stdout.copy()), "expectedStderr": Dyn.Text(stderr.copy())})) !! ""
     Err(problem("exact native verdict differs: {shown}"))
 }
@@ -1305,7 +1305,7 @@ library: fn(lane: ^Lane, file: String, prefix: String, lifecycle: String) -[Env,
     }
     hooks: [Setting]{Setting{name: "JET_FRONT_LIBRARY_OBJECT_OUTPUT", value: prefix.copy()}, Setting{name: "JET_FRONT_LIBRARY_LIFECYCLE", value: lifecycle.copy()}}
     front(^lane, [String]{"doc", file}, prefix, files.dirname(file), hooks) !! return Err(err)
-    if files.exists("{prefix}.issues") -> return Err(problem(files.read("{prefix}.issues") !! ""))
+    if files.exists("{prefix}.issues") { return Err(problem(files.read("{prefix}.issues") !! "")) }
     loop suffix in ([String]{".o", ".exports", ".abi.json", ".threads"}) {
         if !files.exists("{prefix}{suffix}") {
             return Err(problem("native library hook omitted {suffix}"))
@@ -1346,7 +1346,7 @@ fault_report: fn(lane: ^Lane) -[Env, Exec, FS, IO, Time, Time.Wait]> String Prob
 pack_roots_inputs: fn(lane: ^Lane) -[Env, Exec, FS, IO, Time, Time.Wait]> Problem! {
     cwd: lane.out.copy()
     loop name in PACK_ROOTS_INPUTS {
-        object: if name == "object" -> "runtime.o" else -> "{name}.o"
+        object: if name == "object" { "runtime.o" } else { "{name}.o" }
         source: "{lane.repo}/{BE}LinkPackRoots.fixture/runtime-pack-roots-{name}.s"
         execute(^lane, "as", [String]{"--64", "-o", "{cwd}/{object}", source}, cwd, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) !! return Err(err)
     }
@@ -1362,7 +1362,7 @@ runner_verdict: fn(lane: ^Lane, found: Spec) -[Env, Exec, FS, IO, Time, Time.Wai
     out: lane.out.copy()
     script: "{lane.repo}/{found.runner}"
     loop call in found.calls {
-        label: if call.mode == "" -> "run" else -> call.mode.copy()
+        label: if call.mode == "" { "run" } else { call.mode.copy() }
         ^args: [String]{"-A", script.copy()}
         if call.witness == "" {
             report_object: fault_report(^lane) !! return Err(err)
@@ -1370,7 +1370,7 @@ runner_verdict: fn(lane: ^Lane, found: Spec) -[Env, Exec, FS, IO, Time, Time.Wai
         } else {
             binary: "{out}/{label}.bin"
             link(^lane, "{lane.repo}/{call.witness}", lane.object.copy(), binary) !! return Err(err)
-            if call.mode != "" -> args.extend([String]{call.mode.copy(), "{out}/{label}"})
+            if call.mode != "" { args.extend([String]{call.mode.copy(), "{out}/{label}"}) }
             args.push(binary)
         }
         ran: execute(^lane, lane.jet.copy(), args, lane.repo.copy(), [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) !! return Err(err)
@@ -1424,7 +1424,7 @@ stage_toolchain: fn(jet: String, runtime: Runtime, out: String) -[FS]> String Pr
 run_transport: fn(entry: Dyn, repo: String, jet: String, log_dir: String, runtime: Runtime, adapter: String) -[Env, Exec, FS, IO, Time, Time.Wait]> {ran: Ran, evidence: [Dyn]} Problem! {
     id: text_field(entry, "id")
     found: specification(transport_key(id)) ?? return Err(problem("unknown transport {id}"))
-    if found.blocked != "" -> return Err(problem(found.blocked))
+    if found.blocked != "" { return Err(problem(found.blocked)) }
     runner_sha: text_field(field(entry, "transport"), "runnerSha256")
     if int_field(entry, "testCount") != Val(1) || text_field(entry, "sha256") != (sha256_path(adapter) !! "") || runner_sha != (sha256_path("{repo}/{found.runner}") !! "") {
         return Err(problem("transport source/count changed: {id}"))
@@ -1462,9 +1462,9 @@ drive: fn(lane: ^Lane, found: Spec) -[Env, Exec, FS, IO, Time, Time.Wait]> Probl
         }
         jet_tool(^lane, found.runner, unit_args) !! return Err(err)
         assembled: files.read("{raw}/unit.jet") !! return Err(problem("`{raw}/unit.jet` cannot be read: {err}"))
-        unit: if found.name == "CollectionsStop" -> collections_stop_unit(assembled) !! return Err(err) else -> assembled.copy()
-        entry: if found.call == .Val(call) -> "\n#Export(c) jet_rt_plain_fixture: fn() {{ {call}() }}\n" else -> ""
-        ended: if found.ended == .Val(check) -> "#Export(c) jet_rt_plain_fixture_ended: fn() {{ {check}() }}\n" else -> ""
+        unit: if found.name == "CollectionsStop" { collections_stop_unit(assembled) !! return Err(err) } else { assembled.copy() }
+        entry: if found.call == .Val(call) { "\n#Export(c) jet_rt_plain_fixture: fn() {{ {call}() }}\n" } else { "" }
+        ended: if found.ended == .Val(check) { "#Export(c) jet_rt_plain_fixture_ended: fn() {{ {check}() }}\n" } else { "" }
         export: codec_export(found.name)
         if found.witness == "" && export == "" {
             return Err(problem("plain transport {found.name} names no C host and no codec export"))
@@ -1483,28 +1483,28 @@ drive: fn(lane: ^Lane, found: Spec) -[Env, Exec, FS, IO, Time, Time.Wait]> Probl
         rows: files.read("{repo}/Compiler/JetRuntime/lifecycle.list") !! return Err(problem("`Compiler/JetRuntime/lifecycle.list` cannot be read: {err}"))
         ^kept: [String]{}
         loop row in rows.split("\n") {
-            if checked || !row.starts_with("jet_rt_alloc_check_init ") -> kept.push(row.copy())
+            if checked || !row.starts_with("jet_rt_alloc_check_init ") { kept.push(row.copy()) }
         }
         lifecycle: "{native}/lifecycle.list"
         files.write(lifecycle, kept.join("\n")) !! return Err(problem("`{lifecycle}` cannot be written: {err}"))
         library(^lane, fixture, "{native}/fixture", lifecycle) !! return Err(err)
         generated: "{native}/driver.c"
-        driver: if found.witness != "" -> "{repo}/{found.witness}" else -> generated.copy()
+        driver: if found.witness != "" { "{repo}/{found.witness}" } else { generated.copy() }
         if found.witness == "" {
             files.write(generated, codec_driver(found.name, export)) !! return Err(problem("`{generated}` cannot be written: {err}"))
         }
         binary: "{native}/driver"
         link_with(^lane, found.cflags, driver, "{native}/fixture.o", binary) !! return Err(err)
-        if found.name == "Scheduler" -> return scheduler_verdict(^lane, binary)!
+        if found.name == "Scheduler" { return scheduler_verdict(^lane, binary)! }
         if found.fragments == WORLD_SENTRY {
             return world_sentry_verdict(^lane, binary, "{native}/fixture.o")!
         }
-        if found.name == "Channel" -> return channel_verdict(^lane, binary)!
+        if found.name == "Channel" { return channel_verdict(^lane, binary)! }
         if found.name == "SharedPublication" {
             return publication_verdict(^lane, binary, "{native}/fixture.o", found.expected)!
         }
-        if CRYPTO.contains(found.name) -> return crypto_verdict(^lane, found.name, binary)!
-        expected: if found.expected_file != "" -> files.read("{repo}/{found.expected_file}") !! return Err(problem("`{found.expected_file}` cannot be read: {err}")) else -> found.expected.copy()
+        if CRYPTO.contains(found.name) { return crypto_verdict(^lane, found.name, binary)! }
+        expected: if found.expected_file != "" { files.read("{repo}/{found.expected_file}") !! return Err(problem("`{found.expected_file}` cannot be read: {err}")) } else { found.expected.copy() }
         args: if found.name == {
             // The file-leaf export writes, reads back and removes the path given.
             "CompilerFileLeaves" -> [String]{"{out}/file-leaves.data"}
@@ -1515,14 +1515,14 @@ drive: fn(lane: ^Lane, found: Spec) -[Env, Exec, FS, IO, Time, Time.Wait]> Probl
         ran: execute(^lane, binary, args, out, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) !! return Err(err)
         return exact(ran, expected, "")!
     }
-    if found.kind == "c" -> return c_verdict(^lane, found)!
-    if found.kind == "runner" -> return runner_verdict(^lane, found)!
+    if found.kind == "c" { return c_verdict(^lane, found)! }
+    if found.kind == "runner" { return runner_verdict(^lane, found)! }
     if found.kind == "indices" || found.kind == "roots" {
-        if found.kind == "roots" -> pack_roots_inputs(^lane) !! return Err(err)
-        expected: if found.kind == "indices" -> "link section indexes: pass\n" else -> "runtime pack object roots: pass\n"
+        if found.kind == "roots" { pack_roots_inputs(^lane) !! return Err(err) }
+        expected: if found.kind == "indices" { "link section indexes: pass\n" } else { "runtime pack object roots: pass\n" }
         ran: execute(^lane, staged, [String]{"run", "-A", "{repo}/{found.runner}"}, out, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) !! return Err(err)
         exact(ran, expected, "") !! return Err(err)
-        if found.kind == "indices" -> return Ok()
+        if found.kind == "indices" { return Ok() }
     }
     if found.kind == "link" {
         pack_roots_inputs(^lane) !! return Err(err)
@@ -1618,7 +1618,7 @@ world_sentry_verdict: fn(lane: ^Lane, binary: String, object: String) -[Env, Exe
     if texts.len() == 2 && texts[0] != texts[1] {
         failures.push("the returned and stopped ledgers differ")
     }
-    if failures.len() > 0 -> return Err(problem("world/sentry verdict: {failures.join("; ")}"))
+    if failures.len() > 0 { return Err(problem("world/sentry verdict: {failures.join("; ")}")) }
     Ok()
 }
 
@@ -1637,7 +1637,7 @@ channel_verdict: fn(lane: ^Lane, binary: String) -[Env, Exec, FS, IO, Time, Time
             }
             printed: ran.stdout.split("\n").to_list()
             loop line in CHANNEL_LINES {
-                if !printed.contains(line) -> failures.push("witnesses: stdout lacks `{line}`")
+                if !printed.contains(line) { failures.push("witnesses: stdout lacks `{line}`") }
             }
         }
     }
@@ -1656,7 +1656,7 @@ channel_verdict: fn(lane: ^Lane, binary: String) -[Env, Exec, FS, IO, Time, Time
             }
         }
     }
-    if failures.len() > 0 -> return Err(problem("channel verdict: {failures.join("; ")}"))
+    if failures.len() > 0 { return Err(problem("channel verdict: {failures.join("; ")}")) }
     Ok()
 }
 
@@ -1696,7 +1696,7 @@ step_failures: fn(step: String, result: Ran Problem!, stdout: String, stderr: St
     if stderr == "Jet.UseAfterLifetime" {
         ^exits: [String]{}
         loop line in ran.stderr.split("\n") {
-            if line.starts_with("exit: ") -> exits.push(line.copy())
+            if line.starts_with("exit: ") { exits.push(line.copy()) }
         }
         if !ran.stderr.contains("Error: Jet.UseAfterLifetime: ") {
             failures.push("{step}: the stop report's heading does not name Jet.UseAfterLifetime")
@@ -1715,22 +1715,22 @@ step_failures: fn(step: String, result: Ran Problem!, stdout: String, stderr: St
 // stops, and for AgeV1 every frozen open and seal vector.
 crypto_verdict: fn(lane: ^Lane, name: String, binary: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Problem! {
     ^failures: [String]{}
-    if name == "AgeV1" -> failures.extend(age_failures(^lane, binary) !! return Err(err)) else {
+    if name == "AgeV1" { failures.extend(age_failures(^lane, binary) !! return Err(err)) } else {
         expected: witness_stdout(lane.repo, name) !! return Err(err)
-        if expected == "" -> failures.push("{name}: the witness commits no stdout literal")
+        if expected == "" { failures.push("{name}: the witness commits no stdout literal") }
         if CRYPTO_FROZEN.contains(name) {
             metadata: read_json("{lane.repo}/{RT}{name}Fixtures.json") !! return Err(err)
             if crypto.sha256(expected).hex() != text_field(metadata, "stdoutSha256") {
                 failures.push("{name}: the frozen stdout reference is damaged")
             }
         }
-        timeout: if name == "CryptoEd25519Signature" -> 300000 else -> 60000
+        timeout: if name == "CryptoEd25519Signature" { 300000 } else { 60000 }
         failures.extend(step_failures(name, execute(^lane, binary, [String]{}, lane.out.copy(), [Setting]{}, 0, timeout), expected, ""))
         if name == "CryptoOSEntropy" {
             failures.extend(world_entropy_failures(^lane, binary) !! return Err(err))
         }
     }
-    if failures.len() > 0 -> return Err(problem("crypto verdict: {failures.join("; ")}"))
+    if failures.len() > 0 { return Err(problem("crypto verdict: {failures.join("; ")}")) }
     Ok()
 }
 
@@ -1773,8 +1773,8 @@ age_failures: fn(lane: ^Lane, binary: String) -[Env, Exec, FS, IO, Time, Time.Wa
         cipher: age_cipher(test) !! return Err(err)
         path: "{material}/{name}.age"
         files.write_bytes(path, cipher) !! return Err(problem("`{path}` cannot be written: {err}"))
-        valid: if field(test, "valid") == .Bool(true) -> "1" else -> "0"
-        plain: if field(test, "plainSha256") == .Text(digest) -> digest.copy() else -> "-"
+        valid: if field(test, "valid") == .Bool(true) { "1" } else { "0" }
+        plain: if field(test, "plainSha256") == .Text(digest) { digest.copy() } else { "-" }
         failures.extend(step_failures("open {name}", execute(^lane, binary, [String]{"open", text_field(test, "identity"), path, valid, plain}, lane.out.copy(), [Setting]{}, 0, 60000), "", ""))
     }
     loop test in array_field(frozen, "seals") {
@@ -1817,7 +1817,7 @@ puts_lines: fn(path: String) -[FS]> String Problem! {
     ^out: ""
     loop found in puts.matches(source) {
         parsed: json.parse(found.group(1) ?? "") !! return Err(problem("witness literal is not a JSON string: {err}"))
-        if parsed == .Text(line) -> out = "{out}{line}\n"
+        if parsed == .Text(line) { out = "{out}{line}\n" }
     }
     out
 }
@@ -1859,12 +1859,12 @@ c_verdict: fn(lane: ^Lane, found: Spec) -[Env, Exec, FS, IO, Time, Time.Wait]> P
         loop kind in 0..<5 {
             direct: execute(^lane, binary, [String]{"{kind}", "direct"}, out, [Setting]{}, 70, TRANSPORT_TIMEOUT_MS) !! return Err(err)
             captured: execute(^lane, binary, [String]{"{kind}", "captured"}, out, [Setting]{}, 70, TRANSPORT_TIMEOUT_MS) !! return Err(err)
-            stop: if kind == 1 -> "Stop: Jet.ArithmeticOrBoundsFailure:" else -> "Stop: Jet.Panic:"
+            stop: if kind == 1 { "Stop: Jet.ArithmeticOrBoundsFailure:" } else { "Stop: Jet.Panic:" }
             if direct.stdout != "" || !direct.stderr.starts_with(stop) {
                 return Err(problem("trap report process-edge verdict differs"))
             }
             exact(captured, "", direct.stderr) !! return Err(err)
-            if kind == 0 -> exact(direct, "", simple) !! return Err(err)
+            if kind == 0 { exact(direct, "", simple) !! return Err(err) }
         }
         return Ok()
     }
@@ -1907,8 +1907,8 @@ write_json: fn(path: String, value: Dyn) -[Env, Exec, FS, IO]> String Never! {
 
 generate: fn(repo: String, options: Options) -[Env, Exec, FS, IO, Time, Time.Wait]> () {
     head: current_head(repo) !! return fail(err.message)
-    if options.head != head -> return fail("manifest requires its pinned committed source SHA")
-    out: if options.out != "" -> options.out.copy() else -> "{scratch_root()}/RegistryRunnerLead/{options.head}"
+    if options.head != head { return fail("manifest requires its pinned committed source SHA") }
+    out: if options.out != "" { options.out.copy() } else { "{scratch_root()}/RegistryRunnerLead/{options.head}" }
     if out == repo || out.starts_with("{repo}/") {
         return fail("registry outputs belong outside the repository")
     }
@@ -1956,9 +1956,9 @@ generate: fn(repo: String, options: Options) -[Env, Exec, FS, IO, Time, Time.Wai
                 "path": Dyn.Text(path.copy()),
                 "cwd": Dyn.Text(cwd.copy()),
                 "sha256": Dyn.Text(sha256_file(repo, row.source)),
-                "stdout": if mode == "test" -> Dyn.Text(TEST_SCHEMA) else -> Dyn.Null,
-                "testCount": Dyn.Int(if mode == "test" -> row.names.len() else -> 1),
-                "testNames": if mode == "test" -> texts(row.names) else -> Dyn.Array([Dyn]{}),
+                "stdout": if mode == "test" { Dyn.Text(TEST_SCHEMA) } else { Dyn.Null },
+                "testCount": Dyn.Int(if mode == "test" { row.names.len() } else { 1 }),
+                "testNames": if mode == "test" { texts(row.names) } else { Dyn.Array([Dyn]{}) },
                 "sources": texts(sources),
                 "sourceManifests": texts([String]{SOURCE_LIST}),
             }
@@ -1992,7 +1992,7 @@ generate: fn(repo: String, options: Options) -[Env, Exec, FS, IO, Time, Time.Wai
         text: files.read("{repo}/{row.source}") !! return fail("`{row.source}` cannot be read: {err}")
         // The source's launch line is a comment once the source no longer
         // starts the file.
-        launch: if text.starts_with("#!") -> "//" else -> ""
+        launch: if text.starts_with("#!") { "//" } else { "" }
         body: "\n// [compiler registry source: {row.source}]\n{launch}{strip_imports(text)}\n"
         names: tests_in(body) !! return fail(err.message)
         entry["sha256"] = Dyn.Text(crypto.sha256(body.bytes()).hex())
@@ -2025,7 +2025,7 @@ generate: fn(repo: String, options: Options) -[Env, Exec, FS, IO, Time, Time.Wai
     }
     entries.push(Dyn.Object(testkit.copy()))
     after: current_head(repo) !! return fail(err.message)
-    if options.head != after -> return fail("pinned source changed during assembly")
+    if options.head != after { return fail("pinned source changed during assembly") }
     proof: proof_path(repo)
     proof_tree: read_json(proof) !! return fail(err.message)
     manifest: Dyn.Object(
@@ -2049,9 +2049,9 @@ generate: fn(repo: String, options: Options) -[Env, Exec, FS, IO, Time, Time.Wai
 // full manifest before calling. The package test entries of one package share
 // one shard, since one `jet test` run of the package judges them all.
 partition: fn(entries: [Dyn], shard: String) -> [Dyn] Problem! {
-    if shard == "" -> return entries.copy()
+    if shard == "" { return entries.copy() }
     shape: regex.compile("([1-9][0-9]*)/([1-9][0-9]*)") !! return Err(problem("shard pattern: {err}"))
-    if !shape.full_match(shard) -> return Err(problem("invalid registry shard; expected I/N"))
+    if !shape.full_match(shard) { return Err(problem("invalid registry shard; expected I/N")) }
     parts: shard.partition("/")
     index: Int.parse(parts.head) !! -1
     count: Int.parse(parts.tail) !! -1
@@ -2064,8 +2064,8 @@ partition: fn(entries: [Dyn], shard: String) -> [Dyn] Problem! {
     ^picked: [Dyn]{}
     loop entry in sorted {
         key: package_run_key(entry) ?? text_field(entry, "id")
-        if !groups.has_key(key) -> groups[key] = groups.len()
-        if groups[key] % count == index - 1 -> picked.push(entry.copy())
+        if !groups.has_key(key) { groups[key] = groups.len() }
+        if groups[key] % count == index - 1 { picked.push(entry.copy()) }
     }
     picked
 }
@@ -2073,9 +2073,9 @@ partition: fn(entries: [Dyn], shard: String) -> [Dyn] Problem! {
 // The package whose one `jet test` run judges `entry`: a package test entry's
 // package, else none.
 package_run_key: fn(entry: Dyn) -> String? Never! {
-    if text_field(entry, "kind") != "package" || text_field(entry, "mode") != "test" -> return None
+    if text_field(entry, "kind") != "package" || text_field(entry, "mode") != "test" { return None }
     package: text_field(entry, "package")
-    if package == "" -> None else -> Val("package:{package}")
+    if package == "" { None } else { Val("package:{package}") }
 }
 
 // One `jet test` run of a package, kept for its other registry entries.
@@ -2089,7 +2089,7 @@ PackageRun: struct {
 }
 
 native_runtime: fn(jet: String, runtime: String) -[FS]> Runtime Problem! {
-    requested: if runtime != "" -> runtime.copy() else -> "{files.dirname(jet)}/jet-runtime"
+    requested: if runtime != "" { runtime.copy() } else { "{files.dirname(jet)}/jet-runtime" }
     dir: files.canonicalize(requested) !! return Err(problem("`{requested}` cannot be resolved: {err}"))
     pack: "{dir}/jet_runtime.pack.o"
     object: "{dir}/jet_runtime_jet.o"
@@ -2124,7 +2124,7 @@ receipt_dyn: fn(status: String, header: [String:Dyn], tally: RunTally, shard: St
     ^entries: header.copy()
     entries["status"] = Dyn.Text(status.copy())
     ^out: [String:Dyn]{"status": Dyn.Text(status.copy())}
-    loop pair in header -> out[pair.key] = pair.value.copy()
+    loop pair in header { out[pair.key] = pair.value.copy() }
     out["total"] = Dyn.Int(tally.total)
     out["passed"] = Dyn.Int(tally.passed)
     out["blocked"] = Dyn.Int(tally.blocked)
@@ -2134,13 +2134,13 @@ receipt_dyn: fn(status: String, header: [String:Dyn], tally: RunTally, shard: St
         out["shard"] = Dyn.Text(shard.copy())
         out["fullTotal"] = Dyn.Int(full_total)
     }
-    if tally.runtime == .Val(runtime) -> out["runtime"] = runtime.copy()
-    if tally.reason == .Val(reason) -> out["reason"] = Dyn.Text(reason.copy())
+    if tally.runtime == .Val(runtime) { out["runtime"] = runtime.copy() }
+    if tally.reason == .Val(reason) { out["reason"] = Dyn.Text(reason.copy()) }
     Dyn.Object(out.copy())
 }
 
 run_registries: fn(repo: String, options: Options) -[Env, Exec, FS, IO, Time, Time.Wait]> () {
-    if options.jet == "" || options.manifest == "" -> return fail(USAGE)
+    if options.jet == "" || options.manifest == "" { return fail(USAGE) }
     jet: files.canonicalize(options.jet) !! return fail("`{options.jet}` cannot be resolved: {err}")
     bytes: files.read_bytes(options.manifest) !! return fail("`{options.manifest}` cannot be read: {err}")
     manifest: read_json(options.manifest) !! return fail(err.message)
@@ -2157,7 +2157,7 @@ run_registries: fn(repo: String, options: Options) -[Env, Exec, FS, IO, Time, Ti
     ids: entries.map(fn(entry) { text_field(entry, "id") })
     ^distinct: [String]{}
     loop id in ids {
-        if !distinct.contains(id) -> distinct.push(id.copy())
+        if !distinct.contains(id) { distinct.push(id.copy()) }
     }
     if distinct.len() != ids.len() || sorted_texts(ids) != sorted_texts(required) {
         return fail("manifest does not account for every current registry")
@@ -2176,7 +2176,7 @@ run_registries: fn(repo: String, options: Options) -[Env, Exec, FS, IO, Time, Ti
     }
     // Partition only after every full-manifest integrity and completeness check.
     selected: partition(entries, options.shard) !! return fail(err.message)
-    receipt_path: if options.receipt != "" -> options.receipt.copy() else -> "{options.manifest}.receipt.json"
+    receipt_path: if options.receipt != "" { options.receipt.copy() } else { "{options.manifest}.receipt.json" }
     files.create_dir_all(files.dirname(receipt_path)) !! return fail("`{receipt_path}` cannot be prepared: {err}")
     log_dir: "{receipt_path}.logs"
     files.create_dir_all(log_dir) !! return fail("`{log_dir}` cannot be created: {err}")
@@ -2235,10 +2235,10 @@ run_registries: fn(repo: String, options: Options) -[Env, Exec, FS, IO, Time, Ti
             tally.reason = Val("pinned source changed during registry run: {failure.message}")
         }
     }
-    status: if tally.passed == tally.total && tally.blocked == 0 && tally.failed == 0 -> "PASS" else -> "FAIL"
+    status: if tally.passed == tally.total && tally.blocked == 0 && tally.failed == 0 { "PASS" } else { "FAIL" }
     write_json(receipt_path, receipt_dyn(status, header, tally, options.shard, entries.len()))
     print("{status} compiler registries {tally.passed}/{tally.total}; blocked={tally.blocked} failed={tally.failed}; {receipt_path}")
-    process.exit(if status == "PASS" -> 0 else -> 1)
+    process.exit(if status == "PASS" { 0 } else { 1 })
 }
 
 Loaded: struct {
@@ -2254,8 +2254,8 @@ load_runtime: fn(jet: String, dir: String) -[Env, Exec, FS, IO, Time, Time.Wait]
 }
 
 exit_problem: fn(what: String, ran: ProcessReceipt, timeout_ms: Int) -> String Never! {
-    if ran.timed_out -> return "{what} timed out after {timeout_ms} ms"
-    if ran.signal == .Val(number) -> return "{what} exit null, signal {number}"
+    if ran.timed_out { return "{what} timed out after {timeout_ms} ms" }
+    if ran.signal == .Val(number) { return "{what} exit null, signal {number}" }
     "{what} exit {ran.code}, signal null"
 }
 
@@ -2294,14 +2294,14 @@ run_entry: fn(result: ^[String:Dyn], entry: Dyn, manifest: Dyn, repo: String, je
         child: registry_spec(command, repo, repo, settings, timeout_ms).run() !! return Err(problem("the testkit cases cannot start: {err}"))
         stdout = child.output.copy()
         stderr = child.errors.copy()
-        if !child.timed_out && child.signal == None -> code = Dyn.Int(child.code)
+        if !child.timed_out && child.signal == None { code = Dyn.Int(child.code) }
         signal = signal_dyn(child.signal)
-        failure = if child.timed_out || child.signal != None || child.code != 0 -> exit_problem("registry", child, timeout_ms) else -> ""
+        failure = if child.timed_out || child.signal != None || child.code != 0 { exit_problem("registry", child, timeout_ms) } else { "" }
         if failure == "" {
             report: read_json("{evidence}/cases.json") !! return Err(err)
             rows: array_field(report, "results")
             names: rows.map(fn(row) { text_field(row, "case") })
-            expected: array_field(entry, "caseNames").map(fn(name) { if name == .Text(text) -> text.copy() else -> "" })
+            expected: array_field(entry, "caseNames").map(fn(name) { if name == .Text(text) { text.copy() } else { "" } })
             ran_by: files.realpath(text_field(report, "jet")) !! ""
             if ran_by != (files.realpath(jet) !! jet) || rows.len() != count || rows.any(fn(row) { text_field(row, "status") != "PASS" }) || sorted_texts(names) != sorted_texts(expected) {
                 return Err(problem("testkit cases contain missing, non-PASS, skipped, or unexpected outcomes"))
@@ -2316,14 +2316,14 @@ run_entry: fn(result: ^[String:Dyn], entry: Dyn, manifest: Dyn, repo: String, je
         stdout = ran.ran.stdout.copy()
         stderr = ran.ran.stderr.copy()
         result["transportEvidence"] = Dyn.Array(ran.evidence.copy())
-        failure = if ran.ran.code != 0 -> "registry exit {ran.ran.code}, signal null" else -> ""
+        failure = if ran.ran.code != 0 { "registry exit {ran.ran.code}, signal null" } else { "" }
     } else {
         command = [String]{jet, mode}
         if mode == "test" {
             command.extend([String]{"--capture", "all", "--color", "never"})
         }
         command.push(path)
-        sources: array_field(entry, "sources").map(fn(source) { if source == .Text(text) -> text.copy() else -> "" })
+        sources: array_field(entry, "sources").map(fn(source) { if source == .Text(text) { text.copy() } else { "" } })
         environment: field(entry, "environment")
         if canonical(environment) != canonical(registry_environment(repo, cwd, sources)) {
             return Err(problem("registry environment changed since manifest"))
@@ -2342,7 +2342,7 @@ run_entry: fn(result: ^[String:Dyn], entry: Dyn, manifest: Dyn, repo: String, je
         // A package registry reads its inputs by repository-relative path, so
         // it runs from the repository root; its scratch (TMPDIR) stays under
         // the entry's own directory.
-        if kind == "package" -> cwd = repo.copy()
+        if kind == "package" { cwd = repo.copy() }
         // One run of a package judges each of its test entries.
         key: package_run_key(entry) ?? ""
         if key != "" && runs.has_key(key) {
@@ -2357,9 +2357,9 @@ run_entry: fn(result: ^[String:Dyn], entry: Dyn, manifest: Dyn, repo: String, je
             child: registry_spec(command, cwd, repo, extra, timeout_ms).run() !! return Err(problem("the registry cannot start: {err}"))
             stdout = child.output.copy()
             stderr = child.errors.copy()
-            if !child.timed_out && child.signal == None -> code = Dyn.Int(child.code)
+            if !child.timed_out && child.signal == None { code = Dyn.Int(child.code) }
             signal = signal_dyn(child.signal)
-            failure = if child.timed_out || child.signal != None || child.code != 0 -> exit_problem("registry", child, timeout_ms) else -> ""
+            failure = if child.timed_out || child.signal != None || child.code != 0 { exit_problem("registry", child, timeout_ms) } else { "" }
             if key != "" {
                 runs[key] = PackageRun{command: command.copy(), code: code.copy(), signal: signal.copy(), stdout: stdout.copy(), stderr: stderr.copy(), failure: failure.copy()}
             }
@@ -2380,23 +2380,23 @@ run_entry: fn(result: ^[String:Dyn], entry: Dyn, manifest: Dyn, repo: String, je
     // failure, not this one's. Every other entry runs exactly its registry's
     // tests and passes only on a clean run.
     by_tests: kind == "package" && mode == "test" && code != Dyn.Null
-    if failure != "" && !by_tests -> return Err(problem(failure))
+    if failure != "" && !by_tests { return Err(problem(failure)) }
     if mode == "test" {
         ^reports: [Dyn]{}
         loop line in stdout.split("\n") {
             parsed: json.parse(line) !! skip
-            if text_field(parsed, "schema") == text_field(entry, "stdout") -> reports.push(parsed)
+            if text_field(parsed, "schema") == text_field(entry, "stdout") { reports.push(parsed) }
         }
         if reports.len() != 1 {
-            return Err(problem(if failure != "" -> failure.copy() else -> "exact canonical jet.test.v1 success report required"))
+            return Err(problem(if failure != "" { failure.copy() } else { "exact canonical jet.test.v1 success report required" }))
         }
         report: reports[0].copy()
         tests: field(report, "tests")
-        listed: if tests == .Array(items) -> Val(items.copy()) else -> None
+        listed: if tests == .Array(items) { Val(items.copy()) } else { None }
         items: listed ?? return Err(problem("test report lists no tests"))
         // A census name is the #Test literal's source text; the run reports its
         // value, where `{{` and `}}` spell one brace.
-        names: sorted_texts(array_field(entry, "testNames").map(fn(name) { if name == .Text(text) -> text.replace("{{{{", "{{").replace("}}}}", "}}") else -> "" }))
+        names: sorted_texts(array_field(entry, "testNames").map(fn(name) { if name == .Text(text) { text.replace("{{{{", "{{").replace("}}}}", "}}") } else { "" } }))
         if by_tests {
             own: items.filter(fn(test) { names.contains(text_field(test, "name")) })
             ran_names: sorted_texts(own.map(fn(test) { text_field(test, "name") }))
@@ -2432,14 +2432,14 @@ run_entry: fn(result: ^[String:Dyn], entry: Dyn, manifest: Dyn, repo: String, je
 field: fn(tree: Dyn, name: String) -> Dyn Never! {
     if tree == .Object(entries) {
         loop entry in entries {
-            if entry.key == name -> return entry.value.copy()
+            if entry.key == name { return entry.value.copy() }
         }
     }
     Dyn.Null
 }
 
 text_field: fn(tree: Dyn, name: String) -> String Never! {
-    if field(tree, name) == .Text(value) -> return value.copy()
+    if field(tree, name) == .Text(value) { return value.copy() }
     ""
 }
 
@@ -2452,7 +2452,7 @@ int_field: fn(tree: Dyn, name: String) -> Int? Never! {
 }
 
 array_field: fn(tree: Dyn, name: String) -> [Dyn] Never! {
-    if field(tree, name) == .Array(items) -> return items.copy()
+    if field(tree, name) == .Array(items) { return items.copy() }
     [Dyn]{}
 }
 
@@ -2461,8 +2461,8 @@ array_field: fn(tree: Dyn, name: String) -> [Dyn] Never! {
 test_repo: fn() -[Env, Exec, FS, IO]> String Never! {
     ^dir: files.cwd() !! "/"
     loop {
-        if files.exists("{dir}/Tools/Agent/ProofSource.jet") -> return dir
-        if dir == "/" || dir == "" -> panic("run the test from inside the Jet checkout")
+        if files.exists("{dir}/Tools/Agent/ProofSource.jet") { return dir }
+        if dir == "/" || dir == "" { panic("run the test from inside the Jet checkout") }
         dir = files.dirname(dir)
     }
 }
@@ -2482,7 +2482,7 @@ shard_ids: fn(entries: [Dyn], shard: String) -> [String] Never! {
         loop index in 1..<(count + 1) {
             picked: shard_ids(manifest, "{index}/{count}")
             assert_eq(shard_ids(reversed, "{index}/{count}"), picked)
-            loop id in picked -> all.push(id.copy())
+            loop id in picked { all.push(id.copy()) }
         }
         assert_eq(all.len(), ids.len())
         assert_eq(sorted_texts(all), sorted_texts(ids))
@@ -2540,7 +2540,7 @@ fragment_registry: fn(name: String) -> Registry Never! {
         assert_eq(int_field(entry, "testCount"), Val(1))
         found: specification(transport_key(text_field(entry, "id"))) ?? panic("{name}: no specification")
         out: text_field(entry, "cwd")
-        expected: if name == "CompilerEnv" -> [[String]]{[String]{}, [String]{"empty"}} else if name == "CompilerRoutes" -> [[String]]{[String]{out}} else -> [[String]]{[String]{}}
+        expected: if name == "CompilerEnv" { [[String]]{[String]{}, [String]{"empty"}} } else if name == "CompilerRoutes" { [[String]]{[String]{out}} } else { [[String]]{[String]{}} }
         assert_eq(driver_runs(found, out), expected)
         sources: array_field(entry, "sources")
         if name == "CompilerEnv" || name == "CompilerRoutes" {
@@ -2574,7 +2574,7 @@ fragment_registry: fn(name: String) -> Registry Never! {
         }
         if CRYPTO.contains(name) {
             assert_eq(found.fragments, CRYPTO)
-            loop input in crypto_inputs(name) -> assert(sources.contains(Dyn.Text(input.copy())))
+            loop input in crypto_inputs(name) { assert(sources.contains(Dyn.Text(input.copy()))) }
         }
     }
     assert(codec_driver("CompilerFileLeaves", "jet_rt_compiler_file_leaves_fixture").contains("unlink(fixture_path)"))
@@ -2606,7 +2606,7 @@ fragment_registry: fn(name: String) -> Registry Never! {
             // A fragment runs under the committed host; Secret also checks
             // what the process end left.
             assert(field(transport, "witness") == Dyn.Text(FRAGMENT_HOST.copy()))
-            assert(field(transport, "ended") == if name == "Secret" -> Dyn.Text("secret_tests_ended") else -> Dyn.Null)
+            assert(field(transport, "ended") == if name == "Secret" { Dyn.Text("secret_tests_ended") } else { Dyn.Null })
             assert(array_field(entry, "sources").contains(Dyn.Text(FRAGMENT_HOST.copy())))
             assert(field(transport, "fragments") == texts([String]{name.copy()}))
             skip
@@ -2640,7 +2640,7 @@ fragment_registry: fn(name: String) -> Registry Never! {
             "SharedPublication" -> [String]{"Channel", "SharedPublication"}
             "CollectionsStop" -> [String]{"Collections", "CollectionsStop"}
             "SharedThread" -> [String]{"Thread", "SharedThread"}
-            else -> if WORLD_SENTRY.contains(name) -> WORLD_SENTRY.copy() else -> [String]{name.copy()}
+            else -> if WORLD_SENTRY.contains(name) { WORLD_SENTRY.copy() } else { [String]{name.copy()} }
         }
         assert(field(transport, "fragments") == texts(fragments))
         loop fragment in fragments {

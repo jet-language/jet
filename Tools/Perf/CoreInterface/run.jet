@@ -191,27 +191,27 @@ run: fn() -> Never Err! {
             return Err("--before and --after take the compilers' absolute paths")
         }
     }
-    if args["time"] == "" -> return Err("no GNU time on PATH; name it with --time")
+    if args["time"] == "" { return Err("no GNU time on PATH; name it with --time") }
     runs: Int.parse(args["runs"].trim()) !! 0
     cold: Int.parse(args["cold"].trim()) !! 0
-    if runs < 1 || cold < 1 -> return Err("--runs and --cold must be positive integers")
+    if runs < 1 || cold < 1 { return Err("--runs and --cold must be positive integers") }
     target_us: tenths_us(args["target-ms"]) ?? return Err("--target-ms takes a decimal number of milliseconds")
     cpus: parse_cpus(args["cpus"])
     work: files.normalize(args["work"])
-    out: if args["out"] == "" -> work else -> args["out"]
+    out: if args["out"] == "" { work } else { args["out"] }
     files.remove_all(work) !! ()
     ^programs: [Program]{}
     loop program in all_programs() {
-        if args["programs"] != "" && !listed(args["programs"], program.name) -> skip
+        if args["programs"] != "" && !listed(args["programs"], program.name) { skip }
         dir: files.join(work, "programs/{program.name}")
         files.create_dir_all(dir)
-        text: if program.copied == "" -> program.text.copy() else -> files.read(files.join(root, program.copied))  // copy: the program keeps its text
+        text: if program.copied == "" { program.text.copy() } else { files.read(files.join(root, program.copied)) }  // copy: the program keeps its text
         files.write(files.join(dir, program.file), text)
         programs.push(program)
     }
-    if programs.len() == 0 -> return Err("--programs names no program")
+    if programs.len() == 0 { return Err("--programs names no program") }
     ^arms: [Arm]{Arm{name: "built-in", root: ""}}
-    if args["tree"] != "" -> arms.push(Arm{name: "named tree", root: files.normalize(args["tree"])})
+    if args["tree"] != "" { arms.push(Arm{name: "named tree", root: files.normalize(args["tree"])}) }
     if args["edited-tree"] != "" {
         arms.push(Arm{name: "edited tree", root: files.normalize(args["edited-tree"])})
     }
@@ -227,21 +227,21 @@ run: fn() -> Never Err! {
     ^lines: [String]{"# Core interface step receipt", ""}
     lines.extend(compiler_lines("Before", jets[0]))
     lines.extend(compiler_lines("After", jets[1]))
-    pinned: if cpus.len() > 0 -> " pinned to CPUs {args["cpus"]}," else -> ""
+    pinned: if cpus.len() > 0 { " pinned to CPUs {args["cpus"]}," } else { "" }
     lines.push("Each row ran {runs} warm and {cold} cold runs per jet, the jets alternating run by run,{pinned} each with an empty JET_STORE_DIR and XDG_CACHE_HOME, no JET_SEED and NO_COLOR=1; each jet first ran once cold, unrecorded. Values are medians. User and sys are this program's RUSAGE_CHILDREN change across the run; peak and faults are GNU time's %M, %F and %R. A row is worse when its wall or user plus sys rises by more than 3% and 2 ms, or its peak by more than max(1 MB, 1%). Produced by `jet Tools/Perf/CoreInterface/run.jet`.")
     lines.extend(headline_lines(rows))
     lines.extend([String]{"", "## A/B", "", "| Arm | Program | Command | Wall ms | User+sys ms | Peak MB | Wall after/before | Cold wall ms | Cold user+sys ms | Cold peak MB | Cold major faults | Verdict |", "|---|---|---|---|---|---|---:|---|---|---|---|---|"})
     ^worse: false
     loop row in rows {
         verdict: row_verdict(row)
-        if verdict != "ok" -> worse = true
+        if verdict != "ok" { worse = true }
         lines.push("| {row.arm} | {row.program} | {row.command} | {pair(row.warm, fn(s) { s.wall_ns /% 100000 })} | {pair(row.warm, fn(s) { (s.user_us + s.sys_us) /% 100 })} | {pair_mb(row.warm)} | {ratio(median(row.warm[1].map(fn(s) { s.wall_ns })), median(row.warm[0].map(fn(s) { s.wall_ns })))} | {pair(row.cold, fn(s) { s.wall_ns /% 100000 })} | {pair(row.cold, fn(s) { (s.user_us + s.sys_us) /% 100 })} | {pair_mb(row.cold)} | {median(row.cold[0].map(fn(s) { s.major }))} → {median(row.cold[1].map(fn(s) { s.major }))} | {verdict} |")
     }
     lines.extend(attribution_lines(rows, target_us))
     lines.extend(body_lines(rows))
     files.write(files.join(out, "receipt.md"), "{lines.join("\n")}\n")
     print(files.join(out, "receipt.md"))
-    process.exit(if worse -> 1 else -> 0)
+    process.exit(if worse { 1 } else { 0 })
 }
 
 // The programs, in the receipt's order.
@@ -259,7 +259,7 @@ all_programs: fn() -> [Program] Never! {
 // `time` is a keyword, not this), or "" when there is none.
 gnu_time: fn() -> String {
     on_path: process.env_get_or("PATH", "").split(":").to_list().find(fn(dir) { dir != "" && files.can_execute("{dir}/time") })
-    if on_path == .Val(dir) -> return "{dir}/time"
+    if on_path == .Val(dir) { return "{dir}/time" }
     ""
 }
 
@@ -269,8 +269,8 @@ parse_cpus: fn(text: String) -> [Int] {
     loop part in text.split(",") {
         span: part.trim().partition("-")
         first: Int.parse(span.head) !! skip
-        last: if span.sep == "" -> first else -> Int.parse(span.tail) !! first
-        loop cpu in first..<(last + 1) -> cpus.push(cpu)
+        last: if span.sep == "" { first } else { Int.parse(span.tail) !! first }
+        loop cpu in first..<(last + 1) { cpus.push(cpu) }
     }
     cpus
 }
@@ -279,9 +279,9 @@ parse_cpus: fn(text: String) -> [Int] {
 tenths_us: fn(text: String) -> Int? {
     parts: text.trim().partition(".")
     whole: Int.parse(parts.head) !! return None
-    if parts.sep == "" -> return Val(whole * 1000)
+    if parts.sep == "" { return Val(whole * 1000) }
     ^digits: parts.tail.copy()  // copy: padded below
-    loop digits.count_bytes() < 3 -> digits = "{digits}0"
+    loop digits.count_bytes() < 3 { digits = "{digits}0" }
     fraction: Int.parse(digits.slice(0..<3)) !! return None
     Val(whole * 1000 + fraction)
 }
@@ -290,9 +290,9 @@ tenths_us: fn(text: String) -> Int? {
 // its `--version`.
 compiler_lines: fn(label: String, jet: String) -> [String] Err! {
     identity_file: files.join(files.dirname(jet), "IDENTITY")
-    identity: if files.exists(identity_file) -> files.read(identity_file).trim() else -> "none (no IDENTITY file beside it)"
+    identity: if files.exists(identity_file) { files.read(identity_file).trim() } else { "none (no IDENTITY file beside it)" }
     version: process.cmd([jet, "--version"]).output_limit(1048576).run()
-    named: if version.output.trim() != "" -> version.output.trim() else -> version.errors.trim()
+    named: if version.output.trim() != "" { version.output.trim() } else { version.errors.trim() }
     [String]{"{label}: identity `{identity}`, `jet --version`: `{named.partition("\n").head}`.", ""}
 }
 
@@ -338,7 +338,7 @@ measure_row: fn(jets: [String], gnu: String, cpus: [Int], work: String, arm: Arm
 // from the page cache.
 evict: fn(jet: String) Err! {
     loop entry in files.list_dir(files.dirname(jet)) {
-        if entry.is_dir -> skip
+        if entry.is_dir { skip }
         receipt: process.cmd([String]{"dd", "if={entry.path}", "iflag=nocache", "count=0", "status=none"}).output_limit(1048576).run()
         if receipt.code != 0 {
             return Err("could not drop {entry.path} from the page cache: {receipt.errors.trim()}")
@@ -357,13 +357,13 @@ sample: fn(jet: String, gnu: String, cpus: [Int], work: String, dir: String, arm
     files.create_dir_all(store)
     files.create_dir_all(cache)
     ^argv: [String]{gnu, "-f", "%M %F %R", "-o", time_file, jet, command}
-    if trace != "" -> argv.extend([String]{"--trace-file", trace.copy()})
-    if detail != "" -> argv.extend([String]{"--trace-detail", detail.copy()})
+    if trace != "" { argv.extend([String]{"--trace-file", trace.copy()}) }
+    if detail != "" { argv.extend([String]{"--trace-detail", detail.copy()}) }
     argv.push(program.file)
     ^spec: process.cmd(argv).cwd(dir).env_remove("JET_SEED").env_remove("JET_TRACE_FILE").env_remove("JET_TRACE_DETAIL").env("JET_STORE_DIR", store).env("XDG_CACHE_HOME", cache).env("NO_COLOR", "1")
-    spec = if arm.root == "" -> spec.env_remove("JET_TOOLCHAIN_ROOT") else -> spec.env("JET_TOOLCHAIN_ROOT", arm.root)
+    spec = if arm.root == "" { spec.env_remove("JET_TOOLCHAIN_ROOT") } else { spec.env("JET_TOOLCHAIN_ROOT", arm.root) }
     spec = spec.timeout(time.duration_seconds(TIMEOUT_SECONDS)).output_limit(OUTPUT_LIMIT)
-    if cpus.len() > 0 -> spec = spec.cpu_affinity(cpus.copy())  // copy: every run pins to the same CPUs
+    if cpus.len() > 0 { spec = spec.cpu_affinity(cpus.copy()) }  // copy: every run pins to the same CPUs
     used: sys.usage(.Children)
     started: time.instant()
     receipt: spec.run()
@@ -371,14 +371,14 @@ sample: fn(jet: String, gnu: String, cpus: [Int], work: String, dir: String, arm
     after: sys.usage(.Children)
     files.write(files.join(run_dir, "stdout"), receipt.output)
     files.write(files.join(run_dir, "stderr"), receipt.errors)
-    codes: if command == "run" -> program.run_codes else -> [Int]{0}
+    codes: if command == "run" { program.run_codes } else { [Int]{0} }
     if receipt.timed_out || receipt.signal != None || !codes.contains(receipt.code) {
         return Err("{label} failed (exit {receipt.code}, timed out {receipt.timed_out}); its output is in {run_dir}")
     }
     // GNU time's last line: a note can come before it.
     timed: files.read(time_file).trim().split("\n").to_list()
     fields: timed[timed.len() - 1].trim().split(" ").to_list()
-    if fields.len() != 3 -> return Err("{label}: GNU time wrote no peak and faults")
+    if fields.len() != 3 { return Err("{label}: GNU time wrote no peak and faults") }
     files.remove_all(store) !! ()
     files.remove_all(cache) !! ()
     Ok(
@@ -401,9 +401,9 @@ phases: fn(text: String, dir: String) -> Phases {
     ^open: [Int:[Open]]{}
     loop raw in text.split("\n") {
         line: raw.trim().remove_suffix(",")
-        if line == "" || line == "[" || line == "]" -> skip
+        if line == "" || line == "[" || line == "]" { skip }
         event: json.decode<TraceEvent>(line) !! skip
-        if event.ph != "B" && event.ph != "E" -> skip
+        if event.ph != "B" && event.ph != "E" { skip }
         tid: event.tid ?? skip
         ^stack: open.remove(tid) ?? [Open]{}
         if event.ph == "B" {
@@ -420,11 +420,11 @@ phases: fn(text: String, dir: String) -> Phases {
         }
         cpu: event.args?.cpu_ns ?? 0
         parent_under: stack.len() > 0 && stack[stack.len() - 1].under
-        if span.own && !parent_under -> user_code += cpu
+        if span.own && !parent_under { user_code += cpu }
         if stack.len() == 0 {
             ^at: 0
-            loop at < totals.len() && totals[at].name != span.key -> at += 1
-            if at == totals.len() -> totals.push(Total{name: span.key.copy(), value: 0})  // copy: the total outlives the span
+            loop at < totals.len() && totals[at].name != span.key { at += 1 }
+            if at == totals.len() { totals.push(Total{name: span.key.copy(), value: 0}) }  // copy: the total outlives the span
             totals[at].value += cpu
         }
         open[tid] = stack
@@ -437,13 +437,13 @@ counters: fn(text: String) -> [Total] {
     ^found: COUNTERS.map(fn(name) { Total{name: name.copy(), value: -1} })  // copy: the totals outlive the list
     loop raw in text.split("\n") {
         line: raw.trim().remove_suffix(",")
-        if line == "" || line == "[" || line == "]" -> skip
-        if !line.contains("\"ph\":\"C\"") -> skip
+        if line == "" || line == "[" || line == "]" { skip }
+        if !line.contains("\"ph\":\"C\"") { skip }
         event: json.decode<TraceEvent>(line) !! skip
         value: event.args?.value ?? skip
         loop at in 0..<found.len() {
-            if found[at].name != event.name -> skip
-            found[at].value = if found[at].value < 0 -> value else -> found[at].value + value
+            if found[at].name != event.name { skip }
+            found[at].value = if found[at].value < 0 { value } else { found[at].value + value }
         }
     }
     found
@@ -461,9 +461,9 @@ row_verdict: fn(row: Row) -> String Never! {
     }
     before_bytes: median(row.warm[0].map(fn(s) { s.peak_kib })) * 1024
     after_bytes: median(row.warm[1].map(fn(s) { s.peak_kib })) * 1024
-    band: if before_bytes /% 100 > 1000000 -> before_bytes /% 100 else -> 1000000
-    if after_bytes - before_bytes > band -> grew.push("peak")
-    if grew.len() == 0 -> return "ok"
+    band: if before_bytes /% 100 > 1000000 { before_bytes /% 100 } else { 1000000 }
+    if after_bytes - before_bytes > band { grew.push("peak") }
+    if grew.len() == 0 { return "ok" }
     "WORSE ({grew.join(", ")})"
 }
 
@@ -484,9 +484,9 @@ pair_mb: fn(runs: [[Sample]]) -> String {
 
 // after/before to two decimals, "x0.97".
 ratio: fn(after: Int, before: Int) -> String Never! {
-    if before <= 0 -> return "-"
+    if before <= 0 { return "-" }
     hundredths: (after * 100 + before /% 2) /% before
-    "x{hundredths /% 100}.{if hundredths %% 100 < 10 -> "0" else -> ""}{hundredths %% 100}"
+    "x{hundredths /% 100}.{if hundredths %% 100 < 10 { "0" } else { "" }}{hundredths %% 100}"
 }
 
 // The figures a step is judged on, before → after on built-in Core: hello's
@@ -494,7 +494,7 @@ ratio: fn(after: Int, before: Int) -> String Never! {
 headline_lines: fn(rows: [Row]) -> [String] {
     ^lines: [String]{"", "## Headline", ""}
     loop row in rows {
-        if row.arm != "built-in" -> skip
+        if row.arm != "built-in" { skip }
         if row.program == "hello" && row.command == "run" {
             lines.push("- hello `jet run`: peak {pair_mb(row.warm)} MB (warm), {pair_mb(row.cold)} MB (cold).")
         }
@@ -502,7 +502,7 @@ headline_lines: fn(rows: [Row]) -> [String] {
             lines.push("- rcc `jet {row.command}`: wall {pair(row.warm, fn(s) { s.wall_ns /% 100000 })} ms, peak {pair_mb(row.warm)} MB (warm); cold wall {pair(row.cold, fn(s) { s.wall_ns /% 100000 })} ms.")
         }
     }
-    if lines.len() == 3 -> return [String]{}
+    if lines.len() == 3 { return [String]{} }
     lines
 }
 
@@ -514,9 +514,9 @@ attribution_lines: fn(rows: [Row], target_us: Int) -> [String] {
     user: found.cold.map(fn(side) { median(side.map(fn(s) { s.user_us })) })
     code: found.traced.map(fn(side) { median(side.map(fn(p) { p.user_code_ns /% 1000 })) })
     loop side in 0..<2 {
-        label: if side == 0 -> "Before" else -> "After"
-        share: if user[side] > 0 -> code[side] * 1000 /% user[side] else -> 0
-        held: if 2 * code[side] > user[side] -> "more than" else -> "not more than"
+        label: if side == 0 { "Before" } else { "After" }
+        share: if user[side] > 0 { code[side] * 1000 /% user[side] } else { 0 }
+        held: if 2 * code[side] > user[side] { "more than" } else { "not more than" }
         lines.push("- {label}: untraced cold user CPU {us_ms(user[side])} ms; the user code's traced CPU {us_ms(code[side])} ms, {share /% 10}.{share %% 10}% of it ({held} half).")
     }
     lines.push("- Target: the user code's CPU is about {us_ms(target_us)} ms, so more than half of hello's user CPU is the user's when the rest falls under that. Each phase's median traced CPU (the user code's parse and sema.module spans included in theirs):")
@@ -525,7 +525,7 @@ attribution_lines: fn(rows: [Row], target_us: Int) -> [String] {
     loop side in found.traced {
         loop run in side {
             loop phase in run.phases {
-                if !names.contains(phase.name) -> names.push(phase.name.copy())  // copy: the list outlives the run
+                if !names.contains(phase.name) { names.push(phase.name.copy()) }  // copy: the list outlives the run
             }
         }
     }
@@ -534,7 +534,7 @@ attribution_lines: fn(rows: [Row], target_us: Int) -> [String] {
         each: [Int]{phase_median(found.traced[0], name), phase_median(found.traced[1], name)}
         total[0] = total[0] + each[0]
         total[1] = total[1] + each[1]
-        over: if each[1] > target_us -> us_ms(each[1] - target_us) else -> "0"
+        over: if each[1] > target_us { us_ms(each[1] - target_us) } else { "0" }
         lines.push("| {name} | {us_ms(each[0])} | {us_ms(each[1])} | {us_ms(each[1] - each[0])} | {over} |")
     }
     lines.push("| all phases | {us_ms(total[0])} | {us_ms(total[1])} | {us_ms(total[1] - total[0])} | {us_ms(total[1] - target_us)} |")
@@ -547,7 +547,7 @@ phase_median: fn(runs: [Phases], name: String) -> Int Never! {
     loop run in runs {
         ^spent: 0
         loop phase in run.phases {
-            if phase.name == name -> spent += phase.value
+            if phase.name == name { spent += phase.value }
         }
         values.push(spent /% 1000)
     }
@@ -557,7 +557,7 @@ phase_median: fn(runs: [Phases], name: String) -> Int Never! {
 // Whether the comma list `names` holds `name`.
 listed: fn(names: String, name: String) -> Bool Never! {
     loop part in names.split(",") {
-        if part.trim() == name -> return true
+        if part.trim() == name { return true }
     }
     false
 }
@@ -567,17 +567,17 @@ listed: fn(names: String, name: String) -> Bool Never! {
 body_lines: fn(rows: [Row]) -> [String] {
     ^lines: [String]{"", "## Per-body load against check", "", "From one run per jet with `--trace-detail functions` (the core.timed counters, task CPU). A load gate holds when a loaded body costs at most a tenth of a body checked from text. `-` is a counter the jet does not trace.", "", "| Program | Command | Jet | Loaded (timed) | µs per load | From text (timed) | µs per check | Load/check | Bodies loaded | Bodies file read MiB | From text | Kept bodies |", "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"}
     loop row in rows {
-        if row.arm != "built-in" -> skip
+        if row.arm != "built-in" { skip }
         loop side in 0..<2 {
             got: row.counters[side]
-            jet: if side == 0 -> "before" else -> "after"
+            jet: if side == 0 { "before" } else { "after" }
             loads: value(got, "core.timed.load_bodies")
             checks: value(got, "core.timed.check_bodies")
             per_load: per_body(value(got, "core.timed.load_ns"), loads)
             per_check: per_body(value(got, "core.timed.check_ns"), checks)
-            ratio_text: if per_load >= 0 && per_check > 0 -> ratio(per_load, per_check) else -> "-"
+            ratio_text: if per_load >= 0 && per_check > 0 { ratio(per_load, per_check) } else { "-" }
             read: value(got, "core.bodies_read_bytes")
-            mib: if read >= 0 -> tenths(read * 10 /% 1048576) else -> "-"
+            mib: if read >= 0 { tenths(read * 10 /% 1048576) } else { "-" }
             lines.push("| {row.program} | {row.command} | {jet} | {shown(loads)} | {shown(per_load)} | {shown(checks)} | {shown(per_check)} | {ratio_text} | {shown(value(got, "core.bodies_loaded"))} | {mib} | {shown(value(got, "core.bodies_from_text"))} | {shown(value(got, "sema.core_bound.kept_bodies"))} |")
         }
     }
@@ -592,33 +592,33 @@ value: fn(got: [Total], name: String) -> Int Never! {
 
 // µs per body of `ns` over `bodies`, -1 when either is missing or none.
 per_body: fn(ns: Int, bodies: Int) -> Int Never! {
-    if ns < 0 || bodies <= 0 -> return -1
+    if ns < 0 || bodies <= 0 { return -1 }
     ns /% 1000 /% bodies
 }
 
-shown: fn(n: Int) -> String Never! { if n < 0 -> "-" else -> "{n}" }
+shown: fn(n: Int) -> String Never! { if n < 0 { "-" } else { "{n}" } }
 
 // The middle value, or the rounded mean of the middle two.
 median: fn(values: [Int]) -> Int Never! {
-    if values.len() == 0 -> return 0
+    if values.len() == 0 { return 0 }
     ^sorted: values.copy()  // copy: the values keep their run order
     sorted.sort()
     m: sorted.len() /% 2
-    if sorted.len() % 2 == 1 -> return sorted[m]
+    if sorted.len() % 2 == 1 { return sorted[m] }
     (sorted[m - 1] + sorted[m] + 1) /% 2
 }
 
 // Tenths as "N.N", with its sign.
 tenths: fn(value: Int) -> String Never! {
-    if value < 0 -> return "-{tenths(-value)}"
+    if value < 0 { return "-{tenths(-value)}" }
     "{value /% 10}.{value %% 10}"
 }
 
 // µs as ms to two decimals, with its sign.
 us_ms: fn(us: Int) -> String Never! {
-    if us < 0 -> return "-{us_ms(-us)}"
+    if us < 0 { return "-{us_ms(-us)}" }
     hundredths: (us + 5) /% 10
-    "{hundredths /% 100}.{if hundredths %% 100 < 10 -> "0" else -> ""}{hundredths %% 100}"
+    "{hundredths /% 100}.{if hundredths %% 100 < 10 { "0" } else { "" }}{hundredths %% 100}"
 }
 
 // KiB as MB (10^6 bytes) to one decimal.

@@ -133,7 +133,7 @@ checkpoint: fn(l: Lander, stop: Shared<Interrupt>) {
 // Once a signal has arrived, stops the running precommit with every process
 // it started (a child leads its own process group).
 halt: fn(state: Interrupt) {
-    if state.signaled && state.pre == .Val(pre) -> pre.terminate() !! ()
+    if state.signaled && state.pre == .Val(pre) { pre.terminate() !! () }
 }
 
 // Records the running precommit (None: none), and stops it when a signal came first.
@@ -207,7 +207,7 @@ apply_job: fn(l: Lander, stop: Shared<Interrupt>, job: String) -> [String]? Err!
 frozen: fn(l: Lander, lane: String, paths: [String]) -> Bool {
     lines: files.read_or(l.freeze, "").lines()
     end: (lines.get(0) ?? "").to_int() !! return false
-    if time.unix_ns() /% 1000000000 >= end || lane == (lines.get(1) ?? "") -> return false
+    if time.unix_ns() /% 1000000000 >= end || lane == (lines.get(1) ?? "") { return false }
     lines.slice(2, lines.len()).any(fn(prefix) { prefix != "" && paths.any(fn(path) { path.starts_with(prefix) }) })
 }
 
@@ -222,7 +222,7 @@ held: fn(l: Lander, lane: String) -> Bool {
 alive: fn(pid: String) -> Bool {
     number: pid.to_int() !! return false
     #Unsafe("signal 0 delivers nothing: it only asks whether a queued job's caller still runs") {
-        if sys.kill(number, 0) == .Err(_) -> return false
+        if sys.kill(number, 0) == .Err(_) { return false }
     }
     true
 }
@@ -234,18 +234,18 @@ drain: fn(l: Lander, stop: Shared<Interrupt>) {
     ^batch: [String]{}
     ^union: [String]{}
     loop job in jobs_in(l.queue) {
-        if !files.exists("{job}/ready") || files.exists("{job}/result") -> skip
+        if !files.exists("{job}/ready") || files.exists("{job}/result") { skip }
         // A job whose caller died is dropped, never landed.
         if !alive(files.read_or("{job}/pid", "").trim()) {
             files.remove_all(job)!
             skip
         }
         lane: files.read("{job}/lane")!.trim()
-        if held(l, lane) -> skip
+        if held(l, lane) { skip }
         peek: files_of(l, "{job}/patch")!
         files.write("{job}/files.peek", listed(peek.copy()))!
         // A job that touches a path already in the batch waits for the next round.
-        if frozen(l, lane, peek.copy()) || union.any(fn(path) { peek.contains(path) }) -> skip
+        if frozen(l, lane, peek.copy()) || union.any(fn(path) { peek.contains(path) }) { skip }
         if apply_job(l, stop.copy(), job.copy())! == .Val(paths) {
             union.extend(paths)
             batch.push(job)
@@ -256,11 +256,11 @@ drain: fn(l: Lander, stop: Shared<Interrupt>) {
     }
     whole: run_pre(l, stop.copy(), union)!
     if whole.code == 0 {
-        loop job in batch -> commit_job(l, stop.copy(), job)!
+        loop job in batch { commit_job(l, stop.copy(), job)! }
         return
     }
     // Batch failed: revert all (newest first), then land each job alone so only the bad one fails.
-    loop at in 0..<batch.len() -> revert_job(l, batch[batch.len() - 1 - at])!
+    loop at in 0..<batch.len() { revert_job(l, batch[batch.len() - 1 - at])! }
     if batch.len() == 1 {
         finish(batch[0], 5, pre_failed(whole))!
         return
@@ -316,7 +316,7 @@ run: fn() {
     lock: files.absolute(process.env_nonempty("LANE_COMMIT_LOCK") ?? "{run_dir}/commit.lock")!
     files.create_dir_all(l.queue)!
     // Hold switch: while the hold file exists, only the lanes it lists (one per line) land.
-    loop held(l, lane) -> time.sleep(20s)
+    loop held(l, lane) { time.sleep(20s) }
 
     job: "{l.queue}/{time.unix_ns()}-{sys.pid()}"
     queued: files.create_dir_all(job) == .Ok(_) && files.copy(args[1], "{job}/msg") == .Ok(_) && files.copy(args[2], "{job}/patch") == .Ok(_)
@@ -339,5 +339,5 @@ run: fn() {
     print(files.read("{job}/out")!.removesuffix("\n"))
     code: files.read("{job}/rc")!.trim().to_int() !! 1
     files.remove_all(job)!
-    if code != 0 -> process.exit(code)
+    if code != 0 { process.exit(code) }
 }

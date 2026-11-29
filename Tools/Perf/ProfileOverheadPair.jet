@@ -116,7 +116,7 @@ fail: fn(message: String) -[Exec, IO]> Never { process.fail(1, "profile-overhead
 argument: fn(argv: [String], name: String, fallback: String) -> String {
     loop at in 0..<argv.len() {
         if argv[at] == name {
-            return if at + 1 < argv.len() -> argv[at + 1].copy() else -> fail("{name} needs a value")
+            return if at + 1 < argv.len() { argv[at + 1].copy() } else { fail("{name} needs a value") }
         }
     }
     fallback.copy()
@@ -124,7 +124,7 @@ argument: fn(argv: [String], name: String, fallback: String) -> String {
 
 count: fn(text: String, name: String) -> Int {
     value: Int.parse(text) !! fail("{name} is not a number: {text}")
-    if value <= 0 -> fail("{name} must be above 0")
+    if value <= 0 { fail("{name} must be above 0") }
     value
 }
 
@@ -156,20 +156,20 @@ run_of: fn(report: String) -> Run {
     ^cycles: -1
     loop line in report.split("\n") {
         fields: line.split(" ").to_list()
-        if fields[0] == "end" -> end = fields.copy()
-        if fields[0] == "cycles" && fields.len() == 2 -> cycles = Int.parse(fields[1]) !! -1
+        if fields[0] == "end" { end = fields.copy() }
+        if fields[0] == "cycles" && fields.len() == 2 { cycles = Int.parse(fields[1]) !! -1 }
     }
-    if end.len() != 8 -> fail("the launcher's report has no end line:\n{report}")
-    if end[1] != "0" || end[7] != "0" -> fail("a timed run exited {end[1]} (exec errno {end[7]})")
+    if end.len() != 8 { fail("the launcher's report has no end line:\n{report}") }
+    if end[1] != "0" || end[7] != "0" { fail("a timed run exited {end[1]} (exec errno {end[7]})") }
     Run{wall_ns: Int.parse(end[2]) !! fail("wall time {end[2]}"), cycles: cycles, peak_kb: Int.parse(end[4]) !! fail("peak {end[4]}")}
 }
 
 // One timed run of `argv` in `dir` with `env`, which must print `expected`.
 timed: fn(launch: String, report: String, argv: [String], dir: String, env: [String:String], expected: String) -> Run {
     ^words: [String]{launch, report}
-    loop word in argv -> words.push(word.copy())
+    loop word in argv { words.push(word.copy()) }
     ^spec: process.cmd(words).cwd(dir)
-    loop (name, value) in env -> spec = spec.env(name, value)
+    loop (name, value) in env { spec = spec.env(name, value) }
     ran: spec.run() !! fail("{argv.join(" ")}: {err}")
     if ran.output != expected {
         fail("{argv.join(" ")} printed other output than its pair:\n{ran.output}{ran.errors}")
@@ -215,9 +215,9 @@ metric: fn(zoned: [Int], plain: [Int], budget: Float) -> Metric {
 state_of: fn(launch: String, scratch: String, name: String, zoned: [String], zoned_dir: String, plain: [String], plain_dir: String, env: [String:String], trials: Int, budget: Float) -> State {
     report: files.join(scratch, "report")
     ^first: process.cmd(plain).cwd(plain_dir)
-    loop (key, value) in env -> first = first.env(key, value)
+    loop (key, value) in env { first = first.env(key, value) }
     expected: first.run() !! fail("{plain.join(" ")}: {err}")
-    if !expected.success -> fail("plain {name} exited {expected.code}:\n{expected.errors}")
+    if !expected.success { fail("plain {name} exited {expected.code}:\n{expected.errors}") }
     ^zoned_runs: [Run]{}
     ^plain_runs: [Run]{}
     loop trial in 0..<trials {
@@ -237,7 +237,7 @@ state_of: fn(launch: String, scratch: String, name: String, zoned: [String], zon
         trials: trials,
         budget: budget,
         wall_ns: metric(zoned_wall, plain_wall, budget),
-        cycles_u: if counted -> Val(metric(zoned_runs.map(fn(run) { run.cycles }), plain_runs.map(fn(run) { run.cycles }), budget)) else -> None,
+        cycles_u: if counted { Val(metric(zoned_runs.map(fn(run) { run.cycles }), plain_runs.map(fn(run) { run.cycles }), budget)) } else { None },
         peak_rss_kb: metric(zoned_runs.map(fn(run) { run.peak_kb }), plain_runs.map(fn(run) { run.peak_kb }), budget),
         zoned_wall_ns: zoned_wall,
         plain_wall_ns: plain_wall,
@@ -256,19 +256,19 @@ line_of: fn(name: String, metric: Metric) -> String {
 // The launcher JET_GAUNTLET_LAUNCHER names, as the gauntlet's timer takes it,
 // else one built into `scratch` from launch.c with `cc`.
 launcher: fn(root: String, scratch: String) -> String {
-    if sys.get("JET_GAUNTLET_LAUNCHER") == .Val(built) && built != "" -> return built
+    if sys.get("JET_GAUNTLET_LAUNCHER") == .Val(built) && built != "" { return built }
     path: files.join(scratch, "launch")
     cc: process.cmd([String]{"cc", "-O2", "-o", path, files.join(root, LAUNCH)}).run() !! fail("cannot build the launcher from {LAUNCH}: {err}")
-    if !cc.success -> fail("cannot build the launcher from {LAUNCH}:\n{cc.output}{cc.errors}")
+    if !cc.success { fail("cannot build the launcher from {LAUNCH}:\n{cc.output}{cc.errors}") }
     path
 }
 
 run: fn() {
     argv: process.args()
     root: files.cwd() !! fail("cannot read the working directory: {err}")
-    if !files.exists(files.join(root, PAIR)) -> fail("run this from the repository root")
+    if !files.exists(files.join(root, PAIR)) { fail("run this from the repository root") }
     given: argument(argv, "--jet", "")
-    jet: if given == "" -> [String]{files.join(root, JET_ENV), "jet"} else -> [String]{given}
+    jet: if given == "" { [String]{files.join(root, JET_ENV), "jet"} } else { [String]{given} }
     n_text: argument(argv, "--n", DEFAULT_N)
     n: count(n_text, "--n")
     trials: count(argument(argv, "--trials", DEFAULT_TRIALS), "--trials")
@@ -302,9 +302,9 @@ run: fn() {
         if measured.wall_ns.verdict == "loss" || measured.peak_rss_kb.verdict == "loss" {
             loss = true
         }
-        if measured.cycles_u == .Val(cycles) && cycles.verdict == "loss" -> loss = true
+        if measured.cycles_u == .Val(cycles) && cycles.verdict == "loss" { loss = true }
     }
-    verdict: if loss -> "fail" else -> "pass"
+    verdict: if loss { "fail" } else { "pass" }
     receipt: Receipt{
         schema: "jet.perf.profile-overhead-pair.v1",
         pair: PAIR,
@@ -318,7 +318,7 @@ run: fn() {
         files.write(output, "{json.to_string_pretty(receipt) !! fail("the receipt: {err}")}\n") !! fail("{output}: {err}")
     }
     print("profile-overhead pair: {verdict}")
-    if verdict != "pass" -> process.exit(1)
+    if verdict != "pass" { process.exit(1) }
 }
 
 #Test("a launcher report gives a run's wall time, cycles and peak") {
@@ -329,8 +329,8 @@ run: fn() {
 }
 
 #Test("off, a zoned arm slower in every trial is a loss; on, only past the budget") {
-    plain: loop at in 0..<100 -> 1000 + at %% 7
-    slower: loop at in 0..<100 -> 1030 + at %% 7
+    plain: [loop at in 0..<100 { 1000 + at %% 7 }]
+    slower: [loop at in 0..<100 { 1030 + at %% 7 }]
     assert_eq(metric(slower, plain, 1.0).verdict, "loss")
     assert_eq(metric(slower, plain, ON_BUDGET).verdict, "even")
     assert_eq(metric(plain, plain, 1.0).verdict, "even")

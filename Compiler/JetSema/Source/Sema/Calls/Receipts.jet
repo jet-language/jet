@@ -26,27 +26,27 @@ use jet_foundation.[
 // The record's live `#Receipt` marker.
 sema_receipt_marker: fn(definition: StructDef) -> Marker? Never! {
     loop marker in definition.type_markers {
-        if marker.name == MARKER_RECEIPT && !marker.negated -> return Val(marker)
+        if marker.name == MARKER_RECEIPT && !marker.negated { return Val(marker) }
     }
     None
 }
 
 sema_receipt_codable: fn(definition: StructDef) -> Bool Never! {
     loop marker in definition.type_markers {
-        if marker.name == MARKER_CODABLE && !marker.negated -> return true
+        if marker.name == MARKER_CODABLE && !marker.negated { return true }
     }
     false
 }
 
 // The marker's one compile-time string argument.
 sema_receipt_marker_name: fn(marker: Marker) -> String? Never! {
-    if marker.ct == .Val(value) -> return if value == .Str(text) -> Val(text) else -> None
-    if marker.args.len() != 1 -> return None
+    if marker.ct == .Val(value) { return if value == .Str(text) { Val(text) } else { None } }
+    if marker.args.len() != 1 { return None }
     if marker.args[0] == .Expr(expression) {
         if expression == .Str(parts, _, _) {
-            if parts.len() == 0 -> return Val("")
+            if parts.len() == 0 { return Val("") }
             if parts.len() == 1 {
-                if parts[0] == .Lit(text) -> return Val(text)
+                if parts[0] == .Lit(text) { return Val(text) }
             }
         }
     }
@@ -56,14 +56,14 @@ sema_receipt_marker_name: fn(marker: Marker) -> String? Never! {
 // Non-empty, at most 128 bytes, no control character and no path separator.
 sema_receipt_section_name_valid: fn(name: String) -> Bool Never! {
     bytes: name.bytes()
-    if bytes.len() == 0 || bytes.len() > 128 -> return false
+    if bytes.len() == 0 || bytes.len() > 128 { return false }
     loop index in 0..<bytes.len() {
         code: Int{bytes[index]}
-        if code < 32 || code == 127 || code == 47 || code == 92 -> return false
+        if code < 32 || code == 127 || code == 47 || code == 92 { return false }
         // U+0080..U+009F (C1 controls) encode as C2 80..C2 9F.
         if code == 194 && index + 1 < bytes.len() {
             following: Int{bytes[index + 1]}
-            if following >= 128 && following <= 159 -> return false
+            if following >= 128 && following <= 159 { return false }
         }
     }
     true
@@ -89,9 +89,9 @@ sema_receipt_validate_declaration: fn(definition: StructDef, diagnostics: ^[Diag
 // The section name of a valid `#Receipt` declaration.
 sema_receipt_section_name: fn(definition: StructDef) -> String? Never! {
     marker: sema_receipt_marker(definition) ?? return None
-    if !sema_receipt_codable(definition) -> return None
+    if !sema_receipt_codable(definition) { return None }
     name: sema_receipt_marker_name(marker) ?? return None
-    if !sema_receipt_section_name_valid(name) -> return None
+    if !sema_receipt_section_name_valid(name) { return None }
     Val(name)
 }
 
@@ -102,7 +102,7 @@ sema_receipt_schema_digest: fn(definition: StructDef) -> String Never! {
     schema.extend(definition.name.bytes())
     schema.push(U8{0})
     loop field in definition.fields {
-        if field.computed != None -> skip
+        if field.computed != None { skip }
         schema.extend("{field.name}:{type_name(field.ty)};".bytes())
     }
     sha256_hex_bytes(sha256_bytes(schema[0..<schema.len()]))
@@ -115,7 +115,7 @@ sema_receipt_payload_struct: fn(ty: Type, check: SemaBodyCheck) -> StructDef? Ne
     // Matched in place: a pattern on the indexed path copies the whole item.
     nominal: graph.modules[row.module_index].nominals[row.row]
     if nominal.source == .SourceAST(item) {
-        if item == .Struct(definition) -> return Val(definition)
+        if item == .Struct(definition) { return Val(definition) }
     }
     None
 }
@@ -126,14 +126,14 @@ sema_receipt_text: fn(text: String, span: Span) -> TExpr Never! {
 
 // `receipt.attach(value)` while no local binding named `receipt` exists.
 sema_receipt_try_attach: fn(receiver: Expr, method: String, span: Span, args: [CallArg], expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    if method != "attach" -> return SemaMethodSpecialCheck{handled: false, value: None}
-    receiver_name: if receiver == .Ident(name, _, _) -> name else -> ""
+    if method != "attach" { return SemaMethodSpecialCheck{handled: false, value: None} }
+    receiver_name: if receiver == .Ident(name, _, _) { name } else { "" }
     if receiver_name != "receipt" || sema_scope_resolve_index(check.scopes, "receipt") != None {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
     if args.len() != 1 {
         check.diagnostics.push(sema_error("E0103", span, "`receipt.attach` takes exactly one argument", "one typed value becomes one named receipt section", "write `receipt.attach(value)`"))
-        loop argument in args -> ^_: sema_check_expression(argument.expr, None, ^check)
+        loop argument in args { ^_: sema_check_expression(argument.expr, None, ^check) }
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     payload_span: expr_span(args[0].expr)
@@ -152,7 +152,7 @@ sema_receipt_try_attach: fn(receiver: Expr, method: String, span: Span, args: [C
     }
     definition: sema_receipt_payload_struct(payload.ty, check)
     ^section: String?{None}
-    if definition == .Val(found) -> section = sema_receipt_section_name(found)
+    if definition == .Val(found) { section = sema_receipt_section_name(found) }
     if section == None {
         check.diagnostics.push(sema_error("E2411", payload_span, "type `{type_name(payload.ty)}` is not a `#Receipt` section", "receipt attachment accepts only declaration-owned typed sections", "add `#Receipt(\"name\")` and `#Codable` to the record"))
         return SemaMethodSpecialCheck{handled: true, value: None}

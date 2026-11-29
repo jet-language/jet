@@ -27,9 +27,9 @@ build_time_guard_ident_byte: fn(byte: Int) -> Bool {
 build_time_guard_item_name: fn(line: String) -> String {
     bytes: line.bytes()
     ^end: 0
-    loop end < bytes.len() && build_time_guard_ident_byte(Int{bytes[end]}) -> end += 1
+    loop end < bytes.len() && build_time_guard_ident_byte(Int{bytes[end]}) { end += 1 }
     colon: end > 0 && end < bytes.len() && Int{bytes[end]} == 58
-    if !colon -> return ""
+    if !colon { return "" }
     line.slice(0, end)
 }
 
@@ -43,12 +43,12 @@ build_time_guard_contexts: fn(text: String) -> [String] {
     loop line in text.split("\n") {
         opens: line != "" && !line.starts_with(" ") && !line.starts_with("\t") && !line.starts_with("}}") && !line.starts_with(")") && !line.starts_with("]") && !line.starts_with("//")
         if opens {
-            if line.starts_with("#Test(") -> current = "test" else if line.starts_with("use ") || line.starts_with("use{{") {
+            if line.starts_with("#Test(") { current = "test" } else if line.starts_with("use ") || line.starts_with("use{{") {
                 current = "use"
             } else if !line.starts_with("#") {
                 name: build_time_guard_item_name(line)
-                rest: if name == "" -> "" else -> line.slice(name.len() + 1, line.len()).trim()
-                current = if name == "" -> "other:{line.trim()}" else if rest.starts_with("fn(") || rest.starts_with("fn<") -> "fn:{name}" else if rest.starts_with("#run") -> "run:{name}" else -> "other:{name}"
+                rest: if name == "" { "" } else { line.slice(name.len() + 1, line.len()).trim() }
+                current = if name == "" { "other:{line.trim()}" } else if rest.starts_with("fn(") || rest.starts_with("fn<") { "fn:{name}" } else if rest.starts_with("#run") { "run:{name}" } else { "other:{name}" }
             }
         }
         contexts.push(current.copy())
@@ -59,17 +59,17 @@ build_time_guard_contexts: fn(text: String) -> [String] {
 // Whether code in `line`, outside a whole-line comment, names `name` as a
 // whole word.
 build_time_guard_names: fn(line: String, name: String) -> Bool {
-    if !line.contains(name) || line.trim_start().starts_with("//") -> return false
+    if !line.contains(name) || line.trim_start().starts_with("//") { return false }
     raw: line.bytes()
     width: name.count_bytes()
     ^offset: 0
     loop {
         index: build_time_guard_find(line, name, offset)
-        if index < 0 -> return false
+        if index < 0 { return false }
         offset = index + width
         before: index > 0 && build_time_guard_ident_byte(Int{raw[index - 1]})
         after: offset < raw.len() && build_time_guard_ident_byte(Int{raw[offset]})
-        if !before && !after -> return true
+        if !before && !after { return true }
     }
     false
 }
@@ -78,13 +78,13 @@ build_time_guard_names: fn(line: String, name: String) -> Bool {
 build_time_guard_find: fn(text: String, needle: String, start: Int) -> Int {
     hay: text.bytes()
     want: needle.bytes()
-    if want.len() == 0 -> return -1
+    if want.len() == 0 { return -1 }
     ^at: start
     loop at + want.len() <= hay.len() {
         if hay[at] == want[0] {
             ^k: 1
-            loop k < want.len() && hay[at + k] == want[k] -> k += 1
-            if k == want.len() -> return at
+            loop k < want.len() && hay[at + k] == want[k] { k += 1 }
+            if k == want.len() { return at }
         }
         at += 1
     }
@@ -123,15 +123,15 @@ build_time_guard_problems: fn(sources: [BuildTimeGuardSource], reached: ^[String
         at += 1
         ^named: false
         loop source in sources {
-            if !source.text.contains(name) -> skip
+            if !source.text.contains(name) { skip }
             tested: source.path.contains("/Tests/")
             contexts: build_time_guard_contexts(source.text)
             lines: source.text.split("\n").to_list()
             loop index in 0..<lines.len() {
                 line: lines[index]
-                if !build_time_guard_names(line, name) -> skip
+                if !build_time_guard_names(line, name) { skip }
                 context: contexts[index]
-                if context == ("fn:{name}") -> skip
+                if context == ("fn:{name}") { skip }
                 named = true
                 if tested || context == "test" || context == "use" || context.starts_with("run:") {
                     skip
@@ -165,7 +165,7 @@ build_time_guard_problems: fn(sources: [BuildTimeGuardSource], reached: ^[String
     assert_eq(problems.join("\n"), "")
 }
 
-BUILD_TIME_GUARD_SAMPLE: "use x.[build_time_refused]\n\nrows: fn(text: String) -> Int {{\n    if text == \"\" -> build_time_refused(\"empty\")\n    1\n}}\n\nROWS: #run rows(\"a\")\n\nhelper: fn() -> Int {{ rows(\"b\") }}\n\nlive: fn() -> Int {{\n    // rows(\"c\") in a comment\n    myrows(\"d\")\n}}\n"
+BUILD_TIME_GUARD_SAMPLE: "use x.[build_time_refused]\n\nrows: fn(text: String) -> Int {{\n    if text == \"\" {{ build_time_refused(\"empty\") }}\n    1\n}}\n\nROWS: #run rows(\"a\")\n\nhelper: fn() -> Int {{ rows(\"b\") }}\n\nlive: fn() -> Int {{\n    // rows(\"c\") in a comment\n    myrows(\"d\")\n}}\n"
 
 #Test("a caller reached from run-time code fails, and `#run` and tests may reach it") {
     sources: [BuildTimeGuardSource]{

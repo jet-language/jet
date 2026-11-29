@@ -81,7 +81,7 @@ sema_range_written_int: fn(expr: Expr) -> Int? {
         .Int(value, _, _, _, _) -> Val(value)
         .Paren(inner, _, _) -> sema_range_written_int(inner)
         .Unary(op, operand, _, _) -> {
-            if op != UnOp.Neg -> return None
+            if op != UnOp.Neg { return None }
             value: sema_range_written_int(operand) ?? return None
             Val(0 - value)
         }
@@ -95,14 +95,14 @@ sema_range_written_int: fn(expr: Expr) -> Int? {
 sema_range_backward_diagnostic: fn(start: Expr, end: Expr, step: Expr?, exclusive: Bool, loop_range: Bool) -> Diagnostic? {
     s: sema_range_written_int(start) ?? return None
     e: sema_range_written_int(end) ?? return None
-    op: if exclusive -> "..<" else -> ".."
+    op: if exclusive { "..<" } else { ".." }
     ^written_step: Int?{None}
-    if step == .Val(step_expr) -> written_step = sema_range_written_int(step_expr)
+    if step == .Val(step_expr) { written_step = sema_range_written_int(step_expr) }
     range_span: Span{start: expr_span(start).start, end: expr_span(end).end}
     if s > e {
         if step == .Val(step_expr) {
             k: written_step ?? return None
-            if k <= 0 -> return None
+            if k <= 0 { return None }
             diagnostic: sema_error("E0170", expr_span(step_expr), "this range counts down from {s} to {e} but its step {k} counts up", "a positive step moves away from {e}, so the loop would run zero times", "make the step negative: `{s}{op}{e}, -{k}`")
             return Val(diagnostic_with_edit(diagnostic, TextEdit{span: expr_span(step_expr), new_text: "-{k}"}))
         }
@@ -115,7 +115,7 @@ sema_range_backward_diagnostic: fn(start: Expr, end: Expr, step: Expr?, exclusiv
     }
     if s < e && step == .Val(step_expr) {
         k: written_step ?? return None
-        if k >= 0 -> return None
+        if k >= 0 { return None }
         up: 0 - k
         diagnostic: sema_error("E0170", expr_span(step_expr), "this range counts up from {s} to {e} but its step {k} counts down", "a negative step moves away from {e}, so the loop would run zero times", "make the step positive: `{s}{op}{e}, {up}`")
         return Val(diagnostic_with_edit(diagnostic, TextEdit{span: expr_span(step_expr), new_text: "{up}"}))
@@ -154,17 +154,17 @@ sema_stmt_for_in_type_is_named: fn(ty: Type, name: String) -> Bool Never! {
 sema_stmt_for_in_type_requires_owned_iteration: fn(ty: Type) -> Bool Never! {
     if ty == {
         .Apply(name, args) -> {
-            if name == "ViewMut" -> return false
-            if builtin_carrier_declares(name, MarkerHook.SingleUse) -> return true
+            if name == "ViewMut" { return false }
+            if builtin_carrier_declares(name, MarkerHook.SingleUse) { return true }
             loop arg in args {
-                if sema_stmt_for_in_type_requires_owned_iteration(arg) -> return true
+                if sema_stmt_for_in_type_requires_owned_iteration(arg) { return true }
             }
             return false
         }
         .List(inner) | .FixedList(inner, _) -> return sema_stmt_for_in_type_requires_owned_iteration(inner)
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_stmt_for_in_type_requires_owned_iteration(field.ty) -> return true
+                if sema_stmt_for_in_type_requires_owned_iteration(field.ty) { return true }
             }
             return false
         }
@@ -196,8 +196,8 @@ sema_stmt_for_in_trait_impl: fn(graph: SemaRegistrationGraph, trait_name: String
             if graph.modules[module_index].impls[implementation_index].trait_name != (Val(trait_name)) || graph.modules[module_index].impls[implementation_index].target_identity_key != identity {
                 skip
             }
-            ^names: loop declared in graph.modules[module_index].impls[implementation_index].associated_types -> declared.declaration.name
-            ^types: loop declared in graph.modules[module_index].impls[implementation_index].associated_types -> declared.declaration.ty.copy()
+            ^names: [loop declared in graph.modules[module_index].impls[implementation_index].associated_types { declared.declaration.name }]
+            ^types: [loop declared in graph.modules[module_index].impls[implementation_index].associated_types { declared.declaration.ty.copy() }]
             ^keys: [String:String]{}
             loop method in graph.modules[module_index].impls[implementation_index].methods {
                 keys[method.declaration.name] = symbol_table_key(graph.symbols, method.symbol.id)
@@ -206,13 +206,13 @@ sema_stmt_for_in_trait_impl: fn(graph: SemaRegistrationGraph, trait_name: String
             found = Val(SemaForInTraitImpl{module_index: module_index, associated_names: names, associated_types: types, method_keys: keys})
         }
     }
-    if found != None -> return found
+    if found != None { return found }
     loop module_index in 0..<graph.modules.len() {
         loop nominal_index in 0..<graph.modules[module_index].nominals.len() {
-            if graph.modules[module_index].nominals[nominal_index].identity_key != identity -> skip
+            if graph.modules[module_index].nominals[nominal_index].identity_key != identity { skip }
             if graph.modules[module_index].nominals[nominal_index].source == .SourceAST(item) {
                 loop block in sema_registration_item_trait_blocks(item) {
-                    if block.trait_name != trait_name -> skip
+                    if block.trait_name != trait_name { skip }
                     ^keys: [String:String]{}
                     loop method in graph.modules[module_index].nominals[nominal_index].methods {
                         loop written in block.methods {
@@ -221,8 +221,8 @@ sema_stmt_for_in_trait_impl: fn(graph: SemaRegistrationGraph, trait_name: String
                             }
                         }
                     }
-                    ^names: loop associated in block.assoc_type_impls -> associated.name
-                    ^types: loop associated in block.assoc_type_impls -> associated.ty
+                    ^names: [loop associated in block.assoc_type_impls { associated.name }]
+                    ^types: [loop associated in block.assoc_type_impls { associated.ty }]
                     loop written in block.methods {
                         sema_owned_bind_failure(trait_name, written, ^names, ^types)
                     }
@@ -239,7 +239,7 @@ sema_stmt_for_in_trait_impl: fn(graph: SemaRegistrationGraph, trait_name: String
 // the same conversion (sema_expression_propagation_conversion) at the
 // header `span`.
 sema_stmt_for_in_iterable_fact: fn(check: ^SemaBodyCheck, collection_type: Type, span: Span, loop_span: Span, failure_mark: Span?) -> SemaForInIterableFact? {
-    if sema_stmt_for_in_named_type_name(collection_type) == None -> return None
+    if sema_stmt_for_in_named_type_name(collection_type) == None { return None }
     graph: check.program.registration_graph
     // Impls key their target by the declaring nominal's identity, so a
     // source type and its `Iter` resolve to that nominal first (a Core
@@ -256,7 +256,7 @@ sema_stmt_for_in_iterable_fact: fn(check: ^SemaBodyCheck, collection_type: Type,
         }
     }
     resolved_iter_type: iter_type ?? return None
-    if sema_stmt_for_in_named_type_name(resolved_iter_type) == None -> return None
+    if sema_stmt_for_in_named_type_name(resolved_iter_type) == None { return None }
     ^iterator_identity: type_identity_key(resolved_iter_type)
     if sema_type_resolve_nominal_row_at(graph, resolved_iter_type, iterable.module_index) == .Val(iter_row) {
         iterator_identity = graph.modules[iter_row.module_index].nominals[iter_row.row].identity_key
@@ -309,10 +309,10 @@ sema_stmt_for_in_reader_fact: fn(check: SemaBodyCheck, collection_type: Type) ->
         return None
     }
     loop method in graph.modules[row.module_index].nominals[row.row].methods {
-        if method.declaration.name != "next" -> skip
+        if method.declaration.name != "next" { skip }
         ^item: sema_stmt_for_in_reader_item(method.signature) ?? skip
         if collection_type == .Apply(_, args) {
-            names: loop param in graph.modules[row.module_index].nominals[row.row].generic_params -> param.name
+            names: [loop param in graph.modules[row.module_index].nominals[row.row].generic_params { param.name }]
             item = sema_inference_substitute_type(item, names, args)
         }
         reader: graph.modules[row.module_index].nominals[row.row].identity_key
@@ -325,10 +325,10 @@ sema_stmt_for_in_reader_fact: fn(check: SemaBodyCheck, collection_type: Type) ->
 // signature.
 sema_stmt_for_in_reader_item: fn(signature: Type) -> Type? {
     if signature == .Fn(params, ret, _, _, _, _) {
-        if params.len() != 1 -> return None
+        if params.len() != 1 { return None }
         if ret == .Val(returned) {
             if returned == .Result(ok, _) {
-                if ok == .Option(item) -> return Val(item)
+                if ok == .Option(item) { return Val(item) }
             }
         }
     }
@@ -338,7 +338,7 @@ sema_stmt_for_in_reader_item: fn(signature: Type) -> Type? {
 sema_stmt_for_in_method_kind: fn(expression: Expr, collection: TExpr) -> TForInMethod? {
     if expression == {
         .MethodCall(receiver_expr, method, _, _, _, _, _) -> {
-            if method == "chars" -> return Val(TForInMethod.Chars)
+            if method == "chars" { return Val(TForInMethod.Chars) }
             if method == "lines" {
                 if collection.kind == .MethodCall(receiver_value, _, _, _) {
                     if sema_stmt_for_in_type_is_named(receiver_value.ty, "FileReader") {
@@ -367,7 +367,7 @@ sema_stmt_for_in_method_kind: fn(expression: Expr, collection: TExpr) -> TForInM
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
     }
     if collection.ty == .Apply(name, args) {
-        if name == "Receiver" && args.len() == 1 -> return Val(TForInMethod.ChannelReceiver)
+        if name == "Receiver" && args.len() == 1 { return Val(TForInMethod.ChannelReceiver) }
     }
     None
 }
@@ -384,7 +384,7 @@ sema_stmt_for_in_source: fn(expression: Expr, collection: TExpr, method_kind: TF
                         // `text.chars()` checks as the String builtin; the
                         // loop walks its receiver's scalars.
                         .BuiltinMethod(receiver, operation, _) -> {
-                            if operation == .Chars -> return receiver
+                            if operation == .Chars { return receiver }
                         }
                         // `child.stdout.lines()` checks as the process
                         // stream's handle method; the loop reads the stream.
@@ -437,7 +437,7 @@ sema_stmt_for_in_frame_owns: fn(expression: Expr, check: ^SemaBodyCheck) -> Bool
         .Ident(_, _, _) -> {}
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return true
     }
-    if sema_ownership_view_exists_for_expr(check.state, expression, check.scopes) -> return false
+    if sema_ownership_view_exists_for_expr(check.state, expression, check.scopes) { return false }
     binding: sema_ownership_binding_for_expr(^check.state, expression, check.scopes) ?? return true
     !(binding.symbol.kind == SymbolKind.Parameter && (binding.access == AccessConvention.Read || binding.access == AccessConvention.Write))
 }
@@ -455,7 +455,7 @@ sema_stmt_for_in_borrowed_task_list: fn(collection: Expr, collection_type: Type,
             .Val(binding) -> binding.symbol.kind == SymbolKind.Parameter
             .None -> false
         }
-        fix: if is_param -> "take the list: `{name}: ^^{sema_type_show(collection_type)}`, or collect the work in a canonical `task.all` or `task.group` block" else -> "move the list into a local this scope owns before the loop consumes its task handles"
+        fix: if is_param { "take the list: `{name}: ^^{sema_type_show(collection_type)}`, or collect the work in a canonical `task.all` or `task.group` block" } else { "move the list into a local this scope owns before the loop consumes its task handles" }
         return sema_error("E0120", expr_span(collection), "`{name}` was not moved here, so this loop can't take its handles", why, fix)
     }
     sema_error("E0120", expr_span(collection), "this loop can't take handles out of a field or index", why, "bind the list into a local this scope owns first (`^hs: …`), then write `loop h in hs {{ … }}`")
@@ -466,7 +466,7 @@ sema_stmt_for_in_collection_root: fn(expression: Expr) -> String? {
     if expression == {
         .Ident(name, _, _) -> return Val(name)
         .MethodCall(receiver, method, _, _, _, _, _) -> {
-            if method == "chars" -> return sema_stmt_for_in_collection_root(receiver)
+            if method == "chars" { return sema_stmt_for_in_collection_root(receiver) }
             return None
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return None
@@ -490,10 +490,10 @@ sema_stmt_for_in_driven_root: fn(expression: Expr) -> String? {
 // `.copy()` source or a `xs.move()` drive hands the loop owned elements.
 sema_stmt_for_in_borrowed_elements: fn(expression: Expr, scopes: SemaScopeTable) -> Bool Never! {
     if expression == .Place(_, access, _, _) {
-        if access == PlaceAccess.Take -> return false
+        if access == PlaceAccess.Take { return false }
     }
-    source: if expression == .Place(inner, _, _, _) -> inner else -> expression
-    if !sema_stmt_for_in_plain_place(source) -> return false
+    source: if expression == .Place(inner, _, _, _) { inner } else { expression }
+    if !sema_stmt_for_in_plain_place(source) { return false }
     root: sema_stmt_for_in_expr_root_ident(source) ?? return false
     index: sema_scope_resolve_index(scopes, root) ?? return false
     binding: scopes.bindings[index]
@@ -506,12 +506,12 @@ sema_stmt_for_in_borrowed_elements: fn(expression: Expr, scopes: SemaScopeTable)
 // (`out.push(x)`, `-> x`) would leave two owners closing one resource.
 sema_stmt_for_in_resource_elements: fn(expression: Expr, collection_type: Type, item_type: Type, check: SemaBodyCheck) -> Bool {
     if expression == .Place(_, access, _, _) {
-        if access == PlaceAccess.Take -> return false
+        if access == PlaceAccess.Take { return false }
     }
-    if !sema_stmt_for_in_columnar_list_type(collection_type) -> return false
-    source: if expression == .Place(inner, _, _, _) -> inner else -> expression
-    if !sema_stmt_for_in_plain_place(source) -> return false
-    if sema_ownership_type_is_copy(item_type) || item_type == .String -> return false
+    if !sema_stmt_for_in_columnar_list_type(collection_type) { return false }
+    source: if expression == .Place(inner, _, _, _) { inner } else { expression }
+    if !sema_stmt_for_in_plain_place(source) { return false }
+    if sema_ownership_type_is_copy(item_type) || item_type == .String { return false }
     facts: sema_copy_classify(item_type, SemaCopyIntent.Clone, check.environment.*, check.program.*, check.context.generic_params, false)
     facts.complete && facts.holds_resource
 }
@@ -542,7 +542,7 @@ sema_stmt_for_in_stable_root_id: fn(expression: Expr, check: SemaBodyCheck) -> S
     index: sema_scope_resolve_index(check.scopes, root) ?? return None
     id: check.scopes.bindings[index].symbol.id
     loop loan in check.state.loans {
-        if loan.place.root_id == id && loan.access == AccessConvention.Write -> return None
+        if loan.place.root_id == id && loan.access == AccessConvention.Write { return None }
     }
     Val(id)
 }
@@ -551,7 +551,7 @@ sema_stmt_for_in_stable_root_id: fn(expression: Expr, check: SemaBodyCheck) -> S
 // names the definition `id`: any read, write, or move of the root.
 sema_stmt_for_in_body_mentions: fn(state: SemaOwnershipState, references_before: Int, id: SymbolID) -> Bool Never! {
     loop index in references_before..<state.references.len() {
-        if state.references[index].def_id == id -> return true
+        if state.references[index].def_id == id { return true }
     }
     false
 }
@@ -564,12 +564,12 @@ sema_stmt_for_in_body_mentions: fn(state: SemaOwnershipState, references_before:
 // `s.xs[i]`.
 // `arena` holds the rows of the body's flat nodes (sema_node).
 sema_stmt_for_in_tree_mentions: fn(statements: [TStmt], key: SymbolID, arena: BodyTree) -> Bool Never! {
-    if sema_stmt_for_in_tree_assigns(statements, key) -> return true
+    if sema_stmt_for_in_tree_assigns(statements, key) { return true }
     ^found: false
     loop statement in statements {
-        if found -> break
+        if found { break }
         tree_each_stmt_child(statement, fn(child: TExpr) {
-            if !found && sema_stmt_for_in_tree_expr_names(child, key, arena) -> found = true
+            if !found && sema_stmt_for_in_tree_expr_names(child, key, arena) { found = true }
         })
     }
     found
@@ -587,21 +587,21 @@ sema_stmt_for_in_tree_expr_names: fn(value: TExpr, key: SymbolID, arena: BodyTre
         .Flat(index) -> return sema_stmt_for_in_row_names(arena, index, key)
         .Local(local) -> return sema_stmt_for_in_tree_local_is(local, key)
         .RawAddressOf(place) -> {
-            if place == .Local(local) -> return sema_stmt_for_in_tree_local_is(local, key)
+            if place == .Local(local) { return sema_stmt_for_in_tree_local_is(local, key) }
         }
         .Lambda(lambda) -> {
             loop capture in lambda.captures {
-                if sema_stmt_for_in_tree_local_is(capture.local, key) -> return true
+                if sema_stmt_for_in_tree_local_is(capture.local, key) { return true }
             }
         }
         .InlineBlock(body) -> {
-            if sema_stmt_for_in_tree_assigns(body, key) -> return true
+            if sema_stmt_for_in_tree_assigns(body, key) { return true }
         }
         .IntLit(_, _) | .StrLit(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) -> {}
     }
     ^found: false
     tree_each_expr_child(value, fn(child: TExpr) {
-        if !found && sema_stmt_for_in_tree_expr_names(child, key, arena) -> found = true
+        if !found && sema_stmt_for_in_tree_expr_names(child, key, arena) { found = true }
     })
     found
 }
@@ -611,21 +611,21 @@ sema_stmt_for_in_row_names: fn(tree: BodyTree, index: Int, key: SymbolID) -> Boo
     if tree.nodes[index - tree.node_base].kind == {
         .Local(local) -> return sema_stmt_for_in_tree_local_is(local, key)
         .RawAddressOf(place) -> {
-            if place == .Local(local) -> return sema_stmt_for_in_tree_local_is(local, key)
+            if place == .Local(local) { return sema_stmt_for_in_tree_local_is(local, key) }
         }
         .Lambda(lambda) -> {
             loop capture in lambda.captures {
-                if sema_stmt_for_in_tree_local_is(capture.local, key) -> return true
+                if sema_stmt_for_in_tree_local_is(capture.local, key) { return true }
             }
         }
         .InlineBlock(body) -> {
-            if sema_stmt_for_in_row_assigns(tree, body, key) -> return true
+            if sema_stmt_for_in_row_assigns(tree, body, key) { return true }
         }
         .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
     }
     ^found: false
     body_each_node_kind_child(tree, tree.nodes[index - tree.node_base].kind, fn(child: Int) {
-        if !found && sema_stmt_for_in_row_names(tree, child, key) -> found = true
+        if !found && sema_stmt_for_in_row_names(tree, child, key) { found = true }
     })
     found
 }
@@ -637,54 +637,54 @@ sema_stmt_for_in_tree_assigns: fn(statements: [TStmt], key: SymbolID) -> Bool Ne
         if statement == {
             .Assign(place, _, _, _, _) -> {
                 if place == .Local(local) {
-                    if sema_stmt_for_in_tree_local_is(local, key) -> return true
+                    if sema_stmt_for_in_tree_local_is(local, key) { return true }
                 }
             }
             .ContractScope(_, body, _, _, _) | .TaskGroup(_, _, body, _) | .Loop(_, body, _) | .While(_, _, body, _) | .ForRange(_, _, _, _, _, _, body, _, _) | .Range(_, _, _, _, _, _, _, _, body, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) | .Defer(body, _) | .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .SentryPolicy(_, body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .ScopeMember(_, body, _) | .Transact(_, _, _, body, _) -> {
-                if sema_stmt_for_in_tree_assigns(body, key) -> return true
+                if sema_stmt_for_in_tree_assigns(body, key) { return true }
             }
             .RefutableBind(_, _, fallback, _) -> {
-                if sema_stmt_for_in_tree_assigns(fallback, key) -> return true
+                if sema_stmt_for_in_tree_assigns(fallback, key) { return true }
             }
             .CountedLoop(_, init, _, step, _, body, _) -> {
                 if sema_stmt_for_in_tree_assigns([TStmt]{init}, key) || sema_stmt_for_in_tree_assigns(body, key) {
                     return true
                 }
                 if step == .Val(nested) {
-                    if sema_stmt_for_in_tree_assigns([TStmt]{nested}, key) -> return true
+                    if sema_stmt_for_in_tree_assigns([TStmt]{nested}, key) { return true }
                 }
             }
             .If(_, then_body, else_body, _, _) -> {
-                if sema_stmt_for_in_tree_assigns(then_body, key) -> return true
+                if sema_stmt_for_in_tree_assigns(then_body, key) { return true }
                 if else_body == .Val(else_statements) {
-                    if sema_stmt_for_in_tree_assigns(else_statements, key) -> return true
+                    if sema_stmt_for_in_tree_assigns(else_statements, key) { return true }
                 }
             }
             .Match(_, arms, _, _) -> {
                 loop arm in arms {
-                    if sema_stmt_for_in_tree_assigns(arm.body, key) -> return true
+                    if sema_stmt_for_in_tree_assigns(arm.body, key) { return true }
                 }
             }
             .EnumMatch(_, arms, else_body, _, _) -> {
                 loop arm in arms {
-                    if sema_stmt_for_in_tree_assigns(arm.body, key) -> return true
+                    if sema_stmt_for_in_tree_assigns(arm.body, key) { return true }
                 }
                 if else_body == .Val(else_statements) {
-                    if sema_stmt_for_in_tree_assigns(else_statements, key) -> return true
+                    if sema_stmt_for_in_tree_assigns(else_statements, key) { return true }
                 }
             }
             .RangeSwitch(_, arms, else_body, _) -> {
                 loop arm in arms {
-                    if sema_stmt_for_in_tree_assigns(arm.body, key) -> return true
+                    if sema_stmt_for_in_tree_assigns(arm.body, key) { return true }
                 }
-                if sema_stmt_for_in_tree_assigns(else_body, key) -> return true
+                if sema_stmt_for_in_tree_assigns(else_body, key) { return true }
             }
             .MixedSwitch(_, _, arms, else_body, _) -> {
                 loop arm in arms {
-                    if sema_stmt_for_in_tree_assigns(arm.body, key) -> return true
+                    if sema_stmt_for_in_tree_assigns(arm.body, key) { return true }
                 }
                 if else_body == .Val(else_statements) {
-                    if sema_stmt_for_in_tree_assigns(else_statements, key) -> return true
+                    if sema_stmt_for_in_tree_assigns(else_statements, key) { return true }
                 }
             }
             .Contract(_) | .Let(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Reactive(_, _) -> {}
@@ -696,7 +696,7 @@ sema_stmt_for_in_tree_assigns: fn(statements: [TStmt], key: SymbolID) -> Bool Ne
 // sema_stmt_for_in_tree_assigns of statement rows `statements` of `tree`.
 sema_stmt_for_in_row_assigns: fn(tree: BodyTree, statements: [Int], key: SymbolID) -> Bool Never! {
     loop item in statements {
-        if sema_stmt_for_in_row_stmt_assigns(tree, item, key) -> return true
+        if sema_stmt_for_in_row_stmt_assigns(tree, item, key) { return true }
     }
     false
 }
@@ -704,7 +704,7 @@ sema_stmt_for_in_row_assigns: fn(tree: BodyTree, statements: [Int], key: SymbolI
 sema_stmt_for_in_row_stmt_assigns: fn(tree: BodyTree, item: Int, key: SymbolID) -> Bool Never! {
     if tree.stmts[item - tree.stmt_base] == {
         .Assign(place, _, _, _, _) -> {
-            if place == .Local(local) -> return sema_stmt_for_in_tree_local_is(local, key)
+            if place == .Local(local) { return sema_stmt_for_in_tree_local_is(local, key) }
             false
         }
         .ContractScope(_, body, _, _, _) | .TaskGroup(_, _, body, _) | .Loop(_, body, _) | .While(_, _, body, _) | .ForRange(_, _, _, _, _, _, body, _, _) | .Range(_, _, _, _, _, _, _, _, body, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) | .Defer(body, _) | .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .SentryPolicy(_, body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .ScopeMember(_, body, _) | .Transact(_, _, _, body, _) -> sema_stmt_for_in_row_assigns(tree, body, key)
@@ -713,11 +713,11 @@ sema_stmt_for_in_row_stmt_assigns: fn(tree: BodyTree, item: Int, key: SymbolID) 
             if sema_stmt_for_in_row_stmt_assigns(tree, init, key) || sema_stmt_for_in_row_assigns(tree, body, key) {
                 return true
             }
-            if step == .Val(nested) -> return sema_stmt_for_in_row_stmt_assigns(tree, nested, key)
+            if step == .Val(nested) { return sema_stmt_for_in_row_stmt_assigns(tree, nested, key) }
             false
         }
         .If(_, then_body, else_body, _, _) -> {
-            if sema_stmt_for_in_row_assigns(tree, then_body, key) -> return true
+            if sema_stmt_for_in_row_assigns(tree, then_body, key) { return true }
             if else_body == .Val(else_statements) {
                 return sema_stmt_for_in_row_assigns(tree, else_statements, key)
             }
@@ -725,13 +725,13 @@ sema_stmt_for_in_row_stmt_assigns: fn(tree: BodyTree, item: Int, key: SymbolID) 
         }
         .Match(_, arms, _, _) -> {
             loop arm in arms {
-                if sema_stmt_for_in_row_assigns(tree, arm.body, key) -> return true
+                if sema_stmt_for_in_row_assigns(tree, arm.body, key) { return true }
             }
             false
         }
         .EnumMatch(_, arms, else_body, _, _) -> {
             loop arm in arms {
-                if sema_stmt_for_in_row_assigns(tree, arm.body, key) -> return true
+                if sema_stmt_for_in_row_assigns(tree, arm.body, key) { return true }
             }
             if else_body == .Val(else_statements) {
                 return sema_stmt_for_in_row_assigns(tree, else_statements, key)
@@ -740,13 +740,13 @@ sema_stmt_for_in_row_stmt_assigns: fn(tree: BodyTree, item: Int, key: SymbolID) 
         }
         .RangeSwitch(_, arms, else_body, _) -> {
             loop arm in arms {
-                if sema_stmt_for_in_row_assigns(tree, arm.body, key) -> return true
+                if sema_stmt_for_in_row_assigns(tree, arm.body, key) { return true }
             }
             sema_stmt_for_in_row_assigns(tree, else_body, key)
         }
         .MixedSwitch(_, _, arms, else_body, _) -> {
             loop arm in arms {
-                if sema_stmt_for_in_row_assigns(tree, arm.body, key) -> return true
+                if sema_stmt_for_in_row_assigns(tree, arm.body, key) { return true }
             }
             if else_body == .Val(else_statements) {
                 return sema_stmt_for_in_row_assigns(tree, else_statements, key)
@@ -772,7 +772,7 @@ sema_stmt_for_in_body_keeps: fn(state: SemaOwnershipState, references_before: In
     }
     loop index in references_before..<state.references.len() {
         reference: state.references[index]
-        if reference.def_id == root && reference.kind != AccessConvention.Read -> return false
+        if reference.def_id == root && reference.kind != AccessConvention.Read { return false }
     }
     !sema_stmt_for_in_tree_assigns(statements, root) && sema_stmt_for_in_tree_stays(statements, root, arena)
 }
@@ -786,62 +786,62 @@ sema_stmt_for_in_tree_stays: fn(statements: [TStmt], key: SymbolID, arena: BodyT
         if statement == {
             .Return(_, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) -> return false
             .ExprStmt(value, _) -> {
-                if value.ty == (Type.Named{name: "Never"}) -> return false
+                if value.ty == (Type.Named{name: "Never"}) { return false }
             }
             .ContractScope(_, body, _, _, _) | .TaskGroup(_, _, body, _) | .Loop(_, body, _) | .While(_, _, body, _) | .ForRange(_, _, _, _, _, _, body, _, _) | .Range(_, _, _, _, _, _, _, _, body, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) | .Defer(body, _) | .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .SentryPolicy(_, body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .ScopeMember(_, body, _) | .Transact(_, _, _, body, _) -> {
-                if !sema_stmt_for_in_tree_stays(body, key, arena) -> return false
+                if !sema_stmt_for_in_tree_stays(body, key, arena) { return false }
             }
             .RefutableBind(_, _, fallback, _) -> {
-                if !sema_stmt_for_in_tree_stays(fallback, key, arena) -> return false
+                if !sema_stmt_for_in_tree_stays(fallback, key, arena) { return false }
             }
             .CountedLoop(_, init, _, step, _, body, _) -> {
                 if !sema_stmt_for_in_tree_stays([TStmt]{init}, key, arena) || !sema_stmt_for_in_tree_stays(body, key, arena) {
                     return false
                 }
                 if step == .Val(nested) {
-                    if !sema_stmt_for_in_tree_stays([TStmt]{nested}, key, arena) -> return false
+                    if !sema_stmt_for_in_tree_stays([TStmt]{nested}, key, arena) { return false }
                 }
             }
             .If(_, then_body, else_body, _, _) -> {
-                if !sema_stmt_for_in_tree_stays(then_body, key, arena) -> return false
+                if !sema_stmt_for_in_tree_stays(then_body, key, arena) { return false }
                 if else_body == .Val(else_statements) {
-                    if !sema_stmt_for_in_tree_stays(else_statements, key, arena) -> return false
+                    if !sema_stmt_for_in_tree_stays(else_statements, key, arena) { return false }
                 }
             }
             .Match(_, arms, _, _) -> {
                 loop arm in arms {
-                    if !sema_stmt_for_in_tree_stays(arm.body, key, arena) -> return false
+                    if !sema_stmt_for_in_tree_stays(arm.body, key, arena) { return false }
                 }
             }
             .EnumMatch(_, arms, else_body, _, _) -> {
                 loop arm in arms {
-                    if !sema_stmt_for_in_tree_stays(arm.body, key, arena) -> return false
+                    if !sema_stmt_for_in_tree_stays(arm.body, key, arena) { return false }
                 }
                 if else_body == .Val(else_statements) {
-                    if !sema_stmt_for_in_tree_stays(else_statements, key, arena) -> return false
+                    if !sema_stmt_for_in_tree_stays(else_statements, key, arena) { return false }
                 }
             }
             .RangeSwitch(_, arms, else_body, _) -> {
                 loop arm in arms {
-                    if !sema_stmt_for_in_tree_stays(arm.body, key, arena) -> return false
+                    if !sema_stmt_for_in_tree_stays(arm.body, key, arena) { return false }
                 }
-                if !sema_stmt_for_in_tree_stays(else_body, key, arena) -> return false
+                if !sema_stmt_for_in_tree_stays(else_body, key, arena) { return false }
             }
             .MixedSwitch(_, _, arms, else_body, _) -> {
                 loop arm in arms {
-                    if !sema_stmt_for_in_tree_stays(arm.body, key, arena) -> return false
+                    if !sema_stmt_for_in_tree_stays(arm.body, key, arena) { return false }
                 }
                 if else_body == .Val(else_statements) {
-                    if !sema_stmt_for_in_tree_stays(else_statements, key, arena) -> return false
+                    if !sema_stmt_for_in_tree_stays(else_statements, key, arena) { return false }
                 }
             }
             .Contract(_) | .Let(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .DeferClose(_, _, _) | .Reactive(_, _) -> {}
         }
         ^stays: true
         tree_each_stmt_child(statement, fn(child: TExpr) {
-            if stays && !sema_stmt_for_in_tree_expr_stays(child, key, arena) -> stays = false
+            if stays && !sema_stmt_for_in_tree_expr_stays(child, key, arena) { stays = false }
         })
-        if !stays -> return false
+        if !stays { return false }
     }
     true
 }
@@ -850,7 +850,7 @@ sema_stmt_for_in_tree_stays: fn(statements: [TStmt], key: SymbolID, arena: BodyT
 // diverges (type Never), nor write-borrows or captures the root `key`; an
 // inline block's statements fall through too.
 sema_stmt_for_in_tree_expr_stays: fn(value: TExpr, key: SymbolID, arena: BodyTree) -> Bool Never! {
-    if value.ty == (Type.Named{name: "Never"}) -> return false
+    if value.ty == (Type.Named{name: "Never"}) { return false }
     if value.kind == {
         .Flat(index) -> return sema_stmt_for_in_row_expr_stays(arena, index, key)
         .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) -> return false
@@ -862,17 +862,17 @@ sema_stmt_for_in_tree_expr_stays: fn(value: TExpr, key: SymbolID, arena: BodyTre
         }
         .Lambda(lambda) -> {
             loop capture in lambda.captures {
-                if sema_stmt_for_in_tree_local_is(capture.local, key) -> return false
+                if sema_stmt_for_in_tree_local_is(capture.local, key) { return false }
             }
         }
         .InlineBlock(body) -> {
-            if !sema_stmt_for_in_tree_stays(body, key, arena) -> return false
+            if !sema_stmt_for_in_tree_stays(body, key, arena) { return false }
         }
         .IntLit(_, _) | .StrLit(_) | .Local(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) -> {}
     }
     ^stays: true
     tree_each_expr_child(value, fn(child: TExpr) {
-        if stays && !sema_stmt_for_in_tree_expr_stays(child, key, arena) -> stays = false
+        if stays && !sema_stmt_for_in_tree_expr_stays(child, key, arena) { stays = false }
     })
     stays
 }
@@ -885,7 +885,7 @@ sema_stmt_row_is_never: fn(tree: BodyTree, index: Int) -> Bool Never! {
 // sema_stmt_for_in_tree_stays of statement rows `statements` of `tree`.
 sema_stmt_for_in_row_stays: fn(tree: BodyTree, statements: [Int], key: SymbolID) -> Bool Never! {
     loop item in statements {
-        if !sema_stmt_for_in_row_stmt_stays(tree, item, key) -> return false
+        if !sema_stmt_for_in_row_stmt_stays(tree, item, key) { return false }
     }
     true
 }
@@ -894,67 +894,67 @@ sema_stmt_for_in_row_stmt_stays: fn(tree: BodyTree, item: Int, key: SymbolID) ->
     if tree.stmts[item - tree.stmt_base] == {
         .Return(_, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) -> return false
         .ExprStmt(value, _) -> {
-            if sema_stmt_row_is_never(tree, value) -> return false
+            if sema_stmt_row_is_never(tree, value) { return false }
         }
         .ContractScope(_, body, _, _, _) | .TaskGroup(_, _, body, _) | .Loop(_, body, _) | .While(_, _, body, _) | .ForRange(_, _, _, _, _, _, body, _, _) | .Range(_, _, _, _, _, _, _, _, body, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) | .Defer(body, _) | .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .SentryPolicy(_, body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .ScopeMember(_, body, _) | .Transact(_, _, _, body, _) -> {
-            if !sema_stmt_for_in_row_stays(tree, body, key) -> return false
+            if !sema_stmt_for_in_row_stays(tree, body, key) { return false }
         }
         .RefutableBind(_, _, fallback, _) -> {
-            if !sema_stmt_for_in_row_stays(tree, fallback, key) -> return false
+            if !sema_stmt_for_in_row_stays(tree, fallback, key) { return false }
         }
         .CountedLoop(_, init, _, step, _, body, _) -> {
             if !sema_stmt_for_in_row_stmt_stays(tree, init, key) || !sema_stmt_for_in_row_stays(tree, body, key) {
                 return false
             }
             if step == .Val(nested) {
-                if !sema_stmt_for_in_row_stmt_stays(tree, nested, key) -> return false
+                if !sema_stmt_for_in_row_stmt_stays(tree, nested, key) { return false }
             }
         }
         .If(_, then_body, else_body, _, _) -> {
-            if !sema_stmt_for_in_row_stays(tree, then_body, key) -> return false
+            if !sema_stmt_for_in_row_stays(tree, then_body, key) { return false }
             if else_body == .Val(else_statements) {
-                if !sema_stmt_for_in_row_stays(tree, else_statements, key) -> return false
+                if !sema_stmt_for_in_row_stays(tree, else_statements, key) { return false }
             }
         }
         .Match(_, arms, _, _) -> {
             loop arm in arms {
-                if !sema_stmt_for_in_row_stays(tree, arm.body, key) -> return false
+                if !sema_stmt_for_in_row_stays(tree, arm.body, key) { return false }
             }
         }
         .EnumMatch(_, arms, else_body, _, _) -> {
             loop arm in arms {
-                if !sema_stmt_for_in_row_stays(tree, arm.body, key) -> return false
+                if !sema_stmt_for_in_row_stays(tree, arm.body, key) { return false }
             }
             if else_body == .Val(else_statements) {
-                if !sema_stmt_for_in_row_stays(tree, else_statements, key) -> return false
+                if !sema_stmt_for_in_row_stays(tree, else_statements, key) { return false }
             }
         }
         .RangeSwitch(_, arms, else_body, _) -> {
             loop arm in arms {
-                if !sema_stmt_for_in_row_stays(tree, arm.body, key) -> return false
+                if !sema_stmt_for_in_row_stays(tree, arm.body, key) { return false }
             }
-            if !sema_stmt_for_in_row_stays(tree, else_body, key) -> return false
+            if !sema_stmt_for_in_row_stays(tree, else_body, key) { return false }
         }
         .MixedSwitch(_, _, arms, else_body, _) -> {
             loop arm in arms {
-                if !sema_stmt_for_in_row_stays(tree, arm.body, key) -> return false
+                if !sema_stmt_for_in_row_stays(tree, arm.body, key) { return false }
             }
             if else_body == .Val(else_statements) {
-                if !sema_stmt_for_in_row_stays(tree, else_statements, key) -> return false
+                if !sema_stmt_for_in_row_stays(tree, else_statements, key) { return false }
             }
         }
         .Contract(_) | .Let(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .DeferClose(_, _, _) | .Reactive(_, _) -> {}
     }
     ^stays: true
     body_each_stmt_child(tree, tree.stmts[item - tree.stmt_base], fn(child: Int) {
-        if stays && !sema_stmt_for_in_row_expr_stays(tree, child, key) -> stays = false
+        if stays && !sema_stmt_for_in_row_expr_stays(tree, child, key) { stays = false }
     })
     stays
 }
 
 // sema_stmt_for_in_tree_expr_stays of node row `index` of `tree`.
 sema_stmt_for_in_row_expr_stays: fn(tree: BodyTree, index: Int, key: SymbolID) -> Bool Never! {
-    if sema_stmt_row_is_never(tree, index) -> return false
+    if sema_stmt_row_is_never(tree, index) { return false }
     if tree.nodes[index - tree.node_base].kind == {
         .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) -> return false
         .OrFallback(_, fallback, _) -> {
@@ -965,17 +965,17 @@ sema_stmt_for_in_row_expr_stays: fn(tree: BodyTree, index: Int, key: SymbolID) -
         }
         .Lambda(lambda) -> {
             loop capture in lambda.captures {
-                if sema_stmt_for_in_tree_local_is(capture.local, key) -> return false
+                if sema_stmt_for_in_tree_local_is(capture.local, key) { return false }
             }
         }
         .InlineBlock(body) -> {
-            if !sema_stmt_for_in_row_stays(tree, body, key) -> return false
+            if !sema_stmt_for_in_row_stays(tree, body, key) { return false }
         }
         .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
     }
     ^stays: true
     body_each_node_kind_child(tree, tree.nodes[index - tree.node_base].kind, fn(child: Int) {
-        if stays && !sema_stmt_for_in_row_expr_stays(tree, child, key) -> stays = false
+        if stays && !sema_stmt_for_in_row_expr_stays(tree, child, key) { stays = false }
     })
     stays
 }
@@ -1025,7 +1025,7 @@ sema_columnar_list_element: fn(check: SemaBodyCheck, ty: Type) -> String? {
 sema_stmt_range_end_len_root: fn(end: Expr) -> String? {
     if end == .MethodCall(receiver, method, _, _, _, args, _) && method == "len" && args.len() == 0 {
         collection: sema_stmt_for_in_collection_root(receiver)
-        if collection != None -> return collection
+        if collection != None { return collection }
         return sema_stmt_for_in_expr_root_ident(receiver)
     }
     None
@@ -1034,7 +1034,7 @@ sema_stmt_range_end_len_root: fn(end: Expr) -> String? {
 // True when a statement in `body` indexes `root` with the name `index_var`.
 sema_stmt_index_root_with_stmts: fn(body: [Stmt], root: String, index_var: String) -> Bool Never! {
     loop statement in body {
-        if sema_stmt_index_root_with_stmt(statement, root, index_var) -> return true
+        if sema_stmt_index_root_with_stmt(statement, root, index_var) { return true }
     }
     false
 }
@@ -1068,13 +1068,13 @@ sema_stmt_index_root_with_stmt: fn(statement: Stmt, root: String, index_var: Str
                         return true
                     }
                     if step == .Val(stride) {
-                        if sema_stmt_index_root_with_expr(stride, root, index_var) -> return true
+                        if sema_stmt_index_root_with_expr(stride, root, index_var) { return true }
                     }
                 }
                 .In(collection, step, _) | .InMut(collection, step, _) -> {
-                    if sema_stmt_index_root_with_expr(collection, root, index_var) -> return true
+                    if sema_stmt_index_root_with_expr(collection, root, index_var) { return true }
                     if step == .Val(stride) {
-                        if sema_stmt_index_root_with_expr(stride, root, index_var) -> return true
+                        if sema_stmt_index_root_with_expr(stride, root, index_var) { return true }
                     }
                 }
             }
@@ -1086,12 +1086,12 @@ sema_stmt_index_root_with_stmt: fn(statement: Stmt, root: String, index_var: Str
                 return true
             }
             if step == .Val(step_statement) {
-                if sema_stmt_index_root_with_stmt(step_statement, root, index_var) -> return true
+                if sema_stmt_index_root_with_stmt(step_statement, root, index_var) { return true }
             }
             sema_stmt_index_root_with_stmts(body, root, index_var)
         }
         .Switch(subject, arms, else_body, _) | .ComptimeSwitch(subject, arms, else_body, _) -> {
-            if sema_stmt_index_root_with_expr(subject, root, index_var) -> return true
+            if sema_stmt_index_root_with_expr(subject, root, index_var) { return true }
             loop arm in arms {
                 if sema_stmt_index_root_with_expr(arm.cond, root, index_var) || sema_stmt_index_root_with_stmts(arm.body, root, index_var) {
                     return true
@@ -1107,13 +1107,13 @@ sema_stmt_index_root_with_stmt: fn(statement: Stmt, root: String, index_var: Str
 }
 
 sema_stmt_index_is_ident: fn(value: Expr, name: String) -> Bool Never! {
-    if value == .Ident(found, _, _) -> return found == name
+    if value == .Ident(found, _, _) { return found == name }
     false
 }
 
 sema_stmt_index_root_with_args: fn(args: [CallArg], root: String, index_var: String) -> Bool Never! {
     loop argument in args {
-        if sema_stmt_index_root_with_expr(argument.expr, root, index_var) -> return true
+        if sema_stmt_index_root_with_expr(argument.expr, root, index_var) { return true }
     }
     false
 }
@@ -1134,7 +1134,7 @@ sema_stmt_index_root_with_expr: fn(value: Expr, root: String, index_var: String)
         .MethodCall(receiver, _, _, _, _, args, _) -> sema_stmt_index_root_with_expr(receiver, root, index_var) || sema_stmt_index_root_with_args(args, root, index_var)
         .Field(inner, _, _, _) | .Spread(inner, _, _) | .Copy(inner, _, _) | .RawOf(inner, _, _) | .Place(inner, _, _, _) | .Present(inner, _, _) | .Tainted(inner, _, _, _) | .Ok(inner, _, _) | .Err(inner, _, _) | .OrFallback(inner, _, _, _, _) -> sema_stmt_index_root_with_expr(inner, root, index_var)
         .Try(inner, _, _, note, _, _) -> {
-            if sema_stmt_index_root_with_expr(inner, root, index_var) -> return true
+            if sema_stmt_index_root_with_expr(inner, root, index_var) { return true }
             if note == .Val(context_note) {
                 return sema_stmt_index_root_with_expr(context_note, root, index_var)
             }
@@ -1143,18 +1143,18 @@ sema_stmt_index_root_with_expr: fn(value: Expr, root: String, index_var: String)
         .Binary(_, left, right, _, _) -> sema_stmt_index_root_with_expr(left, root, index_var) || sema_stmt_index_root_with_expr(right, root, index_var)
         .ListLit(items, _, _) -> {
             loop item in items {
-                if sema_stmt_index_root_with_expr(item, root, index_var) -> return true
+                if sema_stmt_index_root_with_expr(item, root, index_var) { return true }
             }
             false
         }
         .TupleLit(fields, _, _, _) -> {
             loop field in fields {
-                if sema_stmt_index_root_with_expr(field.value, root, index_var) -> return true
+                if sema_stmt_index_root_with_expr(field.value, root, index_var) { return true }
             }
             false
         }
         .Slice(base, start, end, range, _, _) -> {
-            if sema_stmt_index_root_with_expr(base, root, index_var) -> return true
+            if sema_stmt_index_root_with_expr(base, root, index_var) { return true }
             if range == .Val(window) {
                 return sema_stmt_index_root_with_expr(window, root, index_var)
             }
@@ -1256,7 +1256,7 @@ sema_stmt_for_in_check_mut_exclusivity: fn(root_name: String?, root_id: SymbolID
     name: root_name ?? return true
     id: root_id ?? return true
     loop index in diagnostics_before..<check.diagnostics.len() {
-        if check.diagnostics[index].code == "E0507" -> return false
+        if check.diagnostics[index].code == "E0507" { return false }
     }
     loop index in references_before..<check.state.references.len() {
         reference: check.state.references[index]
@@ -1286,15 +1286,15 @@ sema_stmt_for_in_decl_loop_local: fn(name: String, name_span: Span, ty: Type?, o
         ty: ty,
         visibility: 0,
     }
-    convention: if mutable -> AccessConvention.Write else -> AccessConvention.Read
+    convention: if mutable { AccessConvention.Write } else { AccessConvention.Read }
     if !sema_scope_declare_local(^check.scopes, symbol, key, mutable, convention, None, false) {
         check.diagnostics.push(sema_already_defined(name, name_span))
         return None
     }
-    if !mutable -> sema_scope_mark_loop_item(^check.scopes, name)
+    if !mutable { sema_scope_mark_loop_item(^check.scopes, name) }
     checked_ty: ty ?? return None
     sema_ownership_declare_binding(^check.state, symbol, mutable)
-    if owes_duty -> sema_single_use_note_binding(^check, symbol)
+    if owes_duty { sema_single_use_note_binding(^check, symbol) }
     ^local: checked_symbol_local(name, name_span, symbol.id, checked_ty)
     local.mutable = mutable
     Val(local)
@@ -1302,7 +1302,7 @@ sema_stmt_for_in_decl_loop_local: fn(name: String, name_span: Span, ty: Type?, o
 
 // `loop (k, v) in table.move()`: the loop takes the map, so its entries are owned.
 sema_stmt_for_in_takes_map: fn(collection: Expr, collection_type: Type) -> Bool Never! {
-    if !(collection_type == .Map(_, _, _)) -> return false
+    if !(collection_type == .Map(_, _, _)) { return false }
     if collection == {
         .Place(_, access, _, _) -> access == PlaceAccess.Take
         .MethodCall(receiver, method, _, _, type_args, args, _) -> method == "move" && args.len() == 0 && type_args.len() == 0 && (receiver == .Ident(_, _, _) || receiver == .Field(_, _, _, _))
@@ -1325,7 +1325,7 @@ sema_stmt_for_in_lend_view_item: fn(local: TLocal?, ty: Type, collection: Expr, 
     facts: sema_stmt_local_view_facts_for_expr(collection, check.scopes, ^check.state, check.context)
     ^recorded: false
     loop fact in facts {
-        if fact.slot.len() != 1 || fact.slot[0] != "[]" -> skip
+        if fact.slot.len() != 1 || fact.slot[0] != "[]" { skip }
         loop place in fact.places {
             ^_: sema_ownership_record_view_fact_inner(^check.state, variable.name, variable.span, place, [String]{}, AccessConvention.Write, check.scopes, -1)
             recorded = true
@@ -1360,10 +1360,10 @@ sema_stmt_for_in_pair_types: fn(collection_type: Type, item_type: Type) -> SemaF
 // is a member of the source's named-tuple items (E0182). A map's entries
 // keep their key-value pair.
 sema_stmt_for_in_index_names_member: fn(collection_type: Type, item_type: Type, first: String, second: NamedSpan?) -> Bool Never! {
-    if second == None || collection_type == .Map(_, _, _) -> return false
+    if second == None || collection_type == .Map(_, _, _) { return false }
     if item_type == .Tuple(fields) {
         loop field in fields {
-            if field.name == first -> return true
+            if field.name == first { return true }
         }
     }
     false
@@ -1380,7 +1380,7 @@ sema_stmt_for_in_method_pair_is_supported: fn(method_kind: TForInMethod?) -> Boo
 }
 
 sema_stmt_for_in_item_type: fn(collection_type: Type, method_kind: TForInMethod?, iterable_item_type: Type?) -> Type? {
-    if iterable_item_type != None -> return iterable_item_type
+    if iterable_item_type != None { return iterable_item_type }
     if method_kind == {
         .Val(method) -> {
             if method == {
@@ -1389,7 +1389,7 @@ sema_stmt_for_in_item_type: fn(collection_type: Type, method_kind: TForInMethod?
                 .ChannelReceiver -> {
                     if collection_type == {
                         .Apply(name, args) -> {
-                            if name == "Receiver" && args.len() == 1 -> return Val(args[0])
+                            if name == "Receiver" && args.len() == 1 { return Val(args[0]) }
                         }
                         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
                     }
@@ -1414,7 +1414,7 @@ sema_stmt_for_in_item_type: fn(collection_type: Type, method_kind: TForInMethod?
             if name == "FileLines" || name == "StdinLines" || name == "ProcessLines" {
                 return Val(Type.String)
             }
-            if name == "Range" -> return Val(Type.Int)
+            if name == "Range" { return Val(Type.Int) }
         }
         .InlineRange(_, _, _) -> return Val(Type.Int)
         .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
@@ -1428,7 +1428,7 @@ sema_stmt_for_in_columnar: fn(check: SemaBodyCheck, item_type: Type) -> Bool {
     graph: check.program.registration_graph
     nominal_row: sema_type_resolve_nominal_row(graph, item_type, check.environment.module_identity) ?? return false
     nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
-    if nominal.kind != SemaRegistrationNominalKind.Struct -> return false
+    if nominal.kind != SemaRegistrationNominalKind.Struct { return false }
     if sema_registration_nominal_source_item(nominal.source) == .Val(.Struct(definition)) {
         return definition.layout == (Val(StructLayout.Columnar))
     }
@@ -1458,11 +1458,11 @@ sema_stmt_unknown_loop_label: fn(scopes: SemaScopeTable, name: String, span: Spa
     ^choices: [String]{}
     ^seen: [String]{}
     loop label in scopes.loop_labels {
-        if seen.contains(label.name) -> skip
+        if seen.contains(label.name) { skip }
         seen.push(label.name)
         choices.push("`break({label.name})` or `skip({label.name})`")
     }
     ^fix: "label an enclosing loop with `name: loop {{ … }}` first"
-    if choices.len() > 0 -> fix = "use a label in scope: {choices.join(", ")}"
+    if choices.len() > 0 { fix = "use a label in scope: {choices.join(", ")}" }
     sema_error("E0987", span, "no loop labeled `{name}` is in scope", "a named `break`/`skip` must name an enclosing `name: loop`", fix)
 }

@@ -45,13 +45,13 @@ lsp_import_doc_slot: fn(view: LSPView) -> Int? Never! {
 // The name an unresolved-name report (E0102 for a call, E0107 for a value)
 // covers in the document.
 lsp_import_unresolved_name: fn(text: String, diagnostic: Diagnostic) -> String? Never! {
-    if diagnostic.code != "E0102" && diagnostic.code != "E0107" -> return None
+    if diagnostic.code != "E0102" && diagnostic.code != "E0107" { return None }
     span: diagnostic.span ?? return None
     bytes: text.bytes()
-    if span.start < 0 || span.end > bytes.len() || span.start >= span.end -> return None
-    if bytes[span.start] >= 48 && bytes[span.start] <= 57 -> return None
+    if span.start < 0 || span.end > bytes.len() || span.start >= span.end { return None }
+    if bytes[span.start] >= 48 && bytes[span.start] <= 57 { return None }
     loop at in span.start..<span.end {
-        if !lsp_import_word_byte(bytes[at]) -> return None
+        if !lsp_import_word_byte(bytes[at]) { return None }
     }
     Val(foundation_byte_text(bytes, span.start, span.end))
 }
@@ -95,10 +95,10 @@ lsp_import_actions: fn(view: LSPView, diagnostic: Diagnostic) -> [LSPImportActio
 // member (`Shape.area`) is reached through its owner and is never offered.
 lsp_import_candidates: fn(ledger: NameLedger, modules: [JetDriverDocModule], from: Int, imports: [ImportDecl], name: String) -> [LSPImportCandidate] Never! {
     ^found: [LSPImportCandidate]{}
-    if from < 0 || from >= ledger.facts.modules.len() -> return found
+    if from < 0 || from >= ledger.facts.modules.len() { return found }
     loop index in (ledger.declaration_names.get(name) ?? [Int]{}) {
         row: ledger.facts.declarations[index]
-        if row.name != name -> skip
+        if row.name != name { skip }
         identity: "{ledger.facts.modules[row.module_index].alias}.{name}"
         if lsp_import_offered(found, ledger, from, row.module_index, name, identity) {
             found.push(LSPImportCandidate{module_index: row.module_index, identity: identity, binding: lsp_import_module_binding(ledger, from, imports, row.module_index)})
@@ -106,7 +106,7 @@ lsp_import_candidates: fn(ledger: NameLedger, modules: [JetDriverDocModule], fro
     }
     loop index in (ledger.alias_names.get(name) ?? [Int]{}) {
         alias: ledger.facts.aliases[index]
-        if alias.name != name -> skip
+        if alias.name != name { skip }
         identity: lsp_import_reexport_identity(ledger, modules, alias.module_index, name, alias.target, alias.target_module) ?? skip
         if lsp_import_offered(found, ledger, from, alias.module_index, name, identity) {
             found.push(LSPImportCandidate{module_index: alias.module_index, identity: identity, binding: lsp_import_module_binding(ledger, from, imports, alias.module_index)})
@@ -133,9 +133,9 @@ lsp_import_offered: fn(found: [LSPImportCandidate], ledger: NameLedger, from: In
     if name.starts_with("__") || module_row.alias == "" || module_row.alias.starts_with("__") {
         return false
     }
-    if !name_ledger_visible(ledger, from, module_index, name) -> return false
+    if !name_ledger_visible(ledger, from, module_index, name) { return false }
     loop seen in found {
-        if seen.module_index == module_index && seen.identity == identity -> return false
+        if seen.module_index == module_index && seen.identity == identity { return false }
     }
     true
 }
@@ -144,9 +144,9 @@ lsp_import_offered: fn(found: [LSPImportCandidate], ledger: NameLedger, from: In
 // `module_index`.
 lsp_import_module_binding: fn(ledger: NameLedger, from: Int, imports: [ImportDecl], module_index: Int) -> Int? Never! {
     loop (index, import) in imports {
-        if !lsp_import_plain(import) || import.kind == .Unqualified(_, _, _, _, _) -> skip
+        if !lsp_import_plain(import) || import.kind == .Unqualified(_, _, _, _, _) { skip }
         alias: name_ledger_alias(ledger, from, import.alias) ?? skip
-        if alias.target_module == .Val(target) && target == module_index -> return Val(index)
+        if alias.target_module == .Val(target) && target == module_index { return Val(index) }
     }
     None
 }
@@ -157,12 +157,12 @@ lsp_import_module_binding: fn(ledger: NameLedger, from: Int, imports: [ImportDec
 // that module.
 lsp_import_reexport_identity: fn(ledger: NameLedger, modules: [JetDriverDocModule], module_index: Int, name: String, target: String, target_module: Int?) -> String? Never! {
     owner: target_module ?? return None
-    if owner < 0 || owner >= ledger.facts.modules.len() -> return None
-    if target.contains(".") -> return lsp_import_declared(ledger, owner, name_facts_leaf(target))
+    if owner < 0 || owner >= ledger.facts.modules.len() { return None }
+    if target.contains(".") { return lsp_import_declared(ledger, owner, name_facts_leaf(target)) }
     loop doc_module in modules {
-        if doc_module.name_module_index != module_index -> skip
+        if doc_module.name_module_index != module_index { skip }
         loop import in doc_module.imports {
-            if import.alias != name -> skip
+            if import.alias != name { skip }
             if import.kind == {
                 .Unqualified(_, _, items, _, _) -> {
                     if items.len() == 1 {
@@ -203,34 +203,34 @@ lsp_import_row_edit: fn(text: String, imports: [ImportDecl], module_alias: Strin
     bytes: text.bytes()
     ^last: -1
     loop (index, import) in imports {
-        if !lsp_import_plain(import) -> skip
+        if !lsp_import_plain(import) { skip }
         if import.kind == .Unqualified(written, _, items, _, _) && written == module_alias && items.len() > 0 && import.span.end <= bytes.len() && bytes[import.span.end - 1] == 93 {
             return TextEdit{span: Span{start: import.span.end - 1, end: import.span.end - 1}, new_text: ", {name}"}
         }
-        if last < 0 || import.span.start > imports[last].span.start -> last = index
+        if last < 0 || import.span.start > imports[last].span.start { last = index }
     }
     row: "{module_alias}.[{name}]"
-    if last < 0 -> return TextEdit{span: Span{start: 0, end: 0}, new_text: "use {row}\n"}
+    if last < 0 { return TextEdit{span: Span{start: 0, end: 0}, new_text: "use {row}\n"} }
     span: imports[last].span
     if lsp_import_starts_use(bytes, span.start) {
         return TextEdit{span: span, new_text: "use {{\n    {lsp_import_written(bytes, span)}\n    {row}\n}}"}
     }
     ^line: span.start
-    loop line > 0 && bytes[line - 1] != 10 -> line -= 1
+    loop line > 0 && bytes[line - 1] != 10 { line -= 1 }
     indent: foundation_byte_text(bytes, line, span.start)
     if indent.trim() == "" && indent.count_bytes() > 0 {
         return TextEdit{span: Span{start: span.end, end: span.end}, new_text: "\n{indent}{row}"}
     }
     ^end: span.end
-    loop end < bytes.len() && bytes[end] != 10 -> end += 1
+    loop end < bytes.len() && bytes[end] != 10 { end += 1 }
     TextEdit{span: Span{start: end, end: end}, new_text: "\nuse {row}"}
 }
 
 // Whether the `use` keyword starts at `at`.
 lsp_import_starts_use: fn(bytes: [U8], at: Int) -> Bool Never! {
-    if at < 0 || at + 3 >= bytes.len() -> return false
-    if at > 0 && lsp_import_word_byte(bytes[at - 1]) -> return false
-    if bytes[at] != 117 || bytes[at + 1] != 115 || bytes[at + 2] != 101 -> return false
+    if at < 0 || at + 3 >= bytes.len() { return false }
+    if at > 0 && lsp_import_word_byte(bytes[at - 1]) { return false }
+    if bytes[at] != 117 || bytes[at + 1] != 115 || bytes[at + 2] != 101 { return false }
     after: bytes[at + 3]
     after == 32 || after == 9 || after == 10 || after == 13 || after == 123
 }
@@ -240,7 +240,7 @@ lsp_import_written: fn(bytes: [U8], span: Span) -> String Never! {
     ^start: span.start
     if lsp_import_starts_use(bytes, start) {
         start += 3
-        loop start < span.end && (bytes[start] == 32 || bytes[start] == 9) -> start += 1
+        loop start < span.end && (bytes[start] == 32 || bytes[start] == 9) { start += 1 }
     }
     foundation_byte_text(bytes, start, span.end)
 }
@@ -270,7 +270,7 @@ lsp_import_ahead: fn(bytes: [U8], at: Int) -> Int Never! {
 lsp_import_statements: fn(bytes: [U8], imports: [ImportDecl]) -> [LSPImportStatement] Never! {
     ^order: [Int]{}
     loop (index, import) in imports {
-        if lsp_import_plain(import) -> order.push(index)
+        if lsp_import_plain(import) { order.push(index) }
     }
     order.sort_by(fn(a: Int, b: Int) { imports[a].span.start <=> imports[b].span.start })
     ^statements: [LSPImportStatement]{}
@@ -283,25 +283,25 @@ lsp_import_statements: fn(bytes: [U8], imports: [ImportDecl]) -> [LSPImportState
             skip
         }
         open: lsp_import_back(bytes, first.start)
-        if open < 0 || bytes[open] != 123 -> skip
+        if open < 0 || bytes[open] != 123 { skip }
         keyword: lsp_import_back(bytes, open)
-        if !lsp_import_starts_use(bytes, keyword - 2) -> skip
+        if !lsp_import_starts_use(bytes, keyword - 2) { skip }
         ^rows: [Int]{order[at - 1]}
         ^cursor: first.end
         ^end: -1
         loop {
             ahead: lsp_import_ahead(bytes, cursor)
-            if ahead >= bytes.len() -> break
+            if ahead >= bytes.len() { break }
             if bytes[ahead] == 125 {
                 end = ahead + 1
                 break
             }
-            if at >= order.len() || imports[order[at]].span.start != ahead -> break
+            if at >= order.len() || imports[order[at]].span.start != ahead { break }
             rows.push(order[at])
             cursor = imports[order[at]].span.end
             at += 1
         }
-        if end >= 0 -> statements.push(LSPImportStatement{start: keyword - 2, end: end, rows: rows})
+        if end >= 0 { statements.push(LSPImportStatement{start: keyword - 2, end: end, rows: rows}) }
     }
     statements
 }
@@ -309,7 +309,7 @@ lsp_import_statements: fn(bytes: [U8], imports: [ImportDecl]) -> [LSPImportState
 // Whether a span the check reports unused (L0103) lies inside `span`.
 lsp_import_reported: fn(diagnostics: [Diagnostic], span: Span) -> Bool Never! {
     loop diagnostic in diagnostics {
-        if diagnostic.code != "L0103" -> skip
+        if diagnostic.code != "L0103" { skip }
         if diagnostic.span == .Val(reported) && reported.start >= span.start && reported.end <= span.end {
             return true
         }
@@ -326,19 +326,19 @@ lsp_import_kept_row: fn(bytes: [U8], imports: [ImportDecl], index: Int, diagnost
         ^members: ""
         ^kept: 0
         loop (at, item) in items {
-            item_span: if at < import.item_spans.len() -> import.item_spans[at] else -> import.span
-            local_span: if at < import.local_spans.len() -> import.local_spans[at] else -> item_span
+            item_span: if at < import.item_spans.len() { import.item_spans[at] } else { import.span }
+            local_span: if at < import.local_spans.len() { import.local_spans[at] } else { item_span }
             if lsp_import_reported(diagnostics, item_span) || lsp_import_reported(diagnostics, local_span) {
                 skip
             }
-            members += if kept == 0 -> item.original else -> ", {item.original}"
+            members += if kept == 0 { item.original } else { ", {item.original}" }
             kept += 1
         }
-        if kept == 0 -> return None
-        if kept == items.len() -> return Val(lsp_import_written(bytes, import.span))
+        if kept == 0 { return None }
+        if kept == items.len() { return Val(lsp_import_written(bytes, import.span)) }
         return Val("{module_alias}.[{members}]")
     }
-    if lsp_import_reported(diagnostics, import.span) && !needed.contains(index) -> return None
+    if lsp_import_reported(diagnostics, import.span) && !needed.contains(index) { return None }
     Val(lsp_import_written(bytes, import.span))
 }
 
@@ -350,16 +350,16 @@ lsp_organize_imports_edits: fn(view: LSPView, diagnostics: [Diagnostic]) -> [Tex
     ^edits: [TextEdit]{}
     ^reports: false
     loop diagnostic in diagnostics {
-        if diagnostic.code == "L0103" && diagnostic.span != None -> reports = true
+        if diagnostic.code == "L0103" && diagnostic.span != None { reports = true }
     }
-    if !reports -> return edits
+    if !reports { return edits }
     slot: lsp_import_doc_slot(view) ?? return edits
     ^needed: [Int]{}
     loop diagnostic in diagnostics {
         candidates: lsp_import_unresolved(view, slot, diagnostic) ?? skip
         loop candidate in candidates {
             binding: candidate.binding ?? skip
-            if !needed.contains(binding) -> needed.push(binding)
+            if !needed.contains(binding) { needed.push(binding) }
         }
     }
     bytes: view.doc.text.bytes()
@@ -376,7 +376,7 @@ lsp_organize_imports_edits: fn(view: LSPView, diagnostics: [Diagnostic]) -> [Tex
             kept.len() == 1 -> "use {kept[0]}"
             else -> "use {{\n    {kept.join("\n    ")}\n}}"
         }
-        if written == foundation_byte_text(bytes, statement.start, statement.end) -> skip
+        if written == foundation_byte_text(bytes, statement.start, statement.end) { skip }
         ^end: statement.end
         if kept.len() == 0 {
             ^breaks: 0

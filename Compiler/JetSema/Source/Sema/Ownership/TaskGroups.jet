@@ -136,7 +136,7 @@ sema_taskgroup_state_init: fn() -> SemaTaskGroupState Never! {
 sema_taskgroup_state_snapshot: fn(source: SemaTaskGroupState) -> SemaTaskGroupState Never! {
     ^stack: [SemaTaskGroupFrame]{}
     loop frame in source.stack {
-        pending: loop spawn in frame.pending -> SemaTaskGroupPendingSpawn{binding: spawn.binding, span: spawn.span}
+        pending: [loop spawn in frame.pending { SemaTaskGroupPendingSpawn{binding: spawn.binding, span: spawn.span} }]
         ^borrows: [SemaTaskGroupBorrow]{}
         loop borrow in frame.borrows {
             borrows.push(
@@ -159,8 +159,8 @@ sema_taskgroup_state_snapshot: fn(source: SemaTaskGroupState) -> SemaTaskGroupSt
             },
         )
     }
-    effects: loop time_effect in source.time_effects -> time_effect.copy()
-    global_accesses: loop item in source.global_accesses -> SemaTaskGroupGlobalAccess{symbol_id: item.symbol_id, module_identity: item.module_identity, name: item.name, place: sema_ownership_place_snapshot(item.place), span: item.span, access: item.access}
+    effects: [loop time_effect in source.time_effects { time_effect.copy() }]
+    global_accesses: [loop item in source.global_accesses { SemaTaskGroupGlobalAccess{symbol_id: item.symbol_id, module_identity: item.module_identity, name: item.name, place: sema_ownership_place_snapshot(item.place), span: item.span, access: item.access} }]
     SemaTaskGroupState{
         stack: stack,
         in_spawn: source.in_spawn,
@@ -192,14 +192,14 @@ sema_taskgroup_frame: fn(name: String, origin: SemaTaskGroupOrigin, handle_span:
 sema_taskgroup_stack_index: fn(state: SemaTaskGroupState, name: String) -> Int? {
     ^index: state.stack.len() - 1
     loop index >= 0 {
-        if state.stack[index].name == name -> return Val(index)
+        if state.stack[index].name == name { return Val(index) }
         index -= 1
     }
     None
 }
 
 sema_taskgroup_active_index: fn(state: SemaTaskGroupState) -> Int? {
-    if state.stack.len() == 0 -> return None
+    if state.stack.len() == 0 { return None }
     Val(state.stack.len() - 1)
 }
 
@@ -211,7 +211,7 @@ sema_taskgroup_active_lexical_name: fn(state: SemaTaskGroupState) -> String? {
     ^index: state.stack.len() - 1
     loop index >= 0 {
         frame: state.stack[index]
-        if frame.origin == SemaTaskGroupOrigin.Lexical -> return Val(frame.name)
+        if frame.origin == SemaTaskGroupOrigin.Lexical { return Val(frame.name) }
         index -= 1
     }
     None
@@ -222,7 +222,7 @@ sema_taskgroup_active_lexical_name: fn(state: SemaTaskGroupState) -> String? {
 // failure E1103.
 sema_taskgroup_note_detach_problem: fn(context: ^SemaCheckContext, view_borrow: Bool) Never! {
     ^binding: context.taskgroups.binding_name
-    if binding == None -> binding = context.taskgroups.spawn_binding
+    if binding == None { binding = context.taskgroups.spawn_binding }
     name: binding ?? return
     if view_borrow {
         if !context.taskgroups.detach_view_tasks.contains(name) {
@@ -244,7 +244,7 @@ sema_taskgroup_push_parameter: fn(context: ^SemaCheckContext, name: String) Neve
 // joined before the block that spawned them goes on, so the child may borrow
 // the places it reads instead of taking them.
 sema_taskgroup_scoped_spawn: fn(context: SemaCheckContext) -> Bool Never! {
-    if context.taskgroups.combinator_branch -> return true
+    if context.taskgroups.combinator_branch { return true }
     count: context.taskgroups.stack.len()
     count > 0 && context.taskgroups.stack[count - 1].origin == SemaTaskGroupOrigin.Lexical
 }
@@ -290,7 +290,7 @@ sema_taskgroup_register_spawn: fn(context: ^SemaCheckContext, group_name: String
 sema_taskgroup_expression_moved: fn(check: SemaBodyCheck, expression: Expr) -> Bool {
     places: sema_ownership_places_from_expr_in_state(expression, check.scopes, check.state)
     loop place in places {
-        if sema_ownership_place_moved(check.state, place) != None -> return true
+        if sema_ownership_place_moved(check.state, place) != None { return true }
     }
     false
 }
@@ -317,7 +317,7 @@ sema_taskgroup_mark_spawns_owned: fn(check: ^SemaBodyCheck, origin: SemaTaskGrou
         }
         else -> {
             loop frame in check.context.taskgroups.stack {
-                if frame.origin == SemaTaskGroupOrigin.Parameter -> frames.push(frame.copy())
+                if frame.origin == SemaTaskGroupOrigin.Parameter { frames.push(frame.copy()) }
             }
         }
     }
@@ -380,7 +380,7 @@ sema_taskgroup_check_statement: fn(name: String, name_span: Span, args: TaskGrou
         }
     }
     if args.stack == .Val(expression) {
-        if !sema_taskgroup_check_stack_literal(expression, ^check) -> valid = false
+        if !sema_taskgroup_check_stack_literal(expression, ^check) { valid = false }
         checked: sema_check_expression(expression, None, ^check)
         if checked == {
             .Val(value) -> {
@@ -408,16 +408,16 @@ sema_taskgroup_check_statement: fn(name: String, name_span: Span, args: TaskGrou
         else -> {
             sema_ownership_declare_binding(^check.state, symbol, false)
             group_ref: sema_check_expression(Expr.Ident{name: name, span: name_span, id: AST_NODE_GENERATED}, Val(Type.Named{name: "Group"}), ^check)
-            if group_ref == None -> valid = false
+            if group_ref == None { valid = false }
         }
     }
     check.context.taskgroups.stack.push(sema_taskgroup_frame(name, SemaTaskGroupOrigin.Lexical, name_span))
     nested: sema_check_statements(body, return_type, ^check, loop_depth)
     sema_taskgroup_mark_spawns_owned(^check, SemaTaskGroupOrigin.Lexical)
-    if check.context.taskgroups.stack.len() > 0 -> ^_: check.context.taskgroups.stack.pop()
+    if check.context.taskgroups.stack.len() > 0 { ^_: check.context.taskgroups.stack.pop() }
     sema_taskgroup_publish_loans(check.context, ^check.state)
     sema_single_use_leave_scope(^check)
-    if !nested.complete || !valid -> return None
+    if !nested.complete || !valid { return None }
     group_local: checked_symbol_local(name, name_span, id, Type.Named{name: "Group"})
     TStmt.TaskGroup{group: group_local, args: TTaskGroupArgs{limit: checked_limit, stack: checked_stack}, body: nested.value, span: span}
 }
@@ -427,9 +427,9 @@ sema_taskgroup_check_statement: fn(name: String, name_span: Span, args: TaskGrou
 // emitting code that cannot run.
 sema_taskgroup_web_refused: fn(span: Span, check: ^SemaBodyCheck) -> Bool {
     // Snapshot: target machine selection lives on the full program graph, so a lone Snapshot program has none.
-    if check.program.registration_graph.mode == .Snapshot -> return false
+    if check.program.registration_graph.mode == .Snapshot { return false }
     machine: check.program.registration_graph.target_machine
-    if machine.name != "wasm.browser" -> return false
+    if machine.name != "wasm.browser" { return false }
     check.diagnostics.push(sema_error("E-WEB-UNSUPPORTED", span, "the web target `{machine.name}` cannot run a task group", "the browser host runs the program on one JavaScript thread, so a group's children have no thread of their own to run on", "do this work without `task.group` on the web, or build it for a native target"))
     true
 }
@@ -439,7 +439,7 @@ sema_taskgroup_web_refused: fn(span: Span, check: ^SemaBodyCheck) -> Bool {
 // only known when the group opens is capped by the runtime instead.
 sema_taskgroup_check_stack_literal: fn(expression: Expr, check: ^SemaBodyCheck) -> Bool {
     bytes: sema_expr_lint_int_constant(expression, check.scopes) ?? return true
-    if bytes >= 1 && bytes <= SEMA_TASKGROUP_STACK_MAXIMUM -> return true
+    if bytes >= 1 && bytes <= SEMA_TASKGROUP_STACK_MAXIMUM { return true }
     check.diagnostics.push(sema_error("E0112", expr_span(expression), "a task-group stack of {bytes} bytes is outside what this target supplies", "a native task stack is 1 byte to 8 GiB (8589934592 bytes)", "ask for 1 to 8589934592 bytes, e.g. `stack: 256 * 1024 * 1024`"))
     false
 }
@@ -452,7 +452,7 @@ sema_taskgroup_in_group_body: fn(context: SemaCheckContext) -> Bool Never! {
 
 sema_taskgroup_contains_name: fn(names: [String], name: String) -> Bool Never! {
     loop existing in names {
-        if existing == name -> return true
+        if existing == name { return true }
     }
     false
 }
@@ -464,7 +464,7 @@ sema_taskgroup_failure_result: fn(ok: Type) -> Type Never! {
 sema_taskgroup_task_element: fn(ty: Type) -> Type? {
     if ty == {
         .Apply(name, args) -> {
-            if name == "Task" && args.len() == 1 -> return Val(args[0])
+            if name == "Task" && args.len() == 1 { return Val(args[0]) }
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
@@ -474,13 +474,13 @@ sema_taskgroup_task_element: fn(ty: Type) -> Type? {
 sema_taskgroup_check_discarded_arguments: fn(args: [CallArg], check: ^SemaBodyCheck) Never! {
     saved_binding: check.context.taskgroups.binding_name
     check.context.taskgroups.binding_name = None
-    loop argument in args -> ^_: sema_check_expression(argument.expr, None, ^check)
+    loop argument in args { ^_: sema_check_expression(argument.expr, None, ^check) }
     check.context.taskgroups.binding_name = saved_binding
 }
 
 sema_taskgroup_check_arity: fn(args: [CallArg], expected: Int, label: String, span: Span, check: ^SemaBodyCheck) -> Bool {
-    if args.len() == expected -> return true
-    check.diagnostics.push(sema_error("E0104", span, "`{label}` takes {expected} argument{if expected == 1 -> "" else -> "s"}, got {args.len()}", "the task surface has a fixed callable/result contract", "pass exactly {expected} argument{if expected == 1 -> "" else -> "s"}"))
+    if args.len() == expected { return true }
+    check.diagnostics.push(sema_error("E0104", span, "`{label}` takes {expected} argument{if expected == 1 { "" } else { "s" }}, got {args.len()}", "the task surface has a fixed callable/result contract", "pass exactly {expected} argument{if expected == 1 { "" } else { "s" }}"))
     sema_taskgroup_check_discarded_arguments(args, ^check)
     false
 }
@@ -495,7 +495,7 @@ sema_taskgroup_callable_effects: fn(signature: Type) -> TEffectFacts Never! {
     }
     if effect_row == .Val(entries) {
         loop entry in entries {
-            if !sema_taskgroup_contains_name(direct, entry.name) -> direct.push(entry.name)
+            if !sema_taskgroup_contains_name(direct, entry.name) { direct.push(entry.name) }
             spans.push(TEffectSpan{name: entry.name, span: entry.span})
         }
     }
@@ -609,7 +609,7 @@ sema_taskgroup_check_lambda_captures: fn(lambda: ^TLambda, span: Span, environme
         ^walked: [String]{}
         if !sema_taskgroup_contains_name(lambda.capture_facts.moved, capture.source) && sema_taskgroup_holds_atomic(capture.ty, environment, program, ^walked) {
             admitted: sema_taskgroup_admit_cell_borrow(capture, span, scopes, ^state, ^context, ^diagnostics)
-            if admitted == (Val(false)) -> skip
+            if admitted == (Val(false)) { skip }
             if admitted == None {
                 diagnostics.push(sema_error("E1102", span, "`{capture.source}` cannot be shared into this task: it holds an Atomic cell that does not live long enough", "the task holds the cell by address, and a task outside a `task.group` can outlive the block that owns the cell", "spawn the task in a `task.group` the cell outlives, give the cell to the task with `task ^^{capture.source}`, or share it with `Shared{{…}}`"))
                 skip
@@ -657,11 +657,11 @@ sema_taskgroup_check_lambda_captures: fn(lambda: ^TLambda, span: Span, environme
         }
         // A scoped `task.group` borrow is admitted, but a detached task could
         // outlive it.
-        if borrowed == (Val(true)) -> sema_taskgroup_note_detach_problem(^context, true)
-        if borrowed == (Val(false)) || (borrowed == (Val(true)) && !left) -> skip
+        if borrowed == (Val(true)) { sema_taskgroup_note_detach_problem(^context, true) }
+        if borrowed == (Val(false)) || (borrowed == (Val(true)) && !left) { skip }
         // What the child has no copy of crosses as the value it would
         // otherwise take, borrowed or not.
-        if left -> taken = true
+        if left { taken = true }
         problem: sema_ownership_crossing_problem_for_name(capture.source, capture.ty, SemaSendCrossing.TaskCapture, taken, environment, program, scopes, state, context)
         if problem == .Val(value) {
             sema_taskgroup_note_detach_problem(^context, value.kind == SemaSendProblemKind.ViewBorrow)
@@ -691,7 +691,7 @@ sema_taskgroup_window_owner: fn(lambda: TLambda, owner: String, state: SemaOwner
             skip
         }
         loop capture in lambda.captures {
-            if capture.source == view.carrier -> return true
+            if capture.source == view.carrier { return true }
         }
     }
     false
@@ -712,7 +712,7 @@ sema_taskgroup_shared_capture: fn(ty: Type) -> Bool Never! {
 sema_taskgroup_view_element: fn(ty: Type) -> Type? Never! {
     if ty == .Apply(name, args) {
         // copy: the element is a payload of read parameter `ty`; the Val carrier owns this one
-        if (name == "View" || name == "ViewMut") && args.len() == 1 -> return Val(args[0].copy())
+        if (name == "View" || name == "ViewMut") && args.len() == 1 { return Val(args[0].copy()) }
     }
     None
 }
@@ -720,13 +720,13 @@ sema_taskgroup_view_element: fn(ty: Type) -> Type? Never! {
 // `left`: the lambda check left this capture to the spawn (it has no copy
 // of it), so the child borrows the owner's place whatever binds it.
 sema_taskgroup_admit_capture_borrow: fn(capture: TCapture, facts: TCaptureFacts, left: Bool, span: Span, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> Bool? {
-    if !sema_taskgroup_scoped_spawn(context) -> return None
+    if !sema_taskgroup_scoped_spawn(context) { return None }
     name: capture.source
     expression: Expr.Ident{name: name, span: span, id: AST_NODE_GENERATED}
     shared_handle: sema_expr_unwrap_tag(capture.ty) == .Shared(_)
     ^place: SemaOwnershipPlace?{None}
     ^window: false
-    ^access: if sema_taskgroup_contains_name(facts.mutable, name) -> AccessConvention.Write else -> AccessConvention.Read
+    ^access: if sema_taskgroup_contains_name(facts.mutable, name) { AccessConvention.Write } else { AccessConvention.Read }
     symbol: capture.local.symbol_id ?? return None
     loop binding_index in 0..<scopes.bindings.len() {
         if scopes.bindings[binding_index].symbol.id == symbol && scopes.bindings[binding_index].symbol.name == name {
@@ -749,17 +749,17 @@ sema_taskgroup_admit_capture_borrow: fn(capture: TCapture, facts: TCaptureFacts,
         lent_parameter: binding.symbol.kind == SymbolKind.Parameter && (binding.access == AccessConvention.Read || binding.access == AccessConvention.Write)
         if left || lent_parameter {
             places: sema_ownership_places_from_expr_in_state(expression, scopes, state)
-            if places.len() > 0 -> place = Val(places[0])
-            if binding.access == AccessConvention.Write -> access = AccessConvention.Write
+            if places.len() > 0 { place = Val(places[0]) }
+            if binding.access == AccessConvention.Write { access = AccessConvention.Write }
             // A zero-refcount `Shared<T>` borrow holds an uncounted pointer to
             // the owner's handle, so it pins the owner binding against opener
             // reassignment or move (E1101) while allowing concurrent reads and
             // interior mutex edits across siblings.
-            if shared_handle && access == AccessConvention.Read -> window = true
+            if shared_handle && access == AccessConvention.Read { window = true }
         }
     }
-    if shared_handle && access == AccessConvention.Write -> return None
-    if place == None -> return None
+    if shared_handle && access == AccessConvention.Write { return None }
+    if place == None { return None }
     admitted: sema_taskgroup_admit_scoped_borrow(^context, name, place ?? SemaOwnershipPlace{root: name, root_id: symbol_none(), root_span: span, projections: [String]{}, typed_projections: [SemaOwnershipProjection]{}}, access, window, span, scopes, ^diagnostics)
     sema_taskgroup_publish_loans(context, ^state)
     admitted
@@ -784,7 +784,7 @@ sema_taskgroup_take_capture: fn(lambda: ^TLambda, capture: TCapture, span: Span,
 // inside it.
 sema_taskgroup_admit_cell_borrow: fn(capture: TCapture, span: Span, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> Bool? {
     places: sema_ownership_places_from_expr_in_state(Expr.Ident{name: capture.source, span: span, id: AST_NODE_GENERATED}, scopes, state)
-    if places.len() == 0 -> return None
+    if places.len() == 0 { return None }
     admitted: sema_taskgroup_admit_scoped_borrow(^context, capture.source, places[0], AccessConvention.Read, false, span, scopes, ^diagnostics)
     sema_taskgroup_publish_loans(context, ^state)
     admitted
@@ -797,11 +797,11 @@ sema_taskgroup_admit_cell_borrow: fn(capture: TCapture, span: Span, scopes: Sema
 // struct's key is pushed for its fields' walk and popped after it.
 sema_taskgroup_holds_atomic: fn(ty: Type, environment: SemaScopeEnvironment, program: SemaProgramTables, active: ^[String]) -> Bool Never! {
     if ty == .Apply(name, _) {
-        if atomic_carrier_named(name) -> return true
+        if atomic_carrier_named(name) { return true }
     }
     if ty == .Tuple(fields) {
         loop field in fields {
-            if sema_taskgroup_holds_atomic(field.ty, environment, program, ^active) -> return true
+            if sema_taskgroup_holds_atomic(field.ty, environment, program, ^active) { return true }
         }
         return false
     }
@@ -811,8 +811,8 @@ sema_taskgroup_holds_atomic: fn(ty: Type, environment: SemaScopeEnvironment, pro
     if nominal.kind != SemaRegistrationNominalKind.Struct || active.contains(nominal.identity_key) {
         return false
     }
-    type_args: if ty == .Apply(_, args) -> args else -> [Type]{}
-    if nominal.generic_params.len() != type_args.len() -> return false
+    type_args: if ty == .Apply(_, args) { args } else { [Type]{} }
+    if nominal.generic_params.len() != type_args.len() { return false }
     bindings: sema_inference_bindings_for_type_args(sema_inference_registration_params(nominal.generic_params), type_args)
     active.push(nominal.identity_key)
     ^found: false
@@ -843,10 +843,10 @@ sema_taskgroup_admit_scoped_borrow: fn(context: ^SemaCheckContext, name: String,
                 break
             }
         }
-        if conflict_name != None -> break
+        if conflict_name != None { break }
     }
     if conflict_name == .Val(other) {
-        what: if other == name -> "`{name}` is already lent to another task" else -> "`{name}` and `{other}` can reach the same place at the same time"
+        what: if other == name { "`{name}` is already lent to another task" } else { "`{name}` and `{other}` can reach the same place at the same time" }
         diagnostics.push(sema_error("E1101", span, what, "children of a task group run concurrently, so overlapping places cannot include a write borrow", "give the task owned data, freeze it, use `Shared{{…}}`, or borrow provably separate fields"))
         return Val(false)
     }
@@ -859,7 +859,7 @@ sema_taskgroup_admit_scoped_borrow: fn(context: ^SemaCheckContext, name: String,
 // combinator joins every branch before it returns. A write loan isn't (None),
 // since its sibling branches run beside it.
 sema_taskgroup_admit_combinator_borrow: fn(context: SemaCheckContext, access: AccessConvention) -> Bool? Never! {
-    if context.taskgroups.combinator_branch && access == AccessConvention.Read -> return Val(true)
+    if context.taskgroups.combinator_branch && access == AccessConvention.Read { return Val(true) }
     None
 }
 
@@ -926,7 +926,7 @@ sema_taskgroup_note_global_access: fn(context: ^SemaCheckContext, symbol: Symbol
 }
 
 sema_taskgroup_check_global_opener_write: fn(check: ^SemaBodyCheck, symbol_id: SymbolID, name: String, span: Span) -> Bool {
-    if check.context.taskgroups.in_spawn || check.state.group_loans.len() == 0 -> return false
+    if check.context.taskgroups.in_spawn || check.state.group_loans.len() == 0 { return false }
     loop held in check.state.group_loans {
         if held.place.root_id == symbol_id {
             check.diagnostics.push(sema_error("E1101", span, "`{name}` cannot be written while `{held.name}` is lent to a task in `{held.group}`", "children of `{held.group}` are running concurrently with this body, so writing `{name}` here would race the child", "write `{name}` after the `{held.group}` block ends, or share it with `Shared{{…}}`"))
@@ -940,14 +940,14 @@ sema_taskgroup_global_type: fn(program: SemaProgramTables, symbol_id: SymbolID, 
     graph: program.registration_graph
     module_index: sema_registration_module_index(graph, module_identity) ?? return None
     loop constant in graph.modules[module_index].constants {
-        if constant.symbol.id == symbol_id -> return constant.symbol.ty
+        if constant.symbol.id == symbol_id { return constant.symbol.ty }
     }
     None
 }
 
 sema_taskgroup_check_global_accesses: fn(check: ^SemaBodyCheck, start: Int, keep_for_outer: Bool) {
     end: check.context.taskgroups.global_accesses.len()
-    if end <= start -> return
+    if end <= start { return }
     ^chosen_indices: [Int]{}
     loop index in start..<end {
         item: check.context.taskgroups.global_accesses[index]
@@ -983,7 +983,7 @@ sema_taskgroup_check_global_accesses: fn(check: ^SemaBodyCheck, start: Int, keep
             sema_taskgroup_note_detach_problem(^check.context, true)
             skip
         }
-        if admitted == Val(false) -> skip
+        if admitted == Val(false) { skip }
         if check.context.taskgroups.combinator_branch {
             check.diagnostics.push(sema_error("E1101", item.span, "`{item.name}` cannot be written inside a concurrent task combinator", "branches of `task.all`, `task.race`, and `task.any` run concurrently, so writing changeable module state `{item.name}` would race sibling branches", "read `{item.name}` only, move the write after the combinator, or share it with `Shared{{…}}`"))
             skip
@@ -991,13 +991,13 @@ sema_taskgroup_check_global_accesses: fn(check: ^SemaBodyCheck, start: Int, keep
         check.diagnostics.push(sema_error("E1102", item.span, "`{item.name}` is changeable module state, so a task that can outlive its starter cannot use it", "this task is started outside a lexical `task.group`, so it may run after its starter returns and race other accesses to `{item.name}`", "spawn the task inside a `task.group`, pass `{item.name}` in by value, or keep shared state in `Shared{{…}}`"))
     }
     if !keep_for_outer {
-        loop check.context.taskgroups.global_accesses.len() > start -> ^_: check.context.taskgroups.global_accesses.pop()
+        loop check.context.taskgroups.global_accesses.len() > start { ^_: check.context.taskgroups.global_accesses.pop() }
     }
 }
 
 sema_taskgroup_check_para_global_accesses: fn(check: ^SemaBodyCheck, start: Int) -> Bool {
     end: check.context.taskgroups.global_accesses.len()
-    if end <= start -> return true
+    if end <= start { return true }
     ^valid: true
     ^chosen_indices: [Int]{}
     loop index in start..<end {
@@ -1035,7 +1035,7 @@ sema_taskgroup_check_para_global_accesses: fn(check: ^SemaBodyCheck, start: Int)
         }
     }
     if !check.context.taskgroups.in_spawn {
-        loop check.context.taskgroups.global_accesses.len() > start -> ^_: check.context.taskgroups.global_accesses.pop()
+        loop check.context.taskgroups.global_accesses.len() > start { ^_: check.context.taskgroups.global_accesses.pop() }
     }
     valid
 }
@@ -1095,20 +1095,20 @@ sema_taskgroup_check_branches: fn(args: [CallArg], span: Span, form: TaskForm, e
                 check.diagnostics.push(sema_error("E0112", expr_span(args[0].expr), "`{method}` needs task branches, not `{type_name(values.ty)}`", "each branch must produce one Task result", "write `{method}([task_a, task_b])` with Task values"))
                 return SemaMethodSpecialCheck{handled: true, value: None}
             }
-            result_ty = Val(if all -> Type.List{element: elem} else -> elem)
+            result_ty = Val(if all { Type.List{element: elem} } else { elem })
         }
         .Tuple(fields) -> {
             if !all {
                 check.diagnostics.push(sema_error("E0112", expr_span(args[0].expr), "`{method}` needs a list of task branches, not a named tuple", "race and any choose one completed task from a list", "write a list of Task values"))
                 return SemaMethodSpecialCheck{handled: true, value: None}
             }
-            result_fields: loop field in fields -> {
+            result_fields: [loop field in fields {
                 result_elem: sema_taskgroup_task_element(field.ty) ?? {
                     check.diagnostics.push(sema_error("E0112", expr_span(args[0].expr), "`{method}` field `{field.name}` is not a Task", "each named branch must produce one Task result", "give every named branch a Task value"))
                     return SemaMethodSpecialCheck{handled: true, value: None}
                 }
                 TypeTupleField{name: field.name, ty: result_elem}
-            }
+            }]
             result_ty = Val(Type.Tuple{fields: result_fields})
         }
         .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
@@ -1157,7 +1157,7 @@ sema_taskgroup_check_spawn: fn(args: [CallArg], span: Span, expected: Type?, che
     ^expected_body: Type?{None}
     if check.context.taskgroups.spawn_body && expected == .Val(expected_ty) {
         ^unwrapped_expected: sema_expr_unwrap_tag(expected_ty)
-        if unwrapped_expected == .Result(ok_ty, _) -> unwrapped_expected = sema_expr_unwrap_tag(ok_ty)
+        if unwrapped_expected == .Result(ok_ty, _) { unwrapped_expected = sema_expr_unwrap_tag(ok_ty) }
         if sema_taskgroup_task_element(unwrapped_expected) == .Val(expected_elem) {
             if sema_expr_unwrap_tag(expected_elem) == .Result(_, _) {
                 expected_body = Val(Type.Fn{params: [Type]{}, ret: Val(expected_elem), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
@@ -1195,7 +1195,7 @@ sema_taskgroup_check_spawn: fn(args: [CallArg], span: Span, expected: Type?, che
     check.context.taskgroups.spawn_binding = saved_spawn_binding
     body: checked_body ?? {
         if !saved_in_spawn {
-            loop check.context.taskgroups.global_accesses.len() > global_access_start -> ^_: check.context.taskgroups.global_accesses.pop()
+            loop check.context.taskgroups.global_accesses.len() > global_access_start { ^_: check.context.taskgroups.global_accesses.pop() }
         }
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
@@ -1250,7 +1250,7 @@ sema_taskgroup_check_spawn: fn(args: [CallArg], span: Span, expected: Type?, che
     ^group: TExpr?{None}
     if sema_taskgroup_spawn_group_index(check.context) != None {
         group = sema_taskgroup_task_group_expr(^check, span)
-        if group == None -> return SemaMethodSpecialCheck{handled: true, value: None}
+        if group == None { return SemaMethodSpecialCheck{handled: true, value: None} }
     }
     task_type: Type.Apply{name: "Task", args: [Type]{task_result_ty}}
     kind: TCoreClosureKind.Spawn{group: group, site: span.start, label: None, executable: lambda}
@@ -1301,17 +1301,32 @@ sema_taskgroup_check_timeout: fn(args: [CallArg], span: Span, expected: Type?, c
     SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
 
-sema_taskgroup_check_group_method: fn(receiver: Expr, receiver_ty: Type, method: String, args: [CallArg], span: Span, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    if receiver_ty != (Type.Named{name: "Group"}) {
+// `g.cancel()` is a group's one method: it cancels every unfinished child
+// of the group, a helper's too, and the group still joins them at its close.
+// Any other method on a `Group` is E0102.
+sema_taskgroup_check_group_method: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    if receiver_value.ty != (Type.Named{name: "Group"}) {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
     if !sema_taskgroup_receiver_ok(receiver, span, ^check) {
         sema_taskgroup_check_discarded_arguments(args, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    message: if method == "select" -> "`Group` has no method `select`" else -> "`Group` has no method `{method}`"
-    why: if method == "select" -> "readiness waits are subjectless `if` tables on plain endpoints" else -> "task groups use the `task` surface; Group values do not own readiness waits"
-    fix: if method == "select" -> "write a subjectless readiness table" else -> "write `task work()`, `task.all(…)`, or a subjectless readiness table"
+    if method == "cancel" && args.len() == 0 {
+        if !sema_ownership_check_call_receiver(^check, receiver, AccessConvention.Read, span) {
+            return SemaMethodSpecialCheck{handled: true, value: None}
+        }
+        unit: Type.Named{name: "Unit"}
+        value: sema_tree_node(unit, TExprKind.HandleMethod{receiver: receiver_value, operation: BodyHandleOp.TaskCancel, args: [TExpr]{}}, span)
+        checked: sema_expression_call_expected(value, expected, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        if !sema_handle_effect_fact(^check, "Group.cancel", span, unit, "") {
+            return SemaMethodSpecialCheck{handled: true, value: None}
+        }
+        return SemaMethodSpecialCheck{handled: true, value: Val(checked)}
+    }
+    message: if method == "select" { "`Group` has no method `select`" } else { "`Group` has no method `{method}`" }
+    why: if method == "select" { "readiness waits are subjectless `if` tables on plain endpoints" } else { "task groups use the `task` surface; Group values do not own readiness waits" }
+    fix: if method == "select" { "write a subjectless readiness table" } else { "write `task work()`, `task.all(…)`, or a subjectless readiness table" }
     check.diagnostics.push(sema_error("E0102", span, message, why, fix))
     sema_taskgroup_check_discarded_arguments(args, ^check)
     SemaMethodSpecialCheck{handled: true, value: None}
@@ -1319,7 +1334,7 @@ sema_taskgroup_check_group_method: fn(receiver: Expr, receiver_ty: Type, method:
 
 sema_taskgroup_task_payload: fn(ty: Type) -> Type? {
     if ty == {
-        .Apply(name, args) -> if name == "Task" && args.len() == 1 -> Val(args[0]) else -> None
+        .Apply(name, args) -> if name == "Task" && args.len() == 1 { Val(args[0]) } else { None }
         .Tagged(_, inner) -> sema_taskgroup_task_payload(inner)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
@@ -1351,11 +1366,11 @@ sema_taskgroup_check_task_method: fn(receiver: Expr, receiver_value: TExpr, meth
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     join: method == "join"
-    result_type: if join -> sema_taskgroup_failure_result(payload) else -> Type.Named{name: "Unit"}
-    operation: if join -> BodyHandleOp.TaskJoin else -> BodyHandleOp.TaskDetach
+    result_type: if join { sema_taskgroup_failure_result(payload) } else { Type.Named{name: "Unit"} }
+    operation: if join { BodyHandleOp.TaskJoin } else { BodyHandleOp.TaskDetach }
     value: sema_tree_node(result_type, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: [TExpr]{}}, span)
     checked: sema_expression_call_expected(value, expected, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    effect_name: if join -> "Time.Wait" else -> ""
+    effect_name: if join { "Time.Wait" } else { "" }
     if !sema_handle_effect_fact(^check, "Task.{method}", span, result_type, effect_name) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
@@ -1421,7 +1436,7 @@ SemaReadinessTable: struct {
 sema_readiness_head: fn(cond: Expr) -> SemaReadinessHead? Never! {
     if cond == {
         .TupleLit(fields, _, _, _) -> {
-            if fields.len() != 1 -> return None
+            if fields.len() != 1 { return None }
             if fields[0].name == parser_select_after_field() {
                 return Val(SemaReadinessHead.After{duration: fields[0].value})
             }
@@ -1436,7 +1451,7 @@ sema_readiness_head: fn(cond: Expr) -> SemaReadinessHead? Never! {
 sema_readiness_is_table: fn(arms: [SwitchArm]) -> Bool Never! {
     ^index: 0
     loop index < arms.len() {
-        if sema_readiness_head(arms[index].cond) != None -> return true
+        if sema_readiness_head(arms[index].cond) != None { return true }
         index += 1
     }
     false
@@ -1448,7 +1463,7 @@ sema_readiness_table_new: fn() -> SemaReadinessTable Never! {
 
 sema_readiness_receiver_payload: fn(ty: Type) -> Type? Never! {
     if ty == {
-        .Apply(name, args) -> if name == "Receiver" && args.len() == 1 -> Val(args[0]) else -> None
+        .Apply(name, args) -> if name == "Receiver" && args.len() == 1 { Val(args[0]) } else { None }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
 }
@@ -1524,7 +1539,7 @@ sema_readiness_result_field: fn(result: TLocal, result_ty: Type, index: Int, ty:
 sema_readiness_tree: fn(table: ^^SemaReadinessTable, branches: ^^[SemaStatementResult], else_result: ^^[TStmt]?, span: Span, context: ^SemaCheckContext) -> TStmt? {
     ^owned_table: table.move()
     ^owned_branches: branches.move()
-    if owned_branches.len() != owned_table.arms.len() -> return None
+    if owned_branches.len() != owned_table.arms.len() { return None }
     element: owned_table.element ?? Type.Named{name: "Unit"}
     builder_ty: Type.Named{name: "__JetReadinessTable"}
     payload_ty: Type.Option{inner: element}
@@ -1558,7 +1573,7 @@ sema_readiness_tree: fn(table: ^^SemaReadinessTable, branches: ^^[SemaStatementR
                 builder = sema_tree_node(builder_ty, TExprKind.SelectAfter{builder: builder.move(), duration: duration, value: None}, span)
             }
         }
-        loop statement in branch.value.move() -> body.push(statement)
+        loop statement in branch.value.move() { body.push(statement) }
         condition: sema_tree_node(Type.Bool, TExprKind.Binary{op: BinOp.Eq, overflow: false, line: 0, lhs: sema_readiness_result_field(result_local, result_ty, 0, Type.Int, span), rhs: sema_tree_node(Type.Int, TExprKind.IntLit{value: selected, width: None}, span)}, span)
         reversed.push(TMixedArm{condition: condition, body: body})
     }

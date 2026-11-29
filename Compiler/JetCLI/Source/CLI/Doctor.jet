@@ -68,17 +68,17 @@ jet_cli_doctor_run: fn(online: Bool, cross_target: String?) -[FS, Env, Exec, Tim
     out.push(jet_cli_doctor_cache_dir("package store", pkg_source_store_dir()))
     out.push(jet_cli_doctor_check_path())
     out.push(jet_cli_doctor_check_lsp())
-    if online -> out.push(jet_cli_doctor_check_registry()) else {
+    if online { out.push(jet_cli_doctor_check_registry()) } else {
         out.push(jet_cli_doctor_note("registry", "registry", "skipped (offline; pass --online to check)"))
     }
-    loop check in jet_cli_doctor_check_ffi() -> out.push(check)
-    if cross_target == .Val(name) -> out.push(jet_cli_doctor_check_cross_target(name))
+    loop check in jet_cli_doctor_check_ffi() { out.push(check) }
+    if cross_target == .Val(name) { out.push(jet_cli_doctor_check_cross_target(name)) }
     out
 }
 
 jet_cli_doctor_has_problem: fn(checks: [JetCLIDoctorCheck]) -> Bool Never! {
     loop check in checks {
-        if check.health == .Problem -> return true
+        if check.health == .Problem { return true }
     }
     false
 }
@@ -87,7 +87,7 @@ jet_cli_doctor_has_problem: fn(checks: [JetCLIDoctorCheck]) -> Bool Never! {
 jet_cli_doctor_stdout: fn(argv: [String]) -[Exec, Time.Wait]> String? Never! {
     if doctor_process.cmd(argv).run() == {
         .Ok(receipt) -> {
-            if !receipt.success -> return None
+            if !receipt.success { return None }
             Val(receipt.output)
         }
         .Err(_) -> None
@@ -174,7 +174,7 @@ jet_cli_doctor_check_registry: fn() -[FS, Env, Exec, Time.Wait]> JetCLIDoctorChe
     ^git: doctor_process.cmd([String]{"git", "-c", "credential.useHttpPath=true", "ls-remote", "--", registry.url}).env("GIT_TERMINAL_PROMPT", "0")
     names: doctor_sys.vars() !! [String]{}
     loop name in names {
-        if name.starts_with(ENV_PREFIX_JET_REGISTRY) -> git = git.env_remove(name)
+        if name.starts_with(ENV_PREFIX_JET_REGISTRY) { git = git.env_remove(name) }
     }
     if git.run() == {
         .Ok(receipt) -> {
@@ -206,9 +206,9 @@ jet_cli_doctor_io_kind: fn(error: IOError) -> String Never! {
 jet_cli_doctor_first_line: fn(output: String?) -> String? Never! {
     text: output ?? return None
     trimmed: text.trim()
-    if trimmed == "" -> return None
+    if trimmed == "" { return None }
     first: trimmed.partition("\n").head.trim()
-    if first == "" -> None else -> Val(first)
+    if first == "" { None } else { Val(first) }
 }
 
 jet_cli_doctor_check_ffi: fn() -[FS, Env, Exec, Time.Wait]> [JetCLIDoctorCheck] Never! {
@@ -217,7 +217,7 @@ jet_cli_doctor_check_ffi: fn() -[FS, Env, Exec, Time.Wait]> [JetCLIDoctorCheck] 
     // pkg-config discovers C libraries that are not in the hangar.
     if {
         jet_cli_doctor_stdout([String]{"pkg-config", "--version"}) == .Val(raw_pkg) -> {
-            detail: if jet_cli_doctor_first_line(Val(raw_pkg)) == .Val(ver) -> "found ({ver})" else -> "found"
+            detail: if jet_cli_doctor_first_line(Val(raw_pkg)) == .Val(ver) { "found ({ver})" } else { "found" }
             out.push(jet_cli_doctor_ok("c-ffi", "pkg-config", detail))
         }
         else -> {
@@ -248,7 +248,7 @@ jet_cli_doctor_check_ffi: fn() -[FS, Env, Exec, Time.Wait]> [JetCLIDoctorCheck] 
                             break
                         }
                     }
-                    detail: if source == .Val(legacy) -> "{hangar} not present; legacy Hangar at {legacy} awaits atomic migration" else -> "{hangar} not present (created when you realize a C library)"
+                    detail: if source == .Val(legacy) { "{hangar} not present; legacy Hangar at {legacy} awaits atomic migration" } else { "{hangar} not present (created when you realize a C library)" }
                     out.push(jet_cli_doctor_note("c-ffi", "hangar", detail))
                 }
                 else -> {
@@ -260,7 +260,7 @@ jet_cli_doctor_check_ffi: fn() -[FS, Env, Exec, Time.Wait]> [JetCLIDoctorCheck] 
     // cargo builds the bridge crate of an `extern rust` import.
     if {
         jet_cli_doctor_stdout([String]{"cargo", "--version"}) == .Val(raw_cargo) -> {
-            detail: if jet_cli_doctor_first_line(Val(raw_cargo)) == .Val(ver) -> "found ({ver}; builds `extern rust` bridge crates)" else -> "found (builds `extern rust` bridge crates)"
+            detail: if jet_cli_doctor_first_line(Val(raw_cargo)) == .Val(ver) { "found ({ver}; builds `extern rust` bridge crates)" } else { "found (builds `extern rust` bridge crates)" }
             out.push(jet_cli_doctor_ok("rust-ffi", "cargo", detail))
         }
         else -> {
@@ -275,10 +275,10 @@ jet_cli_doctor_check_ffi: fn() -[FS, Env, Exec, Time.Wait]> [JetCLIDoctorCheck] 
 jet_cli_doctor_apply_fixes: fn(checks: [JetCLIDoctorCheck]) -[FS]> [String] Never! {
     ^fixed: [String]{}
     loop check in checks {
-        if check.health != .Problem || !check.auto_fixable || check.section != "cache" -> skip
+        if check.health != .Problem || !check.auto_fixable || check.section != "cache" { skip }
         // The detail is "<path> exists but is not a directory".
-        path: if check.detail.split_once(" exists") == .Val(pair) -> pair.before else -> check.detail
-        if jet_cli_doctor_remove(path) -> fixed.push(check.label)
+        path: if check.detail.split_once(" exists") == .Val(pair) { pair.before } else { check.detail }
+        if jet_cli_doctor_remove(path) { fixed.push(check.label) }
     }
     fixed
 }
@@ -316,8 +316,8 @@ jet_cli_doctor: fn(online: Bool, apply: Bool, cross_target: String?, color: Bool
     ^prefix: ""
     if apply {
         fixed: jet_cli_doctor_apply_fixes(jet_cli_doctor_run(online, cross_target))
-        if fixed.len() == 0 -> prefix = "Doctor: nothing to auto-fix\n"
-        loop label in fixed -> prefix = "{prefix}Fixed: {label}\n"
+        if fixed.len() == 0 { prefix = "Doctor: nothing to auto-fix\n" }
+        loop label in fixed { prefix = "{prefix}Fixed: {label}\n" }
     }
     checks: jet_cli_doctor_run(online, cross_target)
     ^out: "{prefix}{diagnostic_theme_paint(color, "1", "{JET_CLI_BINARY} doctor")}\n"

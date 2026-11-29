@@ -118,9 +118,9 @@ nix_fallback_decide: fn(offline: Bool, ci: Bool, interactive: Bool, policy: Stri
         mode: mode,
         allowed: allowed,
         explicit: explicit,
-        policy_value: if explicit -> policy.copy() else -> "unset",
+        policy_value: if explicit { policy.copy() } else { "unset" },
         reason: reason,
-        invocations: if allowed -> 1 else -> 0,
+        invocations: if allowed { 1 } else { 0 },
     }
 }
 
@@ -130,7 +130,7 @@ nix_fallback_authorize_from_environment: fn(offline: Bool) -[Env, IO]> NixFallba
     interactive: term.stdin().is_tty() && term.stdout().is_tty()
     policy: sys.get(NIX_FALLBACK_POLICY_ENV) ?? ""
     receipt: nix_fallback_decide(offline, ci, interactive, policy)
-    if !receipt.allowed -> return Err(receipt.refusal())
+    if !receipt.allowed { return Err(receipt.refusal()) }
     Ok(receipt)
 }
 
@@ -158,7 +158,7 @@ nix_fallback_run: fn(project: String, source_name: String, revision: String, sys
     // the same immutable revision in the path component before the attr.
     input: "github:NixOS/nixpkgs/{identity.nixpkgs_revision}#{identity.attrpath()}"
     ^spec: process.cmd([String]{identity.executable, "build", "--json", "--no-link", "--no-write-lock-file", "--system", identity.system, input})
-    loop name in NIX_FALLBACK_SCRUBBED_ENV -> spec = spec.env_remove(name)
+    loop name in NIX_FALLBACK_SCRUBBED_ENV { spec = spec.env_remove(name) }
     receipt: spec.stdout(.Capture).stderr(.Capture).run() !! return Err(NixError.Fallback("could not invoke the bound Nix executable: {err}"))
     if receipt.output.bytes().len() > NIX_FALLBACK_MAX_STDOUT_BYTES {
         return Err(NixError.Fallback("local Nix fallback output exceeded {NIX_FALLBACK_MAX_STDOUT_BYTES} bytes"))
@@ -187,10 +187,10 @@ nix_fallback_locked_source_name: fn(project: String, preferred: String, revision
     expected: "{NIX_LOCKED_NIXPKGS_PREFIX}{revision}"
     lock: pkg_lock_load(project) ?? return Err(NixError.Fallback("project lock is unavailable for local Nix fallback"))
     ^candidates: [String]{preferred}
-    if preferred != REF_SOURCE_NIXPKGS -> candidates.push(REF_SOURCE_NIXPKGS)
+    if preferred != REF_SOURCE_NIXPKGS { candidates.push(REF_SOURCE_NIXPKGS) }
     loop name in candidates {
         loop channel_value in lock.source_channels {
-            if channel_value.name == name && channel_value.exact == expected -> return Ok(name)
+            if channel_value.name == name && channel_value.exact == expected { return Ok(name) }
         }
     }
     Err(NixError.Fallback("project lock has no exact nixpkgs source matching the catalog miss"))
@@ -200,7 +200,7 @@ nix_fallback_locked_source_name: fn(project: String, preferred: String, revision
 nix_fallback_discover_executable: fn() -[FS, Env]> String NixError! {
     if sys.get(NIX_FALLBACK_BIN_ENV) == {
         .Val(path) -> {
-            if path == "" -> return Err(NixError.Fallback("{NIX_FALLBACK_BIN_ENV} is empty"))
+            if path == "" { return Err(NixError.Fallback("{NIX_FALLBACK_BIN_ENV} is empty")) }
             return Ok(path)
         }
         .None -> {}
@@ -212,8 +212,8 @@ nix_fallback_discover_executable: fn() -[FS, Env]> String NixError! {
 // At most `limit` bytes of `text`, cut back to a UTF-8 scalar boundary.
 nix_truncate_utf8: fn(text: String, limit: Int) -> String Never! {
     raw: text.bytes()
-    if raw.len() <= limit -> return text.copy()
+    if raw.len() <= limit { return text.copy() }
     ^end: limit
-    loop end > 0 && ((Int{raw[end]}) & 192) == 128 -> end -= 1
+    loop end > 0 && ((Int{raw[end]}) & 192) == 128 { end -= 1 }
     pkg_bytes_text(raw, 0, end)
 }

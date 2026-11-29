@@ -30,16 +30,16 @@ ReplInputParse: enum {
 // `reanchor_repl_diagnostic`: shift a span `offset` bytes back to the user's
 // input; a span inside the generated wrapper clamps to 0.
 repl_reanchor_span: fn(span: Span, offset: Int) -> Span Never! {
-    start: if span.start - offset < 0 -> 0 else -> span.start - offset
-    end: if span.end - offset < 0 -> start else -> span.end - offset
-    Span{start: start, end: if end < start -> start else -> end}
+    start: if span.start - offset < 0 { 0 } else { span.start - offset }
+    end: if span.end - offset < 0 { start } else { span.end - offset }
+    Span{start: start, end: if end < start { start } else { end }}
 }
 
 // Every span a report renders (primary, labels, edit), shifted to the input.
 repl_reanchor: fn(diagnostic: ^^Diagnostic, offset: Int) -> Diagnostic Never! {
     ^updated: diagnostic
-    if updated.span == .Val(span) -> updated.span = Val(repl_reanchor_span(span, offset))
-    labels: loop label in updated.labels -> DiagnosticLabel{span: repl_reanchor_span(label.span, offset), message: label.message}
+    if updated.span == .Val(span) { updated.span = Val(repl_reanchor_span(span, offset)) }
+    labels: [loop label in updated.labels { DiagnosticLabel{span: repl_reanchor_span(label.span, offset), message: label.message} }]
     updated.labels = labels
     if updated.edit == .Val(edit) {
         updated.edit = Val(TextEdit{span: repl_reanchor_span(edit.span, offset), new_text: edit.new_text})
@@ -49,7 +49,7 @@ repl_reanchor: fn(diagnostic: ^^Diagnostic, offset: Int) -> Diagnostic Never! {
 
 repl_reanchor_all: fn(diagnostics: [Diagnostic], offset: Int) -> [Diagnostic] Never! {
     ^shifted: [Diagnostic]{}
-    loop diagnostic in diagnostics -> shifted.push(repl_reanchor(diagnostic.copy(), offset))
+    loop diagnostic in diagnostics { shifted.push(repl_reanchor(diagnostic.copy(), offset)) }
     shifted
 }
 
@@ -61,23 +61,23 @@ repl_rejected: fn(diagnostics: [Diagnostic], offset: Int) -> ReplInputParse Neve
 // turn shows (`a(); b` shows `b`). The Prelude's `print` and `eprint` return
 // Unit and show nothing, so their turn builds once, without the echo.
 repl_shows_value: fn(tables: ASTTables, body: [StmtNode]) -> Bool Never! {
-    if body.len() == 0 -> return false
+    if body.len() == 0 { return false }
     if ast_stmt(tables, body[body.len() - 1]) == .Expr(expr) {
-        if expr == .Call(call, _) -> return call.name != "print" && call.name != "eprint"
+        if expr == .Call(call, _) { return call.name != "print" && call.name != "eprint" }
         return true
     }
     false
 }
 
 repl_first_function_body: fn(items: [Item]) -> [StmtNode]? Never! {
-    if items.len() == 0 -> return None
-    if items[0] == .Func(function) -> return Val(function.body)
+    if items.len() == 0 { return None }
+    if items[0] == .Func(function) { return Val(function.body) }
     None
 }
 
 repl_classify: fn(source: String, step: Int) -> ReplInputParse {
     text: source.trim()
-    if text == "" -> return ReplInputParse.Accepted{input: ReplInput.Empty}
+    if text == "" { return ReplInputParse.Accepted{input: ReplInput.Empty} }
     if text.starts_with(":") {
         rest: text.slice(1..<text.len())
         ^split: rest.len()
@@ -91,17 +91,17 @@ repl_classify: fn(source: String, step: Int) -> ReplInputParse {
         ^argument: String?{None}
         if split < rest.len() {
             tail: rest.slice(split + 1..<rest.len()).trim()
-            if tail != "" -> argument = Val(tail)
+            if tail != "" { argument = Val(tail) }
         }
         return ReplInputParse.Accepted{input: ReplInput.Meta{command: rest.slice(0..<split), argument: argument}}
     }
     if text.starts_with("?") {
         name: text.slice(1..<text.len()).trim()
-        return ReplInputParse.Accepted{input: ReplInput.Meta{command: "?", argument: if name == "" -> None else -> Val(name)}}
+        return ReplInputParse.Accepted{input: ReplInput.Meta{command: "?", argument: if name == "" { None } else { Val(name) }}}
     }
     header: "// repl:{step}\n"
     user_lexed: lex(text.bytes())
-    if user_lexed.diagnostics.len() > 0 -> return repl_rejected(user_lexed.diagnostics, 0)
+    if user_lexed.diagnostics.len() > 0 { return repl_rejected(user_lexed.diagnostics, 0) }
     plain_input: text.trim_end()
     // The parser says what the input is: imports, declarations, or the
     // statements of one turn.
@@ -117,9 +117,9 @@ repl_classify: fn(source: String, step: Int) -> ReplInputParse {
     suppress: text.ends_with(";") && !text.ends_with("}};")
     wrapper: "{header}__repl__: fn() {{\n"
     plain: parse_generated_source("{wrapper}{plain_input}\n}}\n".bytes())
-    plain_body: if plain.diagnostics.len() == 0 -> repl_first_function_body(plain.program.items) else -> None
+    plain_body: if plain.diagnostics.len() == 0 { repl_first_function_body(plain.program.items) } else { None }
     if plain_body == .Val(body) && !repl_shows_value(plain.program.tables, body) {
-        if body.len() == 0 -> return ReplInputParse.Accepted{input: ReplInput.Empty}
+        if body.len() == 0 { return ReplInputParse.Accepted{input: ReplInput.Empty} }
         return ReplInputParse.Accepted{input: ReplInput.Stmts{tables: plain.program.tables, body: body, suppress_echo: suppress, echo: false, check_source: plain_input}}
     }
     // A bare last expression binds its value, which the turn shows; the
@@ -144,7 +144,7 @@ repl_classify: fn(source: String, step: Int) -> ReplInputParse {
     if top.diagnostics.len() > 0 && top.program.script_body.len() == 0 {
         return repl_rejected(top.diagnostics, header.len())
     }
-    if plain.diagnostics.len() > 0 -> return repl_rejected(plain.diagnostics, wrapper.len())
+    if plain.diagnostics.len() > 0 { return repl_rejected(plain.diagnostics, wrapper.len()) }
     ReplInputParse.Accepted{input: ReplInput.Empty}
 }
 
@@ -153,10 +153,10 @@ repl_classify: fn(source: String, step: Int) -> ReplInputParse {
 // keeps it a statement, so a session binding echoes and replays like any
 // other line.
 repl_declarations_only: fn(parsed: ParseResult) -> Bool Never! {
-    if parsed.diagnostics.len() > 0 || parsed.program.script_body.len() > 0 -> return false
-    if parsed.program.items.len() == 0 && parsed.program.imports.len() == 0 -> return false
+    if parsed.diagnostics.len() > 0 || parsed.program.script_body.len() > 0 { return false }
+    if parsed.program.items.len() == 0 && parsed.program.imports.len() == 0 { return false }
     loop item in parsed.program.items {
-        if item == .Const(_) -> return false
+        if item == .Const(_) { return false }
     }
     true
 }

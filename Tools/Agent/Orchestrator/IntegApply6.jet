@@ -54,10 +54,10 @@ stop: fn(line: String, code: Int) -> Never {
 // (every later .rebased and regen.patch came out empty while APPLIED still
 // printed).
 based: fn(tree: String, worktree: String) -> Bool {
-    if !(Sh{git -C {tree} init -q}.ok()) -> return false
+    if !(Sh{git -C {tree} init -q}.ok()) { return false }
     files.append_all("{tree}/.git/config", "[user]\n\tname = integ\n\temail = integ@local\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n")!
     common: Sh{git -C {worktree} rev-parse --path-format=absolute --git-common-dir}.run()!
-    if common.code != 0 -> return false
+    if common.code != 0 { return false }
     files.write("{tree}/.git/objects/info/alternates", "{common.output.trim()}/objects\n")!
     Sh{git -C {tree} add -A -f}.ok() && Sh{git -C {tree} commit -qm base --no-verify}.ok() && Sh{git -C {tree} tag base}.ok()
 }
@@ -73,7 +73,7 @@ generator_of: fn(path: String) -> String {
 // A SUB's lead: its name up to the last `-`.
 lead: fn(name: String) -> String {
     parts: name.rpartition("-")
-    if parts.sep == "" -> name else -> parts.head
+    if parts.sep == "" { name } else { parts.head }
 }
 
 // A file whose every conflict lies inside a generated region keeps ours there
@@ -83,11 +83,11 @@ marker_mode: fn(path: String) -> String {
     // For each conflict marker line, whether it lies inside a generated region.
     ^inside: [Bool]{}
     loop line in files.read_or(path, "").lines() {
-        if REGION_BEGIN.is_match(line) -> generated = true
-        if CONFLICT_MARKER.is_match(line) -> inside.push(generated)
-        if REGION_END.is_match(line) -> generated = false
+        if REGION_BEGIN.is_match(line) { generated = true }
+        if CONFLICT_MARKER.is_match(line) { inside.push(generated) }
+        if REGION_END.is_match(line) { generated = false }
     }
-    if inside.len() > 0 && !inside.contains(false) -> "ours" else -> "none"
+    if inside.len() > 0 && !inside.contains(false) { "ours" } else { "none" }
 }
 
 // A scratch directory holding the base, ours and theirs of an unmerged `path` as `b`, `o` and `t`.
@@ -110,11 +110,11 @@ staged_mode: fn(tree: String, integ: String, g: String, path: String) -> String 
     hunks: diff3.count_where(fn(line) { line.starts_with("<<<<<<< ") })
     // A hunk's base part holds a line when its `|||||||` marker is not followed at once by `=======`.
     filled_base: diff3.windows(2).any(fn(pair) { pair[0].starts_with("||||||| ") && pair[1] != "=======" })
-    ^mode: if hunks > 0 && !filled_base -> "union" else -> "none"
+    ^mode: if hunks > 0 && !filled_base { "union" } else { "none" }
     if mode == "none" {
         merged: Sh{node {"{g}/linemerge.mjs"} {"{work}/o"} {"{work}/b"} {"{work}/t"}}.run()!
         files.write("{integ}/linemerge.tmp", merged.output)!
-        if merged.code == 0 -> mode = "lines"
+        if merged.code == 0 { mode = "lines" }
     }
     files.remove_all(work)!
     mode
@@ -147,10 +147,10 @@ apply_sub: fn(tree: String, integ: String, g: String, sub: String, order: ^[Stri
             skip
         }
         // Agent policy and skill prose may quote the generated-file header; it is never generated.
-        if !files.is_file(path) || ["AGENTS.md", ".agents"].contains(f.partition("/").head) -> skip
+        if !files.is_file(path) || ["AGENTS.md", ".agents"].contains(f.partition("/").head) { skip }
         // The safety ledger is written whole by UnsafeRatchet --update (its regions move with every source line).
-        generator: if f == "Docs/Spec/safety.md" -> "Tools/Agent/UnsafeRatchet.jet" else -> generator_of(path)
-        if generator == "" -> skip
+        generator: if f == "Docs/Spec/safety.md" { "Tools/Agent/UnsafeRatchet.jet" } else { generator_of(path) }
+        if generator == "" { skip }
         excluded.push("--exclude={f}")
         files.append_all("{integ}/generators", "{generator}\t{f}\n")!
     }
@@ -161,12 +161,12 @@ apply_sub: fn(tree: String, integ: String, g: String, sub: String, order: ^[Stri
     ^stacked: [String]{}
     loop line in meta.lines().filter(fn(line) { line.starts_with("stack:") }) {
         loop d in line.removeprefix("stack:").replace(",", " ").words().filter(fn(d) { d != "none" }) {
-            stacked.push(if d.contains("-") -> d else -> "{his}-{d}")
+            stacked.push(if d.contains("-") { d } else { "{his}-{d}" })
         }
     }
     if !files.is_file("{s}/meta") {
         same: order.filter(fn(other) { lead(files.basename(other)) == his })
-        if same.len() > 0 -> stacked.push(files.basename(same[same.len() - 1]))
+        if same.len() > 0 { stacked.push(files.basename(same[same.len() - 1])) }
     }
     files.append_all("{integ}/order", "{s}\n")!
     order.push(s.copy())
@@ -190,8 +190,8 @@ apply_sub: fn(tree: String, integ: String, g: String, sub: String, order: ^[Stri
     conflicts: Sh{git -C {tree} diff --name-only --diff-filter=U}.lines()!
     ^clean: applied.code == 0 || conflicts.len() > 0
     loop f in conflicts {
-        ^mode: if f.ends_with(".tsv") -> "union" else -> marker_mode("{tree}/{f}")
-        if mode == "none" -> mode = staged_mode(tree, integ, g, f)!
+        ^mode: if f.ends_with(".tsv") { "union" } else { marker_mode("{tree}/{f}") }
+        if mode == "none" { mode = staged_mode(tree, integ, g, f)! }
         if mode == "none" {
             clean = false
             files.append_all(apply_log, "unresolvable conflict outside a generated region: {f}\n")!
@@ -208,7 +208,7 @@ apply_sub: fn(tree: String, integ: String, g: String, sub: String, order: ^[Stri
         ^_: Sh{git -C {tree} add -- {f}}.ok()
         files.append_all(apply_log, "resolved {f} ({mode})\n")!
         if mode == "ours" {
-            files.append_all("{integ}/generators", "{if files.read("{tree}/{f}")!.contains("unsafe-ratchet:begin") -> "Tools/Agent/UnsafeRatchet.jet" else -> "Tools/Agent/CoreSourceRows.jet"}\t{f}\n")!
+            files.append_all("{integ}/generators", "{if files.read("{tree}/{f}")!.contains("unsafe-ratchet:begin") { "Tools/Agent/UnsafeRatchet.jet" } else { "Tools/Agent/CoreSourceRows.jet" }}\t{f}\n")!
         }
     }
     clean = clean && Sh{git -C {tree} diff --name-only --diff-filter=U}.lines()!.len() == 0
@@ -230,9 +230,9 @@ apply_sub: fn(tree: String, integ: String, g: String, sub: String, order: ^[Stri
         stop("integ-apply: commit of {n} failed; the integ repo is broken, stopping", 2)
     }
     rebased: Sh{git -C {tree} diff --binary HEAD~1 HEAD}.run()!
-    if rebased.code != 0 -> stop("integ-apply: diff of {n} failed; stopping", 2)
+    if rebased.code != 0 { stop("integ-apply: diff of {n} failed; stopping", 2) }
     files.write("{integ}/{n}.rebased", rebased.output)!
-    if rebased.output == "" -> stop("integ-apply: {n}.rebased is empty; stopping", 2)
+    if rebased.output == "" { stop("integ-apply: {n}.rebased is empty; stopping", 2) }
     print("APPLIED {n}")
     true
 }
@@ -262,7 +262,7 @@ regenerate: fn(tree: String, integ: String) {
                 run: Sh{nice -n 19 {"{seed}/jet"} {gen}}.extend(flag).spec().cwd(tree).env("JET_COMPILER_IDENTITY", identity).env("JET_TOOLCHAIN_ROOT", tree)
                     .timeout(time.duration_seconds(900)).cpu_affinity(REGEN_CPUS).stderr(.Stdout).run()!
                 files.write("{integ}/regen.{files.basename(gen)}.out", run.output)!
-                print((["REGEN", gen].concat(flag).concat(["rc={if run.timed_out -> 124 else -> run.code}"])).join(" "))
+                print((["REGEN", gen].concat(flag).concat(["rc={if run.timed_out { 124 } else { run.code }}"])).join(" "))
             }
         }
     }
@@ -277,18 +277,18 @@ run: fn() {
     integ: args[1]
     r: roots.all()!
     g: "{r["JET_STATE_ROOT"]}/scratch/Main"
-    if !based(tree, r["JET_DEV_WORKTREE"])! -> stop("integ-apply: init failed", 2)
+    if !based(tree, r["JET_DEV_WORKTREE"])! { stop("integ-apply: init failed", 2) }
     files.write("{integ}/generators", "")!
     ^order: [String]{}
     ^failures: [String]{}
     ^applied: [String]{}
     loop sub in args.slice(2, args.len()) {
-        if apply_sub(tree, integ, g, sub, ^order, ^failures)! -> applied.push(sub.removesuffix("/"))
+        if apply_sub(tree, integ, g, sub, ^order, ^failures)! { applied.push(sub.removesuffix("/")) }
     }
     // INTEG_POST="patch ...": Main's fixups that must apply plainly (no three-way, no keep-ours) to the composed
     // tree after every SUB, such as deleting ledger proof rows a merge kept. They land inside regen.patch.
     loop patch in process.env_get_or("INTEG_POST", "").words() {
-        print("{if (Sh{git -C {tree} apply -p1 {patch}}.ok()) -> "POST" else -> "POST-FAIL"} {patch}")
+        print("{if (Sh{git -C {tree} apply -p1 {patch}}.ok()) { "POST" } else { "POST-FAIL" }} {patch}")
     }
     regenerate(tree, integ)!
     if (Sh{git -C {tree} add -A}.ok()) {

@@ -112,7 +112,7 @@ image_parse_registry_reference: fn(reference: String) -> RegistryReference Image
     }
     ^parts: host_split.after.split("/").to_list()
     leaf: parts.pop() ?? ""
-    if leaf == "" -> return Err(image_invalid("OCI registry reference has no image name"))
+    if leaf == "" { return Err(image_invalid("OCI registry reference has no image name")) }
     loop part in parts {
         if part == "" {
             return Err(image_invalid("OCI registry repository has an empty path component"))
@@ -154,7 +154,7 @@ image_registry_leaf: fn(leaf: String) -> RegistryLeaf ImageError! {
 }
 
 image_registry_authority_is_safe: fn(authority: String) -> Bool Never! {
-    if authority == "" || authority.contains("@") || authority.starts_with("-") -> return false
+    if authority == "" || authority.contains("@") || authority.starts_with("-") { return false }
     loop byte in authority.bytes() {
         code: Int{byte}
         if !trust_text_is_alphanumeric(code) && code != 46 && code != 58 && code != 45 && code != 91 && code != 93 {
@@ -179,11 +179,11 @@ image_validate_registry_component: fn(value: String, label: String) ImageError! 
 
 image_validate_oci_tag: fn(value: String) ImageError! {
     raw: value.bytes()
-    if raw.len() == 0 || raw.len() > 128 -> return Err(image_invalid("OCI registry tag is unsafe"))
+    if raw.len() == 0 || raw.len() > 128 { return Err(image_invalid("OCI registry tag is unsafe")) }
     loop index in 0..<raw.len() {
         code: Int{raw[index]}
         allowed: trust_text_is_alphanumeric(code) || code == 95 || (index > 0 && (code == 46 || code == 45))
-        if !allowed -> return Err(image_invalid("OCI registry tag is unsafe"))
+        if !allowed { return Err(image_invalid("OCI registry tag is unsafe")) }
     }
 }
 
@@ -202,7 +202,7 @@ image_load_registry_manifest: fn(root: String) -[FS, Env]> RegistryManifest Imag
     _: image_load_base(root)!
     index: image_object(json.parse(image_read_text(files.join(root, "index.json"))!)!, "OCI index")!
     descriptors: image_array(index.get("manifests"), "OCI index manifests")!
-    if descriptors.len() == 0 -> return Err(image_invalid("OCI index has no manifest"))
+    if descriptors.len() == 0 { return Err(image_invalid("OCI index has no manifest")) }
     descriptor: image_object(descriptors[0], "OCI manifest descriptor")!
     digest: image_string_field(descriptor, "digest")!
     manifest_size: image_number_field(descriptor, "size")!
@@ -230,7 +230,7 @@ image_load_registry_manifest: fn(root: String) -[FS, Env]> RegistryManifest Imag
         layer_digest: image_string_field(layer, "digest")!
         size: image_number_field(layer, "size")!
         data: image_read_blob(root, layer_digest)!
-        if data.len() != size -> return Err(image_invalid("OCI layer descriptor size mismatch"))
+        if data.len() != size { return Err(image_invalid("OCI layer descriptor size mismatch")) }
         blobs.push(RegistryBlob{digest: layer_digest, data: data})
     }
     Ok(RegistryManifest{digest: digest, raw: raw, blobs: blobs})
@@ -251,7 +251,7 @@ image_upload_registry_blob: fn(registry: RegistryReference, blob: RegistryBlob) 
     }
     location: image_header_value(start.headers, "location") ?? return Err(image_invalid("registry upload response has no Location"))
     resolved: image_resolve_registry_location(registry.origin, location)!
-    separator: if resolved.contains("?") -> "&" else -> "?"
+    separator: if resolved.contains("?") { "&" } else { "?" }
     response: image_registry_request(
         RegistryRequest{
             method: "PUT",
@@ -292,7 +292,7 @@ image_registry_request: fn(request: RegistryRequest) -[Env, Exec, Time.Wait]> Re
     argv.push("\\n%{{http_code}}")
     argv.push(request.url)
     ^spec: process.cmd(argv).stdout(.Stream).stderr(.Capture)
-    if request.body != None -> spec = spec.stdin(.Stream)
+    if request.body != None { spec = spec.stdin(.Stream) }
     child: spec.spawn() !! return Err(image_invalid("OCI registry adapter could not start: {err}"))
     if request.body == .Val(body) {
         if child.stdin.write_bytes(body) == .Err(error) {
@@ -307,7 +307,7 @@ image_registry_request: fn(request: RegistryRequest) -[Env, Exec, Time.Wait]> Re
             image_abandon_registry_child(child)
             return Err(ImageError.IO(err))
         }
-        if chunk.len() == 0 -> break
+        if chunk.len() == 0 { break }
         stdout.extend(chunk)
         if stdout.len() > IMAGE_MAX_REGISTRY_RESPONSE_BYTES {
             image_abandon_registry_child(child)
@@ -320,14 +320,14 @@ image_registry_request: fn(request: RegistryRequest) -[Env, Exec, Time.Wait]> Re
         return Ok(RegistryResponse{status: 0, headers: [U8]{}, stderr: stderr})
     }
     ^separator: stdout.len() - 1
-    loop separator >= 0 && (Int{stdout[separator]}) != 10 -> separator -= 1
-    if separator < 0 -> return Err(image_invalid("OCI registry response has no HTTP status"))
+    loop separator >= 0 && (Int{stdout[separator]}) != 10 { separator -= 1 }
+    if separator < 0 { return Err(image_invalid("OCI registry response has no HTTP status")) }
     status_text: String.from_bytes(stdout[(separator + 1)..<stdout.len()]) !! return Err(image_invalid("OCI registry response has an invalid HTTP status"))
     status: Int.parse(status_text.trim()) !! return Err(image_invalid("OCI registry response has an invalid HTTP status"))
     if status < 0 || status > 65535 {
         return Err(image_invalid("OCI registry response has an invalid HTTP status"))
     }
-    headers: if request.include_headers -> stdout[0..<separator] else -> [U8]{}
+    headers: if request.include_headers { stdout[0..<separator] } else { [U8]{} }
     Ok(RegistryResponse{status: status, headers: headers, stderr: stderr})
 }
 
@@ -345,14 +345,14 @@ image_header_value: fn(headers: [U8], wanted: String) -> String? Never! {
     wanted_lower: pkg_ascii_lower(wanted)
     ^start: 0
     loop index in 0..<(headers.len() + 1) {
-        if index < headers.len() && (Int{headers[index]}) != 10 -> skip
+        if index < headers.len() && (Int{headers[index]}) != 10 { skip }
         line: headers[start..<index]
         start = index + 1
         ^colon: 0
-        loop colon < line.len() && (Int{line[colon]}) != 58 -> colon += 1
-        if colon >= line.len() -> skip
+        loop colon < line.len() && (Int{line[colon]}) != 58 { colon += 1 }
+        if colon >= line.len() { skip }
         name: String.from_bytes(line[0..<colon].copy()) !! skip
-        if pkg_ascii_lower(name.trim()) != wanted_lower -> skip
+        if pkg_ascii_lower(name.trim()) != wanted_lower { skip }
         return Val(String.from_bytes_lossy(line[(colon + 1)..<line.len()].copy()).trim())
     }
     None
@@ -362,7 +362,7 @@ image_header_value: fn(headers: [U8], wanted: String) -> String? Never! {
 // location must stay on the same authority.
 image_resolve_registry_location: fn(origin: String, location: String) -> String ImageError! {
     raw: location.bytes()
-    if raw.len() == 0 -> return Err(image_invalid("registry upload Location is unsafe"))
+    if raw.len() == 0 { return Err(image_invalid("registry upload Location is unsafe")) }
     loop byte in raw {
         code: Int{byte}
         if image_is_ascii_control(code) || trust_text_is_ascii_space(code) || code == 39 || code == 34 || code == 37 || code == 35 {
@@ -375,7 +375,7 @@ image_resolve_registry_location: fn(origin: String, location: String) -> String 
         }
         return Ok(location)
     }
-    if location.starts_with("/") -> return Ok("{origin}{location}")
+    if location.starts_with("/") { return Ok("{origin}{location}") }
     Ok("{origin}/{location}")
 }
 
@@ -383,11 +383,11 @@ image_bounded_text: fn(text: String) -> String Never! { image_bounded_bytes_text
 
 // At most 4096 bytes, lossily decoded and trimmed.
 image_bounded_bytes_text: fn(bytes: [U8]) -> String Never! {
-    end: if bytes.len() < IMAGE_MAX_REGISTRY_DETAIL_BYTES -> bytes.len() else -> IMAGE_MAX_REGISTRY_DETAIL_BYTES
+    end: if bytes.len() < IMAGE_MAX_REGISTRY_DETAIL_BYTES { bytes.len() } else { IMAGE_MAX_REGISTRY_DETAIL_BYTES }
     String.from_bytes_lossy(bytes[0..<end]).trim()
 }
 
 image_null_device: fn() -[Env]> String Never! {
-    if sys.is_windows() -> return "NUL"
+    if sys.is_windows() { return "NUL" }
     "/dev/null"
 }

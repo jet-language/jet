@@ -43,7 +43,7 @@ jet_driver_read_schema_dependency: fn(root: String, type_name_value: String) -[E
     bytes: if schema_files.read_bytes(path) == {
         .Ok(bytes) -> bytes
         .Err(error) -> {
-            outcome: if error == .NotFound(_) -> JetDriverSchemaReadOutcome.Missing{error: error} else -> JetDriverSchemaReadOutcome.IO{error: error, bytes: None}
+            outcome: if error == .NotFound(_) { JetDriverSchemaReadOutcome.Missing{error: error} } else { JetDriverSchemaReadOutcome.IO{error: error, bytes: None} }
             return JetDriverSchemaRead{name: type_name_value, cache_dir: cache, path: path, outcome: outcome}
         }
     }
@@ -62,7 +62,7 @@ jet_driver_read_schema_dependency: fn(root: String, type_name_value: String) -[E
 
 load_snapshot: fn(root: String, type_name_value: String) -[Env, FS]> SchemaSnapshot? {
     read: jet_driver_read_schema_dependency(root, type_name_value)
-    if read.outcome == .Parsed(_, snapshot) -> return Val(snapshot)
+    if read.outcome == .Parsed(_, snapshot) { return Val(snapshot) }
     None
 }
 
@@ -73,7 +73,7 @@ jet_driver_load_schema_snapshots: fn(root: String) -[Env, FS]> [String:SchemaSna
     names: schema_files.listdir(cache) !! return [String:SchemaSnapshot]{}
     ^snapshots: [String:SchemaSnapshot]{}
     loop name in names {
-        if !name.ends_with(".snapshot") -> skip
+        if !name.ends_with(".snapshot") { skip }
         raw: schema_files.read(schema_files.join(cache, name)) !! skip
         parsed: SchemaSnapshot.parse(raw) !! skip
         snapshots[name.slice(0, name.len() - 9)] = parsed
@@ -87,7 +87,7 @@ load_all_snapshots: fn(root: String) -[Env, FS]> [SchemaSnapshot] {
     // Stable insertion order sorted by type name. Directory order is
     // irrelevant unless two snapshots advertise the same type name.
     ^keys: [String]{}
-    loop (key, _) in snapshots -> keys.push(key)
+    loop (key, _) in snapshots { keys.push(key) }
     keys.sort()
     loop key in keys {
         result.push(snapshots[key])
@@ -116,16 +116,16 @@ jet_driver_schema_pending_breaks: fn(modules: [[Item]], snapshots: [String:Schem
     program: sema_program_tables_snapshot()
     loop items in modules {
         diagnostics: check_schema_migrations(items, snapshots, None, program)
-        if diagnostics.len() == 0 -> skip
+        if diagnostics.len() == 0 { skip }
         loop item in items {
             if item == .Struct(definition) {
                 // Status attributes the legacy single marker flag only.
-                if !definition.is_published_schema -> skip
+                if !definition.is_published_schema { skip }
                 ^matched: false
                 loop diagnostic in diagnostics {
-                    if diagnostic.what.contains("`{definition.name}`") -> matched = true
+                    if diagnostic.what.contains("`{definition.name}`") { matched = true }
                 }
-                if matched && !names.contains(definition.name) -> names.push(definition.name)
+                if matched && !names.contains(definition.name) { names.push(definition.name) }
             }
         }
     }
@@ -135,7 +135,7 @@ jet_driver_schema_pending_breaks: fn(modules: [[Item]], snapshots: [String:Schem
 
 jet_driver_check_schema_migrations: fn(request: JetDriverCompileRequest, registration: ^^SemaRegistrationGraph, checked: SemaGraphResult, retain_inputs: Bool) -[Env, FS]> JetDriverSchemaCheckResult {
     if request.schema_snapshots == .Val(snapshots) {
-        ingress: if retain_inputs -> Val(JetDriverSchemaIngress.Supplied{snapshots: snapshots}) else -> None
+        ingress: if retain_inputs { Val(JetDriverSchemaIngress.Supplied{snapshots: snapshots}) } else { None }
         checked_schema: sema_check_schema_migration_graph(registration, checked, snapshots)
         return JetDriverSchemaCheckResult{registration: checked_schema.registration.move(), diagnostics: checked_schema.diagnostics.move(), ingress: ingress}
     }
@@ -146,15 +146,15 @@ jet_driver_check_schema_migrations: fn(request: JetDriverCompileRequest, registr
     loop module_row in registration.modules {
         loop item in module_row.program.items {
             if item == .Struct(definition) {
-                if !sema_schema_published(definition) || seen.get(definition.name) != None -> skip
+                if !sema_schema_published(definition) || seen.get(definition.name) != None { skip }
                 seen[definition.name] = true
                 read: jet_driver_read_schema_dependency(root, definition.name)
-                if read.outcome == .Parsed(_, snapshot) -> snapshots[definition.name] = snapshot
-                if retain_inputs -> reads.push(read)
+                if read.outcome == .Parsed(_, snapshot) { snapshots[definition.name] = snapshot }
+                if retain_inputs { reads.push(read) }
             }
         }
     }
-    ingress: if retain_inputs -> Val(JetDriverSchemaIngress.Cache{root: root, reads: reads}) else -> None
+    ingress: if retain_inputs { Val(JetDriverSchemaIngress.Cache{root: root, reads: reads}) } else { None }
     checked_schema: sema_check_schema_migration_graph(registration, checked, snapshots)
     JetDriverSchemaCheckResult{registration: checked_schema.registration.move(), diagnostics: checked_schema.diagnostics.move(), ingress: ingress}
 }

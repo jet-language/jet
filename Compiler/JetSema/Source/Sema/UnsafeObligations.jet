@@ -156,9 +156,9 @@ SEMA_UNSAFE_RAW_OPERATIONS: [SemaRawOperation]{
 // `receiver.method(args)` performs, pushed to `out`; nothing for any other.
 sema_unsafe_method_operation: fn(method: String, receiver: Expr, args: [CallArg], span: Span, out: ^[SemaUnsafeOperation]) Never! {
     loop row in SEMA_UNSAFE_RAW_OPERATIONS {
-        if row.form == SEMA_RAW_CALL || method != row.name -> skip
-        if row.form == SEMA_RAW_MEM && !sema_unsafe_mem_receiver(receiver) -> skip
-        out.push(SemaUnsafeOperation{kind: if row.kind == "" -> method else -> row.kind, span: span, required: row.required, address: sema_unsafe_operation_roots(method, receiver, args)})
+        if row.form == SEMA_RAW_CALL || method != row.name { skip }
+        if row.form == SEMA_RAW_MEM && !sema_unsafe_mem_receiver(receiver) { skip }
+        out.push(SemaUnsafeOperation{kind: if row.kind == "" { method } else { row.kind }, span: span, required: row.required, address: sema_unsafe_operation_roots(method, receiver, args)})
         return
     }
 }
@@ -168,16 +168,16 @@ sema_unsafe_method_operation: fn(method: String, receiver: Expr, args: [CallArg]
 // nothing for any other call.
 sema_unsafe_call_operation: fn(name: String, args: [CallArg], span: Span, out: ^[SemaUnsafeOperation]) Never! {
     loop row in SEMA_UNSAFE_RAW_OPERATIONS {
-        if row.form != SEMA_RAW_CALL -> skip
-        if !(if row.prefix -> name.starts_with(row.name) else -> name == row.name) -> skip
+        if row.form != SEMA_RAW_CALL { skip }
+        if !(if row.prefix { name.starts_with(row.name) } else { name == row.name }) { skip }
         if row.syscalls.len() > 0 && (args.len() == 0 || !row.syscalls.contains(sema_unsafe_syscall_name(args[0].expr))) {
             skip
         }
         ^roots: [String]{}
         loop index in 0..<row.pointers {
-            if index < args.len() -> sema_unsafe_address_roots(args[index].expr, ^roots)
+            if index < args.len() { sema_unsafe_address_roots(args[index].expr, ^roots) }
         }
-        out.push(SemaUnsafeOperation{kind: if row.kind == "" -> name else -> row.kind, span: span, required: row.required, address: roots})
+        out.push(SemaUnsafeOperation{kind: if row.kind == "" { name } else { row.kind }, span: span, required: row.required, address: roots})
         return
     }
 }
@@ -185,10 +185,10 @@ sema_unsafe_call_operation: fn(name: String, args: [CallArg], span: Span, out: ^
 // A system call's number as written: a literal, `I64{n}`, or an `OS_SYS_`
 // constant; empty for any other expression.
 sema_unsafe_syscall_name: fn(expression: Expr) -> String Never! {
-    if expression == .Int(value, _, _, _, _) -> return "{value}"
-    if expression == .Ident(name, _, _) -> return name
-    if expression == .Paren(inner, _, _) -> return sema_unsafe_syscall_name(inner)
-    if expression == .TypedLit(_, .Value(inner), _, _) -> return sema_unsafe_syscall_name(inner)
+    if expression == .Int(value, _, _, _, _) { return "{value}" }
+    if expression == .Ident(name, _, _) { return name }
+    if expression == .Paren(inner, _, _) { return sema_unsafe_syscall_name(inner) }
+    if expression == .TypedLit(_, .Value(inner), _, _) { return sema_unsafe_syscall_name(inner) }
     ""
 }
 
@@ -196,13 +196,13 @@ sema_unsafe_inspect: fn(modules: [SemaGateModule], gates: GateSet) -> UnsafeInsp
     ^result: UnsafeInspection{gates: [], diagnostics: []}
     loop row in modules {
         ^declarations: row.declarations
-        loop declaration in row.program.policy_declarations -> declarations.push(declaration.copy())
+        loop declaration in row.program.policy_declarations { declarations.push(declaration.copy()) }
         loop item in row.program.items {
             sema_unsafe_visit_item(item, row.source, declarations, row.program, gates, ^result)
         }
     }
     sema_unsafe_package_surface(modules, ^result)
-    result.gates = loop fresh_item in result.gates -> fresh_item
+    result.gates = [loop fresh_item in result.gates { fresh_item }]
     result.gates.sort_by(fn(a: UnsafeGateInspection, b: UnsafeGateInspection) { (a.source <=> b.source).then(a.span.start <=> b.span.start).then(a.span.end <=> b.span.end) })
     result
 }
@@ -218,13 +218,13 @@ sema_unsafe_package_surface: fn(modules: [SemaGateModule], result: ^UnsafeInspec
         if row.unsafe_paths == .Val(allowed) {
             if !sema_unsafe_path_within(path, allowed) {
                 loop gate in result.gates {
-                    if gate.source != row.source -> skip
+                    if gate.source != row.source { skip }
                     sema_unsafe_diagnostic(^result, row.source, "E2960", Val(gate.span), "Package policy `policy.unsafe` rejects `#Unsafe` at `{path}`", "The package policy gives `{path}` an explicit ceiling, so this source use is outside the team's declared boundary.", "Change the source or update `policy.unsafe` in `package.jet`.")
                 }
             }
         }
         if row.memory_kernel == .Val(kernel) {
-            if row.unit == .Val(unit) -> sema_unsafe_unit_kernel(row, unit, path, kernel, ^result) else {
+            if row.unit == .Val(unit) { sema_unsafe_unit_kernel(row, unit, path, kernel, ^result) } else {
                 within: sema_unsafe_path_within(path, kernel)
                 if within {
                     loop item in row.program.items {
@@ -233,7 +233,7 @@ sema_unsafe_package_surface: fn(modules: [SemaGateModule], result: ^UnsafeInspec
                 }
                 if !within {
                     loop gate in result.gates {
-                        if gate.source != row.source -> skip
+                        if gate.source != row.source { skip }
                         loop operation in gate.operations {
                             sema_unsafe_memory_refusal(^result, row.source, path, kernel.len() == 0, operation.kind, operation.span, "")
                         }
@@ -244,7 +244,7 @@ sema_unsafe_package_surface: fn(modules: [SemaGateModule], result: ^UnsafeInspec
                 }
             }
         }
-        if row.expert != (Val(false)) -> skip
+        if row.expert != (Val(false)) { skip }
         if row.program.no_prelude {
             sema_unsafe_expert_diagnostic(^result, row.source, "#NoPrelude", path, None)
         }
@@ -259,7 +259,7 @@ sema_unsafe_package_surface: fn(modules: [SemaGateModule], result: ^UnsafeInspec
 // True when `path` is one of `prefixes` or inside one of them.
 sema_unsafe_path_within: fn(path: String, prefixes: [String]) -> Bool Never! {
     loop prefix in prefixes {
-        if path == prefix || path.starts_with("{prefix}/") -> return true
+        if path == prefix || path.starts_with("{prefix}/") { return true }
     }
     false
 }
@@ -269,9 +269,9 @@ sema_unsafe_path_within: fn(path: String, prefixes: [String]) -> Bool Never! {
 // the operation's own source and line in the headline when the file is a
 // composed unit, whose location is the unit's.
 sema_unsafe_memory_refusal: fn(result: ^UnsafeInspection, source: String, path: String, no_kernel: Bool, kind: String, span: Span, at: String) Never! {
-    safe: if kind == "alloc_raw" || kind == "free_raw" -> "hold the memory in a `[T]` list or an owner a kernel file hands out" else -> "read and write through a `[T]` list or a `View<T>` a kernel owner hands out"
-    field: if no_kernel -> "name the package's kernel files in `package.jet`: `policy: {{ memory: .Kernel([\"{path}\"]) }}`" else -> "add `{path}` to `policy.memory` in `package.jet`"
-    site: if at == "" -> "" else -> " at {at}"
+    safe: if kind == "alloc_raw" || kind == "free_raw" { "hold the memory in a `[T]` list or an owner a kernel file hands out" } else { "read and write through a `[T]` list or a `View<T>` a kernel owner hands out" }
+    field: if no_kernel { "name the package's kernel files in `package.jet`: `policy: {{ memory: .Kernel([\"{path}\"]) }}`" } else { "add `{path}` to `policy.memory` in `package.jet`" }
+    site: if at == "" { "" } else { " at {at}" }
     result.diagnostics.push(UnsafeDiagnostic{source: source, diagnostic: sema_error_optional("E3113", Val(span), "`{kind}`{site} is a raw memory operation outside the package's memory kernel", "Raw memory operations stand only in the kernel files `policy.memory` names, so the package's memory safety is audited in one place.", "Outside the kernel, {safe}; to make `{path}` a kernel file, {field}.")})
 }
 
@@ -296,17 +296,17 @@ sema_unsafe_mapping_keepers: fn(row: SemaGateModule, result: ^UnsafeInspection) 
             return
         }
     }
-    starts: if row.unit == .Val(unit) -> (loop source in unit.sources -> source.start) else -> [Int]{}
+    starts: if row.unit == .Val(unit) { ([loop source in unit.sources { source.start }]) } else { [Int]{} }
     loop gate in result.gates {
-        if gate.source != row.source -> skip
+        if gate.source != row.source { skip }
         loop operation in gate.memory_operations {
-            if operation.kind != "mapped" && operation.kind != "unmapping" -> skip
+            if operation.kind != "mapped" && operation.kind != "unmapping" { skip }
             if row.unit == .Val(unit) && sema_unsafe_last_at(starts, operation.span.start) == .Val(index) {
                 ^kept: false
                 loop keeper in SEMA_MAPPING_KEEPERS {
-                    if unit.sources[index].path == keeper.checkout -> kept = true
+                    if unit.sources[index].path == keeper.checkout { kept = true }
                 }
-                if kept -> skip
+                if kept { skip }
             }
             result.diagnostics.push(UnsafeDiagnostic{source: row.source, diagnostic: sema_error_optional("E3113", Val(operation.span), "`{operation.kind}` keeps the memory sentry's account of a mapping outside the kernel's mapping primitives", "Only a mapping primitive knows the pages it just mapped or is about to unmap, so only it may tell the sentry they are live or gone.", "Map and unmap through the kernel's primitives (`Region.reserve`, or JetBackend's `os_map`, `os_map_with` and `os_unmap`) instead.")})
         }
@@ -324,7 +324,7 @@ SEMA_UNSAFE_UNIT_SOURCE_MARK: "// [unit source: "
 // only ones whose unit marks name sources.
 sema_unsafe_runtime_package: fn(package_identity: String) -> Bool Never! {
     loop prefix in SEMA_GUEST_RUNTIME_PACKAGES {
-        if package_identity.starts_with(prefix) -> return true
+        if package_identity.starts_with(prefix) { return true }
     }
     false
 }
@@ -355,9 +355,9 @@ sema_unsafe_last_at: fn(starts: [Int], offset: Int) -> Int? Never! {
     ^high: starts.len()
     loop low < high {
         middle: (low + high) /% 2
-        if starts[middle] <= offset -> low = middle + 1 else -> high = middle
+        if starts[middle] <= offset { low = middle + 1 } else { high = middle }
     }
-    if low == 0 -> return None
+    if low == 0 { return None }
     Val(low - 1)
 }
 
@@ -365,9 +365,9 @@ sema_unsafe_last_at: fn(starts: [Int], offset: Int) -> Int? Never! {
 // source it stands in, and a refusal names that source and its line. Each
 // item of a kernel source answers the kernel address rule (E3114).
 sema_unsafe_unit_kernel: fn(row: SemaGateModule, unit: SemaUnitMap, path: String, kernel: [String], result: ^UnsafeInspection) Never! {
-    starts: loop source in unit.sources -> source.start
+    starts: [loop source in unit.sources { source.start }]
     loop gate in result.gates {
-        if gate.source != row.source -> skip
+        if gate.source != row.source { skip }
         loop operation in gate.operations {
             sema_unsafe_unit_refusal(^result, row.source, unit, starts, path, kernel, operation.kind, operation.span)
         }
@@ -434,7 +434,7 @@ sema_unsafe_kernel_item: fn(item: Item, program: Program, source: String, result
         }
         .CodeModule(row) -> {
             if row.body == .Val(items) {
-                loop child in items -> sema_unsafe_kernel_item(child, program, source, ^result)
+                loop child in items { sema_unsafe_kernel_item(child, program, source, ^result) }
             }
         }
         .Test(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -467,26 +467,26 @@ sema_unsafe_kernel_function: fn(function: Func, owner: String, fields: [Field], 
     ^names: [String]{}
     if function.is_pub && !function.is_unsafe {
         loop param in function.params {
-            if sema_unsafe_address_type(param.ty) -> names.push(param.name)
+            if sema_unsafe_address_type(param.ty) { names.push(param.name) }
         }
     }
     loop field in fields {
-        if field.is_pub && sema_unsafe_address_type(field.ty) -> names.push("self.{field.name}")
+        if field.is_pub && sema_unsafe_address_type(field.ty) { names.push("self.{field.name}") }
     }
     if names.len() == 0 {
         return
     }
     // origins[i]: the index in `names` of the parameter or field names[i] comes from.
     ^origins: [Int]{}
-    loop index in 0..<names.len() -> origins.push(index)
+    loop index in 0..<names.len() { origins.push(index) }
     loop {
         known: names.len()
         sema_unsafe_address_locals(function.body, ^names, ^origins)
-        if names.len() == known -> break
+        if names.len() == known { break }
     }
     ^reported: [Int]{}
     loop gate in result.gates {
-        if gate.source != source -> skip
+        if gate.source != source { skip }
         loop operation in gate.operations {
             sema_unsafe_kernel_address(function, owner, operation.kind, operation.span, operation.address, names, origins, ^reported, source, ^result)
         }
@@ -533,7 +533,7 @@ sema_unsafe_address_local: fn(name: String, value: Expr, names: ^[String], origi
     ^roots: [String]{}
     sema_unsafe_address_roots(value, ^roots)
     loop index in 0..<names.len() {
-        if !roots.contains(names[index]) -> skip
+        if !roots.contains(names[index]) { skip }
         names.push(name.copy())
         origins.push(origins[index])
         return
@@ -547,7 +547,7 @@ sema_unsafe_kernel_address: fn(function: Func, owner: String, kind: String, span
         return
     }
     loop index in 0..<names.len() {
-        if !address.contains(names[index]) || reported.contains(origins[index]) -> skip
+        if !address.contains(names[index]) || reported.contains(origins[index]) { skip }
         reported.push(origins[index])
         origin: names[origins[index]]
         if origin.starts_with("self.") {
@@ -555,7 +555,7 @@ sema_unsafe_kernel_address: fn(function: Func, owner: String, kind: String, span
             sema_unsafe_diagnostic(^result, source, "E3114", Val(span), "`{owner}.{field}` carries a caller-chosen address to `{kind}`", "Code outside the kernel files sets the public field `{field}` without a gate, so the address `{kind}` uses would skip the kernel's audit.", "Make `{field}` a `priv` field, so only the kernel files set it.")
             skip
         }
-        prefix: if owner == "" -> "" else -> "{owner}."
+        prefix: if owner == "" { "" } else { "{owner}." }
         sema_unsafe_diagnostic(^result, source, "E3114", Val(span), "`{prefix}{function.name}` carries the caller-chosen address `{origin}` to `{kind}`", "Code outside the kernel files calls `{prefix}{function.name}` without a gate, so the address `{kind}` uses would skip the kernel's audit.", "Take an owner or a `View<T>` in place of `{origin}`, or mark `{prefix}{function.name}` `#Unsafe(\"…\")` so each caller vouches for the address.")
     }
 }
@@ -568,13 +568,13 @@ sema_unsafe_kernel_address: fn(function: Func, owner: String, kind: String, span
 sema_unsafe_address_roots: fn(expression: Expr, out: ^[String]) Never! {
     if expression == {
         .Ident(name, _, _) -> {
-            if !out.contains(name) -> out.push(name.copy())
+            if !out.contains(name) { out.push(name.copy()) }
         }
         .Field(base, member, _, _) -> {
             if base == .Ident(name, _, _) {
                 if name == "self" {
                     receiver_field: "self.{member}"
-                    if !out.contains(receiver_field) -> out.push(receiver_field)
+                    if !out.contains(receiver_field) { out.push(receiver_field) }
                     return
                 }
             }
@@ -590,14 +590,14 @@ sema_unsafe_address_roots: fn(expression: Expr, out: ^[String]) Never! {
                 return
             }
             sema_unsafe_address_roots(receiver, ^out)
-            loop argument in args -> sema_unsafe_address_roots(argument.expr, ^out)
+            loop argument in args { sema_unsafe_address_roots(argument.expr, ^out) }
         }
         .Call(call, _) -> {
-            loop argument in call.args -> sema_unsafe_address_roots(argument.expr, ^out)
+            loop argument in call.args { sema_unsafe_address_roots(argument.expr, ^out) }
         }
         .CallValue(callee, args, _, _) -> {
             sema_unsafe_address_roots(callee, ^out)
-            loop argument in args -> sema_unsafe_address_roots(argument.expr, ^out)
+            loop argument in args { sema_unsafe_address_roots(argument.expr, ^out) }
         }
         .Binary(_, left, right, _, _) -> {
             sema_unsafe_address_roots(left, ^out)
@@ -612,28 +612,28 @@ sema_unsafe_address_roots: fn(expression: Expr, out: ^[String]) Never! {
         }
         .OrFallback(value, fallback, _, _, _) -> {
             sema_unsafe_address_roots(value, ^out)
-            if fallback == .Value(fallback_value) -> sema_unsafe_address_roots(fallback_value, ^out)
+            if fallback == .Value(fallback_value) { sema_unsafe_address_roots(fallback_value, ^out) }
         }
         .Pipe(head, steps, _, _) -> {
             sema_unsafe_address_roots(head, ^out)
-            loop step in steps -> sema_unsafe_address_roots(step.value, ^out)
+            loop step in steps { sema_unsafe_address_roots(step.value, ^out) }
         }
         .StructLit(_, _, _, _, fields, _, _, _) -> {
-            loop field in fields -> sema_unsafe_address_roots(field.value, ^out)
+            loop field in fields { sema_unsafe_address_roots(field.value, ^out) }
         }
         .TupleLit(fields, _, _, _) -> {
-            loop field in fields -> sema_unsafe_address_roots(field.value, ^out)
+            loop field in fields { sema_unsafe_address_roots(field.value, ^out) }
         }
         .ListLit(values, _, _) -> {
-            loop value in values -> sema_unsafe_address_roots(value, ^out)
+            loop value in values { sema_unsafe_address_roots(value, ^out) }
         }
         .TypedLit(_, body, _, _) -> {
             if body == {
                 .Fields(fields) -> {
-                    loop field in fields -> sema_unsafe_address_roots(field.value, ^out)
+                    loop field in fields { sema_unsafe_address_roots(field.value, ^out) }
                 }
                 .Elements(values) -> {
-                    loop value in values -> sema_unsafe_address_roots(value, ^out)
+                    loop value in values { sema_unsafe_address_roots(value, ^out) }
                 }
                 .Value(value) -> sema_unsafe_address_roots(value, ^out)
                 .Entries(_) | .ByteText(_) | .Empty -> {}
@@ -653,14 +653,14 @@ sema_unsafe_address_roots: fn(expression: Expr, out: ^[String]) Never! {
 // `mem.op(pointer, …)` takes its pointer first; `pointer.op(…)` is its receiver.
 sema_unsafe_pointer_roots: fn(receiver: Expr, args: [CallArg], out: ^[String]) Never! {
     if sema_unsafe_mem_receiver(receiver) {
-        if args.len() > 0 -> sema_unsafe_address_roots(args[0].expr, ^out)
+        if args.len() > 0 { sema_unsafe_address_roots(args[0].expr, ^out) }
         return
     }
     sema_unsafe_address_roots(receiver, ^out)
 }
 
 sema_unsafe_mem_receiver: fn(receiver: Expr) -> Bool Never! {
-    if receiver == .Ident(alias, _, _) -> return alias == "mem"
+    if receiver == .Ident(alias, _, _) { return alias == "mem" }
     false
 }
 
@@ -678,7 +678,7 @@ sema_unsafe_operation_roots: fn(method: String, receiver: Expr, args: [CallArg])
         "fill" | "list_copy" -> 1
         "window" -> args.len() - 1
         "list_append" -> {
-            if args.len() > 1 -> sema_unsafe_address_roots(args[1].expr, ^roots)
+            if args.len() > 1 { sema_unsafe_address_roots(args[1].expr, ^roots) }
             return roots
         }
         else -> {
@@ -687,7 +687,7 @@ sema_unsafe_operation_roots: fn(method: String, receiver: Expr, args: [CallArg])
         }
     }
     loop index in 0..<pointers {
-        if index < args.len() -> sema_unsafe_address_roots(args[index].expr, ^roots)
+        if index < args.len() { sema_unsafe_address_roots(args[index].expr, ^roots) }
     }
     roots
 }
@@ -708,34 +708,34 @@ sema_unsafe_expert_item: fn(item: Item) -> {name: String, span: Span}? Never! {
         .Func(function) -> return sema_unsafe_expert_function(function)
         .Struct(definition) -> {
             loop function in definition.methods {
-                if sema_unsafe_expert_function(function) == .Val(found) -> return Val(found)
+                if sema_unsafe_expert_function(function) == .Val(found) { return Val(found) }
             }
             loop implementation in definition.trait_impls {
                 loop function in implementation.methods {
-                    if sema_unsafe_expert_function(function) == .Val(found) -> return Val(found)
+                    if sema_unsafe_expert_function(function) == .Val(found) { return Val(found) }
                 }
             }
         }
         .Enum(definition) -> {
             loop function in definition.methods {
-                if sema_unsafe_expert_function(function) == .Val(found) -> return Val(found)
+                if sema_unsafe_expert_function(function) == .Val(found) { return Val(found) }
             }
             loop implementation in definition.trait_impls {
                 loop function in implementation.methods {
-                    if sema_unsafe_expert_function(function) == .Val(found) -> return Val(found)
+                    if sema_unsafe_expert_function(function) == .Val(found) { return Val(found) }
                 }
             }
         }
         .Impl(implementation) -> {
             loop function in implementation.methods {
-                if sema_unsafe_expert_function(function) == .Val(found) -> return Val(found)
+                if sema_unsafe_expert_function(function) == .Val(found) { return Val(found) }
             }
         }
         .Test(test) -> return sema_unsafe_expert_body(test.body)
         .CodeModule(row) -> {
             if row.body == .Val(items) {
                 loop child in items {
-                    if sema_unsafe_expert_item(child) == .Val(found) -> return Val(found)
+                    if sema_unsafe_expert_item(child) == .Val(found) { return Val(found) }
                 }
             }
         }
@@ -756,12 +756,12 @@ sema_unsafe_expert_body: fn(body: [Stmt]) -> {name: String, span: Span}? Never! 
             .Live(_, span) -> return Val({name: "#Live", span: span})
             .AssumeDet(_, _, _, span) -> return Val({name: "assume_deterministic", span: span})
             .Val(binding) -> {
-                if binding.uninit -> return Val({name: "uninit", span: binding.name_span})
+                if binding.uninit { return Val({name: "uninit", span: binding.name_span}) }
             }
             .Expr(_) | .Assign(_, _, _, _) | .Return(_, _) | .While(_, _, _, _, _) | .For(_, _, _, _, _, _, _, _, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Unsafe(_, _, _, _) | .Reactive(_, _) | .Switched(_, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) | .Defer(_, _) -> {}
         }
         loop nested in sema_unsafe_nested_bodies(statement) {
-            if sema_unsafe_expert_body(nested) == .Val(found) -> return Val(found)
+            if sema_unsafe_expert_body(nested) == .Val(found) { return Val(found) }
         }
     }
     None
@@ -840,7 +840,7 @@ sema_unsafe_plain_walk: fn(body: [Stmt], source: String, declarations: [PolicyDe
             sema_unsafe_visit_gate(span, span, false, audit, audit_expr != None, nested, source, declarations, gates, ^result)
             skip
         }
-        if sema_unsafe_assertion_span(statement) == .Val(span) -> outside.push(span)
+        if sema_unsafe_assertion_span(statement) == .Val(span) { outside.push(span) }
         loop nested in sema_unsafe_nested_bodies(statement) {
             sema_unsafe_plain_walk(nested, source, declarations, gates, ^result, ^outside)
         }
@@ -863,18 +863,18 @@ sema_unsafe_visit_gate: fn(target: Span, span: Span, is_function: Bool, reason: 
     ^outer: [PolicyDeclaration]{}
     ^site: [PolicyDeclaration]{}
     loop declaration in declarations {
-        if declaration.key != PolicyKey.Unsafe -> skip
+        if declaration.key != PolicyKey.Unsafe { skip }
         if declaration.scope == PolicyScope.Organization || declaration.scope == PolicyScope.Package || declaration.scope == PolicyScope.Module {
             outer.push(declaration.copy())
         }
-        if declaration.target == (Val(target)) -> site.push(declaration.copy())
+        if declaration.target == (Val(target)) { site.push(declaration.copy()) }
     }
     outer_policy: if policy_resolve_with_gates(PolicyKey.Unsafe, outer, gates) == {
         .Ok(policy) -> policy
         .Err(_) -> EffectivePolicy?{None}
     }
     ^chain: outer
-    loop declaration in site -> chain.push(declaration)
+    loop declaration in site { chain.push(declaration) }
     effective: if policy_resolve_with_gates(PolicyKey.Unsafe, chain, gates) == {
         .Ok(policy) -> policy
         .Err(_) -> {
@@ -895,7 +895,7 @@ sema_unsafe_visit_gate: fn(target: Span, span: Span, is_function: Bool, reason: 
     }
     ^skip: false
     loop declaration in site {
-        if declaration.value == PolicyValue.Skip -> skip = true
+        if declaration.value == PolicyValue.Skip { skip = true }
     }
     if skip && outer_policy.map(fn(policy) { policy.value }) != Val(PolicyValue.PerSite) {
         sema_unsafe_diagnostic(^result, source, "E3106", Val(span), "this unsafe gate cannot skip obligations", "`.Skip` is site control for an effective `.PerSite` package policy; it is not ambient authorization", "set package policy to `.PerSite`, or remove `.Skip`")
@@ -935,10 +935,10 @@ sema_unsafe_mode: fn(value: PolicyValue) -> String Never! {
 sema_unsafe_assertion: fn(statement: Stmt) -> {names: [String], span: Span}? Never! {
     if statement == .Expr(expression) {
         if expression == .Call(call, _) {
-            if call.name != "__jet_unsafe_assert" -> return None
+            if call.name != "__jet_unsafe_assert" { return None }
             ^names: [String]{}
             loop argument in call.args {
-                if argument.expr == .Ident(name, _, _) -> names.push(name.copy())
+                if argument.expr == .Ident(name, _, _) { names.push(name.copy()) }
             }
             return Val({names: names, span: call.name_span})
         }
@@ -956,7 +956,7 @@ sema_unsafe_is_assertion: fn(statement: Stmt) -> Bool Never! {
 sema_unsafe_assertion_span: fn(statement: Stmt) -> Span? Never! {
     if statement == .Expr(expression) {
         if expression == .Call(call, _) {
-            if call.name == "__jet_unsafe_assert" -> return Val(call.name_span)
+            if call.name == "__jet_unsafe_assert" { return Val(call.name_span) }
         }
     }
     None
@@ -973,7 +973,7 @@ sema_unsafe_scan_sequence: fn(body: [Stmt], track: Bool, gate: ^UnsafeGateInspec
             ^asserted: [String]{}
             loop name in assertion.names {
                 if name == "valid_ptr" || name == "aligned" || name == "no_alias" {
-                    if !asserted.contains(name) -> asserted.push(name)
+                    if !asserted.contains(name) { asserted.push(name) }
                 } else {
                     diagnostics.push(UnsafeDiagnostic{source: source, diagnostic: sema_error("E3108", assertion.span, "`{name}` is not an unsafe obligation", "unsafe proofs use the closed typed set `valid_ptr`, `aligned`, and `no_alias`", "fix the obligation name")})
                 }
@@ -985,7 +985,7 @@ sema_unsafe_scan_sequence: fn(body: [Stmt], track: Bool, gate: ^UnsafeGateInspec
         }
         sema_unsafe_discharge(pending, [String]{}, track, ^gate, source, ^diagnostics)
         pending = []
-        if statement == .Unsafe(_, _, _, _) -> skip
+        if statement == .Unsafe(_, _, _, _) { skip }
         sema_unsafe_shallow_operations(statement, ^pending)
         loop nested in sema_unsafe_nested_bodies(statement) {
             sema_unsafe_scan_sequence(nested, track, ^gate, source, ^diagnostics)
@@ -998,7 +998,7 @@ sema_unsafe_scan_sequence: fn(body: [Stmt], track: Bool, gate: ^UnsafeGateInspec
 // no obligation leaves an assertion after it unattached (E3108).
 sema_unsafe_any_obligation: fn(pending: [SemaUnsafeOperation]) -> Bool Never! {
     loop operation in pending {
-        if operation.required.len() > 0 -> return true
+        if operation.required.len() > 0 { return true }
     }
     false
 }
@@ -1009,7 +1009,7 @@ sema_unsafe_discharge: fn(operations: ^^[SemaUnsafeOperation], asserted: [String
             gate.memory_operations.push(operation)
             skip
         }
-        missing: loop name in operation.required if !asserted.contains(name) -> name.copy()
+        missing: [loop name in operation.required if !asserted.contains(name) { name.copy() }]
         discharged: !track || missing.len() == 0
         if !discharged {
             diagnostics.push(UnsafeDiagnostic{source: source, diagnostic: sema_error("E3107", operation.span, "`{operation.kind}` is missing unsafe obligations: {missing.join(", ")}", "the effective `.Obligations` policy requires a typed proof immediately after each low-level operation", "add `assert {operation.required.join(", ")}` immediately after this operation")})
@@ -1041,18 +1041,18 @@ sema_unsafe_shallow_operations: fn(statement: Stmt, out: ^[SemaUnsafeOperation])
         .CountedLoop(init, cond, step, _, _, _, _) -> {
             sema_unsafe_expr_operations(init.init, ^out)
             sema_unsafe_expr_operations(cond, ^out)
-            if step == .Val(value) -> sema_unsafe_shallow_operations(value, ^out)
+            if step == .Val(value) { sema_unsafe_shallow_operations(value, ^out) }
         }
         .For(_, _, _, kind, _, _, _, _, _) -> {
             if kind == {
                 .Range(start, end, step, _) -> {
                     sema_unsafe_expr_operations(start, ^out)
                     sema_unsafe_expr_operations(end, ^out)
-                    if step == .Val(value) -> sema_unsafe_expr_operations(value, ^out)
+                    if step == .Val(value) { sema_unsafe_expr_operations(value, ^out) }
                 }
                 .In(collection, step, _) | .InMut(collection, step, _) -> {
                     sema_unsafe_expr_operations(collection, ^out)
-                    if step == .Val(value) -> sema_unsafe_expr_operations(value, ^out)
+                    if step == .Val(value) { sema_unsafe_expr_operations(value, ^out) }
                 }
             }
         }
@@ -1060,10 +1060,10 @@ sema_unsafe_shallow_operations: fn(statement: Stmt, out: ^[SemaUnsafeOperation])
             sema_unsafe_expr_operations(subject, ^out)
         }
         .ContextBlock(fields, _, _) -> {
-            loop field in fields -> sema_unsafe_expr_operations(field.value, ^out)
+            loop field in fields { sema_unsafe_expr_operations(field.value, ^out) }
         }
         .ScopeMember(_, _, args, _, _, _, _, _) -> {
-            loop argument in args -> sema_unsafe_expr_operations(argument, ^out)
+            loop argument in args { sema_unsafe_expr_operations(argument, ^out) }
         }
         .Yield(value, _) -> sema_unsafe_expr_operations(value, ^out)
         .Return(_, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Loop(_, _, _, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) -> {}
@@ -1091,15 +1091,15 @@ sema_unsafe_expr_operations: fn(expression: Expr, out: ^[SemaUnsafeOperation]) N
         .MethodCall(receiver, method, span, _, _, args, _) -> {
             sema_unsafe_method_operation(method, receiver, args, span, ^out)
             sema_unsafe_expr_operations(receiver, ^out)
-            loop argument in args -> sema_unsafe_expr_operations(argument.expr, ^out)
+            loop argument in args { sema_unsafe_expr_operations(argument.expr, ^out) }
         }
         .Call(call, _) -> {
             sema_unsafe_call_operation(call.name, call.args, call.name_span, ^out)
-            loop argument in call.args -> sema_unsafe_expr_operations(argument.expr, ^out)
+            loop argument in call.args { sema_unsafe_expr_operations(argument.expr, ^out) }
         }
         .Str(parts, _, _) -> {
             loop part in parts {
-                if part == .Interp(value, _) -> sema_unsafe_expr_operations(value, ^out)
+                if part == .Interp(value, _) { sema_unsafe_expr_operations(value, ^out) }
             }
         }
         .Binary(_, left, right, _, _) | .Index(left, right, _, _, _) | .Range(left, right, _, _, _) -> {
@@ -1107,11 +1107,11 @@ sema_unsafe_expr_operations: fn(expression: Expr, out: ^[SemaUnsafeOperation]) N
             sema_unsafe_expr_operations(right, ^out)
         }
         .CompareChain(operands, _, _, _, _) | .ListLit(operands, _, _) -> {
-            loop operand in operands -> sema_unsafe_expr_operations(operand, ^out)
+            loop operand in operands { sema_unsafe_expr_operations(operand, ^out) }
         }
         .Slice(base, start, end, range, _, _) -> {
             sema_unsafe_expr_operations(base, ^out)
-            if range == .Val(value) -> sema_unsafe_expr_operations(value, ^out) else {
+            if range == .Val(value) { sema_unsafe_expr_operations(value, ^out) } else {
                 sema_unsafe_expr_operations(start, ^out)
                 sema_unsafe_expr_operations(end, ^out)
             }
@@ -1121,18 +1121,18 @@ sema_unsafe_expr_operations: fn(expression: Expr, out: ^[SemaUnsafeOperation]) N
         }
         .Pipe(head, steps, _, _) -> {
             sema_unsafe_expr_operations(head, ^out)
-            loop step in steps -> sema_unsafe_expr_operations(step.value, ^out)
+            loop step in steps { sema_unsafe_expr_operations(step.value, ^out) }
         }
         .StructLit(_, _, _, _, fields, _, _, _) -> {
-            loop field in fields -> sema_unsafe_expr_operations(field.value, ^out)
+            loop field in fields { sema_unsafe_expr_operations(field.value, ^out) }
         }
         .TypedLit(_, body, _, _) -> {
             if body == {
                 .Fields(fields) -> {
-                    loop field in fields -> sema_unsafe_expr_operations(field.value, ^out)
+                    loop field in fields { sema_unsafe_expr_operations(field.value, ^out) }
                 }
                 .Elements(values) -> {
-                    loop value in values -> sema_unsafe_expr_operations(value, ^out)
+                    loop value in values { sema_unsafe_expr_operations(value, ^out) }
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
@@ -1160,15 +1160,15 @@ sema_unsafe_expr_operations: fn(expression: Expr, out: ^[SemaUnsafeOperation]) N
             }
         }
         .TupleLit(fields, _, _, _) -> {
-            loop field in fields -> sema_unsafe_expr_operations(field.value, ^out)
+            loop field in fields { sema_unsafe_expr_operations(field.value, ^out) }
         }
         .CallValue(callee, args, _, _) -> {
             sema_unsafe_expr_operations(callee, ^out)
-            loop argument in args -> sema_unsafe_expr_operations(argument.expr, ^out)
+            loop argument in args { sema_unsafe_expr_operations(argument.expr, ^out) }
         }
         .Try(inner, _, _, note, _, _) -> {
             sema_unsafe_expr_operations(inner, ^out)
-            if note == .Val(value) -> sema_unsafe_expr_operations(value, ^out)
+            if note == .Val(value) { sema_unsafe_expr_operations(value, ^out) }
         }
         .PatternTest(subject, _, _, _) -> { sema_unsafe_expr_operations(subject, ^out) }
         .OrFallback(value, fallback, _, _, _) -> {
@@ -1178,13 +1178,13 @@ sema_unsafe_expr_operations: fn(expression: Expr, out: ^[SemaUnsafeOperation]) N
                     sema_unsafe_expr_operations(fallback_value, ^out)
                 }
                 .Block(body, block_value, _) -> {
-                    loop statement in body -> sema_unsafe_shallow_operations(statement, ^out)
+                    loop statement in body { sema_unsafe_shallow_operations(statement, ^out) }
                     if block_value == .Val(nested_value) {
                         sema_unsafe_expr_operations(nested_value, ^out)
                     }
                 }
                 .Panic(_, args) -> {
-                    loop argument in args -> sema_unsafe_expr_operations(argument.expr, ^out)
+                    loop argument in args { sema_unsafe_expr_operations(argument.expr, ^out) }
                 }
                 .Return(_, _) | .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
             }
@@ -1205,13 +1205,13 @@ sema_unsafe_nested_bodies: fn(statement: Stmt) -> [[Stmt]] Never! {
         .While(_, body, _, _, _) | .For(_, _, _, _, body, _, _, _, _) | .Loop(body, _, _, _) | .CountedLoop(_, _, _, body, _, _, _) | .Impure(_, _, body, _) | .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Switched(_, body, _) | .Region(_, _, body, _) | .Policy(_, body, _) | .TaskGroup(_, _, _, body, _) | .Layout(_, _, body, _) | .AuthorityScope(_, _, _, body, _) | .Transact(_, _, body, _, _) | .ContextBlock(_, body, _) | .Live(body, _) | .AssumeDet(_, _, body, _) | .ComptimeBlock(body, _, _) | .ScopeMember(_, _, _, _, body, _, _, _) -> [body]
         .Switch(_, arms, else_body, _) | .ComptimeSwitch(_, arms, else_body, _) -> {
             ^out: [[Stmt]]{}
-            loop arm in arms -> out.push(arm.body)
-            if else_body == .Val(body) -> out.push(body.copy())
+            loop arm in arms { out.push(arm.body) }
+            if else_body == .Val(body) { out.push(body.copy()) }
             out
         }
         .ComptimeIf(_, _, then_body, else_body, _, _) -> {
             ^out: [[Stmt]]{then_body}
-            if else_body == .Val(body) -> out.push(body.copy())
+            if else_body == .Val(body) { out.push(body.copy()) }
             out
         }
         .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Unsafe(_, _, _, _) | .Yield(_, _) | .DeferClose(_, _) -> []

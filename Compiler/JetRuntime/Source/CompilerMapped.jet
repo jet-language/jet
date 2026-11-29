@@ -73,7 +73,7 @@ compiler_mapped_key: fn(path: I64) -> I64 {
     scratch: jet_rt_alloc(I64{48}, I64{8})
     bytes: jet_process_path_canonicalize_raw(name, scratch, wrapping(scratch + I64{8}), wrapping(scratch + I64{16}))
     fd_c_fs_path_drop(name)
-    result: if (bytes == I64{0}) -> jet_rt_string_clone(path) else -> rt_text_lossy(bytes, rt_text_word(scratch))
+    result: if (bytes == I64{0}) { jet_rt_string_clone(path) } else { rt_text_lossy(bytes, rt_text_word(scratch)) }
     if (bytes != I64{0}) { jet_rt_free(bytes, rt_text_word(wrapping(scratch + I64{8})), I64{1}) }
     jet_rt_free(scratch, I64{48}, I64{8})
     result
@@ -83,7 +83,7 @@ compiler_mapped_key: fn(path: I64) -> I64 {
 compiler_mapped_find: fn(key: I64) -> I64 {
     ^node: rt_text_word(wrapping(compiler_mapped_root + I64{8}))
     loop node != (I64{0}) {
-        if jet_rt_string_eq(rt_text_word(wrapping(node + I64{8})), key) -> return node
+        if jet_rt_string_eq(rt_text_word(wrapping(node + I64{8})), key) { return node }
         node = rt_text_word(node)
     }
     I64{0}
@@ -131,13 +131,13 @@ compiler_mapped_unregister: fn(key: I64) {
     live: compiler_mapped_find(key) != I64{0}
     sync_mutex_unlock(root)
     jet_rt_string_drop(key)
-    if !live -> return I64{0}
+    if !live { return I64{0} }
     ^_: host_io_other_take(HOST_IO_OP_WRITE, jet_rt_string_clone(path), jet_rt_string_clone(rt_static_text("file is mapped read-only")), some)
     I64{1}
 }
 
 #Export(c) jet_std_files_map: fn(path: I64, output: I64, error: I64) -> I64 {
-    if !compiler_fs_path(path, HOST_IO_OP_READ, error) -> return I64{0}
+    if !compiler_fs_path(path, HOST_IO_OP_READ, error) { return I64{0} }
     scratch: jet_rt_alloc(I64{160}, I64{8})
     errno: wrapping(scratch + I64{128})
     file: jet_fd_open_raw(path, I64{1}, I64{0}, errno)
@@ -147,7 +147,7 @@ compiler_mapped_unregister: fn(key: I64) {
         return compiler_fs_errno(HOST_IO_OP_READ, path, code, error)
     }
     jet_fd_stat_raw(file, scratch, errno)
-    ^failure: if (rt_text_word(errno) == I64{0}) -> I64{0} else -> -rt_text_word(wrapping(errno + I64{8}))
+    ^failure: if (rt_text_word(errno) == I64{0}) { I64{0} } else { -rt_text_word(wrapping(errno + I64{8})) }
     length: rt_text_word(wrapping(scratch + I64{56}))
     if (failure == I64{0} && length < I64{0}) {
         jet_fd_drop_raw(file)
@@ -157,7 +157,7 @@ compiler_mapped_unregister: fn(key: I64) {
     ^locked: false
     if (failure == I64{0}) {
         jet_fd_lock_raw(file, I64{5}, errno)
-        failure = if (rt_text_word(errno) == I64{0}) -> I64{0} else -> -rt_text_word(wrapping(errno + I64{8}))
+        failure = if (rt_text_word(errno) == I64{0}) { I64{0} } else { -rt_text_word(wrapping(errno + I64{8})) }
         locked = failure == I64{0}
     }
     ^pointer: I64{1}
@@ -183,7 +183,7 @@ compiler_mapped_unregister: fn(key: I64) {
                         pointer = sync_load(wrapping(slot + I64{24}))
                     } else {
                         copied: compiler_mapped_copy(number, spare, length, wrapping(scratch + I64{152}))
-                        pointer = if (copied < I64{0}) -> copied else -> compiler_mapped_mmap(spare, length)
+                        pointer = if (copied < I64{0}) { copied } else { compiler_mapped_mmap(spare, length) }
                     }
                 }
                 // The mapping keeps a clone or copy alive; a held map keeps
@@ -196,7 +196,7 @@ compiler_mapped_unregister: fn(key: I64) {
         }
     }
     if (failure < I64{0}) {
-        if locked -> jet_fd_lock_raw(file, I64{8}, errno)
+        if locked { jet_fd_lock_raw(file, I64{8}, errno) }
         jet_fd_drop_raw(file)
         if (key != I64{0}) { jet_rt_string_drop(key) }
         jet_rt_free(scratch, I64{160}, I64{8})
@@ -227,7 +227,7 @@ compiler_mapped_unregister: fn(key: I64) {
     slot: rt_text_word(wrapping(map + I64{56}))
     held: slot != I64{0} && compiler_mapped_close_slot(slot)
     if (length != I64{0}) { compiler_mapped_munmap(rt_text_word(wrapping(map + I64{32})), length) }
-    if held -> compiler_mapped_unlease(jet_fd_number_raw(file))
+    if held { compiler_mapped_unlease(jet_fd_number_raw(file)) }
     if (slot != I64{0}) {
         spare: sync_load(wrapping(slot + I64{16}))
         if (spare >= I64{0}) { compiler_mapped_close(spare) }
@@ -249,7 +249,7 @@ compiler_mapped_unregister: fn(key: I64) {
 #Export(c) jet_std_fs_map_kind: fn(map: I64) -> I64 {
     slot: rt_text_word(wrapping(map + I64{56}))
     broke: slot != I64{0} && sync_load(wrapping(slot + I64{40})) == I64{1}
-    jet_int_owned_from_i64(if broke -> MAPPED_COPY else -> rt_text_word(wrapping(map + I64{48})))
+    jet_int_owned_from_i64(if broke { MAPPED_COPY } else { rt_text_word(wrapping(map + I64{48})) })
 }
 
 // mmap of `length` read-only private bytes of descriptor `fd` from its start:
@@ -319,7 +319,7 @@ compiler_mapped_spare: fn(path: I64) -> I64 {
         at += I64{1}
     }
     // The directory part: `.` for a bare name, `/` for an entry of the root.
-    keep_value: if (cut <= I64{0}) -> I64{1} else -> cut
+    keep_value: if (cut <= I64{0}) { I64{1} } else { cut }
     directory: jet_rt_alloc(keep_value + I64{1}, I64{1})
     if (cut < I64{0}) { rt_text_put(directory, I64{46}) } else {
         rt_text_bytes_copy(directory, data_value, keep_value)
@@ -364,10 +364,10 @@ compiler_mapped_copy: fn(from: I64, to: I64, length: I64, offset: I64) -> I64 {
     ^done: I64{0}
     ^ranged: true
     loop done < length {
-        chunk: if (length - done > I64{1073741824}) -> I64{1073741824} else -> length - done
+        chunk: if (length - done > I64{1073741824}) { I64{1073741824} } else { length - done }
         ^moved: I64{0}
         #Unsafe("copy_file_range and sendfile move bytes between two descriptors this map owns; the offset word is the caller's") {
-            moved = if ranged -> host_syscall(I64{326}, from, offset, to, I64{0}, chunk, I64{0}) else -> host_syscall(I64{40}, to, from, offset, chunk, I64{0}, I64{0})
+            moved = if ranged { host_syscall(I64{326}, from, offset, to, I64{0}, chunk, I64{0}) } else { host_syscall(I64{40}, to, from, offset, chunk, I64{0}, I64{0}) }
         }
         if (moved == I64{-4}) { skip }
         // copy_file_range refuses some pairs of file systems: sendfile copies.
@@ -422,7 +422,7 @@ compiler_mapped_hold: fn(fd: I64, spare: I64, length: I64) -> I64 {
             granted = host_syscall(I64{72}, fd, I64{1024}, I64{0}, I64{0}, I64{0}, I64{0}) == I64{0}
         }
     }
-    if granted -> return slot
+    if granted { return slot }
     // No lease was taken, so no break names the slot: it is free again.
     sync_store(slot, I64{0})
     compiler_mapped_munmap(pointer, length)
@@ -515,7 +515,7 @@ compiler_mapped_settle: fn(slot: I64) {
             compiler_mapped_close(memory)
         }
     }
-    if copied -> sync_store(wrapping(slot + I64{40}), I64{1})
+    if copied { sync_store(wrapping(slot + I64{40}), I64{1}) }
     compiler_mapped_unlease(fd)
     if (spare >= I64{0}) {
         compiler_mapped_close(spare)

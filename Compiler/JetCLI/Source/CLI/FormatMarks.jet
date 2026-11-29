@@ -57,8 +57,8 @@ jet_cli_fmt_package_compile: fn(origin: String, source: String, policy: String, 
     cache_key: "{mode_key}|{jet_cli_fmt_package_key(origin)}"
     canonical: jet_cli_overlay_path(origin)
     if memo.packages.get(cache_key) == .Val(existing) {
-        if existing.refusal != None -> return cache_key
-        if existing.sources.get(canonical) == .Val(cached) && cached == source -> return cache_key
+        if existing.refusal != None { return cache_key }
+        if existing.sources.get(canonical) == .Val(cached) && cached == source { return cache_key }
     }
     ^shifts: [String:Int]{}
     ^sources: [String:String]{}
@@ -73,9 +73,9 @@ jet_cli_fmt_package_compile: fn(origin: String, source: String, policy: String, 
                 }
                 .Prepared(request, snapshot) -> {
                     loop root in snapshot.roots {
-                        if root.identity != snapshot.entry_root_identity -> skip
+                        if root.identity != snapshot.entry_root_identity { skip }
                         loop file in root.files {
-                            if !file.path.ends_with(".jet") || jet_cli_fmt_is_package_manifest_file(file.path) -> skip
+                            if !file.path.ends_with(".jet") || jet_cli_fmt_is_package_manifest_file(file.path) { skip }
                             shifts[file.path] = 0
                             sources[file.path] = file.source
                         }
@@ -96,9 +96,9 @@ jet_cli_fmt_package_compile: fn(origin: String, source: String, policy: String, 
             ^overlays: [JetDriverSourceDocument]{}
             policy_len: policy.count_bytes()
             loop root in held.roots {
-                if root.identity != held.entry_root_identity -> skip
+                if root.identity != held.entry_root_identity { skip }
                 loop member in root.files {
-                    if !member.path.ends_with(".jet") || jet_cli_fmt_is_package_manifest_file(member.path) -> skip
+                    if !member.path.ends_with(".jet") || jet_cli_fmt_is_package_manifest_file(member.path) { skip }
                     sources[member.path] = member.source
                     needs_prepend: !member.source.contains(policy_marker) && !jet_driver_inline_package(member.source).found
                     if {
@@ -132,7 +132,7 @@ jet_cli_fmt_package_compile: fn(origin: String, source: String, policy: String, 
 // Whether `diagnostic` is a requested Safe mark insertion rather than a
 // blocking check error.
 jet_cli_fmt_is_mark_diagnostic: fn(diagnostic: Diagnostic, codes: [String], texts: [String]) -> Bool Never! {
-    if codes.len() > 0 -> return codes.contains(diagnostic.code)
+    if codes.len() > 0 { return codes.contains(diagnostic.code) }
     edit: diagnostic.edit ?? return false
     edit.span.start == edit.span.end && texts.contains(edit.new_text)
 }
@@ -148,12 +148,12 @@ jet_cli_fmt_is_receiver_call_mark: fn(diagnostic: Diagnostic) -> Bool Never! {
 jet_cli_fmt_unshifted_diagnostic: fn(diagnostic: ^^Diagnostic, shifts: [String:Int], sources: [String:String]) -> Diagnostic Never! {
     origin: diagnostic.origin ?? return diagnostic
     shift: shifts.get(origin.path) ?? 0
-    if shift <= 0 -> return diagnostic
+    if shift <= 0 { return diagnostic }
     raw_source: sources.get(origin.path) ?? return diagnostic
     ^out: diagnostic
     if out.span == .Val(span) {
-        start: if span.start >= shift -> span.start - shift else -> 0
-        end: if span.end >= shift -> span.end - shift else -> start
+        start: if span.start >= shift { span.start - shift } else { 0 }
+        end: if span.end >= shift { span.end - shift } else { start }
         out.span = Val(Span{start: start, end: end})
     }
     out.origin = Val(DiagnosticOrigin{path: "{origin.path}", display: "{origin.display}", source: "{raw_source}", revision: sha256_hex(raw_source)})
@@ -182,7 +182,7 @@ jet_cli_fmt_checked_marks: fn(
     cache_key: jet_cli_fmt_package_compile(origin, source, policy, policy_marker, mode_key, color, ^memo)!
     pkg: memo.packages.get(cache_key) ?? return jet_cli_fmt_formatted(source)
     if pkg.refusal == .Val(refusal) {
-        if strict -> return JetCLIFmtSource{text: "", diagnostics: [Diagnostic]{}, report: Val(refusal)}
+        if strict { return JetCLIFmtSource{text: "", diagnostics: [Diagnostic]{}, report: Val(refusal)} }
         return jet_cli_fmt_formatted(source)
     }
     canonical: jet_cli_overlay_path(origin)
@@ -193,7 +193,7 @@ jet_cli_fmt_checked_marks: fn(
         }
     }
     if blocking.len() > 0 {
-        if strict -> return jet_cli_fmt_rejected(blocking)
+        if strict { return jet_cli_fmt_rejected(blocking) }
         return jet_cli_fmt_formatted(source)
     }
     shift: pkg.shifts.get(canonical) ?? 0
@@ -202,31 +202,31 @@ jet_cli_fmt_checked_marks: fn(
     ^marks: [JetCLIFmtMark]{}
     loop diagnostic in pkg.diagnostics {
         owner: diagnostic.origin ?? skip
-        if owner.path != canonical -> skip
+        if owner.path != canonical { skip }
         is_delete: delete_codes.contains(diagnostic.code)
         is_code: codes.len() == 0 || codes.contains(diagnostic.code)
-        if !is_code && !is_delete -> skip
-        if skip_receivers && jet_cli_fmt_is_receiver_call_mark(diagnostic) -> skip
-        if (diagnostic.code == "E0228" || diagnostic.code == "E0434" || is_delete) && diagnostic.applicability != Val(DiagnosticFixApplicability.Safe) -> skip
+        if !is_code && !is_delete { skip }
+        if skip_receivers && jet_cli_fmt_is_receiver_call_mark(diagnostic) { skip }
+        if (diagnostic.code == "E0228" || diagnostic.code == "E0434" || is_delete) && diagnostic.applicability != Val(DiagnosticFixApplicability.Safe) { skip }
         first: diagnostic.edit ?? skip
         // A failure mark's receiver chain can open multiple `(` at one byte,
         // each keyed by its call's span start; call marks (`^`), deletions, and
         // explicit copies deduplicate per `(start, end, text)`.
-        report: if diagnostic.code == "E0434" && diagnostic.span == .Val(at) -> at.start else -> 0
+        report: if diagnostic.code == "E0434" && diagnostic.span == .Val(at) { at.start } else { 0 }
         jet_cli_fmt_add_mark(^marks, first, texts, is_delete, shift, length, report)
         loop edit in diagnostic.fix_edits {
             jet_cli_fmt_add_mark(^marks, edit, texts, is_delete, shift, length, report)
         }
     }
-    if marks.len() == 0 -> return jet_cli_fmt_formatted(source)
+    if marks.len() == 0 { return jet_cli_fmt_formatted(source) }
     marks.sort_by(fn(left: JetCLIFmtMark, right: JetCLIFmtMark) {
-        if left.start != right.start -> return left.start <=> right.start
+        if left.start != right.start { return left.start <=> right.start }
         left.end <=> right.end
     })
     ^marked: ""
     ^cursor: 0
     loop mark in marks {
-        if mark.start < cursor -> skip
+        if mark.start < cursor { skip }
         marked = "{marked}{foundation_byte_text(bytes, cursor, mark.start)}{mark.text}"
         cursor = mark.end
     }

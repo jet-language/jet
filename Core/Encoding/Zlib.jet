@@ -298,7 +298,7 @@ C_CL_ORDER: [Int]{16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 
 /// byte.
 crc32: fn(data: [U8]) -> Int Never! {
     ^crc: C_MASK32
-    loop b in data -> crc = (crc >> 8) ~ C_CRC_TABLE[(crc ~ u8_int(b)) & 255]
+    loop b in data { crc = (crc >> 8) ~ C_CRC_TABLE[(crc ~ u8_int(b)) & 255] }
     crc ~ C_MASK32
 }
 
@@ -312,7 +312,7 @@ crc32: fn(data: [U8]) -> Int Never! {
     expected: [Int]{1281784366, 3700752837, 1063713196, 4062898429, 1044920610, 2807432232, 3390242558, 2407004859, 104245397, 1907939665, 1171692296, 2034968221, 2227724424, 887454700, 1352805125, 216650595, 2563875615, 2298615326, 3996756428}
     loop k in 0..<lengths.len() {
         ^data: [U8]{}
-        loop i in 0..<lengths[k] -> data.push(U8{(i * 31 + 7) % 256})
+        loop i in 0..<lengths[k] { data.push(U8{(i * 31 + 7) % 256}) }
         assert(crc32(data) == expected[k])
     }
 }
@@ -343,22 +343,22 @@ inflate_into: fn(data: [U8], out: ^[U8]) -> Int Never! {
     ^r: BitReader{data: data, i: 0, bit: 0, bad: false}
     ^finished: false
     loop {
-        if r.i >= r.data.len() && r.bit == 0 -> return C_INFLATE_MALFORMED
+        if r.i >= r.data.len() && r.bit == 0 { return C_INFLATE_MALFORMED }
         bfinal: r.get_bits_lsb(1)
         btype: r.get_bits_lsb(2)
-        if r.bad -> return C_INFLATE_MALFORMED
+        if r.bad { return C_INFLATE_MALFORMED }
         if {
             btype == 0 -> {
                 r.align_byte()
-                if r.i + 4 > r.data.len() -> return C_INFLATE_MALFORMED
+                if r.i + 4 > r.data.len() { return C_INFLATE_MALFORMED }
                 lo: r.take_u8()
                 hi: r.take_u8()
                 ln: (u8_int(lo)) | (u8_int(hi) << 8)
                 nlo: r.take_u8()
                 nhi: r.take_u8()
                 nlen: (u8_int(nlo)) | (u8_int(nhi) << 8)
-                if ((ln) ~ nlen) != 65535 || r.i + ln > r.data.len() -> return C_INFLATE_MALFORMED
-                if ln > C_MAX_OUTPUT - out.len() -> return C_INFLATE_UNSUPPORTED
+                if ((ln) ~ nlen) != 65535 || r.i + ln > r.data.len() { return C_INFLATE_MALFORMED }
+                if ln > C_MAX_OUTPUT - out.len() { return C_INFLATE_UNSUPPORTED }
                 ^k: 0
                 loop k < ln {
                     byte: r.take_u8()
@@ -368,42 +368,42 @@ inflate_into: fn(data: [U8], out: ^[U8]) -> Int Never! {
             }
             btype == 1 -> {
                 status: inflate_fixed(^r, ^out)
-                if status != C_INFLATE_OK -> return status
+                if status != C_INFLATE_OK { return status }
             }
             btype == 2 -> {
                 status: inflate_dynamic(^r, ^out)
-                if status != C_INFLATE_OK -> return status
+                if status != C_INFLATE_OK { return status }
             }
             else -> { return C_INFLATE_UNSUPPORTED }
         }
-        if r.bad -> return C_INFLATE_MALFORMED
+        if r.bad { return C_INFLATE_MALFORMED }
         if bfinal != 0 {
             finished = true
             break
         }
     }
-    if !finished -> return C_INFLATE_MALFORMED
+    if !finished { return C_INFLATE_MALFORMED }
     if r.bit != 0 {
-        if r.i >= r.data.len() -> return C_INFLATE_MALFORMED
-        if (u8_int(r.data[r.i]) >> r.bit) != 0 -> return C_INFLATE_MALFORMED
+        if r.i >= r.data.len() { return C_INFLATE_MALFORMED }
+        if (u8_int(r.data[r.i]) >> r.bit) != 0 { return C_INFLATE_MALFORMED }
         r.i += 1
     }
-    if r.i != r.data.len() -> return C_INFLATE_MALFORMED
+    if r.i != r.data.len() { return C_INFLATE_MALFORMED }
     C_INFLATE_OK
 }
 
 /// Python `zlib.decompress` of `data` into the empty `out`; a status.
 decompress_into: fn(data: [U8], out: ^[U8]) -> Int Never! {
-    if data.len() < 6 -> return C_INFLATE_MALFORMED
+    if data.len() < 6 { return C_INFLATE_MALFORMED }
     cmf: u8_int(data[0])
     flg: u8_int(data[1])
     if ((cmf) & 15) != 8 || (cmf >> 4) > 7 || ((cmf << 8) + flg) % 31 != 0 {
         return C_INFLATE_MALFORMED
     }
-    if ((flg) & 32) != 0 -> return C_INFLATE_UNSUPPORTED
+    if ((flg) & 32) != 0 { return C_INFLATE_UNSUPPORTED }
     status: inflate_into(slice_u8(data, 2, data.len() - 4), ^out)
-    if status != C_INFLATE_OK -> return status
-    if adler32(out) != read_u32be(data, data.len() - 4) -> return C_ZLIB_CHECKSUM
+    if status != C_INFLATE_OK { return status }
+    if adler32(out) != read_u32be(data, data.len() - 4) { return C_ZLIB_CHECKSUM }
     C_INFLATE_OK
 }
 
@@ -481,11 +481,11 @@ inflate_fixed: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
             code = ((code << 1)) | (r.read_bit())
             n += 1
         }
-        if r.bad -> return C_INFLATE_MALFORMED
+        if r.bad { return C_INFLATE_MALFORMED }
         ^extra: 0
         ^extra2: 0
         ^sym: 0
-        if code <= 23 -> sym = 256 + code else {
+        if code <= 23 { sym = 256 + code } else {
             extra = r.read_bit()
             code = ((code << 1)) | extra
             if {
@@ -494,22 +494,22 @@ inflate_fixed: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
                 else -> {
                     extra2 = r.read_bit()
                     code = ((code << 1)) | extra2
-                    if code >= 400 && code <= 511 -> sym = 144 + (code - 400) else {
+                    if code >= 400 && code <= 511 { sym = 144 + (code - 400) } else {
                         return C_INFLATE_MALFORMED
                     }
                 }
             }
         }
-        if r.bad -> return C_INFLATE_MALFORMED
+        if r.bad { return C_INFLATE_MALFORMED }
         if {
             sym < 256 -> {
-                if out.len() >= C_MAX_OUTPUT -> return C_INFLATE_UNSUPPORTED
+                if out.len() >= C_MAX_OUTPUT { return C_INFLATE_UNSUPPORTED }
                 out.push(wrapping(U8{sym}))
             }
             sym == 256 -> { return C_INFLATE_OK }
             sym <= 285 -> {
                 idx: sym - 257
-                if idx < 0 || idx >= C_LEN_BASE.len() -> return C_INFLATE_MALFORMED
+                if idx < 0 || idx >= C_LEN_BASE.len() { return C_INFLATE_MALFORMED }
                 extra_n: C_LEN_EXTRA[idx]
                 ^add: 0
                 ^k: 0
@@ -517,7 +517,7 @@ inflate_fixed: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
                     add = (add) | (r.read_bit() << k)
                     k += 1
                 }
-                if r.bad -> return C_INFLATE_MALFORMED
+                if r.bad { return C_INFLATE_MALFORMED }
                 length: C_LEN_BASE[idx] + add
                 ^dcode: 0
                 ^n2: 0
@@ -525,7 +525,7 @@ inflate_fixed: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
                     dcode = ((dcode << 1)) | (r.read_bit())
                     n2 += 1
                 }
-                if r.bad || dcode < 0 || dcode >= C_DIST_BASE.len() -> return C_INFLATE_MALFORMED
+                if r.bad || dcode < 0 || dcode >= C_DIST_BASE.len() { return C_INFLATE_MALFORMED }
                 ^dadd: 0
                 ^k2: 0
                 d_extra: C_DIST_EXTRA[dcode]
@@ -533,11 +533,11 @@ inflate_fixed: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
                     dadd = (dadd) | (r.read_bit() << k2)
                     k2 += 1
                 }
-                if r.bad -> return C_INFLATE_MALFORMED
+                if r.bad { return C_INFLATE_MALFORMED }
                 dist: C_DIST_BASE[dcode] + dadd
-                if dist <= 0 || dist > out.len() -> return C_INFLATE_MALFORMED
-                if length > C_MAX_OUTPUT - out.len() -> return C_INFLATE_UNSUPPORTED
-                loop _ in 0..<length -> out.push(out[out.len() - dist])
+                if dist <= 0 || dist > out.len() { return C_INFLATE_MALFORMED }
+                if length > C_MAX_OUTPUT - out.len() { return C_INFLATE_UNSUPPORTED }
+                loop _ in 0..<length { out.push(out[out.len() - dist]) }
             }
             else -> { return C_INFLATE_MALFORMED }
         }
@@ -546,15 +546,15 @@ inflate_fixed: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
 
 huff_codes: fn(lengths: [Int]) -> [Int] Never! {
     ^bl: [Int]{}
-    loop _ in 0..<16 -> bl.push(0)
+    loop _ in 0..<16 { bl.push(0) }
     ^i: 0
     loop i < lengths.len() {
         len: lengths[i]
-        if len > 0 && len < 16 -> bl[len] = bl[len] + 1
+        if len > 0 && len < 16 { bl[len] = bl[len] + 1 }
         i += 1
     }
     ^next: [Int]{}
-    loop _ in 0..<16 -> next.push(0)
+    loop _ in 0..<16 { next.push(0) }
     ^code: 0
     ^bits: 1
     loop bits < 16 {
@@ -582,16 +582,16 @@ huff_codes: fn(lengths: [Int]) -> [Int] Never! {
 
 huff_tree_left: fn(lengths: [Int]) -> Int Never! {
     ^counts: [Int]{}
-    loop _ in 0..<16 -> counts.push(0)
+    loop _ in 0..<16 { counts.push(0) }
     loop len in lengths {
-        if len < 0 || len > 15 -> return -1
-        if len > 0 -> counts[len] = counts[len] + 1
+        if len < 0 || len > 15 { return -1 }
+        if len > 0 { counts[len] = counts[len] + 1 }
     }
     ^left: 1
     ^bits: 1
     loop bits <= 15 {
         left = (left << 1) - counts[bits]
-        if left < 0 -> return -1
+        if left < 0 { return -1 }
         bits += 1
     }
     left
@@ -604,7 +604,7 @@ huff_lengths_complete: fn(lengths: [Int]) -> Bool Never! { huff_tree_left(length
 huff_sym: fn(lengths: [Int], codes: [Int], acc: Int, len: Int) -> Int Never! {
     ^i: 0
     loop i < lengths.len() {
-        if lengths[i] == len && codes[i] == acc -> return i
+        if lengths[i] == len && codes[i] == acc { return i }
         i += 1
     }
     -1
@@ -622,7 +622,7 @@ inflate_dynamic: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
         return C_INFLATE_MALFORMED
     }
     ^cl_len: [Int]{}
-    loop _ in 0..<19 -> cl_len.push(0)
+    loop _ in 0..<19 { cl_len.push(0) }
     ^i: 0
     loop i < hclen {
         cl_len[C_CL_ORDER[i]] = tmp.get_bits_lsb(3)
@@ -647,9 +647,9 @@ inflate_dynamic: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
             acc = ((acc << 1)) | bit
             len += 1
             sym = huff_sym(cl_len, cl_codes, acc, len)
-            if sym >= 0 -> break
+            if sym >= 0 { break }
         }
-        if sym < 0 -> break
+        if sym < 0 { break }
         if {
             sym <= 15 -> {
                 all_len.push(sym)
@@ -657,24 +657,24 @@ inflate_dynamic: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
             }
             sym == 16 -> {
                 extra: (tmp.get_bits_lsb(2) + 3)
-                if all_len.len() == 0 || all_len.len() + extra > need -> break
-                loop _ in 0..<extra -> all_len.push(prev)
+                if all_len.len() == 0 || all_len.len() + extra > need { break }
+                loop _ in 0..<extra { all_len.push(prev) }
             }
             sym == 17 -> {
                 extra: (tmp.get_bits_lsb(3) + 3)
-                if all_len.len() + extra > need -> break
-                loop _ in 0..<extra -> all_len.push(0)
+                if all_len.len() + extra > need { break }
+                loop _ in 0..<extra { all_len.push(0) }
                 prev = 0
             }
             sym == 18 -> {
                 extra: (tmp.get_bits_lsb(7) + 11)
-                if all_len.len() + extra > need -> break
-                loop _ in 0..<extra -> all_len.push(0)
+                if all_len.len() + extra > need { break }
+                loop _ in 0..<extra { all_len.push(0) }
                 prev = 0
             }
             else -> { break }
         }
-        if tmp.bad -> break
+        if tmp.bad { break }
     }
     if tmp.bad || all_len.len() != need {
         r.i = tmp.i
@@ -695,7 +695,7 @@ inflate_dynamic: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
     }
     ^has_dist: false
     loop len in dist_len {
-        if len > 0 -> has_dist = true
+        if len > 0 { has_dist = true }
     }
     if !huff_lengths_valid(lit_len) || !huff_lengths_valid(dist_len) || lit_len[256] == 0 || !has_dist {
         r.i = tmp.i
@@ -714,7 +714,7 @@ inflate_dynamic: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
             acc = ((acc << 1)) | bit
             len += 1
             sym = huff_sym(lit_len, lit_codes, acc, len)
-            if sym >= 0 -> break
+            if sym >= 0 { break }
         }
         if sym < 0 || tmp.bad {
             r.i = tmp.i
@@ -756,7 +756,7 @@ inflate_dynamic: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
                     dacc = ((dacc << 1)) | bit
                     dlen += 1
                     dcode = huff_sym(dist_len, dist_codes, dacc, dlen)
-                    if dcode >= 0 -> break
+                    if dcode >= 0 { break }
                 }
                 if tmp.bad || dcode < 0 || dcode >= C_DIST_BASE.len() {
                     r.i = tmp.i
@@ -784,7 +784,7 @@ inflate_dynamic: fn(r: ^BitReader, out: ^[U8]) -> Int Never! {
                     r.bad = false
                     return C_INFLATE_UNSUPPORTED
                 } else {
-                    loop _ in 0..<length -> out.push(out[out.len() - dist])
+                    loop _ in 0..<length { out.push(out[out.len() - dist]) }
                 }
             }
             else -> {

@@ -96,7 +96,7 @@ run: fn() -> Never Err! {
         expected: files.join(here, "{cell}/expected.out")
         ^medians: [String:String]{}
         loop program in ["c", "rust"].concat(plan.levels) {
-            exe: if program.starts_with("O") -> "{plan.out}/bin/{cell}.jet-{program}" else -> "{plan.out}/bin/{cell}.{program}"
+            exe: if program.starts_with("O") { "{plan.out}/bin/{cell}.jet-{program}" } else { "{plan.out}/bin/{cell}.{program}" }
             shown: regex.replace_first(Regex{O}, program, "jet-O")
             if !files.can_execute(exe) {
                 print("{cell}\t{pair}\t{shown}\tunavailable\t-\t-\t-\t-")
@@ -121,7 +121,7 @@ field: fn(rows: [[String]], k: Int) -> String Never! {
 
 // Waits until MemAvailable reaches `gib` GiB.
 mem_gate: fn(gib: Int) Err! {
-    loop available_gib() < gib -> time.sleep(time.duration_seconds(30))
+    loop available_gib() < gib { time.sleep(time.duration_seconds(30)) }
 }
 
 // MemAvailable in whole GiB, as the script's awk reads it; 0 when it reads none.
@@ -154,17 +154,17 @@ build: fn(plan: Plan, cell: String) Err! {
     // and the Rust peer both build for the host CPU, so C must too.
     peer(plan, files.join(dir, "main.c"), "{bin}/{cell}.c", [String]{"env", "NIX_ENFORCE_NO_NATIVE=0", "clang", "-O2", "-march=native", "-o", "{bin}/{cell}.c", files.join(dir, "main.c")})
     peer(plan, files.join(dir, "main.rs"), "{bin}/{cell}.rust", [String]{"rustc", "--edition", "2021", "-C", "opt-level=3", "-C", "codegen-units=1", "-C", "target-cpu=native", "-o", "{bin}/{cell}.rust", files.join(dir, "main.rs")})
-    if !files.is_file(files.join(dir, "main.jet")) -> return Ok()
+    if !files.is_file(files.join(dir, "main.jet")) { return Ok() }
     loop level in plan.levels {
         target: "{bin}/{cell}.jet-{level}"
-        if files.can_execute(target) -> skip
+        if files.can_execute(target) { skip }
         work: "{plan.out}/work/{cell}-{level}"
         files.remove_all(work).drop("a first build has no directory to remove")
         files.create_dir_all(work).drop("mkdir -p reports and goes on")
         files.copy(files.join(dir, "main.jet"), files.join(work, "main.jet")).drop("a missing copy fails the build")
         mem_gate(plan.gate)
         log: "{plan.out}/{cell}.{level}.build.log"
-        release: if level == "O2" -> ["--release"] else -> [String]{}
+        release: if level == "O2" { ["--release"] } else { [String]{} }
         ran: process.cmd([plan.jet, "Tools/Agent/Cache/Lanes.jet", "small", "Tools/Agent/JetEnv.jet", plan.jet, "build", "--quiet"].concat(release).concat(["{work}/main.jet"])).cwd(plan.root).env("LANES_MEM", plan.lane).stderr(.Stdout).run() !! {
             files.write(log, "{plan.jet}: {err}\n")
             term.eprint("{cell} {level}: build failed, see {log}")
@@ -195,7 +195,7 @@ measure: fn(plan: Plan, exe: String, n: String, expected: String) -> Timing? Err
         process.cmd(pinned).run().drop("the timed runs only count time")
         samples.push(Float.from_int(start.elapsed().ns) / 1000000.0)
     }
-    if samples.len() == 0 -> return Ok(Val(Timing{median: "0.0", low: "0.0", high: "0.0"}))
+    if samples.len() == 0 { return Ok(Val(Timing{median: "0.0", low: "0.0", high: "0.0"})) }
     samples.sort_by(fn(a, b) { a <=> b })
     Ok(Val(Timing{median: fmt.decimal(samples[(samples.len() + 1) /% 2 - 1], 1), low: fmt.decimal(samples[0], 1), high: fmt.decimal(samples[samples.len() - 1], 1)}))
 }
@@ -204,8 +204,8 @@ measure: fn(plan: Plan, exe: String, n: String, expected: String) -> Timing? Err
 // row or without the peer, and "" over a zero median, where awk stops at the
 // division.
 ratio: fn(program: String, median: String, peer: String?) -> String Never! {
-    if !program.starts_with("O") -> return "-"
+    if !program.starts_with("O") { return "-" }
     over: Float.parse(peer ?? return "-") !! 0.0
-    if !(over > 0.0) -> return ""
+    if !(over > 0.0) { return "" }
     fmt.decimal((Float.parse(median) !! 0.0) / over, 2)
 }

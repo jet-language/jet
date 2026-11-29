@@ -136,14 +136,14 @@ store_decode_nar_with_mode: fn(bytes: [U8], allow_nix_store_symlinks: Bool) -> {
         return Err(store_nar_invalid("NAR has an unknown magic"))
     }
     node: reader.node(0, 0)!
-    if reader.remaining() != 0 -> return Err(store_nar_invalid("NAR has trailing data"))
+    if reader.remaining() != 0 { return Err(store_nar_invalid("NAR has trailing data")) }
     Ok({node: node, stats: NarStats{digest: store_nar_digest_for(bytes), bytes: bytes.len(), nodes: reader.nodes}})
 }
 
 store_nar_encode_node: fn(path: String, root: String, out: ^[U8], nodes: ^Int, depth: Int) StoreError! {
-    if depth > STORE_NAR_MAX_DEPTH -> return Err(store_nar_invalid("NAR tree is too deep"))
+    if depth > STORE_NAR_MAX_DEPTH { return Err(store_nar_invalid("NAR tree is too deep")) }
     nodes += 1
-    if nodes > STORE_NAR_MAX_NODES -> return Err(store_nar_invalid("NAR contains too many nodes"))
+    if nodes > STORE_NAR_MAX_NODES { return Err(store_nar_invalid("NAR contains too many nodes")) }
     metadata: files.stat(path)!
     if {
         metadata.is_symlink -> {
@@ -167,10 +167,10 @@ store_nar_encode_node: fn(path: String, root: String, out: ^[U8], nodes: ^Int, d
             store_nar_put_text(^out, "type")!
             store_nar_put_text(^out, "directory")!
             ^children: files.list_dir(path)!
-            loop child in children -> store_nar_validate_name(child.name.bytes(), false)!
+            loop child in children { store_nar_validate_name(child.name.bytes(), false)! }
             children.sort_by(fn(child) { child.name })
             ^names: [[U8]]{}
-            loop child in children -> names.push(child.name.bytes())
+            loop child in children { names.push(child.name.bytes()) }
             store_nar_validate_sibling_names(names, false)!
             ^previous: ""
             ^first: true
@@ -224,7 +224,7 @@ store_nar_put_bytes: fn(out: ^[U8], bytes: [U8]) StoreError! {
     }
     store_push_u64_le(^out, bytes.len())
     store_push_bytes(^out, bytes)
-    loop _ in 0..<padding -> out.push(U8{0})
+    loop _ in 0..<padding { out.push(U8{0}) }
 }
 
 // An in-memory NAR decoder.
@@ -247,14 +247,14 @@ NarReader: struct {
     field: fn(^self) -> [U8] StoreError! {
         raw: self.take_bytes(8)!
         ^length: 0
-        loop index in 0..<8 -> length = (length) | (Int{raw[index]} << (8 * index))
+        loop index in 0..<8 { length = (length) | (Int{raw[index]} << (8 * index)) }
         if length < 0 || length > STORE_NAR_MAX_NODE_BYTES {
             return Err(store_nar_invalid("NAR field exceeds the 512 MiB limit"))
         }
         value: self.take_bytes(length)!
         padding: self.take_bytes((8 - length % 8) % 8)!
         loop byte in padding {
-            if (Int{byte}) != 0 -> return Err(store_nar_invalid("NAR padding is not canonical"))
+            if (Int{byte}) != 0 { return Err(store_nar_invalid("NAR padding is not canonical")) }
         }
         Ok(value)
     }
@@ -268,7 +268,7 @@ NarReader: struct {
     remaining: fn(self) -> Int Never! { self.bytes.len() - self.at }
 
     node: fn(^self, depth: Int, relative_depth: Int) -> NarNode StoreError! {
-        if depth > STORE_NAR_MAX_DEPTH -> return Err(store_nar_invalid("NAR tree is too deep"))
+        if depth > STORE_NAR_MAX_DEPTH { return Err(store_nar_invalid("NAR tree is too deep")) }
         if self.string()! != "(" || self.string()! != "type" {
             return Err(store_nar_invalid("NAR node has an invalid header"))
         }
@@ -330,31 +330,31 @@ NarReader: struct {
             field = self.string()!
             executable = true
         }
-        if field != "contents" -> return Err(store_nar_invalid("NAR regular file has no contents"))
+        if field != "contents" { return Err(store_nar_invalid("NAR regular file has no contents")) }
         bytes: self.field()!
         self.content_bytes += bytes.len()
         if self.content_bytes > STORE_MAX_NAR_BYTES {
             return Err(store_nar_invalid("NAR contents exceed the 1 GiB limit"))
         }
-        if self.string()! != ")" -> return Err(store_nar_invalid("NAR regular file is unbalanced"))
+        if self.string()! != ")" { return Err(store_nar_invalid("NAR regular file is unbalanced")) }
         Ok(NarNode.Regular{executable: executable, bytes: bytes})
     }
 
     symlink: fn(^self, relative_depth: Int) -> NarNode StoreError! {
-        if self.string()! != "target" -> return Err(store_nar_invalid("NAR symlink has no target"))
+        if self.string()! != "target" { return Err(store_nar_invalid("NAR symlink has no target")) }
         target: self.field()!
         store_nar_validate_symlink_target(target, self.allow_nix_store_symlinks)!
         store_nar_validate_link_placement(target, relative_depth, self.allow_nix_store_symlinks, "NAR root relative symlink has no safe parent")!
-        if self.string()! != ")" -> return Err(store_nar_invalid("NAR symlink is unbalanced"))
+        if self.string()! != ")" { return Err(store_nar_invalid("NAR symlink is unbalanced")) }
         Ok(NarNode.Symlink(target))
     }
 }
 
 // Whether `left` sorts strictly before `right`.
 store_nar_bytes_less: fn(left: [U8], right: [U8]) -> Bool Never! {
-    shorter: if left.len() < right.len() -> left.len() else -> right.len()
+    shorter: if left.len() < right.len() { left.len() } else { right.len() }
     loop index in 0..<shorter {
-        if left[index] != right[index] -> return (Int{left[index]}) < (Int{right[index]})
+        if left[index] != right[index] { return (Int{left[index]}) < (Int{right[index]}) }
     }
     left.len() < right.len()
 }
@@ -369,12 +369,12 @@ store_read_nar_stream: fn(source: ^^NarByteSource, destination: String, expected
 // Read a NAR with the POSIX-only allowances used by standard Nix cache
 // admission. Native ingest keeps the strict wrapper above.
 store_read_nar_stream_with_mode: fn(source: ^^NarByteSource, destination: String, expected_nar_size: Int, allow_nix_store_symlinks: Bool) -> NarStats StoreError! {
-    if expected_nar_size <= 0 -> return Err(store_nar_invalid("NAR stream size must be nonzero"))
+    if expected_nar_size <= 0 { return Err(store_nar_invalid("NAR stream size must be nonzero")) }
     if files.lexists(destination) {
         return Err(store_nar_invalid("NAR stream destination already exists"))
     }
     parent: files.dirname(destination)
-    if parent == "" -> return Err(store_nar_invalid("NAR stream destination has no parent"))
+    if parent == "" { return Err(store_nar_invalid("NAR stream destination has no parent")) }
     store_nar_validate_destination_parent(parent)!
     files.create_dir_all(parent)!
     ^reader: NarStreamReader{source: source.move(), limit: expected_nar_size + 1, bytes: 0, hasher: crypto.new(), allow_nix_store_symlinks: allow_nix_store_symlinks, nodes: 0}
@@ -411,8 +411,8 @@ NarStreamReader: struct {
     // Up to `wanted` bytes, never past the declared size plus one.
     read_some: fn(^self, wanted: Int) -> [U8] StoreError! {
         allowed: self.limit - self.bytes
-        if allowed <= 0 -> return Ok([U8]{})
-        chunk: self.source.read(if wanted < allowed -> wanted else -> allowed)!
+        if allowed <= 0 { return Ok([U8]{}) }
+        chunk: self.source.read(if wanted < allowed { wanted } else { allowed })!
         self.bytes += chunk.len()
         crypto.update(^self.hasher, chunk)
         Ok(chunk)
@@ -422,8 +422,8 @@ NarStreamReader: struct {
         ^out: [U8]{}
         loop out.len() < length {
             chunk: self.read_some(length - out.len())!
-            if chunk.len() == 0 -> return Err(StoreError.Other("failed to fill whole buffer"))
-            loop byte in chunk -> out.push(byte)
+            if chunk.len() == 0 { return Err(StoreError.Other("failed to fill whole buffer")) }
+            loop byte in chunk { out.push(byte) }
         }
         Ok(out)
     }
@@ -431,7 +431,7 @@ NarStreamReader: struct {
     u64: fn(^self) -> Int StoreError! {
         raw: self.read_exact(8)!
         ^value: 0
-        loop index in 0..<8 -> value = (value) | (Int{raw[index]} << (8 * index))
+        loop index in 0..<8 { value = (value) | (Int{raw[index]} << (8 * index)) }
         Ok(value)
     }
 
@@ -472,7 +472,7 @@ NarStreamReader: struct {
         ^writer: files.create(path, if_exists: .Refuse)!
         ^remaining: length
         loop remaining > 0 {
-            step: if remaining < STORE_NAR_CHUNK_BYTES -> remaining else -> STORE_NAR_CHUNK_BYTES
+            step: if remaining < STORE_NAR_CHUNK_BYTES { remaining } else { STORE_NAR_CHUNK_BYTES }
             chunk: self.read_exact(step)!
             writer.write_bytes(chunk)!
             remaining -= step
@@ -562,7 +562,7 @@ NarStreamReader: struct {
         length: self.u64()!
         self.file(path, length)!
         self.padding(length)!
-        files.set_mode(path, if executable -> 493 else -> 420)!
+        files.set_mode(path, if executable { 493 } else { 420 })!
         if self.string()! != ")" {
             return Err(store_nar_invalid("NAR stream regular file is unbalanced"))
         }
@@ -576,7 +576,7 @@ NarStreamReader: struct {
         store_nar_validate_symlink_target(target, self.allow_nix_store_symlinks)!
         store_nar_validate_link_placement(target, relative_depth, self.allow_nix_store_symlinks, "NAR stream root relative symlink has no safe parent")!
         store_nar_create_symlink(target, path, root, self.allow_nix_store_symlinks)!
-        if self.string()! != ")" -> return Err(store_nar_invalid("NAR stream symlink is unbalanced"))
+        if self.string()! != ")" { return Err(store_nar_invalid("NAR stream symlink is unbalanced")) }
     }
 }
 
@@ -584,7 +584,7 @@ store_nar_ascii_lower: fn(name: [U8]) -> [U8] Never! {
     ^out: [U8]{}
     loop byte in name {
         code: Int{byte}
-        out.push(if code >= 65 && code <= 90 -> U8{code + 32} else -> byte)
+        out.push(if code >= 65 && code <= 90 { U8{code + 32} } else { byte })
     }
     out
 }
@@ -600,12 +600,12 @@ store_nar_publish_decoded_node: fn(node: NarNode, destination: String) StoreErro
         return Err(store_nar_invalid("NAR substitution destination already exists"))
     }
     parent: files.dirname(destination)
-    if parent == "" -> return Err(store_nar_invalid("NAR substitution destination has no parent"))
+    if parent == "" { return Err(store_nar_invalid("NAR substitution destination has no parent")) }
     store_nar_validate_destination_parent(parent)!
     files.create_dir_all(parent)!
     sequence: process_sequence_take(STORE_NAR_STAGE_SEQUENCE)
     staging: files.join(parent, ".nar-stage-{process.current_pid()}-{store_nar_unique_suffix(sequence)}")
-    if files.lexists(staging) -> store_nar_remove_tree(staging)!
+    if files.lexists(staging) { store_nar_remove_tree(staging)! }
     store_nar_publish_staged(node, staging, destination) !! {
         failure: err
         store_nar_remove_tree(staging).drop("a failed NAR stage is removed best-effort")
@@ -628,7 +628,7 @@ store_nar_write_decoded_node: fn(node: NarNode, path: String, root: String) Stor
         }
         .Regular(executable, bytes) -> {
             store_nar_write_atomic(path, bytes)!
-            files.set_mode(path, if executable -> 493 else -> 420)!
+            files.set_mode(path, if executable { 493 } else { 420 })!
         }
         .Symlink(target) -> store_nar_create_symlink(target, path, root, false)!
     }
@@ -662,12 +662,12 @@ store_nar_validate_name: fn(value: [U8], allow_nix_store_symlinks: Bool) StoreEr
     ^unsafe_name: value.len() == 0 || value.len() > STORE_NAR_MAX_NAME_BYTES || value == ".".bytes() || value == "..".bytes()
     loop byte in value {
         code: Int{byte}
-        if code == 47 || code == 0 -> unsafe_name = true
+        if code == 47 || code == 0 { unsafe_name = true }
         if !allow_nix_store_symlinks && (code == 92 || code < 32 || code == 127) {
             unsafe_name = true
         }
     }
-    if unsafe_name -> return Err(store_nar_invalid("NAR name is not one safe path component"))
+    if unsafe_name { return Err(store_nar_invalid("NAR name is not one safe path component")) }
     pkg_validate_path_component_with_mode(value, allow_nix_store_symlinks) !! return Err(store_nar_invalid("NAR path law rejected: {err.detail}"))
 }
 
@@ -677,7 +677,7 @@ store_nar_validate_link_placement: fn(target: [U8], relative_depth: Int, allow_n
     if pkg_bytes_code(target, 0) == 47 {
         return store_nar_validate_absolute_symlink_target(target, allow_nix_store_symlinks)!
     }
-    if relative_depth == 0 -> return Err(store_nar_invalid(rootless))
+    if relative_depth == 0 { return Err(store_nar_invalid(rootless)) }
     store_nar_validate_relative_symlink_depth(target, relative_depth - 1, allow_nix_store_symlinks)!
 }
 
@@ -685,10 +685,10 @@ store_nar_validate_symlink_target: fn(value: [U8], allow_nix_store_symlinks: Boo
     ^invalid: value.len() == 0 || value.len() > STORE_NAR_MAX_NAME_BYTES * 4
     loop byte in value {
         code: Int{byte}
-        if code == 0 -> invalid = true
-        if !allow_nix_store_symlinks && (code == 92 || code < 32 || code == 127) -> invalid = true
+        if code == 0 { invalid = true }
+        if !allow_nix_store_symlinks && (code == 92 || code < 32 || code == 127) { invalid = true }
     }
-    if invalid -> return Err(store_nar_invalid("NAR symlink target is invalid"))
+    if invalid { return Err(store_nar_invalid("NAR symlink target is invalid")) }
 }
 
 // Nix admission accepts any absolute target as inert link data (nixpkgs
@@ -720,9 +720,9 @@ store_nar_validate_relative_symlink_depth: fn(target: [U8], start_depth: Int, al
     ^depth: start_depth
     ^crossed_root: false
     loop component in text.split("/") {
-        if component == "" || component == "." -> skip
+        if component == "" || component == "." { skip }
         if crossed_root {
-            if component == ".." -> skip
+            if component == ".." { skip }
             pkg_validate_path_component_with_mode(component.bytes(), true) !! return Err(store_nar_invalid("NAR Nix relative symlink has an unsafe component: {err.detail}"))
             skip
         }
@@ -745,14 +745,14 @@ store_nar_validate_store_path_bytes: fn(value: [U8]) StoreError! {
     parts: text.split("/").to_list()
     loop index in 1..<parts.len() {
         part: parts[index]
-        if part == "" || part == "." || part == ".." -> safe = false
+        if part == "" || part == "." || part == ".." { safe = false }
     }
     loop byte in value {
-        if (Int{byte}) == 0 || (Int{byte}) == 13 -> safe = false
+        if (Int{byte}) == 0 || (Int{byte}) == 13 { safe = false }
     }
-    if !safe -> return Err(store_nar_invalid("narinfo has an unsafe store path"))
+    if !safe { return Err(store_nar_invalid("narinfo has an unsafe store path")) }
     loop part in parts {
-        if part == "" -> skip
+        if part == "" { skip }
         pkg_validate_path_component(part.bytes()) !! return Err(store_nar_invalid("narinfo store path violates path law: {err.detail}"))
     }
 }
@@ -760,9 +760,9 @@ store_nar_validate_store_path_bytes: fn(value: [U8]) StoreError! {
 // Refuse a destination whose existing ancestors traverse a symlink or a
 // non-directory, or that names a parent component.
 store_nar_validate_destination_parent: fn(path: String) StoreError! {
-    ^current: if path.starts_with("/") -> "/" else -> files.cwd()!
+    ^current: if path.starts_with("/") { "/" } else { files.cwd()! }
     loop component in path.split("/") {
-        if component == "" || component == "." -> skip
+        if component == "" || component == "." { skip }
         if component == ".." {
             return Err(store_nar_invalid("NAR destination contains a parent component"))
         }
@@ -791,7 +791,7 @@ store_nar_remove_tree: fn(path: String) StoreError! {
             return Err(StoreError.IO(error))
         }
     }
-    if metadata.is_symlink || !metadata.is_dir -> return files.remove(path)!
+    if metadata.is_symlink || !metadata.is_dir { return files.remove(path)! }
     store_make_tree_writable_for_removal(path)!
     files.remove_all(path)!
 }
@@ -831,8 +831,8 @@ store_nar_read_bounded_with_expected: fn(path: String, limit: Int, expected: Sta
     ^bytes: [U8]{}
     loop {
         chunk: reader.read_bytes(STORE_NAR_CHUNK_BYTES)!
-        if chunk.len() == 0 -> break
-        loop byte in chunk -> bytes.push(byte)
+        if chunk.len() == 0 { break }
+        loop byte in chunk { bytes.push(byte) }
         if bytes.len() > limit {
             return Err(store_nar_invalid("binary-cache input exceeded its limit while being read"))
         }
@@ -851,7 +851,7 @@ store_nar_same_regular_metadata: fn(left: Stat, right: Stat) -> Bool Never! {
 // link, so a concurrent writer with the same bytes also succeeds.
 store_nar_write_atomic: fn(path: String, bytes: [U8]) StoreError! {
     parent: files.dirname(path)
-    if parent == "" -> return Err(store_nar_invalid("binary-cache destination has no parent"))
+    if parent == "" { return Err(store_nar_invalid("binary-cache destination has no parent")) }
     store_nar_validate_destination_parent(parent)!
     files.create_dir_all(parent)!
     if files.lexists(path) {
@@ -866,7 +866,7 @@ store_nar_write_atomic: fn(path: String, bytes: [U8]) StoreError! {
         .Ok(_) -> { files.remove(partial).drop("the published partial is disposable") }
         .Err(error) -> {
             files.remove(partial).drop("the failed partial is disposable")
-            if !StoreError.IO(error).is_already_exists() -> return Err(StoreError.IO(error))
+            if !StoreError.IO(error).is_already_exists() { return Err(StoreError.IO(error)) }
             same: (store_nar_read_bounded(path, bytes.len()) !! [U8]{}) == bytes
             if !same {
                 return Err(store_nar_invalid("binary-cache destination was concurrently published with different bytes"))

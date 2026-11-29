@@ -32,20 +32,20 @@ store_reuse_single_component: fn(value: String) -> Bool Never! {
 // provider are immutable CAS objects: hold a directory handle instead of
 // copying a private snapshot for every child command.
 store_reuse_direct_cas_candidate: fn(roots: HangarRoots, entry: StoreEntry) -> Bool Never! {
-    if sys.name() != "linux" -> return false
+    if sys.name() != "linux" { return false }
     producer: ProducerRecord.decode(entry.producer_record) !! return false
     digest: entry.envelope.output_hash
     (producer.provider == "nix" || producer.provider == "jetpackage") && digest != "" && !digest.contains("/") && !digest.contains("\\") && store_reuse_same_path(entry.out, store_reuse_object_path(roots, digest))
 }
 
 store_reuse_direct_cas_entry: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry) -> Bool Never! {
-    if !store_reuse_direct_cas_candidate(roots, entry) -> return false
+    if !store_reuse_direct_cas_candidate(roots, entry) { return false }
     digest: entry.envelope.output_hash
     expected: store_reuse_object_path(roots, digest)
     object_info: files.stat(expected) !! return false
     seal_info: files.stat(store_reuse_seal_path(roots, digest)) !! return false
-    if !object_info.is_dir || object_info.is_symlink || !seal_info.is_file -> return false
-    if (object_info.mode) & 0o222 != 0 -> return false
+    if !object_info.is_dir || object_info.is_symlink || !seal_info.is_file { return false }
+    if (object_info.mode) & 0o222 != 0 { return false }
     sealed: store_check_seal(verification, expected, roots.hangar_dir()) !! return false
     sealed == digest
 }
@@ -88,7 +88,7 @@ store_snapshot_lease_unlocked: fn(verification: StoreVerification, roots: Hangar
         return Err(StoreError.IO(err))
     }
     lease_snapshot_root: files.join(lease_root, "snapshot")
-    snapshot_root: if direct_cas -> entry.out else -> lease_snapshot_root
+    snapshot_root: if direct_cas { entry.out } else { lease_snapshot_root }
     if store_reuse_build_lease(verification, roots, entry, projection_index, direct_cas, lease_root, lease_lock_path, live_lock, snapshot_root, lease_snapshot_root) == {
         .Ok(lease) -> Ok(lease)
         .Err(error) -> {
@@ -102,7 +102,7 @@ store_snapshot_lease_unlocked: fn(verification: StoreVerification, roots: Hangar
             // entry's snapshot or its recorded Hangar objects, so say so once.
             // Already-specific messages pass through unchanged.
             message: error.message()
-            if message.contains("Hangar") -> return Err(error)
+            if message.contains("Hangar") { return Err(error) }
             Err(StoreError.Other("cache lease for `{entry.id}`: a Hangar object or snapshot resource is unavailable: {message}"))
         }
     }
@@ -180,20 +180,20 @@ store_reuse_build_lease: fn(verification: StoreVerification, roots: HangarRoots,
         .Val(index) -> store_nix_store_projection_for_entry_index(roots, entry, snapshot_root, index)!
         .None -> store_nix_store_projection_for_entry(verification, roots, entry, snapshot_root)!
     }
-    if direct_cas -> store_reuse_validate_direct_projection_seals(verification, roots, projections)!
+    if direct_cas { store_reuse_validate_direct_projection_seals(verification, roots, projections)! }
     ^output_sources: [LeaseOutputSource]{LeaseOutputSource{output_root: entry.out, source: snapshot_root}}
     ^seen_digests: [String]{entry.envelope.output_hash}
     output_names: store_sorted_keys(entry.named_outputs)
     loop name in output_names {
         digest: entry.named_outputs[name]
-        if seen_digests.contains(digest) -> skip
+        if seen_digests.contains(digest) { skip }
         seen_digests.push(digest.copy())
         ^source: ""
         loop projection in projections {
-            if source == "" && projection.digest == digest -> source = projection.source
+            if source == "" && projection.digest == digest { source = projection.source }
         }
         if source == "" {
-            source = if direct_cas -> store_reuse_sealed_hangar_projection_object(verification, roots, digest, "named output")! else -> store_reuse_hangar_projection_object(roots, digest, "named output")!
+            source = if direct_cas { store_reuse_sealed_hangar_projection_object(verification, roots, digest, "named output")! } else { store_reuse_hangar_projection_object(roots, digest, "named output")! }
         }
         output_sources.push(LeaseOutputSource{output_root: store_reuse_object_path(roots, digest), source: source})
     }
@@ -231,7 +231,7 @@ store_reuse_build_lease: fn(verification: StoreVerification, roots: HangarRoots,
     ^projected_bin_root: String?{None}
     if entry.bin != "" {
         loop index in 0..<output_sources.len() {
-            if bin_output_root != None -> break
+            if bin_output_root != None { break }
             if store_path_strip_prefix(entry.bin, output_sources[index].output_root) == {
                 .Val(relative) -> {
                     bin_output_root = Val(output_sources[index].output_root)
@@ -248,7 +248,7 @@ store_reuse_build_lease: fn(verification: StoreVerification, roots: HangarRoots,
         .Val(index) -> leased_output_roots[index].child_fd
         .None -> None
     }
-    wrappers: if direct_cas -> ExecWrappers?{None} else -> store_reuse_create_exec_wrappers(lease_snapshot_root, executables, bin_root_fd, bin_relative ?? "")!
+    wrappers: if direct_cas { ExecWrappers?{None} } else { store_reuse_create_exec_wrappers(lease_snapshot_root, executables, bin_root_fd, bin_relative ?? "")! }
     ^protocol_lease_id: ""
     ^protocol_generation: 0
     ^protocol_owner_scope: ""
@@ -307,7 +307,7 @@ store_reuse_build_lease: fn(verification: StoreVerification, roots: HangarRoots,
 
 store_reuse_binding_index: fn(bindings: [NixProjectionBinding], source: String) -> Int? Never! {
     loop index in 0..<bindings.len() {
-        if store_reuse_same_path(bindings[index].source, source) -> return Val(index)
+        if store_reuse_same_path(bindings[index].source, source) { return Val(index) }
     }
     None
 }
@@ -318,7 +318,7 @@ store_reuse_project_nix_target: fn(target: String, projections: [NixStoreProject
     loop projection in projections {
         if store_path_strip_prefix(target, projection.logical) == {
             .Val(relative) -> {
-                if relative == "" -> return Val(projection.source)
+                if relative == "" { return Val(projection.source) }
                 return Val(files.join(projection.source, relative))
             }
             .None -> {}
@@ -339,23 +339,23 @@ store_reuse_resolve_projected_path: fn(entry_path: String, projections: [NixStor
             .Err(error) -> {
                 if error == {
                     .NotFound(_) -> {
-                        if followed_link || allow_missing_root -> return Ok(None)
+                        if followed_link || allow_missing_root { return Ok(None) }
                         return Err(StoreError.IO(error))
                     }
                     .InvalidInput(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> return Err(StoreError.IO(error))
                 }
             }
         }
-        if !info.is_symlink -> return Ok(Val({path: current, info: info}))
+        if !info.is_symlink { return Ok(Val({path: current, info: info})) }
         followed_link = true
         target: files.read_link(current)!
-        if target == "" -> return Ok(None)
+        if target == "" { return Ok(None) }
         if store_path_starts_with(target, "/nix/store") {
             mapped: store_reuse_project_nix_target(target, projections) ?? return Ok(None)
             current = mapped
             skip
         }
-        current = if files.is_abs(target) -> target else -> files.join(files.dirname(current), target)
+        current = if files.is_abs(target) { target } else { files.join(files.dirname(current), target) }
     }
     Ok(None)
 }
@@ -379,7 +379,7 @@ store_reuse_open_snapshot_executables: fn(snapshot_root: String, bin: String?, p
             return Err(error)
         }
     }
-    if !bin_dir.info.is_dir -> return Ok(out)
+    if !bin_dir.info.is_dir { return Ok(out) }
     entries: files.list_dir(bin_dir.path)!
     loop entry in entries {
         resolved: if store_reuse_resolve_projected_path(entry.path, projections, allow_missing_root: false) == {
@@ -389,11 +389,11 @@ store_reuse_open_snapshot_executables: fn(snapshot_root: String, bin: String?, p
                 return Err(error)
             }
         }
-        if !resolved.info.is_file -> skip
+        if !resolved.info.is_file { skip }
         file: files.open(resolved.path, links: .Refuse)!
         info: file.stat()!
-        if !info.is_file -> skip
-        held: if keep_open -> Val(file) else -> None
+        if !info.is_file { skip }
+        held: if keep_open { Val(file) } else { None }
         out.push(SnapshotFile{relative: entry.name, resolved_path: resolved.path, file: held, id: info.id})
     }
     Ok(out)
@@ -413,7 +413,7 @@ store_reuse_executable_lease_members: fn(executables: ^[SnapshotFile]) -> [Lease
             ^hasher: StreamingSHA256.new()
             loop {
                 chunk: input.read_bytes(65536)!
-                if chunk.len() == 0 -> break
+                if chunk.len() == 0 { break }
                 hasher.update(chunk)
             }
             members.push(LeaseMember{name: relative, digest: "sha256-{hasher.finalize_hex()}"})
@@ -428,7 +428,7 @@ store_reuse_find_system_tool: fn(name: String) -> String StoreError! {
     directories: [String]{"/run/current-system/sw/bin", "/usr/bin", "/bin"}
     loop directory in directories {
         path: files.join(directory, name)
-        if files.is_file(path) -> return Ok(path)
+        if files.is_file(path) { return Ok(path) }
     }
     Err(StoreError.NotFound("required system tool `{name}` not found"))
 }
@@ -440,7 +440,7 @@ STORE_LEASE_KEEPER_SCRIPT: "set -eu\n\"$1\" -t tmpfs -o size=1m,mode=0755 jetpac
 // at. The keeper exits once the directory is held open. Other hosts refuse: a
 // private snapshot is not a caller-unwritable handoff there.
 store_reuse_create_exec_wrappers: fn(snapshot_root: String, executables: [SnapshotFile], bin_root_fd: Int?, bin: String) -> ExecWrappers? StoreError! {
-    if executables.len() == 0 -> return Ok(None)
+    if executables.len() == 0 { return Ok(None) }
     if sys.name() != "linux" {
         return Err(StoreError.Unsupported("protected executable lease service is unavailable"))
     }
@@ -468,21 +468,21 @@ store_reuse_create_exec_wrappers: fn(snapshot_root: String, executables: [Snapsh
     directory: store_reuse_hold_directory(root)!
     child.stdin.close()
     receipt: child.wait()!
-    if !receipt.success -> return Err(StoreError.Other("private executable mount keeper failed"))
+    if !receipt.success { return Err(StoreError.Other("private executable mount keeper failed")) }
     files.remove_dir(mountpoint)!
     Ok(Val(ExecWrappers{directory: directory}))
 }
 
 // The keeper's next status line, or "" at end of output.
 store_reuse_keeper_line: fn(child: ProcessChild) -> String Never! {
-    loop line in child.stdout.lines() -> return line
+    loop line in child.stdout.lines() { return line }
     ""
 }
 
 // The keeper's stderr names the failure.
 store_reuse_wrapper_keeper_error: fn(child: ^^ProcessChild, action: String) -> StoreError Never! {
     ^lines: [String]{}
-    loop line in child.stderr.lines() -> lines.push(line)
+    loop line in child.stderr.lines() { lines.push(line) }
     if child.wait() == {
         .Err(_) -> {}
         .Ok(_) -> {}
@@ -532,12 +532,12 @@ store_copy_snapshot_node: fn(source: String, destination: String, hardlinks: ^[S
 
 // Unix hardlink groups: only multiply-linked files share one identity key.
 store_reuse_snapshot_file_identity: fn(info: Stat) -> String? Never! {
-    if sys.family() == "windows" || info.links <= 1 -> return None
+    if sys.family() == "windows" || info.links <= 1 { return None }
     Val("{info.id.device}:{info.id.inode}")
 }
 
 store_remove_snapshot_node: fn(path: String) StoreError! {
     info: files.stat(path)!
     store_make_tree_writable_for_removal(path)!
-    if info.is_dir -> files.remove_all(path)! else -> files.remove(path)!
+    if info.is_dir { files.remove_all(path)! } else { files.remove(path)! }
 }

@@ -26,14 +26,14 @@ StreamingHMACSHA256: struct {
     priv opad: [U8],
 
     new: fn(secret: [U8]) -> StreamingHMACSHA256 Never! {
-        ^k0: if secret.len() > STORE_HMAC_BLOCK_BYTES -> {
+        ^k0: if secret.len() > STORE_HMAC_BLOCK_BYTES {
             ^h: StreamingSHA256.new()
             h.update(secret)
             store_archive_hex_to_bytes(h.finalize_hex())
-        } else -> {
+        } else {
             secret.copy()
         }
-        loop k0.len() < STORE_HMAC_BLOCK_BYTES -> k0.push(U8{0})
+        loop k0.len() < STORE_HMAC_BLOCK_BYTES { k0.push(U8{0}) }
         ^ipad: [U8]{}
         ^opad: [U8]{}
         loop byte in k0 {
@@ -46,7 +46,7 @@ StreamingHMACSHA256: struct {
     }
 
     update: fn(^self, data: [U8]) Never! {
-        if data.len() > 0 -> self.inner.update(data)
+        if data.len() > 0 { self.inner.update(data) }
     }
 
     finalize_hex: fn(self) -> String Never! {
@@ -148,7 +148,7 @@ HangarArchiveStreamWriter: struct {
         ^total: 0
         loop {
             chunk: reader.read_bytes(STORE_ARCHIVE_STREAM_CHUNK)!
-            if chunk.len() == 0 -> break
+            if chunk.len() == 0 { break }
             total += chunk.len()
             if total > expected_size {
                 return Err(StoreError.InvalidData("archive file `{source_path}` grew while streaming"))
@@ -178,9 +178,9 @@ HangarArchiveStreamReader: struct {
     priv hmac: StreamingHMACSHA256?,
 
     next_chunk: fn(^self, max_len: Int, sign: Bool) -> [U8] StoreError! {
-        req: if max_len < STORE_ARCHIVE_STREAM_CHUNK -> max_len else -> STORE_ARCHIVE_STREAM_CHUNK
+        req: if max_len < STORE_ARCHIVE_STREAM_CHUNK { max_len } else { STORE_ARCHIVE_STREAM_CHUNK }
         chunk: self.reader.read_bytes(req)!
-        if chunk.len() == 0 -> return Err(StoreError.InvalidData("archive is truncated"))
+        if chunk.len() == 0 { return Err(StoreError.InvalidData("archive is truncated")) }
         self.total_read += chunk.len()
         if sign {
             if self.hmac.in_place() == {
@@ -192,7 +192,7 @@ HangarArchiveStreamReader: struct {
     }
 
     take_bytes: fn(^self, len: Int, sign: Bool) -> [U8] StoreError! {
-        if len < 0 -> return Err(StoreError.InvalidData("archive length overflows"))
+        if len < 0 { return Err(StoreError.InvalidData("archive length overflows")) }
         if len > STORE_ARCHIVE_MAX_FIELD_BYTES {
             return Err(StoreError.InvalidData("archive field is too large"))
         }
@@ -203,7 +203,7 @@ HangarArchiveStreamReader: struct {
         ^needed: len
         loop needed > 0 {
             chunk: self.next_chunk(needed, sign)!
-            loop byte in chunk -> out.push(byte)
+            loop byte in chunk { out.push(byte) }
             needed -= chunk.len()
         }
         Ok(out)
@@ -217,14 +217,14 @@ HangarArchiveStreamReader: struct {
     u32: fn(^self, sign: Bool) -> Int StoreError! {
         taken: self.take_bytes(4, sign)!
         ^value: 0
-        loop index in 0..<4 -> value = (value) | (Int{taken[index]} << (8 * index))
+        loop index in 0..<4 { value = (value) | (Int{taken[index]} << (8 * index)) }
         Ok(value)
     }
 
     u64: fn(^self, sign: Bool) -> Int StoreError! {
         taken: self.take_bytes(8, sign)!
         ^value: 0
-        loop index in 0..<8 -> value = (value) | (Int{taken[index]} << (8 * index))
+        loop index in 0..<8 { value = (value) | (Int{taken[index]} << (8 * index)) }
         Ok(value)
     }
 
@@ -246,7 +246,7 @@ HangarArchiveStreamReader: struct {
             return Err(StoreError.InvalidData("archive exceeds the streaming size limit"))
         }
         parent: files.dirname(dest_path)
-        if parent != "" -> files.create_dir_all(parent)!
+        if parent != "" { files.create_dir_all(parent)! }
         ^out: files.create(dest_path, if_exists: .Refuse, mode: None)!
         ^remaining: length
         loop remaining > 0 {
@@ -260,7 +260,7 @@ HangarArchiveStreamReader: struct {
 
     ensure_eof: fn(^self) StoreError! {
         extra: self.reader.read_bytes(1)!
-        if extra.len() != 0 -> return Err(StoreError.InvalidData("archive has trailing bytes"))
+        if extra.len() != 0 { return Err(StoreError.InvalidData("archive has trailing bytes")) }
     }
 
     finalize_sig_hex: fn(self) -> String? Never! {
@@ -276,9 +276,9 @@ HangarArchiveStreamReader: struct {
 store_export_archive_to_file: fn(verification: StoreVerification, roots: HangarRoots, target: String, include_closure: Bool, destination: String, key: String?, unsigned: Bool) -> HangarArchiveReport StoreError! {
     _lock: env_runtime_lock(roots.root, "hangar")!
     plan: store_archive_plan_stream_unlocked(verification, roots, target, include_closure, false)!
-    signer: if unsigned -> TrustKey?{None} else -> Val(store_archive_signing_key(roots, key, true)!)
+    signer: if unsigned { TrustKey?{None} } else { Val(store_archive_signing_key(roots, key, true)!) }
     parent: files.dirname(destination)
-    if parent != "" -> files.create_dir_all(parent)!
+    if parent != "" { files.create_dir_all(parent)! }
     if store_archive_lstat_ok(destination) == {
         .Val(existing) -> {
             if existing.is_symlink {
@@ -292,7 +292,7 @@ store_export_archive_to_file: fn(verification: StoreVerification, roots: HangarR
         files.remove(partial).drop("the failed partial archive may never have been created")
         return Err(err)
     }
-    if parent != "" -> files.fsync(parent)!
+    if parent != "" { files.fsync(parent)! }
     Ok(report)
 }
 
@@ -309,7 +309,7 @@ store_archive_stream_write_partial: fn(partial: String, destination: String, roo
     ^output_count: 0
     ^total_bytes: 0
     loop object in objects {
-        if object.meta == "" -> output_count += 1
+        if object.meta == "" { output_count += 1 }
         writer.write_string(object.id, true)!
         writer.write_string(object.digest, true)!
         writer.write_string(object.meta, true)!
@@ -358,12 +358,12 @@ store_archive_plan_stream_unlocked: fn(verification: StoreVerification, roots: H
     store_require_real_directory(objects_dir, "Hangar object pool")!
     graph: store_closure_graph_structure_unlocked(verification, roots)!
     root_digest: entry.envelope.output_hash
-    ^digests: if include_closure -> graph.closure(root_digest) else -> [String]{root_digest}
-    if digests.len() == 0 -> digests.push(root_digest.copy())
+    ^digests: if include_closure { graph.closure(root_digest) } else { [String]{root_digest} }
+    if digests.len() == 0 { digests.push(root_digest.copy()) }
     loop output in entry.named_outputs {
         digests.push(output.value.copy())
         if include_closure {
-            loop dep in graph.closure(output.value) -> digests.push(dep)
+            loop dep in graph.closure(output.value) { digests.push(dep) }
         }
     }
     digests = store_archive_sorted_unique(digests)
@@ -373,9 +373,9 @@ store_archive_plan_stream_unlocked: fn(verification: StoreVerification, roots: H
     loop candidate in store_list_unlocked(roots)! {
         ^owns: digests.contains(candidate.envelope.output_hash)
         loop output in candidate.named_outputs {
-            if digests.contains(output.value) -> owns = true
+            if digests.contains(output.value) { owns = true }
         }
-        if owns -> selected[candidate.id] = candidate
+        if owns { selected[candidate.id] = candidate }
     }
 
     canonical_objects: files.canonicalize(objects_dir) !! objects_dir
@@ -398,7 +398,7 @@ store_archive_plan_stream_unlocked: fn(verification: StoreVerification, roots: H
     loop id in store_archive_sorted_unique(selected.keys().to_list()) {
         candidate: selected[id]
         primary: candidate.envelope.output_hash
-        if !digests.contains(primary) -> skip
+        if !digests.contains(primary) { skip }
         objects.push(HangarArchiveStreamObject{id: candidate.id, digest: primary, meta: candidate.meta_json(), root_mode: 0, nodes: [HangarArchiveStreamNode]{}})
     }
     objects.sort_by(fn(object) { object.digest })
@@ -454,7 +454,7 @@ store_archive_collect_stream_nodes_at: fn(path: String, relative: String, canoni
                 out.push(HangarArchiveStreamNode{path: store_archive_portable_path(relative)!, kind: HangarArchiveNodeKind.Directory, mode: metadata.mode, size: 0, source_path: "", link_bytes: [U8]{}})
             }
             loop child in files.list_dir(path)! {
-                child_relative: if relative == "" -> child.name else -> "{relative}/{child.name}"
+                child_relative: if relative == "" { child.name } else { "{relative}/{child.name}" }
                 store_archive_collect_stream_nodes_at(child.path, child_relative, canonical_root, ^hardlinks, ^out, allow_nix_absolute_symlinks)!
             }
         }
@@ -462,7 +462,7 @@ store_archive_collect_stream_nodes_at: fn(path: String, relative: String, canoni
             if metadata.size > STORE_ARCHIVE_MAX_STREAMING_NODE_BYTES {
                 return Err(StoreError.InvalidData("archive file exceeds the streaming file limit"))
             }
-            node_path: if relative == "" -> "." else -> store_archive_portable_path(relative)!
+            node_path: if relative == "" { "." } else { store_archive_portable_path(relative)! }
             identity: "{metadata.id.device}:{metadata.id.inode}"
             if relative != "" && metadata.links > 1 {
                 if hardlinks.get(identity) == {
@@ -581,7 +581,7 @@ store_import_archive_file_staged: fn(verification: StoreVerification, roots: Han
         meta: reader.string(true)!
         store_archive_validate_id(id)!
         store_archive_validate_digest(digest)!
-        if id == root_id -> root_named = true
+        if id == root_id { root_named = true }
         root_mode: reader.u32(true)!
         node_count: reader.u32(true)!
         if node_count > STORE_ARCHIVE_MAX_NODES_PER_OBJECT {
@@ -600,7 +600,7 @@ store_import_archive_file_staged: fn(verification: StoreVerification, roots: Han
             if entry.envelope.output_hash != digest {
                 return Err(StoreError.InvalidData("package record `{entry.id}` names `{digest}` but its primary output is `{entry.envelope.output_hash}`"))
             }
-            if id == root_id -> report_root = entry.id.copy()
+            if id == root_id { report_root = entry.id.copy() }
             package_records.push(entry)
             skip
         }
@@ -756,7 +756,7 @@ store_archive_stream_unpack_object: fn(reader: ^HangarArchiveStreamReader, root:
         if is_leaf {
             root_leaf = true
             if kind == HangarArchiveNodeKind.File {
-                effective_mode: if mode != 0 -> mode else -> root_mode
+                effective_mode: if mode != 0 { mode } else { root_mode }
                 reader.copy_to_file(size, root, effective_mode, true)!
                 total_bytes += size
                 return Ok(total_bytes)
@@ -772,7 +772,7 @@ store_archive_stream_unpack_object: fn(reader: ^HangarArchiveStreamReader, root:
             total_bytes += size
             return Ok(total_bytes)
         }
-        if index == 0 -> files.create_dir_all(root)!
+        if index == 0 { files.create_dir_all(root)! }
         store_archive_validate_relative(path)!
         if kinds.get(path) != None {
             return Err(StoreError.InvalidData("archive contains duplicate output paths"))
@@ -801,7 +801,7 @@ store_archive_stream_unpack_object: fn(reader: ^HangarArchiveStreamReader, root:
             }
         }
     }
-    if node_count == 0 -> files.create_dir_all(root)!
+    if node_count == 0 { files.create_dir_all(root)! }
     if !root_leaf {
         loop entry in kinds {
             components: entry.key.split("/").to_list()
@@ -815,7 +815,7 @@ store_archive_stream_unpack_object: fn(reader: ^HangarArchiveStreamReader, root:
             }
         }
         loop node in deferred {
-            if node.kind != HangarArchiveNodeKind.Hardlink -> skip
+            if node.kind != HangarArchiveNodeKind.Hardlink { skip }
             dest: files.join(root, node.path)
             target: store_archive_hardlink_target(root, node.bytes)!
             if !files.is_file(target) {
@@ -825,7 +825,7 @@ store_archive_stream_unpack_object: fn(reader: ^HangarArchiveStreamReader, root:
             files.hard_link(target, dest)!
         }
         loop node in deferred {
-            if node.kind != HangarArchiveNodeKind.Symlink -> skip
+            if node.kind != HangarArchiveNodeKind.Symlink { skip }
             dest: files.join(root, node.path)
             target: String.from_bytes(node.bytes) !! return Err(StoreError.InvalidData("archive symlink target is not UTF-8"))
             store_archive_link_target(root, dest, node.bytes, allow_nix_absolute_symlinks)!
@@ -833,8 +833,8 @@ store_archive_stream_unpack_object: fn(reader: ^HangarArchiveStreamReader, root:
             files.symlink(target, dest)!
         }
         directories.sort_by(fn(node) { 0 - store_archive_separator_count(node.path) })
-        loop node in directories -> store_archive_set_mode(files.join(root, node.path), node.mode)!
-        if root_mode != 0 -> store_archive_set_mode(root, root_mode)!
+        loop node in directories { store_archive_set_mode(files.join(root, node.path), node.mode)! }
+        if root_mode != 0 { store_archive_set_mode(root, root_mode)! }
     }
     Ok(total_bytes)
 }
@@ -856,6 +856,6 @@ store_archive_stream_skip_nix_manifest: fn(reader: ^HangarArchiveStreamReader) S
         if ref_count > STORE_ARCHIVE_MAX_OBJECTS {
             return Err(StoreError.InvalidData("Nix closure manifest member contains too many references"))
         }
-        loop _ in 0..<ref_count -> _: reader.string(true)!
+        loop _ in 0..<ref_count { _: reader.string(true)! }
     }
 }

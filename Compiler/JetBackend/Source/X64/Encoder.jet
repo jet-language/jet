@@ -29,7 +29,7 @@ x64_group_count: fn(text: String, name: String, vocabulary: [String]) -> Int {
     cases: effect_vocabulary_enum_cases(text, name) ?? build_time_refused("Encoder.jet declares no `{name}: enum {{ … }}`")
     ^strays: [String]{}
     loop case_name in cases {
-        if !vocabulary.contains(case_name.to_lower()) -> strays.push("{case_name}")
+        if !vocabulary.contains(case_name.to_lower()) { strays.push("{case_name}") }
     }
     if strays.len() > 0 {
         build_time_refused("Encoder.jet: {name} names instructions the x86-64 mnemonic vocabulary (Compiler/JetFoundation/Source/Facts/InlineAssembly.jet) does not declare: [{strays.join(", ")}]")
@@ -168,7 +168,7 @@ X64_REGISTER_NAMES: [String]{"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "r
 X64_COND_NAMES: [String]{"o", "no", "b", "ae", "e", "ne", "be", "a", "s", "ns", "p", "np", "l", "ge", "le", "g"}
 
 x64_register_name: fn(reg: Int) -> String Never! {
-    if reg < 0 || reg >= X64_REGISTER_NAMES.len() -> return "-"
+    if reg < 0 || reg >= X64_REGISTER_NAMES.len() { return "-" }
     X64_REGISTER_NAMES[reg]
 }
 
@@ -178,8 +178,8 @@ x64_emit_row_text: fn(row: X64EmitRow) -> String Never! {
     if row.kind == {
         .Jcc -> {
             jump: "{head} jcc {X64_COND_NAMES[row.cond]}"
-            if !row.stop -> return jump
-            if row.tests < 0 -> return "{jump} stop"
+            if !row.stop { return jump }
+            if row.tests < 0 { return "{jump} stop" }
             "{jump} stop s{row.tests}"
         }
         .Jmp -> "{head} jmp"
@@ -291,10 +291,10 @@ x64_rex: fn(code: ^[U8], wide: Bool, reg: Int, rm: Int) Never! {
 
 x64_rex_indexed: fn(code: ^[U8], wide: Bool, reg: Int, base: Int, index: Int) Never! {
     ^value: 0x40
-    if wide -> value |= 8
-    if reg >= 8 -> value |= 4
-    if index >= 8 -> value |= 2
-    if base >= 8 -> value |= 1
+    if wide { value |= 8 }
+    if reg >= 8 { value |= 4 }
+    if index >= 8 { value |= 2 }
+    if base >= 8 { value |= 1 }
     x64_byte(^code, value)
 }
 
@@ -325,7 +325,7 @@ x64_modrm_address: fn(code: ^[U8], reg: Int, base: Int, index: Int, scale: Int, 
         else -> 2
     }
     sib: index >= 0 || (base & 7) == 4
-    x64_byte(^code, (mode << 6) | ((reg & 7) << 3) | (if sib -> 4 else -> base & 7))
+    x64_byte(^code, (mode << 6) | ((reg & 7) << 3) | (if sib { 4 } else { base & 7 }))
     if sib {
         shift: if {
             scale == 1 -> 0
@@ -333,10 +333,10 @@ x64_modrm_address: fn(code: ^[U8], reg: Int, base: Int, index: Int, scale: Int, 
             scale == 4 -> 2
             else -> 3
         }
-        x64_byte(^code, (shift << 6) | ((if index < 0 -> 4 else -> index & 7) << 3) | (base & 7))
+        x64_byte(^code, (shift << 6) | ((if index < 0 { 4 } else { index & 7 }) << 3) | (base & 7))
     }
-    if mode == 1 -> x64_byte(^code, disp)
-    if mode == 2 -> x64_u32(^code, disp)
+    if mode == 1 { x64_byte(^code, disp) }
+    if mode == 2 { x64_u32(^code, disp) }
 }
 
 // mov dst, src (REX.W 89 /r)
@@ -352,7 +352,7 @@ x64_mov_rr: fn(code: ^X64Code, dst: Int, src: Int) Never! {
 x64_mov_ri: fn(code: ^X64Code, dst: Int, value: Int) Never! {
     if {
         value >= 0 && value <= 4294967295 -> {
-            if dst >= 8 -> x64_byte(^code.bytes, 0x41)
+            if dst >= 8 { x64_byte(^code.bytes, 0x41) }
             x64_byte(^code.bytes, 0xb8 + ((dst) & 7))
             x64_u32(^code.bytes, value)
         }
@@ -402,7 +402,7 @@ x64_alu_rr: fn(code: ^X64Code, op: X64Alu, dst: Int, src: Int) Never! {
 // xor r32, r32 (31 /r; REX.R and REX.B for r8-r15): the whole register
 // cleared, in two bytes up to rdi and three past it. It sets the flags.
 x64_zero: fn(code: ^X64Code, reg: Int) Never! {
-    if reg >= 8 -> x64_byte(^code.bytes, 0x45)
+    if reg >= 8 { x64_byte(^code.bytes, 0x45) }
     x64_byte(^code.bytes, 0x31)
     x64_modrm_reg(^code.bytes, reg, reg)
 }
@@ -438,10 +438,10 @@ x64_alu_ri: fn(code: ^X64Code, op: X64Alu, dst: Int, value: Int) Never! {
 x64_alu_mi: fn(code: ^X64Code, op: X64Alu, base: Int, disp: Int, value: Int) Never! {
     small: x64_fits_i8(value)
     x64_rex(^code.bytes, true, 0, base)
-    x64_byte(^code.bytes, if small -> 0x83 else -> 0x81)
+    x64_byte(^code.bytes, if small { 0x83 } else { 0x81 })
     x64_modrm_mem(^code, x64_alu_extension(op), base, disp)
-    if small -> x64_byte(^code.bytes, value)
-    if !small -> x64_u32(^code.bytes, value)
+    if small { x64_byte(^code.bytes, value) }
+    if !small { x64_u32(^code.bytes, value) }
 }
 
 #Test("An ALU op on a memory qword encodes cmp [rcx - 24], 1 and [r12 + 8], 300") {
@@ -528,10 +528,10 @@ x64_store: fn(code: ^X64Code, base: Int, disp: Int, src: Int) Never! {
 // when the result is zero; OF is set when an inc wraps past the largest
 // value.
 x64_count_step: fn(code: ^X64Code, base: Int, disp: Int, increment: Bool, locked: Bool) Never! {
-    if locked -> x64_byte(^code.bytes, 0xf0)
+    if locked { x64_byte(^code.bytes, 0xf0) }
     x64_rex(^code.bytes, true, 0, base)
     x64_byte(^code.bytes, 0xff)
-    x64_modrm_mem(^code, if increment -> 0 else -> 1, base, disp)
+    x64_modrm_mem(^code, if increment { 0 } else { 1 }, base, disp)
 }
 
 // xchg qword [base + disp], src (REX.W 87 /r): the word and `src` swap, a
@@ -582,7 +582,7 @@ x64_load_indexed: fn(code: ^X64Code, dst: Int, base: Int, index: Int, scale: Int
     if wide || dst >= 8 || base >= 8 || index >= 8 {
         x64_rex_indexed(^code.bytes, wide, dst, base, index)
     }
-    if size == 1 || size == 2 -> x64_byte(^code.bytes, 0x0f)
+    if size == 1 || size == 2 { x64_byte(^code.bytes, 0x0f) }
     x64_byte(
         ^code.bytes,
         if {
@@ -599,11 +599,11 @@ x64_load_indexed: fn(code: ^X64Code, dst: Int, base: Int, index: Int, scale: Int
 // 89 /r for four and REX.W 89 /r for eight.
 x64_store_indexed: fn(code: ^X64Code, base: Int, index: Int, scale: Int, disp: Int, src: Int, size: Int) Never! {
     wide: size == 8
-    if size == 2 -> x64_byte(^code.bytes, 0x66)
+    if size == 2 { x64_byte(^code.bytes, 0x66) }
     if wide || src >= 8 || base >= 8 || index >= 8 || (size == 1 && src >= 4) {
         x64_rex_indexed(^code.bytes, wide, src, base, index)
     }
-    x64_byte(^code.bytes, if size == 1 -> 0x88 else -> 0x89)
+    x64_byte(^code.bytes, if size == 1 { 0x88 } else { 0x89 })
     x64_modrm_indexed(^code, src, base, index, scale, disp)
 }
 
@@ -612,11 +612,11 @@ x64_store_indexed: fn(code: ^X64Code, base: Int, index: Int, scale: Int, disp: I
 // REX.W C7 /0 id (sign-extended) for eight, whose immediate must fit i32.
 x64_store_indexed_imm: fn(code: ^X64Code, base: Int, index: Int, scale: Int, disp: Int, value: Int, size: Int) Never! {
     wide: size == 8
-    if size == 2 -> x64_byte(^code.bytes, 0x66)
-    if wide || base >= 8 || index >= 8 -> x64_rex_indexed(^code.bytes, wide, 0, base, index)
-    x64_byte(^code.bytes, if size == 1 -> 0xc6 else -> 0xc7)
+    if size == 2 { x64_byte(^code.bytes, 0x66) }
+    if wide || base >= 8 || index >= 8 { x64_rex_indexed(^code.bytes, wide, 0, base, index) }
+    x64_byte(^code.bytes, if size == 1 { 0xc6 } else { 0xc7 })
     x64_modrm_indexed(^code, 0, base, index, scale, disp)
-    if size == 1 -> return x64_byte(^code.bytes, value)
+    if size == 1 { return x64_byte(^code.bytes, value) }
     if size == 2 {
         x64_byte(^code.bytes, value)
         return x64_byte(^code.bytes, value >> 8)
@@ -714,7 +714,7 @@ x64_dec_rip: fn(code: ^X64Code) -> Int Never! {
 
 // One-operand group 3 (REX.W F7 /n): neg 3, mul 4, imul 5, div 6, idiv 7.
 x64_group3: fn(code: ^X64Code, extension: Int, reg: Int) Never! {
-    if extension == 6 || extension == 7 -> x64_log(^code, X64EmitKind.Div, -1, reg, -1)
+    if extension == 6 || extension == 7 { x64_log(^code, X64EmitKind.Div, -1, reg, -1) }
     x64_rex(^code.bytes, true, 0, reg)
     x64_byte(^code.bytes, 0xf7)
     x64_modrm_reg(^code.bytes, extension, reg)
@@ -780,10 +780,10 @@ x64_rep_movsb: fn(code: ^X64Code) Never! {
 // AB for qwords): fill rcx units at [rdi] with al, ax, eax or rax.
 x64_rep_stos: fn(code: ^X64Code, width: Int) Never! {
     x64_log(^code, X64EmitKind.String, -1, X64_RDI, -1)
-    if width == 2 -> x64_byte(^code.bytes, 0x66)
+    if width == 2 { x64_byte(^code.bytes, 0x66) }
     x64_byte(^code.bytes, 0xf3)
-    if width == 8 -> x64_byte(^code.bytes, 0x48)
-    x64_byte(^code.bytes, if width == 1 -> 0xaa else -> 0xab)
+    if width == 8 { x64_byte(^code.bytes, 0x48) }
+    x64_byte(^code.bytes, if width == 1 { 0xaa } else { 0xab })
 }
 
 // ud2 (0F 0B): the undefined-instruction trap.
@@ -818,12 +818,12 @@ x64_cmov_rr: fn(code: ^X64Code, cond: X64Cond, dst: Int, src: Int) Never! {
 
 // push r64 (50+r) and pop r64 (58+r)
 x64_push: fn(code: ^X64Code, reg: Int) Never! {
-    if reg >= 8 -> x64_byte(^code.bytes, 0x41)
+    if reg >= 8 { x64_byte(^code.bytes, 0x41) }
     x64_byte(^code.bytes, 0x50 + ((reg) & 7))
 }
 
 x64_pop: fn(code: ^X64Code, reg: Int) Never! {
-    if reg >= 8 -> x64_byte(^code.bytes, 0x41)
+    if reg >= 8 { x64_byte(^code.bytes, 0x41) }
     x64_byte(^code.bytes, 0x58 + ((reg) & 7))
 }
 
@@ -835,9 +835,9 @@ x64_ret: fn(code: ^X64Code) Never! { x64_byte(^code.bytes, 0xc3) }
 x64_nops: fn(code: ^[U8], count: Int) Never! {
     ^left: count
     loop left > 0 {
-        n: if left > 9 -> 9 else -> left
-        if n == 2 || n == 6 || n == 9 -> x64_byte(^code, 0x66)
-        if n == 1 || n == 2 -> x64_byte(^code, 0x90) else {
+        n: if left > 9 { 9 } else { left }
+        if n == 2 || n == 6 || n == 9 { x64_byte(^code, 0x66) }
+        if n == 1 || n == 2 { x64_byte(^code, 0x90) } else {
             x64_byte(^code, 0x0f)
             x64_byte(^code, 0x1f)
             if {
@@ -878,7 +878,7 @@ x64_call_rel32: fn(code: ^X64Code) -> Int Never! {
 // call r64 (FF /2).
 x64_call_reg: fn(code: ^X64Code, reg: Int) Never! {
     x64_log(^code, X64EmitKind.CallReg, -1, reg, -1)
-    if reg >= 8 -> x64_byte(^code.bytes, 0x41)
+    if reg >= 8 { x64_byte(^code.bytes, 0x41) }
     x64_byte(^code.bytes, 0xff)
     x64_byte(^code.bytes, (0xd0) | (reg & 7))
 }
@@ -914,8 +914,8 @@ x64_patch_rel32: fn(code: ^[U8], at: Int, target: Int) Never! {
 // SSE scalar double/single and register bit moves. Mandatory prefix precedes
 // REX; REX.R/B extend xmm as well as general-register operands.
 x64_sse: fn(code: ^X64Code, prefix: Int, wide: Bool, opcode: Int, reg: Int, rm: Int) Never! {
-    if prefix != 0 -> x64_byte(^code.bytes, prefix)
-    if wide || reg >= 8 || rm >= 8 -> x64_rex(^code.bytes, wide, reg, rm)
+    if prefix != 0 { x64_byte(^code.bytes, prefix) }
+    if wide || reg >= 8 || rm >= 8 { x64_rex(^code.bytes, wide, reg, rm) }
     x64_byte(^code.bytes, 0x0f)
     x64_byte(^code.bytes, opcode)
     x64_modrm_reg(^code.bytes, reg, rm)
@@ -924,8 +924,8 @@ x64_sse: fn(code: ^X64Code, prefix: Int, wide: Bool, opcode: Int, reg: Int, rm: 
 // The same in the 0F 38 or 0F 3A opcode map (`escape` 0x38 or 0x3a): the
 // SSSE3 and SSE4.1 shuffles and the SHA extensions.
 x64_sse_escaped: fn(code: ^X64Code, prefix: Int, escape: Int, opcode: Int, reg: Int, rm: Int) Never! {
-    if prefix != 0 -> x64_byte(^code.bytes, prefix)
-    if reg >= 8 || rm >= 8 -> x64_rex(^code.bytes, false, reg, rm)
+    if prefix != 0 { x64_byte(^code.bytes, prefix) }
+    if reg >= 8 || rm >= 8 { x64_rex(^code.bytes, false, reg, rm) }
     x64_byte(^code.bytes, 0x0f)
     x64_byte(^code.bytes, escape)
     x64_byte(^code.bytes, opcode)
@@ -934,16 +934,16 @@ x64_sse_escaped: fn(code: ^X64Code, prefix: Int, escape: Int, opcode: Int, reg: 
 
 // movsd/movss xmm, [base + disp], or the reverse store (0F 10/11).
 x64_float_load: fn(code: ^X64Code, single: Bool, dst: Int, base: Int, disp: Int) Never! {
-    x64_byte(^code.bytes, if single -> 0xf3 else -> 0xf2)
-    if dst >= 8 || base >= 8 -> x64_rex(^code.bytes, false, dst, base)
+    x64_byte(^code.bytes, if single { 0xf3 } else { 0xf2 })
+    if dst >= 8 || base >= 8 { x64_rex(^code.bytes, false, dst, base) }
     x64_byte(^code.bytes, 0x0f)
     x64_byte(^code.bytes, 0x10)
     x64_modrm_mem(^code, dst, base, disp)
 }
 
 x64_float_store: fn(code: ^X64Code, single: Bool, base: Int, disp: Int, src: Int) Never! {
-    x64_byte(^code.bytes, if single -> 0xf3 else -> 0xf2)
-    if src >= 8 || base >= 8 -> x64_rex(^code.bytes, false, src, base)
+    x64_byte(^code.bytes, if single { 0xf3 } else { 0xf2 })
+    if src >= 8 || base >= 8 { x64_rex(^code.bytes, false, src, base) }
     x64_byte(^code.bytes, 0x0f)
     x64_byte(^code.bytes, 0x11)
     x64_modrm_mem(^code, src, base, disp)
@@ -952,14 +952,14 @@ x64_float_store: fn(code: ^X64Code, single: Bool, base: Int, disp: Int, src: Int
 // movups xmm, [base + disp] (0F 10 /r), or the reverse store (0F 11 /r):
 // all sixteen bytes, unaligned.
 x64_vector_load: fn(code: ^X64Code, dst: Int, base: Int, disp: Int) Never! {
-    if dst >= 8 || base >= 8 -> x64_rex(^code.bytes, false, dst, base)
+    if dst >= 8 || base >= 8 { x64_rex(^code.bytes, false, dst, base) }
     x64_byte(^code.bytes, 0x0f)
     x64_byte(^code.bytes, 0x10)
     x64_modrm_mem(^code, dst, base, disp)
 }
 
 x64_vector_store: fn(code: ^X64Code, base: Int, disp: Int, src: Int) Never! {
-    if src >= 8 || base >= 8 -> x64_rex(^code.bytes, false, src, base)
+    if src >= 8 || base >= 8 { x64_rex(^code.bytes, false, src, base) }
     x64_byte(^code.bytes, 0x0f)
     x64_byte(^code.bytes, 0x11)
     x64_modrm_mem(^code, src, base, disp)
@@ -981,13 +981,13 @@ X64_FLOAT_OP_COUNT: #run effect_vocabulary_view_count("X64/Encoder.jet", embed_f
 // addsd/subsd/mulsd/divsd/sqrtsd dst, src (F2 0F 58|5C|59|5E|51 /r), or with
 // `single` addss/subss/mulss/divss/sqrtss (F3 0F 58|5C|59|5E|51 /r).
 x64_float_op: fn(code: ^X64Code, op: X64FloatOp, single: Bool, dst: Int, src: Int) Never! {
-    x64_sse(^code, if single -> 0xf3 else -> 0xf2, false, x64_float_opcode(op), dst, src)
+    x64_sse(^code, if single { 0xf3 } else { 0xf2 }, false, x64_float_opcode(op), dst, src)
 }
 
 // The same with the source operand at [base + disp].
 x64_float_op_mem: fn(code: ^X64Code, op: X64FloatOp, single: Bool, dst: Int, base: Int, disp: Int) Never! {
-    x64_byte(^code.bytes, if single -> 0xf3 else -> 0xf2)
-    if dst >= 8 || base >= 8 -> x64_rex(^code.bytes, false, dst, base)
+    x64_byte(^code.bytes, if single { 0xf3 } else { 0xf2 })
+    if dst >= 8 || base >= 8 { x64_rex(^code.bytes, false, dst, base) }
     x64_byte(^code.bytes, 0x0f)
     x64_byte(^code.bytes, x64_float_opcode(op))
     x64_modrm_mem(^code, dst, base, disp)
@@ -1020,11 +1020,11 @@ x64_vex_66_0f38: fn(code: ^X64Code, wide: Bool, reg: Int, source: Int, rm: Int) 
     x64_byte(^code.bytes, 0xc4)
     // ~X is always 1: no index register.
     ^first: 0x42
-    if reg < 8 -> first |= 0x80
-    if rm < 8 -> first |= 0x20
+    if reg < 8 { first |= 0x80 }
+    if rm < 8 { first |= 0x20 }
     x64_byte(^code.bytes, first)
     ^second: (((15 - source) << 3)) | 1
-    if wide -> second |= 0x80
+    if wide { second |= 0x80 }
     x64_byte(^code.bytes, second)
 }
 
@@ -1119,12 +1119,12 @@ x64_popcnt: fn(code: ^X64Code, dst: Int, src: Int) Never! {
 x64_vex3: fn(code: ^X64Code, pp: Int, map: Int, wide: Bool, vec256: Bool, reg: Int, vvvv: Int, rm: Int) Never! {
     x64_byte(^code.bytes, 0xc4)
     ^first: 0x40 | map
-    if reg < 8 -> first |= 0x80
-    if rm < 8 -> first |= 0x20
+    if reg < 8 { first |= 0x80 }
+    if rm < 8 { first |= 0x20 }
     x64_byte(^code.bytes, first)
     ^second: ((15 - vvvv) << 3) | pp
-    if wide -> second |= 0x80
-    if vec256 -> second |= 0x04
+    if wide { second |= 0x80 }
+    if vec256 { second |= 0x04 }
     x64_byte(^code.bytes, second)
 }
 
@@ -1232,11 +1232,11 @@ x64_kmovq_rk: fn(code: ^X64Code, dst: Int, kreg: Int) Never! {
 x64_evex512: fn(code: ^X64Code, pp: Int, map: Int, wide: Bool, reg: Int, vvvv: Int, rm: Int) Never! {
     x64_byte(^code.bytes, 0x62)
     ^p0: 0x50 | map
-    if reg < 8 -> p0 |= 0x80
-    if rm < 8 -> p0 |= 0x20
+    if reg < 8 { p0 |= 0x80 }
+    if rm < 8 { p0 |= 0x20 }
     x64_byte(^code.bytes, p0)
     ^p1: ((15 - vvvv) << 3) | 0x04 | pp
-    if wide -> p1 |= 0x80
+    if wide { p1 |= 0x80 }
     x64_byte(^code.bytes, p1)
     x64_byte(^code.bytes, 0x48)
 }
@@ -1248,20 +1248,20 @@ x64_modrm_mem_evex512: fn(code: ^X64Code, reg: Int, base: Int, disp: Int) Never!
     sib: b == 4
     if disp == 0 && b != 5 {
         x64_byte(^code.bytes, r | b)
-        if sib -> x64_byte(^code.bytes, 0x24)
+        if sib { x64_byte(^code.bytes, 0x24) }
         return
     }
     if disp % 64 == 0 {
         scaled: disp /% 64
         if scaled >= -128 && scaled <= 127 {
             x64_byte(^code.bytes, 0x40 | r | b)
-            if sib -> x64_byte(^code.bytes, 0x24)
+            if sib { x64_byte(^code.bytes, 0x24) }
             x64_byte(^code.bytes, scaled & 255)
             return
         }
     }
     x64_byte(^code.bytes, 0x80 | r | b)
-    if sib -> x64_byte(^code.bytes, 0x24)
+    if sib { x64_byte(^code.bytes, 0x24) }
     x64_u32(^code.bytes, disp)
 }
 
@@ -1419,7 +1419,7 @@ x64_simd_dispatch_probe: fn(code: ^X64Code, dispatch: X64SimdDispatch) -> Int Ne
     // AVX-512F/DQ/BW/VL + POPCNT supported!
     x64_mov_ri(^code, X64_RSI, 3)
     store_at: code.bytes.len()
-    loop site in store_sites -> x64_patch_rel32(^code.bytes, site, store_at)
+    loop site in store_sites { x64_patch_rel32(^code.bytes, site, store_at) }
     probe_simd_site: x64_lea_rip(^code, X64_R11)
     x64_store_u8(^code, X64_R11, 0, X64_RSI)
     x64_mov_rr(^code, X64_R11, X64_RSI)
@@ -1486,7 +1486,7 @@ x64_load_sized: fn(code: ^X64Code, dst: Int, base: Int, disp: Int, width: Int, s
                     x64_modrm_mem(^code, dst, base, disp)
                 }
                 else -> {
-                    if dst >= 8 || base >= 8 -> x64_rex(^code.bytes, false, dst, base)
+                    if dst >= 8 || base >= 8 { x64_rex(^code.bytes, false, dst, base) }
                     x64_byte(^code.bytes, 0x8b)
                     x64_modrm_mem(^code, dst, base, disp)
                 }
@@ -1495,13 +1495,13 @@ x64_load_sized: fn(code: ^X64Code, dst: Int, base: Int, disp: Int, width: Int, s
         width == 2 -> {
             x64_rex(^code.bytes, true, dst, base)
             x64_byte(^code.bytes, 0x0f)
-            x64_byte(^code.bytes, if signed -> 0xbf else -> 0xb7)
+            x64_byte(^code.bytes, if signed { 0xbf } else { 0xb7 })
             x64_modrm_mem(^code, dst, base, disp)
         }
         else -> {
             x64_rex(^code.bytes, true, dst, base)
             x64_byte(^code.bytes, 0x0f)
-            x64_byte(^code.bytes, if signed -> 0xbe else -> 0xb6)
+            x64_byte(^code.bytes, if signed { 0xbe } else { 0xb6 })
             x64_modrm_mem(^code, dst, base, disp)
         }
     }
@@ -1512,13 +1512,13 @@ x64_store_sized: fn(code: ^X64Code, base: Int, disp: Int, src: Int, width: Int) 
     if {
         width == 8 -> { x64_store(^code, base, disp, src) }
         width == 4 -> {
-            if src >= 8 || base >= 8 -> x64_rex(^code.bytes, false, src, base)
+            if src >= 8 || base >= 8 { x64_rex(^code.bytes, false, src, base) }
             x64_byte(^code.bytes, 0x89)
             x64_modrm_mem(^code, src, base, disp)
         }
         width == 2 -> {
             x64_byte(^code.bytes, 0x66)
-            if src >= 8 || base >= 8 -> x64_rex(^code.bytes, false, src, base)
+            if src >= 8 || base >= 8 { x64_rex(^code.bytes, false, src, base) }
             x64_byte(^code.bytes, 0x89)
             x64_modrm_mem(^code, src, base, disp)
         }
@@ -1528,7 +1528,7 @@ x64_store_sized: fn(code: ^X64Code, base: Int, disp: Int, src: Int, width: Int) 
 
 // Explicit 32-bit zero-extending mov r32, imm32 ([41] B8+r imm32).
 x64_mov_r32_imm32: fn(code: ^X64Code, dst: Int, value: Int) Never! {
-    if dst >= 8 -> x64_byte(^code.bytes, 0x41)
+    if dst >= 8 { x64_byte(^code.bytes, 0x41) }
     x64_byte(^code.bytes, 0xb8 + (dst & 7))
     x64_u32(^code.bytes, value)
 }
@@ -1550,14 +1550,14 @@ x64_movabs_ri: fn(code: ^X64Code, dst: Int, value: Int) Never! {
 
 // 8-bit ALU dst8, src8 (and 20, or 08, xor 30 /r): e.g. `and al, cl` (20 C8).
 x64_alu8_rr: fn(code: ^X64Code, op: X64Alu, dst: Int, src: Int) Never! {
-    if dst >= 4 || src >= 4 -> x64_rex(^code.bytes, false, src, dst)
+    if dst >= 4 || src >= 4 { x64_rex(^code.bytes, false, src, dst) }
     x64_byte(^code.bytes, x64_alu_opcode(op) - 1)
     x64_modrm_reg(^code.bytes, src, dst)
 }
 
 // 32-bit test r32, r32 ([REX] 85 /r): e.g. `test edx, edx` (85 D2).
 x64_test_r32: fn(code: ^X64Code, left: Int, right: Int) Never! {
-    if left >= 8 || right >= 8 -> x64_rex(^code.bytes, false, right, left)
+    if left >= 8 || right >= 8 { x64_rex(^code.bytes, false, right, left) }
     x64_byte(^code.bytes, 0x85)
     x64_modrm_reg(^code.bytes, right, left)
 }
@@ -1591,7 +1591,7 @@ x64_add_rsp_imm32: fn(code: ^X64Code, value: Int) Never! {
 
 // Compact setcc r8 (omits bare REX for al/cl/dl/bl, 3 bytes instead of 4).
 x64_setcc_compact: fn(code: ^X64Code, cond: X64Cond, dst: Int) Never! {
-    if dst >= 4 -> x64_rex(^code.bytes, false, 0, dst)
+    if dst >= 4 { x64_rex(^code.bytes, false, 0, dst) }
     x64_byte(^code.bytes, 0x0f)
     x64_byte(^code.bytes, 0x90 + x64_cond_code(cond))
     x64_modrm_reg(^code.bytes, 0, dst)
@@ -1599,7 +1599,7 @@ x64_setcc_compact: fn(code: ^X64Code, cond: X64Cond, dst: Int) Never! {
 
 // Compact movzx r32, r8 (0F B6 /r; zero-extends into 64-bit register, 3 bytes for eax, al).
 x64_movzx_r32_r8: fn(code: ^X64Code, dst: Int, src: Int) Never! {
-    if dst >= 8 || src >= 4 -> x64_rex(^code.bytes, false, dst, src)
+    if dst >= 8 || src >= 4 { x64_rex(^code.bytes, false, dst, src) }
     x64_byte(^code.bytes, 0x0f)
     x64_byte(^code.bytes, 0xb6)
     x64_modrm_reg(^code.bytes, dst, src)

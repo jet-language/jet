@@ -47,7 +47,7 @@ JetErrorDetails: struct {
     source_span: JetErrorSpan?{None},
 
     to_json: fn(self) -> String Never! {
-        fields: loop field in self.fields -> "{foundation_json_quote(field.name)}:{field.value}"
+        fields: [loop field in self.fields { "{foundation_json_quote(field.name)}:{field.value}" }]
         span: if self.source_span == {
             .Val(value) -> "{{\"start\":{value.start},\"end\":{value.end}}}"
             .None -> "null"
@@ -82,7 +82,7 @@ JetErrorReport: struct {
             .None -> "null"
         }
         ^causes: [String]{}
-        loop cause in self.causes -> causes.push(cause.to_json())
+        loop cause in self.causes { causes.push(cause.to_json()) }
         cause: if {
             causes.len() == 0 -> "null"
             causes.len() == 1 -> causes[0]
@@ -99,17 +99,17 @@ JetErrorReport: struct {
             }
             fields.push("\"context_frames\":[{frames.join(",")}]")
         }
-        if self.origin == .Val(origin) -> fields.push("\"origin\":{jet_error_journey_json(origin)}")
+        if self.origin == .Val(origin) { fields.push("\"origin\":{jet_error_journey_json(origin)}") }
         if self.source_journey.len() > 0 {
             ^frames: [String]{}
-            loop frame in self.source_journey -> frames.push(jet_error_journey_json(frame))
+            loop frame in self.source_journey { frames.push(jet_error_journey_json(frame)) }
             fields.push("\"source_journey\":[{frames.join(",")}]")
         }
         if self.conversion_history.len() > 0 {
-            conversions: loop conversion in self.conversion_history -> "{{\"source\":{foundation_json_quote(conversion.source)},\"target\":{foundation_json_quote(conversion.target)}}}"
+            conversions: [loop conversion in self.conversion_history { "{{\"source\":{foundation_json_quote(conversion.source)},\"target\":{foundation_json_quote(conversion.target)}}}" }]
             fields.push("\"conversion_history\":[{conversions.join(",")}]")
         }
-        if self.details == .Val(details) -> fields.push("\"details\":{details.to_json()}")
+        if self.details == .Val(details) { fields.push("\"details\":{details.to_json()}") }
         "{{{fields.join(",")}}}"
     }
 
@@ -119,7 +119,7 @@ JetErrorReport: struct {
     from_json: fn(text: String) -> JetErrorReport JetErrorReportError! {
         ^limits: EncodingLimits.safe()
         limits.max_depth = JET_ERROR_REPORT_JSON_DEPTH
-        limits.max_item_bytes = if text.bytes().len() > 0 -> text.bytes().len() else -> 1
+        limits.max_item_bytes = if text.bytes().len() > 0 { text.bytes().len() } else { 1 }
         value: if error_report_json.parse(text, limits: limits) == {
             .Ok(value) -> value
             .Err(error) -> {
@@ -142,7 +142,7 @@ jet_error_report_json_reason: fn(error: EncodingError) -> String Never! {
         return "expected a JSON value"
     }
     depth_refusal: "nesting exceeds max_depth ({JET_ERROR_REPORT_JSON_DEPTH})"
-    if error.reason == depth_refusal -> return "JSON value is nested too deeply"
+    if error.reason == depth_refusal { return "JSON value is nested too deeply" }
     error.reason.copy()
 }
 
@@ -159,7 +159,7 @@ jet_error_json_object: fn(value: Dyn, name: String) -> [{key: String, value: Dyn
 
 jet_error_json_lookup: fn(fields: [{key: String, value: Dyn}], name: String) -> Dyn? Never! {
     loop field in fields {
-        if field.key == name -> return Val(field.value)
+        if field.key == name { return Val(field.value) }
     }
     None
 }
@@ -219,7 +219,7 @@ jet_error_conversion_from_json: fn(value: Dyn) -> JetErrorConversion JetErrorRep
 
 jet_error_details_from_json: fn(value: Dyn) -> JetErrorDetails JetErrorReportError! {
     fields: jet_error_json_object(value, "details")!
-    field_values: loop entry in jet_error_json_object(jet_error_json_field(fields, "fields")!, "detail fields")! -> JetErrorField{name: entry.key, value: jet_error_json_encode_value(entry.value)}
+    field_values: [loop entry in jet_error_json_object(jet_error_json_field(fields, "fields")!, "detail fields")! { JetErrorField{name: entry.key, value: jet_error_json_encode_value(entry.value)} }]
     span_value: jet_error_json_field(fields, "source_span")!
     source_span: if span_value == {
         .Null -> None
@@ -248,18 +248,18 @@ jet_error_report_from_json: fn(value: Dyn) -> JetErrorReport JetErrorReportError
         .Null -> {}
         .Object(_) -> causes.push(jet_error_report_from_json(jet_error_json_field(fields, "cause")!)!)
         .Array(values) -> {
-            loop cause_value in values -> causes.push(jet_error_report_from_json(cause_value)!)
+            loop cause_value in values { causes.push(jet_error_report_from_json(cause_value)!) }
         }
         .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) -> return Err(jet_error_report_error("error report cause is not null, an object, or an array"))
     }
     typed_identity: jet_error_json_optional_text(fields, "typed_identity")!
-    context: loop context_value in jet_error_json_optional_array(fields, "context_frames")! -> jet_error_context_from_json(context_value)!
+    context: [loop context_value in jet_error_json_optional_array(fields, "context_frames")! { jet_error_context_from_json(context_value)! }]
     origin: if jet_error_json_lookup(fields, "origin") == {
         .Val(origin_value) -> Val(jet_error_journey_from_json(origin_value)!)
         .None -> None
     }
-    journey: loop journey_value in jet_error_json_optional_array(fields, "source_journey")! -> jet_error_journey_from_json(journey_value)!
-    conversions: loop conversion_value in jet_error_json_optional_array(fields, "conversion_history")! -> jet_error_conversion_from_json(conversion_value)!
+    journey: [loop journey_value in jet_error_json_optional_array(fields, "source_journey")! { jet_error_journey_from_json(journey_value)! }]
+    conversions: [loop conversion_value in jet_error_json_optional_array(fields, "conversion_history")! { jet_error_conversion_from_json(conversion_value)! }]
     details: if jet_error_json_lookup(fields, "details") == {
         .Val(details_value) -> Val(jet_error_details_from_json(details_value)!)
         .None -> None
@@ -274,7 +274,7 @@ jet_error_report_from_json: fn(value: Dyn) -> JetErrorReport JetErrorReportError
 jet_error_json_encode_value: fn(value: Dyn) -> String Never! {
     if value == {
         .Null -> "null"
-        .Bool(flag) -> if flag -> "true" else -> "false"
+        .Bool(flag) -> if flag { "true" } else { "false" }
         .Int(number) -> "{number}"
         .Float(number) -> foundation_float_display(number)
         .Text(text) -> foundation_json_quote(text)
@@ -290,11 +290,11 @@ jet_error_json_encode_value: fn(value: Dyn) -> String Never! {
         .DateTime(_) -> foundation_json_quote(value.to_text() ?? "")
         .Array(values) -> {
             ^encoded: [String]{}
-            loop child in values -> encoded.push(jet_error_json_encode_value(child))
+            loop child in values { encoded.push(jet_error_json_encode_value(child)) }
             "[{encoded.join(",")}]"
         }
         .Object(fields) -> {
-            encoded: loop entry in fields -> "{foundation_json_quote(entry.key)}:{jet_error_json_encode_value(entry.value)}"
+            encoded: [loop entry in fields { "{foundation_json_quote(entry.key)}:{jet_error_json_encode_value(entry.value)}" }]
             "{{{encoded.join(",")}}}"
         }
     }

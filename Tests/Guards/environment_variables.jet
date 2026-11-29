@@ -55,7 +55,7 @@ environment_rows: fn() -> [{name: String, reader: String}] {
     text: environment_files.read(ENVIRONMENT_REGISTRY) !! panic("read {ENVIRONMENT_REGISTRY}: {err}")
     ^rows: [{name: String, reader: String}]{}
     loop line in text.lines() {
-        if !line.starts_with("    {{name: \"") -> skip
+        if !line.starts_with("    {{name: \"") { skip }
         name: line.removeprefix("    {{name: \"").partition("\"").head
         reader: line.partition(", reader: \"").tail.partition("\"").head
         assert(name != "" && reader != "", "{ENVIRONMENT_REGISTRY}: `{line}` names no variable or no reader")
@@ -84,7 +84,7 @@ environment_literals: fn(path: String, text: String, out: ^[String]) {
         ^name: [U8]{}
         ^end: at + 1
         loop {
-            if end >= bytes.len() || !environment_name_byte(Int{bytes[end]}) -> break
+            if end >= bytes.len() || !environment_name_byte(Int{bytes[end]}) { break }
             name.push(bytes[end])
             end += 1
         }
@@ -103,7 +103,7 @@ environment_literals: fn(path: String, text: String, out: ^[String]) {
 environment_scan: fn(path: String, out: ^[String]) {
     if environment_files.is_dir(path) {
         loop child in (environment_files.list_dir(path) !! panic("list {path}: {err}")) {
-            if child.name.starts_with(".") || child.name == "Tests" -> skip
+            if child.name.starts_with(".") || child.name == "Tests" { skip }
             environment_scan(environment_files.join(path, child.name), ^out)
         }
         return
@@ -112,22 +112,22 @@ environment_scan: fn(path: String, out: ^[String]) {
         return
     }
     text: environment_files.read(path) !! panic("read {path}: {err}")
-    if text.contains("\"JET") -> environment_literals(path, text, ^out)
+    if text.contains("\"JET") { environment_literals(path, text, ^out) }
 }
 
 // Whether `name` (from `rows`, the controls' `variables` and the exclusions)
 // is covered.
 environment_covered: fn(name: String, rows: [{name: String, reader: String}], variables: [String]) -> Bool {
     loop row in ENVIRONMENT_NOT_VARIABLES {
-        if name.starts_with(row.prefix) -> return true
+        if name.starts_with(row.prefix) { return true }
     }
-    if variables.contains(name) -> return true
+    if variables.contains(name) { return true }
     prefix: name.ends_with("_")
     loop row in rows {
         family: row.name.removesuffix("*")
-        if row.name == name -> return true
-        if family != row.name && name.starts_with(family) -> return true
-        if prefix && family.starts_with(name) -> return true
+        if row.name == name { return true }
+        if family != row.name && name.starts_with(family) { return true }
+        if prefix && family.starts_with(name) { return true }
     }
     false
 }
@@ -137,8 +137,8 @@ environment_covered: fn(name: String, rows: [{name: String, reader: String}], va
 environment_registered: fn(name: String, rows: [{name: String, reader: String}]) -> Bool {
     loop row in rows {
         family: row.name.removesuffix("*")
-        if row.name == name -> return true
-        if family != row.name && name.starts_with(family) -> return true
+        if row.name == name { return true }
+        if family != row.name && name.starts_with(family) { return true }
     }
     false
 }
@@ -147,7 +147,7 @@ environment_registered: fn(name: String, rows: [{name: String, reader: String}])
 // directory's above it; empty for none.
 environment_spelled: fn(path: String) -> String {
     loop row in ENVIRONMENT_SPELLED {
-        if path == row.path || path.starts_with("{row.path}/") -> return row.path
+        if path == row.path || path.starts_with("{row.path}/") { return row.path }
     }
     ""
 }
@@ -155,7 +155,7 @@ environment_spelled: fn(path: String) -> String {
 // The runtime accessor of the row `name` (Compiler/JetRuntime/Source/EnvironmentNames.jet).
 environment_accessor: fn(name: String) -> String {
     text: name.removesuffix("*")
-    if text != name -> return "env_prefix_{text.removesuffix("_").lower()}()"
+    if text != name { return "env_prefix_{text.removesuffix("_").lower()}()" }
     "env_name_{text.lower()}()"
 }
 
@@ -163,7 +163,7 @@ environment_accessor: fn(name: String) -> String {
 // and the test kit's copy in Compiler/JetTestKit/Source/EnvironmentNames.jet).
 environment_constant: fn(name: String) -> String {
     text: name.removesuffix("*")
-    if text != name -> return "ENV_PREFIX_{text.removesuffix("_")}"
+    if text != name { return "ENV_PREFIX_{text.removesuffix("_")}" }
     "ENV_{text}"
 }
 
@@ -175,7 +175,7 @@ environment_constant: fn(name: String) -> String {
     ^seen: [String]{}
     ^problems: [String]{}
     loop row in rows {
-        if seen.contains(row.name) -> problems.push("{row.name}: two rows")
+        if seen.contains(row.name) { problems.push("{row.name}: two rows") }
         seen.push(row.name.copy())
         text: environment_files.read(row.reader) !! ""
         if !text.contains(row.name.removesuffix("*")) && !text.contains(environment_accessor(row.name)) && !text.contains(environment_constant(row.name)) {
@@ -196,7 +196,7 @@ environment_constant: fn(name: String) -> String {
     }
     problems.sort()
     assert_eq(problems.join("\n"), "")
-    loop row in ENVIRONMENT_NOT_VARIABLES -> assert(row.why != "", "{row.prefix} needs a reason")
+    loop row in ENVIRONMENT_NOT_VARIABLES { assert(row.why != "", "{row.prefix} needs a reason") }
     // A family covers its members, a prefix literal a row it starts, and an
     // exact row only its own name.
     sample: [{name: String, reader: String}]{{name: "JET_A_*", reader: ""}, {name: "JET_B", reader: ""}}
@@ -219,18 +219,18 @@ environment_constant: fn(name: String) -> String {
     guards_enter_root()
     rows: environment_rows()
     ^found: [String]{}
-    loop root in ENVIRONMENT_ROOTS -> environment_scan(root, ^found)
+    loop root in ENVIRONMENT_ROOTS { environment_scan(root, ^found) }
     ^used: [String]{}
     ^problems: [String]{}
     loop entry in found {
         parts: entry.partition(" ")
-        if !environment_registered(parts.tail, rows) -> skip
+        if !environment_registered(parts.tail, rows) { skip }
         holder: environment_spelled(parts.head)
         if holder == "" {
             problems.push("{entry}: spell it through its generated name (Tools/Agent/EnvironmentRows.jet)")
             skip
         }
-        if !used.contains(holder) -> used.push(holder.copy())
+        if !used.contains(holder) { used.push(holder.copy()) }
     }
     loop row in ENVIRONMENT_SPELLED {
         assert(row.why != "", "{row.path} needs a reason")
@@ -260,9 +260,9 @@ environment_tool_roots: fn(text: String) -> [String] {
     ^names: [String]{}
     loop line in text.lines() {
         trimmed: line.trim()
-        if !trimmed.starts_with("JET_") -> skip
+        if !trimmed.starts_with("JET_") { skip }
         parts: trimmed.partition("=")
-        if parts.sep == "" || !parts.tail.starts_with("${{{parts.head}:-") -> skip
+        if parts.sep == "" || !parts.tail.starts_with("${{{parts.head}:-") { skip }
         names.push(parts.head.copy())
     }
     names

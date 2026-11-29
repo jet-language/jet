@@ -168,7 +168,7 @@ EventRow: struct {
     impl Decode {
         decode: fn(tree: Dyn) -> EventRow [FieldError]! {
             ref: field(tree, "ref")
-            Ok(EventRow{draft: truthy(field(tree, "draft")), ref: if truthy(ref) -> Val(text(ref)) else -> None})
+            Ok(EventRow{draft: truthy(field(tree, "draft")), ref: if truthy(ref) { Val(text(ref)) } else { None }})
         }
     }
 }
@@ -189,11 +189,11 @@ run: fn() {
         request.flags["docs-root"] = rooted
     }
     place: locate(request, process.env_get("TOWER_DATA") ?? "", cwd, repo_root()) !! return refuse(err, json_out)
-    if place.note != "" -> term.eprint(place.note)
+    if place.note != "" { term.eprint(place.note) }
     if request.words.len() == 1 && request.words[0] == "lint" {
         linted: lint_request(request, place) !! return refuse(err, json_out)
         print(linted.shown)
-        if linted.findings > 0 -> process.exit(1)
+        if linted.findings > 0 { process.exit(1) }
         return
     }
     answer: answer_request(request, place) !! return refuse(err, json_out)
@@ -217,7 +217,7 @@ fail: fn(code: String, message: String) -> Failure Never! {
 // The checkout holding this tool, else the working directory.
 repo_root: fn() -[Env, FS]> String Never! {
     script: sys.executable()
-    if script.ends_with(TOOL) -> return script.removesuffix(TOOL)
+    if script.ends_with(TOOL) { return script.removesuffix(TOOL) }
     files.cwd() !! "/"
 }
 
@@ -245,11 +245,11 @@ parse_request: fn(args: [String]) -> Request Failure! {
             skip
         }
         if !VALUE_FLAGS.contains(name) || words.len() == 0 {
-            shown: if words.len() == 0 -> "tower" else -> "tower {words.join(" ")}"
+            shown: if words.len() == 0 { "tower" } else { "tower {words.join(" ")}" }
             return Err(fail("E_USAGE", "unknown flag for `{shown}`: --{name}"))
         }
         if !has_value {
-            if at >= args.len() -> return Err(fail("E_USAGE", "--{name} needs a value"))
+            if at >= args.len() { return Err(fail("E_USAGE", "--{name} needs a value")) }
             value = args[at].copy()
             at += 1
         }
@@ -260,12 +260,12 @@ parse_request: fn(args: [String]) -> Request Failure! {
 
 // `path.resolve`: absolute against `cwd`, with `.` and `..` folded.
 resolve: fn(cwd: String, path: String) -> String Never! {
-    joined: if path.starts_with("/") -> path.copy() else -> "{cwd}/{path}"
+    joined: if path.starts_with("/") { path.copy() } else { "{cwd}/{path}" }
     ^kept: [String]{}
     loop part in joined.split("/") {
-        if part == "" || part == "." -> skip
+        if part == "" || part == "." { skip }
         if part == ".." {
-            if kept.len() > 0 -> ^_: kept.pop()
+            if kept.len() > 0 { ^_: kept.pop() }
             skip
         }
         kept.push(part.copy())
@@ -274,9 +274,9 @@ resolve: fn(cwd: String, path: String) -> String Never! {
 }
 
 parent_of: fn(path: String) -> String Never! {
-    if path == "/" -> return "/"
+    if path == "/" { return "/" }
     dir: files.dirname(path)
-    if dir == "" -> "/" else -> dir
+    if dir == "" { "/" } else { dir }
 }
 
 // A linked worktree's root and its main checkout, found from the nearest
@@ -287,10 +287,10 @@ linked_worktree: fn(path: String) -[FS]> {root: String, main: String}? {
     loop {
         git: "{dir}/.git"
         if files.exists(git) {
-            if !files.is_file(git) -> return None
+            if !files.is_file(git) { return None }
             text: files.read(git) !! return None
             loop line in text.split("\n") {
-                if !line.starts_with("gitdir:") -> skip
+                if !line.starts_with("gitdir:") { skip }
                 link: resolve(dir, line.removeprefix("gitdir:").trim())
                 parts: link.split("/").to_list()
                 if parts.len() < 4 || parts[parts.len() - 3] != ".git" || parts[parts.len() - 2] != "worktrees" {
@@ -298,13 +298,13 @@ linked_worktree: fn(path: String) -[FS]> {root: String, main: String}? {
                 }
                 ^main: ""
                 loop at in 0..<parts.len() - 3 {
-                    if parts[at] != "" -> main = "{main}/{parts[at]}"
+                    if parts[at] != "" { main = "{main}/{parts[at]}" }
                 }
                 return Val({root: dir.copy(), main: main})
             }
             return None
         }
-        if dir == "/" -> return None
+        if dir == "/" { return None }
         dir = parent_of(dir)
     }
 }
@@ -315,7 +315,7 @@ linked_worktree: fn(path: String) -[FS]> {root: String, main: String}? {
 canonical_dir: fn(dir: String) -[FS]> {dir: String, note: String}? {
     wt: linked_worktree(dir) ?? return Val({dir: dir.copy(), note: ""})
     main: "{wt.main}{dir.removeprefix(wt.root)}"
-    if !files.exists("{main}/tower.json") -> return None
+    if !files.exists("{main}/tower.json") { return None }
     Val({dir: main.copy(), note: "tower: worktree checkout detected — using canonical board at {main}"})
 }
 
@@ -326,17 +326,17 @@ inside: fn(root: String, path: String) -> Bool Never! {
 // dataFile: a TOWER_DATA naming a .json file is the live store whatever
 // directory the board is read from.
 place_at: fn(dir: String, cwd: String, tower_data: String, note: String) -> Place Never! {
-    file: if tower_data.ends_with(".json") -> resolve(cwd, tower_data) else -> "{dir}/tower.json"
+    file: if tower_data.ends_with(".json") { resolve(cwd, tower_data) } else { "{dir}/tower.json" }
     Place{dir: dir.copy(), file: file, note: note.copy()}
 }
 
 locate: fn(request: Request, tower_data: String, cwd: String, repo: String) -[FS]> Place Failure! {
     if request.flags.get("data") == .Val(data) {
-        dir: if data.ends_with(".json") -> parent_of(resolve(cwd, data)) else -> resolve(cwd, data)
+        dir: if data.ends_with(".json") { parent_of(resolve(cwd, data)) } else { resolve(cwd, data) }
         return Ok(place_at(dir, cwd, tower_data, ""))
     }
     if tower_data != "" {
-        dir: if tower_data.ends_with(".json") -> parent_of(resolve(cwd, tower_data)) else -> resolve(cwd, tower_data)
+        dir: if tower_data.ends_with(".json") { parent_of(resolve(cwd, tower_data)) } else { resolve(cwd, tower_data) }
         return Ok(place_at(dir, cwd, tower_data, ""))
     }
     ^dir: resolve(cwd, ".")
@@ -346,7 +346,7 @@ locate: fn(request: Request, tower_data: String, cwd: String, repo: String) -[FS
                 return Ok(place_at(found.dir, cwd, tower_data, found.note))
             }
         }
-        if dir == "/" -> break
+        if dir == "/" { break }
         dir = parent_of(dir)
     }
     if inside(repo, resolve(cwd, ".")) {
@@ -364,7 +364,7 @@ locate: fn(request: Request, tower_data: String, cwd: String, repo: String) -[FS
 field: fn(tree: Dyn, name: String) -> Dyn Never! {
     if tree == .Object(entries) {
         loop entry in entries {
-            if entry.key == name -> return entry.value.copy()
+            if entry.key == name { return entry.value.copy() }
         }
     }
     Dyn.Null
@@ -373,7 +373,7 @@ field: fn(tree: Dyn, name: String) -> Dyn Never! {
 has: fn(tree: Dyn, name: String) -> Bool Never! {
     if tree == .Object(entries) {
         loop entry in entries {
-            if entry.key == name -> return true
+            if entry.key == name { return true }
         }
     }
     false
@@ -394,7 +394,7 @@ with: fn(tree: Dyn, name: String, value: Dyn) -> Dyn Never! {
             }
         }
     }
-    if !found -> kept.push({key: name.copy(), value: value.copy()})
+    if !found { kept.push({key: name.copy(), value: value.copy()}) }
     Dyn.Object(kept)
 }
 
@@ -402,7 +402,7 @@ without: fn(tree: Dyn, name: String) -> Dyn Never! {
     ^kept: [{key: String, value: Dyn}]{}
     if tree == .Object(entries) {
         loop entry in entries {
-            if entry.key != name -> kept.push({key: entry.key.copy(), value: entry.value.copy()})
+            if entry.key != name { kept.push({key: entry.key.copy(), value: entry.value.copy()}) }
         }
     }
     Dyn.Object(kept)
@@ -414,17 +414,17 @@ object: fn(pairs: [{key: String, value: Dyn}]) -> Dyn Never! {
 }
 
 items: fn(tree: Dyn) -> [Dyn] Never! {
-    if tree == .Array(list) -> return list.copy()
+    if tree == .Array(list) { return list.copy() }
     [Dyn]{}
 }
 
 text: fn(tree: Dyn) -> String Never! {
-    if tree == .Text(value) -> return value.copy()
+    if tree == .Text(value) { return value.copy() }
     ""
 }
 
 is_text: fn(tree: Dyn, value: String) -> Bool Never! {
-    if tree == .Text(found) -> return found == value
+    if tree == .Text(found) { return found == value }
     false
 }
 
@@ -483,7 +483,7 @@ read_source: fn(path: String, label: String) -[FS]> String Failure! {
 
 // The parsed file, Null when it does not exist (the small archive manifest).
 parse_file: fn(path: String, label: String) -[FS]> Dyn Failure! {
-    if !files.exists(path) -> return Ok(Dyn.Null)
+    if !files.exists(path) { return Ok(Dyn.Null) }
     source: read_source(path, label) !! return Err(err)
     tree: json.parse(source, limits()) !! return Err(fail("E_INVALID", "{label} is not JSON: {path}: {err}"))
     Ok(tree)
@@ -492,13 +492,13 @@ parse_file: fn(path: String, label: String) -[FS]> Dyn Failure! {
 // The file's rows, none when it does not exist or holds `null`.
 read_board: fn(path: String, label: String) -[FS]> BoardFile Failure! {
     empty: BoardFile{cards: None, decisions: None, questions: None, milestones: None, events: None}
-    if !files.exists(path) -> return Ok(empty)
+    if !files.exists(path) { return Ok(empty) }
     source: read_source(path, label) !! return Err(err)
-    if json.decode<BoardFile>(source) == .Ok(board) -> return Ok(board)
+    if json.decode<BoardFile>(source) == .Ok(board) { return Ok(board) }
     // Only a file the typed read refuses is parsed whole, to say why.
     tree: json.parse(source, limits()) !! return Err(fail("E_INVALID", "{label} is not JSON: {path}: {err}"))
-    if tree == .Null -> return Ok(empty)
-    if !(tree == .Object(_)) -> return Err(fail("E_INVALID", "{label} must be an object"))
+    if tree == .Null { return Ok(empty) }
+    if !(tree == .Object(_)) { return Err(fail("E_INVALID", "{label} must be an object")) }
     ^reasons: [String]{}
     if json.decode<BoardFile>(source) == .Err(refused) {
         reasons = refused.map(fn(error) { "{error.path}: {error.reason}" })
@@ -510,11 +510,11 @@ load_live: fn(place: Place) -[FS]> Live Failure! {
     board: read_board(place.file, "live store") !! return Err(err)
     cards: board.cards ?? [CardRow]{}
     loop card in cards {
-        if card.invalid != "" -> return Err(fail("E_INVALID", card.invalid))
+        if card.invalid != "" { return Err(fail("E_INVALID", card.invalid)) }
     }
     decisions: board.decisions ?? [DecisionRow]{}
     loop decision in decisions {
-        if decision.invalid != "" -> return Err(fail("E_INVALID", decision.invalid))
+        if decision.invalid != "" { return Err(fail("E_INVALID", decision.invalid)) }
     }
     milestones: (board.milestones ?? [Dyn]{}).map(normalize_milestone)
     tier1: decisions.any(fn(decision) { decision.id == "D-ONCE-TIER1" })
@@ -535,11 +535,11 @@ ArchiveKeep: enum {
 
 load_archive: fn(place: Place, keep_value: ArchiveKeep) -[FS]> Archive Failure! {
     path: "{place.dir}/history.json"
-    if !files.exists(path) -> return Ok(Archive{cards: [CardRow]{}, decisions: [DecisionRow]{}})
+    if !files.exists(path) { return Ok(Archive{cards: [CardRow]{}, decisions: [DecisionRow]{}}) }
     size: files.stat(path) !! return Err(fail("E_IO", "cannot read history store: {path}: {err}"))
     if size.size <= MANIFEST_BYTES {
         manifest: parse_file(path, "history store") !! return Err(err)
-        if has(manifest, "layout") -> return load_shards(place, manifest, keep_value)!
+        if has(manifest, "layout") { return load_shards(place, manifest, keep_value)! }
     }
     history: read_board(path, "history store") !! return Err(err)
     ^cards: history.cards ?? [CardRow]{}
@@ -552,19 +552,19 @@ load_archive: fn(place: Place, keep_value: ArchiveKeep) -[FS]> Archive Failure! 
 // Every row `find_by_ref` could pick for the asked ref keeps its text.
 kept_cards: fn(rows: ^[CardRow], keep_value: ArchiveKeep) Never! {
     ^ref: ""
-    if keep_value == .Card(asked) -> ref = asked.copy()
-    wanted: if ref == "" -> None else -> ref_number(ref)
+    if keep_value == .Card(asked) { ref = asked.copy() }
+    wanted: if ref == "" { None } else { ref_number(ref) }
     loop at in 0..<rows.len() {
-        if ref != "" && (rows[at].id == ref || (wanted != None && rows[at].num == wanted)) -> skip
+        if ref != "" && (rows[at].id == ref || (wanted != None && rows[at].num == wanted)) { skip }
         rows[at].record = ""
     }
 }
 
 kept_decisions: fn(rows: ^[DecisionRow], keep_value: ArchiveKeep) Never! {
     ^ref: ""
-    if keep_value == .Decision(asked) -> ref = asked.copy()
+    if keep_value == .Decision(asked) { ref = asked.copy() }
     loop at in 0..<rows.len() {
-        if ref != "" && rows[at].id == ref -> skip
+        if ref != "" && rows[at].id == ref { skip }
         rows[at].record = ""
     }
 }
@@ -573,14 +573,14 @@ load_shards: fn(place: Place, manifest: Dyn, keep_value: ArchiveKeep) -[FS]> Arc
     if !is_text(field(manifest, "layout"), HISTORY_LAYOUT) {
         return Err(fail("E_INVALID", "history.json (sharded archive manifest): unknown layout {json.to_string(field(manifest, "layout")) !! ""}"))
     }
-    if !files.is_dir("{place.dir}/history") -> return Err(shard_failure(""))
+    if !files.is_dir("{place.dir}/history") { return Err(shard_failure("")) }
     ^cards: [CardRow]{}
     ^decisions: [DecisionRow]{}
     loop kind in HISTORY_KINDS {
         loop shard in items(field(field(manifest, kind), "shards")) {
             file: text(field(shard, "file"))
             path: "{place.dir}/history/{file}"
-            if !files.exists(path) -> return Err(shard_failure(file))
+            if !files.exists(path) { return Err(shard_failure(file)) }
             bytes: files.read_bytes(path) !! return Err(fail("E_IO", "cannot read unsafe history shard {place.dir}/history/{file}: {err}"))
             if (integer(field(shard, "bytes")) ?? -1) != bytes.len() || !is_text(field(shard, "sha256"), crypto.sha256(bytes).hex()) {
                 return Err(shard_failure(file))
@@ -593,17 +593,17 @@ load_shards: fn(place: Place, manifest: Dyn, keep_value: ArchiveKeep) -[FS]> Arc
                     ^listed: rows.cards ?? [CardRow]{}
                     count = listed.len()
                     kept_cards(^listed, keep_value)
-                    loop row in listed -> cards.push(row)
+                    loop row in listed { cards.push(row) }
                 }
                 "decisions" -> {
                     ^listed: rows.decisions ?? [DecisionRow]{}
                     count = listed.len()
                     kept_decisions(^listed, keep_value)
-                    loop row in listed -> decisions.push(row)
+                    loop row in listed { decisions.push(row) }
                 }
                 else -> count = (rows.events ?? [EventRow]{}).len()
             }
-            if (integer(field(shard, "items")) ?? -1) != count -> return Err(shard_failure(file))
+            if (integer(field(shard, "items")) ?? -1) != count { return Err(shard_failure(file)) }
         }
     }
     Ok(Archive{cards: cards, decisions: decisions})
@@ -618,16 +618,16 @@ record_tree: fn(record: String) -> Dyn Failure! {
 // A live card as Tower projects it: normalized, its draft-hidden links removed.
 live_card: fn(row: CardRow, hidden: [String]) -> Dyn Failure! {
     card: normalize_card(record_tree(row.record) !! return Err(err)) !! return Err(err)
-    if hidden.len() == 0 -> return Ok(card)
+    if hidden.len() == 0 { return Ok(card) }
     ^blocked: [Dyn]{}
     loop id in items(field(card, "blockedBy")) {
-        if !hidden.contains(text(id)) -> blocked.push(id.copy())
+        if !hidden.contains(text(id)) { blocked.push(id.copy()) }
     }
     ^out: with(card, "blockedBy", Dyn.Array(blocked))
     if truthy(field(card, "questions")) {
         ^shown: [Dyn]{}
         loop question in items(field(card, "questions")) {
-            if !hidden.contains(text(field(question, "decisionId"))) -> shown.push(question.copy())
+            if !hidden.contains(text(field(question, "decisionId"))) { shown.push(question.copy()) }
         }
         out = with(out, "questions", Dyn.Array(shown))
     }
@@ -662,14 +662,14 @@ HARDENING_LISTS: [String]{"hardeningDedupAliases", "hardeningEvidence"}
 normalize_card: fn(card: Dyn) -> Dyn Failure! {
     ^out: card.copy()
     loop name in CARD_LISTS {
-        if !truthy(field(out, name)) -> out = with(out, name, Dyn.Array([Dyn]{}))
+        if !truthy(field(out, name)) { out = with(out, name, Dyn.Array([Dyn]{})) }
     }
     loop name in HARDENING_LISTS {
         value: field(out, name)
-        if !is_null(value) && !(value == .Array(_)) -> out = with(out, name, Dyn.Array([Dyn]{}))
+        if !is_null(value) && !(value == .Array(_)) { out = with(out, name, Dyn.Array([Dyn]{})) }
     }
-    if !has(out, "parentId") -> out = with(out, "parentId", Dyn.Null)
-    if !has(out, "probe") -> out = with(out, "probe", Dyn.Null)
+    if !has(out, "parentId") { out = with(out, "parentId", Dyn.Null) }
+    if !has(out, "probe") { out = with(out, "probe", Dyn.Null) }
     media: visual_media(field(out, "visualMedia")) !! return Err(err)
     out = with(out, "visualMedia", media)
     out = with(out, "needsAcceptance", Dyn.Bool(truthy(field(out, "needsAcceptance"))))
@@ -677,8 +677,8 @@ normalize_card: fn(card: Dyn) -> Dyn Failure! {
 }
 
 visual_media: fn(value: Dyn) -> Dyn Failure! {
-    if is_null(value) -> return Ok(Dyn.Array([Dyn]{}))
-    if !(value == .Array(_)) -> return Err(fail("E_INVALID", "visualMedia must be an array"))
+    if is_null(value) { return Ok(Dyn.Array([Dyn]{})) }
+    if !(value == .Array(_)) { return Err(fail("E_INVALID", "visualMedia must be an array")) }
     ^shaped: [Dyn]{}
     loop item in items(value) {
         ^pairs: [{key: String, value: Dyn}]{
@@ -714,7 +714,7 @@ migrate_losses: fn(decision: Dyn) -> Dyn Never! {
 }
 
 migrated_losses: fn(losses: Dyn) -> Dyn Never! {
-    if !(losses == .Array(_)) -> return losses.copy()
+    if !(losses == .Array(_)) { return losses.copy() }
     ^shaped: [Dyn]{}
     loop item in items(losses) {
         if !(item == .Object(_)) {
@@ -743,7 +743,7 @@ normalize_decision: fn(decision: Dyn) -> Dyn Failure! {
     if !is_text(field(out, "status"), "ratified") && !is_text(field(out, "group"), "acceptance") && integer(field(out, "ballotProcessVersion")) == Val(4) {
         out = with(out, "ballotProcessVersion", Dyn.Int(5))
         passes: field(out, "reviewPasses")
-        if passes == .Object(_) -> out = with(out, "reviewPasses", without(passes, "beginner"))
+        if passes == .Object(_) { out = with(out, "reviewPasses", without(passes, "beginner")) }
     }
     out = with(out, "draft", Dyn.Bool(truthy(field(out, "draft"))))
     if has(out, "visualMedia") {
@@ -754,9 +754,9 @@ normalize_decision: fn(decision: Dyn) -> Dyn Failure! {
 }
 
 hex_commit: fn(value: String) -> Bool Never! {
-    if value.count_bytes() != 40 && value.count_bytes() != 64 -> return false
+    if value.count_bytes() != 40 && value.count_bytes() != 64 { return false }
     loop b in value.bytes() {
-        if !((b >= U8{48} && b <= U8{57}) || (b >= U8{97} && b <= U8{102})) -> return false
+        if !((b >= U8{48} && b <= U8{57}) || (b >= U8{97} && b <= U8{102})) { return false }
     }
     true
 }
@@ -784,7 +784,7 @@ normalize_milestone: fn(milestone: Dyn) -> Dyn Never! {
         out = without(out, "archived")
     }
     if has(out, "criteria") {
-        if !has(out, "exitCriteria") -> out = with(out, "exitCriteria", field(out, "criteria"))
+        if !has(out, "exitCriteria") { out = with(out, "exitCriteria", field(out, "criteria")) }
         out = without(out, "criteria")
     }
     if !(field(out, "exitCriteria") == .Array(_)) {
@@ -824,12 +824,12 @@ cards_by_milestone: fn(cards: [CardRow], archived: [CardRow]) -> [String:[Linked
 
 link_cards: fn(index: ^[String:[Linked]], cards: [CardRow]) Never! {
     loop card in cards {
-        if card.milestone == "" -> skip
+        if card.milestone == "" { skip }
         ^linked: index.get(card.milestone) ?? [Linked]{}
         ^at: 0
-        loop at < linked.len() && linked[at].id != card.id -> at += 1
+        loop at < linked.len() && linked[at].id != card.id { at += 1 }
         entry: Linked{id: card.id.copy(), phase: card.phase.copy()}
-        if at < linked.len() -> linked[at] = entry else -> linked.push(entry)
+        if at < linked.len() { linked[at] = entry } else { linked.push(entry) }
         index[card.milestone.copy()] = linked
     }
 }
@@ -837,7 +837,7 @@ link_cards: fn(index: ^[String:[Linked]], cards: [CardRow]) Never! {
 // store.mjs syncMilestone: a retired milestone stays as it is; linked cards
 // all done open the review (`progress.reviewReady`) and leave the status open.
 sync_milestone: fn(milestone: Dyn, linked: [Linked]) -> Dyn Never! {
-    if is_text(field(milestone, "status"), "retired") -> return milestone.copy()
+    if is_text(field(milestone, "status"), "retired") { return milestone.copy() }
     if linked.len() == 0 || !linked.all(fn(card) { card.phase == "done" }) {
         cleared: without(without(without(milestone, "verification"), "metAt"), "closeout")
         return with(cleared, "status", Dyn.Text("open"))
@@ -868,10 +868,10 @@ milestone_progress: fn(milestone: Dyn, linked: [Linked]) -> Dyn Never! {
 hidden_ids: fn(live: Live) -> [String] Never! {
     ^hidden: [String]{}
     loop decision in live.decisions {
-        if decision.draft -> hidden.push(decision.id.copy())
+        if decision.draft { hidden.push(decision.id.copy()) }
     }
     loop event in live.events {
-        if event.draft && event.ref == .Val(ref) -> hidden.push(ref.copy())
+        if event.draft && event.ref == .Val(ref) { hidden.push(ref.copy()) }
     }
     hidden
 }
@@ -879,11 +879,11 @@ hidden_ids: fn(live: Live) -> [String] Never! {
 // Where `ref` names a card: its id, else its number.
 find_by_ref: fn(cards: [CardRow], ref: String) -> Int? Never! {
     loop (at, card) in cards {
-        if card.id == ref -> return Val(at)
+        if card.id == ref { return Val(at) }
     }
     wanted: ref_number(ref) ?? return None
     loop (at, card) in cards {
-        if (card.num ?? -1) == wanted -> return Val(at)
+        if (card.num ?? -1) == wanted { return Val(at) }
     }
     None
 }
@@ -896,7 +896,7 @@ lane: fn(name: String, who: Dyn, label: String) -> [{key: String, value: Dyn}] N
 lane_of: fn(card: Dyn, live: Live) -> Dyn Never! {
     phase: text(field(card, "phase"))
     id: text(field(card, "id"))
-    if phase == "done" -> return object(lane("done", Dyn.Null, "Done"))
+    if phase == "done" { return object(lane("done", Dyn.Null, "Done")) }
     if phase == "frozen" {
         return object(lane("frozen", Dyn.Text("owner"), "Frozen — owner reactivates it"))
     }
@@ -907,7 +907,7 @@ lane_of: fn(card: Dyn, live: Live) -> Dyn Never! {
         }
     }
     if open.len() > 0 {
-        plural: if open.len() > 1 -> "s" else -> ""
+        plural: if open.len() > 1 { "s" } else { "" }
         ^pairs: lane("decide", Dyn.Text("owner"), "{open.len()} decision{plural} to make")
         pairs.push({key: "decisions", value: Dyn.Array(open)})
         return object(pairs)
@@ -915,15 +915,15 @@ lane_of: fn(card: Dyn, live: Live) -> Dyn Never! {
     ^blockers: [Dyn]{}
     ^labels: [String]{}
     loop blocker in items(field(card, "blockedBy")) {
-        ref: if blocker == .Text(value) -> value.copy() else -> (json.to_string(blocker) !! "")
+        ref: if blocker == .Text(value) { value.copy() } else { (json.to_string(blocker) !! "") }
         if find_by_ref(live.cards, ref) == .Val(at) {
-            if live.cards[at].phase == "done" -> skip
+            if live.cards[at].phase == "done" { skip }
             blockers.push(blocker.copy())
             labels.push("#{live.cards[at].num_text}")
             skip
         }
         loop decision in live.decisions {
-            if decision.draft || decision.id != ref -> skip
+            if decision.draft || decision.id != ref { skip }
             if decision.status != "ratified" {
                 blockers.push(blocker.copy())
                 labels.push(ref.copy())
@@ -938,14 +938,14 @@ lane_of: fn(card: Dyn, live: Live) -> Dyn Never! {
     }
     planned: truthy(field(card, "plan"))
     if phase == "deciding" {
-        if planned -> return object(lane("implement", Dyn.Text("agent"), "Ready to implement"))
+        if planned { return object(lane("implement", Dyn.Text("agent"), "Ready to implement")) }
         return object(lane("plan", Dyn.Text("agent"), "Build a plan + raise decisions"))
     }
     if phase == "planning" || phase == "triage" {
-        label: if planned -> "Vet the plan + raise decisions" else -> "Build a plan + raise decisions"
+        label: if planned { "Vet the plan + raise decisions" } else { "Build a plan + raise decisions" }
         return object(lane("plan", Dyn.Text("agent"), label))
     }
-    if phase == "ready" -> return object(lane("implement", Dyn.Text("agent"), "Ready to implement"))
+    if phase == "ready" { return object(lane("implement", Dyn.Text("agent"), "Ready to implement")) }
     if phase == "building" {
         return object(lane("building", Dyn.Text("agent"), "Continue building"))
     }
@@ -976,16 +976,16 @@ project_card: fn(live: Live, at: Int, hidden: [String]) -> Dyn Failure! {
     ^linked: [Dyn]{}
     ^open: [Dyn]{}
     loop decision in live.decisions {
-        if decision.draft || decision.card_id != id -> skip
+        if decision.draft || decision.card_id != id { skip }
         linked.push(live_decision(decision, live) !! return Err(err))
-        if decision.status != "ratified" -> open.push(Dyn.Text(decision.id.copy()))
+        if decision.status != "ratified" { open.push(Dyn.Text(decision.id.copy())) }
     }
     ^questions: [Dyn]{}
     ^open_questions: 0
     loop question in live.questions {
-        if hidden.contains(question.decision_id) || question.card_id != id -> skip
+        if hidden.contains(question.decision_id) || question.card_id != id { skip }
         questions.push(record_tree(question.record) !! return Err(err))
-        if question.kind != "message" && question.status == "open" -> open_questions += 1
+        if question.kind != "message" && question.status == "open" { open_questions += 1 }
     }
     state: if {
         linked.len() == 0 -> "none"
@@ -1019,15 +1019,15 @@ pretty: fn(value: Dyn) -> String Failure! {
 // What `pretty` prints for an array of the already pretty `items`: a list
 // answer is printed one record at a time, never as one tree of them all.
 pretty_list: fn(items_value: [String]) -> String Never! {
-    if items_value.len() == 0 -> return "[]"
-    nested: loop item in items_value -> "  {item.replace("\n", "\n  ")}"
+    if items_value.len() == 0 { return "[]" }
+    nested: [loop item in items_value { "  {item.replace("\n", "\n  ")}" }]
     "[\n{nested.join(",\n")}\n]"
 }
 
 answer_request: fn(request: Request, place: Place) -[FS]> String Failure! {
     words: request.words
-    verb: if words.len() >= 2 -> "{words[0]} {words[1]}" else -> words.join(" ")
-    ref: if words.len() >= 3 -> words[2].copy() else -> "undefined"
+    verb: if words.len() >= 2 { "{words[0]} {words[1]}" } else { words.join(" ") }
+    ref: if words.len() >= 3 { words[2].copy() } else { "undefined" }
     json_out: request.flags.has_key("json")
     if (verb == "card list" || verb == "decision list" || verb == "milestone list") && !json_out {
         return Err(fail("E_USAGE", "`{verb}` answers only with --json here; Tools/Tower/tower.mjs prints the human list"))
@@ -1055,11 +1055,11 @@ answer_request: fn(request: Request, place: Place) -[FS]> String Failure! {
     if verb == "decision show" {
         live: load_live(place) !! return Err(err)
         loop decision in live.decisions {
-            if decision.id == ref -> return pretty(live_decision(decision, live) !! return Err(err))!
+            if decision.id == ref { return pretty(live_decision(decision, live) !! return Err(err))! }
         }
         archive: load_archive(place, ArchiveKeep.Decision(ref.copy())) !! return Err(err)
         loop decision in archive.decisions {
-            if decision.id == ref -> return pretty(archived_decision(decision) !! return Err(err))!
+            if decision.id == ref { return pretty(archived_decision(decision) !! return Err(err))! }
         }
         return Err(fail("E_NOT_FOUND", "no decision {ref}"))
     }
@@ -1071,13 +1071,13 @@ answer_request: fn(request: Request, place: Place) -[FS]> String Failure! {
         ^by_card: false
         if request.flags.get("card") == .Val(card_ref) {
             by_card = true
-            if find_by_ref(live.cards, card_ref) == .Val(at) -> card_id = live.cards[at].id.copy()
+            if find_by_ref(live.cards, card_ref) == .Val(at) { card_id = live.cards[at].id.copy() }
         }
         ^shown: [String]{}
         loop decision in live.decisions {
-            if !drafts && decision.draft -> skip
-            if open_only && decision.status == "ratified" -> skip
-            if by_card && (card_id == "" || decision.card_id != card_id) -> skip
+            if !drafts && decision.draft { skip }
+            if open_only && decision.status == "ratified" { skip }
+            if by_card && (card_id == "" || decision.card_id != card_id) { skip }
             shown.push(pretty(live_decision(decision, live) !! return Err(err)) !! return Err(err))
         }
         return Ok(pretty_list(shown))
@@ -1094,7 +1094,7 @@ answer_request: fn(request: Request, place: Place) -[FS]> String Failure! {
                 skip
             }
             if request.flags.get("epoch") == .Val(epoch) {
-                if !is_text(field(synced, "epochId"), epoch) -> skip
+                if !is_text(field(synced, "epochId"), epoch) { skip }
             }
             list.push(with(synced, "progress", milestone_progress(synced, linked)))
         }
@@ -1110,7 +1110,7 @@ answer_request: fn(request: Request, place: Place) -[FS]> String Failure! {
 // Tools/Tower/.tower, else the one beside the board directory.
 docs_default: fn(place: Place) -> String Never! {
     tower_home: "/Tools/Tower/.tower"
-    project: if place.dir.ends_with(tower_home) -> place.dir.removesuffix(tower_home) else -> parent_of(place.dir)
+    project: if place.dir.ends_with(tower_home) { place.dir.removesuffix(tower_home) } else { parent_of(place.dir) }
     "{project}/{DOCS_DIR}"
 }
 
@@ -1125,8 +1125,8 @@ lint_request: fn(request: Request, place: Place) -[FS]> {shown: String, findings
         shown: pretty(Dyn.Array(found)) !! return Err(err)
         return Ok({shown: shown, findings: found.len()})
     }
-    if found.len() == 0 -> return Ok({shown: "(clean)", findings: 0})
-    lines: loop item in found -> "{text(field(item, "rule"))}  {text(field(item, "ref"))}  {text(field(item, "msg"))}"
+    if found.len() == 0 { return Ok({shown: "(clean)", findings: 0}) }
+    lines: [loop item in found { "{text(field(item, "rule"))}  {text(field(item, "ref"))}  {text(field(item, "msg"))}" }]
     Ok({shown: lines.join("\n"), findings: found.len()})
 }
 
@@ -1137,17 +1137,17 @@ docs_findings: fn(place: Place, docs: String) -[FS]> [Dyn] Failure! {
     archive: load_archive(place, ArchiveKeep.Index) !! return Err(err)
     ^known_cards: [String:Bool]{}
     loop card in live.cards {
-        if card.num == .Val(num) -> known_cards["{num}"] = true
+        if card.num == .Val(num) { known_cards["{num}"] = true }
     }
     loop card in archive.cards {
-        if card.num == .Val(num) -> known_cards["{num}"] = true
+        if card.num == .Val(num) { known_cards["{num}"] = true }
     }
     ^known_decisions: [String:Bool]{}
-    loop decision in live.decisions -> known_decisions[decision.id.copy()] = true
-    loop decision in archive.decisions -> known_decisions[decision.id.copy()] = true
+    loop decision in live.decisions { known_decisions[decision.id.copy()] = true }
+    loop decision in archive.decisions { known_decisions[decision.id.copy()] = true }
     spec: "{docs}/Spec"
     ^paths: [String]{}
-    if files.is_dir(spec) -> spec_files(spec, ^paths) !! return Err(err)
+    if files.is_dir(spec) { spec_files(spec, ^paths) !! return Err(err) }
     ^cards: Citations{order: [String]{}, slots: [String:Int]{}, locations: [[String]]{}}
     ^decisions: Citations{order: [String]{}, slots: [String:Int]{}, locations: [[String]]{}}
     loop path in paths {
@@ -1158,7 +1158,7 @@ docs_findings: fn(place: Place, docs: String) -[FS]> [Dyn] Failure! {
             at: "{shown}:{index + 1}"
             if card_context(bytes) {
                 loop ref in card_refs(bytes) {
-                    if !known_cards.has_key(card_key(ref)) -> cite(^cards, ref, at)
+                    if !known_cards.has_key(card_key(ref)) { cite(^cards, ref, at) }
                 }
             }
             loop id in decision_ids(bytes) {
@@ -1211,11 +1211,11 @@ spec_files: fn(dir: String, out: ^[String]) -[FS]> Failure! {
     ^listed: files.list_dir(dir) !! return Err(fail("E_IO", "cannot list {dir}: {err}"))
     listed.sort_by(fn(left: DirEntry, right: DirEntry) { unicode.collate(left.name, right.name) })
     loop entry in listed {
-        if entry.name.starts_with(".") -> skip
+        if entry.name.starts_with(".") { skip }
         path: "{dir}/{entry.name}"
-        if entry.is_dir && !files.is_symlink(path) -> spec_files(path, ^out) !! return Err(err) else {
+        if entry.is_dir && !files.is_symlink(path) { spec_files(path, ^out) !! return Err(err) } else {
             folded: entry.name.lower()
-            if SPEC_EXTENSIONS.any(fn(extension) { folded.ends_with(extension) }) -> out.push(path)
+            if SPEC_EXTENSIONS.any(fn(extension) { folded.ends_with(extension) }) { out.push(path) }
         }
     }
     Ok()
@@ -1244,8 +1244,8 @@ decision_ids: fn(bytes: [U8]) -> [String] Never! {
         ^cursor: at + 1
         loop cursor + 1 < bytes.len() && bytes[cursor] == (U8{45}) && upper_or_digit(bytes[cursor + 1]) {
             cursor += 1
-            loop cursor < bytes.len() && upper_or_digit(bytes[cursor]) -> cursor += 1
-            if cursor == bytes.len() || !ascii_word(bytes[cursor]) -> end = cursor
+            loop cursor < bytes.len() && upper_or_digit(bytes[cursor]) { cursor += 1 }
+            if cursor == bytes.len() || !ascii_word(bytes[cursor]) { end = cursor }
         }
         if end < 0 {
             at += 1
@@ -1264,18 +1264,18 @@ card_refs: fn(bytes: [U8]) -> [String] Never! {
     ^ticks: 0
     ^at: 0
     loop at < bytes.len() {
-        if bytes[at] == (U8{96}) -> ticks += 1
+        if bytes[at] == (U8{96}) { ticks += 1 }
         if bytes[at] != (U8{35}) {
             at += 1
             skip
         }
         ^end: at + 1
-        loop end < bytes.len() && bytes[end] >= (U8{48}) && bytes[end] <= (U8{57}) -> end += 1
+        loop end < bytes.len() && bytes[end] >= (U8{48}) && bytes[end] <= (U8{57}) { end += 1 }
         if end == at + 1 || (end < bytes.len() && ascii_word(bytes[end])) {
             at += 1
             skip
         }
-        if ticks % 2 == 0 -> found.push(String.from_bytes_lossy(bytes[at..<end]))
+        if ticks % 2 == 0 { found.push(String.from_bytes_lossy(bytes[at..<end])) }
         at = end
     }
     found
@@ -1291,8 +1291,8 @@ card_context: fn(bytes: [U8]) -> Bool Never! {
             skip
         }
         start: at
-        loop at < bytes.len() && ascii_word(bytes[at]) -> at += 1
-        if CARD_WORDS.contains(String.from_bytes_lossy(bytes[start..<at]).lower()) -> return true
+        loop at < bytes.len() && ascii_word(bytes[at]) { at += 1 }
+        if CARD_WORDS.contains(String.from_bytes_lossy(bytes[start..<at]).lower()) { return true }
     }
     decision_ids(bytes).len() > 0
 }
@@ -1300,14 +1300,14 @@ card_context: fn(bytes: [U8]) -> Bool Never! {
 // `/^D-(?:X+|Y+|EXAMPLE|TODO)$/i`.
 placeholder_decision: fn(id: String) -> Bool Never! {
     rest: id.upper().removeprefix("D-")
-    if rest == "EXAMPLE" || rest == "TODO" -> return true
+    if rest == "EXAMPLE" || rest == "TODO" { return true }
     rest != "" && (rest == "X".repeat(rest.len()) || rest == "Y".repeat(rest.len()))
 }
 
 // `Number(ref.slice(1))` spelled as a card number key.
 card_key: fn(ref: String) -> String Never! {
     ^digits: ref.removeprefix("#")
-    loop digits.len() > 1 && digits.starts_with("0") -> digits = digits.removeprefix("0")
+    loop digits.len() > 1 && digits.starts_with("0") { digits = digits.removeprefix("0") }
     digits
 }
 
@@ -1315,8 +1315,8 @@ card_key: fn(ref: String) -> String Never! {
 numeric_order: fn(left: String, right: String) -> Ordering Never! {
     a: card_key(left)
     b: card_key(right)
-    if a.len() != b.len() -> return a.len() <=> b.len()
-    if a != b -> return a <=> b
+    if a.len() != b.len() { return a.len() <=> b.len() }
+    if a != b { return a <=> b }
     left <=> right
 }
 
@@ -1352,7 +1352,7 @@ fixture_place: fn(name: String, history: String) -[Env, FS]> Place Never! {
     files.remove_all(dir) !! ()
     files.create_dir_all(dir) !! panic("fixture: {err}")
     files.write("{dir}/tower.json", fixture_live()) !! panic("fixture: {err}")
-    if history != "" -> files.write("{dir}/history.json", history) !! panic("fixture: {err}")
+    if history != "" { files.write("{dir}/history.json", history) !! panic("fixture: {err}") }
     Place{dir: dir.copy(), file: "{dir}/tower.json", note: ""}
 }
 

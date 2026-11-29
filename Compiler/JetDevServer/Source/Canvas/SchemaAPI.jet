@@ -103,7 +103,7 @@ runtime_event_json: fn(line: String) -> String? Never! {
     ^members: [String]{}
     loop field in runtime_event_fields() {
         value: values.get(field.key) ?? return None
-        rendered: if field.text -> json_str(value) else -> value
+        rendered: if field.text { json_str(value) } else { value }
         members.push("\"{field.name}\":{rendered}")
     }
     Val("{{{members.join(",")}}}")
@@ -122,7 +122,7 @@ runtime_events_json: fn(snapshot: String) -> String Err! {
 // The project source file `source_id` names, relative to the entry's project.
 project_path_for_source_id: fn(entry: String, source_id: String) -> String? {
     wanted: clean_project_rel_path(source_id) !! return None
-    if !wanted.ends_with(".{FILE_EXT}") -> return None
+    if !wanted.ends_with(".{FILE_EXT}") { return None }
     ctx: project_context_for_entry(entry)
     loop file in ctx.files {
         if file.kind == "source" && file.path == wanted {
@@ -131,10 +131,10 @@ project_path_for_source_id: fn(entry: String, source_id: String) -> String? {
     }
     candidate: schema_files.join(ctx.project_root, wanted)
     info: schema_files.stat(candidate) !! return None
-    if !info.is_file -> return None
-    if validate_project_path(ctx.project_root, candidate, wanted) == .Err(_) -> return None
+    if !info.is_file { return None }
+    if validate_project_path(ctx.project_root, candidate, wanted) == .Err(_) { return None }
     loop root in project_source_roots(ctx) {
-        if path_is_within(candidate, root) -> return Val(candidate)
+        if path_is_within(candidate, root) { return Val(candidate) }
     }
     None
 }
@@ -150,12 +150,12 @@ project_source_roots: fn(ctx: ProjectContext) -> [String] {
         ^cache: WorkspaceDeclarationCache.new()
         view: workspace_view(^cache, workspace_root)
         if !view.source_failed && view.members.len() > 0 {
-            roots: loop member in view.members -> schema_files.join(workspace_root, member.path)
+            roots: [loop member in view.members { schema_files.join(workspace_root, member.path) }]
             return roots
         }
     }
-    if ctx.manifest_root == .Val(root) -> return [String]{root}
-    if ctx.ecosystem_root == .Val(root) -> return [String]{root}
+    if ctx.manifest_root == .Val(root) { return [String]{root} }
+    if ctx.ecosystem_root == .Val(root) { return [String]{root} }
     [String]{entry_parent(ctx.entry_path)}
 }
 
@@ -165,17 +165,17 @@ project_capabilities_json: fn(packages: String, targets: String, environment: En
     ^has_checked_output: false
     checked_kinds: [String]{"library", "executable", "service", "check", "environment", "image", "bundle"}
     loop kind in checked_kinds {
-        if target_text.contains("\"kind\":\"{kind}\"") -> has_checked_output = true
+        if target_text.contains("\"kind\":\"{kind}\"") { has_checked_output = true }
     }
     runtime_output: !has_checked_output || target_text.contains("\"kind\":\"executable\"") || target_text.contains("\"kind\":\"service\"") || service
     designer: target_text.contains("\"kind\":\"ui\"") || target_text.contains("\"kind\":\"game\"") || target_text.contains("\"target\":\"ui\"") || target_text.contains("\"target\":\"game\"")
     preview: designer || target_text.contains("\"target\":\"web\"")
     ^capabilities: [String]{"\"graph\":true", "\"code\":true", "\"diagnostics\":true"}
-    if runtime_output -> capabilities.push("\"runtime_output\":true")
-    if runtime_output && !preview -> capabilities.push("\"terminal\":true")
-    if service -> capabilities.push("\"service\":true")
-    if preview -> capabilities.push("\"preview\":true")
-    if designer -> capabilities.push("\"designer\":true")
+    if runtime_output { capabilities.push("\"runtime_output\":true") }
+    if runtime_output && !preview { capabilities.push("\"terminal\":true") }
+    if service { capabilities.push("\"service\":true") }
+    if preview { capabilities.push("\"preview\":true") }
+    if designer { capabilities.push("\"designer\":true") }
     "{{{capabilities.join(",")}}}"
 }
 
@@ -188,13 +188,13 @@ project_json_for_entry_inner: fn(path: String) -> String {
     workspace_json: workspace_project_json(ctx.project_root, ctx.workspace_root)
     packages_json: packages_project_json(ctx.project_root, ctx.entry_path, ctx.manifest_root, ctx.ecosystem_root, ctx.workspace_root)
     targets_json: targets_project_json(ctx.project_root, ctx.entry_path, ctx.manifest_root, ctx.ecosystem_root, ctx.workspace_root)
-    files: loop file in ctx.files -> "{{\"path\":{json_str(file.path)},\"revision\":{json_str(file.revision)},\"kind\":{json_str(file.kind)}}}"
+    files: [loop file in ctx.files { "{{\"path\":{json_str(file.path)},\"revision\":{json_str(file.revision)},\"kind\":{json_str(file.kind)}}}" }]
     locks_json: lock_project_json(ctx.project_root)
     environment: env_project_json(ctx.project_root)
     capabilities_json: project_capabilities_json(packages_json, targets_json, environment)
     ^diagnostics: [String]{}
-    if ctx.authority_diagnostic == .Val(diagnostic) -> diagnostics.push(diagnostic_json(diagnostic))
-    if environment.diagnostics != "" -> diagnostics.push(environment.diagnostics)
+    if ctx.authority_diagnostic == .Val(diagnostic) { diagnostics.push(diagnostic_json(diagnostic)) }
+    if environment.diagnostics != "" { diagnostics.push(environment.diagnostics) }
     mode: if {
         ctx.workspace_root != None -> "workspace"
         ctx.manifest_root != None || ctx.ecosystem_root != None -> "package"
@@ -354,15 +354,15 @@ source_control_json_for_entry_inner: fn(path: String) -> String {
         abs: schema_files.join(ctx.project_root, file.path)
         src: read_source_without_symlinks(abs) !! ""
         ^state: GitFileState{status: "", diff: "", dirty: false}
-        if root == .Val(git) -> state = git_file_state(git, abs, src)
-        if state.dirty -> dirty_files += 1
-        if state.status != "" -> statuses.push(state.status)
+        if root == .Val(git) { state = git_file_state(git, abs, src) }
+        if state.dirty { dirty_files += 1 }
+        if state.status != "" { statuses.push(state.status) }
         files.push("{{\"path\":{json_str(file.path)},\"revision\":{json_str(file.revision)},\"kind\":{json_str(file.kind)},\"available\":{json_bool(root != None)},\"dirty\":{json_bool(state.dirty)},\"status\":{json_str(state.status)},\"diff\":{json_str(state.diff)}}}")
     }
     ^history: [String]{}
     if root == .Val(git) {
         log: git_output(git, [String]{"log", "--oneline", "-5", "--", git_relative_path(git, path)}) ?? ""
-        loop line in canvas_debug_lines(log) -> history.push(json_str(line))
+        loop line in canvas_debug_lines(log) { history.push(json_str(line)) }
     }
     entry_src: read_source_without_symlinks(path) !! ""
     "{{\"protocol\":\"jet.canvas.source_control\",\"schema_version\":1,\"ok\":true,\"revision\":{json_str(source_revision(entry_src))},\"project_revision\":{json_str(ctx.project_revision)},\"project_root\":{json_str(ctx.project_root)},\"available\":{json_bool(root != None)},\"dirty\":{json_bool(dirty_files > 0)},\"dirty_files\":{dirty_files},\"status\":{json_str(statuses.join("\n"))},\"diff\":\"\",\"history\":[{history.join(",")}],\"files\":[{files.join(",")}]}}"
@@ -388,8 +388,8 @@ proof_payload: fn(checker: LSPChecker, entry: String, source_id: String?, comman
     }
     receipt: command_receipt ?? ""
     receipt_current: receipt != "" && receipt.contains("\"revision\":\"{revision}\"")
-    command_receipts: if receipt_current -> "{{\"state\":\"current\",\"receipt\":{receipt}}}" else -> "{{\"state\":\"missing\",\"reason\":\"no Canvas command authority receipt has run for this source revision\"}}"
-    proof: if receipt_current -> "{{\"state\":\"current\",\"stale\":false,\"reasons\":[]}}" else -> "{{\"state\":\"missing\",\"stale\":true,\"reasons\":[\"no check/build/run receipt for this source revision\"]}}"
+    command_receipts: if receipt_current { "{{\"state\":\"current\",\"receipt\":{receipt}}}" } else { "{{\"state\":\"missing\",\"reason\":\"no Canvas command authority receipt has run for this source revision\"}}" }
+    proof: if receipt_current { "{{\"state\":\"current\",\"stale\":false,\"reasons\":[]}}" } else { "{{\"state\":\"missing\",\"stale\":true,\"reasons\":[\"no check/build/run receipt for this source revision\"]}}" }
     Ok("{{\"protocol\":\"jet.canvas.proof\",\"schema_version\":{PROOF_SCHEMA_VERSION},\"ok\":true,\"source_id\":{json_str(source_id ?? path)},\"source_path\":{json_str(path)},\"revision\":{json_str(revision)},\"check\":{check},\"source_control\":{git},\"debug\":{{\"state\":\"local-only\",\"persistence\":\"local-source-span\"}},\"command_receipts\":{command_receipts},\"proof\":{proof}}}")
 }
 
@@ -414,9 +414,9 @@ command_plan: fn(action_id: String, source: String, request: String) -> CommandP
     }
     if action_id == "canvas.command:run" {
         output: json_string_field(request, "output") ?? ""
-        if output != "" -> plan.args.extend([String]{"--output", output})
+        if output != "" { plan.args.extend([String]{"--output", output}) }
         target: json_string_field(request, "target") ?? ""
-        if target != "" -> plan.args.extend([String]{"--target", target})
+        if target != "" { plan.args.extend([String]{"--target", target}) }
     }
     Val(plan)
 }
@@ -458,9 +458,9 @@ command_receipt_payload: fn(checker: LSPChecker, entry: String, request: String)
         outcome = check_command_outcome(checker, source_path, check_src)
     } else { outcome = run_jet_command(authority.project_root, plan.args)! }
     elapsed_ms: started.elapsed().ns /% 1000000
-    exit_code: if outcome.exit_code == .Val(code) -> "{code}" else -> "null"
+    exit_code: if outcome.exit_code == .Val(code) { "{code}" } else { "null" }
     ^command: [String]{json_str("jet")}
-    loop arg in plan.args -> command.push(json_str(arg))
+    loop arg in plan.args { command.push(json_str(arg)) }
     Ok("{{\"protocol\":\"jet.canvas.command_receipt\",\"schema_version\":1,\"ok\":true,\"action_id\":{json_str(action_id)},\"title\":{json_str(plan.title)},\"source_id\":{json_str(source_label)},\"revision\":{json_str(revision)},\"checked_revision\":{json_str(source_revision(check_src))},\"command\":[{command.join(",")}],\"writes\":{json_str(plan.writes)},\"success\":{json_bool(outcome.success)},\"exit_code\":{exit_code},\"elapsed_ms\":{elapsed_ms},\"stdout\":{json_str(outcome.stdout)},\"stderr\":{json_str(outcome.stderr)},\"diagnostics\":[{outcome.diagnostics}]}}")
 }
 
@@ -469,7 +469,7 @@ check_command_outcome: fn(checker: LSPChecker, path: String, src: String) -> Com
     checked: checker.check(path, [JetDriverSourceDocument]{JetDriverSourceDocument{path: canonical_path(path), source: src}})
     ^errors: [Diagnostic]{}
     loop diagnostic in checked.diagnostics {
-        if diagnostic.severity == DIAGNOSTIC_ERROR -> errors.push(diagnostic)
+        if diagnostic.severity == DIAGNOSTIC_ERROR { errors.push(diagnostic) }
     }
     if errors.len() == 0 {
         return CommandOutcome{success: true, exit_code: Val(0), stdout: "", stderr: "", diagnostics: ""}
@@ -481,7 +481,7 @@ check_command_outcome: fn(checker: LSPChecker, path: String, src: String) -> Com
 run_jet_command: fn(cwd: String, args: [String]) -> CommandOutcome Err! {
     argv: [String]{schema_sys.executable(), ...args}
     receipt: schema_process.cmd(argv).cwd(cwd).stdout(.Capture).stderr(.Capture).output_limit(MAX_DEBUG_CHILD_OUTPUT_BYTES).run() !! return Err(query_error("resource_limit", "{err}"))
-    exit_code: if receipt.signal == None -> Val(receipt.code) else -> None
+    exit_code: if receipt.signal == None { Val(receipt.code) } else { None }
     Ok(CommandOutcome{success: receipt.success, exit_code: exit_code, stdout: receipt.output, stderr: receipt.errors, diagnostics: ""})
 }
 

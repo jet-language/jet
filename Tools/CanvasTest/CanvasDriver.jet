@@ -46,7 +46,7 @@ Point: struct {
 fail_with: fn(message: String) -> Failure { Failure{message: message} }
 
 check: fn(condition: Bool, message: String) Failure! {
-    if !condition -> return Err(Failure{message: message})
+    if !condition { return Err(Failure{message: message}) }
     Ok()
 }
 
@@ -57,7 +57,7 @@ driver_launch: fn(engine: String) -> Driver Failure! {
     bidi: session.protocol("bidi") !! return Err(fail_with("BiDi protocol unavailable: {err}"))
     created: command(bidi, "browsingContext.create", obj([{key: "type", value: Dyn.Text("tab")}]))!
     context: text(at(created, "context"))
-    if context == "" -> return Err(fail_with("browsingContext.create returned no context"))
+    if context == "" { return Err(fail_with("browsingContext.create returned no context")) }
     Ok(Driver{session: session, bidi: bidi, context: context, engine: engine.copy(), version: pin.version.copy()})
 }
 
@@ -107,12 +107,12 @@ driver_eval: fn(d: Driver, expression: String) -> Dyn Failure! {
     )!
     if text(at(reply, "type")) != "success" {
         detail: text(at(reply, "exceptionDetails.text"))
-        shown: if detail != "" -> detail else -> js(reply)
+        shown: if detail != "" { detail } else { js(reply) }
         code: short_text(expression, 400)
         return Err(fail_with("page evaluation threw: {shown}\n  in: {code}"))
     }
     raw: text(at(reply, "result.value"))
-    if raw == "" -> return Ok(Dyn.Null)
+    if raw == "" { return Ok(Dyn.Null) }
     value: json.parse(raw) !! return Err(fail_with("page value is not JSON: {err}"))
     Ok(value)
 }
@@ -156,7 +156,7 @@ pause_action: fn() -> Dyn {
 // Pointer `actions` with `modifiers` held: the key source presses them
 // first, pauses through the pointer actions, then releases them.
 driver_pointer: fn(d: Driver, actions: [Dyn], modifiers: [String]) Failure! {
-    if modifiers.len() == 0 -> return driver_actions(d, [Dyn]{pointer_source(actions)})!
+    if modifiers.len() == 0 { return driver_actions(d, [Dyn]{pointer_source(actions)})! }
     ^keys: [Dyn]{}
     ^pointer: [Dyn]{}
     loop key in modifiers {
@@ -186,7 +186,7 @@ driver_click: fn(d: Driver, x: Float, y: Float, button: Int, count: Int, modifie
 // Press at `from`, move to `to` in `steps` even steps, release.
 driver_drag: fn(d: Driver, from: Point, to: Point, steps: Int, modifiers: [String]) Failure! {
     ^actions: [Dyn]{move_action(from.x, from.y, 0), button_action("pointerDown", 0)}
-    count: if steps < 1 -> 1 else -> steps
+    count: if steps < 1 { 1 } else { steps }
     loop index in 1..<count + 1 {
         t: Float.from_int(index) / Float.from_int(count)
         actions.push(move_action(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t, 16))
@@ -223,8 +223,8 @@ driver_type: fn(d: Driver, value: String) Failure! {
 // Press `keys` in order and release them in reverse: one key or a chord.
 driver_keys: fn(d: Driver, keys: [String]) Failure! {
     ^actions: [Dyn]{}
-    loop key in keys -> actions.push(key_action("keyDown", key))
-    loop index in 0..<keys.len() -> actions.push(key_action("keyUp", keys[keys.len() - 1 - index]))
+    loop key in keys { actions.push(key_action("keyDown", key)) }
+    loop index in 0..<keys.len() { actions.push(key_action("keyUp", keys[keys.len() - 1 - index])) }
     driver_actions(d, [Dyn]{key_source(actions)})!
 }
 
@@ -251,8 +251,8 @@ webdriver_key: fn(key: String) -> String {
         "F2" -> 0x32
         else -> -1
     }
-    if key == "Space" -> return " "
-    if code < 0 -> return key.copy()
+    if key == "Space" { return " " }
+    if code < 0 { return key.copy() }
     // U+E000 + code, as UTF-8.
     String.from_bytes([U8]{U8{238}, U8{128}, checked(U8{128 + code}) ?? U8{128}}) !! key.copy()
 }
@@ -317,7 +317,7 @@ round: fn(value: Float) -> Int { Int{math.round(value)} }
 
 obj: fn(entries: [{key: String, value: Dyn}]) -> Dyn {
     ^fields: [String:Dyn]{}
-    loop entry in entries -> fields[entry.key.copy()] = entry.value.copy()
+    loop entry in entries { fields[entry.key.copy()] = entry.value.copy() }
     Dyn.Object(fields)
 }
 
@@ -325,7 +325,7 @@ obj: fn(entries: [{key: String, value: Dyn}]) -> Dyn {
 at: fn(tree: Dyn, path: String) -> Dyn {
     ^current: tree.copy()
     loop part in path.split(".").to_list() {
-        if part == "" -> skip
+        if part == "" { skip }
         current = child(current, part)
     }
     current
@@ -334,13 +334,13 @@ at: fn(tree: Dyn, path: String) -> Dyn {
 child: fn(tree: Dyn, key: String) -> Dyn {
     if tree == .Object(entries) {
         loop entry in entries {
-            if entry.key == key -> return entry.value.copy()
+            if entry.key == key { return entry.value.copy() }
         }
         return Dyn.Null
     }
     if tree == .Array(list) {
         index: Int.parse(key) !! return Dyn.Null
-        if index >= 0 && index < list.len() -> return list[index].copy()
+        if index >= 0 && index < list.len() { return list[index].copy() }
     }
     Dyn.Null
 }
@@ -351,7 +351,7 @@ text: fn(tree: Dyn) -> String {
         .Text(value) -> value.copy()
         .Int(value) -> "{value}"
         .Number(lexeme) -> lexeme.copy()
-        .Bool(value) -> if value -> "true" else -> "false"
+        .Bool(value) -> if value { "true" } else { "false" }
         .Float(_) -> js(tree)
         .Null | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> ""
     }
@@ -363,13 +363,13 @@ num: fn(tree: Dyn) -> Float {
         .Float(value) -> value
         .Number(lexeme) -> Float.parse(lexeme) !! 0.0
         .Text(value) -> Float.parse(value.trim()) !! 0.0
-        .Bool(value) -> if value -> 1.0 else -> 0.0
+        .Bool(value) -> if value { 1.0 } else { 0.0 }
         .Null | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> 0.0
     }
 }
 
 int: fn(tree: Dyn) -> Int {
-    if tree == .Int(value) -> return value
+    if tree == .Int(value) { return value }
     round(num(tree))
 }
 
@@ -389,7 +389,7 @@ truthy: fn(tree: Dyn) -> Bool {
 is_null: fn(tree: Dyn) -> Bool { tree == .Null }
 
 items: fn(tree: Dyn) -> [Dyn] {
-    if tree == .Array(list) -> return list.copy()
+    if tree == .Array(list) { return list.copy() }
     [Dyn]{}
 }
 
@@ -397,7 +397,7 @@ items: fn(tree: Dyn) -> [Dyn] {
 values: fn(tree: Dyn) -> [Dyn] {
     ^out: [Dyn]{}
     if tree == .Object(entries) {
-        loop entry in entries -> out.push(entry.value.copy())
+        loop entry in entries { out.push(entry.value.copy()) }
     }
     out
 }
@@ -405,7 +405,7 @@ values: fn(tree: Dyn) -> [Dyn] {
 keys: fn(tree: Dyn) -> [String] {
     ^out: [String]{}
     if tree == .Object(entries) {
-        loop entry in entries -> out.push(entry.key.copy())
+        loop entry in entries { out.push(entry.key.copy()) }
     }
     out
 }
@@ -417,6 +417,6 @@ js: fn(tree: Dyn) -> String { json.to_string(tree) !! "null" }
 q: fn(value: String) -> String { json.to_string(Dyn.Text(value.copy())) !! "\"\"" }
 
 short_text: fn(value: String, limit: Int) -> String {
-    if value.len() <= limit -> return value.copy()
+    if value.len() <= limit { return value.copy() }
     "{value.slice(0..<limit)}…"
 }

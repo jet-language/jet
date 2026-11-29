@@ -118,8 +118,8 @@ JetSessionAcquire: enum {
 // Resolve the canonical workspace/package root enclosing `start`.
 jet_cli_session_workspace_root: fn(start: String) -[FS, Env]> String Never! {
     cwd: cli_files.cwd() !! "."
-    abs_start: jet_cli_report_path(Val(cwd), if start == "" -> cwd else -> start)
-    dir: if cli_files.is_dir(abs_start) -> abs_start else -> (jet_cli_parent(abs_start) ?? abs_start)
+    abs_start: jet_cli_report_path(Val(cwd), if start == "" { cwd } else { start })
+    dir: if cli_files.is_dir(abs_start) { abs_start } else { (jet_cli_parent(abs_start) ?? abs_start) }
     found: jet_cli_report_root(dir) ?? dir
     cli_files.canonicalize(found) !! jet_cli_report_path(Val(cwd), found)
 }
@@ -160,7 +160,7 @@ jet_cli_session_load_u16: fn(addr: Int) -> Int Never! {
 
 // Close a raw file descriptor if non-negative.
 jet_cli_session_close_fd: fn(fd: Int) Never! {
-    if fd < 0 -> return
+    if fd < 0 { return }
     #Unsafe("closes a raw file descriptor owned by the session layer") {
         ^_: os_syscall(OS_SYS_CLOSE, fd, 0, 0, 0, 0, 0)
     }
@@ -170,9 +170,9 @@ jet_cli_session_close_fd: fn(fd: Int) Never! {
 #Unsafe("caller provides a live mapped buffer of size `cap` >= `path.bytes().len() + 1`")
 jet_cli_session_write_cstr: fn(addr: Int, cap: Int, path: String) -> Bool Never! {
     bytes: path.bytes()
-    if bytes.len() + 1 > cap -> return false
+    if bytes.len() + 1 > cap { return false }
     loop b in bytes {
-        if b == (U8{0}) -> return false
+        if b == (U8{0}) { return false }
     }
     os_copy_in(addr, bytes)
     os_store_byte(addr + bytes.len(), 0)
@@ -182,7 +182,7 @@ jet_cli_session_write_cstr: fn(addr: Int, cap: Int, path: String) -> Bool Never!
 // Change the current working directory.
 jet_cli_session_chdir: fn(path: String) -> Bool Never! {
     buf: os_map(4096, OS_PROT_READ | OS_PROT_WRITE)
-    if os_failed(buf) -> return false
+    if os_failed(buf) { return false }
     ^ok: false
     #Unsafe("buf is a freshly mapped 4096-byte writable page") {
         ok = jet_cli_session_write_cstr(buf, 4096, path)
@@ -202,7 +202,7 @@ jet_cli_session_chdir: fn(path: String) -> Bool Never! {
 // chmod(2) on a path.
 jet_cli_session_chmod: fn(path: String, mode: Int) -> Bool Never! {
     buf: os_map(4096, OS_PROT_READ | OS_PROT_WRITE)
-    if os_failed(buf) -> return false
+    if os_failed(buf) { return false }
     ^ok: false
     #Unsafe("buf is a freshly mapped 4096-byte writable page") {
         ok = jet_cli_session_write_cstr(buf, 4096, path)
@@ -222,7 +222,7 @@ jet_cli_session_chmod: fn(path: String, mode: Int) -> Bool Never! {
 // unlink(2) on a path.
 jet_cli_session_unlink: fn(path: String) -> Bool Never! {
     buf: os_map(4096, OS_PROT_READ | OS_PROT_WRITE)
-    if os_failed(buf) -> return false
+    if os_failed(buf) { return false }
     ^ok: false
     #Unsafe("buf is a freshly mapped 4096-byte writable page") {
         ok = jet_cli_session_write_cstr(buf, 4096, path)
@@ -244,7 +244,7 @@ jet_cli_session_unlink: fn(path: String) -> Bool Never! {
 // locked by another owner, or -2 on error (including symlink ELOOP).
 jet_cli_session_try_lock_file: fn(path: String) -> Int Never! {
     buf: os_map(4096, OS_PROT_READ | OS_PROT_WRITE)
-    if os_failed(buf) -> return -2
+    if os_failed(buf) { return -2 }
     ^ok: false
     #Unsafe("buf is a freshly mapped 4096-byte writable page") {
         ok = jet_cli_session_write_cstr(buf, 4096, path)
@@ -259,30 +259,30 @@ jet_cli_session_try_lock_file: fn(path: String) -> Int Never! {
         fd = os_syscall(OS_SYS_OPENAT, OS_AT_FDCWD, buf, flags, 0o600, 0, 0)
     }
     ^_: os_unmap(buf, 4096)
-    if fd < 0 -> return -2
+    if fd < 0 { return -2 }
     ^locked: -OS_EINTR
     loop locked == -OS_EINTR {
         #Unsafe("flock(2) LOCK_EX|LOCK_NB on the lock descriptor") {
             locked = os_syscall(SESSION_SYS_FLOCK, fd, SESSION_LOCK_EX_NB, 0, 0, 0, 0)
         }
     }
-    if locked == 0 -> return fd
+    if locked == 0 { return fd }
     jet_cli_session_close_fd(fd)
-    if locked == -SESSION_EAGAIN -> return -1 else -> return -2
+    if locked == -SESSION_EAGAIN { return -1 } else { return -2 }
 }
 
 // Generate 32 cryptographic random bytes encoded as 64 lowercase hex characters.
 jet_cli_session_random_nonce: fn() -> String Never! {
     buf: os_map(4096, OS_PROT_READ | OS_PROT_WRITE)
-    if os_failed(buf) -> return sha256_hex("fallback-{cli_sys.getpid()}")
+    if os_failed(buf) { return sha256_hex("fallback-{cli_sys.getpid()}") }
     ^filled: 0
     loop filled < 32 {
         ^got: 0
         #Unsafe("getrandom(2) into a 32-byte slice of a mapped page") {
             got = os_syscall(OS_SYS_GETRANDOM, buf + filled, 32 - filled, 0, 0, 0, 0)
         }
-        if got == -OS_EINTR -> skip
-        if got <= 0 -> break
+        if got == -OS_EINTR { skip }
+        if got <= 0 { break }
         filled += got
     }
     ^hex: [String]{}
@@ -302,10 +302,10 @@ jet_cli_session_random_nonce: fn() -> String Never! {
 // `euid`, and has owner-only permissions (mode & 0o077 == 0).
 jet_cli_session_check_private_dir: fn(dir: String, euid: Int) -[FS]> String? Never! {
     info: cli_files.lstat(dir) !! return Val("session directory `{dir}` does not exist")
-    if info.is_symlink -> return Val("session directory `{dir}` is a symlink")
-    if !info.is_dir -> return Val("session path `{dir}` is not a directory")
-    if info.owner != Val((euid)) -> return Val("session directory `{dir}` is owned by another user")
-    if (info.mode & 0o077) != 0 -> return Val("session directory `{dir}` permissions are not private (0700)")
+    if info.is_symlink { return Val("session directory `{dir}` is a symlink") }
+    if !info.is_dir { return Val("session path `{dir}` is not a directory") }
+    if info.owner != Val((euid)) { return Val("session directory `{dir}` is owned by another user") }
+    if (info.mode & 0o077) != 0 { return Val("session directory `{dir}` permissions are not private (0700)") }
     None
 }
 
@@ -316,9 +316,9 @@ jet_cli_session_runtime_dir: fn(warn_xdg: Bool) -> JetSessionRuntimeDir Never! {
     ^base: ""
     if xdg != "" {
         info: cli_files.lstat(xdg) !! return JetSessionRuntimeDir.Failed{reason: "XDG_RUNTIME_DIR `{xdg}` is not accessible"}
-        if info.is_symlink -> return JetSessionRuntimeDir.Failed{reason: "XDG_RUNTIME_DIR `{xdg}` is a symlink"}
-        if !info.is_dir -> return JetSessionRuntimeDir.Failed{reason: "XDG_RUNTIME_DIR `{xdg}` is not a directory"}
-        if info.owner != Val((euid)) -> return JetSessionRuntimeDir.Failed{reason: "XDG_RUNTIME_DIR `{xdg}` is owned by another user"}
+        if info.is_symlink { return JetSessionRuntimeDir.Failed{reason: "XDG_RUNTIME_DIR `{xdg}` is a symlink"} }
+        if !info.is_dir { return JetSessionRuntimeDir.Failed{reason: "XDG_RUNTIME_DIR `{xdg}` is not a directory"} }
+        if info.owner != Val((euid)) { return JetSessionRuntimeDir.Failed{reason: "XDG_RUNTIME_DIR `{xdg}` is owned by another user"} }
         base = "{xdg}/jet"
     } else {
         tmp: cli_sys.temp_dir()
@@ -343,9 +343,9 @@ jet_cli_session_runtime_dir: fn(warn_xdg: Bool) -> JetSessionRuntimeDir Never! {
 #Unsafe("caller provides a live mapped sockaddr_un page with at least 110 writable bytes")
 jet_cli_session_fill_sockaddr_un: fn(addr: Int, socket_path: String) -> Int Never! {
     bytes: socket_path.bytes()
-    if bytes.len() == 0 || bytes.len() > 107 -> return -1
+    if bytes.len() == 0 || bytes.len() > 107 { return -1 }
     loop b in bytes {
-        if b == (U8{0}) -> return -1
+        if b == (U8{0}) { return -1 }
     }
     jet_cli_session_store_u16(addr, SESSION_AF_UNIX)
     os_copy_in(addr + 2, bytes)
@@ -357,15 +357,15 @@ jet_cli_session_fill_sockaddr_un: fn(addr: Int, socket_path: String) -> Int Neve
 // Returns listening fd >= 0, or -1 on error.
 jet_cli_session_unix_listen: fn(socket_path: String) -> Int Never! {
     if cli_files.lstat(socket_path) == .Ok(existing) {
-        if existing.is_symlink -> return -1
-        if !jet_cli_session_unlink(socket_path) -> return -1
+        if existing.is_symlink { return -1 }
+        if !jet_cli_session_unlink(socket_path) { return -1 }
     }
     sock_type: SESSION_SOCK_STREAM | SESSION_SOCK_NONBLOCK | SESSION_SOCK_CLOEXEC
     ^fd: -1
     #Unsafe("socket(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0)") {
         fd = os_syscall(SESSION_SYS_SOCKET, SESSION_AF_UNIX, sock_type, 0, 0, 0, 0)
     }
-    if fd < 0 -> return -1
+    if fd < 0 { return -1 }
     buf: os_map(4096, OS_PROT_READ | OS_PROT_WRITE)
     if os_failed(buf) {
         jet_cli_session_close_fd(fd)
@@ -415,8 +415,8 @@ jet_cli_session_unix_accept: fn(listen_fd: Int) -> Int Never! {
             fd = os_syscall(SESSION_SYS_ACCEPT4, listen_fd, 0, 0, SESSION_SOCK_CLOEXEC, 0, 0)
         }
     }
-    if fd >= 0 -> return fd
-    if fd == -SESSION_EAGAIN -> return -1 else -> return -2
+    if fd >= 0 { return fd }
+    if fd == -SESSION_EAGAIN { return -1 } else { return -2 }
 }
 
 // Connect to a Unix domain socket path. Returns client fd >= 0, or -1 on error.
@@ -426,7 +426,7 @@ jet_cli_session_unix_connect: fn(socket_path: String) -> Int Never! {
     #Unsafe("socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0)") {
         fd = os_syscall(SESSION_SYS_SOCKET, SESSION_AF_UNIX, sock_type, 0, 0, 0, 0)
     }
-    if fd < 0 -> return -1
+    if fd < 0 { return -1 }
     buf: os_map(4096, OS_PROT_READ | OS_PROT_WRITE)
     if os_failed(buf) {
         jet_cli_session_close_fd(fd)
@@ -458,7 +458,7 @@ jet_cli_session_unix_connect: fn(socket_path: String) -> Int Never! {
 // Read the kernel SO_PEERCRED UID of a connected AF_UNIX stream socket.
 jet_cli_session_peer_uid: fn(fd: Int) -> Int? Never! {
     buf: os_map(4096, OS_PROT_READ | OS_PROT_WRITE)
-    if os_failed(buf) -> return None
+    if os_failed(buf) { return None }
     // ucred { pid: i32 (0), uid: u32 (4), gid: u32 (8) }; optlen: u32 (16) = 12.
     ^res: -1
     ^uid: 0
@@ -470,20 +470,20 @@ jet_cli_session_peer_uid: fn(fd: Int) -> Int? Never! {
         optlen = jet_cli_session_load_u32(buf + 16)
     }
     ^_: os_unmap(buf, 4096)
-    if res != 0 || optlen < 12 -> return None
+    if res != 0 || optlen < 12 { return None }
     Val(uid)
 }
 
 // Pure peer credential check: peer UID must exist and equal expected effective UID.
 jet_cli_session_peer_allowed: fn(peer_uid: Int?, expected_uid: Int) -> Bool Never! {
-    if peer_uid == .Val(actual) -> actual == expected_uid else -> false
+    if peer_uid == .Val(actual) { actual == expected_uid } else { false }
 }
 
 // Open a non-blocking signalfd for SIGINT and SIGTERM (blocking both signals in
 // the thread mask so poll(2) wakes cleanly for graceful endpoint teardown).
 jet_cli_session_signalfd_open: fn() -> Int Never! {
     buf: os_map(4096, OS_PROT_READ | OS_PROT_WRITE)
-    if os_failed(buf) -> return -1
+    if os_failed(buf) { return -1 }
     ^blocked: -1
     #Unsafe("rt_sigprocmask(SIG_BLOCK, SIGINT and SIGTERM) with 8-byte sigset") {
         os_store_word(buf, SESSION_SIG_MASK)
@@ -507,7 +507,7 @@ jet_cli_session_signalfd_close: fn(sig_fd: Int) Never! {
         jet_cli_session_close_fd(sig_fd)
     }
     buf: os_map(4096, OS_PROT_READ | OS_PROT_WRITE)
-    if os_failed(buf) -> return
+    if os_failed(buf) { return }
     #Unsafe("rt_sigprocmask(SIG_UNBLOCK, SIGINT and SIGTERM) with 8-byte sigset") {
         os_store_word(buf, SESSION_SIG_MASK)
         ^_: os_syscall(OS_SYS_RT_SIGPROCMASK, SESSION_SIG_UNBLOCK, buf, 0, 8, 0, 0)
@@ -520,7 +520,7 @@ jet_cli_session_signalfd_close: fn(sig_fd: Int) Never! {
 // 0 on timeout, or -1 on error.
 jet_cli_session_poll3: fn(fd0: Int, fd1: Int, fd2: Int, timeout_ms: Int) -> Int Never! {
     buf: os_map(4096, OS_PROT_READ | OS_PROT_WRITE)
-    if os_failed(buf) -> return -1
+    if os_failed(buf) { return -1 }
     ^count: 0
     ^slot0: -1
     ^slot1: -1
@@ -563,9 +563,9 @@ jet_cli_session_poll3: fn(fd0: Int, fd1: Int, fd2: Int, timeout_ms: Int) -> Int 
         mask = -1
     } else if ready > 0 {
         #Unsafe("reading revents fields of up to 3 pollfd structs from mapped page") {
-            if slot0 >= 0 && jet_cli_session_load_u16(buf + slot0 * 8 + 6) != 0 -> mask = mask | 1
-            if slot1 >= 0 && jet_cli_session_load_u16(buf + slot1 * 8 + 6) != 0 -> mask = mask | 2
-            if slot2 >= 0 && jet_cli_session_load_u16(buf + slot2 * 8 + 6) != 0 -> mask = mask | 4
+            if slot0 >= 0 && jet_cli_session_load_u16(buf + slot0 * 8 + 6) != 0 { mask = mask | 1 }
+            if slot1 >= 0 && jet_cli_session_load_u16(buf + slot1 * 8 + 6) != 0 { mask = mask | 2 }
+            if slot2 >= 0 && jet_cli_session_load_u16(buf + slot2 * 8 + 6) != 0 { mask = mask | 4 }
         }
     }
     ^_: os_unmap(buf, 4096)
@@ -585,22 +585,22 @@ jet_cli_session_read_descriptor: fn(workspace_root: String) -[FS, Env, Time.Wait
     if cli_files.lstat(jet_dir) == {
         .Err(_) -> return JetSessionRead.Missing
         .Ok(info) -> {
-            if info.is_symlink -> return JetSessionRead.Invalid{reason: "workspace `.jet` directory is a symlink"}
-            if !info.is_dir -> return JetSessionRead.Invalid{reason: "workspace `.jet` path is not a directory"}
+            if info.is_symlink { return JetSessionRead.Invalid{reason: "workspace `.jet` directory is a symlink"} }
+            if !info.is_dir { return JetSessionRead.Invalid{reason: "workspace `.jet` path is not a directory"} }
         }
     }
     path: "{jet_dir}/session"
     info: cli_files.lstat(path) !! return JetSessionRead.Missing
-    if info.is_symlink -> return JetSessionRead.Invalid{reason: "workspace session descriptor is a symlink"}
-    if !info.is_file -> return JetSessionRead.Invalid{reason: "workspace session descriptor is not a regular file"}
-    if info.owner != Val((euid)) -> return JetSessionRead.Invalid{reason: "workspace session descriptor is owned by another user"}
-    if (info.mode & 0o077) != 0 -> return JetSessionRead.Invalid{reason: "workspace session descriptor permissions are not private"}
+    if info.is_symlink { return JetSessionRead.Invalid{reason: "workspace session descriptor is a symlink"} }
+    if !info.is_file { return JetSessionRead.Invalid{reason: "workspace session descriptor is not a regular file"} }
+    if info.owner != Val((euid)) { return JetSessionRead.Invalid{reason: "workspace session descriptor is owned by another user"} }
+    if (info.mode & 0o077) != 0 { return JetSessionRead.Invalid{reason: "workspace session descriptor permissions are not private"} }
     ^reader: cli_files.open(path, links: .Refuse) !! return JetSessionRead.Invalid{reason: "cannot open workspace session descriptor: {err}"}
     raw: reader.read(65536) !! return JetSessionRead.Invalid{reason: "cannot read workspace session descriptor: {err}"}
     text: String.from_bytes(raw) !! return JetSessionRead.Invalid{reason: "workspace session descriptor is not valid UTF-8"}
     obj: jet_cli_session_parse_object(text.trim()) ?? return JetSessionRead.Invalid{reason: "workspace session descriptor is malformed JSON"}
     schema: compiler_service_text(obj, "schema") ?? ""
-    if schema != JET_SESSION_SCHEMA -> return JetSessionRead.Invalid{reason: "unsupported session descriptor schema `{schema}`"}
+    if schema != JET_SESSION_SCHEMA { return JetSessionRead.Invalid{reason: "unsupported session descriptor schema `{schema}`"} }
     socket: compiler_service_text(obj, "socket") ?? ""
     nonce: compiler_service_text(obj, "nonce") ?? ""
     toolchain: compiler_service_text(obj, "toolchain") ?? ""
@@ -620,10 +620,10 @@ jet_cli_session_read_descriptor: fn(workspace_root: String) -[FS, Env, Time.Wait
         return JetSessionRead.Invalid{reason: problem}
     }
     sock_info: cli_files.lstat(socket) !! return JetSessionRead.Invalid{reason: "workspace session socket `{socket}` does not exist"}
-    if sock_info.is_symlink -> return JetSessionRead.Invalid{reason: "workspace session endpoint `{socket}` is a symlink"}
-    if sock_info.is_file || sock_info.is_dir -> return JetSessionRead.Invalid{reason: "workspace session endpoint `{socket}` is not a socket"}
-    if sock_info.owner != Val((euid)) -> return JetSessionRead.Invalid{reason: "workspace session endpoint `{socket}` is owned by another user"}
-    if (sock_info.mode & 0o077) != 0 -> return JetSessionRead.Invalid{reason: "workspace session endpoint `{socket}` permissions are not private"}
+    if sock_info.is_symlink { return JetSessionRead.Invalid{reason: "workspace session endpoint `{socket}` is a symlink"} }
+    if sock_info.is_file || sock_info.is_dir { return JetSessionRead.Invalid{reason: "workspace session endpoint `{socket}` is not a socket"} }
+    if sock_info.owner != Val((euid)) { return JetSessionRead.Invalid{reason: "workspace session endpoint `{socket}` is owned by another user"} }
+    if (sock_info.mode & 0o077) != 0 { return JetSessionRead.Invalid{reason: "workspace session endpoint `{socket}` permissions are not private"} }
     JetSessionRead.Found{desc: JetSessionDescriptor{socket: socket, nonce: nonce, toolchain: toolchain, pid: pid, uid: uid, session_id: session_id, owner: owner}}
 }
 
@@ -635,8 +635,8 @@ jet_cli_session_owner_acquire: fn(workspace_root: String, owner_kind: String) ->
     jet_dir: "{workspace_root}/.jet"
     if cli_files.lstat(jet_dir) == {
         .Ok(info) -> {
-            if info.is_symlink -> return JetSessionAcquire.Failed{reason: "workspace `.jet` directory is a symlink"}
-            if !info.is_dir -> return JetSessionAcquire.Failed{reason: "workspace `.jet` path is not a directory"}
+            if info.is_symlink { return JetSessionAcquire.Failed{reason: "workspace `.jet` directory is a symlink"} }
+            if !info.is_dir { return JetSessionAcquire.Failed{reason: "workspace `.jet` path is not a directory"} }
         }
         .Err(_) -> {
             cli_files.create_dir_all(jet_dir) !! return JetSessionAcquire.Failed{reason: "could not create `{jet_dir}`: {err}"}
@@ -726,7 +726,7 @@ jet_cli_session_owner_acquire: fn(workspace_root: String, owner_kind: String) ->
 
 // Close the workspace session owner and remove its socket and `.jet/session`.
 jet_cli_session_owner_close: fn(owner: ^JetSessionOwner) Never! {
-    if !owner.active -> return
+    if !owner.active { return }
     owner.active = false
     if owner.listen_fd >= 0 {
         jet_cli_session_close_fd(owner.listen_fd)

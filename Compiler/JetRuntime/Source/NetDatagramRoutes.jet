@@ -21,7 +21,7 @@ net_udp_deadline: fn(value: I64, save: I64) {
     sync_mutex_unlock(wrapping(state + I64{8}))
     if (milliseconds < I64{0}) {
         // An unset socket timeout does not create an artificial deadline.
-        sync_store(save, if jet_ctx_deadline_present() -> I64{1} else -> I64{0})
+        sync_store(save, if jet_ctx_deadline_present() { I64{1} } else { I64{0} })
         sync_store(wrapping(save + I64{8}), jet_ctx_deadline_ms())
     } else { net_route_deadline_push(milliseconds, save) }
 }
@@ -35,21 +35,21 @@ net_udp_deadline_enter: fn(value: I64, explicit: Bool, deadline: I64, operation:
         return true
     }
     milliseconds: net_deadline_millis(deadline)
-    if !net_tcp_timeout_valid(milliseconds, operation, error) -> return false
+    if !net_tcp_timeout_valid(milliseconds, operation, error) { return false }
     net_route_deadline_push(milliseconds, save)
     true
 }
 
 net_udp_wait: fn(state: I64, reading: Bool, operation: I64, scratch: I64, error: I64) -> Bool {
-    remaining: if jet_ctx_deadline_present() -> jet_deadline_remaining_ms() else -> I64{-1}
+    remaining: if jet_ctx_deadline_present() { jet_deadline_remaining_ms() } else { I64{-1} }
     if (jet_ctx_deadline_present() && remaining <= I64{0}) {
         ^_: net_route_timeout(operation, error)
         return false
     }
     // Match scheduler wait's millisecond rounding without overflowing nanos.
-    timeout: if (remaining < I64{0}) -> I64{-1} else if (remaining > I64{9223372036854}) -> I64{9223372036854775807} else -> remaining * I64{1000000}
-    ready: host_net_ready(state, if reading -> I64{1} else -> I64{4}, timeout, jet_rt_string_clone(operation), scratch)
-    if net_route_wait_stop(operation, error) -> return false
+    timeout: if (remaining < I64{0}) { I64{-1} } else if (remaining > I64{9223372036854}) { I64{9223372036854775807} } else { remaining * I64{1000000} }
+    ready: host_net_ready(state, if reading { I64{1} } else { I64{4} }, timeout, jet_rt_string_clone(operation), scratch)
+    if net_route_wait_stop(operation, error) { return false }
     if (jet_scheduler_native_propagate() != I64{0}) { return false }
     if (ready < I64{0}) {
         ^_: net_route_errno(operation, I64{0}, net_word(scratch, I64{8}), error)
@@ -86,7 +86,7 @@ net_udp_wait: fn(state: I64, reading: Bool, operation: I64, scratch: I64, error:
 
 #Export(c) jet_net_udp_local_addr: fn(value: I64, output: I64, error: I64) -> I64 {
     operation: rt_static_text("udp local address")
-    if !net_udp_open(value, operation, error) -> return I64{0}
+    if !net_udp_open(value, operation, error) { return I64{0} }
     scratch: jet_rt_alloc(I64{32}, I64{8})
     address: jet_rt_alloc(I64{56}, I64{8})
     ^result: I64{0}
@@ -103,7 +103,7 @@ net_udp_wait: fn(state: I64, reading: Bool, operation: I64, scratch: I64, error:
 
 #Export(c) jet_net_udp_set_timeout: fn(value: I64, milliseconds_int: I64, error: I64) -> I64 {
     operation: rt_static_text("set udp timeout")
-    if !net_udp_open(value, operation, error) -> return I64{0}
+    if !net_udp_open(value, operation, error) { return I64{0} }
     // The binding lends its Int milliseconds as their exact-Int carrier,
     // read saturated (Int.jet int_saturated).
     milliseconds: int_saturated(milliseconds_int)
@@ -138,25 +138,25 @@ net_udp_wait: fn(state: I64, reading: Bool, operation: I64, scratch: I64, error:
         host_record_index_refused()
         return I64{0}
     }
-    if !net_udp_open(value, operation, error) -> return I64{0}
-    if !net_tcp_timeout_valid(milliseconds, operation, error) -> return I64{0}
+    if !net_udp_open(value, operation, error) { return I64{0} }
+    if !net_tcp_timeout_valid(milliseconds, operation, error) { return I64{0} }
     scratch: jet_rt_alloc(I64{48}, I64{8})
     net_route_deadline_push(milliseconds, wrapping(scratch + I64{32}))
-    mask: if (interest == I64{0}) -> I64{1} else if (interest == I64{1}) -> I64{4} else -> I64{5}
+    mask: if (interest == I64{0}) { I64{1} } else if (interest == I64{1}) { I64{4} } else { I64{5} }
     ready: net_tcp_wait(jet_udp_socket_fd_raw(value), mask, operation, scratch, error)
     jet_ctx_pop_deadline(wrapping(scratch + I64{32}))
     jet_rt_free(scratch, I64{48}, I64{8})
     if (ready == I64{0}) { return I64{0} }
     result: jet_rt_alloc(I64{16}, I64{8})
-    net_put(result, I64{0}, if (ready & I64{1} != I64{0}) -> I64{1} else -> I64{0})
-    net_put(result, I64{8}, if (ready & I64{4} != I64{0}) -> I64{1} else -> I64{0})
+    net_put(result, I64{0}, if (ready & I64{1} != I64{0}) { I64{1} } else { I64{0} })
+    net_put(result, I64{8}, if (ready & I64{4} != I64{0}) { I64{1} } else { I64{0} })
     net_put(output, I64{0}, result)
     I64{1}
 }
 
 net_udp_send: fn(value: I64, data_value: I64, length: I64, address: I64, explicit: Bool, deadline: I64, output: I64, error: I64) -> I64 {
     operation: rt_static_text("udp send")
-    if !net_udp_open(value, operation, error) -> return I64{0}
+    if !net_udp_open(value, operation, error) { return I64{0} }
     scratch: jet_rt_alloc(I64{48}, I64{8})
     if !net_udp_deadline_enter(value, explicit, deadline, operation, wrapping(scratch + I64{32}), error) {
         jet_rt_free(scratch, I64{48}, I64{8})

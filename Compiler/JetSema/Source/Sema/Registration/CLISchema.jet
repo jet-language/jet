@@ -35,7 +35,7 @@ sema_cli_command_record: fn(graph: SemaRegistrationGraph) -> [U8] {
 sema_cli_command_schema: fn(graph: SemaRegistrationGraph) -> CLICommandSchema {
     ^schema: CLICommandSchema{entry_type: "", description: None, inputs: [CLIInputSchema]{}, commands: [CLISubcommandSchema]{}, jobs: [JobFact]{}, standard: false, version: None}
     loop module_row in graph.modules {
-        if module_row.module_identity != graph.entry_module_identity -> skip
+        if module_row.module_identity != graph.entry_module_identity { skip }
         items: module_row.declarations
         schema.jobs = JobRegistry.from_items(items).jobs
         ty: sema_cli_entry_param(items, "run") ?? return schema
@@ -48,7 +48,7 @@ sema_cli_command_schema: fn(graph: SemaRegistrationGraph) -> CLICommandSchema {
         schema.commands = commands
         schema.standard = sema_registration_cli_standard(definition.type_markers)
         // `#CLI(Standard)` answers `--version` with the package version.
-        if schema.standard -> schema.version = Val(graph.build_facts.package_version.copy())
+        if schema.standard { schema.version = Val(graph.build_facts.package_version.copy()) }
         return schema
     }
     schema
@@ -57,7 +57,7 @@ sema_cli_command_schema: fn(graph: SemaRegistrationGraph) -> CLICommandSchema {
 // The `#CLI` struct `type_name`: the entry module's own, else the one an
 // imported module declares (CliEntry.jet sema_cli_entry_expand_imported).
 sema_cli_schema_struct: fn(graph: SemaRegistrationGraph, entry_items: [Item], type_name: String) -> StructDef? {
-    if sema_cli_entry_struct(entry_items, type_name) == .Val(definition) -> return Val(definition)
+    if sema_cli_entry_struct(entry_items, type_name) == .Val(definition) { return Val(definition) }
     loop module_row in graph.modules {
         if sema_cli_entry_struct(module_row.declarations, type_name) == .Val(definition) {
             return Val(definition)
@@ -73,14 +73,14 @@ sema_cli_schema_fields: fn(definition: StructDef) -> [CLIInputSchema] {
     ^inputs: [CLIInputSchema]{}
     ^positional: 0
     loop field in definition.fields {
-        if field.computed != None -> skip
+        if field.computed != None { skip }
         kind: sema_registration_cli_field_kind(field) ?? skip
         flag: sema_checked_field_shape_names(definition, field).args
         flag_only: sema_registration_cli_arg_flag_only(field.serde_markers)
         ^at: U16?{None}
         shape: if kind == {
             .Flag -> CLIInputShape.Flag
-            .OptionalOption -> CLIInputShape.Value{kind: sema_cli_schema_kind(if field.ty == .Option(inner) -> inner else -> field.ty), optional: true, default: None}
+            .OptionalOption -> CLIInputShape.Value{kind: sema_cli_schema_kind(if field.ty == .Option(inner) { inner } else { field.ty }), optional: true, default: None}
             .DefaultedOption -> CLIInputShape.Value{kind: sema_cli_schema_kind(field.ty), optional: false, default: Val(sema_cli_schema_field_default(field))}
             .RequiredOption -> {
                 if !flag_only {
@@ -91,7 +91,7 @@ sema_cli_schema_fields: fn(definition: StructDef) -> [CLIInputSchema] {
             }
         }
         help: sema_cli_entry_doc(field.serde_markers) ?? "value for --{flag}"
-        metavar: if field.ty == .Bool -> None else -> Val(unicode.upper(flag.replace("-", "_")))
+        metavar: if field.ty == .Bool { None } else { Val(unicode.upper(flag.replace("-", "_"))) }
         inputs.push(
             CLIInputSchema{
                 field: field.name.copy(),
@@ -112,7 +112,7 @@ sema_cli_schema_fields: fn(definition: StructDef) -> [CLIInputSchema] {
 // default when the default is not a literal.
 sema_cli_schema_field_default: fn(field: Field) -> CLIDefault {
     if field.default == .Val(expr) {
-        if sema_cli_entry_default(expr) == .Val(text) -> return CLIDefault.Recorded{value: text}
+        if sema_cli_entry_default(expr) == .Val(text) { return CLIDefault.Recorded{value: text} }
     }
     CLIDefault.TypeDefault
 }
@@ -123,7 +123,7 @@ sema_cli_schema_field_default: fn(field: Field) -> CLIDefault {
 sema_cli_schema_commands: fn(definition: StructDef, items: [Item]) -> [CLISubcommandSchema]? {
     ^commands: [CLISubcommandSchema]{}
     loop function in definition.methods {
-        if sema_computed_field_getter_function(function) -> skip
+        if sema_computed_field_getter_function(function) { skip }
         inputs: sema_cli_schema_params(function.params, "") ?? return None
         commands.push(CLISubcommandSchema{name: unicode.lower(function.name), description: sema_cli_entry_doc(function.markers), inputs: inputs})
     }
@@ -142,11 +142,11 @@ sema_cli_schema_params: fn(params: [Param], shared_type: String) -> [CLIInputSch
     ^inputs: [CLIInputSchema]{}
     ^positional: 0
     loop (index, param) in params {
-        if param.name == "self" -> skip
+        if param.name == "self" { skip }
         leaf: sema_registration_cli_named_leaf(param.ty) ?? ""
-        if shared_type.bytes().len() > 0 && index == 0 && leaf == shared_type -> skip
+        if shared_type.bytes().len() > 0 && index == 0 && leaf == shared_type { skip }
         ^label: param.name
-        if param.public_label == .Val(public) && public.name != "_" -> label = public.name
+        if param.public_label == .Val(public) && public.name != "_" { label = public.name }
         flag: label.replace("_", "-")
         ^at: U16?{None}
         ^shape: CLIInputShape.Flag
@@ -164,7 +164,7 @@ sema_cli_schema_params: fn(params: [Param], shared_type: String) -> [CLIInputSch
             shape = CLIInputShape.Value{kind: sema_cli_schema_kind(param.ty), optional: false, default: default}
         }
         help: "value for --{flag}"
-        metavar: if param.ty == .Bool -> None else -> Val(unicode.upper(flag.replace("-", "_")))
+        metavar: if param.ty == .Bool { None } else { Val(unicode.upper(flag.replace("-", "_"))) }
         inputs.push(
             CLIInputSchema{
                 field: param.name.copy(),
@@ -187,7 +187,7 @@ sema_cli_schema_kind: fn(ty: Type) -> CLIValueKind Never! {
         .Bool -> CLIValueKind.Bool
         .Int | .InlineRange(_, _, _) -> CLIValueKind.Int
         .Float -> CLIValueKind.Float
-        .Named(name) -> if name == "Path" -> CLIValueKind.Path else -> CLIValueKind.String
+        .Named(name) -> if name == "Path" { CLIValueKind.Path } else { CLIValueKind.String }
         .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> CLIValueKind.String
     }
 }

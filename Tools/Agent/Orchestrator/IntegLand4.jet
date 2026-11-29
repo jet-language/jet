@@ -55,12 +55,12 @@ same_tree: fn(tested_root: String) {
 
 // Stages `patch` and commits exactly the paths it staged with `message`; the new commit's short sha.
 commit: fn(patch: String, landfiles: String, msgfile: String, message: String) -> String {
-    if !(Sh{git apply -p1 --index {patch}}.ok()) -> return ""
+    if !(Sh{git apply -p1 --index {patch}}.ok()) { return "" }
     // Every path the patch staged, rename sources included (numstat names only the rename target: b6d left 12 behind).
     staged: Sh{git diff --cached --name-only --no-renames}.lines()!
     files.write(landfiles, staged.map(fn(path) { "{path}\n" }).join(""))!
     files.write(msgfile, message)!
-    if !(Sh{git commit -q -F {msgfile} --}.extend(staged).ok()) -> return "-"
+    if !(Sh{git commit -q -F {msgfile} --}.extend(staged).ok()) { return "-" }
     Sh{git rev-parse --short HEAD}.text()!
 }
 
@@ -110,14 +110,14 @@ run: fn() {
             fail("integ-land: {rebased} is empty; rebuild it (rebuild-rebased.sh) before landing")
         }
         lane: name.rpartition("-").head
-        sha: commit(if files.exists(rebased) -> rebased else -> "{sub}/patch", "{integ}/{name}.landfiles", "{integ}/{name}.commitmsg", "{files.read("{sub}/msg")!}\nLane: {if lane == "" -> name else -> lane}\nIntegrated: {batch} on {base}\n")!
+        sha: commit(if files.exists(rebased) { rebased } else { "{sub}/patch" }, "{integ}/{name}.landfiles", "{integ}/{name}.commitmsg", "{files.read("{sub}/msg")!}\nLane: {if lane == "" { name } else { lane }}\nIntegrated: {batch} on {base}\n")!
         if sha == "" {
             fail("integ-land: {name} does not apply on {Sh{git rev-parse --short HEAD}.text()!}")
         }
-        if sha == "-" -> fail("integ-land: commit of {name} failed")
+        if sha == "-" { fail("integ-land: commit of {name} failed") }
         landed.push("{sha} {name}")
     }
-    if landed.len() == 0 -> process.exit(1)
+    if landed.len() == 0 { process.exit(1) }
     // The generated tables integ-apply regenerated from the composed sources land last, only when EVERY SUB the
     // batch applied landed (b4b: landing a subset with the full regen put SchedLead-6 rows on dev without their source).
     applied: lists.filter(fn(name) { name != "regen.files" }).len()
@@ -128,7 +128,7 @@ run: fn() {
             fail("integ-land: not every SUB landed, so regen.patch was not applied; rerun the generators")
         }
         sha: commit("{integ}/regen.patch", "{integ}/regen.files", "{integ}/regen.commitmsg", "integration: regenerate the generated tables for {batch}\n\nIntegrated: {batch} on {base}\n")!
-        if ["", "-"].contains(sha) -> fail("integ-land: regen commit failed")
+        if ["", "-"].contains(sha) { fail("integ-land: regen commit failed") }
         landed.push("{sha} regen")
     }
     // The landed tree must be the tested composed tree, byte for byte, before anything is pushed.
@@ -136,13 +136,13 @@ run: fn() {
     if leftovers.len() > 0 {
         fail("integ-land: staged leftovers after landing: {leftovers.slice(0, 5).join(" ")}")
     }
-    if done >= applied -> same_tree("{integ}/tree")!
+    if done >= applied { same_tree("{integ}/tree")! }
     pushed: Sh{git fetch -q origin}.ok() && Sh{git merge-base --is-ancestor origin/dev HEAD}.ok() && Sh{git push -q origin HEAD:dev}.ok()
-    if !pushed -> fail("integ-land: push failed")
+    if !pushed { fail("integ-land: push failed") }
     loop entry in landed {
         parts: entry.partition(" ")
         files.append_all("{queue}/batch-queue.txt", "{parts.head}\n")!
-        if parts.tail != "regen" -> files.append_all("{queue}/landed-subs.txt", "{parts.tail}\n")!
+        if parts.tail != "regen" { files.append_all("{queue}/landed-subs.txt", "{parts.tail}\n")! }
         print("LANDED {entry}")
     }
 }

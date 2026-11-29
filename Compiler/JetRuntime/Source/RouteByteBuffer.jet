@@ -23,7 +23,7 @@ byte_buffer_set_position: fn(buffer: I64, position: I64) {
 
 // A fresh buffer holding a copy of `length` bytes at `data`, cursor at 0.
 byte_buffer_of: fn(data_value: I64, length: I64, capacity: I64) -> I64 {
-    sequence: data_sequence_new(if capacity < length -> length else -> capacity, RT_HOST_U8_STRIDE)
+    sequence: data_sequence_new(if capacity < length { length } else { capacity }, RT_HOST_U8_STRIDE)
     target: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
     ^at: I64{0}
     loop at < length {
@@ -56,15 +56,15 @@ byte_buffer_reserve: fn(buffer: I64, extra: I64) -> I64 {
     length: dyn_word(wrapping(sequence + DATA_SEQUENCE_LENGTH))
     capacity: dyn_word(wrapping(sequence + DATA_SEQUENCE_CAPACITY))
     old: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
-    if extra <= capacity - length -> return old + length * RT_HOST_U8_STRIDE
+    if extra <= capacity - length { return old + length * RT_HOST_U8_STRIDE }
     limit: I64{9223372036854775807} /% RT_HOST_U8_STRIDE
     if extra > limit - length {
         rt_seq_capacity_overflow_stop()
         return I64{0}
     }
     needed: length + extra
-    ^grown: if (capacity < I64{8}) -> I64{8} else -> capacity
-    loop grown < needed -> grown = if (grown > limit /% I64{2}) -> limit else -> grown * I64{2}
+    ^grown: if (capacity < I64{8}) { I64{8} } else { capacity }
+    loop grown < needed { grown = if (grown > limit /% I64{2}) { limit } else { grown * I64{2} } }
     data_value: jet_rt_alloc(grown * RT_HOST_U8_STRIDE, I64{8})
     coll_copy(old, data_value, length * RT_HOST_U8_STRIDE)
     if (capacity != I64{0}) { jet_rt_free(old, capacity * RT_HOST_U8_STRIDE, I64{8}) }
@@ -87,7 +87,7 @@ byte_buffer_put_word: fn(buffer: I64, bits: I64, width: I64, little: Bool) {
     }
     ^at: I64{0}
     loop at < width {
-        shift: if little -> at * I64{8} else -> (width - I64{1} - at) * I64{8}
+        shift: if little { at * I64{8} } else { (width - I64{1} - at) * I64{8} }
         host_u8_put(target, at, (bits >> shift) & I64{255})
         at += I64{1}
     }
@@ -113,14 +113,14 @@ byte_buffer_put_bytes: fn(buffer: I64, data_value: I64, length: I64) {
 // The two's-complement bit pattern of an exact Int that holds a checked
 // fixed-width value (a U64 above I64.MAX wraps to its unsigned bits).
 byte_buffer_bits: fn(carrier: I64) -> I64 {
-    if int_inline(carrier) -> carrier else -> int_word(carrier)
+    if int_inline(carrier) { carrier } else { int_word(carrier) }
 }
 
 // An index or count operand: an exact Int beyond the inline range is past
 // any buffer (or below zero).
 byte_buffer_index: fn(carrier: I64) -> I64 {
-    if int_inline(carrier) -> return carrier
-    if int_negative(carrier) -> I64{-1} else -> I64{9223372036854775807}
+    if int_inline(carrier) { return carrier }
+    if int_negative(carrier) { I64{-1} } else { I64{9223372036854775807} }
 }
 
 // The IEEE single-precision bits of `value`, which holds an F32 exactly.
@@ -131,7 +131,7 @@ byte_buffer_f32_bits: fn(value: Float) -> I64 {
     mantissa: bits & I64{4503599627370495}
     if (exponent == I64{2047}) {
         payload: mantissa >> I64{29}
-        quiet: if (mantissa != I64{0} && payload == I64{0}) -> I64{1} else -> payload
+        quiet: if (mantissa != I64{0} && payload == I64{0}) { I64{1} } else { payload }
         return sign | I64{2139095040} | quiet
     }
     if (exponent == I64{0}) { return sign }
@@ -206,7 +206,7 @@ byte_buffer_title: fn(text: I64) -> I64 {
             rt_text_append(result, data_value + at, step)
             start = true
         } else {
-            unicode_append_mapping(result, if start -> unicode_upper_mapping(cp) else -> unicode_lower_mapping(cp))
+            unicode_append_mapping(result, if start { unicode_upper_mapping(cp) } else { unicode_lower_mapping(cp) })
             start = false
         }
         at += step
@@ -243,7 +243,7 @@ byte_buffer_text_words: fn(count: I64, output: I64, stride: I64) -> I64 {
         rt_seq_capacity_overflow_stop()
         return I64{0}
     }
-    words: if (count == I64{0}) -> I64{0} else -> jet_rt_alloc(count * stride, I64{8})
+    words: if (count == I64{0}) { I64{0} } else { jet_rt_alloc(count * stride, I64{8}) }
     dyn_store(output, words)
     words
 }
@@ -252,17 +252,17 @@ byte_buffer_text_words: fn(count: I64, output: I64, stride: I64) -> I64 {
 byte_buffer_order: fn(left: I64, right: I64) -> I64 {
     left_len: byte_buffer_len(left)
     right_len: byte_buffer_len(right)
-    common: if left_len < right_len -> left_len else -> right_len
+    common: if left_len < right_len { left_len } else { right_len }
     left_data: byte_buffer_data(left)
     right_data: byte_buffer_data(right)
     ^at: I64{0}
     loop at < common {
         a: host_u8_get(left_data, at)
         z: host_u8_get(right_data, at)
-        if (a != z) { return if a < z -> I64{-1} else -> I64{1} }
+        if (a != z) { return if a < z { I64{-1} } else { I64{1} } }
         at += I64{1}
     }
-    if left_len == right_len -> I64{0} else if left_len < right_len -> I64{-1} else -> I64{1}
+    if left_len == right_len { I64{0} } else if left_len < right_len { I64{-1} } else { I64{1} }
 }
 
 // Replaces the bytes of `target` with a copy of `source`'s, cursor at 0.
@@ -277,7 +277,7 @@ byte_buffer_assign: fn(target: I64, source: I64) {
 
 #Export(c) jet_byte_buffer_with_capacity: fn(capacity: I64) -> I64 {
     wanted: byte_buffer_index(capacity)
-    byte_buffer_of(I64{0}, I64{0}, if (wanted < I64{0}) -> I64{0} else -> wanted)
+    byte_buffer_of(I64{0}, I64{0}, if (wanted < I64{0}) { I64{0} } else { wanted })
 }
 
 #Export(c) jet_byte_buffer_from: fn(data_value: I64, length: I64) -> I64 {
@@ -345,7 +345,7 @@ byte_buffer_assign: fn(target: I64, source: I64) {
 #Export(c) jet_byte_buffer_seek: fn(buffer: I64, index: I64) {
     at: byte_buffer_index(index)
     length: byte_buffer_len(buffer)
-    byte_buffer_set_position(buffer, if (at <= I64{0}) -> I64{0} else if at > length -> length else -> at)
+    byte_buffer_set_position(buffer, if (at <= I64{0}) { I64{0} } else if at > length { length } else { at })
 }
 
 #Export(c) jet_byte_buffer_get: fn(buffer: I64, index: I64, some: I64) -> I64 {
@@ -540,7 +540,7 @@ byte_buffer_assign: fn(target: I64, source: I64) {
             if (host_u8_get(data_value, at + offset) != host_u8_get(needle, offset)) { matched = false }
             offset += I64{1}
         }
-        if matched -> found = at
+        if matched { found = at }
         at += I64{1}
     }
     parts: jet_rt_alloc(I64{24}, I64{8})
@@ -588,7 +588,7 @@ byte_buffer_assign: fn(target: I64, source: I64) {
     }
     first: rt_text_byte(data_value)
     negative: first == I64{45}
-    ^at: if (first == I64{43} || negative) -> I64{1} else -> I64{0}
+    ^at: if (first == I64{43} || negative) { I64{1} } else { I64{0} }
     if (at == length) {
         jet_rt_string_drop(text)
         dyn_store(failure, rt_static_text("invalid digit found in string"))
@@ -614,10 +614,10 @@ byte_buffer_assign: fn(target: I64, source: I64) {
     jet_rt_string_drop(text)
     if (!negative && !overflow && value == I64{-9223372036854775807} - I64{1}) { overflow = true }
     if overflow {
-        dyn_store(failure, if negative -> rt_static_text("number too small to fit in target type") else -> rt_static_text("number too large to fit in target type"))
+        dyn_store(failure, if negative { rt_static_text("number too small to fit in target type") } else { rt_static_text("number too large to fit in target type") })
         return I64{0}
     }
-    dyn_store(ok, jet_int_owned_from_i64(if negative -> value else -> I64{0} - value))
+    dyn_store(ok, jet_int_owned_from_i64(if negative { value } else { I64{0} - value }))
     I64{1}
 }
 

@@ -50,7 +50,7 @@ group_id_from_specified: fn(data: [U8], params: asn1.ASN1Buf) -> ecp.GroupID pk.
     ^p: params.p
     end: params.p + params.len
     ver: asn1.get_int(data, ^p, end) !! return Err(.KeyInvalidFormat(Val(err)))
-    if ver < 1 || ver > 3 -> return Err(.KeyInvalidFormat(None))
+    if ver < 1 || ver > 3 { return Err(.KeyInvalidFormat(None)) }
     field_len: asn1.get_tag(data, ^p, end, SEQUENCE) !! return Err(.Asn1(err))
     end_field: p + field_len
     oid_len: asn1.get_tag(data, ^p, end_field, asn1.ASN1_OID) !! return Err(.Asn1(err))
@@ -60,7 +60,7 @@ group_id_from_specified: fn(data: [U8], params: asn1.ASN1Buf) -> ecp.GroupID pk.
     p += oid_len
     prime: asn1.get_mpi(data, ^p, end_field) !! return Err(.KeyInvalidFormat(Val(err)))
     pbits: bn.bitlen(prime)
-    if p != end_field -> return Err(.KeyInvalidFormat(Val(.LengthMismatch)))
+    if p != end_field { return Err(.KeyInvalidFormat(Val(.LengthMismatch))) }
     curve_len: asn1.get_tag(data, ^p, end, SEQUENCE) !! return Err(.Asn1(err))
     end_curve: p + curve_len
     a_len: asn1.get_tag(data, ^p, end_curve, asn1.ASN1_OCTET_STRING) !! return Err(.KeyInvalidFormat(Val(err)))
@@ -74,7 +74,7 @@ group_id_from_specified: fn(data: [U8], params: asn1.ASN1Buf) -> ecp.GroupID pk.
         .Ok(seed_len) -> { p += seed_len }
         .Err(_) -> {}
     }
-    if p != end_curve -> return Err(.KeyInvalidFormat(Val(.LengthMismatch)))
+    if p != end_curve { return Err(.KeyInvalidFormat(Val(.LengthMismatch))) }
     g_len: asn1.get_tag(data, ^p, end, asn1.ASN1_OCTET_STRING) !! return Err(.KeyInvalidFormat(Val(err)))
     if g_len < 1 || (data[p] != (U8{2}) && data[p] != (U8{3})) || g_len != bn.size(prime) + 1 {
         return Err(.KeyInvalidFormat(None))
@@ -90,7 +90,7 @@ group_id_from_specified: fn(data: [U8], params: asn1.ASN1Buf) -> ecp.GroupID pk.
         same_field: pbits == known.pbits && nbits == known.nbits && bn.cmp_mpi(prime, known.p) == 0
         same_curve: bn.cmp_mpi(a, known.a) == 0 && bn.cmp_mpi(b, known.b) == 0 && bn.cmp_mpi(order, known.n) == 0
         same_base: bn.cmp_mpi(gx, known.g.x) == 0 && bn.cmp_int(known.g.z, 1) == 0 && gy_parity == bn.get_bit(known.g.y, 0)
-        if same_field && same_curve && same_base -> return Ok(id)
+        if same_field && same_curve && same_base { return Ok(id) }
     }
     Err(.Ecp(.FeatureUnavailable))
 }
@@ -98,7 +98,7 @@ group_id_from_specified: fn(data: [U8], params: asn1.ASN1Buf) -> ecp.GroupID pk.
 // pk_get_ecparams: ECParameters, a namedCurve OID or a SpecifiedECDomain
 // SEQUENCE, that must end at `end`.
 get_ecparams: fn(data: [U8], p: ^Int, end: Int) -> asn1.ASN1Buf pk.PKError! {
-    if end - p < 1 -> return Err(.KeyInvalidFormat(Val(.OutOfData)))
+    if end - p < 1 { return Err(.KeyInvalidFormat(Val(.OutOfData))) }
     tag_id: Int{asn1.layout_byte(data, p)}
     if tag_id != asn1.ASN1_OID && tag_id != SEQUENCE {
         return Err(.KeyInvalidFormat(Val(.UnexpectedTag)))
@@ -106,7 +106,7 @@ get_ecparams: fn(data: [U8], p: ^Int, end: Int) -> asn1.ASN1Buf pk.PKError! {
     len: asn1.get_tag(data, ^p, end, tag_id) !! return Err(.KeyInvalidFormat(Val(err)))
     params: asn1.ASN1Buf{tag_id: tag_id, p: p, len: len}
     p += len
-    if p != end -> return Err(.KeyInvalidFormat(Val(.LengthMismatch)))
+    if p != end { return Err(.KeyInvalidFormat(Val(.LengthMismatch))) }
     Ok(params)
 }
 
@@ -131,14 +131,14 @@ use_ecparams: fn(data: [U8], params: asn1.ASN1Buf, key: ^pk.PKContext) pk.PKErro
 // ciphertext anyone holding the file reads. The emission check takes it as
 // public; the private value is copied out by cipher.bytes_of alone.
 public_part: fn(data: [U8], at: Int, len: Int) -> [U8] Never! {
-    if len == 0 -> return [U8]{}
+    if len == 0 { return [U8]{} }
     cipher.bytes_of(data, at, len)
 }
 
 // pk_use_ecparams_rfc8410: an X25519 or X448 AlgorithmIdentifier has no
 // parameters.
 use_ecparams_rfc8410: fn(params: asn1.ASN1Buf, id: ecp.GroupID, key: ^pk.PKContext) pk.PKError! {
-    if params.tag_id != 0 || params.len != 0 -> return Err(.KeyInvalidFormat(None))
+    if params.tag_id != 0 || params.len != 0 { return Err(.KeyInvalidFormat(None)) }
     pk.pk_ecc_set_group(^key, id)!
 }
 
@@ -147,7 +147,7 @@ use_ecparams_rfc8410: fn(params: asn1.ASN1Buf, id: ecp.GroupID, key: ^pk.PKConte
 parse_key_rfc8410_der: fn<R: RNG>(key: ^pk.PKContext, data: [U8], at: Int, len: Int, end: Int, rng: ^R) pk.PKError! {
     ^p: at
     key_len: asn1.get_tag(data, ^p, at + len, asn1.ASN1_OCTET_STRING) !! return Err(.KeyInvalidFormat(Val(err)))
-    if p + key_len != end -> return Err(.KeyInvalidFormat(None))
+    if p + key_len != end { return Err(.KeyInvalidFormat(None)) }
     pk.pk_ecc_set_key(^key, cipher.bytes_of(data, p, key_len))!
     pk.pk_ecc_set_pubkey_from_prv(^key, ^rng)!
 }
@@ -182,7 +182,7 @@ pk_parse_subpubkey: fn(data: [U8], p: ^Int, end: Int) -> pk.PKContext pk.PKError
     info_end: p + len
     alg: get_pk_alg(data, ^p, info_end)!
     bits_len: asn1.get_bitstring_null(data, ^p, info_end) !! return Err(.InvalidPubkey(Val(err)))
-    if p + bits_len != info_end -> return Err(.InvalidPubkey(Val(.LengthMismatch)))
+    if p + bits_len != info_end { return Err(.InvalidPubkey(Val(.LengthMismatch))) }
     kind: pk.pk_info_from_type(alg.kind) ?? return Err(.UnknownPKAlg)
     ^key: pk.pk_new()
     pk.pk_setup(^key, Val(kind))!
@@ -225,7 +225,7 @@ parse_key_sec1_der: fn<R: RNG>(key: ^pk.PKContext, data: [U8], rng: ^R) pk.PKErr
     len: asn1.get_tag(data, ^p, data.len(), SEQUENCE) !! return Err(.KeyInvalidFormat(Val(err)))
     end: p + len
     version: asn1.get_int(data, ^p, end) !! return Err(.KeyInvalidFormat(Val(err)))
-    if version != 1 -> return Err(.KeyInvalidVersion)
+    if version != 1 { return Err(.KeyInvalidVersion) }
     d_len: asn1.get_tag(data, ^p, end, asn1.ASN1_OCTET_STRING) !! return Err(.KeyInvalidFormat(Val(err)))
     d_at: p
     p += d_len
@@ -238,7 +238,7 @@ parse_key_sec1_der: fn<R: RNG>(key: ^pk.PKContext, data: [U8], rng: ^R) pk.PKErr
                 use_ecparams(data, params, ^key)!
             }
             .Err(e) -> {
-                if e != .UnexpectedTag -> return Err(.KeyInvalidFormat(Val(e)))
+                if e != .UnexpectedTag { return Err(.KeyInvalidFormat(Val(e))) }
             }
         }
     }
@@ -248,20 +248,20 @@ parse_key_sec1_der: fn<R: RNG>(key: ^pk.PKContext, data: [U8], rng: ^R) pk.PKErr
             .Ok(pub_len) -> {
                 end2: p + pub_len
                 bits_len: asn1.get_bitstring_null(data, ^p, end2) !! return Err(.KeyInvalidFormat(Val(err)))
-                if p + bits_len != end2 -> return Err(.KeyInvalidFormat(Val(.LengthMismatch)))
+                if p + bits_len != end2 { return Err(.KeyInvalidFormat(Val(.LengthMismatch))) }
                 if pk.pk_ecc_set_pubkey(^key, public_part(data, p, end2 - p)) == {
                     .Ok(_) -> { pubkey_done = true }
                     .Err(e) -> {
-                        if e != .Ecp(.FeatureUnavailable) -> return Err(.KeyInvalidFormat(None))
+                        if e != .Ecp(.FeatureUnavailable) { return Err(.KeyInvalidFormat(None)) }
                     }
                 }
             }
             .Err(e) -> {
-                if e != .UnexpectedTag -> return Err(.KeyInvalidFormat(Val(e)))
+                if e != .UnexpectedTag { return Err(.KeyInvalidFormat(Val(e))) }
             }
         }
     }
-    if !pubkey_done -> pk.pk_ecc_set_pubkey_from_prv(^key, ^rng)!
+    if !pubkey_done { pk.pk_ecc_set_pubkey_from_prv(^key, ^rng)! }
 }
 
 // pk_parse_key_pkcs8_unencrypted_der: a PrivateKeyInfo (RFC 5208) holding
@@ -271,10 +271,10 @@ parse_key_pkcs8_unencrypted_der: fn<R: RNG>(data: [U8], rng: ^R) -> pk.PKContext
     len: asn1.get_tag(data, ^p, data.len(), SEQUENCE) !! return Err(.KeyInvalidFormat(Val(err)))
     end: p + len
     version: asn1.get_int(data, ^p, end) !! return Err(.KeyInvalidFormat(Val(err)))
-    if version != 0 -> return Err(.KeyInvalidVersion)
+    if version != 0 { return Err(.KeyInvalidVersion) }
     alg: get_pk_alg(data, ^p, end)!
     key_len: asn1.get_tag(data, ^p, end, asn1.ASN1_OCTET_STRING) !! return Err(.KeyInvalidFormat(Val(err)))
-    if key_len < 1 -> return Err(.KeyInvalidFormat(Val(.OutOfData)))
+    if key_len < 1 { return Err(.KeyInvalidFormat(Val(.OutOfData))) }
     kind: pk.pk_info_from_type(alg.kind) ?? return Err(.UnknownPKAlg)
     ^key: pk.pk_new()
     pk.pk_setup(^key, Val(kind))!
@@ -295,7 +295,7 @@ parse_key_pkcs8_unencrypted_der: fn<R: RNG>(data: [U8], rng: ^R) -> pk.PKContext
         }
         .ECDSA | .RSAAlt | .RSASSAPSS | .Opaque -> return Err(.UnknownPKAlg)
     }
-    if p + key_len != data.len() -> return Err(.KeyInvalidFormat(Val(.LengthMismatch)))
+    if p + key_len != data.len() { return Err(.KeyInvalidFormat(Val(.LengthMismatch))) }
     Ok(key)
 }
 
@@ -307,7 +307,7 @@ parse_key_pkcs8_unencrypted_der: fn<R: RNG>(data: [U8], rng: ^R) -> pk.PKContext
 /// a PrivateKeyInfo, an RSAPrivateKey or an ECPrivateKey fails at its second
 /// tag, where its version INTEGER stands for the AlgorithmIdentifier.
 pk_parse_key_pkcs8_encrypted_der: fn<R: RNG>(input: [U8], pwd: [U8], rng: ^R) -> pk.PKContext pk.PKError! {
-    if pwd.len() == 0 -> return Err(.PasswordRequired)
+    if pwd.len() == 0 { return Err(.PasswordRequired) }
     data: public_part(input, 0, input.len())
     ^p: 0
     len: asn1.get_tag(data, ^p, data.len(), SEQUENCE) !! return Err(.KeyInvalidFormat(Val(err)))
@@ -321,7 +321,7 @@ pk_parse_key_pkcs8_encrypted_der: fn<R: RNG>(input: [U8], pwd: [U8], rng: ^R) ->
             plain = pkcs12.pkcs12_pbe(data, pbe.params, .Decrypt, scheme.info, scheme.md, pwd, enc) !! return Err(pkcs12_refusal(err))
         }
         .None -> {
-            if !oids.is(oids.OID_PKCS5_PBES2, data, pbe.alg) -> return Err(.FeatureUnavailable)
+            if !oids.is(oids.OID_PKCS5_PBES2, data, pbe.alg) { return Err(.FeatureUnavailable) }
             plain = pkcs5.pbes2(data, pbe.params, .Decrypt, pwd, enc) !! return Err(pkcs5_refusal(err))
         }
     }
@@ -340,12 +340,12 @@ pk_parse_key_pkcs8_encrypted_der: fn<R: RNG>(input: [U8], pwd: [U8], rng: ^R) ->
 // A PBE failure as mbedtls reports it: a wrong password as PK's, the rest
 // as the scheme's.
 pkcs12_refusal: fn(e: pkcs5.PBEError) -> pk.PKError Never! {
-    if e == .PasswordMismatch -> return pk.PKError.PasswordMismatch
+    if e == .PasswordMismatch { return pk.PKError.PasswordMismatch }
     pk.PKError.PKCS12(e)
 }
 
 pkcs5_refusal: fn(e: pkcs5.PBEError) -> pk.PKError Never! {
-    if e == .PasswordMismatch -> return pk.PKError.PasswordMismatch
+    if e == .PasswordMismatch { return pk.PKError.PasswordMismatch }
     pk.PKError.PKCS5(e)
 }
 
@@ -353,8 +353,8 @@ pkcs5_refusal: fn(e: pkcs5.PBEError) -> pk.PKError Never! {
 // a password one as PK's when the block was read with the password.
 pem_absent: fn(e: pem.PEMError, with_password: Bool{false}) pk.PKError! {
     if e != .NoHeaderFooterPresent {
-        if with_password && e == .PasswordMismatch -> return Err(.PasswordMismatch)
-        if with_password && e == .PasswordRequired -> return Err(.PasswordRequired)
+        if with_password && e == .PasswordMismatch { return Err(.PasswordMismatch) }
+        if with_password && e == .PasswordRequired { return Err(.PasswordRequired) }
         return Err(.PEM(e))
     }
 }
@@ -381,7 +381,7 @@ ec_private_key: fn<R: RNG>(der: [U8], rng: ^R) -> pk.PKContext pk.PKError! {
 /// PKCS#8, PKCS#1 and SEC1 in turn (mbedtls_pk_parse_key). A DER key no
 /// parser takes is KeyInvalidFormat.
 pk_parse_key: fn<R: RNG>(key: [U8], pwd: [U8]?, rng: ^R) -> pk.PKContext pk.PKError! {
-    if key.len() == 0 -> return Err(.KeyInvalidFormat(None))
+    if key.len() == 0 { return Err(.KeyInvalidFormat(None)) }
     if pem.pem_read_buffer("-----BEGIN RSA PRIVATE KEY-----", "-----END RSA PRIVATE KEY-----", key, pwd) == {
         .Ok(block) -> return rsa_private_key(block.der)!
         .Err(e) -> pem_absent(e, with_password: true) !! return Err(err)
@@ -403,7 +403,7 @@ pk_parse_key: fn<R: RNG>(key: [U8], pwd: [U8]?, rng: ^R) -> pk.PKContext pk.PKEr
         if pk_parse_key_pkcs8_encrypted_der(key, password, ^rng) == {
             .Ok(parsed) -> return Ok(parsed)
             .Err(e) -> {
-                if e == .PasswordMismatch -> return Err(e)
+                if e == .PasswordMismatch { return Err(e) }
             }
         }
     }
@@ -425,7 +425,7 @@ pk_parse_key: fn<R: RNG>(key: [U8], pwd: [U8]?, rng: ^R) -> pk.PKContext pk.PKEr
 /// A public key: PEM PKCS#1 RSAPublicKey or SubjectPublicKeyInfo, else DER
 /// RSAPublicKey or SubjectPublicKeyInfo (mbedtls_pk_parse_public_key).
 pk_parse_public_key: fn(key: [U8]) -> pk.PKContext pk.PKError! {
-    if key.len() == 0 -> return Err(.KeyInvalidFormat(None))
+    if key.len() == 0 { return Err(.KeyInvalidFormat(None)) }
     if pem.pem_read_buffer("-----BEGIN RSA PUBLIC KEY-----", "-----END RSA PUBLIC KEY-----", key, None) == {
         .Ok(block) -> {
             ^parsed: pk.pk_new()
@@ -450,7 +450,7 @@ pk_parse_public_key: fn(key: [U8]) -> pk.PKContext pk.PKError! {
             return Ok(parsed)
         }
         .Err(e) -> {
-            if e != .Asn1(.UnexpectedTag) -> return Err(.RSA(e))
+            if e != .Asn1(.UnexpectedTag) { return Err(.RSA(e)) }
         }
     }
     ^p: 0

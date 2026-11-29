@@ -36,7 +36,7 @@ jet_cli_comparison_error: fn(message: String) -> JetCLIComparisonError Never! {
 jet_cli_comparison_value: fn(value: Dyn, key: String) -> Dyn? Never! {
     if value == .Object(fields) {
         loop field in fields {
-            if field.key == key -> return Val(field.value)
+            if field.key == key { return Val(field.value) }
         }
     }
     None
@@ -44,21 +44,21 @@ jet_cli_comparison_value: fn(value: Dyn, key: String) -> Dyn? Never! {
 
 jet_cli_comparison_text: fn(value: Dyn, key: String) -> String? Never! {
     child: jet_cli_comparison_value(value, key) ?? return None
-    if child == .Text(text) -> return Val(text)
+    if child == .Text(text) { return Val(text) }
     None
 }
 
 jet_cli_comparison_int: fn(value: Dyn, key: String) -> Int? Never! {
     child: jet_cli_comparison_value(value, key) ?? return None
     if foundation_json_integer(child) == .Val(number) {
-        if number >= -9223372036854775808 && number <= 9223372036854775807 -> return Val(number)
+        if number >= -9223372036854775808 && number <= 9223372036854775807 { return Val(number) }
     }
     None
 }
 
 jet_cli_comparison_bool: fn(value: Dyn, key: String) -> Bool? Never! {
     child: jet_cli_comparison_value(value, key) ?? return None
-    if child == .Bool(flag) -> return Val(flag)
+    if child == .Bool(flag) { return Val(flag) }
     None
 }
 
@@ -72,7 +72,7 @@ jet_cli_comparison_strings: fn(value: Dyn, key: String) -> [String] JetCLICompar
     }
     ^result: [String]{}
     loop item in values {
-        if item == .Text(text) -> result.push(text) else {
+        if item == .Text(text) { result.push(text) } else {
             return Err(jet_cli_comparison_error("`{key}` entries must be strings"))
         }
     }
@@ -148,7 +148,7 @@ jet_cli_comparison_binding: fn(root: Dyn) -> JetCLIComparisonBinding JetCLICompa
 jet_cli_comparison_canonical_data: fn(value: Dyn) -> String Never! {
     if value == {
         .Null -> "null"
-        .Bool(flag) -> if flag -> "true" else -> "false"
+        .Bool(flag) -> if flag { "true" } else { "false" }
         .Int(number) -> "{number}"
         .Float(number) -> "{number}"
         // copy: `number` is a payload view of `value` (owner: the caller, a read parameter: no move
@@ -158,11 +158,11 @@ jet_cli_comparison_canonical_data: fn(value: Dyn) -> String Never! {
         .Bytes(bytes) -> "bytes:{bytes.len()}"
         .DateTime(_) -> foundation_json_quote(value.to_text() ?? "")
         .Array(values) -> {
-            items: loop child in values -> jet_cli_comparison_canonical_data(child)
+            items: [loop child in values { jet_cli_comparison_canonical_data(child) }]
             "[{items.join(",")}]"
         }
         .Object(fields) -> {
-            items: loop field in fields -> "{foundation_json_quote(field.key)}:{jet_cli_comparison_canonical_data(field.value)}"
+            items: [loop field in fields { "{foundation_json_quote(field.key)}:{jet_cli_comparison_canonical_data(field.value)}" }]
             "{{{items.join(",")}}}"
         }
     }
@@ -170,7 +170,7 @@ jet_cli_comparison_canonical_data: fn(value: Dyn) -> String Never! {
 
 jet_cli_comparison_observation: fn(value: Dyn, prefix: String, relation: ObservationRelation) -> ComparisonObservation JetCLIComparisonError! {
     child: jet_cli_comparison_value(value, prefix) ?? return Err(jet_cli_comparison_error("case observation `{prefix}` is missing"))
-    raw: if child == .Text(text) -> text else -> jet_cli_comparison_canonical_data(child)
+    raw: if child == .Text(text) { text } else { jet_cli_comparison_canonical_data(child) }
     ^observation: ComparisonObservation{raw: raw, typed_failure: jet_cli_comparison_text(value, "{prefix}_failure"), mutation: jet_cli_comparison_text(value, "{prefix}_mutation"), ordered_effects: [String]{}, cleanup: [String]{}}
     if relation == ObservationRelation.OrderedEffects {
         observation.ordered_effects = jet_cli_comparison_strings(value, "{prefix}_effects")!
@@ -184,7 +184,7 @@ jet_cli_comparison_seed: fn(value: Dyn, inherited: U64?) -> U64? Never! {
     // identity owns the returned seed.
     number: jet_cli_comparison_int(value, "seed") ?? return inherited.copy()
     // copy: same two owners as above.
-    if number < 0 -> return inherited.copy()
+    if number < 0 { return inherited.copy() }
     Val(U64{number})
 }
 
@@ -216,7 +216,7 @@ jet_cli_comparison_sample: fn(value: Dyn, index: Int, seed: U64?, source: String
 jet_cli_comparison_terminal: fn(recorded: String?) -[]> ComparisonStatus? JetCLIComparisonError! {
     value: recorded ?? return Ok(None)
     status: comparison_parse_status(value) !! return Err(jet_cli_comparison_error("recorded `status` `{value}` is not a comparison status"))
-    if status == ComparisonStatus.Matched || status == ComparisonStatus.Mismatch -> return Ok(None)
+    if status == ComparisonStatus.Matched || status == ComparisonStatus.Mismatch { return Ok(None) }
     Ok(Val(status))
 }
 
@@ -238,7 +238,7 @@ jet_cli_comparison_parse: fn(input: String, relation_override: String?) -> JetCL
     target: jet_cli_comparison_text(root, "target") ?? "recorded-corpus"
     seed: jet_cli_comparison_seed(root, None)
     discarded: jet_cli_comparison_int(root, "discarded_cases") ?? jet_cli_comparison_int(root, "discarded") ?? 0
-    if discarded < 0 -> return Err(jet_cli_comparison_error("discarded_cases must be nonnegative"))
+    if discarded < 0 { return Err(jet_cli_comparison_error("discarded_cases must be nonnegative")) }
     cases_value: jet_cli_comparison_value(root, "cases") ?? return Err(jet_cli_comparison_error("record is missing `cases`"))
     cases: if {
         cases_value == .Array(items) -> items
@@ -246,7 +246,7 @@ jet_cli_comparison_parse: fn(input: String, relation_override: String?) -> JetCL
             return Err(jet_cli_comparison_error("record `cases` must be an array"))
         }
     }
-    samples: loop (index, value) in cases -> jet_cli_comparison_sample(value, index, seed, source, tool, target, relation)!
+    samples: [loop (index, value) in cases { jet_cli_comparison_sample(value, index, seed, source, tool, target, relation)! }]
     ^record: testing_compare_samples_with_discarded(relation, samples, discarded)
     if jet_cli_comparison_terminal(jet_cli_comparison_text(root, "status"))! == .Val(status) {
         record.status = status
@@ -261,7 +261,7 @@ jet_cli_comparison_render: fn(record: ComparisonRecord, json: Bool) -> String Ne
     relation: observation_relation_as_str(record.relation)
     reason: record.reason ?? "comparison has no reason"
     if json {
-        first: if record.first_difference == .Val(index) -> jet_cli_status_int(index) else -> JetCLIStatusValue.Null
+        first: if record.first_difference == .Val(index) { jet_cli_status_int(index) } else { JetCLIStatusValue.Null }
         comparison: jet_cli_status_object(
             [JetCLIStatusField]{
                 jet_cli_status_field("schema_version", jet_cli_status_int(Int{record.schema_version})),
@@ -280,7 +280,7 @@ jet_cli_comparison_render: fn(record: ComparisonRecord, json: Bool) -> String Ne
     ^mismatch: record.reduced_counterexample
     if mismatch == .None {
         if record.first_difference == .Val(index) {
-            if index >= 0 && index < record.samples.len() -> mismatch = Val(record.samples[index])
+            if index >= 0 && index < record.samples.len() { mismatch = Val(record.samples[index]) }
         }
     }
     if mismatch == .Val(sample) {
@@ -320,7 +320,7 @@ jet_cli_comparison_read: fn(target: String, args: [String], json: Bool) -[FS]> J
 }
 
 jet_cli_comparison_output: fn(run: JetCLIComparisonRun, json: Bool) -> JetDriverVerbOutput Never! {
-    JetDriverVerbOutput{stdout: jet_cli_comparison_render(run.record, json), stderr: "", exit_code: if run.record.status == ComparisonStatus.Matched -> JET_DRIVER_EXIT_OK else -> JET_DRIVER_EXIT_USER_ERROR}
+    JetDriverVerbOutput{stdout: jet_cli_comparison_render(run.record, json), stderr: "", exit_code: if run.record.status == ComparisonStatus.Matched { JET_DRIVER_EXIT_OK } else { JET_DRIVER_EXIT_USER_ERROR }}
 }
 
 jet_cli_comparison_run: fn(target: String, argv: [String], json: Bool, terminal: [U8]) -[FS, Env, Time]> JetDriverVerbOutput Never! {

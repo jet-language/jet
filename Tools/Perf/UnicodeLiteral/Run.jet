@@ -91,7 +91,7 @@ parse_options: fn(args: [String]) -> Options {
     ^index: 0
     loop index < args.len() {
         flag: args[index]
-        if index + 1 >= args.len() -> usage("{flag} takes a value")
+        if index + 1 >= args.len() { usage("{flag} takes a value") }
         value: args[index + 1]
         if {
             flag == "--work" -> options.work = value
@@ -128,18 +128,18 @@ trace_phases: fn(text: String) -> [PhaseMemory] {
     ^lane: -1
     loop raw in text.split("\n") {
         line: raw.trim().remove_suffix(",")
-        if line == "" || line == "[" || line == "]" -> skip
+        if line == "" || line == "[" || line == "]" { skip }
         event: json.decode<TraceEvent>(line) !! skip
-        if event.ph != "B" && event.ph != "E" -> skip
-        if lane < 0 -> lane = event.tid
-        if event.tid != lane -> skip
+        if event.ph != "B" && event.ph != "E" { skip }
+        if lane < 0 { lane = event.tid }
+        if event.tid != lane { skip }
         ts: event.ts ?? skip
         if event.ph == "B" {
             stack.push(OpenSpan{kind: event.cat ?? event.name, ts: ts})
             skip
         }
         open: stack.pop() ?? skip
-        if stack.len() > 0 -> skip
+        if stack.len() > 0 { skip }
         phases.push(PhaseMemory{kind: open.kind, wall_us: ts - open.ts, rss_kb: event.args?.rss_kb ?? 0, peak_rss_kb: event.args?.peak_rss_kb ?? 0})
     }
     phases
@@ -150,7 +150,7 @@ time_value: fn(report: String, key: String) -> String {
     prefix: "{key}: "
     loop raw in report.split("\n") {
         line: raw.trim()
-        if line.starts_with(prefix) -> return line.copy().remove_prefix(prefix)  // copy: the value outlives the report's lines
+        if line.starts_with(prefix) { return line.copy().remove_prefix(prefix) }  // copy: the value outlives the report's lines
     }
     ""
 }
@@ -167,13 +167,13 @@ phase_table: fn(phases: [PhaseMemory]) -> [String] {
 // The IDENTITY file beside a jet, else "".
 identity_of: fn(jet: String) -> String {
     identity_file: files.join(files.dirname(jet), "IDENTITY")
-    if files.is_file(identity_file) -> (files.read(identity_file) !! "").trim().partition("\n").head.copy() else -> ""  // copy: the identity outlives the file text
+    if files.is_file(identity_file) { (files.read(identity_file) !! "").trim().partition("\n").head.copy() } else { "" }  // copy: the identity outlives the file text
 }
 
 run: fn() -> Never {
     ^options: parse_options(process.args())
     jet: sys.get("JET") ?? usage("set JET to the compiler to measure")
-    if !files.is_file(jet) -> usage("JET={jet} is not a file")
+    if !files.is_file(jet) { usage("JET={jet} is not a file") }
     if options.work == "" {
         options.work = files.join(sys.temp_dir(), "jet-unicode-literal-{time.now().to_unix_ms()}")
     }
@@ -191,9 +191,9 @@ run: fn() -> Never {
     trace_file: files.join(work, "trace.jsonl")
     time_file: files.join(work, "time.txt")
     identity: identity_of(jet)
-    gnu_time: if options.time != "" -> options.time else -> process.which("time") ?? usage("no `time` on PATH; pass --time PATH to GNU time")
+    gnu_time: if options.time != "" { options.time } else { process.which("time") ?? usage("no `time` on PATH; pass --time PATH to GNU time") }
     ^argv: [String]{"systemd-run", "--user", "--scope", "--quiet", "-p", "MemoryMax={options.memory}", "-p", "MemorySwapMax=0", gnu_time, "-v", "-o", time_file, "env", "JET_STORE_DIR={store}", "XDG_CACHE_HOME={cache}"}
-    if identity != "" -> argv.push("JET_COMPILER_IDENTITY={identity}")
+    if identity != "" { argv.push("JET_COMPILER_IDENTITY={identity}") }
     argv.extend([String]{jet, "check", "--trace-file", trace_file, "main.jet"})
     receipt: process.cmd(argv).cwd(program).output_limit(GIB).run() !! usage("cannot run systemd-run: {err}")
     files.write(files.join(work, "out"), receipt.output) !! ()
@@ -202,12 +202,12 @@ run: fn() -> Never {
     phases: trace_phases(files.read(trace_file) !! "")
     ^peak: 0
     loop phase in phases {
-        if phase.peak_rss_kb > peak -> peak = phase.peak_rss_kb
+        if phase.peak_rss_kb > peak { peak = phase.peak_rss_kb }
     }
     time_peak: Int.parse(time_value(report, "Maximum resident set size (kbytes)")) !! 0
     status: time_value(report, "Exit status")
     passed: receipt.code == 0 && status == "0" && phases.len() > 0
-    shown_identity: if identity == "" -> "none" else -> identity
+    shown_identity: if identity == "" { "none" } else { identity }
     ^lines: [String]{
         "program: <work>/program/main.jet ({source.len()} bytes, a {options.bytes}-element [U8] literal)",
         "jet: $JET (identity {shown_identity})",
@@ -220,8 +220,8 @@ run: fn() -> Never {
     }
     lines.extend(phase_table(phases))
     lines.push("")
-    verdict: if passed -> "PASS" else -> "FAIL"
-    shown_status: if status == "" -> "-" else -> status
+    verdict: if passed { "PASS" } else { "FAIL" }
+    shown_status: if status == "" { "-" } else { status }
     lines.push("unicode literal: {verdict}: exit {receipt.code}, time -v exit status {shown_status}, peak {time_peak /% 1024} MiB (time -v), {peak /% 1024} MiB (trace)")
     if !passed && receipt.errors.trim() != "" {
         lines.push("stderr: {receipt.errors.trim().partition("\n").head}")
@@ -234,7 +234,7 @@ run: fn() -> Never {
         files.write(options.receipt, text) !! usage("cannot write {options.receipt}: {err}")
     }
     print(text)
-    process.exit(if passed -> 0 else -> 1)
+    process.exit(if passed { 0 } else { 1 })
 }
 
 #Test("the program holds one literal of four-character escapes and reads one element") {

@@ -14,15 +14,15 @@
 shared_count_retain: fn(cell: I64, pin: Bool) -> Bool {
     ^refs: sync_load(cell)
     loop {
-        if (refs & I64{4294967295}) == (I64{0}) -> break
-        count: if pin -> refs >> I64{32} else -> refs & I64{4294967295}
+        if (refs & I64{4294967295}) == (I64{0}) { break }
+        count: if pin { refs >> I64{32} } else { refs & I64{4294967295} }
         if count == (I64{2147483647}) {
             jet_rt_panic_overflow()
             return false
         }
-        next: refs + (if pin -> I64{4294967296} else -> I64{1})
+        next: refs + (if pin { I64{4294967296} } else { I64{1} })
         previous: sync_cas(cell, refs, next)
-        if previous == refs -> return true
+        if previous == refs { return true }
         refs = previous
     }
     false
@@ -39,7 +39,7 @@ shared_retain: fn(shared: I64) {
 shared_borrow_pin: fn(cell: I64) -> Bool {
     sync_mutex_lock(wrapping(cell + I64{8}))
     retained: shared_count_retain(cell, true)
-    if retained -> ^_: sync_add(wrapping(cell + I64{72}), I64{1})
+    if retained { ^_: sync_add(wrapping(cell + I64{72}), I64{1}) }
     sync_mutex_unlock(wrapping(cell + I64{8}))
     retained
 }
@@ -99,7 +99,7 @@ shared_acquire_checked: fn(shared: I64, editable: Bool) -> Bool {
 // waits for its recorded turn and a recorded give-up gives up at once
 // (RecordReplay.jet).
 shared_acquire_until: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: Bool) -> Bool {
-    family: if editable -> REPLAY_EDIT else -> REPLAY_READ
+    family: if editable { REPLAY_EDIT } else { REPLAY_READ }
     object: sync_load(wrapping(shared + I64{96}))
     ticket: replay_take(family, object)
     if (ticket == family + REPLAY_FAILED) {
@@ -112,16 +112,16 @@ shared_acquire_until: fn(shared: I64, editable: Bool, deadline_ns: I64, checked:
 }
 
 shared_acquire_wait: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: Bool, object: I64) -> Bool {
-    family: if editable -> REPLAY_EDIT else -> REPLAY_READ
+    family: if editable { REPLAY_EDIT } else { REPLAY_READ }
     mutex: wrapping(shared + I64{8})
     sync_mutex_lock(mutex)
-    if editable -> ^_: sync_add(wrapping(shared + I64{40}), I64{1})
+    if editable { ^_: sync_add(wrapping(shared + I64{40}), I64{1}) }
     ^round: I64{0}
     ^began: I64{0}
-    ^cycle: if (checked && deadline_ns < I64{0} && !scheduler_shielded()) -> scheduler_control_current() else -> I64{0}
+    ^cycle: if (checked && deadline_ns < I64{0} && !scheduler_shielded()) { scheduler_control_current() } else { I64{0} }
     ^armed: false
     loop {
-        available: sync_load(wrapping(shared + I64{32})) == I64{0} && (if editable -> sync_load(wrapping(shared + I64{24})) == I64{0} else -> sync_load(wrapping(shared + I64{40})) == I64{0})
+        available: sync_load(wrapping(shared + I64{32})) == I64{0} && (if editable { sync_load(wrapping(shared + I64{24})) == I64{0} } else { sync_load(wrapping(shared + I64{40})) == I64{0} })
         if available {
             if {
                 editable -> {
@@ -132,7 +132,7 @@ shared_acquire_wait: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: 
             }
             replay_log(family, object)
             sync_mutex_unlock(mutex)
-            if armed -> wait_cycle_leave(cycle)
+            if armed { wait_cycle_leave(cycle) }
             perf_samples_lock_wait(wrapping(shared + I64{16}), began)
             return true
         }
@@ -172,7 +172,7 @@ shared_acquire_wait: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: 
         // The wait is armed with the value's mutex released: the walk takes
         // it under the wait lock. The permit may have come free meanwhile.
         if (cycle != I64{0} && !armed) {
-            wait_cycle_note(cycle, if editable -> WAIT_CYCLE_EDIT else -> WAIT_CYCLE_READ, shared)
+            wait_cycle_note(cycle, if editable { WAIT_CYCLE_EDIT } else { WAIT_CYCLE_READ }, shared)
             sync_mutex_unlock(mutex)
             armed = wait_cycle_arm(cycle, I64{1})
             sync_mutex_lock(mutex)
@@ -184,7 +184,7 @@ shared_acquire_wait: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: 
         }
         wake: sync_deadline(I64{10000000})
         // These callback doors never observe cancellation.
-        ^_: sync_cond_wait(wrapping(shared + I64{16}), mutex, if (deadline_ns >= I64{0} && deadline_ns < wake) -> deadline_ns else -> wake)
+        ^_: sync_cond_wait(wrapping(shared + I64{16}), mutex, if (deadline_ns >= I64{0} && deadline_ns < wake) { deadline_ns } else { wake })
     }
 }
 
@@ -270,7 +270,7 @@ shared_revision_stop: fn() {
 // next revision: 1. A stale snapshot leaves the cell and its revision as they
 // are and the value stays the caller's: 0.
 #Export(c) jet_rt_native_shared_try_replace: fn(shared: I64, owner: I64, revision: I64, slot: I64) -> I64 {
-    if !shared_borrow_pin(shared) -> return I64{0}
+    if !shared_borrow_pin(shared) { return I64{0} }
     if !shared_acquire_checked(shared, true) {
         shared_borrow_unpin(shared)
         return I64{0}
@@ -286,7 +286,7 @@ shared_revision_stop: fn() {
     if owner == shared && current == revision {
         payload: sync_load(wrapping(shared + I64{64}))
         drop_code: sync_load(wrapping(shared + I64{80}))
-        if drop_code != (I64{0}) -> ^_: coll_call1(drop_code, payload)
+        if drop_code != (I64{0}) { ^_: coll_call1(drop_code, payload) }
         coll_copy(slot, payload, coll_payload(sync_load(wrapping(shared + I64{56}))))
         sync_store(wrapping(shared + I64{48}), wrapping(revision + I64{1}))
         published = I64{1}
@@ -316,7 +316,7 @@ shared_guard_token: fn(guard: I64) -> I64 { guard & I64{-4} }
 // The root guard a guard projects.
 shared_guard_root: fn(guard: I64) -> I64 {
     ^root: guard
-    loop shared_guard_projected(root) -> root = sync_load(shared_guard_token(root))
+    loop shared_guard_projected(root) { root = sync_load(shared_guard_token(root)) }
     root
 }
 
@@ -343,7 +343,7 @@ shared_guard_invalid: fn() {
     sync_store(wrapping(buffer + I64{24}), I64{8314037903335497842})
     sync_store(wrapping(buffer + I64{32}), I64{25701})
     trap_stop(I64{1}, buffer, I64{34}, I64{0}, I64{0})
-    if !rt_task_panic_publish(buffer, I64{34}, I64{0}) -> scheduler_fatal(text)
+    if !rt_task_panic_publish(buffer, I64{34}, I64{0}) { scheduler_fatal(text) }
     jet_rt_string_drop(text)
 }
 
@@ -387,12 +387,12 @@ shared_guard_payload: fn(guard: I64) -> I64 {
 // unheld, its owner kept until its drop.
 #Export(c) jet_rt_native_shared_guard_read: fn(shared: I64) -> I64 {
     shared_retain(shared)
-    if shared_acquire_checked(shared, false) -> shared else -> shared | I64{1}
+    if shared_acquire_checked(shared, false) { shared } else { shared | I64{1} }
 }
 
 #Export(c) jet_rt_native_shared_guard_edit: fn(shared: I64) -> I64 {
     shared_retain(shared)
-    if shared_acquire_checked(shared, true) -> shared else -> shared | I64{1}
+    if shared_acquire_checked(shared, true) { shared } else { shared | I64{1} }
 }
 
 // `try_guard_read()`/`try_guard_edit()` (wait_ns 0) and
@@ -400,7 +400,7 @@ shared_guard_payload: fn(guard: I64) -> I64 {
 // `out` and answers true when the permit (edit when `editable` is nonzero) is
 // taken within `wait_ns` nanoseconds; false leaves `out` alone.
 #Export(c) jet_rt_native_shared_guard_within: fn(shared: I64, editable: I64, wait_ns: I64, out: I64) -> Bool {
-    deadline: sync_deadline(if (wait_ns < I64{0}) -> I64{0} else -> wait_ns)
+    deadline: sync_deadline(if (wait_ns < I64{0}) { I64{0} } else { wait_ns })
     shared_retain(shared)
     if !shared_acquire_until(shared, editable != I64{0}, deadline, false) {
         jet_rt_native_shared_drop(shared)
@@ -444,7 +444,7 @@ shared_guard_payload: fn(guard: I64) -> I64 {
         return
     }
     cell: shared_guard_cell(root)
-    if shared_guard_held(root) -> shared_release(cell, false)
+    if shared_guard_held(root) { shared_release(cell, false) }
     jet_rt_native_shared_drop(cell)
 }
 
@@ -462,12 +462,12 @@ shared_guard_payload: fn(guard: I64) -> I64 {
     exhausted: revision == I64{-1}
     // An edit guard is dirty from acquisition: even a
     // read-only edit guard, or a drop on a delivered stop rail, commits once.
-    if !exhausted -> sync_store(wrapping(cell + I64{48}), wrapping(revision + I64{1}))
+    if !exhausted { sync_store(wrapping(cell + I64{48}), wrapping(revision + I64{1})) }
     shared_release(cell, true)
     jet_rt_native_shared_drop(cell)
     // The payload's final drop glue may reenter Shared. The permit and guard
     // owner must already be released before generation exhaustion is delivered.
-    if exhausted -> shared_revision_stop()
+    if exhausted { shared_revision_stop() }
 }
 
 // A SharedGuard value's drop, whichever permit it holds. A held edit permit
@@ -494,15 +494,15 @@ shared_count_release: fn(shared: I64, pin: Bool) {
     ^refs: sync_load(shared)
     ^next: refs
     loop {
-        count: if pin -> refs >> I64{32} else -> refs & I64{4294967295}
+        count: if pin { refs >> I64{32} } else { refs & I64{4294967295} }
         if count == (I64{0}) {
             sync_mutex_unlock(wrapping(shared + I64{8}))
             shared_guard_invalid()
             return
         }
-        next = refs - (if pin -> I64{4294967296} else -> I64{1})
+        next = refs - (if pin { I64{4294967296} } else { I64{1} })
         previous: sync_cas(shared, refs, next)
-        if previous == refs -> break
+        if previous == refs { break }
         refs = previous
     }
     ^meta: I64{0}
@@ -518,19 +518,19 @@ shared_count_release: fn(shared: I64, pin: Bool) {
     // Keep the cell alive across out-of-lock finalizer reentry even if another
     // releasing pin wins the whole-word-zero transition meanwhile.
     temporary_weak: meta != I64{0} || next == I64{0}
-    if temporary_weak -> ^_: sync_add(wrapping(shared + I64{88}), I64{1})
+    if temporary_weak { ^_: sync_add(wrapping(shared + I64{88}), I64{1}) }
     sync_mutex_unlock(wrapping(shared + I64{8}))
     if meta != (I64{0}) {
-        if drop_code != (I64{0}) -> ^_: coll_call1(drop_code, payload)
+        if drop_code != (I64{0}) { ^_: coll_call1(drop_code, payload) }
         jet_rt_free(payload, coll_size(meta), I64{8})
         coll_meta_drop(meta)
     }
-    if next == (I64{0}) -> shared_weak_release(shared)
-    if temporary_weak -> shared_weak_release(shared)
+    if next == (I64{0}) { shared_weak_release(shared) }
+    if temporary_weak { shared_weak_release(shared) }
 }
 
 #Export(c) jet_rt_native_shared_drop: fn(shared: I64) {
-    if shared != (I64{0}) -> shared_count_release(shared, false)
+    if shared != (I64{0}) { shared_count_release(shared, false) }
 }
 
 shared_weak_release: fn(weak: I64) {
@@ -626,13 +626,13 @@ shared_registry_publish: fn(expected: I64, candidate: I64) -> Bool {
 }
 
 #Export(c) jet_rt_shared_owner_pin: fn(owner: I64, out: I64) -> Bool {
-    if !shared_count_retain(owner, true) -> return false
+    if !shared_count_retain(owner, true) { return false }
     sync_store(out, owner)
     true
 }
 
 #Export(c) jet_rt_shared_pin_drop: fn(pin: I64) {
-    if pin != (I64{0}) -> shared_count_release(pin, true)
+    if pin != (I64{0}) { shared_count_release(pin, true) }
 }
 
 shared_alias_next: fn() -> I64 {
@@ -643,7 +643,7 @@ shared_alias_next: fn() -> I64 {
             return I64{0}
         }
         previous: sync_cas(wrapping(shared_registered + I64{8}), next, next + I64{1})
-        if previous == next -> return next
+        if previous == next { return next }
         next = previous
     }
 }
@@ -686,12 +686,12 @@ shared_alias_next: fn() -> I64 {
 // A wait that closed a wait cycle stopped the task: the guard comes back
 // unheld.
 #Export(c) jet_rt_shared_guard_acquire: fn(owner: I64, editable: I64) -> I64 {
-    if !shared_borrow_pin(owner) -> return I64{0}
+    if !shared_borrow_pin(owner) { return I64{0} }
     guard: jet_rt_alloc(I64{40}, I64{8})
     held: shared_acquire_checked(owner, editable != I64{0})
     sync_store(guard, owner)
     sync_store(wrapping(guard + I64{8}), editable)
-    sync_store(wrapping(guard + I64{16}), if held -> I64{1} else -> I64{0})
+    sync_store(wrapping(guard + I64{16}), if held { I64{1} } else { I64{0} })
     sync_store(wrapping(guard + I64{24}), I64{0})
     sync_store(wrapping(guard + I64{32}), I64{1})
     guard
@@ -745,12 +745,12 @@ shared_physical_guard_release: fn(guard: I64, commit: Bool) {
     if editable && commit && sync_load(wrapping(guard + I64{24})) != (I64{0}) {
         revision: sync_load(wrapping(cell + I64{48}))
         exhausted = revision == I64{-1}
-        if !exhausted -> sync_store(wrapping(cell + I64{48}), wrapping(revision + I64{1}))
+        if !exhausted { sync_store(wrapping(cell + I64{48}), wrapping(revision + I64{1})) }
     }
     sync_store(wrapping(guard + I64{24}), I64{0})
     sync_store(wrapping(guard + I64{16}), I64{0})
     shared_release(cell, editable)
-    if exhausted -> shared_revision_stop()
+    if exhausted { shared_revision_stop() }
 }
 
 #Export(c) jet_rt_shared_guard_publish_and_release: fn(guard: I64) {
@@ -774,12 +774,12 @@ shared_physical_guard_release: fn(guard: I64, commit: Bool) {
     editable: sync_load(wrapping(guard + I64{8})) != I64{0}
     mutex: wrapping(cell + I64{8})
     sync_mutex_lock(mutex)
-    if editable -> ^_: sync_add(wrapping(cell + I64{40}), I64{1})
+    if editable { ^_: sync_add(wrapping(cell + I64{40}), I64{1}) }
     ^round: I64{0}
     ^began: I64{0}
     loop {
         if (cancel_flag != I64{0} && sync_load(cancel_flag) != I64{0}) || condition_interrupted() {
-            if editable -> ^_: sync_add(wrapping(cell + I64{40}), I64{-1})
+            if editable { ^_: sync_add(wrapping(cell + I64{40}), I64{-1}) }
             at: perf_samples_lock_release()
             sync_cond_notify_all(wrapping(cell + I64{16}))
             sync_mutex_unlock(mutex)
@@ -787,7 +787,7 @@ shared_physical_guard_release: fn(guard: I64, commit: Bool) {
             if (at != I64{0}) { perf_samples_wake(wrapping(cell + I64{16}), at, I64{-1}) }
             return false
         }
-        available: sync_load(wrapping(cell + I64{32})) == I64{0} && (if editable -> sync_load(wrapping(cell + I64{24})) == I64{0} else -> sync_load(wrapping(cell + I64{40})) == I64{0})
+        available: sync_load(wrapping(cell + I64{32})) == I64{0} && (if editable { sync_load(wrapping(cell + I64{24})) == I64{0} } else { sync_load(wrapping(cell + I64{40})) == I64{0} })
         if available {
             if editable {
                 ^_: sync_add(wrapping(cell + I64{40}), I64{-1})

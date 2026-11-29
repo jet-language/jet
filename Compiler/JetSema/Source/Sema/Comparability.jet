@@ -76,9 +76,9 @@ sema_comparability_sealed_crypto_plan: fn(leaf: String) -> Bool Never! {
 sema_comparability_definition: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, name: String) -> TTypeDef? {
     graph: program.registration_graph
     // Snapshot: a lone program's definitions are its checked types.
-    if graph.mode == .Snapshot -> return sema_serde_type_definition(environment, program, name)
+    if graph.mode == .Snapshot { return sema_serde_type_definition(environment, program, name) }
     resolved: sema_type_graph_lookup_symbol(graph, module_identity, name) ?? return None
-    if sema_resolved_kind(graph, resolved) != SymbolKind.Type -> return None
+    if sema_resolved_kind(graph, resolved) != SymbolKind.Type { return None }
     if program.checked_types.len() > 0 {
         index: sema_scope_checked_type_row(environment, program, resolved.target_module_identity, sema_resolved_name(graph, resolved)) ?? return None
         return Val(program.checked_types[index])
@@ -97,14 +97,14 @@ sema_comparability_implements: fn(environment: SemaScopeEnvironment, program: Se
     // ...) are registered in the trait registry, so the trait check answers by
     // name.
     if ty == .Named(carrier) {
-        if sema_derive_builtin_supports(sema_serde_named_leaf(carrier), trait_name) -> return true
+        if sema_derive_builtin_supports(sema_serde_named_leaf(carrier), trait_name) { return true }
     }
     graph: program.registration_graph
     bound: sema_type_bound_satisfied_at(graph, ty, trait_name, sema_scope_caller_row(environment, graph), environment.generic_params) ?? false
-    if bound -> return true
+    if bound { return true }
     name: sema_type_graph_base_name(ty) ?? return false
     resolved: sema_type_graph_lookup_symbol_at(graph, sema_scope_caller_row(environment, graph), name) ?? return false
-    if sema_resolved_kind(graph, resolved) != SymbolKind.Type -> return false
+    if sema_resolved_kind(graph, resolved) != SymbolKind.Type { return false }
     if sema_scope_checked_type_row(environment, program, resolved.target_module_identity, sema_resolved_name(graph, resolved)) == .Val(checked_row) {
         if sema_serde_has_name(program.checked_types[checked_row].derives, trait_name) {
             return true
@@ -118,7 +118,7 @@ sema_comparability_implements: fn(environment: SemaScopeEnvironment, program: Se
             }
         }
     }
-    if trait_name != "Equatable" -> return false
+    if trait_name != "Equatable" { return false }
     module_index: sema_registration_module_index(graph, resolved.target_module_identity) ?? return false
     row: sema_type_graph_resolved_nominal_row(graph, resolved) ?? return false
     // Matched in place: a pattern on the indexed path copies the whole item.
@@ -146,11 +146,11 @@ sema_comparability_implements: fn(environment: SemaScopeEnvironment, program: Se
 // resolves to no declared item leaves the decision to its registered
 // implementation.
 sema_comparability_auto_blocked: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, item: Item, trait_name: String, visited: ^[[Bool]]) -> Bool Never! {
-    if sema_comparability_generated_block(item, trait_name) -> return false
+    if sema_comparability_generated_block(item, trait_name) { return false }
     if item == {
         .Struct(definition) -> {
             loop field in definition.fields {
-                if field.computed != None -> skip
+                if field.computed != None { skip }
                 if sema_comparability_auto_blocked_type(graph, module_identity, field.ty, trait_name, ^visited) {
                     return true
                 }
@@ -198,7 +198,7 @@ sema_comparability_auto_blocked_type: fn(graph: SemaRegistrationGraph, module_id
         // turn. Equality on one keeps its registered rule
         // (sema_comparability_equatable_arguments).
         .Apply(name, args) -> {
-            if trait_name == "Equatable" -> return false
+            if trait_name == "Equatable" { return false }
             if sema_comparability_auto_blocked_named(graph, module_identity, ty, name, trait_name, ^visited) {
                 return true
             }
@@ -219,17 +219,17 @@ sema_comparability_auto_blocked_named: fn(graph: SemaRegistrationGraph, module_i
     // loads no core.files) answers by the runtime handle a Core declaration
     // of that name registers.
     resolved: sema_type_graph_lookup_symbol(graph, module_identity, name) ?? {
-        if trait_name == "Equatable" -> return sema_comparability_handle_without_eq(name)
+        if trait_name == "Equatable" { return sema_comparability_handle_without_eq(name) }
         return sema_comparability_core_handle_unrendered(graph, module_identity, ty, sema_comparability_core_handle_row(name) ?? return false, trait_name)
     }
-    if sema_resolved_kind(graph, resolved) != SymbolKind.Type -> return false
+    if sema_resolved_kind(graph, resolved) != SymbolKind.Type { return false }
     // A Core type renders through the library's own forms, except a runtime
     // handle registered under its declaration key that has none.
     if trait_name != "Equatable" && module_is_core(resolved.target_module_identity) {
         return sema_comparability_core_declaration_unrendered(graph, module_identity, ty, resolved, trait_name)
     }
     row: sema_type_graph_resolved_nominal_row(graph, resolved) ?? return false
-    if !sema_comparability_first_visit(^visited, row.module_index, row.row) -> return false
+    if !sema_comparability_first_visit(^visited, row.module_index, row.row) { return false }
     // Matched in place: a pattern on the indexed path copies the whole item.
     nominal: graph.modules[row.module_index].nominals[row.row]
     if nominal.source == .SourceAST(field_item) {
@@ -239,7 +239,7 @@ sema_comparability_auto_blocked_named: fn(graph: SemaRegistrationGraph, module_i
                 return sema_comparability_auto_blocked_type(graph, resolved.target_module_identity, definition.target, trait_name, ^visited)
             }
         }
-        if sema_comparability_generated_block(field_item, trait_name) -> return false
+        if sema_comparability_generated_block(field_item, trait_name) { return false }
         if !sema_comparability_auto_selected(sema_type_metadata_auto_derives(field_item, graph.modules[row.module_index].declared_trait_impls), trait_name) {
             // A distinct or unit type renders by its own rule
             // (sema_expression_displayable), not by a derive.
@@ -256,9 +256,9 @@ sema_comparability_auto_blocked_named: fn(graph: SemaRegistrationGraph, module_i
 // Marks nominal `row` of module `module_index` reached (`visited` holds, per
 // module, which of its rows are); false when it already was.
 sema_comparability_first_visit: fn(visited: ^[[Bool]], module_index: Int, row: Int) -> Bool Never! {
-    loop visited.len() <= module_index -> visited.push([Bool]{})
-    loop visited[module_index].len() <= row -> visited[module_index].push(false)
-    if visited[module_index][row] -> return false
+    loop visited.len() <= module_index { visited.push([Bool]{}) }
+    loop visited[module_index].len() <= row { visited[module_index].push(false) }
+    if visited[module_index][row] { return false }
     visited[module_index][row] = true
     true
 }
@@ -266,8 +266,8 @@ sema_comparability_first_visit: fn(visited: ^[[Bool]], module_index: Int, row: I
 // The structural auto-derive selection for `trait_name`, `Equatable`,
 // `Printable` or `Debug` (sema_comparability_auto_blocked).
 sema_comparability_auto_selected: fn(auto: SemaTypeMetadataAutoDerives, trait_name: String) -> Bool Never! {
-    if trait_name == "Printable" -> return auto.printable
-    if trait_name == "Debug" -> return auto.debug
+    if trait_name == "Printable" { return auto.printable }
+    if trait_name == "Debug" { return auto.debug }
     auto.equatable
 }
 
@@ -305,13 +305,13 @@ sema_comparability_handle_without_eq: fn(name: String) -> Bool Never! {
 // (`UIAccessibility`).
 sema_comparability_core_handle_unrendered: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, ty: Type, row: Int, trait_name: String) -> Bool Never! {
     handle: IR_RUNTIME_HANDLES[row]
-    if !ir_handle_laid_opaque(handle, handle.jet_name, handle.jet_name, true) -> return false
+    if !ir_handle_laid_opaque(handle, handle.jet_name, handle.jet_name, true) { return false }
     name: handle.jet_name
     leaf: symbol_key_leaf(name)
     if trait_name == "Debug" {
-        if handle.debug -> return false
+        if handle.debug { return false }
     } else {
-        if handle.display || handle.show -> return false
+        if handle.display || handle.show { return false }
         if sema_type_bound_satisfied(graph, ty, "Display", module_identity) == (Val(true)) {
             return false
         }
@@ -351,7 +351,7 @@ sema_comparability_generated_block: fn(item: Item, trait_name: String) -> Bool N
 
 sema_comparability_generated_in: fn(blocks: [TraitImplBlock], trait_name: String) -> Bool Never! {
     loop block in blocks {
-        if block.trait_name == trait_name && block.compiler_generated -> return true
+        if block.trait_name == trait_name && block.compiler_generated { return true }
     }
     false
 }
@@ -374,11 +374,11 @@ sema_comparability_native_ordering: fn(environment: SemaScopeEnvironment, progra
         }
         .Named(name) -> {
             leaf: sema_serde_named_leaf(name)
-            if leaf == "U8" || leaf == "Ordering" -> return true
+            if leaf == "U8" || leaf == "Ordering" { return true }
             definition: sema_comparability_definition(environment, program, module_identity, name) ?? return false
-            if definition.generic_params.len() > 0 -> return false
+            if definition.generic_params.len() > 0 { return false }
             loop alias in aliases {
-                if alias == definition.key -> return false
+                if alias == definition.key { return false }
             }
             if definition.kind == {
                 .Alias(target) -> {
@@ -396,7 +396,7 @@ sema_comparability_native_ordering: fn(environment: SemaScopeEnvironment, progra
 
 // The structural ordering rule without registered implementations.
 sema_comparability_structural: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, ty: Type, query: ^SemaComparabilityQuery) -> Bool Never! {
-    if sema_call_reflection_secret_bearing(ty) -> return false
+    if sema_call_reflection_secret_bearing(ty) { return false }
     if ty == {
         .Int | .Bool | .Float | .String | .Char | .IntN(_, _) | .Float32 -> true
         .Option(inner) | .List(inner) | .FixedList(inner, _) | .Tagged(_, inner) -> {
@@ -425,8 +425,8 @@ sema_comparability_structural: fn(environment: SemaScopeEnvironment, program: Se
         }
         .Apply(name, args) -> {
             leaf: sema_serde_named_leaf(name)
-            if leaf == "KeyRef" -> return true
-            if sema_comparability_sealed_crypto_plan(leaf) -> return false
+            if leaf == "KeyRef" { return true }
+            if sema_comparability_sealed_crypto_plan(leaf) { return false }
             loop arg in args {
                 if !sema_comparability_structural(environment, program, module_identity, arg, ^query) {
                     return false
@@ -443,8 +443,8 @@ sema_comparability_structural: fn(environment: SemaScopeEnvironment, program: Se
 // makes the walk coinductive and linear.
 sema_comparability_named_fields: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, name: String, query: ^SemaComparabilityQuery) -> Bool Never! {
     definition: sema_comparability_definition(environment, program, module_identity, name) ?? return false
-    if !sema_comparability_ordering_selected(program, module_identity, name) -> return false
-    if query.visited.get(definition.key) != None -> return true
+    if !sema_comparability_ordering_selected(program, module_identity, name) { return false }
+    if query.visited.get(definition.key) != None { return true }
     query.visited[definition.key] = true
     sema_comparability_definition_incomparable_field(environment, program, definition, ^query) == None
 }
@@ -456,7 +456,7 @@ sema_comparability_named_fields: fn(environment: SemaScopeEnvironment, program: 
 sema_comparability_ordering_selected: fn(program: SemaProgramTables, module_identity: ModuleID, name: String) -> Bool Never! {
     graph: program.registration_graph
     resolved: sema_type_graph_lookup_symbol(graph, module_identity, name) ?? return true
-    if sema_resolved_kind(graph, resolved) != SymbolKind.Type -> return true
+    if sema_resolved_kind(graph, resolved) != SymbolKind.Type { return true }
     row: sema_type_graph_resolved_nominal_row(graph, resolved) ?? return true
     // Matched in place: a pattern on the indexed path copies the whole item.
     nominal: graph.modules[row.module_index].nominals[row.row]
@@ -511,13 +511,13 @@ sema_comparability_incomparable_field: fn(check: SemaBodyCheck, module_identity:
     if ty == {
         .Named(name) -> {
             definition: sema_comparability_definition(check.environment.*, check.program.*, module_identity, name) ?? return None
-            if query.visited.get(definition.key) == None -> query.visited[definition.key] = true
+            if query.visited.get(definition.key) == None { query.visited[definition.key] = true }
             sema_comparability_definition_incomparable_field(check.environment.*, check.program.*, definition, ^query)
         }
         .Option(inner) -> sema_comparability_incomparable_field(check, module_identity, inner, ^query)
         .Result(ok, err) -> {
             found: sema_comparability_incomparable_field(check, module_identity, ok, ^query)
-            if found != None -> return found
+            if found != None { return found }
             sema_comparability_incomparable_field(check, module_identity, err, ^query)
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
@@ -539,7 +539,7 @@ sema_incomparable_field: fn(check: SemaBodyCheck, ty: Type) -> String? {
 // A registered `Comparable` implementation, bound, or derive, else the
 // structural rule.
 sema_type_comparable: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, ty: Type) -> Bool Never! {
-    if sema_comparability_implements(environment, program, ty, "Comparable") -> return true
+    if sema_comparability_implements(environment, program, ty, "Comparable") { return true }
     sema_types_comparable(environment, program, ty)
 }
 
@@ -556,11 +556,11 @@ sema_comparability_stored_parameter: fn(item: Item, name: String) -> Bool Never!
             loop variant in definition.variants {
                 if variant.payload == {
                     .Single(ty, _) -> {
-                        if sema_serde_mentions_parameter(ty, name) -> return true
+                        if sema_serde_mentions_parameter(ty, name) { return true }
                     }
                     .Named(fields) -> {
                         loop field in fields {
-                            if sema_serde_mentions_parameter(field.ty, name) -> return true
+                            if sema_serde_mentions_parameter(field.ty, name) { return true }
                         }
                     }
                     .Unit -> {}
@@ -585,7 +585,7 @@ sema_comparability_equatable_arguments: fn(environment: SemaScopeEnvironment, pr
             nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
             if nominal.source == .SourceAST(item) {
                 if item == .Struct(_) || item == .Enum(_) {
-                    if nominal.generic_params.len() != args.len() -> return false
+                    if nominal.generic_params.len() != args.len() { return false }
                     loop (index, parameter) in nominal.generic_params {
                         if sema_comparability_stored_parameter(item, parameter.name) && !sema_type_equatable(environment, program, args[index]) {
                             return false
@@ -597,7 +597,7 @@ sema_comparability_equatable_arguments: fn(environment: SemaScopeEnvironment, pr
         }
     }
     loop arg in args {
-        if !sema_type_equatable(environment, program, arg) -> return false
+        if !sema_type_equatable(environment, program, arg) { return false }
     }
     true
 }
@@ -605,7 +605,7 @@ sema_comparability_equatable_arguments: fn(environment: SemaScopeEnvironment, pr
 // Value equality is structural over the built-in shapes and registered
 // (`Equatable`) for nominals.
 sema_type_equatable: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, ty: Type) -> Bool Never! {
-    if sema_call_reflection_secret_bearing(ty) -> return false
+    if sema_call_reflection_secret_bearing(ty) { return false }
     if ty == {
         .Int | .Bool | .Float | .String | .Char | .IntN(_, _) | .Float32 -> true
         .Option(inner) | .List(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) | .InlineRange(inner, _, _) -> sema_type_equatable(environment, program, inner)
@@ -616,7 +616,7 @@ sema_type_equatable: fn(environment: SemaScopeEnvironment, program: SemaProgramT
                 return true
             }
             // Compiler fact enums compare by variant; codegen folds the test.
-            if sema_fact_enum_menu(ty, environment, program) != None -> return true
+            if sema_fact_enum_menu(ty, environment, program) != None { return true }
             if sema_comparability_bare_core_enum(environment, program, name) == .Val(equatable) {
                 return equatable
             }
@@ -624,23 +624,23 @@ sema_type_equatable: fn(environment: SemaScopeEnvironment, program: SemaProgramT
         }
         .Apply(name, args) -> {
             leaf: sema_serde_named_leaf(name)
-            if leaf == "KeyRef" -> return true
+            if leaf == "KeyRef" { return true }
             // An `ID<T>` is a plain index and generation that
             // never touches `T`, so ids compare whatever `T` is.
-            if leaf == "ID" -> return true
-            if sema_comparability_sealed_crypto_plan(leaf) -> return false
-            if !sema_comparability_implements(environment, program, ty, "Equatable") -> return false
+            if leaf == "ID" { return true }
+            if sema_comparability_sealed_crypto_plan(leaf) { return false }
+            if !sema_comparability_implements(environment, program, ty, "Equatable") { return false }
             sema_comparability_equatable_arguments(environment, program, ty, args)
         }
         .Tuple(fields) -> {
             loop field in fields {
-                if !sema_type_equatable(environment, program, field.ty) -> return false
+                if !sema_type_equatable(environment, program, field.ty) { return false }
             }
             true
         }
         .Union(members) -> {
             loop member in members {
-                if !sema_type_equatable(environment, program, member) -> return false
+                if !sema_type_equatable(environment, program, member) { return false }
             }
             true
         }
@@ -657,13 +657,13 @@ sema_comparability_bare_core_enum: fn(environment: SemaScopeEnvironment, program
     cases: core_enum_cases(leaf) ?? core_enum_payload_variants(leaf) ?? return None
     graph: program.registration_graph
     if sema_type_resolve_nominal_row(graph, Type.Named{name: name}, environment.module_identity) == .Val(row) {
-        if !graph.modules[row.module_index].nominals[row.row].compiler_owned -> return None
+        if !graph.modules[row.module_index].nominals[row.row].compiler_owned { return None }
     }
     loop case_name in cases {
         payload: core_enum_variant_payload(leaf, case_name) ?? return Val(false)
         loop ty in payload {
-            if ty == .Named(inner) && sema_serde_named_leaf(inner) == leaf -> skip
-            if !sema_type_equatable(environment, program, ty) -> return Val(false)
+            if ty == .Named(inner) && sema_serde_named_leaf(inner) == leaf { skip }
+            if !sema_type_equatable(environment, program, ty) { return Val(false) }
         }
     }
     Val(true)
@@ -683,7 +683,7 @@ sema_comparability_check_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Spa
     rejected: SemaComparabilityBinary{handled: true, value: None}
     equality: op == BinOp.Eq || op == BinOp.Ne
     ordering: op == BinOp.Compare || op == BinOp.Lt || op == BinOp.Gt || op == BinOp.Le || op == BinOp.Ge
-    if !equality && !ordering -> return skipped
+    if !equality && !ordering { return skipped }
     // A declared type names a nominal by its canonical `module.Name` while a
     // literal keeps the written `Name`; the operands compare by the identity
     // both spellings resolve to.
@@ -693,7 +693,7 @@ sema_comparability_check_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Spa
     shown: type_name(lhs.ty)
     label: "`{sema_expr_binary_name(op)}`"
     if equality {
-        if lhs.ty == Type.Bool || lhs.ty == Type.String || lhs.ty == Type.Char -> return skipped
+        if lhs.ty == Type.Bool || lhs.ty == Type.String || lhs.ty == Type.Char { return skipped }
         if !sema_type_equatable(check.environment.*, check.program.*, lhs.ty) {
             field: sema_incomparable_field(check, lhs.ty)
             field_name: field ?? ""
@@ -716,7 +716,7 @@ sema_comparability_check_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Spa
         check.diagnostics.push(sema_error("E0109", span, "{label} can't compare or combine {shown} and {type_name(rhs.ty)}", "{label} is not defined for {shown}", "use an operation supported by {shown}, or call a named method"))
         return rejected
     }
-    result_ty: if op == BinOp.Compare -> Type.Named{name: "Ordering"} else -> Type.Bool
+    result_ty: if op == BinOp.Compare { Type.Named{name: "Ordering"} } else { Type.Bool }
     SemaComparabilityBinary{handled: true, value: Val(sema_tree_node(result_ty, TExprKind.Binary{op: op, overflow: false, line: line, lhs: lhs, rhs: rhs}, span))}
 }
 
@@ -801,9 +801,9 @@ sema_comparability_map_key: fn(environment: SemaScopeEnvironment, program: SemaP
             true
         }
         .Named(name) -> {
-            if sema_serde_named_leaf(name) == "U8" -> return true
+            if sema_serde_named_leaf(name) == "U8" { return true }
             definition: sema_comparability_definition(environment, program, module_identity, name) ?? return false
-            if query.visited.get(definition.key) == .Val(answer) -> return answer
+            if query.visited.get(definition.key) == .Val(answer) { return answer }
             query.visited[definition.key] = false
             eligible: sema_comparability_definition_map_key(environment, program, definition, ^query)
             query.visited[definition.key] = eligible
@@ -819,7 +819,7 @@ sema_comparability_definition_map_key: fn(environment: SemaScopeEnvironment, pro
     if sema_comparability_key_type(program, definition) == .Val(key) {
         return sema_comparability_map_key(environment, program, definition.module_identity, key, ^query)
     }
-    if sema_comparability_written_order(program, definition) != None -> return false
+    if sema_comparability_written_order(program, definition) != None { return false }
     if definition.kind == {
         .Struct(fields, _) -> {
             loop field in fields {
@@ -863,7 +863,7 @@ sema_comparability_nominal_key: fn(graph: SemaRegistrationGraph, nominal: SemaRe
                 skip
             }
             target_matches: sema_type_graph_impl_matches_nominal(graph, graph.modules[module_index].impls[impl_index], nominal) ?? skip
-            if !target_matches -> skip
+            if !target_matches { skip }
             loop associated in graph.modules[module_index].impls[impl_index].declaration.assoc_type_impls {
                 if associated.name == "Key" {
                     return Val(sema_type_resolve_declared(graph, associated.ty, graph.modules[module_index].impls[impl_index].source_module_identity))
@@ -873,7 +873,7 @@ sema_comparability_nominal_key: fn(graph: SemaRegistrationGraph, nominal: SemaRe
     }
     if nominal.source == .SourceAST(item) {
         loop block in sema_registration_item_trait_blocks(item) {
-            if block.trait_name != "KeyBy" -> skip
+            if block.trait_name != "KeyBy" { skip }
             loop associated in block.assoc_type_impls {
                 if associated.name == "Key" {
                     return Val(sema_type_resolve_declared(graph, associated.ty, nominal.symbol.module_identity))
@@ -915,9 +915,9 @@ sema_comparability_nominal_written_order: fn(graph: SemaRegistrationGraph, row: 
                 skip
             }
             written: graph.modules[module_index].impls[impl_index].declaration.trait_name ?? skip
-            if written == "KeyBy" || !owned_trait_implies("KeyBy", written) -> skip
+            if written == "KeyBy" || !owned_trait_implies("KeyBy", written) { skip }
             target_matches: sema_type_graph_impl_matches_nominal(graph, graph.modules[module_index].impls[impl_index], nominal) ?? skip
-            if !target_matches -> skip
+            if !target_matches { skip }
             return Val(SemaWrittenOrder{trait_name: sema_comparability_order_trait(written), module_index: module_index, row: row, impl_index: Val(impl_index), span: Val(graph.modules[module_index].impls[impl_index].declaration.span)})
         }
     }
@@ -936,9 +936,9 @@ sema_comparability_nominal_written_order: fn(graph: SemaRegistrationGraph, row: 
 // forwarded Equatable and Comparable are: every method in it is generated, so
 // it is no rule the type wrote.
 sema_comparability_impl_generated: fn(declaration: ImplDef) -> Bool Never! {
-    if declaration.methods.len() == 0 -> return false
+    if declaration.methods.len() == 0 { return false }
     loop method in declaration.methods {
-        if !method.compiler_generated -> return false
+        if !method.compiler_generated { return false }
     }
     true
 }
@@ -946,7 +946,7 @@ sema_comparability_impl_generated: fn(declaration: ImplDef) -> Bool Never! {
 // The written order trait `written` names: Comparable, or Equatable, the
 // traits KeyBy derives.
 sema_comparability_order_trait: fn(written: String) -> String Never! {
-    if written == "Comparable" -> "Comparable" else -> "Equatable"
+    if written == "Comparable" { "Comparable" } else { "Equatable" }
 }
 
 // E0502 for a Map key type `key` that isn't key-eligible. A type that writes
@@ -972,7 +972,7 @@ sema_key_by_migrated: fn(error: ^^Diagnostic, program: SemaProgramTables, writte
 sema_comparability_written_order_of: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, ty: Type) -> SemaWrittenOrder? Never! {
     if ty == .Named(name) {
         definition: sema_comparability_definition(environment, program, environment.module_identity, name) ?? return None
-        if sema_comparability_key_type(program, definition) != None -> return None
+        if sema_comparability_key_type(program, definition) != None { return None }
         return sema_comparability_written_order(program, definition)
     }
     None
@@ -1009,9 +1009,9 @@ sema_comparability_hashable: fn(environment: SemaScopeEnvironment, program: Sema
             true
         }
         .Named(name) -> {
-            if sema_serde_named_leaf(name) == "U8" -> return true
+            if sema_serde_named_leaf(name) == "U8" { return true }
             definition: sema_comparability_definition(environment, program, module_identity, name) ?? return false
-            if query.visited.get(definition.key) == .Val(answer) -> return answer
+            if query.visited.get(definition.key) == .Val(answer) { return answer }
             query.visited[definition.key] = false
             eligible: sema_comparability_definition_hashable(environment, program, definition, ty, [SemaInferenceBinding]{}, ^query)
             query.visited[definition.key] = eligible
@@ -1019,16 +1019,16 @@ sema_comparability_hashable: fn(environment: SemaScopeEnvironment, program: Sema
         }
         .Apply(name, args) -> {
             leaf: sema_serde_named_leaf(name)
-            if leaf == "ID" -> return sema_type_equatable(environment, program, ty)
+            if leaf == "ID" { return sema_type_equatable(environment, program, ty) }
             if leaf == "Task" || leaf == "Sender" || leaf == "Receiver" || leaf == "SharedGuard" || leaf == "Slots" || leaf == "Set" {
                 return false
             }
             definition: sema_comparability_definition(environment, program, module_identity, name) ?? return false
-            if definition.generic_params.len() != args.len() -> return false
+            if definition.generic_params.len() != args.len() { return false }
             key: "<{type_name(ty)}>"
-            if query.visited.get(key) == .Val(answer) -> return answer
+            if query.visited.get(key) == .Val(answer) { return answer }
             query.visited[key] = false
-            bindings: loop (index, param) in definition.generic_params -> SemaInferenceBinding{name: param.name, ty: args[index], source: "hashable owner"}
+            bindings: [loop (index, param) in definition.generic_params { SemaInferenceBinding{name: param.name, ty: args[index], source: "hashable owner"} }]
             eligible: sema_comparability_definition_hashable(environment, program, definition, ty, bindings, ^query)
             query.visited[key] = eligible
             eligible
@@ -1042,15 +1042,15 @@ sema_comparability_definition_hashable: fn(environment: SemaScopeEnvironment, pr
     if sema_comparability_key_type(program, definition) == .Val(key) {
         return sema_comparability_hashable(environment, program, owner, key, ^query)
     }
-    if sema_comparability_written_order(program, definition) != None -> return false
+    if sema_comparability_written_order(program, definition) != None { return false }
     if definition.kind == {
         .Distinct(base, _) -> sema_type_equatable(environment, program, ty) && sema_comparability_hashable(environment, program, owner, sema_inference_substitute_type_bindings(base, bindings), ^query)
         .Alias(target) -> {
-            if bindings.len() == 0 && definition.generic_params.len() > 0 -> return false
+            if bindings.len() == 0 && definition.generic_params.len() > 0 { return false }
             sema_comparability_hashable(environment, program, owner, sema_inference_substitute_type_bindings(target, bindings), ^query)
         }
         .Struct(fields, _) -> {
-            if !sema_type_equatable(environment, program, ty) -> return false
+            if !sema_type_equatable(environment, program, ty) { return false }
             loop field in fields {
                 if !sema_comparability_hashable(environment, program, owner, sema_inference_substitute_type_bindings(field.ty, bindings), ^query) {
                     return false
@@ -1059,7 +1059,7 @@ sema_comparability_definition_hashable: fn(environment: SemaScopeEnvironment, pr
             true
         }
         .Enum(variants, _) -> {
-            if !sema_type_equatable(environment, program, ty) -> return false
+            if !sema_type_equatable(environment, program, ty) { return false }
             loop variant in variants {
                 if variant.payload == {
                     .Unit -> {}

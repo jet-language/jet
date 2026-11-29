@@ -52,7 +52,7 @@ store_journal_refuse_partial: fn(roots: HangarRoots) -> Bool StoreError! {
     entries: if files.list_dir(store_journal_dir(roots)) == {
         .Ok(entries) -> entries
         .Err(error) -> {
-            if StoreError.IO(error).is_not_found() -> return Ok(false)
+            if StoreError.IO(error).is_not_found() { return Ok(false) }
             return Err(StoreError.IO(error))
         }
     }
@@ -67,7 +67,7 @@ store_journal_refuse_partial: fn(roots: HangarRoots) -> Bool StoreError! {
 // Validate committed closure state without locking, replaying, compacting,
 // or repairing its package projection.
 store_closure_graph_read_only: fn(verification: StoreVerification, roots: HangarRoots) -> ClosureGraph StoreError! {
-    if !store_journal_refuse_partial(roots)! -> return Ok(ClosureGraph.empty())
+    if !store_journal_refuse_partial(roots)! { return Ok(ClosureGraph.empty()) }
     store_load_graph_mode(verification, roots, true)!
 }
 
@@ -75,7 +75,7 @@ store_closure_graph_read_only: fn(verification: StoreVerification, roots: Hangar
 // Store proofs may be unavailable, but an explanation must never repair the
 // projection merely to describe that loss.
 store_closure_graph_structure_read_only: fn(verification: StoreVerification, roots: HangarRoots) -> ClosureGraph StoreError! {
-    if !store_journal_refuse_partial(roots)! -> return Ok(ClosureGraph.empty())
+    if !store_journal_refuse_partial(roots)! { return Ok(ClosureGraph.empty()) }
     store_load_graph_structure_mode(verification, roots, true)!
 }
 
@@ -112,7 +112,7 @@ store_load_graph_mode_with_proofs: fn(verification: StoreVerification, roots: Ha
     entries: files.list_dir(journal) !! return Ok(ClosureGraph.empty())
     ^paths: [String]{}
     loop entry in entries {
-        if !entry.name.ends_with(STORE_JOURNAL_TXN_SUFFIX) -> skip
+        if !entry.name.ends_with(STORE_JOURNAL_TXN_SUFFIX) { skip }
         if paths.len() >= STORE_MAX_CLOSURE_TRANSACTIONS {
             return Err(StoreError.InvalidData("closure journal exceeds {STORE_MAX_CLOSURE_TRANSACTIONS} transactions"))
         }
@@ -145,17 +145,17 @@ store_apply_entry: fn(graph: ^ClosureGraph, entry: ClosureJournalEntry) StoreErr
     if entry.kind != ClosureJournalKind.Snapshot {
         ^new_objects: 0
         loop object in entry.objects {
-            if !graph.objects.has_key(object.digest) -> new_objects += 1
+            if !graph.objects.has_key(object.digest) { new_objects += 1 }
         }
         if graph.objects.len() + new_objects > STORE_MAX_CLOSURE_OBJECTS {
             return Err(StoreError.Other("closure graph exceeds {STORE_MAX_CLOSURE_OBJECTS} objects"))
         }
         ^deleted_count: 0
         loop id in entry.deleted_records {
-            if graph.records.has_key(id) -> deleted_count += 1
+            if graph.records.has_key(id) { deleted_count += 1 }
         }
         ^record_count: graph.records.len() - deleted_count
-        if record_count < 0 -> record_count = 0
+        if record_count < 0 { record_count = 0 }
         loop record in entry.records {
             if !graph.records.has_key(record.id) || entry.deleted_records.contains(record.id) {
                 record_count += 1
@@ -168,7 +168,7 @@ store_apply_entry: fn(graph: ^ClosureGraph, entry: ClosureJournalEntry) StoreErr
             return Err(StoreError.Other("closure graph exceeds {STORE_MAX_CLOSURE_DELETIONS} deleted records"))
         }
     }
-    if entry.kind == ClosureJournalKind.Snapshot -> graph = ClosureGraph.empty()
+    if entry.kind == ClosureJournalKind.Snapshot { graph = ClosureGraph.empty() }
     ^deleted: graph.deleted_records.copy()
     loop id in entry.deleted_records {
         graph.records.remove(id).drop("a tombstone may name an already removed record")
@@ -186,12 +186,12 @@ store_apply_entry: fn(graph: ^ClosureGraph, entry: ClosureJournalEntry) StoreErr
         }
     }
     ^actions: [String:CanonicalActionRecord]{}
-    loop record in graph.sorted_records() -> store_merge_action_record(^actions, record)!
+    loop record in graph.sorted_records() { store_merge_action_record(^actions, record)! }
     loop record in entry.records {
         store_merge_action_record(^actions, record)!
         ^remaining: [String]{}
         loop id in graph.deleted_records {
-            if id != record.id -> remaining.push(id.copy())
+            if id != record.id { remaining.push(id.copy()) }
         }
         graph.deleted_records = remaining
         graph.records[record.id] = record
@@ -363,7 +363,7 @@ store_validate_record_store_proof: fn(verification: StoreVerification, roots: Ha
 
 // One normal path component with no separator.
 store_valid_output_name: fn(name: String) -> Bool Never! {
-    if name.contains("/") || name.contains("\\") -> return false
+    if name.contains("/") || name.contains("\\") { return false }
     name != "" && name != "." && name != ".."
 }
 
@@ -399,7 +399,7 @@ store_canonical_action_projection: fn(record: ClosureRecord) -> CanonicalActionR
 store_nix_action_outputs: fn(producer: ProducerRecord, record: ClosureRecord) -> [String:String] Never! {
     ^outputs: [String:String]{}
     loop key in store_sorted_keys(producer.facts) {
-        if !key.starts_with("nix.output.") -> skip
+        if !key.starts_with("nix.output.") { skip }
         name: key.removeprefix("nix.output.")
         digest: record.outputs.get(name) ?? skip
         outputs[name] = digest
@@ -450,9 +450,9 @@ store_validates_complete_closure: fn(verification: StoreVerification, roots: Han
             if output == local {
                 return store_rehashes_as_recorded(verification, roots, meta, record)
             }
-            if !store_path_starts_with(output, "/nix/store") -> return false
+            if !store_path_starts_with(output, "/nix/store") { return false }
             root: files.join(files.join(roots.hangar_dir(), record.id), STORE_NIX_GC_ROOT)
-            if !files.exists(root) -> return false
+            if !files.exists(root) { return false }
             rooted: files.canonicalize(root) !! ""
             resolved: files.canonicalize(output) !! ""
             rooted == resolved
@@ -510,12 +510,12 @@ store_compact_if_needed: fn(verification: StoreVerification, roots: HangarRoots)
     }
     graph: store_load_graph_structure_mode(verification, roots, false)!
     ^objects: [ClosureObject]{}
-    loop digest in store_sorted_object_keys(graph.objects) -> objects.push(graph.objects[digest])
+    loop digest in store_sorted_object_keys(graph.objects) { objects.push(graph.objects[digest]) }
     snapshot: ClosureJournalEntry{kind: ClosureJournalKind.Snapshot, objects: objects, records: graph.sorted_records(), deleted_records: graph.deleted_records}
     sequence: store_journal_next_sequence(journal)!
     _: store_journal_write_entry(journal, sequence, snapshot)!
     paths.sort()
-    loop path in paths -> files.remove(path)!
+    loop path in paths { files.remove(path)! }
     store_sync_store_directory(journal)!
 }
 
@@ -534,7 +534,7 @@ store_journal_write_entry: fn(journal: String, sequence: Int, entry: ClosureJour
 
 store_journal_pad_sequence: fn(sequence: Int) -> String Never! {
     ^text: "{sequence}"
-    loop text.len() < 20 -> text = "0{text}"
+    loop text.len() < 20 { text = "0{text}" }
     text
 }
 
@@ -544,7 +544,7 @@ store_materialize_package_record: fn(roots: HangarRoots, record: ClosureRecord) 
     path: files.join(dir, "meta.json")
     if files.read(path) == {
         .Ok(current) -> {
-            if current == record.package_meta -> return Ok(false)
+            if current == record.package_meta { return Ok(false) }
         }
         .Err(_) -> {}
     }
@@ -559,7 +559,7 @@ store_materialize_package_record: fn(roots: HangarRoots, record: ClosureRecord) 
 store_remove_package_record: fn(roots: HangarRoots, id: String) -> Bool StoreError! {
     dir: files.join(roots.hangar_dir(), id)
     path: files.join(dir, "meta.json")
-    if !files.exists(path) -> return Ok(false)
+    if !files.exists(path) { return Ok(false) }
     files.remove(path)!
     store_sync_store_directory(dir)!
     Ok(true)
@@ -574,7 +574,7 @@ store_render_journal_entry: fn(entry: ClosureJournalEntry) -> String Never! {
     ^objects: entry.objects.copy()
     objects.sort_by(fn(object) { object.digest })
     loop object in objects {
-        external: if object.external -> "1" else -> "0"
+        external: if object.external { "1" } else { "0" }
         out = "{out}object\t{store_hex_text(object.digest)}\t{store_hex_text(object.path)}\t{external}\n"
     }
     ^records: entry.records.copy()
@@ -591,16 +591,16 @@ store_render_journal_entry: fn(entry: ClosureJournalEntry) -> String Never! {
     }
     ^deleted: entry.deleted_records.copy()
     deleted.sort()
-    loop id in deleted -> out = "{out}delete\t{store_hex_text(id)}\n"
+    loop id in deleted { out = "{out}delete\t{store_hex_text(id)}\n" }
     out
 }
 
 store_parse_journal_entry: fn(raw: String) -> ClosureJournalEntry StoreError! {
     halves: store_text_split_last(raw, "checksum\t") ?? return Err(StoreError.Other("missing checksum"))
     body: halves.before
-    if !halves.after.ends_with("\n") -> return Err(StoreError.Other("truncated checksum frame"))
+    if !halves.after.ends_with("\n") { return Err(StoreError.Other("truncated checksum frame")) }
     checksum: pkg_bytes_text(halves.after.bytes(), 0, halves.after.bytes().len() - 1)
-    if !store_is_lower_hex(checksum, 64) -> return Err(StoreError.Other("invalid checksum frame"))
+    if !store_is_lower_hex(checksum, 64) { return Err(StoreError.Other("invalid checksum frame")) }
     if store_sha256_hex(body.bytes()) != checksum {
         return Err(StoreError.Other("checksum mismatch"))
     }
@@ -608,7 +608,7 @@ store_parse_journal_entry: fn(raw: String) -> ClosureJournalEntry StoreError! {
     if lines.len() == 0 || lines[0] != STORE_JOURNAL_HEADER {
         return Err(StoreError.Other("unsupported journal version"))
     }
-    if lines.len() < 2 -> return Err(StoreError.Other("missing journal kind"))
+    if lines.len() < 2 { return Err(StoreError.Other("missing journal kind")) }
     kind: store_journal_kind(lines[1]) ?? return Err(StoreError.Other("missing journal kind"))
     ^objects: [ClosureObject]{}
     ^records: [String:ClosureRecord]{}
@@ -634,8 +634,8 @@ store_parse_journal_entry: fn(raw: String) -> ClosureJournalEntry StoreError! {
                 }
                 primary: store_journal_unhex(fields[2])!
                 action_key: store_journal_unhex(fields[3])!
-                producer_record: if fields.len() == 6 -> store_journal_unhex(fields[4])! else -> ""
-                package_meta: if fields.len() == 6 -> store_journal_unhex(fields[5])! else -> ""
+                producer_record: if fields.len() == 6 { store_journal_unhex(fields[4])! } else { "" }
+                package_meta: if fields.len() == 6 { store_journal_unhex(fields[5])! } else { "" }
                 records[id] = ClosureRecord{id: id, primary: primary, action_key: action_key, outputs: [String:String]{}, references: [String]{}, producer_record: producer_record, package_meta: package_meta}
             }
             field_kind == "output" && fields.len() == 4 -> {
@@ -668,7 +668,7 @@ store_parse_journal_entry: fn(raw: String) -> ClosureJournalEntry StoreError! {
     ^ordered: [ClosureRecord]{}
     ^ids: records.keys().to_list()
     ids.sort()
-    loop id in ids -> ordered.push(records[id])
+    loop id in ids { ordered.push(records[id]) }
     Ok(ClosureJournalEntry{kind: kind, objects: objects, records: ordered, deleted_records: deleted_records})
 }
 
@@ -686,9 +686,9 @@ store_journal_next_sequence: fn(journal: String) -> Int StoreError! {
     ^highest: 0
     loop path in store_journal_transaction_paths(journal)! {
         name: files.basename(path)
-        if name.bytes().len() < 20 -> skip
+        if name.bytes().len() < 20 { skip }
         sequence: store_parse_decimal(pkg_bytes_text(name.bytes(), 0, 20)) ?? skip
-        if sequence > highest -> highest = sequence
+        if sequence > highest { highest = sequence }
     }
     Ok(highest + 1)
 }
@@ -697,7 +697,7 @@ store_journal_transaction_paths: fn(journal: String) -> [String] StoreError! {
     entries: files.list_dir(journal) !! return Ok([String]{})
     ^paths: [String]{}
     loop entry in entries {
-        if !entry.name.ends_with(STORE_JOURNAL_TXN_SUFFIX) -> skip
+        if !entry.name.ends_with(STORE_JOURNAL_TXN_SUFFIX) { skip }
         if paths.len() >= STORE_MAX_CLOSURE_TRANSACTIONS {
             return Err(StoreError.InvalidData("closure journal exceeds {STORE_MAX_CLOSURE_TRANSACTIONS} transactions"))
         }
@@ -735,6 +735,6 @@ store_journal_ensure_directory_durable: fn(path: String) StoreError! {
 
 // Whether `value` is `sha256-` and 64 lowercase hex digits.
 store_valid_receipt_digest: fn(value: String) -> Bool Never! {
-    if !value.starts_with("sha256-") -> return false
+    if !value.starts_with("sha256-") { return false }
     store_is_lower_hex(value.removeprefix("sha256-"), 64)
 }

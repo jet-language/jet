@@ -219,14 +219,14 @@ native_image_read: fn(elf: [U8]) -> NativeImage? Never! { native_image_read_apar
 // is routines, never a Jet frame, a breakpoint's place, a step's stop or
 // the program's entry.
 native_image_read_apart: fn(elf: [U8], dwarf: [U8]) -> NativeImage? Never! {
-    lines: if native_elf_header(elf, ".debug_jetline") != None -> elf else -> dwarf
+    lines: if native_elf_header(elf, ".debug_jetline") != None { elf } else { dwarf }
     table: native_elf_section(lines, ".debug_jetline") ?? return None
     ^image: NativeImage{lines: x64_jetline_program(x64_jetline_parse(table)), functions: [NativeFunction]{}, types: [Int:NativeType]{}, members: [[NativeMember]]{}, enumerators: [[NativeEnumerator]]{}, variants: [NativeVariants]{}, loclists: native_elf_section(dwarf, ".debug_loclists") ?? [U8]{}, abstracts: [Int:NativeAbstract]{}, allocs: [Int:Int]{}, frames: native_frames_read(elf), addresses: native_elf_section(dwarf, ".debug_addr") ?? [U8]{}}
-    sources: if native_elf_header(elf, ".debug_jetsource") != None -> elf else -> dwarf
+    sources: if native_elf_header(elf, ".debug_jetsource") != None { elf } else { dwarf }
     if native_elf_section(sources, ".debug_jetsource") == .Val(record) {
         // A record that doesn't parse is none.
         listed: x64_dwarf_sources_parse(record) ?? [X64DebugSource]{}
-        loop source in listed -> image.sources[source.path] = source.digest
+        loop source in listed { image.sources[source.path] = source.digest }
     }
     info: native_elf_section(dwarf, ".debug_info") ?? return Val(image)
     abbrev: native_elf_section(dwarf, ".debug_abbrev") ?? return Val(image)
@@ -237,7 +237,7 @@ native_image_read_apart: fn(elf: [U8], dwarf: [U8]) -> NativeImage? Never! {
     loop at + 12 <= info.len() {
         length: link_debug_le(info, at, 4)
         end: at + 4 + length
-        if length < 8 || end > info.len() -> break
+        if length < 8 || end > info.len() { break }
         native_image_unit(^image, info, abbrev, ranges, line_table, at, end)
         at = end
     }
@@ -280,12 +280,12 @@ native_image_of_types: fn(debug_value: X64ModuleDebug) -> NativeImage Never! {
                 made.tag = NATIVE_TAG_ENUM
                 made.encoding = X64DebugEncoding.Signed
                 made.group = image.enumerators.len()
-                image.enumerators.push(loop enumerator in enumerators -> NativeEnumerator{name: enumerator.name, value: enumerator.value})
+                image.enumerators.push([loop enumerator in enumerators { NativeEnumerator{name: enumerator.name, value: enumerator.value} }])
             }
             .Variants(discriminant, variants) -> {
                 made.group = native_image_members(^image, [X64DebugMember]{discriminant})
                 made.variants = image.variants.len()
-                arms: loop variant in variants -> NativeVariant{value: variant.value, member: NativeMember{name: variant.member.name, offset: variant.member.offset, ty: variant.member.ty, die: -1}}
+                arms: [loop variant in variants { NativeVariant{value: variant.value, member: NativeMember{name: variant.member.name, offset: variant.member.offset, ty: variant.member.ty, die: -1}} }]
                 image.variants.push(NativeVariants{discriminant: image.members[made.group][0], arms: arms})
             }
             .Opaque -> {}
@@ -297,7 +297,7 @@ native_image_of_types: fn(debug_value: X64ModuleDebug) -> NativeImage Never! {
 
 // `members` as a new group of image.members; its index.
 native_image_members: fn(image: ^NativeImage, members: [X64DebugMember]) -> Int Never! {
-    image.members.push(loop member in members -> NativeMember{name: member.name, offset: member.offset, ty: member.ty, die: -1})
+    image.members.push([loop member in members { NativeMember{name: member.name, offset: member.offset, ty: member.ty, die: -1} }])
     image.members.len() - 1
 }
 
@@ -306,7 +306,7 @@ native_elf_section: fn(elf: [U8], name: String) -> [U8]? Never! {
     found: native_elf_header(elf, name) ?? return None
     offset: link_debug_addr(elf, found + 24)
     length: link_debug_addr(elf, found + 32)
-    if offset < 0 || length < 0 || offset + length > elf.len() -> return None
+    if offset < 0 || length < 0 || offset + length > elf.len() { return None }
     Val(elf[offset..<offset + length])
 }
 
@@ -314,7 +314,7 @@ native_elf_section: fn(elf: [U8], name: String) -> [U8]? Never! {
 // has none.
 native_elf_header: fn(elf: [U8], name: String) -> Int? Never! {
     found: native_elf_headers(elf, name)
-    if found.len() == 0 -> return None
+    if found.len() == 0 { return None }
     Val(found[0])
 }
 
@@ -328,9 +328,9 @@ native_elf_headers: fn(elf: [U8], name: String) -> [Int] Never! {
     size: link_debug_le(elf, 58, 2)
     count: link_debug_le(elf, 60, 2)
     names_index: link_debug_le(elf, 62, 2)
-    if headers < 0 || size < 64 || names_index < 0 || names_index >= count -> return found
+    if headers < 0 || size < 64 || names_index < 0 || names_index >= count { return found }
     names: link_debug_addr(elf, headers + names_index * size + 24)
-    if names < 0 -> return found
+    if names < 0 { return found }
     loop k in 0..<count {
         header: headers + k * size
         at: link_debug_le(elf, header, 4)
@@ -362,7 +362,7 @@ native_elf_codes: fn(elf: [U8], name: String) -> [NativeCode] Never! {
     loop header in native_elf_headers(elf, name) {
         offset: link_debug_addr(elf, header + 24)
         length: link_debug_addr(elf, header + 32)
-        if offset < 0 || length < 0 || offset + length > elf.len() -> skip
+        if offset < 0 || length < 0 || offset + length > elf.len() { skip }
         codes.push(NativeCode{address: link_debug_addr(elf, header + 16), bytes: elf[offset..<offset + length]})
     }
     codes
@@ -427,7 +427,7 @@ NATIVE_CFI_LOST: 2
 native_frames_read: fn(elf: [U8]) -> NativeFrames Never! {
     sections: native_elf_codes(elf, ".eh_frame")
     ^fdes: [NativeFde]{}
-    loop (section, code) in sections -> native_frames_index(^fdes, code, section)
+    loop (section, code) in sections { native_frames_index(^fdes, code, section) }
     fdes.sort_by(fn(left: NativeFde, right: NativeFde) { left.start <=> right.start })
     NativeFrames{sections: sections, fdes: fdes}
 }
@@ -439,9 +439,9 @@ native_frames_index: fn(fdes: ^[NativeFde], code: NativeCode, section: Int) Neve
     loop at + 8 <= code.bytes.len() {
         length: link_debug_le(code.bytes, at, 4)
         // The terminator, or a 64-bit record, which no writer of Jet's makes.
-        if length <= 0 || length == 0xffffffff -> break
+        if length <= 0 || length == 0xffffffff { break }
         end: at + 4 + length
-        if end > code.bytes.len() -> break
+        if end > code.bytes.len() { break }
         pointer: link_debug_le(code.bytes, at + 4, 4)
         if pointer != 0 {
             if native_cie_read(code.bytes, at + 4 - pointer) == .Val(cie) {
@@ -462,7 +462,7 @@ native_frames_index: fn(fdes: ^[NativeFde], code: NativeCode, section: Int) Neve
 // The bytes of a pointer of DW_EH_PE encoding `encoding`: absolute or
 // relative to its own address, of a fixed size; 0 for any other form.
 native_eh_size: fn(encoding: Int) -> Int Never! {
-    if encoding & 0x70 != 0 && encoding & 0x70 != 0x10 -> return 0
+    if encoding & 0x70 != 0 && encoding & 0x70 != 0x10 { return 0 }
     format: encoding & 0x0f
     if {
         format == 0x00 || format == 0x04 || format == 0x0c -> 8
@@ -476,15 +476,15 @@ native_eh_size: fn(encoding: Int) -> Int Never! {
 native_eh_pointer: fn(code: NativeCode, at: Int, encoding: Int) -> Int Never! {
     size: native_eh_size(encoding)
     ^value: link_debug_le(code.bytes, at, size)
-    if encoding & 0x08 != 0 && value >= 1 << (8 * size - 1) -> value -= 1 << (8 * size)
-    if encoding & 0x70 == 0x10 -> value += code.address + at
+    if encoding & 0x08 != 0 && value >= 1 << (8 * size - 1) { value -= 1 << (8 * size) }
+    if encoding & 0x70 == 0x10 { value += code.address + at }
     value
 }
 
 // The CIE at `at` in `bytes`; None for a record that is no CIE or whose
 // augmentation the reader doesn't know.
 native_cie_read: fn(bytes: [U8], at: Int) -> NativeCie? Never! {
-    if at < 0 -> return None
+    if at < 0 { return None }
     length: link_debug_le(bytes, at, 4)
     if length <= 0 || length == 0xffffffff || at + 4 + length > bytes.len() || link_debug_le(bytes, at + 4, 4) != 0 {
         return None
@@ -509,7 +509,7 @@ native_cie_read: fn(bytes: [U8], at: Int) -> NativeCie? Never! {
         // "z", then per letter its data: R the FDEs' pointer encoding, P a
         // personality routine's encoding and pointer, L the LSDA's
         // encoding, S none.
-        if letters[0] != 0x7a -> return None
+        if letters[0] != 0x7a { return None }
         cie.augmented = true
         size: link_debug_uleb(bytes, ^cursor)
         ^data: cursor
@@ -521,7 +521,7 @@ native_cie_read: fn(bytes: [U8], at: Int) -> NativeCie? Never! {
                 }
                 0x50 -> {
                     width: native_eh_size(link_debug_le(bytes, data, 1))
-                    if width == 0 -> return None
+                    if width == 0 { return None }
                     data += 1 + width
                 }
                 0x4c -> data += 1
@@ -542,9 +542,9 @@ native_cfi_row: fn(frames: NativeFrames, pc: Int) -> NativeCfiRow? Never! {
     ^high: frames.fdes.len()
     loop low < high {
         middle: (low + high) /% 2
-        if frames.fdes[middle].start <= pc -> low = middle + 1 else -> high = middle
+        if frames.fdes[middle].start <= pc { low = middle + 1 } else { high = middle }
     }
-    if low == 0 || pc >= frames.fdes[low - 1].end -> return None
+    if low == 0 || pc >= frames.fdes[low - 1].end { return None }
     fde: frames.fdes[low - 1]
     bytes: frames.sections[fde.section].bytes
     cie: native_cie_read(bytes, fde.at + 4 - link_debug_le(bytes, fde.at + 4, 4)) ?? return None
@@ -554,7 +554,7 @@ native_cfi_row: fn(frames: NativeFrames, pc: Int) -> NativeCfiRow? Never! {
         instructions += skip
     }
     end: fde.at + 4 + link_debug_le(bytes, fde.at, 4)
-    ^row: NativeCfiRow{register: 7, offset: 8, rules: loop _ in 0..<NATIVE_CFI_REGISTERS -> NATIVE_CFI_SAME, offsets: loop _ in 0..<NATIVE_CFI_REGISTERS -> 0}
+    ^row: NativeCfiRow{register: 7, offset: 8, rules: [loop _ in 0..<NATIVE_CFI_REGISTERS { NATIVE_CFI_SAME }], offsets: [loop _ in 0..<NATIVE_CFI_REGISTERS { 0 }]}
     // What each change to the row replaced (native_cfi_rule), so that
     // DW_CFA_restore_state can undo back to its DW_CFA_remember_state and
     // DW_CFA_restore can find a register's rule as the CIE left it.
@@ -563,8 +563,8 @@ native_cfi_row: fn(frames: NativeFrames, pc: Int) -> NativeCfiRow? Never! {
     ^cie_end: -1
     ^location: fde.start
     loop segment in 0..<2 {
-        ^at: if segment == 0 -> cie.from else -> instructions
-        to: if segment == 0 -> cie.to else -> end
+        ^at: if segment == 0 { cie.from } else { instructions }
+        to: if segment == 0 { cie.to } else { end }
         loop at < to {
             op: Int{bytes[at]}
             at += 1
@@ -592,7 +592,7 @@ native_cfi_row: fn(frames: NativeFrames, pc: Int) -> NativeCfiRow? Never! {
                 op == 0x08 -> native_cfi_rule(^row, ^log, link_debug_uleb(bytes, ^at), NATIVE_CFI_SAME, 0)
                 op == 0x0a -> native_cfi_log(^log, NATIVE_CFI_LOG_MARK, 0, 0)
                 op == 0x0b -> {
-                    if !native_cfi_undo(^row, ^log, if cie_end < 0 -> 0 else -> cie_end) {
+                    if !native_cfi_undo(^row, ^log, if cie_end < 0 { 0 } else { cie_end }) {
                         return None
                     }
                 }
@@ -625,9 +625,9 @@ native_cfi_row: fn(frames: NativeFrames, pc: Int) -> NativeCfiRow? Never! {
                 else -> return None
             }
             location += advance
-            if location > pc -> return Val(row)
+            if location > pc { return Val(row) }
         }
-        if segment == 0 -> cie_end = log.len()
+        if segment == 0 { cie_end = log.len() }
     }
     Val(row)
 }
@@ -828,12 +828,12 @@ native_image_unit: fn(image: ^NativeImage, info: [U8], abbrev: [U8], ranges: [U8
             native_die_attribute(^die, table.attributes[k], form, info, value_at, start, image, ranges, ^bases)
         }
         if die.tag == NATIVE_TAG_COMPILE_UNIT {
-            if die.low >= 0 -> bases.low = die.low
+            if die.low >= 0 { bases.low = die.low }
             image.level = native_producer_level(die.producer)
             bases.files = native_line_files(line_table, bases.line)
         }
         native_image_die(^image, die, open, bases)
-        if die.children -> open.push(die)
+        if die.children { open.push(die) }
     }
 }
 
@@ -851,7 +851,7 @@ native_die_attribute: fn(die: ^NativeDie, attribute: Int, form: Int, info: [U8],
             return
         }
         expression: info[cursor..<cursor + length]
-        if attribute == 0x02 -> die.expression = expression else -> die.call_value = expression
+        if attribute == 0x02 { die.expression = expression } else { die.call_value = expression }
         return
     }
     value: if form == {
@@ -914,16 +914,16 @@ native_die_attribute: fn(die: ^NativeDie, attribute: Int, form: Int, info: [U8],
 // The address in slot `index` of the `.debug_addr` table at `base` of
 // `addresses`; -1 when there is none.
 native_address_slot: fn(addresses: [U8], base: Int, index: Int) -> Int Never! {
-    if base < 0 || index < 0 -> return -1
+    if base < 0 || index < 0 { return -1 }
     link_debug_addr(addresses, base + 8 * index)
 }
 
 // The offset in `lists` of list `index` of the offsets table at `base`;
 // -1 when there is none.
 native_list_offset: fn(lists: [U8], base: Int, index: Int) -> Int Never! {
-    if base < 0 || index < 0 -> return -1
+    if base < 0 || index < 0 { return -1 }
     entry: link_debug_le(lists, base + 4 * index, 4)
-    if entry < 0 -> return -1
+    if entry < 0 { return -1 }
     base + entry
 }
 
@@ -945,7 +945,7 @@ native_die_ranges: fn(die: ^NativeDie, addresses: [U8], ranges: [U8], list: Int,
         }
         kind: Int{ranges[at]}
         at += 1
-        if kind == 0 -> break
+        if kind == 0 { break }
         ^start: -1
         ^end: -1
         if kind == {
@@ -987,12 +987,12 @@ native_die_ranges: fn(die: ^NativeDie, addresses: [U8], ranges: [U8], list: Int,
             }
             else -> return
         }
-        if kind == 0x01 || kind == 0x05 -> skip
+        if kind == 0x01 || kind == 0x05 { skip }
         if start < 0 || end < start {
             return
         }
-        if low < 0 || start < low -> low = start
-        if end > high -> high = end
+        if low < 0 || start < low { low = start }
+        if end > high { high = end }
     }
     if low < 0 {
         return
@@ -1004,9 +1004,9 @@ native_die_ranges: fn(die: ^NativeDie, addresses: [U8], ranges: [U8], list: Int,
 // The optimization level a unit's producer names, `Jet native backend (O2)`
 // (JetBackend Image/Dwarf.jet); 0 for any other producer.
 native_producer_level: fn(producer: String) -> Int Never! {
-    if !producer.starts_with("Jet native backend (O") || !producer.ends_with(")") -> return 0
+    if !producer.starts_with("Jet native backend (O") || !producer.ends_with(")") { return 0 }
     level: Int.parse(producer.after("(O").before(")")) !! return 0
-    if level < 0 -> return 0
+    if level < 0 { return 0 }
     level
 }
 
@@ -1016,16 +1016,16 @@ native_producer_level: fn(producer: String) -> Int Never! {
 // Empty when the table can't be read.
 native_line_files: fn(bytes: [U8], start: Int) -> [String] Never! {
     ^files: [String]{}
-    if start < 0 -> return files
+    if start < 0 { return files }
     length: link_debug_le(bytes, start, 4)
     end: start + 4 + length
-    if length < 0 || end > bytes.len() || link_debug_le(bytes, start + 4, 2) != 5 -> return files
+    if length < 0 || end > bytes.len() || link_debug_le(bytes, start + 4, 2) != 5 { return files }
     // Past the fixed fields and the standard opcodes' lengths: the
     // directories, then the files, each a list of entries whose fields
     // its formats give as (content, form) pairs.
     ^at: start + 18 + link_debug_le(bytes, start + 17, 1) - 1
     loop table in 0..<2 {
-        if at >= end -> return [String]{}
+        if at >= end { return [String]{} }
         formats: Int{bytes[at]}
         at += 1
         ^pairs: [Int]{}
@@ -1034,18 +1034,18 @@ native_line_files: fn(bytes: [U8], start: Int) -> [String] Never! {
             pairs.push(link_debug_uleb(bytes, ^at))
         }
         count: link_debug_uleb(bytes, ^at)
-        if count < 0 || at > end -> return [String]{}
+        if count < 0 || at > end { return [String]{} }
         loop _ in 0..<count {
             ^path: ""
             loop pair in 0..<formats {
                 value_at: at
                 at = link_debug_form_end(bytes, at, pairs[2 * pair + 1])
-                if at < 0 || at > end -> return [String]{}
+                if at < 0 || at > end { return [String]{} }
                 if pairs[2 * pair] == 1 && pairs[2 * pair + 1] == 0x08 {
                     path = x64_jetline_text(bytes, value_at)
                 }
             }
-            if table == 1 -> files.push(path)
+            if table == 1 { files.push(path) }
         }
     }
     files
@@ -1054,7 +1054,7 @@ native_line_files: fn(bytes: [U8], start: Int) -> [String] Never! {
 // What `die` adds to `image`, nested in the `open` DIEs, in a unit whose
 // bases are `bases`.
 native_image_die: fn(image: ^NativeImage, die: NativeDie, open: [NativeDie], bases: NativeUnitBases) Never! {
-    size: if die.size < 0 -> 0 else -> die.size
+    size: if die.size < 0 { 0 } else { die.size }
     code: die.tag
     if {
         code == NATIVE_TAG_BASE -> {
@@ -1067,8 +1067,8 @@ native_image_die: fn(image: ^NativeImage, die: NativeDie, open: [NativeDie], bas
             image.types[die.offset] = NativeType{name: die.name, size: size, tag: code, encoding: X64DebugEncoding.Unsigned, target: die.ty, group: -1}
         }
         code == NATIVE_TAG_STRUCT || code == NATIVE_TAG_UNION -> {
-            group: if die.children -> image.members.len() else -> -1
-            if die.children -> image.members.push([NativeMember]{})
+            group: if die.children { image.members.len() } else { -1 }
+            if die.children { image.members.push([NativeMember]{}) }
             image.types[die.offset] = NativeType{name: die.name, size: size, tag: code, encoding: X64DebugEncoding.Unsigned, target: -1, group: group}
         }
         code == NATIVE_TAG_ENUM -> {
@@ -1079,7 +1079,7 @@ native_image_die: fn(image: ^NativeImage, die: NativeDie, open: [NativeDie], bas
             if open.len() == 0 {
                 return
             }
-            member: NativeMember{name: die.name, offset: if die.member_offset < 0 -> 0 else -> die.member_offset, ty: die.ty, die: die.offset}
+            member: NativeMember{name: die.name, offset: if die.member_offset < 0 { 0 } else { die.member_offset }, ty: die.ty, die: die.offset}
             // A variant's member: what its struct holds while it is selected.
             if open[open.len() - 1].tag == NATIVE_TAG_VARIANT {
                 if open.len() < 3 {
@@ -1093,7 +1093,7 @@ native_image_die: fn(image: ^NativeImage, die: NativeDie, open: [NativeDie], bas
                 return
             }
             ty: image.types.get(open[open.len() - 1].offset) ?? return
-            group: if ty.tag == NATIVE_TAG_STRUCT || ty.tag == NATIVE_TAG_UNION -> ty.group else -> -1
+            group: if ty.tag == NATIVE_TAG_STRUCT || ty.tag == NATIVE_TAG_UNION { ty.group } else { -1 }
             if group < 0 {
                 return
             }
@@ -1132,7 +1132,7 @@ native_image_die: fn(image: ^NativeImage, die: NativeDie, open: [NativeDie], bas
                 return
             }
             ty: image.types.get(open[open.len() - 1].offset) ?? return
-            group: if ty.tag == NATIVE_TAG_ENUM -> ty.group else -> -1
+            group: if ty.tag == NATIVE_TAG_ENUM { ty.group } else { -1 }
             if group < 0 {
                 return
             }
@@ -1156,15 +1156,15 @@ native_image_die: fn(image: ^NativeImage, die: NativeDie, open: [NativeDie], bas
             }
             last: image.functions.len() - 1
             parent: native_open_site(image.functions[last], open)
-            file: if image.abstracts.get(die.origin) == .Val(origin) -> origin.file else -> -1
-            call_path: if die.call_file >= 0 && die.call_file < bases.files.len() -> "{bases.files[die.call_file]}" else -> ""
+            file: if image.abstracts.get(die.origin) == .Val(origin) { origin.file } else { -1 }
+            call_path: if die.call_file >= 0 && die.call_file < bases.files.len() { "{bases.files[die.call_file]}" } else { "" }
             image.functions[last].inlined.push(NativeInlined{die: die.offset, origin: die.origin, low: die.low, high: die.low + die.length, call_line: die.call_line, parent: parent, file: file, call_file: die.call_file, call_path: call_path})
         }
         code == NATIVE_TAG_CALL_SITE -> {
             if die.return_pc < 0 {
                 return
             }
-            if die.ty >= 0 -> image.allocs[die.return_pc] = die.ty
+            if die.ty >= 0 { image.allocs[die.return_pc] = die.ty }
         }
         code == NATIVE_TAG_CALL_SITE_PARAMETER -> {
             if open.len() == 0 {
@@ -1185,7 +1185,7 @@ native_image_die: fn(image: ^NativeImage, die: NativeDie, open: [NativeDie], bas
                 return
             }
             last: image.functions.len() - 1
-            role: if code == NATIVE_TAG_PARAMETER -> NativeVariableRole.Parameter else -> NativeVariableRole.Local
+            role: if code == NATIVE_TAG_PARAMETER { NativeVariableRole.Parameter } else { NativeVariableRole.Local }
             site: native_open_site(image.functions[last], open)
             image.functions[last].variables.push(NativeVariable{name: die.name, line: die.line, ty: die.ty, list: die.location, base: bases.low, role: role, site: site, addr_base: bases.addr})
         }
@@ -1196,7 +1196,7 @@ native_image_die: fn(image: ^NativeImage, die: NativeDie, open: [NativeDie], bas
 // Whether the open DIEs lie in a subprogram with code.
 native_open_in_function: fn(open: [NativeDie]) -> Bool Never! {
     loop die in open {
-        if die.tag == NATIVE_TAG_SUBPROGRAM && die.low >= 0 -> return true
+        if die.tag == NATIVE_TAG_SUBPROGRAM && die.low >= 0 { return true }
     }
     false
 }
@@ -1208,7 +1208,7 @@ native_open_site: fn(function: NativeFunction, open: [NativeDie]) -[]> Int {
     loop at >= 0 {
         if open[at].tag == NATIVE_TAG_INLINED {
             loop (index, run) in function.inlined {
-                if run.die == open[at].offset -> return index
+                if run.die == open[at].offset { return index }
             }
             return -1
         }
@@ -1225,7 +1225,7 @@ native_ranges: fn(image: NativeImage, variable: NativeVariable) -> [NativeRange]
     ^ranges: [NativeRange]{}
     bytes: image.loclists
     list: variable.list
-    if list < 0 || list >= bytes.len() -> return ranges
+    if list < 0 || list >= bytes.len() { return ranges }
     ^at: list
     ^unit_base: variable.base
     loop at < bytes.len() {
@@ -1237,7 +1237,7 @@ native_ranges: fn(image: NativeImage, variable: NativeVariable) -> [NativeRange]
             0x00 -> return ranges
             0x01 -> {
                 unit_base = native_address_slot(image.addresses, variable.addr_base, link_debug_uleb(bytes, ^at))
-                if unit_base < 0 -> return ranges
+                if unit_base < 0 { return ranges }
                 skip
             }
             0x04 -> {
@@ -1262,7 +1262,7 @@ native_ranges: fn(image: NativeImage, variable: NativeVariable) -> [NativeRange]
             else -> return ranges
         }
         length: link_debug_uleb(bytes, ^at)
-        if length < 0 || at + length > bytes.len() -> return ranges
+        if length < 0 || at + length > bytes.len() { return ranges }
         ranges.push(NativeRange{start: start, end: end, from: at, to: at + length})
         at += length
     }
@@ -1282,7 +1282,7 @@ native_function_at: fn(image: NativeImage, pc: Int) -> NativeFunction? Never! {
             else -> high = middle
         }
     }
-    if low == 0 || pc >= image.functions[low - 1].high -> return None
+    if low == 0 || pc >= image.functions[low - 1].high { return None }
     Val(image.functions[low - 1])
 }
 
@@ -1314,12 +1314,12 @@ native_inlined_named: fn(image: NativeImage, name: String) -> [NativeInlinedPlac
 // `main`, or no section holds that function's code.
 native_image_entry: fn(image: NativeImage, codes: [NativeCode]) -> Int Never! {
     loop function in image.functions {
-        if function.name != "main" -> skip
+        if function.name != "main" { skip }
         loop code in codes {
             from: function.low - code.address
             to: function.high - code.address
-            if from < 0 || to > code.bytes.len() -> skip
-            bytes: loop k in from..<to -> code.bytes[k]
+            if from < 0 || to > code.bytes.len() { skip }
+            bytes: [loop k in from..<to { code.bytes[k] }]
             return native_main_entry(bytes, function.low, image.lines.functions)
         }
     }
@@ -1336,7 +1336,7 @@ native_image_entry: fn(image: NativeImage, codes: [NativeCode]) -> Int Never! {
 // the entry it runs (Jetline.jet x64_jetline_entry_runs) when the image
 // keeps it whole.
 native_main_entry: fn(code: [U8], low: Int, functions: [X64JetlineFunction]) -> Int Never! {
-    ^at: if (code.len() > 0 && code[0] == U8{0x53}) -> 1 else -> 0
+    ^at: if (code.len() > 0 && code[0] == U8{0x53}) { 1 } else { 0 }
     loop at < code.len() {
         ^target: -1
         if {
@@ -1351,9 +1351,9 @@ native_main_entry: fn(code: [U8], low: Int, functions: [X64JetlineFunction]) -> 
             else -> return -1
         }
         loop (index, found) in functions {
-            if found.low != target -> skip
+            if found.low != target { skip }
             stands: x64_jetline_entry_runs(functions)[index]
-            return if stands >= 0 -> stands else -> index
+            return if stands >= 0 { stands } else { index }
         }
     }
     -1
@@ -1388,8 +1388,8 @@ native_main_entry: fn(code: [U8], low: Int, functions: [X64JetlineFunction]) -> 
     // main at 0x1000 in a section loaded at 0xFF0: 16 bytes of other code
     // first, then main's rooted form.
     main: [U8]{0x53, 0xE8, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0x48, 0x8D, 0x3D, 0xEE, 0x0F, 0, 0, 0xE8, 0, 0, 0, 0, 0x48, 0x89, 0xC3}
-    ^text: loop _ in 0..<16 -> U8{0xCC}
-    loop byte in main -> text.push(byte)
+    ^text: [loop _ in 0..<16 { U8{0xCC} }]
+    loop byte in main { text.push(byte) }
     assert_eq(native_image_entry(image, [NativeCode]{NativeCode{address: 0x3000, bytes: [U8]{0xC3}}, NativeCode{address: 0xFF0, bytes: text}}), 0)
     // A section that holds only part of main is not main's code.
     assert_eq(native_image_entry(image, [NativeCode]{NativeCode{address: 0xFF0, bytes: [U8]{0x53}}}), -1)

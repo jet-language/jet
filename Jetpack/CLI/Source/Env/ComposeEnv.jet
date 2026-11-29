@@ -25,7 +25,7 @@ EnvReadyStats: struct {
     // fresh work for the user entering the environment.
     record: fn(^self, entry: StoreEntry, state: SourceState) Never! {
         self.total += 1
-        if state == SourceState.Cached || state == SourceState.Substituted -> self.cache_hits += 1
+        if state == SourceState.Cached || state == SourceState.Substituted { self.cache_hits += 1 }
         self.realized.push(store_environment_entry_selection(entry))
     }
 
@@ -41,7 +41,7 @@ EnvReadyStats: struct {
                 .Val(current) -> entry.last_used_at > current.last_used_at || (entry.last_used_at == current.last_used_at && entry.id > current.id)
                 .None -> true
             }
-            if replace -> latest[key] = entry
+            if replace { latest[key] = entry }
         }
         loop index in 0..<self.realized.len() {
             if latest.get(self.realized[index].base_key()) == .Val(entry) {
@@ -51,7 +51,7 @@ EnvReadyStats: struct {
     }
 
     cache_hit_percent: fn(self) -> Int Never! {
-        if self.total == 0 -> return 100
+        if self.total == 0 { return 100 }
         self.cache_hits * 100 /% self.total
     }
 
@@ -59,9 +59,9 @@ EnvReadyStats: struct {
     realized_set: fn(self) -> [{name: String, version: String}] Never! {
         ^pairs: [{name: String, version: String}]{}
         loop selection in self.realized {
-            version: if selection.version == "" -> cli_version_from_out(selection.name, selection.output_hash) ?? "" else -> selection.version
+            version: if selection.version == "" { cli_version_from_out(selection.name, selection.output_hash) ?? "" } else { selection.version }
             pair: {name: selection.name, version: version}
-            if !pairs.contains(pair) -> pairs.push(pair)
+            if !pairs.contains(pair) { pairs.push(pair) }
         }
         pairs.sort_by(fn(left: {name: String, version: String}, right: {name: String, version: String}) { (left.name <=> right.name).then(left.version <=> right.version) })
         pairs
@@ -84,13 +84,13 @@ cli_seal_project_producer_records: fn(verification: StoreVerification, roots: Ha
     }
     ^references: [String]{}
     loop selection in ready_stats.realized {
-        if !references.contains(selection.reference) -> references.push(selection.reference)
+        if !references.contains(selection.reference) { references.push(selection.reference) }
     }
     references.sort()
     loop reference in references {
         entry: store_find_by_reference_read_only(roots, reference) ?? skip
         producer: ProducerRecord.decode(entry.producer_record) !! return Err(CLIError.Other("could not decode `{reference}` producer record: {err.message()}"))
-        if producer.provider != "nix" && producer.provider != "jetpackage" -> skip
+        if producer.provider != "nix" && producer.provider != "jetpackage" { skip }
         store_refresh_lock_digest(verification, roots, entry, lock_digest) !! return Err(CLIError.Other("could not seal `{reference}` producer record: {err.message()}"))
     }
     // Checked listing completes any closure migration or compaction before
@@ -115,7 +115,7 @@ cli_index_warm_realizations: fn(warm: ^^[VerifiedRealization]) -> [String:[Verif
 cli_take_warm_realization: fn(warm: ^[String:[VerifiedRealization]], reference: String) -> VerifiedRealization? Never! {
     ^bucket: warm.remove(reference) ?? return None
     realized: bucket.pop() ?? return None
-    if bucket.len() > 0 -> warm[reference] = bucket
+    if bucket.len() > 0 { warm[reference] = bucket }
     Val(realized)
 }
 
@@ -181,7 +181,7 @@ NativeEnvironmentProjection: struct {
         ^native_bin_dirs: [String]{}
         loop tool in dev_tools {
             directory: files.dirname(tool.binary)
-            if !native_bin_dirs.contains(directory) -> native_bin_dirs.push(directory)
+            if !native_bin_dirs.contains(directory) { native_bin_dirs.push(directory) }
         }
         ^tzdir: LeaseText?{None}
         ^loader_paths: [LeaseText]{}
@@ -189,7 +189,7 @@ NativeEnvironmentProjection: struct {
             path: cli_native_output_path(realized, fact) ?? skip
             if fact.variable == {
                 "TZDIR" -> {
-                    if tzdir == None -> tzdir = Val(path)
+                    if tzdir == None { tzdir = Val(path) }
                 }
                 "LD_LIBRARY_PATH" -> loader_paths.push(path)
                 else -> {}
@@ -198,7 +198,7 @@ NativeEnvironmentProjection: struct {
         if sys.name() == "linux" {
             inherited: inherited_loader_path ?? ""
             loop path in inherited.split(pkg_path_separator_for_os(sys.name())) {
-                if path != "" -> loader_paths.push(LeaseText.plain(path))
+                if path != "" { loader_paths.push(LeaseText.plain(path)) }
             }
         }
         NativeEnvironmentProjection{project_root: project_root, native_bin_dirs: native_bin_dirs, tzdir: tzdir, loader_paths: loader_paths, activation: NativeActivation.Disabled}
@@ -218,7 +218,7 @@ NativeEnvironmentProjection: struct {
     // The variables naming paths inside realized outputs.
     lease_vars: fn(self) -[Env]> [String:LeaseText] Never! {
         ^vars: [String:LeaseText]{}
-        if self.tzdir == .Val(tzdir) -> vars["TZDIR"] = tzdir
+        if self.tzdir == .Val(tzdir) { vars["TZDIR"] = tzdir }
         if sys.name() == "linux" && self.loader_paths.len() > 0 {
             vars["LD_LIBRARY_PATH"] = LeaseText.join(self.loader_paths, pkg_path_separator_for_os(sys.name()))
         }
@@ -227,9 +227,9 @@ NativeEnvironmentProjection: struct {
 }
 
 cli_native_output_path: fn(realized: [{name: String, output: LeaseText}], fact: NativeOutputFact) -[Env]> LeaseText? Never! {
-    if !fact.platform.applies() -> return None
+    if !fact.platform.applies() { return None }
     loop pair in realized {
-        if pair.name == fact.package -> return Val(pair.output.child(fact.relative))
+        if pair.name == fact.package { return Val(pair.output.child(fact.relative)) }
     }
     None
 }
@@ -240,7 +240,7 @@ cli_native_dev_tool_paths: fn(bound: [String:String]) -> [{command: String, bina
     ^tools: [{command: String, binary: String}]{}
     loop tool in CLI_NATIVE_DEV_TOOLS {
         binary: bound.get(tool.variable) ?? skip
-        if binary != "" -> tools.push({command: tool.command, binary: binary})
+        if binary != "" { tools.push({command: tool.command, binary: binary}) }
     }
     tools
 }
@@ -249,7 +249,7 @@ cli_native_dev_tool_paths: fn(bound: [String:String]) -> [{command: String, bina
 cli_native_dev_tool_bindings: fn() -[Env]> [String:String] Never! {
     ^bound: [String:String]{}
     loop tool in CLI_NATIVE_DEV_TOOLS {
-        if sys.get(tool.variable) == .Val(binary) -> bound[tool.variable] = binary
+        if sys.get(tool.variable) == .Val(binary) { bound[tool.variable] = binary }
     }
     bound
 }
@@ -280,13 +280,13 @@ cli_compose_env_scoped_with_stats: fn(verification: StoreVerification, theme: Th
 // Whether the warm realizations cover every ref and adapter of the plan.
 cli_warm_complete: fn(warm: [String:[VerifiedRealization]], plan: RunPlan) -> Bool Never! {
     ^required: [String:Int]{}
-    loop spec in plan.refs -> required[spec.raw] = (required.get(spec.raw) ?? 0) + 1
+    loop spec in plan.refs { required[spec.raw] = (required.get(spec.raw) ?? 0) + 1 }
     loop adapter in plan.adapters {
         reference: "adapt:{adapter.name}:{adapter.source}"
         required[reference] = (required.get(reference) ?? 0) + 1
     }
     loop entry in required {
-        if !warm.has_key(entry.key) || warm[entry.key].len() < entry.value -> return false
+        if !warm.has_key(entry.key) || warm[entry.key].len() < entry.value { return false }
     }
     true
 }
@@ -303,7 +303,7 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
     warm_complete: warm_given && cli_warm_complete(warm_pool, plan)
     project_scope: scope == RealizeScope.Project
     needs_stats: collect_stats || (project_scope && !warm_complete)
-    ^lock_diff: if project_scope && !warm_complete -> CLILockDiffGuard.new(theme, plan.project_root) else -> CLILockDiffGuard.inactive(theme)
+    ^lock_diff: if project_scope && !warm_complete { CLILockDiffGuard.new(theme, plan.project_root) } else { CLILockDiffGuard.inactive(theme) }
     if confirm_download && !warm_complete {
         if cli_reject_unprompted_acquisition(verification, theme, roots, flags, plan, scope) == {
             .Ok(download_plan) -> { lock_diff.set_sizes(cli_sizes_from_plan(download_plan)) }
@@ -344,7 +344,7 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
     ^unavailable: false
     ^cache_leases: [CacheLease]{}
     ^ready_stats: EnvReadyStats.empty()
-    name_w: if warm_complete -> 0 else -> cli_name_column_width(plan.refs)
+    name_w: if warm_complete { 0 } else { cli_name_column_width(plan.refs) }
     // Multi-package realization gets one pinned aggregate on a TTY and one
     // settled row per package; plain output keeps only the settled rows.
     total_steps: plan.refs.len() + plan.adapters.len()
@@ -354,10 +354,10 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
     ^completed_steps: 0
     phase_timing: sys.get(ENV_JETPACK_TIMING) != None
     compose_started: time.start()
-    if phase_timing -> term.eprint("TIMING compose-preamble: {time.elapsed(compose_started)}")
+    if phase_timing { term.eprint("TIMING compose-preamble: {time.elapsed(compose_started)}") }
     loop spec in plan.refs {
-        if live_tty -> live.set_aggregate_status("Resolving", completed_steps, total_steps)
-        style: if live_mode -> RowStyle.Silent else -> RowStyle.Ready
+        if live_tty { live.set_aggregate_status("Resolving", completed_steps, total_steps) }
+        style: if live_mode { RowStyle.Silent } else { RowStyle.Ready }
         warm_hit: cli_take_warm_realization(^warm_pool, spec.raw)
         step_outcome: if warm_hit == {
             .Val(realized) -> {
@@ -366,9 +366,9 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
             }
             .None -> {
                 step_started: time.start()
-                ^slot: if live_tty -> Val(live) else -> None
+                ^slot: if live_tty { Val(live) } else { None }
                 outcome: cli_realize_ref_outcome(verification, theme, roots, flags, plan.table, spec, name_w, style, ^slot, scope)
-                if slot == .Val(updated) -> live = updated
+                if slot == .Val(updated) { live = updated }
                 if phase_timing {
                     term.eprint("TIMING step {spec.package}: {time.elapsed(step_started)}")
                 }
@@ -377,9 +377,9 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
         }
         if step_outcome == {
             .Realized(entry, state, line, lease) -> {
-                if live_mode && line != "" -> live.finish(line)
+                if live_mode && line != "" { live.finish(line) }
                 completed_steps += 1
-                if needs_stats -> ready_stats.record(entry, state)
+                if needs_stats { ready_stats.record(entry, state) }
                 // The child names the output below the descriptor its lease
                 // passes; this process reads metadata through the held handle.
                 leased_output: lease.child_path(entry.out) !! {
@@ -392,16 +392,16 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
                 loop meta in CLI_PROVIDER_METADATA_FILES {
                     raw: lease.read_output(meta.file) !! skip
                     value: raw.trim()
-                    if value == "" -> skip
+                    if value == "" { skip }
                     if cli_resolve_provider_paths(leased_output, meta.file, value.copy()) == {
                         .Val(resolved) -> {
                             ^values: provider_vars.get(meta.variable) ?? [LeaseText]{}
-                            if values.len() == 0 -> provider_var_order.push(meta.variable)
+                            if values.len() == 0 { provider_var_order.push(meta.variable) }
                             values.push(resolved)
                             provider_vars[meta.variable] = values
                         }
                         .None -> {
-                            if invalid_metadata == None -> invalid_metadata = Val(meta.file)
+                            if invalid_metadata == None { invalid_metadata = Val(meta.file) }
                         }
                     }
                 }
@@ -441,7 +441,7 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
         }
         if adapter_outcome == {
             .Val(realized) -> {
-                if needs_stats -> ready_stats.record(realized.entry, realized.state)
+                if needs_stats { ready_stats.record(realized.entry, realized.state) }
                 realized_refs.push(realized.entry.reference)
                 cache_leases.push(realized.lease.move())
             }
@@ -453,20 +453,20 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
         cli_report_nix_bridge_required(theme, flags, holes, realized_refs)
         return Err(CLIError.Reported(EXIT_USAGE))
     }
-    if unavailable -> return Err(CLIError.Reported(EXIT_USAGE))
-    if failed -> return Err(CLIError.Reported(EXIT_USER_ERROR))
+    if unavailable { return Err(CLIError.Reported(EXIT_USAGE)) }
+    if failed { return Err(CLIError.Reported(EXIT_USER_ERROR)) }
     ^missing_language_tools: [String]{}
     loop pack in plan.environment.language_packs {
         loop tool in pack.required_tools {
             command: pack.commands.get(tool) ?? skip
             ^present: false
             loop dir in bin_dirs {
-                if files.is_file(files.join(dir, command)) -> present = true
+                if files.is_file(files.join(dir, command)) { present = true }
             }
             loop lease in cache_leases {
-                if lease.executable_for(command) != None -> present = true
+                if lease.executable_for(command) != None { present = true }
             }
-            if !present -> missing_language_tools.push("{pack.name}:{tool}")
+            if !present { missing_language_tools.push("{pack.name}:{tool}") }
         }
     }
     if missing_language_tools.len() > 0 {
@@ -474,20 +474,20 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
         theme.error_coded("E1333", "a language pack tool is missing from the realized environment", "missing required language tools: {missing_language_tools.join(", ")}", "realize the pack's declared packages again, or remove the language selection until its tools are available")
         return Err(CLIError.Reported(EXIT_USAGE))
     }
-    native_projection: if project_scope -> Val(cli_native_environment_projection(plan.project_root, realized_outputs, cli_native_dev_tool_paths(cli_native_dev_tool_bindings()), sys.get("LD_LIBRARY_PATH"))) else -> None
+    native_projection: if project_scope { Val(cli_native_environment_projection(plan.project_root, realized_outputs, cli_native_dev_tool_paths(cli_native_dev_tool_bindings()), sys.get("LD_LIBRARY_PATH"))) } else { None }
     if native_projection == .Val(projection) {
-        loop dir in projection.bin_dirs() -> bin_dirs.push(dir)
+        loop dir in projection.bin_dirs() { bin_dirs.push(dir) }
     }
     ^composed_vars: [String:String]{}
     // The Nix compatibility provider contributes the fixed builder facts it
     // recorded at realization; PATH stays composed from verified packages.
-    loop entry in nix_vars -> composed_vars[entry.key] = entry.value
+    loop entry in nix_vars { composed_vars[entry.key] = entry.value }
     if plan.environment.selected_preset == .Val(preset) {
         theme.detail("preset: {preset.applied.join(" -> ")}")
-        loop entry in preset.variables -> composed_vars[entry.key] = entry.value
+        loop entry in preset.variables { composed_vars[entry.key] = entry.value }
     }
     loop pack in plan.environment.language_packs {
-        loop entry in pack.variables -> composed_vars[entry.key] = entry.value
+        loop entry in pack.variables { composed_vars[entry.key] = entry.value }
     }
     loop dotenv in plan.environment.lifecycle.dotenv {
         values: cli_read_dotenv_snapshot(plan.project_root, dotenv.file, dotenv.allow) !! {
@@ -495,7 +495,7 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
             theme.error("couldn't load dotenv file", "{dotenv.file}: {err.message()}", "fix the dotenv path and keep each assignment in KEY=value form.")
             return Err(CLIError.Reported(EXIT_USAGE))
         }
-        loop entry in values -> composed_vars[entry.key] = entry.value
+        loop entry in values { composed_vars[entry.key] = entry.value }
     }
     if plan.environment.lifecycle.git_hooks_path == .Val(relative) {
         loop name in plan.environment.lifecycle.unset {
@@ -510,13 +510,13 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
             theme.error_coded("E1333", "the environment Git hook path is not usable", err.message(), "create an in-project hook directory and set `git_hooks_path` to its project-relative path")
             return Err(CLIError.Reported(EXIT_USAGE))
         }
-        loop entry in hooks -> composed_vars[entry.key] = entry.value
+        loop entry in hooks { composed_vars[entry.key] = entry.value }
     }
     // Provider metadata paths are the lowest layer: any declared value of
     // the same name replaces them.
     ^lease_vars: [String:LeaseText]{}
     loop name in provider_var_order {
-        if composed_vars.has_key(name) -> skip
+        if composed_vars.has_key(name) { skip }
         values: provider_vars.get(name) ?? skip
         lease_vars[name] = if name == {
             "LUA_PATH" | "LUA_CPATH" -> LeaseText.join(values, ";").append(";;")
@@ -548,7 +548,7 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
     }
     // Warm reuse already carries the exact entries selected under the Hangar
     // lock; cold realizations refresh selections after publication.
-    if !warm_complete -> ready_stats.canonicalize(roots)
+    if !warm_complete { ready_stats.canonicalize(roots) }
     env: ShellEnv{
         bin_dirs: bin_dirs,
         vars: composed_vars,
@@ -605,7 +605,7 @@ cli_reject_unprompted_acquisition: fn(verification: StoreVerification, theme: Th
         planning -> theme.status("Resolving {label} package plan...")
         else -> {}
     }
-    progress: if planning_live -> Val(live.progress_handle()) else -> None
+    progress: if planning_live { Val(live.progress_handle()) } else { None }
     planned: cli_plan_downloads(verification, theme, roots, flags, plan.table, specs, scope, progress) !! {
         live.clear()
         return Err(err)
@@ -616,7 +616,7 @@ cli_reject_unprompted_acquisition: fn(verification: StoreVerification, theme: Th
     loop adapter in plan.adapters {
         download.add_item(cli_adapter_plan_item(roots, adapter_probe, adapter, plan.table))
     }
-    if download.items.len() == 0 -> return Ok(download)
+    if download.items.len() == 0 { return Ok(download) }
     if theme.confirm_download(label, download, flags.explain_plan, flags.assume_yes) {
         return Ok(download)
     }
@@ -635,7 +635,7 @@ cli_adapter_plan_item: fn(roots: HangarRoots, ctx: ProviderCtx, adapter: Adapter
     }
     expected: provider_adapter_cache_expectation(adapter, table, ctx) !! return new
     reference: RunPlan.adapter_reference(adapter)
-    if !store_cache_candidate_matches(roots, reference, expected) -> return new
+    if !store_cache_candidate_matches(roots, reference, expected) { return new }
     entry: store_find_by_reference_read_only(roots, reference) ?? return new
     PlanItem{package: adapter.name, state: PlanState.Cached, download_bytes: Val(0), disk_bytes: Val(store_dir_size(entry.out))}
 }
@@ -648,7 +648,7 @@ cli_validate_integration_facts: fn(plan: RunPlan) -[Env]> CLIError! {
         .Err(error) -> return Err(CLIError.InvalidData(error.message))
         .Ok(_) -> {}
     }
-    os: if sys.name() == "macos" -> "darwin" else -> sys.name()
+    os: if sys.name() == "macos" { "darwin" } else { sys.name() }
     target: sys.get(ENV_JET_TARGET) ?? "{sys.arch()}-{os}"
     loop fact in facts.task_facts {
         if !facts.tasks.contains(fact.name) {
@@ -657,7 +657,7 @@ cli_validate_integration_facts: fn(plan: RunPlan) -[Env]> CLIError! {
         loop package in fact.packages {
             ^kept: false
             loop reference in plan.refs {
-                if reference.raw == package || reference.short_name() == package -> kept = true
+                if reference.raw == package || reference.short_name() == package { kept = true }
             }
             if !kept {
                 return Err(CLIError.InvalidData("integration task `{fact.name}` lost package `{package}` before realization"))
@@ -738,10 +738,10 @@ cli_validate_integration_host_check: fn(check: String, target: String) CLIError!
 cli_read_dotenv_snapshot: fn(root: String, relative: String, allow: [String]) -[FS, Env]> [String:String] CLIError! {
     bytes: envmodel_checked_dotenv_snapshot(root, relative) !! return Err(CLIError.InvalidData(err.message))
     values: cli_read_dotenv(bytes)!
-    if allow.len() == 0 -> return Ok(values)
+    if allow.len() == 0 { return Ok(values) }
     ^kept: [String:String]{}
     loop entry in values {
-        if allow.contains(entry.key) -> kept[entry.key] = entry.value
+        if allow.contains(entry.key) { kept[entry.key] = entry.value }
     }
     Ok(kept)
 }
@@ -755,7 +755,7 @@ cli_read_dotenv: fn(bytes: [U8]) -> [String:String] CLIError! {
     loop index in 0..<lines.len() {
         // Line splitting drops a trailing `\r`; `trim` removes it too.
         line: lines[index].trim()
-        if line == "" || line.starts_with("#") -> skip
+        if line == "" || line.starts_with("#") { skip }
         pair: line.split_once("=") ?? return Err(CLIError.InvalidData("line {index + 1} has no '='"))
         name: pair.before.trim()
         if !cli_dotenv_valid_name(name) {
@@ -773,12 +773,12 @@ cli_read_dotenv: fn(bytes: [U8]) -> [String:String] CLIError! {
 // `[A-Za-z_][A-Za-z0-9_]*`.
 cli_dotenv_valid_name: fn(name: String) -> Bool Never! {
     raw: name.bytes()
-    if raw.len() == 0 -> return false
+    if raw.len() == 0 { return false }
     loop index in 0..<raw.len() {
         code: Int{raw[index]}
         letter: (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 95
         digit: code >= 48 && code <= 57
-        if !(letter || (index > 0 && digit)) -> return false
+        if !(letter || (index > 0 && digit)) { return false }
     }
     true
 }
@@ -786,8 +786,8 @@ cli_dotenv_valid_name: fn(name: String) -> Bool Never! {
 // Relative provider metadata paths resolve inside the realized output;
 // absolute legacy paths stay as written, and a parent escape is refused.
 cli_resolve_provider_paths: fn(entry_out: LeaseText, file: String, value: String) -[Env]> LeaseText? Never! {
-    if !cli_is_provider_metadata_file(file) -> return Val(LeaseText.plain(value))
-    separator: if file == "lua-path" || file == "lua-cpath" -> ";" else -> pkg_path_separator_for_os(sys.name())
+    if !cli_is_provider_metadata_file(file) { return Val(LeaseText.plain(value)) }
+    separator: if file == "lua-path" || file == "lua-cpath" { ";" } else { pkg_path_separator_for_os(sys.name()) }
     ^resolved: [LeaseText]{}
     loop path in value.split(separator) {
         if files.is_absolute(path) {
@@ -797,10 +797,10 @@ cli_resolve_provider_paths: fn(entry_out: LeaseText, file: String, value: String
         parts: path.split("/").to_list()
         ^components: 0
         loop part in parts {
-            if part == ".." -> return None
-            if part != "" -> components += 1
+            if part == ".." { return None }
+            if part != "" { components += 1 }
         }
-        if components == 0 -> return None
+        if components == 0 { return None }
         resolved.push(entry_out.child(path))
     }
     Val(LeaseText.join(resolved, separator))
@@ -808,7 +808,7 @@ cli_resolve_provider_paths: fn(entry_out: LeaseText, file: String, value: String
 
 cli_is_provider_metadata_file: fn(file: String) -> Bool Never! {
     loop meta in CLI_PROVIDER_METADATA_FILES {
-        if meta.file == file -> return true
+        if meta.file == file { return true }
     }
     false
 }
@@ -818,7 +818,7 @@ cli_is_provider_metadata_file: fn(file: String) -> Bool Never! {
 cli_name_column_width: fn(refs: [RefSpec]) -> Int Never! {
     ^width: 8
     loop spec in refs {
-        if spec.package.len() > width -> width = spec.package.len()
+        if spec.package.len() > width { width = spec.package.len() }
     }
     width
 }

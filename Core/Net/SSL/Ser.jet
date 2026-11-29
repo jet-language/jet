@@ -72,7 +72,7 @@ ssl_serialized_context_header: fn() -> [U8] Never! {
 // master[48], randbytes[64]) copied whole.
 ssl_ser_push_fixed: fn(out: ^[U8], src: [U8], n: Int) Never! {
     loop i in 0..<n {
-        b: if i < src.len() -> src[i] else -> U8{0}
+        b: if i < src.len() { src[i] } else { U8{0} }
         out.push(b)
     }
 }
@@ -82,7 +82,7 @@ ssl_ser_push_fixed: fn(out: ^[U8], src: [U8], n: Int) Never! {
 ssl_ser_get_time: fn(buf: [U8], off: Int) -> Int Never! {
     hi: ssldefs.ssl_get_u32(buf, off)
     lo: ssldefs.ssl_get_u32(buf, off + 4)
-    if hi >= 0x80000000 -> return (hi - 0x100000000) * 0x100000000 + lo
+    if hi >= 0x80000000 { return (hi - 0x100000000) * 0x100000000 + lo }
     hi * 0x100000000 + lo
 }
 
@@ -94,7 +94,7 @@ ssl_ser_push_u64: fn(out: ^[U8], v: U64) Never! {
 // MBEDTLS_GET_UINT64_BE into a U64 counter.
 ssl_ser_get_u64: fn(buf: [U8], off: Int) -> U64 Never! {
     ^v: U64{0}
-    loop i in 0..<8 -> v = (v << 8) | U64{Int{buf[off + i]}}
+    loop i in 0..<8 { v = (v << 8) | U64{Int{buf[off + i]}} }
     v
 }
 
@@ -125,7 +125,7 @@ ssl_tls12_session_save: fn(session: ssldefs.SSLSession, out: ^[U8]) Never! {
     ^cert_len: 0
     if session.peer_cert == {
         .Val(chain) -> {
-            if chain.len() > 0 -> cert_len = chain[0].raw.len()
+            if chain.len() > 0 { cert_len = chain[0].raw.len() }
         }
         None -> {}
     }
@@ -159,15 +159,15 @@ ssl_tls12_session_save: fn(session: ssldefs.SSLSession, out: ^[U8]) Never! {
 ssl_tls12_session_load: fn(session: ^ssldefs.SSLSession, buf: [U8], start: Int, len: Int) ssldefs.SSLError! {
     ^p: start
     end: start + len
-    if 8 > end - p -> return Err(.BadInputData)
+    if 8 > end - p { return Err(.BadInputData) }
     session.start = ssl_ser_get_time(buf, p)
     p += 8
-    if 1 + 32 + 48 + 4 > end - p -> return Err(.BadInputData)
+    if 1 + 32 + 48 + 4 > end - p { return Err(.BadInputData) }
     id_len: ssldefs.ssl_u8(buf, p)
     p += 1
     // C keeps an id_len over 32 beside its 32 bytes, and reads past them
     // when it uses one; such data was not written by a save.
-    if id_len > 32 -> return Err(.BadInputData)
+    if id_len > 32 { return Err(.BadInputData) }
     session.id = ssldefs.ssl_bytes_of(buf, p, id_len)
     p += 32
     ssldefs.ssl_wipe(^session.master)
@@ -179,41 +179,41 @@ ssl_tls12_session_load: fn(session: ^ssldefs.SSLSession, buf: [U8], start: Int, 
     session.peer_cert = None
     session.ticket = None
     // The peer's end-entity certificate.
-    if 3 > end - p -> return Err(.BadInputData)
+    if 3 > end - p { return Err(.BadInputData) }
     cert_len: ssldefs.ssl_get_u24(buf, p)
     p += 3
     if cert_len != 0 {
-        if cert_len > end - p -> return Err(.BadInputData)
+        if cert_len > end - p { return Err(.BadInputData) }
         ^peer: [x509crt.X509Crt]{}
         x509crt.x509_crt_parse_der(^peer, ssldefs.ssl_bytes_of(buf, p, cert_len)) !! return Err(.X509(err))
         session.peer_cert = Val(peer)
         p += cert_len
     }
     if session.endpoint == ssldefs.SSL_IS_CLIENT {
-        if 3 > end - p -> return Err(.BadInputData)
+        if 3 > end - p { return Err(.BadInputData) }
         ticket_len: ssldefs.ssl_get_u24(buf, p)
         p += 3
         if ticket_len != 0 {
-            if ticket_len > end - p -> return Err(.BadInputData)
+            if ticket_len > end - p { return Err(.BadInputData) }
             session.ticket = Val(ssldefs.ssl_bytes_of(buf, p, ticket_len))
             p += ticket_len
         }
-        if 4 > end - p -> return Err(.BadInputData)
+        if 4 > end - p { return Err(.BadInputData) }
         session.ticket_lifetime = ssldefs.ssl_get_u32(buf, p)
         p += 4
     }
     if session.endpoint == ssldefs.SSL_IS_SERVER {
-        if 8 > end - p -> return Err(.BadInputData)
+        if 8 > end - p { return Err(.BadInputData) }
         session.ticket_creation_time = ssl_ser_get_time(buf, p)
         p += 8
     }
-    if 1 > end - p -> return Err(.BadInputData)
+    if 1 > end - p { return Err(.BadInputData) }
     session.mfl_code = ssldefs.ssl_u8(buf, p)
     p += 1
-    if 1 > end - p -> return Err(.BadInputData)
+    if 1 > end - p { return Err(.BadInputData) }
     session.encrypt_then_mac = ssldefs.ssl_u8(buf, p)
     p += 1
-    if p != end -> return Err(.BadInputData)
+    if p != end { return Err(.BadInputData) }
 }
 
 // ---------------------------------------------------------------------------
@@ -263,12 +263,12 @@ ssl_tls13_session_save: fn(session: ssldefs.SSLSession, out: ^[U8]) ssldefs.SSLE
 ssl_tls13_session_load: fn(session: ^ssldefs.SSLSession, buf: [U8], start: Int, len: Int) ssldefs.SSLError! {
     ^p: start
     end: start + len
-    if end - p < 6 -> return Err(.BadInputData)
+    if end - p < 6 { return Err(.BadInputData) }
     session.ticket_age_add = ssldefs.ssl_get_u32(buf, p)
     session.ticket_flags = ssldefs.ssl_u8(buf, p + 4)
     resumption_key_len: ssldefs.ssl_u8(buf, p + 5)
     p += 6
-    if end - p < resumption_key_len -> return Err(.BadInputData)
+    if end - p < resumption_key_len { return Err(.BadInputData) }
     if resumption_key_len > ssldefs.SSL_TLS1_3_TICKET_RESUMPTION_KEY_LEN {
         return Err(.BadInputData)
     }
@@ -276,35 +276,35 @@ ssl_tls13_session_load: fn(session: ^ssldefs.SSLSession, buf: [U8], start: Int, 
     session.resumption_key = ssldefs.ssl_bytes_of(buf, p, resumption_key_len)
     p += resumption_key_len
     if session.endpoint == ssldefs.SSL_IS_SERVER {
-        if end - p < 8 -> return Err(.BadInputData)
+        if end - p < 8 { return Err(.BadInputData) }
         session.ticket_creation_time = ssl_ser_get_time(buf, p)
         p += 8
     }
     if session.endpoint == ssldefs.SSL_IS_CLIENT {
-        if end - p < 2 -> return Err(.BadInputData)
+        if end - p < 2 { return Err(.BadInputData) }
         hostname_len: ssldefs.ssl_get_u16(buf, p)
         p += 2
-        if end - p < hostname_len -> return Err(.BadInputData)
+        if end - p < hostname_len { return Err(.BadInputData) }
         if hostname_len > 0 {
             // It is used as a NUL-terminated string, so it must be one.
-            if buf[p + hostname_len - 1] != (U8{0}) -> return Err(.BadInputData)
+            if buf[p + hostname_len - 1] != (U8{0}) { return Err(.BadInputData) }
             // C's strlen: the name ends at its first NUL.
             ^n: 0
-            loop buf[p + n] != (U8{0}) -> n += 1
+            loop buf[p + n] != (U8{0}) { n += 1 }
             hostname: String.from_bytes(ssldefs.ssl_bytes_of(buf, p, n)) !! return Err(.BadInputData)
             ssltls.ssl_session_set_hostname(^session, Val(hostname)) !! return Err(err)
             p += hostname_len
         }
-        if end - p < 8 -> return Err(.BadInputData)
+        if end - p < 8 { return Err(.BadInputData) }
         session.ticket_reception_time = ssl_ser_get_time(buf, p)
         p += 8
-        if end - p < 4 -> return Err(.BadInputData)
+        if end - p < 4 { return Err(.BadInputData) }
         session.ticket_lifetime = ssldefs.ssl_get_u32(buf, p)
         p += 4
-        if end - p < 2 -> return Err(.BadInputData)
+        if end - p < 2 { return Err(.BadInputData) }
         ticket_len: ssldefs.ssl_get_u16(buf, p)
         p += 2
-        if end - p < ticket_len -> return Err(.BadInputData)
+        if end - p < ticket_len { return Err(.BadInputData) }
         // C's ticket_len of 0 leaves no ticket.
         session.ticket = None
         if ticket_len > 0 {
@@ -312,7 +312,7 @@ ssl_tls13_session_load: fn(session: ^ssldefs.SSLSession, buf: [U8], start: Int, 
             p += ticket_len
         }
     }
-    if p != end -> return Err(.BadInputData)
+    if p != end { return Err(.BadInputData) }
 }
 
 // ---------------------------------------------------------------------------
@@ -324,7 +324,7 @@ ssl_tls13_session_load: fn(session: ^ssldefs.SSLSession, buf: [U8], start: Int, 
 /// 1.2 and 1.3 are FEATURE_UNAVAILABLE.
 ssl_session_save_int: fn(session: ssldefs.SSLSession, omit_header: Bool) -> [U8] ssldefs.SSLError! {
     ^out: [U8]{}
-    if !omit_header -> ssldefs.ssl_push_all(^out, ssl_serialized_session_header())
+    if !omit_header { ssldefs.ssl_push_all(^out, ssl_serialized_session_header()) }
     out.push(ssldefs.ssl_byte(session.tls_version))
     out.push(ssldefs.ssl_byte(session.endpoint))
     ssldefs.ssl_push_u16(^out, session.ciphersuite)
@@ -352,11 +352,11 @@ ssl_session_load_int: fn(session: ^ssldefs.SSLSession, omit_header: Bool, buf: [
     end: start + len
     if !omit_header {
         header: ssl_serialized_session_header()
-        if end - p < header.len() -> return Err(.BadInputData)
-        if !ssldefs.ssl_range_eq(buf, p, header, 0, header.len()) -> return Err(.VersionMismatch)
+        if end - p < header.len() { return Err(.BadInputData) }
+        if !ssldefs.ssl_range_eq(buf, p, header, 0, header.len()) { return Err(.VersionMismatch) }
         p += header.len()
     }
-    if 4 > end - p -> return Err(.BadInputData)
+    if 4 > end - p { return Err(.BadInputData) }
     session.tls_version = ssldefs.ssl_u8(buf, p) | 0x0300
     session.endpoint = ssldefs.ssl_u8(buf, p + 1)
     session.ciphersuite = ssldefs.ssl_get_u16(buf, p + 2)
@@ -389,8 +389,8 @@ ssl_session_load: fn(session: ^ssldefs.SSLSession, buf: [U8]) ssldefs.SSLError! 
 /// for an unknown ciphersuite or a MAC other than SHA-256 and SHA-384.
 ssl_tls12prf_from_cs: fn(ciphersuite_id: Int) -> hashes.Md? Never! {
     cs: suites.ssl_ciphersuite_from_id(ciphersuite_id) ?? return None
-    if cs.mac == .SHA384 -> return Val(hashes.Md.SHA384)
-    if cs.mac == .SHA256 -> return Val(hashes.Md.SHA256)
+    if cs.mac == .SHA384 { return Val(hashes.Md.SHA384) }
+    if cs.mac == .SHA256 { return Val(hashes.Md.SHA256) }
     None
 }
 
@@ -402,14 +402,14 @@ ssl_tls12prf_from_cs: fn(ciphersuite_id: Int) -> hashes.Md? Never! {
 /// the anti-replay window, datagram packing, the outgoing record counter,
 /// the MTU and the chosen ALPN protocol.
 ssl_context_save: fn(ssl: ^ssldefs.SSLContext) -> [U8] ssldefs.SSLError! {
-    if !sslmsg.ssl_is_handshake_over(ssl) -> return Err(.BadInputData)
-    if ssl.has_handshake -> return Err(.BadInputData)
-    if ssl.transform < 0 || ssl.session < 0 -> return Err(.BadInputData)
-    if sslmsg.ssl_check_pending(ssl) -> return Err(.BadInputData)
-    if ssl.out_left != 0 -> return Err(.BadInputData)
-    if ssl.conf.transport != ssldefs.SSL_TRANSPORT_DATAGRAM -> return Err(.BadInputData)
-    if ssl.tls_version != ssldefs.SSL_VERSION_TLS1_2 -> return Err(.BadInputData)
-    if !ssltls.ssl_transform_uses_aead(ssl.tpool[ssl.transform]) -> return Err(.BadInputData)
+    if !sslmsg.ssl_is_handshake_over(ssl) { return Err(.BadInputData) }
+    if ssl.has_handshake { return Err(.BadInputData) }
+    if ssl.transform < 0 || ssl.session < 0 { return Err(.BadInputData) }
+    if sslmsg.ssl_check_pending(ssl) { return Err(.BadInputData) }
+    if ssl.out_left != 0 { return Err(.BadInputData) }
+    if ssl.conf.transport != ssldefs.SSL_TRANSPORT_DATAGRAM { return Err(.BadInputData) }
+    if ssl.tls_version != ssldefs.SSL_VERSION_TLS1_2 { return Err(.BadInputData) }
+    if !ssltls.ssl_transform_uses_aead(ssl.tpool[ssl.transform]) { return Err(.BadInputData) }
     if ssl.conf.disable_renegotiation != ssldefs.SSL_RENEGOTIATION_DISABLED {
         return Err(.BadInputData)
     }
@@ -461,32 +461,32 @@ ssl_ser_load_alpn: fn(ssl: ^ssldefs.SSLContext, buf: [U8], p: Int, len: Int) Nev
 /// version's and format is VERSION_MISMATCH; anything else wrong is
 /// BAD_INPUT_DATA, as is an ALPN protocol the configuration lacks.
 ssl_context_load_int: fn(ssl: ^ssldefs.SSLContext, buf: [U8]) ssldefs.SSLError! {
-    if ssl.state != ssldefs.SSL_HELLO_REQUEST || ssl.session >= 0 -> return Err(.BadInputData)
+    if ssl.state != ssldefs.SSL_HELLO_REQUEST || ssl.session >= 0 { return Err(.BadInputData) }
     if ssl.conf.disable_renegotiation != ssldefs.SSL_RENEGOTIATION_DISABLED {
         return Err(.BadInputData)
     }
-    if ssl.conf.transport != ssldefs.SSL_TRANSPORT_DATAGRAM -> return Err(.BadInputData)
+    if ssl.conf.transport != ssldefs.SSL_TRANSPORT_DATAGRAM { return Err(.BadInputData) }
     if ssl.conf.max_tls_version < ssldefs.SSL_VERSION_TLS1_2 || ssl.conf.min_tls_version > ssldefs.SSL_VERSION_TLS1_2 {
         return Err(.BadInputData)
     }
     // C uses the session and transform the set-up or reset allocated; a
     // context without them is not one.
-    if ssl.session_negotiate < 0 || ssl.transform_negotiate < 0 -> return Err(.BadInputData)
+    if ssl.session_negotiate < 0 || ssl.transform_negotiate < 0 { return Err(.BadInputData) }
     ^p: 0
     end: buf.len()
     header: ssl_serialized_context_header()
-    if end - p < header.len() -> return Err(.BadInputData)
-    if !ssldefs.ssl_range_eq(buf, p, header, 0, header.len()) -> return Err(.VersionMismatch)
+    if end - p < header.len() { return Err(.BadInputData) }
+    if !ssldefs.ssl_range_eq(buf, p, header, 0, header.len()) { return Err(.VersionMismatch) }
     p += header.len()
     // The session.
-    if end - p < 4 -> return Err(.BadInputData)
+    if end - p < 4 { return Err(.BadInputData) }
     session_len: ssldefs.ssl_get_u32(buf, p)
     p += 4
     ssl.session = ssl.session_negotiate
     ssl.session_in = ssl.session
     ssl.session_out = ssl.session
     ssl.session_negotiate = -1
-    if end - p < session_len -> return Err(.BadInputData)
+    if end - p < session_len { return Err(.BadInputData) }
     s: ssl.session
     if ssl_session_load_int(^ssl.spool[s], true, buf, p, session_len) == {
         .Ok(_) -> {}
@@ -504,7 +504,7 @@ ssl_context_load_int: fn(ssl: ^ssldefs.SSLContext, buf: [U8]) ssldefs.SSLError! 
     t: ssl.transform
     ciphersuite: ssl.spool[s].ciphersuite
     prf_md: ssl_tls12prf_from_cs(ciphersuite) ?? return Err(.BadInputData)
-    if end - p < SSL_SER_RANDBYTES_LEN -> return Err(.BadInputData)
+    if end - p < SSL_SER_RANDBYTES_LEN { return Err(.BadInputData) }
     ^master: ssl.spool[s].master.copy()
     encrypt_then_mac: ssl.spool[s].encrypt_then_mac
     endpoint: ssl.conf.endpoint
@@ -522,45 +522,45 @@ ssl_context_load_int: fn(ssl: ^ssldefs.SSLContext, buf: [U8]) ssldefs.SSLError! 
     }
     p += SSL_SER_RANDBYTES_LEN
     // The connection IDs.
-    if end - p < 1 -> return Err(.BadInputData)
+    if end - p < 1 { return Err(.BadInputData) }
     in_cid_len: ssldefs.ssl_u8(buf, p)
     p += 1
-    if end - p < in_cid_len + 1 -> return Err(.BadInputData)
-    if in_cid_len > ssldefs.SSL_CID_IN_LEN_MAX -> return Err(.BadInputData)
+    if end - p < in_cid_len + 1 { return Err(.BadInputData) }
+    if in_cid_len > ssldefs.SSL_CID_IN_LEN_MAX { return Err(.BadInputData) }
     ssl.tpool[t].in_cid = ssldefs.ssl_bytes_of(buf, p, in_cid_len)
     p += in_cid_len
     out_cid_len: ssldefs.ssl_u8(buf, p)
     p += 1
-    if end - p < out_cid_len -> return Err(.BadInputData)
-    if out_cid_len > ssldefs.SSL_CID_OUT_LEN_MAX -> return Err(.BadInputData)
+    if end - p < out_cid_len { return Err(.BadInputData) }
+    if out_cid_len > ssldefs.SSL_CID_OUT_LEN_MAX { return Err(.BadInputData) }
     ssl.tpool[t].out_cid = ssldefs.ssl_bytes_of(buf, p, out_cid_len)
     p += out_cid_len
     // The context's own fields.
-    if end - p < 4 -> return Err(.BadInputData)
+    if end - p < 4 { return Err(.BadInputData) }
     ssl.badmac_seen_or_in_hsfraglen = ssldefs.ssl_get_u32(buf, p)
     p += 4
-    if end - p < 16 -> return Err(.BadInputData)
+    if end - p < 16 { return Err(.BadInputData) }
     ssl.in_window_top = ssl_ser_get_u64(buf, p)
     ssl.in_window = ssl_ser_get_u64(buf, p + 8)
     p += 16
-    if end - p < 1 -> return Err(.BadInputData)
+    if end - p < 1 { return Err(.BadInputData) }
     ssl.disable_datagram_packing = ssldefs.ssl_u8(buf, p)
     p += 1
-    if end - p < ssldefs.SSL_SEQUENCE_NUMBER_LEN -> return Err(.BadInputData)
+    if end - p < ssldefs.SSL_SEQUENCE_NUMBER_LEN { return Err(.BadInputData) }
     ssl.cur_out_ctr = ssldefs.ssl_bytes_of(buf, p, ssldefs.SSL_SEQUENCE_NUMBER_LEN)
     p += ssldefs.SSL_SEQUENCE_NUMBER_LEN
-    if end - p < 2 -> return Err(.BadInputData)
+    if end - p < 2 { return Err(.BadInputData) }
     ssl.mtu = ssldefs.ssl_get_u16(buf, p)
     p += 2
-    if end - p < 1 -> return Err(.BadInputData)
+    if end - p < 1 { return Err(.BadInputData) }
     alpn_len: ssldefs.ssl_u8(buf, p)
     p += 1
     // C compares before it checks the length, and a short buffer then
     // fails its final check; here the length is checked first.
-    if end - p < alpn_len -> return Err(.BadInputData)
-    if alpn_len != 0 -> ssl_ser_load_alpn(^ssl, buf, p, alpn_len)
+    if end - p < alpn_len { return Err(.BadInputData) }
+    if alpn_len != 0 { ssl_ser_load_alpn(^ssl, buf, p, alpn_len) }
     // Only a configuration mismatch gets here.
-    if alpn_len != 0 && ssl.alpn_chosen == None -> return Err(.BadInputData)
+    if alpn_len != 0 && ssl.alpn_chosen == None { return Err(.BadInputData) }
     p += alpn_len
     // The fields the reset left as they must be, or that follow.
     sslmsg.ssl_handshake_set_state(^ssl, ssldefs.SSL_HANDSHAKE_OVER)
@@ -572,7 +572,7 @@ ssl_context_load_int: fn(ssl: ^ssldefs.SSLContext, buf: [U8]) ssldefs.SSLError! 
         ssltls.ssl_handshake_free(^ssl)
         ssl.has_handshake = false
     }
-    if p != end -> return Err(.BadInputData)
+    if p != end { return Err(.BadInputData) }
 }
 
 /// Restore a saved connection (mbedtls_ssl_context_load); on an error the

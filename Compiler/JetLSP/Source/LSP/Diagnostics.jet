@@ -15,13 +15,13 @@ lsp_write_message: fn(stdout: ^lsp_diag_term.Stdout, json: String) -[IO]> IOErro
 
 // Two spellings of one file: equal, or equal once leading `./` are dropped.
 lsp_source_paths_equal: fn(left: String, right: String) -> Bool Never! {
-    if left == right -> return true
+    if left == right { return true }
     lsp_strip_dot_slash(left) == lsp_strip_dot_slash(right)
 }
 
 lsp_strip_dot_slash: fn(path: String) -> String Never! {
     ^out: path
-    loop out.starts_with("./") -> out = out.slice(2, out.len())
+    loop out.starts_with("./") { out = out.slice(2, out.len()) }
     out
 }
 
@@ -33,24 +33,24 @@ lsp_dirty_documents: fn(state: ^LSPDiagnosticState) -> [String] Never! {
     ^changed: [String]{}
     loop uri in dirty {
         dirty_set[uri] = true
-        if state.docs.get(uri) == .Val(doc) -> changed.push(doc.path)
+        if state.docs.get(uri) == .Val(doc) { changed.push(doc.path) }
     }
     state.dirty = [String:Bool]{}
     dirty.sort()
     ^dependents: [String]{}
     loop root in state.checked_modules.keys() {
-        if dirty_set.has_key(root) || !state.docs.has_key(root) -> skip
-        if state.checked_modules.get(root) == .Val(modules) && lsp_reads_any(modules, changed) -> dependents.push(root)
+        if dirty_set.has_key(root) || !state.docs.has_key(root) { skip }
+        if state.checked_modules.get(root) == .Val(modules) && lsp_reads_any(modules, changed) { dependents.push(root) }
     }
     dependents.sort()
-    loop root in dependents -> dirty.push(root)
+    loop root in dependents { dirty.push(root) }
     dirty
 }
 
 lsp_reads_any: fn(modules: [String], paths: [String]) -> Bool Never! {
     loop module_path in modules {
         loop path in paths {
-            if lsp_source_paths_equal(module_path, path) -> return true
+            if lsp_source_paths_equal(module_path, path) { return true }
         }
     }
     false
@@ -58,13 +58,13 @@ lsp_reads_any: fn(modules: [String], paths: [String]) -> Bool Never! {
 
 lsp_target_retained_elsewhere: fn(state: LSPDiagnosticState, root: String, target: String) -> Bool Never! {
     loop (other, targets) in state.diagnostic_targets {
-        if other != root && targets.has_key(target) -> return true
+        if other != root && targets.has_key(target) { return true }
     }
     false
 }
 
 lsp_checked_module_paths: fn(checked: LSPChecked) -> [String] Never! {
-    paths: loop module_ref in checked.modules -> if module_ref.physical_path != "" -> module_ref.physical_path else -> module_ref.path
+    paths: [loop module_ref in checked.modules { if module_ref.physical_path != "" { module_ref.physical_path } else { module_ref.path } }]
     paths
 }
 
@@ -78,11 +78,11 @@ lsp_diagnostic_groups: fn(state: LSPDiagnosticState, uri: String, checked: LSPCh
     loop (index, diagnostic) in checked.diagnostics {
         lsp_diagnostic_group_add(^groups, state, uri, diagnostic, index)
     }
-    loop (target, _) in groups -> targets[target] = true
+    loop (target, _) in groups { targets[target] = true }
     if state.diagnostic_targets.get(uri) == .Val(previous) {
         read: lsp_checked_module_paths(checked)
         loop (target, _) in previous {
-            if groups.has_key(target) -> skip
+            if groups.has_key(target) { skip }
             still_checked: lsp_reads_any(read, [String]{lsp_uri_to_path(target)})
             if still_checked || !lsp_target_retained_elsewhere(state, uri, target) {
                 groups[target] = [Int]{}
@@ -105,7 +105,7 @@ lsp_diagnostic_group_add: fn(groups: ^[String:[Int]], state: LSPDiagnosticState,
         }
         // Compiler-embedded virtual sources (`<corelib>/...`, `<prelude>`) are
         // not workspace files and must never be published as bogus `file://` URIs.
-        if origin.path.starts_with("<") -> return
+        if origin.path.starts_with("<") { return }
         lsp_group_add(^groups, lsp_path_to_uri(origin.path), index)
         return
     }
@@ -113,7 +113,7 @@ lsp_diagnostic_group_add: fn(groups: ^[String:[Int]], state: LSPDiagnosticState,
 }
 
 lsp_group_add: fn(groups: ^[String:[Int]], target: String, index: Int) Never! {
-    if !groups.has_key(target) -> groups[target] = [Int]{}
+    if !groups.has_key(target) { groups[target] = [Int]{} }
     groups[target].push(index)
 }
 
@@ -130,14 +130,14 @@ lsp_diagnostic_lands_on_root: fn(state: LSPDiagnosticState, uri: String, diagnos
 }
 
 lsp_publish_diagnostics: fn(uri: String, version: Int?, items: String) -> String Never! {
-    version_json: if version == .Val(value) -> ",\"version\":{value}" else -> ""
+    version_json: if version == .Val(value) { ",\"version\":{value}" } else { "" }
     "{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{{\"uri\":{foundation_json_quote(uri)}{version_json},\"diagnostics\":{items}}}}}"
 }
 
 lsp_diagnostic_items_json: fn(uri: String, src: String, diagnostics: [Diagnostic], reports: [String], indices: [Int]) -> String Never! {
     ^items: [String]{}
     loop index in indices {
-        report: if index < reports.len() -> reports[index] else -> ""
+        report: if index < reports.len() { reports[index] } else { "" }
         items.push(lsp_diagnostic_json(diagnostics[index], src, uri, diagnostics, report))
     }
     "[{items.join(",")}]"
@@ -149,13 +149,13 @@ lsp_diagnostic_items_json: fn(uri: String, src: String, diagnostics: [Diagnostic
 // The host's whole report, when it rendered one, is its `data`.
 lsp_diagnostic_json: fn(diagnostic: Diagnostic, src: String, uri: String, diagnostics: [Diagnostic], report: String) -> String Never! {
     record: lsp_diagnostic_record(diagnostic)
-    severity: if lsp_record_is_warning(record, diagnostic) -> 2 else -> 1
+    severity: if lsp_record_is_warning(record, diagnostic) { 2 } else { 1 }
     range: if record.span == {
         .Val(span) -> lsp_byte_span_to_range(src, lsp_clamped_span(src, Span{start: span.start, end: span.end}))
         .None -> lsp_full_document_range(src)
     }
     related: lsp_related_information_json(diagnostic, uri, src, diagnostics)
-    data: if report.len() > 0 -> ",\"data\":{report}" else -> ""
+    data: if report.len() > 0 { ",\"data\":{report}" } else { "" }
     "{{\"range\":{lsp_range_json(range)},\"severity\":{severity},\"code\":{foundation_json_quote(record.code)},\"source\":\"jet\",\"message\":{foundation_json_quote(record.message)},\"codeDescription\":{{\"href\":{foundation_json_quote(lsp_diagnostic_explanation_uri(record.code))}}}{related}{data}}}"
 }
 
@@ -186,8 +186,8 @@ lsp_clamped_span: fn(src: String, span: Span) -> Span Never! {
         span.end > bytes.len() -> bytes.len()
         else -> span.end
     }
-    loop start > 0 && start < bytes.len() && (Int{bytes[start]} & 192) == 128 -> start -= 1
-    loop end < bytes.len() && (Int{bytes[end]} & 192) == 128 -> end += 1
+    loop start > 0 && start < bytes.len() && (Int{bytes[start]} & 192) == 128 { start -= 1 }
+    loop end < bytes.len() && (Int{bytes[end]} & 192) == 128 { end += 1 }
     Span{start: start, end: end}
 }
 
@@ -199,7 +199,7 @@ lsp_related_information_json: fn(diagnostic: Diagnostic, uri: String, src: Strin
     ^related: [String]{}
     loop identity in diagnostic.cause {
         loop cause in diagnostics {
-            if !diagnostic_cause_matches(identity, cause) -> skip
+            if !diagnostic_cause_matches(identity, cause) { skip }
             span: cause.span ?? skip
             if cause.origin == {
                 .Val(origin) -> {
@@ -210,7 +210,7 @@ lsp_related_information_json: fn(diagnostic: Diagnostic, uri: String, src: Strin
             break
         }
     }
-    if related.len() == 0 -> return ""
+    if related.len() == 0 { return "" }
     ",\"relatedInformation\":[{related.join(",")}]"
 }
 
@@ -227,10 +227,10 @@ lsp_retain_document_diagnostics: fn(diagnostics: [Diagnostic], path: String, tex
     loop diagnostic in diagnostics {
         ^keep_value: true
         if diagnostic.origin == .Val(origin) {
-            if digest == "" -> digest = sha256_hex(text)
+            if digest == "" { digest = sha256_hex(text) }
             keep_value = lsp_source_paths_equal(origin.path, path) && origin.revision == digest
         }
-        if keep_value -> retained.push(diagnostic.copy())
+        if keep_value { retained.push(diagnostic.copy()) }
     }
     retained
 }
@@ -259,7 +259,7 @@ lsp_publish_document_diagnostics: fn(server: ^LSPServer, uri: String, stdout: ^l
     ^targets: [String:Bool]{}
     groups: lsp_diagnostic_groups(server.diagnostic_state, uri, checked, ^targets)
     ^ordered: [String]{}
-    loop (target, _) in groups -> ordered.push(target)
+    loop (target, _) in groups { ordered.push(target) }
     ordered.sort()
     // A client that pulls diagnostics asks for them; the publication is
     // still recorded, as the dirty documents and the clears read it.
@@ -280,9 +280,9 @@ lsp_publish_document_diagnostics: fn(server: ^LSPServer, uri: String, stdout: ^l
 
 // Whether a checked result passed with a semantic index and zero error diagnostics.
 lsp_checked_is_clean: fn(checked: LSPChecked) -> Bool Never! {
-    if checked.index == None -> return false
+    if checked.index == None { return false }
     loop diagnostic in checked.diagnostics {
-        if !lsp_record_is_warning(lsp_diagnostic_record(diagnostic), diagnostic) -> return false
+        if !lsp_record_is_warning(lsp_diagnostic_record(diagnostic), diagnostic) { return false }
     }
     true
 }
@@ -301,7 +301,7 @@ lsp_group_items: fn(state: LSPDiagnosticState, target: String, checked: LSPCheck
         if checked.diagnostics[index].origin == .Val(origin) {
             ^version: Int?{None}
             if state.docs.get(target) == .Val(open) {
-                if sha256_hex(open.text) == origin.revision -> version = Val(open.version)
+                if sha256_hex(open.text) == origin.revision { version = Val(open.version) }
             }
             return LSPGroupItems{items: lsp_diagnostic_items_json(target, origin.source, checked.diagnostics, checked.reports, indices), version: version}
         }
@@ -376,15 +376,15 @@ lsp_close_document_state: fn(state: ^LSPDiagnosticState, uri: String, stdout: ^l
     if state.docs.remove(uri) == .Val(doc) {
         closed: [String]{doc.path}
         loop (root, modules) in state.checked_modules {
-            if root == uri || !state.docs.has_key(root) -> skip
-            if lsp_reads_any(modules, closed) -> state.dirty[root] = true
+            if root == uri || !state.docs.has_key(root) { skip }
+            if lsp_reads_any(modules, closed) { state.dirty[root] = true }
         }
     }
     ^_: state.checked_modules.remove(uri)
     ^_: state.dirty.remove(uri)
     targets: state.diagnostic_targets.remove(uri) ?? return
     loop (target, _) in targets {
-        if lsp_target_retained_elsewhere(state, uri, target) -> skip
+        if lsp_target_retained_elsewhere(state, uri, target) { skip }
         lsp_write_message(^stdout, lsp_publish_diagnostics(target, None, "[]")) !! return Err(err)
     }
 }

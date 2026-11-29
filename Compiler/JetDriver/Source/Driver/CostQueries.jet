@@ -208,7 +208,7 @@ jet_driver_cost_gap_diagnostic: fn(load: JetDriverLoadResult, caller: FnBody, ca
 // after its other sites. `callees` are the callee facts the cover read.
 jet_driver_cost_report: fn(functions: [FnBody], covered: [JetDriverCostCovered], callees: JetDriverCostCallees, interner: Interner) -> TCostReport Never! {
     ^report: TCostReport{}
-    nodes: loop row in covered -> jet_driver_cost_nodes(functions[row.position])
+    nodes: [loop row in covered { jet_driver_cost_nodes(functions[row.position]) }]
     // Each function's direct callers among the covered, by position.
     ^callers: [Int:[Int]]{}
     loop (at, row) in covered {
@@ -216,7 +216,7 @@ jet_driver_cost_report: fn(functions: [FnBody], covered: [JetDriverCostCovered],
             node: body_node(functions[row.position].tree, id)
             if node.kind == .Call(callee, _, _) {
                 if callees.bodies[callee.row.index()] == .Val(target) {
-                    if callers.get(target) == None -> callers[target] = [Int]{}
+                    if callers.get(target) == None { callers[target] = [Int]{} }
                     callers[target].push(row.position)
                 }
             }
@@ -249,9 +249,9 @@ jet_driver_cost_stop_polls: fn(function: FnBody, position: Int, name: String, no
         ^depth: 0
         loop id in iterated {
             at: depths.get(id) ?? 1
-            if depth == 0 || at < depth -> depth = at
+            if depth == 0 || at < depth { depth = at }
         }
-        if depth == 0 -> depth = 1
+        if depth == 0 { depth = 1 }
         sites.push(TCostSite{function: name, module_identity: function.module_identity, span: span, loop_depth: depth, kind: TCostKind.StopPoll, state: TCostState.SemanticRemainder, view: ""})
     }
     // The functions that reach this one through direct calls.
@@ -261,7 +261,7 @@ jet_driver_cost_stop_polls: fn(function: FnBody, position: Int, name: String, no
         at: pending.pop() ?? break
         if callers.get(at) == .Val(direct) {
             loop caller in direct {
-                if reaching.get(caller) != None -> skip
+                if reaching.get(caller) != None { skip }
                 reaching[caller] = true
                 pending.push(caller)
             }
@@ -284,12 +284,12 @@ jet_driver_cost_stop_polls: fn(function: FnBody, position: Int, name: String, no
 
 // The span of a loop statement, None for any other.
 jet_driver_cost_loop_span: fn(statement: StmtKind) -> Span? Never! {
-    if statement == .Loop(_, _, span) -> return Val(span)
-    if statement == .While(_, _, _, span) -> return Val(span)
-    if statement == .CountedLoop(_, _, _, _, _, _, span) -> return Val(span)
-    if statement == .ForRange(_, _, _, _, _, _, _, _, span) -> return Val(span)
-    if statement == .Range(_, _, _, _, _, _, _, _, _, span) -> return Val(span)
-    if statement == .ForIn(_, _, _, _, _, _, _, _, _, _, _, span) -> return Val(span)
+    if statement == .Loop(_, _, span) { return Val(span) }
+    if statement == .While(_, _, _, span) { return Val(span) }
+    if statement == .CountedLoop(_, _, _, _, _, _, span) { return Val(span) }
+    if statement == .ForRange(_, _, _, _, _, _, _, _, span) { return Val(span) }
+    if statement == .Range(_, _, _, _, _, _, _, _, _, span) { return Val(span) }
+    if statement == .ForIn(_, _, _, _, _, _, _, _, _, _, _, span) { return Val(span) }
     None
 }
 
@@ -319,7 +319,7 @@ jet_driver_cost_lints: fn(load: JetDriverLoadResult, report: TCostReport) -> [Di
         key: "{site.module_identity:Debug} {site.span.start} {site.span.end} {operation}"
         known: name_count(seen)
         ^_: name_intern(^seen, key)
-        if name_count(seen) == known -> skip
+        if name_count(seen) == known { skip }
         lints.push(jet_driver_diagnostic_at_loaded_site(load, site.module_identity, "L2510", site.span, "{operation} inside a loop", "A repeated copy or representation fallback can make a growing value's cost super-linear.", "To keep the loop's cost linear, {jet_driver_cost_fix(site.kind)}."))
     }
     lints
@@ -335,9 +335,9 @@ jet_driver_cost_loop_depth_array: fn(tree: BodyTree) -> [Int] Never! {
             break
         }
     }
-    if !has_loop -> return [Int]{}
+    if !has_loop { return [Int]{} }
     ^depths: [Int]{}
-    loop _ in 0..<tree.nodes.len() -> depths.push(0)
+    loop _ in 0..<tree.nodes.len() { depths.push(0) }
     ^iterated: [Int]{}
     loop i in 0..<tree.stmts.len() {
         iterated.clear()
@@ -356,15 +356,15 @@ jet_driver_cost_loop_depth_array: fn(tree: BodyTree) -> [Int] Never! {
 jet_driver_cost_has_growth_candidate: fn(tree: BodyTree, interner: Interner, depths: [Int]) -> Bool Never! {
     loop statement in tree.stmts {
         if statement == .Assign(place, op, value, _, _) {
-            if depths[body_node_index(tree, value)] == 0 -> skip
-            if !jet_driver_cost_int_place(tree, interner, place) -> skip
+            if depths[body_node_index(tree, value)] == 0 { skip }
+            if !jet_driver_cost_int_place(tree, interner, place) { skip }
             if op == .Val(operator) {
-                if operator == BinOp.Mul || operator == BinOp.Shl -> return true
+                if operator == BinOp.Mul || operator == BinOp.Shl { return true }
                 skip
             }
             kind: body_node(tree, value).kind
             if kind == .Binary(operator, _, _, _, _) {
-                if operator == BinOp.Mul || operator == BinOp.Shl -> return true
+                if operator == BinOp.Mul || operator == BinOp.Shl { return true }
             } else if kind == .OverflowOpt(_, _, _, _, _) { return true }
         }
     }
@@ -387,30 +387,30 @@ jet_driver_cost_tidy_function_sites: fn(function: FnBody, interner: Interner, si
     ^grown_nodes: [Int:Bool]{}
     ^grown_updates: [Int:Bool]{}
     growth_loaded: jet_driver_cost_has_growth_candidate(tree, interner, depths)
-    if growth_loaded -> jet_driver_cost_growth(tree, interner, ^grown_nodes, ^grown_updates)
+    if growth_loaded { jet_driver_cost_growth(tree, interner, ^grown_nodes, ^grown_updates) }
     ^shared_loaded: false
     ^shared: [Int:Bool]{}
     nodes: jet_driver_cost_nodes(function)
     loop id in nodes {
         depth: depths[body_node_index(tree, id)]
-        if depth == 0 -> skip
+        if depth == 0 { skip }
         node: body_node(tree, id)
-        fact: body_cost_fact(interner, tree, node) ?? (if growth_loaded -> jet_driver_cost_grown_shift(grown_nodes, id) else -> None) ?? skip
-        if fact.state != TCostState.SemanticRemainder -> skip
-        if fact.kind == TCostKind.OutcomeConstruction -> skip
+        fact: body_cost_fact(interner, tree, node) ?? (if growth_loaded { jet_driver_cost_grown_shift(grown_nodes, id) } else { None }) ?? skip
+        if fact.state != TCostState.SemanticRemainder { skip }
+        if fact.kind == TCostKind.OutcomeConstruction { skip }
         ^is_shared: false
         ^grows: false
         if fact.kind == TCostKind.ExactIntSpill {
-            if !growth_loaded || grown_nodes.get(id) == None -> skip
+            if !growth_loaded || grown_nodes.get(id) == None { skip }
             grows = true
         } else {
-            if fact.written -> skip
+            if fact.written { skip }
             if fact.kind == TCostKind.CollectionCopyOnWrite {
                 if !shared_loaded {
                     shared = jet_driver_cost_shared_edits(tree, interner)
                     shared_loaded = true
                 }
-                if shared.get(id) == None -> skip
+                if shared.get(id) == None { skip }
                 is_shared = true
             } else if fact.kind != TCostKind.ViewMaterialization && fact.kind != TCostKind.ImplicitCopy {
                 skip
@@ -433,23 +433,23 @@ jet_driver_cost_tidy_function_sites: fn(function: FnBody, interner: Interner, si
     loop statement in tree.stmts {
         if statement == .Assign(place, op, value, _, span) {
             depth: depths[body_node_index(tree, value)]
-            if depth == 0 -> skip
-            fact: jet_driver_cost_assign_fact(tree, interner, place, op, value) ?? (if growth_loaded -> jet_driver_cost_grown_shift(grown_updates, value) else -> None) ?? skip
-            if fact.state != TCostState.SemanticRemainder -> skip
+            if depth == 0 { skip }
+            fact: jet_driver_cost_assign_fact(tree, interner, place, op, value) ?? (if growth_loaded { jet_driver_cost_grown_shift(grown_updates, value) } else { None }) ?? skip
+            if fact.state != TCostState.SemanticRemainder { skip }
             ^edited: false
             ^grows: false
             if fact.kind == TCostKind.ExactIntSpill {
-                if !growth_loaded || grown_updates.get(value) == None -> skip
+                if !growth_loaded || grown_updates.get(value) == None { skip }
                 grows = true
             } else {
-                if fact.written -> skip
+                if fact.written { skip }
                 if fact.kind == TCostKind.CollectionCopyOnWrite {
                     if !shared_loaded {
                         shared = jet_driver_cost_shared_edits(tree, interner)
                         shared_loaded = true
                     }
-                    if place == .Expr(expression) -> edited = shared.get(expression) != None
-                    if !edited -> skip
+                    if place == .Expr(expression) { edited = shared.get(expression) != None }
+                    if !edited { skip }
                 } else if fact.kind != TCostKind.ViewMaterialization && fact.kind != TCostKind.ImplicitCopy {
                     skip
                 }
@@ -462,7 +462,7 @@ jet_driver_cost_tidy_function_sites: fn(function: FnBody, interner: Interner, si
 // Formats and deduplicates L2511 warnings from `sites`.
 jet_driver_cost_sites_to_lints: fn(load: JetDriverLoadResult, sites: [TCostSite]) -> [Diagnostic] {
     ^lints: [Diagnostic]{}
-    if sites.len() == 0 -> return lints
+    if sites.len() == 0 { return lints }
     ^seen: name_table_sized(16)
     loop site in sites {
         if site.loop_depth == 0 || site.state != TCostState.SemanticRemainder || !jet_driver_cost_tidy(site) {
@@ -472,7 +472,7 @@ jet_driver_cost_sites_to_lints: fn(load: JetDriverLoadResult, sites: [TCostSite]
         key: "{site.module_identity:Debug} {site.span.start} {site.span.end} {operation}"
         known: name_count(seen)
         ^_: name_intern(^seen, key)
-        if name_count(seen) == known -> skip
+        if name_count(seen) == known { skip }
         lints.push(jet_driver_diagnostic_at_loaded_site(load, site.module_identity, "L2511", site.span, "{operation} inside a loop", jet_driver_cost_tidy_why(site.kind), jet_driver_cost_tidy_fix(site.kind)))
     }
     lints
@@ -484,7 +484,7 @@ jet_driver_cost_sites_to_lints: fn(load: JetDriverLoadResult, sites: [TCostSite]
 // without keeping a cost report, and a function without a loop is not walked.
 jet_driver_cost_copy_lints: fn(load: JetDriverLoadResult, functions: [FnBody], interner: Interner) -> [Diagnostic] {
     ^sites: [TCostSite]{}
-    loop function in functions -> jet_driver_cost_tidy_function_sites(function, interner, ^sites)
+    loop function in functions { jet_driver_cost_tidy_function_sites(function, interner, ^sites) }
     jet_driver_cost_sites_to_lints(load, sites)
 }
 
@@ -499,7 +499,7 @@ jet_driver_cost_copy_lints: fn(load: JetDriverLoadResult, functions: [FnBody], i
 // copy; L2510 still lists it. Nor is a String view made owned, which shares
 // a long text's bytes (TCostSite.shares_text); L2510 still lists it too.
 jet_driver_cost_tidy: fn(site: TCostSite) -> Bool Never! {
-    if site.kind == TCostKind.ExactIntSpill -> return site.grows
+    if site.kind == TCostKind.ExactIntSpill { return site.grows }
     !site.written && ((site.kind == TCostKind.ViewMaterialization && !site.shares_text) || site.kind == TCostKind.ImplicitCopy || (site.kind == TCostKind.CollectionCopyOnWrite && site.shared))
 }
 
@@ -583,7 +583,7 @@ jet_driver_cost_type_suffix: fn(type_args: [Type]) -> String Never! {
     loop argument in type_args {
         ^part: ""
         loop scalar in unicode.scalars(type_name(argument)) {
-            part = if sema_casing_is_alphanumeric(scalar) -> "{part}{scalar}" else -> "{part}_"
+            part = if sema_casing_is_alphanumeric(scalar) { "{part}{scalar}" } else { "{part}_" }
         }
         parts.push(part)
     }
@@ -608,20 +608,20 @@ jet_driver_cost_reach_statement: fn(tree: BodyTree, statement: Int, found: ^[Int
 // step. A statement that is no loop pushes none.
 jet_driver_cost_iterated: fn(tree: BodyTree, statement: StmtKind, found: ^[Int]) Never! {
     if statement == .Loop(_, body, _) {
-        loop row in body -> jet_driver_cost_reach_statement(tree, row, ^found)
+        loop row in body { jet_driver_cost_reach_statement(tree, row, ^found) }
     } else if statement == .While(_, condition, body, _) {
         jet_driver_cost_reach(tree, condition, ^found)
-        loop row in body -> jet_driver_cost_reach_statement(tree, row, ^found)
+        loop row in body { jet_driver_cost_reach_statement(tree, row, ^found) }
     } else if statement == .CountedLoop(_, _, condition, step, _, body, _) {
         jet_driver_cost_reach(tree, condition, ^found)
-        if step == .Val(row) -> jet_driver_cost_reach_statement(tree, row, ^found)
-        loop row in body -> jet_driver_cost_reach_statement(tree, row, ^found)
+        if step == .Val(row) { jet_driver_cost_reach_statement(tree, row, ^found) }
+        loop row in body { jet_driver_cost_reach_statement(tree, row, ^found) }
     } else if statement == .ForRange(_, _, _, _, _, _, body, _, _) {
-        loop row in body -> jet_driver_cost_reach_statement(tree, row, ^found)
+        loop row in body { jet_driver_cost_reach_statement(tree, row, ^found) }
     } else if statement == .Range(_, _, _, _, _, _, _, _, body, _) {
-        loop row in body -> jet_driver_cost_reach_statement(tree, row, ^found)
+        loop row in body { jet_driver_cost_reach_statement(tree, row, ^found) }
     } else if statement == .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) {
-        loop row in body -> jet_driver_cost_reach_statement(tree, row, ^found)
+        loop row in body { jet_driver_cost_reach_statement(tree, row, ^found) }
     }
 }
 
@@ -633,7 +633,7 @@ jet_driver_cost_loop_depths: fn(tree: BodyTree) -> [Int:Int] Never! {
     loop i in 0..<tree.stmts.len() {
         iterated.clear()
         jet_driver_cost_iterated(tree, tree.stmts[i], ^iterated)
-        loop id in iterated -> depths[id] = (depths.get(id) ?? 0) + 1
+        loop id in iterated { depths[id] = (depths.get(id) ?? 0) + 1 }
     }
     depths
 }
@@ -646,16 +646,16 @@ jet_driver_cost_loop_depths: fn(tree: BodyTree) -> [Int:Int] Never! {
 // removes.
 jet_driver_cost_consumed: fn(tree: BodyTree, consumed: ^[Int:Bool], removed: ^[Int:Bool]) Never! {
     loop statement in tree.stmts {
-        if statement == .ExprStmt(value, _) -> consumed[value] = true else if statement == .RefutableBind(_, init, _, _) {
+        if statement == .ExprStmt(value, _) { consumed[value] = true } else if statement == .RefutableBind(_, init, _, _) {
             consumed[init] = true
         } else if statement == .Match(subject, _, _, _) { consumed[subject] = true } else if statement == .EnumMatch(scrutinee, _, _, _, _) {
             consumed[scrutinee] = true
         } else if statement == .If(condition, _, _, _, _) {
-            if condition == .IfLet(_, subject) -> consumed[subject] = true
+            if condition == .IfLet(_, subject) { consumed[subject] = true }
         }
     }
     loop node in tree.nodes {
-        if node.kind == .Try(value, _, _) -> consumed[value] = true else if node.kind == .TryWithContext(inner, _, _, _, _, _) {
+        if node.kind == .Try(value, _, _) { consumed[value] = true } else if node.kind == .TryWithContext(inner, _, _, _, _, _) {
             consumed[inner] = true
         } else if node.kind == .OrFallback(value, _, _) { removed[value] = true } else if node.kind == .OptField(base, _, _) {
             consumed[base] = true
@@ -665,7 +665,7 @@ jet_driver_cost_consumed: fn(tree: BodyTree, consumed: ^[Int:Bool], removed: ^[I
             consumed[left] = true
             consumed[right] = true
         } else if node.kind == .Drop(value) { consumed[value] = true } else if node.kind == .IfExpr(condition, _, _, _, _) {
-            if condition == .IfLet(_, subject) -> consumed[subject] = true
+            if condition == .IfLet(_, subject) { consumed[subject] = true }
         }
     }
 }
@@ -689,7 +689,7 @@ jet_driver_cost_function_sites: fn(function: FnBody, interner: Interner, name: S
         fact: body_cost_fact(interner, tree, node) ?? jet_driver_cost_grown_shift(grown_nodes, id) ?? skip
         ^state: fact.state
         if fact.kind == TCostKind.OutcomeConstruction {
-            if removed.get(id) != None -> state = TCostState.OptimizerRemoved else if consumed.get(id) != None {
+            if removed.get(id) != None { state = TCostState.OptimizerRemoved } else if consumed.get(id) != None {
                 skip
             }
         }
@@ -711,7 +711,7 @@ jet_driver_cost_function_sites: fn(function: FnBody, interner: Interner, name: S
         if statement == .Assign(place, op, value, _, span) {
             fact: jet_driver_cost_assign_fact(tree, interner, place, op, value) ?? jet_driver_cost_grown_shift(grown_updates, value) ?? skip
             ^edited: false
-            if place == .Expr(expression) -> edited = shared.get(expression) != None
+            if place == .Expr(expression) { edited = shared.get(expression) != None }
             sites.push(TCostSite{function: name, module_identity: function.module_identity, span: span, loop_depth: depths.get(value) ?? 0, kind: fact.kind, state: fact.state, view: "", shared: edited, grows: fact.kind == TCostKind.ExactIntSpill && grown_updates.get(value) != None})
         }
     }
@@ -720,7 +720,7 @@ jet_driver_cost_function_sites: fn(function: FnBody, interner: Interner, name: S
 // The spill site of a left shift a loop grows (jet_driver_cost_growth),
 // which body_cost_fact files none for; None for any node it doesn't mark.
 jet_driver_cost_grown_shift: fn(grown: [Int:Bool], id: Int) -> TCostFact? Never! {
-    if grown.get(id) == None -> return None
+    if grown.get(id) == None { return None }
     Val(TCostFact{kind: TCostKind.ExactIntSpill, state: TCostState.SemanticRemainder})
 }
 
@@ -758,27 +758,27 @@ jet_driver_cost_growth: fn(tree: BodyTree, interner: Interner, nodes: ^[Int:Bool
         }
         ^iterated: [Int]{}
         jet_driver_cost_iterated(tree, statement, ^iterated)
-        if iterated.len() == 0 -> skip
+        if iterated.len() == 0 { skip }
         ^condition: Int?{None}
-        if statement == .While(_, held, _, _) -> condition = Val(held)
-        if statement == .CountedLoop(_, _, counted, _, _, _, _) -> condition = Val(counted)
+        if statement == .While(_, held, _, _) { condition = Val(held) }
+        if statement == .CountedLoop(_, _, counted, _, _, _, _) { condition = Val(counted) }
         ^turn: [Int:Bool]{}
-        loop id in iterated -> turn[id] = true
+        loop id in iterated { turn[id] = true }
         loop id in iterated {
-            if sizes.get(id) == .Val(size) && size <= iterated.len() -> skip
+            if sizes.get(id) == .Val(size) && size <= iterated.len() { skip }
             sizes[id] = iterated.len()
             owners[id] = turns.len()
             ^_: conditions.remove(id)
-            if condition == .Val(found) -> conditions[id] = found
+            if condition == .Val(found) { conditions[id] = found }
         }
         turns.push(turn)
     }
     loop statement in tree.stmts {
         if statement == .Assign(place, op, value, _, _) {
             owner: owners.get(value) ?? skip
-            if !jet_driver_cost_int_place(tree, interner, place) -> skip
+            if !jet_driver_cost_int_place(tree, interner, place) { skip }
             turn: turns[owner]
-            if !jet_driver_cost_carried(tree, place, turn, binds) -> skip
+            if !jet_driver_cost_carried(tree, place, turn, binds) { skip }
             if conditions.get(value) == .Val(capped) && jet_driver_cost_caps(tree, capped, place, turn, binds) {
                 skip
             }
@@ -812,11 +812,11 @@ jet_driver_cost_growth: fn(tree: BodyTree, interner: Interner, nodes: ^[Int:Bool
 jet_driver_cost_operation_grows: fn(tree: BodyTree, interner: Interner, place: BodyPlace, operator: BinOp, left: Int, right: Int, turn: [Int:Bool], binds: JetDriverCostBinds) -> Bool Never! {
     product: operator == BinOp.Mul
     ^step: Int?{None}
-    if jet_driver_cost_carries_place(tree, place, left, product, turn, binds) -> step = Val(right)
+    if jet_driver_cost_carries_place(tree, place, left, product, turn, binds) { step = Val(right) }
     if step == None && product && jet_driver_cost_carries_place(tree, place, right, true, turn, binds) {
         step = Val(left)
     }
-    if step == .Val(by) -> return jet_driver_cost_step_grows(tree, interner, operator, by)
+    if step == .Val(by) { return jet_driver_cost_step_grows(tree, interner, operator, by) }
     false
 }
 
@@ -825,7 +825,7 @@ jet_driver_cost_operation_grows: fn(tree: BodyTree, interner: Interner, place: B
 // `+`, `-`, `~` or `|` with anything, as FNV's `(h ~ byte) * PRIME` mixes a
 // byte in before the product.
 jet_driver_cost_carries_place: fn(tree: BodyTree, place: BodyPlace, id: Int, mixed: Bool, turn: [Int:Bool], binds: JetDriverCostBinds) -> Bool Never! {
-    if jet_driver_cost_updates_place(tree, place, id, turn, binds) -> return true
+    if jet_driver_cost_updates_place(tree, place, id, turn, binds) { return true }
     if mixed && body_node(tree, id).kind == .Binary(op, _, _, left, right) && (op == BinOp.Add || op == BinOp.Sub || op == BinOp.BitXor || op == BinOp.BitOr) {
         return jet_driver_cost_carries_place(tree, place, left, true, turn, binds) || jet_driver_cost_carries_place(tree, place, right, true, turn, binds)
     }
@@ -848,7 +848,7 @@ JetDriverCostBinds: struct {
 // turn of the loop whose expressions are `turn` into the next: a local no
 // `let` inside the loop binds, or a place jet_driver_cost_turn_path names.
 jet_driver_cost_carried: fn(tree: BodyTree, place: BodyPlace, turn: [Int:Bool], binds: JetDriverCostBinds) -> Bool Never! {
-    if place == .Local(local) -> return jet_driver_cost_outlives_turn(local.symbol_id, turn, binds)
+    if place == .Local(local) { return jet_driver_cost_outlives_turn(local.symbol_id, turn, binds) }
     if place == .Expr(expression) {
         return jet_driver_cost_turn_path(tree, expression, turn, binds) != None
     }
@@ -859,7 +859,7 @@ jet_driver_cost_carried: fn(tree: BodyTree, place: BodyPlace, turn: [Int:Bool], 
 // whose expressions are `turn`: no `let` inside the loop binds it.
 jet_driver_cost_outlives_turn: fn(symbol: SymbolID?, turn: [Int:Bool], binds: JetDriverCostBinds) -> Bool Never! {
     known: symbol ?? return false
-    if binds.lets.get(Int{known.id}) == .Val(init) -> return turn.get(init) == None
+    if binds.lets.get(Int{known.id}) == .Val(init) { return turn.get(init) == None }
     true
 }
 
@@ -873,7 +873,7 @@ jet_driver_cost_outlives_turn: fn(symbol: SymbolID?, turn: [Int:Bool], binds: Je
 jet_driver_cost_turn_path: fn(tree: BodyTree, id: Int, turn: [Int:Bool], binds: JetDriverCostBinds) -> String? Never! {
     node: body_node(tree, id)
     if node.kind == .Local(local) {
-        if !jet_driver_cost_outlives_turn(local.symbol_id, turn, binds) -> return None
+        if !jet_driver_cost_outlives_turn(local.symbol_id, turn, binds) { return None }
         return jet_driver_cost_place_path(tree, id)
     }
     if node.kind == .Field(receiver, field) {
@@ -893,14 +893,14 @@ jet_driver_cost_turn_path: fn(tree: BodyTree, id: Int, turn: [Int:Bool], binds: 
 // (jet_driver_cost_turn_path); None for any other index.
 jet_driver_cost_turn_key: fn(tree: BodyTree, id: Int, turn: [Int:Bool], binds: JetDriverCostBinds) -> String? Never! {
     node: body_node(tree, id)
-    if node.kind == .IntLit(value, _) -> return Val("{value}")
-    if node.kind == .ConstRef(symbol) -> return Val("{symbol:Debug}")
+    if node.kind == .IntLit(value, _) { return Val("{value}") }
+    if node.kind == .ConstRef(symbol) { return Val("{symbol:Debug}") }
     if node.kind == .Local(local) && local.symbol_id == .Val(symbol) {
         init: binds.lets.get(Int{symbol.id}) ?? return None
-        if turn.get(init) != None -> return None
+        if turn.get(init) != None { return None }
         ^row: binds.latest.get(Int{symbol.id}) ?? -1
         loop row >= 0 {
-            if turn.get(binds.values[row]) != None -> return None
+            if turn.get(binds.values[row]) != None { return None }
             row = binds.previous[row]
         }
         return Val("{symbol:Debug}")
@@ -910,7 +910,7 @@ jet_driver_cost_turn_key: fn(tree: BodyTree, id: Int, turn: [Int:Bool], binds: J
 
 // Whether assignment place `place` of `tree` stores an exact Int.
 jet_driver_cost_int_place: fn(tree: BodyTree, interner: Interner, place: BodyPlace) -> Bool Never! {
-    if place == .Local(local) -> return local.ty == Type.Int
+    if place == .Local(local) { return local.ty == Type.Int }
     if place == .Expr(expression) && body_cost_type(interner, tree, expression) == .Val(stored) {
         return stored == Type.Int
     }
@@ -972,11 +972,11 @@ jet_driver_cost_updates_place: fn(tree: BodyTree, place: BodyPlace, id: Int, tur
 jet_driver_cost_step_grows: fn(tree: BodyTree, interner: Interner, operator: BinOp, step: Int) -> Bool Never! {
     bounds: body_cost_integer_bounds(interner, tree, step)
     if operator == BinOp.Mul {
-        if bounds == .Val(factor) -> return factor.lo < -1 || factor.hi > 1
+        if bounds == .Val(factor) { return factor.lo < -1 || factor.hi > 1 }
         return true
     }
     if operator == BinOp.Shl {
-        if bounds == .Val(shift) -> return shift.hi > 0
+        if bounds == .Val(shift) { return shift.hi > 0 }
         return true
     }
     false
@@ -998,9 +998,9 @@ jet_driver_cost_shared_edits: fn(tree: BodyTree, interner: Interner) -> [Int:Boo
         loop id in iterated {
             inside[id] = true
             copied: jet_driver_cost_shared_value(tree, id) ?? skip
-            if jet_driver_cost_place_path(tree, copied) == .Val(path) -> shares.push(path)
+            if jet_driver_cost_place_path(tree, copied) == .Val(path) { shares.push(path) }
         }
-        if shares.len() == 0 -> skip
+        if shares.len() == 0 { skip }
         loop id in iterated {
             if body_node(tree, id).kind == .BuiltinMethod(receiver, operation, _) && checked_builtin_mutates_receiver(operation) && body_cost_type(interner, tree, receiver) == .Val(receiver_type) {
                 if receiver_type == .Map(_, _, _) && jet_driver_cost_shares_place(tree, receiver, shares) {
@@ -1026,8 +1026,8 @@ jet_driver_cost_shared_edits: fn(tree: BodyTree, interner: Interner) -> [Int:Boo
 // store; None for any other node, and for a bitwise or Shared handle copy.
 jet_driver_cost_shared_value: fn(tree: BodyTree, id: Int) -> Int? Never! {
     node: body_node(tree, id)
-    if node.kind == .ExplicitCopy(value) -> return Val(value)
-    if node.kind == .Clone(value, fact) && fact != CopyFact.Scalar -> return Val(value)
+    if node.kind == .ExplicitCopy(value) { return Val(value) }
+    if node.kind == .Clone(value, fact) && fact != CopyFact.Scalar { return Val(value) }
     None
 }
 
@@ -1049,7 +1049,7 @@ jet_driver_cost_shares_place: fn(tree: BodyTree, id: Int, shares: [String]) -> B
 // that names no place, or a local with no symbol.
 jet_driver_cost_place_path: fn(tree: BodyTree, id: Int) -> String? Never! {
     node: body_node(tree, id)
-    if node.kind == .Local(local) && local.symbol_id == .Val(symbol) -> return Val("{symbol:Debug}")
+    if node.kind == .Local(local) && local.symbol_id == .Val(symbol) { return Val("{symbol:Debug}") }
     if node.kind == .Field(receiver, field) {
         base: jet_driver_cost_place_path(tree, receiver) ?? return None
         return Val("{base}.{field.name}")
@@ -1072,14 +1072,14 @@ jet_driver_cost_assign_fact: fn(tree: BodyTree, interner: Interner, place: BodyP
                 return Val(TCostFact{kind: TCostKind.CollectionCopyOnWrite, state: TCostState.SemanticRemainder})
             }
         }
-        if body_cost_type(interner, tree, expression) != .Val(Type.Int) -> return None
+        if body_cost_type(interner, tree, expression) != .Val(Type.Int) { return None }
         target = body_cost_integer_bounds(interner, tree, expression)
     } else if place == .Local(local) {
-        if local.ty != Type.Int -> return None
+        if local.ty != Type.Int { return None }
         target = local.integer_bounds
     }
     operator: op ?? return None
-    if operator != BinOp.Add && operator != BinOp.Sub && operator != BinOp.Mul -> return None
+    if operator != BinOp.Add && operator != BinOp.Sub && operator != BinOp.Mul { return None }
     operand: body_cost_integer_bounds(interner, tree, value)
     ^result: TIntegerBounds?{None}
     if target == .Val(first) && operand == .Val(second) {

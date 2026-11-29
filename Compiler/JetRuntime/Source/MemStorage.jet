@@ -63,13 +63,13 @@ storage_u_less: fn(left: I64, right: I64) -> Bool Never! {
 
 storage_saturating_add: fn(left: I64, right: I64) -> I64 Never! {
     sum: wrapping(left + right)
-    if storage_u_less(sum, left) -> I64{-1} else -> sum
+    if storage_u_less(sum, left) { I64{-1} } else { sum }
 }
 
 storage_saturating_twice: fn(value: I64) -> I64 Never! { storage_saturating_add(value, value) }
 
 storage_u_max: fn(left: I64, right: I64) -> I64 Never! {
-    if storage_u_less(left, right) -> right else -> left
+    if storage_u_less(left, right) { right } else { left }
 }
 
 storage_capacity: fn(word: I64) -> I64 {
@@ -92,7 +92,7 @@ storage_grow: fn(list: I64, stride: I64) {
         return
     }
     if (capacity > I64{9223372036854775807} /% stride /% I64{2}) { panic("capacity overflow") }
-    next_capacity: if (capacity < I64{2}) -> I64{4} else -> capacity * I64{2}
+    next_capacity: if (capacity < I64{2}) { I64{4} } else { capacity * I64{2} }
     next_data: jet_rt_alloc(next_capacity * stride, I64{8})
     prior: storage_word(wrapping(list + I64{16}))
     storage_copy(prior, next_data, count * stride)
@@ -155,8 +155,8 @@ storage_reset_entries: fn(handle: I64) {
 // alloc_try_reserved primitive is unprobed; using it preserves budget tracking
 // without injecting a second fault during RawBlock.try_new growth.
 storage_heap: fn(bytes: I64, alignment: I64, fallible: Bool) -> I64 {
-    if !fallible -> return jet_rt_alloc(bytes, alignment)
-    if !alloc_layout_valid(bytes, alignment) -> return I64{0}
+    if !fallible { return jet_rt_alloc(bytes, alignment) }
+    if !alloc_layout_valid(bytes, alignment) { return I64{0} }
     alloc_try_reserved(bytes, alignment)
 }
 
@@ -188,14 +188,14 @@ storage_block_offset: fn(block: I64, bytes: I64, alignment: I64) -> I64 {
     padding: (alignment - address % alignment) % alignment
     if (used > I64{9223372036854775807} - padding) { return I64{-1} }
     start: used + padding
-    reserved: if (bytes == I64{0}) -> I64{1} else -> bytes
+    reserved: if (bytes == I64{0}) { I64{1} } else { bytes }
     capacity: storage_word(wrapping(block + I64{8}))
     if (start > capacity || reserved > capacity - start) { return I64{-1} }
     start
 }
 
 storage_block_reserve: fn(block: I64, offset: I64, bytes: I64) -> I64 {
-    reserved: if (bytes == I64{0}) -> I64{1} else -> bytes
+    reserved: if (bytes == I64{0}) { I64{1} } else { bytes }
     storage_put(wrapping(block + I64{24}), offset + reserved)
     storage_word(block) + offset
 }
@@ -204,7 +204,7 @@ storage_block_reserve: fn(block: I64, offset: I64, bytes: I64) -> I64 {
 
 #Export(c) jet_arena_with_capacity: fn(capacity_word: I64) -> I64 {
     capacity: storage_capacity(capacity_word)
-    first: if (capacity == I64{0}) -> I64{1} else -> capacity
+    first: if (capacity == I64{0}) { I64{1} } else { capacity }
     storage_arena_open()
     handle: jet_rt_alloc(ARENA_BYTES, I64{8})
     storage_zero(wrapping(handle + I64{24}), wrapping(ARENA_BYTES - I64{24}))
@@ -218,7 +218,7 @@ storage_block_reserve: fn(block: I64, offset: I64, bytes: I64) -> I64 {
 }
 
 storage_arena_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, fallible: Bool) -> I64 {
-    if fallible && jet_fault_should_fail_allocation() -> return I64{0}
+    if fallible && jet_fault_should_fail_allocation() { return I64{0} }
     ^current: storage_word(wrapping(handle + I64{24}))
     count: storage_word(handle)
     ^data_value: storage_word(wrapping(handle + I64{16}))
@@ -233,9 +233,9 @@ storage_arena_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64,
         }
         current += I64{1}
     }
-    required: storage_saturating_add(if (bytes == I64{0}) -> I64{1} else -> bytes, alignment)
+    required: storage_saturating_add(if (bytes == I64{0}) { I64{1} } else { bytes }, alignment)
     next: storage_u_max(storage_word(wrapping(handle + I64{72})), required)
-    block_align: if (alignment > I64{4096}) -> alignment else -> I64{4096}
+    block_align: if (alignment > I64{4096}) { alignment } else { I64{4096} }
     // Obtain fallible payload storage BEFORE mutating the block vector/state.
     pointer: storage_heap(next, block_align, fallible)
     if (pointer == I64{0}) { return I64{0} }
@@ -299,7 +299,7 @@ storage_arena_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64,
 
 #Export(c) jet_bump_with_capacity: fn(capacity_word: I64) -> I64 {
     capacity: storage_capacity(capacity_word)
-    first: if (capacity == I64{0}) -> I64{1} else -> capacity
+    first: if (capacity == I64{0}) { I64{1} } else { capacity }
     storage_arena_open()
     handle: jet_rt_alloc(I64{72}, I64{8})
     storage_zero(wrapping(handle + I64{32}), I64{40})
@@ -308,10 +308,10 @@ storage_arena_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64,
 }
 
 storage_bump_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, fallible: Bool) -> I64 {
-    if fallible && jet_fault_should_fail_allocation() -> return I64{0}
+    if fallible && jet_fault_should_fail_allocation() { return I64{0} }
     offset: storage_block_offset(handle, bytes, alignment)
     if (offset < I64{0}) {
-        if fallible -> return I64{0}
+        if fallible { return I64{0} }
         panic("Bump allocator exhausted its contiguous buffer")
     }
     pointer: storage_block_reserve(handle, offset, bytes)
@@ -351,7 +351,7 @@ storage_bump_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, 
     storage_arena_open()
     handle: jet_rt_alloc(I64{72}, I64{8})
     storage_zero(wrapping(handle + I64{32}), I64{40})
-    data_value: if (slots == I64{0}) -> I64{0} else -> jet_rt_alloc(slots * I64{40}, I64{8})
+    data_value: if (slots == I64{0}) { I64{0} } else { jet_rt_alloc(slots * I64{40}, I64{8}) }
     storage_zero(data_value, slots * I64{40})
     storage_put(handle, slots)
     storage_put(wrapping(handle + I64{8}), slots)
@@ -361,8 +361,8 @@ storage_bump_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, 
 }
 
 storage_pool_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, fallible: Bool) -> I64 {
-    if fallible && jet_fault_should_fail_allocation() -> return I64{0}
-    required: if (bytes == I64{0}) -> I64{1} else -> bytes
+    if fallible && jet_fault_should_fail_allocation() { return I64{0} }
+    required: if (bytes == I64{0}) { I64{1} } else { bytes }
     count: storage_word(handle)
     data_value: storage_word(wrapping(handle + I64{16}))
     ^compatible: I64{-1}
@@ -384,9 +384,9 @@ storage_pool_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, 
         }
         index += I64{1}
     }
-    selected: if (compatible >= I64{0}) -> compatible else if (empty >= I64{0}) -> empty else -> vacant
+    selected: if (compatible >= I64{0}) { compatible } else if (empty >= I64{0}) { empty } else { vacant }
     if (selected < I64{0}) {
-        if fallible -> return I64{0}
+        if fallible { return I64{0} }
         panic("Pool allocator exhausted its slab slots")
     }
     slot: data_value + selected * I64{40}
@@ -428,7 +428,7 @@ storage_pool_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, 
         index += I64{1}
     }
     next: wrapping(storage_word(wrapping(handle + I64{24})) + I64{1})
-    storage_put(wrapping(handle + I64{24}), if (next == I64{0}) -> I64{1} else -> next)
+    storage_put(wrapping(handle + I64{24}), if (next == I64{0}) { I64{1} } else { next })
 }
 
 #Export(c) jet_rt_handle_drop_jet_pool: fn(handle: I64) {
@@ -452,7 +452,7 @@ storage_pool_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, 
 #Export(c) jet_rt_mem_fixed_storage_over: fn(data_value: I64, length: I64) -> I64 {
     if (length <= I64{0}) { panic("Fixed allocator needs a non-empty backing buffer") }
     if (data_value == I64{0}) { panic("non-empty Fixed backing buffer was null") }
-    if storage_u_less(wrapping(data_value + length), data_value) -> panic("Fixed backing range overflow")
+    if storage_u_less(wrapping(data_value + length), data_value) { panic("Fixed backing range overflow") }
     storage_arena_open()
     storage_arena_retain(length)
     handle: jet_rt_alloc(I64{64}, I64{8})
@@ -468,7 +468,7 @@ storage_pool_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, 
 }
 
 storage_fixed_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, fallible: Bool) -> I64 {
-    if fallible && jet_fault_should_fail_allocation() -> return I64{0}
+    if fallible && jet_fault_should_fail_allocation() { return I64{0} }
     base: storage_word(handle)
     used: storage_word(wrapping(handle + I64{16}))
     boundary: storage_word(wrapping(handle + I64{24}))
@@ -486,7 +486,7 @@ storage_fixed_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64,
         if (header_address >= base) { metadata = header_address - base }
     }
     if (metadata < I64{0} || storage_u_less(metadata, end)) {
-        if fallible -> return I64{0}
+        if fallible { return I64{0} }
         panic("Fixed allocator exhausted its inline backing buffer")
     }
     header: wrapping(base + metadata)
@@ -501,7 +501,7 @@ storage_fixed_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64,
     live: storage_saturating_add(storage_word(wrapping(handle + I64{48})), bytes)
     storage_put(wrapping(handle + I64{48}), live)
     storage_put(wrapping(handle + I64{56}), storage_u_max(storage_word(wrapping(handle + I64{56})), live))
-    pointer: if (bytes == I64{0}) -> alignment else -> base + value_offset
+    pointer: if (bytes == I64{0}) { alignment } else { base + value_offset }
     jet_rt_sentry_register_allocation(pointer, bytes)
     storage_arena_alloc(bytes)
     pointer
@@ -524,7 +524,7 @@ storage_fixed_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64,
         offset: storage_word(wrapping(header + I64{8}))
         code: storage_word(wrapping(header + I64{16}))
         bytes: storage_word(wrapping(header + I64{24}))
-        pointer: if (bytes == I64{0}) -> offset else -> base + offset
+        pointer: if (bytes == I64{0}) { offset } else { base + offset }
         if (code != I64{0}) { storage_drop_at(code, pointer) }
         jet_rt_sentry_quarantine(pointer, bytes)
         at = previous

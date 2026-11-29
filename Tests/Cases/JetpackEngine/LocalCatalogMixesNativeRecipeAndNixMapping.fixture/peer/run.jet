@@ -32,7 +32,7 @@ NixIndexError: enum {
 
 peer_seed: fn() -> [U8] {
     ^seed: [U8]{}
-    loop _ in 0..<32 -> seed.push(U8{7})
+    loop _ in 0..<32 { seed.push(U8{7}) }
     seed
 }
 
@@ -53,9 +53,9 @@ peer_write: fn(path: String, text: String) {
 
 peer_nar_token: fn(out: ^[U8], token: [U8]) {
     nix_push_le(out, token.len(), 8)
-    loop byte in token -> out.push(byte)
+    loop byte in token { out.push(byte) }
     padding: (8 - token.len() % 8) % 8
-    loop _ in 0..<padding -> out.push(U8{0})
+    loop _ in 0..<padding { out.push(U8{0}) }
 }
 
 peer_nar_node: fn(out: ^[U8], path: String) {
@@ -89,7 +89,7 @@ peer_nar_node: fn(out: ^[U8], path: String) {
 }
 
 peer_nar: fn(source: String, kind: String) -> [U8] {
-    if files.exists(source) -> files.remove_all(source) !! panic("remove NAR source")
+    if files.exists(source) { files.remove_all(source) !! panic("remove NAR source") }
     files.create_dir_all(source) !! panic("create NAR source")
     if kind == "root" {
         path: files.join(source, "bin/rg")
@@ -126,7 +126,7 @@ peer_narinfo: fn(store_path: String, nar_name: String, nar: [U8], references: [S
     digest: crypto.sha256(nar)
     hash: "sha256:{digest.hex()}"
     ^names: [String]{}
-    loop reference in references -> names.push(files.basename(reference))
+    loop reference in references { names.push(files.basename(reference)) }
     fingerprint: "1;{store_path};sha256:{peer_nix_base32(digest.bytes)};{nar.len()};{references.join(",")}"
     signature: peer_signature(fingerprint.bytes())
     "StorePath: {store_path}\nURL: nar/{nar_name}\nCompression: none\nFileHash: {hash}\nFileSize: {nar.len()}\nNarHash: {hash}\nNarSize: {nar.len()}\nReferences: {names.join(" ")}\nSig: jet-test-cache-v1:{signature}\n".bytes()
@@ -135,16 +135,16 @@ peer_narinfo: fn(store_path: String, nar_name: String, nar: [U8], references: [S
 peer_routes: fn(endpoint: String, root: String, source: String, mode: String, catalog: String) -> [String:[U8]] {
     now: time.unix_ns() /% 1000000000
     assert(now >= 0)
-    released: if now >= 60 -> now - 60 else -> 0
+    released: if now >= 60 { now - 60 } else { 0 }
     expires: now + 365 * 24 * 60 * 60
     index_endpoint: "{endpoint}/index"
     decoded: "{{\"schema\":1,\"channel\":\"nixpkgs-unstable\",\"revision\":\"{PEER_REVISION}\",\"system\":\"x86_64-linux\",\"released_unix\":{released},\"records\":[{{\"attrpath\":[\"ripgrep\"],\"version\":\"15.2.0\",\"drvPath\":\"{PEER_DRV}\",\"outputs\":[{{\"name\":\"out\",\"storePath\":\"{PEER_ROOT}\"}}]}}],\"coverage\":{{\"indexed\":[[\"ripgrep\"]],\"notIndexed\":[]}}}}"
-    index_text: if mode == "unindexed" -> "{{\"schema\":1,\"channel\":\"nixpkgs-unstable\",\"revision\":\"{PEER_REVISION}\",\"system\":\"x86_64-linux\",\"released_unix\":{released},\"records\":[],\"coverage\":{{\"indexed\":[],\"notIndexed\":[{{\"attrpath\":[\"postgres\"],\"reason\":\"missing-narinfo\"}}]}}}}" else -> decoded
+    index_text: if mode == "unindexed" { "{{\"schema\":1,\"channel\":\"nixpkgs-unstable\",\"revision\":\"{PEER_REVISION}\",\"system\":\"x86_64-linux\",\"released_unix\":{released},\"records\":[],\"coverage\":{{\"indexed\":[],\"notIndexed\":[{{\"attrpath\":[\"postgres\"],\"reason\":\"missing-narinfo\"}}]}}}}" } else { decoded }
     compressed: nix_index_zstd_encode(index_text.bytes())
     sidecar: peer_sidecar("jet-nixpkgs-index-v1\n", index_text)
     digest: crypto.sha256(compressed).hex()
     target: "/index/index-v1/{PEER_REVISION}/x86_64-linux/{digest}.json.zst"
-    manifest: "{{\"schema\":1,\"channel\":\"nixpkgs-unstable\",\"generation\":1,\"issued_unix\":{released},\"expires_unix\":{expires},\"targets\":[{{\"revision\":\"{PEER_REVISION}\",\"system\":\"x86_64-linux\",\"url\":\"{endpoint}{target}\",\"signature_url\":\"{endpoint}{target}.sig.json\",\"sha256\":\"{digest}\",\"compressed_length\":{compressed.len()},\"decoded_length\":{index_text.bytes().len()},\"record_count\":{if mode == "unindexed" -> 0 else -> 1},\"index_signature_sha256\":\"{crypto.sha256(sidecar).hex()}\",\"discoverable\":true}}]}}"
+    manifest: "{{\"schema\":1,\"channel\":\"nixpkgs-unstable\",\"generation\":1,\"issued_unix\":{released},\"expires_unix\":{expires},\"targets\":[{{\"revision\":\"{PEER_REVISION}\",\"system\":\"x86_64-linux\",\"url\":\"{endpoint}{target}\",\"signature_url\":\"{endpoint}{target}.sig.json\",\"sha256\":\"{digest}\",\"compressed_length\":{compressed.len()},\"decoded_length\":{index_text.bytes().len()},\"record_count\":{if mode == "unindexed" { 0 } else { 1 }},\"index_signature_sha256\":\"{crypto.sha256(sidecar).hex()}\",\"discoverable\":true}}]}}"
     ^routes: [String:[U8]]{}
     routes["/index/v1/nixpkgs-unstable/manifest.json"] = manifest.bytes()
     routes["/index/v1/nixpkgs-unstable/manifest.json.sig.json"] = peer_sidecar("jet-nixpkgs-channel-manifest-v1\n", manifest)
@@ -165,14 +165,14 @@ peer_routes: fn(endpoint: String, root: String, source: String, mode: String, ca
     kinds: ["root", "lib", "runtime"]
     loop (i, path) in paths {
         nar: peer_nar(source, kinds[i])
-        references: if i < 2 -> [String]{paths[i + 1]} else -> [String]{}
+        references: if i < 2 { [String]{paths[i + 1]} } else { [String]{} }
         name: files.basename(path)
         routes["/{name.slice(0, 32)}.narinfo"] = peer_narinfo(path, "{kinds[i]}.nar", nar, references)
         // `badnar`: the runtime NAR's last padding byte is no longer zero, so
         // its stream is not canonical and its admission fails after the
         // other objects have downloaded.
         ^stored: nar
-        if mode == "badnar" && kinds[i] == "runtime" -> stored[stored.len() - 1] = U8{1}
+        if mode == "badnar" && kinds[i] == "runtime" { stored[stored.len() - 1] = U8{1} }
         routes["/nar/{kinds[i]}.nar"] = stored
     }
     key: crypto.SigningKey.from_bytes(peer_seed()) !! panic("public fixture key")
@@ -195,8 +195,8 @@ peer_control: fn(port: String, path: String) {
     ^bytes: [U8]{}
     loop {
         chunk: net.tcp_read_bytes(stream, 16384) !! panic("read fixture control")
-        if chunk.len() == 0 -> break
-        loop byte in chunk -> bytes.push(byte)
+        if chunk.len() == 0 { break }
+        loop byte in chunk { bytes.push(byte) }
     }
     net.tcp_close(stream) !! panic("close fixture control")
     response: String.from_bytes(bytes) !! panic("control response UTF-8")
@@ -235,17 +235,17 @@ run: fn() {
             assert(chunk.len() > 0)
             loop byte in chunk {
                 request.push(byte)
-                if byte == (U8{10}) -> first_line = true
+                if byte == (U8{10}) { first_line = true }
             }
         }
         text: String.from_bytes(request) !! ""
         first: text.split("\n").to_list()[0].copy()
         words: first.split(" ").to_list()
-        target: if words.len() >= 2 -> words[1].copy() else -> "/"
+        target: if words.len() >= 2 { words[1].copy() } else { "/" }
         path: target.split("?").to_list()[0].copy()
         counts[path] = (counts.get(path) ?? 0) + 1
         stop: path == "/stop"
-        body: if path == "/counts" -> Val("{{\"root\":{peer_object_count(counts, PEER_ROOT, "root")},\"lib\":{peer_object_count(counts, PEER_LIB, "lib")},\"runtime\":{peer_object_count(counts, PEER_RUNTIME, "runtime")}}}".bytes()) else if stop -> Val("".bytes()) else -> routes.get(path)
+        body: if path == "/counts" { Val("{{\"root\":{peer_object_count(counts, PEER_ROOT, "root")},\"lib\":{peer_object_count(counts, PEER_LIB, "lib")},\"runtime\":{peer_object_count(counts, PEER_RUNTIME, "runtime")}}}".bytes()) } else if stop { Val("".bytes()) } else { routes.get(path) }
         if body == {
             .Val(payload) -> {
                 net.tcp_write_text(stream, "HTTP/1.1 200 OK{PEER_CRLF}Content-Length: {payload.len()}{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}") !! panic("write Nix fixture header")
@@ -256,6 +256,6 @@ run: fn() {
             }
         }
         net.tcp_close(stream) !! panic("close Nix fixture request")
-        if stop -> break
+        if stop { break }
     }
 }

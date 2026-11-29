@@ -26,7 +26,7 @@ run: fn() {
     args: process.args()
     repo: repo_root()
     if args.len() >= 1 && args.len() <= 2 && args[0] == "check" {
-        requested: if args.len() == 2 -> args[1].copy() else -> process.env_nonempty("JET_CLOSEOUT_MILESTONE") ?? ""
+        requested: if args.len() == 2 { args[1].copy() } else { process.env_nonempty("JET_CLOSEOUT_MILESTONE") ?? "" }
         return check(repo, requested)
     }
     refuse("usage: jet Tools/Agent/CloseoutGate.jet check [MILESTONE]")
@@ -38,10 +38,10 @@ refuse: fn(reason: String) -[Exec, IO]> Never { process.fail(2, "closeout gate: 
 repo_root: fn() -[Env, Exec, FS, IO]> String Never! {
     tool: "/Tools/Agent/CloseoutGate.jet"
     script: sys.executable()
-    if script.ends_with(tool) -> return script.removesuffix(tool)
+    if script.ends_with(tool) { return script.removesuffix(tool) }
     ^dir: files.cwd() !! "/"
     loop {
-        if files.exists("{dir}{tool}") -> return dir
+        if files.exists("{dir}{tool}") { return dir }
         if dir == "/" || dir == "" {
             return refuse("run from inside the Jet checkout (no Tools/Agent/CloseoutGate.jet above the working directory)")
         }
@@ -61,16 +61,16 @@ output: fn(repo: String, argv: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> 
 // Tower reads go through the Jet board reader.
 board: fn(repo: String, args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> String Never! {
     ^argv: [String]{process.env_nonempty("JET") ?? "jet", "{repo}/Tools/Tower/Board.jet"}
-    loop arg in args -> argv.push(arg.copy())
+    loop arg in args { argv.push(arg.copy()) }
     output(repo, argv)
 }
 
 check: fn(repo: String, requested: String) -[Env, Exec, FS, IO, Time, Time.Wait]> () {
     head: pinned_head(repo) ?? frozen_head(repo)
     listed: json.parse(board(repo, [String]{"milestone", "list", "--json"})) !! return refuse("tower milestone list is not JSON: {err}")
-    milestones: if listed == .Array(items) -> items.copy() else -> [Dyn]{}
+    milestones: if listed == .Array(items) { items.copy() } else { [Dyn]{} }
     picked: select_closeout(milestones, head, requested)
-    if picked.problem != "" -> return refuse(picked.problem)
+    if picked.problem != "" { return refuse(picked.problem) }
     print("CLOSEOUT TOKEN OK {picked.id} {head}")
 }
 
@@ -78,7 +78,7 @@ check: fn(repo: String, requested: String) -[Env, Exec, FS, IO, Time, Time.Wait]
 // confirms the checkout still holds its bytes. None without a manifest.
 pinned_head: fn(repo: String) -[Env, Exec, FS, IO, Time, Time.Wait]> String? Never! {
     manifest: "{files.dirname(repo)}/source.manifest.json"
-    if !files.exists(manifest) -> return None
+    if !files.exists(manifest) { return None }
     text: files.read(manifest) !! return refuse("`{manifest}` cannot be read: {err}")
     tree: json.parse(text) !! return refuse("`{manifest}` is not JSON: {err}")
     commit: text_field(tree, "commit")
@@ -92,7 +92,7 @@ pinned_head: fn(repo: String) -[Env, Exec, FS, IO, Time, Time.Wait]> String? Nev
 frozen_head: fn(repo: String) -[Env, Exec, FS, IO, Time, Time.Wait]> String Never! {
     changed: non_tower_changes(output(repo, [String]{"git", "status", "--porcelain=v1", "--untracked-files=all"}))
     if changed.len() > 0 {
-        shown: if changed.len() > 20 -> changed[0..<20] else -> changed.copy()
+        shown: if changed.len() > 20 { changed[0..<20] } else { changed.copy() }
         return refuse("source tree is not frozen; commit or remove these changes before broad proof:\n{shown.join("\n")}")
     }
     output(repo, [String]{"git", "rev-parse", "HEAD"})
@@ -102,9 +102,9 @@ frozen_head: fn(repo: String) -[Env, Exec, FS, IO, Time, Time.Wait]> String Neve
 non_tower_changes: fn(status: String) -> [String] Never! {
     ^changed: [String]{}
     loop line in status.split("\n") {
-        if line == "" -> skip
+        if line == "" { skip }
         path: String.from_bytes_lossy(line.bytes()[3..<line.bytes().len()]).removeprefix("\"")
-        if !path.starts_with(TOWER_STATE_PREFIX) -> changed.push(line.copy())
+        if !path.starts_with(TOWER_STATE_PREFIX) { changed.push(line.copy()) }
     }
     changed
 }
@@ -122,7 +122,7 @@ select_closeout: fn(milestones: [Dyn], head: String, requested: String) -> {id: 
         }
         return {id: requested.copy(), problem: ""}
     }
-    if eligible.len() == 1 -> return {id: eligible[0].copy(), problem: ""}
+    if eligible.len() == 1 { return {id: eligible[0].copy(), problem: ""} }
     if eligible.len() == 0 {
         return {id: "", problem: "no review-ready milestone has a closeout token for source commit {head}"}
     }
@@ -137,14 +137,14 @@ eligible: fn(milestone: Dyn, head: String) -> Bool Never! {
 field: fn(tree: Dyn, name: String) -> Dyn Never! {
     if tree == .Object(entries) {
         loop entry in entries {
-            if entry.key == name -> return entry.value.copy()
+            if entry.key == name { return entry.value.copy() }
         }
     }
     Dyn.Null
 }
 
 text_field: fn(tree: Dyn, name: String) -> String Never! {
-    if field(tree, name) == .Text(value) -> return value.copy()
+    if field(tree, name) == .Text(value) { return value.copy() }
     ""
 }
 

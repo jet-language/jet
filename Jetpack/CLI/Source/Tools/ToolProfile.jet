@@ -113,14 +113,14 @@ cli_profile_failpoint: fn(phase: String) -[Env]> CLIError! {
 
 cli_read_tool_manifest: fn() -[FS, Env]> ToolManifest CLIError! {
     path: cli_tool_manifest_path()
-    if !files.is_file(path) -> return Ok(ToolManifest.empty())
+    if !files.is_file(path) { return Ok(ToolManifest.empty()) }
     ToolManifest.parse(cli_read_bounded(path)!)!
 }
 
 cli_write_tool_manifest: fn(manifest: ToolManifest) -[FS, Env]> CLIError! {
     files.create_dir_all(cli_tools_state_dir())!
     partial: files.join(cli_tools_state_dir(), TOOL_MANIFEST_PARTIAL)
-    if cli_stat_optional(partial)! != None -> files.remove(partial)!
+    if cli_stat_optional(partial)! != None { files.remove(partial)! }
     cli_write_synced(partial, manifest.format().bytes())!
     cli_finalize_profile_pointer(partial, cli_tool_manifest_path())!
     store_sync_store_directory(cli_tools_state_dir()) !! return Err(CLIError.Store(err))
@@ -132,7 +132,7 @@ cli_write_tool_manifest: fn(manifest: ToolManifest) -[FS, Env]> CLIError! {
 cli_record_tool_manifest_locked: fn(tools: [InstalledUserTool], declared_sources: SourceTable, override_ref: String?, override_policy: ChannelPolicy) -[FS, Env]> CLIError! {
     old: cli_read_tool_manifest()!
     ^source_map: [String:ToolManifestSource]{}
-    loop source in old.sources -> source_map[source.name] = source
+    loop source in old.sources { source_map[source.name] = source }
     loop source in cli_tool_manifest_sources_from_table(declared_sources) {
         source_map[source.name] = source
     }
@@ -159,7 +159,7 @@ cli_record_tool_manifest_locked: fn(tools: [InstalledUserTool], declared_sources
     ^sources: [ToolManifestSource]{}
     ^names: source_map.keys().to_list()
     names.sort()
-    loop name in names -> sources.push(source_map[name])
+    loop name in names { sources.push(source_map[name]) }
     cli_write_tool_manifest(ToolManifest{sources: sources, tools: entries})!
 }
 
@@ -230,9 +230,9 @@ cli_read_tool_generation_record: fn(generation: Int) -[FS, Env]> ToolGenerationR
 // The tools of the published generation; none before the first publish.
 cli_read_current_tools: fn() -[FS, Env]> [InstalledUserTool] CLIError! {
     path: cli_tool_current_path()
-    if !files.is_file(path) -> return Ok([InstalledUserTool]{})
+    if !files.is_file(path) { return Ok([InstalledUserTool]{}) }
     pointer: ToolProfilePointer.parse(cli_read_bounded(path)!)!
-    if pointer.generation == 0 -> return Ok([InstalledUserTool]{})
+    if pointer.generation == 0 { return Ok([InstalledUserTool]{}) }
     record: cli_read_tool_generation_record(pointer.generation)!
     if record.witness != pointer.witness {
         return Err(CLIError.Other("current pointer witness disagrees with generation"))
@@ -242,22 +242,22 @@ cli_read_current_tools: fn() -[FS, Env]> [InstalledUserTool] CLIError! {
 
 cli_tool_current_generation_locked: fn() -[FS, Env]> Int? CLIError! {
     path: cli_tool_current_path()
-    if !files.is_file(path) -> return Ok(None)
+    if !files.is_file(path) { return Ok(None) }
     pointer: ToolProfilePointer.parse(cli_read_bounded(path)!)!
-    if pointer.generation > 0 -> return Ok(Val(pointer.generation))
+    if pointer.generation > 0 { return Ok(Val(pointer.generation)) }
     Ok(None)
 }
 
 // Every generation directory's number, ascending; a non-numeric or zero
 // directory name is an error.
 cli_tool_generation_numbers: fn() -[FS, Env]> [Int] CLIError! {
-    if !files.is_dir(cli_tool_generations_dir()) -> return Ok([Int]{})
+    if !files.is_dir(cli_tool_generations_dir()) { return Ok([Int]{}) }
     ^generations: [Int]{}
     loop entry in files.list_dir(cli_tool_generations_dir())! {
         info: files.stat(entry.path)!
-        if !info.is_dir || info.is_symlink -> skip
+        if !info.is_dir || info.is_symlink { skip }
         generation: cli_parse_u64(entry.name) ?? return Err(CLIError.Other("invalid tool generation name"))
-        if generation == 0 -> return Err(CLIError.Other("invalid tool generation name"))
+        if generation == 0 { return Err(CLIError.Other("invalid tool generation name")) }
         generations.push(generation)
     }
     generations.sort()
@@ -273,9 +273,9 @@ cli_tool_next_generation: fn() -[FS, Env]> Int CLIError! {
         if generation == 0 || !info.is_dir || info.is_symlink {
             return Err(CLIError.Other("invalid tool generation `{entry.name}`"))
         }
-        if generation > maximum -> maximum = generation
+        if generation > maximum { maximum = generation }
     }
-    if maximum == CLI_INT_MAX -> return Err(CLIError.Other("tool generation number overflow"))
+    if maximum == CLI_INT_MAX { return Err(CLIError.Other("tool generation number overflow")) }
     Ok(maximum + 1)
 }
 
@@ -297,12 +297,12 @@ cli_tool_profile_bin_disk_bytes: fn() -[FS, Env]> Int CLIError! {
 // names one top-level child to skip.
 cli_disk_file_bytes: fn(path: String, excluded: String?) -[FS]> Int CLIError! {
     info: cli_stat_optional(path) !! return Ok(0)
-    if info.is_symlink -> return Ok(0)
-    if info.is_file -> return Ok(info.size)
-    if !info.is_dir -> return Ok(0)
+    if info.is_symlink { return Ok(0) }
+    if info.is_file { return Ok(info.size) }
+    if !info.is_dir { return Ok(0) }
     ^total: 0
     loop entry in files.list_dir(path)! {
-        if (excluded ?? "") == entry.name && excluded != None -> skip
+        if (excluded ?? "") == entry.name && excluded != None { skip }
         total += cli_disk_file_bytes(entry.path, None)!
     }
     Ok(total)
@@ -386,7 +386,7 @@ cli_ensure_tool_generation_roots: fn(verification: StoreVerification, generation
     cli_profile_failpoint("after-root-prepare")!
     loop index in 0..<prepared.len() {
         store_commit_profile_generation_root(verification, prepared[index].roots, prepared[index].receipt, cli_now_secs()) !! return Err(CLIError.Store(err))
-        if index + 1 != prepared.len() -> cli_profile_failpoint("between-root-commits")!
+        if index + 1 != prepared.len() { cli_profile_failpoint("between-root-commits")! }
     }
     Ok(prepared.len() > 0)
 }
@@ -404,7 +404,7 @@ cli_publish_tool_generation: fn(generation: Int, witness: String, tools: [Instal
     previous: cli_read_current_tools() !! [InstalledUserTool]{}
     ^active: [String]{}
     loop tool in tools {
-        loop bin in tool.bins -> active.push(cli_physical_bin_name(bin))
+        loop bin in tool.bins { active.push(cli_physical_bin_name(bin)) }
     }
     loop tool in tools {
         loop bin in tool.bins {
@@ -422,7 +422,7 @@ cli_publish_tool_generation: fn(generation: Int, witness: String, tools: [Instal
     loop tool in previous {
         loop bin in tool.bins {
             physical: cli_physical_bin_name(bin)
-            if active.contains(physical) -> skip
+            if active.contains(physical) { skip }
             path: files.join(cli_user_bin_dir(), physical)
             info: cli_stat_optional(path) !! skip
             if info.is_symlink {
@@ -485,7 +485,7 @@ cli_recover_tool_profile_state: fn(verification: StoreVerification) -[FS, Env, E
         generations.sort()
         loop generation in generations {
             complete: files.join(cli_tool_generation_dir(generation), TOOL_PROFILE_COMPLETE_FILE)
-            if !files.is_file(complete) -> skip
+            if !files.is_file(complete) { skip }
             tools: cli_read_tool_generation_record(generation)!.tools
             metadata: cli_read_bounded(files.join(cli_tool_generation_dir(generation), TOOL_PROFILE_META_FILE))!
             witness: cli_tool_generation_record_witness(metadata, generation)!
@@ -493,19 +493,19 @@ cli_recover_tool_profile_state: fn(verification: StoreVerification) -[FS, Env, E
                 return Err(CLIError.Other("tool generation witness mismatch"))
             }
             cli_validate_generation_bins(verification, generation, tools)!
-            reconciled: if tools.len() > 0 -> cli_ensure_tool_generation_roots(verification, generation, tools, witness)! else -> false
-            if reconciled -> roll_forward = generation
+            reconciled: if tools.len() > 0 { cli_ensure_tool_generation_roots(verification, generation, tools, witness)! } else { false }
+            if reconciled { roll_forward = generation }
             if pending_publish == .Val(pending) && pending.generation == generation && pending.witness == witness {
                 roll_forward = generation
             }
-            if generation > publish -> publish = generation
+            if generation > publish { publish = generation }
         }
     }
     if publish != 0 {
         ^selected: publish
-        if roll_forward != 0 -> selected = roll_forward else if requested_current == .Val(requested) {
+        if roll_forward != 0 { selected = roll_forward } else if requested_current == .Val(requested) {
             known: cli_tool_generation_numbers() !! [Int]{}
-            if known.contains(requested) -> selected = requested
+            if known.contains(requested) { selected = requested }
         }
         tools: cli_read_tool_generation_record(selected)!.tools
         metadata: cli_read_bounded(files.join(cli_tool_generation_dir(selected), TOOL_PROFILE_META_FILE))!
@@ -533,7 +533,7 @@ cli_migrate_legacy_tool_generations_locked: fn(verification: StoreVerification) 
             return Err(CLIError.Other("invalid tool generation entry"))
         }
         generation: cli_parse_u64(entry.name) ?? return Err(CLIError.Other("invalid tool generation name"))
-        if generation == 0 -> return Err(CLIError.Other("invalid tool generation name"))
+        if generation == 0 { return Err(CLIError.Other("invalid tool generation name")) }
         if !files.is_file(files.join(entry.path, TOOL_PROFILE_COMPLETE_FILE)) || !files.is_file(files.join(entry.path, TOOL_PROFILE_META_FILE)) {
             skip
         }
@@ -547,7 +547,7 @@ cli_migrate_legacy_tool_generations_locked: fn(verification: StoreVerification) 
     loop old in legacy {
         tools: cli_parse_legacy_tool_generation_meta(verification, old.metadata, old.generation)!
         ^digests: [String]{}
-        loop tool in tools -> digests.push(tool.output_hash)
+        loop tool in tools { digests.push(tool.output_hash) }
         witness: cli_profile_generation_witness(old.metadata, digests)
         marker: cli_read_bounded(files.join(old.path, TOOL_PROFILE_COMPLETE_FILE))!
         if marker != "complete\n" && marker != "{witness}\n" {
@@ -573,10 +573,10 @@ cli_canonical_tool_generation_matches: fn(verification: StoreVerification, legac
     loop entry in files.list_dir(cli_tool_generations_dir())! {
         generation: cli_parse_u64(entry.name) ?? skip
         record: cli_read_tool_generation_record(generation) !! skip
-        if record.tools.len() != legacy.len() -> skip
+        if record.tools.len() != legacy.len() { skip }
         ^equal: true
         loop index in 0..<legacy.len() {
-            if !record.tools[index].same_authority(legacy[index]) -> equal = false
+            if !record.tools[index].same_authority(legacy[index]) { equal = false }
         }
         if equal {
             cli_validate_generation_bins(verification, generation, record.tools)!

@@ -35,7 +35,7 @@ use jet_foundation.[
 sema_key_by_pure: fn(owner_name: String, methods: [Func], diagnostics: ^[Diagnostic]) -> Bool {
     ^pure: true
     loop method in methods {
-        if method.name != "key" -> skip
+        if method.name != "key" { skip }
         if method.return_type == .Val(returned) {
             if returned == .Result(_, err) && err != (Type.Named{name: "Never"}) {
                 diagnostics.push(sema_key_by_unstable("`{owner_name}.key` can fail with `{type_name(err)}`", method.name_span))
@@ -44,7 +44,7 @@ sema_key_by_pure: fn(owner_name: String, methods: [Func], diagnostics: ^[Diagnos
         }
         if method.declared_effects == .Val(rows) {
             if rows.len() > 0 {
-                names: loop row in rows -> "`{row.name}`"
+                names: [loop row in rows { "`{row.name}`" }]
                 diagnostics.push(sema_key_by_unstable("`{owner_name}.key` performs {names.join(", ")}", method.name_span))
                 pure = false
             }
@@ -64,10 +64,10 @@ sema_key_by_unstable: fn(what: String, span: Span) -> Diagnostic {
 sema_key_by_alone: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, owner_name: String, key_span: Span, diagnostics: ^[Diagnostic]) {
     caller: sema_type_module_row(graph, module_row.module_identity)
     owner: sema_type_resolve_nominal_row_at(graph, Type.Named{name: owner_name}, caller)
-    key_fields: if owner == .Val(found) -> sema_key_by_key_fields(graph, found, module_row.program.items, owner_name) else -> None
+    key_fields: if owner == .Val(found) { sema_key_by_key_fields(graph, found, module_row.program.items, owner_name) } else { None }
     loop item in module_row.program.items {
         if item == .Impl(definition) {
-            if definition.type_name != owner_name || definition.is_generated_serde -> skip
+            if definition.type_name != owner_name || definition.is_generated_serde { skip }
             written: definition.trait_name ?? skip
             if written != "KeyBy" && owned_trait_implies("KeyBy", written) {
                 removal: sema_key_by_agreeing(graph, owner, module_row.source, definition.methods, Val(definition.span), key_fields)
@@ -94,20 +94,20 @@ sema_key_by_alone: fn(graph: SemaRegistrationGraph, module_row: SemaRegistration
 // Whether the key type `ty`, followed through the keys of the KeyBy types it
 // holds, reaches the nominal `owner`.
 sema_key_by_reaches: fn(graph: SemaRegistrationGraph, owner: SemaRegistrationRowRef, ty: Type, caller: Int, visited: ^[Int:Bool]) -> Bool {
-    if ty == .List(inner) -> return sema_key_by_reaches(graph, owner, inner, caller, ^visited)
-    if ty == .Option(inner) -> return sema_key_by_reaches(graph, owner, inner, caller, ^visited)
-    if ty == .Tagged(_, inner) -> return sema_key_by_reaches(graph, owner, inner, caller, ^visited)
+    if ty == .List(inner) { return sema_key_by_reaches(graph, owner, inner, caller, ^visited) }
+    if ty == .Option(inner) { return sema_key_by_reaches(graph, owner, inner, caller, ^visited) }
+    if ty == .Tagged(_, inner) { return sema_key_by_reaches(graph, owner, inner, caller, ^visited) }
     if ty == .Tuple(fields) {
         loop field in fields {
-            if sema_key_by_reaches(graph, owner, field.ty, caller, ^visited) -> return true
+            if sema_key_by_reaches(graph, owner, field.ty, caller, ^visited) { return true }
         }
         return false
     }
     if ty == .Named(_) || ty == .Apply(_, _) {
         row: sema_type_resolve_nominal_row_at(graph, ty, caller) ?? return false
-        if row.module_index == owner.module_index && row.row == owner.row -> return true
+        if row.module_index == owner.module_index && row.row == owner.row { return true }
         seen: (row.module_index << 32) | row.row
-        if visited.get(seen) != None -> return false
+        if visited.get(seen) != None { return false }
         visited[seen] = true
         key: sema_comparability_nominal_key(graph, graph.modules[row.module_index].nominals[row.row]) ?? return false
         return sema_key_by_reaches(graph, owner, key, row.module_index, ^visited)
@@ -124,8 +124,8 @@ sema_key_by_declaration: fn(graph: SemaRegistrationGraph, module_row: SemaRegist
         diagnostics.push(sema_key_by_second(owner_name, "`impl {block.trait_name}`", block.trait_name, block.trait_span, key_span, removal))
     }
     loop marker in markers {
-        if marker.name == "KeyBy" || !owned_trait_implies("KeyBy", marker.name) -> skip
-        sign: if marker.negated -> "#!" else -> "#"
+        if marker.name == "KeyBy" || !owned_trait_implies("KeyBy", marker.name) { skip }
+        sign: if marker.negated { "#!" } else { "#" }
         diagnostics.push(sema_key_by_second(owner_name, "`{sign}{marker.name}`", marker.name, marker.name_span, key_span, None))
     }
     ^visited: SemaKeyRows{}
@@ -149,13 +149,13 @@ sema_key_by_second: fn(owner_name: String, written: String, trait_name: String, 
 sema_key_by_key_fields: fn(graph: SemaRegistrationGraph, row: SemaRegistrationRowRef, items: [Item], owner_name: String) -> [Int]? {
     loop item in items {
         if item == .Impl(definition) {
-            if definition.type_name != owner_name || definition.trait_name != (Val("KeyBy")) -> skip
+            if definition.type_name != owner_name || definition.trait_name != (Val("KeyBy")) { skip }
             fields: sema_key_by_methods_key_fields(graph, row, definition.methods) ?? skip
             return Val(fields)
         }
-        if !sema_key_by_item_named(item, owner_name) -> skip
+        if !sema_key_by_item_named(item, owner_name) { skip }
         loop block in sema_registration_item_trait_blocks(item) {
-            if block.trait_name != "KeyBy" -> skip
+            if block.trait_name != "KeyBy" { skip }
             fields: sema_key_by_methods_key_fields(graph, row, block.methods) ?? skip
             return Val(fields)
         }
@@ -164,17 +164,17 @@ sema_key_by_key_fields: fn(graph: SemaRegistrationGraph, row: SemaRegistrationRo
 }
 
 sema_key_by_item_named: fn(item: Item, name: String) -> Bool {
-    if item == .Struct(definition) -> return definition.name == name
-    if item == .Enum(definition) -> return definition.name == name
+    if item == .Struct(definition) { return definition.name == name }
+    if item == .Enum(definition) { return definition.name == name }
     false
 }
 
 sema_key_by_methods_key_fields: fn(graph: SemaRegistrationGraph, row: SemaRegistrationRowRef, methods: [Func]) -> [Int]? {
     loop method in methods {
-        if method.name != "key" || method.body.len() != 1 -> skip
+        if method.name != "key" || method.body.len() != 1 { skip }
         if method.body[0] == .Expr(value) {
             ^fields: [Int]{}
-            if sema_key_by_path_fields(graph, row, value, ^fields) != None -> return Val(fields)
+            if sema_key_by_path_fields(graph, row, value, ^fields) != None { return Val(fields) }
         }
     }
     None
@@ -210,9 +210,9 @@ SemaKeyByMigration: struct {
 // (sema_key_by_rule_migration). None when the rule and the type are in
 // different modules, or in Core.
 sema_key_by_migration: fn(graph: SemaRegistrationGraph, written: SemaWrittenOrder) -> SemaKeyByMigration? {
-    if written.row.module_index != written.module_index -> return None
+    if written.row.module_index != written.module_index { return None }
     home: graph.modules[written.module_index]
-    if module_is_core(home.module_identity) -> return None
+    if module_is_core(home.module_identity) { return None }
     span: written.span ?? return None
     indent: sema_key_by_line_indent(home.source, span.start)
     if written.impl_index == .Val(index) {
@@ -244,7 +244,7 @@ sema_key_by_migration_of: fn(graph: SemaRegistrationGraph, written: SemaWrittenO
     type_span: sema_key_by_field_type_span(graph, path.last) ?? return None
     key_text: foundation_byte_text(home.source.bytes(), path.span.start, path.span.end)
     type_text: foundation_byte_text(home.source.bytes(), type_span.start, type_span.end)
-    if key_text == "" || type_text == "" -> return None
+    if key_text == "" || type_text == "" { return None }
     edit: sema_source_edit_at(home.source_segments, TextEdit{span: span, new_text: sema_key_by_block(head, indent, type_text, key_text)}) ?? return None
     Val(SemaKeyByMigration{edit: edit, calls: None})
 }
@@ -265,17 +265,17 @@ sema_key_by_rule_migration: fn(graph: SemaRegistrationGraph, written: SemaWritte
     span: written.span ?? return None
     home: graph.modules[written.module_index]
     nominal: home.nominals[written.row.row]
-    if sema_key_by_writes_compare(graph, nominal) -> return None
+    if sema_key_by_writes_compare(graph, nominal) { return None }
     loop method in nominal.methods {
-        if method.declaration.name == "equal_by_rule" -> return None
+        if method.declaration.name == "equal_by_rule" { return None }
     }
     ^types: [String]{}
     ^reads: [String]{}
-    if !sema_key_by_all_fields(home.source, nominal, ^types, ^reads) -> return None
+    if !sema_key_by_all_fields(home.source, nominal, ^types, ^reads) { return None }
     joined_types: types.join(", ")
     joined_reads: reads.join(", ")
-    key_type: if types.len() == 1 -> joined_types else -> "({joined_types})"
-    key_value: if reads.len() == 1 -> joined_reads else -> "({joined_reads})"
+    key_type: if types.len() == 1 { joined_types } else { "({joined_types})" }
+    key_value: if reads.len() == 1 { joined_reads } else { "({joined_reads})" }
     symbol: sema_key_by_method_symbol(home, nominal, methods[0]) ?? return None
     method: methods[0]
     source_bytes: home.source.bytes()
@@ -283,7 +283,7 @@ sema_key_by_rule_migration: fn(graph: SemaRegistrationGraph, written: SemaWritte
     block: sema_key_by_block(head, indent, key_type, key_value)
     // A top-level impl keeps the method in an `impl` of its own; a block in
     // the type's body leaves it one level out, beside the block.
-    text: if written.impl_index == .Val(index) -> "{block}\n\n{indent}impl {home.impls[index].declaration.type_name} {{\n{indent}    {renamed}\n{indent}}}" else -> "{block}\n\n{indent}{sema_key_by_dedent(renamed)}"
+    text: if written.impl_index == .Val(index) { "{block}\n\n{indent}impl {home.impls[index].declaration.type_name} {{\n{indent}    {renamed}\n{indent}}}" } else { "{block}\n\n{indent}{sema_key_by_dedent(renamed)}" }
     edit: sema_source_edit_at(home.source_segments, TextEdit{span: span, new_text: text}) ?? return None
     Val(SemaKeyByMigration{edit: edit, calls: Val(DiagnosticCallRewrite{symbol: symbol, method: "equal_by_rule"})})
 }
@@ -295,10 +295,10 @@ sema_key_by_all_fields: fn(source: String, nominal: SemaRegistrationNominal, typ
     if nominal.source == .SourceAST(item) {
         if item == .Struct(definition) {
             loop field in definition.fields {
-                if field.computed != None -> skip
-                if field.name == "equal_by_rule" -> return false
+                if field.computed != None { skip }
+                if field.name == "equal_by_rule" { return false }
                 text: foundation_byte_text(source.bytes(), field.ty_span.start, field.ty_span.end)
-                if text == "" -> return false
+                if text == "" { return false }
                 types.push(text)
                 reads.push("self.{field.name}")
             }
@@ -323,7 +323,7 @@ sema_key_by_writes_compare: fn(graph: SemaRegistrationGraph, nominal: SemaRegist
     }
     if nominal.source == .SourceAST(item) {
         loop block in sema_registration_item_trait_blocks(item) {
-            if !block.compiler_generated && block.trait_name == "Comparable" -> return true
+            if !block.compiler_generated && block.trait_name == "Comparable" { return true }
         }
     }
     false
@@ -374,13 +374,13 @@ sema_call_rewrite_edits: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMod
     loop module_result in modules {
         loop fact in module_result.call_facts {
             callee: fact.callee ?? skip
-            if callee != rewrite.symbol -> skip
+            if callee != rewrite.symbol { skip }
             edit: sema_call_rewrite_edit(graph, module_result.module_identity, fact, rewrite.method) ?? return false
             ^seen: false
             loop kept in edits {
-                if kept.span == edit.span && kept.path == edit.path -> seen = true
+                if kept.span == edit.span && kept.path == edit.path { seen = true }
             }
-            if !seen -> edits.push(edit)
+            if !seen { edits.push(edit) }
         }
     }
     true
@@ -395,11 +395,11 @@ sema_call_rewrite_edit: fn(graph: SemaRegistrationGraph, module_identity: Module
     home: graph.modules[row]
     receiver: foundation_byte_text(home.source.bytes(), site.receiver.start, site.receiver.end)
     argument: foundation_byte_text(home.source.bytes(), site.argument.start, site.argument.end)
-    if receiver == "" || argument == "" -> return None
-    called: if site.bare -> receiver else -> "({receiver})"
-    negation: if site.negated -> "!" else -> ""
-    start: if site.receiver.start < site.argument.start -> site.receiver.start else -> site.argument.start
-    end: if site.receiver.end > site.argument.end -> site.receiver.end else -> site.argument.end
+    if receiver == "" || argument == "" { return None }
+    called: if site.bare { receiver } else { "({receiver})" }
+    negation: if site.negated { "!" } else { "" }
+    start: if site.receiver.start < site.argument.start { site.receiver.start } else { site.argument.start }
+    end: if site.receiver.end > site.argument.end { site.receiver.end } else { site.argument.end }
     sema_source_edit_at(home.source_segments, TextEdit{span: Span{start: start, end: end}, new_text: "{negation}{called}.{method}({argument})"})
 }
 
@@ -424,7 +424,7 @@ sema_key_by_written_path: fn(graph: SemaRegistrationGraph, row: SemaRegistration
         return None
     }
     other: methods[0].params[methods[0].params.len() - 1].name
-    if other == "self" -> return None
+    if other == "self" { return None }
     if methods[0].body[0] == .Expr(value) {
         if methods[0].name == "equal" && value == .Binary(op, left, right, _, _) && op == BinOp.Eq && sema_key_by_same_path(left, right, other) {
             return sema_key_by_path_at(graph, row, left, ^fields)
@@ -448,7 +448,7 @@ sema_key_by_path_at: fn(graph: SemaRegistrationGraph, row: SemaRegistrationRowRe
 // same path of `other`.
 sema_key_by_same_path: fn(left: Expr, right: Expr, other: String) -> Bool {
     if left == .Field(left_base, left_member, _, _) && right == .Field(right_base, right_member, _, _) {
-        if left_member != right_member -> return false
+        if left_member != right_member { return false }
         if left_base == .Ident(left_name, _, _) && right_base == .Ident(right_name, _, _) {
             return left_name == "self" && right_name == other
         }
@@ -465,12 +465,12 @@ sema_key_by_path_fields: fn(graph: SemaRegistrationGraph, row: SemaRegistrationR
     if path == .Field(base, member, _, _) {
         ^holder: row
         if base == .Ident(root, _, _) {
-            if root != "self" -> return None
+            if root != "self" { return None }
         } else {
             inner: sema_key_by_path_fields(graph, row, base, ^fields) ?? return None
             holder = sema_key_by_field_type_row(graph, inner) ?? return None
         }
-        if holder.module_index != row.module_index -> return None
+        if holder.module_index != row.module_index { return None }
         index: sema_key_by_stored_field(graph.modules[holder.module_index].nominals[holder.row], member) ?? return None
         fields.push(index)
         return Val(SemaKeyByField{row: holder, field: index})
@@ -482,7 +482,7 @@ sema_key_by_stored_field: fn(nominal: SemaRegistrationNominal, name: String) -> 
     if nominal.source == .SourceAST(item) {
         if item == .Struct(definition) {
             loop (index, field) in definition.fields {
-                if field.name == name && field.computed == None -> return Val(index)
+                if field.name == name && field.computed == None { return Val(index) }
             }
         }
     }
@@ -504,7 +504,7 @@ sema_key_by_field_type_row: fn(graph: SemaRegistrationGraph, at: SemaKeyByField)
 sema_key_by_field_type_span: fn(graph: SemaRegistrationGraph, at: SemaKeyByField) -> Span? {
     nominal: graph.modules[at.row.module_index].nominals[at.row.row]
     if nominal.source == .SourceAST(item) {
-        if item == .Struct(definition) -> return Val(definition.fields[at.field].ty_span)
+        if item == .Struct(definition) { return Val(definition.fields[at.field].ty_span) }
     }
     None
 }
@@ -512,10 +512,10 @@ sema_key_by_field_type_span: fn(graph: SemaRegistrationGraph, at: SemaKeyByField
 // The spaces and tabs that open the line holding `offset`.
 sema_key_by_line_indent: fn(source: String, offset: Int) -> String {
     bytes: source.bytes()
-    ^start: if offset < bytes.len() -> offset else -> bytes.len()
-    loop start > 0 && bytes[start - 1] != 10 -> start -= 1
+    ^start: if offset < bytes.len() { offset } else { bytes.len() }
+    loop start > 0 && bytes[start - 1] != 10 { start -= 1 }
     ^end: start
-    loop end < bytes.len() && (bytes[end] == 32 || bytes[end] == 9) -> end += 1
+    loop end < bytes.len() && (bytes[end] == 32 || bytes[end] == 9) { end += 1 }
     foundation_byte_text(bytes, start, end)
 }
 
@@ -523,7 +523,7 @@ sema_key_by_line_indent: fn(source: String, offset: Int) -> String {
 // indentation before it go with a deleted block.
 sema_key_by_code_end: fn(source: String, offset: Int) -> Int {
     bytes: source.bytes()
-    ^at: if offset < bytes.len() -> offset else -> bytes.len()
+    ^at: if offset < bytes.len() { offset } else { bytes.len() }
     loop at > 0 && (bytes[at - 1] == 32 || bytes[at - 1] == 9 || bytes[at - 1] == 10 || bytes[at - 1] == 13) {
         at -= 1
     }
@@ -537,10 +537,10 @@ sema_key_by_changing: fn(graph: SemaRegistrationGraph, module_identity: ModuleID
         .Shared(_) -> Val(type_name(ty))
         .Named(name) -> {
             leaf: sema_serde_named_leaf(name)
-            if leaf.starts_with("Atomic") || ir_runtime_handle_row(leaf) != None -> return Val(leaf)
+            if leaf.starts_with("Atomic") || ir_runtime_handle_row(leaf) != None { return Val(leaf) }
             name_id: sema_key_text(^visited, name)
             seen: sema_key_pair(^visited, Int{module_identity.id}, name_id)
-            if !sema_key_first(^visited, seen) -> return None
+            if !sema_key_first(^visited, seen) { return None }
             resolved: sema_type_graph_lookup_symbol_at(graph, sema_type_module_row(graph, module_identity), name) ?? return None
             row: sema_type_graph_resolved_nominal_row(graph, resolved) ?? return None
             nominal: graph.modules[row.module_index].nominals[row.row]
@@ -591,7 +591,7 @@ sema_key_by_changing: fn(graph: SemaRegistrationGraph, module_identity: ModuleID
 sema_key_by_changing_item: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, item: Item, visited: ^SemaKeyRows) -> String? {
     if item == .Struct(definition) {
         loop field in definition.fields {
-            if field.computed != None -> skip
+            if field.computed != None { skip }
             if sema_key_by_changing(graph, module_identity, field.ty, ^visited) == .Val(held) {
                 return Val(held)
             }

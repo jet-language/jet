@@ -41,7 +41,7 @@ AheadTrace: struct {
         }
 
         progress: fn(self, name: String, done: Int, total: Int) -[FS, Time]> Never! {
-            line: if name.starts_with("counters.") -> "{name} = {done}\n" else -> "~ {name} {done}/{total}\n"
+            line: if name.starts_with("counters.") { "{name} = {done}\n" } else { "~ {name} {done}/{total}\n" }
             ahead_files.append_all(self.path, line) !! panic("cannot write the trace: {err}")
         }
 
@@ -64,21 +64,21 @@ ahead_runtime_dir: fn() -> String {
 
 // Every local value names only module functions: each is computed ahead,
 // in the build that computes `NINE`.
-AHEAD_SOURCE: "square: fn(n: Int) -> Int {{\n    n * n\n}}\n\nrepeat: fn(word: String, times: Int) -> String {{\n    ^out: \"\"\n    loop _ in 0..<times -> out = \"{{out}}{{word}}\"\n    out\n}}\n\nNINE: #run square(3)\n\nshow: fn(count: Int) -> String {{\n    label: repeat(\"=\", 2)\n    \"{{label}}{{count}}\"\n}}\n\nrun: fn() {{\n    four: square(2)\n    word: repeat(\"ab\", 3)\n    print(\"{{four}} {{word}} {{show(four)}} {{NINE}}\")\n}}\n"
+AHEAD_SOURCE: "square: fn(n: Int) -> Int {{\n    n * n\n}}\n\nrepeat: fn(word: String, times: Int) -> String {{\n    ^out: \"\"\n    loop _ in 0..<times {{ out = \"{{out}}{{word}}\" }}\n    out\n}}\n\nNINE: #run square(3)\n\nshow: fn(count: Int) -> String {{\n    label: repeat(\"=\", 2)\n    \"{{label}}{{count}}\"\n}}\n\nrun: fn() {{\n    four: square(2)\n    word: repeat(\"ab\", 3)\n    print(\"{{four}} {{word}} {{show(four)}} {{NINE}}\")\n}}\n"
 
 // `pick`'s `if` is not read ahead: the landing of `four` and `pick` builds
 // a program that computes only `pick`.
-AHEAD_MIXED_SOURCE: "square: fn(n: Int) -> Int {{\n    n * n\n}}\n\nrun: fn() {{\n    four: square(2)\n    pick: if square(1) > 0 -> square(3) else -> square(4)\n    print(\"{{four}} {{pick}}\")\n}}\n"
+AHEAD_MIXED_SOURCE: "square: fn(n: Int) -> Int {{\n    n * n\n}}\n\nrun: fn() {{\n    four: square(2)\n    pick: if square(1) > 0 {{ square(3) }} else {{ square(4) }}\n    print(\"{{four}} {{pick}}\")\n}}\n"
 
 // `NINETY`'s closure checks `scaled`, whose `pick` is not read ahead from
 // the text: the closure's check stages it, and the build that computes
 // `NINETY` computes it too.
-AHEAD_CLOSURE_SOURCE: "square: fn(n: Int) -> Int {{\n    n * n\n}}\n\nscaled: fn() -> Int {{\n    pick: if square(1) > 0 -> square(3) else -> square(4)\n    pick * 10\n}}\n\nNINETY: #run scaled()\n\nrun: fn() {{\n    print(\"{{NINETY}} {{scaled()}}\")\n}}\n"
+AHEAD_CLOSURE_SOURCE: "square: fn(n: Int) -> Int {{\n    n * n\n}}\n\nscaled: fn() -> Int {{\n    pick: if square(1) > 0 {{ square(3) }} else {{ square(4) }}\n    pick * 10\n}}\n\nNINETY: #run scaled()\n\nrun: fn() {{\n    print(\"{{NINETY}} {{scaled()}}\")\n}}\n"
 
 // `line`'s closure checks `late`, which holds a `#run` local that no pass of
 // the module's comptime run lands: `line` is not computed ahead, and the
 // landing computes it after `big`, so `late`'s body holds `big`.
-AHEAD_RUN_SITE_SOURCE: "fact: fn(n: Int) -> Int {{\n    if n <= 1 -> return 1\n    n * fact(n - 1)\n}}\n\nearly: fn() -> String {{\n    line: late()\n    line\n}}\n\nlate: fn() -> String {{\n    big: #run fact(5)\n    \"late {{big}}\"\n}}\n\nrun: fn() {{\n    print(early())\n}}\n"
+AHEAD_RUN_SITE_SOURCE: "fact: fn(n: Int) -> Int {{\n    if n <= 1 {{ return 1 }}\n    n * fact(n - 1)\n}}\n\nearly: fn() -> String {{\n    line: late()\n    line\n}}\n\nlate: fn() -> String {{\n    big: #run fact(5)\n    \"late {{big}}\"\n}}\n\nrun: fn() {{\n    print(early())\n}}\n"
 
 // `ten`'s closure checks `plus_nine`, which reads `NINE`: the build that
 // computes `NINE` lands before `ten` is checked, and `ten` lands from a
@@ -134,8 +134,8 @@ ahead_programs: fn(trace: String) -> Int {
 ahead_landing_checks: fn(trace: String, item: String) -> Bool {
     ^landing: false
     loop line in trace.split("\n") {
-        if line.starts_with("> comptime.land.open") -> landing = true
-        if landing && line.starts_with("> comptime.check {item} (") -> return true
+        if line.starts_with("> comptime.land.open") { landing = true }
+        if landing && line.starts_with("> comptime.check {item} (") { return true }
     }
     false
 }
@@ -144,8 +144,8 @@ ahead_landing_checks: fn(trace: String, item: String) -> Bool {
 ahead_checked_after_build: fn(trace: String, item: String) -> Bool {
     ^built: false
     loop line in trace.split("\n") {
-        if line.starts_with("< comptime.build") -> built = true
-        if line.starts_with("> comptime.check {item} (") -> return built
+        if line.starts_with("< comptime.build") { built = true }
+        if line.starts_with("> comptime.check {item} (") { return built }
     }
     false
 }
@@ -163,7 +163,7 @@ ahead_compile_on: fn(path: String, source: String, verify: Bool, threads: Int) -
     request.recheck_verify = verify
     front: jet_driver_lowering_inputs(request, None)
     trace: ahead_files.read(path) !! panic("cannot read the trace: {err}")
-    problems: loop diagnostic in front.compile.diagnostics -> "{diagnostic.code} {diagnostic.what}"
+    problems: [loop diagnostic in front.compile.diagnostics { "{diagnostic.code} {diagnostic.what}" }]
     assert(front.compile.complete && front.compile.internal_problem == None && !jet_driver_has_errors(front.compile.diagnostics) && front.inputs != None, "recheck_verify {verify}: the program did not compile: {front.compile.internal_problem:Debug} {problems:Debug}")
     assert(trace.contains("counters.sema.local_values_spliced = "), "recheck_verify {verify}: the local values did not land:\n{trace}")
     assert(!trace.contains("counters.sema.local_values_refused"), "recheck_verify {verify}: a pass fell back to the full recheck:\n{trace}")

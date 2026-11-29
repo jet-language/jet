@@ -157,12 +157,12 @@ read_manifest: fn(repo: String, path: String) -> Dyn CoverageError! {
 corpus_entry_dir: fn(catalog: EntryCatalog, name: String) -> String? {
     loop item in catalog.loaded {
         if text_at(item.entry, "name") == .Val(text) {
-            if text == name -> return Val(item.dir.copy())
+            if text == name { return Val(item.dir.copy()) }
         }
     }
     loop item in catalog.tools {
         if text_at(item.entry, "name") == .Val(text) {
-            if text == name -> return Val(item.dir.copy())
+            if text == name { return Val(item.dir.copy()) }
         }
     }
     None
@@ -205,7 +205,7 @@ load_corpus: fn(repo: String) -[FS, IO]> [CoverageProgram] CoverageError! {
         loop peer in texts_at(workload, "peers") {
             wanted: peer.copy()
             file: peer_files.find(fn(known) { text_at(known, "name") == Val((wanted)) }).map(fn(known) { text_at(known, "file") })
-            peers.push(Twin{peer: peer, path: if file == .Val(name) -> Val(files.join(dir, name)) else -> None})
+            peers.push(Twin{peer: peer, path: if file == .Val(name) { Val(files.join(dir, name)) } else { None }})
         }
         programs.push(CoverageProgram{source: "scriptbench", name: text_at(workload, "dir") ?? "", key: text_at(workload, "id") ?? "", cells: [], peers: peers, owner_cards: [], cards: texts_at(workload, "cards")})
     }
@@ -222,11 +222,11 @@ corpus_issues: fn(programs: [CoverageProgram]) -[FS]> [String] {
     ^seen: [String]{}
     loop program in programs {
         id: "{program.source}/{program.name}"
-        if seen.contains(id) -> issues.push("{id} is listed twice")
-        if program.peers.len() == 0 -> issues.push("{id} has no peer twin")
+        if seen.contains(id) { issues.push("{id} is listed twice") }
+        if program.peers.len() == 0 { issues.push("{id} has no peer twin") }
         loop twin in program.peers {
-            on_disk: if twin.path == .Val(path) -> files.exists(path) else -> false
-            if !on_disk -> issues.push("{id}: the {twin.peer} twin is missing")
+            on_disk: if twin.path == .Val(path) { files.exists(path) } else { false }
+            if !on_disk { issues.push("{id}: the {twin.peer} twin is missing") }
         }
         seen.push(id)
     }
@@ -237,7 +237,7 @@ corpus_issues: fn(programs: [CoverageProgram]) -[FS]> [String] {
 parse_cells: fn(text: String) -> [ScriptBenchCell] {
     lines: text.split("\n").filter(fn(line) { line != "" }).to_list()
     ^rows: [ScriptBenchCell]{}
-    if lines.len() == 0 -> return rows
+    if lines.len() == 0 { return rows }
     columns: lines[0].split("\t").to_list()
     loop at in 1..<lines.len() {
         values: lines[at].split("\t").to_list()
@@ -256,11 +256,11 @@ column: fn(columns: [String], values: [String], name: String) -> String? {
 // card for the metric's category, or "unowned".
 owner_of: fn(program: CoverageProgram, metric: String) -> String {
     if program.source == "scriptbench" {
-        return if program.cards.len() > 0 -> program.cards.join(",") else -> "unowned"
+        return if program.cards.len() > 0 { program.cards.join(",") } else { "unowned" }
     }
     category: loss_owner_category(metric) ?? return "unowned"
     loop owner in program.owner_cards {
-        if owner.category == category -> return "#{owner.card}"
+        if owner.category == category { return "#{owner.card}" }
     }
     "unowned"
 }
@@ -274,12 +274,12 @@ gauntlet_reading: fn(result: Dyn?, peer: String, metric: String) -> Reading {
         return Reading.NotApplicable
     }
     row: member(comparison, "tiers/{GAUNTLET_TIER}/metrics/{metric}") ?? Dyn.Null
-    if text_at(row, "status") == Val("not_applicable") -> return Reading.NotApplicable
+    if text_at(row, "status") == Val("not_applicable") { return Reading.NotApplicable }
     ratio: number_at(row, "ratio") ?? math.NAN
     if !math.is_finite(ratio) || !(ratio > 0.0) {
         return Reading.Uncovered(text_at(row, "reason") ?? "no {GAUNTLET_TIER} {metric} reading")
     }
-    if ratio < 1.0 -> return Reading.Won
+    if ratio < 1.0 { return Reading.Won }
     Reading.Lost(Lost{jet: number_at(row, "jet"), peer: number_at(row, "peer"), ratio: ratio})
 }
 
@@ -287,13 +287,13 @@ gauntlet_reading: fn(result: Dyn?, peer: String, metric: String) -> Reading {
 // `metric`. Bench judges the unrounded ratio, so its verdict decides; a peer
 // that overran the timeout is a win on wall with no ratio.
 scriptbench_reading: fn(cells: [ScriptBenchCell], program: CoverageProgram, peer: String, metric: String) -> Reading {
-    wanted: if metric == MEMORY_METRIC -> "rss" else -> "wall"
+    wanted: if metric == MEMORY_METRIC { "rss" } else { "wall" }
     loop cell in cells {
         // `Val((name))` compares with the name's value; `Val(name)` would bind a new one.
         if cell.workload != Val((program.key)) || cell.tier != Val(SCRIPTBENCH_TIER) || cell.peer != Val((peer)) || cell.metric != Val((wanted)) {
             skip
         }
-        if cell.verdict == Val("win") -> return Reading.Won
+        if cell.verdict == Val("win") { return Reading.Won }
         ratio: cell_number(cell.ratio)
         if !(ratio > 0.0) {
             return Reading.Uncovered("{SCRIPTBENCH_TIER} {wanted} cell has no ratio")
@@ -315,14 +315,14 @@ build_census: fn(programs: [CoverageProgram], report: Dyn, cells: [ScriptBenchCe
     ^measured: 0
     ^gauntlet: 0
     loop program in programs {
-        if program.source == "gauntlet" -> gauntlet += 1
+        if program.source == "gauntlet" { gauntlet += 1 }
         name: program.name.copy()
         result: results.find(fn(result) { text_at(result, "entry/name") == Val((name)) })
         loop twin in program.peers {
             peer: twin.peer
-            time: if program.source == "gauntlet" && result == .Val(found) -> text_at(found, "comparisons/{peer}/primary_metric") ?? WALL_METRIC else -> WALL_METRIC
+            time: if program.source == "gauntlet" && result == .Val(found) { text_at(found, "comparisons/{peer}/primary_metric") ?? WALL_METRIC } else { WALL_METRIC }
             loop metric in [time, MEMORY_METRIC] {
-                reading: if program.source == "gauntlet" -> gauntlet_reading(result, peer, metric) else -> scriptbench_reading(cells, program, peer, metric)
+                reading: if program.source == "gauntlet" { gauntlet_reading(result, peer, metric) } else { scriptbench_reading(cells, program, peer, metric) }
                 if reading == {
                     .NotApplicable -> {}
                     .Uncovered(reason) -> {

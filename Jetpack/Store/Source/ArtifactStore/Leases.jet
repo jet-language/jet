@@ -53,19 +53,19 @@ ArtifactIdentityLookup: enum {
 // platforms cannot tell.
 // #3594: platform/process identity providers remain required.
 store_artifact_lookup_process_start: fn(pid: Int) -[FS, Env]> ArtifactIdentityLookup Never! {
-    if !sys.is_linux() -> return ArtifactIdentityLookup.Unknown
+    if !sys.is_linux() { return ArtifactIdentityLookup.Unknown }
     content: if files.read("/proc/{pid}/stat") == {
         .Ok(text) -> text
         .Err(error) -> {
-            if store_artifact_io_missing(error) -> return ArtifactIdentityLookup.Missing
+            if store_artifact_io_missing(error) { return ArtifactIdentityLookup.Missing }
             return ArtifactIdentityLookup.Unknown
         }
     }
     raw: content.bytes()
     paren: store_artifact_rfind(raw, ") ".bytes())
-    if paren < 0 -> return ArtifactIdentityLookup.Unknown
+    if paren < 0 { return ArtifactIdentityLookup.Unknown }
     fields: store_artifact_split_whitespace(pkg_bytes_text(raw, paren + 2, raw.len()))
-    if fields.len() <= 19 -> return ArtifactIdentityLookup.Unknown
+    if fields.len() <= 19 { return ArtifactIdentityLookup.Unknown }
     ArtifactIdentityLookup.Found(fields[19])
 }
 
@@ -73,7 +73,7 @@ store_artifact_lookup_process_start: fn(pid: Int) -[FS, Env]> ArtifactIdentityLo
 // process whose start token still matches. None when the platform cannot
 // tell, which callers treat as live.
 store_artifact_owner_liveness: fn(owner: ArtifactProcessIdentity, current: ArtifactProcessIdentity) -[FS, Env]> Bool? Never! {
-    if owner.pid() == current.pid() -> return Val(owner.start() == current.start())
+    if owner.pid() == current.pid() { return Val(owner.start() == current.start()) }
     if store_artifact_lookup_process_start(owner.pid()) == {
         .Found(start) -> Val(start == owner.start())
         .Missing -> Val(false)
@@ -85,7 +85,7 @@ store_artifact_owner_liveness: fn(owner: ArtifactProcessIdentity, current: Artif
 store_artifact_rfind: fn(haystack: [U8], needle: [U8]) -> Int Never! {
     ^at: haystack.len() - needle.len()
     loop at >= 0 {
-        if pkg_bytes_starts_with(haystack, at, needle) -> return at
+        if pkg_bytes_starts_with(haystack, at, needle) { return at }
         at -= 1
     }
     -1
@@ -146,18 +146,18 @@ ArtifactLeaseRecord: struct {
 store_artifact_parse_lease: fn(bytes: [U8]) -> ArtifactLeaseRecord? Never! {
     text: String.from_bytes(bytes) !! return None
     lines: store_artifact_lines(text)
-    if lines.len() == 0 -> return None
+    if lines.len() == 0 { return None }
     header: lines[0].split("|").to_list()
     if header.len() != 4 || header[0] != STORE_ARTIFACT_VERSION || header[1] != "lease" {
         return None
     }
     pid: store_artifact_parse_pid(header[2]) ?? return None
-    if header[3] == "" -> return None
+    if header[3] == "" { return None }
     owner: ArtifactProcessIdentity.new(pid, header[3])
     ^targets: [ArtifactEntryKey]{}
     loop index in 1..<lines.len() {
         fields: lines[index].split("|").to_list()
-        if fields.len() != 2 -> return None
+        if fields.len() != 2 { return None }
         targets.push(ArtifactEntryKey.parse_wire(fields[0], fields[1]) ?? return None)
     }
     Val(ArtifactLeaseRecord{owner: owner, targets: store_artifact_unique_keys(targets)})
@@ -181,7 +181,7 @@ store_artifact_parse_owner_line: fn(bytes: [U8]) -> ArtifactProcessIdentity? Nev
 // A `u32` process id.
 store_artifact_parse_pid: fn(text: String) -> Int? Never! {
     pid: store_artifact_parse_count(text) ?? return None
-    if pid > 4294967295 -> return None
+    if pid > 4294967295 { return None }
     Val(pid)
 }
 
@@ -192,13 +192,13 @@ store_artifact_lines: fn(text: String) -> [String] Never! {
     raw: text.bytes()
     ^start: 0
     loop index in 0..<raw.len() {
-        if (Int{raw[index]}) != 10 -> skip
-        end: if index > start && (Int{raw[index - 1]}) == 13 -> index - 1 else -> index
+        if (Int{raw[index]}) != 10 { skip }
+        end: if index > start && (Int{raw[index - 1]}) == 13 { index - 1 } else { index }
         lines.push(pkg_bytes_text(raw, start, end))
         start = index + 1
     }
     if start < raw.len() {
-        end: if (Int{raw[raw.len() - 1]}) == 13 -> raw.len() - 1 else -> raw.len()
+        end: if (Int{raw[raw.len() - 1]}) == 13 { raw.len() - 1 } else { raw.len() }
         lines.push(pkg_bytes_text(raw, start, end))
     }
     lines
@@ -238,13 +238,13 @@ store_artifact_read_journal: fn(path: String) -[FS]> ArtifactJournalState Artifa
     ^state: ArtifactJournalState{last_use: [String:Int]{}, last_sequence: 0, bytes: bytes.len(), valid: true}
     ^start: 0
     loop index in 0..<(bytes.len() + 1) {
-        if index < bytes.len() && (Int{bytes[index]}) != 10 -> skip
+        if index < bytes.len() && (Int{bytes[index]}) != 10 { skip }
         line_start: start
         start = index + 1
-        if index == line_start -> skip
+        if index == line_start { skip }
         if store_artifact_parse_journal_line(store_artifact_slice(bytes, line_start, index)) == {
             .Val(record) -> {
-                if record.sequence > state.last_sequence -> state.last_sequence = record.sequence
+                if record.sequence > state.last_sequence { state.last_sequence = record.sequence }
                 if record.operation == "remove" {
                     state.last_use.remove(record.key.identity()).drop("a remove of an unknown key is a no-op")
                 } else { state.last_use[record.key.identity()] = record.sequence }
@@ -270,10 +270,10 @@ ArtifactJournalRecord: struct {
 // including an unknown operation. One trailing CR is dropped here; nothing is
 // recorded from a refused line.
 store_artifact_parse_journal_line: fn(line: [U8]) -> ArtifactJournalRecord? Never! {
-    end: if line.len() > 0 && (Int{line[line.len() - 1]}) == 13 -> line.len() - 1 else -> line.len()
+    end: if line.len() > 0 && (Int{line[line.len() - 1]}) == 13 { line.len() - 1 } else { line.len() }
     text: String.from_bytes(store_artifact_slice(line, 0, end)) !! return None
     fields: text.split("|").to_list()
-    if fields.len() != 7 || fields[0] != STORE_ARTIFACT_VERSION -> return None
+    if fields.len() != 7 || fields[0] != STORE_ARTIFACT_VERSION { return None }
     // The checksum covers everything before it, trailing separator included.
     if pkg_sha256_hex(store_artifact_slice(line, 0, end - fields[6].bytes().len())) != fields[6] {
         return None
@@ -281,7 +281,7 @@ store_artifact_parse_journal_line: fn(line: [U8]) -> ArtifactJournalRecord? Neve
     length: store_artifact_parse_count(fields[4]) ?? return None
     sequence: store_artifact_parse_count(fields[5]) ?? return None
     key: ArtifactEntryKey.parse_wire(fields[2], fields[3]) ?? return None
-    if fields[1] != "put" && fields[1] != "touch" && fields[1] != "remove" -> return None
+    if fields[1] != "put" && fields[1] != "touch" && fields[1] != "remove" { return None }
     Val(ArtifactJournalRecord{operation: fields[1], key: key, length: length, sequence: sequence})
 }
 
@@ -297,14 +297,14 @@ store_artifact_journal_tail_sequence: fn(path: String) -[FS]> Int? ArtifactStore
     length: if files.stat(path) == {
         .Ok(info) -> info.size
         .Err(error) -> {
-            if store_artifact_io_missing(error) -> return Ok(Val(0))
+            if store_artifact_io_missing(error) { return Ok(Val(0)) }
             return Err(ArtifactStoreError.IO(error))
         }
     }
-    if length == 0 -> return Ok(Val(0))
-    window: if length < STORE_ARTIFACT_JOURNAL_TAIL_WINDOW -> length else -> STORE_ARTIFACT_JOURNAL_TAIL_WINDOW
+    if length == 0 { return Ok(Val(0)) }
+    window: if length < STORE_ARTIFACT_JOURNAL_TAIL_WINDOW { length } else { STORE_ARTIFACT_JOURNAL_TAIL_WINDOW }
     tail: files.read_at(path, length - window, window)!
-    if tail.len() == 0 || (Int{tail[tail.len() - 1]}) != 10 -> return Ok(None)
+    if tail.len() == 0 || (Int{tail[tail.len() - 1]}) != 10 { return Ok(None) }
     body_end: tail.len() - 1
     ^start: -1
     ^at: body_end - 1
@@ -316,7 +316,7 @@ store_artifact_journal_tail_sequence: fn(path: String) -[FS]> Int? ArtifactStore
         at -= 1
     }
     if start < 0 {
-        if window < length -> return Ok(None)
+        if window < length { return Ok(None) }
         start = 0
     }
     if store_artifact_parse_journal_line(store_artifact_slice(tail, start, body_end)) == {

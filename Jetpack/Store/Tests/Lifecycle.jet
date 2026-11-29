@@ -54,14 +54,14 @@ store_lifecycle_test_transaction_paths: fn(roots: HangarRoots) -> [String] Never
     journal: store_lifecycle_ensure_journal_dir(roots) ?? panic("journal")
     scan: store_lifecycle_scan_journal(journal) ?? panic("scan")
     ^paths: [String]{}
-    loop name in scan.transaction_names -> paths.push(journal.member_path(name))
+    loop name in scan.transaction_names { paths.push(journal.member_path(name)) }
     paths
 }
 
 // Prepare under the Hangar lock with fault injection.
 store_lifecycle_test_prepare_controlled: fn(roots: HangarRoots, known: [String], identity: RootIdentity, target: String, at: Int, control: LifecycleWriteControl, recover_first: Bool) StoreError! {
     _hangar_lock: env_runtime_lock(roots.root, "hangar")
-    if recover_first -> _: store_lifecycle_recover_unlocked(roots)
+    if recover_first { _: store_lifecycle_recover_unlocked(roots) }
     store_lifecycle_prepare_unlocked_controlled(roots, identity, [String]{target}, store_lifecycle_test_at(at), known, control)
 }
 
@@ -295,7 +295,7 @@ store_lifecycle_test_hex64: fn(index: Int) -> String Never! {
     journal: files.join(files.join(roots.hangar_dir(), STORE_LIFECYCLE_DB_DIR), STORE_LIFECYCLE_JOURNAL_DIR)
     files.create_dir_all(journal) !! panic("journal")
     ^filler: "x"
-    loop _ in 0..<21 -> filler = "{filler}{filler}"
+    loop _ in 0..<21 { filler = "{filler}{filler}" }
     files.write(files.join(journal, "00000000000000000001-0000000000000000.txn"), "{filler}x") !! panic("oversized member")
     assert(store_lifecycle_test_message(store_lifecycle_snapshot(verification, roots)).contains("byte bound"))
     files.remove_all(journal) !! panic("reset journal")
@@ -317,7 +317,7 @@ store_lifecycle_test_hex64: fn(index: Int) -> String Never! {
     store_lifecycle_test_commit_root(verification, roots, current, a, 1, 2)
     loop incarnation in 2..<67 {
         current = store_lifecycle_test_identity("root", incarnation, "w{incarnation}")
-        target: if incarnation % 2 == 0 -> b else -> a
+        target: if incarnation % 2 == 0 { b } else { a }
         store_lifecycle_test_commit_root(verification, roots, current, target, incarnation * 2 - 1, incarnation * 2)
     }
     snapshot: store_lifecycle_snapshot(verification, roots) ?? panic("snapshot")
@@ -349,13 +349,13 @@ store_lifecycle_test_hex64: fn(index: Int) -> String Never! {
 
 #Test("lifecycle admission rejects state that cannot fit a future snapshot") {
     ^targets: [String]{}
-    loop index in 0..<8 -> targets.push("sha256-{store_lifecycle_test_hex64(index)}")
+    loop index in 0..<8 { targets.push("sha256-{store_lifecycle_test_hex64(index)}") }
     producer: "producer-{store_test_repeat("p", 503)}"
     witness: "witness-{store_test_repeat("w", 504)}"
     ^state: [String:LifecycleRoot]{}
     loop index in 0..<STORE_LIFECYCLE_MAX_ROOTS {
         ^number: "{index}"
-        loop number.bytes().len() < 4 -> number = "0{number}"
+        loop number.bytes().len() < 4 { number = "0{number}" }
         prefix: "root-{number}-"
         identity: RootIdentity.new(RootKind.Manual, RootID.new("{prefix}{store_test_repeat("i", 512 - prefix.bytes().len())}") ?? panic("id"), ProducerID.new(producer) ?? panic("producer"), Incarnation.new(1) ?? panic("incarnation"), RootWitness.new(witness) ?? panic("witness"))
         state[identity.id.as_str()] = LifecycleRoot{identity: identity, targets: targets, protected_targets: targets, phase: RootPhase.Committed, prepared_at: store_lifecycle_test_at(1), committed_at: Val(store_lifecycle_test_at(2)), tombstoned_at: None, metadata: RootMetadata.empty(), revision: 1, legacy: false}

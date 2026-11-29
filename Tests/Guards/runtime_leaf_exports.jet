@@ -165,11 +165,11 @@ RLRow: struct {
 rl_close: fn(text: String, open: Int) -> Int Never! {
     ^depth: 0
     loop (at, byte) in text.bytes() {
-        if at < open -> skip
-        if byte == 40 || byte == 91 || byte == 123 -> depth += 1
+        if at < open { skip }
+        if byte == 40 || byte == 91 || byte == 123 { depth += 1 }
         if byte == 41 || byte == 93 || byte == 125 {
             depth -= 1
-            if depth == 0 -> return at
+            if depth == 0 { return at }
         }
     }
     -1
@@ -179,12 +179,12 @@ rl_close: fn(text: String, open: Int) -> Int Never! {
 // part trimmed; no parts for blank text.
 rl_split: fn(text: String, separator: U8) -> [String] Never! {
     ^parts: [String]{}
-    if text.trim() == "" -> return parts
+    if text.trim() == "" { return parts }
     ^depth: 0
     ^start: 0
     loop (at, byte) in text.bytes() {
-        if byte == 40 || byte == 91 || byte == 123 -> depth += 1
-        if byte == 41 || byte == 93 || byte == 125 -> depth -= 1
+        if byte == 40 || byte == 91 || byte == 123 { depth += 1 }
+        if byte == 41 || byte == 93 || byte == 125 { depth -= 1 }
         if depth == 0 && byte == separator {
             parts.push(text.slice(start, at).trim())
             start = at + 1
@@ -204,7 +204,7 @@ rl_quoted: fn(line: String, label: String) -> String? Never! {
 rl_bindings: fn(source: String) -> [RLBinding] Never! {
     ^rows: [RLBinding]{}
     loop line in source.lines() {
-        if !line.trim().starts_with("RuntimeInterfaceRow{{module_name: ") -> skip
+        if !line.trim().starts_with("RuntimeInterfaceRow{{module_name: ") { skip }
         module_name: rl_quoted(line, "module_name: ") ?? skip
         member: rl_quoted(line, "member: ") ?? skip
         written: rl_quoted(line, "declaration: ") ?? skip
@@ -217,13 +217,13 @@ rl_bindings: fn(source: String) -> [RLBinding] Never! {
 // The `#Export(c)` declarations of one runtime source.
 rl_exports: fn(source: String, out: ^[String:RLExport]) Never! {
     loop line in source.lines() {
-        if !line.starts_with("#Export(c) ") -> skip
+        if !line.starts_with("#Export(c) ") { skip }
         ^head: line.slice("#Export(c) ".len(), line.len())
-        if head.starts_with("priv ") -> head = head.slice("priv ".len(), head.len())
+        if head.starts_with("priv ") { head = head.slice("priv ".len(), head.len()) }
         parts: head.split_once(": fn(") ?? skip
         open: parts.before.len() + ": fn".len()
         close: rl_close(head, open)
-        if close < 0 -> skip
+        if close < 0 { skip }
         ^names: [String]{}
         ^types: [String]{}
         loop param in rl_split(head.slice(open + 1, close), 44) {
@@ -243,7 +243,7 @@ rl_exports: fn(source: String, out: ^[String:RLExport]) Never! {
 
 rl_walk: fn(path: String, out: ^[String]) {
     if !rl_files.is_dir(path) {
-        if path.ends_with(".jet") -> out.push(path.copy())
+        if path.ends_with(".jet") { out.push(path.copy()) }
         return
     }
     loop child in (rl_files.list_dir(path) !! panic("list {path}: {err}")) {
@@ -253,7 +253,7 @@ rl_walk: fn(path: String, out: ^[String]) {
 
 // A Core.rows mask's text (`true, false`) as Bools.
 rl_mask: fn(text: String) -> [Bool] Never! {
-    loop word in rl_split(text, 44) -> word == "true"
+    [loop word in rl_split(text, 44) { word == "true" }]
 }
 
 // The dispatcher rows of Core.rows that name a runtime export: each row's
@@ -262,19 +262,19 @@ rl_mask: fn(text: String) -> [Bool] Never! {
 rl_rows: fn(source: String) -> [RLRow] Never! {
     ^rows: [RLRow]{}
     loop line in source.lines() {
-        if !line.starts_with("dispatcher_row ") -> skip
+        if !line.starts_with("dispatcher_row ") { skip }
         call: (line.split_once(".new(") ?? line.split_once(".receiver_with_symbol(") ?? skip).after
         mask_at: call.split_once(", &[") ?? skip
         head: rl_split(mask_at.before, 44)
-        if head.len() < 2 -> skip
+        if head.len() < 2 { skip }
         symbol: head[head.len() - 2]
-        if !symbol.starts_with("\"") || symbol.len() < 3 -> skip
+        if !symbol.starts_with("\"") || symbol.len() < 3 { skip }
         mask_text: (mask_at.after.split_once("]") ?? skip).before
         words: (line.split_once(" | ") ?? skip).before.split(" ").to_list()
-        name: if words.len() >= 4 -> "{words[2]}.{words[3]}" else -> line.copy()
+        name: if words.len() >= 4 { "{words[2]}.{words[3]}" } else { line.copy() }
         // A `jet_std.<export>` symbol routes to `<export>` (JetIR RuntimeRoutes.jet).
         quoted: symbol.slice(1, symbol.len() - 1)
-        export: if quoted.starts_with("jet_std.") -> quoted.slice("jet_std.".len(), quoted.len()) else -> quoted
+        export: if quoted.starts_with("jet_std.") { quoted.slice("jet_std.".len(), quoted.len()) } else { quoted }
         rows.push(RLRow{name: name, symbol: export, mask: rl_mask(mask_text)})
     }
     rows
@@ -285,22 +285,22 @@ rl_rows: fn(source: String) -> [RLRow] Never! {
 // closure box, invoke and release words), or Handle for any other named type.
 // `Never` (an export that stops) is Unit, as JetIR ir_route_result_of has it.
 rl_carrier: fn(ty: String) -> String Never! {
-    if ty == "" || ty == "Unit" || ty == "Never" -> return "Unit"
-    if ty.starts_with("fn(") -> return "Callback"
-    if ty.ends_with("?") -> return "Option"
-    if ty.starts_with("{{") -> return "Tuple"
-    if ty.starts_with("[") -> return "List"
-    if ty == "Bool" -> return "Flag"
-    if ty == "Float" || ty == "F64" || ty == "F32" -> return "Float"
-    if ty == "String" -> return "Text"
-    if RL_WORDS.contains(ty) -> return "Word"
+    if ty == "" || ty == "Unit" || ty == "Never" { return "Unit" }
+    if ty.starts_with("fn(") { return "Callback" }
+    if ty.ends_with("?") { return "Option" }
+    if ty.starts_with("{{") { return "Tuple" }
+    if ty.starts_with("[") { return "List" }
+    if ty == "Bool" { return "Flag" }
+    if ty == "Float" || ty == "F64" || ty == "F32" { return "Float" }
+    if ty == "String" { return "Text" }
+    if RL_WORDS.contains(ty) { return "Word" }
     "Handle"
 }
 
 // The C type of one word a carrier crosses as.
 rl_width: fn(carrier: String) -> String Never! {
-    if carrier == "Flag" -> return "Bool"
-    if carrier == "Float" -> return "Float"
+    if carrier == "Flag" { return "Bool" }
+    if carrier == "Float" { return "Float" }
     "I64"
 }
 
@@ -317,11 +317,11 @@ rl_tuple: fn(ty: String) -> [[String]] Never! {
 // The out words a result item takes (JetIR ir_route_carrier_slots).
 rl_words: fn(ty: String) -> Int Never! {
     carrier: rl_carrier(ty)
-    if carrier == "Option" -> return 1 + rl_words(ty.slice(0, ty.len() - 1))
-    if carrier == "List" -> return 2
+    if carrier == "Option" { return 1 + rl_words(ty.slice(0, ty.len() - 1)) }
+    if carrier == "List" { return 2 }
     if carrier == "Tuple" {
         ^words: 0
-        loop field in rl_tuple(ty) -> words += rl_words(field[1])
+        loop field in rl_tuple(ty) { words += rl_words(field[1]) }
         return words
     }
     1
@@ -332,7 +332,7 @@ rl_words: fn(ty: String) -> Int Never! {
 rl_fields: fn(ty: String, start: Int, out: ^[RLField]) Never! {
     ^at: start
     loop field in rl_tuple(ty) {
-        word: if rl_carrier(field[1]) == "Option" -> at + 1 else -> at
+        word: if rl_carrier(field[1]) == "Option" { at + 1 } else { at }
         out.push(RLField{name: field[0].copy(), word: word})
         at += rl_words(field[1])
     }
@@ -341,11 +341,11 @@ rl_fields: fn(ty: String, start: Int, out: ^[RLField]) Never! {
 // The C side `declaration` projects; None when the guard can't read it.
 rl_shape: fn(declaration: String) -> RLShape? Never! {
     ^text: declaration.trim()
-    if text.starts_with("priv ") -> text = text.slice("priv ".len(), text.len())
+    if text.starts_with("priv ") { text = text.slice("priv ".len(), text.len()) }
     parts: text.split_once(": fn(") ?? return None
     open: parts.before.len() + ": fn".len()
     close: rl_close(text, open)
-    if close < 0 -> return None
+    if close < 0 { return None }
     ^inputs: [String]{}
     ^lent: [Bool]{}
     ^owned: [Bool]{}
@@ -354,7 +354,7 @@ rl_shape: fn(declaration: String) -> RLShape? Never! {
         ^ty: pair.after.trim()
         taken: ty.starts_with("^^")
         written: !taken && ty.starts_with("^")
-        if taken -> ty = ty.slice(2, ty.len()) else if written -> ty = ty.slice(1, ty.len())
+        if taken { ty = ty.slice(2, ty.len()) } else if written { ty = ty.slice(1, ty.len()) }
         carrier: rl_carrier(ty)
         lent.push(carrier == "Word" || !taken)
         owned.push(carrier != "Flag" && carrier != "Float" && carrier != "Word")
@@ -362,11 +362,11 @@ rl_shape: fn(declaration: String) -> RLShape? Never! {
             inputs.push("I64")
             inputs.push("I64")
         } else if carrier == "Callback" {
-            loop _ in 0..<3 -> inputs.push("I64")
+            loop _ in 0..<3 { inputs.push("I64") }
         } else { inputs.push(rl_width(carrier)) }
     }
     ^rest: text.slice(close + 1, text.len()).trim()
-    if rest.starts_with("-[") -> rest = (rest.split_once("]>") ?? return None).after.trim() else if rest.starts_with("->") {
+    if rest.starts_with("-[") { rest = (rest.split_once("]>") ?? return None).after.trim() } else if rest.starts_with("->") {
         rest = rest.slice(2, rest.len()).trim()
     }
     ^fields: [RLField]{}
@@ -375,9 +375,9 @@ rl_shape: fn(declaration: String) -> RLShape? Never! {
         // `T E!` or a bare `E!` (a Unit success): the success's words, then
         // the error's one (its message Text, or its handle).
         split: rl_split(rest.slice(0, rest.len() - 1), 32)
-        success: if split.len() > 1 -> split[0] else -> ""
-        ok: if success == "" -> 0 else -> rl_words(success)
-        if rl_carrier(success) == "Tuple" -> rl_fields(success, start, ^fields)
+        success: if split.len() > 1 { split[0] } else { "" }
+        ok: if success == "" { 0 } else { rl_words(success) }
+        if rl_carrier(success) == "Tuple" { rl_fields(success, start, ^fields) }
         return Val(RLShape{inputs: inputs, outs: ok + 1, fields: fields, returned: "I64", lent: lent, owned: owned})
     }
     carrier: rl_carrier(rest)
@@ -391,8 +391,8 @@ rl_shape: fn(declaration: String) -> RLShape? Never! {
     if carrier == "Option" {
         some: rest.slice(0, rest.len() - 1)
         inner: rl_carrier(some)
-        if inner == "Tuple" -> rl_fields(some, start, ^fields)
-        words: if inner == "Tuple" || inner == "List" -> rl_words(some) else -> 1
+        if inner == "Tuple" { rl_fields(some, start, ^fields) }
+        words: if inner == "Tuple" || inner == "List" { rl_words(some) } else { 1 }
         return Val(RLShape{inputs: inputs, outs: words, fields: fields, returned: "I64", lent: lent, owned: owned})
     }
     // A List result writes its data word and returns its length.
@@ -411,7 +411,7 @@ rl_names: fn(name: String, word: String) -> Bool Never! {
 }
 
 rl_mask_text: fn(mask: [Bool]) -> String Never! {
-    words: loop flag in mask -> if flag -> "true" else -> "false"
+    words: [loop flag in mask { if flag { "true" } else { "false" } }]
     "&[{words.join(", ")}]"
 }
 
@@ -420,11 +420,11 @@ rl_mask_text: fn(mask: [Bool]) -> String Never! {
 rl_field_word: fn(field_words: [String], symbol: String, field: String) -> String Never! {
     loop row in field_words {
         words: row.split(" ").to_list()
-        if words[0] != symbol -> skip
+        if words[0] != symbol { skip }
         loop (at, word) in words {
-            if at == 0 -> skip
+            if at == 0 { skip }
             pair: word.split_once("=") ?? skip
-            if pair.before == field -> return pair.after.copy()
+            if pair.before == field { return pair.after.copy() }
         }
     }
     field.copy()
@@ -461,10 +461,10 @@ rl_binding_findings: fn(binding: RLBinding, export: RLExport?, rows: [RLRow], fi
         }
         loop field in shape.fields {
             word: rl_field_word(field_words, binding.symbol, field.name)
-            if rl_names(found.names[field.word], word) -> skip
+            if rl_names(found.names[field.word], word) { skip }
             ^elsewhere: -1
             loop at in shape.inputs.len()..<words {
-                if rl_names(found.names[at], word) -> elsewhere = at
+                if rl_names(found.names[at], word) { elsewhere = at }
             }
             if elsewhere >= 0 {
                 findings.push("{name}: field `{field.name}` reads word {field.word} (`{found.names[field.word]}`), but {binding.symbol} writes `{found.names[elsewhere]}` at word {elsewhere}")
@@ -474,18 +474,18 @@ rl_binding_findings: fn(binding: RLBinding, export: RLExport?, rows: [RLRow], fi
         }
     }
     if shape.returned != found.returned {
-        returned: if shape.returned == "" -> "nothing" else -> shape.returned
-        given: if found.returned == "" -> "nothing" else -> found.returned
+        returned: if shape.returned == "" { "nothing" } else { shape.returned }
+        given: if found.returned == "" { "nothing" } else { found.returned }
         findings.push("{name} reads {returned} back; {binding.symbol} returns {given}")
     }
     loop row in rows {
-        if row.symbol != binding.symbol -> skip
+        if row.symbol != binding.symbol { skip }
         if row.mask.len() != shape.lent.len() {
             findings.push("{name} takes {shape.lent.len()} arguments; the Core.rows row {row.name} gives {binding.symbol} {row.mask.len()}")
             skip
         }
         loop (at, lent) in shape.lent {
-            if !shape.owned[at] || row.mask[at] == lent -> skip
+            if !shape.owned[at] || row.mask[at] == lent { skip }
             findings.push("{name} crosses {rl_mask_text(shape.lent)}; the Core.rows row {row.name} gives {binding.symbol} {rl_mask_text(row.mask)}")
             break
         }
@@ -506,17 +506,17 @@ rl_findings: fn(bindings: [RLBinding], exports: [String:RLExport], rows: [RLRow]
     loop row in field_words {
         words: row.split(" ").to_list()
         loop (at, word) in words {
-            if at == 0 -> skip
+            if at == 0 { skip }
             pair: word.split_once("=") ?? {
                 findings.push("RL_FIELD_WORDS row `{row}`: `{word}` is not `<field>=<word>`")
                 skip
             }
             ^used: false
             loop binding in bindings {
-                if binding.symbol != words[0] -> skip
+                if binding.symbol != words[0] { skip }
                 shape: rl_shape(binding.declaration) ?? skip
                 loop field in shape.fields {
-                    if field.name == pair.before -> used = true
+                    if field.name == pair.before { used = true }
                 }
             }
             if !used {
@@ -542,16 +542,16 @@ rl_taken_findings: fn(source: String, bindings: [RLBinding]) -> [String] Never! 
             skip
         }
         ^text: line.trim()
-        if !text.starts_with("#Import(c) ") -> skip
+        if !text.starts_with("#Import(c) ") { skip }
         text = (text.slice("#Import(c) ".len(), text.len()).split_once(" = \"") ?? skip).before
-        if text.starts_with("priv ") -> text = text.slice("priv ".len(), text.len())
+        if text.starts_with("priv ") { text = text.slice("priv ".len(), text.len()) }
         parts: text.split_once(": fn(") ?? skip
         open: parts.before.len() + ": fn".len()
         close: rl_close(text, open)
-        if close < 0 -> skip
+        if close < 0 { skip }
         loop param in rl_split(text.slice(open + 1, close), 44) {
             pair: param.split_once(": ") ?? skip
-            if !pair.after.trim().starts_with("^^") -> skip
+            if !pair.after.trim().starts_with("^^") { skip }
             ^kept: false
             loop binding in bindings {
                 if binding.module_name == module_name && binding.member == parts.before && binding.declaration.contains(param) {
@@ -594,7 +594,7 @@ RLIntWords: struct {
 // slices text, which agree on ASCII.
 rl_ascii: fn(text: String) -> String Never! {
     ^out: [U8]{}
-    loop byte in text.bytes() -> out.push(if byte < 128 -> byte else -> U8{63})
+    loop byte in text.bytes() { out.push(if byte < 128 { byte } else { U8{63} }) }
     String.from_bytes(out) !! panic("ASCII bytes are valid UTF-8")
 }
 
@@ -615,7 +615,7 @@ rl_blank: fn(text: String) -> String Never! {
             skip
         }
         if quoted {
-            if escaped -> escaped = false else if byte == 92 -> escaped = true else if byte == 34 {
+            if escaped { escaped = false } else if byte == 92 { escaped = true } else if byte == 34 {
                 quoted = false
                 out.push(byte)
             }
@@ -625,7 +625,7 @@ rl_blank: fn(text: String) -> String Never! {
             comment = true
             skip
         }
-        if byte == 34 -> quoted = true
+        if byte == 34 { quoted = true }
         out.push(byte)
     }
     String.from_bytes(out) !! panic("ASCII bytes are valid UTF-8")
@@ -637,7 +637,7 @@ rl_ident: fn(byte: U8) -> Bool Never! {
 
 // Whether `text` is a lower-case identifier: a variable or function name.
 rl_name: fn(text: String) -> Bool Never! {
-    if text == "" -> return false
+    if text == "" { return false }
     loop byte in text.bytes() {
         if !((byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) || byte == 95) {
             return false
@@ -649,10 +649,10 @@ rl_name: fn(text: String) -> Bool Never! {
 // The function a source line at column 0 declares; "" for any other line.
 rl_function_name: fn(line: String) -> String Never! {
     ^head: line
-    if head.starts_with("#Export(c) ") -> head = head.slice("#Export(c) ".len(), head.len())
-    if head.starts_with("priv ") -> head = head.slice("priv ".len(), head.len())
+    if head.starts_with("#Export(c) ") { head = head.slice("#Export(c) ".len(), head.len()) }
+    if head.starts_with("priv ") { head = head.slice("priv ".len(), head.len()) }
     parts: head.split_once(": fn(") ?? return ""
-    if !rl_name(parts.before) -> return ""
+    if !rl_name(parts.before) { return "" }
     parts.before.copy()
 }
 
@@ -669,11 +669,11 @@ rl_functions: fn(source: String, out: ^[String:RLFunction]) Never! {
         ^end: at
         if !lines[at].ends_with("}}") {
             end = at + 1
-            loop end < lines.len() && !lines[end].starts_with("}}") -> end += 1
+            loop end < lines.len() && !lines[end].starts_with("}}") { end += 1 }
         }
         ^parts: [String]{}
         loop k in at..<(end + 1) {
-            if k < lines.len() -> parts.push(lines[k])
+            if k < lines.len() { parts.push(lines[k]) }
         }
         ^doc: [String]{}
         ^above: at - 1
@@ -685,10 +685,10 @@ rl_functions: fn(source: String, out: ^[String:RLFunction]) Never! {
         text: parts.join("\n")
         open: (text.find(": fn(") ?? skip) + ": fn".len()
         close: rl_close(text, open)
-        if close < 0 -> skip
+        if close < 0 { skip }
         brace: text.slice(close, text.len()).find("{{") ?? skip
         last: text.rfind("}}") ?? skip
-        if last <= close + brace -> skip
+        if last <= close + brace { skip }
         ^params: [String]{}
         loop param in rl_split(text.slice(open + 1, close), 44) {
             params.push((param.split_once(":") ?? skip).before.trim())
@@ -709,7 +709,7 @@ rl_occurrences: fn(body: String, name: String) -> [Int] Never! {
         end: at + name.len()
         clear_before: at == 0 || (!rl_ident(bytes[at - 1]) && bytes[at - 1] != 46)
         clear_after: end >= bytes.len() || (!rl_ident(bytes[end]) && bytes[end] != 123)
-        if clear_before && clear_after -> found.push(at)
+        if clear_before && clear_after { found.push(at) }
         from = end
     }
     found
@@ -722,37 +722,37 @@ rl_space: fn(byte: U8) -> Bool Never! { byte == 32 || byte == 10 || byte == 9 }
 rl_call_of: fn(body: String, at: Int, end: Int) -> RLCall? Never! {
     bytes: body.bytes()
     ^before: at - 1
-    loop before >= 0 && rl_space(bytes[before]) -> before -= 1
-    if before < 0 || (bytes[before] != 40 && bytes[before] != 44) -> return None
+    loop before >= 0 && rl_space(bytes[before]) { before -= 1 }
+    if before < 0 || (bytes[before] != 40 && bytes[before] != 44) { return None }
     ^after: end
-    loop after < bytes.len() && rl_space(bytes[after]) -> after += 1
-    if after >= bytes.len() || (bytes[after] != 44 && bytes[after] != 41) -> return None
+    loop after < bytes.len() && rl_space(bytes[after]) { after += 1 }
+    if after >= bytes.len() || (bytes[after] != 44 && bytes[after] != 41) { return None }
     ^depth: 0
     ^open: at - 1
     loop open >= 0 {
         byte: bytes[open]
-        if byte == 41 || byte == 93 || byte == 125 -> depth += 1
+        if byte == 41 || byte == 93 || byte == 125 { depth += 1 }
         if byte == 40 || byte == 91 || byte == 123 {
-            if depth == 0 -> break
+            if depth == 0 { break }
             depth -= 1
         }
         open -= 1
     }
-    if open < 0 || bytes[open] != 40 -> return None
+    if open < 0 || bytes[open] != 40 { return None }
     ^start: open
-    loop start > 0 && rl_ident(bytes[start - 1]) -> start -= 1
-    if start == open -> return None
+    loop start > 0 && rl_ident(bytes[start - 1]) { start -= 1 }
+    if start == open { return None }
     close: rl_close(body, open)
-    if close < 0 -> return None
+    if close < 0 { return None }
     index: rl_split("{body.slice(open + 1, at)}x", 44).len() - 1
     Val(RLCall{callee: body.slice(start, open), index: index, args: rl_split(body.slice(open + 1, close), 44)})
 }
 
 // The trimmed line of `body` around offset `at`.
 rl_line_at: fn(body: String, at: Int) -> String Never! {
-    start: if body.slice(0, at).rfind("\n") == .Val(newline) -> newline + 1 else -> 0
+    start: if body.slice(0, at).rfind("\n") == .Val(newline) { newline + 1 } else { 0 }
     rest: body.slice(at, body.len())
-    body.slice(start, if rest.find("\n") == .Val(stop) -> at + stop else -> body.len()).trim()
+    body.slice(start, if rest.find("\n") == .Val(stop) { at + stop } else { body.len() }).trim()
 }
 
 // Why the `index`th parameter of the runtime function `name`, a lent
@@ -761,12 +761,12 @@ rl_line_at: fn(body: String, at: Int) -> String Never! {
 // read so. `stack` holds the parameters being followed, `memo` the ones
 // already answered.
 rl_param_reads: fn(functions: [String:RLFunction], name: String, index: Int, stack: [String], memo: ^[String:[String]]) -> [String] Never! {
-    if RL_INT_READERS.contains(name) -> return [String]{}
+    if RL_INT_READERS.contains(name) { return [String]{} }
     key: "{name}/{index}"
-    if stack.contains(key) -> return [String]{}
-    if memo.get(key) == .Val(known) -> return known.copy()
+    if stack.contains(key) { return [String]{} }
+    if memo.get(key) == .Val(known) { return known.copy() }
     function: functions.get(name) ?? return [String]{"{name} takes it, and the guard reads no runtime function `{name}`"}
-    if index >= function.params.len() -> return [String]{"{name} takes it past its parameters"}
+    if index >= function.params.len() { return [String]{"{name} takes it past its parameters"} }
     param: function.params[index]
     ^inner: stack.copy()
     inner.push(key.copy())
@@ -787,7 +787,7 @@ rl_param_reads: fn(functions: [String:RLFunction], name: String, index: Int, sta
 
 // Whether `text` starts with the keyword `word`.
 rl_keyword: fn(text: String, word: String) -> Bool Never! {
-    if !text.starts_with(word) -> return false
+    if !text.starts_with(word) { return false }
     bytes: text.bytes()
     word.len() == bytes.len() || !rl_ident(bytes[word.len()])
 }
@@ -800,8 +800,8 @@ rl_statement: fn(text: String) -> Bool Never! {
     }
     bytes: text.bytes()
     ^width: 0
-    loop width < bytes.len() && rl_ident(bytes[width]) -> width += 1
-    if width == 0 -> return false
+    loop width < bytes.len() && rl_ident(bytes[width]) { width += 1 }
+    if width == 0 { return false }
     rest: text.slice(width, text.len()).trim()
     rest.starts_with(": ") || rest.starts_with("= ") || rest.starts_with("+= ") || rest.starts_with("-= ")
 }
@@ -812,16 +812,16 @@ rl_statements: fn(body: String) -> [String] Never! {
     ^depth: 0
     ^start: 0
     loop (at, byte) in body.bytes() {
-        if byte == 40 || byte == 91 || byte == 123 -> depth += 1
-        if byte == 41 || byte == 93 || byte == 125 -> depth -= 1
+        if byte == 40 || byte == 91 || byte == 123 { depth += 1 }
+        if byte == 41 || byte == 93 || byte == 125 { depth -= 1 }
         if byte == 10 && depth == 0 {
             line: body.slice(start, at).trim()
-            if line != "" -> out.push(line)
+            if line != "" { out.push(line) }
             start = at + 1
         }
     }
     line: body.slice(start, body.len()).trim()
-    if line != "" -> out.push(line)
+    if line != "" { out.push(line) }
     out
 }
 
@@ -833,7 +833,7 @@ rl_definitions: fn(body: String, local: String) -> [String] Never! {
     loop line in body.lines() {
         text: line.trim()
         loop prefix in prefixes {
-            if text.starts_with(prefix) -> out.push(text.slice(prefix.len(), text.len()))
+            if text.starts_with(prefix) { out.push(text.slice(prefix.len(), text.len())) }
         }
     }
     out
@@ -842,33 +842,31 @@ rl_definitions: fn(body: String, local: String) -> [String] Never! {
 // Whether `bytes` spell `word` at `at`.
 rl_spells: fn(bytes: [U8], at: Int, word: String) -> Bool Never! {
     spelled: word.bytes()
-    if at + spelled.len() > bytes.len() -> return false
+    if at + spelled.len() > bytes.len() { return false }
     loop (k, byte) in spelled {
-        if bytes[at + k] != byte -> return false
+        if bytes[at + k] != byte { return false }
     }
     true
 }
 
-// The arms of a one-line `if c -> a else if d -> b else -> e`, classified.
+// The arms of a one-line `if c { a } else if d { b } else { e }`, classified:
+// each arm is a body brace, the one after a space at the top level (a typed
+// literal such as `I64{0}` in a condition opens right after its type).
 rl_arms: fn(functions: [String:RLFunction], expr: String, name: String, depth: Int) -> [String] Never! {
     bytes: expr.bytes()
-    ^arrows: [Int]{}
-    ^elses: [Int]{}
+    ^bodies: [Int]{}
     ^level: 0
     loop (at, byte) in bytes {
-        if byte == 40 || byte == 91 || byte == 123 -> level += 1
-        if byte == 41 || byte == 93 || byte == 125 -> level -= 1
-        if level == 0 && rl_spells(bytes, at, " -> ") -> arrows.push(at)
-        if level == 0 && rl_spells(bytes, at, " else ") -> elses.push(at)
+        if level == 0 && byte == 123 && at > 0 && bytes[at - 1] == 32 { bodies.push(at) }
+        if byte == 40 || byte == 91 || byte == 123 { level += 1 }
+        if byte == 41 || byte == 93 || byte == 125 { level -= 1 }
     }
-    if arrows.len() == 0 -> return [String]{"{name}: `{expr}` is native"}
+    if bodies.len() == 0 { return [String]{"{name}: `{expr}` is native"} }
     ^reasons: [String]{}
-    loop arrow in arrows {
-        ^stop: bytes.len()
-        loop at in elses {
-            if at > arrow && at < stop -> stop = at
-        }
-        loop reason in rl_classify(functions, expr.slice(arrow + 4, stop), name, depth) {
+    loop open in bodies {
+        close: rl_close(expr, open)
+        if close < 0 { return [String]{"{name}: `{expr}` is native"} }
+        loop reason in rl_classify(functions, expr.slice(open + 1, close), name, depth) {
             reasons.push(reason)
         }
     }
@@ -887,15 +885,15 @@ rl_classify: fn(functions: [String:RLFunction], text: String, name: String, dept
     }
     if expr.starts_with("I64{{") && expr.ends_with("}}") {
         value: Int.parse(expr.slice(4, expr.len() - 1)) !! return [String]{"{name}: `{expr}` is native"}
-        if value >= -RL_INLINE && value < RL_INLINE -> return [String]{}
+        if value >= -RL_INLINE && value < RL_INLINE { return [String]{} }
         return [String]{"{name}: `{expr}` is beyond the inline range"}
     }
-    if expr.starts_with("if ") -> return rl_arms(functions, expr, name, depth)
+    if expr.starts_with("if ") { return rl_arms(functions, expr, name, depth) }
     // No `(` is no call.
     open: expr.find("(") ?? 0
     if open > 0 && rl_close(expr, open) == expr.len() - 1 && rl_name(expr.slice(0, open)) {
         callee: expr.slice(0, open)
-        if RL_INT_MAKERS.contains(callee) -> return [String]{}
+        if RL_INT_MAKERS.contains(callee) { return [String]{} }
         if depth < 6 && functions.get(callee) == .Val(_) {
             return rl_returns(functions, callee, depth + 1)
         }
@@ -904,7 +902,7 @@ rl_classify: fn(functions: [String:RLFunction], text: String, name: String, dept
     function: functions.get(name) ?? return [String]{"{name}: `{expr}` is native"}
     if rl_name(expr) {
         loop (at, param) in function.params {
-            if param == expr -> return [String]{"={at}"}
+            if param == expr { return [String]{"={at}"} }
         }
         defined: rl_definitions(function.body, expr)
         if defined.len() > 0 && depth < 8 {
@@ -928,21 +926,21 @@ rl_returns: fn(functions: [String:RLFunction], name: String, depth: Int) -> [Str
     ^reasons: [String]{}
     loop at in rl_occurrences(body, "return") {
         rest: body.slice(at + "return".len(), body.len())
-        ^line: if rest.find("\n") == .Val(stop) -> rest.slice(0, stop) else -> rest
+        ^line: if rest.find("\n") == .Val(stop) { rest.slice(0, stop) } else { rest }
         // `if c { return v }`: the block's brace closes after the value.
         loop line.bytes().count(U8{125}) > line.bytes().count(U8{123}) {
             line = line.slice(0, line.rfind("}}") ?? break)
         }
         value: line.trim()
-        if value == "" -> skip
-        loop reason in rl_classify(functions, value, name, depth) -> reasons.push(reason)
+        if value == "" { skip }
+        loop reason in rl_classify(functions, value, name, depth) { reasons.push(reason) }
     }
     statements: rl_statements(body)
-    if statements.len() == 0 -> return reasons
+    if statements.len() == 0 { return reasons }
     last: statements[statements.len() - 1]
-    ends: if last.starts_with("if ") -> !last.contains("\n") && last.contains(" -> ") else -> !rl_statement(last)
+    ends: if last.starts_with("if ") { !last.contains("\n") && last.contains(" else ") } else { !rl_statement(last) }
     if ends {
-        loop reason in rl_classify(functions, last, name, depth) -> reasons.push(reason)
+        loop reason in rl_classify(functions, last, name, depth) { reasons.push(reason) }
     }
     reasons
 }
@@ -950,8 +948,8 @@ rl_returns: fn(functions: [String:RLFunction], name: String, depth: Int) -> [Str
 // The index of the stored value among an RL_STORES or RL_PUTS call's
 // arguments, its first argument the address; -1 for any other callee.
 rl_store_value: fn(callee: String) -> Int Never! {
-    if RL_STORES.contains(callee) -> return 1
-    if RL_PUTS.contains(callee) -> 2 else -> -1
+    if RL_STORES.contains(callee) { return 1 }
+    if RL_PUTS.contains(callee) { 2 } else { -1 }
 }
 
 // Why a word the runtime function `name` writes through its out parameter
@@ -972,7 +970,7 @@ rl_stores: fn(functions: [String:RLFunction], name: String, param: String, depth
             skip
         }
         callee: functions.get(call.callee) ?? skip
-        if depth >= 4 || call.index >= callee.params.len() -> skip
+        if depth >= 4 || call.index >= callee.params.len() { skip }
         loop reason in rl_stores(functions, call.callee, callee.params[call.index], depth + 1) {
             if !reason.starts_with("=") {
                 reasons.push(reason)
@@ -993,8 +991,8 @@ rl_stores: fn(functions: [String:RLFunction], name: String, param: String, depth
 // `start`, as rl_fields lays them out.
 rl_int_slots: fn(ty: String, start: Int, out: ^[Int]) Never! {
     carrier: rl_carrier(ty)
-    if ty == "Int" -> out.push(start)
-    if carrier == "Option" -> rl_int_slots(ty.slice(0, ty.len() - 1), start + 1, ^out)
+    if ty == "Int" { out.push(start) }
+    if carrier == "Option" { rl_int_slots(ty.slice(0, ty.len() - 1), start + 1, ^out) }
     if carrier == "Tuple" {
         ^at: start
         loop field in rl_tuple(ty) {
@@ -1008,32 +1006,32 @@ rl_int_slots: fn(ty: String, start: Int, out: ^[Int]) Never! {
 // read it (rl_findings names it).
 rl_int_words: fn(declaration: String) -> RLIntWords? Never! {
     ^text: declaration.trim()
-    if text.starts_with("priv ") -> text = text.slice("priv ".len(), text.len())
+    if text.starts_with("priv ") { text = text.slice("priv ".len(), text.len()) }
     parts: text.split_once(": fn(") ?? return None
     open: parts.before.len() + ": fn".len()
     close: rl_close(text, open)
-    if close < 0 -> return None
+    if close < 0 { return None }
     ^arguments: [Int]{}
     ^at: 0
     loop param in rl_split(text.slice(open + 1, close), 44) {
         pair: param.split_once(": ") ?? return None
         ^ty: pair.after.trim()
         written: !ty.starts_with("^^") && ty.starts_with("^")
-        if ty.starts_with("^^") -> ty = ty.slice(2, ty.len()) else if written {
+        if ty.starts_with("^^") { ty = ty.slice(2, ty.len()) } else if written {
             ty = ty.slice(1, ty.len())
         }
-        if RL_WIDE.contains(ty) -> arguments.push(at)
+        if RL_WIDE.contains(ty) { arguments.push(at) }
         carrier: rl_carrier(ty)
-        at += if carrier == "List" && !written -> 2 else if carrier == "Callback" -> 3 else -> 1
+        at += if carrier == "List" && !written { 2 } else if carrier == "Callback" { 3 } else { 1 }
     }
     ^rest: text.slice(close + 1, text.len()).trim()
-    if rest.starts_with("-[") -> rest = (rest.split_once("]>") ?? return None).after.trim() else if rest.starts_with("->") {
+    if rest.starts_with("-[") { rest = (rest.split_once("]>") ?? return None).after.trim() } else if rest.starts_with("->") {
         rest = rest.slice(2, rest.len()).trim()
     }
     ^results: [Int]{}
     if rest.ends_with("!") {
         split: rl_split(rest.slice(0, rest.len() - 1), 32)
-        if split.len() > 1 -> rl_int_slots(split[0], at, ^results)
+        if split.len() > 1 { rl_int_slots(split[0], at, ^results) }
     } else if rest == "Int" { results.push(-1) } else if rl_carrier(rest) == "Option" {
         rl_int_slots(rest.slice(0, rest.len() - 1), at, ^results)
     } else if rl_carrier(rest) == "Tuple" { rl_int_slots(rest, at, ^results) }
@@ -1053,19 +1051,19 @@ rl_int_findings: fn(bindings: [RLBinding], functions: [String:RLFunction]) -> [S
         words: rl_int_words(binding.declaration) ?? skip
         export: functions.get(binding.symbol) ?? skip
         loop at in words.arguments {
-            if at >= export.params.len() -> skip
+            if at >= export.params.len() { skip }
             loop reason in rl_param_reads(functions, binding.symbol, at, [String]{}, ^memo) {
                 findings.push("{name}: argument `{export.params[at]}` is a lent exact-Int carrier; {reason}")
             }
         }
-        if export.doc.contains(RL_INLINE_MARK) -> skip
+        if export.doc.contains(RL_INLINE_MARK) { skip }
         loop at in words.results {
-            if at >= export.params.len() -> skip
-            word: if at < 0 -> "its returned word" else -> "out word `{export.params[at]}`"
-            reasons: if at < 0 -> rl_returns(functions, binding.symbol, 0) else -> rl_stores(functions, binding.symbol, export.params[at], 0)
+            if at >= export.params.len() { skip }
+            word: if at < 0 { "its returned word" } else { "out word `{export.params[at]}`" }
+            reasons: if at < 0 { rl_returns(functions, binding.symbol, 0) } else { rl_stores(functions, binding.symbol, export.params[at], 0) }
             loop reason in reasons {
-                j: if reason.starts_with("=") -> Int.parse(reason.slice(1, reason.len())) !! -1 else -> -1
-                why: if j >= 0 && j < export.params.len() -> "{binding.symbol} answers its argument `{export.params[j]}`" else -> reason
+                j: if reason.starts_with("=") { Int.parse(reason.slice(1, reason.len())) !! -1 } else { -1 }
+                why: if j >= 0 && j < export.params.len() { "{binding.symbol} answers its argument `{export.params[j]}`" } else { reason }
                 findings.push("{name}: {word} must be an owned exact-Int carrier; {why}")
             }
         }
@@ -1073,7 +1071,7 @@ rl_int_findings: fn(bindings: [RLBinding], functions: [String:RLFunction]) -> [S
     findings.sort()
     ^unique: [String]{}
     loop finding in findings {
-        if unique.len() == 0 || unique[unique.len() - 1] != finding -> unique.push(finding)
+        if unique.len() == 0 || unique[unique.len() - 1] != finding { unique.push(finding) }
     }
     unique
 }
@@ -1090,7 +1088,7 @@ rl_int_findings: fn(bindings: [RLBinding], functions: [String:RLFunction]) -> [S
         text: rl_files.read(path) !! panic("read {path}: {err}")
         rl_exports(text, ^exports)
         if path.starts_with(RL_PUBLIC_SOURCES) {
-            loop finding in rl_taken_findings(text, bindings) -> taken.push(finding)
+            loop finding in rl_taken_findings(text, bindings) { taken.push(finding) }
         }
     }
     rows: rl_rows(rl_files.read(RL_CORE_ROWS_PATH) !! panic("read {RL_CORE_ROWS_PATH}: {err}"))
@@ -1107,7 +1105,7 @@ rl_int_findings: fn(bindings: [RLBinding], functions: [String:RLFunction]) -> [S
     rl_walk(RL_RUNTIME_SOURCES, ^sources)
     ^functions: [String:RLFunction]{}
     loop path in sources {
-        if path.starts_with(RL_PUBLIC_SOURCES) -> skip
+        if path.starts_with(RL_PUBLIC_SOURCES) { skip }
         rl_functions(rl_ascii(rl_files.read(path) !! panic("read {path}: {err}")), ^functions)
     }
     // A parse that finds few functions checks little.

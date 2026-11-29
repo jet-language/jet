@@ -56,13 +56,13 @@ SelectRequest: struct {
 
 // Which workspace members a command should run, in workspace order.
 env_select_members: fn(root: String, plan: WorkspacePlan, request: SelectRequest) -[FS, Env, Exec, Time.Wait]> [WorkspacePlanMember] MemberSelectError! {
-    if !request.is_restricting() -> return Ok(plan.members)
+    if !request.is_restricting() { return Ok(plan.members) }
     ^selected: [String]{}
     if request.packages.len() > 0 {
         names: env_member_names(plan)
         loop name in request.packages {
-            if !names.contains(name) -> return Err(env_e1231_unknown_member(name, plan))
-            if !selected.contains(name) -> selected.push(name.copy())
+            if !names.contains(name) { return Err(env_e1231_unknown_member(name, plan)) }
+            if !selected.contains(name) { selected.push(name.copy()) }
         }
     }
     if request.affected || request.affected_since != None {
@@ -72,12 +72,12 @@ env_select_members: fn(root: String, plan: WorkspacePlan, request: SelectRequest
         }
         with_dependents: env_close_under_dependents(root, plan, changed)!
         loop name in with_dependents {
-            if !selected.contains(name) -> selected.push(name)
+            if !selected.contains(name) { selected.push(name) }
         }
     }
     ^chosen: [WorkspacePlanMember]{}
     loop member in plan.members {
-        if selected.contains(member.name) -> chosen.push(member.copy())
+        if selected.contains(member.name) { chosen.push(member.copy()) }
     }
     Ok(chosen)
 }
@@ -95,7 +95,7 @@ env_dependency_order: fn(root: String, members: [WorkspacePlanMember]) -[FS, Env
 env_dependency_order_checked: fn(resolver: AuthorityResolver, members: [WorkspacePlanMember]) -[FS, Env]> [WorkspacePlanMember] AuthorityError! {
     ^ordered: [WorkspacePlanMember]{}
     pairs: env_dependency_order_packages_checked(resolver, members)!
-    loop pair in pairs -> ordered.push(pair.member)
+    loop pair in pairs { ordered.push(pair.member) }
     Ok(ordered)
 }
 
@@ -117,7 +117,7 @@ env_dependency_order_packages_checked: fn(resolver: AuthorityResolver, members: 
         ^seen: [Int]{}
         loop dependency_name in checked.facts.deps.keys() {
             dependency: env_member_index(members, dependency_name) ?? skip
-            if dependency == index || seen.contains(dependency) -> skip
+            if dependency == index || seen.contains(dependency) { skip }
             seen.push(dependency)
             dependents[dependency].push(index)
             indegree[index] = indegree[index] + 1
@@ -128,15 +128,15 @@ env_dependency_order_packages_checked: fn(resolver: AuthorityResolver, members: 
     // caller builds a plan with duplicate names.
     ^ready: [Int]{}
     loop index in 0..<count {
-        if indegree[index] == 0 -> ready.push(index)
+        if indegree[index] == 0 { ready.push(index) }
     }
     ^emitted: [Bool]{}
-    loop _ in 0..<count -> emitted.push(false)
+    loop _ in 0..<count { emitted.push(false) }
     ^order: [Int]{}
     loop ready.len() > 0 {
         ^at: 0
         loop candidate in 0..<ready.len() {
-            if ready[candidate] < ready[at] -> at = candidate
+            if ready[candidate] < ready[at] { at = candidate }
         }
         index: ready.remove(at, .Slot) ?? panic("ready member position is in range")
         emitted[index] = true
@@ -144,13 +144,13 @@ env_dependency_order_packages_checked: fn(resolver: AuthorityResolver, members: 
         next_dependents: dependents[index]
         loop dependent in next_dependents {
             indegree[dependent] = indegree[dependent] - 1
-            if indegree[dependent] == 0 -> ready.push(dependent)
+            if indegree[dependent] == 0 { ready.push(dependent) }
         }
     }
     // A malformed cycle stays deterministic; the package resolver reports the
     // actual cycle when realization runs.
     loop index in 0..<count {
-        if !emitted[index] -> order.push(index)
+        if !emitted[index] { order.push(index) }
     }
     resolver.revalidate_root()!
     ^out: [{member: WorkspacePlanMember, package: CheckedPackage}]{}
@@ -172,10 +172,10 @@ env_record_member_input_hashes: fn(root: String, members: [WorkspacePlanMember])
     loop member in members {
         checked: resolver.checked_member(member.path) !! skip
         hash: resolver.source_tree_hash(checked.directory) !! skip
-        if resolver.revalidate_member(checked) == .Ok(_) -> existing[member.name] = hash
+        if resolver.revalidate_member(checked) == .Ok(_) { existing[member.name] = hash }
     }
     ^lines: [String]{}
-    loop entry in existing -> lines.push("{entry.key} = \"{entry.value}\"\n")
+    loop entry in existing { lines.push("{entry.key} = \"{entry.value}\"\n") }
     lines.sort()
     files.write(path, lines.join("")).drop("the hash cache is best effort")
 }
@@ -189,10 +189,10 @@ env_load_member_input_hashes: fn(root: String) -[FS]> [String:String] Never! {
     text: files.read(env_member_input_hash_path(root)) !! return out
     loop raw_line in text.split("\n") {
         line: raw_line.trim()
-        if line == "" || line.starts_with("#") -> skip
+        if line == "" || line.starts_with("#") { skip }
         pair: line.copy().split_once("=") ?? skip
         hash: pkg_binder_trim_matches(pair.after.trim(), "\"")
-        if hash != "" -> out[pair.before.trim()] = hash
+        if hash != "" { out[pair.before.trim()] = hash }
     }
     out
 }
@@ -202,7 +202,7 @@ env_members_affected_vs_cache: fn(root: String, plan: WorkspacePlan) -[FS, Env]>
     ^out: [String]{}
     if cached.len() == 0 {
         // No baseline yet: every member is affected (first run, cold cache).
-        loop member in plan.members -> out.push(member.name)
+        loop member in plan.members { out.push(member.name) }
         return out
     }
     resolver: if AuthorityResolver.open(root) == {
@@ -213,7 +213,7 @@ env_members_affected_vs_cache: fn(root: String, plan: WorkspacePlan) -[FS, Env]>
         current: env_member_current_hash(resolver, member)
         previous: cached.get(member.name)
         unchanged: previous != None && current != None && previous == current
-        if !unchanged && !out.contains(member.name) -> out.push(member.name)
+        if !unchanged && !out.contains(member.name) { out.push(member.name) }
     }
     out
 }
@@ -237,14 +237,14 @@ env_members_changed_since: fn(root: String, plan: WorkspacePlan, git_ref: String
     }
     ^changed_files: [String]{}
     loop line in receipt.output.split("\n") {
-        if line != "" -> changed_files.push(line)
+        if line != "" { changed_files.push(line) }
     }
     ^out: [String]{}
     loop member in plan.members {
         prefix: env_normalize_member_prefix(member.path)
         loop file in changed_files {
             if env_paths.is_relative_to(env_paths.of(env_trim_leading_dot_slash(file)), env_paths.of(prefix)) {
-                if !out.contains(member.name) -> out.push(member.name)
+                if !out.contains(member.name) { out.push(member.name) }
                 break
             }
         }
@@ -262,11 +262,11 @@ env_resolve_git_ref: fn(root: String, git_ref: String) -[FS, Exec, Time.Wait]> S
 
 env_suggest_git_refs: fn(root: String, query: String) -[FS, Exec, Time.Wait]> [String] Never! {
     receipt: process.cmd([String]{"git", "for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes", "refs/tags"}).cwd(root).stdout(.Capture).stderr(.Capture).run() !! return [String]{}
-    if !receipt.success -> return [String]{}
+    if !receipt.success { return [String]{} }
     ^labels: [String]{}
     loop line in receipt.output.split("\n") {
         label: line.trim()
-        if label != "" -> labels.push(label.copy())
+        if label != "" { labels.push(label.copy()) }
     }
     pkg_ref_nearest(query, labels)
 }
@@ -297,8 +297,8 @@ env_reverse_dependents: fn(root: String, plan: WorkspacePlan) -[FS, Env]> [Strin
         checked: resolver.checked_member(member.path)!
         resolver.revalidate_member(checked)!
         loop dependency_name in checked.manifest.facts.deps.keys() {
-            if !names.contains(dependency_name) -> skip
-            if !reverse.has_key(dependency_name) -> reverse[dependency_name] = [String]{}
+            if !names.contains(dependency_name) { skip }
+            if !reverse.has_key(dependency_name) { reverse[dependency_name] = [String]{} }
             reverse[dependency_name].push(member.name)
         }
     }
@@ -308,39 +308,39 @@ env_reverse_dependents: fn(root: String, plan: WorkspacePlan) -[FS, Env]> [Strin
 
 env_member_names: fn(plan: WorkspacePlan) -> [String] Never! {
     ^names: [String]{}
-    loop member in plan.members -> names.push(member.name)
+    loop member in plan.members { names.push(member.name) }
     names
 }
 
 env_member_index: fn(members: [WorkspacePlanMember], name: String) -> Int? Never! {
     loop index in 0..<members.len() {
-        if members[index].name == name -> return Val(index)
+        if members[index].name == name { return Val(index) }
     }
     None
 }
 
 env_trim_leading_dot_slash: fn(text: String) -> String Never! {
     ^out: text
-    loop out.starts_with("./") -> out = out.removeprefix("./")
+    loop out.starts_with("./") { out = out.removeprefix("./") }
     out
 }
 
 env_normalize_member_prefix: fn(path: String) -> String Never! {
     ^out: env_trim_leading_dot_slash(path.trim())
-    loop out.ends_with("/") -> out = out.removesuffix("/")
+    loop out.ends_with("/") { out = out.removesuffix("/") }
     out
 }
 
 // No typed edit: `-p` is an argv selector, not a Jet source span.
 env_e1231_unknown_member: fn(query: String, plan: WorkspacePlan) -> MemberSelectError Never! {
     suggestions: pkg_ref_nearest(query, env_member_names(plan))
-    fix: if suggestions.len() == 0 -> "check `workspace.jet` — that name isn't in the member index." else -> "did you mean: {suggestions.join(", ")}?"
+    fix: if suggestions.len() == 0 { "check `workspace.jet` — that name isn't in the member index." } else { "did you mean: {suggestions.join(", ")}?" }
     MemberSelectError{diagnostic: diagnostic_from_registry("E1231", None, "`{query}` is not a workspace member", "A `-p` selector must name a member listed in the workspace index (`workspace.jet` `members:`).", fix)}
 }
 
 // No typed edit: `--affected-since` names an argv/git ref and suggestions may
 // name several refs, not one Jet source span.
 env_e1292_bad_ref: fn(query: String, suggestions: [String], why_detail: String) -> MemberSelectError Never! {
-    fix: if suggestions.len() == 0 -> "pass a valid git ref (branch, tag, or commit); {why_detail}" else -> "did you mean: {suggestions.join(", ")}?"
+    fix: if suggestions.len() == 0 { "pass a valid git ref (branch, tag, or commit); {why_detail}" } else { "did you mean: {suggestions.join(", ")}?" }
     MemberSelectError{diagnostic: diagnostic_from_registry("E1295", None, "git ref `{query}` not found", "`--affected-since` needs a resolvable git ref so Jet can diff member input hashes against that baseline ({why_detail}).", fix)}
 }

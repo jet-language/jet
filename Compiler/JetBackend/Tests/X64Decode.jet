@@ -52,7 +52,7 @@ x64_decode_test_linear: fn(bytes: [U8], label: String) -> [X64DecodeTestAt] Neve
 // following relative branches and calls that stay inside it: code that
 // holds its own data (the fault reports' texts) decodes only where it runs.
 x64_decode_test_reached: fn(bytes: [U8], label: String) -> [X64DecodeTestAt] Never! {
-    ^seen: loop _at in 0..<bytes.len() -> false
+    ^seen: [loop _at in 0..<bytes.len() { false }]
     ^work: [Int]{0}
     ^found: [X64DecodeTestAt]{}
     ^k: 0
@@ -90,12 +90,12 @@ x64_decode_test_unnamed: fn(bytes: [U8], found: [X64DecodeTestAt], label: String
 // The texts of the instructions of `bytes`, decoded from offset 0, joined
 // by "; ".
 x64_decode_test_text: fn(bytes: [U8]) -> String Never! {
-    (loop item in x64_decode_test_linear(bytes, "form") -> x64_insn_text(item.insn)).join("; ")
+    ([loop item in x64_decode_test_linear(bytes, "form") { x64_insn_text(item.insn) }]).join("; ")
 }
 
 // The mnemonics of the instructions of `bytes`, prefixes included.
 x64_decode_test_mnemonics: fn(bytes: [U8]) -> [String] Never! {
-    loop item in x64_decode_test_linear(bytes, "mnemonics") -> item.insn.mnemonic.copy()
+    [loop item in x64_decode_test_linear(bytes, "mnemonics") { item.insn.mnemonic.copy() }]
 }
 
 // Push the form `text` with the bytes `code` holds.
@@ -505,12 +505,12 @@ X64_DECODE_TEST_SPOTS: [[U8]]{
             has_prefix: first == "lock" || first == "rep"
             covered.push(first)
             if has_prefix {
-                if words.pop() == .Val(second) -> covered.push(second)
+                if words.pop() == .Val(second) { covered.push(second) }
             }
         }
     }
     loop mnemonic in INLINE_ASSEMBLY_X64_MNEMONICS {
-        if !covered.contains(mnemonic) -> problems.push("no sample assembles `{mnemonic}`")
+        if !covered.contains(mnemonic) { problems.push("no sample assembles `{mnemonic}`") }
     }
     ^rail_words: [String]{}
     loop rail in x64_decode_test_rails() {
@@ -519,9 +519,9 @@ X64_DECODE_TEST_SPOTS: [[U8]]{
             ^parts: line.split(" ").to_list()
             parts.reverse()
             word: parts.pop() ?? skip
-            if word.ends_with(":") -> skip
+            if word.ends_with(":") { skip }
             // objdump spells jnz as its synonym jne.
-            expected.push(if word == "jnz" -> "jne" else -> word.copy())
+            expected.push(if word == "jnz" { "jne" } else { word.copy() })
             rail_words.push(word)
         }
         decoded: x64_decode_test_mnemonics(rail.bytes)
@@ -530,7 +530,7 @@ X64_DECODE_TEST_SPOTS: [[U8]]{
         }
     }
     loop mnemonic in INLINE_ASSEMBLY_X64_RAIL_MNEMONICS {
-        if !rail_words.contains(mnemonic) -> problems.push("no rail spells `{mnemonic}`")
+        if !rail_words.contains(mnemonic) { problems.push("no rail spells `{mnemonic}`") }
     }
     assert(problems.len() == 0, "the decoder misreads assembled templates:\n{problems.join("\n")}")
 }
@@ -553,13 +553,13 @@ X64_DECODE_TEST_SPOTS: [[U8]]{
 // Every instruction the tests above decode, one byte run each.
 x64_decode_test_instructions: fn() -> [[U8]] Never! {
     ^runs: [[U8]]{}
-    loop form in x64_decode_test_forms() -> x64_decode_test_split(runs, form.bytes)
+    loop form in x64_decode_test_forms() { x64_decode_test_split(runs, form.bytes) }
     loop sample in x64_decode_test_samples() {
         x64_decode_test_split(runs, x64_assemble_template(sample.template, sample.names, false, false).code)
     }
-    loop rail in x64_decode_test_rails() -> x64_decode_test_split(runs, rail.bytes)
-    loop leaf in x64_decode_test_leaves() -> x64_decode_test_split(runs, leaf.bytes)
-    loop spot in X64_DECODE_TEST_SPOTS -> x64_decode_test_split(runs, spot)
+    loop rail in x64_decode_test_rails() { x64_decode_test_split(runs, rail.bytes) }
+    loop leaf in x64_decode_test_leaves() { x64_decode_test_split(runs, leaf.bytes) }
+    loop spot in X64_DECODE_TEST_SPOTS { x64_decode_test_split(runs, spot) }
     reports: [[U8]]{X64_FAULT_REPORT, X64_FAULT_REPORT_ADDRESSES}
     loop report in reports {
         loop item in x64_decode_test_reached(report, "objdump") {
@@ -575,8 +575,8 @@ x64_decode_test_objdump_text: fn(text: String) -> String Never! {
     ^words: [String]{}
     loop word in text.split(" ") {
         piece: word.trim()
-        if piece.starts_with("#") || piece.starts_with("<") -> break
-        if piece != "" -> words.push(piece)
+        if piece.starts_with("#") || piece.starts_with("<") { break }
+        if piece != "" { words.push(piece) }
     }
     words.join(" ")
 }
@@ -606,7 +606,7 @@ x64_decode_test_split: fn(runs: ^[[U8]], bytes: [U8]) Never! {
     ^at: [Int]{}
     loop line in receipt.output.split("\n") {
         fields: line.split("\t").to_list()
-        if fields.len() < 3 || !fields[0].trim().ends_with(":") -> skip
+        if fields.len() < 3 || !fields[0].trim().ends_with(":") { skip }
         offset: fields[0].trim()
         at.push(x64_decode_hex_parse(offset.slice(0, offset.len() - 1), line))
         theirs.push(x64_decode_test_objdump_text(fields[2]))
@@ -614,7 +614,7 @@ x64_decode_test_split: fn(runs: ^[[U8]], bytes: [U8]) Never! {
     ^problems: [String]{}
     ^k: 0
     loop (index, start) in starts {
-        loop k < at.len() && at[k] < start -> k += 1
+        loop k < at.len() && at[k] < start { k += 1 }
         insn: x64_decode(blob, start, start) ?? panic("run {index} is cut short")
         ours: x64_insn_text(insn)
         if k >= at.len() || at[k] != start {

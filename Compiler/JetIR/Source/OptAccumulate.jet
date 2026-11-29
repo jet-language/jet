@@ -2,8 +2,8 @@
 // `entry`): a recursive function whose body ends by combining its own call
 // with a value through an associative operation,
 //
-//     triangle: fn(n: Int) -> Int { if n < 1 -> return 0; n + triangle(n - 1) }
-//     fact: fn(n: Int) -> Int { if n < 2 -> return 1; fact(n - 1) * n }
+//     triangle: fn(n: Int) -> Int { if n < 1 { return 0 }; n + triangle(n - 1) }
+//     fact: fn(n: Int) -> Int { if n < 2 { return 1 }; fact(n - 1) * n }
 //
 // makes that last call the next pass of a loop instead, carrying the
 // operation's value so far in an accumulator. The operations are an exact
@@ -64,7 +64,7 @@ use jet_foundation.[Type, compiler_threads_single]
 // Rewrites each recursive function the header comment describes.
 ir_opt_accumulate: fn(m: ^IRModule, functions: ^[IRFunction], recursive: [Bool], keys: [String]) Never! {
     loop id in 0..<functions.len() {
-        if recursive[id] -> ^_: ir_opt_accumulate_function(^m, ^functions[id], id, keys)
+        if recursive[id] { ^_: ir_opt_accumulate_function(^m, ^functions[id], id, keys) }
     }
 }
 
@@ -77,36 +77,36 @@ ir_opt_accumulate_function: fn(m: ^IRModule, f: ^IRFunction, id: Int, keys: [Str
     ^int_params: false
     loop slot in 0..<f.param_count {
         kind: m.types[f.slot_type[slot]].kind
-        if !ir_opt_accumulate_param(m, f.slot_type[slot]) -> return false
-        if kind == .Int -> int_params = true
+        if !ir_opt_accumulate_param(m, f.slot_type[slot]) { return false }
+        if kind == .Int { int_params = true }
     }
     // The tail: `OP sum <- .., ..; drops; return sum`, past any Unreachable
     // at the end.
     ^last: count - 1
-    loop last >= 0 && f.op[last] == .Unreachable -> last -= 1
-    if last < 0 || f.op[last] != .Return || f.a[last] < 0 -> return false
+    loop last >= 0 && f.op[last] == .Unreachable { last -= 1 }
+    if last < 0 || f.op[last] != .Return || f.a[last] < 0 { return false }
     sum: f.a[last]
     ^tail: last - 1
-    loop tail >= 0 && f.op[tail] == .Drop -> tail -= 1
+    loop tail >= 0 && f.op[tail] == .Drop { tail -= 1 }
     if tail < 0 || f.dst[tail] != sum || f.slot_type[sum] != f.result || !ir_opt_accumulate_op(m, f, tail) {
         return false
     }
     // The call: the only call of `f`, outside every construct, whose value
     // is one of the operation's operands.
     ^call: tail - 1
-    loop call >= 0 && !(f.op[call] == .Call && f.a[call] == id) -> call -= 1
-    if call < 0 || f.c[call] != f.param_count || f.dst[call] < 0 -> return false
+    loop call >= 0 && !(f.op[call] == .Call && f.a[call] == id) { call -= 1 }
+    if call < 0 || f.c[call] != f.param_count || f.dst[call] < 0 { return false }
     loop k in 0..<count {
-        if k != call && f.op[k] == .Call && f.a[k] == id -> return false
+        if k != call && f.op[k] == .Call && f.a[k] == id { return false }
     }
     result: f.dst[call]
     left: f.a[tail] == result
-    if !left && f.b[tail] != result -> return false
-    x: if left -> f.b[tail] else -> f.a[tail]
-    if x < 0 || x == result || x == sum -> return false
+    if !left && f.b[tail] != result { return false }
+    x: if left { f.b[tail] } else { f.a[tail] }
+    if x < 0 || x == result || x == sum { return false }
     ^drops_x: false
     loop k in (tail + 1)..<last {
-        if f.a[k] == x && !drops_x && x >= f.param_count -> drops_x = true else if f.a[k] != result {
+        if f.a[k] == x && !drops_x && x >= f.param_count { drops_x = true } else if f.a[k] != result {
             return false
         }
     }
@@ -118,7 +118,7 @@ ir_opt_accumulate_function: fn(m: ^IRModule, f: ^IRFunction, id: Int, keys: [Str
             .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Else | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {}
         }
     }
-    if depth != 0 -> return false
+    if depth != 0 { return false }
     edges: ir_opt_accumulate_edges(f, keys)
     // Before the operation: no write of a parameter, of `sum` or (but the
     // call) of `result`, no read of either, no drop of a parameter, and each
@@ -131,12 +131,12 @@ ir_opt_accumulate_function: fn(m: ^IRModule, f: ^IRFunction, id: Int, keys: [Str
         }
         ir_x64_reads_into(f, k, ^reads)
         loop read in reads {
-            if read == sum || read == result -> return false
+            if read == sum || read == result { return false }
         }
-        if f.op[k] == .Drop && f.a[k] >= 0 && f.a[k] < f.param_count -> return false
+        if f.op[k] == .Drop && f.a[k] >= 0 && f.a[k] < f.param_count { return false }
         if f.op[k] == .Return {
             if edges[k] {
-                if f.a[k] >= 0 -> return false
+                if f.a[k] >= 0 { return false }
             } else if f.a[k] < 0 || f.slot_type[f.a[k]] != f.result { return false }
         }
     }
@@ -144,7 +144,7 @@ ir_opt_accumulate_function: fn(m: ^IRModule, f: ^IRFunction, id: Int, keys: [Str
     // parameters as they are; the others are cloned.
     args: f.b[call]
     ^consumed: [Bool]{}
-    loop _ in 0..<f.param_count -> consumed.push(false)
+    loop _ in 0..<f.param_count { consumed.push(false) }
     clone: ir_interned_name(m, "jet_rt_int_clone") ?? -2
     ^scan: call + 1
     loop scan < tail {
@@ -154,8 +154,8 @@ ir_opt_accumulate_function: fn(m: ^IRModule, f: ^IRFunction, id: Int, keys: [Str
             // transaction's restore, a cleanup scope) keeps the body.
             end: f.c[scan + 1]
             loop k in (scan + 2)..<end {
-                if f.op[k] == .Return -> skip
-                if f.op[k] != .Drop || !ir_opt_accumulate_pure(m, f, k, clone) -> return false
+                if f.op[k] == .Return { skip }
+                if f.op[k] != .Drop || !ir_opt_accumulate_pure(m, f, k, clone) { return false }
             }
             scan = end + 1
             skip
@@ -163,30 +163,30 @@ ir_opt_accumulate_function: fn(m: ^IRModule, f: ^IRFunction, id: Int, keys: [Str
         if f.op[scan] == .Drop {
             arg: ir_opt_accumulate_arg(f, args, f.a[scan])
             if arg >= 0 {
-                if consumed[arg] || f.a[scan] == x -> return false
+                if consumed[arg] || f.a[scan] == x { return false }
                 consumed[arg] = true
                 scan += 1
                 skip
             }
         }
-        if !ir_opt_accumulate_pure(m, f, scan, clone) -> return false
+        if !ir_opt_accumulate_pure(m, f, scan, clone) { return false }
         scan += 1
     }
     // A consumed argument passed twice would become two parameters.
     loop index in 0..<f.param_count {
-        if !consumed[index] -> skip
+        if !consumed[index] { skip }
         loop other in 0..<f.param_count {
-            if other != index && f.args[args + other] == f.args[args + index] -> return false
+            if other != index && f.args[args + other] == f.args[args + index] { return false }
         }
     }
-    if !ir_opt_accumulate_ends(m, f, call) -> return false
+    if !ir_opt_accumulate_ends(m, f, call) { return false }
     head: ir_opt_accumulate_head(m, f, clone)
     total: f.slot_type.len()
     line: f.code_line[call]
     ^code: IROptCode{op: [IROp]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
     if head > 0 {
         ^fresh: [Int]{}
-        loop _ in 0..<total -> fresh.push(-1)
+        loop _ in 0..<total { fresh.push(-1) }
         loop k in 0..<head {
             written: ir_x64_write(f, k)
             if written >= f.param_count && fresh[written] < 0 {
@@ -196,11 +196,11 @@ ir_opt_accumulate_function: fn(m: ^IRModule, f: ^IRFunction, id: Int, keys: [Str
         ir_version_copy(^f, ^code, 0, head - 1, 0, fresh, 0)
     }
     ^clone_name: clone
-    if int_params -> clone_name = ir_intern_name(^m, "jet_rt_int_clone")
+    if int_params { clone_name = ir_intern_name(^m, "jet_rt_int_clone") }
     acc: ir_slot(^f, f.result, IRSlotKind.Local, -1, line)
     ir_opt_code_put(^code, IROp.Const, acc, ir_opt_accumulate_unit(f.op[tail]), -1, -1, line)
     ^names: [Int]{}
-    loop _ in 0..<total -> names.push(-1)
+    loop _ in 0..<total { names.push(-1) }
     ^owns: [Int]{}
     loop p in 0..<f.param_count {
         own: ir_slot(^f, f.slot_type[p], IRSlotKind.Local, f.slot_name[p], line)
@@ -214,7 +214,7 @@ ir_opt_accumulate_function: fn(m: ^IRModule, f: ^IRFunction, id: Int, keys: [Str
     ^pending: [Int]{}
     depth = 0
     loop k in 0..<tail {
-        if k == call -> skip
+        if k == call { skip }
         if k > call && !edges[k] && f.op[k] == .Drop && ir_opt_accumulate_arg(f, args, f.a[k]) >= 0 {
             pending.push(f.a[k])
             skip
@@ -228,7 +228,7 @@ ir_opt_accumulate_function: fn(m: ^IRModule, f: ^IRFunction, id: Int, keys: [Str
             }
             value: ir_version_name(names, f.a[k])
             ret: ir_slot(^f, f.result, IRSlotKind.Temp, -1, at)
-            if left -> ir_opt_code_put(^code, op, ret, value, acc, overflow, at) else {
+            if left { ir_opt_code_put(^code, op, ret, value, acc, overflow, at) } else {
                 ir_opt_code_put(^code, op, ret, acc, value, overflow, at)
             }
             if f.a[k] >= f.param_count && m.types[f.result].drop != "" {
@@ -249,7 +249,7 @@ ir_opt_accumulate_function: fn(m: ^IRModule, f: ^IRFunction, id: Int, keys: [Str
     ^values: [Int]{}
     loop p in 0..<f.param_count {
         arg: f.args[args + p]
-        if consumed[p] -> values.push(arg) else {
+        if consumed[p] { values.push(arg) } else {
             held: ir_slot(^f, f.slot_type[p], IRSlotKind.Temp, -1, line)
             ir_opt_accumulate_take(m, ^f, ^code, held, ir_version_name(names, arg), clone_name, line)
             values.push(held)
@@ -257,13 +257,13 @@ ir_opt_accumulate_function: fn(m: ^IRModule, f: ^IRFunction, id: Int, keys: [Str
     }
     step: ir_slot(^f, f.result, IRSlotKind.Temp, -1, line)
     term: ir_version_name(names, x)
-    if left -> ir_opt_code_put(^code, op, step, term, acc, overflow, line) else {
+    if left { ir_opt_code_put(^code, op, step, term, acc, overflow, line) } else {
         ir_opt_code_put(^code, op, step, acc, term, overflow, line)
     }
     owned: m.types[f.result].drop != ""
-    if owned -> ir_opt_code_put(^code, IROp.Drop, -1, acc, -1, -1, line)
+    if owned { ir_opt_code_put(^code, IROp.Drop, -1, acc, -1, -1, line) }
     ir_opt_code_put(^code, IROp.Move, acc, step, -1, -1, line)
-    if drops_x -> ir_opt_code_put(^code, IROp.Drop, -1, term, -1, -1, line)
+    if drops_x { ir_opt_code_put(^code, IROp.Drop, -1, term, -1, -1, line) }
     loop p in 0..<f.param_count {
         if m.types[f.slot_type[p]].kind == .Int {
             ir_opt_code_put(^code, IROp.Drop, -1, owns[p], -1, -1, line)
@@ -294,8 +294,8 @@ ir_opt_accumulate_value: fn(m: IRModule, ty: Int) -> Bool Never! {
 // loop clones, or a scalar with no drop, which it copies.
 ir_opt_accumulate_param: fn(m: IRModule, ty: Int) -> Bool Never! {
     kind: m.types[ty].kind
-    if kind == .Int -> return true
-    if m.types[ty].drop != "" -> return false
+    if kind == .Int { return true }
+    if m.types[ty].drop != "" { return false }
     kind == .Bool || kind == .Word || kind == .Float || kind == .Float32 || kind == .Char
 }
 
@@ -303,10 +303,10 @@ ir_opt_accumulate_param: fn(m: IRModule, ty: Int) -> Bool Never! {
 // type that cannot stop, as the header comment lists them.
 ir_opt_accumulate_op: fn(m: IRModule, f: IRFunction, at: Int) -> Bool Never! {
     op: f.op[at]
-    if op != .Add && op != .Mul && op != .BitAnd && op != .BitOr && op != .BitXor -> return false
+    if op != .Add && op != .Mul && op != .BitAnd && op != .BitOr && op != .BitXor { return false }
     a: f.a[at]
     b: f.b[at]
-    if a < 0 || b < 0 || f.slot_type[a] != f.result || f.slot_type[b] != f.result -> return false
+    if a < 0 || b < 0 || f.slot_type[a] != f.result || f.slot_type[b] != f.result { return false }
     kind: m.types[f.result].kind
     exact: kind == .Int && f.c[at] == IR_OVERFLOW_TRAP
     word: kind == .Word
@@ -351,9 +351,9 @@ ir_opt_accumulate_pure: fn(m: IRModule, f: IRFunction, at: Int, clone: Int) -> B
 // The index of `slot` among the call's arguments (from `args`), or -1; a
 // parameter is never one the body gives away.
 ir_opt_accumulate_arg: fn(f: IRFunction, args: Int, slot: Int) -> Int Never! {
-    if slot < f.param_count -> return -1
+    if slot < f.param_count { return -1 }
     loop index in 0..<f.param_count {
-        if f.args[args + index] == slot -> return index
+        if f.args[args + index] == slot { return index }
     }
     -1
 }
@@ -361,19 +361,19 @@ ir_opt_accumulate_arg: fn(f: IRFunction, args: Int, slot: Int) -> Int Never! {
 // Whether `at` is `stopped := poll()` (any of the stop polls) followed by
 // `if stopped` with no Else: a stop point (Build.jet ir_stop_point).
 ir_opt_accumulate_stop: fn(f: IRFunction, keys: [String], at: Int) -> Bool Never! {
-    if at + 1 >= f.op.len() || f.op[at] != .Call || f.c[at] != 0 || f.dst[at] < 0 -> return false
+    if at + 1 >= f.op.len() || f.op[at] != .Call || f.c[at] != 0 || f.dst[at] < 0 { return false }
     callee: f.a[at]
-    if callee < 0 || callee >= keys.len() || !ir_stop_key(keys[callee]) -> return false
+    if callee < 0 || callee >= keys.len() || !ir_stop_key(keys[callee]) { return false }
     f.op[at + 1] == .If && f.a[at + 1] == f.dst[at] && f.b[at + 1] < 0
 }
 
 // Per instruction, whether it lies inside a stop point's edge.
 ir_opt_accumulate_edges: fn(f: IRFunction, keys: [String]) -> [Bool] Never! {
     ^edges: [Bool]{}
-    loop _ in 0..<f.op.len() -> edges.push(false)
+    loop _ in 0..<f.op.len() { edges.push(false) }
     loop at in 0..<f.op.len() {
-        if !ir_opt_accumulate_stop(f, keys, at) -> skip
-        loop k in (at + 2)..<f.c[at + 1] -> edges[k] = true
+        if !ir_opt_accumulate_stop(f, keys, at) { skip }
+        loop k in (at + 2)..<f.c[at + 1] { edges[k] = true }
     }
     edges
 }
@@ -385,7 +385,7 @@ ir_opt_accumulate_edges: fn(f: IRFunction, keys: [String]) -> [Bool] Never! {
 ir_opt_accumulate_head: fn(m: IRModule, f: IRFunction, clone: Int) -> Int Never! {
     _: ir_opt_entry_guard(m, f, clone) ?? return 0
     ^at: 0
-    loop f.op[at] != .If -> at += 1
+    loop f.op[at] != .If { at += 1 }
     f.c[at] + 1
 }
 
@@ -414,28 +414,28 @@ ir_opt_accumulate_ends: fn(m: IRModule, f: IRFunction, call: Int) -> Bool Never!
 ir_opt_accumulate_ends_at: fn(m: IRModule, f: IRFunction, branch: Int, call: Int) -> Bool Never! {
     // A Br in the If could leave it before its Return.
     loop k in (branch + 1)..<f.c[branch] {
-        if f.op[k] == .Br || f.op[k] == .BrIf -> return false
+        if f.op[k] == .Br || f.op[k] == .BrIf { return false }
     }
     test: ir_opt_accumulate_writer(f, f.a[branch], branch)
-    if test < 0 -> return false
+    if test < 0 { return false }
     op: f.op[test]
-    if op != .Lt && op != .Le && op != .Gt && op != .Ge -> return false
+    if op != .Lt && op != .Le && op != .Gt && op != .Ge { return false }
     on_left: f.a[test] >= 0 && f.a[test] < f.param_count
-    p: if on_left -> f.a[test] else -> f.b[test]
-    if p < 0 || p >= f.param_count -> return false
-    limit: ir_opt_accumulate_const(f, if on_left -> f.b[test] else -> f.a[test], branch) ?? return false
+    p: if on_left { f.a[test] } else { f.b[test] }
+    if p < 0 || p >= f.param_count { return false }
+    limit: ir_opt_accumulate_const(f, if on_left { f.b[test] } else { f.a[test] }, branch) ?? return false
     // Whether the If returns when p is at most c (`p < c`, `c > p`, ..).
     below: (op == .Lt || op == .Le) == on_left
     stepped: ir_opt_accumulate_writer(f, f.args[f.b[call] + p], call)
-    if stepped < 0 -> return false
+    if stepped < 0 { return false }
     plus: f.op[stepped] == .Add
-    if !plus && (f.op[stepped] != .Sub || f.a[stepped] != p) -> return false
-    if f.a[stepped] != p && f.b[stepped] != p -> return false
-    by: ir_opt_accumulate_const(f, if f.a[stepped] == p -> f.b[stepped] else -> f.a[stepped], stepped) ?? return false
-    step: if plus -> by else -> 0 - by
-    if (below && step > -1) || (!below && step < 1) -> return false
+    if !plus && (f.op[stepped] != .Sub || f.a[stepped] != p) { return false }
+    if f.a[stepped] != p && f.b[stepped] != p { return false }
+    by: ir_opt_accumulate_const(f, if f.a[stepped] == p { f.b[stepped] } else { f.a[stepped] }, stepped) ?? return false
+    step: if plus { by } else { 0 - by }
+    if (below && step > -1) || (!below && step < 1) { return false }
     p_row: f.slot_type[p]
-    if m.types[p_row].kind == .Int -> return true
+    if m.types[p_row].kind == .Int { return true }
     _: ir_opt_word(ir_x64_shape(m.types[p_row]), limit + step, true) ?? return false
     true
 }
@@ -443,20 +443,20 @@ ir_opt_accumulate_ends_at: fn(m: IRModule, f: IRFunction, branch: Int, call: Int
 // The one instruction of `f` that writes `slot` (not a parameter), when it
 // lies before `before`; else -1.
 ir_opt_accumulate_writer: fn(f: IRFunction, slot: Int, before: Int) -> Int Never! {
-    if slot < f.param_count -> return -1
+    if slot < f.param_count { return -1 }
     ^found: -1
     loop k in 0..<f.op.len() {
-        if ir_x64_write(f, k) != slot -> skip
-        if found >= 0 -> return -1
+        if ir_x64_write(f, k) != slot { skip }
+        if found >= 0 { return -1 }
         found = k
     }
-    if found < before -> found else -> -1
+    if found < before { found } else { -1 }
 }
 
 // The value of the Const that is the one write of `slot`, before `before`.
 ir_opt_accumulate_const: fn(f: IRFunction, slot: Int, before: Int) -> Int? Never! {
     at: ir_opt_accumulate_writer(f, slot, before)
-    if at < 0 || f.op[at] != .Const -> return None
+    if at < 0 || f.op[at] != .Const { return None }
     Val(f.a[at])
 }
 
@@ -471,18 +471,18 @@ ir_opt_accumulate_take: fn(m: IRModule, f: ^IRFunction, code: ^IROptCode, own: I
 // The drops before a return out of the loop: the accumulator, the
 // parameters' copies and the arguments the body gave away (`pending`).
 ir_opt_accumulate_release: fn(m: IRModule, f: IRFunction, code: ^IROptCode, acc: Int, owns: [Int], pending: [Int], line: Int) Never! {
-    if m.types[f.result].drop != "" -> ir_opt_code_put(^code, IROp.Drop, -1, acc, -1, -1, line)
+    if m.types[f.result].drop != "" { ir_opt_code_put(^code, IROp.Drop, -1, acc, -1, -1, line) }
     loop own in owns {
         if m.types[f.slot_type[own]].kind == .Int {
             ir_opt_code_put(^code, IROp.Drop, -1, own, -1, -1, line)
         }
     }
-    loop slot in pending -> ir_opt_code_put(^code, IROp.Drop, -1, slot, -1, -1, line)
+    loop slot in pending { ir_opt_code_put(^code, IROp.Drop, -1, slot, -1, -1, line) }
 }
 
 // ---------------------------------------------------------------------------
 // Tests: g(n) as the builder builds it over exact Ints (`int`) or I64
-// words, `if n < 2 -> return 1` (or another test of n against a constant,
+// words, `if n < 2 { return 1 }` (or another test of n against a constant,
 // or none) and then a tail over self calls `g(n - k)`, each followed by its
 // stop point. Function 0 is the stop poll, g is function 1 and its
 // parameter n slot 0.
@@ -491,17 +491,17 @@ ir_accumulate_test_head: fn(m: ^IRModule, int: Bool) -> IRFunction Never! {
     ir_accumulate_test_guarded(^m, int, IROp.Lt, 2)
 }
 
-// g starting with `if n test bound -> return 1`, or with no test when `test`
+// g starting with `if n test bound { return 1 }`, or with no test when `test`
 // is Nop.
 ir_accumulate_test_guarded: fn(m: ^IRModule, int: Bool, test: IROp, bound: Int) -> IRFunction Never! {
     _: ir_stop_poll(^m, IR_STOP_POLL_KEY)
     ^ty: ir_scalar_type_row(^m, Type.IntN{signed: true, bits: 64})
-    if int -> ty = ir_scalar_type_row(^m, Type.Int)
+    if int { ty = ir_scalar_type_row(^m, Type.Int) }
     flag: ir_scalar_type_row(^m, Type.Bool)
     ^g: ir_function_new("g", "test:accumulate.jet.g", "", "accumulate.jet", 1)
     n: ir_slot(^g, ty, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
     g.result = ty
-    if test == .Nop -> return g
+    if test == .Nop { return g }
     limit: ir_slot(^g, ty, IRSlotKind.Temp, -1, 0)
     ^_: ir_emit(^g, IROp.Const, limit, bound, -1, -1, 2)
     small: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
@@ -531,11 +531,11 @@ ir_accumulate_test_call: fn(m: ^IRModule, g: ^IRFunction, less: Int, line: Int) 
     by: ir_slot(^g, g.result, IRSlotKind.Temp, -1, 0)
     ^_: ir_emit(^g, IROp.Const, by, less, -1, -1, line)
     arg: ir_slot(^g, g.result, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^g, IROp.Sub, arg, 0, by, if int -> IR_OVERFLOW_TRAP else -> IR_OVERFLOW_WRAP, line)
+    ^_: ir_emit(^g, IROp.Sub, arg, 0, by, if int { IR_OVERFLOW_TRAP } else { IR_OVERFLOW_WRAP }, line)
     got: ir_slot(^g, g.result, IRSlotKind.Temp, -1, 0)
     args: ir_args(^g, [Int]{arg})
     ^_: ir_emit(^g, IROp.Call, got, 1, args, 1, line)
-    if int -> ^_: ir_emit(^g, IROp.Drop, -1, arg, -1, -1, line)
+    if int { ^_: ir_emit(^g, IROp.Drop, -1, arg, -1, -1, line) }
     flag: ir_scalar_type_row(^m, Type.Bool)
     stopped: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
     none: ir_args(^g, [Int]{})
@@ -559,7 +559,7 @@ ir_accumulate_test_op: fn(g: ^IRFunction, op: IROp, a: Int, b: Int, c: Int, line
 ir_accumulate_test_run: fn(m: ^^IRModule, g: ^^IRFunction, sum: Int, drops: [Int], level: Int, enabled: Bool) -> {calls: Int, loops: Int} Never! {
     ^built: m.move()
     ^f: g.move()
-    loop slot in drops -> ^_: ir_emit(^f, IROp.Drop, -1, slot, -1, -1, 9)
+    loop slot in drops { ^_: ir_emit(^f, IROp.Drop, -1, slot, -1, -1, 9) }
     ^_: ir_emit(^f, IROp.Return, -1, sum, -1, -1, 9)
     ^_: ir_emit(^f, IROp.Unreachable, -1, -1, -1, -1, 9)
     ir_opt_compact(^f)
@@ -568,15 +568,15 @@ ir_accumulate_test_run: fn(m: ^^IRModule, g: ^^IRFunction, sum: Int, drops: [Int
     built.functions.push(f)
     ^options: ir_opt_options(level)
     options.verify = true
-    if !enabled -> options.disabled.push("accumulate")
+    if !enabled { options.disabled.push("accumulate") }
     report: ir_optimize_module(^built, options, compiler_threads_single())
     assert_eq(report.lint.len(), 0)
     out: built.functions[1]
     ^calls: 0
     ^loops: 0
     loop at in 0..<out.op.len() {
-        if out.op[at] == .Call && out.a[at] == 1 -> calls += 1
-        if out.op[at] == .Loop -> loops += 1
+        if out.op[at] == .Call && out.a[at] == 1 { calls += 1 }
+        if out.op[at] == .Loop { loops += 1 }
     }
     {calls: calls, loops: loops}
 }
@@ -695,9 +695,9 @@ ir_accumulate_test_run: fn(m: ^^IRModule, g: ^^IRFunction, sum: Int, drops: [Int
             ^m: ir_module_new()
             ^g: ir_accumulate_test_head(^m, int)
             got_call: ir_accumulate_test_call(^m, ^g, 1, 3)
-            op: if int -> IROp.Sub else -> IROp.Add
+            op: if int { IROp.Sub } else { IROp.Add }
             combined: ir_accumulate_test_op(^g, op, got_call, 0, IR_OVERFLOW_TRAP, 3)
-            drops: if int -> [Int]{got_call} else -> [Int]{}
+            drops: if int { [Int]{got_call} } else { [Int]{} }
             got: ir_accumulate_test_run(m, g, combined, drops, level, true)
             assert(got.calls > 0)
             assert_eq(got.loops, 0)
@@ -723,7 +723,7 @@ ir_accumulate_test_run: fn(m: ^^IRModule, g: ^^IRFunction, sum: Int, drops: [Int
     }
 }
 
-// `if n > 2 -> return 1` (or `n >= 2`) and then n + g(n + 1), over exact
+// `if n > 2 { return 1 }` (or `n >= 2`) and then n + g(n + 1), over exact
 // Ints and wrapping I64 words: each pass raises n toward the test that
 // ends it.
 #Test("A self call that raises its parameter toward an upper test becomes a loop") {
@@ -736,8 +736,8 @@ ir_accumulate_test_run: fn(m: ^^IRModule, g: ^^IRFunction, sum: Int, drops: [Int
                     ^m: ir_module_new()
                     ^g: ir_accumulate_test_guarded(^m, int, test, 2)
                     got_call: ir_accumulate_test_call(^m, ^g, -1, 3)
-                    sum: ir_accumulate_test_op(^g, IROp.Add, 0, got_call, if int -> IR_OVERFLOW_TRAP else -> IR_OVERFLOW_WRAP, 3)
-                    drops: if int -> [Int]{got_call} else -> [Int]{}
+                    sum: ir_accumulate_test_op(^g, IROp.Add, 0, got_call, if int { IR_OVERFLOW_TRAP } else { IR_OVERFLOW_WRAP }, 3)
+                    drops: if int { [Int]{got_call} } else { [Int]{} }
                     got: ir_accumulate_test_run(m, g, sum, drops, level, enabled)
                     assert_eq(got.calls == 0, enabled)
                     assert_eq(got.loops > 0, enabled)
@@ -748,7 +748,7 @@ ir_accumulate_test_run: fn(m: ^^IRModule, g: ^^IRFunction, sum: Int, drops: [Int
 }
 
 // n + g(n + 1) with no test before it (an endless recursion, which the end
-// of the stack stops with E3012), after `if n < 2 -> return 1` (it moves
+// of the stack stops with E3012), after `if n < 2 { return 1 }` (it moves
 // away from the test), and n + g(n - 0) (it does not move): a loop would not
 // end, so each stays a call.
 #Test("A self call that does not move its parameter toward a test that ends it stays a call") {
@@ -767,8 +767,8 @@ ir_accumulate_test_run: fn(m: ^^IRModule, g: ^^IRFunction, sum: Int, drops: [Int
     }
 }
 
-// wrapping(n + g(n - k)) over I64 words after `if n < -2^63 + 1 -> return
-// 1`: with k = 1, n stays in range down to the test, a loop; with k = 2, n
+// wrapping(n + g(n - k)) over I64 words after `if n < -2^63 + 1 { return
+// 1 }`: with k = 1, n stays in range down to the test, a loop; with k = 2, n
 // = -2^63 + 1 would wrap past it to the top of the range, so it stays a call.
 #Test("A word step that could wrap past the test that ends it stays a call") {
     lesses: [Int]{1, 2}

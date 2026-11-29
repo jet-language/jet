@@ -71,19 +71,19 @@ p4_func: fn(v: conn.Vdbe, pc: Int) -> conn.FuncDef? Never! {
 // The argument count of a function op: its P4_FUNCCTX's, else P5 (an
 // OP_AggStep's before it becomes OP_AggStep1).
 p4_argc: fn(v: conn.Vdbe, pc: Int) -> Int Never! {
-    if v.ops[pc].p4 == .FuncCtx(_, n) -> return n
+    if v.ops[pc].p4 == .FuncCtx(_, n) { return n }
     v.ops[pc].p5
 }
 
 // Vdbe.expired of the statement (its Conn.vdbe_links entry).
 set_expired: fn(db: ^conn.Conn, v: conn.Vdbe, x: Int) Never! {
-    if v.slot >= 0 -> db.vdbe_links[v.slot].expired = x
+    if v.slot >= 0 { db.vdbe_links[v.slot].expired = x }
 }
 
 // sqlite3_value_text of register i as an error message: its UTF-8 text,
 // empty for NULL.
 err_text: fn(v: ^conn.Vdbe, i: Int) -> [U8] Never! {
-    if mem.value_text(^v.mem[i], base.UTF8) -> return v.mem[i].z.copy()
+    if mem.value_text(^v.mem[i], base.UTF8) { return v.mem[i].z.copy() }
     [U8]{}
 }
 
@@ -101,7 +101,7 @@ func_begin: fn(v: ^conn.Vdbe, f: conn.FuncDef, pc: Int, out: Int, arg: Int, argc
     c.arg = arg
     c.argc = argc
     c.i_op = pc
-    if pc > 0 && v.ops[pc - 1].opcode == opc.OP_COLL_SEQ -> c.coll = run.p4_coll(v, pc - 1)
+    if pc > 0 && v.ops[pc - 1].opcode == opc.OP_COLL_SEQ { c.coll = run.p4_coll(v, pc - 1) }
     v.fctx = c
 }
 
@@ -122,7 +122,7 @@ op_destroy: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     rc: btree.btree_drop_table(^db.btrees[db.dbs[r.p3].bt], r.p1, ^moved)
     v.mem[o].flags = MEM_INT
     v.mem[o].i = moved
-    if rc != base.OK -> return vc.fail(^r, rc)
+    if rc != base.OK { return vc.fail(^r, rc) }
     if moved != 0 {
         conn.root_page_moved(^db, r.p3, moved, r.p1)
         r.reset_schema_on_fault = r.p3 + 1
@@ -138,9 +138,9 @@ op_clear: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     rc: btree.btree_clear_table(^db.btrees[db.dbs[r.p2].bt], r.p1, ^n)
     if r.p3 != 0 {
         v.n_change += n
-        if r.p3 > 0 -> v.mem[v.mem_base + r.p3].i += n
+        if r.p3 > 0 { v.mem[v.mem_base + r.p3].i += n }
     }
-    if rc != base.OK -> return vc.fail(^r, rc)
+    if rc != base.OK { return vc.fail(^r, rc) }
     GO_NEXT
 }
 
@@ -154,7 +154,7 @@ op_reset_sorter: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
         return GO_NEXT
     }
     rc: btree.btree_clear_table_of_cursor(^db.btrees[v.csr[ci].bt], v.csr[ci].btc)
-    if rc != base.OK -> return vc.fail(^r, rc)
+    if rc != base.OK { return vc.fail(^r, rc) }
     GO_NEXT
 }
 
@@ -165,7 +165,7 @@ op_create_btree: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     run.out2(^v, o)
     ^pgno: 0
     rc: btree.btree_create_table(^db.btrees[db.dbs[r.p1].bt], ^pgno, r.p3)
-    if rc != base.OK -> return vc.fail(^r, rc)
+    if rc != base.OK { return vc.fail(^r, rc) }
     v.mem[o].i = pgno
     GO_NEXT
 }
@@ -180,7 +180,7 @@ op_sql_exec: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> I
     db.n_sql_exec -= 1
     if msg != None || rc != base.OK {
         aux.vdbe_error(^v, msg ?? [U8]{})
-        if rc == base.NOMEM -> return GO_NO_MEM
+        if rc == base.NOMEM { return GO_NO_MEM }
         return vc.fail(^r, rc)
     }
     GO_NEXT
@@ -192,17 +192,17 @@ op_sql_exec: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> I
 op_parse_schema: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     ^msg: [U8]?{None}
     ^rc: base.OK
-    if run.p4_text(v, r.pc) == .Val(where) -> rc = h.parse_schema(^db, r.p1, where, ^msg) else {
+    if run.p4_text(v, r.pc) == .Val(where) { rc = h.parse_schema(^db, r.p1, where, ^msg) } else {
         conn.schema_clear(^db, db.dbs[r.p1].schema)
         db.m_db_flags = clear_bits(db.m_db_flags, conn.DBFLAG_SCHEMA_KNOWN_OK)
         rc = h.init_one(^db, r.p1, r.p5, ^msg)
         db.m_db_flags |= conn.DBFLAG_SCHEMA_CHANGE
         set_expired(^db, v, 0)
     }
-    if msg == .Val(e) -> v.err_msg = Val(e)
+    if msg == .Val(e) { v.err_msg = Val(e) }
     if rc != base.OK {
         conn.reset_all_schemas(^db)
-        if rc == base.NOMEM -> return GO_NO_MEM
+        if rc == base.NOMEM { return GO_NO_MEM }
         return vc.fail(^r, rc)
     }
     GO_NEXT
@@ -211,7 +211,7 @@ op_parse_schema: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB
 // OP_LoadAnalysis: read the sqlite_stat tables of database P1.
 op_load_analysis: fn<H: Host>(h: ^H, db: ^conn.Conn, r: ^Run) -[DB]> Int Never! {
     rc: h.load_analysis(^db, r.p1)
-    if rc != base.OK -> return vc.fail(^r, rc)
+    if rc != base.OK { return vc.fail(^r, rc) }
     GO_NEXT
 }
 
@@ -219,7 +219,7 @@ op_load_analysis: fn<H: Host>(h: ^H, db: ^conn.Conn, r: ^Run) -[DB]> Int Never! 
 // from the schema of database P1.
 op_drop_object: fn(db: ^conn.Conn, v: conn.Vdbe, r: Run) -> Int Never! {
     name: run.p4_text(v, r.pc) ?? [U8]{}
-    if r.op == opc.OP_DROP_TABLE -> conn.unlink_and_delete_table(^db, r.p1, name) else if r.op == opc.OP_DROP_INDEX {
+    if r.op == opc.OP_DROP_TABLE { conn.unlink_and_delete_table(^db, r.p1, name) } else if r.op == opc.OP_DROP_INDEX {
         conn.unlink_and_delete_index(^db, r.p1, name)
     } else { conn.unlink_and_delete_trigger(^db, r.p1, name) }
     GO_NEXT
@@ -232,7 +232,7 @@ op_drop_object: fn(db: ^conn.Conn, v: conn.Vdbe, r: Run) -> Int Never! {
 op_integrity_ck: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     ^roots: [Int]{}
     if v.ops[r.pc].p4 == .IntArray(ai) {
-        loop j in 1..<1 + r.p2 -> roots.push(ai[j])
+        loop j in 1..<1 + r.p2 { roots.push(ai[j]) }
     }
     e: v.mem_base + r.p3
     o: v.mem_base + r.p1
@@ -241,7 +241,7 @@ op_integrity_ck: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     rc: btree.btree_integrity_check(^db.btrees[db.dbs[r.p5].bt], roots, v.mem[e].i + 1, ^n_err, ^z)
     run.reg_null(^v, o)
     if n_err != 0 {
-        if rc != base.OK -> return vc.fail(^r, rc)
+        if rc != base.OK { return vc.fail(^r, rc) }
         v.mem[e].i -= n_err - 1
         run.reg_set(^v, o, base.mem_text((z ?? "").bytes(), base.UTF8))
     }
@@ -260,10 +260,10 @@ is_rowset: fn(v: conn.Vdbe, i: Int) -> Bool Never! {
 // The Vdbe.rowsets slot of register i's RowSet, giving it an empty one
 // first when it holds none (sqlite3VdbeMemSetRowSet).
 rowset_of: fn(v: ^conn.Vdbe, i: Int) -> Int Never! {
-    if is_rowset(v, i) -> return v.mem[i].i
+    if is_rowset(v, i) { return v.mem[i].i }
     run.release_dyn(^v, i)
     ^k: 0
-    if v.rowset_free.pop() == .Val(s) -> k = s else {
+    if v.rowset_free.pop() == .Val(s) { k = s } else {
         v.rowsets.push(rowset.rowset_new())
         k = v.rowsets.len() - 1
     }
@@ -303,8 +303,8 @@ op_row_set_test: fn(v: ^conn.Vdbe, r: Run) -> Int Never! {
     i_set: run.p4_int(v, r.pc)
     k: rowset_of(^v, v.mem_base + r.p1)
     x: v.mem[v.mem_base + r.p3].i
-    if i_set != 0 && rowset.rowset_test(^v.rowsets[k], i_set, x) -> return GO_JUMP
-    if i_set >= 0 -> rowset.rowset_insert(^v.rowsets[k], x)
+    if i_set != 0 && rowset.rowset_test(^v.rowsets[k], i_set, x) { return GO_JUMP }
+    if i_set >= 0 { rowset.rowset_insert(^v.rowsets[k], x) }
     GO_NEXT
 }
 
@@ -317,11 +317,11 @@ op_row_set_test: fn(v: ^conn.Vdbe, r: Run) -> Int Never! {
 // flags follow the caller's; its registers start undefined.
 op_program: fn(db: conn.Conn, v: ^conn.Vdbe, r: ^Run) -> Int Never! {
     prog: p4_program(v, r.pc)
-    if prog < 0 -> return vc.fail(^r, base.INTERNAL)
+    if prog < 0 { return vc.fail(^r, base.INTERNAL) }
     token: v.programs[prog].token
     if r.p5 != 0 {
         loop f in v.frames {
-            if f.token == token -> return GO_NEXT
+            if f.token == token { return GO_NEXT }
         }
     }
     if v.frames.len() >= db.limits[ast.LIMIT_TRIGGER_DEPTH] {
@@ -329,7 +329,7 @@ op_program: fn(db: conn.Conn, v: ^conn.Vdbe, r: ^Run) -> Int Never! {
         return vc.fail(^r, base.ERROR)
     }
     n_csr: v.programs[prog].n_csr
-    n_mem: v.programs[prog].n_mem + n_csr + (if n_csr == 0 -> 1 else -> 0)
+    n_mem: v.programs[prog].n_mem + n_csr + (if n_csr == 0 { 1 } else { 0 })
     v.frames.push(conn.VdbeFrame{pc: r.pc, token: token, last_rowid: db.last_rowid, n_change: v.n_change, n_db_change: db.n_change, program: v.program, ops: v.ops, mem_base: v.mem_base, n_mem: v.n_mem, csr_base: v.csr_base, n_cursor: v.n_cursor, once_base: v.once_base})
     v.n_change = 0
     v.program = prog
@@ -338,10 +338,10 @@ op_program: fn(db: conn.Conn, v: ^conn.Vdbe, r: ^Run) -> Int Never! {
     v.csr_base = v.csr.len()
     v.n_cursor = n_csr
     v.once_base = v.once.len()
-    loop _ in 0..<n_mem -> v.mem.push(base.mem_init(conn.MEM_UNDEFINED))
-    loop _ in 0..<n_csr -> v.csr.push(conn.vdbe_cursor_closed())
+    loop _ in 0..<n_mem { v.mem.push(base.mem_init(conn.MEM_UNDEFINED)) }
+    loop _ in 0..<n_csr { v.csr.push(conn.vdbe_cursor_closed()) }
     v.ops = v.programs[prog].ops
-    loop _ in 0..<v.ops.len() -> v.once.push(false)
+    loop _ in 0..<v.ops.len() { v.once.push(false) }
     r.pc = -1
     GO_NEXT_CHECK
 }
@@ -359,7 +359,7 @@ op_param: fn(v: ^conn.Vdbe, r: Run) -> Int Never! {
 // connection, immediate ones on the statement; with SQLITE_DeferFKs all of
 // them are deferred to the commit.
 op_fk_counter: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: Run) -> Int Never! {
-    if db.flags & conn.SQLITE_DEFER_FKS != 0 -> db.n_deferred_imm_cons += r.p2 else if r.p1 != 0 {
+    if db.flags & conn.SQLITE_DEFER_FKS != 0 { db.n_deferred_imm_cons += r.p2 } else if r.p1 != 0 {
         db.n_deferred_cons += r.p2
     } else { v.n_fk_constraint += r.p2 }
     GO_NEXT
@@ -369,9 +369,9 @@ op_fk_counter: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: Run) -> Int Never! {
 // foreign key violations.
 op_fk_if_zero: fn(db: conn.Conn, v: conn.Vdbe, r: Run) -> Int Never! {
     if r.p1 != 0 {
-        if db.n_deferred_cons == 0 && db.n_deferred_imm_cons == 0 -> return GO_JUMP
+        if db.n_deferred_cons == 0 && db.n_deferred_imm_cons == 0 { return GO_JUMP }
     } else {
-        if v.n_fk_constraint == 0 && db.n_deferred_imm_cons == 0 -> return GO_JUMP
+        if v.n_fk_constraint == 0 && db.n_deferred_imm_cons == 0 { return GO_JUMP }
     }
     GO_NEXT
 }
@@ -379,11 +379,11 @@ op_fk_if_zero: fn(db: conn.Conn, v: conn.Vdbe, r: Run) -> Int Never! {
 // OP_MemMax: register P1 (of the statement's own program while a trigger
 // runs) becomes the larger of its integer and P2's.
 op_mem_max: fn(v: ^conn.Vdbe, r: Run) -> Int Never! {
-    i1: if v.frames.len() > 0 -> v.frames[0].mem_base + r.p1 else -> v.mem_base + r.p1
+    i1: if v.frames.len() > 0 { v.frames[0].mem_base + r.p1 } else { v.mem_base + r.p1 }
     i2: v.mem_base + r.p2
     mem.integerify(^v.mem[i1])
     mem.integerify(^v.mem[i2])
-    if v.mem[i1].i < v.mem[i2].i -> v.mem[i1].i = v.mem[i2].i
+    if v.mem[i1].i < v.mem[i2].i { v.mem[i1].i = v.mem[i2].i }
     GO_NEXT
 }
 
@@ -406,7 +406,7 @@ op_offset_limit: fn(v: ^conn.Vdbe, r: Run) -> Int Never! {
     run.out2(^v, o)
     v.mem[o].i = -1
     if x > 0 {
-        if util.add_int64(x, if off > 0 -> off else -> 0) == .Val(s) -> v.mem[o].i = s
+        if util.add_int64(x, if off > 0 { off } else { 0 }) == .Val(s) { v.mem[o].i = s }
     }
     GO_NEXT
 }
@@ -416,7 +416,7 @@ op_offset_limit: fn(v: ^conn.Vdbe, r: Run) -> Int Never! {
 op_if_not_zero: fn(v: ^conn.Vdbe, r: Run) -> Int Never! {
     i: v.mem_base + r.p1
     if v.mem[i].i != 0 {
-        if v.mem[i].i > 0 -> v.mem[i].i -= 1
+        if v.mem[i].i > 0 { v.mem[i].i -= 1 }
         return GO_JUMP
     }
     GO_NEXT
@@ -426,8 +426,8 @@ op_if_not_zero: fn(v: ^conn.Vdbe, r: Run) -> Int Never! {
 // and jump to P2 when it reaches zero.
 op_decr_jump_zero: fn(v: ^conn.Vdbe, r: Run) -> Int Never! {
     i: v.mem_base + r.p1
-    if v.mem[i].i > base.I64_MIN -> v.mem[i].i -= 1
-    if v.mem[i].i == 0 -> return GO_JUMP
+    if v.mem[i].i > base.I64_MIN { v.mem[i].i -= 1 }
+    if v.mem[i].i == 0 { return GO_JUMP }
     GO_NEXT
 }
 
@@ -454,7 +454,7 @@ op_function: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> I
         }
         aux.delete_aux_data(^v, r.pc, r.p1)
         v.fctx.is_error = 0
-        if rc != base.OK -> return vc.fail(^r, rc)
+        if rc != base.OK { return vc.fail(^r, rc) }
     }
     GO_NEXT
 }
@@ -478,7 +478,7 @@ op_agg_step1: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> 
     v.mem.push(base.mem_null())
     argc: p4_argc(v, r.pc)
     func_begin(^v, f, r.pc, o, v.mem_base + r.p2, argc, v.mem_base + r.p3)
-    h.func_call(^db, ^v, if r.p1 != 0 -> aux.FN_INVERSE else -> aux.FN_STEP)
+    h.func_call(^db, ^v, if r.p1 != 0 { aux.FN_INVERSE } else { aux.FN_STEP })
     ^rc: base.OK
     if v.fctx.is_error != 0 {
         if v.fctx.is_error > 0 {
@@ -488,14 +488,14 @@ op_agg_step1: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> 
         }
         if v.fctx.skip_flag {
             i: v.ops[r.pc - 1].p1
-            if i != 0 -> run.reg_int(^v, v.mem_base + i, 1)
+            if i != 0 { run.reg_int(^v, v.mem_base + i, 1) }
             v.fctx.skip_flag = false
         }
         v.fctx.is_error = 0
     }
     run.release_dyn(^v, o)
     _: v.mem.pop()
-    if rc != base.OK -> return vc.fail(^r, rc)
+    if rc != base.OK { return vc.fail(^r, rc) }
     GO_NEXT
 }
 
@@ -544,7 +544,7 @@ op_checkpoint: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     ^n_ckpt: -1
     rc: conn.checkpoint(^db, r.p1, r.p2, ^n_log, ^n_ckpt)
     if rc != base.OK {
-        if rc != base.BUSY -> return vc.fail(^r, rc)
+        if rc != base.BUSY { return vc.fail(^r, rc) }
         busy = 1
     }
     o: v.mem_base + r.p3
@@ -566,33 +566,33 @@ op_journal_mode: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     bt: db.dbs[r.p1].bt
     e_old: pager.pager_get_journal_mode(db.btrees[bt].pager)
     ^e_new: r.p3
-    if e_new == pager.JOURNALMODE_QUERY -> e_new = e_old
-    if !pager.pager_ok_to_change_journal_mode(db.btrees[bt].pager) -> e_new = e_old
+    if e_new == pager.JOURNALMODE_QUERY { e_new = e_old }
+    if !pager.pager_ok_to_change_journal_mode(db.btrees[bt].pager) { e_new = e_old }
     if e_new == pager.JOURNALMODE_WAL && (pager.pager_filename(db.btrees[bt].pager) == "" || !pager.pager_wal_supported(db.btrees[bt].pager)) {
         e_new = e_old
     }
     ^rc: base.OK
     if e_new != e_old && (e_old == pager.JOURNALMODE_WAL || e_new == pager.JOURNALMODE_WAL) {
         if !db.auto_commit || db.n_vdbe_read > 1 {
-            way: if e_new == pager.JOURNALMODE_WAL -> "into" else -> "out of"
+            way: if e_new == pager.JOURNALMODE_WAL { "into" } else { "out of" }
             aux.vdbe_error(^v, "cannot change {way} wal mode from within a transaction".bytes())
             return vc.fail(^r, base.ERROR)
         }
         if e_old == pager.JOURNALMODE_WAL {
             rc = pager.pager_close_wal(^db.btrees[bt].pager)
-            if rc == base.OK -> _: pager.pager_set_journal_mode(^db.btrees[bt].pager, e_new)
+            if rc == base.OK { _: pager.pager_set_journal_mode(^db.btrees[bt].pager, e_new) }
         } else if e_old == pager.JOURNALMODE_MEMORY {
             _: pager.pager_set_journal_mode(^db.btrees[bt].pager, pager.JOURNALMODE_OFF)
         }
         if rc == base.OK {
-            rc = btree.btree_set_version(^db.btrees[bt], if e_new == pager.JOURNALMODE_WAL -> 2 else -> 1)
+            rc = btree.btree_set_version(^db.btrees[bt], if e_new == pager.JOURNALMODE_WAL { 2 } else { 1 })
         }
     }
-    if rc != base.OK -> e_new = e_old
+    if rc != base.OK { e_new = e_old }
     e_new = pager.pager_set_journal_mode(^db.btrees[bt].pager, e_new)
     run.reg_set(^v, o, base.mem_text(JOURNAL_MODE_NAMES[e_new].bytes(), base.UTF8))
     mem.change_encoding(^v.mem[o], r.enc)
-    if rc != base.OK -> return vc.fail(^r, rc)
+    if rc != base.OK { return vc.fail(^r, rc) }
     GO_NEXT
 }
 
@@ -600,11 +600,11 @@ op_journal_mode: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
 // P2 is set.
 op_vacuum: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     ^into: base.Mem?{None}
-    if r.p2 != 0 -> into = Val(v.mem[v.mem_base + r.p2].copy())
+    if r.p2 != 0 { into = Val(v.mem[v.mem_base + r.p2].copy()) }
     ^msg: [U8]?{None}
     rc: h.run_vacuum(^db, r.p1, into, ^msg)
-    if msg == .Val(e) -> v.err_msg = Val(e)
-    if rc != base.OK -> return vc.fail(^r, rc)
+    if msg == .Val(e) { v.err_msg = Val(e) }
+    if rc != base.OK { return vc.fail(^r, rc) }
     GO_NEXT
 }
 
@@ -613,7 +613,7 @@ op_vacuum: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int
 op_incr_vacuum: fn(db: ^conn.Conn, r: ^Run) -[DB]> Int Never! {
     rc: btree.btree_incr_vacuum(^db.btrees[db.dbs[r.p1].bt])
     if rc != base.OK {
-        if rc != base.DONE -> return vc.fail(^r, rc)
+        if rc != base.DONE { return vc.fail(^r, rc) }
         return GO_JUMP
     }
     GO_NEXT
@@ -622,7 +622,7 @@ op_incr_vacuum: fn(db: ^conn.Conn, r: ^Run) -[DB]> Int Never! {
 // OP_Expire: expire every statement (P1 = 0) or this one, at once (P2 = 0)
 // or once it stops running (P2 = 1).
 op_expire: fn(db: ^conn.Conn, v: conn.Vdbe, r: Run) -> Int Never! {
-    if r.p1 == 0 -> conn.expire_prepared_statements(^db, r.p2) else -> set_expired(^db, v, r.p2 + 1)
+    if r.p1 == 0 { conn.expire_prepared_statements(^db, r.p2) } else { set_expired(^db, v, r.p2 + 1) }
     GO_NEXT
 }
 
@@ -630,7 +630,7 @@ op_expire: fn(db: ^conn.Conn, v: conn.Vdbe, r: Run) -> Int Never! {
 // through another cursor must not move it) or unpin it.
 op_cursor_lock: fn(db: ^conn.Conn, v: conn.Vdbe, r: Run) -> Int Never! {
     ci: v.csr_base + r.p1
-    if r.op == opc.OP_CURSOR_LOCK -> btree.btree_cursor_pin(^db.btrees[v.csr[ci].bt], v.csr[ci].btc) else {
+    if r.op == opc.OP_CURSOR_LOCK { btree.btree_cursor_pin(^db.btrees[v.csr[ci].bt], v.csr[ci].btc) } else {
         btree.btree_cursor_unpin(^db.btrees[v.csr[ci].bt], v.csr[ci].btc)
     }
     GO_NEXT
@@ -644,8 +644,8 @@ op_cursor_lock: fn(db: ^conn.Conn, v: conn.Vdbe, r: Run) -> Int Never! {
 op_vbegin: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     vt: p4_vtab(v, r.pc)
     rc: aux.vtab_begin<H>(^h, ^db, vt)
-    if vt >= 0 -> aux.vtab_import_errmsg<H>(^h, db, ^v, vt)
-    if rc != base.OK -> return vc.fail(^r, rc)
+    if vt >= 0 { aux.vtab_import_errmsg<H>(^h, db, ^v, vt) }
+    if rc != base.OK { return vc.fail(^r, rc) }
     GO_NEXT
 }
 
@@ -655,9 +655,9 @@ op_vcreate: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> In
     ^m: v.mem[v.mem_base + r.p2].copy()
     ^rc: base.OK
     ^msg: [U8]?{None}
-    if mem.value_text(^m, base.UTF8) -> rc = h.vtab_call_create(^db, r.p1, m.z, ^msg)
-    if msg == .Val(e) -> v.err_msg = Val(e)
-    if rc != base.OK -> return vc.fail(^r, rc)
+    if mem.value_text(^m, base.UTF8) { rc = h.vtab_call_create(^db, r.p1, m.z, ^msg) }
+    if msg == .Val(e) { v.err_msg = Val(e) }
+    if rc != base.OK { return vc.fail(^r, rc) }
     GO_NEXT
 }
 
@@ -666,18 +666,18 @@ op_vdestroy: fn<H: Host>(h: ^H, db: ^conn.Conn, v: conn.Vdbe, r: ^Run) -[DB]> In
     db.n_vdestroy += 1
     rc: h.vtab_call_destroy(^db, r.p1, run.p4_text(v, r.pc) ?? [U8]{})
     db.n_vdestroy -= 1
-    if rc != base.OK -> return vc.fail(^r, rc)
+    if rc != base.OK { return vc.fail(^r, rc) }
     GO_NEXT
 }
 
 // OP_VOpen: cursor P1 on the VTable of P4 (xOpen).
 op_vopen: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     vt: p4_vtab(v, r.pc)
-    if vt < 0 || db.vtables[vt].vtab < 0 -> return vc.fail(^r, base.LOCKED)
+    if vt < 0 || db.vtables[vt].vtab < 0 { return vc.fail(^r, base.LOCKED) }
     ^cursor: -1
     rc: h.vtab_open(^db, vt, ^cursor)
     aux.vtab_import_errmsg<H>(^h, db, ^v, vt)
-    if rc != base.OK -> return vc.fail(^r, rc)
+    if rc != base.OK { return vc.fail(^r, rc) }
     ci: run.alloc_cursor<H>(^h, ^db, ^v, r.p1, 0, conn.CURTYPE_VTAB)
     v.csr[ci].vtab_cursor = cursor
     v.csr[ci].vtab = vt
@@ -691,9 +691,9 @@ op_vcheck: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int
     o: v.mem_base + r.p2
     run.reg_null(^v, o)
     tab: p4_table(v, r.pc)
-    if tab < 0 -> return GO_NEXT
+    if tab < 0 { return GO_NEXT }
     vt: db.tables[tab].vtab
-    if vt < 0 -> return GO_NEXT
+    if vt < 0 { return GO_NEXT }
     conn.vtab_lock(^db, vt)
     ^msg: [U8]?{None}
     schema: db.dbs[r.p1].name.copy()
@@ -701,8 +701,8 @@ op_vcheck: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int
     rc: h.vtab_integrity(^db, vt, schema, name, r.p3, ^msg)
     conn.vtab_unlock(^db, vt)
     aux.vtab_reap<H>(^h, ^db)
-    if rc != base.OK -> return vc.fail(^r, rc)
-    if msg == .Val(e) -> run.reg_set(^v, o, base.mem_text(e, base.UTF8))
+    if rc != base.OK { return vc.fail(^r, rc) }
+    if msg == .Val(e) { run.reg_set(^v, o, base.mem_text(e, base.UTF8)) }
     GO_NEXT
 }
 
@@ -734,10 +734,10 @@ op_vfilter: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> In
     idx_str: run.p4_text(v, r.pc)
     rc: h.vtab_filter(^db, ^v, cur, i_query, idx_str, q + 2, argc)
     aux.vtab_import_errmsg<H>(^h, db, ^v, vt)
-    if rc != base.OK -> return vc.fail(^r, rc)
+    if rc != base.OK { return vc.fail(^r, rc) }
     eof: h.vtab_eof(^db, cur)
     v.csr[ci].null_row = false
-    if eof -> return GO_JUMP
+    if eof { return GO_JUMP }
     GO_NEXT
 }
 
@@ -772,19 +772,19 @@ op_vcolumn: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> In
     }
     v.fctx.is_error = 0
     mem.change_encoding(^v.mem[dest], r.enc)
-    if rc != base.OK -> return vc.fail(^r, rc)
+    if rc != base.OK { return vc.fail(^r, rc) }
     GO_NEXT
 }
 
 // OP_VNext: step cursor P1 (xNext) and jump to P2 while it has a row.
 op_vnext: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
     ci: v.csr_base + r.p1
-    if v.csr[ci].null_row -> return GO_NEXT
+    if v.csr[ci].null_row { return GO_NEXT }
     cur: v.csr[ci].vtab_cursor
     rc: h.vtab_next(^db, cur)
     aux.vtab_import_errmsg<H>(^h, db, ^v, v.csr[ci].vtab)
-    if rc != base.OK -> return vc.fail(^r, rc)
-    if !h.vtab_eof(^db, cur) -> return GO_JUMP_CHECK
+    if rc != base.OK { return vc.fail(^r, rc) }
+    if !h.vtab_eof(^db, cur) { return GO_JUMP_CHECK }
     GO_NEXT_CHECK
 }
 
@@ -797,10 +797,10 @@ op_vrename: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> In
     db.flags |= conn.SQLITE_LEGACY_ALTER
     mem.change_encoding(^v.mem[i], base.UTF8)
     rc: h.vtab_rename(^db, vt, v.mem[i].z.copy())
-    if !legacy -> db.flags = clear_bits(db.flags, conn.SQLITE_LEGACY_ALTER)
+    if !legacy { db.flags = clear_bits(db.flags, conn.SQLITE_LEGACY_ALTER) }
     aux.vtab_import_errmsg<H>(^h, db, ^v, vt)
     set_expired(^db, v, 0)
-    if rc != base.OK -> return vc.fail(^r, rc)
+    if rc != base.OK { return vc.fail(^r, rc) }
     GO_NEXT
 }
 
@@ -808,22 +808,22 @@ op_vrename: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> In
 // P3 (a delete, an insert or an update), under the conflict mode P5; with
 // P1 set an inserted row's rowid becomes the last rowid.
 op_vupdate: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int Never! {
-    if db.malloc_failed -> return GO_NO_MEM
+    if db.malloc_failed { return GO_NO_MEM }
     vt: p4_vtab(v, r.pc)
-    if vt < 0 || db.vtables[vt].vtab < 0 -> return vc.fail(^r, base.LOCKED)
+    if vt < 0 || db.vtables[vt].vtab < 0 { return vc.fail(^r, base.LOCKED) }
     on_conflict: db.vtab_on_conflict
     db.vtab_on_conflict = r.p5
     ^rowid: 0
     ^rc: h.vtab_update(^db, ^v, vt, v.mem_base + r.p3, r.p2, ^rowid)
     db.vtab_on_conflict = on_conflict
     aux.vtab_import_errmsg<H>(^h, db, ^v, vt)
-    if rc == base.OK && r.p1 != 0 -> db.last_rowid = rowid
+    if rc == base.OK && r.p1 != 0 { db.last_rowid = rowid }
     if rc & 255 == base.CONSTRAINT && db.vtables[vt].b_constraint {
-        if r.p5 == ast.OE_IGNORE -> rc = base.OK else {
-            v.error_action = if r.p5 == ast.OE_REPLACE -> ast.OE_ABORT else -> r.p5
+        if r.p5 == ast.OE_IGNORE { rc = base.OK } else {
+            v.error_action = if r.p5 == ast.OE_REPLACE { ast.OE_ABORT } else { r.p5 }
         }
     } else { v.n_change += 1 }
-    if rc != base.OK -> return vc.fail(^r, rc)
+    if rc != base.OK { return vc.fail(^r, rc) }
     GO_NEXT
 }
 
@@ -847,7 +847,7 @@ op_max_pgcnt: fn(db: ^conn.Conn, v: ^conn.Vdbe, r: Run) -> Int Never! {
     ^new_max: 0
     if r.p3 != 0 {
         new_max = btree.btree_last_page(db.btrees[bt])
-        if new_max < r.p3 -> new_max = r.p3
+        if new_max < r.p3 { new_max = r.p3 }
     }
     v.mem[o].i = btree.btree_max_page_count(^db.btrees[bt], new_max)
     GO_NEXT
@@ -864,12 +864,12 @@ op_subtype: fn(v: ^conn.Vdbe, r: Run) -> Int Never! {
     }
     o: v.mem_base + r.p2
     if r.op == opc.OP_GET_SUBTYPE {
-        if v.mem[i].flags & MEM_SUBTYPE != 0 -> run.reg_int(^v, o, v.mem[i].subtype) else {
+        if v.mem[i].flags & MEM_SUBTYPE != 0 { run.reg_int(^v, o, v.mem[i].subtype) } else {
             run.reg_null(^v, o)
         }
         return GO_NEXT
     }
-    if v.mem[i].flags & MEM_NULL != 0 -> v.mem[o].flags = clear_bits(v.mem[o].flags, MEM_SUBTYPE) else {
+    if v.mem[i].flags & MEM_NULL != 0 { v.mem[o].flags = clear_bits(v.mem[o].flags, MEM_SUBTYPE) } else {
         v.mem[o].flags = v.mem[o].flags | MEM_SUBTYPE
         v.mem[o].subtype = v.mem[i].i & 255
     }
@@ -915,15 +915,15 @@ op_init: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: Run) -[DB]> Int Ne
     if db.m_trace & conn.TRACE_STMT != 0 && v.min_write_file_format != 254 {
         z: run.p4_text(v, r.pc) ?? v.sql.copy()
         if z.len() > 0 {
-            ^text: if db.n_vdbe_exec > 1 -> "-- ".bytes() else -> [U8]{}
+            ^text: if db.n_vdbe_exec > 1 { "-- ".bytes() } else { [U8]{} }
             aux.append_bytes(^text, z)
             h.trace(^db, v, conn.TRACE_STMT, text)
         }
     }
     if r.p1 >= ONCE_RESET_THRESHOLD {
-        if r.op == opc.OP_TRACE -> return GO_NEXT
+        if r.op == opc.OP_TRACE { return GO_NEXT }
         loop i in 1..<v.ops.len() {
-            if v.ops[i].opcode == opc.OP_ONCE -> run.set_p1(^v, i, 0)
+            if v.ops[i].opcode == opc.OP_ONCE { run.set_p1(^v, i, 0) }
         }
         run.set_p1(^v, r.pc, 0)
     }
@@ -934,7 +934,7 @@ op_init: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: Run) -[DB]> Int Ne
 
 #Test("RowSets drain in order and probes see earlier batches") {
     ^v: conn.vdbe_new()
-    loop _ in 0..<4 -> v.mem.push(base.mem_null())
+    loop _ in 0..<4 { v.mem.push(base.mem_null()) }
     v.ops.push(test_op(opc.OP_ROW_SET_TEST, conn.P4.Int32(1)))
     v.ops.push(test_op(opc.OP_ROW_SET_TEST, conn.P4.Int32(2)))
     v.mem[2] = base.mem_int(7)
@@ -958,7 +958,7 @@ op_init: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: Run) -[DB]> Int Ne
 
 #Test("limits and counters count as vdbe.c counts them") {
     ^v: conn.vdbe_new()
-    loop _ in 0..<4 -> v.mem.push(base.mem_int(0))
+    loop _ in 0..<4 { v.mem.push(base.mem_int(0)) }
     v.ops.push(test_op(opc.OP_OFFSET_LIMIT, conn.P4.NotUsed))
     v.mem[1] = base.mem_int(10)
     v.mem[3] = base.mem_int(5)
@@ -1016,7 +1016,7 @@ op_init: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: Run) -[DB]> Int Ne
     ^db: conn.conn_new()
     ^v: conn.vdbe_new()
     v.n_mem = 3
-    loop _ in 0..<3 -> v.mem.push(base.mem_null())
+    loop _ in 0..<3 { v.mem.push(base.mem_null()) }
     v.mem[2] = base.mem_int(11)
     sub: conn.SubProgram{ops: [conn.VdbeOp]{test_op(opc.OP_PARAM, conn.P4.NotUsed), test_op(opc.OP_HALT, conn.P4.NotUsed)}, n_mem: 2, n_csr: 0, token: 5}
     v.programs.push(sub)

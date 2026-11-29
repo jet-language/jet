@@ -131,14 +131,14 @@ sema_app_is_node: fn(graph: SemaRegistrationGraph, ty: Type, module_identity: Mo
 sema_app_state: fn(graph: SemaRegistrationGraph, ty: Type, module_identity: ModuleID) -> SemaAppState? {
     row: sema_type_resolve_nominal_row(graph, ty, module_identity) ?? return None
     module_row: graph.modules[row.module_index]
-    if module_is_core(module_row.module_identity) -> return None
+    if module_is_core(module_row.module_identity) { return None }
     nominal: module_row.nominals[row.row]
     if nominal.kind != SemaRegistrationNominalKind.Struct || nominal.generic_params.len() != 0 {
         return None
     }
     ^found: SemaAppState{key: nominal.identity_key.copy(), name: nominal.symbol.name.copy(), fields: [String]{}, types: [Type]{}, query: [String]{}, module_identity: module_row.module_identity}
     loop field in nominal.fields {
-        if field.computed -> skip
+        if field.computed { skip }
         found.fields.push(field.symbol.name)
         found.types.push(field.ty)
     }
@@ -231,7 +231,7 @@ sema_call_app_screen: fn(receiver_value: TExpr, args: [CallArg], span: Span, exp
     }
     ^segments: [String]{}
     loop segment in path.split("/") {
-        if !segment.starts_with(":") -> skip
+        if !segment.starts_with(":") { skip }
         name: segment.removeprefix(":")
         problem: if {
             !found.fields.contains(name) -> "the path's `:{name}` names no field of `{found.name}`"
@@ -276,9 +276,9 @@ sema_call_app_screen: fn(receiver_value: TExpr, args: [CallArg], span: Span, exp
         check.diagnostics.push(sema_app_screen_error(path, "`{handler.name}` gives {sema_type_show_quoted(shown)}, which doesn't derive `Encode`, and a screen shows its view's result", positional[1].span))
         return rejected
     }
-    text: if node -> [Type]{} else -> [Type]{shown}
+    text: if node { [Type]{} } else { [Type]{shown} }
     opener: sema_app_screen_callback(sema_app_screen_opener(positional[1].expr, services.move(), states[0], text, found, graph, span), sema_app_mux_param_type(receiver_value, SEMA_APP_SCREEN, 4, span, ^check) ?? return rejected, span, ^check) ?? return rejected
-    query: loop field in found.query -> sema_app_text(field, span)
+    query: [loop field in found.query { sema_app_text(field, span) }]
     listed: sema_app_strings(query, span)
     queried: sema_check_expression(listed, Val(sema_app_mux_param_type(receiver_value, SEMA_APP_SCREEN, 2, span, ^check) ?? return rejected), ^check) ?? return rejected
     open: signed_in ?? Expr.Bool{value: false, span: span, id: AST_NODE_GENERATED}
@@ -416,11 +416,11 @@ sema_call_app_sitemap: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg]
     graph_name: "__jet_sitemap_graph_{span.start}"
     state_name: "__jet_sitemap_state_{span.start}"
     ^names: [Expr]{}
-    texts: loop field in found.fields -> {
+    texts: [loop field in found.fields {
         names.push(sema_app_text(field, span))
         read: Expr.Field{base: Expr.Ident{name: state_name, span: span, id: AST_NODE_GENERATED}, member: field, span: span, id: AST_NODE_GENERATED}
         Expr.MethodCall{receiver: Expr.Ident{name: graph_name, span: span, id: AST_NODE_GENERATED}, method: SEMA_APP_ADDRESS_TEXT, method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{sema_app_arg(read, AccessConvention.Read, span)}, id: AST_NODE_GENERATED}
-    }
+    }]
     params: [LambdaParam]{
         LambdaParam{name: graph_name, name_span: span, ty: None, ty_span: None, convention: AccessConvention.Read},
         LambdaParam{name: state_name, name_span: span, ty: Val(listed.copy()), ty_span: None, convention: AccessConvention.Read},
@@ -487,7 +487,7 @@ sema_call_app_head: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg], s
 
 // The element type of the list type `ty`; None when `ty` is no list.
 sema_app_list_element: fn(ty: Type) -> Type? Never! {
-    if ty == .List(element) -> return Val(element)
+    if ty == .List(element) { return Val(element) }
     None
 }
 
@@ -517,16 +517,16 @@ sema_app_screen_opener: fn(view: Expr, services: ^^[{ty: Type, key: String}?], s
     graph_name: "__jet_app_graph_{span.start}"
     fields_name: "__jet_app_fields_{span.start}"
     state_name: "__jet_app_state_{span.start}"
-    view_args: loop service in services.move() -> {
-        argument: if service != None -> sema_app_member_call(sema_app_ident(graph_name, span), "__remote", [Type]{service.ty}, [CallArg]{sema_app_arg(sema_app_text(service.key, span), AccessConvention.Read, span)}, span) else -> sema_app_ident(state_name, span)
+    view_args: [loop service in services.move() {
+        argument: if service != None { sema_app_member_call(sema_app_ident(graph_name, span), "__remote", [Type]{service.ty}, [CallArg]{sema_app_arg(sema_app_text(service.key, span), AccessConvention.Read, span)}, span) } else { sema_app_ident(state_name, span) }
         sema_app_arg(argument, AccessConvention.Read, span)
-    }
+    }]
     called: if {
         view == .Ident(name, name_span, _) -> Expr.Call{call: Call{name: name, name_span: name_span, type_args: [Type]{}, args: view_args}, id: AST_NODE_GENERATED}
         view == .Field(base, member, _, _) -> sema_app_member_call(base, member, [Type]{}, view_args, span)
         else -> Expr.CallValue{callee: view.copy(), args: view_args, span: span, id: AST_NODE_GENERATED}  // copy: the written argument keeps its expression
     }
-    shown: if text.len() == 0 -> called else -> sema_app_member_call(sema_app_ident(graph_name, span), "__view_node", text, [CallArg]{sema_app_arg(called, AccessConvention.Read, span)}, span)
+    shown: if text.len() == 0 { called } else { sema_app_member_call(sema_app_ident(graph_name, span), "__view_node", text, [CallArg]{sema_app_arg(called, AccessConvention.Read, span)}, span) }
     made: sema_app_state_made(sema_app_ident(graph_name, span), found, state_ty, fields_name, graph, span)
     none: Expr.Absent{span: span, id: AST_NODE_GENERATED}
     state: Expr.OrFallback{value: made, fallback: OrFallback.Return{value: Val(none), span: span}, is_option: true, span: span, id: AST_NODE_GENERATED}
@@ -659,7 +659,7 @@ sema_call_app_address: fn(member: String, alias: String, args: [CallArg], type_a
     // `notify` written without `to:` notifies this device.
     here: member == "notify" && sema_app_notify_here(args)
     // The parameters in order, the state last.
-    params: if here -> [String]{"title", "body", "open"} else if member == "notify" -> [String]{"to", "title", "body", "open"} else -> [String]{"view"}
+    params: if here { [String]{"title", "body", "open"} } else if member == "notify" { [String]{"to", "title", "body", "open"} } else { [String]{"view"} }
     shape: sema_app_address_shape(member, here)
     if args.len() != params.len() {
         check.diagnostics.push(sema_call_arity_diagnostic(member, params.len(), args.len(), false, span))
@@ -673,7 +673,7 @@ sema_call_app_address: fn(member: String, alias: String, args: [CallArg], type_a
             check.diagnostics.push(sema_error("E0104", argument.span, "`{alias}.{member}` can't spread its arguments", shape, "pass each argument"))
             return rejected
         }
-        slot: if argument.label == .Val(label) -> params.index_of(label.name) ?? -1 else -> sema_app_first_unpassed(params.len(), slots)
+        slot: if argument.label == .Val(label) { params.index_of(label.name) ?? -1 } else { sema_app_first_unpassed(params.len(), slots) }
         if slot < 0 || slots.contains(slot) {
             check.diagnostics.push(sema_error("E0104", argument.span, "this argument of `{alias}.{member}` names no parameter left to pass", shape, "pass each parameter once"))
             return rejected
@@ -684,7 +684,7 @@ sema_call_app_address: fn(member: String, alias: String, args: [CallArg], type_a
     sema_scope_enter(^check.scopes, ^check.state, "address:{span.start}")
     ^body: [TStmt]{}
     ^locals: [Expr?]{}
-    loop _ in params -> locals.push(None)
+    loop _ in params { locals.push(None) }
     ^view: Type?{None}
     ^view_span: span
     loop index in 0..<args.len() {
@@ -712,7 +712,7 @@ sema_call_app_address: fn(member: String, alias: String, args: [CallArg], type_a
             return rejected
         }
         if slot == state_slot {
-            if statement == .Let(_, _, init, _) -> view = Val(init.ty.copy())  // copy: the statement keeps its value's type
+            if statement == .Let(_, _, init, _) { view = Val(init.ty.copy()) }  // copy: the statement keeps its value's type
             view_span = expr_span(args[index].expr)
         }
         body.push(statement)
@@ -729,12 +729,12 @@ sema_call_app_address: fn(member: String, alias: String, args: [CallArg], type_a
     }
     opened: locals[state_slot] ?? panic("the state's argument was bound above")
     ^names: [Expr]{}
-    texts: loop field in found.fields.move() -> {
+    texts: [loop field in found.fields.move() {
         names.push(sema_app_text(field, view_span))
         read: Expr.Field{base: opened.copy(), member: field, span: view_span, id: AST_NODE_GENERATED}  // copy: each field reads the one bound state
         sema_app_graph_call(alias, SEMA_APP_ADDRESS_ARG, [Type]{}, [CallArg]{sema_live_arg(read, view_span)}, view_span)
-    }
-    taken: if member == "go" -> SEMA_APP_GO else -> SEMA_APP_URL_OF
+    }]
+    taken: if member == "go" { SEMA_APP_GO } else { SEMA_APP_URL_OF }
     address: sema_app_graph_call(alias, taken, [Type]{ty}, [CallArg]{sema_live_arg(sema_app_text(found.key, view_span), view_span), sema_live_arg(sema_app_strings(names, view_span), view_span), sema_live_arg(sema_app_strings(texts, view_span), view_span)}, view_span)
     lowered: if member == {
         "notify" -> sema_app_notify_call(alias, locals, address, here, span)
@@ -769,10 +769,10 @@ sema_app_address_shape: fn(member: String, here: Bool) -> String Never! {
 // Whether `notify` with `args` notifies this device: three arguments, none
 // of them labeled `to`.
 sema_app_notify_here: fn(args: [CallArg]) -> Bool Never! {
-    if args.len() != 3 -> return false
+    if args.len() != 3 { return false }
     loop argument in args {
         if argument.label == .Val(label) {
-            if label.name == "to" -> return false
+            if label.name == "to" { return false }
         }
     }
     true
@@ -809,7 +809,7 @@ sema_call_app_current: fn(alias: String, args: [CallArg], type_args: [Type], spa
 // The first of `count` parameters no slot of `slots` passes, or -1.
 sema_app_first_unpassed: fn(count: Int, slots: [Int]) -> Int Never! {
     loop slot in 0..<count {
-        if !slots.contains(slot) -> return slot
+        if !slots.contains(slot) { return slot }
     }
     -1
 }
@@ -824,7 +824,7 @@ sema_app_notify_call: fn(alias: String, locals: [Expr?], address: Expr, here: Bo
         sent.push(sema_live_arg(bound, span))
     }
     sent.push(sema_live_arg(address, span))
-    sema_app_graph_call(alias, if here -> SEMA_APP_NOTIFY_HERE else -> SEMA_APP_NOTIFY, [Type]{}, sent, span)
+    sema_app_graph_call(alias, if here { SEMA_APP_NOTIFY_HERE } else { SEMA_APP_NOTIFY }, [Type]{}, sent, span)
 }
 
 // `alias.App.member<type_args>(args)`: a member of the app graph's type,
@@ -877,7 +877,7 @@ sema_app_route_diagnostics: fn(graph: SemaRegistrationGraph, modules: [SemaGraph
     ^weights: [Int]{}
     ^work: 0
     loop module_index in 0..<modules.len() {
-        if module_is_core(modules[module_index].module_identity) -> skip
+        if module_is_core(modules[module_index].module_identity) { skip }
         loop function_index in 0..<modules[module_index].functions.len() {
             places.push(SemaAppCallerPlace{module_index: module_index, function_index: function_index})
             weight: 1 + modules[module_index].functions[function_index].tree.nodes.len()
@@ -886,7 +886,7 @@ sema_app_route_diagnostics: fn(graph: SemaRegistrationGraph, modules: [SemaGraph
         }
     }
     workers: compiler_threads_admit(threads, places.len(), work, SEMA_APP_ROUTE_NODES_PER_THREAD, 0, 0)
-    bounds: if workers <= 1 -> [Int]{0, places.len()} else -> compiler_threads_partition(weights, workers)
+    bounds: if workers <= 1 { [Int]{0, places.len()} } else { compiler_threads_partition(weights, workers) }
     scans: sema_app_route_scans(graph, modules, places, bounds, 0, takes, screen)
     // The states the screens open, by key; a key interned before is a state
     // a second screen opens. Id 0 is the empty name, so one name is none.
@@ -901,7 +901,7 @@ sema_app_route_diagnostics: fn(graph: SemaRegistrationGraph, modules: [SemaGraph
             }
         }
     }
-    if name_count(opened) == 1 -> return [Diagnostic]{}
+    if name_count(opened) == 1 { return [Diagnostic]{} }
     loop scan in scans {
         loop site in scan.addresses {
             if name_find(opened, site.key) == None {
@@ -923,7 +923,7 @@ sema_app_route_diagnostics: fn(graph: SemaRegistrationGraph, modules: [SemaGraph
 // its own, in part order.
 sema_app_route_scans: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], places: [SemaAppCallerPlace], bounds: [Int], at: Int, takes: [U32], screen: U32) -> [SemaAppRouteScan] Never! {
     ^done: [SemaAppRouteScan]{}
-    if at + 1 >= bounds.len() -> return done
+    if at + 1 >= bounds.len() { return done }
     from: bounds[at]
     to: bounds[at + 1]
     if at + 2 == bounds.len() {
@@ -934,7 +934,7 @@ sema_app_route_scans: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModule
         head: task sema_app_route_scan(graph, modules, places, from, to, takes, screen)
         rest: sema_app_route_scans(graph, modules, places, bounds, at + 1, takes, screen)
         done.push(compiler_threads_joined(head))
-        loop part in rest.move() -> done.push(part)
+        loop part in rest.move() { done.push(part) }
     }
     done
 }
@@ -948,11 +948,11 @@ sema_app_route_scan: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleR
         function: modules[place.module_index].functions[place.function_index]
         loop node in function.tree.nodes {
             callee: sema_app_caller_callee(graph, function, node.kind) ?? skip
-            if callee != screen && !takes.contains(callee) -> skip
+            if callee != screen && !takes.contains(callee) { skip }
             ty: sema_app_route_state_type(node.kind) ?? skip
             found: sema_app_state(graph, ty, modules[place.module_index].module_identity) ?? skip
             site: SemaAppRouteSite{key: found.key, name: found.name, span: node.span, module_index: place.module_index}
-            if callee == screen -> scan.screens.push(site) else -> scan.addresses.push(site)
+            if callee == screen { scan.screens.push(site) } else { scan.addresses.push(site) }
         }
     }
     scan
@@ -961,14 +961,14 @@ sema_app_route_scan: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleR
 // The state type a `__screen<V>` call or a call that takes its address
 // names: its one type argument.
 sema_app_route_state_type: fn(kind: NodeKind) -> Type? Never! {
-    if kind == .Call(_, type_args, _) -> return sema_app_route_one_type(type_args)
-    if kind == .MethodCall(_, _, type_args, _) -> return sema_app_route_one_type(type_args)
-    if kind == .StaticCall(_, _, _, type_args, _) -> return sema_app_route_one_type(type_args)
+    if kind == .Call(_, type_args, _) { return sema_app_route_one_type(type_args) }
+    if kind == .MethodCall(_, _, type_args, _) { return sema_app_route_one_type(type_args) }
+    if kind == .StaticCall(_, _, _, type_args, _) { return sema_app_route_one_type(type_args) }
     None
 }
 
 sema_app_route_one_type: fn(type_args: [Type]) -> Type? Never! {
-    if type_args.len() != 1 -> return None
+    if type_args.len() != 1 { return None }
     Val(type_args[0].copy())
 }
 
@@ -976,9 +976,9 @@ sema_app_route_one_type: fn(type_args: [Type]) -> Type? Never! {
 // `module_row`.
 sema_app_graph_member: fn(module_row: SemaRegistrationModule, name: String) -> U32? Never! {
     loop nominal in module_row.nominals {
-        if nominal.symbol.name != SEMA_APP_GRAPH -> skip
+        if nominal.symbol.name != SEMA_APP_GRAPH { skip }
         loop method in nominal.methods {
-            if method.declaration.name == name -> return Val(method.symbol.id.id)
+            if method.declaration.name == name { return Val(method.symbol.id.id) }
         }
     }
     None
@@ -1036,7 +1036,7 @@ sema_call_try_web_form: fn(module_name: String, member: String, alias: String, a
     }
     ^rules: [SemaCallRule]{}
     ^action_index: 1
-    if args.len() == 2 && args[0].label == .Val(label) && label.name == "action" -> action_index = 0
+    if args.len() == 2 && args[0].label == .Val(label) && label.name == "action" { action_index = 0 }
     model_index: 1 - action_index
     ^model: Type.Named{name: ""}
     graph: check.program.registration_graph
@@ -1044,10 +1044,10 @@ sema_call_try_web_form: fn(module_name: String, member: String, alias: String, a
         model = Type.Named{name: name}
         rules = sema_call_rules_of_type(graph, model, check.environment.module_row)
     }
-    if rules.len() == 0 -> return sema_call_http_web_form(args, type_args, span, expected, ^check)
+    if rules.len() == 0 { return sema_call_http_web_form(args, type_args, span, expected, ^check) }
     hearing: sema_call_rules_hear(rules, None, member, span, [CallArg]{args[action_index]}, [Type?]{}, [Type]{}, None, Val(model), None, args[model_index].span, None, "", check.scopes.current, ^check)
-    if hearing.rejected -> return SemaDirectSpecialCheck{handled: true, value: None}
-    if !hearing.staged -> return sema_call_http_web_form(args, type_args, span, expected, ^check)
+    if hearing.rejected { return SemaDirectSpecialCheck{handled: true, value: None} }
+    if !hearing.staged { return sema_call_http_web_form(args, type_args, span, expected, ^check) }
     ^held: [Diagnostic]{}
     sema_body_check_swap_diagnostics(^check, ^held)
     checked: sema_call_http_web_form(args, type_args, span, expected, ^check)
@@ -1064,18 +1064,18 @@ sema_call_http_web_form: fn(args: [CallArg], type_args: [Type], span: Span, expe
     }
     if args.len() != 2 {
         check.diagnostics.push(sema_call_arity_diagnostic("form", 2, args.len(), false, span))
-        loop argument in args -> ^_: sema_check_expression(argument.expr, None, ^check)
+        loop argument in args { ^_: sema_check_expression(argument.expr, None, ^check) }
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
     ^action_index: 1
-    if args[0].label == .Val(label) && label.name == "action" -> action_index = 0
-    if args[1].label == .Val(label) && label.name == "action" -> action_index = 1
-    model_index: if action_index == 0 -> 1 else -> 0
+    if args[0].label == .Val(label) && label.name == "action" { action_index = 0 }
+    if args[1].label == .Val(label) && label.name == "action" { action_index = 1 }
+    model_index: if action_index == 0 { 1 } else { 0 }
     model_name: if args[model_index].expr == {
         .Ident(name, _, _) -> name
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
             check.diagnostics.push(sema_error("E2474", args[model_index].span, "web.form needs a named model type", "the form field set is derived from one declared struct, so a runtime value cannot provide its schema", "pass the struct name as the first argument: `web.form(Checkout, action: submit)`"))
-            loop argument in args -> ^_: sema_check_expression(argument.expr, None, ^check)
+            loop argument in args { ^_: sema_check_expression(argument.expr, None, ^check) }
             return SemaDirectSpecialCheck{handled: true, value: None}
         }
     }
@@ -1114,7 +1114,7 @@ sema_call_http_web_form: fn(args: [CallArg], type_args: [Type], span: Span, expe
     ^descriptor_values: [TExpr]{}
     ^valid: true
     loop field in definition.fields {
-        if field.computed != None -> skip
+        if field.computed != None { skip }
         ^value_variant: ""
         ^control_variant: ""
         field_type: sema_type_resolve_declared(graph, field.ty, model_module_identity)
@@ -1148,7 +1148,7 @@ sema_call_http_web_form: fn(args: [CallArg], type_args: [Type], span: Span, expe
         }
         descriptor_values.push(descriptor_value)
     }
-    if !valid -> return SemaDirectSpecialCheck{handled: true, value: None}
+    if !valid { return SemaDirectSpecialCheck{handled: true, value: None} }
 
     input_values: [TExpr]{sema_call_http_core_string(model_name, span), sema_tree_node(Type.List{element: Type.Named{name: "WebFormFieldSpec"}}, TExprKind.ListLit{values: descriptor_values}, span)}
     input_call: sema_call_core_source_declared("core.web.forms", "input", [Type]{}, input_values, span, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}

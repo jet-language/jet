@@ -55,8 +55,8 @@ SemaLinkPlan: struct {
 // thread-safe sharing, and whether a dynamic exclusivity check is required.
 // `shared_pin`: `None` (auto), `Val(true)` (`#Shared`), `Val(false)` (`#Local`).
 sema_link_classify: fn(is_place: Bool, escapes: Bool, crosses_task: Bool, shared_pin: Bool?, static_exclusive: Bool, span: Span, diagnostics: ^[Diagnostic]) -> SemaLinkPlan {
-    lifetime: if !is_place || escapes -> SemaLinkLifetime.Kept else -> SemaLinkLifetime.Brief
-    sharing: if shared_pin == Val(true) || (shared_pin == None && crosses_task) -> SemaLinkSharing.Shared else -> SemaLinkSharing.Local
+    lifetime: if !is_place || escapes { SemaLinkLifetime.Kept } else { SemaLinkLifetime.Brief }
+    sharing: if shared_pin == Val(true) || (shared_pin == None && crosses_task) { SemaLinkSharing.Shared } else { SemaLinkSharing.Local }
     if shared_pin == Val(false) && crosses_task {
         diagnostics.push(sema_error("E0205", span, "a `#Local` live link cannot cross a task boundary", "`#Local` pins a link to single-thread non-atomic storage", "mark the type `#Shared` or remove `#Local` so the link uses thread-safe storage"))
     }
@@ -85,7 +85,7 @@ sema_link_expr_is_place: fn(operand: Expr) -> Bool Never! {
 // that move on growth. Brief checker-bounded links into `[T]` stay allowed as
 // views that pause growth until their last use.
 sema_link_check_container_item: fn(operand: Expr, container_ty: Type, escapes: Bool, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
-    if !escapes -> return true
+    if !escapes { return true }
     if operand == .Index(_, _, _, _, _) {
         if container_ty == {
             .List(elem) -> {
@@ -125,9 +125,9 @@ sema_link_check_write_access: fn(target_base: Expr, check: ^SemaBodyCheck, span:
     root_name: sema_link_root_ident(target_base) ?? return true
     binding_index: sema_scope_resolve_index(check.scopes, root_name) ?? return true
     binding: check.scopes.bindings[binding_index]
-    if binding.mutable || binding.access == AccessConvention.Write -> return true
+    if binding.mutable || binding.access == AccessConvention.Write { return true }
     why: "read access is transitive across `@T` links, so an immutable binding or unmarked parameter cannot mutate targets reached through it"
-    fix: if binding.symbol.kind == SymbolKind.Parameter -> "mark the parameter writable: `{root_name}: ^{type_name(binding.symbol.ty ?? Type.Named{name: "T"})}`" else -> "mark `{root_name}` with `^` to allow writes through this link"
+    fix: if binding.symbol.kind == SymbolKind.Parameter { "mark the parameter writable: `{root_name}: ^{type_name(binding.symbol.ty ?? Type.Named{name: "T"})}`" } else { "mark `{root_name}` with `^` to allow writes through this link" }
     check.diagnostics.push(sema_error("E0205", span, "cannot write through read-only live link `{root_name}`", why, fix))
     false
 }
@@ -146,7 +146,7 @@ sema_link_static_call: fn(result_ty: Type, op: String, inner_ty: Type, args: [TC
 sema_link_check_creation: fn(call: Call, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
     operand: call.args[0].expr
     span: Span{start: call.name_span.start, end: expr_span(operand).end}
-    inner_expected: if expected == .Val(exp) -> foundation_link_inner(exp) else -> None
+    inner_expected: if expected == .Val(exp) { foundation_link_inner(exp) } else { None }
     checked: sema_check_expression(operand, inner_expected, ^check) ?? return None
     is_place: sema_link_expr_is_place(operand)
     link_ty: foundation_link_type(checked.ty)
@@ -298,7 +298,7 @@ bad_write_method: fn(p: @Player) {
     checked_bad: check_program(parsed_bad.program, "test", "test.jet", [SemaSourceSegment]{})
     ^e0205: 0
     loop diag in checked_bad.diagnostics {
-        if diag.code == "E0205" -> e0205 += 1
+        if diag.code == "E0205" { e0205 += 1 }
     }
     assert_eq(e0205, 3)
 }

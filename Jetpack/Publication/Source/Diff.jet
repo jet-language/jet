@@ -40,7 +40,7 @@ publication_api_baseline: fn(entries: [PublicationIndexEntry], version: Publicat
     ^best_version: publication_ver(0, 0, 0)
     loop entry in entries {
         published: publication_parse_semver(entry.version) ?? skip
-        if publication_precedence(published, version) != Ordering.Less -> skip
+        if publication_precedence(published, version) != Ordering.Less { skip }
         if best != None && publication_precedence(published, best_version) != Ordering.Greater {
             skip
         }
@@ -54,7 +54,7 @@ publication_api_baseline: fn(entries: [PublicationIndexEntry], version: Publicat
 // Duplicate legacy names therefore retain signature-multiset semantics.
 publication_diff_public_api: fn(old: [PublicAPIItem], new: [PublicAPIItem]) -> [PublicationBreakingChange] Never! {
     ^changes: [PublicationBreakingChange]{}
-    ^matched: (loop _ in new -> false)
+    ^matched: ([loop _ in new { false }])
     loop old_item in old {
         ^exact: -1
         loop index in 0..<new.len() {
@@ -99,7 +99,7 @@ publication_diff_public_api: fn(old: [PublicAPIItem], new: [PublicAPIItem]) -> [
     }
     loop index in 0..<new.len() {
         item: new[index]
-        if matched[index] || !publication_api_addition_breaks(old, new, item) -> skip
+        if matched[index] || !publication_api_addition_breaks(old, new, item) { skip }
         changes.push(
             PublicationBreakingChange{
                 description: "public {item.kind} `{item.name}` was added to an existing type\n   | (absent)\n   | {item.signature}",
@@ -152,23 +152,23 @@ PublicationAPIEffects: struct {
 // `f: fn(x: Int) -[IO, Net]> Int = _` as `f: fn(x: Int) Int = _` and [IO, Net].
 publication_api_effects: fn(signature: String) -> PublicationAPIEffects? Never! {
     parts: signature.split(" -[").to_list()
-    if parts.len() < 2 -> return None
+    if parts.len() < 2 { return None }
     tail: parts[parts.len() - 1].split_once("]>") ?? return None
-    head: (loop index in 0..<(parts.len() - 1) -> parts[index].copy()).join(" -[")
-    effects: if tail.before == "" -> [String]{} else -> (loop name in tail.before.split(", ") -> name.copy())
+    head: ([loop index in 0..<(parts.len() - 1) { parts[index].copy() }]).join(" -[")
+    effects: if tail.before == "" { [String]{} } else { ([loop name in tail.before.split(", ") { name.copy() }]) }
     Val(PublicationAPIEffects{rest: "{head}{tail.after}", effects: effects})
 }
 
 // A fn whose effect row only lost effects still runs in every caller's
 // context; a widened row (or a newly maximal `*` one) does not.
 publication_api_effects_narrowed: fn(old: PublicAPIItem, new: PublicAPIItem) -> Bool Never! {
-    if old.kind != "fn" -> return false
+    if old.kind != "fn" { return false }
     before: publication_api_effects(old.signature) ?? return false
     after: publication_api_effects(new.signature) ?? return false
-    if before.rest != after.rest -> return false
-    if before.effects.contains("*") -> return true
+    if before.rest != after.rest { return false }
+    if before.effects.contains("*") { return true }
     loop name in after.effects {
-        if !before.effects.contains(name) -> return false
+        if !before.effects.contains(name) { return false }
     }
     true
 }
@@ -184,9 +184,9 @@ publication_api_cap: fn(signature: String) -> PublicationAPICap? Never! {
     parts: signature.split_once(" #FX(") ?? return None
     inner: parts.after.removesuffix(")")
     ^cap: PublicationAPICap{allowed: [String]{}, denied: [String]{}}
-    if inner == "" -> return Val(cap)
+    if inner == "" { return Val(cap) }
     loop name in inner.split(", ") {
-        if name.starts_with("!") -> cap.denied.push(name.removeprefix("!")) else if name != "Panic" && !name.starts_with("Panic.") {
+        if name.starts_with("!") { cap.denied.push(name.removeprefix("!")) } else if name != "Panic" && !name.starts_with("Panic.") {
             cap.allowed.push(name.copy())
         }
     }
@@ -198,16 +198,16 @@ publication_api_cap: fn(signature: String) -> PublicationAPICap? Never! {
 // bounds nothing: giving it effects narrows the cap, and emptying a ceiling
 // widens it.
 publication_api_cap_narrowed: fn(old: PublicAPIItem, new: PublicAPIItem) -> Bool Never! {
-    if old.kind != "cap" || new.kind != "cap" -> return false
+    if old.kind != "cap" || new.kind != "cap" { return false }
     before: publication_api_cap(old.signature) ?? return false
     after: publication_api_cap(new.signature) ?? return false
     loop name in before.denied {
-        if !after.denied.contains(name) -> return false
+        if !after.denied.contains(name) { return false }
     }
-    if before.allowed.len() == 0 -> return true
-    if after.allowed.len() == 0 -> return false
+    if before.allowed.len() == 0 { return true }
+    if after.allowed.len() == 0 { return false }
     loop name in after.allowed {
-        if !before.allowed.contains(name) -> return false
+        if !before.allowed.contains(name) { return false }
     }
     true
 }
@@ -221,7 +221,7 @@ publication_e2601: fn(version: String, bump_kind: PublicationBumpKind, change: P
     // split('.').next() is always present, including the empty version.
     // Core find is a byte offset while slice is character-indexed, so take the
     // text prefix directly; mixing them corrupts non-ASCII text before the dot.
-    major: if version.split_once(".") == .Val(parts) -> parts.before else -> version
+    major: if version.split_once(".") == .Val(parts) { parts.before } else { version }
     diagnostic_from_registry(
         "E2601",
         None,
@@ -262,7 +262,7 @@ PublicationPrePublishGate: struct {
     }
 
     semver_errors: fn(self) -> [Diagnostic] Never! {
-        if self.bump_kind == .Major -> return [Diagnostic]{}
-        loop change in self.breaking -> publication_e2601(self.version, self.bump_kind, change, self.next_major)
+        if self.bump_kind == .Major { return [Diagnostic]{} }
+        [loop change in self.breaking { publication_e2601(self.version, self.bump_kind, change, self.next_major) }]
     }
 }

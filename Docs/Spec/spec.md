@@ -442,10 +442,11 @@ vocabulary](vocabulary.md).
   leading `.`, binary operator, or logical operator continues the expression
   (S6-R). A `;` is that line break written on one line (D-SEMI-LINE1): it
   stands only where a line break would end the statement (E0447 elsewhere),
-  not right after a one-line arm with code after it (E0448), and not inside a
-  member list, an argument list, a type, a loop header or an interpolation
-  hole (E0373); `jet fmt` writes the line break. The lexer recovers from bad
-  characters and reports every lexical error found in one run.
+  not right after a retired `->` body (E0450) with code after it (E0448),
+  and not inside a member list, an argument list, a type, a loop header or an
+  interpolation hole (E0373); `jet fmt` writes the line break. The lexer
+  recovers from bad characters and reports every lexical error found in one
+  run.
 
 ## Core grammar
 
@@ -822,11 +823,15 @@ arm table: `if subject == { … }` names a subject, while `if { … }` uses the
 implicit subject for guard arms. A head can be a value, a structural pattern,
 or any `Bool` expression; unrelated head forms may coexist. The first match or
 true guard wins. Chained `else if` remains legal, but an arm table is the
-preferred teaching form. `->` introduces a one-statement arm or value; braces
-hold multiple statements and make a scope. Arm tables can yield `()`; value
+preferred teaching form. Inside an arm table, `->` introduces a one-statement
+arm or value; braces hold multiple statements and make a scope. Every other
+`if`, `else` and `loop` body sits in braces, on one line or many:
+`if ready { start() } else { wait() }`. A head followed by `->` and a body is
+E0450, whose fix writes the braces. Arm tables can yield `()`; value
 branches over an open subject require `else`, a closed subject's table names
 every case instead (E0641), and all arm results unify (D-IF1, D-IF2, D-IF3,
-D-IFGUARD1=A, D-IFDIST1=A).
+D-IFGUARD1=A, D-IFDIST1=A). A value `if` gives one braced value per branch,
+`size: if n > 9 { "big" } else { "small" }`, and needs its `else` (E0003).
 
 `if subject == { head -> body }` compares a bare value head with the subject.
 A range head `lo..hi` tests inclusive membership. The subject and both bounds
@@ -935,8 +940,8 @@ cases is not promised (D-ALT-CASES1=A).
 forms:
 
 ```jet
-loop value in source, stride if keep(value) -> value
-loop (key, value) in source -> key
+[loop value in source, stride if keep(value) { value }]
+[loop (key, value) in source { key }]
 loop ^i: init, i < limit {
     print(i)
     i += 1
@@ -955,22 +960,24 @@ that name would hold the index; the fix is the brace head. `loop {` followed
 by a body stays the infinite loop: only an `in` after the matching `}` makes
 the braces a head.
 
-A source loop may use `-> expression` or a braced value body. Each accepted
-iteration yields one non-unit value. The eager result is a `List` in iteration
-order; a guard or `skip` omits an item. Multiple source clauses produce one flat
-list. An explicitly nested collecting loop preserves nesting. A bare loop stays
-a `List` whatever type is expected; a typed set or map head holding one loop in
-place of its items builds that collection, a map loop yielding `key: value`
-with a later key replacing an earlier one, and items beside the loop are E0445
-(D-COMPREHEND1). Lazy work uses iterator adapters. In statement position,
-a finite source, infinite, condition-only, or mutable-state loop may use
-`-> statement`; its value is discarded. A discarded non-unit value earns the
-registered lint. Bind a collecting loop with `:`, or use a write handle for an
-in-place update. A value loop returns a final value only through `break value`
-or `break(name, value)`; all exits unify. A collecting loop returns its partial
+A collecting loop sits in the collection it fills: `[loop x in xs { x * 2 }]`
+is the list of each body's value. Each accepted iteration yields one non-unit
+value, the last line of the braced body. The eager result is a `List` in
+iteration order; a guard or `skip` omits an item. Multiple source clauses
+produce one flat list. An explicitly nested collecting loop preserves nesting.
+A typed head holding one loop in place of its items builds that collection:
+`Set<String>{loop w in words { w }}` a set, and
+`[String: Int]{loop w in words { w: w.len() }}` a map, whose body ends in a
+`key: value` entry (E0073 when it ends in none), a later key replacing an
+earlier one. Items beside the loop are E0445 (D-COMPREHEND1). Lazy work uses
+iterator adapters. Any other loop is a statement, and its body's value is
+discarded; a discarded non-unit value earns the registered lint. Bind a
+collecting loop with `:`, or use a write handle for an in-place update. A
+value loop returns a final value only through `break value` or
+`break(name, value)`; all exits unify. A collecting loop returns its partial
 list and rejects payload breaks (D-COMPREHENSION1).
-A collecting expression needs a finite source or explicit-state exhaustion
-edge; bare infinite and condition-only headers are rejected with E0072.
+A collecting loop needs a finite source or explicit-state exhaustion edge;
+bare infinite and condition-only headers are rejected with E0072.
 
 `break` and `skip` are legal only inside loops (E0115). A loop may have an
 ordinary-name label, `outer: loop … { … }`; `break(outer)`,
@@ -1491,7 +1498,7 @@ return skips must be total: total statements, `if`s over total code, counted
 loops `for i in a..<b` with total bounds, and returns of total values. There
 `xs[i]` is total when `i` counts a loop to `xs.len()`. It is also total when
 `i` counts a loop to `ys.len()` and both lists are read parameters that an
-earlier `if xs.len() != ys.len() -> return …` proved the same length. If the
+earlier `if xs.len() != ys.len() { return … }` proved the same length. If the
 skipped code is not total (it calls, can stop, writes memory or loops on its
 own), the early return stays E0737. So does an early `break` or `continue`.
 
@@ -1880,14 +1887,14 @@ and `clear` on a fixed-size list are **E0964**. A literal index outside
 interval may index without a runtime bounds check when `lo >= 0` and `hi < N`
 (D-TYPE2-REFINE1).
 An immutable integer name whose interval is known keeps, after a guard of the
-form `if i >= N -> return` (also `>`, `<`, `<=`, the mirrored forms and
+form `if i >= N { return }` (also `>`, `<`, `<=`, the mirrored forms and
 `a || b`, with an integer literal or a fixed-size list's `.len()` as the
 bound, and any exit: `return`, `break`, `skip`, a diverging call), only the
 part of its interval that the guard lets through, for the rest of the block:
 
 ```jet
 channel: Int{byte}
-if channel >= channels.len() -> return Err("bad channel")
+if channel >= channels.len() { return Err("bad channel") }
 channels[channel] += U64{1}
 ```
 Finally, `[T#N]` widens to `[T]`; the length fact is erased at that coercion.
@@ -2252,7 +2259,7 @@ when the one that first converted into this `Err` was a `T`, and `None` when
 it was another type, when the `Err` was written directly (`Err("text")`), or
 when the `Err` is a compile-time constant. Copies of an `Err` share the kept
 value, and each `Err` of a cause chain keeps its own:
-`if err.cause == .Val(inner) -> inner.as<T>()`.
+`if err.cause == .Val(inner) { inner.as<T>() }`.
 
 A failure whose error type is a member of the enclosing error union widens
 into that union without a declared conversion. So does a failure whose error
@@ -2423,7 +2430,7 @@ statement that calls a pure function and ignores a non-Unit result does
 nothing: the call is pure when its solved effect row is empty, it cannot
 fail, and it passes nothing with `^`. Calls with effects or `^` arguments may
 still drop their result, and an arrow loop body that is a Unit statement
-(`loop n in xs -> sum += n`) loses nothing. The last line of a named function
+(`loop n in xs { sum += n }`) loses nothing. The last line of a named function
 with no written return type is the other case: the function returns nothing,
 so a non-Unit value there is lost, and the fix is the missing `-> T` or
 `.drop("reason")`. Lambdas passed where a function type is expected are
@@ -3068,7 +3075,7 @@ one pass when the path enters the cycle at an unmarked function.
 ```jet
 #MaxDepth(64)
 descend: fn(level: Int) -[!Mem.Stack(above: 65536)]> Int {
-    if level == 0 -> return 0
+    if level == 0 { return 0 }
     descend(level - 1) + 1
 }
 ```
@@ -4474,8 +4481,8 @@ file.
 ```jet
 math: module {
     clamp: fn(value: Int, low: Int, high: Int) -> Int {
-        if value < low -> return low
-        if value > high -> return high
+        if value < low { return low }
+        if value > high { return high }
         value
     }
 }
@@ -5460,9 +5467,26 @@ outside 1 byte to 8 GiB is **E0112**, and a web target refuses any task group
 thread or stack of its own. Both
 arguments may be given, in either order, at most once each
 (D-THREAD-STACK1=A). The group owns and joins every child created in its
-body. A cancel of the task that opened a group reaches the group's unfinished
-children (see the cancellation rules above); the closing brace waits for all
-of them, and then the task unwinds as `Canceled`. A `Group`
+body, and its closing brace waits for all of them however the body is left.
+How the group reads its own block exit decides whether it cancels them
+first: a failure leaving the block (a `return Err(…)` or a `!` propagation
+on the function's `E!` rail) or a stop unwinding it (panic, trap, exit,
+deadline, or a cancel of the opener outside `#Shield`) cancels the
+unfinished children, joins them, and then continues the failure or the
+stop; a fallthrough, `return`, `break` or `skip` waits for them without
+canceling. A failure caught inside the block (`!!`) and an absent Optional
+leave the block ok, a labelled `break` across several groups leaves each
+of them ok, and a group inside `#Transact` left by `return` waits. A
+failure crossing nested groups cancels the inner group's children first,
+then the outer group's. A cancel of the task that opened a group reaches
+the group's unfinished children (see the cancellation rules above); the
+closing brace waits for all of them, and then the task unwinds as
+`Canceled`. A group opened inside `#Shield` is not reached by its opener's
+cancel, so it waits. `g.cancel()` cancels every unfinished child of the
+named group `g` now, those a helper spawned through a `Group` parameter
+too; a child spawned into `g` afterwards starts canceled, and the closing
+brace still joins them all. `cancel` is a group's one method: any other is
+**E0102**. A `Group`
 may be passed directly as a free-function or method parameter:
 
 ```jet
@@ -6539,7 +6563,7 @@ are the shapes `jet check` reports as L0513 and L0530.
 It also writes a body that ends in a two-way `if`/`else`, one of whose
 branches is a single statement that leaves the function (`return`,
 `panic(…)`), as that statement's guard clause followed by the other
-branch's statements: `if !ok -> return err`, then the work. A nested chain
+branch's statements: `if !ok { return err }`, then the work. A nested chain
 unwinds one guard at a time. A body is left as written when the work would
 bind a name the body already holds or holds a `defer`, or when a comment
 sits in the part that moves.
@@ -6794,7 +6818,7 @@ test: fn(t: Test) -> Int {
 
 perf_rows: fn(rows: TestRows) {
     size: built_size("hello")
-    if size <= 24_000 -> rows.pass("size hello") else -> rows.fail("size hello", "{size} B > 24000 B")
+    if size <= 24_000 { rows.pass("size hello") } else { rows.fail("size hello", "{size} B > 24000 B") }
 }
 ```
 
@@ -7092,7 +7116,7 @@ otherwise); the branch then holds a
 copy of each name from the side that matched, and the right side does not
 see the left side's names. `!p` binds nothing in its own branch: its names
 hold in its `else`, as if the test were `p` with the two branches exchanged
-(`if !(x == .Val(v)) -> 0 else -> v + 1`). A guard
+(`if !(x == .Val(v)) { 0 } else { v + 1 }`). A guard
 `if !(x == .Val(v)) { … }` with no `else` whose body always leaves
 (`return`, `break`, `skip`, `panic`) binds `v` for the rest of the block,
 exactly as `x == .Val(v) ?? { … }` does. Examples:

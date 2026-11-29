@@ -91,7 +91,7 @@ process_execution_wake_reader: fn(child: I64) {
     }
     sync_mutex_lock(child)
     worker: fd_word(child, I64{32}) != I64{0}
-    last: fd_word(child, I64{8}) == (if worker -> I64{2} else -> I64{1})
+    last: fd_word(child, I64{8}) == (if worker { I64{2} } else { I64{1} })
     detached: fd_word(fd_word(child, I64{24}), PROCESS_SPEC_DETACHED) & I64{255} != I64{0}
     unfinished: sync_load(wrapping(child + I64{40})) == I64{0}
     sync_mutex_unlock(child)
@@ -99,7 +99,7 @@ process_execution_wake_reader: fn(child: I64) {
     // receipt under that lock before releasing its independent reference.
     if (last && !detached && unfinished) {
         process_execution_stop(child)
-        if worker -> process_execution_await_cleanup(child) else {
+        if worker { process_execution_await_cleanup(child) } else {
             process_execution_reap_stopped(child)
         }
     }
@@ -154,7 +154,7 @@ process_execution_capture: fn(child: I64, native: I64, stream: I64, scratch: I64
         if (count == I64{-4}) { skip }
         if (count == I64{-11}) { return false }
         if (count < I64{0} && !(offset == I64{56} && count == I64{-5})) {
-            process_execution_first_error(child, HOST_IO_OP_READ, if (stream == I64{1}) -> rt_static_text("process stdout") else -> rt_static_text("process stderr"), host_errno_cause(-count))
+            process_execution_first_error(child, HOST_IO_OP_READ, if (stream == I64{1}) { rt_static_text("process stdout") } else { rt_static_text("process stderr") }, host_errno_cause(-count))
             process_execution_stop(child)
         }
         // A terminal master reads EIO once the child closes its last slave
@@ -175,14 +175,14 @@ process_execution_capture: fn(child: I64, native: I64, stream: I64, scratch: I64
         if (limit != I64{0}) {
             maximum: fd_word(limit, I64{0})
             remaining: maximum - fd_word(child, I64{96})
-            if (kept > remaining) { kept = if (remaining < I64{0}) -> I64{0} else -> remaining }
+            if (kept > remaining) { kept = if (remaining < I64{0}) { I64{0} } else { remaining } }
             if (kept != count) {
                 fd_put(child, I64{112}, I64{1})
                 process_execution_stop(child)
             }
         }
         sync_mutex_lock(child)
-        rt_text_append(fd_word(child, if (stream == I64{1}) -> I64{80} else -> I64{88}), scratch, kept)
+        rt_text_append(fd_word(child, if (stream == I64{1}) { I64{80} } else { I64{88} }), scratch, kept)
         fd_put(child, I64{96}, fd_word(child, I64{96}) + kept)
         sync_mutex_unlock(child)
         process_execution_wake_reader(child)
@@ -199,9 +199,9 @@ process_execution_capture: fn(child: I64, native: I64, stream: I64, scratch: I64
         number: fd_word(native, spawn_stream_offset(native, stream))
         if (number >= I64{0}) {
             flags: host_call(I64{72}, number, I64{3}, I64{0})
-            result: if (flags < I64{0}) -> flags else -> host_call(I64{72}, number, I64{4}, flags | I64{2048})
+            result: if (flags < I64{0}) { flags } else { host_call(I64{72}, number, I64{4}, flags | I64{2048}) }
             if (result < I64{0}) {
-                process_execution_first_error(child, HOST_IO_OP_READ, if (stream == I64{1}) -> rt_static_text("process stdout") else -> rt_static_text("process stderr"), host_errno_cause(-result))
+                process_execution_first_error(child, HOST_IO_OP_READ, if (stream == I64{1}) { rt_static_text("process stdout") } else { rt_static_text("process stderr") }, host_errno_cause(-result))
                 process_execution_stop(child)
                 // Do not enter a blocking read after nonblocking setup failed.
                 sync_mutex_lock(native)
@@ -222,8 +222,8 @@ process_execution_capture: fn(child: I64, native: I64, stream: I64, scratch: I64
     ^status: I64{0}
     ^resource_limit: I64{-1}
     loop {
-        if !output_done -> output_done = process_execution_capture(child, native, I64{1}, scratch)
-        if !errors_done -> errors_done = process_execution_capture(child, native, I64{2}, scratch)
+        if !output_done { output_done = process_execution_capture(child, native, I64{1}, scratch) }
+        if !errors_done { errors_done = process_execution_capture(child, native, I64{2}, scratch) }
         if !exited {
             if (resource_limit < I64{0}) {
                 resource_limit = process_execution_live_limit(child, scratch)
@@ -317,7 +317,7 @@ process_execution_idle: fn(child: I64, native: I64, pidfd: I64, exited: Bool, ou
     }
     ^stream: I64{1}
     loop stream <= (I64{2}) {
-        done: if (stream == I64{1}) -> output_done else -> errors_done
+        done: if (stream == I64{1}) { output_done } else { errors_done }
         number: fd_word(native, spawn_stream_offset(native, stream))
         if (!done && number >= I64{0}) {
             fd_put(fds, count * I64{8}, number | I64{4294967296})
@@ -327,7 +327,7 @@ process_execution_idle: fn(child: I64, native: I64, pidfd: I64, exited: Bool, ou
     }
     spec: fd_word(child, I64{24})
     periodic: !exited && (pidfd < I64{0} || fd_word(spec, PROCESS_SPEC_TIMEOUT) != I64{0} || fd_word(spec, PROCESS_SPEC_MEMORY_LIMIT) != I64{0} || fd_word(spec, PROCESS_SPEC_OPEN_FILE_LIMIT) != I64{0})
-    ^_: host_call(I64{7}, fds, count, if periodic -> I64{1} else -> I64{50})
+    ^_: host_call(I64{7}, fds, count, if periodic { I64{1} } else { I64{50} })
 }
 
 process_execution_wait: fn(child: I64, ok: I64, failure: I64) -> I64 {
@@ -336,7 +336,7 @@ process_execution_wait: fn(child: I64, ok: I64, failure: I64) -> I64 {
         return compiler_fs_error(HOST_IO_KIND_CLOSED, HOST_IO_OP_CLOSE, rt_static_text("process"), I64{0}, jet_rt_string_clone(rt_static_text("process child wait result is unavailable")), failure)
     }
     process_execution_flags_add(child, I64{4})
-    if !process_execution_collect_start(child, failure) -> return I64{0}
+    if !process_execution_collect_start(child, failure) { return I64{0} }
     // Wait drops the public readers before joining the collector: a stream
     // read after an explicit wait is at EOF.
     park: sync_park_new()
@@ -355,7 +355,7 @@ process_execution_wait: fn(child: I64, ok: I64, failure: I64) -> I64 {
         lent = true
     }
     sync_mutex_unlock(child)
-    timeout: if lent -> I64{-1} else -> I64{10000000}
+    timeout: if lent { I64{-1} } else { I64{10000000} }
     loop sync_load(wrapping(child + I64{40})) == (I64{0}) {
         if (scheduler_yield(rt_static_text("process wait"), park, timeout) != I64{0}) {
             process_execution_park_return(child, I64{64}, park)
@@ -384,9 +384,9 @@ process_execution_wait: fn(child: I64, ok: I64, failure: I64) -> I64 {
 process_execution_park_return: fn(child: I64, slot: I64, park: I64) {
     sync_mutex_lock(child)
     lent: fd_word(child, slot) == park
-    if lent -> fd_put(child, slot, I64{0})
+    if lent { fd_put(child, slot, I64{0}) }
     sync_mutex_unlock(child)
-    if lent -> sync_park_drop(park)
+    if lent { sync_park_drop(park) }
     sync_park_drop(park)
 }
 
@@ -404,7 +404,7 @@ process_execution_park_return: fn(child: I64, slot: I64, park: I64) {
         return process_execution_error(fd_word(child, I64{24}), HOST_IO_OP_CLOSE, host_errno_cause(code), failure)
     }
     // `ok` lends exactly the C ABI Bool byte.
-    rt_text_put(ok, if (result > I64{0}) -> I64{1} else -> I64{0})
+    rt_text_put(ok, if (result > I64{0}) { I64{1} } else { I64{0} })
     I64{1}
 }
 
@@ -501,7 +501,7 @@ process_stdin_failure: fn(errno: I64, failure: I64) -> I64 {
 }
 
 process_execution_pipe: fn(child: I64, stream: I64) -> I64 {
-    slot: if (stream == I64{1}) -> PROCESS_EXECUTION_STDOUT else -> PROCESS_EXECUTION_STDERR
+    slot: if (stream == I64{1}) { PROCESS_EXECUTION_STDOUT } else { PROCESS_EXECUTION_STDERR }
     sync_mutex_lock(child)
     if (fd_word(child, slot) == I64{0}) { fd_put(child, slot, pipe_shared(child, stream)) }
     pipe: fd_word(child, slot)
@@ -523,8 +523,8 @@ process_execution_stream_bytes: fn(child: I64, stream: I64, maximum: I64, line: 
     fd_put(data_out, I64{0}, I64{0})
     fd_put(len_out, I64{0}, I64{0})
     native: process_execution_native(child)
-    capture: if (stream == I64{1}) -> I64{80} else -> I64{88}
-    consumed: if (stream == I64{1}) -> I64{144} else -> I64{152}
+    capture: if (stream == I64{1}) { I64{80} } else { I64{88} }
+    consumed: if (stream == I64{1}) { I64{144} } else { I64{152} }
     ^park: I64{0}
     loop {
         // Read before the capture: the collector appends a stream's last
@@ -616,7 +616,7 @@ process_stdin_write_bytes: fn(stdin: I64, data_value: I64, length: I64, error_va
     if (packed < I64{0}) { return process_stdin_failure(-packed, failure) }
     native: packed & I64{4294967295}
     ^written: host_call(I64{1}, native, data_value, length)
-    loop written == (I64{-4}) -> written = host_call(I64{1}, native, data_value, length)
+    loop written == (I64{-4}) { written = host_call(I64{1}, native, data_value, length) }
     spawn_close(native)
     if (written < I64{0}) { return process_stdin_failure(-written, failure) }
     rt_text_store(ok, jet_int_owned_from_i64(written))

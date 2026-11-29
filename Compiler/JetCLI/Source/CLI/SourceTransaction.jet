@@ -29,18 +29,18 @@ JetCLITransactionRecord: struct {
     parent: JetCLIRootedDirectory?,
 
     stat: fn(self, project: JetCLIRootedDirectory, name: String) -[FS]> cli_files.Stat JetCLIReadError! {
-        if self.parent == .Val(parent) -> return parent.transaction_stat(name)!
+        if self.parent == .Val(parent) { return parent.transaction_stat(name)! }
         project.transaction_stat(name)!
     }
 
     read: fn(self, project: JetCLIRootedDirectory) -[FS, Time.Wait]> [U8] JetCLIReadError! {
-        bytes: if self.parent == .Val(parent) -> parent.read(self.name, JET_CLI_TRANSACTION_MAX_BYTES)! else -> project.read(self.name, JET_CLI_TRANSACTION_MAX_BYTES)!
+        bytes: if self.parent == .Val(parent) { parent.read(self.name, JET_CLI_TRANSACTION_MAX_BYTES)! } else { project.read(self.name, JET_CLI_TRANSACTION_MAX_BYTES)! }
         content: bytes ?? return Err(jet_cli_read_error("transaction destination disappeared: {self.change.path}"))
         Ok(content)
     }
 
     stage: fn(self, project: JetCLIRootedDirectory, bytes: [U8]) -[FS, Env, Time.Wait]> String JetCLIReadError! {
-        if self.parent == .Val(parent) -> return parent.stage(self.name, bytes, Val(self.mode))!
+        if self.parent == .Val(parent) { return parent.stage(self.name, bytes, Val(self.mode))! }
         project.stage(self.name, bytes, Val(self.mode))!
     }
 
@@ -54,7 +54,7 @@ JetCLITransactionRecord: struct {
     discard: fn(self, project: JetCLIRootedDirectory) -[FS]> JetCLIReadError! {
         // Absence after publication is expected; an existing staged name must
         // still have the identity recorded before any byte is removed.
-        present: if self.parent == .Val(parent) -> parent.member_present(self.temp)! else -> project.member_present(self.temp)!
+        present: if self.parent == .Val(parent) { parent.member_present(self.temp)! } else { project.member_present(self.temp)! }
         if !present {
             return
         }
@@ -62,7 +62,7 @@ JetCLITransactionRecord: struct {
         if info.id != self.temp_id {
             return Err(jet_cli_read_error("staged transaction identity changed; journal preserved"))
         }
-        if self.parent == .Val(parent) -> _: parent.remove(self.temp)! else {
+        if self.parent == .Val(parent) { _: parent.remove(self.temp)! } else {
             _: project.remove(self.temp)!
         }
     }
@@ -81,7 +81,7 @@ jet_cli_transaction_relative: fn(root: String, path: String) -> [String] JetCLIR
         jet_cli_rooted_validate_name(part)!
         parts.push(part)
     }
-    if parts.len() == 0 -> return Err(jet_cli_read_error("transaction path has no file name"))
+    if parts.len() == 0 { return Err(jet_cli_read_error("transaction path has no file name")) }
     Ok(parts)
 }
 
@@ -162,7 +162,7 @@ jet_cli_transaction_recover: fn(project: JetCLIRootedDirectory, journal: JetCLIR
     }
     log: jet_cli_transaction_bytes(value, "log")!
     values: jet_cli_status_list(jet_cli_status_get(value, "files")) ?? return Err(jet_cli_read_error("invalid recovery journal files"))
-    if values.len() == 0 -> return Err(jet_cli_read_error("recovery journal has no file changes"))
+    if values.len() == 0 { return Err(jet_cli_read_error("recovery journal has no file changes")) }
     ^records: [JetCLITransactionRecord]{}
     ^identities: [String:Bool]{}
     ^all_after: true
@@ -192,18 +192,18 @@ jet_cli_transaction_recover: fn(project: JetCLIRootedDirectory, journal: JetCLIR
         }
         identities[identity] = true
         current: record.read(project)!
-        if current != after -> all_after = false
+        if current != after { all_after = false }
         if current != before && current != after {
             return Err(jet_cli_read_error("codemod recovery found concurrent drift; journal preserved: {path}"))
         }
         // prepare_recovery_handles: a staged temp that still exists must be the
         // recorded single-link file holding exactly the journaled after-image,
         // before any byte is restored or removed.
-        temp_present: if record.parent == .Val(parent) -> parent.member_present(record.temp)! else -> project.member_present(record.temp)!
+        temp_present: if record.parent == .Val(parent) { parent.member_present(record.temp)! } else { project.member_present(record.temp)! }
         if temp_present {
             temp_info: record.stat(project, record.temp)!
-            staged: if record.parent == .Val(parent) -> parent.read(record.temp, JET_CLI_TRANSACTION_MAX_BYTES)! else -> project.read(record.temp, JET_CLI_TRANSACTION_MAX_BYTES)!
-            content_matches: if staged == .Val(content) -> content == after else -> false
+            staged: if record.parent == .Val(parent) { parent.read(record.temp, JET_CLI_TRANSACTION_MAX_BYTES)! } else { project.read(record.temp, JET_CLI_TRANSACTION_MAX_BYTES)! }
+            content_matches: if staged == .Val(content) { content == after } else { false }
             temp_identity: jet_cli_transaction_id_json(temp_info.id)
             if temp_info.id != record.temp_id || !content_matches || identities.get(temp_identity) != None {
                 return Err(jet_cli_read_error("recovery temp identity changed, contents differ, or aliases another row; journal preserved"))
@@ -219,7 +219,7 @@ jet_cli_transaction_recover: fn(project: JetCLIRootedDirectory, journal: JetCLIR
         else -> {
             loop record in records {
                 current: record.read(project)!
-                if current == record.change.before -> skip
+                if current == record.change.before { skip }
                 destination_id: record.stat(project, record.name)!.id
                 temp: record.stage(project, record.change.before)!
                 temp_id: record.stat(project, temp)!.id
@@ -227,7 +227,7 @@ jet_cli_transaction_recover: fn(project: JetCLIRootedDirectory, journal: JetCLIR
             }
         }
     }
-    loop record in records -> record.discard(project)!
+    loop record in records { record.discard(project)! }
     _: journal.remove("transaction.journal")!
 }
 
@@ -236,7 +236,7 @@ jet_cli_transaction_commit_locked: fn(project: JetCLIRootedDirectory, journal: J
     if !log_name.ends_with(".log.json") {
         return Err(jet_cli_read_error("codemod replay log name must end in .log.json"))
     }
-    if changes.len() == 0 -> return Err(jet_cli_read_error("codemod has no file edits"))
+    if changes.len() == 0 { return Err(jet_cli_read_error("codemod has no file edits")) }
     if journal.read(log_name, JET_CLI_TRANSACTION_MAX_BYTES)! != None {
         return Err(jet_cli_read_error("codemod replay log already exists"))
     }
@@ -244,21 +244,21 @@ jet_cli_transaction_commit_locked: fn(project: JetCLIRootedDirectory, journal: J
     ^identities: [String:Bool]{}
     loop change in changes {
         ^record: jet_cli_transaction_record(project, change) !! {
-            loop previous in records -> previous.discard(project)!
+            loop previous in records { previous.discard(project)! }
             return Err(err)
         }
         identity: jet_cli_transaction_id_json(record.destination_id)
         if identities.get(identity) != None {
-            loop previous in records -> previous.discard(project)!
+            loop previous in records { previous.discard(project)! }
             return Err(jet_cli_read_error("codemod destinations alias the same file"))
         }
         identities[identity] = true
         if record.read(project)! != change.before {
-            loop previous in records -> previous.discard(project)!
+            loop previous in records { previous.discard(project)! }
             return Err(jet_cli_read_error("observed drift for `{change.path}` before commit; no files written"))
         }
         record.temp = record.stage(project, change.after) !! {
-            loop previous in records -> previous.discard(project)!
+            loop previous in records { previous.discard(project)! }
             return Err(err)
         }
         record.temp_id = record.stat(project, record.temp)!.id
@@ -268,7 +268,7 @@ jet_cli_transaction_commit_locked: fn(project: JetCLIRootedDirectory, journal: J
     log_path: jet_cli_rooted_join(journal.path, log_name)
     first: jet_cli_transaction_journal(tx, 0, records, log_path, log)
     journal.replace("transaction.journal", first, Val(0o600)) !! {
-        loop record in records -> record.discard(project)!
+        loop record in records { record.discard(project)! }
         return Err(err)
     }
     if cli_sys.get(ENV_JET_CODEMOD_CRASH_AFTER_JOURNAL) == .Val(trigger) && trigger == "1" {
@@ -304,7 +304,7 @@ jet_cli_commit_source_changes: fn(root: String, changes: [JetCLISourceChange], l
 }
 
 jet_cli_fix_optional_json: fn(text: String?) -> String Never! {
-    if text == .Val(value) -> return foundation_json_quote(value)
+    if text == .Val(value) { return foundation_json_quote(value) }
     "null"
 }
 
@@ -353,8 +353,8 @@ jet_cli_fix_log: fn(root: String, name: String, changes: [JetCLISourceChange], o
         after_bytes: cli_transaction_hex.encode(change.after)
         rows.push("{{\"path\":{path},\"before_hash\":\"{before_hash}\",\"after_hash\":\"{after_hash}\",\"before_bytes\":\"{before_bytes}\",\"after_bytes\":\"{after_bytes}\"}}")
     }
-    ops: loop operation in operations -> jet_cli_fix_operation_json(operation, changes)
-    skips: loop skip in skipped -> "{{\"title\":{foundation_json_quote(skip.title)},\"start\":{skip.edit.span.start},\"end\":{skip.edit.span.end},\"replacement\":{foundation_json_quote(skip.edit.new_text)},\"reason\":{foundation_json_quote(skip.reason)}}}"
+    ops: [loop operation in operations { jet_cli_fix_operation_json(operation, changes) }]
+    skips: [loop skip in skipped { "{{\"title\":{foundation_json_quote(skip.title)},\"start\":{skip.edit.span.start},\"end\":{skip.edit.span.end},\"replacement\":{foundation_json_quote(skip.edit.new_text)},\"reason\":{foundation_json_quote(skip.reason)}}}" }]
     name_json: foundation_json_quote(name)
     root_json: foundation_json_quote(root)
     op_json: ops.join(",\n    ")
@@ -364,7 +364,7 @@ jet_cli_fix_log: fn(root: String, name: String, changes: [JetCLISourceChange], o
 }
 
 jet_cli_fix_rewrite: fn(before: [U8], after: [U8]) -> [JetCLISemOp] Never! {
-    if before == after -> return [JetCLISemOp]{}
+    if before == after { return [JetCLISemOp]{} }
     // The producer only attaches textual rewrite intent to UTF-8.
     _: String.from_bytes(before) !! return [JetCLISemOp]{}
     _: String.from_bytes(after) !! return [JetCLISemOp]{}
@@ -381,8 +381,8 @@ jet_cli_fix_rewrite: fn(before: [U8], after: [U8]) -> [JetCLISemOp] Never! {
         before_end -= 1
         after_end -= 1
     }
-    loop before_end > prefix && !jet_cli_memory_boundary(before, before_end) -> before_end -= 1
-    loop after_end > prefix && !jet_cli_memory_boundary(after, after_end) -> after_end -= 1
+    loop before_end > prefix && !jet_cli_memory_boundary(before, before_end) { before_end -= 1 }
+    loop after_end > prefix && !jet_cli_memory_boundary(after, after_end) { after_end -= 1 }
     from: String.from_bytes(before.slice(prefix, before_end)) !! panic("validated rewrite boundary")
     to: String.from_bytes(after.slice(prefix, after_end)) !! panic("validated rewrite boundary")
     [JetCLISemOp]{JetCLISemOp{kind: "rewrite", rule_id: Val("jet-fix"), from: Val(from), to: Val(to), node: None, match_template: None, replace_template: None, targets: [JetCLISemOpTarget]{}, files: [JetCLISemOpFile]{}}}
@@ -392,10 +392,10 @@ jet_cli_fix_name: fn(stem: String) -> String Never! {
     ^parts: [String]{}
     loop character in stem.chars() {
         text: "{character}"
-        parts.push(if text.is_alphabetic() || text.is_numeric() || text == "-" || text == "_" -> text else -> "_")
+        parts.push(if text.is_alphabetic() || text.is_numeric() || text == "-" || text == "_" { text } else { "_" })
     }
     sanitized: parts.join("")
-    if sanitized == "" -> return "codemod"
+    if sanitized == "" { return "codemod" }
     sanitized
 }
 
@@ -420,7 +420,7 @@ jet_cli_commit_fix: fn(file: String, before: [U8], staged: [U8], semantic_ops: ^
     if found == None {
         ^ancestor: parent
         loop {
-            relative: if path.starts_with("{ancestor}/") -> path.slice(ancestor.len() + 1, path.len()) else -> ""
+            relative: if path.starts_with("{ancestor}/") { path.slice(ancestor.len() + 1, path.len()) } else { "" }
             if relative.starts_with("Examples/") || relative.starts_with("Tests/UI/") {
                 root = ancestor
                 break
@@ -434,7 +434,7 @@ jet_cli_commit_fix: fn(file: String, before: [U8], staged: [U8], semantic_ops: ^
     jet_cli_transaction_recover(project, journal)!
     filename: jet_cli_file_name(path)
     cut: filename.rpartition(".")
-    stem: if cut.head != "" -> cut.head else -> filename
+    stem: if cut.head != "" { cut.head } else { filename }
     base: "Fix-{jet_cli_fix_name(stem)}"
     ^suffix: 0
     ^name: base
@@ -443,7 +443,7 @@ jet_cli_commit_fix: fn(file: String, before: [U8], staged: [U8], semantic_ops: ^
         name = "{base}-{suffix}"
     }
     ^operations: semantic_ops.move()
-    if operations.len() == 0 -> operations = jet_cli_fix_rewrite(before, staged)
+    if operations.len() == 0 { operations = jet_cli_fix_rewrite(before, staged) }
     ^changes: [JetCLISourceChange]{JetCLISourceChange{path: path, before: before, after: staged}}
     loop other in others.move() {
         other_path: cli_files.realpath(other.path) !! return Err(jet_cli_read_error("could not canonicalize fix target `{other.path}`: {jet_cli_io_error_text(err)}"))

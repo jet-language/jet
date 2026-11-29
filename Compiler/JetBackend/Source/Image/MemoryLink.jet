@@ -68,7 +68,7 @@ link_image_u32: fn(bytes: [U8], at: Int) -> Int Never! {
 // A two's-complement 64-bit field.
 link_image_i64: fn(bytes: [U8], at: Int) -> Int Never! {
     ^high: link_image_u32(bytes, at + 4)
-    if high >= 0x80000000 -> high -= 0x100000000
+    if high >= 0x80000000 { high -= 0x100000000 }
     link_image_u32(bytes, at) + high * 0x100000000
 }
 
@@ -90,7 +90,7 @@ link_image_at: fn(at: Int, gap_at: Int, gap: Int) -> Int Never! {
 link_image_view: fn(c: ^LinkContext, b: Int, gap_at: Int, gap: Int) -> LinkImageView Never! {
     ^v: LinkImageView{base: -1, phoff: 0, phnum: 0, load_end: 0, program_base: 0, sites: [Int]{}, symtab_at: 0, symtab_count: 0, first_global: 0, strtab_at: 0, strtab_size: 0, shoff: 0, alloc_headers: 0, names_at: 0, exports_at: 0, exports_slots: 0}
     size: c.bufs[b].len()
-    head: if gap == 0 -> size else -> gap_at
+    head: if gap == 0 { size } else { gap_at }
     if size < LINK_EHDR_SIZE || link_u32(c.bufs, b, 0) != 0x464c457f || link_u16(c.bufs, b, 16) != 2 || link_u16(c.bufs, b, 18) != 62 {
         link_error(^c, "runtime image: not an x86-64 ELF executable")
         return v
@@ -106,11 +106,11 @@ link_image_view: fn(c: ^LinkContext, b: Int, gap_at: Int, gap: Int) -> LinkImage
     }
     loop k in 0..<v.phnum {
         at: v.phoff + LINK_PHDR_SIZE * k
-        if link_u32(c.bufs, b, at) != 1 -> skip
+        if link_u32(c.bufs, b, at) != 1 { skip }
         offset: link_s64(c.bufs, b, at + 8)
-        if v.base < 0 -> v.base = link_s64(c.bufs, b, at + 16) - offset
+        if v.base < 0 { v.base = link_s64(c.bufs, b, at + 16) - offset }
         end: offset + link_s64(c.bufs, b, at + 32)
-        if end > v.load_end -> v.load_end = end
+        if end > v.load_end { v.load_end = end }
     }
     v.names_at = link_image_at(link_s64(c.bufs, b, v.shoff + 64 * shstrndx + 24), gap_at, gap)
     if v.names_at < 0 {
@@ -123,7 +123,7 @@ link_image_view: fn(c: ^LinkContext, b: Int, gap_at: Int, gap: Int) -> LinkImage
     ^exports_size: 0
     loop k in 1..<shnum {
         h: v.shoff + 64 * k
-        if v.alloc_headers == k - 1 && (link_s64(c.bufs, b, h + 8) & 2) != 0 -> v.alloc_headers = k
+        if v.alloc_headers == k - 1 && (link_s64(c.bufs, b, h + 8) & 2) != 0 { v.alloc_headers = k }
         name: v.names_at + link_u32(c.bufs, b, h)
         if {
             link_u32(c.bufs, b, h + 4) == LINK_SHT_SYMTAB && v.symtab_count == 0 -> {
@@ -191,7 +191,7 @@ link_image_export: fn(c: LinkContext, view: LinkImageView, name: String) -> Int 
     ^slot: link_image_export_hash(name.bytes()) & mask
     loop _ in 0..<view.exports_slots {
         k: link_u32(c.bufs, 1, view.exports_at + 4 * slot)
-        if k == 0 -> return -1
+        if k == 0 { return -1 }
         if k >= view.first_global && k < view.symtab_count {
             at: view.symtab_at + 24 * k
             if link_u16(c.bufs, 1, at + 6) != 0 && link_name_has(c.bufs, 1, view.strtab_at + link_u32(c.bufs, 1, at), name, true) {
@@ -206,7 +206,7 @@ link_image_export: fn(c: LinkContext, view: LinkImageView, name: String) -> Int 
 // Whether the image defines global `name`: by its export index, or by its
 // global symbols for an image packed before the index.
 link_image_defines: fn(c: LinkContext, view: LinkImageView, name: String) -> Bool Never! {
-    if view.exports_slots > 0 -> return link_image_export(c, view, name) >= 0
+    if view.exports_slots > 0 { return link_image_export(c, view, name) >= 0 }
     loop k in view.first_global..<view.symtab_count {
         at: view.symtab_at + 24 * k
         if link_u16(c.bufs, 1, at + 6) != 0 && link_name_has(c.bufs, 1, view.strtab_at + link_u32(c.bufs, 1, at), name, true) {
@@ -254,17 +254,17 @@ link_bind_layout: fn(c: ^LinkContext, view: LinkImageView) -> LinkLayout Never! 
     order: link_order(c)
     ^commons: false
     loop g in 0..<c.g_name.len() {
-        if c.g_kind[g] == LINK_G_COMMON -> commons = true
+        if c.g_kind[g] == LINK_G_COMMON { commons = true }
     }
     ^has_rw: c.got_keys.len() > 0 || commons
     loop class in LINK_RELRO..<LINK_CLASSES {
-        if order[class].len() > 0 -> has_rw = true
+        if order[class].len() > 0 { has_rw = true }
     }
     sites: link_zone_count(c)
-    phnum: view.phnum + 2 + (if has_rw -> 1 else -> 0) + (if sites > 0 -> 1 else -> 0)
+    phnum: view.phnum + 2 + (if has_rw { 1 } else { 0 }) + (if sites > 0 { 1 } else { 0 })
     ^addr: view.program_base + LINK_PHDR_SIZE * phnum
-    zone_note_at: if sites > 0 -> link_align(addr, 8) else -> 0
-    if sites > 0 -> addr = zone_note_at + link_zone_note_size(sites)
+    zone_note_at: if sites > 0 { link_align(addr, 8) } else { 0 }
+    if sites > 0 { addr = zone_note_at + link_zone_note_size(sites) }
     addr = link_place(^c, order[LINK_RODATA], addr)
     r_end: link_place_eh(^c, addr)
     text_start: link_align(r_end, LINK_PAGE)
@@ -277,7 +277,7 @@ link_bind_layout: fn(c: ^LinkContext, view: LinkImageView) -> LinkLayout Never! 
     file_end: link_place(^c, order[LINK_DATA], addr)
     addr = link_place(^c, order[LINK_BSS], file_end)
     loop g in 0..<c.g_name.len() {
-        if c.g_kind[g] != LINK_G_COMMON -> skip
+        if c.g_kind[g] != LINK_G_COMMON { skip }
         addr = link_align(addr, c.g_common_align[g])
         c.g_addr[g] = addr
         addr += c.g_common_size[g]
@@ -289,8 +289,8 @@ link_bind_layout: fn(c: ^LinkContext, view: LinkImageView) -> LinkLayout Never! 
         text_start: text_start,
         text_end: text_end,
         rw_start: rw_start,
-        file_end: if has_rw -> file_end else -> rw_start,
-        mem_end: if has_rw -> addr else -> rw_start,
+        file_end: if has_rw { file_end } else { rw_start },
+        mem_end: if has_rw { addr } else { rw_start },
         has_rw: has_rw,
         has_tls: false,
         tdata_end: rw_start,
@@ -339,12 +339,12 @@ link_bind_header: fn(c: ^LinkContext, exe: ^X64Executable, out: ^[U8], view: Lin
         kind: view.sites[3 * k + 1]
         addend: view.sites[3 * k + 2]
         at: address - c.base
-        width: if kind == LINK_R_64 -> 8 else -> 4
+        width: if kind == LINK_R_64 { 8 } else { 4 }
         if at < LINK_EHDR_SIZE || at + width > view.load_end {
             link_error(^c, "runtime image: a `main` place at {address} is outside its loaded bytes")
             skip
         }
-        value: if kind == LINK_R_64 -> target + addend else -> target + addend - address
+        value: if kind == LINK_R_64 { target + addend } else { target + addend - address }
         if kind != LINK_R_64 && !link_fits32(value) {
             link_error(^c, "runtime image: `main` at {target} is out of rel32 range of {address}")
             skip
@@ -359,7 +359,7 @@ link_bind_header: fn(c: ^LinkContext, exe: ^X64Executable, out: ^[U8], view: Lin
     }
     loop k in 0..<view.phnum {
         at: view.phoff + LINK_PHDR_SIZE * k
-        if link_u32(c.bufs, 1, at) == 1 -> out.extend(c.bufs[1][at..<at + LINK_PHDR_SIZE])
+        if link_u32(c.bufs, 1, at) == 1 { out.extend(c.bufs[1][at..<at + LINK_PHDR_SIZE]) }
     }
     start: view.program_base
     link_phdr(^out, start - c.base, 1, 4, start, l.r_end - start, l.r_end - start, LINK_PAGE)
@@ -370,7 +370,7 @@ link_bind_header: fn(c: ^LinkContext, exe: ^X64Executable, out: ^[U8], view: Lin
     link_zone_phdr(^out, l, c.base)
     loop k in 0..<view.phnum {
         at: view.phoff + LINK_PHDR_SIZE * k
-        if link_u32(c.bufs, 1, at) != 1 -> out.extend(c.bufs[1][at..<at + LINK_PHDR_SIZE])
+        if link_u32(c.bufs, 1, at) != 1 { out.extend(c.bufs[1][at..<at + LINK_PHDR_SIZE]) }
     }
     elf
 }
@@ -385,9 +385,9 @@ link_bind_sections: fn(c: ^LinkContext, out: ^[U8], origin: Int, view: LinkImage
     ^extents: [[Int]]{}
     loop class in 0..<LINK_CLASSES {
         ^extent: link_class_extent(c, l, class)
-        if class == LINK_EH -> extent = [Int]{c.eh_start, c.eh_start + c.eh_size}
+        if class == LINK_EH { extent = [Int]{c.eh_start, c.eh_start + c.eh_size} }
         if class == LINK_BSS {
-            extent = if l.has_rw -> [Int]{l.bss_start, l.mem_end} else -> [Int]{0, 0}
+            extent = if l.has_rw { [Int]{l.bss_start, l.mem_end} } else { [Int]{0, 0} }
         }
         extents.push(extent)
     }
@@ -410,23 +410,23 @@ link_bind_sections: fn(c: ^LinkContext, out: ^[U8], origin: Int, view: LinkImage
         loop k in 1..<c.obj_first_global[obj] {
             at: link_sym_at(c, obj, k)
             info: link_u8(c.bufs, b, at + 4)
-            if (info & 15) != 1 && (info & 15) != 2 -> skip
+            if (info & 15) != 1 && (info & 15) != 2 { skip }
             name_offset: link_u32(c.bufs, b, at)
-            if name_offset == 0 -> skip
+            if name_offset == 0 { skip }
             s: link_sym_shndx(c, obj, k)
             header: link_symbol_header(c, class_headers, s)
-            if header < 0 -> skip
+            if header < 0 { skip }
             link_image_symbol(^locals, ^symbol_names, names_base, link_cstr(c.bufs, b, c.obj_strtab[obj] + name_offset), info, header, link_sec_addr(c, s) + link_u64(c.bufs, b, at + 8), link_u64(c.bufs, b, at + 16))
         }
     }
     ^globals: [U8]{}
     loop g in 0..<c.g_name.len() {
-        if c.g_kind[g] != LINK_G_FILE || c.g_alias[g] >= 0 -> skip
+        if c.g_kind[g] != LINK_G_FILE || c.g_alias[g] >= 0 { skip }
         s: c.g_section[g]
         header: link_symbol_header(c, class_headers, s)
-        if header < 0 -> skip
-        bind: if c.g_weak_def[g] -> 2 else -> 1
-        kind: if c.live_class[c.live[s]] == LINK_TEXT -> 2 else -> 1
+        if header < 0 { skip }
+        bind: if c.g_weak_def[g] { 2 } else { 1 }
+        kind: if c.live_class[c.live[s]] == LINK_TEXT { 2 } else { 1 }
         link_image_symbol(^globals, ^symbol_names, names_base, c.g_name[g], (bind << 4) | kind, header, link_global_addr(c, g), c.g_size[g])
     }
     link_bind_symbols(^out, origin, ^headers, locals, globals, symbol_names, ^elf)
@@ -461,7 +461,7 @@ link_bind_image_headers: fn(c: LinkContext, view: LinkImageView) -> [LinkSection
 // class its header's index (-1: none). File offsets are addresses less `base`.
 link_bind_class_headers: fn(headers: ^[LinkSectionHeader], extents: [[Int]], got_start: Int, got_slots: Int, base: Int) -> [Int] Never! {
     ^class_headers: [Int]{}
-    loop _ in 0..<LINK_CLASSES -> class_headers.push(-1)
+    loop _ in 0..<LINK_CLASSES { class_headers.push(-1) }
     names: [String]{".rodata", ".eh_frame", ".text", ".tdata", ".tbss", ".preinit_array", ".init_array", ".fini_array", ".data.rel.ro", ".data", ".bss"}
     kinds: [Int]{LINK_SHT_PROGBITS, LINK_SHT_PROGBITS, LINK_SHT_PROGBITS, LINK_SHT_PROGBITS, LINK_SHT_NOBITS, LINK_SHT_PREINIT_ARRAY, LINK_SHT_INIT_ARRAY, LINK_SHT_FINI_ARRAY, LINK_SHT_PROGBITS, LINK_SHT_PROGBITS, LINK_SHT_NOBITS}
     flags: [Int]{2, 2, 6, 0x403, 0x403, 3, 3, 3, 3, 3, 3}
@@ -469,7 +469,7 @@ link_bind_class_headers: fn(headers: ^[LinkSectionHeader], extents: [[Int]], got
         extent: extents[class]
         if extent[1] > extent[0] {
             class_headers[class] = headers.len() + 1
-            headers.push(LinkSectionHeader{name: names[class], kind: kinds[class], flags: flags[class], addr: extent[0], offset: extent[0] - base, size: extent[1] - extent[0], link: 0, info: 0, align: if class == LINK_TEXT -> 16 else -> 8, entry_size: 0})
+            headers.push(LinkSectionHeader{name: names[class], kind: kinds[class], flags: flags[class], addr: extent[0], offset: extent[0] - base, size: extent[1] - extent[0], link: 0, info: 0, align: if class == LINK_TEXT { 16 } else { 8 }, entry_size: 0})
         }
         if class == LINK_RELRO && got_slots > 0 {
             headers.push(LinkSectionHeader{name: ".got", kind: LINK_SHT_PROGBITS, flags: 3, addr: got_start, offset: got_start - base, size: 8 * got_slots, link: 0, info: 0, align: 8, entry_size: 8})
@@ -488,7 +488,7 @@ link_bind_symbols: fn(out: ^[U8], origin: Int, headers: ^[LinkSectionHeader], lo
     out.try_reserve(8 + 24 + locals.len() + globals.len() + 1 + symbol_names.len() + 64 * (headers.len() + 3) + 512) !! ()
     elf64_pad(^out, 8)
     symtab_at: origin + out.len()
-    loop _ in 0..<24 -> out.push(U8{0})
+    loop _ in 0..<24 { out.push(U8{0}) }
     first_global: (24 + locals.len()).div_euclid(24)
     out.extend(locals.move())
     out.extend(globals.move())
@@ -561,11 +561,11 @@ x64_executable_split: fn(linked: ^^X64SplitExecutableResult) -> X64Executable Ne
 // rewrite all of it (link_bind_write), so one whose image part its caller
 // took back (Native.jet jet_eval_native_bind) has its header too.
 x64_executable_header: fn(exe: X64Executable) -> [U8] Never! {
-    ^header: if exe.image.len() >= 64 -> exe.image[0..<64] else -> [U8]{}
-    loop header.len() < 64 -> header.push(U8{0})
+    ^header: if exe.image.len() >= 64 { exe.image[0..<64] } else { [U8]{} }
+    loop header.len() < 64 { header.push(U8{0}) }
     loop (k, at) in exe.patch_at {
         loop (j, byte) in exe.patch_bytes[k] {
-            if at + j < 64 -> header[at + j] = byte
+            if at + j < 64 { header[at + j] = byte }
         }
     }
     header
@@ -573,7 +573,7 @@ x64_executable_header: fn(exe: X64Executable) -> [U8] Never! {
 
 // The file of `exe`, whose image part is whole (x64_executable_complete).
 x64_executable_bytes: fn(exe: ^^X64Executable) -> [U8] Never! {
-    if exe.image_end == 0 -> return exe.tail.move()
+    if exe.image_end == 0 { return exe.tail.move() }
     if exe.image_gap > 0 {
         panic("x64_executable_bytes: the image part of {exe.image_path} was read without its loaded segments")
     }
@@ -584,7 +584,7 @@ x64_executable_bytes: fn(exe: ^^X64Executable) -> [U8] Never! {
     }
     ^out: whole.image[0..<whole.image_end]
     loop (k, at) in whole.patch_at {
-        loop (j, byte) in whole.patch_bytes[k] -> out[at + j] = byte
+        loop (j, byte) in whole.patch_bytes[k] { out[at + j] = byte }
     }
     link_pad_to(^out, whole.tail_at, 0)
     out.extend(whole.tail)
@@ -611,21 +611,21 @@ x64_executable_bytes: fn(exe: ^^X64Executable) -> [U8] Never! {
 link_bind_has_symbol_tables: fn(exe: X64Executable, image: [U8], gap_at: Int, gap: Int) -> Bool Never! {
     ^header: -1
     loop (k, at) in exe.patch_at {
-        if at == 0 -> header = k
+        if at == 0 { header = k }
     }
-    if header < 0 -> return false
+    if header < 0 { return false }
     link_symbol_tables(image, image, 0, gap_at, gap).len() > 0 && link_symbol_tables(exe.patch_bytes[header], exe.tail, exe.tail_at, 0, 0).len() > 0
 }
 
 link_bind_named_tail: fn(exe: X64Executable, image: [U8], gap_at: Int, gap: Int) -> [U8]? Never! {
     ^header: -1
     loop (k, at) in exe.patch_at {
-        if at == 0 -> header = k
+        if at == 0 { header = k }
     }
-    if header < 0 -> return None
+    if header < 0 { return None }
     tables: link_symbol_tables(image, image, 0, gap_at, gap)
     program: link_symbol_tables(exe.patch_bytes[header], exe.tail, exe.tail_at, 0, 0)
-    if tables.len() == 0 || program.len() == 0 -> return None
+    if tables.len() == 0 || program.len() == 0 { return None }
     image_globals: tables[1] + 24 * tables[3]
     image_end: tables[1] + 24 * tables[2]
     program_globals: program[1] + 24 * program[3]
@@ -659,15 +659,15 @@ link_bind_named_tail: fn(exe: X64Executable, image: [U8], gap_at: Int, gap: Int)
 // header, offset and size; empty when `bytes` holds no such tables.
 link_symbol_tables: fn(elf: [U8], bytes: [U8], origin: Int, gap_at: Int, gap: Int) -> [Int] Never! {
     size: bytes.len()
-    if elf.len() < LINK_EHDR_SIZE -> return [Int]{}
+    if elf.len() < LINK_EHDR_SIZE { return [Int]{} }
     shoff: link_image_at(link_image_i64(elf, 40) - origin, gap_at, gap)
     shnum: link_image_u16(elf, 60)
-    if shoff < 0 || shoff + 64 * shnum > size -> return [Int]{}
+    if shoff < 0 || shoff + 64 * shnum > size { return [Int]{} }
     loop k in 1..<shnum {
         h: shoff + 64 * k
-        if link_image_u32(bytes, h + 4) != LINK_SHT_SYMTAB -> skip
+        if link_image_u32(bytes, h + 4) != LINK_SHT_SYMTAB { skip }
         strings: link_image_u32(bytes, h + 40)
-        if strings >= shnum -> return [Int]{}
+        if strings >= shnum { return [Int]{} }
         s: shoff + 64 * strings
         at: link_image_at(link_image_i64(bytes, h + 24) - origin, gap_at, gap)
         count: link_image_i64(bytes, h + 32).div_euclid(24)
@@ -692,7 +692,7 @@ link_bind_shifted_symbols: fn(tail: ^[U8], from: Int, to: Int, shift: Int) Never
             tail.push(byte)
         }
         name: link_image_u32(tail, at)
-        if name != 0 -> link_put32(^tail, at, name + shift)
+        if name != 0 { link_put32(^tail, at, name + shift) }
     }
 }
 
@@ -752,11 +752,11 @@ x64_bind_runtime_image_at: fn(name: String, program: ^^[U8], image: ^^[U8], prog
 // the image is absent or can't be read.
 x64_runtime_image_defines: fn(images: ^[[U8]], gap_at: Int, gap: Int, names: [String], rows: [Int]) -> [Bool] Never! {
     ^found: [Bool]{}
-    if images.len() == 0 -> return found
+    if images.len() == 0 { return found }
     image: images.remove(0, .Slot) ?? return found
     ^c: link_context([[U8]]{[U8]{}, image.move()}, LINK_RUN_BASE)
     view: link_image_view(^c, 1, gap_at, gap)
-    loop row in rows -> found.push(c.errors.len() == 0 && link_image_defines(c, view, names[row]))
+    loop row in rows { found.push(c.errors.len() == 0 && link_image_defines(c, view, names[row])) }
     images.push(c.bufs.remove(1, .Slot) ?? [U8]{})
     found
 }
@@ -768,7 +768,7 @@ x64_runtime_image_defines: fn(images: ^[[U8]], gap_at: Int, gap: Int, names: [St
 // for the reads and back. None when the image is absent, can't be read or
 // defines no `name`.
 x64_runtime_image_export: fn(images: ^[[U8]], gap_at: Int, gap: Int, name: String) -> Int? Never! {
-    if images.len() == 0 -> return None
+    if images.len() == 0 { return None }
     image: images.remove(0, .Slot) ?? return None
     ^c: link_context([[U8]]{[U8]{}, image.move()}, LINK_RUN_BASE)
     view: link_image_view(^c, 1, gap_at, gap)
@@ -777,12 +777,12 @@ x64_runtime_image_export: fn(images: ^[[U8]], gap_at: Int, gap: Int, name: Strin
         if {
             view.exports_slots > 0 -> {
                 k: link_image_export(c, view, name)
-                if k >= 0 -> found = Val(link_s64(c.bufs, 1, view.symtab_at + 24 * k + 8))
+                if k >= 0 { found = Val(link_s64(c.bufs, 1, view.symtab_at + 24 * k + 8)) }
             }
             else -> {
                 loop k in view.first_global..<view.symtab_count {
                     at: view.symtab_at + 24 * k
-                    if link_u16(c.bufs, 1, at + 6) == 0 -> skip
+                    if link_u16(c.bufs, 1, at + 6) == 0 { skip }
                     if link_cstr(c.bufs, 1, view.strtab_at + link_u32(c.bufs, 1, at)) == name {
                         found = Val(link_s64(c.bufs, 1, at + 8))
                     }
@@ -817,7 +817,7 @@ link_bind_failure: fn(c: ^LinkContext) -> X64BindResult Never! {
 link_bind_image: fn(name: String, program: ^^[U8], image: ^^[U8], gap_at: Int, gap: Int, program_base: Int?, debug_info: Bool) -> X64BindResult Never! {
     ^c: link_context([[U8]]{program.move(), image.move()}, LINK_RUN_BASE)
     ^view: link_image_view(^c, 1, gap_at, gap)
-    if c.errors.len() > 0 -> return link_bind_failure(^c)
+    if c.errors.len() > 0 { return link_bind_failure(^c) }
     if program_base == .Val(chosen) {
         if chosen & LINK_PAGE - 1 != 0 || chosen < view.program_base {
             link_error(^c, "runtime image: program base {chosen} is not a page boundary at or above {view.program_base}")
@@ -827,7 +827,7 @@ link_bind_image: fn(name: String, program: ^^[U8], image: ^^[U8], gap_at: Int, g
     }
     c.base = view.base
     link_load_inputs(^c, [String]{name})
-    if c.errors.len() > 0 -> return link_bind_failure(^c)
+    if c.errors.len() > 0 { return link_bind_failure(^c) }
     main_g: link_global_named(c, "main")
     if main_g < 0 || c.g_kind[link_final(c, main_g)] != LINK_G_FILE || c.g_section[link_final(c, main_g)] < 0 {
         link_error(^c, "{name}: the program does not define `main`")
@@ -852,9 +852,9 @@ link_bind_image: fn(name: String, program: ^^[U8], image: ^^[U8], gap_at: Int, g
     if {
         view.exports_slots > 0 -> {
             loop g in 0..<c.g_name.len() {
-                if c.g_kind[g] != LINK_G_NONE || c.g_alias[g] >= 0 -> skip
+                if c.g_kind[g] != LINK_G_NONE || c.g_alias[g] >= 0 { skip }
                 k: link_image_export(c, view, c.g_name[g])
-                if k < 0 -> skip
+                if k < 0 { skip }
                 c.g_kind[g] = LINK_G_LINKER
                 c.g_addr[g] = link_s64(c.bufs, 1, view.symtab_at + 24 * k + 8)
             }
@@ -862,12 +862,12 @@ link_bind_image: fn(name: String, program: ^^[U8], image: ^^[U8], gap_at: Int, g
         else -> {
             // Whether each global was undefined before binding; a name the
             // image's symbols repeat binds to the last of them.
-            imports: loop g in 0..<c.g_name.len() -> c.g_kind[g] == LINK_G_NONE && c.g_alias[g] < 0
+            imports: [loop g in 0..<c.g_name.len() { c.g_kind[g] == LINK_G_NONE && c.g_alias[g] < 0 }]
             loop k in view.first_global..<view.symtab_count {
                 at: view.symtab_at + 24 * k
-                if link_u16(c.bufs, 1, at + 6) == 0 -> skip
+                if link_u16(c.bufs, 1, at + 6) == 0 { skip }
                 g: link_global_named(c, link_cstr(c.bufs, 1, view.strtab_at + link_u32(c.bufs, 1, at)))
-                if g < 0 || !imports[g] -> skip
+                if g < 0 || !imports[g] { skip }
                 c.g_kind[g] = LINK_G_LINKER
                 c.g_addr[g] = link_s64(c.bufs, 1, at + 8)
             }
@@ -880,7 +880,7 @@ link_bind_image: fn(name: String, program: ^^[U8], image: ^^[U8], gap_at: Int, g
     }
     entries: [Int]{c.g_section[link_final(c, main_g)], c.g_section[start_g]}
     link_collect(^c, entries, [String]{"__jet_bind_eh"}, [Int]{})
-    if c.errors.len() > 0 -> return link_bind_failure(^c)
+    if c.errors.len() > 0 { return link_bind_failure(^c) }
     order: link_order(c)
     loop class in ([Int]{LINK_TDATA, LINK_TBSS, LINK_PREINIT, LINK_INIT, LINK_FINI}) {
         if order[class].len() > 0 {
@@ -905,7 +905,7 @@ link_bind_image: fn(name: String, program: ^^[U8], image: ^^[U8], gap_at: Int, g
     ^elf: link_bind_write(^c, ^exe, view, layout, target)
     link_bind_sections(^c, ^exe.tail, origin, view, layout, debug_value, ^elf)
     exe.image_symbols_left = program_base == None
-    if c.errors.len() > 0 -> return link_bind_failure(^c)
+    if c.errors.len() > 0 { return link_bind_failure(^c) }
     exe.patch_at.push(0)
     exe.patch_bytes.push(elf)
     // The image (input 1) moves out of the context: the executable's image part.

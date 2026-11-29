@@ -33,16 +33,16 @@ run: fn() {
 }
 ```
 
-Use `if condition -> expression` for a one-line branch, or braces for a block;
-`else` is attached to the same conditional. `loop condition { ... }` repeats
+Write `if condition { expression }`: a branch body always sits in braces, even
+on one line. `else` is attached to the same conditional. `loop condition { ... }` repeats
 until the condition is false. `loop item in collection { ... }` iterates values;
 `break` exits and `next` skips an iteration.
 
 ```jet
 run: fn() {
     ^total: 0
-    loop i in 1..5 -> total += i
-    if total == 10 -> print("sum={total}") else -> print("wrong")
+    loop i in 1..5 { total += i }
+    if total == 10 { print("sum={total}") } else { print("wrong") }
 }
 ```
 
@@ -130,7 +130,7 @@ the allowed effects: `load: fn() -[FS, IO]> String { ... }`. Pure code can use
 
 ```jet
 lookup: fn(flag: Bool) -> Int? {
-    if flag -> return Val(7)
+    if flag { return Val(7) }
     return None
 }
 
@@ -214,7 +214,7 @@ run: fn() {
 ```jet
 run: fn() {
     score: 8
-    if score >= 5 -> print("pass") else -> print("retry")
+    if score >= 5 { print("pass") } else { print("retry") }
 }
 ```
 
@@ -223,7 +223,7 @@ run: fn() {
 ```jet
 run: fn() {
     ^total: 0
-    loop i in 1..5 -> total += i
+    loop i in 1..5 { total += i }
     print(total)
 }
 ```
@@ -242,7 +242,7 @@ run: fn() {
 
 ```jet
 maybe: fn(flag: Bool) -> Int? {
-    if flag -> return Val(7)
+    if flag { return Val(7) }
     return None
 }
 
@@ -306,7 +306,7 @@ run: fn() (HTTPError | NetError | IOError)! {
         Ok(server.response(200, "{{\"bye\":true}}"))
     })
     loop {
-        if state.done -> break
+        if state.done { break }
         mux.serve_once(listener) !! panic("serve failed")
     }
 }

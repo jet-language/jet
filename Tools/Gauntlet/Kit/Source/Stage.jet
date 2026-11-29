@@ -95,7 +95,7 @@ Shell: enum {
 }
 
 // The shell `entry` asks its configured commands to run in.
-entry_shell: fn(entry: Dyn) -> Shell { if is_true(entry, "spec/fullShell") -> .Full else -> .Plain }
+entry_shell: fn(entry: Dyn) -> Shell { if is_true(entry, "spec/fullShell") { .Full } else { .Plain } }
 
 // What every staged command runs with, and how far the launcher's clock runs
 // ahead of this program's.
@@ -129,7 +129,7 @@ Staging: struct {
 
 // Whether the run `st` stages measures `language`'s row.
 measures: fn(st: Staging, language: String) -> Bool {
-    if st.measure == .Val(list) -> list.contains(language) else -> true
+    if st.measure == .Val(list) { list.contains(language) } else { true }
 }
 
 // What restores a staged directory before a run: its state from its
@@ -198,13 +198,13 @@ stage_entry: fn(repo_dir: String, entry_dir: String, entry: Dyn, run_dir: String
     provenance["corpus_tree_sha256"] = Dyn.Text(tree_sha256(entry_dir)!)
     files.create_dir_all(entry_stage)!
     service_mode: mode == "service"
-    expected_name: if member(entry, "spec/expected") == .Val(named) -> js_text(named) else -> "expected.out"
+    expected_name: if member(entry, "spec/expected") == .Val(named) { js_text(named) } else { "expected.out" }
     expected_path: path_joined(entry_dir, expected_name)
     if !service_mode && !files.exists(expected_path) {
         return Ok(broken_entry(entry, languages_value, languages, options, "missing expected output", provenance))
     }
-    if !service_mode -> provenance["expected_sha256"] = Dyn.Text(file_sha256(expected_path)!)
-    expected: if service_mode -> [U8]{} else -> files.read_bytes(expected_path)!
+    if !service_mode { provenance["expected_sha256"] = Dyn.Text(file_sha256(expected_path)!) }
+    expected: if service_mode { [U8]{} } else { files.read_bytes(expected_path)! }
     fixture: dyn_at(entry, "spec/fixtureGen")
     common_fixtures: path_joined(entry_stage, "fixtures")
     fixture_out: js_text(dyn_at(fixture, "out"))
@@ -236,12 +236,12 @@ stage_entry: fn(repo_dir: String, entry_dir: String, entry: Dyn, run_dir: String
         generated = path_joined(entry_stage, fixture_out)
         provenance["fixture_sha256"] = Dyn.Text(path_sha256(generated)!)
     }
-    runs: options.runs ?? (if truthy_at(entry, "perf") -> 7 else -> 3)
-    not_measured: if options.measure == .Val(list) -> "not measured: this run measures {list.join(", ")} only" else -> ""
+    runs: options.runs ?? (if truthy_at(entry, "perf") { 7 } else { 3 })
+    not_measured: if options.measure == .Val(list) { "not measured: this run measures {list.join(", ")} only" } else { "" }
     st: Staging{s: s, entry: entry.copy(), entry_dir: entry_dir.copy(), entry_stage: entry_stage.copy(), mode: mode.copy(), expected: expected, expected_path: expected_path, fixture_out: fixture_out, common_fixtures: common_fixtures, generated: generated, runs: runs, measure: options.measure.copy(), not_measured: not_measured}
     ^rows: Dyn.object()
     ^jet_reset: no_reset()
-    loop language in languages -> rows[language] = stage_row(st, language, ^jet_reset)!
+    loop language in languages { rows[language] = stage_row(st, language, ^jet_reset)! }
     tiers: jet_tiers(st, rows, jet_reset, options)!
     ^ready: true
     loop rule in tier_policy(mode) {
@@ -251,11 +251,11 @@ stage_entry: fn(repo_dir: String, entry_dir: String, entry: Dyn, run_dir: String
     }
     loop language in languages {
         status: dyn_at(rows, "{language}/status")
-        if !(status == Dyn.Text("ok") || status == Dyn.Text("not_applicable")) -> ready = false
+        if !(status == Dyn.Text("ok") || status == Dyn.Text("not_applicable")) { ready = false }
     }
     ^out: Dyn.object()
     out["entry"] = entry.copy()
-    out["status"] = Dyn.Text(if ready -> "ok" else -> "broken")
+    out["status"] = Dyn.Text(if ready { "ok" } else { "broken" })
     out["stage"] = Dyn.Text(entry_stage)
     out["languages"] = languages_value.copy()
     out["rows"] = rows.copy()
@@ -270,7 +270,7 @@ stage_entry: fn(repo_dir: String, entry_dir: String, entry: Dyn, run_dir: String
 stager: fn(repo_dir: String, run_dir: String, options: StageOptions) -> Stager {
     timeout_ms: tool_timeout_ms()
     tier_value: Int.parse(sys.get("JET_GAUNTLET_TIER_TIMEOUT_MS") ?? "") !! 0
-    capped: if timeout_ms < TIER_TIMEOUT_CAP_MS -> timeout_ms else -> TIER_TIMEOUT_CAP_MS
+    capped: if timeout_ms < TIER_TIMEOUT_CAP_MS { timeout_ms } else { TIER_TIMEOUT_CAP_MS }
     Stager{
         env_runner: "{repo_dir}/Tools/Agent/JetEnv.jet",
         timer: "{repo_dir}/Tools/Gauntlet/Harness/timer.py",
@@ -278,7 +278,7 @@ stager: fn(repo_dir: String, run_dir: String, options: StageOptions) -> Stager {
         clock_offset_ns: clock_offset_ns(options.launcher, run_dir),
         jet_bin: options.jet_bin.copy(),
         timeout_ms: timeout_ms,
-        tier_timeout_ms: if tier_value > 0 -> tier_value else -> capped,
+        tier_timeout_ms: if tier_value > 0 { tier_value } else { capped },
     }
 }
 
@@ -288,7 +288,7 @@ stager: fn(repo_dir: String, run_dir: String, options: StageOptions) -> Stager {
 // and its wall time before the reading after it, and the offset is the middle
 // of what that leaves. 0 without a launcher or a report to read.
 clock_offset_ns: fn(launcher: String, run_dir: String) -> Int {
-    if launcher == "" -> return 0
+    if launcher == "" { return 0 }
     files.create_dir_all(run_dir) !! return 0
     report: path_joined(run_dir, ".clock-report")
     before: time.start().start_ns
@@ -297,7 +297,7 @@ clock_offset_ns: fn(launcher: String, run_dir: String) -> Int {
     start: launch_fields(report, "start") ?? return 0
     end: launch_fields(report, "end") ?? return 0
     files.remove(report).drop("a calibration report that is gone needs no removal")
-    if start.len() < 2 || end.len() < 2 -> return 0
+    if start.len() < 2 || end.len() < 2 { return 0 }
     start_ns: Int.parse(start[1]) !! return 0
     wall_ns: Int.parse(end[1]) !! return 0
     start_ns - (before + after - wall_ns) /% 2
@@ -319,7 +319,7 @@ broken_entry: fn(entry: Dyn, languages_value: Dyn, languages: [String], options:
     }
     ^tiers: Dyn.object()
     loop rule in tier_policy(text_or_empty(entry, "mode")) {
-        tiers[rule.tier] = unavailable_tier(rule, if rule.tier == "dev" && !options.dev -> "jet dev is unavailable" else -> reason.copy())
+        tiers[rule.tier] = unavailable_tier(rule, if rule.tier == "dev" && !options.dev { "jet dev is unavailable" } else { reason.copy() })
     }
     ^out: Dyn.object()
     out["entry"] = entry.copy()
@@ -376,7 +376,7 @@ stage_row: fn(st: Staging, language: String, jet_reset: ^Reset) -> Dyn IOError! 
         row["provenance"] = provenance
         return Ok(row)
     }
-    if source_file == "" -> return Ok(disqualified(row, "unsupported language"))
+    if source_file == "" { return Ok(disqualified(row, "unsupported language")) }
     if !files.exists(path_joined(source_dir, source_file)) {
         return Ok(disqualified(row, "missing {language}/{source_file}"))
     }
@@ -399,7 +399,7 @@ stage_row: fn(st: Staging, language: String, jet_reset: ^Reset) -> Dyn IOError! 
         files.remove_all(fixture_state)!
     }
     fixture: truthy_at(st.entry, "spec/fixtureGen")
-    if fixture -> copy_path(st.common_fixtures, path_joined(staged, "fixtures"))!
+    if fixture { copy_path(st.common_fixtures, path_joined(staged, "fixtures"))! }
     expected_name: files.basename(st.expected_path)
     loop item in files.list_dir(st.entry_dir)! {
         full: files.join(st.entry_dir, item.name)
@@ -418,10 +418,10 @@ stage_row: fn(st: Staging, language: String, jet_reset: ^Reset) -> Dyn IOError! 
     if truthy(Val(peer)) && !copy_relative_file(st.entry_dir, staged, peer_script)! {
         return Ok(disqualified(row, "missing peer script {peer_script}"))
     }
-    if st.mode != "service" -> files.copy(st.expected_path, files.join(staged, expected_name))!
+    if st.mode != "service" { files.copy(st.expected_path, files.join(staged, expected_name))! }
     web_mode: st.mode == "web" || st.mode == "web-app"
-    build: if web_mode -> configured_build(st.s, language, staged, st.entry) else -> build_and_measure(st.s, language, staged, command_from_spec(language_spec_value(member(st.entry, "spec/build") ?? Dyn.Null, language), language, st.s.jet_bin, None))!
-    row["build"] = if build.build == .Null -> Dyn.Null else -> merged(Dyn{[String:Dyn]{"command": words(build.command ?? [])}}, build.build)
+    build: if web_mode { configured_build(st.s, language, staged, st.entry) } else { build_and_measure(st.s, language, staged, command_from_spec(language_spec_value(member(st.entry, "spec/build") ?? Dyn.Null, language), language, st.s.jet_bin, None))! }
+    row["build"] = if build.build == .Null { Dyn.Null } else { merged(Dyn{[String:Dyn]{"command": words(build.command ?? [])}}, build.build) }
     metrics: source_metrics(source_dir, source_file)!
     row["metrics"] = metrics.copy()
     ^provenance: Dyn.object()
@@ -431,7 +431,7 @@ stage_row: fn(st: Staging, language: String, jet_reset: ^Reset) -> Dyn IOError! 
     provenance["base_language"] = Dyn.Text(base.copy())
     provenance["authoring"] = member(st.entry, "authoring/{language}") ?? member(st.entry, "expert/{language}") ?? Dyn.Null
     provenance["peer_script"] = member(st.entry, "spec/peer/script") ?? Dyn.Null
-    provenance["peer_script_sha256"] = if truthy(Val(peer)) -> Dyn.Text(file_sha256(path_joined(st.entry_dir, peer_script))!) else -> Dyn.Null
+    provenance["peer_script_sha256"] = if truthy(Val(peer)) { Dyn.Text(file_sha256(path_joined(st.entry_dir, peer_script))!) } else { Dyn.Null }
     row["provenance"] = provenance
     row["disqualified"] = Dyn.Bool(false)
     if build.failure != "" {
@@ -458,14 +458,14 @@ stage_row: fn(st: Staging, language: String, jet_reset: ^Reset) -> Dyn IOError! 
 stage_steps: fn(st: Staging, language: String, staged: String, artifact: String, row: ^Dyn, jet_reset: ^Reset) IOError! {
     commands: items_at(st.entry, "spec/steps").map(fn(step) { run_command(language, artifact, words_of(step)) })
     reset: make_state_reset(staged)!
-    if language == "jet" -> jet_reset = reset.copy()
+    if language == "jet" { jet_reset = reset.copy() }
     verification: verify_steps(st.s, staged, commands, st.expected, reset, st.s.timeout_ms)!
-    if verification != "" -> return failed(^row, "byte_exact_stdout", verification)
+    if verification != "" { return failed(^row, "byte_exact_stdout", verification) }
     passed(^row, "byte_exact_stdout")
     row["command"] = Dyn.Array(commands.map(fn(command) { words(command) }))
     ^before: before_runs(reset)
     row["runtime"] = measure_steps(st.s, staged, commands, st.runs, ^before)!
-    if !is_true(row, "runtime/valid") -> return invalid_runs(^row)
+    if !is_true(row, "runtime/valid") { return invalid_runs(^row) }
     put_run_metrics(^row, artifact)
 }
 
@@ -509,7 +509,7 @@ stage_web: fn(st: Staging, language: String, staged: String, row: ^Dyn) IOError!
     command: command_from_spec(configured, language, st.s.jet_bin, Val(["node", "runner.mjs"])) ?? []
     shell: entry_shell(st.entry)
     verification: verify(st.s, staged, command, st.expected, shell, st.s.timeout_ms)
-    if verification != "" -> return failed(^row, "byte_exact_stdout", verification)
+    if verification != "" { return failed(^row, "byte_exact_stdout", verification) }
     web: web_artifact_sizes(staged, command)!
     passed(^row, "byte_exact_stdout")
     row["command"] = words(command)
@@ -520,14 +520,14 @@ stage_web: fn(st: Staging, language: String, staged: String, row: ^Dyn) IOError!
     receipt["files"] = member(web, "files") ?? Dyn.Array([])
     ^before: before_runs(no_reset())
     row["runtime"] = measure_runs(st.s, staged, command, st.runs, shell, ^before, receipt)!
-    if !is_true(row, "runtime/valid") -> return invalid_runs(^row)
+    if !is_true(row, "runtime/valid") { return invalid_runs(^row) }
     wasm_rail: WEB_WASM_LANGUAGES.contains(base_language(language))
     ^metrics: dyn_at(row, "metrics")
     put_runtime_metrics(^metrics, dyn_at(row, "runtime"))
     put_build_metrics(^metrics, dyn_at(row, "build"))
-    metrics["binary_bytes"] = if wasm_rail -> or_null(web, "wasm_bytes") else -> Dyn.Null
+    metrics["binary_bytes"] = if wasm_rail { or_null(web, "wasm_bytes") } else { Dyn.Null }
     metrics["artifact_bytes"] = or_null(web, "artifact_bytes")
-    metrics["wasm_bytes"] = if wasm_rail -> or_null(web, "wasm_bytes") else -> Dyn.Null
+    metrics["wasm_bytes"] = if wasm_rail { or_null(web, "wasm_bytes") } else { Dyn.Null }
     row["metrics"] = metrics
 }
 
@@ -621,7 +621,7 @@ put_build_metrics: fn(metrics: ^Dyn, build: Dyn) {
 
 // The size of `artifact` in bytes; null when there is none.
 binary_bytes: fn(artifact: String) -> Dyn {
-    if artifact == "" || !files.exists(artifact) -> return Dyn.Null
+    if artifact == "" || !files.exists(artifact) { return Dyn.Null }
     Dyn.Int((files.stat(artifact) !! return Dyn.Null).size)
 }
 
@@ -638,7 +638,7 @@ no_latency: fn() -> Dyn {
 // `left` with each member of `right` set over it.
 merged: fn(left: Dyn, right: Dyn) -> Dyn {
     ^out: left.copy()
-    loop field in members(right) -> out[field.key] = field.value
+    loop field in members(right) { out[field.key] = field.value }
     out
 }
 
@@ -662,7 +662,7 @@ jet_tiers: fn(st: Staging, rows: Dyn, jet_reset: Reset, options: StageOptions) -
     jet_row: dyn_at(rows, "jet")
     jet_dir: path_joined(st.entry_stage, "jet")
     jet_source: files.exists(jet_dir)
-    fixture_reset: if st.generated != "" && jet_source -> Reset{state_dir: "", fixture_target: path_joined(jet_dir, st.fixture_out), fixture_source: st.generated.copy(), make_parent: false} else -> no_reset()
+    fixture_reset: if st.generated != "" && jet_source { Reset{state_dir: "", fixture_target: path_joined(jet_dir, st.fixture_out), fixture_source: st.generated.copy(), make_parent: false} } else { no_reset() }
     peer: dyn_at(st.entry, "spec/peer")
     ^peer_service: Service?{None}
     ^peer_failure: ""
@@ -681,7 +681,7 @@ jet_tiers: fn(st: Staging, rows: Dyn, jet_reset: Reset, options: StageOptions) -
             !jet_source -> unavailable_tier(rule, "Jet source was not staged")
             peer_failure != "" -> unavailable_tier(rule, peer_failure.copy())
             st.mode == "service" -> service_tier(st, rule, jet_dir, jet_row)!
-            else -> run_tier(st, rule, jet_dir, jet_row, if st.mode == "batch-steps" -> jet_reset.copy() else -> fixture_reset.copy(), fixture_reset)!
+            else -> run_tier(st, rule, jet_dir, jet_row, if st.mode == "batch-steps" { jet_reset.copy() } else { fixture_reset.copy() }, fixture_reset)!
         }
     }
     stop_peer(peer_service)
@@ -701,8 +701,8 @@ aot_tier: fn(rule: TierRule, jet_row: Dyn) -> Dyn {
     ^out: Dyn.object()
     out["applicable"] = Dyn.Bool(true)
     out["required"] = Dyn.Bool(rule.required)
-    out["status"] = Dyn.Text(if ok -> "ok" else -> "broken")
-    if !ok -> out["reason"] = member(jet_row, "reason") ?? Dyn.Text("Jet AOT row is unavailable")
+    out["status"] = Dyn.Text(if ok { "ok" } else { "broken" })
+    if !ok { out["reason"] = member(jet_row, "reason") ?? Dyn.Text("Jet AOT row is unavailable") }
     ^command: Dyn.object()
     command["build"] = or_null(jet_row, "build/command")
     command["run"] = or_null(jet_row, "command")
@@ -730,9 +730,9 @@ service_tier: fn(st: Staging, rule: TierRule, jet_dir: String, jet_row: Dyn) -> 
     }
     service: run_service(st.s, st.entry, jet_dir, prefix, 1)!
     failure: or_null(service, "failure")
-    out["status"] = Dyn.Text(if truthy(Val(failure)) -> "broken" else -> "ok")
+    out["status"] = Dyn.Text(if truthy(Val(failure)) { "broken" } else { "ok" })
     out["reason"] = failure.copy()
-    out["verification"] = verification_of(if truthy(Val(failure)) -> "failed" else -> "passed", "service_probe_sequence", Val(failure))
+    out["verification"] = verification_of(if truthy(Val(failure)) { "failed" } else { "passed" }, "service_probe_sequence", Val(failure))
     out["metrics"] = merged(source_metric_values(dyn_at(jet_row, "metrics")), service_tier_metrics(service))
     Ok(out)
 }
@@ -741,14 +741,14 @@ service_tier: fn(st: Staging, rule: TierRule, jet_dir: String, jet_row: Dyn) -> 
 // tier, verified byte for byte first.
 run_tier: fn(st: Staging, rule: TierRule, jet_dir: String, jet_row: Dyn, reset: Reset, fixture_reset: Reset) -> Dyn IOError! {
     commands: tier_commands(st, rule.tier)
-    first: if commands.len() > 0 -> commands[0].copy() else -> [String]{}
+    first: if commands.len() > 0 { commands[0].copy() } else { [String]{} }
     restore(fixture_reset)!
-    verification: if commands.len() > 1 -> verify_steps(st.s, jet_dir, commands, st.expected, reset, st.s.tier_timeout_ms)! else -> verify(st.s, jet_dir, first, st.expected, .Plain, st.s.tier_timeout_ms)
+    verification: if commands.len() > 1 { verify_steps(st.s, jet_dir, commands, st.expected, reset, st.s.tier_timeout_ms)! } else { verify(st.s, jet_dir, first, st.expected, .Plain, st.s.tier_timeout_ms) }
     ^out: Dyn.object()
     out["applicable"] = Dyn.Bool(true)
     out["required"] = Dyn.Bool(rule.required)
-    out["command"] = if commands.len() == 1 -> words(first) else -> Dyn.Array(commands.map(fn(command) { words(command) }))
-    out["verification"] = verification_of(if verification != "" -> "failed" else -> "passed", "byte_exact_stdout", Val(if verification != "" -> Dyn.Text(verification.copy()) else -> Dyn.Null))
+    out["command"] = if commands.len() == 1 { words(first) } else { Dyn.Array(commands.map(fn(command) { words(command) })) }
+    out["verification"] = verification_of(if verification != "" { "failed" } else { "passed" }, "byte_exact_stdout", Val(if verification != "" { Dyn.Text(verification.copy()) } else { Dyn.Null }))
     out["metrics"] = Dyn.object()
     if verification != "" {
         out["status"] = Dyn.Text("broken")
@@ -761,8 +761,8 @@ run_tier: fn(st: Staging, rule: TierRule, jet_dir: String, jet_row: Dyn, reset: 
         settle_run_tier(^out, primary_metric(st.mode), source_metric_values(dyn_at(jet_row, "metrics")), "timed_run")
         return Ok(out)
     }
-    ^before: before_runs(if commands.len() > 1 -> reset.copy() else -> fixture_reset.copy())
-    runtime: if commands.len() > 1 -> measure_steps(st.s, jet_dir, commands, st.runs, ^before)! else -> measure_runs(st.s, jet_dir, first, st.runs, .Plain, ^before, Dyn.Null)!
+    ^before: before_runs(if commands.len() > 1 { reset.copy() } else { fixture_reset.copy() })
+    runtime: if commands.len() > 1 { measure_steps(st.s, jet_dir, commands, st.runs, ^before)! } else { measure_runs(st.s, jet_dir, first, st.runs, .Plain, ^before, Dyn.Null)! }
     out["runtime"] = runtime.copy()
     if !is_true(runtime, "valid") {
         out["status"] = Dyn.Text("broken")
@@ -779,7 +779,7 @@ run_tier: fn(st: Staging, rule: TierRule, jet_dir: String, jet_row: Dyn, reset: 
 
 // The command a Jet tier runs before its arguments.
 tier_prefix: fn(jet_bin: String, tier: String) -> [String] {
-    if tier == "run" -> [jet_bin.copy(), "run", "run.jet", "--"] else -> [jet_bin.copy(), "dev", "--no-watch", "run.jet", "--"]
+    if tier == "run" { [jet_bin.copy(), "run", "run.jet", "--"] } else { [jet_bin.copy(), "dev", "--no-watch", "run.jet", "--"] }
 }
 
 // The commands a Jet tier runs: each step of a batch-steps entry, else the
@@ -795,7 +795,7 @@ tier_commands: fn(st: Staging, tier: String) -> [[String]] {
 // The source metrics of the Jet row's `metrics`, each null when absent.
 source_metric_values: fn(metrics: Dyn) -> Dyn {
     ^out: Dyn.object()
-    loop name in SOURCE_METRIC_NAMES -> out[name] = or_null(metrics, name)
+    loop name in SOURCE_METRIC_NAMES { out[name] = or_null(metrics, name) }
     out
 }
 
@@ -832,19 +832,19 @@ cache_states: fn(st: Staging, jet_dir: String, commands: [[String]], reset: Rese
     cache_home: "{jet_dir}.fresh-cache"
     ^states: Dyn.object()
     loop state in RUN_CACHE_STATE_ORDER {
-        prefix: if state == "fresh_install" -> ["env", "XDG_CACHE_HOME={cache_home}"] else -> [String]{}
-        ^before: Before{reset: if service -> no_reset() else -> reset.copy(), cache_state: state.copy(), script: script.copy(), original: String.from_bytes_lossy(original), cache_home: cache_home.copy(), edits: 0}
+        prefix: if state == "fresh_install" { ["env", "XDG_CACHE_HOME={cache_home}"] } else { [String]{} }
+        ^before: Before{reset: if service { no_reset() } else { reset.copy() }, cache_state: state.copy(), script: script.copy(), original: String.from_bytes_lossy(original), cache_home: cache_home.copy(), edits: 0}
         ^row: Dyn.object()
         row["cache_state"] = Dyn.Text(state.copy())
         row["gated"] = Dyn.Bool(GATED_STATE_ORDER.contains(state))
-        measured: if service -> service_state(st, jet_dir, prefix.concat(commands[0]), ^before)! else -> runs_state(st, jet_dir, commands.map(fn(command) { prefix.concat(command) }), ^before)!
+        measured: if service { service_state(st, jet_dir, prefix.concat(commands[0]), ^before)! } else { runs_state(st, jet_dir, commands.map(fn(command) { prefix.concat(command) }), ^before)! }
         states[state] = merged(row, measured)
     }
     files.write_bytes(script, original)!
     restored: process.cmd(["touch", "-r", times, script]).run()!
     files.remove_all(times)!
     files.remove_all(cache_home).drop("a cache home no state made needs no removal")
-    if restored.code != 0 -> return Err(copy_failure(script, restored.errors))
+    if restored.code != 0 { return Err(copy_failure(script, restored.errors)) }
     Ok(states)
 }
 
@@ -854,7 +854,7 @@ service_state: fn(st: Staging, jet_dir: String, prefix: [String], before: ^Befor
     service: run_service(st.s, st.entry, jet_dir, prefix, 1)!
     failure: or_null(service, "failure")
     ^out: Dyn.object()
-    out["status"] = Dyn.Text(if truthy(Val(failure)) -> "broken" else -> "ok")
+    out["status"] = Dyn.Text(if truthy(Val(failure)) { "broken" } else { "ok" })
     out["reason"] = failure
     out["command"] = words(prefix.concat(["<port>"]))
     out["runtime"] = Dyn.Null
@@ -864,13 +864,13 @@ service_state: fn(st: Staging, jet_dir: String, prefix: [String], before: ^Befor
 
 // One cache state of a batch entry's run tier.
 runs_state: fn(st: Staging, jet_dir: String, commands: [[String]], before: ^Before) -> Dyn IOError! {
-    first: if commands.len() > 0 -> commands[0].copy() else -> [String]{}
-    runtime: if commands.len() > 1 -> measure_steps(st.s, jet_dir, commands, st.runs, ^before)! else -> measure_runs(st.s, jet_dir, first, st.runs, .Plain, ^before, Dyn.Null)!
+    first: if commands.len() > 0 { commands[0].copy() } else { [String]{} }
+    runtime: if commands.len() > 1 { measure_steps(st.s, jet_dir, commands, st.runs, ^before)! } else { measure_runs(st.s, jet_dir, first, st.runs, .Plain, ^before, Dyn.Null)! }
     valid: is_true(runtime, "valid")
     ^out: Dyn.object()
-    out["status"] = Dyn.Text(if valid -> "ok" else -> "broken")
-    if !valid -> out["reason"] = Dyn.Text("measured run samples are invalid")
-    out["command"] = if commands.len() == 1 -> words(first) else -> Dyn.Array(commands.map(fn(command) { words(command) }))
+    out["status"] = Dyn.Text(if valid { "ok" } else { "broken" })
+    if !valid { out["reason"] = Dyn.Text("measured run samples are invalid") }
+    out["command"] = if commands.len() == 1 { words(first) } else { Dyn.Array(commands.map(fn(command) { words(command) })) }
     out["runtime"] = runtime.copy()
     ^metrics: Dyn.object()
     put_runtime_metrics(^metrics, runtime)
@@ -907,12 +907,12 @@ settle_run_tier: fn(tier: ^Dyn, metric: String, source_metrics: Dyn, kind: Strin
 // `command` run in `cwd` through JetEnv in `shell`, with the launcher named
 // to it.
 run_in: fn(s: Stager, cwd: String, command: [String], shell: Shell, timeout_ms: Int) -> ToolRun {
-    argv: if shell == .Full -> ["full"].concat(command) else -> command.copy()
+    argv: if shell == .Full { ["full"].concat(command) } else { command.copy() }
     run_tool_command(s.env_runner, cwd, argv, launcher_env(s), timeout_ms)
 }
 
 launcher_env: fn(s: Stager) -> [EnvSetting] {
-    if s.launcher == "" -> return [EnvSetting]{}
+    if s.launcher == "" { return [EnvSetting]{} }
     [EnvSetting{name: "JET_GAUNTLET_LAUNCHER", value: s.launcher.copy()}]
 }
 
@@ -932,9 +932,9 @@ timed_steps: fn(s: Stager, cwd: String, commands: [[String]]) -> Dyn {
 timer_sample: fn(run: ToolRun) -> Dyn {
     parsed: parse_json(run.stdout.trim()) !! Dyn.Null
     object: parsed == .Object(_)
-    ^sample: if object -> parsed else -> Dyn.object()
+    ^sample: if object { parsed } else { Dyn.object() }
     if !object {
-        sample["error"] = Dyn.Text(if run.stdout != "" -> limited(run.stdout, STAGE_REASON_LIMIT) else -> limited(run.stderr, STAGE_REASON_LIMIT))
+        sample["error"] = Dyn.Text(if run.stdout != "" { limited(run.stdout, STAGE_REASON_LIMIT) } else { limited(run.stderr, STAGE_REASON_LIMIT) })
     }
     if run.code != 0 && value_at(sample, "exit_code") == None {
         sample["exit_code"] = Dyn.Int(run.code)
@@ -945,7 +945,7 @@ timer_sample: fn(run: ToolRun) -> Dyn {
         if member(sample, "error") == None {
             sample["error"] = Dyn.Text("timer schema is {json_shown(schema)}; expected {TIMER_SCHEMA}")
         }
-        if member(sample, "exit_code") == None -> sample["exit_code"] = Dyn.Int(run.code)
+        if member(sample, "exit_code") == None { sample["exit_code"] = Dyn.Int(run.code) }
     }
     sample
 }
@@ -954,7 +954,7 @@ timer_sample: fn(run: ToolRun) -> Dyn {
 // does, else why not.
 verify: fn(s: Stager, cwd: String, command: [String], expected: [U8], shell: Shell, timeout_ms: Int) -> String {
     run: run_in(s, cwd, command, shell, timeout_ms)
-    if run.code != 0 -> return failed_run(run)
+    if run.code != 0 { return failed_run(run) }
     byte_mismatch(expected, run.stdout.bytes())
 }
 
@@ -966,7 +966,7 @@ verify_steps: fn(s: Stager, cwd: String, commands: [[String]], expected: [U8], r
     loop command in commands {
         run: run_in(s, cwd, command, .Plain, timeout_ms)
         output = output.concat(run.stdout.bytes())
-        if run.code != 0 -> return Ok(failed_run(run))
+        if run.code != 0 { return Ok(failed_run(run)) }
     }
     Ok(byte_mismatch(expected, output))
 }
@@ -1044,7 +1044,7 @@ restore: fn(reset: Reset) IOError! {
     }
     if reset.fixture_target != "" {
         files.remove_all(reset.fixture_target).drop("an absent fixture needs no removal")
-        if reset.make_parent -> files.create_dir_all(files.dirname(reset.fixture_target))!
+        if reset.make_parent { files.create_dir_all(files.dirname(reset.fixture_target))! }
         copy_path(reset.fixture_source, reset.fixture_target)!
     }
 }
@@ -1061,10 +1061,10 @@ make_state_reset: fn(dir: String) -> Reset IOError! {
 // contents into `target` beside what it holds, keeping modes, times and
 // links.
 copy_path: fn(source: String, target: String) IOError! {
-    argv: if files.is_dir(source) -> ["cp", "-a", "{source}/.", target.copy()] else -> ["cp", "-a", source.copy(), target.copy()]
-    if files.is_dir(source) -> files.create_dir_all(target)!
+    argv: if files.is_dir(source) { ["cp", "-a", "{source}/.", target.copy()] } else { ["cp", "-a", source.copy(), target.copy()] }
+    if files.is_dir(source) { files.create_dir_all(target)! }
     copied: process.cmd(argv).run()!
-    if copied.code != 0 || copied.signal != None -> return Err(copy_failure(target, copied.errors))
+    if copied.code != 0 || copied.signal != None { return Err(copy_failure(target, copied.errors)) }
 }
 
 copy_failure: fn(target: String, errors: String) -> IOError {
@@ -1074,7 +1074,7 @@ copy_failure: fn(target: String, errors: String) -> IOError {
 // Copies `relative` from `source_dir` to `stage_dir`; whether it exists.
 copy_relative_file: fn(source_dir: String, stage_dir: String, relative: String) -> Bool IOError! {
     source: path_joined(source_dir, relative)
-    if !files.exists(source) -> return Ok(false)
+    if !files.exists(source) { return Ok(false) }
     target: path_joined(stage_dir, relative)
     files.create_dir_all(files.dirname(target))!
     files.copy(source, target)!
@@ -1089,8 +1089,8 @@ build_and_measure: fn(s: Stager, language: String, source_dir: String, override:
     base: base_language(language)
     command: override ?? build_command(base, s.jet_bin, source_dir) ?? return Ok(BuildResult{command: None, build: Dyn.Null, artifact: "", failure: ""})
     cold: timed(s, source_dir, command, .Plain)
-    warm: if int_at(cold, "exit_code") == Val(0) -> timed(s, source_dir, command, .Plain) else -> Dyn.Null
-    artifact: if base == "jet" -> discover_jet_artifact(source_dir)! else -> path_joined(source_dir, compiled_name(base))
+    warm: if int_at(cold, "exit_code") == Val(0) { timed(s, source_dir, command, .Plain) } else { Dyn.Null }
+    artifact: if base == "jet" { discover_jet_artifact(source_dir)! } else { path_joined(source_dir, compiled_name(base)) }
     ^failure: build_failure(cold, warm)
     if failure == "" && (artifact == "" || !files.exists(artifact)) {
         failure = "build produced no executable"
@@ -1105,7 +1105,7 @@ configured_build: fn(s: Stager, language: String, source_dir: String, entry: Dyn
     command: command_from_spec(configured, language, s.jet_bin, None) ?? return BuildResult{command: None, build: Dyn.Null, artifact: "", failure: ""}
     shell: entry_shell(entry)
     cold: timed(s, source_dir, command, shell)
-    warm: if int_at(cold, "exit_code") == Val(0) -> timed(s, source_dir, command, shell) else -> Dyn.Null
+    warm: if int_at(cold, "exit_code") == Val(0) { timed(s, source_dir, command, shell) } else { Dyn.Null }
     BuildResult{command: Val(command), failure: build_failure(cold, warm), build: build_samples(cold, warm), artifact: ""}
 }
 
@@ -1172,23 +1172,23 @@ run_command: fn(language: String, artifact: String, args: [String]) -> [String] 
 discover_jet_artifact: fn(dir: String) -> String IOError! {
     loop name in ["run", "main"] {
         preferred: path_joined(dir, ".jet/build/{name}")
-        if files.exists(preferred) -> return Ok(preferred)
+        if files.exists(preferred) { return Ok(preferred) }
     }
     found_executable(dir)!
 }
 
 found_executable: fn(dir: String) -> String IOError! {
     loop item in files.list_dir(dir)! {
-        if [".jet", "zig-cache", "zig-global-cache"].contains(item.name) -> skip
+        if [".jet", "zig-cache", "zig-global-cache"].contains(item.name) { skip }
         full: files.join(dir, item.name)
         if {
             item.is_dir -> {
                 found: found_executable(full)!
-                if found != "" -> return Ok(found)
+                if found != "" { return Ok(found) }
             }
             ["run", "run.exe", "main", "main.exe"].contains(item.name) -> {
                 stat: files.stat(full) !! skip
-                if stat.mode & 73 != 0 -> return Ok(full)
+                if stat.mode & 73 != 0 { return Ok(full) }
             }
         }
     }
@@ -1199,9 +1199,9 @@ found_executable: fn(dir: String) -> String IOError! {
 // whitespace), `jet` as `jet_bin`, a Jet `build` run by `jet_bin`;
 // `fallback` when it configures none.
 command_from_spec: fn(value: Dyn, language: String, jet_bin: String, fallback: [String]?) -> [String]? {
-    if value == .Null -> return fallback.copy()
-    ^command: if value == .Array(_) -> words_of(value) else -> COMMAND_SPACE.split(js_text(value).trim())
-    if command.len() > 0 && command[0] == "jet" -> command[0] = jet_bin.copy()
+    if value == .Null { return fallback.copy() }
+    ^command: if value == .Array(_) { words_of(value) } else { COMMAND_SPACE.split(js_text(value).trim()) }
+    if command.len() > 0 && command[0] == "jet" { command[0] = jet_bin.copy() }
     if language == "jet" && command.len() > 0 && command[0] == "build" {
         command = [jet_bin.copy()].concat(command)
     }
@@ -1211,7 +1211,7 @@ command_from_spec: fn(value: Dyn, language: String, jet_bin: String, fallback: [
 // `value`'s member for `language` (or its `default`) when it is an object,
 // else `value` itself.
 language_spec_value: fn(value: Dyn, language: String) -> Dyn {
-    if !(value == .Object(_)) -> return value.copy()
+    if !(value == .Object(_)) { return value.copy() }
     member(value, language) ?? dyn_at(value, "default")
 }
 
@@ -1228,11 +1228,11 @@ summarize_samples: fn(samples: [Dyn]) -> Dyn {
     valid: samples.len() > 0 && samples.all(fn(sample) { valid_sample(sample) })
     ^medians: Dyn.object()
     loop metric in SAMPLE_METRICS {
-        medians[metric] = if valid -> median_of(field_values(samples, metric)) else -> Dyn.Null
+        medians[metric] = if valid { median_of(field_values(samples, metric)) } else { Dyn.Null }
     }
     ^raw_medians: Dyn.object()
     loop metric in RAW_SAMPLE_METRICS {
-        raw_medians[metric] = if valid -> median_of(field_values(samples, metric)) else -> Dyn.Null
+        raw_medians[metric] = if valid { median_of(field_values(samples, metric)) } else { Dyn.Null }
     }
     ^noise_metrics: Dyn.object()
     loop metric in SAMPLE_METRICS.concat(RAW_SAMPLE_METRICS) {
@@ -1289,19 +1289,19 @@ sorted_numbers: fn(values: [Float]) -> [Float] {
 // The median of `values`; null when there are none.
 median_of: fn(values: [Float]) -> Dyn {
     numbers: sorted_numbers(values)
-    if numbers.len() == 0 -> return Dyn.Null
+    if numbers.len() == 0 { return Dyn.Null }
     middle: numbers.len() /% 2
-    if numbers.len() % 2 == 1 -> return Dyn.Float(numbers[middle])
+    if numbers.len() % 2 == 1 { return Dyn.Float(numbers[middle]) }
     Dyn.Float((numbers[middle - 1] + numbers[middle]) / 2.0)
 }
 
 // The `quantile` of `values` by the nearest rank.
 percentile_of: fn(values: [Float], quantile: Float) -> Dyn {
     numbers: sorted_numbers(values)
-    if numbers.len() == 0 -> return Dyn.Null
+    if numbers.len() == 0 { return Dyn.Null }
     rank: checked(Int{math.ceil(quantile * Float.from_int(numbers.len()))}) ?? 0
-    index: if rank - 1 < 0 -> 0 else -> rank - 1
-    Dyn.Float(numbers[if index > numbers.len() - 1 -> numbers.len() - 1 else -> index])
+    index: if rank - 1 < 0 { 0 } else { rank - 1 }
+    Dyn.Float(numbers[if index > numbers.len() - 1 { numbers.len() - 1 } else { index }])
 }
 
 // How far `values` spread: their count, extremes, range and range over
@@ -1311,7 +1311,7 @@ noise_summary: fn(values: [Float]) -> Dyn {
     ^out: Dyn.object()
     out["count"] = Dyn.Int(numbers.len())
     if numbers.len() == 0 {
-        loop key in ["min", "max", "range", "relative_range"] -> out[key] = Dyn.Null
+        loop key in ["min", "max", "range", "relative_range"] { out[key] = Dyn.Null }
         return out
     }
     low: numbers[0]
@@ -1320,7 +1320,7 @@ noise_summary: fn(values: [Float]) -> Dyn {
     out["min"] = Dyn.Float(low)
     out["max"] = Dyn.Float(high)
     out["range"] = Dyn.Float(high - low)
-    out["relative_range"] = if middle > 0.0 -> Dyn.Float((high - low) / middle) else -> Dyn.Null
+    out["relative_range"] = if middle > 0.0 { Dyn.Float((high - low) / middle) } else { Dyn.Null }
     out
 }
 
@@ -1351,7 +1351,7 @@ file_sha256: fn(file: String) -> String IOError! { Ok(crypto.sha256(files.read_b
 
 // The SHA-256 of the directory tree or file `target`.
 path_sha256: fn(target: String) -> String IOError! {
-    if files.is_dir(target) -> return tree_sha256(target)!
+    if files.is_dir(target) { return tree_sha256(target)! }
     file_sha256(target)!
 }
 
@@ -1361,25 +1361,25 @@ path_sha256: fn(target: String) -> String IOError! {
 web_artifact_sizes: fn(source_dir: String, command: [String]) -> Dyn IOError! {
     ^found: [WebFile]{}
     roots: ["build", "dist", "out"].map(fn(name) { path_joined(source_dir, name) }).filter(fn(root) { files.exists(root) })
-    loop root in roots -> record_tree(source_dir, root, ^found)!
+    loop root in roots { record_tree(source_dir, root, ^found)! }
     if roots.len() == 0 {
         declared: command.find(fn(word) { !word.starts_with("-") && web_asset(word) }) ?? ""
-        entry: if declared == "" -> "" else -> files.normalize(if files.is_absolute(declared) -> declared.copy() else -> "{source_dir}/{declared}")
+        entry: if declared == "" { "" } else { files.normalize(if files.is_absolute(declared) { declared.copy() } else { "{source_dir}/{declared}" }) }
         relative: files.relative(entry, source_dir)
         if declared != "" && !relative.starts_with("..") && !files.is_absolute(relative) && files.exists(entry) {
             ^seen: [String]{}
-            harness_entry: if files.basename(entry) == "runner.mjs" -> entry.copy() else -> ""
+            harness_entry: if files.basename(entry) == "runner.mjs" { entry.copy() } else { "" }
             visit_module(source_dir, entry, harness_entry, ^seen, ^found)!
         }
     }
-    if found.len() == 0 -> return Ok(Dyn.Null)
+    if found.len() == 0 { return Ok(Dyn.Null) }
     found.sort_by(fn(left: WebFile, right: WebFile) { text.collate(left.path, right.path) })
     ^listed: [Dyn]{}
     ^total: 0
     ^wasm: 0
     loop file in found {
         total += file.bytes
-        if file.kind == "wasm" -> wasm += file.bytes
+        if file.kind == "wasm" { wasm += file.bytes }
         ^item: Dyn.object()
         item["path"] = Dyn.Text(file.path.copy())
         item["bytes"] = Dyn.Int(file.bytes)
@@ -1402,14 +1402,14 @@ web_asset: fn(name: String) -> Bool {
 // Whether `name` is a measured asset: a script or WebAssembly, not a source
 // map, manifest or log.
 measured_asset: fn(name: String) -> Bool {
-    if !web_asset(name) || name.ends_with(".map") -> return false
+    if !web_asset(name) || name.ends_with(".map") { return false }
     !ASSET_NAME_PART.split(name.lower()).any(fn(part) { part == "manifest" || part == "log" })
 }
 
 record_tree: fn(source_dir: String, dir: String, found: ^[WebFile]) IOError! {
     loop item in files.list_dir(dir)! {
         full: files.join(dir, item.name)
-        if item.is_dir -> record_tree(source_dir, full, ^found)! else {
+        if item.is_dir { record_tree(source_dir, full, ^found)! } else {
             record_asset(source_dir, full, ^found)!
         }
     }
@@ -1427,7 +1427,7 @@ record_asset: fn(source_dir: String, file: String, found: ^[WebFile]) IOError! {
     if !measured_asset(name) {
         return
     }
-    found.push(WebFile{path: relative, bytes: files.stat(identity)!.size, kind: if name.lower().ends_with(".wasm") -> "wasm" else -> "script"})
+    found.push(WebFile{path: relative, bytes: files.stat(identity)!.size, kind: if name.lower().ends_with(".wasm") { "wasm" } else { "script" }})
 }
 
 // Records `file` (unless it is the harness's runner) and every module it
@@ -1438,7 +1438,7 @@ visit_module: fn(source_dir: String, file: String, harness_entry: String, seen: 
         return
     }
     seen.push(identity.copy())
-    if identity != harness_entry -> record_asset(source_dir, identity, ^found)!
+    if identity != harness_entry { record_asset(source_dir, identity, ^found)! }
     name: files.basename(identity)
     if !(name.ends_with(".js") || name.ends_with(".mjs")) {
         return
@@ -1447,7 +1447,7 @@ visit_module: fn(source_dir: String, file: String, harness_entry: String, seen: 
     loop pattern in [WEB_IMPORT_FROM, WEB_EXPORT_FROM, WEB_DYNAMIC_IMPORT, WEB_ASSET_URL] {
         loop found_match in pattern.matches(source) {
             dependency: module_candidate(source_dir, identity, found_match.group(1) ?? "")
-            if dependency != "" -> visit_module(source_dir, dependency, harness_entry, ^seen, ^found)!
+            if dependency != "" { visit_module(source_dir, dependency, harness_entry, ^seen, ^found)! }
         }
     }
 }
@@ -1456,10 +1456,10 @@ visit_module: fn(source_dir: String, file: String, harness_entry: String, seen: 
 // `source_dir`, trying the script, WebAssembly and index extensions; "" for
 // none.
 module_candidate: fn(source_dir: String, base: String, specifier: String) -> String {
-    if !specifier.starts_with(".") -> return ""
+    if !specifier.starts_with(".") { return "" }
     target: files.normalize("{files.dirname(base)}/{specifier}")
     relative: files.relative(target, source_dir)
-    if relative.starts_with("..") || files.is_absolute(relative) -> return ""
+    if relative.starts_with("..") || files.is_absolute(relative) { return "" }
     candidates: [target.copy(), "{target}.js", "{target}.mjs", "{target}.wasm", "{target}/index.js", "{target}/index.mjs"]
     candidates.find(fn(candidate) { files.exists(candidate) }) ?? ""
 }
@@ -1472,7 +1472,7 @@ module_candidate: fn(source_dir: String, base: String, specifier: String) -> Str
 // median of the verification run's and the fresh starts' samples, `runs` in
 // all, as a batch entry's metrics are the median of its runs.
 run_service: fn(s: Stager, entry: Dyn, cwd: String, prefix: [String], runs: Int) -> Dyn IOError! {
-    config: if member(entry, "spec/service") == .Val(found) -> found else -> member(entry, "service") ?? Dyn.object()
+    config: if member(entry, "spec/service") == .Val(found) { found } else { member(entry, "service") ?? Dyn.object() }
     protocol: or_text(member(config, "protocol"), "http")
     probes: items_at(config, "probe")
     if !truthy_at(config, "portArg") || probes.len() == 0 || !["http", "line"].contains(protocol) || (protocol == "http" && !truthy_at(config, "readyPath")) || (protocol == "line" && !truthy_at(config, "ready")) {
@@ -1502,7 +1502,7 @@ run_service: fn(s: Stager, entry: Dyn, cwd: String, prefix: [String], runs: Int)
     ^measurement: ""
     repeated: probes[0..<probes.len() - 1]
     loop _ in 0..<SERVICE_REPEATS {
-        if measurement != "" -> break
+        if measurement != "" { break }
         loop probe in repeated {
             result: service_probe(port, probe, protocol)
             latencies.push(number_at(result, "latencyMs") ?? 0.0)
@@ -1521,8 +1521,8 @@ run_service: fn(s: Stager, entry: Dyn, cwd: String, prefix: [String], runs: Int)
         }
     }
     exit: wait_for_exit(^service, 5000)
-    if exit.code == None -> stop_process(^service)
-    rss: if launch_fields(report, "end") == .Val(fields) -> number_field(fields, 3) else -> Dyn.Null
+    if exit.code == None { stop_process(^service) }
+    rss: if launch_fields(report, "end") == .Val(fields) { number_field(fields, 3) } else { Dyn.Null }
     files.remove_all(reports)!
     invalid: !positive(Val(startup)) || !positive(Val(rss)) || latencies.len() == 0 || !latencies.all(fn(value) { value > 0.0 })
     failure: if {
@@ -1546,7 +1546,7 @@ run_service: fn(s: Stager, entry: Dyn, cwd: String, prefix: [String], runs: Int)
     out["latency_confidence"] = confidence("independent_service_probe_samples", "Probe samples are retained, but strict sub-millisecond claims require paired confidence evidence.")
     out["rssKb"] = rss
     out["cleanExit"] = Dyn.Bool(exit.code == Val(0))
-    out["exitCode"] = if exit.code == .Val(code) -> Dyn.Int(code) else -> Dyn.Null
+    out["exitCode"] = if exit.code == .Val(code) { Dyn.Int(code) } else { Dyn.Null }
     out["readySeconds"] = Dyn.Float(ready)
     Ok(out)
 }
@@ -1571,7 +1571,7 @@ verify_service: fn(s: Stager, cwd: String, prefix: [String], shell: Shell, confi
         failure = "verification service exit {exit_shown(first)}"
     }
     if first.code == None {
-        if failure == "" -> failure = "verification shutdown did not produce a clean exit"
+        if failure == "" { failure = "verification shutdown did not produce a clean exit" }
         stop_process(^service)
     }
     Ok(Verified{failure: failure, startup: Dyn.Float(ready)})
@@ -1598,7 +1598,7 @@ startup_sample: fn(s: Stager, cwd: String, prefix: [String], shell: Shell, confi
         stop_process(^service)
         return Err("startup sample shutdown did not produce a clean exit")
     }
-    if exit.code != Val(0) -> return Err("startup sample service exit {exit_shown(exit)}")
+    if exit.code != Val(0) { return Err("startup sample service exit {exit_shown(exit)}") }
     Ok(ready)
 }
 
@@ -1636,10 +1636,10 @@ free_port: fn() -> Int NetError! {
 // its own, its stdin and stdout /dev/null and its stderr kept; through the
 // launcher, which writes `report`, unless it is "".
 start_service: fn(s: Stager, cwd: String, command: [String], shell: Shell, report: String) -> Service IOError! {
-    launched: if report == "" -> command.copy() else -> [s.launcher.copy(), report.copy()].concat(command)
-    runner: if shell == .Full -> [s.env_runner.copy(), "full"] else -> [s.env_runner.copy()]
+    launched: if report == "" { command.copy() } else { [s.launcher.copy(), report.copy()].concat(command) }
+    runner: if shell == .Full { [s.env_runner.copy(), "full"] } else { [s.env_runner.copy()] }
     ^spec: process.cmd(["sh", "-c", QUIET_EXEC, "sh"].concat(runner).concat(launched)).cwd(cwd).detached().stderr(.Capture)
-    if s.launcher != "" -> spec = spec.env("JET_GAUNTLET_LAUNCHER", s.launcher)
+    if s.launcher != "" { spec = spec.env("JET_GAUNTLET_LAUNCHER", s.launcher) }
     Ok(Service{child: spec.spawn()!, exit: None})
 }
 
@@ -1653,7 +1653,7 @@ wait_for_ready: fn(service: ^Service, port: Int, config: Dyn, report: String, of
         if ended(service) {
             exit: wait_for_exit(^service, 1000)
             if exit.code == .Val(code) {
-                return Err(if exit.stderr != "" -> "service exited {code}: {exit.stderr}" else -> "service exited {code}")
+                return Err(if exit.stderr != "" { "service exited {code}: {exit.stderr}" } else { "service exited {code}" })
             }
         }
         if {
@@ -1674,7 +1674,7 @@ wait_for_ready: fn(service: ^Service, port: Int, config: Dyn, report: String, of
             }
         }
     }
-    Err("service did not answer {if protocol == "line" -> "line readiness probe" else -> or_text(value_at(config, "readyPath"), "undefined")}")
+    Err("service did not answer {if protocol == "line" { "line readiness probe" } else { or_text(value_at(config, "readyPath"), "undefined") }}")
 }
 
 default_ready: fn() -> Dyn {
@@ -1689,7 +1689,7 @@ default_ready: fn() -> Dyn {
 answered: fn(report: String, offset_ns: Int) -> Float Err! {
     ready_ns: time.start().start_ns + offset_ns
     fields: launch_fields(report, "start") ?? return Err("service answered before its launcher's report began")
-    if fields.len() < 2 -> return Err("Cannot convert undefined to a BigInt")
+    if fields.len() < 2 { return Err("Cannot convert undefined to a BigInt") }
     start_ns: Int.parse(fields[1]) !! return Err("The number NaN cannot be converted to a BigInt because it is not an integer")
     Ok(Float.from_int(ready_ns - start_ns) / 1000000000.0)
 }
@@ -1706,10 +1706,10 @@ launch_fields: fn(report: String, kind: String) -> [String]? {
 
 // The field at `index` as a number; null when there is none or it is not one.
 number_field: fn(fields: [String], index: Int) -> Dyn {
-    if index >= fields.len() -> return Dyn.Null
+    if index >= fields.len() { return Dyn.Null }
     field: fields[index].trim()
-    if field == "" -> return Dyn.Int(0)
-    if Int.parse(field) == .Ok(whole) -> return Dyn.Int(whole)
+    if field == "" { return Dyn.Int(0) }
+    if Int.parse(field) == .Ok(whole) { return Dyn.Int(whole) }
     Dyn.Float(Float.parse(field) !! return Dyn.Null)
 }
 
@@ -1731,8 +1731,8 @@ wait_for_tcp: fn(port: Int, timeout_ms: Int) Err! {
     address: net.socket_addr_parse("127.0.0.1:{port}") !! return Err("{err}")
     loop {
         remaining: timeout_ms - started.elapsed_millis()
-        ^stream: connect_within(address, if remaining > 0 -> remaining else -> 0) !! {
-            if started.elapsed_millis() >= timeout_ms -> return Err("TCP port {port} did not open")
+        ^stream: connect_within(address, if remaining > 0 { remaining } else { 0 }) !! {
+            if started.elapsed_millis() >= timeout_ms { return Err("TCP port {port} did not open") }
             time.sleep(time.duration_ms(PROCESS_POLL_MS))
             skip
         }
@@ -1751,7 +1751,7 @@ ended: fn(service: Service) -> Bool { service.exit != None || (service.child.exi
 
 // How the service ended, once it does within `timeout_ms`.
 wait_for_exit: fn(service: ^Service, timeout_ms: Int) -> ServiceExit {
-    if service.exit == .Val(known) -> return known.copy()
+    if service.exit == .Val(known) { return known.copy() }
     started: time.instant()
     loop !(service.child.exited() !! true) {
         if started.elapsed_millis() >= timeout_ms {
@@ -1760,7 +1760,7 @@ wait_for_exit: fn(service: ^Service, timeout_ms: Int) -> ServiceExit {
         time.sleep(time.duration_ms(PROCESS_POLL_MS))
     }
     exit: if service.child.wait() == {
-        .Ok(receipt) -> ServiceExit{code: if receipt.signal == None -> Val(receipt.code) else -> None, signal: signal_name(receipt.signal), stderr: limited(receipt.errors.trim(), SAMPLE_STDERR_LIMIT)}
+        .Ok(receipt) -> ServiceExit{code: if receipt.signal == None { Val(receipt.code) } else { None }, signal: signal_name(receipt.signal), stderr: limited(receipt.errors.trim(), SAMPLE_STDERR_LIMIT)}
         .Err(_) -> ServiceExit{code: None, signal: "", stderr: ""}
     }
     service.exit = Val(exit.copy())
@@ -1797,7 +1797,7 @@ signal_name: fn(signal: Int?) -> String {
 
 // An exit's code, else its signal.
 exit_shown: fn(exit: ServiceExit) -> String {
-    if exit.code == .Val(code) -> "{code}" else -> exit.signal.copy()
+    if exit.code == .Val(code) { "{code}" } else { exit.signal.copy() }
 }
 
 #Test("medians, percentiles and noise read as run.mjs computes them") {

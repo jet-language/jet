@@ -47,7 +47,7 @@ SemaFixedShape: struct {
 
 sema_expr_fixed_shape: fn(ty: Type) -> SemaFixedShape? {
     if ty == .FixedList(element, measure) {
-        if !sema_expr_is_numeric(element) && sema_expr_precise_name(element) == None -> return None
+        if !sema_expr_is_numeric(element) && sema_expr_precise_name(element) == None { return None }
         length: measure_literal_value(measure) ?? return None
         return Val(SemaFixedShape{element: element, length: length, measure: measure, lanes: false})
     }
@@ -57,7 +57,7 @@ sema_expr_fixed_shape: fn(ty: Type) -> SemaFixedShape? {
 // The lanes of a Core integer lane type whose declaration rebuilds itself
 // with `__with_lanes`, or None for any other type.
 sema_expr_lane_shape: fn(ty: Type, check: SemaBodyCheck) -> SemaFixedShape? {
-    if ty == .FixedList(_, _) -> return None
+    if ty == .FixedList(_, _) { return None }
     slots: sema_expression_swizzle_slots(ty, check) ?? return None
     if !slots.lanes || slots.declared & (1 << SEMA_WITH_LANES_BIT) == 0 || !sema_expr_is_integer(slots.element) {
         return None
@@ -68,8 +68,8 @@ sema_expr_lane_shape: fn(ty: Type, check: SemaBodyCheck) -> SemaFixedShape? {
 // The slots of one operand of `op`: a fixed array of numbers, or, for a bit
 // operator or shift, the lanes of an integer lane type.
 sema_expr_fixed_operand_shape: fn(op: BinOp, ty: Type, check: SemaBodyCheck) -> SemaFixedShape? {
-    if sema_expr_fixed_shape(ty) == .Val(shape) -> return Val(shape)
-    if !sema_expr_fixed_integer_operator(op) -> return None
+    if sema_expr_fixed_shape(ty) == .Val(shape) { return Val(shape) }
+    if !sema_expr_fixed_integer_operator(op) { return None }
     sema_expr_lane_shape(ty, check)
 }
 
@@ -87,7 +87,7 @@ sema_expr_fixed_integer_operator: fn(op: BinOp) -> Bool Never! {
 sema_expr_fixed_elementwise_applies: fn(op: BinOp, left: Type, right: Type, check: SemaBodyCheck) -> Bool {
     arithmetic: op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.Div || op == BinOp.FloorDiv || op == BinOp.Mod || op == BinOp.Rem || op == BinOp.Pow
     integer: sema_expr_fixed_integer_operator(op)
-    if !arithmetic && !integer -> return false
+    if !arithmetic && !integer { return false }
     shape: sema_expr_fixed_operand_shape(op, left, check) ?? sema_expr_fixed_operand_shape(op, right, check) ?? return false
     !integer || sema_expr_is_integer(shape.element)
 }
@@ -95,7 +95,7 @@ sema_expr_fixed_elementwise_applies: fn(op: BinOp, left: Type, right: Type, chec
 // Whether a prefix operator works slot by slot on `ty`: `-` on a fixed array
 // of numbers, `~` on one of integers or on an integer lane type.
 sema_expr_fixed_unary_applies: fn(op: UnOp, ty: Type, check: SemaBodyCheck) -> Bool {
-    if op == UnOp.Complement && sema_expr_lane_shape(ty, check) != None -> return true
+    if op == UnOp.Complement && sema_expr_lane_shape(ty, check) != None { return true }
     shape: sema_expr_fixed_shape(ty) ?? return false
     if op == {
         .Neg -> true
@@ -106,8 +106,8 @@ sema_expr_fixed_unary_applies: fn(op: UnOp, ty: Type, check: SemaBodyCheck) -> B
 
 // A number literal, which a slot reads as it would beside one element.
 sema_expr_fixed_number_literal: fn(expr: Expr) -> Bool {
-    if expr == .Int(_, _, _, _, _) || expr == .Float(_, _, _, _, _) -> return true
-    if expr == .Paren(inner, _, _) -> return sema_expr_fixed_number_literal(inner)
+    if expr == .Int(_, _, _, _, _) || expr == .Float(_, _, _, _, _) { return true }
+    if expr == .Paren(inner, _, _) { return sema_expr_fixed_number_literal(inner) }
     if expr == .Unary(op, inner, _, _) {
         return op == UnOp.Neg && sema_expr_fixed_number_literal(inner)
     }
@@ -122,7 +122,7 @@ sema_expr_fixed_mismatch: fn(op: BinOp, lhs: Type, rhs: Type, left: Expr, right:
     right_shape: sema_expr_fixed_operand_shape(op, rhs, check)
     if left_shape == .Val(left_array) && right_shape == .Val(right_array) {
         if left_array.lanes || right_array.lanes {
-            if left_array.lanes && right_array.lanes && type_identity_equal(lhs, rhs) -> return None
+            if left_array.lanes && right_array.lanes && type_identity_equal(lhs, rhs) { return None }
             return Val(sema_error("E0446", span, "`{operator}` needs two values of one lane type, but these are `{sema_expr_fixed_shown(lhs)}` and `{sema_expr_fixed_shown(rhs)}`", "an operator on lanes pairs each lane of one value with the same lane of the other", "convert one side to the other's type, through `to_array()` or `from_array`"))
         }
         if left_array.length != right_array.length {
@@ -133,17 +133,17 @@ sema_expr_fixed_mismatch: fn(op: BinOp, lhs: Type, rhs: Type, left: Expr, right:
         }
         return None
     }
-    array: if left_shape == .Val(shape) -> shape else -> right_shape ?? return None
-    array_type: if left_shape != None -> lhs else -> rhs
-    other_type: if left_shape != None -> rhs else -> lhs
-    other: if left_shape != None -> right else -> left
-    if sema_expr_fixed_number_literal(other) -> return None
+    array: if left_shape == .Val(shape) { shape } else { right_shape ?? return None }
+    array_type: if left_shape != None { lhs } else { rhs }
+    other_type: if left_shape != None { rhs } else { lhs }
+    other: if left_shape != None { right } else { left }
+    if sema_expr_fixed_number_literal(other) { return None }
     shift_count: (op == BinOp.Shl || op == BinOp.Shr) && left_shape != None && sema_expr_is_integer(other_type)
-    if shift_count || type_identity_equal(other_type, array.element) -> return None
+    if shift_count || type_identity_equal(other_type, array.element) { return None }
     shown: sema_expr_fixed_shown(array_type)
     element: type_name(array.element)
-    why: if array.lanes -> "a value beside a lane type is applied to every lane, so it needs the lanes' type" else -> "a value beside a fixed array is applied to every slot, so it needs the slots' type"
-    fix: if array.lanes -> "convert the value to `{element}`, or make it a `{shown}`" else -> "convert the value to `{element}`, or make it an array of the same shape"
+    why: if array.lanes { "a value beside a lane type is applied to every lane, so it needs the lanes' type" } else { "a value beside a fixed array is applied to every slot, so it needs the slots' type" }
+    fix: if array.lanes { "convert the value to `{element}`, or make it a `{shown}`" } else { "convert the value to `{element}`, or make it an array of the same shape" }
     Val(sema_error("E0446", span, "`{operator}` combines `{shown}` with another `{shown}` or with one `{element}`, but this is `{type_name(other_type)}`", why, fix))
 }
 
@@ -179,7 +179,7 @@ sema_expr_fixed_bind_read: fn(name: String, value: TExpr, span: Span, check: ^Se
 sema_expr_fixed_slot: fn(name: String, slot: Int?, lanes: Bool, span: Span) -> Expr {
     read: Expr.Ident{name: name, span: span, id: AST_NODE_GENERATED}
     at: slot ?? return read
-    base: if lanes -> Expr.Field{base: read, member: "lanes", span: span, id: AST_NODE_GENERATED} else -> read
+    base: if lanes { Expr.Field{base: read, member: "lanes", span: span, id: AST_NODE_GENERATED} } else { read }
     Expr.Index{base: base, index: Expr.Int{value: at, span: span, width: None, raw: None, id: AST_NODE_GENERATED}, span: span, kind: IndexKind.Unknown, id: AST_NODE_GENERATED}
 }
 
@@ -200,7 +200,7 @@ sema_expr_fixed_operand: fn(name: String, written: Expr, checked: ^^TExpr, slots
 // `lanes` names the local of a lane-type operand, the value is that type's
 // `__with_lanes` of the slots instead.
 sema_expr_fixed_slots: fn(slots: [Expr], shape: SemaFixedShape, lanes: String?, body: ^^[TStmt], mark: SemaScopeMark, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
-    values: loop slot in slots -> {
+    values: [loop slot in slots {
         // Every slot has one type, so a slot the operator refuses is
         // reported once, at the first.
         value: sema_check_expression(slot, None, ^check) ?? {
@@ -208,8 +208,8 @@ sema_expr_fixed_slots: fn(slots: [Expr], shape: SemaFixedShape, lanes: String?, 
             return None
         }
         value
-    }
-    element: if values.len() > 0 -> values[0].ty else -> shape.element
+    }]
+    element: if values.len() > 0 { values[0].ty } else { shape.element }
     ^list: sema_tree_node(Type.FixedList{elem: element, len: shape.measure}, TExprKind.List{values: values, trait_coercion: None}, span)
     ^statements: body.move()
     if lanes == .Val(holder) {
@@ -241,8 +241,8 @@ sema_expr_check_fixed_binary: fn(op: BinOp, left: Expr, right: Expr, lhs: ^^TExp
     right_shape: sema_expr_fixed_operand_shape(op, rhs.ty, check)
     left_slots: left_shape != None
     right_slots: right_shape != None
-    left_lanes: if left_shape == .Val(found) -> found.lanes else -> false
-    right_lanes: if right_shape == .Val(found) -> found.lanes else -> false
+    left_lanes: if left_shape == .Val(found) { found.lanes } else { false }
+    right_lanes: if right_shape == .Val(found) { found.lanes } else { false }
     shape: left_shape ?? right_shape ?? return None
     at: "{span.start}_{span.end}"
     left_name: "__jet_slots_left_{at}"
@@ -258,7 +258,7 @@ sema_expr_check_fixed_binary: fn(op: BinOp, left: Expr, right: Expr, lhs: ^^TExp
         return None
     }
     body: [TStmt]{left_bound, right_bound}
-    slots: loop slot in 0..<shape.length -> Expr.Binary{op: op, left: sema_expr_fixed_slot(left_name, if left_slots -> Val(slot) else -> None, left_lanes, span), right: sema_expr_fixed_slot(right_name, if right_slots -> Val(slot) else -> None, right_lanes, span), span: span, id: AST_NODE_GENERATED}
+    slots: [loop slot in 0..<shape.length { Expr.Binary{op: op, left: sema_expr_fixed_slot(left_name, if left_slots { Val(slot) } else { None }, left_lanes, span), right: sema_expr_fixed_slot(right_name, if right_slots { Val(slot) } else { None }, right_lanes, span), span: span, id: AST_NODE_GENERATED} }]
     holder: if {
         left_lanes -> Val(left_name)
         right_lanes -> Val(right_name)
@@ -275,8 +275,8 @@ sema_expr_check_fixed_unary: fn(op: UnOp, value: ^^TExpr, span: Span, expected: 
     sema_scope_enter(^check.scopes, ^check.state, "elementwise@{at}")
     name: "__jet_slots_operand_{at}"
     body: [TStmt]{sema_expr_fixed_bind(name, value, span, ^check)}
-    slots: loop slot in 0..<shape.length -> Expr.Unary{op: op, operand: sema_expr_fixed_slot(name, Val(slot), shape.lanes, span), span: span, id: AST_NODE_GENERATED}
-    holder: if shape.lanes -> Val(name) else -> String?{None}
+    slots: [loop slot in 0..<shape.length { Expr.Unary{op: op, operand: sema_expr_fixed_slot(name, Val(slot), shape.lanes, span), span: span, id: AST_NODE_GENERATED} }]
+    holder: if shape.lanes { Val(name) } else { String?{None} }
     sema_expr_fixed_slots(slots, shape, holder, body, mark, span, expected, ^check)
 }
 
@@ -286,7 +286,7 @@ sema_expr_check_fixed_unary: fn(op: UnOp, value: ^^TExpr, span: Span, expected: 
 sema_expr_numeric_swizzle_slots: fn(ty: Type, check: SemaBodyCheck) -> SemaSwizzleSlots? {
     if ty == .FixedList(element, measure) {
         length: measure_literal_value(measure) ?? return None
-        if length < 1 -> return None
+        if length < 1 { return None }
         return Val(SemaSwizzleSlots{shown: type_name(ty), element: element, length: length, reach: length, lanes: false, declared: 0})
     }
     graph: check.program.registration_graph
@@ -306,15 +306,15 @@ sema_expr_numeric_swizzle_lane_target: fn(shown: String, element: Type, count: I
         }
     }
     if element == {
-        .Float32 -> if count == 4 -> Val("F32x4") else if count == 8 -> Val("F32x8") else -> None
-        .Float -> if count == 2 -> Val("F64x2") else if count == 4 -> Val("F64x4") else -> None
+        .Float32 -> if count == 4 { Val("F32x4") } else if count == 8 { Val("F32x8") } else { None }
+        .Float -> if count == 2 { Val("F64x2") } else if count == 4 { Val("F64x4") } else { None }
         .IntN(signed, bits) -> {
-            prefix: if signed -> "I" else -> "U"
+            prefix: if signed { "I" } else { "U" }
             if bits == {
-                8 -> if count == 16 || count == 32 -> Val("{prefix}8x{count}") else -> None
-                16 -> if count == 8 || count == 16 -> Val("{prefix}16x{count}") else -> None
-                32 -> if count == 4 || count == 8 -> Val("{prefix}32x{count}") else -> None
-                64 -> if count == 2 || count == 4 -> Val("{prefix}64x{count}") else -> None
+                8 -> if count == 16 || count == 32 { Val("{prefix}8x{count}") } else { None }
+                16 -> if count == 8 || count == 16 { Val("{prefix}16x{count}") } else { None }
+                32 -> if count == 4 || count == 8 { Val("{prefix}32x{count}") } else { None }
+                64 -> if count == 2 || count == 4 { Val("{prefix}64x{count}") } else { None }
                 else -> None
             }
         }
@@ -325,12 +325,12 @@ sema_expr_numeric_swizzle_lane_target: fn(shown: String, element: Type, count: I
 // Compile-time integer expression for a numeric `.swizzle` index: literals,
 // unary negation, `+`/`-`/`*`, and immutable top-level constants.
 sema_expr_swizzle_const_int: fn(expr: Expr, check: SemaBodyCheck, depth: Int) -> Int? {
-    if depth <= 0 -> return None
+    if depth <= 0 { return None }
     if expr == {
         .Int(value, _, _, _, _) -> Val(value)
         .Paren(inner, _, _) -> sema_expr_swizzle_const_int(inner, check, depth - 1)
         .Unary(op, operand, _, _) -> {
-            if op != UnOp.Neg -> return None
+            if op != UnOp.Neg { return None }
             number: sema_expr_swizzle_const_int(operand, check, depth - 1) ?? return None
             Val(-number)
         }
@@ -344,24 +344,24 @@ sema_expr_swizzle_const_int: fn(expr: Expr, check: SemaBodyCheck, depth: Int) ->
                 .Div | .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Gt | .Le | .Ge | .Compare | .And | .Or -> None
             }
         }
-        .ComptimeName(_, _, value, _) -> if value == .Val(inner) && inner == .Int(number) -> Val(number) else -> None
+        .ComptimeName(_, _, value, _) -> if value == .Val(inner) && inner == .Int(number) { Val(number) } else { None }
         .Ident(name, _, _) -> {
             index: sema_scope_resolve_index(check.scopes, name) ?? return None
             symbol: check.scopes.bindings[index].symbol
-            if symbol.kind != SymbolKind.Constant -> return None
+            if symbol.kind != SymbolKind.Constant { return None }
             if sema_scope_resolve_declaration(check.environment.*, check.program.*, symbol.id) == .Val(declaration) {
                 if declaration == .Const(definition) {
-                    if definition.mutable -> return None
-                    if definition.ct == .Val(inner) && inner == .Int(number) -> return Val(number)
+                    if definition.mutable { return None }
+                    if definition.ct == .Val(inner) && inner == .Int(number) { return Val(number) }
                     return sema_expr_swizzle_const_int(definition.value, check, depth - 1)
                 }
             }
             graph: check.program.registration_graph
             module_index: sema_registration_module_index(graph, symbol.module_identity) ?? return None
             loop row in graph.modules[module_index].constants {
-                if row.symbol.id != symbol.id -> skip
-                if row.declaration.mutable -> return None
-                if row.declaration.ct == .Val(inner) && inner == .Int(number) -> return Val(number)
+                if row.symbol.id != symbol.id { skip }
+                if row.declaration.mutable { return None }
+                if row.declaration.ct == .Val(inner) && inner == .Int(number) { return Val(number) }
                 return sema_expr_swizzle_const_int(row.declaration.value, check, depth - 1)
             }
             None
@@ -372,7 +372,7 @@ sema_expr_swizzle_const_int: fn(expr: Expr, check: SemaBodyCheck, depth: Int) ->
 
 // Numeric swizzle `a.swizzle(i0, i1, ...)` on fixed arrays and exact lanes.
 sema_expr_try_numeric_swizzle: fn(receiver: Expr, receiver_value: TExpr, method: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    if method != "swizzle" -> return SemaMethodSpecialCheck{handled: false, value: None}
+    if method != "swizzle" { return SemaMethodSpecialCheck{handled: false, value: None} }
     slots: sema_expr_numeric_swizzle_slots(receiver_value.ty, check) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     if type_args.len() != 0 {
         check.diagnostics.push(sema_error("E3110", span, "`{slots.shown}.swizzle` takes no type arguments", "numeric swizzle keeps the receiver's element type and takes only constant slot indexes", "remove the type arguments from `.swizzle(...)`"))
@@ -400,8 +400,8 @@ sema_expr_try_numeric_swizzle: fn(receiver: Expr, receiver_value: TExpr, method:
             skip
         }
         ^folded: sema_expr_swizzle_const_int(arg.expr, check, 16)
-        if folded == None -> folded = sema_call_memory_compiletime_int(arg.expr, checked_arg, check)
-        if folded == None -> folded = tree_expr_fold_int(checked_arg)
+        if folded == None { folded = sema_call_memory_compiletime_int(arg.expr, checked_arg, check) }
+        if folded == None { folded = tree_expr_fold_int(checked_arg) }
         idx: folded ?? {
             check.diagnostics.push(sema_error("E3110", arg.span, "swizzle slot index must be a compile-time constant integer", "numeric swizzle selects fixed slots while compiling, so every index must be known at compile time", "pass a constant integer between `0` and `{slots.length - 1}`"))
             valid = false
@@ -414,7 +414,7 @@ sema_expr_try_numeric_swizzle: fn(receiver: Expr, receiver_value: TExpr, method:
         }
         indices.push(idx)
     }
-    if !valid -> return SemaMethodSpecialCheck{handled: true, value: None}
+    if !valid { return SemaMethodSpecialCheck{handled: true, value: None} }
     if !slots.lanes {
         graph: check.program.registration_graph
         caller: sema_type_module_row(graph, check.environment.module_identity)
@@ -438,14 +438,14 @@ sema_expr_try_numeric_swizzle: fn(receiver: Expr, receiver_value: TExpr, method:
     mark: sema_scope_mark(^check.scopes)
     sema_scope_enter(^check.scopes, ^check.state, "swizzle@{at}")
     ^body: [TStmt]{sema_expr_fixed_bind_read(src_name, receiver_value, span, ^check)}
-    picked: loop idx in indices -> {
+    picked: [loop idx in indices {
         slot_expr: sema_expr_fixed_slot(src_name, Val(idx), slots.lanes, span)
         checked_slot: sema_check_expression(slot_expr, None, ^check) ?? {
             sema_scope_leave(^check.scopes, ^check.state)
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
         checked_slot
-    }
+    }]
     result_measure: Measure.Literal{kind: "length", value: indices.len()}
     ^result_expr: sema_tree_node(Type.FixedList{elem: slots.element, len: result_measure}, TExprKind.List{values: picked, trait_coercion: None}, span)
     if target_lane == .Val(lane_name) {

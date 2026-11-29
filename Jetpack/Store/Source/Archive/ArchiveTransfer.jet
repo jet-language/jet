@@ -69,7 +69,7 @@ store_import_broker_archive: fn(verification: StoreVerification, roots: HangarRo
 store_archive_import_verified: fn(verification: StoreVerification, roots: HangarRoots, archive: HangarArchive, allow_nix_absolute_symlinks: Bool) -> HangarArchiveReport StoreError! {
     ^report: archive.report()
     loop object in archive.objects {
-        if object.id != archive.root_id || object.meta == "" -> skip
+        if object.id != archive.root_id || object.meta == "" { skip }
         meta: pkg_parse_meta(object.meta) ?? return Err(StoreError.InvalidData("archive root has malformed package metadata"))
         report.root = store_archive_portable_entry(roots, object, meta)!.id
         break
@@ -119,7 +119,7 @@ store_archive_recover_quarantine_entries: fn(verification: StoreVerification, ro
     ^recovered: 0
     loop item in files.list_dir(quarantine)! {
         repair_name: item.name.removeprefix("repair-")
-        if repair_name == item.name -> skip
+        if repair_name == item.name { skip }
         if !repair_name.starts_with("sha256-") {
             return Err(StoreError.InvalidData("repair quarantine name is malformed"))
         }
@@ -340,7 +340,7 @@ store_archive_repair_unlocked: fn(verification: StoreVerification, roots: Hangar
 store_archive_repair_swap: fn(verification: StoreVerification, roots: HangarRoots, archive: HangarArchive, object_path: String, backup: String, quarantine: String, had_object: Bool, permissions: ^MovePathPermissions) -> HangarArchiveReport StoreError! {
     hangar: roots.hangar_dir()
     object_parent: store_archive_parent_or(object_path, hangar)
-    writable_source: if had_object -> object_path else -> object_parent
+    writable_source: if had_object { object_path } else { object_parent }
     permissions.make_writable(writable_source, hangar)!
     permissions.make_writable(quarantine, hangar)!
     if had_object {
@@ -407,7 +407,7 @@ store_archive_repair_rollback: fn(error: StoreError, object_path: String, backup
             }
         } else { rollback_errors.push("quarantined output remains at `{backup}`") }
     }
-    if rollback_errors.len() == 0 -> return error.copy()
+    if rollback_errors.len() == 0 { return error.copy() }
     detail: rollback_errors.join("; ")
     error.with_message("{error.message()}; repair rollback: {detail}")
 }
@@ -433,12 +433,12 @@ store_archive_build_unlocked: fn(verification: StoreVerification, roots: HangarR
     store_require_real_directory(objects_dir, "Hangar object pool")!
     graph: store_closure_graph_structure_unlocked(verification, roots)!
     root_digest: entry.envelope.output_hash
-    ^digests: if include_closure -> graph.closure(root_digest) else -> [String]{root_digest}
-    if digests.len() == 0 -> digests.push(root_digest.copy())
+    ^digests: if include_closure { graph.closure(root_digest) } else { [String]{root_digest} }
+    if digests.len() == 0 { digests.push(root_digest.copy()) }
     loop output in entry.named_outputs {
         digests.push(output.value.copy())
         if include_closure {
-            loop dep in graph.closure(output.value) -> digests.push(dep)
+            loop dep in graph.closure(output.value) { digests.push(dep) }
         }
     }
     digests = store_archive_sorted_unique(digests)
@@ -448,9 +448,9 @@ store_archive_build_unlocked: fn(verification: StoreVerification, roots: HangarR
     loop candidate in store_list_unlocked(roots)! {
         ^owns: digests.contains(candidate.envelope.output_hash)
         loop output in candidate.named_outputs {
-            if digests.contains(output.value) -> owns = true
+            if digests.contains(output.value) { owns = true }
         }
-        if owns -> selected[candidate.id] = candidate
+        if owns { selected[candidate.id] = candidate }
     }
 
     canonical_objects: files.canonicalize(objects_dir) !! objects_dir
@@ -473,7 +473,7 @@ store_archive_build_unlocked: fn(verification: StoreVerification, roots: HangarR
     loop id in store_archive_sorted_unique(selected.keys().to_list()) {
         candidate: selected[id]
         primary: candidate.envelope.output_hash
-        if !digests.contains(primary) -> skip
+        if !digests.contains(primary) { skip }
         objects.push(HangarArchiveObject{id: candidate.id, digest: primary, meta: candidate.meta_json(), root_mode: 0, nodes: [HangarArchiveNode]{}})
     }
     objects.sort_by(fn(object) { object.digest })
@@ -662,7 +662,7 @@ store_archive_portable_entry: fn(roots: HangarRoots, object: HangarArchiveObject
 
 // Move a metadata member path from the source output root to `destination`.
 store_archive_map_member_path: fn(source_out: String, member: String, destination: String) -> String StoreError! {
-    if member == "" -> return Ok("")
+    if member == "" { return Ok("") }
     if source_out == "" || store_archive_path_components(source_out).contains("..") {
         return Err(StoreError.InvalidData("archive package metadata has an unsafe primary output path"))
     }
@@ -719,13 +719,13 @@ store_archive_verify_staged: fn(roots: HangarRoots, archive: HangarArchive, stag
     files.create_dir_all(stage)!
     ^outputs: [String]{}
     loop object in archive.objects {
-        if object.meta != "" -> skip
+        if object.meta != "" { skip }
         store_archive_write_nodes(files.join(stage, object.digest), object.nodes, object.root_mode, allow_nix_absolute_symlinks)!
         store_archive_verify_object(roots, object, stage, allow_nix_absolute_symlinks)!
         outputs.push(object.digest)
     }
     loop object in archive.objects {
-        if object.meta == "" -> skip
+        if object.meta == "" { skip }
         meta: pkg_parse_meta(object.meta) ?? return Err(StoreError.InvalidData("archive contains malformed package metadata"))
         if meta.envelope.output_hash != object.digest || !outputs.contains(object.digest) {
             return Err(StoreError.InvalidData("archive package metadata has no matching output"))
@@ -767,7 +767,7 @@ store_archive_select_entry_from: fn(entries: [StoreEntry], target: String) -> St
 
 store_archive_names_object: fn(archive: HangarArchive, id: String) -> Bool Never! {
     loop object in archive.objects {
-        if object.id == id -> return true
+        if object.id == id { return true }
     }
     false
 }
@@ -808,7 +808,7 @@ store_archive_collect_nodes_at: fn(path: String, relative: String, canonical_roo
                 out.push(HangarArchiveNode{path: store_archive_portable_path(relative)!, kind: HangarArchiveNodeKind.Directory, mode: metadata.mode, bytes: [U8]{}})
             }
             loop child in files.list_dir(path)! {
-                child_relative: if relative == "" -> child.name else -> "{relative}/{child.name}"
+                child_relative: if relative == "" { child.name } else { "{relative}/{child.name}" }
                 store_archive_collect_nodes_at(child.path, child_relative, canonical_root, ^hardlinks, ^out, allow_nix_absolute_symlinks)!
             }
         }
@@ -816,7 +816,7 @@ store_archive_collect_nodes_at: fn(path: String, relative: String, canonical_roo
             if metadata.size > STORE_ARCHIVE_MAX_NODE_BYTES {
                 return Err(StoreError.InvalidData("archive file exceeds the 512 MiB limit"))
             }
-            node_path: if relative == "" -> "." else -> store_archive_portable_path(relative)!
+            node_path: if relative == "" { "." } else { store_archive_portable_path(relative)! }
             identity: "{metadata.id.device}:{metadata.id.inode}"
             if relative != "" && metadata.links > 1 {
                 if hardlinks.get(identity) == {
@@ -859,7 +859,7 @@ store_archive_collect_nodes_at: fn(path: String, relative: String, canonical_roo
 }
 
 store_archive_portable_path: fn(relative: String) -> String StoreError! {
-    if relative == "" -> return Err(StoreError.InvalidData("archive path is empty"))
+    if relative == "" { return Err(StoreError.InvalidData("archive path is empty")) }
     store_archive_validate_relative(relative)!
     Ok(relative)
 }
@@ -877,8 +877,8 @@ store_archive_write_nodes: fn(root: String, nodes: [HangarArchiveNode], root_mod
             }
             files.create_dir_all(files.dirname(root))!
             store_archive_write_atomic(root, node.bytes)!
-            mode: if node.mode != 0 -> node.mode else -> root_mode
-            if mode != 0 -> store_archive_set_mode(root, mode)!
+            mode: if node.mode != 0 { node.mode } else { root_mode }
+            if mode != 0 { store_archive_set_mode(root, mode)! }
             return
         }
         if !allow_nix_absolute_symlinks {
@@ -892,7 +892,7 @@ store_archive_write_nodes: fn(root: String, nodes: [HangarArchiveNode], root_mod
     }
     files.create_dir_all(root)!
     loop node in nodes {
-        if node.kind != HangarArchiveNodeKind.Directory -> skip
+        if node.kind != HangarArchiveNodeKind.Directory { skip }
         path: files.join(root, node.path)
         if !store_archive_is_under(path, root) {
             return Err(StoreError.InvalidData("archive node escapes its output root"))
@@ -900,7 +900,7 @@ store_archive_write_nodes: fn(root: String, nodes: [HangarArchiveNode], root_mod
         files.create_dir_all(path)!
     }
     loop node in nodes {
-        if node.kind != HangarArchiveNodeKind.File -> skip
+        if node.kind != HangarArchiveNodeKind.File { skip }
         path: files.join(root, node.path)
         if !store_archive_is_under(path, root) {
             return Err(StoreError.InvalidData("archive node escapes its output root"))
@@ -913,7 +913,7 @@ store_archive_write_nodes: fn(root: String, nodes: [HangarArchiveNode], root_mod
         store_archive_set_mode(path, node.mode)!
     }
     loop node in nodes {
-        if node.kind != HangarArchiveNodeKind.Hardlink -> skip
+        if node.kind != HangarArchiveNodeKind.Hardlink { skip }
         path: files.join(root, node.path)
         target: store_archive_hardlink_target(root, node.bytes)!
         if !files.is_file(target) {
@@ -923,7 +923,7 @@ store_archive_write_nodes: fn(root: String, nodes: [HangarArchiveNode], root_mod
         files.hard_link(target, path)!
     }
     loop node in nodes {
-        if node.kind != HangarArchiveNodeKind.Symlink -> skip
+        if node.kind != HangarArchiveNodeKind.Symlink { skip }
         path: files.join(root, node.path)
         target: String.from_bytes(node.bytes) !! return Err(StoreError.InvalidData("archive symlink target is not UTF-8"))
         store_archive_link_target(root, path, node.bytes, allow_nix_absolute_symlinks)!
@@ -932,17 +932,17 @@ store_archive_write_nodes: fn(root: String, nodes: [HangarArchiveNode], root_mod
     }
     ^directories: [HangarArchiveNode]{}
     loop node in nodes {
-        if node.kind == HangarArchiveNodeKind.Directory -> directories.push(node.copy())
+        if node.kind == HangarArchiveNodeKind.Directory { directories.push(node.copy()) }
     }
     directories.sort_by(fn(node) { 0 - store_archive_separator_count(node.path) })
-    loop node in directories -> store_archive_set_mode(files.join(root, node.path), node.mode)!
-    if root_mode != 0 -> store_archive_set_mode(root, root_mode)!
+    loop node in directories { store_archive_set_mode(files.join(root, node.path), node.mode)! }
+    if root_mode != 0 { store_archive_set_mode(root, root_mode)! }
 }
 
 store_archive_separator_count: fn(path: String) -> Int Never! {
     ^count: 0
     loop byte in path.bytes() {
-        if (Int{byte}) == 47 -> count += 1
+        if (Int{byte}) == 47 { count += 1 }
     }
     count
 }
@@ -955,7 +955,7 @@ store_archive_link_target: fn(root: String, link: String, bytes: [U8], allow_nix
         return Err(StoreError.InvalidData("archive link target is not portable"))
     }
     if target.starts_with("/") {
-        if allow_nix_absolute_symlinks -> return Ok(target)
+        if allow_nix_absolute_symlinks { return Ok(target) }
         return Err(StoreError.InvalidData("archive link target is absolute"))
     }
     parent: store_archive_parent_or(link, root)
@@ -1088,9 +1088,9 @@ store_archive_decode_secret: fn(bytes: [U8]) -> [U8] StoreError! {
     }
     ^hex: trimmed.len() >= 32 && trimmed.len() % 2 == 0
     loop byte in trimmed {
-        if !store_archive_is_hex_digit(Int{byte}) -> hex = false
+        if !store_archive_is_hex_digit(Int{byte}) { hex = false }
     }
-    if !hex -> return Ok(trimmed)
+    if !hex { return Ok(trimmed) }
     ^out: [U8]{}
     ^index: 0
     loop index < trimmed.len() {
@@ -1141,8 +1141,8 @@ store_archive_read_bounded_limit: fn(path: String, limit: Int, label: String) ->
     ^bytes: [U8]{}
     loop {
         chunk: reader.read_bytes(65536)!
-        if chunk.len() == 0 -> break
-        loop byte in chunk -> bytes.push(byte)
+        if chunk.len() == 0 { break }
+        loop byte in chunk { bytes.push(byte) }
         if bytes.len() > limit {
             return Err(StoreError.InvalidData("{label} exceeded its bound while being read"))
         }
@@ -1154,7 +1154,7 @@ store_archive_read_bounded_limit: fn(path: String, limit: Int, label: String) ->
 // then sync the parent directory.
 store_archive_write_atomic: fn(path: String, bytes: [U8]) StoreError! {
     parent: files.dirname(path)
-    if parent != "" -> files.create_dir_all(parent)!
+    if parent != "" { files.create_dir_all(parent)! }
     if store_archive_lstat_ok(path) == {
         .Val(existing) -> {
             if existing.is_symlink {
@@ -1168,7 +1168,7 @@ store_archive_write_atomic: fn(path: String, bytes: [U8]) StoreError! {
         files.remove(partial).drop("the failed partial may never have been created")
         return Err(err)
     }
-    if parent != "" -> files.fsync(parent)!
+    if parent != "" { files.fsync(parent)! }
 }
 
 store_archive_publish_partial: fn(partial: String, path: String, bytes: [U8], mode: Int?) StoreError! {
@@ -1191,7 +1191,7 @@ store_archive_publish_partial: fn(partial: String, path: String, bytes: [U8], mo
 // owner-only (0600) before any secret byte is written.
 store_archive_write_private_atomic: fn(path: String, bytes: [U8]) StoreError! {
     parent: files.dirname(path)
-    if parent != "" -> files.create_dir_all(parent)!
+    if parent != "" { files.create_dir_all(parent)! }
     if store_archive_lstat_ok(path) == {
         .Val(existing) -> {
             if existing.is_symlink {
@@ -1214,7 +1214,7 @@ store_archive_write_private_atomic: fn(path: String, bytes: [U8]) StoreError! {
         }
         return Err(failure)
     }
-    if parent != "" -> files.fsync(parent)!
+    if parent != "" { files.fsync(parent)! }
 }
 
 // Remove a file, symlink, or tree without following links; a missing path is
@@ -1243,7 +1243,7 @@ store_archive_make_tree_writable: fn(path: String) StoreError! {
         return
     }
     if metadata.is_dir {
-        loop child in files.list_dir(path)! -> store_archive_make_tree_writable(child.path)!
+        loop child in files.list_dir(path)! { store_archive_make_tree_writable(child.path)! }
     }
     files.set_mode(path, metadata.mode | STORE_MODE_OWNER_WRITE)!
 }
@@ -1256,7 +1256,7 @@ store_archive_seal_tree: fn(path: String) StoreError! {
         return
     }
     if metadata.is_dir {
-        loop child in files.list_dir(path)! -> store_archive_seal_tree(child.path)!
+        loop child in files.list_dir(path)! { store_archive_seal_tree(child.path)! }
     }
     files.set_mode(path, metadata.mode - (metadata.mode & STORE_MODE_WRITE_BITS))!
 }
@@ -1289,17 +1289,17 @@ store_archive_with_extension: fn(path: String, extension: String) -> String Neve
     raw: name.bytes()
     ^dot: -1
     loop index in 1..<raw.len() {
-        if (Int{raw[index]}) == 46 -> dot = index
+        if (Int{raw[index]}) == 46 { dot = index }
     }
-    stem: if dot > 0 -> String.from_bytes(raw[0..<dot]) !! name else -> name
-    if parent == "" -> return "{stem}.{extension}"
+    stem: if dot > 0 { String.from_bytes(raw[0..<dot]) !! name } else { name }
+    if parent == "" { return "{stem}.{extension}" }
     files.join(parent, "{stem}.{extension}")
 }
 
 // `path`'s parent directory, or `fallback` when it has none.
 store_archive_parent_or: fn(path: String, fallback: String) -> String Never! {
     parent: files.dirname(path)
-    if parent == "" -> return fallback.copy()
+    if parent == "" { return fallback.copy() }
     parent
 }
 
@@ -1314,7 +1314,7 @@ store_archive_sorted_unique: fn(values: [String]) -> [String] Never! {
     sorted.sort()
     ^out: [String]{}
     loop value in sorted {
-        if out.len() == 0 || out[out.len() - 1] != value -> out.push(value)
+        if out.len() == 0 || out[out.len() - 1] != value { out.push(value) }
     }
     out
 }

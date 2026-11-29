@@ -11,7 +11,7 @@ jet_cli_receipt_lookup_bytes: fn(bytes: [U8]?, claim: JetDriverRunReceiptClaim, 
     }
     raw: bytes ?? return Ok(None)
     receipt: jet_driver_run_receipt_decode(raw) !! return Ok(None)
-    if receipt.claim != claim -> return Ok(None)
+    if receipt.claim != claim { return Ok(None) }
     Ok(Val(jet_cli_receipt_merge_sections(receipt, claim, published_sections)!))
 }
 
@@ -25,14 +25,14 @@ jet_cli_receipt_merge_sections: fn(original: ^^JetDriverRunReceipt, claim: JetDr
         jet_driver_run_receipt_section_validate(section)!
         ^same: false
         loop existing in receipt.sections {
-            if existing.name != section.name -> skip
+            if existing.name != section.name { skip }
             if existing.type_name == section.type_name && existing.schema_digest == section.schema_digest && existing.payload_digest == section.payload_digest {
                 same = true
                 break
             }
             return Err(jet_cli_read_error("receipt section `{section.name}` conflicts with the immutable receipt"))
         }
-        if !same -> receipt.sections.push(section.copy())
+        if !same { receipt.sections.push(section.copy()) }
     }
     receipt.sections = jet_driver_run_receipt_normalized_sections(receipt.sections)!
     Ok(receipt)
@@ -48,7 +48,7 @@ jet_cli_receipt_redact_bytes: fn(bytes: [U8], secret_values: [String]) -> [U8] J
     marker: "<redacted>".bytes()
     loop secret in secret_values {
         needle: secret.bytes()
-        if needle.len() == 0 || needle.len() > redacted.len() -> skip
+        if needle.len() == 0 || needle.len() > redacted.len() { skip }
         ^output: [U8]{}
         ^index: 0
         loop index <= redacted.len() - needle.len() {
@@ -61,7 +61,7 @@ jet_cli_receipt_redact_bytes: fn(bytes: [U8], secret_values: [String]) -> [U8] J
             }
             if {
                 matches -> {
-                    loop byte in marker -> output.push(byte)
+                    loop byte in marker { output.push(byte) }
                     index += needle.len()
                 }
                 else -> {
@@ -70,7 +70,7 @@ jet_cli_receipt_redact_bytes: fn(bytes: [U8], secret_values: [String]) -> [U8] J
                 }
             }
         }
-        loop offset in index..<redacted.len() -> output.push(redacted[offset])
+        loop offset in index..<redacted.len() { output.push(redacted[offset]) }
         redacted = output.move()
     }
     if redacted.len() > JET_DRIVER_RUN_RECEIPT_MAX_FIELD {
@@ -103,7 +103,7 @@ jet_cli_receipt_observe_input: fn(input: JetDriverRunReceiptInput) -[FS, Time.Wa
     }
     ^parts: [String]{}
     loop part in input.path.split("/") {
-        if part != "" && part != "." -> parts.push(part)
+        if part != "" && part != "." { parts.push(part) }
     }
     name: parts.pop() ?? return Err(jet_cli_read_error("receipt input has no file name"))
     held: JetCLIRootedDirectory.open("/", parts, false) !! return Err(err)
@@ -122,7 +122,7 @@ jet_cli_receipt_observe_input: fn(input: JetDriverRunReceiptInput) -[FS, Time.Wa
 jet_cli_receipt_inputs_current: fn(inputs: [JetDriverRunReceiptInput]) -[FS, Time.Wait]> Bool Never! {
     loop input in inputs {
         observed: jet_cli_receipt_observe_input(input) !! return false
-        if observed != input -> return false
+        if observed != input { return false }
     }
     true
 }
@@ -131,14 +131,14 @@ jet_cli_receipt_read_section_records: fn(project_root: String, claim_key: String
     if !jet_driver_run_receipt_is_digest(claim_key) {
         return Err(jet_cli_read_error("receipt section claim digest is malformed"))
     }
-    parts: [String]{".jet", "receipts", if staged -> "staged" else -> "sections", claim_key}
+    parts: [String]{".jet", "receipts", if staged { "staged" } else { "sections" }, claim_key}
     present: JetCLIRootedDirectory.present(project_root, parts) !! return Err(err)
-    if !present -> return Ok([JetCLIReceiptSectionRecord]{})
+    if !present { return Ok([JetCLIReceiptSectionRecord]{}) }
     held: JetCLIRootedDirectory.open(project_root, parts, false) !! return Err(err)
     entries: held.list() !! return Err(err)
     ^records: [JetCLIReceiptSectionRecord]{}
     loop entry in entries {
-        if entry.name == "" || entry.name.starts_with(".") -> skip
+        if entry.name == "" || entry.name.starts_with(".") { skip }
         shown: jet_cli_rooted_join(held.path, entry.name)
         if !jet_driver_run_receipt_is_digest(entry.name) {
             return Err(jet_cli_read_error("receipt section record has a non-digest name: {shown}"))
@@ -176,7 +176,7 @@ jet_cli_receipt_lookup: fn(project_root: String, claim: JetDriverRunReceiptClaim
     }
     parts: [String]{".jet", "receipts", "objects"}
     present: JetCLIRootedDirectory.present(project_root, parts) !! return Err(err)
-    if !present -> return Ok(None)
+    if !present { return Ok(None) }
     held: JetCLIRootedDirectory.open(project_root, parts, false) !! return Err(err)
     raw: if held.read(claim.key, JET_DRIVER_RUN_RECEIPT_MAX_BYTES) == {
         .Val(bytes) -> bytes
@@ -188,7 +188,7 @@ jet_cli_receipt_lookup: fn(project_root: String, claim: JetDriverRunReceiptClaim
         }
     }
     receipt: jet_driver_run_receipt_decode(raw) !! return Ok(None)
-    if receipt.claim != claim -> return Ok(None)
+    if receipt.claim != claim { return Ok(None) }
     records: jet_cli_receipt_read_section_records(project_root, claim.key, receipt.digest)!
     Ok(Val(jet_cli_receipt_merge_sections(receipt, claim, records)!))
 }
@@ -200,7 +200,7 @@ jet_cli_receipt_publish: fn(project_root: String, receipt: JetDriverRunReceipt) 
         return Err(jet_cli_read_error("receipt claim key is not a lowercase SHA-256 digest"))
     }
     bytes: jet_driver_run_receipt_encode(receipt)!
-    if !jet_cli_receipt_inputs_current(receipt.claim.inputs) -> return Ok(false)
+    if !jet_cli_receipt_inputs_current(receipt.claim.inputs) { return Ok(false) }
     held: JetCLIRootedDirectory.open(project_root, [String]{".jet", "receipts", "objects"}, true) !! return Err(err)
     Ok(held.publish_immutable(receipt.claim.key, bytes, None, JET_DRIVER_RUN_RECEIPT_MAX_BYTES) !! return Err(err))
 }
@@ -208,15 +208,15 @@ jet_cli_receipt_publish: fn(project_root: String, receipt: JetDriverRunReceipt) 
 jet_cli_receipt_list: fn(project_root: String) -[FS, Time.Wait]> [JetDriverRunReceipt] JetCLIReadError! {
     parts: [String]{".jet", "receipts", "objects"}
     present: JetCLIRootedDirectory.present(project_root, parts) !! return Err(err)
-    if !present -> return Ok([JetDriverRunReceipt]{})
+    if !present { return Ok([JetDriverRunReceipt]{}) }
     held: JetCLIRootedDirectory.open(project_root, parts, false) !! return Err(err)
     entries: held.list() !! return Err(err)
     ^receipts: [JetDriverRunReceipt]{}
     loop entry in entries {
-        if !entry.is_file || !jet_driver_run_receipt_is_digest(entry.name) -> skip
+        if !entry.is_file || !jet_driver_run_receipt_is_digest(entry.name) { skip }
         raw: held.read(entry.name, JET_DRIVER_RUN_RECEIPT_MAX_BYTES) !! skip
         receipt: jet_driver_run_receipt_decode(raw) !! skip
-        if receipt.claim.key != entry.name -> skip
+        if receipt.claim.key != entry.name { skip }
         records: jet_cli_receipt_read_section_records(project_root, entry.name, receipt.digest) !! skip
         key: receipt.claim
         row: jet_cli_receipt_merge_sections(receipt, key, records) !! skip

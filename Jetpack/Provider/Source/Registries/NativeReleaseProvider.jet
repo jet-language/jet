@@ -180,7 +180,7 @@ provider_native_catalog_cache_expectation: fn(spec: RefSpec, recipe: NixNativeRe
 }
 
 provider_native_catalog_download_size: fn(recipe: NixNativeRecipe) -[FS]> Int? ProviderError! {
-    if !recipe.url.starts_with("file://") -> return Ok(None)
+    if !recipe.url.starts_with("file://") { return Ok(None) }
     path: recipe.url.removeprefix("file://")
     stat: files.stat(path) !! return Err(provider_native_catalog_error("could not stat native recipe artifact `{path}`: {err}"))
     Ok(Val(stat.size))
@@ -352,14 +352,14 @@ provider_native_exact_tag: fn(selector: String) -> String? Never! {
     if selector == "" || selector == REF_CHANNEL_LATEST || selector == REF_CHANNEL_MAIN || selector == REF_CHANNEL_AUTO || (selector.starts_with("v") && selector.ends_with(".x")) {
         return None
     }
-    release_tag: if selector.starts_with("v") -> selector else -> "v{selector}"
-    if provider_native_valid_tag(release_tag) -> Val(release_tag) else -> None
+    release_tag: if selector.starts_with("v") { selector } else { "v{selector}" }
+    if provider_native_valid_tag(release_tag) { Val(release_tag) } else { None }
 }
 
 // 1-128 ASCII letters, digits, `.`, `_`, or `-`.
 provider_native_valid_tag: fn(release_tag: String) -> Bool Never! {
     raw: release_tag.bytes()
-    if raw.len() == 0 || raw.len() > 128 -> return false
+    if raw.len() == 0 || raw.len() > 128 { return false }
     loop byte in raw {
         code: Int{byte}
         if !provider_registry_is_ascii_alnum(code) && code != 46 && code != 95 && code != 45 {
@@ -374,7 +374,7 @@ provider_native_valid_version: fn(version: String) -> Bool Never! {
 }
 
 provider_native_static_facts: fn(release_tag: String) -> NativeReleaseFacts? Never! {
-    if release_tag != "v18.0.0" -> return None
+    if release_tag != "v18.0.0" { return None }
     Val(NativeReleaseFacts{version: "18.0.0", release_tag: release_tag, url: "{NATIVE_ARTIFACT_ROOT}/{release_tag}/{NATIVE_ARTIFACT}", sha256: NATIVE_V18_SHA256, fixture_artifact: None})
 }
 
@@ -382,7 +382,7 @@ provider_native_static_facts: fn(release_tag: String) -> NativeReleaseFacts? Nev
 // the requested tag.
 provider_native_fixture_facts: fn(fixtures: String, requested_tag: String?) -[FS]> NativeReleaseFacts? RegistryError! {
     metadata: files.join(fixtures, "jetpackage-omp.json")
-    if !files.is_file(metadata) -> return Ok(None)
+    if !files.is_file(metadata) { return Ok(None) }
     bytes: provider_native_read_bounded_file(metadata, NATIVE_MAX_METADATA_BYTES)!
     text: String.from_bytes(bytes) !! return Err(RegistryError.Reason("native release fixture metadata is not UTF-8"))
     object: provider_native_parse_object(text, "native release fixture")!
@@ -392,7 +392,7 @@ provider_native_fixture_facts: fn(fixtures: String, requested_tag: String?) -[FS
     }
     if requested_tag == {
         .Val(requested) -> {
-            if requested != release_tag -> return Ok(None)
+            if requested != release_tag { return Ok(None) }
         }
         .None -> {}
     }
@@ -594,7 +594,7 @@ provider_native_copy_bounded_file: fn(source: String, destination: String) -[FS]
     ^output: files.create(destination, if_exists: .Refuse) !! return Err(RegistryError.Provider(provider_native_error("could not create fixture staging file: {err}")))
     loop {
         chunk: input.read_bytes(PROVIDER_READ_CHUNK) !! return Err(RegistryError.Provider(provider_native_error("could not copy fixture artifact: {err}")))
-        if chunk.len() == 0 -> break
+        if chunk.len() == 0 { break }
         output.write_bytes(chunk) !! return Err(RegistryError.Provider(provider_native_error("could not copy fixture artifact: {err}")))
     }
     output.fsync() !! return Err(RegistryError.Provider(provider_native_error("could not sync fixture artifact: {err}")))
@@ -609,15 +609,15 @@ provider_native_fetch_bounded_bytes: fn(url: String, limit: Int, label: String) 
     content_length: provider_native_content_length(response, url)!
     if content_length == {
         .Val(length) -> {
-            if length > limit -> return Err(RegistryError.Reason("{label} exceeds its size bound"))
+            if length > limit { return Err(RegistryError.Reason("{label} exceeds its size bound")) }
         }
         .None -> {}
     }
     ^out: [U8]{}
     loop part in response.body().chunks(PROVIDER_READ_CHUNK) {
         chunk: part !! return Err(RegistryError.Reason("could not read {label}: {err}"))
-        loop byte in chunk -> out.push(byte)
-        if out.len() > limit -> return Err(RegistryError.Reason("{label} exceeds its size bound"))
+        loop byte in chunk { out.push(byte) }
+        if out.len() > limit { return Err(RegistryError.Reason("{label} exceeds its size bound")) }
     }
     if content_length == {
         .Val(length) -> {
@@ -632,9 +632,9 @@ provider_native_fetch_bounded_bytes: fn(url: String, limit: Int, label: String) 
 
 // A fixture path below `root` (never `root` itself) with no `..` component.
 provider_native_safe_fixture_path: fn(root: String, path: String) -> Bool Never! {
-    if path == root -> return false
-    base: if root.ends_with("/") -> root else -> "{root}/"
-    if !path.starts_with(base) -> return false
+    if path == root { return false }
+    base: if root.ends_with("/") { root } else { "{root}/" }
+    if !path.starts_with(base) { return false }
     pieces: path.split("/").to_list()
     !pieces.contains("..")
 }
@@ -660,7 +660,7 @@ provider_native_make_executable: fn(path: String) -[FS]> RegistryError! {
 // Best-effort removal of an abandoned staging tree or file.
 provider_native_remove_staging: fn(path: String) -[FS]> Never! {
     stat: files.stat(path) !! return
-    if stat.is_dir && !stat.is_symlink -> provider_remove_tree_quiet(path) else {
+    if stat.is_dir && !stat.is_symlink { provider_remove_tree_quiet(path) } else {
         files.remove(path).drop("an abandoned staging file is swept by later cleanup")
     }
 }

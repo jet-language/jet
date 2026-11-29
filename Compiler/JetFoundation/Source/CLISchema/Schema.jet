@@ -71,7 +71,7 @@ CLIInputSchema: struct {
     default_display: fn(self) -> String? Never! {
         if self.shape == {
             .Flag -> Val("false")
-            .Value(_, _, default) -> if default == .Val(value) -> Val(value.display()) else -> None
+            .Value(_, _, default) -> if default == .Val(value) { Val(value.display()) } else { None }
         }
     }
 }
@@ -92,7 +92,7 @@ JobArgumentSchema: struct {
     zone: ParamZone,
 
     display: fn(self) -> String Never! {
-        "{self.label}: {if self.variadic -> "..." else -> ""}{self.ty}"
+        "{self.label}: {if self.variadic { "..." } else { "" }}{self.ty}"
     }
 }
 
@@ -140,7 +140,7 @@ JobRegistry: struct {
         ^jobs: [JobFact]{}
         loop item in items {
             if item == .Func(function) {
-                if function.is_job -> jobs.push(cli_schema_job_fact(function))
+                if function.is_job { jobs.push(cli_schema_job_fact(function)) }
             }
         }
         JobRegistry{jobs: jobs.move()}
@@ -151,7 +151,7 @@ JobRegistry: struct {
     }
 
     for_entry: fn(programs: [Program], entry: Int) -> JobRegistry Never! {
-        if entry < 0 || entry >= programs.len() -> return JobRegistry{jobs: [JobFact]{}}
+        if entry < 0 || entry >= programs.len() { return JobRegistry{jobs: [JobFact]{}} }
         JobRegistry.from_program(programs[entry])
     }
 
@@ -160,14 +160,14 @@ JobRegistry: struct {
     visible_jobs: fn(self) -> [View<JobFact>] Never! from self {
         ^visible: [View<JobFact>]{}
         loop index in 0..<self.jobs.len() {
-            if self.jobs[index].scope != .Internal -> visible.push(self.jobs[index..<index + 1])
+            if self.jobs[index].scope != .Internal { visible.push(self.jobs[index..<index + 1]) }
         }
         visible.move()
     }
 
     find: fn(self, name: String) -> View<JobFact>? Never! from self {
         loop index in 0..<self.jobs.len() {
-            if self.jobs[index].name == name -> return Val(self.jobs[index..<index + 1])
+            if self.jobs[index].name == name { return Val(self.jobs[index..<index + 1]) }
         }
         None
     }
@@ -184,14 +184,14 @@ JobRegistry: struct {
     dependency_closure: fn(self, root: String) -> [View<JobFact>] CLIJobGraphError! from self {
         index: cli_schema_job_index(self.jobs)
         ^state: [Int]{}
-        loop _ in 0..<self.jobs.len() -> state.push(0)
+        loop _ in 0..<self.jobs.len() { state.push(0) }
         ^stack: [CLIJobVisit]{}
         cli_schema_job_enter(self.jobs, index, root, ^state, ^stack)!
         ^rows: [View<JobFact>]{}
         loop stack.len() > 0 {
             // A finish on a nonempty stack always pops a row.
             next_row: cli_schema_job_finish(self.jobs, index, ^state, ^stack)!
-            if next_row == .Val(row) -> rows.push(self.jobs[row..<row + 1])
+            if next_row == .Val(row) { rows.push(self.jobs[row..<row + 1]) }
         }
         Ok(rows)
     }
@@ -201,13 +201,13 @@ JobRegistry: struct {
         ^names: index.keys().to_list()
         names.sort()
         ^state: [Int]{}
-        loop _ in 0..<self.jobs.len() -> state.push(0)
+        loop _ in 0..<self.jobs.len() { state.push(0) }
         ^stack: [CLIJobVisit]{}
         // Reuse the completed-node marks: visiting an already validated
         // subtree cannot change the lexically-first failing root.
         loop name in names {
             cli_schema_job_enter(self.jobs, index, name, ^state, ^stack)!
-            loop stack.len() > 0 -> ^_: cli_schema_job_finish(self.jobs, index, ^state, ^stack)!
+            loop stack.len() > 0 { ^_: cli_schema_job_finish(self.jobs, index, ^state, ^stack)! }
         }
         Ok()
     }
@@ -216,7 +216,7 @@ JobRegistry: struct {
         ^words: [String]{}
         ^seen: [String:Bool]{}
         loop job in self.jobs {
-            if job.scope == .Internal || seen.get(job.name) != None -> skip
+            if job.scope == .Internal || seen.get(job.name) != None { skip }
             seen[job.name] = true
             words.push(job.name)
         }
@@ -232,21 +232,21 @@ CLIJobVisit: struct {
 cli_schema_job_index: fn(jobs: [JobFact]) -> [String:Int] Never! {
     ^index: [String:Int]{}
     loop (row, job) in jobs {
-        if index.get(job.name) == None -> index[job.name] = row else -> index[job.name] = -1
+        if index.get(job.name) == None { index[job.name] = row } else { index[job.name] = -1 }
     }
     index.move()
 }
 
 cli_schema_job_enter: fn(jobs: [JobFact], index: [String:Int], name: String, state: ^[Int], stack: ^[CLIJobVisit]) CLIJobGraphError! {
     row: index.get(name) ?? return Err(CLIJobGraphError{message: "job graph references unknown job `{name}`"})
-    if row < 0 -> return Err(CLIJobGraphError{message: "job `{name}` has an ambiguous declaration"})
-    if state[row] == 2 -> return Ok()
+    if row < 0 { return Err(CLIJobGraphError{message: "job `{name}` has an ambiguous declaration"}) }
+    if state[row] == 2 { return Ok() }
     if state[row] == 1 {
         ^cycle: [String]{}
         ^started: false
         loop visit in stack {
-            if visit.row == row -> started = true
-            if started -> cycle.push(jobs[visit.row].name)
+            if visit.row == row { started = true }
+            if started { cycle.push(jobs[visit.row].name) }
         }
         cycle.push(name.copy())
         return Err(CLIJobGraphError{message: "job graph contains a cycle: {cycle.join(" -> ")}"})
@@ -293,7 +293,7 @@ cli_schema_job_argument: fn(param: Param) -> JobArgumentSchema Never! {
         .None -> param.name
     }
     ^default: String?{None}
-    if param.default == .Val(value) -> default = cli_schema_job_default(value)
+    if param.default == .Val(value) { default = cli_schema_job_default(value) }
     JobArgumentSchema{name: param.name, label: label, ty: type_name(param.ty), required: !param.variadic && !optional && !boolean && param.default == None, default: default, variadic: param.variadic, zone: param.zone}
 }
 
@@ -301,13 +301,13 @@ cli_schema_job_default: fn(expression: Expr) -> String? Never! {
     if expression == {
         .Paren(inner, _, _) -> cli_schema_job_default(inner)
         .Int(value, _, _, _, _) -> Val("{value}")
-        .Float(value, _, is_f32, _, _) -> if is_f32 -> Val("{F32{value}}") else -> Val("{value}")
+        .Float(value, _, is_f32, _, _) -> if is_f32 { Val("{F32{value}}") } else { Val("{value}") }
         // The typed constructor performs the actual width conversion;
         // widening a Float carrier tagged F32 would lose its display law.
-        .Bool(value, _, _) -> Val(if value -> "true" else -> "false")
+        .Bool(value, _, _) -> Val(if value { "true" } else { "false" })
         .Str(parts, _, _) -> {
             if parts.len() == 1 {
-                if parts[0] == .Lit(text) -> return Val(text)
+                if parts[0] == .Lit(text) { return Val(text) }
             }
             None
         }
@@ -317,12 +317,12 @@ cli_schema_job_default: fn(expression: Expr) -> String? Never! {
 
 cli_schema_job_doc: fn(function: Func) -> String? Never! {
     loop marker in function.markers {
-        if marker.name != "Doc" -> skip
-        if marker.args.len() == 0 -> return None
+        if marker.name != "Doc" { skip }
+        if marker.args.len() == 0 { return None }
         if marker.args[0] == .Expr(value) {
             if value == .Str(parts, _, _) {
                 if parts.len() == 1 {
-                    if parts[0] == .Lit(text) -> return Val(text)
+                    if parts[0] == .Lit(text) { return Val(text) }
                 }
             }
         }
@@ -338,7 +338,7 @@ cli_schema_job_doc: fn(function: Func) -> String? Never! {
 cli_schema_job_float_display: fn(value: Float) -> String Never! {
     shown: "{value}"
     exponent_at: textparse.find(shown, "e") ?? {
-        if shown.ends_with(".0") -> return shown.slice(0..<(shown.len() - 2))
+        if shown.ends_with(".0") { return shown.slice(0..<(shown.len() - 2)) }
         return shown
     }
     mantissa: shown.slice(0..<exponent_at)
@@ -346,20 +346,20 @@ cli_schema_job_float_display: fn(value: Float) -> String Never! {
     // so there is no notation to change.
     exponent: Int.parse(shown.slice(exponent_at + 1..<shown.len())) !! return shown
     negative: mantissa.starts_with("-")
-    unsigned: if negative -> mantissa.slice(1..<mantissa.len()) else -> mantissa
+    unsigned: if negative { mantissa.slice(1..<mantissa.len()) } else { mantissa }
     digits: unsigned.replace(".", "")
     decimal: (textparse.find(unsigned, ".") ?? unsigned.len()) + exponent
-    sign: if negative -> "-" else -> ""
+    sign: if negative { "-" } else { "" }
     if decimal <= 0 {
         ^zero_bytes: [U8]{}
-        loop _ in 0..<(-decimal) -> zero_bytes.push(U8{48})
+        loop _ in 0..<(-decimal) { zero_bytes.push(U8{48}) }
         // Valid UTF-8: the padding is the ASCII `0` bytes this loop writes, so the lossy decode keeps every byte.
         zeros: String.from_bytes_lossy(zero_bytes)
         return "{sign}0.{zeros}{digits}"
     }
     if decimal >= digits.len() {
         ^zero_bytes: [U8]{}
-        loop _ in digits.len()..<decimal -> zero_bytes.push(U8{48})
+        loop _ in digits.len()..<decimal { zero_bytes.push(U8{48}) }
         // Valid UTF-8: the padding is the ASCII `0` bytes this loop writes, so the lossy decode keeps every byte.
         zeros: String.from_bytes_lossy(zero_bytes)
         return "{sign}{digits}{zeros}"
@@ -389,7 +389,7 @@ cli_schema_job_fact: fn(function: Func) -> JobFact Never! {
     metadata: function.job_metadata ?? ast_job_metadata()
     ^arguments: [JobArgumentSchema]{}
     loop param in function.params {
-        if param.name != "self" -> arguments.push(cli_schema_job_argument(param))
+        if param.name != "self" { arguments.push(cli_schema_job_argument(param)) }
     }
     JobFact{name: function.name, scope: metadata.scope, doc: cli_schema_job_doc(function), arguments: arguments.move(), after: metadata.after, packages: metadata.packages, cwd: metadata.cwd, inputs: metadata.inputs, outputs: metadata.outputs, skip: metadata.skip, cache: metadata.cache, parallel: metadata.parallel ?? 1, limits: metadata.limits, schedule: cli_schema_job_schedule(function)}
 }
@@ -404,9 +404,9 @@ CLICommandSchema: struct {
     version: String?,
 
     standard_completion_words: fn(self) -> [String] Never! {
-        if !self.standard -> return [String]{}
+        if !self.standard { return [String]{} }
         ^words: [String]{"--verbose", "-v", "--quiet", "-q", "--color"}
-        if self.version != None -> words.push("--version")
+        if self.version != None { words.push("--version") }
         words
     }
 
@@ -423,14 +423,14 @@ CLICommandSchema: struct {
     job_completion_words: fn(self) -> [String] Never! {
         ^words: [String]{}
         loop job in self.jobs {
-            if job.scope != JobScope.Internal -> words.push(job.name)
+            if job.scope != JobScope.Internal { words.push(job.name) }
         }
         words
     }
 
     job: fn(self, name: String) -> JobFact? Never! {
         loop job in self.jobs {
-            if job.name == name && job.scope != JobScope.Internal -> return Val(job)
+            if job.name == name && job.scope != JobScope.Internal { return Val(job) }
         }
         None
     }
@@ -444,7 +444,7 @@ CLICommandSchema: struct {
 
     completion_words: fn(self) -> [String] Never! {
         ^words: self.root_completion_words()
-        loop command in self.commands -> words.push(command.name)
+        loop command in self.commands { words.push(command.name) }
         words.extend(self.job_completion_words())
         words
     }
@@ -453,15 +453,15 @@ CLICommandSchema: struct {
 cli_schema_input_words: fn(inputs: [CLIInputSchema]) -> [String] Never! {
     ^positionals: [Int]{}
     loop index in 0..<inputs.len() {
-        if inputs[index].positional != None -> positionals.push(index)
+        if inputs[index].positional != None { positionals.push(index) }
     }
     // Equal positions retain written order.
     positionals.sort_by(fn(a: Int, b: Int) { (inputs[a].positional ?? U16{0}) <=> (inputs[b].positional ?? U16{0}) })
     ^words: [String]{}
-    loop index in positionals -> words.push(inputs[index].flag)
-    loop input in inputs -> words.push("--{input.flag}")
+    loop index in positionals { words.push(inputs[index].flag) }
+    loop input in inputs { words.push("--{input.flag}") }
     loop input in inputs {
-        if input.short == .Val(short) -> words.push("-{short}")
+        if input.short == .Val(short) { words.push("-{short}") }
     }
     words
 }

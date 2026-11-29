@@ -172,7 +172,7 @@ store_lifecycle_atomic_update_unlocked: fn(roots: HangarRoots, update: RootUpdat
                     .Val(value) -> value != current_etag && Val(value) != previous
                     .None -> false
                 }
-                if stale -> return Err(store_lifecycle_cas_conflict(expected, Val(current_etag)))
+                if stale { return Err(store_lifecycle_cas_conflict(expected, Val(current_etag))) }
                 identity = root.identity
                 revision = root.revision
                 protected = root.protected_targets
@@ -182,8 +182,8 @@ store_lifecycle_atomic_update_unlocked: fn(roots: HangarRoots, update: RootUpdat
                     .Val(value) -> value != current_etag && !(same && Val(value) == previous)
                     .None -> false
                 }
-                if stale -> return Err(store_lifecycle_cas_conflict(expected, Val(current_etag)))
-                if same -> return store_lifecycle_snapshot_from_state(state, closure_head)!
+                if stale { return Err(store_lifecycle_cas_conflict(expected, Val(current_etag))) }
+                if same { return store_lifecycle_snapshot_from_state(state, closure_head)! }
                 if root.phase != RootPhase.Tombstoned && expected != Val(current_etag) {
                     return Err(store_lifecycle_cas_conflict(expected, Val(current_etag)))
                 }
@@ -197,7 +197,7 @@ store_lifecycle_atomic_update_unlocked: fn(roots: HangarRoots, update: RootUpdat
             }
         }
         .None -> {
-            if expected != None -> return Err(store_lifecycle_cas_conflict(expected, None))
+            if expected != None { return Err(store_lifecycle_cas_conflict(expected, None)) }
             identity = RootIdentity.new(update.identity.kind, update.identity.id, update.identity.producer, Incarnation.new(1)!, update.identity.witness)
         }
     }
@@ -334,7 +334,7 @@ store_lifecycle_prepare_unlocked_controlled: fn(roots: HangarRoots, identity: Ro
         .Val(old) -> {
             protected = store_lifecycle_union(proposed, old.protected_targets)
             retry: old.phase == RootPhase.Prepared && old.identity == identity && old.targets == proposed && old.protected_targets == protected
-            revision = if retry -> old.revision else -> old.revision + 1
+            revision = if retry { old.revision } else { old.revision + 1 }
         }
         .None -> {}
     }
@@ -346,7 +346,7 @@ store_lifecycle_snapshot_unlocked: fn(roots: HangarRoots, known: [String], closu
     ^state: store_lifecycle_load_state(roots, known)!
     loop root in legacy {
         targets: store_lifecycle_checked_targets(root.targets, known)!
-        if state.has_key(root.identity.id.as_str()) -> skip
+        if state.has_key(root.identity.id.as_str()) { skip }
         store_lifecycle_apply_entry(^state, LifecycleJournalEntry.Legacy{identity: root.identity, targets: targets, at: root.observed_at})!
     }
     store_lifecycle_snapshot_from_state(state, closure_head)!
@@ -359,7 +359,7 @@ store_lifecycle_protected_union: fn(state: [String:LifecycleRoot], now: Lifecycl
     loop id in ids {
         root: state[id]
         if root.is_protecting(now) {
-            loop target in root.protected_targets -> protected.push(target.copy())
+            loop target in root.protected_targets { protected.push(target.copy()) }
         }
     }
     store_lifecycle_sorted_set(protected)
@@ -396,7 +396,7 @@ store_lifecycle_load_state: fn(roots: HangarRoots, known: [String]) -[FS, Env]> 
         work += root.targets.len() + root.protected_targets.len() + 1
     }
     loop transaction in scan.transactions {
-        if transaction.sequence <= through -> skip
+        if transaction.sequence <= through { skip }
         work += transaction.entry.work()
         if work > STORE_LIFECYCLE_MAX_RECOVERY_WORK {
             return Err(StoreError.InvalidData("lifecycle recovery exceeds work bound"))
@@ -657,7 +657,7 @@ store_lifecycle_recover_unlocked: fn(roots: HangarRoots) -[FS, Env]> Int StoreEr
             else -> {}
         }
     }
-    if recovered != 0 -> journal.sync()!
+    if recovered != 0 { journal.sync()! }
     store_lifecycle_scan_journal(journal)!
     Ok(recovered)
 }
@@ -680,21 +680,21 @@ store_lifecycle_bounded_names: fn(journal: PinnedLifecycleDirectory) -[FS]> [Str
 }
 
 store_lifecycle_valid_partial_name: fn(name: String) -> Bool Never! {
-    if name == STORE_LIFECYCLE_SNAPSHOT_PARTIAL -> return true
+    if name == STORE_LIFECYCLE_SNAPSHOT_PARTIAL { return true }
     name.ends_with(STORE_LIFECYCLE_PARTIAL_SUFFIX) && name.bytes().len() == 20 + 1 + 16 + 8 && store_lifecycle_parse_sequence(name) != None
 }
 
 store_lifecycle_valid_transaction_name: fn(name: String) -> Bool Never! {
     raw: name.bytes()
-    if !name.ends_with(STORE_LIFECYCLE_TXN_SUFFIX) || raw.len() != 20 + 1 + 16 + 4 -> return false
-    if store_lifecycle_parse_sequence(name) == None || (Int{raw[20]}) != 45 -> return false
+    if !name.ends_with(STORE_LIFECYCLE_TXN_SUFFIX) || raw.len() != 20 + 1 + 16 + 4 { return false }
+    if store_lifecycle_parse_sequence(name) == None || (Int{raw[20]}) != 45 { return false }
     store_lifecycle_is_lower_hex(pkg_bytes_text(raw, 21, 37), 16)
 }
 
 // The first twenty bytes as a sequence number.
 store_lifecycle_parse_sequence: fn(name: String) -> Int? Never! {
     raw: name.bytes()
-    if raw.len() < 20 -> return None
+    if raw.len() < 20 { return None }
     prefix: String.from_bytes(raw[0..<20]) !! return None
     store_lifecycle_parse_u64(prefix)
 }
@@ -723,7 +723,7 @@ store_lifecycle_scan_journal: fn(journal: PinnedLifecycleDirectory) -[FS]> Lifec
     ^last_sequence: through
     ^sequences: [Int]{}
     loop name in names {
-        if store_lifecycle_valid_partial_name(name) || name == STORE_LIFECYCLE_SNAPSHOT_FILE -> skip
+        if store_lifecycle_valid_partial_name(name) || name == STORE_LIFECYCLE_SNAPSHOT_FILE { skip }
         if !store_lifecycle_valid_transaction_name(name) {
             return Err(store_lifecycle_corrupt_name(journal, name, "invalid journal member"))
         }
@@ -740,12 +740,12 @@ store_lifecycle_scan_journal: fn(journal: PinnedLifecycleDirectory) -[FS]> Lifec
             return Err(store_lifecycle_corrupt_name(journal, name, "journal filename disagrees with checksum"))
         }
         transaction_names.push(name.copy())
-        if sequence > last_sequence -> last_sequence = sequence
+        if sequence > last_sequence { last_sequence = sequence }
         // A durable snapshot supersedes transaction semantics through its
         // sequence. Every old file and filename is still authenticated, but
         // it is neither decoded nor charged as recovery work after a crash
         // between snapshot publication and journal deletion.
-        if sequence <= through -> skip
+        if sequence <= through { skip }
         decoded_bytes += raw.bytes().len()
         if decoded_bytes > STORE_LIFECYCLE_MAX_RECOVERY_BYTES {
             return Err(StoreError.InvalidData("lifecycle journal exceeds aggregate byte bound"))
@@ -760,7 +760,7 @@ store_lifecycle_scan_journal: fn(journal: PinnedLifecycleDirectory) -[FS]> Lifec
     transactions.sort_by(fn(transaction) { transaction.sequence })
     ^expected_sequence: through + 1
     loop transaction in transactions {
-        if transaction.sequence <= through -> skip
+        if transaction.sequence <= through { skip }
         if transaction.sequence != expected_sequence {
             return Err(store_lifecycle_corrupt_name(journal, transaction.name, "journal sequence is missing, duplicate, or invalid"))
         }
@@ -799,9 +799,9 @@ store_lifecycle_read_member_bounded: fn(journal: PinnedLifecycleDirectory, name:
     ^bytes: [U8]{}
     loop {
         chunk: file.read_bytes(maximum + 1 - bytes.len())!
-        if chunk.len() == 0 -> break
-        loop byte in chunk -> bytes.push(byte)
-        if bytes.len() > maximum -> break
+        if chunk.len() == 0 { break }
+        loop byte in chunk { bytes.push(byte) }
+        if bytes.len() > maximum { break }
     }
     if bytes.len() > maximum {
         return Err(StoreError.InvalidData("lifecycle journal member exceeds byte bound"))
@@ -818,7 +818,7 @@ store_lifecycle_compact_if_needed: fn(roots: HangarRoots, state: [String:Lifecyc
     through: scan.through()
     ^active: 0
     loop transaction in scan.transactions {
-        if transaction.sequence > through -> active += 1
+        if transaction.sequence > through { active += 1 }
     }
     if active <= STORE_LIFECYCLE_COMPACT_AFTER_TRANSACTIONS {
         return
@@ -835,7 +835,7 @@ store_lifecycle_compact_if_needed: fn(roots: HangarRoots, state: [String:Lifecyc
     journal.rename_open(file, STORE_LIFECYCLE_SNAPSHOT_PARTIAL, STORE_LIFECYCLE_SNAPSHOT_FILE, true)!
     journal.sync()!
     loop transaction in scan.transactions {
-        if transaction.sequence <= scan.last_sequence -> journal.remove_file(transaction.name)!
+        if transaction.sequence <= scan.last_sequence { journal.remove_file(transaction.name)! }
     }
     journal.sync()!
 }

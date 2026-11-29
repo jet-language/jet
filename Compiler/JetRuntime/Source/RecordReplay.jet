@@ -163,7 +163,7 @@ replay_data: fn() -> I64 { sync_load(wrapping(replay_root + I64{24})) }
 replay_count: fn() -> I64 {
     if (replay_mode == REPLAY_REPLAY) { return sync_load(wrapping(replay_root + I64{16})) }
     taken: sync_load(replay_root)
-    if (taken > REPLAY_EVENTS_MAX) -> REPLAY_EVENTS_MAX else -> taken
+    if (taken > REPLAY_EVENTS_MAX) { REPLAY_EVENTS_MAX } else { taken }
 }
 
 // True in a replay, where an input's recorded value stands for the host's.
@@ -204,7 +204,7 @@ replay_root_new: fn(events: I64, data_value: I64) -> I64 {
 
 replay_record_start: fn(path: I64) {
     events: alloc_map_try(REPLAY_EVENTS_MAX * REPLAY_EVENT_BYTES)
-    data_value: if (events == I64{0}) -> I64{0} else -> alloc_map_try(REPLAY_DATA_MAX)
+    data_value: if (events == I64{0}) { I64{0} } else { alloc_map_try(REPLAY_DATA_MAX) }
     if (data_value == I64{0}) {
         if (events != I64{0}) { alloc_unmap(events, REPLAY_EVENTS_MAX * REPLAY_EVENT_BYTES) }
         replay_refuse(rt_static_text("record: no memory for the recording's log of "), path)
@@ -231,7 +231,7 @@ replay_replay_start: fn(path: I64) {
     }
     size: host_call(I64{8}, fd, I64{0}, I64{2})
     ^_: host_call(I64{8}, fd, I64{0}, I64{0})
-    region: if (size >= REPLAY_HEADER_BYTES) -> alloc_map_try(size) else -> I64{0}
+    region: if (size >= REPLAY_HEADER_BYTES) { alloc_map_try(size) } else { I64{0} }
     ^got: I64{0}
     if (region != I64{0}) {
         loop got < size {
@@ -243,8 +243,8 @@ replay_replay_start: fn(path: I64) {
     }
     ^_: host_call(I64{3}, fd, I64{0}, I64{0})
     whole: region != I64{0} && got == size
-    count: if whole -> rt_text_word(wrapping(region + I64{16})) else -> I64{-1}
-    bytes: if whole -> rt_text_word(wrapping(region + I64{24})) else -> I64{-1}
+    count: if whole { rt_text_word(wrapping(region + I64{16})) } else { I64{-1} }
+    bytes: if whole { rt_text_word(wrapping(region + I64{24})) } else { I64{-1} }
     valid: whole && rt_text_word(region) == REPLAY_MAGIC && rt_text_word(wrapping(region + I64{8})) == REPLAY_VERSION && count >= I64{0} && count <= REPLAY_EVENTS_MAX && bytes >= I64{0} && bytes <= REPLAY_DATA_MAX && REPLAY_HEADER_BYTES + count * REPLAY_EVENT_BYTES + bytes == size
     if !valid {
         if (region != I64{0}) { alloc_unmap(region, size) }
@@ -362,7 +362,7 @@ replay_spawned: fn(control: I64) {
             waited = I64{0}
         } else {
             gap: now - last
-            waited += if (gap > REPLAY_POLL_NS * I64{2}) -> REPLAY_POLL_NS else -> gap
+            waited += if (gap > REPLAY_POLL_NS * I64{2}) { REPLAY_POLL_NS } else { gap }
             if (waited >= REPLAY_STALL_NS) {
                 replay_stalled(turn)
                 break
@@ -413,7 +413,7 @@ replay_output_hash: fn(bytes: I64, length: I64, line: Bool) -> I64 {
         hash = wrapping((hash ~ rt_text_byte(wrapping(bytes + at))) * I64{1099511628211})
         at += I64{1}
     }
-    if line -> hash = wrapping((hash ~ I64{10}) * I64{1099511628211})
+    if line { hash = wrapping((hash ~ I64{10}) * I64{1099511628211}) }
     hash
 }
 
@@ -430,7 +430,7 @@ replay_output_hash: fn(bytes: I64, length: I64, line: Bool) -> I64 {
 replay_output_record: fn(kind: I64, bytes: I64, length: I64, line: Bool) {
     id: replay_task(scheduler_control_current())
     if (id != I64{0}) {
-        replay_append(id, kind, replay_output_hash(bytes, length, line), if line -> wrapping(length + I64{1}) else -> length)
+        replay_append(id, kind, replay_output_hash(bytes, length, line), if line { wrapping(length + I64{1}) } else { length })
     }
 }
 
@@ -441,17 +441,17 @@ replay_output_record: fn(kind: I64, bytes: I64, length: I64, line: Bool) {
     if (ticket < I64{0}) {
         return
     }
-    ^_: coll_call5(replay_verify_code, ticket, kind, bytes, length, if line -> I64{1} else -> I64{0})
+    ^_: coll_call5(replay_verify_code, ticket, kind, bytes, length, if line { I64{1} } else { I64{0} })
 }
 
 // `line` is 1 when the text ends in print's LF; the answer is always 0.
 #Export(c) priv jet_rt_replay_output_verify: fn(ticket: I64, kind: I64, bytes: I64, length: I64, line: I64) -> I64 {
     ended: line != I64{0}
-    written: if ended -> wrapping(length + I64{1}) else -> length
+    written: if ended { wrapping(length + I64{1}) } else { length }
     if (replay_recorded(I64{24}) == written && replay_recorded(I64{16}) == replay_output_hash(bytes, length, ended)) {
         return I64{0}
     }
-    if !replay_claim() -> return I64{0}
+    if !replay_claim() { return I64{0} }
     message: replay_head(sync_load(replay_root))
     replay_push(message, rt_static_text(", got "))
     replay_push_event(message, kind, I64{0})
@@ -554,7 +554,7 @@ replay_text: fn(kind: I64, value: I64) -> I64 {
     if (ticket < I64{0}) { return value }
     if (value != I64{0}) { jet_rt_string_drop(value) }
     length: replay_recorded(I64{16})
-    result: if (length < I64{0}) -> I64{0} else -> rt_text_copy(wrapping(replay_data() + replay_recorded(I64{24})), length)
+    result: if (length < I64{0}) { I64{0} } else { rt_text_copy(wrapping(replay_data() + replay_recorded(I64{24})), length) }
     replay_give(ticket)
     result
 }
@@ -628,7 +628,7 @@ replay_write: fn() {
     path: sync_load(wrapping(replay_root + I64{40}))
     count: replay_count()
     used: sync_load(wrapping(replay_root + I64{32}))
-    bytes: if (used > REPLAY_DATA_MAX) -> REPLAY_DATA_MAX else -> used
+    bytes: if (used > REPLAY_DATA_MAX) { REPLAY_DATA_MAX } else { used }
     length: rt_text_len(path)
     size: alloc_align(wrapping(REPLAY_HEADER_BYTES + wrapping(length + I64{1})), I64{4096})
     header: alloc_map_try(size)
@@ -682,7 +682,7 @@ replay_claim: fn() -> Bool {
     stopped: wrapping(replay_root + I64{48})
     claimed: sync_swap(stopped, I64{1}) == I64{0}
     if !claimed {
-        loop -> ^_: sync_wait(stopped, I64{1}, I64{-1})
+        loop { ^_: sync_wait(stopped, I64{1}, I64{-1}) }
     }
     claimed
 }
@@ -758,13 +758,13 @@ replay_push_event: fn(text: I64, kind: I64, object: I64) {
         return
     }
     if (family == REPLAY_SPAWN || family == REPLAY_JOIN) {
-        replay_push(text, if (family == REPLAY_SPAWN) -> rt_static_text("spawn of ") else -> rt_static_text("join of "))
+        replay_push(text, if (family == REPLAY_SPAWN) { rt_static_text("spawn of ") } else { rt_static_text("join of ") })
         replay_push_task(text, object)
         return
     }
     if (family == REPLAY_READ || family == REPLAY_EDIT) {
-        if failed -> replay_push(text, rt_static_text("timed-out "))
-        replay_push(text, if (family == REPLAY_READ) -> rt_static_text("read of ") else -> rt_static_text("edit of "))
+        if failed { replay_push(text, rt_static_text("timed-out ")) }
+        replay_push(text, if (family == REPLAY_READ) { rt_static_text("read of ") } else { rt_static_text("edit of ") })
         replay_push_object(text, object, REPLAY_READ, rt_static_text("Shared value"))
         return
     }
@@ -782,7 +782,7 @@ replay_push_event: fn(text: I64, kind: I64, object: I64) {
                 replay_push(text, rt_static_text("select of closed channels"))
             }
             else -> {
-                replay_push(text, if failed -> rt_static_text("select of empty arm ") else -> rt_static_text("select of arm "))
+                replay_push(text, if failed { rt_static_text("select of empty arm ") } else { rt_static_text("select of arm ") })
                 rt_text_push_number(text, object)
             }
         }
@@ -805,9 +805,9 @@ replay_push_event: fn(text: I64, kind: I64, object: I64) {
 
 replay_channel_verb: fn(family: I64, failed: Bool) -> I64 {
     if {
-        (family == REPLAY_SEND) -> if failed -> rt_static_text("refused send on ") else -> rt_static_text("send on ")
-        (family == REPLAY_RECEIVE) -> if failed -> rt_static_text("receive of the close of ") else -> rt_static_text("receive on ")
-        (family == REPLAY_TRY_RECEIVE) -> if failed -> rt_static_text("empty try_receive on ") else -> rt_static_text("try_receive on ")
+        (family == REPLAY_SEND) -> if failed { rt_static_text("refused send on ") } else { rt_static_text("send on ") }
+        (family == REPLAY_RECEIVE) -> if failed { rt_static_text("receive of the close of ") } else { rt_static_text("receive on ") }
+        (family == REPLAY_TRY_RECEIVE) -> if failed { rt_static_text("empty try_receive on ") } else { rt_static_text("try_receive on ") }
         (family == REPLAY_CLOSE) -> rt_static_text("close of ")
         (family == REPLAY_SENDER_DROP) -> rt_static_text("sender drop of ")
         else -> rt_static_text("receiver drop of ")
@@ -817,7 +817,7 @@ replay_channel_verb: fn(family: I64, failed: Bool) -> I64 {
 // `task N`: the main task is task 1, a spawned one numbered after it in the
 // recording's spawn order.
 replay_push_task: fn(text: I64, task: I64) {
-    ^number: if (task == I64{1}) -> I64{1} else -> I64{0}
+    ^number: if (task == I64{1}) { I64{1} } else { I64{0} }
     ^spawns: I64{1}
     ^at: I64{0}
     count: replay_count()
@@ -840,7 +840,7 @@ replay_push_task: fn(text: I64, task: I64) {
 // `<noun> N`: Shared values (from REPLAY_READ) or channels (from
 // REPLAY_SEND) numbered in the order the recording first names them.
 replay_push_object: fn(text: I64, object: I64, low: I64, noun: I64) {
-    high: if (low == REPLAY_READ) -> REPLAY_SEND else -> REPLAY_SELECT
+    high: if (low == REPLAY_READ) { REPLAY_SEND } else { REPLAY_SELECT }
     replay_push(text, noun)
     if (object == I64{0}) {
         return

@@ -97,7 +97,7 @@ native_image_listing: fn(binary: String, word: String) -[FS.Read]> String Native
         .Ok(found) -> { side = found }
         .Err(failure) -> return Err(failure)
     }
-    listed: if side == .Val(apart) -> native_image_symbols(apart) else -> native_image_symbols(elf)
+    listed: if side == .Val(apart) { native_image_symbols(apart) } else { native_image_symbols(elf) }
     Ok(native_image_symbols_text(binary, listed))
 }
 
@@ -117,7 +117,7 @@ native_image_bytes: fn(binary: String) -[FS.Read]> [U8] NativeDebugError! {
 // the one its `.gnu_debuglink` names when it keeps no `.symtab` of its
 // own; None when it keeps one, or names none.
 native_image_side: fn(binary: String, elf: [U8]) -[FS.Read]> [U8]? NativeDebugError! {
-    if native_elf_header(elf, ".symtab") != None -> return Ok(None)
+    if native_elf_header(elf, ".symtab") != None { return Ok(None) }
     link: native_elf_section(elf, ".gnu_debuglink") ?? return Ok(None)
     side: native_side_file(binary, elf, link) !! return Err(err)
     Ok(Val(side))
@@ -130,17 +130,17 @@ native_image_symbols: fn(elf: [U8]) -> [NativeImageSymbol] Never! {
     headers: native_dump_word(elf, 40)
     size: native_number(elf, 58, 2, X64DebugEncoding.Unsigned)
     count: native_number(elf, 60, 2, X64DebugEncoding.Unsigned)
-    if headers <= 0 || size < 64 -> return found
+    if headers <= 0 || size < 64 { return found }
     loop k in 0..<count {
         header: headers + k * size
-        if header + size > elf.len() -> break
+        if header + size > elf.len() { break }
         if native_number(elf, header + 4, 4, X64DebugEncoding.Unsigned) != NATIVE_IMAGE_SYMTAB {
             skip
         }
         table: native_dump_word(elf, header + 24)
         length: native_dump_word(elf, header + 32)
         link: native_number(elf, header + 40, 4, X64DebugEncoding.Unsigned)
-        if table < 0 || length < 0 || table + length > elf.len() || link >= count -> skip
+        if table < 0 || length < 0 || table + length > elf.len() || link >= count { skip }
         names: native_dump_word(elf, headers + link * size + 24)
         loop s in 0..<length.div_euclid(24) {
             at: table + s * 24
@@ -149,7 +149,7 @@ native_image_symbols: fn(elf: [U8]) -> [NativeImageSymbol] Never! {
                 skip
             }
             name: x64_jetline_text(elf, names + native_number(elf, at, 4, X64DebugEncoding.Unsigned))
-            if name == "" -> skip
+            if name == "" { skip }
             found.push(NativeImageSymbol{address: native_dump_word(elf, at + 8), size: native_dump_word(elf, at + 16), kind: native_image_symbol_kind(kind), name: name})
         }
     }
@@ -171,7 +171,7 @@ native_image_symbol_kind: fn(kind: Int) -> String Never! {
 // One row a symbol: its address, its size in bytes, what it names and its
 // name, as `0x401000  31  function  main`, in columns of 20, 10 and 10.
 native_image_symbols_text: fn(binary: String, symbols: [NativeImageSymbol]) -> String Never! {
-    if symbols.len() == 0 -> return "`{binary}` keeps no symbol table\n"
+    if symbols.len() == 0 { return "`{binary}` keeps no symbol table\n" }
     ^text: ""
     loop symbol in symbols {
         text = "{text}{native_listing_pad(x64_hex(symbol.address), 20)}{native_listing_pad("{symbol.size}", 10)}{native_listing_pad(symbol.kind, 10)}{symbol.name}\n"
@@ -182,16 +182,16 @@ native_image_symbols_text: fn(binary: String, symbols: [NativeImageSymbol]) -> S
 // `elf`'s program headers, in their order.
 native_image_segments: fn(elf: [U8]) -> [NativeImageSegment] Never! {
     ^found: [NativeImageSegment]{}
-    if elf.len() < 64 -> return found
+    if elf.len() < 64 { return found }
     table: native_dump_word(elf, 32)
     entry: native_number(elf, 54, 2, X64DebugEncoding.Unsigned)
     count: native_number(elf, 56, 2, X64DebugEncoding.Unsigned)
-    if table <= 0 || entry < 56 -> return found
+    if table <= 0 || entry < 56 { return found }
     loop index in 0..<count {
         at: table + index * entry
-        if at + 56 > elf.len() -> break
+        if at + 56 > elf.len() { break }
         flags: native_number(elf, at + 4, 4, X64DebugEncoding.Unsigned)
-        rwx: "{if (flags & 4) != 0 -> "r" else -> "-"}{if (flags & 2) != 0 -> "w" else -> "-"}{if (flags & NATIVE_IMAGE_EXECUTE) != 0 -> "x" else -> "-"}"
+        rwx: "{if (flags & 4) != 0 { "r" } else { "-" }}{if (flags & 2) != 0 { "w" } else { "-" }}{if (flags & NATIVE_IMAGE_EXECUTE) != 0 { "x" } else { "-" }}"
         found.push(NativeImageSegment{kind: native_image_segment_kind(native_number(elf, at, 4, X64DebugEncoding.Unsigned)), offset: native_dump_word(elf, at + 8), address: native_dump_word(elf, at + 16), file: native_dump_word(elf, at + 32), memory: native_dump_word(elf, at + 40), flags: rwx, align: native_dump_word(elf, at + 48)})
     }
     found
@@ -220,7 +220,7 @@ native_image_segment_kind: fn(kind: Int) -> String Never! {
 // address 0x401000  file 1234 memory 1234  flags r-x  align 4096`: the
 // offset and address in hexadecimal, the sizes and alignment in bytes.
 native_image_segments_text: fn(binary: String, segments: [NativeImageSegment]) -> String Never! {
-    if segments.len() == 0 -> return "`{binary}` has no program headers\n"
+    if segments.len() == 0 { return "`{binary}` has no program headers\n" }
     ^text: ""
     loop segment in segments {
         text = "{text}{native_listing_pad(segment.kind, 13)}offset {native_listing_pad(x64_hex(segment.offset), 12)}address {native_listing_pad(x64_hex(segment.address), 20)}file {native_listing_pad("{segment.file}", 10)}memory {native_listing_pad("{segment.memory}", 10)}flags {segment.flags} align {segment.align}\n"
@@ -240,12 +240,12 @@ native_image_sections_answer: fn(binary: String, operand: String, whole: Bool{fa
     ^names: [String]{}
     ^bytes: false
     loop part in operand.split(" ") {
-        if part == "--bytes" -> bytes = true
-        if part != "" && part != "--bytes" -> names.push("{part}")
+        if part == "--bytes" { bytes = true }
+        if part != "" && part != "--bytes" { names.push("{part}") }
     }
     sections: native_image_sections(elf)
-    if sections.len() == 0 -> return Ok(NativeAnswer{text: "`{binary}` has no section headers\n"})
-    cap: if whole -> 0 else -> NATIVE_IMAGE_BYTES_SHOWN
+    if sections.len() == 0 { return Ok(NativeAnswer{text: "`{binary}` has no section headers\n"}) }
+    cap: if whole { 0 } else { NATIVE_IMAGE_BYTES_SHOWN }
     ^rows: [String]{}
     if names.len() == 0 {
         loop section in sections {
@@ -279,19 +279,19 @@ native_image_sections: fn(elf: [U8]) -> [NativeImageSection] Never! {
     ^found: [NativeImageSection]{}
     table: native_dump_word(elf, 40)
     entry: native_number(elf, 58, 2, X64DebugEncoding.Unsigned)
-    if table <= 0 || entry < 64 || table + entry > elf.len() -> return found
+    if table <= 0 || entry < 64 || table + entry > elf.len() { return found }
     ^count: native_number(elf, 60, 2, X64DebugEncoding.Unsigned)
-    if count == 0 -> count = native_dump_word(elf, table + 32)
+    if count == 0 { count = native_dump_word(elf, table + 32) }
     ^names_index: native_number(elf, 62, 2, X64DebugEncoding.Unsigned)
     if names_index == NATIVE_IMAGE_XINDEX {
         names_index = native_number(elf, table + 40, 4, X64DebugEncoding.Unsigned)
     }
-    names: if names_index > 0 && names_index < count && table + (names_index + 1) * entry <= elf.len() -> native_dump_word(elf, table + names_index * entry + 24) else -> -1
+    names: if names_index > 0 && names_index < count && table + (names_index + 1) * entry <= elf.len() { native_dump_word(elf, table + names_index * entry + 24) } else { -1 }
     loop index in 1..<count {
         at: table + index * entry
-        if at + 64 > elf.len() -> break
+        if at + 64 > elf.len() { break }
         kind: native_number(elf, at + 4, 4, X64DebugEncoding.Unsigned)
-        name: if names < 0 -> "" else -> x64_jetline_text(elf, names + native_number(elf, at, 4, X64DebugEncoding.Unsigned))
+        name: if names < 0 { "" } else { x64_jetline_text(elf, names + native_number(elf, at, 4, X64DebugEncoding.Unsigned)) }
         found.push(NativeImageSection{name: name, kind: native_image_section_kind(kind), nobits: kind == NATIVE_IMAGE_NOBITS, offset: native_dump_word(elf, at + 24), address: native_dump_word(elf, at + 16), size: native_dump_word(elf, at + 32), flags: native_image_section_flags(native_dump_word(elf, at + 8)), align: native_dump_word(elf, at + 48)})
     }
     found
@@ -334,7 +334,7 @@ native_image_section_flags: fn(flags: Int) -> String Never! {
     bits: [Int]{0x1, 0x2, 0x4, 0x10, 0x20, 0x40, 0x80, 0x100, 0x200, 0x400, 0x800, 0x80000000}
     ^text: ""
     loop (index, bit) in bits {
-        if (flags & bit) != 0 -> text = "{text}{letters[index]}"
+        if (flags & bit) != 0 { text = "{text}{letters[index]}" }
     }
     text
 }
@@ -345,9 +345,9 @@ native_image_section_flags: fn(flags: Int) -> String Never! {
 // ends `from the file`, and the section's bytes follow it
 // (native_image_section_bytes, at most `cap` of them).
 native_image_section_text: fn(elf: [U8], section: NativeImageSection, cap: Int, bytes: Bool{false}) -> String Never! {
-    align: if bytes -> "{native_listing_pad("{section.align}", 5)}from the file" else -> "{section.align}"
+    align: if bytes { "{native_listing_pad("{section.align}", 5)}from the file" } else { "{section.align}" }
     row: "{native_listing_pad(section.name, 20)}{native_listing_pad(section.kind, 12)}offset {native_listing_pad(x64_hex(section.offset), 12)}address {native_listing_pad(x64_hex(section.address), 20)}size {native_listing_pad("{section.size}", 11)}flags {native_listing_pad(section.flags, 5)}align {align}\n"
-    if !bytes -> return row
+    if !bytes { return row }
     "{row}{native_image_section_bytes(elf, section, cap)}"
 }
 
@@ -357,20 +357,20 @@ native_image_section_text: fn(elf: [U8], section: NativeImageSection, cap: Int, 
 // section with no bytes in the file says so, and one the file ends inside
 // shows the bytes it holds and says where it ends.
 native_image_section_bytes: fn(elf: [U8], section: NativeImageSection, cap: Int) -> String Never! {
-    if section.nobits -> return "(no bytes in the file)\n"
-    room: if section.offset < 0 || section.offset > elf.len() -> 0 else -> elf.len() - section.offset
-    held: if section.size < room -> section.size else -> room
-    shown: if cap > 0 && held > cap -> cap else -> held
-    if shown <= 0 && held == section.size -> return ""
+    if section.nobits { return "(no bytes in the file)\n" }
+    room: if section.offset < 0 || section.offset > elf.len() { 0 } else { elf.len() - section.offset }
+    held: if section.size < room { section.size } else { room }
+    shown: if cap > 0 && held > cap { cap } else { held }
+    if shown <= 0 && held == section.size { return "" }
     width: x64_hex(section.address + ((shown - 1) >> 4) * 16).len() + 2
     ^rows: [String]{}
     loop row in 0..<((shown + 15) >> 4) {
         at: section.offset + 16 * row
-        end: if 16 * row + 16 < shown -> at + 16 else -> section.offset + shown
+        end: if 16 * row + 16 < shown { at + 16 } else { section.offset + shown }
         ^text: [U8]{}
         loop byte in elf[at..<end] {
             value: Int{byte}
-            text.push(if value >= 0x20 && value < 0x7f -> byte else -> U8{0x2e})
+            text.push(if value >= 0x20 && value < 0x7f { byte } else { U8{0x2e} })
         }
         rows.push("{native_listing_pad(x64_hex(section.address + 16 * row), width)}{native_listing_pad(native_listing_bytes(elf[at..<end]), 49)}{String.from_bytes(text) !! ""}\n")
     }
@@ -386,7 +386,7 @@ native_image_section_bytes: fn(elf: [U8], section: NativeImageSection, cap: Int)
 // The image `symbols`, `segments` and `sections` read in `session`: a
 // dump's image beside it, else the session's program.
 native_image_of: fn(session: NativeSession) -> String Never! {
-    if session.dump == .Val(dumped) && dumped.image != "" -> return dumped.image
+    if session.dump == .Val(dumped) && dumped.image != "" { return dumped.image }
     session.binary
 }
 
@@ -406,7 +406,7 @@ native_image_session: fn(binary: String) -[FS.Read]> NativeSession NativeDebugEr
     codes: native_elf_codes(elf, ".text")
     openings: native_openings(image, codes)
     program_entry: native_image_entry(image, codes)
-    symbols: if side == .Val(apart) -> native_fix_symbols(apart) else -> native_fix_symbols(elf)
+    symbols: if side == .Val(apart) { native_fix_symbols(apart) } else { native_fix_symbols(elf) }
     code: native_elf_code(elf)
     facts: Shared{NativeEvalImage{symbols: symbols, code: code, owned: native_eval_owned(symbols, code)}}
     ^blocks: [NativeBlock]{}
@@ -423,7 +423,7 @@ native_image_session: fn(binary: String) -[FS.Read]> NativeSession NativeDebugEr
 native_image_command: fn(session: ^NativeSession, line: String, file: String, lines: [String]) -> NativeAnswer? NativeDebugError! {
     command: line.trim()
     word: command.before(" ")
-    operand: if command.contains(" ") -> command.after(" ").trim() else -> ""
+    operand: if command.contains(" ") { command.after(" ").trim() } else { "" }
     if word == {
         "symbols" | "segments" -> {
             text: native_image_listing(session.binary, word) !! return Err(err)
@@ -460,24 +460,24 @@ native_image_code_text: fn(session: ^NativeSession, file: String, lines: [String
     ^runs: [NativeImageSegment]{}
     if session.dump == .Val(dumped) {
         loop segment in native_image_segments(dumped.memory.backing) {
-            if segment.kind == "LOAD" && segment.flags.ends_with("x") -> runs.push(segment)
+            if segment.kind == "LOAD" && segment.flags.ends_with("x") { runs.push(segment) }
         }
     }
     symbols: native_listing_symbols(^session)
     ask: NativeListingAsk{pc: -1, first: 0, last: 0, bytes: bytes, places: ""}
     ^text: ""
     loop symbol in symbols {
-        if !native_image_in_runs(runs, symbol.address) -> skip
+        if !native_image_in_runs(runs, symbol.address) { skip }
         index: x64_jetline_find(session.image.lines, symbol.address)
-        function: if index >= 0 && session.image.lines.functions[index].low == symbol.address -> index else -> -1
+        function: if index >= 0 && session.image.lines.functions[index].low == symbol.address { index } else { -1 }
         block: native_listing_block(session, symbols, function, symbol.address, symbol.address + symbol.size, symbol.name, ask, file, lines)
-        if block == "" -> skip
-        text = "{text}{if text == "" -> "" else -> "\n"}{block}"
+        if block == "" { skip }
+        text = "{text}{if text == "" { "" } else { "\n" }}{block}"
     }
-    if text != "" -> return text
+    if text != "" { return text }
     loop (index, run) in runs {
         block: native_listing_block(session, symbols, -1, run.address, run.address + run.file, "segment {index}", ask, "", [String]{})
-        text = "{text}{if text == "" -> "" else -> "\n"}{block}"
+        text = "{text}{if text == "" { "" } else { "\n" }}{block}"
     }
     text
 }
@@ -485,7 +485,7 @@ native_image_code_text: fn(session: ^NativeSession, file: String, lines: [String
 // Whether `address` is in one of the segments `runs`.
 native_image_in_runs: fn(runs: [NativeImageSegment], address: Int) -> Bool Never! {
     loop run in runs {
-        if address >= run.address && address < run.address + run.file -> return true
+        if address >= run.address && address < run.address + run.file { return true }
     }
     false
 }
@@ -544,7 +544,7 @@ native_image_in_runs: fn(runs: [NativeImageSegment], address: Int) -> Bool Never
     debug: NativeImageSection{name: ".debug_info", kind: "PROGBITS", nobits: false, offset: 0x251e, address: 0, size: 233, flags: "", align: 1}
     assert_eq(native_image_section_text(elf, debug, 0), ".debug_info         PROGBITS    offset 0x251e      address 0x0                 size 233        flags      align 1\n")
     // A last row short of 16 bytes keeps the text column where it is.
-    ^letters: loop _ in 0..<40 -> U8{0x61}
+    ^letters: [loop _ in 0..<40 { U8{0x61} }]
     letters[39] = U8{0x7f}
     run: NativeImageSection{name: ".data", kind: "PROGBITS", nobits: false, offset: 0, address: 0x400120, size: 40, flags: "WA", align: 8}
     sixteen: "61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61"
@@ -567,7 +567,7 @@ native_image_in_runs: fn(runs: [NativeImageSegment], address: Int) -> Bool Never
     // A table whose count and names' index are in its null header: .data,
     // then the names, whose first bytes .data holds. Room is left for a
     // fourth header and the bytes of its section.
-    ^elf: loop _ in 0..<384 -> U8{0}
+    ^elf: [loop _ in 0..<384 { U8{0} }]
     native_fix_put(^elf, 0, NATIVE_IMAGE_MAGIC, 4)
     elf[4] = U8{2}
     elf[5] = U8{1}
@@ -587,9 +587,9 @@ native_image_in_runs: fn(runs: [NativeImageSegment], address: Int) -> Bool Never
     native_fix_put(^elf, 196, 3, 4)
     native_fix_put(^elf, 216, 320, 8)
     native_fix_put(^elf, 224, 29, 8)
-    loop (k, byte) in ".data".bytes() -> elf[321 + k] = byte
-    loop (k, byte) in ".names".bytes() -> elf[327 + k] = byte
-    loop (k, byte) in ".gnu_debuglink".bytes() -> elf[334 + k] = byte
+    loop (k, byte) in ".data".bytes() { elf[321 + k] = byte }
+    loop (k, byte) in ".names".bytes() { elf[327 + k] = byte }
+    loop (k, byte) in ".gnu_debuglink".bytes() { elf[334 + k] = byte }
     listed: native_image_sections(elf)
     assert_eq(listed.len(), 2)
     assert_eq(listed[0].name, ".data")
@@ -610,7 +610,7 @@ native_image_in_runs: fn(runs: [NativeImageSegment], address: Int) -> Bool Never
     native_fix_put(^elf, 260, 1, 4)
     native_fix_put(^elf, 280, 352, 8)
     native_fix_put(^elf, 288, 16, 8)
-    loop (k, byte) in "main.debug".bytes() -> elf[352 + k] = byte
+    loop (k, byte) in "main.debug".bytes() { elf[352 + k] = byte }
     native_image_files.write_bytes(path, elf) !! panic("write: {err}")
     linked: native_image_sections_answer(path, "") !! panic("sections: {err.detail}")
     assert(linked.text.starts_with(".data "))
@@ -621,7 +621,7 @@ native_image_in_runs: fn(runs: [NativeImageSegment], address: Int) -> Bool Never
         .Ok(_) -> { panic("a big-endian image listed") }
         .Err(refused) -> assert_eq(refused.detail, "`{path}` is a big-endian ELF image")
     }
-    ^bare: loop _ in 0..<64 -> U8{0}
+    ^bare: [loop _ in 0..<64 { U8{0} }]
     native_fix_put(^bare, 0, NATIVE_IMAGE_MAGIC, 4)
     bare[4] = U8{2}
     bare[5] = U8{1}

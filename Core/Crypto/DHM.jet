@@ -41,9 +41,9 @@ DHMError: enum {
             if self == {
                 .BadInput -> "dhm error: bad input"
                 .ReadParamsFailed(e) -> "dhm read params failed: {e.detail()}"
-                .MakeParamsFailed(e) -> if e == .Val(inner) -> "dhm make params failed: {inner.detail()}" else -> "dhm make params failed"
+                .MakeParamsFailed(e) -> if e == .Val(inner) { "dhm make params failed: {inner.detail()}" } else { "dhm make params failed" }
                 .ReadPublicFailed(e) -> "dhm read public failed: {e.detail()}"
-                .MakePublicFailed(e) -> if e == .Val(inner) -> "dhm make public failed: {inner.detail()}" else -> "dhm make public failed"
+                .MakePublicFailed(e) -> if e == .Val(inner) { "dhm make public failed: {inner.detail()}" } else { "dhm make public failed" }
                 .CalcSecretFailed(e) -> "dhm calc secret failed: {e.detail()}"
                 .InvalidFormat(e) -> "dhm invalid format: {e.detail()}"
                 .SetGroupFailed(e) -> "dhm set group failed: {e.detail()}"
@@ -140,10 +140,10 @@ dhm_get_value: fn(ctx: DHMContext, param: DHMParam) -> bn.Mpi Never! {
 
 // One ServerKeyExchange number: a 2-byte big-endian length and its bytes.
 read_bignum: fn(data: [U8], p: ^Int, end: Int) -> bn.Mpi DHMError! {
-    if end - p < 2 -> return Err(.BadInput)
+    if end - p < 2 { return Err(.BadInput) }
     n: (Int{data[p]} << 8) | Int{data[p + 1]}
     p += 2
-    if end - p < n -> return Err(.BadInput)
+    if end - p < n { return Err(.BadInput) }
     x: bn.read_binary(cipher.bytes_of(data, p, n)) !! return Err(.ReadParamsFailed(err))
     p += n
     Ok(x)
@@ -152,7 +152,7 @@ read_bignum: fn(data: [U8], p: ^Int, end: Int) -> bn.Mpi DHMError! {
 // BadInput unless 2 <= param <= p - 2.
 check_range: fn(param: bn.Mpi, p: bn.Mpi) DHMError! {
     u: bn.sub_int(p, 2)!
-    if bn.cmp_int(param, 2) < 0 || bn.cmp_mpi(param, u) > 0 -> return Err(.BadInput)
+    if bn.cmp_int(param, 2) < 0 || bn.cmp_mpi(param, u) > 0 { return Err(.BadInput) }
 }
 
 /// Read p, g and the peer's gy from data[p..end] and check gy's range
@@ -193,7 +193,7 @@ private_value: fn<R: RNG>(p: bn.Mpi, x_size: Int, rng: ^R) -> bn.Mpi DHMError! {
 
 // A fresh private value x and gx = g^x mod p, range-checked.
 make_common: fn<R: RNG>(ctx: ^DHMContext, x_size: Int, rng: ^R) DHMError! {
-    if bn.cmp_int(ctx.p, 0) == 0 || x_size < 0 -> return Err(.BadInput)
+    if bn.cmp_int(ctx.p, 0) == 0 || x_size < 0 { return Err(.BadInput) }
     x: private_value(ctx.p, x_size, ^rng)!
     bn.set_mpi(^ctx.x, x)!
     gx: bn.exp_mod(ctx.g, ctx.x, ctx.p, ^ctx.rp)!
@@ -216,7 +216,7 @@ push_number: fn(out: ^[U8], x: bn.Mpi) bn.MpiError! {
 /// (mbedtls_dhm_make_params).
 dhm_make_params: fn<R: RNG>(ctx: ^DHMContext, x_size: Int, rng: ^R) -> [U8] DHMError! {
     if make_common(^ctx, x_size, ^rng) == .Err(e) {
-        return Err(if e == .Mpi(m) -> DHMError.MakeParamsFailed(Val(m)) else -> e.copy())
+        return Err(if e == .Mpi(m) { DHMError.MakeParamsFailed(Val(m)) } else { e.copy() })
     }
     ^out: [U8]{}
     push_number(^out, ctx.p) !! return Err(.MakeParamsFailed(Val(err)))
@@ -234,7 +234,7 @@ dhm_set_group: fn(ctx: ^DHMContext, p: bn.Mpi, g: bn.Mpi) DHMError! {
 /// Take the peer's public value, 1 to p's length big-endian bytes
 /// (mbedtls_dhm_read_public). Its range is checked by dhm_calc_secret.
 dhm_read_public: fn(ctx: ^DHMContext, input: [U8]) DHMError! {
-    if input.len() < 1 || input.len() > dhm_get_len(ctx) -> return Err(.BadInput)
+    if input.len() < 1 || input.len() > dhm_get_len(ctx) { return Err(.BadInput) }
     gy: bn.read_binary(input) !! return Err(.ReadPublicFailed(err))
     bn.set_mpi(^ctx.gy, gy)!
 }
@@ -242,7 +242,7 @@ dhm_read_public: fn(ctx: ^DHMContext, input: [U8]) DHMError! {
 /// Make a private value of x_size bytes and return g^x as olen big-endian
 /// bytes, 1 <= olen <= p's length (mbedtls_dhm_make_public).
 dhm_make_public: fn<R: RNG>(ctx: ^DHMContext, x_size: Int, olen: Int, rng: ^R) -> [U8] DHMError! {
-    if olen < 1 || olen > dhm_get_len(ctx) -> return Err(.BadInput)
+    if olen < 1 || olen > dhm_get_len(ctx) { return Err(.BadInput) }
     if make_common(^ctx, x_size, ^rng) == .Err(e) {
         return Err(
             if e == {
@@ -318,7 +318,7 @@ dhm_parse_der: fn(der: [U8]) -> DHMContext DHMError! {
     bn.set_mpi(^ctx.g, generator)!
     if p != end {
         _: asn1.get_mpi(der, ^p, end) !! return Err(.InvalidFormat(err))
-        if p != end -> return Err(.InvalidFormat(.LengthMismatch))
+        if p != end { return Err(.InvalidFormat(.LengthMismatch)) }
     }
     Ok(ctx)
 }
@@ -327,7 +327,7 @@ dhm_parse_der: fn(der: [U8]) -> DHMContext DHMError! {
 /// when the input ends in a NUL byte and holds that block, as a text file
 /// read for parsing does; DER otherwise.
 dhm_parse_dhm: fn(input: [U8]) -> DHMContext DHMError! {
-    if input.len() == 0 || input[input.len() - 1] != (U8{0}) -> return dhm_parse_der(input)!
+    if input.len() == 0 || input[input.len() - 1] != (U8{0}) { return dhm_parse_der(input)! }
     if pem.pem_read_buffer("-----BEGIN DH PARAMETERS-----", "-----END DH PARAMETERS-----", input, None) == {
         .Ok(block) -> dhm_parse_der(block.der)
         .Err(.NoHeaderFooterPresent) -> dhm_parse_der(input)

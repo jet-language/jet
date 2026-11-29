@@ -94,17 +94,17 @@ publication_tuf_refresh_transaction: fn(repo: String, registry_name: String, roo
     // Set membership needs indexed lookup, not a quadratic scan across a
     // potentially 64MiB log. Ordering is supplied by current below.
     ^known: [String:Bool]{}
-    loop record in records -> known[publication_index_to_jsonl(record.entry)] = true
+    loop record in records { known[publication_index_to_jsonl(record.entry)] = true }
     ^current: [PublicationIndexEntry]{}
     loop entries in grouped.values() {
-        loop entry in entries -> current.push(entry.copy())
+        loop entry in entries { current.push(entry.copy()) }
     }
     current.sort_by(fn(left: PublicationIndexEntry, right: PublicationIndexEntry) { (left.name <=> right.name).then(left.version <=> right.version).then(left.yanked <=> right.yanked) })
     loop entry in current {
         wire: publication_index_to_jsonl(entry)
         if !known.has_key(wire) {
             known[wire] = true
-            record: publication_tuf_next_log_record(records, if entry.yanked -> "yank" else -> "publish", entry)!
+            record: publication_tuf_next_log_record(records, if entry.yanked { "yank" } else { "publish" }, entry)!
             records.push(record)
         }
     }
@@ -180,13 +180,13 @@ publication_tuf_all_index_entries: fn(repo: String) -[FS]> [String:[PublicationI
     packages.sort_by(fn(entry) { entry.name })
     ^grouped: [String:[PublicationIndexEntry]]{}
     loop package in packages {
-        if package.name.starts_with(".") -> skip
+        if package.name.starts_with(".") { skip }
         metadata: files.stat(package.path)!
         if metadata.is_symlink || !metadata.is_dir {
             return Err(publication_tuf_invalid("registry index contains a non-directory package entry"))
         }
         entries: publication_read_entries(repo, package.name)!
-        if entries.len() != 0 -> grouped[package.name] = entries
+        if entries.len() != 0 { grouped[package.name] = entries }
     }
     Ok(grouped)
 }
@@ -226,7 +226,7 @@ publication_tuf_parse_sparse_metadata: fn(text: String, name: String) -> Publica
         if key != "entry" && key != "referrer" && fields.has_key(key) {
             return Err(publication_tuf_invalid("registry sparse metadata has a duplicate field"))
         }
-        if !fields.has_key(key) -> fields[key] = [String]{}
+        if !fields.has_key(key) { fields[key] = [String]{} }
         fields[key].push(pair.after)
     }
     parsed_name: publication_tuf_decode_text(publication_tuf_one_field(fields, "name")!)!
@@ -481,7 +481,7 @@ publication_tuf_verify_checkpoint: fn(repo: String, root_key: String, checkpoint
 
 publication_tuf_log_contains_entry: fn(records: [PublicationLogRecord], expected: PublicationIndexEntry) -> Bool Never! {
     loop record in records {
-        if record.entry == expected -> return true
+        if record.entry == expected { return true }
     }
     false
 }
@@ -506,7 +506,7 @@ publication_tuf_accept_checkpoint_locked: fn(path: String, repo: String, checkpo
         if lines.len() < 2 {
             return Err(publication_tuf_invalid("accepted registry checkpoint is missing its root"))
         }
-        records: if sequence < checkpoint.sequence && sequence != 0 -> publication_tuf_read_log(repo)! else -> [PublicationLogRecord]{}
+        records: if sequence < checkpoint.sequence && sequence != 0 { publication_tuf_read_log(repo)! } else { [PublicationLogRecord]{} }
         if publication_tuf_check_accepted_checkpoint(sequence, lines[1], checkpoint, records)! {
             return
         }
@@ -519,7 +519,7 @@ publication_tuf_check_accepted_checkpoint: fn(sequence: Int, root: String, check
     if sequence > checkpoint.sequence || (sequence == checkpoint.sequence && root != checkpoint.root) {
         return Err(publication_tuf_invalid("registry checkpoint rolled back or forked"))
     }
-    if sequence == checkpoint.sequence -> return Ok(true)
+    if sequence == checkpoint.sequence { return Ok(true) }
     ^ancestor: publication_tuf_empty_log_root()
     if sequence != 0 {
         if sequence > records.len() {
@@ -564,10 +564,10 @@ publication_tuf_with_checkpoint_lock: fn(state: String, action: fn() -[FS, Env, 
             return Err(error)
         }
         ^action_error: IOError?{None}
-        if action() == .Err(error) -> action_error = Val(error)
+        if action() == .Err(error) { action_error = Val(error) }
         close(writer)
         authority.remove(lock_name).drop("release the owned checkpoint lock; the action result is primary")
-        if action_error == Val(error) -> return Err(error)
+        if action_error == Val(error) { return Err(error) }
         authority.revalidate()!
         return
     }
@@ -643,7 +643,7 @@ publication_tuf_read_bounded: fn(root: String, path: String, limit: Int, oversiz
     if metadata.is_symlink || !metadata.is_file {
         return Err(publication_tuf_invalid("registry metadata path is not a regular file"))
     }
-    if metadata.size > limit -> return Err(publication_tuf_invalid(oversized_message))
+    if metadata.size > limit { return Err(publication_tuf_invalid(oversized_message)) }
     bytes: foundation_read_file_nofollow_at_root(root, files.relative(path, root), limit)!
     text: String.from_bytes(bytes) !! return Err(publication_tuf_invalid("registry metadata text is not UTF-8"))
     Ok(text)
@@ -668,10 +668,10 @@ publication_tuf_restore_snapshots: fn(repo: String, snapshots: [PublicationMetad
     ^first_error: IOError?{None}
     loop snapshot in snapshots {
         if publication_tuf_restore_snapshot(repo, snapshot) == .Err(error) {
-            if first_error == None -> first_error = Val(error)
+            if first_error == None { first_error = Val(error) }
         }
     }
-    if first_error == Val(error) -> return Err(error)
+    if first_error == Val(error) { return Err(error) }
 }
 
 publication_tuf_restore_snapshot: fn(repo: String, snapshot: PublicationMetadataFileSnapshot) -[FS, Env, Time]> IOError! {
@@ -701,7 +701,7 @@ publication_tuf_atomic_write: fn(root: String, path: String, bytes: [U8]) -[FS, 
         }
     }
     parent: files.dirname(path)
-    if parent == "" -> return Err(publication_tuf_invalid("registry metadata path has no parent"))
+    if parent == "" { return Err(publication_tuf_invalid("registry metadata path has no parent")) }
     if files.stat(parent) == .Ok(metadata) {
         if metadata.is_symlink || !metadata.is_dir {
             return Err(publication_tuf_invalid("registry metadata parent is not a real directory"))
@@ -714,14 +714,14 @@ publication_tuf_atomic_write: fn(root: String, path: String, bytes: [U8]) -[FS, 
 // construction's intentional ignored refusal without another encoder. Callers
 // accumulate parts and join once, never re-copying the whole payload.
 publication_tuf_append_line: fn(output: ^[String], key: String, value: String) -> Bool Never! {
-    if key == "" -> return false
+    if key == "" { return false }
     loop byte in key.bytes() {
         code: Int{byte}
-        if code == 61 || code == 10 || code == 13 -> return false
+        if code == 61 || code == 10 || code == 13 { return false }
     }
     loop byte in value.bytes() {
         code: Int{byte}
-        if code == 10 || code == 13 -> return false
+        if code == 10 || code == 13 { return false }
     }
     output.push("{key}={value}\n")
     true
@@ -738,7 +738,7 @@ publication_tuf_sort_unique: fn(paths: ^[String]) Never! {
     paths.sort()
     ^unique: [String]{}
     loop path in paths {
-        if unique.len() == 0 || unique[unique.len() - 1] != path -> unique.push(path.copy())
+        if unique.len() == 0 || unique[unique.len() - 1] != path { unique.push(path.copy()) }
     }
     paths = unique
 }

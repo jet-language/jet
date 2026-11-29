@@ -69,7 +69,7 @@ dyn_payload: fn(tree: I64, kind: I64) -> I64 {
 }
 
 data_sequence_push: fn(sequence: I64, key: I64, child: I64, entries: Bool) {
-    stride: if entries -> DYN_ENTRY_BYTES else -> DYN_ELEMENT_BYTES
+    stride: if entries { DYN_ENTRY_BYTES } else { DYN_ELEMENT_BYTES }
     slot: data_sequence_reserve(sequence, stride)
     if entries {
         dyn_store(wrapping(slot + DYN_ENTRY_KEY), jet_rt_string_clone(key))
@@ -79,14 +79,14 @@ data_sequence_push: fn(sequence: I64, key: I64, child: I64, entries: Bool) {
 }
 
 data_sequence_clone: fn(sequence: I64, kind: I64) -> I64 {
-    stride: if kind == DYN_OBJECT -> DYN_ENTRY_BYTES else if kind == DYN_BYTE_LIST -> RT_HOST_U8_STRIDE else -> DYN_ELEMENT_BYTES
+    stride: if kind == DYN_OBJECT { DYN_ENTRY_BYTES } else if kind == DYN_BYTE_LIST { RT_HOST_U8_STRIDE } else { DYN_ELEMENT_BYTES }
     length: dyn_word(wrapping(sequence + DATA_SEQUENCE_LENGTH))
     result: data_sequence_new(length, stride)
     source: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
     target: dyn_word(wrapping(result + DATA_SEQUENCE_DATA))
     ^at: I64{0}
     loop at < length {
-        if kind == DYN_BYTE_LIST -> host_u8_put(target, at, host_u8_get(source, at)) else if kind == DYN_OBJECT {
+        if kind == DYN_BYTE_LIST { host_u8_put(target, at, host_u8_get(source, at)) } else if kind == DYN_OBJECT {
             dyn_store(wrapping(wrapping(target + at * stride) + DYN_ENTRY_KEY), jet_rt_string_clone(dyn_word(wrapping(wrapping(source + at * stride) + DYN_ENTRY_KEY))))
             dyn_store(wrapping(wrapping(target + at * stride) + DYN_ENTRY_VALUE), jet_rt_handle_clone_dyn(dyn_word(wrapping(wrapping(source + at * stride) + DYN_ENTRY_VALUE))))
         } else {
@@ -99,7 +99,7 @@ data_sequence_clone: fn(sequence: I64, kind: I64) -> I64 {
 }
 
 data_sequence_drop: fn(sequence: I64, kind: I64) {
-    stride: if kind == DYN_OBJECT -> DYN_ENTRY_BYTES else if kind == DYN_BYTE_LIST -> RT_HOST_U8_STRIDE else -> DYN_ELEMENT_BYTES
+    stride: if kind == DYN_OBJECT { DYN_ENTRY_BYTES } else if kind == DYN_BYTE_LIST { RT_HOST_U8_STRIDE } else { DYN_ELEMENT_BYTES }
     length: dyn_word(wrapping(sequence + DATA_SEQUENCE_LENGTH))
     capacity: dyn_word(wrapping(sequence + DATA_SEQUENCE_CAPACITY))
     data_value: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
@@ -118,7 +118,7 @@ data_sequence_drop: fn(sequence: I64, kind: I64) {
 #Export(c) jet_rt_handle_clone_dyn: fn(tree: I64) -> I64 {
     kind: dyn_word(wrapping(tree + DYN_TAG))
     ^payload: dyn_word(wrapping(tree + DYN_PAYLOAD))
-    if kind == DYN_INT -> payload = jet_rt_int_clone(payload) else if kind == DYN_NUMBER || kind == DYN_TEXT {
+    if kind == DYN_INT { payload = jet_rt_int_clone(payload) } else if kind == DYN_NUMBER || kind == DYN_TEXT {
         payload = jet_rt_string_clone(payload)
     } else if kind == DYN_DATETIME { payload = data_dyn_datetime_clone(payload) } else if kind == DYN_BYTE_LIST || kind >= DYN_ARRAY {
         payload = data_sequence_clone(payload, kind)
@@ -132,7 +132,7 @@ data_sequence_drop: fn(sequence: I64, kind: I64) {
     }
     kind: dyn_word(wrapping(tree + DYN_TAG))
     payload: dyn_word(wrapping(tree + DYN_PAYLOAD))
-    if kind == DYN_INT -> jet_rt_int_drop(payload) else if kind == DYN_NUMBER || kind == DYN_TEXT {
+    if kind == DYN_INT { jet_rt_int_drop(payload) } else if kind == DYN_NUMBER || kind == DYN_TEXT {
         jet_rt_string_drop(payload)
     } else if kind == DYN_DATETIME { jet_rt_free(payload, DYN_DATETIME_BYTES, I64{8}) } else if kind == DYN_BYTE_LIST || kind >= DYN_ARRAY {
         data_sequence_drop(payload, kind)
@@ -142,26 +142,26 @@ data_sequence_drop: fn(sequence: I64, kind: I64) {
 
 #Export(c) jet_rt_handle_eq_dyn: fn(left: I64, right: I64) -> Bool {
     kind: dyn_word(wrapping(left + DYN_TAG))
-    if kind != dyn_word(wrapping(right + DYN_TAG)) -> return false
+    if kind != dyn_word(wrapping(right + DYN_TAG)) { return false }
     a: dyn_word(wrapping(left + DYN_PAYLOAD))
     b: dyn_word(wrapping(right + DYN_PAYLOAD))
-    if kind == DYN_NULL -> return true
-    if kind == DYN_INT -> return jet_int_compare(a, b) == I64{0}
+    if kind == DYN_NULL { return true }
+    if kind == DYN_INT { return jet_int_compare(a, b) == I64{0} }
     // Do not shortcut pointer identity: derived f64 equality rejects NaN even
     // in a tree compared with itself, and treats -0 and +0 as equal.
-    if kind == DYN_FLOAT -> return rt_f64_from_bits(a) == rt_f64_from_bits(b)
-    if kind == DYN_BOOL -> return a == b
-    if kind <= DYN_TEXT -> return jet_rt_string_eq(a, b)
-    if kind == DYN_DATETIME -> return time_glue_equal(a, b, DYN_DATETIME_BYTES)
+    if kind == DYN_FLOAT { return rt_f64_from_bits(a) == rt_f64_from_bits(b) }
+    if kind == DYN_BOOL { return a == b }
+    if kind <= DYN_TEXT { return jet_rt_string_eq(a, b) }
+    if kind == DYN_DATETIME { return time_glue_equal(a, b, DYN_DATETIME_BYTES) }
     length: dyn_word(wrapping(a + DATA_SEQUENCE_LENGTH))
-    if length != dyn_word(wrapping(b + DATA_SEQUENCE_LENGTH)) -> return false
+    if length != dyn_word(wrapping(b + DATA_SEQUENCE_LENGTH)) { return false }
     ap: dyn_word(wrapping(a + DATA_SEQUENCE_DATA))
     bp: dyn_word(wrapping(b + DATA_SEQUENCE_DATA))
-    stride: if kind == DYN_OBJECT -> DYN_ENTRY_BYTES else -> DYN_ELEMENT_BYTES
+    stride: if kind == DYN_OBJECT { DYN_ENTRY_BYTES } else { DYN_ELEMENT_BYTES }
     ^at: I64{0}
     loop at < length {
         if kind == DYN_BYTE_LIST {
-            if host_u8_get(ap, at) != host_u8_get(bp, at) -> return false
+            if host_u8_get(ap, at) != host_u8_get(bp, at) { return false }
         } else if kind == DYN_OBJECT {
             if !jet_rt_string_eq(dyn_word(wrapping(wrapping(ap + at * stride) + DYN_ENTRY_KEY)), dyn_word(wrapping(wrapping(bp + at * stride) + DYN_ENTRY_KEY))) {
                 return false
@@ -196,8 +196,8 @@ dyn_quote: fn(target: I64, text: I64) {
             rt_text_push_word(target, I64{808482140}, I64{4})
             high: byte >> I64{4}
             low: byte & I64{15}
-            rt_text_push_word(target, if (high < I64{10}) -> high + I64{48} else -> high + I64{87}, I64{1})
-            rt_text_push_word(target, if (low < I64{10}) -> low + I64{48} else -> low + I64{87}, I64{1})
+            rt_text_push_word(target, if (high < I64{10}) { high + I64{48} } else { high + I64{87} }, I64{1})
+            rt_text_push_word(target, if (low < I64{10}) { low + I64{48} } else { low + I64{87} }, I64{1})
         } else { rt_text_append_raw_word(target, byte, I64{1}) }
         at += I64{1}
     }
@@ -221,7 +221,7 @@ dyn_render: fn(target: I64, tree: I64) {
         if (kind == DYN_FLOAT && ((value & I64{9223372036854775807}) >> I64{52}) == I64{2047}) {
             panic("JSON cannot encode a non-finite Float")
         }
-        text: if kind == DYN_INT -> jet_rt_int_to_string(value) else -> jet_rt_float_debug(rt_f64_from_bits(value))
+        text: if kind == DYN_INT { jet_rt_int_to_string(value) } else { jet_rt_float_debug(rt_f64_from_bits(value)) }
         jet_rt_string_builder_push(target, text)
         jet_rt_string_drop(text)
         return
@@ -247,7 +247,7 @@ dyn_render: fn(target: I64, tree: I64) {
         return
     }
     object: kind == DYN_OBJECT
-    rt_text_push_word(target, if object -> I64{123} else -> I64{91}, I64{1})
+    rt_text_push_word(target, if object { I64{123} } else { I64{91} }, I64{1})
     length: dyn_word(wrapping(value + DATA_SEQUENCE_LENGTH))
     data_value: dyn_word(wrapping(value + DATA_SEQUENCE_DATA))
     ^at: I64{0}
@@ -260,20 +260,20 @@ dyn_render: fn(target: I64, tree: I64) {
         } else { dyn_render(target, dyn_word(wrapping(data_value + at * DYN_ELEMENT_BYTES))) }
         at += I64{1}
     }
-    rt_text_push_word(target, if object -> I64{125} else -> I64{93}, I64{1})
+    rt_text_push_word(target, if object { I64{125} } else { I64{93} }, I64{1})
 }
 
 #Export(c) jet_rt_handle_show_dyn: fn(tree: I64) -> I64 {
     kind: dyn_word(wrapping(tree + DYN_TAG))
     value: dyn_word(wrapping(tree + DYN_PAYLOAD))
-    if kind == DYN_TEXT || kind == DYN_NUMBER -> return jet_rt_string_clone(value)
-    if kind == DYN_INT -> return jet_rt_int_to_string(value)
-    if kind == DYN_FLOAT -> return jet_rt_float_debug(rt_f64_from_bits(value))
+    if kind == DYN_TEXT || kind == DYN_NUMBER { return jet_rt_string_clone(value) }
+    if kind == DYN_INT { return jet_rt_int_to_string(value) }
+    if kind == DYN_FLOAT { return jet_rt_float_debug(rt_f64_from_bits(value)) }
     if kind == DYN_BOOL {
-        return jet_rt_string_clone(if (value == I64{0}) -> rt_static_text("false") else -> rt_static_text("true"))
+        return jet_rt_string_clone(if (value == I64{0}) { rt_static_text("false") } else { rt_static_text("true") })
     }
-    if kind == DYN_BYTE_LIST -> return data_dyn_bytes_text(value)
-    if kind == DYN_DATETIME -> return data_dyn_datetime_text(value)
+    if kind == DYN_BYTE_LIST { return data_dyn_bytes_text(value) }
+    if kind == DYN_DATETIME { return data_dyn_datetime_text(value) }
     jet_rt_handle_debug_dyn(tree)
 }
 
@@ -328,7 +328,7 @@ dyn_render: fn(target: I64, tree: I64) {
 // (jet_rt_handle_show_dyn); Null, Array and Object are None.
 #Export(c) jet_dyn_to_text: fn(tree: I64, some: I64) -> I64 {
     kind: dyn_word(wrapping(tree + DYN_TAG))
-    if kind == DYN_NULL || kind >= DYN_ARRAY -> return I64{0}
+    if kind == DYN_NULL || kind >= DYN_ARRAY { return I64{0} }
     dyn_store(some, jet_rt_handle_show_dyn(tree))
     I64{1}
 }
@@ -368,7 +368,7 @@ dyn_field_error: fn(path: I64, reason: I64, failure: I64, err_len: I64) -> I64 {
         return dyn_field_error(path, dyn_got(rt_static_text("expected array, got "), tree), failure, err_len)
     }
     length: dyn_word(wrapping(dyn_word(wrapping(tree + DYN_PAYLOAD)) + DATA_SEQUENCE_LENGTH))
-    found: dyn_array_item(tree, if (position < I64{0}) -> length + position else -> position)
+    found: dyn_array_item(tree, if (position < I64{0}) { length + position } else { position })
     if (found == I64{0}) {
         reason: jet_rt_string_builder_new()
         jet_rt_string_builder_push(reason, rt_static_text("index "))
@@ -424,7 +424,7 @@ dyn_scalar_error: fn(prefix: I64, tree: I64, failure: I64, err_len: I64) -> I64 
     if dyn_word(wrapping(tree + DYN_TAG)) != DYN_BOOL {
         return dyn_scalar_error(rt_static_text("expected bool, got "), tree, failure, err_len)
     }
-    rt_text_put(ok, if (dyn_word(wrapping(tree + DYN_PAYLOAD)) != I64{0}) -> I64{1} else -> I64{0})
+    rt_text_put(ok, if (dyn_word(wrapping(tree + DYN_PAYLOAD)) != I64{0}) { I64{1} } else { I64{0} })
     I64{1}
 }
 
@@ -447,7 +447,7 @@ dyn_scalar_error: fn(prefix: I64, tree: I64, failure: I64, err_len: I64) -> I64 
     }
     if kind == DYN_NUMBER {
         if (jet_float_parse(payload, ok, failure) != I64{0}) {
-            if codec_finite(dyn_word(ok)) -> return I64{1}
+            if codec_finite(dyn_word(ok)) { return I64{1} }
         } else { jet_rt_string_drop(dyn_word(failure)) }
     }
     dyn_scalar_error(rt_static_text("expected float, got "), tree, failure, err_len)
@@ -485,14 +485,14 @@ dyn_number_parts: fn(data_value: I64, len: I64) -> DynNumberParts {
             break
         }
         if (byte == I64{46}) { point = true } else {
-            if point -> parts.adjust -= I64{1}
+            if point { parts.adjust -= I64{1} }
             if (byte != I64{48}) {
-                if leading -> parts.first = at
+                if leading { parts.first = at }
                 leading = false
                 parts.last = at + I64{1}
                 trailing = I64{0}
             } else if !leading { trailing += I64{1} }
-            if !leading -> parts.digits += I64{1}
+            if !leading { parts.digits += I64{1} }
         }
         at += I64{1}
     }
@@ -543,15 +543,15 @@ dyn_number_equal: fn(left: I64, right: I64) -> Bool {
 // Number lexemes compare by decimal value.
 #Export(c) jet_dyn_equal_unordered: fn(left: I64, right: I64) -> Bool {
     kind: dyn_word(wrapping(left + DYN_TAG))
-    if kind != dyn_word(wrapping(right + DYN_TAG)) -> return false
+    if kind != dyn_word(wrapping(right + DYN_TAG)) { return false }
     if kind == DYN_NUMBER {
         return dyn_number_equal(dyn_word(wrapping(left + DYN_PAYLOAD)), dyn_word(wrapping(right + DYN_PAYLOAD)))
     }
-    if kind != DYN_ARRAY && kind != DYN_OBJECT -> return jet_rt_handle_eq_dyn(left, right)
+    if kind != DYN_ARRAY && kind != DYN_OBJECT { return jet_rt_handle_eq_dyn(left, right) }
     a: dyn_word(wrapping(left + DYN_PAYLOAD))
     b: dyn_word(wrapping(right + DYN_PAYLOAD))
     length: dyn_word(wrapping(a + DATA_SEQUENCE_LENGTH))
-    if length != dyn_word(wrapping(b + DATA_SEQUENCE_LENGTH)) -> return false
+    if length != dyn_word(wrapping(b + DATA_SEQUENCE_LENGTH)) { return false }
     ap: dyn_word(wrapping(a + DATA_SEQUENCE_DATA))
     bp: dyn_word(wrapping(b + DATA_SEQUENCE_DATA))
     if kind == DYN_ARRAY {
@@ -564,7 +564,7 @@ dyn_number_equal: fn(left: I64, right: I64) -> Bool {
         }
         return true
     }
-    used: if (length == I64{0}) -> I64{0} else -> jet_rt_alloc(length * I64{8}, I64{8})
+    used: if (length == I64{0}) { I64{0} } else { jet_rt_alloc(length * I64{8}, I64{8}) }
     if (length != I64{0}) { coll_zero(used, length * I64{8}) }
     ^same: true
     ^at: I64{0}
@@ -590,15 +590,15 @@ dyn_number_equal: fn(left: I64, right: I64) -> Bool {
 // Generated by Tools/Agent/RuntimeGenerators.jet from core.encoding.__dyn_kind; do not edit.
 // dyn_kind: the diagnostic name of a runtime tree's kind.
 dyn_kind_name: fn(kind: I64) -> I64 {
-    if kind == DYN_NULL -> return rt_static_text("Null")
-    if kind == DYN_BOOL -> return rt_static_text("Bool")
-    if kind == DYN_INT -> return rt_static_text("Int")
-    if kind == DYN_FLOAT -> return rt_static_text("Float")
-    if kind == DYN_NUMBER -> return rt_static_text("number")
-    if kind == DYN_TEXT -> return rt_static_text("Text")
-    if kind == DYN_BYTE_LIST -> return rt_static_text("Bytes")
-    if kind == DYN_DATETIME -> return rt_static_text("DateTime")
-    if kind == DYN_ARRAY -> return rt_static_text("a list")
+    if kind == DYN_NULL { return rt_static_text("Null") }
+    if kind == DYN_BOOL { return rt_static_text("Bool") }
+    if kind == DYN_INT { return rt_static_text("Int") }
+    if kind == DYN_FLOAT { return rt_static_text("Float") }
+    if kind == DYN_NUMBER { return rt_static_text("number") }
+    if kind == DYN_TEXT { return rt_static_text("Text") }
+    if kind == DYN_BYTE_LIST { return rt_static_text("Bytes") }
+    if kind == DYN_DATETIME { return rt_static_text("DateTime") }
+    if kind == DYN_ARRAY { return rt_static_text("a list") }
     rt_static_text("an object")
 }
 
@@ -606,7 +606,7 @@ dyn_kind_name: fn(kind: I64) -> I64 {
 // get_opt: the borrowed value of the first Object entry named `key`; 0 for a
 // miss or a tree that is not an Object.
 dyn_object_find: fn(tree: I64, key: I64) -> I64 {
-    if dyn_word(wrapping(tree + DYN_TAG)) != DYN_OBJECT -> return I64{0}
+    if dyn_word(wrapping(tree + DYN_TAG)) != DYN_OBJECT { return I64{0} }
     sequence: dyn_word(wrapping(tree + DYN_PAYLOAD))
     length: dyn_word(wrapping(sequence + DATA_SEQUENCE_LENGTH))
     data_value: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
@@ -623,7 +623,7 @@ dyn_object_find: fn(tree: I64, key: I64) -> I64 {
 
 // The borrowed Array item at `position`; 0 when out of range or not an Array.
 dyn_array_item: fn(tree: I64, position: I64) -> I64 {
-    if dyn_word(wrapping(tree + DYN_TAG)) != DYN_ARRAY -> return I64{0}
+    if dyn_word(wrapping(tree + DYN_TAG)) != DYN_ARRAY { return I64{0} }
     sequence: dyn_word(wrapping(tree + DYN_PAYLOAD))
     if (position < I64{0} || position >= dyn_word(wrapping(sequence + DATA_SEQUENCE_LENGTH))) {
         return I64{0}
@@ -692,7 +692,7 @@ dyn_push_position_out_of_range: fn(target: I64, position: I64, array: I64) {
     sequence: dyn_word(wrapping(tree + DYN_PAYLOAD))
     length: dyn_word(wrapping(sequence + DATA_SEQUENCE_LENGTH))
     data_value: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
-    words: if (length == I64{0}) -> I64{0} else -> jet_rt_alloc(length * stride, I64{8})
+    words: if (length == I64{0}) { I64{0} } else { jet_rt_alloc(length * stride, I64{8}) }
     ^at: I64{0}
     loop at < length {
         rt_text_slot_clone(wrapping(words + at * stride), dyn_word(wrapping(wrapping(data_value + at * DYN_ENTRY_BYTES) + DYN_ENTRY_KEY)), stride)
@@ -735,7 +735,7 @@ dyn_push_position_out_of_range: fn(target: I64, position: I64, array: I64) {
     }
     kind: dyn_word(wrapping(tree + DYN_TAG))
     target: dyn_stop_begin(site)
-    if kind == DYN_ARRAY -> dyn_push_position_out_of_range(target, position, tree) else {
+    if kind == DYN_ARRAY { dyn_push_position_out_of_range(target, position, tree) } else {
         jet_rt_string_builder_push(target, rt_static_text("expected an array, found "))
         jet_rt_string_builder_push(target, dyn_kind_name(kind))
     }
@@ -774,7 +774,7 @@ dyn_unknown_operator: fn(site: I64, detail: I64, op: I64, failure: I64) -> I64 {
 dyn_numeric: fn(kind: I64) -> Bool { kind == DYN_INT || kind == DYN_FLOAT }
 
 dyn_f64: fn(kind: I64, payload: I64) -> Float {
-    if kind == DYN_INT -> return jet_int_owned_to_f64(payload)
+    if kind == DYN_INT { return jet_int_owned_to_f64(payload) }
     rt_f64_from_bits(payload)
 }
 
@@ -842,19 +842,19 @@ dyn_f64: fn(kind: I64, payload: I64) -> Float {
 // when the Float is NaN. The Int's nearest Float decides unless it equals the
 // Float; an equal Float is either exact or a whole number, compared as an Int.
 dyn_int_float_order: fn(integer: I64, float: Float) -> I64 {
-    if float != float -> return I64{2}
+    if float != float { return I64{2} }
     infinity: Float{1.0} / Float{0.0}
-    if float == infinity -> return I64{-1}
-    if float == -infinity -> return I64{1}
+    if float == infinity { return I64{-1} }
+    if float == -infinity { return I64{1} }
     near: jet_int_owned_to_f64(integer)
-    if near < float -> return I64{-1}
-    if near > float -> return I64{1}
+    if near < float { return I64{-1} }
+    if near > float { return I64{1} }
     if (near < Float{9007199254740992.0} && near > Float{-9007199254740992.0}) { return I64{0} }
     bits: rt_f64_bits(float)
     mantissa: bits & I64{4503599627370495} | I64{4503599627370496}
     exponent: (bits >> I64{52}) & I64{2047}
     magnitude: jet_int_shl(mantissa, exponent - I64{1075}, I64{0}, I64{0}, I64{0})
-    whole: if (float < Float{0.0}) -> jet_int_sub(I64{0}, magnitude) else -> jet_rt_int_clone(magnitude)
+    whole: if (float < Float{0.0}) { jet_int_sub(I64{0}, magnitude) } else { jet_rt_int_clone(magnitude) }
     order: jet_int_compare(integer, whole)
     jet_rt_int_drop(magnitude)
     jet_rt_int_drop(whole)
@@ -900,16 +900,16 @@ dyn_order: fn(left: I64, right: I64) -> I64 {
     right_kind: dyn_word(wrapping(right + DYN_TAG))
     a: dyn_word(wrapping(left + DYN_PAYLOAD))
     b: dyn_word(wrapping(right + DYN_PAYLOAD))
-    if left_kind == DYN_TEXT && right_kind == DYN_TEXT -> return jet_rt_string_compare(a, b)
-    if left_kind == DYN_BYTE_LIST && right_kind == DYN_BYTE_LIST -> return dyn_bytes_order(a, b)
-    if left_kind == DYN_DATETIME && right_kind == DYN_DATETIME -> return dyn_datetime_order(a, b)
-    if left_kind == DYN_INT && right_kind == DYN_INT -> return jet_int_compare(a, b)
+    if left_kind == DYN_TEXT && right_kind == DYN_TEXT { return jet_rt_string_compare(a, b) }
+    if left_kind == DYN_BYTE_LIST && right_kind == DYN_BYTE_LIST { return dyn_bytes_order(a, b) }
+    if left_kind == DYN_DATETIME && right_kind == DYN_DATETIME { return dyn_datetime_order(a, b) }
+    if left_kind == DYN_INT && right_kind == DYN_INT { return jet_int_compare(a, b) }
     if left_kind == DYN_INT && right_kind == DYN_FLOAT {
         return dyn_int_float_order(a, rt_f64_from_bits(b))
     }
     if left_kind == DYN_FLOAT && right_kind == DYN_INT {
         order: dyn_int_float_order(b, rt_f64_from_bits(a))
-        return if (order == I64{2}) -> order else -> -order
+        return if (order == I64{2}) { order } else { -order }
     }
     if left_kind == DYN_FLOAT && right_kind == DYN_FLOAT {
         x: rt_f64_from_bits(a)
@@ -932,7 +932,7 @@ dyn_order: fn(left: I64, right: I64) -> I64 {
 #Export(c) jet_dyn_compare: fn(left: I64, right: I64, op: I64, site: I64, ok: I64, failure: I64) -> I64 {
     if jet_rt_string_eq(op, rt_static_text("==")) || jet_rt_string_eq(op, rt_static_text("!=")) {
         equal: jet_rt_handle_eq_dyn(left, right) == jet_rt_string_eq(op, rt_static_text("=="))
-        rt_text_put(ok, if equal -> I64{1} else -> I64{0})
+        rt_text_put(ok, if equal { I64{1} } else { I64{0} })
         return I64{1}
     }
     order: dyn_order(left, right)
@@ -948,7 +948,7 @@ dyn_order: fn(left: I64, right: I64) -> I64 {
             return dyn_unknown_operator(site, rt_static_text("unknown Dyn comparison "), op, failure)
         }
     }
-    rt_text_put(ok, if holds -> I64{1} else -> I64{0})
+    rt_text_put(ok, if holds { I64{1} } else { I64{0} })
     I64{1}
 }
 
@@ -1068,7 +1068,7 @@ dyn_set_refused: fn(target: I64, value: I64, failure: I64) -> I64 {
 #Export(c) jet_rt_record_new_dyn_null: fn() -> I64 { dyn_new(DYN_NULL, I64{0}) }
 
 #Export(c) jet_rt_record_new_dyn_bool: fn(value: Bool) -> I64 {
-    dyn_new(DYN_BOOL, if value -> I64{1} else -> I64{0})
+    dyn_new(DYN_BOOL, if value { I64{1} } else { I64{0} })
 }
 
 #Export(c) jet_rt_record_new_dyn_int: fn(value: I64) -> I64 {
@@ -1180,12 +1180,12 @@ data_dyn_bytes_text: fn(sequence: I64) -> I64 {
     ^at: I64{0}
     loop at < length {
         a: host_u8_get(data_value, at)
-        b: if (at + I64{1} < length) -> host_u8_get(data_value, at + I64{1}) else -> I64{0}
-        c: if (at + I64{2} < length) -> host_u8_get(data_value, at + I64{2}) else -> I64{0}
+        b: if (at + I64{1} < length) { host_u8_get(data_value, at + I64{1}) } else { I64{0} }
+        c: if (at + I64{2} < length) { host_u8_get(data_value, at + I64{2}) } else { I64{0} }
         rt_text_push_scalar(target, rt_text_byte(wrapping(rt_text_data(alphabet) + (a >> I64{2}))))
         rt_text_push_scalar(target, rt_text_byte(wrapping(wrapping(rt_text_data(alphabet) + ((a & I64{3}) << I64{4})) + (b >> I64{4}))))
-        rt_text_push_scalar(target, if (at + I64{1} < length) -> rt_text_byte(wrapping(wrapping(rt_text_data(alphabet) + ((b & I64{15}) << I64{2})) + (c >> I64{6}))) else -> I64{61})
-        rt_text_push_scalar(target, if (at + I64{2} < length) -> rt_text_byte(wrapping(rt_text_data(alphabet) + (c & I64{63}))) else -> I64{61})
+        rt_text_push_scalar(target, if (at + I64{1} < length) { rt_text_byte(wrapping(wrapping(rt_text_data(alphabet) + ((b & I64{15}) << I64{2})) + (c >> I64{6}))) } else { I64{61} })
+        rt_text_push_scalar(target, if (at + I64{2} < length) { rt_text_byte(wrapping(rt_text_data(alphabet) + (c & I64{63}))) } else { I64{61} })
         at += I64{3}
     }
     jet_rt_string_builder_finish(target)
@@ -1199,10 +1199,10 @@ data_dyn_datetime_text: fn(value: I64) -> I64 {
     seconds: dyn_word(wrapping(value + DYN_DATETIME_SECS))
     offset: dyn_word(wrapping(value + DYN_DATETIME_OFFSET))
     remainder: seconds %% I64{86400}
-    local_remainder: (if (remainder < I64{0}) -> remainder + I64{86400} else -> remainder) + offset
+    local_remainder: (if (remainder < I64{0}) { remainder + I64{86400} } else { remainder }) + offset
     days: seconds /% I64{86400} + local_remainder /% I64{86400}
     clock_remainder: local_remainder %% I64{86400}
-    clock: if (clock_remainder < I64{0}) -> clock_remainder + I64{86400} else -> clock_remainder
+    clock: if (clock_remainder < I64{0}) { clock_remainder + I64{86400} } else { clock_remainder }
     z: days + I64{719468}
     era: z /% I64{146097}
     doe: z - era * I64{146097}
@@ -1210,8 +1210,8 @@ data_dyn_datetime_text: fn(value: I64) -> I64 {
     doy: doe - (I64{365} * yoe + yoe /% I64{4} - yoe /% I64{100})
     mp: (I64{5} * doy + I64{2}) /% I64{153}
     day: doy - (I64{153} * mp + I64{2}) /% I64{5} + I64{1}
-    month: mp + (if (mp < I64{10}) -> I64{3} else -> I64{-9})
-    year: yoe + era * I64{400} + (if (month <= I64{2}) -> I64{1} else -> I64{0})
+    month: mp + (if (mp < I64{10}) { I64{3} } else { I64{-9} })
+    year: yoe + era * I64{400} + (if (month <= I64{2}) { I64{1} } else { I64{0} })
     target: jet_rt_string_builder_new()
     time_glue_pad(target, year, I64{4})
     rt_text_push_scalar(target, I64{45})
@@ -1223,7 +1223,7 @@ data_dyn_datetime_text: fn(value: I64) -> I64 {
     rt_text_push_scalar(target, I64{58})
     time_glue_pad(target, clock /% I64{60} %% I64{60}, I64{2})
     rt_text_push_scalar(target, I64{58})
-    time_glue_pad(target, if (dyn_word(wrapping(value + DYN_DATETIME_LEAP)) != I64{0}) -> I64{60} else -> clock %% I64{60}, I64{2})
+    time_glue_pad(target, if (dyn_word(wrapping(value + DYN_DATETIME_LEAP)) != I64{0}) { I64{60} } else { clock %% I64{60} }, I64{2})
     nanos: dyn_word(wrapping(value + DYN_DATETIME_NANOS))
     if (nanos != I64{0}) {
         rt_text_push_scalar(target, I64{46})
@@ -1236,8 +1236,8 @@ data_dyn_datetime_text: fn(value: I64) -> I64 {
         time_glue_pad(target, fraction, digits)
     }
     if (offset == I64{0}) { rt_text_push_scalar(target, I64{90}) } else {
-        rt_text_push_scalar(target, if (offset < I64{0}) -> I64{45} else -> I64{43})
-        magnitude: if (offset < I64{0}) -> -offset else -> offset
+        rt_text_push_scalar(target, if (offset < I64{0}) { I64{45} } else { I64{43} })
+        magnitude: if (offset < I64{0}) { -offset } else { offset }
         time_glue_pad(target, magnitude /% I64{3600}, I64{2})
         rt_text_push_scalar(target, I64{58})
         time_glue_pad(target, magnitude /% I64{60} %% I64{60}, I64{2})

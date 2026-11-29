@@ -69,10 +69,10 @@ JetCLIMeasureRecord: struct {
 // (and reports a broken one), so this only reads them.
 jet_cli_measure_plan: fn(snapshot: JetDriverAuthorizedSourceSnapshot, package: Bool, profile: String) -> JetCLIMeasurePlan Never! {
     ^plan: JetCLIMeasurePlan{claims: [String]{}, budgets: [JetCLIMeasureBudget]{}, profile: profile}
-    if snapshot.roots.len() == 0 -> return plan
+    if snapshot.roots.len() == 0 { return plan }
     loop file in snapshot.roots[0].files {
-        if !package && file.path != snapshot.entry_path -> skip
-        if !file.path.ends_with(".jet") -> skip
+        if !package && file.path != snapshot.entry_path { skip }
+        if !file.path.ends_with(".jet") { skip }
         parsed: jet_driver_parse_user_source(file.source)
         loop item in parsed.program.items {
             if item == .Test(test) {
@@ -96,7 +96,7 @@ jet_cli_measure_plan: fn(snapshot: JetDriverAuthorizedSourceSnapshot, package: B
 jet_cli_measure_claims: fn(tests: [JetNativeTestCase], plan: JetCLIMeasurePlan) -> [JetNativeTestCase] Never! {
     ^claims: [JetNativeTestCase]{}
     loop test in tests {
-        if plan.claims.contains(test.name) -> claims.push(test.copy())
+        if plan.claims.contains(test.name) { claims.push(test.copy()) }
     }
     claims
 }
@@ -108,7 +108,7 @@ jet_cli_measure_word: fn(text: String) -> Int Err! {
 // The percentile `permille` (500: P50) of `sorted` by nearest rank.
 jet_cli_measure_rank: fn(sorted: [Int], permille: Int) -> Int Never! {
     rank: (permille * sorted.len() + 999).div_euclid(1000)
-    sorted[if rank < 1 -> 0 else -> rank - 1]
+    sorted[if rank < 1 { 0 } else { rank - 1 }]
 }
 
 jet_cli_measure_permille: fn(metric: String) -> Int? Never! {
@@ -138,7 +138,7 @@ jet_cli_measure_settle: fn(wire: String, name: String, plan: JetCLIMeasurePlan, 
         }
         frame = Val(framed[0])
         ^rest: framed[1]
-        loop at in 2..<framed.len() -> rest = "{rest}{JET_CLI_MEASURE_CLOSE}{framed[at]}"
+        loop at in 2..<framed.len() { rest = "{rest}{JET_CLI_MEASURE_CLOSE}{framed[at]}" }
         output = "{output}{rest}"
     }
     parts.stdout = output
@@ -150,10 +150,10 @@ jet_cli_measure_settle: fn(wire: String, name: String, plan: JetCLIMeasurePlan, 
         }
         return Ok(jet_cli_native_test_wire(parts))
     }).split("\t").to_list()
-    if fields.len() != 3 -> return Err("the measurement record of `{name}` is malformed")
+    if fields.len() != 3 { return Err("the measurement record of `{name}` is malformed") }
     warmups: jet_cli_measure_word(fields[0])!
     iterations: jet_cli_measure_word(fields[1])!
-    if iterations < 1 -> return Err("the measurement record of `{name}` has no iterations")
+    if iterations < 1 { return Err("the measurement record of `{name}` has no iterations") }
     ^times: [Int]{}
     ^total: 0
     loop text in fields[2].split(",") {
@@ -161,7 +161,7 @@ jet_cli_measure_settle: fn(wire: String, name: String, plan: JetCLIMeasurePlan, 
         times.push(time)
         total += time
     }
-    if times.len() == 0 -> return Err("the measurement record of `{name}` has no samples")
+    if times.len() == 0 { return Err("the measurement record of `{name}` has no samples") }
     times.sort()
     sorted: times
     ^record: JetCLIMeasureRecord{
@@ -181,7 +181,7 @@ jet_cli_measure_settle: fn(wire: String, name: String, plan: JetCLIMeasurePlan, 
     unproven: diagnostic_registry_row("E2906") ?? return Err("the budget evidence diagnostic is registered")
     loop budget in plan.budgets {
         spec: budget.spec
-        if spec.scope != "Test({name})" -> skip
+        if spec.scope != "Test({name})" { skip }
         permille: jet_cli_measure_permille(spec.metric) ?? skip
         value: jet_cli_measure_rank(sorted, permille)
         ^diagnostics: [Diagnostic]{}
@@ -190,9 +190,9 @@ jet_cli_measure_settle: fn(wire: String, name: String, plan: JetCLIMeasurePlan, 
             spec.comparison == "AbsoluteFrom" && spec.limit_fact.quantity == .DurationNs(limit) -> {
                 verdict.limit_ns = Val(limit)
                 if value > limit * 1000 {
-                    verdict.status = if spec.enforcement == "Warn" -> "warn" else -> "miss"
+                    verdict.status = if spec.enforcement == "Warn" { "warn" } else { "miss" }
                     ^diagnostic: diagnostic_from_registry(missed.code, Val(spec.span), "Performance budget `{spec.name}` regressed: {spec.metric} of `{name}` is {jet_cli_measure_ns(value)} ns per iteration, over its limit of {limit} ns", missed.why, missed.fix)
-                    if spec.enforcement == "Warn" -> diagnostic.severity = DIAGNOSTIC_LINT
+                    if spec.enforcement == "Warn" { diagnostic.severity = DIAGNOSTIC_LINT }
                     diagnostics.push(diagnostic)
                 }
             }
@@ -231,12 +231,12 @@ jet_cli_measure_ns: fn(ps: Int) -> String Never! {
 // JSON object line: the same fields in the same order.
 jet_cli_measure_render: fn(record: JetCLIMeasureRecord, json: Bool) -> String Never! {
     if json {
-        budgets: loop verdict in record.budgets -> "{{\"name\":{jet_cli_json_string(verdict.name)},\"metric\":{jet_cli_json_string(verdict.metric)},\"status\":\"{verdict.status}\",\"value_ns\":{jet_cli_measure_ns(verdict.value_ps)},\"limit_ns\":{if verdict.limit_ns == .Val(limit) -> "{limit}" else -> "null"}}}"
+        budgets: [loop verdict in record.budgets { "{{\"name\":{jet_cli_json_string(verdict.name)},\"metric\":{jet_cli_json_string(verdict.metric)},\"status\":\"{verdict.status}\",\"value_ns\":{jet_cli_measure_ns(verdict.value_ps)},\"limit_ns\":{if verdict.limit_ns == .Val(limit) { "{limit}" } else { "null" }}}}" }]
         return "{{\"name\":{jet_cli_json_string(record.name)},\"ok\":{record.ok},\"tier\":\"aot\",\"profile\":{jet_cli_json_string(record.profile)},\"warmups\":{record.warmups},\"iterations\":{record.iterations},\"serial\":true,\"samples\":{record.samples},\"min_ns\":{jet_cli_measure_ns(record.min_ps)},\"median_ns\":{jet_cli_measure_ns(record.median_ps)},\"mean_ns\":{jet_cli_measure_ns(record.mean_ps)},\"max_ns\":{jet_cli_measure_ns(record.max_ps)},\"budgets\":[{budgets.join(",")}]}}\n"
     }
     ^line: "Measure {record.name}: ok={record.ok} tier=aot profile={record.profile} warmups={record.warmups} iterations={record.iterations} serial=true samples={record.samples} min_ns={jet_cli_measure_ns(record.min_ps)} median_ns={jet_cli_measure_ns(record.median_ps)} mean_ns={jet_cli_measure_ns(record.mean_ps)} max_ns={jet_cli_measure_ns(record.max_ps)}\n"
     loop verdict in record.budgets {
-        limit: if verdict.limit_ns == .Val(value) -> " limit_ns={value}" else -> ""
+        limit: if verdict.limit_ns == .Val(value) { " limit_ns={value}" } else { "" }
         line = "{line}  Budget {verdict.name}: status={verdict.status} metric={verdict.metric} value_ns={jet_cli_measure_ns(verdict.value_ps)}{limit}\n"
     }
     line

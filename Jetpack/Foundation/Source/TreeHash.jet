@@ -79,8 +79,8 @@ foundation_try_tree_hash: fn(root: String) -[FS]> String TreeHashError! {
             return Err(TreeHashError.IO{path: root, detail: "{error}"})
         }
     }
-    if root_stat.is_symlink -> return Err(TreeHashError.Symlink(root))
-    if !root_stat.is_dir -> return Err(TreeHashError.Special(root))
+    if root_stat.is_symlink { return Err(TreeHashError.Symlink(root)) }
+    if !root_stat.is_dir { return Err(TreeHashError.Special(root)) }
     ^entries: [TreeHashFile]{}
     ^budget: TreeHashBudget{nodes: 0}
     foundation_collect_tree_files(root, "", root, ^entries, 0, ^budget)!
@@ -124,10 +124,10 @@ foundation_collect_tree_files: fn(directory: String, relative_dir: String, root:
                 return Err(TreeHashError.IO{path: entry.path, detail: "{error}"})
             }
         }
-        if stat.is_symlink -> return Err(TreeHashError.Symlink(entry.path))
-        if !stat.is_dir && !stat.is_file -> return Err(TreeHashError.Special(entry.path))
-        if entry.name.starts_with(".") || entry.name == "build" || entry.name == "target" -> skip
-        relative: if relative_dir == "" -> entry.name else -> "{relative_dir}/{entry.name}"
+        if stat.is_symlink { return Err(TreeHashError.Symlink(entry.path)) }
+        if !stat.is_dir && !stat.is_file { return Err(TreeHashError.Special(entry.path)) }
+        if entry.name.starts_with(".") || entry.name == "build" || entry.name == "target" { skip }
+        relative: if relative_dir == "" { entry.name } else { "{relative_dir}/{entry.name}" }
         if {
             stat.is_dir -> {
                 if depth >= MAX_TREE_DEPTH {
@@ -171,7 +171,7 @@ foundation_hash_regular_nofollow: fn(path: String, expected: Stat, hasher: ^Stre
         return Err(TreeHashError.TooLarge{path: path, limit: MAX_TREE_TOTAL_BYTES})
     }
     ^length: [U8]{}
-    loop shift in FOUNDATION_U64_SHIFTS -> length.push(U8{((opened.size >> shift)) & 255})
+    loop shift in FOUNDATION_U64_SHIFTS { length.push(U8{((opened.size >> shift)) & 255}) }
     hasher.update(length)
     ^actual_length: 0
     loop {
@@ -181,7 +181,7 @@ foundation_hash_regular_nofollow: fn(path: String, expected: Stat, hasher: ^Stre
                 return Err(TreeHashError.IO{path: path, detail: "{error}"})
             }
         }
-        if chunk.len() == 0 -> break
+        if chunk.len() == 0 { break }
         actual_length += chunk.len()
         hasher.update(chunk)
         if actual_length > opened.size {
@@ -233,7 +233,7 @@ foundation_sha256_file_hex: fn(path: String) -[FS]> String IOError! {
     ^actual_length: 0
     loop {
         chunk: opened.handle.read_bytes(FOUNDATION_READ_CHUNK)!
-        if chunk.len() == 0 -> break
+        if chunk.len() == 0 { break }
         actual_length += chunk.len()
         if actual_length > MAX_TREE_FILE_BYTES {
             return Err(foundation_io_error(false, path, "file grew beyond the tree hashing bound"))
@@ -257,7 +257,7 @@ foundation_read_file_nofollow: fn(path: String, max_bytes: Int) -[FS]> [U8] IOEr
     }
     ^opened: foundation_open_regular_nofollow(path)!
     bound_error: IOError.InvalidInput(IOContext{operation: .Read, resource: Val(path), os_code: None, cause: Val("file exceeds its read bound")})
-    if opened.expected.size > max_bytes -> return Err(bound_error)
+    if opened.expected.size > max_bytes { return Err(bound_error) }
     content: foundation_read_handle_bounded(^opened.handle, max_bytes, bound_error)!
     after: opened.handle.stat()!
     path_after: files.stat(path)!
@@ -275,11 +275,11 @@ foundation_read_handle_bounded: fn(handle: ^FileReader, max_bytes: Int, bound_er
     ^bytes: [U8]{}
     loop {
         remaining: max_bytes - bytes.len()
-        request: if remaining >= FOUNDATION_READ_CHUNK -> FOUNDATION_READ_CHUNK else -> remaining + 1
+        request: if remaining >= FOUNDATION_READ_CHUNK { FOUNDATION_READ_CHUNK } else { remaining + 1 }
         chunk: handle.read_bytes(request)!
-        if chunk.len() == 0 -> break
-        loop byte in chunk -> bytes.push(byte)
-        if bytes.len() > max_bytes -> return Err(bound_error)
+        if chunk.len() == 0 { break }
+        loop byte in chunk { bytes.push(byte) }
+        if bytes.len() > max_bytes { return Err(bound_error) }
     }
     Ok(bytes)
 }
@@ -306,7 +306,7 @@ foundation_open_or_create_directory: fn(parent: Directory, name: String) -[FS]> 
             }
         }
         // Only our successful mkdir requires a parent durability barrier.
-        if created -> parent.fsync()!
+        if created { parent.fsync()! }
         parent.open_directory(name)!
     }
     Ok(opened)
@@ -483,7 +483,7 @@ FoundationFileAuthority: struct {
     read_bounded: fn(^self, max_bytes: Int) -[FS]> [U8] IOError! {
         self.ensure_paths_current()!
         bound_error: foundation_io_error(false, self.relative, "file exceeds its read bound")
-        if self.identity.size > max_bytes -> return Err(bound_error)
+        if self.identity.size > max_bytes { return Err(bound_error) }
         bytes: foundation_read_handle_bounded(^self.handle, max_bytes, bound_error)!
         after: self.handle.stat()!
         if self.ensure_paths_current() == .Err(_) || !after.is_file || after.links != 1 || !foundation_same_authority_identity(self.identity, after) || after.size != bytes.len() {
@@ -607,7 +607,7 @@ FoundationDirectoryAuthority: struct {
         foundation_directory_authority_name(name)!
         self.revalidate()!
         leaf: self.directories.len() - 1
-        handle: if create -> foundation_open_or_create_directory(self.directories[leaf].handle, name)! else -> self.directories[leaf].handle.open_directory(name)!
+        handle: if create { foundation_open_or_create_directory(self.directories[leaf].handle, name)! } else { self.directories[leaf].handle.open_directory(name)! }
         child_path: files.join(self.directories[leaf].path, name)
         // The child holds its own chain: this authority keeps every
         // descriptor it holds, and each closes once.
@@ -626,7 +626,7 @@ FoundationDirectoryAuthority: struct {
         loop attempt in 0..<128 {
             name: ".jet-{prefix}-{pid}-{stamp}-{attempt}"
             self.directories[leaf].handle.create_directory(name, mode: Val(448)) !! {
-                if err == .AlreadyExists(_) -> skip
+                if err == .AlreadyExists(_) { skip }
                 return Err(err)
             }
             self.directories[leaf].handle.fsync()!
@@ -651,12 +651,12 @@ FoundationDirectoryAuthority: struct {
             }
             hasher.update(rows[index].relative.bytes())
             hasher.update([U8]{0})
-            length: loop shift in FOUNDATION_U64_SHIFTS -> U8{(rows[index].identity.size >> shift) & 255}
+            length: [loop shift in FOUNDATION_U64_SHIFTS { U8{(rows[index].identity.size >> shift) & 255} }]
             hasher.update(length)
             ^actual: 0
             loop {
                 chunk: rows[index].reader.read_bytes(FOUNDATION_READ_CHUNK)!
-                if chunk.len() == 0 -> break
+                if chunk.len() == 0 { break }
                 actual += chunk.len()
                 if actual > rows[index].identity.size {
                     return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(rows[index].relative), os_code: None, cause: Val("package source file grew while hashing")}))
@@ -724,14 +724,14 @@ foundation_collect_held_tree: fn(directory: Directory, relative: String, rows: ^
     }
     names: foundation_held_tree_names(directory)!
     loop name in names {
-        path: if relative == "" -> name else -> files.join(relative, name)
+        path: if relative == "" { name } else { files.join(relative, name) }
         info: directory.entry_stat(name)!
         if info.is_symlink {
             return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(path), os_code: None, cause: Val("package tree contains a symlink")}))
         }
         if info.is_dir {
             child: directory.open_directory(name)!
-            if foundation_source_tree_ignored(name) -> skip
+            if foundation_source_tree_ignored(name) { skip }
             foundation_collect_held_tree(child, path, ^rows, depth + 1, reject_hardlinks)!
         } else if info.is_file {
             reader: directory.open(name)!
@@ -742,7 +742,7 @@ foundation_collect_held_tree: fn(directory: Directory, relative: String, rows: ^
             if reject_hardlinks && opened.links > 1 {
                 return Err(IOError.PermissionDenied(IOContext{operation: .Read, resource: Val(path), os_code: None, cause: Val("refusing multiply linked source file")}))
             }
-            if foundation_source_tree_ignored(name) -> skip
+            if foundation_source_tree_ignored(name) { skip }
             if rows.len() >= MAX_TREE_FILES {
                 return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(path), os_code: None, cause: Val("package tree contains too many files")}))
             }
@@ -759,14 +759,14 @@ foundation_collect_held_tree: fn(directory: Directory, relative: String, rows: ^
 foundation_copy_held_tree: fn(source: Directory, destination: Directory, relative: String, reject_hardlinks: Bool) -[FS]> IOError! {
     names: foundation_held_tree_names(source)!
     loop name in names {
-        path: if relative == "" -> name else -> files.join(relative, name)
+        path: if relative == "" { name } else { files.join(relative, name) }
         info: source.entry_stat(name)!
         if info.is_symlink {
             return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(path), os_code: None, cause: Val("package tree contains a symlink")}))
         }
         if info.is_dir {
             child_source: source.open_directory(name)!
-            if foundation_source_tree_ignored(name) -> skip
+            if foundation_source_tree_ignored(name) { skip }
             destination.create_directory(name, mode: Val(448))!
             destination.fsync()!
             child_destination: destination.open_directory(name)!
@@ -780,7 +780,7 @@ foundation_copy_held_tree: fn(source: Directory, destination: Directory, relativ
             if reject_hardlinks && opened.links > 1 {
                 return Err(IOError.PermissionDenied(IOContext{operation: .Read, resource: Val(path), os_code: None, cause: Val("refusing multiply linked source file")}))
             }
-            if foundation_source_tree_ignored(name) -> skip
+            if foundation_source_tree_ignored(name) { skip }
             actual: foundation_copy_held_reader(^reader, destination, name)!
             if actual != opened.size || !foundation_same_file_identity(opened, reader.stat()!) {
                 return Err(IOError.Other(IOContext{operation: .Read, resource: Val(path), os_code: None, cause: Val("package source file changed while copying")}))
@@ -799,7 +799,7 @@ foundation_copy_held_reader: fn(reader: ^FileReader, destination: Directory, nam
     ^actual: 0
     loop {
         chunk: reader.read_bytes(FOUNDATION_READ_CHUNK)!
-        if chunk.len() == 0 -> break
+        if chunk.len() == 0 { break }
         actual += chunk.len()
         writer.write_bytes(chunk)!
     }
@@ -820,18 +820,18 @@ foundation_copy_held_reader: fn(reader: ^FileReader, destination: Directory, nam
 foundation_resolve_path_ancestors: fn(path: String, create: Bool{false}) -[FS, Env]> String IOError! {
     ^trimmed: path.copy()
     loop trimmed.len() > 1 && (trimmed.ends_with("/") || trimmed.ends_with("/.")) {
-        trimmed = if trimmed.ends_with("/") -> trimmed.removesuffix("/") else -> trimmed.removesuffix("/.")
-        if trimmed == "" -> trimmed = "/"
+        trimmed = if trimmed.ends_with("/") { trimmed.removesuffix("/") } else { trimmed.removesuffix("/.") }
+        if trimmed == "" { trimmed = "/" }
     }
     name: files.basename(trimmed)
     // `/`, `.` and `..` never name a link; the OS resolves them whole.
-    if name == "" || name == "." || name == ".." -> return files.canonicalize(trimmed)!
-    parent_path: if files.dirname(trimmed) == "" -> "." else -> files.dirname(trimmed)
+    if name == "" || name == "." || name == ".." { return files.canonicalize(trimmed)! }
+    parent_path: if files.dirname(trimmed) == "" { "." } else { files.dirname(trimmed) }
     parent: if files.canonicalize(parent_path) == {
         .Ok(resolved) -> resolved
         .Err(error) -> if error == {
             .NotFound(_) -> {
-                if !create -> return Err(error)
+                if !create { return Err(error) }
                 missing: foundation_resolve_path_ancestors(parent_path, true)!
                 foundation_open_directory_authority(missing, true)!
                 missing
@@ -984,9 +984,9 @@ foundation_open_root_directories: fn(root: String, create: Bool{false}) -[FS, En
     absolute: files.absolute(root)!
     ^directories: [FoundationPublicationDirectory]{FoundationPublicationDirectory{handle: files.open_directory("/")!, path: "/", publication_parent: false}}
     loop part in absolute.split("/") {
-        if part == "" || part == "." -> skip
+        if part == "" || part == "." { skip }
         parent_index: directories.len() - 1
-        child: if create -> foundation_open_or_create_directory(directories[parent_index].handle, part)! else -> directories[parent_index].handle.open_directory(part)!
+        child: if create { foundation_open_or_create_directory(directories[parent_index].handle, part)! } else { directories[parent_index].handle.open_directory(part)! }
         child_path: files.join(directories[parent_index].path, part)
         // The no-follow parent access is complete before the chain grows.
         directories.push(FoundationPublicationDirectory{handle: child, path: child_path, publication_parent: false})
@@ -1017,7 +1017,7 @@ foundation_reopen_held_chain: fn(held: [FoundationPublicationDirectory]) -[FS]> 
 foundation_ensure_directories_current: fn(directories: [FoundationPublicationDirectory]) -[FS]> IOError! {
     loop directory in directories {
         if !foundation_same_directory(files.stat(directory.path)!, directory.handle.stat()!) {
-            detail: if directory.publication_parent -> "file authority publication parent moved while it was held" else -> "file authority root moved while it was held"
+            detail: if directory.publication_parent { "file authority publication parent moved while it was held" } else { "file authority root moved while it was held" }
             return Err(IOError.Other(IOContext{operation: .Write, resource: Val(directory.path), os_code: None, cause: Val(detail)}))
         }
     }
@@ -1030,7 +1030,7 @@ foundation_normal_components: fn(write: Bool, relative: String) -> [String] IOEr
     }
     ^components: [String]{}
     loop part in relative.split("/") {
-        if part == "" || part == "." -> skip
+        if part == "" || part == "." { skip }
         if part == ".." {
             return Err(foundation_io_error(write, relative, "file authority path must be relative and normalized"))
         }
@@ -1042,7 +1042,7 @@ foundation_normal_components: fn(write: Bool, relative: String) -> [String] IOEr
 // Existing rooted authority InvalidInput refusals, including invalid source
 // bytes and read bounds, use Core's canonical typed input-error variant.
 foundation_io_error: fn(write: Bool, resource: String, cause: String) -> IOError Never! {
-    IOError.InvalidInput(IOContext{operation: if write -> .Write else -> .Read, resource: Val(resource), os_code: None, cause: Val(cause)})
+    IOError.InvalidInput(IOContext{operation: if write { .Write } else { .Read }, resource: Val(resource), os_code: None, cause: Val(cause)})
 }
 
 // Attach availability detail to an IOError: the kind and the operation,
@@ -1081,6 +1081,6 @@ foundation_remove_held_tree: fn(parent: Directory, child: String) -[FS]> IOError
         return
     }
     entries: directory.list()!
-    loop entry in entries -> foundation_remove_held_tree(directory, entry.name)!
+    loop entry in entries { foundation_remove_held_tree(directory, entry.name)! }
     parent.remove_directory(child)!
 }

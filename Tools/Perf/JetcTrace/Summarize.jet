@@ -69,7 +69,7 @@ Thread: struct {
 
 seconds: fn(us: Float) -> String {
     x: us / 1e6
-    if us >= 1e8 -> "{x:Fixed(0)}" else if us >= 1e7 -> "{x:Fixed(1)}" else -> "{x:Fixed(2)}"
+    if us >= 1e8 { "{x:Fixed(0)}" } else if us >= 1e7 { "{x:Fixed(1)}" } else { "{x:Fixed(2)}" }
 }
 
 mb: fn(kb: Int?) -> String { kb.map(fn(k) { "{(k + 512) /% 1024}" }) ?? "-" }
@@ -96,12 +96,12 @@ render: fn(file: String) -> String IOError! {
     // half written by a running compiler.
     loop raw in files.read(file).split("\n") {
         line: raw.trim().remove_suffix(",")
-        if line == "" || line == "[" || line == "]" -> skip
+        if line == "" || line == "[" || line == "]" { skip }
         // A partial last line: the next read sees it whole.
         event: json.decode<Event>(line) !! skip
         ts: event.ts ?? 0
         last = max(last, ts)
-        if event.name == "trace.start" -> start = event.args?.unix_ms
+        if event.name == "trace.start" { start = event.args?.unix_ms }
         t: thread_at.get(event.tid) ?? {
             thread_at[event.tid] = threads.len()
             threads.push(Thread{tid: event.tid})
@@ -117,7 +117,7 @@ render: fn(file: String) -> String IOError! {
             rows[r].count += 1
             rows[r].total += duration
             rows[r].max = max(rows[r].max, duration)
-            if event.args?.items == .Val(items) -> rows[r].items = Val((rows[r].items ?? 0) + items)
+            if event.args?.items == .Val(items) { rows[r].items = Val((rows[r].items ?? 0) + items) }
             if event.args?.peak_rss_kb == .Val(kb) {
                 rows[r].peak = max(rows[r].peak, kb)
                 peak = Val(max(peak ?? 0, kb))
@@ -128,7 +128,7 @@ render: fn(file: String) -> String IOError! {
             done: event.args?.done ?? 0
             // A restart (done fell) begins a new rate window.
             keep: previous != None && done >= (previous?.done ?? 0)
-            progress[event.name] = Counter{done: done, total: event.args?.total ?? 0, ts: ts, first_done: if keep -> previous?.first_done ?? 0 else -> done, first_ts: if keep -> previous?.first_ts ?? 0 else -> ts}
+            progress[event.name] = Counter{done: done, total: event.args?.total ?? 0, ts: ts, first_done: if keep { previous?.first_done ?? 0 } else { done }, first_ts: if keep { previous?.first_ts ?? 0 } else { ts }}
         }
     }
     // Spans still open count with their running time so far.
@@ -145,20 +145,20 @@ render: fn(file: String) -> String IOError! {
     rows.sort_by(fn(r) { r.first })
     loop r in rows {
         // `+N`: N spans of this kind are still open; their time so far is included.
-        lines.push("{r.kind.pad_end(width, " ")} {(if r.open > 0 -> "{r.count}+{r.open}" else -> "{r.count}"):PadLeft(7)} {seconds(Float.from_int(r.total)):PadLeft(9)} {seconds(Float.from_int(r.max)):PadLeft(8)} {(r.items.map(fn(n) { "{n}" }) ?? "-"):PadLeft(9)} {(if r.peak > 0 -> mb(Val(r.peak)) else -> "-"):PadLeft(8)}")
+        lines.push("{r.kind.pad_end(width, " ")} {(if r.open > 0 { "{r.count}+{r.open}" } else { "{r.count}" }):PadLeft(7)} {seconds(Float.from_int(r.total)):PadLeft(9)} {seconds(Float.from_int(r.max)):PadLeft(8)} {(r.items.map(fn(n) { "{n}" }) ?? "-"):PadLeft(9)} {(if r.peak > 0 { mb(Val(r.peak)) } else { "-" }):PadLeft(8)}")
     }
     lines.push("")
     stale: start.map(fn(s) { ", last event {(Float.from_int(time.now().to_unix_ms() - s) - Float.from_int(last) / 1000.0) / 1000.0:Fixed(0)} s ago" }) ?? ""
     lines.push("trace time {seconds(Float.from_int(last))} s{stale}, rss {mb(rss)} MB, peak {mb(peak)} MB")
     ^any_open: false
     loop thread in threads {
-        if thread.spans.len() == 0 -> skip
+        if thread.spans.len() == 0 { skip }
         any_open = true
         lines.push("open on thread {thread.tid}:")
         loop depth in 0..<thread.spans.len() {
             span: thread.spans[depth]
             index: span.args?.index ?? -1
-            ^line: "{"  ".repeat(depth + 1)}{if span.label == span.kind -> span.kind else -> "{span.kind} {span.label}"}{if index >= 0 -> " [{index + 1}/{span.args?.total ?? 0}]" else -> ""} running {seconds(Float.from_int(last - span.ts))} s"
+            ^line: "{"  ".repeat(depth + 1)}{if span.label == span.kind { span.kind } else { "{span.kind} {span.label}" }}{if index >= 0 { " [{index + 1}/{span.args?.total ?? 0}]" } else { "" }} running {seconds(Float.from_int(last - span.ts))} s"
             if progress.get(span.kind) == .Val(c) && c.ts >= span.ts && c.total > 0 {
                 line = "{line}, {c.done}/{c.total} ({Float{100.0} * Float.from_int(c.done) / Float.from_int(c.total):Fixed(1)}%)"
                 since: c.done - c.first_done
@@ -170,7 +170,7 @@ render: fn(file: String) -> String IOError! {
             lines.push(line)
         }
     }
-    if !any_open -> lines.push("no open spans (compile finished or not started)")
+    if !any_open { lines.push("no open spans (compile finished or not started)") }
     lines.join("\n")
 }
 

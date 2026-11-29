@@ -25,7 +25,7 @@ store_broker_connect: fn(socket: String) -> UnixStream? StoreError! {
     if net.unix_connect(socket) == {
         .Ok(stream) -> Ok(Val(stream))
         .Err(error) -> {
-            if store_broker_connect_absent(error) -> return Ok(None)
+            if store_broker_connect_absent(error) { return Ok(None) }
             Err(store_broker_net_error(error))
         }
     }
@@ -49,7 +49,7 @@ store_broker_send: fn(stream: ^UnixStream, bytes: [U8]) StoreError! {
 store_reuse_shared_entry: fn(verification: StoreVerification, roots: HangarRoots, reference: String, expectation: CacheExpectation) -> StoreEntry? StoreError! {
     found_config: store_shared_store_config(roots)!
     config: found_config ?? return Ok(None)
-    if !files.exists(config.socket) -> return Ok(None)
+    if !files.exists(config.socket) { return Ok(None) }
     if sys.family() == "windows" {
         return Err(store_broker_invalid("shared-store sockets are unsupported on this host"))
     }
@@ -73,9 +73,9 @@ store_reuse_shared_entry: fn(verification: StoreVerification, roots: HangarRoots
 store_promote_shared_entry: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry) -> Bool StoreError! {
     found_config: store_shared_store_config(roots)!
     config: found_config ?? return Ok(false)
-    if !files.exists(config.socket) -> return Ok(false)
+    if !files.exists(config.socket) { return Ok(false) }
     producer: ProducerRecord.decode(entry.producer_record) !! return Err(store_broker_invalid("shared-store producer record is invalid: {err.message()}"))
-    if store_is_private_untrusted_build(producer) -> return Ok(false)
+    if store_is_private_untrusted_build(producer) { return Ok(false) }
     if sys.family() == "windows" {
         return Err(store_broker_invalid("shared-store sockets are unsupported on this host"))
     }
@@ -154,7 +154,7 @@ store_broker_promote_staged_archive: fn(verification: StoreVerification, shared:
     store_broker_ensure_real_dir(incoming)!
     store_broker_sweep_stale_incoming(incoming)!
     nonce: time.unix_ns()
-    stage: files.join(incoming, "{sys.pid()}-{if nonce < 0 -> 0 else -> nonce}")
+    stage: files.join(incoming, "{sys.pid()}-{if nonce < 0 { 0 } else { nonce }}")
     files.create_dir_all(stage)!
     store_broker_atomic_write(files.join(stage, STORE_BROKER_STAGE_MARKER), "{store_broker_now_secs()}".bytes())!
     staged: HangarRoots.at(stage)
@@ -214,7 +214,7 @@ store_broker_admit_and_promote: fn(verification: StoreVerification, shared: Hang
 
 store_broker_entry_for_reference: fn(entries: [StoreEntry], reference: String) -> StoreEntry? Never! {
     loop entry in entries {
-        if entry.reference == reference -> return Val(entry)
+        if entry.reference == reference { return Val(entry) }
     }
     None
 }
@@ -243,7 +243,7 @@ store_broker_read_writer_grant: fn(config: SharedStoreConfig, uid: Int) -> Write
     if info.is_symlink || !info.is_file {
         return Err(store_broker_invalid("shared-store peer enrollment is not a regular file"))
     }
-    if config.is_admin() -> store_broker_require_admin_descriptor(grant)! else {
+    if config.is_admin() { store_broker_require_admin_descriptor(grant)! } else {
         store_broker_require_safe_descriptor(grant, "shared-store peer enrollment")!
     }
     store_broker_parse_writer_grant(store_broker_bounded_text_file(grant, STORE_BROKER_MAX_CONFIG_BYTES, "shared-store peer enrollment")!)!
@@ -301,7 +301,7 @@ store_broker_provenance_binding_for_entry: fn(entry: StoreEntry) -> ProvenanceBi
 // The system broker signs only with the systemd credential
 // (`LoadCredential=hangar.key`); a private broker uses its key.
 store_broker_trust_key: fn(config: SharedStoreConfig) -> String StoreError! {
-    if !config.is_admin() -> return Ok(config.trust_key)
+    if !config.is_admin() { return Ok(config.trust_key) }
     credentials: sys.get("CREDENTIALS_DIRECTORY") ?? return Err(store_broker_invalid("shared-store broker credentials directory is missing"))
     expected: files.join(credentials, "hangar.key")
     actual: sys.get(ENV_JET_SHARED_STORE_TRUST_KEY) ?? return Err(store_broker_invalid("shared-store broker trust credential is missing"))
@@ -320,20 +320,20 @@ store_broker_writer_credential: fn(config: SharedStoreConfig) -> String? StoreEr
     if store_broker_read_writer_grant(config, uid) == {
         .Ok(found) -> { grant = found }
         .Err(error) -> {
-            if store_broker_is_private_writer_denial(error) -> return Ok(None)
+            if store_broker_is_private_writer_denial(error) { return Ok(None) }
             return Err(error)
         }
     }
-    if !grant.write -> return Ok(None)
+    if !grant.write { return Ok(None) }
     if grant.credential == .Val(granted) && granted == STORE_BROKER_PRIVATE_OWNER {
         return Ok(Val(STORE_BROKER_PRIVATE_OWNER))
     }
     loop list in grant.allowlists() {
-        if list.allowed.len() == 0 -> return Ok(None)
+        if list.allowed.len() == 0 { return Ok(None) }
     }
     if grant.expires == {
         .Val(expires) -> {
-            if store_broker_now_secs() >= expires -> return Ok(None)
+            if store_broker_now_secs() >= expires { return Ok(None) }
         }
         .None -> {}
     }
@@ -367,7 +367,7 @@ store_broker_sweep_stale_incoming_at: fn(incoming: String, now: Int) -> Int Stor
             return Err(store_broker_invalid("shared-store incoming staging contains a symlink"))
         }
         created: store_broker_stage_created_at(entry.path, info)!
-        age: if now > created -> now - created else -> 0
+        age: if now > created { now - created } else { 0 }
         if age > STORE_BROKER_INCOMING_STALE_AFTER_SECS {
             store_broker_remove_incoming_entry(entry.path)!
             removed += 1
@@ -394,7 +394,7 @@ store_broker_stage_created_at: fn(path: String, info: Stat) -> Int StoreError! {
         }
     }
     seconds: (info.modified.to_unix_ns() !! panic("file times fit Unix nanoseconds")) /% 1000000000
-    Ok(if seconds < 0 -> 0 else -> seconds)
+    Ok(if seconds < 0 { 0 } else { seconds })
 }
 
 // A stage directory or a stray file, never a link or a special node.

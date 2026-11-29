@@ -86,16 +86,16 @@ jet_cli_perf_heap_retain: fn(facts: NativeImage, objects: [JetCLIPerfHeapObject]
         return
     }
     ^index: [Int:Int]{}
-    loop (at, block) in heap.live -> index[block.address] = at
+    loop (at, block) in heap.live { index[block.address] = at }
     // How the walk reached each block: -2 not yet, -1 from a root (`slot`
     // then its root's name in `labels`), else the holding block (`slot`
     // the offset of its word).
-    ^via: loop _ in 0..<count -> -2
-    ^slot: loop _ in 0..<count -> 0
+    ^via: [loop _ in 0..<count { -2 }]
+    ^slot: [loop _ in 0..<count { 0 }]
     ^labels: [String]{}
     ^ranks: [Int]{}
     loop root in heap.roots {
-        named: if root.data -> jet_cli_perf_heap_object_name(objects, root.address) else -> jet_cli_perf_heap_frame_name(facts, heap.frames, root.address)
+        named: if root.data { jet_cli_perf_heap_object_name(objects, root.address) } else { jet_cli_perf_heap_frame_name(facts, heap.frames, root.address) }
         labels.push(named.name)
         ranks.push(named.rank)
     }
@@ -106,9 +106,9 @@ jet_cli_perf_heap_retain: fn(facts: NativeImage, objects: [JetCLIPerfHeapObject]
     ^head: 0
     loop rank in 0..<3 {
         loop (at, root) in heap.roots {
-            if ranks[at] != rank -> skip
+            if ranks[at] != rank { skip }
             reached: index.get(root.target) ?? skip
-            if via[reached] != -2 -> skip
+            if via[reached] != -2 { skip }
             via[reached] = -1
             slot[reached] = at
             queue.push(reached)
@@ -118,7 +118,7 @@ jet_cli_perf_heap_retain: fn(facts: NativeImage, objects: [JetCLIPerfHeapObject]
             head += 1
             loop ref in heap.live[holder].refs {
                 reached: index.get(ref.target) ?? skip
-                if via[reached] != -2 -> skip
+                if via[reached] != -2 { skip }
                 via[reached] = holder
                 slot[reached] = ref.offset
                 queue.push(reached)
@@ -128,7 +128,7 @@ jet_cli_perf_heap_retain: fn(facts: NativeImage, objects: [JetCLIPerfHeapObject]
     ^keys: [String:Int]{}
     ^retained: [JetCLIPerfRetained]{}
     loop (at, block) in heap.live {
-        die: if block.group > 0 && block.group <= heap.groups.len() -> heap.groups[block.group - 1] else -> -1
+        die: if block.group > 0 && block.group <= heap.groups.len() { heap.groups[block.group - 1] } else { -1 }
         type_name: names.get(die) ?? skip
         size: checked(U64{block.size}) ?? U64{0}
         path: jet_cli_perf_heap_path(facts, names, heap, via, slot, labels, at)
@@ -145,7 +145,7 @@ jet_cli_perf_heap_retain: fn(facts: NativeImage, objects: [JetCLIPerfHeapObject]
     ^kept: 0
     loop entry in retained.move() {
         same: kept > 0 && heap.retained[heap.retained.len() - 1].type_name == entry.type_name
-        kept = if same -> kept + 1 else -> 1
+        kept = if same { kept + 1 } else { 1 }
         if kept <= JET_CLI_PERF_HEAP_PATHS || entry.path == "" {
             heap.retained.push(entry)
             skip
@@ -165,7 +165,7 @@ jet_cli_perf_heap_retain: fn(facts: NativeImage, objects: [JetCLIPerfHeapObject]
 
 // 1 for the blocks no root reached, which sort after the reached; else 0.
 jet_cli_perf_heap_unreached: fn(entry: JetCLIPerfRetained) -> Int Never! {
-    if entry.path == "" -> 1 else -> 0
+    if entry.path == "" { 1 } else { 0 }
 }
 
 // The path by which the walk reached block `at` of `heap` (`via`, `slot`
@@ -178,7 +178,7 @@ jet_cli_perf_heap_path: fn(facts: NativeImage, names: [Int:String], heap: JetCLI
     ^root: ""
     loop {
         holder: via[node]
-        if holder == -2 -> return JetCLIPerfHeapStep{text: "", shape: ""}
+        if holder == -2 { return JetCLIPerfHeapStep{text: "", shape: ""} }
         if holder == -1 {
             root = "{labels[slot[node]]}"
             break
@@ -206,14 +206,14 @@ jet_cli_perf_heap_path: fn(facts: NativeImage, names: [Int:String], heap: JetCLI
 // field, ` -> Room.history`; ` -> block+<offset>` for an untyped one.
 jet_cli_perf_heap_step: fn(facts: NativeImage, names: [Int:String], heap: JetCLIPerfHeap, holder: Int, offset: Int) -> JetCLIPerfHeapStep Never! {
     group: heap.live[holder].group
-    die: if group > 0 && group <= heap.groups.len() -> heap.groups[group - 1] else -> -1
+    die: if group > 0 && group <= heap.groups.len() { heap.groups[group - 1] } else { -1 }
     type_name: names.get(die) ?? return JetCLIPerfHeapStep{text: " -> block+{offset}", shape: " -> block"}
     // The typedef names a pointer to the layout the block holds.
     pointer: (facts.types.get(die) ?? return JetCLIPerfHeapStep{text: " -> {type_name}", shape: " -> {type_name}"}).target
     held: (facts.types.get(pointer) ?? return JetCLIPerfHeapStep{text: " -> {type_name}", shape: " -> {type_name}"}).target
     if type_name.starts_with("[") && type_name.ends_with("]") && held >= 0 {
         size: native_type_size(facts, held)
-        stride: if size < 8 -> 8 else -> (size + 7) /% 8 * 8
+        stride: if size < 8 { 8 } else { (size + 7) /% 8 * 8 }
         field: jet_cli_perf_heap_field(facts, held, offset % stride)
         return JetCLIPerfHeapStep{text: "[{offset /% stride}]{field}", shape: "[]{field}"}
     }
@@ -228,14 +228,14 @@ jet_cli_perf_heap_field: fn(facts: NativeImage, ty: Int, offset: Int) -> String 
     ^resolved: ty
     loop _ in 0..<16 {
         found: facts.types.get(resolved) ?? return ""
-        if found.tag != NATIVE_TAG_TYPEDEF -> break
+        if found.tag != NATIVE_TAG_TYPEDEF { break }
         resolved = found.target
     }
     found: facts.types.get(resolved) ?? return ""
-    if found.tag != NATIVE_TAG_STRUCT || found.group < 0 || found.name.starts_with("[") -> return ""
+    if found.tag != NATIVE_TAG_STRUCT || found.group < 0 || found.name.starts_with("[") { return "" }
     loop member in facts.members[found.group] {
         size: native_type_size(facts, member.ty)
-        if offset >= member.offset && offset < member.offset + (if size > 0 -> size else -> 1) {
+        if offset >= member.offset && offset < member.offset + (if size > 0 { size } else { 1 }) {
             return ".{member.name}{jet_cli_perf_heap_field(facts, member.ty, offset - member.offset)}"
         }
     }
@@ -253,7 +253,7 @@ jet_cli_perf_heap_frame_name: fn(facts: NativeImage, frames: [JetCLIPerfHeapFram
         }
     } ?? return JetCLIPerfHeapRootName{name: "stack", rank: 2}
     loop function in facts.functions {
-        if frame.pc < function.low || frame.pc >= function.high -> skip
+        if frame.pc < function.low || frame.pc >= function.high { skip }
         loop variable in function.variables {
             range: native_variable_covering(facts, variable, frame.pc) ?? skip
             place: jet_cli_perf_heap_place(facts.loclists, range.from, range.to, frame.base, frame.low) ?? skip
@@ -271,7 +271,7 @@ jet_cli_perf_heap_frame_name: fn(facts: NativeImage, frames: [JetCLIPerfHeapFram
 // whose stack pointer at its call was `low`: DW_OP_fbreg, or DW_OP_breg or
 // DW_OP_bregx of rbp or rsp, and nothing after it. None for any other.
 jet_cli_perf_heap_place: fn(bytes: [U8], from: Int, to: Int, base: Int, low: Int) -> Int? Never! {
-    if from < 0 || from >= to || to > bytes.len() -> return None
+    if from < 0 || from >= to || to > bytes.len() { return None }
     op: Int{bytes[from]}
     ^at: from + 1
     register: if {
@@ -283,9 +283,9 @@ jet_cli_perf_heap_place: fn(bytes: [U8], from: Int, to: Int, base: Int, low: Int
         }
     }
     offset: x64_jetline_sleb(bytes, ^at)
-    if at != to -> return None
-    if register == 6 -> return Val(base + offset)
-    if register == 7 -> return Val(low + offset)
+    if at != to { return None }
+    if register == 6 { return Val(base + offset) }
+    if register == 7 { return Val(low + offset) }
     None
 }
 
@@ -293,9 +293,9 @@ jet_cli_perf_heap_place: fn(bytes: [U8], from: Int, to: Int, base: Int, low: Int
 // holds it, `+<offset>` after it inside; `data` outside every object.
 jet_cli_perf_heap_object_name: fn(objects: [JetCLIPerfHeapObject], address: Int) -> JetCLIPerfHeapRootName Never! {
     loop object in objects {
-        if address < object.address || address >= object.address + object.size -> skip
+        if address < object.address || address >= object.address + object.size { skip }
         inside: address - object.address
-        return JetCLIPerfHeapRootName{name: if inside == 0 -> "{object.name}" else -> "{object.name}+{inside}", rank: 1}
+        return JetCLIPerfHeapRootName{name: if inside == 0 { "{object.name}" } else { "{object.name}+{inside}" }, rank: 1}
     }
     JetCLIPerfHeapRootName{name: "data", rank: 2}
 }

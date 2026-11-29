@@ -8,7 +8,7 @@ the `vocabulary_page_has_one_definition_and_no_retired_senses` test in
 
 ## Collecting loop
 
-A collecting loop is an eager `loop ... -> ...` expression that evaluates now
+A collecting loop is an eager `[loop ... { ... }]` expression that evaluates now
 and returns one `[T]` in iteration order.
 
 Authority: D-LOOPEVAL1 and D-COMPREHENSION1 in [syntax decisions](syntax-decisions.md).
@@ -71,7 +71,7 @@ labels so a policy decision cannot be mistaken for a sema requirement.
 |---|---|
 | a codec mode, codec adapter, or format handle called a stream | reader or writer |
 | an event or event sequence called a stream | event or event sequence |
-| an eager `loop ... -> ...` expression called yielding | collecting loop |
+| an eager `[loop ... { ... }]` expression called yielding | collecting loop |
 
 Decision IDs and historical file names that contain old wording stay exact. New
 prose uses the current term.

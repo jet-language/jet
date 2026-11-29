@@ -21,8 +21,8 @@ use {
 // in-memory receipt (run-gate's) holds Infinity: a receipt file writes null.
 fixed: fn(value: Float?, digits: Int{2}) -> String {
     v: value ?? return "?"
-    if !math.is_finite(v) -> return if v > 0.0 -> "inf" else -> "?"
-    "{if v < 0.0 -> "-" else -> ""}{fmt.decimal(math.abs(v), digits)}"
+    if !math.is_finite(v) { return if v > 0.0 { "inf" } else { "?" } }
+    "{if v < 0.0 { "-" } else { "" }}{fmt.decimal(math.abs(v), digits)}"
 }
 
 // The top three inclusive functions of the failing phase, from --profile.
@@ -41,7 +41,7 @@ report: fn(receipts: [{file: String, receipt: Dyn}]) -> String [FieldError]! {
     ^series: [Dyn]{}
     loop loaded in receipts {
         r: loaded.receipt
-        compilers: r.field("compilers").decode<[Dyn]>().map(fn(c) { "{c.get("label") ?? "undefined"}={if (c.get("path") ?? Dyn.Null) == Dyn.Null -> "{c.get("template") ?? "undefined"}" else -> "{c.field("path")}"}" })
+        compilers: r.field("compilers").decode<[Dyn]>().map(fn(c) { "{c.get("label") ?? "undefined"}={if (c.get("path") ?? Dyn.Null) == Dyn.Null { "{c.get("template") ?? "undefined"}" } else { "{c.field("path")}" }}" })
         out.extend(["Receipt `{loaded.file}`: {r.field("startedAt").text()} to {(r.get("finishedAt") ?? "(running)").text()}, mode {(r.get("mode") ?? "timing").text()}, compilers {compilers.join(", ")}, {r.field("failures").decode<[String]>().len()} failures.", ""])
         series.extend(r.field("series").decode<[Dyn]>()!("series"))
     }
@@ -58,18 +58,18 @@ report: fn(receipts: [{file: String, receipt: Dyn}]) -> String [FieldError]! {
         ^rungs: [String]{}
         ^top: Dyn.Null
         loop p in s.field("points").decode<[Dyn]>() {
-            if !p.field("ok").bool() -> skip
+            if !p.field("ok").bool() { skip }
             rungs.push("{p.field("x").int()}")
             top = p
         }
         timed: top != Dyn.Null && mode != "counters"
-        out.push("{cell} {mode} | {if rungs.len() == 0 -> "none" else -> rungs.join(", ")} | {if timed -> fixed(top.field("metrics").field("wall_seconds").float()!("wall_seconds"), 1) else -> "-"} | {if timed -> fixed(Float{top.field("metrics").field("peak_rss_kb").int()} / 1048576.0) else -> "-"} | {(s.get("truncated") ?? Dyn.Null).decode<String?>()!("truncated") ?? ""} |")
+        out.push("{cell} {mode} | {if rungs.len() == 0 { "none" } else { rungs.join(", ") }} | {if timed { fixed(top.field("metrics").field("wall_seconds").float()!("wall_seconds"), 1) } else { "-" }} | {if timed { fixed(Float{top.field("metrics").field("peak_rss_kb").int()} / 1048576.0) } else { "-" }} | {(s.get("truncated") ?? Dyn.Null).decode<String?>()!("truncated") ?? ""} |")
         loop f in (s.get("failures") ?? []).decode<[Dyn]>() {
             kind: f.field("kind").text()
             if kind == "growth" {
                 growth.push("{cell} {mode} | {f.field("metric").text()} | {fixed((f.get("ratio") ?? Dyn.Null).decode<Float?>()!("ratio"))} | {fixed((f.get("exponent") ?? Dyn.Null).decode<Float?>()!("exponent"))} | {(f.get("counter") ?? Dyn.Null).decode<String?>()!("counter") ?? "-"} | {hot(s, f)} |")
             }
-            if kind == "floor" -> floors.push("{cell} {f.field("text").text()} |")
+            if kind == "floor" { floors.push("{cell} {f.field("text").text()} |") }
             if ["compile", "timeout", "truncated"].contains(kind) {
                 broken.push("{cell} {mode} | {(f.get("phase") ?? Dyn.Null).decode<String?>()!("phase") ?? "-"} | {f.field("text").text()} |")
             }
@@ -84,11 +84,11 @@ report: fn(receipts: [{file: String, receipt: Dyn}]) -> String [FieldError]! {
                     skip
                 }
                 ^oks: [Bool]{}
-                loop p in t.field("points").decode<[Dyn]>() -> oks.push(p.field("ok").bool()!("ok"))
-                reason = if oks.contains(true) -> "" else -> "timing compilation failed"
+                loop p in t.field("points").decode<[Dyn]>() { oks.push(p.field("ok").bool()!("ok")) }
+                reason = if oks.contains(true) { "" } else { "timing compilation failed" }
                 break
             }
-            if reason != "" -> uncovered.push("{cell} {reason} |")
+            if reason != "" { uncovered.push("{cell} {reason} |") }
         }
         phases: (s.get("projection") ?? skip).field("phases")
         ^rows: [{key: String, p: Dyn, projected: Float}]{}
@@ -99,7 +99,7 @@ report: fn(receipts: [{file: String, receipt: Dyn}]) -> String [FieldError]! {
         // The keys keep their JSON order, so the stable sort keeps equal phases in it.
         rows.sort_by(fn(a, b) { b.projected <=> a.projected })
         loop row in rows {
-            projected.push("{cell} {row.p.field("at_lines").int()} | {if row.key == "wall_seconds" -> "**total**" else -> row.key.slice(6..<row.key.len())} | {fixed(row.p.field("measured_s").float()!("measured_s"))} | {fixed(row.p.field("exponent").float()!("exponent"))} | {fixed(row.projected, 1)} |")
+            projected.push("{cell} {row.p.field("at_lines").int()} | {if row.key == "wall_seconds" { "**total**" } else { row.key.slice(6..<row.key.len()) }} | {fixed(row.p.field("measured_s").float()!("measured_s"))} | {fixed(row.p.field("exponent").float()!("exponent"))} | {fixed(row.projected, 1)} |")
         }
     }
     Ok("{out.join("\n")}\n{growth.join("\n")}\n{floors.join("\n")}\n{broken.join("\n")}\n{projected.join("\n")}\n{uncovered.join("\n")}\n")

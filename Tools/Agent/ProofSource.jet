@@ -35,7 +35,7 @@ run: fn() {
     if args.len() < 1 || args.len() > 2 || args[0].starts_with("-") {
         return abort("usage: jet Tools/Agent/ProofSource.jet SHA [REPOSITORY] | check SOURCE SHA")
     }
-    repository: files.absolute(if args.len() == 2 -> args[1] else -> ".") !! return abort("proof-source: the repository cannot be resolved: {err}")
+    repository: files.absolute(if args.len() == 2 { args[1] } else { "." }) !! return abort("proof-source: the repository cannot be resolved: {err}")
     candidates: "{scratch_root()}/candidates"
     files.create_dir_all(candidates) !! return abort("proof-source: `{candidates}` cannot be created: {err}")
     _held: files.lock("{candidates}/.source-export.lock") !! return abort("proof-source: the export lock cannot be taken: {err}")
@@ -54,9 +54,9 @@ is_full_sha: fn(text: String) -> Bool Never! {
 
 git: fn(repository: String, args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> String? Never! {
     ^argv: [String]{"git", "-C", repository}
-    loop arg in args -> argv.push(arg.copy())
+    loop arg in args { argv.push(arg.copy()) }
     ran: process.cmd(argv).output_limit(67108864).run() !! return None
-    if ran.code != 0 || ran.signal != None -> return None
+    if ran.code != 0 || ran.signal != None { return None }
     Val(ran.output)
 }
 
@@ -72,7 +72,7 @@ tool: fn(argv: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> String? Never! {
 export_source: fn(repository: String, expected: String, candidates: String) -[Env, Exec, FS, IO, Time, Time.Wait]> String? Never! {
     resolved: git(repository, [String]{"rev-parse", "{expected}^{{commit}}"}) ?? return None
     commit: resolved.trim()
-    if !is_full_sha(expected) || commit != expected -> return None
+    if !is_full_sha(expected) || commit != expected { return None }
     destination: "{candidates}/source-{commit}"
     source: "{destination}/source"
     if files.exists(destination) {
@@ -85,8 +85,8 @@ export_source: fn(repository: String, expected: String, candidates: String) -[En
     temporary: "{destination}.tmp-{sys.pid()}-{time.unix_ns()}"
     files.create_dir_all("{temporary}/source") !! return None
     published: publish(repository, commit, temporary, destination)
-    if files.exists(temporary) -> files.remove_all(temporary) !! return None
-    if !published -> return None
+    if files.exists(temporary) { files.remove_all(temporary) !! return None }
+    if !published { return None }
     Val(source)
 }
 
@@ -94,8 +94,8 @@ publish: fn(repository: String, commit: String, temporary: String, destination: 
     listing: git(repository, [String]{"ls-tree", "-r", "-z", "--full-tree", commit}) ?? return false
     ^tracked: [Dyn]{}
     loop row in listing.split(String.from_bytes([U8]{U8{0}}) !! "") {
-        if row == "" -> skip
-        if !row.contains("\t") -> return false
+        if row == "" { skip }
+        if !row.contains("\t") { return false }
         split: row.partition("\t")
         fields: split.head.split(" ").to_list()
         path: split.tail.copy()
@@ -145,12 +145,12 @@ pinned_source_problem: fn(source: String, expected: String) -[FS]> String? Never
         changed: "pinned proof source changed: {path}"
         meta: files.stat(file) !! return Val("{changed} ({err})")
         link: mode == "120000"
-        if link && !meta.is_symlink -> return Val(changed)
+        if link && !meta.is_symlink { return Val(changed) }
         if !link && (!meta.is_file || executable(meta.mode) != (mode == "100755")) {
             return Val(changed)
         }
-        bytes: if link -> (files.read_link(file) !! return Val(changed)).bytes() else -> files.read_bytes(file) !! return Val(changed)
-        if blob_hash(bytes) != text_field(entry, "blob") -> return Val(changed)
+        bytes: if link { (files.read_link(file) !! return Val(changed)).bytes() } else { files.read_bytes(file) !! return Val(changed) }
+        if blob_hash(bytes) != text_field(entry, "blob") { return Val(changed) }
     }
     None
 }
@@ -170,19 +170,19 @@ blob_hash: fn(bytes: [U8]) -> String Never! {
 field: fn(tree: Dyn, name: String) -> Dyn Never! {
     if tree == .Object(entries) {
         loop entry in entries {
-            if entry.key == name -> return entry.value.copy()
+            if entry.key == name { return entry.value.copy() }
         }
     }
     Dyn.Null
 }
 
 text_field: fn(tree: Dyn, name: String) -> String Never! {
-    if field(tree, name) == .Text(value) -> return value.copy()
+    if field(tree, name) == .Text(value) { return value.copy() }
     ""
 }
 
 array_field: fn(tree: Dyn, name: String) -> [Dyn] Never! {
-    if field(tree, name) == .Array(items) -> return items.copy()
+    if field(tree, name) == .Array(items) { return items.copy() }
     [Dyn]{}
 }
 
@@ -240,8 +240,8 @@ guard_fixture: fn(name: String) -[Env, FS, Time]> String {
 #Test("an export extracts a completed tar file and publishes once with no archive left behind") {
     ^checkout: files.cwd() !! panic("working directory")
     loop {
-        if files.exists("{checkout}/Tools/Agent/ProofSource.jet") -> break
-        if checkout == "/" || checkout == "" -> panic("run the test from inside the Jet checkout")
+        if files.exists("{checkout}/Tools/Agent/ProofSource.jet") { break }
+        if checkout == "/" || checkout == "" { panic("run the test from inside the Jet checkout") }
         checkout = files.dirname(checkout)
     }
     jet: process.env_nonempty("JET") ?? (process.which("jet") ?? panic("a jet on PATH or in JET runs the exporter"))
@@ -267,7 +267,7 @@ guard_fixture: fn(name: String) -[Env, FS, Time]> String {
     files.write("{bin}/git", fake) !! panic("git: {err}")
     files.set_mode("{bin}/git", 0o755) !! panic("git mode: {err}")
     first: run_export(jet, checkout, commit, dir, bin, scratch)
-    if first.code != 0 -> panic("exporter exit {first.code}\n{first.output}{first.errors}")
+    if first.code != 0 { panic("exporter exit {first.code}\n{first.output}{first.errors}") }
     source: first.output.trim()
     destination: "{scratch}/candidates/source-{commit}"
     assert_eq(source, "{destination}/source")

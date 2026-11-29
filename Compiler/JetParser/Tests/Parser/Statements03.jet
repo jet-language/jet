@@ -35,7 +35,7 @@ value_block_binding_init: fn(program: Program, function_name: String) -> Expr {
     loop item in program.items {
         if item == .Func(function) && function.name == function_name {
             assert(function.body.len() > 0, "function does not start with a value binding")
-            if function.body[0] == .Val(binding) -> return binding.init
+            if function.body[0] == .Val(binding) { return binding.init }
             panic("function does not start with a value binding")
         }
     }
@@ -43,7 +43,7 @@ value_block_binding_init: fn(program: Program, function_name: String) -> Expr {
 }
 
 #Test("value_block_accepts_control_statement_before_tail") {
-    program: value_block_parsed("\nrun: fn() {{\n    result: if ready -> {{\n        loop {{\n            break\n        }}\n        1\n    }} else -> 0\n}}\n")
+    program: value_block_parsed("\nrun: fn() {{\n    result: if ready {{\n        loop {{\n            break\n        }}\n        1\n    }} else {{ 0 }}\n}}\n")
     assert(
         if value_block_binding_init(program, "run") == {
             .If(_, then_body, then_value, _, else_value, _, _) -> {
@@ -75,7 +75,7 @@ value_block_binding_init: fn(program: Program, function_name: String) -> Expr {
 }
 
 #Test("value_block_accepts_multiple_nested_control_statements_before_tail") {
-    program: value_block_parsed("\nrun: fn() {{\n    result: if ready -> {{\n        loop {{\n            if done {{\n                break\n            }}\n        }}\n        if fallback {{\n            notify()\n        }}\n        7\n    }} else -> 0\n}}\n")
+    program: value_block_parsed("\nrun: fn() {{\n    result: if ready {{\n        loop {{\n            if done {{\n                break\n            }}\n        }}\n        if fallback {{\n            notify()\n        }}\n        7\n    }} else {{ 0 }}\n}}\n")
     assert(
         if value_block_binding_init(program, "run") == {
             .If(_, then_body, then_value, _, _, _, _) -> {
@@ -107,14 +107,14 @@ value_block_binding_init: fn(program: Program, function_name: String) -> Expr {
 }
 
 #Test("value_block_preserves_non_value_and_diverging_tail_rules") {
-    diagnostics: value_block_rejected("\nrun: fn() {{\n    result: if ready -> {{\n        loop {{\n            break\n        }}\n        side: 1\n    }} else -> 0\n}}\n")
+    diagnostics: value_block_rejected("\nrun: fn() {{\n    result: if ready {{\n        loop {{\n            break\n        }}\n        side: 1\n    }} else {{ 0 }}\n}}\n")
     ^e0114: false
     loop diagnostic in diagnostics {
-        if diagnostic.code == "E0114" -> e0114 = true
+        if diagnostic.code == "E0114" { e0114 = true }
         assert(diagnostic.code != "E0003", "synthetic terminator must not create a spurious E0003")
     }
     assert(e0114, "expected E0114 for a non-value tail")
-    loop_value: value_block_parsed("\nrun: fn() {{\n    result: if ready -> {{\n        loop {{\n            break\n        }}\n    }} else -> 0\n}}\n")
+    loop_value: value_block_parsed("\nrun: fn() {{\n    result: if ready {{\n        loop {{\n            break\n        }}\n    }} else {{ 0 }}\n}}\n")
     assert(
         if value_block_binding_init(loop_value, "run") == {
             .If(_, then_body, then_value, _, _, _, _) -> {
@@ -131,7 +131,7 @@ value_block_binding_init: fn(program: Program, function_name: String) -> Expr {
         },
         "loop branch must retain its result-loop lambda",
     )
-    program: value_block_parsed("\nrun: fn() {{\n    result: if ready -> {{\n        return\n    }} else -> 0\n}}\n")
+    program: value_block_parsed("\nrun: fn() {{\n    result: if ready {{\n        return\n    }} else {{ 0 }}\n}}\n")
     assert(
         if value_block_binding_init(program, "run") == {
             .If(_, then_body, then_value, _, _, _, _) -> {
@@ -156,11 +156,11 @@ value_block_binding_init: fn(program: Program, function_name: String) -> Expr {
 // A `;` after a value branch's last value is the line break it means, so the
 // branch keeps its value; an unclosed branch is still refused.
 #Test("value_block_reads_an_authored_semicolon_as_a_line_break_and_rejects_incomplete_input") {
-    program: value_block_parsed("\nrun: fn(ready: Bool) {{\n    result: if ready -> {{\n        1;\n    }} else -> 0\n}}\n")
+    program: value_block_parsed("\nrun: fn(ready: Bool) {{\n    result: if ready {{\n        1;\n    }} else {{ 0 }}\n}}\n")
     if value_block_binding_init(program, "run") == .If(_, _, then_value, _, _, _, _) {
         assert(then_value == .Int(_, _, _, _, _), "the branch keeps its value")
     } else { panic("the binding is an if") }
-    incomplete: value_block_rejected("\nrun: fn() {{\n    result: if ready -> {{\n        1\n    }} else -> {{\n        0\n")
+    incomplete: value_block_rejected("\nrun: fn() {{\n    result: if ready {{\n        1\n    }} else {{\n        0\n")
     ^rejected: false
     loop diagnostic in incomplete {
         if diagnostic.code == "E0003" && diagnostic.what.contains("Expected `}}` to close this `if` branch") {
@@ -279,14 +279,14 @@ arm_table_checked: fn(source: String) -> [Diagnostic] {
     lexed: lex(source.bytes())
     assert(lexed.diagnostics.is_empty(), "lex")
     admission: parser_test_result(source)
-    loop diagnostic in admission.diagnostics -> assert(diagnostic.severity != 1, "parse")
+    loop diagnostic in admission.diagnostics { assert(diagnostic.severity != 1, "parse") }
     admission.diagnostics
 }
 
 arm_table_edits: fn(diagnostics: [Diagnostic]) -> [TextEdit] {
     ^edits: [TextEdit]{}
     loop diagnostic in diagnostics {
-        if diagnostic.code != "L0507" -> skip
+        if diagnostic.code != "L0507" { skip }
         if diagnostic.edit == .Val(edit) {
             assert(diagnostic.applicability == (Val(DiagnosticFixApplicability.Safe)))
             edits.push(edit.copy())
@@ -298,9 +298,9 @@ arm_table_edits: fn(diagnostics: [Diagnostic]) -> [TextEdit] {
 arm_table_applied: fn(source: String, edit: TextEdit) -> String {
     ^out: [U8]{}
     bytes: source.bytes()
-    loop index in 0..<edit.span.start -> out.push(bytes[index])
-    loop byte in edit.new_text.bytes() -> out.push(byte)
-    loop index in edit.span.end..<bytes.len() -> out.push(bytes[index])
+    loop index in 0..<edit.span.start { out.push(bytes[index]) }
+    loop byte in edit.new_text.bytes() { out.push(byte) }
+    loop index in edit.span.end..<bytes.len() { out.push(bytes[index]) }
     String.from_bytes(out) !! panic("edit preserves UTF-8 source boundaries")
 }
 
@@ -312,7 +312,7 @@ arm_table_fix_all: fn(source: String) -> String {
     loop _ in 0..<8 {
         diagnostics: arm_table_checked(text)
         edits: arm_table_edits(diagnostics)
-        if edits.is_empty() -> break
+        if edits.is_empty() { break }
         text = arm_table_applied(text, edits[0])
     }
     diagnostics: arm_table_checked(text)
@@ -332,13 +332,13 @@ arm_table_fix_all: fn(source: String) -> String {
     assert(arm_table_fix_all(source) == "grade: fn(score: Int) -> String {{\n    if {{\n        score >= 90 -> {{\n            return \"a\"\n        }}\n        score >= 80 -> {{\n            return \"b\"\n        }}\n        else -> {{\n            return \"c\"\n        }}\n    }}\n}}\n")
 }
 
-#Test("arrow_else_if_chain_becomes_one_arm_table") {
-    source: "run: fn() {{\n    if false -> print(\"a\") else if true -> print(\"b\") else -> print(\"c\")\n}}\n"
+#Test("one_line_else_if_chain_becomes_one_arm_table") {
+    source: "run: fn() {{\n    if false {{ print(\"a\") }} else if true {{ print(\"b\") }} else {{ print(\"c\") }}\n}}\n"
     assert(arm_table_fix_all(source) == "run: fn() {{\n    if {{\n        false -> print(\"a\")\n        true -> print(\"b\")\n        else -> print(\"c\")\n    }}\n}}\n")
 }
 
 #Test("multi_line_value_branch_becomes_a_value_table") {
-    source: "run: fn() {{\n    answer: if true -> {{\n        value: 40 + 2\n        value\n    }} else -> 0\n    print(answer)\n}}\n"
+    source: "run: fn() {{\n    answer: if true {{\n        value: 40 + 2\n        value\n    }} else {{ 0 }}\n    print(answer)\n}}\n"
     assert(arm_table_fix_all(source) == "run: fn() {{\n    answer: if {{\n        true -> {{\n            value: 40 + 2\n            value\n        }}\n        else -> 0\n    }}\n    print(answer)\n}}\n")
 }
 
@@ -364,18 +364,27 @@ arm_table_fix_all: fn(source: String) -> String {
     assert(found, "the chain still warns")
 }
 
+// A first body closed on the `if` line keeps the classic branch however long
+// its `else` runs; a first body over several lines still warns.
+#Test("one_line_first_body_with_a_multi_line_else_stays_quiet") {
+    quiet: "run: fn(ready: Bool) {{\n    if ready {{ return }} else {{\n        print(\"a\")\n        print(\"b\")\n    }}\n}}\n"
+    assert(arm_table_edits(arm_table_checked(quiet)).is_empty())
+    loud: "run: fn(ready: Bool) {{\n    if ready {{\n        return\n    }} else {{\n        print(\"a\")\n    }}\n}}\n"
+    assert(arm_table_edits(arm_table_checked(loud)).len() == 1)
+}
+
 // A module binding whose value only lints (L0507) is still a declaration:
 // every binding that parsed without an error is kept.
 #Test("linted_else_if_module_binding_stays_a_declaration") {
-    source: "LIMIT: if 1 <= 0 -> 4 else if 2 == 8 -> 5 else -> 6\nNEXT: LIMIT + 1\n"
+    source: "LIMIT: if 1 <= 0 {{ 4 }} else if 2 == 8 {{ 5 }} else {{ 6 }}\nNEXT: LIMIT + 1\n"
     diagnostics: arm_table_checked(source)
     ^found: false
     loop diagnostic in diagnostics {
-        if diagnostic.code == "L0507" -> found = true
+        if diagnostic.code == "L0507" { found = true }
     }
     assert(found, "the chain warns")
     program: parser_test_program(source)
     assert(program.items.len() == 2 && program.script_body.len() == 0, "both bindings are declarations")
-    assert(if program.items[0] == .Const(value) -> value.name == "LIMIT" else -> false, "the linted binding is kept")
-    assert(if program.items[1] == .Const(value) -> value.name == "NEXT" else -> false, "the following binding is kept")
+    assert(if program.items[0] == .Const(value) { value.name == "LIMIT" } else { false }, "the linted binding is kept")
+    assert(if program.items[1] == .Const(value) { value.name == "NEXT" } else { false }, "the following binding is kept")
 }

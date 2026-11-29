@@ -51,11 +51,11 @@ MAX_COLUMN: 32767
 
 // SCHEMA_TABLE(x) (sqliteInt.h).
 schema_table: fn(i_db: Int) -> String Never! {
-    if i_db == 1 -> LEGACY_TEMP_SCHEMA_TABLE else -> LEGACY_SCHEMA_TABLE
+    if i_db == 1 { LEGACY_TEMP_SCHEMA_TABLE } else { LEGACY_SCHEMA_TABLE }
 }
 
 // One byte of a name, 0 past its end (C's terminating NUL).
-name_byte: fn(z: [U8], i: Int) -> Int Never! { if i < z.len() -> (Int{z[i]}) else -> 0 }
+name_byte: fn(z: [U8], i: Int) -> Int Never! { if i < z.len() { (Int{z[i]}) } else { 0 } }
 
 // The connection-wide half of C's db->suppressErr++: the previous flags,
 // for unsuppress_err.
@@ -92,9 +92,9 @@ DBFixer: struct {
     impl SQLWalker {
         // fixExprCb.
         walk_expr_cb: fn(^self, a: ^ast.AST, e: Int) -> Int Never! {
-            if !self.b_temp -> ast.set_flags(^a, e, ast.EP_FROM_DDL)
+            if !self.b_temp { ast.set_flags(^a, e, ast.EP_FROM_DDL) }
             if a.exprs[e].op == tk.TK_VARIABLE {
-                if self.busy -> a.exprs[e].op = tk.TK_NULL else {
+                if self.busy { a.exprs[e].op = tk.TK_NULL } else {
                     ast.error(^a, "{self.z_type} cannot use variables")
                     return ast.WRC_ABORT
                 }
@@ -107,7 +107,7 @@ DBFixer: struct {
         // fixSelectCb.
         walk_select_cb: fn(^self, a: ^ast.AST, s: Int) -> Int Never! {
             list: a.selects[s].src
-            if list < 0 -> return ast.WRC_CONTINUE
+            if list < 0 { return ast.WRC_CONTINUE }
             loop i in 0..<a.srclists[list].items.len() {
                 si: a.srclists[list].items[i]
                 if !self.b_temp {
@@ -151,8 +151,8 @@ DBFixer: struct {
 fixer_find_db: fn(f: DBFixer, name: [U8]) -> Int Never! {
     ^i: f.db_names.len() - 1
     loop i >= 0 {
-        if util.str_icmp(f.db_names[i], name) == 0 -> return i
-        if i == 0 && util.str_icmp("main".bytes(), name) == 0 -> return 0
+        if util.str_icmp(f.db_names[i], name) == 0 { return i }
+        if i == 0 && util.str_icmp("main".bytes(), name) == 0 { return 0 }
         i -= 1
     }
     -1
@@ -162,13 +162,13 @@ fixer_find_db: fn(f: DBFixer, name: [U8]) -> Int Never! {
 // and name_off where its token lies in the statement, -1 if it does not.
 fix_init: fn(p: cg.Parse, i_db: Int, z_type: String, name: String, name_off: Int) -> DBFixer Never! {
     ^names: [[U8]]{}
-    loop d in p.db.dbs -> names.push(d.name.copy())
+    loop d in p.db.dbs { names.push(d.name.copy()) }
     DBFixer{b_temp: i_db == 1, i_db: i_db, busy: p.db.init.busy, db_names: names, schema: p.db.dbs[i_db].schema, z_type: z_type, name: name, name_off: name_off}
 }
 
 // sqlite3FixSrcList: through a zeroed Select over the list, as C does.
 fix_src_list: fn(f: ^DBFixer, a: ^ast.AST, list: Int) -> Int Never! {
-    if list < 0 -> return 0
+    if list < 0 { return 0 }
     s: ast.new_select(^a)
     a.selects[s].src = list
     res: ast.walk_select<DBFixer>(^f, ^a, s)
@@ -191,10 +191,10 @@ name_from_token: fn(a: ast.AST, t: ast.SQLTok) -> [U8]? Never! { ast.name_from(a
 // sqlite3DequoteToken: drop the quotes of a token quoted with no quotes
 // inside.
 dequote_token: fn(a: ast.AST, t: ast.SQLTok) -> ast.SQLTok Never! {
-    if t.n < 2 -> return t.copy()
-    if !util.is_quote(util.sql_byte(a.ctx.sql, t.z)) -> return t.copy()
+    if t.n < 2 { return t.copy() }
+    if !util.is_quote(util.sql_byte(a.ctx.sql, t.z)) { return t.copy() }
     loop i in 1..<(t.n - 1) {
-        if util.is_quote(util.sql_byte(a.ctx.sql, t.z + i)) -> return t.copy()
+        if util.is_quote(util.sql_byte(a.ctx.sql, t.z + i)) { return t.copy() }
     }
     ast.SQLTok{z: t.z + 1, n: t.n - 2}
 }
@@ -213,14 +213,14 @@ nested_parse: fn(p: ^cg.Parse, a: ^ast.AST, fmt: String, args: [base.Mem]) -[DB]
         g: p.up
         g.nested_parse(^p, ^a, sql)
     } else {
-        if !p.db.malloc_failed -> a.ctx.rc = base.TOOBIG
+        if !p.db.malloc_failed { a.ctx.rc = base.TOOBIG }
         a.ctx.nerr += 1
     }
 }
 
 // sqlite3FindDb: the database a token names, or -1.
 find_db: fn(db: conn.Conn, a: ast.AST, t: ast.SQLTok) -> Int Never! {
-    if name_from_token(a, t) == .Val(z) -> conn.find_db_name(db, z) else -> -1
+    if name_from_token(a, t) == .Val(z) { conn.find_db_name(db, z) } else { -1 }
 }
 
 // sqlite3TwoPartName: the database of "name1.name2" (or of "name1") and
@@ -247,7 +247,7 @@ two_part_name: fn(p: cg.Parse, a: ^ast.AST, name1: ast.SQLTok, name2: ast.SQLTok
 // table `tbl`, else nonzero with the error left in the Parse.
 check_object_name: fn(p: cg.Parse, a: ^ast.AST, name: [U8], typ: String, tbl: [U8]) -[DB]> Int Never! {
     db: p.db
-    if cat.conn_writable_schema(db) || db.init.imposter_table != 0 -> return base.OK
+    if cat.conn_writable_schema(db) || db.init.imposter_table != 0 { return base.OK }
     if db.init.busy {
         az: db.init.az_init
         if az.len() >= 3 && (util.str_icmp(typ.bytes(), az[0]) != 0 || util.str_icmp(name, az[1]) != 0 || util.str_icmp(tbl, az[2]) != 0) {
@@ -280,14 +280,14 @@ force_not_read_only: fn(p: ^cg.Parse) Never! {
 // sqlite3OpenSchemaTable: cursor 0 writing the schema table of i_db.
 open_schema_table: fn(p: ^cg.Parse, i_db: Int) Never! {
     _: cg.op4_int(^p, opc.OP_OPEN_WRITE, 0, 1, i_db, 5)
-    if p.f.n_tab == 0 -> p.f.n_tab = 1
+    if p.f.n_tab == 0 { p.f.n_tab = 1 }
 }
 
 // sqlite3ChangeCookie: code the schema-version bump of database i_db.
 change_cookie: fn(p: ^cg.Parse, i_db: Int) Never! {
     s: p.db.dbs[i_db].schema
     ^x: (p.db.schemas[s].schema_cookie + 1) & 4294967295
-    if x >= 2147483648 -> x -= 4294967296
+    if x >= 2147483648 { x -= 4294967296 }
     _: cg.op3(^p, opc.OP_SET_COOKIE, i_db, btree.BTREE_SCHEMA_VERSION, x)
 }
 
@@ -296,7 +296,7 @@ change_cookie: fn(p: ^cg.Parse, i_db: Int) Never! {
 add_parse_schema_op: fn(p: ^cg.Parse, i_db: Int, where: [U8], p5: Int) Never! {
     _: cg.op4_text(^p, opc.OP_PARSE_SCHEMA, i_db, 0, 0, where)
     cg.v_change_p5(^p, p5)
-    loop j in 0..<p.db.dbs.len() -> cg.v_uses_btree(^p, j)
+    loop j in 0..<p.db.dbs.len() { cg.v_uses_btree(^p, j) }
     cg.may_abort(^p)
 }
 
@@ -325,28 +325,28 @@ start_table: fn(p: ^cg.Parse, a: ^ast.AST, name1: ast.SQLTok, name2: ast.SQLTok,
             ast.error(^a, "temporary table name must be unqualified")
             return
         }
-        if is_temp -> i_db = 1
+        if is_temp { i_db = 1 }
         z_name = name_from_token(a, name) ?? {
             p.f.name_token = name
             return
         }
     }
     p.f.name_token = name
-    kind: if is_view -> "view" else -> "table"
+    kind: if is_view { "view" } else { "table" }
     if check_object_name(p, ^a, z_name, kind, z_name) != base.OK {
         p.f.check_schema = true
         return
     }
-    if p.db.init.i_db == 1 -> is_temp = true
+    if p.db.init.i_db == 1 { is_temp = true }
     z_db: p.db.dbs[i_db].name.copy()
-    temp_bit: if is_temp -> 1 else -> 0
+    temp_bit: if is_temp { 1 } else { 0 }
     if cg.auth_check(^p, ^a, conn.AUTH_INSERT, Val(schema_table(temp_bit).bytes()), None, Val(z_db)) != base.OK {
         p.f.check_schema = true
         return
     }
     if !is_virtual {
         codes: [Int]{conn.AUTH_CREATE_TABLE, conn.AUTH_CREATE_TEMP_TABLE, conn.AUTH_CREATE_VIEW, conn.AUTH_CREATE_TEMP_VIEW}
-        view_bit: if is_view -> 2 else -> 0
+        view_bit: if is_view { 2 } else { 0 }
         if cg.auth_check(^p, ^a, codes[temp_bit + view_bit], Val(z_name), None, Val(z_db)) != base.OK {
             p.f.check_schema = true
             return
@@ -386,7 +386,7 @@ start_table: fn(p: ^cg.Parse, a: ^ast.AST, name1: ast.SQLTok, name2: ast.SQLTok,
     if !p.db.init.busy {
         cg.get_vdbe(^p)
         cg.begin_write_operation(^p, ^a, true, i_db)
-        if is_virtual -> _: cg.op0(^p, opc.OP_VBEGIN)
+        if is_virtual { _: cg.op0(^p, opc.OP_VBEGIN) }
         p.f.n_mem += 1
         p.f.reg_rowid = p.f.n_mem
         p.f.n_mem += 1
@@ -396,11 +396,11 @@ start_table: fn(p: ^cg.Parse, a: ^ast.AST, name1: ast.SQLTok, name2: ast.SQLTok,
         _: cg.op3(^p, opc.OP_READ_COOKIE, i_db, reg3, btree.BTREE_FILE_FORMAT)
         cg.v_uses_btree(^p, i_db)
         addr1: cg.op1(^p, opc.OP_IF, reg3)
-        file_format: if p.db.flags & conn.SQLITE_LEGACY_FILE_FMT != 0 -> 1 else -> MAX_FILE_FORMAT
+        file_format: if p.db.flags & conn.SQLITE_LEGACY_FILE_FMT != 0 { 1 } else { MAX_FILE_FORMAT }
         _: cg.op3(^p, opc.OP_SET_COOKIE, i_db, btree.BTREE_FILE_FORMAT, file_format)
         _: cg.op3(^p, opc.OP_SET_COOKIE, i_db, btree.BTREE_TEXT_ENCODING, p.db.enc)
         cg.v_jump_here(^p, addr1)
-        if is_view || is_virtual -> _: cg.op2(^p, opc.OP_INTEGER, 0, p.f.reg_root) else {
+        if is_view || is_virtual { _: cg.op2(^p, opc.OP_INTEGER, 0, p.f.reg_root) } else {
             p.f.addr_cr_tab = cg.op3(^p, opc.OP_CREATE_BTREE, i_db, p.f.reg_root, btree.BTREE_INTKEY)
         }
         open_schema_table(^p, i_db)
@@ -433,7 +433,7 @@ add_column: fn(p: ^cg.Parse, a: ^ast.AST, name0: ast.SQLTok, typ0: ast.SQLTok) N
     name = dequote_token(a, name)
     if typ.n >= 16 && util.str_nicmp(a.ctx.sql[(typ.z + typ.n - 6)..<(typ.z + typ.n)].copy(), "always".bytes(), 6) == 0 {
         typ.n -= 6
-        loop typ.n > 0 && util.is_space(util.sql_byte(a.ctx.sql, typ.z + typ.n - 1)) -> typ.n -= 1
+        loop typ.n > 0 && util.is_space(util.sql_byte(a.ctx.sql, typ.z + typ.n - 1)) { typ.n -= 1 }
         if typ.n >= 9 && util.str_nicmp(a.ctx.sql[(typ.z + typ.n - 9)..<(typ.z + typ.n)].copy(), "generated".bytes(), 9) == 0 {
             typ.n -= 9
             loop typ.n > 0 && util.is_space(util.sql_byte(a.ctx.sql, typ.z + typ.n - 1)) {
@@ -452,7 +452,7 @@ add_column: fn(p: ^cg.Parse, a: ^ast.AST, name0: ast.SQLTok, typ0: ast.SQLTok) N
                 typ.n = 0
                 e_type = i + 1
                 affinity = STD_TYPE_AFF[i]
-                if affinity <= base.AFF_TEXT -> sz_est = 5
+                if affinity <= base.AFF_TEXT { sz_est = 5 }
                 break
             }
         }
@@ -496,7 +496,7 @@ add_not_null: fn(p: ^cg.Parse, a: ast.AST, on_error: Int) Never! {
     if p.db.tables[t].cols[last].col_flags & conn.COLFLAG_UNIQUE != 0 {
         ^ix: p.db.tables[t].index
         loop ix >= 0 {
-            if p.db.indexes[ix].ai_column[0] == last -> p.db.indexes[ix].uniq_not_null = true
+            if p.db.indexes[ix].ai_column[0] == last { p.db.indexes[ix].uniq_not_null = true }
             ix = p.db.indexes[ix].next
         }
     }
@@ -529,7 +529,7 @@ add_default_value: fn(p: ^cg.Parse, a: ^ast.AST, e: Int, start: Int, end: Int) -
 // sqlite3StringToId: a string literal used where an identifier belongs
 // becomes one.
 string_to_id: fn(a: ^ast.AST, e: Int) Never! {
-    if a.exprs[e].op == tk.TK_STRING -> a.exprs[e].op = tk.TK_ID else if a.exprs[e].op == tk.TK_COLLATE && a.exprs[e].left >= 0 && a.exprs[a.exprs[e].left].op == tk.TK_STRING {
+    if a.exprs[e].op == tk.TK_STRING { a.exprs[e].op = tk.TK_ID } else if a.exprs[e].op == tk.TK_COLLATE && a.exprs[e].left >= 0 && a.exprs[a.exprs[e].left].op == tk.TK_STRING {
         a.exprs[a.exprs[e].left].op = tk.TK_ID
     }
 }
@@ -580,12 +580,12 @@ add_primary_key: fn(p: ^cg.Parse, a: ^ast.AST, list: Int, on_error: Int, auto_in
             }
         }
     }
-    ctype: if i_col >= 0 -> p.db.tables[t].cols[i_col].ctype else -> -1
+    ctype: if i_col >= 0 { p.db.tables[t].cols[i_col].ctype } else { -1 }
     if n_term == 1 && i_col >= 0 && ctype == conn.COLTYPE_INTEGER && sort_order != ast.SO_DESC {
         p.db.tables[t].ipkey = i_col
         p.db.tables[t].key_conf = on_error
-        if auto_inc -> p.db.tables[t].tab_flags = p.db.tables[t].tab_flags | ast.TF_AUTOINCREMENT
-        if ilist >= 0 -> p.f.i_pk_sort_order = a.lists[ilist].items[0].sort_flags
+        if auto_inc { p.db.tables[t].tab_flags = p.db.tables[t].tab_flags | ast.TF_AUTOINCREMENT }
+        if ilist >= 0 { p.f.i_pk_sort_order = a.lists[ilist].items[0].sort_flags }
     } else if auto_inc { ast.error(^a, "AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY") } else {
         create_index(^p, ^a, ast.SQLTok{z: -1, n: 0}, ast.SQLTok{z: -1, n: 0}, -1, ilist, on_error, ast.SQLTok{z: -1, n: 0}, -1, sort_order, false, ast.IDXTYPE_PRIMARYKEY)
         ilist = -1
@@ -606,9 +606,9 @@ add_check_constraint: fn(p: ^cg.Parse, a: ^ast.AST, e: Int, start: Int, end: Int
             ast.expr_list_set_name(^a, p.db.tables[t].check, cname, true)
         } else {
             ^s: start + 1
-            loop s < end && util.is_space(util.sql_byte(a.ctx.sql, s)) -> s += 1
+            loop s < end && util.is_space(util.sql_byte(a.ctx.sql, s)) { s += 1 }
             ^z: end
-            loop z > s && util.is_space(util.sql_byte(a.ctx.sql, z - 1)) -> z -= 1
+            loop z > s && util.is_space(util.sql_byte(a.ctx.sql, z - 1)) { z -= 1 }
             ast.expr_list_set_name(^a, p.db.tables[t].check, a.ctx.sql[s..<z].copy(), true)
         }
     } else { ast.expr_delete(^a, e) }
@@ -628,7 +628,7 @@ add_collate_type: fn(p: ^cg.Parse, a: ^ast.AST, name: ast.SQLTok) Never! {
         cat.column_set_coll(^p.db, t, i, z_coll)
         ^ix: p.db.tables[t].index
         loop ix >= 0 {
-            if p.db.indexes[ix].ai_column[0] == i -> p.db.indexes[ix].coll[0] = z_coll.copy()
+            if p.db.indexes[ix].ai_column[0] == i { p.db.indexes[ix].coll[0] = z_coll.copy() }
             ix = p.db.indexes[ix].next
         }
     }
@@ -666,14 +666,14 @@ add_generated: fn(p: ^cg.Parse, a: ^ast.AST, e0: Int, typ: ast.SQLTok) Never! {
             return
         }
     }
-    if e_type == conn.COLFLAG_VIRTUAL -> p.db.tables[t].n_nv_col -= 1
+    if e_type == conn.COLFLAG_VIRTUAL { p.db.tables[t].n_nv_col -= 1 }
     p.db.tables[t].cols[i].col_flags = p.db.tables[t].cols[i].col_flags | e_type
     p.db.tables[t].tab_flags = p.db.tables[t].tab_flags | e_type
     if p.db.tables[t].cols[i].col_flags & conn.COLFLAG_PRIMKEY != 0 {
         make_column_part_of_primary_key(^p, ^a, t, i)
     }
-    if e >= 0 && a.exprs[e].op == tk.TK_ID -> e = ast.pexpr(^a, tk.TK_UPLUS, e, -1)
-    if e >= 0 && a.exprs[e].op != tk.TK_RAISE -> a.exprs[e].aff = p.db.tables[t].cols[i].affinity
+    if e >= 0 && a.exprs[e].op == tk.TK_ID { e = ast.pexpr(^a, tk.TK_UPLUS, e, -1) }
+    if e >= 0 && a.exprs[e].op != tk.TK_RAISE { a.exprs[e].aff = p.db.tables[t].cols[i].affinity }
     cat.column_set_expr(^p, ^a, t, i, e)
 }
 
@@ -683,8 +683,8 @@ add_generated: fn(p: ^cg.Parse, a: ^ast.AST, e0: Int, typ: ast.SQLTok) Never! {
 // estimateTableWidth.
 estimate_table_width: fn(db: ^conn.Conn, t: Int) Never! {
     ^w: 0
-    loop c in db.tables[t].cols -> w += c.sz_est
-    if db.tables[t].ipkey < 0 -> w += 1
+    loop c in db.tables[t].cols { w += c.sz_est }
+    if db.tables[t].ipkey < 0 { w += 1 }
     db.tables[t].sz_tab_row = util.log_est(w * 4)
 }
 
@@ -694,7 +694,7 @@ estimate_index_width: fn(db: ^conn.Conn, ix: Int) Never! {
     t: db.indexes[ix].table
     loop i in 0..<db.indexes[ix].n_column {
         x: db.indexes[ix].ai_column[i]
-        if x < 0 -> w += 1 else -> w += db.tables[t].cols[x].sz_est
+        if x < 0 { w += 1 } else { w += db.tables[t].cols[x].sz_est }
     }
     db.indexes[ix].sz_idx_row = util.log_est(w * 4)
 }
@@ -794,12 +794,12 @@ end_table: fn(p: ^cg.Parse, a: ^ast.AST, cons0: ast.SQLTok, end: ast.SQLTok, tab
         cg.get_vdbe(^p)
         _: cg.op1(^p, opc.OP_CLOSE, 0)
         is_table: p.db.tables[t].tab_type == conn.TABTYP_NORM
-        z_type: if is_table -> "table" else -> "view"
-        z_type2: if is_table -> "TABLE" else -> "VIEW"
-        end2: if tab_opts != 0 -> a.ctx.last_token else -> end
+        z_type: if is_table { "table" } else { "view" }
+        z_type2: if is_table { "TABLE" } else { "VIEW" }
+        end2: if tab_opts != 0 { a.ctx.last_token } else { end }
         start: p.f.name_token.z
         ^n: end2.z - start
-        if util.sql_byte(a.ctx.sql, end2.z) != 59 -> n += end2.n
+        if util.sql_byte(a.ctx.sql, end2.z) != 59 { n += end2.n }
         z_stmt: "CREATE {z_type2} {ast.text(a.ctx.sql[start..<(start + n)].copy())}".bytes()
         z_db: p.db.dbs[i_db].name.copy()
         upd: [base.Mem]{pf.txt(z_db), pf.txt(z_type.bytes()), pf.txt(tname), pf.txt(tname), base.mem_int(p.f.reg_root), pf.txt(z_stmt), base.mem_int(p.f.reg_rowid)}
@@ -825,10 +825,10 @@ end_table: fn(p: ^cg.Parse, a: ^ast.AST, cons0: ast.SQLTok, end: ast.SQLTok, tab
         _: conn.hash_insert(^p.db.schemas[s].tbl_hash, tname, t)
         p.f.new_table = -1
         p.db.m_db_flags |= conn.DBFLAG_SCHEMA_CHANGE
-        if util.str_cmp(tname, "sqlite_sequence".bytes()) == 0 -> p.db.schemas[s].seq_tab = t
+        if util.str_cmp(tname, "sqlite_sequence".bytes()) == 0 { p.db.schemas[s].seq_tab = t }
     }
     if p.db.tables[t].tab_type == conn.TABTYP_NORM {
-        cons: if cons0.z < 0 -> end else -> cons0
+        cons: if cons0.z < 0 { end } else { cons0 }
         p.db.tables[t].add_col_offset = 13 + (cons.z - p.f.name_token.z)
     }
 }
@@ -841,17 +841,17 @@ default_row_est: fn(db: ^conn.Conn, ix: Int) Never! {
     vals: [Int]{33, 32, 30, 28, 26}
     t: db.indexes[ix].table
     n_key: db.indexes[ix].n_key_col
-    n_copy: if n_key < vals.len() -> n_key else -> vals.len()
+    n_copy: if n_key < vals.len() { n_key } else { vals.len() }
     ^x: db.tables[t].n_row_log_est
     if x < 99 {
         db.tables[t].n_row_log_est = 99
         x = 99
     }
-    if db.indexes[ix].part_idx_where >= 0 -> x -= 10
+    if db.indexes[ix].part_idx_where >= 0 { x -= 10 }
     db.indexes[ix].ai_row_log_est[0] = x
-    loop i in 0..<n_copy -> db.indexes[ix].ai_row_log_est[i + 1] = vals[i]
-    loop i in (n_copy + 1)..<(n_key + 1) -> db.indexes[ix].ai_row_log_est[i] = 23
-    if db.indexes[ix].on_error != ast.OE_NONE -> db.indexes[ix].ai_row_log_est[n_key] = 0
+    loop i in 0..<n_copy { db.indexes[ix].ai_row_log_est[i + 1] = vals[i] }
+    loop i in (n_copy + 1)..<(n_key + 1) { db.indexes[ix].ai_row_log_est[i] = 23 }
+    if db.indexes[ix].on_error != ast.OE_NONE { db.indexes[ix].ai_row_log_est[n_key] = 0 }
 }
 
 // recomputeColumnsNotIndexed: colNotIdxed, a 0 bit for each column (of the
@@ -863,7 +863,7 @@ recompute_columns_not_indexed: fn(db: ^conn.Conn, ix: Int) Never! {
     loop j >= 0 {
         x: db.indexes[ix].ai_column[j]
         if x >= 0 && db.tables[t].cols[x].col_flags & conn.COLFLAG_VIRTUAL == 0 {
-            if x < rs.BMS - 1 -> m |= 1 << x
+            if x < rs.BMS - 1 { m |= 1 << x }
         }
         j -= 1
     }
@@ -874,7 +874,7 @@ recompute_columns_not_indexed: fn(db: ^conn.Conn, ix: Int) Never! {
 index_has_duplicate_root_page: fn(db: conn.Conn, ix: Int) -> Bool Never! {
     ^o: db.tables[db.indexes[ix].table].index
     loop o >= 0 {
-        if o != ix && db.indexes[o].tnum == db.indexes[ix].tnum -> return true
+        if o != ix && db.indexes[o].tnum == db.indexes[ix].tnum { return true }
         o = db.indexes[o].next
     }
     false
@@ -895,8 +895,8 @@ CreateIndexState: struct {
 create_index: fn(p: ^cg.Parse, a: ^ast.AST, name1: ast.SQLTok, name2: ast.SQLTok, tbl: Int, list: Int, on_error: Int, start: ast.SQLTok, where_expr: Int, sort_order: Int, if_not_exist: Bool, idx_type: Int) -[DB]> Never! {
     ^s: CreateIndexState{t: -1, list: list, where_expr: where_expr}
     ix: create_index_object(^p, ^a, ^s, name1, name2, tbl, on_error, start, sort_order, if_not_exist, idx_type)
-    if ix >= 0 -> conn.free_index(^p.db, ix)
-    if s.t >= 0 -> replace_indexes_last(^p.db, s.t)
+    if ix >= 0 { conn.free_index(^p.db, ix) }
+    if s.t >= 0 { replace_indexes_last(^p.db, s.t) }
     ast.expr_delete(^a, s.where_expr)
     ast.expr_list_delete(^a, s.list)
     ast.src_list_delete(^a, tbl)
@@ -911,7 +911,7 @@ replace_indexes_last: fn(db: ^conn.Conn, t: Int) Never! {
         if db.indexes[this].on_error == ast.OE_REPLACE {
             ^nxt: db.indexes[this].next
             loop nxt >= 0 && db.indexes[nxt].on_error != ast.OE_REPLACE {
-                if from < 0 -> db.tables[t].index = nxt else -> db.indexes[from].next = nxt
+                if from < 0 { db.tables[t].index = nxt } else { db.indexes[from].next = nxt }
                 db.indexes[this].next = db.indexes[nxt].next
                 db.indexes[nxt].next = this
                 from = nxt
@@ -927,26 +927,26 @@ replace_indexes_last: fn(db: ^conn.Conn, t: Int) Never! {
 // The body of sqlite3CreateIndex up to exit_create_index: the index slot
 // left for the caller to free, or -1 when none is (none made, or linked).
 create_index_object: fn(p: ^cg.Parse, a: ^ast.AST, s: ^CreateIndexState, name1: ast.SQLTok, name2: ast.SQLTok, tbl: Int, on_error: Int, start: ast.SQLTok, sort_order: Int, if_not_exist: Bool, idx_type: Int) -[DB]> Int Never! {
-    if cg.n_err(a) > 0 -> return -1
+    if cg.n_err(a) > 0 { return -1 }
     if a.ctx.parse_mode == ast.PARSE_MODE_DECLARE_VTAB && idx_type != ast.IDXTYPE_PRIMARYKEY {
         return -1
     }
     g: p.up
-    if g.read_schema(^p, ^a) != base.OK -> return -1
-    if ast.has_explicit_nulls(^a, s.list) -> return -1
+    if g.read_schema(^p, ^a) != base.OK { return -1 }
+    if ast.has_explicit_nulls(^a, s.list) { return -1 }
     ^i_db: 0
     ^name: ast.SQLTok{z: -1, n: 0}
     ^tab: -1
     if tbl >= 0 {
         r: two_part_name(p, ^a, name1, name2)
-        if r.i_db < 0 -> return -1
+        if r.i_db < 0 { return -1 }
         i_db = r.i_db
         name = r.name
         ^f: fix_init(p, i_db, "index", ast.tok_text(a, name), ast.tok_offset(a, name))
         _: fix_src_list(^f, ^a, tbl)
         tbl_item: ast.src_item(a, tbl, 0)
         tab = cat.locate_table_item(^p, ^a, 0, tbl_item)
-        if tab < 0 -> return -1
+        if tab < 0 { return -1 }
         s.t = tab
         if i_db == 1 && p.db.dbs[i_db].schema != p.db.tables[tab].schema {
             ast.error(^a, "cannot create a TEMP index on non-TEMP table \"{ast.text(p.db.tables[tab].name)}\"")
@@ -954,7 +954,7 @@ create_index_object: fn(p: ^cg.Parse, a: ^ast.AST, s: ^CreateIndexState, name1: 
         }
     } else {
         tab = p.f.new_table
-        if tab < 0 -> return -1
+        if tab < 0 { return -1 }
         s.t = tab
         i_db = conn.schema_to_index(p.db, p.db.tables[tab].schema)
     }
@@ -977,13 +977,13 @@ create_index_object: fn(p: ^cg.Parse, a: ^ast.AST, s: ^CreateIndexState, name1: 
         z_name = name_from_token(a, name) ?? {
             return -1
         }
-        if check_object_name(p, ^a, z_name, "index", tname) != base.OK -> return -1
+        if check_object_name(p, ^a, z_name, "index", tname) != base.OK { return -1 }
         if !p.db.init.busy && conn.find_table(p.db, z_name, Val(z_db)) >= 0 {
             ast.error(^a, "there is already a table named {ast.text(z_name)}")
             return -1
         }
         if conn.find_index(p.db, z_name, Val(z_db)) >= 0 {
-            if !if_not_exist -> ast.error(^a, "index {ast.text(z_name)} already exists") else {
+            if !if_not_exist { ast.error(^a, "index {ast.text(z_name)} already exists") } else {
                 cg.code_verify_schema(^p, ^a, i_db)
                 force_not_read_only(^p)
             }
@@ -996,14 +996,14 @@ create_index_object: fn(p: ^cg.Parse, a: ^ast.AST, s: ^CreateIndexState, name1: 
             n += 1
             o = p.db.indexes[o].next
         }
-        prefix: if cg.in_special_parse(a) -> "sqlite_butoindex" else -> "sqlite_autoindex"
+        prefix: if cg.in_special_parse(a) { "sqlite_butoindex" } else { "sqlite_autoindex" }
         z_name = "{prefix}_{ast.text(tname)}_{n}".bytes()
     }
     if cg.auth_check(^p, ^a, conn.AUTH_INSERT, Val(schema_table(i_db).bytes()), None, Val(z_db)) != base.OK {
         return -1
     }
-    code: if i_db == 1 -> conn.AUTH_CREATE_TEMP_INDEX else -> conn.AUTH_CREATE_INDEX
-    if cg.auth_check(^p, ^a, code, Val(z_name), Val(tname), Val(z_db)) != base.OK -> return -1
+    code: if i_db == 1 { conn.AUTH_CREATE_TEMP_INDEX } else { conn.AUTH_CREATE_INDEX }
+    if cg.auth_check(^p, ^a, code, Val(z_name), Val(tname), Val(z_db)) != base.OK { return -1 }
     if s.list < 0 {
         last: p.db.tables[tab].cols.len() - 1
         p.db.tables[tab].cols[last].col_flags = p.db.tables[tab].cols[last].col_flags | conn.COLFLAG_UNIQUE
@@ -1012,7 +1012,7 @@ create_index_object: fn(p: ^cg.Parse, a: ^ast.AST, s: ^CreateIndexState, name1: 
         ast.expr_list_set_sort_order(^a, s.list, sort_order, ast.SO_UNDEFINED)
     } else {
         ast.expr_list_check_length(^a, s.list, "index")
-        if cg.n_err(a) > 0 -> return -1
+        if cg.n_err(a) > 0 { return -1 }
     }
     lst: s.list
     n_key: ast.list_len(a, lst)
@@ -1029,12 +1029,12 @@ create_index_object: fn(p: ^cg.Parse, a: ^ast.AST, s: ^CreateIndexState, name1: 
         p.db.indexes[ix].part_idx_where = s.where_expr
         s.where_expr = -1
     }
-    sort_mask: if p.db.schemas[p.db.dbs[i_db].schema].file_format >= 4 -> -1 else -> 0
+    sort_mask: if p.db.schemas[p.db.dbs[i_db].schema].file_format >= 4 { -1 } else { 0 }
     loop i in 0..<n_key {
         item_e: ast.list_expr(a, lst, i)
         string_to_id(^a, item_e)
         _: rs.resolve_self_reference(^p, ^a, tab, ast.NC_IDX_EXPR, item_e, -1)
-        if cg.n_err(a) > 0 -> return ix
+        if cg.n_err(a) > 0 { return ix }
         c_expr: ast.skip_collate(a, item_e)
         ^j: 0
         if a.exprs[c_expr].op != tk.TK_COLUMN {
@@ -1052,7 +1052,7 @@ create_index_object: fn(p: ^cg.Parse, a: ^ast.AST, s: ^CreateIndexState, name1: 
             p.db.indexes[ix].b_has_expr = true
         } else {
             j = a.exprs[c_expr].icolumn
-            if j < 0 -> j = p.db.tables[tab].ipkey else {
+            if j < 0 { j = p.db.tables[tab].ipkey } else {
                 if p.db.tables[tab].cols[j].not_null == ast.OE_NONE {
                     p.db.indexes[ix].uniq_not_null = false
                 }
@@ -1064,24 +1064,24 @@ create_index_object: fn(p: ^cg.Parse, a: ^ast.AST, s: ^CreateIndexState, name1: 
             p.db.indexes[ix].ai_column[i] = j
         }
         ^z_coll: "BINARY".bytes()
-        if a.exprs[item_e].op == tk.TK_COLLATE -> z_coll = a.exprs[item_e].token ?? z_coll else if j >= 0 {
-            if cat.column_coll(p.db.tables[tab].cols[j]) == .Val(c) -> z_coll = c
+        if a.exprs[item_e].op == tk.TK_COLLATE { z_coll = a.exprs[item_e].token ?? z_coll } else if j >= 0 {
+            if cat.column_coll(p.db.tables[tab].cols[j]) == .Val(c) { z_coll = c }
         }
-        if !p.db.init.busy && cat.locate_coll_seq(^p, ^a, z_coll) < 0 -> return ix
+        if !p.db.init.busy && cat.locate_coll_seq(^p, ^a, z_coll) < 0 { return ix }
         p.db.indexes[ix].coll[i] = z_coll
         p.db.indexes[ix].sort_order[i] = a.lists[lst].items[i].sort_flags & sort_mask
     }
     p.db.indexes[ix].ai_column[n_key] = conn.XN_ROWID
     p.db.indexes[ix].coll[n_key] = "BINARY".bytes()
     default_row_est(^p.db, ix)
-    if p.f.new_table < 0 -> estimate_index_width(^p.db, ix)
+    if p.f.new_table < 0 { estimate_index_width(^p.db, ix) }
     recompute_columns_not_indexed(^p.db, ix)
     n_col: p.db.tables[tab].cols.len()
     if tbl >= 0 && p.db.indexes[ix].n_column >= n_col {
         p.db.indexes[ix].is_covering = true
         loop j in 0..<n_col {
-            if j == p.db.tables[tab].ipkey -> skip
-            if cat.table_column_to_index(p.db, ix, j) >= 0 -> skip
+            if j == p.db.tables[tab].ipkey { skip }
+            if cat.table_column_to_index(p.db, ix, j) >= 0 { skip }
             p.db.indexes[ix].is_covering = false
             break
         }
@@ -1092,7 +1092,7 @@ create_index_object: fn(p: ^cg.Parse, a: ^ast.AST, s: ^CreateIndexState, name1: 
             if p.db.indexes[o].n_key_col == n_key {
                 ^k: 0
                 loop k < n_key {
-                    if p.db.indexes[o].ai_column[k] != p.db.indexes[ix].ai_column[k] -> break
+                    if p.db.indexes[o].ai_column[k] != p.db.indexes[ix].ai_column[k] { break }
                     if util.str_icmp(p.db.indexes[o].coll[k], p.db.indexes[ix].coll[k]) != 0 {
                         break
                     }
@@ -1107,7 +1107,7 @@ create_index_object: fn(p: ^cg.Parse, a: ^ast.AST, s: ^CreateIndexState, name1: 
                             p.db.indexes[o].on_error = on_error
                         }
                     }
-                    if idx_type == ast.IDXTYPE_PRIMARYKEY -> p.db.indexes[o].idx_type = idx_type
+                    if idx_type == ast.IDXTYPE_PRIMARYKEY { p.db.indexes[o].idx_type = idx_type }
                     return ix
                 }
             }
@@ -1138,8 +1138,8 @@ create_index_object: fn(p: ^cg.Parse, a: ^ast.AST, s: ^CreateIndexState, name1: 
         if start.z >= 0 {
             last: a.ctx.last_token
             ^n: last.z - name.z + last.n
-            if util.sql_byte(a.ctx.sql, name.z + n - 1) == 59 -> n -= 1
-            unique: if on_error == ast.OE_NONE -> "" else -> " UNIQUE"
+            if util.sql_byte(a.ctx.sql, name.z + n - 1) == 59 { n -= 1 }
+            unique: if on_error == ast.OE_NONE { "" } else { " UNIQUE" }
             z_stmt = pf.txt("CREATE{unique} INDEX {ast.text(a.ctx.sql[name.z..<(name.z + n)].copy())}".bytes())
         }
         nested_parse(^p, ^a, "INSERT INTO %Q.sqlite_master VALUES('index',%Q,%Q,#%d,%Q);", [base.Mem]{pf.txt(z_db), pf.txt(z_name), pf.txt(tname), base.mem_int(i_mem), z_stmt})
@@ -1223,7 +1223,7 @@ refill_index: fn(p: ^cg.Parse, a: ^ast.AST, ix: Int, mem_root_page: Int) -[DB]> 
 destroy_root_page: fn(p: ^cg.Parse, a: ^ast.AST, i_table: Int, i_db: Int) -[DB]> Never! {
     cg.get_vdbe(^p)
     r1: cg.get_temp_reg(^p)
-    if i_table < 2 -> ast.error(^a, "corrupt schema")
+    if i_table < 2 { ast.error(^a, "corrupt schema") }
     _: cg.op3(^p, opc.OP_DESTROY, i_table, r1, i_db)
     cg.may_abort(^p)
     nested_parse(^p, ^a, "UPDATE %Q.sqlite_master SET rootpage=%d WHERE #%d AND rootpage=#%d", [base.Mem]{pf.txt(p.db.dbs[i_db].name.copy()), base.mem_int(i_table), base.mem_int(r1), base.mem_int(r1)})
@@ -1236,11 +1236,11 @@ destroy_table: fn(p: ^cg.Parse, a: ^ast.AST, t: Int) -[DB]> Never! {
     ^i_destroyed: 0
     loop {
         ^largest: 0
-        if i_destroyed == 0 || i_tab < i_destroyed -> largest = i_tab
+        if i_destroyed == 0 || i_tab < i_destroyed { largest = i_tab }
         ^ix: p.db.tables[t].index
         loop ix >= 0 {
             i_idx: p.db.indexes[ix].tnum
-            if (i_destroyed == 0 || i_idx < i_destroyed) && i_idx > largest -> largest = i_idx
+            if (i_destroyed == 0 || i_idx < i_destroyed) && i_idx > largest { largest = i_idx }
             ix = p.db.indexes[ix].next
         }
         if largest == 0 {
@@ -1276,7 +1276,7 @@ code_drop_table: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, i_db: Int, is_view: Bool)
         nested_parse(^p, ^a, "DELETE FROM %Q.sqlite_sequence WHERE name=%Q", [base.Mem]{pf.txt(z_db), pf.txt(tname)})
     }
     nested_parse(^p, ^a, "DELETE FROM %Q.sqlite_master WHERE tbl_name=%Q and type!='trigger'", [base.Mem]{pf.txt(z_db), pf.txt(tname)})
-    if !is_view -> destroy_table(^p, ^a, t)
+    if !is_view { destroy_table(^p, ^a, t) }
     _: cg.op4_text(^p, opc.OP_DROP_TABLE, i_db, 0, 0, tname)
     change_cookie(^p, i_db)
 }
@@ -1286,8 +1286,8 @@ table_may_not_be_dropped: fn(db: conn.Conn, t: Int) -> Bool Never! {
     name: db.tables[t].name
     if name.len() >= 7 && util.str_nicmp(name, "sqlite_".bytes(), 7) == 0 {
         rest: name[7..<name.len()].copy()
-        if rest.len() >= 4 && util.str_nicmp(rest, "stat".bytes(), 4) == 0 -> return false
-        if rest.len() >= 10 && util.str_nicmp(rest, "parameters".bytes(), 10) == 0 -> return false
+        if rest.len() >= 4 && util.str_nicmp(rest, "stat".bytes(), 4) == 0 { return false }
+        if rest.len() >= 10 && util.str_nicmp(rest, "parameters".bytes(), 10) == 0 { return false }
         return true
     }
     db.tables[t].tab_flags & ast.TF_EPONYMOUS != 0
@@ -1308,7 +1308,7 @@ drop_table_code: fn(p: ^cg.Parse, a: ^ast.AST, name: Int, is_view: Bool, no_err:
         return
     }
     si: ast.src_item(a, name, 0)
-    flags: if is_view -> cat.LOCATE_VIEW else -> 0
+    flags: if is_view { cat.LOCATE_VIEW } else { 0 }
     ^t: -1
     if no_err {
         saved: suppress_err(^p, ^a)
@@ -1330,7 +1330,7 @@ drop_table_code: fn(p: ^cg.Parse, a: ^ast.AST, name: Int, is_view: Bool, no_err:
         return
     }
     ^code: conn.AUTH_DROP_TABLE
-    if is_view -> code = if i_db == 1 -> conn.AUTH_DROP_TEMP_VIEW else -> conn.AUTH_DROP_VIEW else if i_db == 1 {
+    if is_view { code = if i_db == 1 { conn.AUTH_DROP_TEMP_VIEW } else { conn.AUTH_DROP_VIEW } } else if i_db == 1 {
         code = conn.AUTH_DROP_TEMP_TABLE
     }
     if cg.auth_check(^p, ^a, code, Val(tname), None, Val(z_db)) != base.OK {
@@ -1353,7 +1353,7 @@ drop_table_code: fn(p: ^cg.Parse, a: ^ast.AST, name: Int, is_view: Bool, no_err:
     }
     cg.get_vdbe(^p)
     cg.begin_write_operation(^p, ^a, true, i_db)
-    if !is_view -> clear_stat_tables(^p, ^a, i_db, "tbl", tname)
+    if !is_view { clear_stat_tables(^p, ^a, i_db, "tbl", tname) }
     code_drop_table(^p, ^a, t, i_db, is_view)
 }
 
@@ -1371,7 +1371,7 @@ begin_transaction: fn(p: ^cg.Parse, a: ^ast.AST, kind: Int) -[DB]> Never! {
         loop i in 0..<p.db.dbs.len() {
             bt: p.db.dbs[i].bt
             ^e_txn_type: 1
-            if bt >= 0 && btree.btree_is_readonly(p.db.btrees[bt]) -> e_txn_type = 0 else if kind == tk.TK_EXCLUSIVE {
+            if bt >= 0 && btree.btree_is_readonly(p.db.btrees[bt]) { e_txn_type = 0 } else if kind == tk.TK_EXCLUSIVE {
                 e_txn_type = 2
             }
             _: cg.op2(^p, opc.OP_TRANSACTION, i, e_txn_type)
@@ -1385,10 +1385,10 @@ begin_transaction: fn(p: ^cg.Parse, a: ^ast.AST, kind: Int) -[DB]> Never! {
 // ROLLBACK (TK_ROLLBACK).
 end_transaction: fn(p: ^cg.Parse, a: ^ast.AST, op: Int) -[DB]> Never! {
     is_rollback: op == tk.TK_ROLLBACK
-    what: if is_rollback -> "ROLLBACK" else -> "COMMIT"
+    what: if is_rollback { "ROLLBACK" } else { "COMMIT" }
     if cg.auth_check(^p, ^a, conn.AUTH_TRANSACTION, Val(what.bytes()), None, None) != base.OK {
         return
     }
     cg.get_vdbe(^p)
-    _: cg.op2(^p, opc.OP_AUTO_COMMIT, 1, if is_rollback -> 1 else -> 0)
+    _: cg.op2(^p, opc.OP_AUTO_COMMIT, 1, if is_rollback { 1 } else { 0 })
 }

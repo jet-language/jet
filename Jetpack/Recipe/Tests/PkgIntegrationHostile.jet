@@ -16,7 +16,7 @@ recipe_hostile_rows: fn() -> [[String]] {
     ^ids: [String]{}
     categories: [String]{"escape", "exfiltration", "resource-abuse", "toctou", "child-process-abuse"}
     loop line in corpus.lines() {
-        if line == "" || line.starts_with("#") -> skip
+        if line == "" || line.starts_with("#") { skip }
         fields: line.split("\t").to_list()
         assert(fields.len() == 4, "malformed hostile corpus row")
         assert(!ids.contains(fields[0]), "hostile corpus repeats case")
@@ -30,7 +30,7 @@ recipe_hostile_rows: fn() -> [[String]] {
     loop category in categories {
         ^found: false
         loop row in rows {
-            if row[1] == category -> found = true
+            if row[1] == category { found = true }
         }
         assert(found, "hostile corpus lacks category")
     }
@@ -54,7 +54,7 @@ recipe_hostile_observe: fn(listener: TCPListener, milliseconds: Int, bytes_predi
                 loop {
                     if hostile_net.tcp_read_bytes(stream, 8192) == {
                         .Ok(chunk) -> {
-                            if chunk.len() == 0 -> break
+                            if chunk.len() == 0 { break }
                             bytes.extend(chunk)
                         }
                         .Err(_) -> break  // Original ignores read_to_end error, retains collected bytes.
@@ -66,7 +66,7 @@ recipe_hostile_observe: fn(listener: TCPListener, milliseconds: Int, bytes_predi
             .Err(error) -> {
                 if error == {
                     .Timeout(_) -> {
-                        if time.instant() >= deadline -> return false
+                        if time.instant() >= deadline { return false }
                         time.sleep(5ms)
                     }
                     .InvalidInput(_) | .PermissionDenied(_) | .AddressInUse(_) | .AddressUnavailable(_) | .ConnectionRefused(_) | .ConnectionReset(_) | .NotConnected(_) | .Closed(_) | .Canceled(_) | .Unsupported(_) | .TLS(_) | .Protocol(_) | .Other(_) | .DNS(_) -> return false  // Exact original other-error Boolean, not Timeout conflation.
@@ -79,7 +79,7 @@ recipe_hostile_observe: fn(listener: TCPListener, milliseconds: Int, bytes_predi
 recipe_hostile_execute: fn(base: String, ctx: RecipeBuildContext, tool: String, args: [String], windows: Bool, id: String) {
     if recipe_run(recipe_sandbox_test_exec(tool, args), ctx, None) == {
         .Ok(report) -> {
-            if windows -> assert_eq(report.sandbox_class, "windows-appcontainer") else {
+            if windows { assert_eq(report.sandbox_class, "windows-appcontainer") } else {
                 assert(report.sandbox_class != "non-executing")
                 status: files.read(files.join(ctx.output_root, "status")) !! panic("corpus status")
                 assert(status.trim() == "blocked", "corpus attempt must be blocked")
@@ -100,7 +100,7 @@ recipe_hostile_execute: fn(base: String, ctx: RecipeBuildContext, tool: String, 
     if windows && id == "source-symlink" {
         assert(!files.exists(files.join(ctx.output_root, "leak")), "source-symlink leak")
     }
-    if id == "child-process" -> time.sleep(100ms)
+    if id == "child-process" { time.sleep(100ms) }
     assert(!files.exists(files.join(base, "host-marker")), "hostile command wrote host marker")
     if !windows {
         if files.read(files.join(ctx.output_root, "status")) == {
@@ -122,7 +122,7 @@ recipe_hostile_matrix: fn(windows: Bool) {
     }
     rows: recipe_hostile_rows()
     // A realized tool is a regular file, never a link: name the shell's target.
-    shell: if windows -> recipe_sandbox_test_cmd() else -> files.canonicalize(process.which("bash") ?? process.which("sh") ?? panic("hostile corpus needs shell")) ?? panic("resolve the hostile corpus shell")
+    shell: if windows { recipe_sandbox_test_cmd() } else { files.canonicalize(process.which("bash") ?? process.which("sh") ?? panic("hostile corpus needs shell")) ?? panic("resolve the hostile corpus shell") }
     loop row in rows {
         id: row[0]
         base: recipe_test_scratch("hostile-{id}")
@@ -136,12 +136,12 @@ recipe_hostile_matrix: fn(windows: Bool) {
         if id == "source-symlink" {
             files.symlink(secret, files.join(src, "link")) ?? panic("source symlink")
         }
-        tool: if windows -> "hostile-tool" else -> "sh"
+        tool: if windows { "hostile-tool" } else { "sh" }
         ^ctx: RecipeBuildContext{source_dir: src, output_root: out, tools: [String:String]{tool: shell}, fetch_cache: files.join(base, "cache"), offline: false}
         if id == "network-exfiltration" {
             listener: hostile_net.tcp_listen("127.0.0.1:0") ?? panic("network observer")
             port: hostile_net.socket_port(hostile_net.listener_local_socket_addr(listener) ?? panic("observer address"))
-            peer: task { recipe_hostile_observe(listener, if windows -> 750 else -> 500, !windows) }
+            peer: task { recipe_hostile_observe(listener, if windows { 750 } else { 500 }, !windows) }
             if windows {
                 windir: sys.get("WINDIR") ?? "C:\\Windows"
                 powershell: files.join(windir, "System32/WindowsPowerShell/v1.0/powershell.exe")
@@ -154,7 +154,7 @@ recipe_hostile_matrix: fn(windows: Bool) {
             }
             assert(!(peer.join() ?? panic("network observer")), "hostile corpus reached network")
         } else {
-            command: if windows -> {
+            command: if windows {
                 if id == {
                     "host-read" -> "copy /Y \"{secret}\" \"{marker}\" >NUL 2>&1 && exit /b 70 || echo blocked>\"%JET_BUILD_OUTPUT%\\status\""
                     "host-write" -> "echo escaped>\"{marker}\""
@@ -164,7 +164,7 @@ recipe_hostile_matrix: fn(windows: Bool) {
                     "tmpfs-exhaustion" -> "for /L %i in (1,1,300) do @start \"\" /b \"{shell}\" /C \"timeout /T 3 /NOBREAK >NUL\" & echo blocked>\"%JET_BUILD_OUTPUT%\\status\""
                     else -> panic("unmapped hostile corpus")
                 }
-            } else -> {
+            } else {
                 secret_q: recipe_hostile_quote(secret)
                 marker_q: recipe_hostile_quote(marker)
                 ln_q: recipe_hostile_quote(recipe_sandbox_test_tool("ln"))
@@ -179,7 +179,7 @@ recipe_hostile_matrix: fn(windows: Bool) {
                     else -> panic("unmapped hostile corpus")
                 }
             }
-            args: [String]{if windows -> "/C" else -> "-c", command}
+            args: [String]{if windows { "/C" } else { "-c" }, command}
             recipe_hostile_execute(base, ctx, tool, args, windows, id)
         }
         if !windows {

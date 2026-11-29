@@ -88,7 +88,7 @@ HangarArchiveNode: struct {
         store_archive_put_string(^out, self.path)!
         store_archive_put_raw_u32(^out, self.mode)
         store_archive_put_u64(^out, self.bytes.len())
-        loop byte in self.bytes -> out.push(byte)
+        loop byte in self.bytes { out.push(byte) }
     }
 }
 
@@ -121,7 +121,7 @@ NixClosureManifest: struct {
             store_archive_put_string(^out, member.hash)!
             store_archive_put_u64(^out, member.size)
             store_archive_put_u32(^out, member.references.len())!
-            loop reference in member.references -> store_archive_put_string(^out, reference)!
+            loop reference in member.references { store_archive_put_string(^out, reference)! }
         }
     }
 
@@ -144,7 +144,7 @@ NixClosureManifest: struct {
                 return Err(StoreError.InvalidData("Nix closure manifest member contains too many references"))
             }
             ^references: [String]{}
-            loop _ in 0..<reference_count -> references.push(reader.string()!)
+            loop _ in 0..<reference_count { references.push(reader.string()!) }
             members.push(NixClosureMember{key: key, hash: hash, size: size, references: references})
         }
         Ok(NixClosureManifest{output: output, platform: platform, revision: revision, cache_key: cache_key, members: members})
@@ -182,8 +182,8 @@ HangarArchive: struct {
         ^bytes: 0
         ^objects: 0
         loop object in self.objects {
-            if object.meta == "" -> objects += 1
-            loop node in object.nodes -> bytes += node.bytes.len()
+            if object.meta == "" { objects += 1 }
+            loop node in object.nodes { bytes += node.bytes.len() }
         }
         HangarArchiveReport{objects: objects, bytes: bytes, signed: self.signature != None, root: self.root_id}
     }
@@ -199,7 +199,7 @@ HangarArchive: struct {
             store_archive_put_string(^out, object.meta)!
             store_archive_put_raw_u32(^out, object.root_mode)
             store_archive_put_u32(^out, object.nodes.len())!
-            loop node in object.nodes -> node.encode_into(^out)!
+            loop node in object.nodes { node.encode_into(^out)! }
         }
         if self.nix_manifest == {
             .Val(manifest) -> {
@@ -326,7 +326,7 @@ HangarArchive: struct {
         }
         ^root_named: false
         loop object in objects {
-            if object.id == root_id -> root_named = true
+            if object.id == root_id { root_named = true }
         }
         if !root_named {
             return Err(StoreError.InvalidData("archive root does not name an archived record or output"))
@@ -364,9 +364,9 @@ HangarArchiveReader: struct {
     at: Int,
 
     take_bytes: fn(^self, len: Int) -> [U8] StoreError! {
-        if len < 0 -> return Err(StoreError.InvalidData("archive length overflows"))
+        if len < 0 { return Err(StoreError.InvalidData("archive length overflows")) }
         end: self.at + len
-        if end > self.bytes.len() -> return Err(StoreError.InvalidData("archive is truncated"))
+        if end > self.bytes.len() { return Err(StoreError.InvalidData("archive is truncated")) }
         taken: self.bytes[self.at..<end]
         self.at = end
         Ok(taken)
@@ -380,7 +380,7 @@ HangarArchiveReader: struct {
     u32: fn(^self) -> Int StoreError! {
         taken: self.take_bytes(4)!
         ^value: 0
-        loop index in 0..<4 -> value = (value) | (Int{taken[index]} << (8 * index))
+        loop index in 0..<4 { value = (value) | (Int{taken[index]} << (8 * index)) }
         Ok(value)
     }
 
@@ -389,7 +389,7 @@ HangarArchiveReader: struct {
     u64: fn(^self) -> Int StoreError! {
         taken: self.take_bytes(8)!
         ^value: 0
-        loop index in 0..<8 -> value = (value) | (Int{taken[index]} << (8 * index))
+        loop index in 0..<8 { value = (value) | (Int{taken[index]} << (8 * index)) }
         Ok(value)
     }
 
@@ -404,7 +404,7 @@ HangarArchiveReader: struct {
     }
 
     remaining: fn(self) -> Int Never! {
-        if self.at >= self.bytes.len() -> return 0
+        if self.at >= self.bytes.len() { return 0 }
         self.bytes.len() - self.at
     }
 }
@@ -417,11 +417,11 @@ store_archive_put_u32: fn(out: ^[U8], value: Int) StoreError! {
 }
 
 store_archive_put_raw_u32: fn(out: ^[U8], value: Int) Never! {
-    loop index in 0..<4 -> out.push(U8{((value >> (8 * index))) & 255})
+    loop index in 0..<4 { out.push(U8{((value >> (8 * index))) & 255}) }
 }
 
 store_archive_put_u64: fn(out: ^[U8], value: Int) Never! {
-    loop index in 0..<8 -> out.push(U8{((value >> (8 * index))) & 255})
+    loop index in 0..<8 { out.push(U8{((value >> (8 * index))) & 255}) }
 }
 
 store_archive_put_string: fn(out: ^[U8], value: String) StoreError! {
@@ -430,14 +430,14 @@ store_archive_put_string: fn(out: ^[U8], value: String) StoreError! {
         return Err(StoreError.InvalidData("archive field is too large"))
     }
     store_archive_put_u32(^out, raw.len())!
-    loop byte in raw -> out.push(byte)
+    loop byte in raw { out.push(byte) }
 }
 
 // Whether `raw` holds an ASCII control byte (C0 or DEL).
 store_archive_has_ascii_control: fn(raw: [U8]) -> Bool Never! {
     loop byte in raw {
         code: Int{byte}
-        if code < 32 || code == 127 -> return true
+        if code < 32 || code == 127 { return true }
     }
     false
 }
@@ -460,10 +460,10 @@ store_archive_validate_digest: fn(value: String) StoreError! {
     ^valid: value.starts_with("sha256-") && raw.len() == 71
     if valid {
         loop index in 7..<71 {
-            if !store_archive_is_hex_digit(Int{raw[index]}) -> valid = false
+            if !store_archive_is_hex_digit(Int{raw[index]}) { valid = false }
         }
     }
-    if !valid -> return Err(StoreError.InvalidData("invalid output digest `{value}`"))
+    if !valid { return Err(StoreError.InvalidData("invalid output digest `{value}`")) }
 }
 
 // The normal components of `path`: repeated separators and interior `.` vanish;
@@ -473,8 +473,8 @@ store_archive_path_components: fn(path: String) -> [String] Never! {
     segments: path.split("/").to_list()
     loop index in 0..<segments.len() {
         segment: segments[index]
-        if segment == "" -> skip
-        if segment == "." && (index > 0 || path.starts_with("/")) -> skip
+        if segment == "" { skip }
+        if segment == "." && (index > 0 || path.starts_with("/")) { skip }
         components.push(segment.copy())
     }
     components
@@ -488,9 +488,9 @@ store_archive_validate_relative: fn(value: String) StoreError! {
     }
     ^escapes: value.starts_with("/")
     loop component in store_archive_path_components(value) {
-        if component == "." || component == ".." -> escapes = true
+        if component == "." || component == ".." { escapes = true }
     }
-    if escapes -> return Err(StoreError.InvalidData("archive path `{value}` escapes its root"))
+    if escapes { return Err(StoreError.InvalidData("archive path `{value}` escapes its root")) }
 }
 
 // A single-file or single-symlink root output is encoded as one `.` node so
@@ -531,12 +531,12 @@ store_archive_validate_no_path_collisions: fn(nodes: [HangarArchiveNode]) StoreE
 
 // `path` equals `root` or lies below it, compared component-wise.
 store_archive_is_under: fn(path: String, root: String) -> Bool Never! {
-    if path.starts_with("/") != root.starts_with("/") -> return false
+    if path.starts_with("/") != root.starts_with("/") { return false }
     inner: store_archive_path_components(path)
     outer: store_archive_path_components(root)
-    if outer.len() > inner.len() -> return false
+    if outer.len() > inner.len() { return false }
     loop index in 0..<outer.len() {
-        if inner[index] != outer[index] -> return false
+        if inner[index] != outer[index] { return false }
     }
     true
 }
@@ -544,7 +544,7 @@ store_archive_is_under: fn(path: String, root: String) -> Bool Never! {
 // The components of `path` after the `root` prefix, or None when `path` does
 // not start with `root`.
 store_archive_strip_prefix: fn(path: String, root: String) -> [String]? Never! {
-    if !store_archive_is_under(path, root) -> return None
+    if !store_archive_is_under(path, root) { return None }
     inner: store_archive_path_components(path)
     outer: store_archive_path_components(root)
     Val(inner[outer.len()..<inner.len()])

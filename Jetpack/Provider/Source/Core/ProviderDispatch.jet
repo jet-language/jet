@@ -148,7 +148,7 @@ provider_resolve_kind: fn(spec: RefSpec, table: SourceTable, offline: Bool, cach
         .Val(kind) -> return kind
         .None -> {}
     }
-    if provider_cc_toolchain_is_reference(spec) -> return ProviderKind.JetPackage
+    if provider_cc_toolchain_is_reference(spec) { return ProviderKind.JetPackage }
     name: if spec.source == {
         .Named(name) -> name
         .Jetpack | .Nixpkgs | .Github | .Path | .Cran | .LuaRocks | .RubyGems | .Cpan | .Packagist | .JetRegistry | .Npm | .Cargo | .PyPI | .SwiftPM | .Maven | .NuGet | .Conan | .Vcpkg | .Homebrew | .Binary | .Releases -> {
@@ -156,7 +156,7 @@ provider_resolve_kind: fn(spec: RefSpec, table: SourceTable, offline: Bool, cach
         }
     }
     kind: table.provider(name)
-    if kind != ProviderKind.Infer -> return kind
+    if kind != ProviderKind.Infer { return kind }
     // U9: peek the remote's package marker to choose core or nix.
     upstream: table.upstream(name) ?? return ProviderKind.Nix
     provider_infer_remote_kind(upstream, offline, cache_dir)
@@ -171,12 +171,12 @@ provider_uses_nix_provider: fn(spec: RefSpec, table: SourceTable, offline: Bool,
 // Resolve an inferred project source without probing its remote when the
 // checked-in lock already proves the source is indexed nixpkgs.
 provider_uses_nix_provider_for_project: fn(spec: RefSpec, table: SourceTable, offline: Bool, cache_dir: String, project_dir: String?) -[FS, Env, Exec, Time.Wait, Rand]> Bool Never! {
-    if provider_cc_toolchain_is_reference(spec) -> return false
+    if provider_cc_toolchain_is_reference(spec) { return false }
     provider_has_locked_nix_index_key(spec, table, project_dir, provider_host_nix_system()) || provider_uses_nix_provider(spec, table, offline, cache_dir)
 }
 
 provider_resolve_kind_in_context: fn(spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Exec, Time.Wait, Rand]> ProviderKind Never! {
-    if provider_cc_toolchain_is_reference(spec) -> return ProviderKind.JetPackage
+    if provider_cc_toolchain_is_reference(spec) { return ProviderKind.JetPackage }
     if provider_has_locked_nix_index_key(spec, table, ctx.project_dir, provider_host_nix_system()) {
         return ProviderKind.Nix
     }
@@ -194,7 +194,7 @@ provider_plan_downloads: fn(verification: StoreVerification, specs: [RefSpec], t
         kind: provider_resolve_kind_in_context(spec, table, ctx)
         ^position: -1
         loop index in 0..<kinds.len() {
-            if kinds[index] == kind -> position = index
+            if kinds[index] == kind { position = index }
         }
         if position < 0 {
             kinds.push(kind)
@@ -241,7 +241,7 @@ provider_realize: fn(verification: StoreVerification, spec: RefSpec, table: Sour
 }
 
 provider_pack_kind: fn(has_pack: Bool) -> ProviderKind Never! {
-    if has_pack -> ProviderKind.Core else -> ProviderKind.Nix
+    if has_pack { ProviderKind.Core } else { ProviderKind.Nix }
 }
 
 // U9 remote probe: classify an `…@github`/git upstream as `Core` (it carries
@@ -262,7 +262,7 @@ provider_infer_remote_kind: fn(upstream: String, offline: Bool, cache_dir: Strin
         .None -> false
     }
     parent: files.dirname(cache_dir)
-    durable: files.join(files.join(if parent == "" -> cache_dir else -> parent, "source-kinds"), pkg_sha256_hex(upstream.bytes()))
+    durable: files.join(files.join(if parent == "" { cache_dir } else { parent }, "source-kinds"), pkg_sha256_hex(upstream.bytes()))
     if exact {
         if files.read(durable) == {
             .Ok(text) -> {
@@ -272,12 +272,12 @@ provider_infer_remote_kind: fn(upstream: String, offline: Bool, cache_dir: Strin
             .Err(_) -> {}
         }
     }
-    if offline -> return ProviderKind.Nix
+    if offline { return ProviderKind.Nix }
     has_pack: provider_remote_has_pack_jet(remote)
     kind: provider_pack_kind(has_pack)
     if exact {
         files.create_dir_all(files.dirname(durable)).drop("the durable classification is a cache")
-        files.write(durable, if has_pack -> "core" else -> "nix").drop("the durable classification is a cache")
+        files.write(durable, if has_pack { "core" } else { "nix" }).drop("the durable classification is a cache")
     }
     kind
 }
@@ -299,9 +299,9 @@ provider_is_ascii_hex: fn(value: String) -> Bool Never! {
 // `origin` registers the promisor remote so the deferred root tree is lazily
 // fetched. Any failure is "no package marker".
 provider_remote_has_pack_jet: fn(remote: RemoteSource) -[FS, Env, Exec, Time.Wait, Rand]> Bool Never! {
-    if provider_network_denied() -> return false
-    if !provider_git_available() -> return false
-    if !provider_remote_revision_is_safe(remote.rev) -> return false
+    if provider_network_denied() { return false }
+    if !provider_git_available() { return false }
+    if !provider_remote_revision_is_safe(remote.rev) { return false }
     tmp: provider_exclusive_temp_dir(sys.temp_dir(), "jetpack-peek") !! return false
     has_pack: provider_peek_pack_markers(tmp, remote)
     provider_remove_tree_quiet(tmp)
@@ -313,7 +313,7 @@ provider_peek_pack_markers: fn(tmp: String, remote: RemoteSource) -[Env, Exec, T
     rev: remote.rev ?? "HEAD"
     set_up: provider_git_in(tmp, [String]{"init", "--quiet"}) && provider_git_in(tmp, [String]{"remote", "add", "origin", remote.url})
     fetched: set_up && provider_git_in(tmp, [String]{"fetch", "--quiet", "--depth", "1", "--filter=tree:0", "origin", rev})
-    if !fetched -> return false
+    if !fetched { return false }
     listing: provider_git_output_in(tmp, [String]{"ls-tree", "FETCH_HEAD", PACKAGE_FILE}) ?? return false
     listing != ""
 }
@@ -329,7 +329,7 @@ provider_git_in: fn(dir: String, args: [String]) -[Env, Exec, Time.Wait]> Bool N
 // The standard output of one successful hardened Git command inside `dir`.
 provider_git_output_in: fn(dir: String, args: [String]) -[Env, Exec, Time.Wait]> String? Never! {
     if foundation_hardened_git_command().arg("-C").arg(dir).args_extend(args).run() == {
-        .Ok(receipt) -> if receipt.success -> Val(receipt.output) else -> None
+        .Ok(receipt) -> if receipt.success { Val(receipt.output) } else { None }
         .Err(_) -> None
     }
 }

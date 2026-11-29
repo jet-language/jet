@@ -481,7 +481,7 @@ F32_WIDE_WANT: [Int]{
 
 // An unsigned binary64 word as the signed Int that from_bits takes.
 signed: fn(word: Int) -> Int {
-    if word > 0x7FFF_FFFF_FFFF_FFFF -> return word - 0x1_0000_0000_0000_0000
+    if word > 0x7FFF_FFFF_FFFF_FFFF { return word - 0x1_0000_0000_0000_0000 }
     word
 }
 
@@ -489,14 +489,14 @@ value: fn(word: Int) -> Float { math.from_bits(signed(word)) }
 
 // A binary64's place in the order of the values: neighbors differ by one,
 // and -0 sits one below +0.
-place: fn(bits: Int) -> Int { if bits >= 0 -> bits else -> -1 - (bits & 0x7FFF_FFFF_FFFF_FFFF) }
+place: fn(bits: Int) -> Int { if bits >= 0 { bits } else { -1 - (bits & 0x7FFF_FFFF_FFFF_FFFF) } }
 
 // The units in the last place between `got` and the wanted word; a NaN on
 // one side only is no distance at all.
 ulps: fn(got: Float, want: Int) -> Int? {
     wanted: value(want)
     if math.is_nan(wanted) || math.is_nan(got) {
-        if math.is_nan(wanted) && math.is_nan(got) -> return Val(0)
+        if math.is_nan(wanted) && math.is_nan(got) { return Val(0) }
         return None
     }
     Val(math.abs(place(math.to_bits(got)) - place(signed(want))))
@@ -506,43 +506,43 @@ check: fn(name: String, got: [Float], want: [Int]) {
     ^worst: 0
     loop (at, result) in got {
         distance: ulps(result, want[at]) ?? panic("{name} #{at}: got {math.to_bits(result)}, want {signed(want[at])}")
-        if distance > 1 -> panic("{name} #{at}: {distance} ulp from {signed(want[at])}")
-        if distance > worst -> worst = distance
+        if distance > 1 { panic("{name} #{at}: {distance} ulp from {signed(want[at])}") }
+        if distance > worst { worst = distance }
     }
     print("{name}: {got.len()} results, at most {worst} ulp")
 }
 
 check_exact: fn(name: String, got: [Int], want: [Int]) {
     loop (at, result) in got {
-        if result != want[at] -> panic("{name} #{at}: got {result}, want {want[at]}")
+        if result != want[at] { panic("{name} #{at}: got {result}, want {want[at]}") }
     }
     print("{name}: {got.len()} results, all exact")
 }
 
 class_of: fn(x: Float) -> Int {
-    if math.is_nan(x) -> return 2
-    if math.is_inf(x) -> return 1
+    if math.is_nan(x) { return 2 }
+    if math.is_inf(x) { return 1 }
     0
 }
 
 run: fn() {
-    check("sqrt", loop word in VALUES -> math.sqrt(value(word)), SQRT_WANT)
-    check("floor", loop word in VALUES -> math.floor(value(word)), FLOOR_WANT)
-    check("ceil", loop word in VALUES -> math.ceil(value(word)), CEIL_WANT)
-    check("trunc", loop word in VALUES -> math.trunc(value(word)), TRUNC_WANT)
-    check("truncate", loop word in VALUES -> math.truncate(value(word)), TRUNC_WANT)
-    check("fabs", loop word in VALUES -> math.fabs(value(word)), FABS_WANT)
-    check("sin", loop word in VALUES -> math.sin(value(word)), SIN_WANT)
-    check("cos", loop word in VALUES -> math.cos(value(word)), COS_WANT)
+    check("sqrt", [loop word in VALUES { math.sqrt(value(word)) }], SQRT_WANT)
+    check("floor", [loop word in VALUES { math.floor(value(word)) }], FLOOR_WANT)
+    check("ceil", [loop word in VALUES { math.ceil(value(word)) }], CEIL_WANT)
+    check("trunc", [loop word in VALUES { math.trunc(value(word)) }], TRUNC_WANT)
+    check("truncate", [loop word in VALUES { math.truncate(value(word)) }], TRUNC_WANT)
+    check("fabs", [loop word in VALUES { math.fabs(value(word)) }], FABS_WANT)
+    check("sin", [loop word in VALUES { math.sin(value(word)) }], SIN_WANT)
+    check("cos", [loop word in VALUES { math.cos(value(word)) }], COS_WANT)
     pairs: OPERANDS.len()
-    check("fmod", loop at in 0..<pairs * pairs -> math.fmod(value(OPERANDS[at /% pairs]), value(OPERANDS[at % pairs])), FMOD_WANT)
-    check_exact("cmp", loop at in 0..<pairs * pairs -> math.cmp(value(OPERANDS[at /% pairs]), value(OPERANDS[at % pairs])), CMP_WANT)
+    check("fmod", [loop at in 0..<pairs * pairs { math.fmod(value(OPERANDS[at /% pairs]), value(OPERANDS[at % pairs])) }], FMOD_WANT)
+    check_exact("cmp", [loop at in 0..<pairs * pairs { math.cmp(value(OPERANDS[at /% pairs]), value(OPERANDS[at % pairs])) }], CMP_WANT)
     triples: FMA_OPERANDS.len()
-    check("fma", loop at in 0..<triples * triples * triples -> math.fma(value(FMA_OPERANDS[at /% (triples * triples)]), value(FMA_OPERANDS[at /% triples % triples]), value(FMA_OPERANDS[at % triples])), FMA_WANT)
-    check("muladd", loop at in 0..<triples * triples * triples -> math.muladd(value(FMA_OPERANDS[at /% (triples * triples)]), value(FMA_OPERANDS[at /% triples % triples]), value(FMA_OPERANDS[at % triples])), FMA_WANT)
-    check_exact("class", loop word in VALUES -> class_of(value(word)), CLASS_WANT)
-    check_exact("is_finite", loop word in VALUES -> if math.is_finite(value(word)) -> 0 else -> 1, loop class in CLASS_WANT -> if class == 0 -> 0 else -> 1)
-    check_exact("to_bits(from_bits)", loop word in VALUES -> math.to_bits(value(word)), loop word in VALUES -> signed(word))
-    check("f32_from_bits", loop word in F32_WORDS -> Float.from_f32(math.f32_from_bits(U32{word})), F32_WIDE_WANT)
-    check_exact("f32_to_bits(f32_from_bits)", loop word in F32_WORDS -> Int{math.f32_to_bits(math.f32_from_bits(U32{word}))}, F32_WORDS)
+    check("fma", [loop at in 0..<triples * triples * triples { math.fma(value(FMA_OPERANDS[at /% (triples * triples)]), value(FMA_OPERANDS[at /% triples % triples]), value(FMA_OPERANDS[at % triples])) }], FMA_WANT)
+    check("muladd", [loop at in 0..<triples * triples * triples { math.muladd(value(FMA_OPERANDS[at /% (triples * triples)]), value(FMA_OPERANDS[at /% triples % triples]), value(FMA_OPERANDS[at % triples])) }], FMA_WANT)
+    check_exact("class", [loop word in VALUES { class_of(value(word)) }], CLASS_WANT)
+    check_exact("is_finite", [loop word in VALUES { if math.is_finite(value(word)) { 0 } else { 1 } }], [loop class in CLASS_WANT { if class == 0 { 0 } else { 1 } }])
+    check_exact("to_bits(from_bits)", [loop word in VALUES { math.to_bits(value(word)) }], [loop word in VALUES { signed(word) }])
+    check("f32_from_bits", [loop word in F32_WORDS { Float.from_f32(math.f32_from_bits(U32{word})) }], F32_WIDE_WANT)
+    check_exact("f32_to_bits(f32_from_bits)", [loop word in F32_WORDS { Int{math.f32_to_bits(math.f32_from_bits(U32{word}))} }], F32_WORDS)
 }

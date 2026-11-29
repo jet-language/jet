@@ -38,7 +38,7 @@ sema_expr_check_list_type_static: fn(written: Type, method: String, method_span:
         span: Span{start: method_span.start, end: args[0].span.end}
         name: "__jet_filled_{method_span.start}"
         binding: Stmt.Val{binding: Binding{mutable: false, markers: [Marker]{}, reactive_upgrade: false, meta: None, name: name, name_span: method_span, sigil_span: None, pattern: None, ty: Val(element), ty_span: Val(method_span), init: args[0].expr.copy(), is_comptime: false, ct: None, uninit: false, arena_view: false, string_view: false}}
-        slots: loop _ in 0..<length -> Expr.Ident{name: name.copy(), span: method_span, id: AST_NODE_GENERATED}
+        slots: [loop _ in 0..<length { Expr.Ident{name: name.copy(), span: method_span, id: AST_NODE_GENERATED} }]
         filled: Expr.TypedLit{head: Val(written.copy()), body: TypedLitBody.Elements{elements: slots}, span: span, id: AST_NODE_GENERATED}
         return_type: check.scopes.return_type
         mark: sema_scope_mark(^check.scopes)
@@ -67,7 +67,7 @@ sema_expr_check_list_type_static: fn(written: Type, method: String, method_span:
 sema_expr_list_type_static_error: fn(written: Type, method: String, method_span: Span) -> Diagnostic Never! {
     shown: type_name(written)
     fixed: written == .FixedList(_, _)
-    why: if fixed -> "`{shown}` before `.` is a fixed-array type, whose one static is `filled`" else -> "`{shown}` before `.` is a list type, and a list type has no static methods; list statics belong to `List`"
+    why: if fixed { "`{shown}` before `.` is a fixed-array type, whose one static is `filled`" } else { "`{shown}` before `.` is a list type, and a list type has no static methods; list statics belong to `List`" }
     fix: if {
         fixed -> "write `{shown}.filled(value)` for a copy of one value in every slot, or the literal `{shown}{{…}}` for a fixed array of values"
         method == "filled" -> {
@@ -123,11 +123,11 @@ sema_expr_check_list_literal: fn(elements: [Expr], span: Span, expected: Type?, 
         // A fixed-length list keeps its literal: `[T]{…}` builds a growable one.
         ^fixed: false
         if expected == .Val(ty) {
-            if ty == .FixedList(_, _) -> fixed = true
+            if ty == .FixedList(_, _) { fixed = true }
         }
         ^edit: TextEdit?{None}
-        if !fixed -> edit = sema_expr_repeated_list_head_edit(elements, span, head, check)
-        if edit == .Val(rewrite) -> check.diagnostics.push(diagnostic_with_edit(lint, rewrite)) else {
+        if !fixed { edit = sema_expr_repeated_list_head_edit(elements, span, head, check) }
+        if edit == .Val(rewrite) { check.diagnostics.push(diagnostic_with_edit(lint, rewrite)) } else {
             check.diagnostics.push(lint)
         }
     }
@@ -142,25 +142,25 @@ sema_expr_repeated_list_head_edit: fn(elements: [Expr], span: Span, head: String
     graph: check.program.registration_graph
     caller: sema_scope_caller_index(check.environment.*, graph) ?? return None
     raw: graph.modules[caller].source_bytes
-    if span.start < 0 || span.end > raw.len() || span.end - span.start < 2 -> return None
-    if raw[span.start] != 91 || raw[span.end - 1] != 93 -> return None
+    if span.start < 0 || span.end > raw.len() || span.end - span.start < 2 { return None }
+    if raw[span.start] != 91 || raw[span.end - 1] != 93 { return None }
     width: head.bytes().len()
     ^out: "[{head}]{{"
     ^at: span.start + 1
     loop element in elements {
         from: expr_span(element).start
-        ^brace: if from > at -> from else -> at
-        loop brace < span.end && raw[brace] != 123 -> brace += 1
-        if brace >= span.end -> return None
+        ^brace: if from > at { from } else { at }
+        loop brace < span.end && raw[brace] != 123 { brace += 1 }
+        if brace >= span.end { return None }
         // The head ends at the last non-blank byte before the body's `{`.
         ^head_end: brace
         loop head_end > at && (raw[head_end - 1] == 32 || raw[head_end - 1] == 9 || raw[head_end - 1] == 10 || raw[head_end - 1] == 13) {
             head_end -= 1
         }
         head_start: head_end - width
-        if head_start < at -> return None
+        if head_start < at { return None }
         written: String.from_bytes(raw[head_start..<head_end]) !! return None
-        if written != head -> return None
+        if written != head { return None }
         if head_start > at {
             before: Int{raw[head_start - 1]}
             if (before >= 48 && before <= 57) || (before >= 65 && before <= 90) || (before >= 97 && before <= 122) || before == 95 || before == 46 {
@@ -180,11 +180,11 @@ sema_expr_repeated_list_head_edit: fn(elements: [Expr], span: Span, head: String
 // bodies, or `alias.Type{…}`). The head named in the message is the written
 // one.
 sema_expr_repeated_list_head: fn(elements: [Expr]) -> String? Never! {
-    if elements.len() < 2 -> return None
+    if elements.len() < 2 { return None }
     ^head: ""
     loop element in elements {
         written: sema_expr_struct_literal_head(element) ?? return None
-        if head == "" -> head = written else if head != written -> return None
+        if head == "" { head = written } else if head != written { return None }
     }
     Val(head)
 }
@@ -193,7 +193,7 @@ sema_expr_repeated_list_head: fn(elements: [Expr]) -> String? Never! {
 sema_expr_struct_literal_head: fn(element: Expr) -> String? Never! {
     if element == {
         .StructLit(type_name, type_args, import_ns, as_trait, _, inferred, _, _) -> {
-            if inferred || as_trait != None -> return None
+            if inferred || as_trait != None { return None }
             return Val(sema_expr_struct_head_text(type_name, type_args, import_ns))
         }
         .TypedLit(head, body, _, _) -> {
@@ -214,7 +214,7 @@ sema_expr_struct_literal_head: fn(element: Expr) -> String? Never! {
 }
 
 sema_expr_struct_head_text: fn(head_name: String, type_args: [Type], import_ns: String?) -> String Never! {
-    text: if import_ns == .Val(namespace) -> "{namespace}.{head_name}" else -> head_name.copy()
-    if type_args.len() == 0 -> return text
-    "{text}<{(loop arg in type_args -> type_name(arg)).join(", ")}>"
+    text: if import_ns == .Val(namespace) { "{namespace}.{head_name}" } else { head_name.copy() }
+    if type_args.len() == 0 { return text }
+    "{text}<{([loop arg in type_args { type_name(arg) }]).join(", ")}>"
 }

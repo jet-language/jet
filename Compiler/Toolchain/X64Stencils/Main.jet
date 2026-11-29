@@ -171,8 +171,8 @@ hex_byte: fn(b: U8) -> String Never! {
 }
 
 hole_width: fn(kind: Int) -> Int Never! {
-    if kind == HOLE_I32 || kind == HOLE_ZERO32 -> return 4
-    if kind == HOLE_I64 -> return 8
+    if kind == HOLE_I32 || kind == HOLE_ZERO32 { return 4 }
+    if kind == HOLE_I64 { return 8 }
     1
 }
 
@@ -180,14 +180,14 @@ add_stencil: fn(list: ^[StencilSpec], name: String, inline_always: Bool, params:
     // Sanity-check every hole fits inside bytes and does not overlap.
     n: bytes.len()
     ^used: [U8]{}
-    loop _ in 0..<n -> used.push(U8{0})
+    loop _ in 0..<n { used.push(U8{0}) }
     loop h in holes {
         w: hole_width(h.kind)
         if h.at < 0 || h.at + w > n {
             panic("stencil {name}: hole at {h.at} width {w} out of range {n}")
         }
         loop k in 0..<w {
-            if used[h.at + k] != 0 -> panic("stencil {name}: overlapping hole at {h.at + k}")
+            if used[h.at + k] != 0 { panic("stencil {name}: overlapping hole at {h.at + k}") }
             used[h.at + k] = U8{1}
         }
     }
@@ -1423,7 +1423,7 @@ add_extra_stencils: fn(s: ^[StencilSpec]) Never! {
         x64_movzx_r32_r8(^br, X64_RAX, X64_RAX)
         add_stencil(
             ^s,
-            if mt -> "o0_st_block_release_mt" else -> "o0_st_block_release_st",
+            if mt { "o0_st_block_release_mt" } else { "o0_st_block_release_st" },
             false,
             [String]{},
             br.bytes,
@@ -1439,18 +1439,18 @@ add_stack_grow_stencils: fn(s: ^[StencilSpec]) Never! {
     arg_regs: [Int]{X64_RDI, X64_RSI, X64_RDX, X64_RCX, X64_R8, X64_R9}
     // Save all 6 arg GPRs + 8 XMMs to [rbp - 8..192]
     ^sb: x64_code()
-    loop (i, reg) in arg_regs -> x64_store(^sb, X64_RBP, 0 - 8 * (i + 1), reg)
-    loop xmm in 0..<8 -> x64_float_store(^sb, false, X64_RBP, 0 - 64 - 16 * xmm, xmm)
+    loop (i, reg) in arg_regs { x64_store(^sb, X64_RBP, 0 - 8 * (i + 1), reg) }
+    loop xmm in 0..<8 { x64_float_store(^sb, false, X64_RBP, 0 - 64 - 16 * xmm, xmm) }
     add_stencil(^s, "o0_st_stack_save_rbp", false, [String]{}, sb.bytes, [StencilHole]{})
     // Restore all 6 arg GPRs + 8 XMMs from [rbp - 8..192]
     ^rb: x64_code()
-    loop (i, reg) in arg_regs -> x64_load(^rb, reg, X64_RBP, 0 - 8 * (i + 1))
-    loop xmm in 0..<8 -> x64_float_load(^rb, false, xmm, X64_RBP, 0 - 64 - 16 * xmm)
+    loop (i, reg) in arg_regs { x64_load(^rb, reg, X64_RBP, 0 - 8 * (i + 1)) }
+    loop xmm in 0..<8 { x64_float_load(^rb, false, xmm, X64_RBP, 0 - 64 - 16 * xmm) }
     add_stencil(^s, "o0_st_stack_restore_rbp", false, [String]{}, rb.bytes, [StencilHole]{})
     // Restore all 6 arg GPRs + 8 XMMs from [r11 - 8..192]
     ^rr11: x64_code()
-    loop (i, reg) in arg_regs -> x64_load(^rr11, reg, X64_R11, 0 - 8 * (i + 1))
-    loop xmm in 0..<8 -> x64_float_load(^rr11, false, xmm, X64_R11, 0 - 64 - 16 * xmm)
+    loop (i, reg) in arg_regs { x64_load(^rr11, reg, X64_R11, 0 - 8 * (i + 1)) }
+    loop xmm in 0..<8 { x64_float_load(^rr11, false, xmm, X64_R11, 0 - 64 - 16 * xmm) }
     add_stencil(^s, "o0_st_stack_restore_r11", false, [String]{}, rr11.bytes, [StencilHole]{})
 
     // Bridge header on new stack segment [rax - 8..-32]
@@ -1565,27 +1565,27 @@ render_stencil_source: fn() -> String Never! {
     loop sp in specs {
         n: sp.bytes.len()
         ^hole_idx: [Int]{}
-        loop _ in 0..<n -> hole_idx.push(-1)
+        loop _ in 0..<n { hole_idx.push(-1) }
         loop (hi, h) in sp.holes {
             w: hole_width(h.kind)
-            loop k in 0..<w -> hole_idx[h.at + k] = hi
+            loop k in 0..<w { hole_idx[h.at + k] = hi }
         }
         ^sig: "c: ^[U8], p: Int"
-        loop param in sp.params -> sig = "{sig}, {param}: Int"
-        prefix: if sp.inline_always -> "#Inline(Always) " else -> ""
+        loop param in sp.params { sig = "{sig}, {param}: Int" }
+        prefix: if sp.inline_always { "#Inline(Always) " } else { "" }
         out.push("{prefix}{sp.name}: fn({sig}) -> Int Never! {{")
         ^i: 0
         loop i < n {
             hi: hole_idx[i]
             if {
                 hi < 0 -> {
-                    pos_expr: if i == 0 -> "p" else -> "p + {i}"
+                    pos_expr: if i == 0 { "p" } else { "p + {i}" }
                     out.push("    c[{pos_expr}] = U8{{{hex_byte(sp.bytes[i])}}}")
                     i += 1
                 }
                 else -> {
                     h: sp.holes[hi]
-                    pos_expr: if i == 0 -> "p" else -> "p + {i}"
+                    pos_expr: if i == 0 { "p" } else { "p + {i}" }
                     if {
                         h.kind == HOLE_I8 -> {
                             out.push("    c[{pos_expr}] = U8{{{h.param} & 255}}")

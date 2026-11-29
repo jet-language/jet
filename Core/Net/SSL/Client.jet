@@ -84,14 +84,14 @@ ssl_cli_write_supported_groups_ext: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: 
     p += 6
     named_group_list: p
     group_list: ssltls.ssl_get_groups(ssl)
-    if group_list.len() == 0 -> return Err(.BadConfig)
+    if group_list.len() == 0 { return Err(.BadConfig) }
     loop group in group_list {
         ^propose_group: false
         if flags & SSL_WRITE_SUPPORTED_GROUPS_EXT_TLS1_3_FLAG != 0 {
             if ssltls.ssl_tls13_named_group_is_ecdhe(group) && ssltls.ssl_get_ecp_group_id_from_tls_id(group) != .Unknown {
                 propose_group = true
             }
-            if ssltls.ssl_tls13_named_group_is_ffdh(group) -> propose_group = true
+            if ssltls.ssl_tls13_named_group_is_ffdh(group) { propose_group = true }
         }
         if flags & SSL_WRITE_SUPPORTED_GROUPS_EXT_TLS1_2_FLAG != 0 && ssltls.ssl_tls12_named_group_is_ecdhe(group) && ssltls.ssl_get_ecp_group_id_from_tls_id(group) != .Unknown {
             propose_group = true
@@ -103,7 +103,7 @@ ssl_cli_write_supported_groups_ext: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: 
         }
     }
     named_group_list_len: p - named_group_list
-    if named_group_list_len == 0 -> return Err(.InternalError)
+    if named_group_list_len == 0 { return Err(.InternalError) }
     ssldefs.ssl_put_u16(^ssl.out_buf, buf, ssldefs.TLS_EXT_SUPPORTED_GROUPS)
     ssldefs.ssl_put_u16(^ssl.out_buf, buf + 2, named_group_list_len + 2)
     ssldefs.ssl_put_u16(^ssl.out_buf, buf + 4, named_group_list_len)
@@ -136,7 +136,7 @@ ssl_cli_write_client_hello_cipher_suites: fn(ssl: ^ssldefs.SSLContext, buf: Int,
         }
         if ciphersuite_info == {
             .Val(cs) -> {
-                if suites.ssl_ciphersuite_uses_ec(cs) -> tls12_uses_ec = true
+                if suites.ssl_ciphersuite_uses_ec(cs) { tls12_uses_ec = true }
             }
             None -> {}
         }
@@ -220,7 +220,7 @@ ssl_write_client_hello_body: fn<R: RNG>(ssl: ^ssldefs.SSLContext, buf: Int, end:
     if propose_tls13 && ssltls.ssl_conf_tls13_is_some_ephemeral_enabled(ssl) {
         groups_flags |= SSL_WRITE_SUPPORTED_GROUPS_EXT_TLS1_3_FLAG
     }
-    if propose_tls12 && tls12_uses_ec -> groups_flags |= SSL_WRITE_SUPPORTED_GROUPS_EXT_TLS1_2_FLAG
+    if propose_tls12 && tls12_uses_ec { groups_flags |= SSL_WRITE_SUPPORTED_GROUPS_EXT_TLS1_2_FLAG }
     if groups_flags != 0 {
         p += ssl_cli_write_supported_groups_ext(^ssl, p, end, groups_flags) !! return Err(err)
     }
@@ -237,7 +237,7 @@ ssl_write_client_hello_body: fn<R: RNG>(ssl: ^ssldefs.SSLContext, buf: Int, end:
         binders_len = psk_written.binders_len
     }
     extensions_len: p - p_extensions_len - 2
-    if extensions_len == 0 -> p = p_extensions_len else {
+    if extensions_len == 0 { p = p_extensions_len } else {
         ssldefs.ssl_put_u16(^ssl.out_buf, p_extensions_len, extensions_len)
     }
     Ok(SSLClientHelloWritten{len: p - buf, binders_len: binders_len})
@@ -252,7 +252,7 @@ ssl_cli_generate_random: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.S
         gmt_unix_time_len = 4
     }
     ^random: ssldefs.ssl_zeros(ssldefs.CLIENT_HELLO_RANDOM_LEN - gmt_unix_time_len)
-    if !rng.fill(^random) -> return Err(.RandomFailed)
+    if !rng.fill(^random) { return Err(.RandomFailed) }
     ssldefs.ssl_copy_into(^ssl.handshake.randbytes, gmt_unix_time_len, random, 0, random.len())
 }
 
@@ -266,10 +266,10 @@ ssl_cli_generate_random: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.S
 // hostname.
 ssl_prepare_client_hello: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError! {
     sn: ssl.session_negotiate
-    if sn < 0 -> return Err(.InternalError)
+    if sn < 0 { return Err(.InternalError) }
     if ssl.handshake.resume != 0 && ssl.spool[sn].tls_version == ssldefs.SSL_VERSION_TLS1_3 && ssl.spool[sn].ticket != None {
         age: ssldefs.ssl_ms_time() - ssl.spool[sn].ticket_reception_time
-        if age < 0 || age > ssl.spool[sn].ticket_lifetime * 1000 -> ssl.handshake.resume = 0
+        if age < 0 || age > ssl.spool[sn].ticket_lifetime * 1000 { ssl.handshake.resume = 0 }
     }
     if ssl.renego_status != ssldefs.SSL_INITIAL_HANDSHAKE {
         ssl.handshake.min_tls_version = ssl.tls_version
@@ -290,16 +290,16 @@ ssl_prepare_client_hello: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.
         if ssl.renego_status == ssldefs.SSL_INITIAL_HANDSHAKE {
             if ssl.spool[sn].ticket == {
                 .Val(t) -> {
-                    if t.len() != 0 -> session_id_len = 32
+                    if t.len() != 0 { session_id_len = 32 }
                 }
                 None -> {}
             }
         }
     }
-    if ssl.tls_version == ssldefs.SSL_VERSION_TLS1_3 -> session_id_len = 32
+    if ssl.tls_version == ssldefs.SSL_VERSION_TLS1_3 { session_id_len = 32 }
     if session_id_len != ssl.spool[sn].id.len() {
         ^id: ssldefs.ssl_zeros(session_id_len)
-        if session_id_len > 0 && !rng.fill(^id) -> return Err(.RandomFailed)
+        if session_id_len > 0 && !rng.fill(^id) { return Err(.RandomFailed) }
         ssl.spool[sn].id = id
     }
     context_hostname: ssltls.ssl_get_hostname_pointer(ssl)
@@ -311,7 +311,7 @@ ssl_prepare_client_hello: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.
             }
             None -> ssl.spool[sn].hostname != None
         }
-        if hostname_mismatch -> return Err(.BadInputData)
+        if hostname_mismatch { return Err(.BadInputData) }
         return
     }
     ssltls.ssl_session_set_hostname(^ssl.spool[sn], context_hostname) !! return Err(err)

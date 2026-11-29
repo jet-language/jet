@@ -32,13 +32,13 @@ priv COMMAND: 16
 // claims its key from the provider first, so a browser page
 // cancels the default action of bound keys only.
 #Builtin.Needs("UI.Shortcuts") register: fn(binding: UIShortcutBinding) -[IO]> UIShortcutBinding UIHostError! {
-    if !rt.capability(4) -> return Err(UIHostError.CapabilityUnavailable{capability: "Shortcuts"})
+    if !rt.capability(4) { return Err(UIHostError.CapabilityUnavailable{capability: "Shortcuts"}) }
     if binding.action.len() == 0 {
         return Err(UIHostError.InvalidRequest("shortcut action must not be empty"))
     }
     loop existing in SHORTCUTS.bindings {
-        if existing.shortcut != binding.shortcut -> skip
-        if existing.action == binding.action -> return Ok(existing.copy())
+        if existing.shortcut != binding.shortcut { skip }
+        if existing.action == binding.action { return Ok(existing.copy()) }
         return Err(UIHostError.ShortcutConflict{shortcut: binding.shortcut.copy(), existing_action: existing.action.copy()})
     }
     loop claim in key_claims(binding.shortcut) {
@@ -51,7 +51,7 @@ priv COMMAND: 16
 }
 
 #Builtin.Needs("UI.Shortcuts") dispatch: fn(shortcut: UIShortcut) -[IO]> UIShortcutDispatch UIHostError! {
-    if !rt.capability(4) -> return Err(UIHostError.CapabilityUnavailable{capability: "Shortcuts"})
+    if !rt.capability(4) { return Err(UIHostError.CapabilityUnavailable{capability: "Shortcuts"}) }
     Ok(dispatched(lookup(shortcut)))
 }
 
@@ -61,9 +61,9 @@ priv COMMAND: 16
 // exactly one of Control and Meta also matches a command binding. An empty
 // record is the provider's mark that its queue overflowed and dropped events.
 #Builtin.Needs("UI.Shortcuts") poll: fn() -[IO]> UIShortcutDispatch? UIHostError! {
-    if !rt.capability(4) -> return Err(UIHostError.CapabilityUnavailable{capability: "Shortcuts"})
+    if !rt.capability(4) { return Err(UIHostError.CapabilityUnavailable{capability: "Shortcuts"}) }
     raw: rt.event_pop(2) ?? return Ok(None)
-    if raw.len() == 0 -> return Err(UIHostError.QueueFull{service: "Shortcuts"})
+    if raw.len() == 0 { return Err(UIHostError.QueueFull{service: "Shortcuts"}) }
     fields: core.ui.host.provider_record_fields(raw) ?? return Err(shortcut_failure("a key event is not a provider record"))
     if fields.len() != 3 {
         return Err(shortcut_failure("a key event has 3 fields, not {fields.len()}"))
@@ -73,11 +73,11 @@ priv COMMAND: 16
         return Err(shortcut_failure("key modifiers `{fields[2]}` are outside the Control, Alt, Shift and Meta bits"))
     }
     pressed: core.ui.host.shortcut(fields[1], UIShortcutModifiers{bits: mask})!
-    if lookup(pressed) == .Val(exact) -> return Ok(Val(UIShortcutDispatch.Dispatched(exact)))
+    if lookup(pressed) == .Val(exact) { return Ok(Val(UIShortcutDispatch.Dispatched(exact))) }
     control: mask & 1 != 0
     meta: mask & 8 != 0
-    if control == meta -> return Ok(Val(UIShortcutDispatch.Unhandled))
-    command: mask - (if control -> 1 else -> 8) + COMMAND
+    if control == meta { return Ok(Val(UIShortcutDispatch.Unhandled)) }
+    command: mask - (if control { 1 } else { 8 }) + COMMAND
     Ok(Val(dispatched(lookup(UIShortcut{key: pressed.key.copy(), modifiers: UIShortcutModifiers{bits: command}}))))
 }
 
@@ -85,13 +85,13 @@ priv COMMAND: 16
 priv internal: module {
     lookup: fn(shortcut: UIShortcut) -> UIShortcutBinding? Never! {
         loop existing in SHORTCUTS.bindings {
-            if existing.shortcut == shortcut -> return Val(existing.copy())
+            if existing.shortcut == shortcut { return Val(existing.copy()) }
         }
         None
     }
 
     dispatched: fn(found: UIShortcutBinding?) -> UIShortcutDispatch Never! {
-        if found == .Val(binding) -> return UIShortcutDispatch.Dispatched(binding)
+        if found == .Val(binding) { return UIShortcutDispatch.Dispatched(binding) }
         UIShortcutDispatch.Unhandled
     }
 
@@ -101,9 +101,9 @@ priv internal: module {
     key_claims: fn(shortcut: UIShortcut) -> [String] Never! {
         bits: shortcut.modifiers.bits
         base: bits & 15
-        if bits & COMMAND == 0 -> return [String]{"{base}:{shortcut.key}"}
-        control: if base & 1 == 0 -> base + 1 else -> base
-        meta: if base & 8 == 0 -> base + 8 else -> base
+        if bits & COMMAND == 0 { return [String]{"{base}:{shortcut.key}"} }
+        control: if base & 1 == 0 { base + 1 } else { base }
+        meta: if base & 8 == 0 { base + 8 } else { base }
         [String]{"{control}:{shortcut.key}", "{meta}:{shortcut.key}"}
     }
 

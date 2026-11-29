@@ -20,12 +20,12 @@ sema_gate_ledger_collect: fn(modules: [SemaGateModule], names: NameLedger, gates
         ^discharged: true
         ^operations: [GateOperation]{}
         loop operation in gate.operations {
-            if !operation.discharged -> discharged = false
+            if !operation.discharged { discharged = false }
             operations.push(GateOperation{kind: operation.kind, span: operation.span, required: operation.required, asserted: operation.asserted, discharged: operation.discharged})
         }
         ^provenance: gate.provenance
         provenance.push("{gate.source}:{gate.span.start}..{gate.span.end}")
-        gate_ledger_push(^ledger, GateEntry{kind: GateKind.Unsafe, domain: "security", scope: "source", source: gate.source, span: Val(gate.span), subject: "#Unsafe", reason: gate.reason, status: Val(if discharged -> "discharged" else -> "missing"), detail: "mode={gate.mode}", provenance: provenance, operations: operations.move()})
+        gate_ledger_push(^ledger, GateEntry{kind: GateKind.Unsafe, domain: "security", scope: "source", source: gate.source, span: Val(gate.span), subject: "#Unsafe", reason: gate.reason, status: Val(if discharged { "discharged" } else { "missing" }), detail: "mode={gate.mode}", provenance: provenance, operations: operations.move()})
     }
     loop entry in inspection.diagnostics {
         ledger.diagnostic_rows.push(GateDiagnostic{source: entry.source, diagnostic: entry.diagnostic})
@@ -41,23 +41,23 @@ sema_gate_ledger_collect: fn(modules: [SemaGateModule], names: NameLedger, gates
         sema_gate_statements(row.source, row.program.tables, row.program.script_body, ^ledger, context)
         sema_gate_items(row.source, row.program.tables, row.program.items, ^ledger, context)
         loop application in row.program.rule_facts {
-            if application.marker.name != MARKER_ALLOW -> skip
+            if application.marker.name != MARKER_ALLOW { skip }
             reason_expr: sema_gate_marker_expr(application.marker, 1)
-            reason: if sema_gate_literal_text(reason_expr) == .Val(literal) -> Val(literal) else -> reason_expr.map(fn(expression) { sema_gate_expression_text(expression) })
-            detail: if sema_gate_marker_expr(application.marker, 0) == .Val(value) -> sema_gate_expression_text(value) else -> "None"
-            scope: if application.site == .Val(site) -> sema_gate_rule_site_name(site) else -> "source"
-            gate_ledger_push(^ledger, gate_source_entry(GateKind.LintAllow, "lint", scope, row.source, application.marker.span, "#Allow", reason, detail, if reason_expr != None -> "recorded" else -> "missing"))
+            reason: if sema_gate_literal_text(reason_expr) == .Val(literal) { Val(literal) } else { reason_expr.map(fn(expression) { sema_gate_expression_text(expression) }) }
+            detail: if sema_gate_marker_expr(application.marker, 0) == .Val(value) { sema_gate_expression_text(value) } else { "None" }
+            scope: if application.site == .Val(site) { sema_gate_rule_site_name(site) } else { "source" }
+            gate_ledger_push(^ledger, gate_source_entry(GateKind.LintAllow, "lint", scope, row.source, application.marker.span, "#Allow", reason, detail, if reason_expr != None { "recorded" } else { "missing" }))
         }
     }
     loop fact in names.facts.structure_facts {
-        if name_find(owned, fact.source) == None -> skip
+        if name_find(owned, fact.source) == None { skip }
         sema_gate_push_structure(^ledger, fact)
     }
     // copy: the ledger owns its entries, while `external` is the caller's read-only gate list,
     // which it keeps for the next module's ledger.
-    loop entry in external -> gate_ledger_push(^ledger, entry.copy())
-    if gates.build_flag -> sema_gate_invocation(^ledger, GateKind.BuildFlag, "build")
-    if gates.session_flag -> sema_gate_invocation(^ledger, GateKind.SessionFlag, "session")
+    loop entry in external { gate_ledger_push(^ledger, entry.copy()) }
+    if gates.build_flag { sema_gate_invocation(^ledger, GateKind.BuildFlag, "build") }
+    if gates.session_flag { sema_gate_invocation(^ledger, GateKind.SessionFlag, "session") }
     gate_ledger_sort(^ledger)
     ledger
 }
@@ -67,7 +67,7 @@ sema_gate_invocation: fn(ledger: ^GateLedger, kind: GateKind, scope: String) Nev
 }
 
 sema_gate_append_structure: fn(ledger: ^GateLedger, names: NameLedger) Never! {
-    loop fact in names.facts.structure_facts -> sema_gate_push_structure(^ledger, fact)
+    loop fact in names.facts.structure_facts { sema_gate_push_structure(^ledger, fact) }
 }
 
 sema_gate_push_structure: fn(ledger: ^GateLedger, fact: StructureFact) Never! {
@@ -96,7 +96,7 @@ sema_gate_dsl_string_names: fn(programs: [Program]) -> NameTable Never! {
         sema_gate_dsl_string_items(program.items, ^distinct, ^implementations)
         loop id in 1..<name_count(distinct) {
             name: name_text(distinct, Name{id: U32{id}})
-            if name_find(implementations, name) != None -> ^_: name_intern(^names, name)
+            if name_find(implementations, name) != None { ^_: name_intern(^names, name) }
         }
     }
     names
@@ -106,7 +106,7 @@ sema_gate_dsl_string_items: fn(items: [Item], distinct: ^NameTable, implementati
     loop item in items {
         if item == {
             .Distinct(definition) -> {
-                if definition.base == Type.String -> ^_: name_intern(^distinct, definition.name)
+                if definition.base == Type.String { ^_: name_intern(^distinct, definition.name) }
                 loop derived in definition.derives {
                     if derived.name == "DSL" {
                         ^_: name_intern(^implementations, definition.name)
@@ -147,7 +147,7 @@ sema_gate_items: fn(source: String, tables: ASTTables, items: [Item], ledger: ^G
                         sema_gate_function(source, tables, function, ^ledger, context)
                     }
                 }
-                if definition.state == .Val(state) -> sema_gate_state_moves(source, state, ^ledger)
+                if definition.state == .Val(state) { sema_gate_state_moves(source, state, ^ledger) }
                 sema_gate_statements(source, tables, definition.validate_block, ^ledger, context)
                 loop field in definition.fields {
                     if field.computed == .Val(expression) {
@@ -159,7 +159,7 @@ sema_gate_items: fn(source: String, tables: ASTTables, items: [Item], ledger: ^G
                 }
             }
             .Enum(definition) -> {
-                if definition.state == .Val(state) -> sema_gate_state_moves(source, state, ^ledger)
+                if definition.state == .Val(state) { sema_gate_state_moves(source, state, ^ledger) }
                 loop function in definition.methods {
                     sema_gate_function(source, tables, function, ^ledger, context)
                 }
@@ -176,7 +176,7 @@ sema_gate_items: fn(source: String, tables: ASTTables, items: [Item], ledger: ^G
             }
             .Test(test) -> { sema_gate_statements(source, tables, test.body, ^ledger, context) }
             .CodeModule(row) -> {
-                if row.body == .Val(body) -> sema_gate_items(source, tables, body, ^ledger, context)
+                if row.body == .Val(body) { sema_gate_items(source, tables, body, ^ledger, context) }
             }
             .GenericModule(row) -> { sema_gate_items(source, tables, row.body, ^ledger, context) }
             .Module(row) -> {
@@ -321,11 +321,11 @@ sema_gate_expression_value: fn(source: String, expression: Expr, ledger: ^GateLe
                     gate_ledger_push(^ledger, gate_source_entry(GateKind.PrecisionDemotion, "knowledge", "expression", source, span, method, None, "unit conversion rounded with an explicit mode", "recorded"))
                 }
                 method == "drop" -> {
-                    reason: if args.len() > 0 -> sema_gate_literal_text(Val(args[0].expr)) else -> None
+                    reason: if args.len() > 0 { sema_gate_literal_text(Val(args[0].expr)) } else { None }
                     gate_ledger_push(^ledger, gate_source_entry(GateKind.DutyDrop, "duty", "expression", source, span, ".drop", reason, "result duty explicitly discharged", "discharged"))
                 }
                 method == "raw" && sema_gate_checked_receiver(receiver, context.dsl_string_types) -> {
-                    explicit_reason: if args.len() >= 2 -> sema_gate_literal_text(Val(args[1].expr)) else -> None
+                    explicit_reason: if args.len() >= 2 { sema_gate_literal_text(Val(args[1].expr)) } else { None }
                     gate_ledger_push(^ledger, sema_gate_checked_raw(source, span, explicit_reason, context))
                 }
                 method == "detach" -> {
@@ -356,12 +356,12 @@ sema_gate_checked_receiver: fn(receiver: Expr, names: NameTable) -> Bool Never! 
     if receiver == {
         .Ident(name, _, _) -> { candidate = Val(name) }
         .Field(base, name, _, _) -> {
-            if base == .Ident(_, _, _) -> candidate = Val(name)
+            if base == .Ident(_, _, _) { candidate = Val(name) }
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
     }
     name: candidate ?? return false
-    if name_find(names, name) != None -> return true
+    if name_find(names, name) != None { return true }
     parts: name.split(".").to_list()
     name_find(names, parts[parts.len() - 1]) != None
 }
@@ -369,7 +369,7 @@ sema_gate_checked_receiver: fn(receiver: Expr, names: NameTable) -> Bool Never! 
 sema_gate_checked_raw: fn(source: String, span: Span, explicit_reason: String?, context: SemaGateContext) -> GateEntry Never! {
     ^enclosing: UnsafeGateInspection?{None}
     loop gate in context.unsafe_gates {
-        if gate.source != source || gate.span.start > span.start || span.end > gate.span.end -> skip
+        if gate.source != source || gate.span.start > span.start || span.end > gate.span.end { skip }
         if enclosing == .Val(previous) {
             width: gate.span.end - gate.span.start
             previous_width: previous.span.end - previous.span.start
@@ -379,9 +379,9 @@ sema_gate_checked_raw: fn(source: String, span: Span, explicit_reason: String?, 
         }
         enclosing = Val(gate)
     }
-    enclosing_reason: if enclosing == .Val(enclosing_gate) -> enclosing_gate.reason else -> String?{None}
-    reason: if explicit_reason == .Val(text) -> Val(text) else -> enclosing_reason
-    ^entry: gate_source_entry(GateKind.Unsafe, "security", "expression", source, span, "Type.raw", reason, "checked text raw construction requires an audited unsafe region", if reason != None -> "recorded" else -> "missing")
+    enclosing_reason: if enclosing == .Val(enclosing_gate) { enclosing_gate.reason } else { String?{None} }
+    reason: if explicit_reason == .Val(text) { Val(text) } else { enclosing_reason }
+    ^entry: gate_source_entry(GateKind.Unsafe, "security", "expression", source, span, "Type.raw", reason, "checked text raw construction requires an audited unsafe region", if reason != None { "recorded" } else { "missing" })
     if enclosing == .Val(gate) {
         entry.provenance.push("unsafe gate {gate.source}:{gate.span.start}..{gate.span.end}")
     }
@@ -394,14 +394,14 @@ sema_gate_rounded_conversion: fn(method: String, args: [CallArg]) -> Bool Never!
     }
     loop argument in args {
         if argument.label == .Val(label) {
-            if label.name == "digits" -> return true
+            if label.name == "digits" { return true }
         }
     }
     false
 }
 
 sema_gate_marker_expr: fn(marker: Marker, position: Int) -> Expr? Never! {
-    if position >= marker.args.len() -> return None
+    if position >= marker.args.len() { return None }
     if marker.args[position] == {
         // copy: `value` is a payload of read parameter `marker`, which keeps the original; the Val carrier owns this one
         .Expr(value) -> Val(value.copy())
@@ -411,7 +411,7 @@ sema_gate_marker_expr: fn(marker: Marker, position: Int) -> Expr? Never! {
 
 sema_gate_literal_text: fn(expression: Expr?) -> String? Never! {
     value: expression ?? return None
-    parts: (if value == .Str(str_parts, _, _) -> Val(str_parts) else -> [StrPart]?{None}) ?? return None
+    parts: (if value == .Str(str_parts, _, _) { Val(str_parts) } else { [StrPart]?{None} }) ?? return None
     ^text: ""
     loop part in parts {
         if part == {
@@ -462,10 +462,10 @@ sema_gate_statement_gates: fn(source: String, body: [Stmt], ledger: ^GateLedger)
                 sema_gate_structure_name(source, binding.name, binding.name_span, ^ledger)
             }
             .Impure(reason, _, _, span) -> {
-                gate_ledger_push(^ledger, gate_source_entry(GateKind.Impure, "security", "block", source, span, "#Impure", reason, "ambient comptime effect gate", if reason != None -> "recorded" else -> "missing"))
+                gate_ledger_push(^ledger, gate_source_entry(GateKind.Impure, "security", "block", source, span, "#Impure", reason, "ambient comptime effect gate", if reason != None { "recorded" } else { "missing" }))
             }
             .AuthorityScope(caps, _, _, _, span) -> {
-                effects: loop cap in caps -> cap.name
+                effects: [loop cap in caps { cap.name }]
                 gate_ledger_push(^ledger, gate_source_entry(GateKind.DependencyGrant, "security", "block", source, span, "#FX", None, "effects: {effects.join(",")}", "recorded"))
             }
             .AssumeDet(reason, _, _, span) -> {
@@ -490,7 +490,7 @@ sema_gate_policy_diagnostics: fn(ledger: GateLedger, modules: [SemaGateModule], 
     ^result: [GateDiagnostic]{}
     loop entry in ledger.rows {
         key: gate_kind_policy_key(entry.kind)
-        if key == PolicyKey.Unsafe -> skip
+        if key == PolicyKey.Unsafe { skip }
         ^selected: entry_module
         loop (index, row) in modules {
             if row.source == entry.source {
@@ -498,12 +498,12 @@ sema_gate_policy_diagnostics: fn(ledger: GateLedger, modules: [SemaGateModule], 
                 break
             }
         }
-        if selected < 0 || selected >= modules.len() -> skip
+        if selected < 0 || selected >= modules.len() { skip }
         row: modules[selected]
         ^declarations: row.declarations
-        loop declaration in row.program.policy_declarations -> declarations.push(declaration.copy())
+        loop declaration in row.program.policy_declarations { declarations.push(declaration.copy()) }
         policy: policy_gate_forbidding(key, declarations) ?? skip
-        site: if entry.span == .Val(span) -> "{entry.source}:{span.start}..{span.end}" else -> "{entry.source} ({entry.subject})"
+        site: if entry.span == .Val(span) { "{entry.source}:{span.start}..{span.end}" } else { "{entry.source} ({entry.subject})" }
         result.push(GateDiagnostic{source: row.source, diagnostic: sema_gate_denied(key, site, entry.span, policy.source)})
     }
     result
@@ -517,7 +517,7 @@ sema_gate_source_policy_diagnostics: fn(modules: [SemaGateModule]) -> [GateDiagn
     context: Shared{SemaGateContext{dsl_string_types: name_table_sized(2), unsafe_gates: [UnsafeGateInspection]{}}}
     ^ledger: GateLedger{}
     loop row in modules {
-        if !sema_gate_module_forbids(row) -> skip
+        if !sema_gate_module_forbids(row) { skip }
         sema_gate_statements(row.source, row.program.tables, row.program.script_body, ^ledger, context)
         sema_gate_items(row.source, row.program.tables, row.program.items, ^ledger, context)
     }
@@ -533,22 +533,22 @@ sema_gate_host_reads: fn(source: String, program: Program) -> [GateEntry] Never!
     sema_gate_items(source, program.tables, program.items, ^ledger, context)
     ^reads: [GateEntry]{}
     loop entry in ledger.rows.move() {
-        if entry.kind == GateKind.HostFacts -> reads.push(entry)
+        if entry.kind == GateKind.HostFacts { reads.push(entry) }
     }
     reads.sort_by(fn(left, right) { sema_gate_start(left) <=> sema_gate_start(right) })
     reads
 }
 
 sema_gate_start: fn(entry: GateEntry) -> Int Never! {
-    if entry.span == .Val(span) -> span.start else -> 0
+    if entry.span == .Val(span) { span.start } else { 0 }
 }
 
 sema_gate_module_forbids: fn(row: SemaGateModule) -> Bool Never! {
     loop declaration in row.declarations {
-        if declaration.value == PolicyValue.Forbid -> return true
+        if declaration.value == PolicyValue.Forbid { return true }
     }
     loop declaration in row.program.policy_declarations {
-        if declaration.value == PolicyValue.Forbid -> return true
+        if declaration.value == PolicyValue.Forbid { return true }
     }
     false
 }

@@ -5,8 +5,8 @@ compiler_fs_error: fn(kind: I64, operation: I64, path: I64, code: I64, cause: I6
     value: jet_rt_alloc(I64{56}, I64{8})
     rt_text_store(value, kind)
     rt_text_store(wrapping(value + I64{8}), operation)
-    rt_text_store(wrapping(value + I64{16}), if (path == I64{0}) -> I64{0} else -> jet_rt_string_clone(path))
-    rt_text_store(wrapping(value + I64{24}), if (code == I64{0}) -> I64{0} else -> I64{1})
+    rt_text_store(wrapping(value + I64{16}), if (path == I64{0}) { I64{0} } else { jet_rt_string_clone(path) })
+    rt_text_store(wrapping(value + I64{24}), if (code == I64{0}) { I64{0} } else { I64{1} })
     rt_text_store(wrapping(value + I64{32}), code)
     rt_text_store(wrapping(value + I64{40}), cause)
     rt_text_store(wrapping(value + I64{48}), I64{0})
@@ -69,7 +69,7 @@ compiler_fs_admit: fn(path: I64, operation: I64, follow: Bool, error: I64) -> Bo
 }
 
 compiler_fs_fault: fn(path: I64, error: I64) -> Bool {
-    if !jet_fault_should_fail(rt_static_text("FS.Read")) -> return false
+    if !jet_fault_should_fail(rt_static_text("FS.Read")) { return false }
     ^_: host_io_other_take(HOST_IO_OP_READ, jet_rt_string_clone(path), jet_rt_string_clone(rt_static_text("fault injected: FS.Read")), error)
     true
 }
@@ -142,7 +142,7 @@ compiler_fs_bytes_take: fn(bytes: I64, capacity: I64, length: I64, output: I64, 
 // `cells` gets its address, then its capacity, then its byte count. 1, or 0
 // with the IOError written through `error` and nothing to free.
 compiler_fs_read_whole: fn(path: I64, align: I64, cells: I64, error: I64) -> I64 {
-    if !compiler_fs_path(path, HOST_IO_OP_READ, error) -> return I64{0}
+    if !compiler_fs_path(path, HOST_IO_OP_READ, error) { return I64{0} }
     began: perf_samples_io_start()
     name: fd_c_fs_path(path)
     fd: host_call(I64{2}, name, I64{524288}, I64{0})
@@ -198,7 +198,7 @@ compiler_fs_read_whole: fn(path: I64, align: I64, cells: I64, error: I64) -> I64
     }
     ^_: host_call(I64{3}, fd, I64{0}, I64{0})
     fd_c_fs_path_drop(name)
-    perf_samples_io(began, PERF_SAMPLES_IO_READ, if (failure < I64{0}) -> failure else -> used, PERF_SAMPLES_TARGET_PATH, rt_text_data(path), rt_text_len(path))
+    perf_samples_io(began, PERF_SAMPLES_IO_READ, if (failure < I64{0}) { failure } else { used }, PERF_SAMPLES_TARGET_PATH, rt_text_data(path), rt_text_len(path))
     if (failure < I64{0}) {
         jet_rt_free(bytes, capacity, align)
         return compiler_fs_errno(HOST_IO_OP_READ, path, -failure, error)
@@ -222,7 +222,7 @@ compiler_fs_read_whole: fn(path: I64, align: I64, cells: I64, error: I64) -> I64
 // Opens `path` with `flags` (mode 0666 before the umask) and writes all of
 // `data`; 1, or 0 with the IOError written through `error`.
 compiler_fs_write_open: fn(path: I64, data_value: I64, length: I64, error: I64, flags: I64) -> I64 {
-    if !compiler_fs_path(path, HOST_IO_OP_WRITE, error) -> return I64{0}
+    if !compiler_fs_path(path, HOST_IO_OP_WRITE, error) { return I64{0} }
     began: perf_samples_io_start()
     name: fd_c_fs_path(path)
     fd: host_call(I64{2}, name, flags, I64{438})
@@ -232,22 +232,22 @@ compiler_fs_write_open: fn(path: I64, data_value: I64, length: I64, error: I64, 
         return compiler_fs_errno(HOST_IO_OP_WRITE, path, -fd, error)
     }
     temporary: RT_HOST_U8_STRIDE != I64{1} && length != I64{0}
-    packed: if temporary -> jet_rt_alloc(length, I64{8}) else -> data_value
-    if temporary -> net_copy_packed(data_value, length, packed)
+    packed: if temporary { jet_rt_alloc(length, I64{8}) } else { data_value }
+    if temporary { net_copy_packed(data_value, length, packed) }
     ^at: I64{0}
     ^failure: I64{0}
     loop at < length {
         count: host_call(I64{1}, fd, packed + at, length - at)
         if (count == I64{-4}) { skip }
         if (count <= I64{0}) {
-            failure = if (count == I64{0}) -> HOST_WRITE_ZERO else -> count
+            failure = if (count == I64{0}) { HOST_WRITE_ZERO } else { count }
             break
         }
         at += count
     }
-    if temporary -> jet_rt_free(packed, length, I64{8})
+    if temporary { jet_rt_free(packed, length, I64{8}) }
     ^_: host_call(I64{3}, fd, I64{0}, I64{0})
-    perf_samples_io(began, PERF_SAMPLES_IO_WRITE, if (failure < I64{0} && failure != HOST_WRITE_ZERO) -> failure else -> at, PERF_SAMPLES_TARGET_PATH, rt_text_data(path), rt_text_len(path))
+    perf_samples_io(began, PERF_SAMPLES_IO_WRITE, if (failure < I64{0} && failure != HOST_WRITE_ZERO) { failure } else { at }, PERF_SAMPLES_TARGET_PATH, rt_text_data(path), rt_text_len(path))
     if (failure == HOST_WRITE_ZERO) {
         return host_io_other_take(HOST_IO_OP_WRITE, jet_rt_string_clone(path), host_write_zero_text(), error)
     }
@@ -279,7 +279,7 @@ compiler_fs_mkdir_prefix: fn(name: I64, at: I64, scratch: I64) -> I64 {
 // already there takes its parent's directory lock, so creating every prefix from the root
 // would contend with every other creator under the same ancestors.
 #Export(c) jet_files_create_dirs_os: fn(path: I64, error: I64) -> I64 {
-    if !compiler_fs_path(path, HOST_IO_OP_WRITE, error) -> return I64{0}
+    if !compiler_fs_path(path, HOST_IO_OP_WRITE, error) { return I64{0} }
     length: rt_text_len(path)
     if (length == I64{0}) { return I64{1} }
     name: fd_c_fs_path(path)
@@ -304,7 +304,7 @@ compiler_fs_mkdir_prefix: fn(name: I64, at: I64, scratch: I64) -> I64 {
         }
         loop result >= (I64{0}) && at < name_len {
             at += I64{1}
-            loop at < name_len && rt_text_byte(wrapping(name + at)) != (I64{47}) -> at += I64{1}
+            loop at < name_len && rt_text_byte(wrapping(name + at)) != (I64{47}) { at += I64{1} }
             result = compiler_fs_mkdir_prefix(name, at, scratch)
         }
     }
@@ -315,7 +315,7 @@ compiler_fs_mkdir_prefix: fn(name: I64, at: I64, scratch: I64) -> I64 {
 }
 
 #Export(c) jet_files_read_link_os: fn(path: I64, output: I64, error: I64) -> I64 {
-    if !compiler_fs_link_path(path, HOST_IO_OP_READ, error) -> return I64{0}
+    if !compiler_fs_link_path(path, HOST_IO_OP_READ, error) { return I64{0} }
     scratch: jet_rt_alloc(I64{32}, I64{8})
     ^capacity: I64{256}
     loop {
@@ -341,8 +341,8 @@ compiler_fs_mkdir_prefix: fn(name: I64, at: I64, scratch: I64) -> I64 {
 // JetFileReader's sole descriptor owner is the shared FD72 carrier. No second
 // buffered reader or descriptor registry survives the nonblocking open.
 #Export(c) jet_std_files_open_reader_nonblocking: fn(path: I64, output: I64, error: I64) -> I64 {
-    if compiler_fs_fault(path, error) -> return I64{0}
-    if !compiler_fs_path(path, HOST_IO_OP_READ, error) -> return I64{0}
+    if compiler_fs_fault(path, error) { return I64{0} }
+    if !compiler_fs_path(path, HOST_IO_OP_READ, error) { return I64{0} }
     name: fd_c_fs_path(path)
     fd: host_call(I64{2}, name, I64{526336}, I64{0})
     fd_c_fs_path_drop(name)
@@ -361,11 +361,11 @@ compiler_fs_mkdir_prefix: fn(name: I64, at: I64, scratch: I64) -> I64 {
 
 #Export(c) jet_std_file_reader_read: fn(reader: I64, maximum: I64, output: I64, len: I64, error: I64) -> I64 {
     path: fd_word(reader, I64{24})
-    if compiler_fs_fault(path, error) -> return I64{0}
+    if compiler_fs_fault(path, error) { return I64{0} }
     ^limit: I64{16777216}
     if (jet_int_compare(maximum, limit) < I64{0}) {
         if (jet_int_compare(maximum, I64{0}) <= I64{0}) {
-            count: if int_fits(maximum, U64{9223372036854775808}) -> jet_int_owned_to_i64(maximum) else -> I64{-9223372036854775808}
+            count: if int_fits(maximum, U64{9223372036854775808}) { jet_int_owned_to_i64(maximum) } else { I64{-9223372036854775808} }
             cause: jet_rt_string_builder_new()
             jet_rt_string_builder_push(cause, rt_static_text("read needs a positive byte count, got "))
             rt_text_push_number(cause, count)
@@ -401,9 +401,9 @@ compiler_fs_mkdir_prefix: fn(name: I64, at: I64, scratch: I64) -> I64 {
 // (RouteAEncoding.jet), so the codecs' generic readers meet it here.
 #Export(c) jet_std_file_reader_read_into: fn(reader: I64, header: I64, maximum: I64, output: I64, error: I64) -> I64 {
     path: fd_word(reader, I64{24})
-    if compiler_fs_fault(path, error) -> return I64{0}
+    if compiler_fs_fault(path, error) { return I64{0} }
     if (jet_int_compare(maximum, I64{0}) <= I64{0}) {
-        count: if int_fits(maximum, U64{9223372036854775808}) -> jet_int_owned_to_i64(maximum) else -> I64{-9223372036854775808}
+        count: if int_fits(maximum, U64{9223372036854775808}) { jet_int_owned_to_i64(maximum) } else { I64{-9223372036854775808} }
         cause: jet_rt_string_builder_new()
         jet_rt_string_builder_push(cause, rt_static_text("read_into needs a positive byte count, got "))
         rt_text_push_number(cause, count)
@@ -445,9 +445,9 @@ compiler_fs_mkdir_prefix: fn(name: I64, at: I64, scratch: I64) -> I64 {
 // next read, read_line or lines starts at `position`.
 #Export(c) jet_std_file_reader_seek: fn(reader: I64, position: I64, error: I64) -> I64 {
     path: fd_word(reader, I64{24})
-    if compiler_fs_fault(path, error) -> return I64{0}
+    if compiler_fs_fault(path, error) { return I64{0} }
     if (jet_int_compare(position, I64{0}) < I64{0}) {
-        offset: if int_fits(position, U64{9223372036854775808}) -> jet_int_owned_to_i64(position) else -> I64{-9223372036854775808}
+        offset: if int_fits(position, U64{9223372036854775808}) { jet_int_owned_to_i64(position) } else { I64{-9223372036854775808} }
         cause: jet_rt_string_builder_new()
         jet_rt_string_builder_push(cause, rt_static_text("seek needs a non-negative byte position, got "))
         rt_text_push_number(cause, offset)
@@ -470,8 +470,8 @@ compiler_fs_mkdir_prefix: fn(name: I64, at: I64, scratch: I64) -> I64 {
 }
 
 compiler_fs_time_ns: fn(seconds: I64, nanos: I64) -> I64 {
-    scaled: if (seconds > I64{9223372036}) -> I64{9223372036854775807} else if (seconds < I64{-9223372036}) -> I64{-9223372036854775808} else -> seconds * I64{1000000000}
-    if (scaled > I64{9223372036854775807} - nanos) -> I64{9223372036854775807} else -> scaled + nanos
+    scaled: if (seconds > I64{9223372036}) { I64{9223372036854775807} } else if (seconds < I64{-9223372036}) { I64{-9223372036854775808} } else { seconds * I64{1000000000} }
+    if (scaled > I64{9223372036854775807} - nanos) { I64{9223372036854775807} } else { scaled + nanos }
 }
 
 // jet_fs_stat_row from StatFacts128 and BirthTime24: kind, size, mode,
@@ -494,18 +494,18 @@ compiler_fs_stat_row: fn(facts: I64, birth: I64, output: I64, len: I64) {
     rt_text_store(row, kind)
     rt_text_store(wrapping(row + I64{8}), rt_text_word(wrapping(facts + I64{56})))
     rt_text_store(wrapping(row + I64{16}), mode & I64{4095})
-    rt_text_store(wrapping(row + I64{24}), if ((mode & I64{146}) == I64{0}) -> I64{1} else -> I64{0})
+    rt_text_store(wrapping(row + I64{24}), if ((mode & I64{146}) == I64{0}) { I64{1} } else { I64{0} })
     rt_text_store(wrapping(row + I64{32}), rt_text_word(facts))
     rt_text_store(wrapping(row + I64{40}), rt_text_word(wrapping(facts + I64{8})))
     rt_text_store(wrapping(row + I64{48}), rt_text_word(wrapping(facts + I64{24})))
     rt_text_store(wrapping(row + I64{56}), rt_text_word(wrapping(facts + I64{32})))
     blocks: rt_text_word(wrapping(facts + I64{112}))
-    rt_text_store(wrapping(row + I64{64}), if (blocks > I64{18014398509481983}) -> I64{9223372036854775807} else if (blocks < I64{-18014398509481984}) -> I64{-9223372036854775808} else -> blocks * I64{512})
+    rt_text_store(wrapping(row + I64{64}), if (blocks > I64{18014398509481983}) { I64{9223372036854775807} } else if (blocks < I64{-18014398509481984}) { I64{-9223372036854775808} } else { blocks * I64{512} })
     rt_text_store(wrapping(row + I64{72}), compiler_fs_time_ns(rt_text_word(wrapping(facts + I64{80})), rt_text_word(wrapping(facts + I64{88}))))
     rt_text_store(wrapping(row + I64{80}), compiler_fs_time_ns(rt_text_word(wrapping(facts + I64{96})), rt_text_word(wrapping(facts + I64{104}))))
     present: rt_text_word(birth) != I64{0}
-    rt_text_store(wrapping(row + I64{88}), if present -> I64{1} else -> I64{0})
-    rt_text_store(wrapping(row + I64{96}), if present -> compiler_fs_time_ns(rt_text_word(wrapping(birth + I64{8})), rt_text_word(wrapping(birth + I64{16}))) else -> I64{0})
+    rt_text_store(wrapping(row + I64{88}), if present { I64{1} } else { I64{0} })
+    rt_text_store(wrapping(row + I64{96}), if present { compiler_fs_time_ns(rt_text_word(wrapping(birth + I64{8})), rt_text_word(wrapping(birth + I64{16}))) } else { I64{0} })
     rt_text_store(output, row)
     rt_text_store(len, I64{13})
 }
@@ -525,7 +525,7 @@ compiler_fs_space_bytes: fn(blocks: I64, unit: I64) -> I64 {
 // The 120-byte statfs reply holds f_bsize@8, f_blocks@16, f_bfree@24,
 // f_bavail@32 and f_frsize@72.
 #Export(c) jet_fs_space: fn(path: I64, output: I64, len: I64, error: I64) -> I64 {
-    if !compiler_fs_path(path, HOST_IO_OP_READ, error) -> return I64{0}
+    if !compiler_fs_path(path, HOST_IO_OP_READ, error) { return I64{0} }
     name: fd_c_fs_path(path)
     facts: jet_rt_alloc(I64{120}, I64{8})
     result: host_call(I64{137}, name, facts, I64{0})
@@ -538,7 +538,7 @@ compiler_fs_space_bytes: fn(blocks: I64, unit: I64) -> I64 {
         return compiler_fs_errno(HOST_IO_OP_READ, path, -result, error)
     }
     fragment: rt_text_word(wrapping(facts + I64{72}))
-    unit: if (fragment > I64{0}) -> fragment else -> rt_text_word(wrapping(facts + I64{8}))
+    unit: if (fragment > I64{0}) { fragment } else { rt_text_word(wrapping(facts + I64{8})) }
     row: jet_rt_alloc(I64{24}, I64{8})
     rt_text_store(row, compiler_fs_space_bytes(rt_text_word(wrapping(facts + I64{16})), unit))
     rt_text_store(wrapping(row + I64{8}), compiler_fs_space_bytes(rt_text_word(wrapping(facts + I64{24})), unit))

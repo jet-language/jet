@@ -76,7 +76,7 @@ parser_state_marker_migration_from_sites: fn(program: Program, sites_input: ^^[S
         }
     }
     loop owner in order {
-        group: loop site in sites if site.owner == owner -> site.copy()
+        group: [loop site in sites if site.owner == owner { site.copy() }]
         edit: parser_state_marker_edit(owner, parser_state_marker_owner(owners, owner), group, source)
         diagnostics.push(parser_state_marker_report(owner, true, group[0].marker.span, edit))
     }
@@ -112,7 +112,7 @@ parser_state_marker_sites: fn(items: [Item], sites: ^[StateMarkerSite]) Never! {
                 }
             }
             .CodeModule(row) -> {
-                if row.body == .Val(body) -> parser_state_marker_sites(body, ^sites)
+                if row.body == .Val(body) { parser_state_marker_sites(body, ^sites) }
             }
             .GenericModule(row) -> parser_state_marker_sites(row.body, ^sites)
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -122,7 +122,7 @@ parser_state_marker_sites: fn(items: [Item], sites: ^[StateMarkerSite]) Never! {
 
 parser_state_marker_function_sites: fn(function: Func, owner: String, free: Bool, sites: ^[StateMarkerSite]) Never! {
     loop marker in function.markers {
-        if marker.name != MARKER_STATE || marker.declaration_module != None -> skip
+        if marker.name != MARKER_STATE || marker.declaration_module != None { skip }
         paths: parser_state_marker_paths(marker) ?? skip
         sites.push(StateMarkerSite{owner: owner.copy(), free: free, function: function.copy(), marker: marker.copy(), paths: paths})
     }
@@ -138,7 +138,7 @@ parser_state_marker_owners: fn(items: [Item], owners: ^StateMarkerOwners) Never!
                 parser_state_marker_owner_add(^owners, definition.name, StateMarkerOwner{state: definition.state.copy(), generic: definition.type_params.len() > 0})
             }
             .CodeModule(row) -> {
-                if row.body == .Val(body) -> parser_state_marker_owners(body, ^owners)
+                if row.body == .Val(body) { parser_state_marker_owners(body, ^owners) }
             }
             .GenericModule(row) -> parser_state_marker_owners(row.body, ^owners)
             .Func(_) | .Impl(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -150,7 +150,7 @@ parser_state_marker_owners: fn(items: [Item], owners: ^StateMarkerOwners) Never!
 // replaces an earlier one.
 parser_state_marker_owner_add: fn(owners: ^StateMarkerOwners, name: String, row: StateMarkerOwner) Never! {
     at: name_index(name_intern(^owners.names, name))
-    loop owners.rows.len() <= at -> owners.rows.push(None)
+    loop owners.rows.len() <= at { owners.rows.push(None) }
     owners.rows[at] = Val(row)
 }
 
@@ -158,7 +158,7 @@ parser_state_marker_owner_add: fn(owners: ^StateMarkerOwners, name: String, row:
 parser_state_marker_owner: fn(owners: StateMarkerOwners, name: String) -> StateMarkerOwner? Never! {
     found: name_find(owners.names, name) ?? return None
     at: name_index(found)
-    if at >= owners.rows.len() -> return None
+    if at >= owners.rows.len() { return None }
     owners.rows[at].copy()
 }
 
@@ -169,7 +169,7 @@ parser_state_marker_free_owner: fn(function: Func, owners: StateMarkerOwners) ->
         return name
     }
     if function.return_type == .Val(result) {
-        if result == .Named(name) && parser_state_marker_owner(owners, name) != None -> return name
+        if result == .Named(name) && parser_state_marker_owner(owners, name) != None { return name }
         if result == .Result(ok, _) && ok == .Named(name) && parser_state_marker_owner(owners, name) != None {
             return name
         }
@@ -195,23 +195,23 @@ parser_state_marker_report: fn(subject: String, owned: Bool, span: Span, edit: T
 // file, or when a signature is not written by the owner's name.
 parser_state_marker_edit: fn(owner: String, info: StateMarkerOwner?, group: [StateMarkerSite], source: [U8]) -> TextEdit? Never! {
     found: info ?? return None
-    if found.generic -> return None
+    if found.generic { return None }
     state: found.state ?? return None
     if state.groups.len() > 0 || !parser_state_marker_text_is(source, state.span.start, "state") {
         return None
     }
     open: parser_state_marker_skip_space(source, state.span.start + 5)
-    if !parser_state_marker_text_is(source, open, "{{") -> return None
+    if !parser_state_marker_text_is(source, open, "{{") { return None }
     if foundation_byte_text(source, state.span.start, state.span.end).contains(COMMENT_PREFIX) {
         return None
     }
     // Each state's moves, at the state's index of `state.states`.
     ^moves: [[String]]{}
-    loop _ in state.states -> moves.push([String]{})
+    loop _ in state.states { moves.push([String]{}) }
     loop arrow in state.arrows {
         from: parser_state_marker_state_at(state, arrow.from.name) ?? return None
         loop target in arrow.to {
-            if !moves[from].contains(target.name) -> moves[from].push(target.name)
+            if !moves[from].contains(target.name) { moves[from].push(target.name) }
         }
     }
     ^edits: [TextEdit]{}
@@ -225,16 +225,16 @@ parser_state_marker_edit: fn(owner: String, info: StateMarkerOwner?, group: [Sta
             from = Val(parser_state_marker_leaf(site.paths[0]))
         }
         if from == .Val(name) {
-            if parser_state_marker_state_at(state, name) == None -> return None
+            if parser_state_marker_state_at(state, name) == None { return None }
             edits.push(parser_state_marker_param_edit(site.function, owner, name, source) ?? return None)
         }
         if site.paths.len() == 2 {
             to: parser_state_marker_leaf(site.paths[1])
-            if parser_state_marker_state_at(state, to) == None -> return None
+            if parser_state_marker_state_at(state, to) == None { return None }
             edits.push(parser_state_marker_result_edit(site.function, owner, to, source) ?? return None)
             if from == .Val(name) && name != to {
                 at: parser_state_marker_state_at(state, name) ?? return None
-                if !moves[at].contains(to) -> moves[at].push(to.copy())
+                if !moves[at].contains(to) { moves[at].push(to.copy()) }
             }
         }
     }
@@ -246,16 +246,16 @@ parser_state_marker_edit: fn(owner: String, info: StateMarkerOwner?, group: [Sta
 // out as `self: ^^Owner.A`, and a parameter typed by the owner's name or
 // `Self` takes `Owner.A`.
 parser_state_marker_param_edit: fn(function: Func, owner: String, state: String, source: [U8]) -> TextEdit? Never! {
-    if function.params.len() == 0 -> return None
+    if function.params.len() == 0 { return None }
     param: function.params[0]
-    if param.declared_footprint != None -> return None
+    if param.declared_footprint != None { return None }
     if param.ty_span.start == param.name_span.start && param.ty_span.end == param.name_span.end {
         end: param.name_span.end
         if param.name != "self" || end < 4 || foundation_byte_text(source, end - 4, end) != "self" {
             return None
         }
         ^start: end - 4
-        loop start > 0 && parser_state_marker_mark_byte(source[start - 1]) -> start -= 1
+        loop start > 0 && parser_state_marker_mark_byte(source[start - 1]) { start -= 1 }
         caps: foundation_byte_text(source, start, end - 4)
         return Val(TextEdit{span: Span{start: start, end: end}, new_text: "self: {caps}{owner}.{state}"})
     }
@@ -264,7 +264,7 @@ parser_state_marker_param_edit: fn(function: Func, owner: String, state: String,
         start += 1
     }
     written: foundation_byte_text(source, start, param.ty_span.end)
-    if written != owner && written != "Self" -> return None
+    if written != owner && written != "Self" { return None }
     Val(TextEdit{span: Span{start: start, end: param.ty_span.end}, new_text: "{owner}.{state}"})
 }
 
@@ -281,8 +281,8 @@ parser_state_marker_result_edit: fn(function: Func, owner: String, state: String
     prefixes: [String]{owner, "Self"}
     loop prefix in prefixes {
         end: span.start + prefix.count_bytes()
-        if end > span.end || foundation_byte_text(source, span.start, end) != prefix -> skip
-        if end < span.end && parser_state_marker_ident_byte(source[end]) -> skip
+        if end > span.end || foundation_byte_text(source, span.start, end) != prefix { skip }
+        if end < span.end && parser_state_marker_ident_byte(source[end]) { skip }
         return Val(TextEdit{span: Span{start: span.start, end: end}, new_text: "{owner}.{state}"})
     }
     None
@@ -291,7 +291,7 @@ parser_state_marker_result_edit: fn(function: Func, owner: String, state: String
 // The index of the first state named `name` in `state.states`.
 parser_state_marker_state_at: fn(state: StateDecl, name: String) -> Int? Never! {
     loop (index, member) in state.states {
-        if member.name == name -> return Val(index)
+        if member.name == name { return Val(index) }
     }
     None
 }
@@ -301,7 +301,7 @@ parser_state_marker_state_at: fn(state: StateDecl, name: String) -> Int? Never! 
 // `moves` holds each state's moves at its index (parser_state_marker_state_at).
 parser_state_marker_list: fn(state: StateDecl, moves: [[String]], source: [U8]) -> String Never! {
     ^line_start: state.span.start
-    loop line_start > 0 && (Int{source[line_start - 1]}) != 10 -> line_start -= 1
+    loop line_start > 0 && (Int{source[line_start - 1]}) != 10 { line_start -= 1 }
     ^indent_end: line_start
     loop indent_end < state.span.start && parser_state_marker_blank(source[indent_end]) {
         indent_end += 1
@@ -311,7 +311,7 @@ parser_state_marker_list: fn(state: StateDecl, moves: [[String]], source: [U8]) 
     loop member in state.states {
         at: parser_state_marker_state_at(state, member.name) ?? 0
         targets: moves[at]
-        line: if targets.len() == 0 -> "{indent}    {member.name}" else -> "{indent}    {member.name} -> {targets.join(", ")}"
+        line: if targets.len() == 0 { "{indent}    {member.name}" } else { "{indent}    {member.name} -> {targets.join(", ")}" }
         lines.push(line)
     }
     lines.push("{indent}}}")
@@ -324,16 +324,16 @@ parser_state_marker_combine: fn(edits: [TextEdit], source: [U8]) -> TextEdit? Ne
     ^order: [Int]{}
     loop (index, edit) in edits {
         ^at: order.len()
-        loop at > 0 && edits[order[at - 1]].span.start > edit.span.start -> at -= 1
+        loop at > 0 && edits[order[at - 1]].span.start > edit.span.start { at -= 1 }
         order.insert(at, index)
     }
-    if order.len() == 0 -> return None
+    if order.len() == 0 { return None }
     start: edits[order[0]].span.start
     ^cursor: start
     ^parts: [String]{}
     loop idx in order {
         edit: edits[idx]
-        if edit.span.start < cursor -> return None
+        if edit.span.start < cursor { return None }
         parts.push(foundation_byte_text(source, cursor, edit.span.start))
         parts.push(edit.new_text.copy())
         cursor = edit.span.end

@@ -30,12 +30,12 @@ lsp_code_actions: fn(server: LSPServer, view: LSPView, start: Int, end: Int, onl
     document: lsp_retain_document_diagnostics(view.checked.diagnostics, view.doc.path, view.doc.text)
     // Source actions read every diagnostic of the document, so they run before
     // the ones in the range move into their fixes.
-    fix_all: if lsp_code_action_wanted(only, "source.fixAll") -> lsp_fix_all_safe_mark_edits(view, document) else -> [TextEdit]{}
-    organized: if lsp_code_action_wanted(only, "source.organizeImports") -> lsp_organize_imports_edits(view, document) else -> [TextEdit]{}
+    fix_all: if lsp_code_action_wanted(only, "source.fixAll") { lsp_fix_all_safe_mark_edits(view, document) } else { [TextEdit]{} }
+    organized: if lsp_code_action_wanted(only, "source.organizeImports") { lsp_organize_imports_edits(view, document) } else { [TextEdit]{} }
     ^diagnostics: [Diagnostic]{}
     loop diagnostic in document.move() {
         span: diagnostic.span ?? skip
-        if span.start <= end && start <= span.end -> diagnostics.push(diagnostic)
+        if span.start <= end && start <= span.end { diagnostics.push(diagnostic) }
     }
     ^actions: [LSPCodeAction]{}
     if lsp_code_action_wanted(only, "quickfix") {
@@ -96,22 +96,22 @@ lsp_fix_all_safe_mark_edits: fn(view: LSPView, diagnostics: [Diagnostic]) -> [Te
     length: view.doc.text.count_bytes()
     ^raw: [TextEdit]{}
     loop diagnostic in diagnostics {
-        if diagnostic.applicability != Val(DiagnosticFixApplicability.Safe) -> skip
-        if diagnostic.code != "E0434" && diagnostic.code != "L0537" && diagnostic.code != "E0228" -> skip
-        if diagnostic.code == "E0228" && diagnostic.what.starts_with("`.") -> skip
-        if diagnostic.edit == .Val(first) -> raw.push(TextEdit{span: first.span, new_text: "{first.new_text}"})
-        loop edit in diagnostic.fix_edits -> raw.push(TextEdit{span: edit.span, new_text: "{edit.new_text}"})
+        if diagnostic.applicability != Val(DiagnosticFixApplicability.Safe) { skip }
+        if diagnostic.code != "E0434" && diagnostic.code != "L0537" && diagnostic.code != "E0228" { skip }
+        if diagnostic.code == "E0228" && diagnostic.what.starts_with("`.") { skip }
+        if diagnostic.edit == .Val(first) { raw.push(TextEdit{span: first.span, new_text: "{first.new_text}"}) }
+        loop edit in diagnostic.fix_edits { raw.push(TextEdit{span: edit.span, new_text: "{edit.new_text}"}) }
     }
-    if raw.len() == 0 -> return raw
+    if raw.len() == 0 { return raw }
     raw.sort_by(fn(left: TextEdit, right: TextEdit) {
-        if left.span.start != right.span.start -> return left.span.start <=> right.span.start
+        if left.span.start != right.span.start { return left.span.start <=> right.span.start }
         left.span.end <=> right.span.end
     })
     ^edits: [TextEdit]{}
     ^cursor: 0
     loop edit in raw {
-        if edit.span.start < 0 || edit.span.end < edit.span.start || edit.span.end > length -> skip
-        if edit.span.start < cursor -> skip
+        if edit.span.start < 0 || edit.span.end < edit.span.start || edit.span.end > length { skip }
+        if edit.span.start < cursor { skip }
         ^dup: false
         loop existing in edits {
             if existing.span.start == edit.span.start && existing.span.end == edit.span.end && existing.new_text == edit.new_text && edit.new_text != "(" {
@@ -119,7 +119,7 @@ lsp_fix_all_safe_mark_edits: fn(view: LSPView, diagnostics: [Diagnostic]) -> [Te
                 break
             }
         }
-        if dup -> skip
+        if dup { skip }
         cursor = edit.span.end
         edits.push(edit)
     }
@@ -135,14 +135,14 @@ lsp_code_action_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String
     start: lsp_clamped_offset_bytes(table, bytes, range.start) ?? return lsp_error_response(id, -32602, "range is outside the document")
     end: lsp_clamped_offset_bytes(table, bytes, range.end) ?? return lsp_error_response(id, -32602, "range is outside the document")
     only: lsp_member(lsp_param(params, "context") ?? Dyn.Null, "only")
-    rows: loop (index, action) in lsp_code_actions(server, view, start, end, only) -> if server.code_action_resolve -> lsp_action_stub_json(view, action, start, end, only, index) else -> lsp_action_json(view, action, document_changes: server.document_changes)
+    rows: [loop (index, action) in lsp_code_actions(server, view, start, end, only) { if server.code_action_resolve { lsp_action_stub_json(view, action, start, end, only, index) } else { lsp_action_json(view, action, document_changes: server.document_changes) } }]
     lsp_response(id, "[{rows.join(",")}]")
 }
 
 // An action offered without its edit: `data` finds it again by the document
 // version, the byte range, the kinds asked for and its place in the list.
 lsp_action_stub_json: fn(view: LSPView, action: LSPCodeAction, start: Int, end: Int, only: Dyn?, index: Int) -> String Never! {
-    kinds: if only == .Val(value) -> ",\"only\":{jet_error_json_encode_value(value)}" else -> ""
+    kinds: if only == .Val(value) { ",\"only\":{jet_error_json_encode_value(value)}" } else { "" }
     data: "{{\"uri\":{foundation_json_quote(view.uri)},\"version\":{view.doc.version},\"start\":{start},\"end\":{end}{kinds},\"index\":{index}}}"
     "{{\"title\":{foundation_json_quote(action.title)},\"kind\":{foundation_json_quote(action.kind)}{lsp_action_preference(action)},\"data\":{data}}}"
 }
@@ -171,7 +171,7 @@ lsp_code_action_resolve_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -
 }
 
 lsp_action_preference: fn(action: LSPCodeAction) -> String Never! {
-    if action.preferred -> ",\"isPreferred\":true" else -> ""
+    if action.preferred { ",\"isPreferred\":true" } else { "" }
 }
 
 // Jet.AcronymCasing's fix as a rename: the declaration the diagnostic names
@@ -180,15 +180,15 @@ lsp_action_preference: fn(action: LSPCodeAction) -> String Never! {
 // leave the rename incomplete; then, or when the declaration is not in an
 // open document, the diagnostic keeps its own one-site edit.
 lsp_acronym_rename_action: fn(server: LSPServer, view: LSPView, diagnostic: Diagnostic) -> LSPCodeAction? {
-    if diagnostic.code != "E0358" -> return None
+    if diagnostic.code != "E0358" { return None }
     span: diagnostic.span ?? return None
     index: view.checked.index ?? return None
     target: lsp_target_at(view, span.start) ?? return None
     def: lsp_definition_at(index, target) ?? return None
     spelled: sema_casing_acronym_name(def.name)
-    if spelled == def.name -> return None
+    if spelled == def.name { return None }
     module_index: lsp_module_index(view.checked, def.module_path) ?? return None
-    if !lsp_path_is_open(server, view.checked.modules[module_index].physical_path) -> return None
+    if !lsp_path_is_open(server, view.checked.modules[module_index].physical_path) { return None }
     edit: if lsp_rename_edit(server, view, def, spelled, tolerated: diagnostic.code) == {
         .Ok(members) -> members
         .Err(_) -> {
@@ -201,9 +201,9 @@ lsp_acronym_rename_action: fn(server: LSPServer, view: LSPView, diagnostic: Diag
 // Jet.AcronymPathCase's fix: rename the folder or file the diagnostic names
 // to the spelling the path case rule gives it.
 lsp_path_case_rename_action: fn(view: LSPView, diagnostic: Diagnostic) -> LSPCodeAction? {
-    if diagnostic.code != "L0536" -> return None
+    if diagnostic.code != "L0536" { return None }
     loop placed in path_case_disk_findings([String]{view.doc.path}) {
-        if "`{placed.finding.path}`: {placed.finding.problem}" != diagnostic.what -> skip
+        if "`{placed.finding.path}`: {placed.finding.problem}" != diagnostic.what { skip }
         old: lsp_path_to_uri(placed.named)
         new: lsp_path_to_uri("{path_case_parent(placed.named)}/{placed.finding.spelled}")
         rename: "\"documentChanges\":[{{\"kind\":\"rename\",\"oldUri\":{foundation_json_quote(old)},\"newUri\":{foundation_json_quote(new)}}}]"

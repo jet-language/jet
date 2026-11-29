@@ -30,15 +30,15 @@ ValidationIssue: enum {
 // then source maps.
 trust_semantic_lock_issues: fn(lock: SemanticLockFile) -> [ValidationIssue] Never! {
     ^issues: trust_lock_input_issues(lock.inputs)
-    loop issue in trust_lock_record_issues(lock) -> issues.push(issue)
-    loop issue in trust_lock_source_map_issues(lock) -> issues.push(issue)
+    loop issue in trust_lock_record_issues(lock) { issues.push(issue) }
+    loop issue in trust_lock_source_map_issues(lock) { issues.push(issue) }
     issues
 }
 
 // The lock may be written, or `Rejected` with every issue.
 trust_revalidate_semantic_lock: fn(lock: SemanticLockFile) TrustError! {
     issues: trust_semantic_lock_issues(lock)
-    if issues.len() > 0 -> return Err(TrustError.Rejected(issues))
+    if issues.len() > 0 { return Err(TrustError.Rejected(issues)) }
 }
 
 // The pure half of `merge_revalidate_commit`: merge three ways, refuse
@@ -58,7 +58,7 @@ trust_merge_for_commit: fn(base: SemanticLockFile, left: SemanticLockFile, right
 
 trust_lock_input_issues: fn(inputs: [LockInput]) -> [ValidationIssue] Never! {
     ^names: [String]{}
-    loop input in inputs -> names.push(input.name)
+    loop input in inputs { names.push(input.name) }
     names = pkg_overlay_sorted_unique(names)
     ^issues: [ValidationIssue]{}
     loop input in inputs {
@@ -68,12 +68,12 @@ trust_lock_input_issues: fn(inputs: [LockInput]) -> [ValidationIssue] Never! {
     }
     ^edges: [String:String]{}
     loop input in inputs {
-        if input.follows != "" && names.contains(input.follows) -> edges[input.name] = input.follows
+        if input.follows != "" && names.contains(input.follows) { edges[input.name] = input.follows }
     }
     ^reported: [String]{}
     loop name in names {
         cycle_node: trust_lock_cycle_from(name, edges) ?? skip
-        if reported.contains(cycle_node) -> skip
+        if reported.contains(cycle_node) { skip }
         reported.push(cycle_node.copy())
         issues.push(ValidationIssue.InputCycle(cycle_node))
     }
@@ -89,7 +89,7 @@ trust_lock_cycle_from: fn(start: String, edges: [String:String]) -> String? Neve
         slow = edges.get(slow) ?? return None
         fast_step: edges.get(fast) ?? return None
         fast = edges.get(fast_step) ?? return None
-        if slow == fast -> return Val(slow.copy())
+        if slow == fast { return Val(slow.copy()) }
     }
 }
 
@@ -107,7 +107,7 @@ trust_lock_record_issues: fn(lock: SemanticLockFile) -> [ValidationIssue] Never!
                 issues.push(ValidationIssue.MissingSignature{semantic_key: key.copy()})
             }
         }
-        if record.identity.platform == "" -> skip
+        if record.identity.platform == "" { skip }
         if seen_platform.get(key) == {
             .Val(previous) -> {
                 if previous != record.identity.platform {
@@ -122,13 +122,13 @@ trust_lock_record_issues: fn(lock: SemanticLockFile) -> [ValidationIssue] Never!
 
 trust_lock_source_map_issues: fn(lock: SemanticLockFile) -> [ValidationIssue] Never! {
     ^issues: [ValidationIssue]{}
-    if lock.source_maps.len() == 0 -> return issues
+    if lock.source_maps.len() == 0 { return issues }
     loop record in lock.records {
-        if record.identity.kind != LockRecordKind.Package -> skip
+        if record.identity.kind != LockRecordKind.Package { skip }
         package: trust_lock_source_package(record.identity.key)
         map: trust_lock_matching_source_map(lock.source_maps, package) ?? skip
-        source: if record.rationales.len() == 0 -> "" else if record.rationales[0].source_ref != "" -> record.rationales[0].source_ref else -> record.rationales[0].provider
-        if source == "" -> skip
+        source: if record.rationales.len() == 0 { "" } else if record.rationales[0].source_ref != "" { record.rationales[0].source_ref } else { record.rationales[0].provider }
+        if source == "" { skip }
         authority: trust_lock_source_authority(source)
         ^allowed: false
         loop candidate in map.sources {
@@ -146,7 +146,7 @@ trust_lock_source_map_issues: fn(lock: SemanticLockFile) -> [ValidationIssue] Ne
 
 // `registry:<source>:<package>` names its package after the last `:`.
 trust_lock_source_package: fn(key: String) -> String Never! {
-    if !key.starts_with("registry:") -> return key.copy()
+    if !key.starts_with("registry:") { return key.copy() }
     if trust_text_split_last(key.removeprefix("registry:"), TRUST_COLON) == {
         .Val(parts) -> parts.after
         .None -> key.copy()
@@ -155,7 +155,7 @@ trust_lock_source_package: fn(key: String) -> String Never! {
 
 // A `registry:` source's authority is its text before the first `;`.
 trust_lock_source_authority: fn(source: String) -> String Never! {
-    if !source.starts_with("registry:") -> return source.copy()
+    if !source.starts_with("registry:") { return source.copy() }
     rest: source.removeprefix("registry:")
     if trust_text_split_first(rest, TRUST_SEMICOLON) == {
         .Val(parts) -> parts.before
@@ -171,9 +171,9 @@ trust_lock_matching_source_map: fn(maps: [SourceMapEntry], package: String) -> S
     ^best_exact: false
     loop index in 0..<maps.len() {
         pattern: maps[index].pattern
-        if !trust_lock_pattern_matches(pattern, package) -> skip
+        if !trust_lock_pattern_matches(pattern, package) { skip }
         wildcard: pattern.ends_with("*")
-        length: if wildcard -> pattern.removesuffix("*").bytes().len() else -> pattern.bytes().len()
+        length: if wildcard { pattern.removesuffix("*").bytes().len() } else { pattern.bytes().len() }
         exact: !wildcard
         better: best < 0 || length > best_length || (length == best_length && (exact || !best_exact))
         if better {
@@ -182,12 +182,12 @@ trust_lock_matching_source_map: fn(maps: [SourceMapEntry], package: String) -> S
             best_exact = exact
         }
     }
-    if best < 0 -> return None
+    if best < 0 { return None }
     Val(maps[best])
 }
 
 trust_lock_pattern_matches: fn(pattern: String, package: String) -> Bool Never! {
-    if pattern.ends_with("*") -> return package.starts_with(pattern.removesuffix("*"))
+    if pattern.ends_with("*") { return package.starts_with(pattern.removesuffix("*")) }
     pattern == package
 }
 

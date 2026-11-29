@@ -41,7 +41,7 @@ sentry_save: fn(save: I64) { coll_copy(wrapping(thread_base() + I64{128}), save,
         depth: sync_load(wrapping(base + I64{176}))
         if (depth != I64{-1}) { sync_store(wrapping(base + I64{176}), wrapping(depth + I64{1})) }
     }
-    sync_store(wrapping(base + I64{128}), if (enabled != I64{0} && sentry_available()) -> I64{1} else -> I64{0})
+    sync_store(wrapping(base + I64{128}), if (enabled != I64{0} && sentry_available()) { I64{1} } else { I64{0} })
     sync_store(wrapping(base + I64{136}), file)
     sync_store(wrapping(base + I64{144}), file_len)
     sync_store(wrapping(base + I64{152}), line & I64{4294967295})
@@ -51,7 +51,7 @@ sentry_save: fn(save: I64) { coll_copy(wrapping(thread_base() + I64{128}), save,
 
 #Export(c) jet_rt_sentry_policy_enter: fn(save: I64, enabled: I64) {
     sentry_save(save)
-    sync_store(wrapping(thread_base() + I64{128}), if (enabled != I64{0} && sentry_available()) -> I64{1} else -> I64{0})
+    sync_store(wrapping(thread_base() + I64{128}), if (enabled != I64{0} && sentry_available()) { I64{1} } else { I64{0} })
 }
 
 #Export(c) jet_rt_sentry_scope_leave: fn(save: I64) {
@@ -75,7 +75,7 @@ sentry_stack: fn() -> I64 {
 }
 
 #Export(c) jet_rt_sentry_frame_enter: fn() -> I64 {
-    if !sentry_available() -> return I64{0}
+    if !sentry_available() { return I64{0} }
     frame: jet_rt_alloc(I64{32}, I64{8})
     thread_zero(frame, I64{32})
     sync_mutex_lock(sentry_root)
@@ -172,7 +172,7 @@ sentry_thread_detach: fn() {
     if (stack == I64{0}) {
         return
     }
-    loop sync_load(stack) != (I64{0}) -> jet_rt_sentry_frame_leave(sentry_current_frame())
+    loop sync_load(stack) != (I64{0}) { jet_rt_sentry_frame_leave(sentry_current_frame()) }
     scheduler_words_drop(stack)
     sync_store(wrapping(thread_base() + I64{184}), I64{0})
 }
@@ -181,7 +181,7 @@ sentry_register: fn(owner: I64, frame: I64, start: I64, bytes: I64) {
     if (!sentry_available() || start == I64{0}) {
         return
     }
-    length: if (bytes == I64{0}) -> I64{1} else -> bytes
+    length: if (bytes == I64{0}) { I64{1} } else { bytes }
     sync_mutex_lock(sentry_root)
     sequence: sentry_sequence()
     if (frame == I64{0}) {
@@ -344,7 +344,7 @@ sentry_register: fn(owner: I64, frame: I64, start: I64, bytes: I64) {
 
 sentry_range_end: fn(start: I64, length: I64) -> I64 {
     end: wrapping(start + length)
-    if world_unsigned_before(end, start) -> I64{-1} else -> end
+    if world_unsigned_before(end, start) { I64{-1} } else { end }
 }
 
 // Return raw facts: 0 valid, 1 provenance, 2 heap expired, 3 alignment,
@@ -354,8 +354,8 @@ sentry_range_end: fn(start: I64, length: I64) -> I64 {
 // registered live after an expiry at the same address shadows that expiry.
 #Export(c) jet_rt_sentry_check: fn(start: I64, bytes: I64, alignment: I64, strict: I64) -> I64 {
     if (sync_load(wrapping(thread_base() + I64{128})) == I64{0}) { return I64{0} }
-    length: if (bytes == I64{0}) -> I64{1} else -> bytes
-    align: if (alignment == I64{0}) -> I64{1} else -> alignment
+    length: if (bytes == I64{0}) { I64{1} } else { bytes }
+    align: if (alignment == I64{0}) { I64{1} } else { alignment }
     end: wrapping(start + length)
     overflow: world_unsigned_before(end, start)
     ^live: false
@@ -379,7 +379,7 @@ sentry_range_end: fn(start: I64, length: I64) -> I64 {
                     live_newest = sync_load(wrapping(row + I64{32}))
                 }
             }
-            if inside && !overflow && !world_unsigned_before(limit, end) -> live = true
+            if inside && !overflow && !world_unsigned_before(limit, end) { live = true }
         } else {
             sequence: sync_load(wrapping(row + I64{32}))
             if (inside && world_unsigned_before(start, limit) && (expired == I64{0} || world_unsigned_before(newest, sequence))) {
@@ -407,7 +407,7 @@ sentry_range_end: fn(start: I64, length: I64) -> I64 {
                     live_newest = sync_load(wrapping(row + I64{16}))
                 }
             }
-            if inside && !overflow && !world_unsigned_before(limit, end) -> live = true
+            if inside && !overflow && !world_unsigned_before(limit, end) { live = true }
             at += I64{3}
         }
         index += I64{1}
@@ -428,11 +428,11 @@ sentry_range_end: fn(start: I64, length: I64) -> I64 {
     }
     sync_mutex_unlock(sentry_root)
     fault: if {
-        live -> (if (sentry_remainder(start, align) != I64{0}) -> I64{3} else -> I64{0})
+        live -> (if (sentry_remainder(start, align) != I64{0}) { I64{3} } else { I64{0} })
         (expired != I64{0} && !(starts_live && world_unsigned_before(newest, live_newest))) -> expired
-        starts_live -> (if (sentry_remainder(start, align) != I64{0}) -> I64{3} else -> I64{5})
+        starts_live -> (if (sentry_remainder(start, align) != I64{0}) { I64{3} } else { I64{5} })
         (strict != I64{0} || start == I64{0} || overflow) -> I64{1}
-        else -> (if (sentry_remainder(start, align) != I64{0}) -> I64{3} else -> I64{0})
+        else -> (if (sentry_remainder(start, align) != I64{0}) { I64{3} } else { I64{0} })
     }
     sentry_checked_fault(fault, start, align)
 }
@@ -482,9 +482,9 @@ sentry_remainder: fn(value: I64, divisor: I64) -> I64 {
     loop {
         // Modular doubling without overflowing an unsigned machine word.
         gap: wrapping(divisor - remainder)
-        remainder = if !world_unsigned_before(remainder, gap) -> wrapping(remainder - gap) else -> wrapping(remainder + remainder)
+        remainder = if !world_unsigned_before(remainder, gap) { wrapping(remainder - gap) } else { wrapping(remainder + remainder) }
         bit: (value >> shift) & I64{1}
-        remainder = if (remainder == wrapping(divisor - I64{1}) && bit != I64{0}) -> I64{0} else -> wrapping(remainder + bit)
+        remainder = if (remainder == wrapping(divisor - I64{1}) && bit != I64{0}) { I64{0} } else { wrapping(remainder + bit) }
         if (shift == I64{0}) { break }
         shift -= I64{1}
     }
@@ -509,7 +509,7 @@ sentry_hex: fn(text: I64, value: I64) {
     loop {
         digit: (value >> shift) & I64{15}
         if (digit != I64{0} || started || shift == I64{0}) {
-            rt_text_push_scalar(text, if (digit < I64{10}) -> I64{48} + digit else -> I64{87} + digit)
+            rt_text_push_scalar(text, if (digit < I64{10}) { I64{48} + digit } else { I64{87} + digit })
             started = true
         }
         if (shift == I64{0}) { break }
@@ -533,7 +533,7 @@ sentry_quote: fn(text: I64, value: I64, json: Bool) {
             }
             (scalar == I64{10} || scalar == I64{13} || scalar == I64{9}) -> {
                 rt_text_push_scalar(text, I64{92})
-                rt_text_push_scalar(text, if (scalar == I64{10}) -> I64{110} else if (scalar == I64{13}) -> I64{114} else -> I64{116})
+                rt_text_push_scalar(text, if (scalar == I64{10}) { I64{110} } else if (scalar == I64{13}) { I64{114} } else { I64{116} })
             }
             (!json && scalar == I64{0}) -> {
                 rt_text_push_scalar(text, I64{92})
@@ -546,7 +546,7 @@ sentry_quote: fn(text: I64, value: I64, json: Bool) {
                     ^shift: I64{12}
                     loop {
                         digit: (scalar >> shift) & I64{15}
-                        rt_text_push_scalar(text, if (digit < I64{10}) -> I64{48} + digit else -> I64{87} + digit)
+                        rt_text_push_scalar(text, if (digit < I64{10}) { I64{48} + digit } else { I64{87} + digit })
                         if (shift == I64{0}) { break }
                         shift -= I64{4}
                     }
@@ -587,7 +587,7 @@ sentry_template: fn(text: I64, template: I64, operation: I64, gate: I64, obligat
             }
             if finish < end {
                 size: finish - at - I64{1}
-                value: if (size == I64{4}) -> gate else if (size == I64{9}) -> operation else if (size == I64{6} && detail != I64{0}) -> detail else -> obligation
+                value: if (size == I64{4}) { gate } else if (size == I64{9}) { operation } else if (size == I64{6} && detail != I64{0}) { detail } else { obligation }
                 jet_rt_string_builder_push(text, value)
                 at = finish + I64{1}
                 skip
@@ -600,7 +600,7 @@ sentry_template: fn(text: I64, template: I64, operation: I64, gate: I64, obligat
 }
 
 sentry_code: fn(fault: I64) -> I64 {
-    if (fault == I64{2} || fault == I64{4}) -> I64{2} else if (fault == I64{3}) -> I64{3} else -> I64{1}
+    if (fault == I64{2} || fault == I64{4}) { I64{2} } else if (fault == I64{3}) { I64{3} } else { I64{1} }
 }
 
 // The live range an out-of-range access is measured against: the one with
@@ -645,10 +645,10 @@ sentry_range_detail: fn(fault: I64, start: I64) -> I64 {
         index += I64{1}
     }
     sync_mutex_unlock(sentry_root)
-    if !found -> return services_msg_sentry_provenance()
+    if !found { return services_msg_sentry_provenance() }
     text: services_msg_sentry_offset()
     sentry_append_number(text, wrapping(start - best))
-    sentry_append_owned(text, if (fault == I64{5}) -> services_msg_sentry_within() else -> services_msg_sentry_nearest())
+    sentry_append_owned(text, if (fault == I64{5}) { services_msg_sentry_within() } else { services_msg_sentry_nearest() })
     sentry_hex(text, best)
     sentry_append_owned(text, services_msg_sentry_upto())
     sentry_hex(text, wrapping(best + best_length))
@@ -669,7 +669,7 @@ sentry_detail: fn(fault: I64, start: I64, alignment: I64) -> I64 {
         (fault == I64{2}) -> services_msg_sentry_heap()
         (fault == I64{4}) -> services_msg_sentry_stack()
         (fault == I64{3}) -> {
-            align: if (alignment == I64{0}) -> I64{1} else -> alignment
+            align: if (alignment == I64{0}) { I64{1} } else { alignment }
             text: services_msg_sentry_address()
             sentry_append_number(text, align)
             sentry_append_owned(text, services_msg_sentry_plus())
@@ -728,7 +728,7 @@ sentry_report: fn(fault: I64, operation: I64, obligation: I64, component: I64, f
     if (component != I64{0} && rt_text_len(component) != I64{0}) {
         sentry_append_owned(report, services_msg_sentry_foreign())
         jet_rt_string_builder_push(report, component)
-        sentry_append_owned(report, if fenced -> services_msg_sentry_fenced() else -> services_msg_sentry_unfenced())
+        sentry_append_owned(report, if fenced { services_msg_sentry_fenced() } else { services_msg_sentry_unfenced() })
     }
     sentry_append_owned(report, services_msg_sentry_exit())
     sentry_append_number(report, SENTRY_RUNTIME_EXIT_CODE)

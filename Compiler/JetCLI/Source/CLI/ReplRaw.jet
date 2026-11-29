@@ -183,11 +183,11 @@ jet_cli_repl_raw_esc: fn() -> String Never! { String.from_bytes([U8]{27}) !! "" 
 // Terminal width in columns (TIOCGWINSZ, then COLUMNS, defaulting to 80).
 jet_cli_repl_raw_cols: fn() -> Int {
     if raw_rt.terminal8_stty() == .Val(size) {
-        if size.w >= 10 -> return size.w
+        if size.w >= 10 { return size.w }
     }
     if raw_rt.terminal8_env("COLUMNS") == .Val(text) {
         cols: Int.parse(text.trim()) !! 0
-        if cols >= 10 -> return cols
+        if cols >= 10 { return cols }
     }
     80
 }
@@ -249,7 +249,7 @@ jet_cli_repl_raw_decode: fn(bytes: [U8], offset: Int) -> JetCLIReplRawKey Never!
             }
             // CSI numeric sequences like `\x1b[11~` (F1) / `\x1b[13~` (F3).
             ^end: offset + 2
-            loop end < bytes.len() && (Int{bytes[end]}) >= 48 && (Int{bytes[end]}) <= 59 -> end += 1
+            loop end < bytes.len() && (Int{bytes[end]}) >= 48 && (Int{bytes[end]}) <= 59 { end += 1 }
             if end < bytes.len() {
                 final_b: Int{bytes[end]}
                 seq_len: end - offset + 1
@@ -279,7 +279,7 @@ jet_cli_repl_raw_decode: fn(bytes: [U8], offset: Int) -> JetCLIReplRawKey Never!
     if b0 == 127 || b0 == 8 {
         return JetCLIReplRawKey{kind: REPL_KEY_BACKSPACE, text: "", code: b0, consumed: 1}
     }
-    if b0 == 9 -> return JetCLIReplRawKey{kind: REPL_KEY_TAB, text: "", code: 9, consumed: 1}
+    if b0 == 9 { return JetCLIReplRawKey{kind: REPL_KEY_TAB, text: "", code: 9, consumed: 1} }
     if b0 >= 1 && b0 <= 26 {
         return JetCLIReplRawKey{kind: REPL_KEY_CTRL, text: "", code: b0, consumed: 1}
     }
@@ -291,7 +291,7 @@ jet_cli_repl_raw_decode: fn(bytes: [U8], offset: Int) -> JetCLIReplRawKey Never!
         b0 >= 192 -> width = 2
         else -> width = 1
     }
-    if offset + width > bytes.len() -> width = bytes.len() - offset
+    if offset + width > bytes.len() { width = bytes.len() - offset }
     ch: foundation_byte_text(bytes, offset, offset + width)
     JetCLIReplRawKey{kind: REPL_KEY_CHAR, text: ch, code: b0, consumed: width}
 }
@@ -304,10 +304,10 @@ jet_cli_repl_raw_decode: fn(bytes: [U8], offset: Int) -> JetCLIReplRawKey Never!
 //   is incomplete so `40 +\r2\r` continues cleanly on a second line.
 jet_cli_repl_raw_is_complete: fn(buffer: String) -> Bool {
     trimmed: buffer.trim()
-    if trimmed == "" -> return true
-    if trimmed.starts_with(":") || trimmed.starts_with("?") -> return true
-    if buffer.ends_with("\n") -> return true
-    if jet_cli_repl_balance(buffer) > 0 -> return false
+    if trimmed == "" { return true }
+    if trimmed.starts_with(":") || trimmed.starts_with("?") { return true }
+    if buffer.ends_with("\n") { return true }
+    if jet_cli_repl_balance(buffer) > 0 { return false }
     tokens: lex(buffer.bytes()).tokens
     ^last_kind: -1
     loop token in tokens {
@@ -316,7 +316,7 @@ jet_cli_repl_raw_is_complete: fn(buffer: String) -> Bool {
         }
         last_kind = token.kind
     }
-    if last_kind == -1 -> return true
+    if last_kind == -1 { return true }
     incomplete: if last_kind == {
         TOKEN_PLUS | TOKEN_MINUS | TOKEN_STAR | TOKEN_SLASH | TOKEN_SLASH_PERCENT | TOKEN_PERCENT | TOKEN_PERCENT_PERCENT -> true
         TOKEN_EQ | TOKEN_EQ_EQ | TOKEN_NOT_EQ | TOKEN_LT | TOKEN_LE | TOKEN_GE | TOKEN_COMPARE -> true
@@ -329,16 +329,16 @@ jet_cli_repl_raw_is_complete: fn(buffer: String) -> Bool {
 
 // Lexer-driven live ANSI syntax highlighting for one input line.
 jet_cli_repl_raw_highlight: fn(line: String, color: Bool) -> String {
-    if !color || line == "" -> return "{line}"
+    if !color || line == "" { return "{line}" }
     esc: jet_cli_repl_raw_esc()
     bytes: line.bytes()
     tokens: lex(bytes).tokens
     ^out: ""
     ^at: 0
     loop token in tokens {
-        if token.kind == TOKEN_EOF -> break
-        if token.span.start < at || token.span.end > bytes.len() -> skip
-        if token.span.start > at -> out = "{out}{foundation_byte_text(bytes, at, token.span.start)}"
+        if token.kind == TOKEN_EOF { break }
+        if token.span.start < at || token.span.end > bytes.len() { skip }
+        if token.span.start > at { out = "{out}{foundation_byte_text(bytes, at, token.span.start)}" }
         piece: foundation_byte_text(bytes, token.span.start, token.span.end)
         code: if {
             token.kind == TOKEN_STRING || token.kind == TOKEN_RAW_STRING || token.kind == TOKEN_CHAR -> "32"
@@ -347,10 +347,10 @@ jet_cli_repl_raw_highlight: fn(line: String, color: Bool) -> String {
             (token.kind >= TOKEN_TRUE && token.kind <= TOKEN_RETURN) || (token.kind >= TOKEN_KW_FN && token.kind <= TOKEN_KW_MODULE) -> "1;96"
             else -> ""
         }
-        if code == "" -> out = "{out}{piece}" else -> out = "{out}{esc}[{code}m{piece}{esc}[0m"
+        if code == "" { out = "{out}{piece}" } else { out = "{out}{esc}[{code}m{piece}{esc}[0m" }
         at = token.span.end
     }
-    if at < bytes.len() -> out = "{out}{foundation_byte_text(bytes, at, bytes.len())}"
+    if at < bytes.len() { out = "{out}{foundation_byte_text(bytes, at, bytes.len())}" }
     out
 }
 
@@ -363,14 +363,14 @@ jet_cli_repl_raw_is_ident_byte: fn(b: Int) -> Bool Never! {
 jet_cli_repl_raw_word_at_cursor: fn(buffer: String, cursor: Int) -> String Never! {
     bytes: buffer.bytes()
     len: bytes.len()
-    ^pos: if cursor > len -> len else -> cursor
-    if pos < 0 -> pos = 0
-    if pos == len && pos > 0 -> pos -= 1
+    ^pos: if cursor > len { len } else { cursor }
+    if pos < 0 { pos = 0 }
+    if pos == len && pos > 0 { pos -= 1 }
     if pos < len && !jet_cli_repl_raw_is_ident_byte(Int{bytes[pos]}) && (Int{bytes[pos]}) != 46 && pos > 0 {
         pos -= 1
     }
-    if pos >= len -> return ""
-    if !jet_cli_repl_raw_is_ident_byte(Int{bytes[pos]}) && (Int{bytes[pos]}) != 46 -> return ""
+    if pos >= len { return "" }
+    if !jet_cli_repl_raw_is_ident_byte(Int{bytes[pos]}) && (Int{bytes[pos]}) != 46 { return "" }
     ^start: pos
     loop start > 0 && (jet_cli_repl_raw_is_ident_byte(Int{bytes[start - 1]}) || (Int{bytes[start - 1]}) == 46) {
         start -= 1
@@ -401,14 +401,14 @@ jet_cli_repl_raw_type_family: fn(ty: Type?) -> String Never! {
 }
 
 jet_cli_repl_raw_push_unique: fn(items: ^[String], value: String) Never! {
-    if !items.contains(value) -> items.push("{value}")
+    if !items.contains(value) { items.push("{value}") }
 }
 
 // Computes Tab completion candidates (shared symbols, session bindings/items,
 // Core module members, and typed binding methods) at byte offset `cursor`.
 jet_cli_repl_raw_completions: fn(session: JetCLIReplSession, buffer: String, cursor: Int) -> JetCLIReplRawCompletion {
     bytes: buffer.bytes()
-    end: if cursor > bytes.len() -> bytes.len() else -> cursor
+    end: if cursor > bytes.len() { bytes.len() } else { cursor }
     ^word_start: end
     loop word_start > 0 && (jet_cli_repl_raw_is_ident_byte(Int{bytes[word_start - 1]}) || (Int{bytes[word_start - 1]}) == 46) {
         word_start -= 1
@@ -425,7 +425,7 @@ jet_cli_repl_raw_completions: fn(session: JetCLIReplSession, buffer: String, cur
         loop imp in session.imports {
             loop declared in parse_source(imp.bytes()).program.imports {
                 if declared.alias == recv {
-                    if declared.kind == .Module(imported, _) -> module_name = imported
+                    if declared.kind == .Module(imported, _) { module_name = imported }
                 }
             }
         }
@@ -467,7 +467,7 @@ jet_cli_repl_raw_completions: fn(session: JetCLIReplSession, buffer: String, cur
         }
     }
     loop func_name in jet_cli_repl_functions(session.items) {
-        if func_name.starts_with(prefix) -> jet_cli_repl_raw_push_unique(^candidates, "{func_name}")
+        if func_name.starts_with(prefix) { jet_cli_repl_raw_push_unique(^candidates, "{func_name}") }
     }
     loop imp in session.imports {
         loop declared in parse_source(imp.bytes()).program.imports {
@@ -488,12 +488,12 @@ jet_cli_repl_raw_completions: fn(session: JetCLIReplSession, buffer: String, cur
 // Live bindings side pane rendered when ^B is open.
 jet_cli_repl_raw_bindings_pane: fn(session: JetCLIReplSession) -> String Never! {
     ^out: "┌─ session bindings ──────────────────\n"
-    if session.bindings.len() == 0 -> out = "{out}│ (no bindings yet)\n" else {
+    if session.bindings.len() == 0 { out = "{out}│ (no bindings yet)\n" } else {
         loop binding in session.bindings {
             ty: jet_cli_repl_type_text(binding.ty)
             // A mutable binding shows its `^` sigil, as it is declared.
-            sigil: if binding.mutable -> "^" else -> ""
-            fresh: if binding.step == session.step && session.step > 0 -> "  (new this step)" else -> ""
+            sigil: if binding.mutable { "^" } else { "" }
+            fresh: if binding.step == session.step && session.step > 0 { "  (new this step)" } else { "" }
             out = "{out}│ {sigil}{binding.name}: {ty} = {binding.shown}{fresh}\n"
         }
     }
@@ -502,7 +502,7 @@ jet_cli_repl_raw_bindings_pane: fn(session: JetCLIReplSession) -> String Never! 
 
 // Finds the most recent history entry starting with `prefix` (for color ghost).
 jet_cli_repl_raw_history_ghost: fn(session: JetCLIReplSession, buffer: String) -> String Never! {
-    if !session.color || buffer == "" || buffer.contains("\n") -> return ""
+    if !session.color || buffer == "" || buffer.contains("\n") { return "" }
     ^i: session.history.entries.len() - 1
     loop i >= 0 {
         entry: session.history.entries[i]
@@ -519,7 +519,7 @@ jet_cli_repl_raw_history_match: fn(session: JetCLIReplSession, query: String) ->
     ^i: session.history.entries.len() - 1
     loop i >= 0 {
         entry: session.history.entries[i]
-        if query == "" || entry.contains(query) -> return Val("{entry}")
+        if query == "" || entry.contains(query) { return Val("{entry}") }
         i -= 1
     }
     None
@@ -531,7 +531,7 @@ jet_cli_repl_raw_display_width: fn(text: String) -> Int Never! {
     loop b in text.bytes() {
         // UTF-8 continuation bytes have top two bits `10` (128..191).
         code: Int{b}
-        if code < 128 || code >= 192 -> count += 1
+        if code < 128 || code >= 192 { count += 1 }
     }
     count
 }
@@ -539,7 +539,7 @@ jet_cli_repl_raw_display_width: fn(text: String) -> Int Never! {
 // Computes physical wrapped rows and cursor (row, col) for `buffer` with
 // `first_prompt_w` columns on line 0 and `cont_prompt_w` columns on later lines.
 jet_cli_repl_raw_cursor_layout: fn(buffer: String, cursor: Int, first_prompt_w: Int, cont_prompt_w: Int, cols: Int) -> JetCLIReplRawLayout Never! {
-    width: if cols < 4 -> 4 else -> cols
+    width: if cols < 4 { 4 } else { cols }
     lines: buffer.split("\n").to_list()
     ^row_base: 0
     ^cursor_row: 0
@@ -547,14 +547,14 @@ jet_cli_repl_raw_cursor_layout: fn(buffer: String, cursor: Int, first_prompt_w: 
     ^byte_pos: 0
     ^found_cursor: false
     loop (line_idx, line) in lines {
-        p_w: if line_idx == 0 -> first_prompt_w else -> cont_prompt_w
+        p_w: if line_idx == 0 { first_prompt_w } else { cont_prompt_w }
         line_bytes: line.count_bytes()
         line_w: jet_cli_repl_raw_display_width(line)
         total_w: p_w + line_w
-        phys_rows: if total_w == 0 -> 1 else -> (total_w - 1) /% width + 1
+        phys_rows: if total_w == 0 { 1 } else { (total_w - 1) /% width + 1 }
         if !found_cursor && cursor <= byte_pos + line_bytes {
             found_cursor = true
-            rel_bytes: if cursor < byte_pos -> 0 else -> cursor - byte_pos
+            rel_bytes: if cursor < byte_pos { 0 } else { cursor - byte_pos }
             before: jet_cli_repl_bytes(line, 0, rel_bytes)
             before_w: p_w + jet_cli_repl_raw_display_width(before)
             cursor_row = row_base + before_w /% width
@@ -564,7 +564,7 @@ jet_cli_repl_raw_cursor_layout: fn(buffer: String, cursor: Int, first_prompt_w: 
         byte_pos += line_bytes + 1
     }
     if !found_cursor {
-        cursor_row = if row_base > 0 -> row_base - 1 else -> 0
+        cursor_row = if row_base > 0 { row_base - 1 } else { 0 }
         cursor_col = 0
     }
     JetCLIReplRawLayout{total_rows: row_base, cursor_row: cursor_row, cursor_col: cursor_col}
@@ -573,10 +573,10 @@ jet_cli_repl_raw_cursor_layout: fn(buffer: String, cursor: Int, first_prompt_w: 
 // Renders one indexed list pager frame (`10` rows starting at `offset`).
 jet_cli_repl_raw_render_pager: fn(items: [String], offset: Int) -> String Never! {
     ^out: " Idx │ Value   (j/k scroll, q close)\n"
-    ^start: if offset < 0 -> 0 else -> offset
-    max_start: if items.len() > 10 -> items.len() - 10 else -> 0
-    if start > max_start -> start = max_start
-    end: if start + 10 < items.len() -> start + 10 else -> items.len()
+    ^start: if offset < 0 { 0 } else { offset }
+    max_start: if items.len() > 10 { items.len() - 10 } else { 0 }
+    if start > max_start { start = max_start }
+    end: if start + 10 < items.len() { start + 10 } else { items.len() }
     loop i in start..<end {
         idx_str: "{i}"
         padded: if {
@@ -594,7 +594,7 @@ jet_cli_repl_raw_render_pager: fn(items: [String], offset: Int) -> String Never!
 jet_cli_repl_raw_build_frame: fn(editor: JetCLIReplRawEditor, session: JetCLIReplSession, cols: Int) -> {frame: String, layout: JetCLIReplRawLayout} {
     esc: jet_cli_repl_raw_esc()
     ^frame: ""
-    if editor.prev_cursor_row > 0 -> frame = "{frame}{esc}[{editor.prev_cursor_row}A"
+    if editor.prev_cursor_row > 0 { frame = "{frame}{esc}[{editor.prev_cursor_row}A" }
     frame = "{frame}\r{esc}[J"
     if editor.mode == REPL_MODE_PAGER {
         pager: jet_cli_repl_raw_render_pager(editor.pager_items, editor.pager_offset)
@@ -618,21 +618,21 @@ jet_cli_repl_raw_build_frame: fn(editor: JetCLIReplRawEditor, session: JetCLIRep
         col: jet_cli_repl_raw_display_width(label) + jet_cli_repl_raw_display_width(editor.query)
         return {frame: frame, layout: JetCLIReplRawLayout{total_rows: 1, cursor_row: 0, cursor_col: col}}
     }
-    turn_label: if editor.mode == REPL_MODE_EDIT_RERUN -> "edit #{editor.rerun_target + 1}> " else -> "{session.turns.len() + 1} user> "
-    styled_prompt: if editor.mode == REPL_MODE_EDIT_RERUN -> diagnostic_theme_bold(session.color, turn_label) else -> diagnostic_theme_bold(session.color, "{diagnostic_theme_dim(session.color, "{session.turns.len() + 1}")} {diagnostic_theme_accent(session.color, "user>")} ")
+    turn_label: if editor.mode == REPL_MODE_EDIT_RERUN { "edit #{editor.rerun_target + 1}> " } else { "{session.turns.len() + 1} user> " }
+    styled_prompt: if editor.mode == REPL_MODE_EDIT_RERUN { diagnostic_theme_bold(session.color, turn_label) } else { diagnostic_theme_bold(session.color, "{diagnostic_theme_dim(session.color, "{session.turns.len() + 1}")} {diagnostic_theme_accent(session.color, "user>")} ") }
     cont_prompt: "· "
     styled_cont: diagnostic_theme_dim(session.color, cont_prompt)
     lines: editor.buffer.split("\n").to_list()
     ^body: ""
     loop (idx, line) in lines {
-        if idx > 0 -> body = "{body}\r\n"
-        head: if idx == 0 -> styled_prompt else -> styled_cont
+        if idx > 0 { body = "{body}\r\n" }
+        head: if idx == 0 { styled_prompt } else { styled_cont }
         rendered_line: jet_cli_repl_raw_highlight(line, session.color)
         // History ghost only when color is enabled and cursor is at end of single line.
         ^ghost: ""
         if idx == 0 && lines.len() == 1 && editor.cursor == editor.buffer.count_bytes() && editor.mode == REPL_MODE_NORMAL {
             suffix: jet_cli_repl_raw_history_ghost(session, editor.buffer)
-            if suffix != "" -> ghost = "{esc}[90m{suffix}{esc}[0m"
+            if suffix != "" { ghost = "{esc}[90m{suffix}{esc}[0m" }
         }
         body = "{body}{head}{rendered_line}{ghost}"
     }
@@ -641,9 +641,9 @@ jet_cli_repl_raw_build_frame: fn(editor: JetCLIReplRawEditor, session: JetCLIRep
     if editor.mode == REPL_MODE_COMPLETE && editor.comp_items.len() > 0 {
         body = "{body}\r\ncompletion — Tab/↑↓ select, Enter accept, Esc cancel"
         extra_rows += 1
-        max_show: if editor.comp_items.len() > 8 -> 8 else -> editor.comp_items.len()
+        max_show: if editor.comp_items.len() > 8 { 8 } else { editor.comp_items.len() }
         loop i in 0..<max_show {
-            prefix: if i == editor.comp_selected -> "> " else -> "  "
+            prefix: if i == editor.comp_selected { "> " } else { "  " }
             body = "{body}\r\n{prefix}{editor.comp_items[i]}"
             extra_rows += 1
         }
@@ -656,9 +656,9 @@ jet_cli_repl_raw_build_frame: fn(editor: JetCLIReplRawEditor, session: JetCLIRep
     total_drawn: layout.total_rows + extra_rows
     up: total_drawn - 1 - layout.cursor_row
     frame = "{frame}{body}"
-    if up > 0 -> frame = "{frame}{esc}[{up}A"
+    if up > 0 { frame = "{frame}{esc}[{up}A" }
     frame = "{frame}\r"
-    if layout.cursor_col > 0 -> frame = "{frame}{esc}[{layout.cursor_col}C"
+    if layout.cursor_col > 0 { frame = "{frame}{esc}[{layout.cursor_col}C" }
     {frame: frame, layout: JetCLIReplRawLayout{total_rows: total_drawn, cursor_row: layout.cursor_row, cursor_col: layout.cursor_col}}
 }
 
@@ -674,7 +674,7 @@ jet_cli_repl_raw_commit_line: fn(editor: ^JetCLIReplRawEditor) {
     down: editor.prev_total_rows - 1 - editor.prev_cursor_row
     esc: jet_cli_repl_raw_esc()
     ^move_out: ""
-    if down > 0 -> move_out = "{esc}[{down}B"
+    if down > 0 { move_out = "{esc}[{down}B" }
     raw_rt.terminal8_write_stdout("{move_out}\r\n", true).drop("raw repl newline")
     editor.prev_cursor_row = 0
     editor.prev_total_rows = 1
@@ -682,20 +682,20 @@ jet_cli_repl_raw_commit_line: fn(editor: ^JetCLIReplRawEditor) {
 
 // UTF-8 safe previous character byte boundary in `text` before `cursor`.
 jet_cli_repl_raw_prev_char: fn(text: String, cursor: Int) -> Int Never! {
-    if cursor <= 0 -> return 0
+    if cursor <= 0 { return 0 }
     bytes: text.bytes()
-    ^pos: if cursor > bytes.len() -> bytes.len() else -> cursor
+    ^pos: if cursor > bytes.len() { bytes.len() } else { cursor }
     pos -= 1
-    loop pos > 0 && (Int{bytes[pos]}) >= 128 && (Int{bytes[pos]}) < 192 -> pos -= 1
+    loop pos > 0 && (Int{bytes[pos]}) >= 128 && (Int{bytes[pos]}) < 192 { pos -= 1 }
     pos
 }
 
 // UTF-8 safe next character byte boundary in `text` after `cursor`.
 jet_cli_repl_raw_next_char: fn(text: String, cursor: Int) -> Int Never! {
     bytes: text.bytes()
-    if cursor >= bytes.len() -> return bytes.len()
+    if cursor >= bytes.len() { return bytes.len() }
     ^pos: cursor + 1
-    loop pos < bytes.len() && (Int{bytes[pos]}) >= 128 && (Int{bytes[pos]}) < 192 -> pos += 1
+    loop pos < bytes.len() && (Int{bytes[pos]}) >= 128 && (Int{bytes[pos]}) < 192 { pos += 1 }
     pos
 }
 
@@ -731,12 +731,12 @@ jet_cli_repl_raw_delete: fn(editor: ^JetCLIReplRawEditor) {
 jet_cli_repl_raw_next_bytes: fn(session: ^JetCLIReplSession) -> [U8]? {
     if session.pending_raw_bytes.len() > 0 {
         ^out: [U8]{}
-        loop b in session.pending_raw_bytes -> out.push(b)
+        loop b in session.pending_raw_bytes { out.push(b) }
         session.pending_raw_bytes = [U8]{}
         return Val(out)
     }
     chunk: raw_rt.terminal8_take(64)
-    if chunk.read_error != None || chunk.bytes.len() == 0 -> return None
+    if chunk.read_error != None || chunk.bytes.len() == 0 { return None }
     Val(chunk.bytes)
 }
 
@@ -744,10 +744,10 @@ jet_cli_repl_raw_next_bytes: fn(session: ^JetCLIReplSession) -> [U8]? {
 jet_cli_repl_raw_ask_effect: fn(session: ^JetCLIReplSession, turn_id: Int) -> Bool {
     jet_cli_repl_write_out(session, "Replay effect turn {turn_id}? [y] run / [s] skip and mark stale: ")
     bytes: jet_cli_repl_raw_next_bytes(^session) ?? return false
-    if bytes.len() == 0 -> return false
+    if bytes.len() == 0 { return false }
     first: Int{bytes[0]}
     // Push any remaining bytes back onto pending buffer.
-    loop i in 1..<bytes.len() -> session.pending_raw_bytes.push(bytes[i])
+    loop i in 1..<bytes.len() { session.pending_raw_bytes.push(bytes[i]) }
     jet_cli_repl_write_out(session, "\n")
     first == 121 || first == 89 || first == 13 || first == 10
 }
@@ -755,7 +755,7 @@ jet_cli_repl_raw_ask_effect: fn(session: ^JetCLIReplSession, turn_id: Int) -> Bo
 // Applies one decoded key to the raw editor. Returns false if the session
 // should exit immediately.
 jet_cli_repl_raw_step: fn(session: ^JetCLIReplSession, editor: ^JetCLIReplRawEditor, key: JetCLIReplRawKey, cols: Int) -> Bool {
-    if key.kind == REPL_KEY_NONE -> return true
+    if key.kind == REPL_KEY_NONE { return true }
     // --- Pager mode ---
     if editor.mode == REPL_MODE_PAGER {
         if key.kind == REPL_KEY_ESCAPE || (key.kind == REPL_KEY_CHAR && (key.text == "q" || key.text == "Q")) || (key.kind == REPL_KEY_CTRL && key.code == 3) {
@@ -767,13 +767,13 @@ jet_cli_repl_raw_step: fn(session: ^JetCLIReplSession, editor: ^JetCLIReplRawEdi
             return true
         }
         if key.kind == REPL_KEY_DOWN || (key.kind == REPL_KEY_CHAR && key.text == "j") {
-            max_off: if editor.pager_items.len() > 10 -> editor.pager_items.len() - 10 else -> 0
-            if editor.pager_offset < max_off -> editor.pager_offset += 1
+            max_off: if editor.pager_items.len() > 10 { editor.pager_items.len() - 10 } else { 0 }
+            if editor.pager_offset < max_off { editor.pager_offset += 1 }
             jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
         if key.kind == REPL_KEY_UP || (key.kind == REPL_KEY_CHAR && key.text == "k") {
-            if editor.pager_offset > 0 -> editor.pager_offset -= 1
+            if editor.pager_offset > 0 { editor.pager_offset -= 1 }
             jet_cli_repl_raw_draw(^editor, session, cols)
             return true
         }
@@ -840,18 +840,18 @@ jet_cli_repl_raw_step: fn(session: ^JetCLIReplSession, editor: ^JetCLIReplRawEdi
             jet_cli_repl_raw_commit_line(^editor)
             ^idx_opt: Int?{None}
             if chosen == "" {
-                if session.turns.len() > 0 -> idx_opt = Val(session.turns.len() - 1)
+                if session.turns.len() > 0 { idx_opt = Val(session.turns.len() - 1) }
             } else { idx_opt = jet_cli_repl_turn_index(session, Val(chosen)) }
             editor.mode = REPL_MODE_NORMAL
             if idx_opt == .Val(idx) {
                 if select_mode == REPL_MODE_SELECT_PIN {
                     pinned: !session.turns[idx].pinned
                     session.turns[idx].pinned = pinned
-                    jet_cli_repl_write_out(session, if pinned -> "Turn pinned\n" else -> "Turn unpinned\n")
+                    jet_cli_repl_write_out(session, if pinned { "Turn pinned\n" } else { "Turn unpinned\n" })
                 } else if select_mode == REPL_MODE_SELECT_FOLD {
                     folded: !session.turns[idx].folded
                     session.turns[idx].folded = folded
-                    jet_cli_repl_write_out(session, if folded -> "Turn folded\n" else -> "Turn unfolded\n")
+                    jet_cli_repl_write_out(session, if folded { "Turn folded\n" } else { "Turn unfolded\n" })
                 } else {
                     // Enter rerun edit mode with selected turn's source pre-filled.
                     editor.mode = REPL_MODE_EDIT_RERUN
@@ -1034,7 +1034,7 @@ jet_cli_repl_raw_step: fn(session: ^JetCLIReplSession, editor: ^JetCLIReplRawEdi
             if session.last_folded_list == .Val(turn_idx) {
                 if turn_idx >= 0 && turn_idx < session.turns.len() && session.turns[turn_idx].list_items.len() > 10 {
                     ^items: [String]{}
-                    loop item in session.turns[turn_idx].list_items -> items.push("{item}")
+                    loop item in session.turns[turn_idx].list_items { items.push("{item}") }
                     session.last_folded_list = None
                     editor.mode = REPL_MODE_PAGER
                     editor.pager_items = items
@@ -1064,7 +1064,7 @@ jet_cli_repl_raw_step: fn(session: ^JetCLIReplSession, editor: ^JetCLIReplRawEdi
         if session.turns.len() > recorded && session.turns[recorded].status == JetCLIReplStatus.Ok {
             jet_cli_repl_history_add(^session.history, submitted)
         }
-        if !keep_going || session.exit_requested -> return false
+        if !keep_going || session.exit_requested { return false }
         jet_cli_repl_raw_draw(^editor, session, cols)
         return true
     }
@@ -1147,13 +1147,13 @@ jet_cli_repl_raw_loop: fn(session: ^JetCLIReplSession) {
         ^running: true
         loop offset < bytes.len() {
             key: jet_cli_repl_raw_decode(bytes, offset)
-            if key.consumed <= 0 -> break
+            if key.consumed <= 0 { break }
             offset += key.consumed
             if !jet_cli_repl_raw_step(^session, ^editor, key, jet_cli_repl_raw_cols())! {
                 running = false
                 break
             }
         }
-        if !running || session.exit_requested -> break
+        if !running || session.exit_requested { break }
     }
 }

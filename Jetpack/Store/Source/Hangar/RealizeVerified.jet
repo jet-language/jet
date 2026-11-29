@@ -128,12 +128,12 @@ store_report_integrity: fn(theme: Theme, failure: IntegrityFailure) -[IO, Time.W
 // stamp still matches. This deliberately skips provider and per-entry
 // verification; any stamp mutation falls back to the unchanged cold path.
 store_reuse_verified_environment: fn(verification: StoreVerification, roots: HangarRoots, expected_stamp: String, project: String, definition_fingerprint: String, selections: [EnvironmentSelection], allow_local_nix_catalog: Bool) -> [VerifiedRealization]? StoreError! {
-    if selections.len() == 0 -> return Ok(None)
+    if selections.len() == 0 { return Ok(None) }
     _hangar_lock: env_runtime_lock(roots.root, "hangar")!
     entries: store_list_read_only(roots)
     index: EnvironmentEntryIndex.from_entries_for_selections(entries, selections)
     actual_stamp: store_environment_entry_stamp_with_index(roots, project, definition_fingerprint, selections, index)!
-    if actual_stamp != expected_stamp -> return Ok(None)
+    if actual_stamp != expected_stamp { return Ok(None) }
     ^selected: [StoreEntry]{}
     loop selection in selections {
         entry: index.get(selection) ?? return Ok(None)
@@ -144,7 +144,7 @@ store_reuse_verified_environment: fn(verification: StoreVerification, roots: Han
         if files.stat(path, links: .Follow) == {
             .Ok(_) -> {}
             .Err(error) -> {
-                if StoreError.IO(error).is_not_found() -> return Ok(None)
+                if StoreError.IO(error).is_not_found() { return Ok(None) }
                 return Err(StoreError.IO(error))
             }
         }
@@ -171,7 +171,7 @@ store_record_verified: fn(verification: StoreVerification, roots: HangarRoots, n
 
 store_record_verified_mode: fn(verification: StoreVerification, roots: HangarRoots, name: String, version: String, reference: String, out: String, bin: String, rlib: String, envelope: Envelope, cache_identity: CacheIdentity, canonicalize_local: Bool) -> StoreEntry StoreError! {
     _hangar_lock: env_runtime_lock(roots.root, "hangar")!
-    paths: if canonicalize_local -> store_canonicalize_local_output_unlocked(verification, roots, out, bin, rlib, envelope.output_hash)! else -> {out: out, bin: bin, rlib: rlib}
+    paths: if canonicalize_local { store_canonicalize_local_output_unlocked(verification, roots, out, bin, rlib, envelope.output_hash)! } else { {out: out, bin: bin, rlib: rlib} }
     id: store_entry_id(name, version, reference, paths.out)
     dir: files.join(roots.hangar_dir(), id)
     now: store_now_secs()
@@ -244,7 +244,7 @@ store_record_realized_mode_unlocked: fn(verification: StoreVerification, roots: 
             return Err(error)
         }
     }
-    registration_mode: if realized.producer.provider == "nix" -> RegistrationMode.AdmittedNix else -> RegistrationMode.Native
+    registration_mode: if realized.producer.provider == "nix" { RegistrationMode.AdmittedNix } else { RegistrationMode.Native }
     ^batch: [StoreEntry]{entry}
     _: transaction.commit(^batch, [AdmissionReceipt]{}, None, registration_mode, fresh_action_key)!
     Ok(batch[0])
@@ -253,11 +253,11 @@ store_record_realized_mode_unlocked: fn(verification: StoreVerification, roots: 
 // The staging half of realized recording: project or stage the outputs and
 // build the package record the transaction will commit.
 store_record_realized_in_transaction: fn(roots: HangarRoots, realized: Realized, graph: ClosureGraph, captured_outputs: [String:String], transaction: ^AdmissionTransaction) -> StoreEntry StoreError! {
-    paths: if realized.producer.provider == "nix" -> store_project_nix_outputs_unlocked(roots, realized, graph, ^transaction)! else -> store_stage_local_output_unlocked(roots, realized.out, realized.bin, realized.rlib, realized.envelope.output_hash, ^transaction)!
+    paths: if realized.producer.provider == "nix" { store_project_nix_outputs_unlocked(roots, realized, graph, ^transaction)! } else { store_stage_local_output_unlocked(roots, realized.out, realized.bin, realized.rlib, realized.envelope.output_hash, ^transaction)! }
     ^named_outputs: captured_outputs.copy()
     named_outputs["out"] = realized.envelope.output_hash
     content_addressed: realized.producer.provider == "nix" || realized.producer.provider == "jetpackage"
-    id: if content_addressed -> store_content_addressed_entry_id(realized.name, realized.version, realized.reference, realized.envelope.output_hash) else -> store_entry_id(realized.name, realized.version, realized.reference, paths.out)
+    id: if content_addressed { store_content_addressed_entry_id(realized.name, realized.version, realized.reference, realized.envelope.output_hash) } else { store_entry_id(realized.name, realized.version, realized.reference, paths.out) }
     dir: files.join(roots.hangar_dir(), id)
     now: store_now_secs()
     realized_at: if store_read_meta(dir) == {
@@ -513,7 +513,7 @@ store_progress_phase: fn(ctx: ProviderCtx, phase: String) -[IO, Env, Time.Wait]>
 
 store_project_has_locked_nix: fn(project_dir: String?, raw: String) -> Bool Never! {
     project: project_dir ?? return false
-    if !files.is_dir(project) -> return false
+    if !files.is_dir(project) { return false }
     pkg_lock_locked_nix_package(project, raw) != None
 }
 
@@ -645,7 +645,7 @@ store_record_receipt_projection_checked: fn(project_root: String, package_name: 
         return Err(StoreError.InvalidData("Hangar receipt projection has no package identity"))
     }
     lock_path: files.join(project_root, UNIFIED_LOCK_FILE)
-    if !store_validate_project_lock_path(lock_path)! -> return Ok(false)
+    if !store_validate_project_lock_path(lock_path)! { return Ok(false) }
     raw: files.read(lock_path)!
     ^lock: pkg_lock_parse(raw) !! return Err(StoreError.InvalidData("could not parse project lock `{lock_path}`: {err.message()}"))
     ^package_index: -1
@@ -666,7 +666,7 @@ store_record_receipt_projection_checked: fn(project_root: String, package_name: 
         }
         return Ok(false)
     }
-    if lock.packages[package_index].receipt == Val((receipt)) -> return Ok(false)
+    if lock.packages[package_index].receipt == Val((receipt)) { return Ok(false) }
     lock.packages[package_index].receipt = Val(receipt)
     pkg_lock_ensure_build_stamp(project_root, ^lock)
     pkg_lock_write_atomically(project_root, pkg_lock_write(lock).bytes()) !! return Err(StoreError.Other(err.message()))
@@ -677,7 +677,7 @@ store_record_receipt_projection_checked: fn(project_root: String, package_name: 
 // directory; a missing directory or file is `false`.
 store_validate_project_lock_path: fn(path: String) -> Bool StoreError! {
     managed: files.dirname(path)
-    if managed == "" -> return Err(StoreError.Other("project lock has no managed directory"))
+    if managed == "" { return Err(StoreError.Other("project lock has no managed directory")) }
     if files.stat(managed) == {
         .Ok(metadata) -> {
             if metadata.is_symlink || !metadata.is_dir {
@@ -685,7 +685,7 @@ store_validate_project_lock_path: fn(path: String) -> Bool StoreError! {
             }
         }
         .Err(error) -> {
-            if StoreError.IO(error).is_not_found() -> return Ok(false)
+            if StoreError.IO(error).is_not_found() { return Ok(false) }
             return Err(StoreError.IO(error))
         }
     }
@@ -697,7 +697,7 @@ store_validate_project_lock_path: fn(path: String) -> Bool StoreError! {
             Ok(true)
         }
         .Err(error) -> {
-            if StoreError.IO(error).is_not_found() -> return Ok(false)
+            if StoreError.IO(error).is_not_found() { return Ok(false) }
             Err(StoreError.IO(error))
         }
     }
@@ -775,18 +775,18 @@ store_substitute_into_stage: fn(verification: StoreVerification, roots: HangarRo
         return Err(failure)
     }
     restored: store_restore_substituted_candidate(verification, roots, candidate, stage)!
-    if !restored -> store_discard_substitution_stage(stage)!
+    if !restored { store_discard_substitution_stage(stage)! }
     Ok(restored)
 }
 
 store_restore_substituted_candidate: fn(verification: StoreVerification, roots: HangarRoots, candidate: StoreEntry, stage: String) -> Bool StoreError! {
     _hangar_lock: env_runtime_lock(roots.root, "hangar")!
     loop entry in store_list_unlocked(roots)! {
-        if entry.id == candidate.id -> return Ok(false)
+        if entry.id == candidate.id { return Ok(false) }
     }
     exists: files.lexists(candidate.out)
     output_is_valid: exists && !files.is_symlink(candidate.out) && (store_try_entry_output_hash(verification, roots, candidate) !! "") == candidate.envelope.output_hash
-    if !output_is_valid && exists -> return Ok(false)
+    if !output_is_valid && exists { return Ok(false) }
     ^entry: candidate.copy()
     entry.last_used_at = store_now_secs()
     dir: files.join(roots.hangar_dir(), entry.id)
@@ -814,8 +814,8 @@ store_restore_substituted_candidate: fn(verification: StoreVerification, roots: 
 
 store_discard_substitution_stage: fn(path: String) StoreError! {
     metadata: files.stat(path) !! return
-    if metadata.is_symlink || metadata.is_file -> return files.remove(path)!
-    if !metadata.is_dir -> return Err(StoreError.Other("substitution stage is not removable"))
+    if metadata.is_symlink || metadata.is_file { return files.remove(path)! }
+    if !metadata.is_dir { return Err(StoreError.Other("substitution stage is not removable")) }
     store_make_tree_writable_for_removal(path)!
     files.remove_all(path)!
 }
@@ -830,7 +830,7 @@ store_publish_realized_to_bound_caches: fn(verification: StoreVerification, root
     }
     bindings: store_list_cache_bindings(roots) !! return
     loop binding in bindings {
-        if !binding.allow_write -> skip
+        if !binding.allow_write { skip }
         store_publish_cache_entry(verification, roots, entry.id, binding.role).drop("cache publication is best-effort acceleration")
     }
 }
@@ -857,7 +857,7 @@ store_realize_adapter_tools: fn(verification: StoreVerification, roots: HangarRo
         // lease owns the closure snapshot until the recipe finishes; other
         // tools keep their independent-root isolation.
         uses_nix: provider_uses_nix_provider_for_project(spec, table, ctx.offline, ctx.store_dir, ctx.project_dir)
-        dependency_roots: if uses_nix -> ctx.nix_roots ?? roots else -> roots
+        dependency_roots: if uses_nix { ctx.nix_roots ?? roots } else { roots }
         realized: store_realize_verified(verification, dependency_roots, ctx, RealizeRequest.Package{spec: spec, table: table})!
         parts: realized.into_parts()
         bin_dir: parts.entry.bin
@@ -898,7 +898,7 @@ store_integrity_failure: fn(verification: StoreVerification, roots: HangarRoots,
         !proof.recipe -> {reason: "recipe identity verification", expected: identity.recipe_fingerprint, actual: entry.cache_identity.recipe_fingerprint}
         !proof.platform -> {reason: "platform verification", expected: identity.platform, actual: entry.cache_identity.platform}
         !proof.policy -> {reason: "policy identity verification", expected: identity.policy_fingerprint, actual: entry.cache_identity.policy_fingerprint}
-        !proof.signature_verified && !proof.unsigned_local_allowed -> {reason: "signature verification", expected: "a trusted cache signature or an exact Hangar-owned local output", actual: if entry.envelope.signature == "" -> "unsigned non-local artifact" else -> "untrusted signature"}
+        !proof.signature_verified && !proof.unsigned_local_allowed -> {reason: "signature verification", expected: "a trusted cache signature or an exact Hangar-owned local output", actual: if entry.envelope.signature == "" { "unsigned non-local artifact" } else { "untrusted signature" }}
         else -> {reason: "closure containment verification", expected: "canonical closure members strictly below the output root", actual: "closure member escaped or disappeared"}
     }
     IntegrityFailure{
@@ -917,7 +917,7 @@ store_integrity_failure: fn(verification: StoreVerification, roots: HangarRoots,
 store_closure_is_reachable: fn(roots: HangarRoots, entry: StoreEntry) -> Bool Never! {
     if store_path_starts_with(entry.out, "/nix/store") {
         root: files.join(files.join(roots.hangar_dir(), entry.id), STORE_NIX_GC_ROOT)
-        if !files.exists(root) -> return false
+        if !files.exists(root) { return false }
         return (files.canonicalize(root) !! "") == (files.canonicalize(entry.out) !! "")
     }
     canonical_out: files.canonicalize(entry.out) !! return false
@@ -931,7 +931,7 @@ store_closure_is_reachable: fn(roots: HangarRoots, entry: StoreEntry) -> Bool Ne
     }
     members: [String]{entry.bin, entry.rlib}
     loop member in members {
-        if member == "" -> skip
+        if member == "" { skip }
         canonical_member: files.canonicalize(member) !! return false
         ^inside: false
         loop root in member_roots {
@@ -940,7 +940,7 @@ store_closure_is_reachable: fn(roots: HangarRoots, entry: StoreEntry) -> Bool Ne
                 break
             }
         }
-        if !inside -> return false
+        if !inside { return false }
     }
     true
 }

@@ -58,7 +58,7 @@ IRX64Relax: struct {
 IR_X64_LOOP_WINDOW: 32
 
 ir_x64_loop_align: fn(length: Int) -> Int Never! {
-    if length > X64_FUNCTION_ALIGN && length <= IR_X64_LOOP_WINDOW -> IR_X64_LOOP_WINDOW else -> X64_FUNCTION_ALIGN
+    if length > X64_FUNCTION_ALIGN && length <= IR_X64_LOOP_WINDOW { IR_X64_LOOP_WINDOW } else { X64_FUNCTION_ALIGN }
 }
 
 // Relaxes the branches whose rel32 fields `sites` lists (in any order,
@@ -68,7 +68,7 @@ ir_x64_loop_align: fn(length: Int) -> Int Never! {
 // ending at `ends` (the same index), and returns the layout map.
 ir_x64_relax: fn(code: ^[U8], sites: [Int], pinned: [Int], heads: [Int], ends: [Int]) -> IRX64Relax Never! {
     ^r: IRX64Relax{sites: [Int]{}, starts: [Int]{}, lengths: [Int]{}, short: [Bool]{}, stays_long: [Bool]{}, gone: [Bool]{}, shrunk: [Int]{}, heads: [Int]{}, ends: [Int]{}, pads: [Int]{}, padded: [Int]{}, align: X64_FUNCTION_ALIGN}
-    if sites.len() == 0 && heads.len() == 0 -> return r
+    if sites.len() == 0 && heads.len() == 0 { return r }
     ^sorted: true
     loop i in 1..<sites.len() {
         if sites[i] < sites[i - 1] {
@@ -76,20 +76,20 @@ ir_x64_relax: fn(code: ^[U8], sites: [Int], pinned: [Int], heads: [Int], ends: [
             break
         }
     }
-    ordered: if sorted -> sites else -> {
+    ordered: if sorted { sites } else {
         ^tmp: [Int]{}
-        loop s in sites -> tmp.push(s)
+        loop s in sites { tmp.push(s) }
         tmp.sort()
         tmp
     }
     has_pinned: pinned.len() > 0
     ^targets: [Int]{}
     loop site in ordered {
-        if r.sites.len() > 0 && r.sites[r.sites.len() - 1] == site -> skip
+        if r.sites.len() > 0 && r.sites[r.sites.len() - 1] == site { skip }
         jump: Int{code[site - 1]} == 0xe9
         r.sites.push(site)
-        r.starts.push(if jump -> site - 1 else -> site - 2)
-        r.lengths.push(if jump -> 5 else -> 6)
+        r.starts.push(if jump { site - 1 } else { site - 2 })
+        r.lengths.push(if jump { 5 } else { 6 })
         r.short.push(false)
         r.stays_long.push(has_pinned && pinned.contains(site))
         r.gone.push(false)
@@ -136,7 +136,7 @@ ir_x64_relax: fn(code: ^[U8], sites: [Int], pinned: [Int], heads: [Int], ends: [
             ir_x64_relax_pad(^r)
             // A short branch the padding pushed out of reach goes back to long.
             loop index in 0..<site_count {
-                if !r.short[index] -> skip
+                if !r.short[index] { skip }
                 end: r.starts[index] + r.lengths[index]
                 reach: ir_x64_relax_moved(r, targets[index], target_branches[index], target_heads[index]) - ir_x64_relax_moved(r, end, index + 1, end_heads[index])
                 if reach < -128 || reach > 127 {
@@ -152,19 +152,19 @@ ir_x64_relax: fn(code: ^[U8], sites: [Int], pinned: [Int], heads: [Int], ends: [
         }
         shorten.clear()
         loop index in 0..<site_count {
-            if r.short[index] || r.stays_long[index] || r.gone[index] -> skip
+            if r.short[index] || r.stays_long[index] || r.gone[index] { skip }
             end: r.starts[index] + r.lengths[index]
             saving: r.lengths[index] - 2
             // Where this branch would end, and its target would be, were it
             // short too.
-            eh: if has_heads -> end_heads[index] else -> 0
-            th: if has_heads -> target_heads[index] else -> 0
+            eh: if has_heads { end_heads[index] } else { 0 }
+            th: if has_heads { target_heads[index] } else { 0 }
             from: ir_x64_relax_moved(r, end, index + 1, eh) - saving
-            to: ir_x64_relax_moved(r, targets[index], target_branches[index], th) - (if targets[index] >= end -> saving else -> 0)
+            to: ir_x64_relax_moved(r, targets[index], target_branches[index], th) - (if targets[index] >= end { saving } else { 0 })
             reach: to - from
-            if reach >= -128 && reach <= 127 -> shorten.push(index)
+            if reach >= -128 && reach <= 127 { shorten.push(index) }
         }
-        loop index in shorten -> r.short[index] = true
+        loop index in shorten { r.short[index] = true }
         if shorten.len() > 0 {
             ir_x64_relax_shrink(^r)
             changed = true
@@ -178,7 +178,7 @@ ir_x64_relax: fn(code: ^[U8], sites: [Int], pinned: [Int], heads: [Int], ends: [
     loop branch < site_count || head < r.heads.len() {
         // A head's no-ops go before a branch that starts there.
         if head < r.heads.len() && (branch >= site_count || r.heads[head] <= r.starts[branch]) {
-            loop at in copied..<r.heads[head] -> out.push(code[at])
+            loop at in copied..<r.heads[head] { out.push(code[at]) }
             copied = r.heads[head]
             x64_nops(^out, r.pads[head])
             head += 1
@@ -187,31 +187,31 @@ ir_x64_relax: fn(code: ^[U8], sites: [Int], pinned: [Int], heads: [Int], ends: [
         index: branch
         branch += 1
         start: r.starts[index]
-        loop at in copied..<start -> out.push(code[at])
+        loop at in copied..<start { out.push(code[at]) }
         end: r.starts[index] + r.lengths[index]
         if r.gone[index] {
             copied = end
             skip
         }
-        th: if has_heads -> target_heads[index] else -> 0
+        th: if has_heads { target_heads[index] } else { 0 }
         target: ir_x64_relax_moved(r, targets[index], target_branches[index], th)
         jump: r.lengths[index] == 5
         if r.short[index] {
-            out.push(if jump -> (U8{0xeb}) else -> (U8{0x70 + (Int{code[start + 1]} - 0x80)}))
+            out.push(if jump { (U8{0xeb}) } else { (U8{0x70 + (Int{code[start + 1]} - 0x80)}) })
             reach: target - (out.len() + 1)
             out.push(U8{reach & 255})
         } else {
-            if jump -> out.push(U8{0xe9}) else {
+            if jump { out.push(U8{0xe9}) } else {
                 out.push(U8{0x0f})
                 out.push(code[start + 1])
             }
             field: out.len()
-            loop _ in 0..<4 -> out.push(U8{0})
+            loop _ in 0..<4 { out.push(U8{0}) }
             x64_patch_rel32(^out, field, target)
         }
         copied = end
     }
-    loop at in copied..<code.len() -> out.push(code[at])
+    loop at in copied..<code.len() { out.push(code[at]) }
     code = out.move()
     r
 }
@@ -221,7 +221,7 @@ ir_x64_relax: fn(code: ^[U8], sites: [Int], pinned: [Int], heads: [Int], ends: [
 ir_x64_relax_shrink: fn(r: ^IRX64Relax) Never! {
     ^total: 0
     loop index in 0..<r.sites.len() {
-        if r.gone[index] -> total += r.lengths[index] else if r.short[index] {
+        if r.gone[index] { total += r.lengths[index] } else if r.short[index] {
             total += r.lengths[index] - 2
         }
         r.shrunk[index] = total
@@ -246,7 +246,7 @@ ir_x64_relax_fuse: fn(code: ^[U8], r: ^IRX64Relax, targets: ^[Int]) Never! {
     loop index + 1 < r.sites.len() {
         jump: index + 1
         start: r.starts[jump]
-        loop seen < landed.len() && landed[seen] < start -> seen += 1
+        loop seen < landed.len() && landed[seen] < start { seen += 1 }
         if r.lengths[index] == 6 && r.lengths[jump] == 5 && !r.stays_long[jump] && r.starts[index] + 6 == start && targets[index] == start + 5 && !(seen < landed.len() && landed[seen] == start) && !r.heads.contains(start) {
             opcode: r.starts[index] + 1
             code[opcode] = U8{Int{code[opcode]} ~ 1}
@@ -266,7 +266,7 @@ ir_x64_relax_pad: fn(r: ^IRX64Relax) Never! {
         at: r.heads[index] - ir_x64_relax_shrunk(r, r.heads[index]) + total
         length: r.ends[index] - ir_x64_relax_shrunk(r, r.ends[index]) + total - at
         align: ir_x64_loop_align(length)
-        if align > r.align -> r.align = align
+        if align > r.align { r.align = align }
         r.pads[index] = (align - at % align) % align
         total += r.pads[index]
         r.padded[index] = total
@@ -276,7 +276,7 @@ ir_x64_relax_pad: fn(r: ^IRX64Relax) Never! {
 // The signed rel32 field at `at`.
 ir_x64_rel32_at: fn(code: [U8], at: Int) -> Int Never! {
     word: Int{code[at]} | (Int{code[at + 1]} << 8) | (Int{code[at + 2]} << 16) | (Int{code[at + 3]} << 24)
-    if word >= 2147483648 -> word - 4294967296 else -> word
+    if word >= 2147483648 { word - 4294967296 } else { word }
 }
 
 // Where offset `at` of the old layout, an instruction start, is in the
@@ -319,7 +319,7 @@ ir_x64_relaxed_next: fn(r: IRX64Relax, walk: ^IRX64RelaxWalk, at: Int) -> Int Ne
     if heads > r.heads.len() || (heads > 0 && r.heads[heads - 1] > at) {
         heads = ir_x64_relax_heads_to(r, at, true)
     } else {
-        loop heads < r.heads.len() && r.heads[heads] <= at -> heads += 1
+        loop heads < r.heads.len() && r.heads[heads] <= at { heads += 1 }
     }
     walk.branches = branches
     walk.heads = heads
@@ -332,15 +332,15 @@ IR_X64_RELAX_WALK_STEPS: 8
 // Offset `at` of the old layout in the relaxed code, given how many
 // branches end at or before it and how many heads come before it.
 ir_x64_relax_moved: fn(r: IRX64Relax, at: Int, branches: Int, heads: Int) -> Int Never! {
-    shrunk: if branches == 0 -> 0 else -> r.shrunk[branches - 1]
-    padded: if heads == 0 -> 0 else -> r.padded[heads - 1]
+    shrunk: if branches == 0 { 0 } else { r.shrunk[branches - 1] }
+    padded: if heads == 0 { 0 } else { r.padded[heads - 1] }
     at - shrunk + padded
 }
 
 // How many bytes the short branches ending at or before `at` shrank by.
 ir_x64_relax_shrunk: fn(r: IRX64Relax, at: Int) -> Int Never! {
     branches: ir_x64_relax_branches_to(r, at)
-    if branches == 0 -> 0 else -> r.shrunk[branches - 1]
+    if branches == 0 { 0 } else { r.shrunk[branches - 1] }
 }
 
 // How many branches end at or before `at`.
@@ -349,7 +349,7 @@ ir_x64_relax_branches_to: fn(r: IRX64Relax, at: Int) -> Int Never! {
     ^high: I64{r.sites.len()}
     loop low < high {
         middle: Int{(low + high) >> I64{1}}
-        if r.starts[middle] + r.lengths[middle] <= at -> low = I64{middle} + I64{1} else {
+        if r.starts[middle] + r.lengths[middle] <= at { low = I64{middle} + I64{1} } else {
             high = I64{middle}
         }
     }
@@ -374,9 +374,9 @@ ir_x64_relax_heads_to: fn(r: IRX64Relax, at: Int, inclusive: Bool) -> Int Never!
 // 32-byte window, and the forward jump lands after it.
 #Test("A small loop's head starts on its window after the branches before it shrink") {
     ^code: [U8]{0xe9, 0, 0, 0, 0, 0x90, 0x90, 0x90}
-    loop _ in 0..<20 -> code.push(U8{0x90})
+    loop _ in 0..<20 { code.push(U8{0x90}) }
     code.push(U8{0xe9})
-    loop _ in 0..<4 -> code.push(U8{0})
+    loop _ in 0..<4 { code.push(U8{0}) }
     x64_patch_rel32(^code, 1, 33)
     x64_patch_rel32(^code, 29, 8)
     r: ir_x64_relax(^code, [Int]{1, 29}, [Int]{}, [Int]{8}, [Int]{33})
@@ -387,7 +387,7 @@ ir_x64_relax_heads_to: fn(r: IRX64Relax, at: Int, inclusive: Bool) -> Int Never!
     assert_eq(Int{code[1]}, 52)
     assert_eq(Int{code[52]}, 0xeb)
     assert_eq(Int{code[53]}, 256 - 22)
-    loop at in 32..<52 -> assert_eq(Int{code[at]}, 0x90)
+    loop at in 32..<52 { assert_eq(Int{code[at]}, 0x90) }
 }
 
 // Twenty jmps, each over three filler bytes, and a loop head among them:
@@ -399,19 +399,19 @@ ir_x64_relax_heads_to: fn(r: IRX64Relax, at: Int, inclusive: Bool) -> Int Never!
     loop _ in 0..<20 {
         start: code.len()
         code.push(U8{0xe9})
-        loop _ in 0..<4 -> code.push(U8{0})
+        loop _ in 0..<4 { code.push(U8{0}) }
         x64_patch_rel32(^code, start + 1, start + 8)
         sites.push(start + 1)
-        loop _ in 0..<3 -> code.push(U8{0x90})
+        loop _ in 0..<3 { code.push(U8{0x90}) }
     }
     length: code.len()
     r: ir_x64_relax(^code, sites, [Int]{}, [Int]{80}, [Int]{120})
     ^offsets: [Int]{}
-    loop at in 0..<(length + 1) -> offsets.push(at)
-    loop at in 0..<(length + 1) -> offsets.push(length - at)
-    loop k in 0..<(length + 1) -> offsets.push(k * 37 % (length + 1))
+    loop at in 0..<(length + 1) { offsets.push(at) }
+    loop at in 0..<(length + 1) { offsets.push(length - at) }
+    loop k in 0..<(length + 1) { offsets.push(k * 37 % (length + 1)) }
     ^walk: ir_x64_relax_walk()
-    loop at in offsets -> assert_eq(ir_x64_relaxed_next(r, ^walk, at), ir_x64_relaxed_at(r, at))
+    loop at in offsets { assert_eq(ir_x64_relaxed_next(r, ^walk, at), ir_x64_relaxed_at(r, at)) }
 }
 
 // A forward jmp over 117 filler bytes and a one-byte loop: short, it would
@@ -419,9 +419,9 @@ ir_x64_relax_heads_to: fn(r: IRX64Relax, at: Int, inclusive: Bool) -> Int Never!
 // stays long, and the head still starts on 16.
 #Test("A branch the head's padding pushes out of reach stays long") {
     ^code: [U8]{0xe9, 0, 0, 0, 0}
-    loop _ in 0..<118 -> code.push(U8{0x90})
+    loop _ in 0..<118 { code.push(U8{0x90}) }
     code.push(U8{0xe9})
-    loop _ in 0..<4 -> code.push(U8{0})
+    loop _ in 0..<4 { code.push(U8{0}) }
     x64_patch_rel32(^code, 1, 128)
     x64_patch_rel32(^code, 124, 122)
     r: ir_x64_relax(^code, [Int]{1, 124}, [Int]{}, [Int]{122}, [Int]{128})
@@ -437,7 +437,7 @@ ir_x64_relax_heads_to: fn(r: IRX64Relax, at: Int, inclusive: Bool) -> Int Never!
 // the ret, and the jmp goes; its offsets map to the filler after it.
 #Test("A jcc over the jmp after it takes the jmp's target inverted") {
     ^code: [U8]{0x0f, 0x84, 0, 0, 0, 0, 0xe9, 0, 0, 0, 0}
-    loop _ in 0..<9 -> code.push(U8{0x90})
+    loop _ in 0..<9 { code.push(U8{0x90}) }
     code.push(U8{0xc3})
     x64_patch_rel32(^code, 2, 11)
     x64_patch_rel32(^code, 7, 20)
@@ -455,9 +455,9 @@ ir_x64_relax_heads_to: fn(r: IRX64Relax, at: Int, inclusive: Bool) -> Int Never!
 // The same shape, but a later jmp lands on the jmp: both stay, short.
 #Test("A jmp another branch lands on stays after the jcc over it") {
     ^code: [U8]{0x0f, 0x84, 0, 0, 0, 0, 0xe9, 0, 0, 0, 0}
-    loop _ in 0..<9 -> code.push(U8{0x90})
+    loop _ in 0..<9 { code.push(U8{0x90}) }
     code.push(U8{0xe9})
-    loop _ in 0..<4 -> code.push(U8{0})
+    loop _ in 0..<4 { code.push(U8{0}) }
     x64_patch_rel32(^code, 2, 11)
     x64_patch_rel32(^code, 7, 20)
     x64_patch_rel32(^code, 21, 6)
@@ -476,7 +476,7 @@ ir_x64_relax_heads_to: fn(r: IRX64Relax, at: Int, inclusive: Bool) -> Int Never!
 // site): the jmp stays, long, and the je only goes short.
 #Test("A pinned jmp keeps its rel32 form and is never fused") {
     ^code: [U8]{0x0f, 0x84, 0, 0, 0, 0, 0xe9, 0, 0, 0, 0}
-    loop _ in 0..<9 -> code.push(U8{0x90})
+    loop _ in 0..<9 { code.push(U8{0x90}) }
     code.push(U8{0xc3})
     x64_patch_rel32(^code, 2, 11)
     x64_patch_rel32(^code, 7, 20)

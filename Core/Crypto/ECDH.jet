@@ -58,7 +58,7 @@ ecdh_gen_public: fn<R: RNG>(grp: ecp.EcpGroup, rng: ^R) -> {d: bn.Mpi, q: ecp.Po
 /// infinity.
 ecdh_compute_shared: fn<R: RNG>(grp: ecp.EcpGroup, q: ecp.Point, d: bn.Mpi, rng: ^R) -> bn.Mpi ecp.EcpError! {
     pt: ecp.ecp_mul(grp, d, q, ^rng)!
-    if ecp.is_zero(pt) -> return Err(.BadInput)
+    if ecp.is_zero(pt) { return Err(.BadInput) }
     Ok(bn.copy_mpi_ct(pt.x))
 }
 
@@ -83,13 +83,13 @@ ecdh_setup: fn(ctx: ^ECDHContext, id: ecp.GroupID) ecp.EcpError! {
 /// A fresh key pair and the ServerECDHParams { ECParameters, ECPoint }
 /// holding its public point, at most blen bytes (mbedtls_ecdh_make_params).
 ecdh_make_params: fn<R: RNG>(ctx: ^ECDHContext, blen: Int, rng: ^R) -> [U8] ecp.EcpError! {
-    if ctx.grp.pbits == 0 -> return Err(.BadInput)
+    if ctx.grp.pbits == 0 { return Err(.BadInput) }
     pair: ecdh_gen_public(ctx.grp, ^rng)!
     ctx.d = pair.d.move()
     ctx.q = pair.q.move()
     ^out: ecp.tls_write_group(ctx.grp, blen)!
     pt: ecp.tls_write_point(ctx.grp, ctx.q, ctx.point_format, blen - out.len())!
-    loop b in pt -> out.push(b)
+    loop b in pt { out.push(b) }
     Ok(out)
 }
 
@@ -124,7 +124,7 @@ ecdh_get_params: fn(ctx: ^ECDHContext, key: ecp.Keypair, side: ECDHSide) ecp.Ecp
 /// A fresh key pair and the client's ECPoint of its public point, at most
 /// blen bytes (mbedtls_ecdh_make_public).
 ecdh_make_public: fn<R: RNG>(ctx: ^ECDHContext, blen: Int, rng: ^R) -> [U8] ecp.EcpError! {
-    if ctx.grp.pbits == 0 -> return Err(.BadInput)
+    if ctx.grp.pbits == 0 { return Err(.BadInput) }
     pair: ecdh_gen_public(ctx.grp, ^rng)!
     ctx.d = pair.d.move()
     ctx.q = pair.q.move()
@@ -137,17 +137,17 @@ ecdh_make_public: fn<R: RNG>(ctx: ^ECDHContext, blen: Int, rng: ^R) -> [U8] ecp.
 ecdh_read_public: fn(ctx: ^ECDHContext, buf: [U8]) ecp.EcpError! {
     point: ecp.tls_read_point(ctx.grp, buf)!
     ctx.qp = point.pt.move()
-    if point.used != buf.len() -> return Err(.BadInput)
+    if point.used != buf.len() { return Err(.BadInput) }
 }
 
 /// The shared secret as the field size in bytes, little-endian on the
 /// Montgomery curves (RFC 7748), at most blen bytes
 /// (mbedtls_ecdh_calc_secret).
 ecdh_calc_secret: fn<R: RNG>(ctx: ^ECDHContext, blen: Int, rng: ^R) -> [U8] ecp.EcpError! {
-    if ctx.grp.pbits == 0 -> return Err(.BadInput)
+    if ctx.grp.pbits == 0 { return Err(.BadInput) }
     ctx.z = ecdh_compute_shared(ctx.grp, ctx.qp, ctx.d, ^rng)!
     p_bytes: (ctx.grp.pbits + 7) /% 8
-    if p_bytes > blen -> return Err(.BufferTooSmall)
+    if p_bytes > blen { return Err(.BufferTooSmall) }
     if ecp.group_type(ctx.grp) == .Montgomery {
         le: bn.write_binary_le(ctx.z, p_bytes) !! return Err(.Mpi(err))
         return Ok(le)

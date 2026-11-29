@@ -6,8 +6,8 @@
 // and is plain address arithmetic. Lengths and capacities stay checked.
 // RuntimeLibrary replaces literal-only calls with a process-static raw E4 view
 // and lowers this declaration to an unreachable body. The checked body must
-// still return: a diverging body makes `if c -> rt_static_text(..)
-// else -> rt_static_text(..)` diverge and drops every later binding in scope.
+// still return: a diverging body makes `if c { rt_static_text(..) }
+// else { rt_static_text(..) }` diverge and drops every later binding in scope.
 // Its 0 is never a value: compile-time evaluation refuses every runtime
 // intrinsic (Pipeline.jet jet_driver_comptime_function_closure), so a
 // let-bound call stays run-time code and gets the static view too (#6777).
@@ -69,13 +69,13 @@ rt_text_owner_tag: fn(kind: I64, owner: I64) -> I64 {
 rt_text_is_value: fn(value: I64) -> Bool { rt_text_tag(value) < RT_TEXT_VALUE_INLINE_END }
 
 rt_text_data: fn(value: I64) -> I64 {
-    if rt_text_tag_inline(rt_text_tag(value)) -> return value
+    if rt_text_tag_inline(rt_text_tag(value)) { return value }
     rt_text_word(value)
 }
 
 rt_text_len: fn(value: I64) -> I64 {
     tag: rt_text_tag(value)
-    if rt_text_tag_inline(tag) -> return (tag >> I64{56}) & I64{31}
+    if rt_text_tag_inline(tag) { return (tag >> I64{56}) & I64{31} }
     rt_text_word(wrapping(value + I64{8}))
 }
 
@@ -146,7 +146,7 @@ rt_text_slice_into: fn(out: I64, value: I64, start: I64, end: I64) {
     if (root != I64{0}) { jet_rt_rc_retain(wrapping(root - I64{8})) }
     rt_text_store(out, data_value)
     rt_text_store(wrapping(out + I64{8}), len)
-    rt_text_store(wrapping(out + I64{16}), if (root == I64{0}) -> RT_TEXT_VALUE_VIEW else -> rt_text_owner_tag(RT_TEXT_VALUE_OWNED, root))
+    rt_text_store(wrapping(out + I64{16}), if (root == I64{0}) { RT_TEXT_VALUE_VIEW } else { rt_text_owner_tag(RT_TEXT_VALUE_OWNED, root) })
 }
 
 // The bytes start..<end of `value` as a view at `out` (a frame view's
@@ -179,7 +179,7 @@ rt_text_inline_pair: fn(left: I64, left_len: I64, right: I64, right_len: I64) ->
     len: left_len + right_len
     ^at: I64{0}
     loop at < len {
-        byte: if (at < left_len) -> rt_text_byte(wrapping(left + at)) else -> rt_text_byte(wrapping(right + (at - left_len)))
+        byte: if (at < left_len) { rt_text_byte(wrapping(left + at)) } else { rt_text_byte(wrapping(right + (at - left_len))) }
         shifted: byte << ((at & I64{7}) * I64{8})
         if {
             (at < I64{8}) -> first |= shifted
@@ -207,7 +207,7 @@ rt_text_slot_put: fn(slot: I64, handle: I64, stride: I64) {
 }
 
 // The text an element of such a column names, borrowed.
-rt_text_slot: fn(slot: I64, stride: I64) -> I64 { if (stride == I64{8}) -> rt_text_word(slot) else -> slot }
+rt_text_slot: fn(slot: I64, stride: I64) -> I64 { if (stride == I64{8}) { rt_text_word(slot) } else { slot } }
 
 // The column's slice element (rt_text_slice_into at a value stride).
 rt_text_slot_slice: fn(slot: I64, value: I64, start: I64, end: I64, stride: I64) {
@@ -253,7 +253,7 @@ RtTextLent: struct {
 }
 
 rt_text_lend: fn(value: I64) -> RtTextLent {
-    if !rt_text_is_value(value) -> return RtTextLent{handle: value, boxed: false}
+    if !rt_text_is_value(value) { return RtTextLent{handle: value, boxed: false} }
     tag: rt_text_tag(value)
     if rt_text_tag_owned(tag) {
         owner: rt_text_owner(tag)
@@ -306,7 +306,7 @@ rt_text_lent_done: fn(out: I64, value: I64, lent: RtTextLent, result: I64) -> Bo
         if (owner != I64{0}) { jet_rt_rc_retain(wrapping(owner - I64{8})) }
         rt_text_store(out, first)
         rt_text_store(wrapping(out + I64{8}), second)
-        rt_text_store(wrapping(out + I64{16}), if (owner == I64{0}) -> tag else -> RT_TEXT_VALUE_OWNED | owner)
+        rt_text_store(wrapping(out + I64{16}), if (owner == I64{0}) { tag } else { RT_TEXT_VALUE_OWNED | owner })
         return
     }
     rt_text_store(out, first)
@@ -379,7 +379,7 @@ rt_text_builder_with_capacity: fn(cap: I64) -> I64 { rt_text_builder_from(cap, I
 // buffer come from the same allocator, so a text's buffer and block are
 // always one allocator's.
 rt_text_builder_from: fn(cap: I64, carrier: I64) -> I64 {
-    block: if (carrier == I64{0}) -> jet_rt_alloc_8(RT_TEXT_BLOCK) else -> alloc_user_need(carrier, RT_TEXT_BLOCK, I64{8})
+    block: if (carrier == I64{0}) { jet_rt_alloc_8(RT_TEXT_BLOCK) } else { alloc_user_need(carrier, RT_TEXT_BLOCK, I64{8}) }
     rc_init(block)
     header: wrapping(block + I64{8})
     rt_text_store(header, wrapping(header + I64{32}))
@@ -387,7 +387,7 @@ rt_text_builder_from: fn(cap: I64, carrier: I64) -> I64 {
     rt_text_store(wrapping(header + I64{16}), RT_TEXT_INLINE)
     rt_text_store(wrapping(header + I64{24}), I64{0})
     if (cap <= RT_TEXT_INLINE) { return header }
-    data_value: if (carrier == I64{0}) -> alloc_bytes(cap) else -> alloc_user_need(carrier, cap, I64{1})
+    data_value: if (carrier == I64{0}) { alloc_bytes(cap) } else { alloc_user_need(carrier, cap, I64{1}) }
     if (data_value == I64{0} && scheduler_stop_pending() != I64{0}) {
         rt_text_header_free(header)
         return I64{0}
@@ -418,7 +418,7 @@ rt_text_cache_home: fn(value: I64, len: I64) -> I64 {
     if (len <= I64{0} || len >= I64{2147483648}) { return I64{0} }
     tag: rt_text_tag(value)
     if (tag == I64{0} || rt_text_tag_inline(tag)) { return I64{0} }
-    if !rt_text_tag_owner(tag) -> return wrapping(value + I64{24})
+    if !rt_text_tag_owner(tag) { return wrapping(value + I64{24}) }
     owner: rt_text_owner(tag)
     if (owner != I64{0} && rt_text_word(owner) == rt_text_word(value) && rt_text_word(wrapping(owner + I64{8})) == len) {
         return wrapping(owner + I64{24})
@@ -623,7 +623,7 @@ rt_text_valid_width: fn(ptr: I64, remaining: I64, stride: I64) -> I64 {
     ^at: I64{1}
     ^next_byte: ptr + stride
     loop at < width {
-        if at == remaining -> return -at
+        if at == remaining { return -at }
         byte: rt_text_byte(next_byte)
         ^low: I64{128}
         ^high: I64{191}
@@ -633,7 +633,7 @@ rt_text_valid_width: fn(ptr: I64, remaining: I64, stride: I64) -> I64 {
             if (lead == I64{240}) { low = I64{144} }
             if (lead == I64{244}) { high = I64{143} }
         }
-        if byte < low || byte > high -> return -at
+        if byte < low || byte > high { return -at }
         at += I64{1}
         next_byte += stride
     }
@@ -645,7 +645,7 @@ rt_text_valid_width: fn(ptr: I64, remaining: I64, stride: I64) -> I64 {
 // itself for a buffer mapped directly past the largest class.
 rt_text_buffer_fill: fn(bytes: I64) -> I64 {
     block: alloc_class(bytes, I64{1}, ALLOC_CLASS_LIMIT)
-    if (block == I64{0}) -> bytes else -> block - alloc_header(I64{1})
+    if (block == I64{0}) { bytes } else { block - alloc_header(I64{1}) }
 }
 
 // Shared growth keeps byte append and registered-report word append exact:
@@ -656,7 +656,7 @@ rt_text_buffer_fill: fn(bytes: I64) -> I64 {
 // would take the next class and leave about half of that block unused, so
 // a finished text keeps the smallest block its length needs.
 rt_text_reserve_extra: fn(target: I64, old: I64, used: I64, extra: I64) -> I64 {
-    if !rt_text_writable(target) -> return I64{0}
+    if !rt_text_writable(target) { return I64{0} }
     if (extra > I64{9223372036854775807} - used) {
         rt_seq_capacity_overflow_stop()
         return I64{0}
@@ -666,8 +666,8 @@ rt_text_reserve_extra: fn(target: I64, old: I64, used: I64, extra: I64) -> I64 {
     if (needed <= cap) { return old }
     // The inline bytes stay with the block; a separate buffer is released.
     separate: !rt_text_inline(target, old)
-    grown: if (separate && cap <= I64{4611686018427387903}) -> cap * I64{2} else -> needed
-    capacity: rt_text_buffer_fill(if (needed > grown) -> needed else -> grown)
+    grown: if (separate && cap <= I64{4611686018427387903}) { cap * I64{2} } else { needed }
+    capacity: rt_text_buffer_fill(if (needed > grown) { needed } else { grown })
     // A direct-mapped buffer grows by mremap: no second buffer, no copy.
     if separate {
         moved: alloc_grow_large(old, cap, capacity)
@@ -683,7 +683,7 @@ rt_text_reserve_extra: fn(target: I64, old: I64, used: I64, extra: I64) -> I64 {
     if (data_value == I64{0} && scheduler_stop_pending() != I64{0}) { return I64{0} }
     rt_text_bytes_copy(data_value, old, used)
     before: jet_rt_session_status()
-    if separate -> free_bytes(old, cap)
+    if separate { free_bytes(old, cap) }
     if (jet_rt_session_status() != before && scheduler_stop_pending() != I64{0}) {
         jet_rt_free(data_value, capacity, I64{1})
         return I64{0}
@@ -726,7 +726,7 @@ rt_text_append: fn(target: I64, ptr: I64, len: I64) {
         return
     }
     // Borrowed self windows survive relocation; empty headers have no window.
-    source: if aliases -> wrapping(data_value + (ptr - old)) else -> ptr
+    source: if aliases { wrapping(data_value + (ptr - old)) } else { ptr }
     rt_text_bytes_copy(wrapping(data_value + used), source, len)
     rt_text_store(wrapping(target + I64{8}), used + len)
 }
@@ -752,7 +752,7 @@ rt_text_append_raw_word: fn(target: I64, word: I64, count: I64) {
 }
 
 rt_text_push_scalar: fn(target: I64, scalar: I64) {
-    value: if (scalar < I64{0} || scalar > I64{1114111} || (scalar >= I64{55296} && scalar <= I64{57343})) -> I64{65533} else -> scalar
+    value: if (scalar < I64{0} || scalar > I64{1114111} || (scalar >= I64{55296} && scalar <= I64{57343})) { I64{65533} } else { scalar }
     width: if {
         (value < I64{128}) -> I64{1}
         (value < I64{2048}) -> I64{2}
@@ -814,7 +814,7 @@ rt_text_valid_run: fn(ptr: I64, len: I64) -> I64 {
 rt_text_lossy: fn(ptr: I64, len: I64) -> I64 {
     // Valid static text uses a single buffer allocation and no builder growth.
     ^at: rt_text_valid_run(ptr, len)
-    if at == len -> return rt_text_copy(ptr, len)
+    if at == len { return rt_text_copy(ptr, len) }
     result: jet_rt_string_builder_new()
     rt_text_append(result, ptr, at)
     if (scheduler_stop_pending() != I64{0}) {
@@ -933,7 +933,7 @@ rt_text_append_owner: fn(left: I64, right: I64, served: Bool) -> I64 {
         return left
     }
     if !rt_text_edit_in_place(left) {
-        joined: rt_text_concat(left, right, if served -> alloc_user_current(I64{8}) else -> I64{0})
+        joined: rt_text_concat(left, right, if served { alloc_user_current(I64{8}) } else { I64{0} })
         if (joined == I64{0}) { return I64{0} }
         jet_rt_string_drop(left)
         return joined
@@ -953,7 +953,7 @@ rt_text_append_owner: fn(left: I64, right: I64, served: Bool) -> I64 {
 // jet_rt_string_append's) and this owner is released. On a stop `value` is
 // still owned by the variable and the result is 0.
 #Export(c) jet_rt_string_reopen: fn(value: I64) -> I64 {
-    if rt_text_edit_in_place(value) -> return value
+    if rt_text_edit_in_place(value) { return value }
     rt_text_reopen_copy(value, I64{0})
 }
 
@@ -961,7 +961,7 @@ rt_text_append_owner: fn(left: I64, right: I64, served: Bool) -> I64 {
 // fresh owner comes from the allocator a `#Context(allocator:)` block serves
 // values from, as jet_rt_string_append_value's does.
 #Export(c) jet_rt_string_reopen_value: fn(value: I64) -> I64 {
-    if rt_text_edit_in_place(value) -> return value
+    if rt_text_edit_in_place(value) { return value }
     rt_text_reopen_copy(value, alloc_user_current(I64{8}))
 }
 
@@ -1090,7 +1090,7 @@ rt_text_spliced: fn(value: I64, keep_value: I64, source: I64, extra: I64, resume
 // `s.remove(from, to)`: drops characters `from` up to, not including, `to`.
 #Export(c) jet_rt_string_remove: fn(value: I64, from: I64, to: I64, file: I64, file_len: I64, line: I64) -> I64 {
     start: rt_text_char_offset(value, from)
-    end: if (start < I64{0} || to < from) -> I64{-1} else -> rt_text_skip(rt_text_data(value), rt_text_len(value), start, to - from)
+    end: if (start < I64{0} || to < from) { I64{-1} } else { rt_text_skip(rt_text_data(value), rt_text_len(value), start, to - from) }
     if (end < I64{0}) {
         message: jet_rt_string_builder_new()
         jet_rt_string_builder_push(message, rt_static_text("remove range "))
@@ -1103,7 +1103,7 @@ rt_text_spliced: fn(value: I64, keep_value: I64, source: I64, extra: I64, resume
     if (end == start) { return value }
     used: rt_text_len(value)
     if rt_text_edit_in_place(value) {
-        if !rt_text_writable(value) -> return I64{0}
+        if !rt_text_writable(value) { return I64{0} }
         data: rt_text_data(value)
         jet_rt_mem_move(wrapping(data + start), wrapping(data + end), used - end)
         rt_text_store(wrapping(value + I64{8}), used - (end - start))
@@ -1129,7 +1129,7 @@ rt_text_spliced: fn(value: I64, keep_value: I64, source: I64, extra: I64, resume
     end: rt_text_skip(rt_text_data(value), used, I64{0}, count)
     if (end < I64{0} || end == used) { return value }
     if rt_text_edit_in_place(value) {
-        if !rt_text_writable(value) -> return I64{0}
+        if !rt_text_writable(value) { return I64{0} }
         rt_text_store(wrapping(value + I64{8}), end)
         return value
     }
@@ -1307,16 +1307,16 @@ rt_text_equal_bytes: fn(left: I64, right: I64, len: I64) -> Bool {
 }
 
 #Export(c) jet_rt_string_compare: fn(left: I64, right: I64) -> I64 {
-    if left == right -> return I64{0}
+    if left == right { return I64{0} }
     left_len: rt_text_len(left)
     right_len: rt_text_len(right)
-    len: if left_len < right_len -> left_len else -> right_len
+    len: if left_len < right_len { left_len } else { right_len }
     a: rt_text_data(left)
     b: rt_text_data(right)
     if a != b {
         at: rt_text_first_difference(a, b, len)
         if (at < len) {
-            return if (rt_text_byte(wrapping(a + at)) < rt_text_byte(wrapping(b + at))) -> I64{-1} else -> I64{1}
+            return if (rt_text_byte(wrapping(a + at)) < rt_text_byte(wrapping(b + at))) { I64{-1} } else { I64{1} }
         }
     }
     if {
@@ -1327,13 +1327,13 @@ rt_text_equal_bytes: fn(left: I64, right: I64, len: I64) -> Bool {
 }
 
 #Export(c) jet_rt_string_eq: fn(left: I64, right: I64) -> Bool {
-    if left == right -> return true
+    if left == right { return true }
     len: rt_text_len(left)
-    if len != rt_text_len(right) -> return false
+    if len != rt_text_len(right) { return false }
     if (len == I64{0}) { return true }
     a: rt_text_data(left)
     b: rt_text_data(right)
-    if a == b -> return true
+    if a == b { return true }
     if (len >= I64{8}) {
         if (rt_text_word(a) != rt_text_word(b)) { return false }
         if (len == I64{8}) { return true }
@@ -1367,13 +1367,13 @@ rt_text_equal_bytes: fn(left: I64, right: I64, len: I64) -> Bool {
 #Export(c) jet_char_len: fn(value: I64) -> I64 {
     len: rt_text_len(value)
     home: rt_text_cache_home(value, len)
-    if (home == I64{0}) -> return rt_text_scalars(rt_text_data(value), len)
+    if (home == I64{0}) { return rt_text_scalars(rt_text_data(value), len) }
     cache: rt_text_word(home)
     counted: cache >> I64{32}
     if (counted != I64{0}) { return counted - I64{1} }
     prefix: cache & I64{4294967295}
     scalars: prefix + rt_text_scalars(rt_text_data(value) + prefix, len - prefix)
-    rt_text_cache_store(home, if (scalars == len) -> len else -> prefix, scalars + I64{1})
+    rt_text_cache_store(home, if (scalars == len) { len } else { prefix }, scalars + I64{1})
     scalars
 }
 
@@ -1488,7 +1488,7 @@ rt_text_find: fn(value: I64, needle: I64, start: I64, last: Bool) -> I64 {
 // Reused d696178e1 Core/Text/Runtime/KernelUnicodeString.jet's constant-
 // storage two-way search. Reversed accessors share one linear-time algorithm.
 rt_text_search_byte: fn(data_value: I64, len: I64, at: I64, reverse: Bool) -> I64 {
-    rt_text_byte(wrapping(data_value + (if reverse -> len - I64{1} - at else -> at)))
+    rt_text_byte(wrapping(data_value + (if reverse { len - I64{1} - at } else { at })))
 }
 
 rt_text_maximal_suffix: fn(pattern: I64, len: I64, reverse: Bool, order: Bool) -> {period: I64, split: I64} {
@@ -1623,8 +1623,8 @@ rt_text_find_paired: fn(data_value: I64, len: I64, pattern: I64, n: I64, start: 
 }
 
 rt_text_find_bytes: fn(data_value: I64, len: I64, pattern: I64, n: I64, start: I64, last: Bool) -> I64 {
-    if start > len || n > len - start -> return I64{-1}
-    if (n == I64{0}) { return if last -> len else -> start }
+    if start > len || n > len - start { return I64{-1} }
+    if (n == I64{0}) { return if last { len } else { start } }
     if (n == I64{1}) { return rt_text_find_byte(data_value, len, rt_text_byte(pattern), start, last) }
     ^from: start
     if !last {
@@ -1652,7 +1652,7 @@ rt_text_find_bytes: fn(data_value: I64, len: I64, pattern: I64, n: I64, start: I
         }
     }
     if !periodic {
-        period = if split > n - split -> split else -> n - split
+        period = if split > n - split { split } else { n - split }
         period += I64{1}
     }
     hay: wrapping(data_value + from)
@@ -1660,7 +1660,7 @@ rt_text_find_bytes: fn(data_value: I64, len: I64, pattern: I64, n: I64, start: I
     ^position: I64{0}
     ^memory: I64{0}
     loop position <= available - n {
-        ^at: if memory > split -> memory else -> split
+        ^at: if memory > split { memory } else { split }
         loop at < n && rt_text_search_byte(pattern, n, at, last) == rt_text_search_byte(hay, available, position + at, last) {
             at += I64{1}
         }
@@ -1673,9 +1673,9 @@ rt_text_find_bytes: fn(data_value: I64, len: I64, pattern: I64, n: I64, start: I
         loop at > memory && rt_text_search_byte(pattern, n, at - I64{1}, last) == rt_text_search_byte(hay, available, position + at - I64{1}, last) {
             at -= I64{1}
         }
-        if at <= memory -> return from + (if last -> available - position - n else -> position)
+        if at <= memory { return from + (if last { available - position - n } else { position }) }
         position += period
-        if periodic -> memory = n - period
+        if periodic { memory = n - period }
     }
     I64{-1}
 }
@@ -1724,7 +1724,7 @@ rt_text_with_length: fn(length: I64, capacity: I64) -> I64 {
 // view and an owner no younger than the destination stay.
 #Export(c) jet_rt_string_move: fn(value: I64) -> I64 {
     if (value == I64{0} || rt_text_word(wrapping(value + I64{16})) <= I64{0}) { return value }
-    if !jet_rt_move_needed(value) -> return value
+    if !jet_rt_move_needed(value) { return value }
     rt_text_into(value, alloc_user_current(I64{8}))
 }
 
@@ -1834,7 +1834,7 @@ rt_text_trim_start: fn(value: I64) -> I64 {
     len: rt_text_len(value)
     ^start: I64{0}
     loop start < len {
-        if !unicode_is_white_space(rt_text_decode(wrapping(data_value + start))) -> break
+        if !unicode_is_white_space(rt_text_decode(wrapping(data_value + start))) { break }
         start += rt_text_width(wrapping(data_value + start))
     }
     start
@@ -1849,7 +1849,7 @@ rt_text_trim_end: fn(value: I64, start: I64) -> I64 {
         loop at > start && (rt_text_byte(wrapping(data_value + at)) & I64{192}) == (I64{128}) {
             at -= I64{1}
         }
-        if !unicode_is_white_space(rt_text_decode(wrapping(data_value + at))) -> break
+        if !unicode_is_white_space(rt_text_decode(wrapping(data_value + at))) { break }
         end = at
     }
     end
@@ -1958,9 +1958,9 @@ rt_text_push_word: fn(target: I64, word: I64, len: I64) {
 }
 
 rt_text_push_number: fn(target: I64, value: I64) {
-    ^number: if (value > I64{0}) -> -value else -> value
+    ^number: if (value > I64{0}) { -value } else { value }
     ^divisor: I64{-1}
-    loop number /% (I64{-10}) >= -divisor -> divisor *= I64{10}
+    loop number /% (I64{-10}) >= -divisor { divisor *= I64{10} }
     if (value < I64{0}) { rt_text_push_scalar(target, I64{45}) }
     loop {
         rt_text_push_scalar(target, I64{48} + number /% divisor)
@@ -1991,7 +1991,7 @@ rt_text_push_number: fn(target: I64, value: I64) {
                     rt_text_store(wrapping(header + I64{16}), RT_TEXT_INLINE)
                     rt_text_store(wrapping(header + I64{24}), (wrapping(slice_len + I64{1}) << I64{32}) | slice_len)
                     if (slice_len < I64{8}) {
-                        word: if ((src & I64{4095}) <= I64{4088}) -> rt_text_word(src) & wrapping((I64{1} << (slice_len * I64{8})) - I64{1}) else -> rt_text_short_word(src, slice_len)
+                        word: if ((src & I64{4095}) <= I64{4088}) { rt_text_word(src) & wrapping((I64{1} << (slice_len * I64{8})) - I64{1}) } else { rt_text_short_word(src, slice_len) }
                         rt_text_store(dst, word)
                     } else if (slice_len == I64{8}) { rt_text_store(dst, rt_text_word(src)) } else {
                         words: slice_len & I64{-8}
@@ -2038,7 +2038,7 @@ rt_text_slice_range: fn(value: I64, start: I64, end: I64, exclusive: U8, file: I
         if (home != I64{0}) {
             cache: rt_text_word(home)
             prefix = cache & I64{4294967295}
-            want: if past < len -> past else -> len
+            want: if past < len { past } else { len }
             if (prefix < want) {
                 prefix = rt_text_ascii_end(data_value, prefix, want)
                 rt_text_cache_store(home, prefix, cache >> I64{32})
@@ -2051,16 +2051,16 @@ rt_text_slice_range: fn(value: I64, start: I64, end: I64, exclusive: U8, file: I
             }
             // An ASCII slice is counted already: its scalars are its bytes.
             part: rt_text_slice(value, start, past)
-            part_home: if (part == I64{0}) -> I64{0} else -> rt_text_cache_home(part, past - start)
+            part_home: if (part == I64{0}) { I64{0} } else { rt_text_cache_home(part, past - start) }
             if (part_home != I64{0}) {
                 rt_text_cache_store(part_home, past - start, past - start + I64{1})
             }
             return part
         }
-        first = if (start <= prefix) -> start else -> rt_text_skip(data_value, len, prefix, start - prefix)
+        first = if (start <= prefix) { start } else { rt_text_skip(data_value, len, prefix, start - prefix) }
         if (first >= I64{0}) { at = rt_text_skip(data_value, len, first, end - start) }
         if (at >= I64{0} && exclusive == U8{0}) {
-            at = if at < len -> at + rt_text_width(wrapping(data_value + at)) else -> I64{-1}
+            at = if at < len { at + rt_text_width(wrapping(data_value + at)) } else { I64{-1} }
         }
     }
     if (at < I64{0}) {
@@ -2073,7 +2073,7 @@ rt_text_slice_range: fn(value: I64, start: I64, end: I64, exclusive: U8, file: I
         rt_text_push_number(message, start)
         rt_text_push_word(message, I64{544175136}, I64{4})
         rt_text_push_number(message, end)
-        rt_text_push_word(message, if (exclusive != U8{0}) -> I64{8319675061114316832} else -> I64{8319675060946806816}, I64{8})
+        rt_text_push_word(message, if (exclusive != U8{0}) { I64{8319675061114316832} } else { I64{8319675060946806816} }, I64{8})
         rt_text_push_word(message, I64{694515305}, I64{4})
         ^location: I64{0}
         if builtin {
@@ -2211,7 +2211,7 @@ rt_text_line_end: fn(text: I64, cell: I64) -> I64 {
     ^end: length
     ^next: length
     if (found >= I64{0}) {
-        end = if (found > start && rt_text_byte(wrapping(wrapping(data_value + found) - I64{1})) == I64{13}) -> found - I64{1} else -> found
+        end = if (found > start && rt_text_byte(wrapping(wrapping(data_value + found) - I64{1})) == I64{13}) { found - I64{1} } else { found }
         next = found + I64{1}
     }
     rt_text_store(cell, next)
@@ -2241,7 +2241,7 @@ text_iter_drop: fn(state: I64) {
     ^end: rt_text_len(text)
     loop {
         found: rt_text_find_bytes(rt_text_data(text), end, rt_text_data(separator), n, I64{0}, true)
-        start: if (found < I64{0}) -> I64{0} else -> found + n
+        start: if (found < I64{0}) { I64{0} } else { found + n }
         rt_text_slot_slice(slot, text, start, end, stride)
         coll_list_push(list, slot, meta)
         if (found < I64{0}) { break }
@@ -2373,7 +2373,7 @@ rt_text_concat_into: fn(out: I64, left: I64, right: I64, served: Bool) {
         rt_text_store_words(out, rt_text_inline_pair(rt_text_data(left), left_len, rt_text_data(right), right_len))
         return
     }
-    rt_text_settle(out, rt_text_concat(left, right, if served -> alloc_user_current(I64{8}) else -> I64{0}))
+    rt_text_settle(out, rt_text_concat(left, right, if served { alloc_user_current(I64{8}) } else { I64{0} }))
 }
 
 #Export(c) jet_rt_string_concat_into: fn(out: I64, left: I64, right: I64) { rt_text_concat_into(out, left, right, false) }
@@ -2404,7 +2404,7 @@ rt_text_append_into: fn(out: I64, left: I64, right: I64, served: Bool) -> Bool {
 rt_text_reopen_into: fn(value: I64, served: Bool) -> I64 {
     lent: rt_text_lend(value)
     if (lent.handle == I64{0}) { return I64{0} }
-    result: if served -> jet_rt_string_reopen_value(lent.handle) else -> jet_rt_string_reopen(lent.handle)
+    result: if served { jet_rt_string_reopen_value(lent.handle) } else { jet_rt_string_reopen(lent.handle) }
     if (result == I64{0}) {
         if lent.boxed { jet_rt_string_drop(lent.handle) }
         return I64{0}
@@ -2476,7 +2476,7 @@ rt_text_move_into: fn(out: I64, value: I64, serve: Bool) {
     }
     lent: rt_text_lend(value)
     if (lent.handle == I64{0}) { return }
-    _: rt_text_lent_done(out, value, lent, if serve -> jet_rt_string_serve(lent.handle) else -> jet_rt_string_move(lent.handle))
+    _: rt_text_lent_done(out, value, lent, if serve { jet_rt_string_serve(lent.handle) } else { jet_rt_string_move(lent.handle) })
 }
 
 #Export(c) jet_rt_string_move_into: fn(out: I64, value: I64) { rt_text_move_into(out, value, false) }

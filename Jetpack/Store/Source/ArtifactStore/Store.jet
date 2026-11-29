@@ -118,7 +118,7 @@ ArtifactStoredEntry: struct {
 
 store_artifact_sort_entries: fn(entries: [ArtifactStoredEntry]) -> [ArtifactStoredEntry] Never! {
     ^out: entries
-    out = loop fresh_item in out -> fresh_item
+    out = [loop fresh_item in out { fresh_item }]
     out.sort_by(fn(left: ArtifactStoredEntry, right: ArtifactStoredEntry) { store_artifact_entry_order(left, right) })
     out
 }
@@ -130,7 +130,7 @@ store_artifact_entry_order: fn(left: ArtifactStoredEntry, right: ArtifactStoredE
 
 store_artifact_footprint: fn(entries: [ArtifactStoredEntry]) -> Int Never! {
     ^total: 0
-    loop entry in entries -> total = store_artifact_saturating_add(total, entry.size_bytes)
+    loop entry in entries { total = store_artifact_saturating_add(total, entry.size_bytes) }
     total
 }
 
@@ -162,23 +162,23 @@ store_artifact_footprint_tally_text: fn(tally: ArtifactFootprintTally) -> String
 // newline; None when the window holds no whole line ending there. `whole`
 // when the window starts at the journal's first byte.
 store_artifact_journal_checksum_before: fn(window: [U8], end: Int, whole: Bool) -> String? Never! {
-    if end <= 0 || end > window.len() || (Int{window[end - 1]}) != 10 -> return None
+    if end <= 0 || end > window.len() || (Int{window[end - 1]}) != 10 { return None }
     ^start: end - 1
-    loop start > 0 && (Int{window[start - 1]}) != 10 -> start -= 1
-    if start == 0 && !whole -> return None
+    loop start > 0 && (Int{window[start - 1]}) != 10 { start -= 1 }
+    if start == 0 && !whole { return None }
     ^field: end - 1
-    loop field > start && (Int{window[field - 1]}) != 124 -> field -= 1
-    if field == start -> return None
+    loop field > start && (Int{window[field - 1]}) != 124 { field -= 1 }
+    if field == start { return None }
     text: String.from_bytes(store_artifact_slice(window, field, end - 1)) !! return None
     Val(text.trim())
 }
 
 // The checksum field of the final line of a journal of `journal_bytes`.
 store_artifact_journal_final_checksum: fn(journal_path: String, journal_bytes: Int) -[FS]> String? Never! {
-    if journal_bytes == 0 -> return Val("-")
-    window: if journal_bytes < STORE_ARTIFACT_JOURNAL_TAIL_WINDOW -> journal_bytes else -> STORE_ARTIFACT_JOURNAL_TAIL_WINDOW
+    if journal_bytes == 0 { return Val("-") }
+    window: if journal_bytes < STORE_ARTIFACT_JOURNAL_TAIL_WINDOW { journal_bytes } else { STORE_ARTIFACT_JOURNAL_TAIL_WINDOW }
     tail: files.read_at(journal_path, journal_bytes - window, window) !! return None
-    if tail.len() != window -> return None
+    if tail.len() != window { return None }
     store_artifact_journal_checksum_before(tail, tail.len(), window == journal_bytes)
 }
 
@@ -192,39 +192,39 @@ store_artifact_footprint_replay: fn(tally_path: String, journal_path: String, jo
     }
     offset: store_artifact_parse_count(fields[2]) ?? return None
     ^total: store_artifact_parse_count(fields[3]) ?? return None
-    if offset > journal_bytes -> return None
+    if offset > journal_bytes { return None }
     // A tally from before the journal's first line holds only while the
     // journal is empty: a compaction rewrites the journal from its first byte.
     if offset == 0 {
-        if fields[4] != "-" || journal_bytes > 0 -> return None
+        if fields[4] != "-" || journal_bytes > 0 { return None }
         return Val(ArtifactFootprintTally{journal_bytes: journal_bytes, entry_bytes: total, checksum: "-"})
     }
     // The window holds the line the tally ends at, then every line after it.
-    before: if offset < STORE_ARTIFACT_JOURNAL_TAIL_WINDOW -> offset else -> STORE_ARTIFACT_JOURNAL_TAIL_WINDOW
+    before: if offset < STORE_ARTIFACT_JOURNAL_TAIL_WINDOW { offset } else { STORE_ARTIFACT_JOURNAL_TAIL_WINDOW }
     length: before + journal_bytes - offset
     window: files.read_at(journal_path, offset - before, length) !! return None
-    if window.len() != length -> return None
+    if window.len() != length { return None }
     found: store_artifact_journal_checksum_before(window, before, offset == before) ?? return None
-    if found != fields[4] -> return None
+    if found != fields[4] { return None }
     ^start: before
     loop index in before..<window.len() {
-        if (Int{window[index]}) != 10 -> skip
+        if (Int{window[index]}) != 10 { skip }
         record: store_artifact_parse_journal_line(store_artifact_slice(window, start, index)) ?? return None
-        if record.operation == "put" -> total = store_artifact_saturating_add(total, record.length)
+        if record.operation == "put" { total = store_artifact_saturating_add(total, record.length) }
         if record.operation == "remove" {
             total = store_artifact_saturating_sub(total, record.length)
         }
         start = index + 1
     }
-    if start != window.len() -> return None
-    checksum: if journal_bytes == offset -> Val(fields[4]) else -> store_artifact_journal_checksum_before(window, window.len(), offset == before)
+    if start != window.len() { return None }
+    checksum: if journal_bytes == offset { Val(fields[4]) } else { store_artifact_journal_checksum_before(window, window.len(), offset == before) }
     last: checksum ?? return None
     Val(ArtifactFootprintTally{journal_bytes: journal_bytes, entry_bytes: total, checksum: last})
 }
 
 // Multiplication clamped at the largest Int.
 store_artifact_saturating_mul: fn(left: Int, right: Int) -> Int Never! {
-    if left != 0 && right > STORE_ARTIFACT_U64_MAX /% left -> return STORE_ARTIFACT_U64_MAX
+    if left != 0 && right > STORE_ARTIFACT_U64_MAX /% left { return STORE_ARTIFACT_U64_MAX }
     left * right
 }
 
@@ -438,7 +438,7 @@ ArtifactStore: struct {
             .Bytes(existing) -> {
                 if store_artifact_decode_action(action, existing) == {
                     .Ok(value) -> {
-                        if value != record -> return Err(ArtifactStoreError.Conflict{path: path})
+                        if value != record { return Err(ArtifactStoreError.Conflict{path: path}) }
                         return self.append_journal_locked("touch", key, existing.len(), durable: false)!
                     }
                     .Err(error) -> self.quarantine_locked(key, path, error.reason)!
@@ -452,7 +452,7 @@ ArtifactStore: struct {
 
     get_action: fn(self, action: ActionHandle) -[FS, Env, Exec, Time, Rand]> [U8]? ArtifactStoreError! {
         record: self.get_action_untouched(action)!
-        if record != None -> self.touch_actions([ActionHandle]{action})
+        if record != None { self.touch_actions([ActionHandle]{action}) }
         Ok(record)
     }
 
@@ -471,7 +471,7 @@ ArtifactStore: struct {
             .Bytes(bytes) -> if store_artifact_decode_action(action, bytes) == {
                 .Ok(record) -> Ok(Val(record))
                 .Err(error) -> {
-                    if store_artifact_is_unsupported_version(bytes) -> return Ok(None)
+                    if store_artifact_is_unsupported_version(bytes) { return Ok(None) }
                     self.quarantine_after_read(key, path, error.reason)
                     Ok(None)
                 }
@@ -547,7 +547,7 @@ ArtifactStore: struct {
             self.ensure_capacity_locked(incoming, pending[0].path)!
         }
         loop write in pending {
-            if durable -> store_artifact_atomic_write(write.path, write.encoded)! else {
+            if durable { store_artifact_atomic_write(write.path, write.encoded)! } else {
                 store_artifact_replace_unsynced(write.path, write.encoded)!
             }
             journal.push(ArtifactJournalAppend{operation: "put", key: write.key, length: write.encoded.len()})
@@ -592,7 +592,7 @@ ArtifactStore: struct {
 
     acquire_lease: fn(self, objects: [ObjectHandle]) -[FS, Env, Time, Rand]> ArtifactLease ArtifactStoreError! {
         ^targets: [LeaseTarget]{}
-        loop object in objects -> targets.push(LeaseTarget.Blob(object))
+        loop object in objects { targets.push(LeaseTarget.Blob(object)) }
         self.acquire_artifact_lease(targets)!
     }
 
@@ -608,7 +608,7 @@ ArtifactStore: struct {
         directory: files.join(self.root(), "leases")
         path: files.join(directory, "lease-{self.owner_value.pid()}-{store_artifact_unique_token()!}")
         ^keys: [ArtifactEntryKey]{}
-        loop target in targets -> keys.push(target.entry_key())
+        loop target in targets { keys.push(target.entry_key()) }
         ^text: self.owner_value.owner_line("lease")
         loop key in store_artifact_unique_keys(keys) {
             text = "{text}{key.kind_name()}|{key.wire_value()}\n"
@@ -630,13 +630,13 @@ ArtifactStore: struct {
         bytes: if files.read_bytes(path) == {
             .Ok(read) -> read
             .Err(error) -> {
-                if store_artifact_io_missing(error) -> return Ok(None)
+                if store_artifact_io_missing(error) { return Ok(None) }
                 return Err(ArtifactStoreError.IO(error))
             }
         }
         text: String.from_bytes(bytes) !! return Err(ArtifactStoreError.Config("host limit is not valid UTF-8: {path}"))
         value: text.trim()
-        if value == "" -> return Err(ArtifactStoreError.Config("host limit is empty: {path}"))
+        if value == "" { return Err(ArtifactStoreError.Config("host limit is empty: {path}")) }
         Ok(Val(store_artifact_parse_size(value)!))
     }
 
@@ -817,7 +817,7 @@ ArtifactStore: struct {
     pinned_identities: fn(self, leases: [ArtifactLeaseRecord]) -> [String:Bool] Never! {
         ^pinned: [String:Bool]{}
         loop lease in leases {
-            loop target in lease.targets -> pinned[target.identity()] = true
+            loop target in lease.targets { pinned[target.identity()] = true }
         }
         pinned
     }
@@ -842,7 +842,7 @@ ArtifactStore: struct {
             .None -> None
         }
         ^statuses: [ArtifactEntryStatus]{}
-        loop entry in entries -> statuses.push(entry.status())
+        loop entry in entries { statuses.push(entry.status()) }
         Ok(
             ArtifactStoreStatus{
                 root: self.root(),
@@ -874,13 +874,13 @@ ArtifactStore: struct {
         // Order by (pinned, last_use, key) in one comparator; no reliance on
         // sort stability across two passes.
         ^order: entries.copy()
-        order = loop fresh_item in order -> fresh_item
-        order.sort_by(fn(left: ArtifactStoredEntry, right: ArtifactStoredEntry) { ((if left.pinned -> 1 else -> 0) <=> (if right.pinned -> 1 else -> 0)).then(left.last_use <=> right.last_use).then(store_artifact_entry_order(left, right)) })
+        order = [loop fresh_item in order { fresh_item }]
+        order.sort_by(fn(left: ArtifactStoredEntry, right: ArtifactStoredEntry) { ((if left.pinned { 1 } else { 0 }) <=> (if right.pinned { 1 } else { 0 })).then(left.last_use <=> right.last_use).then(store_artifact_entry_order(left, right)) })
         ^after: before
         ^removed: [ArtifactEntryStatus]{}
         loop entry in order {
-            if after <= target_bytes -> break
-            if entry.pinned -> skip
+            if after <= target_bytes { break }
+            if entry.pinned { skip }
             if files.remove(entry.path) == {
                 .Ok(_) -> {
                     store_artifact_sync_dir(files.dirname(entry.path))!
@@ -889,7 +889,7 @@ ArtifactStore: struct {
                     removed.push(entry.status())
                 }
                 .Err(error) -> {
-                    if !store_artifact_io_missing(error) -> return Err(ArtifactStoreError.IO(error))
+                    if !store_artifact_io_missing(error) { return Err(ArtifactStoreError.IO(error)) }
                 }
             }
         }
@@ -951,7 +951,7 @@ ArtifactStore: struct {
         journal_bytes: if files.stat(journal_path) == {
             .Ok(info) -> info.size
             .Err(error) -> {
-                if !store_artifact_io_missing(error) -> return Err(ArtifactStoreError.IO(error))
+                if !store_artifact_io_missing(error) { return Err(ArtifactStoreError.IO(error)) }
                 0
             }
         }
@@ -971,8 +971,8 @@ ArtifactStore: struct {
         adaptive: if total_bytes == {
             .Val(total) -> {
                 tenth: total /% 10
-                capped: if tenth < STORE_ARTIFACT_DEFAULT_CAP_BYTES -> tenth else -> STORE_ARTIFACT_DEFAULT_CAP_BYTES
-                if capped < 1 -> 1 else -> capped
+                capped: if tenth < STORE_ARTIFACT_DEFAULT_CAP_BYTES { tenth } else { STORE_ARTIFACT_DEFAULT_CAP_BYTES }
+                if capped < 1 { 1 } else { capped }
             }
             .None -> STORE_ARTIFACT_DEFAULT_CAP_BYTES
         }
@@ -982,7 +982,7 @@ ArtifactStore: struct {
             .Err(_) -> None
         }
         if host == {
-            .Val(limit) -> if limit < configured -> limit else -> configured
+            .Val(limit) -> if limit < configured { limit } else { configured }
             .None -> configured
         }
     }
@@ -1075,7 +1075,7 @@ ArtifactStore: struct {
         journal_path: files.join(self.root(), "journal")
         journal: store_artifact_read_journal(journal_path)!
         ^entries: self.annotated_entries(journal, [String:Bool]{})!
-        entries = loop fresh_item in entries -> fresh_item
+        entries = [loop fresh_item in entries { fresh_item }]
         entries.sort_by(fn(left: ArtifactStoredEntry, right: ArtifactStoredEntry) { (left.last_use <=> right.last_use).then(store_artifact_entry_order(left, right)) })
         ^lines: [String]{}
         loop index in 0..<entries.len() {
@@ -1090,19 +1090,19 @@ ArtifactStore: struct {
         directory: files.join(self.root(), "leases")
         ^live: [ArtifactLeaseRecord]{}
         loop path in store_artifact_sorted_children(directory)! {
-            if !files.basename(path).starts_with("lease-") -> skip
+            if !files.basename(path).starts_with("lease-") { skip }
             bytes: if files.read_bytes(path) == {
                 .Ok(read) -> read
                 .Err(error) -> {
-                    if store_artifact_io_missing(error) -> skip
+                    if store_artifact_io_missing(error) { skip }
                     return Err(ArtifactStoreError.IO(error))
                 }
             }
             record: store_artifact_parse_lease(bytes) ?? skip
             if store_artifact_owner_liveness(record.owner, self.owner_value) == {
                 .Val(alive) -> {
-                    if alive -> live.push(record)
-                    if !alive && clean_stale -> store_artifact_try_remove(path)
+                    if alive { live.push(record) }
+                    if !alive && clean_stale { store_artifact_try_remove(path) }
                 }
                 .None -> live.push(record)
             }
@@ -1119,11 +1119,11 @@ ArtifactStore: struct {
             metadata: if files.stat(namespace_path) == {
                 .Ok(info) -> info
                 .Err(error) -> {
-                    if store_artifact_io_missing(error) -> skip
+                    if store_artifact_io_missing(error) { skip }
                     return Err(ArtifactStoreError.IO(error))
                 }
             }
-            if !metadata.is_dir || metadata.is_symlink -> skip
+            if !metadata.is_dir || metadata.is_symlink { skip }
             namespace: files.basename(namespace_path)
             LTONamespace.new(namespace) !! skip
             store_artifact_scan_flat_namespace(namespace_path, .LTO, Val(namespace), ^entries)!
@@ -1178,9 +1178,9 @@ ArtifactStore: struct {
                 return Err(ArtifactStoreError.Locked{path: path, owner_pid: owner_pid, elapsed_ns: (now - started).ns})
             }
             remaining_ns: (deadline - now).ns
-            wait_ns: if retry_ms * 1000000 < remaining_ns -> retry_ms * 1000000 else -> remaining_ns
+            wait_ns: if retry_ms * 1000000 < remaining_ns { retry_ms * 1000000 } else { remaining_ns }
             time.sleep(time.duration_ns(wait_ns))
-            retry_ms = if retry_ms * 2 < STORE_ARTIFACT_LOCK_RETRY_MAX_MS -> retry_ms * 2 else -> STORE_ARTIFACT_LOCK_RETRY_MAX_MS
+            retry_ms = if retry_ms * 2 < STORE_ARTIFACT_LOCK_RETRY_MAX_MS { retry_ms * 2 } else { STORE_ARTIFACT_LOCK_RETRY_MAX_MS }
         }
     }
 }
@@ -1191,11 +1191,11 @@ store_artifact_scan_flat_namespace: fn(directory: String, kind: ArtifactEntryKin
         metadata: if files.stat(path) == {
             .Ok(info) -> info
             .Err(error) -> {
-                if store_artifact_io_missing(error) -> skip
+                if store_artifact_io_missing(error) { skip }
                 return Err(ArtifactStoreError.IO(error))
             }
         }
-        if metadata.is_symlink || !metadata.is_file -> skip
+        if metadata.is_symlink || !metadata.is_file { skip }
         name: files.basename(path)
         ArtifactDigest.from_hex(name) !! skip
         key: if kind == {

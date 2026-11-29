@@ -43,7 +43,7 @@ use jet_foundation.[Type, compiler_threads_single]
 // Turns each local box of `f` into frame storage and promotes non-escaping
 // read-only `jet_reader_take` byte slices to zero-copy views; returns how many.
 ir_opt_local_boxes: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
-    if f.asm != None || f.op.len() == 0 -> return 0
+    if f.asm != None || f.op.len() == 0 { return 0 }
     ^made: ir_opt_local_box_allocs(m, ^f)
     made += ir_opt_local_reader_takes(m, ^f)
     made
@@ -53,7 +53,7 @@ ir_opt_local_boxes: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
 ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
     alloc: ir_interned_name(m, "jet_rt_alloc") ?? -2
     value: ir_interned_name(m, "jet_rt_alloc_value") ?? -2
-    if alloc == -2 && value == -2 -> return 0
+    if alloc == -2 && value == -2 { return 0 }
     ^has_alloc: false
     loop at in 0..<f.op.len() {
         if f.op[at] == .CallRuntime && (f.a[at] == alloc || f.a[at] == value) && f.c[at] == 2 && f.dst[at] >= f.param_count {
@@ -61,7 +61,7 @@ ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
             break
         }
     }
-    if !has_alloc -> return 0
+    if !has_alloc { return 0 }
     unique: ir_interned_name(m, "jet_rt_block_unique") ?? -2
     release: ir_interned_name(m, "jet_rt_block_release") ?? -2
     free: ir_interned_name(m, "jet_rt_free") ?? -2
@@ -69,16 +69,16 @@ ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
     count: f.slot_type.len()
     // Each candidate slot's box size (-1: not a local box).
     ^size: [Int]{}
-    loop _ in 0..<count -> size.push(-1)
+    loop _ in 0..<count { size.push(-1) }
     loop at in 0..<f.op.len() {
         if f.op[at] != .CallRuntime || (f.a[at] != alloc && f.a[at] != value) || f.c[at] != 2 || f.dst[at] < f.param_count {
             skip
         }
         boxed: f.dst[at]
-        if facts.defs[boxed] != 1 -> skip
+        if facts.defs[boxed] != 1 { skip }
         bytes: ir_opt_const_at(f, facts, f.args[f.b[at]], at) ?? -1
         align: ir_opt_const_at(f, facts, f.args[f.b[at] + 1], at) ?? -1
-        if bytes >= 8 && bytes <= IR_FRAME_BOX_BYTES && align == 8 -> size[boxed] = bytes
+        if bytes >= 8 && bytes <= IR_FRAME_BOX_BYTES && align == 8 { size[boxed] = bytes }
     }
     // A join: a slot whose every write Moves in a candidate box right after
     // the box's allocation, the way an inlined call's returns each move their
@@ -95,17 +95,17 @@ ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
     }
     loop at in 0..<f.op.len() {
         written: ir_x64_write(f, at)
-        if written < 0 || written >= count -> skip
-        source: if f.op[at] == .Move -> f.a[at] else -> -1
+        if written < 0 || written >= count { skip }
+        source: if f.op[at] == .Move { f.a[at] } else { -1 }
         if written < f.param_count || source < 0 || source >= count || size[source] < 0 || into[source] >= 0 || !ir_opt_local_box_straight(f, facts.def_at[source], at) {
             join[written] = -1
             skip
         }
-        if join[written] == 0 -> join[written] = 1
+        if join[written] == 0 { join[written] = 1 }
         into[source] = written
     }
     loop slot in 0..<count {
-        target: if into[slot] >= 0 && join[into[slot]] == 1 -> into[slot] else -> -1
+        target: if into[slot] >= 0 && join[into[slot]] == 1 { into[slot] } else { -1 }
         if target >= 0 && (size[target] < 0 || size[slot] < size[target]) {
             size[target] = size[slot]
         }
@@ -118,14 +118,14 @@ ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
         changed = false
         // The Else arms of the Ifs on a candidate's unique test.
         ^dead: [Bool]{}
-        loop _ in 0..<f.op.len() -> dead.push(false)
+        loop _ in 0..<f.op.len() { dead.push(false) }
         loop at in 0..<f.op.len() {
-            if f.op[at] != .If || f.b[at] < 0 || f.a[at] < 0 || facts.defs[f.a[at]] != 1 -> skip
+            if f.op[at] != .If || f.b[at] < 0 || f.a[at] < 0 || facts.defs[f.a[at]] != 1 { skip }
             test: facts.def_at[f.a[at]]
             if test < 0 || f.op[test] != .CallRuntime || f.a[test] != unique || f.c[test] != 1 || size[f.args[f.b[test]]] < 0 {
                 skip
             }
-            loop k in (f.b[at] + 1)..<f.c[at] -> dead[k] = true
+            loop k in (f.b[at] + 1)..<f.c[at] { dead[k] = true }
         }
         // Each Offset inside a candidate (direct or nested through another
         // Offset inside the same box): its slot is that field's address
@@ -144,7 +144,7 @@ ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                     skip
                 }
                 parent: ir_opt_local_box_of(base, f.a[at])
-                if size[parent] < 0 -> skip
+                if size[parent] < 0 { skip }
                 total: shift[f.a[at]] + f.b[at]
                 if f.b[at] >= 0 && total >= 0 && total < size[parent] {
                     base[f.dst[at]] = parent
@@ -163,7 +163,7 @@ ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
         }
         loop at in 0..<f.op.len() {
             op: f.op[at]
-            if dead[at] -> skip
+            if dead[at] { skip }
             if op == .Store && f.a[at] >= 0 && f.c[at] >= 0 && m.types[f.slot_type[f.c[at]]].drop != "" {
                 stored_drop[ir_opt_local_box_of(base, f.a[at])] = true
             }
@@ -172,12 +172,12 @@ ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
             }
             ir_x64_reads_into(f, at, ^reads)
             loop slot in reads {
-                if slot < 0 || slot >= count -> skip
+                if slot < 0 || slot >= count { skip }
                 boxed: ir_opt_local_box_of(base, slot)
-                if size[boxed] < 0 -> skip
+                if size[boxed] < 0 { skip }
                 // A box moving into its join: the join's reads are its own.
                 joining: op == .Move && boxed == slot && into[slot] == f.dst[at] && join[f.dst[at]] == 1 && size[f.dst[at]] >= 0
-                if op == .Drop && boxed == slot -> dropped[slot] = true else if !joining && !ir_opt_local_box_read(m, f, facts, at, slot, boxed, shift[slot], size[boxed], base, unique, release, free) {
+                if op == .Drop && boxed == slot { dropped[slot] = true } else if !joining && !ir_opt_local_box_read(m, f, facts, at, slot, boxed, shift[slot], size[boxed], base, unique, release, free) {
                     size[boxed] = -1
                     changed = true
                 }
@@ -192,20 +192,20 @@ ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
         // A join and its boxes drop out together; a dropped join's routine
         // frees whichever box it holds.
         loop slot in 0..<count {
-            target: if into[slot] >= 0 && join[into[slot]] == 1 -> into[slot] else -> -1
+            target: if into[slot] >= 0 && join[into[slot]] == 1 { into[slot] } else { -1 }
             if target < 0 || (size[slot] >= 0 && size[target] >= 0 && !(dropped[target] && stored_drop[slot])) {
                 skip
             }
-            if size[slot] >= 0 || size[target] >= 0 -> changed = true
+            if size[slot] >= 0 || size[target] >= 0 { changed = true }
             size[slot] = -1
             size[target] = -1
         }
     }
     ^made: 0
     loop slot in 0..<count {
-        if size[slot] >= 0 && join[slot] != 1 -> made += 1
+        if size[slot] >= 0 && join[slot] != 1 { made += 1 }
     }
-    if made == 0 -> return 0
+    if made == 0 { return 0 }
     loop at in 0..<f.op.len() {
         op: f.op[at]
         if op == .CallRuntime && (f.a[at] == alloc || f.a[at] == value) && f.dst[at] >= 0 && size[f.dst[at]] >= 0 {
@@ -214,7 +214,7 @@ ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
             f.b[at] = 8
             f.c[at] = -1
         } else if op == .CallRuntime && f.c[at] >= 1 && size[f.args[f.b[at]]] >= 0 {
-            if f.a[at] == free || f.dst[at] < 0 -> ir_opt_kill(^f, at) else {
+            if f.a[at] == free || f.dst[at] < 0 { ir_opt_kill(^f, at) } else {
                 // The unique test or the release: the only owner.
                 f.op[at] = .Const
                 f.a[at] = 1
@@ -223,7 +223,7 @@ ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
             }
         } else if op == .Drop && f.a[at] >= 0 && size[f.a[at]] >= 0 { ir_opt_kill(^f, at) } else if (op == .Eq || op == .Ne) && ((f.a[at] >= 0 && size[f.a[at]] >= 0) || (f.b[at] >= 0 && size[f.b[at]] >= 0)) {
             f.op[at] = .Const
-            f.a[at] = if op == .Ne -> 1 else -> 0
+            f.a[at] = if op == .Ne { 1 } else { 0 }
             f.b[at] = -1
             f.c[at] = -1
         }
@@ -235,14 +235,14 @@ ir_opt_local_box_allocs: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
 // The box whose storage `slot` addresses: the box itself, or the box an
 // Offset inside it took (`base`); `slot` when it is neither.
 ir_opt_local_box_of: fn(base: [Int], slot: Int) -> Int Never! {
-    if slot >= 0 && slot < base.len() && base[slot] >= 0 -> return base[slot]
+    if slot >= 0 && slot < base.len() && base[slot] >= 0 { return base[slot] }
     slot
 }
 
 // Whether running instruction `from` of `f` runs `to` (after it): nothing
 // between them opens, ends or leaves a region.
 ir_opt_local_box_straight: fn(f: IRFunction, from: Int, to: Int) -> Bool Never! {
-    if from < 0 || from >= to -> return false
+    if from < 0 || from >= to { return false }
     loop at in (from + 1)..<to {
         op: f.op[at]
         if op == .Block || op == .Loop || op == .If || op == .Else || op == .End || op == .Br || op == .BrIf || op == .Return || op == .Unreachable {
@@ -262,14 +262,14 @@ ir_opt_local_box_read: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int, 
         return f.a[at] == read && f.b[at] >= 0 && width >= 1 && width <= 8 && shift + f.b[at] + width <= bytes
     }
     if op == .Store {
-        if f.a[at] != read || f.c[at] == read || f.c[at] < 0 -> return false
+        if f.a[at] != read || f.c[at] == read || f.c[at] < 0 { return false }
         width: m.types[f.slot_type[f.c[at]]].size
         return f.b[at] >= 0 && width >= 1 && width <= 8 && shift + f.b[at] + width <= bytes
     }
-    if op == .CopyBytes -> return f.c[at] >= 0 && shift + f.c[at] <= bytes
+    if op == .CopyBytes { return f.c[at] >= 0 && shift + f.c[at] <= bytes }
     // The field's address itself (direct or nested): its reads are checked as its own.
-    if op == .Offset -> return f.a[at] == read && f.dst[at] >= 0 && base[f.dst[at]] == boxed
-    if read != boxed -> return false
+    if op == .Offset { return f.a[at] == read && f.dst[at] >= 0 && base[f.dst[at]] == boxed }
+    if read != boxed { return false }
     if op == .CallRuntime {
         first: f.args[f.b[at]]
         if (f.a[at] == unique || f.a[at] == release) { return f.c[at] == 1 }
@@ -279,7 +279,7 @@ ir_opt_local_box_read: fn(m: IRModule, f: IRFunction, facts: OptFacts, at: Int, 
         return false
     }
     if op == .Eq || op == .Ne {
-        other: if f.a[at] == boxed -> f.b[at] else -> f.a[at]
+        other: if f.a[at] == boxed { f.b[at] } else { f.a[at] }
         return other != boxed && (ir_opt_const_at(f, facts, other, at) ?? -1) == 0
     }
     false
@@ -314,7 +314,7 @@ ir_opt_local_reader_takes: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
             break
         }
     }
-    if !has_take -> return 0
+    if !has_take { return 0 }
     ^bool_row: -1
     loop row in 0..<m.types.len() {
         if m.types[row].kind == .Bool {
@@ -322,7 +322,7 @@ ir_opt_local_reader_takes: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
             break
         }
     }
-    if bool_row < 0 -> return 0
+    if bool_row < 0 { return 0 }
     from_i64: ir_interned_name(m, "jet_int_owned_from_i64") ?? -2
     release: ir_interned_name(m, "jet_rt_block_release") ?? -2
     free: ir_interned_name(m, "jet_rt_free") ?? -2
@@ -339,7 +339,7 @@ ir_opt_local_reader_takes: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
             takes.push(found)
         }
     }
-    if takes.len() == 0 -> return 0
+    if takes.len() == 0 { return 0 }
     n: f.op.len()
     ^take_index: [Int]{}
     ^cap_index: [Int]{}
@@ -354,13 +354,13 @@ ir_opt_local_reader_takes: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
     loop (idx, item) in takes {
         take_index[item.take_at] = idx
         cap_index[item.cap_store_at] = idx
-        loop drop_at in item.drops -> kill_drop[drop_at] = true
-        loop guard_at in item.cap_guards -> zero_guard[guard_at] = true
+        loop drop_at in item.drops { kill_drop[drop_at] = true }
+        loop guard_at in item.cap_guards { zero_guard[guard_at] = true }
     }
     ^code: IROptCode{op: [IROp]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
     loop at in 0..<n {
         line: f.code_line[at]
-        if kill_drop[at] -> skip
+        if kill_drop[at] { skip }
         if zero_guard[at] {
             ir_opt_code_put(^code, IROp.Const, f.dst[at], 0, -1, -1, line)
             skip
@@ -409,11 +409,11 @@ ir_opt_local_reader_takes: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
                 ir_opt_code_put(^code, IROp.End, -1, -1, -1, -1, line)
             }
             ir_opt_code_put(^code, IROp.If, -1, ok, -1, -1, line)
-            slice_len: if is_int -> {
+            slice_len: if is_int {
                 copied: ir_slot(^f, word_row, IRSlotKind.Temp, -1, line)
                 ir_opt_code_put(^code, IROp.Copy, copied, count_slot, -1, -1, line)
                 copied
-            } else -> count_slot
+            } else { count_slot }
             data: ir_slot(^f, word_row, IRSlotKind.Temp, -1, line)
             ir_opt_code_put(^code, IROp.Load, data, handle, 0, -1, line)
             cur_pos: ir_slot(^f, word_row, IRSlotKind.Temp, -1, line)
@@ -444,11 +444,11 @@ ir_opt_local_reader_takes: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
 }
 
 ir_opt_local_take_is_stride_one: fn(f: IRFunction, facts: OptFacts, slot: Int, at: Int, from_i64: Int) -> Bool Never! {
-    if slot < 0 || slot >= f.slot_type.len() -> return false
-    if (ir_opt_const_at(f, facts, slot, at) ?? -1) == 1 -> return true
-    if facts.defs[slot] != 1 -> return false
+    if slot < 0 || slot >= f.slot_type.len() { return false }
+    if (ir_opt_const_at(f, facts, slot, at) ?? -1) == 1 { return true }
+    if facts.defs[slot] != 1 { return false }
     def: facts.def_at[slot]
-    if def < 0 -> return false
+    if def < 0 { return false }
     if f.op[def] == .Copy || f.op[def] == .Move {
         return ir_opt_local_take_is_stride_one(f, facts, f.a[def], def, from_i64)
     }
@@ -462,14 +462,14 @@ ir_opt_local_take_safe_calls: fn(m: IRModule) -> [Int] Never! {
     routes: [String]{"jet_rt_reader_take_pattern", "jet_reader_take", "jet_reader_read_u8", "jet_reader_read_i8", "jet_reader_read_u16_le", "jet_reader_read_u16_be", "jet_reader_read_i16_le", "jet_reader_read_i16_be", "jet_reader_read_u32_le", "jet_reader_read_u32_be", "jet_reader_read_i32_le", "jet_reader_read_i32_be", "jet_reader_read_u64_le", "jet_reader_read_u64_be", "jet_reader_read_i64_le", "jet_reader_read_i64_be", "jet_reader_read_f32_le", "jet_reader_read_f32_be", "jet_reader_read_f64_le", "jet_reader_read_f64_be", "jet_reader_at_end", "jet_reader_remaining", "jet_reader_peek", "jet_reader_seek", "jet_reader_skip"}
     ^ids: [Int]{}
     loop route in routes {
-        if ir_interned_name(m, route) == .Val(id) -> ids.push(id)
+        if ir_interned_name(m, route) == .Val(id) { ids.push(id) }
     }
     ids
 }
 
 ir_opt_local_take_is_safe_call: fn(safe_calls: [Int], name_id: Int) -> Bool Never! {
     loop id in safe_calls {
-        if id == name_id -> return true
+        if id == name_id { return true }
     }
     false
 }
@@ -482,7 +482,7 @@ ir_opt_local_take_exits_clean: fn(f: IRFunction, k: Int, last_data_read: Int, ou
     ^reads: [Int]{}
     loop j in (k + 1)..<f.op.len() {
         op: f.op[j]
-        if op == .Return || op == .Unreachable -> return true
+        if op == .Return || op == .Unreachable { return true }
         if op == .Br {
             depth: f.a[j]
             ^open: [Int]{}
@@ -494,16 +494,16 @@ ir_opt_local_take_exits_clean: fn(f: IRFunction, k: Int, last_data_read: Int, ou
                     ^_: open.pop()
                 }
             }
-            if depth < 0 || depth >= open.len() -> return false
+            if depth < 0 || depth >= open.len() { return false }
             opener: open[open.len() - 1 - depth]
-            if f.op[opener] == .Loop -> return false
-            target_end: if f.op[opener] == .If -> f.c[opener] else -> f.a[opener]
+            if f.op[opener] == .Loop { return false }
+            target_end: if f.op[opener] == .If { f.c[opener] } else { f.a[opener] }
             return target_end > last_data_read && (outer_loop_end < 0 || target_end > outer_loop_end)
         }
-        if op == .If || op == .Else || op == .End || op == .Loop || op == .Block || op == .BrIf -> return false
+        if op == .If || op == .Else || op == .End || op == .Loop || op == .Block || op == .BrIf { return false }
         ir_x64_reads_into(f, j, ^reads)
         loop s in reads {
-            if s >= 0 && s < is_hdr.len() && (is_hdr[s] || is_data[s] || is_ptr[s]) -> return false
+            if s >= 0 && s < is_hdr.len() && (is_hdr[s] || is_data[s] || is_ptr[s]) { return false }
         }
     }
     false
@@ -514,7 +514,7 @@ ir_opt_local_take_exits_clean: fn(f: IRFunction, k: Int, last_data_read: Int, ou
 // including any stop-poll exit blocks emitted after the runtime calls when
 // quiet-route proofs are absent.
 ir_opt_local_take_drop_guard: fn(f: IRFunction, if_at: Int, base_off: Int, is_hdr: [Bool], is_data: [Bool], is_cap: [Bool], release: Int, free: Int, poll_fn: Int) -> Bool Never! {
-    if if_at < 0 || f.op[if_at] != .If || f.b[if_at] >= 0 || f.c[if_at] <= if_at -> return false
+    if if_at < 0 || f.op[if_at] != .If || f.b[if_at] >= 0 || f.c[if_at] <= if_at { return false }
     limit: f.c[if_at]
     ^j: if_at + 1
     loop j < limit {
@@ -555,9 +555,9 @@ ir_opt_local_take_drop_guard: fn(f: IRFunction, if_at: Int, base_off: Int, is_hd
 ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_at: Int, from_i64: Int, release: Int, free: Int, handle_drop: Int, poll_fn: Int, safe_calls: [Int]) -> IRLocalTake? Never! {
     slot_count: f.slot_type.len()
     sel: f.dst[take_at]
-    if sel < f.param_count || sel >= slot_count || facts.defs[sel] != 1 -> return None
+    if sel < f.param_count || sel >= slot_count || facts.defs[sel] != 1 { return None }
     word_row: f.slot_type[sel]
-    if m.types[word_row].kind != .Word || m.types[word_row].size != 8 -> return None
+    if m.types[word_row].kind != .Word || m.types[word_row].size != 8 { return None }
     base_arg: f.b[take_at]
     handle: f.args[base_arg]
     count_slot: f.args[base_arg + 1]
@@ -565,32 +565,32 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
     out: f.args[base_arg + 3]
     out_len: f.args[base_arg + 4]
     err_out: f.args[base_arg + 5]
-    if handle < 0 || handle >= slot_count || m.types[f.slot_type[handle]].kind != .Pointer -> return None
-    if handle >= f.param_count && (facts.defs[handle] != 1 || facts.def_at[handle] >= take_at) -> return None
-    if count_slot < 0 || count_slot >= slot_count -> return None
+    if handle < 0 || handle >= slot_count || m.types[f.slot_type[handle]].kind != .Pointer { return None }
+    if handle >= f.param_count && (facts.defs[handle] != 1 || facts.def_at[handle] >= take_at) { return None }
+    if count_slot < 0 || count_slot >= slot_count { return None }
     count_ty: m.types[f.slot_type[count_slot]]
-    if count_ty.kind != .Int && (count_ty.kind != .Word || count_ty.size != 8 || !count_ty.signed) -> return None
-    if !ir_opt_local_take_is_stride_one(f, facts, stride_slot, take_at, from_i64) -> return None
-    if err_out != out || out < f.param_count || out >= slot_count || facts.defs[out] != 1 -> return None
+    if count_ty.kind != .Int && (count_ty.kind != .Word || count_ty.size != 8 || !count_ty.signed) { return None }
+    if !ir_opt_local_take_is_stride_one(f, facts, stride_slot, take_at, from_i64) { return None }
+    if err_out != out || out < f.param_count || out >= slot_count || facts.defs[out] != 1 { return None }
     out_def: facts.def_at[out]
-    if out_def < 0 || f.op[out_def] != .StackAddress || f.a[out_def] < 16 -> return None
-    if out_len < f.param_count || out_len >= slot_count || facts.defs[out_len] != 1 -> return None
+    if out_def < 0 || f.op[out_def] != .StackAddress || f.a[out_def] < 16 { return None }
+    if out_len < f.param_count || out_len >= slot_count || facts.defs[out_len] != 1 { return None }
     ol_def: facts.def_at[out_len]
-    if ol_def < 0 || f.op[ol_def] != .Offset || f.a[ol_def] != out || f.b[ol_def] != 8 -> return None
+    if ol_def < 0 || f.op[ol_def] != .Offset || f.a[ol_def] != out || f.b[ol_def] != 8 { return None }
     ^reads: [Int]{}
     ^ok_len_at: -1
     loop k in 0..<f.op.len() {
         ir_x64_reads_into(f, k, ^reads)
         loop s in reads {
             if s == out_len {
-                if k != take_at -> return None
+                if k != take_at { return None }
             } else if s == out {
                 op: f.op[k]
-                if k == ol_def || k == take_at -> skip
-                if k < take_at && op == .Store && f.a[k] == out && (f.b[k] == 0 || f.b[k] == 8) && f.c[k] != out -> skip
+                if k == ol_def || k == take_at { skip }
+                if k < take_at && op == .Store && f.a[k] == out && (f.b[k] == 0 || f.b[k] == 8) && f.c[k] != out { skip }
                 if k > take_at && op == .Load && f.a[k] == out && (f.b[k] == 0 || f.b[k] == 8) {
                     if f.b[k] == 8 {
-                        if ok_len_at >= 0 -> return None
+                        if ok_len_at >= 0 { return None }
                         ok_len_at = k
                     }
                     skip
@@ -599,9 +599,9 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
             }
         }
     }
-    if ok_len_at < 0 -> return None
+    if ok_len_at < 0 { return None }
     len_val: f.dst[ok_len_at]
-    if len_val < f.param_count || len_val >= slot_count || facts.defs[len_val] != 1 -> return None
+    if len_val < f.param_count || len_val >= slot_count || facts.defs[len_val] != 1 { return None }
     ^hdr: -1
     ^base_off: -1
     ^len_store_at: -1
@@ -609,8 +609,8 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
     loop k in 0..<f.op.len() {
         ir_x64_reads_into(f, k, ^reads)
         loop s in reads {
-            if s != len_val -> skip
-            if f.op[k] != .Store || f.c[k] != len_val || f.a[k] < f.param_count || f.a[k] == len_val -> return None
+            if s != len_val { skip }
+            if f.op[k] != .Store || f.c[k] != len_val || f.a[k] < f.param_count || f.a[k] == len_val { return None }
             if hdr < 0 {
                 hdr = f.a[k]
                 base_off = f.b[k]
@@ -626,26 +626,26 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
             } else { return None }
         }
     }
-    if hdr < 0 || cap_store_at < 0 || base_off < 0 || facts.defs[hdr] != 1 -> return None
+    if hdr < 0 || cap_store_at < 0 || base_off < 0 || facts.defs[hdr] != 1 { return None }
     hdr_def: facts.def_at[hdr]
-    if hdr_def < 0 || f.op[hdr_def] != .StackAddress || base_off + 24 > f.a[hdr_def] -> return None
+    if hdr_def < 0 || f.op[hdr_def] != .StackAddress || base_off + 24 > f.a[hdr_def] { return None }
     ^data_store_at: -1
     loop k in 0..<f.op.len() {
         if f.op[k] == .Store && f.a[k] == hdr && f.b[k] == base_off + 16 {
-            if data_store_at >= 0 -> return None
+            if data_store_at >= 0 { return None }
             data_store_at = k
         }
     }
-    if data_store_at < 0 -> return None
+    if data_store_at < 0 { return None }
     data_val: f.c[data_store_at]
-    if data_val < f.param_count || data_val >= slot_count || facts.defs[data_val] != 1 -> return None
+    if data_val < f.param_count || data_val >= slot_count || facts.defs[data_val] != 1 { return None }
     ok_data_at: facts.def_at[data_val]
-    if ok_data_at <= take_at || f.op[ok_data_at] != .Load || f.a[ok_data_at] != out || f.b[ok_data_at] != 0 -> return None
+    if ok_data_at <= take_at || f.op[ok_data_at] != .Load || f.a[ok_data_at] != out || f.b[ok_data_at] != 0 { return None }
     loop k in 0..<f.op.len() {
-        if k == data_store_at -> skip
+        if k == data_store_at { skip }
         ir_x64_reads_into(f, k, ^reads)
         loop s in reads {
-            if s == data_val -> return None
+            if s == data_val { return None }
         }
     }
     if !ir_opt_local_box_straight(f, hdr_def, len_store_at) || !ir_opt_local_box_straight(f, hdr_def, cap_store_at) || !ir_opt_local_box_straight(f, hdr_def, data_store_at) {
@@ -667,7 +667,7 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
         propagated = false
         loop k in 0..<f.op.len() {
             dst: f.dst[k]
-            if dst < f.param_count || dst >= slot_count || facts.defs[dst] != 1 -> skip
+            if dst < f.param_count || dst >= slot_count || facts.defs[dst] != 1 { skip }
             op: f.op[k]
             a: f.a[k]
             b: f.b[k]
@@ -715,18 +715,18 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
         op: f.op[k]
         ir_x64_reads_into(f, k, ^reads)
         loop s in reads {
-            if s < 0 || s >= slot_count -> skip
+            if s < 0 || s >= slot_count { skip }
             if is_hdr[s] {
-                if k == len_store_at || k == cap_store_at || k == data_store_at -> skip
+                if k == len_store_at || k == cap_store_at || k == data_store_at { skip }
                 if op == .Store && f.a[k] == hdr && f.c[k] != s && (f.b[k] + m.types[f.slot_type[f.c[k]]].size <= base_off || f.b[k] >= base_off + 24) {
                     skip
                 }
                 if op == .Load && f.a[k] == s {
-                    if k > last_data_read -> last_data_read = k
+                    if k > last_data_read { last_data_read = k }
                     skip
                 }
                 if op == .Move && f.a[k] == s && f.dst[k] >= 0 && is_hdr[f.dst[k]] {
-                    if k > last_data_read -> last_data_read = k
+                    if k > last_data_read { last_data_read = k }
                     skip
                 }
                 if op == .Drop && f.a[k] == s && base_off == 0 {
@@ -737,39 +737,39 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
             }
             if is_data[s] {
                 if (op == .Move || op == .Copy) && f.a[k] == s && f.dst[k] >= 0 && is_data[f.dst[k]] {
-                    if k > last_data_read -> last_data_read = k
+                    if k > last_data_read { last_data_read = k }
                     skip
                 }
                 if (op == .Add || op == .Offset) && f.dst[k] >= 0 && is_ptr[f.dst[k]] {
-                    if k > last_data_read -> last_data_read = k
+                    if k > last_data_read { last_data_read = k }
                     skip
                 }
                 if op == .Load && f.a[k] == s {
-                    if k > last_data_read -> last_data_read = k
+                    if k > last_data_read { last_data_read = k }
                     skip
                 }
-                if op == .CallRuntime && f.a[k] == release && f.c[k] == 1 && f.args[f.b[k]] == s -> skip
-                if op == .CallRuntime && f.a[k] == free && f.c[k] == 3 && f.args[f.b[k]] == s && f.args[f.b[k] + 1] != s && f.args[f.b[k] + 2] != s -> skip
+                if op == .CallRuntime && f.a[k] == release && f.c[k] == 1 && f.args[f.b[k]] == s { skip }
+                if op == .CallRuntime && f.a[k] == free && f.c[k] == 3 && f.args[f.b[k]] == s && f.args[f.b[k] + 1] != s && f.args[f.b[k] + 2] != s { skip }
                 return None
             }
             if is_ptr[s] {
                 if (op == .Move || op == .Copy) && f.a[k] == s && f.dst[k] >= 0 && is_ptr[f.dst[k]] {
-                    if k > last_data_read -> last_data_read = k
+                    if k > last_data_read { last_data_read = k }
                     skip
                 }
                 if (op == .Add || op == .Offset) && f.dst[k] >= 0 && is_ptr[f.dst[k]] {
-                    if k > last_data_read -> last_data_read = k
+                    if k > last_data_read { last_data_read = k }
                     skip
                 }
                 if op == .Load && f.a[k] == s {
-                    if k > last_data_read -> last_data_read = k
+                    if k > last_data_read { last_data_read = k }
                     skip
                 }
                 return None
             }
             if is_cap[s] {
-                if (op == .Move || op == .Copy) && f.a[k] == s && f.dst[k] >= 0 && is_cap[f.dst[k]] -> skip
-                if op == .CallRuntime && f.a[k] == free && f.c[k] == 3 && f.args[f.b[k] + 1] == s -> skip
+                if (op == .Move || op == .Copy) && f.a[k] == s && f.dst[k] >= 0 && is_cap[f.dst[k]] { skip }
+                if op == .CallRuntime && f.a[k] == free && f.c[k] == 3 && f.args[f.b[k] + 1] == s { skip }
                 if op == .Gt && f.a[k] == s && (ir_opt_const_at(f, facts, f.b[k], k) ?? -1) == 0 && f.dst[k] >= f.param_count && facts.defs[f.dst[k]] == 1 {
                     cond: f.dst[k]
                     ^cond_if: -1
@@ -778,7 +778,7 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
                         ^creads: [Int]{}
                         ir_x64_reads_into(f, j, ^creads)
                         loop cs in creads {
-                            if cs != cond -> skip
+                            if cs != cond { skip }
                             if f.op[j] == .If && f.a[j] == cond && cond_if < 0 {
                                 cond_if = j
                             } else { cond_ok = false }
@@ -800,10 +800,10 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
         if op == .Block || op == .Loop || op == .If {
             is_loop: op == .Loop
             open_is_loop.push(is_loop)
-            if is_loop -> open_loops.push(k)
+            if is_loop { open_loops.push(k) }
         } else if op == .End && open_is_loop.len() > 0 {
             closed_loop: open_is_loop.pop() ?? false
-            if closed_loop && open_loops.len() > 0 -> ^_: open_loops.pop()
+            if closed_loop && open_loops.len() > 0 { ^_: open_loops.pop() }
         }
     }
     ^outer_loop_end: -1
@@ -815,17 +815,17 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
                 break
             }
         }
-        if outer_loop_end < 0 -> return None
+        if outer_loop_end < 0 { return None }
     }
     ^is_handle: [Bool]{}
-    loop _ in 0..<slot_count -> is_handle.push(false)
+    loop _ in 0..<slot_count { is_handle.push(false) }
     is_handle[handle] = true
     ^hprop: true
     loop hprop {
         hprop = false
         loop k in 0..<f.op.len() {
             dst: f.dst[k]
-            if dst < f.param_count || dst >= slot_count || facts.defs[dst] != 1 || is_handle[dst] -> skip
+            if dst < f.param_count || dst >= slot_count || facts.defs[dst] != 1 || is_handle[dst] { skip }
             if (f.op[k] == .Move || f.op[k] == .Copy) && f.a[k] >= 0 && f.a[k] < slot_count && is_handle[f.a[k]] {
                 is_handle[dst] = true
                 hprop = true
@@ -836,21 +836,21 @@ ir_opt_local_take_analyze: fn(m: IRModule, f: IRFunction, facts: OptFacts, take_
         op: f.op[k]
         ir_x64_reads_into(f, k, ^reads)
         loop s in reads {
-            if s < 0 || s >= slot_count || !is_handle[s] -> skip
-            if (op == .Move || op == .Copy) && f.a[k] == s && f.dst[k] >= 0 && is_handle[f.dst[k]] -> skip
-            if op == .Load && f.a[k] == s -> skip
-            if op == .Store && f.a[k] == s && f.b[k] == 24 && f.c[k] != s -> skip
+            if s < 0 || s >= slot_count || !is_handle[s] { skip }
+            if (op == .Move || op == .Copy) && f.a[k] == s && f.dst[k] >= 0 && is_handle[f.dst[k]] { skip }
+            if op == .Load && f.a[k] == s { skip }
+            if op == .Store && f.a[k] == s && f.b[k] == 24 && f.c[k] != s { skip }
             if op == .CallRuntime && ir_opt_local_take_is_safe_call(safe_calls, f.a[k]) && f.c[k] >= 1 && f.args[f.b[k]] == s {
                 ^only_first: true
                 loop arg_i in 1..<f.c[k] {
-                    if f.args[f.b[k] + arg_i] == s -> only_first = false
+                    if f.args[f.b[k] + arg_i] == s { only_first = false }
                 }
-                if only_first -> skip
+                if only_first { skip }
             }
             is_drop: (op == .Drop && f.a[k] == s) || (op == .CallRuntime && f.a[k] == handle_drop && f.c[k] == 1 && f.args[f.b[k]] == s)
             if is_drop {
                 after_reads: k > last_data_read && (outer_loop_end < 0 || k > outer_loop_end)
-                if after_reads || ir_opt_local_take_exits_clean(f, k, last_data_read, outer_loop_end, is_hdr, is_data, is_ptr) -> skip
+                if after_reads || ir_opt_local_take_exits_clean(f, k, last_data_read, outer_loop_end, is_hdr, is_data, is_ptr) { skip }
             }
             return None
         }
@@ -909,7 +909,7 @@ ir_opt_local_box_test_module: fn(escape: Bool, moved: Bool) -> IRModule Never! {
     ^_: ir_emit(^run, IROp.Else, -1, -1, -1, -1, 4)
     ^_: ir_emit(^run, IROp.Unreachable, -1, -1, -1, -1, 4)
     ^_: ir_emit(^run, IROp.End, -1, -1, -1, -1, 4)
-    if escape && !moved -> ^_: ir_emit(^run, IROp.Store, -1, box, 8, box, 5)
+    if escape && !moved { ^_: ir_emit(^run, IROp.Store, -1, box, 8, box, 5) }
     first: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
     ^_: ir_emit(^run, IROp.Load, first, box, 0, -1, 5)
     second: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
@@ -919,7 +919,7 @@ ir_opt_local_box_test_module: fn(escape: Bool, moved: Bool) -> IRModule Never! {
         frame: ir_slot(^run, res, IRSlotKind.Temp, -1, 0)
         ^_: ir_emit(^run, IROp.StackAddress, frame, 16, 8, -1, 5)
         ^_: ir_emit(^run, IROp.CopyBytes, -1, frame, field, 8, 5)
-        if escape -> ^_: ir_emit(^run, IROp.Store, -1, frame, 8, field, 5)
+        if escape { ^_: ir_emit(^run, IROp.Store, -1, frame, 8, field, 5) }
         ^_: ir_emit(^run, IROp.Load, second, frame, 0, -1, 5)
     } else { ^_: ir_emit(^run, IROp.Load, second, box, 8, -1, 5) }
     alone: ir_slot(^run, flag, IRSlotKind.Temp, -1, 0)
@@ -1033,7 +1033,7 @@ ir_opt_local_box_join_test_module: fn(escape: Bool) -> IRModule Never! {
     ^_: ir_emit(^run, IROp.Else, -1, -1, -1, -1, 3)
     ir_opt_local_box_join_arm(^m, ^run, joined, 2, 3)
     ^_: ir_emit(^run, IROp.End, -1, -1, -1, -1, 3)
-    if escape -> ^_: ir_emit(^run, IROp.Store, -1, joined, 8, joined, 4)
+    if escape { ^_: ir_emit(^run, IROp.Store, -1, joined, 8, joined, 4) }
     first: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
     ^_: ir_emit(^run, IROp.Load, first, joined, 0, -1, 4)
     second: ir_slot(^run, word, IRSlotKind.Temp, -1, 0)
@@ -1145,7 +1145,7 @@ ir_opt_local_take_test_module: fn(escape: Bool, early_drop: Bool) -> IRModule Ne
     ^_: ir_emit(^run, IROp.Drop, -1, handle, -1, -1, 4)
     ^_: ir_emit(^run, IROp.Return, -1, zero, -1, -1, 4)
     ^_: ir_emit(^run, IROp.End, -1, -1, -1, -1, 4)
-    if early_drop -> ^_: ir_emit(^run, IROp.Drop, -1, handle, -1, -1, 5)
+    if early_drop { ^_: ir_emit(^run, IROp.Drop, -1, handle, -1, -1, 5) }
     got_len: ir_slot(^run, word, IRSlotKind.Temp, -1, 5)
     ^_: ir_emit(^run, IROp.Load, got_len, joined, 0, -1, 5)
     got_data: ir_slot(^run, word, IRSlotKind.Temp, -1, 5)
@@ -1179,7 +1179,7 @@ ir_opt_local_take_test_module: fn(escape: Bool, early_drop: Bool) -> IRModule Ne
     ^_: ir_emit(^run, IROp.CallRuntime, -1, free, fargs, 3, 6)
     ^_: ir_emit(^run, IROp.End, -1, -1, -1, -1, 6)
     ^_: ir_emit(^run, IROp.End, -1, -1, -1, -1, 6)
-    if !early_drop -> ^_: ir_emit(^run, IROp.Drop, -1, handle, -1, -1, 7)
+    if !early_drop { ^_: ir_emit(^run, IROp.Drop, -1, handle, -1, -1, 7) }
     ans: ir_slot(^run, word, IRSlotKind.Temp, -1, 7)
     ^_: ir_emit(^run, IROp.Add, ans, got_len, b0_w, IR_OVERFLOW_WRAP, 7)
     ^_: ir_emit(^run, IROp.Return, -1, ans, -1, -1, 7)

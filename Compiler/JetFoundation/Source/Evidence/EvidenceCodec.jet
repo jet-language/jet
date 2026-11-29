@@ -15,7 +15,7 @@ evidence_cursor: fn(bytes: [U8], at: Int, usize_max: U64) -> EvidenceCursor Neve
 
 // A checked add. No host-width assumption or wrapping intermediate.
 evidence_checked_offset: fn(at: U64, length: U64, maximum: U64) -> U64? Never! {
-    if at > maximum || length > maximum - at -> return None
+    if at > maximum || length > maximum - at { return None }
     Val(at + length)
 }
 
@@ -26,8 +26,8 @@ EvidenceDecoded: struct {
 
 evidence_get_number: fn(cursor: ^EvidenceCursor, width: Int) -> U64 EvidenceCodecError! {
     // read_byte checks only bounds; read_u16/u32/u64 check addition first.
-    end: if width == 1 -> cursor.at + 1 else -> (Int{evidence_checked_offset(U64{cursor.at}, U64{width}, cursor.usize_max) ?? return Err(evidence_codec_error("evidence report offset overflow"))})
-    if end > cursor.bytes.len() -> return Err(evidence_codec_error("truncated evidence report"))
+    end: if width == 1 { cursor.at + 1 } else { (Int{evidence_checked_offset(U64{cursor.at}, U64{width}, cursor.usize_max) ?? return Err(evidence_codec_error("evidence report offset overflow"))}) }
+    if end > cursor.bytes.len() { return Err(evidence_codec_error("truncated evidence report")) }
     ^value: U64{0}
     loop _ in 0..<width {
         value = (value << 8) | U64{cursor.bytes[cursor.at]}
@@ -89,14 +89,14 @@ evidence_decode_derivation: fn(cursor: ^EvidenceCursor) -> DerivationRecord Evid
     rule: evidence_get_string(^cursor)!
     ^premises: [String]{}
     premise_count: evidence_get_len(^cursor)!
-    loop _ in 0..<premise_count -> premises.push(evidence_get_string(^cursor)!)
+    loop _ in 0..<premise_count { premises.push(evidence_get_string(^cursor)!) }
     source: evidence_get_string(^cursor)!
     build: evidence_get_string(^cursor)!
     run: evidence_get_string(^cursor)!
     target: evidence_get_string(^cursor)!
     ^assumptions: [String]{}
     assumption_count: evidence_get_len(^cursor)!
-    loop _ in 0..<assumption_count -> assumptions.push(evidence_get_string(^cursor)!)
+    loop _ in 0..<assumption_count { assumptions.push(evidence_get_string(^cursor)!) }
     disposition_code: evidence_get_byte(^cursor)!
     disposition: DerivationDisposition.from_int(disposition_code) !! return Err(evidence_codec_error("unknown derivation disposition {disposition_code}"))
     observation_marker: evidence_get_byte(^cursor)!
@@ -114,7 +114,7 @@ evidence_decode_derivation: fn(cursor: ^EvidenceCursor) -> DerivationRecord Evid
         2 -> {
             ^writers: [String]{}
             writer_count: evidence_get_len(^cursor)!
-            loop _ in 0..<writer_count -> writers.push(evidence_get_string(^cursor)!)
+            loop _ in 0..<writer_count { writers.push(evidence_get_string(^cursor)!) }
             Val(DerivationPayload.BuildFactChain{writers: writers})
         }
         else -> {
@@ -154,7 +154,7 @@ evidence_decode_record: fn(cursor: ^EvidenceCursor) -> EvidenceDecodedRecord Evi
     facet: EvidenceFacet.from_int(facet_code) !! return Err(evidence_codec_error("unknown evidence facet {facet_code}"))
     outcome_code: encoded_outcome & 127
     outcome: EvidenceOutcome.from_int(outcome_code) !! return Err(evidence_codec_error("unknown evidence outcome {outcome_code}"))
-    expectation: if (encoded_outcome & 128) != 0 -> EvidenceExpectation.ExpectedFailure else -> EvidenceExpectation.Ordinary
+    expectation: if (encoded_outcome & 128) != 0 { EvidenceExpectation.ExpectedFailure } else { EvidenceExpectation.Ordinary }
     if evidence_expectation_validate(expectation, outcome) == {
         .Err(error) -> return Err(evidence_codec_error(evidence_expectation_error_text(error)))
         .Ok(_) -> {}
@@ -201,7 +201,7 @@ evidence_decode_record: fn(cursor: ^EvidenceCursor) -> EvidenceDecodedRecord Evi
     }
     reason: evidence_get_string(^cursor)!
     derivation_id: evidence_get_string(^cursor)!
-    reference: if derivation_id == "" -> None else -> Val(DerivationRef{id: derivation_id})
+    reference: if derivation_id == "" { None } else { Val(DerivationRef{id: derivation_id}) }
     definition_marker: evidence_get_byte(^cursor)!
     definition: if definition_marker == {
         0 -> None
@@ -223,7 +223,7 @@ evidence_decode_report_bytes: fn(bytes: [U8], usize_max: U64) -> EvidenceDecoded
     if bytes.len() > 16777216 {
         return Err(evidence_codec_error("evidence report exceeds the 16 MiB limit"))
     }
-    if bytes.len() < 8 -> return Err(evidence_codec_error("invalid evidence report magic"))
+    if bytes.len() < 8 { return Err(evidence_codec_error("invalid evidence report magic")) }
     magic: EVIDENCE_REPORT_MAGIC.bytes()
     loop index in 0..<8 {
         if bytes[index] != magic[index] {
@@ -273,7 +273,7 @@ evidence_decode_report_bytes: fn(bytes: [U8], usize_max: U64) -> EvidenceDecoded
 
 evidence_report_from_bytes: fn(bytes: [U8], usize_max: U64) -> EvidenceReport EvidenceCodecError! {
     decoded: evidence_decode_report_bytes(bytes, usize_max)!
-    report_id: if decoded.records.len() == 0 -> "test-run" else -> decoded.records[0].identity.report_id
+    report_id: if decoded.records.len() == 0 { "test-run" } else { decoded.records[0].identity.report_id }
     if evidence_report_try_from_records(report_id, decoded.records, decoded.derivations) == {
         .Ok(report) -> Ok(report)
         .Err(error) -> Err(evidence_codec_error(evidence_merge_error_text(error)))

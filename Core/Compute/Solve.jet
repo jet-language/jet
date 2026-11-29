@@ -21,13 +21,13 @@ Solver: struct {
 
     require: fn(^self, ok: Bool) Never! {
         self.checked += 1
-        if !ok -> self.failures += 1
+        if !ok { self.failures += 1 }
     }
 
     failure_count: fn(self) -> Int Never! { self.failures }
 
     status: fn(self) -> String Never! {
-        if self.failures == 0 -> return "ok"
+        if self.failures == 0 { return "ok" }
         "failed"
     }
 
@@ -81,13 +81,13 @@ dense: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! {
     rhs: compute.to_list(b)
     validate_rhs(rhs_shape, rhs, tensor_profile(b)!)!
     device: compute.device(a)
-    if device != compute.device(b) -> return Err(ComputeError.Device)
-    if device != "CPU" -> return Err(ComputeError.Unsupported)
-    if tensor_profile(b)! != profile -> return Err(ComputeError.Device)
+    if device != compute.device(b) { return Err(ComputeError.Device) }
+    if device != "CPU" { return Err(ComputeError.Unsupported) }
+    if tensor_profile(b)! != profile { return Err(ComputeError.Device) }
     n: shape[0]
-    if rhs_shape[0] != n -> return Err(ComputeError.Shape)
+    if rhs_shape[0] != n { return Err(ComputeError.Shape) }
     ^rhs_cols: 1
-    if rhs_shape.len() == 2 -> rhs_cols = rhs_shape[1]
+    if rhs_shape.len() == 2 { rhs_cols = rhs_shape[1] }
     factors: factorize(data, n, profile)!
     solution: solve_factors(factors, n, rhs, rhs_cols, profile)!
     flat: compute.from_list(solution)!
@@ -100,7 +100,7 @@ lu: fn(a: Tensor) -> LinearSolver ComputeError! {
     profile: tensor_profile(a)!
     validate_matrix(shape, data, profile)!
     device: compute.device(a)
-    if device != "CPU" -> return Err(ComputeError.Unsupported)
+    if device != "CPU" { return Err(ComputeError.Unsupported) }
     n: shape[0]
     factors: factorize(data, n, profile)!
     Ok(LinearSolver{kind: "lu", dimension: n, factors: factors.factors, pivots: factors.pivots, device: device})
@@ -115,51 +115,51 @@ priv Factorization: struct {
 priv C_MAX_ELEMENTS: 16777216
 
 priv validate_matrix: fn(shape: [Int], data: [Float], profile: String) ComputeError! {
-    if shape.len() != 2 -> return Err(ComputeError.RankMismatch)
-    if shape[0] != shape[1] -> return Err(ComputeError.Shape)
-    if shape[0] < 0 || shape[1] < 0 -> return Err(ComputeError.Shape)
+    if shape.len() != 2 { return Err(ComputeError.RankMismatch) }
+    if shape[0] != shape[1] { return Err(ComputeError.Shape) }
+    if shape[0] < 0 || shape[1] < 0 { return Err(ComputeError.Shape) }
     expected: checked_numel(shape)!
-    if expected != data.len() -> return Err(ComputeError.Shape)
+    if expected != data.len() { return Err(ComputeError.Shape) }
     if profile != "F64Strict+Reproducible" && profile != "F32Strict+Reproducible" {
         return Err(ComputeError.Serialization)
     }
     loop value in data {
-        if !math_is_finite(value) -> return Err(ComputeError.Arithmetic)
+        if !math_is_finite(value) { return Err(ComputeError.Arithmetic) }
         if profile == "F32Strict+Reproducible" {
             representable: f32_representable(value)!
-            if !representable -> return Err(ComputeError.Arithmetic)
+            if !representable { return Err(ComputeError.Arithmetic) }
         }
     }
     return
 }
 
 priv validate_rhs: fn(shape: [Int], data: [Float], profile: String) ComputeError! {
-    if shape.len() != 1 && shape.len() != 2 -> return Err(ComputeError.RankMismatch)
+    if shape.len() != 1 && shape.len() != 2 { return Err(ComputeError.RankMismatch) }
     expected: checked_numel(shape)!
-    if expected != data.len() -> return Err(ComputeError.Shape)
+    if expected != data.len() { return Err(ComputeError.Shape) }
     if profile != "F64Strict+Reproducible" && profile != "F32Strict+Reproducible" {
         return Err(ComputeError.Serialization)
     }
     loop value in data {
-        if !math_is_finite(value) -> return Err(ComputeError.Arithmetic)
+        if !math_is_finite(value) { return Err(ComputeError.Arithmetic) }
         if profile == "F32Strict+Reproducible" {
             representable: f32_representable(value)!
-            if !representable -> return Err(ComputeError.Arithmetic)
+            if !representable { return Err(ComputeError.Arithmetic) }
         }
     }
     return
 }
 
 priv checked_numel: fn(shape: [Int]) -> Int ComputeError! {
-    if shape.len() == 0 -> return Err(ComputeError.Shape)
+    if shape.len() == 0 { return Err(ComputeError.Shape) }
     ^n: 1
     loop dim in shape {
-        if dim < 0 || dim > C_MAX_ELEMENTS -> return Err(ComputeError.Shape)
+        if dim < 0 || dim > C_MAX_ELEMENTS { return Err(ComputeError.Shape) }
         if dim == 0 {
             n = 0
             skip
         }
-        if n > C_MAX_ELEMENTS /% dim -> return Err(ComputeError.Shape)
+        if n > C_MAX_ELEMENTS /% dim { return Err(ComputeError.Shape) }
         n *= dim
     }
     Ok(n)
@@ -171,7 +171,7 @@ priv factorize: fn(input: ^^[Float], n: Int, profile: String) -> Factorization C
     ^matrix_scale: Float{0.0}
     loop value in factors {
         magnitude: abs_f(value)
-        if magnitude > matrix_scale -> matrix_scale = magnitude
+        if magnitude > matrix_scale { matrix_scale = magnitude }
     }
     pivot_tolerance: Float{0.000000000000001}
     pivot_threshold: profile_round(matrix_scale * pivot_tolerance, profile) !! return Err(ComputeError.Arithmetic)
@@ -185,7 +185,7 @@ priv factorize: fn(input: ^^[Float], n: Int, profile: String) -> Factorization C
                 pivot = i
             }
         }
-        if best <= pivot_threshold -> return Err(ComputeError.Singular)
+        if best <= pivot_threshold { return Err(ComputeError.Singular) }
         pivots.push(pivot)
         if pivot != k {
             loop j in 0..<n {
@@ -233,7 +233,7 @@ priv solve_factors: fn(factors: Factorization, n: Int, rhs: [Float], rhs_cols: I
     loop i > 0 {
         i -= 1
         diagonal: factors.factors[i * n + i]
-        if abs_f(diagonal) <= factors.pivot_threshold -> return Err(ComputeError.Singular)
+        if abs_f(diagonal) <= factors.pivot_threshold { return Err(ComputeError.Singular) }
         loop j in 0..<rhs_cols {
             ^value: work[i * rhs_cols + j]
             loop k in (i + 1)..<n {
@@ -248,20 +248,20 @@ priv solve_factors: fn(factors: Factorization, n: Int, rhs: [Float], rhs_cols: I
 
 priv tensor_profile: fn(tensor: Tensor) -> String ComputeError! {
     receipt: compute.placement(tensor)
-    if receipt.contains("profile=F32Strict+Reproducible,") -> return "F32Strict+Reproducible"
-    if receipt.contains("profile=F64Strict+Reproducible,") -> return "F64Strict+Reproducible"
+    if receipt.contains("profile=F32Strict+Reproducible,") { return "F32Strict+Reproducible" }
+    if receipt.contains("profile=F64Strict+Reproducible,") { return "F64Strict+Reproducible" }
     Err(ComputeError.Serialization)
 }
 
 priv f32_round_value: fn(value: Float) -> Float ComputeError! {
-    if value == (Float{0.0}) -> return value
+    if value == (Float{0.0}) { return value }
     negative: value < Float{0.0}
     ^magnitude: value
-    if negative -> magnitude = Float{0.0} - value
+    if negative { magnitude = Float{0.0} - value }
     parts: math.frexp(magnitude)
     exponent: parts.exp - 1
     ^scale: 23 - exponent
-    if exponent < -126 -> scale = 149
+    if exponent < -126 { scale = 149 }
     scaled: math.ldexp(magnitude, scale)
     lower: math.floor(scaled)
     fraction: scaled - lower
@@ -269,27 +269,27 @@ priv f32_round_value: fn(value: Float) -> Float ComputeError! {
     ^round_up: fraction > (Float{0.5})
     if fraction == (Float{0.5}) {
         remainder: math.fmod(lower, (Float{2.0}))
-        if remainder != (Float{0.0}) -> round_up = true
+        if remainder != (Float{0.0}) { round_up = true }
     }
-    if round_up -> rounded += Float{1.0}
+    if round_up { rounded += Float{1.0} }
     result: math.ldexp(rounded, 0 - scale)
-    if negative -> return Float{0.0} - result
+    if negative { return Float{0.0} - result }
     result
 }
 
 priv f32_range_ok: fn(value: Float) -> Bool Never! {
-    if !math_is_finite(value) -> return false
+    if !math_is_finite(value) { return false }
     abs_f(value) <= 3.4028234663852886e38
 }
 
 priv f32_representable: fn(value: Float) -> Bool ComputeError! {
-    if !f32_range_ok(value) -> return false
+    if !f32_range_ok(value) { return false }
     rounded: f32_round_value(value)!
     rounded == value
 }
 
 priv abs_f: fn(value: Float) -> Float Never! {
-    if value < 0.0 -> return 0.0 - value
+    if value < 0.0 { return 0.0 - value }
     value
 }
 
@@ -298,9 +298,9 @@ priv math_is_finite: fn(value: Float) -> Bool Never! {
 }
 
 priv profile_round: fn(value: Float, profile: String) -> Float ComputeError! {
-    if !math_is_finite(value) -> return Err(ComputeError.Arithmetic)
+    if !math_is_finite(value) { return Err(ComputeError.Arithmetic) }
     if profile == "F32Strict+Reproducible" {
-        if !f32_range_ok(value) -> return Err(ComputeError.Arithmetic)
+        if !f32_range_ok(value) { return Err(ComputeError.Arithmetic) }
         return f32_round_value(value)!
     }
     value

@@ -32,12 +32,12 @@ exec: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe) -[DB]> Int Never! {
         prior: v.counters[conn.STMTSTATUS_VM_STEP]
         r.n_progress_limit = db.n_progress_ops - prior % db.n_progress_ops
     }
-    if v.rc == base.NOMEM -> return exec_return<H>(^h, ^db, ^v, ^r, GO_NO_MEM)
+    if v.rc == base.NOMEM { return exec_return<H>(^h, ^db, ^v, ^r, GO_NO_MEM) }
     v.rc = base.OK
     v.i_current_time = 0
     // db->busyHandler.nBusy = 0: each pager's busy handler counts afresh.
-    loop i in 0..<db.btrees.len() -> db.btrees[i].pager.busy.n_busy = 0
-    if db.is_interrupted -> return exec_return<H>(^h, ^db, ^v, ^r, GO_INTERRUPT)
+    loop i in 0..<db.btrees.len() { db.btrees[i].pager.busy.n_busy = 0 }
+    if db.is_interrupted { return exec_return<H>(^h, ^db, ^v, ^r, GO_INTERRUPT) }
     r.pc = v.pc
     loop {
         r.n_vm_step += 1
@@ -47,10 +47,10 @@ exec: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe) -[DB]> Int Never! {
         r.p3 = v.ops[r.pc].p3
         r.p5 = v.ops[r.pc].p5
         answer: exec_op<H>(^h, ^db, ^v, ^r)
-        if answer == GO_NEXT -> r.pc += 1 else if answer == GO_JUMP -> r.pc = r.p2 else if answer == GO_NEXT_CHECK || answer == GO_JUMP_CHECK {
+        if answer == GO_NEXT { r.pc += 1 } else if answer == GO_JUMP { r.pc = r.p2 } else if answer == GO_NEXT_CHECK || answer == GO_JUMP_CHECK {
             // check_for_interrupt.
-            r.pc = if answer == GO_JUMP_CHECK -> r.p2 else -> r.pc + 1
-            if db.is_interrupted -> return exec_return<H>(^h, ^db, ^v, ^r, GO_INTERRUPT)
+            r.pc = if answer == GO_JUMP_CHECK { r.p2 } else { r.pc + 1 }
+            if db.is_interrupted { return exec_return<H>(^h, ^db, ^v, ^r, GO_INTERRUPT) }
             if progress_interrupts<H>(^h, ^db, ^r) {
                 r.rc = base.INTERRUPT
                 return exec_return<H>(^h, ^db, ^v, ^r, GO_ERROR)
@@ -88,10 +88,10 @@ exec_return: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run, answer: 
         rc = base.TOOBIG
     } else if answer == GO_INTERRUPT { rc = base.INTERRUPT }
     loop {
-        if abort -> rc = abort_due_to_error<H>(^h, ^db, ^v, r, rc)
+        if abort { rc = abort_due_to_error<H>(^h, ^db, ^v, r, rc) }
         // vdbe_return; a progress handler that interrupts here aborts.
         abort = progress_interrupts<H>(^h, ^db, ^r)
-        if !abort -> break
+        if !abort { break }
         rc = base.INTERRUPT
     }
     k: conn.STMTSTATUS_VM_STEP
@@ -104,19 +104,19 @@ exec_return: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run, answer: 
 // answers SQLITE_ERROR.
 abort_due_to_error: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: Run, code: Int) -[DB]> Int Never! {
     ^rc: code
-    if db.malloc_failed -> rc = base.NOMEM else if rc == base.IOERR_CORRUPTFS -> rc = base.CORRUPT
+    if db.malloc_failed { rc = base.NOMEM } else if rc == base.IOERR_CORRUPTFS { rc = base.CORRUPT }
     if v.err_msg == None && rc != base.IOERR_NOMEM {
         aux.vdbe_error(^v, base.error_string(rc).bytes())
     }
     v.rc = rc
     aux.system_error(^db, rc)
-    if v.state == conn.VDBE_RUN_STATE -> _: aux.halt<H>(^h, ^db, ^v)
-    if rc == base.IOERR_NOMEM -> aux.oom_fault(^db)
+    if v.state == conn.VDBE_RUN_STATE { _: aux.halt<H>(^h, ^db, ^v) }
+    if rc == base.IOERR_NOMEM { aux.oom_fault(^db) }
     if rc == base.CORRUPT && !db.auto_commit {
         db.flags |= conn.SQLITE_CORRUPT_RD_ONLY
         conn.sync_btrees(^db)
     }
-    if r.reset_schema_on_fault > 0 -> conn.reset_one_schema(^db, r.reset_schema_on_fault - 1)
+    if r.reset_schema_on_fault > 0 { conn.reset_one_schema(^db, r.reset_schema_on_fault - 1) }
     base.ERROR
 }
 
@@ -274,7 +274,7 @@ exec_op: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe, r: ^Run) -[DB]> Int N
 // vdbe_create starts it with, over n_mem registers, running.
 exec_test_stmt: fn(db: ^conn.Conn, ops: [{op: Int, p1: Int, p2: Int, p3: Int}], n_mem: Int) -> conn.Vdbe Never! {
     ^v: aux.vdbe_create(^db)
-    loop o in ops -> _: aux.add_op3(^db, ^v, o.op, o.p1, o.p2, o.p3)
+    loop o in ops { _: aux.add_op3(^db, ^v, o.op, o.p1, o.p2, o.p3) }
     aux.make_ready(^db, ^v, 0, n_mem, 0, 0, false)
     v.state = conn.VDBE_RUN_STATE
     v.pc = 0

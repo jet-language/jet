@@ -64,7 +64,7 @@ jet_cli_session_split_passthrough: fn(base_argv: [String], cmd_words: ^[String],
             after = true
             skip
         }
-        if after -> prog_args.push("{word}") else -> cmd_words.push("{word}")
+        if after { prog_args.push("{word}") } else { cmd_words.push("{word}") }
     }
 }
 
@@ -95,7 +95,7 @@ jet_cli_session_exec_argv: fn(state: ^JetSessionListenState, req_id: Int, seq: ^
 jet_cli_session_emit_status_reports: fn(json_output: String) -> Bool {
     ^emitted: false
     loop raw_line in json_output.split("\n") {
-        if raw_line.trim() == "" -> skip
+        if raw_line.trim() == "" { skip }
         obj: jet_cli_session_parse_object(raw_line) ?? skip
         schema: compiler_service_text(obj, "schema") ?? ""
         if schema == JET_CLI_REPORT_SCHEMA {
@@ -131,23 +131,23 @@ jet_cli_session_build_artifact_paths: fn(cmd_words: [String]) -[FS, Env]> [Strin
             target_file = path
         }
     }
-    if target_file == "" -> return artifacts
+    if target_file == "" { return artifacts }
     parent: jet_cli_parent(target_file) ?? (cli_files.cwd() !! ".")
     root: jet_cli_manifest_root(parent) ?? parent
     stem: jet_cli_stem(target_file)
     candidate: "{root}/.jet/build/{stem}"
-    if cli_files.is_file(candidate) -> artifacts.push(candidate)
+    if cli_files.is_file(candidate) { artifacts.push(candidate) }
     artifacts
 }
 
 // Build `cmd_words` as `jet build --json ...` (replacing the verb word with `build`).
 jet_cli_session_build_words: fn(cmd_words: [String], with_json: Bool) -> [String] Never! {
     ^out: [String]{"build"}
-    if with_json && !cmd_words.contains("--json") -> out.push("--json")
+    if with_json && !cmd_words.contains("--json") { out.push("--json") }
     loop i in 1..<cmd_words.len() {
         word: cmd_words[i]
         // Drop run/dev-only flags when compiling a binary for `run`/`dev`.
-        if word == "--watch" || word == "--no-watch" -> skip
+        if word == "--watch" || word == "--no-watch" { skip }
         out.push("{word}")
     }
     out
@@ -159,15 +159,15 @@ jet_cli_session_do_check: fn(state: ^JetSessionListenState, req_id: Int, seq: ^I
     ^prog_args: [String]{}
     jet_cli_session_split_passthrough(state.base_argv, ^cmd_words, ^prog_args)
     ^argv: [String]{"check"}
-    if !cmd_words.contains("--json") -> argv.push("--json")
-    loop i in 1..<cmd_words.len() -> argv.push("{cmd_words[i]}")
+    if !cmd_words.contains("--json") { argv.push("--json") }
+    loop i in 1..<cmd_words.len() { argv.push("{cmd_words[i]}") }
     output: jet_cli_session_exec_argv(^state, req_id, ^seq, argv)
     ^_: jet_cli_session_emit_status_reports(output.stdout)
     ^_: jet_cli_session_emit_status_reports(output.stderr)
     seq += 1
-    ok_text: if output.exit_code == 0 -> "true" else -> "false"
+    ok_text: if output.exit_code == 0 { "true" } else { "false" }
     ^_: jet_cli_session_send_line(1, jet_cli_session_event_line(req_id, seq, "check.finished", "{{\"ok\":{ok_text},\"exit\":{output.exit_code}}}"))
-    status: if output.exit_code == 0 -> "ok" else -> "failed"
+    status: if output.exit_code == 0 { "ok" } else { "failed" }
     ^_: jet_cli_session_send_line(1, jet_cli_session_response_line(Val(req_id), status, output.exit_code))
 }
 
@@ -180,11 +180,11 @@ jet_cli_session_do_build: fn(state: ^JetSessionListenState, req_id: Int, seq: ^I
     output: jet_cli_session_exec_argv(^state, req_id, ^seq, argv)
     ^_: jet_cli_session_emit_status_reports(output.stdout)
     ^_: jet_cli_session_emit_status_reports(output.stderr)
-    artifacts: if output.exit_code == 0 -> jet_cli_session_build_artifact_paths(cmd_words) else -> [String]{}
+    artifacts: if output.exit_code == 0 { jet_cli_session_build_artifact_paths(cmd_words) } else { [String]{} }
     seq += 1
     data: "{{\"artifacts\":{jet_cli_session_string_array_json(artifacts)},\"exit\":{output.exit_code}}}"
     ^_: jet_cli_session_send_line(1, jet_cli_session_event_line(req_id, seq, "build.finished", data))
-    status: if output.exit_code == 0 -> "ok" else -> "failed"
+    status: if output.exit_code == 0 { "ok" } else { "failed" }
     extra: "\"artifacts\":{jet_cli_session_string_array_json(artifacts)}"
     ^_: jet_cli_session_send_line(1, jet_cli_session_response_line(Val(req_id), status, output.exit_code, "", "", extra))
 }
@@ -193,19 +193,19 @@ jet_cli_session_do_build: fn(state: ^JetSessionListenState, req_id: Int, seq: ^I
 // `test.output` streams plain test results without duplicating structured
 // diagnostic envelopes emitted via `jet_cli_session_emit_status_reports`.
 jet_cli_session_strip_status_lines: fn(text: String) -> String Never! {
-    if text == "" -> return ""
+    if text == "" { return "" }
     ^kept: [String]{}
     loop raw_line in text.split("\n") {
         if raw_line.trim().starts_with("{{") {
             if jet_cli_session_parse_object(raw_line) == .Val(obj) {
                 schema: compiler_service_text(obj, "schema") ?? ""
-                if schema == JET_CLI_REPORT_SCHEMA || schema == "jet.status/v1" -> skip
+                if schema == JET_CLI_REPORT_SCHEMA || schema == "jet.status/v1" { skip }
             }
         }
         kept.push("{raw_line}")
     }
     out: kept.join("\n")
-    if out.trim() == "" -> return ""
+    if out.trim() == "" { return "" }
     out
 }
 
@@ -215,8 +215,8 @@ jet_cli_session_do_test: fn(state: ^JetSessionListenState, req_id: Int, seq: ^In
     ^prog_args: [String]{}
     jet_cli_session_split_passthrough(state.base_argv, ^cmd_words, ^prog_args)
     ^argv: [String]{"test"}
-    if !cmd_words.contains("--json") -> argv.push("--json")
-    loop i in 1..<cmd_words.len() -> argv.push("{cmd_words[i]}")
+    if !cmd_words.contains("--json") { argv.push("--json") }
+    loop i in 1..<cmd_words.len() { argv.push("{cmd_words[i]}") }
     if filter_override == .Val(flt) && flt != "" {
         argv.extend([String]{"--filter", flt.copy()})  // copy: the request keeps its filter.
     }
@@ -229,7 +229,7 @@ jet_cli_session_do_test: fn(state: ^JetSessionListenState, req_id: Int, seq: ^In
     ^_: jet_cli_session_stream_output(1, req_id, ^seq, "test.output", "stderr", jet_cli_session_strip_status_lines(output.stderr))
     seq += 1
     ^_: jet_cli_session_send_line(1, jet_cli_session_event_line(req_id, seq, "test.finished", "{{\"exit\":{output.exit_code}}}"))
-    status: if output.exit_code == 0 -> "ok" else -> "failed"
+    status: if output.exit_code == 0 { "ok" } else { "failed" }
     ^_: jet_cli_session_send_line(1, jet_cli_session_response_line(Val(req_id), status, output.exit_code))
 }
 
@@ -261,9 +261,9 @@ jet_cli_session_do_run_or_dev: fn(state: ^JetSessionListenState, req_id: Int, se
     }
     binary: artifacts[0]
     ^run_argv: [String]{binary}
-    loop arg in prog_args -> run_argv.push("{arg}")
+    loop arg in prog_args { run_argv.push("{arg}") }
     ^spec: cli_process.cmd(run_argv).stdin(.Stream).stdout(.Capture).stderr(.Capture)
-    if is_dev -> spec = spec.env(ENV_JET_DEV, "1")
+    if is_dev { spec = spec.env(ENV_JET_DEV, "1") }
     seq += 1
     if is_dev {
         ^_: jet_cli_session_send_line(1, jet_cli_session_event_line(req_id, seq, "dev.updated", "{{\"mode\":\"restart\"}}"))
@@ -288,7 +288,7 @@ jet_cli_session_do_run_or_dev: fn(state: ^JetSessionListenState, req_id: Int, se
     ^_: jet_cli_session_stream_output(1, req_id, ^seq, "run.output", "stderr", receipt.errors)
     seq += 1
     ^_: jet_cli_session_send_line(1, jet_cli_session_event_line(req_id, seq, "run.finished", "{{\"exit\":{receipt.code}}}"))
-    status: if receipt.code == 0 -> "ok" else -> "failed"
+    status: if receipt.code == 0 { "ok" } else { "failed" }
     ^_: jet_cli_session_send_line(1, jet_cli_session_response_line(Val(req_id), status, receipt.code))
 }
 
@@ -369,14 +369,14 @@ jet_cli_session_listen: fn(verb: String, raw: [String], color: Bool) -> JetDrive
             }
             .TooLong(bytes) -> {
                 report: jet_cli_session_report_line("E2104", "session message exceeds the {JET_SESSION_MAX_LINE_BYTES}-byte line limit ({bytes} bytes)", jet_cli_why("E2104"), "keep each jet.session.v1 message at or under 1 MiB")
-                if !jet_cli_session_send_line(1, report) -> break
+                if !jet_cli_session_send_line(1, report) { break }
                 skip
             }
             .Line(text) -> {
-                if text.trim() == "" -> skip
+                if text.trim() == "" { skip }
                 obj: jet_cli_session_parse_object(text) ?? {
                     report: jet_cli_session_report_line("E2104", "malformed jet.session.v1 JSON message", jet_cli_why("E2104"), "send one valid JSON object per line")
-                    if !jet_cli_session_send_line(1, report) -> break
+                    if !jet_cli_session_send_line(1, report) { break }
                     skip
                 }
                 kind: compiler_service_text(obj, "kind") ?? ""
@@ -391,11 +391,11 @@ jet_cli_session_listen: fn(verb: String, raw: [String], color: Bool) -> JetDrive
                         report: jet_cli_session_report_line("E2104", "toolchain identity mismatch: client `{client_tc}` does not match server `{state.toolchain}`", jet_cli_why("E2104"), "use matching Jet toolchains on client and server")
                         ^_: jet_cli_session_send_line(1, report)
                         reply: jet_cli_session_hello_line(state.toolchain, state.verb, false, false, "toolchain_mismatch", state.session_id, cli_sys.getpid(), state.owner_pid, req_id_opt)
-                        if !jet_cli_session_send_line(1, reply) -> break
+                        if !jet_cli_session_send_line(1, reply) { break }
                         skip
                     }
                     reply: jet_cli_session_hello_line(state.toolchain, state.verb, state.attached, true, "", state.session_id, cli_sys.getpid(), state.owner_pid, req_id_opt)
-                    if !jet_cli_session_send_line(1, reply) -> break
+                    if !jet_cli_session_send_line(1, reply) { break }
                     skip
                 }
 
@@ -405,14 +405,14 @@ jet_cli_session_listen: fn(verb: String, raw: [String], color: Bool) -> JetDrive
                 }
 
                 if op == "cancel" {
-                    if !jet_cli_session_send_line(1, jet_cli_session_response_line(Val(req_id), "canceled", 0)) -> break
+                    if !jet_cli_session_send_line(1, jet_cli_session_response_line(Val(req_id), "canceled", 0)) { break }
                     skip
                 }
 
                 if op == "update" || op == "check" || op == "build" || op == "test" || op == "run" || op == "dev.update" {
                     ^seq: 1
-                    if !jet_cli_session_send_line(1, jet_cli_session_event_line(req_id, seq, "request.started")) -> break
-                    effective: if op == "update" -> state.verb else -> op
+                    if !jet_cli_session_send_line(1, jet_cli_session_event_line(req_id, seq, "request.started")) { break }
+                    effective: if op == "update" { state.verb } else { op }
                     if effective == {
                         "check" -> jet_cli_session_do_check(^state, req_id, ^seq)
                         "build" -> jet_cli_session_do_build(^state, req_id, ^seq)
@@ -428,7 +428,7 @@ jet_cli_session_listen: fn(verb: String, raw: [String], color: Bool) -> JetDrive
 
                 report: jet_cli_session_report_line("E2104", "unknown jet.session.v1 operation `{op}`", jet_cli_why("E2104"), "send `hello`, `update`, `cancel`, `exit`, or a typed verb request")
                 ^_: jet_cli_session_send_line(1, report)
-                if !jet_cli_session_send_line(1, jet_cli_session_response_line(Val(req_id), "error", JET_DRIVER_EXIT_USAGE, "E2104", "unknown operation")) -> break
+                if !jet_cli_session_send_line(1, jet_cli_session_response_line(Val(req_id), "error", JET_DRIVER_EXIT_USAGE, "E2104", "unknown operation")) { break }
             }
         }
     }

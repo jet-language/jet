@@ -62,7 +62,7 @@ CoreProvider: struct {
                 // The default `source: "."` is the member root itself: a
                 // trailing `.` component cannot be copied as a tree.
                 relative: pkg_normalize_member_path(source)
-                src_dir = if relative == "." || relative == "" -> found.root else -> files.join(found.root, relative)
+                src_dir = if relative == "." || relative == "" { found.root } else { files.join(found.root, relative) }
                 canonical_kind = Val(provider_canonical_package_kind(found.facts, spec.package) ?? provider_infer_package_kind(src_dir))
                 canonical_version = found.facts.version ?? ""
                 canonical = Val(found.facts)
@@ -89,9 +89,9 @@ CoreProvider: struct {
         // U10 Chunk 4: the repo manifest's `packages:` index decides what goes
         // on PATH; with no entry the kind is inferred a top-level
         // `run: fn` means executable, otherwise library.
-        manifest: if canonical == None -> provider_core_legacy_manifest(repo)! else -> None
+        manifest: if canonical == None { provider_core_legacy_manifest(repo)! } else { None }
         kind: canonical_kind ?? (provider_manifest_kind(manifest, spec.package) ?? provider_infer_package_kind(out_dir))
-        version: if canonical != None -> canonical_version else -> provider_core_version(None, manifest)
+        version: if canonical != None { canonical_version } else { provider_core_version(None, manifest) }
         artifact: provider_core_artifact(kind, out_dir, toolchain, ctx)!
         store_seal_local_output(out_dir) !! return Err(ProviderError.CoreBuild("could not seal package output: {err.message()}"))
         envelope: Envelope.for_output(out_dir, spec.raw, artifact.recipe_id)
@@ -238,7 +238,7 @@ provider_core_resolve_source: fn(spec: RefSpec, table: SourceTable, ctx: Provide
         .Val(package) -> Val(package.facts)
         .None -> None
     }
-    manifest: if canonical == None -> provider_core_manifest_facts(repo)! else -> None
+    manifest: if canonical == None { provider_core_manifest_facts(repo)! } else { None }
     canonical_kind: if canonical == {
         .Val(facts) -> provider_canonical_package_kind(facts, spec.package)
         .None -> None
@@ -256,7 +256,7 @@ provider_core_approval_facts: fn(spec: RefSpec, table: SourceTable, ctx: Provide
         return Ok(None)
     }
     toolchain: CargoToolchain.resolve_for_core(ctx.offline)
-    if ctx.offline && !provider_toolchain_pinned(toolchain) -> return Ok(None)
+    if ctx.offline && !provider_toolchain_pinned(toolchain) { return Ok(None) }
     recipe: provider_core_recipe_identity(resolved.src_dir, spec.package, resolved.manifest, resolved.kind, resolved.canonical, toolchain)!
     authority: "jet-core-build-hook.v1\npackage={spec.package}\nprovider={resolved.upstream}\nsource={spec.raw}\nsource_digest={source_digest}\nplatform={pkg_host_platform()}\nrecipe={recipe}\ncapabilities=exec:cargo\n"
     Ok(Val("build-sha256:{pkg_sha256_hex(authority.bytes())}"))
@@ -378,7 +378,7 @@ provider_build_rlib_from_cargo: fn(pkg_dir: String, hangar_dir: String, toolchai
         .Val(existing) -> return Ok(CargoBuildReceipt{rlib: existing, sandbox_class: "non-executing", sandbox_policy: "no child launched (rlib already present)"})
         .None -> {}
     }
-    cache_key: if files.basename(pkg_dir) == "" -> "pkg" else -> files.basename(pkg_dir)
+    cache_key: if files.basename(pkg_dir) == "" { "pkg" } else { files.basename(pkg_dir) }
     scratch: CargoBuildScratch.new(hangar_dir, cache_key)!
     if provider_build_rlib_in_scratch(pkg_dir, scratch, toolchain, offline) == {
         .Ok(receipt) -> {
@@ -396,7 +396,7 @@ provider_build_rlib_from_cargo: fn(pkg_dir: String, hangar_dir: String, toolchai
 // the object; the caller removes the scratch whatever the outcome.
 provider_build_rlib_in_scratch: fn(pkg_dir: String, scratch: CargoBuildScratch, toolchain: CargoToolchain, offline: Bool) -[FS, Env, Exec, Time.Wait]> CargoBuildReceipt CargoBuildError! {
     ^args: [String]{"build", "--lib", "--release", "--manifest-path", "/work/source/Cargo.toml", "--locked"}
-    if offline -> args.push("--offline")
+    if offline { args.push("--offline") }
     files.create_dir_all(files.join(scratch.path, "home")) !! return Err(CargoBuildError.Failed("could not create Cargo home: {err}"))
     files.create_dir_all(files.join(scratch.path, "cargo-home")) !! return Err(CargoBuildError.Failed("could not create Cargo cache home: {err}"))
     env: [String:String]{
@@ -409,15 +409,15 @@ provider_build_rlib_in_scratch: fn(pkg_dir: String, scratch: CargoBuildScratch, 
     receipt: sandboxed.receipt
     if !receipt.success {
         stderr: receipt.errors.trim()
-        detail: if stderr == "" -> receipt.output.trim() else -> stderr
-        separator: if stderr == "" -> "" else -> ": "
+        detail: if stderr == "" { receipt.output.trim() } else { stderr }
+        separator: if stderr == "" { "" } else { ": " }
         return Err(CargoBuildError.Failed("pinned cargo failed with exit status: {receipt.code}{separator}{detail}"))
     }
     release: files.join(scratch.path, "release")
     entries: files.list_dir(release) !! return Err(CargoBuildError.Failed("sandboxed cargo produced no release directory: {err}"))
     ^built: ""
     loop entry in entries {
-        if built == "" && provider_is_lib_rlib(entry.name) -> built = entry.path
+        if built == "" && provider_is_lib_rlib(entry.name) { built = entry.path }
     }
     if built == "" {
         return Err(CargoBuildError.Failed("sandboxed cargo produced no lib*.rlib artifact"))
@@ -431,7 +431,7 @@ provider_build_rlib_in_scratch: fn(pkg_dir: String, scratch: CargoBuildScratch, 
 provider_find_rlib_in: fn(pkg_dir: String) -[FS]> String? Never! {
     entries: files.list_dir(pkg_dir) !! return None
     loop entry in entries {
-        if provider_is_lib_rlib(entry.name) -> return Val(entry.path)
+        if provider_is_lib_rlib(entry.name) { return Val(entry.path) }
     }
     None
 }

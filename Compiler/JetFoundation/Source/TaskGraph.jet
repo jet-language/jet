@@ -23,7 +23,7 @@
 //                 task run_node(tables, start, inputs, clock, done)
 //                 next
 //             }
-//             if compiler_task_schedule_stuck(schedule) -> panic(...)
+//             if compiler_task_schedule_stuck(schedule) { panic(...) }
 //             ran: finished.receive() ?? panic(...)
 //             compiler_task_schedule_finish(schedule, ran.start)
 //             results[ran.start.node] = ...
@@ -77,7 +77,7 @@ compiler_task_graph_wait: fn(graph: ^CompilerTaskGraph, node: Int, on: Int) Neve
 
 // Node `node` is expected to hold `weight` units of work (at least 1).
 compiler_task_graph_weigh: fn(graph: ^CompilerTaskGraph, node: Int, weight: Int) Never! {
-    graph.weights[node] = if weight < 1 -> 1 else -> weight
+    graph.weights[node] = if weight < 1 { 1 } else { weight }
 }
 
 // A run of a graph's nodes on `workers` thread slots. `graph.waits` counts
@@ -102,22 +102,22 @@ CompilerTaskStart: struct {
 compiler_task_schedule: fn(graph: ^^CompilerTaskGraph, threads: CompilerThreads) -> CompilerTaskSchedule Never! {
     count: graph.waits.len()
     ^workers: compiler_threads_limit(threads)
-    if workers > count -> workers = count
-    if workers < 1 -> workers = 1
+    if workers > count { workers = count }
+    if workers < 1 { workers = 1 }
     ^schedule: CompilerTaskSchedule{graph: graph.move(), ready: [Int]{}, idle: [Int]{}, workers: workers, finished: 0}
     loop node in 0..<count {
         if schedule.graph.waits[node] == 0 {
             compiler_task_heap_push(^schedule.ready, schedule.graph.weights, node)
         }
     }
-    loop slot in 0..<workers -> schedule.idle.push(workers - 1 - slot)
+    loop slot in 0..<workers { schedule.idle.push(workers - 1 - slot) }
     schedule
 }
 
 // The heaviest ready node (the lower node on a tie) and an idle slot, which
 // it now holds. None when no node is ready or no slot is idle.
 compiler_task_schedule_next: fn(schedule: ^CompilerTaskSchedule) -> CompilerTaskStart? Never! {
-    if schedule.ready.len() == 0 -> return None
+    if schedule.ready.len() == 0 { return None }
     slot: schedule.idle.pop() ?? return None
     node: compiler_task_heap_pop(^schedule.ready, schedule.graph.weights)
     Val(CompilerTaskStart{node: node, slot: slot})
@@ -175,13 +175,13 @@ compiler_task_clock: fn(trace_sink: CompilerTaskTraceSink?) -> CompilerTaskClock
 
 // `clock` started now, on the node's task.
 compiler_task_clock_start: fn(clock: CompilerTaskClock) -> CompilerTaskClock Never! {
-    if !clock.on -> return CompilerTaskClock{on: false}
+    if !clock.on { return CompilerTaskClock{on: false} }
     CompilerTaskClock{on: true, start_us: graph_time.instant().start_ns /% 1000, start_cpu: graph_tasks.cpu_ns()}
 }
 
 // The span from when `clock` started until now, on the node's task.
 compiler_task_clock_stop: fn(clock: CompilerTaskClock) -> CompilerTaskSpan Never! {
-    if !clock.on -> return CompilerTaskSpan{start_us: 0, end_us: 0, cpu_ns: 0}
+    if !clock.on { return CompilerTaskSpan{start_us: 0, end_us: 0, cpu_ns: 0} }
     CompilerTaskSpan{start_us: clock.start_us, end_us: graph_time.instant().start_ns /% 1000, cpu_ns: graph_tasks.cpu_ns() - clock.start_cpu}
 }
 
@@ -205,7 +205,7 @@ compiler_task_heap_push: fn(heap: ^[Int], weights: [Int], node: Int) Never! {
     ^at: heap.len() - 1
     loop at > 0 {
         parent: (at - 1) /% 2
-        if !compiler_task_before(weights, heap[at], heap[parent]) -> break
+        if !compiler_task_before(weights, heap[at], heap[parent]) { break }
         held: heap[parent]
         heap[parent] = heap[at]
         heap[at] = held
@@ -217,17 +217,17 @@ compiler_task_heap_push: fn(heap: ^[Int], weights: [Int], node: Int) Never! {
 compiler_task_heap_pop: fn(heap: ^[Int], weights: [Int]) -> Int Never! {
     first: heap[0]
     last: heap.pop() ?? return first
-    if heap.len() == 0 -> return first
+    if heap.len() == 0 { return first }
     heap[0] = last
     ^at: 0
     loop {
         left: at * 2 + 1
-        if left >= heap.len() -> break
+        if left >= heap.len() { break }
         ^child: left
         if left + 1 < heap.len() && compiler_task_before(weights, heap[left + 1], heap[left]) {
             child = left + 1
         }
-        if !compiler_task_before(weights, heap[child], heap[at]) -> break
+        if !compiler_task_before(weights, heap[child], heap[at]) { break }
         held: heap[child]
         heap[child] = heap[at]
         heap[at] = held

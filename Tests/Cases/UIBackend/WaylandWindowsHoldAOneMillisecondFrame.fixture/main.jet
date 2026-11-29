@@ -78,7 +78,7 @@ fake_put: fn(out: ^[U8], value: Int) {
 
 fake_words: fn(values: [Int]) -> [U8] {
     ^out: [U8]{}
-    loop value in values -> fake_put(^out, value)
+    loop value in values { fake_put(^out, value) }
     out
 }
 
@@ -86,21 +86,21 @@ fake_text: fn(text: String) -> [U8] {
     ^out: [U8]{}
     bytes: text.bytes()
     fake_put(^out, bytes.len() + 1)
-    loop b in bytes -> out.push(b)
+    loop b in bytes { out.push(b) }
     out.push(U8{0})
-    loop out.len() %% 4 != 0 -> out.push(U8{0})
+    loop out.len() %% 4 != 0 { out.push(U8{0}) }
     out
 }
 
 fake_u32: fn(bytes: [U8], at: Int) -> Int {
-    if at + 4 > bytes.len() -> return 0
+    if at + 4 > bytes.len() { return 0 }
     Int{bytes[at]} + (Int{bytes[at + 1]} << 8) + (Int{bytes[at + 2]} << 16) + (Int{bytes[at + 3]} << 24)
 }
 
 fake_event: fn(f: ^Fake, object: Int, opcode: Int, args: [U8]) {
     fake_put(^f.out, object)
     fake_put(^f.out, ((args.len() + 8) << 16) + opcode)
-    loop b in args -> f.out.push(b)
+    loop b in args { f.out.push(b) }
 }
 
 fake_flush: fn(f: ^Fake) -[Net, Time]> {
@@ -110,14 +110,14 @@ fake_flush: fn(f: ^Fake) -[Net, Time]> {
     out: f.out.copy()
     f.out = [U8]{}
     net.unix_send(^f.stream, out, [sys.Fd]{}) !! {
-        if !f.closing -> f.failures.push("send failed: {err}")
+        if !f.closing { f.failures.push("send failed: {err}") }
         return
     }
 }
 
 fake_version: fn(interface: String) -> Int {
-    if interface == "wl_compositor" -> return 6
-    if interface == "xdg_wm_base" -> return 2
+    if interface == "wl_compositor" { return 6 }
+    if interface == "xdg_wm_base" { return 2 }
     1
 }
 
@@ -134,7 +134,7 @@ fake_configure: fn(f: ^Fake) {
 
 fake_pool: fn(f: Fake, object: Int) -> Int {
     loop index in 0..<f.pools.len() {
-        if f.pools[index] == object -> return index
+        if f.pools[index] == object { return index }
     }
     -1
 }
@@ -148,9 +148,9 @@ fake_commit: fn(f: ^Fake) {
         previous: f.current
         f.current = f.attached
         f.attached = 0
-        if previous != 0 && previous != f.current -> fake_event(^f, previous, 0, [U8]{})
+        if previous != 0 && previous != f.current { fake_event(^f, previous, 0, [U8]{}) }
     }
-    loop id in f.callbacks -> fake_event(^f, id, 0, fake_words([Int]{f.commits}))
+    loop id in f.callbacks { fake_event(^f, id, 0, fake_words([Int]{f.commits})) }
     f.callbacks = [Int]{}
     if f.commits == WARM_UP + MEASURED + 8 && !f.closing {
         f.closing = true
@@ -167,7 +167,7 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) {
         loop interface in GLOBALS {
             names += 1
             ^args: fake_words([Int]{names})
-            loop b in fake_text(interface) -> args.push(b)
+            loop b in fake_text(interface) { args.push(b) }
             fake_put(^args, fake_version(interface))
             fake_event(^f, registry, 0, args)
         }
@@ -181,13 +181,13 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) {
         interface_length: fake_u32(body, 4)
         interface: String.from_bytes(body[8..<(8 + interface_length - 1)]) !! ""
         id: fake_u32(body, 8 + ((interface_length + 3) /% 4) * 4 + 4)
-        if interface == "wl_compositor" -> f.compositor = id
+        if interface == "wl_compositor" { f.compositor = id }
         if interface == "wl_shm" {
             f.shm = id
             fake_event(^f, id, 0, fake_words([Int]{0}))
             fake_event(^f, id, 0, fake_words([Int]{1}))
         }
-        if interface == "xdg_wm_base" -> f.wm_base = id
+        if interface == "xdg_wm_base" { f.wm_base = id }
         return
     }
     if object == f.compositor {
@@ -205,7 +205,7 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) {
     }
     pool: fake_pool(f, object)
     if pool >= 0 {
-        if opcode == 0 -> f.buffers.push(FakeBuffer{id: fake_u32(body, 0), pool: pool})
+        if opcode == 0 { f.buffers.push(FakeBuffer{id: fake_u32(body, 0), pool: pool}) }
         return
     }
     if object == f.wm_base && opcode == 2 {
@@ -213,22 +213,22 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) {
         return
     }
     if object == f.xdg_surface {
-        if opcode == 1 -> f.toplevel = fake_u32(body, 0)
+        if opcode == 1 { f.toplevel = fake_u32(body, 0) }
         return
     }
     if f.chrome != 0 && object == f.chrome {
-        if opcode == 1 -> f.chrome_pending = fake_u32(body, 0)
+        if opcode == 1 { f.chrome_pending = fake_u32(body, 0) }
         if opcode == 6 && f.chrome_pending != 0 {
             previous: f.chrome_shown
             f.chrome_shown = f.chrome_pending
             f.chrome_pending = 0
-            if previous != 0 && previous != f.chrome_shown -> fake_event(^f, previous, 0, [U8]{})
+            if previous != 0 && previous != f.chrome_shown { fake_event(^f, previous, 0, [U8]{}) }
         }
         return
     }
     if object == f.surface {
-        if opcode == 1 -> f.attached = fake_u32(body, 0)
-        if opcode == 3 -> f.callbacks.push(fake_u32(body, 0))
+        if opcode == 1 { f.attached = fake_u32(body, 0) }
+        if opcode == 3 { f.callbacks.push(fake_u32(body, 0)) }
         if opcode == 6 {
             if !f.configured {
                 f.configured = true
@@ -252,11 +252,11 @@ fake_dispatch: fn(f: ^Fake) {
             f.inbox = [U8]{}
             return
         }
-        if f.inbox.len() - at < size -> break
+        if f.inbox.len() - at < size { break }
         fake_request(^f, object, word & 65535, f.inbox[(at + 8)..<(at + size)].copy())
         at += size
     }
-    if at > 0 -> f.inbox = f.inbox[at..<f.inbox.len()].copy()
+    if at > 0 { f.inbox = f.inbox[at..<f.inbox.len()].copy() }
 }
 
 fake_serve: fn(listener: net.UnixListener) -[Net, Time]> Fake {
@@ -292,14 +292,14 @@ fake_serve: fn(listener: net.UnixListener) -[Net, Time]> Fake {
             f.failures.push("wait failed: {err}")
             return f
         }
-        if !ready -> quiet += 1 else {
+        if !ready { quiet += 1 } else {
             quiet = 0
             message: net.unix_receive(^f.stream, 65536) !! {
-                if !f.closing -> f.failures.push("receive failed: {err}")
+                if !f.closing { f.failures.push("receive failed: {err}") }
                 return f
             }
-            if message.bytes.len() == 0 -> return f
-            loop b in message.bytes -> f.inbox.push(b)
+            if message.bytes.len() == 0 { return f }
+            loop b in message.bytes { f.inbox.push(b) }
             fake_dispatch(^f)
             fake_flush(^f)
         }
@@ -351,29 +351,29 @@ animate: fn(frame: ui.Frame, n: Int) {
         was: streak_x(lane, n - 1)
         now: streak_x(lane, n)
         frame.draw_rectangle(was, y - 1, length, 4, BACK)
-        frame.draw_rectangle(now, y, length, 2, if lane %% 3 == 0 -> RED else -> INK)
+        frame.draw_rectangle(now, y, length, 2, if lane %% 3 == 0 { RED } else { INK })
         frame.draw_rectangle(now + length - 24, y - 1, 24, 4, HEAD)
     }
     frame.draw_rectangle(64, 96, 360, 40, BACK)
     frame.draw_text("frame {n}", 64, 100, 24, INK)
     if n %% 30 == 0 {
-        frame.draw_rectangle(440, 100, 2, 28, if (n /% 30) %% 2 == 0 -> RED else -> BACK)
+        frame.draw_rectangle(440, 100, 2, 28, if (n /% 30) %% 2 == 0 { RED } else { BACK })
     }
     bar: n %% BARS
     height: 20 + (n * 37) %% 200
     x: 80 + bar * 38
     frame.draw_rectangle(x, 1120, 24, 240, PANEL)
-    frame.draw_rectangle(x, 1360 - height, 24, height, if height > 180 -> RED else -> SOFT)
+    frame.draw_rectangle(x, 1360 - height, 24, height, if height > 180 { RED } else { SOFT })
 }
 
 percentile: fn(samples: [Int], p: Int) -> Int {
     ^sorted: samples.copy()
     sorted.sort()
-    if sorted.len() == 0 -> return 0
+    if sorted.len() == 0 { return 0 }
     sorted[low(sorted.len() * p /% 100, sorted.len() - 1)]
 }
 
-low: fn(a: Int, b: Int) -> Int { if a < b -> a else -> b }
+low: fn(a: Int, b: Int) -> Int { if a < b { a } else { b } }
 
 client: fn() -[Env, IO, Net, Time]> {
     window: ui.open(width: 1160, height: 720, title: "Budget") !! {
@@ -394,16 +394,16 @@ client: fn() -[Env, IO, Net, Time]> {
         last = started.start_ns
         ^closed: false
         loop event in frame.events() {
-            if event == .Close -> closed = true
+            if event == .Close { closed = true }
         }
-        if closed -> break
+        if closed { break }
         if frame.width != width || frame.height != height {
             width = frame.width
             height = frame.height
             paint_static(frame)
         }
         animate(frame, n)
-        if n >= WARM_UP && draws.len() < MEASURED -> draws.push(time.elapsed(started).ns)
+        if n >= WARM_UP && draws.len() < MEASURED { draws.push(time.elapsed(started).ns) }
         n += 1
     }
     draw_p99: percentile(draws, 99)
@@ -429,5 +429,5 @@ run: fn() {
     server: task { fake_serve(listener) }
     client()
     f: server.join() !! panic("compositor task failed")
-    loop failure in f.failures -> print("FAIL {failure}")
+    loop failure in f.failures { print("FAIL {failure}") }
 }

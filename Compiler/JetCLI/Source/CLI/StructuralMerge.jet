@@ -97,11 +97,11 @@ jet_cli_struct_load: fn(path: String) -> JetCLIStructLoaded {
             real: cli_files.realpath(absolute) !! return JetCLIStructLoaded.Failed{output: jet_cli_struct_fail("could not resolve `{path}`: {jet_cli_io_error_text(err)}", "pass a readable Jet source file")}
             ^own: -1
             loop (row, doc_module) in result.doc_modules {
-                if doc_module.physical_path == real -> own = row
+                if doc_module.physical_path == real { own = row }
             }
             ^facts: [Int]{}
             loop (at, fact) in index.definition_facts {
-                if own < 0 || result.doc_modules[own].path != fact.module_path -> skip
+                if own < 0 || result.doc_modules[own].path != fact.module_path { skip }
                 if fact.span.start < 0 || fact.span.start > fact.span.end || fact.span.end > source.bytes().len() {
                     return JetCLIStructLoaded.Failed{output: jet_cli_struct_fail("semantic index returned an invalid source span", "run `jet check` and report this compiler bug")}
                 }
@@ -115,7 +115,7 @@ jet_cli_struct_load: fn(path: String) -> JetCLIStructLoaded {
             ^cursor: 0
             loop at in facts {
                 fact: index.definition_facts[at]
-                if fact.span.start < cursor -> skip
+                if fact.span.start < cursor { skip }
                 units.push(JetCLIStructUnit{fact: fact.copy(), source: semindex_doc_text(source.bytes(), fact.span.start, fact.span.end).trim(), leading: semindex_doc_text(source.bytes(), cursor, fact.span.start)})
                 cursor = fact.span.end
             }
@@ -128,7 +128,7 @@ jet_cli_struct_load: fn(path: String) -> JetCLIStructLoaded {
 jet_cli_struct_transition: fn(before: JetCLIStructDocument, after: JetCLIStructDocument) -> [JetCLISemOp] {
     ^output: [JetCLISemOp]{}
     ^combined: before.operations
-    loop operation in after.operations -> combined.push(operation.copy())
+    loop operation in after.operations { combined.push(operation.copy()) }
     loop operation in combined {
         if jet_cli_sem_op_transition(operation, [String]{before.path, after.path}, before.source_hash, after.source_hash) && !output.contains(operation) {
             output.push(operation)
@@ -142,7 +142,7 @@ jet_cli_struct_rename: fn(before: JetCLIStructUnit, after: JetCLIStructUnit, ope
         if operation.kind != "rename" || operation.from != Val(before.fact.name) || operation.to != Val(after.fact.name) {
             skip
         }
-        if operation.targets.len() == 0 -> return Val(operation)
+        if operation.targets.len() == 0 { return Val(operation) }
         loop target in operation.targets {
             if target.stable_id == before.fact.stable_id || target.before == before.fact.human_identity || target.before == before.fact.name {
                 return Val(operation)
@@ -157,18 +157,18 @@ jet_cli_struct_exact: fn(left: JetCLIStructUnit, right: JetCLIStructUnit) -> Boo
 }
 
 jet_cli_struct_match: fn(base: [JetCLIStructUnit], side: [JetCLIStructUnit], operations: [JetCLISemOp]) -> JetCLIStructMatches Never! {
-    ^result: (loop _ in base -> -1)
-    ^ambiguous: (loop _ in base -> [Int]{})
-    ^used: (loop _ in side -> false)
+    ^result: ([loop _ in base { -1 }])
+    ^ambiguous: ([loop _ in base { [Int]{} }])
+    ^used: ([loop _ in side { false }])
     // Reserve unique exact names before signature/ancestry alignment.
     loop (row, unit) in base {
         ^count: 0
         loop candidate in base {
-            if jet_cli_struct_exact(candidate, unit) -> count += 1
+            if jet_cli_struct_exact(candidate, unit) { count += 1 }
         }
         ^candidates: [Int]{}
         loop (index, candidate) in side {
-            if jet_cli_struct_exact(candidate, unit) -> candidates.push(index)
+            if jet_cli_struct_exact(candidate, unit) { candidates.push(index) }
         }
         if count == 1 && candidates.len() == 1 {
             result[row] = candidates[0]
@@ -176,19 +176,19 @@ jet_cli_struct_match: fn(base: [JetCLIStructUnit], side: [JetCLIStructUnit], ope
         }
     }
     loop (row, unit) in base {
-        if result[row] >= 0 -> skip
+        if result[row] >= 0 { skip }
         ^selected: [Int]{}
         loop stage in 0..<3 {
             loop (index, candidate) in side {
-                if used[index] -> skip
+                if used[index] { skip }
                 matches: if stage == {
                     0 -> jet_cli_struct_rename(unit, candidate, operations) != None
                     1 -> candidate.fact.signature_id == unit.fact.signature_id
                     else -> candidate.fact.stable_id == unit.fact.stable_id
                 }
-                if matches -> selected.push(index)
+                if matches { selected.push(index) }
             }
-            if selected.len() > 0 -> break
+            if selected.len() > 0 { break }
         }
         if {
             selected.len() == 1 -> {
@@ -202,16 +202,16 @@ jet_cli_struct_match: fn(base: [JetCLIStructUnit], side: [JetCLIStructUnit], ope
 }
 
 jet_cli_struct_change: fn(rank: Int, kind: String, before: JetCLIStructUnit, after: JetCLIStructUnit?, operation: JetCLISemOp?) -> JetCLIStructChange Never! {
-    ^stable: if after == .Val(unit) -> unit.fact.stable_id else -> before.fact.stable_id
-    if operation == .Val(op) && op.targets.len() > 0 -> stable = op.targets[0].stable_id
-    identity: if after == .Val(unit) -> Val(unit.fact.human_identity) else -> None
+    ^stable: if after == .Val(unit) { unit.fact.stable_id } else { before.fact.stable_id }
+    if operation == .Val(op) && op.targets.len() > 0 { stable = op.targets[0].stable_id }
+    identity: if after == .Val(unit) { Val(unit.fact.human_identity) } else { None }
     JetCLIStructChange{rank: rank, kind: kind, stable_id: stable, before: Val(before.fact.human_identity), after: identity, operation: operation}
 }
 
 jet_cli_struct_diff: fn(before: JetCLIStructDocument, after: JetCLIStructDocument) -> [JetCLIStructChange] {
     operations: jet_cli_struct_transition(before, after)
     matches: jet_cli_struct_match(before.units, after.units, operations)
-    ^used: (loop _ in after.units -> false)
+    ^used: ([loop _ in after.units { false }])
     ^changes: [JetCLIStructChange]{}
     loop (row, left) in before.units {
         right_row: matches.matched[row]
@@ -240,7 +240,7 @@ jet_cli_struct_diff: fn(before: JetCLIStructDocument, after: JetCLIStructDocumen
         }
     }
     loop (row, unit) in after.units {
-        if !used[row] -> changes.push(jet_cli_struct_change(0, "added", unit, Val(unit), None))
+        if !used[row] { changes.push(jet_cli_struct_change(0, "added", unit, Val(unit), None)) }
     }
     changes.sort_by(fn(left: JetCLIStructChange, right: JetCLIStructChange) { (left.stable_id <=> right.stable_id).then(left.rank <=> right.rank) })
     changes
@@ -253,13 +253,13 @@ jet_cli_struct_conflict: fn(kind: String, base: JetCLIStructUnit, ours: JetCLISt
 jet_cli_struct_merge_text: fn(kind: String, stable: String, identity: String, base: String, ours: String, theirs: String, conflicts: ^[JetCLIStructConflict]) -> String Never! {
     // copy: `ours` stays with the caller (`ours` is a read parameter: no move out of it, E0201) and
     // the new value owns its own.
-    if ours == theirs -> return ours.copy()
+    if ours == theirs { return ours.copy() }
     // copy: `theirs` stays with the caller (`theirs` is a read parameter: no move out of it, E0201)
     // and the new value owns its own.
-    if ours == base -> return theirs.copy()
+    if ours == base { return theirs.copy() }
     // copy: `ours` stays with the caller (`ours` is a read parameter: no move out of it, E0201) and
     // the new value owns its own.
-    if theirs == base -> return ours.copy()
+    if theirs == base { return ours.copy() }
     conflicts.push(JetCLIStructConflict{kind: kind, stable_id: stable, identity: identity, ours: "sha256:{sha256_hex(ours)}", theirs: "sha256:{sha256_hex(theirs)}"})
     // copy: `base` stays with the caller (`base` is a read parameter: no move out of it, E0201) and
     // the returned value owns its own.
@@ -267,18 +267,18 @@ jet_cli_struct_merge_text: fn(kind: String, stable: String, identity: String, ba
 }
 
 jet_cli_struct_ambiguous: fn(base: JetCLIStructUnit, side: String, rows: [Int], units: [JetCLIStructUnit]) -> JetCLIStructConflict Never! {
-    identities: loop row in rows -> units[row].fact.human_identity
+    identities: [loop row in rows { units[row].fact.human_identity }]
     text: "ambiguous:{identities.join(",")}"
-    JetCLIStructConflict{kind: "ambiguous_identity", stable_id: base.fact.stable_id, identity: base.fact.human_identity, ours: if side == "ours" -> text else -> base.fact.content_id, theirs: if side == "theirs" -> text else -> base.fact.content_id}
+    JetCLIStructConflict{kind: "ambiguous_identity", stable_id: base.fact.stable_id, identity: base.fact.human_identity, ours: if side == "ours" { text } else { base.fact.content_id }, theirs: if side == "theirs" { text } else { base.fact.content_id }}
 }
 
 jet_cli_struct_ident_scalar: fn(bytes: [U8], offset: Int, previous: Bool) -> Bool Never! {
-    ^start: if previous -> offset - 1 else -> offset
+    ^start: if previous { offset - 1 } else { offset }
     if previous {
-        loop start > 0 && (Int{bytes[start]}) >= 128 && (Int{bytes[start]}) <= 191 -> start -= 1
+        loop start > 0 && (Int{bytes[start]}) >= 128 && (Int{bytes[start]}) <= 191 { start -= 1 }
     }
     ^end: start + 1
-    loop end < bytes.len() && (Int{bytes[end]}) >= 128 && (Int{bytes[end]}) <= 191 -> end += 1
+    loop end < bytes.len() && (Int{bytes[end]}) >= 128 && (Int{bytes[end]}) <= 191 { end += 1 }
     scalar: semindex_doc_text(bytes, start, end)
     scalar == "_" || cli_struct_text.is_alphabetic(scalar) || cli_struct_text.is_numeric(scalar)
 }
@@ -288,10 +288,10 @@ jet_cli_struct_rename_source: fn(source: String, from: String, to: String) -> St
     width: from.bytes().len()
     loop start in 0..<bytes.len() {
         end: start + width
-        if end > bytes.len() -> break
-        if semindex_doc_text(bytes, start, end) != from -> skip
-        if start > 0 && jet_cli_struct_ident_scalar(bytes, start, true) -> skip
-        if end < bytes.len() && jet_cli_struct_ident_scalar(bytes, end, false) -> skip
+        if end > bytes.len() { break }
+        if semindex_doc_text(bytes, start, end) != from { skip }
+        if start > 0 && jet_cli_struct_ident_scalar(bytes, start, true) { skip }
+        if end < bytes.len() && jet_cli_struct_ident_scalar(bytes, end, false) { skip }
         return Val("{semindex_doc_text(bytes, 0, start)}{to}{semindex_doc_text(bytes, end, bytes.len())}")
     }
     None
@@ -301,9 +301,9 @@ jet_cli_struct_merge_rename: fn(base: JetCLIStructUnit, ours: JetCLIStructUnit, 
     ours_rename: jet_cli_struct_rename(base, ours, ours_ops)
     theirs_rename: jet_cli_struct_rename(base, theirs, theirs_ops)
     ^to: String?{None}
-    if ours_rename == .Val(operation) -> to = operation.to
+    if ours_rename == .Val(operation) { to = operation.to }
     if theirs_rename == .Val(operation) {
-        if ours_rename != None && to != operation.to -> return None
+        if ours_rename != None && to != operation.to { return None }
         to = operation.to
     }
     destination: to ?? return None
@@ -315,9 +315,9 @@ jet_cli_struct_merge_rename: fn(base: JetCLIStructUnit, ours: JetCLIStructUnit, 
     if theirs_rename != None && ours_rename == .None {
         other = jet_cli_struct_rename_source(ours.source, base.fact.name, destination) ?? return None
     }
-    if ours.source == theirs.source -> return Val(ours.source)
-    if ours.source == renamed_base -> return Val(other)
-    if theirs.source == renamed_base -> return Val(ours.source)
+    if ours.source == theirs.source { return Val(ours.source) }
+    if ours.source == renamed_base { return Val(other) }
+    if theirs.source == renamed_base { return Val(ours.source) }
     None
 }
 
@@ -326,28 +326,28 @@ jet_cli_struct_merge_units: fn(base: JetCLIStructDocument, ours: JetCLIStructDoc
     theirs_ops: jet_cli_struct_transition(base, theirs)
     ours_matches: jet_cli_struct_match(base.units, ours.units, ours_ops)
     theirs_matches: jet_cli_struct_match(base.units, theirs.units, theirs_ops)
-    ^ours_used: (loop _ in ours.units -> false)
-    ^theirs_used: (loop _ in theirs.units -> false)
+    ^ours_used: ([loop _ in ours.units { false }])
+    ^theirs_used: ([loop _ in theirs.units { false }])
     ^text: ""
     ^conflicts: [JetCLIStructConflict]{}
     loop (row, original) in base.units {
         if ours_matches.ambiguous[row].len() > 0 {
-            loop index in ours_matches.ambiguous[row] -> ours_used[index] = true
+            loop index in ours_matches.ambiguous[row] { ours_used[index] = true }
             conflicts.push(jet_cli_struct_ambiguous(original, "ours", ours_matches.ambiguous[row], ours.units))
             skip
         }
         if theirs_matches.ambiguous[row].len() > 0 {
-            loop index in theirs_matches.ambiguous[row] -> theirs_used[index] = true
+            loop index in theirs_matches.ambiguous[row] { theirs_used[index] = true }
             conflicts.push(jet_cli_struct_ambiguous(original, "theirs", theirs_matches.ambiguous[row], theirs.units))
             skip
         }
         oi: ours_matches.matched[row]
         ti: theirs_matches.matched[row]
-        if oi >= 0 -> ours_used[oi] = true
-        if ti >= 0 -> theirs_used[ti] = true
-        if oi < 0 && ti < 0 -> skip
+        if oi >= 0 { ours_used[oi] = true }
+        if ti >= 0 { theirs_used[ti] = true }
+        if oi < 0 && ti < 0 { skip }
         if oi < 0 || ti < 0 {
-            surviving: if oi >= 0 -> ours.units[oi] else -> theirs.units[ti]
+            surviving: if oi >= 0 { ours.units[oi] } else { theirs.units[ti] }
             if surviving.fact.content_id != original.fact.content_id {
                 conflicts.push(jet_cli_struct_conflict("delete_edit", original, surviving, surviving))
             }
@@ -363,13 +363,13 @@ jet_cli_struct_merge_units: fn(base: JetCLIStructDocument, ours: JetCLIStructDoc
             t.fact.content_id == original.fact.content_id -> { chosen = Val(o.source) }
             else -> { chosen = jet_cli_struct_merge_rename(original, o, t, ours_ops, theirs_ops) }
         }
-        if chosen == .Val(source) -> text = "{text}{leading}{source}" else {
+        if chosen == .Val(source) { text = "{text}{leading}{source}" } else {
             conflicts.push(jet_cli_struct_conflict("overlapping_edit", original, o, t))
         }
     }
-    ^theirs_paired: (loop _ in theirs.units -> false)
+    ^theirs_paired: ([loop _ in theirs.units { false }])
     loop (row, o) in ours.units {
-        if ours_used[row] -> skip
+        if ours_used[row] { skip }
         ^candidates: [Int]{}
         loop (index, t) in theirs.units {
             if !theirs_used[index] && !theirs_paired[index] && jet_cli_struct_exact(o, t) {
@@ -398,7 +398,7 @@ jet_cli_struct_merge_units: fn(base: JetCLIStructDocument, ours: JetCLIStructDoc
         }
     }
     loop (row, t) in theirs.units {
-        if !theirs_used[row] && !theirs_paired[row] -> text = "{text}{t.leading}{t.source}"
+        if !theirs_used[row] && !theirs_paired[row] { text = "{text}{t.leading}{t.source}" }
     }
     suffix: jet_cli_struct_merge_text("file_scope_edit", "file:suffix", "file suffix", base.suffix, ours.suffix, theirs.suffix, ^conflicts)
     JetCLIStructMerged{source: "{text}{suffix}", conflicts: conflicts}
@@ -408,7 +408,7 @@ jet_cli_struct_conflicts: fn(conflicts: [JetCLIStructConflict], json: Bool) -> J
     ^stderr: ""
     if {
         json -> {
-            rows: loop conflict in conflicts -> jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("kind", jet_cli_status_text(conflict.kind)), jet_cli_status_field("stable_id", jet_cli_status_text(conflict.stable_id)), jet_cli_status_field("human_identity", jet_cli_status_text(conflict.identity)), jet_cli_status_field("ours", jet_cli_status_text(conflict.ours)), jet_cli_status_field("theirs", jet_cli_status_text(conflict.theirs))})
+            rows: [loop conflict in conflicts { jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("kind", jet_cli_status_text(conflict.kind)), jet_cli_status_field("stable_id", jet_cli_status_text(conflict.stable_id)), jet_cli_status_field("human_identity", jet_cli_status_text(conflict.identity)), jet_cli_status_field("ours", jet_cli_status_text(conflict.ours)), jet_cli_status_field("theirs", jet_cli_status_text(conflict.theirs))}) }]
             stderr = "{jet_cli_status_render("merge.structural", false, [JetCLIStatusField]{jet_cli_status_field("structural_merge", jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("conflicts", jet_cli_status_array(rows))}))})}\n"
         }
         else -> {
@@ -428,7 +428,7 @@ jet_cli_struct_install: fn(argv: [String]) -> JetDriverVerbOutput {
         return jet_cli_struct_fail("`{repo}` is not a Git worktree", "run inside a Git repository or pass --repo <path>")
     }
     raw: receipt.output.trim()
-    config: jet_cli_report_path(jet_cli_report_cwd(), if raw.starts_with("/") -> raw else -> "{repo}/{raw}")
+    config: jet_cli_report_path(jet_cli_report_cwd(), if raw.starts_with("/") { raw } else { "{repo}/{raw}" })
     if !cli_files.is_file(config) {
         return jet_cli_struct_fail("`{repo}` has no Git config", "repair the Git worktree metadata")
     }
@@ -456,10 +456,10 @@ jet_cli_struct_install: fn(argv: [String]) -> JetDriverVerbOutput {
     line: "*.jet merge=jetstruct"
     ^found: false
     loop existing in attrs.lines() {
-        if existing.trim() == line -> found = true
+        if existing.trim() == line { found = true }
     }
     if !found {
-        if attrs != "" && !attrs.ends_with("\n") -> attrs = "{attrs}\n"
+        if attrs != "" && !attrs.ends_with("\n") { attrs = "{attrs}\n" }
         cli_files.write(path, "{attrs}{line}\n") !! return jet_cli_struct_fail("could not write `{path}`: {jet_cli_io_error_text(err)}", "fix repository permissions")
     }
     JetDriverVerbOutput{stdout: "Installed structural merge driver in {repo}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
@@ -475,7 +475,7 @@ jet_cli_structural: fn(argv: [String], command: String, json: Bool) -> JetDriver
         return jet_cli_struct_install(argv)
     }
     if !argv.contains("--structural") {
-        return jet_cli_struct_fail("`jet {command}` currently requires `--structural`", if command == "diff" -> "jet diff --structural before.jet after.jet" else -> "jet merge --structural base.jet ours.jet theirs.jet --out merged.jet")
+        return jet_cli_struct_fail("`jet {command}` currently requires `--structural`", if command == "diff" { "jet diff --structural before.jet after.jet" } else { "jet merge --structural base.jet ours.jet theirs.jet --out merged.jet" })
     }
     ^paths: [String]{}
     ^skip_value: false
@@ -488,7 +488,7 @@ jet_cli_structural: fn(argv: [String], command: String, json: Bool) -> JetDriver
             skip_value = true
             skip
         }
-        if !argument.starts_with("-") && argument != "install-driver" -> paths.push(argument)
+        if !argument.starts_with("-") && argument != "install-driver" { paths.push(argument) }
     }
     if command == "diff" && paths.len() != 2 {
         return jet_cli_struct_fail("`jet diff --structural` needs two checked Jet files", "jet diff --structural before.jet after.jet")
@@ -512,23 +512,23 @@ jet_cli_structural: fn(argv: [String], command: String, json: Bool) -> JetDriver
             json -> {
                 ^rows: [JetCLIStatusValue]{}
                 loop change in changes {
-                    operation: if change.operation == .Val(op) -> jet_cli_sem_op_value(op) else -> JetCLIStatusValue.Null
+                    operation: if change.operation == .Val(op) { jet_cli_sem_op_value(op) } else { JetCLIStatusValue.Null }
                     rows.push(jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("kind", jet_cli_status_text(change.kind)), jet_cli_status_field("stable_id", jet_cli_status_text(change.stable_id)), jet_cli_status_field("before", jet_cli_status_optional_text(change.before)), jet_cli_status_field("after", jet_cli_status_optional_text(change.after)), jet_cli_status_field("semantic_op", operation)}))
                 }
                 stdout = "{jet_cli_status_render("diff.structural", true, [JetCLIStatusField]{jet_cli_status_field("structural_diff", jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("changes", jet_cli_status_array(rows)), jet_cli_status_field("failures", jet_cli_failure_value(failures))}))})}\n"
             }
             else -> {
-                if changes.len() == 0 -> stdout = "No structural changes\n"
+                if changes.len() == 0 { stdout = "No structural changes\n" }
                 loop change in changes {
                     stdout = "{stdout}{change.kind}: {change.after ?? (change.before ?? "definition")} [{change.stable_id}]\n"
                 }
-                loop line in jet_cli_failure_lines(failures, "") -> stdout = "{stdout}{line}\n"
+                loop line in jet_cli_failure_lines(failures, "") { stdout = "{stdout}{line}\n" }
             }
         }
         return JetDriverVerbOutput{stdout: stdout, stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     }
     merged: jet_cli_struct_merge_units(documents[0], documents[1], documents[2])
-    if merged.conflicts.len() > 0 -> return jet_cli_struct_conflicts(merged.conflicts, json)
+    if merged.conflicts.len() > 0 { return jet_cli_struct_conflicts(merged.conflicts, json) }
     formatted: jet_format_source(merged.source, false)
     if !formatted.ok {
         return jet_cli_struct_fail("structural merge produced source that does not parse", "resolve edits manually; no output was written")
@@ -541,10 +541,10 @@ jet_cli_structural: fn(argv: [String], command: String, json: Bool) -> JetDriver
             if jet_cli_errors(result.diagnostics).len() > 0 {
                 return jet_cli_struct_index_error("merged output did not pass parser and sema", result.diagnostics)
             }
-            if result.internal_problem == .Val(problem) -> return jet_cli_ice(problem)
+            if result.internal_problem == .Val(problem) { return jet_cli_ice(problem) }
         }
     }
     cli_files.write(output, formatted.text) !! return jet_cli_struct_fail("could not write `{output}`: {jet_cli_io_error_text(err)}", "choose a writable --out path")
-    stdout: if json -> "{jet_cli_status_render("merge.structural", true, [JetCLIStatusField]{jet_cli_status_field("structural_merge", jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("output", jet_cli_status_text(output))}))})}\n" else -> "Merged: {output}\n"
+    stdout: if json { "{jet_cli_status_render("merge.structural", true, [JetCLIStatusField]{jet_cli_status_field("structural_merge", jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("output", jet_cli_status_text(output))}))})}\n" } else { "Merged: {output}\n" }
     JetDriverVerbOutput{stdout: stdout, stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }

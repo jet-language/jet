@@ -130,7 +130,7 @@ scheduler_attention_set: fn(control: I64, bits: I64, on: Bool) {
     }
     loop {
         old: sync_load(address)
-        new: if on -> old | bits else -> old & (bits ~ I64{-1})
+        new: if on { old | bits } else { old & (bits ~ I64{-1}) }
         if (old == new) || (sync_cas(address, old, new) == old) {
             return
         }
@@ -276,7 +276,7 @@ scheduler_control_new: fn() -> I64 {
 // SITE_BEGIN returns 1 only when it began a capture. The others return 1.
 #Export(c) jet_rt_trap_root: fn(op: I64, a: I64, b: I64, c: I64) -> I64 {
     if (op == TRAP_ROOT_PREPARE) {
-        if !scheduler_stop_fatal() -> scheduler_root_capture_begin()
+        if !scheduler_stop_fatal() { scheduler_root_capture_begin() }
     } else if (op == TRAP_ROOT_EXIT) {
         text: scheduler_root_capture_take(scheduler_control_current())
         if (text == I64{0}) { return I64{0} }
@@ -379,7 +379,7 @@ scheduler_report_base: fn() -> I64 {
         base = os_tls_base_probe_i64()
     }
     if (base < I64{0}) { trap_gs_failure() }
-    if (base == thread_detached_base()) -> I64{0} else -> base
+    if (base == thread_detached_base()) { I64{0} } else { base }
 }
 
 scheduler_report_control_current: fn() -> I64 {
@@ -394,7 +394,7 @@ scheduler_report_domain: fn() -> I64 {
 }
 
 scheduler_control_status: fn(control: I64) -> I64 {
-    if (control == I64{0}) -> I64{0} else -> sync_load(wrapping(control + I64{32}))
+    if (control == I64{0}) { I64{0} } else { sync_load(wrapping(control + I64{32})) }
 }
 
 // Caller owns 32B and keeps the borrowed controls alive for the entire scope.
@@ -407,7 +407,7 @@ scheduler_control_enter: fn(control: I64, save: I64) {
     sync_store(wrapping(save + I64{16}), sync_load(wrapping(base + I64{32})))
     sync_store(wrapping(save + I64{24}), sync_load(wrapping(base + I64{64})))
     sync_store(wrapping(base + I64{16}), control)
-    if parent != control -> sync_store(wrapping(base + I64{24}), I64{0})
+    if parent != control { sync_store(wrapping(base + I64{24}), I64{0}) }
     sync_store(wrapping(base + I64{32}), sync_load(wrapping(base + I64{32})) + I64{1})
 }
 
@@ -426,7 +426,7 @@ scheduler_control_leave: fn(save: I64) {
     parent_flags: scheduler_scope_flags(parent)
     inherited: (parent_flags & SCHEDULER_SCOPE_INHERITED_STOP) != I64{0} || ((parent_flags & SCHEDULER_SCOPE_CLEANUP) != I64{0} && scheduler_scope_delivered_kind(parent_flags) != I64{0})
     control: scheduler_control_new()
-    sync_store(wrapping(control + I64{104}), SCHEDULER_SCOPE_ROOT | (if inherited -> SCHEDULER_SCOPE_INHERITED_STOP else -> I64{0}))
+    sync_store(wrapping(control + I64{104}), SCHEDULER_SCOPE_ROOT | (if inherited { SCHEDULER_SCOPE_INHERITED_STOP } else { I64{0} }))
     // jet_scheduler_with_root_control: an entry with no current control runs
     // under the process root task control.
     if (parent == I64{0}) { scheduler_process_root_install(control) }
@@ -463,7 +463,7 @@ scheduler_process_root_release: fn(control: I64) {
         #Unsafe("written under the scheduler root mutex") { scheduler_process_root = I64{0} }
     }
     sync_thread_unlock(scheduler_root)
-    if owned -> scheduler_control_drop(control)
+    if owned { scheduler_control_drop(control) }
 }
 
 // Returns a retained reference the caller drops.
@@ -499,7 +499,7 @@ scheduler_root_cancel_observed: fn() -> Bool {
 // Only scheduler_text_new's owned, eight-aligned 24B E4 header is tagged.
 // Bit0 records an actual requested code independently of opaque scope flags.
 scheduler_root_capture_pointer: fn(control: I64) -> I64 {
-    if (control == I64{0}) -> I64{0} else -> sync_load(wrapping(control + I64{120})) & I64{-2}
+    if (control == I64{0}) { I64{0} } else { sync_load(wrapping(control + I64{120})) & I64{-2} }
 }
 
 scheduler_root_capture_begin: fn() {
@@ -580,7 +580,7 @@ scheduler_root_publish_owned: fn(text: I64, code: I64) -> Bool {
     ^code: EXIT_RUNTIME_PANIC
     if {
         (kind == I64{3} || kind == I64{4}) -> {
-            status: if (kind == I64{3}) -> I64{2} else -> I64{3}
+            status: if (kind == I64{3}) { I64{2} } else { I64{3} }
             if (sync_load(wrapping(record + I64{8})) != status) {
                 jet_rt_unreachable(I64{0}, I64{0})
             }
@@ -641,7 +641,7 @@ scheduler_stop_new: fn(kind: I64, message: I64) -> I64 {
 scheduler_root_stop_code: fn(control: I64, record: I64) -> I64 {
     kind: sync_load(record)
     if (kind == I64{3} || kind == I64{4}) {
-        status: if (kind == I64{3}) -> I64{2} else -> I64{3}
+        status: if (kind == I64{3}) { I64{2} } else { I64{3} }
         return I64{80} + status
     }
     if (kind == I64{5}) { return sync_load(wrapping(control + I64{112})) }
@@ -663,7 +663,7 @@ scheduler_control_publish: fn(control: I64, record: I64) -> Bool {
         main_stopped_install(rt_main_stopped_address())
     }
     // Read before the root can take the record (main_root_stop).
-    ending: if (control == main_root_control) -> scheduler_root_stop_code(control, record) else -> I64{0}
+    ending: if (control == main_root_control) { scheduler_root_stop_code(control, record) } else { I64{0} }
     sync_mutex_lock(wrapping(control + I64{72}))
     old: sync_load(wrapping(control + I64{32}))
     // A task panic replaces an undelivered cancellation/deadline/budget.
@@ -677,7 +677,7 @@ scheduler_control_publish: fn(control: I64, record: I64) -> Bool {
         if (control != scheduler_control_current()) { scheduler_checks_arm() }
     }
     sync_mutex_unlock(wrapping(control + I64{72}))
-    if accepted -> scheduler_stop_drop(previous) else -> scheduler_stop_drop(record)
+    if accepted { scheduler_stop_drop(previous) } else { scheduler_stop_drop(record) }
     // jet_rt_main's root takes every stop it accepts and ends the process,
     // so the frames unwinding to it leave their heap to the kernel (#5478),
     // and a debugger pauses before they unwind (main_root_stop).
@@ -695,7 +695,7 @@ scheduler_native_publish: fn(record: I64) -> Bool {
 scheduler_shielded: fn() -> Bool { sync_load(wrapping(thread_base() + I64{24})) > I64{0} }
 
 scheduler_scope_flags: fn(control: I64) -> I64 {
-    if (control == I64{0}) -> I64{0} else -> sync_load(wrapping(control + I64{104}))
+    if (control == I64{0}) { I64{0} } else { sync_load(wrapping(control + I64{104})) }
 }
 
 scheduler_scope_delivered_kind: fn(flags: I64) -> I64 {
@@ -757,14 +757,14 @@ scheduler_scope_delivered_kind: fn(flags: I64) -> I64 {
 scheduler_cleanup_mask: fn(status: I64) -> I64 {
     flags: scheduler_scope_flags(scheduler_control_current())
     delivered: scheduler_scope_delivered_kind(flags)
-    if ((flags & SCHEDULER_SCOPE_CLEANUP) != I64{0} && delivered >= I64{1} && delivered <= I64{5} && status == delivered) -> I64{0} else -> status
+    if ((flags & SCHEDULER_SCOPE_CLEANUP) != I64{0} && delivered >= I64{1} && delivered <= I64{5} && status == delivered) { I64{0} } else { status }
 }
 
 // Shield defers cancellation/deadline/interrupt-class stops, never a panic
 // or runtime fault: those unwind through the shield.
 scheduler_delivered_status_unmasked: fn() -> I64 {
     status: scheduler_control_status(scheduler_control_current())
-    if scheduler_shielded() && !(status >= I64{3} && status <= I64{5}) -> I64{0} else -> status
+    if scheduler_shielded() && !(status >= I64{3} && status <= I64{5}) { I64{0} } else { status }
 }
 
 scheduler_delivered_status: fn() -> I64 {
@@ -776,7 +776,7 @@ scheduler_delivered_status: fn() -> I64 {
 }
 
 #Export(c) jet_scheduler_native_poll: fn() -> I64 {
-    if scheduler_shielded() -> return scheduler_delivered_status()
+    if scheduler_shielded() { return scheduler_delivered_status() }
     control: scheduler_control_current()
     if (control == I64{0}) { return I64{0} }
     if (sync_swap(wrapping(control + I64{48}), I64{0}) != I64{0}) {
@@ -855,7 +855,7 @@ scheduler_hook_checks_arm: fn(before: I64) {
     }
     address: wrapping(thread_base() + I64{24})
     depth: sync_load(address)
-    sync_store(address, if (depth > I64{0}) -> depth - I64{1} else -> I64{0})
+    sync_store(address, if (depth > I64{0}) { depth - I64{1} } else { I64{0} })
     if (sync_load(address) != I64{0}) {
         return
     }
@@ -879,7 +879,7 @@ scheduler_shield_leave_finished: fn() {
     }
     address: wrapping(thread_base() + I64{24})
     depth: sync_load(address)
-    sync_store(address, if (depth > I64{0}) -> depth - I64{1} else -> I64{0})
+    sync_store(address, if (depth > I64{0}) { depth - I64{1} } else { I64{0} })
 }
 
 #Export(c) jet_rt_session_shield_enter: fn() { jet_scheduler_shield_enter() }
@@ -1086,7 +1086,7 @@ scheduler_park_while_paused: fn(control: I64) -> Bool {
 scheduler_wait_while_paused: fn() -> I64 {
     control: scheduler_control_current()
     if (control == I64{0}) { return I64{0} }
-    if !scheduler_park_while_paused(control) -> return jet_scheduler_native_status()
+    if !scheduler_park_while_paused(control) { return jet_scheduler_native_status() }
     jet_scheduler_native_propagate()
 }
 
@@ -1103,7 +1103,7 @@ rt_scheduler_pause_park_address: fn() -> I64 {
 
 // The rail's entry: 1 while scheduler_park_while_paused answers true.
 #Export(c) jet_rt_scheduler_pause_park: fn(control: I64) -> I64 {
-    if scheduler_park_while_paused(control) -> I64{1} else -> I64{0}
+    if scheduler_park_while_paused(control) { I64{1} } else { I64{0} }
 }
 
 // A control's attention (scheduler_attention_set) is taken at every stop
@@ -1165,12 +1165,12 @@ scheduler_check_loop_deadline: fn(control: I64) {
 
 scheduler_wait_point_cancel_check: fn() -> I64 {
     ^_: scheduler_wait_while_paused()
-    if scheduler_task_canceled() && !scheduler_shielded() -> scheduler_deliver_cancel()
+    if scheduler_task_canceled() && !scheduler_shielded() { scheduler_deliver_cancel() }
     jet_scheduler_native_propagate()
 }
 
 scheduler_observe_update: fn(state: I64, wait: I64) {
-    jet_rt_observe_task_wait(state, wait, if jet_ctx_deadline_present() -> I64{1} else -> I64{0}, jet_deadline_remaining_ms())
+    jet_rt_observe_task_wait(state, wait, if jet_ctx_deadline_present() { I64{1} } else { I64{0} }, jet_deadline_remaining_ms())
 }
 
 // True while the current thread's waits run on a World's virtual clock
@@ -1192,7 +1192,7 @@ scheduler_yield: fn(wait_kind: I64, slot: I64, timeout_ns: I64) -> I64 {
 // 0 for none).
 scheduler_yield_policy: fn(wait_kind: I64, slot: I64, timeout_ns: I64, deadline: Bool, object: I64) -> I64 {
     // A canceled root wait point returns its fallback without parking.
-    if scheduler_root_cancel_observed() -> return I64{0}
+    if scheduler_root_cancel_observed() { return I64{0} }
     world: world_current()
     if (world != I64{0} && scheduler_control_current() != I64{0}) { world_begin_wait(world, slot) }
     control: scheduler_control_current()
@@ -1210,7 +1210,7 @@ scheduler_yield_policy: fn(wait_kind: I64, slot: I64, timeout_ns: I64, deadline:
         }
         if (jet_scheduler_native_propagate() != I64{0}) { return jet_scheduler_native_status() }
     }
-    waiter: if !shielded -> scheduler_cancel_waiter_register(control, slot) else -> I64{0}
+    waiter: if !shielded { scheduler_cancel_waiter_register(control, slot) } else { I64{0} }
     ^wait: timeout_ns
     virtual_wait: scheduler_virtual_wait()
     if virtual_wait {
@@ -1230,9 +1230,9 @@ scheduler_yield_policy: fn(wait_kind: I64, slot: I64, timeout_ns: I64, deadline:
     // An unbounded wait that noted what it waits on may close a wait cycle.
     armed: wait < I64{0} && !shielded && !virtual_wait && wait_cycle_arm(control, slot)
     recorded: control != I64{0} && timeout_ns != I64{0} && perf_samples_fd >= I64{0}
-    began: if recorded -> time_host_monotonic_i64() else -> I64{0}
+    began: if recorded { time_host_monotonic_i64() } else { I64{0} }
     sync_park(slot, wait)
-    if recorded -> perf_samples_wait(slot, wait_kind, object, began)
+    if recorded { perf_samples_wait(slot, wait_kind, object, began) }
     sync_store(wrapping(thread_base() + I64{72}), I64{0})
     scheduler_cancel_waiter_remove(control, waiter)
     if armed {
@@ -1426,7 +1426,7 @@ scheduler_parse_threads: fn(text: I64, out: I64) -> Bool {
     data_value: sync_load(text)
     ^at: I64{0}
     if (trap_byte(data_value) == I64{43}) { at = I64{1} }
-    if at == length -> return false
+    if at == length { return false }
     ^number: I64{0}
     loop at < length {
         byte: trap_byte(wrapping(data_value + at))
@@ -1438,7 +1438,7 @@ scheduler_parse_threads: fn(text: I64, out: I64) -> Bool {
         number = wrapping(wrapping(number * I64{10}) + digit)
         at += I64{1}
     }
-    sync_store(out, if (number == I64{0}) -> I64{1} else -> number)
+    sync_store(out, if (number == I64{0}) { I64{1} } else { number })
     true
 }
 
@@ -1449,8 +1449,8 @@ scheduler_worker_count: fn() -> I64 {
     out: wrapping(thread_base() + I64{248})
     parsed: scheduler_parse_threads(value, out)
     jet_rt_string_drop(value)
-    if parsed -> return sync_load(out)
-    if comptime_serving() -> I64{4} else -> scheduler_available_parallelism(I64{4})
+    if parsed { return sync_load(out) }
+    if comptime_serving() { I64{4} } else { scheduler_available_parallelism(I64{4}) }
 }
 
 // The pool's environment override stays in worker_count. Pool (fallback 4),
@@ -1616,7 +1616,7 @@ scheduler_submit: fn(task: I64) {
         return
     }
     sync_thread_lock(root)
-    if !ringed -> jet_rt_scheduler_queue_push(task)
+    if !ringed { jet_rt_scheduler_queue_push(task) }
     taker: scheduler_work_taker(root)
     sync_thread_unlock(root)
     scheduler_take(root, taker)
@@ -1632,7 +1632,7 @@ scheduler_work_taker: fn(root: I64) -> I64 {
     woke: scheduler_wake_work(root)
     if (woke > I64{0}) { return woke }
     if (woke < I64{0}) { return I64{0} }
-    if !scheduler_carrier_room(root) -> return scheduler_monitor_arm(root)
+    if !scheduler_carrier_room(root) { return scheduler_monitor_arm(root) }
     sync_store(wrapping(root + I64{152}), wrapping(sync_load(wrapping(root + I64{152})) + I64{1}))
     I64{-2}
 }
@@ -1830,7 +1830,7 @@ scheduler_thread_blocked: fn(tid: I64, buffer: I64) -> Bool {
     // The state follows the name's last `)` and a space: the name may hold
     // any byte, the fields after it only numbers.
     ^paren: wrapping(got - I64{1})
-    loop paren >= (I64{0}) && rt_text_byte(wrapping(buffer + paren)) != (I64{41}) -> paren -= I64{1}
+    loop paren >= (I64{0}) && rt_text_byte(wrapping(buffer + paren)) != (I64{41}) { paren -= I64{1} }
     if (paren < I64{0} || wrapping(paren + I64{2}) >= got) { return false }
     if (rt_text_byte(wrapping(buffer + paren + I64{2})) != I64{83}) { return false }
     wchan: scheduler_task_file(tid, rt_static_text("wchan"), buffer)
@@ -1902,15 +1902,15 @@ scheduler_monitor_starts: fn(root: I64) -> I64 {
     room: wrapping(pool + sync_load(wrapping(root + I64{208})) - started)
     if (pool <= I64{0} || room <= I64{0}) { return I64{0} }
     spare: sync_load(wrapping(root + I64{120})) - sync_load(wrapping(root + I64{160}))
-    limit: room + (if (spare > I64{0}) -> spare else -> I64{0})
+    limit: room + (if (spare > I64{0}) { spare } else { I64{0} })
     tasks_value: sync_load(wrapping(root + I64{256}))
-    ^queued: if (tasks_value < limit) -> tasks_value else -> limit
+    ^queued: if (tasks_value < limit) { tasks_value } else { limit }
     ^fiber: sync_load(wrapping(root + I64{168}))
     loop fiber != (I64{0}) && queued < limit {
         queued += I64{1}
         fiber = sync_load(wrapping(fiber + I64{48}))
     }
-    starts: queued - (if (spare > I64{0}) -> spare else -> I64{0})
+    starts: queued - (if (spare > I64{0}) { spare } else { I64{0} })
     if (starts <= I64{0}) { return I64{0} }
     sync_store(wrapping(root + I64{152}), wrapping(started + starts))
     starts
@@ -1949,7 +1949,7 @@ scheduler_monitor_starts: fn(root: I64) -> I64 {
         sync_store(armed, I64{1})
         waits: scheduler_work_waits(root)
         sync_store(wrapping(root + I64{208}), scheduler_monitor_scan(root, buffer, waits))
-        if !waits -> scheduler_checks_settle(root)
+        if !waits { scheduler_checks_settle(root) }
         starts: scheduler_monitor_starts(root)
         // The wakes go out under the lock: they are few, and the monitor
         // has no room to keep the records claimed.
@@ -2134,7 +2134,7 @@ scheduler_ring_steal: fn(root: I64, record: I64) -> I64 {
     if (list == I64{0}) { return I64{0} }
     length: sync_load(list)
     data_value: sync_load(wrapping(list + I64{16}))
-    start: if (length == I64{0}) -> I64{0} else -> (sync_load(wrapping(record + I64{40})) & I64{1048575}) % length
+    start: if (length == I64{0}) { I64{0} } else { (sync_load(wrapping(record + I64{40})) & I64{1048575}) % length }
     ^at: I64{0}
     loop at < length {
         other: sync_load(wrapping(data_value + ((start + at) % length) * I64{8}))
@@ -2251,7 +2251,7 @@ SCHEDULER_IDLE_SPIN_NS: I64{1000000}
 scheduler_idle_spin: fn(word: I64, busy_since: I64, deadline: I64) -> Bool {
     ^now: sync_now_ns()
     busy: now - busy_since
-    ^stop: now + (if (busy < SCHEDULER_IDLE_SPIN_NS) -> busy else -> SCHEDULER_IDLE_SPIN_NS)
+    ^stop: now + (if (busy < SCHEDULER_IDLE_SPIN_NS) { busy } else { SCHEDULER_IDLE_SPIN_NS })
     if (deadline >= I64{0} && deadline < stop) { stop = deadline }
     loop now < stop {
         if (sync_load(word) != I64{0}) { return true }
@@ -2277,7 +2277,7 @@ scheduler_idle_enter: fn(root: I64, record: I64) -> I64 {
         earliest: sync_load(wrapping(timers + I64{16}))
         if (earliest >= I64{0}) {
             // A deadline is positive: watch 0 means none watches.
-            deadline = if (earliest == I64{0}) -> I64{1} else -> earliest
+            deadline = if (earliest == I64{0}) { I64{1} } else { earliest }
             sync_store(wrapping(root + I64{32}), deadline)
         }
     }
@@ -2351,8 +2351,8 @@ scheduler_idle_unlink: fn(root: I64, record: I64) {
                 sync_thread_unlock(root)
                 return I64{0}
             }
-            task = if (yielded != I64{0}) -> scheduler_pop_any(root, record) else -> I64{0}
-            fiber = if (task == I64{0}) -> fiber_ready_pop(root) else -> I64{0}
+            task = if (yielded != I64{0}) { scheduler_pop_any(root, record) } else { I64{0} }
+            fiber = if (task == I64{0}) { fiber_ready_pop(root) } else { I64{0} }
             if (task == I64{0} && fiber == I64{0}) { task = scheduler_pop_any(root, record) }
             if (fiber == I64{0} && task == I64{0}) {
                 if scheduler_carrier_excess(root) {
@@ -2396,7 +2396,7 @@ scheduler_idle_unlink: fn(root: I64, record: I64) {
             }
             sync_store(wrapping(fiber + I64{56}), task)
         }
-        yielded = if fiber_run(root, record, fiber) == FIBER_YIELD -> fiber else -> I64{0}
+        yielded = if fiber_run(root, record, fiber) == FIBER_YIELD { fiber } else { I64{0} }
         sync_store(runs, wrapping(sync_load(runs) + I64{1}))
     }
 }
@@ -2438,7 +2438,7 @@ scheduler_job_settled: fn() { ^_: sync_add(wrapping(scheduler_root + I64{280}), 
 // The stack size a job's fiber takes (Fiber.jet fiber_stack_class): a
 // parallel worker's stack136, a task state's stack96.
 scheduler_job_stack: fn(job: I64) -> I64 {
-    if (sync_load(job) == PARALLEL_JOB) -> sync_load(wrapping(job + I64{136})) else -> sync_load(wrapping(job + I64{96}))
+    if (sync_load(job) == PARALLEL_JOB) { sync_load(wrapping(job + I64{136})) } else { sync_load(wrapping(job + I64{96})) }
 }
 
 // Fiber counts for tests: parked@0, carriers started@8, fiber stacks@16.
@@ -2459,7 +2459,7 @@ scheduler_completion_order: fn(out: I64) {
     sync_store(out, low)
     sync_store(wrapping(out + I64{8}), high)
     next_low: wrapping(low + I64{1})
-    next_high: if (next_low == I64{0}) -> wrapping(high + I64{1}) else -> high
+    next_high: if (next_low == I64{0}) { wrapping(high + I64{1}) } else { high }
     if (next_low == I64{0} && next_high == I64{0}) {
         sync_thread_unlock(root)
         scheduler_fatal(scheduler_msg_completion_exhausted())
@@ -2475,11 +2475,11 @@ scheduler_completion_order: fn(out: I64) {
     ^at: I64{0}
     slot: sync_park_new()
     loop at < (I64{5000}) {
-        if jet_rt_observe_has_parked_tasks() -> break
+        if jet_rt_observe_has_parked_tasks() { break }
         sync_thread_lock(root)
         idle: sync_load(wrapping(root + I64{256})) == I64{0} && sync_load(wrapping(root + I64{40})) == I64{0}
         sync_thread_unlock(root)
-        if idle && jet_rt_observe_io_quiescent() -> break
+        if idle && jet_rt_observe_io_quiescent() { break }
         sync_park(slot, I64{1000000})
         at += I64{1}
     }
@@ -2809,7 +2809,7 @@ scheduler_owner_deadline_queue: fn() -> I64 {
     sync_store(wrapping(node + I64{8}), deadline_ns)
     sync_store(wrapping(node + I64{16}), id)
     ^link: queue
-    loop sync_load(link) != (I64{0}) -> link = sync_load(link)
+    loop sync_load(link) != (I64{0}) { link = sync_load(link) }
     sync_store(link, node)
     id
 }
@@ -2961,7 +2961,7 @@ rt_task_panic_publish_recorded: fn(message: I64, length: I64) -> Bool {
 // the stop is published to the task, 0 when the caller reports it.
 #Export(c) jet_rt_task_panic_publish: fn(message: I64, length: I64) -> I64 {
     if (jet_rt_stop_domain() != I64{2}) { return I64{0} }
-    if scheduler_stop_fatal() -> return I64{0}
+    if scheduler_stop_fatal() { return I64{0} }
     text: scheduler_text_new(length)
     if (text == I64{0} && jet_rt_session_propagate() != I64{0}) { return I64{1} }
     coll_copy(message, sync_load(text), length)
@@ -3062,5 +3062,5 @@ scheduler_thread_detach: fn() {
     sync_store(wrapping(record + I64{24}), start)
     sync_store(wrapping(record + I64{32}), end)
     sync_store(wrapping(record + I64{48}), form)
-    if (kind == I64{5}) -> scheduler_panic_publish_record(record) else -> scheduler_native_publish(record)
+    if (kind == I64{5}) { scheduler_panic_publish_record(record) } else { scheduler_native_publish(record) }
 }

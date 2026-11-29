@@ -107,13 +107,13 @@ DashboardKeyReader: struct {
 
     read_key: fn(^self) -[IO, Time.Wait]> DashboardKey Never! {
         if self.script == .Val(bytes) {
-            if self.position >= bytes.len() -> return DashboardKey.EOF
+            if self.position >= bytes.len() { return DashboardKey.EOF }
             byte: bytes[self.position]
             self.position += 1
             return cli_dashboard_key_for_byte(Int{byte})
         }
         if self.keys == .Val(keys) {
-            if keys.try_receive() == .Val(key) -> return key
+            if keys.try_receive() == .Val(key) { return key }
         }
         time.sleep(time.duration_ms(DASHBOARD_KEY_POLL_MS))
         DashboardKey.Idle
@@ -128,12 +128,12 @@ cli_dashboard_forward_keys: fn(sender: Sender<DashboardKey>) -[IO, Time.Wait]> {
         key: if term.read_key() == {
             .Char(character) -> cli_dashboard_key_for_text("{character}")
             .Escape -> DashboardKey.Escape
-            .Ctrl(character) -> if character == 'c' -> DashboardKey.CtrlC else if character == 'd' -> DashboardKey.EOF else -> DashboardKey.Other
+            .Ctrl(character) -> if character == 'c' { DashboardKey.CtrlC } else if character == 'd' { DashboardKey.EOF } else { DashboardKey.Other }
             .Enter | .Backspace | .Tab | .Delete | .Insert | .Up | .Down | .Left | .Right | .Home | .End | .PageUp | .PageDown | .Shift | .Control | .Alt | .Super | .CapsLock | .F(_) | .Unknown -> DashboardKey.Other
         }
         quits: cli_dashboard_key_quits(key)
         cli_dashboard_send_key(sender, key).drop("a closed dashboard reads no keys")
-        if quits -> break
+        if quits { break }
     }
 }
 
@@ -158,7 +158,7 @@ cli_dashboard_load_and_send: fn(sender: Sender<DashboardLoadResult>, ledger: ^^S
 // Ctrl-D), anything wider is a character key.
 cli_dashboard_key_for_text: fn(text: String) -> DashboardKey Never! {
     bytes: text.bytes()
-    if bytes.len() == 1 -> return cli_dashboard_key_for_byte(Int{bytes[0]})
+    if bytes.len() == 1 { return cli_dashboard_key_for_byte(Int{bytes[0]}) }
     DashboardKey.Char(text)
 }
 
@@ -247,7 +247,7 @@ DashboardLoaderFactory: struct {
         index: self.starts
         self.starts += 1
         results: self.script ?? return DashboardLoader.spawn(verification)
-        at: if index < results.len() -> index else -> results.len() - 1
+        at: if index < results.len() { index } else { results.len() - 1 }
         DashboardLoader.completed(results[at])
     }
 }
@@ -288,7 +288,7 @@ DashboardOutput: struct {
     draw: fn(^self, frame: DashboardFrame, theme: Theme) -[IO, Env]> Never! {
         width: self.width ?? cli_dashboard_terminal_width()
         text: cli_dashboard_render_frame_width(frame, width, theme)
-        if self.terminal -> cli_dashboard_redraw(text) else -> self.frames.push(text)
+        if self.terminal { cli_dashboard_redraw(text) } else { self.frames.push(text) }
     }
 }
 
@@ -297,7 +297,7 @@ DashboardOutput: struct {
 cli_run_dashboard: fn(verification: StoreVerification) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand]> Int Never! {
     ^cache: WorkspaceDeclarationCache.new()
     stdout_tty: term.stdout().is_tty()
-    choice: if stdout_tty -> ColorChoice.Auto else -> ColorChoice.Never
+    choice: if stdout_tty { ColorChoice.Auto } else { ColorChoice.Never }
     theme: Theme.resolve_for(choice, stdout_tty)
     if !cli_dashboard_interactive_mode(term.stdin().is_tty(), stdout_tty) {
         cli_dashboard_print_status_summary(verification, ^cache, theme)
@@ -322,11 +322,11 @@ cli_dashboard_run_loop: fn(verification: StoreVerification, reader: ^DashboardKe
     output.draw(frame, theme)
     ^retry_delay: DASHBOARD_RETRY_INITIAL_MS
     ^next_retry: clock.now() + retry_delay
-    if loader == None -> loader = Val(factory.start(verification))
+    if loader == None { loader = Val(factory.start(verification)) }
     loop {
         key: reader.read_key()
         current: clock.now()
-        if cli_dashboard_key_quits(key) -> break
+        if cli_dashboard_key_quits(key) { break }
         if cli_dashboard_key_refreshes(key) {
             loader = None
             frame = cli_dashboard_refresh_frame(frame)
@@ -337,7 +337,7 @@ cli_dashboard_run_loop: fn(verification: StoreVerification, reader: ^DashboardKe
             skip
         }
         ^finished: DashboardLoadResult?{None}
-        if loader == .Val(pending) -> finished = pending.try_result()
+        if loader == .Val(pending) { finished = pending.try_result() }
         if finished == .Val(result) {
             loader = None
             stale: cli_dashboard_stale_snapshot(frame)
@@ -372,7 +372,7 @@ cli_dashboard_run_loop: fn(verification: StoreVerification, reader: ^DashboardKe
 
 cli_dashboard_backoff: fn(delay: Int) -> Int Never! {
     doubled: delay * 2
-    if doubled > DASHBOARD_RETRY_MAX_MS -> DASHBOARD_RETRY_MAX_MS else -> doubled
+    if doubled > DASHBOARD_RETRY_MAX_MS { DASHBOARD_RETRY_MAX_MS } else { doubled }
 }
 
 // Loading, busy, and refreshing frames retry; a ready frame waits for `r`.
@@ -409,7 +409,7 @@ cli_dashboard_load_snapshot: fn(verification: StoreVerification) -[IO, FS, Env, 
     roots: pkg_resolve_roots()
     lock_path: files.join(files.join(roots.root, ".locks"), "hangar.lock")
     state: env_lock_state(lock_path) !! RuntimeLockState.Absent
-    if state == RuntimeLockState.Held -> return DashboardLoadResult.Busy
+    if state == RuntimeLockState.Held { return DashboardLoadResult.Busy }
     DashboardLoadResult.Ready(cli_dashboard_collect_snapshot_from(verification, ^cache, roots, store_list_read_only(roots)))
 }
 
@@ -427,10 +427,10 @@ cli_dashboard_collect_snapshot_from: fn(verification: StoreVerification, cache: 
     typed: env_present && env_source != "" && envmodel_is_module_surface(env_source)
     ^typed_plan: EnvPlan?{None}
     if typed {
-        if envmodel_evaluate_env(env_source, project_root) == .Ok(plan) -> typed_plan = Val(plan)
+        if envmodel_evaluate_env(env_source, project_root) == .Ok(plan) { typed_plan = Val(plan) }
     }
     ^env: EnvFile?{None}
-    if !typed -> env = EnvFile.load(project_root)
+    if !typed { env = EnvFile.load(project_root) }
     lock_path: pkg_lock_path(project_root)
     lock: pkg_lock_load(project_root)
     lock_state: if {
@@ -445,16 +445,16 @@ cli_dashboard_collect_snapshot_from: fn(verification: StoreVerification, cache: 
     ^declared_packages: Int?{None}
     if typed_plan == .Val(plan) {
         loop name in plan.table.declared_names() {
-            if plan.table.channel_policy(name).moves() -> update_channels += 1
+            if plan.table.channel_policy(name).moves() { update_channels += 1 }
         }
         active_environment = plan.active_environment
         declared_packages = Val(plan.package_refs.len() + plan.adapters.len())
     } else {
-        if lock == .Val(file) -> update_channels = file.source_channels.len() else if env == .Val(file) {
+        if lock == .Val(file) { update_channels = file.source_channels.len() } else if env == .Val(file) {
             update_channels = file.named.len()
         }
         if !typed {
-            if env == .Val(file) -> declared_packages = Val(file.packages.len())
+            if env == .Val(file) { declared_packages = Val(file.packages.len()) }
         }
     }
     ^entries: listed
@@ -463,8 +463,8 @@ cli_dashboard_collect_snapshot_from: fn(verification: StoreVerification, cache: 
     now: time.unix_seconds(time.now())
     ^activity: [DashboardActivity]{}
     loop entry in entries {
-        if activity.len() >= DASHBOARD_MAX_RECENT_ACTIVITY -> break
-        name: if entry.name == "" -> entry.id else -> entry.name
+        if activity.len() >= DASHBOARD_MAX_RECENT_ACTIVITY { break }
+        name: if entry.name == "" { entry.id } else { entry.name }
         activity.push(DashboardActivity{name: name, version: entry.version, when: cli_dashboard_age_label(cli_dashboard_activity_time(entry), now)})
     }
     doctor: DoctorReport.run(verification, project_root, false)
@@ -500,12 +500,12 @@ cli_dashboard_collect_snapshot_from: fn(verification: StoreVerification, cache: 
 }
 
 cli_dashboard_activity_time: fn(entry: StoreEntry) -> Int Never! {
-    if entry.last_used_at > entry.realized_at -> entry.last_used_at else -> entry.realized_at
+    if entry.last_used_at > entry.realized_at { entry.last_used_at } else { entry.realized_at }
 }
 
 // A coarse age: just now, minutes, hours, days, or 30-day months.
 cli_dashboard_age_label: fn(timestamp: Int, now: Int) -> String Never! {
-    if timestamp == 0 || timestamp > now -> return "time unknown"
+    if timestamp == 0 || timestamp > now { return "time unknown" }
     seconds: now - timestamp
     if {
         seconds < 60 -> "just now"

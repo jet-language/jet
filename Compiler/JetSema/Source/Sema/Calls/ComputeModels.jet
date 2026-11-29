@@ -56,7 +56,7 @@ sema_call_compute_tensor_window: fn(base: Expr, tensor: TExpr, range: TExpr, spa
         return None
     }
     ^owner: "Tensor"
-    if sema_expr_unwrap_tag(tensor.ty) == .Named(name) -> owner = name
+    if sema_expr_unwrap_tag(tensor.ty) == .Named(name) { owner = name }
     data_ty: core_record_field(owner, "data") ?? Type.List{element: Type.Float}
     data: sema_tree_node(data_ty, TExprKind.Field{receiver: tensor.copy(), field: TFieldRef{owner: None, name: "data", ty: data_ty, boxed: false}}, span)
     window: sema_call_compute_role_name("TensorWindow", span, ^check) ?? return None
@@ -117,13 +117,13 @@ sema_call_compute_tape_roles: fn(span: Span, check: ^SemaBodyCheck) -> SemaCompu
 }
 
 sema_call_compute_gradient_value_type: fn(output: Type) -> Type? {
-    if is_compute_tensor_family(output) -> return Val(Type.Named{name: "Tensor"})
+    if is_compute_tensor_family(output) { return Val(Type.Named{name: "Tensor"}) }
     return if output == {
         .Tuple(fields) -> {
             loop field in fields {
-                if !is_compute_tensor_family(field.ty) -> return None
+                if !is_compute_tensor_family(field.ty) { return None }
             }
-            Val(Type.Tuple{fields: loop field in fields -> TypeTupleField{name: field.name, ty: Type.Named{name: "Tensor"}}})
+            Val(Type.Tuple{fields: [loop field in fields { TypeTupleField{name: field.name, ty: Type.Named{name: "Tensor"}} }]})
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
@@ -136,7 +136,7 @@ sema_call_compute_literal_int: fn(expression: Expr) -> Int? {
         .Unary(operator, operand, _, _) -> {
             if operator == UnOp.Neg {
                 inner: sema_call_compute_literal_int(operand) ?? return None
-                if inner == -9223372036854775807 - 1 -> return None
+                if inner == -9223372036854775807 - 1 { return None }
                 return Val(-inner)
             }
             return None
@@ -151,15 +151,15 @@ sema_call_compute_alias_type: fn(member: String, args: [CallArg]) -> Type {
     error: Type.Named{name: "ComputeError"}
     if member == "vec" {
         ^length: Int?{None}
-        if args.len() > 0 -> length = sema_call_compute_literal_int(args[0].expr)
+        if args.len() > 0 { length = sema_call_compute_literal_int(args[0].expr) }
         ^output: Type.Apply{name: "Vec", args: [Type]{Type.Int}}
-        if length == .Val(value) && value >= 0 -> output = compute_shape_type("Vec", [Int]{value})
+        if length == .Val(value) && value >= 0 { output = compute_shape_type("Vec", [Int]{value}) }
         return Type.Result{ok: output, err: error}
     }
     ^rows: Int?{None}
     ^cols: Int?{None}
-    if args.len() > 0 -> rows = sema_call_compute_literal_int(args[0].expr)
-    if args.len() > 1 -> cols = sema_call_compute_literal_int(args[1].expr)
+    if args.len() > 0 { rows = sema_call_compute_literal_int(args[0].expr) }
+    if args.len() > 1 { cols = sema_call_compute_literal_int(args[1].expr) }
     ^output: Type.Apply{name: "Matrix", args: [Type]{Type.Int, Type.Int}}
     if rows == .Val(row) && cols == .Val(col) && row >= 0 && col >= 0 {
         output = compute_shape_type("Matrix", [Int]{row, col})
@@ -168,11 +168,11 @@ sema_call_compute_alias_type: fn(member: String, args: [CallArg]) -> Type {
 }
 
 sema_call_compute_arity_error: fn(member: String, expected: Int, actual: Int, span: Span, diagnostics: ^[Diagnostic]) {
-    diagnostics.push(sema_error("E0104", span, "`{member}` expects {expected} argument{if expected == 1 -> "" else -> "s"}, got {actual}", "this Core operation has a fixed argument shape", "pass exactly {expected} argument{if expected == 1 -> "" else -> "s"}"))
+    diagnostics.push(sema_error("E0104", span, "`{member}` expects {expected} argument{if expected == 1 { "" } else { "s" }}, got {actual}", "this Core operation has a fixed argument shape", "pass exactly {expected} argument{if expected == 1 { "" } else { "s" }}"))
 }
 
 sema_call_compute_explicit_type_args: fn(member: String, type_args: [Type], expected: Int, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
-    if type_args.len() == expected -> return true
+    if type_args.len() == expected { return true }
     diagnostics.push(sema_call_generic_count_diagnostic("core.compute.{member}", expected, type_args.len(), span))
     return false
 }
@@ -188,9 +188,9 @@ sema_call_try_compute_alias: fn(module_name: String, member: String, target: Sem
     if !sema_call_compute_explicit_type_args(member, type_args, 0, span, ^check.diagnostics) {
         return SemaComputeModelsSpecialCheck{handled: true, value: None}
     }
-    arity: if member == "vec" -> 2 else -> 3
+    arity: if member == "vec" { 2 } else { 3 }
     if args.len() != arity {
-        loop argument in args -> ^_: sema_check_expression(argument.expr, None, ^check)
+        loop argument in args { ^_: sema_check_expression(argument.expr, None, ^check) }
         sema_call_compute_arity_error(member, arity, args.len(), span, ^check.diagnostics)
         return SemaComputeModelsSpecialCheck{handled: true, value: None}
     }
@@ -214,10 +214,10 @@ sema_call_compute_wrt_name: fn(item: Expr) -> String? {
 sema_call_compute_wrt_names: fn(expression: Expr) -> [String]? {
     if expression == {
         .ListLit(items, _, _) -> {
-            names: loop item in items -> {
+            names: [loop item in items {
                 name: sema_call_compute_wrt_name(item) ?? return None
                 name
-            }
+            }]
             Val(names)
         }
         .Paren(inner, _, _) -> sema_call_compute_wrt_names(inner)
@@ -232,7 +232,7 @@ sema_call_compute_function_type_names: fn(ty: Type) -> [String]? {
                 return Val(value.names)
             }
             if contract == .Val(rows) && rows.len() == params.len() {
-                return Val(loop row in rows -> row.label)
+                return Val([loop row in rows { row.label }])
             }
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
@@ -244,10 +244,10 @@ sema_call_compute_function_names: fn(expression: Expr, ty: Type, scopes: SemaSco
     if expression == {
         .Paren(inner, _, _) -> return sema_call_compute_function_names(inner, ty, scopes)
         .Lambda(lambda, _) -> {
-            params: loop parameter in lambda.params -> parameter.name
+            params: [loop parameter in lambda.params { parameter.name }]
             if ty == {
                 .Fn(types, _, _, _, _, _) -> {
-                    if types.len() == params.len() -> return Val(params)
+                    if types.len() == params.len() { return Val(params) }
                 }
                 .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
             }
@@ -279,9 +279,9 @@ sema_call_compute_function_names: fn(expression: Expr, ty: Type, scopes: SemaSco
 sema_call_compute_function_identity: fn(expression: Expr, scopes: SemaScopeTable) -> String? {
     return if expression == {
         .Paren(inner, _, _) -> sema_call_compute_function_identity(inner, scopes)
-        .Ident(name, _, _) -> if sema_scope_resolve(scopes, name) == .Val(symbol) && symbol.kind == SymbolKind.Function -> sema_scope_resolve_key(scopes, name) else -> None
-        .Call(call, _) -> if (call.name == "gradient" || call.name == "value_and_gradient" || call.name == "vjp" || call.name == "jvp") && call.args.len() > 0 -> sema_call_compute_function_identity(call.args[0].expr, scopes) else -> None
-        .MethodCall(_, method, _, _, _, args, _) -> if (method == "gradient" || method == "value_and_gradient" || method == "vjp" || method == "jvp") && args.len() > 0 -> sema_call_compute_function_identity(args[0].expr, scopes) else -> None
+        .Ident(name, _, _) -> if sema_scope_resolve(scopes, name) == .Val(symbol) && symbol.kind == SymbolKind.Function { sema_scope_resolve_key(scopes, name) } else { None }
+        .Call(call, _) -> if (call.name == "gradient" || call.name == "value_and_gradient" || call.name == "vjp" || call.name == "jvp") && call.args.len() > 0 { sema_call_compute_function_identity(call.args[0].expr, scopes) } else { None }
+        .MethodCall(_, method, _, _, _, args, _) -> if (method == "gradient" || method == "value_and_gradient" || method == "vjp" || method == "jvp") && args.len() > 0 { sema_call_compute_function_identity(args[0].expr, scopes) } else { None }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
     }
 }
@@ -303,7 +303,7 @@ sema_call_compute_transform: fn(member: String, alias: String, args: [CallArg], 
     ^value_indexes: [Int]{}
     ^wrt_expression: Expr?{None}
     loop (index, argument) in args {
-        if index == 0 -> skip
+        if index == 0 { skip }
         if argument.label == .Val(label) && label.name == "wrt" {
             wrt_expression = Val(argument.expr)
         } else { value_indexes.push(index) }
@@ -311,13 +311,13 @@ sema_call_compute_transform: fn(member: String, alias: String, args: [CallArg], 
     direct: value_indexes.len() > 0
     if member == "jvp" && direct {
         ^_: sema_check_expression_with_lambda_escapes(args[0].expr, None, ^check, Val(false))
-        loop index in value_indexes -> ^_: sema_check_expression(args[index].expr, None, ^check)
+        loop index in value_indexes { ^_: sema_check_expression(args[index].expr, None, ^check) }
         check.diagnostics.push(sema_error("E0112", span, "`compute.jvp` is a function transform, not a direct call", "the ratified JVP surface returns a callable that accepts primal and tangent values", "bind `d_f: compute.jvp(f)`, then call `d_f(primal..., tangent...)`"))
         return SemaComputeModelsSpecialCheck{handled: true, value: None}
     }
     ^valid: true
     ^wrt_names: [String]?{None}
-    if wrt_expression == .Val(expression) -> wrt_names = sema_call_compute_wrt_names(expression)
+    if wrt_expression == .Val(expression) { wrt_names = sema_call_compute_wrt_names(expression) }
     if wrt_expression != None && member != "gradient" && member != "value_and_gradient" {
         check.diagnostics.push(sema_error("E0112", span, "`wrt:` is not supported by `compute.{member}`", "`wrt:` selects named gradients on `compute.gradient` and `compute.value_and_gradient`", "remove `wrt:` and provide the full VJP or JVP inputs"))
         valid = false
@@ -327,7 +327,7 @@ sema_call_compute_transform: fn(member: String, alias: String, args: [CallArg], 
         valid = false
     }
     function_value: sema_check_expression_with_lambda_escapes(args[0].expr, None, ^check, Val(!direct)) ?? {
-        loop index in value_indexes -> ^_: sema_check_expression(args[index].expr, None, ^check)
+        loop index in value_indexes { ^_: sema_check_expression(args[index].expr, None, ^check) }
         return SemaComputeModelsSpecialCheck{handled: true, value: None}
     }
     is_function: if function_value.ty == {
@@ -336,7 +336,7 @@ sema_call_compute_transform: fn(member: String, alias: String, args: [CallArg], 
     }
     if !is_function {
         check.diagnostics.push(sema_error("E0112", span, "`compute.{member}` expects a function value", "autodiff transforms differentiate a function over Tensor arguments", "bind a Tensor function before passing it to the transform"))
-        loop index in value_indexes -> ^_: sema_check_expression(args[index].expr, None, ^check)
+        loop index in value_indexes { ^_: sema_check_expression(args[index].expr, None, ^check) }
         return SemaComputeModelsSpecialCheck{handled: true, value: None}
     }
     ^params: [Type]{}
@@ -375,7 +375,7 @@ sema_call_compute_transform: fn(member: String, alias: String, args: [CallArg], 
     }
     ^invalid_parameter: false
     loop parameter in params {
-        if !is_compute_tensor_family(parameter) -> invalid_parameter = true
+        if !is_compute_tensor_family(parameter) { invalid_parameter = true }
     }
     if invalid_parameter {
         check.diagnostics.push(sema_error("E0112", span, "`compute.{member}` needs Tensor function arguments", "autodiff records only pure Tensor operations", "use a function whose parameters are all `Tensor`"))
@@ -384,17 +384,17 @@ sema_call_compute_transform: fn(member: String, alias: String, args: [CallArg], 
     names_value: sema_call_compute_function_names(args[0].expr, function_value.ty, check.scopes)
     if names_value == None {
         check.diagnostics.push(sema_error("E0112", span, "`compute.{member}` needs named Tensor parameters", "named gradient fields come from the differentiated function signature", "pass a named Tensor function or lambda"))
-        loop index in value_indexes -> ^_: sema_check_expression(args[index].expr, None, ^check)
+        loop index in value_indexes { ^_: sema_check_expression(args[index].expr, None, ^check) }
         return SemaComputeModelsSpecialCheck{handled: true, value: None}
     }
     names: names_value
     if names.len() != params.len() {
         check.diagnostics.push(sema_error("E0112", span, "`compute.{member}` needs named Tensor parameters", "named gradient fields come from the differentiated function signature", "pass a callable with named Tensor parameters"))
-        loop index in value_indexes -> ^_: sema_check_expression(args[index].expr, None, ^check)
+        loop index in value_indexes { ^_: sema_check_expression(args[index].expr, None, ^check) }
         return SemaComputeModelsSpecialCheck{handled: true, value: None}
     }
     if direct {
-        expected_values: if member == "jvp" -> params.len() * 2 else -> params.len()
+        expected_values: if member == "jvp" { params.len() * 2 } else { params.len() }
         expected_arguments: expected_values + 1
         if value_indexes.len() != expected_values {
             sema_call_compute_arity_error(member, expected_arguments, args.len(), span, ^check.diagnostics)
@@ -403,7 +403,7 @@ sema_call_compute_transform: fn(member: String, alias: String, args: [CallArg], 
     }
     if direct {
         loop index in value_indexes {
-            if sema_call_compute_tensor_value(args[index], ^check) == None -> valid = false
+            if sema_call_compute_tensor_value(args[index], ^check) == None { valid = false }
         }
     }
     ^selected: [Int]{}
@@ -429,21 +429,21 @@ sema_call_compute_transform: fn(member: String, alias: String, args: [CallArg], 
                             break true
                         }
                     } ?? false
-                    if !duplicate -> selected.push(selected_index)
+                    if !duplicate { selected.push(selected_index) }
                 }
             }
         }
         else -> {
-            loop index in 0..<params.len() -> selected.push(index)
+            loop index in 0..<params.len() { selected.push(index) }
         }
     }
     if selected.len() == 0 {
-        loop index in 0..<params.len() -> selected.push(index)
+        loop index in 0..<params.len() { selected.push(index) }
     }
-    if !valid -> return SemaComputeModelsSpecialCheck{handled: true, value: None}
-    gradient_names: (loop index in selected -> names[index])
+    if !valid { return SemaComputeModelsSpecialCheck{handled: true, value: None} }
+    gradient_names: ([loop index in selected { names[index] }])
     gradient_value: gradient_value_type ?? Type.Named{name: "Tensor"}
-    gradient_fields: loop name in gradient_names -> TypeTupleField{name: name, ty: gradient_value.copy()}
+    gradient_fields: [loop name in gradient_names { TypeTupleField{name: name, ty: gradient_value.copy()} }]
     // The members are in the order the expanded transforms' tuple literals
     // write them.
     gradient_type: Type.Tuple{fields: gradient_fields}
@@ -463,11 +463,11 @@ sema_call_compute_transform: fn(member: String, alias: String, args: [CallArg], 
         ^transform_metadata: call_metadata
         if member == "jvp" {
             transform_params = [Type]{}
-            loop parameter in params -> transform_params.push(parameter)
-            loop parameter in params -> transform_params.push(parameter)
+            loop parameter in params { transform_params.push(parameter) }
+            loop parameter in params { transform_params.push(parameter) }
             if param_contract == .Val(contract) {
                 ^doubled: contract
-                loop row in contract -> doubled.push(row)
+                loop row in contract { doubled.push(row) }
                 transform_contract = Val(doubled)
             }
             if call_metadata == .Val(metadata) {
@@ -478,10 +478,10 @@ sema_call_compute_transform: fn(member: String, alias: String, args: [CallArg], 
                     conventions: metadata.conventions,
                     policies: metadata.policies,
                 }
-                loop value in metadata.names -> doubled.names.push(value)
-                loop value in metadata.defaults -> doubled.defaults.push(value)
-                loop value in metadata.variadic -> doubled.variadic.push(value)
-                loop value in metadata.conventions -> doubled.conventions.push(value)
+                loop value in metadata.names { doubled.names.push(value) }
+                loop value in metadata.defaults { doubled.defaults.push(value) }
+                loop value in metadata.variadic { doubled.variadic.push(value) }
+                loop value in metadata.conventions { doubled.conventions.push(value) }
                 transform_metadata = Val(doubled)
             }
         }
@@ -493,18 +493,18 @@ sema_call_compute_transform: fn(member: String, alias: String, args: [CallArg], 
         }
         result_type = Type.Fn{params: transform_params, ret: Val(transform_return), effect_bound: effect_bound, param_contract: transform_contract, call_metadata: transform_metadata, return_view_provenance: None}
     }
-    fallible: if ret == .Val(.Result(_, _)) -> true else -> false
+    fallible: if ret == .Val(.Result(_, _)) { true } else { false }
     ^output_fields: [String]{}
     if gradient_output && output == .Tuple(fields) {
-        loop field in fields -> output_fields.push(field.name)
+        loop field in fields { output_fields.push(field.name) }
     }
-    values: loop index in value_indexes -> args[index]
+    values: [loop index in value_indexes { args[index] }]
     helpers: sema_call_compute_tape_roles(span, ^check) ?? return SemaComputeModelsSpecialCheck{handled: true, value: None}
     tape: sema_call_compute_tape(member, alias, helpers, args[0].expr, params, names, selected, output_fields, gradient_type, fallible, values, span)
     // The callable is checked against the transform's signature, so it
     // keeps the differentiated function's parameter names (they name the
     // gradients of a transform over it) and calling conventions.
-    tape_expected: if direct -> Type?{None} else -> Val(result_type)
+    tape_expected: if direct { Type?{None} } else { Val(result_type) }
     checked: sema_check_expression_with_lambda_escapes(tape, tape_expected, ^check, Val(!direct)) ?? return SemaComputeModelsSpecialCheck{handled: true, value: None}
     SemaComputeModelsSpecialCheck{handled: true, value: sema_expr_expected(checked, expected, check.environment.*, check.program.*, ^check.diagnostics)}
 }
@@ -512,7 +512,7 @@ sema_call_compute_transform: fn(member: String, alias: String, args: [CallArg], 
 // `compute.gradient`, `value_and_gradient`, `vjp` and `jvp` have no Core row:
 // sema types the transform after the import resolves, before the registry route.
 sema_call_try_compute_transform: fn(module_name: String, member: String, alias: String, alias_span: Span, args: [CallArg], type_args: [Type], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
-    if module_name != "core.compute" -> return SemaDirectSpecialCheck{handled: false, value: None}
+    if module_name != "core.compute" { return SemaDirectSpecialCheck{handled: false, value: None} }
     if member != "gradient" && member != "value_and_gradient" && member != "vjp" && member != "jvp" {
         return SemaDirectSpecialCheck{handled: false, value: None}
     }
@@ -558,10 +558,10 @@ sema_call_compute_tape: fn(member: String, alias: String, helpers: SemaComputeTa
     }
     if member == "jvp" {
         ^leaves: [Expr]{}
-        tangents: loop index in 0..<params.len() -> {
+        tangents: [loop index in 0..<params.len() {
             leaves.push(sema_call_compute_tape_copy("__ad_l{index}", span))
             sema_call_compute_tape_copy("__ad_t{index}", span)
-        }
+        }]
         tangent: sema_call_compute_tape_member(alias, helpers.tangent, [Expr]{out, Expr.ListLit{elements: leaves, span: span, id: AST_NODE_GENERATED}, Expr.ListLit{elements: tangents, span: span, id: AST_NODE_GENERATED}}, span)
         body.push(Stmt.Val{binding: ast_binding("__ad_jvp", span, false, tangent, None)})
     }
@@ -600,7 +600,7 @@ sema_call_compute_tape: fn(member: String, alias: String, helpers: SemaComputeTa
         }
     }
     transform: Expr.Lambda{lambda: Lambda{take_names: [NamedSpan]{}, params: lambda_params, effects: None, body: LambdaBody.Block{body: body}, span: span, meta: ast_empty_lambda_meta()}, id: AST_NODE_GENERATED}
-    if values.len() == 0 -> return transform
+    if values.len() == 0 { return transform }
     Expr.CallValue{callee: Expr.Paren{value: transform, span: span, id: AST_NODE_GENERATED}, args: values, span: span, id: AST_NODE_GENERATED}
 }
 
@@ -612,10 +612,10 @@ sema_call_compute_tape_forward: fn(member: String, alias: String, helpers: SemaC
         leaf: sema_call_compute_tape_member(alias, helpers.leaf, [Expr]{sema_call_compute_tape_ident("{source}{index}", span)}, span)
         body.push(Stmt.Val{binding: ast_binding("{prefix}l{index}", span, false, leaf, None)})
     }
-    inputs: loop index in 0..<count -> {
-        name: if selected.contains(index) -> "{prefix}l{index}" else -> "{source}{index}"
+    inputs: [loop index in 0..<count {
+        name: if selected.contains(index) { "{prefix}l{index}" } else { "{source}{index}" }
         sema_call_compute_tape_arg(sema_call_compute_tape_ident(name, span), span)
-    }
+    }]
     ^called: sema_call_compute_tape_call(function, inputs, span)
     if fallible {
         message: Expr.Str{parts: [StrPart]{StrPart.Lit{text: "compute.{member}: the differentiated function failed"}}, span: span, id: AST_NODE_GENERATED}
@@ -637,16 +637,16 @@ sema_call_compute_tape_forward: fn(member: String, alias: String, helpers: SemaC
 //         (p0: __ad_pull_g0, ...)
 //     }
 sema_call_compute_tape_pull: fn(alias: String, helpers: SemaComputeTape, function: Expr, count: Int, names: [String], fallible: Bool, span: Span) -> Expr Never! {
-    every: (loop index in 0..<count -> index)
+    every: ([loop index in 0..<count { index }])
     ^body: sema_call_compute_tape_forward("vjp", alias, helpers, function, count, every, "__ad_pull_", "__ad_k", fallible, span)
-    gradients: loop index in every -> {
+    gradients: [loop index in every {
         gradient: sema_call_compute_tape_member(alias, helpers.pull, [Expr]{sema_call_compute_tape_ident("__ad_pull_out", span), sema_call_compute_tape_ident("__ad_pull_l{index}", span), sema_call_compute_tape_ident("__ad_seed", span)}, span)
         body.push(Stmt.Val{binding: ast_binding("__ad_pull_g{index}", span, false, gradient, None)})
         TupleField{name: names[index], value: sema_call_compute_tape_ident("__ad_pull_g{index}", span)}
-    }
+    }]
     body.push(Stmt.Expr{expr: sema_call_compute_tape_member(alias, helpers.exit, [Expr]{}, span)})
     body.push(Stmt.Expr{expr: Expr.TupleLit{fields: gradients, span: span, ty: None, id: AST_NODE_GENERATED}})
-    takes: (loop index in every -> NamedSpan{name: "__ad_k{index}", span: span})
+    takes: ([loop index in every { NamedSpan{name: "__ad_k{index}", span: span} }])
     seed: LambdaParam{name: "__ad_seed", name_span: span, ty: Val(Type.Named{name: "Tensor"}), ty_span: None, convention: AccessConvention.Read}
     Expr.Lambda{lambda: Lambda{take_names: takes, params: [LambdaParam]{seed}, effects: None, body: LambdaBody.Block{body: body}, span: span, meta: ast_empty_lambda_meta()}, id: AST_NODE_GENERATED}
 }
@@ -662,10 +662,10 @@ sema_call_compute_tape_gradient: fn(alias: String, helpers: SemaComputeTape, lea
     if output_fields.len() == 0 {
         return sema_call_compute_tape_member(alias, helpers.gradient, [Expr]{sema_call_compute_tape_ident("__ad_out", span), sema_call_compute_tape_ident(leaf, span)}, span)
     }
-    fields: loop field in output_fields -> {
+    fields: [loop field in output_fields {
         part: Expr.Field{base: sema_call_compute_tape_ident("__ad_out", span), member: field, span: span, id: AST_NODE_GENERATED}
         TupleField{name: field, value: sema_call_compute_tape_member(alias, helpers.gradient, [Expr]{part, sema_call_compute_tape_ident(leaf, span)}, span)}
-    }
+    }]
     Expr.TupleLit{fields: fields, span: span, ty: None, id: AST_NODE_GENERATED}
 }
 
@@ -681,7 +681,7 @@ sema_call_compute_tape_call: fn(function: Expr, inputs: [CallArg], span: Span) -
 }
 
 sema_call_compute_tape_member: fn(alias: String, member: String, args: [Expr], span: Span) -> Expr Never! {
-    call_args: loop argument in args -> sema_call_compute_tape_arg(argument, span)
+    call_args: [loop argument in args { sema_call_compute_tape_arg(argument, span) }]
     Expr.MethodCall{receiver: sema_call_compute_tape_ident(alias, span), method: member, method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: call_args, id: AST_NODE_GENERATED}
 }
 
@@ -697,7 +697,7 @@ sema_call_compute_tape_arg: fn(value: Expr, span: Span) -> CallArg Never! {
 // pure Tensor operations.
 sema_call_compute_effectful: fn(effects: [EffectRowEntry]) -> Bool Never! {
     loop entry in effects {
-        if entry.name != "GPU" -> return true
+        if entry.name != "GPU" { return true }
     }
     false
 }

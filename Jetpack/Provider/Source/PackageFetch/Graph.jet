@@ -60,7 +60,7 @@ pkg_fetch_registry_error: fn(name: String, detail: String) -> PackageFetchError 
 // Malformed or tampered registry evidence (E2607) refuses the dependency:
 // fetch reports it as E1207 naming the package, with the evidence detail.
 pkg_fetch_registry_evidence_error: fn(name: String, diagnostic: Diagnostic) -> PackageFetchError Never! {
-    if diagnostic.code == "E2607" -> return pkg_fetch_registry_error(name, diagnostic.what)
+    if diagnostic.code == "E2607" { return pkg_fetch_registry_error(name, diagnostic.what) }
     PackageFetchError{diagnostic: diagnostic}
 }
 
@@ -99,10 +99,10 @@ pkg_fetch_closure: fn(lock: LockFile, target: String) -> [String] Never! {
     ^pending: [String]{target}
     loop pending.len() > 0 {
         name: pending.pop() ?? break
-        if seen.contains(name) -> skip
+        if seen.contains(name) { skip }
         seen.push(name.copy())
         if lock.find_package(name) == .Val(package) {
-            loop dependency in package.dependencies -> pending.push(dependency)
+            loop dependency in package.dependencies { pending.push(dependency) }
         }
     }
     seen.sort()
@@ -110,13 +110,13 @@ pkg_fetch_closure: fn(lock: LockFile, target: String) -> [String] Never! {
 }
 
 pkg_fetch_update_scope: fn(previous: LockFile?, options: PackageFetchOptions) -> [String] Never! {
-    if !options.update -> return [String]{}
+    if !options.update { return [String]{} }
     if options.update_dep == .Val(target) {
-        ^scope: if previous == .Val(lock) -> pkg_fetch_closure(lock, target) else -> [String]{}
-        if !scope.contains(target) -> scope.push(target.copy())
+        ^scope: if previous == .Val(lock) { pkg_fetch_closure(lock, target) } else { [String]{} }
+        if !scope.contains(target) { scope.push(target.copy()) }
         return scope
     }
-    if previous == .Val(lock) -> return loop package in lock.packages -> package.name
+    if previous == .Val(lock) { return [loop package in lock.packages { package.name }] }
     [String]{}
 }
 
@@ -174,14 +174,14 @@ pkg_fetch_resolve: fn(verification: StoreVerification, roots: HangarRoots, conte
     resolver.visiting.push(name.copy())
     node: if spec == {
         .Path(path) -> {
-            absolute: if path.starts_with("/") -> pkg_fetch_normalize_path(path) else -> pkg_fetch_normalize_path(files.join(parent, path))
-            if parent != resolver.root -> pkg_fetch_path_escape(name, path, absolute, parent)!
+            absolute: if path.starts_with("/") { pkg_fetch_normalize_path(path) } else { pkg_fetch_normalize_path(files.join(parent, path)) }
+            if parent != resolver.root { pkg_fetch_path_escape(name, path, absolute, parent)! }
             // The snapshot refuses any symlink in the tree, so a child path
             // dependency escaping through one is named before it would be.
             if pkg_fetch_load_manifest(absolute, name) == .Ok(declared) {
                 loop child in pkg_lock_manifest_dependency_names(declared) {
                     if declared.dependencies[child] == .Path(child_path) {
-                        pkg_fetch_path_escape(child, child_path, if child_path.starts_with("/") -> pkg_fetch_normalize_path(child_path) else -> pkg_fetch_normalize_path(files.join(absolute, child_path)), absolute)!
+                        pkg_fetch_path_escape(child, child_path, if child_path.starts_with("/") { pkg_fetch_normalize_path(child_path) } else { pkg_fetch_normalize_path(files.join(absolute, child_path)) }, absolute)!
                     }
                 }
             }
@@ -191,7 +191,7 @@ pkg_fetch_resolve: fn(verification: StoreVerification, roots: HangarRoots, conte
             result
         }
         .Git(url, selector) -> pkg_fetch_git_node(verification, roots, context, ^resolver, name, url, selector, chain)!
-        .Registry(requirement) -> if pkg_fetch_battery_dir(resolver.root, name, requirement) == .Val(directory) -> pkg_fetch_battery_node(verification, roots, context, ^resolver, name, directory, chain)! else -> pkg_fetch_registry_node(verification, roots, context, ^resolver, name, requirement, chain)!
+        .Registry(requirement) -> if pkg_fetch_battery_dir(resolver.root, name, requirement) == .Val(directory) { pkg_fetch_battery_node(verification, roots, context, ^resolver, name, directory, chain)! } else { pkg_fetch_registry_node(verification, roots, context, ^resolver, name, requirement, chain)! }
         .Foreign(language, reference) -> {
             realization: resolver.foreign.get(name) ?? return Err(pkg_fetch_error("E1256", "foreign dependency `{name}` has no valid provider projection", "the provider projection was not produced for this dependency", "provide the pinned hash-verified artifact and generated binding"))
             if realization.language != language || realization.reference != reference {
@@ -199,7 +199,7 @@ pkg_fetch_resolve: fn(verification: StoreVerification, roots: HangarRoots, conte
             }
             pkg_fetch_record_version(^resolver, name, realization.entry.version, chain)!
             entry: realization.entry
-            PackageFetchNode{package: LockedPackage{name: name, version: entry.version, source: .Foreign{language: language, reference: reference, output: entry.out}, fingerprint: entry.envelope.output_hash, content_hash: Val(entry.envelope.output_hash), envelope: Val(LockEnvelope{output_hash: entry.envelope.output_hash, platform: entry.envelope.platform, signature: entry.envelope.signature, provenance: entry.envelope.provenance}), receipt: if entry.receipt == "" -> None else -> Val(entry.receipt)}, directory: entry.out}
+            PackageFetchNode{package: LockedPackage{name: name, version: entry.version, source: .Foreign{language: language, reference: reference, output: entry.out}, fingerprint: entry.envelope.output_hash, content_hash: Val(entry.envelope.output_hash), envelope: Val(LockEnvelope{output_hash: entry.envelope.output_hash, platform: entry.envelope.platform, signature: entry.envelope.signature, provenance: entry.envelope.provenance}), receipt: if entry.receipt == "" { None } else { Val(entry.receipt) }}, directory: entry.out}
         }
     }
     resolver.nodes[name] = node
@@ -234,7 +234,7 @@ pkg_fetch_source_node: fn(verification: StoreVerification, roots: HangarRoots, c
     installed: pkg_source_store_ensure(name, manifest.package.version, fingerprint, snapshot.directory) !! return Err(PackageFetchError{diagnostic: err.diagnostic})
     pkg_source_store_verify(name, installed.path, snapshot.content_hash) !! return Err(PackageFetchError{diagnostic: err.diagnostic})
     replaced: pkg_source_store_view_into_project(installed.path, files.join(files.join(resolver.root, ".jet/build/deps"), name)) !! return Err(PackageFetchError{diagnostic: err.diagnostic})
-    if replaced -> resolver.replaced_views.push(name.copy())
+    if replaced { resolver.replaced_views.push(name.copy()) }
     Ok(PackageFetchNode{package: LockedPackage{name: name, version: manifest.package.version, source: source, locked: revision, fingerprint: fingerprint, content_hash: Val(installed.content_hash), dependencies: dependencies, provenance: pkg_fetch_existing_provenance(resolver, name, manifest.package.version, installed.content_hash)}, directory: installed.path})
 }
 
@@ -242,10 +242,10 @@ pkg_fetch_source_node: fn(verification: StoreVerification, roots: HangarRoots, c
 pkg_fetch_normalize_path: fn(path: String) -> String Never! {
     ^parts: [String]{}
     loop part in path.split("/") {
-        if part == "" || part == "." -> skip
-        if part == ".." && parts.len() > 0 && parts[parts.len() - 1] != ".." -> _: parts.pop() else if part != ".." || !path.starts_with("/") {
+        if part == "" || part == "." { skip }
+        if part == ".." && parts.len() > 0 && parts[parts.len() - 1] != ".." { _: parts.pop() } else if part != ".." || !path.starts_with("/") {
             parts.push(part)
         }
     }
-    if path.starts_with("/") -> "/{parts.join("/")}" else -> parts.join("/")
+    if path.starts_with("/") { "/{parts.join("/")}" } else { parts.join("/") }
 }

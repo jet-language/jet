@@ -47,7 +47,7 @@ impl ProviderFactReport {
         if meta == {
             .Val(fields) -> { facts.add_json_projection("provider.nix.native.meta", fields) }
             .None -> {
-                if object.has_key("meta") -> losses.push("Nix `meta` must be a JSON object")
+                if object.has_key("meta") { losses.push("Nix `meta` must be a JSON object") }
             }
         }
         if locked == {
@@ -67,7 +67,7 @@ impl ProviderFactReport {
         top_name: provider_nix_string_field(object, "name", "name", ^losses)
         pname: provider_nix_string_field(object, "pname", "pname", ^losses)
         package: provider_nix_string_field(object, "package", "package", ^losses)
-        meta_name: if meta == None -> None else -> provider_nix_string_field(meta_fields, "name", "meta.name", ^losses)
+        meta_name: if meta == None { None } else { provider_nix_string_field(meta_fields, "name", "meta.name", ^losses) }
         provider_nix_conflicting_values(^conflicts, "Nix metadata declares conflicting package names", [{label: String, value: String?}]{{label: "pname", value: pname}, {label: "package", value: package}, {label: "meta.name", value: meta_name}})
         if top_name != None && pname != None {
             top: top_name
@@ -77,7 +77,7 @@ impl ProviderFactReport {
             }
         }
         top_version: provider_nix_string_field(object, "version", "version", ^losses)
-        meta_version: if meta == None -> None else -> provider_nix_string_field(meta_fields, "version", "meta.version", ^losses)
+        meta_version: if meta == None { None } else { provider_nix_string_field(meta_fields, "version", "meta.version", ^losses) }
         provider_nix_conflicting_values(^conflicts, "Nix metadata declares conflicting package versions", [{label: String, value: String?}]{{label: "version", value: top_version}, {label: "meta.version", value: meta_version}})
         ^drv_path: provider_nix_string_field(object, "drvPath", "drvPath", ^losses)
         if drv_path == None {
@@ -91,16 +91,16 @@ impl ProviderFactReport {
         }
         raw_name: provider_graph_either(provider_graph_either(pname, meta_name), provider_graph_either(package, top_name))
         path_name: if path_identity == {
-            .Val(identity) -> if identity.name == "" -> None else -> Val(identity.name)
+            .Val(identity) -> if identity.name == "" { None } else { Val(identity.name) }
             .None -> None
         }
         path_version: if path_identity == {
-            .Val(identity) -> if identity.version == "" -> None else -> Val(identity.version)
+            .Val(identity) -> if identity.version == "" { None } else { Val(identity.version) }
             .None -> None
         }
-        selected_name: if pname == None && meta_name == None && package == None -> provider_graph_either(path_name, raw_name) else -> provider_graph_either(raw_name, path_name)
+        selected_name: if pname == None && meta_name == None && package == None { provider_graph_either(path_name, raw_name) } else { provider_graph_either(raw_name, path_name) }
         ^name: selected_name ?? ""
-        loop name.ends_with(".drv") -> name = name.removesuffix(".drv")
+        loop name.ends_with(".drv") { name = name.removesuffix(".drv") }
         facts.name = name
         ^version: provider_graph_either(provider_graph_either(top_version, meta_version), path_version)
         if version == None && top_name != None {
@@ -207,7 +207,7 @@ impl ProviderFactReport {
         has_immutable_source: source_identity != None
         facts.source_identity = if source_identity == {
             .Val(identity) -> identity
-            .None -> if facts.name == "" || facts.version == "" -> "" else -> "nix:{facts.name}@{facts.version}"
+            .None -> if facts.name == "" || facts.version == "" { "" } else { "nix:{facts.name}@{facts.version}" }
         }
         if !has_immutable_source && (facts.name == "" || facts.version == "" || pname != None || package != None || meta_name != None) {
             losses.push("Nix metadata has no immutable source identity")
@@ -272,7 +272,7 @@ provider_nix_output_path: fn(object: [String:Dyn], losses: ^[String]) -> String?
         losses.push("Nix `outputs` must be a JSON object")
         return None
     }
-    key: if outputs.has_key("out") -> "out" else -> "bin"
+    key: if outputs.has_key("out") { "out" } else { "bin" }
     provider_nix_string_field(outputs, key, "outputs.{key}", ^losses)
 }
 
@@ -280,7 +280,7 @@ provider_nix_output_path: fn(object: [String:Dyn], losses: ^[String]) -> String?
 provider_nix_hash_field: fn(object: [String:Dyn], losses: ^[String]) -> String? Never! {
     keys: [String]{"narHash", "outputHash", "hash", "sha256", "contentHash"}
     loop key in keys {
-        if !object.has_key(key) -> skip
+        if !object.has_key(key) { skip }
         hash: provider_nix_string_field(object, key, key, ^losses)
         if hash == {
             .Val(digest) -> {
@@ -297,12 +297,12 @@ provider_nix_hash_field: fn(object: [String:Dyn], losses: ^[String]) -> String? 
 
 provider_nix_path_identity: fn(path: String) -> NixPathIdentity? Never! {
     ^base: path.cut_last("/")?.after ?? path
-    loop base.ends_with(".drv") -> base = base.removesuffix(".drv")
+    loop base.ends_with(".drv") { base = base.removesuffix(".drv") }
     halves: base.split_once("-") ?? return None
     payload: halves.after.removesuffix("-bin")
     bytes: payload.bytes()
     loop index in 0..<bytes.len() {
-        if (Int{bytes[index]}) != 45 -> skip
+        if (Int{bytes[index]}) != 45 { skip }
         next_code: pkg_bytes_code(bytes, index + 1)
         if next_code >= 48 && next_code <= 57 {
             return Val(NixPathIdentity{name: pkg_bytes_text(bytes, 0, index), version: pkg_bytes_text(bytes, index + 1, bytes.len())})
@@ -314,10 +314,10 @@ provider_nix_path_identity: fn(path: String) -> NixPathIdentity? Never! {
 // The version in `name` after `package-`, when it starts with a digit.
 provider_nix_version_suffix: fn(name: String, package: String) -> String? Never! {
     prefix: "{package}-"
-    if !name.starts_with(prefix) -> return None
+    if !name.starts_with(prefix) { return None }
     suffix: name.removeprefix(prefix)
     first: pkg_bytes_code(suffix.bytes(), 0)
-    if first < 48 || first > 57 -> return None
+    if first < 48 || first > 57 { return None }
     Val(suffix)
 }
 
@@ -395,7 +395,7 @@ provider_nix_hooks: fn(facts: ^MetadataFacts, object: [String:Dyn], losses: ^[St
             "hooks" -> provider_graph_is_text(value) || pkg_json_array(value) == .Val(_) || pkg_json_object(value) == .Val(_)
             else -> provider_graph_is_text(value)
         }
-        if !valid -> losses.push("Nix `{key}` hook has an unsupported shape")
+        if !valid { losses.push("Nix `{key}` hook has an unsupported shape") }
         facts.scripts.push(key)
     }
     facts.scripts = provider_sorted_unique(facts.scripts)
@@ -506,7 +506,7 @@ provider_nix_advisories: fn(facts: ^MetadataFacts, object: [String:Dyn], meta: [
         }
         if provider_graph_json_string_list(value) == {
             .Val(values) -> {
-                loop item in values -> facts.todos.push(item)
+                loop item in values { facts.todos.push(item) }
             }
             .None -> {}
         }
@@ -541,7 +541,7 @@ provider_nix_source_identity: fn(object: [String:Dyn], locked: [String:Dyn]?, dr
     keys: [String]{"sourceIdentity", "immutableSource", "sourcePath", "flake"}
     loop key in keys {
         text: pkg_json_text(object.get(key) ?? Dyn.Null) ?? skip
-        if text.trim() != "" -> return Val(text)
+        if text.trim() != "" { return Val(text) }
     }
     if locked == {
         .Val(fields) -> {
@@ -577,12 +577,12 @@ provider_nix_locked_source_identity: fn(locked: [String:Dyn]) -> String? Never! 
     ^revision: String?{None}
     if provider_graph_json_string(locked, "rev") == {
         .Val(rev) -> {
-            if ProviderSelector.parse("#revision={rev}").is_exact() -> revision = Val(rev)
+            if ProviderSelector.parse("#revision={rev}").is_exact() { revision = Val(rev) }
         }
         .None -> {
             if provider_graph_json_string(locked, "narHash") == {
                 .Val(hash) -> {
-                    if provider_graph_exact_digest(hash) -> revision = Val(hash)
+                    if provider_graph_exact_digest(hash) { revision = Val(hash) }
                 }
                 .None -> {}
             }
@@ -593,6 +593,6 @@ provider_nix_locked_source_identity: fn(locked: [String:Dyn]) -> String? Never! 
         else -> provider_graph_either(owner, repo) ?? ""
     }
     exact: revision ?? return None
-    if name == "" || exact.trim() == "" -> return None
+    if name == "" || exact.trim() == "" { return None }
     Val("{kind}:{name}@{exact}")
 }

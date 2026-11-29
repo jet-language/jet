@@ -106,14 +106,14 @@ crr_declared_names: fn(text: String) -> [String] Never! {
         loop line.starts_with("#") {
             bytes: line.bytes()
             ^at: 1
-            loop at < bytes.len() && (crr_name_byte(bytes[at]) || bytes[at] == 46) -> at += 1
+            loop at < bytes.len() && (crr_name_byte(bytes[at]) || bytes[at] == 46) { at += 1 }
             if at < bytes.len() && bytes[at] == 40 {
                 ^depth: 0
                 loop at < bytes.len() {
-                    if bytes[at] == 40 -> depth += 1
+                    if bytes[at] == 40 { depth += 1 }
                     if bytes[at] == 41 {
                         depth -= 1
-                        if depth == 0 -> break
+                        if depth == 0 { break }
                     }
                     at += 1
                 }
@@ -131,8 +131,8 @@ crr_declared_names: fn(text: String) -> [String] Never! {
         } else if line.starts_with("priv ") { line = line.slice("priv ".len(), line.len()) }
         bytes: line.bytes()
         ^end: 0
-        loop end < bytes.len() && crr_name_byte(bytes[end]) -> end += 1
-        if end == 0 || end >= bytes.len() || (bytes[end] != 58 && bytes[end] != 60) -> skip
+        loop end < bytes.len() && crr_name_byte(bytes[end]) { end += 1 }
+        if end == 0 || end >= bytes.len() || (bytes[end] != 58 && bytes[end] != 60) { skip }
         names.push(line.slice(0, end))
     }
     names
@@ -143,7 +143,7 @@ crr_name_byte: fn(byte: U8) -> Bool Never! {
 }
 
 crr_module: fn(table: ^CRRTable, module_name: String) {
-    if table.modules.get(module_name) == None -> table.modules[module_name] = false
+    if table.modules.get(module_name) == None { table.modules[module_name] = false }
 }
 
 crr_add: fn(table: ^CRRTable, module_name: String, member: String) {
@@ -158,23 +158,23 @@ crr_table: fn(declared: CoreDeclarations) -[FS]> CRRTable {
     ^table: CRRTable{modules: [String:Bool]{}, members: [String:Bool]{}}
     loop entry in declared.modules {
         crr_module(table, entry.name)
-        loop member in entry.members -> crr_add(table, entry.name, member)
-        loop leaf in entry.types -> crr_add(table, entry.name, leaf.name)
+        loop member in entry.members { crr_add(table, entry.name, member) }
+        loop leaf in entry.types { crr_add(table, entry.name, leaf.name) }
     }
-    loop name in declared.namespace_only -> crr_module(table, name)
+    loop name in declared.namespace_only { crr_module(table, name) }
     ^sources: [CoreDeclarationSource]{}
-    loop row in declared.source_rows -> sources.push(row.copy())
-    loop row in declared.parts -> sources.push(row.copy())
-    loop row in declared.runtime -> sources.push(row.copy())
+    loop row in declared.source_rows { sources.push(row.copy()) }
+    loop row in declared.parts { sources.push(row.copy()) }
+    loop row in declared.runtime { sources.push(row.copy()) }
     loop row in sources {
         crr_module(table, row.module_name)
         text: crr_files.read(row.path) !! panic("{row.path} did not read")
         loop name in crr_declared_names(text) {
             crr_add(table, row.module_name, name)
-            if row.owner != "" -> crr_add(table, row.owner, name)
+            if row.owner != "" { crr_add(table, row.owner, name) }
         }
         loop name in row.members {
-            crr_add(table, if row.owner != "" -> row.owner else -> row.module_name, name)
+            crr_add(table, if row.owner != "" { row.owner } else { row.module_name }, name)
         }
     }
     table
@@ -184,8 +184,8 @@ crr_table: fn(declared: CoreDeclarations) -[FS]> CRRTable {
 crr_line: fn(text: String, at: Int) -> Int Never! {
     ^line: 1
     loop (index, byte) in text.bytes() {
-        if index >= at -> break
-        if byte == 10 -> line += 1
+        if index >= at { break }
+        if byte == 10 { line += 1 }
     }
     line
 }
@@ -193,7 +193,7 @@ crr_line: fn(text: String, at: Int) -> Int Never! {
 // The first `count` of `segments`, joined with dots.
 crr_path: fn(segments: [String], count: Int) -> String Never! {
     ^out: [String]{}
-    loop at in 0..<count -> out.push(segments[at].copy())
+    loop at in 0..<count { out.push(segments[at].copy()) }
     out.join(".")
 }
 
@@ -211,7 +211,7 @@ CRRMiss: struct {
 // The dotted path `miss` misses: `<owner>.<member>`, or the module path no
 // Core module prefixes.
 crr_miss_key: fn(miss: CRRMiss) -> String Never! {
-    if miss.owner == Val(owner) -> return "{owner}.{miss.missing}"
+    if miss.owner == Val(owner) { return "{owner}.{miss.missing}" }
     miss.missing.copy()
 }
 
@@ -230,17 +230,17 @@ crr_miss_text: fn(miss: CRRMiss) -> String Never! {
 crr_resolve: fn(table: CRRTable, path: String, text: String, at: Int, segments: [String], written: String) -> CRRMiss? Never! {
     ^count: segments.len()
     loop count > 0 {
-        if table.modules.get(crr_path(segments, count)) != None -> break
+        if table.modules.get(crr_path(segments, count)) != None { break }
         count -= 1
     }
-    if count == segments.len() -> return None
-    if segments[count].starts_with("#") -> return None
+    if count == segments.len() { return None }
+    if segments[count].starts_with("#") { return None }
     owner: crr_path(segments, count)
     unchecked: table.modules.get(owner) == Val(false)
     if count == 0 || (unchecked && CRR_ROOTS.contains(owner)) {
         return Val(CRRMiss{path: path.copy(), line: crr_line(text, at), written: written.copy(), owner: None, missing: crr_path(segments, count + 1)})
     }
-    if unchecked || table.members.get("{owner} {segments[count]}") != None -> return None
+    if unchecked || table.members.get("{owner} {segments[count]}") != None { return None }
     Val(CRRMiss{path: path.copy(), line: crr_line(text, at), written: written.copy(), owner: Val(owner), missing: segments[count].copy()})
 }
 
@@ -262,10 +262,10 @@ crr_aliases: fn(table: CRRTable, tables: TokenTables, tokens: [Token], declared:
             ^depth: 0
             end = at
             loop end < tokens.len() {
-                if tokens[end].kind == TOKEN_LBRACE -> depth += 1
+                if tokens[end].kind == TOKEN_LBRACE { depth += 1 }
                 if tokens[end].kind == TOKEN_RBRACE {
                     depth -= 1
-                    if depth == 0 -> break
+                    if depth == 0 { break }
                 }
                 end += 1
             }
@@ -280,14 +280,14 @@ crr_aliases: fn(table: CRRTable, tables: TokenTables, tokens: [Token], declared:
                     cursor += 2
                 }
                 target: segments.join(".")
-                if table.modules.get(target) != None -> aliases[alias] = target
+                if table.modules.get(target) != None { aliases[alias] = target }
                 at = cursor
                 skip
             }
             at += 1
         }
-        stop: if end < tokens.len() -> end else -> tokens.len()
-        loop marked in start..<stop -> declared[marked] = true
+        stop: if end < tokens.len() { end } else { tokens.len() }
+        loop marked in start..<stop { declared[marked] = true }
         at = end
     }
     aliases
@@ -321,10 +321,10 @@ crr_findings: fn(table: CRRTable, path: String, text: String) -> [CRRMiss] Never
             if cursor < tokens.len() && tokens[cursor].kind == TOKEN_LPAREN && cursor > at + 1 {
                 ^depth: 0
                 loop cursor < tokens.len() {
-                    if tokens[cursor].kind == TOKEN_LPAREN -> depth += 1
-                    if tokens[cursor].kind == TOKEN_RPAREN -> depth -= 1
+                    if tokens[cursor].kind == TOKEN_LPAREN { depth += 1 }
+                    if tokens[cursor].kind == TOKEN_RPAREN { depth -= 1 }
                     marked[cursor] = true
-                    if depth == 0 -> break
+                    if depth == 0 { break }
                     cursor += 1
                 }
             }
@@ -349,11 +349,11 @@ crr_findings: fn(table: CRRTable, path: String, text: String) -> [CRRMiss] Never
         head: token_decoded(tables, tokens[at])
         ^base: [String]{}
         if CRR_ROOTS.contains(head) {
-            if bound.get(head) != None -> skip
+            if bound.get(head) != None { skip }
             base.push(head.copy())
         } else if aliases.get(head) == Val(target) {
-            if bound.get(head) != None -> skip
-            loop segment in target.split(".") -> base.push(segment.copy())
+            if bound.get(head) != None { skip }
+            loop segment in target.split(".") { base.push(segment.copy()) }
         } else { skip }
         ^rest: [String]{}
         ^cursor: at + 1
@@ -361,19 +361,19 @@ crr_findings: fn(table: CRRTable, path: String, text: String) -> [CRRMiss] Never
             rest.push(token_decoded(tables, tokens[cursor + 1]))
             cursor += 2
         }
-        spelled: if rest.len() == 0 -> head.copy() else -> "{head}.{rest.join(".")}"
+        spelled: if rest.len() == 0 { head.copy() } else { "{head}.{rest.join(".")}" }
         // A bracket list after the path names members of it.
         if cursor + 1 < tokens.len() && tokens[cursor].kind == TOKEN_DOT && tokens[cursor + 1].kind == TOKEN_LBRACKET {
             ^item: [String]{}
             ^inner: cursor + 2
             loop inner < tokens.len() && tokens[inner].kind != TOKEN_RBRACKET {
                 kind: tokens[inner].kind
-                if kind == TOKEN_IDENT -> item.push(token_decoded(tables, tokens[inner]))
+                if kind == TOKEN_IDENT { item.push(token_decoded(tables, tokens[inner])) }
                 if kind == TOKEN_COMMA || (inner + 1 < tokens.len() && tokens[inner + 1].kind == TOKEN_RBRACKET) {
                     if item.len() > 0 {
                         ^segments: base.copy()
-                        loop segment in rest -> segments.push(segment.copy())
-                        loop segment in item -> segments.push(segment.copy())
+                        loop segment in rest { segments.push(segment.copy()) }
+                        loop segment in item { segments.push(segment.copy()) }
                         written: "{spelled}.[{item.join(".")}]"
                         if crr_resolve(table, path, text, tokens[at].span.start, segments, written) == Val(finding) {
                             findings.push(finding)
@@ -385,9 +385,9 @@ crr_findings: fn(table: CRRTable, path: String, text: String) -> [CRRMiss] Never
             }
             skip
         }
-        if rest.len() == 0 && !CRR_ROOTS.contains(head) -> skip
+        if rest.len() == 0 && !CRR_ROOTS.contains(head) { skip }
         ^segments: base.copy()
-        loop segment in rest -> segments.push(segment.copy())
+        loop segment in rest { segments.push(segment.copy()) }
         if crr_resolve(table, path, text, tokens[at].span.start, segments, spelled) == Val(finding) {
             findings.push(finding)
         }
@@ -398,12 +398,12 @@ crr_findings: fn(table: CRRTable, path: String, text: String) -> [CRRMiss] Never
 // The tracked Jet sources under CRR_TREES.
 crr_tracked_sources: fn() -> [String] {
     ^argv: [String]{"git", "ls-files", "--"}
-    loop tree in CRR_TREES -> argv.push(tree)
+    loop tree in CRR_TREES { argv.push(tree) }
     listed: crr_process.cmd(argv).stdout(.Capture).stderr(.Capture).run() !! panic("run git ls-files: {err}")
     assert(listed.code == 0, "git ls-files failed: {crr_process.combined_output(listed).trim()}")
     ^paths: [String]{}
     loop line in crr_process.stdout_lines(listed) {
-        if line.ends_with(".jet") -> paths.push(line.copy())
+        if line.ends_with(".jet") { paths.push(line.copy()) }
     }
     paths
 }
@@ -427,7 +427,7 @@ crr_tracked_sources: fn() -> [String] {
     ^findings: [String]{}
     loop path in paths {
         text: crr_files.read(path) !! panic("{path} did not read")
-        if !text.contains("core") && !text.contains("jet_builtins") -> skip
+        if !text.contains("core") && !text.contains("jet_builtins") { skip }
         loop miss in crr_findings(table, path, text) {
             key: crr_miss_key(miss)
             if path.starts_with("Tests/") && CRR_TEST_REFUSED.contains(key) {
@@ -441,7 +441,7 @@ crr_tracked_sources: fn() -> [String] {
                     fixture = true
                 }
             }
-            if !fixture -> findings.push(crr_miss_text(miss))
+            if !fixture { findings.push(crr_miss_text(miss)) }
         }
     }
     loop key in CRR_TEST_REFUSED {
@@ -460,13 +460,13 @@ crr_tracked_sources: fn() -> [String] {
 #Test("a reference to a member no row or declaration gives is named") {
     ^table: CRRTable{modules: [String:Bool]{}, members: [String:Bool]{}}
     modules: [String]{"core", "core.context", "core.service", "core.files", "jet_builtins"}
-    loop name in modules -> crr_module(table, name)
+    loop name in modules { crr_module(table, name) }
     declared: crr_declared_names("#Builtin.Role(.X) priv atomic_rename: fn(a: Int) -> Int {{\nRecord<T>: struct {{\nuse {{\n    impl_x: fn() {{\n#Test(\"t\") {{\n")
     loop name in declared { crr_add(table, "core.files", name) }
     crr_add(table, "jet_builtins", "temp_join")
     crr_add(table, "core.service", "state_publish")
     source: "use {{\n    core: core\n    builtin: jet_builtins\n    fs: core.files\n    ctx: core.context\n    core.files.[Record, gone_type]\n}}\n// core.files.__comment_only\n#On(core.files.event) run: fn() {{\n    core.files.atomic_rename(1)\n    core.service.__host_rename(\"core.files.nope\")\n    builtin.temp_join()\n    builtin.lock_open()\n    fs.Record.new()\n    fs.vanished()\n    core.nothing.at_all()\n    local.core.files.skipped()\n    ctx.deadline\n    core.files.#{{hook}}()\n}}\n"
-    found: loop miss in crr_findings(table, "x.jet", source) -> crr_miss_text(miss)
+    found: [loop miss in crr_findings(table, "x.jet", source) { crr_miss_text(miss) }]
     assert_eq(
         found.join("\n"),
         [String]{

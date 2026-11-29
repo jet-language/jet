@@ -64,7 +64,7 @@ canvas_reasoning_family: fn(record: DerivationRecord) -> String {
     text: "{record.subject} {record.claim} {record.rule} {record.producer}".to_lower()
     loop family in canvas_reasoning_families() {
         loop needle in family.needles {
-            if text.contains(needle) -> return family.name
+            if text.contains(needle) { return family.name }
         }
     }
     "relationships"
@@ -88,12 +88,12 @@ canvas_reasoning_json: fn(source_path: String, index: SemIndex) -> String {
         lens_rows[family] = rows
     }
     ^names: [String]{}
-    loop family in canvas_reasoning_families() -> names.push(family.name)
+    loop family in canvas_reasoning_families() { names.push(family.name) }
     names.push("relationships")
-    lenses: loop name in names -> {
+    lenses: [loop name in names {
         rows: lens_rows.get(name) ?? [String]{}
         "{{\"name\":{json_str(name)},\"records\":[{rows.join(",")}]}}"
-    }
+    }]
     shown_path: source_path.split("\\").join("/")
     "{{\"kind\":\"jet.reasoning/v1\",\"source\":{json_str(shown_path)},\"selection\":\"all\",\"records\":[{records.join(",")}],\"lenses\":[{lenses.join(",")}],\"limits\":{{\"records\":{index.derivations.records.len()},\"records_truncated\":false,\"expanded\":true}}}}"
 }
@@ -105,8 +105,8 @@ canvas_reasoning_json: fn(source_path: String, index: SemIndex) -> String {
 project_checked: fn(path: String, source_id: String, src: String, modules: [JetDriverDocModule], index: SemIndex, runtime_events: String?) -> QueryContext {
     entry: canvas_event_module(path, src, modules) ?? 0
     has_entry: entry < modules.len()
-    game_facts: if has_entry -> canvas_game_facts(source_id, src, modules[entry]) else -> [CanvasGameFact]{}
-    entry_identity: if has_entry -> modules[entry].module_identity else -> ""
+    game_facts: if has_entry { canvas_game_facts(source_id, src, modules[entry]) } else { [CanvasGameFact]{} }
+    entry_identity: if has_entry { modules[entry].module_identity } else { "" }
     blueprint: canvas_blueprint_facts_json(path, src, modules, index, runtime_events, game_facts)
     reasoning: canvas_reasoning_json(path, index)
     checked: canvas_graph_projection(source_id, src, modules, entry_identity, index)
@@ -118,14 +118,14 @@ project_checked: fn(path: String, source_id: String, src: String, modules: [JetD
 // object and the document close together at the end of the text.
 projection_with_facts: fn(projection: ^^Projection, extra: String) -> Projection Never! {
     json: projection.json
-    if !json.ends_with("}}}}") -> return projection
+    if !json.ends_with("}}}}") { return projection }
     Projection{json: "{json.slice(0, json.len() - 2)}{extra}}}}}", inline_exprs: projection.inline_exprs, graph_anchors: projection.graph_anchors, node_refs: projection.node_refs}
 }
 
 // The module of `modules` the name ledger numbers `name_index`.
 canvas_module_at_name_index: fn(modules: [JetDriverDocModule], name_index: Int) -> JetDriverDocModule? {
     loop doc_module in modules {
-        if doc_module.name_module_index == name_index -> return Val(doc_module)
+        if doc_module.name_module_index == name_index { return Val(doc_module) }
     }
     None
 }
@@ -134,13 +134,13 @@ canvas_module_at_name_index: fn(modules: [JetDriverDocModule], name_index: Int) 
 // with the callee spelling an insertion there writes.
 canvas_callable_exports: fn(modules: [JetDriverDocModule], entry: Int) -> [CanvasCallableExport] {
     ^exports: [CanvasCallableExport]{}
-    if entry >= modules.len() -> return exports
+    if entry >= modules.len() { return exports }
     entry_module: modules[entry]
     storage: entry_module.name_ledger ?? return exports
     permit: storage.guard_read()
     entry_index: entry_module.name_module_index
     loop declaration in permit.value.facts.declarations {
-        if declaration.kind != "function" -> skip
+        if declaration.kind != "function" { skip }
         owner: canvas_module_at_name_index(modules, declaration.module_index) ?? skip
         if !name_ledger_visible(permit.value, entry_index, declaration.module_index, declaration.name) {
             skip
@@ -152,14 +152,14 @@ canvas_callable_exports: fn(modules: [JetDriverDocModule], entry: Int) -> [Canva
 
 canvas_callable_callee: fn(ledger: NameLedger, entry_index: Int, declaration: NameDeclaration, module_alias: String) -> String {
     source_path: source_item_path(ledger, declaration.module_index, module_alias, declaration.name, declaration.span, "")
-    if declaration.module_index == entry_index -> return source_path
+    if declaration.module_index == entry_index { return source_path }
     leaf: name_facts_leaf(source_path)
     loop alias in ledger.facts.aliases {
         if alias.module_index == entry_index && alias.target_module == .Val(target) && target == declaration.module_index && name_facts_leaf(alias.target) == leaf {
             return alias.name
         }
     }
-    prefix_alias: if module_alias == "" -> leaf else -> module_alias
+    prefix_alias: if module_alias == "" { leaf } else { module_alias }
     loop alias in ledger.facts.aliases {
         if alias.module_index == entry_index && alias.target_module == .Val(target) && target == declaration.module_index && alias.target == prefix_alias {
             return "{alias.name}.{source_path}"
@@ -170,20 +170,20 @@ canvas_callable_callee: fn(ledger: NameLedger, entry_index: Int, declaration: Na
 
 canvas_blueprint_facts_json: fn(path: String, src: String, modules: [JetDriverDocModule], index: SemIndex, runtime_events: String?, game_facts: [CanvasGameFact]) -> String {
     ^interfaces: [String]{}
-    loop doc_module in modules -> collect_module_interfaces(doc_module, ^interfaces)
-    outputs: loop output in index.outputs -> output_fact_json(output)
-    state_graphs: loop graph in index.state_graphs -> state_graph_json(graph)
+    loop doc_module in modules { collect_module_interfaces(doc_module, ^interfaces) }
+    outputs: [loop output in index.outputs { output_fact_json(output) }]
+    state_graphs: [loop graph in index.state_graphs { state_graph_json(graph) }]
     ^assets: [String]{}
     ^components: [String]{}
     loop fact in game_facts {
-        if fact.kind == "asset" -> assets.push(canvas_game_fact_json(fact))
-        if fact.kind == "component" -> components.push(canvas_game_fact_json(fact))
+        if fact.kind == "asset" { assets.push(canvas_game_fact_json(fact)) }
+        if fact.kind == "component" { components.push(canvas_game_fact_json(fact)) }
     }
     "{{\"runtime_events\":{runtime_events ?? "null"},\"event_dispatchers\":[{event_dispatcher_facts(path, src, modules, index).join(",")}],\"interfaces\":[{interfaces.join(",")}],\"task_flows\":[{task_flow_facts(src).join(",")}],\"outputs\":[{outputs.join(",")}],\"state_graphs\":[{state_graphs.join(",")}],\"assets\":[{assets.join(",")}],\"components\":[{components.join(",")}],\"package_facts\":null,\"workspace_overlays\":null,\"source_truth\":\"ordinary_jet_source\"}}"
 }
 
 canvas_game_fact_json: fn(fact: CanvasGameFact) -> String {
-    field_span: if fact.field_span == .Val(span) -> span_json(span) else -> "null"
+    field_span: if fact.field_span == .Val(span) { span_json(span) } else { "null" }
     fields: "{{{json_str(fact.field)}:{{\"source_span\":{field_span},\"source\":{json_str(fact.value_source)}}}}}"
     "{{\"kind\":{json_str(fact.kind)},\"operation\":{json_str(fact.operation)},\"source_id\":{json_str(fact.source_id)},\"source_span\":{span_json(fact.source_span)},\"authored_instance_id\":{json_str(fact.authored_instance_id)},\"field\":{json_str(fact.field)},\"value\":{json_str(fact.value_source)},\"fields\":{fields},\"source_truth\":\"ordinary_jet_source\",\"fact_source\":\"checked_game_call\"}}"
 }
@@ -239,7 +239,7 @@ note_game_call: fn(tables: ASTTables, out: ^[CanvasGameFact], source_id: String,
             operation = "scene.component"
             field = "component"
             if type_args.len() > 0 || owner_type_args.len() > 0 {
-                written: if type_args.len() > 0 -> type_args[0] else -> owner_type_args[0]
+                written: if type_args.len() > 0 { type_args[0] } else { owner_type_args[0] }
                 value_source = type_name(written)
                 field_span = game_type_name_span(src, source_span, method_span, value_source)
             } else if args.len() > 0 {
@@ -256,7 +256,7 @@ note_game_call: fn(tables: ASTTables, out: ^[CanvasGameFact], source_id: String,
         out.push(
             CanvasGameFact{
                 source_id: source_id,
-                kind: if operation == "scene.component" -> "component" else -> "asset",
+                kind: if operation == "scene.component" { "component" } else { "asset" },
                 operation: operation,
                 field: field,
                 value_source: value_source,
@@ -270,15 +270,15 @@ note_game_call: fn(tables: ASTTables, out: ^[CanvasGameFact], source_id: String,
 
 game_assets_receiver: fn(tables: ASTTables, expr: ExprNode) -> Bool {
     view: ast_expr(tables, expr)
-    if view == .Field(_, name, _, _) -> return name == "assets"
-    if view == .Paren(inner, _, _) -> return game_assets_receiver(tables, inner)
+    if view == .Field(_, name, _, _) { return name == "assets" }
+    if view == .Paren(inner, _, _) { return game_assets_receiver(tables, inner) }
     false
 }
 
 game_receiver_start: fn(tables: ASTTables, expr: ExprNode) -> Int {
     view: ast_expr(tables, expr)
-    if view == .Field(base, _, _, _) -> return game_receiver_start(tables, base)
-    if view == .Paren(base, _, _) -> return game_receiver_start(tables, base)
+    if view == .Field(base, _, _, _) { return game_receiver_start(tables, base) }
+    if view == .Paren(base, _, _) { return game_receiver_start(tables, base) }
     ast_expr_span(tables, expr).start
 }
 
@@ -292,44 +292,44 @@ game_method_call_span: fn(tables: ASTTables, src: String, receiver: ExprNode, me
 // string literals are skipped.
 call_close_after: fn(src: String, from: Int) -> Int? {
     bytes: src.bytes()
-    if from < 0 || from > bytes.len() -> return None
+    if from < 0 || from > bytes.len() { return None }
     ^open: from
-    loop open < bytes.len() && bytes[open] != (U8{40}) -> open += 1
-    if open == bytes.len() -> return None
+    loop open < bytes.len() && bytes[open] != (U8{40}) { open += 1 }
+    if open == bytes.len() { return None }
     ^depth: 0
     ^in_string: false
     ^escaped: false
     loop index in open..<bytes.len() {
         byte: Int{bytes[index]}
         if in_string {
-            if escaped -> escaped = false else if byte == 92 -> escaped = true else if byte == 34 {
+            if escaped { escaped = false } else if byte == 92 { escaped = true } else if byte == 34 {
                 in_string = false
             }
             skip
         }
-        if byte == 34 -> in_string = true else if byte == 40 -> depth += 1 else if byte == 41 {
+        if byte == 34 { in_string = true } else if byte == 40 { depth += 1 } else if byte == 41 {
             depth -= 1
-            if depth == 0 -> return Val(index + 1)
+            if depth == 0 { return Val(index + 1) }
         }
     }
     None
 }
 
 game_type_name_span: fn(src: String, enclosing: Span, method_span: Span, written: String) -> Span? {
-    start: if method_span.end < enclosing.end -> method_span.end else -> enclosing.end
+    start: if method_span.end < enclosing.end { method_span.end } else { enclosing.end }
     bytes: src.bytes()
-    end: if enclosing.end < bytes.len() -> enclosing.end else -> bytes.len()
-    if start < 0 || start >= end -> return None
+    end: if enclosing.end < bytes.len() { enclosing.end } else { bytes.len() }
+    if start < 0 || start >= end { return None }
     relative: textparse.find(foundation_byte_text(bytes, start, end), written) ?? return None
     Val(Span{start: start + relative, end: start + relative + written.count_bytes()})
 }
 
 state_graph_json: fn(graph: SemStateGraph) -> String {
-    states: loop state in graph.states -> {
-        reachable: if state.reachable == .Val(value) -> json_bool(value) else -> "null"
+    states: [loop state in graph.states {
+        reachable: if state.reachable == .Val(value) { json_bool(value) } else { "null" }
         "{{\"name\":{json_str(state.name)},\"terminal\":{json_bool(state.terminal)},\"reachable\":{reachable},\"span\":{span_json(state.span)}}}"
-    }
-    transitions: loop transition in graph.transitions -> "{{\"operation\":{json_str(transition.operation)},\"from\":{json_optional_str(transition.from)},\"to\":{json_str(transition.to)}}}"
+    }]
+    transitions: [loop transition in graph.transitions { "{{\"operation\":{json_str(transition.operation)},\"from\":{json_optional_str(transition.from)},\"to\":{json_str(transition.to)}}}" }]
     "{{\"owner\":{json_str(graph.owner)},\"module\":{json_str(graph.module_path)},\"states\":[{states.join(",")}],\"transitions\":[{transitions.join(",")}]}}"
 }
 
@@ -357,14 +357,14 @@ collect_interface_facts: fn(items: [Item], out: ^[String], scope: String, src: S
             }
         } else if item == .Struct(structure) {
             loop block in structure.trait_impls {
-                if block.compiler_generated -> skip
+                if block.compiler_generated { skip }
                 type_path: source_item_path(ledger, module_index, module_alias, structure.name, structure.name_span, scope)
                 trait_path: source_item_path(ledger, module_index, module_alias, block.trait_name, block.trait_span, scope)
                 out.push(trait_impl_fact_json(type_path, trait_path, block.methods, block.assoc_type_impls, block.delegation_field, block.trait_span))
             }
         } else if item == .Enum(definition) {
             loop block in definition.trait_impls {
-                if block.compiler_generated -> skip
+                if block.compiler_generated { skip }
                 type_path: source_item_path(ledger, module_index, module_alias, definition.name, definition.name_span, scope)
                 trait_path: source_item_path(ledger, module_index, module_alias, block.trait_name, block.trait_span, scope)
                 out.push(trait_impl_fact_json(type_path, trait_path, block.methods, block.assoc_type_impls, block.delegation_field, block.trait_span))
@@ -382,7 +382,7 @@ collect_interface_facts: fn(items: [Item], out: ^[String], scope: String, src: S
 // own alias.
 source_item_path: fn(ledger: NameLedger, module_index: Int, module_alias: String, internal_name: String, span: Span, scope: String) -> String {
     ^candidates: [String]{"{module_alias}.{internal_name}"}
-    if scope != "" -> candidates.push("{module_alias}.{scope}{internal_name}")
+    if scope != "" { candidates.push("{module_alias}.{scope}{internal_name}") }
     loop candidate in candidates {
         if name_ledger_display_path(ledger, module_index, candidate, Val(module_index)) == .Val(path) {
             return strip_module_alias(path, module_alias)
@@ -391,7 +391,7 @@ source_item_path: fn(ledger: NameLedger, module_index: Int, module_alias: String
     if name_ledger_display_path_at(ledger, module_index, span, internal_name, None, Val(module_index)) == .Val(path) {
         return strip_module_alias(path, module_alias)
     }
-    fallback: if scope == "" || internal_name.contains(".") -> internal_name else -> "{scope}{internal_name}"
+    fallback: if scope == "" || internal_name.contains(".") { internal_name } else { "{scope}{internal_name}" }
     strip_module_alias(fallback, module_alias)
 }
 
@@ -401,19 +401,19 @@ strip_module_alias: fn(path: String, module_alias: String) -> String {
 
 // The part of a dotted path before its last segment, else "".
 path_scope: fn(path: String) -> String {
-    if path.cut_last(".") == .Val(parts) -> parts.before else -> ""
+    if path.cut_last(".") == .Val(parts) { parts.before } else { "" }
 }
 
 trait_fact_json: fn(src: String, definition: TraitDef, display_path: String) -> String {
-    associated_types: loop entry in definition.assoc_types -> json_str(entry.name)
-    methods: loop method in definition.methods -> trait_method_json(src, method)
+    associated_types: [loop entry in definition.assoc_types { json_str(entry.name) }]
+    methods: [loop method in definition.methods { trait_method_json(src, method) }]
     "{{\"kind\":\"trait_interface\",\"trait\":{json_str(name_facts_leaf(display_path))},\"scope\":{json_str(path_scope(display_path))},\"associated_types\":[{associated_types.join(",")}],\"methods\":[{methods.join(",")}],\"source_span\":{span_json(definition.name_span)},\"authoring\":[\"create_trait_impl\",\"jump_trait_to_impls\",\"palette_trait_methods\"]}}"
 }
 
 trait_method_json: fn(src: String, method: TraitMethodSig) -> String {
     ^effects: [String]{}
     if method.declared_effects == .Val(row) {
-        loop entry in row -> effects.push(json_str(entry.name))
+        loop entry in row { effects.push(json_str(entry.name)) }
     }
     "{{\"name\":{json_str(method.name)},\"signature\":{json_str(trait_method_signature(src, method))},\"required\":{json_bool(method.default_body == None)},\"default\":{json_bool(method.default_body != None)},\"pure\":{json_bool(method.is_pure)},\"effects\":[{effects.join(",")}],\"source_span\":{span_json(method.span)}}}"
 }
@@ -429,8 +429,8 @@ trait_method_signature: fn(src: String, method: TraitMethodSig) -> String {
 }
 
 trait_impl_fact_json: fn(type_path: String, trait_path: String, methods: [Func], associated: [jet_ast.NamedType], delegation_field: String?, span: Span) -> String {
-    method_names: loop method in methods -> json_str(method.name)
-    associated_types: loop entry in associated -> json_str(entry.name)
+    method_names: [loop method in methods { json_str(method.name) }]
+    associated_types: [loop entry in associated { json_str(entry.name) }]
     "{{\"kind\":\"trait_impl\",\"type\":{json_str(type_path)},\"trait\":{json_str(name_facts_leaf(trait_path))},\"scope\":{json_str(path_scope(trait_path))},\"methods\":[{method_names.join(",")}],\"associated_types\":[{associated_types.join(",")}],\"delegation_field\":{json_optional_str(delegation_field)},\"source_span\":{span_json(span)},\"diagnostic_affordance\":\"surface_missing_trait_members\"}}"
 }
 
@@ -443,9 +443,9 @@ event_dispatcher_facts: fn(path: String, source: String, modules: [JetDriverDocM
     src: doc_module.source
     aliases: event_module_aliases(doc_module.imports)
     loop call in index.calls {
-        if call.module_path != doc_module.path -> skip
+        if call.module_path != doc_module.path { skip }
         call_source_span: event_call_span(src, call.span) ?? call.span
-        call_source: if call_source_span.end <= src.count_bytes() -> foundation_byte_text(src.bytes(), call_source_span.start, call_source_span.end) else -> call.callee
+        call_source: if call_source_span.end <= src.count_bytes() { foundation_byte_text(src.bytes(), call_source_span.start, call_source_span.end) } else { call.callee }
         receiver: event_receiver(src, index, call.span, doc_module.path)
         ^kind: event_constructor_kind(src, call.span, call.callee, aliases)
         if kind == None && receiver == .Val(found) {
@@ -454,11 +454,11 @@ event_dispatcher_facts: fn(path: String, source: String, modules: [JetDriverDocM
         found_kind: kind ?? skip
         scope: event_scope_argument(index, call_source_span, doc_module.path)
         ^receiver_type: constructor_type(call.callee, call_source)
-        if receiver_type == None && receiver == .Val(found) -> receiver_type = Val(found.ty)
-        receiver_name: if receiver == .Val(found) -> json_str(found.name) else -> "null"
-        receiver_span: if receiver == .Val(found) -> span_json(found.span) else -> "null"
-        scope_name: if scope == .Val(found) -> json_str(found.name) else -> "null"
-        scope_span: if scope == .Val(found) -> span_json(found.span) else -> "null"
+        if receiver_type == None && receiver == .Val(found) { receiver_type = Val(found.ty) }
+        receiver_name: if receiver == .Val(found) { json_str(found.name) } else { "null" }
+        receiver_span: if receiver == .Val(found) { span_json(found.span) } else { "null" }
+        scope_name: if scope == .Val(found) { json_str(found.name) } else { "null" }
+        scope_span: if scope == .Val(found) { span_json(found.span) } else { "null" }
         facts.push("{{\"kind\":{json_str(found_kind)},\"source\":{json_str(call_source)},\"source_span\":{span_json(call_source_span)},\"receiver\":{receiver_name},\"receiver_source_span\":{receiver_span},\"receiver_type\":{json_optional_str(receiver_type)},\"scope\":{scope_name},\"scope_source_span\":{scope_span},\"fact_source\":\"semindex_checked_call\",\"lifetime\":\"EventScope-owned\",\"observables\":[\"listener_count\",\"blocked_count\",\"queued_count\",\"running_count\",\"DispatchReport.trace\"],\"semantics\":\"core.event_source_truth\"}}")
     }
     facts
@@ -466,10 +466,10 @@ event_dispatcher_facts: fn(path: String, source: String, modules: [JetDriverDocM
 
 canvas_event_module: fn(path: String, source: String, modules: [JetDriverDocModule]) -> Int? {
     loop (position, doc_module) in modules {
-        if doc_module.path == path || doc_module.physical_path == path -> return Val(position)
+        if doc_module.path == path || doc_module.physical_path == path { return Val(position) }
     }
     loop (position, doc_module) in modules {
-        if doc_module.source == source -> return Val(position)
+        if doc_module.source == source { return Val(position) }
     }
     None
 }
@@ -487,13 +487,13 @@ event_module_aliases: fn(imports: [ImportDecl]) -> [String] {
 
 event_constructor_kind: fn(src: String, call_span: Span, callee: String, aliases: [String]) -> String? {
     src_bytes: src.bytes()
-    end: if call_span.start < src_bytes.len() -> call_span.start else -> src_bytes.len()
+    end: if call_span.start < src_bytes.len() { call_span.start } else { src_bytes.len() }
     before: foundation_byte_text(src_bytes, 0, end).trim_end()
     ^qualified: false
     loop alias in aliases {
-        if before.ends_with("{alias}.") -> qualified = true
+        if before.ends_with("{alias}.") { qualified = true }
     }
-    if !qualified -> return None
+    if !qualified { return None }
     if callee == {
         "new" -> Val("event_stream_create")
         "with_policy" -> Val("event_stream_create_with_policy")
@@ -508,13 +508,13 @@ event_constructor_kind: fn(src: String, call_span: Span, callee: String, aliases
 
 // The type a constructor call makes, from the type arguments it writes.
 constructor_type: fn(callee: String, source: String) -> String? {
-    if callee == "scope" -> return Val("EventScope")
-    if callee == "policy_sync" -> return Val("EventPolicy")
+    if callee == "scope" { return Val("EventScope") }
+    if callee == "policy_sync" { return Val("EventPolicy") }
     start: source.index_of("<") ?? return None
     rest: source.slice(start + 1, source.len())
     close: rest.index_of(">") ?? return None
     args: rest.slice(0, close).trim()
-    if args == "" -> return None
+    if args == "" { return None }
     if callee == {
         "new" | "with_policy" -> Val("Event<{args}>")
         "async_result" -> Val("AsyncEvent<{args}>")
@@ -550,7 +550,7 @@ event_receiver: fn(src: String, index: SemIndex, call_span: Span, module_path: S
         if foundation_byte_text(src.bytes(), reference.span.end, call_span.start).trim() != "." {
             skip
         }
-        if best == .Val(current) && current.span.end > reference.span.end -> skip
+        if best == .Val(current) && current.span.end > reference.span.end { skip }
         best = Val(reference)
     }
     found: best ?? return None
@@ -576,7 +576,7 @@ event_scope_argument: fn(index: SemIndex, call_span: Span, module_path: String) 
         target: reference.target ?? skip
         definition: definition_for_anchor(index, target) ?? skip
         if definition.kind == .Local(_, .Val(ty)) && type_name(ty) == "EventScope" {
-            if best == .Val(current) && current.span.start <= reference.span.start -> skip
+            if best == .Val(current) && current.span.start <= reference.span.start { skip }
             best = Val(CanvasEventOperand{name: reference.name, ty: "EventScope", span: reference.span})
         }
     }
@@ -589,37 +589,37 @@ event_method_kind: fn(receiver_type: String, method: String) -> String? {
     stream: receiver_type.starts_with("Event<")
     async_stream: receiver_type.starts_with("AsyncEvent<")
     report: receiver_type.starts_with("DispatchReport<")
-    if handler && method == "on" -> return Val("event_subscribe")
-    if handler && method == "once" -> return Val("event_subscribe_once")
-    if handler && method == "on_priority" -> return Val("event_subscribe_priority")
-    if handler && method == "listener_count" -> return Val("event_listener_count")
-    if stream && method == "emit" -> return Val("event_emit")
-    if async_stream && method == "emit_async" -> return Val("event_emit_async")
-    if async_stream && method == "close" -> return Val("event_close")
-    if async_stream && method == "queued_count" -> return Val("event_queued_count")
-    if async_stream && method == "running_count" -> return Val("event_running_count")
-    if async_stream && method == "blocked_count" -> return Val("event_pending_count")
-    if receiver_type.starts_with("Hook<") && method == "run" -> return Val("hook_run")
+    if handler && method == "on" { return Val("event_subscribe") }
+    if handler && method == "once" { return Val("event_subscribe_once") }
+    if handler && method == "on_priority" { return Val("event_subscribe_priority") }
+    if handler && method == "listener_count" { return Val("event_listener_count") }
+    if stream && method == "emit" { return Val("event_emit") }
+    if async_stream && method == "emit_async" { return Val("event_emit_async") }
+    if async_stream && method == "close" { return Val("event_close") }
+    if async_stream && method == "queued_count" { return Val("event_queued_count") }
+    if async_stream && method == "running_count" { return Val("event_running_count") }
+    if async_stream && method == "blocked_count" { return Val("event_pending_count") }
+    if receiver_type.starts_with("Hook<") && method == "run" { return Val("hook_run") }
     if receiver_type.starts_with("DecisionHook<") && method == "run" {
         return Val("decision_hook_run")
     }
-    if receiver_type == "EventScope" && method == "cancel" -> return Val("event_scope_cancel")
+    if receiver_type == "EventScope" && method == "cancel" { return Val("event_scope_cancel") }
     if receiver_type == "EventScope" && method == "active_count" {
         return Val("event_scope_active_count")
     }
-    if receiver_type == "Subscription" && method == "unsubscribe" -> return Val("event_unsubscribe")
+    if receiver_type == "Subscription" && method == "unsubscribe" { return Val("event_unsubscribe") }
     if receiver_type == "Subscription" && method == "is_active" {
         return Val("event_subscription_active")
     }
-    if receiver_type == "EventTrace" && method == "summary" -> return Val("event_trace_summary")
+    if receiver_type == "EventTrace" && method == "summary" { return Val("event_trace_summary") }
     if receiver_type == "EventTrace" && (method == "delivered" || method == "queued" || method == "dropped") {
         return Val("event_trace_count")
     }
-    if report && method == "accepted" -> return Val("event_report_accepted")
-    if report && method == "delivered_handlers" -> return Val("event_report_delivered")
-    if report && method == "state" -> return Val("event_report_state")
-    if report && method == "failures" -> return Val("event_report_failures")
-    if report && method == "trace" -> return Val("event_report_trace")
+    if report && method == "accepted" { return Val("event_report_accepted") }
+    if report && method == "delivered_handlers" { return Val("event_report_delivered") }
+    if report && method == "state" { return Val("event_report_state") }
+    if report && method == "failures" { return Val("event_report_failures") }
+    if report && method == "trace" { return Val("event_report_trace") }
     None
 }
 

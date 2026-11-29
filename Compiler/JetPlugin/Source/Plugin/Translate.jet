@@ -184,9 +184,9 @@ plug_rows: fn(m: ^IRModule) -> PlugRows Never! {
 }
 
 plug_row: fn(rows: PlugRows, value: Int) -> Int Never! {
-    if value == WASM_I32 -> return rows.i32
-    if value == WASM_F32 -> return rows.f32
-    if value == WASM_F64 -> return rows.f64
+    if value == WASM_I32 { return rows.i32 }
+    if value == WASM_F32 { return rows.f32 }
+    if value == WASM_F64 { return rows.f64 }
     rows.word
 }
 
@@ -270,7 +270,7 @@ PlugCx: struct {
     // A wrapping integer operation, or a float one.
     op2: fn(^self, op: IROp, row: Int, left: Int, right: Int) -> Int Never! {
         dst: self.temp(row)
-        policy: if row == self.rows.f64 -> -1 else -> IR_OVERFLOW_WRAP
+        policy: if row == self.rows.f64 { -1 } else { IR_OVERFLOW_WRAP }
         self.emit(op, dst, left, right, policy)
         dst
     }
@@ -305,14 +305,14 @@ PlugCx: struct {
 
     // A runtime helper's call; `row` -1 for none.
     rt: fn(^self, name: String, args: [Int], row: Int) -> Int Never! {
-        dst: if row >= 0 -> self.temp(row) else -> -1
+        dst: if row >= 0 { self.temp(row) } else { -1 }
         start: ir_args(^self.f, args)
         self.emit(IROp.CallRuntime, dst, self.names.get(name) ?? panic("plugin runtime name {name} not interned"), start, args.len())
         dst
     }
 
     call: fn(^self, callee: Int, args: [Int], row: Int) -> Int Never! {
-        dst: if row >= 0 -> self.temp(row) else -> -1
+        dst: if row >= 0 { self.temp(row) } else { -1 }
         start: ir_args(^self.f, args)
         self.emit(IROp.Call, dst, callee, start, args.len())
         dst
@@ -321,7 +321,7 @@ PlugCx: struct {
     // The out area a call to a function of type `ty` passes after the
     // instance: one frame word per result past the first, or -1.
     out_area: fn(^self, ty: WasmFuncType) -> Int Never! {
-        if ty.results.len() < 2 -> return -1
+        if ty.results.len() < 2 { return -1 }
         area: self.temp(self.rows.word)
         self.emit(IROp.StackAddress, area, 8 * (ty.results.len() - 1), 8, -1)
         area
@@ -349,7 +349,7 @@ PlugCx: struct {
     // The top `count` operands, in stack order.
     pops: fn(^self, count: Int) -> [Int] Never! {
         ^out: [Int]{}
-        loop _ in 0..<count -> out.push(-1)
+        loop _ in 0..<count { out.push(-1) }
         ^k: count
         loop k > 0 {
             k -= 1
@@ -359,7 +359,7 @@ PlugCx: struct {
     }
 
     truncate: fn(^self, height: Int) Never! {
-        loop self.stack.len() > height -> _: self.stack.pop()
+        loop self.stack.len() > height { _: self.stack.pop() }
     }
 
     // Copies `values` into `slots`, through fresh temporaries when a value
@@ -367,7 +367,7 @@ PlugCx: struct {
     transfer: fn(^self, values: [Int], slots: [Int]) Never! {
         ^overlap: false
         loop value in values {
-            if slots.contains(value) -> overlap = true
+            if slots.contains(value) { overlap = true }
         }
         ^sources: values
         if overlap {
@@ -377,7 +377,7 @@ PlugCx: struct {
                 sources.push(kept)
             }
         }
-        loop (k, slot) in slots -> self.emit(IROp.Copy, slot, sources[k], -1, -1)
+        loop (k, slot) in slots { self.emit(IROp.Copy, slot, sources[k], -1, -1) }
     }
 
     ret_dummy: fn(^self) Never! { self.emit(IROp.Return, -1, self.dummy, -1, -1) }
@@ -451,14 +451,14 @@ PlugCx: struct {
     }
 
     unsigned: fn(^self, value: Int, wide: Bool) -> Int Never! {
-        if wide -> return self.emit_copy(self.rows.u64, value)
+        if wide { return self.emit_copy(self.rows.u64, value) }
         low: self.zext(value)
         self.emit_copy(self.rows.u32, low)
     }
 
     signed: fn(^self, value: Int, wide: Bool) -> Int Never! {
         bits: self.emit_copy(self.rows.word, value)
-        if wide -> return bits
+        if wide { return bits }
         self.narrow32(bits)
     }
 
@@ -471,7 +471,7 @@ PlugCx: struct {
 
     // An i32's truth as a Bool.
     truth: fn(^self, value: Int) -> Int Never! {
-        if self.flags.get(value) == .Val(test) -> return test
+        if self.flags.get(value) == .Val(test) { return test }
         zero: self.konst(self.rows.i32, 0)
         self.cmp(IROp.Ne, value, zero)
     }
@@ -507,9 +507,9 @@ PlugCx: struct {
     // A branch to the label `depth` blocks out, carrying its values.
     branch: fn(^self, depth: Int) Never! {
         target: self.frames.len() - 1 - depth
-        slots: if self.frames[target].kind == PLUG_FRAME_LOOP -> self.frames[target].param_slots else -> self.frames[target].result_slots
+        slots: if self.frames[target].kind == PLUG_FRAME_LOOP { self.frames[target].param_slots } else { self.frames[target].result_slots }
         ^values: [Int]{}
-        loop k in (self.stack.len() - slots.len())..<self.stack.len() -> values.push(self.stack[k])
+        loop k in (self.stack.len() - slots.len())..<self.stack.len() { values.push(self.stack[k]) }
         self.transfer(values, slots)
         out: ir_depth(self.f, self.frames[target].opener)
         self.emit(IROp.Br, -1, out, -1, -1)
@@ -524,7 +524,7 @@ PlugCx: struct {
         }
         ir_else(^self.f, 0)
         self.truncate(self.frames[top].height)
-        loop slot in self.frames[top].param_slots -> self.push(slot)
+        loop slot in self.frames[top].param_slots { self.push(slot) }
         self.frames[top].has_else = true
         self.dead = false
     }
@@ -551,7 +551,7 @@ PlugCx: struct {
             loop k in 1..<frame.result_slots.len() {
                 self.store(self.out, (k - 1) * 8, frame.result_slots[k])
             }
-            self.emit(IROp.Return, -1, if frame.result_slots.len() > 0 -> frame.result_slots[0] else -> -1, -1, -1)
+            self.emit(IROp.Return, -1, if frame.result_slots.len() > 0 { frame.result_slots[0] } else { -1 }, -1, -1)
             self.dead = true
             return
         }
@@ -574,7 +574,7 @@ PlugCx: struct {
             slot: self.temp(plug_row(self.rows, result))
             results.push(slot)
         }
-        opener: if kind == PLUG_FRAME_IF -> ir_open_if(^self.f, test, 0) else -> ir_open(^self.f, if kind == PLUG_FRAME_LOOP -> IROp.Loop else -> IROp.Block, 0)
+        opener: if kind == PLUG_FRAME_IF { ir_open_if(^self.f, test, 0) } else { ir_open(^self.f, if kind == PLUG_FRAME_LOOP { IROp.Loop } else { IROp.Block }, 0) }
         self.frames.push(
             PlugFrame{
                 kind: kind,
@@ -587,14 +587,14 @@ PlugCx: struct {
                 has_else: false,
             },
         )
-        loop slot in params -> self.push(slot)
-        if kind == PLUG_FRAME_LOOP -> self.fuel()
+        loop slot in params { self.push(slot) }
+        if kind == PLUG_FRAME_LOOP { self.fuel() }
     }
 }
 
 plug_block_sig: fn(scope: PlugScope, block_type: Int) -> WasmFuncType Never! {
-    if block_type == WASM_BLOCK_EMPTY -> return WasmFuncType{params: [Int]{}, results: [Int]{}}
-    if block_type < 0 -> return WasmFuncType{params: [Int]{}, results: [Int]{block_type + 128}}
+    if block_type == WASM_BLOCK_EMPTY { return WasmFuncType{params: [Int]{}, results: [Int]{}} }
+    if block_type < 0 { return WasmFuncType{params: [Int]{}, results: [Int]{block_type + 128}} }
     scope.types[block_type]
 }
 
@@ -617,9 +617,9 @@ plug_translate: fn(kit: PlugKit, scope: PlugScope, fid: Int, ty: WasmFuncType, c
         dummy: -1,
         at: code.start,
     }
-    cx.f.result = if ty.results.len() > 0 -> plug_row(rows, ty.results[0]) else -> -1
+    cx.f.result = if ty.results.len() > 0 { plug_row(rows, ty.results[0]) } else { -1 }
     cx.inst = ir_slot(^cx.f, rows.word, IRSlotKind.Param, -1, 0)
-    if ty.results.len() > 1 -> cx.out = ir_slot(^cx.f, rows.word, IRSlotKind.Param, -1, 0)
+    if ty.results.len() > 1 { cx.out = ir_slot(^cx.f, rows.word, IRSlotKind.Param, -1, 0) }
     loop param in ty.params {
         slot: ir_slot(^cx.f, plug_row(rows, param), IRSlotKind.Param, -1, 0)
         cx.locals.push(slot)
@@ -629,7 +629,7 @@ plug_translate: fn(kit: PlugKit, scope: PlugScope, fid: Int, ty: WasmFuncType, c
         cx.locals.push(slot)
         cx.emit(IROp.Const, slot, 0, -1, -1)
     }
-    if cx.f.result >= 0 -> cx.dummy = cx.konst(cx.f.result, 0)
+    if cx.f.result >= 0 { cx.dummy = cx.konst(cx.f.result, 0) }
     cx.fuel()
     depth: cx.load(rows.word, cx.inst, PLUG_INST_DEPTH)
     one: cx.word(1)
@@ -643,7 +643,7 @@ plug_translate: fn(kit: PlugKit, scope: PlugScope, fid: Int, ty: WasmFuncType, c
         cx.at = code.at[k]
         plug_op(^cx, kit, scope, code, k)!
     }
-    if cx.frames.len() != 0 -> return Err(WasmError.new("function {fid}: unterminated body", cx.at))
+    if cx.frames.len() != 0 { return Err(WasmError.new("function {fid}: unterminated body", cx.at)) }
     Ok(cx.f.move())
 }
 
@@ -708,9 +708,9 @@ plug_op: fn(cx: ^PlugCx, kit: PlugKit, scope: PlugScope, code: WasmCode, k: Int)
             args: cx.pops(ty.params.len())
             ^all: [Int]{cx.inst}
             area: cx.out_area(ty)
-            if area >= 0 -> all.push(area)
-            loop arg in args -> all.push(arg)
-            row: if ty.results.len() > 0 -> plug_row(rows, ty.results[0]) else -> -1
+            if area >= 0 { all.push(area) }
+            loop arg in args { all.push(arg) }
+            row: if ty.results.len() > 0 { plug_row(rows, ty.results[0]) } else { -1 }
             result: cx.call(kit.base + scope.funcs[a], all, row)
             cx.check(true)
             cx.push_results(ty, result, area)
@@ -727,9 +727,9 @@ plug_op: fn(cx: ^PlugCx, kit: PlugKit, scope: PlugScope, code: WasmCode, k: Int)
             cx.check(false)
             ^all: [Int]{cx.inst, target}
             area: cx.out_area(ty)
-            if area >= 0 -> all.push(area)
-            loop arg in args -> all.push(arg)
-            row: if ty.results.len() > 0 -> plug_row(rows, ty.results[0]) else -> -1
+            if area >= 0 { all.push(area) }
+            loop arg in args { all.push(arg) }
+            row: if ty.results.len() > 0 { plug_row(rows, ty.results[0]) } else { -1 }
             result: cx.call(kit.dispatch_base + scope.type_sigs[a], all, row)
             cx.check(true)
             cx.push_results(ty, result, area)
@@ -852,7 +852,7 @@ plug_op: fn(cx: ^PlugCx, kit: PlugKit, scope: PlugScope, code: WasmCode, k: Int)
         op >= 0xfc00 && op <= 0xfc07 -> {
             n: op - 0xfc00
             value: cx.pop()
-            plug_trunc(^cx, value, n % 4 < 2, (n % 2) + (if n >= 4 -> 2 else -> 0) + 4)
+            plug_trunc(^cx, value, n % 4 < 2, (n % 2) + (if n >= 4 { 2 } else { 0 }) + 4)
         }
         op >= WASM_OP_MEMORY_INIT && op <= WASM_OP_TABLE_FILL -> { plug_bulk(^cx, scope, op, a, b) }
         else -> {
@@ -905,20 +905,20 @@ plug_memory_access: fn(cx: ^PlugCx, scope: PlugScope, op: Int, offset: Int) Neve
         address: cx.pop()
         pointer: cx.address(scope.memory, address, offset, width)
         value: cx.load(narrow, pointer, 0)
-        kept: if narrow == result -> value else -> cx.emit_copy(result, value)
+        kept: if narrow == result { value } else { cx.emit_copy(result, value) }
         cx.push(kept)
         return
     }
     value: cx.pop()
     address: cx.pop()
     pointer: cx.address(scope.memory, address, offset, width)
-    stored: if cx.f.slot_type[value] == narrow -> value else -> cx.emit_copy(narrow, value)
+    stored: if cx.f.slot_type[value] == narrow { value } else { cx.emit_copy(narrow, value) }
     cx.store(pointer, 0, stored)
 }
 
 // i32 (eqz … ge_u) or, `wide`, i64 comparisons by their index in the group.
 plug_int_compare: fn(cx: ^PlugCx, index: Int, wide: Bool) Never! {
-    row: if wide -> cx.rows.word else -> cx.rows.i32
+    row: if wide { cx.rows.word } else { cx.rows.i32 }
     if index == 0 {
         value: cx.pop()
         zero: cx.konst(row, 0)
@@ -947,12 +947,12 @@ plug_int_compare: fn(cx: ^PlugCx, index: Int, wide: Bool) Never! {
 
 // i32 or, `wide`, i64 clz … rotr by their index in the group.
 plug_int_arith: fn(cx: ^PlugCx, index: Int, wide: Bool) Never! {
-    row: if wide -> cx.rows.word else -> cx.rows.i32
-    urow: if wide -> cx.rows.u64 else -> cx.rows.u32
-    width: if wide -> 64 else -> 32
+    row: if wide { cx.rows.word } else { cx.rows.i32 }
+    urow: if wide { cx.rows.u64 } else { cx.rows.u32 }
+    width: if wide { 64 } else { 32 }
     if index <= 2 {
         value: cx.pop()
-        bits: if wide -> value else -> cx.zext(value)
+        bits: if wide { value } else { cx.zext(value) }
         size: cx.word(width)
         name: if {
             index == 0 -> "jet_plugin_clz"
@@ -960,7 +960,7 @@ plug_int_arith: fn(cx: ^PlugCx, index: Int, wide: Bool) Never! {
             else -> "jet_plugin_popcnt"
         }
         count: cx.rt(name, [Int]{bits, size}, cx.rows.word)
-        result: if wide -> count else -> cx.emit_copy(row, count)
+        result: if wide { count } else { cx.emit_copy(row, count) }
         return cx.push(result)
     }
     right: cx.pop()
@@ -986,12 +986,12 @@ plug_int_arith: fn(cx: ^PlugCx, index: Int, wide: Bool) Never! {
                 minus: cx.konst(row, -1)
                 negating: cx.cmp(IROp.Eq, right, minus)
                 _: ir_open_if(^cx.f, negating, 0)
-                least: cx.konst(row, if wide -> 0 - 9223372036854775807 - 1 else -> 0 - 2147483648)
+                least: cx.konst(row, if wide { 0 - 9223372036854775807 - 1 } else { 0 - 2147483648 })
                 overflows: cx.cmp(IROp.Eq, left, least)
                 cx.guard(overflows, PLUG_TRAP_OVERFLOW)
                 ir_end(^cx.f, 0)
             }
-            op: if index <= 7 -> IROp.Div else -> IROp.Rem
+            op: if index <= 7 { IROp.Div } else { IROp.Rem }
             if {
                 index % 2 == 0 -> { result = cx.op2(op, row, left, right) }
                 else -> {
@@ -1018,8 +1018,8 @@ plug_int_arith: fn(cx: ^PlugCx, index: Int, wide: Bool) Never! {
                     rest: cx.op2(IROp.Sub, row, full, count)
                     back: cx.op2(IROp.BitAnd, row, rest, mask)
                     ul: cx.unsigned(left, wide)
-                    first: cx.op2(if index == 16 -> IROp.Shl else -> IROp.Shr, urow, ul, count)
-                    second: cx.op2(if index == 16 -> IROp.Shr else -> IROp.Shl, urow, ul, back)
+                    first: cx.op2(if index == 16 { IROp.Shl } else { IROp.Shr }, urow, ul, count)
+                    second: cx.op2(if index == 16 { IROp.Shr } else { IROp.Shl }, urow, ul, back)
                     joined: cx.op2(IROp.BitOr, urow, first, second)
                     result = cx.signed(joined, wide)
                 }
@@ -1057,7 +1057,7 @@ plug_float_arith: fn(cx: ^PlugCx, index: Int, narrow: Bool) Never! {
     if {
         index <= 6 -> {
             ^value: cx.pop()
-            if narrow -> value = cx.promote(value)
+            if narrow { value = cx.promote(value) }
             name: if {
                 index == 0 -> "jet_plugin_f64_abs"
                 index == 1 -> "jet_plugin_f64_neg"
@@ -1097,20 +1097,20 @@ plug_float_arith: fn(cx: ^PlugCx, index: Int, narrow: Bool) Never! {
             }
         }
     }
-    if narrow -> result = cx.demote(result)
+    if narrow { result = cx.demote(result) }
     cx.push(result)
 }
 
 // A float-to-integer truncation: `from32` an f32 operand, `mode` 1 unsigned
 // + 2 i64 + 4 saturating (PluginHost.jet jet_plugin_trunc).
 plug_trunc: fn(cx: ^PlugCx, value: Int, from32: Bool, mode: Int) Never! {
-    operand: if from32 -> cx.promote(value) else -> value
+    operand: if from32 { cx.promote(value) } else { value }
     flags: cx.word(mode)
     fid: cx.word(cx.fid)
     at: cx.word(cx.at)
     bits: cx.rt("jet_plugin_trunc", [Int]{cx.inst, operand, flags, fid, at}, cx.rows.word)
-    if mode < 4 -> cx.check(false)
-    result: if mode % 4 >= 2 -> bits else -> cx.narrow32(bits)
+    if mode < 4 { cx.check(false) }
+    result: if mode % 4 >= 2 { bits } else { cx.narrow32(bits) }
     cx.push(result)
 }
 
@@ -1138,11 +1138,11 @@ plug_convert: fn(cx: ^PlugCx, op: Int) Never! {
             result = cx.demote(rounded)
         }
         (op >= 0xb2 && op <= 0xb3) || (op >= 0xb7 && op <= 0xba) -> {
-            n: if op <= 0xb3 -> op - 0xb2 else -> op - 0xb7
+            n: if op <= 0xb3 { op - 0xb2 } else { op - 0xb7 }
             ^wide: value
-            if n == 1 -> wide = cx.zext(value)
-            widened: if n == 3 -> cx.rt("jet_plugin_f64_from_u64", [Int]{value}, rows.f64) else -> cx.convert(rows.f64, wide)
-            result = if op <= 0xb3 -> cx.demote(widened) else -> widened
+            if n == 1 { wide = cx.zext(value) }
+            widened: if n == 3 { cx.rt("jet_plugin_f64_from_u64", [Int]{value}, rows.f64) } else { cx.convert(rows.f64, wide) }
+            result = if op <= 0xb3 { cx.demote(widened) } else { widened }
         }
         op == 0xb6 -> { result = cx.demote(value) }
         op == 0xbb -> { result = cx.promote(value) }
@@ -1157,9 +1157,9 @@ plug_convert: fn(cx: ^PlugCx, op: Int) Never! {
                 op == 0xc1 || op == 0xc3 -> 16
                 else -> 32
             }
-            word: if op <= 0xc1 -> cx.emit_copy(rows.word, value) else -> value
+            word: if op <= 0xc1 { cx.emit_copy(rows.word, value) } else { value }
             extended: cx.sext(word, bits)
-            result = if op <= 0xc1 -> cx.emit_copy(rows.i32, extended) else -> extended
+            result = if op <= 0xc1 { cx.emit_copy(rows.i32, extended) } else { extended }
         }
     }
     cx.push(result)
@@ -1264,13 +1264,13 @@ plug_thunk: fn(kit: PlugKit, fid: Int, ty: WasmFuncType) -> IRFunction Never! {
     cx.dummy = cx.word(0)
     ^all: [Int]{cx.inst}
     extra: cx.out_area(ty)
-    if extra >= 0 -> all.push(extra)
+    if extra >= 0 { all.push(extra) }
     loop (k, param) in ty.params {
-        wide: cx.load(if param == WASM_F32 -> rows.f64 else -> plug_row(rows, param), area, k * 8)
-        value: if param == WASM_F32 -> cx.demote(wide) else -> wide
+        wide: cx.load(if param == WASM_F32 { rows.f64 } else { plug_row(rows, param) }, area, k * 8)
+        value: if param == WASM_F32 { cx.demote(wide) } else { wide }
         all.push(value)
     }
-    row: if ty.results.len() > 0 -> plug_row(rows, ty.results[0]) else -> -1
+    row: if ty.results.len() > 0 { plug_row(rows, ty.results[0]) } else { -1 }
     result: cx.call(kit.base + fid, all, row)
     cx.check(false)
     if row >= 0 {
@@ -1290,7 +1290,7 @@ plug_thunk: fn(kit: PlugKit, fid: Int, ty: WasmFuncType) -> IRFunction Never! {
 plug_dispatcher: fn(kit: PlugKit, sig: Int, ty: WasmFuncType, targets: [Int]) -> IRFunction Never! {
     rows: kit.rows
     ^cx: plug_cx(kit, ir_hashed_function("plugin.dispatch", "#plugin.dispatch<{kit.artifact}>#{sig}", "jet_ir_plugin_dispatch_", "", 0), -1)
-    row: if ty.results.len() > 0 -> plug_row(rows, ty.results[0]) else -> -1
+    row: if ty.results.len() > 0 { plug_row(rows, ty.results[0]) } else { -1 }
     cx.f.result = row
     cx.inst = ir_slot(^cx.f, rows.word, IRSlotKind.Param, -1, 0)
     target: ir_slot(^cx.f, rows.word, IRSlotKind.Param, -1, 0)
@@ -1303,7 +1303,7 @@ plug_dispatcher: fn(kit: PlugKit, sig: Int, ty: WasmFuncType, targets: [Int]) ->
         slot: ir_slot(^cx.f, plug_row(rows, param), IRSlotKind.Param, -1, 0)
         all.push(slot)
     }
-    if row >= 0 -> cx.dummy = cx.konst(row, 0)
+    if row >= 0 { cx.dummy = cx.konst(row, 0) }
     loop fid in targets {
         known: cx.word(fid)
         hit: cx.cmp(IROp.Eq, target, known)
@@ -1321,7 +1321,7 @@ plug_dispatcher: fn(kit: PlugKit, sig: Int, ty: WasmFuncType, targets: [Int]) ->
 plug_import_stub: fn(kit: PlugKit, fid: Int, import: Int, ty: WasmFuncType) -> IRFunction Never! {
     rows: kit.rows
     ^cx: plug_cx(kit, ir_hashed_function("plugin.import", "#plugin.import<{kit.artifact}>#{fid}", "jet_ir_plugin_import_", "", 0), fid)
-    row: if ty.results.len() > 0 -> plug_row(rows, ty.results[0]) else -> -1
+    row: if ty.results.len() > 0 { plug_row(rows, ty.results[0]) } else { -1 }
     cx.f.result = row
     cx.inst = ir_slot(^cx.f, rows.word, IRSlotKind.Param, -1, 0)
     ^params: [Int]{}
@@ -1329,7 +1329,7 @@ plug_import_stub: fn(kit: PlugKit, fid: Int, import: Int, ty: WasmFuncType) -> I
         slot: ir_slot(^cx.f, plug_row(rows, param), IRSlotKind.Param, -1, 0)
         params.push(slot)
     }
-    if row >= 0 -> cx.dummy = cx.konst(row, 0)
+    if row >= 0 { cx.dummy = cx.konst(row, 0) }
     area: cx.temp(rows.word)
     cx.emit(IROp.StackAddress, area, 8 * (params.len() + 1), 8, -1)
     loop (k, slot) in params {

@@ -44,7 +44,7 @@ jet_driver_parse_user_unit: fn(text: String, retain_demand: Bool) -> JetDriverPa
     if carrier.error == .Val(diagnostic) {
         return JetDriverParsedUnit{parsed: ParseResult{program: ast_program(), diagnostics: [Diagnostic]{diagnostic}}, demand: jet_driver_empty_core_identifier_demand()}
     }
-    source: if carrier.found -> jet_driver_mask_inline_package(text, carrier).bytes() else -> text.bytes()
+    source: if carrier.found { jet_driver_mask_inline_package(text, carrier).bytes() } else { text.bytes() }
     lexed: lex(source)
     ^demand: jet_driver_empty_core_identifier_demand()
     if retain_demand {
@@ -74,7 +74,7 @@ jet_driver_parse_user_unit_threads: fn(text: String, retain_demand: Bool, thread
     if carrier.error == .Val(diagnostic) {
         return JetDriverParsedUnit{parsed: ParseResult{program: ast_program(), diagnostics: [Diagnostic]{diagnostic}}, demand: jet_driver_empty_core_identifier_demand()}
     }
-    if carrier.found -> jet_driver_blank_bytes(^source, carrier.start, carrier.end)
+    if carrier.found { jet_driver_blank_bytes(^source, carrier.start, carrier.end) }
     ^lexed: lex_threads(source, threads)!
     tokens: lexed.lexed.tokens.len()
     lines: lexed.line_starts.len() - 1
@@ -88,7 +88,7 @@ jet_driver_parse_user_unit_threads: fn(text: String, retain_demand: Bool, thread
     demand: scanned.demand.move()
     ^parsed: parse_lexed_with_source_threads(scanned.lexed.move(), source, lexed.line_starts, lexed.runs, threads)!
     // A typed `run: fn(args: T)` or typed Output entry gets its generated argv entry.
-    if !jet_driver_has_errors(parsed.diagnostics) -> sema_cli_entry_expand(^parsed.program)
+    if !jet_driver_has_errors(parsed.diagnostics) { sema_cli_entry_expand(^parsed.program) }
     words: jet_driver_unit_words(spellings.move(), [Item]{}, [JetDriverReachDeclaration]{}, [Span]{}, false, [String]{}, jet_driver_core_routes(""))
     JetDriverParsedUnit{parsed: parsed.move(), demand: demand.move(), lines: lines, tokens: tokens, line_starts: lexed.line_starts.move(), words: Val(words.move())}
 }
@@ -129,7 +129,7 @@ jet_driver_generated_module_path: fn(package_identity: String, relative_path: St
 
 jet_driver_source_unit_text: fn(request: JetDriverCompileRequest, unit: JetDriverSourceUnit) -> String? Never! {
     if unit.embedded {
-        if unit.file_index < 0 || unit.file_index >= request.core_sources.len() -> return None
+        if unit.file_index < 0 || unit.file_index >= request.core_sources.len() { return None }
         return request.core_sources[unit.file_index].try_source()
     }
     if unit.source_origin == SemaSourceOrigin.CompilerGenerated {
@@ -144,7 +144,7 @@ jet_driver_source_unit_text: fn(request: JetDriverCompileRequest, unit: JetDrive
         return None
     }
     files: request.authorized_sources.roots[unit.root_index].files
-    if unit.file_index < 0 || unit.file_index >= files.len() -> return None
+    if unit.file_index < 0 || unit.file_index >= files.len() { return None }
     if jet_driver_file_has_replaced(request, files[unit.file_index].path) {
         return Val(jet_driver_withdraw_replaced(request, files[unit.file_index].path, files[unit.file_index].source))
     }
@@ -155,7 +155,7 @@ jet_driver_source_unit_text: fn(request: JetDriverCompileRequest, unit: JetDrive
 // authorized file at `path` (JetDriverReplacedFunction).
 jet_driver_file_has_replaced: fn(request: JetDriverCompileRequest, path: String) -> Bool Never! {
     loop generated in request.generated_modules {
-        if generated.replaces == .Val(replaced) && replaced.path == path -> return true
+        if generated.replaces == .Val(replaced) && replaced.path == path { return true }
     }
     false
 }
@@ -189,9 +189,9 @@ jet_driver_parse_job: fn(request: JetDriverCompileRequest, unit: JetDriverSource
         text: jet_driver_source_unit_text(request, unit) ?? return JetDriverParseJob.Missing
         // A `package.jet` unit parses as its `build: fn` declarations alone, at
         // their own byte offsets (the manifest blocks are blanked).
-        parsed_text: if unit.source_origin == SemaSourceOrigin.Snapshot && jet_driver_is_build_manifest(unit.relative_path, text) -> pkg_build_entry_source(text) ?? text else -> text
-        if prelude_entry -> return JetDriverParseJob.Prelude{text: parsed_text}
-        if runtime_entry -> return JetDriverParseJob.RuntimeEntry{text: parsed_text}
+        parsed_text: if unit.source_origin == SemaSourceOrigin.Snapshot && jet_driver_is_build_manifest(unit.relative_path, text) { pkg_build_entry_source(text) ?? text } else { text }
+        if prelude_entry { return JetDriverParseJob.Prelude{text: parsed_text} }
+        if runtime_entry { return JetDriverParseJob.RuntimeEntry{text: parsed_text} }
         return JetDriverParseJob.Source{text: parsed_text}
     }
     if unit.file_index < 0 || unit.file_index >= request.core_sources.len() {
@@ -263,7 +263,7 @@ jet_driver_parse_core_source: fn(text: String, module_name: String, owned_member
     source: text.bytes()
     rows: interface ?? jet_driver_core_interface_none()
     lazy: !entry && jet_driver_core_interface_matches(rows, module_name, source)
-    decoded: if lazy && rows.heads.len() > 0 -> jet_driver_core_heads_program(rows.heads) else -> None
+    decoded: if lazy && rows.heads.len() > 0 { jet_driver_core_heads_program(rows.heads) } else { None }
     if decoded == {
         .Val(program) -> jet_driver_core_heads_unit(program, rows.move(), source)
         None -> jet_driver_parse_core_text(text, source.move(), module_name, owned_members, rows.move(), threads, shared, ^own, runtime: runtime, entry: entry, lazy: lazy, keep_dropped: keep_dropped)!
@@ -291,26 +291,26 @@ jet_driver_core_heads_unit: fn(program: Program, rows: ^^JetDriverCoreInterfaceU
 jet_driver_parse_core_text: fn(text: String, text_bytes: ^^[U8], module_name: String, owned_members: [String], rows: ^^JetDriverCoreInterfaceUnit, threads: CompilerThreads, shared: NameTable, own: ^NameTable, runtime: Bool{false}, entry: Bool{false}, lazy: Bool{false}, keep_dropped: Bool{false}, no_hold: Bool{false}) -> JetDriverParsedUnit {
     ^source: text_bytes.move()
     carrier: jet_driver_inline_package_threads(text, source, threads)!
-    if carrier.found -> jet_driver_blank_bytes(^source, carrier.start, carrier.end)
+    if carrier.found { jet_driver_blank_bytes(^source, carrier.start, carrier.end) }
     if lazy {
-        loop body in rows.bodies -> jet_driver_blank_bytes(^source, body.start + 1, body.end - 1)
+        loop body in rows.bodies { jet_driver_blank_bytes(^source, body.start + 1, body.end - 1) }
     }
     ^lexed: lex_generated_threads(source, threads)!
     name_pool_adopt(^lexed.lexed.tables.names, shared, ^own)
     tokens: lexed.lexed.tokens.len()
-    lines: if lazy -> rows.lines else -> lexed.line_starts.len() - 1
+    lines: if lazy { rows.lines } else { lexed.line_starts.len() - 1 }
     ^spellings: JetDriverSpellings{table: name_table(), starts: [Int]{}, keys: [Int]{}}
     if !lazy {
         spellings = jet_driver_unit_spellings(source, lexed.lexed.tokens, lexed.lexed.tables)
     }
     ^scanned: jet_driver_collect_core_identifier_demand_threads(lexed.lexed.move(), lexed.runs, !lazy, entry, threads)!
     ^demand: scanned.demand.move()
-    if lazy -> demand = rows.demand.move()
-    part_members: if module_name.starts_with("__") -> owned_members else -> [String]{}
+    if lazy { demand = rows.demand.move() }
+    part_members: if module_name.starts_with("__") { owned_members } else { [String]{} }
     routes: jet_driver_core_routes(module_name)
     ^held: JetDriverReachHeld{declarations: [JetDriverReachDeclaration]{}, dropped: [Span]{}}
     if !entry && !no_hold {
-        held = jet_driver_reach_hold(^scanned.lexed, if runtime -> "" else -> module_name, owned_members, part_members, routes)
+        held = jet_driver_reach_hold(^scanned.lexed, if runtime { "" } else { module_name }, owned_members, part_members, routes)
     }
     // The lexer's runs index the tokens before the hold took any out.
     ^runs: lexed.runs
@@ -323,8 +323,8 @@ jet_driver_parse_core_text: fn(text: String, text_bytes: ^^[U8], module_name: St
     // program keeps: reach takes what an import selects from the import.
     // copy: each span stays in the parsed import or item it is read from.
     ^quiet: [Span]{}
-    loop declaration in parsed.program.imports -> quiet.push(declaration.span.copy())
-    loop span in held.dropped -> quiet.push(span)
+    loop declaration in parsed.program.imports { quiet.push(declaration.span.copy()) }
+    loop span in held.dropped { quiet.push(span) }
     ^next_held: 0
     ^dropped: [Item]{}
     ^dropped_at: [Int]{}
@@ -356,7 +356,7 @@ jet_driver_parse_core_text: fn(text: String, text_bytes: ^^[U8], module_name: St
             }
             .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
-        if !left_out -> kept.push(item) else if keep_dropped {
+        if !left_out { kept.push(item) } else if keep_dropped {
             dropped_at.push(at)
             dropped.push(item)
         }
@@ -373,11 +373,11 @@ jet_driver_parse_core_text: fn(text: String, text_bytes: ^^[U8], module_name: St
     } else if !jet_driver_core_interface_same_held(words.held, held.declarations) {
         return jet_driver_parse_core_source(text, module_name, owned_members, runtime, entry, None, threads, shared, ^own)!
     }
-    item_ends: if lazy -> jet_driver_core_item_ends(kept) else -> [Int]{}
+    item_ends: if lazy { jet_driver_core_item_ends(kept) } else { [Int]{} }
     parsed.program.items = kept
     ^diagnostics: [Diagnostic]{}
     loop diagnostic in parsed.diagnostics {
-        if diagnostic.severity != DIAGNOSTIC_LINT -> diagnostics.push(diagnostic)
+        if diagnostic.severity != DIAGNOSTIC_LINT { diagnostics.push(diagnostic) }
     }
     ^bodies: [Span]{}
     ^ready_regions: JetDriverCoreReady?{None}
@@ -428,7 +428,7 @@ jet_driver_prelude_checked_items: fn(items: ^^[Item], prefix: String, text: Stri
         item: pending.pop() ?? break
         if item == {
             .MarkerDecl(declaration) -> {
-                if sema_marker_rules_applied_row(declaration, text) == .Val(_) -> skip
+                if sema_marker_rules_applied_row(declaration, text) == .Val(_) { skip }
                 diagnostics.push(jet_driver_diagnostic("E0003", declaration.name_span, "marker `#{declaration.name}` builds no marker rule", "the compiler embeds each Prelude marker declaration as a marker rule row and drops one whose `impl Marker` settings it cannot read", "write the declaration's sites, scopes and settings in the spelling the other Prelude markers use"))
                 skip
             }
@@ -437,7 +437,7 @@ jet_driver_prelude_checked_items: fn(items: ^^[Item], prefix: String, text: Stri
                 if definition.marker == .Val(_) || definition.effect_impl == .Val(_) || definition.trait_impls.any(fn(block) { block.trait_name == "Diagnostic" }) {
                     skip
                 }
-                if prefix == "" && definition.name == "Err" -> skip
+                if prefix == "" && definition.name == "Err" { skip }
             }
             .ErrorConv(definition) -> {
                 if definition.to_ty == "Err" && sema_core_error_family_member(definition.from_ty) {
@@ -447,17 +447,17 @@ jet_driver_prelude_checked_items: fn(items: ^^[Item], prefix: String, text: Stri
                 skip
             }
             .Enum(definition) -> {
-                if definition.effect_impl == .Val(_) -> skip
+                if definition.effect_impl == .Val(_) { skip }
             }
             .Trait(definition) -> {
-                if owned_trait("{prefix}{definition.name}") != None -> skip
+                if owned_trait("{prefix}{definition.name}") != None { skip }
             }
             .CodeModule(code_module) -> {
                 if code_module.body != None {
                     ^rebuilt: code_module.copy()
                     body: rebuilt.body.move() ?? skip
                     nested: jet_driver_prelude_checked_items(body, "{prefix}{rebuilt.name}.", text, ^diagnostics)
-                    if nested.len() == 0 -> skip
+                    if nested.len() == 0 { skip }
                     rebuilt.body = Val(nested)
                     kept.push(Item.CodeModule{value: rebuilt.move()})
                     skip

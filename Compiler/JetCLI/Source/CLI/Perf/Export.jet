@@ -30,7 +30,7 @@ jet_cli_perf_export: fn(args: [String], color: Bool) -[FS, Env, Time]> JetDriver
     // The argument after `--out` is its path.
     ^out_at: -1
     loop (index, arg) in args {
-        if index == out_at -> skip
+        if index == out_at { skip }
         if arg == {
             "--json" -> mode = "json"
             "--pprof" -> mode = "pprof"
@@ -51,12 +51,12 @@ jet_cli_perf_export: fn(args: [String], color: Bool) -[FS, Env, Time]> JetDriver
             }
         }
     }
-    if out_at >= args.len() -> return jet_cli_perf_error("`--out` needs a path", usage, color)
+    if out_at >= args.len() { return jet_cli_perf_error("`--out` needs a path", usage, color) }
     shown: path ?? return jet_cli_perf_error("`jet perf export` needs a {extension} path", JET_CLI_PERF_FIX, color)
     trace: jet_cli_perf_read(shown) !! return jet_cli_perf_error(err.message, JET_CLI_PERF_FIX, color)
     if mode == "pprof" {
         stem: shown.removesuffix(extension)
-        target: if out_at >= 0 -> args[out_at] else -> "{stem}.pb.gz"
+        target: if out_at >= 0 { args[out_at] } else { "{stem}.pb.gz" }
         bytes: perf_gzip.compress(jet_cli_perf_pprof_profile(trace)) !! return jet_cli_perf_failed("the profile is too large to compress", color)
         jet_cli_perf_export_write(target, bytes) !! return jet_cli_perf_failed(err.message, color)
         return JetDriverVerbOutput{stdout: "Profile: {target}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
@@ -67,7 +67,7 @@ jet_cli_perf_export: fn(args: [String], color: Bool) -[FS, Env, Time]> JetDriver
         "chrome" -> String.from_bytes(canonical_json_bytes(jet_cli_perf_chrome(trace))) !! ""
         "stacks" -> {
             folded: jet_cli_perf_folded_stack_lines(trace)
-            if folded.len() == 0 -> "" else -> "{folded.join("\n")}\n"
+            if folded.len() == 0 { "" } else { "{folded.join("\n")}\n" }
         }
         else -> String.from_bytes(canonical_json_bytes(jet_cli_perf_profile_map(trace))) !! ""
     }
@@ -80,7 +80,7 @@ jet_cli_perf_export: fn(args: [String], color: Bool) -[FS, Env, Time]> JetDriver
 
 // The `--json` export: the whole trace in the status envelope.
 jet_cli_perf_envelope: fn(trace: CanonicalJSON) -> CanonicalJSON Never! {
-    loss: if jet_cli_perf_has_evidence(trace) -> "json-envelope; typed profile evidence and domains are retained in trace — standard Trace Event payload available with --chrome, pprof profile.proto with --pprof, OTLP/JSON with --otel" else -> "json-envelope-only; standard Trace Event payload available with --chrome, pprof profile.proto with --pprof, OTLP/JSON with --otel"
+    loss: if jet_cli_perf_has_evidence(trace) { "json-envelope; typed profile evidence and domains are retained in trace — standard Trace Event payload available with --chrome, pprof profile.proto with --pprof, OTLP/JSON with --otel" } else { "json-envelope-only; standard Trace Event payload available with --chrome, pprof profile.proto with --pprof, OTLP/JSON with --otel" }
     CanonicalJSON.Object(
         [CanonicalJSONField]{
             {key: "kind", value: CanonicalJSON.String("jet.trace.projection")},
@@ -96,7 +96,7 @@ jet_cli_perf_envelope: fn(trace: CanonicalJSON) -> CanonicalJSON Never! {
 // following links.
 jet_cli_perf_export_write: fn(path: String, bytes: [U8]) -[FS, Env, Time]> JetCLIReadError! {
     folder: perf_files.dirname(path)
-    parent: if folder == "" -> "." else -> folder
+    parent: if folder == "" { "." } else { folder }
     perf_files.create_dir_all(parent) !! return Err(jet_cli_read_error("cannot create {parent}: {jet_cli_io_error_text(err)}"))
     real: perf_files.realpath(parent) !! return Err(jet_cli_read_error("cannot resolve {parent}: {jet_cli_io_error_text(err)}"))
     held: JetCLIRootedDirectory.open(real, [String]{}, false) !! return Err(err)
@@ -128,7 +128,7 @@ jet_cli_perf_projection: fn(trace: CanonicalJSON, kind: String, loss: String, fi
 jet_cli_perf_rows_copy: fn(trace: CanonicalJSON, key: String, out: ^[CanonicalJSON]) Never! {
     items: jet_cli_perf_rows(trace, key) !! return
     // copy: the verified trace keeps its rows; the projection owns its own.
-    loop item in items -> out.push(item.copy())
+    loop item in items { out.push(item.copy()) }
 }
 
 // `export_profile_map_projection`.
@@ -140,7 +140,7 @@ jet_cli_perf_profile_map: fn(trace: CanonicalJSON) -> CanonicalJSON Never! {
     ^profile: CanonicalJSON.Null
     if jet_cli_perf_content(trace) == .Ok(content) {
         // copy: the verified trace keeps its profile; the projection owns its own.
-        if jet_cli_perf_key(content, "profile") == .Val(at) -> profile = content[at].value.copy()
+        if jet_cli_perf_key(content, "profile") == .Val(at) { profile = content[at].value.copy() }
     }
     jet_cli_perf_projection(
         trace,
@@ -168,7 +168,7 @@ jet_cli_perf_chrome: fn(trace: CanonicalJSON) -> CanonicalJSON Never! {
         ),
     )
     lanes: [String]{"wall samples", "cpu samples", "browser", "lock contention", "native CPU", "allocations", "I/O outside tasks"}
-    loop (index, lane) in lanes -> jet_cli_perf_chrome_lane(^events, index + 1, lane)
+    loop (index, lane) in lanes { jet_cli_perf_chrome_lane(^events, index + 1, lane) }
     if jet_cli_perf_rows(trace, "samples") == .Ok(items) {
         loop item in items {
             duration: jet_cli_perf_member_number(item, "duration_ns") ?? skip
@@ -178,11 +178,11 @@ jet_cli_perf_chrome: fn(trace: CanonicalJSON) -> CanonicalJSON Never! {
                 "cpu" -> 2
                 else -> 0
             }
-            if tid != 0 -> jet_cli_perf_chrome_event(^events, item, 0, duration, tid)
+            if tid != 0 { jet_cli_perf_chrome_event(^events, item, 0, duration, tid) }
         }
     }
     if jet_cli_perf_rows(trace, "allocations") == .Ok(items) {
-        loop item in items -> jet_cli_perf_chrome_event(^events, item, 0, 0, 6)
+        loop item in items { jet_cli_perf_chrome_event(^events, item, 0, 0, 6) }
     }
     if jet_cli_perf_rows(trace, "tasks") == .Ok(items) {
         loop item in items {
@@ -208,21 +208,21 @@ jet_cli_perf_chrome: fn(trace: CanonicalJSON) -> CanonicalJSON Never! {
                 // Task ids count from 1; a transfer outside every task has
                 // its own lane, a span outside every task none.
                 task: jet_cli_perf_member_number(item, "task_id") ?? 0
-                if task == 0 && key == "spans" -> skip
-                duration: if end > start -> end - start else -> 0
-                jet_cli_perf_chrome_event(^events, item, start, duration, if task == 0 -> 7 else -> 1000 + task)
+                if task == 0 && key == "spans" { skip }
+                duration: if end > start { end - start } else { 0 }
+                jet_cli_perf_chrome_event(^events, item, start, duration, if task == 0 { 7 } else { 1000 + task })
             }
         }
     }
     if jet_cli_perf_rows(trace, "locks") == .Ok(items) {
-        loop item in items -> jet_cli_perf_chrome_event(^events, item, 0, 0, 4)
+        loop item in items { jet_cli_perf_chrome_event(^events, item, 0, 0, 4) }
     }
     if jet_cli_perf_rows(trace, "native") == .Ok(items) {
         loop item in items {
-            if (jet_cli_perf_member_text(item, "status") ?? "") != "captured" -> skip
+            if (jet_cli_perf_member_text(item, "status") ?? "") != "captured" { skip }
             start: jet_cli_perf_member_number(item, "observed_at_ns") ?? skip
             duration: jet_cli_perf_member_number(item, "duration_ns") ?? skip
-            tid: if jet_cli_perf_member_number(item, "task_id") == .Val(task) -> 1000 + task else -> 5
+            tid: if jet_cli_perf_member_number(item, "task_id") == .Val(task) { 1000 + task } else { 5 }
             jet_cli_perf_chrome_event(^events, item, start, duration, tid)
         }
     }

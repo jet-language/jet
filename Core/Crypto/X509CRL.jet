@@ -91,7 +91,7 @@ x509_crl_get_version: fn(data: [U8], p: ^Int, end: Int) -> Int x509.X509Error! {
     if asn1.get_int(data, ^p, end) == {
         .Ok(ver) -> Ok(ver)
         .Err(e) -> {
-            if e == .UnexpectedTag -> return Ok(0)
+            if e == .UnexpectedTag { return Ok(0) }
             Err(.InvalidVersion(Val(e)))
         }
     }
@@ -100,7 +100,7 @@ x509_crl_get_version: fn(data: [U8], p: ^Int, end: Int) -> Int x509.X509Error! {
 // x509_get_crl_ext: the [0] crlExtensions, each well formed and none
 // critical; their content is not read.
 x509_crl_get_ext: fn(data: [U8], p: ^Int, end: Int) -> asn1.ASN1Buf x509.X509Error! {
-    if p == end -> return Ok(asn1.asn1_none())
+    if p == end { return Ok(asn1.asn1_none()) }
     ext: x509.x509_get_ext(data, ^p, end, 0)!
     exts_end: ext.p + ext.len
     loop p < exts_end {
@@ -112,27 +112,27 @@ x509_crl_get_ext: fn(data: [U8], p: ^Int, end: Int) -> asn1.ASN1Buf x509.X509Err
         if asn1.get_bool(data, ^p, end_ext_data) == {
             .Ok(b) -> { is_critical = b }
             .Err(e) -> {
-                if e != .UnexpectedTag -> return Err(.InvalidExtensions(Val(e)))
+                if e != .UnexpectedTag { return Err(.InvalidExtensions(Val(e))) }
             }
         }
         len = asn1.get_tag(data, ^p, end_ext_data, asn1.ASN1_OCTET_STRING) !! return Err(.InvalidExtensions(Val(err)))
         p += len
-        if p != end_ext_data -> return Err(.InvalidExtensions(Val(.LengthMismatch)))
-        if is_critical -> return Err(.InvalidExtensions(Val(.UnexpectedTag)))
+        if p != end_ext_data { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
+        if is_critical { return Err(.InvalidExtensions(Val(.UnexpectedTag))) }
     }
-    if p != exts_end -> return Err(.InvalidExtensions(Val(.LengthMismatch)))
+    if p != exts_end { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
     Ok(ext)
 }
 
 // x509_get_crl_entry_ext: an entry's optional crlEntryExtensions, each
 // Extension only checked to be a SEQUENCE.
 x509_crl_get_entry_ext: fn(data: [U8], p: ^Int, end: Int) -> asn1.ASN1Buf x509.X509Error! {
-    if end <= p -> return Ok(asn1.asn1_none())
+    if end <= p { return Ok(asn1.asn1_none()) }
     ^ext: asn1.ASN1Buf{tag_id: Int{data[p]}, p: p, len: 0}
     if asn1.get_tag(data, ^p, end, X509CRL_SEQUENCE) == {
         .Ok(len) -> { ext.len = len }
         .Err(e) -> {
-            if e == .UnexpectedTag -> return Ok(asn1.ASN1Buf{tag_id: ext.tag_id, p: -1, len: 0})
+            if e == .UnexpectedTag { return Ok(asn1.ASN1Buf{tag_id: ext.tag_id, p: -1, len: 0}) }
             return Err(.InvalidExtensions(Val(e)))
         }
     }
@@ -141,7 +141,7 @@ x509_crl_get_entry_ext: fn(data: [U8], p: ^Int, end: Int) -> asn1.ASN1Buf x509.X
         len: asn1.get_tag(data, ^p, exts_end, X509CRL_SEQUENCE) !! return Err(.InvalidExtensions(Val(err)))
         p += len
     }
-    if p != exts_end -> return Err(.InvalidExtensions(Val(.LengthMismatch)))
+    if p != exts_end { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
     Ok(ext)
 }
 
@@ -149,11 +149,11 @@ x509_crl_get_entry_ext: fn(data: [U8], p: ^Int, end: Int) -> asn1.ASN1Buf x509.X
 // fails with the bare ASN.1 code, as mbedtls returns it.
 x509_crl_get_entries: fn(data: [U8], p: ^Int, end: Int) -> [X509CrlEntry] x509.X509Error! {
     ^entries: [X509CrlEntry]{}
-    if p == end -> return Ok(entries)
+    if p == end { return Ok(entries) }
     entry_len: if asn1.get_tag(data, ^p, end, X509CRL_SEQUENCE) == {
         .Ok(len) -> len
         .Err(e) -> {
-            if e == .UnexpectedTag -> return Ok(entries)
+            if e == .UnexpectedTag { return Ok(entries) }
             return Err(.Asn1(e))
         }
     }
@@ -173,13 +173,13 @@ x509_crl_get_entries: fn(data: [U8], p: ^Int, end: Int) -> [X509CrlEntry] x509.X
 
 // mbedtls_x509_crl_parse_der's body: one CRL filling all of buf.
 x509_crl_parse_der_core: fn(buf: [U8]) -> X509Crl x509.X509Error! {
-    if buf.len() == 0 -> return Err(.InvalidFormat(None))
+    if buf.len() == 0 { return Err(.InvalidFormat(None)) }
     ^crl: x509_crl_new()
     data: buf.copy()
     ^p: 0
     raw_end: data.len()
     ^len: asn1.get_tag(data, ^p, raw_end, X509CRL_SEQUENCE) !! return Err(.InvalidFormat(None))
-    if len != raw_end - p -> return Err(.InvalidFormat(Val(.LengthMismatch)))
+    if len != raw_end - p { return Err(.InvalidFormat(Val(.LengthMismatch))) }
     crl.tbs.p = p
     len = asn1.get_tag(data, ^p, raw_end, X509CRL_SEQUENCE) !! return Err(.InvalidFormat(Val(err)))
     end: p + len
@@ -187,7 +187,7 @@ x509_crl_parse_der_core: fn(buf: [U8]) -> X509Crl x509.X509Error! {
     crl.version = x509_crl_get_version(data, ^p, end)!
     alg1: x509.x509_get_alg(data, ^p, end)!
     crl.sig_oid = alg1.alg
-    if crl.version < 0 || crl.version > 1 -> return Err(.UnknownVersion)
+    if crl.version < 0 || crl.version > 1 { return Err(.UnknownVersion) }
     crl.version += 1
     sig_alg: x509.x509_get_sig_alg(data, crl.sig_oid, alg1.params) !! return Err(.UnknownSigAlg(None))
     crl.sig_md = sig_alg.md
@@ -207,20 +207,20 @@ x509_crl_parse_der_core: fn(buf: [U8]) -> X509Crl x509.X509Error! {
                 .InvalidDate(inner) -> inner == .Val(.UnexpectedTag) || inner == .Val(.OutOfData)
                 .FeatureUnavailable(_) | .UnknownOid | .InvalidFormat(_) | .InvalidVersion(_) | .InvalidSerial(_) | .InvalidAlg(_) | .InvalidAlgOid(_) | .InvalidName(_) | .InvalidSignature(_) | .InvalidExtensions(_) | .UnknownVersion | .UnknownSigAlg(_) | .SigMismatch | .CertVerifyFailed(_) | .CertUnknownFormat | .BadInput | .BufferTooSmall | .FatalError | .Callback(_) | .Asn1(_) | .PK(_) | .PEM(_) | .OID(_) -> false
             }
-            if !absent -> return Err(e)
+            if !absent { return Err(e) }
         }
     }
     crl.entries = x509_crl_get_entries(data, ^p, end)!
-    if crl.version == 2 -> crl.crl_ext = x509_crl_get_ext(data, ^p, end)!
-    if p != end -> return Err(.InvalidFormat(Val(.LengthMismatch)))
+    if crl.version == 2 { crl.crl_ext = x509_crl_get_ext(data, ^p, end)! }
+    if p != end { return Err(.InvalidFormat(Val(.LengthMismatch))) }
     // signatureAlgorithm, which must repeat the TBSCertList's, and
     // signatureValue.
     alg2: x509.x509_get_alg(data, ^p, raw_end)!
     same_oid: crl.sig_oid.len == alg2.alg.len && cipher.bytes_of(data, crl.sig_oid.p, crl.sig_oid.len) == cipher.bytes_of(data, alg2.alg.p, alg2.alg.len)
     same_params: alg1.params.len == alg2.params.len && (alg1.params.len == 0 || cipher.bytes_of(data, alg1.params.p, alg1.params.len) == cipher.bytes_of(data, alg2.params.p, alg2.params.len))
-    if !same_oid || !same_params -> return Err(.SigMismatch)
+    if !same_oid || !same_params { return Err(.SigMismatch) }
     crl.sig = x509.x509_get_sig(data, ^p, raw_end)!
-    if p != raw_end -> return Err(.InvalidFormat(Val(.LengthMismatch)))
+    if p != raw_end { return Err(.InvalidFormat(Val(.LengthMismatch))) }
     crl.raw = data
     Ok(crl)
 }
@@ -248,10 +248,10 @@ x509_crl_parse: fn(chain: ^[X509Crl], buf: [U8]) x509.X509Error! {
                 x509_crl_parse_der(^chain, block.der)!
             }
             .Err(e) -> {
-                if is_pem -> return Err(.PEM(e))
+                if is_pem { return Err(.PEM(e)) }
             }
         }
-        if !is_pem || pem.text_len(rest) == 0 -> break
+        if !is_pem || pem.text_len(rest) == 0 { break }
     }
     if is_pem {
         return

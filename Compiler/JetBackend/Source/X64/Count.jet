@@ -41,7 +41,7 @@ x64_count_leaf: fn(stride: Int, exact: Bool) -> X64SimdLeaf Never! {
     declines.push(x64_jcc_rel32(^code, X64Cond.GE))
     x64_int_sum_test(^code, X64_RDX, ^declines)
     x64_int_sum_test(^code, X64_RCX, ^declines)
-    if exact && stride == 8 -> x64_int_sum_test(^code, X64_R8, ^declines)
+    if exact && stride == 8 { x64_int_sum_test(^code, X64_R8, ^declines) }
     if exact && stride == 1 {
         // An exact value against bytes widened to Int: 0..=255, as an
         // unsigned word (a negative or big value is above 255).
@@ -51,12 +51,12 @@ x64_count_leaf: fn(stride: Int, exact: Bool) -> X64SimdLeaf Never! {
     // r9 the elements left, rdi the first one, r10 the running count.
     x64_mov_rr(^code, X64_R9, X64_RDX)
     x64_alu_rr(^code, X64Alu.Sub, X64_R9, X64_RSI)
-    if stride == 8 -> x64_shift_ri(^code, X64Shift.Shl, X64_RSI, 3)
+    if stride == 8 { x64_shift_ri(^code, X64Shift.Shl, X64_RSI, 3) }
     x64_alu_rr(^code, X64Alu.Add, X64_RDI, X64_RSI)
-    if stride == 1 -> x64_movzx_r8(^code, X64_R8, X64_R8)
+    if stride == 1 { x64_movzx_r8(^code, X64_R8, X64_R8) }
     x64_mov_ri(^code, X64_R10, 0)
     // Short runs skip SIMD dispatch entirely.
-    min_vec: if stride == 1 -> 32 else -> 4
+    min_vec: if stride == 1 { 32 } else { 4 }
     x64_alu_ri(^code, X64Alu.Cmp, X64_R9, min_vec)
     short_to_tail: x64_jcc_rel32(^code, X64Cond.L)
     dispatch: x64_simd_dispatch_head(^code)
@@ -73,7 +73,7 @@ x64_count_leaf: fn(stride: Int, exact: Bool) -> X64SimdLeaf Never! {
     x64_sse(^code, 0x66, false, 0x6c, 7, 7)
     x64_sse(^code, 0x66, false, 0xef, 2, 2)
     x64_sse(^code, 0x66, false, 0xef, 6, 6)
-    if stride == 1 -> x64_count_bytes(^code) else -> x64_count_words(^code)
+    if stride == 1 { x64_count_bytes(^code) } else { x64_count_words(^code) }
     // Fold SSE2's two vector counts in xmm2 into r10.
     x64_movq_from_xmm(^code, false, X64_RDX, 2)
     x64_alu_rr(^code, X64Alu.Add, X64_R10, X64_RDX)
@@ -86,18 +86,18 @@ x64_count_leaf: fn(stride: Int, exact: Bool) -> X64SimdLeaf Never! {
     // --- AVX2 + POPCNT path ---
     avx2_entry: code.bytes.len()
     x64_patch_rel32(^code.bytes, dispatch.to_avx2, avx2_entry)
-    if stride == 1 -> x64_count_bytes_avx2(^code) else -> x64_count_words_avx2(^code)
+    if stride == 1 { x64_count_bytes_avx2(^code) } else { x64_count_words_avx2(^code) }
     x64_vzeroupper(^code)
     avx2_done: x64_jmp_rel32(^code)
 
     // --- AVX-512 + POPCNT path ---
     avx512_entry: code.bytes.len()
     x64_patch_rel32(^code.bytes, dispatch.to_avx512, avx512_entry)
-    min_zmm: if stride == 1 -> 64 else -> 8
+    min_zmm: if stride == 1 { 64 } else { 8 }
     x64_alu_ri(^code, X64Alu.Cmp, X64_R9, min_zmm)
     avx512_short: x64_jcc_rel32(^code, X64Cond.L)
     x64_patch_rel32(^code.bytes, avx512_short, avx2_entry)
-    if stride == 1 -> x64_count_bytes_avx512(^code) else -> x64_count_words_avx512(^code)
+    if stride == 1 { x64_count_bytes_avx512(^code) } else { x64_count_words_avx512(^code) }
     x64_vzeroupper(^code)
 
     // --- Scalar tail (remaining elements, one at a time: r10 += (element == value)) ---
@@ -108,7 +108,7 @@ x64_count_leaf: fn(stride: Int, exact: Bool) -> X64SimdLeaf Never! {
     x64_test_rr(^code, X64_R9, X64_R9)
     to_finish: x64_jcc_rel32(^code, X64Cond.E)
     single: code.bytes.len()
-    if stride == 1 -> x64_load_u8(^code, X64_RDX, X64_RDI, 0) else {
+    if stride == 1 { x64_load_u8(^code, X64_RDX, X64_RDI, 0) } else {
         x64_load(^code, X64_RDX, X64_RDI, 0)
     }
     x64_alu_rr(^code, X64Alu.Cmp, X64_RDX, X64_R8)
@@ -130,7 +130,7 @@ x64_count_leaf: fn(stride: Int, exact: Bool) -> X64SimdLeaf Never! {
 
     end: code.bytes.len()
     x64_patch_rel32(^code.bytes, to_end, end)
-    loop site in declines -> x64_patch_rel32(^code.bytes, site, end)
+    loop site in declines { x64_patch_rel32(^code.bytes, site, end) }
     X64SimdLeaf{bytes: code.bytes.move(), simd_sites: [Int]{dispatch.simd_site, probe_simd_site}}
 }
 
@@ -292,7 +292,7 @@ x64_count_bytes: fn(code: ^X64Code) Never! {
     x64_sse(^code, 0x66, false, 0xef, 1, 1)
     block: code.bytes.len()
     loop part in 0..<4 {
-        xmm: if part == 0 -> 0 else -> part + 2
+        xmm: if part == 0 { 0 } else { part + 2 }
         x64_vector_load(^code, xmm, X64_RDI, part * 16)
         // pcmpeqb xmm, xmm7; psubb xmm1, xmm.
         x64_sse(^code, 0x66, false, 0x74, xmm, 7)

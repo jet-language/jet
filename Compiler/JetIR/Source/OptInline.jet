@@ -101,9 +101,9 @@ IROptInlined: struct {
 // size, Marked every `#Inline(Always)` one past the size limits and nothing
 // else (ir_opt_inline_marked_module).
 ir_opt_inline_build: fn(m: IRModule, bodies: [[IRFunction]], caller: IRFunction, recursive: [Bool], sites: [Int], once_called: Bool, level: Int, inline: IROptInline, report: ^IROptReport) -> IRFunction? Never! {
-    limit: if level >= 2 -> IR_OPT_INLINE_CALLEE_O2 else -> IR_OPT_INLINE_CALLEE_O1
-    ^budget: if level >= 2 -> IR_OPT_INLINE_BUDGET_O2 else -> IR_OPT_INLINE_BUDGET_O1
-    ^growth: if level >= 2 -> IR_OPT_INLINE_GROWTH_O2 else -> IR_OPT_INLINE_GROWTH_O1
+    limit: if level >= 2 { IR_OPT_INLINE_CALLEE_O2 } else { IR_OPT_INLINE_CALLEE_O1 }
+    ^budget: if level >= 2 { IR_OPT_INLINE_BUDGET_O2 } else { IR_OPT_INLINE_BUDGET_O1 }
+    ^growth: if level >= 2 { IR_OPT_INLINE_GROWTH_O2 } else { IR_OPT_INLINE_GROWTH_O1 }
     ^grown: ir_opt_size(caller)
     ^selected_sites: [Bool]{}
     ^any: false
@@ -112,11 +112,11 @@ ir_opt_inline_build: fn(m: IRModule, bodies: [[IRFunction]], caller: IRFunction,
         ^reason: ""
         if inline == .Marked {
             selected = caller.op[at] == .Call && ir_opt_inline_marked(bodies, caller.a[at]) && ir_opt_inline_size(m, bodies, caller, at, recursive, IR_OPT_INLINE_MARKED) >= 0
-            if selected -> reason = "marked #Inline(Always)"
+            if selected { reason = "marked #Inline(Always)" }
         } else {
             once: once_called && caller.op[at] == .Call && caller.a[at] >= 0 && caller.a[at] < sites.len() && sites[caller.a[at]] == 1
-            cost: if caller.op[at] != .Call -> -1 else if once -> ir_opt_inline_size(m, bodies, caller, at, recursive, IR_OPT_INLINE_ONCE_O2) else -> ir_opt_inline_size(m, bodies, caller, at, recursive, limit)
-            size: if cost >= 0 -> ir_opt_size(bodies[caller.a[at]][0]) else -> 0
+            cost: if caller.op[at] != .Call { -1 } else if once { ir_opt_inline_size(m, bodies, caller, at, recursive, IR_OPT_INLINE_ONCE_O2) } else { ir_opt_inline_size(m, bodies, caller, at, recursive, limit) }
+            size: if cost >= 0 { ir_opt_size(bodies[caller.a[at]][0]) } else { 0 }
             if cost >= 0 && once && cost > limit {
                 selected = grown + size <= IR_OPT_INLINE_ONCE_CALLER_O2
                 if selected {
@@ -130,7 +130,7 @@ ir_opt_inline_build: fn(m: IRModule, bodies: [[IRFunction]], caller: IRFunction,
                     growth -= size
                 }
             }
-            if selected -> grown += size
+            if selected { grown += size }
         }
         // A selected site is spliced below: its row goes to the report now.
         if selected {
@@ -139,7 +139,7 @@ ir_opt_inline_build: fn(m: IRModule, bodies: [[IRFunction]], caller: IRFunction,
         }
         selected_sites.push(selected)
     }
-    if !any -> return None
+    if !any { return None }
     ^out: ir_function_new(caller.name, caller.key, caller.symbol, caller.source_file, caller.line)
     out.inline_always = caller.inline_always
     out.symbol_hash = caller.symbol_hash
@@ -158,20 +158,20 @@ ir_opt_inline_build: fn(m: IRModule, bodies: [[IRFunction]], caller: IRFunction,
     }
     out.slot_fixed = caller.slot_fixed.copy()
     out.result = caller.result
-    loop value in caller.args -> out.args.push(value)
-    loop value in caller.binds -> out.binds.push(value)
-    loop value in caller.scattered -> out.scattered.push(value)
+    loop value in caller.args { out.args.push(value) }
+    loop value in caller.binds { out.binds.push(value) }
+    loop value in caller.scattered { out.scattered.push(value) }
     poll: ir_interned_name(m, IR_STOP_POLL_KEY) ?? -2
     // The stop point after a quiet site goes (its poll through its If's End).
     ^skip_from: -1
     ^skip_to: -1
     loop at in 0..<caller.op.len() {
-        if at >= skip_from && at <= skip_to -> skip
+        if at >= skip_from && at <= skip_to { skip }
         if selected_sites[at] {
             ir_opt_splice(m, ^out, caller, at, bodies[caller.a[at]][0])
             report.inlined_calls += 1
             ^after: at + 1
-            loop after < caller.op.len() && caller.op[after] == .Drop -> after += 1
+            loop after < caller.op.len() && caller.op[after] == .Drop { after += 1 }
             callee: caller.a[at]
             if ir_opt_stops_any_poll(caller, poll, poll, after) && ir_opt_inline_quiet(m, bodies[callee][0]) && !ir_opt_glue_site(m, caller, bodies[callee][0].key, at) {
                 skip_from = after
@@ -199,11 +199,11 @@ ir_opt_inline_size: fn(m: IRModule, bodies: [[IRFunction]], caller: IRFunction, 
         return -1
     }
     callee: bodies[callee_id][0]
-    if callee.asm != None -> return -1
-    if callee.host_symbol != "" -> return -1
+    if callee.asm != None { return -1 }
+    if callee.host_symbol != "" { return -1 }
     // A last-owner routine stays one shared copy (BuildOwn.jet IR_LAST_OWNER).
-    if callee.name == IR_LAST_OWNER && callee.source_file == "" -> return -1
-    if caller.c[at] != callee.param_count -> return -1
+    if callee.name == IR_LAST_OWNER && callee.source_file == "" { return -1 }
+    if caller.c[at] != callee.param_count { return -1 }
     if caller.dst[at] >= 0 && (callee.result < 0 || !ir_opt_inline_rows_fit(m, callee, caller.slot_type[caller.dst[at]], callee.result)) {
         return -1
     }
@@ -221,14 +221,14 @@ ir_opt_inline_size: fn(m: IRModule, bodies: [[IRFunction]], caller: IRFunction, 
         }
     }
     cost: ir_opt_inline_cost(m, callee)
-    if cost > limit -> return -1
+    if cost > limit { return -1 }
     loop k in 0..<callee.op.len() {
         written: ir_x64_write(callee, k)
-        if written >= 0 && written < callee.param_count && !callee.inline_always -> return -1
+        if written >= 0 && written < callee.param_count && !callee.inline_always { return -1 }
         if callee.source_file != caller.source_file && !callee.inline_always && ir_opt_located(m, callee, k) {
             return -1
         }
-        if ir_opt_calls_route(m, callee, k, "jet_rt_context_trace") -> return -1
+        if ir_opt_calls_route(m, callee, k, "jet_rt_context_trace") { return -1 }
     }
     cost
 }
@@ -238,8 +238,8 @@ ir_opt_inline_size: fn(m: IRModule, bodies: [[IRFunction]], caller: IRFunction, 
 // of the same layout (the same kind, and for a word or an aggregate the
 // same size), as a call's argument and result may be.
 ir_opt_inline_rows_fit: fn(m: IRModule, callee: IRFunction, row: Int, wanted: Int) -> Bool Never! {
-    if row == wanted -> return true
-    if !callee.inline_always || m.types[row].kind != m.types[wanted].kind -> return false
+    if row == wanted { return true }
+    if !callee.inline_always || m.types[row].kind != m.types[wanted].kind { return false }
     kind: m.types[row].kind
     (kind != .Word && kind != .Aggregate) || m.types[row].size == m.types[wanted].size
 }
@@ -260,9 +260,9 @@ ir_opt_inline_cost: fn(m: IRModule, f: IRFunction) -> Int Never! {
     ^cost: 0
     ^at: 0
     loop at < f.op.len() {
-        if f.op[at] != .Nop && f.op[at] != .End -> cost += 1
+        if f.op[at] != .Nop && f.op[at] != .End { cost += 1 }
         cold: f.op[at] == .If && f.b[at] < 0 && f.c[at] > at + 1 && (f.op[f.c[at] - 1] == .Unreachable || (at > 0 && f.op[at - 1] == .Call && (f.a[at - 1] == poll || f.a[at - 1] == trap || f.a[at - 1] == turn) && f.dst[at - 1] >= 0 && f.a[at] == f.dst[at - 1]))
-        at = if cold -> f.c[at] + 1 else -> at + 1
+        at = if cold { f.c[at] + 1 } else { at + 1 }
     }
     cost
 }
@@ -273,11 +273,11 @@ ir_opt_inline_cost: fn(m: IRModule, f: IRFunction) -> Int Never! {
 // `inline` Marked the bottom-up walk inlines none (-1): the marked callees
 // are already in (ir_opt_inline_marked_module).
 ir_opt_inline_reach: fn(sites: [Int], callee: Int, once_called: Bool, level: Int, inline: IROptInline) -> Int Never! {
-    if inline == .Marked -> return -1
+    if inline == .Marked { return -1 }
     if once_called && callee >= 0 && callee < sites.len() && sites[callee] == 1 {
         return IR_OPT_INLINE_ONCE_O2
     }
-    if level >= 2 -> IR_OPT_INLINE_CALLEE_O2 else -> IR_OPT_INLINE_CALLEE_O1
+    if level >= 2 { IR_OPT_INLINE_CALLEE_O2 } else { IR_OPT_INLINE_CALLEE_O1 }
 }
 
 // Whether function `callee` has a body here and is marked `#Inline(Always)`.
@@ -308,7 +308,7 @@ ir_opt_inline_marked_module: fn(m: ^IRModule, report: ^IROptReport, threads: Com
     ^total: 0
     loop (id, f) in m.functions {
         marked.push(f.inline_always)
-        if f.inline_always -> marked_ids.push(id)
+        if f.inline_always { marked_ids.push(id) }
         w: 1 + f.op.len()
         weights.push(w)
         total += w
@@ -319,8 +319,8 @@ ir_opt_inline_marked_module: fn(m: ^IRModule, report: ^IROptReport, threads: Com
     // Only marked callees are ever read from `bodies` under IROptInline.Marked.
     ^bodies: [[IRFunction]]{}
     bodies.try_reserve(count) !! ()
-    loop _ in 0..<count -> bodies.push([IRFunction]{})
-    loop id in marked_ids -> bodies[id].push(m.functions[id])
+    loop _ in 0..<count { bodies.push([IRFunction]{}) }
+    loop id in marked_ids { bodies[id].push(m.functions[id]) }
     ^view: ir_opt_view(^m, [String]{})
     ^state: [Int]{}
     ^recursive: [Bool]{}
@@ -337,7 +337,7 @@ ir_opt_inline_marked_module: fn(m: ^IRModule, report: ^IROptReport, threads: Com
         }
     }
     loop id in marked_order {
-        if !ir_opt_inline_marked_calls(bodies[id][0], marked) -> skip
+        if !ir_opt_inline_marked_calls(bodies[id][0], marked) { skip }
         body: bodies[id].pop() ?? panic("the IR optimizer has no body for function {id}")
         out: ir_opt_inline_build(view, bodies, body, recursive, [Int]{}, false, 0, IROptInline.Marked, ^report) ?? body.move()
         bodies[id].push(out)
@@ -357,7 +357,7 @@ ir_opt_inline_marked_module: fn(m: ^IRModule, report: ^IROptReport, threads: Com
         bounds: compiler_threads_partition(weights, workers)
         found_parts: ir_opt_marked_find_ranges(m.functions, marked, bounds, 0)
         loop part in found_parts {
-            loop id in part -> callers.push(id)
+            loop id in part { callers.push(id) }
         }
     }
     if callers.len() == 0 {
@@ -373,15 +373,15 @@ ir_opt_inline_marked_module: fn(m: ^IRModule, report: ^IROptReport, threads: Com
     } else {
         ^caller_weights: [Int]{}
         caller_weights.try_reserve(callers.len()) !! ()
-        loop id in callers -> caller_weights.push(weights[id])
-        cworkers: if workers > callers.len() -> callers.len() else -> workers
+        loop id in callers { caller_weights.push(weights[id]) }
+        cworkers: if workers > callers.len() { callers.len() } else { workers }
         cbounds: compiler_threads_partition(caller_weights, cworkers)
         rebuilt_parts: ir_opt_marked_build_ranges(view, bodies, m.functions, callers, recursive, cbounds, 0)
         loop part in rebuilt_parts.move() {
             loop item in part.move() {
-                if item.body == .Val(out) -> m.functions[item.id] = out.move()
+                if item.body == .Val(out) { m.functions[item.id] = out.move() }
                 report.inlined_calls += item.inlined_calls
-                loop row in item.inlines.move() -> report.inlines.push(row)
+                loop row in item.inlines.move() { report.inlines.push(row) }
             }
         }
     }
@@ -398,7 +398,7 @@ IROptMarkedRebuilt: struct {
 ir_opt_marked_find_range: fn(functions: [IRFunction], marked: [Bool], start: Int, end: Int) -> [Int] Never! {
     ^found: [Int]{}
     loop id in start..<end {
-        if !marked[id] && ir_opt_inline_marked_calls(functions[id], marked) -> found.push(id)
+        if !marked[id] && ir_opt_inline_marked_calls(functions[id], marked) { found.push(id) }
     }
     found
 }
@@ -406,7 +406,7 @@ ir_opt_marked_find_range: fn(functions: [IRFunction], marked: [Bool], start: Int
 ir_opt_marked_find_ranges: fn(functions: [IRFunction], marked: [Bool], bounds: [Int], at: Int) -> [[Int]] Never! {
     ^done: [[Int]]{}
     last: bounds.len() - 2
-    if at > last -> return done
+    if at > last { return done }
     if at == last {
         done.push(ir_opt_marked_find_range(functions, marked, bounds[at], bounds[at + 1]))
         return done
@@ -415,7 +415,7 @@ ir_opt_marked_find_ranges: fn(functions: [IRFunction], marked: [Bool], bounds: [
         head: task ir_opt_marked_find_range(functions, marked, bounds[at], bounds[at + 1])
         rest: ir_opt_marked_find_ranges(functions, marked, bounds, at + 1)
         done.push(compiler_threads_joined(head))
-        loop rows in rest.move() -> done.push(rows)
+        loop rows in rest.move() { done.push(rows) }
     }
     done
 }
@@ -435,7 +435,7 @@ ir_opt_marked_build_range: fn(view: IRModule, bodies: [[IRFunction]], functions:
 ir_opt_marked_build_ranges: fn(view: IRModule, bodies: [[IRFunction]], functions: [IRFunction], callers: [Int], recursive: [Bool], bounds: [Int], at: Int) -> [[IROptMarkedRebuilt]] Never! {
     ^done: [[IROptMarkedRebuilt]]{}
     last: bounds.len() - 2
-    if at > last -> return done
+    if at > last { return done }
     if at == last {
         done.push(ir_opt_marked_build_range(view, bodies, functions, callers, recursive, bounds[at], bounds[at + 1]))
         return done
@@ -444,7 +444,7 @@ ir_opt_marked_build_ranges: fn(view: IRModule, bodies: [[IRFunction]], functions
         head: task ir_opt_marked_build_range(view, bodies, functions, callers, recursive, bounds[at], bounds[at + 1])
         rest: ir_opt_marked_build_ranges(view, bodies, functions, callers, recursive, bounds, at + 1)
         done.push(compiler_threads_joined(head))
-        loop rows in rest.move() -> done.push(rows)
+        loop rows in rest.move() { done.push(rows) }
     }
     done
 }
@@ -463,15 +463,15 @@ ir_opt_runtime_called: fn(m: IRModule, threads: CompilerThreads) -> [Bool] Never
         total += w
     }
     workers: compiler_threads_admit(threads, fn_count, total, IR_OPT_MIN_INSTRUCTIONS_PER_THREAD, 0, 0)
-    if workers <= 1 -> return ir_opt_runtime_called_range(m.functions, 0, fn_count, name_count)
+    if workers <= 1 { return ir_opt_runtime_called_range(m.functions, 0, fn_count, name_count) }
     bounds: compiler_threads_partition(weights, workers)
     parts: ir_opt_runtime_called_ranges(m.functions, bounds, name_count, 0)
     ^called: [Bool]{}
     called.try_reserve(name_count) !! ()
-    loop _ in 0..<name_count -> called.push(false)
+    loop _ in 0..<name_count { called.push(false) }
     loop part in parts {
         loop (row, hit) in part {
-            if hit -> called[row] = true
+            if hit { called[row] = true }
         }
     }
     called
@@ -480,11 +480,11 @@ ir_opt_runtime_called: fn(m: IRModule, threads: CompilerThreads) -> [Bool] Never
 ir_opt_runtime_called_range: fn(functions: [IRFunction], start: Int, end: Int, name_count: Int) -> [Bool] Never! {
     ^called: [Bool]{}
     called.try_reserve(name_count) !! ()
-    loop _ in 0..<name_count -> called.push(false)
+    loop _ in 0..<name_count { called.push(false) }
     loop index in start..<end {
         f: functions[index]
         loop (at, op) in f.op {
-            if op == .CallRuntime -> called[f.a[at]] = true
+            if op == .CallRuntime { called[f.a[at]] = true }
         }
     }
     called
@@ -493,7 +493,7 @@ ir_opt_runtime_called_range: fn(functions: [IRFunction], start: Int, end: Int, n
 ir_opt_runtime_called_ranges: fn(functions: [IRFunction], bounds: [Int], name_count: Int, at: Int) -> [[Bool]] Never! {
     ^done: [[Bool]]{}
     last: bounds.len() - 2
-    if at > last -> return done
+    if at > last { return done }
     if at == last {
         done.push(ir_opt_runtime_called_range(functions, bounds[at], bounds[at + 1], name_count))
         return done
@@ -502,7 +502,7 @@ ir_opt_runtime_called_ranges: fn(functions: [IRFunction], bounds: [Int], name_co
         head: task ir_opt_runtime_called_range(functions, bounds[at], bounds[at + 1], name_count)
         rest: ir_opt_runtime_called_ranges(functions, bounds, name_count, at + 1)
         done.push(compiler_threads_joined(head))
-        loop rows in rest.move() -> done.push(rows)
+        loop rows in rest.move() { done.push(rows) }
     }
     done
 }
@@ -519,15 +519,15 @@ ir_opt_marked_calls: fn(m: IRModule) -> Int Never! {
     ^any: false
     loop f in m.functions {
         marked.push(f.inline_always)
-        if f.inline_always -> any = true
+        if f.inline_always { any = true }
     }
-    if !any -> return 0
+    if !any { return 0 }
     ^count: 0
     loop f in m.functions {
         loop (at, code) in f.op {
-            if code != .Call -> skip
+            if code != .Call { skip }
             callee: f.a[at]
-            if callee >= 0 && callee < fn_count && marked[callee] -> count += 1
+            if callee >= 0 && callee < fn_count && marked[callee] { count += 1 }
         }
     }
     count
@@ -541,10 +541,10 @@ ir_opt_inline_marked_walk: fn(bodies: [[IRFunction]], marked: [Bool], id: Int, s
     state[id] = 1
     f: bodies[id][0]
     loop at in 0..<f.op.len() {
-        if f.op[at] != .Call -> skip
+        if f.op[at] != .Call { skip }
         callee: f.a[at]
-        if callee < 0 || callee >= marked.len() || !marked[callee] -> skip
-        if state[callee] == 1 -> recursive[callee] = true
+        if callee < 0 || callee >= marked.len() || !marked[callee] { skip }
+        if state[callee] == 1 { recursive[callee] = true }
         if state[callee] == 0 {
             ir_opt_inline_marked_walk(bodies, marked, callee, ^state, ^recursive, ^order)
         }
@@ -571,7 +571,7 @@ ir_opt_inline_marked_calls: fn(f: IRFunction, marked: [Bool]) -> Bool Never! {
 ir_opt_inline_quiet: fn(m: IRModule, f: IRFunction) -> Bool Never! {
     loop at in 0..<f.op.len() {
         op: f.op[at]
-        if op == .Call || op == .CallIndirect || !ir_opt_stops_quiet(m, f, at) -> return false
+        if op == .Call || op == .CallIndirect || !ir_opt_stops_quiet(m, f, at) { return false }
     }
     true
 }
@@ -607,8 +607,8 @@ ir_opt_divisor: fn(f: IRFunction, at: Int) -> Int? Never! {
     }
     ^found: Int?{None}
     loop k in 0..<f.op.len() {
-        if ir_x64_write(f, k) != slot -> skip
-        if found != None || f.op[k] != .Const -> return None
+        if ir_x64_write(f, k) != slot { skip }
+        if found != None || f.op[k] != .Const { return None }
         found = Val(f.a[k])
     }
     found
@@ -627,10 +627,10 @@ ir_opt_splice: fn(m: IRModule, f: ^IRFunction, caller: IRFunction, at: Int, call
     site_line: caller.code_line[at]
     f.frame_bound = ir_frame_bound_add(f.frame_bound, callee.frame_bound)
     same_file: callee.source_file == caller.source_file
-    ^written: (loop _ in 0..<callee.param_count -> false)
+    ^written: ([loop _ in 0..<callee.param_count { false }])
     loop k in 0..<callee.op.len() {
         slot: ir_x64_write(callee, k)
-        if slot >= 0 && slot < callee.param_count -> written[slot] = true
+        if slot >= 0 && slot < callee.param_count { written[slot] = true }
     }
     // This body is a new inline site in the call's own one; the callee's
     // sites nest in it, renumbered as `f`'s (`sites`: by callee site).
@@ -650,13 +650,13 @@ ir_opt_splice: fn(m: IRModule, f: ^IRFunction, caller: IRFunction, at: Int, call
         // A body from another file has the call's lines, which a local's
         // own line would be read against: only its parameters keep names.
         kept: same_file || slot < callee.param_count || callee.slot_formal[slot]
-        name: if kept -> callee.slot_name[slot] else -> -1
-        line: if kept -> callee.slot_line[slot] else -> 0
+        name: if kept { callee.slot_name[slot] } else { -1 }
+        line: if kept { callee.slot_line[slot] } else { 0 }
         if slot < callee.param_count {
             argument: caller.args[caller.b[at] + slot]
             if !written[slot] {
                 map.push(argument)
-                if name < 0 -> skip
+                if name < 0 { skip }
                 named: ir_slot(^f, callee.slot_type[slot], IRSlotKind.Local, name, line)
                 f.slot_site[named] = sites[0]
                 f.slot_formal[named] = true
@@ -668,7 +668,7 @@ ir_opt_splice: fn(m: IRModule, f: ^IRFunction, caller: IRFunction, at: Int, call
             f.slot_fixed[own] = callee.slot_fixed[slot]
             f.slot_site[own] = sites[0]
             f.slot_formal[own] = true
-            transfer: if m.types[callee.slot_type[slot]].drop == "" -> IROp.Copy else -> IROp.Move
+            transfer: if m.types[callee.slot_type[slot]].drop == "" { IROp.Copy } else { IROp.Move }
             ^_: ir_emit(^f, transfer, own, argument, -1, -1, site_line)
             map.push(own)
             skip
@@ -686,7 +686,7 @@ ir_opt_splice: fn(m: IRModule, f: ^IRFunction, caller: IRFunction, at: Int, call
     // A scattered address is a local of the callee's (never a parameter,
     // whose map is the caller's argument).
     loop slot in callee.scattered {
-        if slot >= callee.param_count -> f.scattered.push(map[slot])
+        if slot >= callee.param_count { f.scattered.push(map[slot]) }
     }
     dst: caller.dst[at]
     callee_facts: ir_opt_facts(callee)
@@ -694,7 +694,7 @@ ir_opt_splice: fn(m: IRModule, f: ^IRFunction, caller: IRFunction, at: Int, call
     ^depth: 0
     loop k in 0..<callee.op.len() {
         op: callee.op[k]
-        line: ir_code_line_at(if same_file -> callee.code_line[k] else -> site_line, sites[ir_code_line_site(callee.code_line[k])])
+        line: ir_code_line_at(if same_file { callee.code_line[k] } else { site_line }, sites[ir_code_line_site(callee.code_line[k])])
         if op == .Return {
             value: callee.a[k]
             if value >= 0 && dst >= 0 {
@@ -706,9 +706,9 @@ ir_opt_splice: fn(m: IRModule, f: ^IRFunction, caller: IRFunction, at: Int, call
             ^_: ir_emit(^f, IROp.Br, -1, depth, -1, -1, line)
             skip
         }
-        if op == .End -> depth -= 1
+        if op == .End { depth -= 1 }
         ir_opt_emit_mapped(^f, callee, k, map, line)
-        if op == .Block || op == .Loop || op == .If -> depth += 1
+        if op == .Block || op == .Loop || op == .If { depth += 1 }
     }
     ^_: ir_emit(^f, IROp.End, -1, -1, -1, -1, site_line)
 }
@@ -730,7 +730,7 @@ ir_opt_result: fn(m: IRModule, f: ^IRFunction, dst: Int, value: Int, own: Bool, 
 // copied into `f`'s args pool).
 ir_opt_emit_mapped: fn(f: ^IRFunction, callee: IRFunction, k: Int, map: [Int], line: Int) Never! {
     op: callee.op[k]
-    dst: if callee.dst[k] >= 0 -> map[callee.dst[k]] else -> -1
+    dst: if callee.dst[k] >= 0 { map[callee.dst[k]] } else { -1 }
     ^a: callee.a[k]
     ^b: callee.b[k]
     ^c: callee.c[k]
@@ -750,7 +750,7 @@ ir_opt_emit_mapped: fn(f: ^IRFunction, callee: IRFunction, k: Int, map: [Int], l
     }
     if op == .Call || op == .CallRuntime || op == .CallIndirect {
         start: f.args.len()
-        loop index in b..<(b + c) -> f.args.push(map[callee.args[index]])
+        loop index in b..<(b + c) { f.args.push(map[callee.args[index]]) }
         b = start
     }
     ^_: ir_emit(^f, op, dst, a, b, c, line)
@@ -770,7 +770,7 @@ ir_opt_emit_mapped: fn(f: ^IRFunction, callee: IRFunction, k: Int, map: [Int], l
     ^_: ir_emit(^f, IROp.Lt, bad, n, n, -1, 2)
     // A fail arm: its four instructions count as its If.
     ^_: ir_open_if(^f, bad, 2)
-    loop _ in 0..<3 -> ^_: ir_emit(^f, IROp.Const, zero, 0, -1, -1, 2)
+    loop _ in 0..<3 { ^_: ir_emit(^f, IROp.Const, zero, 0, -1, -1, 2) }
     ^_: ir_emit(^f, IROp.Unreachable, -1, -1, -1, -1, 2)
     ir_end(^f, 2)
     // A stop edge after the poll: its Return counts as its If.
@@ -822,7 +822,7 @@ ir_opt_inline_test_calls_left: fn(op: IROp) -> Int? Never! {
     out: ir_opt_inline_build(m, bodies, f, [Bool]{false, false, false}, [Int]{0, 1, 0}, false, 1, IROptInline.Auto, ^report) ?? return None
     ^calls: 0
     loop code in out.op {
-        if code == .Call -> calls += 1
+        if code == .Call { calls += 1 }
     }
     Val(calls)
 }
@@ -870,7 +870,7 @@ ir_opt_inline_test_calls_left: fn(op: IROp) -> Int? Never! {
     assert_eq(report.inlined_calls, 1)
     ^polls: 0
     loop at in 0..<out.op.len() {
-        if out.op[at] == .Call && out.a[at] == poll -> polls += 1
+        if out.op[at] == .Call && out.a[at] == poll { polls += 1 }
     }
     assert_eq(polls, 1)
 }
@@ -892,7 +892,7 @@ ir_opt_inline_test_caller: fn(name: String, callee: Int, int: Int) -> IRFunction
 ir_opt_inline_test_calls: fn(f: IRFunction) -> Int Never! {
     ^calls: 0
     loop code in f.op {
-        if code == .Call -> calls += 1
+        if code == .Call { calls += 1 }
     }
     calls
 }
@@ -965,7 +965,7 @@ ir_opt_inline_test_splice: fn(m: ^IRModule) -> IROptInlineTestSplice? Never! {
     ^g: m.functions.pop() ?? return None
     ^at: -1
     loop k in 0..<f.op.len() {
-        if f.op[k] == .Call -> at = k
+        if f.op[k] == .Call { at = k }
     }
     g.inline_always = false
     ^bodies: [[IRFunction]]{[IRFunction]{g.move()}, [IRFunction]{}}
@@ -980,8 +980,8 @@ ir_opt_inline_test_splice: fn(m: ^IRModule) -> IROptInlineTestSplice? Never! {
     ^param_writes: 0
     ^lines: [Int]{}
     loop k in 0..<out.op.len() {
-        if out.op[k] == .Move && out.a[k] == 0 -> param_moves += 1
-        if ir_x64_write(out, k) == 0 -> param_writes += 1
+        if out.op[k] == .Move && out.a[k] == 0 { param_moves += 1 }
+        if ir_x64_write(out, k) == 0 { param_writes += 1 }
         lines.push(ir_code_line_source(out.code_line[k]))
     }
     Val(IROptInlineTestSplice{unmarked: unmarked, marked: marked, calls: ir_opt_inline_test_calls(out), param_moves: param_moves, param_writes: param_writes, lines: lines.move()})
@@ -999,8 +999,8 @@ ir_opt_inline_test_module: fn(file: String, body: IROp, write_param: Bool, param
     n: ir_slot(^g, row, IRSlotKind.Param, -1, 1)
     g.result = row
     v: ir_slot(^g, row, IRSlotKind.Temp, -1, 0)
-    ^_: ir_emit(^g, body, if write_param -> n else -> v, n, n, -1, 2)
-    ^_: ir_emit(^g, IROp.Return, -1, if write_param -> n else -> v, -1, -1, 3)
+    ^_: ir_emit(^g, body, if write_param { n } else { v }, n, n, -1, 2)
+    ^_: ir_emit(^g, IROp.Return, -1, if write_param { n } else { v }, -1, -1, 3)
     m.functions.push(g)
     ^f: ir_opt_inline_test_caller("f", 0, passed)
     f.inline_always = false
@@ -1031,7 +1031,7 @@ ir_opt_inline_test_module: fn(file: String, body: IROp, write_param: Bool, param
     assert_eq(splice.calls, 0)
     // The body's lines of other.jet become the call's line in marked.jet,
     // where its stop reports.
-    loop line in splice.lines -> assert(line != 2 && line != 3)
+    loop line in splice.lines { assert(line != 2 && line != 3) }
 }
 
 #Test("A marked callee is inlined though its argument has another type row of the same layout") {
@@ -1067,7 +1067,7 @@ ir_opt_inline_test_module: fn(file: String, body: IROp, write_param: Bool, param
     assert_eq(report.inlined_calls, 1)
     assert_eq(ir_opt_inline_test_calls(m.functions[2]), 1)
     loop k in 0..<m.functions[2].op.len() {
-        if m.functions[2].op[k] == .Call -> assert_eq(m.functions[2].a[k], 0)
+        if m.functions[2].op[k] == .Call { assert_eq(m.functions[2].a[k], 0) }
     }
 }
 
@@ -1147,7 +1147,7 @@ ir_opt_inline_test_located: fn(divisor: Int?) -> Bool Never! {
             ^located: false
             loop range in compiled.debug.ranges {
                 variable: compiled.variables[range.variable]
-                if variable.name == names[row] && variable.site == site -> located = true
+                if variable.name == names[row] && variable.site == site { located = true }
             }
             assert(located == (site == 1 || row == 0), "O{level}: {names[row]} of site {site}")
         }
@@ -1208,24 +1208,24 @@ ir_opt_inline_test_located: fn(divisor: Int?) -> Bool Never! {
         ^formal: false
         ^local: false
         loop variable in compiled.variables {
-            if variable.name != "i" -> skip
-            if variable.site == 1 -> formal = variable.parameter
-            if variable.site == 0 -> local = !variable.parameter
+            if variable.name != "i" { skip }
+            if variable.site == 1 { formal = variable.parameter }
+            if variable.site == 0 { local = !variable.parameter }
         }
         assert(formal, "O{level}: square's i is a parameter of its site")
         assert(local, "O{level}: sum's i is a local")
         ^low: -1
         ^high: -1
         loop run in compiled.debug.inlines {
-            if run.site != 1 -> skip
-            if low < 0 || run.start < low -> low = run.start
-            if run.end > high -> high = run.end
+            if run.site != 1 { skip }
+            if low < 0 || run.start < low { low = run.start }
+            if run.end > high { high = run.end }
         }
         assert(low >= 0, "O{level}: the inline site has code")
         ^located: false
         loop range in compiled.debug.ranges {
             variable: compiled.variables[range.variable]
-            if variable.name != "i" || variable.site != 1 -> skip
+            if variable.name != "i" || variable.site != 1 { skip }
             located = true
             assert(range.start >= low && range.end <= high, "O{level}: square's i at [{range.start}, {range.end}) outside its site's code [{low}, {high})")
         }
@@ -1242,7 +1242,7 @@ ir_opt_inline_stop_frames: fn(m: ^IRModule) Never! {
     ^pointer_row: -1
     ^word_row: -1
     loop fi in 0..<m.functions.len() {
-        if m.functions[fi].inline_sites.len() == 0 -> skip
+        if m.functions[fi].inline_sites.len() == 0 { skip }
         // Collect (instruction index, descriptor slot, data id, byte length)
         // for every inlined jet_rt_require_stop call in function `fi`.
         ^patch_at: [Int]{}
@@ -1251,17 +1251,17 @@ ir_opt_inline_stop_frames: fn(m: ^IRModule) Never! {
         ^patch_len: [Int]{}
         op_count: m.functions[fi].op.len()
         loop at in 0..<op_count {
-            if m.functions[fi].op[at] != .CallRuntime || m.functions[fi].a[at] != stop_name -> skip
+            if m.functions[fi].op[at] != .CallRuntime || m.functions[fi].a[at] != stop_name { skip }
             site: ir_code_line_site(m.functions[fi].code_line[at])
-            if site <= 0 || m.functions[fi].c[at] < 2 -> skip
+            if site <= 0 || m.functions[fi].c[at] < 2 { skip }
             ^cur: site
             ^text: ""
             loop cur > 0 {
                 base: IR_INLINE_SITE_WORDS * (cur - 1)
-                if base + 2 >= m.functions[fi].inline_sites.len() -> break
+                if base + 2 >= m.functions[fi].inline_sites.len() { break }
                 parent_site: m.functions[fi].inline_sites[base + 1]
                 call_line: m.functions[fi].inline_sites[base + 2]
-                caller_id: if parent_site == 0 -> fi else -> m.functions[fi].inline_sites[IR_INLINE_SITE_WORDS * (parent_site - 1)]
+                caller_id: if parent_site == 0 { fi } else { m.functions[fi].inline_sites[IR_INLINE_SITE_WORDS * (parent_site - 1)] }
                 if caller_id >= 0 && caller_id < m.functions.len() {
                     caller_name: m.functions[caller_id].name
                     caller_file: m.functions[caller_id].source_file
@@ -1271,16 +1271,16 @@ ir_opt_inline_stop_frames: fn(m: ^IRModule) Never! {
                 }
                 cur = parent_site
             }
-            if text == "" -> skip
+            if text == "" { skip }
             bytes: text.bytes()
             patch_at.push(at)
             patch_desc.push(m.functions[fi].args[m.functions[fi].b[at] + 1])
             patch_data.push(ir_intern_bytes(^m, bytes))
             patch_len.push(bytes.len())
         }
-        if patch_at.len() == 0 -> skip
-        if pointer_row < 0 -> pointer_row = ir_pointer_row(^m)
-        if word_row < 0 -> word_row = ir_word_row(^m)
+        if patch_at.len() == 0 { skip }
+        if pointer_row < 0 { pointer_row = ir_pointer_row(^m) }
+        if word_row < 0 { word_row = ir_word_row(^m) }
         ir_opt_inline_stop_frames_rewrite(^m.functions[fi], pointer_row, word_row, patch_at, patch_desc, patch_data, patch_len)
     }
 }
@@ -1382,7 +1382,7 @@ ir_opt_inline_stop_frames_rewrite: fn(f: ^IRFunction, pointer_row: Int, word_row
         if m.functions[2].op[at] == .DataAddress {
             id: m.functions[2].a[at]
             text: String.from_bytes_lossy(m.data[id])
-            if text.contains("middle at t06.jet:9") -> found_text = text
+            if text.contains("middle at t06.jet:9") { found_text = text }
         }
     }
     assert_eq(found_text, "  middle at t06.jet:9\n  run at t06.jet:13\n")

@@ -45,10 +45,10 @@ AuthorityResolver: struct {
     // The next parent that may participate in authority discovery. Shared
     // directories are never authority roots.
     authority_walk_parent: fn(path: String) -[FS, Env]> String? Never! {
-        if pkg_authority_is_shared_directory_path(path) -> return None
-        if path == "/" || path == "" -> return None
+        if pkg_authority_is_shared_directory_path(path) { return None }
+        if path == "/" || path == "" { return None }
         parent: files.dirname(path)
-        if parent == path || pkg_authority_is_shared_directory_path(parent) -> return None
+        if parent == path || pkg_authority_is_shared_directory_path(parent) { return None }
         Val(parent)
     }
 
@@ -69,7 +69,7 @@ AuthorityResolver: struct {
         expected: FileIdentity.from_stat(info, AuthorityKind.Directory)
         canonical: pkg_authority_canonicalize_root(effective)!
         final_info: files.stat(effective) !! return Err(AuthorityError.IO{path: effective, operation: "revalidate", detail: "{err}"})
-        if final_info.is_symlink -> return Err(AuthorityError.Symlink(effective))
+        if final_info.is_symlink { return Err(AuthorityError.Symlink(effective)) }
         if !final_info.is_dir || FileIdentity.from_stat(final_info, AuthorityKind.Directory) != expected {
             return Err(AuthorityError.Changed(effective))
         }
@@ -79,7 +79,7 @@ AuthorityResolver: struct {
             return Err(AuthorityError.WrongKind{path: canonical, expected: AUTHORITY_KIND_DIRECTORY, actual: AUTHORITY_KIND_FILE})
         }
         root_identity: FileIdentity.from_stat(held, AuthorityKind.Directory)
-        if root_identity != expected -> return Err(AuthorityError.Changed(effective))
+        if root_identity != expected { return Err(AuthorityError.Changed(effective)) }
         Ok(AuthorityResolver{root: canonical, root_identity: root_identity, root_handle: handle.move(), allow_hardlinks: allow_hardlinks})
     }
 
@@ -117,7 +117,7 @@ AuthorityResolver: struct {
         ^bytes: [U8]{}
         loop {
             chunk: handle.read_bytes(AUTHORITY_READ_CHUNK) !! return Err(AuthorityError.IO{path: full, operation: "read", detail: "{err}"})
-            if chunk.len() == 0 -> break
+            if chunk.len() == 0 { break }
             bytes.extend(chunk)
             if bytes.len() > PKG_MAX_TREE_FILE_BYTES {
                 return Err(pkg_authority_limit_error(full, "authority file exceeds the {PKG_MAX_TREE_FILE_BYTES}-byte read bound"))
@@ -229,8 +229,8 @@ AuthorityResolver: struct {
         entries: pkg_authority_read_sorted_entries(self.directory_handle(scan), scan.path, ^budget)!
         ^members: [CheckedMember]{}
         loop entry in entries {
-            if entry.info.is_symlink -> return Err(AuthorityError.Symlink(entry.path))
-            if !entry.info.is_dir -> skip
+            if entry.info.is_symlink { return Err(AuthorityError.Symlink(entry.path)) }
+            if !entry.info.is_dir { skip }
             relative: pkg_authority_relative_join(scan.relative, entry.name)
             // The member is moved into the list (`member.move()`): a copying push
             // would need clone glue for CheckedMember, whose manifest's
@@ -243,7 +243,7 @@ AuthorityResolver: struct {
                     members.push(member)
                 }
                 .Err(error) -> {
-                    if !error.is_missing() -> return Err(error)
+                    if !error.is_missing() { return Err(error) }
                 }
             }
         }
@@ -265,7 +265,7 @@ AuthorityResolver: struct {
             }
             if extension == {
                 .Val(wanted) -> {
-                    if pkg_authority_extension(entry.name) != Val(wanted) -> skip
+                    if pkg_authority_extension(entry.name) != Val(wanted) { skip }
                 }
                 .None -> {}
             }
@@ -302,7 +302,7 @@ AuthorityResolver: struct {
         found.sort_by(fn(file) { file.relative })
         ^hasher: crypto.Hasher.new()
         loop file in found {
-            relative: if directory.relative == "" -> file.relative else -> {
+            relative: if directory.relative == "" { file.relative } else {
                 if !pkg_paths.is_relative_to(pkg_paths.of(file.relative), pkg_paths.of(directory.relative)) {
                     return Err(AuthorityError.Escapes(file.path))
                 }
@@ -335,7 +335,7 @@ AuthorityResolver: struct {
                 }
             }
             .Err(error) -> {
-                if !error.is_missing() -> return Err(error)
+                if !error.is_missing() { return Err(error) }
             }
         }
         ^budget: AuthorityWalkBudget.new()
@@ -348,21 +348,21 @@ AuthorityResolver: struct {
             budget.record_file(file.path, file.bytes.len())!
             source: file.text()!
             if pkg_declares_workspace_module(^cache, source) {
-                role: if name == WORKSPACE_FILE || pkg_declares_workspace_members(^cache, source) -> WorkspaceSourceRole.Index else -> WorkspaceSourceRole.Authority
+                role: if name == WORKSPACE_FILE || pkg_declares_workspace_members(^cache, source) { WorkspaceSourceRole.Index } else { WorkspaceSourceRole.Authority }
                 // `file.move()` moves the checked file in; a plain read would copy its FileReader.
                 candidate: WorkspaceSource{path: file.path, source: source, role: role, checked: file.move()}
                 self.revalidate_source(candidate)!
-                if role == WorkspaceSourceRole.Index -> indexes.push(candidate) else {
+                if role == WorkspaceSourceRole.Index { indexes.push(candidate) } else {
                     authorities.push(candidate)
                 }
             } else if name == WORKSPACE_FILE { malformed_canonical = true }
         }
         self.revalidate_root()!
-        if malformed_canonical && indexes.len() == 0 -> return Err(AuthorityError.WorkspaceNoModule)
+        if malformed_canonical && indexes.len() == 0 { return Err(AuthorityError.WorkspaceNoModule) }
         if indexes.len() > 0 {
-            if authorities.len() == 0 -> return Ok(indexes.pop())
+            if authorities.len() == 0 { return Ok(indexes.pop()) }
             ^paths: [String]{indexes[indexes.len() - 1].path}
-            loop source in authorities -> paths.push(source.path)
+            loop source in authorities { paths.push(source.path) }
             return Err(AuthorityError.WorkspaceAmbiguous(paths))
         }
         if authorities.len() == {
@@ -370,7 +370,7 @@ AuthorityResolver: struct {
             1 -> Ok(authorities.pop())
             else -> {
                 ^paths: [String]{}
-                loop source in authorities -> paths.push(source.path)
+                loop source in authorities { paths.push(source.path) }
                 Err(AuthorityError.WorkspaceAmbiguous(paths))
             }
         }
@@ -408,7 +408,7 @@ AuthorityResolver: struct {
     // The checkout-relative physical identity for a checked path.
     relative_identity: fn(self, directory: CheckedDirectory) -[FS, Env]> String AuthorityError! {
         self.revalidate_directory(directory)!
-        if directory.relative == "" -> return Ok(".")
+        if directory.relative == "" { return Ok(".") }
         canonical: files.join(self.root, directory.relative)
         if !pkg_authority_path_within(canonical, self.root) {
             return Err(AuthorityError.Escapes(directory.path))
@@ -435,7 +435,7 @@ AuthorityResolver: struct {
                     }
                 }
                 .Err(error) -> {
-                    if pkg_authority_is_symlink(error) -> return Ok(true)
+                    if pkg_authority_is_symlink(error) { return Ok(true) }
                     return Err(error)
                 }
             }
@@ -453,12 +453,12 @@ AuthorityResolver: struct {
             relative: pkg_authority_relative_join(scan.relative, entry.name)
             if entry.info.is_symlink {
                 // A linked directory is skipped; any other link is refused.
-                if files.is_dir(entry.path) -> skip
+                if files.is_dir(entry.path) { skip }
                 return Err(AuthorityError.Symlink(files.join(self.root, relative)))
             }
-            if pkg_authority_source_walk_skips(entry.name) -> skip
+            if pkg_authority_source_walk_skips(entry.name) { skip }
             if entry.info.is_dir {
-                if self.has_nested_project_boundary(relative)! -> skip
+                if self.has_nested_project_boundary(relative)! { skip }
                 if depth >= PKG_MAX_TREE_DEPTH {
                     return Err(pkg_authority_limit_error(files.join(self.root, relative), "authority source walk exceeds the {PKG_MAX_TREE_DEPTH}-level depth bound"))
                 }
@@ -479,7 +479,7 @@ AuthorityResolver: struct {
 
     probe_file: fn(self, path: String) -[FS, Env]> CheckedFile? AuthorityError! {
         file: self.checked_file(path) !! {
-            if err.is_missing() -> return Ok(None)
+            if err.is_missing() { return Ok(None) }
             return Err(err)
         }
         Ok(Val(file.move()))
@@ -493,8 +493,8 @@ AuthorityResolver: struct {
             if !pkg_authority_path_within(path, self.root) {
                 return Err(AuthorityError.Escapes(path))
             }
-            trimmed: if self.root.ends_with("/") -> self.root else -> "{self.root}/"
-            relative = if path == self.root || path == trimmed -> "" else -> path.removeprefix(trimmed)
+            trimmed: if self.root.ends_with("/") { self.root } else { "{self.root}/" }
+            relative = if path == self.root || path == trimmed { "" } else { path.removeprefix(trimmed) }
         }
         ^parts: [String]{}
         loop part in files.split_slash(relative) {
@@ -522,7 +522,7 @@ AuthorityResolver: struct {
         if !info.is_dir && !info.is_file {
             return Err(AuthorityError.WrongKind{path: path, expected: kind.name(), actual: pkg_authority_kind_name(info)})
         }
-        actual_kind: if info.is_dir -> AuthorityKind.Directory else -> AuthorityKind.File
+        actual_kind: if info.is_dir { AuthorityKind.Directory } else { AuthorityKind.File }
         if actual_kind != kind || FileIdentity.from_stat(info, actual_kind) != expected {
             return Err(AuthorityError.Changed(path))
         }
@@ -545,7 +545,7 @@ AuthorityResolver: struct {
 // `Path::parent()` of a bare relative name is empty, which the OS rejects;
 // callers walking up from an entry file mean the current directory.
 pkg_authority_effective_root: fn(root: String) -> String Never! {
-    if root == "" -> return "."
+    if root == "" { return "." }
     root.copy()
 }
 
@@ -559,7 +559,7 @@ pkg_authority_inspect_root: fn(root: String) -[FS]> files.Stat AuthorityError! {
             return Err(AuthorityError.IO{path: root, operation: "inspect", detail: "{error}"})
         }
     }
-    if info.is_symlink -> return Err(AuthorityError.Symlink(root))
+    if info.is_symlink { return Err(AuthorityError.Symlink(root)) }
     if !info.is_dir {
         return Err(AuthorityError.WrongKind{path: root, expected: AUTHORITY_KIND_DIRECTORY, actual: pkg_authority_kind_name(info)})
     }
@@ -588,7 +588,7 @@ pkg_authority_is_symlink: fn(error: AuthorityError) -> Bool Never! {
 
 // Join a root-relative directory and a name (`PathBuf::join` on `""`).
 pkg_authority_relative_join: fn(relative: String, name: String) -> String Never! {
-    if relative == "" -> return name.copy()
+    if relative == "" { return name.copy() }
     "{relative}/{name}"
 }
 
@@ -596,6 +596,6 @@ pkg_authority_relative_join: fn(relative: String, name: String) -> String Never!
 pkg_u64_be_bytes: fn(value: Int) -> [U8] Never! {
     ^out: [U8]{}
     shift_values: [Int]{56, 48, 40, 32, 24, 16, 8, 0}
-    loop shift in shift_values -> out.push(U8{((value >> shift)) & 0xFF})
+    loop shift in shift_values { out.push(U8{((value >> shift)) & 0xFF}) }
     out
 }

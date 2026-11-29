@@ -98,7 +98,7 @@ sema_function_memory_visit: fn(walk: ^SemaFunctionMemoryWalk, module_identity: M
     row: walk.next_row
     walk.next_row = row + 1
     if walk.fetching {
-        if walk.wanted.get(row) != None -> walk.fetched[row] = function
+        if walk.wanted.get(row) != None { walk.fetched[row] = function }
         return
     }
     walk.sources.push(SemaFunctionMemorySource{module_identity: module_identity, owner: sema_serde_named_leaf(owner), name: function.name, span: function.span, transfer_root: transfer_root})
@@ -135,7 +135,7 @@ sema_function_memory_collect_items: fn(items: [Item], module_identity: ModuleID,
                 // `impl I16.Roundable`) registers that scalar as its owner
                 // type, whose row is found under the scalar's own name
                 // (sema_function_memory_type_owner).
-                owner: if sema_registration_builtin_scalar(implementation.type_name) == .Val(scalar) -> sema_function_memory_type_owner(scalar) else -> implementation.type_name
+                owner: if sema_registration_builtin_scalar(implementation.type_name) == .Val(scalar) { sema_function_memory_type_owner(scalar) } else { implementation.type_name }
                 loop function in implementation.methods {
                     sema_function_memory_visit(^walk, module_identity, owner, function, false)
                 }
@@ -224,10 +224,10 @@ sema_function_memory_collect_graph: fn(graph: SemaRegistrationGraph, threads: Co
     parts: sema_function_memory_walk_parts(graph, compiler_threads_partition(weights, workers), 0)
     ^all_plain: true
     loop index in 0..<parts.len() {
-        if !parts[index].plain -> all_plain = false
+        if !parts[index].plain { all_plain = false }
     }
     walk.plain = all_plain
-    if all_plain -> return
+    if all_plain { return }
     loop index in 0..<parts.len() { walk.sources.extend(parts[index].sources.move()) }
     walk.next_row = walk.sources.len()
 }
@@ -236,7 +236,7 @@ sema_function_memory_collect_graph: fn(graph: SemaRegistrationGraph, threads: Co
 // thread and the last on this one.
 sema_function_memory_walk_parts: fn(graph: SemaRegistrationGraph, bounds: [Int], at: Int) -> [SemaFunctionMemoryWalked] Never! {
     ^done: [SemaFunctionMemoryWalked]{}
-    if at + 1 >= bounds.len() -> return done
+    if at + 1 >= bounds.len() { return done }
     from: bounds[at]
     to: bounds[at + 1]
     if at + 2 == bounds.len() {
@@ -247,7 +247,7 @@ sema_function_memory_walk_parts: fn(graph: SemaRegistrationGraph, bounds: [Int],
         head: task sema_function_memory_walk_part(graph, from, to)
         rest: sema_function_memory_walk_parts(graph, bounds, at + 1)
         done.push(compiler_threads_joined(head))
-        loop part in rest.move() -> done.push(part)
+        loop part in rest.move() { done.push(part) }
     }
     done
 }
@@ -268,12 +268,12 @@ sema_function_memory_plan_new: fn() -> SemaFunctionMemoryPlan Never! {
 // The (key, row) pairs are sorted once and the table filled in key order: a
 // Map is a sorted list that every out-of-order insert shifts.
 sema_function_memory_plan_rows: fn(plan: ^SemaFunctionMemoryPlan, sources: [SemaFunctionMemorySource]) -> [Int:Bool] Never! {
-    keys: loop source in sources -> {
+    keys: [loop source in sources {
         plan.functions.push(SemaFunctionMemoryFunction{module_identity: source.module_identity, owner: source.owner, function: None, diagnostics: [Diagnostic]{}, transfer_root: source.transfer_root, complete: true})
         sema_function_memory_key(source.module_identity, source.owner, source.name, source.span)
-    }
+    }]
     ^shared_rows: [Int:Bool]{}
-    ^order: loop (row, key) in keys -> {key: key, row: row}
+    ^order: [loop (row, key) in keys {key: key, row: row}]
     order.sort_by(fn(left: {key: SemaFunctionMemoryKey, row: Int}, right: {key: SemaFunctionMemoryKey, row: Int}) { sema_function_memory_key_order(left.key, right.key).then(left.row <=> right.row) })
     ^first: -1
     loop (position, entry) in order {
@@ -290,7 +290,7 @@ sema_function_memory_plan_rows: fn(plan: ^SemaFunctionMemoryPlan, sources: [Sema
 // Completes `plan` from the `fetched` declarations of its shared rows.
 sema_function_memory_plan_finish: fn(plan: ^SemaFunctionMemoryPlan, fetched: [Int:Func]) Never! {
     loop row in 0..<plan.functions.len() {
-        if fetched.get(row) == .Val(declared) -> plan.functions[row].function = Val(declared)
+        if fetched.get(row) == .Val(declared) { plan.functions[row].function = Val(declared) }
     }
 }
 
@@ -349,7 +349,7 @@ sema_function_memory_has_unsupported_policies: fn(declarations: [PolicyDeclarati
         // An audited-gate key (`unsafe: .Forbid`, `check_removal: .Forbid`, …)
         // is no memory policy: the gate ledger and pkg_check_project_gate
         // enforce it.
-        if gate_kind_parse(policy_key_name(declaration.key)) == None -> return true
+        if gate_kind_parse(policy_key_name(declaration.key)) == None { return true }
     }
     false
 }
@@ -357,7 +357,7 @@ sema_function_memory_has_unsupported_policies: fn(declarations: [PolicyDeclarati
 // `owner` is the owning type of a method (any spelling; its leaf name is
 // used), or "" for a free function.
 sema_function_memory_position: fn(plan: SemaFunctionMemoryPlan, module_identity: ModuleID, owner: String, name: String, span: Span) -> Int? {
-    if plan.all_plain -> return Val(0)
+    if plan.all_plain { return Val(0) }
     plan.positions.get(sema_function_memory_key(module_identity, sema_serde_named_leaf(owner), name, span))
 }
 
@@ -376,7 +376,7 @@ sema_function_memory_owner: fn(kind: TFuncKind) -> String Never! {
 // shares one declaration span and method name, so the size tells their rows
 // apart; "" for a type with neither.
 sema_function_memory_type_owner: fn(ty: Type) -> String Never! {
-    if sema_type_graph_base_name(ty) == .Val(name) -> return name
+    if sema_type_graph_base_name(ty) == .Val(name) { return name }
     if ty == {
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 -> type_name(ty)
         .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
@@ -385,13 +385,13 @@ sema_function_memory_type_owner: fn(ty: Type) -> String Never! {
 
 sema_function_memory_contains_name: fn(names: [String], name: String) -> Bool Never! {
     loop candidate in names {
-        if candidate == name -> return true
+        if candidate == name { return true }
     }
     false
 }
 
 sema_function_memory_append_name_unique: fn(names: ^[String], name: String) Never! {
-    if !sema_function_memory_contains_name(names, name) -> names.push(name.copy())
+    if !sema_function_memory_contains_name(names, name) { names.push(name.copy()) }
 }
 
 sema_function_memory_collect_expr_idents: fn(expression: Expr, names: ^[String]) {
@@ -404,7 +404,7 @@ sema_function_memory_collect_expr_idents: fn(expression: Expr, names: ^[String])
         }
         .MethodCall(receiver, _, _, _, _, args, _) | .OptMethodCall(receiver, _, _, _, args, _, _) | .CallValue(receiver, args, _, _) -> {
             sema_function_memory_collect_expr_idents(receiver, ^names)
-            loop argument in args -> sema_function_memory_collect_expr_idents(argument.expr, ^names)
+            loop argument in args { sema_function_memory_collect_expr_idents(argument.expr, ^names) }
         }
         .Binary(_, left, right, _, _) -> {
             sema_function_memory_collect_expr_idents(left, ^names)
@@ -415,7 +415,7 @@ sema_function_memory_collect_expr_idents: fn(expression: Expr, names: ^[String])
         }
         .Try(inner, _, _, note, _, _) -> {
             sema_function_memory_collect_expr_idents(inner, ^names)
-            if note == .Val(value) -> sema_function_memory_collect_expr_idents(value, ^names)
+            if note == .Val(value) { sema_function_memory_collect_expr_idents(value, ^names) }
         }
         .OptField(base, _, _, _, _, _) -> { sema_function_memory_collect_expr_idents(base, ^names) }
         .Index(base, index, _, _, _) -> {
@@ -433,7 +433,7 @@ sema_function_memory_collect_expr_idents: fn(expression: Expr, names: ^[String])
             }
         }
         .ListLit(items, _, _) -> {
-            loop item in items -> sema_function_memory_collect_expr_idents(item, ^names)
+            loop item in items { sema_function_memory_collect_expr_idents(item, ^names) }
         }
         .MapLit(entries, _, _) -> {
             loop entry in entries {
@@ -442,11 +442,11 @@ sema_function_memory_collect_expr_idents: fn(expression: Expr, names: ^[String])
             }
         }
         .StructLit(_, _, _, _, fields, _, _, _) -> {
-            loop field in fields -> sema_function_memory_collect_expr_idents(field.value, ^names)
+            loop field in fields { sema_function_memory_collect_expr_idents(field.value, ^names) }
         }
         .TypedLit(_, body, _, _) -> { sema_function_memory_collect_typed_lit_idents(body, ^names) }
         .TupleLit(fields, _, _, _) -> {
-            loop field in fields -> sema_function_memory_collect_expr_idents(field.value, ^names)
+            loop field in fields { sema_function_memory_collect_expr_idents(field.value, ^names) }
         }
         .EnumLit(_, _, _, args, _, _, _) -> {
             loop argument in args {
@@ -471,10 +471,10 @@ sema_function_memory_collect_expr_idents: fn(expression: Expr, names: ^[String])
 sema_function_memory_collect_typed_lit_idents: fn(body: TypedLitBody, names: ^[String]) {
     if body == {
         .Fields(fields) -> {
-            loop field in fields -> sema_function_memory_collect_expr_idents(field.value, ^names)
+            loop field in fields { sema_function_memory_collect_expr_idents(field.value, ^names) }
         }
         .Elements(elements) -> {
-            loop value in elements -> sema_function_memory_collect_expr_idents(value, ^names)
+            loop value in elements { sema_function_memory_collect_expr_idents(value, ^names) }
         }
         .Entries(entries) -> {
             loop entry in entries {

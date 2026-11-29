@@ -12,7 +12,7 @@ use {
 jet_cli_receipt_secret_component: fn(component: String) -> Bool Never! {
     bytes: component.bytes()
     ^end: bytes.len()
-    loop end > 0 && bytes[end - 1] >= (U8{48}) && bytes[end - 1] <= (U8{57}) -> end -= 1
+    loop end > 0 && bytes[end - 1] >= (U8{48}) && bytes[end - 1] <= (U8{57}) { end -= 1 }
     name: foundation_byte_text(bytes, 0, end)
     [String]{"secret", "token", "password", "passwd", "credential", "key"}.contains(name)
 }
@@ -30,25 +30,25 @@ jet_cli_receipt_secret_name: fn(name: String) -> Bool Never! {
             boundary = (previous >= U8{97} && previous <= U8{122}) || (previous >= U8{48} && previous <= U8{57})
             if previous >= (U8{65}) && previous <= (U8{90}) && index + 1 < bytes.len() {
                 following: bytes[index + 1]
-                if following >= (U8{97}) && following <= (U8{122}) -> boundary = true
+                if following >= (U8{97}) && following <= (U8{122}) { boundary = true }
             }
         }
         if (!upper && !lower && !digit) || boundary {
-            if jet_cli_receipt_secret_component(component) -> return true
+            if jet_cli_receipt_secret_component(component) { return true }
             component = ""
-            if !upper && !lower && !digit -> skip
+            if !upper && !lower && !digit { skip }
         }
-        normalized: if upper -> (U8{Int{byte} + 32}) else -> byte
+        normalized: if upper { (U8{Int{byte} + 32}) } else { byte }
         component = "{component}{String.from_bytes([U8]{normalized}) !! ""}"
     }
     jet_cli_receipt_secret_component(component)
 }
 
 jet_cli_receipt_secret_environment: fn(name: String) -> Bool Never! {
-    if jet_cli_receipt_secret_name(name) -> return true
+    if jet_cli_receipt_secret_name(name) { return true }
     normalized: name.to_lower()
     loop part in ([String]{"secret", "token", "password", "passwd", "credential", "key"}) {
-        if normalized.contains(part) -> return true
+        if normalized.contains(part) { return true }
     }
     false
 }
@@ -64,7 +64,7 @@ jet_cli_receipt_argv_identity: fn(argv: [String]) -> [U8] Never! {
         }
         pieces: arg.split("=").to_list()
         if pieces.len() > 1 {
-            value: if jet_cli_receipt_secret_name(pieces[0]) -> "{pieces[0]}=<redacted>" else -> arg
+            value: if jet_cli_receipt_secret_name(pieces[0]) { "{pieces[0]}=<redacted>" } else { arg }
             jet_driver_run_receipt_frame(^out, value.bytes())
             skip
         }
@@ -84,31 +84,31 @@ jet_cli_receipt_environment_identity: fn(names: [String]) -[Env]> [U8] Never! {
         }
         value: cli_sys.get(name) ?? skip
         jet_driver_run_receipt_frame(^out, name.bytes())
-        jet_driver_run_receipt_frame(^out, (if jet_cli_receipt_secret_environment(name) -> "<redacted>" else -> value).bytes())
+        jet_driver_run_receipt_frame(^out, (if jet_cli_receipt_secret_environment(name) { "<redacted>" } else { value }).bytes())
     }
     out
 }
 
 jet_cli_receipt_regular: fn(path: String) -[FS]> Bool Never! {
-    if cli_files.stat(path) == .Ok(info) -> return info.is_file && !info.is_symlink
+    if cli_files.stat(path) == .Ok(info) { return info.is_file && !info.is_symlink }
     false
 }
 
 jet_cli_receipt_tool_path: fn(name: String) -[FS, Env]> String? Never! {
     if name == "jet" {
         path: cli_sys.executable()
-        return if path == "" -> None else -> Val(path)
+        return if path == "" { None } else { Val(path) }
     }
     path: cli_sys.get("PATH") ?? return None
     loop directory in path.split(":") {
-        candidate: if directory == "" -> name else -> jet_cli_rooted_join(directory, name)
-        if jet_cli_receipt_regular(candidate) -> return Val(candidate)
+        candidate: if directory == "" { name } else { jet_cli_rooted_join(directory, name) }
+        if jet_cli_receipt_regular(candidate) { return Val(candidate) }
     }
     None
 }
 
 jet_cli_receipt_context_identity: fn(verb: String, argv: [String], terminal: [U8]) -[FS, Env]> [U8] JetCLIReadError! {
-    if verb == "" -> return Err(jet_cli_read_error("receipt verb is empty"))
+    if verb == "" { return Err(jet_cli_read_error("receipt verb is empty")) }
     if terminal.len() != 3 {
         return Err(jet_cli_read_error("receipt terminal identity requires three host bits"))
     }
@@ -222,7 +222,7 @@ jet_cli_comparison_input_paths: fn(cache: ^WorkspaceDeclarationCache, target: St
     loop root in jet_cli_receipt_authority_roots(^cache, directory) {
         loop name in ([String]{"package.jet", "pkg.jet", "workspace.jet", "build.jet", ".jet/lock"}) {
             path: jet_cli_rooted_join(root, name)
-            if jet_cli_receipt_regular(path) -> paths.push(path)
+            if jet_cli_receipt_regular(path) { paths.push(path) }
         }
         jet_cli_receipt_generated_paths(jet_cli_rooted_join(root, ".jet/generated"), false, ^paths)!
     }
@@ -249,7 +249,7 @@ jet_cli_receipt_claim_of: fn(verb: String, identity: [U8], inputs: [JetDriverRun
     ^previous: ""
     ^unique: [JetDriverRunReceiptInput]{}
     loop input in sorted {
-        if input.path == previous -> skip
+        if input.path == previous { skip }
         previous = input.path
         jet_driver_run_receipt_frame(^framed, input.path.bytes())
         jet_driver_run_receipt_frame(^framed, input.digest.bytes())
@@ -264,16 +264,16 @@ jet_cli_receipt_secret_values: fn(argv: [String]) -[Env]> [String] Never! {
     ^values: [String]{}
     names: cli_sys.vars() !! [String]{}
     loop name in names {
-        if !jet_cli_receipt_secret_environment(name) -> skip
+        if !jet_cli_receipt_secret_environment(name) { skip }
         value: cli_sys.get(name) ?? skip
-        if value != "" -> values.push(value)
+        if value != "" { values.push(value) }
     }
     loop (index, argument) in argv {
         pieces: argument.split("=").to_list()
         if {
             pieces.len() > 1 -> {
                 value: argument.removeprefix("{pieces[0]}=")
-                if jet_cli_receipt_secret_name(pieces[0]) && value != "" -> values.push(value)
+                if jet_cli_receipt_secret_name(pieces[0]) && value != "" { values.push(value) }
             }
             jet_cli_receipt_secret_name(argument) && index + 1 < argv.len() && argv[index + 1] != "" -> {
                 values.push(argv[index + 1])
@@ -283,15 +283,15 @@ jet_cli_receipt_secret_values: fn(argv: [String]) -[Env]> [String] Never! {
     values.sort_by(fn(left: String, right: String) { right.bytes().len() <=> left.bytes().len() })
     ^unique: [String]{}
     loop value in values {
-        if !unique.contains(value) -> unique.push(value)
+        if !unique.contains(value) { unique.push(value) }
     }
     unique
 }
 
 jet_cli_receipt_canonical_member: fn(input: JetDriverRunReceiptInput, cwd: String, members: ^[JetDriverRunReceiptInput]) JetCLIReadError! {
     ^path: input.path.replace("\\", "/")
-    prefix: if cwd.ends_with("/") -> cwd else -> "{cwd}/"
-    if path.starts_with(prefix) -> path = path.removeprefix(prefix)
+    prefix: if cwd.ends_with("/") { cwd } else { "{cwd}/" }
+    if path.starts_with(prefix) { path = path.removeprefix(prefix) }
     components: path.split("/").to_list()
     loop index in 1..<components.len() {
         if components[index - 1] == ".jet" && components[index] == "generated" {
@@ -299,7 +299,7 @@ jet_cli_receipt_canonical_member: fn(input: JetDriverRunReceiptInput, cwd: Strin
         }
     }
     loop member in members {
-        if member.path != path -> skip
+        if member.path != path { skip }
         if member.digest != input.digest {
             return Err(jet_cli_read_error("canonical target identity has conflicting digests for `{path}`"))
         }
@@ -338,7 +338,7 @@ jet_cli_receipt_target_identity: fn(cache: ^WorkspaceDeclarationCache, target: S
     ^roots: [String]{}
     if jet_cli_find_workspace_root_checked(^cache, start) == {
         .Ok(found) -> {
-            if found == .Val(root) -> roots.push(root)
+            if found == .Val(root) { roots.push(root) }
         }
         .Err(error) -> {
             return Err(jet_cli_read_error("couldn't resolve workspace authority for `{target}`: {error.diagnostic}"))
@@ -346,27 +346,27 @@ jet_cli_receipt_target_identity: fn(cache: ^WorkspaceDeclarationCache, target: S
     }
     if jet_cli_find_package_root_checked(^cache, start) == {
         .Ok(found) -> {
-            if found == .Val(root) -> roots.push(root)
+            if found == .Val(root) { roots.push(root) }
         }
         .Err(error) -> {
             return Err(jet_cli_read_error("couldn't resolve package authority for `{target}`: {error.diagnostic}"))
         }
     }
     authority_root: jet_cli_selected_project_root(^cache, start) !! return Err(jet_cli_read_error("couldn't resolve the workspace root for `{target}`: {err.diagnostic}"))
-    cwd: if rooted -> "{authority_root}" else -> cli_sys.current_dir() !! "."
+    cwd: if rooted { "{authority_root}" } else { cli_sys.current_dir() !! "." }
     ^members: [JetDriverRunReceiptInput]{}
-    loop input in inputs -> jet_cli_receipt_canonical_member(input, cwd, ^members)!
+    loop input in inputs { jet_cli_receipt_canonical_member(input, cwd, ^members)! }
     loop root in jet_cli_lock_canonical(roots) {
         loop name in ([String]{"package.jet", "pkg.jet", "workspace.jet", "build.jet", ".jet/lock"}) {
             path: jet_cli_rooted_join(root, name)
             info: cli_files.stat(path) !! {
-                if jet_cli_rooted_missing(err) -> skip
+                if jet_cli_rooted_missing(err) { skip }
                 return Err(jet_cli_read_error("couldn't inspect canonical authority input `{path}`: {jet_cli_io_error_text(err)}"))
             }
             if info.is_symlink {
                 return Err(jet_cli_read_error("canonical authority input `{path}` must not be a symlink"))
             }
-            if !info.is_file -> skip
+            if !info.is_file { skip }
             observed: jet_cli_receipt_observe_input(JetDriverRunReceiptInput{path: path, digest: ""})!
             jet_cli_receipt_canonical_member(observed, cwd, ^members)!
         }

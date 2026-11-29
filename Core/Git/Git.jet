@@ -36,7 +36,7 @@ Repo: struct {
     /// there is none.
     head: fn(self) -[Exec, Time.Wait]> String Never! {
         receipt: self.spec(Sh{git rev-parse --short HEAD}).stderr(.Capture).run() !! return ""
-        if receipt.success -> receipt.output.trim() else -> ""
+        if receipt.success { receipt.output.trim() } else { "" }
     }
 
     /// Whether no tracked file has changes, staged or not
@@ -51,7 +51,7 @@ Repo: struct {
     /// the patch does not parse.
     patch_paths: fn(self, patch: String) -[Exec, Time.Wait, FS.Read]> [String] Never! {
         receipt: self.spec(Sh{git apply --numstat -z {patch}}).stderr(.Capture).run() !! return [String]{}
-        if !receipt.success -> return [String]{}
+        if !receipt.success { return [String]{} }
         ^paths: [String]{}
         // `added TAB deleted TAB path` records, a renamed file under its new
         // path; the patch's `rename from` lines name the paths renames remove.
@@ -69,7 +69,7 @@ Repo: struct {
     /// Stages `patch` (`git apply --index`) and commits exactly the paths
     /// it staged, rename sources included, with `message`; the commit.
     land: fn(self, patch: String, message: String) -[Exec, Time.Wait]> Landed GitError! {
-        if !git_ran(self.spec(Sh{git apply --index {patch}})) -> return Err(.NoApply)
+        if !git_ran(self.spec(Sh{git apply --index {patch}})) { return Err(.NoApply) }
         listed: self.spec(Sh{git diff --cached --name-only --no-renames -z}).run() !! return Err(.NoCommit)
         paths: git_fields(listed.output).filter(fn(path) { path != "" })
         sha: git_commit_staged(self, paths.copy(), message)!
@@ -80,7 +80,7 @@ Repo: struct {
     /// (`git add -A -f`), and commits exactly those paths with `message`;
     /// the new commit's short sha.
     commit: fn(self, paths: [String], message: String) -[Exec, Time.Wait]> String GitError! {
-        if !git_ran(self.spec(Sh{git add -A -f --}.extend(paths.copy()))) -> return Err(.NoCommit)
+        if !git_ran(self.spec(Sh{git add -A -f --}.extend(paths.copy()))) { return Err(.NoCommit) }
         git_commit_staged(self, paths, message)!
     }
 
@@ -188,17 +188,17 @@ priv internal: module {
     }
 
     git_add_path: fn(paths: ^[String], path: String) Never! {
-        if path != "" && !paths.contains(path) -> paths.push(path.copy())
+        if path != "" && !paths.contains(path) { paths.push(path.copy()) }
     }
 
     // The files under `root` (below `rel`) not in `tracked`, `skip`
     // directories and directory symlinks not entered.
     git_extra: fn(root: String, rel: String, tracked: Set<String>, skip: [String], found: ^[Drift]) -[FS.Read]> Never! {
         loop entry in core.files.list_dir(core.files.join(root, rel)) !! [] {
-            path: if rel == "" -> entry.name.copy() else -> "{rel}/{entry.name}"
+            path: if rel == "" { entry.name.copy() } else { "{rel}/{entry.name}" }
             if {
                 entry.is_dir && !core.files.is_symlink(entry.path) -> {
-                    if !skip.contains(entry.name) -> git_extra(root, path, tracked, skip, ^found)
+                    if !skip.contains(entry.name) { git_extra(root, path, tracked, skip, ^found) }
                 }
                 !tracked.has(path) -> found.push(Drift{path: path, tracked: false, tested: true})
             }

@@ -41,7 +41,7 @@ iter_hook: fn(node: I64, state: I64, pull: I64, release: I64) {
 }
 
 #Export(c) jet_rt_native_iter_channel_pull: fn(node: I64, output: I64) -> I64 {
-    if channel_iter_pull(trap_word(wrapping(node + I64{48})), output) -> I64{1} else -> I64{0}
+    if channel_iter_pull(trap_word(wrapping(node + I64{48})), output) { I64{1} } else { I64{0} }
 }
 
 #Export(c) jet_rt_native_iter_channel_release: fn(receiver: I64) -> I64 {
@@ -105,7 +105,7 @@ iter_drain: fn(source: I64, header: I64) {
     coll_zero(header, I64{24})
     meta: iter_meta(source)
     slot: coll_slot_new(meta)
-    loop iter_pull(source, slot) -> coll_list_push(header, slot, meta)
+    loop iter_pull(source, slot) { coll_list_push(header, slot, meta) }
     jet_rt_free_8(slot, coll_size(meta))
     if (jet_rt_session_propagate() != I64{0}) { coll_list_drop(header, meta, I64{0}) }
 }
@@ -165,9 +165,9 @@ iter_pull_kernel: fn(node: I64, output: I64) -> Bool {
     }
     if (kind == I64{4} || kind == I64{5}) {
         ^remaining: count
-        if (kind == I64{5}) { remaining = if (index == I64{0}) -> I64{0} else -> count - I64{1} }
+        if (kind == I64{5}) { remaining = if (index == I64{0}) { I64{0} } else { count - I64{1} } }
         loop remaining > (I64{0}) {
-            if !iter_pull(source, scratch) -> return false
+            if !iter_pull(source, scratch) { return false }
             coll_slot_drop(scratch, iter_meta(source))
             remaining -= I64{1}
         }
@@ -176,7 +176,7 @@ iter_pull_kernel: fn(node: I64, output: I64) -> Bool {
         return iter_pull(source, output)
     }
     if (kind == I64{6}) {
-        if !iter_pull(source, scratch) -> return false
+        if !iter_pull(source, scratch) { return false }
         ready: iter_unary(node, scratch, output)
         coll_slot_drop(scratch, iter_meta(source))
         return ready
@@ -228,7 +228,7 @@ iter_pull_kernel: fn(node: I64, output: I64) -> Bool {
             coll_copy(scratch, output, coll_payload(meta))
             return true
         }
-        if !iter_pull(source, scratch) -> return false
+        if !iter_pull(source, scratch) { return false }
         trap_store(wrapping(node + I64{128}), I64{1})
         coll_slot_clone(trap_word(wrapping(node + I64{96})), output, meta)
         return true
@@ -238,11 +238,11 @@ iter_pull_kernel: fn(node: I64, output: I64) -> Bool {
         loop {
             inner: trap_word(wrapping(node + I64{24}))
             if (inner != I64{0}) {
-                if iter_pull(inner, output) -> return true
+                if iter_pull(inner, output) { return true }
                 jet_rt_native_iter_drop(inner)
                 trap_store(wrapping(node + I64{24}), I64{0})
             }
-            if !iter_pull(source, scratch) -> return false
+            if !iter_pull(source, scratch) { return false }
             nested_meta: iter_meta(source)
             inner_meta: trap_word(wrapping(nested_meta + I64{56}))
             nested: jet_rt_native_iter_from_list(scratch, inner_meta, I64{1})
@@ -261,7 +261,7 @@ iter_pull_kernel: fn(node: I64, output: I64) -> Bool {
         return true
     }
     if (kind == I64{16}) {
-        if !iter_pull(source, scratch) -> return false
+        if !iter_pull(source, scratch) { return false }
         old: trap_word(wrapping(node + I64{96}))
         ^_: iter_binary(node, old, scratch, second)
         coll_slot_drop(scratch, iter_meta(source))
@@ -275,7 +275,7 @@ iter_pull_kernel: fn(node: I64, output: I64) -> Bool {
         return iter_pull_zip(node, output)
     }
     if (kind == I64{20}) {
-        if !iter_pull(source, scratch) -> return false
+        if !iter_pull(source, scratch) { return false }
         word: trap_word(wrapping(node + I64{120}))
         trap_store(word, jet_int_owned_from_i64(index))
         ^_: iter_binary(node, word, scratch, output)
@@ -304,8 +304,8 @@ iter_pull_kernel: fn(node: I64, output: I64) -> Bool {
 iter_pull: fn(node: I64, output: I64) -> Bool {
     // A text split (kind 25) never sets the done word at +144, so its whole
     // kernel is text_iter_pull; the general kernel is skipped for it.
-    pulled: if (trap_word(node) == I64{25}) -> text_iter_pull(trap_word(wrapping(node + I64{16})), output) else -> iter_pull_kernel(node, output)
-    if !pulled -> return false
+    pulled: if (trap_word(node) == I64{25}) { text_iter_pull(trap_word(wrapping(node + I64{16})), output) } else { iter_pull_kernel(node, output) }
+    if !pulled { return false }
     // Internal map/list nodes implement one public flat-map/flatten adapter;
     // they are not additional inspected handles in the reference runtime.
     if ((trap_word(node) == I64{0} || trap_word(node) == I64{6}) && trap_word(wrapping(node + I64{128})) != I64{0}) {
@@ -327,9 +327,9 @@ iter_pull_nested: fn(node: I64, output: I64) -> Bool {
     count: trap_word(wrapping(node + I64{32}))
     header: trap_word(wrapping(node + I64{112}))
     windows: trap_word(node) == I64{13}
-    if !windows -> coll_zero(header, I64{24})
+    if !windows { coll_zero(header, I64{24}) }
     loop trap_word(header) < count {
-        if !iter_pull(source, scratch) -> break
+        if !iter_pull(source, scratch) { break }
         coll_list_push(header, scratch, element)
     }
     if (jet_rt_session_propagate() != I64{0}) {
@@ -427,7 +427,7 @@ iter_list_release: fn(source: I64, meta: I64) {
     }
     // A hooked kind's state is released here, where its kernel ran before,
     // under Shield (a generator's producer is canceled and joined).
-    if iter_hooked(kind) -> iter_release_callback(node)
+    if iter_hooked(kind) { iter_release_callback(node) }
     if (kind == I64{20}) { jet_rt_free(trap_word(wrapping(node + I64{120})), I64{8}, I64{8}) }
     if (kind == I64{26} && trap_word(wrapping(node + I64{120})) != I64{0}) {
         jet_rt_free(trap_word(wrapping(node + I64{120})), coll_size(trap_word(wrapping(trap_word(wrapping(node + I64{72})) + I64{64}))), I64{8})
@@ -451,8 +451,8 @@ iter_list_release: fn(source: I64, meta: I64) {
     coll_meta_drop(trap_word(wrapping(node + I64{104})))
     header: trap_word(wrapping(node + I64{112}))
     if (header != I64{0}) {
-        element: if (kind == I64{12} || kind == I64{13}) -> trap_word(wrapping(meta + I64{56})) else -> meta
-        coll_list_drop(header, element, if (kind == I64{0}) -> trap_word(wrapping(node + I64{40})) else -> I64{0})
+        element: if (kind == I64{12} || kind == I64{13}) { trap_word(wrapping(meta + I64{56})) } else { meta }
+        coll_list_drop(header, element, if (kind == I64{0}) { trap_word(wrapping(node + I64{40})) } else { I64{0} })
         jet_rt_free(header, I64{24}, I64{8})
     }
     release: trap_word(wrapping(node + I64{64}))
@@ -474,7 +474,7 @@ iter_list_release: fn(source: I64, meta: I64) {
 #Export(c) jet_rt_native_iter_next: fn(iter: I64) -> I64 {
     meta: iter_meta(iter)
     slot: coll_slot_new(meta)
-    if iter_pull(iter, slot) -> return slot
+    if iter_pull(iter, slot) { return slot }
     jet_rt_free(slot, coll_size(meta), I64{8})
     I64{0}
 }
@@ -503,10 +503,10 @@ iter_list_release: fn(source: I64, meta: I64) {
     meta: iter_meta(iter)
     slot: coll_slot_new(meta)
     present: iter_pull(iter, slot)
-    if present -> coll_slot_drop(slot, meta)
+    if present { coll_slot_drop(slot, meta) }
     jet_rt_free(slot, coll_size(meta), I64{8})
     jet_rt_native_iter_drop(iter)
-    if present -> I64{0} else -> I64{1}
+    if present { I64{0} } else { I64{1} }
 }
 
 #Export(c) jet_rt_native_iter_empty: fn(meta: I64) -> I64 { iter_new(I64{1}, meta) }
@@ -596,7 +596,7 @@ iter_discard_stopped_source: fn(source: I64) {
 
 iter_nested: fn(kind: I64, source: I64, count: I64, meta: I64) -> I64 {
     if (count <= I64{0}) {
-        iter_argument_stop(if (kind == I64{12}) -> I64{2} else -> I64{3})
+        iter_argument_stop(if (kind == I64{12}) { I64{2} } else { I64{3} })
         iter_discard_stopped_source(source)
         return I64{0}
     }
@@ -659,10 +659,10 @@ iter_repeat: fn(source: I64, count: I64, loops: Bool) -> I64 {
     node: iter_collect_node(source)
     if (node == I64{0}) { return I64{0} }
     length: trap_word(trap_word(wrapping(node + I64{112})))
-    times: if (count < I64{0}) -> I64{0} else -> count
+    times: if (count < I64{0}) { I64{0} } else { count }
     trap_store(node, I64{21})
-    trap_store(wrapping(node + I64{32}), if (length == I64{0}) -> I64{0} else if loops -> length * times else -> times)
-    trap_store(wrapping(node + I64{128}), if loops -> I64{1} else -> I64{0})
+    trap_store(wrapping(node + I64{32}), if (length == I64{0}) { I64{0} } else if loops { length * times } else { times })
+    trap_store(wrapping(node + I64{128}), if loops { I64{1} } else { I64{0} })
     node
 }
 
@@ -679,7 +679,7 @@ iter_repeat: fn(source: I64, count: I64, loops: Bool) -> I64 {
     if (node == I64{0}) { return I64{0} }
     header: trap_word(wrapping(node + I64{112}))
     length: trap_word(header)
-    removed: if (count < I64{0}) -> I64{0} else if count > length -> length else -> count
+    removed: if (count < I64{0}) { I64{0} } else if count > length { length } else { count }
     kept: length - removed
     meta: iter_meta(node)
     ^at: kept
@@ -722,7 +722,7 @@ iter_repeat: fn(source: I64, count: I64, loops: Bool) -> I64 {
     coll_zero(wrapping(target + right), I64{24})
     ^at: I64{0}
     loop iter_pull(source, slot) {
-        coll_list_push(if at < count -> target + left else -> target + right, slot, meta)
+        coll_list_push(if at < count { target + left } else { target + right }, slot, meta)
         at += I64{1}
     }
     if (jet_rt_session_propagate() != I64{0}) {
@@ -789,7 +789,7 @@ iter_repeat: fn(source: I64, count: I64, loops: Bool) -> I64 {
     jet_rt_free(b_slot, coll_size(meta), I64{8})
     jet_rt_native_iter_drop(source)
     jet_rt_native_iter_drop(b)
-    if (order < I64{0}) -> I64{-1} else if (order > I64{0}) -> I64{1} else -> I64{0}
+    if (order < I64{0}) { I64{-1} } else if (order > I64{0}) { I64{1} } else { I64{0} }
 }
 
 #Export(c) jet_rt_native_iter_last_index_of: fn(source: I64, needle: I64, meta: I64, by_value: I64) -> I64 {
@@ -873,10 +873,10 @@ iter_eager_callback: fn(source: I64, env: I64, invoke: I64, release: I64, meta: 
     ^have_previous: false
     loop at < trap_word(header) && jet_rt_session_propagate() == (I64{0}) {
         slot: wrapping(data_value + at * stride)
-        if !iter_unary(node, slot, key) -> break
+        if !iter_unary(node, slot, key) { break }
         same: have_previous && iter_equal(meta, previous, key)
         if !same {
-            if have_previous -> coll_slot_drop(previous, meta)
+            if have_previous { coll_slot_drop(previous, meta) }
             coll_copy(key, previous, coll_payload(meta))
             have_previous = true
             coll_copy(slot, wrapping(data_value + used * stride), coll_payload(element))
@@ -892,7 +892,7 @@ iter_eager_callback: fn(source: I64, env: I64, invoke: I64, release: I64, meta: 
         coll_slot_drop(data_value + at * stride, element)
         at += I64{1}
     }
-    if have_previous -> coll_slot_drop(previous, meta)
+    if have_previous { coll_slot_drop(previous, meta) }
     jet_rt_free(previous, coll_size(meta), I64{8})
     trap_store(header, used)
     if (jet_rt_session_propagate() != I64{0}) {
@@ -982,7 +982,7 @@ iter_unbox: fn(carrier_slot: I64, carrier: I64, target: I64, error: I64) -> Bool
     }
     failure: trap_word(wrapping(carrier + I64{64}))
     success: trap_word(raw) != I64{0}
-    iter_box_take(raw, I64{8}, coll_result_size(ok, failure), if success -> target else -> error, if success -> ok else -> failure)
+    iter_box_take(raw, I64{8}, coll_result_size(ok, failure), if success { target } else { error }, if success { ok } else { failure })
     success
 }
 
@@ -1016,9 +1016,9 @@ iter_pull_filter_map: fn(node: I64, output: I64) -> Bool {
     loop iter_pull(source, input) {
         ready: iter_unary(node, input, result)
         coll_slot_drop(input, iter_meta(source))
-        if !ready -> break
-        if iter_unbox(result, carrier, output, error) -> return true
-        if !optional -> coll_slot_drop(error, error_meta)
+        if !ready { break }
+        if iter_unbox(result, carrier, output, error) { return true }
+        if !optional { coll_slot_drop(error, error_meta) }
     }
     false
 }
@@ -1041,21 +1041,21 @@ iter_pull_zip: fn(node: I64, output: I64) -> Bool {
     y: trap_word(wrapping(node + I64{88}))
     a_present: iter_pull(a, x)
     if (jet_rt_session_propagate() != I64{0}) {
-        if a_present -> coll_slot_drop(x, iter_meta(a))
+        if a_present { coll_slot_drop(x, iter_meta(a)) }
         return false
     }
     if (!a_present && kind == I64{17}) { return false }
     b_present: iter_pull(b, y)
     if (jet_rt_session_propagate() != I64{0}) {
-        if a_present -> coll_slot_drop(x, iter_meta(a))
-        if b_present -> coll_slot_drop(y, iter_meta(b))
+        if a_present { coll_slot_drop(x, iter_meta(a)) }
+        if b_present { coll_slot_drop(y, iter_meta(b)) }
         return false
     }
     if (kind == I64{19} && a_present != b_present) {
         iter_zip_stop(trap_word(wrapping(node + I64{152})))
         saved: jet_rt_session_cleanup_enter(jet_rt_session_status())
-        if a_present -> coll_slot_drop(x, iter_meta(a))
-        if b_present -> coll_slot_drop(y, iter_meta(b))
+        if a_present { coll_slot_drop(x, iter_meta(a)) }
+        if b_present { coll_slot_drop(y, iter_meta(b)) }
         jet_rt_session_cleanup_leave(saved)
         return false
     }
@@ -1066,8 +1066,8 @@ iter_pull_zip: fn(node: I64, output: I64) -> Bool {
     }
     if (kind == I64{18}) {
         context: trap_word(wrapping(node + I64{152}))
-        if !a_present -> coll_slot_clone(trap_word(context), x, iter_meta(a))
-        if !b_present -> coll_slot_clone(trap_word(wrapping(context + I64{8})), y, iter_meta(b))
+        if !a_present { coll_slot_clone(trap_word(context), x, iter_meta(a)) }
+        if !b_present { coll_slot_clone(trap_word(wrapping(context + I64{8})), y, iter_meta(b)) }
     }
     moved: iter_binary(node, x, y, output)
     if ((moved & I64{1}) == I64{0}) { coll_slot_drop(x, iter_meta(a)) }
@@ -1113,13 +1113,13 @@ iter_pull_zip: fn(node: I64, output: I64) -> Bool {
 iter_try_callback: fn(source: I64, env: I64, invoke: I64, release: I64, carrier: I64, filter: Bool) -> I64 {
     node: iter_callback(I64{6}, source, env, invoke, release, carrier, carrier)
     input_meta: iter_meta(source)
-    output_meta: if filter -> input_meta else -> trap_word(wrapping(carrier + I64{56}))
+    output_meta: if filter { input_meta } else { trap_word(wrapping(carrier + I64{56})) }
     optional: (trap_word(wrapping(carrier + I64{48})) & I64{4294967295}) == I64{7}
     error_meta: trap_word(wrapping(carrier + I64{64}))
     input: trap_word(wrapping(node + I64{80}))
     raw_result: trap_word(wrapping(node + I64{88}))
     value: coll_slot_new(trap_word(wrapping(carrier + I64{56})))
-    error: if optional -> I64{0} else -> coll_slot_new(error_meta)
+    error: if optional { I64{0} } else { coll_slot_new(error_meta) }
     header: coll_list_new()
     ^success: true
     ^stopped: false
@@ -1167,7 +1167,7 @@ iter_try_callback: fn(source: I64, env: I64, invoke: I64, release: I64, carrier:
         if (!optional && !success && stopped) { coll_slot_drop(error, error_meta) }
     }
     jet_rt_free(header, I64{24}, I64{8})
-    if !optional -> jet_rt_free(error, coll_size(error_meta), I64{8})
+    if !optional { jet_rt_free(error, coll_size(error_meta), I64{8}) }
     jet_rt_native_iter_drop(node)
     result
 }
@@ -1186,7 +1186,7 @@ iter_try_callback: fn(source: I64, env: I64, invoke: I64, release: I64, carrier:
     slot: coll_slot_new(carrier)
     value: coll_slot_new(element)
     optional: error_meta == I64{0}
-    error: if optional -> I64{0} else -> coll_slot_new(error_meta)
+    error: if optional { I64{0} } else { coll_slot_new(error_meta) }
     header: coll_list_new()
     ^success: true
     loop iter_pull(source, slot) {
@@ -1206,8 +1206,8 @@ iter_try_callback: fn(source: I64, env: I64, invoke: I64, release: I64, carrier:
             }
         } else {
             result = jet_rt_alloc(coll_result_size(list_meta, error_meta), I64{8})
-            trap_store(result, if success -> I64{1} else -> I64{0})
-            coll_copy(if success -> header else -> error, wrapping(result + I64{8}), coll_payload(if success -> list_meta else -> error_meta))
+            trap_store(result, if success { I64{1} } else { I64{0} })
+            coll_copy(if success { header } else { error }, wrapping(result + I64{8}), coll_payload(if success { list_meta } else { error_meta }))
         }
     }
     if (!optional && !success && stopped) { coll_slot_drop(error, error_meta) }
@@ -1215,7 +1215,7 @@ iter_try_callback: fn(source: I64, env: I64, invoke: I64, release: I64, carrier:
     jet_rt_free(header, I64{24}, I64{8})
     jet_rt_free(value, coll_size(element), I64{8})
     jet_rt_free(slot, coll_size(carrier), I64{8})
-    if !optional -> jet_rt_free(error, coll_size(error_meta), I64{8})
+    if !optional { jet_rt_free(error, coll_size(error_meta), I64{8}) }
     jet_rt_native_iter_drop(source)
     result
 }
@@ -1252,7 +1252,7 @@ iter_try_callback: fn(source: I64, env: I64, invoke: I64, release: I64, carrier:
     // Only the unprocessed tail remains owned by the source list.
     trap_store(wrapping(node + I64{40}), at)
     ^result: I64{0}
-    if stopped -> coll_list_drop(chunks, list_meta, I64{0}) else {
+    if stopped { coll_list_drop(chunks, list_meta, I64{0}) } else {
         result = jet_rt_native_iter_from_list(chunks, list_meta, I64{1})
     }
     jet_rt_free(chunks, I64{24}, I64{8})
@@ -1265,7 +1265,7 @@ iter_try_callback: fn(source: I64, env: I64, invoke: I64, release: I64, carrier:
 // pulls once. A moved binding clears initialized, but advance still skips
 // stride-1 elements and pulls the next item.
 #Export(c) jet_rt_native_iter_cursor_init: fn(source: I64, step: I64, has_step: I64) -> I64 {
-    stride: if (has_step == I64{0}) -> I64{1} else -> step
+    stride: if (has_step == I64{0}) { I64{1} } else { step }
     if (stride <= I64{0}) {
         iter_argument_stop(I64{4})
         iter_discard_stopped_source(source)
@@ -1277,8 +1277,8 @@ iter_try_callback: fn(source: I64, env: I64, invoke: I64, release: I64, carrier:
     trap_store(wrapping(cursor + I64{8}), slot)
     trap_store(wrapping(cursor + I64{16}), stride)
     present: iter_pull(source, slot)
-    trap_store(wrapping(cursor + I64{24}), if present -> I64{1} else -> I64{0})
-    trap_store(wrapping(cursor + I64{32}), if present -> I64{0} else -> I64{1})
+    trap_store(wrapping(cursor + I64{24}), if present { I64{1} } else { I64{0} })
+    trap_store(wrapping(cursor + I64{32}), if present { I64{0} } else { I64{1} })
     if (jet_rt_session_propagate() != I64{0}) {
         jet_rt_native_iter_cursor_drop(cursor)
         return I64{0}
@@ -1319,8 +1319,8 @@ iter_try_callback: fn(source: I64, env: I64, invoke: I64, release: I64, carrier:
         skip -= I64{1}
     }
     present: iter_pull(source, slot)
-    trap_store(wrapping(cursor + I64{24}), if present -> I64{1} else -> I64{0})
-    trap_store(wrapping(cursor + I64{32}), if present -> I64{0} else -> I64{1})
+    trap_store(wrapping(cursor + I64{24}), if present { I64{1} } else { I64{0} })
+    trap_store(wrapping(cursor + I64{32}), if present { I64{0} } else { I64{1} })
 }
 
 #Export(c) jet_rt_native_iter_cursor_drop: fn(cursor: I64) {
@@ -1381,20 +1381,20 @@ iter_exact_length: fn(node: I64) -> I64 {
     if (kind == I64{3} && count == I64{0}) { return I64{0} }
     if (kind == I64{0}) { return trap_word(trap_word(wrapping(node + I64{112}))) - index }
     if (kind == I64{1}) { return I64{0} }
-    if (kind == I64{2}) { return if count > index -> count - index else -> I64{0} }
+    if (kind == I64{2}) { return if count > index { count - index } else { I64{0} } }
     if (kind == I64{21}) {
-        return if (trap_word(wrapping(node + I64{128})) == I64{0} || count == I64{0}) -> count - index else -> I64{-1}
+        return if (trap_word(wrapping(node + I64{128})) == I64{0} || count == I64{0}) { count - index } else { I64{-1} }
     }
     if (kind != I64{3} && kind != I64{4} && kind != I64{5} && kind != I64{6} && kind != I64{15} && kind != I64{16} && kind != I64{20} && kind != I64{27}) {
         return I64{-1}
     }
     length: iter_exact_length(trap_word(wrapping(node + I64{16})))
     if (length < I64{0}) { return I64{-1} }
-    if (kind == I64{3}) { return if count < length -> count else -> length }
-    if (kind == I64{4}) { return if length > count -> length - count else -> I64{0} }
+    if (kind == I64{3}) { return if count < length { count } else { length } }
+    if (kind == I64{4}) { return if length > count { length - count } else { I64{0} } }
     if (kind == I64{5}) {
         if (index != I64{0}) { return length /% count }
-        return if (length == I64{0}) -> I64{0} else -> (length - I64{1}) /% count + I64{1}
+        return if (length == I64{0}) { I64{0} } else { (length - I64{1}) /% count + I64{1} }
     }
     length
 }

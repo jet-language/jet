@@ -16,7 +16,7 @@ jet_cli_maintainer_error: fn(code: String, what: String, why: String?, fix: Stri
     diagnostic_copy: jet_cli_diagnostic_copy(code)
     reason: why ?? diagnostic_copy.why
     repair: fix ?? diagnostic_copy.fix
-    JetDriverVerbOutput{stdout: if json -> jet_cli_fail_json(code, what, reason, repair) else -> "", stderr: if json -> "" else -> jet_cli_report(code, what, reason, repair, color), exit_code: status}
+    JetDriverVerbOutput{stdout: if json { jet_cli_fail_json(code, what, reason, repair) } else { "" }, stderr: if json { "" } else { jet_cli_report(code, what, reason, repair, color) }, exit_code: status}
 }
 
 // Path.file_stem/extension for a file the Unix host has successfully read.
@@ -32,7 +32,7 @@ jet_cli_maintainer_name: fn(file: String) -> String Never! {
     bytes: file.bytes()
     ^index: bytes.len() - 1
     loop index >= 0 {
-        if bytes[index] == 47 -> return jet_cli_maintainer_bytes(file, index + 1, bytes.len())
+        if bytes[index] == 47 { return jet_cli_maintainer_bytes(file, index + 1, bytes.len()) }
         index -= 1
     }
     // copy: `file` stays with the caller (`file` is a read parameter: no move out of it, E0201) and
@@ -44,7 +44,7 @@ jet_cli_maintainer_dot: fn(name: String) -> Int? Never! {
     bytes: name.bytes()
     ^index: bytes.len() - 1
     loop index > 0 {
-        if bytes[index] == 46 -> return Val(index)
+        if bytes[index] == 46 { return Val(index) }
         index -= 1
     }
     None
@@ -52,15 +52,15 @@ jet_cli_maintainer_dot: fn(name: String) -> Int? Never! {
 
 jet_cli_maintainer_stem: fn(file: String) -> String Never! {
     name: jet_cli_maintainer_name(file)
-    if jet_cli_maintainer_dot(name) == .Val(dot) -> return jet_cli_maintainer_bytes(name, 0, dot)
+    if jet_cli_maintainer_dot(name) == .Val(dot) { return jet_cli_maintainer_bytes(name, 0, dot) }
     name
 }
 
 jet_cli_reduced_path: fn(file: String) -> String Never! {
     name: jet_cli_maintainer_name(file)
     dot: jet_cli_maintainer_dot(name)
-    stem: if dot == .Val(index) -> jet_cli_maintainer_bytes(name, 0, index) else -> name
-    extension: if dot == .Val(index) -> jet_cli_maintainer_bytes(name, index + 1, name.bytes().len()) else -> "jet"
+    stem: if dot == .Val(index) { jet_cli_maintainer_bytes(name, 0, index) } else { name }
+    extension: if dot == .Val(index) { jet_cli_maintainer_bytes(name, index + 1, name.bytes().len()) } else { "jet" }
     replacement: "{stem}.reduced.{extension}"
     parent: jet_cli_parent(file) ?? return replacement
     jet_cli_authority_path(parent, replacement)
@@ -73,7 +73,7 @@ jet_cli_reduce_oracle: fn(scratch: String, source: String, code: String) -> Bool
         .Refused(_) -> return false
         .Compiled(result, _) -> {
             loop diagnostic in result.diagnostics {
-                if diagnostic.code == code -> return true
+                if diagnostic.code == code { return true }
             }
             return false
         }
@@ -85,7 +85,7 @@ jet_cli_reduce_candidate: fn(lines: [String], start: Int, end: Int) -> [String] 
     // Build only the retained lines; do not clone and drain the whole input.
     ^candidate: [String]{}
     loop (index, line) in lines {
-        if index < start || index >= end -> candidate.push(line.copy())
+        if index < start || index >= end { candidate.push(line.copy()) }
     }
     candidate
 }
@@ -96,24 +96,24 @@ jet_cli_reduce_lines: fn(lines: ^^[String], scratch: String, code: String) -> [S
     ^chunks: 2
     loop current.len() >= 2 {
         size: (current.len() + chunks - 1) /% chunks
-        if size == 0 -> break
+        if size == 0 { break }
         ^progress: false
         ^start: 0
         loop start < current.len() {
-            end: if start + size < current.len() -> start + size else -> current.len()
+            end: if start + size < current.len() { start + size } else { current.len() }
             candidate: jet_cli_reduce_candidate(current, start, end)
             if candidate.len() > 0 && jet_cli_reduce_oracle(scratch, candidate.join("\n"), code)! {
                 cli_term.print("Reduce: dropped lines {start + 1}..{end} -> {candidate.len()} line(s) left")
                 current = candidate.move()
-                chunks = if chunks > 2 -> chunks - 1 else -> 2
+                chunks = if chunks > 2 { chunks - 1 } else { 2 }
                 progress = true
                 break
             }
             start = end
         }
         if !progress {
-            if chunks >= current.len() -> break
-            chunks = if chunks * 2 < current.len() -> chunks * 2 else -> current.len()
+            if chunks >= current.len() { break }
+            chunks = if chunks * 2 < current.len() { chunks * 2 } else { current.len() }
         }
     }
     current
@@ -131,13 +131,13 @@ jet_cli_devtools_reduce: fn(args: [String], color: Bool, json: Bool) -> JetDrive
         if args[index] != "--code" {
             return jet_cli_maintainer_error("E2102", "unknown `reduce` flag `{args[index]}`", None, None, color, json, JET_DRIVER_EXIT_USAGE)
         }
-        code = if index + 1 < args.len() -> Val(args[index + 1]) else -> None
+        code = if index + 1 < args.len() { Val(args[index + 1]) } else { None }
         index += 2
     }
     wanted: code ?? return JetDriverVerbOutput{stdout: "", stderr: usage, exit_code: JET_DRIVER_EXIT_USAGE}
     source: cli_files.read(file) !! return jet_cli_maintainer_error("E2105", "couldn't read `{file}`: {jet_cli_io_error_text(err)}", None, None, color, json, JET_DRIVER_EXIT_USER_ERROR)
     name: jet_cli_maintainer_name(file)
-    extension: if jet_cli_maintainer_dot(name) == .Val(dot) -> name.slice(dot + 1..<name.len()) else -> "jet"
+    extension: if jet_cli_maintainer_dot(name) == .Val(dot) { name.slice(dot + 1..<name.len()) } else { "jet" }
     scratch: jet_cli_authority_path(cli_sys.temp_dir(), "jet_devtools_reduce_{cli_process.current_pid()}.{extension}")
     if !jet_cli_reduce_oracle(scratch, source, wanted)! {
         return jet_cli_maintainer_error("E2104", "`{file}` doesn't reproduce the target oracle as given", Val("the front end never emits `{wanted}` for this file"), Val("confirm the case fails the way you expect, then reduce it"), color, json, JET_DRIVER_EXIT_USER_ERROR)
@@ -148,7 +148,7 @@ jet_cli_devtools_reduce: fn(args: [String], color: Bool, json: Bool) -> JetDrive
     cli_term.print("Reduce: finished at {reduced.len()} line(s)")
     text: reduced.join("\n")
     output: jet_cli_reduced_path(file)
-    cli_files.write(output, if text == "" -> "" else -> "{text}\n") !! return jet_cli_maintainer_error("E2105", "couldn't write `{output}`: {jet_cli_io_error_text(err)}", None, None, color, json, JET_DRIVER_EXIT_USER_ERROR)
+    cli_files.write(output, if text == "" { "" } else { "{text}\n" }) !! return jet_cli_maintainer_error("E2105", "couldn't write `{output}`: {jet_cli_io_error_text(err)}", None, None, color, json, JET_DRIVER_EXIT_USER_ERROR)
     cli_files.remove(scratch).drop("the reference ignores successful reducer cleanup failures")
     JetDriverVerbOutput{stdout: "Wrote {output}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }

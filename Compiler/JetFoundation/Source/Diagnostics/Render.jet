@@ -17,7 +17,7 @@ DIAGNOSTIC_THEME_BOLD: "1"
 
 // One `Theme` role: `ESC [ sgr m text ESC [ 0 m` when color is on.
 diagnostic_theme_paint: fn(color: Bool, sgr: String, text: String) -> String Never! {
-    if !color -> return text.copy()
+    if !color { return text.copy() }
     escape: String.from_bytes([U8]{"\x1B"}) !! ""
     "{escape}[{sgr}m{text}{escape}[0m"
 }
@@ -44,14 +44,14 @@ diagnostic_theme_severity: fn(color: Bool, diagnostic: Diagnostic, text: String)
 }
 
 diagnostic_push_text: fn(out: ^[U8], text: String) Never! {
-    loop byte in text.bytes() -> out.push(byte)
+    loop byte in text.bytes() { out.push(byte) }
 }
 
 diagnostic_codepoint_at: fn(bytes: [U8], index: Int, width: Int) -> Int Never! {
     first: diagnostic_byte_at(bytes, index)
-    second: if width == 2 || width == 3 || width == 4 -> diagnostic_byte_at(bytes, index + 1) else -> 0
-    third: if width == 3 || width == 4 -> diagnostic_byte_at(bytes, index + 2) else -> 0
-    fourth: if width == 4 -> diagnostic_byte_at(bytes, index + 3) else -> 0
+    second: if width == 2 || width == 3 || width == 4 { diagnostic_byte_at(bytes, index + 1) } else { 0 }
+    third: if width == 3 || width == 4 { diagnostic_byte_at(bytes, index + 2) } else { 0 }
+    fourth: if width == 4 { diagnostic_byte_at(bytes, index + 3) } else { 0 }
     foundation_utf8_codepoint(first, second, third, fourth, width)
 }
 
@@ -94,7 +94,7 @@ diagnostic_escape_terminal_text: fn(value: String) -> String Never! {
                 diagnostic_push_text(^out, "\\u{{{diagnostic_lower_hex(codepoint, 4)}}}")
             }
             else -> {
-                loop offset in 0..<width -> out.push(bytes[index + offset])
+                loop offset in 0..<width { out.push(bytes[index + offset]) }
             }
         }
         index += width
@@ -106,15 +106,15 @@ diagnostic_escape_terminal_text: fn(value: String) -> String Never! {
 diagnostic_line_start: fn(bytes: [U8], offset: Int) -> Int Never! {
     ^index: offset - 1
     loop index >= 0 {
-        if bytes[index] == (U8{10}) -> return index + 1
+        if bytes[index] == (U8{10}) { return index + 1 }
         index -= 1
     }
     0
 }
 
 diagnostic_clamp_offset: fn(bytes: [U8], offset: Int) -> Int Never! {
-    if offset < 0 -> return 0
-    if offset > bytes.len() -> return bytes.len()
+    if offset < 0 { return 0 }
+    if offset > bytes.len() { return bytes.len() }
     offset
 }
 
@@ -124,7 +124,7 @@ diagnostic_line_at: fn(source: String, offset: Int) -> Int Never! {
     limit: diagnostic_clamp_offset(bytes, offset)
     ^line: 1
     loop index in 0..<limit {
-        if bytes[index] == (U8{10}) -> line += 1
+        if bytes[index] == (U8{10}) { line += 1 }
     }
     line
 }
@@ -135,7 +135,7 @@ diagnostic_column_at: fn(source: String, offset: Int) -> Int Never! {
     limit: diagnostic_clamp_offset(bytes, offset)
     ^column: 1
     loop index in diagnostic_line_start(bytes, limit)..<limit {
-        if !diagnostic_is_continuation(Int{bytes[index]}) -> column += 1
+        if !diagnostic_is_continuation(Int{bytes[index]}) { column += 1 }
     }
     column
 }
@@ -155,7 +155,7 @@ diagnostic_source_text: fn(source: String) -> DiagnosticSourceText Never! {
     bytes: source.bytes()
     ^starts: [Int]{0}
     loop index in 0..<bytes.len() {
-        if bytes[index] == (U8{10}) -> starts.push(index + 1)
+        if bytes[index] == (U8{10}) { starts.push(index + 1) }
     }
     DiagnosticSourceText{bytes: bytes, line_starts: starts}
 }
@@ -167,7 +167,7 @@ diagnostic_source_line_index: fn(text: DiagnosticSourceText, limit: Int) -> Int 
     ^high: text.line_starts.len() - 1
     loop low < high {
         middle: (low + high + 1) /% 2
-        if text.line_starts[middle] <= limit -> low = middle else -> high = middle - 1
+        if text.line_starts[middle] <= limit { low = middle } else { high = middle - 1 }
     }
     low
 }
@@ -182,7 +182,7 @@ diagnostic_source_column: fn(text: DiagnosticSourceText, offset: Int) -> Int Nev
     limit: diagnostic_clamp_offset(text.bytes, offset)
     ^column: 1
     loop index in text.line_starts[diagnostic_source_line_index(text, limit)]..<limit {
-        if !diagnostic_is_continuation(Int{text.bytes[index]}) -> column += 1
+        if !diagnostic_is_continuation(Int{text.bytes[index]}) { column += 1 }
     }
     column
 }
@@ -202,12 +202,12 @@ diagnostic_source_texts: fn() -> DiagnosticSourceTexts Never! {
 // origin's bytes (keyed by path and revision), else the batch's `source`.
 // The source is indexed on first use.
 diagnostic_source_position: fn(sources: ^DiagnosticSourceTexts, origin: DiagnosticOrigin?, source: String) -> Int Never! {
-    key: if origin == .Val(found) -> "origin:{found.path}\n{found.revision}" else -> "batch"
+    key: if origin == .Val(found) { "origin:{found.path}\n{found.revision}" } else { "batch" }
     loop (position, known) in sources.keys {
-        if known == key -> return position
+        if known == key { return position }
     }
     sources.keys.push(key)
-    if origin == .Val(found) -> sources.texts.push(diagnostic_source_text(found.source)) else {
+    if origin == .Val(found) { sources.texts.push(diagnostic_source_text(found.source)) } else {
         sources.texts.push(diagnostic_source_text(source))
     }
     sources.keys.len() - 1
@@ -217,8 +217,8 @@ diagnostic_source_position: fn(sources: ^DiagnosticSourceTexts, origin: Diagnost
 diagnostic_line_text_at: fn(bytes: [U8], offset: Int) -> String Never! {
     start: diagnostic_line_start(bytes, diagnostic_clamp_offset(bytes, offset))
     ^end: start
-    loop end < bytes.len() && bytes[end] != (U8{10}) -> end += 1
-    if end > start && bytes[end - 1] == (U8{13}) -> end -= 1
+    loop end < bytes.len() && bytes[end] != (U8{10}) { end += 1 }
+    if end > start && bytes[end - 1] == (U8{13}) { end -= 1 }
     foundation_byte_text(bytes, start, end)
 }
 
@@ -235,25 +235,25 @@ diagnostic_prefix_chars: fn(text: String, count: Int) -> String Never! {
 }
 
 diagnostic_is_char_boundary: fn(bytes: [U8], index: Int) -> Bool Never! {
-    if index == bytes.len() -> return true
-    if index < 0 || index > bytes.len() -> return false
+    if index == bytes.len() { return true }
+    if index < 0 || index > bytes.len() { return false }
     !diagnostic_is_continuation(Int{bytes[index]})
 }
 
 // The `start..end` bytes of `src` up to their first newline; an invalid range is "".
 diagnostic_snippet_first_line: fn(bytes: [U8], span: Span) -> String Never! {
-    end: if span.end > bytes.len() -> bytes.len() else -> span.end
+    end: if span.end > bytes.len() { bytes.len() } else { span.end }
     if span.start > end || !diagnostic_is_char_boundary(bytes, span.start) || !diagnostic_is_char_boundary(bytes, end) {
         return ""
     }
     ^stop: span.start
-    loop stop < end && bytes[stop] != (U8{10}) -> stop += 1
+    loop stop < end && bytes[stop] != (U8{10}) { stop += 1 }
     foundation_byte_text(bytes, span.start, stop)
 }
 
 diagnostic_right_align: fn(text: String, width: Int) -> String Never! {
     padding: width - text.bytes().len()
-    if padding <= 0 -> return text.copy()
+    if padding <= 0 { return text.copy() }
     "{" ".repeat(padding)}{text}"
 }
 
@@ -275,10 +275,10 @@ diagnostic_push_snippet: fn(out: ^[U8], diagnostic: Diagnostic, color: Bool, fil
     pad_width: diagnostic_unicode.display_width(prefix)
     snippet_first_line: diagnostic_escape_terminal_text(diagnostic_snippet_first_line(text.bytes, span))
     line_width: diagnostic_unicode.display_width(line_text)
-    avail: if line_width > pad_width -> line_width - pad_width else -> 0
+    avail: if line_width > pad_width { line_width - pad_width } else { 0 }
     ^caret_len: diagnostic_unicode.display_width(snippet_first_line)
-    if caret_len < 1 -> caret_len = 1
-    if avail > 0 && caret_len > avail -> caret_len = avail
+    if caret_len < 1 { caret_len = 1 }
+    if avail > 0 && caret_len > avail { caret_len = avail }
     pad: " ".repeat(pad_width)
     // Color only the caret glyphs, not the leading pad (keeps columns).
     marks: diagnostic_theme_severity(color, diagnostic, "^".repeat(caret_len))
@@ -294,10 +294,10 @@ diagnostic_push_snippet: fn(out: ^[U8], diagnostic: Diagnostic, color: Bool, fil
 // consumers; the terminal projection leaves it out.
 diagnostic_has_structured_detail_key: fn(detail: String) -> Bool Never! {
     bytes: detail.bytes()
-    if bytes.len() == 0 -> return false
+    if bytes.len() == 0 { return false }
     ^end: 0
-    loop end < bytes.len() && bytes[end] != (U8{10}) -> end += 1
-    if end > 0 && bytes[end - 1] == (U8{13}) -> end -= 1
+    loop end < bytes.len() && bytes[end] != (U8{10}) { end += 1 }
+    if end > 0 && bytes[end - 1] == (U8{13}) { end -= 1 }
     ^colon: -1
     loop index in 0..<end {
         if bytes[index] == (U8{58}) {
@@ -305,11 +305,11 @@ diagnostic_has_structured_detail_key: fn(detail: String) -> Bool Never! {
             break
         }
     }
-    if colon <= 0 || colon + 1 >= end -> return false
+    if colon <= 0 || colon + 1 >= end { return false }
     loop index in 0..<colon {
         value: Int{bytes[index]}
         is_key_byte: (value >= 48 && value <= 57) || (value >= 65 && value <= 90) || (value >= 97 && value <= 122) || value == 95 || value == 45
-        if !is_key_byte -> return false
+        if !is_key_byte { return false }
     }
     !diagnostic_is_whitespace_at(bytes, colon + 1)
 }
@@ -318,7 +318,7 @@ diagnostic_join_escaped: fn(parts: [String], separator: String) -> String Never!
     ^joined: ""
     loop (index, part) in parts {
         escaped: diagnostic_escape_terminal_text(part)
-        joined = if index == 0 -> escaped else -> "{joined}{separator}{escaped}"
+        joined = if index == 0 { escaped } else { "{joined}{separator}{escaped}" }
     }
     joined
 }
@@ -333,11 +333,11 @@ diagnostic_render: fn(diagnostic: Diagnostic, file: String, source: String, colo
 // diagnostic_render over the batch's indexed sources: a source is indexed the
 // first time a snippet reads it, and only then.
 diagnostic_render_with: fn(diagnostic: Diagnostic, file: String, source: String, color: Bool, sources: ^DiagnosticSourceTexts) -> String Never! {
-    display: diagnostic_escape_terminal_text(if diagnostic.origin == .Val(origin) -> origin.display else -> file)
+    display: diagnostic_escape_terminal_text(if diagnostic.origin == .Val(origin) { origin.display } else { file })
     what: diagnostic_escape_terminal_text(diagnostic.what)
     why: diagnostic_escape_terminal_text(diagnostic.why)
     fix: diagnostic_escape_terminal_text(diagnostic.fix)
-    label: diagnostic_theme_severity(color, diagnostic, if diagnostic_is_warning(diagnostic) -> "Warning" else -> "Error")
+    label: diagnostic_theme_severity(color, diagnostic, if diagnostic_is_warning(diagnostic) { "Warning" } else { "Error" })
     ^out: [U8]{}
     diagnostic_push_text(^out, "{label}: {diagnostic_headline(diagnostic.code, what)}\n")
     if diagnostic.span != None || diagnostic.labels.len() > 0 {
@@ -355,11 +355,11 @@ diagnostic_render_with: fn(diagnostic: Diagnostic, file: String, source: String,
         if !diagnostic_has_structured_detail_key(detail) {
             ^first: true
             loop line in detail.split("\n") {
-                if !first -> diagnostic_push_text(^out, "\n")
+                if !first { diagnostic_push_text(^out, "\n") }
                 first = false
                 diagnostic_push_text(^out, diagnostic_escape_terminal_text(line))
             }
-            if !detail.ends_with("\n") -> diagnostic_push_text(^out, "\n")
+            if !detail.ends_with("\n") { diagnostic_push_text(^out, "\n") }
         }
     }
     if diagnostic.denial_kind == .Val(kind) {
@@ -407,14 +407,14 @@ DiagnosticStopHead: struct {
 }
 
 diagnostic_stop_parse: fn(line: String) -> DiagnosticStopHead? Never! {
-    if !line.starts_with(DIAGNOSTIC_STOP_OPEN) -> return None
+    if !line.starts_with(DIAGNOSTIC_STOP_OPEN) { return None }
     bytes: line.bytes()
     open: DIAGNOSTIC_STOP_OPEN.bytes().len()
     rest: String.from_bytes(bytes.slice(open, bytes.len())) !! ""
     close: textparse.find(rest, DIAGNOSTIC_STOP_CLOSE) ?? return None
-    if close == 0 -> return None
+    if close == 0 { return None }
     name: String.from_bytes(bytes.slice(open, open + close)) !! ""
-    if name.contains(" ") -> return None
+    if name.contains(" ") { return None }
     what: String.from_bytes(bytes.slice(open + close + DIAGNOSTIC_STOP_CLOSE.bytes().len(), bytes.len())) !! ""
     if diagnostic_registry_row_named(name) == .Val(row) {
         return Val(DiagnosticStopHead{code: row.code, what: what})
@@ -466,7 +466,7 @@ diagnostic_render_all: fn(file: String, source: String, diagnostics: [Diagnostic
     loop (index, block) in unique.move() {
         if counts[index] > 1 {
             extra: counts[index] - 1
-            plural: if extra == 1 -> "" else -> "s"
+            plural: if extra == 1 { "" } else { "s" }
             rendered.push("{block}{diagnostic_theme_dim(color, "Repeated:")} {extra} more time{plural}\n")
         } else {
             rendered.push(block)

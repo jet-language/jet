@@ -69,7 +69,7 @@ use {
 native_test_bytes: fn(words: [Int], size: Int) -> [U8] {
     ^bytes: [U8]{}
     loop word in words {
-        loop k in 0..<size -> bytes.push(U8{(word >> (8 * k)) & 255})
+        loop k in 0..<size { bytes.push(U8{(word >> (8 * k)) & 255}) }
     }
     bytes
 }
@@ -112,7 +112,7 @@ native_test_bytes: fn(words: [Int], size: Int) -> [U8] {
 #Test("call_frame_rows_follow_the_fde_up_to_the_address") {
     // The CIE's 24 bytes, the FDE's 28, then the terminator.
     section: [Int]{20, 0, 0, 0, 0, 0, 0, 0, 1, 0x7a, 0x52, 0, 1, 0x78, 0x10, 1, 0x1b, 0x0c, 7, 8, 0x90, 1, 0, 0, 24, 0, 0, 0, 28, 0, 0, 0, 0xe0, 0xef, 0xff, 0xff, 0x10, 0, 0, 0, 0, 0x41, 0x0e, 0x10, 0x86, 0x02, 0x43, 0x0d, 0x06, 0, 0, 0, 0, 0, 0, 0}
-    bytes: loop value in section -> U8{value}
+    bytes: [loop value in section { U8{value} }]
     code: NativeCode{address: 0x2000, bytes: bytes}
     ^fdes: [NativeFde]{}
     native_frames_index(fdes, code, 0)
@@ -140,8 +140,8 @@ native_test_bytes: fn(words: [Int], size: Int) -> [U8] {
 
 // A frame stopped at `pc` that knows none of its registers.
 native_test_unwound: fn(pc: Int) -> NativeUnwound {
-    registers: loop _ in 0..<27 -> 0
-    known: loop _ in 0..<27 -> false
+    registers: [loop _ in 0..<27 { 0 }]
+    known: [loop _ in 0..<27 { false }]
     NativeUnwound{pc: pc, cfa: 0, registers: registers, known: known}
 }
 
@@ -318,7 +318,7 @@ native_test_line_functions: fn() -> [X64JetlineFunction] {
 // over [0x1003, 0x1004), and DW_CFA_restore_state at 0x1004.
 #Test("call_frame_rows_restore_a_register_and_a_remembered_state") {
     section: [Int]{20, 0, 0, 0, 0, 0, 0, 0, 1, 0x7a, 0x52, 0, 1, 0x78, 0x10, 1, 0x1b, 0x0c, 7, 8, 0x90, 1, 0, 0, 28, 0, 0, 0, 28, 0, 0, 0, 0xe0, 0xef, 0xff, 0xff, 0x10, 0, 0, 0, 0, 0x41, 0x0e, 0x10, 0x86, 0x02, 0x0a, 0x42, 0x0e, 0x20, 0xc6, 0x41, 0x0b, 0, 0, 0, 0, 0, 0, 0}
-    bytes: loop value in section -> U8{value}
+    bytes: [loop value in section { U8{value} }]
     code: NativeCode{address: 0x2000, bytes: bytes}
     ^fdes: [NativeFde]{}
     native_frames_index(fdes, code, 0)
@@ -377,7 +377,7 @@ native_test_toolchain_root: fn() -> String Never! {
             return dir
         }
         parent: native_test_files.dirname(dir)
-        if parent == dir -> panic("the tests run outside a Jet checkout")
+        if parent == dir { panic("the tests run outside a Jet checkout") }
         dir = parent
     }
 }
@@ -394,7 +394,7 @@ native_test_session: fn(root: String, program: String, flags: ^^[String]) -> Nat
     argv.extend([String]{"--output-dir", out.copy()})
     argv.push(source)
     built: native_test_process.cmd(argv).env("JET_TOOLCHAIN_ROOT", native_test_toolchain_root()).stdout(.Capture).stderr(.Capture).run() !! panic("jet build: {err}")
-    if !built.success -> panic("jet build failed: {built.output}{built.errors}")
+    if !built.success { panic("jet build failed: {built.output}{built.errors}") }
     NativeSession.start(native_test_files.join(out, "prog"), native_test_files.join(root, "output.txt")) !! panic("start: {err.detail}")
 }
 
@@ -402,19 +402,19 @@ NATIVE_TEST_PROGRAM: "double: fn(x: Int) -> Int {{\n    y: x * 2\n    y\n}}\n\nr
 
 // At O2 `sum_squares` is inlined into `run`; the count comes from the
 // program's arguments, so the loop is not folded away.
-NATIVE_TEST_INLINED: "use process: core.process\n\nsum_squares: fn(n: Int) -> Int {{\n    ^total: 0\n    loop i in 0..<n {{\n        total += i * i\n        if total < 0 -> break\n    }}\n    total\n}}\n\nrun: fn() {{\n    n: Int.parse(process.args().get(0) ?? \"1000\") !! 1000\n    print(\"{{sum_squares(n)}}\")\n}}\n"
+NATIVE_TEST_INLINED: "use process: core.process\n\nsum_squares: fn(n: Int) -> Int {{\n    ^total: 0\n    loop i in 0..<n {{\n        total += i * i\n        if total < 0 {{ break }}\n    }}\n    total\n}}\n\nrun: fn() {{\n    n: Int.parse(process.args().get(0) ?? \"1000\") !! 1000\n    print(\"{{sum_squares(n)}}\")\n}}\n"
 
 // At O2 `early` (line 4) is inlined into `host` (lines 13-17), whose own
 // code lies after line 9; `middle` is recursive, so line 9 keeps its own
 // code there. A break on line 9 belongs to `middle` only.
-NATIVE_TEST_LATER_LINE: "use process: core.process\n\nearly: fn(n: Int) -> Int {{\n    n * 3 + 1\n}}\n\nmiddle: fn(n: Int) -> Int {{\n    if n <= 0 -> return 1\n    ^total: middle(n - 1) + n\n    total * 2\n}}\n\nhost: fn(n: Int) -> Int {{\n    ^a: early(n)\n    loop k in 0..<n -> a += early(k)\n    a\n}}\n\nrun: fn() {{\n    n: Int.parse(process.args().get(0) ?? \"5\") !! 5\n    first: host(n)\n    print(\"{{first}} {{middle(first % 7)}}\")\n}}\n"
+NATIVE_TEST_LATER_LINE: "use process: core.process\n\nearly: fn(n: Int) -> Int {{\n    n * 3 + 1\n}}\n\nmiddle: fn(n: Int) -> Int {{\n    if n <= 0 {{ return 1 }}\n    ^total: middle(n - 1) + n\n    total * 2\n}}\n\nhost: fn(n: Int) -> Int {{\n    ^a: early(n)\n    loop k in 0..<n {{ a += early(k) }}\n    a\n}}\n\nrun: fn() {{\n    n: Int.parse(process.args().get(0) ?? \"5\") !! 5\n    first: host(n)\n    print(\"{{first}} {{middle(first % 7)}}\")\n}}\n"
 
-NATIVE_TEST_SPLIT: "sum_squares: fn(n: Int) -> Int {{\n    ^total: 0\n    loop i in 0..<n -> total += i * i\n    return total\n}}\n\nrun: fn() {{ print(\"{{sum_squares(1000)}}\") }}\n"
+NATIVE_TEST_SPLIT: "sum_squares: fn(n: Int) -> Int {{\n    ^total: 0\n    loop i in 0..<n {{ total += i * i }}\n    return total\n}}\n\nrun: fn() {{ print(\"{{sum_squares(1000)}}\") }}\n"
 
 // A one-line loop, then a recursive call: `next` must run the loop whole
 // and, in fib's outer frame, run past the traps its deeper calls reach.
 // fib's argument depends on the loop, so the call is not folded away.
-NATIVE_TEST_LOOP: "fib: fn(n: Int) -> Int {{\n    if n < 2 -> return n\n    left: fib(n - 1)\n    right: fib(n - 2)\n    left + right\n}}\n\nrun: fn() {{\n    ^total: 0\n    loop i in 0..<3000000 -> total += i\n    answer: fib(15 + total % 2)\n    print(\"{{total}} {{answer}}\")\n}}\n"
+NATIVE_TEST_LOOP: "fib: fn(n: Int) -> Int {{\n    if n < 2 {{ return n }}\n    left: fib(n - 1)\n    right: fib(n - 2)\n    left + right\n}}\n\nrun: fn() {{\n    ^total: 0\n    loop i in 0..<3000000 {{ total += i }}\n    answer: fib(15 + total % 2)\n    print(\"{{total}} {{answer}}\")\n}}\n"
 
 // A ring buffer whose DebugView lists its items in order, in the Prelude's
 // DebugItem rows. A view is a DebugView implementation: a build keeps the
@@ -422,7 +422,7 @@ NATIVE_TEST_LOOP: "fib: fn(n: Int) -> Int {{\n    if n < 2 -> return n\n    left
 // ir_build_program), and without that drop the debugger calls no view. The
 // program calls the view itself, so the image has it whether or not the
 // build keeps views.
-NATIVE_TEST_RING: "Ring: struct {{\n    items: [Int],\n    start: Int,\n    count: Int,\n\n    impl DebugView {{\n        debug_view: fn(self) -> [DebugItem] Never! {{\n            loop k in 0..<self.count -> DebugItem{{label: \"{{k}}\", value: \"{{self.items[(self.start + k) % self.items.len()]}}\"}}\n        }}\n    }}\n}}\n\nrun: fn() {{\n    ring: Ring{{items: [Int]{{5, 0, 3, 4}}, start: 2, count: 3}}\n    print(\"items {{ring.debug_view().len()}}\")\n}}\n"
+NATIVE_TEST_RING: "Ring: struct {{\n    items: [Int],\n    start: Int,\n    count: Int,\n\n    impl DebugView {{\n        debug_view: fn(self) -> [DebugItem] Never! {{\n            [loop k in 0..<self.count {{ DebugItem{{label: \"{{k}}\", value: \"{{self.items[(self.start + k) % self.items.len()]}}\"}} }}]\n        }}\n    }}\n}}\n\nrun: fn() {{\n    ring: Ring{{items: [Int]{{5, 0, 3, 4}}, start: 2, count: 3}}\n    print(\"items {{ring.debug_view().len()}}\")\n}}\n"
 
 #Test("a_struct_with_a_debug_view_shows_its_items") {
     scratch: native_test_files.temp_dir("jet-debug-view") !! panic("scratch: {err}")
@@ -433,7 +433,7 @@ NATIVE_TEST_RING: "Ring: struct {{\n    items: [Int],\n    start: Int,\n    coun
     locals: session.locals() !! panic("locals: {err.detail}")
     ^shown: ""
     loop local in locals {
-        if local.name == "ring" -> shown = local.value
+        if local.name == "ring" { shown = local.value }
     }
     assert_eq(shown, "Ring{{0: 3, 1: 4, 2: 5}}")
     // The view ran in the program; it goes on where it stopped.
@@ -450,7 +450,7 @@ NATIVE_TEST_RING: "Ring: struct {{\n    items: [Int],\n    start: Int,\n    coun
 // print in the output would be the debugger's doing; run in the program,
 // the view's write is kept from the kernel and the open is a refused system
 // call.
-NATIVE_TEST_LOUD: "use {{\n    process: core.process\n    files: core.files\n}}\n\nLoud: struct {{\n    count: Int,\n\n    impl DebugView {{\n        debug_view: fn(self) -> [DebugItem] Never! {{\n            print(\"viewed\")\n            name: files.read(\"/proc/self/comm\") !! \"\"\n            [DebugItem]{{DebugItem{{label: \"seen\", value: \"{{self.count}} {{name.len()}}\"}}}}\n        }}\n    }}\n}}\n\nrun: fn() {{\n    loud: Loud{{count: 7}}\n    if process.args().len() > 5 -> print(\"{{loud.debug_view().len()}}\")\n    print(\"count {{loud.count}}\")\n}}\n"
+NATIVE_TEST_LOUD: "use {{\n    process: core.process\n    files: core.files\n}}\n\nLoud: struct {{\n    count: Int,\n\n    impl DebugView {{\n        debug_view: fn(self) -> [DebugItem] Never! {{\n            print(\"viewed\")\n            name: files.read(\"/proc/self/comm\") !! \"\"\n            [DebugItem]{{DebugItem{{label: \"seen\", value: \"{{self.count}} {{name.len()}}\"}}}}\n        }}\n    }}\n}}\n\nrun: fn() {{\n    loud: Loud{{count: 7}}\n    if process.args().len() > 5 {{ print(\"{{loud.debug_view().len()}}\") }}\n    print(\"count {{loud.count}}\")\n}}\n"
 
 #Test("a_debug_view_that_makes_a_system_call_is_refused_and_the_program_never_runs_it") {
     scratch: native_test_files.temp_dir("jet-debug-loud") !! panic("scratch: {err}")
@@ -463,7 +463,7 @@ NATIVE_TEST_LOUD: "use {{\n    process: core.process\n    files: core.files\n}}\
         locals: session.locals() !! panic("locals: {err.detail}")
         ^shown: ""
         loop local in locals {
-            if local.name == "loud" -> shown = local.value
+            if local.name == "loud" { shown = local.value }
         }
         // The open is refused, so the value shows by its fields.
         assert(shown.contains("7"), shown)
@@ -479,7 +479,7 @@ NATIVE_TEST_LOUD: "use {{\n    process: core.process\n    files: core.files\n}}\
 }
 
 // A view that runs far past the evaluation budget.
-NATIVE_TEST_SPIN: "use process: core.process\n\nSpin: struct {{\n    count: Int,\n\n    impl DebugView {{\n        debug_view: fn(self) -> [DebugItem] Never! {{\n            ^total: 0\n            loop i in 0..<self.count -> total += i % 7\n            [DebugItem]{{DebugItem{{label: \"total\", value: \"{{total}}\"}}}}\n        }}\n    }}\n}}\n\nrun: fn() {{\n    spin: Spin{{count: 1000000000000000}}\n    if process.args().len() > 5 -> print(\"{{spin.debug_view().len()}}\")\n    print(\"spun {{spin.count > 0}}\")\n}}\n"
+NATIVE_TEST_SPIN: "use process: core.process\n\nSpin: struct {{\n    count: Int,\n\n    impl DebugView {{\n        debug_view: fn(self) -> [DebugItem] Never! {{\n            ^total: 0\n            loop i in 0..<self.count {{ total += i % 7 }}\n            [DebugItem]{{DebugItem{{label: \"total\", value: \"{{total}}\"}}}}\n        }}\n    }}\n}}\n\nrun: fn() {{\n    spin: Spin{{count: 1000000000000000}}\n    if process.args().len() > 5 {{ print(\"{{spin.debug_view().len()}}\") }}\n    print(\"spun {{spin.count > 0}}\")\n}}\n"
 
 #Test("a_debug_view_past_its_budget_is_stopped_and_the_program_runs_on") {
     scratch: native_test_files.temp_dir("jet-debug-spin") !! panic("scratch: {err}")
@@ -490,7 +490,7 @@ NATIVE_TEST_SPIN: "use process: core.process\n\nSpin: struct {{\n    count: Int,
     locals: session.locals() !! panic("locals: {err.detail}")
     ^shown: ""
     loop local in locals {
-        if local.name == "spin" -> shown = local.value
+        if local.name == "spin" { shown = local.value }
     }
     // The view is stopped at the budget and its state put back: the value
     // shows by its fields.
@@ -538,7 +538,7 @@ NATIVE_TEST_SPIN: "use process: core.process\n\nSpin: struct {{\n    count: Int,
 // Tail calls under a plain recursion: `down` and `hop` end in tail jumps,
 // `walk` in a call and a `ret`. The count comes from the program's
 // arguments, so nothing folds away.
-NATIVE_TEST_TAIL: "use process: core.process\n\ndown: fn(n: Int) -> Int {{\n    if n <= 0 -> return 7\n    hop(n - 1)\n}}\n\nhop: fn(n: Int) -> Int {{\n    if n == 5 -> return 9\n    down(n)\n}}\n\nwalk: fn(n: Int) -> Int {{\n    if n <= 0 -> return down(3)\n    walk(n - 1) + 1\n}}\n\nrun: fn() {{\n    n: Int.parse(process.args().get(0) ?? \"2\") !! 2\n    print(\"{{walk(n)}}\")\n}}\n"
+NATIVE_TEST_TAIL: "use process: core.process\n\ndown: fn(n: Int) -> Int {{\n    if n <= 0 {{ return 7 }}\n    hop(n - 1)\n}}\n\nhop: fn(n: Int) -> Int {{\n    if n == 5 {{ return 9 }}\n    down(n)\n}}\n\nwalk: fn(n: Int) -> Int {{\n    if n <= 0 {{ return down(3) }}\n    walk(n - 1) + 1\n}}\n\nrun: fn() {{\n    n: Int.parse(process.args().get(0) ?? \"2\") !! 2\n    print(\"{{walk(n)}}\")\n}}\n"
 
 // The most instructions the tail test single-steps.
 NATIVE_TEST_MOST_STEPS: 1000000
@@ -547,24 +547,24 @@ NATIVE_TEST_MOST_STEPS: 1000000
 // function's start, "" elsewhere.
 native_test_frame_end: fn(session: NativeSession, pc: Int) -> String {
     bytes: session.code(pc, 5)
-    if bytes.len() < 2 -> return ""
-    if bytes[0] == (U8{0xc3}) -> return "ret"
+    if bytes.len() < 2 { return "" }
+    if bytes[0] == (U8{0xc3}) { return "ret" }
     ^offset: 0
     ^size: 0
     if bytes[0] == (U8{0xe9}) && bytes.len() == 5 {
-        loop k in 0..<4 -> offset = offset | (Int{bytes[1 + k]} << (8 * k))
-        if offset >= 1 << 31 -> offset -= 1 << 32
+        loop k in 0..<4 { offset = offset | (Int{bytes[1 + k]} << (8 * k)) }
+        if offset >= 1 << 31 { offset -= 1 << 32 }
         size = 5
     }
     if bytes[0] == (U8{0xeb}) {
         offset = Int{bytes[1]}
-        if offset >= 128 -> offset -= 256
+        if offset >= 128 { offset -= 256 }
         size = 2
     }
-    if size == 0 -> return ""
+    if size == 0 { return "" }
     target: pc + size + offset
     callee: x64_jetline_find(session.image.lines, target)
-    if callee >= 0 && session.image.lines.functions[callee].low == target -> "tail" else -> ""
+    if callee >= 0 && session.image.lines.functions[callee].low == target { "tail" } else { "" }
 }
 
 // A frame paused at its `ret`, or at the tail jump that ends it, has
@@ -586,9 +586,9 @@ native_test_frame_end: fn(session: NativeSession, pc: Int) -> String {
         ^tails: 0
         loop _ in 0..<NATIVE_TEST_MOST_STEPS {
             event: session.go(X64TraceResume.Step) !! panic("step: {err.detail}")
-            if event.ends_run() -> break
+            if event.ends_run() { break }
             registers: session.registers() !! panic("registers: {err.detail}")
-            if registers[X64_TRACE_RSP] >= out -> break
+            if registers[X64_TRACE_RSP] >= out { break }
             pc: registers[X64_TRACE_RIP]
             function: x64_jetline_find(session.image.lines, pc)
             end: native_test_frame_end(session, pc)
@@ -599,7 +599,7 @@ native_test_frame_end: fn(session: NativeSession, pc: Int) -> String {
                 assert(at.len() > 1 && at[0].function == was[0].function, "{level}: {end}:\n{shown}")
                 assert_eq(native_debug_backtrace(at[1..<at.len()]), native_debug_backtrace(was[1..<was.len()]))
                 assert(shown.contains("  run()  "), "{level}: {end} in {at[0].function}:\n{shown}")
-                if end == "ret" -> rets += 1 else -> tails += 1
+                if end == "ret" { rets += 1 } else { tails += 1 }
             }
             before = registers
         }
@@ -644,7 +644,7 @@ native_test_frame_end: fn(session: NativeSession, pc: Int) -> String {
 // storage stays for its loans but holds the fields only around them, so
 // `items` is either the true list or unavailable at a stop in later, never
 // the stale bytes there (an empty list).
-NATIVE_TEST_SCATTERED: "early: fn(n: Int) -> [Int] {{\n    ^items: [Int]{{}}\n    loop k in 0..<n -> items.push(k * 3)\n    items\n}}\n\nlater: fn(items: [Int]) -> Int {{\n    ^total: 0\n    loop v in items -> total += v\n    total\n}}\n\nrun: fn() {{\n    xs: early(5)\n    print(later(xs))\n}}\n"
+NATIVE_TEST_SCATTERED: "early: fn(n: Int) -> [Int] {{\n    ^items: [Int]{{}}\n    loop k in 0..<n {{ items.push(k * 3) }}\n    items\n}}\n\nlater: fn(items: [Int]) -> Int {{\n    ^total: 0\n    loop v in items {{ total += v }}\n    total\n}}\n\nrun: fn() {{\n    xs: early(5)\n    print(later(xs))\n}}\n"
 
 #Test("an_optimized_stop_never_shows_a_scattered_list_as_empty") {
     lines: NATIVE_TEST_SCATTERED.split("\n").to_list()
@@ -902,7 +902,7 @@ NATIVE_TEST_RECOVER: "bump: fn(rounds: Int) -> Int {{\n    rounds * 2\n}}\n\ndou
             break
         }
         above: native_test_files.dirname(directory)
-        if above == directory -> break
+        if above == directory { break }
         directory = above
     }
     assert(stored != "", "the store holds the side file under the image's build id")
@@ -1147,7 +1147,7 @@ NATIVE_TEST_GENERIC_MODULE: "use core.process\n\ncounter: module<T>(start: Int) 
 // other threads, ends the program with a stop's status, 70, while the main
 // thread waits for it, so the exit kills the main thread before the
 // worker's own exit stop.
-NATIVE_TEST_WORKER_EXIT: "use process: core.process\n\nhalf: fn(n: Int) -> Int {{\n    n /% 2\n}}\n\nspin: fn(n: Int) -> Int {{\n    ^total: 0\n    loop i in 0..<n -> total += i\n    total\n}}\n\nwork: fn(n: Int) -> Int {{\n    loop k in 0..<3 {{\n        spinning: task spin(1000000000 + k)\n        spinning.detach()\n    }}\n    ^total: 0\n    loop i in 0..<n -> total += half(i)\n    print(\"total {{total}}\")\n    process.exit(70)\n    total\n}}\n\nrun: fn() {{\n    ^results: [Int]{{}}\n    task.group big(stack: 201326592) {{\n        worker: task work(7)\n        results.push(worker.join() !! panic(\"the worker failed\"))\n    }}\n    print(\"{{results[0]}}\")\n}}\n"
+NATIVE_TEST_WORKER_EXIT: "use process: core.process\n\nhalf: fn(n: Int) -> Int {{\n    n /% 2\n}}\n\nspin: fn(n: Int) -> Int {{\n    ^total: 0\n    loop i in 0..<n {{ total += i }}\n    total\n}}\n\nwork: fn(n: Int) -> Int {{\n    loop k in 0..<3 {{\n        spinning: task spin(1000000000 + k)\n        spinning.detach()\n    }}\n    ^total: 0\n    loop i in 0..<n {{ total += half(i) }}\n    print(\"total {{total}}\")\n    process.exit(70)\n    total\n}}\n\nrun: fn() {{\n    ^results: [Int]{{}}\n    task.group big(stack: 201326592) {{\n        worker: task work(7)\n        results.push(worker.join() !! panic(\"the worker failed\"))\n    }}\n    print(\"{{results[0]}}\")\n}}\n"
 
 #Test("a_worker_s_stopping_exit_pauses_and_ends_after_its_breakpoint_is_deleted") {
     scratch: native_test_files.temp_dir("jet-debug-worker-exit") !! panic("scratch: {err}")
@@ -1170,7 +1170,7 @@ NATIVE_TEST_WORKER_EXIT: "use process: core.process\n\nhalf: fn(n: Int) -> Int {
 // Recursion without end: the call that runs past the stack's guard page
 // faults (SIGSEGV), which the runtime's fault handler reports as the
 // stack overflow stop E3012, ending the program with status 70.
-NATIVE_TEST_OVERFLOW: "depth: fn(n: Int) -> Int {{\n    if n == 0 -> return 0\n    1 + depth(n - 1)\n}}\n\nrun: fn() {{\n    print(\"{{depth(1000000000)}}\")\n}}\n"
+NATIVE_TEST_OVERFLOW: "depth: fn(n: Int) -> Int {{\n    if n == 0 {{ return 0 }}\n    1 + depth(n - 1)\n}}\n\nrun: fn() {{\n    print(\"{{depth(1000000000)}}\")\n}}\n"
 
 #Test("a_fault_stops_like_a_breakpoint_and_continuing_delivers_it") {
     scratch: native_test_files.temp_dir("jet-debug-fault") !! panic("scratch: {err}")

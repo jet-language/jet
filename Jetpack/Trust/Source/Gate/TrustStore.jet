@@ -94,7 +94,7 @@ TrustRecord: enum {
         if line.starts_with(TRUST_PATTERN_PREFIX) {
             return TrustRecord.Pattern{pattern: line.removeprefix(TRUST_PATTERN_PREFIX)}
         }
-        if !line.starts_with(TRUST_GRANT_PREFIX) -> return TrustRecord.Raw{line: line.copy()}
+        if !line.starts_with(TRUST_GRANT_PREFIX) { return TrustRecord.Raw{line: line.copy()} }
         rest: line.removeprefix(TRUST_GRANT_PREFIX)
         scope: trust_text_split_first(rest, TRUST_COLON) ?? return TrustRecord.Raw{line: line.copy()}
         authority: trust_text_split_first(scope.after, TRUST_COLON) ?? return TrustRecord.Raw{line: line.copy()}
@@ -108,10 +108,10 @@ trust_escape_component: fn(text: String) -> String Never! {
     loop byte in text.bytes() {
         if (Int{byte}) == {
             37 -> {
-                loop escaped in "%25".bytes() -> out.push(escaped)
+                loop escaped in "%25".bytes() { out.push(escaped) }
             }
             58 -> {
-                loop escaped in "%3A".bytes() -> out.push(escaped)
+                loop escaped in "%3A".bytes() { out.push(escaped) }
             }
             TRUST_NEWLINE | TRUST_CARRIAGE_RETURN -> {}
             else -> out.push(byte)
@@ -162,7 +162,7 @@ trust_store_lines: fn(store: String) -[FS]> [String] Never! {
     ^lines: [String]{}
     loop line in trust_text_lines(text) {
         trimmed: line.trim()
-        if trimmed != "" -> lines.push(trimmed.copy())
+        if trimmed != "" { lines.push(trimmed.copy()) }
     }
     lines
 }
@@ -172,12 +172,12 @@ trust_store_lines: fn(store: String) -[FS]> [String] Never! {
 trust_store_append: fn(store: String, line: String) -[FS]> Never! {
     files.create_dir_all(files.dirname(store)).drop("trust-store directory creation remains best-effort")
     ^existing: files.read(store) !! ""
-    if existing != "" && !existing.ends_with("\n") -> existing = "{existing}\n"
+    if existing != "" && !existing.ends_with("\n") { existing = "{existing}\n" }
     files.write(store, "{existing}{line}\n").drop("trust-store append remains best-effort")
 }
 
 trust_store_add_line: fn(store: String, line: String) -[FS]> Bool Never! {
-    if trust_store_lines(store).contains(line) -> return false
+    if trust_store_lines(store).contains(line) { return false }
     trust_store_append(store, line)
     true
 }
@@ -188,7 +188,7 @@ trust_list_entries: fn(store: String) -[FS]> [String] { trust_store_lines(store)
 // The typed view of the store.
 trust_list_records: fn(store: String) -[FS]> [TrustRecord] {
     ^records: [TrustRecord]{}
-    loop line in trust_store_lines(store) -> records.push(TrustRecord.parse(line))
+    loop line in trust_store_lines(store) { records.push(TrustRecord.parse(line)) }
     records
 }
 
@@ -196,10 +196,10 @@ trust_list_records: fn(store: String) -[FS]> [TrustRecord] {
 trust_remove_pattern: fn(store: String, pattern: String) -[FS]> Bool {
     target: "{TRUST_PATTERN_PREFIX}{pattern}"
     lines: trust_store_lines(store)
-    if !lines.contains(target) -> return false
+    if !lines.contains(target) { return false }
     ^kept: [String]{}
     loop line in lines {
-        if line != target -> kept.push("{line}\n")
+        if line != target { kept.push("{line}\n") }
     }
     _: files.write(store, kept.join(""))!
     true
@@ -225,7 +225,7 @@ trust_revoke: fn(store: String, selector: String) -[FS]> Bool {
         }
         kept.push("{line}\n")
     }
-    if removed -> _: files.write(store, kept.join(""))!
+    if removed { _: files.write(store, kept.join(""))! }
     removed
 }
 
@@ -235,8 +235,8 @@ trust_is_trusted: fn(store: String, project_dir: String, hash: String) -[FS, Env
     subject: trust_project_subject(project_dir)
     target: "{TRUST_HASH_PREFIX}{hash}"
     loop line in trust_store_lines(store) {
-        if line == target -> return true
-        if !line.starts_with(TRUST_PATTERN_PREFIX) -> skip
+        if line == target { return true }
+        if !line.starts_with(TRUST_PATTERN_PREFIX) { skip }
         pattern: line.removeprefix(TRUST_PATTERN_PREFIX)
         path: subject ?? skip
         if trust_matches_pattern(pattern, path) || trust_matches_canonical_pattern(pattern, path) {
@@ -264,7 +264,7 @@ trust_grant_matches_project_or_hash: fn(grant: TrustGrant, project_dir: String, 
 trust_project_subject: fn(project_dir: String) -[FS, Env]> String? {
     canonical: files.canonicalize(project_dir) !! {
         loop part in files.split_slash(project_dir.replace("\\", "/")) {
-            if part == "." || part == ".." -> return None
+            if part == "." || part == ".." { return None }
         }
         return Val(project_dir)
     }
@@ -277,27 +277,27 @@ trust_record_line_text: fn(prefix: String, value: String) -> String Never! { "{p
 // Glob/prefix match: a trailing `*` is a prefix wildcard, otherwise an exact
 // or component-prefix match.
 trust_matches_pattern: fn(pattern: String, subject: String) -> Bool Never! {
-    prefix: if pattern.ends_with("*") -> pattern.removesuffix("*") else -> pattern.copy()
+    prefix: if pattern.ends_with("*") { pattern.removesuffix("*") } else { pattern.copy() }
     trust_component_prefix_matches(prefix, subject)
 }
 
 // The same match against the pattern's canonical path.
 trust_matches_canonical_pattern: fn(pattern: String, subject: String) -[FS, Env]> Bool {
-    prefix: if pattern.ends_with("*") -> pattern.removesuffix("*") else -> pattern.copy()
+    prefix: if pattern.ends_with("*") { pattern.removesuffix("*") } else { pattern.copy() }
     canonical: files.canonicalize(prefix) !! return false
     trust_component_prefix_matches(canonical, subject)
 }
 
 // `prefix` names `subject` or one of its ancestors by whole components.
 trust_component_prefix_matches: fn(prefix: String, subject: String) -> Bool Never! {
-    if prefix == "" -> return true
+    if prefix == "" { return true }
     ^trimmed: prefix.copy()
     loop trimmed.ends_with("/") || trimmed.ends_with("\\") {
         trimmed = trimmed.removesuffix("/").removesuffix("\\")
     }
-    if trimmed == "" -> return subject.starts_with("/") || subject.starts_with("\\")
-    if subject == trimmed -> return true
-    if !subject.starts_with(trimmed) -> return false
+    if trimmed == "" { return subject.starts_with("/") || subject.starts_with("\\") }
+    if subject == trimmed { return true }
+    if !subject.starts_with(trimmed) { return false }
     remainder: subject.removeprefix(trimmed)
     remainder.starts_with("/") || remainder.starts_with("\\")
 }

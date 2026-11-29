@@ -39,14 +39,14 @@ pap_api: fn(root: String, label: String, package: String, source: String) -> [Pu
     entry: pap_files.join(dir, "main.jet")
     pap_files.write(entry, source) !! panic("write {entry}")
     api: jet_cli_publish_public_api(dir, entry, package, false)!
-    if api.refusal != "" -> panic("{label} does not compile:\n{api.refusal}")
+    if api.refusal != "" { panic("{label} does not compile:\n{api.refusal}") }
     api.rows
 }
 
 // The rows a published snapshot of `rows` reads back as: what the next
 // publish of the package diffs against.
 pap_frozen: fn(package: String, rows: [PublicAPIItem]) -> [PublicAPIItem] {
-    text: pkg_api_snapshot_render(package, "1.0.0", loop row in rows -> row.signature.copy())
+    text: pkg_api_snapshot_render(package, "1.0.0", [loop row in rows { row.signature.copy() }])
     snapshot: pkg_capability_snapshot_parse(text) ?? panic("the snapshot of {package} does not parse:\n{text}")
     assert_eq(snapshot.api_version, PKG_API_SNAPSHOT_VERSION)
     publication_api_snapshot_items(snapshot)
@@ -54,13 +54,13 @@ pap_frozen: fn(package: String, rows: [PublicAPIItem]) -> [PublicAPIItem] {
 
 pap_find: fn(rows: [PublicAPIItem], name: String) -> PublicAPIItem {
     loop row in rows {
-        if row.name == name -> return row.copy()
+        if row.name == name { return row.copy() }
     }
     panic("no public API row `{name}` in:\n{pap_text(rows)}")
 }
 
 pap_text: fn(rows: [PublicAPIItem]) -> String {
-    (loop row in rows -> row.signature.copy()).join("\n")
+    ([loop row in rows { row.signature.copy() }]).join("\n")
 }
 
 pap_changes: fn(old: [PublicAPIItem], new: [PublicAPIItem]) -> [PublicationBreakingChange] {
@@ -165,14 +165,14 @@ pap_cap_source: fn(receipt: String) -> String {
     api: pap_api(root, "published", "shop", pap_cap_source("IO, !FS"))!
     ^caps: [String]{}
     loop row in api {
-        if row.kind == "cap" -> caps.push(row.signature.copy())
+        if row.kind == "cap" { caps.push(row.signature.copy()) }
     }
     assert_eq(caps, [String]{"cap Coin #FX(!IO)", "cap Receipt #FX(IO, !FS)", "cap Render #FX(FS.Read, IO)", "cap pricing #FX(!Net)", "cap shop #FX(!Exec)"})
     published: pap_frozen("shop", api)
     narrowed: pap_api(root, "narrowed", "shop", pap_cap_source("IO, !FS, !Net"))!
     assert_eq(pap_changes(published, narrowed).len(), 0)
     widened: pap_api(root, "widened", "shop", pap_cap_source("IO, Net, !FS"))!
-    assert_eq(loop change in pap_changes(published, widened) -> change.item_name.copy(), [String]{"Receipt"})
+    assert_eq([loop change in pap_changes(published, widened) { change.item_name.copy() }], [String]{"Receipt"})
 }
 
 // The api_version 2 reader is gone under the greenfield rule (a registry
@@ -228,7 +228,7 @@ pap_cap_source: fn(receipt: String) -> String {
     assert_eq(pap_find(frozen, "Measure.scale").signature, method.signature)
     local_api: pap_api(root, "local", "physics", "#UnitFamily(Length, base: meter) {{\n    meter\n}}\nMeasure: trait {{\n    scale: fn(value: Meter) -> Meter,\n}}\n")!
     changes: pap_changes(prelude_api, local_api)
-    names: loop change in changes -> change.item_name.copy()
+    names: [loop change in changes { change.item_name.copy() }]
     assert(names == [String]{"Measure.scale"}, "changes {names.join(", ")}\nprelude API:\n{pap_text(prelude_api)}\nlocal API:\n{pap_text(local_api)}")
 }
 
@@ -255,7 +255,7 @@ pap_cap_source: fn(receipt: String) -> String {
     clamp_api: pap_api(root, "clamp", "blender", "blend: core.math.clamp_float\n\nmix: fn() -> Float {{ blend(0.0, 2.0, 0.5) }}\n")!
     ^description: ""
     loop change in pap_changes(lerp_api, clamp_api) {
-        if change.item_name == "blend" -> description = "{change.description}"
+        if change.item_name == "blend" { description = "{change.description}" }
     }
     assert(description.starts_with("public reexport `blend` changed signature"), "retargeting `blend` is no change:\n{pap_text(clamp_api)}")
 }
@@ -274,7 +274,7 @@ pap_cap_source: fn(receipt: String) -> String {
     // Adding a variant to an `#Open` enum is non-breaking.
     assert_eq(pap_changes(published, v2_open_added).len(), 0)
     // Removing `#Open`, adding `#Open` to a closed enum, or removing a variant breaks.
-    assert_eq(loop change in pap_changes(published, v2_closed) -> "{change.item_name}", [String]{"ErrorKind"})
-    assert_eq(loop change in pap_changes(pap_frozen("net", v2_closed), v1_open) -> "{change.item_name}", [String]{"ErrorKind"})
-    assert_eq(loop change in pap_changes(published, v2_open_removed) -> "{change.item_name}", [String]{"ErrorKind.Timeout"})
+    assert_eq([loop change in pap_changes(published, v2_closed) { "{change.item_name}" }], [String]{"ErrorKind"})
+    assert_eq([loop change in pap_changes(pap_frozen("net", v2_closed), v1_open) { "{change.item_name}" }], [String]{"ErrorKind"})
+    assert_eq([loop change in pap_changes(published, v2_open_removed) { "{change.item_name}" }], [String]{"ErrorKind.Timeout"})
 }

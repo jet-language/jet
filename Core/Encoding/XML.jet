@@ -36,7 +36,7 @@ XMLError: struct {
             } else if self.byte_offset == .Val(off) {
                 loc = " at byte {off}"
             }
-            path_part: if self.path != "" -> " ({self.path})" else -> ""
+            path_part: if self.path != "" { " ({self.path})" } else { "" }
             "xml error [{self.kind:Debug}]{loc}{path_part}: {self.reason}"
         }
     }
@@ -250,7 +250,7 @@ XMLReader: struct<R: Reader> {
     }
 
     next: fn(^self) -[IO, Time.Wait]> Dyn? EncodingError! {
-        if self.terminal == .Val(error) -> return Err(error.copy())
+        if self.terminal == .Val(error) { return Err(error.copy()) }
         loop {
             candidate: if self.scanner.next() == {
                 .Val(event) -> Val(event)
@@ -264,7 +264,7 @@ XMLReader: struct<R: Reader> {
                 // Charge that projection before building so a hostile token
                 // fails closed without retaining the projected tree.
                 prospective: (event.raw_bytes.len() + event.bom.len()) * dyn_heap_cost()
-                if !self.allocation.charge(prospective) -> return self.fail(heap_error(self.total))!
+                if !self.allocation.charge(prospective) { return self.fail(heap_error(self.total))! }
                 value: engine.stream_event_value(event)
                 full: value_heap_cost(value)
                 extra: max(full - prospective, 0)
@@ -275,7 +275,7 @@ XMLReader: struct<R: Reader> {
                 self.allocation.release(prospective + extra)
                 return Val(value)
             }
-            if self.eof -> return None
+            if self.eof { return None }
             ^read_bytes: self.limits.buffer_bytes
             if self.limits.max_total_bytes == .Val(maximum) {
                 read_bytes = min(read_bytes, max(maximum - self.total, 0) + 1)
@@ -368,7 +368,7 @@ XMLWriter: struct<W: Writer> {
     }
 
     write: fn(^self, event: Dyn) -[IO]> EncodingError! {
-        if self.terminal == .Val(error) -> return Err(error.copy())
+        if self.terminal == .Val(error) { return Err(error.copy()) }
         if self.finished {
             return self.fail(writer_error(.State, self.total, "write called after finish"))!
         }
@@ -382,7 +382,7 @@ XMLWriter: struct<W: Writer> {
             }
             return self.fail(error)!
         }
-        if !self.allocation.charge(bytes.len()) -> return self.fail(heap_error(self.total))!
+        if !self.allocation.charge(bytes.len()) { return self.fail(heap_error(self.total))! }
         if bytes.len() > self.limits.max_item_bytes {
             self.allocation.release(bytes.len())
             return self.fail(writer_error(.Limit, self.total, "max_item_bytes {self.limits.max_item_bytes} exceeded"))!
@@ -403,12 +403,12 @@ XMLWriter: struct<W: Writer> {
     }
 
     flush: fn(^self) -[IO]> EncodingError! {
-        if self.terminal == .Val(error) -> return Err(error.copy())
+        if self.terminal == .Val(error) { return Err(error.copy()) }
         self.output.flush() !! return self.fail(io_error(self.total, stream.io_cause(err)))!
     }
 
     finish: fn(^self) -[IO]> EncodingError! {
-        if self.terminal == .Val(error) -> return Err(error.copy())
+        if self.terminal == .Val(error) { return Err(error.copy()) }
         if self.finished {
             return
         }
@@ -440,7 +440,7 @@ priv stream_error: fn(error: engine.XMLFault) -> EncodingError Never! {
     kind: if error.kind == {
         .EntityCycle | .Limit -> EncodingErrorKind.Limit
         .Canonicalization | .Unsupported -> EncodingErrorKind.Unsupported
-        .Malformed -> if error.reason.contains("ended") || error.reason.contains("unterminated") || error.reason.contains("truncated") -> EncodingErrorKind.Truncated else -> EncodingErrorKind.Syntax
+        .Malformed -> if error.reason.contains("ended") || error.reason.contains("unterminated") || error.reason.contains("truncated") { EncodingErrorKind.Truncated } else { EncodingErrorKind.Syntax }
         .InvalidEncoding | .MismatchedTag | .InvalidName | .Namespace | .DuplicateAttribute | .Entity | .Shape -> EncodingErrorKind.Syntax
     }
     EncodingError{
@@ -492,13 +492,13 @@ priv value_heap_cost: fn(value: Dyn) -> Int Never! {
         .Text(body) -> body.count_bytes()
         .Array(items) -> {
             ^cost: items.len() * dyn_heap_cost()
-            loop item in items -> cost += value_heap_cost(item)
+            loop item in items { cost += value_heap_cost(item) }
             cost
         }
         .Object(_) -> {
             entries: stream.object_entries(value)
             ^cost: entries.len() * (mem.__type_size<{key: String, value: Dyn}>() + dyn_heap_cost() - mem.__type_size<Dyn>())
-            loop entry in entries -> cost += entry.key.count_bytes() + value_heap_cost(entry.value)
+            loop entry in entries { cost += entry.key.count_bytes() + value_heap_cost(entry.value) }
             cost
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) -> 0

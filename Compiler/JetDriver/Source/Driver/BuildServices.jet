@@ -13,7 +13,7 @@ use {
 jet_driver_build_field: fn(data: TComptimeValue, name: String) -> TComptimeValue? Never! {
     if data == .Struct(_, fields) {
         loop field in fields {
-            if field.name == name -> return Val(field.value)
+            if field.name == name { return Val(field.value) }
         }
     }
     None
@@ -50,13 +50,13 @@ jet_driver_build_session_input: fn(data: TComptimeValue) -> BuildSessionValue? N
         .Bool(value) -> return Val(BuildSessionValue.Bool{value: value})
         .Int(value) -> return Val(BuildSessionValue.Int{value: value})
         .Char(value) -> {
-            if value < 0 || value > 1114111 || (value >= 55296 && value <= 57343) -> return None
+            if value < 0 || value > 1114111 || (value >= 55296 && value <= 57343) { return None }
             chars: comptime_char_text(value).chars()
-            if chars.len() == 1 -> return Val(BuildSessionValue.Char{value: chars[0]})
+            if chars.len() == 1 { return Val(BuildSessionValue.Char{value: chars[0]}) }
             return None
         }
         .Enum(_, variant, args) -> {
-            if args.len() == 0 -> return Val(BuildSessionValue.Enum{variant: variant})
+            if args.len() == 0 { return Val(BuildSessionValue.Enum{variant: variant}) }
         }
         .List(values) -> {
             ^output: [BuildSessionValue]{}
@@ -67,7 +67,7 @@ jet_driver_build_session_input: fn(data: TComptimeValue) -> BuildSessionValue? N
         }
         // A [U8] reads back as its bytes (Values.jet); the session takes its
         // elements, as for any other list.
-        .Bytes(bytes) -> return Val(BuildSessionValue.List{values: loop byte in bytes -> BuildSessionValue.Int{value: Int{byte}}})
+        .Bytes(bytes) -> return Val(BuildSessionValue.List{values: [loop byte in bytes { BuildSessionValue.Int{value: Int{byte}} }]})
         .Present(value) -> return jet_driver_build_session_input(value)
         .Struct(name, _) -> {
             if name == "SourceSpan" {
@@ -86,7 +86,7 @@ jet_driver_build_session_input: fn(data: TComptimeValue) -> BuildSessionValue? N
             }
         }
         .Failed(report) -> {
-            if report == .Clean(_) -> return Val(BuildSessionValue.Unit)
+            if report == .Clean(_) { return Val(BuildSessionValue.Unit) }
         }
         .Float(_, _) | .BigInt(_) | .Map(_) | .Function(_) -> {}
     }
@@ -101,7 +101,7 @@ jet_driver_build_session_output: fn(value: BuildSessionValue) -> TComptimeValue 
         .Int(number) -> TComptimeValue.Int{value: number}
         .Char(character) -> jet_eval_char_value(character)
         .Enum(variant) -> TComptimeValue.Enum{type_name: "", variant: variant, args: [TComptimeEnumArg]{}}
-        .List(values) -> TComptimeValue.List{values: loop item in values -> jet_driver_build_session_output(item)}
+        .List(values) -> TComptimeValue.List{values: [loop item in values { jet_driver_build_session_output(item) }]}
         .Handle(name, owner, index) -> TComptimeValue.Struct{
             type_name: name,
             fields: [TComptimeField]{
@@ -142,7 +142,7 @@ jet_driver_build_session_diagnostic: fn(error: BuildSessionDiagnostic) -> Diagno
                 code: Val("E3502"),
                 message: projection.text,
                 typed_identity: Val("BuildError.{projection.variant}"),
-                details: Val(DiagnosticErrorDetails{variant: projection.variant, fields: loop field in projection.fields -> DiagnosticErrorField{name: field.name, value: field.value}, source_span: Val(DiagnosticErrorSpan{start: error.start, end: error.end})}),
+                details: Val(DiagnosticErrorDetails{variant: projection.variant, fields: [loop field in projection.fields { DiagnosticErrorField{name: field.name, value: field.value} }], source_span: Val(DiagnosticErrorSpan{start: error.start, end: error.end})}),
             },
         })
     }
@@ -154,13 +154,13 @@ jet_driver_build_session_diagnostic: fn(error: BuildSessionDiagnostic) -> Diagno
 jet_driver_build_failed_value: fn(error: BuildSessionDiagnostic) -> TComptimeValue? Never! {
     typed: error.error ?? return None
     projection: build_session_error_projection(typed)
-    fields: loop field in projection.fields -> TComptimeValue.Struct{
+    fields: [loop field in projection.fields { TComptimeValue.Struct{
         type_name: "__jet_ErrorField",
         fields: [TComptimeField]{
             {name: "name", value: jet_driver_build_graph_text(field.name)},
             {name: "value", value: jet_driver_build_graph_text(field.value)},
         },
-    }
+    } }]
     span: TComptimeValue.Struct{
         type_name: "__jet_ErrorSpan",
         fields: [TComptimeField]{
@@ -199,19 +199,19 @@ jet_driver_build_failed_value: fn(error: BuildSessionDiagnostic) -> TComptimeVal
 
 jet_driver_build_field_text: fn(data: TComptimeValue, name: String) -> String? Never! {
     value: jet_driver_build_field(data, name) ?? return None
-    if value == .String(text) -> return Val(text)
+    if value == .String(text) { return Val(text) }
     None
 }
 
 jet_driver_build_field_int: fn(data: TComptimeValue, name: String) -> Int? Never! {
     value: jet_driver_build_field(data, name) ?? return None
-    if value == .Int(number) -> return Val(number)
+    if value == .Int(number) { return Val(number) }
     None
 }
 
 jet_driver_build_field_present: fn(data: TComptimeValue, name: String) -> TComptimeValue? Never! {
     value: jet_driver_build_field(data, name) ?? return None
-    if value == .Present(present) -> return Val(present)
+    if value == .Present(present) { return Val(present) }
     None
 }
 
@@ -219,9 +219,9 @@ jet_driver_build_failed_diagnostic: fn(value: TComptimeValue, fallback: Span) ->
     if value == .Failed(.Told(told)) {
         // An error union member keeps its record as the union case's payload.
         ^error: told
-        if told == .Enum(_, _, cases) && cases.len() == 1 -> error = cases[0].value
+        if told == .Enum(_, _, cases) && cases.len() == 1 { error = cases[0].value }
         if error == .Struct(name, _) {
-            if name != "Err" -> return None
+            if name != "Err" { return None }
         } else { return None }
         metadata: jet_driver_build_field(error, "__jet___memo_error_metadata") ?? return None
         identity_value: jet_driver_build_field_present(metadata, "typed_identity") ?? return None
@@ -233,7 +233,7 @@ jet_driver_build_failed_diagnostic: fn(value: TComptimeValue, fallback: Span) ->
         }
         details: jet_driver_build_field_present(metadata, "details") ?? return None
         variant: jet_driver_build_field_text(details, "variant") ?? return None
-        if identity != "BuildError.{variant}" -> return None
+        if identity != "BuildError.{variant}" { return None }
         message: jet_driver_build_field_text(error, "message") ?? return None
         rows_value: jet_driver_build_field(details, "fields") ?? return None
         rows: if rows_value == {
@@ -259,7 +259,7 @@ jet_driver_build_failed_diagnostic: fn(value: TComptimeValue, fallback: Span) ->
         // whichever row the message's report reads.
         ^code: report.code.copy()
         if jet_driver_build_field_present(error, "code") == .Val(carried) {
-            if carried == .String(text) -> code = text
+            if carried == .String(text) { code = text }
         }
         ^diagnostic: diagnostic_from_registry(report.code, Val(span), report.what, report.why, report.fix)
         diagnostic.structured = Val(DiagnosticStructured.BuildError{
@@ -284,11 +284,11 @@ jet_driver_build_graph_text: fn(value: String) -> TComptimeValue Never! {
 }
 
 jet_driver_build_graph_ints: fn(values: [Int]) -> TComptimeValue Never! {
-    TComptimeValue.List{values: loop value in values -> jet_driver_build_graph_int(value)}
+    TComptimeValue.List{values: [loop value in values { jet_driver_build_graph_int(value) }]}
 }
 
 jet_driver_build_graph_texts: fn(values: [String]) -> TComptimeValue Never! {
-    TComptimeValue.List{values: loop value in values -> jet_driver_build_graph_text(value)}
+    TComptimeValue.List{values: [loop value in values { jet_driver_build_graph_text(value) }]}
 }
 
 jet_driver_build_graph_optional_int: fn(value: Int?) -> TComptimeValue Never! {
@@ -398,11 +398,11 @@ jet_driver_build_graph_value: fn(graph: BuildGraph) -> TComptimeValue Never! {
         type_name: "BuildGraph",
         fields: [TComptimeField]{
             {name: "targets", value: TComptimeValue.List{values: targets}},
-            {name: "actions", value: TComptimeValue.List{values: loop row in graph.actions -> jet_driver_build_graph_action(row)}},
+            {name: "actions", value: TComptimeValue.List{values: [loop row in graph.actions { jet_driver_build_graph_action(row) }]}},
             {name: "action_keys", value: TComptimeValue.List{values: keys}},
-            {name: "cache_hits", value: TComptimeValue.List{values: loop row in graph.cache_hits -> jet_driver_build_graph_action(row)}},
-            {name: "files", value: TComptimeValue.List{values: loop row in graph.files -> jet_driver_build_graph_file(row)}},
-            {name: "affected_files", value: TComptimeValue.List{values: loop row in graph.affected_files -> jet_driver_build_graph_file(row)}},
+            {name: "cache_hits", value: TComptimeValue.List{values: [loop row in graph.cache_hits { jet_driver_build_graph_action(row) }]}},
+            {name: "files", value: TComptimeValue.List{values: [loop row in graph.files { jet_driver_build_graph_file(row) }]}},
+            {name: "affected_files", value: TComptimeValue.List{values: [loop row in graph.affected_files { jet_driver_build_graph_file(row) }]}},
             {name: "nodes", value: TComptimeValue.List{values: nodes}},
         },
     }

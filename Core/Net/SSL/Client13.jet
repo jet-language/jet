@@ -36,7 +36,7 @@ use {
 // 4.2.1).
 ssl_tls13_write_supported_versions_ext: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: Int) -> Int ssldefs.SSLError! {
     ^p: buf
-    versions_len: if ssl.handshake.min_tls_version <= ssldefs.SSL_VERSION_TLS1_2 -> 4 else -> 2
+    versions_len: if ssl.handshake.min_tls_version <= ssldefs.SSL_VERSION_TLS1_2 { 4 } else { 2 }
     // extension_type, extension_data_length, versions_length and the
     // versions.
     ssltls.ssl_chk_buf(p, end, 5 + versions_len) !! return Err(err)
@@ -98,7 +98,7 @@ ssl_tls13_parse_alpn_ext: fn(ssl: ^ssldefs.SSLContext, buf: Int, len: Int) sslde
 // (ssl_tls13_reset_key_share): psa_destroy_key of the key it holds.
 ssl_tls13_reset_key_share: fn(ssl: ^ssldefs.SSLContext) ssldefs.SSLError! {
     group_id: ssl.handshake.offered_group_id
-    if group_id == 0 -> return Err(.InternalError)
+    if group_id == 0 { return Err(.InternalError) }
     if ssltls.ssl_tls13_named_group_is_ecdhe(group_id) || ssltls.ssl_tls13_named_group_is_ffdh(group_id) {
         ssl.handshake.ecdh_ctx = None
         ssl.handshake.dhm_ctx = None
@@ -114,7 +114,7 @@ ssl_tls13_get_default_group_id: fn(ssl: ssldefs.SSLContext) -> Int ssldefs.SSLEr
         if ssltls.ssl_get_ecp_group_id_from_tls_id(g) != .Unknown && ssltls.ssl_tls13_named_group_is_ecdhe(g) {
             return Ok(g)
         }
-        if ssltls.ssl_tls13_named_group_is_ffdh(g) -> return Ok(g)
+        if ssltls.ssl_tls13_named_group_is_ffdh(g) { return Ok(g) }
     }
     Err(.FeatureUnavailable)
 }
@@ -144,7 +144,7 @@ ssl_tls13_write_key_share_ext: fn<R: RNG>(ssl: ^ssldefs.SSLContext, buf: Int, en
     ssldefs.ssl_put_u16(^ssl.out_buf, group, group_id)
     ssldefs.ssl_put_u16(^ssl.out_buf, group + 2, key_exchange_len)
     client_shares_len: p - client_shares
-    if client_shares_len == 0 -> return Err(.InternalError)
+    if client_shares_len == 0 { return Err(.InternalError) }
     ssldefs.ssl_put_u16(^ssl.out_buf, buf, ssldefs.TLS_EXT_KEY_SHARE)
     ssldefs.ssl_put_u16(^ssl.out_buf, buf + 2, client_shares_len + 2)
     ssldefs.ssl_put_u16(^ssl.out_buf, buf + 4, client_shares_len)
@@ -162,9 +162,9 @@ ssl_tls13_parse_hrr_key_share_ext: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: I
     selected_group: ssldefs.ssl_get_u16(ssl.in_buf, buf)
     ^found: false
     loop g in ssltls.ssl_get_groups(ssl) {
-        if g != selected_group -> skip
+        if g != selected_group { skip }
         if ssltls.ssl_tls13_named_group_is_ecdhe(g) {
-            if ssltls.ssl_get_ecp_group_id_from_tls_id(g) == .Unknown -> skip
+            if ssltls.ssl_get_ecp_group_id_from_tls_id(g) == .Unknown { skip }
             found = true
             break
         }
@@ -227,7 +227,7 @@ ssl_tls13_write_cookie_ext: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: Int) -> 
 // nothing with none (ssl_tls13_write_psk_key_exchange_modes_ext, RFC 8446
 // 4.2.9).
 ssl_tls13_write_psk_key_exchange_modes_ext: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: Int) -> Int ssldefs.SSLError! {
-    if !ssltls.ssl_conf_tls13_is_some_psk_enabled(ssl) -> return Ok(0)
+    if !ssltls.ssl_conf_tls13_is_some_psk_enabled(ssl) { return Ok(0) }
     // Seven bytes are required, even if the extension may be shorter.
     ssltls.ssl_chk_buf(buf, end, 7) !! return Err(err)
     ssldefs.ssl_put_u16(^ssl.out_buf, buf, ssldefs.TLS_EXT_PSK_KEY_EXCHANGE_MODES)
@@ -265,28 +265,28 @@ ssl_tls13_get_ciphersuite_hash_alg: fn(ciphersuite: Int) -> hashes.Md? Never! {
 // (ssl_tls13_has_configured_ticket).
 ssl_tls13_has_configured_ticket: fn(ssl: ssldefs.SSLContext) -> Bool Never! {
     sn: ssl.session_negotiate
-    if ssl.handshake.resume == 0 || sn < 0 || ssl.spool[sn].ticket == None -> return false
+    if ssl.handshake.resume == 0 || sn < 0 || ssl.spool[sn].ticket == None { return false }
     ssltls.ssl_conf_tls13_is_kex_mode_enabled(ssl, ssltls.ssl_tls13_session_get_ticket_flags(ssl.spool[sn], ssldefs.SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_ALL))
 }
 
 // How many PSKs we offer (ssl_tls13_get_configured_psk_count).
 ssl_tls13_get_configured_psk_count: fn(ssl: ssldefs.SSLContext) -> Int Never! {
     ^configured_psk_count: 0
-    if ssl_tls13_has_configured_ticket(ssl) -> configured_psk_count += 1
-    if ssltls.ssl_conf_has_static_psk(ssl.conf) -> configured_psk_count += 1
+    if ssl_tls13_has_configured_ticket(ssl) { configured_psk_count += 1 }
+    if ssltls.ssl_conf_has_static_psk(ssl.conf) { configured_psk_count += 1 }
     configured_psk_count
 }
 
 // The ticket's PSK and digest (ssl_tls13_ticket_get_psk).
 ssl_tls13_ticket_get_psk: fn(ssl: ssldefs.SSLContext) -> {md: hashes.Md?, psk: [U8]}? Never! {
-    if !ssl_tls13_has_configured_ticket(ssl) -> return None
+    if !ssl_tls13_has_configured_ticket(ssl) { return None }
     sn: ssl.session_negotiate
     Val({md: ssl_tls13_get_ciphersuite_hash_alg(ssl.spool[sn].ciphersuite), psk: ssl.spool[sn].resumption_key})
 }
 
 // The external PSK, always SHA-256's (ssl_tls13_psk_get_psk).
 ssl_tls13_psk_get_psk: fn(ssl: ssldefs.SSLContext) -> {md: hashes.Md?, psk: [U8]}? Never! {
-    if !ssltls.ssl_conf_has_static_psk(ssl.conf) -> return None
+    if !ssltls.ssl_conf_has_static_psk(ssl.conf) { return None }
     psk: ssl.conf.psk ?? return None
     Val({md: Val(hashes.Md.SHA256), psk: psk})
 }
@@ -333,7 +333,7 @@ ssl_tls13_write_binder: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: Int, psk_typ
 ssl_tls13_write_identities_of_pre_shared_key_ext: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: Int) -> {len: Int, binders_len: Int} ssldefs.SSLError! {
     ^p: buf
     ^l_binders_len: 0
-    if ssl_tls13_get_configured_psk_count(ssl) == 0 -> return Ok({len: 0, binders_len: 0})
+    if ssl_tls13_get_configured_psk_count(ssl) == 0 { return Ok({len: 0, binders_len: 0}) }
     // extension_type, extension_data_len and identities_len.
     ssltls.ssl_chk_buf(p, end, 6) !! return Err(err)
     p += 6
@@ -393,7 +393,7 @@ ssl_tls13_selected_psk: fn(ssl: ssldefs.SSLContext, selected_identity: Int) -> {
     if selected_identity == 0 && ssl_tls13_has_configured_ticket(ssl) {
         return ssl_tls13_ticket_get_psk(ssl)
     }
-    if !ssltls.ssl_conf_has_static_psk(ssl.conf) -> return None
+    if !ssltls.ssl_conf_has_static_psk(ssl.conf) { return None }
     ssl_tls13_psk_get_psk(ssl)
 }
 
@@ -564,7 +564,7 @@ ssl_tls13_server_hello_illegal: fn(ssl: ^ssldefs.SSLContext) -> ssldefs.SSLError
 // message may carry. A ServerHello's random is kept.
 ssl_tls13_parse_server_hello: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: Int, is_hrr: Bool) ssldefs.SSLError! {
     ^p: buf
-    hs_msg_type: if is_hrr -> ssldefs.SSL_TLS1_3_HS_HELLO_RETRY_REQUEST else -> ssldefs.SSL_HS_SERVER_HELLO
+    hs_msg_type: if is_hrr { ssldefs.SSL_TLS1_3_HS_HELLO_RETRY_REQUEST } else { ssldefs.SSL_HS_SERVER_HELLO }
     // legacy_version, random, the legacy_session_id_echo length at
     // least, cipher_suite and legacy_compression_method.
     ssltls.ssl_chk_buf_read(^ssl, p, end, ssldefs.SERVER_HELLO_RANDOM_LEN + 6) !! return Err(err)
@@ -609,7 +609,7 @@ ssl_tls13_parse_server_hello: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: Int, i
     ssltls.ssl_chk_buf_read(^ssl, p, end, extensions_len) !! return Err(err)
     extensions_end: p + extensions_len
     ssl.handshake.received_extensions = ssldefs.SSL_EXT_MASK_NONE
-    allowed_extensions_mask: if is_hrr -> ssldefs.SSL_TLS1_3_ALLOWED_EXTS_OF_HRR else -> ssldefs.SSL_TLS1_3_ALLOWED_EXTS_OF_SH
+    allowed_extensions_mask: if is_hrr { ssldefs.SSL_TLS1_3_ALLOWED_EXTS_OF_HRR } else { ssldefs.SSL_TLS1_3_ALLOWED_EXTS_OF_SH }
     loop p < extensions_end {
         ssltls.ssl_chk_buf_read(^ssl, p, extensions_end, 4) !! return Err(err)
         extension_type: ssldefs.ssl_get_u16(ssl.in_buf, p)
@@ -704,7 +704,7 @@ ssl_tls13_process_server_hello: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ss
         return Err(.UnexpectedMessage)
     }
     ssl_tls13_parse_server_hello(^ssl, buf, end, is_hrr) !! return Err(err)
-    if is_hrr -> gen13.ssl_reset_transcript_for_hrr(^ssl) !! return Err(err)
+    if is_hrr { gen13.ssl_reset_transcript_for_hrr(^ssl) !! return Err(err) }
     ssltls.ssl_add_hs_msg_to_checksum(^ssl.handshake, ssldefs.SSL_HS_SERVER_HELLO, ssl.in_buf, buf, body.len)
     if is_hrr {
         ssl_tls13_postprocess_hrr(^ssl) !! return Err(err)
@@ -859,7 +859,7 @@ ssl_tls13_write_client_certificate: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R
     ^non_empty_certificate_msg: false
     if ssl.handshake.client_auth != 0 {
         gen13.ssl_tls13_write_certificate(^ssl, ^rng) !! return Err(err)
-        if ssltls.ssl_own_cert_der(ssl) != None -> non_empty_certificate_msg = true
+        if ssltls.ssl_own_cert_der(ssl) != None { non_empty_certificate_msg = true }
     }
     if non_empty_certificate_msg {
         sslmsg.ssl_handshake_set_state(^ssl, ssldefs.SSL_CLIENT_CERTIFICATE_VERIFY)
@@ -938,12 +938,12 @@ ssl_tls13_parse_new_session_ticket: fn(ssl: ^ssldefs.SSLContext, buf: Int, end: 
 // (ssl_tls13_postprocess_new_session_ticket, RFC 8446 4.6.1).
 ssl_tls13_postprocess_new_session_ticket: fn(ssl: ^ssldefs.SSLContext, ticket_nonce: Int, ticket_nonce_len: Int) -> Bool ssldefs.SSLError! {
     s: ssl.session
-    if ssl.spool[s].ticket_lifetime == 0 -> return Ok(false)
+    if ssl.spool[s].ticket_lifetime == 0 { return Ok(false) }
     ssl.spool[s].ticket_reception_time = ssldefs.ssl_ms_time()
     cs: suites.ssl_ciphersuite_from_id(ssl.spool[s].ciphersuite) ?? return Err(.InternalError)
     md: cs.mac
     hash_length: hashes.md_size(md)
-    if hash_length > ssldefs.SSL_TLS1_3_TICKET_RESUMPTION_KEY_LEN -> return Err(.InternalError)
+    if hash_length > ssldefs.SSL_TLS1_3_TICKET_RESUMPTION_KEY_LEN { return Err(.InternalError) }
     nonce: ssldefs.ssl_bytes_of(ssl.in_buf, ticket_nonce, ticket_nonce_len)
     secret: ssldefs.ssl_bytes_of(ssl.spool[s].app_secrets.resumption_master_secret, 0, hash_length)
     ssl.spool[s].resumption_key = keys13.ssl_tls13_hkdf_expand_label(md, secret, "resumption".bytes(), nonce, hash_length) !! return Err(err)
@@ -977,7 +977,7 @@ ssl_tls13_process_new_session_ticket: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: 
 /// uses this one.
 ssl_tls13_handshake_client_step: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) ssldefs.SSLError! {
     state: ssl.state
-    if state == ssldefs.SSL_SERVER_HELLO -> return ssl_tls13_process_server_hello(^ssl, ^rng)!
+    if state == ssldefs.SSL_SERVER_HELLO { return ssl_tls13_process_server_hello(^ssl, ^rng)! }
     if state == ssldefs.SSL_ENCRYPTED_EXTENSIONS {
         return ssl_tls13_process_encrypted_extensions(^ssl, ^rng)!
     }
@@ -996,7 +996,7 @@ ssl_tls13_handshake_client_step: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) s
         sslmsg.ssl_handshake_set_state(^ssl, ssldefs.SSL_SERVER_FINISHED)
         return
     }
-    if state == ssldefs.SSL_SERVER_FINISHED -> return ssl_tls13_process_server_finished(^ssl, ^rng)!
+    if state == ssldefs.SSL_SERVER_FINISHED { return ssl_tls13_process_server_finished(^ssl, ^rng)! }
     if state == ssldefs.SSL_CLIENT_CERTIFICATE {
         return ssl_tls13_write_client_certificate(^ssl, ^rng)!
     }
@@ -1006,7 +1006,7 @@ ssl_tls13_handshake_client_step: fn<R: RNG>(ssl: ^ssldefs.SSLContext, rng: ^R) s
         sslmsg.ssl_handshake_set_state(^ssl, ssldefs.SSL_CLIENT_FINISHED)
         return
     }
-    if state == ssldefs.SSL_CLIENT_FINISHED -> return ssl_tls13_write_client_finished(^ssl, ^rng)!
+    if state == ssldefs.SSL_CLIENT_FINISHED { return ssl_tls13_write_client_finished(^ssl, ^rng)! }
     if state == ssldefs.SSL_FLUSH_BUFFERS {
         // ssl_tls13_flush_buffers.
         sslmsg.ssl_handshake_set_state(^ssl, ssldefs.SSL_HANDSHAKE_WRAPUP)

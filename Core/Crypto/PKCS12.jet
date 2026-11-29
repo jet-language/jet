@@ -42,8 +42,8 @@ PBEAlg: struct {
 /// oid_pkcs12_pbe_alg table maps it (mbedtls_oid_get_pkcs12_pbe_alg); None
 /// for any other OID.
 pbe_alg: fn(data: [U8], buf: asn1.ASN1Buf) -> PBEAlg? Never! {
-    if oids.is(oids.OID_PKCS12_PBE_SHA1_DES3_EDE_CBC, data, buf) -> return sha1_pbe("DES-EDE3-CBC")
-    if oids.is(oids.OID_PKCS12_PBE_SHA1_DES2_EDE_CBC, data, buf) -> return sha1_pbe("DES-EDE-CBC")
+    if oids.is(oids.OID_PKCS12_PBE_SHA1_DES3_EDE_CBC, data, buf) { return sha1_pbe("DES-EDE3-CBC") }
+    if oids.is(oids.OID_PKCS12_PBE_SHA1_DES2_EDE_CBC, data, buf) { return sha1_pbe("DES-EDE-CBC") }
     None
 }
 
@@ -57,7 +57,7 @@ sha1_pbe: fn(name: String) -> PBEAlg? Never! {
 fill_block: fn(filler: [U8], v: Int) -> [U8] Never! {
     ^out: [U8]{}
     cipher.reserve(^out, v)
-    loop i in 0..<v -> out.push(filler[i %% filler.len()])
+    loop i in 0..<v { out.push(filler[i %% filler.len()]) }
     out
 }
 
@@ -78,27 +78,27 @@ add_block: fn(block: ^[U8], addend: [U8], v: Int) Never! {
 /// salt takes no block in the hash input, as a NULL one does in C.
 pkcs12_derivation: fn(md: hashes.Md, password: [U8], salt: [U8], id: Int, iterations: Int, len: Int) -> [U8] pkcs5.PBEError! {
     // At most 64 bytes of password or salt.
-    if len < 0 || len > 128 || password.len() > 64 || salt.len() > 64 -> return Err(.BadInput)
+    if len < 0 || len > 128 || password.len() > 64 || salt.len() > 64 { return Err(.BadInput) }
     use_password: password.len() != 0
     use_salt: salt.len() != 0
     hlen: hashes.md_size(md)
     ^v: 128
-    if hlen <= 32 -> v = 64
+    if hlen <= 32 { v = 64 }
     diversifier: fill_block([U8]{wrapping(U8{id %% 256})}, v)
     ^salt_block: [U8]{}
-    if use_salt -> salt_block = fill_block(salt, v)
+    if use_salt { salt_block = fill_block(salt, v) }
     ^pwd_block: [U8]{}
-    if use_password -> pwd_block = fill_block(password, v)
+    if use_password { pwd_block = fill_block(password, v) }
     ^rounds: iterations
-    if rounds < 1 -> rounds = 1
+    if rounds < 1 { rounds = 1 }
     ^out: [U8]{}
     cipher.reserve(^out, len)
     loop out.len() < len {
         // A = H^c(D || S || P).
         ^ctx: hashes.hash_start(md)
         hashes.hash_update(^ctx, diversifier)
-        if use_salt -> hashes.hash_update(^ctx, salt_block)
-        if use_password -> hashes.hash_update(^ctx, pwd_block)
+        if use_salt { hashes.hash_update(^ctx, salt_block) }
+        if use_password { hashes.hash_update(^ctx, pwd_block) }
         ^a: hashes.hash_finish(^ctx)
         loop _ in 1..<rounds {
             next: hashes.hash(md, a)
@@ -106,16 +106,16 @@ pkcs12_derivation: fn(md: hashes.Md, password: [U8], salt: [U8], id: Int, iterat
             a = next.move()
         }
         ^use_len: len - out.len()
-        if use_len > hlen -> use_len = hlen
-        loop i in 0..<use_len -> out.push(a[i])
+        if use_len > hlen { use_len = hlen }
+        loop i in 0..<use_len { out.push(a[i]) }
         if out.len() < len {
             // B = A repeated to v bytes, plus one; then I_j += B.
             ^b: fill_block(a, v)
             ^one: cipher.zero_bytes(v)
             one[v - 1] = U8{1}
             add_block(^b, one, v)
-            if use_salt -> add_block(^salt_block, b, v)
-            if use_password -> add_block(^pwd_block, b, v)
+            if use_salt { add_block(^salt_block, b, v) }
+            if use_password { add_block(^pwd_block, b, v) }
             core.crypto.wipe(^b)
         }
         core.crypto.wipe(^a)
@@ -142,7 +142,7 @@ parse_pbe_params: fn(data: [U8], params: asn1.ASN1Buf) -> PBEParams pkcs5.PBEErr
     salt: cipher.bytes_of(data, p, salt_len)
     p += salt_len
     iterations: asn1.get_int(data, ^p, end) !! return Err(.InvalidFormat(Val(err)))
-    if p != end -> return Err(.InvalidFormat(Val(.LengthMismatch)))
+    if p != end { return Err(.InvalidFormat(Val(.LengthMismatch))) }
     Ok(PBEParams{salt: salt, iterations: iterations})
 }
 
@@ -157,12 +157,12 @@ refuse: fn(secret: ^[U8], e: pkcs5.PBEError) -> [U8] pkcs5.PBEError! {
 /// the pkcs-12PbeParams `params` in `data`. Bad padding on decryption is
 /// PasswordMismatch; other cipher failures pass through.
 pkcs12_pbe: fn(data: [U8], params: asn1.ASN1Buf, operation: layer.CipherOperation, info: layer.CipherInfo, md: hashes.Md, password: [U8], input: [U8]) -> [U8] pkcs5.PBEError! {
-    if password.len() > 128 -> return Err(.BadInput)
+    if password.len() > 128 { return Err(.BadInput) }
     pbe: parse_pbe_params(data, params)!
     // The password as a BMPString with its terminating NUL: each byte a
     // big-endian UTF-16 unit.
     ^unipwd: cipher.zero_bytes(2 * password.len() + 2)
-    loop i in 0..<password.len() -> unipwd[2 * i + 1] = password[i]
+    loop i in 0..<password.len() { unipwd[2 * i + 1] = password[i] }
     ^key: pkcs12_derivation(md, unipwd, pbe.salt, PKCS12_DERIVE_KEY, pbe.iterations, info.key_bits /% 8) !! return refuse(^unipwd, err)!
     ^iv: [U8]{}
     if info.iv_size != 0 {
@@ -184,7 +184,7 @@ pkcs12_pbe: fn(data: [U8], params: asn1.ASN1Buf, operation: layer.CipherOperatio
         }
     }
     layer.cipher_set_padding_mode(^ctx, .PKCS7) !! return refuse(^iv, .Cipher(err))!
-    crypted: layer.cipher_crypt(^ctx, iv, input) !! return refuse(^iv, if err == .InvalidPadding -> pkcs5.PBEError.PasswordMismatch else -> pkcs5.PBEError.Cipher(err))!
+    crypted: layer.cipher_crypt(^ctx, iv, input) !! return refuse(^iv, if err == .InvalidPadding { pkcs5.PBEError.PasswordMismatch } else { pkcs5.PBEError.Cipher(err) })!
     core.crypto.wipe(^iv)
     Ok(crypted)
 }

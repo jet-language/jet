@@ -74,7 +74,7 @@ JetCLICallableView: struct {
 
 // `normalize_holds`: canonical rights as a sorted set.
 jet_cli_rights_normalize: fn(rights: [String]) -> [String] Never! {
-    canonical: loop right in rights -> jet_cli_parse_right(right) ?? right.trim()
+    canonical: [loop right in rights { jet_cli_parse_right(right) ?? right.trim() }]
     jet_cli_sorted_set(canonical)
 }
 
@@ -85,7 +85,7 @@ jet_cli_rights_expand: fn(rights: [String]) -> [String] Never! {
         canonical: jet_cli_parse_right(right) ?? right.trim()
         expanded.push(canonical.copy())
         loop leaf in EFFECT_VOCABULARY_LEAVES {
-            if jet_cli_right_covers(canonical, leaf) -> expanded.push(leaf)
+            if jet_cli_right_covers(canonical, leaf) { expanded.push(leaf) }
         }
     }
     jet_cli_sorted_set(expanded)
@@ -93,7 +93,7 @@ jet_cli_rights_expand: fn(rights: [String]) -> [String] Never! {
 
 jet_cli_rights_row: fn(kind: String, allow: [String]?, deny: [String], provenance: JetCLIRightsProvenance) -> JetCLIRightsRow Never! {
     ^normalized: [String]?{None}
-    if allow == .Val(rights) -> normalized = Val(jet_cli_rights_normalize(rights))
+    if allow == .Val(rights) { normalized = Val(jet_cli_rights_normalize(rights)) }
     JetCLIRightsRow{kind: kind, allow: normalized, deny: jet_cli_rights_normalize(deny), provenance: provenance}
 }
 
@@ -102,9 +102,9 @@ jet_cli_rights_invocation: fn(allow: [String], deny: [String], provenance: JetCL
 }
 
 jet_cli_rights_decide: fn(row: JetCLIRightsRow, right: String) -> String Never! {
-    if jet_cli_covers_any(row.deny, right) -> return "denied"
+    if jet_cli_covers_any(row.deny, right) { return "denied" }
     allow: row.allow ?? return "allowed"
-    if jet_cli_covers_any(allow, right) -> return "allowed"
+    if jet_cli_covers_any(allow, right) { return "allowed" }
     "missing"
 }
 
@@ -114,7 +114,7 @@ jet_cli_rights_walk: fn(row: JetCLIRightsRow, effects: [String], call_chain: [St
     ^denials: [JetCLIRightsDenial]{}
     loop right in effects {
         verdict: jet_cli_rights_decide(row, right)
-        if verdict == "allowed" -> skip
+        if verdict == "allowed" { skip }
         ^nearest: JetCLIScopeFrame?{None}
         loop index in 0..<scope_chain.len() {
             frame: scope_chain[scope_chain.len() - 1 - index]
@@ -132,27 +132,27 @@ jet_cli_rights_walk: fn(row: JetCLIRightsRow, effects: [String], call_chain: [St
 jet_cli_rights_verdict: fn(denials: [JetCLIRightsDenial]) -> String Never! {
     ^missing: false
     loop denial in denials {
-        if denial.verdict == "denied" -> return "denied"
-        if denial.verdict == "missing" -> missing = true
+        if denial.verdict == "denied" { return "denied" }
+        if denial.verdict == "missing" { missing = true }
     }
-    if missing -> return "missing"
+    if missing { return "missing" }
     "allowed"
 }
 
 jet_cli_rights_effect_names: fn(effects: [EffectRowEntry]?) -> [String]? Never! {
     entries: effects ?? return None
-    Val(loop entry in entries -> entry.name)
+    Val([loop entry in entries { entry.name }])
 }
 
 jet_cli_rights_func_is_repeatable: fn(function: Func) -> Bool Never! {
     loop marker in function.markers {
-        if !marker.negated && marker.name == MARKER_REPEATABLE -> return true
+        if !marker.negated && marker.name == MARKER_REPEATABLE { return true }
     }
     false
 }
 
 jet_cli_rights_add_func: fn(out: ^[JetCLICallableView], alias: String, namespace: String, source: String, owner: String?, function: Func) {
-    identity: if owner == .Val(name) -> "{namespace}{name}.{function.name}" else -> "{namespace}{function.name}"
+    identity: if owner == .Val(name) { "{namespace}{name}.{function.name}" } else { "{namespace}{function.name}" }
     out.push(JetCLICallableView{key: "{alias}.{identity}", name: function.name, source: source, span: function.span, declared_effects: jet_cli_rights_effect_names(function.declared_effects), is_pure: function.is_pure, is_comptime: function.is_comptime, is_replayable: function.is_replayable, is_repeatable: jet_cli_rights_func_is_repeatable(function), inferred_seed: None})
 }
 
@@ -215,15 +215,15 @@ jet_cli_rights_collect: fn(items: [Item], alias: String, namespace: String, sour
 // `run_rights` `declared_row`.
 jet_cli_rights_declared: fn(view: JetCLICallableView) -> JetCLIRightsRow Never! {
     ^reason: "inferred callable declaration"
-    if view.declared_effects != None -> reason = "declared effect row"
-    if view.is_replayable -> reason = "replayable declaration"
-    if view.is_pure -> reason = "pure declaration"
-    if view.is_comptime -> reason = "comptime declaration"
+    if view.declared_effects != None { reason = "declared effect row" }
+    if view.is_replayable { reason = "replayable declaration" }
+    if view.is_pure { reason = "pure declaration" }
+    if view.is_comptime { reason = "comptime declaration" }
     provenance: JetCLIRightsProvenance{source: view.key, reason: reason}
     if view.is_comptime {
         return jet_cli_rights_row("comptime", Val([String]{"Mem"}), [String]{}, provenance)
     }
-    if view.is_pure -> return jet_cli_rights_row("pure", Val([String]{}), [String]{}, provenance)
+    if view.is_pure { return jet_cli_rights_row("pure", Val([String]{}), [String]{}, provenance) }
     if view.is_replayable {
         return jet_cli_rights_row("replayable", None, [String]{"Time", "Rand", "Net", "IO"}, provenance)
     }
@@ -231,7 +231,7 @@ jet_cli_rights_declared: fn(view: JetCLICallableView) -> JetCLIRightsRow Never! 
         ^allow: [String]{}
         ^deny: [String]{}
         loop name in effects {
-            if name.starts_with("!") -> deny.push(name.slice(1..<name.len())) else {
+            if name.starts_with("!") { deny.push(name.slice(1..<name.len())) } else {
                 allow.push(name.copy())
             }
         }
@@ -250,8 +250,8 @@ jet_cli_rights_authority: fn(result: JetDriverCompileResult) -> JetCLIAuthority 
     policy: result.authority_policy ?? JetDriverAuthorityPolicy{manifest_path: None, inline_package: false, allow: None, deny: None}
     if policy.manifest_path == .Val(manifest) {
         ^granted: [String]{}
-        loop right in AUTHORITY_AMBIENT_BASIC_EFFECTS -> granted.push(right)
-        loop right in jet_cli_policy_effects(policy.allow ?? [String]{}) -> granted.push(right)
+        loop right in AUTHORITY_AMBIENT_BASIC_EFFECTS { granted.push(right) }
+        loop right in jet_cli_policy_effects(policy.allow ?? [String]{}) { granted.push(right) }
         authority.granted = jet_cli_sorted_set(granted)
         authority.denied = jet_cli_policy_effects(policy.deny ?? [String]{})
         authority.authority = "{manifest} authority"
@@ -262,7 +262,7 @@ jet_cli_rights_authority: fn(result: JetDriverCompileResult) -> JetCLIAuthority 
 jet_cli_rights_text: fn(rights: [String]) -> String Never! { rights.join(", ") }
 
 jet_cli_rights_row_text: fn(row: JetCLIRightsRow) -> String Never! {
-    allow: if row.allow == .Val(rights) -> jet_cli_rights_text(rights) else -> "unbounded"
+    allow: if row.allow == .Val(rights) { jet_cli_rights_text(rights) } else { "unbounded" }
     "kind={row.kind} allow=[{allow}] deny=[{jet_cli_rights_text(row.deny)}]"
 }
 
@@ -276,7 +276,7 @@ jet_cli_rights_provenance_value: fn(provenance: JetCLIRightsProvenance) -> JetCL
 }
 
 jet_cli_rights_row_value: fn(row: JetCLIRightsRow) -> JetCLIStatusValue Never! {
-    allow: if row.allow == .Val(rights) -> jet_cli_status_texts(rights) else -> JetCLIStatusValue.Null
+    allow: if row.allow == .Val(rights) { jet_cli_status_texts(rights) } else { JetCLIStatusValue.Null }
     jet_cli_status_object(
         [JetCLIStatusField]{
             jet_cli_status_field("kind", jet_cli_status_text(row.kind)),
@@ -310,10 +310,10 @@ jet_cli_rights_span_value: fn(source: String, start: Int, end: Int) -> JetCLISta
 
 // Is `doc_module` the explicitly named `target` (by display or by real path)?
 jet_cli_rights_selected: fn(doc_module: JetDriverDocModule, target: String) -[FS]> Bool Never! {
-    if doc_module.path == target -> return true
+    if doc_module.path == target { return true }
     selected: cli_files.realpath(target) !! return false
     module_real: cli_files.realpath(doc_module.path) !! ""
-    if module_real == selected -> return true
+    if module_real == selected { return true }
     base: jet_cli_parent(target) ?? return false
     candidate: cli_files.realpath(jet_cli_entry_join(base, doc_module.path)) !! return false
     candidate == selected
@@ -328,7 +328,7 @@ jet_cli_rights_sorted: fn(views: [JetCLICallableView]) -> [JetCLICallableView] N
         loop position > 0 {
             previous: sorted[position - 1]
             before: previous.key > value.key || (previous.key == value.key && (previous.span.start > value.span.start || (previous.span.start == value.span.start && previous.span.end > value.span.end)))
-            if !before -> break
+            if !before { break }
             sorted[position] = previous
             position -= 1
         }
@@ -336,7 +336,7 @@ jet_cli_rights_sorted: fn(views: [JetCLICallableView]) -> [JetCLICallableView] N
     }
     ^unique: [JetCLICallableView]{}
     loop view in sorted {
-        if unique.len() > 0 && unique[unique.len() - 1].key == view.key -> skip
+        if unique.len() > 0 && unique[unique.len() - 1].key == view.key { skip }
         unique.push(view)
     }
     unique
@@ -348,7 +348,7 @@ jet_cli_inspect_rights: fn(result: JetDriverCompileResult, project: Bool, target
     modules: result.doc_modules
     ^views: [JetCLICallableView]{}
     loop doc_module in modules {
-        if !project && !jet_cli_rights_selected(doc_module, target) -> skip
+        if !project && !jet_cli_rights_selected(doc_module, target) { skip }
         jet_cli_rights_collect(doc_module.items, semindex_module_alias(doc_module), "", doc_module.path, ^views)
     }
     callables: jet_cli_rights_sorted(views)
@@ -356,13 +356,13 @@ jet_cli_inspect_rights: fn(result: JetDriverCompileResult, project: Bool, target
     witnesses: semindex_witnesses(summaries, modules)
     application: jet_cli_rights_authority(result)
     scope_chain: [JetCLIScopeFrame]{JetCLIScopeFrame{scope: "package", name: application.authority, grants: jet_cli_rights_normalize(application.granted), provenance: JetCLIRightsProvenance{source: application.authority, reason: "selected application authority"}}}
-    scope_name: if project -> "project" else -> "explicit-file"
+    scope_name: if project { "project" } else { "explicit-file" }
     ^text: "Rights\nScope: {scope_name}\nTarget: {target}\nEvidence: checked_static\nRuntime observation: not_run\nProvenance scope: checked_semantic_index\n"
     text = "{text}Authority: {application.authority}\nGranted: {jet_cli_rights_text(application.granted)}\nDenied: {jet_cli_rights_text(application.denied)}\nAuthority facts:\n"
     ^facts: [JetCLIStatusValue]{}
     loop declaration in EFFECT_VOCABULARY_ROWS {
         access_name: effect_access_name(declaration.access)
-        marker: if declaration.irreversible -> " ({access_name}, irreversible)" else -> " ({access_name})"
+        marker: if declaration.irreversible { " ({access_name}, irreversible)" } else { " ({access_name})" }
         text = "{text}  {declaration.name}{marker}\n"
         facts.push(jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("name", jet_cli_status_text(declaration.name)), jet_cli_status_field("access", jet_cli_status_text(access_name)), jet_cli_status_field("irreversible", jet_cli_status_bool(declaration.irreversible))}))
     }
@@ -379,10 +379,10 @@ jet_cli_inspect_rights: fn(result: JetDriverCompileResult, project: Bool, target
             direct = found.direct
             callees = found.edges
             maximal = found.maximal
-            if inferred_effects.len() == 0 -> inferred_effects = found.direct
+            if inferred_effects.len() == 0 { inferred_effects = found.direct }
         }
         if inferred_effects.len() == 0 {
-            if view.inferred_seed == .Val(seed) -> inferred_effects = [String]{seed}
+            if view.inferred_seed == .Val(seed) { inferred_effects = [String]{seed} }
         }
         inferred_effects = jet_cli_sorted_set(inferred_effects)
         inferred: jet_cli_rights_invocation(inferred_effects, [String]{}, JetCLIRightsProvenance{source: view.key, reason: "sema inferred effect facts"})
@@ -392,7 +392,7 @@ jet_cli_inspect_rights: fn(result: JetDriverCompileResult, project: Bool, target
         if summary == .Val(found) {
             loop effect_name in found.solved {
                 witness: semindex_witness(witnesses, summaries, view.key, effect_name) ?? skip
-                if witness.path.len() > 0 -> call_chain = witness.path
+                if witness.path.len() > 0 { call_chain = witness.path }
                 break
             }
         }
@@ -400,10 +400,10 @@ jet_cli_inspect_rights: fn(result: JetDriverCompileResult, project: Bool, target
         verdict: jet_cli_rights_verdict(denials)
         text = "{text}Callable: {view.key} @ {view.source}:{view.span.start}-{view.span.end}\n  Declared row: {jet_cli_rights_row_text(declared)}\n  Inferred row: {jet_cli_rights_row_text(inferred)}\n"
         text = "{text}  Inferred effects: {jet_cli_rights_text(inferred_effects)}\n  Verdict: {verdict}\n"
-        if denials.len() == 0 -> text = "{text}  Denials: none\n"
+        if denials.len() == 0 { text = "{text}  Denials: none\n" }
         ^denial_values: [JetCLIStatusValue]{}
         loop denial in denials {
-            via: if denial.call_chain.len() == 0 -> "none" else -> denial.call_chain.join(" -> ")
+            via: if denial.call_chain.len() == 0 { "none" } else { denial.call_chain.join(" -> ") }
             text = "{text}  Denial: {denial.right} ({denial.verdict}) via {via}\n"
             ^spans: [JetCLIStatusValue]{}
             if summary == .Val(found) {
@@ -415,12 +415,12 @@ jet_cli_inspect_rights: fn(result: JetDriverCompileResult, project: Bool, target
                     }
                 }
             }
-            nearest: if denial.nearest == .Val(frame) -> jet_cli_rights_frame_value(frame) else -> JetCLIStatusValue.Null
+            nearest: if denial.nearest == .Val(frame) { jet_cli_rights_frame_value(frame) } else { JetCLIStatusValue.Null }
             chain: jet_cli_status_object(
                 [JetCLIStatusField]{
                     jet_cli_status_field("right", jet_cli_status_text(denial.right)),
                     jet_cli_status_field("call_chain", jet_cli_status_texts(denial.call_chain)),
-                    jet_cli_status_field("scope_chain", jet_cli_status_array(loop frame in denial.scope_chain -> jet_cli_rights_frame_value(frame))),
+                    jet_cli_status_field("scope_chain", jet_cli_status_array([loop frame in denial.scope_chain { jet_cli_rights_frame_value(frame) }])),
                     jet_cli_status_field("nearest_granting_scope", nearest),
                 },
             )
@@ -436,10 +436,10 @@ jet_cli_inspect_rights: fn(result: JetDriverCompileResult, project: Bool, target
             )
         }
         ^effective_effects: [String]{}
-        loop effect_name in inferred_effects -> effective_effects.push(effect_name)
+        loop effect_name in inferred_effects { effective_effects.push(effect_name) }
         if view.declared_effects == .Val(declared_list) {
             loop effect_name in declared_list {
-                if !effect_name.starts_with("!") -> effective_effects.push(effect_name)
+                if !effect_name.starts_with("!") { effective_effects.push(effect_name) }
             }
         }
         effective_effects = jet_cli_sorted_set(effective_effects)
@@ -499,31 +499,31 @@ jet_cli_inspect_rights: fn(result: JetDriverCompileResult, project: Bool, target
 
 jet_cli_rights_effect_access: fn(effect_name: String) -> EffectAccess Never! {
     base: effect_scope_split(effect_name).base
-    root: if base.index(".") == .Val(dot) -> base.slice(0..<dot) else -> base
+    root: if base.index(".") == .Val(dot) { base.slice(0..<dot) } else { base }
     ^family: EffectAccess.Reads
     loop row in EFFECT_VOCABULARY_ROWS {
-        if row.name == base -> return row.access
-        if row.name == root -> family = row.access
+        if row.name == base { return row.access }
+        if row.name == root { family = row.access }
     }
     family
 }
 
 jet_cli_rights_effect_irreversible: fn(effect_name: String) -> Bool Never! {
     base: effect_scope_split(effect_name).base
-    root: if base.index(".") == .Val(dot) -> base.slice(0..<dot) else -> base
+    root: if base.index(".") == .Val(dot) { base.slice(0..<dot) } else { base }
     ^family: false
     loop row in EFFECT_VOCABULARY_ROWS {
-        if row.name == base -> return row.irreversible
-        if row.name == root -> family = row.irreversible
+        if row.name == base { return row.irreversible }
+        if row.name == root { family = row.irreversible }
     }
     family
 }
 
 jet_cli_rights_row_access: fn(effects: [String], maximal: Bool) -> EffectAccess Never! {
-    if maximal -> return EffectAccess.Replaces
+    if maximal { return EffectAccess.Replaces }
     ^highest: EffectAccess.Reads
     loop effect_name in effects {
-        if effect_name.starts_with("!") -> skip
+        if effect_name.starts_with("!") { skip }
         highest = effect_access_max(highest, jet_cli_rights_effect_access(effect_name))
     }
     highest
@@ -531,10 +531,10 @@ jet_cli_rights_row_access: fn(effects: [String], maximal: Bool) -> EffectAccess 
 
 jet_cli_rights_row_open_world: fn(effects: [String]) -> Bool Never! {
     loop effect_name in effects {
-        if effect_name.starts_with("!") -> skip
+        if effect_name.starts_with("!") { skip }
         base: effect_scope_split(effect_name).base
-        root: if base.index(".") == .Val(dot) -> base.slice(0..<dot) else -> base
-        if root == "Net" || root == "Browser" || root == "Exec" || root == "FFI" -> return true
+        root: if base.index(".") == .Val(dot) { base.slice(0..<dot) } else { base }
+        if root == "Net" || root == "Browser" || root == "Exec" || root == "FFI" { return true }
     }
     false
 }
@@ -560,42 +560,42 @@ jet_cli_run_preview: fn(result: JetDriverCompileResult, target: String, json: Bo
     modules: result.doc_modules
     ^views: [JetCLICallableView]{}
     loop doc_module in modules {
-        if !jet_cli_rights_selected(doc_module, target) -> skip
+        if !jet_cli_rights_selected(doc_module, target) { skip }
         jet_cli_rights_collect(doc_module.items, semindex_module_alias(doc_module), "", doc_module.path, ^views)
     }
     callables: jet_cli_rights_sorted(views)
     summaries: semindex_summaries(modules)
     ^selected: [JetCLICallableView]{}
     loop view in callables {
-        if view.name == "run" || view.name == "main" -> selected.push(view)
+        if view.name == "run" || view.name == "main" { selected.push(view) }
     }
-    if selected.len() == 0 -> selected = callables
+    if selected.len() == 0 { selected = callables }
     ^reached: [String]{}
     ^entry_maximal: false
     ^entry_repeatable: selected.len() > 0
     loop view in selected {
-        if !view.is_repeatable -> entry_repeatable = false
+        if !view.is_repeatable { entry_repeatable = false }
         ^effects: [String]{}
         if semindex_summary(summaries, view.key) == .Val(found) {
-            effects = if found.solved.len() > 0 -> found.solved else -> found.direct
-            if found.maximal -> entry_maximal = true
+            effects = if found.solved.len() > 0 { found.solved } else { found.direct }
+            if found.maximal { entry_maximal = true }
         }
         if view.declared_effects == .Val(declared) {
             loop entry in declared {
-                if !entry.starts_with("!") -> effects.push(entry)
+                if !entry.starts_with("!") { effects.push(entry) }
             }
         }
         if effects.len() == 0 {
-            if view.inferred_seed == .Val(seed) -> effects = [String]{seed}
+            if view.inferred_seed == .Val(seed) { effects = [String]{seed} }
         }
-        loop effect_name in effects -> reached.push(effect_name)
+        loop effect_name in effects { reached.push(effect_name) }
     }
     reached = jet_cli_sorted_set(reached)
     ^reads: [String]{}
     ^adds: [String]{}
     ^replaces: [String]{}
     loop effect_name in reached {
-        if effect_name.starts_with("!") -> skip
+        if effect_name.starts_with("!") { skip }
         kind: jet_cli_rights_effect_access(effect_name)
         if kind == {
             .Reads -> reads.push(effect_name)
@@ -632,7 +632,7 @@ jet_cli_run_preview: fn(result: JetDriverCompileResult, target: String, json: Bo
     } else {
         text = "{text}Adds:\n"
         loop effect_name in adds {
-            note: if jet_cli_rights_effect_irreversible(effect_name) -> " (irreversible)" else -> ""
+            note: if jet_cli_rights_effect_irreversible(effect_name) { " (irreversible)" } else { "" }
             text = "{text}  + {effect_name}{note}\n"
         }
     }
@@ -641,8 +641,8 @@ jet_cli_run_preview: fn(result: JetDriverCompileResult, target: String, json: Bo
     } else {
         text = "{text}Replaces (destructive):\n"
         loop effect_name in replaces {
-            note: if jet_cli_rights_effect_irreversible(effect_name) -> " (irreversible)" else -> ""
-            badge: if color -> "\u{1b}[1;31m[REPLACES]\u{1b}[0m" else -> "[REPLACES]"
+            note: if jet_cli_rights_effect_irreversible(effect_name) { " (irreversible)" } else { "" }
+            badge: if color { "\u{1b}[1;31m[REPLACES]\u{1b}[0m" } else { "[REPLACES]" }
             text = "{text}  ! {badge} {effect_name}{note}\n"
         }
     }

@@ -33,7 +33,7 @@ use {
 
 run: fn() {
     args: process.args()
-    if args.len() == 0 -> usage()
+    if args.len() == 0 { usage() }
     rest: args[1..<args.len()]
     code: if args[0] == {
         "jet" -> jet_lane(rest)
@@ -58,7 +58,7 @@ usage: fn() -[Exec, IO]> Never {
 root: fn(name: String, fallback: String) -[Env, FS]> String Never! {
     vars: sys.env_file("{sys.config_dir() ?? ""}/jet/env") !! sys.environment()
     value: vars.get(name) ?? ""
-    if value != "" -> value.copy() else -> fallback.copy()
+    if value != "" { value.copy() } else { fallback.copy() }
 }
 
 state_root: fn() -[Env, FS]> String Never! { roots.value("JET_STATE_ROOT") }
@@ -102,9 +102,9 @@ run_in_lane: fn(lane: Lane, argv: [String]) -[Env, Exec, FS, IO, Time, Time.Wait
 // the user manager's runtime directory present?
 user_scopes: fn() -[Env, FS]> Bool Never! {
     runtime: process.env_nonempty("XDG_RUNTIME_DIR") ?? ""
-    if runtime == "" || !files.exists("{runtime}/systemd") -> return false
+    if runtime == "" || !files.exists("{runtime}/systemd") { return false }
     loop dir in (process.env_nonempty("PATH") ?? "").split(":") {
-        if dir != "" && files.exists("{dir}/systemd-run") -> return true
+        if dir != "" && files.exists("{dir}/systemd-run") { return true }
     }
     false
 }
@@ -128,13 +128,13 @@ run_job: fn(lane: Lane, argv: [String], _slot: FileLock) -[Env, Exec, FS, Time, 
         unit: "jw-{lane.name}-{sys.pid()}-{time.unix_ns()}"
         scoped.extend([String]{"systemd-run", "--user", "--slice=jetwork.slice", "--scope", "-q", "--expand-environment=no", "--unit={unit}", "-p", "MemoryMax={lane.memory}", "-p", "MemorySwapMax=0"})
     }
-    loop arg in argv -> scoped.push(arg.copy())
+    loop arg in argv { scoped.push(arg.copy()) }
     ^spec: process.cmd(scoped).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit)
     if !scopes {
-        if cap_bytes(lane.memory) == .Val(bytes) -> spec = spec.memory_limit(bytes)
+        if cap_bytes(lane.memory) == .Val(bytes) { spec = spec.memory_limit(bytes) }
     }
-    if lane.timeout_s == .Val(seconds) -> spec = spec.timeout(time.duration_seconds(seconds))
-    loop pair in lane.env -> spec = spec.env(pair.name, pair.value)
+    if lane.timeout_s == .Val(seconds) { spec = spec.timeout(time.duration_seconds(seconds)) }
+    loop pair in lane.env { spec = spec.env(pair.name, pair.value) }
     results: process.run_all([ProcessSpec]{spec}, 1) !! return refuse("{lane.name}: {argv[0]} could not start: {err}", 127)
     if results[0] == {
         .Ok(receipt) -> job_code(receipt)
@@ -146,8 +146,8 @@ run_job: fn(lane: Lane, argv: [String], _slot: FileLock) -[Env, Exec, FS, Time, 
 }
 
 job_code: fn(receipt: ProcessReceipt) -> Int Never! {
-    if receipt.timed_out -> return 124
-    if receipt.signal == .Val(number) -> return 128 + number
+    if receipt.timed_out { return 124 }
+    if receipt.signal == .Val(number) { return 128 + number }
     receipt.code
 }
 
@@ -157,11 +157,11 @@ lane_error: fn(lane: Lane, message: String) -[IO]> Int Never! {
 }
 
 digits_value: fn(text: String) -> Int? Never! {
-    if text == "" -> return None
+    if text == "" { return None }
     ^value: 0
     loop byte in text.bytes() {
         code: Int{byte}
-        if code < 48 || code > 57 -> return None
+        if code < 48 || code > 57 { return None }
         value = value * 10 + code - 48
     }
     Val(value)
@@ -183,14 +183,14 @@ jet_lane: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
     timeout: digits_value(process.env_nonempty("SAFE_JET_TIMEOUT") ?? "300") ?? return refuse("jet lane: SAFE_JET_TIMEOUT must be whole seconds", 64)
     slots: [String]{"{state}/jet-slots/1", "{state}/jet-slots/2", "{state}/jet-slots/3"}
     ^argv: [String]{jet}
-    loop arg in args -> argv.push(arg.copy())
+    loop arg in args { argv.push(arg.copy()) }
     run_in_lane(Lane{name: "safe-jet", slots: slots, wait_ms: 500, memory: memory, timeout_s: Val(timeout), env: [{name: String, value: String}]{{name: "TMPDIR", value: scratch_root()}}}, argv)
 }
 
 small_lane: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
-    if args.len() == 0 -> usage()
+    if args.len() == 0 { usage() }
     mem: process.env_nonempty("LANES_MEM") ?? "3G"
-    gb: if mem.ends_with("G") -> digits_value(mem[0..<mem.len() - 1]) ?? 0 else -> 0
+    gb: if mem.ends_with("G") { digits_value(mem[0..<mem.len() - 1]) ?? 0 } else { 0 }
     if gb < 1 || gb > 8 {
         term.eprint("laneS: LANES_MEM must be 1G..8G (got {mem})")
         return 2
@@ -201,7 +201,7 @@ small_lane: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never!
 }
 
 heavy_lane: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
-    if args.len() < 2 -> usage()
+    if args.len() < 2 { usage() }
     gb: digits_value(args[0]) ?? return refuse("laneB: GB must be a whole number (got {args[0]})", 2)
     if gb > 12 {
         term.eprint("laneB: cap is 12 GB")
@@ -228,11 +228,11 @@ eligible: fn(comm: String, cmdline: String) -> Bool Never! {
     if comm == "jetc0" || comm == "jetc1" || comm == "rustc" || comm == "cargo" || comm == "jet" {
         return true
     }
-    if comm == "ld" || comm == "cc" || comm == "lld" || comm == "perf" -> return true
+    if comm == "ld" || comm == "cc" || comm == "lld" || comm == "perf" { return true }
     if comm.starts_with("jet-") && comm.len() > 4 && lower_alnum_dash(comm[4..<comm.len()]) {
         return true
     }
-    if comm.starts_with("python") && digits_dots(comm[6..<comm.len()]) -> return true
+    if comm.starts_with("python") && digits_dots(comm[6..<comm.len()]) { return true }
     deps_jet_hash(cmdline)
 }
 
@@ -249,7 +249,7 @@ lower_alnum_dash: fn(text: String) -> Bool Never! {
 digits_dots: fn(text: String) -> Bool Never! {
     loop byte in text.bytes() {
         code: Int{byte}
-        if !((code >= 48 && code <= 57) || code == 46) -> return false
+        if !((code >= 48 && code <= 57) || code == 46) { return false }
     }
     true
 }
@@ -260,7 +260,7 @@ deps_jet_hash: fn(cmdline: String) -> Bool Never! {
     loop parts.sep != "" {
         if parts.tail.len() > 0 {
             code: Int{parts.tail.bytes()[0]}
-            if (code >= 48 && code <= 57) || (code >= 97 && code <= 102) -> return true
+            if (code >= 48 && code <= 57) || (code >= 97 && code <= 102) { return true }
         }
         parts = parts.tail.partition(marker)
     }
@@ -286,7 +286,7 @@ meminfo_available_kb: fn() -[FS]> Int? Never! {
 cmdline_text: fn(raw: [U8]) -> String Never! {
     ^bytes: raw
     loop index in 0..<bytes.len() {
-        if bytes[index] == (U8{0}) -> bytes[index] = U8{32}
+        if bytes[index] == (U8{0}) { bytes[index] = U8{32} }
     }
     String.from_bytes_lossy(bytes)
 }
@@ -299,12 +299,12 @@ largest_victim: fn() -[FS]> Victim? Never! {
         pid: digits_value(entry.name) ?? skip
         comm: (files.read("/proc/{pid}/comm") !! skip).trim()
         cmdline: cmdline_text(files.read_bytes("/proc/{pid}/cmdline") !! [U8]{})
-        if !eligible(comm, cmdline) -> skip
+        if !eligible(comm, cmdline) { skip }
         rss: proc_field_kb(files.read("/proc/{pid}/status") !! skip, "VmRSS:") ?? 0
-        if best.len() > 0 && best[0].rss_kb >= rss -> skip
+        if best.len() > 0 && best[0].rss_kb >= rss { skip }
         best = [Victim]{Victim{pid: pid, rss_kb: rss, comm: comm}}
     }
-    if best.len() == 0 -> None else -> Val(best[0].copy())
+    if best.len() == 0 { None } else { Val(best[0].copy()) }
 }
 
 stamp: fn() -[Time]> String Never! {

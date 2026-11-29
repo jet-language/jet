@@ -36,8 +36,8 @@ jet_cli_compiler_key_value: fn(key: TComptimeKey) -> TComptimeValue Never! {
         .String(text) -> TComptimeValue.String{value: text}
         .Bool(flag) -> TComptimeValue.Bool{value: flag}
         .Char(code) -> TComptimeValue.Char{value: code}
-        .Tuple(fields) -> TComptimeValue.Struct{type_name: "tuple", fields: loop field in fields -> TComptimeField{name: field.name, value: jet_cli_compiler_key_value(field.key)}}
-        .Struct(name, fields) -> TComptimeValue.Struct{type_name: name, fields: loop field in fields -> TComptimeField{name: field.name, value: jet_cli_compiler_key_value(field.key)}}
+        .Tuple(fields) -> TComptimeValue.Struct{type_name: "tuple", fields: [loop field in fields { TComptimeField{name: field.name, value: jet_cli_compiler_key_value(field.key)} }]}
+        .Struct(name, fields) -> TComptimeValue.Struct{type_name: name, fields: [loop field in fields { TComptimeField{name: field.name, value: jet_cli_compiler_key_value(field.key)} }]}
         .Enum(name, variant) -> TComptimeValue.Enum{type_name: name, variant: variant, args: []}
     }
 }
@@ -60,9 +60,9 @@ jet_cli_compiler_checked_value: fn(value: TComptimeValue) -> JetCLIStatusValue N
         .Bool(flag) -> jet_cli_status_bool(flag)
         .Char(code) -> jet_cli_status_text(comptime_char_text(code))
         .String(text) | .BigInt(text) | .Function(text) -> jet_cli_status_text(text)
-        .Bytes(bytes) -> jet_cli_status_array(loop byte in bytes -> jet_cli_status_int(Int{byte}))
-        .List(values) -> jet_cli_status_array(loop entry in values -> jet_cli_compiler_checked_value(entry))
-        .Map(entries) -> jet_cli_status_object(loop entry in entries -> jet_cli_status_field(jet_cli_compiler_key_text(entry.key), jet_cli_compiler_checked_value(entry.value)))
+        .Bytes(bytes) -> jet_cli_status_array([loop byte in bytes { jet_cli_status_int(Int{byte}) }])
+        .List(values) -> jet_cli_status_array([loop entry in values { jet_cli_compiler_checked_value(entry) }])
+        .Map(entries) -> jet_cli_status_object([loop entry in entries { jet_cli_status_field(jet_cli_compiler_key_text(entry.key), jet_cli_compiler_checked_value(entry.value)) }])
         .Struct(_, fields) -> {
             ^entries: [JetCLIStatusField]{}
             loop field in fields {
@@ -73,12 +73,12 @@ jet_cli_compiler_checked_value: fn(value: TComptimeValue) -> JetCLIStatusValue N
             jet_cli_status_object(entries)
         }
         .Enum(_, variant, args) -> {
-            if args.len() == 0 -> return jet_cli_status_text(variant)
+            if args.len() == 0 { return jet_cli_status_text(variant) }
             ^named: true
             loop arg in args {
-                if arg.name == .None -> named = false
+                if arg.name == .None { named = false }
             }
-            body: if named -> jet_cli_status_object(loop arg in args -> jet_cli_status_field(arg.name ?? "", jet_cli_compiler_checked_value(arg.value))) else -> jet_cli_status_array(loop arg in args -> jet_cli_compiler_checked_value(arg.value))
+            body: if named { jet_cli_status_object([loop arg in args { jet_cli_status_field(arg.name ?? "", jet_cli_compiler_checked_value(arg.value)) }]) } else { jet_cli_status_array([loop arg in args { jet_cli_compiler_checked_value(arg.value) }]) }
             jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field(variant, body)})
         }
         .Present(inner) -> jet_cli_compiler_checked_value(inner)
@@ -92,14 +92,14 @@ jet_cli_compiler_checked_value: fn(value: TComptimeValue) -> JetCLIStatusValue N
 
 jet_cli_snapshot_entry_source: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> String? Never! {
     loop root in snapshot.roots {
-        if root.identity != snapshot.entry_root_identity -> skip
+        if root.identity != snapshot.entry_root_identity { skip }
         loop file in root.files {
-            if file.path == snapshot.entry_path -> return Val(file.source)
+            if file.path == snapshot.entry_path { return Val(file.source) }
         }
     }
     loop root in snapshot.roots {
         loop file in root.files {
-            if file.path == snapshot.entry_path -> return Val(file.source)
+            if file.path == snapshot.entry_path { return Val(file.source) }
         }
     }
     None
@@ -124,7 +124,7 @@ jet_cli_inspect_compiler_check: fn(file: String, fallback_source: String) -> Jet
     // The check takes the snapshot; its records, a failed check's too, name
     // the file it was read from.
     result: jet_driver_compiler_check(JetDriverCompilerCheckInput{parsed: parsed, request: jet_cli_driver_request(snapshot, core_sources, None, JetDriverCompileMode.Doc), retain_projection: false, entry_path: Val(file)}) !! return jet_cli_ice("the compiler check query failed before returning its diagnostics")
-    if result.internal_problem == .Val(problem) -> return jet_cli_ice(problem)
+    if result.internal_problem == .Val(problem) { return jet_cli_ice(problem) }
     ^value: JetCLIStatusValue.Null
     if result.product == {
         .CheckedCompilerValue(checked) -> { value = jet_cli_compiler_checked_value(checked.value) }

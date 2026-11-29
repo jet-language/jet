@@ -71,12 +71,12 @@ fake_put: fn(out: ^[U8], value: Int) {
 
 fake_words: fn(values: [Int]) -> [U8] {
     ^out: [U8]{}
-    loop value in values -> fake_put(^out, value)
+    loop value in values { fake_put(^out, value) }
     out
 }
 
 fake_u32: fn(bytes: [U8], at: Int) -> Int {
-    if at + 4 > bytes.len() -> return 0
+    if at + 4 > bytes.len() { return 0 }
     Int{bytes[at]} + (Int{bytes[at + 1]} << 8) + (Int{bytes[at + 2]} << 16) + (Int{bytes[at + 3]} << 24)
 }
 
@@ -84,22 +84,22 @@ fake_text: fn(text: String) -> [U8] {
     ^out: [U8]{}
     bytes: text.bytes()
     fake_put(^out, bytes.len() + 1)
-    loop b in bytes -> out.push(b)
+    loop b in bytes { out.push(b) }
     out.push(U8{0})
-    loop out.len() %% 4 != 0 -> out.push(U8{0})
+    loop out.len() %% 4 != 0 { out.push(U8{0}) }
     out
 }
 
 fake_string: fn(bytes: [U8], at: Int) -> String {
     length: fake_u32(bytes, at)
-    if length <= 1 || at + 4 + length > bytes.len() -> return ""
+    if length <= 1 || at + 4 + length > bytes.len() { return "" }
     String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) !! ""
 }
 
 fake_event: fn(f: ^Fake, object: Int, opcode: Int, args: [U8]) {
     fake_put(^f.out, object)
     fake_put(^f.out, ((args.len() + 8) << 16) + opcode)
-    loop b in args -> f.out.push(b)
+    loop b in args { f.out.push(b) }
 }
 
 fake_flush: fn(f: ^Fake) -[Net, Time]> {
@@ -109,20 +109,20 @@ fake_flush: fn(f: ^Fake) -[Net, Time]> {
     out: f.out.copy()
     f.out = [U8]{}
     net.unix_send(^f.stream, out, [sys.Fd]{}) !! {
-        if !f.closed -> f.failures.push("send failed: {err}")
+        if !f.closed { f.failures.push("send failed: {err}") }
         return
     }
 }
 
 fake_fail: fn(f: ^Fake, message: String) {
-    if f.failures.len() < 8 -> f.failures.push("phase {f.phase}: {message}")
+    if f.failures.len() < 8 { f.failures.push("phase {f.phase}: {message}") }
 }
 
 // zwp_text_input_v3.preedit_string(text, cursor_begin, cursor_end); an
 // empty text goes as the null string.
 fake_preedit: fn(f: ^Fake, text: String, begin: Int, end: Int) {
-    ^args: if text == "" -> fake_words([Int]{0}) else -> fake_text(text)
-    loop b in fake_words([Int]{begin, end}) -> args.push(b)
+    ^args: if text == "" { fake_words([Int]{0}) } else { fake_text(text) }
+    loop b in fake_words([Int]{begin, end}) { args.push(b) }
     text_input: f.text_input
     fake_event(^f, text_input, 2, args)
 }
@@ -139,11 +139,11 @@ fake_commit: fn(f: ^Fake) -[Env, Net, Time]> {
         previous: f.current
         f.current = f.attached
         f.attached = 0
-        if previous != 0 && previous != f.current -> fake_event(^f, previous, 0, [U8]{})
+        if previous != 0 && previous != f.current { fake_event(^f, previous, 0, [U8]{}) }
     }
     callbacks: f.callbacks.copy()
     f.callbacks = [Int]{}
-    loop id in callbacks -> fake_event(^f, id, 0, fake_words([Int]{f.commits}))
+    loop id in callbacks { fake_event(^f, id, 0, fake_words([Int]{f.commits})) }
     if f.current == 0 || f.commits < f.due_commit {
         return
     }
@@ -185,9 +185,9 @@ fake_commit: fn(f: ^Fake) -[Env, Net, Time]> {
 // set_content_type 5, set_cursor_rectangle 6 and commit 7, which
 // applies them.
 fake_text_input: fn(f: ^Fake, opcode: Int, body: [U8]) {
-    if opcode == 1 -> f.enabled = true
-    if opcode == 2 -> f.enabled = false
-    if opcode == 5 -> f.content = "{fake_u32(body, 0)} {fake_u32(body, 4)}"
+    if opcode == 1 { f.enabled = true }
+    if opcode == 2 { f.enabled = false }
+    if opcode == 5 { f.content = "{fake_u32(body, 0)} {fake_u32(body, 4)}" }
     if opcode == 6 {
         f.caret = "{fake_u32(body, 0)},{fake_u32(body, 4)} {fake_u32(body, 8)}x{fake_u32(body, 12)}"
     }
@@ -196,7 +196,7 @@ fake_text_input: fn(f: ^Fake, opcode: Int, body: [U8]) {
     }
     f.text_commits += 1
     if f.phase == 1 {
-        if !f.enabled -> fake_fail(^f, "commit without enable")
+        if !f.enabled { fake_fail(^f, "commit without enable") }
         f.records.push("enabled with content type {f.content} and caret {f.caret}")
         fake_preedit(^f, "にほ", 6, 6)
         fake_done(^f)
@@ -205,7 +205,7 @@ fake_text_input: fn(f: ^Fake, opcode: Int, body: [U8]) {
         return
     }
     if f.phase == 4 {
-        if f.enabled -> fake_fail(^f, "the text field was left without disable")
+        if f.enabled { fake_fail(^f, "the text field was left without disable") }
         f.records.push("disabled after {f.text_commits} commits")
         f.phase = 5
         f.due_commit = f.commits + 2
@@ -220,8 +220,8 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Tim
         registry: f.registry
         loop (index, interface) in GLOBALS {
             ^args: fake_words([Int]{index + 1})
-            loop b in fake_text(interface) -> args.push(b)
-            version: if interface == "wl_compositor" -> 6 else if interface == "wl_seat" -> 5 else if interface == "xdg_wm_base" -> 2 else -> 1
+            loop b in fake_text(interface) { args.push(b) }
+            version: if interface == "wl_compositor" { 6 } else if interface == "wl_seat" { 5 } else if interface == "xdg_wm_base" { 2 } else { 1 }
             fake_put(args, version)
             fake_event(f, registry, 0, args)
         }
@@ -239,18 +239,18 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Tim
         if name < 1 || name > GLOBALS.len() || GLOBALS[name - 1] != interface {
             fake_fail(^f, "bound global {name} as {interface}")
         }
-        if interface == "wl_compositor" -> f.compositor = id
+        if interface == "wl_compositor" { f.compositor = id }
         if interface == "wl_shm" {
             f.shm = id
             fake_event(^f, id, 0, fake_words([Int]{1}))
         }
-        if interface == "xdg_wm_base" -> f.wm_base = id
+        if interface == "xdg_wm_base" { f.wm_base = id }
         if interface == "wl_seat" {
             f.seat = id
             // capabilities: a keyboard.
             fake_event(^f, id, 0, fake_words([Int]{2}))
         }
-        if interface == "zwp_text_input_manager_v3" -> f.text_manager = id
+        if interface == "zwp_text_input_manager_v3" { f.text_manager = id }
         return
     }
     if object == f.compositor && opcode == 0 {
@@ -291,8 +291,8 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Tim
         return
     }
     if object == f.surface {
-        if opcode == 1 -> f.attached = fake_u32(body, 0)
-        if opcode == 3 -> f.callbacks.push(fake_u32(body, 0))
+        if opcode == 1 { f.attached = fake_u32(body, 0) }
+        if opcode == 3 { f.callbacks.push(fake_u32(body, 0)) }
         if opcode == 6 {
             if !f.configured {
                 // The initial commit: the first configure, activated.
@@ -320,12 +320,12 @@ fake_dispatch: fn(f: ^Fake) -[Env, Net, Time]> {
             f.inbox = [U8]{}
             return
         }
-        if f.inbox.len() - at < size -> break
+        if f.inbox.len() - at < size { break }
         body: f.inbox[(at + 8)..<(at + size)].copy()
         fake_request(^f, object, word & 65535, body)
         at += size
     }
-    if at > 0 -> f.inbox = f.inbox[at..<f.inbox.len()].copy()
+    if at > 0 { f.inbox = f.inbox[at..<f.inbox.len()].copy() }
 }
 
 // Accepts one window and serves it until it disconnects.
@@ -376,12 +376,12 @@ fake_serve: fn(listener: net.UnixListener) -[Env, Net, Time, IO]> Fake {
         }
         idle = 0
         message: net.unix_receive(^f.stream, 65536) !! {
-            if !f.closed -> f.failures.push("receive failed: {err}")
+            if !f.closed { f.failures.push("receive failed: {err}") }
             return f
         }
-        if message.bytes.len() == 0 -> return f
+        if message.bytes.len() == 0 { return f }
         loop fd in message.fds.move() { f.fds.insert(0, fd) }
-        loop b in message.bytes -> f.inbox.push(b)
+        loop b in message.bytes { f.inbox.push(b) }
         fake_dispatch(^f)
         fake_flush(^f)
     }
@@ -399,7 +399,7 @@ client: fn() -[Env, IO, Net, Time]> {
     loop frame in window.frames() {
         ^closed: false
         loop event in frame.events() {
-            if event == .Close -> closed = true
+            if event == .Close { closed = true }
             if event == .Focus(focused) {
                 print("focus {focused}")
                 window.set_text_input(Val(ui.UIRect{x: 5, y: 10, width: 1, height: 8})) !! {
@@ -408,7 +408,7 @@ client: fn() -[Env, IO, Net, Time]> {
                 }
             }
             if event == .Compose(composition) {
-                marked: if composition.marked == .Val(span) -> "{span.start}-{span.end}" else -> "none"
+                marked: if composition.marked == .Val(span) { "{span.start}-{span.end}" } else { "none" }
                 print("compose '{composition.text}' caret {composition.selection.start}-{composition.selection.end} marked {marked}")
             }
             if event == .Text(text) {
@@ -419,7 +419,7 @@ client: fn() -[Env, IO, Net, Time]> {
                 }
             }
         }
-        if closed -> break
+        if closed { break }
         ^pixels: [U8]{}
         ^count: frame.width * frame.height * 4
         loop count > 0 {
@@ -431,7 +431,7 @@ client: fn() -[Env, IO, Net, Time]> {
             return
         }
     }
-    if window.failure() == .Val(failure) -> print("failed: {failure}")
+    if window.failure() == .Val(failure) { print("failed: {failure}") }
     print("closed")
 }
 
@@ -467,7 +467,7 @@ run: fn() {
     server: task { fake_serve(listener) }
     client()
     f: server.join() !! panic("compositor task failed")
-    if f.phase != 6 -> print("FAIL the compositor stopped in phase {f.phase}")
-    loop record in f.records -> print(record)
-    loop failure in f.failures -> print("FAIL {failure}")
+    if f.phase != 6 { print("FAIL the compositor stopped in phase {f.phase}") }
+    loop record in f.records { print(record) }
+    loop failure in f.failures { print("FAIL {failure}") }
 }

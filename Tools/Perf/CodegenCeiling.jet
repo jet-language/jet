@@ -112,19 +112,19 @@ number: fn(text: String) -> Int Never! {
 }
 
 hex_digit: fn(code: Int) -> Int Never! {
-    if code >= 48 && code <= 57 -> return code - 48
-    if code >= 97 && code <= 102 -> return code - 87
+    if code >= 48 && code <= 57 { return code - 48 }
+    if code >= 97 && code <= 102 { return code - 87 }
     return -1
 }
 
 // A lowercase hexadecimal number, -1 when it is not one.
 hex: fn(text: String) -> Int Never! {
     bytes: text.bytes()
-    if bytes.len() == 0 -> return -1
+    if bytes.len() == 0 { return -1 }
     ^value: 0
     loop byte in bytes {
         digit: hex_digit(Int{byte})
-        if digit < 0 -> return -1
+        if digit < 0 { return -1 }
         value = value * 16 + digit
     }
     value
@@ -139,17 +139,17 @@ parse_golden: fn(text: String) -> [Row] Err! {
     ^rows: [Row]{}
     loop index in 1..<lines.len() {
         line: lines[index]
-        if line == "" || line.starts_with("#") -> skip
+        if line == "" || line.starts_with("#") { skip }
         fields: line.split("\t").to_list()
-        if fields.len() != FIELDS -> return Err("{GOLDEN}:{index + 1}: {FIELDS} fields expected")
-        values: loop at in 1..<FIELDS -> number(fields[at])
+        if fields.len() != FIELDS { return Err("{GOLDEN}:{index + 1}: {FIELDS} fields expected") }
+        values: [loop at in 1..<FIELDS { number(fields[at]) }]
         loop value in values {
-            if value < 0 -> return Err("{GOLDEN}:{index + 1}: a count is not a number")
+            if value < 0 { return Err("{GOLDEN}:{index + 1}: a count is not a number") }
         }
         golden: Counts{insns: values[0], pushes: values[1], pops: values[2], frame_slots: values[3], loops: values[4], loop_insns: values[5]}
         rows.push(Row{symbol: fields[0].copy(), golden: golden, ceiling: values[6]})
     }
-    if rows.len() == 0 -> return Err("{GOLDEN}: no rows")
+    if rows.len() == 0 { return Err("{GOLDEN}: no rows") }
     Ok(rows)
 }
 
@@ -169,7 +169,7 @@ Flow: struct {
 words_of: fn(text: String) -> [String] Never! {
     ^words: [String]{}
     loop word in text.split(" ") {
-        if word != "" -> words.push(word.copy())
+        if word != "" { words.push(word.copy()) }
     }
     words
 }
@@ -192,7 +192,7 @@ flow_of: fn(addresses: [Int], texts: [String]) -> Flow Never! {
             if direct {
                 address: hex(words[1].removeprefix("0x"))
                 loop (at, other) in addresses {
-                    if other == address -> target = at
+                    if other == address { target = at }
                 }
             }
             far = !direct && words.len() >= 2
@@ -210,11 +210,11 @@ successors: fn(flow: Flow, at: Int) -> [Int] Never! {
     count: flow.falls.len()
     ^found: [Int]{}
     if flow.indirect[at] {
-        loop other in 0..<count -> found.push(other)
+        loop other in 0..<count { found.push(other) }
         return found
     }
-    if flow.falls[at] && at + 1 < count -> found.push(at + 1)
-    if flow.jumps[at] >= 0 -> found.push(flow.jumps[at])
+    if flow.falls[at] && at + 1 < count { found.push(at + 1) }
+    if flow.jumps[at] >= 0 { found.push(flow.jumps[at]) }
     found
 }
 
@@ -222,9 +222,9 @@ successors: fn(flow: Flow, at: Int) -> [Int] Never! {
 predecessors: fn(flow: Flow) -> [[Int]] Never! {
     count: flow.falls.len()
     ^preceding: [[Int]]{}
-    loop _ in 0..<count -> preceding.push([Int]{})
+    loop _ in 0..<count { preceding.push([Int]{}) }
     loop at in 0..<count {
-        loop other in successors(flow, at) -> preceding[other].push(at)
+        loop other in successors(flow, at) { preceding[other].push(at) }
     }
     preceding
 }
@@ -236,10 +236,10 @@ predecessors: fn(flow: Flow) -> [[Int]] Never! {
 dominators: fn(flow: Flow, preceding: [[Int]]) -> [Int] Never! {
     count: flow.falls.len()
     ^idom: [Int]{}
-    loop _ in 0..<count -> idom.push(-1)
-    if count == 0 -> return idom
+    loop _ in 0..<count { idom.push(-1) }
+    if count == 0 { return idom }
     ^following: [[Int]]{}
-    loop at in 0..<count -> following.push(successors(flow, at))
+    loop at in 0..<count { following.push(successors(flow, at)) }
     // Postorder numbers, from a depth-first walk from the entry.
     ^number: [Int]{}
     ^visited: [Bool]{}
@@ -275,10 +275,10 @@ dominators: fn(flow: Flow, preceding: [[Int]]) -> [Int] Never! {
         loop index >= 0 {
             node: postorder[index]
             index -= 1
-            if node == 0 -> skip
+            if node == 0 { skip }
             ^chosen: -1
             loop other in preceding[node] {
-                if idom[other] < 0 -> skip
+                if idom[other] < 0 { skip }
                 if chosen < 0 {
                     chosen = other
                     skip
@@ -287,8 +287,8 @@ dominators: fn(flow: Flow, preceding: [[Int]]) -> [Int] Never! {
                 ^left: other
                 ^right: chosen
                 loop left != right {
-                    loop number[left] < number[right] -> left = idom[left]
-                    loop number[right] < number[left] -> right = idom[right]
+                    loop number[left] < number[right] { left = idom[left] }
+                    loop number[right] < number[left] { right = idom[right] }
                 }
                 chosen = left
             }
@@ -304,9 +304,9 @@ dominators: fn(flow: Flow, preceding: [[Int]]) -> [Int] Never! {
 // Whether every path from the function's entry to instruction `at` runs
 // instruction `above` first (`idom` from dominators).
 dominates: fn(idom: [Int], above: Int, at: Int) -> Bool Never! {
-    if idom[at] < 0 -> return false
+    if idom[at] < 0 { return false }
     ^node: at
-    loop node != above && node != 0 -> node = idom[node]
+    loop node != above && node != 0 { node = idom[node] }
     node == above
 }
 
@@ -316,7 +316,7 @@ dominates: fn(idom: [Int], above: Int, at: Int) -> Bool Never! {
 // as a slow path that returns into the loop.
 natural_body: fn(preceding: [[Int]], idom: [Int], head: Int, tail: Int) -> [Int] Never! {
     ^seen: [Bool]{}
-    loop _ in idom -> seen.push(false)
+    loop _ in idom { seen.push(false) }
     seen[head] = true
     ^body: [Int]{head}
     ^work: [Int]{}
@@ -328,7 +328,7 @@ natural_body: fn(preceding: [[Int]], idom: [Int], head: Int, tail: Int) -> [Int]
     loop work.len() > 0 {
         node: work.pop() ?? head
         loop other in preceding[node] {
-            if seen[other] || idom[other] < 0 -> skip
+            if seen[other] || idom[other] < 0 { skip }
             seen[other] = true
             body.push(other)
             work.push(other)
@@ -354,7 +354,7 @@ irreducible_cycles: fn(flow: Flow, idom: [Int]) -> [[Int]] Never! {
         ^kept: [Int]{}
         if idom[at] >= 0 {
             loop other in successors(flow, at) {
-                if !dominates(idom, other, at) -> kept.push(other)
+                if !dominates(idom, other, at) { kept.push(other) }
             }
         }
         forward.push(kept)
@@ -367,7 +367,7 @@ irreducible_cycles: fn(flow: Flow, idom: [Int]) -> [[Int]] Never! {
     ^held_stack: [Int]{}
     ^order: 0
     loop root in 0..<count {
-        if idom[root] < 0 || number[root] >= 0 -> skip
+        if idom[root] < 0 || number[root] >= 0 { skip }
         number[root] = order
         low[root] = order
         order += 1
@@ -392,17 +392,17 @@ irreducible_cycles: fn(flow: Flow, idom: [Int]) -> [[Int]] Never! {
             ^_: calls.pop()
             if calls.len() > 0 {
                 parent: calls[calls.len() - 1]
-                if low[node] < low[parent] -> low[parent] = low[node]
+                if low[node] < low[parent] { low[parent] = low[node] }
             }
-            if low[node] != number[node] -> skip
+            if low[node] != number[node] { skip }
             ^members: [Int]{}
             loop {
                 member: held_stack.pop() ?? node
                 held[member] = false
                 members.push(member)
-                if member == node -> break
+                if member == node { break }
             }
-            if members.len() > 1 -> cycles.push(members)
+            if members.len() > 1 { cycles.push(members) }
         }
     }
     cycles
@@ -433,18 +433,18 @@ listing_instructions: fn(listing: String) -> ListingRows Never! {
         // no instructions.
         row: line.trim()
         if line != "" && !line.starts_with(" ") {
-            if words_of(line)[0].contains(".jet:") -> source = words_of(line)[0].copy() else {
+            if words_of(line)[0].contains(".jet:") { source = words_of(line)[0].copy() } else {
                 inlined = line.contains(", inlined into ")
                 source = "-"
             }
             skip
         }
-        if inlined -> skip
-        if !row.starts_with("0x") -> skip
+        if inlined { skip }
+        if !row.starts_with("0x") { skip }
         rest: row.after(" ").trim()
-        if !rest.starts_with("<+") -> skip
+        if !rest.starts_with("<+") { skip }
         address: hex(row.before(" ").removeprefix("0x"))
-        if address < 0 -> skip
+        if address < 0 { skip }
         addresses.push(address)
         texts.push(rest.after(">").split("#").to_list()[0].trim())
         sources.push(source.copy())
@@ -468,9 +468,9 @@ count_listing: fn(listing: String) -> Counts Never! {
     ^bodies: [[Int]]{}
     loop index in 0..<texts.len() {
         text: texts[index]
-        if text.starts_with("push") -> pushes += 1
-        if text.starts_with("pop") -> pops += 1
-        if text.contains("[rbp-0x") -> frame_slots += 1
+        if text.starts_with("push") { pushes += 1 }
+        if text.starts_with("pop") { pops += 1 }
+        if text.contains("[rbp-0x") { frame_slots += 1 }
         target: flow.jumps[index]
         if target >= 0 && addresses[target] <= addresses[index] && dominates(idom, target, index) {
             starts.push(addresses[target])
@@ -484,8 +484,8 @@ count_listing: fn(listing: String) -> Counts Never! {
         ^first: cycle[0]
         ^last: cycle[0]
         loop member in cycle {
-            if member < first -> first = member
-            if member > last -> last = member
+            if member < first { first = member }
+            if member > last { last = member }
         }
         starts.push(addresses[first])
         ends.push(addresses[last])
@@ -494,16 +494,16 @@ count_listing: fn(listing: String) -> Counts Never! {
     ^loops: 0
     // An instruction in two overlapping innermost loops counts once.
     ^inside: [Bool]{}
-    loop _ in addresses -> inside.push(false)
+    loop _ in addresses { inside.push(false) }
     loop loop_index in 0..<starts.len() {
         ^inner: true
         loop other in 0..<starts.len() {
-            if other == loop_index -> skip
+            if other == loop_index { skip }
             nested: starts[other] >= starts[loop_index] && ends[other] <= ends[loop_index]
             same: starts[other] == starts[loop_index] && ends[other] == ends[loop_index]
-            if nested && !same -> inner = false
+            if nested && !same { inner = false }
         }
-        if !inner -> skip
+        if !inner { skip }
         loops += 1
         // The loop's range, and the blocks of its body laid out outside it.
         loop index in 0..<addresses.len() {
@@ -511,11 +511,11 @@ count_listing: fn(listing: String) -> Counts Never! {
                 inside[index] = true
             }
         }
-        loop member in bodies[loop_index] -> inside[member] = true
+        loop member in bodies[loop_index] { inside[member] = true }
     }
     ^loop_insns: 0
     loop flag in inside {
-        if flag -> loop_insns += 1
+        if flag { loop_insns += 1 }
     }
     Counts{insns: texts.len(), pushes: pushes, pops: pops, frame_slots: frame_slots, loops: loops, loop_insns: loop_insns}
 }
@@ -531,7 +531,7 @@ regressions: fn(golden: Counts, current: Counts) -> [String] Never! {
     now: [Int]{current.insns, current.pushes, current.pops, current.frame_slots, current.loops, current.loop_insns}
     ^found: [String]{}
     loop index in 0..<names.len() {
-        if now[index] > was[index] -> found.push("{names[index]} {was[index]} -> {now[index]}")
+        if now[index] > was[index] { found.push("{names[index]} {was[index]} -> {now[index]}") }
     }
     found
 }
@@ -539,10 +539,10 @@ regressions: fn(golden: Counts, current: Counts) -> [String] Never! {
 // The gap of a row's hot loops against the hand-written ceiling, in
 // hundredths (100: at the ceiling).
 gap: fn(loop_insns: Int, ceiling: Int) -> String Never! {
-    if ceiling <= 0 -> return "-"
+    if ceiling <= 0 { return "-" }
     hundredths: (loop_insns * 100 + ceiling /% 2) /% ceiling
     cents: hundredths % 100
-    pad: if cents < 10 -> "0" else -> ""
+    pad: if cents < 10 { "0" } else { "" }
     "{hundredths /% 100}.{pad}{cents}"
 }
 
@@ -561,7 +561,7 @@ image_listing: fn(jet: [String], command: String, binary: String, cwd: String, s
     ^argv: jet.copy()
     argv.extend([String]{"debug", binary.copy(), "--do", command})
     listing: run_command(argv, cwd, scratch)
-    if listing.starts_with("No function") -> return Err("{binary}: {listing.trim()}")
+    if listing.starts_with("No function") { return Err("{binary}: {listing.trim()}") }
     Ok(listing)
 }
 
@@ -595,18 +595,18 @@ PART: "__general_"
 // (PART). Err when no function or several match.
 resolve: fn(symbols: String, symbol: String) -> [String] Err! {
     ^names: [String]{}
-    loop row in symbol_rows(symbols) -> names.push(row.name.copy())
+    loop row in symbol_rows(symbols) { names.push(row.name.copy()) }
     ^found: [String]{}
     loop name in names {
         if !name.contains(PART) && (name == symbol || name.starts_with("{symbol}__")) {
             found.push(name.copy())
         }
     }
-    if found.len() == 0 -> return Err("no function {symbol} in the release build")
-    if found.len() > 1 -> return Err("{symbol} names {found.len()} functions: {found.join(", ")}")
+    if found.len() == 0 { return Err("no function {symbol} in the release build") }
+    if found.len() > 1 { return Err("{symbol} names {found.len()} functions: {found.join(", ")}") }
     function: found[0].copy()
     loop name in names {
-        if name.starts_with("{function}{PART}") -> found.push(name.copy())
+        if name.starts_with("{function}{PART}") { found.push(name.copy()) }
     }
     Ok(found)
 }
@@ -655,7 +655,7 @@ gate: fn(root: String, jet: [String], update: Bool, run_dir: String, scratch: St
         }
         print("{row.symbol}\t{counts_line(current)}\tgolden {counts_line(row.golden)}\tceiling {row.ceiling}\tgap {gap(current.loop_insns, row.ceiling)}")
         worse: regressions(row.golden, current)
-        loop item in worse -> term.eprint("REGRESSION {row.symbol}: {item}")
+        loop item in worse { term.eprint("REGRESSION {row.symbol}: {item}") }
         recorded: listing_of(listed, row.symbol)
         unchanged: worse.is_empty() && regressions(current, row.golden).is_empty()
         ^explained: false
@@ -668,7 +668,7 @@ gate: fn(root: String, jet: [String], update: Bool, run_dir: String, scratch: St
             }
         }
         if !worse.is_empty() && !explained {
-            loop line in grown(row.symbol, recorded, sourced) -> term.eprint(line)
+            loop line in grown(row.symbol, recorded, sourced) { term.eprint(line) }
         }
         failures += worse.len()
         lines.push("{row.symbol}\t{counts_line(current)}\t{row.ceiling}")
@@ -676,7 +676,7 @@ gate: fn(root: String, jet: [String], update: Bool, run_dir: String, scratch: St
     }
     if failures != 0 || stale != 0 {
         ^problems: [String]{}
-        if failures != 0 -> problems.push("{failures} regression(s)")
+        if failures != 0 { problems.push("{failures} regression(s)") }
         if stale != 0 {
             problems.push("{stale} stale row(s) in {LISTING}; `--update` with a compiler that does not regress records them again")
         }
@@ -697,7 +697,7 @@ gate: fn(root: String, jet: [String], update: Bool, run_dir: String, scratch: St
 stem: fn(name: String) -> String Never! {
     ^kept: [String]{}
     loop segment in name.split("_") {
-        if segment.len() == 16 && hex(segment) >= 0 -> skip
+        if segment.len() == 16 && hex(segment) >= 0 { skip }
         kept.push(segment.copy())
     }
     kept.join("_")
@@ -711,15 +711,15 @@ normal_instruction: fn(text: String) -> String Never! {
     ^kept: [String]{}
     loop index in 0..<words.len() {
         word: words[index]
-        if index + 1 < words.len() && words[index + 1].starts_with("<") -> skip
+        if index + 1 < words.len() && words[index + 1].starts_with("<") { skip }
         if word.starts_with("<") {
             // `<name+8>`: the hashes go, the offset stays.
             pieces: word.removeprefix("<").removesuffix(">").split("+").to_list()
-            offset: if pieces.len() > 1 -> "+{pieces[1]}" else -> ""
+            offset: if pieces.len() > 1 { "+{pieces[1]}" } else { "" }
             kept.push("<{stem(pieces[0])}{offset}>")
             skip
         }
-        kept.push(if word.contains("[rip") -> "{word.before("[rip")}[rip]{word.after("[rip").after("]")}" else -> word.copy())
+        kept.push(if word.contains("[rip") { "{word.before("[rip")}[rip]{word.after("[rip").after("]")}" } else { word.copy() })
     }
     kept.join(" ")
 }
@@ -730,7 +730,7 @@ normal_instruction: fn(text: String) -> String Never! {
 listed_instruction: fn(text: String) -> String Never! {
     ^kept: [String]{}
     loop word in normal_instruction(text).split(" ") {
-        kept.push(if word.starts_with("<") && word.contains("+") -> "{word.partition("+").head}>" else -> word.copy())
+        kept.push(if word.starts_with("<") && word.contains("+") { "{word.partition("+").head}>" } else { word.copy() })
     }
     kept.join(" ")
 }
@@ -740,7 +740,7 @@ listed_instruction: fn(text: String) -> String Never! {
 // in the names of call targets.
 normal_listing: fn(listing: String) -> [String] Never! {
     ^found: [String]{}
-    loop text in listing_instructions(listing).texts -> found.push(normal_instruction(text))
+    loop text in listing_instructions(listing).texts { found.push(normal_instruction(text)) }
     found
 }
 
@@ -749,8 +749,8 @@ normal_listing: fn(listing: String) -> [String] Never! {
 // directory keeps only its file name.
 source_line: fn(text: String, run_dir: String) -> String Never! {
     ^path: text.removeprefix("{run_dir}/")
-    loop path.starts_with("./") -> path = path.removeprefix("./")
-    if !path.starts_with("/") -> return path
+    loop path.starts_with("./") { path = path.removeprefix("./") }
+    if !path.starts_with("/") { return path }
     pieces: path.split("/").to_list()
     pieces[pieces.len() - 1].copy()
 }
@@ -763,7 +763,7 @@ listing_rows: fn(symbol: String, function: String, listing: String, run_dir: Str
     ^rows: [String]{}
     found: listing_instructions(listing)
     loop index in 0..<found.texts.len() {
-        source: if found.sources[index] == "-" -> "-" else -> source_line(found.sources[index], run_dir)
+        source: if found.sources[index] == "-" { "-" } else { source_line(found.sources[index], run_dir) }
         rows.push("{symbol}\t{stem(function)}\t{source}\t{listed_instruction(found.texts[index])}")
     }
     rows
@@ -773,7 +773,7 @@ listing_rows: fn(symbol: String, function: String, listing: String, run_dir: Str
 listing_of: fn(text: String, symbol: String) -> [String] Never! {
     ^found: [String]{}
     loop line in text.split("\n") {
-        if line.starts_with("{symbol}\t") -> found.push(line.copy())
+        if line.starts_with("{symbol}\t") { found.push(line.copy()) }
     }
     found
 }
@@ -782,20 +782,20 @@ listing_of: fn(text: String, symbol: String) -> [String] Never! {
 // source line, which an edit above it moves.
 listing_key: fn(row: String) -> String Never! {
     fields: row.split("\t").to_list()
-    if fields.len() < 4 -> return row.copy()
+    if fields.len() < 4 { return row.copy() }
     "{fields[1]}\t{fields[3]}"
 }
 
 // The rows of `current` that `golden` lacks, in order: those outside a
 // longest common subsequence of the two.
 added_rows: fn(golden: [String], current: [String]) -> [String] Never! {
-    ours: loop row in golden -> listing_key(row)
-    theirs: loop row in current -> listing_key(row)
+    ours: [loop row in golden { listing_key(row) }]
+    theirs: [loop row in current { listing_key(row) }]
     width: theirs.len() + 1
     // common[i * width + j]: the longest common subsequence of ours from i
     // and theirs from j.
     ^common: [Int]{}
-    loop _ in 0..<((ours.len() + 1) * width) -> common.push(0)
+    loop _ in 0..<((ours.len() + 1) * width) { common.push(0) }
     loop back_i in 0..<ours.len() {
         i: ours.len() - 1 - back_i
         loop back_j in 0..<theirs.len() {
@@ -857,10 +857,10 @@ stale_listing: fn(symbol: String, unchanged: Bool, recorded: [String], current: 
             return Val("STALE {symbol}: {LISTING} records `{fields[3]}`, AT&T syntax, which jet's listing never shows; `--update` records it again")
         }
     }
-    if !unchanged || recorded.is_empty() -> return None
-    ours: loop row in recorded -> listing_key(row)
-    theirs: loop row in current -> listing_key(row)
-    if ours == theirs -> return None
+    if !unchanged || recorded.is_empty() { return None }
+    ours: [loop row in recorded { listing_key(row) }]
+    theirs: [loop row in current { listing_key(row) }]
+    if ours == theirs { return None }
     missing: added_rows(current, recorded).len()
     added: added_rows(recorded, current).len()
     Val("STALE {symbol}: its counts equal golden, but this build lists {added} instruction(s) {LISTING} lacks and lacks {missing} it records; `--update` records it again")
@@ -870,7 +870,7 @@ stale_listing: fn(symbol: String, unchanged: Bool, recorded: [String], current: 
 function_stems: fn(symbols: String) -> [String:Int] Never! {
     ^counts: [String:Int]{}
     loop row in symbol_rows(symbols) {
-        if row.kind != "function" -> skip
+        if row.kind != "function" { skip }
         name: stem(row.name)
         counts[name] = (counts.get(name) ?? 0) + 1
     }
@@ -885,7 +885,7 @@ kept_functions: fn(kernel: String, direct: String) -> [String] Never! {
     ^found: [String]{}
     loop (name, count) in function_stems(kernel) {
         extra: count - (theirs.get(name) ?? 0)
-        if extra > 0 -> found.push("{name} x{extra}")
+        if extra > 0 { found.push("{name} x{extra}") }
     }
     found.sort()
     found
@@ -957,13 +957,13 @@ zero_cost_function: fn(jet: [String], build: ZeroCostBuild, symbol: String, run_
     ^text: [String]{}
     ^found: 0
     loop row in symbol_rows(build.symbols) {
-        if row.name != symbol && !row.name.starts_with("{symbol}__") -> skip
+        if row.name != symbol && !row.name.starts_with("{symbol}__") { skip }
         listing: image_listing(jet, "disas {row.name}", build.binary, run_dir, scratch)
         counts = add_counts(counts, count_listing(listing))
         text.extend(normal_listing(listing))
         found += 1
     }
-    if found == 0 -> return Err("no function {symbol}")
+    if found == 0 { return Err("no function {symbol}") }
     Ok(ZeroCostFunction{counts: counts, text: text})
 }
 
@@ -981,9 +981,9 @@ zero_cost: fn(root: String, jet: [String], run_dir: String, scratch: String) -[E
             ours: zero_cost_function(jet, kernel, symbol, run_dir, scratch) !! return fail("kernel {level}: {err}")
             theirs: zero_cost_function(jet, direct, symbol, run_dir, scratch) !! return fail("direct {level}: {err}")
             worse: regressions(theirs.counts, ours.counts)
-            verdict: if ours.text == theirs.text -> "identical" else if worse.is_empty() -> "no larger" else -> "LARGER"
+            verdict: if ours.text == theirs.text { "identical" } else if worse.is_empty() { "no larger" } else { "LARGER" }
             print("{level}\t{symbol}\tkernel {counts_line(ours.counts)}\tdirect {counts_line(theirs.counts)}\t{verdict}")
-            loop item in worse -> term.eprint("LARGER {level} {symbol}: {item}")
+            loop item in worse { term.eprint("LARGER {level} {symbol}: {item}") }
             failures += worse.len()
         }
     }
@@ -1012,23 +1012,23 @@ codegen_gate: fn() -[Exec, Env, FS, IO, Time.Wait]> Int Never! {
         }
         return fail(USAGE)
     }
-    if mode == "" -> return fail(USAGE)
+    if mode == "" { return fail(USAGE) }
     update: mode == "--update"
     root: files.cwd() !! return fail("cannot read the working directory: {err}")
-    if jet.len() == 0 -> jet = [String]{"{root}/{JET_ENV}", "jet"}
+    if jet.len() == 0 { jet = [String]{"{root}/{JET_ENV}", "jet"} }
     scratch_env: process.env_get_or("TMPDIR", "")
-    scratch: if scratch_env == "" -> roots.value("JET_SCRATCH_ROOT") else -> scratch_env
+    scratch: if scratch_env == "" { roots.value("JET_SCRATCH_ROOT") } else { scratch_env }
     files.create_dir_all(scratch) !! return fail("cannot create {scratch}: {err}")
     made: run_command([String]{"mktemp", "-d", "{scratch}/codegen-ceiling.XXXXXX"}, root, scratch) !! return fail("{err}")
     run_dir: made.trim()
-    code: if mode == "--zero-cost" -> zero_cost(root, jet, run_dir, scratch) else -> gate(root, jet, update, run_dir, scratch)
+    code: if mode == "--zero-cost" { zero_cost(root, jet, run_dir, scratch) } else { gate(root, jet, update, run_dir, scratch) }
     files.rmtree(run_dir).drop("codegen gate run directory")
     code
 }
 
 run: fn() {
     code: codegen_gate()
-    if code != 0 -> process.exit(code)
+    if code != 0 { process.exit(code) }
 }
 
 #Test("a stem drops the hashes of a specialized name") {

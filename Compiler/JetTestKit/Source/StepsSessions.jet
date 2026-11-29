@@ -23,7 +23,7 @@ KitRecvUnit: struct {
 
 kit_steps_recv_form: fn(text: String) -> KitRecvForm? {
     words: kit_steps_tokens(kit_steps_body(text)) ?? return None
-    if words.len() < 2 || words[0].text != "recv" -> return None
+    if words.len() < 2 || words[0].text != "recv" { return None }
     ^form: KitRecvForm{line: false, collect: false, predicates: [KitAssertion]{}, deadline: 0, every: 0, optional: false}
     ^cursor: 2
     if cursor < words.len() && words[cursor].text == "line" {
@@ -31,28 +31,28 @@ kit_steps_recv_form: fn(text: String) -> KitRecvForm? {
         cursor += 1
     }
     form.collect = cursor < words.len() && words[cursor].text == "collect"
-    if form.collect -> cursor += 1
+    if form.collect { cursor += 1 }
     if cursor < words.len() && words[cursor].text == "until" {
         cursor += 1
         start: cursor
         loop cursor < words.len() {
             raw: kit_steps_byte_slice(text, words[cursor].start, words[cursor].end)
-            if kit_expect_named(["timeout", "within", "every", "optional"], raw) -> break
+            if kit_expect_named(["timeout", "within", "every", "optional"], raw) { break }
             cursor += 1
         }
-        if cursor == start -> return None
+        if cursor == start { return None }
         predicates: kit_steps_predicates(kit_steps_byte_slice(text, words[start].start, words[cursor - 1].end)) ?? return None
         reason: kit_steps_byte_slice(text, kit_steps_comment(text), text.count_bytes())
         loop predicate in predicates {
             tokens: kit_steps_tokens(predicate) ?? return None
-            assertion: if predicate.starts_with("$") -> {
+            assertion: if predicate.starts_with("$") {
                 if tokens.len() < 3 || tokens[1].text != "=" || kit_steps_json_path(tokens[0].text) == None {
                     return None
                 }
                 kit_steps_json_assertion("stdout doc {predicate}") ?? return None
-            } else if predicate.starts_with("ndjson ") -> {
+            } else if predicate.starts_with("ndjson ") {
                 kit_steps_json_assertion("stdout {predicate} {reason}") ?? return None
-            } else -> {
+            } else {
                 kit_steps_stream_assertion("stdout", "{predicate} {reason}") ?? return None
             }
             form.predicates.push(assertion)
@@ -62,23 +62,23 @@ kit_steps_recv_form: fn(text: String) -> KitRecvForm? {
     loop cursor < words.len() {
         key: words[cursor].text
         if key == "optional" {
-            if deadline == "" || cursor + 1 != words.len() -> return None
+            if deadline == "" || cursor + 1 != words.len() { return None }
             form.optional = true
             break
         }
-        if cursor + 1 >= words.len() -> return None
+        if cursor + 1 >= words.len() { return None }
         duration: kit_steps_duration_ns(words[cursor + 1].text) ?? return None
         if key == "timeout" || key == "within" {
-            if deadline != "" -> return None
+            if deadline != "" { return None }
             deadline = key
             form.deadline = duration
         } else if key == "every" {
-            if form.every > 0 -> return None
-            form.every = if duration > 0 -> duration else -> 1
+            if form.every > 0 { return None }
+            form.every = if duration > 0 { duration } else { 1 }
         } else { return None }
         cursor += 2
     }
-    if form.every > 0 && deadline == "" -> return None
+    if form.every > 0 && deadline == "" { return None }
     Val(form)
 }
 
@@ -120,24 +120,24 @@ kit_steps_recv_unit: fn(buffer: [U8], unit: String, ended: Bool) -> KitRecvUnit 
         ^length: -1
         loop field in header.lines() {
             pair: field.trim().copy()
-            if !kit_steps_ascii_lower(pair).starts_with("content-length:") -> skip
+            if !kit_steps_ascii_lower(pair).starts_with("content-length:") { skip }
             length = Int.parse(kit_steps_byte_slice(pair, 15, pair.count_bytes()).trim()) !! return Err("recv frame length is not a number")
         }
-        if length < 0 -> return Err("recv frame has no Content-Length header")
+        if length < 0 { return Err("recv frame has no Content-Length header") }
         start: at + 4
-        if buffer.len() < start + length -> return Ok(incomplete)
+        if buffer.len() < start + length { return Ok(incomplete) }
         body: String.from_bytes(buffer.slice(start, start + length)) !! return Err("recv frame body is not UTF-8")
         return Ok(KitRecvUnit{record: body.copy(), subject: body, size: start + length})
     }
     newline: kit_steps_bytes_search(buffer, [U8]{10}, 0, buffer.len(), false)
-    if newline == None && !(ended && buffer.len() > 0) -> return Ok(incomplete)
+    if newline == None && !(ended && buffer.len() > 0) { return Ok(incomplete) }
     end: (newline ?? (buffer.len() - 1)) + 1
     record: String.from_bytes(buffer.slice(0, end)) !! return Err("recv line is not UTF-8")
-    ^subject: if record.ends_with("\n") -> kit_steps_byte_slice(record, 0, record.count_bytes() - 1) else -> record.copy()
+    ^subject: if record.ends_with("\n") { kit_steps_byte_slice(record, 0, record.count_bytes() - 1) } else { record.copy() }
     if subject.ends_with("\r") {
         subject = kit_steps_byte_slice(subject, 0, subject.count_bytes() - 1)
     }
-    Ok(KitRecvUnit{record: if record.ends_with("\n") -> record else -> "{record}\n", subject: subject, size: end})
+    Ok(KitRecvUnit{record: if record.ends_with("\n") { record } else { "{record}\n" }, subject: subject, size: end})
 }
 
 // PASS when every predicate holds for `text`; FAIL when one does not yet.
@@ -148,13 +148,13 @@ kit_steps_recv_holds: fn(predicates: [KitAssertion], text: String, context: KitS
     probe.json_stderr = None
     loop assertion in predicates {
         verdict: kit_steps_check_assertion(assertion, context, probe, "", false)
-        if verdict.status != "PASS" -> return verdict
+        if verdict.status != "PASS" { return verdict }
     }
     kit_expect_verdict("PASS", "")
 }
 
 kit_steps_recv_tail: fn(text: String) -> String {
-    if text.count_bytes() <= 200 -> return text.copy()
+    if text.count_bytes() <= 200 { return text.copy() }
     kit_steps_byte_slice(text, text.count_bytes() - 200, text.count_bytes())
 }
 
@@ -175,11 +175,11 @@ kit_steps_session_read: fn(step: KitStep, context: KitStepCtx, previous: KitStep
             break
         }
     }
-    if index < 0 -> return kit_steps_action_error(state, "session label unavailable")
+    if index < 0 { return kit_steps_action_error(state, "session label unavailable") }
     pending: state.children[index]
-    unit: if pending.step.session_mode == "content-length" -> "frame" else if form.line || pending.step.session_mode == "line" -> "line" else -> "raw"
-    limit: kit_steps_answer_deadline(context.env, if form.deadline > 0 -> form.deadline else -> context.env.timeout.ns)
-    interval: if form.every > 0 -> form.every else -> 5000000
+    unit: if pending.step.session_mode == "content-length" { "frame" } else if form.line || pending.step.session_mode == "line" { "line" } else { "raw" }
+    limit: kit_steps_answer_deadline(context.env, if form.deadline > 0 { form.deadline } else { context.env.timeout.ns })
+    interval: if form.every > 0 { form.every } else { 5000000 }
     ^check: context
     check.bless.all = false
     check.bless.ids = []
@@ -195,9 +195,9 @@ kit_steps_session_read: fn(step: KitStep, context: KitStepCtx, previous: KitStep
     loop {
         if unit == "raw" {
             // A chunk may end inside a UTF-8 sequence; wait for the rest.
-            text: if buffer.len() > 0 -> String.from_bytes(buffer.slice(0, buffer.len())) !! "" else -> ""
+            text: if buffer.len() > 0 { String.from_bytes(buffer.slice(0, buffer.len())) !! "" } else { "" }
             if text != "" {
-                holds: if form.predicates.len() == 0 -> kit_expect_verdict("PASS", "") else -> kit_steps_recv_holds(form.predicates, text, check, state)
+                holds: if form.predicates.len() == 0 { kit_expect_verdict("PASS", "") } else { kit_steps_recv_holds(form.predicates, text, check, state) }
                 if holds.status == "PASS" {
                     output = text
                     taken += buffer.len()
@@ -211,7 +211,7 @@ kit_steps_session_read: fn(step: KitStep, context: KitStepCtx, previous: KitStep
                     failure = "{err}"
                     break
                 }
-                if found.size == 0 -> break
+                if found.size == 0 { break }
                 taken += found.size
                 buffer = buffer.slice(found.size, buffer.len())
                 if form.predicates.len() == 0 {
@@ -220,22 +220,22 @@ kit_steps_session_read: fn(step: KitStep, context: KitStepCtx, previous: KitStep
                     break
                 }
                 if form.collect {
-                    output = if unit == "frame" -> "{output}{found.record}\n" else -> "{output}{found.record}"
+                    output = if unit == "frame" { "{output}{found.record}\n" } else { "{output}{found.record}" }
                     holds: kit_steps_recv_holds(form.predicates, output, check, state)
-                    if holds.status == "PASS" -> matched = true else if holds.status != "FAIL" {
+                    if holds.status == "PASS" { matched = true } else if holds.status != "FAIL" {
                         failure = "recv predicate: {holds.detail}"
                     }
                     skip
                 }
-                if unit == "line" -> output = "{output}{found.record}"
+                if unit == "line" { output = "{output}{found.record}" }
                 holds: kit_steps_recv_holds(form.predicates, found.subject, check, state)
                 if holds.status == "PASS" {
-                    if unit == "frame" -> output = found.record
+                    if unit == "frame" { output = found.record }
                     matched = true
                 } else if holds.status != "FAIL" { failure = "recv predicate: {holds.detail}" }
             }
         }
-        if matched || failure != "" -> break
+        if matched || failure != "" { break }
         if ended {
             failure = "stdout ended before recv was satisfied"
             break
@@ -248,8 +248,8 @@ kit_steps_session_read: fn(step: KitStep, context: KitStepCtx, previous: KitStep
             time.sleep(time.duration_ns(interval))
             skip
         }
-        if chunk.len() == 0 -> ended = true else {
-            loop byte in chunk -> buffer.push(byte)
+        if chunk.len() == 0 { ended = true } else {
+            loop byte in chunk { buffer.push(byte) }
         }
     }
     reader.cancel()
@@ -257,23 +257,23 @@ kit_steps_session_read: fn(step: KitStep, context: KitStepCtx, previous: KitStep
     // Bytes the reader delivered after the last unit belong to the next recv.
     loop {
         chunk: arrivals.try_receive() ?? break
-        if chunk.len() == 0 -> ended = true else {
-            loop byte in chunk -> buffer.push(byte)
+        if chunk.len() == 0 { ended = true } else {
+            loop byte in chunk { buffer.push(byte) }
         }
     }
     state.children[index].buffer = buffer
     state.children[index].taken = taken
     state.children[index].ended = ended
-    if read_error != "" -> return kit_steps_action_error(state, "recv read: {read_error}")
+    if read_error != "" { return kit_steps_action_error(state, "recv read: {read_error}") }
     elapsed: started.elapsed().ns
-    seen: if unit == "raw" -> String.from_bytes(buffer) !! "" else -> output
+    seen: if unit == "raw" { String.from_bytes(buffer) !! "" } else { output }
     if !matched {
         if failure == "deadline" && form.optional {
             state.last = KitRun{stdout: seen, stderr: "", code: 0, signal: None, timed_out: false, error: "", elapsed_ns: elapsed}
             return KitStepResult{state: state, verdict: kit_expect_verdict("PASS", "")}
         }
-        if failure.starts_with("recv predicate:") -> return kit_steps_action_error(state, failure)
-        detail: if failure == "deadline" -> "recv deadline exceeded after {elapsed / 1000000}ms" else -> failure
+        if failure.starts_with("recv predicate:") { return kit_steps_action_error(state, failure) }
+        detail: if failure == "deadline" { "recv deadline exceeded after {elapsed / 1000000}ms" } else { failure }
         return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", "{detail}; stdout seen: {kit_steps_recv_tail(seen)}")}
     }
     state.last = KitRun{stdout: output, stderr: "", code: 0, signal: None, timed_out: false, error: "", elapsed_ns: elapsed}
@@ -282,7 +282,7 @@ kit_steps_session_read: fn(step: KitStep, context: KitStepCtx, previous: KitStep
 
 kit_steps_session_action: fn(step: KitStep, context: KitStepCtx, previous: KitStepState) -> KitStepResult {
     ^state: previous
-    if step.action == "recv" -> return kit_steps_session_read(step, context, state)
+    if step.action == "recv" { return kit_steps_session_read(step, context, state) }
     if step.action == "session" {
         policy: kit_steps_policy(step, context.env) ?? return kit_steps_action_error(state, "invalid session policy")
         overlay: kit_steps_environment(context.plan, policy, context.work, context.scratch, state.built)
@@ -296,23 +296,23 @@ kit_steps_session_action: fn(step: KitStep, context: KitStepCtx, previous: KitSt
             spec = spec.terminal(TerminalPolicy{size: TerminalSize{cols: shape.cols, rows: shape.rows}, mode: .Cooked})
         }
         child: kit_exec_spawn(spec, prepared.env.timeout) !! return kit_steps_action_error(state, "session spawn: {err}")
-        if step.stdin == "null" -> child.stdin.close()
-        input_error: if step.stdin == "null" -> "" else -> kit_exec_feed(child, prepared.stdin, "session stdin")
+        if step.stdin == "null" { child.stdin.close() }
+        input_error: if step.stdin == "null" { "" } else { kit_exec_feed(child, prepared.stdin, "session stdin") }
         state.children.push(KitPendingChild{label: step.label, child: child, started: started, step: step, joined: false, input_error: input_error})
-        if input_error != "" -> return kit_steps_action_error(state, input_error)
+        if input_error != "" { return kit_steps_action_error(state, input_error) }
         return KitStepResult{state: state, verdict: kit_expect_verdict("PASS", "")}
     }
     loop index in 0..<state.children.len() {
-        if state.children[index].label != step.label || state.children[index].joined -> skip
+        if state.children[index].label != step.label || state.children[index].joined { skip }
         pending: state.children[index]
         if step.action == "send" {
-            payload: if step.literal_input -> step.argv[0] else -> files.read(kit_steps_snapshot_path(context.snapshots, context.plan.fixture, step.argv[0])) !! return kit_steps_action_error(state, "send file: {err}")
+            payload: if step.literal_input { step.argv[0] } else { files.read(kit_steps_snapshot_path(context.snapshots, context.plan.fixture, step.argv[0])) !! return kit_steps_action_error(state, "send file: {err}") }
             if kit_steps_build_target_text(payload) {
                 return KitStepResult{state: state, verdict: kit_expect_verdict("REFUSED", "build-target")}
             }
             expanded: kit_steps_runtime_expand(payload, context, state) ?? return kit_steps_action_error(state, "send token unavailable")
             cr: "\r"
-            framed: if step.session_mode == "raw" -> expanded else if pending.step.session_mode == "content-length" -> "Content-Length: {expanded.count_bytes()}{cr}\n{cr}\n{expanded}" else if pending.step.session_mode == "line" -> "{expanded}\n" else -> expanded
+            framed: if step.session_mode == "raw" { expanded } else if pending.step.session_mode == "content-length" { "Content-Length: {expanded.count_bytes()}{cr}\n{cr}\n{expanded}" } else if pending.step.session_mode == "line" { "{expanded}\n" } else { expanded }
             // A child that has closed its input fails the step, as a child
             // whose output ended before a recv was satisfied does.
             pending.child.stdin.write(framed) !! return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", "session send: {err}")}
@@ -343,7 +343,7 @@ kit_steps_session_action: fn(step: KitStep, context: KitStepCtx, previous: KitSt
         }
         receipt: pending.child.wait() !! return kit_steps_action_error(state, "session wait: {err}")
         state.last = kit_exec_receipt(receipt, pending.started.elapsed().ns, pending.input_error)
-        if pending.signaled -> state.last.signal = None
+        if pending.signaled { state.last.signal = None }
         if pending.taken > 0 {
             state.last.stdout = kit_steps_byte_slice(state.last.stdout, pending.taken, state.last.stdout.count_bytes())
         }
@@ -356,12 +356,12 @@ kit_steps_session_action: fn(step: KitStep, context: KitStepCtx, previous: KitSt
 // The number of the signal a case or a UI row names: `KILL` or `SIGKILL`,
 // and the others the same way, or a number; None for an unknown name.
 kit_steps_signal_number: fn(name: String) -> Int? {
-    if name == "INT" || name == "SIGINT" -> return Val(2)
-    if name == "TERM" || name == "SIGTERM" -> return Val(15)
-    if name == "KILL" || name == "SIGKILL" -> return Val(9)
-    if name == "HUP" || name == "SIGHUP" -> return Val(1)
-    if name == "STOP" || name == "SIGSTOP" -> return Val(19)
-    if name == "CONT" || name == "SIGCONT" -> return Val(18)
+    if name == "INT" || name == "SIGINT" { return Val(2) }
+    if name == "TERM" || name == "SIGTERM" { return Val(15) }
+    if name == "KILL" || name == "SIGKILL" { return Val(9) }
+    if name == "HUP" || name == "SIGHUP" { return Val(1) }
+    if name == "STOP" || name == "SIGSTOP" { return Val(19) }
+    if name == "CONT" || name == "SIGCONT" { return Val(18) }
     Val(Int.parse(name) !! return None)
 }
 
@@ -382,15 +382,15 @@ kit_steps_parallel: fn(steps: [KitStep], context: KitStepCtx, state: KitStepStat
     }
     sender.close()
     loop message in reports {
-        if message != "" -> errors.push(message)
+        if message != "" { errors.push(message) }
     }
-    KitStepResult{state: state, verdict: if errors.len() == 0 -> kit_expect_verdict("PASS", "") else -> kit_expect_verdict("ERROR", errors.join("; "))}
+    KitStepResult{state: state, verdict: if errors.len() == 0 { kit_expect_verdict("PASS", "") } else { kit_expect_verdict("ERROR", errors.join("; ")) }}
 }
 
 // Keep the report infallible; transport failures remain ordinary ERROR details.
 kit_steps_send_result: fn(step: KitStep, context: KitStepCtx, state: KitStepState) -> String Never! {
     result: kit_steps_session_action(step, context, state)
-    if result.verdict.status == "PASS" -> "" else -> result.verdict.detail
+    if result.verdict.status == "PASS" { "" } else { result.verdict.detail }
 }
 
 // One report to the parallel group's collector; a refused send means the

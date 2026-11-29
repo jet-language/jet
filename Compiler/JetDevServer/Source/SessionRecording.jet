@@ -154,7 +154,7 @@ ReplayCursor: struct {
                 break
             }
         }
-        if index < 0 -> return Err(RecordingError.CursorUnavailable{sequence: sequence})
+        if index < 0 { return Err(RecordingError.CursorUnavailable{sequence: sequence}) }
         self.position = index + 1
         self.sequence = Val(sequence)
         recording.projection(self)!
@@ -170,7 +170,7 @@ ReplayCursor: struct {
         }
         ^position: 0
         loop (index, event) in recording.events {
-            if event.timestamp_ms <= timestamp_ms -> position = index + 1
+            if event.timestamp_ms <= timestamp_ms { position = index + 1 }
         }
         self.position = position
         self.sequence = recording.sequence_before(position)
@@ -181,12 +181,12 @@ ReplayCursor: struct {
         self.check(recording)!
         if direction == {
             .Forward -> {
-                if self.position >= recording.events.len() -> return Err(RecordingError.ReplayAtEnd)
+                if self.position >= recording.events.len() { return Err(RecordingError.ReplayAtEnd) }
                 self.sequence = Val(recording.events[self.position].sequence)
                 self.position += 1
             }
             .Backward -> {
-                if self.position == 0 -> return Err(RecordingError.ReplayAtBeginning)
+                if self.position == 0 { return Err(RecordingError.ReplayAtBeginning) }
                 self.position -= 1
                 self.sequence = recording.sequence_before(self.position)
             }
@@ -198,7 +198,7 @@ ReplayCursor: struct {
         if !self.identity.matches(recording.identity) {
             return Err(RecordingError.IdentityMismatch{expected: self.identity, found: recording.identity})
         }
-        if self.generation != recording.generation -> return Err(RecordingError.RecordingChanged)
+        if self.generation != recording.generation { return Err(RecordingError.RecordingChanged) }
         if self.position > recording.events.len() {
             return Err(RecordingError.CheckpointUnavailable)
         }
@@ -270,18 +270,18 @@ SessionRecording: struct {
     }
 
     first_retained_sequence: fn(self) -> Int? {
-        if self.events.len() == 0 -> return None
+        if self.events.len() == 0 { return None }
         Val(self.events[0].sequence)
     }
 
     last_retained_sequence: fn(self) -> Int? {
-        if self.events.len() == 0 -> return None
+        if self.events.len() == 0 { return None }
         Val(self.events[self.events.len() - 1].sequence)
     }
 
     // The sequence of the event a cursor at `position` last replayed.
     sequence_before: fn(self, position: Int) -> Int? {
-        if position < 1 || position > self.events.len() -> return None
+        if position < 1 || position > self.events.len() { return None }
         Val(self.events[position - 1].sequence)
     }
 
@@ -307,7 +307,7 @@ SessionRecording: struct {
         ^events: [SessionEvent]{}
         events.push(event.move())
         self.preflight(events)!
-        loop recorded in events.move() -> self.append_event_unchecked(recorded)
+        loop recorded in events.move() { self.append_event_unchecked(recorded) }
         sequence
     }
 
@@ -318,7 +318,7 @@ SessionRecording: struct {
         events: recording_parse_envelope(bytes, self.identity)!
         self.preflight(events)!
         count: events.len()
-        loop event in events.move() -> self.append_event_unchecked(event)
+        loop event in events.move() { self.append_event_unchecked(event) }
         count
     }
 
@@ -364,7 +364,7 @@ SessionRecording: struct {
     checkpoint: fn(self, cursor: ReplayCursor) -> SessionCheckpoint RecordingError! {
         cursor.check(self)!
         ^timestamp_ms: Int?{None}
-        if cursor.position > 0 -> timestamp_ms = Val(self.events[cursor.position - 1].timestamp_ms)
+        if cursor.position > 0 { timestamp_ms = Val(self.events[cursor.position - 1].timestamp_ms) }
         SessionCheckpoint{
             identity: self.identity,
             generation: self.generation,
@@ -427,8 +427,8 @@ SessionRecording: struct {
             if self.events.len() - evicted > self.limits.max_events {
                 self.event_limit_reached = true
             }
-            if self.retained_bytes > self.limits.max_bytes -> self.byte_limit_reached = true
-            if evicted >= self.events.len() -> break
+            if self.retained_bytes > self.limits.max_bytes { self.byte_limit_reached = true }
+            if evicted >= self.events.len() { break }
             oldest: self.events[evicted]
             evicted_bytes: oldest.wire_len()
             self.retained_bytes -= evicted_bytes
@@ -441,7 +441,7 @@ SessionRecording: struct {
             evicted += 1
         }
         if evicted > 0 {
-            self.events = loop index in evicted..<self.events.len() -> self.events[index]
+            self.events = [loop index in evicted..<self.events.len() { self.events[index] }]
         }
         self.generation += 1
     }
@@ -461,7 +461,7 @@ recording_parse_envelope: fn(bytes: [U8], expected_identity: SessionRecordingIde
     if values == {
         .Array(items) -> {
             ^events: [SessionEvent]{}
-            loop item in items -> events.push(recording_parse_event(item)!)
+            loop item in items { events.push(recording_parse_event(item)!) }
             events
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> Err(RecordingError.InvalidEnvelope{message: "envelope `events` must be an array"})
@@ -495,7 +495,7 @@ recording_parse_json: fn(text: String, label: String) -> Dyn RecordingError! {
         return Err(RecordingError.InvalidEvent{message: "{label} exceeds the {MAX_RECORDING_BYTES}-byte limit"})
     }
     invalid: "{label} is not valid bounded JSON"
-    value: foundation_json_parse(text) !! return Err(if label == "devtools envelope" -> RecordingError.InvalidEnvelope{message: invalid} else -> RecordingError.InvalidEvent{message: invalid})
+    value: foundation_json_parse(text) !! return Err(if label == "devtools envelope" { RecordingError.InvalidEnvelope{message: invalid} } else { RecordingError.InvalidEvent{message: invalid} })
     value
 }
 
@@ -521,7 +521,7 @@ recording_object_fields: fn(value: Dyn) -> [{key: String, value: Dyn}]? {
 recording_lookup: fn(fields: [{key: String, value: Dyn}], key: String) -> Dyn? {
     ^found: Dyn?{None}
     loop field in fields {
-        if field.key == key -> found = Val(field.value)
+        if field.key == key { found = Val(field.value) }
     }
     found
 }
@@ -553,7 +553,7 @@ recording_required_int: fn(fields: [{key: String, value: Dyn}], key: String) -> 
 recording_validate_envelope_identity: fn(fields: [{key: String, value: Dyn}], expected: SessionRecordingIdentity) RecordingError! {
     source: recording_lookup(fields, "source_id")
     build: recording_lookup(fields, "build_id")
-    if source == None && build == None -> return Ok()
+    if source == None && build == None { return Ok() }
     source_value: source ?? return Err(RecordingError.InvalidEnvelope{message: "envelope `source_id` must be a string"})
     source_text: recording_text(source_value) ?? return Err(RecordingError.InvalidEnvelope{message: "envelope `source_id` must be a string"})
     build_value: build ?? return Err(RecordingError.InvalidEnvelope{message: "envelope `build_id` must be a string"})
@@ -568,7 +568,7 @@ recording_validate_id: fn(value: String, label: String) RecordingError! {
     bytes: value.bytes()
     ^invalid: bytes.len() == 0 || bytes.len() > MAX_RECORDING_ID_BYTES
     loop byte in bytes {
-        if byte < 32 || byte == 127 -> invalid = true
+        if byte < 32 || byte == 127 { invalid = true }
     }
     if invalid {
         return Err(RecordingError.InvalidIdentity{message: "{label} must contain 1..={MAX_RECORDING_ID_BYTES} bytes and no control characters"})
@@ -585,22 +585,22 @@ recording_validate_text: fn(value: String, label: String) RecordingError! {
 recording_canonical_json: fn(value: Dyn) -> String {
     if value == {
         .Null -> "null"
-        .Bool(flag) -> if flag -> "true" else -> "false"
+        .Bool(flag) -> if flag { "true" } else { "false" }
         .Int(number) -> "{number}"
         .Float(number) -> "{number}"
         .Number(lexeme) -> lexeme
         .Text(text) -> foundation_json_quote(text)
         .Array(items) -> {
             ^parts: [String]{}
-            loop item in items -> parts.push(recording_canonical_json(item))
+            loop item in items { parts.push(recording_canonical_json(item)) }
             "[{parts.join(",")}]"
         }
         .Object(fields) -> {
             ^members: [String:Dyn]{}
-            loop field in fields -> members[field.key] = field.value
+            loop field in fields { members[field.key] = field.value }
             ^keys: members.keys().to_list()
             keys.sort()
-            parts: loop key in keys -> "{foundation_json_quote(key)}:{recording_canonical_json(members[key])}"
+            parts: [loop key in keys { "{foundation_json_quote(key)}:{recording_canonical_json(members[key])}" }]
             "{{{parts.join(",")}}}"
         }
         // The JSON parser produces no other variant.

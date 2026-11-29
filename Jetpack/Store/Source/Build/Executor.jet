@@ -104,7 +104,7 @@ build_action_failure_report: fn(action: String, exit_code: Int, stderr: String) 
 build_action_failure_stderr: fn(report: DiagnosticBuildError) -> String? Never! {
     details: report.details ?? return None
     loop field in details.fields {
-        if field.name != "stderr" -> skip
+        if field.name != "stderr" { skip }
         tree: json.parse(field.value) !! return None
         return pkg_json_text(tree)
     }
@@ -121,7 +121,7 @@ build_action_failure_stderr: fn(report: DiagnosticBuildError) -> String? Never! 
 build_execute_build_plan: fn(plan: HermeticBuildPlan, project_root: String, artifact_store: BuildArtifactStoreHandle?, grants: [BuildEffect]) -[FS, Env, Exec, Time, Time.Wait, Rand]> BuildExecutionResult BuildExecutionError! {
     selected_actions: plan.selected_action_ids() !! return Err(BuildExecutionError.InvalidGraph(err))
     loop action in plan.actions {
-        if !selected_actions.contains(action.id) -> skip
+        if !selected_actions.contains(action.id) { skip }
         loop cap in action.caps {
             if !grants.contains(cap) {
                 return Err(BuildExecutionError.MissingGrant{action: action.name, capability: cap})
@@ -147,7 +147,7 @@ build_execute_build_plan: fn(plan: HermeticBuildPlan, project_root: String, arti
                 }
             }
             completed.sort_by(fn(left: BuildActionOutcomeRow, right: BuildActionOutcomeRow) { left.action.id <=> right.action.id })
-            loop row in completed -> outcomes.push(row)
+            loop row in completed { outcomes.push(row) }
         }
     }
     report: plan.execution_report(outcomes) !! return Err(BuildExecutionError.InvalidGraph(err))
@@ -159,7 +159,7 @@ build_execute_build_plan: fn(plan: HermeticBuildPlan, project_root: String, arti
 build_execution_batches: fn(plan: HermeticBuildPlan, actions: [Int]) -> [[Int]] Never! {
     ^batches: [[Int]]{}
     ^limits: [String:Int]{}
-    loop spec in plan.resource_pools() -> limits[spec.pool.as_str()] = spec.slots
+    loop spec in plan.resource_pools() { limits[spec.pool.as_str()] = spec.slots }
     ^held: [[String:Int]]{}
     loop action_id in actions {
         ^pools: [String]{}
@@ -172,7 +172,7 @@ build_execution_batches: fn(plan: HermeticBuildPlan, actions: [Int]) -> [[Int]] 
             ^fits: true
             loop pool in pools {
                 limit: limits.get(pool) ?? 1
-                if !(limit == 0 || (used.get(pool) ?? 0) < limit) -> fits = false
+                if !(limit == 0 || (used.get(pool) ?? 0) < limit) { fits = false }
             }
             if fits {
                 slot = index
@@ -185,7 +185,7 @@ build_execution_batches: fn(plan: HermeticBuildPlan, actions: [Int]) -> [[Int]] 
             slot = batches.len() - 1
         }
         ^counts: held[slot]
-        loop pool in pools -> counts[pool] = (counts.get(pool) ?? 0) + 1
+        loop pool in pools { counts[pool] = (counts.get(pool) ?? 0) + 1 }
         held[slot] = counts
         ^batch: batches[slot]
         batch.push(action_id)
@@ -284,7 +284,7 @@ BUILD_WORK_MOUNT: "/work"
 
 // Where a folder the action reads whole is bound: its path in the work tree.
 build_folder_mount: fn(path: String) -> String Never! {
-    if path == "." -> BUILD_WORK_MOUNT else -> "{BUILD_WORK_MOUNT}/{path}"
+    if path == "." { BUILD_WORK_MOUNT } else { "{BUILD_WORK_MOUNT}/{path}" }
 }
 
 // The folder of a traced action's work tree (build_execute_actions `traces`)
@@ -327,11 +327,11 @@ build_execute_actions: fn(plan: HermeticBuildPlan, ids: [Int], project_root: Str
         }
     }
     stamps.save(project_root).drop("the stamp table only saves rehashing; a lost one costs speed, never a wrong key")
-    if runs.len() == 0 -> return results
-    outcomes: build_run_actions(runs, if jobs < 1 -> 1 else -> jobs)
+    if runs.len() == 0 { return results }
+    outcomes: build_run_actions(runs, if jobs < 1 { 1 } else { jobs })
     loop index in 0..<runs.len() {
         slot: slots[index]
-        if traces == .Val(folder) -> build_keep_step_traces(runs[index], folder)
+        if traces == .Val(folder) { build_keep_step_traces(runs[index], folder) }
         if outcomes[index] == {
             .Ok(receipt) -> {
                 if build_finish_action(runs[index], receipt, project_root) == {
@@ -369,7 +369,7 @@ build_keep_step_traces: fn(run: BuildActionRun, traces: String) -[FS]> Never! {
 build_run_actions: fn(runs: [BuildActionRun], jobs: Int) -[FS, Env, Exec, Time, Time.Wait]> [ProcessReceipt BuildExecutionError!] Never! {
     ^results: [ProcessReceipt BuildExecutionError!]{}
     if !runs.any(fn(run) { run.cpu_limit_ms > 0 }) {
-        specs: loop run in runs -> run.command.spec
+        specs: [loop run in runs { run.command.spec }]
         if process.run_all(specs, jobs) == {
             .Ok(receipts) -> {
                 loop index in 0..<runs.len() {
@@ -391,7 +391,7 @@ build_run_actions: fn(runs: [BuildActionRun], jobs: Int) -[FS, Env, Exec, Time, 
     }
     cores: sys.cpu_count()
     ^finished: [(ProcessReceipt BuildExecutionError!)?]{}
-    loop _ in 0..<runs.len() -> finished.push(None)
+    loop _ in 0..<runs.len() { finished.push(None) }
     ^children: [ProcessChild]{}
     ^watches: [BuildActionWatch]{}
     clock: time.instant()
@@ -413,7 +413,7 @@ build_run_actions: fn(runs: [BuildActionRun], jobs: Int) -[FS, Env, Exec, Time, 
             started += 1
         }
         loop at in 0..<children.len() {
-            if !watches[at].live -> skip
+            if !watches[at].live { skip }
             run: watches[at].run
             if children[at].exited() !! true {
                 watches[at].live = false
@@ -423,7 +423,7 @@ build_run_actions: fn(runs: [BuildActionRun], jobs: Int) -[FS, Env, Exec, Time, 
                 skip
             }
             now: clock.elapsed().ns
-            if watches[at].stopped || watches[at].limit_ns <= 0 || now < watches[at].due_ns -> skip
+            if watches[at].stopped || watches[at].limit_ns <= 0 || now < watches[at].due_ns { skip }
             watches[at].due_ns = now + BUILD_CPU_SAMPLE_NS
             used: sys.tree_cpu_time(children[at].id()) !! skip
             watches[at].used_ns = used.ns
@@ -433,7 +433,7 @@ build_run_actions: fn(runs: [BuildActionRun], jobs: Int) -[FS, Env, Exec, Time, 
         }
         if running > 0 {
             time.sleep(time.duration_ms(pause))
-            if pause < 10 -> pause = if pause * 2 > 10 -> 10 else -> pause * 2
+            if pause < 10 { pause = if pause * 2 > 10 { 10 } else { pause * 2 } }
         }
     }
     loop outcome in finished {
@@ -448,10 +448,10 @@ build_run_actions: fn(runs: [BuildActionRun], jobs: Int) -[FS, Env, Exec, Time, 
 // counts descendants that were live then.
 build_wait_action: fn(run: BuildActionRun, child: ProcessChild, watch: BuildActionWatch, cores: Int) -[FS, Exec, Time.Wait]> ProcessReceipt BuildExecutionError! {
     receipt: child.wait() !! return Err(build_abandon_action(run, NativeSandboxError.IO("{err}")))
-    if !watch.stopped -> return Ok(receipt)
+    if !watch.stopped { return Ok(receipt) }
     files.remove_all(run.sandbox).drop("the action sandbox is removed best-effort; the CPU limit is reported")
     waited: (receipt.user_cpu_ns ?? 0) + (receipt.system_cpu_ns ?? 0)
-    used: if watch.used_ns > waited -> watch.used_ns else -> waited
+    used: if watch.used_ns > waited { watch.used_ns } else { waited }
     // copy: the error names the action the run still owns.
     Err(BuildExecutionError.OverCPU{action: run.action.name.copy(), limit_ms: run.cpu_limit_ms, cores: cores, used_ms: used /% 1000000})
 }
@@ -478,21 +478,21 @@ build_start_action: fn(plan: HermeticBuildPlan, declared: HermeticBuildAction, p
     // Only an action with no ambient effect is reused (build_effects_reusable),
     // and only from a given store. Store byte limits apply only when the store
     // is on.
-    reuse: if action.reusable() -> artifact_store else -> None
+    reuse: if action.reusable() { artifact_store } else { None }
     bounded: reuse != None
     inputs: build_snapshot_declared_inputs(project_root, action, bounded: bounded) !! return Err(build_io_action(action, err))
-    ^snapshots: loop input in inputs -> input.snapshot
+    ^snapshots: [loop input in inputs { input.snapshot }]
     snapshots.extend(build_snapshot_folders(^stamps, project_root, action) !! return Err(build_io_action(action, err)))
     // A tool another step makes is a declared input, run from the work
     // tree; any other tool is looked up through the action's toolchain.
     made_tool: action.inputs.contains(action.argv[0])
-    ^executable: if made_tool -> files.join(project_root, action.argv[0]) else -> build_resolve_program_path(plan, action.toolchain, action.argv[0]) ?? return Err(BuildExecutionError.IO{action: action.name, detail: "tool {action.argv[0]} was not found"})
+    ^executable: if made_tool { files.join(project_root, action.argv[0]) } else { build_resolve_program_path(plan, action.toolchain, action.argv[0]) ?? return Err(BuildExecutionError.IO{action: action.name, detail: "tool {action.argv[0]} was not found"}) }
     executable_digest: build_tool_digest(action, inputs, executable) !! return Err(err)
     ^action_probe_names: [String]{}
-    loop probe in action.probes -> action_probe_names.push(plan.probes[probe.id].name)
+    loop probe in action.probes { action_probe_names.push(plan.probes[probe.id].name) }
     ^effective_probe_facts: [BuildProbeFact]{}
     loop fact in probe_facts {
-        if action_probe_names.contains(fact.name) -> effective_probe_facts.push(fact.copy())
+        if action_probe_names.contains(fact.name) { effective_probe_facts.push(fact.copy()) }
     }
     programs: build_found_programs(plan, action, probe_facts) !! return Err(err)
     ^program_digests: [ContentDigest]{}
@@ -525,8 +525,8 @@ build_start_action: fn(plan: HermeticBuildPlan, declared: HermeticBuildAction, p
         }
     }
     ^rebuild_status: ActionCacheStatus.Miss(restore_failure ?? .NoLocalActionRecord)
-    if reuse == None -> rebuild_status = ActionCacheStatus.Miss(.ReuseOff)
-    if !action.reusable() -> rebuild_status = ActionCacheStatus.Miss(.AmbientEffect)
+    if reuse == None { rebuild_status = ActionCacheStatus.Miss(.ReuseOff) }
+    if !action.reusable() { rebuild_status = ActionCacheStatus.Miss(.AmbientEffect) }
     build_record_cache_event(action.name, key, rebuild_status, "lookup", None)
 
     sandbox: files.join(files.join(project_root, ".jet/build-sandbox"), "{sys.pid()}-{action.id}-{key.removeprefix("act-sha256:")}")
@@ -550,7 +550,7 @@ build_start_action: fn(plan: HermeticBuildPlan, declared: HermeticBuildAction, p
     ^staged_inputs: [ActionInputCapture]{}
     if sys.is_linux() {
         loop input in inputs {
-            if action.outputs.contains(input.snapshot.path) -> staged_inputs.push(input) else {
+            if action.outputs.contains(input.snapshot.path) { staged_inputs.push(input) } else {
                 // Bind-mount read-only directly into `/work/<path>` so large
                 // inputs need no RAM copy and keep st_nlink == 1.
                 if build_stage_folder(sandbox, input) == .Val(error) {
@@ -577,10 +577,10 @@ build_start_action: fn(plan: HermeticBuildPlan, declared: HermeticBuildAction, p
         files.create_dir_all(files.join(sandbox, BUILD_STEP_TRACE_FOLDER)) !! return Err(build_io_action(action, BuildIOError.from(err)))
         // The child's own path to its work tree: the Linux sandbox binds it
         // at BUILD_WORK_MOUNT; Seatbelt runs it where it is.
-        work: if sys.is_linux() -> BUILD_WORK_MOUNT else -> sandbox
+        work: if sys.is_linux() { BUILD_WORK_MOUNT } else { sandbox }
         runtime_env["JET_TRACE_FILE"] = "{work}/{BUILD_STEP_TRACE_FOLDER}/%p.json"
     }
-    if threads == .Val(cap) -> runtime_env[ENV_JET_BUILD_THREADS] = "{cap}"
+    if threads == .Val(cap) { runtime_env[ENV_JET_BUILD_THREADS] = "{cap}" }
     loop folder in action.folders {
         source: build_folder_source(project_root, folder) !! return Err(build_io_action(action, err))
         if sys.is_linux() {
@@ -616,8 +616,8 @@ build_start_action: fn(plan: HermeticBuildPlan, declared: HermeticBuildAction, p
     // Where the host can read a process tree's CPU time, the step's limit is
     // CPU time and the wall clock only a far-out hang guard; elsewhere the
     // limit stays wall-clock time.
-    cpu_limit_ms: if sys.is_linux() -> limit_ms else -> 0
-    timeout: time.duration_ms(if cpu_limit_ms > 0 -> limit_ms * BUILD_WALL_GUARD else -> limit_ms)
+    cpu_limit_ms: if sys.is_linux() { limit_ms } else { 0 }
+    timeout: time.duration_ms(if cpu_limit_ms > 0 { limit_ms * BUILD_WALL_GUARD } else { limit_ms })
     command: foundation_native_sandbox_command(executable, runtime_args, sandbox, None, runtime_env, share_network, mounts, programs, Val(timeout)) !! {
         files.remove_all(sandbox).drop("the action sandbox is removed best-effort; the sandbox error is reported")
         return Err(build_native_sandbox_error(action, err))
@@ -642,21 +642,21 @@ build_stage_inputs: fn(sandbox: String, inputs: [ActionInputCapture]) -[FS, Env]
     }
     ^write_failure: BuildIOError?{None}
     task.group staging(limit: sys.cpu_count()) {
-        writes: loop index in 0..<staged -> task build_stage_input(sandbox, inputs[index])
+        writes: [loop index in 0..<staged { task build_stage_input(sandbox, inputs[index]) }]
         loop (index, handle) in writes {
             written: handle.join() !! {written: false, error: Val(BuildIOError.new(.Other, "writing `{inputs[index].snapshot.path}` stopped"))}
-            if write_failure == None && written.error == .Val(error) -> write_failure = Val(error)
+            if write_failure == None && written.error == .Val(error) { write_failure = Val(error) }
         }
     }
-    if write_failure == .Val(error) -> return Err(error)
-    if folder_failure == .Val(error) -> return Err(error)
+    if write_failure == .Val(error) { return Err(error) }
+    if folder_failure == .Val(error) { return Err(error) }
 }
 
 // Makes the folder input `input` lands in under `sandbox`.
 build_stage_folder: fn(sandbox: String, input: ActionInputCapture) -[FS]> BuildIOError? Never! {
     to: build_resolve_under(sandbox, input.snapshot.path) !! return Val(err)
     parent: files.dirname(to)
-    if parent != "" -> files.create_dir_all(parent) !! return Val(BuildIOError.from(err))
+    if parent != "" { files.create_dir_all(parent) !! return Val(BuildIOError.from(err)) }
     None
 }
 
@@ -665,14 +665,14 @@ build_stage_folder: fn(sandbox: String, input: ActionInputCapture) -[FS]> BuildI
 build_stage_input: fn(sandbox: String, input: ActionInputCapture) -[FS]> {written: Bool, error: BuildIOError?} Never! {
     to: build_resolve_under(sandbox, input.snapshot.path) !! return {written: false, error: Val(err)}
     ^reader: files.open(input.source) !! return {written: false, error: Val(BuildIOError.from(err))}
-    mode: if input.snapshot.executable -> 0o755 else -> 0o600
+    mode: if input.snapshot.executable { 0o755 } else { 0o600 }
     ^writer: files.create(to, if_exists: .Replace, mode: Val(mode)) !! return {written: false, error: Val(BuildIOError.from(err))}
     loop {
         chunk: reader.read_bytes(BUILD_READ_CHUNK_BYTES) !! {
             close(writer)
             return {written: false, error: Val(BuildIOError.from(err))}
         }
-        if chunk.len() == 0 -> break
+        if chunk.len() == 0 { break }
         writer.write_bytes(chunk) !! {
             close(writer)
             return {written: false, error: Val(BuildIOError.from(err))}
@@ -689,7 +689,7 @@ build_stage_input: fn(sandbox: String, input: ActionInputCapture) -[FS]> {writte
 // name when it is no file.
 build_tool_digest: fn(action: HermeticBuildAction, inputs: [ActionInputCapture], executable: String) -[FS]> ContentDigest BuildExecutionError! {
     loop input in inputs {
-        if input.snapshot.path == action.argv[0] -> return Ok(input.snapshot.digest.copy())
+        if input.snapshot.path == action.argv[0] { return Ok(input.snapshot.digest.copy()) }
     }
     if files.is_file(executable) {
         return Ok(build_stream_host_digest(executable) !! return Err(build_io_action(action, err)))
@@ -750,7 +750,7 @@ build_finish_action: fn(run: BuildActionRun, receipt: ProcessReceipt, project_ro
     key: run.key
     sandbox: run.sandbox
     ran: foundation_native_sandbox_finish(run.command, receipt) !! return Err(build_abandon_action(run, err))
-    code: if ran.receipt.signal != None -> 1 else -> ran.receipt.code
+    code: if ran.receipt.signal != None { 1 } else { ran.receipt.code }
     if !ran.receipt.success {
         files.remove_all(sandbox).drop("the action sandbox is removed best-effort; the action failure is reported")
         report: build_action_failure_report(action.name, code, ran.receipt.errors.trim())
@@ -795,13 +795,13 @@ build_publish_sandbox_outputs: fn(sandbox: String, project_root: String, action:
     ^total: 0
     loop declared in action.outputs {
         from: build_resolve_under(sandbox, declared)!
-        limit: if bounded -> build_read_budget(total) else -> BUILD_NO_BYTE_LIMIT
+        limit: if bounded { build_read_budget(total) } else { BUILD_NO_BYTE_LIMIT }
         if build_kept_output(action, declared) == {
             .Val(kept) -> {
                 streamed: build_stream_file_digest(sandbox, from, limit, shown: declared) !! return Err(err)
                 total += streamed.byte_len
                 write: build_output_write(project_root, kept, streamed.digest, bounded: bounded) !! return Err(err)
-                if write == .HandEdited -> return Ok(Val(declared.copy()))
+                if write == .HandEdited { return Ok(Val(declared.copy())) }
                 writes.push(write)
             }
             .None -> {
@@ -810,9 +810,9 @@ build_publish_sandbox_outputs: fn(sandbox: String, project_root: String, action:
             }
         }
     }
-    move_limit: if bounded -> BUILD_MAX_ACTION_FILE_BYTES else -> BUILD_NO_BYTE_LIMIT
+    move_limit: if bounded { BUILD_MAX_ACTION_FILE_BYTES } else { BUILD_NO_BYTE_LIMIT }
     loop index in 0..<action.outputs.len() {
-        if writes[index] == .Unchanged -> skip
+        if writes[index] == .Unchanged { skip }
         declared: action.outputs[index]
         to: build_resolve_under(project_root, declared)!
         build_prepare_output_destination(project_root, to)!
@@ -826,7 +826,7 @@ build_publish_sandbox_outputs: fn(sandbox: String, project_root: String, action:
 build_execute_probes: fn(plan: HermeticBuildPlan, selected: [Int]) -[FS, Env, Exec, Time.Wait, Rand]> [BuildProbeFact] BuildExecutionError! {
     ^facts: [BuildProbeFact]{}
     loop probe in plan.probes {
-        if !selected.contains(probe.id) -> skip
+        if !selected.contains(probe.id) { skip }
         result: if probe.kind == {
             .FindProgram(program) -> if build_resolve_program_path(plan, probe.toolchain, program) == {
                 .Val(path) -> {success: true, detail: path}
@@ -834,7 +834,7 @@ build_execute_probes: fn(plan: HermeticBuildPlan, selected: [Int]) -[FS, Env, Ex
             }
             .FindFolder(file) -> {
                 search: foundation_find_folder(file, foundation_library_folders())
-                found: search.found ?? return Err(BuildExecutionError.FolderNotFound{probe: probe.name, file: file, searched: loop miss in search.misses -> "{miss.folder}: {miss.reason}"})
+                found: search.found ?? return Err(BuildExecutionError.FolderNotFound{probe: probe.name, file: file, searched: [loop miss in search.misses { "{miss.folder}: {miss.reason}" }]})
                 {success: true, detail: found.folder}
             }
             .PkgConfig(package, min_version) -> {
@@ -849,7 +849,7 @@ build_execute_probes: fn(plan: HermeticBuildPlan, selected: [Int]) -[FS, Env, Ex
             .HeaderCheck(header) -> build_run_compile_probe(plan, probe.toolchain, "#include <{header}>\nint main(void) {{ return 0; }}\n")!
             .CompileCheck(_, includes, code) -> {
                 ^source: ""
-                loop header in includes -> source = "{source}#include <{header}>\n"
+                loop header in includes { source = "{source}#include <{header}>\n" }
                 source = "{source}int main(void) {{\n{code}\nreturn 0;\n}}\n"
                 build_run_compile_probe(plan, probe.toolchain, source)!
             }
@@ -867,18 +867,18 @@ build_execute_probes: fn(plan: HermeticBuildPlan, selected: [Int]) -[FS, Env, Ex
 // only reads the host.
 build_probes_run_sandboxed: fn(plan: HermeticBuildPlan, selected: [Int]) -> Bool Never! {
     loop probe in plan.probes {
-        if !selected.contains(probe.id) -> skip
+        if !selected.contains(probe.id) { skip }
         runs: if probe.kind == {
             .FindProgram(_) | .FindFolder(_) -> false
             .PkgConfig(_, _) | .HeaderCheck(_) | .CompileCheck(_, _, _) -> true
         }
-        if runs -> return true
+        if runs { return true }
     }
     false
 }
 
 build_receipt_code: fn(receipt: ProcessReceipt) -> Int Never! {
-    if receipt.signal != None -> 1 else -> receipt.code
+    if receipt.signal != None { 1 } else { receipt.code }
 }
 
 // Run a probe sandboxed: a private temporary root, the optional probe source
@@ -922,29 +922,29 @@ build_run_compile_probe: fn(plan: HermeticBuildPlan, toolchain: ToolchainHandle,
     ^compiler: String?{None}
     names: [String]{"cc", "clang", "gcc"}
     loop name in names {
-        if compiler == None -> compiler = build_resolve_program_path(plan, toolchain, name)
+        if compiler == None { compiler = build_resolve_program_path(plan, toolchain, name) }
     }
     found: compiler ?? return Ok({success: false, detail: "no C compiler (`cc`, `clang`, or `gcc`) was found"})
     receipt: build_run_probe_sandboxed(found, [String]{"-x", "c", "-fsyntax-only", "probe.c"}, Val({path: "probe.c", contents: source}), time.duration_ms(NATIVE_SANDBOX_DEFAULT_ACTION_TIMEOUT_MS))!
-    if receipt.success -> return Ok({success: true, detail: "{found} accepted the syntax probe"})
+    if receipt.success { return Ok({success: true, detail: "{found} accepted the syntax probe"}) }
     detail: receipt.errors.trim()
-    Ok({success: false, detail: if detail == "" -> "{found} rejected the syntax probe" else -> "{found}: {detail}"})
+    Ok({success: false, detail: if detail == "" { "{found} rejected the syntax probe" } else { "{found}: {detail}" }})
 }
 
 build_path_component_count: fn(path: String) -> Int Never! {
-    ^count: if path.starts_with("/") -> 1 else -> 0
+    ^count: if path.starts_with("/") { 1 } else { 0 }
     parts: path.split("/").to_list()
     loop index in 0..<parts.len() {
         part: parts[index]
-        if part == "" -> skip
-        if part == "." && !(index == 0 && !path.starts_with("/")) -> skip
+        if part == "" { skip }
+        if part == "." && !(index == 0 && !path.starts_with("/")) { skip }
         count += 1
     }
     count
 }
 
 build_canonical_executable_path: fn(program: String) -[FS, Env]> String? Never! {
-    if !files.is_file(program) -> return None
+    if !files.is_file(program) { return None }
     resolved: files.canonicalize(program) !! return None
     Val(resolved)
 }
@@ -960,11 +960,11 @@ build_find_program_path: fn(program: String) -[FS, Env]> String? Never! {
     }
     paths: sys.get("PATH") ?? return None
     loop directory in paths.split(":") {
-        if !directory.starts_with("/") -> skip
+        if !directory.starts_with("/") { skip }
         candidate: files.join(directory, program)
         if files.is_file(candidate) {
             resolved: files.canonicalize(candidate) !! return None
-            return if resolved.starts_with("/") -> Val(resolved) else -> None
+            return if resolved.starts_with("/") { Val(resolved) } else { None }
         }
     }
     None
@@ -984,11 +984,11 @@ build_resolve_program_path: fn(plan: HermeticBuildPlan, toolchain_handle: Toolch
             return build_canonical_tool_path(toolchain, declared)
         }
     }
-    if toolchain.resolution == ToolchainResolution.DeclaredOnly -> return None
+    if toolchain.resolution == ToolchainResolution.DeclaredOnly { return None }
     if build_path_component_count(program) > 1 {
-        if build_canonical_executable_path(program) == .Val(path) -> return Val(path)
+        if build_canonical_executable_path(program) == .Val(path) { return Val(path) }
     }
-    if toolchain.role == ToolchainRole.Host -> return build_find_program_path(program)
+    if toolchain.role == ToolchainRole.Host { return build_find_program_path(program) }
     if build_target_matches_running_host(toolchain.target_triple) {
         return build_find_program_path(program)
     }
@@ -1013,9 +1013,9 @@ build_target_matches_running_host: fn(triple: String) -[Env]> Bool Never! {
 build_canonical_tool_path: fn(toolchain: HermeticBuildToolchain, declared: String) -[FS, Env]> String? Never! {
     loop mount in toolchain.mounts {
         relative: build_strip_path_prefix(declared, mount.destination) ?? skip
-        if relative.contains("..") -> return None
+        if relative.contains("..") { return None }
         ^source: mount.source
-        loop part in relative -> source = files.join(source, part)
+        loop part in relative { source = files.join(source, part) }
         return build_canonical_executable_path(source)
     }
     build_canonical_executable_path(declared)
@@ -1026,7 +1026,7 @@ build_canonical_tool_path: fn(toolchain: HermeticBuildToolchain, declared: Strin
 build_path_parts: fn(path: String) -> [String] Never! {
     ^parts: [String]{}
     loop part in path.split("/") {
-        if part == "" || part == "." -> skip
+        if part == "" || part == "." { skip }
         parts.push(part)
     }
     parts
@@ -1035,12 +1035,12 @@ build_path_parts: fn(path: String) -> [String] Never! {
 // The components of `path` after `prefix`, or None when `prefix`'s components
 // do not lead `path` (an absolute and a relative path never match).
 build_strip_path_prefix: fn(path: String, prefix: String) -> [String]? Never! {
-    if path.starts_with("/") != prefix.starts_with("/") -> return None
+    if path.starts_with("/") != prefix.starts_with("/") { return None }
     path_parts: build_path_parts(path)
     prefix_parts: build_path_parts(prefix)
-    if prefix_parts.len() > path_parts.len() -> return None
+    if prefix_parts.len() > path_parts.len() { return None }
     loop index in 0..<prefix_parts.len() {
-        if path_parts[index] != prefix_parts[index] -> return None
+        if path_parts[index] != prefix_parts[index] { return None }
     }
     Val(path_parts.slice(prefix_parts.len(), path_parts.len()))
 }
@@ -1048,24 +1048,24 @@ build_strip_path_prefix: fn(path: String, prefix: String) -> [String]? Never! {
 // Linux keeps declared virtual paths (the sandbox projects the mounts); macOS
 // and Windows translate only the declared mount paths at the adapter boundary.
 build_runtime_toolchain_arguments: fn(plan: HermeticBuildPlan, handle: ToolchainHandle, args: [String]) -[Env]> [String] Never! {
-    if sys.is_linux() -> return args.copy()
+    if sys.is_linux() { return args.copy() }
     toolchain: plan.toolchain(handle) ?? return args
-    loop argument in args -> build_runtime_toolchain_argument(toolchain, argument)
+    [loop argument in args { build_runtime_toolchain_argument(toolchain, argument) }]
 }
 
 build_runtime_toolchain_environment: fn(plan: HermeticBuildPlan, handle: ToolchainHandle, env: [String:String]) -[Env]> [String:String] Never! {
-    if sys.is_linux() -> return env.copy()
+    if sys.is_linux() { return env.copy() }
     toolchain: plan.toolchain(handle) ?? return env
     ^out: [String:String]{}
-    loop key in env.keys() -> out[key] = build_runtime_toolchain_argument(toolchain, env[key])
+    loop key in env.keys() { out[key] = build_runtime_toolchain_argument(toolchain, env[key]) }
     out
 }
 
 build_runtime_toolchain_argument: fn(toolchain: HermeticBuildToolchain, argument: String) -> String Never! {
-    if build_runtime_mount_path(toolchain, argument) == .Val(path) -> return path
+    if build_runtime_mount_path(toolchain, argument) == .Val(path) { return path }
     prefixes: [String]{"--sysroot=", "-isysroot=", "-I", "-L", "-include", "-isystem", "-iquote", "-idirafter", "-imacros"}
     loop prefix in prefixes {
-        if !argument.starts_with(prefix) -> skip
+        if !argument.starts_with(prefix) { skip }
         if build_runtime_mount_path(toolchain, argument.removeprefix(prefix)) == .Val(path) {
             return "{prefix}{path}"
         }
@@ -1079,11 +1079,11 @@ build_runtime_mount_path: fn(toolchain: HermeticBuildToolchain, value: String) -
         loop destination.ends_with("/") || destination.ends_with("\\") {
             destination = destination.slice(0, destination.len() - 1)
         }
-        if value == destination -> return Val(mount.source)
-        if !value.starts_with(destination) -> skip
+        if value == destination { return Val(mount.source) }
+        if !value.starts_with(destination) { skip }
         suffix: value.removeprefix(destination)
-        if !suffix.starts_with("/") && !suffix.starts_with("\\") -> skip
-        relative: suffix.removeprefix(if suffix.starts_with("/") -> "/" else -> "\\")
+        if !suffix.starts_with("/") && !suffix.starts_with("\\") { skip }
+        relative: suffix.removeprefix(if suffix.starts_with("/") { "/" } else { "\\" })
         return Val(files.join(mount.source, relative))
     }
     None
@@ -1100,7 +1100,7 @@ build_toolchain_provenance_digest: fn(plan: HermeticBuildPlan, handle: Toolchain
 
 // The derived `Debug` form of `BuildToolchain` and the types inside it.
 build_debug_toolchain: fn(t: HermeticBuildToolchain) -> String Never! {
-    role: if t.role == ToolchainRole.Host -> "Host" else -> "Target"
+    role: if t.role == ToolchainRole.Host { "Host" } else { "Target" }
     sdk: if t.sdk == {
         .Val(value) -> "Some(SdkIdentity {{ name: {build_debug_quote(value.name)}, version: {build_debug_quote(value.version)}, provenance: {build_debug_provenance(value.provenance)} }})"
         .None -> "None"
@@ -1115,9 +1115,9 @@ build_debug_toolchain: fn(t: HermeticBuildToolchain) -> String Never! {
     }
     ^tool_keys: t.tools.keys().to_list()
     tool_keys.sort()
-    tools: loop key in tool_keys -> "{build_debug_quote(key)}: {build_debug_quote(t.tools[key])}"
-    resolution: if t.resolution == ToolchainResolution.Ambient -> "Ambient" else -> "DeclaredOnly"
-    mounts: loop mount in t.mounts -> "BuildMount {{ source: {build_debug_quote(mount.source)}, destination: {build_debug_quote(mount.destination)}, identity: {build_debug_quote(mount.identity)} }}"
+    tools: [loop key in tool_keys { "{build_debug_quote(key)}: {build_debug_quote(t.tools[key])}" }]
+    resolution: if t.resolution == ToolchainResolution.Ambient { "Ambient" } else { "DeclaredOnly" }
+    mounts: [loop mount in t.mounts { "BuildMount {{ source: {build_debug_quote(mount.source)}, destination: {build_debug_quote(mount.destination)}, identity: {build_debug_quote(mount.identity)} }}" }]
     "BuildToolchain {{ id: ToolchainId({t.id}), name: {build_debug_quote(t.name)}, role: {role}, host_triple: {build_debug_quote(t.host_triple)}, target_triple: {build_debug_quote(t.target_triple)}, sdk: {sdk}, linker: {linker}, sysroot: {sysroot}, tools: {{{tools.join(", ")}}}, resolution: {resolution}, mounts: [{mounts.join(", ")}], provenance: {build_debug_provenance(t.provenance)} }}"
 }
 

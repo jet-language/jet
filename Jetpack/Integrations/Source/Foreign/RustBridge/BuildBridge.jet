@@ -111,7 +111,7 @@ pkg_ffi_link_for: fn(request: RustBridgeBuild, key: String, paths: BridgePaths, 
 // misses while saved work isn't reused (BUILD_REUSE_SAVED_WORK, off): each
 // build runs Cargo again.
 pkg_ffi_verified_cache_hit: fn(request: RustBridgeBuild, key: String, deps: [String:String], paths: BridgePaths) -[FS, Env, Exec, Time, Time.Wait]> FFILink? RustBridgeError! {
-    if !BUILD_REUSE_SAVED_WORK -> return Ok(None)
+    if !BUILD_REUSE_SAVED_WORK { return Ok(None) }
     artifacts: pkg_ffi_bridge_artifact_paths(paths.rlib, paths.target, paths.crate_name) ?? return Ok(None)
     if pkg_ffi_bridge_artifact_integrity_diagnostic(paths.target, paths.crate_name, deps, artifacts) == .Val(diagnostic) {
         return Err(pkg_ffi_single_error(diagnostic))
@@ -125,7 +125,7 @@ pkg_ffi_verified_cache_hit: fn(request: RustBridgeBuild, key: String, deps: [Str
 
 pkg_ffi_first_dependency: fn(deps: [String:String]) -> String Never! {
     names: pkg_ffi_sorted_keys(deps)
-    if names.len() == 0 -> return "a foreign crate"
+    if names.len() == 0 { return "a foreign crate" }
     "{names[0]}@{deps[names[0]]}"
 }
 
@@ -145,7 +145,7 @@ pkg_ffi_build_bridge_full: fn(request: RustBridgeBuild) -[FS, Env, Exec, Time, T
     paths: pkg_ffi_bridge_paths(key, selected_target, request.native_link_args, rust_toolchain)
     // Fast path: existence is not proof, the manifest must bless the bytes.
     fast_hit: pkg_ffi_verified_cache_hit(request, key, deps, paths)!
-    if fast_hit == .Val(link) -> return Ok(link)
+    if fast_hit == .Val(link) { return Ok(link) }
     cargo_path: pkg_ffi_command_path("cargo") ?? return Err(pkg_ffi_single_error(diagnostic_from_registry("E0703", None, "can't call foreign Rust crates without `cargo`", "Jet builds a small helper crate for each `extern rust` dependency set", "install Rust from https://rustup.rs (this includes `cargo`), then try again")))
     files.create_dir_all(paths.cache_root) !! return Err(pkg_ffi_tool_error("couldn't create the FFI cache folder: {err}"))
     // Slow path: another process may be building this key right now. Cargo's
@@ -155,7 +155,7 @@ pkg_ffi_build_bridge_full: fn(request: RustBridgeBuild) -[FS, Env, Exec, Time, T
     defer close(lock)
     // Re-check under the lock: the holder may have just finished this key.
     locked_hit: pkg_ffi_verified_cache_hit(request, key, deps, paths)!
-    if locked_hit == .Val(link) -> return Ok(link)
+    if locked_hit == .Val(link) { return Ok(link) }
     pkg_ffi_invalidate_bridge_artifacts(paths.rlib, paths.target, paths.crate_name)
     manifest: pkg_ffi_write_bridge_sources(request, deps, paths, native_toolchain)!
     sandbox_status: foundation_native_sandbox_status()
@@ -190,19 +190,19 @@ pkg_ffi_write_bridge_sources: fn(request: RustBridgeBuild, deps: [String:String]
     ^has_native: false
     loop entry in entries {
         lang: entry.inline_lang() ?? skip
-        if lang == "c" || lang == "cpp" -> has_native = true
+        if lang == "c" || lang == "cpp" { has_native = true }
     }
     files.write(manifest, pkg_ffi_emit_cargo_toml(paths.crate_name, deps)) !! return Err(pkg_ffi_tool_error("couldn't write the FFI manifest: {err}"))
     if has_native {
         loop index in 0..<entries.len() {
             lang: entries[index].inline_lang() ?? skip
-            if lang != "c" && lang != "cpp" -> skip
+            if lang != "c" && lang != "cpp" { skip }
             files.write(files.join(paths.cache_root, "inline_{index}.{lang}"), pkg_ffi_emit_native_inline_source(entries[index], index)) !! return Err(pkg_ffi_tool_error("couldn't write the inline foreign source: {err}"))
         }
     }
     ^handle_names: [String]{}
     loop fact in request.handle_facts {
-        if !handle_names.contains(fact.jet_name) -> handle_names.push(fact.jet_name)
+        if !handle_names.contains(fact.jet_name) { handle_names.push(fact.jet_name) }
     }
     wrapper_source: pkg_ffi_emit_wrapper_lib_with_handles(entries, handle_names, request.record_defs)
     files.write(files.join(src_dir, "lib.rs"), wrapper_source) !! return Err(pkg_ffi_tool_error("couldn't write the FFI wrappers: {err}"))
@@ -219,7 +219,7 @@ pkg_ffi_run_sandboxed_cargo: fn(cargo_path: String, selected_target: String, pat
     sandbox_env["HOME"] = "/work/output/home"
     sandbox_env["SOURCE_DATE_EPOCH"] = "0"
     if sys.get("PATH") == .Val(path) {
-        if path != "" -> sandbox_env["PATH"] = path
+        if path != "" { sandbox_env["PATH"] = path }
     }
     cargo_home: sys.get("CARGO_HOME") ?? files.join(pkg_ffi_dirs_home(), ".cargo")
     ^mounts: [NativeSandboxMount]{}
@@ -239,11 +239,11 @@ pkg_ffi_run_sandboxed_cargo: fn(cargo_path: String, selected_target: String, pat
 // The user-facing diagnostic for a failed sandboxed Cargo build.
 pkg_ffi_cargo_failure: fn(entries: [ExternEntry], deps: [String:String], stderr: String) -> Diagnostic Never! {
     loop entry in entries {
-        if entry.inline == None -> skip
+        if entry.inline == None { skip }
         return diagnostic_from_registry("E3222", None, "the foreign body doesn't match the Jet signature at {entry.line_hint}", "Jet compiled and linked the body against the declared scalar ABI contract, and the foreign toolchain rejected that contract", "make the foreign function name, parameter types, return type, operands, and target match the Jet signature")
     }
     if pkg_ffi_looks_like_signature_mismatch(stderr) {
-        hint: if entries.len() > 0 -> entries[0].line_hint else -> "an `extern rust` declaration"
+        hint: if entries.len() > 0 { entries[0].line_hint } else { "an `extern rust` declaration" }
         mismatch: diagnostic_from_registry("E0705", None, "the Rust item doesn't match the Jet signature at {hint}", "the `= \"rust::path\"` on an `extern rust` line must name a safe Rust function whose parameters and return type match what you wrote", "check the path and types on {hint}, or pick a different Rust function")
         return diagnostic_with_detail(mismatch, "  cargo said:\n{pkg_ffi_stable_cargo_detail(stderr)}")
     }
@@ -253,7 +253,7 @@ pkg_ffi_cargo_failure: fn(entries: [ExternEntry], deps: [String:String], stderr:
 // `cargo metadata --format-version 1` for the generated manifest.
 pkg_ffi_cargo_metadata: fn(cargo: String, manifest: String) -[Exec, Time.Wait]> String ForeignBridgeError! {
     receipt: process.cmd([String]{cargo, "metadata", "--format-version", "1", "--manifest-path", manifest}).run() !! return Err(pkg_bridge_error("could not run Cargo metadata: {err}"))
-    if !receipt.success -> return Err(pkg_bridge_error(pkg_ffi_stable_cargo_detail(receipt.errors)))
+    if !receipt.success { return Err(pkg_bridge_error(pkg_ffi_stable_cargo_detail(receipt.errors))) }
     Ok(receipt.output)
 }
 
@@ -287,13 +287,13 @@ pkg_ffi_cargo_metadata_has_compile_time_code: fn(metadata: String, bridge_crate_
     packages: pkg_ffi_json_items(pkg_ffi_json_field(document, "packages")!)!
     loop package in packages {
         package_name: pkg_ffi_json_text(pkg_ffi_json_field(package, "name")!)!
-        if package_name == bridge_crate_name -> skip
+        if package_name == bridge_crate_name { skip }
         targets: pkg_ffi_json_items(pkg_ffi_json_field(package, "targets")!)!
         loop target in targets {
             kinds: pkg_ffi_json_items(pkg_ffi_json_field(target, "kind")!)!
             loop kind in kinds {
                 if pkg_json_text(kind) == .Val(name) {
-                    if name == "custom-build" || name == "proc-macro" -> return Ok(true)
+                    if name == "custom-build" || name == "proc-macro" { return Ok(true) }
                 }
             }
         }
@@ -309,14 +309,14 @@ pkg_ffi_cargo_bridge_failure_diagnostic: fn(dependency: String, detail: String) 
 pkg_ffi_looks_like_signature_mismatch: fn(stderr: String) -> Bool Never! {
     markers: [String]{"E0308", "E0277", "E0061", "E0425", "cannot find", "mismatched types", "arguments to this function"}
     loop marker in markers {
-        if stderr.contains(marker) -> return true
+        if stderr.contains(marker) { return true }
     }
     false
 }
 
 pkg_ffi_indent_block: fn(text: String) -> String Never! {
     ^lines: [String]{}
-    loop line in pkg_bridge_text_lines(text) -> lines.push(if line == "" -> "" else -> "    {line}")
+    loop line in pkg_bridge_text_lines(text) { lines.push(if line == "" { "" } else { "    {line}" }) }
     lines.join("\n")
 }
 
@@ -330,7 +330,7 @@ pkg_ffi_stable_cargo_detail: fn(stderr: String) -> String Never! {
         if trimmed == "" || trimmed.starts_with("Updating crates.io") || trimmed.starts_with("Locking ") || trimmed.starts_with("Adding ") || trimmed.contains("waiting for other jobs") {
             skip
         }
-        if trimmed.starts_with("Compiling ") && !trimmed.contains("jet_ffi_") -> skip
+        if trimmed.starts_with("Compiling ") && !trimmed.contains("jet_ffi_") { skip }
         kept.push(pkg_ffi_normalize_ffi_generated_source_line(pkg_ffi_normalize_ffi_crate_name(pkg_ffi_normalize_ffi_cache_path(line))))
     }
     pkg_ffi_indent_block(kept.join("\n"))
@@ -391,13 +391,13 @@ pkg_ffi_normalize_ffi_cache_path: fn(line: String) -> String Never! {
     // The path begins after the last `(` or space before the last `/`.
     ^last_slash: -1
     loop index in 0..<bytes.len() {
-        if (Int{bytes[index]}) == 47 -> last_slash = index
+        if (Int{bytes[index]}) == 47 { last_slash = index }
     }
     if last_slash >= 0 {
         path_start = 0
         loop index in 0..<last_slash {
             code: Int{bytes[index]}
-            if code == 40 || code == 32 -> path_start = index + 1
+            if code == 40 || code == 32 { path_start = index + 1 }
         }
     }
     ^rest: parts.after
@@ -407,7 +407,7 @@ pkg_ffi_normalize_ffi_cache_path: fn(line: String) -> String Never! {
         rest = rest.removeprefix("deps/")
     }
     hash_len: pkg_ffi_hex_prefix_len(rest)
-    if hash_len != 16 -> return line.copy()
+    if hash_len != 16 { return line.copy() }
     suffix: pkg_bytes_text(rest.bytes(), hash_len, rest.bytes().len())
     "{pkg_bytes_text(bytes, 0, path_start)}~/.cache/jet/ffi/{shared}<hash>{suffix}"
 }

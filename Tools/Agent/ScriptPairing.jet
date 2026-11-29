@@ -147,25 +147,25 @@ Entries: struct {
 field: fn(tree: Dyn, name: String) -> Dyn Never! {
     if tree == .Object(entries) {
         loop entry in entries {
-            if entry.key == name -> return entry.value.copy()
+            if entry.key == name { return entry.value.copy() }
         }
     }
     Dyn.Null
 }
 
 text_field: fn(tree: Dyn, name: String) -> String Never! {
-    if field(tree, name) == .Text(value) -> return value.copy()
+    if field(tree, name) == .Text(value) { return value.copy() }
     ""
 }
 
 array_field: fn(tree: Dyn, name: String) -> [Dyn] Never! {
-    if field(tree, name) == .Array(items) -> return items.copy()
+    if field(tree, name) == .Array(items) { return items.copy() }
     [Dyn]{}
 }
 
 base_name: fn(path: String) -> String Never! {
     split: path.rpartition("/")
-    if split.sep == "" -> return path.copy()
+    if split.sep == "" { return path.copy() }
     split.tail.copy()
 }
 
@@ -179,16 +179,16 @@ extensionless: fn(path: String) -> Bool Never! {
 // `env` the first word that is not a flag or a VAR=value assignment.
 // "" when `first_line` is not a `#!` line.
 shebang_interpreter: fn(first_line: String) -> String Never! {
-    if !first_line.starts_with("#!") -> return ""
+    if !first_line.starts_with("#!") { return "" }
     ^words: [String]{}
     loop word in first_line.slice(2, first_line.len()).trim().split(" ").to_list() {
-        if word.trim() != "" -> words.push(word.trim())
+        if word.trim() != "" { words.push(word.trim()) }
     }
-    if words.len() == 0 -> return ""
+    if words.len() == 0 { return "" }
     program: base_name(words[0])
-    if program != "env" -> return program
+    if program != "env" { return program }
     loop word in words.slice(1, words.len()) {
-        if word.starts_with("-") || word.contains("=") -> skip
+        if word.starts_with("-") || word.contains("=") { skip }
         return base_name(word)
     }
     ""
@@ -200,21 +200,21 @@ in_scope: fn(path: String) -> Bool Never! { SCOPE.any(fn(root) { path.starts_wit
 // The class of `path`; `first_line` is its first line, read only for an
 // extensionless file.
 file_class: fn(path: String, first_line: String) -> FileClass Never! {
-    if path.ends_with(".jet") -> return .Jet
+    if path.ends_with(".jet") { return .Jet }
     if !SCRIPT_EXTENSIONS.any(fn(extension) { path.ends_with(extension) }) {
-        if !extensionless(path) -> return .Other
+        if !extensionless(path) { return .Other }
         interpreter: shebang_interpreter(first_line)
         if interpreter == "" || interpreter == "jet" || NIX_INTERPRETERS.contains(interpreter) {
             return .Other
         }
     }
-    if in_scope(path) -> .Script else -> .OutOfScope
+    if in_scope(path) { .Script } else { .OutOfScope }
 }
 
 // The first line of an extensionless file under `repo` (at most 256 bytes),
 // else "".
 first_line_of: fn(repo: String, path: String) -[FS]> String Never! {
-    if !extensionless(path) -> return ""
+    if !extensionless(path) { return "" }
     head: files.read_at(files.join(repo, path), 0, 256) !! return ""
     String.from_bytes_lossy(head).partition("\n").head.copy()
 }
@@ -229,7 +229,7 @@ class_of: fn(repo: String, path: String) -[FS]> FileClass Never! {
 // file.
 js_imports: fn(repo: String, path: String) -[FS]> [String] Never! {
     ^out: [String]{}
-    if !path.ends_with(".mjs") && !path.ends_with(".js") -> return out
+    if !path.ends_with(".mjs") && !path.ends_with(".js") { return out }
     text: files.read(files.join(repo, path)) !! return out
     dir: files.dirname(path)
     ^statement: ""
@@ -239,19 +239,19 @@ js_imports: fn(repo: String, path: String) -[FS]> [String] Never! {
             loaded: trimmed.copy().partition("import(").tail.trim()
             if !trimmed.starts_with("//") && (loaded.starts_with("'") || loaded.starts_with("\"")) {
                 specifier: loaded.slice(1, loaded.len()).partition(loaded.slice(0, 1)).head
-                if specifier.starts_with(".") -> out.push(files.normalize("{dir}/{specifier}"))
+                if specifier.starts_with(".") { out.push(files.normalize("{dir}/{specifier}")) }
             }
             skip
         }
         statement = "{statement} {trimmed}".trim()
         quoted: statement.partition(" from ").tail.trim()
         if !quoted.starts_with("'") && !quoted.starts_with("\"") {
-            if statement.contains(";") -> statement = ""
+            if statement.contains(";") { statement = "" }
             skip
         }
         specifier: quoted.slice(1, quoted.len()).partition(quoted.slice(0, 1)).head
         statement = ""
-        if specifier.starts_with(".") -> out.push(files.normalize("{dir}/{specifier}"))
+        if specifier.starts_with(".") { out.push(files.normalize("{dir}/{specifier}")) }
     }
     out
 }
@@ -259,13 +259,13 @@ js_imports: fn(repo: String, path: String) -[FS]> [String] Never! {
 // The names of the directories in `repo`/`root`, in name order.
 subdirectories: fn(repo: String, root: String, found: ^Entries) -[FS]> [String] Never! {
     ^names: [String]{}
-    if !files.is_dir(files.join(repo, root)) -> return names
+    if !files.is_dir(files.join(repo, root)) { return names }
     listed: files.list_dir(files.join(repo, root)) !! {
         found.problems.push("{root} cannot be listed: {err}")
         return names
     }
     loop item in listed {
-        if item.is_dir -> names.push(item.name.copy())
+        if item.is_dir { names.push(item.name.copy()) }
     }
     names.sort()
     names
@@ -279,10 +279,10 @@ read_entries: fn(repo: String, paths: [String]) -[FS]> Entries Never! {
     loop name in subdirectories(repo, ENTRIES_ROOT, ^found) {
         text: files.read(files.join(repo, "{ENTRIES_ROOT}/{name}/entry.json")) !! skip
         tree: json.parse(text) !! skip
-        if text_field(tree, "mode") == "tool" -> tool_entry(repo, name, tree, ^found)
+        if text_field(tree, "mode") == "tool" { tool_entry(repo, name, tree, ^found) }
     }
     loop path in paths {
-        if test_script(path) || class_of(repo, path) != .Script -> skip
+        if test_script(path) || class_of(repo, path) != .Script { skip }
         loop taken in js_imports(repo, path) {
             found.links.push(Link{from: path.copy(), to: taken.copy()})
         }
@@ -301,7 +301,7 @@ tool_entry: fn(repo: String, name: String, tree: Dyn, found: ^Entries) -[FS]> ()
         return
     }
     ^problems: [String]{}
-    if text_field(tree, "name") != name -> problems.push("its `name` is not `{name}`")
+    if text_field(tree, "name") != name { problems.push("its `name` is not `{name}`") }
     original_class: class_of(repo, original)
     if {
         original == "" -> problems.push("it names no `tool.original`")
@@ -323,12 +323,12 @@ tool_entry: fn(repo: String, name: String, tree: Dyn, found: ^Entries) -[FS]> ()
         problems.push("its fixtures `{dir}/{fixtures}` are not a directory")
     }
     cases: array_field(tool, "cases")
-    if cases.len() == 0 -> problems.push("it has no `tool.cases` parity check")
+    if cases.len() == 0 { problems.push("it has no `tool.cases` parity check") }
     loop index in 0..<cases.len() {
         case: cases[index]
         ^args_listed: false
-        if field(case, "args") == .Array(listed) -> args_listed = listed.len() >= 0
-        if !args_listed -> problems.push("case {index + 1} has no `args` array")
+        if field(case, "args") == .Array(listed) { args_listed = listed.len() >= 0 }
+        if !args_listed { problems.push("case {index + 1} has no `args` array") }
         expected: text_field(case, "expected")
         if {
             expected == "" -> problems.push("case {index + 1} names no `expected` output")
@@ -356,7 +356,7 @@ tool_entry: fn(repo: String, name: String, tree: Dyn, found: ^Entries) -[FS]> ()
 // The pair of `path`: the tool entry naming it as its original.
 pair_of: fn(entries: Entries, path: String) -> Pair? Never! {
     loop known in entries.pairings {
-        if known.path == path -> return Val(known.pair.copy())
+        if known.path == path { return Val(known.pair.copy()) }
     }
     None
 }
@@ -375,7 +375,7 @@ test_script: fn(path: String) -> Bool Never! {
 // How the entries cover the script `path` without pairing it: a test
 // script by what it imports, any other by its importers.
 covering: fn(repo: String, entries: Entries, path: String) -[FS]> Coverage Never! {
-    if test_script(path) -> return test_coverage(repo, entries, path)
+    if test_script(path) { return test_coverage(repo, entries, path) }
     importer_coverage(entries, path)
 }
 
@@ -383,7 +383,7 @@ covering: fn(repo: String, entries: Entries, path: String) -[FS]> Coverage Never
 importers_of: fn(entries: Entries, path: String) -> [String] Never! {
     ^out: [String]{}
     loop link in entries.links {
-        if link.to == path && !out.contains(link.from) -> out.push(link.from.copy())
+        if link.to == path && !out.contains(link.from) { out.push(link.from.copy()) }
     }
     out
 }
@@ -401,7 +401,7 @@ importer_coverage: fn(entries: Entries, path: String) -> Coverage Never! {
         current: closure[at].copy()
         at += 1
         loop importer in importers_of(entries, current) {
-            if importer != path && !closure.contains(importer) -> closure.push(importer.copy())
+            if importer != path && !closure.contains(importer) { closure.push(importer.copy()) }
         }
     }
     ^names: [String]{}
@@ -409,19 +409,19 @@ importer_coverage: fn(entries: Entries, path: String) -> Coverage Never! {
     loop importer in closure {
         pair: pair_of(entries, importer) ?? skip
         reached.push(importer.copy())
-        if !names.contains(pair.entry) -> names.push(pair.entry.copy())
+        if !names.contains(pair.entry) { names.push(pair.entry.copy()) }
     }
     ^grown: true
     loop grown {
         grown = false
         loop importer in closure {
-            if reached.contains(importer) -> skip
+            if reached.contains(importer) { skip }
             above: importers_of(entries, importer)
             ^ready: above.len() > 0
             loop name in above {
-                if !reached.contains(name) -> ready = false
+                if !reached.contains(name) { ready = false }
             }
-            if !ready -> skip
+            if !ready { skip }
             reached.push(importer.copy())
             grown = true
         }
@@ -429,7 +429,7 @@ importer_coverage: fn(entries: Entries, path: String) -> Coverage Never! {
     names.sort()
     ^missing: [String]{}
     loop importer in closure {
-        if !reached.contains(importer) -> missing.push(importer.copy())
+        if !reached.contains(importer) { missing.push(importer.copy()) }
     }
     Coverage{entries: names, missing: missing}
 }
@@ -440,13 +440,13 @@ test_coverage: fn(repo: String, entries: Entries, path: String) -[FS]> Coverage 
     ^names: [String]{}
     ^missing: [String]{}
     loop taken in js_imports(repo, path) {
-        own: if pair_of(entries, taken) == .Val(pair) -> Coverage{entries: [String]{pair.entry.copy()}, missing: [String]{}} else -> importer_coverage(entries, taken)
+        own: if pair_of(entries, taken) == .Val(pair) { Coverage{entries: [String]{pair.entry.copy()}, missing: [String]{}} } else { importer_coverage(entries, taken) }
         if !covered(own) {
             missing.push(taken.copy())
             skip
         }
         loop name in own.entries {
-            if !names.contains(name) -> names.push(name.copy())
+            if !names.contains(name) { names.push(name.copy()) }
         }
     }
     names.sort()
@@ -458,13 +458,13 @@ test_coverage: fn(repo: String, entries: Entries, path: String) -[FS]> Coverage 
 refusals: fn(repo: String, added: [String], entries: Entries) -[FS]> [String] Never! {
     ^out: [String]{}
     loop path in added {
-        if class_of(repo, path) != .Script || pair_of(entries, path) != None -> skip
+        if class_of(repo, path) != .Script || pair_of(entries, path) != None { skip }
         coverage: covering(repo, entries, path)
-        if covered(coverage) -> skip
-        detail: if coverage.missing.len() > 0 -> " (missing: {coverage.missing.join(", ")})" else -> ""
+        if covered(coverage) { skip }
+        detail: if coverage.missing.len() > 0 { " (missing: {coverage.missing.join(", ")})" } else { "" }
         out.push("{path}: a script in another language with no gauntlet pair{detail}; {PAIRING_RULE}")
     }
-    loop problem in entries.problems -> out.push(problem.copy())
+    loop problem in entries.problems { out.push(problem.copy()) }
     out
 }
 
@@ -487,7 +487,7 @@ git_lines: fn(repo: String, args: [String], scope: GitScope) -[Exec, Time.Wait]>
     }
     ^lines: [String]{}
     loop line in receipt.output.lines() {
-        if line != "" -> lines.push(line.copy())
+        if line != "" { lines.push(line.copy()) }
     }
     Ok(lines)
 }
@@ -508,7 +508,7 @@ added_files: fn(repo: String, base: String, scope: GitScope) -[Exec, Time.Wait]>
     untracked: git_lines(repo, [String]{"ls-files", "--others", "--exclude-standard"}, scope) !! return Err(err)
     ^out: added.copy()
     loop path in untracked {
-        if !out.contains(path) -> out.push(path.copy())
+        if !out.contains(path) { out.push(path.copy()) }
     }
     out.sort()
     Ok(out)
@@ -521,7 +521,7 @@ changed_files: fn(repo: String, base: String, scope: GitScope) -[Exec, Time.Wait
     untracked: git_lines(repo, [String]{"ls-files", "--others", "--exclude-standard"}, scope) !! return Err(err)
     ^out: changed.copy()
     loop path in untracked {
-        if !out.contains(path) -> out.push(path.copy())
+        if !out.contains(path) { out.push(path.copy()) }
     }
     out.sort()
     Ok(out)
@@ -533,7 +533,7 @@ switched_entries: fn(entries: Entries, changed: [String]) -> [String] Never! {
     ^out: [String]{}
     loop known in entries.pairings {
         dir: "{ENTRIES_ROOT}/{known.pair.entry}/"
-        if !known.path.starts_with(dir) || out.contains(known.pair.entry) -> skip
+        if !known.path.starts_with(dir) || out.contains(known.pair.entry) { skip }
         if changed.any(fn(path) { path.starts_with(dir) || path == known.pair.twin }) {
             out.push(known.pair.entry.copy())
         }
@@ -552,7 +552,7 @@ judge_refusals: fn(repo: String, names: [String]) -[Env, Exec, Time.Wait]> [Stri
             out.push("tool entry `{ENTRIES_ROOT}/{name}` switches to its Jet twin, but `{command}` cannot start: {err}")
             skip
         }
-        if receipt.code == 0 && receipt.signal == None -> skip
+        if receipt.code == 0 && receipt.signal == None { skip }
         ^lost: [String]{}
         loop line in receipt.output.lines() {
             cells: line.split("\t").to_list()
@@ -560,7 +560,7 @@ judge_refusals: fn(repo: String, names: [String]) -[Env, Exec, Time.Wait]> [Stri
                 lost.push("{cells[1]}: {cells[3]}")
             }
         }
-        why: if lost.len() > 0 -> lost.join("; ") else -> "it exited {receipt.code}: {receipt.errors.trim()}"
+        why: if lost.len() > 0 { lost.join("; ") } else { "it exited {receipt.code}: {receipt.errors.trim()}" }
         out.push("tool entry `{ENTRIES_ROOT}/{name}` switches to its Jet twin before it wins every port bar (`{command}`): {why}; the original keeps running until it does")
     }
     out
@@ -578,7 +578,7 @@ checkout_files: fn(repo: String, scope: GitScope) -[Exec, Time.Wait]> [String] P
 census_rows: fn(repo: String, paths: [String], entries: Entries) -[FS]> [String] Never! {
     ^rows: [String]{}
     loop path in paths {
-        if !files.is_file(files.join(repo, path)) -> skip
+        if !files.is_file(files.join(repo, path)) { skip }
         class: class_of(repo, path)
         if class == {
             .OutOfScope -> { rows.push("{path}\tout of scope\t") }
@@ -608,7 +608,7 @@ census_counts: fn(rows: [String]) -> String Never! {
     loop name in CENSUS_CLASSES {
         ^count: 0
         loop row in rows {
-            if row.partition("\t").tail.partition("\t").head == name -> count += 1
+            if row.partition("\t").tail.partition("\t").head == name { count += 1 }
         }
         parts.push("{name} {count}")
     }
@@ -619,7 +619,7 @@ census_counts: fn(rows: [String]) -> String Never! {
 repo_root: fn() -[Env, FS]> String Never! {
     tool: "/Tools/Agent/ScriptPairing.jet"
     script: sys.executable()
-    if script.ends_with(tool) -> return script.removesuffix(tool)
+    if script.ends_with(tool) { return script.removesuffix(tool) }
     files.cwd() !! "."
 }
 
@@ -633,13 +633,13 @@ run: fn() {
     if args.len() == 1 && args[0] == "--census" {
         paths: checkout_files(repo, .Caller) !! process.fail(64, err.message)
         rows: census_rows(repo, paths, read_entries(repo, paths))
-        loop row in rows -> print(row)
+        loop row in rows { print(row) }
         print(census_counts(rows))
         return
     }
-    if args.len() == 0 || args[0] != "--check" -> usage()
-    base: if args.len() == 3 && args[1] == "--base" -> args[2].copy() else -> "HEAD"
-    if args.len() != 1 && args.len() != 3 -> usage()
+    if args.len() == 0 || args[0] != "--check" { usage() }
+    base: if args.len() == 3 && args[1] == "--base" { args[2].copy() } else { "HEAD" }
+    if args.len() != 1 && args.len() != 3 { usage() }
     added: added_files(repo, base, .Caller) !! process.fail(64, err.message)
     changed: changed_files(repo, base, .Caller) !! process.fail(64, err.message)
     entries: read_entries(repo, checkout_files(repo, .Caller) !! process.fail(64, err.message))
@@ -825,5 +825,5 @@ plant: fn(dir: String, path: String, text: String) -[FS]> () {
     assert_eq(added, [String]{"Tools/stray/report.mjs"})
     assert_eq(listed, [String]{"README.md", "Tools/stray/report.mjs"})
     assert_eq(followed, [String]{"Tools/decoy/fetch.py"})
-    loop path in [dir, decoy, bare] -> files.remove_all(path) !! ()
+    loop path in [dir, decoy, bare] { files.remove_all(path) !! () }
 }

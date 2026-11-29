@@ -95,25 +95,25 @@ IREvalCalls: struct {
 // path (JetSema sema_unsafe_unit_map): the runtime is built as one unit.
 ir_eval_link_receipt: fn(m: IRModule, exports: [IRLibraryExport], units: [IREvalUnit]) -> [String] Never! {
     count: m.functions.len()
-    ^name_callees: loop _ in m.names -> -1
+    ^name_callees: [loop _ in m.names { -1 }]
     loop row in exports {
-        if ir_interned_name(m, row.symbol) == .Val(at) -> name_callees[at] = row.function
+        if ir_interned_name(m, row.symbol) == .Val(at) { name_callees[at] = row.function }
     }
-    ^entries: loop f in m.functions -> f.host_symbol != ""
-    loop row in exports -> entries[row.function] = true
+    ^entries: [loop f in m.functions { f.host_symbol != "" }]
+    loop row in exports { entries[row.function] = true }
     loop f in m.functions {
         loop (at, op) in f.op {
-            if op == .FunctionAddress && f.a[at] >= 0 && f.a[at] < count -> entries[f.a[at]] = true
+            if op == .FunctionAddress && f.a[at] >= 0 && f.a[at] < count { entries[f.a[at]] = true }
         }
     }
     files: ir_eval_function_files(m, units)
-    roots: loop (id, f) in m.functions -> ir_eval_stop_root(f, files[id])
+    roots: [loop (id, f) in m.functions { ir_eval_stop_root(f, files[id]) }]
     calls: ir_eval_calls(m, name_callees, roots)
     stubs: ir_eval_stubs(m, name_callees, calls, roots, entries, files)
     sites: ir_eval_syscalls(m, stubs, name_callees, calls)
     ^rows: [String]{}
     loop (id, f) in m.functions {
-        if stubs[id] != "" -> rows.push("stub\t{f.name}\t{stubs[id]}")
+        if stubs[id] != "" { rows.push("stub\t{f.name}\t{stubs[id]}") }
     }
     loop row in exports {
         id: row.function
@@ -124,11 +124,11 @@ ir_eval_link_receipt: fn(m: IRModule, exports: [IRLibraryExport], units: [IREval
         ^refused: ""
         loop (index, site) in sites[id] {
             why: ir_eval_syscall_refusal(site)
-            if why == "" -> skip
+            if why == "" { skip }
             refused = "{why}\t{ir_eval_syscall_path(m, sites, id, index)}"
             break
         }
-        rows.push(if refused == "" -> "export\t{row.symbol}\tallowed" else -> "export\t{row.symbol}\trefused\t{refused}")
+        rows.push(if refused == "" { "export\t{row.symbol}\tallowed" } else { "export\t{row.symbol}\trefused\t{refused}" })
     }
     rows
 }
@@ -153,13 +153,13 @@ IREvalUnit: struct {
 // name of the source whose unit lines hold the function's first line; else
 // its own file's.
 ir_eval_function_files: fn(m: IRModule, units: [IREvalUnit]) -> [String] Never! {
-    ^files: loop f in m.functions -> ir_eval_file_name(f.source_file)
+    ^files: [loop f in m.functions { ir_eval_file_name(f.source_file) }]
     loop unit in units {
-        starts: loop source in unit.map.sources -> source.line
+        starts: [loop source in unit.map.sources { source.line }]
         loop (id, f) in m.functions {
-            if f.source_file != unit.path -> skip
+            if f.source_file != unit.path { skip }
             at: sema_unsafe_last_at(starts, f.line) ?? -1
-            files[id] = if at < 0 -> "" else -> ir_eval_file_name(unit.map.sources[at].path)
+            files[id] = if at < 0 { "" } else { ir_eval_file_name(unit.map.sources[at].path) }
         }
     }
     files
@@ -169,9 +169,9 @@ ir_eval_function_files: fn(m: IRModule, units: [IREvalUnit]) -> [String] Never! 
 // function a CallRuntime of each name row reaches (-1: a C symbol).
 ir_eval_callee: fn(m: IRModule, f: IRFunction, at: Int, name_callees: [Int]) -> Int Never! {
     ^callee: -1
-    if f.op[at] == .Call -> callee = f.a[at]
-    if f.op[at] == .CallRuntime -> callee = name_callees[f.a[at]]
-    if callee >= m.functions.len() -> -1 else -> callee
+    if f.op[at] == .Call { callee = f.a[at] }
+    if f.op[at] == .CallRuntime { callee = name_callees[f.a[at]] }
+    if callee >= m.functions.len() { -1 } else { callee }
 }
 
 // The calls of each function of `m`, live and dead (IREvalCalls); `roots`
@@ -187,8 +187,8 @@ ir_eval_calls: fn(m: IRModule, name_callees: [Int], roots: [Bool]) -> IREvalCall
         ^dead_depth: -1
         loop (at, op) in f.op {
             if op == .Else || op == .End {
-                if dead_depth == depth -> dead_depth = -1
-                if op == .End -> depth -= 1
+                if dead_depth == depth { dead_depth = -1 }
+                if op == .End { depth -= 1 }
                 skip
             }
             if op == .Block || op == .Loop || op == .If {
@@ -196,10 +196,10 @@ ir_eval_calls: fn(m: IRModule, name_callees: [Int], roots: [Bool]) -> IREvalCall
                 skip
             }
             callee: ir_eval_callee(m, f, at, name_callees)
-            if callee < 0 -> skip
-            if dead_depth >= 0 -> dead.push(callee) else {
+            if callee < 0 { skip }
+            if dead_depth >= 0 { dead.push(callee) } else {
                 live.push(at)
-                if roots[callee] -> dead_depth = depth
+                if roots[callee] { dead_depth = depth }
             }
         }
         calls.live.push(live.move())
@@ -224,33 +224,33 @@ ir_eval_stubs: fn(m: IRModule, name_callees: [Int], calls: IREvalCalls, roots: [
     ^work: [Int]{}
     loop (id, f) in m.functions {
         ^row: ""
-        if IR_EVAL_STUB_FILES.contains(files[id]) -> row = ir_eval_stub_file_row(files[id])
-        if IR_EVAL_STUB_NAMES.index_of(f.name) == .Val(at) -> row = IR_EVAL_STUB_NAME_ROWS[at]
-        if ir_stop_key(f.key) -> row = "stop-poll"
+        if IR_EVAL_STUB_FILES.contains(files[id]) { row = ir_eval_stub_file_row(files[id]) }
+        if IR_EVAL_STUB_NAMES.index_of(f.name) == .Val(at) { row = IR_EVAL_STUB_NAME_ROWS[at] }
+        if ir_stop_key(f.key) { row = "stop-poll" }
         stubs.push(row)
         reached.push(roots[id])
-        if roots[id] -> work.push(id)
+        if roots[id] { work.push(id) }
     }
     loop callees in calls.dead {
         loop callee in callees {
-            if reached[callee] -> skip
+            if reached[callee] { skip }
             reached[callee] = true
             work.push(callee)
         }
     }
-    ^callers: loop _ in 0..<count -> [Int]{}
+    ^callers: [loop _ in 0..<count { [Int]{} }]
     loop (id, live) in calls.live {
-        loop at in live -> callers[ir_eval_callee(m, m.functions[id], at, name_callees)].push(id)
+        loop at in live { callers[ir_eval_callee(m, m.functions[id], at, name_callees)].push(id) }
     }
     ^head: 0
     loop head < work.len() {
         id: work[head]
         head += 1
         f: m.functions[id]
-        ^callees: loop at in calls.live[id] -> ir_eval_callee(m, f, at, name_callees)
-        loop callee in calls.dead[id] -> callees.push(callee)
+        ^callees: [loop at in calls.live[id] { ir_eval_callee(m, f, at, name_callees) }]
+        loop callee in calls.dead[id] { callees.push(callee) }
         loop callee in callees {
-            if reached[callee] -> skip
+            if reached[callee] { skip }
             reached[callee] = true
             work.push(callee)
         }
@@ -260,20 +260,20 @@ ir_eval_stubs: fn(m: IRModule, name_callees: [Int], calls: IREvalCalls, roots: [
     loop {
         ^dropped: false
         loop id in 0..<count {
-            if !reached[id] || roots[id] -> skip
+            if !reached[id] || roots[id] { skip }
             ^outside: entries[id]
             loop caller in callers[id] {
-                if !reached[caller] -> outside = true
+                if !reached[caller] { outside = true }
             }
             if outside {
                 reached[id] = false
                 dropped = true
             }
         }
-        if !dropped -> break
+        if !dropped { break }
     }
     loop id in 0..<count {
-        if reached[id] && stubs[id] == "" -> stubs[id] = "stop-report"
+        if reached[id] && stubs[id] == "" { stubs[id] = "stop-report" }
     }
     stubs
 }
@@ -299,14 +299,14 @@ ir_eval_syscalls: fn(m: IRModule, stubs: [String], name_callees: [Int], calls: I
         }
         sites.push(own.move())
     }
-    writes: loop f in m.functions -> ir_slot_writes(f)
+    writes: [loop f in m.functions { ir_slot_writes(f) }]
     loop {
         ^grown: false
         loop (id, f) in m.functions {
-            if stubs[id] != "" -> skip
+            if stubs[id] != "" { skip }
             loop at in calls.live[id] {
                 callee: ir_eval_callee(m, f, at, name_callees)
-                if stubs[callee] != "" -> skip
+                if stubs[callee] != "" { skip }
                 loop index in 0..<sites[callee].len() {
                     site: sites[callee][index]
                     numbers: ir_eval_argument(f, writes[id], at, site.number)
@@ -323,7 +323,7 @@ ir_eval_syscalls: fn(m: IRModule, stubs: [String], name_callees: [Int], calls: I
                 }
             }
         }
-        if !grown -> break
+        if !grown { break }
     }
     sites
 }
@@ -333,9 +333,9 @@ ir_eval_syscalls: fn(m: IRModule, stubs: [String], name_callees: [Int], calls: I
 // the values of the argument the call passes there, and an unknown word
 // stays unknown. `writes` is f's ir_slot_writes.
 ir_eval_argument: fn(f: IRFunction, writes: [[Int]], at: Int, word: Int) -> [Int] Never! {
-    if word >= 0 || word == X64_ASM_UNKNOWN -> return [Int]{word}
+    if word >= 0 || word == X64_ASM_UNKNOWN { return [Int]{word} }
     index: -1 - word
-    if index >= f.c[at] -> return [Int]{X64_ASM_UNKNOWN}
+    if index >= f.c[at] { return [Int]{X64_ASM_UNKNOWN} }
     ir_eval_word_values(f, writes, f.args[f.b[at] + index])
 }
 
@@ -352,7 +352,7 @@ ir_eval_word_values: fn(f: IRFunction, writes: [[Int]], slot: Int) -> [Int] Neve
             ir_eval_value_add(^found, X64_ASM_UNKNOWN)
             skip
         }
-        if seen.contains(at) -> skip
+        if seen.contains(at) { skip }
         seen.push(at)
         if {
             at < f.param_count -> ir_eval_value_add(^found, -1 - at)
@@ -371,18 +371,18 @@ ir_eval_word_values: fn(f: IRFunction, writes: [[Int]], slot: Int) -> [Int] Neve
 }
 
 ir_eval_value_add: fn(found: ^[Int], value: Int) Never! {
-    if !found.contains(value) -> found.push(value)
+    if !found.contains(value) { found.push(value) }
 }
 
 // Why syscall site `site` of an export fails the eval link's syscall check,
 // else "".
 ir_eval_syscall_refusal: fn(site: IREvalSyscall) -> String Never! {
-    if site.number == X64_ASM_UNKNOWN -> return "a syscall number no constant fixes"
-    if site.number < 0 -> return "a syscall number the export's caller passes"
-    if !IR_EVAL_SYSCALLS.contains(site.number) -> return "syscall {site.number}"
-    if site.number != IR_EVAL_FUTEX -> return ""
-    if site.second == X64_ASM_UNKNOWN -> return "a futex operation no constant fixes"
-    if site.second < 0 -> return "a futex operation the export's caller passes"
+    if site.number == X64_ASM_UNKNOWN { return "a syscall number no constant fixes" }
+    if site.number < 0 { return "a syscall number the export's caller passes" }
+    if !IR_EVAL_SYSCALLS.contains(site.number) { return "syscall {site.number}" }
+    if site.number != IR_EVAL_FUTEX { return "" }
+    if site.second == X64_ASM_UNKNOWN { return "a futex operation no constant fixes" }
+    if site.second < 0 { return "a futex operation the export's caller passes" }
     if IR_EVAL_FUTEX_WAITS.contains(site.second %% IR_EVAL_FUTEX_PRIVATE) {
         return "futex wait (operation {site.second})"
     }

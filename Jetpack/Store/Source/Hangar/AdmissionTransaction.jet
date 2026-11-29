@@ -124,7 +124,7 @@ AdmissionTransaction: struct {
         metadata: if files.stat(objects) == {
             .Ok(metadata) -> metadata
             .Err(error) -> {
-                if StoreError.IO(error).is_not_found() -> return Ok(swept)
+                if StoreError.IO(error).is_not_found() { return Ok(swept) }
                 return Err(StoreError.IO(error))
             }
         }
@@ -132,7 +132,7 @@ AdmissionTransaction: struct {
             return Err(StoreError.InvalidData("Hangar object pool is not a real directory; repair the path before recovery"))
         }
         loop entry in files.list_dir(objects)! {
-            if !entry.name.ends_with(STORE_PARTIAL_SUFFIX) -> skip
+            if !entry.name.ends_with(STORE_PARTIAL_SUFFIX) { skip }
             node: files.stat(entry.path)!
             if {
                 node.is_symlink || node.is_file -> files.remove(entry.path)!
@@ -187,12 +187,12 @@ AdmissionTransaction: struct {
             ^entry: entries[index]
             wrote: store_prepare_entry_receipt_with_status(self.roots, ^entry)!
             entries[index] = entry.copy()
-            if wrote -> self.receipts.push(files.join(receipts_dir, entry.receipt))
+            if wrote { self.receipts.push(files.join(receipts_dir, entry.receipt)) }
         }
         store_injected_failure(AdmissionFailurePoint.AfterReceiptPublication)!
         registered: store_register_entries_unlocked_with_mode(verification, self.roots, entries, mode, fresh_action_key)!
         self.committed = true
-        if !registered -> self.remove_new_receipts()
+        if !registered { self.remove_new_receipts() }
         self.finish()
         Ok(registered)
     }
@@ -214,7 +214,7 @@ AdmissionTransaction: struct {
         store_injected_failure(AdmissionFailurePoint.AfterObjectPublication)!
         objects_dir: files.join(self.roots.hangar_dir(), STORE_OBJECTS_DIR)
         ^destinations: [String]{}
-        loop object in self.objects -> destinations.push(files.join(objects_dir, object.digest))
+        loop object in self.objects { destinations.push(files.join(objects_dir, object.digest)) }
         self.committed = true
         self.finish()
         Ok(destinations)
@@ -231,7 +231,7 @@ AdmissionTransaction: struct {
             if object.repair_corrupt {
                 store_invalidate_verified_digest(verification, files.join(objects_dir, object.digest))
             }
-            if counted.has_key(object.digest) -> skip
+            if counted.has_key(object.digest) { skip }
             counted[object.digest] = true
             destination: files.join(objects_dir, object.digest)
             if !self.object_is_verified(destination, object)! {
@@ -252,10 +252,10 @@ AdmissionTransaction: struct {
                 already_counted += size
             }
         }
-        incoming = if incoming > already_counted -> incoming - already_counted else -> 0
+        incoming = if incoming > already_counted { incoming - already_counted } else { 0 }
         store_ensure_hangar_capacity(verification, self.roots, store_admission_reservation(incoming), excluded)!
-        loop index in 0..<self.objects.len() -> self.publish_object(index)!
-        if self.published.len() > 0 -> store_sync_store_directory(objects_dir)!
+        loop index in 0..<self.objects.len() { self.publish_object(index)! }
+        if self.published.len() > 0 { store_sync_store_directory(objects_dir)! }
     }
 
     object_is_verified: fn(self, destination: String, object: AdmissionObject) -> Bool StoreError! {
@@ -266,7 +266,7 @@ AdmissionTransaction: struct {
                 Ok(actual == object.digest)
             }
             .Err(error) -> {
-                if StoreError.IO(error).is_not_found() -> return Ok(false)
+                if StoreError.IO(error).is_not_found() { return Ok(false) }
                 Err(StoreError.IO(error))
             }
         }
@@ -277,7 +277,7 @@ AdmissionTransaction: struct {
     // dangling one) and either misclassify it or reject valid no-follow
     // input before the adapter can publish the link itself.
     source_is_internal: fn(self, source: String) -> Bool StoreError! {
-        if files.stat(source)!.is_symlink -> return Ok(false)
+        if files.stat(source)!.is_symlink { return Ok(false) }
         hangar: files.canonicalize(self.roots.hangar_dir())!
         Ok(store_path_starts_with(files.canonicalize(source)!, hangar))
     }
@@ -299,7 +299,7 @@ AdmissionTransaction: struct {
         existing: if files.stat(destination) == {
             .Ok(_) -> true
             .Err(error) -> {
-                if !StoreError.IO(error).is_not_found() -> return Err(StoreError.IO(error))
+                if !StoreError.IO(error).is_not_found() { return Err(StoreError.IO(error)) }
                 false
             }
         }
@@ -318,14 +318,14 @@ AdmissionTransaction: struct {
             return Err(StoreError.InvalidData("existing Hangar object `{destination}` does not match its digest"))
         }
 
-        backup: if existing -> Val(self.move_aside(destination, index)!) else -> None
-        original_source: if internal -> Val(object.source) else -> None
+        backup: if existing { Val(self.move_aside(destination, index)!) } else { None }
+        original_source: if internal { Val(object.source) } else { None }
         record_index: self.published.len()
         self.published.push(PublishedObject{destination: destination, original_source: original_source, held_source: None, backup: backup, pending: None, created: false})
-        if backup != None -> store_sync_store_directory(objects_dir)!
+        if backup != None { store_sync_store_directory(objects_dir)! }
 
         partial: files.join(objects_dir, "{object.digest}{STORE_PARTIAL_SUFFIX}")
-        if files.lexists(partial) -> store_transaction_remove_node(partial)!
+        if files.lexists(partial) { store_transaction_remove_node(partial)! }
         self.published[record_index].pending = Val(partial)
 
         if {
@@ -386,7 +386,7 @@ AdmissionTransaction: struct {
                 return Ok(false)
             }
             .Err(error) -> {
-                if !StoreError.IO(error).is_not_found() -> return Err(StoreError.IO(error))
+                if !StoreError.IO(error).is_not_found() { return Err(StoreError.IO(error)) }
             }
         }
         sequence: process_sequence_take(STORE_TRANSACTION_SEQUENCE)
@@ -551,7 +551,7 @@ store_sweep_abandoned_directory: fn(path: String, label: String) -> Int StoreErr
     metadata: if files.stat(path) == {
         .Ok(metadata) -> metadata
         .Err(error) -> {
-            if StoreError.IO(error).is_not_found() -> return Ok(0)
+            if StoreError.IO(error).is_not_found() { return Ok(0) }
             return Err(StoreError.IO(error))
         }
     }

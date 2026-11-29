@@ -35,7 +35,7 @@ cli_cc_main: fn(verification: StoreVerification, verb: String, args: [String]) -
     }
     target: options.target ?? "native"
     fixtures: provider_fixtures_from_env(options.fixtures)
-    reference: if target == "native" || target == "host" -> "cc-toolchain@jetpack" else -> "cc-toolchain@jetpack#target={target}"
+    reference: if target == "native" || target == "host" { "cc-toolchain@jetpack" } else { "cc-toolchain@jetpack#target={target}" }
     spec: RefSpec.classify(reference) !! {
         cli_cc_report_usage_error(verb, "invalid target selection: {err}")
         return EXIT_USAGE
@@ -119,15 +119,15 @@ cli_cc_main: fn(verification: StoreVerification, verb: String, args: [String]) -
         .with_label("cc.driver", verb)
         .with_label("cc.target", descriptor.target)
         .with_label("cc.bundle", descriptor.bundle_sha256)
-    if !options.compile_only -> action = action.with_pool(BuildResourcePool.Linker)
+    if !options.compile_only { action = action.with_pool(BuildResourcePool.Linker) }
     action_handle: build.action("cc", action) !! {
         cli_cc_report_operational_error("C/C++ invocation could not enter the build graph", err.debug_text(), "check the declared source and output paths")
         return EXIT_USER_ERROR
     }
     ^target_spec: TargetSpec.new().with_action(action_handle).with_toolchain(toolchain)
-    loop source in invocation.sources -> target_spec = target_spec.with_source(source)
-    loop input in invocation.inputs -> target_spec = target_spec.with_input(input)
-    loop output in invocation.outputs -> target_spec = target_spec.with_output(output)
+    loop source in invocation.sources { target_spec = target_spec.with_source(source) }
+    loop input in invocation.inputs { target_spec = target_spec.with_input(input) }
+    loop output in invocation.outputs { target_spec = target_spec.with_output(output) }
     build_target: build.add_executable("cc-output", target_spec) !! {
         cli_cc_report_operational_error("C/C++ invocation could not create its build target", err.debug_text(), "check the declared source and output paths")
         return EXIT_USER_ERROR
@@ -209,7 +209,7 @@ cli_cc_build_invocation: fn(project_root: String, verb: String, options: DriverO
         if output != None && sources.len() != 1 {
             return Err(CLIToolError.new("`-c -o` needs exactly one source"))
         }
-        loop source in sources -> outputs.push(output ?? cli_cc_replace_extension(source, "o"))
+        loop source in sources { outputs.push(output ?? cli_cc_replace_extension(source, "o")) }
         if options.dep_mode {
             if depfile != None && sources.len() != 1 {
                 return Err(CLIToolError.new("`-MF` needs exactly one source when compiling multiple files"))
@@ -228,7 +228,7 @@ cli_cc_build_invocation: fn(project_root: String, verb: String, options: DriverO
         if options.dep_mode {
             return Err(CLIToolError.new("dependency generation is only supported with `-c`"))
         }
-        link_default: if sys.is_windows() -> "a.exe" else -> "a.out"
+        link_default: if sys.is_windows() { "a.exe" } else { "a.out" }
         outputs.push(output ?? cli_cc_normalize_output_path(link_default, project_root, build_root, options.working_dir, explicit_build_root, "link output")!)
     }
     ^unique_outputs: [String]{}
@@ -246,7 +246,7 @@ cli_cc_build_invocation: fn(project_root: String, verb: String, options: DriverO
         .Val(raw) -> Val(cli_cc_normalize_output_path(raw, project_root, build_root, options.working_dir, explicit_build_root, "dep target")!)
         .None -> None
     }
-    ignored_build_root: if explicit_build_root && build_root != project_root -> Val(build_root) else -> None
+    ignored_build_root: if explicit_build_root && build_root != project_root { Val(build_root) } else { None }
 
     ^normalized_argv: options.argv
     loop i in 0..<sources.len() {
@@ -277,16 +277,16 @@ cli_cc_build_invocation: fn(project_root: String, verb: String, options: DriverO
         if operand.prefix != "" && !argument.starts_with(operand.prefix) {
             return Err(CLIToolError.new("driver path option changed during normalization"))
         }
-        raw: if operand.prefix == "" -> argument else -> argument.removeprefix(operand.prefix)
+        raw: if operand.prefix == "" { argument } else { argument.removeprefix(operand.prefix) }
         normalized: cli_cc_normalize_working_path(raw, project_root, options.working_dir, "include/library path")!
         normalized_argv[operand.index] = "{operand.prefix}{normalized}"
     }
     ^argv: [String]{verb}
     loop index in 0..<normalized_argv.len() {
-        if (options.separator_index ?? -1) == index -> argv.push("--")
+        if (options.separator_index ?? -1) == index { argv.push("--") }
         argv.push(normalized_argv[index])
     }
-    if (options.separator_index ?? -1) == options.argv.len() -> argv.push("--")
+    if (options.separator_index ?? -1) == options.argv.len() { argv.push("--") }
     if options.dep_mode && options.depfile == None && sources.len() == 1 {
         dependency: outputs.get(outputs.len() - 1) ?? return Err(CLIToolError.new("dependency output was not declared"))
         argv.push("-MF")
@@ -382,7 +382,7 @@ cli_cc_normalize_working_path: fn(raw: String, project_root: String, working_dir
 // An output path inside the build root, relative to the project root. A
 // relative path resolves against the explicit build root when one is given.
 cli_cc_normalize_output_path: fn(raw: String, project_root: String, build_root: String, working_dir: String, explicit_build_root: Bool, label: String) -[FS]> String CLIToolError! {
-    base: if explicit_build_root -> build_root else -> working_dir
+    base: if explicit_build_root { build_root } else { working_dir }
     cli_cc_normalize_scoped_path(raw, build_root, base, project_root, label)!
 }
 
@@ -462,9 +462,9 @@ CcProjectInputWalk: struct {
             relative_parts: cli_cc_path_strip_prefix(path, self.root) ?? return Err(CcProjectInputError.unreadable("project input `{path}` escaped the project root"))
             relative: relative_parts.join("/")
             metadata: files.stat(path) !! return Err(CcProjectInputError.unreadable("inspect project input `{relative}`: {err}"))
-            if metadata.is_symlink -> skip
+            if metadata.is_symlink { skip }
             if metadata.is_dir {
-                if (self.ignored_root ?? "") == path -> skip
+                if (self.ignored_root ?? "") == path { skip }
                 if entry.name == {
                     ".git" | ".jet" | "target" | "build" | "CMakeFiles" -> skip
                     else -> {}
@@ -472,7 +472,7 @@ CcProjectInputWalk: struct {
                 self.visit(path)!
                 skip
             }
-            if !metadata.is_file || self.excluded.contains(relative) -> skip
+            if !metadata.is_file || self.excluded.contains(relative) { skip }
             if self.inputs.len() >= CC_MAX_INPUT_FILES {
                 return Err(CcProjectInputError.over_cap("more than {CC_MAX_INPUT_FILES} files", "{CC_MAX_INPUT_FILES}-file"))
             }
@@ -516,9 +516,9 @@ cli_cc_replace_extension: fn(path: String, extension: String) -> String Never! {
         .None -> ""
     }
     name: halves?.after ?? path
-    if name == "" || name == ".." -> return path.copy()
+    if name == "" || name == ".." { return path.copy() }
     stem: if name.cut_last(".") == {
-        .Val(parts) -> if parts.before == "" -> name else -> parts.before
+        .Val(parts) -> if parts.before == "" { name } else { parts.before }
         .None -> name
     }
     "{directory}{stem}.{extension}"
@@ -542,20 +542,20 @@ cli_cc_compiler_version: fn(descriptor: CcToolchainDescriptor) -> String Never! 
 cli_cc_toolchain_argv: fn(descriptor: CcToolchainDescriptor, verb: String, compile_only: Bool, static_link: Bool) -> [String] Never! {
     ^argv: [String]{}
     if !descriptor.is_pack_layout() {
-        if !sys.is_windows() -> argv.push("--sysroot={descriptor.sysroot_path()}")
+        if !sys.is_windows() { argv.push("--sysroot={descriptor.sysroot_path()}") }
         return argv
     }
     argv.push("--target={descriptor.target}")
     argv.push("--sysroot={descriptor.sysroot_path()}")
     argv.push("-resource-dir={descriptor.resource_dir_path()}")
     cxx: verb == "c++"
-    if cxx -> argv.push("--driver-mode=g++")
-    if compile_only -> return argv
+    if cxx { argv.push("--driver-mode=g++") }
+    if compile_only { return argv }
     argv.extend([String]{"-fuse-ld=lld", "--rtlib=compiler-rt", "--unwindlib=none"})
-    if descriptor.target.ends_with("-musl") -> argv.push("-static") else if !static_link && provider_cc_pack_target(descriptor.target) == .Val(target) && target.loader != "" {
+    if descriptor.target.ends_with("-musl") { argv.push("-static") } else if !static_link && provider_cc_pack_target(descriptor.target) == .Val(target) && target.loader != "" {
         argv.push("-Wl,--dynamic-linker={target.loader}")
     }
-    if cxx -> argv.push("-nostdlib++")
+    if cxx { argv.push("-nostdlib++") }
     argv
 }
 

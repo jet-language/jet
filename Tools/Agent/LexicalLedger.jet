@@ -108,7 +108,7 @@ name_byte: fn(code: Int, at: Int) -> Bool Never! {
 name_len: fn(text: String) -> Int Never! {
     bytes: text.bytes()
     ^end: 0
-    loop end < bytes.len() && name_byte(Int{bytes[end]}, end) -> end += 1
+    loop end < bytes.len() && name_byte(Int{bytes[end]}, end) { end += 1 }
     end
 }
 
@@ -122,7 +122,7 @@ Declaration: struct {
 declaration: fn(line: String) -> Declaration? Never! {
     end: name_len(line)
     bytes: line.bytes()
-    if end == 0 || end >= bytes.len() || (Int{bytes[end]}) != 58 -> return None
+    if end == 0 || end >= bytes.len() || (Int{bytes[end]}) != 58 { return None }
     Val(Declaration{name: String.from_bytes_lossy(bytes[0..<end]), rest: byte_tail(line, end + 1)})
 }
 
@@ -133,12 +133,12 @@ resolve_constant: fn(lines: [String], name: String) -> String LedgerError! {
     ^values: [String]{}
     loop line in lines {
         if declaration(line) == .Val(found) {
-            if found.name != name -> skip
+            if found.name != name { skip }
             count += 1
             initializer: found.rest.trim()
             if initializer.starts_with("\"") {
                 if quoted_text(initializer, "{name} spelling") == .Ok(literal) {
-                    if literal.rest.trim() == "" -> values.push(literal.value)
+                    if literal.rest.trim() == "" { values.push(literal.value) }
                 }
             }
         }
@@ -174,7 +174,7 @@ parse_row: fn(line: String, constants: [String]) -> LedgerRow LedgerError! {
         after = literal.rest
     } else {
         end: name_len(value)
-        if end == 0 -> return Err(ledger_fail("unparsed LexicalEntry row in {SYNTAX}: {body}"))
+        if end == 0 { return Err(ledger_fail("unparsed LexicalEntry row in {SYNTAX}: {body}")) }
         spelling = resolve_constant(constants, String.from_bytes_lossy(value.bytes()[0..<end])) !! return Err(err)
         after = byte_tail(value, end)
     }
@@ -202,14 +202,14 @@ read_rows: fn(syntax: String, constants: [String]) -> [LedgerRow] LedgerError! {
     ^closed: false
     loop line in syntax.lines() {
         if !inside {
-            if line == TABLE_HEAD -> inside = true
+            if line == TABLE_HEAD { inside = true }
             skip
         }
         if line == "}}" {
             closed = true
             break
         }
-        if line.trim() == "" -> skip
+        if line.trim() == "" { skip }
         row: parse_row(line, constants) !! return Err(err)
         loop seen in rows {
             if seen.spelling == row.spelling {
@@ -230,7 +230,7 @@ read_ledger: fn() -[FS]> [LedgerRow] LedgerError! {
     module_files: files.glob("{SYNTAX_DIR}/*.jet") !! return Err(ledger_fail("could not list {SYNTAX_DIR}: {err}"))
     loop path in module_files {
         text: files.read(path) !! return Err(ledger_fail("could not read {path}: {err}"))
-        loop line in text.lines() -> constants.push(line)
+        loop line in text.lines() { constants.push(line) }
     }
     read_rows(syntax, constants)!
 }
@@ -243,7 +243,7 @@ escape_html: fn(value: String) -> String Never! {
 // holds a backtick (a one-backtick span cannot).
 cell: fn(value: String) -> String Never! {
     flat: value.replace("|", "\\|").replace("\r\n", " ").replace("\n", " ")
-    if flat.contains("`") -> "<code>{escape_html(flat)}</code>" else -> "`{flat}`"
+    if flat.contains("`") { "<code>{escape_html(flat)}</code>" } else { "`{flat}`" }
 }
 
 render_ledger: fn(rows: [LedgerRow]) -> String Never! {
@@ -256,7 +256,7 @@ render_ledger: fn(rows: [LedgerRow]) -> String Never! {
         "| Spelling | Meaning |",
         "| --- | --- |",
     }
-    loop row in rows -> lines.push("| {cell(row.spelling)} | {row.meaning.replace("|", "\\|")} |")
+    loop row in rows { lines.push("| {cell(row.spelling)} | {row.meaning.replace("|", "\\|")} |") }
     lines.push("")
     lines.push(CLOSE)
     lines.join("\n")
@@ -270,10 +270,10 @@ replace_block: fn(spec: String, body: String) -> String LedgerError! {
     bytes: spec.bytes()
     if spec.find(OPEN) == .Val(start) {
         close: end ?? return Err(ledger_fail(one_marker))
-        if close < start -> return Err(ledger_fail("spec lexical-ledger markers are out of order"))
+        if close < start { return Err(ledger_fail("spec lexical-ledger markers are out of order")) }
         return Ok("{String.from_bytes_lossy(bytes[0..<start])}{body}{byte_tail(spec, close + CLOSE.bytes().len())}")
     }
-    if end != None -> return Err(ledger_fail(one_marker))
+    if end != None { return Err(ledger_fail(one_marker)) }
     heading: "## Ratified\n"
     anchor: spec.find(heading) ?? return Err(ledger_fail("spec is missing the `## Ratified` insertion heading"))
     at: anchor + heading.bytes().len()
@@ -290,11 +290,11 @@ lexical_ledger_main: fn(args: [String]) -[FS]> String LedgerError! {
             else -> return Err(ledger_fail("unknown option {arg}\n{USAGE}"))
         }
     }
-    if check && write -> return Err(ledger_fail("choose --check or --write"))
+    if check && write { return Err(ledger_fail("choose --check or --write")) }
     rows: read_ledger() !! return Err(err)
     spec: files.read(SPEC) !! return Err(ledger_fail("could not read {SPEC}: {err}"))
     next_spec: replace_block(spec, render_ledger(rows)) !! return Err(err)
-    if next_spec == spec -> return Ok("lexical ledger up to date ({rows.len()} rows)")
+    if next_spec == spec { return Ok("lexical ledger up to date ({rows.len()} rows)") }
     if check {
         return Err(LedgerError{message: "lexical ledger is stale; run: jet Tools/Agent/LexicalLedger.jet --write"})
     }

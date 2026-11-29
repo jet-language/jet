@@ -1208,7 +1208,7 @@ CollectingLoopNotFinite: struct {
         safety_class: .Soundness,
         safety_reason: "The loop promises a finished List, and without a finite exit that value never exists.",
         expert_path: "none: no opt-in finishes a loop that has no exit",
-        meaning: "A non-finite collecting loop uses a collection arrow",
+        meaning: "A non-finite loop sits inside a collection",
         detail: true,
 
         what: fn(self) -> String {
@@ -1220,7 +1220,7 @@ CollectingLoopNotFinite: struct {
         }
 
         fix: fn(self) -> String {
-            "Remove `->`, or iterate a finite source. Return one final value from an ordinary loop with `break value`."
+            "Take the loop out of its collection, or iterate a finite source. Return one final value from an ordinary loop with `break value`."
         }
     }
 }
@@ -1241,7 +1241,7 @@ CollectingLoopMissingItem: struct {
         }
 
         fix: fn(self) -> String {
-            "Return a value on this path, or use `skip` to omit the item. Remove `->` if the loop only performs effects."
+            "Return a value on this path, or use `skip` to omit the item. Take the loop out of its collection if it only performs effects."
         }
     }
 }
@@ -3473,7 +3473,7 @@ DynCondition: struct {
 
         why: fn(self) -> String { "Dyn has no implicit truthiness" }
 
-        fix: fn(self) -> String { "Write `if d.decode<Bool>() !! false -> …`" }
+        fix: fn(self) -> String { "Write `if d.decode<Bool>() !! false {{ … }}`" }
     }
 }
 
@@ -6218,7 +6218,7 @@ EffectBodyWithoutBraces: struct {
     impl Diagnostic {
         code: "E0372",
         safety_class: .Opinion,
-        safety_reason: "The body's meaning is clear, and Jet keeps one spelling: one statement after `->`, more inside braces.",
+        safety_reason: "The body's meaning is clear, and Jet keeps one spelling: an `if`, `else`, or `loop` body always sits inside braces.",
         stage: [.Parse],
         meaning: "Teaching: an adjacent effect `if`, `else`, or `loop` body needs braces",
         detail: true,
@@ -6226,11 +6226,35 @@ EffectBodyWithoutBraces: struct {
         what: fn(self) -> String { "This `{self.body}` body needs braces." }
 
         why: fn(self) -> String {
-            "Use `->` for one effect statement; braces make a multi-statement or scoped body's boundary visible to readers, editors, and the compiler."
+            "An `if`, `else`, or `loop` body always sits inside braces, so its boundary is visible to readers, editors, and the compiler."
+        }
+
+        fix: fn(self) -> String { "Wrap the body in `{{ ... }}`." }
+    }
+}
+
+ArrowControlBody: struct {
+    head: String,
+
+    impl Diagnostic {
+        code: "E0450",
+        safety_class: .Opinion,
+        safety_reason: "The arrow body's meaning is clear, and Jet keeps one spelling: an `if`, `else`, or `loop` body always sits inside braces.",
+        stage: [.Parse],
+        meaning: "An `if`, `else`, or `loop` body is written after `->` instead of inside braces",
+        detail: true,
+        structured_fix: .SourceEdit,
+        no_fix: None,
+        fix_safety: .BehaviorPreserving,
+
+        what: fn(self) -> String { "This `{self.head}` body is written after `->`." }
+
+        why: fn(self) -> String {
+            "An `if`, `else`, or `loop` body always sits inside braces, in a statement and in a value alike; `->` belongs to arm tables and signatures."
         }
 
         fix: fn(self) -> String {
-            "Write `-> statement` for one statement, or wrap the body in `{{ ... }}`."
+            "Write the body inside braces, such as `if ready {{ start() }}`; a loop that collects its items sits inside its collection, such as `[loop x in xs {{ x * 2 }}]`."
         }
     }
 }
@@ -6285,7 +6309,7 @@ SemicolonWithoutLineBreak: struct {
     }
 }
 
-// A one-line arm holds one statement, so a `;` after it with
+// A retired `->` body (E0450) holds one statement, so a `;` after it with
 // code on the same line has two readings.
 SemicolonAfterArm: struct {
     impl Diagnostic {
@@ -6305,7 +6329,7 @@ SemicolonAfterArm: struct {
         }
 
         fix: fn(self) -> String {
-            "Brace the arm to run both under it, as in `-> {{ a(); b() }}`, or start the next statement on its own line."
+            "Brace the body to run both under it, as in `if ready {{ a(); b() }}`, or start the next statement on its own line."
         }
     }
 }
@@ -6446,7 +6470,7 @@ LoopMissingBinding: struct {
         }
 
         fix: fn(self) -> String {
-            "Write `loop item in source -> ...`; give nested loops named bindings."
+            "Write `loop item in source {{ ... }}`; give nested loops named bindings."
         }
     }
 }
@@ -7626,7 +7650,7 @@ CollectionLiteralMixesItemsAndLoop: struct {
         }
 
         fix: fn(self) -> String {
-            "Build the items and the loop's collection apart, then join them, such as `[0].concat(loop x in xs -> x)`"
+            "Build the items and the loop's collection apart, then join them, such as `[0].concat([loop x in xs {{ x }}])`"
         }
     }
 }
@@ -8806,7 +8830,7 @@ MapGroupRoundTrip: struct {
         }
 
         fix: fn(self) -> String {
-            "Grow the entry in place: `if !{self.map}.has_key({self.key}) -> {self.map}[{self.key}] = {self.fallback}`, then `{self.map}[{self.key}].{self.write}(…)`"
+            "Grow the entry in place: `if !{self.map}.has_key({self.key}) {{ {self.map}[{self.key}] = {self.fallback} }}`, then `{self.map}[{self.key}].{self.write}(…)`"
         }
     }
 }

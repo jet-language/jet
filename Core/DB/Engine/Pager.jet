@@ -224,19 +224,19 @@ Pager: struct {
 // n zero bytes.
 zeros: fn(n: Int) -> [U8] Never! {
     ^out: [U8]{}
-    loop _ in 0..<n -> out.push(U8{0})
+    loop _ in 0..<n { out.push(U8{0}) }
     out
 }
 
 // memcpy(dst + at, src + from, n).
 copy_into: fn(dst: ^[U8], at: Int, src: [U8], from: Int, n: Int) Never! {
-    loop i in 0..<n -> dst[at + i] = src[from + i]
+    loop i in 0..<n { dst[at + i] = src[from + i] }
 }
 
 // The NUL-terminated prefix of b.
 c_string: fn(b: [U8]) -> [U8] Never! {
     ^n: 0
-    loop n < b.len() && (Int{b[n]}) != 0 -> n += 1
+    loop n < b.len() && (Int{b[n]}) != 0 { n += 1 }
     b.slice(0, n)
 }
 
@@ -267,7 +267,7 @@ subj_requires_page: fn(p: ^Pager, s: Int) -> Bool Never! {
 read32bits: fn(f: ^file.SQLFile, offset: Int, res: ^Int) -[DB]> Int Never! {
     ^ac: zeros(4)
     rc: file.file_read(^f, ^ac, 4, offset)
-    if rc == base.OK -> res = util.get4(ac, 0)
+    if rc == base.OK { res = util.get4(ac, 0) }
     rc
 }
 
@@ -282,8 +282,8 @@ write32bits: fn(f: ^file.SQLFile, offset: Int, value: Int) -[DB]> Int Never! {
 pager_unlock_db: fn(p: ^Pager, e_lock: Int) -[DB]> Int Never! {
     ^rc: base.OK
     if file.file_is_open(p.fd) {
-        if !p.no_lock -> rc = file.file_unlock(^p.fd, e_lock)
-        if p.lock != UNKNOWN_LOCK -> p.lock = e_lock
+        if !p.no_lock { rc = file.file_unlock(^p.fd, e_lock) }
+        if p.lock != UNKNOWN_LOCK { p.lock = e_lock }
     }
     p.change_count_done = p.temp_file
     rc
@@ -293,7 +293,7 @@ pager_unlock_db: fn(p: ^Pager, e_lock: Int) -[DB]> Int Never! {
 pager_lock_db: fn(p: ^Pager, e_lock: Int) -[DB]> Int Never! {
     ^rc: base.OK
     if p.lock < e_lock || p.lock == UNKNOWN_LOCK {
-        if !p.no_lock -> rc = file.file_lock(^p.fd, e_lock)
+        if !p.no_lock { rc = file.file_lock(^p.fd, e_lock) }
         if rc == base.OK && (p.lock != UNKNOWN_LOCK || e_lock == os.LOCK_EXCLUSIVE) {
             p.lock = e_lock
         }
@@ -308,24 +308,24 @@ read_super_journal: fn(f: ^file.SQLFile, out: ^[U8], n_super: Int) -[DB]> Int Ne
     out.clear()
     ^sz: 0
     ^rc: file.file_size(^f, ^sz)
-    if rc != base.OK -> return rc
-    if sz < 16 -> return base.OK
+    if rc != base.OK { return rc }
+    if sz < 16 { return base.OK }
     ^len: 0
     rc = read32bits(^f, sz - 16, ^len)
-    if rc != base.OK -> return rc
-    if len >= n_super || len > sz - 16 || len == 0 -> return base.OK
+    if rc != base.OK { return rc }
+    if len >= n_super || len > sz - 16 || len == 0 { return base.OK }
     ^cksum: 0
     rc = read32bits(^f, sz - 12, ^cksum)
-    if rc != base.OK -> return rc
+    if rc != base.OK { return rc }
     ^magic: zeros(8)
     rc = file.file_read(^f, ^magic, 8, sz - 8)
-    if rc != base.OK -> return rc
-    if magic != JOURNAL_MAGIC -> return base.OK
+    if rc != base.OK { return rc }
+    if magic != JOURNAL_MAGIC { return base.OK }
     ^name: zeros(len)
     rc = file.file_read(^f, ^name, len, sz - 16 - len)
-    if rc != base.OK -> return rc
-    loop b in name -> cksum = (cksum - Int{b}) & os.U32_MASK
-    if cksum != 0 -> return base.OK
+    if rc != base.OK { return rc }
+    loop b in name { cksum = (cksum - Int{b}) & os.U32_MASK }
+    if cksum != 0 { return base.OK }
     out = c_string(name)
     base.OK
 }
@@ -333,7 +333,7 @@ read_super_journal: fn(f: ^file.SQLFile, out: ^[U8], n_super: Int) -[DB]> Int Ne
 // journalHdrOffset: journalOff rounded up to a header boundary.
 journal_hdr_offset: fn(p: Pager) -> Int Never! {
     c: p.journal_off
-    if c == 0 -> return 0
+    if c == 0 { return 0 }
     ((c - 1) /% p.sector_size + 1) * p.sector_size
 }
 
@@ -342,7 +342,7 @@ zero_journal_hdr: fn(p: ^Pager, do_truncate: Bool) -[DB]> Int Never! {
     ^rc: base.OK
     if p.journal_off != 0 {
         limit: p.journal_size_limit
-        if do_truncate || limit == 0 -> rc = file.file_truncate(^p.jfd, 0) else {
+        if do_truncate || limit == 0 { rc = file.file_truncate(^p.jfd, 0) } else {
             rc = file.file_write(^p.jfd, zeros(28), 28, 0)
         }
         if rc == base.OK && !p.no_sync {
@@ -351,7 +351,7 @@ zero_journal_hdr: fn(p: ^Pager, do_truncate: Bool) -[DB]> Int Never! {
         if rc == base.OK && limit > 0 {
             ^sz: 0
             rc = file.file_size(^p.jfd, ^sz)
-            if rc == base.OK && sz > limit -> rc = file.file_truncate(^p.jfd, limit)
+            if rc == base.OK && sz > limit { rc = file.file_truncate(^p.jfd, limit) }
         }
     }
     rc
@@ -360,9 +360,9 @@ zero_journal_hdr: fn(p: ^Pager, do_truncate: Bool) -[DB]> Int Never! {
 // writeJournalHdr.
 write_journal_hdr: fn(p: ^Pager) -[DB]> Int Never! {
     ^n_header: p.page_size
-    if n_header > p.sector_size -> n_header = p.sector_size
+    if n_header > p.sector_size { n_header = p.sector_size }
     loop i in 0..<p.savepoints.len() {
-        if p.savepoints[i].hdr_offset == 0 -> p.savepoints[i].hdr_offset = p.journal_off
+        if p.savepoints[i].hdr_offset == 0 { p.savepoints[i].hdr_offset = p.journal_off }
     }
     p.journal_off = journal_hdr_offset(p)
     p.journal_hdr = p.journal_off
@@ -371,7 +371,7 @@ write_journal_hdr: fn(p: ^Pager) -[DB]> Int Never! {
         copy_into(^p.tmp, 0, JOURNAL_MAGIC, 0, 8)
         util.put4(^p.tmp, 8, os.U32_MASK)
     } else {
-        loop i in 0..<12 -> p.tmp[i] = U8{0}
+        loop i in 0..<12 { p.tmp[i] = U8{0} }
     }
     if p.journal_mode != JOURNALMODE_MEMORY {
         // sqlite3_randomness(sizeof(cksumInit), &cksumInit), little-endian.
@@ -382,7 +382,7 @@ write_journal_hdr: fn(p: ^Pager) -[DB]> Int Never! {
     util.put4(^p.tmp, 16, p.db_orig_size)
     util.put4(^p.tmp, 20, p.sector_size)
     util.put4(^p.tmp, 24, p.page_size)
-    loop i in 28..<n_header -> p.tmp[i] = U8{0}
+    loop i in 28..<n_header { p.tmp[i] = U8{0} }
     ^rc: base.OK
     ^n_write: 0
     loop rc == base.OK && n_write < p.sector_size {
@@ -397,30 +397,30 @@ write_journal_hdr: fn(p: ^Pager) -[DB]> Int Never! {
 // readJournalHdr.
 read_journal_hdr: fn(p: ^Pager, is_hot: Bool, journal_size: Int, n_rec: ^Int, db_size: ^Int) -[DB]> Int Never! {
     p.journal_off = journal_hdr_offset(p)
-    if p.journal_off + p.sector_size > journal_size -> return base.DONE
+    if p.journal_off + p.sector_size > journal_size { return base.DONE }
     hdr_off: p.journal_off
     if is_hot || hdr_off != p.journal_hdr {
         ^magic: zeros(8)
         rc: file.file_read(^p.jfd, ^magic, 8, hdr_off)
-        if rc != base.OK -> return rc
-        if magic != JOURNAL_MAGIC -> return base.DONE
+        if rc != base.OK { return rc }
+        if magic != JOURNAL_MAGIC { return base.DONE }
     }
     ^rc: read32bits(^p.jfd, hdr_off + 8, ^n_rec)
-    if rc != base.OK -> return rc
+    if rc != base.OK { return rc }
     ^ck: 0
     rc = read32bits(^p.jfd, hdr_off + 12, ^ck)
-    if rc != base.OK -> return rc
+    if rc != base.OK { return rc }
     p.cksum_init = ck
     rc = read32bits(^p.jfd, hdr_off + 16, ^db_size)
-    if rc != base.OK -> return rc
+    if rc != base.OK { return rc }
     if p.journal_off == 0 {
         ^sector: 0
         ^page: 0
         rc = read32bits(^p.jfd, hdr_off + 20, ^sector)
-        if rc != base.OK -> return rc
+        if rc != base.OK { return rc }
         rc = read32bits(^p.jfd, hdr_off + 24, ^page)
-        if rc != base.OK -> return rc
-        if page == 0 -> page = p.page_size
+        if rc != base.OK { return rc }
+        if page == 0 { page = p.page_size }
         if page < 512 || sector < 32 || page > MAX_PAGE_SIZE || sector > file.MAX_SECTOR_SIZE || (page - 1) & page != 0 || (sector - 1) & sector != 0 {
             return base.DONE
         }
@@ -434,30 +434,30 @@ read_journal_hdr: fn(p: ^Pager, is_hot: Bool, journal_size: Int, n_rec: ^Int, db
 // writeSuperJournal.
 write_super_journal: fn(p: ^Pager, super: String?) -[DB]> Int Never! {
     name: super ?? return base.OK
-    if p.journal_mode == JOURNALMODE_MEMORY || !file.file_is_open(p.jfd) -> return base.OK
+    if p.journal_mode == JOURNALMODE_MEMORY || !file.file_is_open(p.jfd) { return base.OK }
     p.set_super = true
     z: name.bytes()
     n: z.len()
     ^cksum: 0
-    loop b in z -> cksum = (cksum + Int{b}) & os.U32_MASK
-    if p.full_sync -> p.journal_off = journal_hdr_offset(p)
+    loop b in z { cksum = (cksum + Int{b}) & os.U32_MASK }
+    if p.full_sync { p.journal_off = journal_hdr_offset(p) }
     hdr: p.journal_off
     lck: p.lck_pgno
     ^rc: write32bits(^p.jfd, hdr, lck)
-    if rc != base.OK -> return rc
+    if rc != base.OK { return rc }
     rc = file.file_write(^p.jfd, z, n, hdr + 4)
-    if rc != base.OK -> return rc
+    if rc != base.OK { return rc }
     rc = write32bits(^p.jfd, hdr + 4 + n, n)
-    if rc != base.OK -> return rc
+    if rc != base.OK { return rc }
     rc = write32bits(^p.jfd, hdr + 4 + n + 4, cksum)
-    if rc != base.OK -> return rc
+    if rc != base.OK { return rc }
     rc = file.file_write(^p.jfd, JOURNAL_MAGIC, 8, hdr + 4 + n + 8)
-    if rc != base.OK -> return rc
+    if rc != base.OK { return rc }
     p.journal_off += n + 20
     ^sz: 0
     rc = file.file_size(^p.jfd, ^sz)
     off: p.journal_off
-    if rc == base.OK && sz > off -> rc = file.file_truncate(^p.jfd, off)
+    if rc == base.OK && sz > off { rc = file.file_truncate(^p.jfd, off) }
     rc
 }
 
@@ -470,14 +470,14 @@ pager_reset: fn(p: ^Pager) Never! {
 // releaseAllSavepoints.
 release_all_savepoints: fn(p: ^Pager) -[DB]> Never! {
     p.savepoints.clear()
-    if !p.exclusive_mode || file.file_in_memory(p.sjfd) -> file.file_close(^p.sjfd)
+    if !p.exclusive_mode || file.file_in_memory(p.sjfd) { file.file_close(^p.sjfd) }
     p.n_sub_rec = 0
 }
 
 // addToSavepointBitvecs.
 add_to_savepoint_bitvecs: fn(p: ^Pager, pgno: Int) Never! {
     loop i in 0..<p.savepoints.len() {
-        if pgno <= p.savepoints[i].n_orig -> cache.bitvec_set(^p.savepoints[i].in_savepoint, pgno)
+        if pgno <= p.savepoints[i].n_orig { cache.bitvec_set(^p.savepoints[i].in_savepoint, pgno) }
     }
 }
 
@@ -489,12 +489,12 @@ pager_unlock: fn(p: ^Pager) -[DB]> Never! {
         wal.wal_end_read_transaction(^p.wal, ^p.fd)
         p.state = PAGER_OPEN
     } else if !p.exclusive_mode {
-        dc: if file.file_is_open(p.fd) -> file.file_device_characteristics(^p.fd) else -> 0
+        dc: if file.file_is_open(p.fd) { file.file_device_characteristics(^p.fd) } else { 0 }
         if dc & os.IOCAP_UNDELETABLE_WHEN_OPEN == 0 || p.journal_mode & 5 != 1 {
             file.file_close(^p.jfd)
         }
         rc: pager_unlock_db(^p, os.LOCK_NONE)
-        if rc != base.OK && p.state == PAGER_ERROR -> p.lock = UNKNOWN_LOCK
+        if rc != base.OK && p.state == PAGER_ERROR { p.lock = UNKNOWN_LOCK }
         p.state = PAGER_OPEN
     }
     if p.err_code != base.OK {
@@ -502,7 +502,7 @@ pager_unlock: fn(p: ^Pager) -[DB]> Never! {
             pager_reset(^p)
             p.change_count_done = false
             p.state = PAGER_OPEN
-        } else { p.state = if file.file_is_open(p.jfd) -> PAGER_OPEN else -> PAGER_READER }
+        } else { p.state = if file.file_is_open(p.jfd) { PAGER_OPEN } else { PAGER_READER } }
         p.err_code = base.OK
     }
     p.journal_off = 0
@@ -522,23 +522,23 @@ pager_error: fn(p: ^Pager, rc: Int) -> Int Never! {
 
 // pagerFlushOnCommit.
 pager_flush_on_commit: fn(p: Pager, commit: Bool) -> Bool Never! {
-    if !p.temp_file -> return true
-    if !commit -> return false
-    if !file.file_is_open(p.fd) -> return false
+    if !p.temp_file { return true }
+    if !commit { return false }
+    if !file.file_is_open(p.fd) { return false }
     cache.pcache_percent_dirty(p.pcache) >= 25
 }
 
 // pager_end_transaction. The FCNTL_COMMIT_PHASETWO file control answers
 // SQLITE_NOTFOUND from the unix VFS.
 pager_end_transaction: fn(p: ^Pager, has_super: Bool, commit: Bool) -[DB]> Int Never! {
-    if p.state < PAGER_WRITER_LOCKED && p.lock < os.LOCK_RESERVED -> return base.OK
+    if p.state < PAGER_WRITER_LOCKED && p.lock < os.LOCK_RESERVED { return base.OK }
     release_all_savepoints(^p)
     ^rc: base.OK
     if file.file_is_open(p.jfd) {
-        if file.file_in_memory(p.jfd) -> file.file_close(^p.jfd) else if p.journal_mode == JOURNALMODE_TRUNCATE {
+        if file.file_in_memory(p.jfd) { file.file_close(^p.jfd) } else if p.journal_mode == JOURNALMODE_TRUNCATE {
             if p.journal_off != 0 {
                 rc = file.file_truncate(^p.jfd, 0)
-                if rc == base.OK && p.full_sync -> rc = file.file_sync(^p.jfd, p.sync_flags)
+                if rc == base.OK && p.full_sync { rc = file.file_sync(^p.jfd, p.sync_flags) }
             }
             p.journal_off = 0
         } else if p.journal_mode == JOURNALMODE_PERSIST || (p.exclusive_mode && p.journal_mode != JOURNALMODE_WAL) {
@@ -547,20 +547,20 @@ pager_end_transaction: fn(p: ^Pager, has_super: Bool, commit: Bool) -[DB]> Int N
         } else {
             delete: !p.temp_file
             file.file_close(^p.jfd)
-            if delete -> rc = file.file_delete(p.journal ?? "", p.extra_sync)
+            if delete { rc = file.file_delete(p.journal ?? "", p.extra_sync) }
         }
     }
     p.in_journal = cache.bitvec_none()
     p.n_rec = 0
     if rc == base.OK {
-        if p.mem_db || pager_flush_on_commit(p, commit) -> cache.pcache_clean_all(^p.pcache) else {
+        if p.mem_db || pager_flush_on_commit(p, commit) { cache.pcache_clean_all(^p.pcache) } else {
             cache.pcache_clear_writable(^p.pcache)
         }
         n: p.db_size
         cache.pcache_truncate(^p.pcache, n)
     }
     ^rc2: base.OK
-    if p.wal.open -> rc2 = wal.wal_end_write_transaction(^p.wal, ^p.fd) else if rc == base.OK && commit && p.db_file_size > p.db_size {
+    if p.wal.open { rc2 = wal.wal_end_write_transaction(^p.wal, ^p.fd) } else if rc == base.OK && commit && p.db_file_size > p.db_size {
         n: p.db_size
         rc = pager_truncate(^p, n)
     }
@@ -569,13 +569,13 @@ pager_end_transaction: fn(p: ^Pager, has_super: Bool, commit: Bool) -[DB]> Int N
     }
     p.state = PAGER_READER
     p.set_super = false
-    if rc == base.OK -> rc2 else -> rc
+    if rc == base.OK { rc2 } else { rc }
 }
 
 // pagerUnlockAndRollback.
 pager_unlock_and_rollback: fn(p: ^Pager) -[DB]> Never! {
     if p.state != PAGER_ERROR && p.state != PAGER_OPEN {
-        if p.state >= PAGER_WRITER_LOCKED -> _: pager_rollback(^p) else if !p.exclusive_mode {
+        if p.state >= PAGER_WRITER_LOCKED { _: pager_rollback(^p) } else if !p.exclusive_mode {
             _: pager_end_transaction(^p, false, false)
         }
     } else if p.state == PAGER_ERROR && p.journal_mode == JOURNALMODE_MEMORY && file.file_is_open(p.jfd) {
@@ -606,7 +606,7 @@ pager_cksum: fn(p: Pager, data: [U8]) -> Int Never! {
 // the btree's MemPage for slot s is no longer initialized.
 pager_reinit: fn(p: ^Pager, s: Int) Never! {
     p.pcache.pages[s].extra_reset = true
-    if p.pcache.pages[s].nref > 1 -> p.reinit.push(s)
+    if p.pcache.pages[s].nref > 1 { p.reinit.push(s) }
 }
 
 // pager_playback_one_page: one record of the main journal (is_main) or
@@ -615,37 +615,37 @@ pager_playback_one_page: fn(p: ^Pager, offset: ^Int, done: ^cache.Bitvec, is_mai
     ^pgno: 0
     at: offset
     ps: p.page_size
-    ^rc: if is_main -> read32bits(^p.jfd, at, ^pgno) else -> read32bits(^p.sjfd, at, ^pgno)
-    if rc != base.OK -> return rc
-    rc = if is_main -> file.file_read(^p.jfd, ^p.tmp, ps, at + 4) else -> file.file_read(^p.sjfd, ^p.tmp, ps, at + 4)
-    if rc != base.OK -> return rc
-    offset = at + ps + 4 + (if is_main -> 4 else -> 0)
-    if pgno == 0 || pgno == p.lck_pgno -> return base.DONE
-    if pgno > p.db_size || cache.bitvec_test(done, pgno) -> return base.OK
+    ^rc: if is_main { read32bits(^p.jfd, at, ^pgno) } else { read32bits(^p.sjfd, at, ^pgno) }
+    if rc != base.OK { return rc }
+    rc = if is_main { file.file_read(^p.jfd, ^p.tmp, ps, at + 4) } else { file.file_read(^p.sjfd, ^p.tmp, ps, at + 4) }
+    if rc != base.OK { return rc }
+    offset = at + ps + 4 + (if is_main { 4 } else { 0 })
+    if pgno == 0 || pgno == p.lck_pgno { return base.DONE }
+    if pgno > p.db_size || cache.bitvec_test(done, pgno) { return base.OK }
     if is_main {
         ^cksum: 0
         rc = read32bits(^p.jfd, offset - 4, ^cksum)
-        if rc != base.OK -> return rc
-        if !is_savepoint && pager_cksum(p, p.tmp) != cksum -> return base.DONE
+        if rc != base.OK { return rc }
+        if !is_savepoint && pager_cksum(p, p.tmp) != cksum { return base.DONE }
     }
     cache.bitvec_set(^done, pgno)
-    if pgno == 1 && p.n_reserve != (Int{p.tmp[20]}) -> p.n_reserve = (Int{p.tmp[20]})
-    ^s: if p.wal.open -> cache.NO_PAGE else -> pager_lookup(^p, pgno)
-    synced: if is_main -> p.no_sync || offset <= p.journal_hdr else -> s == cache.NO_PAGE || p.pcache.pages[s].flags & cache.PGHDR_NEED_SYNC == 0
+    if pgno == 1 && p.n_reserve != (Int{p.tmp[20]}) { p.n_reserve = (Int{p.tmp[20]}) }
+    ^s: if p.wal.open { cache.NO_PAGE } else { pager_lookup(^p, pgno) }
+    synced: if is_main { p.no_sync || offset <= p.journal_hdr } else { s == cache.NO_PAGE || p.pcache.pages[s].flags & cache.PGHDR_NEED_SYNC == 0 }
     if file.file_is_open(p.fd) && (p.state >= PAGER_WRITER_DBMOD || p.state == PAGER_OPEN) && synced {
         rc = file.file_write(^p.fd, p.tmp, ps, (pgno - 1) * ps)
-        if pgno > p.db_file_size -> p.db_file_size = pgno
+        if pgno > p.db_file_size { p.db_file_size = pgno }
     } else if !is_main && s == cache.NO_PAGE {
         p.do_not_spill |= SPILLFLAG_ROLLBACK
         rc = pager_get(^p, pgno, ^s, PAGER_GET_NOCONTENT)
         p.do_not_spill = util.clear_bits(p.do_not_spill, SPILLFLAG_ROLLBACK)
-        if rc != base.OK -> return rc
+        if rc != base.OK { return rc }
         cache.pcache_make_dirty(^p.pcache, s)
     }
     if s != cache.NO_PAGE {
         copy_into(^p.pcache.pages[s].data, 0, p.tmp, 0, ps)
         pager_reinit(^p, s)
-        if pgno == 1 -> copy_into(^p.db_file_vers, 0, p.pcache.pages[s].data, 24, 16)
+        if pgno == 1 { copy_into(^p.db_file_vers, 0, p.pcache.pages[s].data, 24, 16) }
         cache.pcache_release(^p.pcache, s)
     }
     rc
@@ -707,12 +707,12 @@ pager_truncate: fn(p: ^Pager, n_page: Int) -[DB]> Int Never! {
         rc = file.file_size(^p.fd, ^current)
         new_size: sz_page * n_page
         if rc == base.OK && current != new_size {
-            if current > new_size -> rc = file.file_truncate(^p.fd, new_size) else if current + sz_page <= new_size {
-                loop i in 0..<sz_page -> p.tmp[i] = U8{0}
+            if current > new_size { rc = file.file_truncate(^p.fd, new_size) } else if current + sz_page <= new_size {
+                loop i in 0..<sz_page { p.tmp[i] = U8{0} }
                 file.file_size_hint(^p.fd, new_size)
                 rc = file.file_write(^p.fd, p.tmp, sz_page, new_size - sz_page)
             }
-            if rc == base.OK -> p.db_file_size = n_page
+            if rc == base.OK { p.db_file_size = n_page }
         }
     }
     rc
@@ -729,12 +729,12 @@ set_sector_size: fn(p: ^Pager) Never! {
 playback_journal: fn(p: ^Pager, is_hot: Bool, sz_j: ^Int, res: ^Bool) -[DB]> Int Never! {
     ^size: 0
     ^rc: file.file_size(^p.jfd, ^size)
-    if rc != base.OK -> return rc
+    if rc != base.OK { return rc }
     sz_j = size
     ^name: [U8]{}
     rc = read_super_journal(^p.jfd, ^name, os.MAX_PATHNAME + 1)
-    if rc == base.OK && name.len() > 0 -> res = file.file_exists(String.from_bytes(name) !! "")
-    if rc != base.OK || !res -> return rc
+    if rc == base.OK && name.len() > 0 { res = file.file_exists(String.from_bytes(name) !! "") }
+    if rc != base.OK || !res { return rc }
     p.journal_off = 0
     ^need_reset: is_hot
     loop {
@@ -742,18 +742,18 @@ playback_journal: fn(p: ^Pager, is_hot: Bool, sz_j: ^Int, res: ^Bool) -[DB]> Int
         ^mx_pg: 0
         rc = read_journal_hdr(^p, is_hot, size, ^n_rec, ^mx_pg)
         if rc != base.OK {
-            if rc == base.DONE -> return base.OK
+            if rc == base.DONE { return base.OK }
             return rc
         }
-        if n_rec == os.U32_MASK -> n_rec = (size - p.sector_size) /% (p.page_size + 8)
+        if n_rec == os.U32_MASK { n_rec = (size - p.sector_size) /% (p.page_size + 8) }
         if n_rec == 0 && !is_hot && p.journal_hdr + p.sector_size == p.journal_off {
             n_rec = (size - p.journal_off) /% (p.page_size + 8)
         }
         if p.journal_off == p.sector_size {
             rc = pager_truncate(^p, mx_pg)
-            if rc != base.OK -> return rc
+            if rc != base.OK { return rc }
             p.db_size = mx_pg
-            if p.mx_pgno < mx_pg -> p.mx_pgno = mx_pg
+            if p.mx_pgno < mx_pg { p.mx_pgno = mx_pg }
         }
         ^u: 0
         loop u < n_rec {
@@ -770,7 +770,7 @@ playback_journal: fn(p: ^Pager, is_hot: Bool, sz_j: ^Int, res: ^Bool) -[DB]> Int
                     p.journal_off = size
                     break
                 }
-                if rc == base.IOERR_SHORT_READ -> return base.OK
+                if rc == base.IOERR_SHORT_READ { return base.OK }
                 return rc
             }
             u += 1
@@ -784,14 +784,14 @@ pager_playback: fn(p: ^Pager, is_hot: Bool) -[DB]> Int Never! {
     ^sz_j: 0
     ^res: true
     ^rc: playback_journal(^p, is_hot, ^sz_j, ^res)
-    if rc == base.OK -> rc = pager_set_pagesize(^p, ^saved_page_size, -1)
+    if rc == base.OK { rc = pager_set_pagesize(^p, ^saved_page_size, -1) }
     p.change_count_done = p.temp_file
     ^super: [U8]{}
-    if rc == base.OK -> rc = read_super_journal(^p.jfd, ^super, os.MAX_PATHNAME + 1)
+    if rc == base.OK { rc = read_super_journal(^p.jfd, ^super, os.MAX_PATHNAME + 1) }
     if rc == base.OK && (p.state >= PAGER_WRITER_DBMOD || p.state == PAGER_OPEN) {
         rc = pager_sync(^p)
     }
-    if rc == base.OK -> rc = pager_end_transaction(^p, super.len() > 0, false)
+    if rc == base.OK { rc = pager_end_transaction(^p, super.len() > 0, false) }
     if rc == base.OK && super.len() > 0 && res {
         rc = pager_delsuper(String.from_bytes(super) !! "")
     }
@@ -807,15 +807,15 @@ read_db_page: fn(p: ^Pager, s: Int) -[DB]> Int Never! {
     ^rc: base.OK
     if p.wal.open {
         rc = wal.wal_find_frame(^p.wal, ^p.fd, pgno, ^frame)
-        if rc != base.OK -> return rc
+        if rc != base.OK { return rc }
     }
-    if frame != 0 -> rc = wal.wal_read_frame(^p.wal, frame, ps, ^p.pcache.pages[s].data) else {
+    if frame != 0 { rc = wal.wal_read_frame(^p.wal, frame, ps, ^p.pcache.pages[s].data) } else {
         rc = file.file_read(^p.fd, ^p.pcache.pages[s].data, ps, (pgno - 1) * ps)
-        if rc == base.IOERR_SHORT_READ -> rc = base.OK
+        if rc == base.IOERR_SHORT_READ { rc = base.OK }
     }
     if pgno == 1 {
         if rc != base.OK {
-            loop i in 0..<16 -> p.db_file_vers[i] = U8{255}
+            loop i in 0..<16 { p.db_file_vers[i] = U8{255} }
         } else { copy_into(^p.db_file_vers, 0, p.pcache.pages[s].data, 24, 16) }
     }
     rc
@@ -836,9 +836,9 @@ pager_undo_callback: fn(p: ^Pager, pgno: Int) -[DB]> Int Never! {
     ^rc: base.OK
     s: pager_lookup(^p, pgno)
     if s != cache.NO_PAGE {
-        if cache.pcache_page_refcount(p.pcache, s) == 1 -> cache.pcache_drop(^p.pcache, s) else {
+        if cache.pcache_page_refcount(p.pcache, s) == 1 { cache.pcache_drop(^p.pcache, s) } else {
             rc = read_db_page(^p, s)
-            if rc == base.OK -> pager_reinit(^p, s)
+            if rc == base.OK { pager_reinit(^p, s) }
             pager_unref_not_null(^p, s)
         }
     }
@@ -852,13 +852,13 @@ pager_rollback_wal: fn(p: ^Pager) -[DB]> Int Never! {
     ^undone: [Int]{}
     ^rc: wal.wal_undo(^p.wal, ^p.fd, ^undone)
     loop pgno in undone {
-        if rc != base.OK -> break
+        if rc != base.OK { break }
         rc = pager_undo_callback(^p, pgno)
     }
     ^dirty: [Int]{}
-    loop s in cache.pcache_dirty_list(p.pcache) -> dirty.push(p.pcache.pages[s].pgno)
+    loop s in cache.pcache_dirty_list(p.pcache) { dirty.push(p.pcache.pages[s].pgno) }
     loop pgno in dirty {
-        if rc != base.OK -> break
+        if rc != base.OK { break }
         rc = pager_undo_callback(^p, pgno)
     }
     rc
@@ -869,11 +869,11 @@ pager_rollback_wal: fn(p: ^Pager) -[DB]> Int Never! {
 pager_wal_frames: fn(p: ^Pager, all: [Int], n_truncate: Int, is_commit: Bool) -[DB]> Int Never! {
     ^list: [Int]{}
     loop s in all {
-        if !is_commit || p.pcache.pages[s].pgno <= n_truncate -> list.push(s)
+        if !is_commit || p.pcache.pages[s].pgno <= n_truncate { list.push(s) }
     }
-    n_list: if is_commit -> list.len() else -> 1
+    n_list: if is_commit { list.len() } else { 1 }
     p.stat[PAGER_STAT_WRITE] = p.stat[PAGER_STAT_WRITE] + n_list
-    if list.len() > 0 && p.pcache.pages[list[0]].pgno == 1 -> pager_write_changecounter(^p, list[0])
+    if list.len() > 0 && p.pcache.pages[list[0]].pgno == 1 { pager_write_changecounter(^p, list[0]) }
     ps: p.page_size
     sync: p.wal_sync_flags
     wal.wal_frames(^p.wal, ^p.fd, ^p.pcache, ps, list, n_truncate, is_commit, sync)
@@ -885,7 +885,7 @@ pager_begin_read_transaction: fn(p: ^Pager) -[DB]> Int Never! {
     wal.wal_end_read_transaction(^p.wal, ^p.fd)
     ^changed: false
     rc: wal.wal_begin_read_transaction(^p.wal, ^p.fd, ^changed)
-    if rc != base.OK || changed -> pager_reset(^p)
+    if rc != base.OK || changed { pager_reset(^p) }
     rc
 }
 
@@ -896,10 +896,10 @@ pager_pagecount: fn(p: ^Pager, n: ^Int) -[DB]> Int Never! {
     if n_page == 0 && file.file_is_open(p.fd) {
         ^sz: 0
         rc: file.file_size(^p.fd, ^sz)
-        if rc != base.OK -> return rc
+        if rc != base.OK { return rc }
         n_page = (sz + p.page_size - 1) /% p.page_size
     }
-    if n_page > p.mx_pgno -> p.mx_pgno = n_page
+    if n_page > p.mx_pgno { p.mx_pgno = n_page }
     n = n_page
     base.OK
 }
@@ -909,12 +909,12 @@ pager_pagecount: fn(p: ^Pager, n: ^Int) -[DB]> Int Never! {
 // leaves WAL mode.
 pager_open_wal_if_present: fn(p: ^Pager) -[DB]> Int Never! {
     ^rc: base.OK
-    if p.temp_file -> return rc
+    if p.temp_file { return rc }
     if file.file_exists(p.wal_name) {
         ^n_page: 0
         rc = pager_pagecount(^p, ^n_page)
-        if rc != base.OK -> return rc
-        if n_page == 0 -> rc = file.file_delete(p.wal_name, false) else {
+        if rc != base.OK { return rc }
+        if n_page == 0 { rc = file.file_delete(p.wal_name, false) } else {
             ^opened: false
             rc = pager_open_wal(^p, ^opened)
         }
@@ -926,17 +926,17 @@ pager_open_wal_if_present: fn(p: ^Pager) -[DB]> Int Never! {
 // transaction for -1.
 pager_playback_savepoint: fn(p: ^Pager, index: Int) -[DB]> Int Never! {
     has: index >= 0
-    sp_offset: if has -> p.savepoints[index].offset else -> 0
-    sp_hdr_offset: if has -> p.savepoints[index].hdr_offset else -> 0
-    sp_sub_rec: if has -> p.savepoints[index].sub_rec else -> 0
-    ^done: if has -> cache.bitvec_create(p.savepoints[index].n_orig) else -> cache.bitvec_none()
-    p.db_size = if has -> p.savepoints[index].n_orig else -> p.db_orig_size
+    sp_offset: if has { p.savepoints[index].offset } else { 0 }
+    sp_hdr_offset: if has { p.savepoints[index].hdr_offset } else { 0 }
+    sp_sub_rec: if has { p.savepoints[index].sub_rec } else { 0 }
+    ^done: if has { cache.bitvec_create(p.savepoints[index].n_orig) } else { cache.bitvec_none() }
+    p.db_size = if has { p.savepoints[index].n_orig } else { p.db_orig_size }
     p.change_count_done = p.temp_file
-    if !has && p.wal.open -> return pager_rollback_wal(^p)
+    if !has && p.wal.open { return pager_rollback_wal(^p) }
     sz_j: p.journal_off
     ^rc: base.OK
     if has && !p.wal.open {
-        hdr_off: if sp_hdr_offset != 0 -> sp_hdr_offset else -> sz_j
+        hdr_off: if sp_hdr_offset != 0 { sp_hdr_offset } else { sz_j }
         p.journal_off = sp_offset
         loop rc == base.OK && p.journal_off < hdr_off {
             ^off: p.journal_off
@@ -961,14 +961,14 @@ pager_playback_savepoint: fn(p: ^Pager, index: Int) -[DB]> Int Never! {
     }
     if has {
         ^offset: sp_sub_rec * (4 + p.page_size)
-        if p.wal.open -> rc = wal.wal_savepoint_undo(^p.wal, ^p.fd, ^p.savepoints[index].wal_data)
+        if p.wal.open { rc = wal.wal_savepoint_undo(^p.wal, ^p.fd, ^p.savepoints[index].wal_data) }
         ^ii: sp_sub_rec
         loop rc == base.OK && ii < p.n_sub_rec {
             rc = pager_playback_one_page(^p, ^offset, ^done, false, true)
             ii += 1
         }
     }
-    if rc == base.OK -> p.journal_off = sz_j
+    if rc == base.OK { p.journal_off = sz_j }
     rc
 }
 
@@ -997,12 +997,12 @@ pager_set_flags: fn(p: ^Pager, pg_flags: Int) Never! {
         p.full_sync = level >= PAGER_SYNCHRONOUS_FULL
         p.extra_sync = level == PAGER_SYNCHRONOUS_EXTRA
     }
-    if p.no_sync -> p.sync_flags = 0 else if pg_flags & PAGER_FULLFSYNC != 0 {
+    if p.no_sync { p.sync_flags = 0 } else if pg_flags & PAGER_FULLFSYNC != 0 {
         p.sync_flags = os.SYNC_FULL
     } else { p.sync_flags = os.SYNC_NORMAL }
     p.wal_sync_flags = p.sync_flags << 2
-    if p.full_sync -> p.wal_sync_flags |= p.sync_flags
-    if pg_flags & PAGER_CKPT_FULLFSYNC != 0 && !p.no_sync -> p.wal_sync_flags |= os.SYNC_FULL << 2
+    if p.full_sync { p.wal_sync_flags |= p.sync_flags }
+    if pg_flags & PAGER_CKPT_FULLFSYNC != 0 && !p.no_sync { p.wal_sync_flags |= os.SYNC_FULL << 2 }
     if pg_flags & PAGER_CACHESPILL != 0 {
         p.do_not_spill = util.clear_bits(p.do_not_spill, SPILLFLAG_OFF)
     } else { p.do_not_spill |= SPILLFLAG_OFF }
@@ -1024,7 +1024,7 @@ pager_set_pagesize: fn(p: ^Pager, page_size: ^Int, n_reserve: Int) -[DB]> Int Ne
     ps: page_size
     if (!p.mem_db || p.db_size == 0) && cache.pcache_ref_count(p.pcache) == 0 && ps != 0 && ps != p.page_size {
         ^n_byte: 0
-        if p.state > PAGER_OPEN && file.file_is_open(p.fd) -> rc = file.file_size(^p.fd, ^n_byte)
+        if p.state > PAGER_OPEN && file.file_is_open(p.fd) { rc = file.file_size(^p.fd, ^n_byte) }
         if rc == base.OK {
             pager_reset(^p)
             cache.pcache_set_page_size(^p.pcache, ps)
@@ -1035,24 +1035,24 @@ pager_set_pagesize: fn(p: ^Pager, page_size: ^Int, n_reserve: Int) -[DB]> Int Ne
         }
     }
     page_size = p.page_size
-    if rc == base.OK -> p.n_reserve = if n_reserve < 0 -> p.n_reserve else -> n_reserve
+    if rc == base.OK { p.n_reserve = if n_reserve < 0 { p.n_reserve } else { n_reserve } }
     rc
 }
 
 // sqlite3PagerMaxPageCount: set (when mx > 0) and return the page limit.
 pager_max_page_count: fn(p: ^Pager, mx: Int) -> Int Never! {
-    if mx > 0 -> p.mx_pgno = mx
+    if mx > 0 { p.mx_pgno = mx }
     p.mx_pgno
 }
 
 // sqlite3PagerReadFileheader: the first n bytes of the file into dest,
 // zero beyond its end.
 pager_read_fileheader: fn(p: ^Pager, n: Int, dest: ^[U8]) -[DB]> Int Never! {
-    loop i in 0..<n -> dest[i] = U8{0}
+    loop i in 0..<n { dest[i] = U8{0} }
     ^rc: base.OK
     if file.file_is_open(p.fd) {
         rc = file.file_read(^p.fd, ^dest, n, 0)
-        if rc == base.IOERR_SHORT_READ -> rc = base.OK
+        if rc == base.IOERR_SHORT_READ { rc = base.OK }
     }
     rc
 }
@@ -1066,7 +1066,7 @@ pager_wait_on_lock: fn(p: ^Pager, lock_type: Int) -[DB]> Int Never! {
     ^rc: base.OK
     loop {
         rc = pager_lock_db(^p, lock_type)
-        if rc != base.BUSY || !wal.busy_invoke(^p.busy) -> break
+        if rc != base.BUSY || !wal.busy_invoke(^p.busy) { break }
     }
     rc
 }
@@ -1077,11 +1077,11 @@ pager_truncate_image: fn(p: ^Pager, n_page: Int) Never! { p.db_size = n_page }
 // pagerSyncHotJournal.
 pager_sync_hot_journal: fn(p: ^Pager) -[DB]> Int Never! {
     ^rc: base.OK
-    if !p.no_sync -> rc = file.file_sync(^p.jfd, os.SYNC_NORMAL)
+    if !p.no_sync { rc = file.file_sync(^p.jfd, os.SYNC_NORMAL) }
     if rc == base.OK {
         ^sz: 0
         rc = file.file_size(^p.jfd, ^sz)
-        if rc == base.OK -> p.journal_hdr = sz
+        if rc == base.OK { p.journal_hdr = sz }
     }
     rc
 }
@@ -1089,8 +1089,8 @@ pager_sync_hot_journal: fn(p: ^Pager) -[DB]> Int Never! {
 // databaseIsUnmoved: SQLITE_READONLY_DBMOVED when the file was unlinked or
 // renamed since it was opened.
 database_is_unmoved: fn(p: Pager) -[DB]> Int Never! {
-    if p.temp_file || p.db_size == 0 -> return base.OK
-    if file.file_has_moved(p.fd) -> return base.READONLY_DBMOVED
+    if p.temp_file || p.db_size == 0 { return base.OK }
+    if file.file_has_moved(p.fd) { return base.READONLY_DBMOVED }
     base.OK
 }
 
@@ -1103,7 +1103,7 @@ pager_close: fn(p: ^Pager, checkpoint: Bool) -[DB]> Never! {
     ps: p.page_size
     _: wal.wal_close(^p.wal, ^p.fd, sync, ps, ckpt, ^p.tmp)
     pager_reset(^p)
-    if p.mem_db -> pager_unlock(^p) else {
+    if p.mem_db { pager_unlock(^p) } else {
         if file.file_is_open(p.jfd) {
             rc: pager_sync_hot_journal(^p)
             _: pager_error(^p, rc)
@@ -1122,13 +1122,13 @@ pager_ref: fn(p: ^Pager, s: Int) Never! { cache.pcache_ref(^p.pcache, s) }
 // database page is overwritten.
 sync_journal: fn(p: ^Pager, new_hdr: Bool) -[DB]> Int Never! {
     ^rc: pager_exclusive_lock(^p)
-    if rc != base.OK -> return rc
+    if rc != base.OK { return rc }
     if !p.no_sync {
         if file.file_is_open(p.jfd) && p.journal_mode != JOURNALMODE_MEMORY {
             dc: file.file_device_characteristics(^p.fd)
             if dc & os.IOCAP_SAFE_APPEND == 0 {
                 ^header: JOURNAL_MAGIC.copy()
-                loop _ in 0..<4 -> header.push(U8{0})
+                loop _ in 0..<4 { header.push(U8{0}) }
                 util.put4(^header, 8, p.n_rec)
                 next_hdr: journal_hdr_offset(p)
                 ^magic: zeros(8)
@@ -1136,25 +1136,25 @@ sync_journal: fn(p: ^Pager, new_hdr: Bool) -[DB]> Int Never! {
                 if rc == base.OK && magic == JOURNAL_MAGIC {
                     rc = file.file_write(^p.jfd, [U8]{0}, 1, next_hdr)
                 }
-                if rc != base.OK && rc != base.IOERR_SHORT_READ -> return rc
+                if rc != base.OK && rc != base.IOERR_SHORT_READ { return rc }
                 if p.full_sync && dc & os.IOCAP_SEQUENTIAL == 0 {
                     rc = file.file_sync(^p.jfd, p.sync_flags)
-                    if rc != base.OK -> return rc
+                    if rc != base.OK { return rc }
                 }
                 hdr: p.journal_hdr
                 rc = file.file_write(^p.jfd, header, 12, hdr)
-                if rc != base.OK -> return rc
+                if rc != base.OK { return rc }
             }
             if dc & os.IOCAP_SEQUENTIAL == 0 {
-                extra: if p.sync_flags == os.SYNC_FULL -> os.SYNC_DATAONLY else -> 0
+                extra: if p.sync_flags == os.SYNC_FULL { os.SYNC_DATAONLY } else { 0 }
                 rc = file.file_sync(^p.jfd, p.sync_flags | extra)
-                if rc != base.OK -> return rc
+                if rc != base.OK { return rc }
             }
             p.journal_hdr = p.journal_off
             if new_hdr && dc & os.IOCAP_SAFE_APPEND == 0 {
                 p.n_rec = 0
                 rc = write_journal_hdr(^p)
-                if rc != base.OK -> return rc
+                if rc != base.OK { return rc }
             }
         } else { p.journal_hdr = p.journal_off }
     }
@@ -1167,7 +1167,7 @@ sync_journal: fn(p: ^Pager, new_hdr: Bool) -[DB]> Int Never! {
 // to the database file.
 pager_write_pagelist: fn(p: ^Pager, list: [Int]) -[DB]> Int Never! {
     ^rc: base.OK
-    if !file.file_is_open(p.fd) -> rc = pager_opentemp(^p)
+    if !file.file_is_open(p.fd) { rc = pager_opentemp(^p) }
     if rc == base.OK && p.db_hint_size < p.db_size && list.len() > 0 && (list.len() > 1 || p.pcache.pages[list[0]].pgno > p.db_hint_size) {
         sz_file: p.page_size * p.db_size
         file.file_size_hint(^p.fd, sz_file)
@@ -1179,10 +1179,10 @@ pager_write_pagelist: fn(p: ^Pager, list: [Int]) -[DB]> Int Never! {
         pgno: p.pcache.pages[s].pgno
         if pgno <= p.db_size && p.pcache.pages[s].flags & cache.PGHDR_DONT_WRITE == 0 {
             ps: p.page_size
-            if pgno == 1 -> pager_write_changecounter(^p, s)
+            if pgno == 1 { pager_write_changecounter(^p, s) }
             rc = file.file_write(^p.fd, p.pcache.pages[s].data, ps, (pgno - 1) * ps)
-            if pgno == 1 -> copy_into(^p.db_file_vers, 0, p.pcache.pages[s].data, 24, 16)
-            if pgno > p.db_file_size -> p.db_file_size = pgno
+            if pgno == 1 { copy_into(^p.db_file_vers, 0, p.pcache.pages[s].data, 24, 16) }
+            if pgno > p.db_file_size { p.db_file_size = pgno }
             p.stat[PAGER_STAT_WRITE] = p.stat[PAGER_STAT_WRITE] + 1
         }
         i += 1
@@ -1192,9 +1192,9 @@ pager_write_pagelist: fn(p: ^Pager, list: [Int]) -[DB]> Int Never! {
 
 // openSubJournal.
 open_sub_journal: fn(p: ^Pager) -[DB]> Int Never! {
-    if file.file_is_open(p.sjfd) -> return base.OK
+    if file.file_is_open(p.sjfd) { return base.OK }
     flags: os.OPEN_SUBJOURNAL | os.OPEN_READWRITE | os.OPEN_CREATE | os.OPEN_EXCLUSIVE | os.OPEN_DELETEONCLOSE
-    spill: if p.journal_mode == JOURNALMODE_MEMORY || p.subj_in_memory -> -1 else -> STMT_SPILL
+    spill: if p.journal_mode == JOURNALMODE_MEMORY || p.subj_in_memory { -1 } else { STMT_SPILL }
     file.journal_open(^p.sjfd, None, flags, spill)
 }
 
@@ -1208,7 +1208,7 @@ subjournal_page: fn(p: ^Pager, s: Int) -[DB]> Int Never! {
             ps: p.page_size
             offset: p.n_sub_rec * (4 + ps)
             rc = write32bits(^p.sjfd, offset, pgno)
-            if rc == base.OK -> rc = file.file_write(^p.sjfd, p.pcache.pages[s].data, ps, offset + 4)
+            if rc == base.OK { rc = file.file_write(^p.sjfd, p.pcache.pages[s].data, ps, offset + 4) }
         }
     }
     if rc == base.OK {
@@ -1220,14 +1220,14 @@ subjournal_page: fn(p: ^Pager, s: Int) -[DB]> Int Never! {
 
 // subjournalPageIfRequired.
 subjournal_page_if_required: fn(p: ^Pager, s: Int) -[DB]> Int Never! {
-    if subj_requires_page(^p, s) -> return subjournal_page(^p, s)
+    if subj_requires_page(^p, s) { return subjournal_page(^p, s) }
     base.OK
 }
 
 // pagerStress: spill dirty page s to the database file to make room in
 // the cache (the xStress callback of the page cache).
 pager_stress: fn(p: ^Pager, s: Int) -[DB]> Int Never! {
-    if p.err_code != base.OK -> return base.OK
+    if p.err_code != base.OK { return base.OK }
     flags: p.pcache.pages[s].flags
     if p.do_not_spill != 0 && (p.do_not_spill & (SPILLFLAG_ROLLBACK | SPILLFLAG_OFF) != 0 || flags & cache.PGHDR_NEED_SYNC != 0) {
         return base.OK
@@ -1236,14 +1236,14 @@ pager_stress: fn(p: ^Pager, s: Int) -[DB]> Int Never! {
     ^rc: base.OK
     if p.wal.open {
         rc = subjournal_page_if_required(^p, s)
-        if rc == base.OK -> rc = pager_wal_frames(^p, [Int]{s}, 0, false)
+        if rc == base.OK { rc = pager_wal_frames(^p, [Int]{s}, 0, false) }
     } else {
         if flags & cache.PGHDR_NEED_SYNC != 0 || p.state == PAGER_WRITER_CACHEMOD {
             rc = sync_journal(^p, true)
         }
-        if rc == base.OK -> rc = pager_write_pagelist(^p, [Int]{s})
+        if rc == base.OK { rc = pager_write_pagelist(^p, [Int]{s}) }
     }
-    if rc == base.OK -> cache.pcache_make_clean(^p.pcache, s)
+    if rc == base.OK { cache.pcache_make_clean(^p.pcache, s) }
     pager_error(^p, rc)
 }
 
@@ -1253,8 +1253,8 @@ pager_flush: fn(p: ^Pager) -[DB]> Int Never! {
     if !p.mem_db {
         list: cache.pcache_dirty_list(p.pcache)
         loop s in list {
-            if rc != base.OK -> break
-            if p.pcache.pages[s].nref == 0 -> rc = pager_stress(^p, s)
+            if rc != base.OK { break }
+            if p.pcache.pages[s].nref == 0 { rc = pager_stress(^p, s) }
         }
     }
     rc
@@ -1277,8 +1277,8 @@ pager_open: fn(p: ^Pager, path: String?, n_extra: Int, flags: Int, vfs_flags_in:
     }
     if name.count_bytes() > 0 {
         full: os.os_full_pathname(name) !! return err.code
-        if full.symlink && vfs_flags & os.OPEN_NOFOLLOW != 0 -> return base.CANTOPEN_SYMLINK
-        if full.path.count_bytes() + 8 > os.MAX_PATHNAME -> return base.CANTOPEN
+        if full.symlink && vfs_flags & os.OPEN_NOFOLLOW != 0 { return base.CANTOPEN_SYMLINK }
+        if full.path.count_bytes() + 8 > os.MAX_PATHNAME { return base.CANTOPEN }
         pathname = full.path
     }
     p.filename = pathname
@@ -1304,7 +1304,7 @@ pager_open: fn(p: ^Pager, path: String?, n_extra: Int, flags: Int, vfs_flags_in:
             if !read_only {
                 set_sector_size(^p)
                 if page_dflt < p.sector_size {
-                    page_dflt = if p.sector_size > MAX_DEFAULT_PAGE_SIZE -> MAX_DEFAULT_PAGE_SIZE else -> p.sector_size
+                    page_dflt = if p.sector_size > MAX_DEFAULT_PAGE_SIZE { MAX_DEFAULT_PAGE_SIZE } else { p.sector_size }
                 }
             }
             p.no_lock = nolock
@@ -1321,9 +1321,9 @@ pager_open: fn(p: ^Pager, path: String?, n_extra: Int, flags: Int, vfs_flags_in:
         p.no_lock = true
         read_only = vfs_flags & os.OPEN_READONLY != 0
     }
-    if rc == base.OK -> rc = pager_set_pagesize(^p, ^page_dflt, -1)
+    if rc == base.OK { rc = pager_set_pagesize(^p, ^page_dflt, -1) }
     extra: (n_extra + 7) /% 8 * 8
-    if rc == base.OK -> cache.pcache_open(^p.pcache, page_dflt, extra, !mem_db)
+    if rc == base.OK { cache.pcache_open(^p.pcache, page_dflt, extra, !mem_db) }
     if rc != base.OK {
         file.file_close(^p.fd)
         return rc
@@ -1339,7 +1339,7 @@ pager_open: fn(p: ^Pager, path: String?, n_extra: Int, flags: Int, vfs_flags_in:
     p.n_extra = extra
     p.journal_size_limit = DEFAULT_JOURNAL_SIZE_LIMIT
     set_sector_size(^p)
-    if !use_journal -> p.journal_mode = JOURNALMODE_OFF else if mem_db || mem_jm {
+    if !use_journal { p.journal_mode = JOURNALMODE_OFF } else if mem_db || mem_jm {
         p.journal_mode = JOURNALMODE_MEMORY
     }
     base.OK
@@ -1351,7 +1351,7 @@ has_hot_journal: fn(p: ^Pager, exists: ^Bool) -[DB]> Int Never! {
     journal: p.journal ?? ""
     exists = false
     ^ex: true
-    if !jrnl_open -> ex = file.file_exists(journal)
+    if !jrnl_open { ex = file.file_exists(journal) }
     ^rc: base.OK
     if ex {
         ^locked: false
@@ -1363,7 +1363,7 @@ has_hot_journal: fn(p: ^Pager, exists: ^Bool) -[DB]> Int Never! {
                 if n_page == 0 && !jrnl_open {
                     if pager_lock_db(^p, os.LOCK_RESERVED) == base.OK {
                         _: file.file_delete(journal, false)
-                        if !p.exclusive_mode -> _: pager_unlock_db(^p, os.LOCK_SHARED)
+                        if !p.exclusive_mode { _: pager_unlock_db(^p, os.LOCK_SHARED) }
                     }
                 } else {
                     if !jrnl_open {
@@ -1372,8 +1372,8 @@ has_hot_journal: fn(p: ^Pager, exists: ^Bool) -[DB]> Int Never! {
                     if rc == base.OK {
                         ^first: zeros(1)
                         rc = file.file_read(^p.jfd, ^first, 1, 0)
-                        if rc == base.IOERR_SHORT_READ -> rc = base.OK
-                        if !jrnl_open -> file.file_close(^p.jfd)
+                        if rc == base.IOERR_SHORT_READ { rc = base.OK }
+                        if !jrnl_open { file.file_close(^p.jfd) }
                         exists = Int{first[0]} != 0
                     } else if rc == base.CANTOPEN {
                         exists = true
@@ -1389,14 +1389,14 @@ has_hot_journal: fn(p: ^Pager, exists: ^Bool) -[DB]> Int Never! {
 // The body of sqlite3PagerSharedLock up to its failed label.
 shared_lock_open: fn(p: ^Pager) -[DB]> Int Never! {
     ^rc: pager_wait_on_lock(^p, os.LOCK_SHARED)
-    if rc != base.OK -> return rc
+    if rc != base.OK { return rc }
     ^hot: true
-    if p.lock <= os.LOCK_SHARED -> rc = has_hot_journal(^p, ^hot)
-    if rc != base.OK -> return rc
+    if p.lock <= os.LOCK_SHARED { rc = has_hot_journal(^p, ^hot) }
+    if rc != base.OK { return rc }
     if hot {
-        if p.read_only -> return base.READONLY_ROLLBACK
+        if p.read_only { return base.READONLY_ROLLBACK }
         rc = pager_lock_db(^p, os.LOCK_EXCLUSIVE)
-        if rc != base.OK -> return rc
+        if rc != base.OK { return rc }
         if !file.file_is_open(p.jfd) && p.journal_mode != JOURNALMODE_OFF {
             journal: p.journal ?? ""
             if file.file_exists(journal) {
@@ -1423,10 +1423,10 @@ shared_lock_open: fn(p: ^Pager) -[DB]> Int Never! {
         ^vers: zeros(16)
         rc = file.file_read(^p.fd, ^vers, 16, 24)
         if rc != base.OK {
-            if rc != base.IOERR_SHORT_READ -> return rc
+            if rc != base.IOERR_SHORT_READ { return rc }
             vers = zeros(16)
         }
-        if vers != p.db_file_vers -> pager_reset(^p)
+        if vers != p.db_file_vers { pager_reset(^p) }
     }
     pager_open_wal_if_present(^p)
 }
@@ -1435,14 +1435,14 @@ shared_lock_open: fn(p: ^Pager) -[DB]> Int Never! {
 // journal first.
 pager_shared_lock: fn(p: ^Pager) -[DB]> Int Never! {
     ^rc: base.OK
-    if !p.wal.open && p.state == PAGER_OPEN -> rc = shared_lock_open(^p)
-    if rc == base.OK && p.wal.open -> rc = pager_begin_read_transaction(^p)
+    if !p.wal.open && p.state == PAGER_OPEN { rc = shared_lock_open(^p) }
+    if rc == base.OK && p.wal.open { rc = pager_begin_read_transaction(^p) }
     if !p.temp_file && p.state == PAGER_OPEN && rc == base.OK {
         ^n: 0
         rc = pager_pagecount(^p, ^n)
-        if rc == base.OK -> p.db_size = n
+        if rc == base.OK { p.db_size = n }
     }
-    if rc != base.OK -> pager_unlock(^p) else {
+    if rc != base.OK { pager_unlock(^p) } else {
         p.state = PAGER_READER
         p.has_held_shared_lock = true
     }
@@ -1451,17 +1451,17 @@ pager_shared_lock: fn(p: ^Pager) -[DB]> Int Never! {
 
 // pagerUnlockIfUnused.
 pager_unlock_if_unused: fn(p: ^Pager) -[DB]> Never! {
-    if cache.pcache_ref_count(p.pcache) == 0 -> pager_unlock_and_rollback(^p)
+    if cache.pcache_ref_count(p.pcache) == 0 { pager_unlock_and_rollback(^p) }
 }
 
 // sqlite3PcacheFetchStress with pagerStress as the cache's xStress.
 fetch_stress: fn(p: ^Pager, pgno: Int, page: ^Int) -[DB]> Int Never! {
     page = cache.NO_PAGE
-    if p.pcache.create == 2 -> return base.OK
+    if p.pcache.create == 2 { return base.OK }
     victim: cache.pcache_stress_victim(^p.pcache)
     if victim != cache.NO_PAGE {
         rc: pager_stress(^p, victim)
-        if rc != base.OK && rc != base.BUSY -> return rc
+        if rc != base.OK && rc != base.BUSY { return rc }
     }
     page = cache.pcache_fetch_stress(^p.pcache, pgno)
     base.OK
@@ -1470,12 +1470,12 @@ fetch_stress: fn(p: ^Pager, pgno: Int, page: ^Int) -[DB]> Int Never! {
 // getPageNormal.
 get_page_normal: fn(p: ^Pager, pgno: Int, page: ^Int, flags: Int) -[DB]> Int Never! {
     page = cache.NO_PAGE
-    if pgno == 0 -> return base.CORRUPT
+    if pgno == 0 { return base.CORRUPT }
     ^s: cache.pcache_fetch(^p.pcache, pgno, 3)
     ^rc: base.OK
     if s == cache.NO_PAGE {
         rc = fetch_stress(^p, pgno, ^s)
-        if rc == base.OK && s == cache.NO_PAGE -> rc = base.NOMEM
+        if rc == base.OK && s == cache.NO_PAGE { rc = base.NOMEM }
         if rc != base.OK {
             pager_unlock_if_unused(^p)
             return rc
@@ -1488,7 +1488,7 @@ get_page_normal: fn(p: ^Pager, pgno: Int, page: ^Int, flags: Int) -[DB]> Int Nev
         p.stat[PAGER_STAT_HIT] = p.stat[PAGER_STAT_HIT] + 1
         return base.OK
     }
-    if pgno == p.lck_pgno -> rc = base.CORRUPT else {
+    if pgno == p.lck_pgno { rc = base.CORRUPT } else {
         p.pcache.pages[s].loaded = true
         if !file.file_is_open(p.fd) || p.db_size < pgno || no_content {
             if pgno > p.mx_pgno {
@@ -1499,20 +1499,20 @@ get_page_normal: fn(p: ^Pager, pgno: Int, page: ^Int, flags: Int) -[DB]> Int Nev
                 }
             } else {
                 if no_content {
-                    if pgno <= p.db_orig_size -> cache.bitvec_set(^p.in_journal, pgno)
+                    if pgno <= p.db_orig_size { cache.bitvec_set(^p.in_journal, pgno) }
                     add_to_savepoint_bitvecs(^p, pgno)
                 }
-                loop i in 0..<p.page_size -> p.pcache.pages[s].data[i] = U8{0}
+                loop i in 0..<p.page_size { p.pcache.pages[s].data[i] = U8{0} }
                 return base.OK
             }
         } else {
             p.stat[PAGER_STAT_MISS] = p.stat[PAGER_STAT_MISS] + 1
             rc = read_db_page(^p, s)
-            if rc == base.OK -> return base.OK
+            if rc == base.OK { return base.OK }
         }
     }
     // pager_acquire_err.
-    if s != cache.NO_PAGE -> cache.pcache_drop(^p.pcache, s)
+    if s != cache.NO_PAGE { cache.pcache_drop(^p.pcache, s) }
     pager_unlock_if_unused(^p)
     page = cache.NO_PAGE
     rc
@@ -1530,7 +1530,7 @@ pager_get: fn(p: ^Pager, pgno: Int, page: ^Int, flags: Int) -[DB]> Int Never! {
 // sqlite3PagerLookup: the cached page pgno with a new reference, or NO_PAGE.
 pager_lookup: fn(p: ^Pager, pgno: Int) -> Int Never! {
     s: cache.pcache_fetch(^p.pcache, pgno, 0)
-    if s == cache.NO_PAGE -> return cache.NO_PAGE
+    if s == cache.NO_PAGE { return cache.NO_PAGE }
     cache.pcache_fetch_finish(^p.pcache, pgno, s)
 }
 
@@ -1538,8 +1538,8 @@ pager_lookup: fn(p: ^Pager, pgno: Int) -> Int Never! {
 // database file (SQLITE_DIRECT_OVERFLOW_READ): the file is open, no page
 // is dirty and the log has no frame of it.
 pager_direct_read_ok: fn(p: ^Pager, pgno: Int) -[DB]> Bool Never! {
-    if !file.file_is_open(p.fd) -> return false
-    if cache.pcache_is_dirty(p.pcache) -> return false
+    if !file.file_is_open(p.fd) { return false }
+    if cache.pcache_is_dirty(p.pcache) { return false }
     if p.wal.open {
         ^frame: 0
         _: wal.wal_find_frame(^p.wal, ^p.fd, pgno, ^frame)
@@ -1558,7 +1558,7 @@ pager_unref_not_null: fn(p: ^Pager, s: Int) Never! { cache.pcache_release(^p.pca
 
 // sqlite3PagerUnref.
 pager_unref: fn(p: ^Pager, s: Int) Never! {
-    if s != cache.NO_PAGE -> cache.pcache_release(^p.pcache, s)
+    if s != cache.NO_PAGE { cache.pcache_release(^p.pcache, s) }
 }
 
 // sqlite3PagerUnrefPageOne: release page 1 and end the read transaction
@@ -1570,12 +1570,12 @@ pager_unref_page_one: fn(p: ^Pager, s: Int) -[DB]> Never! {
 
 // pager_open_journal.
 pager_open_journal: fn(p: ^Pager) -[DB]> Int Never! {
-    if p.err_code != base.OK -> return p.err_code
+    if p.err_code != base.OK { return p.err_code }
     ^rc: base.OK
     if !p.wal.open && p.journal_mode != JOURNALMODE_OFF {
         p.in_journal = cache.bitvec_create(p.db_size)
         if !file.file_is_open(p.jfd) {
-            if p.journal_mode == JOURNALMODE_MEMORY -> file.mem_journal_open(^p.jfd) else {
+            if p.journal_mode == JOURNALMODE_MEMORY { file.mem_journal_open(^p.jfd) } else {
                 ^flags: os.OPEN_READWRITE | os.OPEN_CREATE
                 ^spill: 0
                 if p.temp_file {
@@ -1607,20 +1607,20 @@ pager_open_journal: fn(p: ^Pager) -[DB]> Int Never! {
 // sqlite3PagerBegin: begin a write transaction (RESERVED, or EXCLUSIVE
 // when ex_flag).
 pager_begin: fn(p: ^Pager, ex_flag: Bool, subj_in_memory: Bool) -[DB]> Int Never! {
-    if p.err_code != base.OK -> return p.err_code
+    if p.err_code != base.OK { return p.err_code }
     p.subj_in_memory = subj_in_memory
     ^rc: base.OK
     if p.state == PAGER_READER {
         if p.wal.open {
             if p.exclusive_mode && wal.wal_exclusive_mode(^p.wal, ^p.fd, -1) != 0 {
                 rc = pager_lock_db(^p, os.LOCK_EXCLUSIVE)
-                if rc != base.OK -> return rc
+                if rc != base.OK { return rc }
                 _: wal.wal_exclusive_mode(^p.wal, ^p.fd, 1)
             }
             rc = wal.wal_begin_write_transaction(^p.wal, ^p.fd)
         } else {
             rc = pager_lock_db(^p, os.LOCK_RESERVED)
-            if rc == base.OK && ex_flag -> rc = pager_wait_on_lock(^p, os.LOCK_EXCLUSIVE)
+            if rc == base.OK && ex_flag { rc = pager_wait_on_lock(^p, os.LOCK_EXCLUSIVE) }
         }
         if rc == base.OK {
             p.state = PAGER_WRITER_LOCKED
@@ -1641,11 +1641,11 @@ add_page_to_rollback_journal: fn(p: ^Pager, s: Int) -[DB]> Int Never! {
     cksum: pager_cksum(p, p.pcache.pages[s].data)
     p.pcache.pages[s].flags = p.pcache.pages[s].flags | cache.PGHDR_NEED_SYNC
     ^rc: write32bits(^p.jfd, off, pgno)
-    if rc != base.OK -> return rc
+    if rc != base.OK { return rc }
     rc = file.file_write(^p.jfd, p.pcache.pages[s].data, ps, off + 4)
-    if rc != base.OK -> return rc
+    if rc != base.OK { return rc }
     rc = write32bits(^p.jfd, off + ps + 4, cksum)
-    if rc != base.OK -> return rc
+    if rc != base.OK { return rc }
     p.journal_off += 8 + ps
     p.n_rec += 1
     cache.bitvec_set(^p.in_journal, pgno)
@@ -1657,22 +1657,22 @@ add_page_to_rollback_journal: fn(p: ^Pager, s: Int) -[DB]> Int Never! {
 pager_write_page: fn(p: ^Pager, s: Int) -[DB]> Int Never! {
     if p.state == PAGER_WRITER_LOCKED {
         rc: pager_open_journal(^p)
-        if rc != base.OK -> return rc
+        if rc != base.OK { return rc }
     }
     cache.pcache_make_dirty(^p.pcache, s)
     pgno: p.pcache.pages[s].pgno
     if p.in_journal.live && !cache.bitvec_test_not_null(p.in_journal, pgno) {
         if pgno <= p.db_orig_size {
             rc: add_page_to_rollback_journal(^p, s)
-            if rc != base.OK -> return rc
+            if rc != base.OK { return rc }
         } else if p.state != PAGER_WRITER_DBMOD {
             p.pcache.pages[s].flags = p.pcache.pages[s].flags | cache.PGHDR_NEED_SYNC
         }
     }
     p.pcache.pages[s].flags = p.pcache.pages[s].flags | cache.PGHDR_WRITEABLE
     ^rc: base.OK
-    if p.savepoints.len() > 0 -> rc = subjournal_page_if_required(^p, s)
-    if p.db_size < pgno -> p.db_size = pgno
+    if p.savepoints.len() > 0 { rc = subjournal_page_if_required(^p, s) }
+    if p.db_size < pgno { p.db_size = pgno }
     rc
 }
 
@@ -1684,7 +1684,7 @@ pager_write_large_sector: fn(p: ^Pager, s: Int) -[DB]> Int Never! {
     pg1: util.clear_bits(pgno - 1, per_sector - 1) + 1
     n_count: p.db_size
     ^n_page: per_sector
-    if pgno > n_count -> n_page = pgno - pg1 + 1 else if pg1 + per_sector - 1 > n_count {
+    if pgno > n_count { n_page = pgno - pg1 + 1 } else if pg1 + per_sector - 1 > n_count {
         n_page = n_count + 1 - pg1
     }
     ^rc: base.OK
@@ -1698,14 +1698,14 @@ pager_write_large_sector: fn(p: ^Pager, s: Int) -[DB]> Int Never! {
                 rc = pager_get(^p, pg, ^page, 0)
                 if rc == base.OK {
                     rc = pager_write_page(^p, page)
-                    if p.pcache.pages[page].flags & cache.PGHDR_NEED_SYNC != 0 -> need_sync = true
+                    if p.pcache.pages[page].flags & cache.PGHDR_NEED_SYNC != 0 { need_sync = true }
                     pager_unref_not_null(^p, page)
                 }
             }
         } else {
             page: pager_lookup(^p, pg)
             if page != cache.NO_PAGE {
-                if p.pcache.pages[page].flags & cache.PGHDR_NEED_SYNC != 0 -> need_sync = true
+                if p.pcache.pages[page].flags & cache.PGHDR_NEED_SYNC != 0 { need_sync = true }
                 pager_unref_not_null(^p, page)
             }
         }
@@ -1727,11 +1727,11 @@ pager_write_large_sector: fn(p: ^Pager, s: Int) -[DB]> Int Never! {
 // sqlite3PagerWrite: make page s writable, journalling it first.
 pager_write: fn(p: ^Pager, s: Int) -[DB]> Int Never! {
     if p.pcache.pages[s].flags & cache.PGHDR_WRITEABLE != 0 && p.db_size >= p.pcache.pages[s].pgno {
-        if p.savepoints.len() > 0 -> return subjournal_page_if_required(^p, s)
+        if p.savepoints.len() > 0 { return subjournal_page_if_required(^p, s) }
         return base.OK
     }
-    if p.err_code != base.OK -> return p.err_code
-    if p.sector_size > p.page_size -> return pager_write_large_sector(^p, s)
+    if p.err_code != base.OK { return p.err_code }
+    if p.sector_size > p.page_size { return pager_write_large_sector(^p, s) }
     pager_write_page(^p, s)
 }
 
@@ -1755,7 +1755,7 @@ pager_incr_changecounter: fn(p: ^Pager) -[DB]> Int Never! {
     if !p.change_count_done && p.db_size > 0 {
         ^page: cache.NO_PAGE
         rc = pager_get(^p, 1, ^page, 0)
-        if rc == base.OK -> rc = pager_write(^p, page)
+        if rc == base.OK { rc = pager_write(^p, page) }
         if rc == base.OK {
             pager_write_changecounter(^p, page)
             p.change_count_done = true
@@ -1768,7 +1768,7 @@ pager_incr_changecounter: fn(p: ^Pager) -[DB]> Int Never! {
 // sqlite3PagerSync. The FCNTL_SYNC file control, which carries the
 // super-journal name, answers SQLITE_NOTFOUND from the unix VFS.
 pager_sync: fn(p: ^Pager) -[DB]> Int Never! {
-    if p.no_sync -> return base.OK
+    if p.no_sync { return base.OK }
     flags: p.sync_flags
     file.file_sync(^p.fd, flags)
 }
@@ -1776,15 +1776,15 @@ pager_sync: fn(p: ^Pager) -[DB]> Int Never! {
 // sqlite3PagerExclusiveLock.
 pager_exclusive_lock: fn(p: ^Pager) -[DB]> Int Never! {
     ^rc: p.err_code
-    if rc == base.OK && !p.wal.open -> rc = pager_wait_on_lock(^p, os.LOCK_EXCLUSIVE)
+    if rc == base.OK && !p.wal.open { rc = pager_wait_on_lock(^p, os.LOCK_EXCLUSIVE) }
     rc
 }
 
 // sqlite3PagerCommitPhaseOne: journal, write and sync everything so that
 // deleting the journal commits.
 pager_commit_phase_one: fn(p: ^Pager, super: String?, no_sync: Bool) -[DB]> Int Never! {
-    if p.err_code != base.OK -> return p.err_code
-    if p.state < PAGER_WRITER_CACHEMOD -> return base.OK
+    if p.err_code != base.OK { return p.err_code }
+    if p.state < PAGER_WRITER_CACHEMOD { return base.OK }
     ^rc: base.OK
     if pager_flush_on_commit(p, true) && p.wal.open {
         ^list: cache.pcache_dirty_list(p.pcache)
@@ -1799,11 +1799,11 @@ pager_commit_phase_one: fn(p: ^Pager, super: String?, no_sync: Bool) -[DB]> Int 
             rc = pager_wal_frames(^p, list, n, true)
         }
         pager_unref(^p, page_one)
-        if rc == base.OK -> cache.pcache_clean_all(^p.pcache)
+        if rc == base.OK { cache.pcache_clean_all(^p.pcache) }
     } else if pager_flush_on_commit(p, true) {
         rc = pager_incr_changecounter(^p)
-        if rc == base.OK -> rc = write_super_journal(^p, super)
-        if rc == base.OK -> rc = sync_journal(^p, false)
+        if rc == base.OK { rc = write_super_journal(^p, super) }
+        if rc == base.OK { rc = sync_journal(^p, false) }
         if rc == base.OK {
             list: cache.pcache_dirty_list(p.pcache)
             rc = pager_write_pagelist(^p, list)
@@ -1811,19 +1811,19 @@ pager_commit_phase_one: fn(p: ^Pager, super: String?, no_sync: Bool) -[DB]> Int 
         if rc == base.OK {
             cache.pcache_clean_all(^p.pcache)
             if p.db_size > p.db_file_size {
-                n_new: p.db_size - (if p.db_size == p.lck_pgno -> 1 else -> 0)
+                n_new: p.db_size - (if p.db_size == p.lck_pgno { 1 } else { 0 })
                 rc = pager_truncate(^p, n_new)
             }
         }
-        if rc == base.OK && !no_sync -> rc = pager_sync(^p)
+        if rc == base.OK && !no_sync { rc = pager_sync(^p) }
     }
-    if rc == base.OK && !p.wal.open -> p.state = PAGER_WRITER_FINISHED
+    if rc == base.OK && !p.wal.open { p.state = PAGER_WRITER_FINISHED }
     rc
 }
 
 // sqlite3PagerCommitPhaseTwo: finalize the journal, which commits.
 pager_commit_phase_two: fn(p: ^Pager) -[DB]> Int Never! {
-    if p.err_code != base.OK -> return p.err_code
+    if p.err_code != base.OK { return p.err_code }
     p.data_version += 1
     if p.state == PAGER_WRITER_LOCKED && p.exclusive_mode && p.journal_mode == JOURNALMODE_PERSIST {
         p.state = PAGER_READER
@@ -1836,14 +1836,14 @@ pager_commit_phase_two: fn(p: ^Pager) -[DB]> Int Never! {
 
 // sqlite3PagerRollback.
 pager_rollback: fn(p: ^Pager) -[DB]> Int Never! {
-    if p.state == PAGER_ERROR -> return p.err_code
-    if p.state <= PAGER_READER -> return base.OK
+    if p.state == PAGER_ERROR { return p.err_code }
+    if p.state <= PAGER_READER { return base.OK }
     ^rc: base.OK
     if p.wal.open {
         rc = pager_savepoint(^p, base.SAVEPOINT_ROLLBACK, -1)
         super: p.set_super
         rc2: pager_end_transaction(^p, super, false)
-        if rc == base.OK -> rc = rc2
+        if rc == base.OK { rc = rc2 }
     } else if !file.file_is_open(p.jfd) || p.state == PAGER_WRITER_LOCKED {
         e_state: p.state
         rc = pager_end_transaction(^p, false, false)
@@ -1869,7 +1869,7 @@ pager_page_refcount: fn(p: Pager, s: Int) -> Int Never! { cache.pcache_page_refc
 // reset.
 pager_cache_stat: fn(p: ^Pager, stat: Int, reset: Bool) -> Int Never! {
     v: p.stat[stat]
-    if reset -> p.stat[stat] = 0
+    if reset { p.stat[stat] = 0 }
     v
 }
 
@@ -1882,8 +1882,8 @@ pager_open_savepoint: fn(p: ^Pager, n: Int) Never! {
         return
     }
     loop p.savepoints.len() < n {
-        offset: if file.file_is_open(p.jfd) && p.journal_off > 0 -> p.journal_off else -> p.sector_size
-        wal_data: if p.wal.open -> wal.wal_savepoint(p.wal) else -> [Int]{0, 0, 0, 0}
+        offset: if file.file_is_open(p.jfd) && p.journal_off > 0 { p.journal_off } else { p.sector_size }
+        wal_data: if p.wal.open { wal.wal_savepoint(p.wal) } else { [Int]{0, 0, 0, 0} }
         p.savepoints.push(PagerSavepoint{offset: offset, hdr_offset: 0, in_savepoint: cache.bitvec_create(p.db_size), n_orig: p.db_size, sub_rec: p.n_sub_rec, truncate_on_release: true, wal_data: wal_data})
     }
 }
@@ -1891,12 +1891,12 @@ pager_open_savepoint: fn(p: ^Pager, n: Int) Never! {
 // sqlite3PagerSavepoint: release or roll back to savepoint i.
 pager_savepoint: fn(p: ^Pager, op: Int, i: Int) -[DB]> Int Never! {
     ^rc: p.err_code
-    if rc != base.OK || i >= p.savepoints.len() -> return rc
-    n_new: i + (if op == base.SAVEPOINT_RELEASE -> 0 else -> 1)
+    if rc != base.OK || i >= p.savepoints.len() { return rc }
+    n_new: i + (if op == base.SAVEPOINT_RELEASE { 0 } else { 1 })
     if op == base.SAVEPOINT_RELEASE {
         truncate: p.savepoints[n_new].truncate_on_release
         sub_rec: p.savepoints[n_new].sub_rec
-        loop p.savepoints.len() > n_new -> _: p.savepoints.pop()
+        loop p.savepoints.len() > n_new { _: p.savepoints.pop() }
         if truncate && file.file_is_open(p.sjfd) {
             if file.file_in_memory(p.sjfd) {
                 sz: (p.page_size + 4) * sub_rec
@@ -1905,8 +1905,8 @@ pager_savepoint: fn(p: ^Pager, op: Int, i: Int) -[DB]> Int Never! {
             p.n_sub_rec = sub_rec
         }
     } else {
-        loop p.savepoints.len() > n_new -> _: p.savepoints.pop()
-        if p.wal.open || file.file_is_open(p.jfd) -> rc = pager_playback_savepoint(^p, n_new - 1)
+        loop p.savepoints.len() > n_new { _: p.savepoints.pop() }
+        if p.wal.open || file.file_is_open(p.jfd) { rc = pager_playback_savepoint(^p, n_new - 1) }
     }
     rc
 }
@@ -1921,11 +1921,11 @@ pager_journalname: fn(p: Pager) -> String? Never! { p.journal }
 pager_movepage: fn(p: ^Pager, s: Int, pgno: Int, is_commit: Bool) -[DB]> Int Never! {
     if p.temp_file {
         rc: pager_write(^p, s)
-        if rc != base.OK -> return rc
+        if rc != base.OK { return rc }
     }
     if p.pcache.pages[s].flags & cache.PGHDR_DIRTY != 0 {
         rc: subjournal_page_if_required(^p, s)
-        if rc != base.OK -> return rc
+        if rc != base.OK { return rc }
     }
     ^need_sync_pgno: 0
     if p.pcache.pages[s].flags & cache.PGHDR_NEED_SYNC != 0 && !is_commit {
@@ -1955,7 +1955,7 @@ pager_movepage: fn(p: ^Pager, s: Int, pgno: Int, is_commit: Bool) -[DB]> Int Nev
         ^hdr: cache.NO_PAGE
         rc: pager_get(^p, need_sync_pgno, ^hdr, 0)
         if rc != base.OK {
-            if need_sync_pgno <= p.db_orig_size -> cache.bitvec_clear(^p.in_journal, need_sync_pgno)
+            if need_sync_pgno <= p.db_orig_size { cache.bitvec_clear(^p.in_journal, need_sync_pgno) }
             return rc
         }
         p.pcache.pages[hdr].flags = p.pcache.pages[hdr].flags | cache.PGHDR_NEED_SYNC
@@ -1976,7 +1976,7 @@ pager_locking_mode: fn(p: ^Pager, mode: Int) -> Int Never! {
     if mode >= 0 && !p.temp_file && !wal.wal_heap_memory(p.wal) {
         p.exclusive_mode = mode == LOCKINGMODE_EXCLUSIVE
     }
-    if p.exclusive_mode -> LOCKINGMODE_EXCLUSIVE else -> LOCKINGMODE_NORMAL
+    if p.exclusive_mode { LOCKINGMODE_EXCLUSIVE } else { LOCKINGMODE_NORMAL }
 }
 
 // sqlite3PagerSetJournalMode: change the journal mode and return the mode
@@ -1984,19 +1984,19 @@ pager_locking_mode: fn(p: ^Pager, mode: Int) -> Int Never! {
 pager_set_journal_mode: fn(p: ^Pager, mode: Int) -[DB]> Int Never! {
     old: p.journal_mode
     ^e_mode: mode
-    if p.mem_db && e_mode != JOURNALMODE_MEMORY && e_mode != JOURNALMODE_OFF -> e_mode = old
+    if p.mem_db && e_mode != JOURNALMODE_MEMORY && e_mode != JOURNALMODE_OFF { e_mode = old }
     if e_mode != old {
         p.journal_mode = e_mode
         journal: p.journal ?? ""
         if !p.exclusive_mode && old & 5 == 1 && e_mode & 1 == 0 {
             file.file_close(^p.jfd)
-            if p.lock >= os.LOCK_RESERVED -> _: file.file_delete(journal, false) else {
+            if p.lock >= os.LOCK_RESERVED { _: file.file_delete(journal, false) } else {
                 ^rc: base.OK
                 state: p.state
-                if state == PAGER_OPEN -> rc = pager_shared_lock(^p)
-                if p.state == PAGER_READER -> rc = pager_lock_db(^p, os.LOCK_RESERVED)
-                if rc == base.OK -> _: file.file_delete(journal, false)
-                if rc == base.OK && state == PAGER_READER -> _: pager_unlock_db(^p, os.LOCK_SHARED) else if state == PAGER_OPEN {
+                if state == PAGER_OPEN { rc = pager_shared_lock(^p) }
+                if p.state == PAGER_READER { rc = pager_lock_db(^p, os.LOCK_RESERVED) }
+                if rc == base.OK { _: file.file_delete(journal, false) }
+                if rc == base.OK && state == PAGER_READER { _: pager_unlock_db(^p, os.LOCK_SHARED) } else if state == PAGER_OPEN {
                     pager_unlock(^p)
                 }
             }
@@ -2012,8 +2012,8 @@ pager_get_journal_mode: fn(p: Pager) -> Int Never! { p.journal_mode }
 
 // sqlite3PagerOkToChangeJournalMode.
 pager_ok_to_change_journal_mode: fn(p: Pager) -> Bool Never! {
-    if p.state >= PAGER_WRITER_CACHEMOD -> return false
-    if file.file_is_open(p.jfd) && p.journal_off > 0 -> return false
+    if p.state >= PAGER_WRITER_CACHEMOD { return false }
+    if file.file_is_open(p.jfd) && p.journal_off > 0 { return false }
     true
 }
 
@@ -2028,7 +2028,7 @@ pager_journal_size_limit: fn(p: ^Pager, limit: Int) -> Int Never! {
 
 // sqlite3PagerClearCache.
 pager_clear_cache: fn(p: ^Pager) Never! {
-    if !p.temp_file -> pager_reset(^p)
+    if !p.temp_file { pager_reset(^p) }
 }
 
 // sqlite3PagerDataVersion.
@@ -2039,7 +2039,7 @@ pager_data_version: fn(p: Pager) -> Int Never! { p.data_version }
 // log of an empty database just switched to WAL (sqlite3_exec of "PRAGMA
 // table_list") is the connection's step before it calls this.
 pager_checkpoint: fn(p: ^Pager, mode: Int, n_log: ^Int, n_ckpt: ^Int) -[DB]> Int Never! {
-    if !p.wal.open -> return base.OK
+    if !p.wal.open { return base.OK }
     sync: p.wal_sync_flags
     ps: p.page_size
     wal.wal_checkpoint(^p.wal, ^p.fd, mode, ^p.busy, mode != wal.CHECKPOINT_PASSIVE, sync, ps, ^p.tmp, ^n_log, ^n_ckpt)
@@ -2057,7 +2057,7 @@ pager_wal_supported: fn(p: Pager) -> Bool Never! { !p.no_lock }
 pager_exclusive_lock_db: fn(p: ^Pager) -[DB]> Int Never! {
     orig: p.lock
     rc: pager_lock_db(^p, os.LOCK_EXCLUSIVE)
-    if rc != base.OK -> _: pager_unlock_db(^p, orig)
+    if rc != base.OK { _: pager_unlock_db(^p, orig) }
     rc
 }
 
@@ -2065,7 +2065,7 @@ pager_exclusive_lock_db: fn(p: ^Pager) -[DB]> Int Never! {
 // kept in heap memory, under an EXCLUSIVE lock taken first.
 pager_open_wal_log: fn(p: ^Pager) -[DB]> Int Never! {
     ^rc: base.OK
-    if p.exclusive_mode -> rc = pager_exclusive_lock_db(^p)
+    if p.exclusive_mode { rc = pager_exclusive_lock_db(^p) }
     if rc == base.OK {
         name: p.wal_name
         no_shm: p.exclusive_mode
@@ -2082,7 +2082,7 @@ pager_open_wal: fn(p: ^Pager, is_open: ^Bool) -[DB]> Int Never! {
         is_open = true
         return base.OK
     }
-    if !pager_wal_supported(p) -> return base.CANTOPEN
+    if !pager_wal_supported(p) { return base.CANTOPEN }
     file.file_close(^p.jfd)
     rc: pager_open_wal_log(^p)
     if rc == base.OK {
@@ -2098,7 +2098,7 @@ pager_close_wal: fn(p: ^Pager) -[DB]> Int Never! {
     ^rc: base.OK
     if !p.wal.open {
         rc = pager_lock_db(^p, os.LOCK_SHARED)
-        if rc == base.OK && file.file_exists(p.wal_name) -> rc = pager_open_wal_log(^p)
+        if rc == base.OK && file.file_exists(p.wal_name) { rc = pager_open_wal_log(^p) }
     }
     if rc == base.OK && p.wal.open {
         rc = pager_exclusive_lock_db(^p)
@@ -2106,7 +2106,7 @@ pager_close_wal: fn(p: ^Pager) -[DB]> Int Never! {
             sync: p.wal_sync_flags
             ps: p.page_size
             rc = wal.wal_close(^p.wal, ^p.fd, sync, ps, true, ^p.tmp)
-            if rc != base.OK && !p.exclusive_mode -> _: pager_unlock_db(^p, os.LOCK_SHARED)
+            if rc != base.OK && !p.exclusive_mode { _: pager_unlock_db(^p, os.LOCK_SHARED) }
         }
     }
     rc

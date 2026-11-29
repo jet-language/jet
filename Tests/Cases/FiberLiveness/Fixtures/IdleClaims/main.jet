@@ -11,13 +11,13 @@ ROUNDS: 20000
 
 sender: fn(tx: Sender<Int>, value: Int) -> Int {
     ^total: value
-    loop step in 0..<200 -> total = (total * 31 + step) % 1000003
+    loop step in 0..<200 { total = (total * 31 + step) % 1000003 }
     tx.send(value) !! panic("send")
     total
 }
 
 spawn_round: fn(tx: Sender<Int>, round: Int, width: Int) -> [Task<Int>] {
-    loop k in 0..<width -> task sender(tx, round + k)
+    [loop k in 0..<width { task sender(tx, round + k) }]
 }
 
 // A task that spawns the round's tasks, receives their values and sends
@@ -26,10 +26,10 @@ spawner: fn(tx: Sender<Int>, round: Int, width: Int) -> Int {
     { sender: inner, receiver: values }: channel<Int>(capacity: width)
     started: spawn_round(inner, round, width)!
     ^sum: 0
-    loop _ in 0..<width -> sum += values.receive() !! 0
+    loop _ in 0..<width { sum += values.receive() !! 0 }
     tx.send(sum) !! panic("send")
     ^work: 0
-    loop handle in started -> work += handle.join() !! 0
+    loop handle in started { work += handle.join() !! 0 }
     work
 }
 
@@ -41,11 +41,11 @@ run: fn() {
     loop round in 0..<ROUNDS {
         width: 1 + round % 4
         { sender: tx, receiver: rx }: channel<Int>(capacity: width)
-        started: if round % 2 == 0 -> spawn_round(tx, round, width)! else -> [task spawner(tx, round, width)!]
+        started: if round % 2 == 0 { spawn_round(tx, round, width)! } else { [task spawner(tx, round, width)!] }
         spawned += started.len()
-        loop _ in 0..<started.len() -> received += rx.receive() !! 0
-        loop handle in started -> joined += if (handle.join() !! -1) >= 0 -> 1 else -> 0
-        loop k in 0..<width -> expected += round + k
+        loop _ in 0..<started.len() { received += rx.receive() !! 0 }
+        loop handle in started { joined += if (handle.join() !! -1) >= 0 { 1 } else { 0 } }
+        loop k in 0..<width { expected += round + k }
     }
     print("rounds {ROUNDS}, every value received {received == expected}, every task joined {joined == spawned}")
 }

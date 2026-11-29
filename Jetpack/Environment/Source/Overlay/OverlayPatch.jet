@@ -35,7 +35,7 @@ ENV_OVERLAY_HARD_LINKED: "is hard-linked (multiple directory entries)"
 // The pinned identity of a regular file; None when it may not be used
 // because it is hard-linked (ENV_OVERLAY_HARD_LINKED).
 env_overlay_identity: fn(info: Stat) -> OverlayInputIdentity? Never! {
-    if info.links != 1 -> return None
+    if info.links != 1 { return None }
     Val(OverlayInputIdentity{length: info.size, modified_ns: info.modified.to_unix_ns() !! panic("file times fit Unix nanoseconds"), id: info.id, links: info.links})
 }
 
@@ -75,7 +75,7 @@ OverlayStage: struct {
     // Keys in path order.
     sorted_keys: fn(self) -> [String] Never! {
         ^keys: [String]{}
-        loop entry in self.entries -> keys.push(entry.key)
+        loop entry in self.entries { keys.push(entry.key) }
         keys.sort()
         keys
     }
@@ -122,7 +122,7 @@ OverlayAuthority: struct {
         ^bytes: [U8]{}
         loop {
             chunk: handle.read_bytes(65536) !! return Err(OverlayError.IO("could not read {label} `{path}`: {err}"))
-            if chunk.len() == 0 -> break
+            if chunk.len() == 0 { break }
             bytes.extend(chunk)
         }
         after: handle.stat() !! return Err(OverlayError.IO("could not revalidate {label} `{path}`: {err}"))
@@ -130,7 +130,7 @@ OverlayAuthority: struct {
             .Val(current) -> current == identity
             .None -> false
         }
-        if !unchanged -> return Err(OverlayError.IO("{label} `{path}` changed while it was read"))
+        if !unchanged { return Err(OverlayError.IO("{label} `{path}` changed while it was read")) }
         Ok(OverlayHeldFile{path: path, parent: parent.move(), name: name, handle: handle.move(), identity: identity, mode: (info.mode) & 0o7777, bytes: bytes})
     }
 }
@@ -152,7 +152,7 @@ env_apply_overlay_patches: fn(workspace_root: String, source_root: String, packa
         patch_file: workspace.open_file(patch, "patch")!
         text: String.from_bytes(patch_file.bytes) !! return Err(OverlayError.IO("could not read patch `{patch_file.path}`: patch is not valid UTF-8"))
         applications: env_overlay_apply_unified_patch_staged(source, text, ^stage)!
-        loop application in applications -> applied.push(application)
+        loop application in applications { applied.push(application) }
     }
     env_overlay_commit_staged(source, stage, fn(path: String) -[FS]> {})!
     Ok(applied)
@@ -164,7 +164,7 @@ env_overlay_lines: fn(text: String) -> [String] Never! {
     ^lines: [String]{}
     parts: text.split("\n").to_list()
     loop index in 0..<parts.len() {
-        if index == parts.len() - 1 && parts[index] == "" -> break
+        if index == parts.len() - 1 && parts[index] == "" { break }
         lines.push(env_overlay_strip_carriage_return(parts[index]))
     }
     lines
@@ -172,7 +172,7 @@ env_overlay_lines: fn(text: String) -> [String] Never! {
 
 env_overlay_strip_carriage_return: fn(line: String) -> String Never! {
     bytes: line.bytes()
-    if bytes.len() == 0 || bytes[bytes.len() - 1] != (U8{13}) -> return line.copy()
+    if bytes.len() == 0 || bytes[bytes.len() - 1] != (U8{13}) { return line.copy() }
     String.from_bytes(bytes[0..<bytes.len() - 1]) !! line
 }
 
@@ -184,7 +184,7 @@ env_overlay_apply_unified_patch_staged: fn(source: OverlayAuthority, patch_text:
     loop at < lines.len() {
         line: lines[at]
         at += 1
-        if !line.starts_with("--- ") -> skip
+        if !line.starts_with("--- ") { skip }
         if at >= lines.len() || !lines[at].starts_with("+++ ") {
             return Err(OverlayError.Patch("patch missing `+++` line"))
         }
@@ -215,7 +215,7 @@ env_overlay_apply_unified_patch_staged: fn(source: OverlayAuthority, patch_text:
             had_hunk = true
             range: env_overlay_parse_hunk_range(lines[at])!
             at += 1
-            ^index: if range.old_start > 0 -> range.old_start - 1 else -> 0
+            ^index: if range.old_start > 0 { range.old_start - 1 } else { 0 }
             ^old_seen: 0
             ^new_seen: 0
             loop !(old_seen == range.old_count && new_seen == range.new_count) {
@@ -224,8 +224,8 @@ env_overlay_apply_unified_patch_staged: fn(source: OverlayAuthority, patch_text:
                 }
                 hunk_line: lines[at]
                 at += 1
-                if hunk_line == OVERLAY_NO_NEWLINE_MARKER -> skip
-                if hunk_line == "" -> return Err(OverlayError.Patch("unsupported empty patch line"))
+                if hunk_line == OVERLAY_NO_NEWLINE_MARKER { skip }
+                if hunk_line == "" { return Err(OverlayError.Patch("unsupported empty patch line")) }
                 body: String.from_bytes(hunk_line.bytes()[1..<hunk_line.bytes().len()]) !! ""
                 if {
                     hunk_line.starts_with(" ") -> {
@@ -257,13 +257,13 @@ env_overlay_apply_unified_patch_staged: fn(source: OverlayAuthority, patch_text:
                 }
             }
         }
-        if !had_hunk -> return Err(OverlayError.Patch("patch for `{target}` has no hunks"))
+        if !had_hunk { return Err(OverlayError.Patch("patch for `{target}` has no hunks")) }
         ^output: file_lines.join("\n")
-        if trailing_newline -> output = "{output}\n"
+        if trailing_newline { output = "{output}\n" }
         stage.entries[relative].output = output.bytes()
         applications.push(PatchApplication{path: target, added: added, removed: removed})
     }
-    if applications.len() == 0 -> return Err(OverlayError.Patch("patch contains no file hunks"))
+    if applications.len() == 0 { return Err(OverlayError.Patch("patch contains no file hunks")) }
     Ok(applications)
 }
 
@@ -278,11 +278,11 @@ env_overlay_safe_relative_path: fn(raw: String, label: String) -> String Overlay
     ^names: [String]{}
     loop index in 0..<parts.len() {
         part: parts[index]
-        if part == ".." || (index == 0 && part == ".") -> return Err(refusal)
-        if part == "" || part == "." -> skip
+        if part == ".." || (index == 0 && part == ".") { return Err(refusal) }
+        if part == "" || part == "." { skip }
         names.push(part.copy())
     }
-    if names.len() == 0 -> return Err(refusal)
+    if names.len() == 0 { return Err(refusal) }
     Ok(names.join("/"))
 }
 
@@ -291,10 +291,10 @@ env_overlay_has_control: fn(raw: String) -> Bool Never! {
     bytes: raw.bytes()
     loop index in 0..<bytes.len() {
         code: Int{bytes[index]}
-        if code < 32 || code == 127 -> return true
+        if code < 32 || code == 127 { return true }
         if code == 194 && index + 1 < bytes.len() {
             next_code: Int{bytes[index + 1]}
-            if next_code >= 128 && next_code <= 159 -> return true
+            if next_code >= 128 && next_code <= 159 { return true }
         }
     }
     false
@@ -309,7 +309,7 @@ env_overlay_commit_staged: fn(source: OverlayAuthority, stage: OverlayStage, aft
     ^committed: [String]{}
     keys: stage.sorted_keys()
     loop key in keys {
-        if stage.entries[key].output == stage.entries[key].original -> skip
+        if stage.entries[key].output == stage.entries[key].original { skip }
         parent: source.resolver.directory_handle(stage.entries[key].parent)
         if env_overlay_write_atomically(stage.entries[key], root_handle, parent, stage.entries[key].output, true) == .Err(error) {
             ^rollback_errors: [String]{}
@@ -322,7 +322,7 @@ env_overlay_commit_staged: fn(source: OverlayAuthority, stage: OverlayStage, aft
                 }
                 at -= 1
             }
-            suffix: if rollback_errors.len() == 0 -> "" else -> "; rollback failed: {rollback_errors.join("; ")}"
+            suffix: if rollback_errors.len() == 0 { "" } else { "; rollback failed: {rollback_errors.join("; ")}" }
             return Err(OverlayError.IO("could not commit patched file `{stage.entries[key].path}`: {error}{suffix}"))
         }
         committed.push(key.copy())
@@ -334,7 +334,7 @@ env_overlay_commit_staged: fn(source: OverlayAuthority, stage: OverlayStage, aft
 // identity, and the input handle unchanged since staging.
 env_overlay_validate_target: fn(entry: OverlayStagedFile, root_handle: Directory, parent: Directory) -[FS]> IOError! {
     root: root_handle.stat()!
-    if !root.is_dir -> return Err(env_overlay_io("source root authority is no longer a directory"))
+    if !root.is_dir { return Err(env_overlay_io("source root authority is no longer a directory")) }
     current: if parent.open(entry.name) == {
         .Ok(file) -> file
         .Err(error) -> {
@@ -345,7 +345,7 @@ env_overlay_validate_target: fn(entry: OverlayStagedFile, root_handle: Directory
         }
     }
     info: current.stat()!
-    if !info.is_file -> return Err(env_overlay_io("patched target is no longer a regular file"))
+    if !info.is_file { return Err(env_overlay_io("patched target is no longer a regular file")) }
     identity: env_overlay_identity(info) ?? return Err(env_overlay_io("patched target {ENV_OVERLAY_HARD_LINKED}"))
     if identity != entry.identity {
         return Err(env_overlay_io("patched target was replaced before commit"))
@@ -359,7 +359,7 @@ env_overlay_validate_target: fn(entry: OverlayStagedFile, root_handle: Directory
 // Write `bytes` to a fresh exclusive temporary beside the target, make it
 // durable, and rename it over the target inside the held parent.
 env_overlay_write_atomically: fn(entry: OverlayStagedFile, root_handle: Directory, parent: Directory, bytes: [U8], verify_target: Bool) -[FS, Env, Rand]> IOError! {
-    if verify_target -> env_overlay_validate_target(entry, root_handle, parent)! else {
+    if verify_target { env_overlay_validate_target(entry, root_handle, parent)! } else {
         root: root_handle.stat()!
         if !root.is_dir {
             return Err(env_overlay_io("source root authority is no longer a directory"))
@@ -415,8 +415,8 @@ env_overlay_parse_hunk_range: fn(header: String) -> {old_start: Int, old_count: 
     ^old_part: String?{None}
     ^new_part: String?{None}
     loop word in env_overlay_text.split_ws(header) {
-        if old_part == None && word.starts_with("-") -> old_part = Val(word)
-        if new_part == None && word.starts_with("+") -> new_part = Val(word)
+        if old_part == None && word.starts_with("-") { old_part = Val(word) }
+        if new_part == None && word.starts_with("+") { new_part = Val(word) }
     }
     old: old_part ?? return Err(OverlayError.Patch("patch hunk missing old range"))
     new: new_part ?? return Err(OverlayError.Patch("patch hunk missing new range"))
@@ -428,20 +428,20 @@ env_overlay_parse_hunk_range: fn(header: String) -> {old_start: Int, old_count: 
 env_overlay_parse_hunk_side: fn(raw: String, prefix: String) -> {start: Int, count: Int} OverlayError! {
     bad: OverlayError.Patch("patch hunk has bad range")
     ^trimmed: raw
-    loop trimmed.starts_with(prefix) -> trimmed = trimmed.removeprefix(prefix)
+    loop trimmed.starts_with(prefix) { trimmed = trimmed.removeprefix(prefix) }
     parts: trimmed.split(",").to_list()
-    if parts.len() > 2 -> return Err(bad)
+    if parts.len() > 2 { return Err(bad) }
     start: env_overlay_parse_count(parts[0]) ?? return Err(bad)
-    count: if parts.len() == 2 -> (env_overlay_parse_count(parts[1]) ?? return Err(bad)) else -> 1
+    count: if parts.len() == 2 { (env_overlay_parse_count(parts[1]) ?? return Err(bad)) } else { 1 }
     Ok({start: start, count: count})
 }
 
 // An optional `+`, then decimal digits.
 env_overlay_parse_count: fn(text: String) -> Int? Never! {
     digits: text.removeprefix("+")
-    if digits == "" -> return None
+    if digits == "" { return None }
     loop byte in digits.bytes() {
-        if byte < 48 || byte > 57 -> return None
+        if byte < 48 || byte > 57 { return None }
     }
     parsed: Int.parse(digits) !! return None
     Val(parsed)
@@ -450,8 +450,8 @@ env_overlay_parse_count: fn(text: String) -> Int? Never! {
 // The first word of a `+++` path with any `a/` then `b/` prefixes removed.
 env_overlay_normalize_patch_path: fn(raw: String) -> String Never! {
     words: env_overlay_text.split_ws(raw)
-    ^path: if words.len() > 0 -> words[0] else -> raw
-    loop path.starts_with("a/") -> path = path.removeprefix("a/")
-    loop path.starts_with("b/") -> path = path.removeprefix("b/")
+    ^path: if words.len() > 0 { words[0] } else { raw }
+    loop path.starts_with("a/") { path = path.removeprefix("a/") }
+    loop path.starts_with("b/") { path = path.removeprefix("b/") }
     path
 }

@@ -51,15 +51,15 @@ sweep_fail: fn(message: String) -> DeadRowSweepError Never! {
 // CALLER_ROOTS, less NOT_CALLERS.
 caller_sources: fn() -[Exec, IO, Time.Wait]> [String] DeadRowSweepError! {
     ^argv: [String]{"git", "ls-files", "--"}
-    loop root in CALLER_ROOTS -> argv.push(root.copy())
+    loop root in CALLER_ROOTS { argv.push(root.copy()) }
     receipt: process.cmd(argv).stdout(.Capture).stderr(.Capture).run() !! return Err(sweep_fail("cannot run git ls-files: {err}"))
     if receipt.code != 0 {
         return Err(sweep_fail("git ls-files failed ({receipt.code}): {receipt.errors}"))
     }
     ^paths: [String]{}
     loop path in receipt.output.split("\n") {
-        if !path.ends_with(".jet") && !path.ends_with(".case") -> skip
-        if NOT_CALLERS.contains(path) -> skip
+        if !path.ends_with(".jet") && !path.ends_with(".case") { skip }
+        if NOT_CALLERS.contains(path) { skip }
         paths.push(path.copy())
     }
     Ok(paths)
@@ -68,10 +68,10 @@ caller_sources: fn() -[Exec, IO, Time.Wait]> [String] DeadRowSweepError! {
 // The member a line declares (`name: fn`, `pub name: fn`), or "".
 declared_member: fn(line: String) -> String Never! {
     ^text: line.trim_start()
-    if text.starts_with("pub ") -> text = text.remove_prefix("pub ")
-    if text.starts_with("priv ") -> text = text.remove_prefix("priv ")
+    if text.starts_with("pub ") { text = text.remove_prefix("pub ") }
+    if text.starts_with("priv ") { text = text.remove_prefix("priv ") }
     if text.split_once(": fn") == .Val(parts) {
-        if WORD.find(parts.before) == .Val(word) && word == parts.before -> return word
+        if WORD.find(parts.before) == .Val(word) && word == parts.before { return word }
     }
     ""
 }
@@ -82,7 +82,7 @@ declared_member: fn(line: String) -> String Never! {
 // marker, not by its name.
 member_calls: fn(source: String, candidates: [String:Bool], calls: ^[String:Int]) Never! {
     loop word in WORD.find_all(source) {
-        if candidates.get(word) != None -> calls[word] = (calls.get(word) ?? 0) + 1
+        if candidates.get(word) != None { calls[word] = (calls.get(word) ?? 0) + 1 }
     }
     if !source.contains(": fn") {
         return
@@ -114,14 +114,14 @@ derived_prefixes: fn(source: String, prefixes: ^[String:Bool]) Never! {
     loop index in 2..<bytes.len() {
         at: Int{bytes[index]}
         before: Int{bytes[index - 1]}
-        after: if index + 1 < bytes.len() -> Int{bytes[index + 1]} else -> 0
-        if at != 123 || before != 95 || after == 123 -> skip
+        after: if index + 1 < bytes.len() { Int{bytes[index + 1]} } else { 0 }
+        if at != 123 || before != 95 || after == 123 { skip }
         ^start: index - 1
-        loop start > 0 && name_byte(Int{bytes[start - 1]}) -> start -= 1
-        if start == 0 -> skip
+        loop start > 0 && name_byte(Int{bytes[start - 1]}) { start -= 1 }
+        if start == 0 { skip }
         quote: Int{bytes[start - 1]}
         first: Int{bytes[start]}
-        if quote != 34 || first < 97 || first > 122 -> skip
+        if quote != 34 || first < 97 || first > 122 { skip }
         prefix: String.from_bytes(bytes[start..(index - 1)]) !! skip
         prefixes[prefix] = true
     }
@@ -130,7 +130,7 @@ derived_prefixes: fn(source: String, prefixes: ^[String:Bool]) Never! {
 // Whether `member` lies under one of `prefixes`, with a name of its own after it.
 derived_member: fn(member: String, prefixes: [String:Bool]) -> Bool Never! {
     loop (prefix, _) in prefixes {
-        if member.len() > prefix.len() && member.starts_with(prefix) -> return true
+        if member.len() > prefix.len() && member.starts_with(prefix) { return true }
     }
     false
 }
@@ -146,9 +146,9 @@ TableMember: struct {
 dispatcher_members: fn(text: String) -> [TableMember] Never! {
     ^members: [TableMember]{}
     loop (index, line) in text.split("\n").to_list() {
-        if !line.starts_with("dispatcher_row ") -> skip
+        if !line.starts_with("dispatcher_row ") { skip }
         fields: line.split(" ").to_list()
-        if fields.len() < 4 -> skip
+        if fields.len() < 4 { skip }
         members.push(TableMember{module_name: fields[2].copy(), member: fields[3].copy(), place: "{CORE_ROWS}:{index + 1}"})
     }
     members
@@ -158,17 +158,17 @@ dispatcher_members: fn(text: String) -> [TableMember] Never! {
 // source names and no compiler source derives.
 dead_members: fn(members: [TableMember]) -[Exec, FS, IO, Time.Wait]> [String:Bool] DeadRowSweepError! {
     ^candidates: [String:Bool]{}
-    loop member in members -> candidates[member.member.copy()] = true
+    loop member in members { candidates[member.member.copy()] = true }
     ^calls: [String:Int]{}
     ^prefixes: [String:Bool]{}
     loop path in caller_sources() !! return Err(err) {
         source: files.read(path) !! skip
         member_calls(source, candidates, ^calls)
-        if path.starts_with(DERIVING_ROOT) -> derived_prefixes(source, ^prefixes)
+        if path.starts_with(DERIVING_ROOT) { derived_prefixes(source, ^prefixes) }
     }
     ^dead: [String:Bool]{}
     loop member in members {
-        if (calls.get(member.member) ?? 0) > 0 || derived_member(member.member, prefixes) -> skip
+        if (calls.get(member.member) ?? 0) > 0 || derived_member(member.member, prefixes) { skip }
         dead["{member.module_name} {member.member}"] = true
     }
     Ok(dead)
@@ -182,13 +182,13 @@ without_dead: fn(line: String, opening: String, module_name: String, dead: [Stri
     ^kept: [String]{}
     ^removed: false
     loop name in inside.before.split(",") {
-        if name.trim() == "" -> skip
-        if dead.get("{module_name} {name.trim()}") == None -> kept.push(name.trim()) else {
+        if name.trim() == "" { skip }
+        if dead.get("{module_name} {name.trim()}") == None { kept.push(name.trim()) } else {
             removed = true
         }
     }
-    if !removed -> return line.copy()
-    if kept.len() == 0 -> return "{after.before}{opening} }}{inside.after}"
+    if !removed { return line.copy() }
+    if kept.len() == 0 { return "{after.before}{opening} }}{inside.after}" }
     "{after.before}{opening} {kept.join(", ")} }}{inside.after}"
 }
 
@@ -216,20 +216,20 @@ sweep_core_rows: fn(text: String, dead: [String:Bool]) -> String Never! {
 
 // Writes `path` as `swept` when it differs from `text`; whether it did.
 sweep_write: fn(path: String, text: String, swept: String) -[FS]> Bool DeadRowSweepError! {
-    if swept == text -> return Ok(false)
+    if swept == text { return Ok(false) }
     files.write(path, swept) !! return Err(sweep_fail("cannot write {path}: {err}"))
     Ok(true)
 }
 
 dead_row_sweep_main: fn(args: [String]) -[Exec, FS, IO, Time.Wait]> String DeadRowSweepError! {
-    mode: if args.len() == 0 -> "--check" else -> args[0]
+    mode: if args.len() == 0 { "--check" } else { args[0] }
     if args.len() > 1 || (mode != "--check" && mode != "--write") {
         return Err(sweep_fail("usage: jet Tools/Agent/DeadRowSweep.jet [--check|--write]"))
     }
     rows: files.read(CORE_ROWS) !! return Err(sweep_fail("cannot read {CORE_ROWS}: {err}"))
     members: dispatcher_members(rows)
     dead: dead_members(members) !! return Err(err)
-    if dead.len() == 0 -> return Ok("dead row sweep: no dead rows")
+    if dead.len() == 0 { return Ok("dead row sweep: no dead rows") }
     if mode == "--check" {
         ^count: 0
         loop member in members {
@@ -246,7 +246,7 @@ dead_row_sweep_main: fn(args: [String]) -[Exec, FS, IO, Time.Wait]> String DeadR
             print("{fields[2]} {fields[3]} is source-owned: delete its declaration from the module's Core source")
         }
     }
-    written: if sweep_write(CORE_ROWS, rows, sweep_core_rows(rows, dead)) !! return Err(err) -> 1 else -> 0
+    written: if sweep_write(CORE_ROWS, rows, sweep_core_rows(rows, dead)) !! return Err(err) { 1 } else { 0 }
     Ok("dead row sweep: deleted the rows of {dead.len()} dead member(s) from {written} file(s)")
 }
 

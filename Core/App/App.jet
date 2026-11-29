@@ -225,14 +225,14 @@ priv webhook_signed: fn(signature: Signature, key: String, sent: String, body: S
             ^macs: [String]{}
             loop part in sent.split(",") {
                 entry: part.trim()
-                if entry.starts_with("t=") -> stamp = entry.slice(2, entry.len())
-                if entry.starts_with("v1=") -> macs.push(entry.slice(3, entry.len()))
+                if entry.starts_with("t=") { stamp = entry.slice(2, entry.len()) }
+                if entry.starts_with("v1=") { macs.push(entry.slice(3, entry.len())) }
             }
-            if stamp == "" -> return false
+            if stamp == "" { return false }
             expected: crypto.hex_encode(crypto.hmac_sha256(key.bytes(), "{stamp}.{body}".bytes()))
             ^matched: false
             loop mac in macs {
-                if crypto.constant_time_equal_bytes(expected.bytes(), mac.bytes()) -> matched = true
+                if crypto.constant_time_equal_bytes(expected.bytes(), mac.bytes()) { matched = true }
             }
             matched
         }
@@ -281,21 +281,21 @@ Remote: struct<S> {
     // service the Remote holds; otherwise `args`, the encoded arguments, go to
     // the server, and `fail` gives a `CallError` as the method's own error.
     __call: fn<R: [Encode, Decode], E: [Encode, Decode]>(self, method: String, args: [String], direct: fn(S) -> R E!, fail: fn(CallError) -> R E!) -[Net, Time]> R E! {
-        if links_cut(self.client) -> return fail(links_unreachable(self.client, method))!
-        if self.service == .Val(service) -> return remote_direct(service, direct, fail)!
-        if queue_on() -> _: queue_drain(self.client)
+        if links_cut(self.client) { return fail(links_unreachable(self.client, method))! }
+        if self.service == .Val(service) { return remote_direct(service, direct, fail)! }
+        if queue_on() { _: queue_drain(self.client) }
         reply: remote_post(self.address, self.local, method, args) !! return fail(err)!
         tree: live_json.parse(reply) !! return fail(.Unreachable("the server's reply to `{method}` is not JSON"))!
-        if live_json.at<E>(tree, "/err") == .Ok(error) -> return Err(error)
+        if live_json.at<E>(tree, "/err") == .Ok(error) { return Err(error) }
         value: live_json.at<R>(tree, "/ok") !! return fail(.Unreachable("the server's reply to `{method}` has no value"))!
         Ok(value)
     }
 
     // A call of the endpoint method `method` of `S`, which can't fail.
     __call_value: fn<R: [Encode, Decode]>(self, method: String, args: [String], direct: fn(S) -> R Never!) -[Net, Time]> R CallError! {
-        if links_cut(self.client) -> return Err(links_unreachable(self.client, method))
-        if self.service == .Val(service) -> return remote_direct_value(service, direct)!
-        if queue_on() -> _: queue_drain(self.client)
+        if links_cut(self.client) { return Err(links_unreachable(self.client, method)) }
+        if self.service == .Val(service) { return remote_direct_value(service, direct)! }
+        if queue_on() { _: queue_drain(self.client) }
         reply: remote_post(self.address, self.local, method, args)!
         tree: live_json.parse(reply) !! return Err(.Unreachable("the server's reply to `{method}` is not JSON"))
         value: live_json.at<R>(tree, "/ok") !! return Err(.Unreachable("the server's reply to `{method}` has no value"))
@@ -311,15 +311,15 @@ Remote: struct<S> {
     __write: fn<E: [Encode, Decode]>(self, method: String, args: [String], direct: fn(S) E!, fail: fn(CallError) E!) -[Net, Time]> E! {
         held: self.service == .Val(_)
         queues: queue_on() && !held
-        if !queues && links_cut(self.client) -> return fail(links_unreachable(self.client, method))!
-        if self.service == .Val(service) -> return remote_direct(service, direct, fail)!
+        if !queues && links_cut(self.client) { return fail(links_unreachable(self.client, method))! }
+        if self.service == .Val(service) { return remote_direct(service, direct, fail)! }
         ^reply: ""
         if queues {
             reply = queue_post(self.client, self.address, self.local, method, args) !! return fail(err)!
         } else { reply = remote_post(self.address, self.local, method, args) !! return fail(err)! }
-        if reply == "" -> return Ok()
+        if reply == "" { return Ok() }
         tree: live_json.parse(reply) !! return fail(.Unreachable("the server's reply to `{method}` is not JSON"))!
-        if live_json.at<E>(tree, "/err") == .Ok(error) -> return Err(error)
+        if live_json.at<E>(tree, "/err") == .Ok(error) { return Err(error) }
         Ok()
     }
 
@@ -327,13 +327,13 @@ Remote: struct<S> {
     __write_value: fn(self, method: String, args: [String], direct: fn(S) Never!) -[Net, Time]> CallError! {
         held: self.service == .Val(_)
         queues: queue_on() && !held
-        if !queues && links_cut(self.client) -> return Err(links_unreachable(self.client, method))
-        if self.service == .Val(service) -> return remote_direct_value(service, direct)!
+        if !queues && links_cut(self.client) { return Err(links_unreachable(self.client, method)) }
+        if self.service == .Val(service) { return remote_direct_value(service, direct)! }
         ^reply: ""
         if queues {
             reply = queue_post(self.client, self.address, self.local, method, args) !! return Err(err)
         } else { reply = remote_post(self.address, self.local, method, args)! }
-        if reply == "" -> return Ok()
+        if reply == "" { return Ok() }
         _: live_json.parse(reply) !! return Err(.Unreachable("the server's reply to `{method}` is not JSON"))
         Ok()
     }
@@ -351,10 +351,10 @@ priv remote_direct: fn<S, R, E>(service: S, direct: fn(S) -> R E!, fail: fn(Call
         call: transactions.begin() ?? return direct(service)!
         if direct(service) == {
             .Ok(value) -> {
-                if transactions.end(call, true) -> return Ok(value)
+                if transactions.end(call, true) { return Ok(value) }
             }
             .Err(error) -> {
-                if transactions.end(call, false) -> return Err(error)
+                if transactions.end(call, false) { return Err(error) }
             }
         }
     }
@@ -366,7 +366,7 @@ priv remote_direct_value: fn<S, R>(service: S, direct: fn(S) -> R Never!) -> R C
     loop _ in 0..<transactions.attempts() {
         call: transactions.begin() ?? return Ok(direct(service))
         value: direct(service)
-        if transactions.end(call, true) -> return Ok(value)
+        if transactions.end(call, true) { return Ok(value) }
     }
     Err(.Unreachable("the database stayed busy"))
 }
@@ -446,7 +446,7 @@ new_id: fn() -[Rand, Time]> String Never! {
     assert_eq(uuid.parse(first) !! panic("the ID parses"), first)
     ^made: 0
     loop b in "{first.slice(0, 8)}{first.slice(9, 13)}".bytes() {
-        digit: if b >= 97 -> Int{b} - 87 else -> Int{b} - 48
+        digit: if b >= 97 { Int{b} - 87 } else { Int{b} - 48 }
         made = made * 16 + digit
     }
     assert(made >= before && made <= after)
@@ -464,12 +464,12 @@ Notice: struct {
 
     impl Describe {
         public: fn(self) -> String Never! {
-            if self.retry -> "Action could not be completed. Please try again." else -> "Action could not be completed."
+            if self.retry { "Action could not be completed. Please try again." } else { "Action could not be completed." }
         }
 
         detail: fn(self) -> String Never! {
-            prefix: if self.retry -> "notice (retryable): " else -> "notice: "
-            if self.detail_text != "" -> return "{prefix}{self.text} ({self.detail_text})"
+            prefix: if self.retry { "notice (retryable): " } else { "notice: " }
+            if self.detail_text != "" { return "{prefix}{self.text} ({self.detail_text})" }
             "{prefix}{self.text}"
         }
     }
@@ -498,8 +498,8 @@ priv notice_cell_replace: fn(expected: [U8], replacement: ^^[U8]) -> Bool {
 // name; in a program with no device store (a test build), `cell`, one
 // process-wide cell.
 priv device_cell_load: fn(store: String, cell: Shared<LiveCell>) -> [U8] Never! {
-    if world_rt.world_store_load(store) == .Val(bytes) -> return bytes
-    if rt_web.device_load(store) == .Val(bytes) -> return bytes
+    if world_rt.world_store_load(store) == .Val(bytes) { return bytes }
+    if rt_web.device_load(store) == .Val(bytes) { return bytes }
     cell.bytes
 }
 
@@ -509,9 +509,9 @@ priv device_cell_replace: fn(store: String, cell: Shared<LiveCell>, expected: [U
     if world_rt.world_store_replace(store, expected, replacement) == .Val(replaced) {
         return replaced
     }
-    if rt_web.device_replace(store, expected, replacement) == .Val(replaced) -> return replaced
+    if rt_web.device_replace(store, expected, replacement) == .Val(replaced) { return replaced }
     ^held: cell.guard_edit()
-    if held.value.bytes != expected -> return false
+    if held.value.bytes != expected { return false }
     held.value.bytes = replacement.move()
     true
 }
@@ -523,7 +523,7 @@ priv __keep_notice: fn(notice: Notice) {
         seen: notice_cell_load()
         ^kept: seen.copy()
         live_put(^kept, notice.text)
-        live_put(^kept, if notice.retry -> "1" else -> "0")
+        live_put(^kept, if notice.retry { "1" } else { "0" })
         if notice_cell_replace(seen, kept) {
             app_window_noticed()
             return
@@ -546,9 +546,9 @@ priv __dismiss: fn(at: Int) {
         }
         ^kept: [U8]{}
         loop index in 0..<listed.len() {
-            if index == at -> skip
+            if index == at { skip }
             live_put(^kept, listed[index].text)
-            live_put(^kept, if listed[index].retry -> "1" else -> "0")
+            live_put(^kept, if listed[index].retry { "1" } else { "0" })
         }
         if notice_cell_replace(seen, kept) {
             return
@@ -642,7 +642,7 @@ reconnect: fn(client: String) -[Net, Time]> Never! {
 priv LINKS_CELL: Shared{LiveCell{bytes: [U8]{}}}
 
 priv links_load: fn() -> [U8] Never! {
-    if world_rt.world_store_load("app.links") == .Val(bytes) -> return bytes
+    if world_rt.world_store_load("app.links") == .Val(bytes) { return bytes }
     LINKS_CELL.bytes
 }
 
@@ -651,22 +651,22 @@ priv links_replace: fn(expected: [U8], replacement: ^^[U8]) -> Bool Never! {
         return replaced
     }
     ^cell: LINKS_CELL.guard_edit()
-    if cell.value.bytes != expected -> return false
+    if cell.value.bytes != expected { return false }
     cell.value.bytes = replacement.move()
     true
 }
 
 priv links_names: fn(raw: [U8]) -> [String] Never! {
     text: String.from_bytes(raw) !! return [String]{}
-    if text == "" -> return [String]{}
+    if text == "" { return [String]{} }
     text.split("\n").to_list()
 }
 
 // Whether a test cut client `client` off; a Remote of no client never is.
 priv links_cut: fn(client: String) -> Bool Never! {
-    if client == "" -> return false
+    if client == "" { return false }
     loop name in links_names(links_load()) {
-        if name == client -> return true
+        if name == client { return true }
     }
     false
 }
@@ -679,9 +679,9 @@ priv links_set: fn(client: String, cut: Bool) Never! {
         seen: links_load()
         ^names: [String]{}
         loop name in links_names(seen) {
-            if name != client -> names.push(name)
+            if name != client { names.push(name) }
         }
-        if cut -> names.push(client.copy())
+        if cut { names.push(client.copy()) }
         names.sort()
         if links_replace(seen, names.join("\n").bytes()) {
             return
@@ -756,7 +756,7 @@ priv queue_decode: fn(raw: [U8]) -> [QueuedWrite] Never! {
 priv queue_put: fn(out: ^[U8], write: QueuedWrite) Never! {
     live_put(^out, write.client)
     live_put(^out, write.address)
-    live_put(^out, if write.local -> "1" else -> "0")
+    live_put(^out, if write.local { "1" } else { "0" })
     live_put(^out, write.method)
     live_put(^out, write.body)
     live_put(^out, write.key)
@@ -780,7 +780,7 @@ priv queue_remove: fn(key: String) Never! {
         seen: queue_load()
         ^kept: [U8]{}
         loop write in queue_decode(seen) {
-            if write.key != key -> queue_put(^kept, write)
+            if write.key != key { queue_put(^kept, write) }
         }
         if queue_replace(seen, kept) {
             return
@@ -791,7 +791,7 @@ priv queue_remove: fn(key: String) Never! {
 // The oldest write client `client` queued.
 priv queue_first: fn(client: String) -> QueuedWrite? Never! {
     loop write in queue_decode(queue_load()) {
-        if write.client == client -> return Val(write.copy())
+        if write.client == client { return Val(write.copy()) }
     }
     None
 }
@@ -813,7 +813,7 @@ priv QUEUE_SENDERS: Shared{[String]{}}
 priv queue_claim: fn(client: String) -> Bool Never! {
     ^senders: QUEUE_SENDERS.guard_edit()
     loop name in senders.value {
-        if name == client -> return false
+        if name == client { return false }
     }
     senders.value.push(client.copy())
     true
@@ -823,7 +823,7 @@ priv queue_release: fn(client: String) Never! {
     ^senders: QUEUE_SENDERS.guard_edit()
     ^kept: [String]{}
     loop name in senders.value {
-        if name != client -> kept.push(name.copy())
+        if name != client { kept.push(name.copy()) }
     }
     senders.value = kept
 }
@@ -837,7 +837,7 @@ priv queue_release: fn(client: String) Never! {
 // stops the sending and keeps the write. True when the client's queue is
 // empty after.
 priv queue_drain: fn(client: String) -[Net, Time]> Bool Never! {
-    if !queue_claim(client) -> return false
+    if !queue_claim(client) { return false }
     sent: queue_send(client)
     queue_release(client)
     sent
@@ -849,14 +849,14 @@ priv queue_drain: fn(client: String) -[Net, Time]> Bool Never! {
 priv queue_resume: fn() -[Net, Time]> Never! {
     ^clients: [String]{}
     loop write in queue_decode(queue_load()) {
-        if !clients.contains(write.client) -> clients.push(write.client.copy())
+        if !clients.contains(write.client) { clients.push(write.client.copy()) }
     }
-    loop client in clients -> _: queue_drain(client)
+    loop client in clients { _: queue_drain(client) }
 }
 
 priv queue_send: fn(client: String) -[Net, Time]> Bool Never! {
     loop {
-        if links_cut(client) -> return false
+        if links_cut(client) { return false }
         write: queue_first(client) ?? return true
         ^refusal: String?{None}
         if remote_send(write.address, write.local, write.method, write.body, write.key) == {
@@ -878,14 +878,14 @@ priv queue_send: fn(client: String) -[Net, Time]> Bool Never! {
 // The error JSON of a reply that `__reply_err` made, `{"err":…}`; None for
 // any other reply.
 priv queue_refusal: fn(reply: String) -> String? Never! {
-    if !reply.starts_with("{{\"err\":") || !reply.ends_with("}}") -> return None
+    if !reply.starts_with("{{\"err\":") || !reply.ends_with("}}") { return None }
     Val(reply.slice(7, reply.len() - 1))
 }
 
 priv queue_invalid: fn(fields: [FieldError]) -> String Never! {
     ^reasons: [String]{}
     loop field in fields {
-        reasons.push(if field.path == "" -> field.reason.copy() else -> "{field.path}: {field.reason}")
+        reasons.push(if field.path == "" { field.reason.copy() } else { "{field.path}: {field.reason}" })
     }
     reasons.join("; ")
 }
@@ -902,7 +902,7 @@ priv queue_post: fn(client: String, address: String, local: Bool, method: String
         return Ok("")
     }
     sent: remote_send(write.address, write.local, write.method, write.body, write.key) !! {
-        if !call_unanswered(err) -> return Err(err)
+        if !call_unanswered(err) { return Err(err) }
         queue_add(write)
         return Ok("")
     }
@@ -982,10 +982,10 @@ priv remote_key: fn(address: String, method: String) -> String Never! {
 // app signed in to (`sign_in`) carries the session's access token, renewed
 // first when it has ended, and once more when the server refuses it.
 priv remote_send: fn(address: String, local: Bool, method: String, body: String, key: String) -[Net, Time]> String CallError! {
-    if local -> return graph_post("{address}/{method}", key, body)!
+    if local { return graph_post("{address}/{method}", key, body)! }
     origin: session_origin(address)
     bearer: session_access(origin) !! return Err(err)
-    if bearer == "" -> return remote_send_as(address, method, body, key, "")!
+    if bearer == "" { return remote_send_as(address, method, body, key, "")! }
     if remote_send_as(address, method, body, key, bearer) == {
         .Ok(text) -> return Ok(text)
         .Err(.SignedOut) -> {}
@@ -1005,10 +1005,10 @@ priv remote_send_as: fn(address: String, method: String, body: String, key: Stri
         http.Header{name: "x-request-id", value: trace},
         http.Header{name: "idempotency-key", value: key},
     }
-    if bearer != "" -> headers.push(http.Header{name: "authorization", value: "Bearer {bearer}"})
+    if bearer != "" { headers.push(http.Header{name: "authorization", value: "Bearer {bearer}"}) }
     ^lost: ""
     loop sends in 0..<REMOTE_SENDS {
-        if sends > 0 -> time.sleep(time.duration_ms(REMOTE_RESEND_MS * sends))
+        if sends > 0 { time.sleep(time.duration_ms(REMOTE_RESEND_MS * sends)) }
         reply: remote_send_once("{address}/{method}", headers, body)
         if reply.status == 0 {
             lost = reply.text
@@ -1050,7 +1050,7 @@ priv remote_send_once: fn(url: String, headers: [http.Header], body: String) -[N
 
 priv remote_send_http: fn(url: String, headers: [http.Header], body: String) -[Net, Time]> RemoteReply Never! {
     ^sent: http.__request("POST", url).__with_body(body)
-    loop header in headers -> sent = sent.__with_header(header.name, header.value)
+    loop header in headers { sent = sent.__with_header(header.name, header.value) }
     response: sent.send() !! return RemoteReply{status: 0, retry_after: None, text: "{err}"}
     text: response.body.text(REMOTE_MAX_REPLY) !! return RemoteReply{status: 0, retry_after: None, text: "{err}"}
     RemoteReply{status: response.status, retry_after: response.header("retry-after"), text: text}
@@ -1063,17 +1063,17 @@ priv remote_send_http: fn(url: String, headers: [http.Header], body: String) -[N
 // loses it.
 priv remote_send_page: fn(url: String, headers: [http.Header], body: String) -> RemoteReply Never! {
     ^lines: [String]{url}
-    loop header in headers -> lines.push("{header.name}: {header.value}")
+    loop header in headers { lines.push("{header.name}: {header.value}") }
     fields: app_page_answer(WEB_DEVICE_POST, "{lines.join("\n")}\n\n{body}")
     if fields.len() < 3 {
-        why: if fields.len() == 1 -> fields[0] else -> "There is no page to send it from"
+        why: if fields.len() == 1 { fields[0] } else { "There is no page to send it from" }
         return RemoteReply{status: 0, retry_after: None, text: why}
     }
     status: Int.parse(fields[0]) !! return RemoteReply{status: 0, retry_after: None, text: "The page answered no status"}
     if fields[2].len() > REMOTE_MAX_REPLY {
         return RemoteReply{status: 0, retry_after: None, text: "The reply is over {REMOTE_MAX_REPLY} bytes"}
     }
-    RemoteReply{status: status, retry_after: if fields[1] == "" -> None else -> Val(fields[1]), text: fields[2]}
+    RemoteReply{status: status, retry_after: if fields[1] == "" { None } else { Val(fields[1]) }, text: fields[2]}
 }
 
 // ---- native sessions
@@ -1158,10 +1158,10 @@ sign_in: fn(server: String, account: String, password: String, device: String) -
 // server spends for its first access token.
 signed_in: fn(server: String) -[Env, Net, Time]> Bool Never! {
     origin: session_origin(server)
-    if session_held(origin) != None -> return true
+    if session_held(origin) != None { return true }
     held: session_start(origin) !! return false
     kept: session_secret(held, .Lookup) !! return false
-    if kept == "" -> return false
+    if kept == "" { return false }
     session_put(held)
     true
 }
@@ -1187,7 +1187,7 @@ priv SESSION_UNBUILT: "this system's keychain for native sessions is not built y
 // The origin of `address`: its scheme, host and port, with no path.
 priv session_origin: fn(address: String) -> String Never! {
     parts: address.split("://").to_list()
-    if parts.len() < 2 -> return address.copy()
+    if parts.len() < 2 { return address.copy() }
     host: parts[1].split("/").to_list()
     "{parts[0]}://{host[0]}"
 }
@@ -1196,7 +1196,7 @@ priv session_origin: fn(address: String) -> String Never! {
 priv session_held: fn(origin: String) -> AppSession? Never! {
     held: APP_SESSIONS.guard_read()
     loop session in held.value {
-        if session.origin == origin -> return Val(session.copy())
+        if session.origin == origin { return Val(session.copy()) }
     }
     None
 }
@@ -1206,7 +1206,7 @@ priv session_put: fn(session: AppSession) Never! {
     ^held: APP_SESSIONS.guard_edit()
     ^kept: [AppSession]{}
     loop i in 0..<held.value.len() {
-        if held.value[i].origin != session.origin -> kept.push(held.value[i])
+        if held.value[i].origin != session.origin { kept.push(held.value[i]) }
     }
     kept.push(session.copy())
     held.value = kept
@@ -1217,7 +1217,7 @@ priv session_drop: fn(origin: String) Never! {
     ^held: APP_SESSIONS.guard_edit()
     ^kept: [AppSession]{}
     loop i in 0..<held.value.len() {
-        if held.value[i].origin != origin -> kept.push(held.value[i])
+        if held.value[i].origin != origin { kept.push(held.value[i]) }
     }
     held.value = kept
 }
@@ -1226,7 +1226,7 @@ priv session_drop: fn(origin: String) Never! {
 // held one while it lasts, else the one a refresh buys (`session_renew`).
 priv session_access: fn(origin: String) -[Net, Time]> String CallError! {
     held: session_held(origin) ?? return Ok("")
-    if held.access != "" && rt.clock_mono_ns() < held.access_until_ns -> return Ok(held.access)
+    if held.access != "" && rt.clock_mono_ns() < held.access_until_ns { return Ok(held.access) }
     session_renew(origin)!
 }
 
@@ -1315,8 +1315,8 @@ priv session_post: fn(origin: String, step: String, body: String) -[Net, Time]> 
     address: "{origin}{SESSION_PATH}/{step}"
     response: http.__request("POST", address).__with_header("content-type", "application/json").__with_body(body).send() !! return Err(.Unreachable("{address}: {err}"))
     text: response.body.text(REMOTE_MAX_REPLY) !! return Err(.Unreachable("{address}: {err}"))
-    if response.status == 401 -> return Err(.SignedOut)
-    if response.status != 200 -> return Err(.Unreachable("{address} answered {response.status}"))
+    if response.status == 401 { return Err(.SignedOut) }
+    if response.status != 200 { return Err(.Unreachable("{address} answered {response.status}")) }
     live_json.decode<AppSessionTokens>(text) !! return Err(.Unreachable("{address} answered no tokens"))
 }
 
@@ -1373,7 +1373,7 @@ priv remote_invalid: fn(text: String) -> [FieldError] Never! {
         errors.push(FieldError{path: path, reason: reason})
         index += 1
     }
-    if errors.len() == 0 -> return [FieldError]{FieldError{path: "", reason: "{text}"}}
+    if errors.len() == 0 { return [FieldError]{FieldError{path: "", reason: "{text}"}} }
     errors
 }
 
@@ -1462,7 +1462,7 @@ state: fn<T: [Encode, Decode], E: [Encode, Decode]>(binding: Live<T, E>) -> Load
     now: rt.clock_mono_ns()
     seen: live_current(binding.id, now)
     if seen.value == .Val(text) {
-        if live_value_state<T, E>(text) == .Val(current) -> return current
+        if live_value_state<T, E>(text) == .Val(current) { return current }
     }
     value: live_run(binding) !! {
         if live_json.to_string<E>(err) == .Ok(encoded) {
@@ -1521,7 +1521,7 @@ live_stats: fn() -> String Never! {
 priv live_query_count: fn(registry: LiveRegistry) -> Int {
     ^count: 0
     loop record in registry.records {
-        if record.source != LIVE_SYNC_SOURCE -> count += 1
+        if record.source != LIVE_SYNC_SOURCE { count += 1 }
     }
     count
 }
@@ -1536,7 +1536,7 @@ priv live_query_count: fn(registry: LiveRegistry) -> Int {
 // `subscribe(source, args..., every:)`: a binding polled every `every`.
 #Builtin.Role(.LivePoll) priv __live_poll: fn<T: [Encode, Decode], E: [Encode, Decode]>(source: String, args: [String], every: Duration?, run: ^^fn() -[DB.Read, Net, Time]> T E!) -> Live<T, E> Never! {
     ^every_ns: 0
-    if every == .Val(interval) && interval.ns > 0 -> every_ns = interval.ns
+    if every == .Val(interval) && interval.ns > 0 { every_ns = interval.ns }
     acting: acting_now(tasks.current_task())
     Live<T, E>{id: live_register(source, live_key(args), acting_tag(acting), every_ns), run: run, acting: acting}
 }
@@ -1604,13 +1604,13 @@ priv(package) live_reads: module {
         ^seen: [String]{}
         loop record in registry.records {
             loop read in record.reads {
-                if !read.starts_with(prefix) || seen.contains(read) -> skip
+                if !read.starts_with(prefix) || seen.contains(read) { skip }
                 seen.push(read.copy())
                 tree: live_json.parse(read.slice(prefix.len(), read.len())) !! skip
                 fields: tree.decode<[String]>() !! skip
-                if fields.len() == 0 -> skip
+                if fields.len() == 0 { skip }
                 ^values: [String]{}
-                loop at in 1..<fields.len() -> values.push(fields[at].copy())
+                loop at in 1..<fields.len() { values.push(fields[at].copy()) }
                 out.push({entry: read.copy(), condition: fields[0].copy(), values: values})
             }
         }
@@ -1718,7 +1718,7 @@ priv LIVE_PRESENCE_SOURCE: "app.presence:"
 // asked none, such as one a row policy refused before it asked, leaves its
 // account present nowhere through this binding.
 priv live_presence_settle: fn(id: Int, acting: Acting?, asked: [String]) {
-    account: if acting == .Val(.Account(who)) -> who.raw() else -> ""
+    account: if acting == .Val(.Account(who)) { who.raw() } else { "" }
     changed: live_presence_keep(id, account, asked)
     loop address in changed {
         live_invalidate(Val("{LIVE_PRESENCE_SOURCE}{address}"), None, None, id)
@@ -1739,11 +1739,11 @@ priv live_presence_keep: fn(id: Int, account: String, asked: [String]) -> [Strin
             changed.push(entry.address.copy())
             skip
         }
-        if mine -> had.push(entry.address.copy())
+        if mine { had.push(entry.address.copy()) }
         kept.push(entry.copy())
     }
     loop address in asked {
-        if account == "" || had.contains(address) -> skip
+        if account == "" || had.contains(address) { skip }
         kept.push(AppPresent{binding: id, account: account.copy(), address: address.copy()})
         changed.push(address.copy())
     }
@@ -1758,17 +1758,17 @@ priv live_presence_keep: fn(id: Int, account: String, asked: [String]) -> [Strin
 priv live_present: fn(address: String, asking: String) -> [auth.AccountID] {
     __live_left_settle()
     ^names: [String]{}
-    if asking != "" -> names.push(asking.copy())
+    if asking != "" { names.push(asking.copy()) }
     registry: live_decode(live_cell_load())
     held: APP_PRESENT.guard_read()
     loop entry in held.value {
-        if entry.address != address || names.contains(entry.account) -> skip
-        if registry == .Val(bindings) && live_index(bindings, entry.binding) == None -> skip
+        if entry.address != address || names.contains(entry.account) { skip }
+        if registry == .Val(bindings) && live_index(bindings, entry.binding) == None { skip }
         names.push(entry.account.copy())
     }
     names.sort()
     ^out: [auth.AccountID]{}
-    loop name in names -> out.push(auth.AccountID.from_string(name))
+    loop name in names { out.push(auth.AccountID.from_string(name)) }
     out
 }
 
@@ -1786,7 +1786,7 @@ priv __live_left_settle: fn() Never! { live_left(rt_web.live_left()) }
 // the run asks again, counting its account.
 priv live_left: fn(topics: String) Never! {
     loop topic in topics.split("\n") {
-        if !topic.starts_with("live:") -> skip
+        if !topic.starts_with("live:") { skip }
         id: Int.parse(topic.slice(5, topic.len())) !! skip
         changed: live_presence_keep(id, "", [String]{})
         loop address in changed {
@@ -1801,7 +1801,7 @@ priv live_running: fn(task: TaskID) -> Int? {
     ^at: running.value.runs.len()
     loop at > 0 {
         at -= 1
-        if running.value.runs[at].task == task -> return Val(running.value.runs[at].id)
+        if running.value.runs[at].task == task { return Val(running.value.runs[at].id) }
     }
     None
 }
@@ -1831,15 +1831,15 @@ priv(package) resume: module {
     // stored.
     seed: fn(page: String) -> Int Never! {
         open: page.partition(RESUME_OPEN)
-        if open.sep == "" -> return 0
+        if open.sep == "" { return 0 }
         script: open.tail.partition("</script>")
-        if script.sep == "" -> return 0
+        if script.sep == "" { return 0 }
         reads: live_json.decode<[AppResumed]>(script.head) !! return 0
         caller: acting_tag(acting_now(tasks.current_task()))
         ^stored: 0
         loop read in reads {
             id: live_register(read.source, read.key, caller, 0)
-            if id == 0 -> skip
+            if id == 0 { skip }
             live_store(id, read.value, -1, None)
             stored += 1
         }
@@ -1900,8 +1900,8 @@ priv resume_note: fn(id: Int) Never! {
     ^at: held.value.len()
     loop at > 0 {
         at -= 1
-        if held.value[at].task != me -> skip
-        if !held.value[at].ids.contains(id) -> held.value[at].ids.push(id)
+        if held.value[at].task != me { skip }
+        if !held.value[at].ids.contains(id) { held.value[at].ids.push(id) }
         return
     }
 }
@@ -1921,7 +1921,7 @@ priv resume_script: fn(ids: [Int]) -> String Never! {
     loop id in ids {
         index: live_index(registry, id) ?? skip
         record: registry.records[index]
-        if record.value == "" || record.dirty -> skip
+        if record.value == "" || record.dirty { skip }
         reads.push(AppResumed{source: record.source.copy(), key: record.key.copy(), value: record.value.copy()})
     }
     text: live_json.to_string<[AppResumed]>(reads) !! "[]"
@@ -1968,7 +1968,7 @@ as_system: fn<R, E>(run: fn() -> R E!) -> R E! { acting_within(Val(Acting.System
 // The account this task acts for: None when it acts for the system or for
 // no one.
 maybe_caller: fn() -> auth.AccountID? Never! {
-    if acting_now(tasks.current_task()) == .Val(.Account(account)) -> return Val(account)
+    if acting_now(tasks.current_task()) == .Val(.Account(account)) { return Val(account) }
     None
 }
 
@@ -2010,7 +2010,7 @@ priv acting_now: fn(task: TaskID) -> Acting? {
     ^at: runs.value.runs.len()
     loop at > 0 {
         at -= 1
-        if runs.value.runs[at].task == task -> return runs.value.runs[at].acting.copy()
+        if runs.value.runs[at].task == task { return runs.value.runs[at].acting.copy() }
     }
     None
 }
@@ -2028,7 +2028,7 @@ priv acting_tag: fn(acting: Acting?) -> String {
 priv(package) callers: module {
     // Whether this task acts for the system.
     system: fn() -> Bool Never! {
-        if acting_now(tasks.current_task()) == .Val(.System) -> return true
+        if acting_now(tasks.current_task()) == .Val(.System) { return true }
         false
     }
 
@@ -2231,7 +2231,7 @@ priv(package) transactions: module {
         me: tasks.current_task()
         ^runs: CALLS.guard_edit()
         loop run in runs.value.runs {
-            if run.task == me -> return None
+            if run.task == me { return None }
         }
         runs.value.made += 1
         runs.value.runs.push(CallRun{task: me, id: runs.value.made, joins: [CallJoin]{}, refused: false, delivery: None, tick: None, request: None, reply: None, repeated: false, jobs: [CallJob]{}})
@@ -2243,7 +2243,7 @@ priv(package) transactions: module {
         me: tasks.current_task()
         runs: CALLS.guard_read()
         loop run in runs.value.runs {
-            if run.task == me -> return Val(run.id)
+            if run.task == me { return Val(run.id) }
         }
         None
     }
@@ -2275,7 +2275,7 @@ priv(package) transactions: module {
     refuse: fn(call: Int) Never! {
         ^runs: CALLS.guard_edit()
         loop index in 0..<runs.value.runs.len() {
-            if runs.value.runs[index].id == call -> runs.value.runs[index].refused = true
+            if runs.value.runs[index].id == call { runs.value.runs[index].refused = true }
         }
     }
 
@@ -2283,7 +2283,7 @@ priv(package) transactions: module {
     refused: fn(call: Int) -> Bool Never! {
         runs: CALLS.guard_read()
         loop run in runs.value.runs {
-            if run.id == call -> return run.refused
+            if run.id == call { return run.refused }
         }
         false
     }
@@ -2302,7 +2302,7 @@ priv(package) transactions: module {
     delivery: fn(call: Int) -> CallDelivery? Never! {
         runs: CALLS.guard_read()
         loop run in runs.value.runs {
-            if run.id == call -> return run.delivery.copy()
+            if run.id == call { return run.delivery.copy() }
         }
         None
     }
@@ -2311,7 +2311,7 @@ priv(package) transactions: module {
     schedule: fn(call: Int, tick: CallTick) Never! {
         ^runs: CALLS.guard_edit()
         loop index in 0..<runs.value.runs.len() {
-            if runs.value.runs[index].id == call -> runs.value.runs[index].tick = Val(tick.copy())
+            if runs.value.runs[index].id == call { runs.value.runs[index].tick = Val(tick.copy()) }
         }
     }
 
@@ -2319,7 +2319,7 @@ priv(package) transactions: module {
     tick: fn(call: Int) -> CallTick? Never! {
         runs: CALLS.guard_read()
         loop run in runs.value.runs {
-            if run.id == call -> return run.tick.copy()
+            if run.id == call { return run.tick.copy() }
         }
         None
     }
@@ -2338,7 +2338,7 @@ priv(package) transactions: module {
     request: fn(call: Int) -> CallRequest? Never! {
         runs: CALLS.guard_read()
         loop run in runs.value.runs {
-            if run.id == call -> return run.request.copy()
+            if run.id == call { return run.request.copy() }
         }
         None
     }
@@ -2360,7 +2360,7 @@ priv(package) transactions: module {
     reply: fn(call: Int) -> String? Never! {
         runs: CALLS.guard_read()
         loop run in runs.value.runs {
-            if run.id == call -> return run.reply.copy()
+            if run.id == call { return run.reply.copy() }
         }
         None
     }
@@ -2370,7 +2370,7 @@ priv(package) transactions: module {
     repeat: fn(call: Int) Never! {
         ^runs: CALLS.guard_edit()
         loop index in 0..<runs.value.runs.len() {
-            if runs.value.runs[index].id == call -> runs.value.runs[index].repeated = true
+            if runs.value.runs[index].id == call { runs.value.runs[index].repeated = true }
         }
     }
 
@@ -2379,7 +2379,7 @@ priv(package) transactions: module {
     repeated: fn(call: Int) -> Bool Never! {
         runs: CALLS.guard_read()
         loop run in runs.value.runs {
-            if run.id == call -> return run.repeated
+            if run.id == call { return run.repeated }
         }
         false
     }
@@ -2398,8 +2398,8 @@ priv(package) transactions: module {
     end: fn(call: Int, commit: Bool) -> Bool Never! {
         ^ended: calls_take(call) ?? return true
         if ended.refused || ended.repeated || !commit {
-            loop joined in ended.joins -> _: joined.end(false)
-            if !ended.refused && !ended.repeated -> _: calls_answered(ended, 0)
+            loop joined in ended.joins { _: joined.end(false) }
+            if !ended.refused && !ended.repeated { _: calls_answered(ended, 0) }
             return !ended.refused
         }
         ^keys: [String]{}
@@ -2407,25 +2407,25 @@ priv(package) transactions: module {
             loop job in ended.jobs {
                 key: ended.joins[0].outbox.keep(job.name, job.args, ended.joins[0].outbox.now() + JOB_HOLD_MS)
                 if key == "" {
-                    loop joined in ended.joins -> _: joined.end(false)
+                    loop joined in ended.joins { _: joined.end(false) }
                     return false
                 }
                 keys.push(key)
             }
         }
         if !calls_answered(ended, call) {
-            loop joined in ended.joins -> _: joined.end(false)
+            loop joined in ended.joins { _: joined.end(false) }
             return false
         }
         loop (index, joined) in ended.joins {
-            if joined.end(true) || index > 0 -> skip
-            loop rest in 1..<ended.joins.len() -> _: ended.joins[rest].end(false)
+            if joined.end(true) || index > 0 { skip }
+            loop rest in 1..<ended.joins.len() { _: ended.joins[rest].end(false) }
             return false
         }
         // The blobs the call kept stay once it ends (`uploads_finish`).
         uploads_committed(call)
         if ended.joins.len() == 0 {
-            loop job in ended.jobs.move() -> job_start(job, "", None, 0)
+            loop job in ended.jobs.move() { job_start(job, "", None, 0) }
             return true
         }
         // The jobs' runs share the first store's outbox.
@@ -2444,7 +2444,7 @@ priv(package) transactions: module {
 priv calls_take: fn(call: Int) -> CallRun? Never! {
     ^runs: CALLS.guard_edit()
     loop index in 0..<runs.value.runs.len() {
-        if runs.value.runs[index].id == call -> return runs.value.runs.remove(index, .Slot)
+        if runs.value.runs[index].id == call { return runs.value.runs.remove(index, .Slot) }
     }
     None
 }
@@ -2453,9 +2453,9 @@ priv calls_take: fn(call: Int) -> CallRun? Never! {
 // in call `call`'s transaction there, or on its own for call 0; true when
 // the run carries no key, has no reply or joined no store.
 priv calls_answered: fn(run: CallRun, call: Int) -> Bool Never! {
-    if run.joins.len() == 0 -> return true
+    if run.joins.len() == 0 { return true }
     if run.request == .Val(request) {
-        if run.reply == .Val(reply) -> return run.joins[0].outbox.answered(call, request, reply)
+        if run.reply == .Val(reply) { return run.joins[0].outbox.answered(call, request, reply) }
     }
     true
 }
@@ -2517,7 +2517,7 @@ priv(package) push: module {
     register: fn(device: PushDevice) -> Bool Never! {
         loop devices in push_stores() {
             held: devices.guard_read()
-            if held.value.add(device.copy()) -> return true
+            if held.value.add(device.copy()) { return true }
         }
         false
     }
@@ -2529,7 +2529,7 @@ priv(package) push: module {
             held: devices.guard_read()
             listed: held.value.of(account.copy()) ?? skip
             loop device in listed {
-                if !push_device_listed(found, device) -> found.push(device.copy())
+                if !push_device_listed(found, device) { found.push(device.copy()) }
             }
         }
         found
@@ -2568,7 +2568,7 @@ priv(package) push: module {
         if named.again == .Val(again) {
             return "The app gives its push services twice: give them in one `.push`, as at {named.at.file}:{named.at.line}.\n  --> {again.file}:{again.line} in {again.function}"
         }
-        if named.refused != "" -> return "{named.refused}{place}"
+        if named.refused != "" { return "{named.refused}{place}" }
         push_wire.push_configure(named.settings) !! return "{err.reason}{place}"
         ""
     }
@@ -2689,7 +2689,7 @@ App: struct {
             panic("`.url_scheme(\"{name}\")` names a scheme the system's browser and files own: give the app its own, as \"crewboard\", and its web links with `.app_links(domain:)`")
         }
         ^held: APP_GRAPH.guard_edit()
-        if !held.value.schemes.contains(scheme) -> held.value.schemes.push(scheme)
+        if !held.value.schemes.contains(scheme) { held.value.schemes.push(scheme) }
         self.copy()
     }
 
@@ -2704,7 +2704,7 @@ App: struct {
             panic("`.app_links(domain: \"{domain}\")` is no host name: write the domain alone, as \"crew.example.com\"")
         }
         ^held: APP_GRAPH.guard_edit()
-        if !held.value.link_domains.contains(host) -> held.value.link_domains.push(host)
+        if !held.value.link_domains.contains(host) { held.value.link_domains.push(host) }
         self.copy()
     }
 
@@ -2730,7 +2730,7 @@ App: struct {
             resume_begin(me)
             shown: graph.__open(screen, fields)
             live_drop(app_graph_route_data(resume_end(me)))
-            if shown != None -> return true
+            if shown != None { return true }
         }
         app_link_lost(link)
     }
@@ -2739,7 +2739,7 @@ App: struct {
     // is current or before a link opens.
     lost_link: fn(self) -> String? Never! {
         now: app_graph_current() ?? return None
-        if now.state != "" -> return None
+        if now.state != "" { return None }
         now.fields.get(C_APP_LOST_LINK).copy()
     }
 
@@ -2857,11 +2857,11 @@ App: struct {
     lifecycle: fn(self, on_resume: ^^fn() Notice!) -> App Never! {
         resume: Shared{AppResume{run: on_resume.move()}}
         ^held: APP_LIFECYCLE.guard_edit()
-        if held.value.scope == None -> held.value.scope = Val(event.scope())
+        if held.value.scope == None { held.value.scope = Val(event.scope()) }
         held.value.adapted = true
         if held.value.scope == .Val(scope) {
             LIFECYCLE.on(scope, fn(_heard: LifecycleEvent) {
-                if app_lifecycle_resuming() -> app_resume_start(Val(resume.copy()))
+                if app_lifecycle_resuming() { app_resume_start(Val(resume.copy())) }
             })
         }
         self.copy()
@@ -2937,8 +2937,8 @@ App: struct {
     desktop_entry: fn(self, exec: String) -> String Never! {
         ^lines: [String]{"[Desktop Entry]", "Type=Application", "Name={app_desktop_value(self.title)}", "Exec={app_desktop_exec(exec)} %u", "Terminal=false"}
         ^handlers: ""
-        loop scheme in app_graph_schemes() -> handlers = "{handlers}x-scheme-handler/{scheme};"
-        if handlers != "" -> lines.push("MimeType={handlers}")
+        loop scheme in app_graph_schemes() { handlers = "{handlers}x-scheme-handler/{scheme};" }
+        if handlers != "" { lines.push("MimeType={handlers}") }
         "{lines.join("\n")}\n"
     }
 
@@ -3045,7 +3045,7 @@ App: struct {
     // screen here is one whose graph this process has not built.
     __go: fn<V>(state: String, names: [String], values: [String]) -[Net, FS.Read]> Never! {
         ^fields: [String:String]{}
-        loop index in 0..<names.len() -> fields[names[index].copy()] = values[index].copy()
+        loop index in 0..<names.len() { fields[names[index].copy()] = values[index].copy() }
         screen: app_screen(state) ?? panic("no screen opens `{state}` yet: build the app graph (`app.new`) before opening a screen")
         graph: app_graph_open(state, fields.copy())
         me: tasks.current_task()
@@ -3059,7 +3059,7 @@ App: struct {
     // address's field texts by `decode`; None otherwise.
     __current: fn<V>(state: String, decode: fn(App, [String:String]) -> V? Never!) -> V? Never! {
         now: app_graph_current() ?? return None
-        if now.state != state -> return None
+        if now.state != state { return None }
         decode(App{title: app_graph_title()}, now.fields)
     }
 
@@ -3086,8 +3086,8 @@ App: struct {
     __queued_apis: fn(self) -> [String] Never! {
         held: APP_GRAPH.guard_read()
         ^paths: [String]{}
-        if held.value.offline != .Queue -> return paths
-        loop service in held.value.apis.keys() -> paths.push(held.value.apis[service].path.copy())
+        if held.value.offline != .Queue { return paths }
+        loop service in held.value.apis.keys() { paths.push(held.value.apis[service].path.copy()) }
         paths.sort()
         paths
     }
@@ -3140,7 +3140,7 @@ App: struct {
         ^separator: "?"
         loop field in screen.query {
             index: names.index_of(field) ?? skip
-            if values[index] == "" -> skip
+            if values[index] == "" { skip }
             address = "{address}{separator}{url.percent_encode(field)}={url.percent_encode(values[index])}"
             separator = "&"
         }
@@ -3197,9 +3197,9 @@ App: struct {
             return
         }
         run: push_run_key()
-        key: if run != "" -> push_wire.push_collapse_key(run, account, open_route) else -> {
+        key: if run != "" { push_wire.push_collapse_key(run, account, open_route) } else {
             push_wire.push_fresh_key() !! {
-                loop device in devices -> push_note(false, device.service, account, err.reason)
+                loop device in devices { push_note(false, device.service, account, err.reason) }
                 return
             }
         }
@@ -3210,7 +3210,7 @@ App: struct {
                 skip
             }
             outcome: push_wire.push_deliver(device.service, device.token, device.key, device.auth, key, title, body, open_route, now)
-            if outcome.reason == "" -> skip
+            if outcome.reason == "" { skip }
             if outcome.gone {
                 push.forget(device.service, device.token)
                 push_note(false, device.service, account, "{outcome.reason}; the device is forgotten")
@@ -3536,7 +3536,7 @@ priv(package) reply_cache: module {
     find: fn(key: String) -> KeptReply? Never! {
         loop replies in kept_stores() {
             held: replies.guard_read()
-            if held.value.find(key.copy()) == .Val(found) -> return Val(found)
+            if held.value.find(key.copy()) == .Val(found) { return Val(found) }
         }
         None
     }
@@ -3547,7 +3547,7 @@ priv(package) reply_cache: module {
     keep: fn(key: String, reply: String, max_age_ms: Int, ran_ms: Int) -> Bool Never! {
         loop replies in kept_stores() {
             held: replies.guard_read()
-            if held.value.keep(key.copy(), reply.copy(), max_age_ms, ran_ms) -> return true
+            if held.value.keep(key.copy(), reply.copy(), max_age_ms, ran_ms) { return true }
         }
         false
     }
@@ -3606,9 +3606,9 @@ priv(package) sitemap: module {
         ^found: [String]{}
         loop listed in app_sitemaps() {
             held: listed.guard_read()
-            if !app_screen_public(held.value.state) -> skip
+            if !app_screen_public(held.value.state) { skip }
             loop address in held.value.addresses() {
-                if !found.contains(address) -> found.push(address)
+                if !found.contains(address) { found.push(address) }
             }
         }
         found
@@ -3621,13 +3621,13 @@ priv(package) sitemap: module {
         held: APP_GRAPH.guard_read()
         ^paths: [String]{}
         loop screen in held.value.screens {
-            if !screen.signed_in -> skip
+            if !screen.signed_in { skip }
             ^segments: [String]{}
             loop segment in screen.path.split("/") {
-                segments.push(if segment.starts_with(":") -> "*" else -> segment)
+                segments.push(if segment.starts_with(":") { "*" } else { segment })
             }
             rule: "{segments.join("/")}$"
-            if !paths.contains(rule) -> paths.push(rule)
+            if !paths.contains(rule) { paths.push(rule) }
         }
         paths.sort()
         paths
@@ -3673,8 +3673,8 @@ priv(package) heads: module {
     // `state`, whose head is `head`: never when only a signed-in caller
     // opens its screen, else as its head says, and yes with no head.
     indexed: fn(state: String, head: Head?) -> Bool Never! {
-        if !app_screen_public(state) -> return false
-        if head == .Val(given) -> return given.index
+        if !app_screen_public(state) { return false }
+        if head == .Val(given) { return given.index }
         true
     }
 }
@@ -3774,7 +3774,7 @@ priv head_test_inbox: fn(_: App, fields: [String:String]) -> HeadTestInbox? Neve
     assert(reply_cache.policy("app.CacheTestView") == None)
     graph: new("Crew").__cache<RouteTestBoard>("app.CacheTestView", CachePolicy.Public{max_age: 10min})
     assert_eq(graph.title, "Crew")
-    if reply_cache.policy("app.CacheTestView") == .Val(.Public(max_age)) -> assert(max_age == 10min) else {
+    if reply_cache.policy("app.CacheTestView") == .Val(.Public(max_age)) { assert(max_age == 10min) } else {
         panic("the public policy was not kept")
     }
     _: graph.__cache<RouteTestBoard>("app.CacheTestView", CachePolicy.Private)
@@ -4052,7 +4052,7 @@ priv app_menu_entry: fn(label: String, kind: MenuItemKind, key: String) -> MenuI
 // The shortcut the key equivalent `key` names (`item`), None for "".
 // Panics on one it can't read.
 priv app_menu_shortcut: fn(key: String) -> UIShortcut? Never! {
-    if key == "" -> return None
+    if key == "" { return None }
     parts: key.split("+").to_list()
     last: parts.len() - 1
     name: parts[last].to_ascii_lower()
@@ -4070,7 +4070,7 @@ priv app_menu_shortcut: fn(key: String) -> UIShortcut? Never! {
             "Super" -> 8
             else -> panic("a menu item's key equivalent has modifiers among Cmd, Ctrl, Alt, Shift and Super, not {part} in {key}")
         }
-        if bits & bit == 0 -> bits += bit
+        if bits & bit == 0 { bits += bit }
     }
     Val(UIShortcut{key: name, modifiers: UIShortcutModifiers{bits: bits}})
 }
@@ -4081,10 +4081,10 @@ priv app_menu_key_names: fn(key: String) -> [String] Never! {
     shortcut: app_menu_shortcut(key) ?? return [String]{}
     bits: shortcut.modifiers.bits
     ^names: [String]{}
-    if bits & 17 != 0 -> names.push("Control")
-    if bits & 2 != 0 -> names.push("Alt")
-    if bits & 4 != 0 -> names.push("Shift")
-    if bits & 8 != 0 -> names.push("Super")
+    if bits & 17 != 0 { names.push("Control") }
+    if bits & 2 != 0 { names.push("Alt") }
+    if bits & 4 != 0 { names.push("Shift") }
+    if bits & 8 != 0 { names.push("Super") }
     names.push(shortcut.key)
     names
 }
@@ -4115,7 +4115,7 @@ priv app_graph_route_data: fn(reads: [Int]) -> [Int] Never! {
     ^held: APP_GRAPH.guard_edit()
     ^left: [Int]{}
     loop id in held.value.route_data {
-        if !reads.contains(id) -> left.push(id)
+        if !reads.contains(id) { left.push(id) }
     }
     held.value.route_data = reads
     left
@@ -4136,7 +4136,7 @@ priv app_graph_title: fn() -> String Never! {
 priv app_screen: fn(state: String) -> AppScreen? Never! {
     held: APP_GRAPH.guard_read()
     loop screen in held.value.screens {
-        if screen.state == state -> return Val(screen.copy())
+        if screen.state == state { return Val(screen.copy()) }
     }
     None
 }
@@ -4165,11 +4165,11 @@ priv app_graph_schemes: fn() -> [String] Never! {
 // Whether `scheme` is a link scheme (RFC 3986 section 3.1) in lowercase: a
 // letter, then letters, digits, `+`, `-` or `.`.
 priv app_link_scheme_valid: fn(scheme: String) -> Bool Never! {
-    if scheme == "" -> return false
+    if scheme == "" { return false }
     letters: "abcdefghijklmnopqrstuvwxyz"
     ^first: true
     loop scalar in unicode.scalars(scheme) {
-        if !letters.contains(scalar) && (first || !"0123456789+-.".contains(scalar)) -> return false
+        if !letters.contains(scalar) && (first || !"0123456789+-.".contains(scalar)) { return false }
         first = false
     }
     true
@@ -4182,30 +4182,30 @@ priv app_link_scheme_valid: fn(scheme: String) -> Bool Never! {
 // other link.
 priv app_link_address: fn(link: String) -> String? Never! {
     rest: link.partition("#").head
-    if rest.starts_with("/") && app_link_authority(rest) == None -> return Val(rest)
+    if rest.starts_with("/") && app_link_authority(rest) == None { return Val(rest) }
     cut: rest.partition(":")
-    if cut.sep == "" || cut.head == "" -> return None
+    if cut.sep == "" || cut.head == "" { return None }
     scheme: cut.head.lower()
     after: cut.tail
     held: APP_GRAPH.guard_read()
     if held.value.schemes.contains(scheme) {
         tail: app_link_authority(after) ?? after
-        if tail.starts_with("/") -> return Val(tail)
+        if tail.starts_with("/") { return Val(tail) }
         return Val("/{tail}")
     }
-    if scheme != "https" -> return None
+    if scheme != "https" { return None }
     ^authority: app_link_authority(after) ?? return None
     ^path: "/"
     loop index in 0..<authority.len() {
         mark: authority.slice(index, index + 1)
-        if mark != "/" && mark != "?" -> skip
-        path = if mark == "/" -> authority.slice(index, authority.len()) else -> "/{authority.slice(index, authority.len())}"
+        if mark != "/" && mark != "?" { skip }
+        path = if mark == "/" { authority.slice(index, authority.len()) } else { "/{authority.slice(index, authority.len())}" }
         authority = authority.slice(0, index)
         break
     }
-    if authority.contains("@") -> return None
+    if authority.contains("@") { return None }
     host: authority.lower().partition(":").head
-    if !held.value.link_domains.contains(host) -> return None
+    if !held.value.link_domains.contains(host) { return None }
     Val(path)
 }
 
@@ -4213,7 +4213,7 @@ priv app_link_address: fn(link: String) -> String? Never! {
 // section 3.2) at the start of `text`; None when `text` doesn't start with
 // them.
 priv app_link_authority: fn(text: String) -> String? Never! {
-    if !text.starts_with("//") -> return None
+    if !text.starts_with("//") { return None }
     Val(text.slice(2, text.len()))
 }
 
@@ -4225,17 +4225,17 @@ priv app_link_authority: fn(text: String) -> String? Never! {
 priv app_link_fields: fn(screen: AppScreen, path: String, query: String) -> [String:String]? Never! {
     want: screen.path.split("/").to_list()
     have: path.split("/").to_list()
-    if want.len() != have.len() -> return None
+    if want.len() != have.len() { return None }
     ^fields: [String:String]{}
     loop index in 0..<want.len() {
         if !want[index].starts_with(":") {
-            if want[index] != have[index] -> return None
+            if want[index] != have[index] { return None }
             skip
         }
-        if have[index] == "" -> return None
+        if have[index] == "" { return None }
         fields[want[index].removeprefix(":")] = url.percent_decode(have[index]) !! return None
     }
-    if query == "" || screen.query.len() == 0 -> return Val(fields)
+    if query == "" || screen.query.len() == 0 { return Val(fields) }
     pairs: url.parse_qsl(query) !! return None
     loop pair in pairs {
         if pair.len() == 2 && screen.query.contains(pair[0]) {
@@ -4262,7 +4262,7 @@ priv app_link_register: fn(title: String) -[Env, FS.Read, FS.Write]> Never! {
     files.write("{data}/applications/{id}", App{title: title}.desktop_entry(sys.executable())) !! return
     files.create_dir_all(config) !! return
     list: "{config}/mimeapps.list"
-    kept: if files.exists(list) -> files.read(list) !! return else -> ""
+    kept: if files.exists(list) { files.read(list) !! return } else { "" }
     files.write(list, app_mimeapps_with(kept, app_graph_schemes(), id)) !! return
 }
 
@@ -4275,20 +4275,20 @@ priv C_APP_HANDOFF_WAIT_NS: 5000000000
 priv app_launch_desktop: fn(graph: App) -[Env, Exec.Args, Exec.Exit, FS.Read, FS.Write, Net, Time]> Bool Never! {
     ^link: ""
     loop given in process.args() {
-        if app_link_address(given) == None -> skip
+        if app_link_address(given) == None { skip }
         link = given.copy()
         break
     }
     socket: "{app_runtime_dir()}/{app_desktop_id(graph.title)}.link"
     token: sys.get("XDG_ACTIVATION_TOKEN") ?? sys.get("DESKTOP_STARTUP_ID") ?? ""
-    if app_launch_hand(socket, link, token) -> return false
-    if app_graph_schemes().len() > 0 -> app_link_register(graph.title)
+    if app_launch_hand(socket, link, token) { return false }
+    if app_graph_schemes().len() > 0 { app_link_register(graph.title) }
     app_launch_listen(App{title: graph.title.copy()}, socket)
     app_background_start(graph.title)
     app_tray_start(graph.title)
     app_lifecycle_start(app_graph_window() != None)
     app_sleep_start()
-    if link != "" -> _: graph.open_link(link) else if app_graph_window() != None {
+    if link != "" { _: graph.open_link(link) } else if app_graph_window() != None {
         _: graph.open_link("/")
     }
     app_window_start(graph.title)
@@ -4306,10 +4306,10 @@ priv app_launch_page: fn(graph: App) -[Browser, FS.Read, Net, Time]> Bool Never!
     hook: ui.button("", fn() { app_page_moments() })
     _: ui_rt.device(WEB_DEVICE_LIFECYCLE, "{hook.__click_slot()}")
     app_page_moments()
-    if graph.__screens().len() == 0 -> return true
+    if graph.__screens().len() == 0 { return true }
     draw: ui.button("", fn() { app_page_redraw() })
     address: ui_rt.device(WEB_DEVICE_DRAW, "{draw.__click_slot()}") ?? "/"
-    if app_graph_current() == None -> _: graph.open_link(address)
+    if app_graph_current() == None { _: graph.open_link(address) }
     app_page_redraw()
     true
 }
@@ -4371,7 +4371,7 @@ priv app_page_moments: fn() -[Net, Time]> Never! {
 // The directory of the app's link socket (`App.launch`): `$XDG_RUNTIME_DIR`
 // when it is an absolute path, else the temporary directory.
 priv app_runtime_dir: fn() -[Env]> String Never! {
-    if sys.get("XDG_RUNTIME_DIR") == .Val(dir) && dir.starts_with("/") -> return dir
+    if sys.get("XDG_RUNTIME_DIR") == .Val(dir) && dir.starts_with("/") { return dir }
     sys.temp_dir()
 }
 
@@ -4407,7 +4407,7 @@ priv app_launch_serve: fn(graph: App, listener: UnixListener) -[Net, FS.Read, Ti
         ^peer: net.unix_accept(listener) !! return
         given: live_json.decode<[String]>(app_launch_line(^peer)) !! [String]{}
         if given.len() == 2 {
-            if given[0] != "" -> _: graph.open_link(given[0])
+            if given[0] != "" { _: graph.open_link(given[0]) }
             ^held: APP_GRAPH.guard_edit()
             held.value.activations.push(given[1].copy())
         }
@@ -4421,9 +4421,9 @@ priv app_launch_serve: fn(graph: App, listener: UnixListener) -[Net, FS.Read, Ti
 priv app_launch_line: fn(stream: ^UnixStream) -[Net, Time.Wait]> String Never! {
     ^text: ""
     loop !text.contains("\n") {
-        if !(net.unix_wait(^stream, C_APP_HANDOFF_WAIT_NS) !! false) -> break
+        if !(net.unix_wait(^stream, C_APP_HANDOFF_WAIT_NS) !! false) { break }
         part: net.unix_read(^stream) !! break
-        if part == "" -> break
+        if part == "" { break }
         text = "{text}{part}"
     }
     text.removesuffix("\n")
@@ -4436,7 +4436,7 @@ priv app_launch_line: fn(stream: ^UnixStream) -[Net, Time.Wait]> String Never! {
 priv app_background_start: fn(title: String) -[Env, FS.Read, FS.Write, Time.Wait]> Never! {
     ^at_login: false
     loop work in app_graph_backgrounds() {
-        if work.at_login -> at_login = true
+        if work.at_login { at_login = true }
         runner: task { app_background_run(work.every_ns, work.run) }
         runner.detach()
     }
@@ -4452,7 +4452,7 @@ priv app_graph_backgrounds: fn() -> [AppBackground] Never! {
 // first time one interval after it starts; a failed run's notice joins the
 // app's notice list (`__keep_notice`).
 priv app_background_run: fn(every_ns: Int, work: Shared<AppBackgroundRun>) -[Time.Wait]> Never! {
-    every_ms: if every_ns < 1000000 -> 1 else -> every_ns /% 1000000
+    every_ms: if every_ns < 1000000 { 1 } else { every_ns /% 1000000 }
     loop {
         time.sleep(time.duration_ms(every_ms))
         held: work.guard_read()
@@ -4461,7 +4461,7 @@ priv app_background_run: fn(every_ns: Int, work: Shared<AppBackgroundRun>) -[Tim
 }
 
 priv app_background_once: fn(run: fn() Notice!) Never! {
-    if run() == .Err(notice) -> __keep_notice(notice)
+    if run() == .Err(notice) { __keep_notice(notice) }
 }
 
 // What the app last observed of itself (`phase`). `instance` numbers the
@@ -4608,20 +4608,20 @@ priv app_lifecycle_graph: fn() Never! {
 priv app_lifecycle_start: fn(windowed: Bool) -[Net, Time]> Never! {
     ^held: APP_LIFECYCLE.guard_edit()
     held.value.runs += 1
-    visibility: if windowed -> Visibility.Unknown else -> Visibility.Hidden
+    visibility: if windowed { Visibility.Unknown } else { Visibility.Hidden }
     first: Phase{instance: held.value.runs, sequence: 0, visibility: visibility, execution: .Running}
     held.value.published = Val(first.copy())
     held.value.observed = Val(first)
     held.value.waiting = [AppObserved]{}
     held.value.away = false
     held.value.unfocused = false
-    if held.value.scope == None -> held.value.scope = Val(event.scope())
+    if held.value.scope == None { held.value.scope = Val(event.scope()) }
     if held.value.adapted {
         return
     }
     if held.value.scope == .Val(scope) {
         LIFECYCLE.on(scope, fn(_heard: LifecycleEvent) {
-            if app_lifecycle_resuming() -> app_resume_start(None)
+            if app_lifecycle_resuming() { app_resume_start(None) }
         })
     }
 }
@@ -4629,7 +4629,7 @@ priv app_lifecycle_start: fn(windowed: Bool) -[Net, Time]> Never! {
 // The app observes `moment` (`app_observe`), and LIFECYCLE's listeners hear
 // it when it moved the app's phase (`app_lifecycle_hand`).
 priv app_moment: fn(moment: AppMoment) -[Net, Time]> Never! {
-    if app_observe(moment) -> app_lifecycle_hand()
+    if app_observe(moment) { app_lifecycle_hand() }
 }
 
 // Joins `moment` to the run's observations; whether it waits for the
@@ -4662,7 +4662,7 @@ priv app_observe: fn(moment: AppMoment) -> Bool Never! {
             return false
         }
         .Foreground -> {
-            if !unfocused && !came_back -> return false
+            if !unfocused && !came_back { return false }
             LifecycleReason.FocusRegained
         }
         .Suspend -> LifecycleReason.SleepPreparing
@@ -4681,9 +4681,9 @@ priv app_observe: fn(moment: AppMoment) -> Bool Never! {
         .Foreground | .Background | .Shown(_) | .Closed -> before.execution
     }
     moved: visibility != before.visibility || execution != before.execution
-    if !moved && (reason == .VisibilityChanged || reason == .SleepPreparing) -> return false
+    if !moved && (reason == .VisibilityChanged || reason == .SleepPreparing) { return false }
     after: Phase{instance: before.instance, sequence: before.sequence + 1, visibility: visibility, execution: execution}
-    held.value.observed = if reason == .Closing -> None else -> Val(after.copy())
+    held.value.observed = if reason == .Closing { None } else { Val(after.copy()) }
     held.value.waiting.push(AppObserved{event: LifecycleEvent{instance: before.instance, sequence: after.sequence, reason: reason, before: before, after: after}, came_back: came_back})
     true
 }
@@ -4707,11 +4707,11 @@ priv app_lifecycle_hand: fn() -[Net, Time]> Never! {
 // `None` once none waits, when the phase of a closed window's run goes too.
 priv app_lifecycle_next: fn(handing: Bool) -> LifecycleEvent? Never! {
     ^held: APP_LIFECYCLE.guard_edit()
-    if held.value.handing && !handing -> return None
+    if held.value.handing && !handing { return None }
     if held.value.waiting.len() == 0 {
         held.value.handing = false
         held.value.resuming = false
-        if held.value.observed == None -> held.value.published = None
+        if held.value.observed == None { held.value.published = None }
         return None
     }
     observed: held.value.waiting.remove(0, .Slot) ?? return None
@@ -4732,7 +4732,7 @@ priv app_lifecycle_resuming: fn() -> Bool Never! {
 // The visibility a window's `UIEvent.Visible` says.
 priv app_visibility: fn(shown: Bool?) -> Visibility Never! {
     seen: shown ?? return .Unknown
-    if seen -> .Visible else -> .Hidden
+    if seen { .Visible } else { .Hidden }
 }
 
 // Resumes the app in a task of its own, so the window's frames and the
@@ -4760,7 +4760,7 @@ priv app_resume_run: fn(resume: Shared<AppResume>?) -[Net, Time]> Never! {
 
 priv app_resume_once: fn(run: fn() Notice!) Never! {
     if run() == .Err(notice) {
-        if !app_window_resumed(notice) -> __keep_notice(notice)
+        if !app_window_resumed(notice) { __keep_notice(notice) }
     }
 }
 
@@ -4782,9 +4782,9 @@ priv app_sleep_watch: fn() -[Env, Net, Time]> Never! {
     loop {
         got: dbus.signals(^bus, APP_SLEEP_WAIT_NS) !! return
         loop signal in got {
-            if signal.member != "PrepareForSleep" || signal.body.len() != 1 -> skip
+            if signal.member != "PrepareForSleep" || signal.body.len() != 1 { skip }
             if signal.body[0] == .Bool(sleeping) {
-                app_moment(if sleeping -> AppMoment.Suspend else -> AppMoment.Wake)
+                app_moment(if sleeping { AppMoment.Suspend } else { AppMoment.Wake })
             }
         }
     }
@@ -4797,7 +4797,7 @@ priv app_autostart: fn(title: String, at_login: Bool) -[Env, FS.Read, FS.Write]>
     config: app_xdg_dir("XDG_CONFIG_HOME", sys.home_dir() ?? "", ".config") ?? return
     entry: "{config}/autostart/{app_desktop_id(title)}.desktop"
     if !at_login {
-        if files.exists(entry) -> files.remove(entry) !! return
+        if files.exists(entry) { files.remove(entry) !! return }
         return
     }
     files.create_dir_all("{config}/autostart") !! return
@@ -4807,8 +4807,8 @@ priv app_autostart: fn(title: String, at_login: Bool) -[Env, FS.Read, FS.Write]>
 // `$name` when it is an absolute path, else `{home}/{fallback}`; None
 // without either, as the XDG base directory specification reads them.
 priv app_xdg_dir: fn(name: String, home: String, fallback: String) -[Env]> String? Never! {
-    if sys.get(name) == .Val(set) && set.starts_with("/") -> return Val(set)
-    if home == "" -> return None
+    if sys.get(name) == .Val(set) && set.starts_with("/") { return Val(set) }
+    if home == "" { return None }
     Val("{home}/{fallback}")
 }
 
@@ -4823,11 +4823,11 @@ priv app_desktop_id: fn(title: String) -> String Never! {
             gap = true
             skip
         }
-        if gap && id != "" -> id = "{id}-"
+        if gap && id != "" { id = "{id}-" }
         gap = false
         id = "{id}{scalar}"
     }
-    if id == "" -> return "app"
+    if id == "" { return "app" }
     id
 }
 
@@ -4866,7 +4866,7 @@ priv app_mimeapps_with: fn(text: String, schemes: [String], id: String) -> Strin
     lines: text.split("\n").to_list()
     ^end: 0
     loop index in 0..<lines.len() {
-        if lines[index].trim() != "" -> end = index + 1
+        if lines[index].trim() != "" { end = index + 1 }
     }
     ^out: [String]{}
     ^group: false
@@ -4877,19 +4877,19 @@ priv app_mimeapps_with: fn(text: String, schemes: [String], id: String) -> Strin
             group = trimmed == "[Default Applications]"
             out.push(line.copy())
             if group && !added {
-                loop handler in handlers -> out.push(handler.copy())
+                loop handler in handlers { out.push(handler.copy()) }
                 added = true
             }
             skip
         }
         cut: trimmed.partition("=")
-        if group && cut.sep != "" && cut.head != "" && keys.contains(cut.head.trim()) -> skip
+        if group && cut.sep != "" && cut.head != "" && keys.contains(cut.head.trim()) { skip }
         out.push(line.copy())
     }
     if !added {
-        if out.len() > 0 -> out.push("")
+        if out.len() > 0 { out.push("") }
         out.push("[Default Applications]")
-        loop handler in handlers -> out.push(handler.copy())
+        loop handler in handlers { out.push(handler.copy()) }
     }
     "{out.join("\n")}\n"
 }
@@ -4938,7 +4938,7 @@ priv ASKED: Shared{[AppAsked]{}}
 // ask in or a browser without the device, and on the other native targets,
 // the answer is `.Restricted`.
 ask: fn(permission: Permission) -[Env, Net, Time]> Grant {
-    if app_asked(permission) == .Val(known) -> return known
+    if app_asked(permission) == .Val(known) { return known }
     grant: app_ask_system(permission)
     app_remember(permission, grant)
     grant
@@ -4952,7 +4952,7 @@ priv app_remember: fn(permission: Permission, grant: Grant) Never! {
 priv app_asked: fn(permission: Permission) -> Grant? Never! {
     held: ASKED.guard_read()
     loop asked in held.value {
-        if asked.permission == permission -> return Val(asked.grant)
+        if asked.permission == permission { return Val(asked.grant) }
     }
     None
 }
@@ -4960,7 +4960,7 @@ priv app_asked: fn(permission: Permission) -> Grant? Never! {
 priv app_ask_system: fn(permission: Permission) -[Env, Net, Time]> Grant Never! {
     #if #build.target.os == {
         .Linux -> {
-            if permission == .Notifications -> return Grant.Granted
+            if permission == .Notifications { return Grant.Granted }
             ^bus: dbus.session(ASK_BUS_WAIT_NS) !! return Grant.Restricted
             said: app_portal_ask(^bus, permission) !! return Grant.Restricted
             return app_grant(said)
@@ -4976,7 +4976,7 @@ priv app_ask_system: fn(permission: Permission) -[Env, Net, Time]> Grant Never! 
 }
 
 priv app_portal_ask: fn(bus: ^dbus.DbusConnection, permission: Permission) -[Net, Time]> dbus.PortalAnswer dbus.DbusError! {
-    if permission == .Camera -> return dbus.portal_camera(^bus, ASK_WAIT_NS)!
+    if permission == .Camera { return dbus.portal_camera(^bus, ASK_WAIT_NS)! }
     dbus.portal_location(^bus, ASK_WAIT_NS)!
 }
 
@@ -5003,8 +5003,8 @@ priv app_permission_key: fn(permission: Permission) -> String Never! {
 // its entry can't wait for the browser.
 priv app_grant_web: fn(said: String?) -> Grant Never! {
     answer: said ?? return Grant.Restricted
-    if answer == "granted" -> return Grant.Granted
-    if answer == "denied" -> return Grant.Denied
+    if answer == "granted" { return Grant.Granted }
+    if answer == "denied" { return Grant.Denied }
     Grant.Restricted
 }
 
@@ -5103,16 +5103,16 @@ PickedStream: struct {
 
     impl Reader {
         read_bytes: fn(^self, limit: Int) -[Time.Wait]> [U8] IOError! {
-            if self.file.in_place() == .Val(reader) -> return reader.read_bytes(limit)!
+            if self.file.in_place() == .Val(reader) { return reader.read_bytes(limit)! }
             part: app_page_read(self.page, self.name, self.at, limit) !! return Err(err)
             self.at += part.len()
             Ok(part)
         }
 
         read_into: fn(^self, buffer: ^[U8], limit: Int) -[Time.Wait]> Int IOError! {
-            if self.file.in_place() == .Val(reader) -> return reader.read_into(^buffer, limit)!
+            if self.file.in_place() == .Val(reader) { return reader.read_into(^buffer, limit)! }
             part: app_page_read(self.page, self.name, self.at, limit) !! return Err(err)
-            loop byte in part -> buffer.push(byte)
+            loop byte in part { buffer.push(byte) }
             self.at += part.len()
             Ok(part.len())
         }
@@ -5162,7 +5162,7 @@ priv WEB_DEVICE_DRAW: 19
 
 // The `size` bytes of the file a page holds under `number` for the app.
 priv app_page_whole: fn(number: Int, name: String, size: Int) -> [U8] IOError! {
-    if size == 0 -> return Ok([U8]{})
+    if size == 0 { return Ok([U8]{}) }
     app_page_read(number, name, 0, size)!
 }
 
@@ -5188,14 +5188,14 @@ priv app_page_answer: fn(kind: Int, request: String) -> [String] Never! {
 
 // The first field of a page's answer: a device request's grant.
 priv app_page_first: fn(fields: [String]) -> String? Never! {
-    if fields.len() == 0 -> return None
+    if fields.len() == 0 { return None }
     Val(fields[0])
 }
 
 // The place a page's answer holds from its field `from` on: latitude,
 // longitude and accuracy in meters. None when it has none.
 priv app_page_place: fn(fields: [String], from: Int) -> Place? Never! {
-    if fields.len() < from + 3 -> return None
+    if fields.len() < from + 3 { return None }
     latitude: Float.parse(fields[from]) !! return None
     longitude: Float.parse(fields[from + 1]) !! return None
     accuracy: Float.parse(fields[from + 2]) !! return None
@@ -5207,11 +5207,11 @@ priv app_page_place: fn(fields: [String], from: Int) -> Place? Never! {
 // its first bytes show (`blob_type`), as a kept blob's is. None when it has
 // none.
 priv app_page_file: fn(fields: [String], from: Int) -> PickedFile? Never! {
-    if fields.len() < from + 3 -> return None
+    if fields.len() < from + 3 { return None }
     number: Int.parse(fields[from]) !! return None
     size: Int.parse(fields[from + 1]) !! return None
     name: fields[from + 2]
-    head: if size == 0 -> [U8]{} else -> app_page_read(number, name, 0, min(size, BLOB_HEAD)) !! [U8]{}
+    head: if size == 0 { [U8]{} } else { app_page_read(number, name, 0, min(size, BLOB_HEAD)) !! [U8]{} }
     Val(PickedFile{name: name.copy(), bytes: size, media: blob_media(blob_type(head, size)), source: .Page(number)})
 }
 
@@ -5229,7 +5229,7 @@ priv app_page_unwatch: fn(watch: String) Never! { _: ui_rt.device(WEB_DEVICE_STO
 // The folder a page's answer holds from its field `from` on: the number
 // the page keeps its handle under and its name. None when it has none.
 priv app_page_folder: fn(fields: [String], from: Int) -> PickedFolder? Never! {
-    if fields.len() < from + 2 -> return None
+    if fields.len() < from + 2 { return None }
     number: Int.parse(fields[from]) !! return None
     Val(PickedFolder{name: fields[from + 1].copy(), source: .Page(number)})
 }
@@ -5274,7 +5274,7 @@ priv app_page_keep: fn(number: Int, key: String) Never! {
 // a refusal, or no folder kept under `key`, is `None`.
 priv app_page_kept_folder: fn(key: String) -> PickedFolder? Never! {
     fields: app_page_answer(WEB_DEVICE_KEPT, key)
-    if app_page_first(fields) != .Val("granted") -> return None
+    if app_page_first(fields) != .Val("granted") { return None }
     app_page_folder(fields, 1)
 }
 
@@ -5314,7 +5314,7 @@ priv app_page_kept_folder: fn(key: String) -> PickedFolder? Never! {
     }
     assert(app_page_kept_folder("exports") == PickedFolder?{None}, "with no page, no folder is kept")
     held: PickedFolder{name: "exports", source: .Page(3)}
-    if held.files() == .Ok(_) -> panic("a page's folder lists only in its page")
+    if held.files() == .Ok(_) { panic("a page's folder lists only in its page") }
     if held.write("board.csv", [U8]{}) == .Ok(_) {
         panic("a page's folder is written only in its page")
     }
@@ -5360,7 +5360,7 @@ priv OPEN_UNBUILT: "this system's open dialog is not built yet"
 priv app_open_linux: fn(types: [FileType]) -[Env, FS.Read, Net, Time]> PickedFile? Never! {
     ^bus: dbus.session(ASK_BUS_WAIT_NS) !! return app_unopened("{err}")
     ^filters: [dbus.FileFilter]{}
-    loop kind in types -> filters.push(app_file_filter(kind))
+    loop kind in types { filters.push(app_file_filter(kind)) }
     uri: if dbus.portal_open_file(^bus, "Open File", filters, ASK_WAIT_NS) == {
         .Err(err) -> {
             return app_unopened("{err}")
@@ -5394,8 +5394,8 @@ priv app_file_accept: fn(types: [FileType]) -> String Never! {
     ^offered: [String]{}
     loop kind in types {
         filter: app_file_filter(kind)
-        loop glob in filter.globs -> offered.push(glob.removeprefix("*"))
-        loop media in filter.media -> offered.push(media.copy())
+        loop glob in filter.globs { offered.push(glob.removeprefix("*")) }
+        loop media in filter.media { offered.push(media.copy()) }
     }
     offered.join(",")
 }
@@ -5417,7 +5417,7 @@ priv app_unopened: fn(why: String) -> PickedFile? Never! {
 // The path of the local file a file dialog chose, given as a `file://`
 // URI; `None` for any other URI.
 priv app_chosen_path: fn(uri: String) -> String? Never! {
-    if !uri.starts_with("file://") -> return None
+    if !uri.starts_with("file://") { return None }
     path: url.percent_decode(uri.removeprefix("file://")) !! return None
     Val(path)
 }
@@ -5469,7 +5469,7 @@ PickedFolder: struct {
 priv app_folder_files: fn(path: String) -[FS.Read]> [PickedFile] IOError! {
     ^found: [PickedFile]{}
     loop entry in files.list_dir(path) !! return Err(err) {
-        if entry.is_dir -> skip
+        if entry.is_dir { skip }
         found.push(app_picked(entry.path) !! return Err(err))
     }
     Ok(found)
@@ -5527,7 +5527,7 @@ priv app_kept_folder: fn(key: String) -[Env, FS.Read]> PickedFolder? Never! {
     loop at + 1 < listed.len() {
         if listed[at] == key {
             path: app_folder_path(listed[at + 1], sys.get("XDG_RUNTIME_DIR") ?? "") ?? return None
-            if !files.is_dir(path) -> return None
+            if !files.is_dir(path) { return None }
             return Val(PickedFolder{name: files.basename(path), source: .Path(path)})
         }
         at += 2
@@ -5542,7 +5542,7 @@ priv app_kept_folder: fn(key: String) -[Env, FS.Read]> PickedFolder? Never! {
 // other folder is `path:` and its path.
 priv app_folder_form: fn(path: String, runtime: String) -> String Never! {
     shared: "{runtime}/doc/"
-    if runtime != "" && path.starts_with(shared) -> return "doc:{path.removeprefix(shared)}"
+    if runtime != "" && path.starts_with(shared) { return "doc:{path.removeprefix(shared)}" }
     "path:{path}"
 }
 
@@ -5550,7 +5550,7 @@ priv app_folder_form: fn(path: String, runtime: String) -> String Never! {
 // given this run's runtime directory `runtime`; `None` for a form it
 // doesn't write.
 priv app_folder_path: fn(form: String, runtime: String) -> String? Never! {
-    if form.starts_with("path:") -> return Val(form.removeprefix("path:"))
+    if form.starts_with("path:") { return Val(form.removeprefix("path:")) }
     if form.starts_with("doc:") && runtime != "" {
         return Val("{runtime}/doc/{form.removeprefix("doc:")}")
     }
@@ -5667,7 +5667,7 @@ priv app_no_paste: fn() -> String? Never! {
 // `copy_text` in a page: the provider writes the browser's clipboard
 // (Host.jet clipboardSet); whether it could.
 priv app_page_copied: fn(text: String) -> Bool Never! {
-    if ui_rt.clipboard_set(text) -> return true
+    if ui_rt.clipboard_set(text) { return true }
     __keep_notice(Notice{text: "Couldn't copy: the browser gives the page no clipboard"})
     false
 }
@@ -5681,7 +5681,7 @@ priv app_page_paste: fn() -> String? Never! {
         __keep_notice(Notice{text: "Couldn't paste: the browser lends the clipboard only inside a click or a key press, and refused it here"})
         return None
     }
-    if text == "" -> return None
+    if text == "" { return None }
     Val(text)
 }
 
@@ -5717,7 +5717,7 @@ priv app_page_share: fn(url: String) Never! {
     if said != "copy" {
         return
     }
-    if app_page_copied(url) -> __keep_notice(Notice{text: "Copied the link to share it: {url}"})
+    if app_page_copied(url) { __keep_notice(Notice{text: "Copied the link to share it: {url}"}) }
 }
 
 // `body`, taking the files a person drops on it: each one of a kind in
@@ -5785,7 +5785,7 @@ priv app_drop_web_run: fn(target: AppDrop) Never! {
     ^at: 0
     loop at + 3 <= fields.len() {
         if app_file_kind(fields[at + 2], target.types) {
-            if app_page_file(fields, at) == .Val(file) -> dropped.push(file)
+            if app_page_file(fields, at) == .Val(file) { dropped.push(file) }
         }
         at += 3
     }
@@ -5805,7 +5805,7 @@ priv app_drops_clear: fn() Never! {
 // The drop target whose id is `id`, if the shown tree has it.
 priv app_drop: fn(id: Int) -> AppDrop? Never! {
     held: APP_DROPS.guard_read()
-    if id < 1 || id > held.value.len() -> return None
+    if id < 1 || id > held.value.len() { return None }
     Val(held.value[id - 1].copy())
 }
 
@@ -5821,7 +5821,7 @@ priv app_window_drop: fn(id: Int, items: [UIDropItem]) -[FS.Read]> Never! {
     loop item in items {
         if item == .URI(uri) {
             path: app_chosen_path(uri) ?? skip
-            if !app_file_kind(files.basename(path), target.types) -> skip
+            if !app_file_kind(files.basename(path), target.types) { skip }
             if app_picked(path) == {
                 .Ok(file) -> { dropped.push(file) }
                 .Err(err) -> {
@@ -5840,7 +5840,7 @@ priv app_window_drop: fn(id: Int, items: [UIDropItem]) -[FS.Read]> Never! {
 // Gives `dropped` to a body's `on_drop`, as a button's handler runs; the
 // notice it fails with joins the app's notices.
 priv app_drop_once: fn(run: fn([PickedFile]) Notice!, dropped: [PickedFile]) Never! {
-    if run(dropped) == .Err(notice) -> __keep_notice(notice)
+    if run(dropped) == .Err(notice) { __keep_notice(notice) }
 }
 
 // `body` with the context menu `items`, which opens where the person
@@ -5911,7 +5911,7 @@ priv app_no_context_menu: fn(body: UINode) -> UINode Never! {
 priv app_context_web: fn(body: UINode, items: [MenuItem]) -> UINode Never! {
     ^entries: [UINode]{}
     loop item in items {
-        if item.kind == .Separator -> entries.push(ui.node("", 0.0, 0.0)) else if item.kind == .Item && item.enabled {
+        if item.kind == .Separator { entries.push(ui.node("", 0.0, 0.0)) } else if item.kind == .Item && item.enabled {
             run: item.run.copy()
             entries.push(ui.button(item.label, fn() { app_context_web_run(run) }))
         } else { entries.push(ui.text(item.label)) }
@@ -5935,18 +5935,18 @@ priv app_context_menus_clear: fn() Never! {
 // when it has no such menu.
 priv app_context_items: fn(id: Int) -> [MenuItem] Never! {
     held: APP_CONTEXT_MENUS.guard_read()
-    if id < 1 || id > held.value.len() -> return [MenuItem]{}
+    if id < 1 || id > held.value.len() { return [MenuItem]{} }
     held.value[id - 1].items.copy()
 }
 
 // A menu of `items`, opened at the pointer of `frame`, moved left and up
 // as far as it must be to fit in the window; None when it has no items.
 priv app_context_open: fn(frame: ui.Frame, items: [MenuItem]) -> AppOpenMenu? Never! {
-    if items.len() == 0 -> return None
+    if items.len() == 0 { return None }
     ^widest: 0
     loop item in items {
         length: item.label.chars().len()
-        if length > widest -> widest = length
+        if length > widest { widest = length }
     }
     width: frame.__pixels(widest * APP_MENU_CHAR + 2 * APP_MENU_PAD)
     row: frame.__pixels(APP_MENU_ROW)
@@ -5958,8 +5958,8 @@ priv app_context_open: fn(frame: ui.Frame, items: [MenuItem]) -> AppOpenMenu? Ne
 // Where a span `size` long that starts at `at` starts so it ends in
 // `room`, as near `at` as it can.
 priv app_menu_fit: fn(at: Int, size: Int, room: Int) -> Int Never! {
-    if at + size <= room -> return at
-    if size >= room -> return 0
+    if at + size <= room { return at }
+    if size >= room { return 0 }
     room - size
 }
 
@@ -5969,11 +5969,11 @@ priv app_context_chosen: fn(frame: ui.Frame, open: AppOpenMenu?) -> MenuItem? Ne
     menu: open ?? return None
     x: frame.get_mouse_x()
     y: frame.get_mouse_y()
-    if x < menu.x || x >= menu.x + menu.width || y < menu.y || menu.row < 1 -> return None
+    if x < menu.x || x >= menu.x + menu.width || y < menu.y || menu.row < 1 { return None }
     index: (y - menu.y) /% menu.row
-    if index >= menu.items.len() -> return None
+    if index >= menu.items.len() { return None }
     item: menu.items[index]
-    if !item.enabled || item.kind == .Separator || item.kind == .Notice -> return None
+    if !item.enabled || item.kind == .Separator || item.kind == .Notice { return None }
     Val(item.copy())
 }
 
@@ -5984,7 +5984,7 @@ priv app_context_draw: fn(frame: ui.Frame, menu: AppOpenMenu) Never! {
     ^labels: [String]{}
     ^enabled: [Bool]{}
     loop item in menu.items {
-        labels.push(if item.kind == .Separator -> "" else -> item.label.copy())
+        labels.push(if item.kind == .Separator { "" } else { item.label.copy() })
         enabled.push(item.enabled && item.kind != .Separator && item.kind != .Notice)
     }
     frame.__draw_menu(menu.x, menu.y, menu.width, menu.row, labels, enabled)
@@ -6129,7 +6129,7 @@ priv APP_WEB_KINDS: Shared{[Type]{}}
 priv app_web_kind: fn(kind: Type) -> Int Never! {
     held: APP_WEB_KINDS.guard_edit()
     loop index in 0..<held.value.len() {
-        if held.value[index] == kind -> return index
+        if held.value[index] == kind { return index }
     }
     held.value.push(kind.copy())
     held.value.len() - 1
@@ -6164,7 +6164,7 @@ priv app_web_pick: fn(moved: AppDrag) Never! {
 // the drop is refused (`app_refuse`).
 priv app_web_take: fn(target: AppZone) Never! {
     picked: app_web_taken()
-    if picked == .Val(moved) -> app_move(moved, target) else -> app_refuse(target)
+    if picked == .Val(moved) { app_move(moved, target) } else { app_refuse(target) }
 }
 
 // What the move picked up, which no longer is; None for nothing. Its guard
@@ -6188,14 +6188,14 @@ priv app_drags_clear: fn() Never! {
 // The dragged body whose id is `id`, if the shown tree has it.
 priv app_drag: fn(id: Int) -> AppDrag? Never! {
     held: APP_DRAGS.guard_read()
-    if id < 1 || id > held.value.len() -> return None
+    if id < 1 || id > held.value.len() { return None }
     Val(held.value[id - 1].copy())
 }
 
 // The drop zone whose id is `id`, if the shown tree has it.
 priv app_zone: fn(id: Int) -> AppZone? Never! {
     held: APP_ZONES.guard_read()
-    if id < 1 || id > held.value.len() -> return None
+    if id < 1 || id > held.value.len() { return None }
     Val(held.value[id - 1].copy())
 }
 
@@ -6228,7 +6228,7 @@ priv app_move: fn(moved: AppDrag, target: AppZone) Never! {
 // Gives `value` to a drop zone's `on_drop`, as a button's handler runs;
 // the notice it fails with joins the app's notices.
 priv app_zone_once: fn(run: fn(Dyn) Notice!, value: Dyn) Never! {
-    if run(value) == .Err(notice) -> __keep_notice(notice)
+    if run(value) == .Err(notice) { __keep_notice(notice) }
 }
 
 // A drop from another program on the drop zone `zone` (0 for none)
@@ -6253,7 +6253,7 @@ priv app_drag_items: fn(drag: Int) -> [MenuItem] Never! {
     loop index in 0..<app_zones() {
         zone: index + 1
         target: app_zone(zone) ?? skip
-        if target.kind != moved.kind -> skip
+        if target.kind != moved.kind { skip }
         items.push(
             item("Move {moved.label} to {target.label}", fn() Notice! {
                 app_drag_drop(drag, zone)
@@ -6278,7 +6278,7 @@ priv app_press_moved: fn(frame: ui.Frame, press: AppPress) -> Bool Never! {
 // it on the one shown, and Escape puts it back; None once it is down.
 priv app_picked_key: fn(picked: AppPicked, key: Key) -> AppPicked? Never! {
     count: app_zones()
-    if count == 0 -> return None
+    if count == 0 { return None }
     if key == {
         .Right | .Down -> Val(AppPicked{drag: picked.drag, zone: picked.zone % count + 1})
         .Left | .Up -> Val(AppPicked{drag: picked.drag, zone: (picked.zone + count - 2) % count + 1})
@@ -6320,8 +6320,8 @@ priv app_notice_draw: fn(frame: ui.Frame) Never! {
 // newest notice in; if it is, the notice is dismissed (`__dismiss`).
 priv app_notice_dismissed: fn(frame: ui.Frame) -> Bool Never! {
     listed: notices()
-    if listed.len() == 0 -> return false
-    if frame.get_mouse_y() < frame.height - frame.__pixels(APP_NOTICE_BAR) -> return false
+    if listed.len() == 0 { return false }
+    if frame.get_mouse_y() < frame.height - frame.__pixels(APP_NOTICE_BAR) { return false }
     __dismiss(listed.len() - 1)
     true
 }
@@ -6337,7 +6337,7 @@ priv app_resumed_draw: fn(frame: ui.Frame, notice: Notice) Never! {
 // that shows `back`, the notice a resume failed with; if it is, the notice
 // is dismissed.
 priv app_resumed_dismissed: fn(frame: ui.Frame, back: ^Notice?) -> Bool Never! {
-    if back == None || frame.get_mouse_y() >= frame.__pixels(APP_NOTICE_BAR) -> return false
+    if back == None || frame.get_mouse_y() >= frame.__pixels(APP_NOTICE_BAR) { return false }
     back = None
     true
 }
@@ -6349,7 +6349,7 @@ priv app_file_kind: fn(name: String, types: [FileType]) -> Bool Never! {
     lower: name.lower()
     loop kind in types {
         loop glob in app_file_filter(kind).globs {
-            if lower.ends_with(glob.removeprefix("*")) -> return true
+            if lower.ends_with(glob.removeprefix("*")) { return true }
         }
     }
     false
@@ -6381,7 +6381,7 @@ priv SAVE_UNBUILT: "this system's save dialog is not built yet"
 priv app_save_linux: fn(suggested: String, bytes: [U8], types: [FileType]) -[Env, FS.Write, Net, Time]> Bool Never! {
     ^bus: dbus.session(ASK_BUS_WAIT_NS) !! return app_unsaved(suggested, "{err}")
     ^filters: [dbus.FileFilter]{}
-    loop kind in types -> filters.push(app_file_filter(kind))
+    loop kind in types { filters.push(app_file_filter(kind)) }
     uri: if dbus.portal_save_file(^bus, "Save File", suggested, filters, ASK_WAIT_NS) == {
         .Err(err) -> {
             return app_unsaved(suggested, "{err}")
@@ -6400,20 +6400,20 @@ priv app_save_linux: fn(suggested: String, bytes: [U8], types: [FileType]) -[Env
 // download. With no page to download in (node runs the build), it keeps
 // the notice.
 priv app_save_web: fn(suggested: String, bytes: [U8], types: [FileType]) -> Bool Never! {
-    if ui_rt.save_file(suggested, app_save_media(suggested, types), bytes) -> return true
+    if ui_rt.save_file(suggested, app_save_media(suggested, types), bytes) { return true }
     app_unsaved(suggested, "there is no page to download it in")
 }
 
 // The media type of the file `suggested`: that of the first kind in `types`
 // whose pattern its name matches, else the first kind's first one.
 priv app_save_media: fn(suggested: String, types: [FileType]) -> String Never! {
-    if types.len() == 0 -> return "application/octet-stream"
+    if types.len() == 0 { return "application/octet-stream" }
     name: suggested.lower()
     loop kind in types {
         filter: app_file_filter(kind)
         loop (at, glob) in filter.globs {
             if name.ends_with(glob.removeprefix("*")) {
-                return if at < filter.media.len() -> filter.media[at].copy() else -> filter.media[filter.media.len() - 1].copy()
+                return if at < filter.media.len() { filter.media[at].copy() } else { filter.media[filter.media.len() - 1].copy() }
             }
         }
     }
@@ -6456,13 +6456,13 @@ priv PHOTOS: Shared{0}
 // no page to ask in, it is `None`.
 take_photo: fn() -[Env, Exec, FS, Net, Time]> PickedFile? {
     if app_asked(Permission.Camera) == .Val(known) {
-        if known != .Granted -> return None
+        if known != .Granted { return None }
     }
     #if #build.target.os == {
         .Linux -> {
             said: app_linux_camera()
             app_settle(Permission.Camera, app_grant(said))
-            if said != .Allowed -> return None
+            if said != .Allowed { return None }
             return app_photo()
         }
         .MacOS -> { return None }
@@ -6470,7 +6470,7 @@ take_photo: fn() -[Env, Exec, FS, Net, Time]> PickedFile? {
         .Web -> {
             fields: app_page_answer(WEB_DEVICE_PHOTO, "")
             app_settle(Permission.Camera, app_grant_web(app_page_first(fields)))
-            if fields.len() < 3 -> return None
+            if fields.len() < 3 { return None }
             number: Int.parse(fields[1]) ?? return None
             size: Int.parse(fields[2]) ?? return None
             return Val(PickedFile{name: app_photo_name(), bytes: size, media: Val(Media.Image), source: .Page(number)})
@@ -6490,7 +6490,7 @@ take_photo: fn() -[Env, Exec, FS, Net, Time]> PickedFile? {
 // targets, and with no page to ask in, it is `None`.
 location: fn() -[Env, Net, Time]> Place? {
     if app_asked(Permission.Location) == .Val(known) {
-        if known != .Granted -> return None
+        if known != .Granted { return None }
     }
     #if #build.target.os == {
         .Linux -> {
@@ -6542,9 +6542,9 @@ location_updates: fn() -[Env, Net, Time]> Stream<Place> {
                 ^bus: app_location_bus() ?? break
                 session: dbus.open_location(^bus, true, ASK_WAIT_NS) !! dbus.PortalSession{answer: .Absent, path: ""}
                 app_settle(Permission.Location, app_grant(session.answer))
-                if session.path == "" -> break
+                if session.path == "" { break }
                 defer dbus.close_location(^bus, session.path)
-                if session.answer != .Allowed -> break
+                if session.answer != .Allowed { break }
                 loop {
                     found: if dbus.next_place(^bus, session.path, UPDATE_WAIT_NS) == {
                         .Err(_) -> {
@@ -6560,10 +6560,10 @@ location_updates: fn() -[Env, Net, Time]> Stream<Place> {
             .MacOS -> {}
             .Windows -> {}
             .Web -> {
-                if app_location_refused() -> break
+                if app_location_refused() { break }
                 started: app_page_answer(WEB_DEVICE_WATCH, "place")
                 app_settle(Permission.Location, app_grant_web(app_page_first(started)))
-                if started.len() < 2 -> break
+                if started.len() < 2 { break }
                 defer app_page_unwatch(started[1])
                 loop {
                     reading: app_page_reading(started[1]) ?? break
@@ -6613,7 +6613,7 @@ orientation_updates: fn() -[Env, Net, Time]> Stream<Orientation> {
             .Windows -> {}
             .Web -> {
                 started: app_page_answer(WEB_DEVICE_WATCH, "orientation")
-                if started.len() < 2 -> break
+                if started.len() < 2 { break }
                 defer app_page_unwatch(started[1])
                 loop {
                     reading: app_page_reading(started[1]) ?? break
@@ -6665,7 +6665,7 @@ heading_updates: fn() -[Env, Net, Time]> Stream<Float> {
             .Windows -> {}
             .Web -> {
                 started: app_page_answer(WEB_DEVICE_WATCH, "heading")
-                if started.len() < 2 -> break
+                if started.len() < 2 { break }
                 defer app_page_unwatch(started[1])
                 loop {
                     reading: app_page_reading(started[1]) ?? break
@@ -6682,7 +6682,7 @@ heading_updates: fn() -[Env, Net, Time]> Stream<Float> {
 
 // Keeps `grant` as this process's answer for `permission` unless it has one.
 priv app_settle: fn(permission: Permission, grant: Grant) Never! {
-    if app_asked(permission) == None -> app_remember(permission, grant)
+    if app_asked(permission) == None { app_remember(permission, grant) }
 }
 
 // The camera portal's answer; no session bus or portal is `.Absent`.
@@ -6704,7 +6704,7 @@ priv app_linux_place: fn() -[Env, Net, Time]> dbus.PortalFix Never! {
 // `.Granted`, and on targets other than Linux. With no session bus it is
 // `None` and the location counts as restricted, as `location` has it.
 priv app_location_bus: fn() -[Env, Net, Time]> dbus.DbusConnection? Never! {
-    if app_location_refused() -> return None
+    if app_location_refused() { return None }
     #if #build.target.os == {
         .Linux -> {
             bus: dbus.session(ASK_BUS_WAIT_NS) !! return app_no_location_bus()
@@ -6720,7 +6720,7 @@ priv app_location_bus: fn() -[Env, Net, Time]> dbus.DbusConnection? Never! {
 
 // Whether this process's location ask had an answer other than `.Granted`.
 priv app_location_refused: fn() -> Bool Never! {
-    if app_asked(Permission.Location) == .Val(known) -> return known != .Granted
+    if app_asked(Permission.Location) == .Val(known) { return known != .Granted }
     false
 }
 
@@ -6749,7 +6749,7 @@ priv app_sensor_bus: fn() -[Env, Net, Time]> dbus.DbusConnection? Never! {
 // `None` for "undefined", when it cannot tell.
 priv app_orientation: fn(reading: dbus.DbusValue?) -> Orientation? Never! {
     if reading == .Val(value) {
-        if value == .Text(name) -> return app_orientation_named(name)
+        if value == .Text(name) { return app_orientation_named(name) }
     }
     None
 }
@@ -6757,10 +6757,10 @@ priv app_orientation: fn(reading: dbus.DbusValue?) -> Orientation? Never! {
 // How the device is held, by the sensor proxy's name for it, which a page
 // gives too; `None` for "undefined" and any other name.
 priv app_orientation_named: fn(name: String) -> Orientation? Never! {
-    if name == "normal" -> return Val(Orientation.Upright)
-    if name == "bottom-up" -> return Val(Orientation.UpsideDown)
-    if name == "left-up" -> return Val(Orientation.LeftUp)
-    if name == "right-up" -> return Val(Orientation.RightUp)
+    if name == "normal" { return Val(Orientation.Upright) }
+    if name == "bottom-up" { return Val(Orientation.UpsideDown) }
+    if name == "left-up" { return Val(Orientation.LeftUp) }
+    if name == "right-up" { return Val(Orientation.RightUp) }
     None
 }
 
@@ -6799,7 +6799,7 @@ priv app_notify_show: fn(title: String, body: String, open_route: String) -[Env,
             .Ok(got) -> got
         }
         clicked: ended ?? skip
-        if clicked -> _: App{title: app_graph_title()}.open_link(open_route)
+        if clicked { _: App{title: app_graph_title()}.open_link(open_route) }
         return
     }
 }
@@ -6848,7 +6848,7 @@ priv app_tray_run: fn(title: String, icon: String, menu: Shared<AppTrayMenu>) -[
             .Err(notice) -> notice.text.copy()
         }
         shown = loaded.copy()
-        if failed == .Val(text) -> shown.insert(0, app_menu_entry(text, .Notice, ""))
+        if failed == .Val(text) { shown.insert(0, app_menu_entry(text, .Notice, "")) }
         dbus.menu_show(^bus, ^tray.menu, app_menu_entries(shown, false)) !! return app_tray_lost("{err}")
         asked: if dbus.next_call(^bus, TRAY_TICK_NS) == {
             .Err(err) -> {
@@ -6873,7 +6873,7 @@ priv app_tray_run: fn(title: String, icon: String, menu: Shared<AppTrayMenu>) -[
 priv app_menu_entries: fn(items: [MenuItem], keys: Bool) -> [dbus.MenuEntry] Never! {
     ^entries: [dbus.MenuEntry]{}
     loop item in items {
-        shortcut: if keys -> app_menu_key_names(item.key) else -> [String]{}
+        shortcut: if keys { app_menu_key_names(item.key) } else { [String]{} }
         entries.push(dbus.MenuEntry{label: item.label.copy(), enabled: item.enabled && item.kind != .Notice, separator: item.kind == .Separator, shortcut: shortcut, children: [dbus.MenuEntry]{}})
     }
     entries
@@ -6882,7 +6882,7 @@ priv app_menu_entries: fn(items: [MenuItem], keys: Bool) -> [dbus.MenuEntry] Nev
 // Runs the item the person chose: Quit ends the app, and an item's failed
 // run puts its notice in the app's notice list.
 priv app_menu_choose: fn(item: MenuItem) -[Exec.Exit]> Never! {
-    if item.kind == .Quit -> process.exit(0)
+    if item.kind == .Quit { process.exit(0) }
     held: item.run.guard_read()
     app_background_once(held.value.run)
 }
@@ -6933,7 +6933,7 @@ priv app_window_run: fn(title: String, size: AppWindow) -[Env, Exec.Exit, FS.Rea
     app_window_watch(window.__waker())
     app_window_keep(window)
     bar: app_graph_menu_bar()
-    if bar == .Val(menus) -> app_menu_bar_start(window, menus)
+    if bar == .Val(menus) { app_menu_bar_start(window, menus) }
     ^tree: ui.box([UINode]{})
     ^focused: -1
     ^drawn: false
@@ -6946,12 +6946,12 @@ priv app_window_run: fn(title: String, size: AppWindow) -[Env, Exec.Exit, FS.Rea
     loop frame in window.frames() {
         ^stale: !drawn
         loop event in frame.events() {
-            if event == .Resize(_, _) -> stale = true
+            if event == .Resize(_, _) { stale = true }
             if event == .Focus(on) {
-                app_moment(if on -> AppMoment.Foreground else -> AppMoment.Background)
+                app_moment(if on { AppMoment.Foreground } else { AppMoment.Background })
             }
-            if event == .Visible(visible) -> app_moment(AppMoment.Shown(app_visibility(visible)))
-            if event == .Drop(x, y, items) -> app_window_dropped(tree, frame, x, y, items)
+            if event == .Visible(visible) { app_moment(AppMoment.Shown(app_visibility(visible))) }
+            if event == .Drop(x, y, items) { app_window_dropped(tree, frame, x, y, items) }
             if event == .PointerDown(.Right) {
                 open = app_context_open(frame, app_context_items(tree.__menu_at(frame, frame.get_mouse_x(), frame.get_mouse_y())))
                 stale = true
@@ -6988,15 +6988,15 @@ priv app_window_run: fn(title: String, size: AppWindow) -[Env, Exec.Exit, FS.Rea
             }
             if event == .KeyDown(key) {
                 if app_menu_bar_keyed(frame, key) == .Val(chosen) {
-                    if app_window_choose(window, frame, ^tree, ^focused, chosen) -> stale = true
+                    if app_window_choose(window, frame, ^tree, ^focused, chosen) { stale = true }
                     skip
                 }
             }
-            if tree.__input(frame, event, ^focused) -> stale = true
+            if tree.__input(frame, event, ^focused) { stale = true }
         }
         woken: app_window_take()
         loop chosen in woken.acts {
-            if app_window_choose(window, frame, ^tree, ^focused, chosen) -> stale = true
+            if app_window_choose(window, frame, ^tree, ^focused, chosen) { stale = true }
         }
         if woken.copied == .Val(text) {
             if app_window_put_copy(window, text) && woken.shared {
@@ -7004,7 +7004,7 @@ priv app_window_run: fn(title: String, size: AppWindow) -[Env, Exec.Exit, FS.Rea
             }
         }
         loop asked in woken.pastes { asked.send(app_window_clipboard(window)) !! skip }
-        if woken.noticed -> stale = true
+        if woken.noticed { stale = true }
         if woken.resumed == .Val(notice) {
             back = Val(notice.copy())
             stale = true
@@ -7023,15 +7023,15 @@ priv app_window_run: fn(title: String, size: AppWindow) -[Env, Exec.Exit, FS.Rea
             saved_seen = saved_ver
             stale = true
         }
-        if !stale -> skip
+        if !stale { skip }
         tree.__draw(frame)
-        if picked == .Val(held) -> app_picked_draw(frame, tree, held)
-        if open == .Val(menu) -> app_context_draw(frame, menu)
+        if picked == .Val(held) { app_picked_draw(frame, tree, held) }
+        if open == .Val(menu) { app_context_draw(frame, menu) }
         app_notice_draw(frame)
-        if back == .Val(notice) -> app_resumed_draw(frame, notice)
+        if back == .Val(notice) { app_resumed_draw(frame, notice) }
         drawn = true
     }
-    if window.failure() == .Val(failure) -> app_window_lost("{failure}")
+    if window.failure() == .Val(failure) { app_window_lost("{failure}") }
     app_moment(AppMoment.Closed)
     process.exit(0)
 }
@@ -7054,31 +7054,31 @@ priv app_window_drag: fn(frame: ui.Frame, tree: UINode, event: ui.UIEvent, focus
     }
     if event == {
         .PointerDown(button) -> {
-            if button != .Left -> return false
+            if button != .Left { return false }
             x: frame.get_mouse_x()
             y: frame.get_mouse_y()
             drag: tree.__drag_at(frame, x, y)
-            pressed = if drag == 0 -> None else -> Val(AppPress{drag: drag, x: x, y: y, at: rt.clock_mono_ns()})
+            pressed = if drag == 0 { None } else { Val(AppPress{drag: drag, x: x, y: y, at: rt.clock_mono_ns()}) }
             false
         }
         .PointerUp(button) -> {
-            if button != .Left -> return false
+            if button != .Left { return false }
             press: pressed ?? return false
             pressed = None
             if app_press_moved(frame, press) {
                 zone: tree.__zone_at(frame, frame.get_mouse_x(), frame.get_mouse_y())
-                if zone == 0 -> return false
+                if zone == 0 { return false }
                 app_drag_drop(press.drag, zone)
                 return true
             }
-            if rt.clock_mono_ns() - press.at < APP_LONG_PRESS_NS -> return false
+            if rt.clock_mono_ns() - press.at < APP_LONG_PRESS_NS { return false }
             open = app_context_open(frame, app_drag_items(press.drag))
             true
         }
         .KeyDown(key) -> {
-            if key != .Char(' ') -> return false
+            if key != .Char(' ') { return false }
             drag: tree.__focused_drag(focused)
-            if drag == 0 || app_zones() == 0 -> return false
+            if drag == 0 || app_zones() == 0 { return false }
             picked = Val(AppPicked{drag: drag, zone: 1})
             true
         }
@@ -7115,7 +7115,7 @@ priv app_window_choose: fn(window: ui.Window, frame: ui.Frame, tree: ^UINode, fo
             false
         }
         .Paste -> {
-            if tree.__focused_text(focused) == None -> return false
+            if tree.__focused_text(focused) == None { return false }
             text: window.clipboard_text() !! return false
             tree.__input(frame, ui.UIEvent.Text(text), ^focused)
         }
@@ -7208,7 +7208,7 @@ priv app_menu_bar_shown: fn(menus: [Menu], failed: String?) -> {entries: [dbus.M
     loop menu in menus {
         entries.push(dbus.MenuEntry{label: menu.title.copy(), enabled: true, separator: false, shortcut: [String]{}, children: app_menu_entries(menu.items, true)})
         items.push(app_menu_entry(menu.title, .Notice, ""))
-        loop item in menu.items -> items.push(item.copy())
+        loop item in menu.items { items.push(item.copy()) }
     }
     {entries: entries, items: items}
 }
@@ -7222,9 +7222,9 @@ priv app_menu_bar_keyed: fn(frame: ui.Frame, key: Key) -> MenuItem? Never! {
     menus: app_menu_bar_make(held.value.menus) !! return None
     loop menu in menus {
         loop item in menu.items {
-            if !item.enabled || item.kind == .Separator || item.kind == .Notice -> skip
+            if !item.enabled || item.kind == .Separator || item.kind == .Notice { skip }
             shortcut: app_menu_shortcut(item.key) ?? skip
-            if frame.__pressed(shortcut, key) -> return Val(item.copy())
+            if frame.__pressed(shortcut, key) { return Val(item.copy()) }
         }
     }
     None
@@ -7260,9 +7260,9 @@ priv app_window_tree: fn(now: AppCurrent?) -[FS.Read, Net]> UINode Never! {
 // A stable key for the screen and route fields currently shown, so `ui.saved`
 // state stays bound to the screen (for example, each task's comment box).
 priv app_saved_scope_key: fn(current: AppCurrent) -> String Never! {
-    if current.fields.len() == 0 -> return current.state.copy()
+    if current.fields.len() == 0 { return current.state.copy() }
     ^names: [String]{}
-    loop name in current.fields.keys() -> names.push(name.copy())
+    loop name in current.fields.keys() { names.push(name.copy()) }
     names.sort()
     ^parts: [String]{}
     loop name in names {
@@ -7381,7 +7381,7 @@ priv app_window_noticed: fn() Never! {
 // to show it.
 priv app_window_resumed: fn(notice: Notice) -> Bool Never! {
     ^held: APP_WINDOW_WAKE.guard_edit()
-    if held.value.wakes.len() == 0 -> return false
+    if held.value.wakes.len() == 0 { return false }
     held.value.resumed = Val(notice.copy())
     app_window_rouse(^held.value)
     true
@@ -7409,7 +7409,7 @@ priv app_window_share: fn(url: String) Never! {
 // one.
 priv app_window_copied: fn(text: String, shared: Bool) -> Bool Never! {
     ^held: APP_WINDOW_WAKE.guard_edit()
-    if held.value.wakes.len() == 0 -> return false
+    if held.value.wakes.len() == 0 { return false }
     held.value.copied = Val(text.copy())
     held.value.shared = shared
     app_window_rouse(^held.value)
@@ -7432,7 +7432,7 @@ priv app_window_put_copy: fn(window: ui.Window, text: String) -[Net, Time]> Bool
 // gives None.
 priv app_window_paste: fn() -[Env, Net, Time]> String? Never! {
     shown: app_window_shown()
-    if shown.window == .Val(window) && shown.mine -> return app_window_clipboard(window)
+    if shown.window == .Val(window) && shown.mine { return app_window_clipboard(window) }
     answer: app_window_ask_paste() ?? {
         __keep_notice(Notice{text: "Couldn't paste: the app has no window open"})
         return None
@@ -7444,7 +7444,7 @@ priv app_window_paste: fn() -[Env, Net, Time]> String? Never! {
 priv app_window_shown: fn() -> {window: ui.Window?, mine: Bool} Never! {
     held: APP_WINDOW_WAKE.guard_read()
     current: tasks.current_task()
-    mine: if held.value.task == .Val(task) -> task == current else -> false
+    mine: if held.value.task == .Val(task) { task == current } else { false }
     {window: held.value.window.copy(), mine: mine}
 }
 
@@ -7452,7 +7452,7 @@ priv app_window_shown: fn() -> {window: ui.Window?, mine: Bool} Never! {
 // without a window.
 priv app_window_ask_paste: fn() -> Receiver<String?>? Never! {
     ^held: APP_WINDOW_WAKE.guard_edit()
-    if held.value.wakes.len() == 0 -> return None
+    if held.value.wakes.len() == 0 { return None }
     pair: channel<String?>()
     held.value.pastes.push(pair.sender)
     app_window_rouse(^held.value)
@@ -7466,7 +7466,7 @@ priv app_window_clipboard: fn(window: ui.Window) -[Env, Net, Time]> String? Neve
         __keep_notice(Notice{text: "Couldn't paste from the clipboard.", detail_text: "Couldn't paste: {err}"})
         return None
     }
-    if text == "" -> return None
+    if text == "" { return None }
     Val(text)
 }
 
@@ -7520,7 +7520,7 @@ priv app_window_send: fn(wake: Sender<Int>) Err! { wake.send(1)! }
 priv app_graph_shows: fn(ids: [Int]) -> Bool Never! {
     held: APP_GRAPH.guard_read()
     loop id in ids {
-        if held.value.route_data.contains(id) -> return true
+        if held.value.route_data.contains(id) { return true }
     }
     false
 }
@@ -7545,7 +7545,7 @@ priv app_graph_shows: fn(ids: [Int]) -> Bool Never! {
 // its reason, sequence, phase after and whether it resumes the app.
 priv app_lifecycle_test_hear: fn(moment: AppMoment) -> [String] Never! {
     ^heard: [String]{}
-    if !app_observe(moment) -> return heard
+    if !app_observe(moment) { return heard }
     loop {
         event: app_lifecycle_next(true) ?? return heard
         heard.push("{event.reason} {event.sequence} {event.after.visibility} {event.after.execution} resumes={app_lifecycle_resuming()}")
@@ -7626,7 +7626,7 @@ priv app_lifecycle_test_hear: fn(moment: AppMoment) -> [String] Never! {
     assert_eq(shown[shown.len() - 1].text, "Couldn't drop that on Notes: it takes only what you move there in this app")
     // A long press lists only the zones that take the value.
     ^labels: [String]{}
-    loop entry in app_drag_items(1) -> labels.push(entry.label.copy())
+    loop entry in app_drag_items(1) { labels.push(entry.label.copy()) }
     assert_eq(labels.join("|"), "Move Ship it to Doing")
     app_menu_choose(app_drag_items(2)[0])
     shown = notices()
@@ -7639,8 +7639,8 @@ priv app_lifecycle_test_hear: fn(moment: AppMoment) -> [String] Never! {
     assert_eq(wrapped.zone, 1)
     left: app_picked_key(picked, .Left) ?? AppPicked{drag: 0, zone: 0}
     assert_eq(left.zone, 2)
-    if app_picked_key(picked, .Escape) == .Val(_) -> assert(false)
-    if app_picked_key(picked, .Enter) == .Val(_) -> assert(false)
+    if app_picked_key(picked, .Escape) == .Val(_) { assert(false) }
+    if app_picked_key(picked, .Enter) == .Val(_) { assert(false) }
     shown = notices()
     assert_eq(shown[shown.len() - 1].text, "Doing took 7")
     app_drags_clear()
@@ -7674,10 +7674,10 @@ priv app_lifecycle_test_hear: fn(moment: AppMoment) -> [String] Never! {
     assert(!shown.entries[0].children[1].enabled)
     assert(shown.entries[0].children[2].separator)
     ^labels: [String]{}
-    loop entry in dbus.menu_entries(shown.entries) -> labels.push(entry.label.copy())
+    loop entry in dbus.menu_entries(shown.entries) { labels.push(entry.label.copy()) }
     assert_eq(labels.join("|"), "File|New Task|Export||Quit|Edit|Cut|Copy|Paste|Window|Minimize|Close")
     ^kinds: [String]{}
-    loop chosen in shown.items -> kinds.push(chosen.label.copy())
+    loop chosen in shown.items { kinds.push(chosen.label.copy()) }
     assert_eq(kinds.join("|"), labels.join("|"))
     assert_eq(shown.items[10].kind, MenuItemKind.Minimize)
     failed: app_menu_bar_shown([Menu]{edit_menu()}, Val("The board is offline"))
@@ -7721,7 +7721,7 @@ priv app_lifecycle_test_hear: fn(moment: AppMoment) -> [String] Never! {
         [FileType]{.CSV},
         fn(dropped: [PickedFile]) Notice! {
             ^names: [String]{}
-            loop file in dropped -> names.push("{file.name} {file.bytes}")
+            loop file in dropped { names.push("{file.name} {file.bytes}") }
             Err(Notice{text: names.join(", ")})
         },
     )
@@ -7768,7 +7768,7 @@ priv app_lifecycle_test_hear: fn(moment: AppMoment) -> [String] Never! {
     )
     ^focused: -1
     loop frame in window.frames() {
-        loop event in frame.events() -> _: tree.__input(frame, event, focused)
+        loop event in frame.events() { _: tree.__input(frame, event, focused) }
     }
     assert_eq(seen.rows, [String]{"click", "change abc", "drop text dropped", "drop uri https://example.test/"})
     assert(!ui_rt.web_attached())
@@ -7794,7 +7794,7 @@ priv AppHandlerRows: struct {
     assert_eq(kept.name, "Exports")
     kept.write("board.csv", "title\nFix the gate\n".bytes()) !! panic("write: {err}")
     ^refused: false
-    if kept.write("../board.csv", [U8]{}) == .Err(_) -> refused = true
+    if kept.write("../board.csv", [U8]{}) == .Err(_) { refused = true }
     assert(refused, "a name with a `/` would leave the folder")
     listed: kept.files() !! panic("files: {err}")
     assert_eq(listed.len(), 1)
@@ -7820,9 +7820,9 @@ priv app_photo: fn() -[Env, Exec, FS, Time]> PickedFile? Never! {
     path: "{folder}/{name}"
     argv: [String]{"gst-launch-1.0", "-q", "pipewiresrc", "num-buffers={PHOTO_FRAMES}", "!", "videoconvert", "!", "jpegenc", "!", "multifilesink", "location={path}"}
     ran: process.cmd(argv).timeout(30s).run() !! return None
-    if ran.code != 0 -> return None
+    if ran.code != 0 { return None }
     photo: files.read_bytes(path) !! return None
-    if photo.len() == 0 -> return None
+    if photo.len() == 0 { return None }
     Val(PickedFile{name: name, bytes: photo.len(), media: Val(Media.Image), source: .Path(path)})
 }
 
@@ -7836,7 +7836,7 @@ priv app_photo: fn() -[Env, Exec, FS, Time]> PickedFile? Never! {
 #Test("the place stream is empty once the person refused the location") {
     app_remember(Permission.Location, Grant.Denied)
     ^places: 0
-    loop _ in location_updates() -> places += 1
+    loop _ in location_updates() { places += 1 }
     assert_eq(places, 0)
 }
 
@@ -7853,7 +7853,7 @@ priv graph_post: fn(path: String, key: String, body: String) -[Time]> String Cal
     answer: endpoint.answer ?? return Err(.SignedOut)
     tree: live_json.parse(body) !! return Err(.Invalid([FieldError]{FieldError{path: "", reason: "the call's arguments are not JSON: {err}"}}))
     ^account: ""
-    if maybe_caller() == .Val(who) -> account = who.raw()
+    if maybe_caller() == .Val(who) { account = who.raw() }
     asked: CallRequest{account: account, key: key, at: time.now_utc().to_timestamp()}
     held: answer.guard_read()
     loop _ in 0..<transactions.attempts() {
@@ -7864,14 +7864,14 @@ priv graph_post: fn(path: String, key: String, body: String) -[Time]> String Cal
             failed = Val(CallError.Invalid(err))
             ""
         }
-        if failed == None -> transactions.answer(call, given)
+        if failed == None { transactions.answer(call, given) }
         if transactions.repeated(call) {
             kept: transactions.reply(call)
             _: transactions.end(call, false)
             return Ok(kept ?? return Err(.Unreachable("the reply kept for `{path}` is lost")))
         }
         if transactions.end(call, failed == None && !given.starts_with("{{\"err\":")) {
-            if failed == .Val(failure) -> return Err(failure)
+            if failed == .Val(failure) { return Err(failure) }
             return Ok(given)
         }
     }
@@ -8012,7 +8012,7 @@ priv presence_test_bind: fn(account: String) -> Live<String, AppError> {
                 return Err(AppError.Unsupported)
             }
             ^names: [String]{}
-            loop present in App.__presence("/tasks/7") -> names.push(present.raw())
+            loop present in App.__presence("/tasks/7") { names.push(present.raw()) }
             Ok(names.join(","))
         })
     })
@@ -8046,7 +8046,7 @@ priv presence_test_refuse: fn(account: String) {
     assert_eq(presence_test_read(ben), "refused")
     assert_eq(presence_test_read(ann), "ann")
     ^asked: [String]{}
-    loop present in App.__presence("/tasks/7") -> asked.push(present.raw())
+    loop present in App.__presence("/tasks/7") { asked.push(present.raw()) }
     assert_eq(asked.join(","), "ann")
 }
 
@@ -8055,7 +8055,7 @@ priv presence_left_test_bind: fn(account: String) -> Live<String, AppError> {
     as_caller(auth.AccountID.from_string(account), fn() {
         __live_bind<String, AppError>("app.test.presence_left", [String]{account.copy()}, fn() {
             ^names: [String]{}
-            loop present in App.__presence("/tasks/8") -> names.push(present.raw())
+            loop present in App.__presence("/tasks/8") { names.push(present.raw()) }
             Ok(names.join(","))
         })
     })
@@ -8071,7 +8071,7 @@ priv presence_left_test_bind: fn(account: String) -> Live<String, AppError> {
     // names no binding is passed over.
     live_left("chat\nlive:{ben.id}\nlive:none")
     ^asked: [String]{}
-    loop present in App.__presence("/tasks/8") -> asked.push(present.raw())
+    loop present in App.__presence("/tasks/8") { asked.push(present.raw()) }
     assert_eq(asked.join(","), "ann")
     assert_eq(presence_test_read(ann), "ann")
     // Ben's binding re-runs on its next read, as a reconnected client reads
@@ -8085,17 +8085,17 @@ priv presence_left_test_bind: fn(account: String) -> Live<String, AppError> {
 // a run.
 priv push_run_key: fn() -> String Never! {
     call: transactions.current() ?? return ""
-    if transactions.delivery(call) == .Val(delivery) -> return delivery.id.copy()
-    if transactions.tick(call) == .Val(tick) -> return "{tick.schedule}@{tick.due}"
+    if transactions.delivery(call) == .Val(delivery) { return delivery.id.copy() }
+    if transactions.tick(call) == .Val(tick) { return "{tick.schedule}@{tick.due}" }
     ""
 }
 
 // Counts a skipped (`skipped`) or failed push to a device of `service` of
 // `account`, and keeps why.
 priv push_note: fn(skipped: Bool, service: String, account: String, reason: String) Never! {
-    kind: if skipped -> "skipped" else -> "failed"
+    kind: if skipped { "skipped" } else { "failed" }
     ^held: PUSH_NOTES.guard_edit()
-    if held.value.last.len() == C_PUSH_NOTES_KEPT -> _: held.value.last.remove(0, .Slot)
+    if held.value.last.len() == C_PUSH_NOTES_KEPT { _: held.value.last.remove(0, .Slot) }
     held.value.last.push("{kind} {service} {account}: {reason}")
     if skipped {
         held.value.skipped += 1
@@ -8119,7 +8119,7 @@ priv push_store_name: fn(devices: Shared<PushDevices>) -> String Never! {
 
 priv push_device_listed: fn(found: [PushDevice], device: PushDevice) -> Bool Never! {
     loop known in found {
-        if known.service == device.service && known.token == device.token -> return true
+        if known.service == device.service && known.token == device.token { return true }
     }
     false
 }
@@ -8218,7 +8218,7 @@ Blobs: struct {
 // blob from any store made so far (`blob_url`).
 blobs: fn(name: String) -> Blobs Never! {
     ^held: BLOBS.guard_edit()
-    if !held.value.stores.contains(name) -> held.value.stores.push(name.copy())
+    if !held.value.stores.contains(name) { held.value.stores.push(name.copy()) }
     Blobs{name: name.copy()}
 }
 
@@ -8321,7 +8321,7 @@ priv uploads_open: fn() -[FS.Write]> builtin.FileDone Never! {
 // Appends `piece`, the next bytes of a body, to the staged file `name`, and
 // keeps the first BLOB_HEAD bytes, which tell what the file is.
 priv uploads_write: fn(name: String, piece: [U8]) -[FS.Write]> builtin.FileDone Never! {
-    if !blob_id_valid(name) -> return file_done(404)
+    if !blob_id_valid(name) { return file_done(404) }
     path: "{UPLOAD_STAGING}/{name}"
     ^writer: files.append(path) !! return file_done(500)
     writer.write_bytes(piece) !! return file_done(500)
@@ -8331,7 +8331,7 @@ priv uploads_write: fn(name: String, piece: [U8]) -[FS.Write]> builtin.FileDone 
         if held.value.staged[index].path == path {
             held.value.staged[index].bytes += piece.len()
             loop byte in piece {
-                if held.value.staged[index].head.len() >= BLOB_HEAD -> break
+                if held.value.staged[index].head.len() >= BLOB_HEAD { break }
                 held.value.staged[index].head.push(byte)
             }
             return file_done(200)
@@ -8342,7 +8342,7 @@ priv uploads_write: fn(name: String, piece: [U8]) -[FS.Write]> builtin.FileDone 
 
 // Removes the staged file `name`, whose request ended before its body did.
 priv uploads_abandon: fn(name: String) -[FS.Write]> builtin.FileDone Never! {
-    if !blob_id_valid(name) -> return file_done(404)
+    if !blob_id_valid(name) { return file_done(404) }
     path: "{UPLOAD_STAGING}/{name}"
     ^held: BLOBS.guard_edit()
     loop index in 0..<held.value.staged.len() {
@@ -8391,9 +8391,9 @@ priv uploads_finish: fn() -[FS.Write]> builtin.FileDone Never! {
     ended: uploads_take(tasks.current_task()) ?? return file_done(200)
     files.remove(ended.path).drop("a staged file that can't be removed waits for the next start")
     loop kept in ended.kept {
-        if !kept.committed -> files.remove(kept.path).drop("a blob no row holds is never served")
+        if !kept.committed { files.remove(kept.path).drop("a blob no row holds is never served") }
     }
-    file_done(if ended.refused -> 415 else -> 200)
+    file_done(if ended.refused { 415 } else { 200 })
 }
 
 // Removes the upload staged for the request the task `task` answers, and
@@ -8401,7 +8401,7 @@ priv uploads_finish: fn() -[FS.Write]> builtin.FileDone Never! {
 priv uploads_take: fn(task: TaskID) -> StagedUpload? Never! {
     ^held: BLOBS.guard_edit()
     loop index in 0..<held.value.staged.len() {
-        if held.value.staged[index].task == task -> return held.value.staged.remove(index, .Slot)
+        if held.value.staged[index].task == task { return held.value.staged.remove(index, .Slot) }
     }
     None
 }
@@ -8410,7 +8410,7 @@ priv uploads_take: fn(task: TaskID) -> StagedUpload? Never! {
 priv uploads_staged: fn(task: TaskID) -> StagedUpload? Never! {
     held: BLOBS.guard_read()
     loop staged in held.value.staged {
-        if staged.task == task -> return Val(staged.copy())
+        if staged.task == task { return Val(staged.copy()) }
     }
     None
 }
@@ -8419,7 +8419,7 @@ priv uploads_staged: fn(task: TaskID) -> StagedUpload? Never! {
 priv uploads_refused: fn(task: TaskID) Never! {
     ^held: BLOBS.guard_edit()
     loop index in 0..<held.value.staged.len() {
-        if held.value.staged[index].task == task -> held.value.staged[index].refused = true
+        if held.value.staged[index].task == task { held.value.staged[index].refused = true }
     }
 }
 
@@ -8481,46 +8481,46 @@ priv blob_id: fn() -> String Never! {
 // Whether `id` can be a blob id, so it never names a path outside a store.
 priv blob_id_valid: fn(id: String) -> Bool Never! {
     raw: id.bytes()
-    if raw.len() != 32 -> return false
+    if raw.len() != 32 { return false }
     loop byte in raw {
         n: Int{byte}
-        if !(n >= 48 && n <= 57) && !(n >= 97 && n <= 102) -> return false
+        if !(n >= 48 && n <= 57) && !(n >= 97 && n <= 102) { return false }
     }
     true
 }
 
 // The first bytes of `body` that tell what it is.
 priv blob_head: fn(body: [U8]) -> [U8] Never! {
-    body.slice(0, if body.len() < BLOB_HEAD -> body.len() else -> BLOB_HEAD)
+    body.slice(0, if body.len() < BLOB_HEAD { body.len() } else { BLOB_HEAD })
 }
 
 // The content type of a file of `bytes` bytes that starts with `head`, by
 // its first bytes alone; "" for none of the media a blob can be.
 priv blob_type: fn(head: [U8], bytes: Int) -> String Never! {
-    if blob_at(head, 0, [U8]{137, 80, 78, 71, 13, 10, 26, 10}) -> return "image/png"
-    if blob_at(head, 0, [U8]{255, 216, 255}) -> return "image/jpeg"
+    if blob_at(head, 0, [U8]{137, 80, 78, 71, 13, 10, 26, 10}) { return "image/png" }
+    if blob_at(head, 0, [U8]{255, 216, 255}) { return "image/jpeg" }
     if blob_at(head, 0, "GIF87a".bytes()) || blob_at(head, 0, "GIF89a".bytes()) {
         return "image/gif"
     }
-    if blob_at(head, 0, "RIFF".bytes()) && blob_at(head, 8, "WEBP".bytes()) -> return "image/webp"
-    if blob_at(head, 0, "%PDF-".bytes()) -> return "application/pdf"
-    if bytes > 0 && blob_text(head, bytes > head.len()) -> return "text/plain; charset=utf-8"
+    if blob_at(head, 0, "RIFF".bytes()) && blob_at(head, 8, "WEBP".bytes()) { return "image/webp" }
+    if blob_at(head, 0, "%PDF-".bytes()) { return "application/pdf" }
+    if bytes > 0 && blob_text(head, bytes > head.len()) { return "text/plain; charset=utf-8" }
     ""
 }
 
 // The media of the content type `kind` (`blob_type`).
 priv blob_media: fn(kind: String) -> Media? Never! {
-    if kind.starts_with("image/") -> return Val(Media.Image)
-    if kind == "application/pdf" -> return Val(Media.PDF)
-    if kind.starts_with("text/") -> return Val(Media.Text)
+    if kind.starts_with("image/") { return Val(Media.Image) }
+    if kind == "application/pdf" { return Val(Media.PDF) }
+    if kind.starts_with("text/") { return Val(Media.Text) }
     None
 }
 
 // Whether `head` holds `sign` from byte `at` on.
 priv blob_at: fn(head: [U8], at: Int, sign: [U8]) -> Bool Never! {
-    if head.len() < at + sign.len() -> return false
+    if head.len() < at + sign.len() { return false }
     loop index in 0..<sign.len() {
-        if head[at + index] != sign[index] -> return false
+        if head[at + index] != sign[index] { return false }
     }
     true
 }
@@ -8534,17 +8534,17 @@ priv blob_text: fn(head: [U8], cut: Bool) -> Bool Never! {
     ^end: head.len()
     if cut {
         ^back: 0
-        loop back < 3 && back < end && (blob_byte(head, end - 1 - back) & 192) == 128 -> back += 1
-        if back < end && blob_byte(head, end - 1 - back) >= 192 -> end = end - 1 - back
+        loop back < 3 && back < end && (blob_byte(head, end - 1 - back) & 192) == 128 { back += 1 }
+        if back < end && blob_byte(head, end - 1 - back) >= 192 { end = end - 1 - back }
     }
-    if String.from_bytes(head.slice(0, end)) == .Err(_) -> return false
+    if String.from_bytes(head.slice(0, end)) == .Err(_) { return false }
     loop index in 0..<end {
         n: blob_byte(head, index)
-        if n == 127 || (n < 32 && n != 9 && n != 10 && n != 12 && n != 13) -> return false
+        if n == 127 || (n < 32 && n != 9 && n != 10 && n != 12 && n != 13) { return false }
     }
     loop index in 0..<end {
         n: blob_byte(head, index)
-        if n == 32 || n == 9 || n == 10 || n == 12 || n == 13 -> skip
+        if n == 32 || n == 9 || n == 10 || n == 12 || n == 13 { skip }
         return n != 60
     }
     true
@@ -8557,11 +8557,11 @@ priv blob_byte: fn(head: [U8], at: Int) -> Int Never! { Int{head[at]} }
 // admits the caller (`blobs_admitted`); else 404, the same for a blob that
 // isn't there as for one the caller may not read.
 priv blobs_serve: fn(id: String) -[FS.Read, DB.Read]> builtin.FileDone Never! {
-    if !blob_id_valid(id) || !blobs_admitted(id) -> return file_done(404)
+    if !blob_id_valid(id) || !blobs_admitted(id) { return file_done(404) }
     loop store in blob_stores() {
         body: files.read_bytes("{store}/{id}") !! skip
         kind: blob_type(blob_head(body), body.len())
-        return builtin.FileDone{status: 200, body: body, media: if kind == "" -> "application/octet-stream" else -> kind}
+        return builtin.FileDone{status: 200, body: body, media: if kind == "" { "application/octet-stream" } else { kind }}
     }
     file_done(404)
 }
@@ -8576,7 +8576,7 @@ priv blob_stores: fn() -> [String] Never! {
 // or one whose row policy now guards it when its reader was made unguarded.
 priv __blob_reader_wanted: fn(store: String, table: String, guarded: Bool) -> Bool Never! {
     held: BLOBS.guard_read()
-    if held.value.stores.len() == 0 -> return false
+    if held.value.stores.len() == 0 { return false }
     known: held.value.guarded.get("{store} {table}") ?? return true
     guarded && !known
 }
@@ -8602,7 +8602,7 @@ priv __blob_reader: fn(store: String, table: String, guarded: Bool, read: ^^fn(S
 priv blobs_admitted: fn(id: String) -[DB.Read]> Bool Never! {
     loop reader in blob_readers() {
         each: reader.guard_read()
-        if each.value.read(id) == 1 -> return true
+        if each.value.read(id) == 1 { return true }
     }
     false
 }
@@ -8687,7 +8687,7 @@ priv job_backoff_ms: fn(failures: Int) -> Int Never! {
     ^wait: JOB_BACKOFF_FIRST_MS
     loop _ in 1..<failures {
         wait *= 2
-        if wait >= JOB_BACKOFF_MOST_MS -> return JOB_BACKOFF_MOST_MS
+        if wait >= JOB_BACKOFF_MOST_MS { return JOB_BACKOFF_MOST_MS }
     }
     wait
 }
@@ -8781,7 +8781,7 @@ priv(package) jobs: module {
             return
         }
         end: rt.clock_mono_ns() + wait_ms * 1000000
-        loop jobs_busy() && rt.clock_mono_ns() < end -> time.sleep(10ms)
+        loop jobs_busy() && rt.clock_mono_ns() < end { time.sleep(10ms) }
         jobs_leave()
     }
 }
@@ -8789,7 +8789,7 @@ priv(package) jobs: module {
 // One server less serves an App that declares jobs: whether none does now.
 priv jobs_unserve: fn() -> Bool Never! {
     ^runtime: JOBS.guard_edit()
-    if runtime.value.serving > 0 -> runtime.value.serving -= 1
+    if runtime.value.serving > 0 { runtime.value.serving -= 1 }
     runtime.value.serving == 0
 }
 
@@ -8797,7 +8797,7 @@ priv jobs_unserve: fn() -> Bool Never! {
 priv jobs_busy: fn() -> Bool Never! {
     runtime: JOBS.guard_read()
     loop store in runtime.value.stores {
-        if store.running.len() > 0 -> return true
+        if store.running.len() > 0 { return true }
     }
     false
 }
@@ -8820,7 +8820,7 @@ priv jobs_left: fn(outbox: Shared<CallOutbox>?, key: String) -> Bool Never! {
     store: jobs_store_name(kept)
     runtime: JOBS.guard_read()
     loop known in runtime.value.stores {
-        if known.store == store -> return known.left.contains(key)
+        if known.store == store { return known.left.contains(key) }
     }
     false
 }
@@ -8831,8 +8831,8 @@ priv jobs_left: fn(outbox: Shared<CallOutbox>?, key: String) -> Bool Never! {
 priv jobs_store: fn(outbox: ^^CallOutbox, named: Bool) -> Shared<CallOutbox> Never! {
     ^runtime: JOBS.guard_edit()
     loop index in 0..<runtime.value.stores.len() {
-        if runtime.value.stores[index].store != outbox.store -> skip
-        if named -> runtime.value.stores[index].named = true
+        if runtime.value.stores[index].store != outbox.store { skip }
+        if named { runtime.value.stores[index].named = true }
         return runtime.value.stores[index].outbox.copy()
     }
     name: outbox.store.copy()
@@ -8868,11 +8868,11 @@ priv jobs_ticks: fn() -> [JobTick]? Never! {
     ^runtime: JOBS.guard_edit()
     ^names: [String]{}
     if runtime.value.serving > 0 {
-        loop known in runtime.value.runners -> names.push(known.name.copy())
+        loop known in runtime.value.runners { names.push(known.name.copy()) }
     }
     ^ticks: [JobTick]{}
     loop store in runtime.value.stores {
-        if store.running.len() == 0 && names.len() == 0 -> skip
+        if store.running.len() == 0 && names.len() == 0 { skip }
         ticks.push(JobTick{store: store.store.copy(), outbox: store.outbox.copy(), running: store.running.copy(), names: names.copy()})
     }
     if ticks.len() == 0 && names.len() == 0 {
@@ -8889,7 +8889,7 @@ priv jobs_ticks: fn() -> [JobTick]? Never! {
 priv jobs_tend: fn() Never! {
     loop {
         ticks: jobs_ticks() ?? return
-        loop tick in ticks -> jobs_tick(tick)
+        loop tick in ticks { jobs_tick(tick) }
         time.sleep(time.duration_ms(JOB_TICK_MS))
     }
 }
@@ -8908,8 +8908,8 @@ priv jobs_tick: fn(tick: JobTick) Never! {
 priv jobs_tick_rows: fn(tick: JobTick) -> [CallQueued]? Never! {
     kept: tick.outbox.guard_read()
     now: kept.value.now()
-    if tick.running.len() > 0 -> _: kept.value.hold(tick.running, now + JOB_HOLD_MS)
-    if tick.names.len() == 0 -> return Val([CallQueued]{})
+    if tick.running.len() > 0 { _: kept.value.hold(tick.running, now + JOB_HOLD_MS) }
+    if tick.names.len() == 0 { return Val([CallQueued]{}) }
     kept.value.take(tick.names, now, now + JOB_HOLD_MS)
 }
 
@@ -8942,7 +8942,7 @@ priv jobs_forget: fn(store: String) Never! {
 priv jobs_running: fn(store: String, key: String, running: Bool) Never! {
     ^runtime: JOBS.guard_edit()
     loop index in 0..<runtime.value.stores.len() {
-        if runtime.value.stores[index].store != store -> skip
+        if runtime.value.stores[index].store != store { skip }
         if running {
             runtime.value.stores[index].running.push(key.copy())
             return jobs_tend_start(^runtime.value)
@@ -8976,7 +8976,7 @@ priv jobs_store_name: fn(outbox: Shared<CallOutbox>) -> String Never! {
 // Runs `job` on a task of its own; `outbox` keeps it under key `key` (None:
 // it is kept nowhere), after `runs` runs that failed.
 priv job_start: fn(job: ^^CallJob, key: ^^String, outbox: ^^Shared<CallOutbox>?, runs: Int) Never! {
-    if outbox == .Val(store) -> jobs_running(jobs_store_name(store), key, true)
+    if outbox == .Val(store) { jobs_running(jobs_store_name(store), key, true) }
     runner: task { job_run(job, key, outbox, runs) }
     runner.detach()
 }
@@ -8993,17 +8993,17 @@ priv job_run: fn(job: CallJob, key: String, outbox: Shared<CallOutbox>?, runs: I
     loop !jobs_left(outbox, key) {
         failures += 1
         failure: job_attempt(job, key, outbox)
-        if failure == "" || jobs_left(outbox, key) -> break
+        if failure == "" || jobs_left(outbox, key) { break }
         last: failures > job.retries
         if outbox == .Val(store) {
             kept: store.guard_read()
-            until: if last -> JOB_NEVER else -> kept.value.now() + job_backoff_ms(failures) + JOB_HOLD_MS
+            until: if last { JOB_NEVER } else { kept.value.now() + job_backoff_ms(failures) + JOB_HOLD_MS }
             _: kept.value.failed(key, failures, failure, until)
         }
-        if last -> break
+        if last { break }
         time.sleep(time.duration_ms(job_backoff_ms(failures)))
     }
-    if outbox == .Val(store) -> jobs_running(jobs_store_name(store), key, false)
+    if outbox == .Val(store) { jobs_running(jobs_store_name(store), key, false) }
 }
 
 // One run of `job` in a call of its own, under its key `key` as the call's
@@ -9033,12 +9033,12 @@ priv job_attempt: fn(job: CallJob, key: String, outbox: Shared<CallOutbox>?) -> 
     repeated: transactions.repeated(call)
     committed: transactions.end(call, !failed && !left && removed == 1)
     if repeated {
-        if outbox == .Val(store) -> return job_done(store, key)
+        if outbox == .Val(store) { return job_done(store, key) }
         return ""
     }
-    if failed -> return reply
-    if removed < 0 -> return "the store couldn't delete the job's row"
-    if !committed -> return "the job's call couldn't commit"
+    if failed { return reply }
+    if removed < 0 { return "the store couldn't delete the job's row" }
+    if !committed { return "the job's call couldn't commit" }
     ""
 }
 
@@ -9102,7 +9102,7 @@ priv(package) schedules: module {
 
     // Cancels and joins every running schedule whose id is in `ids`.
     stop: fn(ids: [Int], _wait_ms: Int) Never! {
-        if ids.len() == 0 -> return
+        if ids.len() == 0 { return }
         taken: schedule_take_entries(ids)
         loop entry in taken {
             if entry.runner.join() == {
@@ -9124,7 +9124,7 @@ priv schedule_mark_stopped: fn(stop: Shared<Bool>) Never! {
 }
 
 priv schedule_stopped: fn(stop: Shared<Bool>) -> Bool Never! {
-    if stop.guard_read().value -> return true
+    if stop.guard_read().value { return true }
     tasks_rt.task_canceled() ?? false
 }
 
@@ -9153,24 +9153,24 @@ priv schedule_take_entries: fn(ids: [Int]) -> [ScheduleEntry] Never! {
 // after its next minute has passed is followed by the latest minute that
 // passed, once. Exits promptly when stopped or canceled.
 priv schedule_run: fn(name: String, line: CronLine, run: fn(RemoteArgs) -> String [FieldError]!, stop: Shared<Bool>) Never! {
-    if schedule_stopped(stop) -> return
+    if schedule_stopped(stop) { return }
     ^due: schedule_minute()
     if cron_due_by(line, due) == .Val(missed) {
         schedule_tick(name, missed, run)
         due = missed
     }
     loop {
-        if schedule_stopped(stop) -> return
+        if schedule_stopped(stop) { return }
         ^next: cron_due_after(line, due) ?? return
         now: schedule_minute()
-        if next < now -> next = cron_due_by(line, now) ?? skip
+        if next < now { next = cron_due_by(line, now) ?? skip }
         loop {
-            if schedule_stopped(stop) -> return
+            if schedule_stopped(stop) { return }
             wait_ms: next * 60000 - time.unix_ns() /% 1000000
-            if wait_ms <= 0 -> break
+            if wait_ms <= 0 { break }
             time.sleep(time.duration_ms(wait_ms))
         }
-        if schedule_stopped(stop) -> return
+        if schedule_stopped(stop) { return }
         schedule_tick(name, next, run)
         due = next
     }
@@ -9234,20 +9234,20 @@ priv cron_parse: fn(text: String) -> CronLine? {
 // value (each below `low` false); None when it isn't a field of that range.
 priv cron_field: fn(text: String, low: Int, high: Int) -> [Bool]? {
     ^allowed: [Bool]{}
-    loop _ in 0..<(high + 1) -> allowed.push(false)
+    loop _ in 0..<(high + 1) { allowed.push(false) }
     loop item in text.split(",") {
         stepped: item.split("/").to_list()
-        if stepped.len() > 2 -> return None
+        if stepped.len() > 2 { return None }
         step: if {
             stepped.len() == 2 -> cron_number(stepped[1]) ?? return None
             else -> 1
         }
-        if step < 1 -> return None
+        if step < 1 { return None }
         ^first: low
         ^last: high
         if stepped[0] != "*" {
             bounds: stepped[0].split("-").to_list()
-            if bounds.len() > 2 -> return None
+            if bounds.len() > 2 { return None }
             first = cron_number(bounds[0]) ?? return None
             // `5/15` steps from 5 to the field's end.
             last = if {
@@ -9256,10 +9256,10 @@ priv cron_field: fn(text: String, low: Int, high: Int) -> [Bool]? {
                 else -> first
             }
         }
-        if first < low || last > high || first > last -> return None
+        if first < low || last > high || first > last { return None }
         ^at: first
         loop {
-            if at > last -> break
+            if at > last { break }
             allowed[at] = true
             at += step
         }
@@ -9269,10 +9269,10 @@ priv cron_field: fn(text: String, low: Int, high: Int) -> [Bool]? {
 
 // The number `text` writes, of one or two digits; None otherwise.
 priv cron_number: fn(text: String) -> Int? {
-    if text.len() == 0 || text.len() > 2 -> return None
+    if text.len() == 0 || text.len() > 2 { return None }
     loop byte in text.bytes() {
         n: Int{byte}
-        if n < 48 || n > 57 -> return None
+        if n < 48 || n > 57 { return None }
     }
     Val(Int.parse(text) !! return None)
 }
@@ -9282,10 +9282,10 @@ priv cron_number: fn(text: String) -> Int? {
 // starts with `*`.
 priv cron_day_allowed: fn(line: CronLine, day: Int) -> Bool {
     date: cron_date(day)
-    if !line.months[date.month] -> return false
+    if !line.months[date.month] { return false }
     by_date: line.days[date.day]
     by_weekday: line.weekdays[(day + 4) % 7]
-    if line.any_day || line.any_weekday -> return by_date && by_weekday
+    if line.any_day || line.any_weekday { return by_date && by_weekday }
     by_date || by_weekday
 }
 
@@ -9305,7 +9305,7 @@ priv cron_date: fn(day: Int) -> CronDate {
     of_year: of_era - (365 * year_of_era + year_of_era /% 4 - year_of_era /% 100)
     month_from_march: (5 * of_year + 2) /% 153
     CronDate{
-        month: if month_from_march < 10 -> month_from_march + 3 else -> month_from_march - 9,
+        month: if month_from_march < 10 { month_from_march + 3 } else { month_from_march - 9 },
         day: of_year - (153 * month_from_march + 2) /% 5 + 1,
     }
 }
@@ -9316,15 +9316,15 @@ priv cron_due_by: fn(line: CronLine, minute: Int) -> Int? {
     first_day: minute /% 1440
     loop back in 0..<CRON_SEARCH_DAYS {
         day: first_day - back
-        if !cron_day_allowed(line, day) -> skip
-        top_hour: if back == 0 -> (minute % 1440) /% 60 else -> 23
+        if !cron_day_allowed(line, day) { skip }
+        top_hour: if back == 0 { (minute % 1440) /% 60 } else { 23 }
         loop hour_back in 0..<(top_hour + 1) {
             hour: top_hour - hour_back
-            if !line.hours[hour] -> skip
-            top_minute: if back == 0 && hour == top_hour -> minute % 60 else -> 59
+            if !line.hours[hour] { skip }
+            top_minute: if back == 0 && hour == top_hour { minute % 60 } else { 59 }
             loop minute_back in 0..<(top_minute + 1) {
                 at: top_minute - minute_back
-                if line.minutes[at] -> return Val(day * 1440 + hour * 60 + at)
+                if line.minutes[at] { return Val(day * 1440 + hour * 60 + at) }
             }
         }
     }
@@ -9338,13 +9338,13 @@ priv cron_due_after: fn(line: CronLine, minute: Int) -> Int? {
     first_day: start /% 1440
     loop ahead in 0..<CRON_SEARCH_DAYS {
         day: first_day + ahead
-        if !cron_day_allowed(line, day) -> skip
-        low_hour: if ahead == 0 -> (start % 1440) /% 60 else -> 0
+        if !cron_day_allowed(line, day) { skip }
+        low_hour: if ahead == 0 { (start % 1440) /% 60 } else { 0 }
         loop hour in low_hour..<24 {
-            if !line.hours[hour] -> skip
-            low_minute: if ahead == 0 && hour == low_hour -> start % 60 else -> 0
+            if !line.hours[hour] { skip }
+            low_minute: if ahead == 0 && hour == low_hour { start % 60 } else { 0 }
             loop at in low_minute..<60 {
-                if line.minutes[at] -> return Val(day * 1440 + hour * 60 + at)
+                if line.minutes[at] { return Val(day * 1440 + hour * 60 + at) }
             }
         }
     }
@@ -9388,7 +9388,7 @@ priv cron_due_after: fn(line: CronLine, minute: Int) -> Int? {
         Ok("1")
     })
     loop _ in 0..<200 {
-        if runs.guard_read().value > 0 -> break
+        if runs.guard_read().value > 0 { break }
         time.sleep(10ms)
     }
     assert_eq(runs.guard_read().value, 1)
@@ -9438,7 +9438,7 @@ priv outbox_unused: fn() -> CallOutbox Never! {
     note: fn(name: String, commits: Bool) -> fn(Bool) -[]> Bool Never! {
         fn(commit: Bool) {
             ^log: seen.guard_edit()
-            log.value.push(if commit -> "commit {name}" else -> "roll back {name}")
+            log.value.push(if commit { "commit {name}" } else { "roll back {name}" })
             commits || !commit
         }
     }
@@ -9487,7 +9487,7 @@ priv outbox_unused: fn() -> CallOutbox Never! {
             take: fn(_: [String], _: Int, _: Int) { None },
             hold: fn(_: [String], _: Int) { false },
             answered: fn(call: Int, request: CallRequest, reply: String) {
-                at: if call == 0 -> "on its own" else -> "in its call"
+                at: if call == 0 { "on its own" } else { "in its call" }
                 ^log: seen.guard_edit()
                 log.value.push("{name} keeps {request.account}/{request.key} {reply} {at}")
                 true
@@ -9497,7 +9497,7 @@ priv outbox_unused: fn() -> CallOutbox Never! {
     ends: fn(name: String) -> fn(Bool) -[]> Bool Never! {
         fn(commit: Bool) {
             ^log: seen.guard_edit()
-            log.value.push(if commit -> "commit {name}" else -> "roll back {name}")
+            log.value.push(if commit { "commit {name}" } else { "roll back {name}" })
             true
         }
     }
@@ -9577,7 +9577,7 @@ priv jobs_seen: fn(seen: Shared<[String]>) -> [String] Never! {
         ^count: tries.guard_edit()
         count.value += 1
         taken: args.__take<Int>(0)!
-        if count.value == 1 -> return Ok(args.__reply_err<String>("once"))
+        if count.value == 1 { return Ok(args.__reply_err<String>("once")) }
         Ok(args.__reply_value<Int>(taken))
     }
     failing: fn(args: RemoteArgs) -> String [FieldError]! { Ok(args.__reply_err<String>("always")) }
@@ -9597,7 +9597,7 @@ priv jobs_seen: fn(seen: Shared<[String]>) -> [String] Never! {
     __enqueue("app.Test.failing", [String]{}, 1, failing)
     assert(transactions.end(committed, true))
     loop _ in 0..<1000 {
-        if jobs_seen(seen).len() >= 6 -> break
+        if jobs_seen(seen).len() >= 6 { break }
         time.sleep(10ms)
     }
     ^log: jobs_seen(seen)
@@ -9647,7 +9647,7 @@ priv LiveCell: struct {
 priv LIVE_CELL: Shared{LiveCell{bytes: [U8]{}}}
 
 priv live_cell_load: fn() -> [U8] {
-    if world_rt.world_store_load("app.live") == .Val(bytes) -> return bytes
+    if world_rt.world_store_load("app.live") == .Val(bytes) { return bytes }
     LIVE_CELL.bytes
 }
 
@@ -9656,7 +9656,7 @@ priv live_cell_replace: fn(expected: [U8], replacement: ^^[U8]) -> Bool {
         return replaced
     }
     ^cell: LIVE_CELL.guard_edit()
-    if cell.value.bytes != expected -> return false
+    if cell.value.bytes != expected { return false }
     cell.value.bytes = replacement.move()
     true
 }
@@ -9678,7 +9678,7 @@ priv live_register: fn(source: String, key: String, caller: String, every_ns: In
             }
             found = registry.records[index].id
             current: registry.records[index].every_ns
-            if every_ns <= 0 || (current > 0 && current <= every_ns) -> return found
+            if every_ns <= 0 || (current > 0 && current <= every_ns) { return found }
             registry.records[index].every_ns = every_ns
         }
         if found == 0 {
@@ -9700,7 +9700,7 @@ priv live_register: fn(source: String, key: String, caller: String, every_ns: In
             // copy: a lost race retries with the same source, key and caller
             registry.records.push(LiveRecord{id: found, source: source.copy(), key: key.copy(), value: "", dirty: false, generation: 0, overtaken: 0, held_ns: 0, every_ns: every_ns, ran_ns: 0, reads: [String]{}, caller: caller.copy()})
         }
-        if live_cell_replace(seen, live_encode(registry)) -> return found
+        if live_cell_replace(seen, live_encode(registry)) { return found }
     }
 }
 
@@ -9716,7 +9716,7 @@ priv live_drop: fn(ids: [Int]) {
         ^registry: live_decode(seen) ?? return
         ^kept: [LiveRecord]{}
         loop record in registry.records {
-            if record.source == LIVE_SYNC_SOURCE || !ids.contains(record.id) -> kept.push(record)
+            if record.source == LIVE_SYNC_SOURCE || !ids.contains(record.id) { kept.push(record) }
         }
         registry.records = kept
         if live_cell_replace(seen, live_encode(registry)) {
@@ -9753,7 +9753,7 @@ priv live_current: fn(id: Int, now: Int) -> LiveCurrent {
             registry.window_runs = 0
         }
         ^event: ""
-        if registry.window_runs < LIVE_MAX_RERUNS_PER_SECOND -> registry.window_runs += 1 else {
+        if registry.window_runs < LIVE_MAX_RERUNS_PER_SECOND { registry.window_runs += 1 } else {
             ends: registry.window_ns + LIVE_RERUN_WINDOW_NS
             registry.records[index].held_ns = ends
             registry.capped += 1
@@ -9761,7 +9761,7 @@ priv live_current: fn(id: Int, now: Int) -> LiveCurrent {
             event = live_event(id, Val(live_hold_ms(ends - now)))
         }
         if live_cell_replace(seen, live_encode(registry)) {
-            if event == "" -> return LiveCurrent{value: None, generation: generation}
+            if event == "" { return LiveCurrent{value: None, generation: generation} }
             rt_web.live_publish("live:{id}", event)
             return LiveCurrent{value: Val(registry.records[index].value.copy()), generation: generation}  // copy: the registry snapshot is dropped here
         }
@@ -9773,7 +9773,7 @@ priv live_value_state: fn<T: [Encode, Decode], E: [Encode, Decode]>(text: String
         value: live_json.decode<T>(text.slice(3, text.len())) !! return None
         return Val(Loadable.Loaded(value))
     }
-    if !text.starts_with("err:") -> return None
+    if !text.starts_with("err:") { return None }
     reason: live_json.decode<E>(text.slice(4, text.len())) !! return None
     Val(Loadable.Failed(reason))
 }
@@ -9817,21 +9817,21 @@ priv live_store: fn(id: Int, value: String, now: Int, started: Int?) {
             if registry.records[index].overtaken >= LIVE_HOLD_AFTER && now >= 0 {
                 ended: rt.clock_mono_ns()
                 took: ended - now
-                hold: if took > LIVE_HOLD_MIN_NS -> took else -> LIVE_HOLD_MIN_NS
+                hold: if took > LIVE_HOLD_MIN_NS { took } else { LIVE_HOLD_MIN_NS }
                 registry.records[index].held_ns = ended + hold
                 event = live_event(id, Val(live_hold_ms(hold)))
             }
         } else {
-            if registry.records[index].held_ns != 0 -> event = live_event(id, None)
+            if registry.records[index].held_ns != 0 { event = live_event(id, None) }
             registry.records[index].dirty = false
             registry.records[index].overtaken = 0
             registry.records[index].held_ns = 0
         }
-        if event != "" -> registry.ws_pushes += 1
-        if now >= 0 -> registry.records[index].ran_ns = now
+        if event != "" { registry.ws_pushes += 1 }
+        if now >= 0 { registry.records[index].ran_ns = now }
         if live_cell_replace(seen, live_encode(registry)) {
-            if event != "" -> rt_web.live_publish("live:{id}", event)
-            if started == None && changed -> app_window_wake([Int]{id})
+            if event != "" { rt_web.live_publish("live:{id}", event) }
+            if started == None && changed { app_window_wake([Int]{id}) }
             return
         }
     }
@@ -9856,12 +9856,12 @@ priv live_invalidate: fn(source: String?, key: String?, reached: [String]?, skip
         ^hits: [Int]{}
         ^events: [String]{}
         loop index in 0..<registry.records.len() {
-            if registry.records[index].id == skip -> skip
+            if registry.records[index].id == skip { skip }
             if source == .Val(named) {
                 // An exact-key invalidation names one binding of `named`; a
                 // whole-source one also reaches every binding that read it.
                 if registry.records[index].source == named {
-                    if key == .Val(only) && registry.records[index].key != only -> skip
+                    if key == .Val(only) && registry.records[index].key != only { skip }
                 } else if key != None || !live_read_hit(registry.records[index].reads, named, reached) {
                     skip
                 }
@@ -9871,7 +9871,7 @@ priv live_invalidate: fn(source: String?, key: String?, reached: [String]?, skip
             id: registry.records[index].id
             held: registry.records[index].held_ns
             hits.push(id)
-            events.push(live_event(id, if held > now -> Val(live_hold_ms(held - now)) else -> None))
+            events.push(live_event(id, if held > now { Val(live_hold_ms(held - now)) } else { None }))
         }
         if hits.len() == 0 {
             return
@@ -9879,7 +9879,7 @@ priv live_invalidate: fn(source: String?, key: String?, reached: [String]?, skip
         registry.invalidations += hits.len()
         registry.ws_pushes += 1
         if live_cell_replace(seen, live_encode(registry)) {
-            loop at in 0..<hits.len() -> rt_web.live_publish("live:{hits[at]}", events[at])
+            loop at in 0..<hits.len() { rt_web.live_publish("live:{hits[at]}", events[at]) }
             app_window_wake(hits)
             return
         }
@@ -9889,11 +9889,11 @@ priv live_invalidate: fn(source: String?, key: String?, reached: [String]?, skip
 // Whether a binding with read set `reads` read `source`: all of it, or
 // narrowed by a read in `held` (every narrowed read when it is None).
 priv live_read_hit: fn(reads: [String], source: String, held: [String]?) -> Bool {
-    if reads.contains(source) -> return true
+    if reads.contains(source) { return true }
     prefix: "{source}?"
     loop read in reads {
-        if !read.starts_with(prefix) -> skip
-        if held == .Val(narrowed) && !narrowed.contains(read) -> skip
+        if !read.starts_with(prefix) { skip }
+        if held == .Val(narrowed) && !narrowed.contains(read) { skip }
         return true
     }
     false
@@ -9915,7 +9915,7 @@ priv live_hold_ms: fn(ns: Int) -> Int { (ns + 999999) /% 1000000 }
 
 priv live_index: fn(registry: LiveRegistry, id: Int) -> Int? {
     loop index in 0..<registry.records.len() {
-        if registry.records[index].id == id -> return Val(index)
+        if registry.records[index].id == id { return Val(index) }
     }
     None
 }
@@ -9939,7 +9939,7 @@ priv live_encode: fn(registry: LiveRegistry) -> [U8] {
         live_put(^out, record.source)
         live_put(^out, record.key)
         live_put(^out, record.value)
-        live_put(^out, if record.dirty -> "1" else -> "0")
+        live_put(^out, if record.dirty { "1" } else { "0" })
         live_put(^out, "{record.generation}")
         live_put(^out, "{record.overtaken}")
         live_put(^out, "{record.held_ns}")
@@ -9952,8 +9952,8 @@ priv live_encode: fn(registry: LiveRegistry) -> [U8] {
 }
 
 priv live_put: fn(out: ^[U8], text: String) {
-    loop byte in "{text.len()}:".bytes() -> out.push(byte)
-    loop byte in text.bytes() -> out.push(byte)
+    loop byte in "{text.len()}:".bytes() { out.push(byte) }
+    loop byte in text.bytes() { out.push(byte) }
 }
 
 // An empty cell is the empty registry; None when the bytes are malformed.
@@ -9962,7 +9962,7 @@ priv live_decode: fn(raw: [U8]) -> LiveRegistry? {
         return Val(LiveRegistry{next_id: 0, invalidations: 0, changes: 0, evictions: 0, ws_pushes: 0, capped: 0, window_ns: 0, window_runs: 0, records: [LiveRecord]{}})
     }
     fields: live_fields(raw) ?? return None
-    if fields.len() < 8 || (fields.len() - 8) % 12 != 0 -> return None
+    if fields.len() < 8 || (fields.len() - 8) % 12 != 0 { return None }
     next_id: Int.parse(fields[0]) !! return None
     invalidations: Int.parse(fields[1]) !! return None
     changes: Int.parse(fields[2]) !! return None
@@ -9980,7 +9980,7 @@ priv live_decode: fn(raw: [U8]) -> LiveRegistry? {
         held_ns: Int.parse(fields[at + 7]) !! return None
         every_ns: Int.parse(fields[at + 8]) !! return None
         ran_ns: Int.parse(fields[at + 9]) !! return None
-        reads: if fields[at + 10] == "" -> [String]{} else -> fields[at + 10].split("\n").to_list()
+        reads: if fields[at + 10] == "" { [String]{} } else { fields[at + 10].split("\n").to_list() }
         records.push(LiveRecord{id: id, source: fields[at + 1], key: fields[at + 2], value: fields[at + 3], dirty: fields[at + 4] == "1", generation: generation, overtaken: overtaken, held_ns: held_ns, every_ns: every_ns, ran_ns: ran_ns, reads: reads, caller: fields[at + 11]})
         at += 12
     }
@@ -9994,14 +9994,14 @@ priv live_fields: fn(raw: [U8]) -> [String]? {
     loop at < raw.len() {
         ^length: 0
         loop {
-            if at >= raw.len() -> return None
+            if at >= raw.len() { return None }
             n: Int{raw[at]}
             at += 1
-            if n == 58 -> break
-            if n < 48 || n > 57 -> return None
+            if n == 58 { break }
+            if n < 48 || n > 57 { return None }
             length = length * 10 + n - 48
         }
-        if at + length > raw.len() -> return None
+        if at + length > raw.len() { return None }
         fields.push(String.from_bytes(raw.slice(at, at + length)) !! return None)
         at += length
     }
@@ -10027,9 +10027,9 @@ sync: fn(doc_show: String, over: String) -> String Never! {
         ^found: -1
         ^sessions: 0
         loop index in 0..<registry.records.len() {
-            if registry.records[index].source != LIVE_SYNC_SOURCE -> skip
+            if registry.records[index].source != LIVE_SYNC_SOURCE { skip }
             sessions += 1
-            if registry.records[index].key == over -> found = index
+            if registry.records[index].key == over { found = index }
         }
         ^generation: 0
         ^current: document.copy()
@@ -10042,7 +10042,7 @@ sync: fn(doc_show: String, over: String) -> String Never! {
         if current != document {
             merged: sync_document_merge(current, document) ?? return "SyncError(document merge denied)"
             if merged != current {
-                if generation >= SYNC_MAX_INT -> return "SyncError(session generation exhausted)"
+                if generation >= SYNC_MAX_INT { return "SyncError(session generation exhausted)" }
                 generation += 1
                 current = merged
                 changed = true
@@ -10052,14 +10052,14 @@ sync: fn(doc_show: String, over: String) -> String Never! {
             changed = true
         }
         receipt: "SyncOver(session={over}, generation={generation}, doc={current})"
-        if !changed -> return receipt
+        if !changed { return receipt }
         value: "{generation}:{current}"
-        if found >= 0 -> registry.records[found].value = value else {
+        if found >= 0 { registry.records[found].value = value } else {
             id: registry.next_id + 1
             registry.next_id = id
             registry.records.push(LiveRecord{id: id, source: LIVE_SYNC_SOURCE, key: over.copy(), value: value, dirty: false, generation: 0, overtaken: 0, held_ns: 0, every_ns: 0, ran_ns: 0, reads: [String]{}, caller: ""})
         }
-        if live_cell_replace(seen, live_encode(registry)) -> return receipt
+        if live_cell_replace(seen, live_encode(registry)) { return receipt }
     }
 }
 
@@ -10070,7 +10070,7 @@ priv SyncSession: struct {
 
 priv sync_session_decode: fn(value: String) -> SyncSession? {
     cut: value.partition(":")
-    if cut.sep == "" -> return None
+    if cut.sep == "" { return None }
     generation: Int.parse(cut.head) !! return None
     Val(SyncSession{generation: generation, document: cut.tail})
 }
@@ -10081,8 +10081,8 @@ priv sync_document_parse: fn(value: String) -> String? {
     if value == "" || value.trim() != value || value.len() > SYNC_MAX_DOCUMENT || unicode.has_control(value) {
         return None
     }
-    if !value.ends_with(")") -> return None
-    if value.starts_with("SyncText(") -> return Val(value.copy())
+    if !value.ends_with(")") { return None }
+    if value.starts_with("SyncText(") { return Val(value.copy()) }
     ^canonical: ""
     if value.starts_with("SyncMap(") {
         canonical = sync_map_show(sync_map_entries(value) ?? return None)
@@ -10091,7 +10091,7 @@ priv sync_document_parse: fn(value: String) -> String? {
     } else if value.starts_with("PNCounter(") {
         canonical = sync_counter_show(sync_counter_entries(value) ?? return None)
     } else { return None }
-    if canonical != value -> return None
+    if canonical != value { return None }
     Val(canonical)
 }
 
@@ -10100,7 +10100,7 @@ priv check_sync_syntax: fn(value: String) -> Bool Never! {
 }
 
 priv sync_document_merge: fn(left: String, right: String) -> String? {
-    if left == right -> return Val(left.copy())
+    if left == right { return Val(left.copy()) }
     ^merged: ""
     if left.starts_with("SyncMap(") && right.starts_with("SyncMap(") {
         ^entries: sync_map_entries(left) ?? return None
@@ -10108,17 +10108,17 @@ priv sync_document_merge: fn(left: String, right: String) -> String? {
         loop key in other.keys() {
             value: other.get(key) ?? skip
             if entries.get(key) == .Val(existing) {
-                if existing != value -> return None
+                if existing != value { return None }
             } else { _: entries.add(key, value) }
         }
-        if entries.len() > SYNC_MAX_ENTRIES -> return None
+        if entries.len() > SYNC_MAX_ENTRIES { return None }
         merged = sync_map_show(entries)
     } else if left.starts_with("SyncList(") && right.starts_with("SyncList(") {
         ^items: sync_list_items(left) ?? return None
         loop item in sync_list_items(right) ?? return None {
             items = sync_pair_insert(items, item) ?? items
         }
-        if items.len() > SYNC_MAX_ENTRIES -> return None
+        if items.len() > SYNC_MAX_ENTRIES { return None }
         merged = sync_list_show(items)
     } else if left.starts_with("PNCounter(") && right.starts_with("PNCounter(") {
         ^counts: sync_counter_entries(left) ?? return None
@@ -10126,11 +10126,11 @@ priv sync_document_merge: fn(left: String, right: String) -> String? {
         loop replica in other.keys() {
             count: other.get(replica) ?? skip
             slot: counts.get(replica) ?? SyncCount{positive: 0, negative: 0}
-            positive: if count.positive > slot.positive -> count.positive else -> slot.positive
-            negative: if count.negative > slot.negative -> count.negative else -> slot.negative
+            positive: if count.positive > slot.positive { count.positive } else { slot.positive }
+            negative: if count.negative > slot.negative { count.negative } else { slot.negative }
             _: counts.add(replica, SyncCount{positive: positive, negative: negative})
         }
-        if counts.len() > SYNC_MAX_REPLICAS -> return None
+        if counts.len() > SYNC_MAX_REPLICAS { return None }
         merged = sync_counter_show(counts)
     } else { return None }
     sync_document_parse(merged)
@@ -10149,7 +10149,7 @@ priv SyncCount: struct {
 priv sync_map_entries: fn(value: String) -> [String:String]? {
     body: sync_document_body(value, "SyncMap(") ?? return None
     ^entries: [String:String]{}
-    if body == "" -> return Val(entries)
+    if body == "" { return Val(entries) }
     loop entry in sync_split(body, ",") ?? return None {
         pair: sync_split_once(entry, "=") ?? return None
         key: sync_unescape(pair.first) ?? return None
@@ -10164,7 +10164,7 @@ priv sync_map_entries: fn(value: String) -> [String:String]? {
 
 priv sync_map_show: fn(entries: [String:String]) -> String {
     ^keys: [String]{}
-    loop key in entries.keys() -> keys.push(key)
+    loop key in entries.keys() { keys.push(key) }
     keys.sort()
     ^shown: [String]{}
     loop key in keys {
@@ -10177,15 +10177,15 @@ priv sync_map_show: fn(entries: [String:String]) -> String {
 priv sync_list_items: fn(value: String) -> [SyncPair]? {
     body: sync_document_body(value, "SyncList(") ?? return None
     ^items: [SyncPair]{}
-    if body == "" -> return Val(items)
+    if body == "" { return Val(items) }
     loop raw in sync_split(body, "|") ?? return None {
         pair: sync_split_once(raw, ":") ?? return None
         replica: sync_unescape(pair.first) ?? return None
         item: sync_unescape(pair.second) ?? return None
-        if !sync_token_valid(replica) || item.len() > SYNC_MAX_TEXT -> return None
+        if !sync_token_valid(replica) || item.len() > SYNC_MAX_TEXT { return None }
         items = sync_pair_insert(items, SyncPair{first: replica, second: item}) ?? return None
     }
-    if items.len() > SYNC_MAX_ENTRIES -> return None
+    if items.len() > SYNC_MAX_ENTRIES { return None }
     Val(items)
 }
 
@@ -10194,45 +10194,45 @@ priv sync_pair_insert: fn(items: [SyncPair], item: SyncPair) -> [SyncPair]? {
     ^out: [SyncPair]{}
     ^placed: false
     loop existing in items {
-        if existing.first == item.first && existing.second == item.second -> return None
-        later: if existing.first == item.first -> existing.second > item.second else -> existing.first > item.first
+        if existing.first == item.first && existing.second == item.second { return None }
+        later: if existing.first == item.first { existing.second > item.second } else { existing.first > item.first }
         if !placed && later {
             out.push(item.copy())
             placed = true
         }
         out.push(existing.copy())
     }
-    if !placed -> out.push(item.copy())
+    if !placed { out.push(item.copy()) }
     Val(out)
 }
 
 priv sync_list_show: fn(items: [SyncPair]) -> String {
     ^shown: [String]{}
-    loop item in items -> shown.push("{sync_escape(item.first)}:{sync_escape(item.second)}")
+    loop item in items { shown.push("{sync_escape(item.first)}:{sync_escape(item.second)}") }
     "SyncList({shown.join("|")})"
 }
 
 priv sync_counter_entries: fn(value: String) -> [String:SyncCount]? {
     body: sync_document_body(value, "PNCounter(") ?? return None
     ^counts: [String:SyncCount]{}
-    if body == "" -> return Val(counts)
+    if body == "" { return Val(counts) }
     loop entry in sync_split(body, ",") ?? return None {
         pair: sync_split_once(entry, "=") ?? return None
         replica: sync_unescape(pair.first) ?? return None
         sides: sync_split_once(pair.second, "/") ?? return None
         positive: sync_count_parse(sync_unescape(sides.first) ?? return None, "+") ?? return None
         negative: sync_count_parse(sync_unescape(sides.second) ?? return None, "-") ?? return None
-        if !sync_token_valid(replica) || counts.get(replica) != .None -> return None
+        if !sync_token_valid(replica) || counts.get(replica) != .None { return None }
         _: counts.add(replica, SyncCount{positive: positive, negative: negative})
     }
-    if counts.len() > SYNC_MAX_REPLICAS -> return None
+    if counts.len() > SYNC_MAX_REPLICAS { return None }
     // The checked total of positive minus negative counts must stay an Int.
     ^total: 0
     loop replica in counts.keys() {
         count: counts.get(replica) ?? skip
-        if total > 0 && count.positive > SYNC_MAX_INT - total -> return None
+        if total > 0 && count.positive > SYNC_MAX_INT - total { return None }
         total += count.positive
-        if total < 0 && count.negative > SYNC_MAX_INT + total + 1 -> return None
+        if total < 0 && count.negative > SYNC_MAX_INT + total + 1 { return None }
         total -= count.negative
     }
     Val(counts)
@@ -10240,7 +10240,7 @@ priv sync_counter_entries: fn(value: String) -> [String:SyncCount]? {
 
 priv sync_counter_show: fn(counts: [String:SyncCount]) -> String {
     ^replicas: [String]{}
-    loop replica in counts.keys() -> replicas.push(replica)
+    loop replica in counts.keys() { replicas.push(replica) }
     replicas.sort()
     ^shown: [String]{}
     loop replica in replicas {
@@ -10252,11 +10252,11 @@ priv sync_counter_show: fn(counts: [String:SyncCount]) -> String {
 
 // `text` is `sign` then decimal digits; its value.
 priv sync_count_parse: fn(text: String, sign: String) -> Int? {
-    if !text.starts_with(sign) || text.len() == 1 -> return None
+    if !text.starts_with(sign) || text.len() == 1 { return None }
     digits: text.slice(1, text.len())
     loop byte in digits.bytes() {
         n: Int{byte}
-        if n < 48 || n > 57 -> return None
+        if n < 48 || n > 57 { return None }
     }
     Val(Int.parse(digits) !! return None)
 }
@@ -10279,7 +10279,7 @@ priv sync_is_separator: fn(scalar: String) -> Bool {
 priv sync_escape: fn(value: String) -> String {
     ^out: ""
     loop scalar in unicode.scalars(value) {
-        if scalar == "\\" || sync_is_separator(scalar) -> out = "{out}\\"
+        if scalar == "\\" || sync_is_separator(scalar) { out = "{out}\\" }
         out = "{out}{scalar}"
     }
     out
@@ -10292,14 +10292,14 @@ priv sync_unescape: fn(value: String) -> String? {
     ^escaped: false
     loop scalar in unicode.scalars(value) {
         if escaped {
-            if scalar != "\\" && !sync_is_separator(scalar) -> return None
+            if scalar != "\\" && !sync_is_separator(scalar) { return None }
             out = "{out}{scalar}"
             escaped = false
         } else if scalar == "\\" { escaped = true } else if sync_is_separator(scalar) {
             return None
         } else { out = "{out}{scalar}" }
     }
-    if escaped -> return None
+    if escaped { return None }
     Val(out)
 }
 
@@ -10317,7 +10317,7 @@ priv sync_split: fn(value: String, separator: String) -> [String]? {
             current = ""
         } else { current = "{current}{scalar}" }
     }
-    if escaped -> return None
+    if escaped { return None }
     parts.push(current)
     Val(parts)
 }
@@ -10329,7 +10329,7 @@ priv sync_split_once: fn(value: String, separator: String) -> SyncPair? {
     ^at: 0
     loop scalar in unicode.scalars(value) {
         at += scalar.len()
-        if escaped -> escaped = false else if scalar == "\\" -> escaped = true else if scalar == separator {
+        if escaped { escaped = false } else if scalar == "\\" { escaped = true } else if scalar == separator {
             return Val(SyncPair{first: before, second: value.slice(at, value.len())})
         }
         before = "{before}{scalar}"

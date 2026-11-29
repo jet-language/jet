@@ -14,8 +14,7 @@
 // list; import grouping; a leading parameter sigil riding the type; `Unit` as
 // `()`; `Result<T, E>` as `T E!`; empty marker parentheses (`#X()` is `#X`);
 // dropped positional names in a function type; the `,` ending a wrapped loop
-// header; the choice between `-> statement` and a braced control body;
-// `->` before a foreign declaration's return type; and the write and take
+// header; `->` before a foreign declaration's return type; and the write and take
 // marks `^` and `^^`, which fmt spells `^` and `^^`. A dispatch arm's written
 // braces stay as written.
 // No rule can reorder or drop an expression operand, operator, marker payload,
@@ -164,14 +163,14 @@ fl_no_step: fn() -> FmtStep { FmtStep{ok: false, original: 0, formatted: 0} }
 fl_tok: fn(tables: TokenTables, token: Token) -> FmtTok {
     ^parts: [FmtPart]{}
     if token.kind == TOKEN_STRING || token.kind == TOKEN_RAW_STRING {
-        loop part in token_string_parts(tables, token) -> parts.push(fl_part(tables, part))
+        loop part in token_string_parts(tables, token) { parts.push(fl_part(tables, part)) }
     }
     FmtTok{kind: token.kind, text: token_decoded(tables, token), parts: parts.move()}
 }
 
 fl_part: fn(tables: TokenTables, part: StringPart) -> FmtPart {
     ^tokens: [FmtTok]{}
-    loop token in part.tokens -> tokens.push(fl_tok(tables, token))
+    loop token in part.tokens { tokens.push(fl_tok(tables, token)) }
     FmtPart{kind: part.kind, text: name_text(tables.names, part.text), byte: part.byte, tokens: tokens.move()}
 }
 
@@ -181,7 +180,7 @@ fl_synthetic: fn(kind: Int, text: String) -> FmtTok {
 
 // Kind at `index`, or -1 outside the stream.
 fl_kind: fn(tokens: [FmtTok], index: Int) -> Int {
-    if index < 0 || index >= tokens.len() -> return -1
+    if index < 0 || index >= tokens.len() { return -1 }
     tokens[index].kind
 }
 
@@ -212,12 +211,12 @@ fl_lex_codes: fn(src: String) -> String {
 fl_lex: fn(src: String, path: String) -> [FmtTok] {
     bytes: src.bytes()
     lexed: lex(bytes)
-    if lexed.diagnostics.len() > 0 -> panic("lex failed on {path}:{fl_lex_codes(src)}")
+    if lexed.diagnostics.len() > 0 { panic("lex failed on {path}:{fl_lex_codes(src)}") }
     ^out: [FmtTok]{}
     loop token in lexed.tokens {
         ^converted: fl_tok(lexed.tables, token)
-        if fl_is_comment(token.kind) -> converted.own_line = fl_starts_line(bytes, token.span.start)
-        if token.kind == TOKEN_LBRACE -> converted.ends_line = fl_ends_line(bytes, token.span.end)
+        if fl_is_comment(token.kind) { converted.own_line = fl_starts_line(bytes, token.span.start) }
+        if token.kind == TOKEN_LBRACE { converted.ends_line = fl_ends_line(bytes, token.span.end) }
         out.push(converted)
     }
     out
@@ -226,26 +225,26 @@ fl_lex: fn(src: String, path: String) -> [FmtTok] {
 // Only blanks sit between the previous line break and `start`.
 fl_starts_line: fn(bytes: [U8], start: Int) -> Bool {
     ^cursor: start - 1
-    loop cursor >= 0 && (bytes[cursor] == 32 || bytes[cursor] == 9) -> cursor -= 1
+    loop cursor >= 0 && (bytes[cursor] == 32 || bytes[cursor] == 9) { cursor -= 1 }
     cursor < 0 || bytes[cursor] == 10 || bytes[cursor] == 13
 }
 
 // Only blanks sit between `end` and the next line break or the end.
 fl_ends_line: fn(bytes: [U8], end: Int) -> Bool {
     ^cursor: end
-    loop cursor < bytes.len() && (bytes[cursor] == 32 || bytes[cursor] == 9) -> cursor += 1
+    loop cursor < bytes.len() && (bytes[cursor] == 32 || bytes[cursor] == 9) { cursor += 1 }
     cursor >= bytes.len() || bytes[cursor] == 10 || bytes[cursor] == 13
 }
 
 fl_canonical_tokens: fn(src: String, path: String) -> [FmtTok] {
-    tokens: fl_canonicalize_fn_type_names(fl_canonicalize_control_arrow_bodies(fl_canonicalize_external_methods(fl_canonicalize_static_generic_calls(fl_expand_marker_groups(fl_canonicalize_file_prefix(fl_lex(src, path)))))))
+    tokens: fl_canonicalize_fn_type_names(fl_canonicalize_external_methods(fl_canonicalize_static_generic_calls(fl_expand_marker_groups(fl_canonicalize_file_prefix(fl_lex(src, path))))))
     enum_commas: fl_enum_group_commas(tokens)
     field_commas: fl_declaration_field_commas(tokens)
     arm_commas: fl_table_arm_commas(tokens)
     ^kept: [FmtTok]{}
     loop index in 0..<tokens.len() {
-        if enum_commas[index] || field_commas[index] || arm_commas[index] -> skip
-        if tokens[index].kind == TOKEN_SEMI || tokens[index].kind == TOKEN_EOF -> skip
+        if enum_commas[index] || field_commas[index] || arm_commas[index] { skip }
+        if tokens[index].kind == TOKEN_SEMI || tokens[index].kind == TOKEN_EOF { skip }
         kept.push(tokens[index])
     }
     ^canonical: [FmtTok]{}
@@ -301,7 +300,7 @@ fl_canonical_tokens: fn(src: String, path: String) -> [FmtTok] {
         // `Result<T, E>` is the error contract `T E!`.
         if fl_is_ident(kept, index) && kept[index].text == FL_TYPE_RESULT && fl_kind(kept, index + 1) == TOKEN_LT && fl_is_ident(kept, index + 2) && fl_kind(kept, index + 3) == TOKEN_COMMA && fl_is_ident(kept, index + 4) && fl_kind(kept, index + 5) == TOKEN_GT {
             canonical.push(kept[index + 2])
-            if kept[index + 4].text != FL_TYPE_ERR -> canonical.push(kept[index + 4])
+            if kept[index + 4].text != FL_TYPE_ERR { canonical.push(kept[index + 4]) }
             canonical.push(fl_synthetic(TOKEN_BANG, "!"))
             index += 6
             skip
@@ -334,7 +333,7 @@ fl_canonical_tokens: fn(src: String, path: String) -> [FmtTok] {
         // `fn() -> String -[E]>` is `fn() -[E]> String`.
         late_row_end: fl_late_effect_row_end(kept, index)
         if late_row_end > 0 {
-            loop cursor in index + 2..<late_row_end -> canonical.push(kept[cursor])
+            loop cursor in index + 2..<late_row_end { canonical.push(kept[cursor]) }
             canonical.push(kept[index + 1])
             index = late_row_end
             skip
@@ -344,7 +343,7 @@ fl_canonical_tokens: fn(src: String, path: String) -> [FmtTok] {
         if bounds_end > 0 {
             canonical.push(fl_synthetic(TOKEN_LBRACKET, "["))
             loop cursor in index..<bounds_end {
-                if kept[cursor].kind == TOKEN_PIPE -> canonical.push(fl_synthetic(TOKEN_COMMA, ",")) else {
+                if kept[cursor].kind == TOKEN_PIPE { canonical.push(fl_synthetic(TOKEN_COMMA, ",")) } else {
                     canonical.push(kept[cursor])
                 }
             }
@@ -362,14 +361,14 @@ fl_canonical_tokens: fn(src: String, path: String) -> [FmtTok] {
 // direct `||` operand group nothing: `(a && b) || c` is `a && b || c`.
 fl_drop_and_groups_in_or: fn(tokens: [FmtTok]) -> [FmtTok] {
     ^dropped: [Bool]{}
-    loop _ in 0..<tokens.len() -> dropped.push(false)
+    loop _ in 0..<tokens.len() { dropped.push(false) }
     loop index in 0..<tokens.len() {
-        if tokens[index].kind != TOKEN_LPAREN -> skip
+        if tokens[index].kind != TOKEN_LPAREN { skip }
         before: fl_kind(tokens, index - 1)
         close: fl_matching(tokens, index, TOKEN_LPAREN, TOKEN_RPAREN)
-        if close < 0 -> skip
+        if close < 0 { skip }
         after: fl_kind(tokens, close + 1)
-        if before != TOKEN_OR_OR && after != TOKEN_OR_OR -> skip
+        if before != TOKEN_OR_OR && after != TOKEN_OR_OR { skip }
         if !fl_logic_operand_left_edge(before) || !fl_logic_operand_right_edge(tokens, close + 1) {
             skip
         }
@@ -377,23 +376,23 @@ fl_drop_and_groups_in_or: fn(tokens: [FmtTok]) -> [FmtTok] {
         ^and_chain: false
         loop cursor in index + 1..<close {
             kind: tokens[cursor].kind
-            if fl_is_opener(kind) -> depth += 1
-            if fl_is_closer(kind) -> depth -= 1
-            if depth != 0 -> skip
-            if kind == TOKEN_AND_AND -> and_chain = true
+            if fl_is_opener(kind) { depth += 1 }
+            if fl_is_closer(kind) { depth -= 1 }
+            if depth != 0 { skip }
+            if kind == TOKEN_AND_AND { and_chain = true }
             // Only `^^` and operands tighter than it may sit at the top level.
             if kind == TOKEN_OR_OR || kind == TOKEN_COMMA || kind == TOKEN_UNIFIED_ARROW || kind == TOKEN_PIPE {
                 and_chain = false
                 break
             }
         }
-        if !and_chain -> skip
+        if !and_chain { skip }
         dropped[index] = true
         dropped[close] = true
     }
     ^out: [FmtTok]{}
     loop index in 0..<tokens.len() {
-        if !dropped[index] -> out.push(tokens[index])
+        if !dropped[index] { out.push(tokens[index]) }
     }
     out
 }
@@ -406,7 +405,7 @@ fl_logic_operand_left_edge: fn(kind: Int) -> Bool {
 // The token after a logic operand group binds no tighter than `&&`.
 fl_logic_operand_right_edge: fn(tokens: [FmtTok], index: Int) -> Bool {
     kind: fl_kind(tokens, index)
-    if kind == TOKEN_IDENT -> return tokens[index].text != FL_KW_AS
+    if kind == TOKEN_IDENT { return tokens[index].text != FL_KW_AS }
     kind == TOKEN_OR_OR || kind == TOKEN_AND_AND || kind == TOKEN_RPAREN || kind == TOKEN_RBRACKET || kind == TOKEN_RBRACE || kind == TOKEN_LBRACE || kind == TOKEN_COMMA || kind == TOKEN_EOF || kind == TOKEN_UNIFIED_ARROW || kind == TOKEN_KW_IF || kind == TOKEN_KW_LOOP || kind == TOKEN_RETURN
 }
 
@@ -416,14 +415,14 @@ fl_logic_operand_right_edge: fn(tokens: [FmtTok], index: Int) -> Bool {
 // around such a value group nothing (`n = (n + 1)` is `n = n + 1`).
 fl_expand_compound_assignments: fn(tokens: [FmtTok]) -> [FmtTok] {
     ^dropped: [Bool]{}
-    loop _ in 0..<tokens.len() -> dropped.push(false)
+    loop _ in 0..<tokens.len() { dropped.push(false) }
     loop index in 0..<tokens.len() {
-        if tokens[index].kind != TOKEN_EQ -> skip
+        if tokens[index].kind != TOKEN_EQ { skip }
         place_start: fl_place_start(tokens, index)
-        if place_start < 0 -> skip
+        if place_start < 0 { skip }
         ^opens: 0
-        loop fl_kind(tokens, index + 1 + opens) == TOKEN_LPAREN -> opens += 1
-        if opens == 0 -> skip
+        loop fl_kind(tokens, index + 1 + opens) == TOKEN_LPAREN { opens += 1 }
+        if opens == 0 { skip }
         left: index + 1 + opens
         width: index - place_start
         if !fl_same_run(tokens, place_start, left, width) || fl_compound_text(fl_kind(tokens, left + width)) == "" {
@@ -431,14 +430,14 @@ fl_expand_compound_assignments: fn(tokens: [FmtTok]) -> [FmtTok] {
         }
         loop open in index + 1..<left {
             close: fl_matching(tokens, open, TOKEN_LPAREN, TOKEN_RPAREN)
-            if close < 0 -> skip
+            if close < 0 { skip }
             dropped[open] = true
             dropped[close] = true
         }
     }
     ^out: [FmtTok]{}
     loop index in 0..<tokens.len() {
-        if dropped[index] -> skip
+        if dropped[index] { skip }
         binary: fl_compound_binary(tokens[index].kind)
         place_start: fl_place_start(out, out.len())
         if binary < 0 || place_start < 0 {
@@ -460,11 +459,11 @@ fl_expand_compound_assignments: fn(tokens: [FmtTok]) -> [FmtTok] {
 // The first token of the name or field path that ends before `end`, or -1.
 fl_place_start: fn(tokens: [FmtTok], end: Int) -> Int {
     ^start: end - 1
-    if !fl_place_name(fl_kind(tokens, start)) -> return -1
+    if !fl_place_name(fl_kind(tokens, start)) { return -1 }
     loop fl_kind(tokens, start - 1) == TOKEN_DOT && fl_place_name(fl_kind(tokens, start - 2)) {
         start -= 2
     }
-    if fl_kind(tokens, start - 1) == TOKEN_DOT -> return -1
+    if fl_kind(tokens, start - 1) == TOKEN_DOT { return -1 }
     start
 }
 
@@ -472,29 +471,29 @@ fl_place_name: fn(kind: Int) -> Bool { kind == TOKEN_IDENT || kind == TOKEN_SELF
 
 // The `width` tokens at `left` and at `right` are equal.
 fl_same_run: fn(tokens: [FmtTok], left: Int, right: Int, width: Int) -> Bool {
-    if right + width > tokens.len() -> return false
+    if right + width > tokens.len() { return false }
     loop offset in 0..<width {
-        if !fl_tokens_equal(tokens[left + offset], tokens[right + offset]) -> return false
+        if !fl_tokens_equal(tokens[left + offset], tokens[right + offset]) { return false }
     }
     true
 }
 
 // The binary operator a compound assignment token applies, or -1.
 fl_compound_binary: fn(kind: Int) -> Int {
-    if kind == TOKEN_PLUS_EQ -> return TOKEN_PLUS
-    if kind == TOKEN_MINUS_EQ -> return TOKEN_MINUS
-    if kind == TOKEN_STAR_EQ -> return TOKEN_STAR
-    if kind == TOKEN_SLASH_EQ -> return TOKEN_SLASH
+    if kind == TOKEN_PLUS_EQ { return TOKEN_PLUS }
+    if kind == TOKEN_MINUS_EQ { return TOKEN_MINUS }
+    if kind == TOKEN_STAR_EQ { return TOKEN_STAR }
+    if kind == TOKEN_SLASH_EQ { return TOKEN_SLASH }
     return -1
 }
 
 // The spelling of a binary operator with a compound form `jet fmt` writes,
 // or "".
 fl_compound_text: fn(kind: Int) -> String {
-    if kind == TOKEN_PLUS -> return "+"
-    if kind == TOKEN_MINUS -> return "-"
-    if kind == TOKEN_STAR -> return "*"
-    if kind == TOKEN_SLASH -> return "/"
+    if kind == TOKEN_PLUS { return "+" }
+    if kind == TOKEN_MINUS { return "-" }
+    if kind == TOKEN_STAR { return "*" }
+    if kind == TOKEN_SLASH { return "/" }
     ""
 }
 
@@ -513,8 +512,8 @@ fl_flatten_use_groups: fn(tokens: [FmtTok]) -> [FmtTok] {
                     if depth == 0 && fl_use_row_start(tokens, index + 1, cursor) {
                         out.push(tokens[index].copy())
                     }
-                    if fl_is_opener(kind) -> depth += 1
-                    if fl_is_closer(kind) -> depth -= 1
+                    if fl_is_opener(kind) { depth += 1 }
+                    if fl_is_closer(kind) { depth -= 1 }
                     out.push(tokens[cursor].copy())
                 }
                 index = close + 1
@@ -531,12 +530,12 @@ fl_flatten_use_groups: fn(tokens: [FmtTok]) -> [FmtTok] {
 // starts an import row. Comments ride with the row after them.
 fl_use_row_start: fn(tokens: [FmtTok], open: Int, cursor: Int) -> Bool {
     kind: tokens[cursor].kind
-    if kind == TOKEN_LINE_COMMENT || kind == TOKEN_BLOCK_COMMENT -> return false
-    if kind != TOKEN_IDENT && kind != TOKEN_STRING && kind != TOKEN_HASH -> return false
-    if kind == TOKEN_IDENT && tokens[cursor].text == FL_KW_AS -> return false
-    if cursor == open + 1 -> return true
+    if kind == TOKEN_LINE_COMMENT || kind == TOKEN_BLOCK_COMMENT { return false }
+    if kind != TOKEN_IDENT && kind != TOKEN_STRING && kind != TOKEN_HASH { return false }
+    if kind == TOKEN_IDENT && tokens[cursor].text == FL_KW_AS { return false }
+    if cursor == open + 1 { return true }
     previous: tokens[cursor - 1]
-    if previous.kind == TOKEN_LINE_COMMENT || previous.kind == TOKEN_BLOCK_COMMENT -> return true
+    if previous.kind == TOKEN_LINE_COMMENT || previous.kind == TOKEN_BLOCK_COMMENT { return true }
     if previous.kind == TOKEN_DOT || previous.kind == TOKEN_COLON || previous.kind == TOKEN_LBRACKET || previous.kind == TOKEN_COMMA || previous.kind == TOKEN_HASH {
         return false
     }
@@ -547,7 +546,7 @@ fl_use_row_start: fn(tokens: [FmtTok], open: Int, cursor: Int) -> Bool {
 // `use { … }` group, or within one import path.
 fl_in_use: fn(tokens: [FmtTok], index: Int) -> Bool {
     open: fl_enclosing_brace(tokens, index)
-    if open >= 0 && fl_kind(tokens, open - 1) == TOKEN_KW_USE -> return true
+    if open >= 0 && fl_kind(tokens, open - 1) == TOKEN_KW_USE { return true }
     ^cursor: index - 1
     loop cursor >= 0 && (fl_kind(tokens, cursor) == TOKEN_IDENT || fl_kind(tokens, cursor) == TOKEN_DOT || fl_kind(tokens, cursor) == TOKEN_COLON) {
         cursor -= 1
@@ -569,7 +568,7 @@ fl_single_member_import_list: fn(tokens: [FmtTok], index: Int) -> Bool {
 // `^name:` or `^^name:` opening a parameter, after any bare `#Marker`.
 fl_leading_param_sigil: fn(tokens: [FmtTok], index: Int) -> Bool {
     kind: fl_kind(tokens, index)
-    if kind != TOKEN_CARET && kind != TOKEN_CARET_CARET -> return false
+    if kind != TOKEN_CARET && kind != TOKEN_CARET_CARET { return false }
     if fl_kind(tokens, index + 1) != TOKEN_IDENT || fl_kind(tokens, index + 2) != TOKEN_COLON {
         return false
     }
@@ -588,16 +587,16 @@ fl_piped_generic_bounds_end: fn(tokens: [FmtTok], index: Int) -> Int {
         return -1
     }
     ^end: index + 1
-    loop fl_kind(tokens, end) == TOKEN_PIPE && fl_kind(tokens, end + 1) == TOKEN_IDENT -> end += 2
+    loop fl_kind(tokens, end) == TOKEN_PIPE && fl_kind(tokens, end + 1) == TOKEN_IDENT { end += 2 }
     if end == index + 1 || (fl_kind(tokens, end) != TOKEN_COMMA && fl_kind(tokens, end) != TOKEN_GT) {
         return -1
     }
     // Back over the earlier parameters, `Name` or `Name: bounds`, to the `<`.
     ^cursor: index - 3
-    loop cursor >= 0 && fl_generic_param_token(tokens[cursor].kind) -> cursor -= 1
-    if fl_kind(tokens, cursor) != TOKEN_LT -> return -1
+    loop cursor >= 0 && fl_generic_param_token(tokens[cursor].kind) { cursor -= 1 }
+    if fl_kind(tokens, cursor) != TOKEN_LT { return -1 }
     owner: fl_kind(tokens, cursor - 1)
-    if owner == TOKEN_KW_FN || owner == TOKEN_KW_STRUCT -> end else -> -1
+    if owner == TOKEN_KW_FN || owner == TOKEN_KW_STRUCT { end } else { -1 }
 }
 
 fl_generic_param_token: fn(kind: Int) -> Bool {
@@ -611,7 +610,7 @@ fl_late_effect_row_end: fn(tokens: [FmtTok], index: Int) -> Int {
         return -1
     }
     close: fl_matching(tokens, index + 3, TOKEN_LBRACKET, TOKEN_RBRACKET)
-    if close < 0 || fl_kind(tokens, close + 1) != TOKEN_GT -> return -1
+    if close < 0 || fl_kind(tokens, close + 1) != TOKEN_GT { return -1 }
     close + 2
 }
 
@@ -620,7 +619,7 @@ fl_late_effect_row_end: fn(tokens: [FmtTok], index: Int) -> Int {
 // the parameter list's `)` when a type follows and the declaration ends at
 // `= "…"`.
 fl_bare_foreign_return: fn(tokens: [FmtTok], index: Int) -> Bool {
-    if fl_kind(tokens, index) != TOKEN_RPAREN -> return false
+    if fl_kind(tokens, index) != TOKEN_RPAREN { return false }
     after: fl_kind(tokens, index + 1)
     if after != TOKEN_IDENT && after != TOKEN_QUESTION && after != TOKEN_LBRACKET && after != TOKEN_LPAREN {
         return false
@@ -629,12 +628,12 @@ fl_bare_foreign_return: fn(tokens: [FmtTok], index: Int) -> Bool {
     ^open: index
     loop open >= 0 {
         kind: tokens[open].kind
-        if kind == TOKEN_RPAREN -> depth += 1
-        if kind == TOKEN_LPAREN -> depth -= 1
-        if depth == 0 -> break
+        if kind == TOKEN_RPAREN { depth += 1 }
+        if kind == TOKEN_LPAREN { depth -= 1 }
+        if depth == 0 { break }
         open -= 1
     }
-    if open < 1 || tokens[open - 1].kind != TOKEN_KW_FN -> return false
+    if open < 1 || tokens[open - 1].kind != TOKEN_KW_FN { return false }
     depth = 0
     ^cursor: index + 1
     loop cursor < tokens.len() {
@@ -647,7 +646,7 @@ fl_bare_foreign_return: fn(tokens: [FmtTok], index: Int) -> Bool {
             kind == TOKEN_LBRACE || kind == TOKEN_RBRACE || kind == TOKEN_BANG || kind == TOKEN_MINUS || kind == TOKEN_UNIFIED_ARROW || kind == TOKEN_KW_FN -> return false
             else -> {}
         }
-        if depth < 0 -> return false
+        if depth < 0 { return false }
         cursor += 1
     }
     false
@@ -655,7 +654,7 @@ fl_bare_foreign_return: fn(tokens: [FmtTok], index: Int) -> Bool {
 
 // The type name `Unit`, not a path head, call or constructor.
 fl_unit_type_name: fn(tokens: [FmtTok], index: Int) -> Bool {
-    if fl_kind(tokens, index) != TOKEN_IDENT || tokens[index].text != FL_TYPE_UNIT -> return false
+    if fl_kind(tokens, index) != TOKEN_IDENT || tokens[index].text != FL_TYPE_UNIT { return false }
     after: fl_kind(tokens, index + 1)
     after != TOKEN_DOT && after != TOKEN_LPAREN && after != TOKEN_LT && after != TOKEN_COLON
 }
@@ -672,84 +671,8 @@ fl_is_closer: fn(kind: Int) -> Bool {
 // trailing comma may sit before the comments that end a list.
 fl_kind_past_comments: fn(tokens: [FmtTok], index: Int) -> Int {
     ^cursor: index
-    loop cursor < tokens.len() && fl_is_comment(tokens[cursor].kind) -> cursor += 1
+    loop cursor < tokens.len() && fl_is_comment(tokens[cursor].kind) { cursor += 1 }
     fl_kind(tokens, cursor)
-}
-
-// An `->` that opens the body of a statement-position `loop`, `if`, or
-// `else`. Arm, callable, lambda, and value-position arrows are not bodies.
-fl_is_control_body_arrow: fn(tokens: [FmtTok], arrow: Int) -> Bool {
-    if tokens[arrow].kind != TOKEN_UNIFIED_ARROW -> return false
-    if fl_kind(tokens, arrow - 1) == TOKEN_KW_ELSE -> return true
-    ^depth: 0
-    ^cursor: arrow - 1
-    loop cursor >= 0 {
-        kind: tokens[cursor].kind
-        if fl_is_closer(kind) -> depth += 1 else if fl_is_opener(kind) {
-            if depth == 0 -> break
-            depth -= 1
-        } else if depth == 0 && (kind == TOKEN_SEMI || kind == TOKEN_KW_ELSE || kind == TOKEN_UNIFIED_ARROW) {
-            break
-        }
-        cursor -= 1
-    }
-    ^head: cursor + 1
-    loop head < arrow && fl_is_trivia(tokens[head].kind) -> head += 1
-    head < arrow && (tokens[head].kind == TOKEN_KW_LOOP || tokens[head].kind == TOKEN_KW_IF)
-}
-
-// The token that ends the one-statement body after `arrow`.
-fl_control_body_end: fn(tokens: [FmtTok], arrow: Int) -> Int {
-    ^depth: 0
-    loop cursor in arrow + 1..<tokens.len() {
-        kind: tokens[cursor].kind
-        if fl_is_opener(kind) {
-            depth += 1
-            skip
-        }
-        if fl_is_closer(kind) {
-            if depth == 0 -> return cursor
-            depth -= 1
-            skip
-        }
-        if depth == 0 && (kind == TOKEN_SEMI || kind == TOKEN_EOF || kind == TOKEN_KW_ELSE) {
-            return cursor
-        }
-        // The lexer's line-break `;` follows the comments before the next
-        // statement; a comment on its own line already sits after the body.
-        if depth == 0 && tokens[cursor].own_line && cursor > arrow + 1 -> return cursor
-    }
-    tokens.len()
-}
-
-// "The formatter chooses the arrow when one simple body
-// fits and braces otherwise." Both spellings of a statement-position control
-// body canonicalize to the braced body; the arrow choice is layout. A body
-// already written as one block after its arrow (`else -> { ... }`, the arm
-// braces fmt adds around a broken body) is that block.
-fl_canonicalize_control_arrow_bodies: fn(tokens: [FmtTok]) -> [FmtTok] {
-    ^closes: [Int]{}
-    loop _ in 0..<tokens.len() + 1 -> closes.push(0)
-    ^bodies: [Bool]{}
-    ^blocks: [Bool]{}
-    loop index in 0..<tokens.len() {
-        body: fl_is_control_body_arrow(tokens, index)
-        end: if body -> fl_control_body_end(tokens, index) else -> -1
-        block: body && fl_kind(tokens, index + 1) == TOKEN_LBRACE && fl_matching(tokens, index + 1, TOKEN_LBRACE, TOKEN_RBRACE) == end - 1
-        bodies.push(body && !block)
-        blocks.push(block)
-        if body && !block -> closes[end] = closes[end] + 1
-    }
-    ^out: [FmtTok]{}
-    loop index in 0..<tokens.len() {
-        loop _ in 0..<closes[index] -> out.push(fl_synthetic(TOKEN_RBRACE, "}}"))
-        if blocks[index] -> skip
-        if bodies[index] -> out.push(fl_synthetic(TOKEN_LBRACE, "{{")) else {
-            out.push(tokens[index])
-        }
-    }
-    loop _ in 0..<closes[tokens.len()] -> out.push(fl_synthetic(TOKEN_RBRACE, "}}"))
-    out
 }
 
 // A function type keeps no names for its positional parameters (labels follow
@@ -757,13 +680,13 @@ fl_canonicalize_control_arrow_bodies: fn(tokens: [FmtTok]) -> [FmtTok] {
 // `fn(line: String) -> View<str> from line` is `fn(String) -> View<str> from _0`.
 fl_canonicalize_fn_type_names: fn(tokens: [FmtTok]) -> [FmtTok] {
     ^dropped: [Bool]{}
-    loop _ in 0..<tokens.len() -> dropped.push(false)
+    loop _ in 0..<tokens.len() { dropped.push(false) }
     ^renamed: [String:String]{}
     ^out: [FmtTok]{}
     loop index in 0..<tokens.len() {
-        if tokens[index].kind != TOKEN_KW_FN || fl_kind(tokens, index + 1) != TOKEN_LPAREN -> skip
+        if tokens[index].kind != TOKEN_KW_FN || fl_kind(tokens, index + 1) != TOKEN_LPAREN { skip }
         close: fl_matching(tokens, index + 1, TOKEN_LPAREN, TOKEN_RPAREN)
-        if close < 0 || fl_fn_has_body(tokens, close) -> skip
+        if close < 0 || fl_fn_has_body(tokens, close) { skip }
         ^names: [String:Int]{}
         ^position: 0
         ^depth: 0
@@ -778,7 +701,7 @@ fl_canonicalize_fn_type_names: fn(tokens: [FmtTok]) -> [FmtTok] {
                 depth -= 1
                 skip
             }
-            if depth != 0 -> skip
+            if depth != 0 { skip }
             if kind == TOKEN_STAR {
                 labels = true
                 skip
@@ -802,7 +725,7 @@ fl_canonicalize_fn_type_names: fn(tokens: [FmtTok]) -> [FmtTok] {
                     if names.get(tokens[source].text) == .Val(slot) {
                         renamed["{source}"] = "_{slot}"
                     }
-                    if fl_kind(tokens, source + 1) != TOKEN_PIPE -> break
+                    if fl_kind(tokens, source + 1) != TOKEN_PIPE { break }
                     source += 2
                 }
                 break
@@ -811,7 +734,7 @@ fl_canonicalize_fn_type_names: fn(tokens: [FmtTok]) -> [FmtTok] {
         }
     }
     loop index in 0..<tokens.len() {
-        if dropped[index] -> skip
+        if dropped[index] { skip }
         if renamed.get("{index}") == .Val(name) {
             out.push(fl_synthetic(TOKEN_IDENT, name))
             skip
@@ -827,11 +750,11 @@ fl_fn_has_body: fn(tokens: [FmtTok], close: Int) -> Bool {
     ^depth: 0
     loop cursor in close + 1..<tokens.len() {
         kind: tokens[cursor].kind
-        if depth == 0 && kind == TOKEN_LBRACE -> return true
+        if depth == 0 && kind == TOKEN_LBRACE { return true }
         if depth == 0 && (kind == TOKEN_SEMI || kind == TOKEN_EOF || kind == TOKEN_COMMA || kind == TOKEN_RBRACE || kind == TOKEN_RPAREN || kind == TOKEN_RBRACKET) {
             return false
         }
-        if kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET || kind == TOKEN_LT -> depth += 1
+        if kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET || kind == TOKEN_LT { depth += 1 }
         // The `>` closing an effect arrow `-[E]>` closes no `<`.
         if kind == TOKEN_RPAREN || kind == TOKEN_RBRACKET || (kind == TOKEN_GT && depth > 0) {
             depth -= 1
@@ -842,7 +765,7 @@ fl_fn_has_body: fn(tokens: [FmtTok], close: Int) -> Bool {
 
 fl_all_trivia: fn(tokens: [FmtTok]) -> Bool {
     loop token in tokens {
-        if !fl_is_trivia(token.kind) -> return false
+        if !fl_is_trivia(token.kind) { return false }
     }
     true
 }
@@ -852,8 +775,8 @@ fl_canonicalize_file_prefix: fn(tokens: [FmtTok]) -> [FmtTok] {
     ^chunk: [FmtTok]{}
     ^brace_depth: 0
     loop token in tokens {
-        if token.kind == TOKEN_LBRACE -> brace_depth += 1
-        if token.kind == TOKEN_RBRACE -> brace_depth -= 1
+        if token.kind == TOKEN_LBRACE { brace_depth += 1 }
+        if token.kind == TOKEN_RBRACE { brace_depth -= 1 }
         end: token.kind == TOKEN_EOF || (brace_depth == 0 && token.kind == TOKEN_SEMI)
         chunk.push(token.copy())
         if end {
@@ -861,22 +784,22 @@ fl_canonicalize_file_prefix: fn(tokens: [FmtTok]) -> [FmtTok] {
             chunk = [FmtTok]{}
         }
     }
-    if chunk.len() > 0 -> chunks.push(chunk)
+    if chunk.len() > 0 { chunks.push(chunk) }
 
     ^groups: [FmtGroup]{}
     ^leading: [FmtTok]{}
     loop current in chunks {
         if fl_all_trivia(current) {
-            loop token in current -> leading.push(token)
+            loop token in current { leading.push(token) }
             skip
         }
-        loop token in current -> leading.push(token)
+        loop token in current { leading.push(token) }
         groups.push(FmtGroup{category: fl_file_chunk_category(leading), tokens: leading})
         leading = [FmtTok]{}
     }
-    if leading.len() > 0 -> groups.push(FmtGroup{category: 3, tokens: leading})
+    if leading.len() > 0 { groups.push(FmtGroup{category: 3, tokens: leading}) }
     loop directive in 0..<groups.len() {
-        if !fl_is_spanless_file_marker_group(groups[directive].tokens) -> skip
+        if !fl_is_spanless_file_marker_group(groups[directive].tokens) { skip }
         ^displaced: [FmtTok]{}
         ^rest: [FmtTok]{}
         ^leading_trivia: true
@@ -908,22 +831,22 @@ fl_canonicalize_file_prefix: fn(tokens: [FmtTok]) -> [FmtTok] {
         // The displaced trivia drains even when no item follows.
         groups[directive].tokens = rest
         if target >= 0 {
-            loop token in groups[target].tokens -> displaced.push(token)
+            loop token in groups[target].tokens { displaced.push(token) }
             groups[target].tokens = displaced
         }
     }
     loop import in 0..<groups.len() {
-        if groups[import].category != 1 -> skip
+        if groups[import].category != 1 { skip }
         ^hoisted: [FmtTok]{}
         // An earlier import keeps its own comments: fmt prints every import in
         // one `use` group under the first import's comments.
         loop earlier in 0..<import {
-            if groups[earlier].category == 1 -> skip
+            if groups[earlier].category == 1 { skip }
             ^retained: [FmtTok]{}
             ^depth: 0
             loop token in groups[earlier].tokens {
-                if token.kind == TOKEN_LBRACE -> depth += 1
-                if token.kind == TOKEN_RBRACE -> depth -= 1
+                if token.kind == TOKEN_LBRACE { depth += 1 }
+                if token.kind == TOKEN_RBRACE { depth -= 1 }
                 if fl_is_comment(token.kind) && depth == 0 {
                     hoisted.push(token)
                     skip
@@ -933,7 +856,7 @@ fl_canonicalize_file_prefix: fn(tokens: [FmtTok]) -> [FmtTok] {
             groups[earlier].tokens = retained
         }
         if hoisted.len() > 0 {
-            loop token in groups[import].tokens -> hoisted.push(token)
+            loop token in groups[import].tokens { hoisted.push(token) }
             groups[import].tokens = hoisted
         }
     }
@@ -941,7 +864,7 @@ fl_canonicalize_file_prefix: fn(tokens: [FmtTok]) -> [FmtTok] {
     loop category in 0..<4 {
         loop group in groups {
             if group.category == category {
-                loop token in group.tokens -> out.push(token)
+                loop token in group.tokens { out.push(token) }
             }
         }
     }
@@ -951,7 +874,7 @@ fl_canonicalize_file_prefix: fn(tokens: [FmtTok]) -> [FmtTok] {
 fl_code_tokens: fn(tokens: [FmtTok]) -> [FmtTok] {
     ^out: [FmtTok]{}
     loop token in tokens {
-        if !fl_is_trivia(token.kind) -> out.push(token.copy())
+        if !fl_is_trivia(token.kind) { out.push(token.copy()) }
     }
     out
 }
@@ -963,11 +886,11 @@ fl_is_spanless_file_marker_group: fn(tokens: [FmtTok]) -> Bool {
 
 fl_file_chunk_category: fn(chunk: [FmtTok]) -> Int {
     code: fl_code_tokens(chunk)
-    if code.len() == 0 -> return 3
-    if code[0].kind == TOKEN_KW_USE -> return 1
+    if code.len() == 0 { return 3 }
+    if code[0].kind == TOKEN_KW_USE { return 1 }
     if code.len() >= 2 && code[0].kind == TOKEN_HASH && code[1].kind == TOKEN_IDENT {
-        if code[1].text == FL_MARKER_NO_PRELUDE -> return 0
-        if code[1].text == FL_MARKER_TARGET || code[1].text == FL_MARKER_HTML -> return 2
+        if code[1].text == FL_MARKER_NO_PRELUDE { return 0 }
+        if code[1].text == FL_MARKER_TARGET || code[1].text == FL_MARKER_HTML { return 2 }
     }
     3
 }
@@ -991,16 +914,16 @@ fl_expand_marker_groups: fn(tokens: [FmtTok]) -> [FmtTok] {
                     split: cursor == end || (kind == TOKEN_COMMA && paren_depth == 0 && brace_depth == 0 && bracket_depth == 0)
                     if split {
                         out.push(tokens[index])
-                        loop member in group_start..<cursor -> out.push(tokens[member])
+                        loop member in group_start..<cursor { out.push(tokens[member]) }
                         group_start = cursor + 1
                         skip
                     }
-                    if kind == TOKEN_LPAREN -> paren_depth += 1
-                    if kind == TOKEN_RPAREN -> paren_depth -= 1
-                    if kind == TOKEN_LBRACE -> brace_depth += 1
-                    if kind == TOKEN_RBRACE -> brace_depth -= 1
-                    if kind == TOKEN_LBRACKET -> bracket_depth += 1
-                    if kind == TOKEN_RBRACKET -> bracket_depth -= 1
+                    if kind == TOKEN_LPAREN { paren_depth += 1 }
+                    if kind == TOKEN_RPAREN { paren_depth -= 1 }
+                    if kind == TOKEN_LBRACE { brace_depth += 1 }
+                    if kind == TOKEN_RBRACE { brace_depth -= 1 }
+                    if kind == TOKEN_LBRACKET { bracket_depth += 1 }
+                    if kind == TOKEN_RBRACKET { bracket_depth -= 1 }
                 }
                 index = end + 1
                 skip
@@ -1016,10 +939,10 @@ fl_expand_marker_groups: fn(tokens: [FmtTok]) -> [FmtTok] {
 fl_matching: fn(tokens: [FmtTok], open: Int, opener: Int, closer: Int) -> Int {
     ^depth: 0
     loop index in open..<tokens.len() {
-        if tokens[index].kind == opener -> depth += 1
+        if tokens[index].kind == opener { depth += 1 }
         if tokens[index].kind == closer {
             depth -= 1
-            if depth == 0 -> return index
+            if depth == 0 { return index }
         }
     }
     -1
@@ -1035,7 +958,7 @@ fl_canonicalize_static_generic_calls: fn(tokens: [FmtTok]) -> [FmtTok] {
                 out.push(tokens[index])
                 out.push(tokens[close + 1])
                 out.push(tokens[close + 2])
-                loop generic in index + 1..<close + 1 -> out.push(tokens[generic])
+                loop generic in index + 1..<close + 1 { out.push(tokens[generic]) }
                 index = close + 3
                 skip
             }
@@ -1066,7 +989,7 @@ fl_canonicalize_external_methods: fn(tokens: [FmtTok]) -> [FmtTok] {
                     out.push(fl_synthetic(TOKEN_KW_IMPL, "impl"))
                     out.push(tokens[index])
                     out.push(fl_synthetic(TOKEN_LBRACE, "{{"))
-                    loop body in index + 2..<body_close + 1 -> out.push(tokens[body])
+                    loop body in index + 2..<body_close + 1 { out.push(tokens[body]) }
                     out.push(fl_synthetic(TOKEN_RBRACE, "}}"))
                     index = body_close + 1
                     skip
@@ -1085,7 +1008,7 @@ fl_canonicalize_external_methods: fn(tokens: [FmtTok]) -> [FmtTok] {
                     out.push(fl_synthetic(TOKEN_KW_IMPL, "impl"))
                     out.push(tokens[index])
                     out.push(fl_synthetic(TOKEN_LBRACE, "{{"))
-                    loop body in index + 2..<method_end -> out.push(tokens[body])
+                    loop body in index + 2..<method_end { out.push(tokens[body]) }
                     out.push(fl_synthetic(TOKEN_RBRACE, "}}"))
                     index = method_end
                     skip
@@ -1100,28 +1023,28 @@ fl_canonicalize_external_methods: fn(tokens: [FmtTok]) -> [FmtTok] {
 
 fl_enum_group_commas: fn(tokens: [FmtTok]) -> [Bool] {
     ^ignored: [Bool]{}
-    loop _ in 0..<tokens.len() -> ignored.push(false)
+    loop _ in 0..<tokens.len() { ignored.push(false) }
     ^enum_base_depth: -1
     ^awaiting_enum_body: false
     ^brace_stack: [Int]{}
     loop index in 0..<tokens.len() {
         kind: tokens[index].kind
-        if kind == TOKEN_KW_ENUM -> awaiting_enum_body = true else if kind == TOKEN_LBRACE {
+        if kind == TOKEN_KW_ENUM { awaiting_enum_body = true } else if kind == TOKEN_LBRACE {
             brace_stack.push(index)
             if awaiting_enum_body {
                 enum_base_depth = brace_stack.len()
                 awaiting_enum_body = false
             }
         } else if kind == TOKEN_RBRACE {
-            if enum_base_depth == brace_stack.len() -> enum_base_depth = -1
-            if brace_stack.len() > 0 -> ^_: brace_stack.pop()
+            if enum_base_depth == brace_stack.len() { enum_base_depth = -1 }
+            if brace_stack.len() > 0 { ^_: brace_stack.pop() }
         } else if kind == TOKEN_COMMA && enum_base_depth >= 0 && brace_stack.len() > enum_base_depth && fl_is_ident(tokens, index - 1) && fl_is_ident(tokens, index + 1) {
             group_open: brace_stack[brace_stack.len() - 1]
             ^has_field_colon: false
             loop cursor in group_open + 1..<index {
-                if tokens[cursor].kind == TOKEN_COLON -> has_field_colon = true
+                if tokens[cursor].kind == TOKEN_COLON { has_field_colon = true }
             }
-            if !has_field_colon -> ignored[index] = true
+            if !has_field_colon { ignored[index] = true }
         }
     }
     ignored
@@ -1133,7 +1056,7 @@ fl_enum_group_commas: fn(tokens: [FmtTok]) -> [Bool] {
 // commas sit inside parentheses and stay.
 fl_declaration_field_commas: fn(tokens: [FmtTok]) -> [Bool] {
     ^ignored: [Bool]{}
-    loop _ in 0..<tokens.len() -> ignored.push(false)
+    loop _ in 0..<tokens.len() { ignored.push(false) }
     ^awaiting_struct_body: false
     ^struct_depth: -1
     ^brace_depth: 0
@@ -1141,14 +1064,14 @@ fl_declaration_field_commas: fn(tokens: [FmtTok]) -> [Bool] {
     ^bracket_depth: 0
     loop index in 0..<tokens.len() {
         kind: tokens[index].kind
-        if kind == TOKEN_KW_STRUCT || kind == TOKEN_KW_ENUM -> awaiting_struct_body = true else if kind == TOKEN_LBRACE {
+        if kind == TOKEN_KW_STRUCT || kind == TOKEN_KW_ENUM { awaiting_struct_body = true } else if kind == TOKEN_LBRACE {
             brace_depth += 1
             if awaiting_struct_body {
                 struct_depth = brace_depth
                 awaiting_struct_body = false
             }
         } else if kind == TOKEN_RBRACE {
-            if struct_depth == brace_depth -> struct_depth = -1
+            if struct_depth == brace_depth { struct_depth = -1 }
             brace_depth -= 1
         } else if kind == TOKEN_LPAREN { paren_depth += 1 } else if kind == TOKEN_RPAREN {
             paren_depth -= 1
@@ -1166,7 +1089,7 @@ fl_declaration_field_commas: fn(tokens: [FmtTok]) -> [Bool] {
 // table it keeps on one line, so the separator is optional layout.
 fl_table_arm_commas: fn(tokens: [FmtTok]) -> [Bool] {
     ^ignored: [Bool]{}
-    loop _ in 0..<tokens.len() -> ignored.push(false)
+    loop _ in 0..<tokens.len() { ignored.push(false) }
     // One entry per open `{`: -1 for a brace that is not a table, else the
     // paren and bracket depth at its opening.
     ^tables: [Int]{}
@@ -1174,14 +1097,14 @@ fl_table_arm_commas: fn(tokens: [FmtTok]) -> [Bool] {
     ^previous: TOKEN_EOF
     loop index in 0..<tokens.len() {
         kind: tokens[index].kind
-        if fl_is_comment(kind) -> skip
+        if fl_is_comment(kind) { skip }
         if {
             kind == TOKEN_LBRACE -> {
                 opens_table: previous == TOKEN_KW_IF || previous == TOKEN_EQ_EQ || previous == TOKEN_NOT_EQ || previous == TOKEN_LT || previous == TOKEN_LE || previous == TOKEN_GT || previous == TOKEN_GE
-                tables.push(if opens_table -> depth else -> -1)
+                tables.push(if opens_table { depth } else { -1 })
             }
             kind == TOKEN_RBRACE -> {
-                if tables.len() > 0 -> ^_: tables.pop()
+                if tables.len() > 0 { ^_: tables.pop() }
             }
             kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET -> depth += 1
             kind == TOKEN_RPAREN || kind == TOKEN_RBRACKET -> depth -= 1
@@ -1198,9 +1121,9 @@ fl_redundant_default_file_alias: fn(canonical: [FmtTok], tokens: [FmtTok], index
     if index + 1 >= tokens.len() || tokens[index].kind != TOKEN_IDENT || tokens[index].text != FL_KW_AS {
         return false
     }
-    if canonical.len() == 0 || canonical[canonical.len() - 1].kind != TOKEN_STRING -> return false
+    if canonical.len() == 0 || canonical[canonical.len() - 1].kind != TOKEN_STRING { return false }
     path: fl_plain_string_value(canonical[canonical.len() - 1].parts) ?? return false
-    if tokens[index + 1].kind != TOKEN_IDENT -> return false
+    if tokens[index + 1].kind != TOKEN_IDENT { return false }
     segments: path.split("/").to_list()
     segments.len() > 0 && segments[segments.len() - 1] == tokens[index + 1].text
 }
@@ -1209,7 +1132,7 @@ fl_plain_string_value: fn(parts: [FmtPart]) -> String? {
     ^value: ""
     loop part in parts {
         // A raw `\xNN` byte is not plain text.
-        if part.kind != STRING_PART_TEXT -> return None
+        if part.kind != STRING_PART_TEXT { return None }
         value = "{value}{part.text}"
     }
     Val(value)
@@ -1220,31 +1143,31 @@ fl_payload_kind: fn(kind: Int) -> Bool {
 }
 
 fl_tokens_equal: fn(left: FmtTok, right: FmtTok) -> Bool {
-    if left.kind != right.kind -> return false
+    if left.kind != right.kind { return false }
     if left.kind == TOKEN_STRING || left.kind == TOKEN_RAW_STRING {
         return fl_string_parts_equal(left.parts, right.parts)
     }
-    if fl_payload_kind(left.kind) -> return left.text == right.text
+    if fl_payload_kind(left.kind) { return left.text == right.text }
     true
 }
 
 fl_without_terminators: fn(tokens: [FmtTok]) -> [FmtTok] {
     ^out: [FmtTok]{}
     loop token in tokens {
-        if token.kind != TOKEN_SEMI && token.kind != TOKEN_EOF -> out.push(token.copy())
+        if token.kind != TOKEN_SEMI && token.kind != TOKEN_EOF { out.push(token.copy()) }
     }
     out
 }
 
 fl_string_parts_equal: fn(left: [FmtPart], right: [FmtPart]) -> Bool {
-    if left.len() != right.len() -> return false
+    if left.len() != right.len() { return false }
     loop index in 0..<left.len() {
         a: left[index]
         b: right[index]
-        if a.kind != b.kind -> return false
-        if a.kind == STRING_PART_TEXT && a.text != b.text -> return false
+        if a.kind != b.kind { return false }
+        if a.kind == STRING_PART_TEXT && a.text != b.text { return false }
         // Equal bytes are the same string; no byte parts are compared.
-        if a.kind == STRING_PART_BYTE && a.byte != b.byte -> return false
+        if a.kind == STRING_PART_BYTE && a.byte != b.byte { return false }
         if a.kind == STRING_PART_INTERPOLATION && fl_ordered_token_diff("<string interpolation>", fl_without_terminators(a.tokens), fl_without_terminators(b.tokens)) != "" {
             return false
         }
@@ -1253,7 +1176,7 @@ fl_string_parts_equal: fn(left: [FmtPart], right: [FmtPart]) -> Bool {
 }
 
 fl_describe: fn(tokens: [FmtTok], index: Int) -> String {
-    if index < 0 || index >= tokens.len() -> return "None"
+    if index < 0 || index >= tokens.len() { return "None" }
     "kind {tokens[index].kind} `{tokens[index].text}`"
 }
 
@@ -1344,9 +1267,9 @@ fl_ordered_token_diff: fn(path: String, original: [FmtTok], formatted: [FmtTok])
         }
         return "fmt changed ordered token {original_i} on {path}:\n  before: {fl_describe(original, original_i)}\n  after: {fl_describe(formatted, formatted_i)}"
     }
-    if added_arm_blocks.len() != 0 -> return "fmt left an unmatched arm block on {path}"
-    if braced_payloads.len() != 0 -> return "fmt left a labeled payload's `)` unmatched on {path}"
-    if unwrapped_markers.len() != 0 -> return "fmt left an in-body marker's `)` unmatched on {path}"
+    if added_arm_blocks.len() != 0 { return "fmt left an unmatched arm block on {path}" }
+    if braced_payloads.len() != 0 { return "fmt left a labeled payload's `)` unmatched on {path}" }
+    if unwrapped_markers.len() != 0 { return "fmt left an in-body marker's `)` unmatched on {path}" }
     ""
 }
 
@@ -1359,8 +1282,8 @@ fl_formatted_loop_header_comma: fn(tokens: [FmtTok], index: Int) -> Bool {
     ^cursor: index - 1
     loop cursor >= 0 {
         kind: tokens[cursor].kind
-        if fl_is_closer(kind) -> depth += 1 else if fl_is_opener(kind) {
-            if depth == 0 -> return false
+        if fl_is_closer(kind) { depth += 1 } else if fl_is_opener(kind) {
+            if depth == 0 { return false }
             depth -= 1
         } else if depth == 0 && kind == TOKEN_COMMA { return false } else if depth == 0 && kind == TOKEN_KW_LOOP {
             return true
@@ -1376,16 +1299,16 @@ fl_reordered_simple_union_type: fn(original: [FmtTok], original_i: Int, formatte
     }
     left: fl_simple_union_members(original, original_i)
     right: fl_simple_union_members(formatted, formatted_i)
-    if left.end < 0 || right.end < 0 -> return fl_no_step()
-    if fl_sorted(left.members) != fl_sorted(right.members) -> return fl_no_step()
+    if left.end < 0 || right.end < 0 { return fl_no_step() }
+    if fl_sorted(left.members) != fl_sorted(right.members) { return fl_no_step() }
     FmtStep{ok: true, original: left.end, formatted: right.end}
 }
 
 fl_typed_literal_dot_rewrite: fn(original: [FmtTok], original_i: Int, formatted: [FmtTok], formatted_i: Int) -> Bool {
-    if fl_kind(original, original_i) != TOKEN_DOT -> return false
+    if fl_kind(original, original_i) != TOKEN_DOT { return false }
     body: fl_kind(original, original_i + 1)
-    if body != TOKEN_LBRACE && body != TOKEN_STRING -> return false
-    if formatted_i >= formatted.len() -> return false
+    if body != TOKEN_LBRACE && body != TOKEN_STRING { return false }
+    if formatted_i >= formatted.len() { return false }
     fl_tokens_equal(original[original_i + 1], formatted[formatted_i])
 }
 
@@ -1409,12 +1332,12 @@ fl_inbody_marker_simple_parens: fn(tokens: [FmtTok], open: Int) -> Int {
     }
     first: fl_kind(tokens, open + 1)
     if first == TOKEN_STRING || first == TOKEN_RAW_STRING || first == TOKEN_INT || first == TOKEN_FLOAT || first == TOKEN_UNIT_NUMBER {
-        return if fl_kind(tokens, open + 2) == TOKEN_RPAREN -> open + 2 else -> -1
+        return if fl_kind(tokens, open + 2) == TOKEN_RPAREN { open + 2 } else { -1 }
     }
     ^cursor: open + 1
     loop fl_is_ident(tokens, cursor) {
-        if fl_kind(tokens, cursor + 1) == TOKEN_RPAREN -> return cursor + 1
-        if fl_kind(tokens, cursor + 1) != TOKEN_DOT -> return -1
+        if fl_kind(tokens, cursor + 1) == TOKEN_RPAREN { return cursor + 1 }
+        if fl_kind(tokens, cursor + 1) != TOKEN_DOT { return -1 }
         cursor += 2
     }
     -1
@@ -1423,15 +1346,15 @@ fl_inbody_marker_simple_parens: fn(tokens: [FmtTok], open: Int) -> Int {
 // A union the parser sorts: a struct field or parameter
 // annotation, or the parenthesized error side of a fallible type `(E1 | E2)!`.
 fl_union_type_position: fn(tokens: [FmtTok], start: Int) -> Bool {
-    if fl_simple_union_type_annotation(tokens, start) -> return true
-    if fl_kind(tokens, start - 1) != TOKEN_LPAREN -> return false
+    if fl_simple_union_type_annotation(tokens, start) { return true }
+    if fl_kind(tokens, start - 1) != TOKEN_LPAREN { return false }
     members: fl_simple_union_members(tokens, start)
     members.end >= 0 && fl_kind(tokens, members.end) == TOKEN_RPAREN && fl_kind(tokens, members.end + 1) == TOKEN_BANG
 }
 
 fl_simple_union_type_annotation: fn(tokens: [FmtTok], start: Int) -> Bool {
     colon: start - 1
-    if fl_kind(tokens, colon) != TOKEN_COLON -> return false
+    if fl_kind(tokens, colon) != TOKEN_COLON { return false }
     ^awaiting_struct_body: false
     ^awaiting_fn_params: false
     ^struct_scopes: [[Int]]{}
@@ -1441,7 +1364,7 @@ fl_simple_union_type_annotation: fn(tokens: [FmtTok], start: Int) -> Bool {
     ^bracket_depth: 0
     loop index in 0..<colon {
         kind: tokens[index].kind
-        if kind == TOKEN_KW_STRUCT -> awaiting_struct_body = true else if kind == TOKEN_KW_FN {
+        if kind == TOKEN_KW_STRUCT { awaiting_struct_body = true } else if kind == TOKEN_KW_FN {
             awaiting_fn_params = true
         } else if kind == TOKEN_LBRACE {
             brace_depth += 1
@@ -1477,11 +1400,11 @@ fl_simple_union_type_annotation: fn(tokens: [FmtTok], start: Int) -> Bool {
 // -1 when the type is not a simple union.
 fl_simple_union_members: fn(tokens: [FmtTok], start: Int) -> {members: [String], end: Int} {
     none: {members: [String]{}, end: -1}
-    if fl_kind(tokens, start) != TOKEN_IDENT -> return none
+    if fl_kind(tokens, start) != TOKEN_IDENT { return none }
     ^members: [String]{tokens[start].text}
     ^cursor: start + 1
     loop fl_kind(tokens, cursor) == TOKEN_PIPE {
-        if fl_kind(tokens, cursor + 1) != TOKEN_IDENT -> return none
+        if fl_kind(tokens, cursor + 1) != TOKEN_IDENT { return none }
         members.push(tokens[cursor + 1].text)
         cursor += 2
     }
@@ -1497,7 +1420,7 @@ fl_text_before: fn(left: String, right: String) -> Bool {
     b: right.bytes()
     ^index: 0
     loop index < a.len() && index < b.len() {
-        if a[index] != b[index] -> return a[index] < b[index]
+        if a[index] != b[index] { return a[index] < b[index] }
         index += 1
     }
     a.len() < b.len()
@@ -1524,7 +1447,7 @@ fl_formatted_arm_block_opens: fn(tokens: [FmtTok], index: Int) -> Bool {
 fl_next_token_matches: fn(original: [FmtTok], original_i: Int, formatted: [FmtTok], formatted_i: Int) -> Bool {
     has_original: original_i < original.len()
     has_formatted: formatted_i < formatted.len()
-    if !has_original && !has_formatted -> return true
+    if !has_original && !has_formatted { return true }
     if has_original && has_formatted {
         return fl_tokens_equal(original[original_i], formatted[formatted_i])
     }
@@ -1536,7 +1459,7 @@ fl_struct_literal_head_before_brace: fn(tokens: [FmtTok], open: Int) -> Bool {
     if kind == TOKEN_DOT || kind == TOKEN_COLON || kind == TOKEN_COMMA || kind == TOKEN_LPAREN || kind == TOKEN_EQ || kind == TOKEN_RETURN {
         return true
     }
-    if kind == TOKEN_IDENT -> return fl_uppercase_start(tokens[open - 1].text)
+    if kind == TOKEN_IDENT { return fl_uppercase_start(tokens[open - 1].text) }
     if kind == TOKEN_RBRACKET {
         bracket_open: open - 2
         return fl_kind(tokens, bracket_open) == TOKEN_LBRACKET && fl_kind(tokens, bracket_open - 1) == TOKEN_IDENT && fl_uppercase_start(tokens[bracket_open - 1].text)
@@ -1550,8 +1473,8 @@ fl_enclosing_brace: fn(tokens: [FmtTok], index: Int) -> Int {
     ^cursor: index - 1
     loop cursor >= 0 {
         kind: tokens[cursor].kind
-        if kind == TOKEN_RBRACE -> depth += 1 else if kind == TOKEN_LBRACE {
-            if depth == 0 -> return cursor
+        if kind == TOKEN_RBRACE { depth += 1 } else if kind == TOKEN_LBRACE {
+            if depth == 0 { return cursor }
             depth -= 1
         }
         cursor -= 1
@@ -1563,7 +1486,7 @@ fl_formatted_struct_shorthand_expansion: fn(tokens: [FmtTok], index: Int) -> Boo
     if fl_kind(tokens, index) != TOKEN_COLON || fl_kind(tokens, index + 1) != TOKEN_IDENT || fl_kind(tokens, index - 1) != TOKEN_IDENT {
         return false
     }
-    if tokens[index - 1].text != tokens[index + 1].text -> return false
+    if tokens[index - 1].text != tokens[index + 1].text { return false }
     open: fl_enclosing_brace(tokens, index)
     open >= 0 && fl_struct_literal_head_before_brace(tokens, open)
 }
@@ -1585,19 +1508,19 @@ fl_exact_use_path_before_alias: fn(tokens: [FmtTok], alias_index: Int) -> Bool {
         }
         cursor -= 1
     }
-    if use_index < 0 -> return false
+    if use_index < 0 { return false }
     length: alias_index - use_index - 1
-    if length < 3 || length % 2 == 0 -> return false
+    if length < 3 || length % 2 == 0 { return false }
     loop offset in 0..<length {
         kind: tokens[use_index + 1 + offset].kind
-        expected: if offset % 2 == 0 -> TOKEN_IDENT else -> TOKEN_DOT
-        if kind != expected -> return false
+        expected: if offset % 2 == 0 { TOKEN_IDENT } else { TOKEN_DOT }
+        if kind != expected { return false }
     }
     true
 }
 
 fl_formatted_struct_separator: fn(tokens: [FmtTok], index: Int) -> Bool {
-    if fl_kind(tokens, index) != TOKEN_COMMA -> return false
+    if fl_kind(tokens, index) != TOKEN_COMMA { return false }
     open: fl_enclosing_brace(tokens, index)
     open >= 0 && fl_struct_literal_head_before_brace(tokens, open)
 }
@@ -1612,21 +1535,21 @@ fl_ordered_sources_diff: fn(original: String, formatted: String) -> String {
 fl_format: fn(src: String) -> {ok: Bool, text: String, codes: String} {
     result: jet_cli_fmt_ordinary(src, false, false)
     ^codes: ""
-    loop diagnostic in result.diagnostics -> codes = "{codes} {diagnostic.code}"
+    loop diagnostic in result.diagnostics { codes = "{codes} {diagnostic.code}" }
     {ok: result.ok, text: result.text, codes: codes}
 }
 
 // "" when formatting keeps the token stream and is byte-stable.
 fl_check_preserves: fn(path: String, src: String, formatted: String) -> String {
-    if fl_lex_codes(src) != "" -> return "source does not lex on {path}:{fl_lex_codes(src)}"
+    if fl_lex_codes(src) != "" { return "source does not lex on {path}:{fl_lex_codes(src)}" }
     if fl_lex_codes(formatted) != "" {
         return "fmt output does not lex on {path}:{fl_lex_codes(formatted)}"
     }
     diff: fl_ordered_token_diff(path, fl_canonical_tokens(src, path), fl_canonical_tokens(formatted, path))
-    if diff != "" -> return diff
+    if diff != "" { return diff }
     twice: fl_format(formatted)
-    if !twice.ok -> return "second fmt failed on {path}:{twice.codes}"
-    if twice.text != formatted -> return "fmt is not byte-stable on {path}"
+    if !twice.ok { return "second fmt failed on {path}:{twice.codes}" }
+    if twice.text != formatted { return "fmt is not byte-stable on {path}" }
     ""
 }
 
@@ -1634,9 +1557,9 @@ fl_collect: fn(dir: String, out: ^[String]) {
     entries: fl_files.list_dir(dir.copy()) !! panic("cannot list {dir}: {err}")
     loop entry in entries {
         // Generated bindings and caches, not checked source.
-        if entry.is_dir && entry.name == ".jet" -> skip
+        if entry.is_dir && entry.name == ".jet" { skip }
         path: "{dir}/{entry.name}"
-        if entry.is_dir -> fl_collect(path, ^out) else if entry.name.ends_with(".jet") {
+        if entry.is_dir { fl_collect(path, ^out) } else if entry.name.ends_with(".jet") {
             out.push(path)
         }
     }
@@ -1660,9 +1583,9 @@ fl_is_config: fn(path: String) -> Bool {
 
 fl_parse_invalid: fn(src: String) -> Bool {
     lexed: lex(src.bytes())
-    if lexed.diagnostics.len() > 0 -> return true
+    if lexed.diagnostics.len() > 0 { return true }
     // fmt refuses a malformed inline `package:` carrier (E1360-E1362) before it parses.
-    if jet_driver_inline_package(src).error != None -> return true
+    if jet_driver_inline_package(src).error != None { return true }
     !jfmt_check_parse_accepts(parse_source(fl_program_source(src).bytes()).diagnostics)
 }
 
@@ -1693,9 +1616,9 @@ fl_check_rewrites_to_canon: fn(path: String, src: String, formatted: String) -> 
     if fl_lex_codes(formatted) != "" {
         return "fmt output does not lex on {path}:{fl_lex_codes(formatted)}"
     }
-    if fl_parse_invalid(formatted) -> return "fmt output of teaching fixture {path} does not parse"
+    if fl_parse_invalid(formatted) { return "fmt output of teaching fixture {path} does not parse" }
     left: fl_teaching_codes(formatted)
-    if left.len() == 0 -> return ""
+    if left.len() == 0 { return "" }
     if left.join(", ") == fl_teaching_codes(src).join(", ") && fl_ordered_sources_diff(src, formatted) == "" {
         return ""
     }
@@ -1706,11 +1629,11 @@ fl_check_rewrites_to_canon: fn(path: String, src: String, formatted: String) -> 
 // `__jet_ffi_` binders lex only in the compiler-reserved lane (E0067). It is
 // generated projection output, not user program source.
 fl_is_generated_projection: fn(path: String, src: String) -> Bool {
-    if fl_file_name(path) != FL_ADAPTATION_AFTER_FILE -> return false
+    if fl_file_name(path) != FL_ADAPTATION_AFTER_FILE { return false }
     diagnostics: lex(src.bytes()).diagnostics
-    if diagnostics.len() == 0 -> return false
+    if diagnostics.len() == 0 { return false }
     loop diagnostic in diagnostics {
-        if diagnostic.code != FL_CODE_RESERVED_NAME -> return false
+        if diagnostic.code != FL_CODE_RESERVED_NAME { return false }
     }
     true
 }
@@ -1739,7 +1662,7 @@ fl_is_generated_projection: fn(path: String, src: String) -> Bool {
             skip
         }
         problem: fl_check_preserves(path, src, formatted.text)
-        if problem != "" -> failures.push(problem)
+        if problem != "" { failures.push(problem) }
         example_programs += 1
     }
     ^ui_parse_valid: 0
@@ -1774,10 +1697,10 @@ fl_is_generated_projection: fn(path: String, src: String) -> Bool {
                 failures.push("parse-valid UI fixture failed formatter parse on {path}:{formatted.codes}")
             } else if fl_teaching_codes(src).len() > 0 {
                 problem: fl_check_rewrites_to_canon(path, src, formatted.text)
-                if problem != "" -> failures.push(problem)
+                if problem != "" { failures.push(problem) }
             } else {
                 problem: fl_check_preserves(path, src, formatted.text)
-                if problem != "" -> failures.push(problem)
+                if problem != "" { failures.push(problem) }
             }
         }
         ui_parse_valid += 1
@@ -1805,7 +1728,7 @@ fl_is_generated_projection: fn(path: String, src: String) -> Bool {
     loop root in roots {
         loop path in fl_collect_sorted(root) {
             // The test above classifies every UI fixture.
-            if path.starts_with("Tests/UI/") -> skip
+            if path.starts_with("Tests/UI/") { skip }
             if fl_is_config(path) {
                 configs += 1
                 skip
@@ -1816,8 +1739,8 @@ fl_is_generated_projection: fn(path: String, src: String) -> Bool {
                 skip
             }
             formatted: fl_format(src)
-            problem: if !formatted.ok -> "fmt failed on {path}:{formatted.codes}" else if fl_teaching_codes(src).len() > 0 -> fl_check_rewrites_to_canon(path, src, formatted.text) else -> fl_check_preserves(path, src, formatted.text)
-            if problem != "" -> failures.push(problem)
+            problem: if !formatted.ok { "fmt failed on {path}:{formatted.codes}" } else if fl_teaching_codes(src).len() > 0 { fl_check_rewrites_to_canon(path, src, formatted.text) } else { fl_check_preserves(path, src, formatted.text) }
+            if problem != "" { failures.push(problem) }
             checked += 1
         }
     }
@@ -1927,9 +1850,6 @@ fl_is_generated_projection: fn(path: String, src: String) -> Bool {
         {"struct literal separator", "run: fn() {{ p: Point{{x: 1 y: 2}} }}\n", "run: fn() {{ p: Point{{x: 1, y: 2}} }}\n"},
         {"anonymous union member order", "S: struct {{ value: String | Char }}\n", "S: struct {{ value: Char | String }}\n"},
         {"error-side union member order", "run: fn() (String | Bool)! {{}}\n", "run: fn() (Bool | String)! {{}}\n"},
-        {"loop arrow body", "run: fn() {{\n    loop i in 0..<3 {{\n        print(i)\n    }}\n}}\n", "run: fn() {{\n    loop i in 0..<3 -> print(i)\n}}\n"},
-        {"if arrow body expanded", "run: fn() {{\n    if ok -> return 1\n    print(0)\n}}\n", "run: fn() {{\n    if ok {{\n        return 1\n    }}\n    print(0)\n}}\n"},
-        {"else arrow bodies", "run: fn() {{\n    if ok {{\n        a()\n    }} else {{\n        b()\n    }}\n}}\n", "run: fn() {{\n    if ok -> a() else -> b()\n}}\n"},
         {"else arm braces around a body broken onto its lines", "run: fn() {{ if {{ ok -> a() else -> if {{ done -> b() }} }} }}\n", "run: fn() {{\n    if {{\n        ok -> a()\n        else -> {{\n            if {{ done -> b() }}\n        }}\n    }}\n}}\n"},
         {"single-member import list", "use core.[files]\nrun: fn() {{}}\n", "use core.files\nrun: fn() {{}}\n"},
         {"leading parameter sigil", "f: fn(^^s: String) {{}}\n", "f: fn(s: ^^String) {{}}\n"},
@@ -1942,13 +1862,12 @@ fl_is_generated_projection: fn(path: String, src: String) -> Bool {
         {"optional return type parens", "f: fn() -> (Int?) {{ None }}\n", "f: fn() -> Int? {{ None }}\n"},
         {"prefix declaration spelling", "S: struct {{ impl Marker {{ expand: fn(self, target: Target) {{ fn made() -> Int {{ 1 }} }} }} }}\n", "S: struct {{ impl Marker {{ expand: fn(self, target: Target) {{ made: fn() -> Int {{ 1 }} }} }} }}\n"},
         {"and group in or", "run: fn() {{ print(a && b || c) }}\n", "run: fn() {{ print((a && b) || c) }}\n"},
-        {"arrow body before an own-line comment", "run: fn() {{\n    if a -> b()\n\n    // note\n    c()\n}}\n", "run: fn() {{\n    if a {{\n        b()\n    }}\n\n    // note\n    c()\n}}\n"},
         {"spanless directive comment leads the next import", "// note\n#Target(Web)\nuse core.text\n\nrun: fn() {{}}\n", "// note\nuse core.text\n#Target(Web)\n\nrun: fn() {{}}\n"},
         {"piped generic bounds", "twice: fn<T: A | B>(x: T) -> T {{ x }}\n", "twice: fn<T: [A, B]>(x: T) -> T {{ x }}\n"},
         {"late effect row", "store: fn(g: fn() -> Int -[IO]>) {{}}\n", "store: fn(g: fn() -[IO]> Int) {{}}\n"},
         {"optional return after an effect arrow", "pick: fn() -[]> (Window?) {{ None }}\n", "pick: fn() -[]> Window? {{ None }}\n"},
         {"marked parameter sigil", "bad: fn(#Root &value: Int) {{}}\n", "bad: fn(#Root value: ^Int) {{}}\n"},
-        {"pattern field shorthand", "run: fn() {{ if e == .Named{{z: z}} -> print(z) }}\n", "run: fn() {{ if e == .Named{{z}} -> print(z) }}\n"},
+        {"pattern field shorthand", "run: fn() {{ if e == .Named{{z: z}} {{ print(z) }} }}\n", "run: fn() {{ if e == .Named{{z}} {{ print(z) }} }}\n"},
         {"parameter names before an effect arrow", "close: fn(^^handle: Handle) -[FFI.Java]> {{}}\n", "close: fn(handle: ^^Handle) -[FFI.Java]> {{}}\n"},
         {"foreign return without an arrow", "#Import c.m: module {{\n    get: fn(a: Int) Int = \"get\"\n}}\n", "#Import c.m: module {{\n    get: fn(a: Int) -> Int = \"get\"\n}}\n"},
         {"compound assignment", "run: fn() {{\n    n = n + 1\n    p.hp = p.hp - d\n    self.x = self.x * 2\n}}\n", "run: fn() {{\n    n += 1\n    p.hp -= d\n    self.x *= 2\n}}\n"},
@@ -1992,9 +1911,6 @@ fl_is_generated_projection: fn(path: String, src: String) -> Bool {
         {"union order rule rejects grouped operands", "run: fn() {{ value: (left | right) }}\n", "run: fn() {{ value: (right | left) }}\n"},
         {"an import keeps a written alias that repeats its module path", "use {{\n    json: core.encoding.json\n}}\nrun: fn() {{}}\n", "use {{\n    core.encoding.json\n}}\nrun: fn() {{}}\n"},
         {"an import keeps a written alias that repeats its file path", "use {{\n    store: \"./data/store\"\n}}\nrun: fn() {{}}\n", "use {{\n    \"./data/store\"\n}}\nrun: fn() {{}}\n"},
-        {"control-arrow rule keeps the body", "run: fn() {{\n    loop i in 0..<3 {{\n        print(i)\n    }}\n}}\n", "run: fn() {{\n    loop i in 0..<3 -> print(0)\n}}\n"},
-        {"control-arrow rule keeps the statement boundary", "run: fn() {{\n    loop i in 0..<3 {{\n        print(i)\n    }}\n    done()\n}}\n", "run: fn() {{\n    loop i in 0..<3 -> print(i) done()\n}}\n"},
-        {"control-arrow rule leaves value-position arrows", "run: fn() {{\n    xs: loop i in 0..<3 -> i\n}}\n", "run: fn() {{\n    xs: loop i in 0..<3 {{ i }}\n}}\n"},
         {"single-member import rule keeps the member", "use core.[files]\nrun: fn() {{}}\n", "use core.term\nrun: fn() {{}}\n"},
         {"sigil rule keeps the sigil", "f: fn(^^s: String) {{}}\n", "f: fn(s: String) {{}}\n"},
         {"unit rule leaves a Unit value path", "run: fn() {{ x: Unit.default() }}\n", "run: fn() {{ x: ().default() }}\n"},
@@ -2009,10 +1925,10 @@ fl_is_generated_projection: fn(path: String, src: String) -> Bool {
         {"prefix-declaration rule keeps the name", "run: fn() {{ fn made() -> Int {{ 1 }} }}\n", "run: fn() {{ other: fn() -> Int {{ 1 }} }}\n"},
         {"and-group rule keeps a negated group", "run: fn() {{ print(!(a && b) || c) }}\n", "run: fn() {{ print(!a && b || c) }}\n"},
         {"and-group rule keeps a group under a tighter operator", "run: fn() {{ print(c || (a && b) == d) }}\n", "run: fn() {{ print(c || a && b == d) }}\n"},
-        {"arrow-body comment rule keeps a same-line comment in the body", "run: fn() {{\n    if a -> b() // note\n    c()\n}}\n", "run: fn() {{\n    if a {{\n        b()\n    }}\n    // note\n    c()\n}}\n"},
+        {"arrow-body comment rule keeps a same-line comment in the body", "run: fn() {{\n    if a {{ b() }} // note\n    c()\n}}\n", "run: fn() {{\n    if a {{\n        b()\n    }}\n    // note\n    c()\n}}\n"},
         {"piped-bound rule keeps a union parameter type", "run: fn(x: Int | Float) {{}}\n", "run: fn(x: [Int, Float]) {{}}\n"},
         {"late-effect-row rule keeps the row", "store: fn(g: fn() -> Int -[IO]>) {{}}\n", "store: fn(g: fn() -[FS]> Int) {{}}\n"},
-        {"pattern shorthand rule keeps a renamed binding", "run: fn() {{ if e == .Named{{z: y}} -> print(y) }}\n", "run: fn() {{ if e == .Named{{z}} -> print(y) }}\n"},
+        {"pattern shorthand rule keeps a renamed binding", "run: fn() {{ if e == .Named{{z: y}} {{ print(y) }} }}\n", "run: fn() {{ if e == .Named{{z}} {{ print(y) }} }}\n"},
         {"foreign-return rule keeps a function type parameter", "run: fn(cb: fn(Int) Int) {{}}\n", "run: fn(cb: fn(Int) -> Int) {{}}\n"},
         {"compound rule keeps the place", "run: fn() {{\n    n = m + 1\n}}\n", "run: fn() {{\n    n += 1\n}}\n"},
         {"compound rule requires the place as the left operand", "run: fn() {{\n    n = 1 - n\n}}\n", "run: fn() {{\n    n -= 1\n}}\n"},

@@ -87,9 +87,9 @@ RowPolicy: struct {
 
 text_new: fn(replica: String, value: String) -> SyncText Never! {
     doc: SyncText{atoms: [SyncTextAtom]{}, valid: true}
-    if !valid_token(replica) || value.len() > MAX_TEXT -> return invalid_text()
+    if !valid_token(replica) || value.len() > MAX_TEXT { return invalid_text() }
     inserted: scalars(value)
-    if inserted.len() > MAX_ATOMS -> return invalid_text()
+    if inserted.len() > MAX_ATOMS { return invalid_text() }
     insert_after(doc, replica, "", inserted)
 }
 
@@ -97,7 +97,7 @@ text_new: fn(replica: String, value: String) -> SyncText Never! {
 // the new text is written at the start, so a replica that never saw the
 // tombstones still converges after a merge.
 text_set: fn(doc: SyncText, replica: String, value: String) -> SyncText Never! {
-    if !doc.valid || !valid_token(replica) || value.len() > MAX_TEXT -> return doc.copy()
+    if !doc.valid || !valid_token(replica) || value.len() > MAX_TEXT { return doc.copy() }
     inserted: scalars(value)
     if doc.atoms.len() + inserted.len() > MAX_ATOMS || clock_exhausted(doc, inserted.len()) {
         return doc.copy()
@@ -119,14 +119,14 @@ text_edit: fn(doc: SyncText, replica: String, index: Int, delete_count: Int, val
         return doc.copy()
     }
     visible: text_visible(doc)
-    if index > visible.len() || delete_count > visible.len() - index -> return doc.copy()
+    if index > visible.len() || delete_count > visible.len() - index { return doc.copy() }
     ^anchor: ""
     if index > 0 {
         before: doc.atoms[visible[index - 1]]
         anchor = atom_id(before.replica, before.counter)
     }
     ^removed: [Int]{}
-    loop offset in 0..<delete_count -> removed.push(visible[index + offset])
+    loop offset in 0..<delete_count { removed.push(visible[index + offset]) }
     deleted: mark_deleted(doc, removed)
     insert_after(deleted, replica, anchor, inserted)
 }
@@ -135,7 +135,7 @@ text_edit: fn(doc: SyncText, replica: String, index: Int, delete_count: Int, val
 // stays. One identity with two readings (a replica name reused by two
 // writers) or an atom whose anchor is missing makes the merge invalid.
 text_merge: fn(left: SyncText, right: SyncText) -> SyncText Never! {
-    if !left.valid || !right.valid -> return invalid_text()
+    if !left.valid || !right.valid { return invalid_text() }
     ^merged: [String:SyncTextAtom]{}
     sides: [[SyncTextAtom]]{left.atoms, right.atoms}
     loop side in sides {
@@ -145,48 +145,48 @@ text_merge: fn(left: SyncText, right: SyncText) -> SyncText Never! {
             }
             id: atom_id(atom.replica, atom.counter)
             previous: merged.get(id)
-            if previous == .None -> _: merged.add(id, atom) else {
+            if previous == .None { _: merged.add(id, atom) } else {
                 existing: previous
                 if existing.scalar != atom.scalar || existing.after != atom.after {
                     return invalid_text()
                 }
-                if atom.deleted && !existing.deleted -> _: merged.add(id, atom)
+                if atom.deleted && !existing.deleted { _: merged.add(id, atom) }
             }
         }
     }
-    if merged.len() > MAX_ATOMS -> return invalid_text()
+    if merged.len() > MAX_ATOMS { return invalid_text() }
     ^atoms: [SyncTextAtom]{}
     loop id in merged.keys() {
         atom: merged.get(id) ?? skip
         atoms.push(atom)
     }
     doc: SyncText{atoms: atoms, valid: true}
-    if text_order(doc).len() != doc.atoms.len() -> return invalid_text()
+    if text_order(doc).len() != doc.atoms.len() { return invalid_text() }
     doc
 }
 
 text_show: fn(doc: SyncText) -> String Never! {
-    if !doc.valid -> return "SyncError(invalid SyncText)"
+    if !doc.valid { return "SyncError(invalid SyncText)" }
     ^out: ""
-    loop index in text_visible(doc) -> out = "{out}{doc.atoms[index].scalar}"
+    loop index in text_visible(doc) { out = "{out}{doc.atoms[index].scalar}" }
     "SyncText({out})"
 }
 
 // The highest counter each replica has written. This is a Lamport clock, not
 // a vector clock: it orders writes but cannot decide causality.
 text_metadata: fn(doc: SyncText) -> String Never! {
-    if !doc.valid -> return "SyncError(invalid SyncText)"
+    if !doc.valid { return "SyncError(invalid SyncText)" }
     ^clocks: [String:Int]{}
     loop atom in doc.atoms {
         seen: clocks.get(atom.replica) ?? 0
-        if atom.counter > seen -> _: clocks.add(atom.replica, atom.counter)
+        if atom.counter > seen { _: clocks.add(atom.replica, atom.counter) }
     }
     ^replicas: [String]{}
-    loop replica in clocks.keys() -> replicas.push(replica)
+    loop replica in clocks.keys() { replicas.push(replica) }
     replicas.sort()
     ^out: ""
     loop replica in replicas {
-        if out != "" -> out = "{out},"
+        if out != "" { out = "{out}," }
         out = "{out}{replica}={clocks.get(replica) ?? 0}"
     }
     "LamportClock({out})"
@@ -195,34 +195,34 @@ text_metadata: fn(doc: SyncText) -> String Never! {
 // ---- SyncCounter: per-replica positive/negative maxima (PN-counter) -------
 
 counter_new: fn(replica: String, value: Int) -> SyncCounter Never! {
-    if !valid_token(replica) -> return invalid_counter()
+    if !valid_token(replica) { return invalid_counter() }
     counter: SyncCounter{counts: [String:CounterCount]{}, valid: true}
     counter_inc(counter, replica, value)
 }
 
 counter_inc: fn(counter: SyncCounter, replica: String, delta: Int) -> SyncCounter Never! {
-    if !counter.valid || !valid_token(replica) -> return counter.copy()
+    if !counter.valid || !valid_token(replica) { return counter.copy() }
     ^count: counter.counts.get(replica) ?? CounterCount{positive: 0, negative: 0}
     if counter.counts.get(replica) == .None && counter.counts.len() >= MAX_REPLICAS {
         return invalid_counter()
     }
     if delta >= 0 {
-        if count.positive > MAX_INT - delta -> return invalid_counter()
+        if count.positive > MAX_INT - delta { return invalid_counter() }
         count.positive += delta
     } else {
         // `delta` is negative, so `MAX_INT + delta` cannot overflow.
-        if count.negative > MAX_INT + delta -> return invalid_counter()
+        if count.negative > MAX_INT + delta { return invalid_counter() }
         count.negative -= delta
     }
     ^counts: counter.counts
     _: counts.add(replica.copy(), count)
     updated: SyncCounter{counts: counts, valid: true}
-    if counter_total(updated) == .None -> return invalid_counter()
+    if counter_total(updated) == .None { return invalid_counter() }
     updated
 }
 
 counter_merge: fn(left: SyncCounter, right: SyncCounter) -> SyncCounter Never! {
-    if !left.valid || !right.valid -> return invalid_counter()
+    if !left.valid || !right.valid { return invalid_counter() }
     ^counts: [String:CounterCount]{}
     sides: [[String:CounterCount]]{left.counts, right.counts}
     loop side in sides {
@@ -232,19 +232,19 @@ counter_merge: fn(left: SyncCounter, right: SyncCounter) -> SyncCounter Never! {
                 return invalid_counter()
             }
             ^count: counts.get(replica) ?? CounterCount{positive: 0, negative: 0}
-            if incoming.positive > count.positive -> count.positive = incoming.positive
-            if incoming.negative > count.negative -> count.negative = incoming.negative
+            if incoming.positive > count.positive { count.positive = incoming.positive }
+            if incoming.negative > count.negative { count.negative = incoming.negative }
             _: counts.add(replica, count)
         }
     }
-    if counts.len() > MAX_REPLICAS -> return invalid_counter()
+    if counts.len() > MAX_REPLICAS { return invalid_counter() }
     merged: SyncCounter{counts: counts, valid: true}
-    if counter_total(merged) == .None -> return invalid_counter()
+    if counter_total(merged) == .None { return invalid_counter() }
     merged
 }
 
 counter_value: fn(counter: SyncCounter) -> Int Never! {
-    if !counter.valid -> return 0
+    if !counter.valid { return 0 }
     counter_total(counter) ?? 0
 }
 
@@ -255,28 +255,28 @@ map_new: fn() -> SyncMap Never! { SyncMap{entries: [String:LWW]{}, valid: true} 
 // A write takes the next clock past every entry the map has observed, so a
 // write after a remote observation never loses to that older value.
 map_set: fn(map: SyncMap, key: String, value: String) -> SyncMap Never! {
-    if !map.valid || !valid_token(key) || value.len() > MAX_TEXT -> return map.copy()
+    if !map.valid || !valid_token(key) || value.len() > MAX_TEXT { return map.copy() }
     write_entry(map, key, LWW{value: value, clock: 0, writer: "local", deleted: false})
 }
 
 // Delete by writing a tombstone at the next clock.
 map_delete: fn(map: SyncMap, key: String) -> SyncMap Never! {
-    if !map.valid || !valid_token(key) -> return map.copy()
+    if !map.valid || !valid_token(key) { return map.copy() }
     write_entry(map, key, LWW{value: "", clock: 0, writer: "local", deleted: true})
 }
 
 // An invalid map answers nothing, like its show; a deleted key is absent.
 map_get: fn(map: SyncMap, key: String) -> String? Never! {
-    if !map.valid -> return None
+    if !map.valid { return None }
     entry: map.entries.get(key) ?? return None
-    if entry.deleted -> return None
+    if entry.deleted { return None }
     Val(entry.value)
 }
 
 // Per key the larger clock wins. Equal clocks order by writer; one writer's
 // fork lets a deletion win, then orders by value.
 map_merge: fn(left: SyncMap, right: SyncMap) -> SyncMap Never! {
-    if !left.valid || !right.valid -> return invalid_map()
+    if !left.valid || !right.valid { return invalid_map() }
     ^entries: [String:LWW]{}
     sides: [[String:LWW]]{left.entries, right.entries}
     loop side in sides {
@@ -294,27 +294,27 @@ map_merge: fn(left: SyncMap, right: SyncMap) -> SyncMap Never! {
                     replace = incoming.writer > existing.writer
                     if incoming.writer == existing.writer {
                         replace = incoming.value > existing.value
-                        if incoming.deleted != existing.deleted -> replace = incoming.deleted
+                        if incoming.deleted != existing.deleted { replace = incoming.deleted }
                     }
                 }
             }
-            if replace -> _: entries.add(key, incoming)
+            if replace { _: entries.add(key, incoming) }
         }
     }
-    if entries.len() > MAX_ENTRIES -> return invalid_map()
+    if entries.len() > MAX_ENTRIES { return invalid_map() }
     SyncMap{entries: entries, valid: true}
 }
 
 map_show: fn(map: SyncMap) -> String Never! {
-    if !map.valid -> return "SyncError(invalid SyncMap)"
+    if !map.valid { return "SyncError(invalid SyncMap)" }
     ^keys: [String]{}
-    loop key in map.entries.keys() -> keys.push(key)
+    loop key in map.entries.keys() { keys.push(key) }
     keys.sort()
     ^out: ""
     loop key in keys {
         entry: map.entries.get(key) ?? skip
-        if entry.deleted -> skip
-        if out != "" -> out = "{out},"
+        if entry.deleted { skip }
+        if out != "" { out = "{out}," }
         out = "{out}{escape_display(key)}={escape_display(entry.value)}"
     }
     "SyncMap({out})"
@@ -325,37 +325,37 @@ map_show: fn(map: SyncMap) -> String Never! {
 list_new: fn() -> SyncList Never! { SyncList{items: [RGAItem]{}, valid: true} }
 
 list_push: fn(list: SyncList, replica: String, value: String) -> SyncList Never! {
-    if !list.valid || !valid_token(replica) || value.len() > MAX_TEXT -> return list.copy()
+    if !list.valid || !valid_token(replica) || value.len() > MAX_TEXT { return list.copy() }
     loop item in list.items {
-        if item.replica == replica && item.value == value -> return list.copy()
+        if item.replica == replica && item.value == value { return list.copy() }
     }
-    if list.items.len() >= MAX_ENTRIES -> return invalid_list()
+    if list.items.len() >= MAX_ENTRIES { return invalid_list() }
     SyncList{items: insert_item(list.items, RGAItem{replica: replica, value: value}), valid: true}
 }
 
 list_merge: fn(left: SyncList, right: SyncList) -> SyncList Never! {
-    if !left.valid || !right.valid -> return invalid_list()
+    if !left.valid || !right.valid { return invalid_list() }
     ^items: [RGAItem]{}
     sides: [[RGAItem]]{left.items, right.items}
     loop side in sides {
         loop item in side {
-            if !valid_token(item.replica) || item.value.len() > MAX_TEXT -> return invalid_list()
+            if !valid_token(item.replica) || item.value.len() > MAX_TEXT { return invalid_list() }
             ^present: false
             loop seen in items {
-                if seen.replica == item.replica && seen.value == item.value -> present = true
+                if seen.replica == item.replica && seen.value == item.value { present = true }
             }
-            if !present -> items = insert_item(items, item)
+            if !present { items = insert_item(items, item) }
         }
     }
-    if items.len() > MAX_ENTRIES -> return invalid_list()
+    if items.len() > MAX_ENTRIES { return invalid_list() }
     SyncList{items: items, valid: true}
 }
 
 list_show: fn(list: SyncList) -> String Never! {
-    if !list.valid -> return "SyncError(invalid SyncList)"
+    if !list.valid { return "SyncError(invalid SyncList)" }
     ^out: ""
     loop item in list.items {
-        if out != "" -> out = "{out}|"
+        if out != "" { out = "{out}|" }
         out = "{out}{escape_display(item.replica)}:{escape_display(item.value)}"
     }
     "SyncList({out})"
@@ -366,14 +366,14 @@ list_show: fn(list: SyncList) -> String Never! {
 policy_new: fn() -> RowPolicy Never! { RowPolicy{allow: [String]{}, deny: [String]{}} }
 
 policy_grant: fn(policy: RowPolicy, action: String) -> RowPolicy Never! {
-    if action.len() == 0 || contains(policy.allow, action) -> return policy.copy()
+    if action.len() == 0 || contains(policy.allow, action) { return policy.copy() }
     ^allow: policy.allow.copy()
     allow.push(action.copy())
     RowPolicy{allow: allow, deny: policy.deny.copy()}
 }
 
 policy_deny: fn(policy: RowPolicy, action: String) -> RowPolicy Never! {
-    if action.len() == 0 || contains(policy.deny, action) -> return policy.copy()
+    if action.len() == 0 || contains(policy.deny, action) { return policy.copy() }
     ^deny: policy.deny.copy()
     deny.push(action.copy())
     RowPolicy{allow: policy.allow.copy(), deny: deny}
@@ -382,22 +382,22 @@ policy_deny: fn(policy: RowPolicy, action: String) -> RowPolicy Never! {
 policy_revoke: fn(policy: RowPolicy, action: String) -> RowPolicy Never! {
     ^allow: [String]{}
     loop item in policy.allow.copy() {
-        if item != action -> allow.push(item)
+        if item != action { allow.push(item) }
     }
     ^deny: [String]{}
     loop item in policy.deny.copy() {
-        if item != action -> deny.push(item)
+        if item != action { deny.push(item) }
     }
     RowPolicy{allow: allow, deny: deny}
 }
 
 policy_allows: fn(policy: RowPolicy, action: String) -> Bool Never! {
     loop d in policy.deny {
-        if d == action || d == "*" -> return false
+        if d == action || d == "*" { return false }
     }
-    if policy.allow.len() == 0 -> return true
+    if policy.allow.len() == 0 { return true }
     loop a in policy.allow {
-        if a == action || a == "*" -> return true
+        if a == action || a == "*" { return true }
     }
     false
 }
@@ -420,8 +420,8 @@ priv valid_token: fn(value: String) -> Bool Never! {
 priv has_control: fn(value: String) -> Bool Never! {
     ^after_c2: false
     loop b in value.bytes() {
-        if b < (U8{32}) || b == (U8{127}) -> return true
-        if after_c2 && b >= (U8{128}) && b <= (U8{159}) -> return true
+        if b < (U8{32}) || b == (U8{127}) { return true }
+        if after_c2 && b >= (U8{128}) && b <= (U8{159}) { return true }
         after_c2 = b == (U8{194})
     }
     false
@@ -435,12 +435,12 @@ priv scalars: fn(value: String) -> [String] Never! {
     ^scalar: [U8]{}
     loop b in value.bytes() {
         if b < (U8{128}) || b >= (U8{192}) {
-            if scalar.len() > 0 -> out.push(String.from_bytes(scalar) !! "")
+            if scalar.len() > 0 { out.push(String.from_bytes(scalar) !! "") }
             scalar = [U8]{}
         }
         scalar.push(b)
     }
-    if scalar.len() > 0 -> out.push(String.from_bytes(scalar) !! "")
+    if scalar.len() > 0 { out.push(String.from_bytes(scalar) !! "") }
     out
 }
 
@@ -461,10 +461,10 @@ priv write_entry: fn(map: SyncMap, key: String, entry: LWW) -> SyncMap Never! {
     ^clock: 0
     loop name in map.entries.keys() {
         seen: map.entries.get(name) ?? skip
-        if seen.clock > clock -> clock = seen.clock
+        if seen.clock > clock { clock = seen.clock }
     }
-    if clock >= MAX_INT -> return invalid_map()
-    if map.entries.get(key) == .None && map.entries.len() >= MAX_ENTRIES -> return invalid_map()
+    if clock >= MAX_INT { return invalid_map() }
+    if map.entries.get(key) == .None && map.entries.len() >= MAX_ENTRIES { return invalid_map() }
     ^entries: map.entries
     _: entries.add(key.copy(), LWW{value: entry.value, clock: clock + 1, writer: entry.writer, deleted: entry.deleted})
     SyncMap{entries: entries, valid: true}
@@ -503,7 +503,7 @@ priv reversed_children: fn(doc: SyncText, children: [String:[Int]], anchor: Stri
     ^sorted: [Int]{}
     loop index in siblings {
         ^position: 0
-        loop position < sorted.len() && reads_before(doc, sorted[position], index) -> position += 1
+        loop position < sorted.len() && reads_before(doc, sorted[position], index) { position += 1 }
         sorted.push(index)
         ^moved: sorted.len() - 1
         loop moved > position {
@@ -524,14 +524,14 @@ priv reversed_children: fn(doc: SyncText, children: [String:[Int]], anchor: Stri
 priv reads_before: fn(doc: SyncText, left: Int, right: Int) -> Bool Never! {
     a: doc.atoms[left]
     b: doc.atoms[right]
-    if a.counter != b.counter -> return a.counter > b.counter
+    if a.counter != b.counter { return a.counter > b.counter }
     a.replica > b.replica
 }
 
 priv text_visible: fn(doc: SyncText) -> [Int] Never! {
     ^visible: [Int]{}
     loop index in text_order(doc) {
-        if !doc.atoms[index].deleted -> visible.push(index)
+        if !doc.atoms[index].deleted { visible.push(index) }
     }
     visible
 }
@@ -540,7 +540,7 @@ priv text_visible: fn(doc: SyncText) -> [Int] Never! {
 text_clock: fn(doc: SyncText) -> Int Never! {
     ^clock: 0
     loop atom in doc.atoms {
-        if atom.counter > clock -> clock = atom.counter
+        if atom.counter > clock { clock = atom.counter }
     }
     clock
 }
@@ -552,11 +552,11 @@ priv clock_exhausted: fn(doc: SyncText, count: Int) -> Bool Never! {
 
 priv mark_deleted: fn(doc: SyncText, indices: [Int]) -> SyncText Never! {
     ^marked: [Int:Bool]{}
-    loop index in indices -> _: marked.add(index, true)
+    loop index in indices { _: marked.add(index, true) }
     ^atoms: [SyncTextAtom]{}
     loop index in 0..<doc.atoms.len() {
         atom: doc.atoms[index]
-        if marked.get(index) == .None -> atoms.push(atom.copy()) else {
+        if marked.get(index) == .None { atoms.push(atom.copy()) } else {
             atoms.push(SyncTextAtom{replica: atom.replica, counter: atom.counter, after: atom.after, scalar: atom.scalar, deleted: true})
         }
     }
@@ -583,10 +583,10 @@ priv counter_total: fn(counter: SyncCounter) -> Int? Never! {
     ^total: 0
     loop replica in counter.counts.keys() {
         count: counter.counts.get(replica) ?? skip
-        if count.positive < 0 || count.negative < 0 -> return None
-        if total > 0 && count.positive > MAX_INT - total -> return None
+        if count.positive < 0 || count.negative < 0 { return None }
+        if total > 0 && count.positive > MAX_INT - total { return None }
         total += count.positive
-        if total < 0 && count.negative > MAX_INT + total + 1 -> return None
+        if total < 0 && count.negative > MAX_INT + total + 1 { return None }
         total -= count.negative
     }
     Val(total)
@@ -598,14 +598,14 @@ priv insert_item: fn(items: [RGAItem], item: RGAItem) -> [RGAItem] Never! {
     ^placed: false
     loop existing in items {
         ^later: existing.replica > item.replica
-        if existing.replica == item.replica -> later = existing.value > item.value
+        if existing.replica == item.replica { later = existing.value > item.value }
         if !placed && later {
             out.push(item.copy())
             placed = true
         }
         out.push(existing.copy())
     }
-    if !placed -> out.push(item.copy())
+    if !placed { out.push(item.copy()) }
     out
 }
 
@@ -624,7 +624,7 @@ priv escape_display: fn(value: String) -> String Never! {
 
 priv contains: fn(items: [String], value: String) -> Bool {
     loop item in items {
-        if item == value -> return true
+        if item == value { return true }
     }
     false
 }

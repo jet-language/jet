@@ -21,7 +21,7 @@ DN_GUARD: "Tests/Guards/debug_names_no_outside_debugger.jet"
 dn_spelling: fn(text: String) -[]> String? {
     lower: text.to_lower()
     loop spelling in DN_SPELLINGS {
-        if lower.contains(spelling) -> return Val(spelling)
+        if lower.contains(spelling) { return Val(spelling) }
     }
     None
 }
@@ -29,11 +29,11 @@ dn_spelling: fn(text: String) -[]> String? {
 // Whether `path` is a case that requires an outside tool, so checks Jet's
 // output against it.
 dn_interop_case: fn(path: String, text: String) -[]> Bool {
-    if !path.ends_with(".case") -> return false
+    if !path.ends_with(".case") { return false }
     loop line in text.lines() {
-        if !line.starts_with("requires:") -> skip
+        if !line.starts_with("requires:") { skip }
         loop tool in DN_INTEROP_TOOLS {
-            if line.contains(tool) -> return true
+            if line.contains(tool) { return true }
         }
     }
     false
@@ -48,7 +48,7 @@ dn_lines: fn(path: String, out: ^[String]) -[FS]> {
     }
     if dn_files.is_dir(path) {
         loop child in (dn_files.list_dir(path) !! panic("list {path}: {err}")) {
-            if child.name.starts_with(".") || DN_SKIPPED.contains(child.name) -> skip
+            if child.name.starts_with(".") || DN_SKIPPED.contains(child.name) { skip }
             dn_lines(child.path, ^out)
         }
         return
@@ -149,7 +149,7 @@ dn_run_tool: fn(word: String) -[]> String? {
     parts: word.trim().split("/").to_list()
     name: parts[parts.len() - 1]
     loop tool in DN_RUN_TOOLS {
-        if name == tool -> return Val(tool)
+        if name == tool { return Val(tool) }
     }
     None
 }
@@ -163,7 +163,7 @@ dn_command_tool: fn(command: String) -[]> String? {
             skip
         }
         first: Int{bare.bytes()[0]}
-        if first >= 48 && first <= 57 -> skip
+        if first >= 48 && first <= 57 { skip }
         return dn_run_tool(bare.removeprefix("$"))
     }
     None
@@ -179,7 +179,7 @@ dn_shell_tool: fn(line: String) -[]> String? {
     loop at <= bytes.len() {
         if at == bytes.len() || DN_RUN_BREAKS.contains(Int{bytes[at]}) {
             tool: dn_command_tool(String.from_bytes(bytes[start..<at]) !! "")
-            if tool != None -> return tool
+            if tool != None { return tool }
             start = at + 1
         }
         at += 1
@@ -191,22 +191,22 @@ dn_shell_tool: fn(line: String) -[]> String? {
 // code byte before its opening quote (0 for none), and `after` the code after
 // its closing one.
 dn_text_tool: fn(text: String, before: Int, after: String) -[]> String? {
-    if text.starts_with("--") -> return dn_run_tool(text.removeprefix("--"))
+    if text.starts_with("--") { return dn_run_tool(text.removeprefix("--")) }
     words: text.split(" ").to_list()
     named: dn_run_tool(words[0]) ?? return None
     if words.len() > 1 {
-        if words[1].starts_with("-") || DN_RUN_SUBCOMMANDS.contains(words[1]) -> return Val(named)
+        if words[1].starts_with("-") || DN_RUN_SUBCOMMANDS.contains(words[1]) { return Val(named) }
         return None
     }
-    if words[0].contains("/") -> return Val(named)
-    if before != 40 && before != 91 && before != 123 -> return None
+    if words[0].contains("/") { return Val(named) }
+    if before != 40 && before != 91 && before != 123 { return None }
     rest: after.trim()
-    if rest.starts_with(")") -> return Val(named)
-    if !rest.starts_with(",") -> return None
+    if rest.starts_with(")") { return Val(named) }
+    if !rest.starts_with(",") { return None }
     argument: rest.removeprefix(",").trim()
-    if argument.starts_with("[") -> return Val(named)
+    if argument.starts_with("[") { return Val(named) }
     word: argument.removeprefix("\"").removeprefix("'")
-    if word == argument -> return None
+    if word == argument { return None }
     if word.starts_with("-") || DN_RUN_SUBCOMMANDS.find(fn(sub) { word.starts_with("{sub}\"") || word.starts_with("{sub}'") }) != None {
         return Val(named)
     }
@@ -221,22 +221,22 @@ dn_literal_tool: fn(line: String) -[]> String? {
     ^at: 0
     loop at < bytes.len() {
         quote: Int{bytes[at]}
-        if quote == 47 && at + 1 < bytes.len() && (Int{bytes[at + 1]}) == 47 -> break
+        if quote == 47 && at + 1 < bytes.len() && (Int{bytes[at + 1]}) == 47 { break }
         if quote != 34 && quote != 39 && quote != 96 {
-            if quote != 32 -> before = quote
+            if quote != 32 { before = quote }
             at += 1
             skip
         }
         start: at + 1
         at = start
         loop at < bytes.len() && (Int{bytes[at]}) != quote {
-            at += if (Int{bytes[at]}) == 92 -> 2 else -> 1
+            at += if (Int{bytes[at]}) == 92 { 2 } else { 1 }
         }
-        end: if at < bytes.len() -> at else -> bytes.len()
+        end: if at < bytes.len() { at } else { bytes.len() }
         text: String.from_bytes(bytes[start..<end]) !! ""
-        after: if end < bytes.len() -> String.from_bytes(bytes[(end + 1)..<bytes.len()]) !! "" else -> ""
+        after: if end < bytes.len() { String.from_bytes(bytes[(end + 1)..<bytes.len()]) !! "" } else { "" }
         tool: dn_text_tool(text, before, after)
-        if tool != None -> return tool
+        if tool != None { return tool }
         before = quote
         at += 1
     }
@@ -249,9 +249,9 @@ dn_run_kind: fn(path: String, text: String) -[]> String {
     if path.ends_with(".jet") || path.ends_with(".mjs") || path.ends_with(".js") || path.ends_with(".ts") || path.ends_with(".py") {
         return "code"
     }
-    if path.ends_with(".sh") || path.ends_with(".bash") -> return "shell"
-    if path.ends_with(".case") -> return "case"
-    if path.ends_with(".md") -> return "markdown"
+    if path.ends_with(".sh") || path.ends_with(".bash") { return "shell" }
+    if path.ends_with(".case") { return "case" }
+    if path.ends_with(".md") { return "markdown" }
     parts: path.split("/").to_list()
     if !parts[parts.len() - 1].contains(".") && text.starts_with("#!") && text.lines()[0].contains("sh") {
         return "shell"
@@ -270,7 +270,7 @@ dn_case_command: fn(text: String) -[]> String {
         end: dn_placeholder_end(bytes, at)
         if {
             end > at -> {
-                loop byte in bytes[at + 1..<end] -> out.push(byte)
+                loop byte in bytes[at + 1..<end] { out.push(byte) }
                 at = end + 1
             }
             else -> {
@@ -286,12 +286,12 @@ dn_case_command: fn(text: String) -[]> String {
 // placeholder opens there.
 dn_placeholder_end: fn(bytes: [U8], at: Int) -[]> Int {
     open: Int{bytes[at]}
-    if open != 123 -> return at
+    if open != 123 { return at }
     ^close: at + 1
     loop close < bytes.len() {
         byte: Int{bytes[close]}
-        if byte == 125 -> return if close > at + 1 -> close else -> at
-        if byte == 32 || DN_RUN_BREAKS.contains(byte) -> return at
+        if byte == 125 { return if close > at + 1 { close } else { at } }
+        if byte == 32 || DN_RUN_BREAKS.contains(byte) { return at }
         close += 1
     }
     at
@@ -307,10 +307,10 @@ dn_line_tool: fn(kind: String, line: String, fenced: Bool) -[]> String? {
         }
         return dn_literal_tool(line)
     }
-    if bare.starts_with("#") -> return None
-    if kind == "markdown" && !fenced -> return None
-    if kind != "case" -> return dn_shell_tool(line)
-    if !bare.starts_with("step") -> return None
+    if bare.starts_with("#") { return None }
+    if kind == "markdown" && !fenced { return None }
+    if kind != "case" { return dn_shell_tool(line) }
+    if !bare.starts_with("step") { return None }
     step: bare.split_once(":") ?? return None
     dn_shell_tool(dn_case_command(step.after))
 }
@@ -327,7 +327,7 @@ dn_text_runs: fn(path: String, text: String, out: ^[String]) -[]> {
             fenced = !fenced
             skip
         }
-        if dn_line_tool(kind, line, fenced) == .Val(tool) -> out.push("{path}:{index + 1}: {tool}")
+        if dn_line_tool(kind, line, fenced) == .Val(tool) { out.push("{path}:{index + 1}: {tool}") }
     }
 }
 
@@ -335,13 +335,13 @@ dn_text_runs: fn(path: String, text: String, out: ^[String]) -[]> {
 // Under Compiler, Core and Jetpack only paths inside a Tests tree are read,
 // and under Docs no markdown.
 dn_runs_under: fn(base: String, rel: String, tests_only: Bool, out: ^[String]) -[FS]> {
-    path: if base == "" -> rel.copy() else -> "{base}/{rel}"
+    path: if base == "" { rel.copy() } else { "{base}/{rel}" }
     if dn_files.is_symlink(path) {
         return
     }
     if dn_files.is_dir(path) {
         loop child in (dn_files.list_dir(path) !! panic("list {path}: {err}")) {
-            if child.name.starts_with(".") || DN_SKIPPED.contains(child.name) -> skip
+            if child.name.starts_with(".") || DN_SKIPPED.contains(child.name) { skip }
             dn_runs_under(base, "{rel}/{child.name}", tests_only, ^out)
         }
         return
@@ -358,8 +358,8 @@ dn_runs_under: fn(base: String, rel: String, tests_only: Bool, out: ^[String]) -
 dn_runs: fn(base: String) -[FS]> [String] {
     ^found: [String]{}
     loop root in DN_RUN_ROOTS {
-        path: if base == "" -> root.copy() else -> "{base}/{root}"
-        if !dn_files.exists(path) -> skip
+        path: if base == "" { root.copy() } else { "{base}/{root}" }
+        if !dn_files.exists(path) { skip }
         dn_runs_under(base, root, DN_RUN_TESTS_ONLY.contains(root), ^found)
     }
     found
@@ -378,7 +378,7 @@ dn_run_kept_by: fn(row: DnRunKept, finding: String) -[]> Bool {
 dn_kept_problems: fn(rows: [DnRunKept], found: [String]) -[]> [String] {
     ^problems: [String]{}
     loop row in rows {
-        if row.why == "" -> problems.push("DN_RUNS_KEPT row {row.path} names no reason")
+        if row.why == "" { problems.push("DN_RUNS_KEPT row {row.path} names no reason") }
         if !DN_RUN_CLASSES.contains(row.class) {
             problems.push("DN_RUNS_KEPT row {row.path} has class `{row.class}`, not comparison, interop or gap")
         }
@@ -437,7 +437,7 @@ dn_kept_problems: fn(rows: [DnRunKept], found: [String]) -[]> [String] {
     assert(dn_literal_tool("    run(jet, [String]{{\"debug\", \"prog.jet\"}})") == None)
     assert(dn_literal_tool("    run(jet, [String]{{\"perf\", \"run\", \"prog.jet\"}})") == None)
     assert(dn_literal_tool("    hidden: [String]{{\"lldb\", \"gdb\"}}") == None)
-    assert(dn_literal_tool("    if comm == \"perf\" -> return true") == None)
+    assert(dn_literal_tool("    if comm == \"perf\" {{ return true }}") == None)
     assert(dn_literal_tool("    reason: \"perf unavailable\"") == None)
     assert(dn_line_tool("case", "step: {{work}}/helper/main {{jet}} perf run --lens=cpu walk.jet", false) == None)
     assert(dn_line_tool("case", "step: strace -f -e inject=perf_event_open:error=ENOENT {{jet}} perf run walk.jet", false) == Val("strace"))

@@ -19,7 +19,7 @@ ir_environment_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, route: IREnvi
         return ir_fail_slot(^b, span, "environment route has incorrect arity")
     }
     loop slot in inputs {
-        if slot < 0 -> return ir_fail_slot(^b, span, "environment argument has no checked type")
+        if slot < 0 { return ir_fail_slot(^b, span, "environment argument has no checked type") }
         if route.op == .Compare {
             slot_row: b.f.slot_type[slot]
             if !ir_environment_bytes(^m, p, slot_row) {
@@ -32,14 +32,14 @@ ir_environment_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, route: IREnvi
         }
     }
     value: ir_environment_value(^m, p, ^b, route, inputs, result, span)
-    if ir_failed(b) -> return -1
-    loop slot in inputs -> ir_release(m, ^b, slot)
+    if ir_failed(b) { return -1 }
+    loop slot in inputs { ir_release(m, ^b, slot) }
     value
 }
 
 ir_environment_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, route: IREnvironmentRoute, inputs: [Int], result: Type, span: Span) -> Int Never! {
     if route.op == .Seed {
-        if !ir_unit_type(result) -> return ir_fail_slot(^b, span, "environment seed requires Unit")
+        if !ir_unit_type(result) { return ir_fail_slot(^b, span, "environment seed requires Unit") }
         _: ir_runtime(^m, ^b, route.export, inputs, -1)
         return -1
     }
@@ -53,7 +53,7 @@ ir_environment_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, route: IREnv
         return ir_runtime(^m, ^b, "jet_int_owned_from_i64", [Int]{raw}, row)
     }
     if route.op == .Columns {
-        inner: if ir_untag(result) == .List(element) -> element else -> {
+        inner: if ir_untag(result) == .List(element) { element } else {
             return ir_fail_slot(^b, span, "environment columns require [[U8]]")
         }
         inner_row: ir_value_type(^m, p, inner) ?? return ir_type_fail(^b, span, inner)
@@ -68,7 +68,7 @@ ir_environment_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, route: IREnv
     if route.op == .Set || route.op == .Remove {
         return ir_environment_status(^m, p, ^b, route, inputs, result, span)
     }
-    inner: if ir_untag(result) == .Option(payload) -> payload else -> {
+    inner: if ir_untag(result) == .Option(payload) { payload } else {
         return ir_fail_slot(^b, span, "environment getter requires Option")
     }
     inner_row: ir_value_type(^m, p, inner) ?? return ir_type_fail(^b, span, inner)
@@ -95,9 +95,9 @@ ir_environment_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, route: IREnv
     zero: ir_word_const(^m, ^b, 0)
     present: ir_bool_op(^m, ^b, IROp.Ne, raw, zero)
     ir_open_if(^b.f, present, b.line)
-    payload_bytes: if route.op == .Bytes -> 24 else -> m.types[inner_row].size
+    payload_bytes: if route.op == .Bytes { 24 } else { m.types[inner_row].size }
     some: ir_box_alloc(^m, ^b, payload_bytes, row)
-    if route.op == .Bytes -> ir_environment_byte_payload(^m, p, ^b, some, out) else {
+    if route.op == .Bytes { ir_environment_byte_payload(^m, p, ^b, some, out) } else {
         ir_emit(^b.f, IROp.Store, -1, some, 0, raw, b.line)
     }
     ir_emit(^b.f, IROp.Copy, boxed, some, -1, -1, b.line)
@@ -140,12 +140,12 @@ ir_environment_status: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, route: IREn
     } else { return ir_fail_slot(^b, span, "environment mutation requires Result") }
     carriers: "environment mutation has incorrect checked carriers"
     if route.op == .Set {
-        if !ir_unit_type(ok_ty) -> return ir_fail_slot(^b, span, carriers)
+        if !ir_unit_type(ok_ty) { return ir_fail_slot(^b, span, carriers) }
     } else {
-        if ir_untag(ok_ty) != Type.Bool -> return ir_fail_slot(^b, span, carriers)
+        if ir_untag(ok_ty) != Type.Bool { return ir_fail_slot(^b, span, carriers) }
     }
     err_row: ir_value_type(^m, p, err_ty) ?? return ir_type_fail(^b, span, err_ty)
-    if m.types[err_row].kind != .Word -> return ir_fail_slot(^b, span, carriers)
+    if m.types[err_row].kind != .Word { return ir_fail_slot(^b, span, carriers) }
     definition: ir_enum_def(m, p, err_row) ?? return ir_fail_slot(^b, span, "environment error has no definition")
     name: p.types[definition].name
     if name != "EnvError" && !name.ends_with(".EnvError") {

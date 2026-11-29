@@ -45,7 +45,7 @@ PBEError: enum {
         detail: fn(self) -> String Never! {
             if self == {
                 .BadInput -> "pbe error: bad input"
-                .InvalidFormat(e) -> if e == .Val(inner) -> "pbe invalid format: {inner.detail()}" else -> "pbe error: invalid format"
+                .InvalidFormat(e) -> if e == .Val(inner) { "pbe invalid format: {inner.detail()}" } else { "pbe error: invalid format" }
                 .FeatureUnavailable -> "pbe error: feature unavailable"
                 .PasswordMismatch -> "pbe error: password mismatch"
                 .Cipher(e) -> "pbe cipher error: {e.detail()}"
@@ -83,7 +83,7 @@ PBKDF2Params: struct {
 /// oid_cipher_alg table maps it (mbedtls_oid_get_cipher_alg); None for any
 /// other OID.
 pbes2_cipher: fn(data: [U8], buf: asn1.ASN1Buf) -> layer.CipherInfo? Never! {
-    if oids.is(oids.OID_DES_CBC, data, buf) -> return layer.cipher_info_from_string("DES-CBC")
+    if oids.is(oids.OID_DES_CBC, data, buf) { return layer.cipher_info_from_string("DES-CBC") }
     if oids.is(oids.OID_DES_EDE3_CBC, data, buf) {
         return layer.cipher_info_from_string("DES-EDE3-CBC")
     }
@@ -113,17 +113,17 @@ parse_pbkdf2_params: fn(data: [U8], params: asn1.ASN1Buf) -> PBKDF2Params PBEErr
     salt: cipher.bytes_of(data, p, salt_len)
     p += salt_len
     iterations: asn1.get_int(data, ^p, end) !! return Err(.InvalidFormat(Val(err)))
-    if p == end -> return Ok(PBKDF2Params{salt: salt, iterations: iterations, md: .SHA1})
+    if p == end { return Ok(PBKDF2Params{salt: salt, iterations: iterations, md: .SHA1}) }
     // keyLength is OPTIONAL: another tag leaves the cursor where it was.
     if asn1.get_int(data, ^p, end) == {
         .Ok(_) -> {}
         .Err(.UnexpectedTag) -> {}
         .Err(e) -> return Err(.InvalidFormat(Val(e)))
     }
-    if p == end -> return Ok(PBKDF2Params{salt: salt, iterations: iterations, md: .SHA1})
+    if p == end { return Ok(PBKDF2Params{salt: salt, iterations: iterations, md: .SHA1}) }
     prf: asn1.get_alg_null(data, ^p, end) !! return Err(.InvalidFormat(Val(err)))
     md: oids.md_hmac(data, prf) !! return Err(.FeatureUnavailable)
-    if p != end -> return Err(.InvalidFormat(Val(.LengthMismatch)))
+    if p != end { return Err(.InvalidFormat(Val(.LengthMismatch))) }
     Ok(PBKDF2Params{salt: salt, iterations: iterations, md: md})
 }
 
@@ -135,7 +135,7 @@ pbkdf2_hmac: fn(md: hashes.Md, password: [U8], salt: [U8], iterations: Int, key_
         return Err(.BadInput)
     }
     ^rounds: iterations
-    if rounds == 0 -> rounds = 1
+    if rounds == 0 { rounds = 1 }
     Ok(hashes.pbkdf2(md, password, salt, rounds, key_len))
 }
 
@@ -150,7 +150,7 @@ pbes2: fn(data: [U8], params: asn1.ASN1Buf, operation: layer.CipherOperation, pa
     end: params.p + params.len
     kdf: asn1.get_alg(data, ^p, end) !! return Err(.InvalidFormat(Val(err)))
     // PBKDF2 is the only key derivation.
-    if !oids.is(oids.OID_PKCS5_PBKDF2, data, kdf.alg) -> return Err(.FeatureUnavailable)
+    if !oids.is(oids.OID_PKCS5_PBKDF2, data, kdf.alg) { return Err(.FeatureUnavailable) }
     kdf_params: parse_pbkdf2_params(data, kdf.params)!
     enc: asn1.get_alg(data, ^p, end) !! return Err(.InvalidFormat(Val(err)))
     info: pbes2_cipher(data, enc.alg) ?? return Err(.FeatureUnavailable)

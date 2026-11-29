@@ -16,7 +16,7 @@ store_pin_nix_gc_root: fn(entry_dir: String, out: String) StoreError! {
 // The logical `/nix/store` name of a locked CAS digest.
 store_locked_nix_logical_path: fn(digest: String, output: String) -> String Never! {
     bare: digest.removeprefix("sha256-").bytes()
-    short: pkg_bytes_text(bare, 0, if bare.len() < 32 -> bare.len() else -> 32)
+    short: pkg_bytes_text(bare, 0, if bare.len() < 32 { bare.len() } else { 32 })
     "/nix/store/jet-{short}-{output}"
 }
 
@@ -24,9 +24,9 @@ store_locked_nix_logical_path: fn(digest: String, output: String) -> String Neve
 // this Hangar's object pool.
 store_canonical_graph_digest: fn(roots: HangarRoots, graph: ClosureGraph, source: String) -> String? Never! {
     digest: store_path_strip_prefix(source, files.join(roots.hangar_dir(), STORE_OBJECTS_DIR)) ?? return None
-    if digest == "" || digest.contains("/") -> return None
+    if digest == "" || digest.contains("/") { return None }
     object: graph.objects.get(digest) ?? return None
-    if object.external || object.path != source -> return None
+    if object.external || object.path != source { return None }
     Val(digest)
 }
 
@@ -53,7 +53,7 @@ store_record_locked_nix: fn(verification: StoreVerification, roots: HangarRoots,
         if digest == "" || digest.contains("/") || digest.contains("\\") {
             return Err(StoreError.Other("locked Nix replay contains an unsafe CAS digest"))
         }
-        if digests.contains(digest) -> skip
+        if digests.contains(digest) { skip }
         digests.push(digest.copy())
         actual: pkg_try_output_hash_of_in_hangar(files.join(object_root, digest), hangar, false) !! return Err(StoreError.Other(err.message()))
         if actual != digest {
@@ -63,7 +63,7 @@ store_record_locked_nix: fn(verification: StoreVerification, roots: HangarRoots,
     digests = store_sorted_unique(digests)
     ^complete: digests.contains(closure.output)
     loop member in closure.references {
-        if !digests.contains(member) -> complete = false
+        if !digests.contains(member) { complete = false }
     }
     if !complete {
         return Err(StoreError.Other("locked Nix CAS bundle omits a declared closure reference"))
@@ -115,7 +115,7 @@ store_record_locked_nix: fn(verification: StoreVerification, roots: HangarRoots,
             version: version,
             reference: reference,
             out: output,
-            bin: if files.lexists(output_bin) -> output_bin else -> "",
+            bin: if files.lexists(output_bin) { output_bin } else { "" },
             rlib: "",
             envelope: Envelope{output_hash: closure.output, platform: lock_envelope.platform, signature: lock_envelope.signature, provenance: lock_envelope.provenance},
             cache_identity: cache_identity,
@@ -138,7 +138,7 @@ store_record_locked_nix: fn(verification: StoreVerification, roots: HangarRoots,
 store_locked_nix_producer: fn(reference: String, lock_envelope: LockEnvelope, closure: NixClosureRecord, lock_digest: String, cache_identity: CacheIdentity, output: String, refs: [String]) -> ProducerRecord StoreError! {
     logical: store_locked_nix_logical_path(output, "out")
     ^logical_refs: [String]{}
-    loop member in refs -> logical_refs.push(store_locked_nix_logical_path(member, "out"))
+    loop member in refs { logical_refs.push(store_locked_nix_logical_path(member, "out")) }
     ^facts: provider_nix_build_facts_record()
     facts["nix.drv_path"] = "locked-derivation:{closure.derivation}"
     facts["nix.reference"] = reference
@@ -200,14 +200,14 @@ store_project_nix_outputs_unlocked: fn(roots: HangarRoots, realized: Realized, g
         }
         projected[name] = canonical
     }
-    primary_name: if projected.has_key("out") -> "out" else -> "bin"
+    primary_name: if projected.has_key("out") { "out" } else { "bin" }
     primary: projected.get(primary_name) ?? return Err(StoreError.InvalidData("Nix provider returned no projected primary output"))
     Ok({out: primary, bin: store_remap_nix_member(realized, projected, realized.bin), rlib: store_remap_nix_member(realized, projected, realized.rlib)})
 }
 
 // Remap a member path from its source output onto the projected output.
 store_remap_nix_member: fn(realized: Realized, projected: [String:String], member: String) -> String Never! {
-    if member == "" -> return ""
+    if member == "" { return "" }
     loop name in store_sorted_keys(realized.named_outputs) {
         relative: store_path_strip_prefix(member, realized.named_outputs[name]) ?? skip
         destination: projected.get(name) ?? skip
@@ -264,14 +264,14 @@ store_stage_local_output_unlocked: fn(roots: HangarRoots, out: String, bin: Stri
 }
 
 store_remap_local_member: fn(source: String, destination: String, member: String) -> String Never! {
-    if member == "" -> return ""
+    if member == "" { return "" }
     relative: store_path_strip_prefix(member, source) ?? return member
     files.join(destination, relative)
 }
 
 // Test seam: canonicalize a local output into the Hangar object pool.
 store_canonicalize_local_output_unlocked: fn(verification: StoreVerification, roots: HangarRoots, out: String, bin: String, rlib: String, digest: String) -> {out: String, bin: String, rlib: String} StoreError! {
-    if digest == "" || out.starts_with("/nix/store") -> return Ok({out: out, bin: bin, rlib: rlib})
+    if digest == "" || out.starts_with("/nix/store") { return Ok({out: out, bin: bin, rlib: rlib}) }
     _: AdmissionTransaction.recover_unlocked(roots)!
     ^transaction: AdmissionTransaction.new(verification, roots)!
     projected: store_stage_local_output_unlocked(roots, out, bin, rlib, digest, ^transaction)!
@@ -284,7 +284,7 @@ store_canonicalize_local_output_unlocked: fn(verification: StoreVerification, ro
 // cannot establish signed index authority.
 store_replay_locked_nix_package: fn(verification: StoreVerification, roots: HangarRoots, ctx: ProviderCtx, spec: RefSpec) -> VerifiedRealization? RealizeError! {
     project: ctx.project_dir ?? return Ok(None)
-    if !files.is_dir(project) -> return Ok(None)
+    if !files.is_dir(project) { return Ok(None) }
     found: if pkg_lock_locked_nix_package_strict(project, spec.raw) == {
         .Ok(locked) -> locked ?? return Ok(None)
         .Err(error) -> {
@@ -387,9 +387,9 @@ store_replay_recorded_nix: fn(verification: StoreVerification, roots: HangarRoot
 // their Nix store path when the admission recorded one.
 store_locked_nix_missing_members: fn(roots: HangarRoots, candidate: StoreEntry) -> [String] Never! {
     ^by_hash: [String:StoreEntry]{}
-    loop entry in store_list_read_only(roots) -> by_hash[entry.envelope.output_hash] = entry
+    loop entry in store_list_read_only(roots) { by_hash[entry.envelope.output_hash] = entry }
     ^queue: [String]{}
-    loop reference in candidate.references -> queue.push(reference.copy())
+    loop reference in candidate.references { queue.push(reference.copy()) }
     ^missing: [String]{}
     ^index: 0
     loop index < queue.len() {
@@ -407,7 +407,7 @@ store_locked_nix_missing_members: fn(roots: HangarRoots, candidate: StoreEntry) 
         }
         if member == .Val(found) {
             loop reference in found.references {
-                if !queue.contains(reference) -> queue.push(reference)
+                if !queue.contains(reference) { queue.push(reference) }
             }
         }
     }

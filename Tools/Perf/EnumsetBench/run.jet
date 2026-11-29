@@ -92,10 +92,10 @@ run: fn(args: Args) Err! {
         jet: args.jet ?? files.join(state, "safe-jet.sh"),
         rounds: args.rounds,
         samples: args.samples,
-        counter: if counter.code == 0 && files.is_file(lib) -> Val(lib) else -> None,
+        counter: if counter.code == 0 && files.is_file(lib) { Val(lib) } else { None },
     }
     version: sh(process.cmd([String]{bench.jet, "--version"}).cwd(root), 1800s)
-    version_text: (if version.out != "" -> version.out else -> version.err).trim()
+    version_text: (if version.out != "" { version.out } else { version.err }).trim()
     ^report: [{key: String, value: Dyn}]{
         {key: "card", value: Dyn.Int(3133)},
         {key: "finding", value: Dyn.Text("ENUM-F05")},
@@ -124,7 +124,7 @@ run: fn(args: Args) Err! {
         ^row: [Arm]{}
         loop arm in ARMS {
             cell: arm_cell(bench, arm, k)
-            print("k={k} {arm}: {if cell.stdout == None -> "unavailable" else -> "measured"}")
+            print("k={k} {arm}: {if cell.stdout == None { "unavailable" } else { "measured" }}")
             row.push(cell)
         }
         cells.extend(compare(row))
@@ -141,10 +141,10 @@ run: fn(args: Args) Err! {
 sh: fn(spec: ProcessSpec, limit: Duration) -> Ran Err! {
     started: time.instant()
     receipt: spec.timeout(limit).run()
-    if receipt.timed_out -> process.fail(1, "{PROGRAM}: TimeoutExpired: timed out after {limit}")
+    if receipt.timed_out { process.fail(1, "{PROGRAM}: TimeoutExpired: timed out after {limit}") }
     Ok(
         Ran{
-            code: if receipt.signal == .Val(number) -> -number else -> receipt.code,
+            code: if receipt.signal == .Val(number) { -number } else { receipt.code },
             out: receipt.output.copy(),  // copy: the receipt keeps its output
             err: receipt.errors.copy(),  // copy: the receipt keeps its output
             wall_ns: started.elapsed().ns,
@@ -153,7 +153,7 @@ sh: fn(spec: ProcessSpec, limit: Duration) -> Ran Err! {
     )
 }
 
-full_mask: fn(k: Int) -> String { if k == 64 -> "(0 - 1)" else -> "{((1 << (k - 1)) - 1) * 2 + 1}" }
+full_mask: fn(k: Int) -> String { if k == 64 { "(0 - 1)" } else { "{((1 << (k - 1)) - 1) * 2 + 1}" } }
 
 // Writes and builds one arm, then measures it when the build made its binary.
 arm_cell: fn(bench: Bench, arm: String, k: Int) -> Arm Err! {
@@ -204,12 +204,12 @@ measure: fn(bench: Bench, binary: String, fields: [{key: String, value: Dyn}]) -
     ^timings: [[Int]]{}
     loop _ in 0..<(bench.samples + 1) {
         ran: sh(process.cmd([String]{binary}), 900s)
-        phases: (if ran.code == 0 -> phase_line(ran.err) else -> None) ?? return Ok(
+        phases: (if ran.code == 0 { phase_line(ran.err) } else { None }) ?? return Ok(
             Arm{
                 fields: fields.concat(
                     [{key: String, value: Dyn}]{
                         {key: "status", value: Dyn.Text("unavailable")},
-                        {key: "reason", value: Dyn.Text(if ran.code != 0 -> "exit {ran.code}" else -> "phase timings missing from stderr")},
+                        {key: "reason", value: Dyn.Text(if ran.code != 0 { "exit {ran.code}" } else { "phase timings missing from stderr" })},
                         {key: "stderr_tail", value: Dyn.Text(ran.err.slice(max(0, ran.err.len() - 800), ran.err.len()))},
                     },
                 ),
@@ -238,7 +238,7 @@ measure: fn(bench: Bench, binary: String, fields: [{key: String, value: Dyn}]) -
                     {key: "stable_stdout", value: Dyn.Bool(kept.filter(fn(ran) { ran.out != first }).len() == 0)},
                     {key: "wall_median_ns", value: Dyn.Int(checked(Int{math.trunc(stats.median(kept.map(fn(ran) { Float.from_int(ran.wall_ns) })) ?? 0.0)}) ?? 0)},
                     {key: "phase_median_ns", value: Dyn.Object(medians)},
-                    {key: "peak_rss_kib", value: if rss.code == 0 && rss.peak_kib > 0 -> Dyn.Int(rss.peak_kib) else -> Dyn.Text("unavailable")},
+                    {key: "peak_rss_kib", value: if rss.code == 0 && rss.peak_kib > 0 { Dyn.Int(rss.peak_kib) } else { Dyn.Text("unavailable") }},
                     {key: "binary_bytes", value: Dyn.Int(files.getsize(binary))},
                     {key: "allocations", value: allocations(bench, binary)},
                 },
@@ -259,7 +259,7 @@ phase_line: fn(stderr: String) -> [Int]? {
             fields[word.partition("=").head] = word.partition("=").tail
         }
         keys: fields.keys().to_list()
-        if !PHASES.all(fn(phase) { keys.contains(phase) }) -> skip
+        if !PHASES.all(fn(phase) { keys.contains(phase) }) { skip }
         ^timings: [Int]{}
         loop phase in PHASES {
             timings.push(Int.parse(fields[phase]) !! process.fail(1, "{PROGRAM}: ValueError: invalid literal for int() with base 10: '{fields[phase]}'"))
@@ -283,7 +283,7 @@ allocations: fn(bench: Bench, binary: String) -> Dyn Err! {
     ^allocated: 0
     loop pair in files.read(count).words() {
         number: Int.parse(pair.partition("=").tail) !! process.fail(1, "{PROGRAM}: ValueError: invalid literal for int() with base 10: '{pair}'")
-        if pair.partition("=").head == "allocations" -> allocated = number
+        if pair.partition("=").head == "allocations" { allocated = number }
         counted.push({key: pair.partition("=").head, value: Dyn.Int(number)})
     }
     if allocated == 0 {
@@ -306,13 +306,13 @@ compare: fn(row: [Arm]) -> [Dyn] {
             unknown.push(Dyn.Object(fields))
             skip
         }
-        fields.push({key: "parity", value: Dyn.Text(if cell.stdout == reference.stdout -> "match" else -> "MISMATCH")})
+        fields.push({key: "parity", value: Dyn.Text(if cell.stdout == reference.stdout { "match" } else { "MISMATCH" })})
         ^ratios: [{key: String, value: Dyn}]{}
         ^losing: [Dyn]{}
         loop i in 0..<PHASES.len() {
             ratio: Float.from_int(cell.phase_ns[i]) / Float.from_int(max(1, reference.phase_ns[i]))
             ratios.push({key: PHASES[i], value: Dyn.Float(math.round_even(ratio * 1000.0) / 1000.0)})
-            if ratio >= 1.0 -> losing.push(Dyn.Text(PHASES[i]))
+            if ratio >= 1.0 { losing.push(Dyn.Text(PHASES[i])) }
         }
         fields.push({key: "ratio_to_rust_native", value: Dyn.Object(ratios)})
         fields.push({key: "losing_phases", value: Dyn.Array(losing)})
@@ -342,7 +342,7 @@ jet_source: fn(arm: String, k: Int, rounds: Int) -> String {
 }
 
 rust_source: fn(arm: String, k: Int, rounds: Int) -> String {
-    rust_template(k, if k == 64 -> "u64::MAX" else -> full_mask(k), min(k, 63), rounds, if arm == "rust_native" -> "u64" else -> "BTreeSet<Case>")
+    rust_template(k, if k == 64 { "u64::MAX" } else { full_mask(k) }, min(k, 63), rounds, if arm == "rust_native" { "u64" } else { "BTreeSet<Case>" })
 }
 
 // The Jet header and the enum every Jet arm shares.
@@ -366,7 +366,7 @@ jet_common: fn(cases: String, all: String, full: String, kbits: Int) -> String {
     }}
 
     mask_of: fn(r: Int) -> Int {{
-        if r % 2 == 0 -> return dense(r)
+        if r % 2 == 0 {{ return dense(r) }}
         return sparse(r)
     }}
 
@@ -381,7 +381,7 @@ jet_common: fn(cases: String, all: String, full: String, kbits: Int) -> String {
         ^out: Set.from([Case]{{}})
         ^i: 0
         loop i < {k} {{
-            if (mask >> i) & 1 == 1 -> out.add(ALL[i])
+            if (mask >> i) & 1 == 1 {{ out.add(ALL[i]) }}
             i += 1
         }}
         return out
@@ -410,7 +410,7 @@ jet_bits_rep: fn(k: Int) -> String {
         ^out: Bits.new()
         ^i: 0
         loop i < {k} {{
-            if (mask >> i) & 1 == 1 -> out.add(i)
+            if (mask >> i) & 1 == 1 {{ out.add(i) }}
             i += 1
         }}
         return out
@@ -429,9 +429,9 @@ jet_bits_rep: fn(k: Int) -> String {
             x: a.has(i)
             y: b.has(i)
             ^keep: x && !y
-            if op == 0 -> keep = x || y
-            if op == 1 -> keep = x && y
-            if keep -> out.add(i)
+            if op == 0 {{ keep = x || y }}
+            if op == 1 {{ keep = x && y }}
+            if keep {{ out.add(i) }}
             i += 1
         }}
         return out
@@ -500,7 +500,7 @@ jet_driver: fn(ty: String, k: Int, kbits: Int, rounds: Int) -> String {
         ^m: 0
         ^i: 0
         loop i < {k} {{
-            if has(s, i) -> m = m | (1 << i)
+            if has(s, i) {{ m = m | (1 << i) }}
             i += 1
         }}
         return m % 1000003
@@ -510,7 +510,7 @@ jet_driver: fn(ty: String, k: Int, kbits: Int, rounds: Int) -> String {
         ^out: [Int]{{}}
         ^i: 0
         loop i < {k} {{
-            if has(s, i) -> out.push(i)
+            if has(s, i) {{ out.push(i) }}
             i += 1
         }}
         return out
@@ -518,7 +518,7 @@ jet_driver: fn(ty: String, k: Int, kbits: Int, rounds: Int) -> String {
 
     from_items: fn(xs: [Int]) -> {ty} {{
         ^m: 0
-        loop x in xs -> m = m | (1 << x)
+        loop x in xs {{ m = m | (1 << x) }}
         return mk(m)
     }}
 
@@ -539,7 +539,7 @@ jet_driver: fn(ty: String, k: Int, kbits: Int, rounds: Int) -> String {
         r = 0
         loop r < rounds {{
             set_bit(^s, r % {kbits})
-            if r % 3 == 0 -> clear_bit(^s, (r * 5) % {kbits})
+            if r % 3 == 0 {{ clear_bit(^s, (r * 5) % {kbits}) }}
             r += 1
         }}
         check = (check * 31 + to_mask(s)) % 1000000007
@@ -550,7 +550,7 @@ jet_driver: fn(ty: String, k: Int, kbits: Int, rounds: Int) -> String {
         ^hits: 0
         r = 0
         loop r < rounds {{
-            if has(probe, r % {k}) -> hits += 1
+            if has(probe, r % {k}) {{ hits += 1 }}
             r += 1
         }}
         check = (check * 31 + hits) % 1000000007
@@ -570,7 +570,7 @@ jet_driver: fn(ty: String, k: Int, kbits: Int, rounds: Int) -> String {
         ^total: 0
         r = 0
         loop r < rounds /% 8 {{
-            loop x in items(probe) -> total += x
+            loop x in items(probe) {{ total += x }}
             r += 1
         }}
         check = (check * 31 + total) % 1000000007

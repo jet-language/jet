@@ -978,7 +978,7 @@ its bit-length loop bounds). Only an Int that carries its value into the
 loop's next turn grows: a local the loop doesn't bind afresh each turn, or
 a field or element the same on every turn, its index a literal, a constant
 or a local bound before the loop and never assigned in it. An element whose index
-changes with the turn (`loop i in 0..<n -> xs[i] = xs[i] * k`) is scaled
+changes with the turn (`loop i in 0..<n { xs[i] = xs[i] * k }`) is scaled
 once and is no
 L2511. Additive growth never is: reaching the rail's end by a step takes
 about 2^63 / step turns, so a sum stays an L2510 row.

@@ -1,0 +1,160 @@
+// A task group reads how its own block is left. A failure or a stop cancels
+// its unfinished children, joins them, then goes on; a fallthrough, `return`,
+// `break` or `skip` waits for them. `g.cancel()` cancels a named group's
+// children on purpose. Each child sleeps: a canceled one only says it left,
+// a waited one says it finished first.
+package: {
+    name: "group_exits"
+    authority: { allow: [IO, Time] }
+}
+
+use time: core.time
+
+#Error
+GroupError: enum {
+    Bad,
+}
+
+sleeper: fn(name: String, ms: Int) -> Int {
+    defer { print("{name} left") }
+    time.sleep(ms * 1ms)
+    print("{name} finished")
+    1
+}
+
+// A child that only speaks when it finishes, for groups whose children end
+// together.
+quiet: fn(name: String) -> Int {
+    time.sleep(100ms)
+    print("{name} finished")
+    1
+}
+
+fails: fn() GroupError! { return Err(GroupError.Bad) }
+
+// A helper spawns into the caller's group through its `Group` parameter.
+add_quiet: fn(group: Group, name: String) {
+    #Task quiet(name)
+}
+
+raised: fn() -> Int GroupError! {
+    #Task(.Group) {
+        #Task sleeper("raised child", 100)
+        time.sleep(20ms)
+        return Err(GroupError.Bad)
+    }
+    0
+}
+
+propagated: fn() -> Int GroupError! {
+    #Task(.Group) {
+        #Task sleeper("propagated child", 100)
+        time.sleep(20ms)
+        fails()!
+    }
+    0
+}
+
+caught: fn() -> Int {
+    #Task(.Group) {
+        #Task sleeper("caught child", 100)
+        fails() !! print("failure caught inside")
+    }
+    0
+}
+
+early: fn() -> Int {
+    #Task(.Group) {
+        #Task sleeper("returned child", 100)
+        return 5
+    }
+    0
+}
+
+labelled: fn() {
+    outer: loop {
+        #Task(.Group) {
+            #Task sleeper("outer child", 200)
+            #Task(.Group) {
+                #Task sleeper("inner child", 100)
+                break(outer)
+            }
+        }
+    }
+}
+
+skipped: fn() {
+    loop round in 0..<2 {
+        #Task(.Group) {
+            #Task sleeper("skipped child {round}", 50)
+            skip
+        }
+    }
+}
+
+// The transaction rolls back, but the group inside it was left by `return`,
+// an ok exit, so it waits.
+transacted: fn() -> Int {
+    #Transact {
+        #Task(.Group) {
+            #Task sleeper("transacted child", 50)
+            return 7
+        }
+    }
+    0
+}
+
+nested_failure: fn() -> Int GroupError! {
+    #Task(.Group) {
+        #Task sleeper("outer failing child", 100)
+        #Task(.Group) {
+            #Task sleeper("inner failing child", 100)
+            time.sleep(20ms)
+            fails()!
+        }
+    }
+    0
+}
+
+canceled: fn() {
+    g: #Task(.Group) {
+        own: #Task quiet("canceled child")
+        add_quiet(g, "helper child")!
+        time.sleep(20ms)
+        g.cancel()
+        print("group canceled")
+        print("canceled child joined: {own.join() !! -1}")
+    }
+}
+
+// The race cancels the losing branch while its group runs inside `#Shield`:
+// the shield holds the cancel, so the group waits for its child.
+shielded: fn() -> Int {
+    #Shield {
+        #Task(.Group) {
+            #Task sleeper("shielded child", 100)
+        }
+    }
+    1
+}
+
+quick: fn() -> Int {
+    time.sleep(10ms)
+    2
+}
+
+run: fn() {
+    print("raised: {raised() !! -1}")
+    print("propagated: {propagated() !! -1}")
+    print("caught: {caught()!}")
+    print("returned: {early()!}")
+    labelled()!
+    print("after labelled break")
+    skipped()!
+    print("transacted: {transacted()!}")
+    print("nested: {nested_failure() !! -1}")
+    canceled()!
+    print("after cancel")
+    winner: task.race {shielded()!, quick()} !! panic("race failed")
+    print("race: {winner}")
+}

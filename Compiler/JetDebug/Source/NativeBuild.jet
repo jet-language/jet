@@ -116,7 +116,7 @@ NativeBuild: struct {
         self.numbered += 1
         ^placed: false
         loop at in 0..<self.batches.len() {
-            if self.place(at, file, line, self.numbered) -> placed = true
+            if self.place(at, file, line, self.numbered) { placed = true }
         }
         self.breakpoints.push(NativeBuildBreakpoint{number: self.numbered, file: file, line: line, placed: placed})
         placed
@@ -126,12 +126,12 @@ NativeBuild: struct {
     // `number`: whether the batch has code there and it was trapped.
     place: fn(^self, at: Int, file: String, line: Int, number: Int) -> Bool Never! {
         addresses: native_build_starts(self.batches[at], file, line)
-        if addresses.len() == 0 -> return false
+        if addresses.len() == 0 { return false }
         pid: self.batches[at].pid
-        if !self.hold(pid) -> return false
+        if !self.hold(pid) { return false }
         ^placed: false
         loop address in addresses {
-            if self.trap(pid, address, number) -> placed = true
+            if self.trap(pid, address, number) { placed = true }
         }
         placed
     }
@@ -139,7 +139,7 @@ NativeBuild: struct {
     // Trace every thread of the child `pid` unless it is traced: each is
     // seized, stopped and let go on.
     hold: fn(^self, pid: Int) -> Bool Never! {
-        if self.owners.has_key(pid) -> return true
+        if self.owners.has_key(pid) { return true }
         tasks: build_files.list_dir("/proc/{pid}/task") !! {
             self.notes = "{self.notes}couldn't list the threads of the compile-time child {pid}: {err}\n"
             return false
@@ -148,7 +148,7 @@ NativeBuild: struct {
             id: Int.parse(task.name) !! skip
             status: x64_trace_seize(self.trace, id)
             if status < 0 {
-                if id == pid -> self.notes = "{self.notes}{native_attach_denied(pid, -status)}\n"
+                if id == pid { self.notes = "{self.notes}{native_attach_denied(pid, -status)}\n" }
                 skip
             }
             self.owners[id] = pid
@@ -160,11 +160,11 @@ NativeBuild: struct {
     // Write a trap byte at `address` of the child `pid`, unless one is
     // there; false when its code can't be read or written.
     trap: fn(^self, pid: Int, address: Int, number: Int) -> Bool Never! {
-        if self.site_at(pid, address) >= 0 -> return true
+        if self.site_at(pid, address) >= 0 { return true }
         code: x64_trace_of(self.trace, pid)
         byte: x64_trace_read(code, address, 1) ?? return false
-        if byte.len() != 1 -> return false
-        if !x64_trace_write(code, address, [U8]{U8{NATIVE_DEBUG_TRAP}}) -> return false
+        if byte.len() != 1 { return false }
+        if !x64_trace_write(code, address, [U8]{U8{NATIVE_DEBUG_TRAP}}) { return false }
         self.sites.push(NativeBuildSite{pid: pid, address: address, byte: byte[0], number: number})
         true
     }
@@ -172,7 +172,7 @@ NativeBuild: struct {
     // The index of the trap at `address` of the child `pid`, else -1.
     site_at: fn(self, pid: Int, address: Int) -> Int Never! {
         loop (index, site) in self.sites {
-            if site.pid == pid && site.address == address -> return index
+            if site.pid == pid && site.address == address { return index }
         }
         -1
     }
@@ -197,7 +197,7 @@ NativeBuild: struct {
             if breakpoint.line != taken.line || !build_debug_names(breakpoint.file, taken.file) {
                 skip
             }
-            if number == 0 -> number = breakpoint.number
+            if number == 0 { number = breakpoint.number }
             self.breakpoints[index].placed = true
         }
         if number == 0 {
@@ -241,8 +241,8 @@ NativeBuild: struct {
         ^low: 0
         ^high: 0
         loop (index, code) in codes {
-            if index == 0 || code.address < low -> low = code.address
-            if code.address + code.bytes.len() > high -> high = code.address + code.bytes.len()
+            if index == 0 || code.address < low { low = code.address }
+            if code.address + code.bytes.len() > high { high = code.address + code.bytes.len() }
         }
         self.forget(event.pid, low, high)
         openings: native_openings(image, codes)
@@ -265,23 +265,23 @@ NativeBuild: struct {
         loop k > 0 {
             k -= 1
             gone: self.batches[k].pid == pid && (high == 0 || (self.batches[k].low < high && low < self.batches[k].high))
-            if gone -> ^_: self.batches.remove(k, .Slot)
+            if gone { ^_: self.batches.remove(k, .Slot) }
         }
         k = self.sites.len()
         loop k > 0 {
             k -= 1
             gone: self.sites[k].pid == pid && (high == 0 || (self.sites[k].address >= low && self.sites[k].address < high))
-            if gone -> ^_: self.sites.remove(k, .Slot)
+            if gone { ^_: self.sites.remove(k, .Slot) }
         }
     }
 
     // The next stop at a trap, after letting every other stop of the
     // traced threads go on with its signal; None when no thread waits.
     poll: fn(^self) -> NativeBuildStop? Never! {
-        if self.trace.channel < 0 || self.owners.len() == 0 -> return None
+        if self.trace.channel < 0 || self.owners.len() == 0 { return None }
         loop {
             stop: x64_trace_wait_now(self.trace) ?? return None
-            if stop.thread <= 0 -> return None
+            if stop.thread <= 0 { return None }
             thread: stop.thread
             status: stop.status
             pid: self.owners.get(thread) ?? native_build_owner(thread)
@@ -296,7 +296,7 @@ NativeBuild: struct {
             }
             self.owners[thread] = pid
             if (status >> 8) & 0xff == NATIVE_DEBUG_SIGTRAP && (status >> 16) == 0 {
-                if self.hit(pid, thread) == .Val(found) -> return Val(found)
+                if self.hit(pid, thread) == .Val(found) { return Val(found) }
             }
             ^_: x64_trace_resume(x64_trace_of(self.trace, thread), X64TraceResume.Run, native_trace_signal(status))
         }
@@ -310,7 +310,7 @@ NativeBuild: struct {
         ^registers: x64_trace_registers(stopped) ?? return None
         address: registers[X64_TRACE_RIP] - 1
         index: self.site_at(pid, address)
-        if index < 0 -> return None
+        if index < 0 { return None }
         ^_: x64_trace_write(stopped, address, [U8]{self.sites[index].byte})
         registers[X64_TRACE_RIP] = address
         ^_: x64_trace_set_registers(stopped, registers)
@@ -343,7 +343,7 @@ NativeBuild: struct {
         ^k: self.sites.len()
         loop k > 0 {
             k -= 1
-            if self.sites[k].number != number -> skip
+            if self.sites[k].number != number { skip }
             ^_: x64_trace_write(x64_trace_of(self.trace, self.sites[k].pid), self.sites[k].address, [U8]{self.sites[k].byte})
             ^_: self.sites.remove(k, .Slot)
         }
@@ -351,7 +351,7 @@ NativeBuild: struct {
         k = self.breakpoints.len()
         loop k > 0 {
             k -= 1
-            if self.breakpoints[k].number != number -> skip
+            if self.breakpoints[k].number != number { skip }
             ^_: self.breakpoints.remove(k, .Slot)
             found = true
         }
@@ -384,7 +384,7 @@ NativeBuild: struct {
                 ^_: self.owners.remove(held.thread)
                 return
             }
-            if (status >> 8) & 0xff != NATIVE_DEBUG_SIGTRAP -> signal = native_trace_signal(status)
+            if (status >> 8) & 0xff != NATIVE_DEBUG_SIGTRAP { signal = native_trace_signal(status) }
             ^_: x64_trace_write(x64_trace_of(self.trace, held.pid), held.site, [U8]{U8{NATIVE_DEBUG_TRAP}})
         }
         ^_: x64_trace_resume(thread, X64TraceResume.Run, signal)
@@ -398,7 +398,7 @@ NativeBuild: struct {
         }
         self.sites = [NativeBuildSite]{}
         self.trace.pid = -1
-        if self.trace.scratch != 0 -> x64_trace_close(^self.trace)
+        if self.trace.scratch != 0 { x64_trace_close(^self.trace) }
     }
 
     // The breakpoints no batch had code for and no marker body reached.
@@ -415,7 +415,7 @@ NativeBuild: struct {
 
 // Answer the build's `event`, which waits for it (build_debug_ask).
 native_build_answer: fn(event: BuildDebugEvent) Never! {
-    if event.reply == .Val(answer) -> answer.send(true) !! return
+    if event.reply == .Val(answer) { answer.send(true) !! return }
 }
 
 // The process the thread `thread` belongs to (its /proc status's Tgid).
@@ -445,7 +445,7 @@ native_build_starts: fn(batch: NativeBuildBatch, file: String, line: Int) -> [In
 native_build_batch_at: fn(batches: [NativeBuildBatch], pid: Int, address: Int) -> Int Never! {
     ^found: -1
     loop (index, batch) in batches {
-        if batch.pid == pid && x64_jetline_find(batch.image.lines, address) >= 0 -> found = index
+        if batch.pid == pid && x64_jetline_find(batch.image.lines, address) >= 0 { found = index }
     }
     found
 }
@@ -458,9 +458,9 @@ native_build_sections: fn(elf: [U8], name: String) -> [NativeBuildSection] Never
     size: link_debug_le(elf, 58, 2)
     count: link_debug_le(elf, 60, 2)
     names_index: link_debug_le(elf, 62, 2)
-    if headers < 0 || size < 64 || names_index < 0 || names_index >= count -> return found
+    if headers < 0 || size < 64 || names_index < 0 || names_index >= count { return found }
     names: link_debug_addr(elf, headers + names_index * size + 24)
-    if names < 0 -> return found
+    if names < 0 { return found }
     loop k in 0..<count {
         header: headers + k * size
         at: link_debug_le(elf, header, 4)
@@ -481,17 +481,17 @@ native_build_frames: fn(batches: [NativeBuildBatch], pid: Int, thread: X64Trace,
     loop (index, frame) in unwound {
         lookup: native_lookup(index, frame.pc)
         at: native_build_batch_at(batches, pid, lookup)
-        if at < 0 -> skip
+        if at < 0 { skip }
         ^sites: [Int]{}
         if native_function_at(batches[at].image, lookup) == .Val(function) {
             sites = native_inline_chain(function, lookup)
         }
         sites.push(-1)
-        caller: if index + 1 < unwound.len() -> NativeUnwound?{Val(unwound[index + 1])} else -> None
+        caller: if index + 1 < unwound.len() { NativeUnwound?{Val(unwound[index + 1])} } else { None }
         memory: NativeMemory{trace: Val(thread), blocks: [NativeBlock]{}}
         loop (k, named) in native_frames_at(batches[at].image, lookup) {
-            site: if k < sites.len() -> sites[k] else -> -1
-            locals: native_frame_locals(batches[at].image, memory, frame, lookup, site, if site < 0 -> caller else -> None)
+            site: if k < sites.len() { sites[k] } else { -1 }
+            locals: native_frame_locals(batches[at].image, memory, frame, lookup, site, if site < 0 { caller } else { None })
             shown.push(NativeBuildFrame{function: named.function, file: named.file, line: named.line, locals: locals, path: named.path})
         }
     }
@@ -503,29 +503,29 @@ native_build_frames: fn(batches: [NativeBuildBatch], pid: Int, thread: X64Trace,
 // its code. Each frame owns its registers; the caller's are built from the
 // frame just pushed.
 native_build_unwind: fn(batches: [NativeBuildBatch], pid: Int, thread: X64Trace, start: [Int]) -> [NativeUnwound] Never! {
-    ^registers: loop value in start -> value
-    ^known: loop _ in 0..<registers.len() -> true
+    ^registers: [loop value in start { value }]
+    ^known: [loop _ in 0..<registers.len() { true }]
     none: NativeFrames{sections: [NativeCode]{}, fdes: [NativeFde]{}}
     ^frames: [NativeUnwound]{}
     loop frames.len() < NATIVE_DEBUG_MOST_FRAMES {
         pc: registers[X64_TRACE_RIP]
-        lookup: if frames.len() == 0 -> pc else -> pc - 1
+        lookup: if frames.len() == 0 { pc } else { pc - 1 }
         at: native_build_batch_at(batches, pid, lookup)
-        row: if at >= 0 -> native_debug_frame_row(batches[at].image.frames, lookup) else -> native_debug_frame_row(none, lookup)
+        row: if at >= 0 { native_debug_frame_row(batches[at].image.frames, lookup) } else { native_debug_frame_row(none, lookup) }
         base: native_debug_frame_register(row)
         framed: base >= 0 && known[base] && row.rules[NATIVE_CFI_RETURN] == NATIVE_CFI_SAVED
-        cfa: if base >= 0 -> registers[base] + row.offset else -> 0
+        cfa: if base >= 0 { registers[base] + row.offset } else { 0 }
         frames.push(NativeUnwound{pc: pc, cfa: cfa, registers: registers.move(), known: known.move()})
         frame: frames[frames.len() - 1]
-        if !framed || cfa <= frame.registers[X64_TRACE_RSP] -> break
+        if !framed || cfa <= frame.registers[X64_TRACE_RSP] { break }
         returned: native_debug_word(thread, cfa + row.offsets[NATIVE_CFI_RETURN]) ?? break
-        if returned <= 0 -> break
-        registers = loop value in frame.registers -> value
-        known = loop _ in 0..<registers.len() -> false
-        loop index in NATIVE_DEBUG_CALLEE_SAVED -> known[index] = frame.known[index]
+        if returned <= 0 { break }
+        registers = [loop value in frame.registers { value }]
+        known = [loop _ in 0..<registers.len() { false }]
+        loop index in NATIVE_DEBUG_CALLEE_SAVED { known[index] = frame.known[index] }
         loop register in 0..<NATIVE_CFI_RETURN {
             index: NATIVE_DEBUG_DWARF_REGISTERS[register]
-            if row.rules[register] == NATIVE_CFI_LOST -> known[index] = false
+            if row.rules[register] == NATIVE_CFI_LOST { known[index] = false }
             if row.rules[register] == NATIVE_CFI_SAVED {
                 saved: native_debug_word(thread, cfa + row.offsets[register])
                 known[index] = saved != None
@@ -537,7 +537,7 @@ native_build_unwind: fn(batches: [NativeBuildBatch], pid: Int, thread: X64Trace,
         registers[X64_TRACE_RSP] = cfa
         known[X64_TRACE_RIP] = true
         known[X64_TRACE_RSP] = true
-        if outermost -> break
+        if outermost { break }
     }
     frames
 }
@@ -550,7 +550,7 @@ native_build_stop_text: fn(stop: NativeBuildStop) -> String Never! {
     }
     top: stop.frames[0]
     ^text: "Stopped at {top.file}:{top.line} in {top.function} (build time)\n"
-    loop local in top.locals -> text = "{text}  {local.name} = {local.value}\n"
+    loop local in top.locals { text = "{text}  {local.name} = {local.value}\n" }
     "{text}{native_build_backtrace(stop)}{native_build_steps(stop)}"
 }
 
@@ -559,7 +559,7 @@ native_build_stop_text: fn(stop: NativeBuildStop) -> String Never! {
 native_build_backtrace: fn(stop: NativeBuildStop) -> String Never! {
     ^text: ""
     loop (index, frame) in stop.frames {
-        tag: if index + 1 == stop.frames.len() -> " ({stop.what})" else -> ""
+        tag: if index + 1 == stop.frames.len() { " ({stop.what})" } else { "" }
         text = "{text}  #{index} {frame.function} {frame.file}:{frame.line}{tag}\n"
     }
     text
@@ -567,16 +567,16 @@ native_build_backtrace: fn(stop: NativeBuildStop) -> String Never! {
 
 // The innermost frame's locals of `stop`, one a line.
 native_build_locals: fn(stop: NativeBuildStop) -> String Never! {
-    if stop.frames.len() == 0 || stop.frames[0].locals.len() == 0 -> return "  (no locals)\n"
+    if stop.frames.len() == 0 || stop.frames[0].locals.len() == 0 { return "  (no locals)\n" }
     ^text: ""
-    loop local in stop.frames[0].locals -> text = "{text}  {local.name} = {local.value}\n"
+    loop local in stop.frames[0].locals { text = "{text}  {local.name} = {local.value}\n" }
     text
 }
 
 // The steps the stopped call spent, of its limit.
 native_build_steps: fn(stop: NativeBuildStop) -> String Never! {
-    if stop.what == "marker" -> return "  steps: none (a marker body has no step limit)\n"
-    if stop.limit < 0 -> return "  steps: unknown\n"
+    if stop.what == "marker" { return "  steps: none (a marker body has no step limit)\n" }
+    if stop.limit < 0 { return "  steps: unknown\n" }
     if stop.limit == NATIVE_BUILD_NO_LIMIT {
         return "  steps: {native_build_count(stop.used)} (no step limit)\n"
     }
@@ -585,11 +585,11 @@ native_build_steps: fn(stop: NativeBuildStop) -> String Never! {
 
 // `count` with its thousands apart: 10,000,000.
 native_build_count: fn(count: Int) -> String Never! {
-    if count < 0 -> return "-{native_build_count(-count)}"
+    if count < 0 { return "-{native_build_count(-count)}" }
     digits: "{count}"
     ^text: ""
     loop index in 0..<digits.len() {
-        if index > 0 && (digits.len() - index) % 3 == 0 -> text = "{text},"
+        if index > 0 && (digits.len() - index) % 3 == 0 { text = "{text}," }
         text = "{text}{digits.slice(index, index + 1)}"
     }
     text

@@ -179,7 +179,7 @@ native_dump_open: fn(path: String) -[FS.Read]> NativeDumpOpened NativeDebugError
     }
     bias: native_dump_word(bytes, 32)
     length: native_dump_word(bytes, 72)
-    if length <= 0 -> return Err(NativeDebugError{detail: "`{path}` names no program image"})
+    if length <= 0 { return Err(NativeDebugError{detail: "`{path}` names no program image"}) }
     build: native_dump_build(native_dump_word(bytes, 88))
     image_file: native_dump_image_file(path, build) !! return Err(err)
     elf: native_dump_files.read_bytes(image_file) !! return Err(NativeDebugError{detail: "couldn't read `{image_file}`, the image of `{path}`: {err}"})
@@ -209,7 +209,7 @@ native_dump_open: fn(path: String) -[FS.Read]> NativeDumpOpened NativeDebugError
         address: native_dump_word(bytes, at + 8)
         size: native_dump_word(bytes, at + 16)
         at += 24
-        if kind == NATIVE_DUMP_SECTION_END || size < 0 || at + size > bytes.len() -> break
+        if kind == NATIVE_DUMP_SECTION_END || size < 0 || at + size > bytes.len() { break }
         if kind == NATIVE_DUMP_SECTION_MEMORY {
             blocks.push(NativeBlock{address: address, bytes: [U8]{}, from: at, size: size})
             memory += size
@@ -218,7 +218,7 @@ native_dump_open: fn(path: String) -[FS.Read]> NativeDumpOpened NativeDebugError
             ring_at = at
             ring_size = size
         }
-        if kind == NATIVE_DUMP_SECTION_TASKS -> native_dump_tasks(^tasks, bytes, at, size)
+        if kind == NATIVE_DUMP_SECTION_TASKS { native_dump_tasks(^tasks, bytes, at, size) }
         if kind == NATIVE_DUMP_SECTION_CUT && size >= 32 {
             budget = native_dump_word(bytes, at)
             cut_off = native_dump_word(bytes, at + 16)
@@ -240,12 +240,12 @@ native_dump_open: fn(path: String) -[FS.Read]> NativeDumpOpened NativeDebugError
     // A dump whose tasks were not captured still has its stop.
     if tasks.len() == 0 {
         frame: native_dump_word(bytes, 56)
-        ^general: loop _ in 0..<NATIVE_DUMP_GENERAL -> 0
+        ^general: [loop _ in 0..<NATIVE_DUMP_GENERAL { 0 }]
         general[X64_TRACE_RBP] = frame
         tasks.push(NativeDumpTask{id: 0, how: NATIVE_DUMP_TASK_STOPPED, pc: native_dump_word(bytes, 40), stack: native_dump_word(bytes, 48), frame: frame, tid: native_dump_word(bytes, 64), general: general, known: NATIVE_DUMP_KNOWN_RBP})
     }
-    tasks.sort_by(fn(left: NativeDumpTask, right: NativeDumpTask) { ((if left.how == NATIVE_DUMP_TASK_STOPPED -> 0 else -> 1) <=> (if right.how == NATIVE_DUMP_TASK_STOPPED -> 0 else -> 1)).then(left.id <=> right.id) })
-    ring: loop k in ring_at..<ring_at + ring_size -> bytes[k]
+    tasks.sort_by(fn(left: NativeDumpTask, right: NativeDumpTask) { ((if left.how == NATIVE_DUMP_TASK_STOPPED { 0 } else { 1 }) <=> (if right.how == NATIVE_DUMP_TASK_STOPPED { 0 } else { 1 })).then(left.id <=> right.id) })
+    ring: [loop k in ring_at..<ring_at + ring_size { bytes[k] }]
     pid: native_dump_word(bytes, 16)
     seconds: native_dump_word(bytes, 24)
     records: bytes.len() - memory
@@ -281,7 +281,7 @@ native_dump_build: fn(build: Int) -> String Never! {
 native_dump_digest: fn(bytes: [U8]) -> Int Never! {
     ^hash: I64{NATIVE_DUMP_BUILD_OFFSET}
     prime: I64{NATIVE_DUMP_BUILD_PRIME}
-    loop byte in bytes -> hash = wrapping((hash ~ I64{byte}) * prime)
+    loop byte in bytes { hash = wrapping((hash ~ I64{byte}) * prime) }
     Int{hash}
 }
 
@@ -289,7 +289,7 @@ native_dump_digest: fn(bytes: [U8]) -> Int Never! {
 // `build`: one named `<program>-<build>.image` in the dump's directory.
 native_dump_image_file: fn(path: String, build: String) -[FS.Read]> String NativeDebugError! {
     parent: native_dump_files.dirname(path)
-    folder: if parent == "" -> "." else -> parent
+    folder: if parent == "" { "." } else { parent }
     named: "*-{build}.image"
     found: native_dump_files.list_dir(folder, matching: Val(named)) !! return Err(NativeDebugError{detail: "couldn't list `{folder}` for the image of `{path}`: {err}"})
     if found.len() == 0 {
@@ -317,17 +317,17 @@ NATIVE_DUMP_CYCLE_ENTRY: 24
 native_dump_waits: fn(memory: NativeMemory, registry: Int) -> [Int:String] Never! {
     ^waits: [Int:String]{}
     loop task in native_registry_tasks(memory, registry) {
-        if task.control == 0 -> skip
+        if task.control == 0 { skip }
         delivered: native_debug_read(memory, task.control + NATIVE_DUMP_WAIT_CYCLE, 8, 1) ?? skip
         record: delivered[0]
-        if record == 0 -> skip
+        if record == 0 { skip }
         count: native_debug_read(memory, record + NATIVE_DUMP_CYCLE_COUNT, 8, 1) ?? skip
-        entries: if count[0] < NATIVE_DEBUG_MOST_TASKS -> count[0] else -> NATIVE_DEBUG_MOST_TASKS
+        entries: if count[0] < NATIVE_DEBUG_MOST_TASKS { count[0] } else { NATIVE_DEBUG_MOST_TASKS }
         loop at in 0..<entries {
             entry: native_debug_read(memory, record + NATIVE_DUMP_CYCLE_ENTRIES + at * NATIVE_DUMP_CYCLE_ENTRY, 8, 2) ?? break
-            if entry[0] != task.control -> skip
+            if entry[0] != task.control { skip }
             line: native_debug_text(entry[1], memory) ?? break
-            if line.contains("  ") -> waits[task.id] = line.after("  ")
+            if line.contains("  ") { waits[task.id] = line.after("  ") }
             break
         }
     }
@@ -351,7 +351,7 @@ native_dump_tasks: fn(tasks: ^[NativeDumpTask], bytes: [U8], at: Int, size: Int)
         id: native_dump_word(bytes, row)
         how: native_dump_word(bytes, row + 8)
         if how == NATIVE_DUMP_TASK_STOPPED || id != 0 {
-            general: loop k in 0..<NATIVE_DUMP_GENERAL -> native_dump_word(bytes, row + 56 + 8 * k)
+            general: [loop k in 0..<NATIVE_DUMP_GENERAL { native_dump_word(bytes, row + 56 + 8 * k) }]
             tasks.push(NativeDumpTask{id: id, how: how, pc: native_dump_word(bytes, row + 16), stack: native_dump_word(bytes, row + 24), frame: native_dump_word(bytes, row + 32), tid: native_dump_word(bytes, row + 40), general: general, known: native_dump_word(bytes, row + 48)})
         }
         row += 8 * NATIVE_DUMP_TASK_WORDS
@@ -361,9 +361,9 @@ native_dump_tasks: fn(tasks: ^[NativeDumpTask], bytes: [U8], at: Int, size: Int)
 // The registers of the dump's task `index`, as x64_trace_registers reads a
 // stopped thread's: its general registers, rip and rsp, the rest zero.
 native_dump_registers: fn(dump: NativeDump, index: Int) -> [Int] Never! {
-    ^registers: loop _ in 0..<NATIVE_DUMP_REGISTERS -> 0
-    if index < 0 || index >= dump.tasks.len() -> return registers
-    loop (k, value) in dump.tasks[index].general -> registers[k] = value
+    ^registers: [loop _ in 0..<NATIVE_DUMP_REGISTERS { 0 }]
+    if index < 0 || index >= dump.tasks.len() { return registers }
+    loop (k, value) in dump.tasks[index].general { registers[k] = value }
     registers[X64_TRACE_RIP] = dump.tasks[index].pc
     registers[X64_TRACE_RSP] = dump.tasks[index].stack
     registers[X64_TRACE_RBP] = dump.tasks[index].frame
@@ -373,10 +373,10 @@ native_dump_registers: fn(dump: NativeDump, index: Int) -> [Int] Never! {
 // Which of native_dump_registers' registers the dump knows: rip, rsp and
 // the general registers its row marks.
 native_dump_known: fn(dump: NativeDump, index: Int) -> [Bool] Never! {
-    ^known: loop _ in 0..<NATIVE_DUMP_REGISTERS -> false
-    if index < 0 || index >= dump.tasks.len() -> return known
+    ^known: [loop _ in 0..<NATIVE_DUMP_REGISTERS { false }]
+    if index < 0 || index >= dump.tasks.len() { return known }
     mask: dump.tasks[index].known
-    loop k in 0..<NATIVE_DUMP_GENERAL -> known[k] = (mask >> k) & 1 == 1
+    loop k in 0..<NATIVE_DUMP_GENERAL { known[k] = (mask >> k) & 1 == 1 }
     known[X64_TRACE_RIP] = true
     known[X64_TRACE_RSP] = true
     known
@@ -385,7 +385,7 @@ native_dump_known: fn(dump: NativeDump, index: Int) -> [Bool] Never! {
 // How a task's registers were had, as `tasks` shows it, or for a task a
 // deadlock held, its wait among `waits` (native_dump_waits).
 native_dump_task_state: fn(task: NativeDumpTask, waits: [Int:String]) -> String Never! {
-    if task.how != NATIVE_DUMP_TASK_STOPPED && waits.get(task.id) == .Val(wait) -> return wait
+    if task.how != NATIVE_DUMP_TASK_STOPPED && waits.get(task.id) == .Val(wait) { return wait }
     if task.how == {
         NATIVE_DUMP_TASK_STOPPED -> "stopped"
         NATIVE_DUMP_TASK_RUNNING -> "running"
@@ -405,12 +405,12 @@ native_dump_loaded: fn(blocks: ^[NativeBlock], elf: [U8], from: Int, bias: Int) 
     count: native_number(elf, 56, 2, X64DebugEncoding.Unsigned)
     loop index in 0..<count {
         at: table + index * entry
-        if table < 0 || at + 56 > length -> break
-        if native_number(elf, at, 4, X64DebugEncoding.Unsigned) != 1 -> skip
+        if table < 0 || at + 56 > length { break }
+        if native_number(elf, at, 4, X64DebugEncoding.Unsigned) != 1 { skip }
         offset: native_dump_word(elf, at + 8)
         address: native_dump_word(elf, at + 16)
         size: native_dump_word(elf, at + 32)
-        if offset < 0 || size <= 0 || offset + size > length -> skip
+        if offset < 0 || size <= 0 || offset + size > length { skip }
         blocks.push(NativeBlock{address: address + bias, bytes: [U8]{}, from: from + offset, size: size})
     }
 }
@@ -420,8 +420,8 @@ native_dump_loaded: fn(blocks: ^[NativeBlock], elf: [U8], from: Int, bias: Int) 
 native_dump_jet_frame: fn(frames: [NativeFrame], jet: Int) -> Int? Never! {
     ^seen: 0
     loop (index, frame) in frames {
-        if !native_debug_jet_frame(frame) -> skip
-        if seen == jet -> return Val(index)
+        if !native_debug_jet_frame(frame) { skip }
+        if seen == jet { return Val(index) }
         seen += 1
     }
     None
@@ -432,7 +432,7 @@ native_dump_jet_frame: fn(frames: [NativeFrame], jet: Int) -> Int? Never! {
 // PerfSamples.jet perf_flight_redacted); the readout says what they were.
 native_dump_redact: fn(locals: ^[NativeLocal]) Never! {
     loop index in 0..<locals.len() {
-        if native_dump_secret(locals[index].type_name) -> locals[index].value = NATIVE_DUMP_REDACTED
+        if native_dump_secret(locals[index].type_name) { locals[index].value = NATIVE_DUMP_REDACTED }
     }
 }
 
@@ -447,7 +447,7 @@ native_dump_events: fn(image: NativeImage, ring: [U8], routines: [X64ImageFuncti
     loop at + 8 <= ring.len() {
         head: native_dump_word(ring, at)
         words: (head >> 48) & 2047
-        if words == 0 || at + 8 * words > ring.len() -> break
+        if words == 0 || at + 8 * words > ring.len() { break }
         shown.push(native_dump_event(image, ring, at, words, routines))
         at += 8 * words
     }
@@ -466,7 +466,7 @@ native_dump_event: fn(image: NativeImage, ring: [U8], at: Int, words: Int, routi
         // word (PerfSamples.jet PERF_SAMPLES_TIMED), its task 0 outside
         // every task.
         timed: words >= 1 + NATIVE_DUMP_SAMPLE_TIMED
-        sites: if timed -> words - NATIVE_DUMP_SAMPLE_TIMED else -> words
+        sites: if timed { words - NATIVE_DUMP_SAMPLE_TIMED } else { words }
         // A cite of the sample before (PerfSamples.jet perf_samples_cite,
         // bit 63 of the word after its own call sites) is made only as a
         // samples file's records are written, never in the flight ring, so
@@ -474,16 +474,16 @@ native_dump_event: fn(image: NativeImage, ring: [U8], at: Int, words: Int, routi
         if sites >= 2 && native_dump_word(ring, at + 8 * (sites - 1)) < 0 {
             return "corrupt sample record: its last call site word cites the sample before, which a flight ring never holds"
         }
-        task: if timed -> native_dump_word(ring, at + 8 * (sites + 1)) else -> -1
+        task: if timed { native_dump_word(ring, at + 8 * (sites + 1)) } else { -1 }
         who: if {
             task > 0 -> "task {task}"
             task == 0 -> "outside every task"
             else -> "a thread"
         }
         found: native_dump_where(image, ring, at, id, 1, sites)
-        if found != "" -> return "sample  {who}{found}"
+        if found != "" { return "sample  {who}{found}" }
         routine: x64_image_function_find(routines, id)
-        if routine < 0 -> return "sample  {who}  in the runtime"
+        if routine < 0 { return "sample  {who}  in the runtime" }
         return "sample  {who}  in the runtime at {routines[routine].name}"
     }
     if kind == NATIVE_DUMP_SPAWN {
@@ -507,7 +507,7 @@ native_dump_event: fn(image: NativeImage, ring: [U8], at: Int, words: Int, routi
     // perf_samples_ring_throttle): its serial, the time from the epoch, and 1
     // as the kernel stopped its samples, 0 as it restarted them.
     if kind == NATIVE_DUMP_CLOCK && id == 3 {
-        how: if native_dump_word(ring, at + 24) == 1 -> "stopped" else -> "restarted"
+        how: if native_dump_word(ring, at + 24) == 1 { "stopped" } else { "restarted" }
         return "throttle sampler {native_dump_word(ring, at + 8)} {how} at {native_dump_word(ring, at + 16) / 1000}us"
     }
     if kind == NATIVE_DUMP_CLOCK {
@@ -518,16 +518,16 @@ native_dump_event: fn(image: NativeImage, ring: [U8], at: Int, words: Int, routi
         lens: native_dump_word(ring, at + 40)
         name: lens & 65535
         text: (name + ((lens >> 16) & 65535) + ((lens >> 32) & 65535) + 7) >> 3
-        label: if name > 0 && from + name <= ring.len() -> String.from_bytes_lossy(ring[from..<from + name]) else -> "wait"
+        label: if name > 0 && from + name <= ring.len() { String.from_bytes_lossy(ring[from..<from + name]) } else { "wait" }
         took: native_dump_word(ring, at + 24) - native_dump_word(ring, at + 16)
         return "wait    task {id} {label} {took / 1000}us{native_dump_where(image, ring, at, 0, 6 + text, words)}"
     }
     if kind == NATIVE_DUMP_IO {
         how: native_dump_word(ring, at + 8)
-        operation: if (how & 255) == 1 -> "write" else -> "read"
+        operation: if (how & 255) == 1 { "write" } else { "read" }
         kept: native_dump_word(ring, at + 40)
         // A path's bytes; a descriptor or a socket address shows none.
-        target: if ((how >> 8) & 255) == 1 && kept > 0 && from + kept <= ring.len() -> " {String.from_bytes_lossy(ring[from..<from + kept])}" else -> ""
+        target: if ((how >> 8) & 255) == 1 && kept > 0 && from + kept <= ring.len() { " {String.from_bytes_lossy(ring[from..<from + kept])}" } else { "" }
         return "io      task {id} {operation}{target} {native_dump_word(ring, at + 32)}{native_dump_where(image, ring, at, 0, 6 + ((kept + 7) >> 3), words)}"
     }
     "counter {kind}{native_dump_where(image, ring, at, id, 1, words)}"
@@ -540,14 +540,14 @@ native_dump_event: fn(image: NativeImage, ring: [U8], at: Int, words: Int, routi
 native_dump_where: fn(image: NativeImage, ring: [U8], at: Int, pc: Int, first: Int, words: Int) -> String Never! {
     if pc > 0 {
         frame: native_frame_at(image, pc)
-        if native_debug_jet_frame(frame) -> return "  at {frame.function} {frame.file}:{frame.line}"
+        if native_debug_jet_frame(frame) { return "  at {frame.function} {frame.file}:{frame.line}" }
     }
     loop index in first..<words {
         site: native_dump_word(ring, at + 8 * index)
-        if site <= 0 -> skip
+        if site <= 0 { skip }
         ^frame: native_frame_at(image, site - 1)
-        if native_call_row(image, site - 1) == .Val(call) -> frame.line = call.line
-        if native_debug_jet_frame(frame) -> return "  at {frame.function} {frame.file}:{frame.line}"
+        if native_call_row(image, site - 1) == .Val(call) { frame.line = call.line }
+        if native_debug_jet_frame(frame) { return "  at {frame.function} {frame.file}:{frame.line}" }
     }
     ""
 }
@@ -559,14 +559,14 @@ native_dump_where: fn(image: NativeImage, ring: [U8], at: Int, pc: Int, first: I
 // (JetRuntime PerfSamples.jet perf_flight_dump_open). A dump kept elsewhere
 // leaves it relative to the working directory.
 native_dump_source: fn(path: String, source: ^^String) -> String Never! {
-    if source == "" || native_dump_files.is_absolute(source) -> return source
+    if source == "" || native_dump_files.is_absolute(source) { return source }
     dumps: native_dump_files.dirname(path)
     kept: native_dump_files.dirname(dumps)
     if native_dump_files.basename(dumps) != "dumps" || native_dump_files.basename(kept) != ".jet" {
         return source
     }
     ran: native_dump_files.dirname(kept)
-    if ran == "" -> return source
+    if ran == "" { return source }
     native_dump_files.join(ran, source)
 }
 
@@ -585,7 +585,7 @@ NativeDumpSources: struct {
 
 native_dump_sources: fn(path: String, image: NativeImage) -[FS.Read]> NativeDumpSources Never! {
     ^names: [String]{}
-    loop name in image.sources.keys() -> names.push("{name}")
+    loop name in image.sources.keys() { names.push("{name}") }
     names.sort()
     ^text: ""
     ^changed: [String]{}
@@ -595,7 +595,7 @@ native_dump_sources: fn(path: String, image: NativeImage) -[FS.Read]> NativeDump
         if native_dump_files.read_bytes(native_dump_source(path, "{name}")) == {
             .Ok(bytes) -> {
                 now: native_dump_crypto.sha256(bytes)
-                if now.as_bytes() == built -> text = "{text}{line}\n" else {
+                if now.as_bytes() == built { text = "{text}{line}\n" } else {
                     text = "{text}{line}; it has changed since this build (sha256 {now.hex()} now), so its lines are not shown\n"
                     changed.push(native_dump_line_source(image, name))
                 }
@@ -615,7 +615,7 @@ native_dump_sources: fn(path: String, image: NativeImage) -[FS.Read]> NativeDump
 // function is in it.
 native_dump_line_source: fn(image: NativeImage, name: String) -> String Never! {
     loop function in image.lines.functions {
-        if function.file == name -> return native_line_source(function.dir, function.file)
+        if function.file == name { return native_line_source(function.dir, function.file) }
     }
     "{name}"
 }
@@ -627,7 +627,7 @@ native_dump_line_source: fn(image: NativeImage, name: String) -> String Never! {
 native_dump_command: fn(session: ^NativeSession, line: String, events: [String], file: String, lines: [String]) -> NativeAnswer NativeDebugError! {
     command: line.trim()
     word: command.before(" ")
-    operand: if command.contains(" ") -> command.after(" ").trim() else -> ""
+    operand: if command.contains(" ") { command.after(" ").trim() } else { "" }
     text: if word == {
         // A dump numbers its Jet frames alone: the stopping thread's
         // registers are those of the routine that wrote the dump
@@ -640,7 +640,7 @@ native_dump_command: fn(session: ^NativeSession, line: String, events: [String],
             }
             frames: session.backtrace() !! return Err(err)
             active: session.context_frames()
-            frames_line: if active != "" -> "frames=[{active}]\n" else -> ""
+            frames_line: if active != "" { "frames=[{active}]\n" } else { "" }
             "{native_debug_backtrace(frames, routines: false, count: count)}{frames_line}"
         }
         "locals" -> {
@@ -667,7 +667,7 @@ native_dump_command: fn(session: ^NativeSession, line: String, events: [String],
             wanted: Int.parse(operand) !! -1
             index: native_dump_jet_frame(frames, wanted) ?? return Ok(NativeAnswer{text: "No frame {operand}; `bt` lists them\n"})
             selected: session.select_frame(index) !! return Err(err)
-            if !selected -> return Ok(NativeAnswer{text: "No frame {operand}; `bt` lists them\n"})
+            if !selected { return Ok(NativeAnswer{text: "No frame {operand}; `bt` lists them\n"}) }
             native_dump_frame(^session, frames, index, file, lines) !! return Err(err)
         }
         "tasks" -> native_dump_task_list(^session, file)
@@ -695,10 +695,10 @@ native_dump_command: fn(session: ^NativeSession, line: String, events: [String],
             native_dump_frame(^session, frames, stop, file, lines) !! return Err(err)
         }
         "events" -> {
-            last: if operand.starts_with("--last") -> Int.parse(operand.after("--last").trim()) !! NATIVE_DUMP_EVENTS else -> NATIVE_DUMP_EVENTS
-            from: if last >= 0 && events.len() > last -> events.len() - last else -> 0
-            ^listed: if events.len() == 0 -> "No events in the flight ring\n" else -> ""
-            loop index in from..<events.len() -> listed = "{listed}{events[index]}\n"
+            last: if operand.starts_with("--last") { Int.parse(operand.after("--last").trim()) !! NATIVE_DUMP_EVENTS } else { NATIVE_DUMP_EVENTS }
+            from: if last >= 0 && events.len() > last { events.len() - last } else { 0 }
+            ^listed: if events.len() == 0 { "No events in the flight ring\n" } else { "" }
+            loop index in from..<events.len() { listed = "{listed}{events[index]}\n" }
             listed
         }
         "s" | "step" | "n" | "next" | "c" | "continue" | "f" | "finish" | "b" | "break" -> {
@@ -726,7 +726,7 @@ native_dump_locals: fn(session: ^NativeSession) -> [NativeLocal] NativeDebugErro
 // The place `name` names in a dump, as NativeSession.watch_path reads a
 // live program's; a dump runs no code, so an index is a number.
 native_dump_watch_path: fn(name: String) -> NativeWatchPath Never! {
-    if name == "" -> return native_watch_path_refusal("")
+    if name == "" { return native_watch_path_refusal("") }
     place: debug_place(name) !! return native_watch_path_refusal(err.message)
     if place.index != "" && place.literal < 0 {
         return native_watch_path_refusal("a dump runs no code, so an index is a number, as `memory xs[2]`")
@@ -740,15 +740,15 @@ native_dump_watch_path: fn(name: String) -> NativeWatchPath Never! {
 // frame, and, when that is not in the program's `file`, the innermost frame
 // that is.
 native_dump_task_list: fn(session: ^NativeSession, file: String) -> String Never! {
-    tasks: if session.dump == .Val(dumped) -> dumped.tasks else -> [NativeDumpTask]{}
-    waits: if session.dump == .Val(dumped) -> native_dump_waits(dumped.memory, dumped.registry) else -> [Int:String]{}
+    tasks: if session.dump == .Val(dumped) { dumped.tasks } else { [NativeDumpTask]{} }
+    waits: if session.dump == .Val(dumped) { native_dump_waits(dumped.memory, dumped.registry) } else { [Int:String]{} }
     chosen: session.task
     ^text: ""
     loop (index, task) in tasks {
         session.task = index
         frames: session.backtrace() !! [NativeFrame]{}
-        mark: if index == chosen -> "*" else -> " "
-        name: if task.id == 0 -> "thread {task.tid}" else -> "task {task.id}"
+        mark: if index == chosen { "*" } else { " " }
+        name: if task.id == 0 { "thread {task.tid}" } else { "task {task.id}" }
         text = "{text}{mark} {name}  {native_dump_task_state(task, waits)}{native_dump_located(frames, file)}\n"
     }
     session.task = chosen
@@ -759,7 +759,7 @@ native_dump_task_list: fn(session: ^NativeSession, file: String) -> String Never
 native_dump_task_index: fn(session: NativeSession, id: Int) -> Int? Never! {
     if session.dump == .Val(dumped) {
         loop (index, task) in dumped.tasks {
-            if task.id == id -> return Val(index)
+            if task.id == id { return Val(index) }
         }
     }
     None
@@ -772,7 +772,7 @@ native_dump_located: fn(frames: [NativeFrame], file: String) -> String Never! {
     innermost: native_dump_jet_frame(frames, 0) ?? return ""
     frame: frames[innermost]
     shown: "  in {frame.function}() at {frame.file}:{frame.line}"
-    if frame.file == file -> return shown
+    if frame.file == file { return shown }
     loop index in innermost..<frames.len() {
         caller: frames[index]
         if native_debug_jet_frame(caller) && caller.file == file {
@@ -785,12 +785,12 @@ native_dump_located: fn(frames: [NativeFrame], file: String) -> String Never! {
 // Frame `index` of `frames`: where it is, its Jet source line
 // (NativeSession.frame_source), and its locals.
 native_dump_frame: fn(session: ^NativeSession, frames: [NativeFrame], index: Int, file: String, lines: [String]) -> String NativeDebugError! {
-    if index >= frames.len() -> return Ok("No Jet frame in the dump\n")
+    if index >= frames.len() { return Ok("No Jet frame in the dump\n") }
     frame: frames[index]
     source: session.frame_source(frame, file, lines)
     locals: native_dump_locals(^session) !! return Err(err)
     active: session.context_frames()
-    frames_line: if active != "" -> "frames=[{active}]\n" else -> ""
+    frames_line: if active != "" { "frames=[{active}]\n" } else { "" }
     Ok("Stopped  {frame.file}:{frame.line}  in {frame.function}()\n{frame.line} | {source}        <- here\n{native_debug_locals_line(locals)}\n{frames_line}")
 }
 
@@ -850,7 +850,7 @@ native_dump_frame: fn(session: ^NativeSession, frames: [NativeFrame], index: Int
     records: [[Int]]{[Int]{0x1000 | (5 << 48), 0x2000, 500, 3, (1 << 48) | 125000}, [Int]{0x1000 | (5 << 48), 0x2000, -1, 0, 0}, [Int]{0x1000 | (1 << 48)}, [Int]{0x1000 | (6 << 48), 0x2000, (-9223372036854775807 - 1) | (2 << 32) | 5, 600, 3, 0}, [Int]{(13 << 59) | (4 << 48) | 2, 1, 250000, 2000000}, [Int]{(13 << 59) | (4 << 48) | 3, 1, 1500000, 1}, [Int]{(13 << 59) | (4 << 48) | 3, 1, 1700000, 0}}
     ^ring: [U8]{}
     loop record in records {
-        loop word in record -> ring.extend(native_low_bytes(word, 8))
+        loop word in record { ring.extend(native_low_bytes(word, 8)) }
     }
     routines: [X64ImageFunction]{{start: 0x0f00, size: 0x0200, name: "unit_os_syscall_i64__asm"}}
     assert_eq(native_dump_events(image, ring, routines), [String]{"sample  task 3  in the runtime at unit_os_syscall_i64__asm", "sample  outside every task  in the runtime at unit_os_syscall_i64__asm", "sample  a thread  in the runtime at unit_os_syscall_i64__asm", "corrupt sample record: its last call site word cites the sample before, which a flight ring never holds", "ended   sampler 1 at count 250000", "throttle sampler 1 stopped at 1500us", "throttle sampler 1 restarted at 1700us"})
@@ -864,7 +864,7 @@ native_dump_frame: fn(session: ^NativeSession, frames: [NativeFrame], index: Int
 native_dump_test_bytes: fn(version: Int, length: Int, build: Int) -> [U8] Never! {
     words: [Int]{NATIVE_DUMP_MAGIC, version, 0, 0, 0, 0, 0, 0, 0, length, 0, build, NATIVE_DUMP_SECTION_END, 0, 0}
     ^bytes: [U8]{}
-    loop word in words -> bytes.extend(native_word_bytes(word))
+    loop word in words { bytes.extend(native_word_bytes(word)) }
     bytes
 }
 

@@ -107,7 +107,7 @@ JET_CLI_PERF_OUTSIDE_ENTRIES_CHECKED: #run jet_cli_perf_outside_entries_checked(
 jet_cli_perf_outside_entries_checked: fn() -> [String] Never! {
     ^seeded: [String]{}
     loop spec in ir_runtime_intrinsic_specs() {
-        if spec.shape == .FunctionAddress(symbol, _) -> seeded.push(symbol)
+        if spec.shape == .FunctionAddress(symbol, _) { seeded.push(symbol) }
     }
     loop entry in JET_CLI_PERF_OUTSIDE_ENTRIES {
         if !seeded.contains(entry) {
@@ -334,12 +334,12 @@ jet_cli_perf_outside_sample: fn(pid: Int, window_ms: Int) -[FS.Read, Time, FFI.A
     ^fold: jet_cli_perf_outside_fold()
     // Where each process's code is mapped is read before the window opens,
     // so a process that exits in it still names its frames.
-    loop each in family -> _: jet_cli_perf_outside_read(^fold, each)
-    if fold.images.len() == 0 -> return Err(jet_cli_read_error(fold.failure))
+    loop each in family { _: jet_cli_perf_outside_read(^fold, each) }
+    if fold.images.len() == 0 { return Err(jet_cli_read_error(fold.failure)) }
     ^sampler: x64_sampler_open(threads, JET_CLI_PERF_OUTSIDE_PERIOD_NS)
     sampled: sampler.rings.len()
     if sampled == 0 {
-        why: if sampler.failure != "" -> "the kernel won't sample it: {sampler.failure}" else -> "it has no thread left to sample"
+        why: if sampler.failure != "" { "the kernel won't sample it: {sampler.failure}" } else { "it has no thread left to sample" }
         x64_sampler_close(^sampler)
         return Err(jet_cli_read_error(why))
     }
@@ -393,13 +393,13 @@ jet_cli_perf_outside_sample: fn(pid: Int, window_ms: Int) -[FS.Read, Time, FFI.A
 // words once the run has started.
 jet_cli_perf_attach_sampled: fn(command: ^^[String], out: String?, allowlist: [String], quiet: Bool, color: Bool) -[FS, Env, Exec, Time, FFI.Asm]> JetDriverVerbOutput Never! {
     name: command[0]
-    path: perf_process.which(name) ?? return jet_cli_perf_failed("Jet can't run `{name}`: no such program file{if name.contains("/") -> "" else -> " on PATH"}", color)
+    path: perf_process.which(name) ?? return jet_cli_perf_failed("Jet can't run `{name}`: no such program file{if name.contains("/") { "" } else { " on PATH" }}", color)
     cpus: jet_cli_perf_outside_cpus() !! return jet_cli_perf_failed("Jet can't run `{name}`: {err.message}", color)
     phased: perf_sys.get(JET_CLI_PERF_OUTSIDE_TRACE_FILE) == None
     stem: "jet-perf-{perf_process.current_pid()}-{perf_time.unix_ns()}-"
     ^fields: [String]{}
     loop (key, value) in perf_sys.environment() {
-        if key != ENV_JET_PERF_CODE -> fields.push("{key}={value}")
+        if key != ENV_JET_PERF_CODE { fields.push("{key}={value}") }
     }
     listing: perf_files.join(perf_sys.temp_dir(), "{stem}%p.code")
     fields.push("{ENV_JET_PERF_CODE}={listing}")
@@ -451,7 +451,7 @@ jet_cli_perf_attach_sampled: fn(command: ^^[String], out: String?, allowlist: [S
     written: jet_cli_perf_session_write(capture, "attach", argv, out) !! return jet_cli_perf_failed(err.message, color)
     ^text: ""
     if !quiet {
-        loop line in lines -> text = "{text}{line}\n"
+        loop line in lines { text = "{text}{line}\n" }
         text = "{text}Trace: {written}\n"
     }
     JetDriverVerbOutput{stdout: "", stderr: text, exit_code: jet_cli_perf_counts_exit(run.status)}
@@ -479,7 +479,7 @@ jet_cli_perf_outside_phases: fn(file: String) -[FS.Read]> [JetCLIPerfOutsidePhas
         base: origin ?? skip
         ts: jet_cli_trace_field(line, "ts") ?? skip
         at: base + ts.value
-        if at > last -> last = at
+        if at > last { last = at }
         kind: jet_cli_perf_outside_span(line) ?? skip
         lane: jet_cli_trace_field(line, "tid") ?? skip
         key: "{lane.value}\n{kind.name}"
@@ -507,9 +507,9 @@ jet_cli_perf_outside_phases: fn(file: String) -[FS.Read]> [JetCLIPerfOutsidePhas
 // `{"name":"load","cat":"load","ph":"B",…`; None for any other event.
 jet_cli_perf_outside_span: fn(line: String) -> {name: String, begins: Bool}? Never! {
     lead: "{{\"name\":\""
-    if !line.starts_with(lead) -> return None
+    if !line.starts_with(lead) { return None }
     cut: line.removeprefix(lead).partition("\"")
-    if cut.sep == "" || cut.head == "" -> return None
+    if cut.sep == "" || cut.head == "" { return None }
     name: cut.head
     if cut.tail.starts_with(",\"cat\":\"{name}\",\"ph\":\"B\"") {
         return Val({name: name, begins: true})
@@ -526,7 +526,7 @@ jet_cli_perf_outside_sweep: fn(stem: String) -[FS, Env]> Never! {
     folder: perf_sys.temp_dir()
     entries: perf_files.list_dir(folder) !! return
     loop entry in entries {
-        if !entry.name.starts_with(stem) -> skip
+        if !entry.name.starts_with(stem) { skip }
         perf_files.remove(perf_files.join(folder, entry.name)).drop("a trace file that is already gone needs no removing")
     }
 }
@@ -548,7 +548,7 @@ jet_cli_perf_outside_profile: fn(fold: JetCLIPerfOutsideFold, taken: X64Samples,
     ^dir: perf_files.canonicalize(program) !! program
     loop {
         above: perf_files.dirname(dir)
-        if above == "" || above == dir -> break
+        if above == "" || above == dir { break }
         roots.push("{above}")
         dir = above
     }
@@ -560,35 +560,35 @@ jet_cli_perf_outside_profile: fn(fold: JetCLIPerfOutsideFold, taken: X64Samples,
     ^rows: [TraceProfileRow]{}
     ^held: 0
     loop row in fold.rows {
-        if row.file == "" || row.line <= 0 -> skip
+        if row.file == "" || row.line <= 0 { skip }
         if !digests.has_key(row.file) {
             digest: jet_cli_perf_outside_digest(row.file, roots)
-            digests[row.file] = if digest == "" -> -1 else -> sources.len()
+            digests[row.file] = if digest == "" { -1 } else { sources.len() }
             if digest != "" {
                 sources.push(SourceIdentity{path: row.file, sha256: digest, symbols: [{name: String, kind: String}]{}})
             }
         }
         source: digests[row.file]
-        if source < 0 -> skip
+        if source < 0 { skip }
         digest: sources[source].sha256
         held += row.own
         place: TraceProfileSource{path: row.file, sha256: digest, start_line: U64{row.line}, start_column: U64{1}, end_line: U64{row.line}, end_column: U64{1}}
         rows.push(TraceProfileRow{clock: "cpu", allocation_count: None, dtlb_miss_count: None, execution_count: None, inclusive_count: Val(U64{row.total}), l1d_miss_count: None, llc_miss_count: None, page_fault_count: None, sample_count: U64{row.own}, sample_weight: U64{row.own}, source: place, symbol: JetSymbolRef{path: row.file, name: row.name}})
     }
     if rows.len() == 0 {
-        why: if taken.samples == 0 -> "the kernel took no sample of the command" else -> "no function the command's {taken.samples} samples were in has a source that can be read"
+        why: if taken.samples == 0 { "the kernel took no sample of the command" } else { "no function the command's {taken.samples} samples were in has a source that can be read" }
         return JetCLIPerfOutsideProfile{profile: trace_profile_unsupported(why), sources: [SourceIdentity]{}}
     }
     folded: jet_cli_perf_profile_fold(rows.move())
     truncated: folded.dropped > (U64{0})
     elsewhere: U64{taken.samples - held} + folded.dropped
-    lost: if taken.lost == 0 -> "" else -> "; the kernel lost {taken.lost} samples"
+    lost: if taken.lost == 0 { "" } else { "; the kernel lost {taken.lost} samples" }
     reason: "one CPU-time sample per {JET_CLI_PERF_OUTSIDE_PERIOD_NS /% 1000} microseconds of each thread's CPU time of the command and every process it started, taken from outside them, at the declaration of the function its program counter is in and, inclusive, once at each function on its stack; {elsewhere} of {taken.samples} samples are in no function whose source was read{lost}{folded.note}"
     profile: TraceProfile{
         method: "sampling",
         counters: [TraceCounter]{},
-        status: if truncated -> "truncated" else -> "captured",
-        coverage: if elsewhere == (U64{0}) && taken.lost == 0 -> "complete" else -> "partial",
+        status: if truncated { "truncated" } else { "captured" },
+        coverage: if elsewhere == (U64{0}) && taken.lost == 0 { "complete" } else { "partial" },
         rows: folded.rows.move(),
         row_limit: U64{TRACE_PROFILE_ROW_LIMIT},
         rows_truncated: truncated,
@@ -610,8 +610,8 @@ jet_cli_perf_outside_profile: fn(fold: JetCLIPerfOutsideFold, taken: X64Samples,
 // its own path when that is absolute, else below the first of `roots` that
 // holds it (Core's, `<corelib>/…`, as `Core/…`); "" when none does.
 jet_cli_perf_outside_digest: fn(file: String, roots: [String]) -[FS.Read]> String Never! {
-    relative: if file.starts_with(JET_CLI_PERF_OUTSIDE_CORELIB) -> file.slice(JET_CLI_PERF_OUTSIDE_CORELIB.len(), file.len()) else -> file
-    if relative.starts_with("<") -> return ""
+    relative: if file.starts_with(JET_CLI_PERF_OUTSIDE_CORELIB) { file.slice(JET_CLI_PERF_OUTSIDE_CORELIB.len(), file.len()) } else { file }
+    if relative.starts_with("<") { return "" }
     if relative.starts_with("/") {
         text: perf_files.read(relative) !! return ""
         return sha256_hex(text)
@@ -631,10 +631,10 @@ jet_cli_perf_outside_cpus: fn() -[FS.Read]> [Int] JetCLIReadError! {
     loop part in text.trim().split(",") {
         bounds: part.split("-").to_list()
         first: Int.parse(bounds[0]) !! skip
-        last: if bounds.len() > 1 -> Int.parse(bounds[1]) !! first else -> first
+        last: if bounds.len() > 1 { Int.parse(bounds[1]) !! first } else { first }
         loop cpu in first..<last + 1 { cpus.push(cpu) }
     }
-    if cpus.len() == 0 -> return Err(jet_cli_read_error("no CPU is online to sample on"))
+    if cpus.len() == 0 { return Err(jet_cli_read_error("no CPU is online to sample on")) }
     Ok(cpus)
 }
 
@@ -687,7 +687,7 @@ jet_cli_perf_outside_read: fn(fold: ^JetCLIPerfOutsideFold, pid: Int) -[FS.Read]
         if jet_cli_perf_outside_process(pid, ^fold.images) == {
             .Ok(found) -> { mapped = found }
             .Err(failure) -> {
-                if fold.failure == "" -> fold.failure = failure.message
+                if fold.failure == "" { fold.failure = failure.message }
             }
         }
     }
@@ -702,9 +702,9 @@ jet_cli_perf_outside_read: fn(fold: ^JetCLIPerfOutsideFold, pid: Int) -[FS.Read]
 // current one, read now when it has none.
 jet_cli_perf_outside_slot: fn(fold: ^JetCLIPerfOutsideFold, pid: Int, time: Int) -[FS.Read]> Int Never! {
     exec: fold.execs[pid, or: -1]
-    if exec >= 0 && time < exec -> return fold.before[pid, or: -1]
+    if exec >= 0 && time < exec { return fold.before[pid, or: -1] }
     slot: fold.slots[pid, or: -1]
-    if slot >= 0 -> return slot
+    if slot >= 0 { return slot }
     jet_cli_perf_outside_read(^fold, pid)
 }
 
@@ -712,7 +712,7 @@ jet_cli_perf_outside_slot: fn(fold: ^JetCLIPerfOutsideFold, pid: Int, time: Int)
 // a drain, for a frame they missed: code the process mapped since they
 // were read. Whether they were read again.
 jet_cli_perf_outside_reread: fn(fold: ^JetCLIPerfOutsideFold, pid: Int, slot: Int) -[FS.Read]> Bool Never! {
-    if fold.slots[pid, or: -1] != slot || fold.read_at[slot] >= fold.drains -> return false
+    if fold.slots[pid, or: -1] != slot || fold.read_at[slot] >= fold.drains { return false }
     fold.read_at[slot] = fold.drains
     recorded: jet_cli_perf_outside_recorded(^fold, pid)
     if recorded.len() > 0 {
@@ -739,15 +739,15 @@ jet_cli_perf_outside_recorded: fn(fold: ^JetCLIPerfOutsideFold, pid: Int) -[FS.R
     loop _ in 0..<fold.parents.len() + 1 {
         since: fold.execs[owner, or: -1]
         loop mapping in fold.mappings {
-            if mapping.pid != owner || mapping.time < since -> skip
-            if !jet_cli_perf_outside_known(^fold.images, ^fold.unreadable, mapping.path) -> skip
+            if mapping.pid != owner || mapping.time < since { skip }
+            if !jet_cli_perf_outside_known(^fold.images, ^fold.unreadable, mapping.path) { skip }
             range: jet_cli_perf_outside_mapped(mapping.start, mapping.end, mapping.offset, mapping.path, fold.images)
-            if range.image >= 0 -> ranges.push(range)
+            if range.image >= 0 { ranges.push(range) }
         }
         // An execve replaced all its parent's code.
-        if since >= 0 -> break
+        if since >= 0 { break }
         owner = fold.parents[owner, or: -1]
-        if owner < 0 -> break
+        if owner < 0 { break }
     }
     ranges
 }
@@ -756,7 +756,7 @@ jet_cli_perf_outside_recorded: fn(fold: ^JetCLIPerfOutsideFold, pid: Int) -[FS.R
 // earlier mapping's were, unless the file is `unreadable`, as it is once
 // its own image can't be read.
 jet_cli_perf_outside_known: fn(images: ^[JetCLIPerfOutsideImage], unreadable: ^[String:Bool], path: String) -[FS.Read]> Bool Never! {
-    if unreadable[path, or: false] -> return false
+    if unreadable[path, or: false] { return false }
     if jet_cli_perf_outside_load(^images, path, path) != "" {
         unreadable[path] = true
         return false
@@ -800,32 +800,32 @@ jet_cli_perf_outside_take: fn(fold: ^JetCLIPerfOutsideFold, taken: ^X64Samples) 
         loop k in 0..<count {
             rooted = false
             if slot < 0 {
-                if k == 0 -> fold.unnamed += 1
+                if k == 0 { fold.unnamed += 1 }
                 break
             }
             // A caller's frame holds its return address, the byte after its call.
-            pc: if k == 0 -> taken.words[at + 4] else -> taken.words[at + 4 + k] - 1
+            pc: if k == 0 { taken.words[at + 4] } else { taken.words[at + 4 + k] - 1 }
             ^range: jet_cli_perf_outside_range(fold.processes[slot], pc)
             if range < 0 && jet_cli_perf_outside_reread(^fold, pid, slot) {
                 range = jet_cli_perf_outside_range(fold.processes[slot], pc)
             }
-            image: if range < 0 -> -1 else -> fold.processes[slot][range].image
-            link: if range < 0 -> 0 else -> pc + fold.processes[slot][range].delta
-            index: if range < 0 -> -1 else -> x64_image_function_find(fold.images[image].functions, link)
-            listed: if index < 0 -> jet_cli_perf_outside_listed(^fold, pid, pc) else -> -1
+            image: if range < 0 { -1 } else { fold.processes[slot][range].image }
+            link: if range < 0 { 0 } else { pc + fold.processes[slot][range].delta }
+            index: if range < 0 { -1 } else { x64_image_function_find(fold.images[image].functions, link) }
+            listed: if index < 0 { jet_cli_perf_outside_listed(^fold, pid, pc) } else { -1 }
             if index < 0 && listed < 0 {
-                if k == 0 -> fold.unnamed += 1
+                if k == 0 { fold.unnamed += 1 }
                 skip
             }
             // The pid's listing, when the listing names the frame.
             codes: fold.listed[pid, or: -1]
-            name: if listed >= 0 -> "{fold.listings[codes][listed].name}" else -> "{fold.images[image].functions[index].name}"
+            name: if listed >= 0 { "{fold.listings[codes][listed].name}" } else { "{fold.images[image].functions[index].name}" }
             row: fold.named[name, or: fold.rows.len()]
             if row == fold.rows.len() {
                 fold.named[name] = row
-                fold.rows.push(if listed >= 0 -> jet_cli_perf_outside_placed(name, fold.listings[codes][listed].file, fold.listings[codes][listed].line) else -> jet_cli_perf_outside_row(name, fold.images[image].lines, link))
+                fold.rows.push(if listed >= 0 { jet_cli_perf_outside_placed(name, fold.listings[codes][listed].file, fold.listings[codes][listed].line) } else { jet_cli_perf_outside_row(name, fold.images[image].lines, link) })
             }
-            if k == 0 -> fold.rows[row].own = fold.rows[row].own + 1
+            if k == 0 { fold.rows[row].own = fold.rows[row].own + 1 }
             if fold.rows[row].seen != fold.sample {
                 fold.rows[row].seen = fold.sample
                 fold.rows[row].total = fold.rows[row].total + 1
@@ -897,39 +897,39 @@ jet_cli_perf_outside_sections: fn(fold: ^JetCLIPerfOutsideFold, taken: X64Sample
     }
     packages.sort_by(fn(left: JetCLIPerfOutsidePackage, right: JetCLIPerfOutsidePackage) { (right.samples <=> left.samples).then(left.package <=> right.package) })
     fold.rows.sort_by(fn(left: JetCLIPerfOutsideRow, right: JetCLIPerfOutsideRow) {
-        if left.own != right.own -> return right.own <=> left.own
+        if left.own != right.own { return right.own <=> left.own }
         right.total <=> left.total
     })
-    kept: if fold.rows.len() > JET_CLI_PERF_OUTSIDE_ROWS -> JET_CLI_PERF_OUTSIDE_ROWS else -> fold.rows.len()
-    functions: loop k in 0..<kept -> jet_cli_perf_outside_function(fold.rows[k])
+    kept: if fold.rows.len() > JET_CLI_PERF_OUTSIDE_ROWS { JET_CLI_PERF_OUTSIDE_ROWS } else { fold.rows.len() }
+    functions: [loop k in 0..<kept { jet_cli_perf_outside_function(fold.rows[k]) }]
     value: CanonicalJSON.Object(
         [CanonicalJSONField]{
             {key: "broken", value: CanonicalJSON.Integer("{fold.broken}")},
             {key: "cut", value: CanonicalJSON.Integer("{fold.cut}")},
-            {key: "exited_ms", value: if exited_ms == .Val(ms) -> CanonicalJSON.Integer("{ms}") else -> CanonicalJSON.Null},
+            {key: "exited_ms", value: if exited_ms == .Val(ms) { CanonicalJSON.Integer("{ms}") } else { CanonicalJSON.Null }},
             {key: "functions", value: CanonicalJSON.Array(functions)},
             {key: "lost", value: CanonicalJSON.Integer("{taken.lost}")},
             {
                 key: "packages",
                 value: CanonicalJSON.Array(
-                    loop each in packages -> CanonicalJSON.Object(
+                    [loop each in packages { CanonicalJSON.Object(
                         [CanonicalJSONField]{
                             {key: "package", value: CanonicalJSON.String(each.package)},
                             {key: "samples", value: CanonicalJSON.Integer("{each.samples}")},
                         },
-                    ),
+                    ) }],
                 ),
             },
             {key: "period_ns", value: CanonicalJSON.Integer("{JET_CLI_PERF_OUTSIDE_PERIOD_NS}")},
             {
                 key: "phases",
                 value: CanonicalJSON.Array(
-                    loop each in phased -> CanonicalJSON.Object(
+                    [loop each in phased { CanonicalJSON.Object(
                         [CanonicalJSONField]{
                             {key: "phase", value: CanonicalJSON.String(each.phase)},
                             {key: "samples", value: CanonicalJSON.Integer("{each.samples}")},
                         },
-                    ),
+                    ) }],
                 ),
             },
             {key: "processes", value: CanonicalJSON.Integer("{processes}")},
@@ -937,12 +937,12 @@ jet_cli_perf_outside_sections: fn(fold: ^JetCLIPerfOutsideFold, taken: X64Sample
             {
                 key: "stacks",
                 value: CanonicalJSON.Array(
-                    loop each in stacks -> CanonicalJSON.Object(
+                    [loop each in stacks { CanonicalJSON.Object(
                         [CanonicalJSONField]{
                             {key: "samples", value: CanonicalJSON.Integer("{each.samples}")},
                             {key: "stack", value: CanonicalJSON.String(each.stack)},
                         },
-                    ),
+                    ) }],
                 ),
             },
             {key: "threads", value: CanonicalJSON.Integer("{threads}")},
@@ -959,7 +959,7 @@ jet_cli_perf_outside_sections: fn(fold: ^JetCLIPerfOutsideFold, taken: X64Sample
 // the one opened last, or "" for one taken in none; the most first, and
 // none without `phases`.
 jet_cli_perf_outside_phase_samples: fn(timeline: [JetCLIPerfOutsideMoment], phases: [JetCLIPerfOutsidePhase], origin_unix_ns: Int) -> [{phase: String, samples: Int}] Never! {
-    if phases.len() == 0 -> return [{phase: String, samples: Int}]{}
+    if phases.len() == 0 { return [{phase: String, samples: Int}]{} }
     ^order: phases
     order.sort_by(fn(left: JetCLIPerfOutsidePhase, right: JetCLIPerfOutsidePhase) { left.start_us <=> right.start_us })
     ^counts: [String:Int]{}
@@ -978,15 +978,15 @@ jet_cli_perf_outside_phase_samples: fn(timeline: [JetCLIPerfOutsideMoment], phas
         ^innermost: -1
         loop index in 0..<open.len() {
             span: open[index]
-            if order[span].end_us <= at -> skip
+            if order[span].end_us <= at { skip }
             open[kept] = span
             kept += 1
             if innermost < 0 || order[span].start_us >= order[innermost].start_us {
                 innermost = span
             }
         }
-        loop open.len() > kept -> _: open.pop()
-        phase: if innermost < 0 -> "" else -> "{order[innermost].phase}"
+        loop open.len() > kept { _: open.pop() }
+        phase: if innermost < 0 { "" } else { "{order[innermost].phase}" }
         counts[phase] = counts[phase, or: 0] + 1
     }
     ^shares: [{phase: String, samples: Int}]{}
@@ -1017,7 +1017,7 @@ jet_cli_perf_outside_timeline: fn(fold: ^JetCLIPerfOutsideFold, origin_unix_ns: 
         samples.push(CanonicalJSON.Integer("{moment.us}"))
         samples.push(CanonicalJSON.Integer("{moment.node}"))
     }
-    functions: loop row in fold.rows -> jet_cli_perf_outside_function(row)
+    functions: [loop row in fold.rows { jet_cli_perf_outside_function(row) }]
     value: CanonicalJSON.Object(
         [CanonicalJSONField]{
             {key: "dropped", value: CanonicalJSON.Integer("{fold.dropped}")},
@@ -1037,7 +1037,7 @@ jet_cli_perf_outside_timeline: fn(fold: ^JetCLIPerfOutsideFold, origin_unix_ns: 
 jet_cli_perf_outside_exited: fn(pid: Int) -[FS.Read]> Bool Never! {
     stat: perf_files.read("/proc/{pid}/stat") !! return true
     cut: stat.rpartition(")")
-    if cut.sep == "" || cut.tail.len() < 2 -> return true
+    if cut.sep == "" || cut.tail.len() < 2 { return true }
     state: cut.tail.slice(1..<2)
     state == "Z" || state == "X"
 }
@@ -1054,12 +1054,12 @@ jet_cli_perf_outside_cpu: fn(sampled: [X64SampleRing], family: [Int], owner: [In
         process: family[owner[each.thread, or: 0]]
         text: perf_files.read("/proc/{process}/task/{each.thread}/schedstat") !! skip
         words: jet_cli_find_words(text)
-        if words.len() == 0 -> skip
+        if words.len() == 0 { skip }
         ns: jet_live_stat_ticks(words[0]) ?? skip
         threads[each.thread] = ns
         total += ns
     }
-    if threads.len() == 0 -> return None
+    if threads.len() == 0 { return None }
     Val(JetCLIPerfAttachCPU{ns: total, resolution_ns: U64{1}, threads: threads})
 }
 
@@ -1084,7 +1084,7 @@ jet_cli_perf_outside_function: fn(row: JetCLIPerfOutsideRow) -> CanonicalJSON Ne
 // package when the table names the function there.
 jet_cli_perf_outside_row: fn(name: String, lines: X64Jetline, link: Int) -> JetCLIPerfOutsideRow Never! {
     found: x64_jetline_find(lines, link)
-    if found < 0 -> return jet_cli_perf_outside_placed(name, "", 0)
+    if found < 0 { return jet_cli_perf_outside_placed(name, "", 0) }
     function: lines.functions[found]
     jet_cli_perf_outside_placed(name, jet_cli_perf_outside_path(function.dir, function.file), function.decl)
 }
@@ -1094,7 +1094,7 @@ jet_cli_perf_outside_row: fn(name: String, lines: X64Jetline, link: Int) -> JetC
 jet_cli_perf_outside_placed: fn(name: String, file: String, line: Int) -> JetCLIPerfOutsideRow Never! {
     ^row: JetCLIPerfOutsideRow{name: name, own: 0, total: 0, seen: -1, file: file, line: line, package: "", root: name == JET_CLI_PERF_OUTSIDE_MAIN}
     loop entry in JET_CLI_PERF_OUTSIDE_ENTRIES {
-        if entry == row.name -> row.root = true
+        if entry == row.name { row.root = true }
     }
     // Core's sources (`<corelib>/…`) are the library a package calls, so a
     // sample in them works for its caller's package.
@@ -1111,7 +1111,7 @@ jet_cli_perf_outside_placed: fn(name: String, file: String, line: Int) -> JetCLI
 // the jet lists each batch before it runs, so one loaded since the last
 // read is listed by then.
 jet_cli_perf_outside_listed: fn(fold: ^JetCLIPerfOutsideFold, pid: Int, pc: Int) -[FS.Read]> Int Never! {
-    if fold.code == "" -> return -1
+    if fold.code == "" { return -1 }
     ^slot: fold.listed[pid, or: -1]
     if slot < 0 {
         slot = fold.listings.len()
@@ -1136,11 +1136,11 @@ jet_cli_perf_outside_listing: fn(text: String) -> [JetCLIPerfOutsideCode] Never!
     ^found: [JetCLIPerfOutsideCode]{}
     loop line in text.split("\n") {
         fields: line.split("\t").to_list()
-        if fields.len() < 5 -> skip
+        if fields.len() < 5 { skip }
         start: Int.parse(fields[0]) !! skip
         end: Int.parse(fields[1]) !! skip
         declared: Int.parse(fields[2]) !! skip
-        if end <= start || fields[4] == "" -> skip
+        if end <= start || fields[4] == "" { skip }
         found.push(JetCLIPerfOutsideCode{start: start, end: end, line: declared, file: jet_cli_perf_outside_path("", fields[3]), name: fields[4]})
     }
     found.sort_by(fn(left: JetCLIPerfOutsideCode, right: JetCLIPerfOutsideCode) { left.start <=> right.start })
@@ -1154,9 +1154,9 @@ jet_cli_perf_outside_code_at: fn(functions: [JetCLIPerfOutsideCode], pc: Int) ->
     ^high: functions.len()
     loop low < high {
         middle: (low + high) /% 2
-        if functions[middle].start <= pc -> low = middle + 1 else -> high = middle
+        if functions[middle].start <= pc { low = middle + 1 } else { high = middle }
     }
-    if low == 0 || pc >= functions[low - 1].end -> return -1
+    if low == 0 || pc >= functions[low - 1].end { return -1 }
     low - 1
 }
 
@@ -1166,11 +1166,11 @@ jet_cli_perf_outside_code_at: fn(functions: [JetCLIPerfOutsideCode], pc: Int) ->
 // Statements.jet` under `Compiler/JetCLI`. A path already absolute, or
 // Core's `<corelib>/…`, stands as it is.
 jet_cli_perf_outside_path: fn(dir: String, file: String) -> String Never! {
-    if file == "" -> return ""
-    full: if file.starts_with("/") || file.starts_with("<") || dir == "" || dir == "." -> "{file}" else -> "{dir}/{file}"
+    if file == "" { return "" }
+    full: if file.starts_with("/") || file.starts_with("<") || dir == "" || dir == "." { "{file}" } else { "{dir}/{file}" }
     ^parts: [String]{}
     loop (index, part) in full.split("/").to_list() {
-        if part == "." || (part == "" && index > 0) -> skip
+        if part == "." || (part == "" && index > 0) { skip }
         if part == ".." && parts.len() > 0 && parts[parts.len() - 1] != ".." && parts[parts.len() - 1] != "" {
             _: parts.pop()
             skip
@@ -1227,11 +1227,11 @@ jet_cli_perf_outside_folded: fn(tree: JetCLIPerfOutsideTree, rows: [JetCLIPerfOu
         kept.push(retain)
         own.push(total)
         parent: tree.parents[node]
-        if retain && parent >= 0 -> own[parent] = own[parent] - total
+        if retain && parent >= 0 { own[parent] = own[parent] - total }
     }
     ^stacks: [JetCLIPerfOutsideStack]{}
     loop (node, retain) in kept {
-        if !retain || own[node] <= 0 -> skip
+        if !retain || own[node] <= 0 { skip }
         // The stack's functions, the innermost first.
         ^names: [String]{}
         ^at: node
@@ -1243,7 +1243,7 @@ jet_cli_perf_outside_folded: fn(tree: JetCLIPerfOutsideTree, rows: [JetCLIPerfOu
         ^k: names.len()
         loop k > 0 {
             k -= 1
-            text = if text == "" -> "{names[k]}" else -> "{text};{names[k]}"
+            text = if text == "" { "{names[k]}" } else { "{text};{names[k]}" }
         }
         stacks.push(JetCLIPerfOutsideStack{stack: text, samples: own[node]})
     }
@@ -1264,7 +1264,7 @@ jet_cli_perf_outside_family: fn(pid: Int) -[FS.Read]> [Int] Never! {
             text: perf_files.read("/proc/{each}/task/{task.name}/children") !! skip
             loop word in jet_cli_find_words(text) {
                 child: Int.parse(word) !! skip
-                if family.len() < JET_CLI_PERF_OUTSIDE_PROCESSES -> family.push(child)
+                if family.len() < JET_CLI_PERF_OUTSIDE_PROCESSES { family.push(child) }
             }
         }
     }
@@ -1277,7 +1277,7 @@ jet_cli_perf_outside_family: fn(pid: Int) -[FS.Read]> [Int] Never! {
 jet_cli_perf_outside_process: fn(pid: Int, images: ^[JetCLIPerfOutsideImage]) -[FS.Read]> [JetCLIPerfOutsideRange] JetCLIReadError! {
     exe: perf_files.read_link("/proc/{pid}/exe") !! return Err(jet_cli_read_error("process {pid}'s executable can't be found: {jet_cli_io_error_text(err)}"))
     // A replaced executable's link says so; its mappings name the path alone.
-    path: if exe.ends_with(" (deleted)") -> exe.slice(0..<exe.len() - 10) else -> exe
+    path: if exe.ends_with(" (deleted)") { exe.slice(0..<exe.len() - 10) } else { exe }
     // The link opens the file the process runs, replaced or not.
     failure: jet_cli_perf_outside_load(^images, "/proc/{pid}/exe", path)
     if failure != "" {
@@ -1293,7 +1293,7 @@ jet_cli_perf_outside_process: fn(pid: Int, images: ^[JetCLIPerfOutsideImage]) -[
 // read, "" when it can.
 jet_cli_perf_outside_load: fn(images: ^[JetCLIPerfOutsideImage], file: String, path: String) -[FS.Read]> String Never! {
     loop image in images {
-        if image.path == path -> return ""
+        if image.path == path { return "" }
     }
     own: jet_cli_perf_outside_image(file, path, 0) !! return err.message
     images.push(own)
@@ -1320,15 +1320,15 @@ jet_cli_perf_outside_image: fn(file: String, path: String, base: Int) -[FS.Read]
     ^segments: [JetCLIPerfOutsideSegment]{}
     loop k in 0..<count {
         at: k * 56
-        if at + 56 > table.len() -> break
+        if at + 56 > table.len() { break }
         // PT_LOAD
-        if jet_cli_perf_outside_word(table, at, 4) != 1 -> skip
+        if jet_cli_perf_outside_word(table, at, 4) != 1 { skip }
         segments.push(JetCLIPerfOutsideSegment{offset: base + jet_cli_perf_outside_word(table, at + 8, 8), size: jet_cli_perf_outside_word(table, at + 32, 8), address: jet_cli_perf_outside_word(table, at + 16, 8)})
     }
     end: jet_cli_perf_outside_word(head, 40, 8) + jet_cli_perf_outside_word(head, 60, 2) * 64
     bytes: perf_files.read_at(file, base, end) !! return Err(jet_cli_read_error("can't be read: {jet_cli_io_error_text(err)}"))
     read: x64_image_functions(bytes)
-    if read.failure != "" -> return Err(jet_cli_read_error("names no function: {read.failure}"))
+    if read.failure != "" { return Err(jet_cli_read_error("names no function: {read.failure}")) }
     lines: x64_jetline_read(bytes) ?? X64Jetline{table: [U8]{}, functions: [X64JetlineFunction]{}}
     Ok(JetCLIPerfOutsideImage{path: path, functions: read.functions.move(), segments: segments, lines: lines})
 }
@@ -1341,24 +1341,24 @@ jet_cli_perf_outside_image: fn(file: String, path: String, base: Int) -[FS.Read]
 jet_cli_perf_outside_parts: fn(file: String) -[FS.Read]> [Int] Never! {
     ^parts: [Int]{}
     head: perf_files.read_at(file, 0, 64) !! return parts
-    if head.len() < 64 -> return parts
+    if head.len() < 64 { return parts }
     count: jet_cli_perf_outside_word(head, 56, 2)
     table: perf_files.read_at(file, jet_cli_perf_outside_word(head, 32, 8), count * 56) !! return parts
     loop k in 0..<count {
         at: k * 56
-        if at + 56 > table.len() -> break
+        if at + 56 > table.len() { break }
         // PT_NOTE
-        if jet_cli_perf_outside_word(table, at, 4) != 4 -> skip
+        if jet_cli_perf_outside_word(table, at, 4) != 4 { skip }
         from: jet_cli_perf_outside_word(table, at + 8, 8)
         size: jet_cli_perf_outside_word(table, at + 32, 8)
-        note: perf_files.read_at(file, from, if size < 272 -> size else -> 272) !! skip
+        note: perf_files.read_at(file, from, if size < 272 { size } else { 272 }) !! skip
         // A 4-byte name, `Jet` and its NUL.
         if note.len() < 17 || jet_cli_perf_outside_word(note, 0, 4) != 4 || jet_cli_perf_outside_word(note, 12, 4) != 0x0074654a {
             skip
         }
         ^label: 16
-        loop label < note.len() && note[label] != 0 -> label += 1
-        if label == note.len() -> skip
+        loop label < note.len() && note[label] != 0 { label += 1 }
+        if label == note.len() { skip }
         payload: from + 16 + (label - 16 + 8) /% 8 * 8
         magic: perf_files.read_at(file, payload, 18) !! skip
         // ET_EXEC or ET_DYN
@@ -1366,7 +1366,7 @@ jet_cli_perf_outside_parts: fn(file: String) -[FS.Read]> [Int] Never! {
             skip
         }
         kind: jet_cli_perf_outside_word(magic, 16, 2)
-        if kind == 2 || kind == 3 -> parts.push(payload)
+        if kind == 2 || kind == 3 { parts.push(payload) }
     }
     parts
 }
@@ -1379,14 +1379,14 @@ jet_cli_perf_outside_ranges: fn(maps: String, path: String, images: [JetCLIPerfO
     loop line in maps.split("\n").to_list() {
         words: jet_cli_find_words(line)
         // start-end, permissions, file offset, device, inode, path.
-        if words.len() < 6 || !words[1].contains("x") || words[5] != path -> skip
+        if words.len() < 6 || !words[1].contains("x") || words[5] != path { skip }
         bounds: words[0].split("-").to_list()
-        if bounds.len() != 2 -> skip
+        if bounds.len() != 2 { skip }
         start: jet_cli_perf_outside_hex(bounds[0]) ?? skip
         end: jet_cli_perf_outside_hex(bounds[1]) ?? skip
         offset: jet_cli_perf_outside_hex(words[2]) ?? skip
         found: jet_cli_perf_outside_mapped(start, end, offset, path, images)
-        if found.image >= 0 -> ranges.push(found)
+        if found.image >= 0 { ranges.push(found) }
     }
     ranges
 }
@@ -1399,7 +1399,7 @@ jet_cli_perf_outside_mapped: fn(start: Int, end: Int, offset: Int, path: String,
     ^found: JetCLIPerfOutsideRange{start: start, end: end, delta: 0, image: -1}
     ^size: 0
     loop (index, image) in images {
-        if image.path != path -> skip
+        if image.path != path { skip }
         loop segment in image.segments {
             holds: offset >= segment.offset - segment.offset % 4096 && offset < segment.offset + segment.size
             if holds && (found.image < 0 || segment.size < size) {
@@ -1415,20 +1415,20 @@ jet_cli_perf_outside_mapped: fn(start: Int, end: Int, offset: Int, path: String,
 // The little-endian `width`-byte word at `at` of `bytes`.
 jet_cli_perf_outside_word: fn(bytes: [U8], at: Int, width: Int) -> Int Never! {
     ^value: 0
-    loop k in 0..<width -> value = value | (Int{bytes[at + k]} << (8 * k))
+    loop k in 0..<width { value = value | (Int{bytes[at + k]} << (8 * k)) }
     value
 }
 
 // The hexadecimal `text` of /proc's maps, without its `0x`.
 jet_cli_perf_outside_hex: fn(text: String) -> Int? Never! {
-    if text == "" -> return None
+    if text == "" { return None }
     ^value: 0
     loop byte in text.bytes() {
         code: Int{byte}
         ^digit: -1
-        if code >= 48 && code <= 57 -> digit = code - 48
-        if code >= 97 && code <= 102 -> digit = code - 87
-        if digit < 0 -> return None
+        if code >= 48 && code <= 57 { digit = code - 48 }
+        if code >= 97 && code <= 102 { digit = code - 87 }
+        if digit < 0 { return None }
         value = value * 16 + digit
     }
     Val(value)
@@ -1438,7 +1438,7 @@ jet_cli_perf_outside_hex: fn(text: String) -> Int? Never! {
 // else -1.
 jet_cli_perf_outside_range: fn(ranges: [JetCLIPerfOutsideRange], pc: Int) -> Int Never! {
     loop (index, range) in ranges {
-        if pc >= range.start && pc < range.end -> return index
+        if pc >= range.start && pc < range.end { return index }
     }
     -1
 }
@@ -1477,22 +1477,22 @@ jet_cli_perf_outside_lines: fn(value: CanonicalJSON) -> [String] Never! {
                 own: jet_cli_perf_member_number(row, "self") ?? 0
                 total: jet_cli_perf_member_number(row, "total") ?? 0
                 name: jet_cli_perf_member_text(row, "name") ?? "?"
-                place: if jet_cli_perf_member_text(row, "file") == .Val(file) -> " at {file}:{jet_cli_perf_member_number(row, "line") ?? 0}" else -> ""
+                place: if jet_cli_perf_member_text(row, "file") == .Val(file) { " at {file}:{jet_cli_perf_member_number(row, "line") ?? 0}" } else { "" }
                 lines.push("  {jet_cli_perf_outside_share(own, samples)} self  {jet_cli_perf_outside_share(total, samples)} total · {name}{place}")
             }
         }
     }
     period: jet_cli_perf_member_number(value, "period_ns") ?? 0
-    interval: if period > 0 -> Val(period /% 1000) else -> None
+    interval: if period > 0 { Val(period /% 1000) } else { None }
     if jet_cli_perf_key(fields, "packages") == .Val(at) {
         if jettrace_array(fields[at].value, "receipt functions.packages") == .Ok(rows) {
-            parts: loop row in rows -> {dir: jet_cli_perf_member_text(row, "package") ?? "", weight: jet_cli_perf_member_number(row, "samples") ?? 0}
-            loop line in jet_cli_perf_package_lines(parts, samples, interval) -> lines.push(line)
+            parts: [loop row in rows {dir: jet_cli_perf_member_text(row, "package") ?? "", weight: jet_cli_perf_member_number(row, "samples") ?? 0}]
+            loop line in jet_cli_perf_package_lines(parts, samples, interval) { lines.push(line) }
         }
     }
     if jet_cli_perf_key(fields, "phases") == .Val(at) {
         if jettrace_array(fields[at].value, "receipt functions.phases") == .Ok(rows) {
-            parts: loop row in rows -> {dir: jet_cli_perf_member_text(row, "phase") ?? "", weight: jet_cli_perf_member_number(row, "samples") ?? 0}
+            parts: [loop row in rows {dir: jet_cli_perf_member_text(row, "phase") ?? "", weight: jet_cli_perf_member_number(row, "samples") ?? 0}]
             loop line in jet_cli_perf_package_lines(parts, samples, interval, heading: "cpu by phase") {
                 lines.push(line)
             }
@@ -1503,7 +1503,7 @@ jet_cli_perf_outside_lines: fn(value: CanonicalJSON) -> [String] Never! {
 
 // `part` of `whole` as a percentage to a tenth, `41.2%`.
 jet_cli_perf_outside_share: fn(part: Int, whole: Int) -> String Never! {
-    if whole <= 0 -> return "0.0%"
+    if whole <= 0 { return "0.0%" }
     tenths: (part * 1000 + whole /% 2) /% whole
     "{tenths /% 10}.{tenths % 10}%"
 }
@@ -1520,7 +1520,7 @@ jet_cli_perf_outside_section: fn(trace: CanonicalJSON) -> CanonicalJSON? Never! 
     items: jet_cli_perf_rows(trace, "receipt_sections") !! return None
     loop item in items {
         section: trace_receipt_section_from_json(item) !! skip
-        if section.name == "functions" -> return Val(section.value)
+        if section.name == "functions" { return Val(section.value) }
     }
     None
 }
@@ -1563,10 +1563,10 @@ jet_cli_perf_outside_flame: fn(value: CanonicalJSON) -> [String] Never! {
         }
     }
     ^calls: [[Int]]{}
-    loop _ in 0..<names.len() -> calls.push([Int]{})
+    loop _ in 0..<names.len() { calls.push([Int]{}) }
     ^roots: [Int]{}
     loop (node, parent) in parents {
-        if parent < 0 -> roots.push(node) else -> calls[parent].push(node)
+        if parent < 0 { roots.push(node) } else { calls[parent].push(node) }
     }
     // Depth first: the nodes still to show, the next on top, each with its
     // depth.
@@ -1576,7 +1576,7 @@ jet_cli_perf_outside_flame: fn(value: CanonicalJSON) -> [String] Never! {
     loop pending.len() > 0 {
         node: pending.pop() ?? break
         depth: depths.pop() ?? break
-        width: totals[node] * 40 /% (if samples > 0 -> samples else -> 1)
+        width: totals[node] * 40 /% (if samples > 0 { samples } else { 1 })
         lines.push("{depth} {names[node]} {jet_cli_perf_outside_share(totals[node], samples)} {jet_cli_perf_bar(width)}")
         jet_cli_perf_outside_flame_push(^pending, ^depths, calls[node], totals, depth + 1)
     }
@@ -1587,7 +1587,7 @@ jet_cli_perf_outside_flame: fn(value: CanonicalJSON) -> [String] Never! {
 // the most samples is shown first.
 jet_cli_perf_outside_flame_push: fn(pending: ^[Int], depths: ^[Int], nodes: [Int], totals: [Int], depth: Int) Never! {
     ^order: [Int]{}
-    loop node in nodes -> order.push(node)
+    loop node in nodes { order.push(node) }
     order.sort_by(fn(left: Int, right: Int) { (totals[left] <=> totals[right]).then(right <=> left) })
     loop node in order {
         pending.push(node)
@@ -1600,7 +1600,7 @@ jet_cli_perf_timeline_section: fn(trace: CanonicalJSON) -> CanonicalJSON? Never!
     items: jet_cli_perf_rows(trace, "receipt_sections") !! return None
     loop item in items {
         section: trace_receipt_section_from_json(item) !! skip
-        if section.name == "timeline" -> return Val(section.value)
+        if section.name == "timeline" { return Val(section.value) }
     }
     None
 }
@@ -1647,7 +1647,7 @@ priv jet_cli_perf_timeline_edges: fn(trace: CanonicalJSON, want_callers: Bool) -
     }
     fn_count: fn_names.len()
     node_count: node_vals.len() /% 2
-    if fn_count == 0 || node_count == 0 -> return edges
+    if fn_count == 0 || node_count == 0 { return edges }
     ^node_fn: [Int]{}
     ^node_parent: [Int]{}
     ^node_total: [Int]{}
@@ -1677,16 +1677,16 @@ priv jet_cli_perf_timeline_edges: fn(trace: CanonicalJSON, want_callers: Bool) -
     ^positions: [Int:Int]{}
     loop index in 0..<node_count {
         count: node_total[index]
-        if count <= 0 -> skip
+        if count <= 0 { skip }
         parent: node_parent[index]
-        if parent < 0 || parent >= node_count -> skip
+        if parent < 0 || parent >= node_count { skip }
         caller_idx: node_fn[parent]
         callee_idx: node_fn[index]
         if caller_idx < 0 || caller_idx >= fn_count || callee_idx < 0 || callee_idx >= fn_count || caller_idx == callee_idx {
             skip
         }
-        owner_idx: if want_callers -> callee_idx else -> caller_idx
-        target_idx: if want_callers -> caller_idx else -> callee_idx
+        owner_idx: if want_callers { callee_idx } else { caller_idx }
+        target_idx: if want_callers { caller_idx } else { callee_idx }
         key: owner_idx * fn_count + target_idx
         pos: positions[key, or: -1]
         if pos >= 0 {
@@ -1701,7 +1701,7 @@ priv jet_cli_perf_timeline_edges: fn(trace: CanonicalJSON, want_callers: Bool) -
     loop index in 0..<edge_counts.len() {
         owner_name: fn_names[edge_owners[index]]
         target_name: fn_names[edge_targets[index]]
-        if owner_name == "" || target_name == "" -> skip
+        if owner_name == "" || target_name == "" { skip }
         edges.push(JetCLIPerfFunctionEdge{owner: "{owner_name}", target: "{target_name}", samples: edge_counts[index]})
     }
     edges.sort_by(fn(left: JetCLIPerfFunctionEdge, right: JetCLIPerfFunctionEdge) { (left.owner <=> right.owner).then(right.samples <=> left.samples).then(left.target <=> right.target) })
@@ -1710,7 +1710,7 @@ priv jet_cli_perf_timeline_edges: fn(trace: CanonicalJSON, want_callers: Bool) -
 
 priv jet_cli_perf_stack_edges_dir: fn(trace: CanonicalJSON, want_callers: Bool) -> [JetCLIPerfFunctionEdge] Never! {
     from_timeline: jet_cli_perf_timeline_edges(trace, want_callers)
-    if from_timeline.len() > 0 -> return from_timeline
+    if from_timeline.len() > 0 { return from_timeline }
     ^edges: [JetCLIPerfFunctionEdge]{}
     value: jet_cli_perf_outside_section(trace) ?? return edges
     fields: jettrace_object_view(value, "receipt functions") !! return edges
@@ -1720,15 +1720,15 @@ priv jet_cli_perf_stack_edges_dir: fn(trace: CanonicalJSON, want_callers: Bool) 
     loop row in rows {
         stack: jet_cli_perf_member_text(row, "stack") ?? skip
         count: jet_cli_perf_member_number(row, "samples") ?? skip
-        if count <= 0 -> skip
+        if count <= 0 { skip }
         frames: stack.split(";").to_list()
-        if frames.len() < 2 -> skip
+        if frames.len() < 2 { skip }
         loop index in 0..<(frames.len() - 1) {
             caller: frames[index]
             callee: frames[index + 1]
-            if caller == "" || callee == "" || caller == callee -> skip
-            owner: if want_callers -> callee else -> caller
-            target: if want_callers -> caller else -> callee
+            if caller == "" || callee == "" || caller == callee { skip }
+            owner: if want_callers { callee } else { caller }
+            target: if want_callers { caller } else { callee }
             key: "{owner}\n{target}"
             pos: positions[key, or: -1]
             if pos >= 0 {
@@ -1771,7 +1771,7 @@ jet_cli_perf_edge_starts: fn(edges: [JetCLIPerfFunctionEdge]) -> [String:Int] Ne
 // Formats a callee or caller symbol for human display, keeping hashed compiler
 // helper symbols beside their readable kind.
 jet_cli_perf_display_symbol: fn(name: String) -> String Never! {
-    if name.starts_with(JET_CLI_PERF_HELPER_PREFIX) -> return jet_cli_perf_helper_name(name)
+    if name.starts_with(JET_CLI_PERF_HELPER_PREFIX) { return jet_cli_perf_helper_name(name) }
     "{name}"
 }
 
@@ -1781,7 +1781,7 @@ jet_cli_perf_display_symbol: fn(name: String) -> String Never! {
 jet_cli_perf_callers_lines: fn(trace: CanonicalJSON, hot_functions: [String]) -> [String] Never! {
     ^lines: [String]{}
     edges: jet_cli_perf_stack_callers(trace)
-    if edges.len() == 0 -> return lines
+    if edges.len() == 0 { return lines }
     starts: jet_cli_perf_edge_starts(edges)
     ^ordered: [String]{}
     ^seen: [String:Bool]{}
@@ -1808,12 +1808,12 @@ jet_cli_perf_callers_lines: fn(trace: CanonicalJSON, hot_functions: [String]) ->
     }
     loop fn_name in ordered {
         ^idx: starts[fn_name, or: -1]
-        if idx < 0 -> skip
+        if idx < 0 { skip }
         ^parts: [String]{}
         loop idx < edges.len() && edges[idx].owner == fn_name {
             label: jet_cli_perf_display_symbol(edges[idx].target)
             parts.push("{label} ({edges[idx].samples})")
-            if parts.len() >= 5 -> break
+            if parts.len() >= 5 { break }
             idx += 1
         }
         if parts.len() > 0 {
@@ -1839,7 +1839,7 @@ priv jet_cli_perf_timeline_folded_stacks: fn(trace: CanonicalJSON) -> [String] N
     }
     fn_count: fn_names.len()
     node_count: node_vals.len() /% 2
-    if fn_count == 0 || node_count == 0 -> return lines
+    if fn_count == 0 || node_count == 0 { return lines }
     ^node_fn: [Int]{}
     ^node_parent: [Int]{}
     ^node_own: [Int]{}
@@ -1858,7 +1858,7 @@ priv jet_cli_perf_timeline_folded_stacks: fn(trace: CanonicalJSON) -> [String] N
     ^stacks: [String:Int]{}
     loop index in 0..<node_count {
         count: node_own[index]
-        if count <= 0 -> skip
+        if count <= 0 { skip }
         ^rev_frames: [String]{}
         ^cur: index
         loop cur >= 0 && cur < node_count {
@@ -1868,7 +1868,7 @@ priv jet_cli_perf_timeline_folded_stacks: fn(trace: CanonicalJSON) -> [String] N
             }
             cur = node_parent[cur]
         }
-        if rev_frames.len() == 0 -> skip
+        if rev_frames.len() == 0 { skip }
         ^ordered_frames: [String]{}
         ^pos: rev_frames.len() - 1
         loop pos >= 0 {
@@ -1893,7 +1893,7 @@ priv jet_cli_perf_timeline_folded_stacks: fn(trace: CanonicalJSON) -> [String] N
 // (`timeline` when present, else `functions.stacks`), for `jet perf export --stacks`.
 jet_cli_perf_folded_stack_lines: fn(trace: CanonicalJSON) -> [String] Never! {
     from_timeline: jet_cli_perf_timeline_folded_stacks(trace)
-    if from_timeline.len() > 0 -> return from_timeline
+    if from_timeline.len() > 0 { return from_timeline }
     ^lines: [String]{}
     value: jet_cli_perf_outside_section(trace) ?? return lines
     fields: jettrace_object_view(value, "receipt functions") !! return lines
@@ -1902,7 +1902,7 @@ jet_cli_perf_folded_stack_lines: fn(trace: CanonicalJSON) -> [String] Never! {
     loop row in rows {
         stack: jet_cli_perf_member_text(row, "stack") ?? skip
         count: jet_cli_perf_member_number(row, "samples") ?? skip
-        if stack != "" && count > 0 -> lines.push("{stack} {count}")
+        if stack != "" && count > 0 { lines.push("{stack} {count}") }
     }
     lines
 }

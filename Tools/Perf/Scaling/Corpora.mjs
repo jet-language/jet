@@ -50,9 +50,9 @@ function modules(n, r) {
 
 const SMALL_BODIES = [
   (i, a, b) => [`helper_${i}: fn(x: Int) -> Int { (x * ${a} + ${b}) % ${M} }`],
-  (i, a, b) => [`helper_${i}: fn(x: Int) -> Int {`, `    if x % ${a} == 0 -> return x /% ${a}`, `    x + ${b}`, '}'],
+  (i, a, b) => [`helper_${i}: fn(x: Int) -> Int {`, `    if x % ${a} == 0 { return x /% ${a} }`, `    x + ${b}`, '}'],
   (i, a, b) => [`helper_${i}: fn(x: Int) -> Int {`, `    label: "h${i}-{x % ${a}}"`, `    label.len() + ${b}`, '}'],
-  (i, a, b) => [`helper_${i}: fn(x: Int) -> Int {`, '    ^total: 0', `    loop k in 0..<${a % 4 + 1} -> total += x + k * ${b}`, `    total % ${M}`, '}'],
+  (i, a, b) => [`helper_${i}: fn(x: Int) -> Int {`, '    ^total: 0', `    loop k in 0..<${a % 4 + 1} { total += x + k * ${b} }`, `    total % ${M}`, '}'],
 ];
 
 function smallFns(n, r) {
@@ -81,10 +81,10 @@ function hugeFns(n, r) {
       const c = r.int(1, 997);
       switch (s % 5) {
         case 0: lines.push(`    acc = (acc * 31 + ${c}) % ${M}`); break;
-        case 1: lines.push(`    if acc % ${r.int(2, 13)} == 0 -> acc = (acc + ${c}) % ${M}`); break;
+        case 1: lines.push(`    if acc % ${r.int(2, 13)} == 0 { acc = (acc + ${c}) % ${M} }`); break;
         case 2: lines.push(`    t${s}: (acc + ${c}) % 1009`); break;
         case 3: lines.push(`    acc = (acc + t${s - 1} * ${r.int(2, 9)}) % ${M}`); break;
-        default: lines.push(`    acc = if acc > ${c * 1000} -> acc - ${c} else -> acc + ${c}`);
+        default: lines.push(`    acc = if acc > ${c * 1000} { acc - ${c} } else { acc + ${c} }`);
       }
     }
     if (count % 5 === 3) lines.push(`    acc = (acc + t${count - 1}) % ${M}`);
@@ -164,7 +164,7 @@ function implsTraits(n, r) {
   for (let k = 0; k < traitCount; k++) {
     traits.push([`Capability${k}: trait {`, `    measure_${k}: fn(self) -> Int,`, `    label_${k}: fn(self) -> String`, '}', '',
       `capability_${k}_total: fn(items: [Capability${k}]) -> Int {`, '    ^total: 0',
-      `    loop item in items -> total = (total + item.measure_${k}() + item.label_${k}().len()) % ${M}`, '    total', '}']);
+      `    loop item in items { total = (total + item.measure_${k}() + item.label_${k}().len()) % ${M} }`, '    total', '}']);
   }
   pack(files, 'traits/traits', traits);
   const types = [];
@@ -200,9 +200,9 @@ function generics(n, r) {
   const lines = [
     'Slot: struct<T> {', '    value: T,', '    mark: Int', '}', '',
     'wrap: fn<T>(value: T, mark: Int) -> Slot<T> { Slot<T>{value: value, mark: mark} }', '',
-    'first_or: fn<T>(items: [T], fallback: T) -> T {', '    if items.len() > 0 -> return items[0]', '    fallback', '}', '',
-    'count_where: fn<T>(items: [T], keep: fn(T) -> Bool) -> Int {', '    ^total: 0', '    loop item in items {', '        if keep(item) -> total += 1', '    }', '    total', '}', '',
-    'marks_of: fn<T>(slots: [Slot<T>]) -> Int {', '    ^total: 0', '    loop slot in slots -> total += slot.mark', '    total', '}', '',
+    'first_or: fn<T>(items: [T], fallback: T) -> T {', '    if items.len() > 0 { return items[0] }', '    fallback', '}', '',
+    'count_where: fn<T>(items: [T], keep: fn(T) -> Bool) -> Int {', '    ^total: 0', '    loop item in items {', '        if keep(item) { total += 1 }', '    }', '    total', '}', '',
+    'marks_of: fn<T>(slots: [Slot<T>]) -> Int {', '    ^total: 0', '    loop slot in slots { total += slot.mark }', '    total', '}', '',
   ];
   for (let i = 0; i < n; i++) {
     const a = r.int(2, 97);
@@ -231,7 +231,7 @@ function comptime(n, r) {
     const lines = [i % 3 === 2 ? `LIMIT_${i}: #run { LIMIT_${i - 1} * 2 + ${b} }` : `LIMIT_${i}: #run { ${a} * 7 + ${b} }`, ''];
     if (i % 2 === 0) {
       lines.push(`Gauge${i}: struct {`, '    level: Int', '}', '', `impl Gauge${i} {`,
-        `    clamp: fn(self) -> Int { if self.level > LIMIT_${i} -> LIMIT_${i} else -> self.level }`, '}', '',
+        `    clamp: fn(self) -> Int { if self.level > LIMIT_${i} { LIMIT_${i} } else { self.level } }`, '}', '',
         `gauge_${i}_use: fn(seed: Int) -> Int { Gauge${i}{level: seed % 300}.clamp() + LIMIT_${i} }`);
       entries.push(`gauge_${i}_use`);
     } else {
@@ -265,9 +265,9 @@ function dataTables(n, r) {
   lines.push('    }', '}', '', `banner: fn() -> String { "${'abcdefgh'.repeat(n)}" }`, '',
     'tables_total: fn(seed: Int) -> Int {', `    ^acc: seed % ${M}`,
     `    loop k in 0..<4 {`, '        table: if k == {', '            0 -> table_0()', '            1 -> table_1()', '            2 -> table_2()', '            else -> table_3()', '        }',
-    `        loop value in table -> acc = (acc * 3 + value) % ${M}`, '    }',
-    `    loop row in row_table() -> acc = (acc + row.id + row.weight + row.name.len()) % ${M}`,
-    `    loop (key, value) in name_table() -> acc = (acc + key.len() * value) % ${M}`,
+    `        loop value in table { acc = (acc * 3 + value) % ${M} }`, '    }',
+    `    loop row in row_table() { acc = (acc + row.id + row.weight + row.name.len()) % ${M} }`,
+    `    loop (key, value) in name_table() { acc = (acc + key.len() * value) % ${M} }`,
     `    (acc + banner().len()) % ${M}`, '}', '');
   files['tables.jet'] = lines.join('\n');
   return finish('data_tables', files, ['tables_total']);
@@ -320,12 +320,12 @@ function errors(n, r) {
     }
     const limit = r.int(50, 500);
     lines.push(`parse_${i}: fn(x: Int) -> Int Fault${k}! {`,
-      `    if x == 0 -> return Err(Fault${k}.Missing)`,
-      `    if x % ${r.int(5, 17)} == 0 -> return Err(Fault${k}.Invalid(x))`,
-      `    if x > ${limit * 100} -> return Err(Fault${k}.Overflow{limit: ${limit}, seen: x})`,
+      `    if x == 0 { return Err(Fault${k}.Missing) }`,
+      `    if x % ${r.int(5, 17)} == 0 { return Err(Fault${k}.Invalid(x)) }`,
+      `    if x > ${limit * 100} { return Err(Fault${k}.Overflow{limit: ${limit}, seen: x}) }`,
       '    Ok(x * 2)', '}', '',
       `step_${i}: fn(x: Int) -> Int Fault${k}! {`, `    first: parse_${i}(x)`, `    second: parse_${i}(first + 1)`, '    Ok(first + second)', '}', '',
-      `checked_${i}: fn(x: Int) -> Int {`, `    if x < 0 -> return Err("negative input ${i}")`, `    x % ${M}`, '}', '',
+      `checked_${i}: fn(x: Int) -> Int {`, `    if x < 0 { return Err("negative input ${i}") }`, `    x % ${M}`, '}', '',
       `recover_${i}: fn(seed: Int) -> Int {`, `    quick: step_${i}(seed % 1000) ?? 0`,
       `    detailed: if step_${i}(seed % 77) == {`, '        .Ok(value) -> value', `        .Err(fault) -> fault_${k}_code(fault)`, '    }',
       `    (quick + detailed + (checked_${i}(seed) ?? 0)) % ${M}`, '}');

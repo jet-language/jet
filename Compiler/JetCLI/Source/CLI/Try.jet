@@ -99,7 +99,7 @@ jet_cli_try_fail: fn(message: String) -> JetDriverVerbOutput Never! {
 
 jet_cli_try_object: fn(value: JetCLIStatusValue, message: String) -> JetCLITryObject JetCLIReadError! {
     if value == .Object(fields) {
-        return Ok(JetCLITryObject{fields: fields, consumed: loop _ in fields -> false})
+        return Ok(JetCLITryObject{fields: fields, consumed: [loop _ in fields { false }]})
     }
     Err(jet_cli_read_error(message))
 }
@@ -116,7 +116,7 @@ jet_cli_try_take: fn(object: ^JetCLITryObject, name: String) -> JetCLIStatusValu
 
 jet_cli_try_text: fn(object: ^JetCLITryObject, name: String) -> String? JetCLIReadError! {
     value: jet_cli_try_take(^object, name) ?? return Ok(None)
-    if value == .Text(text) -> return Ok(Val(text))
+    if value == .Text(text) { return Ok(Val(text)) }
     Err(jet_cli_read_error("`{name}` must be text"))
 }
 
@@ -126,14 +126,14 @@ jet_cli_try_required_text: fn(object: ^JetCLITryObject, name: String) -> String 
 
 jet_cli_try_number: fn(object: ^JetCLITryObject, name: String) -> Int JetCLIReadError! {
     value: jet_cli_try_take(^object, name) ?? return Err(jet_cli_read_error("try edit is missing `{name}`"))
-    if value == .Integer(number) && number >= 0 -> return Ok(number)
+    if value == .Integer(number) && number >= 0 { return Ok(number) }
     Err(jet_cli_read_error("`{name}` must be a non-negative integer"))
 }
 
 jet_cli_try_unknown: fn(object: JetCLITryObject, context: String) JetCLIReadError! {
     ^names: [String]{}
     loop (index, field) in object.fields {
-        if !object.consumed[index] -> names.push(field.name)
+        if !object.consumed[index] { names.push(field.name) }
     }
     if names.len() == 0 {
         return
@@ -151,11 +151,11 @@ jet_cli_try_identifier: fn(name: String) JetCLIReadError! {
         }
         first = false
     }
-    if first -> return Err(jet_cli_read_error("`{name}` is not a Jet identifier"))
+    if first { return Err(jet_cli_read_error("`{name}` is not a Jet identifier")) }
 }
 
 jet_cli_try_absolute: fn(raw: String) -> String JetCLIReadError! {
-    if raw.starts_with("/") -> return Ok(raw)
+    if raw.starts_with("/") { return Ok(raw) }
     cwd: cli_files.cwd() !! return Err(jet_cli_read_error("could not resolve current directory: {jet_cli_io_error_text(err)}"))
     Ok("{cwd}/{raw}")
 }
@@ -163,14 +163,14 @@ jet_cli_try_absolute: fn(raw: String) -> String JetCLIReadError! {
 jet_cli_try_resolve: fn(plan_path: String, raw: String) -> String Never! {
     // copy: `raw` stays with the caller (`raw` is a read parameter: no move out of it, E0201) and
     // the new value owns its own.
-    if raw.starts_with("/") -> return raw.copy()
+    if raw.starts_with("/") { return raw.copy() }
     "{jet_cli_parent(plan_path) ?? "."}/{raw}"
 }
 
 jet_cli_try_edits: fn(object: ^JetCLITryObject, plan_path: String) -> [JetCLITryEdit] JetCLIReadError! {
     value: jet_cli_try_take(^object, "edits") ?? return Err(jet_cli_read_error("try plan is missing `edits`"))
     items: jet_cli_status_list(Val(value)) ?? return Err(jet_cli_read_error("`edits` must be an array"))
-    if items.len() == 0 -> return Err(jet_cli_read_error("try plan needs at least one edit"))
+    if items.len() == 0 { return Err(jet_cli_read_error("try plan needs at least one edit")) }
     ^edits: [JetCLITryEdit]{}
     loop item in items {
         ^row: jet_cli_try_object(item, "each try edit must be an object")!
@@ -238,7 +238,7 @@ jet_cli_try_read_plan: fn(path: String) -> JetCLITryPlan JetCLIReadError! {
 jet_cli_try_canonical: fn(path: String) -> String Never! { cli_files.realpath(path) !! path }
 
 jet_cli_try_group_edit: fn(groups: ^[JetCLITryFileEdits], positions: ^[String:Int], path: String, edit: TextEdit) Never! {
-    if positions.get(path) == .Val(index) -> groups[index].edits.push(edit.copy()) else {
+    if positions.get(path) == .Val(index) { groups[index].edits.push(edit.copy()) } else {
         positions[path] = groups.len()
         groups.push(JetCLITryFileEdits{path: path, edits: [TextEdit]{edit}})
     }
@@ -246,7 +246,7 @@ jet_cli_try_group_edit: fn(groups: ^[JetCLITryFileEdits], positions: ^[String:In
 
 jet_cli_try_stage_files: fn(groups: [JetCLITryFileEdits], sources: ^[String:String], checked_rename: Bool) -> [JetCLISourceChange] JetCLITryError! {
     ^order: [Int]{}
-    loop index in 0..<groups.len() -> order.push(index)
+    loop index in 0..<groups.len() { order.push(index) }
     order.sort_by(fn(a, b) { groups[a].path <=> groups[b].path })
     ^changes: [JetCLISourceChange]{}
     loop index in order {
@@ -271,7 +271,7 @@ jet_cli_try_stage_files: fn(groups: [JetCLITryFileEdits], sources: ^[String:Stri
 }
 
 jet_cli_try_index: fn(entry: String, baseline: ^JetCLITryChecked) -> SemIndex JetCLITryError! {
-    if baseline.index == .Val(index) -> return Ok(index)
+    if baseline.index == .Val(index) { return Ok(index) }
     if jet_cli_errors(baseline.checked.diagnostics).len() > 0 {
         return Err(JetCLITryError.Output{output: JetDriverVerbOutput{stdout: "", stderr: diagnostic_render_all(entry, baseline.entry_source, baseline.checked.diagnostics, false), exit_code: JET_DRIVER_EXIT_USER_ERROR}})
     }
@@ -348,7 +348,7 @@ jet_cli_try_semantic_ops: fn(plan: JetCLITryPlan, baseline: ^JetCLITryChecked) -
 jet_cli_try_parse: fn(source: String) -> JetCompilerServicesParseFacts JetCLIReadError! {
     carrier: jet_driver_inline_package(source)
     masked: jet_driver_mask_inline_package(source, carrier)
-    preparation: if carrier.error == .Val(error) -> JetCompilerServicesSourcePreparation.Rejected{diagnostic: error} else -> JetCompilerServicesSourcePreparation.Masked{source: masked}
+    preparation: if carrier.error == .Val(error) { JetCompilerServicesSourcePreparation.Rejected{diagnostic: error} } else { JetCompilerServicesSourcePreparation.Masked{source: masked} }
     Ok(jet_eval_compiler_services_parse(JetCompilerServicesSourceInput{source: source, preparation: Val(preparation)}) ?? return Err(jet_cli_read_error("the compiler source query could not parse its source input")))
 }
 
@@ -363,7 +363,7 @@ jet_cli_try_check: fn(queries: ^JetDriverCompilerQueries, entry: String, disk: B
             ^source: String?{None}
             loop root in snapshot.roots {
                 loop file in root.files {
-                    if file.path == snapshot.entry_path -> source = Val(file.source)
+                    if file.path == snapshot.entry_path { source = Val(file.source) }
                 }
             }
             text: source ?? return Err(JetCLITryError.Read{error: jet_cli_read_error("try entry has no actual prepared source")})
@@ -441,7 +441,7 @@ jet_cli_try_output: fn(plan: JetCLITryPlan, verdict: JetCLITryVerdict, receipt: 
         fields: [JetCLIStatusField]{jet_cli_status_field("name", jet_cli_status_text(plan.name)), jet_cli_status_field("kept", jet_cli_status_bool(retain)), jet_cli_status_field("receipt_id", jet_cli_status_text(receipt))}
         return JetDriverVerbOutput{stdout: "{jet_cli_status_render("try", true, fields)}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     }
-    kept: if retain -> "  Kept: working tree now contains the staged bytes\n" else -> "  Rolled back (default): working tree is byte-identical\n"
+    kept: if retain { "  Kept: working tree now contains the staged bytes\n" } else { "  Rolled back (default): working tree is byte-identical\n" }
     JetDriverVerbOutput{stdout: "Try `{plan.name}`: verdict clean\n  Receipt: {receipt}\n{kept}", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
 }
 
@@ -451,7 +451,7 @@ jet_cli_try_run: fn(raw: String, retain: Bool, json: Bool) -> JetDriverVerbOutpu
     ^queries: jet_driver_compiler_queries_new()
     ^baseline: jet_cli_try_check(^queries, plan.entry, true) !! return jet_cli_try_error_output(err)
     changes: jet_cli_try_stage(plan, ^baseline) !! return jet_cli_try_error_output(err)
-    if changes.len() == 0 -> return jet_cli_try_fail("try plan produced no edit")
+    if changes.len() == 0 { return jet_cli_try_fail("try plan produced no edit") }
     ^entry_source: String?{None}
     entry: jet_cli_try_canonical(plan.entry)
     loop change in changes {

@@ -20,14 +20,14 @@ build_key_number: fn(bytes: ^[U8], value: Int) Never! {
 build_key_text: fn(bytes: ^[U8], value: String) Never! {
     raw: value.bytes()
     build_key_number(^bytes, raw.len())
-    loop byte in raw -> bytes.push(byte)
+    loop byte in raw { bytes.push(byte) }
 }
 
-build_key_bool: fn(bytes: ^[U8], value: Bool) Never! { bytes.push(if value -> U8{1} else -> U8{0}) }
+build_key_bool: fn(bytes: ^[U8], value: Bool) Never! { bytes.push(if value { U8{1} } else { U8{0} }) }
 
 build_key_texts: fn(bytes: ^[U8], values: [String]) Never! {
     build_key_number(^bytes, values.len())
-    loop value in values -> build_key_text(^bytes, value)
+    loop value in values { build_key_text(^bytes, value) }
 }
 
 build_key_map: fn(bytes: ^[U8], values: [String:String]) Never! {
@@ -48,7 +48,7 @@ build_key_declared_provenance: fn(bytes: ^[U8]) Never! {
 
 build_key_toolchain: fn(bytes: ^[U8], toolchain: BuildSessionToolchain) Never! {
     values: [String]{toolchain.name, toolchain.role, toolchain.host_triple, toolchain.target_triple}
-    loop value in values -> build_key_text(^bytes, value)
+    loop value in values { build_key_text(^bytes, value) }
     build_key_bool(^bytes, toolchain.sdk != None)
     if toolchain.sdk == .Val(sdk) {
         build_key_text(^bytes, sdk)
@@ -88,14 +88,14 @@ build_key_probe: fn(bytes: ^[U8], state: BuildSessionState, probe: BuildSessionP
     }
     build_key_text(^bytes, kind)
     build_key_text(^bytes, probe.value)
-    if probe.kind == "pkg_config" -> build_key_bool(^bytes, false)
+    if probe.kind == "pkg_config" { build_key_bool(^bytes, false) }
     if probe.kind == "compile_check" {
         build_key_number(^bytes, 0)
         build_key_text(^bytes, probe.code)
     }
     build_key_text(^bytes, probe.reproducibility)
     build_key_text(^bytes, "ambient-record")
-    build_key_text(^bytes, if probe.kind == "header" -> "header_check" else -> probe.kind)
+    build_key_text(^bytes, if probe.kind == "header" { "header_check" } else { probe.kind })
     build_key_bool(^bytes, false)
     build_key_toolchain(^bytes, state.toolchains[probe.toolchain])
 }
@@ -156,7 +156,7 @@ build_key_debug_text: fn(value: String) -> String Never! {
                     ^high: JET_RUST_DEBUG_ESCAPED_RANGES.len() /% 2
                     loop low < high {
                         middle: low + (high - low) /% 2
-                        if scalar < JET_RUST_DEBUG_ESCAPED_RANGES[middle * 2] -> high = middle else if scalar > JET_RUST_DEBUG_ESCAPED_RANGES[middle * 2 + 1] {
+                        if scalar < JET_RUST_DEBUG_ESCAPED_RANGES[middle * 2] { high = middle } else if scalar > JET_RUST_DEBUG_ESCAPED_RANGES[middle * 2 + 1] {
                             low = middle + 1
                         } else {
                             escaped = true
@@ -171,7 +171,7 @@ build_key_debug_text: fn(value: String) -> String Never! {
                     loop {
                         digits.push(alphabet[number % 16])
                         number = number /% 16
-                        if number == 0 -> break
+                        if number == 0 { break }
                     }
                     digits.reverse()
                     // Valid UTF-8: every byte comes from the ASCII alphabet above.
@@ -201,7 +201,7 @@ build_key_contribution: fn(value: BuildSessionValue) -> String Never! {
 build_session_action_target: fn(state: BuildSessionState, action: Int) -> Int? Never! {
     loop (index, target) in state.targets {
         loop selected in target.actions {
-            if selected == action -> return Val(index)
+            if selected == action { return Val(index) }
         }
     }
     None
@@ -211,10 +211,10 @@ build_session_dep_outputs: fn(state: BuildSessionState, action: Int) -> [String]
     target: build_session_action_target(state, action) ?? return [String]{}
     ^paths: [String]{}
     loop dep in state.targets[target].deps {
-        loop path in state.targets[dep].outputs -> build_session_append_unique(^paths, path)
-        loop path in state.targets[dep].inputs -> build_session_append_unique(^paths, path)
+        loop path in state.targets[dep].outputs { build_session_append_unique(^paths, path) }
+        loop path in state.targets[dep].inputs { build_session_append_unique(^paths, path) }
         loop selected in state.targets[dep].actions {
-            loop path in state.actions[selected].outputs -> build_session_append_unique(^paths, path)
+            loop path in state.actions[selected].outputs { build_session_append_unique(^paths, path) }
         }
     }
     paths.sort()
@@ -249,14 +249,14 @@ build_session_action_key: fn(state: BuildSessionState, id: Int) -> String Never!
     build_key_text(^bytes, "dep-outputs")
     build_key_texts(^bytes, build_session_dep_outputs(state, id))
     build_key_text(^bytes, "caps")
-    loop cap in action.caps -> build_key_text(^bytes, cap)
+    loop cap in action.caps { build_key_text(^bytes, cap) }
     build_key_text(^bytes, "compiler-version")
     build_key_text(^bytes, state.compiler_version)
     build_key_text(^bytes, "helper-versions")
     build_key_map(^bytes, no_entries)
     build_key_text(^bytes, "generated-modules")
     ^generated: state.generated
-    generated = loop fresh_item in generated -> fresh_item
+    generated = [loop fresh_item in generated { fresh_item }]
     generated.sort_by(fn(left: BuildSessionGeneratedModule, right: BuildSessionGeneratedModule) { left.path <=> right.path })
     loop generated_row in generated {
         build_key_text(^bytes, generated_row.path)
@@ -264,11 +264,11 @@ build_session_action_key: fn(state: BuildSessionState, id: Int) -> String Never!
     }
     build_key_text(^bytes, "build-fact-contributions")
     ^contributions: state.contributions
-    contributions = loop fresh_item in contributions -> fresh_item
+    contributions = [loop fresh_item in contributions { fresh_item }]
     contributions.sort_by(fn(left: BuildSessionContribution, right: BuildSessionContribution) { left.key <=> right.key })
     loop contribution in contributions {
         values: [String]{contribution.key, build_key_contribution(contribution.value), "function", "environment", contribution.source, "computed by fn build"}
-        loop value in values -> build_key_text(^bytes, value)
+        loop value in values { build_key_text(^bytes, value) }
         build_key_bool(^bytes, false)
         build_key_text(^bytes, "")
     }
@@ -285,7 +285,7 @@ build_session_action_key: fn(state: BuildSessionState, id: Int) -> String Never!
     build_key_text(^bytes, "toolchain")
     build_key_toolchain(^bytes, state.toolchains[action.toolchain])
     build_key_text(^bytes, "probes")
-    loop index in action.probes -> build_key_probe(^bytes, state, state.probes[index])
+    loop index in action.probes { build_key_probe(^bytes, state, state.probes[index]) }
     build_key_text(^bytes, "signing")
     build_key_bool(^bytes, action.signing != None)
     if action.signing == .Val(index) {
@@ -309,20 +309,20 @@ build_session_action_key: fn(state: BuildSessionState, id: Int) -> String Never!
 
 build_session_compiler_node: fn(kind: String, subject: String, input_digests: [BuildGraphInputDigest]) -> BuildGraphNode Never! {
     ^sorted: input_digests
-    sorted = loop fresh_item in sorted -> fresh_item
-    sorted.sort_by(fn(left: BuildGraphInputDigest, right: BuildGraphInputDigest) { if left.name == right.name -> left.digest <=> right.digest else -> left.name <=> right.name })
+    sorted = [loop fresh_item in sorted { fresh_item }]
+    sorted.sort_by(fn(left: BuildGraphInputDigest, right: BuildGraphInputDigest) { if left.name == right.name { left.digest <=> right.digest } else { left.name <=> right.name } })
     ^digests: [BuildGraphInputDigest]{}
     ^inputs: [String]{}
     ^previous: BuildGraphInputDigest?{None}
     loop row in sorted {
-        if previous == .Val(old) && old.name == row.name && old.digest == row.digest -> skip
+        if previous == .Val(old) && old.name == row.name && old.digest == row.digest { skip }
         previous = Val(row)
         digests.push(row.copy())
         inputs.push(row.name)
     }
     ^bytes: [U8]{}
     values: [String]{"jet.action-key.v2", "compiler-node", kind, subject}
-    loop value in values -> build_key_text(^bytes, value)
+    loop value in values { build_key_text(^bytes, value) }
     loop row in digests {
         build_key_text(^bytes, row.name)
         build_key_text(^bytes, row.digest)

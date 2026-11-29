@@ -25,15 +25,15 @@ use jet_foundation.[
 ]
 
 sema_authority_bare: fn(expr: Expr, handle: String) -> Bool Never! {
-    if expr == .Ident(name, _, _) -> return name == handle
+    if expr == .Ident(name, _, _) { return name == handle }
     false
 }
 
 sema_authority_args_escape: fn(args: [CallArg], handle: String, skip_boundary: Bool) -> Span? {
     loop argument in args {
-        if skip_boundary && argument.flags.authority_boundary -> skip
+        if skip_boundary && argument.flags.authority_boundary { skip }
         found: sema_authority_expr_escape(argument.expr, handle)
-        if found != None -> return found
+        if found != None { return found }
     }
     None
 }
@@ -41,7 +41,7 @@ sema_authority_args_escape: fn(args: [CallArg], handle: String, skip_boundary: B
 sema_authority_exprs_escape: fn(values: [Expr], handle: String) -> Span? {
     loop value in values {
         found: sema_authority_expr_escape(value, handle)
-        if found != None -> return found
+        if found != None { return found }
     }
     None
 }
@@ -51,14 +51,14 @@ sema_authority_exprs_escape: fn(values: [Expr], handle: String) -> Span? {
 // value positions.
 sema_authority_expr_escape: fn(expr: Expr, handle: String) -> Span? {
     if expr == {
-        .Ident(name, span, _) -> if name == handle -> Val(span) else -> None
+        .Ident(name, span, _) -> if name == handle { Val(span) } else { None }
         .MethodCall(receiver, method, _, _, _, args, _) -> {
             if sema_authority_bare(receiver, handle) {
                 return sema_authority_args_escape(args, handle, false)
             }
             found: sema_authority_expr_escape(receiver, handle)
-            if found != None -> return found
-            if sema_authority_delegation(method, args, handle, [String]{}) -> return None
+            if found != None { return found }
+            if sema_authority_delegation(method, args, handle, [String]{}) { return None }
             sema_authority_args_escape(args, handle, true)
         }
         .OptMethodCall(receiver, _, _, _, args, _, _) -> {
@@ -66,25 +66,25 @@ sema_authority_expr_escape: fn(expr: Expr, handle: String) -> Span? {
                 return sema_authority_args_escape(args, handle, false)
             }
             found: sema_authority_expr_escape(receiver, handle)
-            if found != None -> return found
+            if found != None { return found }
             sema_authority_args_escape(args, handle, true)
         }
         .Field(base, _, _, _) | .OptField(base, _, _, _, _, _) | .Deref(base, _, _) -> {
-            if sema_authority_bare(base, handle) -> return None
+            if sema_authority_bare(base, handle) { return None }
             sema_authority_expr_escape(base, handle)
         }
         .Try(value, _, _, context, _, _) -> {
             if !sema_authority_bare(value, handle) {
                 found: sema_authority_expr_escape(value, handle)
-                if found != None -> return found
+                if found != None { return found }
             }
-            if context == .Val(note) -> return sema_authority_expr_escape(note, handle)
+            if context == .Val(note) { return sema_authority_expr_escape(note, handle) }
             None
         }
         .Index(base, index, _, _, _) -> {
             if !sema_authority_bare(base, handle) {
                 found: sema_authority_expr_escape(base, handle)
-                if found != None -> return found
+                if found != None { return found }
             }
             sema_authority_expr_escape(index, handle)
         }
@@ -94,41 +94,41 @@ sema_authority_expr_escape: fn(expr: Expr, handle: String) -> Span? {
         // A pipe binds its head to a hidden name, so the head is a value position.
         .Pipe(head, steps, _, _) -> {
             found: sema_authority_expr_escape(head, handle)
-            if found != None -> return found
-            sema_authority_exprs_escape(loop step in steps -> step.value, handle)
+            if found != None { return found }
+            sema_authority_exprs_escape([loop step in steps { step.value }], handle)
         }
-        .Binary(_, left, right, _, _) -> if sema_authority_expr_escape(left, handle) == .Val(found) -> Val(found) else -> sema_authority_expr_escape(right, handle)
+        .Binary(_, left, right, _, _) -> if sema_authority_expr_escape(left, handle) == .Val(found) { Val(found) } else { sema_authority_expr_escape(right, handle) }
         .CompareChain(operands, _, _, _, _) -> sema_authority_exprs_escape(operands, handle)
         .Call(call, _) -> sema_authority_args_escape(call.args, handle, true)
         .CallValue(callee, args, _, _) -> {
             found: sema_authority_expr_escape(callee, handle)
-            if found != None -> return found
+            if found != None { return found }
             sema_authority_args_escape(args, handle, true)
         }
         .Slice(base, start, end, range, _, _) -> {
             found: sema_authority_expr_escape(base, handle)
-            if found != None -> return found
-            if range == .Val(value) -> return sema_authority_expr_escape(value, handle)
+            if found != None { return found }
+            if range == .Val(value) { return sema_authority_expr_escape(value, handle) }
             sema_authority_exprs_escape([Expr]{start, end}, handle)
         }
-        .Range(start, end, _, _, _) -> if sema_authority_expr_escape(start, handle) == .Val(found) -> Val(found) else -> sema_authority_expr_escape(end, handle)
+        .Range(start, end, _, _, _) -> if sema_authority_expr_escape(start, handle) == .Val(found) { Val(found) } else { sema_authority_expr_escape(end, handle) }
         .ListLit(elements, _, _) -> sema_authority_exprs_escape(elements, handle)
-        .TupleLit(fields, _, _, _) -> sema_authority_exprs_escape((loop field in fields -> field.value), handle)
+        .TupleLit(fields, _, _, _) -> sema_authority_exprs_escape(([loop field in fields { field.value }]), handle)
         .MapLit(entries, _, _) -> {
             loop entry in entries {
                 found: sema_authority_exprs_escape([Expr]{entry.key, entry.value}, handle)
-                if found != None -> return found
+                if found != None { return found }
             }
             None
         }
-        .StructLit(_, _, _, _, fields, _, _, _) -> sema_authority_exprs_escape((loop field in fields -> field.value), handle)
+        .StructLit(_, _, _, _, fields, _, _, _) -> sema_authority_exprs_escape(([loop field in fields { field.value }]), handle)
         .TypedLit(_, body, _, _) -> if body == {
-            .Fields(fields) -> sema_authority_exprs_escape((loop field in fields -> field.value), handle)
+            .Fields(fields) -> sema_authority_exprs_escape(([loop field in fields { field.value }]), handle)
             .Elements(elements) -> sema_authority_exprs_escape(elements, handle)
             .Entries(entries) -> {
                 loop entry in entries {
                     found: sema_authority_exprs_escape([Expr]{entry.key, entry.value}, handle)
-                    if found != None -> return found
+                    if found != None { return found }
                 }
                 None
             }
@@ -142,18 +142,18 @@ sema_authority_expr_escape: fn(expr: Expr, handle: String) -> Span? {
                     .Named(_, named) -> named
                 }
                 found: sema_authority_expr_escape(value, handle)
-                if found != None -> return found
+                if found != None { return found }
             }
             None
         }
         .OrFallback(value, fallback, _, _, _) -> {
             found: sema_authority_expr_escape(value, handle)
-            if found != None -> return found
+            if found != None { return found }
             if fallback == {
                 .Value(fallback_value) -> sema_authority_expr_escape(fallback_value, handle)
                 .Block(body, fallback_value, _) -> {
                     in_body: sema_authority_block_escape(body, handle)
-                    if in_body != None -> return in_body
+                    if in_body != None { return in_body }
                     if fallback_value == .Val(tail) {
                         return sema_authority_expr_escape(tail, handle)
                     }
@@ -172,28 +172,28 @@ sema_authority_expr_escape: fn(expr: Expr, handle: String) -> Span? {
             loop part in parts {
                 if part == .Interp(value, _) {
                     found: sema_authority_expr_escape(value, handle)
-                    if found != None -> return found
+                    if found != None { return found }
                 }
             }
             None
         }
         .If(condition, then_body, then_value, else_body, else_value, _, _) -> {
             found: sema_authority_exprs_escape([Expr]{condition, then_value, else_value}, handle)
-            if found != None -> return found
+            if found != None { return found }
             in_then: sema_authority_block_escape(then_body, handle)
-            if in_then != None -> return in_then
+            if in_then != None { return in_then }
             sema_authority_block_escape(else_body, handle)
         }
         // A lambda that captures the handle can outlive the scope, unless a
         // parameter or take-name shadows it.
         .Lambda(lambda, _) -> {
             loop parameter in lambda.params {
-                if parameter.name == handle -> return None
+                if parameter.name == handle { return None }
             }
             loop capture in lambda.take_names {
-                if capture.name == handle -> return None
+                if capture.name == handle { return None }
             }
-            if sema_ownership_last_use_expr(expr, handle) -> Val(lambda.span) else -> None
+            if sema_ownership_last_use_expr(expr, handle) { Val(lambda.span) } else { None }
         }
         .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) -> None
     }
@@ -202,7 +202,7 @@ sema_authority_expr_escape: fn(expr: Expr, handle: String) -> Span? {
 sema_authority_block_escape: fn(statements: [Stmt], handle: String) -> Span? {
     loop statement in statements {
         found: sema_authority_stmt_escape(statement, handle)
-        if found != None -> return found
+        if found != None { return found }
     }
     None
 }
@@ -214,16 +214,16 @@ sema_authority_for_header_escape: fn(kind: ForKind, handle: String) -> Span? {
     if kind == {
         .Range(start, end, range_step, _) -> {
             found: sema_authority_exprs_escape([Expr]{start, end}, handle)
-            if found != None -> return found
+            if found != None { return found }
             step = range_step
         }
         .In(collection, in_step, _) | .InMut(collection, in_step, _) -> {
             found: sema_authority_expr_escape(collection, handle)
-            if found != None -> return found
+            if found != None { return found }
             step = in_step
         }
     }
-    if step == .Val(step_value) -> return sema_authority_expr_escape(step_value, handle)
+    if step == .Val(step_value) { return sema_authority_expr_escape(step_value, handle) }
     None
 }
 
@@ -233,54 +233,54 @@ sema_authority_stmt_escape: fn(statement: Stmt, handle: String) -> Span? {
         .Val(binding) -> sema_authority_expr_escape(binding.init, handle)
         .Assign(_, _, _, value) -> sema_authority_expr_escape(value, handle)
         .Return(value, _) -> {
-            if value == .Val(returned) -> return sema_authority_expr_escape(returned, handle)
+            if value == .Val(returned) { return sema_authority_expr_escape(returned, handle) }
             None
         }
         .While(condition, body, _, _, _) -> {
             found: sema_authority_expr_escape(condition, handle)
-            if found != None -> return found
+            if found != None { return found }
             sema_authority_block_escape(body, handle)
         }
         .For(_, _, _, kind, body, _, _, _, _) -> {
             header: sema_authority_for_header_escape(kind, handle)
-            if header != None -> return header
+            if header != None { return header }
             sema_authority_block_escape(body, handle)
         }
         .Switch(subject, arms, else_body, _) | .ComptimeSwitch(subject, arms, else_body, _) -> {
             found: sema_authority_expr_escape(subject, handle)
-            if found != None -> return found
+            if found != None { return found }
             loop arm in arms {
                 in_cond: sema_authority_expr_escape(arm.cond, handle)
-                if in_cond != None -> return in_cond
+                if in_cond != None { return in_cond }
                 in_arm: sema_authority_block_escape(arm.body, handle)
-                if in_arm != None -> return in_arm
+                if in_arm != None { return in_arm }
             }
-            if else_body == .Val(body) -> return sema_authority_block_escape(body, handle)
+            if else_body == .Val(body) { return sema_authority_block_escape(body, handle) }
             None
         }
         .CountedLoop(init, condition, step, body, _, _, _) -> {
             found: sema_authority_exprs_escape([Expr]{init.init, condition}, handle)
-            if found != None -> return found
+            if found != None { return found }
             in_body: sema_authority_block_escape(body, handle)
-            if in_body != None -> return in_body
+            if in_body != None { return in_body }
             if step == .Val(step_statement) {
                 return sema_authority_stmt_escape(step_statement, handle)
             }
             None
         }
-        .Switched(marker, body, _) -> if sema_authority_switched_erased(marker.name) -> None else -> sema_authority_block_escape(body, handle)
+        .Switched(marker, body, _) -> if sema_authority_switched_erased(marker.name) { None } else { sema_authority_block_escape(body, handle) }
         .Loop(body, _, _, _) | .Unsafe(_, _, body, _) | .Impure(_, _, body, _) | .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Region(_, _, body, _) | .Policy(_, body, _) | .TaskGroup(_, _, _, body, _) | .Layout(_, _, body, _) | .AuthorityScope(_, _, _, body, _) | .Transact(_, _, body, _, _) | .AssumeDet(_, _, body, _) | .ScopeMember(_, _, _, _, body, _, _, _) | .Live(body, _) -> sema_authority_block_escape(body, handle)
         .ComptimeIf(condition, _, then_body, else_body, _, _) -> {
             found: sema_authority_expr_escape(condition, handle)
-            if found != None -> return found
+            if found != None { return found }
             in_then: sema_authority_block_escape(then_body, handle)
-            if in_then != None -> return in_then
-            if else_body == .Val(body) -> return sema_authority_block_escape(body, handle)
+            if in_then != None { return in_then }
+            if else_body == .Val(body) { return sema_authority_block_escape(body, handle) }
             None
         }
         .ContextBlock(fields, body, _) -> {
-            found: sema_authority_exprs_escape((loop field in fields -> field.value), handle)
-            if found != None -> return found
+            found: sema_authority_exprs_escape(([loop field in fields { field.value }]), handle)
+            if found != None { return found }
             sema_authority_block_escape(body, handle)
         }
         .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) | .ComptimeBlock(_, _, _) -> None
@@ -291,7 +291,7 @@ sema_authority_stmt_escape: fn(statement: Stmt, handle: String) -> Span? {
 
 sema_authority_contains: fn(names: [String], name: String) -> Bool Never! {
     loop candidate in names {
-        if candidate == name -> return true
+        if candidate == name { return true }
     }
     false
 }
@@ -332,7 +332,7 @@ sema_authority_bound_spec: fn(expr: Expr, handle: String, aliases: [String]) -> 
     if expr == {
         .Paren(inner, _, _) -> sema_authority_bound_spec(inner, handle, aliases)
         .MethodCall(receiver, method, _, _, _, args, _) -> {
-            if sema_authority_delegation(method, args, handle, aliases) -> return true
+            if sema_authority_delegation(method, args, handle, aliases) { return true }
             !sema_authority_spec_runs(method) && sema_authority_bound_receiver(receiver, handle, aliases)
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
@@ -340,14 +340,14 @@ sema_authority_bound_spec: fn(expr: Expr, handle: String, aliases: [String]) -> 
 }
 
 sema_authority_bound_receiver: fn(expr: Expr, handle: String, aliases: [String]) -> Bool Never! {
-    if expr == .Ident(name, _, _) -> return sema_authority_contains(aliases, name)
+    if expr == .Ident(name, _, _) { return sema_authority_contains(aliases, name) }
     sema_authority_bound_spec(expr, handle, aliases)
 }
 
 // A derived Authority value in any value position, below the approved
 // boundary arguments.
 sema_authority_value_escape: fn(expr: Expr, handle: String, aliases: [String]) -> Span? {
-    if expr == .Ident(name, span, _) && sema_authority_contains(aliases, name) -> return Val(span)
+    if expr == .Ident(name, span, _) && sema_authority_contains(aliases, name) { return Val(span) }
     if sema_authority_narrowing_chain(expr, handle, aliases) || sema_authority_bound_spec(expr, handle, aliases) {
         return Val(expr_span(expr))
     }
@@ -355,31 +355,31 @@ sema_authority_value_escape: fn(expr: Expr, handle: String, aliases: [String]) -
         .Call(call, _) -> sema_authority_value_args_escape(call.args, handle, aliases)
         .CallValue(callee, args, _, _) -> {
             found: sema_authority_value_escape(callee, handle, aliases)
-            if found != None -> return found
+            if found != None { return found }
             sema_authority_value_args_escape(args, handle, aliases)
         }
         .MethodCall(receiver, method, _, _, _, args, _) -> {
             // Running a bound specification uses it in place.
             if !(sema_authority_spec_runs(method) && sema_authority_bound_receiver(receiver, handle, aliases)) {
                 found: sema_authority_value_escape(receiver, handle, aliases)
-                if found != None -> return found
+                if found != None { return found }
             }
             sema_authority_value_args_escape(args, handle, aliases)
         }
         .OptMethodCall(receiver, _, _, _, args, _, _) -> {
             found: sema_authority_value_escape(receiver, handle, aliases)
-            if found != None -> return found
+            if found != None { return found }
             sema_authority_value_args_escape(args, handle, aliases)
         }
         .Field(inner, _, _, _) | .OptField(inner, _, _, _, _, _) | .Deref(inner, _, _) | .Unary(_, inner, _, _) | .RawOf(inner, _, _) | .Copy(inner, _, _) | .Place(inner, _, _, _) | .Tainted(inner, _, _, _) | .Present(inner, _, _) | .Ok(inner, _, _) | .Err(inner, _, _) | .MemberSpread(inner, _, _, _) | .Paren(inner, _, _) | .Spread(inner, _, _) | .Try(inner, _, _, _, _, _) | .PatternTest(inner, _, _, _) -> sema_authority_value_escape(inner, handle, aliases)
-        .Binary(_, left, right, _, _) -> if sema_authority_value_escape(left, handle, aliases) == .Val(found) -> Val(found) else -> sema_authority_value_escape(right, handle, aliases)
-        .Index(base, index, _, _, _) -> if sema_authority_value_escape(base, handle, aliases) == .Val(found) -> Val(found) else -> sema_authority_value_escape(index, handle, aliases)
+        .Binary(_, left, right, _, _) -> if sema_authority_value_escape(left, handle, aliases) == .Val(found) { Val(found) } else { sema_authority_value_escape(right, handle, aliases) }
+        .Index(base, index, _, _, _) -> if sema_authority_value_escape(base, handle, aliases) == .Val(found) { Val(found) } else { sema_authority_value_escape(index, handle, aliases) }
         .CompareChain(operands, _, _, _, _) | .ListLit(operands, _, _) -> sema_authority_values_escape(operands, handle, aliases)
-        .TupleLit(fields, _, _, _) -> sema_authority_values_escape((loop field in fields -> field.value), handle, aliases)
-        .StructLit(_, _, _, _, fields, _, _, _) -> sema_authority_values_escape((loop field in fields -> field.value), handle, aliases)
+        .TupleLit(fields, _, _, _) -> sema_authority_values_escape(([loop field in fields { field.value }]), handle, aliases)
+        .StructLit(_, _, _, _, fields, _, _, _) -> sema_authority_values_escape(([loop field in fields { field.value }]), handle, aliases)
         .OrFallback(value, fallback, _, _, _) -> {
             found: sema_authority_value_escape(value, handle, aliases)
-            if found != None -> return found
+            if found != None { return found }
             if fallback == .Value(fallback_value) {
                 return sema_authority_value_escape(fallback_value, handle, aliases)
             }
@@ -392,7 +392,7 @@ sema_authority_value_escape: fn(expr: Expr, handle: String, aliases: [String]) -
         }
         .Lambda(lambda, _) -> {
             loop alias in aliases {
-                if sema_ownership_last_use_expr(expr, alias) -> return Val(lambda.span)
+                if sema_ownership_last_use_expr(expr, alias) { return Val(lambda.span) }
             }
             None
         }
@@ -403,16 +403,16 @@ sema_authority_value_escape: fn(expr: Expr, handle: String, aliases: [String]) -
 sema_authority_values_escape: fn(values: [Expr], handle: String, aliases: [String]) -> Span? {
     loop value in values {
         found: sema_authority_value_escape(value, handle, aliases)
-        if found != None -> return found
+        if found != None { return found }
     }
     None
 }
 
 sema_authority_value_args_escape: fn(args: [CallArg], handle: String, aliases: [String]) -> Span? {
     loop argument in args {
-        if argument.flags.authority_boundary -> skip
+        if argument.flags.authority_boundary { skip }
         found: sema_authority_value_escape(argument.expr, handle, aliases)
-        if found != None -> return found
+        if found != None { return found }
     }
     None
 }
@@ -424,12 +424,12 @@ sema_authority_call_argument_escape: fn(expr: Expr, handle: String, aliases: [St
         .Call(call, _) -> sema_authority_value_args_escape(call.args, handle, aliases)
         .CallValue(callee, args, _, _) -> {
             found: sema_authority_call_argument_escape(callee, handle, aliases)
-            if found != None -> return found
+            if found != None { return found }
             sema_authority_value_args_escape(args, handle, aliases)
         }
         .MethodCall(receiver, _, _, _, _, args, _) | .OptMethodCall(receiver, _, _, _, args, _, _) -> {
             found: sema_authority_call_argument_escape(receiver, handle, aliases)
-            if found != None -> return found
+            if found != None { return found }
             sema_authority_value_args_escape(args, handle, aliases)
         }
         .Paren(inner, _, _) | .Try(inner, _, _, _, _, _) -> sema_authority_call_argument_escape(inner, handle, aliases)
@@ -439,7 +439,7 @@ sema_authority_call_argument_escape: fn(expr: Expr, handle: String, aliases: [St
 
 sema_authority_derived_binding: fn(init: Expr, name: String, handle: String, aliases: ^[String]) -> Span? {
     if sema_authority_narrowing_chain(init, handle, aliases) || sema_authority_bound_spec(init, handle, aliases) {
-        if name != "_" -> aliases.push(name.copy())
+        if name != "_" { aliases.push(name.copy()) }
         return None
     }
     sema_authority_value_escape(init, handle, aliases)
@@ -449,7 +449,7 @@ sema_authority_derived_block: fn(statements: [Stmt], handle: String, aliases: [S
     ^scoped: aliases
     loop statement in statements {
         found: sema_authority_derived_stmt(statement, handle, ^scoped)
-        if found != None -> return found
+        if found != None { return found }
     }
     None
 }
@@ -467,43 +467,43 @@ sema_authority_derived_stmt: fn(statement: Stmt, handle: String, aliases: ^[Stri
         }
         .While(condition, body, _, _, _) -> {
             found: sema_authority_call_argument_escape(condition, handle, aliases)
-            if found != None -> return found
+            if found != None { return found }
             sema_authority_derived_block(body, handle, aliases)
         }
         .For(_, _, _, _, body, _, _, _, _) -> sema_authority_derived_block(body, handle, aliases)
         .Switch(subject, arms, else_body, _) | .ComptimeSwitch(subject, arms, else_body, _) -> {
             found: sema_authority_call_argument_escape(subject, handle, aliases)
-            if found != None -> return found
+            if found != None { return found }
             loop arm in arms {
                 in_cond: sema_authority_call_argument_escape(arm.cond, handle, aliases)
-                if in_cond != None -> return in_cond
+                if in_cond != None { return in_cond }
                 in_arm: sema_authority_derived_block(arm.body, handle, aliases)
-                if in_arm != None -> return in_arm
+                if in_arm != None { return in_arm }
             }
-            if else_body == .Val(body) -> return sema_authority_derived_block(body, handle, aliases)
+            if else_body == .Val(body) { return sema_authority_derived_block(body, handle, aliases) }
             None
         }
         .CountedLoop(init, condition, _, body, _, _, _) -> {
             ^scoped: aliases
             found: sema_authority_derived_binding(init.init, init.name, handle, ^scoped)
-            if found != None -> return found
+            if found != None { return found }
             in_cond: sema_authority_call_argument_escape(condition, handle, scoped)
-            if in_cond != None -> return in_cond
+            if in_cond != None { return in_cond }
             sema_authority_derived_block(body, handle, scoped)
         }
-        .Switched(marker, body, _) -> if sema_authority_switched_erased(marker.name) -> None else -> sema_authority_derived_block(body, handle, aliases)
+        .Switched(marker, body, _) -> if sema_authority_switched_erased(marker.name) { None } else { sema_authority_derived_block(body, handle, aliases) }
         .Loop(body, _, _, _) | .Unsafe(_, _, body, _) | .Impure(_, _, body, _) | .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Region(_, _, body, _) | .Policy(_, body, _) | .AuthorityScope(_, _, _, body, _) | .Live(body, _) | .Transact(_, _, body, _, _) | .TaskGroup(_, _, _, body, _) | .Layout(_, _, body, _) | .AssumeDet(_, _, body, _) | .ScopeMember(_, _, _, _, body, _, _, _) -> sema_authority_derived_block(body, handle, aliases)
         .ComptimeIf(condition, _, then_body, else_body, _, _) -> {
             found: sema_authority_call_argument_escape(condition, handle, aliases)
-            if found != None -> return found
+            if found != None { return found }
             in_then: sema_authority_derived_block(then_body, handle, aliases)
-            if in_then != None -> return in_then
-            if else_body == .Val(body) -> return sema_authority_derived_block(body, handle, aliases)
+            if in_then != None { return in_then }
+            if else_body == .Val(body) { return sema_authority_derived_block(body, handle, aliases) }
             None
         }
         .ContextBlock(fields, body, _) -> {
-            found: sema_authority_values_escape((loop field in fields -> field.value), handle, aliases)
-            if found != None -> return found
+            found: sema_authority_values_escape(([loop field in fields { field.value }]), handle, aliases)
+            if found != None { return found }
             sema_authority_derived_block(body, handle, aliases)
         }
         .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) | .ComptimeBlock(_, _, _) -> None
@@ -512,7 +512,7 @@ sema_authority_derived_stmt: fn(statement: Stmt, handle: String, aliases: ^[Stri
 
 sema_authority_handle_escape: fn(body: [Stmt], handle: String) -> Span? {
     direct: sema_authority_block_escape(body, handle)
-    if direct != None -> return direct
+    if direct != None { return direct }
     sema_authority_derived_block(body, handle, [String]{})
 }
 
@@ -522,7 +522,7 @@ sema_authority_region_caps: fn(caps: [NamedSpan]) -> [String] Never! {
     ^result: [String]{}
     loop cap in caps {
         effect_name: sema_effect_parse_name(cap.name) ?? skip
-        if sema_effect_root(effect_name) == "Panic" -> skip
+        if sema_effect_root(effect_name) == "Panic" { skip }
         ^_: sema_effect_set_add(^result, effect_name)
     }
     result
@@ -531,7 +531,7 @@ sema_authority_region_caps: fn(caps: [NamedSpan]) -> [String] Never! {
 sema_authority_region_caps_valid: fn(caps: [NamedSpan]) -> Bool Never! {
     loop cap in caps {
         effect_name: sema_effect_parse_name(cap.name) ?? return false
-        if sema_effect_root(effect_name) == "Panic" -> return false
+        if sema_effect_root(effect_name) == "Panic" { return false }
     }
     true
 }
@@ -554,7 +554,7 @@ sema_authority_fx_regions: fn(statements: [Stmt]) -> [SemaEffectFxRegion] {
 sema_authority_scope_regions: fn(statements: [Stmt], function_name: String) -> [BodyEffectScopeRegion] {
     ^frames: [BodyEffectScopeRegion]{}
     loop region in sema_authority_fx_regions(statements) {
-        if region.deep -> skip
+        if region.deep { skip }
         descriptor: effect_scope_descriptor("#FX block in {function_name}", "", false, Val(region.caps))
         if descriptor != "" {
             frames.push(BodyEffectScopeRegion{span: region.span, descriptor: descriptor})
@@ -584,12 +584,12 @@ sema_authority_collect_fx_regions: fn(statements: [Stmt], regions: ^[SemaEffectF
                 sema_authority_collect_fx_regions(body, ^regions)
             }
             .Switch(_, arms, else_body, _) -> {
-                loop arm in arms -> sema_authority_collect_fx_regions(arm.body, ^regions)
-                if else_body == .Val(body) -> sema_authority_collect_fx_regions(body, ^regions)
+                loop arm in arms { sema_authority_collect_fx_regions(arm.body, ^regions) }
+                if else_body == .Val(body) { sema_authority_collect_fx_regions(body, ^regions) }
             }
             .ComptimeIf(_, _, then_body, else_body, _, _) -> {
                 sema_authority_collect_fx_regions(then_body, ^regions)
-                if else_body == .Val(body) -> sema_authority_collect_fx_regions(body, ^regions)
+                if else_body == .Val(body) { sema_authority_collect_fx_regions(body, ^regions) }
             }
             .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .Yield(_, _) | .DeferClose(_, _) -> {}
         }
@@ -628,7 +628,7 @@ sema_authority_check_statements: fn(statements: [Stmt], outer: [String]?, diagno
                 sema_authority_check_statements(body, outer, ^diagnostics)
             }
             .Switch(_, arms, else_body, _) -> {
-                loop arm in arms -> sema_authority_check_statements(arm.body, outer, ^diagnostics)
+                loop arm in arms { sema_authority_check_statements(arm.body, outer, ^diagnostics) }
                 if else_body == .Val(body) {
                     sema_authority_check_statements(body, outer, ^diagnostics)
                 }
@@ -645,7 +645,7 @@ sema_authority_check_statements: fn(statements: [Stmt], outer: [String]?, diagno
 }
 
 sema_authority_check_functions: fn(functions: [Func], diagnostics: ^[Diagnostic]) {
-    loop function in functions -> sema_authority_check_statements(function.body, None, ^diagnostics)
+    loop function in functions { sema_authority_check_statements(function.body, None, ^diagnostics) }
 }
 
 sema_authority_check_items: fn(items: [Item], diagnostics: ^[Diagnostic]) {
@@ -669,7 +669,7 @@ sema_authority_check_items: fn(items: [Item], diagnostics: ^[Diagnostic]) {
             }
             .Test(test) -> { sema_authority_check_statements(test.body, None, ^diagnostics) }
             .CodeModule(code_module) -> {
-                if code_module.body == .Val(body) -> sema_authority_check_items(body, ^diagnostics)
+                if code_module.body == .Val(body) { sema_authority_check_items(body, ^diagnostics) }
             }
             .GenericModule(generic_module) -> {
                 sema_authority_check_items(generic_module.body, ^diagnostics)

@@ -70,18 +70,18 @@ ecjpake_set_point_format: fn(ctx: ^ECJPAKEContext, format: ecp.PointFormat) Neve
 
 /// BadInput unless ctx has a curve and a secret (mbedtls_ecjpake_check).
 ecjpake_check: fn(ctx: ECJPAKEContext) ecp.EcpError! {
-    if ctx.grp.id == .Unknown || ctx.s.p.len() == 0 -> return Err(.BadInput)
+    if ctx.grp.id == .Unknown || ctx.s.p.len() == 0 { return Err(.BadInput) }
 }
 
 /// Our identity in the proofs.
 id_mine: fn(ctx: ECJPAKEContext) -> [U8] Never! {
-    if ctx.role == .Client -> return "client".bytes().copy()
+    if ctx.role == .Client { return "client".bytes().copy() }
     "server".bytes().copy()
 }
 
 /// The peer's identity in the proofs.
 id_peer: fn(ctx: ECJPAKEContext) -> [U8] Never! {
-    if ctx.role == .Client -> return "server".bytes().copy()
+    if ctx.role == .Client { return "server".bytes().copy() }
     "client".bytes().copy()
 }
 
@@ -100,10 +100,10 @@ push_u32: fn(out: ^[U8], v: Int) Never! {
 /// A point after its 32-bit length, within `limit` bytes of out
 /// (ecjpake_write_len_point).
 write_len_point: fn(out: ^[U8], limit: Int, grp: ecp.EcpGroup, format: ecp.PointFormat, pt: ecp.Point) ecp.EcpError! {
-    if limit - out.len() < 5 -> return Err(.BufferTooSmall)
+    if limit - out.len() < 5 { return Err(.BufferTooSmall) }
     bytes: ecp.point_write_binary(grp, pt, format, limit - out.len() - 4)!
     push_u32(^out, bytes.len())
-    loop b in bytes -> out.push(b)
+    loop b in bytes { out.push(b) }
 }
 
 /// The proof challenge H(G, V, X, id) mod N (7.4.2.2.2.1).
@@ -112,9 +112,9 @@ ecjpake_hash: fn(md: hashes.Md, grp: ecp.EcpGroup, format: ecp.PointFormat, g: e
     write_len_point(^buf, HASH_BUF_LEN, grp, format, g)!
     write_len_point(^buf, HASH_BUF_LEN, grp, format, v)!
     write_len_point(^buf, HASH_BUF_LEN, grp, format, x)!
-    if HASH_BUF_LEN - buf.len() < 4 + id.len() -> return Err(.BufferTooSmall)
+    if HASH_BUF_LEN - buf.len() < 4 + id.len() { return Err(.BufferTooSmall) }
     push_u32(^buf, id.len())
-    loop b in id -> buf.push(b)
+    loop b in id { buf.push(b) }
     digest: hashes.hash(md, buf)
     h: bn.read_binary(digest) !! return Err(.Mpi(err))
     out: bn.mod_mpi(h, grp.n) !! return Err(.Mpi(err))
@@ -127,15 +127,15 @@ zkp_read: fn(md: hashes.Md, grp: ecp.EcpGroup, format: ecp.PointFormat, g: ecp.P
     end: buf.len()
     v: ecp.tls_read_point(grp, cipher.bytes_of(buf, p, end - p))!
     p += v.used
-    if end - p < 1 -> return Err(.BadInput)
+    if end - p < 1 { return Err(.BadInput) }
     r_len: Int{buf[p]}
     p += 1
-    if end - p < r_len || r_len == 0 -> return Err(.BadInput)
+    if end - p < r_len || r_len == 0 { return Err(.BadInput) }
     r: bn.read_binary(cipher.bytes_of(buf, p, r_len)) !! return Err(.Mpi(err))
     p += r_len
     h: ecjpake_hash(md, grp, format, g, v.pt, x, id)!
     vv: ecp.ecp_muladd(grp, h, x, r, g)!
-    if !ecp.point_eq(vv, v.pt) -> return Err(.VerifyFailed)
+    if !ecp.point_eq(vv, v.pt) { return Err(.VerifyFailed) }
 }
 
 /// A proof of knowledge of x = log_G X as an ECSchnorrZKP appended to out,
@@ -148,12 +148,12 @@ zkp_write: fn<R: RNG>(md: hashes.Md, grp: ecp.EcpGroup, format: ecp.PointFormat,
     d: bn.sub_mpi(pair.d, xh) !! return Err(.Mpi(err))
     r: bn.mod_mpi(d, grp.n) !! return Err(.Mpi(err))
     pt: ecp.tls_write_point(grp, pair.q, format, limit - out.len())!
-    loop b in pt -> out.push(b)
+    loop b in pt { out.push(b) }
     len: bn.size(r)
-    if limit - out.len() < 1 + len || len > 255 -> return Err(.BufferTooSmall)
+    if limit - out.len() < 1 + len || len > 255 { return Err(.BufferTooSmall) }
     out.push(U8{len})
     rb: bn.write_binary(r, len) !! return Err(.Mpi(err))
-    loop b in rb -> out.push(b)
+    loop b in rb { out.push(b) }
 }
 
 /// Parse an ECJPAKEKeyKP { ECPoint X; ECSchnorrZKP zkp; } at p and check
@@ -161,7 +161,7 @@ zkp_write: fn<R: RNG>(md: hashes.Md, grp: ecp.EcpGroup, format: ecp.PointFormat,
 kkp_read: fn(md: hashes.Md, grp: ecp.EcpGroup, format: ecp.PointFormat, g: ecp.Point, id: [U8], buf: [U8], p: ^Int) -> ecp.Point ecp.EcpError! {
     x: ecp.tls_read_point(grp, cipher.bytes_of(buf, p, buf.len() - p))!
     p += x.used
-    if ecp.is_zero(x.pt) -> return Err(.InvalidKey)
+    if ecp.is_zero(x.pt) { return Err(.InvalidKey) }
     zkp_read(md, grp, format, g, x.pt, id, buf, ^p)!
     Ok(x.pt.move())
 }
@@ -170,7 +170,7 @@ kkp_read: fn(md: hashes.Md, grp: ecp.EcpGroup, format: ecp.PointFormat, g: ecp.P
 kkp_write: fn<R: RNG>(md: hashes.Md, grp: ecp.EcpGroup, format: ecp.PointFormat, g: ecp.Point, id: [U8], out: ^[U8], limit: Int, rng: ^R) -> {d: bn.Mpi, q: ecp.Point} ecp.EcpError! {
     pair: ecp.gen_keypair_base(grp, g, ^rng)!
     pt: ecp.tls_write_point(grp, pair.q, format, limit - out.len())!
-    loop b in pt -> out.push(b)
+    loop b in pt { out.push(b) }
     zkp_write(md, grp, format, g, pair.d, pair.q, id, ^out, limit, ^rng)!
     Ok(pair)
 }
@@ -182,7 +182,7 @@ ecjpake_read_round_one: fn(ctx: ^ECJPAKEContext, buf: [U8]) ecp.EcpError! {
     id: id_peer(ctx)
     ctx.pp1 = kkp_read(ctx.md, ctx.grp, ctx.point_format, ctx.grp.g, id, buf, ^p)!
     ctx.pp2 = kkp_read(ctx.md, ctx.grp, ctx.point_format, ctx.grp.g, id, buf, ^p)!
-    if p != buf.len() -> return Err(.BadInput)
+    if p != buf.len() { return Err(.BadInput) }
 }
 
 /// Our round-one ECJPAKEKeyKPPairList of two fresh key pairs, at most
@@ -215,11 +215,11 @@ ecjpake_read_round_two: fn(ctx: ^ECJPAKEContext, buf: [U8]) ecp.EcpError! {
     ^p: 0
     if ctx.role == .Client {
         group: ecp.tls_read_group_id(buf)!
-        if group.id != ctx.grp.id -> return Err(.FeatureUnavailable)
+        if group.id != ctx.grp.id { return Err(.FeatureUnavailable) }
         p = group.used
     }
     ctx.pp = kkp_read(ctx.md, ctx.grp, ctx.point_format, g, id_peer(ctx), buf, ^p)!
-    if p != buf.len() -> return Err(.BadInput)
+    if p != buf.len() { return Err(.BadInput) }
 }
 
 /// sign X S mod N with S blinded as S + b N for a random 128-bit b
@@ -229,7 +229,7 @@ ecjpake_mul_secret: fn<R: RNG>(x: bn.Mpi, s: bn.Mpi, n: bn.Mpi, rng: ^R, negate:
     bnn: bn.mul_mpi(b, n) !! return Err(.Mpi(err))
     blinded: bn.add_mpi(bnn, s) !! return Err(.Mpi(err))
     ^prod: bn.mul_mpi(x, blinded) !! return Err(.Mpi(err))
-    if negate -> prod.s = 0 - prod.s
+    if negate { prod.s = 0 - prod.s }
     out: bn.mod_mpi(prod, n) !! return Err(.Mpi(err))
     Ok(out)
 }
@@ -244,10 +244,10 @@ ecjpake_write_round_two: fn<R: RNG>(ctx: ECJPAKEContext, limit: Int, rng: ^R) ->
     ^out: [U8]{}
     if ctx.role == .Server {
         group: ecp.tls_write_group(ctx.grp, limit)!
-        loop b in group -> out.push(b)
+        loop b in group { out.push(b) }
     }
     pt: ecp.tls_write_point(ctx.grp, big_xm, ctx.point_format, limit - out.len())!
-    loop b in pt -> out.push(b)
+    loop b in pt { out.push(b) }
     zkp_write(ctx.md, ctx.grp, ctx.point_format, g, xm, big_xm, id_mine(ctx), ^out, limit, ^rng)!
     Ok(out)
 }
@@ -264,7 +264,7 @@ derive_k: fn<R: RNG>(ctx: ECJPAKEContext, rng: ^R) -> ecp.Point ecp.EcpError! {
 /// The premaster secret H(x(K)), BufferTooSmall when the digest exceeds
 /// limit bytes (mbedtls_ecjpake_derive_secret).
 ecjpake_derive_secret: fn<R: RNG>(ctx: ECJPAKEContext, limit: Int, rng: ^R) -> [U8] ecp.EcpError! {
-    if limit < hashes.md_size(ctx.md) -> return Err(.BufferTooSmall)
+    if limit < hashes.md_size(ctx.md) { return Err(.BufferTooSmall) }
     k: derive_k(ctx, ^rng)!
     ^kx: bn.write_binary(k.x, (ctx.grp.pbits + 7) /% 8) !! return Err(.Mpi(err))
     pms: hashes.hash(ctx.md, kx)

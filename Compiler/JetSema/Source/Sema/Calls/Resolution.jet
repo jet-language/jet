@@ -104,10 +104,10 @@ sema_call_type_is_function: fn(ty: Type) -> Bool Never! {
 sema_call_failure_carrier: fn(return_type: Type?) -> TFailureCarrier Never! {
     ty: return_type ?? return TFailureCarrier.Result{success: Type.Named{name: "Unit"}, error: Type.Named{name: "Err"}}
     if ty == {
-        .Named(name) -> if name == "Never" -> TFailureCarrier.Diverges{value: ty} else -> TFailureCarrier.Result{success: ty, error: Type.Named{name: "Err"}}
+        .Named(name) -> if name == "Never" { TFailureCarrier.Diverges{value: ty} } else { TFailureCarrier.Result{success: ty, error: Type.Named{name: "Err"}} }
         .Option(value) -> TFailureCarrier.Optional{value: value}
         .Result(ok, err) -> if err == {
-            .Named(name) -> if name == "Never" -> TFailureCarrier.Infallible else -> TFailureCarrier.Result{success: ok, error: err}
+            .Named(name) -> if name == "Never" { TFailureCarrier.Infallible } else { TFailureCarrier.Result{success: ok, error: err} }
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> TFailureCarrier.Result{success: ok, error: err}
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> TFailureCarrier.Result{success: ty, error: Type.Named{name: "Err"}}
@@ -131,7 +131,7 @@ sema_call_facts: fn(signature: Type, type_args: [Type], binding: SemaCallBinding
 }
 
 sema_call_unknown_function: fn(name: String, span: Span) -> Diagnostic {
-    if name == "reject" -> return sema_call_reject_outside_template(span)
+    if name == "reject" { return sema_call_reject_outside_template(span) }
     sema_error("E0102", span, "nothing named `{name}` exists here", "only functions that have been defined (or built in, like `print` / `panic`) can be called", "define it first (fn {name}() {{ ... }}), or call one that exists")
 }
 
@@ -150,18 +150,18 @@ SEMA_CALL_PRELUDE_NAMES: [String]{"print", "panic", "assert", "assert_eq", "debu
 // E0102 for an unknown direct call, suggesting the one nearest visible
 // function or prelude name within two edits and offering the rename as an edit.
 sema_call_unknown_function_in: fn(name: String, span: Span, scopes: SemaScopeTable, no_prelude: Bool) -> Diagnostic {
-    if name == "reject" -> return sema_call_reject_outside_template(span)
+    if name == "reject" { return sema_call_reject_outside_template(span) }
     ^best: ""
     ^best_distance: 3
     ^ambiguous: false
     ^frame: scopes.current
     loop frame >= 0 {
         loop binding in scopes.bindings {
-            if binding.frame != frame || binding.symbol.kind != SymbolKind.Function -> skip
+            if binding.frame != frame || binding.symbol.kind != SymbolKind.Function { skip }
             candidate: binding.symbol.name
-            if candidate.starts_with("__") || candidate.starts_with("@") -> skip
+            if candidate.starts_with("__") || candidate.starts_with("@") { skip }
             distance: sema_taint_edit_distance(name, candidate)
-            if distance == 0 || distance > 2 -> skip
+            if distance == 0 || distance > 2 { skip }
             if {
                 distance < best_distance -> {
                     best = candidate
@@ -176,7 +176,7 @@ sema_call_unknown_function_in: fn(name: String, span: Span, scopes: SemaScopeTab
     if !no_prelude {
         loop prelude in SEMA_CALL_PRELUDE_NAMES {
             distance: sema_taint_edit_distance(name, prelude)
-            if distance == 0 || distance > 2 -> skip
+            if distance == 0 || distance > 2 { skip }
             if {
                 distance < best_distance -> {
                     best = prelude
@@ -187,7 +187,7 @@ sema_call_unknown_function_in: fn(name: String, span: Span, scopes: SemaScopeTab
             }
         }
     }
-    if best == "" || ambiguous -> return sema_call_unknown_function(name, span)
+    if best == "" || ambiguous { return sema_call_unknown_function(name, span) }
     diagnostic: sema_error("E0102", span, "nothing named `{name}` exists here", "only functions that have been defined (or built in, like `print` / `panic`) can be called", "did you mean `{best}`?")
     diagnostic_with_edit(diagnostic, TextEdit{span: span, new_text: best})
 }
@@ -212,7 +212,7 @@ sema_call_not_callable_value: fn(name: String, ty: Type, program: SemaProgramTab
         .Apply(_, _) -> true
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
-    described: if nominal -> shown else -> sema_type_show(ty)
+    described: if nominal { shown } else { sema_type_show(ty) }
     ^methods: [String]{}
     graph: program.registration_graph
     if nominal {
@@ -234,12 +234,12 @@ sema_call_not_callable_value: fn(name: String, ty: Type, program: SemaProgramTab
 }
 
 sema_call_generic_count_diagnostic: fn(name: String, expected: Int, actual: Int, span: Span) -> Diagnostic {
-    sema_error("E0119", span, "`{name}` expects {expected} type argument{if expected == 1 -> "" else -> "s"}, got {actual}", "generic parameters and call-site type arguments have to line up", "provide exactly the declared type arguments")
+    sema_error("E0119", span, "`{name}` expects {expected} type argument{if expected == 1 { "" } else { "s" }}, got {actual}", "generic parameters and call-site type arguments have to line up", "provide exactly the declared type arguments")
 }
 
 // (explicit call-site type arguments of a direct call).
 sema_call_direct_type_arg_count_diagnostic: fn(name: String, expected: Int, actual: Int, span: Span) -> Diagnostic {
-    plural: if expected == 1 -> "" else -> "s"
+    plural: if expected == 1 { "" } else { "s" }
     sema_error("E0119", span, "`{name}` expects {expected} type argument{plural}, got {actual}", "a generic call must provide one type for every declared type parameter", "write {name} with {expected} type argument{plural}")
 }
 
@@ -255,7 +255,7 @@ sema_call_type_names_failure_domain: fn(ty: Type, name: String) -> Bool Never! {
     if ty == {
         .Result(ok, err) -> {
             if err == .Named(domain) {
-                if domain == name -> return true
+                if domain == name { return true }
             }
             sema_call_type_names_failure_domain(ok, name) || sema_call_type_names_failure_domain(err, name)
         }
@@ -263,20 +263,20 @@ sema_call_type_names_failure_domain: fn(ty: Type, name: String) -> Bool Never! {
         .Map(key, _, value) -> sema_call_type_names_failure_domain(key, name) || sema_call_type_names_failure_domain(value, name)
         .Fn(params, ret, _, _, _, _) -> {
             loop param in params {
-                if sema_call_type_names_failure_domain(param, name) -> return true
+                if sema_call_type_names_failure_domain(param, name) { return true }
             }
-            if ret == .Val(value) -> return sema_call_type_names_failure_domain(value, name)
+            if ret == .Val(value) { return sema_call_type_names_failure_domain(value, name) }
             false
         }
         .Apply(_, args) | .Union(args) -> {
             loop arg in args {
-                if sema_call_type_names_failure_domain(arg, name) -> return true
+                if sema_call_type_names_failure_domain(arg, name) { return true }
             }
             false
         }
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_call_type_names_failure_domain(field.ty, name) -> return true
+                if sema_call_type_names_failure_domain(field.ty, name) { return true }
             }
             false
         }
@@ -340,7 +340,7 @@ sema_call_resolve_direct: fn(name: String, type_args: [Type], check: ^SemaBodyCh
     // I47: a header whose written type names nothing already failed with its
     // one E0119 at the declaration. A call to it checks to nothing, so the
     // bindings it feeds stay poisoned instead of cascading into mismatches.
-    if sema_call_header_poisoned(check, symbol.id, signature, span) -> return None
+    if sema_call_header_poisoned(check, symbol.id, signature, span) { return None }
 
     // Only the callee's type parameters: its declaration is never copied.
     generic_params_source: sema_scope_declaration_function_type_params(check, symbol.id)
@@ -377,10 +377,10 @@ sema_call_header_poisoned: fn(check: SemaBodyCheck, id: SymbolID, signature: Typ
     graph: check.program.registration_graph
     site: sema_scope_declaration_site(check.environment.*, check.program.*, id) ?? return false
     ^row: -1
-    if site == .Function(module_index, _) -> row = module_index
-    if site == .Local(_) -> row = sema_scope_caller_row(check.environment.*, graph)
-    if row < 0 || row >= graph.modules.len() -> return false
-    generic_names: loop param in sema_scope_declaration_function_type_params(check, id) -> param.name.copy()
+    if site == .Function(module_index, _) { row = module_index }
+    if site == .Local(_) { row = sema_scope_caller_row(check.environment.*, graph) }
+    if row < 0 || row >= graph.modules.len() { return false }
+    generic_names: [loop param in sema_scope_declaration_function_type_params(check, id) { param.name.copy() }]
     ^found: [Diagnostic]{}
     sema_type_unknown_written_names(graph, row, signature, span, generic_names, ^found)
     found.len() > 0
@@ -391,12 +391,12 @@ sema_call_header_poisoned: fn(check: SemaBodyCheck, id: SymbolID, signature: Typ
 // parameter types. The declared signature when `type_args` is that mismatch,
 // else None.
 sema_call_direct_type_arg_mismatch_signature: fn(name: String, type_args: [Type], check: SemaBodyCheck) -> Type? {
-    if type_args.len() == 0 -> return None
+    if type_args.len() == 0 { return None }
     nearest: sema_scope_resolve_index(check.scopes, name) ?? return None
     symbol: sema_scope_binding_symbol(check.environment.*, check.scopes, nearest)
-    if symbol.kind != SymbolKind.Function -> return None
+    if symbol.kind != SymbolKind.Function { return None }
     generic_params: sema_inference_type_params(sema_scope_declaration_function_type_params(check, symbol.id))
-    if generic_params.len() == 0 || generic_params.len() == type_args.len() -> return None
+    if generic_params.len() == 0 || generic_params.len() == type_args.len() { return None }
     symbol.ty
 }
 
@@ -415,7 +415,7 @@ sema_call_direct_target_generic_ready: fn(target: SemaCallDirectTarget, diagnost
 }
 
 sema_call_direct_target_with_inference: fn(target: SemaCallDirectTarget, result: SemaInferenceResult) -> SemaCallDirectTarget? {
-    if !result.complete -> return None
+    if !result.complete { return None }
     ^specialized: target
     specialized.signature = sema_inference_substitute_type_bindings(target.signature, result.substitutions)
     specialized.type_args = result.type_args
@@ -425,7 +425,7 @@ sema_call_direct_target_with_inference: fn(target: SemaCallDirectTarget, result:
 }
 
 sema_call_infer_direct_target_from_types: fn(target: SemaCallDirectTarget, parameter_types: [Type], arg_types: [Type], expected: Type?, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, span: Span, diagnostics: ^[Diagnostic]) -> SemaCallDirectTarget? {
-    if target.generic_params.len() == 0 -> return Val(target)
+    if target.generic_params.len() == 0 { return Val(target) }
     return_type: sema_call_signature_return(target.signature) ?? return None
     caller_module: scopes.module_identity
     caller_package: program.registration_graph.package_identity
@@ -477,13 +477,13 @@ sema_call_method_candidate_from_registration: fn(signature: Type, function_gener
 }
 
 sema_call_method_receiver_candidate_type: fn(candidate: SemaCallMethodCandidate) -> Type? {
-    if candidate.receiver_type != None -> return candidate.receiver_type
+    if candidate.receiver_type != None { return candidate.receiver_type }
     sema_call_method_receiver_type(candidate.signature, candidate.receiver_offset)
 }
 
 sema_call_direct_shape_matches: fn(target: SemaCallDirectTarget, name: String, args: [CallArg], span: Span) -> Bool Never! {
     ^probe: [CallArg]{}
-    loop arg in args -> probe.push(arg.copy())
+    loop arg in args { probe.push(arg.copy()) }
     ^probe_diagnostics: [Diagnostic]{}
     sema_call_bind_direct(name, target.signature, ^probe, span, ^probe_diagnostics) != None
 }
@@ -493,7 +493,7 @@ sema_call_resolve_direct_candidates: fn(name: String, args: [CallArg], candidate
         diagnostics.push(sema_call_unknown_function(name, span))
         return None
     }
-    shape_matches: loop candidate in candidates if sema_call_direct_shape_matches(candidate, name, args, span) -> candidate
+    shape_matches: [loop candidate in candidates if sema_call_direct_shape_matches(candidate, name, args, span) { candidate }]
     if {
         shape_matches.len() == 1 -> Val(shape_matches[0])
         shape_matches.len() > 1 -> {
@@ -510,7 +510,7 @@ sema_call_resolve_direct_candidates: fn(name: String, args: [CallArg], candidate
 
 sema_call_method_shape_matches: fn(candidate: SemaCallMethodCandidate, method: String, args: [CallArg], span: Span) -> Bool Never! {
     ^probe: [CallArg]{}
-    loop arg in args -> probe.push(arg.copy())
+    loop arg in args { probe.push(arg.copy()) }
     ^probe_diagnostics: [Diagnostic]{}
     sema_call_bind_method(method, candidate.signature, candidate.receiver_offset, ^probe, span, ^probe_diagnostics) != None
 }
@@ -521,7 +521,7 @@ sema_call_resolve_method: fn(receiver_type: Type, method: String, args: [CallArg
         if candidate.method.name == method {
             if sema_call_method_receiver_candidate_type(candidate) == .Val(expected) {
                 compatible: sema_call_type_assignable(expected, receiver_type, check) ?? false
-                if compatible -> receiver_matches.push(index)
+                if compatible { receiver_matches.push(index) }
             }
         }
     }
@@ -529,7 +529,7 @@ sema_call_resolve_method: fn(receiver_type: Type, method: String, args: [CallArg
         check.diagnostics.push(sema_call_missing_method_diagnostic(receiver_type, method, args.len(), span, check.environment.*, check.program.*))
         return None
     }
-    shape_matches: loop index in receiver_matches if sema_call_method_shape_matches(candidates[index], method, args, span) -> index
+    shape_matches: [loop index in receiver_matches if sema_call_method_shape_matches(candidates[index], method, args, span) { index }]
     if {
         shape_matches.len() == 1 -> Val(candidates[shape_matches[0]])
         shape_matches.len() > 1 -> {
@@ -547,7 +547,7 @@ sema_call_resolve_method: fn(receiver_type: Type, method: String, args: [CallArg
 sema_call_trait_row_for_bound: fn(graph: SemaRegistrationGraph, bound: String) -> SemaRegistrationRowRef? {
     loop (module_index, graph_module) in graph.modules {
         loop (row, nominal) in graph_module.nominals {
-            if nominal.kind != SemaRegistrationNominalKind.Trait -> skip
+            if nominal.kind != SemaRegistrationNominalKind.Trait { skip }
             canonical: "{module_text(graph.module_table, nominal.symbol.module_identity)}.{nominal.symbol.name}"
             if bound == canonical {
                 return Val(SemaRegistrationRowRef{module_index: module_index, row: row})
@@ -586,17 +586,17 @@ sema_call_generic_receiver_name: fn(ty: Type) -> String? {
 sema_call_trait_visible: fn(graph: SemaRegistrationGraph, nominal: SemaRegistrationNominal, caller_module: ModuleID, caller_package: String) -> Bool Never! {
     ^owner_package: ""
     if sema_registration_module_index(graph, nominal.symbol.module_identity) == .Val(owner_index) {
-        if graph.modules[owner_index].module_identity == caller_module -> return true
+        if graph.modules[owner_index].module_identity == caller_module { return true }
         owner_package = graph.modules[owner_index].package_identity
     }
-    if nominal.symbol.visibility >= 2 -> return true
+    if nominal.symbol.visibility >= 2 { return true }
     nominal.symbol.visibility >= 1 && owner_package == caller_package
 }
 
 sema_call_trait_signature_with_receiver: fn(signature: Type, receiver_type: Type) -> Type? {
     if signature == {
         .Fn(params, ret, effects, contract, metadata, provenance) -> {
-            if params.len() == 0 -> return None
+            if params.len() == 0 { return None }
             ^rewritten: params
             rewritten[0] = receiver_type
             Val(Type.Fn{params: rewritten, ret: ret, effect_bound: effects, param_contract: contract, call_metadata: metadata, return_view_provenance: provenance})
@@ -621,7 +621,7 @@ sema_call_trait_method_candidate_from_registration: fn(graph: SemaRegistrationGr
     // `fn<T: Roundable>(n: T) -> T { n.rounded(mode) }` returns a T. A trait
     // object keeps `Self`.
     // copy: the trait keeps its registered signature; the candidate owns this one.
-    own: if receiver_type == .TraitObject(_) -> method.signature.copy() else -> sema_inference_substitute_type(method.signature, [String]{"Self"}, [Type]{receiver_type.copy()})
+    own: if receiver_type == .TraitObject(_) { method.signature.copy() } else { sema_inference_substitute_type(method.signature, [String]{"Self"}, [Type]{receiver_type.copy()}) }
     declared_signature: sema_type_resolve_declared_with_generics(graph, own, caller_module, generic_params)
     signature: sema_call_trait_signature_with_receiver(declared_signature, receiver_type) ?? return None
     reference: TMethodRef{symbol: method.symbol.id, name: method.declaration.name, mangled: false, trait_owner: Val(trait_nominal.symbol.id), operator_identity: None}
@@ -679,20 +679,20 @@ sema_call_trait_method_candidates: fn(graph: SemaRegistrationGraph, receiver_typ
     ^candidates: [SemaCallMethodCandidate]{}
     loop trait_row in trait_rows {
         nominal: graph.modules[trait_row.module_index].nominals[trait_row.row]
-        if !sema_call_trait_visible(graph, nominal, caller_module, caller_package) -> skip
+        if !sema_call_trait_visible(graph, nominal, caller_module, caller_package) { skip }
         loop trait_method in nominal.trait_methods {
-            if trait_method.declaration.name != method -> skip
+            if trait_method.declaration.name != method { skip }
             candidate: sema_call_trait_method_candidate_from_registration(graph, nominal, trait_method, resolved_receiver, type_args, caller_module, generic_params, span, ^diagnostics) ?? skip
             duplicate: loop existing in candidates {
                 if existing.method.symbol == candidate.method.symbol {
                     break true
                 }
             } ?? false
-            if !duplicate -> candidates.push(candidate)
+            if !duplicate { candidates.push(candidate) }
         }
-        if first_match && candidates.len() > 0 -> break
+        if first_match && candidates.len() > 0 { break }
     }
-    if candidates.len() > 0 -> return candidates
+    if candidates.len() > 0 { return candidates }
     loop bound in owned_bounds {
         candidate: sema_call_owned_trait_method_candidate(graph, bound, resolved_receiver, method, type_args, caller_module, generic_params, span, ^diagnostics) ?? skip
         candidates.push(candidate)
@@ -713,7 +713,7 @@ sema_call_owned_trait_method_candidate: fn(graph: SemaRegistrationGraph, bound: 
     // trait's name.
     trait_name: symbol_key_leaf(symbol_table_key(graph.symbols, bound))
     builtin: sema_type_builtin_trait_symbol(trait_name) ?? return None
-    if builtin.id != bound -> return None
+    if builtin.id != bound { return None }
     owned: owned_trait(trait_name) ?? return None
     ^wanted: OwnedMethod?{None}
     if owned.contract == .Methods(methods, _, _) {
@@ -725,7 +725,7 @@ sema_call_owned_trait_method_candidate: fn(graph: SemaRegistrationGraph, bound: 
         }
     }
     found: wanted ?? return None
-    if found.receiver == .Static -> return None
+    if found.receiver == .Static { return None }
     convention: if found.receiver == {
         .Fixed(access) -> access
         .Static | .Any -> AccessConvention.Read
@@ -751,8 +751,8 @@ sema_call_owned_trait_method_candidate: fn(graph: SemaRegistrationGraph, bound: 
         names.push(param.name)
     }
     count: params.len()
-    defaults: loop _ in 0..<count -> FunctionDefaultRef?{None}
-    variadic: loop _ in 0..<count -> false
+    defaults: [loop _ in 0..<count { FunctionDefaultRef?{None} }]
+    variadic: [loop _ in 0..<count { false }]
     metadata: FunctionCallMetadata{names: names, defaults: defaults, variadic: variadic, conventions: conventions, policies: CallablePolicyChain{policies: [CallablePolicy]{}}}
     SemaCallMethodCandidate{
         method: TMethodRef{symbol: symbol_builtin_method(trait_name, method) ?? return None, name: method, mangled: false, trait_owner: Val(builtin.id.move()), operator_identity: None},
@@ -785,7 +785,7 @@ sema_call_implemented_trait_method_candidates: fn(graph: SemaRegistrationGraph, 
                     break true
                 }
             } ?? false
-            if written -> skip
+            if written { skip }
             trait_row: sema_call_trait_row_for_symbol(graph, trait_symbol.id) ?? skip
             delegated: graph.modules[graph_module_index].impls[implementation_index].delegation_field != .None
             sema_call_unwritten_trait_method_candidates(graph, trait_row, delegated, receiver_type, method, type_args, caller_module, caller_package, generic_params, span, ^diagnostics, ^candidates)
@@ -795,9 +795,9 @@ sema_call_implemented_trait_method_candidates: fn(graph: SemaRegistrationGraph, 
         loop block in sema_registration_item_trait_blocks(item) {
             ^written: false
             loop function in block.methods {
-                if function.name == method -> written = true
+                if function.name == method { written = true }
             }
-            if written -> skip
+            if written { skip }
             trait_row: sema_checked_trait_nominal_row(graph, nominal.symbol.module_identity, block.trait_name) ?? skip
             sema_call_unwritten_trait_method_candidates(graph, trait_row, block.delegation_field != None, receiver_type, method, type_args, caller_module, caller_package, generic_params, span, ^diagnostics, ^candidates)
         }
@@ -813,14 +813,14 @@ sema_call_unwritten_trait_method_candidates: fn(graph: SemaRegistrationGraph, tr
         return
     }
     loop trait_method in trait_nominal.trait_methods {
-        if trait_method.declaration.name != method -> skip
-        if !delegated && trait_method.declaration.default_body == .None -> skip
+        if trait_method.declaration.name != method { skip }
+        if !delegated && trait_method.declaration.default_body == .None { skip }
         candidate: sema_call_trait_method_candidate_from_registration(graph, trait_nominal, trait_method, receiver_type, type_args, caller_module, generic_params, span, ^diagnostics) ?? skip
         duplicate: loop existing in candidates {
             if existing.method.symbol == candidate.method.symbol {
                 break true
             }
         } ?? false
-        if !duplicate -> candidates.push(candidate)
+        if !duplicate { candidates.push(candidate) }
     }
 }

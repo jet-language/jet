@@ -85,12 +85,12 @@ task_policy: fn(row: Task, _op: db.Op, who: db.Who, store: db.Store) -[DB.Read]>
 // insert itself as the first owner.
 project_policy: fn(row: Project, op: db.Op, who: db.Who, store: db.Store) -[DB.Read]> Bool db.DBError! {
     account: account_of(who) ?? return Ok(false)
-    if op == db.Op.Insert -> return Ok(row.created_by == account)
+    if op == db.Op.Insert { return Ok(row.created_by == account) }
     if member_of(store, row.id, account) == {
         .Val(member) -> {
-            if op == db.Op.Read -> return Ok(true)
-            if !member.owner -> return Ok(false)
-            if op != db.Op.Update -> return Ok(true)
+            if op == db.Op.Read { return Ok(true) }
+            if !member.owner { return Ok(false) }
+            if op != db.Op.Update { return Ok(true) }
             if projects_in(store).get(row.id) == {
                 .Val(stored) -> Ok(stored.created_by == row.created_by)
                 .None -> Ok(false)
@@ -108,17 +108,17 @@ project_policy: fn(row: Project, op: db.Op, who: db.Who, store: db.Store) -[DB.R
 // policy sees it. No other account can claim a project, and its creator
 // can't claim it again while it has members.
 first_owner: fn(store: db.Store, row: Member, account: auth.AccountID) -[DB.Read]> Bool db.DBError! {
-    if !row.owner -> return Ok(false)
+    if !row.owner { return Ok(false) }
     if projects_in(store).get(row.project) == {
         .Val(found) -> {
-            if found.created_by != account -> return Ok(false)
+            if found.created_by != account { return Ok(false) }
         }
         .None -> return Ok(false)
         .Err(failure) -> return Err(failure)
     }
     rows: (members_in(store).query() !! return Err(err)).collect() !! return Err(db.DBError.Failed("the members do not collect"))
     loop member in rows {
-        if member.project == row.project -> return Ok(false)
+        if member.project == row.project { return Ok(false) }
     }
     Ok(true)
 }
@@ -142,8 +142,8 @@ member_policy: fn(row: Member, op: db.Op, who: db.Who, store: db.Store) -[DB.Rea
     }
     own_row: row.account == account
     if op == db.Op.Insert {
-        if owner -> return Ok(true)
-        if !own_row -> return Ok(false)
+        if owner { return Ok(true) }
+        if !own_row { return Ok(false) }
         return first_owner(store, row, account)!
     }
     Ok(owner || (op == db.Op.Read && member) || (op == db.Op.Delete && own_row))
@@ -236,7 +236,7 @@ my_projects: fn() -[DB.Read]> String {
     loop project in projects {
         ^count: 0
         loop task in tasks {
-            if task.project == project.id -> count += 1
+            if task.project == project.id { count += 1 }
         }
         cards.push("{project.name} ({count} open)")
     }
@@ -248,7 +248,7 @@ search: fn(words: String) -[DB.Read]> String {
     tasks: (tables().tasks.query() !! return "unreadable").collect() !! return "uncollected"
     ^found: [String]{}
     loop task in tasks {
-        if task.title.contains(words) -> found.push(task.title)
+        if task.title.contains(words) { found.push(task.title) }
     }
     "[{found.join(", ")}]"
 }
@@ -258,7 +258,7 @@ members_read: fn(project: Int) -[DB.Read]> String {
     ^names: [String]{}
     loop row in rows {
         if row.project == project {
-            mark: if row.owner -> " (owner)" else -> ""
+            mark: if row.owner { " (owner)" } else { "" }
             names.push("{row.account}{mark}")
         }
     }
@@ -285,7 +285,7 @@ board: fn(project: Int) -[DB.Read]> String {
         ^place: "unassigned"
         loop member in assigned {
             if task.assignee == .Val(account) && account == member.account {
-                place = if member.owner -> "{account}, owner" else -> "{account}"
+                place = if member.owner { "{account}, owner" } else { "{account}" }
             }
         }
         shown.push("{task.title} ({place})")
@@ -304,7 +304,7 @@ board_as_mia: fn(project: Int) -> {shown: String, statements: Int} {
 // ben adds `account` to launch as a Member and a task assigned to it.
 join_launch: fn(account: auth.AccountID, task: Int, title: String) -> String {
     joined: app.as_caller(mia(), fn() { member_wrote(tables().members.add(Member{project: 1, account: account, owner: false})) })
-    if joined != "ok" -> return joined
+    if joined != "ok" { return joined }
     app.as_caller(ben(), fn() { task_wrote(tables().tasks.add(Task{id: task, project: 1, title: title, assignee: Val(account)})) })
 }
 

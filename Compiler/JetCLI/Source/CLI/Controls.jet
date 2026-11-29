@@ -59,13 +59,13 @@ jet_cli_control_written: fn(control: JetCLIControlSpec, words: [String]) -> JetC
     ^items: [String]{}
     ^has_repeated: false
     loop (index, word) in words {
-        if word == "--" -> break
+        if word == "--" { break }
         if control.value == .Switch && word == off {
             found = Val(jet_cli_status_bool(false))
             skip
         }
-        if word != flag -> skip
-        value: if index + 1 < words.len() -> words[index + 1] else -> ""
+        if word != flag { skip }
+        value: if index + 1 < words.len() { words[index + 1] } else { "" }
         if control.value == {
             .Switch -> { found = Val(jet_cli_status_bool(true)) }
             .Value -> { found = Val(jet_cli_status_text(value)) }
@@ -75,7 +75,7 @@ jet_cli_control_written: fn(control: JetCLIControlSpec, words: [String]) -> JetC
             }
         }
     }
-    if has_repeated -> return Val(jet_cli_status_texts(items))
+    if has_repeated { return Val(jet_cli_status_texts(items)) }
     found
 }
 
@@ -83,14 +83,14 @@ jet_cli_control_written: fn(control: JetCLIControlSpec, words: [String]) -> JetC
 // is empty. A Switch is on with `1` or `true` and off otherwise; a Repeated
 // variable lists its values with commas.
 jet_cli_control_environment: fn(control: JetCLIControlSpec, input: String) -> JetCLIStatusValue? Never! {
-    if input == "" -> return None
+    if input == "" { return None }
     if control.value == {
         .Switch -> Val(jet_cli_status_bool(input == "1" || input == "true"))
         .Value -> Val(jet_cli_status_text(input))
         .Repeated -> {
             ^items: [String]{}
             loop item in input.split(",").to_list() {
-                if item.trim().len() > 0 -> items.push(item.trim())
+                if item.trim().len() > 0 { items.push(item.trim()) }
             }
             Val(jet_cli_status_texts(items))
         }
@@ -100,11 +100,11 @@ jet_cli_control_environment: fn(control: JetCLIControlSpec, input: String) -> Je
 // The other controls of `control`'s group, which set one setting with it:
 // `trace_file` for `trace`, `trace` for `trace_file`; none for most.
 jet_cli_control_group: fn(control: JetCLIControlSpec) -> [JetCLIControlSpec] Never! {
-    key: if control.of != "" -> control.of else -> control.name
+    key: if control.of != "" { control.of } else { control.name }
     ^members: [JetCLIControlSpec]{}
     loop other in JET_CLI_CONTROLS {
-        if other.name == control.name -> skip
-        if other.name == key || other.of == key -> members.push(other.copy())  // copy: the registry keeps its row.
+        if other.name == control.name { skip }
+        if other.name == key || other.of == key { members.push(other.copy()) }  // copy: the registry keeps its row.
     }
     members
 }
@@ -112,7 +112,7 @@ jet_cli_control_group: fn(control: JetCLIControlSpec) -> [JetCLIControlSpec] Nev
 // Does `words` name a control of `group`?
 jet_cli_control_group_written: fn(group: [JetCLIControlSpec], words: [String]) -> Bool Never! {
     loop member in group {
-        if jet_cli_control_written(member, words) != None -> return true
+        if jet_cli_control_written(member, words) != None { return true }
     }
     false
 }
@@ -121,7 +121,7 @@ jet_cli_control_group_written: fn(group: [JetCLIControlSpec], words: [String]) -
 // its group: a group's Switch is on when the place names its value
 // (`--trace-file x` turns `trace` on); any other control has its default.
 jet_cli_control_implied: fn(control: JetCLIControlSpec) -> JetCLIStatusValue Never! {
-    if control.of == "" && control.value == .Switch -> return jet_cli_status_bool(true)
+    if control.of == "" && control.value == .Switch { return jet_cli_status_bool(true) }
     jet_cli_control_default(control)
 }
 
@@ -132,7 +132,7 @@ jet_cli_control_implied: fn(control: JetCLIControlSpec) -> JetCLIStatusValue Nev
 // control of the group decides the control.
 jet_cli_control_resolve: fn(control: JetCLIControlSpec, written: [String], settings: [String], environment: String?, group_variable: String?) -> JetCLIControlValue Never! {
     group: jet_cli_control_group(control)
-    from_variable: if environment == .Val(input) -> jet_cli_control_environment(control, input) else -> JetCLIStatusValue?{None}
+    from_variable: if environment == .Val(input) { jet_cli_control_environment(control, input) } else { JetCLIStatusValue?{None} }
     from_written: jet_cli_control_written(control, written)
     from_settings: jet_cli_control_written(control, settings)
     written_named: from_written != None || jet_cli_control_group_written(group, written)
@@ -150,7 +150,7 @@ jet_cli_control_resolve: fn(control: JetCLIControlSpec, written: [String], setti
             shadowed = from_variable != None
         }
         variable_named -> {
-            location = if group_variable == .Val(name) && from_variable == None -> name.copy() else -> control.variable.copy()  // copy: the caller and the registry keep theirs.
+            location = if group_variable == .Val(name) && from_variable == None { name.copy() } else { control.variable.copy() }  // copy: the caller and the registry keep theirs.
             value = from_variable.move() ?? jet_cli_control_implied(control)
             source = JetCLIControlSource.Environment
         }
@@ -168,7 +168,7 @@ jet_cli_control_resolve: fn(control: JetCLIControlSpec, written: [String], setti
 jet_cli_control_group_variable: fn(control: JetCLIControlSpec) -[Env]> String? Never! {
     loop member in jet_cli_control_group(control) {
         input: controls_sys.get(member.variable) ?? skip
-        if input != "" -> return Val(member.variable.copy())  // copy: the registry keeps its row.
+        if input != "" { return Val(member.variable.copy()) }  // copy: the registry keeps its row.
     }
     None
 }
@@ -178,12 +178,12 @@ jet_cli_control_group_variable: fn(control: JetCLIControlSpec) -[Env]> String? N
 // variable of the group is set (`JET_TRACE_FILE`). None when they agree.
 jet_cli_control_environment_conflict: fn(color: Bool) -[Env]> JetCLIPlan? Never! {
     loop control in JET_CLI_CONTROLS {
-        if control.of == "" -> skip
+        if control.of == "" { skip }
         input: controls_sys.get(control.variable) ?? skip
-        if input == "" -> skip
+        if input == "" { skip }
         group_switch: jet_cli_control_named(control.of) ?? skip
         off: controls_sys.get(group_switch.variable) ?? skip
-        if off == "" || off == "1" || off == "true" -> skip
+        if off == "" || off == "1" || off == "true" { skip }
         return Val(jet_cli_fail("E2104", "`{group_switch.variable}={off}` turns {group_switch.name} off, and `{control.variable}` turns it on", jet_cli_why("E2104"), "unset `{group_switch.variable}` to use `{control.variable}`, or unset `{control.variable}` to keep {group_switch.name} off", color, JET_DRIVER_EXIT_USAGE))
     }
     None
@@ -192,7 +192,7 @@ jet_cli_control_environment_conflict: fn(color: Bool) -[Env]> JetCLIPlan? Never!
 // This jet process's words before its program's (Host.jet `jet_cli_main`).
 jet_cli_control_words: fn() -> [String] Never! {
     ^words: [String]{controls_sys.executable()}
-    loop word in controls_process.args() -> words.push(word)
+    loop word in controls_process.args() { words.push(word) }
     jet_cli_owned_flags(jet_cli_alias_args(words))
 }
 
@@ -215,7 +215,7 @@ jet_cli_control_given: fn(name: String, words: [String]) -[FS, Env]> JetCLIContr
 // command line for already.
 jet_cli_control_settings: fn(words: [String]) -[FS, Env]> [String] Never! {
     command: jet_cli_settings_word(words) ?? return [String]{}
-    if jet_cli_command_flag_words(command, words, true) == .Words(found) -> return found
+    if jet_cli_command_flag_words(command, words, true) == .Words(found) { return found }
     [String]{}
 }
 
@@ -224,8 +224,8 @@ jet_cli_control_settings: fn(words: [String]) -[FS, Env]> [String] Never! {
 // file).
 jet_cli_control_path: fn(name: String, command: String, words: [String], fallback: String) -[FS, Env]> String Never! {
     ^line: command.split(" ").to_list()
-    loop word in words -> line.push(word.copy())
-    if jet_cli_control_given(name, line).value == .Text(path) -> return path
+    loop word in words { line.push(word.copy()) }
+    if jet_cli_control_given(name, line).value == .Text(path) { return path }
     fallback.copy()
 }
 
@@ -234,7 +234,7 @@ jet_cli_control_on: fn(name: String) -> Bool Never! { jet_cli_control(name).valu
 
 // The string the Value control `name` holds, if one.
 jet_cli_control_text: fn(name: String) -> String? Never! {
-    if jet_cli_control(name).value == .Text(text) -> return Val(text)
+    if jet_cli_control(name).value == .Text(text) { return Val(text) }
     None
 }
 
@@ -243,7 +243,7 @@ jet_cli_control_items: fn(name: String) -> [String] Never! {
     ^items: [String]{}
     if jet_cli_control(name).value == .Array(values) {
         loop value in values {
-            if value == .Text(text) -> items.push(text)
+            if value == .Text(text) { items.push(text) }
         }
     }
     items
@@ -255,7 +255,7 @@ jet_cli_control_items: fn(name: String) -> [String] Never! {
 // or its value is one it takes.
 jet_cli_control_refusal: fn(flag: String, value: String?, color: Bool) -> JetCLIPlan? Never! {
     control: jet_cli_control_of_flag(flag) ?? return None
-    if control.value == .Switch -> return None
+    if control.value == .Switch { return None }
     given: value ?? ""
     if given == "" {
         return Val(jet_cli_fail("E2104", "`{flag}` needs a value", jet_cli_why("E2104"), "write the value as the next word: `{flag} VALUE`", color, JET_DRIVER_EXIT_USAGE))
@@ -270,7 +270,7 @@ jet_cli_control_refusal: fn(flag: String, value: String?, color: Bool) -> JetCLI
 // The values a control takes, when it names them: its registry row's, or
 // for `--opt-disable` the optimizer's pass names.
 jet_cli_control_choices: fn(control: JetCLIControlSpec) -> [String] Never! {
-    if control.name == "opt_disable" -> return IR_OPT_PASS_NAMES.copy()  // copy: the optimizer keeps its list.
+    if control.name == "opt_disable" { return IR_OPT_PASS_NAMES.copy() }  // copy: the optimizer keeps its list.
     control.choices.copy()  // copy: the registry keeps its row.
 }
 
@@ -326,17 +326,17 @@ jet_cli_env_vars: fn(jet_argv: [String], passthrough: [String]?, color: Bool, js
         if jet_cli_command_index(word) == None && jet_cli_word_group(word) == None {
             return jet_cli_fail("E2104", "`{word}` isn't a jet command", jet_cli_why("E2104"), "write `--command` and a command, such as `--command build`", color, JET_DRIVER_EXIT_USAGE)
         }
-        if jet_cli_flag_words_refusal(jet_cli_dispatch_form([String]{word}).split(" ").to_list().concat(flags), color) == .Val(refusal) -> return refusal
+        if jet_cli_flag_words_refusal(jet_cli_dispatch_form([String]{word}).split(" ").to_list().concat(flags), color) == .Val(refusal) { return refusal }
         loop (index, argument) in flags {
-            if argument == "--" -> break
+            if argument == "--" { break }
             head: jet_cli_flag_name(argument)
             control: jet_cli_control_of_flag(head) ?? skip
             row: jet_cli_control_flag_row(control)
             if !jet_cli_flag_takes(row, word) {
                 return jet_cli_misplaced_flag(argument, word, jet_cli_flag_commands(row.help) ?? [String]{}, color)
             }
-            value: if index + 1 < flags.len() -> String?{Val(flags[index + 1])} else -> String?{None}
-            if jet_cli_control_refusal(head, value, color) == .Val(refusal) -> return refusal
+            value: if index + 1 < flags.len() { String?{Val(flags[index + 1])} } else { String?{None} }
+            if jet_cli_control_refusal(head, value, color) == .Val(refusal) { return refusal }
         }
     } else if flags.len() > 0 {
         return jet_cli_fail("E2104", "the flags after `--` are a command's, and `jet env vars` names no command", jet_cli_why("E2104"), "add `--command COMMAND`", color, JET_DRIVER_EXIT_USAGE)
@@ -344,24 +344,24 @@ jet_cli_env_vars: fn(jet_argv: [String], passthrough: [String]?, color: Bool, js
     // The word whose settings the command takes, as the front door picks it:
     // an action that keeps its group's word (`decisions`, which runs as `jet
     // inspect decisions`) has its group's settings (`inspect.opt_dump`).
-    settings_word: if command == .Val(word) -> jet_cli_settings_word(jet_cli_dispatch_form([String]{word}).split(" ").to_list()) else -> None
+    settings_word: if command == .Val(word) { jet_cli_settings_word(jet_cli_dispatch_form([String]{word}).split(" ").to_list()) } else { None }
     // The front door refused a settings file's problem already.
     ^settings: [String]{}
     if settings_word == .Val(word) {
-        if jet_cli_command_flag_words(word, flags, true) == .Words(words) -> settings = words
+        if jet_cli_command_flag_words(word, flags, true) == .Words(words) { settings = words }
     }
     ^values: [JetCLIControlValue]{}
     loop control in JET_CLI_CONTROLS {
         if command == .Val(word) {
-            if !jet_cli_flag_takes(jet_cli_control_flag_row(control), word) -> skip
+            if !jet_cli_flag_takes(jet_cli_control_flag_row(control), word) { skip }
         }
         values.push(jet_cli_control_resolve(control, flags, settings, controls_sys.get(control.variable), jet_cli_control_group_variable(control)))
     }
-    registered: if include_all -> jet_cli_env_registered_set() else -> [JetCLIRegisteredEnvValue]{}
+    registered: if include_all { jet_cli_env_registered_set() } else { [JetCLIRegisteredEnvValue]{} }
     if json {
         return jet_cli_done("{jet_cli_status_render("env.vars", true, jet_cli_env_vars_fields(command, settings_word, values, include_all, registered.move()))}\n", "", JET_DRIVER_EXIT_OK)
     }
-    extra: if include_all -> jet_cli_env_vars_registered_table(registered) else -> ""
+    extra: if include_all { jet_cli_env_vars_registered_table(registered) } else { "" }
     jet_cli_done("{jet_cli_env_vars_table(settings_word, values)}{extra}", "", JET_DRIVER_EXIT_OK)
 }
 
@@ -385,17 +385,17 @@ jet_cli_env_section_name: fn(section: JetEnvironmentSection) -> String Never! {
 
 jet_cli_env_is_control_variable: fn(name: String) -> Bool Never! {
     loop control in JET_CLI_CONTROLS {
-        if control.variable == name -> return true
+        if control.variable == name { return true }
     }
     false
 }
 
 jet_cli_env_registered_section: fn(name: String) -> JetEnvironmentSection? Never! {
     loop entry in JET_ENVIRONMENT_VARIABLES {
-        if entry.name == name -> return Val(entry.section)
+        if entry.name == name { return Val(entry.section) }
         if entry.name.ends_with("*") {
             prefix: entry.name.slice(0..<(entry.name.len() - 1))
-            if name.starts_with(prefix) -> return Val(entry.section)
+            if name.starts_with(prefix) { return Val(entry.section) }
         }
     }
     None
@@ -413,7 +413,7 @@ jet_cli_env_is_secret_name: fn(name: String) -> Bool Never! {
 // Redact a variable's value: secret-named variables become `***`, and URL
 // credentials (`scheme://user:secret@host`) become `scheme://***@host`.
 jet_cli_env_redact_for: fn(name: String, text: String) -> String Never! {
-    if text != "" && jet_cli_env_is_secret_name(name) -> return "***"
+    if text != "" && jet_cli_env_is_secret_name(name) { return "***" }
     jet_cli_env_redact(text)
 }
 
@@ -423,7 +423,7 @@ jet_cli_env_registered_set: fn() -[Env]> [JetCLIRegisteredEnvValue] Never! {
     ^out: [JetCLIRegisteredEnvValue]{}
     names: controls_sys.vars() !! return out
     loop name in names.move() {
-        if jet_cli_env_is_control_variable(name) -> skip
+        if jet_cli_env_is_control_variable(name) { skip }
         section: jet_cli_env_registered_section(name) ?? skip
         raw: controls_sys.get(name) ?? skip
         shown: jet_cli_env_redact_for(name, raw)
@@ -446,7 +446,7 @@ jet_cli_env_registered_set: fn() -[Env]> [JetCLIRegisteredEnvValue] Never! {
 // place.
 jet_cli_env_vars_setting: fn(word: String?, control: JetCLIControlSpec) -> String Never! {
     name: jet_cli_setting_flag_name(jet_cli_control_flag(control))
-    if word == .Val(found) -> return "{jet_cli_setting_command_path(found)}.{name}"
+    if word == .Val(found) { return "{jet_cli_setting_command_path(found)}.{name}" }
     "<command>.{name}"
 }
 
@@ -473,11 +473,11 @@ jet_cli_env_vars_source: fn(source: JetCLIControlSource) -> String Never! {
 // commas, or `-` for none; a URL's user and password are `***`.
 jet_cli_env_vars_cell: fn(value: JetCLIStatusValue) -> String Never! {
     if value == {
-        .Bool(on) -> if on -> "on" else -> "off"
+        .Bool(on) -> if on { "on" } else { "off" }
         .Text(text) -> jet_cli_env_redact(text)
         .Array(items) -> {
-            cells: loop item in items -> jet_cli_env_vars_cell(item)
-            if cells.len() == 0 -> "-" else -> cells.join(",")
+            cells: [loop item in items { jet_cli_env_vars_cell(item) }]
+            if cells.len() == 0 { "-" } else { cells.join(",") }
         }
         .Null | .Integer(_) | .Float(_) | .Object(_) -> "-"
     }
@@ -487,7 +487,7 @@ jet_cli_env_vars_cell: fn(value: JetCLIStatusValue) -> String Never! {
 jet_cli_env_vars_redacted: fn(value: JetCLIStatusValue) -> JetCLIStatusValue Never! {
     if value == {
         .Text(text) -> jet_cli_status_text(jet_cli_env_redact(text))
-        .Array(items) -> jet_cli_status_array(loop item in items -> jet_cli_env_vars_redacted(item))
+        .Array(items) -> jet_cli_status_array([loop item in items { jet_cli_env_vars_redacted(item) }])
         .Null | .Bool(_) | .Integer(_) | .Float(_) | .Object(_) -> value.copy()  // copy: the caller keeps its value.
     }
 }
@@ -497,31 +497,31 @@ jet_cli_env_vars_redacted: fn(value: JetCLIStatusValue) -> JetCLIStatusValue Nev
 // it is.
 jet_cli_env_redact: fn(text: String) -> String Never! {
     scheme: text.partition("://")
-    if scheme.sep == "" -> return text.copy()
+    if scheme.sep == "" { return text.copy() }
     authority: scheme.tail.partition("/")
     user: authority.head.rpartition("@")
-    if user.sep == "" && !text.contains("?") -> return text.copy()
-    host_and_rest: if user.sep != "" -> "***@{user.tail}{authority.sep}{authority.tail}" else -> "{authority.head}{authority.sep}{authority.tail}"
+    if user.sep == "" && !text.contains("?") { return text.copy() }
+    host_and_rest: if user.sep != "" { "***@{user.tail}{authority.sep}{authority.tail}" } else { "{authority.head}{authority.sep}{authority.tail}" }
     query: host_and_rest.partition("?")
-    if query.sep == "" -> return "{scheme.head}://{host_and_rest}"
+    if query.sep == "" { return "{scheme.head}://{host_and_rest}" }
     "{scheme.head}://{query.head}?{jet_cli_env_redact_query(query.tail)}"
 }
 
 jet_cli_env_redact_query: fn(query: String) -> String Never! {
     fragment: query.partition("#")
-    parts: loop pair in fragment.head.split("&") -> {
+    parts: [loop pair in fragment.head.split("&") {
         kv: pair.partition("=")
         if {
             kv.sep != "" && kv.tail != "" && jet_cli_env_is_secret_query_key(kv.head) -> "{kv.head}=***"
             else -> "{pair}"
         }
-    }
+    }]
     "{parts.join("&")}{fragment.sep}{fragment.tail}"
 }
 
 jet_cli_env_is_secret_query_key: fn(key: String) -> Bool Never! {
     upper: key.to_upper()
-    if upper == "KEY" || upper == "AUTH" -> return true
+    if upper == "KEY" || upper == "AUTH" { return true }
     jet_cli_env_is_secret_name(upper)
 }
 
@@ -529,9 +529,9 @@ jet_cli_env_is_secret_query_key: fn(key: String) -> Bool Never! {
 // its setting key under the settings of `settings_word`, and when `--all` is
 // requested, one object per set registered environment variable.
 jet_cli_env_vars_fields: fn(command: String?, settings_word: String?, values: [JetCLIControlValue], include_all: Bool, registered: ^^[JetCLIRegisteredEnvValue]) -> [JetCLIStatusField] Never! {
-    rows: loop resolved in values -> {
+    rows: [loop resolved in values {
         control: resolved.control
-        input: if resolved.variable == .Val(text) -> jet_cli_status_text(jet_cli_env_redact_for(control.variable, text)) else -> JetCLIStatusValue.Null
+        input: if resolved.variable == .Val(text) { jet_cli_status_text(jet_cli_env_redact_for(control.variable, text)) } else { JetCLIStatusValue.Null }
         jet_cli_status_object(
             [JetCLIStatusField]{
                 jet_cli_status_field("name", jet_cli_status_text(control.name)),
@@ -546,13 +546,13 @@ jet_cli_env_vars_fields: fn(command: String?, settings_word: String?, values: [J
                 jet_cli_status_field("shadowed", jet_cli_status_bool(resolved.shadowed)),
             },
         )
-    }
+    }]
     ^fields: [JetCLIStatusField]{
         jet_cli_status_field("command", jet_cli_status_optional_text(command)),
         jet_cli_status_field("controls", jet_cli_status_array(rows)),
     }
     if include_all {
-        var_rows: loop entry in registered.move() -> jet_cli_status_object(
+        var_rows: [loop entry in registered.move() { jet_cli_status_object(
             [JetCLIStatusField]{
                 jet_cli_status_field("name", jet_cli_status_text(entry.name)),
                 jet_cli_status_field("section", jet_cli_status_text(entry.section)),
@@ -560,7 +560,7 @@ jet_cli_env_vars_fields: fn(command: String?, settings_word: String?, values: [J
                 jet_cli_status_field("source", jet_cli_status_text(entry.source)),
                 jet_cli_status_field("redacted", jet_cli_status_bool(entry.redacted)),
             },
-        )
+        ) }]
         fields.push(jet_cli_status_field("variables", jet_cli_status_array(var_rows)))
     }
     fields
@@ -581,13 +581,13 @@ jet_cli_env_vars_table: fn(settings_word: String?, values: [JetCLIControlValue])
     ^widths: [Int]{0, 0, 0, 0}
     loop row in rows {
         loop index in 0..<widths.len() {
-            if row[index].len() > widths[index] -> widths[index] = row[index].len()
+            if row[index].len() > widths[index] { widths[index] = row[index].len() }
         }
     }
     ^out: ""
     loop row in rows {
         ^line: ""
-        loop index in 0..<widths.len() -> line = "{line}{jet_cli_pad(row[index], widths[index])}  "
+        loop index in 0..<widths.len() { line = "{line}{jet_cli_pad(row[index], widths[index])}  " }
         out = "{out}{line}{row[4]}\n"
     }
     out
@@ -596,12 +596,12 @@ jet_cli_env_vars_table: fn(settings_word: String?, values: [JetCLIControlValue])
 // The registered environment variables currently set in the process
 // environment, rendered below the controls table when any are set.
 jet_cli_env_vars_registered_table: fn(registered: [JetCLIRegisteredEnvValue]) -> String Never! {
-    if registered.len() == 0 -> return ""
+    if registered.len() == 0 { return "" }
     ^name_width: "VARIABLE".len()
     ^value_width: "VALUE".len()
     loop entry in registered {
-        if entry.name.len() > name_width -> name_width = entry.name.len()
-        if entry.value.len() > value_width -> value_width = entry.value.len()
+        if entry.name.len() > name_width { name_width = entry.name.len() }
+        if entry.value.len() > value_width { value_width = entry.value.len() }
     }
     ^out: "\n{jet_cli_pad("VARIABLE", name_width)}  {jet_cli_pad("VALUE", value_width)}  SOURCE\n"
     loop entry in registered {

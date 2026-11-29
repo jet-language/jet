@@ -142,10 +142,10 @@ sema_comptime_body_value_from_item: fn(value: SemaComptimeItemValue) -> SemaComp
 // The rows a body publication holds: each body site's value, and each DSL
 // literal's staged run (sema_comptime_body_publishes).
 sema_comptime_body_values_from_items: fn(values: [SemaComptimeItemValue]) -> [SemaComptimeBodyValue] Never! {
-    result: loop value in values -> {
-        if !sema_comptime_body_publishes(value.kind) -> skip
+    result: [loop value in values {
+        if !sema_comptime_body_publishes(value.kind) { skip }
         sema_comptime_body_value_from_item(value)
-    }
+    }]
     result
 }
 
@@ -250,8 +250,8 @@ sema_comptime_find_checked_function: fn(functions: [SemaComptimeFunctionResult],
 // The functions of `functions` but those whose keys `keys` holds.
 sema_comptime_functions_without: fn(functions: [SemaComptimeFunctionResult], keys: [String]) -> [SemaComptimeFunctionResult] Never! {
     ^dropped: name_table_sized(keys.len() + 1)
-    loop key in keys -> ^_: name_intern(^dropped, key)
-    kept: loop function in functions if name_find(dropped, function.function_key) == None -> function.copy()
+    loop key in keys { ^_: name_intern(^dropped, key) }
+    kept: [loop function in functions if name_find(dropped, function.function_key) == None { function.copy() }]
     kept
 }
 
@@ -276,7 +276,7 @@ sema_comptime_checked_function_rows: fn(functions: [SemaComptimeFunctionResult])
             rows.first.push(-1)
             last.push(-1)
         }
-        if rows.first[id] < 0 -> rows.first[id] = row else -> rows.next[last[id]] = row
+        if rows.first[id] < 0 { rows.first[id] = row } else { rows.next[last[id]] = row }
         last[id] = row
         rows.next.push(-1)
         rows.modules.push(checked.module_identity.id)
@@ -289,7 +289,7 @@ sema_comptime_function_row: fn(rows: SemaComptimeFunctionRows, module_identity: 
     id: name_find(rows.keys, function_key) ?? return None
     ^row: rows.first[name_index(id)]
     loop row >= 0 {
-        if rows.modules[row] == module_identity.id -> return Val(row)
+        if rows.modules[row] == module_identity.id { return Val(row) }
         row = rows.next[row]
     }
     None
@@ -300,9 +300,9 @@ sema_comptime_function_row: fn(rows: SemaComptimeFunctionRows, module_identity: 
 sema_comptime_append_checked_function: fn(result: SemaComptimeFunctionResult, functions: ^[FnBody], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> Bool Never! {
     function: result.function ?? return false
     functions.push(function.copy())
-    loop fact in result.call_facts -> call_facts.push(fact.copy())
-    loop request in result.calls -> comptime_requests.push(request.copy())
-    loop reference in result.name_references -> name_references.push(reference.copy())
+    loop fact in result.call_facts { call_facts.push(fact.copy()) }
+    loop request in result.calls { comptime_requests.push(request.copy()) }
+    loop reference in result.name_references { name_references.push(reference.copy()) }
     result.complete || result.obligations_pending
 }
 
@@ -340,7 +340,7 @@ sema_comptime_append_checked_function_to_module: fn(result: SemaComptimeFunction
         return false
     }
     module_row.exact_int_reachable = module_row.exact_int_reachable || result.exact_int_reachable
-    loop event in result.copy_events -> module_row.copy_events.push(event.copy())
+    loop event in result.copy_events { module_row.copy_events.push(event.copy()) }
     module_row.eval_answers.extend(result.eval_answers)
     true
 }
@@ -393,12 +393,12 @@ sema_comptime_indexed_function_source: fn(graph: SemaRegistrationGraph, module_i
     row: sema_registration_callable_row(graph, function_key) ?? return None
     if row == {
         .Function(declaring, index) -> {
-            if module_index_value >= 0 && declaring != module_index_value -> return None
+            if module_index_value >= 0 && declaring != module_index_value { return None }
             // copy: the source is the caller's own; the row stays in the graph.
             return Val(SemaComptimeFunctionSource{declaration: sema_registration_function_with_body(graph.modules[declaring], graph.modules[declaring].functions[index]), symbol: graph.modules[declaring].functions[index].symbol.copy(), kind: TFuncKind.TopLevel, raw_protocol_return: graph.modules[declaring].functions[index].raw_protocol_return})
         }
         .NominalMethod(declaring, owner, index) -> {
-            if module_index_value >= 0 && declaring != module_index_value -> return None
+            if module_index_value >= 0 && declaring != module_index_value { return None }
             ^declaration: sema_registration_function_with_body(graph.modules[declaring], graph.modules[declaring].nominals[owner].methods[index])
             if declaration.body.len() == 0 && sema_codec_method_body(graph, graph.modules[declaring].nominals[owner].symbol.name, graph.modules[declaring].nominals[owner].methods[index].symbol.id) == .Val(body) {
                 declaration.body = body
@@ -406,7 +406,7 @@ sema_comptime_indexed_function_source: fn(graph: SemaRegistrationGraph, module_i
             return Val(SemaComptimeFunctionSource{declaration: declaration, symbol: graph.modules[declaring].nominals[owner].methods[index].symbol.copy(), kind: sema_comptime_method_kind(graph.modules[declaring].nominals[owner].methods[index].declaration, graph.modules[declaring].nominals[owner].ty, None), raw_protocol_return: graph.modules[declaring].nominals[owner].methods[index].raw_protocol_return})
         }
         .ImplMethod(declaring, owner, index) -> {
-            if module_index_value >= 0 && declaring != module_index_value -> return None
+            if module_index_value >= 0 && declaring != module_index_value { return None }
             ^declaration: sema_registration_function_with_body(graph.modules[declaring], graph.modules[declaring].impls[owner].methods[index])
             if sema_codec_pending_body(graph, declaring, owner, declaration.name) == .Val(body) {
                 declaration.body = body
@@ -485,7 +485,7 @@ sema_check_comptime_function: fn(graph: SemaRegistrationGraph, environment: ^Sem
     // prefix while environment.comptime_body_publication keeps advancing.
     body_values: environment.comptime_body_publication.copy()
     entered: sema_scope_environment_enter_comptime_module(^environment, program, module_identity, body_values)
-    if !entered -> return unresolved
+    if !entered { return unresolved }
     ^diagnostics: [Diagnostic]{}
     memory_row: sema_function_memory_position(memory_plan, module_identity, sema_function_memory_owner(source.kind), source.declaration.name, source.declaration.span)
     ^memory_func: source.declaration
@@ -540,7 +540,7 @@ sema_check_comptime_function: fn(graph: SemaRegistrationGraph, environment: ^Sem
     sema_demand_capture_open(graph)
     module_index_value: sema_registration_module_index(graph, module_identity) ?? -1
     comptime_scopes.slots[comptime_scopes.current].table.type_delta = [InternerDelta]{}
-    loaded: if module_index_value >= 0 -> sema_core_body_loaded(program, comptime_scopes.host_hooks, module_index_value, source.symbol.id, ^comptime_scopes.slots[comptime_scopes.current].table.type_delta, ^diagnostics, ^call_facts, ^calls, ^name_references) else -> None
+    loaded: if module_index_value >= 0 { sema_core_body_loaded(program, comptime_scopes.host_hooks, module_index_value, source.symbol.id, ^comptime_scopes.slots[comptime_scopes.current].table.type_delta, ^diagnostics, ^call_facts, ^calls, ^name_references) } else { None }
     ^checked: loaded ?? sema_function_check(memory_func, sema_program_symbol_key(program, source.symbol.id), function_kind, source.raw_protocol_return, ^environment, program, ^comptime_scopes.slots[comptime_scopes.current].table, comptime_scopes.host_hooks, ^diagnostics, ^call_facts, ^calls, ^name_references)
     ^fn_delta: [InternerDelta]{}
     sema_drain_scope_delta(program, ^fn_delta, ^comptime_scopes.slots[comptime_scopes.current].table, ^checked.value, ^calls, 0)
@@ -583,9 +583,9 @@ sema_check_comptime_function: fn(graph: SemaRegistrationGraph, environment: ^Sem
     if available.counted_values >= values.len() {
         ^seen_wait: name_table()
         loop reference in name_references {
-            if reference.symbol.kind != SymbolKind.Constant -> skip
+            if reference.symbol.kind != SymbolKind.Constant { skip }
             key: symbol_table_key(graph.symbols, reference.symbol.id)
-            if name_find(available.keys, key) != None || name_find(seen_wait, key) != None -> skip
+            if name_find(available.keys, key) != None || name_find(seen_wait, key) != None { skip }
             ^_: name_intern(^seen_wait, key)
             waiting.push(key)
         }
@@ -595,7 +595,7 @@ sema_check_comptime_function: fn(graph: SemaRegistrationGraph, environment: ^Sem
     }
     sema_attach_diagnostic_source_locations(^diagnostics, 0, environment.source_segments)
     ^incomplete_reasons: [String]{}
-    if !memory_complete -> incomplete_reasons.push("its memory plan row is missing or incomplete")
+    if !memory_complete { incomplete_reasons.push("its memory plan row is missing or incomplete") }
     if !owner_generic_complete {
         incomplete_reasons.push("its owner's generic parameters could not be resolved")
     }
@@ -613,10 +613,10 @@ sema_check_comptime_function: fn(graph: SemaRegistrationGraph, environment: ^Sem
     // constant lands; what this check reports past the unstaged read (a name
     // bound from its value, an obligation its callees' rows would settle) is
     // a consequence of the wait, never a finding.
-    if waiting.len() > 0 -> diagnostics = [Diagnostic]{}
+    if waiting.len() > 0 { diagnostics = [Diagnostic]{} }
     ^reachable: sema_comptime_environment_reachable_function_keys(environment, program, call_facts)
     loop key in sema_comptime_environment_reachable_function_keys(environment, program, conversion_call_facts) {
-        if !reachable.contains(key) -> reachable.push(key)
+        if !reachable.contains(key) { reachable.push(key) }
     }
     if checked.value == .Val(body) {
         resolved_graph: program.registration_graph
@@ -676,7 +676,7 @@ sema_comptime_function_diagnostics: fn(comptime_functions: [SemaComptimeFunction
             }
             diagnostics.push(diagnostic.copy())
         }
-        if !result.complete && !result.obligations_pending -> complete = false
+        if !result.complete && !result.obligations_pending { complete = false }
     }
     complete
 }

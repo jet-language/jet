@@ -115,7 +115,7 @@ NixAdmission: struct {
         requests: store_nix_validate_requests(requested)!
         endpoint: NixCacheEndpoint.from_roots(self.roots)!
         ^store_dir: "/nix/store"
-        if !offline -> store_dir = endpoint.cache_info()!.store_dir
+        if !offline { store_dir = endpoint.cache_info()!.store_dir }
         ^listed: [StoreEntry]{}
         if self.hangar_locked {
             listed = store_list_checked_unlocked(self.verification, self.roots) !! return Err(store_nix_store_error(err))
@@ -124,7 +124,7 @@ NixAdmission: struct {
         }
         existing_entries: store_nix_entries_by_store_path(listed)
         ^queue: Rank<String>.new()
-        loop request in requests.values() -> queue.add(request.store_path)
+        loop request in requests.values() { queue.add(request.store_path) }
         ^scheduled: queue.copy()
         planned: store_nix_planned_narinfos(self.verification, self.roots, endpoint)
         store_nix_expand_planned_closure(^queue, ^scheduled, planned, store_dir)!
@@ -136,7 +136,7 @@ NixAdmission: struct {
             wave: store_nix_take_wave(^queue, STORE_NIX_MAX_PARALLEL_FETCHES)
             ^pending: [String]{}
             loop store_path in wave {
-                if fetched.has_key(store_path) -> skip
+                if fetched.has_key(store_path) { skip }
                 found: store_nix_existing_object(self.verification, self.roots, existing_entries, store_path, store_dir) !! {
                     pending.push(store_path)
                     skip
@@ -150,7 +150,7 @@ NixAdmission: struct {
                 fetched[store_path] = found
                 store_nix_progress_objects(progress, fetched.len(), scheduled.len())
             }
-            if pending.len() == 0 -> skip
+            if pending.len() == 0 { skip }
             if offline {
                 return Err(NixCacheError.new(.MissingReference, "offline admission found no complete verified Hangar object"))
             }
@@ -164,7 +164,7 @@ NixAdmission: struct {
                 if self.fetch_pending(endpoint, planned, store_path, store_dir, progress) == {
                     .Ok(object) -> { objects[store_path] = object }
                     .Err(error) -> {
-                        if first_error == None -> first_error = Val(error)
+                        if first_error == None { first_error = Val(error) }
                     }
                 }
             }
@@ -181,7 +181,7 @@ NixAdmission: struct {
                 fetched[store_path] = object
                 store_nix_progress_objects(progress, fetched.len(), scheduled.len())
             }
-            if first_error == .Val(error) -> return Err(error)
+            if first_error == .Val(error) { return Err(error) }
         }
 
         store_nix_progress_phase(progress, "Installing")
@@ -270,7 +270,7 @@ NixAdmission: struct {
         ^references: [String]{}
         loop name in info.info.references {
             reference: "{store_dir}/{name}"
-            if reference != store_path -> references.push(reference)
+            if reference != store_path { references.push(reference) }
         }
         references.sort()
         proof: store_nix_proof_digest(endpoint.endpoint, info.info, info.fingerprint, info.key_id, info.signature, references)
@@ -380,7 +380,7 @@ NixAdmission: struct {
                 .Ok(info) -> info.is_dir && !info.is_symlink
                 .Err(_) -> false
             }
-            bin: if root_is_dir && files.is_dir(candidate) -> candidate else -> ""
+            bin: if root_is_dir && files.is_dir(candidate) { candidate } else { "" }
             entries.push(
                 StoreEntry{
                     id: store_content_addressed_entry_id(name, "", reference, object.hangar_digest),
@@ -427,7 +427,7 @@ NixAdmission: struct {
 // reader refuses trailing decoded ones.
 store_nix_read_nar: fn(path: String, compression: NixCompression, tree: String, nar_size: Int, store_path: String) -[IO, FS, Net, Env, Time.Wait]> NarStats NixCacheError! {
     file: files.open(path) !! return Err(store_nix_io_error(.Admission, err))
-    source: if compression == .Plain -> NarByteSource.file(file) else -> NarByteSource.zstd(zstd.reader(file))
+    source: if compression == .Plain { NarByteSource.file(file) } else { NarByteSource.zstd(zstd.reader(file)) }
     stats: store_read_nar_stream_with_mode(source, tree, nar_size, true) !! return Err(store_nix_nar_stream_error(store_path, err.message()))
     Ok(stats)
 }
@@ -460,7 +460,7 @@ store_nix_entries_by_store_path: fn(entries: [StoreEntry]) -> [String:StoreEntry
     loop entry in entries {
         producer: ProducerRecord.decode(entry.producer_record) !! skip
         store_path: producer.facts.get("nix.store-path") ?? skip
-        if !by_store_path.has_key(store_path) -> by_store_path[store_path] = entry.copy()
+        if !by_store_path.has_key(store_path) { by_store_path[store_path] = entry.copy() }
     }
     by_store_path
 }
@@ -471,31 +471,31 @@ store_nix_existing_object: fn(verification: StoreVerification, roots: HangarRoot
     entry: entries.get(store_path) ?? return Ok(None)
     output: entry.out
     info: files.stat(output) !! return Ok(None)
-    if !info.is_symlink && !info.is_dir && !info.is_file -> return Ok(None)
-    if !store_path_starts_with(output, roots.hangar_dir()) -> return Ok(None)
+    if !info.is_symlink && !info.is_dir && !info.is_file { return Ok(None) }
+    if !store_path_starts_with(output, roots.hangar_dir()) { return Ok(None) }
     digest: store_verified_output_hash_persistent(verification, output, Val(roots.hangar_dir()), false) !! return Err(NixCacheError.new(.Admission, "existing Nix object {store_path} failed re-hash: {err.message()}"))
-    if digest != entry.envelope.output_hash -> return Ok(None)
+    if digest != entry.envelope.output_hash { return Ok(None) }
     producer: ProducerRecord.decode(entry.producer_record) !! return Err(NixCacheError.new(.Admission, err.message()))
     ^references: [String]{}
     recorded: producer.facts.get("nix.references") ?? ""
     loop reference in recorded.split(",") {
-        if reference != "" -> references.push(reference)
+        if reference != "" { references.push(reference) }
     }
     nar_hash: producer.facts.get("nix.nar-hash") ?? return Ok(None)
-    if nar_hash == "" -> return Ok(None)
+    if nar_hash == "" { return Ok(None) }
     compression: producer.facts.get("nix.compression") ?? return Ok(None)
-    if compression == "" -> return Ok(None)
+    if compression == "" { return Ok(None) }
     size_text: producer.facts.get("nix.nar-size") ?? return Ok(None)
     unpacked_bytes: Int.parse(size_text) !! return Ok(None)
-    if unpacked_bytes < 0 -> return Ok(None)
+    if unpacked_bytes < 0 { return Ok(None) }
     proof: producer.facts.get("nix.proof") ?? ""
-    if proof == "" || references.len() != entry.references.len() -> return Ok(None)
+    if proof == "" || references.len() != entry.references.len() { return Ok(None) }
     loop reference in references {
         valid: if store_nix_validate_store_path(reference, store_dir) == {
             .Ok(_ok) -> true
             .Err(_) -> false
         }
-        if !valid -> return Ok(None)
+        if !valid { return Ok(None) }
     }
     Ok(
         Val(FetchedObject{
@@ -577,7 +577,7 @@ store_nix_proof_digest: fn(endpoint: String, info: NixNarInfo, fingerprint: [U8]
     }
     store_nix_push_field(^bytes, info.nar_hash)
     store_nix_push_u64(^bytes, info.nar_size)
-    loop reference in references -> store_nix_push_field(^bytes, reference)
+    loop reference in references { store_nix_push_field(^bytes, reference) }
     "sha256-{crypto.sha256(bytes).hex()}"
 }
 
@@ -587,7 +587,7 @@ store_nix_push_field: fn(output: ^[U8], value: String) Never! {
 
 store_nix_push_bytes: fn(output: ^[U8], value: [U8]) Never! {
     store_nix_push_u64(^output, value.len())
-    loop byte in value -> output.push(byte)
+    loop byte in value { output.push(byte) }
 }
 
 // Big-endian u64.
@@ -602,7 +602,7 @@ store_nix_ensure_dir: fn(path: String, kind: NixCacheErrorKind) -[FS]> NixCacheE
     info: if files.stat(path) == {
         .Ok(found) -> found
         .Err(error) -> {
-            if !store_io_is_not_found(error) -> return Err(store_nix_io_error(kind, error))
+            if !store_io_is_not_found(error) { return Err(store_nix_io_error(kind, error)) }
             files.create_dir_all(path) !! return Err(store_nix_io_error(kind, err))
             return
         }
@@ -640,7 +640,7 @@ store_nix_sweep_dead_admission_stages: fn(stage_parent: String) -[FS, Env]> Neve
     entries: files.list_dir(stage_parent) !! return
     current_pid: sys.pid()
     loop entry in entries {
-        if !store_nix_admission_stage_is_dead(entry.name, current_pid) -> skip
+        if !store_nix_admission_stage_is_dead(entry.name, current_pid) { skip }
         store_nix_remove_tree(entry.path).drop("a dead admission stage is swept best-effort")
     }
 }
@@ -652,15 +652,15 @@ store_nix_admission_stage_is_dead: fn(name: String, current_pid: Int) -[FS]> Boo
 
 // `nix-cache-<pid>-<nonce>` with a nonzero u32 pid and a u128 nonce.
 store_nix_admission_stage_pid: fn(name: String) -> Int? Never! {
-    if !name.starts_with(STORE_NIX_STAGE_PREFIX) -> return None
+    if !name.starts_with(STORE_NIX_STAGE_PREFIX) { return None }
     parts: name.removeprefix(STORE_NIX_STAGE_PREFIX).split_once("-") ?? return None
     nonce: parts.after
-    if nonce == "" || nonce.contains("-") -> return None
+    if nonce == "" || nonce.contains("-") { return None }
     if !store_nix_decimal_fits(nonce, STORE_NIX_U128_MAX) || !store_nix_decimal_fits(parts.before, "4294967295") {
         return None
     }
     pid: Int.parse(store_nix_decimal_digits(parts.before)) !! return None
-    if pid == 0 -> return None
+    if pid == 0 { return None }
     Val(pid)
 }
 
@@ -668,20 +668,20 @@ store_nix_admission_stage_pid: fn(name: String) -> Int? Never! {
 // without the sign and leading zeros ("0" for zero).
 store_nix_decimal_digits: fn(text: String) -> String Never! {
     ^digits: text.removeprefix("+")
-    loop digits.bytes().len() > 1 && digits.starts_with("0") -> digits = digits.removeprefix("0")
+    loop digits.bytes().len() > 1 && digits.starts_with("0") { digits = digits.removeprefix("0") }
     digits
 }
 
 // Whether `text` parses as an unsigned integer no larger than `limit`.
 store_nix_decimal_fits: fn(text: String, limit: String) -> Bool Never! {
     body: text.removeprefix("+")
-    if body == "" -> return false
+    if body == "" { return false }
     loop byte in body.bytes() {
         code: Int{byte}
-        if code < 48 || code > 57 -> return false
+        if code < 48 || code > 57 { return false }
     }
     digits: store_nix_decimal_digits(text)
-    if digits.bytes().len() != limit.bytes().len() -> return digits.bytes().len() < limit.bytes().len()
+    if digits.bytes().len() != limit.bytes().len() { return digits.bytes().len() < limit.bytes().len() }
     digits <= limit
 }
 

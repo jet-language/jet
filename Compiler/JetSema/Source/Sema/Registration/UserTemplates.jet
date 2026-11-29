@@ -78,17 +78,17 @@ sema_user_template_ct_key: fn(key: TComptimeKey) -> CtKey? Never! {
 }
 
 sema_user_template_ct_values: fn(values: [TComptimeValue]) -> [CtValue]? Never! {
-    converted: loop item in values -> {
+    converted: [loop item in values {
         value: sema_user_template_ct_value(item) ?? return None
         value
-    }
+    }]
     Val(converted)
 }
 
 sema_user_template_ct_value: fn(value: TComptimeValue) -> CtValue? Never! {
     if value == {
         .Int(number) -> Val(CtValue.Int{value: number})
-        .Float(number, bits) -> Val(CtValue.Float{value: if bits == 32 -> CtFloat.F32{value: number} else -> CtFloat.F64{value: number}})
+        .Float(number, bits) -> Val(CtValue.Float{value: if bits == 32 { CtFloat.F32{value: number} } else { CtFloat.F64{value: number} }})
         .Bool(flag) -> Val(CtValue.Bool{value: flag})
         .String(text) -> Val(CtValue.Str{value: text})
         .BigInt(decimal) -> Val(CtValue.BigInt{value: decimal})
@@ -98,25 +98,25 @@ sema_user_template_ct_value: fn(value: TComptimeValue) -> CtValue? Never! {
             Val(CtValue.List{values: converted})
         }
         .Map(entries) -> {
-            converted: loop entry in entries -> {
+            converted: [loop entry in entries {
                 key: sema_user_template_ct_key(entry.key) ?? return None
                 item: sema_user_template_ct_value(entry.value) ?? return None
                 CtMapEntry{key: key, value: item}
-            }
+            }]
             Val(CtValue.Map{entries: converted})
         }
         .Struct(owner, fields) -> {
-            converted: loop field in fields -> {
+            converted: [loop field in fields {
                 item: sema_user_template_ct_value(field.value) ?? return None
                 NamedCtValue{name: field.name, value: item}
-            }
+            }]
             Val(CtValue.Struct{type_name: owner, fields: converted})
         }
         .Enum(owner, variant, args) -> {
-            converted: loop arg in args -> {
+            converted: [loop arg in args {
                 item: sema_user_template_ct_value(arg.value) ?? return None
                 CtEnumArg{label: arg.name, value: item}
-            }
+            }]
             Val(CtValue.Enum{type_name: owner, variant: variant, args: converted})
         }
         .Present(inner) -> {
@@ -135,7 +135,7 @@ sema_user_template_ct_value: fn(value: TComptimeValue) -> CtValue? Never! {
         .Function(_) -> None
         .Char(code) -> {
             chars: comptime_char_text(code).chars()
-            if chars.len() != 1 -> return None
+            if chars.len() != 1 { return None }
             Val(CtValue.Char{value: chars[0]})
         }
     }
@@ -189,7 +189,7 @@ sema_user_template_drop_types: fn(values: ^[TComptimeValue], types: ^[InternerDe
     if dropped.types.len() == 0 {
         return
     }
-    loop index in 0..<values.len() -> comptime_value_remap_types(^values[index], dropped)
+    loop index in 0..<values.len() { comptime_value_remap_types(^values[index], dropped) }
 }
 
 // ---------------------------------------------------------------------------
@@ -233,11 +233,11 @@ sema_derive_template_loop_scope: fn(items: [Item]) -> [NamedCtValue] {
 sema_derive_template_loop_wait: fn(items: [Item], scope: [NamedCtValue], source: Expr) -> String? Never! {
     if source == .Ident(name, _, _) {
         loop known in scope {
-            if known.name == name -> return None
+            if known.name == name { return None }
         }
         loop item in items {
             if item == .Const(definition) {
-                if definition.name == name -> return Val(name)
+                if definition.name == name { return Val(name) }
             }
         }
     }
@@ -253,7 +253,7 @@ sema_derive_template_loop_waits: fn(items: [Item]) -> [String] {
             break true
         }
     } ?? false
-    if !has_loop -> return waits
+    if !has_loop { return waits }
     scope: sema_derive_template_loop_scope(items)
     loop item in items {
         if item == .TemplateLoop(template) {
@@ -263,7 +263,7 @@ sema_derive_template_loop_waits: fn(items: [Item]) -> [String] {
                     break true
                 }
             } ?? false
-            if !seen -> waits.push(name)
+            if !seen { waits.push(name) }
         }
     }
     waits
@@ -283,7 +283,7 @@ sema_derive_template_loop_value: fn(wait: SemaRootLoopValue, table: ModuleTable,
     loop source in sources {
         if source.kind == SemaComptimeItemKind.Constant && source.name == wait.name && module_text(table, source.module_identity) == wait.module_identity {
             loop value in values {
-                if value.key == source.key -> return sema_user_template_ct_value(value.value)
+                if value.key == source.key { return sema_user_template_ct_value(value.value) }
             }
             return None
         }
@@ -308,7 +308,7 @@ sema_derive_expand_template_loops: fn(items: ^[Item], computed: ^^[NamedCtValue]
         return
     }
     ^scope: sema_derive_template_loop_scope(items)
-    loop value in computed -> scope.push(value)
+    loop value in computed { scope.push(value) }
     ^expanded: [Item]{}
     loop item in items {
         if item == .TemplateLoop(template) {
@@ -320,7 +320,7 @@ sema_derive_expand_template_loops: fn(items: ^[Item], computed: ^^[NamedCtValue]
             }
             body: [DeriveBodyItem]{DeriveBodyItem.Loop{var: template.var, var_span: template.var_span, source: template.source, body: template.body, span: template.span}}
             generated: sema_derive_expand_template_body(body, scope, ^diagnostics, reserved_pastes) ?? skip
-            loop generated_item in generated -> expanded.push(generated_item)
+            loop generated_item in generated { expanded.push(generated_item) }
             skip
         }
         expanded.push(item.copy())
@@ -344,13 +344,13 @@ sema_derive_expand_family_impls: fn(items: ^^[Item], imports: [ImportDecl], diag
             break true
         }
     } ?? false
-    if !has_family -> return items.move()
+    if !has_family { return items.move() }
     ^taken: [String]{}
     loop declaration in imports {
-        loop binding in import_walk_bindings(declaration) -> taken.push(binding.local)
+        loop binding in import_walk_bindings(declaration) { taken.push(binding.local) }
     }
     loop item in items {
-        if item == .Impl(_) -> skip
+        if item == .Impl(_) { skip }
         // A size alias (`U8: Unsigned<8>`, as Core's Prelude declares) names
         // the family's own size.
         if item == .TypeAlias(alias) && alias.target == .Apply(applied, _) && foundation_number_family(applied) {
@@ -366,12 +366,12 @@ sema_derive_expand_family_impls: fn(items: ^^[Item], imports: [ImportDecl], diag
             template.type_name = "Self"
             body: [DeriveBodyItem]{DeriveBodyItem.Item{value: Item.Impl{value: template}}}
             loop alias in FOUNDATION_SIZE_ALIASES {
-                if alias.family != family || taken.contains(alias.name) -> skip
+                if alias.family != family || taken.contains(alias.name) { skip }
                 // F64 is Float, so its impl is written for `Float`.
                 size: foundation_family_type(alias.family, alias.sizes) ?? skip
                 scope: [NamedCtValue]{NamedCtValue{name: "Self", value: CtValue.Str{value: type_name(size)}}}
                 generated: sema_derive_expand_template_body(body, scope, ^diagnostics) ?? skip
-                loop generated_item in generated -> expanded.push(generated_item)
+                loop generated_item in generated { expanded.push(generated_item) }
             }
             skip
         }
@@ -386,10 +386,10 @@ SEMA_FAMILY_IMPLS_TRAIT: "Halve: trait {{\n    halved: fn(self) -> Self Never!,\
 // source does not parse or the expansion reports anything.
 sema_family_impls_expanded: fn(source: String) -> [Item]? {
     parsed: parse_source(source.bytes())
-    if sema_has_error_since(parsed.diagnostics, 0) -> return None
+    if sema_has_error_since(parsed.diagnostics, 0) { return None }
     ^diagnostics: [Diagnostic]{}
     items: sema_derive_expand_family_impls(parsed.program.items.move(), parsed.program.imports, ^diagnostics)
-    if diagnostics.len() > 0 -> return None
+    if diagnostics.len() > 0 { return None }
     Val(items)
 }
 
@@ -399,7 +399,7 @@ sema_family_impls_rows: fn(items: [Item]) -> [String] {
     ^rows: [String]{}
     loop item in items {
         if item == .Impl(definition) {
-            returned: if definition.methods[0].return_type == .Val(ty) -> type_name(ty) else -> "none"
+            returned: if definition.methods[0].return_type == .Val(ty) { type_name(ty) } else { "none" }
             rows.push("{definition.type_name} -> {returned}")
         }
     }
@@ -416,7 +416,7 @@ sema_family_impls_rows: fn(items: [Item]) -> [String] {
         assert(rows.contains(row))
     }
     loop item in items {
-        if item == .Impl(_) -> assert(!"{item:Debug}".contains("Self"))
+        if item == .Impl(_) { assert(!"{item:Debug}".contains("Self")) }
     }
 }
 
@@ -453,7 +453,7 @@ sema_user_template_register: fn(graph: ^SemaRegistrationGraph, module_index: Int
         source_file: module_row.source_file
         source_origin: module_row.source_origin
         source_segments: module_row.source_segments
-        if generated.len() > 0 -> module_row.program.has_scope_member = true
+        if generated.len() > 0 { module_row.program.has_scope_member = true }
         loop item in generated {
             module_row.program.items.push(item.copy())
             if item == .MarkerDecl(_) || item == .CodeModule(_) {
@@ -548,7 +548,7 @@ sema_user_rule_body: fn(graph: SemaRegistrationGraph, module_identity: ModuleID,
             }
         }
     }
-    definition_module: if resolved.declaring_module_identity == module_identity -> "" else -> module_text(graph.module_table, resolved.declaring_module_identity)
+    definition_module: if resolved.declaring_module_identity == module_identity { "" } else { module_text(graph.module_table, resolved.declaring_module_identity) }
     ^origin: SemaTemplateOrigin?{None}
     if build_debug_on() {
         if sema_registration_module_index(graph, resolved.declaring_module_identity) == .Val(index) {
@@ -572,19 +572,19 @@ sema_user_rule_argument: fn(argument: MarkerCallArg) -> CtValue? Never! {
 // last parameter takes the remaining ones as a list, and an unbound parameter
 // takes its written default. A parameter with no known-time value is left out.
 sema_user_rule_receiver: fn(declaration: MarkerDecl, marker: Marker) -> CtValue Never! {
-    positional: loop index in 0..<marker.args.len() -> {
-        if index < marker.arg_labels.len() && marker.arg_labels[index] != None -> skip
+    positional: [loop index in 0..<marker.args.len() {
+        if index < marker.arg_labels.len() && marker.arg_labels[index] != None { skip }
         index
-    }
+    }]
     ^fields: [NamedCtValue]{}
     ^next_positional: 0
     loop param in declaration.params {
-        if param.name.starts_with("$") -> skip
+        if param.name.starts_with("$") { skip }
         if param.variadic {
-            values: loop at in next_positional..<positional.len() -> {
+            values: [loop at in next_positional..<positional.len() {
                 value: sema_user_rule_argument(marker.args[positional[at]]) ?? skip
                 value
-            }
+            }]
             next_positional = positional.len()
             fields.push(NamedCtValue{name: param.name, value: CtValue.List{values: values}})
             skip
@@ -606,7 +606,7 @@ sema_user_rule_receiver: fn(declaration: MarkerDecl, marker: Marker) -> CtValue 
                 bound = sema_derive_static_value(SemaDeriveExpansion{scope: [NamedCtValue]{}, failure: None}, default)
             }
         }
-        if bound == .Val(value) -> fields.push(NamedCtValue{name: param.name, value: value})
+        if bound == .Val(value) { fields.push(NamedCtValue{name: param.name, value: value}) }
     }
     CtValue.Struct{type_name: declaration.name, fields: fields}
 }
@@ -616,7 +616,7 @@ sema_user_rule_receiver: fn(declaration: MarkerDecl, marker: Marker) -> CtValue 
 sema_user_rule_row_generates: fn(row: [EffectRowEntry]?) -> Bool Never! {
     entries: row ?? return true
     loop entry in entries {
-        if entry.name == META_GENERATE -> return true
+        if entry.name == META_GENERATE { return true }
     }
     false
 }
@@ -630,7 +630,7 @@ sema_user_rule_row_check: fn(items: [Item], diagnostics: ^[Diagnostic]) {
     loop declaration in sema_marker_module_declarations(items, "", false) {
         entries: declaration.row ?? skip
         loop entry in entries {
-            if entry.name == META_GENERATE || entry.name.starts_with("!") -> skip
+            if entry.name == META_GENERATE || entry.name.starts_with("!") { skip }
             what: "`{entry.name}` in `{declaration.name}`'s template row is outside `Marker.expand`'s row"
             if entry.name == "Meta.Code" || entry.name.starts_with("Meta.Code.") {
                 diagnostics.push(sema_error("E0774", entry.span, what, "a marker's template holds no `Compiler` value, and rewriting a body or making a type from text is above marker expansion: only the root build's `Compiler` value does it", "remove `{entry.name}`, and do the change in the root package's `build: fn` through `b.compiler(app)`: `meta.rewrite_body(f, #code {{ ... }})` or `meta.add_struct(...)`"))
@@ -648,7 +648,7 @@ sema_user_rule_row_check: fn(items: [Item], diagnostics: ^[Diagnostic]) {
 sema_user_rule_local_check: fn(imports: [ImportDecl], items: [Item], no_prelude: Bool, diagnostics: ^[Diagnostic]) {
     ^taken: [String]{}
     loop declaration in imports {
-        loop binding in import_walk_bindings(declaration) -> taken.push(binding.local)
+        loop binding in import_walk_bindings(declaration) { taken.push(binding.local) }
     }
     loop declaration in sema_marker_module_declarations(items, "", false) {
         body: declaration.body ?? skip
@@ -680,7 +680,7 @@ sema_user_rule_local_names: fn(body: [DeriveBodyItem], taken: [String], no_prelu
 }
 
 sema_user_rule_local_name: fn(name: String, span: Span, taken: [String], no_prelude: Bool, diagnostics: ^[Diagnostic]) {
-    owner: if taken.contains(name) -> "a `use` name of this file" else if !no_prelude && SEMA_CALL_PRELUDE_NAMES.contains(name) -> "a Prelude name" else -> {
+    owner: if taken.contains(name) { "a `use` name of this file" } else if !no_prelude && SEMA_CALL_PRELUDE_NAMES.contains(name) { "a Prelude name" } else {
         return
     }
     diagnostics.push(sema_error("E0118", span, "the name `{name}` is already taken here", "`{name}` is {owner}; a template's own local may not hide it, so the template's code means the same at every marker", "pick a different name for the template's local"))
@@ -689,7 +689,7 @@ sema_user_rule_local_name: fn(name: String, span: Span, taken: [String], no_prel
 // A template whose row lacks `Meta.Generate` may reject or warn, not write
 // declarations.
 sema_user_rule_row_admits: fn(rule: SemaUserRule, marker: String, span: Span, expanded: [Item], diagnostics: ^[Diagnostic]) -> Bool {
-    if rule.generates || expanded.len() == 0 -> return true
+    if rule.generates || expanded.len() == 0 { return true }
     diagnostics.push(sema_error("E0775", span, "`{marker}`'s template writes declarations, but its row has no `Meta.Generate`", "a template whose row is `-[]>` only reads the program, so it may reject or warn but not add code", "write `-[Meta.Generate]>` on `{marker}`'s `expand`, or remove the declarations its template writes"))
     false
 }
@@ -698,7 +698,7 @@ sema_user_rule_row_admits: fn(rule: SemaUserRule, marker: String, span: Span, ex
 // same report as a top-level `impl Name.Diagnostic { … }`.
 sema_user_rule_nested_reports: fn(module_name: String, owner: String, owner_span: Span, blocks: [TraitImplBlock], reports: ^[SemaDeriveReport]) Never! {
     loop block in blocks {
-        if block.trait_name != "Diagnostic" -> skip
+        if block.trait_name != "Diagnostic" { skip }
         definition: ImplDef{
             span: block.span ?? owner_span,
             type_name: owner.copy(),
@@ -725,24 +725,24 @@ sema_user_rule_existing_span: fn(items: [Item], owner: String, member: String) -
             .Struct(definition) -> {
                 if definition.name == owner {
                     loop field in definition.fields {
-                        if field.name == member -> return Val(field.name_span)
+                        if field.name == member { return Val(field.name_span) }
                     }
                     loop method in definition.methods {
-                        if method.name == member -> return Val(method.name_span)
+                        if method.name == member { return Val(method.name_span) }
                     }
                 }
             }
             .Enum(definition) -> {
                 if definition.name == owner {
                     loop method in definition.methods {
-                        if method.name == member -> return Val(method.name_span)
+                        if method.name == member { return Val(method.name_span) }
                     }
                 }
             }
             .Impl(definition) -> {
                 if definition.type_name == owner {
                     loop method in definition.methods {
-                        if method.name == member -> return Val(method.name_span)
+                        if method.name == member { return Val(method.name_span) }
                     }
                 }
             }
@@ -762,7 +762,7 @@ sema_user_rule_accept: fn(items: [Item], rule: String, owner: String?, owner_spa
         .Val(type_name) -> {
             ^members: [Func]{}
             loop expanded_item in expanded.move() {
-                if expanded_item == .Func(function) -> members.push(function.copy()) else {
+                if expanded_item == .Func(function) { members.push(function.copy()) } else {
                     entries.push(expanded_item)
                 }
             }
@@ -775,7 +775,7 @@ sema_user_rule_accept: fn(items: [Item], rule: String, owner: String?, owner_spa
     loop expanded_item in entries.move() {
         if expanded_item == {
             .Impl(implementation) -> {
-                methods: loop method in implementation.methods -> {
+                methods: [loop method in implementation.methods {
                     ^existing: sema_user_rule_existing_span(items, implementation.type_name, method.name)
                     if existing == None {
                         existing = sema_user_rule_existing_span(generated, implementation.type_name, method.name)
@@ -786,7 +786,7 @@ sema_user_rule_accept: fn(items: [Item], rule: String, owner: String?, owner_spa
                         skip
                     }
                     method
-                }
+                }]
                 if methods.len() > 0 {
                     ^accepted: implementation
                     accepted.methods = methods
@@ -851,7 +851,7 @@ sema_user_rule_collect_module: fn(graph: SemaRegistrationGraph, module_index: In
     loop item in items {
         if item == .Func(function) {
             loop marker in function.markers {
-                if marker.negated -> skip
+                if marker.negated { skip }
                 rule: sema_user_rule_body(graph, graph.modules[module_index].module_identity, marker) ?? skip
                 markers: sema_user_template_written_markers(graph, graph.modules[module_index].module_identity, graph.modules[module_index].program, function.markers, ^registry) ?? skip
                 info: sema_user_template_function_info(graph, module_index, function, markers) ?? skip
@@ -859,7 +859,7 @@ sema_user_rule_collect_module: fn(graph: SemaRegistrationGraph, module_index: In
                 if !sema_user_rule_row_admits(rule, marker.name, marker.span, expanded, ^diagnostics) {
                     skip
                 }
-                loop expanded_item in expanded -> generated.push(expanded_item)
+                loop expanded_item in expanded { generated.push(expanded_item) }
             }
         }
     }
@@ -890,9 +890,9 @@ sema_user_rule_collect_module: fn(graph: SemaRegistrationGraph, module_index: In
     source: graph.modules[module_index].source
     source_bytes: source.bytes()
     loop fact in graph.modules[module_index].program.rule_facts {
-        if fact.site != (Val(RuleSite.Impl)) || fact.marker.negated -> skip
+        if fact.site != (Val(RuleSite.Impl)) || fact.marker.negated { skip }
         span: fact.target ?? skip
-        if span.start < 0 || span.end < span.start || span.end > source_bytes.len() -> skip
+        if span.start < 0 || span.end < span.start || span.end > source_bytes.len() { skip }
         from_ty: String.from_bytes(source_bytes[span.start..<span.end]) !! skip
         ^type_info: CtValue?{None}
         sema_user_rule_collect_impl_marker(graph, module_index, from_ty, fact.marker, ^type_info, ^generated, ^diagnostics)
@@ -903,13 +903,13 @@ sema_user_rule_collect_module: fn(graph: SemaRegistrationGraph, module_index: In
     // text blocks).
     block_spans: graph.modules[module_index].program.block_spans
     ^blocks: [SemaUserTextBlock]{}
-    loop item in items -> sema_user_text_blocks_in_item(item, source, block_spans, ^blocks)
+    loop item in items { sema_user_text_blocks_in_item(item, source, block_spans, ^blocks) }
     loop block in blocks {
         marker: Marker{name: block.name, negated: false, name_span: block.span, args: [MarkerCallArg]{}, arg_labels: [CallLabel?]{}, span: block.span, ct: None}
         rule: sema_user_rule_body(graph, graph.modules[module_index].module_identity, marker) ?? skip
         expanded: sema_derive_expand_rule_body(rule.body, "target", CtValue.Str{value: block.text}, Val(rule.receiver), rule.reports, Val(block.site), rule.definition_module, ^diagnostics, rule.origin, rule.reserved_pastes) ?? skip
-        if !sema_user_rule_row_admits(rule, block.name, block.site, expanded, ^diagnostics) -> skip
-        loop expanded_item in expanded -> generated.push(expanded_item)
+        if !sema_user_rule_row_admits(rule, block.name, block.site, expanded, ^diagnostics) { skip }
+        loop expanded_item in expanded { generated.push(expanded_item) }
     }
 }
 
@@ -919,12 +919,12 @@ sema_user_rule_collect_module: fn(graph: SemaRegistrationGraph, module_index: In
 sema_user_rule_collect_type: fn(graph: SemaRegistrationGraph, module_index: Int, owner: String, owner_span: Span, markers: [Marker], type_info: ^CtValue?, generated: ^[Item], diagnostics: ^[Diagnostic]) {
     items: graph.modules[module_index].program.items
     loop marker in markers {
-        if marker.negated -> skip
+        if marker.negated { skip }
         rule: sema_user_rule_body(graph, graph.modules[module_index].module_identity, marker) ?? skip
-        if type_info == None -> type_info = sema_user_template_type_info(graph, module_index, owner)
+        if type_info == None { type_info = sema_user_template_type_info(graph, module_index, owner) }
         info: type_info ?? skip
         expanded: sema_derive_expand_rule_body(rule.body, "target", info, Val(rule.receiver), rule.reports, Val(marker.span), rule.definition_module, ^diagnostics, rule.origin, rule.reserved_pastes) ?? skip
-        if !sema_user_rule_row_admits(rule, marker.name, marker.span, expanded, ^diagnostics) -> skip
+        if !sema_user_rule_row_admits(rule, marker.name, marker.span, expanded, ^diagnostics) { skip }
         sema_user_rule_accept(items, marker.name, Val(owner), owner_span, expanded.move(), ^generated, ^diagnostics)
     }
 }
@@ -937,12 +937,12 @@ sema_user_rule_collect_type: fn(graph: SemaRegistrationGraph, module_index: Int,
 sema_user_rule_collect_member: fn(graph: SemaRegistrationGraph, module_index: Int, owner: String, list: String, member: String, at: Int?, kind: String, markers: [Marker], type_info: ^CtValue?, generated: ^[Item], diagnostics: ^[Diagnostic]) {
     items: graph.modules[module_index].program.items
     loop marker in markers {
-        if marker.negated -> skip
+        if marker.negated { skip }
         rule: sema_user_rule_body(graph, graph.modules[module_index].module_identity, marker) ?? skip
-        if type_info == None -> type_info = sema_user_template_type_info(graph, module_index, owner)
+        if type_info == None { type_info = sema_user_template_type_info(graph, module_index, owner) }
         info: sema_user_template_member_info(type_info, list, member, at) ?? sema_user_template_handle(kind, member)
         expanded: sema_derive_expand_rule_body(rule.body, "target", info, Val(rule.receiver), rule.reports, Val(marker.span), rule.definition_module, ^diagnostics, rule.origin, rule.reserved_pastes) ?? skip
-        if !sema_user_rule_row_admits(rule, marker.name, marker.span, expanded, ^diagnostics) -> skip
+        if !sema_user_rule_row_admits(rule, marker.name, marker.span, expanded, ^diagnostics) { skip }
         sema_user_rule_accept(items, marker.name, None, marker.span, expanded.move(), ^generated, ^diagnostics)
     }
 }
@@ -955,14 +955,14 @@ sema_user_rule_collect_code_module: fn(graph: SemaRegistrationGraph, module_inde
     items: graph.modules[module_index].program.items
     ^module_info: CtValue?{None}
     loop marker in code_module.markers {
-        if marker.negated -> skip
+        if marker.negated { skip }
         rule: sema_user_rule_body(graph, graph.modules[module_index].module_identity, marker) ?? skip
         if module_info == None {
             module_info = sema_user_template_module_info(graph, module_index, code_module)
         }
         info: module_info ?? skip
         expanded: sema_derive_expand_rule_body(rule.body, "target", info, Val(rule.receiver), rule.reports, Val(marker.span), rule.definition_module, ^diagnostics, rule.origin, rule.reserved_pastes) ?? skip
-        if !sema_user_rule_row_admits(rule, marker.name, marker.span, expanded, ^diagnostics) -> skip
+        if !sema_user_rule_row_admits(rule, marker.name, marker.span, expanded, ^diagnostics) { skip }
         sema_user_rule_accept(items, marker.name, None, marker.span, expanded.move(), ^generated, ^diagnostics)
     }
 }
@@ -1019,7 +1019,7 @@ sema_user_template_package_info: fn(graph: SemaRegistrationGraph) -> CtValue? {
     ^functions: [CtValue]{}
     loop module_index in 0..<graph.modules.len() {
         module_row: graph.modules[module_index]
-        if module_row.package_identity != graph.package_identity -> skip
+        if module_row.package_identity != graph.package_identity { skip }
         ^registry: SemaScopeMembersMarkerRegistry?{None}
         ^module_types: [CtValue]{}
         ^module_functions: [CtValue]{}
@@ -1035,7 +1035,7 @@ sema_user_template_package_info: fn(graph: SemaRegistrationGraph) -> CtValue? {
                     module_types.push(sema_user_template_type_info(graph, module_index, definition.name) ?? return None)
                 }
                 .Func(function) -> {
-                    if function.name == "build" -> skip
+                    if function.name == "build" { skip }
                     markers: sema_user_template_written_markers(graph, module_row.module_identity, module_row.program, function.markers, ^registry) ?? return None
                     module_functions.push(sema_user_template_function_info(graph, module_index, function, markers) ?? return None)
                 }
@@ -1093,12 +1093,12 @@ sema_user_rule_expand_package: fn(graph: ^SemaRegistrationGraph) {
     ^diagnostics: [Diagnostic]{}
     ^package_info: CtValue?{None}
     loop marker in graph.build_facts.package_markers {
-        if marker.negated || marker.declaration_module == None -> skip
+        if marker.negated || marker.declaration_module == None { skip }
         rule: sema_user_rule_body(graph, graph.entry_module_identity, marker) ?? skip
-        if package_info == None -> package_info = sema_user_template_package_info(graph)
+        if package_info == None { package_info = sema_user_template_package_info(graph) }
         info: package_info ?? skip
         expanded: sema_derive_expand_rule_body(rule.body, "target", info, Val(rule.receiver), rule.reports, Val(marker.span), rule.definition_module, ^diagnostics, rule.origin, rule.reserved_pastes) ?? skip
-        if !sema_user_rule_row_admits(rule, marker.name, marker.span, expanded, ^diagnostics) -> skip
+        if !sema_user_rule_row_admits(rule, marker.name, marker.span, expanded, ^diagnostics) { skip }
         sema_user_rule_accept(graph.modules[entry].program.items, marker.name, None, marker.span, expanded.move(), ^generated, ^diagnostics)
     }
     loop index in 0..<diagnostics.len() {
@@ -1114,7 +1114,7 @@ sema_user_template_member_info: fn(type_info: CtValue?, list: String, member: St
     info: type_info ?? return None
     if info == .Struct(_, fields) {
         loop field in fields {
-            if field.name != list -> skip
+            if field.name != list { skip }
             if field.value == .List(values) {
                 loop (position, value) in values {
                     ^found: at != None && (at ?? -1) == position
@@ -1127,7 +1127,7 @@ sema_user_template_member_info: fn(type_info: CtValue?, list: String, member: St
                             }
                         }
                     }
-                    if found -> return Val(value.copy())
+                    if found { return Val(value.copy()) }
                 }
             }
         }
@@ -1141,7 +1141,7 @@ sema_user_template_handle: fn(kind: String, name: String) -> CtValue Never! {
 }
 
 priv sema_user_rule_collect_impl_marker: fn(graph: SemaRegistrationGraph, module_index: Int, type_name_value: String, marker: Marker, type_info: ^CtValue?, generated: ^[Item], diagnostics: ^[Diagnostic]) {
-    if marker.negated -> return
+    if marker.negated { return }
     items: graph.modules[module_index].program.items
     rule: sema_user_rule_body(graph, graph.modules[module_index].module_identity, marker) ?? return
     if type_info == None {
@@ -1152,7 +1152,7 @@ priv sema_user_rule_collect_impl_marker: fn(graph: SemaRegistrationGraph, module
     }
     info: type_info ?? return
     expanded: sema_derive_expand_rule_body(rule.body, "target", info, Val(rule.receiver), rule.reports, Val(marker.span), rule.definition_module, ^diagnostics, rule.origin, rule.reserved_pastes) ?? return
-    if !sema_user_rule_row_admits(rule, marker.name, marker.span, expanded, ^diagnostics) -> return
+    if !sema_user_rule_row_admits(rule, marker.name, marker.span, expanded, ^diagnostics) { return }
     sema_user_rule_accept(items, marker.name, Val(type_name_value), marker.span, expanded.move(), ^generated, ^diagnostics)
 }
 
@@ -1205,7 +1205,7 @@ sema_user_text_block_source: fn(source: String, body: [Stmt], block_spans: [Span
         ^width: -1
         loop span in block_spans {
             if span.start > outer.start && span.end < outer.end && span.start <= first && span.end >= last {
-                candidate: if span.end > span.start -> span.end - span.start else -> 0
+                candidate: if span.end > span.start { span.end - span.start } else { 0 }
                 if candidate >= width {
                     width = candidate
                     chosen = Val(span)
@@ -1216,14 +1216,14 @@ sema_user_text_block_source: fn(source: String, body: [Stmt], block_spans: [Span
         loop span in block_spans {
             if span.start > outer.start && span.end < outer.end {
                 if chosen == .Val(best) {
-                    if span.start < best.start -> chosen = Val(span)
+                    if span.start < best.start { chosen = Val(span) }
                 } else { chosen = Val(span) }
             }
         }
     }
     span: chosen ?? return ""
     bytes: source.bytes()
-    if span.start < 0 || span.end < span.start || span.end > bytes.len() -> return ""
+    if span.start < 0 || span.end < span.start || span.end > bytes.len() { return "" }
     String.from_bytes(bytes[span.start..<span.end]) !! ""
 }
 
@@ -1237,12 +1237,12 @@ sema_user_text_blocks_in: fn(statements: [Stmt], source: String, block_spans: [S
                 sema_user_text_blocks_in(body, source, block_spans, ^blocks)
             }
             .Switch(_, arms, else_body, _) | .ComptimeSwitch(_, arms, else_body, _) -> {
-                loop arm in arms -> sema_user_text_blocks_in(arm.body, source, block_spans, ^blocks)
-                if else_body == .Val(body) -> sema_user_text_blocks_in(body, source, block_spans, ^blocks)
+                loop arm in arms { sema_user_text_blocks_in(arm.body, source, block_spans, ^blocks) }
+                if else_body == .Val(body) { sema_user_text_blocks_in(body, source, block_spans, ^blocks) }
             }
             .ComptimeIf(_, _, then_body, else_body, _, _) -> {
                 sema_user_text_blocks_in(then_body, source, block_spans, ^blocks)
-                if else_body == .Val(body) -> sema_user_text_blocks_in(body, source, block_spans, ^blocks)
+                if else_body == .Val(body) { sema_user_text_blocks_in(body, source, block_spans, ^blocks) }
             }
             .While(_, body, _, _, _) | .For(_, _, _, _, body, _, _, _, _) | .Loop(body, _, _, _) | .CountedLoop(_, _, _, body, _, _, _) | .Unsafe(_, _, body, _) | .Impure(_, _, body, _) | .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Switched(_, body, _) | .Region(_, _, body, _) | .Policy(_, body, _) | .TaskGroup(_, _, _, body, _) | .Layout(_, _, body, _) | .AuthorityScope(_, _, _, body, _) | .ComptimeBlock(body, _, _) | .ContextBlock(_, body, _) | .Live(body, _) | .AssumeDet(_, _, body, _) | .Transact(_, _, body, _, _) -> {
                 sema_user_text_blocks_in(body, source, block_spans, ^blocks)
@@ -1253,7 +1253,7 @@ sema_user_text_blocks_in: fn(statements: [Stmt], source: String, block_spans: [S
 }
 
 sema_user_text_blocks_in_methods: fn(methods: [Func], source: String, block_spans: [Span], blocks: ^[SemaUserTextBlock]) {
-    loop method in methods -> sema_user_text_blocks_in(method.body, source, block_spans, ^blocks)
+    loop method in methods { sema_user_text_blocks_in(method.body, source, block_spans, ^blocks) }
 }
 
 sema_user_text_blocks_in_item: fn(item: Item, source: String, block_spans: [Span], blocks: ^[SemaUserTextBlock]) {
@@ -1312,7 +1312,7 @@ sema_marker_checking_setting: fn(name: String) -> Bool Never! {
 sema_user_rule_tier_check: fn(items: [Item], diagnostics: ^[Diagnostic]) {
     loop declaration in sema_marker_module_declarations(items, "", false) {
         loop param in declaration.params {
-            if !sema_marker_checking_setting(param.name) -> skip
+            if !sema_marker_checking_setting(param.name) { skip }
             key: param.name.slice(1, param.name.len())
             diagnostics.push(sema_error("E0936", param.name_span, "`{key}` changes how the compiler checks code, so `{declaration.name}` can't set it", "a package marker may read its target, add checked items and reject code; only Jet's Prelude markers change checking settings", "remove `{key}: …` from `{declaration.name}`'s `impl Marker` block"))
         }
@@ -1332,16 +1332,16 @@ sema_registration_expand_user_templates: fn(graph: ^SemaRegistrationGraph) {
     loop module_index in 0..<graph.modules.len() {
         ^problems: [Diagnostic]{}
         sema_user_rule_tier_check(graph.modules[module_index].program.items, ^problems)
-        if problems.len() > 0 -> refused = true
+        if problems.len() > 0 { refused = true }
         loop problem in problems {
             sema_registration_push_graph_diagnostic(^graph, module_index, problem)
         }
     }
-    if refused -> graph.complete = !sema_registration_blocking_error(graph.diagnostics)
+    if refused { graph.complete = !sema_registration_blocking_error(graph.diagnostics) }
     ^has_any_rule_body: false
     loop module_row in graph.modules {
         loop declaration in sema_marker_module_declarations(module_row.program.items, "", false) {
-            if declaration.body != None -> has_any_rule_body = true
+            if declaration.body != None { has_any_rule_body = true }
         }
     }
     if !has_any_rule_body {

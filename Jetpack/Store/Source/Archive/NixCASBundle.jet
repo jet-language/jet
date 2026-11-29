@@ -32,7 +32,7 @@ store_publish_nix_cas_bundle: fn(verification: StoreVerification, project: Strin
     path: files.join(directory, digest)
     if files.read_bytes(path) == {
         .Ok(existing) -> {
-            if existing == bytes -> return Ok(digest)
+            if existing == bytes { return Ok(digest) }
             return Err(StoreError.InvalidData("project Nix CAS bundle digest collides"))
         }
         .Err(error) -> {
@@ -100,7 +100,7 @@ store_nix_cas_import_with_expectation: fn(verification: StoreVerification, proje
     store_nix_cas_validate_bundle(archive, expectation)!
     manifest: archive.nix_manifest ?? return Err(StoreError.InvalidData("project Nix CAS bundle has no closure manifest"))
     ^digests: [String]{}
-    loop member in manifest.members -> digests.push(member.key)
+    loop member in manifest.members { digests.push(member.key) }
     report: store_archive_import_verified(verification, roots, archive, true)!
     Ok({report: report, digests: digests})
 }
@@ -148,7 +148,7 @@ store_nix_cas_validate_bundle: fn(archive: HangarArchive, expectation: NixReplay
         objects[object.digest] = object
     }
     ^member_keys: [String]{}
-    loop member in manifest.members -> member_keys.push(member.key)
+    loop member in manifest.members { member_keys.push(member.key) }
     if !store_nix_cas_is_sorted_unique(object_keys) || !store_nix_cas_is_sorted_unique(member_keys) {
         return Err(StoreError.InvalidData("Nix closure manifest members must be sorted and unique"))
     }
@@ -201,7 +201,7 @@ store_nix_cas_validate_bundle: fn(archive: HangarArchive, expectation: NixReplay
     store_nix_cas_visit(manifest.output, edges, ^visiting, ^reachable)!
     ^unreachable: reachable.len() != member_keys.len()
     loop key in member_keys {
-        if reachable.get(key) == None -> unreachable = true
+        if reachable.get(key) == None { unreachable = true }
     }
     if unreachable {
         return Err(StoreError.InvalidData("Nix closure manifest contains unreachable extra members"))
@@ -218,14 +218,14 @@ store_nix_cas_visit: fn(key: String, edges: [String:[String]], visiting: ^[Strin
     }
     visiting[key] = true
     references: edges.get(key) ?? return Err(StoreError.InvalidData("Nix closure manifest has a missing graph node"))
-    loop reference in references -> store_nix_cas_visit(reference, edges, ^visiting, ^reachable)!
+    loop reference in references { store_nix_cas_visit(reference, edges, ^visiting, ^reachable)! }
     _: visiting.remove(key)
     reachable[key] = true
 }
 
 store_nix_cas_is_sorted_unique: fn(values: [String]) -> Bool Never! {
     loop index in 1..<values.len() {
-        if !(values[index - 1] < values[index]) -> return false
+        if !(values[index - 1] < values[index]) { return false }
     }
     true
 }
@@ -233,7 +233,7 @@ store_nix_cas_is_sorted_unique: fn(values: [String]) -> Bool Never! {
 store_nix_cas_is_lower_hex: fn(raw: [U8], start: Int) -> Bool Never! {
     loop index in start..<raw.len() {
         code: Int{raw[index]}
-        if !((code >= 48 && code <= 57) || (code >= 97 && code <= 102)) -> return false
+        if !((code >= 48 && code <= 57) || (code >= 97 && code <= 102)) { return false }
     }
     true
 }
@@ -257,7 +257,7 @@ store_nix_cas_validate_platform: fn(value: String) StoreError! {
     raw: value.bytes()
     ^ascii: true
     loop byte in raw {
-        if (Int{byte}) >= 128 -> ascii = false
+        if (Int{byte}) >= 128 { ascii = false }
     }
     if raw.len() == 0 || raw.len() > 128 || !ascii || store_archive_has_ascii_control(raw) || value.contains("/") || value.contains("\\") {
         return Err(StoreError.InvalidData("Nix closure manifest has an unsafe target platform"))
@@ -273,12 +273,12 @@ store_nix_cas_select_entry_unlocked: fn(verification: StoreVerification, roots: 
     store_migrate_closure_graph_unlocked(verification, roots)!
     entries: store_list_unlocked(roots)!
     loop entry in entries {
-        if entry.id == target -> return Ok(entry)
+        if entry.id == target { return Ok(entry) }
     }
     ^fallback: StoreEntry?{None}
     loop entry in entries {
         if entry.reference == target || entry.envelope.output_hash == target || "{entry.name}@{entry.version}" == target {
-            if store_nix_cas_entry_has_locked_facts(entry) -> return Ok(entry)
+            if store_nix_cas_entry_has_locked_facts(entry) { return Ok(entry) }
             if fallback == {
                 .None -> { fallback = Val(entry) }
                 .Val(_) -> {}
@@ -306,7 +306,7 @@ store_nix_cas_build_unlocked: fn(verification: StoreVerification, roots: HangarR
         return Err(StoreError.InvalidData("Nix CAS export requires a Nix producer record; generic Hangar entries use generic archives"))
     }
     platform: entry.envelope.platform
-    if platform == "" -> return Err(StoreError.InvalidData("Nix CAS export has no target platform"))
+    if platform == "" { return Err(StoreError.InvalidData("Nix CAS export has no target platform")) }
     revision: producer.facts.get("nix.index.revision") ?? return Err(StoreError.InvalidData("Nix CAS export has no locked index revision"))
     cache_key: producer.facts.get("nix.cache.key") ?? return Err(StoreError.InvalidData("Nix CAS export has no cache identity key"))
     if producer.facts.get("nix.index.system") == {
@@ -323,8 +323,8 @@ store_nix_cas_build_unlocked: fn(verification: StoreVerification, roots: HangarR
     ^objects: [HangarArchiveObject]{}
     ^has_output: false
     loop object in full.objects {
-        if object.meta != "" -> skip
-        if object.digest == root_digest -> has_output = true
+        if object.meta != "" { skip }
+        if object.digest == root_digest { has_output = true }
         objects.push(object)
     }
     if !has_output {
@@ -338,14 +338,14 @@ store_nix_cas_build_unlocked: fn(verification: StoreVerification, roots: HangarR
 
 store_nix_cas_build_manifest: fn(objects: [HangarArchiveObject], graph: ClosureGraph, output: String, platform: String, revision: String, cache_key: String) -> NixClosureManifest StoreError! {
     ^object_keys: [String]{}
-    loop object in objects -> object_keys.push(object.digest)
+    loop object in objects { object_keys.push(object.digest) }
     ^members: [NixClosureMember]{}
     loop object in objects {
         bytes: store_nix_cas_canonical_object_bytes(object)!
         raw_references: graph.direct_references(object.digest)
         ^references: [String]{}
         loop reference in raw_references {
-            if reference == object.digest -> skip
+            if reference == object.digest { skip }
             if !object_keys.contains(reference) {
                 return Err(StoreError.InvalidData("Nix closure graph references an object outside the exported member set"))
             }
@@ -369,6 +369,6 @@ store_nix_cas_build_manifest: fn(objects: [HangarArchiveObject], graph: ClosureG
 store_nix_cas_canonical_object_bytes: fn(object: HangarArchiveObject) -> [U8] StoreError! {
     ^bytes: [U8]{}
     store_archive_put_raw_u32(^bytes, object.root_mode)
-    loop node in object.nodes -> node.encode_into(^bytes)!
+    loop node in object.nodes { node.encode_into(^bytes)! }
     Ok(bytes)
 }

@@ -51,8 +51,8 @@ JetSQLSelectItem: enum {
             .Wildcard -> "*"
             .Field(field, alias) -> alias ?? field.copy()
             .Aggregate(function, field, alias) -> {
-                if alias == .Val(name) -> return name.copy()
-                if field == .Val(name) -> return "{aggregate_name(function)}_{name}"
+                if alias == .Val(name) { return name.copy() }
+                if field == .Val(name) { return "{aggregate_name(function)}_{name}" }
                 aggregate_name(function)
             }
         }
@@ -63,7 +63,7 @@ JetSQLSelectItem: enum {
         if self == {
             .Field(field, _) -> Val(field.copy())
             .Aggregate(_, field, _) -> {
-                if field == .Val(name) -> return Val(name.copy())
+                if field == .Val(name) { return Val(name.copy()) }
                 None
             }
             .Wildcard -> None
@@ -95,9 +95,9 @@ sql_tokens: fn(sql: String) -> [String] Err! {
     loop at < raw.len() {
         ch: sql_text.scalar_at(raw, at)
         at += sql_text.utf8_width_at(raw, at)
-        peek: if at < raw.len() -> sql_text.scalar_at(raw, at) else -> -1
+        peek: if at < raw.len() { sql_text.scalar_at(raw, at) } else { -1 }
         if line_comment {
-            if ch == 10 -> line_comment = false
+            if ch == 10 { line_comment = false }
             skip
         }
         if block_comment {
@@ -154,8 +154,8 @@ sql_tokens: fn(sql: String) -> [String] Err! {
             else -> sql_text.append_cp(^token, ch)
         }
     }
-    if quote != 0 -> return Err(sql_error("SQL string literal is missing its closing quote"))
-    if block_comment -> return Err(sql_error("SQL block comment is missing its closing `*/`"))
+    if quote != 0 { return Err(sql_error("SQL string literal is missing its closing quote")) }
+    if block_comment { return Err(sql_error("SQL block comment is missing its closing `*/`")) }
     _: push_token(^tokens, token)
     tokens
 }
@@ -163,9 +163,9 @@ sql_tokens: fn(sql: String) -> [String] Err! {
 // Only matching ASCII quotes; doubled delimiter collapses.
 unquote: fn(value: String) -> String Never! {
     raw: sql_text.utf8_bytes(value)
-    if raw.len() < 2 -> return value.copy()
+    if raw.len() < 2 { return value.copy() }
     first: Int{raw[0]}
-    if (first != 39 && first != 34) || raw[raw.len() - 1] != raw[0] -> return value.copy()
+    if (first != 39 && first != 34) || raw[raw.len() - 1] != raw[0] { return value.copy() }
     ^out: [U8]{}
     ^at: 1
     end: raw.len() - 1
@@ -173,7 +173,7 @@ unquote: fn(value: String) -> String Never! {
         cp: sql_text.scalar_at(raw, at)
         at += sql_text.utf8_width_at(raw, at)
         sql_text.append_cp(^out, cp)
-        if cp == first && at < end && sql_text.scalar_at(raw, at) == first -> at += 1
+        if cp == first && at < end && sql_text.scalar_at(raw, at) == first { at += 1 }
     }
     String.from_bytes(out) !! panic("SQL unquote builder produced invalid UTF-8")
 }
@@ -187,7 +187,7 @@ identifier: fn(value: String?, role: String) -> String Err! {
     inner: unquote(raw)
     name: sql_text.trim(inner)  // #4303: trimmed view flows to String calls.
     chars: sql_text.utf8_bytes(name)
-    if chars.len() == 0 -> return Err(sql_error("SQL {role} must be an identifier"))
+    if chars.len() == 0 { return Err(sql_error("SQL {role} must be an identifier")) }
     first: sql_text.scalar_at(chars, 0)
     if !quoted && !ascii_alpha(first) && first != 95 {
         return Err(sql_error("SQL {role} must be an identifier"))
@@ -223,22 +223,22 @@ JetSQLQuery: struct {
 parse_sql_query: fn(sql: String) -> JetSQLQuery Err! {
     trimmed: sql_text.trim(sql)  // #4303
     ^tokens: sql_tokens(trimmed) !! return Err(err)
-    if tokens.len() > 0 && tokens[tokens.len() - 1] == ";" -> _: tokens.pop()
-    if tokens.len() == 0 -> return Err("SQL query is empty")
-    if !keyword(tokens[0], "select") -> return Err("SQL query needs a SELECT statement")
+    if tokens.len() > 0 && tokens[tokens.len() - 1] == ";" { _: tokens.pop() }
+    if tokens.len() == 0 { return Err("SQL query is empty") }
+    if !keyword(tokens[0], "select") { return Err("SQL query needs a SELECT statement") }
     ^cursor: 1
     ^projection: [JetSQLSelectItem]{}
     loop {
         parsed: parse_select_item(tokens, cursor) !! return Err(err)
         projection.push(parsed.item)
         cursor = parsed.cursor
-        if !token_is(tokens, cursor, ",") -> break
+        if !token_is(tokens, cursor, ",") { break }
         cursor += 1
         // The trailing-comma test is deliberately case-sensitive.
-        if token_is(tokens, cursor, "from") -> return Err("SQL SELECT has a trailing comma")
+        if token_is(tokens, cursor, "from") { return Err("SQL SELECT has a trailing comma") }
     }
     from: token_at(tokens, cursor) ?? return Err("SQL query needs `FROM source` after its projection")
-    if !keyword(from, "from") -> return Err("SQL query needs `FROM source` after its projection")
+    if !keyword(from, "from") { return Err("SQL query needs `FROM source` after its projection") }
     cursor += 1
     source: identifier(token_at(tokens, cursor), "source after FROM") !! return Err(err)
     cursor += 1
@@ -269,7 +269,7 @@ parse_sql_query: fn(sql: String) -> JetSQLQuery Err! {
                 return Err("SQL query has an out-of-order or repeated GROUP BY clause")
             }
             by: token_at(tokens, cursor + 1) ?? return Err("SQL GROUP BY needs `GROUP BY field[, field]`")
-            if !keyword(by, "by") -> return Err("SQL GROUP BY needs `GROUP BY field[, field]`")
+            if !keyword(by, "by") { return Err("SQL GROUP BY needs `GROUP BY field[, field]`") }
             stage = U8{2}
             cursor += 2
             loop {
@@ -278,14 +278,14 @@ parse_sql_query: fn(sql: String) -> JetSQLQuery Err! {
                     return Err("SQL GROUP BY needs a field or ordinal")
                 }
                 if parse_usize(token) == .Val(ordinal) {
-                    if ordinal == (U64{0}) -> return Err("SQL GROUP BY ordinals start at one")
+                    if ordinal == (U64{0}) { return Err("SQL GROUP BY ordinals start at one") }
                     query.group_by.push(.Ordinal(ordinal))
                 } else {
                     field: identifier(Val(token), "GROUP BY field") !! return Err(err)
                     query.group_by.push(.Field(field))
                 }
                 cursor += 1
-                if !token_is(tokens, cursor, ",") -> break
+                if !token_is(tokens, cursor, ",") { break }
                 cursor += 1
             }
             skip
@@ -295,14 +295,14 @@ parse_sql_query: fn(sql: String) -> JetSQLQuery Err! {
                 return Err("SQL query has an out-of-order or repeated ORDER BY clause")
             }
             by: token_at(tokens, cursor + 1) ?? return Err("SQL ORDER BY needs `ORDER BY field [ASC|DESC]`")
-            if !keyword(by, "by") -> return Err("SQL ORDER BY needs `ORDER BY field [ASC|DESC]`")
+            if !keyword(by, "by") { return Err("SQL ORDER BY needs `ORDER BY field [ASC|DESC]`") }
             stage = U8{3}
             token: token_at(tokens, cursor + 2) ?? return Err("SQL ORDER BY needs a field")
-            field: if parse_usize(token) != None -> token.copy() else -> identifier(Val(token), "ORDER BY field") !! return Err(err)
+            field: if parse_usize(token) != None { token.copy() } else { identifier(Val(token), "ORDER BY field") !! return Err(err) }
             ^descending: false
             ^explicit: false
             if token_at(tokens, cursor + 3) == .Val(direction) {
-                if keyword(direction, "asc") -> explicit = true else if keyword(direction, "desc") {
+                if keyword(direction, "asc") { explicit = true } else if keyword(direction, "desc") {
                     descending = true
                     explicit = true
                 } else if !clause_keyword(direction) {
@@ -310,7 +310,7 @@ parse_sql_query: fn(sql: String) -> JetSQLQuery Err! {
                 }
             }
             query.order = Val({field: field, descending: descending})
-            cursor += if explicit -> 4 else -> 3
+            cursor += if explicit { 4 } else { 3 }
             skip
         }
         if keyword(clause, "limit") {
@@ -324,10 +324,10 @@ parse_sql_query: fn(sql: String) -> JetSQLQuery Err! {
             cursor += 2
             skip
         }
-        if clause == ";" -> return Err("SQL statement has more than one terminator")
+        if clause == ";" { return Err("SQL statement has more than one terminator") }
         return Err("unsupported SQL clause `{clause}`; accepted clauses are WHERE, GROUP BY, ORDER BY, and LIMIT")
     }
-    if query_shape_error(query) == .Val(message) -> return Err(message)
+    if query_shape_error(query) == .Val(message) { return Err(message) }
     query
 }
 
@@ -347,11 +347,11 @@ JetSQLValue: enum {
         if bytes.len() >= 2 && (bytes[0] == (U8{39}) || bytes[0] == (U8{34})) && bytes[0] == bytes[bytes.len() - 1] {
             return .Text(unquote(trimmed))
         }
-        if keyword(trimmed, "null") -> return .Null
-        if keyword(trimmed, "true") -> return .Bool(true)
-        if keyword(trimmed, "false") -> return .Bool(false)
-        if parse_i64(trimmed) == .Val(value) -> return .Int(value)
-        if parse_float(trimmed) == .Val(value) -> return .Float(value)
+        if keyword(trimmed, "null") { return .Null }
+        if keyword(trimmed, "true") { return .Bool(true) }
+        if keyword(trimmed, "false") { return .Bool(false) }
+        if parse_i64(trimmed) == .Val(value) { return .Int(value) }
+        if parse_float(trimmed) == .Val(value) { return .Float(value) }
         return .Text(unquote(trimmed))
     }
 }
@@ -367,14 +367,14 @@ compare_sql_cell: fn(left: String, operator: String, right: String) -> Bool Neve
     ^value: JetSQLValue?{None}
     if literal == {
         .Int(_) -> {
-            if parse_i64(left) == .Val(number) -> value = Val(.Int(number))
+            if parse_i64(left) == .Val(number) { value = Val(.Int(number)) }
         }
         .Float(_) -> {
-            if parse_float(left) == .Val(number) -> value = Val(.Float(number))
+            if parse_float(left) == .Val(number) { value = Val(.Float(number)) }
         }
         .Bool(_) -> {
-            if left == "true" -> value = Val(.Bool(true))
-            if left == "false" -> value = Val(.Bool(false))
+            if left == "true" { value = Val(.Bool(true)) }
+            if left == "false" { value = Val(.Bool(false)) }
         }
         .Null | .Text(_) -> {}
     }
@@ -403,13 +403,13 @@ sql_aggregate_value: fn<E>(group: [U64], function: JetSQLAggregate, field: Strin
         name: field ?? skip
         found: cell(index, name)!
         value: found ?? skip
-        if value == .Null -> skip
+        if value == .Null { skip }
         if function == .Count {
             count = count_increment(count)
             skip
         }
         if value_number(value) == .Val(number) {
-            if !sql_math.is_finite(number) -> skip
+            if !sql_math.is_finite(number) { skip }
             count = count_increment(count)
             if value == {
                 .Int(integer) -> {
@@ -423,7 +423,7 @@ sql_aggregate_value: fn<E>(group: [U64], function: JetSQLAggregate, field: Strin
                 .Null | .Bool(_) | .Text(_) -> {}
             }
         } else {
-            if function != .Min && function != .Max -> skip
+            if function != .Min && function != .Max { skip }
             count = count_increment(count)
         }
         if function == .Min || function == .Max {
@@ -432,15 +432,15 @@ sql_aggregate_value: fn<E>(group: [U64], function: JetSQLAggregate, field: Strin
                 ordering: sql_compare_values(value, current)
                 replace = (function == .Min && ordering == Ordering.Less) || (function == .Max && ordering == Ordering.Greater)
             }
-            if replace -> selected = Val(value)
+            if replace { selected = Val(value) }
         }
     }
-    if function == .Count -> return .Int(count)
-    if count == (I64{0}) -> return .Null
+    if function == .Count { return .Int(count) }
+    if count == (I64{0}) { return .Null }
     if function == {
         .Sum -> {
             if all_int {
-                if sum_i64(integer_sum) == .Val(value) -> return .Int(value)
+                if sum_i64(integer_sum) == .Val(value) { return .Int(value) }
             }
             return .Float(float_sum)
         }
@@ -461,7 +461,7 @@ sql_output_value: fn(row: JetSQLResultRow, field: String) -> JetSQLValue? Never!
         return Val(row.fields[Int{ordinal - U64{1}}].value.copy())
     }
     loop entry in row.fields {
-        if entry.field == field -> return Val(entry.value.copy())
+        if entry.field == field { return Val(entry.value.copy()) }
     }
     None
 }
@@ -480,12 +480,12 @@ execute_sql_rows: fn<E>(fields: [String], row_count: U64, query: JetSQLQuery, ce
                 keep = sql_compare(left, filter.operator, JetSQLValue.literal(filter.value))
             }
         }
-        if keep -> selected.push(index)
+        if keep { selected.push(index) }
         index += U64{1}
     }
     ^grouped: [[U64]]{}
     if has_aggregate(query) || query.group_by.len() != 0 {
-        if query.group_by.len() == 0 -> grouped.push(selected) else {
+        if query.group_by.len() == 0 { grouped.push(selected) } else {
             ^positions: [String:Int]{}
             ^unsorted: [[U64]]{}
             ^keys: [String]{}
@@ -496,7 +496,7 @@ execute_sql_rows: fn<E>(fields: [String], row_count: U64, query: JetSQLQuery, ce
                 loop group in query.group_by { pieces.push(sql_group_key(one, query, group, cell)!) }
                 key: pieces.join("|")
                 ^position: 0
-                if positions.get(key) == .Val(found) -> position = found else {
+                if positions.get(key) == .Val(found) { position = found } else {
                     position = unsorted.len()
                     positions[key.copy()] = position
                     keys.push(key)
@@ -512,7 +512,7 @@ execute_sql_rows: fn<E>(fields: [String], row_count: U64, query: JetSQLQuery, ce
             }
         }
     } else {
-        loop selected_index in selected -> grouped.push([U64]{selected_index})
+        loop selected_index in selected { grouped.push([U64]{selected_index}) }
     }
     ^projected: [internal.SQLOrderedRow]{}
     loop at in 0..<grouped.len() {
@@ -538,7 +538,7 @@ execute_sql_rows: fn<E>(fields: [String], row_count: U64, query: JetSQLQuery, ce
     if query.order == .Val(clause) {
         projected.sort_by(fn(left: internal.SQLOrderedRow, right: internal.SQLOrderedRow) {
             ^order: sql_compare_values(left.order ?? JetSQLValue.Null, right.order ?? JetSQLValue.Null)
-            if clause.descending -> order = reverse_order(order)
+            if clause.descending { order = reverse_order(order) }
             if order == Ordering.Equal {
                 return source_indices_compare(left.row.source_indices, right.row.source_indices)
             }
@@ -552,7 +552,7 @@ execute_sql_rows: fn<E>(fields: [String], row_count: U64, query: JetSQLQuery, ce
     }
     ^rows: [JetSQLResultRow]{}
     // copy: each result row stays in its `projected` element (an element has no hole to leave); one row per result.
-    loop at in 0..<projected.len() -> rows.push(projected[at].row.copy())
+    loop at in 0..<projected.len() { rows.push(projected[at].row.copy()) }
     rows
 }
 
@@ -572,7 +572,7 @@ priv internal: module {
 
     has_aggregate: fn(query: JetSQLQuery) -> Bool Never! {
         loop item in query.projection {
-            if item == .Aggregate(_, _, _) -> return true
+            if item == .Aggregate(_, _, _) { return true }
         }
         false
     }
@@ -612,7 +612,7 @@ priv internal: module {
             if item == {
                 .Field(field, _) -> { visit(field) }
                 .Aggregate(_, field, _) -> {
-                    if field == .Val(name) -> visit(name)
+                    if field == .Val(name) { visit(name) }
                 }
                 .Wildcard -> {}
             }
@@ -621,13 +621,13 @@ priv internal: module {
             field: group_field(query, key) !! skip
             visit(field)
         }
-        if query.filter == .Val(filter) -> visit(filter.field)
+        if query.filter == .Val(filter) { visit(filter.field) }
         if query.order == .Val(order) {
             ^output: false
             loop item in query.projection {
-                if item.output_name() == order.field -> output = true
+                if item.output_name() == order.field { output = true }
             }
-            if !output && parse_usize(order.field) == None -> visit(order.field)
+            if !output && parse_usize(order.field) == None { visit(order.field) }
         }
     }
 
@@ -636,29 +636,29 @@ priv internal: module {
     validate_sql_query_schema: fn(query: JetSQLQuery, has_field: fn(String) -> Bool, label: String) Err! {
         ^missing: String?{None}
         sql_query_fields(query, fn(field: String) {
-            if missing == None && !has_field(field)! -> missing = Val(field.copy())
+            if missing == None && !has_field(field)! { missing = Val(field.copy()) }
         })
-        if missing == .Val(field) -> return Err("{label} references unknown field `{field}`")
+        if missing == .Val(field) { return Err("{label} references unknown field `{field}`") }
         Ok()
     }
 
     sql_compare_values: fn(left: JetSQLValue, right: JetSQLValue) -> Ordering Never! {
         if left == .Null {
-            if right == .Null -> return Ordering.Equal
+            if right == .Null { return Ordering.Equal }
             return Ordering.Less
         }
-        if right == .Null -> return Ordering.Greater
+        if right == .Null { return Ordering.Greater }
         if value_number(left) == .Val(a) {
-            if value_number(right) == .Val(b) -> return float_compare(a, b)
+            if value_number(right) == .Val(b) { return float_compare(a, b) }
         }
         if left == .Bool(a) {
-            if right == .Bool(b) -> return a <=> b
+            if right == .Bool(b) { return a <=> b }
         }
         value_text(left) <=> value_text(right)
     }
 
     sql_compare: fn(left: JetSQLValue, operator: String, right: JetSQLValue) -> Bool Never! {
-        if left == .Null || right == .Null -> return false
+        if left == .Null || right == .Null { return false }
         order: sql_compare_values(left, right)
         if operator == {
             "=" -> order == Ordering.Equal
@@ -688,11 +688,11 @@ priv internal: module {
     keyword: fn(token: String, expected: String) -> Bool Never! {
         raw: sql_text.utf8_bytes(token)
         wanted: sql_text.utf8_bytes(expected)
-        if raw.len() != wanted.len() -> return false
+        if raw.len() != wanted.len() { return false }
         loop i in 0..<raw.len() {
             ^byte: raw[i]
-            if byte >= (U8{65}) && byte <= (U8{90}) -> byte += U8{32}
-            if byte != wanted[i] -> return false
+            if byte >= (U8{65}) && byte <= (U8{90}) { byte += U8{32} }
+            if byte != wanted[i] { return false }
         }
         true
     }
@@ -702,12 +702,12 @@ priv internal: module {
     }
 
     token_at: fn(tokens: [String], at: Int) -> String? {
-        if at < 0 || at >= tokens.len() -> return None
+        if at < 0 || at >= tokens.len() { return None }
         Val(tokens[at])
     }
 
     token_is: fn(tokens: [String], at: Int, expected: String) -> Bool Never! {
-        if token_at(tokens, at) == .Val(token) -> return token == expected
+        if token_at(tokens, at) == .Val(token) { return token == expected }
         false
     }
 
@@ -777,19 +777,19 @@ priv internal: module {
     // Kept as its independently tested prefix; full query validation below
     // always invokes it before checking GROUP BY.
     projection_shape_error: fn(projection: [JetSQLSelectItem], grouped: Bool) -> String? {
-        if projection.len() == 0 -> return Val("SQL SELECT needs at least one projection")
+        if projection.len() == 0 { return Val("SQL SELECT needs at least one projection") }
         ^wildcard: false
         loop item in projection {
-            if item == .Wildcard -> wildcard = true
+            if item == .Wildcard { wildcard = true }
         }
         if wildcard && projection.len() != 1 {
             return Val("SQL wildcard projection cannot be combined with another projection")
         }
-        if wildcard && grouped -> return Val("SQL GROUP BY needs explicit projected columns")
+        if wildcard && grouped { return Val("SQL GROUP BY needs explicit projected columns") }
         ^names: Set.from([String]{})
         loop item in projection {
             name: item.output_name()
-            if names.has(name) -> return Val("SQL SELECT repeats output column `{name}`")
+            if names.has(name) { return Val("SQL SELECT repeats output column `{name}`") }
             names.add(name)
         }
         None
@@ -800,25 +800,25 @@ priv internal: module {
     // zeroes remain valid, and overflow fails without changing error precedence.
     decimal_magnitude: fn(text: String, signed: Bool, positive_max: U64, negative_max: U64) -> {negative: Bool, magnitude: U64}? Never! {
         bytes: sql_text.utf8_bytes(text)
-        if bytes.len() == 0 -> return None
+        if bytes.len() == 0 { return None }
         ^at: 0
         ^negative: false
-        if bytes[0] == (U8{43}) -> at = 1
+        if bytes[0] == (U8{43}) { at = 1 }
         if bytes[0] == (U8{45}) {
-            if !signed -> return None
+            if !signed { return None }
             at = 1
             negative = true
         }
-        if at == bytes.len() -> return None
-        bound: if negative -> negative_max else -> positive_max
+        if at == bytes.len() { return None }
+        bound: if negative { negative_max } else { positive_max }
         quotient: bound /% U64{10}
         remainder: bound %% U64{10}
         ^value: U64{0}
         loop at < bytes.len() {
             byte: bytes[at]
-            if byte < (U8{48}) || byte > (U8{57}) -> return None
+            if byte < (U8{48}) || byte > (U8{57}) { return None }
             digit: U64{byte - U8{48}}
-            if value > quotient || (value == quotient && digit > remainder) -> return None
+            if value > quotient || (value == quotient && digit > remainder) { return None }
             value = value * U64{10} + digit
             at += 1
         }
@@ -843,7 +843,7 @@ priv internal: module {
 
     parse_float: fn(text: String) -> Float? Never! {
         trimmed: sql_text.trim(text)  // #4303: compare view without copying.
-        if trimmed != text -> return None
+        if trimmed != text { return None }
         value: Float.parse(text) !! return None
         Val(value)
     }
@@ -869,7 +869,7 @@ priv internal: module {
     // encoded composite key or a quadratic prefix scan.
     query_shape_error: fn(query: JetSQLQuery) -> String? Never! {
         prefix: projection_shape_error(query.projection, query.group_by.len() != 0)
-        if prefix != None -> return prefix
+        if prefix != None { return prefix }
         ^fields: Set.from([String]{})
         ^ordinals: Set.from([U64]{})
         ^grouped_fields: Set.from([String]{})
@@ -877,11 +877,11 @@ priv internal: module {
             field: group_field(query, key) !! return Val(err.message)
             if key == {
                 .Field(name) -> {
-                    if fields.has(name) -> return Val("SQL GROUP BY repeats a grouping key")
+                    if fields.has(name) { return Val("SQL GROUP BY repeats a grouping key") }
                     fields.add(name.copy())
                 }
                 .Ordinal(ordinal) -> {
-                    if ordinals.has(ordinal) -> return Val("SQL GROUP BY repeats a grouping key")
+                    if ordinals.has(ordinal) { return Val("SQL GROUP BY repeats a grouping key") }
                     ordinals.add(ordinal)
                 }
             }
@@ -903,22 +903,22 @@ priv internal: module {
 
     // NaN compares Equal here, NOT Float's total sort policy.
     float_compare: fn(left: Float, right: Float) -> Ordering Never! {
-        if left < right -> return Ordering.Less
-        if left > right -> return Ordering.Greater
+        if left < right { return Ordering.Less }
+        if left > right { return Ordering.Greater }
         Ordering.Equal
     }
 
     sql_number: fn(value: Float) -> String Never! {
-        if value == (Float{0.0}) -> return "0"
-        if sql_math.is_finite(value) -> return "{value}"
-        if sql_math.is_nan(value) -> return "NaN"
-        if value > (Float{0.0}) -> "inf" else -> "-inf"
+        if value == (Float{0.0}) { return "0" }
+        if sql_math.is_finite(value) { return "{value}" }
+        if sql_math.is_nan(value) { return "NaN" }
+        if value > (Float{0.0}) { "inf" } else { "-inf" }
     }
 
     sql_escape: fn(value: String) -> String Never! {
         ^out: [U8]{}
         loop byte in sql_text.utf8_bytes(value) {
-            if byte == (U8{92}) || byte == (U8{124}) || byte == (U8{61}) -> out.push(U8{92})
+            if byte == (U8{92}) || byte == (U8{124}) || byte == (U8{61}) { out.push(U8{92}) }
             out.push(byte)
         }
         String.from_bytes(out) !! panic("SQL escaping preserves UTF-8")
@@ -940,7 +940,7 @@ priv internal: module {
     // Only I64 additions occur; sign extension plus low-word carry changes high
     // by at most one. Every primitive operation is bounded or explicitly wrapping.
     sum_add: fn(sum: sql_fixed.JetFixedWide, value: I64) -> sql_fixed.JetFixedWide Never! {
-        word: if value >= (I64{0}) -> checked(U64{value}) ?? panic("SQL sum word") else -> wrapping(U64{0} - ((checked(U64{-(value + I64{1})}) ?? panic("SQL sum magnitude")) + U64{1}))
+        word: if value >= (I64{0}) { checked(U64{value}) ?? panic("SQL sum word") } else { wrapping(U64{0} - ((checked(U64{-(value + I64{1})}) ?? panic("SQL sum magnitude")) + U64{1})) }
         low: wrapping(sum.low + word)
         carry: low < sum.low
         ^high: sum.high
@@ -960,14 +960,14 @@ priv internal: module {
     }
 
     sum_i64: fn(sum: sql_fixed.JetFixedWide) -> I64? Never! {
-        if sum.high == (I64{0}) -> return Val(checked(I64{sum.low}) ?? return None)
-        if sum.high != (I64{-1}) || sum.low < (U64{9223372036854775808}) -> return None
+        if sum.high == (I64{0}) { return Val(checked(I64{sum.low}) ?? return None) }
+        if sum.high != (I64{-1}) || sum.low < (U64{9223372036854775808}) { return None }
         magnitude: checked(I64{sum.low - U64{9223372036854775808}}) ?? panic("SQL signed sum word")
         Val((I64{-9223372036854775807} - I64{1}) + magnitude)
     }
 
     count_increment: fn(count: I64) -> I64 Never! {
-        if count == (I64{9223372036854775807}) -> count else -> count + I64{1}
+        if count == (I64{9223372036854775807}) { count } else { count + I64{1} }
     }
 
     count_cast: fn(length: U64) -> I64 Never! {
@@ -1015,17 +1015,17 @@ priv internal: module {
     }
 
     source_indices_compare: fn(left: [U64], right: [U64]) -> Ordering Never! {
-        length: if left.len() < right.len() -> left.len() else -> right.len()
+        length: if left.len() < right.len() { left.len() } else { right.len() }
         loop index in 0..<length {
             order: left[index] <=> right[index]
-            if order != Ordering.Equal -> return order
+            if order != Ordering.Equal { return order }
         }
         left.len() <=> right.len()
     }
 
     reverse_order: fn(order: Ordering) -> Ordering Never! {
-        if order == Ordering.Less -> return Ordering.Greater
-        if order == Ordering.Greater -> return Ordering.Less
+        if order == Ordering.Less { return Ordering.Greater }
+        if order == Ordering.Greater { return Ordering.Less }
         Ordering.Equal
     }
 }

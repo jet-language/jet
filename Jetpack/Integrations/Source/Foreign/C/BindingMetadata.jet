@@ -82,9 +82,9 @@ CBindingMetadata: struct {
 
     add_closure: fn(^self, closure: FFILinkClosure) Never! {
         ^direct: self.link_closure.direct
-        loop library in closure.direct -> direct.push(library.copy())
+        loop library in closure.direct { direct.push(library.copy()) }
         ^transitive: self.link_closure.transitive
-        loop library in closure.transitive -> transitive.push(library.copy())
+        loop library in closure.transitive { transitive.push(library.copy()) }
         self.link_closure = FFILinkClosure.new(direct, transitive)
     }
 }
@@ -121,16 +121,16 @@ pkg_cffi_parse_boundary_list: fn(provenance: ForeignProvenance, name: String) ->
 pkg_cffi_split_nonblank: fn(value: String, separator: String) -> [String] Never! {
     ^items: [String]{}
     loop item in value.split(separator) {
-        if item.trim() != "" -> items.push(item)
+        if item.trim() != "" { items.push(item) }
     }
     items
 }
 
 // A provenance artifact path: absolute as written, else beside the record.
 pkg_cffi_resolve_provenance_artifact: fn(provenance_path: String, encoded: String) -> String Never! {
-    if files.is_absolute(encoded) -> return encoded.copy()
+    if files.is_absolute(encoded) { return encoded.copy() }
     parent: files.dirname(provenance_path)
-    files.join(if parent == "" -> "." else -> parent, encoded)
+    files.join(if parent == "" { "." } else { parent }, encoded)
 }
 
 pkg_cffi_provenance_value: fn(provenance: ForeignProvenance, name: String) -> String ForeignBridgeError! {
@@ -173,17 +173,17 @@ pkg_cffi_read_boundary_facts: fn(cache: String, expected_language: String, expec
     ^names: provenance.fields.keys().to_list()
     names.sort()
     loop name in names {
-        if !name.starts_with("artifact.") -> skip
+        if !name.starts_with("artifact.") { skip }
         relative: name.removeprefix("artifact.")
         values: provenance.fields[name]
-        if values.len() == 0 -> return Err(pkg_bridge_error("artifact `{relative}` has no digest"))
+        if values.len() == 0 { return Err(pkg_bridge_error("artifact `{relative}` has no digest")) }
         digest: values[values.len() - 1]
         pkg_cffi_verify_artifact(pkg_cffi_resolve_provenance_artifact(path, relative), digest)!
         artifact_digests.push(digest.copy())
     }
     rows: provenance.fields.get("boundary-obligation") ?? return Err(pkg_bridge_error("foreign boundary provenance has no obligation rows"))
     ^obligations: [FFIBoundaryObligation]{}
-    loop row in rows -> obligations.push(pkg_cffi_parse_obligation(row)!)
+    loop row in rows { obligations.push(pkg_cffi_parse_obligation(row)!) }
     digest: pkg_cffi_provenance_value(provenance, "boundary-digest")!
     language: pkg_cffi_provenance_value(provenance, "boundary-language")!
     descriptor: pkg_binder_descriptor(language) ?? return Err(pkg_bridge_error("unknown foreign boundary language `{language}`"))
@@ -216,8 +216,8 @@ pkg_cffi_read_boundary_facts: fn(cache: String, expected_language: String, expec
     if transitive_dependencies == .Val(values) {
         coverage = coverage.with_transitive_dependencies(values)
     }
-    if reachable_callbacks == .Val(values) -> coverage = coverage.with_reachable_callbacks(values)
-    if compiler_flags == .Val(values) -> coverage = coverage.with_compiler_flags(values)
+    if reachable_callbacks == .Val(values) { coverage = coverage.with_reachable_callbacks(values) }
+    if compiler_flags == .Val(values) { coverage = coverage.with_compiler_flags(values) }
     if coverage.digest() != artifact_coverage_digest {
         return Err(pkg_bridge_error("foreign boundary coverage digest does not match its fields"))
     }
@@ -254,7 +254,7 @@ pkg_cffi_metadata_unescape: fn(value: String) -> String ForeignBridgeError! {
             index += 1
             skip
         }
-        if index + 2 >= bytes.len() -> return Err(pkg_bridge_error("truncated percent escape"))
+        if index + 2 >= bytes.len() { return Err(pkg_bridge_error("truncated percent escape")) }
         high: pkg_cffi_hex_value(Int{bytes[index + 1]}) ?? return Err(pkg_bridge_error("invalid percent escape"))
         low: pkg_cffi_hex_value(Int{bytes[index + 2]}) ?? return Err(pkg_bridge_error("invalid percent escape"))
         out.push(U8{((high << 4)) | low})
@@ -277,7 +277,7 @@ pkg_cffi_parse_handle_row: fn(value: String, path: String) -> FFIHandleFact Fore
 // The typed metadata beside `cache`, or `None` for an older cache without it.
 pkg_cffi_read_binding_metadata: fn(cache: String, expected_lib: String) -[FS]> CBindingMetadata? ForeignBridgeError! {
     path: pkg_cffi_binding_metadata_path(cache)
-    if !files.is_file(path) -> return Ok(None)
+    if !files.is_file(path) { return Ok(None) }
     text: files.read(path) !! return Err(pkg_bridge_error("could not read {path}: {err}"))
     ^schema: String?{None}
     ^library: String?{None}
@@ -287,7 +287,7 @@ pkg_cffi_read_binding_metadata: fn(cache: String, expected_lib: String) -[FS]> C
     loop line in pkg_bridge_text_lines(text) {
         field: line.split_once("=") ?? return Err(pkg_bridge_error("malformed binding metadata line in {path}"))
         value: field.after
-        if value == "" -> return Err(pkg_bridge_error("empty binding metadata value in {path}"))
+        if value == "" { return Err(pkg_bridge_error("empty binding metadata value in {path}")) }
         if field.before == {
             "schema" -> {
                 if schema != None {
@@ -321,7 +321,7 @@ pkg_cffi_read_binding_metadata: fn(cache: String, expected_lib: String) -[FS]> C
 // Write the typed C binding metadata produced by the C binder.
 pkg_cffi_write_c_binding_metadata: fn(cache: String, handles: [HandleFact], closure: LinkClosure) -[FS, Env]> String ForeignBridgeError! {
     ^facts: [FFIHandleFact]{}
-    loop handle in handles -> facts.push(pkg_cffi_canonical_handle_fact(handle))
+    loop handle in handles { facts.push(pkg_cffi_canonical_handle_fact(handle)) }
     path: pkg_cffi_binding_metadata_path(cache)
     text: pkg_cffi_render_binding_metadata(closure.primary, facts, pkg_cffi_canonical_link_closure(closure))
     temporary: pkg_cffi_sidecar(cache, "metadata.tmp.{sys.pid()}")
@@ -336,7 +336,7 @@ pkg_cffi_write_c_binding_metadata: fn(cache: String, handles: [HandleFact], clos
 // The binding metadata beside `cache`, or the program link of an older cache.
 pkg_cffi_metadata_or_default: fn(cache: String, lib: String) -[FS]> CBindingMetadata ForeignBridgeError! {
     found: pkg_cffi_read_binding_metadata(cache, lib)!
-    if found == .Val(metadata) -> return Ok(metadata)
+    if found == .Val(metadata) { return Ok(metadata) }
     Ok(CBindingMetadata{handle_facts: [FFIHandleFact]{}, link_closure: FFILinkClosure.new([String]{lib}, [String]{})})
 }
 
@@ -375,7 +375,7 @@ pkg_cffi_local_c_archive_inputs: fn(project_root: String, lib: String, entry: St
     if target == SYSTEM_LIB_TARGET || target.starts_with(CFFI_NIXPKGS_TARGET_PREFIX) {
         return [ArchiveInput]{}
     }
-    directory: if files.is_absolute(target) -> target else -> files.join(project_root, target)
+    directory: if files.is_absolute(target) { target } else { files.join(project_root, target) }
     pkg_bridge_local_archive_inputs([String]{directory}, [String]{lib})
 }
 
@@ -385,7 +385,7 @@ pkg_cffi_canonical_or_self: fn(path: String) -[FS, Env]> String Never! {
 
 pkg_cffi_handle_keys: fn(facts: [FFIHandleFact]) -> String Never! {
     ^keys: [String]{}
-    loop fact in facts -> keys.push(fact.stable_key())
+    loop fact in facts { keys.push(fact.stable_key()) }
     keys.join("\n")
 }
 
@@ -446,7 +446,7 @@ pkg_cffi_write_c_binding_provenance_with_boundary: fn(project_root: String, lib:
     ar: pkg_bridge_tool_identity("ar")
     ^boundary: supplied_boundary ?? ForeignBoundaryContract.new(descriptor, lib, ForeignBoundaryIdentity.new("header:{header_path}:{header_sha}", "cache-recorded-or-none", "c-bind:{C_BINDER_SCHEMA}", "cache:{identity}", "cc={cc};ar={ar}", pkg_bridge_foreign_host_target()))
     if supplied_boundary == None {
-        boundary.ownership = if metadata.handle_facts.len() == 0 -> "signature-declared; no opaque handles" else -> "owned opaque handles recorded in binding metadata"
+        boundary.ownership = if metadata.handle_facts.len() == 0 { "signature-declared; no opaque handles" } else { "owned opaque handles recorded in binding metadata" }
         boundary.assumptions.push("cache was published without an in-memory overlay identity; foreign source remains authoritative")
     }
     cache_sha: pkg_bridge_sha_file(cache_path)!
@@ -463,7 +463,7 @@ pkg_cffi_write_c_binding_provenance_with_boundary: fn(project_root: String, lib:
         {name: "cc", value: cc},
         {name: "ar", value: ar},
     }
-    loop field in boundary.provenance_fields() -> fields.push(field)
+    loop field in boundary.provenance_fields() { fields.push(field) }
     // One `handle-fact` row per handle, the same repeated-row form the bridge
     // provenance publisher uses: a stable key is itself a `key=value;...`
     // record, and a header with several handles must not fold them into one
@@ -471,10 +471,10 @@ pkg_cffi_write_c_binding_provenance_with_boundary: fn(project_root: String, lib:
     ^handle_keys: [String]{}
     loop fact in metadata.handle_facts {
         key: fact.stable_key()
-        if !handle_keys.contains(key) -> handle_keys.push(key)
+        if !handle_keys.contains(key) { handle_keys.push(key) }
     }
     handle_keys.sort()
-    loop key in handle_keys -> fields.push({name: "handle-fact", value: key})
+    loop key in handle_keys { fields.push({name: "handle-fact", value: key}) }
     fields.push({name: "link-closure", value: metadata.link_closure.stable_key()})
     if pkg_cffi_declared_c_dep_for_entry(lib, project_root, entry) == .Val(target) {
         fields.push({name: "dependency", value: target})

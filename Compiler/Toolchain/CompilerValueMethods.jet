@@ -53,12 +53,12 @@ compiler_value_records: fn(source: String) -> [CompilerValueRecord] CompilerValu
     ^records: [CompilerValueRecord]{}
     loop raw in table.groups[0].split("\n") {
         line: "{raw.trim()}"
-        if line == "" -> skip
+        if line == "" { skip }
         row: RECORD_ROW.match(line) ?? return Err(methods_fail("unparsed record field row: {line}"))
         owner: "{row.groups[0]}"
         field: "{row.groups[1]}"
-        if !owner.starts_with("Compiler") -> skip
-        if CORE_ONLY_TRUE.match(line) != None -> skip
+        if !owner.starts_with("Compiler") { skip }
+        if CORE_ONLY_TRUE.match(line) != None { skip }
         ^found: -1
         loop (index, entry) in records {
             if entry.owner == owner {
@@ -66,8 +66,8 @@ compiler_value_records: fn(source: String) -> [CompilerValueRecord] CompilerValu
                 break
             }
         }
-        if found < 0 -> records.push(CompilerValueRecord{owner: owner, fields: [String]{field}}) else {
-            if !records[found].fields.contains(field) -> records[found].fields.push(field)
+        if found < 0 { records.push(CompilerValueRecord{owner: owner, fields: [String]{field}}) } else {
+            if !records[found].fields.contains(field) { records[found].fields.push(field) }
         }
     }
     if records.len() == 0 {
@@ -75,27 +75,28 @@ compiler_value_records: fn(source: String) -> [CompilerValueRecord] CompilerValu
     }
     ^has_checked: false
     loop entry in records {
-        if entry.owner == "CompilerChecked" -> has_checked = true
+        if entry.owner == "CompilerChecked" { has_checked = true }
     }
-    if !has_checked -> return Err(methods_fail("CORE_RECORD_FIELD_ROWS is missing CompilerChecked"))
+    if !has_checked { return Err(methods_fail("CORE_RECORD_FIELD_ROWS is missing CompilerChecked")) }
     Ok(records)
 }
 
-// One `if owner == "..."` arm in `jet_eval_compiler_value_method_record`,
-// formatted as `jet fmt` keeps it (inline `->` up to 100 columns, else a block).
+// One `if owner == "..."` guard in `jet_eval_compiler_value_method_record`,
+// formatted as `jet fmt` keeps it (on one line up to 100 columns, else a
+// block).
 render_record_arm: fn(record: CompilerValueRecord) -> String Never! {
     ^parts: [String]{}
-    loop field in record.fields -> parts.push("method == \"{field}\"")
+    loop field in record.fields { parts.push("method == \"{field}\"") }
     checks: parts.join(" || ")
-    inline: "    if owner == \"{record.owner}\" -> return {checks}"
-    if inline.len() <= 100 -> return "{inline}\n"
+    inline: "    if owner == \"{record.owner}\" {{ return {checks} }}"
+    if inline.len() <= 100 { return "{inline}\n" }
     "    if owner == \"{record.owner}\" {{\n        return {checks}\n    }}\n"
 }
 
 // JetEval/Source/CompilerValueMethods.jet, whole.
 render_compiler_value_methods: fn(records: [CompilerValueRecord]) -> String Never! {
     ^arms: ""
-    loop record in records -> arms = "{arms}{render_record_arm(record)}"
+    loop record in records { arms = "{arms}{render_record_arm(record)}" }
     prefix: ```use jet_foundation.[
     TComptimeField,
     TComptimeValue,
@@ -108,7 +109,7 @@ render_compiler_value_methods: fn(records: [CompilerValueRecord]) -> String Neve
 // `events.functions` (JetSema Calls/Build.jet).
 jet_eval_compiler_value_method_owner: fn(member: String) -> [String]? {
     parts: member.partition(".")
-    if parts.head == "" || parts.tail == "" -> return None
+    if parts.head == "" || parts.tail == "" { return None }
     Val([String]{parts.head, parts.tail})
 }
 
@@ -118,13 +119,13 @@ jet_eval_compiler_value_method_record: fn(owner: String, method: String) -> Bool
 }
 
 jet_eval_compiler_value_method_supported: fn(owner: String, method: String, arg_count: Int) -> Bool Never! {
-    if arg_count != 0 && owner != "EffectInfo" -> return false
+    if arg_count != 0 && owner != "EffectInfo" { return false }
     if owner == "ProgramInfo" {
         return method == "types" || method == "functions" || method == "traits" || method == "constants" || method == "packages" || method == "foreign" || method == "definitions" || method == "references" || method == "call_edges" || method == "structural_nodes" || method == "revision" || method == "complete"
     }
-    if jet_eval_compiler_value_method_record(owner, method) -> return true
-    if owner == "FunctionInfo" -> return method == "reaches_panic"
-    if owner == "EffectInfo" -> return method == "has" && arg_count == 1
+    if jet_eval_compiler_value_method_record(owner, method) { return true }
+    if owner == "FunctionInfo" { return method == "reaches_panic" }
+    if owner == "EffectInfo" { return method == "has" && arg_count == 1 }
     false
 }
 
@@ -142,7 +143,7 @@ jet_eval_compiler_value_fault: fn(message: String) -> JetEvalCompilerValueAnswer
 
 jet_eval_compiler_value_field: fn(fields: [TComptimeField], name: String) -> TComptimeValue? Never! {
     loop field in fields {
-        if field.name == name -> return Val(field.value)
+        if field.name == name { return Val(field.value) }
     }
     None
 }
@@ -150,7 +151,7 @@ jet_eval_compiler_value_field: fn(fields: [TComptimeField], name: String) -> TCo
 // The fields of `value` when it is the checked record `owner`.
 jet_eval_compiler_value_fields: fn(value: TComptimeValue, owner: String) -> [TComptimeField]? Never! {
     if value == .Struct(type_name, fields) {
-        if type_name == owner -> return Val(fields)
+        if type_name == owner { return Val(fields) }
     }
     None
 }
@@ -163,7 +164,7 @@ jet_eval_compiler_value_answer: fn(owner: String, method: String, args: [TCompti
     }
     fields: jet_eval_compiler_value_fields(args[0], owner) ?? return jet_eval_compiler_value_fault("compiler value route receiver is not {owner}")
     if owner == "EffectInfo" && method == "has" {
-        wanted: if args.len() == 2 && args[1] == .String(text) -> text else -> {
+        wanted: if args.len() == 2 && args[1] == .String(text) { text } else {
             return jet_eval_compiler_value_fault("EffectInfo.has requires a String argument")
         }
         list: jet_eval_compiler_value_field(fields, "values") ?? return jet_eval_compiler_value_fault("EffectInfo.values projection is missing from its checked value")
@@ -182,16 +183,16 @@ jet_eval_compiler_value_answer: fn(owner: String, method: String, args: [TCompti
         return jet_eval_compiler_value_fault("EffectInfo.has projection field values is not a list")
     }
     projected: jet_eval_compiler_value_field(fields, method) ?? return jet_eval_compiler_value_fault("{owner}.{method} projection is missing from its checked value")
-    if owner != "ProgramInfo" -> return JetEvalCompilerValueAnswer.Value{value: projected}
+    if owner != "ProgramInfo" { return JetEvalCompilerValueAnswer.Value{value: projected} }
     if method == "revision" {
-        if projected == .String(_) -> return JetEvalCompilerValueAnswer.Value{value: projected}
+        if projected == .String(_) { return JetEvalCompilerValueAnswer.Value{value: projected} }
         return jet_eval_compiler_value_fault("ProgramInfo.revision projection is not a String")
     }
     if method == "complete" {
-        if projected == .Bool(_) -> return JetEvalCompilerValueAnswer.Value{value: projected}
+        if projected == .Bool(_) { return JetEvalCompilerValueAnswer.Value{value: projected} }
         return jet_eval_compiler_value_fault("ProgramInfo.complete projection is not a Bool")
     }
-    if projected == .List(_) -> return JetEvalCompilerValueAnswer.Value{value: projected}
+    if projected == .List(_) { return JetEvalCompilerValueAnswer.Value{value: projected} }
     jet_eval_compiler_value_fault("{owner}.{method} projection is not a list")
 }
 ```
@@ -202,16 +203,16 @@ compiler_value_methods_main: fn(args: [String]) -[FS]> String CompilerValueMetho
     usage: "usage: jet Toolchain/CompilerValueMethods.jet [--check|--write]"
     ^mode: "--check"
     loop (index, arg) in args {
-        if index == 0 && (arg == "--check" || arg == "--write") -> mode = arg else {
+        if index == 0 && (arg == "--check" || arg == "--write") { mode = arg } else {
             return Err(methods_fail(usage))
         }
     }
     source: files.read(RECORDS_PATH) !! return Err(methods_fail("cannot read {RECORDS_PATH}: {err}"))
     records: compiler_value_records(source) !! return Err(err)
     generated: render_compiler_value_methods(records)
-    current: if files.exists(TARGET_PATH) -> files.read(TARGET_PATH) !! return Err(methods_fail("cannot read {TARGET_PATH}: {err}")) else -> ""
+    current: if files.exists(TARGET_PATH) { files.read(TARGET_PATH) !! return Err(methods_fail("cannot read {TARGET_PATH}: {err}")) } else { "" }
     if mode == "--write" {
-        if current == generated -> return Ok("compiler value methods: {TARGET_PATH} is current")
+        if current == generated { return Ok("compiler value methods: {TARGET_PATH} is current") }
         files.write(TARGET_PATH, generated) !! return Err(methods_fail("cannot write {TARGET_PATH}: {err}"))
         return Ok("compiler value methods written")
     }
@@ -235,14 +236,14 @@ compiler_value_records_error: fn(source: String) -> String Never! {
     base: "CORE_RECORD_FIELD_ROWS: [CoreRecordFieldRow]{{\n    CoreRecordFieldRow{{owner: \"CSVRow\", field: \"line\", ty: Type.Int}},\n    CoreRecordFieldRow{{owner: \"CompilerChecked\", field: \"source\", ty: Type.String}},\n    CoreRecordFieldRow{{owner: \"CompilerChecked\", field: \"internal_id\", ty: Type.Int, core_only: true}},\n    CoreRecordFieldRow{{owner: \"CompilerChecked\", field: \"source\", ty: Type.String}},\n    CoreRecordFieldRow{{owner: \"CompilerDependency\", field: \"name\", ty: Type.String}},\n}}\n"
     before: render_compiler_value_methods(compiler_value_records(base) !! panic("base table did not parse: {err.message}"))
     assert(before.starts_with(GENERATED_HEADER))
-    assert(before.contains("if owner == \"CompilerChecked\" -> return method == \"source\"\n"))
+    assert(before.contains("if owner == \"CompilerChecked\" {{ return method == \"source\" }}\n"))
     assert(!before.contains("diagnostics_count"))
     assert(!before.contains("internal_id"))
     assert(!before.contains("CSVRow"))
     extended: base.replace("\n}}\n", "\n    CoreRecordFieldRow{{owner: \"CompilerChecked\", field: \"diagnostics_count\", ty: Type.Int}},\n}}\n")
     after: render_compiler_value_methods(compiler_value_records(extended) !! panic("extended table did not parse: {err.message}"))
-    assert(after.contains("if owner == \"CompilerChecked\" -> return method == \"source\" || method == \"diagnostics_count\"\n"))
-    assert(after.contains("if owner == \"CompilerDependency\" -> return method == \"name\"\n"))
+    assert(after.contains("if owner == \"CompilerChecked\" {{ return method == \"source\" || method == \"diagnostics_count\" }}\n"))
+    assert(after.contains("if owner == \"CompilerDependency\" {{ return method == \"name\" }}\n"))
     assert(compiler_value_records_error("CORE_RECORD_FIELD_ROWS: [CoreRecordFieldRow]{{\n}}\n").contains("no Compiler* records"))
     assert(compiler_value_records_error("CORE_RECORD_FIELD_ROWS: [CoreRecordFieldRow]{{\n    CoreRecordFieldRow{{owner: \"CompilerDependency\", field: \"name\", ty: Type.String}},\n}}\n").contains("missing CompilerChecked"))
     assert(compiler_value_records_error("CORE_RECORD_FIELD_ROWS: [CoreRecordFieldRow]{{\n    bad row,\n}}\n").contains("unparsed record field row"))

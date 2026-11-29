@@ -68,9 +68,9 @@ TransitionPlan: struct {
     summary: fn(self) -> TransitionSummary Never! {
         ^changes: [ChangeSummary]{}
         loop change in self.changes {
-            old: if self.reverse -> change.after else -> change.before
-            new: if self.reverse -> change.before else -> change.after
-            if old == new -> skip
+            old: if self.reverse { change.after } else { change.before }
+            new: if self.reverse { change.before } else { change.after }
+            if old == new { skip }
             action: if {
                 old == None -> ChangeAction.Create
                 new == None -> ChangeAction.Remove
@@ -83,7 +83,7 @@ TransitionPlan: struct {
 
     // The summary for a `--check` preview, or the applied result.
     finish: fn(self, check_only: Bool) -[FS, Env, Time]> TransitionResult EnvironmentError! {
-        if check_only -> return Ok(TransitionResult{summary: self.summary()})
+        if check_only { return Ok(TransitionResult{summary: self.summary()}) }
         self.apply()!
     }
 
@@ -103,9 +103,9 @@ TransitionPlan: struct {
             // A journal is durable before the first file mutation, so a
             // crash can leave a mix of before and after states; fold may
             // finish that rollback while no file holds unrecorded bytes.
-            expected: if forward -> current == change.before else -> current == change.after || current == change.before
+            expected: if forward { current == change.before } else { current == change.after || current == change.before }
             if !expected {
-                verb: if self.reverse -> "fold" else -> "split"
+                verb: if self.reverse { "fold" } else { "split" }
                 return Err(env_transition_error("stale transition: {change.relative} changed after the plan was created; rerun jet {verb} --check"))
             }
         }
@@ -135,7 +135,7 @@ TransitionPlan: struct {
     apply_changes: fn(self) -[FS, Env]> EnvironmentError! {
         loop change in self.changes {
             path: env_transition_safe_path(self.root, change.relative)!
-            desired: if self.reverse -> change.before else -> change.after
+            desired: if self.reverse { change.before } else { change.after }
             env_transition_apply_state(self.root, path, desired)!
         }
         if self.reverse && files.exists(self.journal_path) {
@@ -152,10 +152,10 @@ TransitionPlan: struct {
             index: count - 1 - offset
             change: self.changes[index]
             snapshot: snapshots[index]
-            written: if self.reverse -> change.before else -> change.after
+            written: if self.reverse { change.before } else { change.after }
             if env_transition_read_state(snapshot.path) == {
                 .Ok(current) -> {
-                    if current == snapshot.state -> skip
+                    if current == snapshot.state { skip }
                     if current == written {
                         if env_transition_apply_state(self.root, snapshot.path, snapshot.state) == {
                             .Err(rollback) -> {
@@ -172,7 +172,7 @@ TransitionPlan: struct {
                 }
             }
         }
-        if failures.len() == 0 -> return error.copy()
+        if failures.len() == 0 { return error.copy() }
         env_transition_error("{error.message()}; rollback was incomplete: {failures.join("; ")}")
     }
 }
@@ -288,11 +288,11 @@ env_transition_fold_plan: fn(root: String, path: String) -[FS, Env]> TransitionP
     loop entry in entries {
         journal_path: files.join(journal_dir, entry.name)
         info: files.stat(journal_path) !! return Err(env_transition_error("couldn't read transition journal: {err}"))
-        if info.is_symlink || !info.is_file -> skip
+        if info.is_symlink || !info.is_file { skip }
         journal: env_transition_read_journal(journal_path)!
         ^records_relative: false
         loop change in journal.changes {
-            if change.relative == relative -> records_relative = true
+            if change.relative == relative { records_relative = true }
         }
         if records_relative {
             matches.push(TransitionJournalMatch{path: journal_path, journal: journal})

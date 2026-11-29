@@ -8,7 +8,7 @@ use {
 }
 
 lsp_symbol_information_json: fn(def: SemDef, location: LSPLocation, kind: Int) -> String Never! {
-    container: if lsp_definition_parent(def.kind) == .Val(parent) -> ",\"containerName\":{foundation_json_quote(parent)}" else -> ""
+    container: if lsp_definition_parent(def.kind) == .Val(parent) { ",\"containerName\":{foundation_json_quote(parent)}" } else { "" }
     "{{\"name\":{foundation_json_quote(def.name)},\"kind\":{kind},\"location\":{lsp_location_json(location)}{container}}}"
 }
 
@@ -49,7 +49,7 @@ LSP_WORKSPACE_SYMBOL_LIMIT: 500
 
 // Lowercase ASCII letters in `byte` without allocating.
 lsp_ascii_lower_byte: fn(byte: U8) -> U8 Never! {
-    if byte >= 65 && byte <= 90 -> return U8{Int{byte} + 32}
+    if byte >= 65 && byte <= 90 { return U8{Int{byte} + 32} }
     byte
 }
 
@@ -61,24 +61,24 @@ lsp_ident_byte: fn(byte: U8) -> Bool Never! {
 
 // The ASCII-lowercased bytes of `query`, computed once per request.
 lsp_query_wanted: fn(query: String) -> [U8] Never! {
-    loop byte in query.bytes() -> lsp_ascii_lower_byte(byte)
+    [loop byte in query.bytes() { lsp_ascii_lower_byte(byte) }]
 }
 
 lsp_query_ident_only: fn(wanted: [U8]) -> Bool Never! {
     loop byte in wanted {
-        if !lsp_ident_byte(byte) -> return false
+        if !lsp_ident_byte(byte) { return false }
     }
     true
 }
 
 // A query matches a name holding its characters in order, ignoring ASCII case.
 lsp_fuzzy_match_wanted: fn(wanted: [U8], name: String) -> Bool Never! {
-    if wanted.len() == 0 -> return true
+    if wanted.len() == 0 { return true }
     ^at: 0
     loop byte in name.bytes() {
         if lsp_ascii_lower_byte(byte) == wanted[at] {
             at += 1
-            if at == wanted.len() -> return true
+            if at == wanted.len() { return true }
         }
     }
     false
@@ -94,17 +94,17 @@ lsp_fuzzy_match: fn(query: String, name: String) -> Bool Never! {
 // `query` contains non-identifier bytes) matching `wanted` cannot produce any
 // matching symbol.
 lsp_source_may_match_query: fn(source: String, wanted: [U8], ident_only: Bool) -> Bool Never! {
-    if wanted.len() == 0 -> return true
+    if wanted.len() == 0 { return true }
     ^at: 0
     loop byte in source.bytes() {
-        in_token: if ident_only -> lsp_ident_byte(byte) else -> byte > 32
+        in_token: if ident_only { lsp_ident_byte(byte) } else { byte > 32 }
         if !in_token {
             at = 0
             skip
         }
         if lsp_ascii_lower_byte(byte) == wanted[at] {
             at += 1
-            if at == wanted.len() -> return true
+            if at == wanted.len() { return true }
         }
     }
     false
@@ -122,14 +122,14 @@ lsp_workspace_symbol_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> S
     ^rows: [String]{}
     if server.workspace_named {
         loop root in server.workspace_roots {
-            if !lsp_root_symbol_rows(server, root, wanted, ident_only, ^seen, ^rows) -> break
+            if !lsp_root_symbol_rows(server, root, wanted, ident_only, ^seen, ^rows) { break }
         }
         return lsp_response(id, "[{rows.join(",")}]")
     }
     ^uris: server.published.keys().to_list()
     uris.sort()
     loop uri in uris {
-        if !lsp_symbol_rows_wanted(server.published[uri], -1, wanted, ^seen, ^rows) -> break
+        if !lsp_symbol_rows_wanted(server.published[uri], -1, wanted, ^seen, ^rows) { break }
     }
     lsp_response(id, "[{rows.join(",")}]")
 }
@@ -138,23 +138,23 @@ lsp_workspace_symbol_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> S
 // below it that is not open. False once the answer is full.
 lsp_root_symbol_rows: fn(server: LSPServer, root: String, wanted: [U8], ident_only: Bool, seen: ^[String:Bool], rows: ^[String]) -> Bool {
     loop (uri, doc) in server.diagnostic_state.docs {
-        if !lsp_path_below(doc.path, root) -> skip
+        if !lsp_path_below(doc.path, root) { skip }
         checked: server.published.get(uri) ?? server.check(doc)
         slot: lsp_checked_module_at(checked, doc.path) ?? skip
-        if !lsp_symbol_rows_wanted(checked, slot, wanted, ^seen, ^rows) -> return false
+        if !lsp_symbol_rows_wanted(checked, slot, wanted, ^seen, ^rows) { return false }
     }
     saved: server.checker.sources(root)
     loop source in saved.move() {
-        if lsp_path_open(server, source.path) -> skip
-        if !lsp_source_may_match_query(source.source, wanted, ident_only) -> skip
-        if !lsp_symbol_rows_wanted(lsp_saved_outline(source), -1, wanted, ^seen, ^rows) -> return false
+        if lsp_path_open(server, source.path) { skip }
+        if !lsp_source_may_match_query(source.source, wanted, ident_only) { skip }
+        if !lsp_symbol_rows_wanted(lsp_saved_outline(source), -1, wanted, ^seen, ^rows) { return false }
     }
     true
 }
 
 lsp_path_open: fn(server: LSPServer, path: String) -> Bool Never! {
     loop (_, doc) in server.diagnostic_state.docs {
-        if doc.path == path -> return true
+        if doc.path == path { return true }
     }
     false
 }
@@ -187,17 +187,17 @@ lsp_change_workspace_folders: fn(server: ^LSPServer, params: Dyn?) Never! {
     ^reversed: [String]{}
     loop server.workspace_roots.len() > 0 {
         root: server.workspace_roots.pop() ?? break
-        if !removed.contains(root) -> reversed.push(root)
+        if !removed.contains(root) { reversed.push(root) }
     }
-    loop reversed.len() > 0 -> server.workspace_roots.push(reversed.pop() ?? break)
+    loop reversed.len() > 0 { server.workspace_roots.push(reversed.pop() ?? break) }
     loop root in lsp_folder_paths(lsp_member_rows(event, "added")) {
-        if !server.workspace_roots.contains(root) -> server.workspace_roots.push(root)
+        if !server.workspace_roots.contains(root) { server.workspace_roots.push(root) }
     }
     server.workspace_named = true
 }
 
 lsp_member_rows: fn(value: Dyn, key: String) -> [Dyn] Never! {
-    if (lsp_member(value, key) ?? return [Dyn]{}) == .Array(rows) -> return rows
+    if (lsp_member(value, key) ?? return [Dyn]{}) == .Array(rows) { return rows }
     [Dyn]{}
 }
 
@@ -206,7 +206,7 @@ lsp_folder_paths: fn(rows: [Dyn]) -> [String] Never! {
     ^paths: [String]{}
     loop row in rows {
         path: lsp_folder_path(lsp_text_member(row, "uri") ?? skip)
-        if !paths.contains(path) -> paths.push(path)
+        if !paths.contains(path) { paths.push(path) }
     }
     paths
 }
@@ -223,8 +223,8 @@ lsp_folder_path: fn(uri: String) -> String Never! {
 
 // Whether `path` is `root` or below it.
 lsp_path_below: fn(path: String, root: String) -> Bool Never! {
-    if !path.starts_with(root) -> return false
-    if path.count_bytes() == root.count_bytes() || root.ends_with("/") -> return true
+    if !path.starts_with(root) { return false }
+    if path.count_bytes() == root.count_bytes() || root.ends_with("/") { return true }
     path.bytes()[root.count_bytes()] == (U8{47})
 }
 
@@ -255,8 +255,8 @@ lsp_saved_outline: fn(source: ^^JetDriverSourceDocument) -> LSPChecked Never! {
 lsp_file_stem: fn(path: String) -> String Never! {
     bytes: path.bytes()
     ^start: bytes.len()
-    loop start > 0 && bytes[start - 1] != (U8{47}) -> start -= 1
-    end: if path.ends_with(".jet") && bytes.len() - 4 >= start -> bytes.len() - 4 else -> bytes.len()
+    loop start > 0 && bytes[start - 1] != (U8{47}) { start -= 1 }
+    end: if path.ends_with(".jet") && bytes.len() - 4 >= start { bytes.len() - 4 } else { bytes.len() }
     foundation_byte_text(bytes, start, end)
 }
 
@@ -268,15 +268,15 @@ lsp_symbol_rows_wanted: fn(checked: LSPChecked, slot: Int, wanted: [U8], seen: ^
     loop definition in index.definitions {
         def: definition.def
         kind: lsp_symbol_kind(def.kind) ?? skip
-        if !lsp_fuzzy_match_wanted(wanted, def.name) -> skip
-        if slot >= 0 && checked.modules[slot].path != def.module_path -> skip
+        if !lsp_fuzzy_match_wanted(wanted, def.name) { skip }
+        if slot >= 0 && checked.modules[slot].path != def.module_path { skip }
         location: lsp_location(checked, def.module_path, def.def_span) ?? skip
         key: "{location.uri}:{def.def_span.start}"
-        if seen.has_key(key) -> skip
-        if !lsp_source_spells(location.source, def.def_span, def.name) -> skip
+        if seen.has_key(key) { skip }
+        if !lsp_source_spells(location.source, def.def_span, def.name) { skip }
         seen[key] = true
         rows.push(lsp_symbol_information_json(def, location, kind))
-        if rows.len() >= LSP_WORKSPACE_SYMBOL_LIMIT -> return false
+        if rows.len() >= LSP_WORKSPACE_SYMBOL_LIMIT { return false }
     }
     true
 }
@@ -287,7 +287,7 @@ lsp_symbol_rows: fn(checked: LSPChecked, slot: Int, query: String, seen: ^[Strin
 
 lsp_folding_range_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String Never! {
     doc: lsp_open_document(server, params) ?? return lsp_response(id, "null")
-    rows: loop fold in lsp_compute_folding_ranges(doc.text, server.lex(doc)) -> lsp_folding_range_json(fold)
+    rows: [loop fold in lsp_compute_folding_ranges(doc.text, server.lex(doc)) { lsp_folding_range_json(fold) }]
     lsp_response(id, "[{rows.join(",")}]")
 }
 
@@ -295,7 +295,7 @@ lsp_folding_range_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> Stri
 // under the cursor, then each syntax node that holds it, then the document.
 lsp_selection_spans: fn(view: LSPView, offset: Int) -> [Span] Never! {
     ^spans: [Span]{}
-    if lsp_ident_token_at(view.lexed, offset) == .Val(token) -> spans.push(token.span)
+    if lsp_ident_token_at(view.lexed, offset) == .Val(token) { spans.push(token.span) }
     if view.checked.index == .Val(index) {
         if view.module_path == .Val(module_path) {
             loop node in index.nodes {
@@ -311,9 +311,9 @@ lsp_selection_spans: fn(view: LSPView, offset: Int) -> [Span] Never! {
     loop span in spans {
         if unique.len() > 0 {
             last: unique[unique.len() - 1]
-            if last.start == span.start && last.end == span.end -> skip
+            if last.start == span.start && last.end == span.end { skip }
             // A parent must hold its child.
-            if span.start > last.start || span.end < last.end -> skip
+            if span.start > last.start || span.end < last.end { skip }
         }
         unique.push(span)
     }
@@ -325,7 +325,7 @@ lsp_selection_range_json: fn(src: String, spans: [Span]) -> String Never! {
     ^index: spans.len()
     loop index > 0 {
         index -= 1
-        parent: if json == "" -> "" else -> ",\"parent\":{json}"
+        parent: if json == "" { "" } else { ",\"parent\":{json}" }
         json = "{{\"range\":{lsp_range_json(lsp_byte_span_to_range(src, spans[index]))}{parent}}}"
     }
     json

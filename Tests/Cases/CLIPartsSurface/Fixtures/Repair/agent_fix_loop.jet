@@ -76,11 +76,11 @@ s1_repair_parse_report: fn(value: encoding.Dyn) -> S1RepairReport {
 
 s1_repair_parse_reports: fn(status: encoding.Dyn) -> [S1RepairReport] {
     assert_eq(s1_repair_string(status, "schema"), "jet.status/v1")
-    loop value in s1_repair_array(s1_repair_field(status, "reports")) -> s1_repair_parse_report(value)
+    [loop value in s1_repair_array(s1_repair_field(status, "reports")) { s1_repair_parse_report(value) }]
 }
 
 s1_repair_check: fn(dir: String, jet: String, state: [S1RepairFile]) -> [S1RepairReport] {
-    loop file in state -> files.write(file.path, file.source) !! panic("fixture write")
+    loop file in state { files.write(file.path, file.source) !! panic("fixture write") }
     ^reports: [S1RepairReport]{}
     // state is in BTreeMap path order (helper.jet then run.jet).
     loop file in state {
@@ -98,7 +98,7 @@ s1_repair_check: fn(dir: String, jet: String, state: [S1RepairFile]) -> [S1Repai
             else -> {
                 assert_eq(s1_repair_string(status, "action"), "diagnostics")
                 assert(output.code == 1, "check failed")
-                loop row in rows -> reports.push(row)
+                loop row in rows { reports.push(row) }
             }
         }
     }
@@ -106,7 +106,7 @@ s1_repair_check: fn(dir: String, jet: String, state: [S1RepairFile]) -> [S1Repai
 }
 
 s1_repair_same: fn(left: [S1RepairFile], right: [S1RepairFile]) -> Bool Never! {
-    if left.len() != right.len() -> return false
+    if left.len() != right.len() { return false }
     loop index in 0..<left.len() {
         if left[index].path != right[index].path || left[index].source != right[index].source {
             return false
@@ -118,7 +118,7 @@ s1_repair_same: fn(left: [S1RepairFile], right: [S1RepairFile]) -> Bool Never! {
 s1_repair_codes: fn(reports: [S1RepairReport]) -> [String] Never! {
     ^codes: [String]{}
     loop report in reports {
-        if !codes.contains(report.code) -> codes.push(report.code)
+        if !codes.contains(report.code) { codes.push(report.code) }
     }
     codes.sort()
     codes
@@ -132,7 +132,7 @@ S1RepairError: enum {
 s1_repair_apply: fn(state: [S1RepairFile], reports: [S1RepairReport]) -> [S1RepairFile] S1RepairError! {
     // surface.rs1404-1453: group edits by file, reject untracked files, descending spans.
     ^paths: [String]{}
-    loop file in state -> paths.push(file.path)
+    loop file in state { paths.push(file.path) }
     loop report in reports {
         if report.edits.len() == 0 {
             return Err(S1RepairError.Failed("report {report.code} has no fix_edits"))
@@ -148,12 +148,12 @@ s1_repair_apply: fn(state: [S1RepairFile], reports: [S1RepairReport]) -> [S1Repa
         ^edits: [S1RepairEdit]{}
         loop report in reports {
             loop edit in report.edits {
-                if edit.file == file.path -> edits.push(edit.copy())
+                if edit.file == file.path { edits.push(edit.copy()) }
             }
         }
         edits.sort_by(fn(left: S1RepairEdit, right: S1RepairEdit) {
             order: right.start <=> left.start
-            if order != Ordering.Equal -> return order
+            if order != Ordering.Equal { return order }
             right.end <=> left.end
         })
         loop index in 1..<edits.len() {
@@ -174,8 +174,8 @@ s1_repair_apply: fn(state: [S1RepairFile], reports: [S1RepairReport]) -> [S1Repa
                 return Err(S1RepairError.Failed("invalid span {edit.start}..{edit.end} for fix_edit {edit.code} in {file.path}"))
             }
             ^replacement: fixed.slice(0, edit.start)
-            loop byte in edit.new_text.bytes() -> replacement.push(byte)
-            loop byte in fixed.slice(edit.end, fixed.len()) -> replacement.push(byte)
+            loop byte in edit.new_text.bytes() { replacement.push(byte) }
+            loop byte in fixed.slice(edit.end, fixed.len()) { replacement.push(byte) }
             fixed = replacement
         }
         next_state.push(S1RepairFile{path: file.path, source: String.from_bytes(fixed) !! panic("fixed source UTF8")})
@@ -190,7 +190,7 @@ s1_repair_loop: fn(initial: [S1RepairFile], max_rounds: Int, dir: String, jet: S
     ^has_previous: false
     loop round in 0..max_rounds {
         reports: s1_repair_check(dir, jet, state) !! panic("repair check")
-        if reports.len() == 0 -> return Ok(S1RepairDone{state: state, rounds: round})
+        if reports.len() == 0 { return Ok(S1RepairDone{state: state, rounds: round}) }
         codes: s1_repair_codes(reports)
         loop old in seen {
             if s1_repair_same(old, state) {
@@ -200,7 +200,7 @@ s1_repair_loop: fn(initial: [S1RepairFile], max_rounds: Int, dir: String, jet: S
         if has_previous {
             ^introduced: [String]{}
             loop code in codes {
-                if !previous_codes.contains(code) -> introduced.push(code)
+                if !previous_codes.contains(code) { introduced.push(code) }
             }
             if introduced.len() != 0 {
                 return Err(S1RepairError.Failed("fix_edit regression introduced report code(s): {introduced.join(", ")}"))

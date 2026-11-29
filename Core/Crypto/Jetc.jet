@@ -43,31 +43,31 @@ Recipient: struct {
 }
 
 append: fn(out: ^[U8], bytes: [U8]) Never! {
-    loop byte in bytes -> out.push(byte)
+    loop byte in bytes { out.push(byte) }
 }
 
 bytes: fn(raw: [U8], start: Int, end: Int) -> [U8] Never! {
     ^out: [U8]{}
-    loop i in start..<end -> out.push(raw[i])
+    loop i in start..<end { out.push(raw[i]) }
     out
 }
 
 little: fn(value: Int, width: Int) -> [U8] Never! {
     ^out: [U8]{}
-    loop i in 0..<width -> out.push(U8{(value >> (i * 8)) & 255})
+    loop i in 0..<width { out.push(U8{(value >> (i * 8)) & 255}) }
     out
 }
 
 integer: fn(raw: [U8], start: Int, width: Int) -> Int Never! {
     ^value: 0
-    loop i in 0..<width -> value |= (Int{raw[start + i]} << (i * 8))
+    loop i in 0..<width { value |= (Int{raw[start + i]} << (i * 8)) }
     value
 }
 
 order: fn(left: [U8], right: [U8]) -> Int Never! {
     loop i in 0..<left.len() {
-        if left[i] < right[i] -> return -1
-        if left[i] > right[i] -> return 1
+        if left[i] < right[i] { return -1 }
+        if left[i] > right[i] { return 1 }
     }
     0
 }
@@ -217,29 +217,29 @@ open_wrap: fn(key: crypto.Secret, nonce: crypto.Secret, cipher: [U8], aad: [U8])
 }
 
 body_length: fn(plain: Int) -> Int? Never! {
-    if plain < 0 || plain > MAX_PLAIN -> return None
+    if plain < 0 || plain > MAX_PLAIN { return None }
     Val(plain + 21 * (plain /% CHUNK + 1))
 }
 
 plain_length: fn(body: Int) -> Int? Never! {
-    if body < 21 -> return None
+    if body < 21 { return None }
     tail: body %% (CHUNK + 21)
-    if tail < 21 -> return None
+    if tail < 21 { return None }
     plain: (body /% (CHUNK + 21)) * CHUNK + tail - 21
-    if plain > MAX_PLAIN -> return None
+    if plain > MAX_PLAIN { return None }
     Val(plain)
 }
 
 record_shape: fn(length: Int, flags: U8) -> Bool Never! {
-    if flags == (U8{0}) -> return length == CHUNK
+    if flags == (U8{0}) { return length == CHUNK }
     flags == (U8{1}) && length >= 0 && length < CHUNK
 }
 
 canonical: fn(recipients: [crypto.X25519PublicKey]) -> [Recipient] crypto.FileCryptoError! {
-    if recipients.len() < 1 || recipients.len() > 256 -> return Err(.SealFailed)
+    if recipients.len() < 1 || recipients.len() > 256 { return Err(.SealFailed) }
     ^sorted: [Recipient]{}
     loop public in recipients {
-        if public.bytes.len() != 32 -> return Err(.SealFailed)
+        if public.bytes.len() != 32 { return Err(.SealFailed) }
         sorted.push(Recipient{id: id(public.bytes), public: public})
     }
     loop i in 1..<sorted.len() {
@@ -256,7 +256,7 @@ canonical: fn(recipients: [crypto.X25519PublicKey]) -> [Recipient] crypto.FileCr
         sorted[j] = current
     }
     loop i in 1..<sorted.len() {
-        if sorted[i - 1].public.bytes == sorted[i].public.bytes -> return Err(.SealFailed)
+        if sorted[i - 1].public.bytes == sorted[i].public.bytes { return Err(.SealFailed) }
     }
     Ok(sorted)
 }
@@ -376,10 +376,10 @@ Record: struct {
 }
 
 seal_chunk: fn(state: ^Writer, plain: [U8]) -> Record crypto.FileCryptoError! {
-    if state.final || state.index > MAX_RECORDS -> return Err(.SourceIO)
-    expected: if state.remaining >= CHUNK -> CHUNK else -> state.remaining
-    if plain.len() != expected -> return Err(.SourceIO)
-    flags: if expected == CHUNK -> U8{0} else -> U8{1}
+    if state.final || state.index > MAX_RECORDS { return Err(.SourceIO) }
+    expected: if state.remaining >= CHUNK { CHUNK } else { state.remaining }
+    if plain.len() != expected { return Err(.SourceIO) }
+    flags: if expected == CHUNK { U8{0} } else { U8{1} }
     encrypted: seal_key(
         state.key,
         nonce(state.nonce_prefix, state.index),
@@ -409,7 +409,7 @@ header_length: fn(fixed: [U8], total: Int) -> Int crypto.FileCryptoError! {
 
 reader: fn(identity: crypto.X25519SecretKey, fixed: [U8], header: [U8], total: Int) -> ChunkReader crypto.FileCryptoError! {
     length: header_length(fixed, total)!
-    if header.len() != length -> return Err(.OpenFailed)
+    if header.len() != length { return Err(.OpenFailed) }
     count: integer(header, 68, 2)
     if count < 1 || count > 256 || integer(header, 64, 4) != CHUNK || integer(header, 70, 4) != 0 || length != BASE + count * STANZA + TAG {
         return Err(.OpenFailed)
@@ -456,9 +456,9 @@ reader: fn(identity: crypto.X25519SecretKey, fixed: [U8], header: [U8], total: I
             wrap_aad(fixed, bytes(header, 0, BASE), bytes(header, start, start + 16), public),
         )!,
     )
-    if !matched || secret_length(key) != 32 -> return Err(.OpenFailed)
+    if !matched || secret_length(key) != 32 { return Err(.OpenFailed) }
     opened: open_key(key, nonce(prefix, 0), bytes(header, length - TAG, length), header_aad(fixed, bytes(header, 0, length - TAG)))!
-    if opened.len() != 0 -> return Err(.OpenFailed)
+    if opened.len() != 0 { return Err(.OpenFailed) }
     ^all: fixed.copy()
     append(^all, header)
     Ok(
@@ -475,13 +475,13 @@ reader: fn(identity: crypto.X25519SecretKey, fixed: [U8], header: [U8], total: I
 
 // The record's plaintext; the caller owns wiping it.
 open_chunk: fn(state: ^ChunkReader, framing: [U8], encrypted: [U8]) -> [U8] crypto.FileCryptoError! {
-    if state.final || state.index > MAX_RECORDS || framing.len() != 5 -> return Err(.OpenFailed)
+    if state.final || state.index > MAX_RECORDS || framing.len() != 5 { return Err(.OpenFailed) }
     length: integer(framing, 0, 4)
     flags: framing[4]
     if !record_shape(length, flags) || encrypted.len() != length + TAG || length + 21 > state.remaining {
         return Err(.OpenFailed)
     }
-    if flags == (U8{1}) && length + 21 != state.remaining -> return Err(.OpenFailed)
+    if flags == (U8{1}) && length + 21 != state.remaining { return Err(.OpenFailed) }
     clear: open_key(
         state.key,
         nonce(state.nonce_prefix, state.index),
@@ -495,7 +495,7 @@ open_chunk: fn(state: ^ChunkReader, framing: [U8], encrypted: [U8]) -> [U8] cryp
 }
 
 finish: fn(state: ChunkReader, trailing: [U8]) crypto.FileCryptoError! {
-    if !state.final || state.remaining != 0 || trailing.len() != 0 -> return Err(.OpenFailed)
+    if !state.final || state.remaining != 0 || trailing.len() != 0 { return Err(.OpenFailed) }
     Ok()
 }
 
@@ -537,10 +537,10 @@ finish: fn(state: ChunkReader, trailing: [U8]) crypto.FileCryptoError! {
         ^key: [U8]{}
         ^ephemeral: [U8]{}
         ^prefix: [U8]{}
-        loop i in 0..<16 -> file_id.push(U8{i})
-        loop i in 16..<48 -> key.push(U8{i})
-        loop i in 48..<80 -> ephemeral.push(U8{i})
-        loop i in 80..<96 -> prefix.push(U8{i})
+        loop i in 0..<16 { file_id.push(U8{i}) }
+        loop i in 16..<48 { key.push(U8{i}) }
+        loop i in 48..<80 { ephemeral.push(U8{i}) }
+        loop i in 80..<96 { prefix.push(U8{i}) }
         file_key: crypto.Secret{bytes: key}
         ephemeral_secret: crypto.Secret{bytes: ephemeral}
         ^state: writer(
@@ -560,9 +560,9 @@ finish: fn(state: ChunkReader, trailing: [U8]) crypto.FileCryptoError! {
         ^container: state.prefix.copy()
         ^offset: 0
         loop !state.final {
-            count: if state.remaining >= CHUNK -> CHUNK else -> state.remaining
+            count: if state.remaining >= CHUNK { CHUNK } else { state.remaining }
             ^plain: [U8]{}
-            loop i in 0..<count -> plain.push(U8{(offset + i) %% 251})
+            loop i in 0..<count { plain.push(U8{(offset + i) %% 251}) }
             record: seal_chunk(state, plain) !! panic("seal record")
             append(container, record.framing)
             append(container, record.cipher)

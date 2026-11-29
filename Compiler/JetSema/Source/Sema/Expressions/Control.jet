@@ -85,9 +85,9 @@ sema_expression_panic_location: fn(environment: SemaScopeEnvironment, program: S
             ^high: segment.line_starts.len()
             loop low < high {
                 middle: (low + high) /% 2
-                if segment.line_starts[middle] <= local -> low = middle + 1 else -> high = middle
+                if segment.line_starts[middle] <= local { low = middle + 1 } else { high = middle }
             }
-            line_index: if low > 0 -> low - 1 else -> 0
+            line_index: if low > 0 { low - 1 } else { 0 }
             line = line_index + 1
             column = local - segment.line_starts[line_index] + 1
         }
@@ -119,7 +119,7 @@ sema_site_location_expr: fn(type_name_value: String, environment: SemaScopeEnvir
 sema_site_module: fn(environment: SemaScopeEnvironment, function: String) -> String Never! {
     ^path: sema_site_file_module(environment.package_identity, environment.module_name, environment.declared_module)
     inline: sema_inline_member_module(function)
-    if inline != "" -> path = "{path}.{inline}"
+    if inline != "" { path = "{path}.{inline}" }
     path
 }
 
@@ -129,16 +129,16 @@ sema_site_module: fn(environment: SemaScopeEnvironment, function: String) -> Str
 sema_site_file_module: fn(package_identity: String, module_name: String, declared_module: String) -> String Never! {
     ^parts: package_identity.split(":").to_list()
     if parts.len() >= 3 && parts[0] == "package" {
-        if declared_module != "" -> return "{parts[2]}.{declared_module}"
-        loop parts.len() > 3 -> _: parts.pop()
+        if declared_module != "" { return "{parts[2]}.{declared_module}" }
+        loop parts.len() > 3 { _: parts.pop() }
         return parts.pop() ?? ""
     }
-    if declared_module == "" -> module_name.copy() else -> "{module_name}.{declared_module}"
+    if declared_module == "" { module_name.copy() } else { "{module_name}.{declared_module}" }
 }
 
 // A parameter default that names the call site.
 sema_site_is_caller: fn(expr: Expr) -> Bool Never! {
-    if expr == .Ident(name, _, _) -> return name == "#caller"
+    if expr == .Ident(name, _, _) { return name == "#caller" }
     false
 }
 
@@ -148,12 +148,12 @@ sema_site_is_caller: fn(expr: Expr) -> Bool Never! {
 // program's locals. Compile-time code reports its stop as a build error, which lists
 // no locals.
 sema_expression_panic_locals: fn(scopes: SemaScopeTable, span: Span) -> [TPanicLocal] Never! {
-    if scopes.comptime_execution_depth > 0 -> return [TPanicLocal]{}
+    if scopes.comptime_execution_depth > 0 { return [TPanicLocal]{} }
     ^chain: [Int:Bool]{}
     ^frame: scopes.current
     loop frame > 0 && scopes.frames[frame].parent >= 0 {
         chain[frame] = true
-        if scopes.frames[frame].owner.starts_with("lambda@") -> break
+        if scopes.frames[frame].owner.starts_with("lambda@") { break }
         frame = scopes.frames[frame].parent
     }
     ^seen: [String:Bool]{}
@@ -164,9 +164,9 @@ sema_expression_panic_locals: fn(scopes: SemaScopeTable, span: Span) -> [TPanicL
         row: index
         index -= 1
         binding: scopes.bindings[row]
-        if chain.get(binding.frame) == None || binding.symbol.span.start > span.start -> skip
+        if chain.get(binding.frame) == None || binding.symbol.span.start > span.start { skip }
         name: binding.symbol.name
-        if name == "_" || name.starts_with("__") || name.starts_with("\u{0}") || seen.get(name) != None -> skip
+        if name == "_" || name.starts_with("__") || name.starts_with("\u{0}") || seen.get(name) != None { skip }
         seen[name] = true
         if binding.symbol.kind != SymbolKind.Local && binding.symbol.kind != SymbolKind.Parameter {
             skip
@@ -174,7 +174,7 @@ sema_expression_panic_locals: fn(scopes: SemaScopeTable, span: Span) -> [TPanicL
         ty: binding.symbol.ty ?? {
             skip
         }
-        if ty != Type.Int && ty != Type.Float && ty != Type.Bool -> skip
+        if ty != Type.Int && ty != Type.Float && ty != Type.Bool { skip }
         names.push(name.copy())
         rows[name] = row
     }
@@ -202,7 +202,7 @@ sema_expression_failure_carrier: fn(ty: Type) -> TFailureCarrier Never! {
         .Result(ok, err) -> TFailureCarrier.Result{success: ok.copy(), error: err.copy()}
         // copy: `value` is a payload of read parameter `ty`, which keeps the original; field `value` of the new TFailureCarrier.Optional owns this one
         .Option(value) -> TFailureCarrier.Optional{value: value.copy()}
-        .Named(name) -> if name == "Never" -> TFailureCarrier.Diverges{value: ty} else -> TFailureCarrier.Infallible
+        .Named(name) -> if name == "Never" { TFailureCarrier.Diverges{value: ty} } else { TFailureCarrier.Infallible }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> TFailureCarrier.Infallible
     }
 }
@@ -256,7 +256,7 @@ sema_expression_absent: fn(span: Span, expected: Type?, context: ^SemaCheckConte
 // of a match or decision table) whose every arm is a bare `None`; the parser's
 // `NoElse` tail of an else-less table adds no arm.
 sema_expression_bare_absent_arm: fn(value: Expr, nested: Bool) -> Bool Never! {
-    if sema_expression_absent_none(value) -> return true
+    if sema_expression_absent_none(value) { return true }
     if value == {
         .Paren(inner, _, _) -> sema_expression_bare_absent_arm(inner, nested)
         .If(_, _, then_value, _, else_value, _, _) -> nested && sema_expression_bare_absent_arm(then_value, true) && (else_value == .NoElse(_, _) || sema_expression_bare_absent_arm(else_value, true))
@@ -288,19 +288,19 @@ sema_expression_absent_sibling: fn(sibling: TExpr?) -> Type? Never! {
 // (`Err`) without building a throwaway AST node when a return-carrier
 // predicate asks the same question.
 sema_expression_contextual_result_call: fn(call: Call, expected: Type?, scopes: SemaScopeTable) -> Bool? Never! {
-    if call.name != "Ok" && call.name != "Err" -> return None
+    if call.name != "Ok" && call.name != "Err" { return None }
     if sema_scope_resolve_index(scopes, call.name) == .Val(index) {
-        if !sema_scope_binding_is_compiler_builtin(scopes.bindings[index], "Err") -> return None
+        if !sema_scope_binding_is_compiler_builtin(scopes.bindings[index], "Err") { return None }
     }
     result_expected: sema_expr_unwrap_tag(expected ?? Type.Named{name: "Never"})
     if call.name == "Ok" && call.args.len() == 0 {
-        if result_expected == .Result(ok, _) && ok == (Type.Named{name: "Unit"}) -> return Val(true)
+        if result_expected == .Result(ok, _) && ok == (Type.Named{name: "Unit"}) { return Val(true) }
         return None
     }
-    if call.args.len() != 1 || call.args[0].label != None -> return None
+    if call.args.len() != 1 || call.args[0].label != None { return None }
     // Outside a Result slot, `Err(...)` builds the Prelude error value
     // through the existing default-error constructor rather than a carrier.
-    if call.name == "Err" && !(result_expected == .Result(_, _)) -> return None
+    if call.name == "Err" && !(result_expected == .Result(_, _)) { return None }
     Val(call.name == "Ok")
 }
 
@@ -370,7 +370,7 @@ sema_expression_result_call_takes_field: fn(call: Call, check: ^SemaBodyCheck) -
 // recorded and a match payload is taken out of its subject. A read or write
 // parameter keeps its copy, as a field of one does.
 sema_expression_result_call_payload: fn(call: Call, check: ^SemaBodyCheck) -> Expr {
-    if call.args.len() != 1 -> return Expr.Unit{span: call.name_span, id: AST_NODE_GENERATED}
+    if call.args.len() != 1 { return Expr.Unit{span: call.name_span, id: AST_NODE_GENERATED} }
     argument: call.args[0]
     if argument.convention == AccessConvention.Move && argument.expr == .Ident(_, _, _) {
         if sema_ownership_binding_for_expr(^check.state, argument.expr, check.scopes) == .Val(root) {
@@ -399,7 +399,7 @@ sema_expression_unit_success_with_argument: fn(value: Expr, span: Span, expected
         .Result(ok, _) -> ok == (Type.Named{name: "Unit"})
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
-    if !unit_success -> return false
+    if !unit_success { return false }
     ^_: sema_check_expression(value, None, ^check)
     check.diagnostics.push(sema_error("E0104", span, "`Ok` takes no argument when the success type is `()`", "a unit success carries no value", "write `Ok()`"))
     true
@@ -434,12 +434,12 @@ sema_expression_result_payload: fn(value: Expr, success: Bool, take_field: Bool,
         checked_default: sema_expression_default_err_call(value, span, result_type, ^check) ?? return None
         return Val(checked_default)
     }
-    payload_expected: if success -> expected_ok else -> expected_err
+    payload_expected: if success { expected_ok } else { expected_err }
     checked_payload: sema_check_expression(value, payload_expected, ^check) ?? return None
-    payload: if take_field -> sema_tree_node(checked_payload.ty, TExprKind.Move{value: checked_payload}, checked_payload.span) else -> checked_payload
+    payload: if take_field { sema_tree_node(checked_payload.ty, TExprKind.Move{value: checked_payload}, checked_payload.span) } else { checked_payload }
     ^ok_ty: expected_ok ?? Type.Named{name: "Unit"}
     ^err_ty: expected_err ?? Type.Named{name: "Err"}
-    required: if success -> ok_ty else -> err_ty
+    required: if success { ok_ty } else { err_ty }
     if expected != None {
         fits: sema_expr_expected_assignable(required, payload.ty, check.environment.*, check.program.*) ?? return None
         if !fits {
@@ -448,10 +448,10 @@ sema_expression_result_payload: fn(value: Expr, success: Bool, take_field: Bool,
         }
     }
     if expected == None {
-        if success -> ok_ty = payload.ty else -> err_ty = payload.ty
+        if success { ok_ty = payload.ty } else { err_ty = payload.ty }
     }
     result_ty: Type.Result{ok: ok_ty, err: err_ty}
-    kind: if success -> TExprKind.Ok{value: payload} else -> TExprKind.Err{value: payload}
+    kind: if success { TExprKind.Ok{value: payload} } else { TExprKind.Err{value: payload} }
     sema_expr_expected_owned(sema_tree_node(result_ty, kind.move(), span), expected, check.environment.*, check.program.*, ^check.diagnostics)
 }
 
@@ -463,10 +463,10 @@ sema_expression_result_payload: fn(value: Expr, success: Bool, take_field: Bool,
 sema_expression_try_union_conversion: fn(target: Type, source: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> TTryConvert? {
     if target == {
         .Union(members) -> {
-            tags: loop member in members -> type_name(member)
+            tags: [loop member in members { type_name(member) }]
             enum_name: "__JetUnion_{tags.join("_")}"
             if sema_expr_unwrap_tag(source) == .Union(source_members) {
-                if !sema_type_union_covers(members, source_members) -> return None
+                if !sema_type_union_covers(members, source_members) { return None }
                 return Val(TTryConvert.RewidenUnion{enum_name: enum_name})
             }
             resolved: sema_expr_expected_type(source, environment, program)
@@ -489,9 +489,9 @@ sema_expression_try_union_conversion: fn(target: Type, source: Type, environment
 // no route into `Err`.
 sema_failure_open_union_conversion: fn(target: Type, source: Type, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable) -> TTryConvert? {
     if target == .Union(members) {
-        tags: loop member in members -> type_name(member)
+        tags: [loop member in members { type_name(member) }]
         loop member in members {
-            if sema_expr_unwrap_tag(member) != (Type.Named{name: "Err"}) -> skip
+            if sema_expr_unwrap_tag(member) != (Type.Named{name: "Err"}) { skip }
             open_member: Type.Named{name: "Err"}
             key: sema_failure_declared_conversion(source, open_member, environment, program, scopes) ?? sema_prelude_error_conversion_key(source, open_member, environment, program) ?? return None
             return Val(TTryConvert.TypedIntoUnion{fn_name: key, source: source, target: open_member, enum_name: "__JetUnion_{tags.join("_")}", tag: type_name(member)})
@@ -507,7 +507,7 @@ sema_failure_open_union_conversion: fn(target: Type, source: Type, environment: 
 sema_expression_failure_carrier_position: fn(expected: Type?, offered: Type) -> Bool Never! {
     required: expected ?? return false
     required_error: sema_expression_result_error(required) ?? return false
-    if required_error != (Type.Named{name: "Never"}) -> return true
+    if required_error != (Type.Named{name: "Never"}) { return true }
     if sema_expr_unwrap_tag(offered) == {
         .Result(_, offered_error) -> sema_expr_unwrap_tag(offered_error) == Type.Named{name: "Never"}
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
@@ -538,7 +538,7 @@ sema_expression_carrier_payload: fn(ty: Type) -> Type? {
 sema_expression_propagating_call: fn(expr: Expr, scopes: SemaScopeTable) -> Bool Never! {
     if expr == {
         .Call(call, _) -> {
-            if call.name != "Ok" && call.name != "Err" -> return true
+            if call.name != "Ok" && call.name != "Err" { return true }
             index: sema_scope_resolve_index(scopes, call.name) ?? return false
             !sema_scope_binding_is_compiler_builtin(scopes.bindings[index], "Err")
         }
@@ -566,7 +566,7 @@ sema_pattern_consumes_result_carrier: fn(pattern: Pattern) -> Bool Never! {
 // or names an `Ok`/`Err` case that the carrier's success enum `success`
 // declares itself (`Reply: enum { Ok(Int), Err(String) }`).
 sema_pattern_tests_carrier: fn(pattern: Pattern, success: Type?, check: SemaBodyCheck) -> Bool {
-    if success == .Val(enum_ty) -> return sema_pattern_names_success_case(pattern, enum_ty, check)
+    if success == .Val(enum_ty) { return sema_pattern_names_success_case(pattern, enum_ty, check) }
     sema_pattern_consumes_result_carrier(pattern)
 }
 
@@ -596,7 +596,7 @@ sema_expression_carrier_success_enum: fn(subject: Expr, carrier: TExpr?, check: 
     if subject == .Place(inner, _, _, _) {
         return sema_expression_carrier_success_enum(inner, carrier, check)
     }
-    if !sema_expression_propagating_call(subject, check.scopes) -> return None
+    if !sema_expression_propagating_call(subject, check.scopes) { return None }
     if carrier == .Val(checked) {
         if sema_expr_unwrap_tag(checked.ty) == .Result(ok, error) {
             if sema_failure_callee(Val(subject), check.environment.*, check.program.*, check.scopes) == .Val(callee) {
@@ -605,7 +605,7 @@ sema_expression_carrier_success_enum: fn(subject: Expr, carrier: TExpr?, check: 
                 }
             }
             success: sema_expr_unwrap_tag(ok)
-            if success == .Named(_) || success == .Apply(_, _) -> return Val(success)
+            if success == .Named(_) || success == .Apply(_, _) { return Val(success) }
         }
     }
     None
@@ -628,7 +628,7 @@ sema_check_pattern_subject: fn(subject: Expr, pattern: Pattern, expected: Type?,
     }
     carrier: sema_check_expression_carrier(subject, expected, ^check)
     success: sema_expression_carrier_success_enum(subject, carrier, check)
-    if success == None || !sema_pattern_tests_carrier(pattern, success, check) -> return carrier
+    if success == None || !sema_pattern_tests_carrier(pattern, success, check) { return carrier }
     sema_expression_carrier_case_subject(subject, carrier, ^check)
 }
 
@@ -641,7 +641,7 @@ sema_expression_call_expected: fn(value: TExpr, expected: Type?, check: ^SemaBod
     // its consumer (`??`, a branch) accepts divergence. This is
     // `x ?? fail(...)` with `fail: fn() -> Never Never!`, as Core's
     // `x ?? core.math.__numeric_stop(...)` is.
-    if sema_expr_never_success(Val(sema_expr_unwrap_tag(value.ty))) -> return Val(value)
+    if sema_expr_never_success(Val(sema_expr_unwrap_tag(value.ty))) { return Val(value) }
     if check.context.failure_success_view && expected != None && !sema_expression_failure_carrier_position(expected, value.ty) {
         if sema_expr_unwrap_tag(value.ty) == .Result(success, _) {
             ^required: sema_expr_expected_type(expected, check.environment.*, check.program.*)
@@ -674,7 +674,7 @@ sema_failure_conversion_name_part: fn(name: String) -> String Never! {
             plain = false
         }
     }
-    if plain -> return name.copy()
+    if plain { return name.copy() }
     digits: "0123456789abcdef".bytes()
     ^encoded: [U8]{}
     loop byte in bytes {
@@ -701,9 +701,9 @@ sema_failure_declared_conversion_name: fn(source_leaf: String, target_leaf: Stri
 // (`NetError | TaskFailure`) by each member's.
 sema_failure_conversion_leaf: fn(ty: Type) -> String Never! {
     normalized: sema_expr_unwrap_tag(ty)
-    if normalized == .Named(name) -> return sema_error_conversion_leaf(name)
+    if normalized == .Named(name) { return sema_error_conversion_leaf(name) }
     if normalized == .Union(members) {
-        names: loop member in members -> sema_failure_conversion_leaf(member)
+        names: [loop member in members { sema_failure_conversion_leaf(member) }]
         return names.join(" | ")
     }
     type_name(normalized)
@@ -724,13 +724,13 @@ sema_failure_declared_conversion: fn(source: Type, target: Type, environment: Se
     instance: head != None
     name: sema_failure_declared_conversion_name(head ?? sema_failure_conversion_leaf(source), sema_failure_conversion_leaf(target))
     index: sema_scope_resolve_index(scopes, name) ?? {
-        if instance -> return None
+        if instance { return None }
         if sema_failure_namespace_conversion(name, environment, program) == .Val(key) {
             return Val(key)
         }
         return sema_failure_dependency_conversion(name, source, target, environment, program)
     }
-    if scopes.bindings[index].symbol.kind != SymbolKind.Function -> return None
+    if scopes.bindings[index].symbol.kind != SymbolKind.Function { return None }
     if instance && !sema_failure_conversion_takes_instance(sema_scope_binding_symbol(environment, scopes, index).ty) {
         return None
     }
@@ -756,7 +756,7 @@ sema_failure_namespace_conversion: fn(name: String, environment: SemaScopeEnviro
     }
     graph: program.registration_graph
     loop module_row in graph.modules {
-        if module_row.package_identity != environment.package_identity -> skip
+        if module_row.package_identity != environment.package_identity { skip }
         loop function in module_row.functions {
             if function.symbol.name == name {
                 return Val(symbol_table_key(graph.symbols, function.symbol.id))
@@ -770,15 +770,15 @@ sema_failure_namespace_conversion: fn(name: String, environment: SemaScopeEnviro
 // lives with A or B, so it is found in the package that declares either
 // side and applies here as it does there.
 sema_failure_dependency_conversion: fn(name: String, source: Type, target: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> String? {
-    if module_is_core(environment.module_identity) -> return None
+    if module_is_core(environment.module_identity) { return None }
     graph: program.registration_graph
     sides: [Type]{sema_expr_unwrap_tag(source), sema_expr_unwrap_tag(target)}
     loop side in sides {
         row: sema_type_resolve_nominal_row(graph, side, environment.module_identity) ?? skip
         package: graph.modules[row.module_index].package_identity
-        if package == environment.package_identity -> skip
+        if package == environment.package_identity { skip }
         loop module_row in graph.modules {
-            if module_row.package_identity != package -> skip
+            if module_row.package_identity != package { skip }
             loop function in module_row.functions {
                 if function.symbol.name == name {
                     return Val(symbol_table_key(graph.symbols, function.symbol.id))
@@ -802,7 +802,7 @@ sema_failure_definition_location: fn(environment: SemaScopeEnvironment, program:
         if graph.modules[module_row_index].module_identity != symbol.module_identity && graph.modules[module_row_index].module_name != symbol_text {
             skip
         }
-        if graph.modules[module_row_index].module_path == "" -> return None
+        if graph.modules[module_row_index].module_path == "" { return None }
         line: sema_source_line_at(graph.modules[module_row_index].source_segments, symbol.span) ?? return None
         loop segment_index in 0..<graph.modules[module_row_index].source_segments.len() {
             if symbol.span.start >= graph.modules[module_row_index].source_segments[segment_index].generated.start && symbol.span.start < graph.modules[module_row_index].source_segments[segment_index].generated.end && line <= graph.modules[module_row_index].source_segments[segment_index].line_starts.len() {
@@ -819,7 +819,7 @@ sema_failure_definition_location: fn(environment: SemaScopeEnvironment, program:
 // display path, which drops the extension, plus the file's own `.jet` name.
 sema_failure_definition_path: fn(module_path: String, source_file: String) -> String Never! {
     file: "{module_path}.jet"
-    if source_file == file || source_file.ends_with("/{file}") -> return file
+    if source_file == file || source_file.ends_with("/{file}") { return file }
     module_path.copy()
 }
 
@@ -864,7 +864,7 @@ sema_failure_callee: fn(expr: Expr?, environment: SemaScopeEnvironment, program:
         .Call(call, _) -> {
             index: sema_scope_resolve_index(scopes, call.name) ?? return None
             symbol: scopes.bindings[index].symbol
-            if symbol.kind != SymbolKind.Function -> return None
+            if symbol.kind != SymbolKind.Function { return None }
             inferable: sema_failure_callee_inferable(environment, program, symbol.id) ?? return None
             return Val(SemaFailureCallee{key: scopes.bindings[index].key.copy(), inferable: inferable})
         }
@@ -879,12 +879,12 @@ sema_failure_callee: fn(expr: Expr?, environment: SemaScopeEnvironment, program:
                 }
             }
             imported: sema_call_core_import_target(environment, program, alias) ?? sema_call_source_import_target(environment, program, alias) ?? return None
-            if imported.item != None -> return None
+            if imported.item != None { return None }
             graph: program.registration_graph
             identity: sema_call_core_import_source_identity(environment, program, imported) ?? return None
             module_index: sema_registration_module_index(graph, identity) ?? return None
             loop index in 0..<graph.modules[module_index].functions.len() {
-                if graph.modules[module_index].functions[index].symbol.name != method -> skip
+                if graph.modules[module_index].functions[index].symbol.name != method { skip }
                 return Val(SemaFailureCallee{key: symbol_table_key(graph.symbols, graph.modules[module_index].functions[index].symbol.id), inferable: sema_failure_function_inferable(graph.modules[module_index].functions[index].declaration)})
             }
             return None
@@ -897,7 +897,7 @@ sema_failure_callee: fn(expr: Expr?, environment: SemaScopeEnvironment, program:
 // method a checked method call resolved (`checked`, sema_failure_method_callee).
 sema_failure_callee_of: fn(expr: Expr?, checked: SemaFailureCallee?, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable) -> SemaFailureCallee? {
     named: sema_failure_callee(expr, environment, program, scopes)
-    if named != None -> return named
+    if named != None { return named }
     // copy: the checked call's callee stays with the caller.
     checked.copy()
 }
@@ -910,7 +910,7 @@ sema_failure_method_callee: fn(checked: TExpr, check: SemaBodyCheck) -> SemaFail
     graph: check.program.registration_graph
     key: sema_failure_method_key(graph, sema_symbol_key(check.program.*, check.context, symbol)) ?? return None
     row: sema_registration_callable_row(graph, key) ?? return None
-    if row == .Foreign(_, _) -> return None
+    if row == .Foreign(_, _) { return None }
     Val(SemaFailureCallee{key: key, inferable: sema_failure_row_candidate(graph, row)})
 }
 
@@ -918,11 +918,11 @@ sema_failure_method_callee: fn(checked: TExpr, check: SemaBodyCheck) -> SemaFail
 // None for a trait method or any other expression.
 sema_failure_method_symbol: fn(checked: TExpr) -> SymbolID? Never! {
     if checked.kind == .MethodCall(_, method, _, _) {
-        if method.trait_owner != None -> return None
+        if method.trait_owner != None { return None }
         return Val(method.symbol)
     }
     if checked.kind == .StaticCall(_, _, method, _, _) {
-        if method.trait_owner != None -> return None
+        if method.trait_owner != None { return None }
         return Val(method.symbol)
     }
     None
@@ -932,10 +932,10 @@ sema_failure_method_symbol: fn(checked: TExpr) -> SymbolID? Never! {
 // declarations names its method by the owner's type name
 // (sema_call_method_candidate_from_func), not by the registered owner key.
 sema_failure_method_key: fn(graph: SemaRegistrationGraph, key: ^^String) -> String? {
-    if sema_registration_callable_row(graph, key) != None -> return Val(key)
+    if sema_registration_callable_row(graph, key) != None { return Val(key) }
     loop module_index in 0..<graph.modules.len() {
         module_identity: module_text(graph.module_table, graph.modules[module_index].module_identity)
-        if !key.starts_with("function:{module_identity}.") -> skip
+        if !key.starts_with("function:{module_identity}.") { skip }
         loop owner in 0..<graph.modules[module_index].nominals.len() {
             loop row in 0..<graph.modules[module_index].nominals[owner].methods.len() {
                 if symbol_key_text(SymbolKind.Function, module_identity, graph.modules[module_index].nominals[owner].symbol.name, graph.modules[module_index].nominals[owner].methods[row].declaration.name) == key {
@@ -944,7 +944,7 @@ sema_failure_method_key: fn(graph: SemaRegistrationGraph, key: ^^String) -> Stri
             }
         }
         loop owner in 0..<graph.modules[module_index].impls.len() {
-            if graph.modules[module_index].impls[owner].trait_name != None -> skip
+            if graph.modules[module_index].impls[owner].trait_name != None { skip }
             loop row in 0..<graph.modules[module_index].impls[owner].methods.len() {
                 if symbol_key_text(SymbolKind.Function, module_identity, graph.modules[module_index].impls[owner].declaration.type_name, graph.modules[module_index].impls[owner].methods[row].declaration.name) == key {
                     return Val(symbol_table_key(graph.symbols, graph.modules[module_index].impls[owner].methods[row].symbol.id))
@@ -966,7 +966,7 @@ sema_failure_callee_inferable: fn(environment: SemaScopeEnvironment, program: Se
         return Val(sema_failure_function_inferable(graph.modules[module_index].functions[row].declaration))
     }
     item: sema_scope_resolve_declaration(environment, program, id) ?? return None
-    if item == .Func(func) -> return Val(sema_failure_function_inferable(func))
+    if item == .Func(func) { return Val(sema_failure_function_inferable(func)) }
     None
 }
 
@@ -986,14 +986,14 @@ sema_failure_source_declares_failure: fn(expr: Expr?, environment: SemaScopeEnvi
         .Call(call, _) -> {
             index: sema_scope_resolve_index(scopes, call.name) ?? return true
             symbol: scopes.bindings[index].symbol
-            if symbol.kind != SymbolKind.Function -> return true
+            if symbol.kind != SymbolKind.Function { return true }
             site: sema_scope_declaration_site(environment, program, symbol.id) ?? return true
             if site == .Function(module_index, row) {
                 graph: program.registration_graph
                 return sema_failure_written_return_fails(graph.modules[module_index].functions[row].declaration.return_type)
             }
             item: sema_scope_resolve_declaration(environment, program, symbol.id) ?? return true
-            if item == .Func(func) -> return sema_failure_written_return_fails(func.return_type)
+            if item == .Func(func) { return sema_failure_written_return_fails(func.return_type) }
             return true
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return true
@@ -1040,12 +1040,12 @@ sema_failure_union_record_propagation: fn(callee: SemaFailureCallee?, error: Typ
 // appended. An edge is new when interning it into `seen` adds a name.
 sema_failure_union_edges_once: fn(edges: ^^[String]) -> [String] Never! {
     ^seen: name_table_sized(edges.len() * 2)
-    once: loop edge in edges.move() -> {
+    once: [loop edge in edges.move() {
         known: name_count(seen)
         ^_: name_intern(^seen, edge)
-        if name_count(seen) == known -> skip
+        if name_count(seen) == known { skip }
         edge
-    }
+    }]
     once
 }
 
@@ -1067,7 +1067,7 @@ sema_failure_union_pending_mark: fn() -> String Never! { "inferred-failure-union
 // solve emits the diagnostic unchanged.
 sema_failure_defer_obligation: fn(callee: SemaFailureCallee?, diagnostics: ^[Diagnostic]) -> TTryConvert? {
     found: callee ?? return None
-    if !found.inferable || diagnostics.len() == 0 -> return None
+    if !found.inferable || diagnostics.len() == 0 { return None }
     last: diagnostics.len() - 1
     detail: diagnostics[last].detail ?? ""
     diagnostics[last].detail = Val("{sema_failure_obligation_mark()}{found.key}\n{detail}")
@@ -1129,8 +1129,8 @@ sema_failure_domain_mismatch: fn(expr: Expr?, span: Span, source: Type, target: 
     // `impl` to suggest either.
     infallible: sema_expr_unwrap_tag(target) == (Type.Named{name: "Never"})
     convertible: !infallible && !sema_failure_unnamed_domain(source) && !sema_failure_unnamed_domain(target)
-    conversion_fix: if convertible -> ", or add `impl {target_name}.From({source_name}) {{ … }}`" else -> ""
-    fix: if infallible -> "The caller is declared `Never!`, so it can't fail: declare `{source_name}!` in its return type, or handle `{callee}` locally with `!!`" else -> "Declare the caller with `{source_name}` as its failure domain{conversion_fix}; otherwise handle `{callee}` locally with `!!`"
+    conversion_fix: if convertible { ", or add `impl {target_name}.From({source_name}) {{ … }}`" } else { "" }
+    fix: if infallible { "The caller is declared `Never!`, so it can't fail: declare `{source_name}!` in its return type, or handle `{callee}` locally with `!!`" } else { "Declare the caller with `{source_name}` as its failure domain{conversion_fix}; otherwise handle `{callee}` locally with `!!`" }
     diagnostic: sema_error(
         "E2404",
         span,
@@ -1143,7 +1143,7 @@ sema_failure_domain_mismatch: fn(expr: Expr?, span: Span, source: Type, target: 
     // conversion `impl` (its body left to write) routes one into the other.
     repair: context.failure_repair ?? return detailed
     retyped: diagnostic_with_edit_grade(detailed, TextEdit{span: repair.return_span, new_text: "{type_name(repair.success)} {source_name}!"}, DiagnosticFixApplicability.Suggested, DiagnosticFixSafety.NeedsReview)
-    if !convertible -> return retyped
+    if !convertible { return retyped }
     conversion: "\n\nimpl {target_name}.From({source_name}) {{\n    from: fn(error: {source_name}) -> {target_name} {{\n    }}\n}}"
     diagnostic_with_alternative_edit(retyped, TextEdit{span: Span{start: repair.declaration_end, end: repair.declaration_end}, new_text: conversion})
 }
@@ -1176,12 +1176,12 @@ sema_failure_no_default_conversion: fn(error: Type, span: Span, implicit: Bool) 
 }
 
 priv sema_failure_no_default_conversion_with: fn(name: String, written: String, listed: Bool, span: Span, implicit: Bool) -> Diagnostic {
-    route: if listed -> "a conversion source is one named type, so `{name}` has no `impl Err.From(…)`" else -> "`{name}` can reach `Err` only through `impl Err.From({written})`"
-    conversion: if listed -> "" else -> ", add `impl Err.From({written}) {{ … }}`"
+    route: if listed { "a conversion source is one named type, so `{name}` has no `impl Err.From(…)`" } else { "`{name}` can reach `Err` only through `impl Err.From({written})`" }
+    conversion: if listed { "" } else { ", add `impl Err.From({written}) {{ … }}`" }
     if implicit {
         return sema_error("E2402", span, "this implicit fallible call can't convert `{name}` into `Err` — no declared conversion exists", "ordinary fallible calls propagate automatically; {route}", "handle this call locally with `!!`{conversion}, or change the return type")
     }
-    fix: if listed -> "handle the result locally with `!!`, or change the return type" else -> "add `impl Err.From({written}) {{ … }}` before this function, or change the return type"
+    fix: if listed { "handle the result locally with `!!`, or change the return type" } else { "add `impl Err.From({written}) {{ … }}` before this function, or change the return type" }
     sema_error("E2402", span, "`!` can't convert `{name}` into `Err` — no declared conversion exists", "`!` uses the declared conversion rail; {route}", fix)
 }
 
@@ -1198,10 +1198,10 @@ sema_failure_parent_error: fn(operand_error: Type, scopes: SemaScopeTable, conte
         carrier = context.inferred_failure_carrier
     }
     parent: carrier ?? return None
-    if parent == .Result(_, error) -> return Val(error)
+    if parent == .Result(_, error) { return Val(error) }
     if scopes.return_type == .Val(return_type) {
         if sema_expr_unwrap_tag(return_type) == .Result(_, error) {
-            if sema_expr_unwrap_tag(error) == (Type.Named{name: "Never"}) -> return Val(error)
+            if sema_expr_unwrap_tag(error) == (Type.Named{name: "Never"}) { return Val(error) }
         }
     }
     None
@@ -1225,7 +1225,7 @@ sema_expression_propagation_conversion: fn(operand_ty: Type, source_expr: Expr?,
                 return Val(TTryConvert.Never)
             }
             callee: sema_failure_callee_of(source_expr, checked_callee, environment, program, scopes)
-            if sema_failure_callee_is_generator(callee, program) -> return Val(TTryConvert.Never)
+            if sema_failure_callee_is_generator(callee, program) { return Val(TTryConvert.Never) }
             // A failure that can leave a deep check or `defer` body is
             // reported there; an unannotated callee's report waits for the
             // bundle failure solve, which drops it when the callee can't fail.
@@ -1327,7 +1327,7 @@ sema_expression_propagation_conversion: fn(operand_ty: Type, source_expr: Expr?,
             return sema_failure_defer_obligation(callee, ^diagnostics)
         }
         .Option(value) -> {
-            if sema_body_propagates(context, scopes, span, ^diagnostics) -> return None
+            if sema_body_propagates(context, scopes, span, ^diagnostics) { return None }
             if scopes.failure_carrier == .Val(parent) {
                 if parent == .Optional(target_value) {
                     if type_identity_equal(value, target_value) {
@@ -1372,7 +1372,7 @@ sema_expression_try_declared_conversion: fn(inner: TExpr, conversion: TryConvert
     source: source_error ?? Type.Named{name: "Unit"}
     ^target_error: Type?{None}
     if check.scopes.failure_carrier == .Val(parent) {
-        if parent == .Result(_, err) -> target_error = Val(err)
+        if parent == .Result(_, err) { target_error = Val(err) }
     }
     target: target_error ?? Type.Named{name: "Unit"}
     if conversion == {
@@ -1407,10 +1407,10 @@ sema_expression_try_declared_conversion: fn(inner: TExpr, conversion: TryConvert
             }
             check.context.name_references.push(sema_name_reference(span, symbol, Val(SymbolKind.Function)))
             // A conversion routine cannot fail: `fn(Source) -> Target Never!`.
-            valid_signature: if symbol.ty == .Val(function_type) -> if function_type == {
+            valid_signature: if symbol.ty == .Val(function_type) { if function_type == {
                 .Fn(params, ret, _, _, _, _) -> params.len() == 1 && type_identity_equal(params[0], source) && ret == (Val(Type.Result{ok: target, err: Type.Named{name: "Never"}}))
                 .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-            } else -> false
+            } } else { false }
             if !valid_signature {
                 check.diagnostics.push(sema_error("E2402", span, "`{fn_name}` has the wrong error-conversion signature", "a conversion consumes the source error and returns the enclosing error", "declare `fn(Source) Target` for this conversion"))
                 return None
@@ -1480,7 +1480,7 @@ sema_expression_auto_propagates: fn(ty: Type, expected: Type?, context: SemaChec
     }
     if context.compiler_generated {
         if sema_expr_unwrap_tag(ty) == .Result(_, generated_error) {
-            if sema_expr_unwrap_tag(generated_error) != (Type.Named{name: "Never"}) -> return false
+            if sema_expr_unwrap_tag(generated_error) != (Type.Named{name: "Never"}) { return false }
         }
     }
     !sema_expression_failure_carrier_position(expected, ty)
@@ -1508,15 +1508,15 @@ sema_expression_rejected_call_propagation: fn(result_type: Type, source: Expr?, 
 // body that returns the same optional (sema_expression_propagation_conversion),
 // `??` before a route, ending at byte `route_end`, that reads no `err`.
 sema_expression_bang_on_optional: fn(operator: String, ty: Type, span: Span, value: Expr, route_end: Int, check: ^SemaBodyCheck) {
-    optional_mark: if operator == "!!" -> "??" else -> "?"
-    fix: if operator == "!!" -> "write `??` to supply a value when it is `None`" else -> "write `?` to return `None` early from a function that returns an optional"
+    optional_mark: if operator == "!!" { "??" } else { "?" }
+    fix: if operator == "!!" { "write `??` to supply a value when it is `None`" } else { "write `?` to return `None` early from a function that returns an optional" }
     reported: sema_error("E0403", span, "`{operator}` only works on a fallible `T E!` value, not the optional {sema_type_show(ty)}", "`!` and `!!` propagate and recover a failure; an optional value is absent, not failed, and takes `?` and `??`", fix)
     from: sema_failure_marks_call_end(value, check.environment.*, check.program.*) ?? expr_span(value).end
     edit: sema_failure_marks_rail_edit(from, operator, optional_mark, check.environment.*, check.program.*) ?? {
         check.diagnostics.push(reported)
         return
     }
-    fits: if operator == "!!" -> !sema_failure_marks_reads_err(edit.span.end, route_end, check.environment.*, check.program.*) else -> sema_expression_question_returns_none(ty, check.scopes)
+    fits: if operator == "!!" { !sema_failure_marks_reads_err(edit.span.end, route_end, check.environment.*, check.program.*) } else { sema_expression_question_returns_none(ty, check.scopes) }
     if !fits {
         check.diagnostics.push(reported)
         return
@@ -1529,7 +1529,7 @@ sema_expression_bang_on_optional: fn(operator: String, ty: Type, span: Span, val
 sema_expression_question_returns_none: fn(ty: Type, scopes: SemaScopeTable) -> Bool Never! {
     if sema_expr_unwrap_tag(ty) == .Option(value) {
         if scopes.failure_carrier == .Val(parent) {
-            if parent == .Optional(target_value) -> return type_identity_equal(value, target_value)
+            if parent == .Optional(target_value) { return type_identity_equal(value, target_value) }
         }
     }
     false
@@ -1541,8 +1541,8 @@ sema_expression_question_returns_none: fn(ty: Type, scopes: SemaScopeTable) -> B
 // edit swapping the mark written after `value` for the bang mark. A call's
 // span ends at its head, so the mark is searched past its closing `)`.
 sema_expression_question_on_fallible: fn(operator: String, subject: String, span: Span, value: Expr, check: ^SemaBodyCheck) {
-    bang: if operator == "??" -> "!!" else -> "!"
-    fix: if operator == "??" -> "write `!!` to recover the failure (`!! value`, `!! {{ … err … }}` or `!! return`)" else -> "write `!` to pass the failure up, or `!(text)` to add a context frame"
+    bang: if operator == "??" { "!!" } else { "!" }
+    fix: if operator == "??" { "write `!!` to recover the failure (`!! value`, `!! {{ … err … }}` or `!! return`)" } else { "write `!` to pass the failure up, or `!(text)` to add a context frame" }
     reported: sema_error("E0403", span, "`{operator}` only works on an optional value, not {subject}", "`?` and `??` handle an absent optional value; a `T E!` failure is propagated with `!` and recovered with `!!`", fix)
     from: sema_failure_marks_call_end(value, check.environment.*, check.program.*) ?? expr_span(value).end
     edit: sema_failure_marks_rail_edit(from, operator, bang, check.environment.*, check.program.*) ?? {
@@ -1555,7 +1555,7 @@ sema_expression_question_on_fallible: fn(operator: String, subject: String, span
 // Whether `ty` is a `T E!` carrier that can actually fail: a `Never!`
 // failure slot cannot, so its value is handled as the optional it holds.
 sema_expression_can_fail: fn(ty: Type) -> Bool Never! {
-    if sema_expr_unwrap_tag(ty) == .Result(_, err) -> return err != (Type.Named{name: "Never"})
+    if sema_expr_unwrap_tag(ty) == .Result(_, err) { return err != (Type.Named{name: "Never"}) }
     false
 }
 
@@ -1563,8 +1563,8 @@ sema_expression_can_fail: fn(ty: Type) -> Bool Never! {
 // `?`: it returns `T?` or `T? E!`.
 sema_expression_try_returns_optional: fn(return_type: Type?) -> Bool Never! {
     returned: return_type ?? return false
-    if sema_expr_unwrap_tag(returned) == .Option(_) -> return true
-    if returned == .Result(ok, _) -> return sema_expr_unwrap_tag(ok) == .Option(_)
+    if sema_expr_unwrap_tag(returned) == .Option(_) { return true }
+    if returned == .Result(ok, _) { return sema_expr_unwrap_tag(ok) == .Option(_) }
     false
 }
 
@@ -1575,7 +1575,7 @@ sema_expression_try: fn(value: Expr, span: Span, conversion: TryConvert, context
     if marked && is_option && sema_expression_try_returns_optional(check.scopes.return_type) {
         probed: sema_expr_probe_type(value, true, ^check)
         if probed == .Val(probed_ty) {
-            if sema_expr_unwrap_tag(probed_ty) == .Option(_) -> marked = false
+            if sema_expr_unwrap_tag(probed_ty) == .Option(_) { marked = false }
         }
     }
     if marked {
@@ -1594,7 +1594,7 @@ sema_expression_try: fn(value: Expr, span: Span, conversion: TryConvert, context
     try_conversion: if conversion == {
         .NoConversion -> {
             if sema_expression_carrier_payload(inner.ty) == None {
-                check.diagnostics.push(sema_expression_mark_on_plain(if is_option -> "?" else -> "!", inner.ty, span))
+                check.diagnostics.push(sema_expression_mark_on_plain(if is_option { "?" } else { "!" }, inner.ty, span))
                 return None
             }
             sema_expression_propagation_conversion(inner.ty, Val(value), sema_failure_method_callee(inner, check), span, false, check.environment.*, check.program.*, ^check.scopes, ^check.context, ^check.diagnostics) ?? return None
@@ -1631,7 +1631,7 @@ sema_expression_try: fn(value: Expr, span: Span, conversion: TryConvert, context
 sema_control_value_loop_requires_route: fn(value: Expr) -> Bool Never! {
     if value == {
         .CallValue(callee, args, _, _) -> {
-            if args.len() != 0 -> return false
+            if args.len() != 0 { return false }
             if callee == {
                 .Lambda(lambda, _) -> return lambda.meta.result_loop && lambda.meta.requires_exhaustion_route && !lambda.meta.exhaustion_route_attached
                 .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return false
@@ -1642,10 +1642,10 @@ sema_control_value_loop_requires_route: fn(value: Expr) -> Bool Never! {
 }
 
 sema_control_value_loop_root_label: fn(lambda: Lambda) -> NamedSpan? {
-    if lambda.meta.loop_label != None -> return lambda.meta.loop_label
+    if lambda.meta.loop_label != None { return lambda.meta.loop_label }
     if lambda.body == {
         .Block(statements) -> {
-            if statements.len() == 0 -> return None
+            if statements.len() == 0 { return None }
             if statements[0] == {
                 .Loop(_, _, _, label) | .While(_, _, _, _, label) | .For(_, _, _, _, _, _, _, label, _) | .CountedLoop(_, _, _, _, _, _, label) -> return label
                 .Expr(_) | .Val(_) | .Assign(_, _, _, _) | .Return(_, _) | .Switch(_, _, _, _) | .Break(_) | .BreakValue(_, _) | .Continue(_) | .BreakLabel(_, _) | .BreakLabelValue(_, _, _, _) | .ContinueLabel(_, _) | .Unsafe(_, _, _, _) | .Impure(_, _, _, _) | .Reactive(_, _) | .Shield(_, _) | .Defer(_, _) | .Switched(_, _, _) | .Region(_, _, _, _) | .Policy(_, _, _) | .TaskGroup(_, _, _, _, _) | .Layout(_, _, _, _) | .AuthorityScope(_, _, _, _, _) | .ComptimeIf(_, _, _, _, _, _) | .ComptimeSwitch(_, _, _, _) | .ComptimeBlock(_, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .AssumeDet(_, _, _, _) | .Transact(_, _, _, _, _) | .Yield(_, _) | .ScopeMember(_, _, _, _, _, _, _, _) | .DeferClose(_, _) -> return None
@@ -1693,7 +1693,7 @@ sema_control_value_loop_fallback_stmt: fn(fallback: OrFallback, loop_label: Name
             return Val(Stmt.ContinueLabel{name: name, span: span})
         }
         .Break(span) | .Continue(span) -> {
-            route: if fallback == .Break(_) -> "break" else -> "skip"
+            route: if fallback == .Break(_) { "break" } else { "skip" }
             check.diagnostics.push(sema_error("E0078", span, "this finite value loop cannot use `?? {route}` after its closing brace", "the route would control the loop that just closed; use a labeled loop to name the target", "write a labeled search such as `found: loop {{ ... break(found, value) }}`"))
             return None
         }
@@ -1705,7 +1705,7 @@ sema_control_value_loop_fallback_stmt: fn(fallback: OrFallback, loop_label: Name
 }
 
 sema_control_value_loop_append_route: fn(statements: ^[Stmt], route: ^^Stmt) -> Bool Never! {
-    if statements.len() == 0 -> return false
+    if statements.len() == 0 { return false }
     root: statements[0]
     if root == {
         .Loop(body, span, arrow_body, label) -> {
@@ -1739,7 +1739,7 @@ sema_control_value_loop_append_route: fn(statements: ^[Stmt], route: ^^Stmt) -> 
 sema_control_value_loop_attach_fallback: fn(value: Expr, fallback: OrFallback, check: ^SemaBodyCheck) -> Expr? {
     if value == {
         .CallValue(callee, args, span, _) -> {
-            if args.len() != 0 -> return None
+            if args.len() != 0 { return None }
             if callee == {
                 .Lambda(lambda, _) -> {
                     ^updated_lambda: lambda
@@ -1791,7 +1791,7 @@ sema_or_fallback_on_plain: fn(operator: String, ty: Type, span: Span) -> Diagnos
 // `panic` route's name (parser_fallback_span), so its last argument ends it.
 sema_or_fallback_route_end: fn(fallback: OrFallback, span: Span) -> Int Never! {
     if fallback == .Panic(_, args) {
-        if args.len() > 0 -> return args[args.len() - 1].span.end
+        if args.len() > 0 { return args[args.len() - 1].span.end }
     }
     span.end
 }
@@ -1821,7 +1821,7 @@ sema_expression_or_fallback: fn(value: Expr, fallback: OrFallback, span: Span, e
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
     payload: payload_ty ?? {
-        operator: if fallible_spelled -> "!!" else -> "??"
+        operator: if fallible_spelled { "!!" } else { "??" }
         check.diagnostics.push(sema_or_fallback_on_plain(operator, subject.ty, span))
         return None
     }
@@ -1850,7 +1850,7 @@ sema_expression_or_fallback: fn(value: Expr, fallback: OrFallback, span: Span, e
     enclosing_err_denial: check.context.fallback_err_denial.copy()
     route_diagnostics: check.diagnostics.len()
     route_reasons: check.context.incomplete_reasons.len()
-    route: sema_expression_or_fallback_route(fallback, span, subject.ty, payload, if fallible_spelled -> "!!" else -> "??", ^check)
+    route: sema_expression_or_fallback_route(fallback, span, subject.ty, payload, if fallible_spelled { "!!" } else { "??" }, ^check)
     check.context.autodiff_safe_panic_context = saved_safe_panic_context
     check.context.fallback_err_denial = enclosing_err_denial
     sema_scope_rollback(^check.scopes, fallback_mark)
@@ -1868,7 +1868,7 @@ sema_expression_or_fallback: fn(value: Expr, fallback: OrFallback, span: Span, e
             }
             return None
         }
-        if payload == (Type.Named{name: "Never"}) -> return None
+        if payload == (Type.Named{name: "Never"}) { return None }
         failed: sema_tree_node(payload, TExprKind.OrFallback{value: subject, fallback: TOrFallback.Value{value: sema_node(^check.context, payload, NodeKind.Unit, span)}, ambient_err: None}, span)
         return sema_expr_expected(failed, expected, check.environment.*, check.program.*, ^check.diagnostics)
     }
@@ -1906,7 +1906,7 @@ sema_expression_or_fallback: fn(value: Expr, fallback: OrFallback, span: Span, e
 sema_control_is_core_compute_call: fn(value: Expr, check: SemaBodyCheck) -> Bool {
     return if value == {
         .Paren(inner, _, _) -> sema_control_is_core_compute_call(inner, check)
-        .MethodCall(receiver, _, _, _, _, _, _) -> if receiver == .Ident(alias, _, _) -> sema_expr_core_import_module(check, alias) == (Val("core.compute")) else -> false
+        .MethodCall(receiver, _, _, _, _, _, _) -> if receiver == .Ident(alias, _, _) { sema_expr_core_import_module(check, alias) == (Val("core.compute")) } else { false }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
     }
 }
@@ -1926,9 +1926,9 @@ sema_fallback_unit_call_name: fn(value: Expr, scopes: SemaScopeTable) -> String?
     if value == {
         .Paren(inner, _, _) -> sema_fallback_unit_call_name(inner, scopes)
         .Call(call, _) -> {
-            if call.name == "close" -> return Val(call.name)
+            if call.name == "close" { return Val(call.name) }
             valueless: call.name == "print" || call.name == "assert" || call.name == "assert_eq" || call.name == "consume"
-            if valueless && sema_call_gate_is_unshadowed(call.name, scopes) -> Val(call.name) else -> None
+            if valueless && sema_call_gate_is_unshadowed(call.name, scopes) { Val(call.name) } else { None }
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
     }
@@ -1937,7 +1937,7 @@ sema_fallback_unit_call_name: fn(value: Expr, scopes: SemaScopeTable) -> String?
 // The fallback route of `??`, checked in its own frame on the caller's marked
 // scope table; the caller rolls the table back on every path.
 sema_expression_or_fallback_route: fn(fallback: OrFallback, span: Span, subject_ty: Type, payload: Type, operator: String, check: ^SemaBodyCheck) -> SemaOrFallbackRoute? {
-    if sema_body_fallback_exit(fallback, ^check) -> return None
+    if sema_body_fallback_exit(fallback, ^check) { return None }
     ^fallback_payload: payload
     ^fallback_tree: TOrFallback?{None}
     // Only the `panic` route itself is the operation's failure fallback; a
@@ -1973,7 +1973,7 @@ sema_expression_or_fallback_route: fn(fallback: OrFallback, span: Span, subject_
     }
     if fallback == {
         .Value(other) -> {
-            fallback_expected: if payload == (Type.Named{name: "Never"}) -> None else -> Val(payload)
+            fallback_expected: if payload == (Type.Named{name: "Never"}) { None } else { Val(payload) }
             // The success payload is the fallback's hint: its own E0108 against
             // it is the `??` mismatch.
             fallback_start: check.diagnostics.len()
@@ -2009,7 +2009,7 @@ sema_expression_or_fallback_route: fn(fallback: OrFallback, span: Span, subject_
                 ^seen: 0
                 loop statement in body {
                     seen += 1
-                    if seen < body.len() -> skip
+                    if seen < body.len() { skip }
                     last_exits = sema_stmt_refutable_statement_exits(statement)
                     last_span = sema_compiler_index_stmt_span(statement)
                 }
@@ -2032,7 +2032,7 @@ sema_expression_or_fallback_route: fn(fallback: OrFallback, span: Span, subject_
             }
             ^tail_value: TExpr?{None}
             if tail != None {
-                fallback_expected: if payload == (Type.Named{name: "Never"}) -> None else -> Val(payload)
+                fallback_expected: if payload == (Type.Named{name: "Never"}) { None } else { Val(payload) }
                 tail_value = sema_check_expression(tail, fallback_expected, ^check)
                 if tail_value == None {
                     sema_scope_leave(^check.scopes, ^check.state)
@@ -2045,7 +2045,7 @@ sema_expression_or_fallback_route: fn(fallback: OrFallback, span: Span, subject_
                     return None
                 }
                 if payload == (Type.Named{name: "Never"}) {
-                    fallback_payload = if tail_value == .Val(value) -> value.ty else -> Type.Named{name: "Never"}
+                    fallback_payload = if tail_value == .Val(value) { value.ty } else { Type.Named{name: "Never"} }
                 }
             }
             sema_single_use_leave_scope(^check)
@@ -2067,7 +2067,7 @@ sema_expression_or_fallback_route: fn(fallback: OrFallback, span: Span, subject_
             // value diverges.
             fallback_reaches_merge = !sema_stmt_block_has_no_fallthrough(body) && !sema_stmt_refutable_block_exits(body)
             if tail_value == .Val(value) {
-                if value.ty == (Type.Named{name: "Never"}) -> fallback_reaches_merge = false
+                if value.ty == (Type.Named{name: "Never"}) { fallback_reaches_merge = false }
             }
         }
         .Return(return_value, return_span) -> {
@@ -2090,7 +2090,7 @@ sema_expression_or_fallback_route: fn(fallback: OrFallback, span: Span, subject_
                     if !sema_stmt_record_return_views(returned_expr, checked_return.ty, may_hold_view, check.scopes, ^check.state, ^check.context, ^check.diagnostics) {
                         return None
                     }
-                    if !sema_stmt_move_direct(returned_expr, ^check, "`or return`") -> return None
+                    if !sema_stmt_move_direct(returned_expr, ^check, "`or return`") { return None }
                     fallback_tree = Val(TOrFallback.Return{value: Val(checked_return)})
                 }
             }
@@ -2114,7 +2114,7 @@ sema_expression_or_fallback_route: fn(fallback: OrFallback, span: Span, subject_
                 check.diagnostics.push(sema_error("E0115", route_span, "`break` only works inside a loop", "`break` and `skip` steer the nearest `loop` loop", "move this inside a loop, or remove it"))
                 return None
             }
-            if sema_loop_value_resolve_frame(check.context, None) == .Val(frame_index) -> sema_single_use_check_loop_exit(^check, frame_index, "break", route_span)
+            if sema_loop_value_resolve_frame(check.context, None) == .Val(frame_index) { sema_single_use_check_loop_exit(^check, frame_index, "break", route_span) }
             fallback_tree = Val(TOrFallback.Break)
         }
         .Continue(route_span) -> {
@@ -2133,7 +2133,7 @@ sema_expression_or_fallback_route: fn(fallback: OrFallback, span: Span, subject_
                 check.diagnostics.push(sema_error("E0405", route_span, "the `?? break` label is not an enclosing loop", "the fallback route must name an active loop label", "use an enclosing loop label"))
                 return None
             }
-            if sema_loop_value_resolve_frame(check.context, Val(label)) == .Val(frame_index) -> sema_single_use_check_loop_exit(^check, frame_index, "break", route_span)
+            if sema_loop_value_resolve_frame(check.context, Val(label)) == .Val(frame_index) { sema_single_use_check_loop_exit(^check, frame_index, "break", route_span) }
             fallback_tree = Val(TOrFallback.BreakLabel{label: label})
         }
         .ContinueLabel(label, route_span) -> {
@@ -2161,16 +2161,16 @@ sema_expression_or_fallback_route: fn(fallback: OrFallback, span: Span, subject_
 // holding its own candidate, so it is not hoisted and runs once per arm tried.
 sema_expression_if_dispatch_subject: fn(condition: Expr, else_value: Expr) -> Expr? {
     subject: sema_expression_if_condition_subject(condition) ?? return None
-    if sema_expression_if_subject_is_place(subject) -> return None
+    if sema_expression_if_subject_is_place(subject) { return None }
     // A value table names its subject `it` however many arms it has.
-    if sema_expression_if_subject_is_table_it(subject) -> return Val(subject)
+    if sema_expression_if_subject_is_table_it(subject) { return Val(subject) }
     ^next: else_value
     loop {
         if next == {
             .Paren(inner, _, _) -> next = inner
             .If(next_condition, _, _, _, _, _, _) -> {
                 next_subject: sema_expression_if_condition_subject(next_condition) ?? return None
-                return if expr_span(next_subject) == expr_span(subject) && expr_node_id(next_subject) == expr_node_id(subject) -> Val(subject) else -> None
+                return if expr_span(next_subject) == expr_span(subject) && expr_node_id(next_subject) == expr_node_id(subject) { Val(subject) } else { None }
             }
             .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return None
         }
@@ -2184,7 +2184,7 @@ sema_expression_if_condition_subject: fn(condition: Expr) -> Expr? {
         .Binary(op, left, right, _, _) -> if {
             op == BinOp.And || op == BinOp.Or -> {
                 left_subject: sema_expression_if_condition_subject(left)
-                if left_subject == .Val(subject) -> Val(subject) else -> sema_expression_if_condition_subject(right)
+                if left_subject == .Val(subject) { Val(subject) } else { sema_expression_if_condition_subject(right) }
             }
             sema_expression_if_dispatch_comparison(op) -> Val(left)
             else -> None
@@ -2223,7 +2223,7 @@ sema_expression_if_condition_tests_carrier: fn(condition: Expr, success: Type?, 
 sema_expression_if_replace_subject: fn(condition: Expr, subject_span: Span, local: Expr) -> Expr {
     return if condition == {
         // copy: `pattern` is a payload of read parameter `condition`, which keeps the original; field `pattern` of the new Expr.PatternTest owns this one
-        .PatternTest(subject, pattern, span, node) -> if expr_span(subject) == subject_span -> Expr.PatternTest{subject: local, pattern: pattern.copy(), span: span, id: node} else -> condition
+        .PatternTest(subject, pattern, span, node) -> if expr_span(subject) == subject_span { Expr.PatternTest{subject: local, pattern: pattern.copy(), span: span, id: node} } else { condition }
         .Binary(op, left, right, span, node) -> if {
             op == BinOp.And || op == BinOp.Or -> Expr.Binary{op: op, left: sema_expression_if_replace_subject(left, subject_span, local), right: sema_expression_if_replace_subject(right, subject_span, local), span: span, id: node}
             sema_expression_if_dispatch_comparison(op) && expr_span(left) == subject_span -> Expr.Binary{op: op, left: local, right: right, span: span, id: node}
@@ -2243,7 +2243,7 @@ sema_expression_if_rebind_chain: fn(value: Expr, subject_span: Span, local: Expr
             // copy: the rebound chain is a new owned Expr. When the subject span differs it equals
             // `value`, the caller's condition (a read parameter), which the caller keeps in its
             // AST.
-            if expr_span(subject) != subject_span -> return value.copy()
+            if expr_span(subject) != subject_span { return value.copy() }
             Expr.If{cond: sema_expression_if_replace_subject(condition, subject_span, local), then_body: then_body, then_value: then_value, else_body: else_body, else_value: sema_expression_if_rebind_chain(else_value, subject_span, local), span: span, id: node}
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> value
@@ -2255,7 +2255,7 @@ sema_expression_if_chain_tests_carrier: fn(value: Expr, subject_span: Span, succ
         .Paren(inner, _, _) -> sema_expression_if_chain_tests_carrier(inner, subject_span, success, check)
         .If(condition, _, _, _, else_value, _, _) -> {
             subject: sema_expression_if_condition_subject(condition) ?? return false
-            if expr_span(subject) != subject_span -> return false
+            if expr_span(subject) != subject_span { return false }
             sema_expression_if_condition_tests_carrier(condition, success, check) || sema_expression_if_chain_tests_carrier(else_value, subject_span, success, check)
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
@@ -2267,8 +2267,8 @@ sema_expression_if_chain_tests_carrier: fn(value: Expr, subject_span: Span, succ
 sema_expression_if_bind_subject: fn(subject: Expr, condition: Expr, else_value: Expr, check: ^SemaBodyCheck) -> TStmt? {
     subject_span: expr_span(subject)
     carrier: sema_expression_if_condition_tests_carrier(condition, None, check) || sema_expression_if_chain_tests_carrier(else_value, subject_span, None, check)
-    ^checked_subject: if carrier -> sema_check_expression_carrier(subject, None, ^check) else -> sema_check_expression(subject, None, ^check)
-    success: if carrier -> sema_expression_carrier_success_enum(subject, checked_subject, check) else -> None
+    ^checked_subject: if carrier { sema_check_expression_carrier(subject, None, ^check) } else { sema_check_expression(subject, None, ^check) }
+    success: if carrier { sema_expression_carrier_success_enum(subject, checked_subject, check) } else { None }
     if success != None && (sema_expression_if_condition_tests_carrier(condition, success, check) || sema_expression_if_chain_tests_carrier(else_value, subject_span, success, check)) {
         checked_subject = sema_expression_carrier_case_subject(subject, checked_subject.move(), ^check)
     }
@@ -2289,7 +2289,7 @@ sema_expression_if_bind_subject: fn(subject: Expr, condition: Expr, else_value: 
     // The hoisted local reads its subject's place in place when the subject
     // does, so the arms' payload bindings do too.
     in_place: !window && sema_expression_source_reads_in_place(subject, check.scopes)
-    access: if window -> AccessConvention.Write else -> AccessConvention.Read
+    access: if window { AccessConvention.Write } else { AccessConvention.Read }
     // A value table's `it` lives in the table's own frame and shadows an
     // enclosing table's `it`, as the statement form's does; any other hoisted
     // local has a unique name and declares normally.
@@ -2298,12 +2298,12 @@ sema_expression_if_bind_subject: fn(subject: Expr, condition: Expr, else_value: 
     } else {
         ^_: sema_scope_declare_local(^check.scopes, symbol, key, window, access, bounds, false)
     }
-    if in_place -> sema_scope_mark_place_alias(^check.scopes, name)
+    if in_place { sema_scope_mark_place_alias(^check.scopes, name) }
     sema_ownership_declare_binding(^check.state, symbol, false)
     // The arms' payload sources are rooted at this local; the subject it
     // stands for decides whether a payload moves out of a named place.
     sema_copy_site_note_subject(^check.state, name, subject_span, subject)
-    ^_: sema_ownership_record_pattern_views(^check, name, subject_span, [Expr]{subject}, if window -> AccessConvention.Write else -> AccessConvention.Read)
+    ^_: sema_ownership_record_pattern_views(^check, name, subject_span, [Expr]{subject}, if window { AccessConvention.Write } else { AccessConvention.Read })
     ^local: checked_symbol_local(name, subject_span, id, init.ty)
     local.generated = true
     local.integer_bounds = bounds
@@ -2311,7 +2311,7 @@ sema_expression_if_bind_subject: fn(subject: Expr, condition: Expr, else_value: 
 }
 
 sema_expression_if_subject_local_name: fn(subject: Expr) -> String {
-    if sema_expression_if_subject_is_table_it(subject) -> return INTERNAL_TABLE_SUBJECT
+    if sema_expression_if_subject_is_table_it(subject) { return INTERNAL_TABLE_SUBJECT }
     "__jet_switch_subject_{expr_span(subject).start}"
 }
 
@@ -2319,7 +2319,7 @@ sema_expression_if_subject_local_name: fn(subject: Expr) -> String {
 // plain name (parser_expression_form_parse_dispatch_table): its arms test the
 // subject through INTERNAL_TABLE_SUBJECT, in a scope of the table's own.
 sema_expression_if_subject_is_table_it: fn(subject: Expr) -> Bool {
-    if subject == .Paren(_, _, node) -> return node == AST_NODE_GENERATED
+    if subject == .Paren(_, _, node) { return node == AST_NODE_GENERATED }
     false
 }
 
@@ -2377,13 +2377,13 @@ sema_expression_window_source: fn(subject: Expr, scopes: SemaScopeTable) -> Expr
     return if subject == {
         .Paren(inner, _, _) -> sema_expression_window_source(inner, scopes)
         // copy: `value` is a payload of read parameter `subject`, which keeps the original; the Val carrier owns this one
-        .Place(value, access, _, _) -> if access == PlaceAccess.Write -> Val(value.copy()) else -> None
+        .Place(value, access, _, _) -> if access == PlaceAccess.Write { Val(value.copy()) } else { None }
         .Ident(name, _, node) -> {
             if !name.starts_with("__jet_switch_subject_") && !(name == INTERNAL_TABLE_SUBJECT && node == AST_NODE_GENERATED) {
                 return None
             }
             index: sema_scope_resolve_index(scopes, name) ?? return None
-            if scopes.bindings[index].access == AccessConvention.Write -> Val(subject) else -> None
+            if scopes.bindings[index].access == AccessConvention.Write { Val(subject) } else { None }
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
     }
@@ -2407,17 +2407,17 @@ sema_expression_subject_moved: fn(subject: Expr) -> Bool Never! {
 sema_expression_window_names: fn(pattern: Pattern, names: ^[String]) {
     if pattern == {
         .Present(binding, _, inner, _) | .Ok(binding, _, inner, _) | .Err(binding, _, inner, _) -> {
-            if inner == .Val(nested) -> sema_expression_window_names(nested, ^names) else {
+            if inner == .Val(nested) { sema_expression_window_names(nested, ^names) } else {
                 names.push(binding.copy())
             }
         }
         .Variant(_, slots, _, _) -> {
-            loop slot in slots -> sema_expression_window_slot_names(slot, ^names)
+            loop slot in slots { sema_expression_window_slot_names(slot, ^names) }
         }
         .Struct(fields, _, _, _) -> {
             loop field in fields {
-                if field == .Bind(_, _, local, _) -> names.push(local.copy())
-                if field == .Nested(_, _, inner) -> sema_expression_window_names(inner, ^names)
+                if field == .Bind(_, _, local, _) { names.push(local.copy()) }
+                if field == .Nested(_, _, inner) { sema_expression_window_names(inner, ^names) }
             }
         }
         .Absent(_) | .Range(_, _, _) | .Or(_, _) | .List(_, _, _) | .Map(_, _, _) | .StrMatch(_, _) | .BinMatch(_, _) -> {}
@@ -2448,7 +2448,7 @@ sema_expression_pattern_binding_sources: fn(shape: TPatternShape, subject_ty: Ty
                     }
                 }
                 projected: Expr.Field{base: variant_source.copy(), member: field, span: span, id: AST_NODE_GENERATED}
-                ty: if index < payload.types.len() -> payload.types[index] else -> subject_ty
+                ty: if index < payload.types.len() { payload.types[index] } else { subject_ty }
                 sema_expression_pattern_slot_sources(slot, ty, projected, name, ^check, ^sources)
             }
         }
@@ -2456,7 +2456,7 @@ sema_expression_pattern_binding_sources: fn(shape: TPatternShape, subject_ty: Ty
             if inner == .Val(nested) {
                 ty: if sema_pattern_unwrap_tags(subject_ty) == {
                     .Option(payload) -> payload
-                    .Result(ok, err) -> if shape == .Err(_, _, _, _) -> err else -> ok
+                    .Result(ok, err) -> if shape == .Err(_, _, _, _) { err } else { ok }
                     .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> subject_ty
                 }
                 sema_expression_pattern_binding_sources(nested.shape, ty, source, name, ^check, ^sources)
@@ -2475,7 +2475,7 @@ sema_expression_pattern_binding_sources: fn(shape: TPatternShape, subject_ty: Ty
                         graph: check.program.registration_graph
                         row: sema_pattern_nominal_row(graph, check.environment.module_identity, subject_ty) ?? return
                         nominal: graph.modules[row.module_index].nominals[row.row]
-                        names: loop parameter in nominal.generic_params -> parameter.name
+                        names: [loop parameter in nominal.generic_params { parameter.name }]
                         actuals: sema_pattern_subject_args(subject_ty)
                         ^ty: subject_ty
                         loop registered in nominal.fields {
@@ -2504,7 +2504,7 @@ sema_expression_pattern_binding_sources: fn(shape: TPatternShape, subject_ty: Ty
 sema_expression_pattern_slot_sources: fn(slot: TPatternBinding, ty: Type, source: Expr, name: String, check: ^SemaBodyCheck, sources: ^[Expr]) {
     if slot == {
         .Bind(binding, _) -> {
-            if binding == name -> sources.push(source.copy())
+            if binding == name { sources.push(source.copy()) }
         }
         .Nested(nested) -> {
             sema_expression_pattern_binding_sources(nested.shape, ty, source, name, ^check, ^sources)
@@ -2556,7 +2556,7 @@ sema_expression_check_pattern_condition: fn(subject: Expr, pattern: Pattern, spa
     }
     source: sema_expression_window_source(subject, check.scopes)
     ^window_names: [String]{}
-    if source != None -> sema_expression_window_names(pattern, ^window_names)
+    if source != None { sema_expression_window_names(pattern, ^window_names) }
     checked_pattern: sema_check_pattern(checked_subject, pattern, TPatternPosition.Arm, false, false, ^check)
     owner: sema_scope_local_owner_key(check.scopes)
     local_module: sema_scope_environment_module_text(check.environment.*, check.program.*)
@@ -2582,7 +2582,7 @@ sema_expression_check_pattern_condition: fn(subject: Expr, pattern: Pattern, spa
             key: symbol_key_text(SymbolKind.Local, local_module, owner, updated.name)
             id: sema_symbol_id_of(check.program.*, ^check.context, key)
             updated.symbol_id = Val(id)
-            if window -> updated.mutable = true
+            if window { updated.mutable = true }
             symbol: Symbol{id: id, kind: SymbolKind.Local, name: updated.name, module_identity: check.environment.module_identity, owner: Val(owner.copy()), span: updated.span, ty: Val(updated.ty), visibility: 0}
             ^sources: [Expr]{}
             sema_expression_pattern_binding_sources(checked.pattern.shape, checked_subject.ty, source ?? subject, updated.name, ^check, ^sources)
@@ -2617,13 +2617,13 @@ sema_expression_check_pattern_condition: fn(subject: Expr, pattern: Pattern, spa
 // The bindings a failed pattern test still declares: each named recovery
 // binding with its recovered type and no payload sources.
 sema_expression_recovery_condition_bindings: fn(facts: [TPatternBindingFact], window_names: [String], owner: String, local_module: String, module_identity: ModuleID, program: SemaProgramTables, context: ^SemaCheckContext) -> [SemaConditionBinding] {
-    bindings: loop fact in facts -> {
-        if fact.name == "" || fact.name == "_" -> skip
+    bindings: [loop fact in facts {
+        if fact.name == "" || fact.name == "_" { skip }
         key: symbol_key_text(SymbolKind.Local, local_module, owner, fact.name)
         id: sema_symbol_id_of(program, ^context, key)
         symbol: Symbol{id: id, kind: SymbolKind.Local, name: fact.name, module_identity: module_identity, owner: Val(owner), span: fact.span, ty: Val(fact.ty), visibility: 0}
         SemaConditionBinding{symbol: symbol, key: key, window: window_names.contains(fact.name), sources: [Expr]{}}
-    }
+    }]
     bindings
 }
 
@@ -2634,18 +2634,18 @@ sema_expression_recovery_condition_bindings: fn(facts: [TPatternBindingFact], wi
 // nothing and add no report, so the subject's own fault is the only one
 // instead of an E0107 per name. Names `bound` already declares are skipped.
 sema_expression_unchecked_condition_bindings: fn(names: [BindName], bound: [SemaConditionBinding], owner: String, local_module: String, module_identity: ModuleID, program: SemaProgramTables, context: ^SemaCheckContext) -> [SemaConditionBinding] {
-    bindings: loop name in names -> {
-        if name.name == "" || name.name == "_" -> skip
+    bindings: [loop name in names {
+        if name.name == "" || name.name == "_" { skip }
         ^declared: false
         loop binding in bound {
-            if binding.symbol.name == name.name -> declared = true
+            if binding.symbol.name == name.name { declared = true }
         }
-        if declared -> skip
+        if declared { skip }
         key: symbol_key_text(SymbolKind.Local, local_module, owner, name.name)
         id: sema_symbol_id_of(program, ^context, key)
         symbol: Symbol{id: id, kind: SymbolKind.Local, name: name.name, module_identity: module_identity, owner: Val(owner), span: name.span, ty: None, visibility: 0}
         SemaConditionBinding{symbol: symbol, key: key, window: false, sources: [Expr]{}}
-    }
+    }]
     bindings
 }
 
@@ -2665,7 +2665,7 @@ sema_expression_check_condition_inner: fn(condition: Expr, check: ^SemaBodyCheck
         .PatternTest(subject, pattern, span, _) -> return sema_expression_check_pattern_condition(subject, pattern, span, ^check)
         .Binary(op, left, right, span, _) -> {
             if op == BinOp.Or && sema_expression_condition_binds(condition) {
-                if sema_expression_check_or_condition(left, right, span, ^check) == .Val(or_checked) -> return or_checked
+                if sema_expression_check_or_condition(left, right, span, ^check) == .Val(or_checked) { return or_checked }
             }
             if op == BinOp.And && sema_expression_condition_binds(condition) {
                 left_check: sema_expression_check_condition_inner(left, ^check)
@@ -2674,14 +2674,14 @@ sema_expression_check_condition_inner: fn(condition: Expr, check: ^SemaBodyCheck
                     sema_expression_condition_binding_names(right, ^names)
                     unchecked: sema_expression_unchecked_condition_bindings(names, left_check.bindings, sema_scope_local_owner_key(check.scopes), sema_scope_environment_module_text(check.environment.*, check.program.*), check.environment.module_identity, check.program.*, ^check.context)
                     ^bindings: left_check.bindings
-                    loop binding in unchecked -> bindings.push(binding)
+                    loop binding in unchecked { bindings.push(binding) }
                     return sema_expression_condition_failed(bindings)
                 }
                 // The right side of `&&` reads the names the left side bound.
                 sema_expression_declare_condition_bindings(left_checked.bindings, ^check, false)
                 right_check: sema_expression_check_condition_inner(right, ^check)
                 ^bindings: left_checked.bindings
-                loop binding in right_check.bindings -> bindings.push(binding)
+                loop binding in right_check.bindings { bindings.push(binding) }
                 right_checked: right_check.checked ?? return sema_expression_condition_failed(bindings)
                 value: sema_tree_node(Type.Bool, TExprKind.Binary{op: BinOp.And, overflow: false, line: 0, lhs: left_checked.value, rhs: right_checked.value}, span)
                 return sema_expression_condition_checked(SemaCheckedCondition{condition: TIfCond.And{left: left_checked.condition, right: right_checked.condition}, value: value, bindings: bindings})
@@ -2713,7 +2713,7 @@ sema_expression_check_or_condition: fn(left: Expr, right: Expr, span: Span, chec
         check.diagnostics.push(sema_error("E0521", span, "The sides of `||` bind different names: {shown_left} on the left, {shown_right} on the right", "The branch after `||` runs when either side matched, so a name only one side binds would have no value when the other side matched.", "Bind the same name on both sides, or test with `_` where the name isn't needed."))
         return Val(sema_expression_or_sides_failed(left, right, left_names, ^check))
     }
-    if left_names.len() == 0 -> return None
+    if left_names.len() == 0 { return None }
     loop name in left_names {
         right_span: sema_expression_or_binding_span(right_names, name)
         left_ty: sema_expression_or_side_type(left, name.name, name.span, ^check) ?? skip
@@ -2736,13 +2736,13 @@ sema_expression_or_sides_failed: fn(left: Expr, right: Expr, left_names: [BindNa
     right_check: sema_expression_check_condition_inner(right, ^check)
     ^bindings: left_check.bindings
     loop binding in right_check.bindings {
-        if !sema_expression_binding_names_have(left_names, binding.symbol.name) -> bindings.push(binding)
+        if !sema_expression_binding_names_have(left_names, binding.symbol.name) { bindings.push(binding) }
     }
     sema_expression_condition_failed(bindings)
 }
 
 // The type one side of a binding `||` gives `name`, probed as
-// `if side -> Val(name) else -> None`; None when the side does not check.
+// `if side { Val(name) } else { None }`; None when the side does not check.
 sema_expression_or_side_type: fn(side: Expr, name: String, read: Span, check: ^SemaBodyCheck) -> Type? {
     side_span: expr_span(side)
     probe: Expr.If{
@@ -2756,7 +2756,7 @@ sema_expression_or_side_type: fn(side: Expr, name: String, read: Span, check: ^S
     }
     ^discarded: [Diagnostic]{}
     probed: sema_probe_expression(probe, None, ^check, ^discarded) ?? return None
-    if sema_expr_unwrap_tag(probed.ty) == .Option(payload) -> return Val(payload)
+    if sema_expr_unwrap_tag(probed.ty) == .Option(payload) { return Val(payload) }
     None
 }
 
@@ -2765,7 +2765,7 @@ sema_expression_or_side_type: fn(side: Expr, name: String, read: Span, check: ^S
 SEMA_OR_BINDING_PREFIX: "__jet_or_"
 
 // `a || b` whose sides bind the same names reads as one test of the side that
-// matched: `(if a -> Val(n) else if b -> Val(n) else -> None) == .Val(n)`, so
+// matched: `(if a { Val(n) } else if b { Val(n) } else { None }) == .Val(n)`, so
 // the success branch binds `n` from either side and each side's names stay
 // inside its own test. Several names travel as one record under a generated
 // name, `… == .Val(__jet_or_S) && Val(__jet_or_S.n) == .Val(n) && …`. A name
@@ -2773,8 +2773,8 @@ SEMA_OR_BINDING_PREFIX: "__jet_or_"
 // its binding on, so each side reads its names at their binding spans, and
 // the branch's names are bound at the left side's.
 sema_expression_or_binding_test: fn(left: Expr, right: Expr, names: [BindName], right_names: [BindName], span: Span) -> Expr {
-    carrier_name: if names.len() == 1 -> names[0].name.copy() else -> "{SEMA_OR_BINDING_PREFIX}{span.start}"
-    carrier_span: if names.len() == 1 -> names[0].span else -> span
+    carrier_name: if names.len() == 1 { names[0].name.copy() } else { "{SEMA_OR_BINDING_PREFIX}{span.start}" }
+    carrier_span: if names.len() == 1 { names[0].span } else { span }
     left_span: expr_span(left)
     right_span: expr_span(right)
     taken: Expr.If{
@@ -2795,7 +2795,7 @@ sema_expression_or_binding_test: fn(left: Expr, right: Expr, names: [BindName], 
         id: AST_NODE_GENERATED,
     }
     ^test: Expr.PatternTest{subject: Expr.Paren{value: taken, span: span, id: AST_NODE_GENERATED}, pattern: sema_expression_or_binding_pattern(carrier_name.copy(), carrier_span, span), span: span, id: AST_NODE_GENERATED}
-    if names.len() == 1 -> return test
+    if names.len() == 1 { return test }
     loop name in names {
         field: Expr.Field{base: Expr.Ident{name: carrier_name.copy(), span: name.span, id: AST_NODE_GENERATED}, member: name.name.copy(), span: name.span, id: AST_NODE_GENERATED}
         unpack: Expr.PatternTest{subject: sema_expression_or_binding_val(field, name.span), pattern: sema_expression_or_binding_pattern(name.name.copy(), name.span, name.span), span: name.span, id: AST_NODE_GENERATED}
@@ -2816,7 +2816,7 @@ sema_expression_or_binding_pattern: fn(name: String, name_span: Span, span: Span
 // The value one side of a binding `||` hands to its success branch: the one
 // name it binds, or a record of all of them, each read where `side` binds it.
 sema_expression_or_binding_carrier: fn(names: [BindName], side: [BindName], span: Span) -> Expr {
-    if names.len() == 1 -> return Expr.Ident{name: names[0].name.copy(), span: sema_expression_or_binding_span(side, names[0]), id: AST_NODE_GENERATED}
+    if names.len() == 1 { return Expr.Ident{name: names[0].name.copy(), span: sema_expression_or_binding_span(side, names[0]), id: AST_NODE_GENERATED} }
     ^fields: [ExprField]{}
     loop name in names {
         read: sema_expression_or_binding_span(side, name)
@@ -2829,33 +2829,33 @@ sema_expression_or_binding_carrier: fn(names: [BindName], side: [BindName], span
 // to `name`'s own span is never taken.
 sema_expression_or_binding_span: fn(side: [BindName], name: BindName) -> Span Never! {
     loop bound in side {
-        if bound.name == name.name -> return bound.span
+        if bound.name == name.name { return bound.span }
     }
     name.span
 }
 
 // Whether two sides of `||` bind the same names, in any order.
 sema_expression_same_binding_names: fn(left: [BindName], right: [BindName]) -> Bool Never! {
-    if left.len() != right.len() -> return false
+    if left.len() != right.len() { return false }
     loop name in left {
-        if !sema_expression_binding_names_have(right, name.name) -> return false
+        if !sema_expression_binding_names_have(right, name.name) { return false }
     }
     true
 }
 
 sema_expression_binding_names_have: fn(names: [BindName], name: String) -> Bool Never! {
     loop bound in names {
-        if bound.name == name -> return true
+        if bound.name == name { return true }
     }
     false
 }
 
 // The names one side of `||` binds, as a report shows them.
 sema_expression_binding_names_shown: fn(names: [BindName]) -> String {
-    if names.len() == 0 -> return "nothing"
+    if names.len() == 0 { return "nothing" }
     ^shown: ""
     loop (index, name) in names {
-        if index > 0 -> shown = "{shown}, "
+        if index > 0 { shown = "{shown}, " }
         shown = "{shown}`{name.name}`"
     }
     shown
@@ -2893,10 +2893,10 @@ sema_expression_ident_name: fn(expr: Expr) -> BindName? {
 sema_expression_absent_optional_test: fn(condition: Expr) -> {name: BindName, span: Span}? {
     if condition == {
         .Binary(op, left, right, span, _) -> {
-            if op != BinOp.Eq -> return None
+            if op != BinOp.Eq { return None }
             ^subject: left
             if !sema_expression_absent_none(right) {
-                if !sema_expression_absent_none(left) -> return None
+                if !sema_expression_absent_none(left) { return None }
                 subject = right
             }
             name: sema_expression_ident_name(subject) ?? return None
@@ -2908,7 +2908,7 @@ sema_expression_absent_optional_test: fn(condition: Expr) -> {name: BindName, sp
                 .Variant(variant, bindings, _, _) -> variant == "None" && bindings.len() == 0
                 .Present(_, _, _, _) | .Ok(_, _, _, _) | .Err(_, _, _, _) | .Range(_, _, _) | .Or(_, _) | .Struct(_, _, _, _) | .List(_, _, _) | .Map(_, _, _) | .StrMatch(_, _) | .BinMatch(_, _) -> false
             }
-            if !absent -> return None
+            if !absent { return None }
             name: sema_expression_ident_name(subject) ?? return None
             Val({name: name, span: span})
         }
@@ -2944,15 +2944,15 @@ sema_expression_rewrite_optional_ne_none: fn(condition: Expr, scopes: SemaScopeT
     if condition == {
         .Binary(op, left, right, span, node) -> {
             if op == BinOp.Ne {
-                if !sema_expression_absent_none(right) -> return None
+                if !sema_expression_absent_none(right) { return None }
                 name: sema_expression_ident_name(left) ?? return None
-                if sema_expression_flow_optional_payload(scopes, name.name) == None -> return None
+                if sema_expression_flow_optional_payload(scopes, name.name) == None { return None }
                 return Val(sema_expression_presence_test(name, span))
             }
-            if op != BinOp.And -> return None
+            if op != BinOp.And { return None }
             rewritten_left: sema_expression_rewrite_optional_ne_none(left, scopes)
             rewritten_right: sema_expression_rewrite_optional_ne_none(right, scopes)
-            if rewritten_left == None && rewritten_right == None -> return None
+            if rewritten_left == None && rewritten_right == None { return None }
             Val(Expr.Binary{op: op, left: rewritten_left ?? left, right: rewritten_right ?? right, span: span, id: node})
         }
         .Paren(inner, span, node) -> {
@@ -2970,7 +2970,7 @@ sema_expression_rewrite_optional_ne_none: fn(condition: Expr, scopes: SemaScopeT
 // symbol identities for the branch.
 sema_expression_check_condition: fn(condition: Expr, check: ^SemaBodyCheck) -> SemaConditionCheck {
     rewritten: sema_expression_rewrite_optional_ne_none(condition, check.scopes)
-    if rewritten == .Val(presence) -> return sema_expression_check_condition(presence, ^check)
+    if rewritten == .Val(presence) { return sema_expression_check_condition(presence, ^check) }
     if !sema_expression_condition_binds(condition) {
         return sema_expression_check_condition_inner(condition, ^check)
     }
@@ -2990,8 +2990,8 @@ sema_expression_check_condition: fn(condition: Expr, check: ^SemaBodyCheck) -> S
 // `#SingleUse` duty exactly as a plain binding of the same value does.
 sema_expression_declare_condition_bindings: fn(bindings: [SemaConditionBinding], check: ^SemaBodyCheck, track: Bool) {
     loop binding in bindings {
-        extracted_view_mut: if !binding.window && binding.symbol.ty == .Val(bound_ty) -> if sema_expr_unwrap_tag(bound_ty) == .Apply(view_name, _) -> view_name == "ViewMut" else -> false else -> false
-        access: if binding.window || extracted_view_mut -> AccessConvention.Write else -> AccessConvention.Read
+        extracted_view_mut: if !binding.window && binding.symbol.ty == .Val(bound_ty) { if sema_expr_unwrap_tag(bound_ty) == .Apply(view_name, _) { view_name == "ViewMut" } else { false } } else { false }
+        access: if binding.window || extracted_view_mut { AccessConvention.Write } else { AccessConvention.Read }
         // Resolved before the binding can shadow its subject's root name.
         in_place: !binding.window && !extracted_view_mut && sema_expression_sources_read_in_place(binding.sources, check.scopes)
         if !sema_scope_declare_local(^check.scopes, binding.symbol, binding.key, binding.window, access, None, false) {
@@ -3004,7 +3004,7 @@ sema_expression_declare_condition_bindings: fn(bindings: [SemaConditionBinding],
             // `x == .Val(x)` over a stable Optional refines `x` to its payload.
             sema_scope_refine_local(^check.scopes, binding.symbol, binding.key)
         }
-        if in_place -> sema_scope_mark_place_alias(^check.scopes, binding.symbol.name)
+        if in_place { sema_scope_mark_place_alias(^check.scopes, binding.symbol.name) }
         if !binding.window && !extracted_view_mut && binding.sources.len() > 0 {
             if sema_ownership_expr_root_name(binding.sources[0]) == .Val(subj) && !subj.starts_with("__jet_") {
                 sema_scope_mark_pattern_subject(^check.scopes, binding.symbol.name, subj)
@@ -3037,7 +3037,7 @@ sema_expression_declare_condition_bindings: fn(bindings: [SemaConditionBinding],
 // moves into the match, and a call result is a temporary the match owns.
 sema_expression_sources_read_in_place: fn(sources: [Expr], scopes: SemaScopeTable) -> Bool Never! {
     loop source in sources {
-        if sema_expression_source_reads_in_place(source, scopes) -> return true
+        if sema_expression_source_reads_in_place(source, scopes) { return true }
     }
     false
 }
@@ -3076,10 +3076,10 @@ sema_expression_if_rebound_chain: fn(subject: Expr, else_value: Expr) -> Expr {
 
 sema_expression_if_hoisted: fn(subject: Expr, condition: Expr, then_body: [Stmt], then_value: Expr, else_body: [Stmt], else_value: Expr, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
     table_it: sema_expression_if_subject_is_table_it(subject)
-    if table_it -> sema_scope_enter(^check.scopes, ^check.state, "if.it@{span.start}")
+    if table_it { sema_scope_enter(^check.scopes, ^check.state, "if.it@{span.start}") }
     binding: sema_expression_if_bind_subject(subject, condition, else_value, ^check)
-    checked: if binding != None -> sema_expression_if(sema_expression_if_rebound_condition(subject, condition), then_body, then_value, else_body, sema_expression_if_rebound_chain(subject, else_value), span, expected, ^check) else -> None
-    if table_it -> sema_single_use_leave_scope(^check)
+    checked: if binding != None { sema_expression_if(sema_expression_if_rebound_condition(subject, condition), then_body, then_value, else_body, sema_expression_if_rebound_chain(subject, else_value), span, expected, ^check) } else { None }
+    if table_it { sema_single_use_leave_scope(^check) }
     binding_stmt: binding ?? return None
     table: checked ?? return None
     Val(sema_tree_node(table.ty, TExprKind.InlineBlock{body: [TStmt]{binding_stmt, TStmt.ExprStmt{value: table, span: span}}}, span))
@@ -3092,7 +3092,7 @@ sema_expression_if_hoisted: fn(subject: Expr, condition: Expr, then_body: [Stmt]
 sema_expression_if_continues_dispatch: fn(else_value: Expr, name: String) -> Bool Never! {
     if else_value == .If(next_condition, _, _, _, _, _, _) {
         if sema_expression_if_condition_subject(next_condition) == .Val(subject) {
-            if subject == .Ident(subject_name, _, _) -> return subject_name == name
+            if subject == .Ident(subject_name, _, _) { return subject_name == name }
         }
     }
     false
@@ -3104,31 +3104,31 @@ sema_expression_if_continues_dispatch: fn(else_value: Expr, name: String) -> Boo
 // `NoElse`, and the table's E0307 coverage would then read the `None` arm as
 // `.Val` and report `None` missing.
 sema_expression_if_absent_test_swaps: fn(else_value: Expr, name: String) -> Bool Never! {
-    if else_value == .NoElse(_, _) -> return false
+    if else_value == .NoElse(_, _) { return false }
     !sema_expression_if_continues_dispatch(else_value, name)
 }
 
 // Law 3: `!p` binds nothing for its success branch, and the names `p` binds
-// hold in its failure branch, where `p` matched. `if !(x == .Val(v)) -> a
-// else -> b` therefore reads as `if x == .Val(v) -> b else -> a`: the test is
+// hold in its failure branch, where `p` matched. `if !(x == .Val(v)) { a }
+// else { b }` therefore reads as `if x == .Val(v) { b } else { a }`: the test is
 // evaluated once at the same point, and only the mutually exclusive branches
 // change places. The tested `p` when `condition` is `!p` over a test that
 // binds a name and there is an else branch for the names to hold in.
 sema_expression_negated_binding_test: fn(condition: Expr, else_body: [Stmt], else_value: Expr) -> Expr? {
-    if else_body.len() == 0 && else_value == .NoElse(_, _) -> return None
+    if else_body.len() == 0 && else_value == .NoElse(_, _) { return None }
     sema_expression_negated_binding_operand(condition)
 }
 
 // The `p` of a condition `!p` whose test `p` binds a name.
 sema_expression_negated_binding_operand: fn(condition: Expr) -> Expr? {
-    if condition == .Paren(inner, _, _) -> return sema_expression_negated_binding_operand(inner)
+    if condition == .Paren(inner, _, _) { return sema_expression_negated_binding_operand(inner) }
     if condition == .Unary(op, operand, _, _) {
-        if op != UnOp.Not -> return None
+        if op != UnOp.Not { return None }
         ^names: [BindName]{}
         sema_expression_condition_binding_names(operand, ^names)
         // copy: `operand` is a payload of read parameter `condition`; the
         // swapped `if` owns its test.
-        if names.len() > 0 -> return Val(operand.copy())
+        if names.len() > 0 { return Val(operand.copy()) }
     }
     None
 }
@@ -3140,12 +3140,12 @@ sema_expression_negated_binding_operand: fn(condition: Expr) -> Expr? {
 // (`then_arm`) also reads the names `condition` binds; the else arm does not.
 sema_expression_if_next_word: fn(value: Expr, scopes: SemaScopeTable, condition: Expr, then_arm: Bool) -> Bool Never! {
     if value == .Ident(name, _, _) {
-        if name != "skip" || sema_scope_resolve_index(scopes, name) != None -> return false
+        if name != "skip" || sema_scope_resolve_index(scopes, name) != None { return false }
         if then_arm {
             ^bound: [BindName]{}
             sema_expression_condition_binding_names(condition, ^bound)
             loop binding in bound {
-                if binding.name == name -> return false
+                if binding.name == name { return false }
             }
         }
         return true
@@ -3165,7 +3165,7 @@ sema_expression_condition_binding_names: fn(condition: Expr, names: ^[BindName])
                 sema_expression_condition_binding_names(left, ^names)
                 sema_expression_condition_binding_names(right, ^names)
             }
-            if op == BinOp.Or -> sema_expression_condition_binding_names(left, ^names)
+            if op == BinOp.Or { sema_expression_condition_binding_names(left, ^names) }
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
     }
@@ -3239,15 +3239,15 @@ sema_expression_if: fn(condition: Expr, then_body: [Stmt], then_value: Expr, els
     // Card #1440 / E0307: the outermost level of an else-less dispatch chain
     // proves coverage once, after every nested level has been checked.
     chain_head: sema_coverage_is_noelse_chain(else_body, else_value, span) && !check.context.noelse_chain_starts.contains(span.start)
-    if chain_head -> check.context.noelse_chain_starts.push(span.start)
+    if chain_head { check.context.noelse_chain_starts.push(span.start) }
     // E0641: the outermost level of a table with an `else` arm checks whether
     // its subject is a closed set, which no `else` may stand in for.
     else_table_head: !chain_head && !check.context.noelse_chain_starts.contains(span.start) && sema_coverage_is_else_table(check, span)
-    if else_table_head -> check.context.noelse_chain_starts.push(span.start)
+    if else_table_head { check.context.noelse_chain_starts.push(span.start) }
     // A catch-all `.Err(e)` over an open failure union binds `e` as `Err`.
     caught: sema_catch_all_err_arm(condition, check)
     condition_mark: check.diagnostics.len()
-    condition_check: if caught == .Val(found) -> sema_expression_check_condition(found.cond, ^check) else -> sema_expression_check_condition(condition, ^check)
+    condition_check: if caught == .Val(found) { sema_expression_check_condition(found.cond, ^check) } else { sema_expression_check_condition(condition, ^check) }
     if condition_check.checked == None && !sema_has_error_since(check.diagnostics, condition_mark) {
         return None
     }
@@ -3264,14 +3264,14 @@ sema_expression_if: fn(condition: Expr, then_body: [Stmt], then_value: Expr, els
     then_mark: sema_scope_mark(^check.scopes)
     sema_scope_enter(^check.scopes, ^check.state, "if.then@{span.start}")
     sema_expression_declare_condition_bindings(condition_check.bindings, ^check, true)
-    then_result: if caught == .Val(found) -> sema_catch_all_err_check_body(found, then_body, then_mark.return_type, ^check, then_mark.loop_depth) else -> sema_check_statements(then_body, then_mark.return_type, ^check, then_mark.loop_depth)
+    then_result: if caught == .Val(found) { sema_catch_all_err_check_body(found, then_body, then_mark.return_type, ^check, then_mark.loop_depth) } else { sema_check_statements(then_body, then_mark.return_type, ^check, then_mark.loop_depth) }
     if !then_result.complete {
         sema_scope_leave(^check.scopes, ^check.state)
         sema_scope_rollback(^check.scopes, then_mark)
         found_sites: check.state.share_found
         sema_ownership_fork_drop(^check.state, fork, found_sites, [SemaOwnershipShareSite]{})
         if quiet_then {
-            loop check.diagnostics.len() > then_diagnostic_start -> ^_: check.diagnostics.pop()
+            loop check.diagnostics.len() > then_diagnostic_start { ^_: check.diagnostics.pop() }
         }
         return None
     }
@@ -3297,14 +3297,14 @@ sema_expression_if: fn(condition: Expr, then_body: [Stmt], then_value: Expr, els
         deferred_then_state.push(sema_ownership_state_snapshot(check.state))
     } else {
         carrier_sibling: expected == None && sema_expression_uncontextual_err_arm(else_value, check.scopes)
-        first_value: if carrier_sibling -> sema_check_expression_carrier(then_value, expected, ^check) else -> sema_check_expression(then_value, expected, ^check)
+        first_value: if carrier_sibling { sema_check_expression_carrier(then_value, expected, ^check) } else { sema_check_expression(then_value, expected, ^check) }
         first: first_value ?? {
             sema_scope_leave(^check.scopes, ^check.state)
             sema_scope_rollback(^check.scopes, then_mark)
             found_sites: check.state.share_found
             sema_ownership_fork_drop(^check.state, fork, found_sites, [SemaOwnershipShareSite]{})
             if quiet_then {
-                loop check.diagnostics.len() > then_diagnostic_start -> ^_: check.diagnostics.pop()
+                loop check.diagnostics.len() > then_diagnostic_start { ^_: check.diagnostics.pop() }
             }
             return None
         }
@@ -3314,11 +3314,11 @@ sema_expression_if: fn(condition: Expr, then_body: [Stmt], then_value: Expr, els
         then_path = sema_ownership_fork_path(check.state, fork)
     }
     if quiet_then {
-        loop check.diagnostics.len() > then_diagnostic_start -> ^_: check.diagnostics.pop()
+        loop check.diagnostics.len() > then_diagnostic_start { ^_: check.diagnostics.pop() }
     }
     sema_scope_rollback(^check.scopes, then_mark)
     sema_ownership_fork_rollback(^check.state, fork)
-    then_found: if defer_then -> deferred_then_state[0].share_found else -> then_path.share_found
+    then_found: if defer_then { deferred_then_state[0].share_found } else { then_path.share_found }
 
     else_mark: sema_scope_mark(^check.scopes)
     sema_scope_enter(^check.scopes, ^check.state, "if.else@{span.start}")
@@ -3332,7 +3332,7 @@ sema_expression_if: fn(condition: Expr, then_body: [Stmt], then_value: Expr, els
     }
     // Decision-table continuations retain a live optional sibling even when
     // a later error arm diverges instead of producing an optional value.
-    optional_continuation: if else_value == .If(_, _, _, _, _, _, _) -> true else -> sema_expression_bare_absent_arm(else_value, true)
+    optional_continuation: if else_value == .If(_, _, _, _, _, _, _) { true } else { sema_expression_bare_absent_arm(else_value, true) }
     sibling_expected: sema_expression_absent_sibling(then_first)
     ^else_expected: if {
         sibling_rule && optional_continuation && sibling_expected != None -> Val(sibling_expected)
@@ -3351,9 +3351,9 @@ sema_expression_if: fn(condition: Expr, then_body: [Stmt], then_value: Expr, els
     // An else-if link continues this level's chain, so a chain of any length
     // is one source nesting level; only the forms inside an arm nest deeper.
     chain_link: else_body.len() == 0 && else_value == .If(_, _, _, _, _, _, _)
-    if chain_link -> sema_leave_source_nesting(^check.context)
-    else_value_checked: if defer_then_err -> sema_check_expression_carrier(else_value, else_expected, ^check) else -> sema_check_expression(else_value, else_expected, ^check)
-    if chain_link -> check.context.source_nesting += 1
+    if chain_link { sema_leave_source_nesting(^check.context) }
+    else_value_checked: if defer_then_err { sema_check_expression_carrier(else_value, else_expected, ^check) } else { sema_check_expression(else_value, else_expected, ^check) }
+    if chain_link { check.context.source_nesting += 1 }
     else_checked: else_value_checked ?? {
         sema_scope_leave(^check.scopes, ^check.state)
         sema_scope_rollback(^check.scopes, else_mark)
@@ -3379,7 +3379,7 @@ sema_expression_if: fn(condition: Expr, then_body: [Stmt], then_value: Expr, els
 
     deferred_diagnostic_start: check.diagnostics.len()
     then_checked: then_first ?? {
-        deferred_expected: if defer_then_err -> sema_expression_err_sibling(Val(else_checked)) else -> sema_expression_absent_sibling(Val(else_checked))
+        deferred_expected: if defer_then_err { sema_expression_err_sibling(Val(else_checked)) } else { sema_expression_absent_sibling(Val(else_checked)) }
         sema_body_check_swap_state(^check, ^deferred_then_state[0])
         sema_body_check_swap_scopes(^check, ^deferred_then_scopes[0])
         deferred_checked: sema_check_expression(then_value, deferred_expected, ^check)
@@ -3398,7 +3398,7 @@ sema_expression_if: fn(condition: Expr, then_body: [Stmt], then_value: Expr, els
         }
     }
     if quiet_then {
-        loop check.diagnostics.len() > deferred_diagnostic_start -> ^_: check.diagnostics.pop()
+        loop check.diagnostics.len() > deferred_diagnostic_start { ^_: check.diagnostics.pop() }
     }
     if deferred_then_state.len() > 0 {
         sema_ownership_keep_mutations(^check.state, deferred_then_state[0])
@@ -3410,7 +3410,7 @@ sema_expression_if: fn(condition: Expr, then_body: [Stmt], then_value: Expr, els
         then_path = sema_ownership_fork_path(deferred_then_state[0], fork)
     } else {
         if !quiet_then {
-            loop diagnostic in then_end_diagnostics -> check.diagnostics.push(diagnostic)
+            loop diagnostic in then_end_diagnostics { check.diagnostics.push(diagnostic) }
         }
     }
     // The single-use check reads the state before the `if`, which the
@@ -3427,10 +3427,10 @@ sema_expression_if: fn(condition: Expr, then_body: [Stmt], then_value: Expr, els
     sema_ownership_fork_apply(^check.state, joined)
     sema_ownership_fork_close(^check.state, fork)
     // A share site found on an arm that leaves is still found.
-    loop site in then_path.share_found -> sema_ownership_note_share_found(^check.state, site)
-    loop site in else_path.share_found -> sema_ownership_note_share_found(^check.state, site)
+    loop site in then_path.share_found { sema_ownership_note_share_found(^check.state, site) }
+    loop site in else_path.share_found { sema_ownership_note_share_found(^check.state, site) }
     // The quiet then arm's type is not compared either: the level has no value.
-    if quiet_then -> return None
+    if quiet_then { return None }
     ^joined_then: then_checked
     ^joined_else: else_checked
     result_ty: if {
@@ -3491,7 +3491,7 @@ sema_expression_if: fn(condition: Expr, then_body: [Stmt], then_value: Expr, els
 sema_expression_type_table_param: fn(condition: Expr, check: SemaBodyCheck) -> String? {
     if condition == {
         .Binary(op, left, _, _, _) -> {
-            if op == BinOp.Eq -> return sema_stmt_type_switch_param(left, check)
+            if op == BinOp.Eq { return sema_stmt_type_switch_param(left, check) }
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
     }
@@ -3508,13 +3508,13 @@ priv sema_expression_type_table_check_arm: fn(arm_body: [Stmt], arm_value: Expr,
     sema_scope_enter(^check.scopes, ^check.state, "if.arm@{arm_span.start}")
     ^body: sema_check_statements(arm_body, arm_return, ^check, mark.loop_depth)
     ^value: TExpr?{None}
-    if body.complete -> value = sema_check_expression(arm_value, arm_expected, ^check)
+    if body.complete { value = sema_check_expression(arm_value, arm_expected, ^check) }
     sema_single_use_leave_scope(^check)
     path: sema_ownership_fork_path(check.state, fork)
     sema_ownership_fork_rollback(^check.state, branch_fork)
     sema_ownership_fork_close(^check.state, branch_fork)
     sema_scope_rollback(^check.scopes, mark)
-    loop site in path.share_found -> arm_found.push(site)
+    loop site in path.share_found { arm_found.push(site) }
     checked: value ?? return false
     never: Type.Named{name: "Never"}
     if !sema_stmt_block_has_no_fallthrough(arm_body) && checked.ty != never {
@@ -3546,7 +3546,7 @@ priv sema_expression_type_table_walk: fn(param: String, names: [String], conditi
         sema_stmt_type_switch_rebind(^check.scopes, param, arm_type)
         tests.push(sema_stmt_type_test_condition(param, arm_type, expr_span(condition), ^check.context).value)
         targets.push(arm_type)
-        arm_ok: sema_expression_type_table_check_arm(then_body, then_value, expr_span(condition), if substituted_return == .Val(_) -> substituted_return else -> mark.return_type, if substituted_expected == .Val(_) -> substituted_expected else -> expected, fork, mark, ^check, ^reaching, ^arm_found, ^arm_bodies, ^arm_values)
+        arm_ok: sema_expression_type_table_check_arm(then_body, then_value, expr_span(condition), if substituted_return == .Val(_) { substituted_return } else { mark.return_type }, if substituted_expected == .Val(_) { substituted_expected } else { expected }, fork, mark, ^check, ^reaching, ^arm_found, ^arm_bodies, ^arm_values)
         if !arm_ok {
             complete = false
         }
@@ -3558,7 +3558,7 @@ priv sema_expression_type_table_walk: fn(param: String, names: [String], conditi
             rest: sema_expression_type_table_walk(param, names, level_condition, level_body, level_value, level_else_body, level_else_value, span, expected, fork, ^check, ^targets, ^tests, ^arm_bodies, ^arm_values, ^reaching, ^arm_found)
             return {no_else: rest.no_else, complete: complete && rest.complete}
         }
-        if else_value == .NoElse(_, _) -> return {no_else: true, complete: complete}
+        if else_value == .NoElse(_, _) { return {no_else: true, complete: complete} }
     }
     mark: sema_scope_mark(^check.scopes)
     if !sema_expression_type_table_check_arm(else_body, else_value, span, mark.return_type, expected, fork, mark, ^check, ^reaching, ^arm_found, ^arm_bodies, ^arm_values) {
@@ -3582,19 +3582,19 @@ sema_expression_type_table: fn(param: String, condition: Expr, then_body: [Stmt]
     no_else: walk.no_else
     complete: walk.complete
     sema_ownership_fork_rollback(^check.state, fork)
-    single_use_moves: loop path in reaching -> sema_single_use_path_moves(check.state, path)
+    single_use_moves: [loop path in reaching { sema_single_use_path_moves(check.state, path) }]
     sema_single_use_check_paths(^check, single_use_moves)
     base: sema_ownership_fork_base(fork)
-    joined: if sema_ownership_paths_join(check.state, fork, ^reaching) == .Val(merged) -> sema_ownership_path_join(check.state, fork, merged, merged, true, check.state.share_found) else -> sema_ownership_path_join(check.state, fork, base, base, false, check.state.share_found)
+    joined: if sema_ownership_paths_join(check.state, fork, ^reaching) == .Val(merged) { sema_ownership_path_join(check.state, fork, merged, merged, true, check.state.share_found) } else { sema_ownership_path_join(check.state, fork, base, base, false, check.state.share_found) }
     sema_ownership_fork_apply(^check.state, joined)
     sema_ownership_fork_close(^check.state, fork)
-    loop site in arm_found -> sema_ownership_note_share_found(^check.state, site)
+    loop site in arm_found { sema_ownership_note_share_found(^check.state, site) }
     // Types are an open set, so a type table ends in `else`.
     if no_else {
         check.diagnostics.push(sema_error("E0003", span, "a type table needs an `else` arm", "types are an open set, so no list of type arms covers every `{param}`", "add `else -> {{ ... }}` after the last arm"))
         return None
     }
-    if !complete -> return None
+    if !complete { return None }
     // Built from `else` back: the last checked value is `else`'s.
     ^chain_value: arm_values.pop() ?? return None
     ^chain_body: arm_bodies.pop() ?? return None
@@ -3612,7 +3612,7 @@ sema_expression_type_table: fn(param: String, condition: Expr, then_body: [Stmt]
 // Two spellings of one declared type (the written `Kind` and the canonical
 // `module.Kind` a resolved type carries) are the same type at a merge.
 sema_expression_nominal_identity: fn(left: Type, right: Type, check: SemaBodyCheck) -> Bool Never! {
-    if type_identity_equal(left, right) -> return true
+    if type_identity_equal(left, right) { return true }
     type_identity_equal(sema_expr_expected_type(left, check.environment.*, check.program.*), sema_expr_expected_type(right, check.environment.*, check.program.*))
 }
 
@@ -3624,7 +3624,7 @@ sema_expression_if_carrier: fn(expected: Type?, then_ty: Type, else_ty: Type) ->
         .Result(ok, _) -> {
             then_fits: type_identity_equal(then_ty, carrier) || type_identity_equal(then_ty, ok)
             else_fits: type_identity_equal(else_ty, carrier) || type_identity_equal(else_ty, ok)
-            if then_fits && else_fits -> return Val(carrier)
+            if then_fits && else_fits { return Val(carrier) }
             None
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
@@ -3632,7 +3632,7 @@ sema_expression_if_carrier: fn(expected: Type?, then_ty: Type, else_ty: Type) ->
 }
 
 sema_expression_lift_into_carrier: fn(value: ^^TExpr, carrier: Type) -> TExpr {
-    if type_identity_equal(value.ty, carrier) -> return value
+    if type_identity_equal(value.ty, carrier) { return value }
     span: value.span
     sema_tree_node(carrier, TExprKind.Ok{value: value}, span)
 }
@@ -3642,10 +3642,10 @@ sema_expression_compare_chain: fn(operands: [Expr], ops: [BinOp], hooks: [Bool],
         check.diagnostics.push(sema_error("E0109", span, "a comparison chain needs one operator between each pair of operands", "each comparison joins two neighboring values", "write a complete comparison expression"))
         return None
     }
-    checked: loop operand in operands -> {
+    checked: [loop operand in operands {
         value: sema_check_expression(operand, None, ^check) ?? return None
         value
-    }
+    }]
     line: sema_source_line_at(check.environment.source_segments, span) ?? return None
     loop (index, op) in ops {
         if op == BinOp.And || op == BinOp.Or || op == BinOp.Compare {
@@ -3655,7 +3655,7 @@ sema_expression_compare_chain: fn(operands: [Expr], ops: [BinOp], hooks: [Bool],
         pair: sema_comparability_check_binary(op, checked[index], checked[index + 1], expr_span(operands[index + 1]), line, ^check)
         if {
             pair.handled -> {
-                if pair.value == None -> return None
+                if pair.value == None { return None }
             }
             else -> {
                 _: sema_expr_binary_type(op, checked[index].ty, checked[index + 1].ty, expr_span(operands[index + 1]), ^check.diagnostics) ?? return None

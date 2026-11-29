@@ -53,7 +53,7 @@ parser_add_habit: fn(state: ^JetParserState, span: Span, what: String, why: Stri
         return
     }
     ^diagnostic: diagnostic_with_edit(diagnostic_from_registry("E0003", Val(span), what, why, fix), edit)
-    loop extra in more -> diagnostic.fix_edits.push(extra)
+    loop extra in more { diagnostic.fix_edits.push(extra) }
     state.diagnostics.push(diagnostic)
 }
 
@@ -69,18 +69,18 @@ parser_habit_abort: fn(state: ^JetParserState) Never! {
 parser_line_end_of: fn(state: JetParserState, offset: Int) -> Int Never! {
     end: parser_source_end_offset(state)
     ^at: offset
-    loop at < end && parser_source_byte(state, at) != 10 -> at += 1
+    loop at < end && parser_source_byte(state, at) != 10 { at += 1 }
     at
 }
 
 // The index of the `:` that ends the header line starting at token `from`,
 // as Python opens a block; -1 when the line ends any other way.
 parser_header_colon_index: fn(state: JetParserState, from: Int) -> Int Never! {
-    if from >= state.tokens.len() -> return -1
+    if from >= state.tokens.len() { return -1 }
     line_end: parser_line_end_of(state, state.tokens[from].span.start)
     loop index in from..<state.tokens.len() {
         token: state.tokens[index]
-        if token.kind == TOKEN_EOF || token.span.start >= line_end -> return -1
+        if token.kind == TOKEN_EOF || token.span.start >= line_end { return -1 }
         if token.kind == TOKEN_COLON && (index + 1 >= state.tokens.len() || state.tokens[index + 1].span.start >= line_end || state.tokens[index + 1].kind == TOKEN_EOF) {
             return index
         }
@@ -100,7 +100,7 @@ parser_colon_block_edits: fn(state: JetParserState, colon: Span) -> [TextEdit] N
     max_line: state.line_base + state.line_starts.len()
     loop line <= max_line {
         local: line - 1 - state.line_base
-        if local < 0 || local >= state.line_starts.len() -> break
+        if local < 0 || local >= state.line_starts.len() { break }
         start: state.line_starts[local]
         width: parser_line_indent_width(state, start)
         blank: start + width >= size || parser_is_space_byte(parser_source_byte(state, start + width))
@@ -111,7 +111,7 @@ parser_colon_block_edits: fn(state: JetParserState, colon: Span) -> [TextEdit] N
         line += 1
     }
     closer: "{parser_source_slice(state, header_start, header_start + indent)}}}\n"
-    text: if at == size && size > state.source_offset && parser_source_byte(state, size - 1) != 10 -> "\n{closer}" else -> closer
+    text: if at == size && size > state.source_offset && parser_source_byte(state, size - 1) != 10 { "\n{closer}" } else { closer }
     [TextEdit]{TextEdit{span: colon, new_text: " {{"}, TextEdit{span: Span{start: at, end: at}, new_text: text}}
 }
 
@@ -119,7 +119,7 @@ parser_colon_block_edits: fn(state: JetParserState, colon: Span) -> [TextEdit] N
 // expects a body: the braces it needs, reported fatally. False when `colon`
 // does not end its line.
 parser_report_colon_block: fn(state: ^JetParserState, keyword: String, colon: Token) -> Bool {
-    if parser_header_colon_index(state, state.position) != state.position -> return false
+    if parser_header_colon_index(state, state.position) != state.position { return false }
     ^edits: parser_colon_block_edits(state, colon.span)
     first: edits.remove(0, .Slot) ?? return false
     parser_bump(^state)
@@ -136,11 +136,11 @@ parser_report_habit_line: fn(state: ^JetParserState) -> Bool {
     is_while: parser_token_text_is_id(word_token, state.words.id_while)
     is_for: !is_while && parser_token_text_is_id(word_token, state.words.id_for)
     if is_while || is_for {
-        what: if is_while -> "`while` is spelled `loop` in Jet" else -> "`for` is spelled `loop` in Jet"
+        what: if is_while { "`while` is spelled `loop` in Jet" } else { "`for` is spelled `loop` in Jet" }
         why: "Jet has one loop keyword: `loop condition {{ … }}` repeats while the condition holds, and `loop item in items {{ … }}` walks a collection"
         colon: parser_header_colon_index(state, state.position)
-        more: if colon < 0 -> [TextEdit]{} else -> parser_colon_block_edits(state, state.tokens[colon].span)
-        fix: if colon < 0 -> "write `loop`" else -> "write `loop`, and put the block in braces instead of after a `:`"
+        more: if colon < 0 { [TextEdit]{} } else { parser_colon_block_edits(state, state.tokens[colon].span) }
+        fix: if colon < 0 { "write `loop`" } else { "write `loop`, and put the block in braces instead of after a `:`" }
         parser_bump(^state)
         parser_add_habit(^state, word_token.span, what, why, fix, TextEdit{span: word_token.span, new_text: "loop"}, more)
         parser_habit_abort(^state)
@@ -181,12 +181,12 @@ parser_report_function_word_habit: fn(state: ^JetParserState) -> Bool {
     word_token: parser_current(^state)
     is_def: parser_token_text_is_id(word_token, state.words.id_def)
     is_function: !is_def && parser_token_text_is_id(word_token, state.words.id_function)
-    if !is_def && !is_function -> return false
+    if !is_def && !is_function { return false }
     if parser_kind_at(^state, 1) != TOKEN_IDENT || parser_kind_at(^state, 2) != TOKEN_LPAREN {
         return false
     }
-    if parser_header_colon_index(state, state.position) >= 0 -> return false
-    word: if is_def -> "def" else -> "function"
+    if parser_header_colon_index(state, state.position) >= 0 { return false }
+    word: if is_def { "def" } else { "function" }
     name_token: parser_lookahead(^state, 1)
     name: parser_text(state, name_token)
     parser_bump(^state)
@@ -200,7 +200,7 @@ parser_report_function_word_habit: fn(state: ^JetParserState) -> Bool {
 // word is no such slip.
 parser_report_keyword_slip: fn(state: ^JetParserState) -> Bool {
     token: parser_current(^state)
-    if token.kind != TOKEN_IDENT -> return false
+    if token.kind != TOKEN_IDENT { return false }
     word: parser_text(state, token)
     // The registry's statement keywords that take a value, so a slip is
     // followed by another word; shorter keywords are one slip from too many
@@ -224,19 +224,19 @@ parser_report_keyword_slip: fn(state: ^JetParserState) -> Bool {
 parser_report_head_keyword_slip: fn(state: ^JetParserState) {
     token: parser_current(^state)
     keyword: parser_head_keyword_spelling(token.kind)
-    if keyword == "" -> return
+    if keyword == "" { return }
     // The lexer's own keyword tokens share one spelling id per kind, and a
     // keyword a load or pre-pass makes has no spelling.
-    if name_index(token.text) == state.tables[0].spellings[token.kind] -> return
+    if name_index(token.text) == state.tables[0].spellings[token.kind] { return }
     word: parser_text(state, token)
-    if word == "" || word == keyword -> return
+    if word == "" || word == keyword { return }
     ^span: parser_lookahead(^state, 1).span
     ^at: token.span.start
     end: parser_source_end_offset(state)
-    loop at < end && parser_source_byte(state, at) != 58 -> at += 1
+    loop at < end && parser_source_byte(state, at) != 58 { at += 1 }
     at += 1
-    loop at < end && (parser_source_byte(state, at) == 32 || parser_source_byte(state, at) == 9) -> at += 1
-    if parser_source_slice(state, at, at + word.bytes().len()) == word -> span = Span{start: at, end: at + word.bytes().len()}
+    loop at < end && (parser_source_byte(state, at) == 32 || parser_source_byte(state, at) == 9) { at += 1 }
+    if parser_source_slice(state, at, at + word.bytes().len()) == word { span = Span{start: at, end: at + word.bytes().len()} }
     parser_add_habit(^state, span, "`{word}` is not a Jet word", "a declaration is written `name: {keyword} …`", "did you mean `{keyword}`?", TextEdit{span: span, new_text: keyword}, [TextEdit]{})
 }
 
@@ -255,28 +255,28 @@ parser_head_keyword_spelling: fn(kind: Int) -> String Never! {
 // Whether `word` is `keyword` with one slip; words under four letters are
 // too short to tell a slip from another word.
 parser_one_slip: fn(word: [U8], keyword: [U8]) -> Bool Never! {
-    if word.len() < 4 || word == keyword -> return false
-    if word.len() + 1 == keyword.len() -> return parser_one_dropped(word, keyword)
-    if keyword.len() + 1 == word.len() -> return parser_one_dropped(keyword, word)
-    if word.len() != keyword.len() -> return false
+    if word.len() < 4 || word == keyword { return false }
+    if word.len() + 1 == keyword.len() { return parser_one_dropped(word, keyword) }
+    if keyword.len() + 1 == word.len() { return parser_one_dropped(keyword, word) }
+    if word.len() != keyword.len() { return false }
     ^first: -1
     ^second: -1
     loop index in 0..<word.len() {
         if word[index] != keyword[index] {
-            if first >= 0 && second >= 0 -> return false
-            if first < 0 -> first = index else -> second = index
+            if first >= 0 && second >= 0 { return false }
+            if first < 0 { first = index } else { second = index }
         }
     }
-    if second < 0 -> return true
+    if second < 0 { return true }
     second == first + 1 && word[first] == keyword[second] && word[second] == keyword[first]
 }
 
 // Whether `long` is `short` with one byte added.
 parser_one_dropped: fn(short: [U8], long: [U8]) -> Bool Never! {
     ^at: 0
-    loop at < short.len() && short[at] == long[at] -> at += 1
+    loop at < short.len() && short[at] == long[at] { at += 1 }
     loop index in at..<short.len() {
-        if short[index] != long[index + 1] -> return false
+        if short[index] != long[index + 1] { return false }
     }
     true
 }
@@ -287,9 +287,9 @@ parser_one_dropped: fn(short: [U8], long: [U8]) -> Bool Never! {
 // source text (parse_lexed parses without it).
 parser_report_hash_comment: fn(state: ^JetParserState) -> Bool {
     token: parser_current(^state)
-    if token.kind != TOKEN_HASH -> return false
+    if token.kind != TOKEN_HASH { return false }
     next: parser_lookahead(^state, 1)
-    if next.kind != TOKEN_EOF && next.span.start == token.span.end -> return false
+    if next.kind != TOKEN_EOF && next.span.start == token.span.end { return false }
     line_end: parser_line_end_of(state, token.span.start)
     loop parser_current_kind(^state) != TOKEN_EOF && parser_current(^state).span.start < line_end {
         parser_bump(^state)
@@ -301,7 +301,7 @@ parser_report_hash_comment: fn(state: ^JetParserState) -> Bool {
 // Python's `f"…"`: every Jet string interpolates `{name}`, so the `f` goes.
 // True when the cursor holds an `f` touching a string.
 parser_text_prefix_ahead: fn(state: ^JetParserState) -> Bool Never! {
-    if state.words.id_f < 0 -> return false
+    if state.words.id_f < 0 { return false }
     token: parser_current(^state)
     if token.kind != TOKEN_IDENT || !parser_token_text_is_id(token, state.words.id_f) {
         return false
@@ -333,19 +333,19 @@ parser_report_arrow_habit: fn(state: ^JetParserState, name: Token, arrow: Span, 
 // Python's `pass` alone on its line: an empty block is just `{ }`, so the
 // line goes. False for any other line.
 parser_report_pass_habit: fn(state: ^JetParserState) -> Bool {
-    if state.words.id_pass < 0 -> return false
+    if state.words.id_pass < 0 { return false }
     token: parser_current(^state)
     if token.kind != TOKEN_IDENT || !parser_token_text_is_id(token, state.words.id_pass) {
         return false
     }
     next: parser_kind_at(^state, 1)
-    if next != TOKEN_SEMI && next != TOKEN_RBRACE && next != TOKEN_EOF -> return false
+    if next != TOKEN_SEMI && next != TOKEN_RBRACE && next != TOKEN_EOF { return false }
     line_start: parser_line_start_of(state, token.span.start)
     line_end: parser_line_end_of(state, token.span.start)
     if line_start + parser_line_indent_width(state, line_start) != token.span.start || parser_source_slice(state, token.span.end, line_end).trim() != "" {
         return false
     }
-    deletion_end: if line_end < parser_source_end_offset(state) -> line_end + 1 else -> line_end
+    deletion_end: if line_end < parser_source_end_offset(state) { line_end + 1 } else { line_end }
     parser_bump(^state)
     parser_add_habit(^state, token.span, "`pass` is not a Jet statement", "a Jet block may be empty, so it needs no placeholder line", "delete the `pass` line", TextEdit{span: Span{start: line_start, end: deletion_end}, new_text: ""}, [TextEdit]{})
     parser_habit_abort(^state)
@@ -356,7 +356,7 @@ parser_report_pass_habit: fn(state: ^JetParserState) -> Bool {
 // starts a loop's next pass with `skip`. False for any other line.
 parser_report_loop_word_habit: fn(state: ^JetParserState, expr: Expr) -> Bool {
     if expr == .Ident(name, span, _) {
-        if name != "next" && name != "continue" -> return false
+        if name != "next" && name != "continue" { return false }
         parser_add_habit(^state, span, "`{name}` is spelled `skip` in Jet", "Jet starts a loop's next pass with `skip`, and `skip(name)` starts the next pass of the loop named `name`", "write `skip`", TextEdit{span: span, new_text: "skip"}, [TextEdit]{})
         return true
     }
@@ -367,9 +367,9 @@ parser_report_loop_word_habit: fn(state: ^JetParserState, expr: Expr) -> Bool {
 // `+= 1` and `-= 1`. False when no step operator follows.
 parser_report_step_habit: fn(state: ^JetParserState) -> Bool {
     token: parser_current(^state)
-    if token.kind != TOKEN_PLUS_PLUS && token.kind != TOKEN_MINUS_MINUS -> return false
-    written: if token.kind == TOKEN_PLUS_PLUS -> "++" else -> "--"
-    update: if token.kind == TOKEN_PLUS_PLUS -> "+= 1" else -> "-= 1"
+    if token.kind != TOKEN_PLUS_PLUS && token.kind != TOKEN_MINUS_MINUS { return false }
+    written: if token.kind == TOKEN_PLUS_PLUS { "++" } else { "--" }
+    update: if token.kind == TOKEN_PLUS_PLUS { "+= 1" } else { "-= 1" }
     parser_bump(^state)
     parser_add_habit(^state, token.span, "`{written}` is not a Jet operator", "Jet updates a number in place with an assignment operator", "write `{update}`", TextEdit{span: token.span, new_text: " {update}"}, [TextEdit]{})
     parser_habit_abort(^state)
@@ -381,17 +381,17 @@ parser_report_step_habit: fn(state: ^JetParserState) -> Bool {
 // when the cursor holds no such habit.
 parser_operator_habit_kind: fn(state: ^JetParserState, operator: Int) -> Int Never! {
     if operator == TOKEN_IDENT {
-        if state.words.id_and < 0 && state.words.id_or < 0 && state.words.id_is < 0 -> return 0
+        if state.words.id_and < 0 && state.words.id_or < 0 && state.words.id_is < 0 { return 0 }
         token: parser_current(^state)
         if parser_token_text_is_id(token, state.words.id_and) {
-            return if parser_habit_operand_ahead(^state, 1) -> TOKEN_AND_AND else -> 0
+            return if parser_habit_operand_ahead(^state, 1) { TOKEN_AND_AND } else { 0 }
         }
         if parser_token_text_is_id(token, state.words.id_or) {
-            return if parser_habit_operand_ahead(^state, 1) -> TOKEN_OR_OR else -> 0
+            return if parser_habit_operand_ahead(^state, 1) { TOKEN_OR_OR } else { 0 }
         }
         if parser_token_text_is_id(token, state.words.id_is) {
-            if !parser_habit_operand_ahead(^state, 1) -> return 0
-            return if parser_kind_at(^state, 1) == TOKEN_IDENT && parser_token_decoded_is_id(parser_lookahead(^state, 1), state.words.id_not) -> TOKEN_NOT_EQ else -> TOKEN_EQ_EQ
+            if !parser_habit_operand_ahead(^state, 1) { return 0 }
+            return if parser_kind_at(^state, 1) == TOKEN_IDENT && parser_token_decoded_is_id(parser_lookahead(^state, 1), state.words.id_not) { TOKEN_NOT_EQ } else { TOKEN_EQ_EQ }
         }
         return 0
     }
@@ -419,7 +419,7 @@ parser_report_operator_habit: fn(state: ^JetParserState, jet_kind: Int) {
     }
     // `is not`, `===` and `!==` are two tokens; `^` is one.
     two: (token.kind != TOKEN_IDENT && token.kind != TOKEN_CARET) || jet_kind == TOKEN_NOT_EQ
-    end: if two -> parser_lookahead(^state, 1).span.end else -> token.span.end
+    end: if two { parser_lookahead(^state, 1).span.end } else { token.span.end }
     span: Span{start: token.span.start, end: end}
     written: parser_source_slice(state, span.start, span.end)
     why: if {
@@ -428,21 +428,21 @@ parser_report_operator_habit: fn(state: ^JetParserState, jet_kind: Int) {
         else -> "Jet compares any two values, `None` included, with `==` and `!=`, which never convert either side"
     }
     parser_add_habit(^state, span, "`{written}` is spelled `{jet}` in Jet", why, "write `{jet}`", TextEdit{span: span, new_text: jet}, [TextEdit]{})
-    if two -> parser_bump(^state)
+    if two { parser_bump(^state) }
 }
 
 // Whether the token `offset` ahead, on the cursor's line, can start the
 // operand of a habit operator.
 parser_habit_operand_ahead: fn(state: ^JetParserState, offset: Int) -> Bool Never! {
     token: parser_lookahead(^state, offset)
-    if token.kind == TOKEN_SEMI || token.kind == TOKEN_EOF -> return false
+    if token.kind == TOKEN_SEMI || token.kind == TOKEN_EOF { return false }
     parser_starts_expression(token.kind)
 }
 
 // Python's `**` after a value: two adjacent `*`. True when the cursor holds
 // it; the caller reads the exponent and reports parser_report_power_habit.
 parser_power_habit_ahead: fn(state: ^JetParserState, operator: Int) -> Bool Never! {
-    if operator != TOKEN_STAR || parser_kind_at(^state, 1) != TOKEN_STAR -> return false
+    if operator != TOKEN_STAR || parser_kind_at(^state, 1) != TOKEN_STAR { return false }
     parser_lookahead(^state, 1).span.start == parser_current(^state).span.end
 }
 
@@ -450,7 +450,7 @@ parser_power_habit_ahead: fn(state: ^JetParserState, operator: Int) -> Bool Neve
 // plain name is grouped first.
 parser_report_power_habit: fn(state: ^JetParserState, base: Expr, base_span: Span, operator: Span, exponent: Span) {
     named: base == .Ident(_, _, _)
-    open: if named -> ".pow(" else -> ").pow("
+    open: if named { ".pow(" } else { ").pow(" }
     ^more: [TextEdit]{TextEdit{span: Span{start: exponent.end, end: exponent.end}, new_text: ")"}}
     if !named {
         more.push(TextEdit{span: Span{start: base_span.start, end: base_span.start}, new_text: "("})
@@ -460,13 +460,13 @@ parser_report_power_habit: fn(state: ^JetParserState, base: Expr, base_span: Spa
 
 // Python's `not` before a value is Jet's `!`. True when the cursor holds it.
 parser_not_habit_ahead: fn(state: ^JetParserState) -> Bool Never! {
-    if state.words.id_not < 0 -> return false
+    if state.words.id_not < 0 { return false }
     token: parser_current(^state)
     if token.kind != TOKEN_IDENT || !parser_token_text_is_id(token, state.words.id_not) {
         return false
     }
     next: parser_lookahead(^state, 1)
-    if next.kind == TOKEN_LPAREN && next.span.start == token.span.end -> return false
+    if next.kind == TOKEN_LPAREN && next.span.start == token.span.end { return false }
     parser_habit_operand_ahead(^state, 1)
 }
 

@@ -219,7 +219,7 @@ SYSTEM_BUS: "/run/dbus/system_bus_socket"
 // address in DBUS_SYSTEM_BUS_ADDRESS, else the standard socket.
 system: fn(timeout_ns: Int) -[Env, Net, Time]> DbusConnection DbusError! {
     address: sys.get("DBUS_SYSTEM_BUS_ADDRESS") ?? ""
-    if address == "" -> return connect(SYSTEM_BUS, timeout_ns)!
+    if address == "" { return connect(SYSTEM_BUS, timeout_ns)! }
     path: session_path(address, "") !! return Err(err)
     connect(path, timeout_ns)!
 }
@@ -242,13 +242,13 @@ session_path: fn(address: String, runtime: String) -> String DbusError! {
         return Ok("{runtime}/bus")
     }
     loop entry in address.split(";").to_list() {
-        if !entry.starts_with("unix:") -> skip
+        if !entry.starts_with("unix:") { skip }
         loop pair in after(entry, 5).split(",").to_list() {
             if pair.starts_with("path=") {
                 path: unescape(after(pair, 5)) ?? return Err(DbusError.NoBus("the bus address {address} is malformed"))
-                if path != "" -> return Ok(path)
+                if path != "" { return Ok(path) }
             }
-            if pair == "runtime=yes" && runtime != "" -> return Ok("{runtime}/bus")
+            if pair == "runtime=yes" && runtime != "" { return Ok("{runtime}/bus") }
         }
     }
     Err(DbusError.NoBus("no unix:path= address in {address}"))
@@ -262,7 +262,7 @@ start: fn(stream: ^^net.UnixStream, uid: Int, timeout_ns: Int) -[Net, Time]> Dbu
     // hex-encoded decimal text.
     uid_hex: hex_text("{uid}")
     ^hello: [U8]{U8{0}}
-    loop b in "AUTH EXTERNAL {uid_hex}\r\n".bytes() -> hello.push(b)
+    loop b in "AUTH EXTERNAL {uid_hex}\r\n".bytes() { hello.push(b) }
     send_bytes(^c, hello) !! return Err(err)
     line: read_line(^c, deadline) !! return Err(err)
     if !line.starts_with("OK ") {
@@ -327,7 +327,7 @@ call_until: fn(c: ^DbusConnection, destination: String, path: String, interface:
         if got == .Val(m) {
             awaited: m.reply_serial == serial && m.kind != .Call && m.kind != .Signal
             if awaited {
-                if m.kind == .Error -> return Err(failure(m))
+                if m.kind == .Error { return Err(failure(m)) }
                 return Ok(m.copy())
             }
             set_aside(^c, m.copy()) !! return Err(err)
@@ -340,7 +340,7 @@ call_until: fn(c: ^DbusConnection, destination: String, path: String, interface:
 
 // Sends `message` under the connection's next serial, which it returns.
 send: fn(c: ^DbusConnection, message: DbusMessage) -[Net, Time]> Int DbusError! {
-    c.serial = if c.serial >= 4294967295 -> 1 else -> c.serial + 1
+    c.serial = if c.serial >= 4294967295 { 1 } else { c.serial + 1 }
     bytes: encode(message, c.serial) !! return Err(err)
     send_bytes(^c, bytes) !! return Err(err)
     Ok(c.serial)
@@ -355,7 +355,7 @@ add_match: fn(c: ^DbusConnection, rule: String, timeout_ns: Int) -[Net, Time]> D
 // The signals queued and those that arrive within `timeout_ns` (0: only
 // what is already here), oldest first.
 signals: fn(c: ^DbusConnection, timeout_ns: Int) -[Net, Time]> [DbusMessage] DbusError! {
-    gather(^c, if c.queued.len() > 0 -> 0 else -> timeout_ns) !! return Err(err)
+    gather(^c, if c.queued.len() > 0 { 0 } else { timeout_ns }) !! return Err(err)
     out: c.queued.copy()
     c.queued.clear()
     Ok(out)
@@ -365,7 +365,7 @@ signals: fn(c: ^DbusConnection, timeout_ns: Int) -[Net, Time]> [DbusMessage] Dbu
 // sets each whole message aside (`set_aside`).
 gather: fn(c: ^DbusConnection, timeout_ns: Int) -[Net, Time]> DbusError! {
     ready: net.unix_wait(^c.stream, timeout_ns) !! return Err(DbusError.Connect("waiting for the bus failed: {err}"))
-    if ready -> take_bytes(^c) !! return Err(err)
+    if ready { take_bytes(^c) !! return Err(err) }
     loop {
         got: if next_message(^c) == {
             .Err(err) -> {
@@ -387,13 +387,13 @@ gather: fn(c: ^DbusConnection, timeout_ns: Int) -[Net, Time]> DbusError! {
 // reply hears that no method is here, and the rest go.
 set_aside: fn(c: ^DbusConnection, m: DbusMessage) -[Net, Time]> DbusError! {
     if m.kind == .Signal {
-        if c.queued.len() >= QUEUE_MAX -> c.queued = c.queued[1..<c.queued.len()].copy()
+        if c.queued.len() >= QUEUE_MAX { c.queued = c.queued[1..<c.queued.len()].copy() }
         c.queued.push(m.copy())
         return Ok()
     }
-    if m.kind != .Call -> return Ok()
+    if m.kind != .Call { return Ok() }
     if c.served.contains(m.path) {
-        if c.calls.len() >= QUEUE_MAX -> c.calls = c.calls[1..<c.calls.len()].copy()
+        if c.calls.len() >= QUEUE_MAX { c.calls = c.calls[1..<c.calls.len()].copy() }
         c.calls.push(m.copy())
         return Ok()
     }
@@ -406,7 +406,7 @@ set_aside: fn(c: ^DbusConnection, m: DbusMessage) -[Net, Time]> DbusError! {
 // connection answers (`answer`, `refuse`), instead of saying no method is
 // there.
 serve: fn(c: ^DbusConnection, path: String) {
-    if !c.served.contains(path) -> c.served.push(path.copy())
+    if !c.served.contains(path) { c.served.push(path.copy()) }
 }
 
 // Asks the bus for the well-known `name`, waiting at most `timeout_ns`;
@@ -424,8 +424,8 @@ request_name: fn(c: ^DbusConnection, name: String, timeout_ns: Int) -[Net, Time]
 // The oldest call to a served object that is here or arrives within
 // `timeout_ns` (0: only what is already here); None when none came.
 next_call: fn(c: ^DbusConnection, timeout_ns: Int) -[Net, Time]> DbusMessage? DbusError! {
-    gather(^c, if c.calls.len() > 0 -> 0 else -> timeout_ns) !! return Err(err)
-    if c.calls.len() == 0 -> return Ok(None)
+    gather(^c, if c.calls.len() > 0 { 0 } else { timeout_ns }) !! return Err(err)
+    if c.calls.len() == 0 { return Ok(None) }
     first: c.calls[0].copy()
     c.calls = c.calls[1..<c.calls.len()].copy()
     Ok(Val(first))
@@ -434,7 +434,7 @@ next_call: fn(c: ^DbusConnection, timeout_ns: Int) -[Net, Time]> DbusMessage? Db
 // Answers the call `m` with `body`; a call that asked for no reply gets
 // none.
 answer: fn(c: ^DbusConnection, m: DbusMessage, body: [DbusValue]) -[Net, Time]> DbusError! {
-    if m.flags & NO_REPLY_EXPECTED != 0 -> return Ok()
+    if m.flags & NO_REPLY_EXPECTED != 0 { return Ok() }
     ^response_msg: blank(DbusKind.Return)
     response_msg.flags = NO_REPLY_EXPECTED
     response_msg.reply_serial = m.serial
@@ -447,7 +447,7 @@ answer: fn(c: ^DbusConnection, m: DbusMessage, body: [DbusValue]) -[Net, Time]> 
 // Answers the call `m` with the error `name`, which `text` explains; a call
 // that asked for no reply gets none.
 refuse: fn(c: ^DbusConnection, m: DbusMessage, name: String, text: String) -[Net, Time]> DbusError! {
-    if m.flags & NO_REPLY_EXPECTED != 0 -> return Ok()
+    if m.flags & NO_REPLY_EXPECTED != 0 { return Ok() }
     ^response_msg: blank(DbusKind.Error)
     response_msg.flags = NO_REPLY_EXPECTED
     response_msg.reply_serial = m.serial
@@ -472,7 +472,7 @@ emit: fn(c: ^DbusConnection, path: String, interface: String, member: String, bo
 }
 
 failure: fn(m: DbusMessage) -> DbusError {
-    text: if m.body.len() > 0 -> string_of(m.body[0]) else -> ""
+    text: if m.body.len() > 0 { string_of(m.body[0]) } else { "" }
     DbusError.Failed{name: m.error_name.copy(), message: text}
 }
 
@@ -498,9 +498,9 @@ blank: fn(kind: DbusKind) -> DbusMessage {
 next_message: fn(c: ^DbusConnection) -> DbusMessage? DbusError! {
     loop {
         decoded: decode(c.inbox) !! return Err(err)
-        if decoded.used == 0 -> return Ok(None)
+        if decoded.used == 0 { return Ok(None) }
         c.inbox = c.inbox[decoded.used..<c.inbox.len()].copy()
-        if decoded.message != None -> return Ok(decoded.message)
+        if decoded.message != None { return Ok(decoded.message) }
     }
     Ok(None)
 }
@@ -508,17 +508,17 @@ next_message: fn(c: ^DbusConnection) -> DbusMessage? DbusError! {
 // Waits until `deadline` for bytes from the bus and adds them to the inbox.
 receive_some: fn(c: ^DbusConnection, deadline: Int, what: String) -[Net, Time]> DbusError! {
     left: deadline - now()
-    if left <= 0 -> return Err(DbusError.Timeout("the bus did not answer {what} in time"))
+    if left <= 0 { return Err(DbusError.Timeout("the bus did not answer {what} in time")) }
     ready: net.unix_wait(^c.stream, left) !! return Err(DbusError.Connect("waiting for the bus failed: {err}"))
-    if !ready -> return Err(DbusError.Timeout("the bus did not answer {what} in time"))
+    if !ready { return Err(DbusError.Timeout("the bus did not answer {what} in time")) }
     take_bytes(^c)!
 }
 
 // Reads what the socket holds into the inbox; descriptors are dropped.
 take_bytes: fn(c: ^DbusConnection) -[Net, Time]> DbusError! {
     got: net.unix_receive(^c.stream, RECEIVE_MAX) !! return Err(DbusError.Connect("reading from the bus failed: {err}"))
-    if got.bytes.len() == 0 -> return Err(DbusError.Closed)
-    loop b in got.bytes -> c.inbox.push(b)
+    if got.bytes.len() == 0 { return Err(DbusError.Closed) }
+    loop b in got.bytes { c.inbox.push(b) }
     Ok()
 }
 
@@ -544,11 +544,11 @@ encode: fn(message: DbusMessage, serial: Int) -> [U8] DbusError! {
         return Err(DbusError.Protocol("a body of signature {signature} cannot be sent"))
     }
     ^fields: [DbusValue]{}
-    if message.path != "" -> fields.push(header_field(1, DbusValue.Path(message.path.copy())))
+    if message.path != "" { fields.push(header_field(1, DbusValue.Path(message.path.copy()))) }
     if message.interface != "" {
         fields.push(header_field(2, DbusValue.Text(message.interface.copy())))
     }
-    if message.member != "" -> fields.push(header_field(3, DbusValue.Text(message.member.copy())))
+    if message.member != "" { fields.push(header_field(3, DbusValue.Text(message.member.copy()))) }
     if message.error_name != "" {
         fields.push(header_field(4, DbusValue.Text(message.error_name.copy())))
     }
@@ -558,8 +558,8 @@ encode: fn(message: DbusMessage, serial: Int) -> [U8] DbusError! {
     if message.destination != "" {
         fields.push(header_field(6, DbusValue.Text(message.destination.copy())))
     }
-    if message.sender != "" -> fields.push(header_field(7, DbusValue.Text(message.sender.copy())))
-    if signature != "" -> fields.push(header_field(8, DbusValue.Signature(signature)))
+    if message.sender != "" { fields.push(header_field(7, DbusValue.Text(message.sender.copy()))) }
+    if signature != "" { fields.push(header_field(8, DbusValue.Signature(signature))) }
     ^out: [U8]{U8{108}, U8{message.kind.to_int()}, U8{message.flags & 255}, U8{1}}
     put_word(^out, body.len(), 4)
     put_word(^out, serial, 4)
@@ -568,7 +568,7 @@ encode: fn(message: DbusMessage, serial: Int) -> [U8] DbusError! {
     if out.len() + body.len() > MESSAGE_MAX {
         return Err(DbusError.Protocol("a message of {out.len() + body.len()} bytes is over the limit"))
     }
-    loop b in body -> out.push(b)
+    loop b in body { out.push(b) }
     Ok(out)
 }
 
@@ -595,7 +595,7 @@ signature_of: fn(value: DbusValue) -> String {
         .Array(signature, _) -> "a{signature}"
         .Struct(fields) -> {
             ^inner: ""
-            loop field in fields -> inner = "{inner}{signature_of(field)}"
+            loop field in fields { inner = "{inner}{signature_of(field)}" }
             "({inner})"
         }
         .Entry(key, item) -> "{ascii(123)}{signature_of(key)}{signature_of(item)}{ascii(125)}"
@@ -609,7 +609,7 @@ marshal: fn(out: ^[U8], value: DbusValue) {
         .Byte(n) -> { out.push(U8{n & 255}) }
         .Bool(flag) -> {
             pad(^out, 4)
-            bit: if flag -> 1 else -> 0
+            bit: if flag { 1 } else { 0 }
             put_word(^out, bit, 4)
         }
         .Int16(n) -> { put_aligned(^out, n, 2) }
@@ -631,15 +631,15 @@ marshal: fn(out: ^[U8], value: DbusValue) {
             length_at: out.len()
             put_word(^out, 0, 4)
             element: signature.bytes()
-            pad(^out, if element.len() == 0 -> 1 else -> alignment_of(Int{element[0]}))
+            pad(^out, if element.len() == 0 { 1 } else { alignment_of(Int{element[0]}) })
             start: out.len()
-            loop item in items -> marshal(^out, item)
+            loop item in items { marshal(^out, item) }
             length: out.len() - start
-            loop i in 0..<4 -> out[length_at + i] = U8{(length >> (8 * i)) & 255}
+            loop i in 0..<4 { out[length_at + i] = U8{(length >> (8 * i)) & 255} }
         }
         .Struct(fields) -> {
             pad(^out, 8)
-            loop field in fields -> marshal(^out, field)
+            loop field in fields { marshal(^out, field) }
         }
         .Entry(key, item) -> {
             pad(^out, 8)
@@ -656,26 +656,26 @@ put_aligned: fn(out: ^[U8], value: Int, size: Int) {
 
 // `size` little-endian bytes of `value`, two's complement when negative.
 put_word: fn(out: ^[U8], value: Int, size: Int) {
-    v: if value < 0 -> value + 18446744073709551616 else -> value
-    loop i in 0..<size -> out.push(U8{(v >> (8 * i)) & 255})
+    v: if value < 0 { value + 18446744073709551616 } else { value }
+    loop i in 0..<size { out.push(U8{(v >> (8 * i)) & 255}) }
 }
 
 put_text: fn(out: ^[U8], text: String) {
     bytes: text.bytes()
     put_aligned(^out, bytes.len(), 4)
-    loop b in bytes -> out.push(b)
+    loop b in bytes { out.push(b) }
     out.push(U8{0})
 }
 
 put_signature: fn(out: ^[U8], text: String) {
     bytes: text.bytes()
     out.push(U8{bytes.len() & 255})
-    loop b in bytes -> out.push(b)
+    loop b in bytes { out.push(b) }
     out.push(U8{0})
 }
 
 pad: fn(out: ^[U8], alignment: Int) {
-    loop out.len() %% alignment != 0 -> out.push(U8{0})
+    loop out.len() %% alignment != 0 { out.push(U8{0}) }
 }
 
 // ---- reading messages
@@ -683,7 +683,7 @@ pad: fn(out: ^[U8], alignment: Int) {
 // The first message in `bytes`, if they hold a whole one.
 decode: fn(bytes: [U8]) -> Decoded DbusError! {
     waiting: Decoded{used: 0, message: None}
-    if bytes.len() < 16 -> return Ok(waiting)
+    if bytes.len() < 16 { return Ok(waiting) }
     endian: Int{bytes[0]}
     if endian == 66 {
         return Err(DbusError.Protocol("a big-endian message arrived; only little-endian ones are read"))
@@ -707,8 +707,8 @@ decode: fn(bytes: [U8]) -> Decoded DbusError! {
     if total > MESSAGE_MAX {
         return Err(DbusError.Protocol("a message of {total} bytes is over the limit"))
     }
-    if bytes.len() < total -> return Ok(waiting)
-    if serial == 0 -> return Err(DbusError.Protocol("a message has serial 0"))
+    if bytes.len() < total { return Ok(waiting) }
+    if serial == 0 { return Err(DbusError.Protocol("a message has serial 0")) }
     ^r: Reader{bytes: bytes[0..<total].copy(), at: 12, end: body_at}
     header: read_value(^r, "a(yv)".bytes(), 0, 0) !! return Err(err)
     align(^r, 8) !! return Err(err)
@@ -731,7 +731,7 @@ decode: fn(bytes: [U8]) -> Decoded DbusError! {
     }
     m.kind = DbusKind.from_int(Int{bytes[1]}) !! return Ok(Decoded{used: total, message: None})
     missing: required_field(m)
-    if missing != "" -> return Err(DbusError.Protocol("{kind_name(m.kind)} has no {missing}"))
+    if missing != "" { return Err(DbusError.Protocol("{kind_name(m.kind)} has no {missing}")) }
     Ok(Decoded{used: total, message: Val(m)})
 }
 
@@ -742,7 +742,7 @@ header_value: fn(m: ^DbusMessage, entry: DbusValue) DbusError! {
     if code == 9 {
         return Err(DbusError.Protocol("a message carries Unix descriptors, which were not negotiated"))
     }
-    if code < 1 || code > 8 -> return Ok()
+    if code < 1 || code > 8 { return Ok() }
     want: if code == {
         1 -> "o"
         5 -> "u"
@@ -774,7 +774,7 @@ header_value: fn(m: ^DbusMessage, entry: DbusValue) DbusError! {
 field_code: fn(entry: DbusValue) -> Int {
     if entry == .Struct(parts) {
         if parts.len() == 2 {
-            if parts[0] == .Byte(code) -> return code
+            if parts[0] == .Byte(code) { return code }
         }
     }
     NO_VALUE
@@ -784,7 +784,7 @@ field_code: fn(entry: DbusValue) -> Int {
 field_value: fn(entry: DbusValue) -> DbusValue? {
     if entry == .Struct(parts) {
         if parts.len() == 2 {
-            if parts[1] == .Variant(value) -> return Val(value.copy())
+            if parts[1] == .Variant(value) { return Val(value.copy()) }
         }
     }
     None
@@ -792,9 +792,9 @@ field_value: fn(entry: DbusValue) -> DbusValue? {
 
 // The text of a string, object path or signature, or "".
 string_of: fn(value: DbusValue) -> String {
-    if value == .Text(text) -> return text.copy()
-    if value == .Path(text) -> return text.copy()
-    if value == .Signature(text) -> return text.copy()
+    if value == .Text(text) { return text.copy() }
+    if value == .Path(text) { return text.copy() }
+    if value == .Signature(text) { return text.copy() }
     ""
 }
 
@@ -841,12 +841,12 @@ read_value: fn(r: ^Reader, sig: [U8], at: Int, depth: Int) -> DbusValue DbusErro
 
 // A byte, boolean, integer or double: as wide as it is aligned.
 read_fixed: fn(r: ^Reader, code: Int) -> DbusValue DbusError! {
-    size: if code == 121 -> 1 else -> alignment_of(code)
+    size: if code == 121 { 1 } else { alignment_of(code) }
     offset: field(^r, size) !! return Err(err)
     n: word(r.bytes, offset, size)
     if code == {
         121 -> Ok(DbusValue.Byte(n))
-        98 -> if n > 1 -> Err(DbusError.Protocol("a boolean holds {n}")) else -> Ok(DbusValue.Bool(n == 1))
+        98 -> if n > 1 { Err(DbusError.Protocol("a boolean holds {n}")) } else { Ok(DbusValue.Bool(n == 1)) }
         110 -> Ok(DbusValue.Int16(signed(n, 16)))
         113 -> Ok(DbusValue.Uint16(n))
         105 -> Ok(DbusValue.Int32(signed(n, 32)))
@@ -858,14 +858,14 @@ read_fixed: fn(r: ^Reader, code: Int) -> DbusValue DbusError! {
 }
 
 // The two's-complement value of the `bits`-wide word `n`.
-signed: fn(n: Int, bits: Int) -> Int { if n >= 1 << (bits - 1) -> n - (1 << bits) else -> n }
+signed: fn(n: Int, bits: Int) -> Int { if n >= 1 << (bits - 1) { n - (1 << bits) } else { n } }
 
 read_string: fn(r: ^Reader, code: Int) -> DbusValue DbusError! {
     offset: field(^r, 4) !! return Err(err)
     length: word(r.bytes, offset, 4)
     text: read_text(^r, length) !! return Err(err)
-    if code == 115 -> return Ok(DbusValue.Text(text))
-    if !valid_path(text) -> return Err(DbusError.Protocol("{text} is not an object path"))
+    if code == 115 { return Ok(DbusValue.Text(text)) }
+    if !valid_path(text) { return Err(DbusError.Protocol("{text} is not an object path")) }
     Ok(DbusValue.Path(text))
 }
 
@@ -892,7 +892,7 @@ read_array: fn(r: ^Reader, sig: [U8], at: Int, depth: Int) -> DbusValue DbusErro
     }
     element: at + 1
     align(^r, alignment_of(Int{sig[element]})) !! return Err(err)
-    if length > r.end - r.at -> return Err(truncated())
+    if length > r.end - r.at { return Err(truncated()) }
     stop: r.at + length
     outer: r.end
     r.end = stop
@@ -920,7 +920,7 @@ read_struct: fn(r: ^Reader, sig: [U8], at: Int, depth: Int) -> DbusValue DbusErr
 
 // One array element: a dict entry when the element type opens with `{`.
 read_element: fn(r: ^Reader, sig: [U8], at: Int, depth: Int) -> DbusValue DbusError! {
-    if (Int{sig[at]}) != 123 -> return read_value(^r, sig, at, depth)!
+    if (Int{sig[at]}) != 123 { return read_value(^r, sig, at, depth)! }
     align(^r, 8) !! return Err(err)
     key: read_value(^r, sig, at + 1, depth + 1) !! return Err(err)
     value: read_value(^r, sig, at + 2, depth + 1) !! return Err(err)
@@ -930,7 +930,7 @@ read_element: fn(r: ^Reader, sig: [U8], at: Int, depth: Int) -> DbusValue DbusEr
 // Moves to the next `alignment` boundary over zero padding.
 align: fn(r: ^Reader, alignment: Int) DbusError! {
     loop r.at %% alignment != 0 {
-        if r.at >= r.end -> return Err(truncated())
+        if r.at >= r.end { return Err(truncated()) }
         if (Int{r.bytes[r.at]}) != 0 {
             return Err(DbusError.Protocol("padding at byte {r.at} is not zero"))
         }
@@ -942,7 +942,7 @@ align: fn(r: ^Reader, alignment: Int) DbusError! {
 // The offset of an aligned `size`-byte field, which the reader moves past.
 field: fn(r: ^Reader, size: Int) -> Int DbusError! {
     align(^r, size) !! return Err(err)
-    if size > r.end - r.at -> return Err(truncated())
+    if size > r.end - r.at { return Err(truncated()) }
     offset: r.at
     r.at += size
     Ok(offset)
@@ -950,14 +950,14 @@ field: fn(r: ^Reader, size: Int) -> Int DbusError! {
 
 // `length` bytes of UTF-8 and their NUL.
 read_text: fn(r: ^Reader, length: Int) -> String DbusError! {
-    if length >= r.end - r.at -> return Err(truncated())
+    if length >= r.end - r.at { return Err(truncated()) }
     offset: r.at
     r.at += length + 1
     if (Int{r.bytes[offset + length]}) != 0 {
         return Err(DbusError.Protocol("a string does not end in NUL"))
     }
     loop i in offset..<(offset + length) {
-        if (Int{r.bytes[i]}) == 0 -> return Err(DbusError.Protocol("a string holds a NUL"))
+        if (Int{r.bytes[i]}) == 0 { return Err(DbusError.Protocol("a string holds a NUL")) }
     }
     text: String.from_bytes(r.bytes[offset..<(offset + length)]) !! return Err(DbusError.Protocol("a string is not UTF-8"))
     Ok(text)
@@ -967,7 +967,7 @@ read_signature: fn(r: ^Reader) -> String DbusError! {
     offset: field(^r, 1) !! return Err(err)
     length: Int{r.bytes[offset]}
     text: read_text(^r, length) !! return Err(err)
-    if !valid_signature(text) -> return Err(DbusError.Protocol("{text} is not a signature"))
+    if !valid_signature(text) { return Err(DbusError.Protocol("{text} is not a signature")) }
     Ok(text)
 }
 
@@ -978,7 +978,7 @@ truncated: fn() -> DbusError {
 // `size` little-endian bytes at `at`, unsigned.
 word: fn(bytes: [U8], at: Int, size: Int) -> Int {
     ^n: 0
-    loop i in 0..<size -> n += (Int{bytes[at + i]}) << (8 * i)
+    loop i in 0..<size { n += (Int{bytes[at + i]}) << (8 * i) }
     n
 }
 
@@ -987,11 +987,11 @@ word: fn(bytes: [U8], at: Int, size: Int) -> Int {
 // Whether `text` is a sequence of complete types within the limits.
 valid_signature: fn(text: String) -> Bool {
     sig: text.bytes()
-    if sig.len() > SIGNATURE_MAX -> return false
+    if sig.len() > SIGNATURE_MAX { return false }
     ^at: 0
     loop at < sig.len() {
         at = type_end(sig, at, 0, 0)
-        if at < 0 -> return false
+        if at < 0 { return false }
     }
     true
 }
@@ -1000,30 +1000,30 @@ valid_signature: fn(text: String) -> Bool {
 // `arrays` and `structs` count the arrays and structs (dict entries
 // included) around it.
 type_end: fn(sig: [U8], at: Int, arrays: Int, structs: Int) -> Int {
-    if at >= sig.len() -> return -1
+    if at >= sig.len() { return -1 }
     code: Int{sig[at]}
-    if basic(code) || code == 118 -> return at + 1
+    if basic(code) || code == 118 { return at + 1 }
     if code == 97 {
-        if arrays >= NESTING_MAX -> return -1
+        if arrays >= NESTING_MAX { return -1 }
         if at + 1 < sig.len() && (Int{sig[at + 1]}) == 123 {
             if structs >= NESTING_MAX || at + 2 >= sig.len() || !basic(Int{sig[at + 2]}) {
                 return -1
             }
             value_end: type_end(sig, at + 3, arrays + 1, structs + 1)
-            if value_end < 0 || value_end >= sig.len() || (Int{sig[value_end]}) != 125 -> return -1
+            if value_end < 0 || value_end >= sig.len() || (Int{sig[value_end]}) != 125 { return -1 }
             return value_end + 1
         }
         return type_end(sig, at + 1, arrays + 1, structs)
     }
     if code == 40 {
-        if structs >= NESTING_MAX -> return -1
+        if structs >= NESTING_MAX { return -1 }
         ^i: at + 1
-        if i < sig.len() && (Int{sig[i]}) == 41 -> return -1
+        if i < sig.len() && (Int{sig[i]}) == 41 { return -1 }
         loop i < sig.len() && (Int{sig[i]}) != 41 {
             i = type_end(sig, i, arrays, structs + 1)
-            if i < 0 -> return -1
+            if i < 0 { return -1 }
         }
-        if i >= sig.len() -> return -1
+        if i >= sig.len() { return -1 }
         return i + 1
     }
     NO_VALUE
@@ -1046,17 +1046,17 @@ alignment_of: fn(code: Int) -> Int {
 // `/`, or `/`-separated non-empty runs of [A-Za-z0-9_].
 valid_path: fn(text: String) -> Bool {
     bytes: text.bytes()
-    if bytes.len() == 0 || (Int{bytes[0]}) != 47 -> return false
-    if bytes.len() == 1 -> return true
-    if (Int{bytes[bytes.len() - 1]}) == 47 -> return false
+    if bytes.len() == 0 || (Int{bytes[0]}) != 47 { return false }
+    if bytes.len() == 1 { return true }
+    if (Int{bytes[bytes.len() - 1]}) == 47 { return false }
     loop i in 1..<bytes.len() {
         b: Int{bytes[i]}
         if b == 47 {
-            if (Int{bytes[i - 1]}) == 47 -> return false
+            if (Int{bytes[i - 1]}) == 47 { return false }
             skip
         }
         word_byte: (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
-        if !word_byte -> return false
+        if !word_byte { return false }
     }
     true
 }
@@ -1068,7 +1068,7 @@ ascii: fn(code: Int) -> String { String.from_bytes([U8]{U8{code}}) !! "" }
 // What follows the first `skip` bytes of `text`.
 after: fn(text: String, skip: Int) -> String {
     bytes: text.bytes()
-    if skip >= bytes.len() -> return ""
+    if skip >= bytes.len() { return "" }
     String.from_bytes(bytes[skip..<bytes.len()]) !! ""
 }
 
@@ -1095,10 +1095,10 @@ unescape: fn(text: String) -> String? {
             i += 1
             skip
         }
-        if i + 2 >= bytes.len() -> return None
+        if i + 2 >= bytes.len() { return None }
         high: hex_digit(Int{bytes[i + 1]})
         low: hex_digit(Int{bytes[i + 2]})
-        if high < 0 || low < 0 -> return None
+        if high < 0 || low < 0 { return None }
         out.push(U8{high * 16 + low})
         i += 3
     }
@@ -1143,7 +1143,7 @@ default_appearance: fn() -> PortalAppearance {
 appearance: fn(c: ^DbusConnection, timeout_ns: Int) -[Net, Time]> PortalAppearance DbusError! {
     namespaces: DbusValue.Array{signature: "s", items: [DbusValue]{DbusValue.Text(APPEARANCE)}}
     response_msg: call(^c, PORTAL_NAME, PORTAL_PATH, SETTINGS, "ReadAll", [DbusValue]{namespaces}, timeout_ns) !! return Err(err)
-    if response_msg.body.len() != 1 -> return Err(DbusError.Protocol("ReadAll answered {response_msg.signature}"))
+    if response_msg.body.len() != 1 { return Err(DbusError.Protocol("ReadAll answered {response_msg.signature}")) }
     if response_msg.signature != "a{ascii(123)}sa{ascii(123)}sv{ascii(125)}{ascii(125)}" {
         return Err(DbusError.Protocol("ReadAll answered {response_msg.signature}"))
     }
@@ -1155,7 +1155,7 @@ appearance: fn(c: ^DbusConnection, timeout_ns: Int) -[Net, Time]> PortalAppearan
                     if settings == .Array(_, pairs) {
                         loop pair in pairs {
                             if pair == .Entry(key, value) {
-                                if key == .Text(text) -> _: apply_setting(^look, text, value.copy())
+                                if key == .Text(text) { _: apply_setting(^look, text, value.copy()) }
                             }
                         }
                     }
@@ -1179,8 +1179,8 @@ apply_signal: fn(look: ^PortalAppearance, m: DbusMessage) -> Bool {
     if m.kind != .Signal || m.interface != SETTINGS || m.member != "SettingChanged" || m.body.len() != 3 {
         return false
     }
-    if m.body[0] != DbusValue.Text(APPEARANCE) -> return false
-    if m.body[1] == .Text(key) -> return apply_setting(^look, key, m.body[2].copy())
+    if m.body[0] != DbusValue.Text(APPEARANCE) { return false }
+    if m.body[1] == .Text(key) { return apply_setting(^look, key, m.body[2].copy()) }
     false
 }
 
@@ -1189,8 +1189,8 @@ portal_restarted: fn(m: DbusMessage) -> Bool {
     if m.kind != .Signal || m.interface != BUS_NAME || m.member != "NameOwnerChanged" || m.body.len() != 3 {
         return false
     }
-    if m.body[0] != DbusValue.Text(PORTAL_NAME) -> return false
-    if m.body[2] == .Text(owner) -> return owner != ""
+    if m.body[0] != DbusValue.Text(PORTAL_NAME) { return false }
+    if m.body[2] == .Text(owner) { return owner != "" }
     false
 }
 
@@ -1200,7 +1200,7 @@ portal_restarted: fn(m: DbusMessage) -> Bool {
 apply_setting: fn(look: ^PortalAppearance, key: String, value: DbusValue) -> Bool {
     ^plain: value.copy()
     loop _ in 0..<2 {
-        unwrapped: if plain == .Variant(inner) -> inner.copy() else -> plain.copy()
+        unwrapped: if plain == .Variant(inner) { inner.copy() } else { plain.copy() }
         plain = unwrapped
     }
     if key == {
@@ -1214,7 +1214,7 @@ apply_setting: fn(look: ^PortalAppearance, key: String, value: DbusValue) -> Boo
 // color-scheme: 1 dark, 2 light, anything else no preference.
 set_scheme: fn(look: ^PortalAppearance, n: Int) -> Bool {
     scheme: PortalScheme.from_int(n) !! PortalScheme.NoPreference
-    if scheme == look.scheme -> return false
+    if scheme == look.scheme { return false }
     look.scheme = scheme
     true
 }
@@ -1222,13 +1222,13 @@ set_scheme: fn(look: ^PortalAppearance, n: Int) -> Bool {
 // contrast: 1 high, anything else normal.
 set_contrast: fn(look: ^PortalAppearance, n: Int) -> Bool {
     high: n == 1
-    if high == look.high_contrast -> return false
+    if high == look.high_contrast { return false }
     look.high_contrast = high
     true
 }
 
 set_accent: fn(look: ^PortalAppearance, accent: [Float]) -> Bool {
-    if accent == look.accent -> return false
+    if accent == look.accent { return false }
     look.accent = accent
     true
 }
@@ -1240,19 +1240,19 @@ accent_of: fn(value: DbusValue) -> [Float] {
         loop part in parts {
             if part == .Double(f) {
                 inside: f >= Float{0.0} && f <= Float{1.0}
-                if inside -> accent.push(f)
+                if inside { accent.push(f) }
             }
         }
-        if accent.len() != 3 || parts.len() != 3 -> accent.clear()
+        if accent.len() != 3 || parts.len() != 3 { accent.clear() }
     }
     accent
 }
 
 // An integer setting's value, or -1.
 number: fn(value: DbusValue) -> Int {
-    if value == .Uint32(n) -> return n
-    if value == .Int32(n) -> return n
-    if value == .Byte(n) -> return n
+    if value == .Uint32(n) { return n }
+    if value == .Int32(n) { return n }
+    if value == .Byte(n) { return n }
     NO_VALUE
 }
 
@@ -1354,7 +1354,7 @@ PortalSession: struct {
 open_location: fn(c: ^DbusConnection, follows: Bool, timeout_ns: Int) -[Net, Time]> PortalSession DbusError! {
     deadline: now() + timeout_ns
     watch(^c, REQUEST, "Response", "", deadline) !! return Err(err)
-    if follows -> watch(^c, LOCATION, "LocationUpdated", "", deadline) !! return Err(err)
+    if follows { watch(^c, LOCATION, "LocationUpdated", "", deadline) !! return Err(err) }
     session_token: request_token(c)
     made: call_until(^c, PORTAL_NAME, PORTAL_PATH, LOCATION, "CreateSession", [DbusValue]{string_option("session_handle_token", session_token)}, deadline) !! return Err(err)
     session_path: answered_path(made, "CreateSession") !! return Err(err)
@@ -1381,7 +1381,7 @@ CLOSE_WAIT_NS: 1000000000
 // the reader picks out its own.
 watch: fn(c: ^DbusConnection, interface: String, member: String, path: String, deadline: Int) -[Net, Time]> DbusError! {
     q: ascii(39)
-    from: if path == "" -> "" else -> ",path={q}{path}{q}"
+    from: if path == "" { "" } else { ",path={q}{path}{q}" }
     rule: "type={q}signal{q},interface={q}{interface}{q},member={q}{member}{q}{from}"
     _: call_until(^c, BUS_NAME, BUS_PATH, BUS_NAME, "AddMatch", [DbusValue]{DbusValue.Text(rule)}, deadline) !! return Err(err)
     Ok()
@@ -1397,7 +1397,7 @@ next_place: fn(c: ^DbusConnection, session session_path: String, timeout_ns: Int
         .Ok(got) -> got
     }
     if found == .Val(m) {
-        if m.body.len() == 2 -> return Ok(place_of(m.body[1]))
+        if m.body.len() == 2 { return Ok(place_of(m.body[1])) }
     }
     Ok(None)
 }
@@ -1413,15 +1413,15 @@ next_signal: fn(c: ^DbusConnection, interface: String, member: String, path: Str
     loop {
         got: signals(^c, wait) !! return Err(err)
         loop i in 0..<got.len() {
-            if got[i].interface != interface || got[i].body.len() == 0 -> skip
-            if member != "" && got[i].member != member -> skip
-            if path != "" && got[i].path != path -> skip
-            if got[i].body[0] != first -> skip
-            loop later in got[(i + 1)..<got.len()] -> c.queued.push(later.copy())
+            if got[i].interface != interface || got[i].body.len() == 0 { skip }
+            if member != "" && got[i].member != member { skip }
+            if path != "" && got[i].path != path { skip }
+            if got[i].body[0] != first { skip }
+            loop later in got[(i + 1)..<got.len()] { c.queued.push(later.copy()) }
             return Ok(Val(got[i].copy()))
         }
         wait = deadline - now()
-        if wait <= 0 -> return Ok(None)
+        if wait <= 0 { return Ok(None) }
     }
     Ok(None)
 }
@@ -1437,7 +1437,7 @@ place_of: fn(options: DbusValue) -> PortalPlace? {
 // The number `options` gives `name`, when it gives one.
 option_double: fn(options: DbusValue, name: String) -> Float? {
     if option_value(options, name) == .Val(value) {
-        if value == .Double(f) -> return Val(f)
+        if value == .Double(f) { return Val(f) }
     }
     None
 }
@@ -1448,8 +1448,8 @@ option_value: fn(options: DbusValue, name: String) -> DbusValue? {
     if options == .Array(_, entries) {
         loop entry in entries {
             if entry == .Entry(key, value) {
-                if string_of(key) != name -> skip
-                if value == .Variant(inner) -> return Val(inner.copy())
+                if string_of(key) != name { skip }
+                if value == .Variant(inner) { return Val(inner.copy()) }
             }
         }
     }
@@ -1504,7 +1504,7 @@ claim_sensor: fn(c: ^DbusConnection, sensor: Sensor, timeout_ns: Int) -[Net, Tim
     _: call_until(^c, SENSOR_PROXY, site.path, site.interface, "Claim{site.name}", [DbusValue]{}, deadline) !! return Err(err)
     current: call_until(^c, SENSOR_PROXY, site.path, PROPERTIES, "Get", [DbusValue]{DbusValue.Text(site.interface), DbusValue.Text(site.reading)}, deadline) !! return Err(err)
     if current.body.len() == 1 {
-        if current.body[0] == .Variant(inner) -> return Ok(Val(inner.copy()))
+        if current.body[0] == .Variant(inner) { return Ok(Val(inner.copy())) }
     }
     Err(DbusError.Protocol("Get {site.reading} answered {current.signature}, not a variant"))
 }
@@ -1523,8 +1523,8 @@ sensor_change: fn(c: ^DbusConnection, sensor: Sensor, timeout_ns: Int) -[Net, Ti
             .Ok(got) -> got
         }
         m: found ?? return Ok(None)
-        if m.body.len() < 2 -> skip
-        if option_value(m.body[1], site.reading) == .Val(value) -> return Ok(Val(value.copy()))
+        if m.body.len() < 2 { skip }
+        if option_value(m.body[1], site.reading) == .Val(value) { return Ok(Val(value.copy())) }
     }
     Ok(None)
 }
@@ -1557,7 +1557,7 @@ options_of: fn(entries: [DbusValue]) -> DbusValue {
 // The object path a portal call answered with.
 answered_path: fn(reply response_msg: DbusMessage, member: String) -> String DbusError! {
     if response_msg.body.len() == 1 {
-        if response_msg.body[0] == .Path(path) -> return Ok(path.copy())
+        if response_msg.body[0] == .Path(path) { return Ok(path.copy()) }
     }
     Err(DbusError.Protocol("{member} answered {response_msg.signature}, not an object path"))
 }
@@ -1586,18 +1586,18 @@ reply: fn(c: ^DbusConnection, request: String, deadline: Int) -[Net, Time]> Port
         loop i in 0..<got.len() {
             code: response_code(got[i], request)
             if code == NO_VALUE {
-                if others.len() >= QUEUE_MAX -> others = others[1..<others.len()].copy()
+                if others.len() >= QUEUE_MAX { others = others[1..<others.len()].copy() }
                 others.push(got[i].copy())
                 skip
             }
-            loop later in got[(i + 1)..<got.len()] -> others.push(later.copy())
+            loop later in got[(i + 1)..<got.len()] { others.push(later.copy()) }
             c.queued = others.concat(c.queued)
-            results: if got[i].body.len() == 2 -> got[i].body[1].copy() else -> options_of([DbusValue]{})
-            portal_answer: if code == 0 -> PortalAnswer.Allowed else if code == 1 -> PortalAnswer.Refused else -> PortalAnswer.Ended
+            results: if got[i].body.len() == 2 { got[i].body[1].copy() } else { options_of([DbusValue]{}) }
+            portal_answer: if code == 0 { PortalAnswer.Allowed } else if code == 1 { PortalAnswer.Refused } else { PortalAnswer.Ended }
             return Ok(PortalReply{answer: portal_answer, results: results})
         }
         wait = deadline - now()
-        if wait <= 0 -> break
+        if wait <= 0 { break }
     }
     c.queued = others.concat(c.queued)
     Ok(PortalReply{answer: PortalAnswer.Ended, results: options_of([DbusValue]{})})
@@ -1609,7 +1609,7 @@ response_code: fn(m: DbusMessage, request: String) -> Int {
     if m.interface != REQUEST || m.member != "Response" || m.path != request || m.body.len() == 0 {
         return NO_VALUE
     }
-    if m.body[0] == .Uint32(code) -> return code
+    if m.body[0] == .Uint32(code) { return code }
     NO_VALUE
 }
 
@@ -1656,10 +1656,10 @@ file_dialog: fn(c: ^DbusConnection, member: String, title: String, named: [DbusV
     deadline: now() + timeout_ns
     watch(^c, REQUEST, "Response", "", deadline) !! return Err(err)
     ^options: [DbusValue]{entry_of("handle_token", DbusValue.Text(request_token(c)))}
-    loop option in named -> options.push(option.copy())
+    loop option in named { options.push(option.copy()) }
     if filters.len() > 0 {
         ^offered: [DbusValue]{}
-        loop filter in filters -> offered.push(filter_value(filter))
+        loop filter in filters { offered.push(filter_value(filter)) }
         options.push(entry_of("filters", DbusValue.Array{signature: "(sa(us))", items: offered}))
         options.push(entry_of("current_filter", filter_value(filters[0])))
     }
@@ -1667,11 +1667,11 @@ file_dialog: fn(c: ^DbusConnection, member: String, title: String, named: [DbusV
     asked: call_until(^c, PORTAL_NAME, PORTAL_PATH, FILE_CHOOSER, member, [DbusValue]{DbusValue.Text(""), DbusValue.Text(title), options_of(options)}, deadline) !! return Err(err)
     request: answered_path(asked, member) !! return Err(err)
     answered: reply(^c, request, deadline) !! return Err(err)
-    if answered.answer != .Allowed -> return Ok(None)
+    if answered.answer != .Allowed { return Ok(None) }
     if option_value(answered.results, "uris") == .Val(uris) {
         if uris == .Array(_, items) {
             if items.len() > 0 {
-                if items[0] == .Text(uri) -> return Ok(Val(uri.copy()))
+                if items[0] == .Text(uri) { return Ok(Val(uri.copy())) }
             }
         }
     }
@@ -1718,13 +1718,13 @@ notify: fn(c: ^DbusConnection, app: String, desktop_id: String, title: String, b
             marked = items.contains(DbusValue.Text("body-markup"))
         }
     }
-    text: if marked -> markup_text(body) else -> body
+    text: if marked { markup_text(body) } else { body }
     actions: DbusValue.Array{signature: "s", items: [DbusValue]{DbusValue.Text(OPEN_ACTION), DbusValue.Text("Open")}}
     // The app's name, no notification to replace, no icon, the summary,
     // the body, the actions, the hints, and the service's own timeout.
     shown: call_until(^c, NOTIFICATIONS, NOTIFICATIONS_PATH, NOTIFICATIONS, "Notify", [DbusValue]{DbusValue.Text(app), DbusValue.Uint32(0), DbusValue.Text(""), DbusValue.Text(title), DbusValue.Text(text), actions, string_option("desktop-entry", desktop_id), DbusValue.Int32(-1)}, deadline) !! return Err(err)
     if shown.body.len() == 1 {
-        if shown.body[0] == .Uint32(id) -> return Ok(id)
+        if shown.body[0] == .Uint32(id) { return Ok(id) }
     }
     Err(DbusError.Protocol("Notify answered {shown.signature}, not a notification ID"))
 }
@@ -1748,7 +1748,7 @@ notification_end: fn(c: ^DbusConnection, id: Int, timeout_ns: Int) -[Net, Time]>
             .Ok(got) -> got
         }
         m: found ?? return Ok(None)
-        if m.member == "NotificationClosed" -> return Ok(Val(false))
+        if m.member == "NotificationClosed" { return Ok(Val(false)) }
         if m.member == "ActionInvoked" && m.body.len() == 2 {
             return Ok(Val(m.body[1] == DbusValue.Text(OPEN_ACTION)))
         }
@@ -1786,7 +1786,7 @@ secret_store: fn(c: ^DbusConnection, label: String, attributes: [String:String],
     value: DbusValue.Struct([DbusValue]{DbusValue.Path(session_path), bytes_of(""), bytes_of(secret), DbusValue.Text("text/plain")})
     made: call_until(^c, SECRETS, DEFAULT_COLLECTION, "org.freedesktop.Secret.Collection", "CreateItem", [DbusValue]{properties, value, DbusValue.Bool(true)}, deadline) !! return Err(err)
     if made.body.len() == 2 {
-        if made.body[1] == .Path(prompt) -> return prompted(^c, prompt, "CreateItem", deadline)!
+        if made.body[1] == .Path(prompt) { return prompted(^c, prompt, "CreateItem", deadline)! }
     }
     Err(DbusError.Protocol("CreateItem answered {made.signature}, not an item and a prompt"))
 }
@@ -1835,7 +1835,7 @@ secret_clear: fn(c: ^DbusConnection, attributes: [String:String], timeout_ns: In
     found: item ?? return Ok()
     gone: call_until(^c, SECRETS, found, "org.freedesktop.Secret.Item", "Delete", [DbusValue]{}, deadline) !! return Err(err)
     if gone.body.len() == 1 {
-        if gone.body[0] == .Path(prompt) -> return prompted(^c, prompt, "Delete", deadline)!
+        if gone.body[0] == .Path(prompt) { return prompted(^c, prompt, "Delete", deadline)! }
     }
     Err(DbusError.Protocol("Delete answered {gone.signature}, not a prompt"))
 }
@@ -1844,7 +1844,7 @@ secret_clear: fn(c: ^DbusConnection, attributes: [String:String], timeout_ns: In
 secret_session: fn(c: ^DbusConnection, deadline: Int) -[Net, Time]> String DbusError! {
     opened: call_until(^c, SECRETS, SECRETS_PATH, SECRET_SERVICE, "OpenSession", [DbusValue]{DbusValue.Text("plain"), DbusValue.Variant(DbusValue.Text(""))}, deadline) !! return Err(err)
     if opened.body.len() == 2 {
-        if opened.body[1] == .Path(path) -> return Ok(path.copy())
+        if opened.body[1] == .Path(path) { return Ok(path.copy()) }
     }
     Err(DbusError.Protocol("OpenSession answered {opened.signature}, not a session"))
 }
@@ -1857,11 +1857,11 @@ secret_item: fn(c: ^DbusConnection, attributes: [String:String], deadline: Int) 
     if searched.body.len() != 2 {
         return Err(DbusError.Protocol("SearchItems answered {searched.signature}, not its unlocked and locked items"))
     }
-    if first_path(searched.body[0]) == .Val(path) -> return Ok(Val(path))
+    if first_path(searched.body[0]) == .Val(path) { return Ok(Val(path)) }
     path: first_path(searched.body[1]) ?? return Ok(None)
     asked: call_until(^c, SECRETS, SECRETS_PATH, SECRET_SERVICE, "Unlock", [DbusValue]{DbusValue.Array{signature: "o", items: [DbusValue]{DbusValue.Path(path.copy())}}}, deadline) !! return Err(err)
     if asked.body.len() == 2 {
-        if first_path(asked.body[0]) != None -> return Ok(Val(path))
+        if first_path(asked.body[0]) != None { return Ok(Val(path)) }
         if asked.body[1] == .Path(prompt) {
             if prompt == "/" {
                 return Err(DbusError.Failed{name: "{SECRET_SERVICE}.Unlock", message: "the service left the item locked"})
@@ -1877,7 +1877,7 @@ secret_item: fn(c: ^DbusConnection, attributes: [String:String], deadline: Int) 
 first_path: fn(value: DbusValue) -> String? {
     if value == .Array(_, items) {
         loop item in items {
-            if item == .Path(path) -> return Val(path.copy())
+            if item == .Path(path) { return Val(path.copy()) }
         }
     }
     None
@@ -1887,7 +1887,7 @@ first_path: fn(value: DbusValue) -> String? {
 // (none), and waits until `deadline` for it to complete: a dismissed
 // prompt fails.
 prompted: fn(c: ^DbusConnection, prompt: String, member: String, deadline: Int) -[Net, Time]> DbusError! {
-    if prompt == "/" -> return Ok()
+    if prompt == "/" { return Ok() }
     watch(^c, SECRET_PROMPT, "Completed", prompt, deadline) !! return Err(err)
     _: call_until(^c, SECRETS, prompt, SECRET_PROMPT, "Prompt", [DbusValue]{DbusValue.Text("")}, deadline) !! return Err(err)
     ^wait: 0
@@ -1897,8 +1897,8 @@ prompted: fn(c: ^DbusConnection, prompt: String, member: String, deadline: Int) 
             if got[i].interface != SECRET_PROMPT || got[i].member != "Completed" || got[i].path != prompt {
                 skip
             }
-            loop later in got[(i + 1)..<got.len()] -> c.queued.push(later.copy())
-            if got[i].body.len() > 0 && got[i].body[0] == DbusValue.Bool(false) -> return Ok()
+            loop later in got[(i + 1)..<got.len()] { c.queued.push(later.copy()) }
+            if got[i].body.len() > 0 && got[i].body[0] == DbusValue.Bool(false) { return Ok() }
             return Err(DbusError.Failed{name: "{SECRET_PROMPT}.Dismissed", message: "the person dismissed the prompt {member} showed"})
         }
         wait = deadline - now()
@@ -1912,7 +1912,7 @@ prompted: fn(c: ^DbusConnection, prompt: String, member: String, deadline: Int) 
 // `attributes` as an `a{ss}` dictionary, in the order of their names.
 attributes_of: fn(attributes: [String:String]) -> DbusValue {
     ^names: [String]{}
-    loop name in attributes.keys() -> names.push(name.copy())
+    loop name in attributes.keys() { names.push(name.copy()) }
     names.sort()
     ^entries: [DbusValue]{}
     loop name in names {
@@ -1924,7 +1924,7 @@ attributes_of: fn(attributes: [String:String]) -> DbusValue {
 // The bytes of `text` as an `ay` array.
 bytes_of: fn(text: String) -> DbusValue {
     ^items: [DbusValue]{}
-    loop b in text.bytes() -> items.push(DbusValue.Byte(Int{b}))
+    loop b in text.bytes() { items.push(DbusValue.Byte(Int{b})) }
     DbusValue.Array{signature: "y", items: items}
 }
 
@@ -1934,7 +1934,7 @@ text_of_bytes: fn(value: DbusValue) -> String? {
     if value == .Array(_, items) {
         ^bytes: [U8]{}
         loop item in items {
-            if item == .Byte(b) -> bytes.push(U8{b}) else -> return None
+            if item == .Byte(b) { bytes.push(U8{b}) } else { return None }
         }
         return Val(String.from_bytes(bytes) !! return None)
     }
@@ -2021,7 +2021,7 @@ menu_start: fn(c: ^DbusConnection) -> ServedMenu {
 // the layout's revision grows and the desktop hears LayoutUpdated, so it
 // reads the menu again.
 menu_show: fn(c: ^DbusConnection, menu: ^ServedMenu, entries: [MenuEntry]) -[Net, Time]> DbusError! {
-    if entries == menu.entries -> return Ok()
+    if entries == menu.entries { return Ok() }
     menu.entries = entries
     menu.revision += 1
     emit(^c, MENU_PATH, MENU, "LayoutUpdated", [DbusValue]{DbusValue.Uint32(menu.revision), DbusValue.Int32(0)})!
@@ -2053,14 +2053,14 @@ menu_answer: fn(c: ^DbusConnection, menu: ServedMenu, m: DbusMessage) -[Net, Tim
         answer_properties(^c, m, menu_properties()) !! return Err(err)
         return Ok(None)
     }
-    if m.path == MENU_PATH && on(m, MENU) -> return menu_call(^c, menu, m)!
+    if m.path == MENU_PATH && on(m, MENU) { return menu_call(^c, menu, m)! }
     refuse(^c, m, UNKNOWN_METHOD, "no method {m.interface}.{m.member} here") !! return Err(err)
     Ok(None)
 }
 
 // Answers a Properties GetAll or Get call with `props` (`a{sv}` entries).
 answer_properties: fn(c: ^DbusConnection, m: DbusMessage, props: [DbusValue]) -[Net, Time]> DbusError! {
-    if m.member == "GetAll" -> return answer(^c, m, [DbusValue]{options_of(props)})!
+    if m.member == "GetAll" { return answer(^c, m, [DbusValue]{options_of(props)})! }
     name: string_of(m.body[1])
     answer_property(^c, m, props, name, "no property {name} here")!
 }
@@ -2081,14 +2081,14 @@ menu_call: fn(c: ^DbusConnection, menu: ServedMenu, m: DbusMessage) -[Net, Time]
     if m.member == "GetGroupProperties" && m.body.len() == 2 {
         ^ids: [Int]{}
         if m.body[0] == .Array(_, items) {
-            loop item in items -> ids.push(int_of(item) ?? -1)
+            loop item in items { ids.push(int_of(item) ?? -1) }
         }
         if ids.len() == 0 {
-            loop i in 0..<(flat.len() + 1) -> ids.push(i)
+            loop i in 0..<(flat.len() + 1) { ids.push(i) }
         }
         ^found: [DbusValue]{}
         loop id in ids {
-            if id < 0 || id > flat.len() -> skip
+            if id < 0 || id > flat.len() { skip }
             found.push(DbusValue.Struct([DbusValue]{DbusValue.Int32(id), options_of(menu_item_props(flat, id))}))
         }
         answer(^c, m, [DbusValue]{DbusValue.Array{signature: "(ia{ascii(123)}sv{ascii(125)})", items: found}}) !! return Err(err)
@@ -2097,7 +2097,7 @@ menu_call: fn(c: ^DbusConnection, menu: ServedMenu, m: DbusMessage) -[Net, Time]
     if m.member == "GetProperty" && m.body.len() == 2 {
         id: int_of(m.body[0]) ?? -1
         name: string_of(m.body[1])
-        props: if id >= 0 && id <= flat.len() -> menu_item_props(flat, id) else -> [DbusValue]{}
+        props: if id >= 0 && id <= flat.len() { menu_item_props(flat, id) } else { [DbusValue]{} }
         answer_property(^c, m, props, name, "menu item {id} has no property {name}") !! return Err(err)
         return Ok(None)
     }
@@ -2109,9 +2109,9 @@ menu_call: fn(c: ^DbusConnection, menu: ServedMenu, m: DbusMessage) -[Net, Time]
         ^chosen: Int?{None}
         if m.body[0] == .Array(_, events) {
             loop event in events {
-                if chosen != None -> break
+                if chosen != None { break }
                 if event == .Struct(fields) {
-                    if fields.len() == 4 -> chosen = menu_chosen(flat, fields[0], fields[1])
+                    if fields.len() == 4 { chosen = menu_chosen(flat, fields[0], fields[1]) }
                 }
             }
         }
@@ -2146,8 +2146,8 @@ answer_property: fn(c: ^DbusConnection, m: DbusMessage, props: [DbusValue], name
 
 // The number an Int32 or Uint32 holds.
 int_of: fn(value: DbusValue) -> Int? {
-    if value == .Int32(n) -> return Val(n)
-    if value == .Uint32(n) -> return Val(n)
+    if value == .Int32(n) { return Val(n) }
+    if value == .Uint32(n) { return Val(n) }
     None
 }
 
@@ -2157,7 +2157,7 @@ menu_entries: fn(entries: [MenuEntry]) -> [MenuEntry] {
     ^out: [MenuEntry]{}
     loop entry in entries {
         out.push(entry.copy())
-        loop inner in menu_entries(entry.children) -> out.push(inner)
+        loop inner in menu_entries(entry.children) { out.push(inner) }
     }
     out
 }
@@ -2165,7 +2165,7 @@ menu_entries: fn(entries: [MenuEntry]) -> [MenuEntry] {
 // How many items `entry` and the entries under it are.
 menu_size: fn(entry: MenuEntry) -> Int {
     ^size: 1
-    loop child in entry.children -> size += menu_size(child)
+    loop child in entry.children { size += menu_size(child) }
     size
 }
 
@@ -2173,18 +2173,18 @@ menu_size: fn(entry: MenuEntry) -> Int {
 // event `event` chose: a click on an enabled entry that is no separator and
 // opens no submenu.
 menu_chosen: fn(flat: [MenuEntry], id: DbusValue, event: DbusValue) -> Int? {
-    if event != DbusValue.Text("clicked") -> return None
+    if event != DbusValue.Text("clicked") { return None }
     index: (int_of(id) ?? 0) - 1
-    if index < 0 || index >= flat.len() -> return None
+    if index < 0 || index >= flat.len() { return None }
     entry: flat[index]
-    if entry.separator || !entry.enabled || entry.children.len() > 0 -> return None
+    if entry.separator || !entry.enabled || entry.children.len() > 0 { return None }
     Val(index)
 }
 
 // The `(ia{sv}av)` layout of the item `id` (0, the root, holds the entries)
 // with its children `depth` levels down (-1: all).
 menu_layout: fn(menu: ServedMenu, flat: [MenuEntry], id: Int, depth: Int) -> DbusValue {
-    if id == 0 -> return menu_node(0, menu_item_props(flat, 0), menu.entries, depth)
+    if id == 0 { return menu_node(0, menu_item_props(flat, 0), menu.entries, depth) }
     menu_node(id, menu_item_props(flat, id), flat[id - 1].children, depth)
 }
 
@@ -2205,7 +2205,7 @@ menu_node: fn(id: Int, props: [DbusValue], children: [MenuEntry], depth: Int) ->
 // The properties of the menu item `id` of `flat` (`menu_entries`): the
 // root opens a submenu.
 menu_item_props: fn(flat: [MenuEntry], id: Int) -> [DbusValue] {
-    if id == 0 -> return [DbusValue]{entry_of("children-display", DbusValue.Text("submenu"))}
+    if id == 0 { return [DbusValue]{entry_of("children-display", DbusValue.Text("submenu"))} }
     menu_entry_props(flat[id - 1])
 }
 
@@ -2214,12 +2214,12 @@ menu_item_props: fn(flat: [MenuEntry], id: Int) -> [DbusValue] {
 // when it is not enabled, names its shortcut's keys, and says when it
 // opens a submenu.
 menu_entry_props: fn(entry: MenuEntry) -> [DbusValue] {
-    if entry.separator -> return [DbusValue]{entry_of("type", DbusValue.Text("separator"))}
+    if entry.separator { return [DbusValue]{entry_of("type", DbusValue.Text("separator"))} }
     ^props: [DbusValue]{entry_of("label", DbusValue.Text(entry.label.replace("_", "__")))}
-    if !entry.enabled -> props.push(entry_of("enabled", DbusValue.Bool(false)))
+    if !entry.enabled { props.push(entry_of("enabled", DbusValue.Bool(false))) }
     if entry.shortcut.len() > 0 {
         ^keys: [DbusValue]{}
-        loop key in entry.shortcut -> keys.push(DbusValue.Text(key))
+        loop key in entry.shortcut { keys.push(DbusValue.Text(key)) }
         props.push(entry_of("shortcut", DbusValue.Array{signature: "as", items: [DbusValue]{DbusValue.Array{signature: "s", items: keys}}}))
     }
     if entry.children.len() > 0 {
@@ -2280,7 +2280,7 @@ bus_heard: fn(server: ^net.UnixStream) -[Net, Time]> [U8] {
     ^out: [U8]{}
     loop net.unix_wait(^server, 0) !! panic("the fake bus could not wait: {err}") {
         got: net.unix_receive(^server, RECEIVE_MAX) !! panic("the fake bus could not read: {err}")
-        if got.bytes.len() == 0 -> break
+        if got.bytes.len() == 0 { break }
         append(^out, got.bytes)
     }
     out
@@ -2326,7 +2326,7 @@ hex_bytes: fn(hex: String) -> [U8] {
 }
 
 append: fn(out: ^[U8], bytes: [U8]) {
-    loop b in bytes -> out.push(b)
+    loop b in bytes { out.push(b) }
 }
 
 // A message of type `kind` built field by field, for headers `encode`
@@ -2344,7 +2344,7 @@ framed: fn(kind: Int, fields: [DbusValue], body: [U8]) -> [U8] {
 // The header of a signal whose body has `signature`.
 signal_fields: fn(signature: String) -> [DbusValue] {
     ^fields: [DbusValue]{header_field(1, DbusValue.Path("/a")), header_field(2, DbusValue.Text("a.b")), header_field(3, DbusValue.Text("C"))}
-    if signature != "" -> fields.push(header_field(8, DbusValue.Signature(signature)))
+    if signature != "" { fields.push(header_field(8, DbusValue.Signature(signature))) }
     fields
 }
 
@@ -2357,7 +2357,7 @@ protocol_error: fn(bytes: [U8]) -> String {
 }
 
 protocol_text: fn(problem: DbusError) -> String {
-    if problem == .Protocol(text) -> return text.copy()
+    if problem == .Protocol(text) { return text.copy() }
     panic("not a protocol error: {problem}")
 }
 
@@ -2389,7 +2389,7 @@ path_error: fn(address: String, runtime: String) -> String {
 
 repeat: fn(text: String, times: Int) -> String {
     ^out: ""
-    loop _ in 0..<times -> out = "{out}{text}"
+    loop _ in 0..<times { out = "{out}{text}" }
     out
 }
 
@@ -2498,7 +2498,7 @@ repeat: fn(text: String, times: Int) -> String {
     assert_eq(protocol_error(framed(4, signal_fields("y"), [U8]{U8{1}, U8{2}})), "a body is 1 bytes longer than its signature y")
     assert_eq(protocol_error(framed(4, signal_fields("v"), [U8]{U8{2}, U8{105}, U8{105}, U8{0}, U8{1}, U8{0}, U8{0}, U8{0}})), "a variant's signature ii is not one complete type")
     ^deep: [U8]{}
-    loop _ in 0..<65 -> append(deep, [U8]{U8{1}, U8{118}, U8{0}})
+    loop _ in 0..<65 { append(deep, [U8]{U8{1}, U8{118}, U8{0}}) }
     append(deep, [U8]{U8{1}, U8{121}, U8{0}, U8{5}})
     assert_eq(protocol_error(framed(4, signal_fields("v"), deep)), "values nest deeper than 64")
     nested: "{repeat("a", 33)}y"
@@ -2514,9 +2514,9 @@ repeat: fn(text: String, times: Int) -> String {
     open: ascii(123)
     close: ascii(125)
     good: [String]{"", "y", "a{open}sv{close}", "(ii)", "aa{open}s(ii){close}", "{repeat("a", 32)}y", "{repeat("(", 32)}y{repeat(")", 32)}", repeat("y", 255)}
-    loop text in good -> assert(valid_signature(text), "{text} is a signature")
+    loop text in good { assert(valid_signature(text), "{text} is a signature") }
     bad: [String]{"a", "()", "{open}sv{close}", "a{open}vs{close}", "a{open}sss{close}", "(i", "i)", "z", "{repeat("a", 33)}y", "{repeat("(", 33)}y{repeat(")", 33)}", repeat("y", 256)}
-    loop text in bad -> assert(!valid_signature(text), "{text} is not a signature")
+    loop text in bad { assert(!valid_signature(text), "{text} is not a signature") }
 }
 
 #Test("the session bus is found from its address or the runtime directory") {
@@ -2860,7 +2860,7 @@ repeat: fn(text: String, times: Int) -> String {
         "org.freedesktop.Notifications.Notify",
     }
     assert_eq(heard.len(), asked.len())
-    loop i in 0..<asked.len() -> assert_eq("{heard[i].interface}.{heard[i].member}", asked[i])
+    loop i in 0..<asked.len() { assert_eq("{heard[i].interface}.{heard[i].member}", asked[i]) }
     sent: heard[4].body
     assert_eq(sent.len(), 8)
     assert_eq(sent[0], DbusValue.Text("Crew"))
@@ -2889,7 +2889,7 @@ repeat: fn(text: String, times: Int) -> String {
     held: DbusValue.Array{signature: "{ascii(123)}o(oayays){ascii(125)}", items: [DbusValue]{DbusValue.Entry{key: DbusValue.Path(item), value: DbusValue.Struct([DbusValue]{session, bytes_of(""), bytes_of("refresh-1"), DbusValue.Text("text/plain")})}}}
     items: fn(paths: [String]) -> DbusValue {
         ^out: [DbusValue]{}
-        loop path in paths -> out.push(DbusValue.Path(path.copy()))
+        loop path in paths { out.push(DbusValue.Path(path.copy())) }
         DbusValue.Array{signature: "o", items: out}
     }
     none: [String]{}
@@ -2950,7 +2950,7 @@ repeat: fn(text: String, times: Int) -> String {
     }
     heard: messages_heard(bus.server)
     assert_eq(heard.len(), asked.len())
-    loop i in 0..<asked.len() -> assert_eq("{heard[i].interface}.{heard[i].member}", asked[i])
+    loop i in 0..<asked.len() { assert_eq("{heard[i].interface}.{heard[i].member}", asked[i]) }
     assert_eq(heard[1].body, [DbusValue]{DbusValue.Text("plain"), DbusValue.Variant(DbusValue.Text(""))})
     assert_eq(heard[2].path, DEFAULT_COLLECTION)
     named: attributes_of(attributes)
@@ -3080,7 +3080,7 @@ repeat: fn(text: String, times: Int) -> String {
     loop _ in 0..<4 {
         m: found_call(next_call(c, 1000000000)) ?? panic("no call came")
         got: found_choice(tray_answer(c, tray, m))
-        chosen.push(if got == .Val(index) -> "{index}" else -> "-")
+        chosen.push(if got == .Val(index) { "{index}" } else { "-" })
     }
     assert_eq(chosen.join(" "), "- - 1 -")
     assert_eq(found_call(next_call(c, 0)), DbusMessage?{None})
@@ -3139,13 +3139,13 @@ repeat: fn(text: String, times: Int) -> String {
     loop _ in 0..<5 {
         m: found_call(next_call(c, 1000000000)) ?? panic("no call came")
         got: found_choice(menu_answer(c, menu, m))
-        chosen.push(if got == .Val(index) -> "{index}" else -> "-")
+        chosen.push(if got == .Val(index) { "{index}" } else { "-" })
     }
     assert_eq(chosen.join(" "), "- - 1 - 4")
     heard: messages_heard(bus.server)
     ^said: [String]{}
     loop m in heard {
-        said.push(if m.kind == .Return -> "return {m.reply_serial}" else if m.kind == .Error -> "error {m.reply_serial} {m.error_name}" else -> m.member.copy())
+        said.push(if m.kind == .Return { "return {m.reply_serial}" } else if m.kind == .Error { "error {m.reply_serial} {m.error_name}" } else { m.member.copy() })
     }
     assert_eq(said.join("\n"), "Hello\nLayoutUpdated\nerror 7 {UNKNOWN_METHOD}\nreturn 2\nreturn 3\nreturn 4\nreturn 5\nreturn 6")
     assert_eq(layout_tree(heard[3].body[1]), "File(New Task[Control+n] | separator) | Edit(Copy[Control+c])")
@@ -3192,13 +3192,13 @@ layout_tree: fn(layout: DbusValue) -> String {
                             loop chord in chords {
                                 if chord == .Array(_, keys) {
                                     ^names: [String]{}
-                                    loop key in keys -> names.push(string_of(key))
+                                    loop key in keys { names.push(string_of(key)) }
                                     text = "{text}[{names.join("+")}]"
                                 }
                             }
                         }
                         below: layout_tree(inner)
-                        if below != "" -> text = "{text}({below})"
+                        if below != "" { text = "{text}({below})" }
                         out.push(text)
                     }
                 }
@@ -3236,7 +3236,7 @@ found_text: fn(got: String? DbusError!) -> String? {
 // An array of strings.
 texts: fn(items: [String]) -> DbusValue {
     ^values: [DbusValue]{}
-    loop item in items -> values.push(DbusValue.Text(item))
+    loop item in items { values.push(DbusValue.Text(item)) }
     DbusValue.Array{signature: "s", items: values}
 }
 
@@ -3286,7 +3286,7 @@ found_value: fn(got: DbusValue? DbusError!) -> DbusValue? {
 // authenticated as uid 1000.
 calls_heard: fn(server: ^net.UnixStream) -[Net, Time]> [String] {
     ^out: [String]{}
-    loop m in messages_heard(^server) -> out.push("{m.interface}.{m.member}")
+    loop m in messages_heard(^server) { out.push("{m.interface}.{m.member}") }
     out
 }
 
@@ -3297,8 +3297,8 @@ messages_heard: fn(server: ^net.UnixStream) -[Net, Time]> [DbusMessage] {
     ^out: [DbusMessage]{}
     loop rest.len() > 0 {
         decoded: decode(rest) !! panic("decode: {err}")
-        if decoded.used == 0 -> break
-        if decoded.message == .Val(m) -> out.push(m.copy())
+        if decoded.used == 0 { break }
+        if decoded.message == .Val(m) { out.push(m.copy()) }
         rest = rest[decoded.used..<rest.len()].copy()
     }
     out

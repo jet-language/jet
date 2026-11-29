@@ -36,7 +36,7 @@ ForeignProvenance: struct {
     // The first value recorded for a field.
     value: fn(self, name: String) -> String? Never! {
         values: self.fields.get(name) ?? return None
-        if values.len() == 0 -> return None
+        if values.len() == 0 { return None }
         Val(values[0])
     }
 }
@@ -44,8 +44,8 @@ ForeignProvenance: struct {
 // The target identity used by adapters that do not receive a target argument.
 // An environment-provided target wins over host guessing.
 pkg_bridge_foreign_host_target: fn() -[Env]> String Never! {
-    if bridge_core_sys.get(ENV_JET_TARGET) == .Val(target) -> return target
-    if bridge_core_sys.get("TARGET") == .Val(target) -> return target
+    if bridge_core_sys.get(ENV_JET_TARGET) == .Val(target) { return target }
+    if bridge_core_sys.get("TARGET") == .Val(target) { return target }
     "{bridge_core_sys.arch()}-{bridge_core_sys.name()}"
 }
 
@@ -66,12 +66,12 @@ pkg_bridge_append_line: fn(text: ^String, name: String, value: String) ForeignBr
 
 pkg_bridge_field_value: fn(fields: [{name: String, value: String}], name: String) -> String? Never! {
     loop field in fields {
-        if field.name == name -> return Val(field.value)
+        if field.name == name { return Val(field.value) }
     }
     None
 }
 
-pkg_bridge_bool_text: fn(value: Bool) -> String Never! { if value -> "true" else -> "false" }
+pkg_bridge_bool_text: fn(value: Bool) -> String Never! { if value { "true" } else { "false" } }
 
 // The capability rows that follow every appended boundary row.
 pkg_bridge_append_capability_lines: fn(text: ^String, root: String) ForeignBridgeError! {
@@ -89,7 +89,7 @@ pkg_bridge_render_provenance: fn(identity: String, fields: [{name: String, value
     ^text: "schema={FOREIGN_BRIDGE_PROVENANCE_SCHEMA}\nidentity={identity}\n"
     ^has_boundary_fields: false
     loop field in fields {
-        if field.name.starts_with("boundary-") -> has_boundary_fields = true
+        if field.name.starts_with("boundary-") { has_boundary_fields = true }
     }
     // The binder of the record's `language` root, unless the record already
     // carries its boundary rows.
@@ -97,8 +97,8 @@ pkg_bridge_render_provenance: fn(identity: String, fields: [{name: String, value
     if pkg_bridge_field_value(fields, "language") == .Val(root) {
         descriptor = pkg_binder_descriptor(root)
     }
-    if has_boundary_fields -> descriptor = None
-    loop field in fields -> pkg_bridge_append_line(^text, field.name, field.value)!
+    if has_boundary_fields { descriptor = None }
+    loop field in fields { pkg_bridge_append_line(^text, field.name, field.value)! }
     if descriptor == .Val(boundary_descriptor) {
         ^abi_library: String?{None}
         if pkg_bridge_field_value(fields, "abi") == .Val(abi) {
@@ -110,16 +110,16 @@ pkg_bridge_render_provenance: fn(identity: String, fields: [{name: String, value
         }
         library: pkg_bridge_field_value(fields, "library") ?? (pkg_bridge_field_value(fields, "lib") ?? (abi_library ?? "not-recorded"))
         ^artifact_rows: [String]{}
-        loop artifact in artifacts -> artifact_rows.push("{artifact.name}:sha256-{artifact.digest}")
+        loop artifact in artifacts { artifact_rows.push("{artifact.name}:sha256-{artifact.digest}") }
         loaded_artifact: artifact_rows.join("|")
         source: pkg_bridge_field_value(fields, "source") ?? (pkg_bridge_field_value(fields, "source_path") ?? (pkg_bridge_field_value(fields, "type-library") ?? "not-recorded"))
         overlay: pkg_bridge_field_value(fields, "overlay") ?? (pkg_bridge_field_value(fields, "overlay-identity") ?? "none")
         generator: pkg_bridge_field_value(fields, "binder-schema") ?? (pkg_bridge_field_value(fields, "descriptor") ?? "not-recorded")
-        loaded_fallback: if loaded_artifact != "" -> Val(loaded_artifact) else -> None
+        loaded_fallback: if loaded_artifact != "" { Val(loaded_artifact) } else { None }
         implementation: pkg_bridge_field_value(fields, "generated") ?? (pkg_bridge_field_value(fields, "worker") ?? (pkg_bridge_field_value(fields, "archive") ?? (loaded_fallback ?? "not-recorded")))
         toolchain: pkg_bridge_field_value(fields, "toolchain") ?? (pkg_bridge_field_value(fields, "runtime") ?? (pkg_bridge_field_value(fields, "cc") ?? (pkg_bridge_field_value(fields, "compiler") ?? "not-recorded")))
         target: pkg_bridge_field_value(fields, "target") ?? (pkg_bridge_field_value(fields, "foreign-host-target") ?? pkg_bridge_foreign_host_target())
-        loaded: if loaded_artifact == "" -> "not-recorded" else -> loaded_artifact
+        loaded: if loaded_artifact == "" { "not-recorded" } else { loaded_artifact }
         boundary: ForeignBoundaryContract.new(boundary_descriptor, library, ForeignBoundaryIdentity.new(source, overlay, generator, implementation, toolchain, target)).with_artifact_coverage(ForeignArtifactCoverage.new(loaded, target, generator))
         loop field in boundary.provenance_fields() {
             pkg_bridge_append_line(^text, field.name, field.value)!
@@ -152,7 +152,7 @@ pkg_bridge_append_boundary_provenance: fn(text: ^String, descriptor: BinderDescr
             return
         }
     }
-    if !text.ends_with("\n") -> text = "{text}\n"
+    if !text.ends_with("\n") { text = "{text}\n" }
     boundary: ForeignBoundaryContract.new(descriptor, library, identity).with_artifact_coverage(coverage)
     loop field in boundary.provenance_fields() {
         pkg_bridge_append_line(^text, field.name, field.value)!
@@ -165,7 +165,7 @@ pkg_bridge_append_boundary_for_artifact: fn(text: ^String, descriptor: BinderDes
     source_digest: pkg_bridge_sha_file(source)!
     archive_digest: pkg_bridge_sha_file(archive)!
     archive_name: bridge_core_files.basename(archive)
-    if archive_name == "" -> return Err(pkg_bridge_error("foreign artifact path has no file name"))
+    if archive_name == "" { return Err(pkg_bridge_error("foreign artifact path has no file name")) }
     target: pkg_bridge_foreign_host_target()
     pkg_bridge_append_boundary_provenance(^text, descriptor, library, ForeignBoundaryIdentity.new("source:{source}:sha256-{source_digest}", "none", descriptor.stamp(), "archive:{archive_name}:sha256-{archive_digest}", toolchain, target), ForeignArtifactCoverage.new("{archive_name}:sha256-{archive_digest}", target, descriptor.stamp()))!
 }
@@ -216,8 +216,8 @@ pkg_bridge_parse_provenance: fn(path: String) -[FS]> ForeignProvenanceText Forei
 pkg_bridge_text_lines: fn(text: String) -> [String] Never! {
     carriage_return: "\r"
     ^lines: [String]{}
-    loop line in text.split("\n") -> lines.push(line.removesuffix(carriage_return))
-    if lines.len() > 0 && lines[lines.len() - 1] == "" -> ^_: lines.pop()
+    loop line in text.split("\n") { lines.push(line.removesuffix(carriage_return)) }
+    if lines.len() > 0 && lines[lines.len() - 1] == "" { ^_: lines.pop() }
     lines
 }
 
@@ -250,11 +250,11 @@ pkg_bridge_read_boundary_provenance: fn(path: String) -[FS]> ForeignProvenance F
 // or replacing a local archive changes the identity.
 pkg_bridge_local_archive_inputs: fn(library_dirs: [String], libraries: [String]) -[FS, Env]> [ArchiveInput] Never! {
     ^inputs: [ArchiveInput]{}
-    if library_dirs.len() == 0 -> return inputs
+    if library_dirs.len() == 0 { return inputs }
     loop library in libraries {
         ^found: String?{None}
         loop directory in library_dirs {
-            if found != None -> break
+            if found != None { break }
             loop suffix in FOREIGN_BRIDGE_LOCAL_ARCHIVE_SUFFIXES {
                 candidate: bridge_core_files.join(directory, "lib{library}{suffix}")
                 if bridge_core_files.is_file(candidate) {
@@ -297,13 +297,13 @@ pkg_bridge_add_archive_inputs: fn(identity: ^ForeignIdentityBuilder, inputs: [Ar
 // rules. Windows toolchains commonly expose `cc.exe`/`ar.exe`.
 pkg_bridge_tool_path: fn(tool: String) -[FS, Env]> String? Never! {
     search: bridge_core_sys.get("PATH") ?? return None
-    separator: if bridge_core_sys.family() == "windows" -> ";" else -> ":"
+    separator: if bridge_core_sys.family() == "windows" { ";" } else { ":" }
     loop directory in search.split(separator) {
         candidate: bridge_core_files.join(directory, tool)
-        if bridge_core_files.is_file(candidate) -> return Val(candidate)
+        if bridge_core_files.is_file(candidate) { return Val(candidate) }
         if bridge_core_sys.family() == "windows" {
             suffixed: bridge_core_files.join(directory, "{tool}.exe")
-            if bridge_core_files.is_file(suffixed) -> return Val(suffixed)
+            if bridge_core_files.is_file(suffixed) { return Val(suffixed) }
         }
     }
     None
@@ -320,10 +320,10 @@ pkg_bridge_tool_identity: fn(tool: String) -[FS, Env, Exec, Time.Wait]> String N
             ^rows: [String]{}
             loop line in pkg_bridge_text_lines("{receipt.output}{receipt.errors}") {
                 trimmed: line.trim()
-                if trimmed != "" -> rows.push(trimmed.copy())
+                if trimmed != "" { rows.push(trimmed.copy()) }
             }
             joined: rows.join(" | ")
-            if joined != "" -> version = joined
+            if joined != "" { version = joined }
         }
     }
     "{path};version={version}"

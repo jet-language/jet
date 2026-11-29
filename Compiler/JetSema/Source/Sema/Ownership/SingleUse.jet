@@ -39,14 +39,14 @@ use jet_foundation.[
 // Option, Result, Map, tuple, generic type argument, struct field or enum
 // payload that holds a duty is dropped only once every duty inside it is done.
 sema_single_use_type: fn(ty: Type, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
-    if sema_stmt_for_in_type_requires_owned_iteration(ty) -> return true
+    if sema_stmt_for_in_type_requires_owned_iteration(ty) { return true }
     if ty == {
         .Named(name) -> return sema_single_use_declared(name, environment, program) || sema_single_use_holder(ty, environment, program)
         .Apply(name, args) -> {
-            if name == "View" || name == "ViewMut" -> return false
-            if sema_single_use_declared(name, environment, program) -> return true
+            if name == "View" || name == "ViewMut" { return false }
+            if sema_single_use_declared(name, environment, program) { return true }
             loop arg in args {
-                if sema_single_use_type(arg, environment, program) -> return true
+                if sema_single_use_type(arg, environment, program) { return true }
             }
             return sema_single_use_holder(ty, environment, program)
         }
@@ -55,7 +55,7 @@ sema_single_use_type: fn(ty: Type, environment: SemaScopeEnvironment, program: S
         .Map(key, _, value) -> return sema_single_use_type(key, environment, program) || sema_single_use_type(value, environment, program)
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_single_use_type(field.ty, environment, program) -> return true
+                if sema_single_use_type(field.ty, environment, program) { return true }
             }
             return false
         }
@@ -66,7 +66,7 @@ sema_single_use_type: fn(ty: Type, environment: SemaScopeEnvironment, program: S
 // A `#SingleUse` struct or enum, or a carrier Core declares `#SingleUse`
 // (`Task`), by name, or the Core `Delivery` handle.
 sema_single_use_declared: fn(name: String, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
-    if name == "Delivery" || builtin_carrier_declares(name, MarkerHook.SingleUse) -> return true
+    if name == "Delivery" || builtin_carrier_declares(name, MarkerHook.SingleUse) { return true }
     definition: sema_serde_type_definition(environment, program, name) ?? return false
     definition.single_use
 }
@@ -89,22 +89,22 @@ sema_single_use_holder: fn(ty: Type, environment: SemaScopeEnvironment, program:
 // The methods a value of `ty` is consumed by, as its type declares them
 // (a task's `join` and `detach`); empty when only a move does it.
 sema_single_use_duty_methods: fn(ty: Type) -> [String] Never! {
-    if ty == .Apply(name, _) -> return builtin_carrier_consumes(name)
+    if ty == .Apply(name, _) { return builtin_carrier_consumes(name) }
     [String]{}
 }
 
 // The job a duty names: "`join` or `detach`", or "`consume`".
 sema_single_use_job: fn(methods: [String]) -> String Never! {
-    if methods.len() == 0 -> return "`consume`"
-    names: loop method in methods -> "`{method}`"
+    if methods.len() == 0 { return "`consume`" }
+    names: [loop method in methods { "`{method}`" }]
     names.join(" or ")
 }
 
 // How a fix does the job: "call `.join()` or `.detach()` on it, ", or
 // nothing when only a move does it.
 sema_single_use_job_calls: fn(methods: [String]) -> String Never! {
-    if methods.len() == 0 -> return ""
-    calls: loop method in methods -> "`.{method}()`"
+    if methods.len() == 0 { return "" }
+    calls: [loop method in methods { "`.{method}()`" }]
     "call {calls.join(" or ")} on it, "
 }
 
@@ -133,7 +133,7 @@ sema_single_use_note_binding: fn(check: ^SemaBodyCheck, symbol: Symbol) {
 // value that still owes its job leaves that job owed.
 sema_single_use_write_owes_nothing: fn(state: SemaOwnershipState, id: SymbolID, value: Expr) -> Bool {
     row: sema_ownership_last_row(state, id)
-    if row < 0 || !state.declarations[row].single_use -> return false
+    if row < 0 || !state.declarations[row].single_use { return false }
     sema_single_use_moved(state, state.declarations[row]) && sema_derive_none_literal(value)
 }
 
@@ -141,7 +141,7 @@ sema_single_use_write_owes_nothing: fn(state: SemaOwnershipState, id: SymbolID, 
 // nothing (sema_single_use_write_owes_nothing): no job is owed on this path.
 sema_single_use_note_cleared: fn(check: ^SemaBodyCheck, symbol: Symbol) {
     row: sema_ownership_last_row(check.state, symbol.id)
-    if row < 0 || check.state.declarations[row].parameter -> return
+    if row < 0 || check.state.declarations[row].parameter { return }
     sema_ownership_note_undo(^check.state, row)
     check.state.declarations[row].single_use = false
 }
@@ -150,9 +150,9 @@ sema_single_use_note_cleared: fn(check: ^SemaBodyCheck, symbol: Symbol) {
 // again, it owes its job once more. A parameter never owes it.
 sema_single_use_note_write: fn(check: ^SemaBodyCheck, symbol: Symbol) {
     row: sema_ownership_last_row(check.state, symbol.id)
-    if row < 0 || check.state.declarations[row].parameter -> return
+    if row < 0 || check.state.declarations[row].parameter { return }
     ty: symbol.ty ?? return
-    if sema_single_use_type(ty, check.environment.*, check.program.*) -> sema_ownership_set_single_use(^check.state, row)
+    if sema_single_use_type(ty, check.environment.*, check.program.*) { sema_ownership_set_single_use(^check.state, row) }
 }
 
 // The fields of a tuple or of a struct (not itself `#SingleUse`) that hold
@@ -168,15 +168,15 @@ sema_single_use_duty_fields: fn(ty: Type, check: SemaBodyCheck) -> [String] {
             }
         }
         .Named(name) | .Apply(name, _) -> {
-            if sema_single_use_declared(name, check.environment.*, check.program.*) -> return fields
+            if sema_single_use_declared(name, check.environment.*, check.program.*) { return fields }
             graph: check.program.registration_graph
             caller: sema_type_module_row(graph, check.environment.module_identity)
             row: sema_copy_fork_row_at(ty, graph, caller) ?? return fields
             nominal: graph.modules[row.module_index].nominals[row.row]
-            if nominal.kind != SemaRegistrationNominalKind.Struct -> return fields
+            if nominal.kind != SemaRegistrationNominalKind.Struct { return fields }
             bindings: sema_copy_generic_bindings(nominal, ty).bindings
             loop field in nominal.fields {
-                if field.computed -> skip
+                if field.computed { skip }
                 ^seen: [String]{}
                 if sema_copy_holds_declared(sema_inference_substitute_type_bindings(sema_type_resolve_member_type(graph, nominal, field.ty), bindings), graph, caller, ^seen, MarkerHook.SingleUse) {
                     fields.push(field.symbol.name)
@@ -204,7 +204,7 @@ sema_single_use_key: fn(state: SemaOwnershipState, id: SymbolID) -> Bool Never! 
 sema_single_use_argument: fn(state: SemaOwnershipState, expr: Expr, scopes: SemaScopeTable) -> String? {
     if expr == .Ident(name, span, _) {
         index: sema_scope_resolve_index_at(scopes, name, span) ?? return None
-        if sema_single_use_key(state, scopes.bindings[index].symbol.id) -> return Val(name)
+        if sema_single_use_key(state, scopes.bindings[index].symbol.id) { return Val(name) }
     }
     None
 }
@@ -216,13 +216,13 @@ sema_single_use_argument: fn(state: SemaOwnershipState, expr: Expr, scopes: Sema
 // List, Option, Result, Map, tuple or type argument holding one are moved
 // only (E0142).
 sema_single_use_lendable: fn(ty: Type, check: SemaBodyCheck) -> Bool {
-    if sema_stmt_for_in_type_requires_owned_iteration(ty) -> return false
+    if sema_stmt_for_in_type_requires_owned_iteration(ty) { return false }
     if ty == {
         .Named(name) -> return !sema_single_use_declared(name, check.environment.*, check.program.*)
         .Apply(name, args) -> {
-            if sema_single_use_declared(name, check.environment.*, check.program.*) -> return false
+            if sema_single_use_declared(name, check.environment.*, check.program.*) { return false }
             loop arg in args {
-                if sema_single_use_type(arg, check.environment.*, check.program.*) -> return false
+                if sema_single_use_type(arg, check.environment.*, check.program.*) { return false }
             }
             return true
         }
@@ -233,11 +233,11 @@ sema_single_use_lendable: fn(ty: Type, check: SemaBodyCheck) -> Bool {
 // E0142: only an owning (`^^`) parameter may receive a `#SingleUse` value.
 // A lendable holder (sema_single_use_lendable) may be lent.
 sema_single_use_check_argument: fn(state: SemaOwnershipState, callee: String, param_convention: AccessConvention, expr: Expr, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
-    if param_convention == AccessConvention.Move -> return true
+    if param_convention == AccessConvention.Move { return true }
     name: sema_single_use_argument(state, expr, scopes) ?? return true
     index: sema_scope_resolve_index_at(scopes, name, expr_span(expr)) ?? return true
     row: sema_ownership_first_row(state, scopes.bindings[index].symbol.id)
-    if state.declarations[row].lendable -> return true
+    if state.declarations[row].lendable { return true }
     diagnostics.push(sema_single_use_diag_aliased(name, state.declarations[row].duty_methods, callee, expr_span(expr)))
     false
 }
@@ -250,11 +250,11 @@ sema_single_use_moved: fn(state: SemaOwnershipState, fact: SemaOwnershipBindingF
 
 sema_single_use_moved_in: fn(moved: [SemaOwnershipMovedPlace], fact: SemaOwnershipBindingFact) -> Bool Never! {
     loop entry in moved {
-        if entry.place.root_id == fact.id && entry.place.projections.len() == 0 -> return true
+        if entry.place.root_id == fact.id && entry.place.projections.len() == 0 { return true }
     }
-    if fact.duty_fields.len() == 0 -> return false
+    if fact.duty_fields.len() == 0 { return false }
     loop field in fact.duty_fields {
-        if !sema_single_use_field_moved(moved, fact.id, field) -> return false
+        if !sema_single_use_field_moved(moved, fact.id, field) { return false }
     }
     true
 }
@@ -262,8 +262,8 @@ sema_single_use_moved_in: fn(moved: [SemaOwnershipMovedPlace], fact: SemaOwnersh
 // Whether `field` of the binding `id` was moved out whole.
 sema_single_use_field_moved: fn(moved: [SemaOwnershipMovedPlace], id: SymbolID, field: String) -> Bool Never! {
     loop entry in moved {
-        if entry.place.root_id != id || entry.place.typed_projections.len() != 1 -> skip
-        if entry.place.typed_projections[0] == .Field(name, _) && name == field -> return true
+        if entry.place.root_id != id || entry.place.typed_projections.len() != 1 { skip }
+        if entry.place.typed_projections[0] == .Field(name, _) && name == field { return true }
     }
     false
 }
@@ -291,7 +291,7 @@ sema_single_use_check_exit: fn(state: ^SemaOwnershipState, frame_depth: Int, exi
         if !state.declarations[row].active || state.declarations[row].scope_depth < frame_depth {
             skip
         }
-        if sema_single_use_moved(state, state.declarations[row]) -> skip
+        if sema_single_use_moved(state, state.declarations[row]) { skip }
         diagnostics.push(sema_single_use_diag_exit(state.declarations[row].name, state.declarations[row].duty_methods, exit, span))
         sema_ownership_note_undo(^state, row)
         state.declarations[row].single_use = false
@@ -302,7 +302,7 @@ sema_single_use_check_exit: fn(state: ^SemaOwnershipState, frame_depth: Int, exi
 // `frame_index`: it leaves the bindings of that loop's body, the scopes
 // deeper than the loop's entry.
 sema_single_use_check_loop_exit: fn(check: ^SemaBodyCheck, frame_index: Int, exit: String, span: Span) {
-    if frame_index < 0 || frame_index >= check.context.loop_value_frames.len() -> return
+    if frame_index < 0 || frame_index >= check.context.loop_value_frames.len() { return }
     body_depth: check.context.loop_value_frames[frame_index].scope_depth + 1
     sema_single_use_check_exit(^check.state, body_depth, exit, Span{start: span.start, end: span.start + exit.len()}, ^check.diagnostics)
 }
@@ -355,7 +355,7 @@ sema_single_use_drained_receiver: fn(condition: Expr) -> Expr? Never! {
             }
             None
         }
-        .Unary(op, operand, _, _) -> if op == UnOp.Not -> sema_single_use_query_receiver(operand, "is_empty") else -> None
+        .Unary(op, operand, _, _) -> if op == UnOp.Not { sema_single_use_query_receiver(operand, "is_empty") } else { None }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
     }
 }
@@ -388,7 +388,7 @@ SemaSingleUseDrain: struct {
     visit: fn(^self, tables: ASTTables, expression: ExprNode) Never! {
         if ast_expr(tables, expression) == {
             .Ident(mentioned, _, _) -> {
-                if mentioned == self.name -> self.mentions += 1
+                if mentioned == self.name { self.mentions += 1 }
             }
             .MethodCall(receiver, method, _, _, _, args, _) -> {
                 if sema_single_use_receiver_name(receiver) == .Val(owner) && owner == self.name && args.len() == 0 {
@@ -407,7 +407,7 @@ SemaSingleUseDrain: struct {
 // order) `path` moves. A branch's path is read in place, so the check below
 // never copies a path to list it.
 sema_single_use_path_moves: fn(before: SemaOwnershipState, path: SemaOwnershipPath) -> [Bool] Never! {
-    moves: loop row in sema_ownership_single_use_rows(before) -> sema_single_use_moved_in(path.moved, before.declarations[row])
+    moves: [loop row in sema_ownership_single_use_rows(before) { sema_single_use_moved_in(path.moved, before.declarations[row]) }]
     moves
 }
 
@@ -420,8 +420,8 @@ sema_single_use_path_moves: fn(before: SemaOwnershipState, path: SemaOwnershipPa
 sema_single_use_check_paths: fn(check: ^SemaBodyCheck, paths: [[Bool]]) {
     loop (index, row) in sema_ownership_single_use_rows(check.state) {
         fact: check.state.declarations[row]
-        if !fact.active || fact.scope_depth != check.state.scope_depth -> skip
-        if sema_single_use_moved(check.state, fact) -> skip
+        if !fact.active || fact.scope_depth != check.state.scope_depth { skip }
+        if sema_single_use_moved(check.state, fact) { skip }
         ^consumed: false
         ^kept: false
         loop moves in paths {

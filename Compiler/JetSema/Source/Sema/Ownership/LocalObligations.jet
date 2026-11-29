@@ -59,7 +59,7 @@ sema_local_obligation_method_access: fn(method: String, recv_span: Span, state: 
 
 sema_local_obligation_is_local: fn(scopes: SemaScopeTable, name: String, span: Span) -> Bool Never! {
     index: sema_scope_resolve_index_at(scopes, name, span) ?? return false
-    if index < 0 || index >= scopes.bindings.len() -> return false
+    if index < 0 || index >= scopes.bindings.len() { return false }
     sym: scopes.bindings[index].symbol
     symbol_is_local(sym.id) && (sym.kind == SymbolKind.Local || sym.kind == SymbolKind.Parameter)
 }
@@ -75,7 +75,7 @@ sema_local_obligation_expr_target: fn(expr: Expr, state: SemaOwnershipState, sco
         }
         .Place(inner, access, _, _) -> {
             root: sema_local_obligation_expr_root(inner) ?? return None
-            if !sema_local_obligation_is_local(scopes, root, expr_span(inner)) -> return None
+            if !sema_local_obligation_is_local(scopes, root, expr_span(inner)) { return None }
             req: if access == {
                 .Write -> "write"
                 .Take -> "take"
@@ -119,7 +119,7 @@ sema_local_obligation_expr_target: fn(expr: Expr, state: SemaOwnershipState, sco
         }
         .Field(base, _, _, _) | .Index(base, _, _, _, _) | .Slice(base, _, _, _, _, _) | .Copy(base, _, _) | .Paren(base, _, _) -> {
             root: sema_local_obligation_expr_root(base) ?? return None
-            if !sema_local_obligation_is_local(scopes, root, expr_span(base)) -> return None
+            if !sema_local_obligation_is_local(scopes, root, expr_span(base)) { return None }
             Val(SemaLocalObligationTarget{name: root, span: span, access: "read"})
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Range(_, _, _, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .OptField(_, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) | .Pipe(_, _, _, _) -> None
@@ -145,28 +145,28 @@ sema_local_obligation_push: fn(check: ^SemaBodyCheck, point: ^^LocalObligationPo
 // Captures one immutable snapshot for local binding `name` at `(span, edge)`
 // strictly from the existing `check.scopes` and `check.state`.
 sema_local_obligation_capture_binding: fn(check: ^SemaBodyCheck, name: String, span: Span, edge: String, required_access: String, reachable: Bool) Never! {
-    if check.context.compiler_generated || name == "" || name == "_" -> return
+    if check.context.compiler_generated || name == "" || name == "_" { return }
     if check.context.local_obligations.len() >= LOCAL_OBLIGATIONS_MAX_PER_FUNCTION {
         check.context.local_obligations_truncated = true
         return
     }
     binding_index: sema_scope_resolve_index_at(check.scopes, name, span) ?? return
-    if binding_index < 0 || binding_index >= check.scopes.bindings.len() -> return
+    if binding_index < 0 || binding_index >= check.scopes.bindings.len() { return }
     binding: check.scopes.bindings[binding_index]
     sym: binding.symbol
-    if !symbol_is_local(sym.id) -> return
-    if sym.kind != SymbolKind.Local && sym.kind != SymbolKind.Parameter -> return
-    binding_type: if sym.ty == .Val(ty) -> type_name(ty) else -> ""
+    if !symbol_is_local(sym.id) { return }
+    if sym.kind != SymbolKind.Local && sym.kind != SymbolKind.Parameter { return }
+    binding_type: if sym.ty == .Val(ty) { type_name(ty) } else { "" }
 
     // Inspect existing SemaOwnershipBindingFact for frozen & cleanup duties.
     ^is_parameter: sym.kind == SymbolKind.Parameter
-    ^frozen_state: if binding.mutable -> "mutable" else -> "immutable"
+    ^frozen_state: if binding.mutable { "mutable" } else { "immutable" }
     ^cleanup_obligations: [String]{}
     ^cleanup_supported: false
     loop decl in check.state.declarations {
         if decl.id == sym.id {
             is_parameter = decl.parameter
-            if decl.frozen_site != None -> frozen_state = "frozen"
+            if decl.frozen_site != None { frozen_state = "frozen" }
             if decl.single_use {
                 cleanup_supported = true
                 if decl.duty_methods.len() > 0 {
@@ -185,7 +185,7 @@ sema_local_obligation_capture_binding: fn(check: ^SemaBodyCheck, name: String, s
     ^moved_span: Span?{None}
     ^moved_consumer: ""
     loop entry in check.state.moved {
-        if entry.place.root_id != sym.id -> skip
+        if entry.place.root_id != sym.id { skip }
         if entry.place.projections.len() == 0 {
             if entry.origin.deferred_depth != None {
                 ownership_state = "deferred_move"
@@ -198,10 +198,10 @@ sema_local_obligation_capture_binding: fn(check: ^SemaBodyCheck, name: String, s
             moved_consumer = "{entry.origin.consumer}"
             break
         }
-        if ownership_state == "available" -> ownership_state = "partly_moved"
-        clean_parts: loop part in entry.place.projections -> if part.starts_with(".") -> part.slice(1, part.len()) else -> "{part}"
+        if ownership_state == "available" { ownership_state = "partly_moved" }
+        clean_parts: [loop part in entry.place.projections { if part.starts_with(".") { part.slice(1, part.len()) } else { "{part}" } }]
         field_path: clean_parts.join(".")
-        if !moved_fields.contains(field_path) -> moved_fields.push(field_path)
+        if !moved_fields.contains(field_path) { moved_fields.push(field_path) }
         if moved_span == None {
             moved_span = Val(entry.origin.span)
             moved_consumer = "{entry.origin.consumer}"
@@ -219,12 +219,12 @@ sema_local_obligation_capture_binding: fn(check: ^SemaBodyCheck, name: String, s
     loop view in check.state.views {
         borrows_this: view.source.root_id == sym.id
         carried_by_this: view.carrier_id == sym.id
-        if !borrows_this && !carried_by_this -> skip
-        if !view.active && !view.invalidated -> skip
+        if !borrows_this && !carried_by_this { skip }
+        if !view.active && !view.invalidated { skip }
         access_name: sema_local_obligation_view_access_name(view.access)
         if borrows_this && view.active {
             has_active_borrow_on_owner = true
-            if view.access == .Write -> has_active_write_on_owner = true
+            if view.access == .Write { has_active_write_on_owner = true }
         }
         ^is_lexical: view.lexical
         if !is_lexical {
@@ -246,7 +246,7 @@ sema_local_obligation_capture_binding: fn(check: ^SemaBodyCheck, name: String, s
                 access: access_name,
                 lexical: is_lexical,
                 invalidated: view.invalidated,
-                invalidated_span: if view.invalidated -> Val(view.invalidated_span) else -> None,
+                invalidated_span: if view.invalidated { Val(view.invalidated_span) } else { None },
                 invalidated_verb: "{view.invalidated_verb}",
             },
         )
@@ -254,11 +254,11 @@ sema_local_obligation_capture_binding: fn(check: ^SemaBodyCheck, name: String, s
     // Also surface live scope-bound write loans (e.g. `Fixed.over(bytes)`
     // backing borrows) held in `check.state.loans` without a separate view row.
     loop loan in check.state.loans {
-        if loan.place.root_id != sym.id -> skip
-        if loan.carrier_fact_seq >= 0 -> skip
+        if loan.place.root_id != sym.id { skip }
+        if loan.carrier_fact_seq >= 0 { skip }
         access_name: sema_local_obligation_view_access_name(loan.access)
         has_active_borrow_on_owner = true
-        if loan.access == .Write -> has_active_write_on_owner = true
+        if loan.access == .Write { has_active_write_on_owner = true }
         active_views.push(
             LocalObligationActiveView{
                 carrier: "<loan>",
@@ -278,7 +278,7 @@ sema_local_obligation_capture_binding: fn(check: ^SemaBodyCheck, name: String, s
     ^initialization_state: "initialized"
     loop uninit in check.state.uninit {
         if uninit.key == binding.key || uninit.name == sym.name {
-            initialization_state = if uninit.initialized.len() > 0 -> "partly_initialized" else -> "uninitialized"
+            initialization_state = if uninit.initialized.len() > 0 { "partly_initialized" } else { "uninitialized" }
             break
         }
     }
@@ -293,7 +293,7 @@ sema_local_obligation_capture_binding: fn(check: ^SemaBodyCheck, name: String, s
         else -> true
     }
 
-    reachability_state: if reachable -> "reachable" else -> "unreachable"
+    reachability_state: if reachable { "reachable" } else { "unreachable" }
 
     sema_local_obligation_push(
         ^check,
@@ -322,7 +322,7 @@ sema_local_obligation_capture_binding: fn(check: ^SemaBodyCheck, name: String, s
 }
 
 sema_local_obligation_record_stmt: fn(check: ^SemaBodyCheck, stmt: Stmt, edge: String, reachable: Bool) Never! {
-    if check.context.compiler_generated -> return
+    if check.context.compiler_generated { return }
     if check.context.local_obligations.len() >= LOCAL_OBLIGATIONS_MAX_PER_FUNCTION {
         check.context.local_obligations_truncated = true
         return

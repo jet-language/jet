@@ -109,27 +109,27 @@ sema_kernel_check_declaration: fn(func: Func, kernel: KernelMarker, method: Bool
 // `core.compute`.
 sema_kernel_pending: fn(func: Func, body: [Stmt], compute_aliases: [String]) -> SemaKernelPending? Never! {
     kernel: func.kernel ?? return None
-    if sema_kernel_declaration_failure(func, kernel, false) != None -> return None
-    ^names: (loop param in func.params -> param.name)
+    if sema_kernel_declaration_failure(func, kernel, false) != None { return None }
+    ^names: ([loop param in func.params { param.name }])
     ^body_failure: SemaKernelFailure?{None}
     loop statement in body {
         body_failure = sema_kernel_prove_statement(statement, ^names, compute_aliases)
-        if body_failure != None -> break
+        if body_failure != None { break }
     }
-    declared: if func.declared_effects == .Val(row) -> row.len() > 0 else -> false
+    declared: if func.declared_effects == .Val(row) { row.len() > 0 } else { false }
     Val(SemaKernelPending{span: kernel.span, declared_effects: declared, body_failure: body_failure})
 }
 
 sema_kernel_prove_statement: fn(statement: Stmt, names: ^[String], compute_aliases: [String]) -> SemaKernelFailure? Never! {
     if statement == {
         .Expr(value) -> return sema_kernel_prove_expr(value, names, compute_aliases)
-        .Return(value, _) -> return if value == .Val(returned) -> sema_kernel_prove_expr(returned, names, compute_aliases) else -> None
+        .Return(value, _) -> return if value == .Val(returned) { sema_kernel_prove_expr(returned, names, compute_aliases) } else { None }
         .Val(binding) -> {
             if binding.mutable || binding.pattern != None {
                 return Val(SemaKernelFailure{obligation: "immutable scalar locals", span: binding.name_span})
             }
             failure: sema_kernel_prove_expr(binding.init, names, compute_aliases)
-            if failure != None -> return failure
+            if failure != None { return failure }
             names.push(binding.name)
             return None
         }
@@ -140,7 +140,7 @@ sema_kernel_prove_statement: fn(statement: Stmt, names: ^[String], compute_alias
 sema_kernel_prove_args: fn(args: [CallArg], names: [String], compute_aliases: [String]) -> SemaKernelFailure? Never! {
     loop argument in args {
         failure: sema_kernel_prove_expr(argument.expr, names, compute_aliases)
-        if failure != None -> return failure
+        if failure != None { return failure }
     }
     None
 }
@@ -148,24 +148,24 @@ sema_kernel_prove_args: fn(args: [CallArg], names: [String], compute_aliases: [S
 sema_kernel_prove_expr: fn(expression: Expr, names: [String], compute_aliases: [String]) -> SemaKernelFailure? Never! {
     if expression == {
         .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Char(_, _, _) -> return None
-        .Ident(name, span, _) -> return if names.contains(name) -> None else -> Val(SemaKernelFailure{obligation: "closed captures", span: span})
+        .Ident(name, span, _) -> return if names.contains(name) { None } else { Val(SemaKernelFailure{obligation: "closed captures", span: span}) }
         .Unary(_, inner, _, _) | .Paren(inner, _, _) | .Copy(inner, _, _) | .Ok(inner, _, _) | .Err(inner, _, _) | .Present(inner, _, _) | .Tainted(inner, _, _, _) | .Field(inner, _, _, _) -> return sema_kernel_prove_expr(inner, names, compute_aliases)
-        .Place(inner, access, span, _) -> return if access == PlaceAccess.Read -> sema_kernel_prove_expr(inner, names, compute_aliases) else -> Val(SemaKernelFailure{obligation: "race-free straight-line body", span: span})
+        .Place(inner, access, span, _) -> return if access == PlaceAccess.Read { sema_kernel_prove_expr(inner, names, compute_aliases) } else { Val(SemaKernelFailure{obligation: "race-free straight-line body", span: span}) }
         .Binary(_, left, right, _, _) -> {
             failure: sema_kernel_prove_expr(left, names, compute_aliases)
-            if failure != None -> return failure
+            if failure != None { return failure }
             return sema_kernel_prove_expr(right, names, compute_aliases)
         }
         .ListLit(items, _, _) -> {
             loop item in items {
                 failure: sema_kernel_prove_expr(item, names, compute_aliases)
-                if failure != None -> return failure
+                if failure != None { return failure }
             }
             return None
         }
         .MethodCall(receiver, method, method_span, _, _, args, _) -> {
-            audited: if receiver == .Ident(alias, _, _) -> compute_aliases.contains(alias) && SEMA_KERNEL_SAFE_COMPUTE_CALLS.contains(method) else -> false
-            if audited -> return sema_kernel_prove_args(args, names, compute_aliases)
+            audited: if receiver == .Ident(alias, _, _) { compute_aliases.contains(alias) && SEMA_KERNEL_SAFE_COMPUTE_CALLS.contains(method) } else { false }
+            if audited { return sema_kernel_prove_args(args, names, compute_aliases) }
             return Val(SemaKernelFailure{obligation: "audited Core compute calls only", span: method_span})
         }
         .Call(call, _) -> return Val(SemaKernelFailure{obligation: "closed captures and provider calls", span: call.name_span})
@@ -175,7 +175,7 @@ sema_kernel_prove_expr: fn(expression: Expr, names: [String], compute_aliases: [
         // A collection literal builds new storage on the worker; that, not a
         // race, is what keeps the body from being a proved kernel.
         .TypedLit(head, body, span, _) -> {
-            fixed: if head == .Val(ty) -> sema_effect_is_fixed_list(ty) else -> false
+            fixed: if head == .Val(ty) { sema_effect_is_fixed_list(ty) } else { false }
             collection: if body == {
                 .Elements(_) | .Entries(_) | .ByteText(_) -> true
                 .Fields(_) | .Value(_) | .Empty -> false
@@ -200,7 +200,7 @@ sema_kernel_check_effects: fn(pending: SemaKernelPending, direct: [String], call
     if pending.body_failure != None {
         effect_edges = 0
         loop edge in call_edges {
-            if edge != "__jet_panic__" -> effect_edges += 1
+            if edge != "__jet_panic__" { effect_edges += 1 }
         }
     }
     // The deny-only Unsafe fact an `#Unsafe` gate records is no effect.
@@ -222,6 +222,6 @@ sema_kernel_check_effects: fn(pending: SemaKernelPending, direct: [String], call
 
 // The module's local aliases of `core.compute`.
 sema_kernel_compute_aliases: fn(module_row: SemaRegistrationModule, table: ModuleTable) -> [String] Never! {
-    aliases: loop row in sema_core_registration_imports(module_row, table) if row.module_name == "core.compute" && row.item == None -> row.alias
+    aliases: [loop row in sema_core_registration_imports(module_row, table) if row.module_name == "core.compute" && row.item == None { row.alias }]
     aliases
 }

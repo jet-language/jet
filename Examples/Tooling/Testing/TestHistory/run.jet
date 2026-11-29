@@ -85,7 +85,7 @@ booking_operation: fn(
     }
     if argument != None {
         handle: argument
-        if name != "reserve" -> preconditions.push(testing.HistoryPrecondition.HandleLive(handle))
+        if name != "reserve" { preconditions.push(testing.HistoryPrecondition.HandleLive(handle)) }
         if state != None {
             expected: state
             preconditions.push(
@@ -96,7 +96,7 @@ booking_operation: fn(
             )
         }
     }
-    depends_on: if index == 0 -> [Int]{} else -> [Int]{index - 1}
+    depends_on: if index == 0 { [Int]{} } else { [Int]{index - 1} }
     testing.HistoryOperation{
         index: index,
         name: name,
@@ -113,7 +113,7 @@ booking_operation: fn(
 booking_schedule: fn(index: Int, name: String) -> testing.HistoryScheduleChoice {
     task_id: testing.TaskID{value: index % 2}
     event: testing.EventID{value: index + 1}
-    choice: if name == "timeout" -> "deliver-late" else -> "fifo"
+    choice: if name == "timeout" { "deliver-late" } else { "fifo" }
     testing.HistoryScheduleChoice{
         operation: index,
         task: Val(task_id),
@@ -126,7 +126,7 @@ booking_key: fn(handle: testing.HandleID) -> String { "{handle.value}" }
 
 booking_public_state: fn(states: [String:String]) -> Dyn {
     ^values: [String:Dyn]{}
-    loop (key, state) in states -> values[key] = Dyn.Text(state)
+    loop (key, state) in states { values[key] = Dyn.Text(state) }
     Dyn.Object(values)
 }
 
@@ -191,7 +191,7 @@ booking_actual_correct: fn(commands: [BookingCommand]) -> Dyn {
 }
 
 booking_handle: fn(operation: testing.HistoryOperation) -> testing.HandleID? {
-    if operation.arguments.len() != 1 -> return None
+    if operation.arguments.len() != 1 { return None }
     if operation.arguments[0] == {
         .Handle(handle) -> return Val(handle)
         .Integer(_) | .Boolean(_) | .Text(_) | .Redacted(_) -> return None
@@ -208,8 +208,8 @@ booking_command_for: fn(operation: testing.HistoryOperation) -> BookingCommand? 
     }
     if operation.name == "cancel" || operation.name == "timeout" {
         handle: booking_handle(operation) ?? return None
-        if operation.creates.len() != 0 || operation.consumes.len() != 0 -> return None
-        if operation.name == "cancel" -> return Val(BookingCommand.Cancel{handle: handle})
+        if operation.creates.len() != 0 || operation.consumes.len() != 0 { return None }
+        if operation.name == "cancel" { return Val(BookingCommand.Cancel{handle: handle}) }
         return Val(BookingCommand.Timeout{handle: handle})
     }
     if operation.name == "retry" {
@@ -232,7 +232,7 @@ booking_has_handle_live: fn(
     loop precondition in operation.preconditions {
         if precondition == {
             .HandleLive(found) -> {
-                if found == handle -> return true
+                if found == handle { return true }
             }
             .HandleState(_, _) | .TaskCompleted(_) | .EventAvailable(_) -> {}
         }
@@ -248,7 +248,7 @@ booking_has_handle_state: fn(
     loop precondition in operation.preconditions {
         if precondition == {
             .HandleState{handle: found, state: expected} -> {
-                if found == handle && expected == state -> return true
+                if found == handle && expected == state { return true }
             }
             .HandleLive(_) | .TaskCompleted(_) | .EventAvailable(_) -> {}
         }
@@ -266,10 +266,10 @@ booking_has_task_event: fn(
     loop precondition in operation.preconditions {
         if precondition == {
             .TaskCompleted(found) -> {
-                if found == task_id -> task_seen = true
+                if found == task_id { task_seen = true }
             }
             .EventAvailable(found) -> {
-                if found == event -> event_seen = true
+                if found == event { event_seen = true }
             }
             .HandleLive(_) | .HandleState(_, _) -> {}
         }
@@ -281,9 +281,9 @@ booking_has_task_event: fn(
 // A shrink candidate is accepted only when handles, preconditions, dependencies,
 // schedule identities, and the lossless command projection still agree.
 booking_valid: fn(candidate: testing.TypedHistoryCase<BookingCommand>) -> Bool {
-    if candidate.case.case_id == "" -> return false
+    if candidate.case.case_id == "" { return false }
     operation_count: candidate.case.operations.len()
-    if operation_count == 0 || operation_count > booking_bounds().max_steps -> return false
+    if operation_count == 0 || operation_count > booking_bounds().max_steps { return false }
     if candidate.commands.len() != operation_count || candidate.case.schedule.len() != operation_count {
         return false
     }
@@ -294,34 +294,34 @@ booking_valid: fn(candidate: testing.TypedHistoryCase<BookingCommand>) -> Bool {
     loop position in 0..<operation_count {
         index: position
         operation: candidate.case.operations[position]
-        if operation.index != index -> return false
+        if operation.index != index { return false }
         task_id: testing.TaskID{value: index % 2}
         event: testing.EventID{value: index + 1}
-        if operation.task != Val(task_id) || operation.event != Val(event) -> return false
+        if operation.task != Val(task_id) || operation.event != Val(event) { return false }
         if {
             index == 0 -> {
-                if operation.depends_on.len() != 0 -> return false
+                if operation.depends_on.len() != 0 { return false }
             }
             else -> {
                 expected_depends: [Int]{index - 1}
-                if operation.depends_on != expected_depends -> return false
+                if operation.depends_on != expected_depends { return false }
                 previous_task: testing.TaskID{value: (index - 1) % 2}
                 previous_event: testing.EventID{value: index}
-                if !booking_has_task_event(operation, previous_task, previous_event) -> return false
+                if !booking_has_task_event(operation, previous_task, previous_event) { return false }
             }
         }
         schedule: candidate.case.schedule[position]
-        expected_choice: if operation.name == "timeout" -> "deliver-late" else -> "fifo"
-        if schedule.operation != index || schedule.task != Val(task_id) -> return false
-        if schedule.event != Val(event) || schedule.choice != expected_choice -> return false
+        expected_choice: if operation.name == "timeout" { "deliver-late" } else { "fifo" }
+        if schedule.operation != index || schedule.task != Val(task_id) { return false }
+        if schedule.event != Val(event) || schedule.choice != expected_choice { return false }
         command: booking_command_for(operation) ?? return false
-        if candidate.commands[position] != command -> return false
+        if candidate.commands[position] != command { return false }
 
         if {
             operation.name == "reserve" -> {
                 created: operation.creates[0]
-                if states.get(created) != None || known.get(created) != None -> return false
-                if !operation.consumes.is_empty() || operation.arguments.len() != 0 -> return false
+                if states.get(created) != None || known.get(created) != None { return false }
+                if !operation.consumes.is_empty() || operation.arguments.len() != 0 { return false }
                 known[created] = true
                 states[created] = "active"
                 created_count += 1
@@ -332,8 +332,8 @@ booking_valid: fn(candidate: testing.TypedHistoryCase<BookingCommand>) -> Bool {
                 if states.get(handle) != Val(expected_state) || !booking_has_handle_live(operation, handle) {
                     return false
                 }
-                if !booking_has_handle_state(operation, handle, expected_state) -> return false
-                next_state: if operation.name == "cancel" -> "canceled" else -> "timed_out"
+                if !booking_has_handle_state(operation, handle, expected_state) { return false }
+                next_state: if operation.name == "cancel" { "canceled" } else { "timed_out" }
                 states[handle] = next_state
             }
             else -> {
@@ -341,13 +341,13 @@ booking_valid: fn(candidate: testing.TypedHistoryCase<BookingCommand>) -> Bool {
                 if states.get(handle) != Val("canceled") && states.get(handle) != Val("timed_out") {
                     return false
                 }
-                if !booking_has_handle_live(operation, handle) -> return false
+                if !booking_has_handle_live(operation, handle) { return false }
                 if !booking_has_handle_state(operation, handle, states.get(handle) ?? "") {
                     return false
                 }
                 replacement: operation.creates[0]
-                if states.get(replacement) != None || known.get(replacement) != None -> return false
-                if operation.consumes[0] != handle -> return false
+                if states.get(replacement) != None || known.get(replacement) != None { return false }
+                if operation.consumes[0] != handle { return false }
                 states.remove(handle).drop("retry consumes the terminal handle")
                 known[replacement] = true
                 states[replacement] = "active"
@@ -363,7 +363,7 @@ booking_valid: fn(candidate: testing.TypedHistoryCase<BookingCommand>) -> Bool {
 booking_rebuild: fn(
     case: testing.HistoryCase,
 ) -> testing.TypedHistoryCase<BookingCommand>? {
-    if case.operations.len() == 0 -> return None
+    if case.operations.len() == 0 { return None }
     ^commands: [BookingCommand]{}
     loop operation in case.operations {
         command: booking_command_for(operation) ?? return None
@@ -382,7 +382,7 @@ booking_generate: fn(
     case_index: Int,
     max_steps: Int,
 ) -> testing.TypedHistoryCase<BookingCommand>? {
-    if max_steps < 3 -> return None
+    if max_steps < 3 { return None }
     case_seed: rng.next_u64()
     step_count: 3 + rng.below(max_steps - 2)
     ^operations: [testing.HistoryOperation]{}

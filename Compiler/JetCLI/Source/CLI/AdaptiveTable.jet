@@ -82,13 +82,13 @@ jet_cli_table_cell_kind: fn(cell: JetCLITableCell) -> JetCLITableCellKind Never!
 }
 
 jet_cli_table_column: fn(name: ^^[U8], kind: JetCLITableCellKind) -> JetCLITableColumn Never! {
-    alignment: if kind == .Integer || kind == .Unsigned -> JetCLITableAlignment.Right else -> JetCLITableAlignment.Left
+    alignment: if kind == .Integer || kind == .Unsigned { JetCLITableAlignment.Right } else { JetCLITableAlignment.Left }
     JetCLITableColumn{name: jet_cli_table_bound_text(name), kind: kind, alignment: alignment}
 }
 
 jet_cli_table_row: fn(input: ^^[JetCLITableCell]) -> JetCLITableRow Never! {
     ^cells: input.move()
-    loop cells.len() > JET_CLI_TABLE_MAX_COLUMNS -> _: cells.pop()
+    loop cells.len() > JET_CLI_TABLE_MAX_COLUMNS { _: cells.pop() }
     JetCLITableRow{cells: cells.move()}
 }
 
@@ -106,8 +106,8 @@ jet_cli_table: fn(input_columns: ^^[JetCLITableColumn], input_rows: ^^[JetCLITab
     ^columns: input_columns.move()
     ^rows: input_rows.move()
     ^truncated: columns.len() > JET_CLI_TABLE_MAX_COLUMNS || rows.len() > JET_CLI_TABLE_MAX_ROWS
-    loop columns.len() > JET_CLI_TABLE_MAX_COLUMNS -> _: columns.pop()
-    loop rows.len() > JET_CLI_TABLE_MAX_ROWS -> _: rows.pop()
+    loop columns.len() > JET_CLI_TABLE_MAX_COLUMNS { _: columns.pop() }
+    loop rows.len() > JET_CLI_TABLE_MAX_ROWS { _: rows.pop() }
     // Reverse each retained input once so pop transfers whole owners in their
     // original forward order. The growing output and remaining input stay
     // fully owned while normalization may allocate/Stop; no indexed hole,
@@ -131,8 +131,8 @@ jet_cli_table: fn(input_columns: ^^[JetCLITableColumn], input_rows: ^^[JetCLITab
     rows.reverse()
     loop rows.pop() == .Val(popped) {
         ^row: popped
-        if row.cells.len() > columns.len() -> truncated = true
-        loop row.cells.len() > columns.len() -> _: row.cells.pop()
+        if row.cells.len() > columns.len() { truncated = true }
+        loop row.cells.len() > columns.len() { _: row.cells.pop() }
         ^normalized_cells: [JetCLITableCell]{}
         row.cells.reverse()
         loop row.cells.pop() == .Val(cell) {
@@ -170,7 +170,7 @@ jet_cli_table_cell_width: fn(cell: JetCLITableCell) -> Int Never! {
         .Text(value) -> jet_cli_table_text_width(value)
         .Integer(value) -> "{value}".count_bytes()
         .Unsigned(value) -> "{value}".count_bytes()
-        .Boolean(value) -> if value -> 4 else -> 5
+        .Boolean(value) -> if value { 4 } else { 5 }
         .Empty -> 0
     }
 }
@@ -180,7 +180,7 @@ jet_cli_table_cell_lines: fn(cell: JetCLITableCell, width: Int) -> [[U8]] Never!
         .Text(value) -> jet_cli_table_wrap(value, width)
         .Integer(value) -> jet_cli_table_wrap("{value}".bytes(), width)
         .Unsigned(value) -> jet_cli_table_wrap("{value}".bytes(), width)
-        .Boolean(value) -> jet_cli_table_wrap(if value -> JET_CLI_TABLE_TRUE_BYTES else -> JET_CLI_TABLE_FALSE_BYTES, width)
+        .Boolean(value) -> jet_cli_table_wrap(if value { JET_CLI_TABLE_TRUE_BYTES } else { JET_CLI_TABLE_FALSE_BYTES }, width)
         .Empty -> [[U8]]{[U8]{}}
     }
 }
@@ -197,7 +197,7 @@ jet_cli_table_append_cell: fn(out: ^[U8], cell: JetCLITableCell) Never! {
             foundation_append_read_bytes(^out, text, 0, text.len())
         }
         .Boolean(value) -> {
-            text: if value -> JET_CLI_TABLE_TRUE_BYTES else -> JET_CLI_TABLE_FALSE_BYTES
+            text: if value { JET_CLI_TABLE_TRUE_BYTES } else { JET_CLI_TABLE_FALSE_BYTES }
             foundation_append_read_bytes(^out, text, 0, text.len())
         }
         .Empty -> {}
@@ -220,10 +220,10 @@ jet_cli_table_natural_widths: fn(table: JetCLIAdaptiveTable) -> [Int] Never! {
 
 jet_cli_table_fit_widths: fn(natural: [Int], width: Int) -> [Int] Never! {
     ^widths: [Int]{}
-    loop _ in natural -> widths.push(1)
-    if natural.len() == 0 -> return widths
+    loop _ in natural { widths.push(1) }
+    if natural.len() == 0 { return widths }
     budget: jet_cli_table_sub(width, natural.len() * 3 + 1)
-    if budget < natural.len() -> return widths
+    if budget < natural.len() { return widths }
     ^remaining: budget - natural.len()
     loop remaining > 0 {
         ^grew: false
@@ -232,25 +232,25 @@ jet_cli_table_fit_widths: fn(natural: [Int], width: Int) -> [Int] Never! {
                 widths[index] = widths[index] + 1
                 remaining -= 1
                 grew = true
-                if remaining == 0 -> break
+                if remaining == 0 { break }
             }
         }
-        if !grew -> break
+        if !grew { break }
     }
     widths
 }
 
 jet_cli_table_layout: fn(table: JetCLIAdaptiveTable, profile: JetCLIOutputProfile) -> JetCLITableLayout Never! {
     ^bounded: profile.width
-    if bounded < (U64{1}) -> bounded = U64{1}
-    if bounded > (U64{256}) -> bounded = U64{256}
+    if bounded < (U64{1}) { bounded = U64{1} }
+    if bounded > (U64{256}) { bounded = U64{256} }
     // The unsigned fact is narrowed only after the renderer's canonical cap.
     width: Int{bounded}
     count: table.columns.len()
     natural: jet_cli_table_natural_widths(table)
     plain: count == 0 || (count == 1 && width < 5)
     narrow: !plain && count > 1 && width < count * 4 + 1
-    widths: if plain || narrow -> [Int]{} else -> jet_cli_table_fit_widths(natural, width)
+    widths: if plain || narrow { [Int]{} } else { jet_cli_table_fit_widths(natural, width) }
     JetCLITableLayout{widths: widths, width: width, unicode: profile.unicode_enabled, human: profile.human_enabled, narrow: narrow, plain: plain}
 }
 
@@ -274,11 +274,11 @@ jet_cli_table_mark: fn(out: ^[U8], mark: Int, unicode: Bool) Never! {
 }
 
 jet_cli_table_border: fn(out: ^[U8], widths: [Int], left: Int, joint: Int, right: Int, unicode: Bool, leading_newline: Bool) Never! {
-    if leading_newline -> out.push(U8{10})
+    if leading_newline { out.push(U8{10}) }
     jet_cli_table_mark(^out, left, unicode)
     loop (index, width) in widths {
-        if index != 0 -> jet_cli_table_mark(^out, joint, unicode)
-        loop _ in 0..<(width + 2) -> jet_cli_table_mark(^out, 9, unicode)
+        if index != 0 { jet_cli_table_mark(^out, joint, unicode) }
+        loop _ in 0..<(width + 2) { jet_cli_table_mark(^out, 9, unicode) }
     }
     jet_cli_table_mark(^out, right, unicode)
 }
@@ -299,7 +299,7 @@ jet_cli_table_grid_row: fn(out: ^[U8], cells: [JetCLITableCell], columns: [JetCL
         out.push(U8{10})
         jet_cli_table_mark(^out, 10, unicode)
         loop (index, width) in widths {
-            if index != 0 -> jet_cli_table_mark(^out, 10, unicode)
+            if index != 0 { jet_cli_table_mark(^out, 10, unicode) }
             out.push(U8{32})
             if {
                 line < wrapped[index].len() -> {
@@ -330,14 +330,14 @@ jet_cli_table_grid: fn(table: JetCLIAdaptiveTable, layout: JetCLITableLayout) ->
 jet_cli_table_heading: fn(table: JetCLIAdaptiveTable) -> [U8] Never! {
     ^heading: [U8]{}
     loop (index, column) in table.columns {
-        if index != 0 -> foundation_append_read_bytes(^heading, JET_CLI_TABLE_SEPARATOR_BYTES, 0, 3)
+        if index != 0 { foundation_append_read_bytes(^heading, JET_CLI_TABLE_SEPARATOR_BYTES, 0, 3) }
         foundation_append_read_bytes(^heading, column.name, 0, column.name.len())
     }
     jet_cli_table_bound_text(heading)
 }
 
 jet_cli_table_append_line: fn(out: ^[U8], line: [U8], first: Bool) Never! {
-    if !first -> out.push(U8{10})
+    if !first { out.push(U8{10}) }
     foundation_append_read_bytes(^out, line, 0, line.len())
 }
 
@@ -381,7 +381,7 @@ jet_cli_table_narrow: fn(table: JetCLIAdaptiveTable, width: Int) -> [U8] Never! 
             // The narrow/pad clip helper always uses a Unicode ellipsis, even
             // when the profile selects ASCII border vocabulary.
             label: jet_cli_table_clip(column.name, label_width, true)
-            pieces: if index < row.cells.len() -> jet_cli_table_cell_lines(row.cells[index], value_width) else -> [[U8]]{[U8]{}}
+            pieces: if index < row.cells.len() { jet_cli_table_cell_lines(row.cells[index], value_width) } else { [[U8]]{[U8]{}} }
             loop (line_index, piece) in pieces {
                 ^line: [U8]{}
                 if {
@@ -410,7 +410,7 @@ jet_cli_table_narrow: fn(table: JetCLIAdaptiveTable, width: Int) -> [U8] Never! 
 }
 
 jet_cli_table_render: fn(table: JetCLIAdaptiveTable, layout: JetCLITableLayout) -> [U8]? Never! {
-    if !layout.human -> return None
+    if !layout.human { return None }
     Val(if {
         layout.plain -> jet_cli_table_plain(table, layout.width)
         layout.narrow -> jet_cli_table_narrow(table, layout.width)

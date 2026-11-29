@@ -41,8 +41,8 @@ sema_effect_builtin_leaf_unknown: fn(name: String) -> Bool Never! {
     root: sema_effect_root(bare)
     ^closed: false
     loop leaf in EFFECT_VOCABULARY_LEAVES {
-        if leaf == bare -> return false
-        if sema_effect_root(leaf) == root -> closed = true
+        if leaf == bare { return false }
+        if sema_effect_root(leaf) == root { closed = true }
     }
     closed && member != ""
 }
@@ -50,7 +50,7 @@ sema_effect_builtin_leaf_unknown: fn(name: String) -> Bool Never! {
 sema_effect_leaf_member: fn(name: String) -> String? {
     root: sema_effect_root(name)
     prefix: "{root}."
-    if !name.starts_with(prefix) -> return None
+    if !name.starts_with(prefix) { return None }
     Val(name.slice(prefix.len(), name.len()))
 }
 
@@ -64,7 +64,7 @@ sema_effect_leaf_collect: fn(leaves: ^[SemaEffectLeaf], items: [Item]) Never! {
         if item == {
             .EffectDecl(declaration) -> { sema_effect_leaf_add(^leaves, declaration.name) }
             .CodeModule(code_module) -> {
-                if code_module.body == .Val(body) -> sema_effect_leaf_collect(^leaves, body)
+                if code_module.body == .Val(body) { sema_effect_leaf_collect(^leaves, body) }
             }
             .GenericModule(generic_module) -> sema_effect_leaf_collect(^leaves, generic_module.body)
             .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -79,7 +79,7 @@ sema_effect_leaf_check_name: fn(leaves: [SemaEffectLeaf], name: String, span: Sp
     bare: sema_effect_leaf_name(name)
     member: sema_effect_leaf_member(bare) ?? return
     root: sema_effect_root(bare)
-    members: loop leaf in leaves if leaf.root == root -> leaf.member
+    members: [loop leaf in leaves if leaf.root == root { leaf.member }]
     if members.len() == 0 {
         return
     }
@@ -94,14 +94,14 @@ sema_effect_leaf_check_name: fn(leaves: [SemaEffectLeaf], name: String, span: Sp
 // A dotted package-budget right under a root Prelude/Effects.jet closes that
 // names none of its leaves; a package budget names leaves exactly (E0750).
 sema_effect_builtin_leaf_diagnostic: fn(name: String, span: Span) -> Diagnostic? {
-    if !sema_effect_builtin_leaf_unknown(name) -> return None
+    if !sema_effect_builtin_leaf_unknown(name) { return None }
     bare: sema_effect_leaf_name(name)
     member: sema_effect_leaf_member(bare) ?? return None
     root: sema_effect_root(bare)
     ^members: [String]{}
     loop leaf in EFFECT_VOCABULARY_LEAVES {
         if sema_effect_root(leaf) == root {
-            if sema_effect_leaf_member(leaf) == .Val(leaf_member) -> members.push(leaf_member)
+            if sema_effect_leaf_member(leaf) == .Val(leaf_member) { members.push(leaf_member) }
         }
     }
     Val(sema_effect_leaf_unknown_diagnostic(name, root, member, members, span))
@@ -114,13 +114,13 @@ sema_effect_leaf_unknown_diagnostic: fn(name: String, root: String, member: Stri
         suggestion = Val("{root}.{closest}")
         closest_member = Val(closest)
     }
-    fix: if suggestion == .Val(candidate) -> "did you mean `{candidate}`?" else -> "use one of the declared leaves of `{root}`"
+    fix: if suggestion == .Val(candidate) { "did you mean `{candidate}`?" } else { "use one of the declared leaves of `{root}`" }
     ^diagnostic: sema_error("E0750", span, "`{name}` isn't a declared effect", "the `{root}` root has declared leaves, so every leaf under it must resolve to one declared name", fix)
     if suggestion == .Val(candidate) {
         // A span over the leaf alone takes the leaf; a span over the written
         // path takes the whole suggested path.
         ^new_text: candidate
-        if span.end - span.start == member.len() && closest_member == .Val(leaf) -> new_text = leaf
+        if span.end - span.start == member.len() && closest_member == .Val(leaf) { new_text = leaf }
         diagnostic = diagnostic_with_edit(diagnostic, TextEdit{span: span, new_text: new_text})
     }
     diagnostic_with_rights(diagnostic, "vocabulary", [String]{name}, [String]{}, None)
@@ -128,7 +128,7 @@ sema_effect_leaf_unknown_diagnostic: fn(name: String, root: String, member: Stri
 
 sema_effect_leaf_check_row: fn(leaves: [SemaEffectLeaf], row: [EffectRowEntry], diagnostics: ^[Diagnostic]) {
     loop entry in row {
-        if entry.name.starts_with("..") -> skip
+        if entry.name.starts_with("..") { skip }
         sema_effect_leaf_check_name(leaves, entry.name, entry.span, ^diagnostics)
     }
 }
@@ -136,9 +136,9 @@ sema_effect_leaf_check_row: fn(leaves: [SemaEffectLeaf], row: [EffectRowEntry], 
 sema_effect_leaf_check_type: fn(leaves: [SemaEffectLeaf], ty: Type, diagnostics: ^[Diagnostic]) {
     if ty == {
         .Fn(params, ret, effect_bound, _, _, _) -> {
-            loop parameter in params -> sema_effect_leaf_check_type(leaves, parameter, ^diagnostics)
-            if ret == .Val(value) -> sema_effect_leaf_check_type(leaves, value, ^diagnostics)
-            if effect_bound == .Val(row) -> sema_effect_leaf_check_row(leaves, row, ^diagnostics)
+            loop parameter in params { sema_effect_leaf_check_type(leaves, parameter, ^diagnostics) }
+            if ret == .Val(value) { sema_effect_leaf_check_type(leaves, value, ^diagnostics) }
+            if effect_bound == .Val(row) { sema_effect_leaf_check_row(leaves, row, ^diagnostics) }
         }
         .List(inner) | .Option(inner) | .Shared(inner) | .Tagged(_, inner) | .Case(_, inner) | .FixedList(inner, _) -> {
             sema_effect_leaf_check_type(leaves, inner, ^diagnostics)
@@ -148,14 +148,14 @@ sema_effect_leaf_check_type: fn(leaves: [SemaEffectLeaf], ty: Type, diagnostics:
             sema_effect_leaf_check_type(leaves, err, ^diagnostics)
         }
         .Apply(_, args) | .Union(args) -> {
-            loop argument in args -> sema_effect_leaf_check_type(leaves, argument, ^diagnostics)
+            loop argument in args { sema_effect_leaf_check_type(leaves, argument, ^diagnostics) }
         }
         .Map(key, _, value) -> {
             sema_effect_leaf_check_type(leaves, key, ^diagnostics)
             sema_effect_leaf_check_type(leaves, value, ^diagnostics)
         }
         .Tuple(fields) -> {
-            loop field in fields -> sema_effect_leaf_check_type(leaves, field.ty, ^diagnostics)
+            loop field in fields { sema_effect_leaf_check_type(leaves, field.ty, ^diagnostics) }
         }
         .Int | .Float | .Bool | .String | .Char | .Named(_) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> {}
     }
@@ -165,10 +165,10 @@ sema_effect_leaf_check_statements: fn(leaves: [SemaEffectLeaf], statements: [Stm
     loop statement in statements {
         if statement == {
             .Val(binding) -> {
-                if binding.ty == .Val(ty) -> sema_effect_leaf_check_type(leaves, ty, ^diagnostics)
+                if binding.ty == .Val(ty) { sema_effect_leaf_check_type(leaves, ty, ^diagnostics) }
             }
             .CountedLoop(init, _, _, body, _, _, _) -> {
-                if init.ty == .Val(ty) -> sema_effect_leaf_check_type(leaves, ty, ^diagnostics)
+                if init.ty == .Val(ty) { sema_effect_leaf_check_type(leaves, ty, ^diagnostics) }
                 sema_effect_leaf_check_statements(leaves, body, ^diagnostics)
             }
             .While(_, body, _, _, _) | .For(_, _, _, _, body, _, _, _, _) | .Loop(body, _, _, _) | .Unsafe(_, _, body, _) | .Impure(_, _, body, _) | .Reactive(body, _) | .Shield(body, _) | .Defer(body, _) | .Switched(_, body, _) | .Region(_, _, body, _) | .Policy(_, body, _) | .TaskGroup(_, _, _, body, _) | .Layout(_, _, body, _) | .ComptimeBlock(body, _, _) | .ContextBlock(_, body, _) | .Live(body, _) | .AssumeDet(_, _, body, _) | .Transact(_, _, body, _, _) | .ScopeMember(_, _, _, _, body, _, _, _) -> {
@@ -181,7 +181,7 @@ sema_effect_leaf_check_statements: fn(leaves: [SemaEffectLeaf], statements: [Stm
                 sema_effect_leaf_check_statements(leaves, body, ^diagnostics)
             }
             .Switch(_, arms, else_body, _) | .ComptimeSwitch(_, arms, else_body, _) -> {
-                loop arm in arms -> sema_effect_leaf_check_statements(leaves, arm.body, ^diagnostics)
+                loop arm in arms { sema_effect_leaf_check_statements(leaves, arm.body, ^diagnostics) }
                 if else_body == .Val(body) {
                     sema_effect_leaf_check_statements(leaves, body, ^diagnostics)
                 }
@@ -201,15 +201,15 @@ sema_effect_leaf_check_function: fn(leaves: [SemaEffectLeaf], function: Func, di
     if function.declared_effects == .Val(row) {
         loop entry in row {
             ^name: entry.name
-            if name.starts_with("!") -> name = name.slice(1, name.len())
-            if name.starts_with("..") -> skip
+            if name.starts_with("!") { name = name.slice(1, name.len()) }
+            if name.starts_with("..") { skip }
             sema_effect_leaf_check_name(leaves, name, entry.span, ^diagnostics)
         }
     }
     loop parameter_index in 0..<function.params.len() {
         sema_effect_leaf_check_type(leaves, function.params[parameter_index].ty, ^diagnostics)
     }
-    if function.return_type == .Val(ty) -> sema_effect_leaf_check_type(leaves, ty, ^diagnostics)
+    if function.return_type == .Val(ty) { sema_effect_leaf_check_type(leaves, ty, ^diagnostics) }
     sema_effect_leaf_check_statements(leaves, function.body, ^diagnostics)
 }
 
@@ -221,7 +221,7 @@ sema_effect_leaf_check_cap: fn(leaves: [SemaEffectLeaf], cap: ModuleCap?, diagno
 sema_effect_leaf_check_cap_entries: fn(leaves: [SemaEffectLeaf], written: ModuleCap, diagnostics: ^[Diagnostic]) {
     loop entry in written.entries {
         ^name: entry.name
-        if name.starts_with("!") -> name = name.slice(1, name.len())
+        if name.starts_with("!") { name = name.slice(1, name.len()) }
         sema_effect_leaf_check_name(leaves, name, entry.span, ^diagnostics)
     }
 }
@@ -311,7 +311,7 @@ sema_effect_leaf_check_items: fn(leaves: [SemaEffectLeaf], items: [Item], diagno
 // declared leaves of its root. Returns true when a diagnostic was reported.
 sema_effect_check_declared_leaves: fn(graph: SemaRegistrationGraph, diagnostics: ^[Diagnostic]) -> Bool {
     ^leaves: [SemaEffectLeaf]{}
-    loop name in EFFECT_VOCABULARY_LEAVES -> sema_effect_leaf_add(^leaves, name)
+    loop name in EFFECT_VOCABULARY_LEAVES { sema_effect_leaf_add(^leaves, name) }
     loop source_module_index in 0..<graph.modules.len() {
         if graph.modules[source_module_index].module_identity == graph.canonical_effect_module_identity {
             skip

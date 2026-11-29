@@ -109,7 +109,7 @@ services_start_one: fn(host: ServiceHost, project_dir: String, env: ^ShellEnv, p
 
 services_start_one_with_recovery: fn(host: ServiceHost, project_dir: String, env: ^ShellEnv, plan: DevServicePlan, recovery: String) -[FS, Env, Exec, Net, Rand, Time, Time.Wait]> StartedService? ServicesError! {
     _guard: services_state_lock(project_dir)!
-    if !plan.enable -> return Ok(None)
+    if !plan.enable { return Ok(None) }
     ^resolved: services_resolve(project_dir, plan)!
     files.create_dir_all(resolved.dir) !! return Err(ServicesError.new("{err}"))
     files.create_dir_all(resolved.data_dir) !! return Err(ServicesError.new("{err}"))
@@ -117,7 +117,7 @@ services_start_one_with_recovery: fn(host: ServiceHost, project_dir: String, env
     persisted: services_read_process_state(resolved.dir)!
     if persisted == .Val(state) {
         if state == .Verified(verified) {
-            if services_process_matches_start(verified)! -> return Ok(None)
+            if services_process_matches_start(verified)! { return Ok(None) }
         }
         // A dead or reused verified PID and a PID-only legacy record are both
         // stale authority: remove the record and never signal either.
@@ -126,13 +126,13 @@ services_start_one_with_recovery: fn(host: ServiceHost, project_dir: String, env
         }
     }
     previous: services_read_lifecycle(resolved.dir)!
-    generation: if previous == .Val(facts) -> facts.generation + 1 else -> 1
+    generation: if previous == .Val(facts) { facts.generation + 1 } else { 1 }
     // A dependency's supervisor stops its live dependents under this lock when
     // it fails, so a dependent whose dependency already failed must not start:
     // nothing would ever stop it.
     loop dependency in services_dependency_names(plan) {
         facts: services_read_lifecycle(services_service_dir(project_dir, dependency)) !! skip
-        if facts.phase != ServicePhase.Failed -> skip
+        if facts.phase != ServicePhase.Failed { skip }
         message: "dependency `{dependency}` failed"
         failed: services_lifecycle_for(ServiceAuthority.Unsupported, generation, ServicePhase.Failed, "dependency-failed", None, services_dependency_names(plan))
         services_write_lifecycle_quiet(resolved.dir, failed)
@@ -180,14 +180,14 @@ services_launch: fn(project_dir: String, env: ^ShellEnv, plan: DevServicePlan, r
     // reader that sees `pid` resolves the ports this process received.
     if resolved.ports.len() > 0 {
         ^encoded: [String]{}
-        loop port in resolved.ports -> encoded.push("{port}")
+        loop port in resolved.ports { encoded.push("{port}") }
         if services_write_atomic(services_ports_path(resolved.dir), encoded.join("\n").bytes()) == .Err(error) {
             cleanup: services_cleanup_child_with_authority(child, attached)
             services_remove_quiet(services_ports_path(resolved.dir))
             return Err(ServicesError.new("couldn't publish service ports: {error}{cleanup}"))
         }
     }
-    if sys.get(SERVICES_SUPERVISOR_ENV) != None -> services_publish_supervisor_state(resolved.dir)
+    if sys.get(SERVICES_SUPERVISOR_ENV) != None { services_publish_supervisor_state(resolved.dir) }
     _: services_publish_identity(child, state, services_pid_path(resolved.dir), attached) !! {
         services_remove_quiet(services_supervisor_pid_path(resolved.dir))
         services_remove_quiet(services_ports_path(resolved.dir))
@@ -212,15 +212,15 @@ services_service_spec: fn(env: ^ShellEnv, plan: DevServicePlan, resolved: ^Servi
     if allocated_ports != resolved.ports {
         resolved.ports = allocated_ports
         if preset == .Val(kind) {
-            first_port: if resolved.ports.len() > 0 -> resolved.ports[0] else -> kind.port()
-            if plan.run == None -> resolved.run = kind.run(first_port, resolved.data_dir)
+            first_port: if resolved.ports.len() > 0 { resolved.ports[0] } else { kind.port() }
+            if plan.run == None { resolved.run = kind.run(first_port, resolved.data_dir) }
             if plan.ready == None && plan.ready_probe == None {
                 resolved.ready_probe = Val(kind.readiness(first_port))
             }
         }
     }
     if plan.run == None && preset == .Val(kind) {
-        kind.prepare(if resolved.ports.len() > 0 -> resolved.ports[0] else -> kind.port(), resolved.data_dir, ^env)!
+        kind.prepare(if resolved.ports.len() > 0 { resolved.ports[0] } else { kind.port() }, resolved.data_dir, ^env)!
     }
     services_remove_quiet(services_stopping_path(resolved.dir))
     // Create (truncate) both logs up front, so an unwritable log fails before
@@ -234,13 +234,13 @@ services_service_spec: fn(env: ^ShellEnv, plan: DevServicePlan, resolved: ^Servi
     // which passes the lease descriptors they name; a `systemd-run --scope`
     // wrapper executes the service in place and inherits both.
     ^service_env: env.vars
-    loop name in env.unset_vars -> service_env.remove(name).drop("an unset variable may be absent")
+    loop name in env.unset_vars { service_env.remove(name).drop("an unset variable may be absent") }
     service_env[JETPACK_ENV_MARKER] = "1"
     service_env[JETPACK_REF_VAR] = env.refs.join(" ")
     service_env.remove(SERVICES_SUPERVISOR_ENV).drop("the supervisor marker may be absent")
     if resolved.ports.len() > 0 {
         ^rendered: [String]{}
-        loop port in resolved.ports -> rendered.push("{port}")
+        loop port in resolved.ports { rendered.push("{port}") }
         service_env[ENV_JETPACK_SERVICE_PORTS] = rendered.join(",")
         service_env[ENV_JETPACK_SERVICE_PORT] = "{resolved.ports[0]}"
     }
@@ -257,7 +257,7 @@ services_service_spec: fn(env: ^ShellEnv, plan: DevServicePlan, resolved: ^Servi
         // so the service's own argv (and the log redirect's `$1`) would be
         // rewritten, an unknown name to "". The command passes through as is.
         argv.extend([String]{"systemd-run", "--user", "--scope", "--collect", "--quiet", "--expand-environment=no", "--property=Delegate=yes", "--property=KillMode=control-group", "--unit={unit}", "--working-directory={resolved.data_dir}"})
-        loop name in names -> argv.push("--setenv={name}={service_env[name]}")
+        loop name in names { argv.push("--setenv={name}={service_env[name]}") }
         argv.push("--")
     }
     argv.extend(services_log_redirect_argv(services_stdout_path(resolved.dir), services_stderr_path(resolved.dir), resolved.run)!)
@@ -265,7 +265,7 @@ services_service_spec: fn(env: ^ShellEnv, plan: DevServicePlan, resolved: ^Servi
     spec = env.apply_to(spec) !! return Err(ServicesError.new("couldn't prepare service `{plan.name}`: {err.message()}"))
     spec = spec.env_remove(SERVICES_SUPERVISOR_ENV)
     if authority.unit() == None {
-        loop name in names -> spec = spec.env(name, service_env[name])
+        loop name in names { spec = spec.env(name, service_env[name]) }
     }
     Ok(spec)
 }
@@ -340,7 +340,7 @@ services_monitor_service: fn(host: ServiceHost, first: StartedService, project_d
     ^started: first
     budget: services_restart_budget(plan)
     ^watched: [String]{}
-    loop path in plan.watch -> watched.push(files.join(project_dir, path))
+    loop path in plan.watch { watched.push(files.join(project_dir, path)) }
     ^stamps: services_watch_stamps(project_dir, watched) !! {
         services_finish_supervisor(host, project_dir, plan, started, Val(err.message))
         return
@@ -387,7 +387,7 @@ services_monitor_service: fn(host: ServiceHost, first: StartedService, project_d
             restarts += 1
             time.sleep(time.duration_ms(services_restart_delay(budget.backoff_ms, budget.exponential, restarts)))
             recovery: if services_read_lifecycle(services_service_dir(project_dir, plan.name)) == {
-                .Ok(found) -> if found == .Val(facts) && facts.phase == ServicePhase.Ready -> "post-ready-crash" else -> "restart"
+                .Ok(found) -> if found == .Val(facts) && facts.phase == ServicePhase.Ready { "post-ready-crash" } else { "restart" }
                 .Err(_) -> "restart"
             }
             if !services_restart_generation(host, project_dir, ^env, plan, recovery, watched, ^started, ^stamps, "service restart did not produce a running process") {
@@ -403,7 +403,7 @@ services_monitor_service: fn(host: ServiceHost, first: StartedService, project_d
             if changed {
                 stopping: services_stopping_requested(project_dir, plan)
                 if restarts >= budget.max || stopping {
-                    error: if !stopping && restarts >= budget.max -> Val("service watch restart limit exhausted") else -> None
+                    error: if !stopping && restarts >= budget.max { Val("service watch restart limit exhausted") } else { None }
                     services_finish_supervisor(host, project_dir, plan, started, error)
                     return
                 }
@@ -483,8 +483,8 @@ services_restart_budget: fn(plan: DevServicePlan) -> ServiceRestartBudget Never!
 
 services_bounded_budget: fn(max: Int, backoff_ms: Int, exponential: Bool) -> ServiceRestartBudget Never! {
     ServiceRestartBudget{
-        max: if max < SERVICES_MAX_RESTARTS -> max else -> SERVICES_MAX_RESTARTS,
-        backoff_ms: if backoff_ms < SERVICES_MAX_BACKOFF_MS -> backoff_ms else -> SERVICES_MAX_BACKOFF_MS,
+        max: if max < SERVICES_MAX_RESTARTS { max } else { SERVICES_MAX_RESTARTS },
+        backoff_ms: if backoff_ms < SERVICES_MAX_BACKOFF_MS { backoff_ms } else { SERVICES_MAX_BACKOFF_MS },
         exponential: exponential,
     }
 }
@@ -492,14 +492,14 @@ services_bounded_budget: fn(max: Int, backoff_ms: Int, exponential: Bool) -> Ser
 // The delay before restart `attempt`: the backoff, doubled per attempt when
 // exponential (at most 2^20), capped at 60 s.
 services_restart_delay: fn(backoff_ms: Int, exponential: Bool, attempt: Int) -> Int Never! {
-    ^shift: if attempt > 1 -> attempt - 1 else -> 0
-    if shift > 20 -> shift = 20
-    multiplier: if exponential -> 1 << shift else -> 1
+    ^shift: if attempt > 1 { attempt - 1 } else { 0 }
+    if shift > 20 { shift = 20 }
+    multiplier: if exponential { 1 << shift } else { 1 }
     if backoff_ms > SERVICES_MAX_RESTART_DELAY_MS /% multiplier {
         return SERVICES_MAX_RESTART_DELAY_MS
     }
     delay: backoff_ms * multiplier
-    if delay > SERVICES_MAX_RESTART_DELAY_MS -> return SERVICES_MAX_RESTART_DELAY_MS
+    if delay > SERVICES_MAX_RESTART_DELAY_MS { return SERVICES_MAX_RESTART_DELAY_MS }
     delay
 }
 
@@ -532,7 +532,7 @@ services_mark_lifecycle_ready: fn(project_dir: String, plan: DevServicePlan) -[F
 
 services_remove_own_supervisor_pid: fn(dir: String) -[FS, Env]> Never! {
     if services_read_supervisor_state(dir) == .Val(recorded) {
-        if recorded.pid == sys.pid() -> services_remove_quiet(services_supervisor_pid_path(dir))
+        if recorded.pid == sys.pid() { services_remove_quiet(services_supervisor_pid_path(dir)) }
     }
 }
 
@@ -567,13 +567,13 @@ services_finish_supervisor: fn(host: ServiceHost, project_dir: String, plan: Dev
             return
         }
     }
-    preserve_terminal_state: if existing == .Val(facts) -> services_is_terminal_evidence(facts) else -> false
+    preserve_terminal_state: if existing == .Val(facts) { services_is_terminal_evidence(facts) } else { false }
     if services_stop_supervisor_authority(host, project_dir, plan, started) == .Err(cleanup_error) {
         if preserve_terminal_state {
             services_remove_own_supervisor_pid(dir)
             return
         }
-        message: if error == .Val(text) -> "{text}; supervisor cleanup failed: {cleanup_error.message}" else -> "supervisor cleanup failed: {cleanup_error.message}"
+        message: if error == .Val(text) { "{text}; supervisor cleanup failed: {cleanup_error.message}" } else { "supervisor cleanup failed: {cleanup_error.message}" }
         services_write_atomic(services_supervisor_error_path(dir), message.bytes()).drop("supervisor error evidence is best-effort")
         if services_read_lifecycle(dir) == .Ok(found) {
             if found == .Val(facts) {
@@ -593,7 +593,7 @@ services_finish_supervisor: fn(host: ServiceHost, project_dir: String, plan: Dev
         if services_read_lifecycle(dir) == .Ok(found) {
             if found == .Val(facts) {
                 ^updated: facts
-                updated.phase = if error != None -> ServicePhase.Failed else -> ServicePhase.Stopped
+                updated.phase = if error != None { ServicePhase.Failed } else { ServicePhase.Stopped }
                 updated.recovery = error ?? "none"
                 updated.pid = None
                 services_write_lifecycle_quiet(dir, updated)
@@ -628,14 +628,14 @@ services_stop_dependents: fn(project_dir: String, dependency: String, visited: ^
     ^dependents: [String]{}
     loop entry in entries {
         facts: services_read_lifecycle(entry.path) !! skip
-        if facts.dependencies.contains(dependency) -> dependents.push(entry.name)
+        if facts.dependencies.contains(dependency) { dependents.push(entry.name) }
     }
     dependents.sort()
     loop name in dependents {
         services_stop_dependents(project_dir, name, ^visited)
         dir: services_service_dir(project_dir, name)
         facts: services_read_lifecycle(dir) !! skip
-        if !facts.phase.is_live() -> skip
+        if !facts.phase.is_live() { skip }
         record: services_read_process_state(dir) !! skip
         state: services_verified_state(record) ?? skip
         authority: services_authority_from_lifecycle(facts) !! skip
@@ -667,7 +667,7 @@ services_watch_stamps: fn(project_dir: String, paths: [String]) -[FS]> [String] 
     roots.sort()
     ^unique: [String]{}
     loop root in roots {
-        if unique.len() == 0 || unique[unique.len() - 1] != root -> unique.push(root)
+        if unique.len() == 0 || unique[unique.len() - 1] != root { unique.push(root) }
     }
     ^entries: [String]{}
     loop root in unique {
@@ -758,7 +758,7 @@ services_wait_supervisor_exit: fn(dir: String, supervisor: ServiceProcessState?)
     deadline: services_now_ms() + 2000
     loop {
         alive: services_process_matches_start(state) !! false
-        if !alive || services_now_ms() >= deadline -> break
+        if !alive || services_now_ms() >= deadline { break }
         time.sleep(time.duration_ms(10))
     }
     if !(services_process_matches_start(state) !! false) {
@@ -899,14 +899,14 @@ services_stop_supervisor_authority: fn(host: ServiceHost, project_dir: String, p
     dir: services_service_dir(project_dir, plan.name)
     found: services_read_lifecycle(dir)!
     facts: found ?? {
-        if live_error == .Val(error) -> return Err(error)
+        if live_error == .Val(error) { return Err(error) }
         if live_attempted {
             return
         }
         return Err(ServicesError.new("service lifecycle state is missing its authority facts"))
     }
     if !services_lifecycle_needs_authority_cleanup(facts) {
-        if live_error == .Val(error) -> return Err(error)
+        if live_error == .Val(error) { return Err(error) }
         return
     }
     services_verify_persisted_authority_identity(host, project_dir, plan, facts, started.authority)!

@@ -50,9 +50,9 @@ cli_import_nix_facts: fn(source_path: String, facts_json: String) -> ImportPlan 
     ^plan: ImportPlan.empty("nix")
     object: cli_import_json_object(facts_json) ?? [String:Dyn]{}
     report: provider_normalize_document(ProviderFamily.Nix, facts_json)
-    name: if report.facts.name == "" -> cli_import_nix_string(object, "name") ?? "nix-import" else -> report.facts.name
-    version: if report.facts.version == "" || report.facts.version == "set" -> "0.1.0" else -> report.facts.version
-    root_reference: if report.facts.name != "" && report.facts.version != "" && report.facts.version != "set" -> report.shared_facts().qualified_reference() else -> "{name}@nix"
+    name: if report.facts.name == "" { cli_import_nix_string(object, "name") ?? "nix-import" } else { report.facts.name }
+    version: if report.facts.version == "" || report.facts.version == "set" { "0.1.0" } else { report.facts.version }
+    root_reference: if report.facts.name != "" && report.facts.version != "" && report.facts.version != "set" { report.shared_facts().qualified_reference() } else { "{name}@nix" }
     plan.packages.push(ImportedPackage{name: name, version: version})
     cli_import_retain_normalized_root(^plan, ProviderFamily.Nix, facts_json, root_reference, source_path)
     if object.get("packages") == {
@@ -95,7 +95,7 @@ impl ImportPlan {
         facts.add_fact("package.name", ProviderFactValue.Text(package.name), source_path)
         if package.immutable_source == {
             .Val(source) -> {
-                if facts.resolved_source == "" -> facts.set_resolved_source(source)
+                if facts.resolved_source == "" { facts.set_resolved_source(source) }
             }
             .None -> {
                 facts.add_loss("provider.source", "Nix package entry has no immutable source identity", source_path)
@@ -105,9 +105,9 @@ impl ImportPlan {
             reason: "imported Nix package has no exact version, revision, or digest; retain the flake lock before realization"
             ^recorded: false
             loop loss in facts.losses {
-                if loss.reason == reason -> recorded = true
+                if loss.reason == reason { recorded = true }
             }
-            if !recorded -> facts.add_loss("provider.selector", reason, source_path)
+            if !recorded { facts.add_loss("provider.selector", reason, source_path) }
         }
         if record == {
             .Val(fields) -> {
@@ -127,7 +127,7 @@ impl ImportPlan {
 cli_import_nix_string: fn(object: [String:Dyn], key: String) -> String? Never! {
     value: object.get(key) ?? return None
     text: pkg_json_text(value) ?? return None
-    if text.trim() == "" -> return None
+    if text.trim() == "" { return None }
     Val(text)
 }
 
@@ -152,10 +152,10 @@ cli_import_merge_provider_projection: fn(target: ^ProviderFacts, source: Provide
         target.add_fact(key, source.facts[key], provenance)
     }
     loop loss in source.losses {
-        if !target.losses.contains(loss) -> target.losses.push(loss.copy())
+        if !target.losses.contains(loss) { target.losses.push(loss.copy()) }
     }
     loop conflict in source.conflicts {
-        if !target.conflicts.contains(conflict) -> target.conflicts.push(conflict.copy())
+        if !target.conflicts.contains(conflict) { target.conflicts.push(conflict.copy()) }
     }
 }
 
@@ -171,9 +171,9 @@ cli_import_nix_package: fn(value: Dyn) -> NixImportPackage? Never! {
     if pkg_json_text(value) == {
         .Val(text) -> {
             raw: text.trim()
-            if raw == "" -> return None
+            if raw == "" { return None }
             name = raw.split_once("#")?.before ?? raw.split_once("@")?.before ?? raw
-            reference = Val(if raw.contains("@") || raw.contains("#") -> raw else -> "{raw}@nixpkgs")
+            reference = Val(if raw.contains("@") || raw.contains("#") { raw } else { "{raw}@nixpkgs" })
         }
         .None -> {
             object: pkg_json_object(value) ?? return None
@@ -197,7 +197,7 @@ cli_import_nix_package: fn(value: Dyn) -> NixImportPackage? Never! {
                 digest != None -> "digest={digest ?? ""}"
                 else -> ""
             }
-            if selector == "" -> "{trimmed}@{authority}" else -> "{trimmed}@{authority}{REF_CHANNEL_MARKER}{selector}"
+            if selector == "" { "{trimmed}@{authority}" } else { "{trimmed}@{authority}{REF_CHANNEL_MARKER}{selector}" }
         }
     }
     selector_facts: ProviderFacts.for_reference("nix", provider_ref)
@@ -215,9 +215,9 @@ cli_import_cargo: fn(cargo_toml: String, cargo_lock: String) -> ImportPlan Never
     ^plan: ImportPlan.empty("cargo")
     source_name: cli_import_toml_string(cargo_toml, "name") ?? ""
     source_version: cli_import_toml_string(cargo_toml, "version") ?? ""
-    name: if source_name == "" -> "cargo-import" else -> source_name
-    version: if source_version == "" -> "0.1.0" else -> source_version
-    root_reference: if source_name != "" && source_version != "" -> "{name}@cargo{REF_CHANNEL_MARKER}version={version}" else -> "{name}@cargo"
+    name: if source_name == "" { "cargo-import" } else { source_name }
+    version: if source_version == "" { "0.1.0" } else { source_version }
+    root_reference: if source_name != "" && source_version != "" { "{name}@cargo{REF_CHANNEL_MARKER}version={version}" } else { "{name}@cargo" }
     plan.packages.push(ImportedPackage{name: name, version: version})
     native_document: "Cargo.toml:\n{cargo_toml}\nCargo.lock:\n{cargo_lock}"
     root_facts: cli_import_retain_normalized_root(^plan, ProviderFamily.Cargo, native_document, root_reference, "Cargo.toml")
@@ -241,7 +241,7 @@ impl ImportPlan {
     // One Cargo dependency with its Cargo.lock identity and provider facts.
     import_cargo_dependency: fn(^self, dep: String, section: CargoDependencySection, cargo_lock: String, native_document: String, root_facts: ProviderFacts) Never! {
         versions: cli_import_lock_versions(cargo_lock, dep)
-        locked: if versions.len() == 1 -> versions[0] else -> ""
+        locked: if versions.len() == 1 { versions[0] } else { "" }
         platform_selector: if section.platform == {
             .Val(platform) -> "&platform={platform}"
             .None -> ""
@@ -250,7 +250,7 @@ impl ImportPlan {
             .Val(platform) -> "{dep}@cargo{REF_CHANNEL_MARKER}platform={platform}"
             .None -> "{dep}@cargo"
         }
-        provider_ref: if locked == "" -> platform_ref else -> "{dep}@cargo{REF_CHANNEL_MARKER}version={locked}{platform_selector}"
+        provider_ref: if locked == "" { platform_ref } else { "{dep}@cargo{REF_CHANNEL_MARKER}version={locked}{platform_selector}" }
         self.deps.push(ImportedDep{name: dep, provider_ref: provider_ref, locked_version: locked, dev: section.dev})
         kind: section.kind.label()
         if section.kind != CargoDependencyKind.Runtime {
@@ -304,9 +304,9 @@ cli_import_npm: fn(package_json: String) -> ImportPlan Never! {
     object: cli_import_json_object(package_json) ?? [String:Dyn]{}
     source_name: pkg_json_text(object.get("name") ?? Dyn.Null) ?? ""
     source_version: pkg_json_text(object.get("version") ?? Dyn.Null) ?? ""
-    name: if source_name == "" -> "npm-import" else -> source_name
-    version: if source_version == "" -> "0.1.0" else -> source_version
-    root_reference: if source_name == "" || source_version == "" -> "{name}@npm" else -> "{name}@npm{REF_CHANNEL_MARKER}version={version}"
+    name: if source_name == "" { "npm-import" } else { source_name }
+    version: if source_version == "" { "0.1.0" } else { source_version }
+    root_reference: if source_name == "" || source_version == "" { "{name}@npm" } else { "{name}@npm{REF_CHANNEL_MARKER}version={version}" }
     plan.packages.push(ImportedPackage{name: name, version: version})
     root_facts: cli_import_retain_normalized_root(^plan, ProviderFamily.Npm, package_json, root_reference, "package.json")
     kinds: [NpmDependencyKind]{NpmDependencyKind.Runtime, NpmDependencyKind.Dev, NpmDependencyKind.Optional, NpmDependencyKind.Peer}
@@ -397,7 +397,7 @@ cli_import_copy_provider_projection: fn(target: ^ProviderFacts, source: Provider
     ^keys: source.facts.keys().to_list()
     keys.sort()
     loop key in keys {
-        if !key.starts_with(prefix) -> skip
+        if !key.starts_with(prefix) { skip }
         provenance: source.provenance.get(key) ?? "provider.import"
         target.add_fact(key, source.facts[key], provenance)
     }
@@ -451,9 +451,9 @@ cli_import_toml_string: fn(raw: String, key: String) -> String? Never! {
             section = cli_import_trim_chars(line.copy(), "[]").trim()
             skip
         }
-        if section != "package" -> skip
+        if section != "package" { skip }
         pair: line.copy().split_once("=") ?? skip
-        if pair.before.trim() == key -> return Val(cli_import_toml_value_text(pair.after))
+        if pair.before.trim() == key { return Val(cli_import_toml_value_text(pair.after)) }
     }
     None
 }
@@ -474,7 +474,7 @@ cli_import_toml_value_text: fn(value: String) -> String Never! {
             else -> {}
         }
         escaped = code == 92 && !escaped
-        if code != 92 -> escaped = false
+        if code != 92 { escaped = false }
     }
     cli_import_unquote_toml_value(value)
 }
@@ -499,8 +499,8 @@ cli_import_trim_chars: fn(value: String, chars: String) -> String Never! {
     set: chars.bytes()
     ^start: 0
     ^end: bytes.len()
-    loop start < end && set.contains(bytes[start]) -> start += 1
-    loop end > start && set.contains(bytes[end - 1]) -> end -= 1
+    loop start < end && set.contains(bytes[start]) { start += 1 }
+    loop end > start && set.contains(bytes[end - 1]) { end -= 1 }
     String.from_bytes(bytes.slice(start, end)) !! value
 }
 
@@ -511,13 +511,13 @@ cli_import_cargo_dependency_sections: fn(raw: String) -> [CargoDependencySection
     kinds: [CargoDependencyKind]{CargoDependencyKind.Runtime, CargoDependencyKind.Dev, CargoDependencyKind.Build}
     loop raw_line in raw.lines() {
         line: raw_line.trim()
-        if !line.starts_with("[") || line.starts_with("[[") || !line.ends_with("]") -> skip
+        if !line.starts_with("[") || line.starts_with("[[") || !line.ends_with("]") { skip }
         section: line.copy().removeprefix("[").removesuffix("]").trim()
         ^matched: false
         ^found: CargoDependencyKind.Runtime
         ^platform: String?{None}
         loop kind in kinds {
-            if matched -> break
+            if matched { break }
             suffix: kind.suffix()
             if section == suffix.removeprefix(".") {
                 matched = true
@@ -528,11 +528,11 @@ cli_import_cargo_dependency_sections: fn(raw: String) -> [CargoDependencySection
                 platform = Val(cli_import_trim_chars(section.removeprefix("target.").removesuffix(suffix), "'\""))
             }
         }
-        if !matched -> skip
+        if !matched { skip }
         header: "[{section}]"
         ^known: false
         loop existing in sections {
-            if existing.header == header -> known = true
+            if existing.header == header { known = true }
         }
         if !known {
             sections.push(CargoDependencySection{header: header, dev: found == CargoDependencyKind.Dev || found == CargoDependencyKind.Build, kind: found, platform: platform})
@@ -564,36 +564,36 @@ cli_import_dependency_keys: fn(raw: String, section: String) -> [String] Never! 
 // Every leading `prefix` removed (`trim_start_matches`).
 cli_import_trim_start_char: fn(value: String, prefix: String) -> String Never! {
     ^out: value
-    loop out.starts_with(prefix) -> out = out.removeprefix(prefix)
+    loop out.starts_with(prefix) { out = out.removeprefix(prefix) }
     out
 }
 
 // Every trailing `suffix` removed (`trim_end_matches`).
 cli_import_trim_end_char: fn(value: String, suffix: String) -> String Never! {
     ^out: value
-    loop out.ends_with(suffix) -> out = out.removesuffix(suffix)
+    loop out.ends_with(suffix) { out = out.removesuffix(suffix) }
     out
 }
 
 // An exact `MAJOR.MINOR.PATCH[-pre][+build]` npm version.
 cli_import_exact_npm_version: fn(raw: String) -> String? Never! {
     value: raw.trim()
-    if value == "" -> return None
+    if value == "" { return None }
     loop byte in value.bytes() {
         code: Int{byte}
         alphanumeric: (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
-        if !alphanumeric && code != 46 && code != 45 && code != 43 -> return None
+        if !alphanumeric && code != 46 && code != 45 && code != 43 { return None }
     }
     ^core: value
     core = core.split_once("-")?.before ?? core
     core = core.split_once("+")?.before ?? core
     parts: core.split(".").to_list()
-    if parts.len() != 3 -> return None
+    if parts.len() != 3 { return None }
     loop part in parts {
-        if part == "" -> return None
+        if part == "" { return None }
         loop byte in part.bytes() {
             code: Int{byte}
-            if code < 48 || code > 57 -> return None
+            if code < 48 || code > 57 { return None }
         }
     }
     Val(value)
@@ -608,13 +608,13 @@ cli_import_lock_versions: fn(raw: String, package: String) -> [String] Never! {
     loop raw_line in raw.lines() {
         line: raw_line.trim()
         if line == "[[package]]" {
-            if in_package && name == package && version != "" -> versions.push(version)
+            if in_package && name == package && version != "" { versions.push(version) }
             name = ""
             version = ""
             in_package = true
             skip
         }
-        if !in_package -> skip
+        if !in_package { skip }
         pair: line.copy().split_once("=") ?? skip
         if pair.before.trim() == {
             "name" -> name = provider_trim_quotes(pair.after.trim())
@@ -622,7 +622,7 @@ cli_import_lock_versions: fn(raw: String, package: String) -> [String] Never! {
             else -> {}
         }
     }
-    if in_package && name == package && version != "" -> versions.push(version)
+    if in_package && name == package && version != "" { versions.push(version) }
     versions
 }
 
@@ -634,13 +634,13 @@ cli_import_lock_field: fn(raw: String, package: String, field: String) -> String
     loop raw_line in raw.lines() {
         line: raw_line.trim()
         if line == "[[package]]" {
-            if in_package && name == package && value != None -> return value
+            if in_package && name == package && value != None { return value }
             in_package = true
             name = ""
             value = None
             skip
         }
-        if !in_package -> skip
+        if !in_package { skip }
         pair: line.copy().split_once("=") ?? skip
         key: pair.before.trim()
         if {
@@ -649,6 +649,6 @@ cli_import_lock_field: fn(raw: String, package: String, field: String) -> String
             else -> {}
         }
     }
-    if in_package && name == package -> return value
+    if in_package && name == package { return value }
     None
 }

@@ -57,10 +57,10 @@ parse_build_args: fn(args: [String]) -> BuildOptions Never! {
         flag: args[index]
         if flag == "--seed" || flag == "--out" || flag == "--threads" {
             index += 1
-            value: if index < args.len() -> args[index].copy() else -> ""
+            value: if index < args.len() { args[index].copy() } else { "" }
             if {
                 flag == "--threads" && (!is_count(value) || value.starts_with("0")) -> {
-                    options.errors.push("--threads needs a positive whole number, not {if value == "" -> "nothing" else -> value}")
+                    options.errors.push("--threads needs a positive whole number, not {if value == "" { "nothing" } else { value }}")
                 }
                 flag == "--threads" -> options.threads = Int.parse(value) !! 8
                 index >= args.len() -> options.errors.push("{flag} needs a value")
@@ -74,15 +74,15 @@ parse_build_args: fn(args: [String]) -> BuildOptions Never! {
         } else { options.commit = flag.copy() }
         index += 1
     }
-    if options.commit == "" -> options.errors.push("COMMIT is required")
-    if options.seed == "" -> options.errors.push("--seed is required")
-    if options.out == "" && !options.check_gate -> options.errors.push("--out is required")
+    if options.commit == "" { options.errors.push("COMMIT is required") }
+    if options.seed == "" { options.errors.push("--seed is required") }
+    if options.out == "" && !options.check_gate { options.errors.push("--out is required") }
     options
 }
 
 build_fail: fn(code: Int, message: String) -[IO]> Int Never! {
-    if code == 2 -> term.eprint(BUILD_USAGE)
-    loop line in message.split("\n").to_list() -> term.eprint("build: {line}")
+    if code == 2 { term.eprint(BUILD_USAGE) }
+    loop line in message.split("\n").to_list() { term.eprint("build: {line}") }
     code
 }
 
@@ -135,7 +135,7 @@ build_stage: fn(run: BuildRun, name: String, builder: String, identity: String) 
     }
     staged: files.join(dir, "jet")
     debug_problem: debug_file_problem(files.read_bytes(staged) !! [U8]{}, staged)
-    if debug_problem != "" -> return Stage{dir: "", identity: "", error: "{name}: {debug_problem}"}
+    if debug_problem != "" { return Stage{dir: "", identity: "", error: "{name}: {debug_problem}"} }
     if !copy_tree(built_pack, files.join(dir, "jet-runtime")) {
         return Stage{dir: "", identity: "", error: "{name}: cannot copy {built_pack}"}
     }
@@ -149,9 +149,9 @@ build_stage: fn(run: BuildRun, name: String, builder: String, identity: String) 
 
 build_main: fn(args: [String], root: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Never! {
     options: parse_build_args(args)
-    if options.errors.len() > 0 -> return build_fail(2, options.errors.join("\n"))
+    if options.errors.len() > 0 { return build_fail(2, options.errors.join("\n")) }
     parsed: git_in(root, [String]{"rev-parse", "--verify", "{options.commit}^{{commit}}"})
-    if parsed.rc != 0 -> return build_fail(2, "{options.commit} is not a commit of {root}")
+    if parsed.rc != 0 { return build_fail(2, "{options.commit} is not a commit of {root}") }
     sha: parsed.out
     if !on_any(root, sha, [String]{"refs/heads/dev", "refs/remotes/origin/dev"}) {
         return build_fail(2, "{short(sha, 10)} is not on dev")
@@ -159,9 +159,9 @@ build_main: fn(args: [String], root: String) -[Env, Exec, FS, IO, Time, Time.Wai
     seed: absolute_or(options.seed)
     ^missing: [String]{}
     loop name in STAGE_FILES {
-        if !files.exists(files.join(seed, name)) -> missing.push(name.copy())
+        if !files.exists(files.join(seed, name)) { missing.push(name.copy()) }
     }
-    if missing.len() > 0 -> return build_fail(2, "seed {seed} lacks {missing.join(", ")}")
+    if missing.len() > 0 { return build_fail(2, "seed {seed} lacks {missing.join(", ")}") }
     seed_identity: (read_text(files.join(seed, "IDENTITY")) ?? "").trim().copy()
     version: seed_identity.partition("#").head
     seed_digest: identity_digest_file(files.join(seed, "jet"))
@@ -181,7 +181,7 @@ build_main: fn(args: [String], root: String) -[Env, Exec, FS, IO, Time, Time.Wai
     if files.exists(out) && files.list_dir(out) == .Ok(entries) && entries.len() > 0 {
         return build_fail(2, "{out} is not empty")
     }
-    if inside(root, out) -> return build_fail(2, "{out} is inside the checkout")
+    if inside(root, out) { return build_fail(2, "{out} is inside the checkout") }
     files.create_dir_all(out) !! return build_fail(2, "cannot create {out}: {err}")
     real_out: files.realpath(out) !! out.copy()
     if inside(files.realpath("/tmp") !! "/tmp", real_out) {
@@ -196,7 +196,7 @@ build_main: fn(args: [String], root: String) -[Env, Exec, FS, IO, Time, Time.Wai
     loop dir in made {
         files.create_dir_all(dir) !! return build_fail(1, "cannot create {dir}: {err}")
     }
-    if export_commit(root, sha, tree) == .Val(why) -> return build_fail(1, why)
+    if export_commit(root, sha, tree) == .Val(why) { return build_fail(1, why) }
     jet_version: tree_jet_version(tree)
     if jet_version == "" {
         return build_fail(1, "{short(sha, 10)} declares no JET_VERSION in {JET_VERSION_SOURCE}")
@@ -213,11 +213,11 @@ build_main: fn(args: [String], root: String) -[Env, Exec, FS, IO, Time, Time.Wai
     }
     say("build", "", "chain of {short(sha, 10)} from seed {seed_identity} in {work}")
     s1: build_stage(run, "s1", seed, seed_identity)
-    if s1.error != "" -> return build_fail(1, s1.error)
+    if s1.error != "" { return build_fail(1, s1.error) }
     s2: build_stage(run, "s2", s1.dir, s1.identity)
-    if s2.error != "" -> return build_fail(1, s2.error)
+    if s2.error != "" { return build_fail(1, s2.error) }
     s3: build_stage(run, "s3", s2.dir, s2.identity)
-    if s3.error != "" -> return build_fail(1, s3.error)
+    if s3.error != "" { return build_fail(1, s3.error) }
     if s2.identity != s3.identity {
         return build_fail(1, "no fixed point: s2 {s2.identity} != s3 {s3.identity}")
     }
@@ -248,7 +248,7 @@ build_main: fn(args: [String], root: String) -[Env, Exec, FS, IO, Time, Time.Wai
             {path: files.join(out, "BUILD.json"), text: "{encoded}\n"},
         },
     )
-    if failed == .Val(why) -> return build_fail(1, why)
+    if failed == .Val(why) { return build_fail(1, why) }
     files.write(files.join(out, "SHA256SUMS"), sums_text(shipped_artifacts(out))) !! return build_fail(1, "cannot write SHA256SUMS: {err}")
     literals: [String]{root.copy(), files.realpath(root) !! root.copy(), out.copy(), real_out.copy(), seed.copy(), files.realpath(seed) !! seed.copy()}
     seed_jet: [String]{"env", "JET_COMPILER_IDENTITY={seed_identity}", "JET_TOOLCHAIN_ROOT={root}", files.join(seed, "jet")}
@@ -257,7 +257,7 @@ build_main: fn(args: [String], root: String) -[Env, Exec, FS, IO, Time, Time.Wai
     if findings.len() > 0 {
         ^shown: [String]{}
         loop found in findings {
-            if shown.len() < 8 -> shown.push(found.text.copy())
+            if shown.len() < 8 { shown.push(found.text.copy()) }
         }
         return build_fail(1, "shipped files name personal information or build paths: {shown.join("; ")}")
     }

@@ -44,7 +44,7 @@ BuildRecord: struct {
             // A negative or non-finite duration is written as the integer `0`,
             // not as the Float `0.0`.
             finite: node.duration_ms - node.duration_ms == 0.0
-            duration: if finite && node.duration_ms >= 0.0 -> Dyn.Float(node.duration_ms) else -> Dyn.Int(0)
+            duration: if finite && node.duration_ms >= 0.0 { Dyn.Float(node.duration_ms) } else { Dyn.Int(0) }
             nodes.push(
                 Dyn.Object(
                     [
@@ -120,7 +120,7 @@ store_build_record_object: fn(value: Dyn) -> [String:Dyn]? Never! {
         // The object's ordered pairs, indexed by name.
         .Object(entries) -> {
             ^members: [String:Dyn]{}
-            loop pair in entries -> members[pair.key] = pair.value
+            loop pair in entries { members[pair.key] = pair.value }
             Val(members)
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> None
@@ -167,36 +167,36 @@ store_build_last_run_encode: fn(program: String, key: String) -> [U8] ArtifactSt
 store_build_last_run_decode: fn(bytes: [U8], program: String) -> String? Never! {
     decoded: record_decode(bytes)
     record: decoded.record ?? return None
-    if record.schema != STORE_LAST_RUN_SCHEMA -> return None
+    if record.schema != STORE_LAST_RUN_SCHEMA { return None }
     loop section in record.sections {
-        if section.id != 1 || section.elements.len() == 0 -> skip
+        if section.id != 1 || section.elements.len() == 0 { skip }
         if section.elements[0] == .Map(fields) {
             ^found: String?{None}
             ^key: String?{None}
             loop field in fields {
                 if field.value == .Str(text) {
-                    if field.name == "program" -> found = Val(text)
-                    if field.name == "record" -> key = Val(text)
+                    if field.name == "program" { found = Val(text) }
+                    if field.name == "record" { key = Val(text) }
                 }
             }
-            if found == program -> return key
+            if found == program { return key }
         }
     }
     None
 }
 
 store_build_last_run_directory: fn(root: String, create: Bool) -[FS, Env]> files.Directory ArtifactStoreError! {
-    absolute: if root.starts_with("/") -> root else -> files.join(files.cwd()!, root)
+    absolute: if root.starts_with("/") { root } else { files.join(files.cwd()!, root) }
     ^parts: [String]{}
     loop part in absolute.split("/") {
-        if part == "" -> skip
+        if part == "" { skip }
         if part == "." || part == ".." || part.contains("\\") || part.bytes().contains(U8{0}) {
             return Err(ArtifactStoreError.Config("workspace root must have only plain path components"))
         }
         parts.push(part)
     }
     ^held: files.open_directory("/")!
-    loop part in parts -> held = held.open_directory(part)!
+    loop part in parts { held = held.open_directory(part)! }
     loop part in ([String]{".jet", "last-run"}) {
         if create && held.entry_stat(part) == .Err(error) {
             if error == .NotFound(_) {
@@ -245,15 +245,15 @@ store_build_last_run: fn(root: String, program: String) -[FS, Env, Time.Wait]> S
     name: ArtifactDigest.hash(program.bytes()).to_hex()
     ^reader: held.open(name) !! return None
     info: reader.stat() !! return None
-    if !info.is_file || info.size > STORE_LAST_RUN_MAX_BYTES -> return None
+    if !info.is_file || info.size > STORE_LAST_RUN_MAX_BYTES { return None }
     ^bytes: [U8]{}
     loop {
         chunk: reader.read_bytes(65536) !! return None
-        if chunk.len() == 0 -> break
-        loop byte in chunk -> bytes.push(byte)
-        if bytes.len() > STORE_LAST_RUN_MAX_BYTES -> return None
+        if chunk.len() == 0 { break }
+        loop byte in chunk { bytes.push(byte) }
+        if bytes.len() > STORE_LAST_RUN_MAX_BYTES { return None }
     }
     after: reader.stat() !! return None
-    if after.id != info.id || after.size != bytes.len() -> return None
+    if after.id != info.id || after.size != bytes.len() { return None }
     store_build_last_run_decode(bytes, program)
 }

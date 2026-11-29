@@ -63,7 +63,7 @@ sema_call_shared_owner_lexical_tail_len: fn(check: SemaBodyCheck) -> Int Never! 
     ^total: 0
     loop frame in check.context.lambda_statement_tails {
         remaining: check.tail_store.bodies[frame.body_id].statements.len() - frame.start_index
-        if remaining > 0 -> total += remaining
+        if remaining > 0 { total += remaining }
     }
     total
 }
@@ -180,7 +180,7 @@ sema_call_shared_owner_nullary: fn(receiver: Expr, receiver_value: TExpr, method
 sema_call_shared_owner_guard: fn(receiver: Expr, receiver_value: TExpr, inner: Type, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     failed: SemaMethodSpecialCheck{handled: true, value: None}
     timed: method == "guard_read_within" || method == "guard_edit_within"
-    wanted: if timed -> 1 else -> 0
+    wanted: if timed { 1 } else { 0 }
     if args.len() != wanted {
         check.diagnostics.push(sema_wrong_core_arity(method, wanted, args.len(), span))
         sema_call_memory_discard_args(args, ^check)
@@ -190,9 +190,9 @@ sema_call_shared_owner_guard: fn(receiver: Expr, receiver_value: TExpr, inner: T
         check.diagnostics.push(sema_lint("L0206", span, "`Shared.{method}()` keeps its lock through a long lexical scope", "the guard releases at scope exit, so later statements and nested guard acquisitions run while this lock is held", "move the guarded work into a smaller block; when nesting guards is necessary, acquire them in one stable order"))
     }
     editable: method == "guard_edit" || method == "try_guard_edit" || method == "guard_edit_within"
-    marker: TagMarker.Internal{internal_tag: if editable -> InternalTag.SharedGuardEdit else -> InternalTag.SharedGuardRead}
+    marker: TagMarker.Internal{internal_tag: if editable { InternalTag.SharedGuardEdit } else { InternalTag.SharedGuardRead }}
     guard: Type.Tagged{marker: marker, inner: Type.Apply{name: "SharedGuard", args: [Type]{inner}}}
-    result: if method == "guard_read" || method == "guard_edit" -> guard else -> Type.Option{inner: guard}
+    result: if method == "guard_read" || method == "guard_edit" { guard } else { Type.Option{inner: guard} }
     ^values: [TExpr]{}
     if timed {
         duration: Type.Named{name: "Duration"}
@@ -201,13 +201,13 @@ sema_call_shared_owner_guard: fn(receiver: Expr, receiver_value: TExpr, inner: T
         limit: sema_expr_expected(checked, Val(duration), check.environment.*, check.program.*, ^check.diagnostics) ?? return failed
         params: [SemaCallParam]{sema_call_shared_owner_param("limit", AccessConvention.Read, duration)}
         ownership: sema_ownership_check_method_call(^check, "Shared.{method}", receiver, AccessConvention.Read, params, ^updated_args, span)
-        if !ownership.accepted || !ownership.complete -> return failed
+        if !ownership.accepted || !ownership.complete { return failed }
         values.push(limit)
     } else if !sema_ownership_check_call_receiver(^check, receiver, AccessConvention.Read, span) {
         return failed
     }
     // An edit lease is the write: every edit through the guard reaches the cell.
-    if editable -> sema_scope_record_module_write(receiver, span, ^check)
+    if editable { sema_scope_record_module_write(receiver, span, ^check) }
     sema_call_shared_owner_host_value(receiver_value, method, values, result, span, expected, ^check)
 }
 
@@ -217,7 +217,7 @@ sema_call_shared_owner_guard: fn(receiver: Expr, receiver_value: TExpr, inner: T
 // copy. Guard `map`/`split` consume the source guard so only the projected
 // guards keep the original dynamic loan.
 sema_call_cell_guard_type: fn(editable: Bool, inner: Type) -> Type Never! {
-    Type.Apply{name: if editable -> "CellEditGuard" else -> "CellReadGuard", args: [Type]{inner}}
+    Type.Apply{name: if editable { "CellEditGuard" } else { "CellReadGuard" }, args: [Type]{inner}}
 }
 
 sema_call_cell_get: fn(receiver: Expr, receiver_value: TExpr, inner: Type, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
@@ -247,7 +247,7 @@ sema_call_cell_write: fn(receiver: Expr, receiver_value: TExpr, owner: String, i
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    result: if method == "replace" -> inner else -> Type.Named{name: "Unit"}
+    result: if method == "replace" { inner } else { Type.Named{name: "Unit"} }
     sema_scope_record_module_write(receiver, span, ^check)
     sema_call_shared_owner_host_value(receiver_value, method, [TExpr]{value}, result, span, expected, ^check)
 }
@@ -256,7 +256,7 @@ sema_call_cell_write: fn(receiver: Expr, receiver_value: TExpr, owner: String, i
 // and returns an owned copy of its `T`.
 sema_call_cell_get_or_set: fn(receiver: Expr, receiver_value: TExpr, inner: Type, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     ^stored_type: Type?{None}
-    if inner == .Option(value) -> stored_type = Val(value)
+    if inner == .Option(value) { stored_type = Val(value) }
     stored: stored_type ?? {
         check.diagnostics.push(sema_error("E0112", span, "`Cell<{sema_type_show(inner)}>` is not an optional cell", "`get_or_set` initializes an empty `Cell<T?>` and returns its `T` value", "use `Cell<T?>`, or use `.get()` for a cell that always has a value"))
         sema_call_memory_discard_args(args, ^check)
@@ -279,7 +279,7 @@ sema_call_cell_get_or_set: fn(receiver: Expr, receiver_value: TExpr, inner: Type
     if !sema_call_shared_owner_cloneable(stored, check) {
         check.diagnostics.push(sema_error("E0112", span, "`Cell<{sema_type_show(stored)}?>.get_or_set()` cannot copy its value", "`get_or_set` returns an independent owned value, so `T` must support copying", "use `.edit(fn(value) {{ ... }})` when the cached value cannot be copied"))
     }
-    if !is_lambda -> return SemaMethodSpecialCheck{handled: true, value: None}
+    if !is_lambda { return SemaMethodSpecialCheck{handled: true, value: None} }
     callback: initializer ?? return SemaMethodSpecialCheck{handled: true, value: None}
     if !sema_ownership_check_call_receiver(^check, receiver, AccessConvention.Read, span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
@@ -291,7 +291,7 @@ sema_call_cell_get_or_set: fn(receiver: Expr, receiver_value: TExpr, inner: Type
 sema_call_cell_guard_projection_path: fn(expression: Expr, parameter: String) -> [String]? {
     if expression == {
         .Ident(name, _, _) -> {
-            if name == parameter -> return Val([String]{})
+            if name == parameter { return Val([String]{}) }
             return None
         }
         .Field(base, member, _, _) -> {
@@ -307,7 +307,7 @@ sema_call_cell_guard_projection_path: fn(expression: Expr, parameter: String) ->
 sema_call_cell_guard_projection: fn(expression: Expr) -> [String]? {
     if expression == {
         .Lambda(lambda, _) -> {
-            if lambda.params.len() != 1 -> return None
+            if lambda.params.len() != 1 { return None }
             // A braced body counts when its only line is the expression.
             if lambda.body == {
                 .Expr(body) -> return sema_call_cell_guard_projection_path(body, lambda.params[0].name)
@@ -324,9 +324,9 @@ sema_call_cell_guard_projection: fn(expression: Expr) -> [String]? {
 }
 
 sema_call_cell_guard_paths_overlap: fn(first: [String], second: [String]) -> Bool Never! {
-    shortest: if first.len() < second.len() -> first.len() else -> second.len()
+    shortest: if first.len() < second.len() { first.len() } else { second.len() }
     loop index in 0..<shortest {
-        if first[index] != second[index] -> return false
+        if first[index] != second[index] { return false }
     }
     true
 }
@@ -378,14 +378,14 @@ sema_call_cell_guard_split: fn(receiver: Expr, receiver_value: TExpr, editable: 
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     ^complete: true
-    paths: loop argument in args -> {
+    paths: [loop argument in args {
         path: sema_call_cell_guard_projection(argument.expr) ?? {
             check.diagnostics.push(sema_error("E0112", expr_span(argument.expr), "`guard.split` needs two field projections", "each split guard must point into the value covered by the original dynamic loan", "write `.split(fn(value) {{ value.left }}, fn(value) {{ value.right }})`"))
             complete = false
             skip
         }
         path
-    }
+    }]
     if editable && paths.len() == 2 && sema_call_cell_guard_paths_overlap(paths[0], paths[1]) {
         check.diagnostics.push(sema_error("E0112", expr_span(args[1].expr), "`guard.split` projections overlap", "each edit guard must cover a disjoint field of the original value", "project two different fields, or keep one guard and edit through it"))
         complete = false
@@ -394,7 +394,7 @@ sema_call_cell_guard_split: fn(receiver: Expr, receiver_value: TExpr, editable: 
     second: sema_call_cell_closure("split", inner, args[1], editable, ^check)
     first_callback: first ?? return SemaMethodSpecialCheck{handled: true, value: None}
     second_callback: second ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    if !complete -> return SemaMethodSpecialCheck{handled: true, value: None}
+    if !complete { return SemaMethodSpecialCheck{handled: true, value: None} }
     if !sema_ownership_check_method_receiver(^check, receiver, AccessConvention.Move, "split", span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
@@ -406,7 +406,7 @@ sema_call_cell_guard_split: fn(receiver: Expr, receiver_value: TExpr, editable: 
 }
 
 sema_call_try_cell_method: fn(receiver: Expr, receiver_value: TExpr, name: String, type_args: [Type], method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    if type_args.len() != 1 -> return SemaMethodSpecialCheck{handled: false, value: None}
+    if type_args.len() != 1 { return SemaMethodSpecialCheck{handled: false, value: None} }
     inner: type_args[0]
     if name == "Cell" {
         if method == "get" {
@@ -425,7 +425,7 @@ sema_call_try_cell_method: fn(receiver: Expr, receiver_value: TExpr, name: Strin
                 return SemaMethodSpecialCheck{handled: true, value: None}
             }
             // An edit lease is the write: every edit through the guard reaches the cell.
-            if method == "guard_edit" -> sema_scope_record_module_write(receiver, span, ^check)
+            if method == "guard_edit" { sema_scope_record_module_write(receiver, span, ^check) }
             return sema_call_shared_owner_nullary(receiver, receiver_value, method, sema_call_cell_guard_type(method == "guard_edit", inner), span, expected, ^check)
         }
         return SemaMethodSpecialCheck{handled: false, value: None}
@@ -458,7 +458,7 @@ sema_call_try_cell_method: fn(receiver: Expr, receiver_value: TExpr, name: Strin
 sema_call_pool_method: fn(receiver: Expr, receiver_value: TExpr, element: Type, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     failed: SemaMethodSpecialCheck{handled: true, value: None}
     id_type: Type.Apply{name: "ID", args: [Type]{element}}
-    wanted: if method == "ids" -> 0 else -> 1
+    wanted: if method == "ids" { 0 } else { 1 }
     if args.len() != wanted {
         if {
             method == "ids" -> {
@@ -496,17 +496,17 @@ sema_call_pool_method: fn(receiver: Expr, receiver_value: TExpr, element: Type, 
         return sema_call_shared_owner_host_value(receiver_value, method, [TExpr]{id_value}, Type.Bool, span, expected, ^check)
     }
     ^updated_args: args
-    slot: if method == "add" -> element else -> id_type
+    slot: if method == "add" { element } else { id_type }
     checked: sema_check_expression(updated_args[0].expr, Val(slot), ^check) ?? return failed
     value: sema_expr_expected(checked, Val(slot), check.environment.*, check.program.*, ^check.diagnostics) ?? return failed
-    convention: if method == "add" -> AccessConvention.Move else -> AccessConvention.Read
-    params: [SemaCallParam]{sema_call_shared_owner_param(if method == "add" -> "value" else -> "id", convention, slot)}
+    convention: if method == "add" { AccessConvention.Move } else { AccessConvention.Read }
+    params: [SemaCallParam]{sema_call_shared_owner_param(if method == "add" { "value" } else { "id" }, convention, slot)}
     ownership: sema_ownership_check_method_call(^check, "Slots.{method}", receiver, AccessConvention.Read, params, ^updated_args, span)
-    if !ownership.accepted || !ownership.complete -> return failed
+    if !ownership.accepted || !ownership.complete { return failed }
     if !sema_ownership_check_receiver_write(^check, receiver, method, params, expr_span(receiver)) {
         return failed
     }
-    result: if method == "add" -> id_type else -> Type.Option{inner: element}
+    result: if method == "add" { id_type } else { Type.Option{inner: element} }
     sema_call_shared_owner_host_value(receiver_value, method, [TExpr]{value}, result, span, expected, ^check)
 }
 
@@ -525,7 +525,7 @@ sema_call_try_shared_owner_method: fn(receiver: Expr, receiver_value: TExpr, met
             if method == "try_guard_read" || method == "try_guard_edit" || method == "guard_read_within" || method == "guard_edit_within" {
                 return sema_call_shared_owner_guard(receiver, receiver_value, inner, method, args, span, expected, ^check)
             }
-            if args.len() != 0 -> return SemaMethodSpecialCheck{handled: false, value: None}
+            if args.len() != 0 { return SemaMethodSpecialCheck{handled: false, value: None} }
             if method == "guard_read" || method == "guard_edit" {
                 return sema_call_shared_owner_guard(receiver, receiver_value, inner, method, args, span, expected, ^check)
             }
@@ -542,8 +542,8 @@ sema_call_try_shared_owner_method: fn(receiver: Expr, receiver_value: TExpr, met
                 return sema_call_pool_method(receiver, receiver_value, type_args[0], method, args, span, expected, ^check)
             }
             cell: sema_call_try_cell_method(receiver, receiver_value, name, type_args, method, args, span, expected, ^check)
-            if cell.handled -> return cell
-            if args.len() != 0 -> return SemaMethodSpecialCheck{handled: false, value: None}
+            if cell.handled { return cell }
+            if args.len() != 0 { return SemaMethodSpecialCheck{handled: false, value: None} }
             if name == SEMA_SHARED_SNAPSHOT_TYPE && type_args.len() == 2 && method == "value" {
                 return sema_call_shared_owner_nullary(receiver, receiver_value, method, type_args[1], span, expected, ^check)
             }

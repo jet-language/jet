@@ -77,7 +77,7 @@ sema_divergence_solve: fn(graph: ^^SemaRegistrationGraph, threads: CompilerThrea
     ^rows: [SemaDivergenceRow]{}
     ^weights: [Int]{}
     loop module_index in 0..<owned.modules.len() {
-        if module_is_core(owned.modules[module_index].module_identity) -> skip
+        if module_is_core(owned.modules[module_index].module_identity) { skip }
         loop row in 0..<owned.modules[module_index].functions.len() {
             rows.push(SemaDivergenceRow{module_index: module_index, row: row})
             span: owned.modules[module_index].functions[row].declaration.span
@@ -87,7 +87,7 @@ sema_divergence_solve: fn(graph: ^^SemaRegistrationGraph, threads: CompilerThrea
     // The rows (by index into `rows`) waiting on each callee symbol.
     ^waiting_by_callee: [U32:Int]{}
     ^waiting: [[Int]]{}
-    ^queued: loop _ in rows -> false
+    ^queued: [loop _ in rows { false }]
     ^wave: [Int]{}
     loop slot in 0..<rows.len() {
         if !owned.modules[rows[slot].module_index].functions[rows[slot].row].declaration.diverges {
@@ -115,7 +115,7 @@ sema_divergence_solve: fn(graph: ^^SemaRegistrationGraph, threads: CompilerThrea
         // any function of the wave joins, so a callee joining in the same
         // wave still wakes it.
         loop (position, walked) in walks {
-            if walked.diverges -> skip
+            if walked.diverges { skip }
             slot: wave[position]
             loop callee in walked.consulted {
                 if waiting_by_callee.get(callee) == None {
@@ -132,13 +132,13 @@ sema_divergence_solve: fn(graph: ^^SemaRegistrationGraph, threads: CompilerThrea
         }
         ^next_wave: [Int]{}
         loop (position, walked) in walks {
-            if !walked.diverges -> skip
+            if !walked.diverges { skip }
             module_index: rows[wave[position]].module_index
             row: rows[wave[position]].row
             sema_divergence_mark(^owned, module_index, row)
             group: waiting_by_callee.get(owned.modules[module_index].functions[row].symbol.id.id) ?? skip
             loop caller in waiting[group] {
-                if queued[caller] -> skip
+                if queued[caller] { skip }
                 queued[caller] = true
                 next_wave.push(caller)
             }
@@ -203,7 +203,7 @@ sema_divergence_function_diverges: fn(graph: SemaRegistrationGraph, id: SymbolID
 }
 
 sema_divergence_param_names: fn(params: [Param]) -> [String] Never! {
-    names: loop param in params -> param.name.copy()
+    names: [loop param in params { param.name.copy() }]
     names
 }
 
@@ -222,7 +222,7 @@ sema_divergence_union: fn(left: SemaDivergenceFlow, right: SemaDivergenceFlow) -
 // `skip` after every path of `first` that still reaches a statement; a
 // path that already ended never reaches `next`.
 sema_divergence_then: fn(first: ^^SemaDivergenceFlow, next: SemaDivergenceFlow) -> SemaDivergenceFlow Never! {
-    if !first.normal -> return first.move()
+    if !first.normal { return first.move() }
     sema_divergence_union(SemaDivergenceFlow{normal: false, returned: first.returned, diverged: first.diverged, broke: first.broke, continued: first.continued}, next)
 }
 
@@ -236,7 +236,7 @@ sema_divergence_break: fn(flow: SemaDivergenceFlow) -> SemaDivergenceFlow Never!
 
 // A call that stops the program, after arguments that may end first.
 sema_divergence_stop: fn(args: ^^SemaDivergenceFlow) -> SemaDivergenceFlow Never! {
-    if !args.normal -> return args.move()
+    if !args.normal { return args.move() }
     SemaDivergenceFlow{normal: false, returned: args.returned, diverged: true, broke: args.broke, continued: args.continued}
 }
 
@@ -259,7 +259,7 @@ sema_divergence_infinite_loop: fn(body: SemaDivergenceFlow) -> SemaDivergenceFlo
 sema_divergence_body: fn(graph: SemaRegistrationGraph, scope: ^SemaDivergenceScope, body: [Stmt]) -> SemaDivergenceFlow Never! {
     ^flow: sema_divergence_normal()
     loop statement in body {
-        if !flow.normal -> return flow
+        if !flow.normal { return flow }
         flow = sema_divergence_then(flow, sema_divergence_stmt(graph, ^scope, statement))
     }
     flow
@@ -302,7 +302,7 @@ sema_divergence_is_true: fn(value: Expr) -> Bool Never! {
 
 // A `loop` whose condition is `true` runs until a `break`.
 sema_divergence_conditional_loop: fn(cond: Expr, body: SemaDivergenceFlow) -> SemaDivergenceFlow Never! {
-    if sema_divergence_is_true(cond) -> return sema_divergence_infinite_loop(body)
+    if sema_divergence_is_true(cond) { return sema_divergence_infinite_loop(body) }
     sema_divergence_finite_loop(body)
 }
 
@@ -333,7 +333,7 @@ sema_divergence_switch: fn(graph: SemaRegistrationGraph, scope: ^SemaDivergenceS
         branches = sema_divergence_union(branches, sema_divergence_then(sema_divergence_expr(graph, ^scope, arm.cond), sema_divergence_body(graph, ^scope, arm.body)))
     }
     ^fallback: sema_divergence_none()
-    if else_body == .Val(body) -> fallback = sema_divergence_body(graph, ^scope, body) else if sema_stmt_refutable_is_subjectless_guard(subject, span) {
+    if else_body == .Val(body) { fallback = sema_divergence_body(graph, ^scope, body) } else if sema_stmt_refutable_is_subjectless_guard(subject, span) {
         fallback = sema_divergence_normal()
     }
     sema_divergence_then(head, sema_divergence_union(branches, fallback))
@@ -381,7 +381,7 @@ sema_divergence_stmt: fn(graph: SemaRegistrationGraph, scope: ^SemaDivergenceSco
         .TaskGroup(_, _, args, body, _) -> sema_divergence_then(sema_divergence_then(sema_divergence_optional(graph, ^scope, args.limit), sema_divergence_optional(graph, ^scope, args.stack)), sema_divergence_body(graph, ^scope, body))
         .ComptimeIf(_, _, then_body, else_body, _, selected_then) -> if selected_then == {
             .Val(selected) -> {
-                if selected -> return sema_divergence_body(graph, ^scope, then_body)
+                if selected { return sema_divergence_body(graph, ^scope, then_body) }
                 sema_divergence_optional_body(graph, ^scope, else_body)
             }
             .None -> sema_divergence_union(sema_divergence_body(graph, ^scope, then_body), sema_divergence_optional_body(graph, ^scope, else_body))
@@ -459,7 +459,7 @@ sema_divergence_expr: fn(graph: SemaRegistrationGraph, scope: ^SemaDivergenceSco
         // `receiver?.method(…)` runs nothing past a missing receiver.
         .OptMethodCall(receiver, _, _, _, args, _, _) -> {
             head: sema_divergence_expr(graph, ^scope, receiver)
-            if !head.normal -> head else -> sema_divergence_union(head, sema_divergence_args(graph, ^scope, args))
+            if !head.normal { head } else { sema_divergence_union(head, sema_divergence_args(graph, ^scope, args)) }
         }
         .Call(call, _) -> {
             args: sema_divergence_args(graph, ^scope, call.args)
@@ -476,7 +476,7 @@ sema_divergence_expr: fn(graph: SemaRegistrationGraph, scope: ^SemaDivergenceSco
             if op != BinOp.And && op != BinOp.Or {
                 return sema_divergence_then(left_flow, right_flow)
             }
-            if !left_flow.normal -> return left_flow
+            if !left_flow.normal { return left_flow }
             sema_divergence_union(left_flow, right_flow)
         }
         // A comparison can stop the chain before a later operand.
@@ -485,7 +485,7 @@ sema_divergence_expr: fn(graph: SemaRegistrationGraph, scope: ^SemaDivergenceSco
             loop index in 0..<operands.len() {
                 reached: flow.normal
                 flow = sema_divergence_then(flow, sema_divergence_expr(graph, ^scope, operands[index]))
-                if index > 0 && reached -> flow.normal = true
+                if index > 0 && reached { flow.normal = true }
             }
             flow
         }
@@ -514,7 +514,7 @@ sema_divergence_expr: fn(graph: SemaRegistrationGraph, scope: ^SemaDivergenceSco
         .Try(inner, _, _, context, _, _) -> sema_divergence_union(sema_divergence_expr(graph, ^scope, inner), sema_divergence_optional(graph, ^scope, context))
         .OrFallback(inner, fallback, _, _, _) -> {
             inner_flow: sema_divergence_expr(graph, ^scope, inner)
-            if !inner_flow.normal -> return inner_flow
+            if !inner_flow.normal { return inner_flow }
             sema_divergence_union(inner_flow, sema_divergence_or_fallback(graph, ^scope, fallback))
         }
         .If(cond, then_body, then_value, else_body, else_value, _, _) -> {
@@ -546,7 +546,7 @@ sema_divergence_expr: fn(graph: SemaRegistrationGraph, scope: ^SemaDivergenceSco
 // that name is a value, not the function.
 sema_divergence_call_diverges: fn(graph: SemaRegistrationGraph, scope: ^SemaDivergenceScope, name: String) -> Bool Never! {
     loop local in scope.locals {
-        if local == name -> return false
+        if local == name { return false }
     }
     id: sema_divergence_callee(graph, scope.module_index, name) ?? return false
     sema_divergence_consult(graph, ^scope, id)
@@ -562,12 +562,12 @@ sema_divergence_member_call_diverges: fn(graph: SemaRegistrationGraph, scope: ^S
 
 sema_divergence_alias_call_diverges: fn(graph: SemaRegistrationGraph, scope: ^SemaDivergenceScope, alias: String, member: String) -> Bool Never! {
     loop local in scope.locals {
-        if local == alias -> return false
+        if local == alias { return false }
     }
     found: sema_registration_import_binding_named(graph.modules[scope.module_index], alias) ?? return false
     binding: graph.modules[scope.module_index].imports[found.import_index].bindings[found.binding]
     // A name `use` brings in from a module is not that module.
-    if binding.symbol.kind == SymbolKind.Function -> return false
+    if binding.symbol.kind == SymbolKind.Function { return false }
     target: binding.target_module_index ?? return false
     id: sema_divergence_module_function(graph, target, member) ?? return false
     sema_divergence_consult(graph, ^scope, id)
@@ -576,23 +576,23 @@ sema_divergence_alias_call_diverges: fn(graph: SemaRegistrationGraph, scope: ^Se
 // Whether the callee `id` is in the set; one that is not yet is recorded,
 // since its joining can end this body's paths.
 sema_divergence_consult: fn(graph: SemaRegistrationGraph, scope: ^SemaDivergenceScope, id: SymbolID) -> Bool Never! {
-    if sema_divergence_function_diverges(graph, id) -> return true
+    if sema_divergence_function_diverges(graph, id) { return true }
     scope.consulted.push(id.id)
     false
 }
 
 sema_divergence_callee: fn(graph: SemaRegistrationGraph, module_index: Int, name: String) -> SymbolID? Never! {
     own: sema_divergence_module_function(graph, module_index, name)
-    if own != None -> return own
+    if own != None { return own }
     found: sema_registration_import_binding_named(graph.modules[module_index], name) ?? return None
     symbol: graph.modules[module_index].imports[found.import_index].bindings[found.binding].symbol
-    if symbol.kind != SymbolKind.Function -> return None
+    if symbol.kind != SymbolKind.Function { return None }
     Val(symbol.id)
 }
 
 sema_divergence_module_function: fn(graph: SemaRegistrationGraph, module_index: Int, name: String) -> SymbolID? Never! {
     position: sema_registration_symbol_position(graph.modules[module_index], name, name_text_hash(name)) ?? return None
     symbol: graph.modules[module_index].symbols[position]
-    if symbol.kind != SymbolKind.Function -> return None
+    if symbol.kind != SymbolKind.Function { return None }
     Val(symbol.id)
 }

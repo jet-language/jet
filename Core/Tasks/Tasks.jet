@@ -34,7 +34,7 @@ interval: fn(period: time.Duration) -[Time.Wait]> Receiver<Int> Never! {
 
 priv interval_milliseconds: fn(period: time.Duration) -> Int Never! {
     milliseconds: period.ns /% 1000000
-    if milliseconds < 1 -> return 1
+    if milliseconds < 1 { return 1 }
     milliseconds
 }
 
@@ -135,7 +135,7 @@ Once: struct {
     /// this call's, unchanged, and leaves the work not yet run.
     call: fn<E>(self, work: fn() E!) -> Bool E! {
         ^guard: self.done.guard_edit()
-        if guard.value -> return false
+        if guard.value { return false }
         work()!
         guard.value = true
         true
@@ -158,7 +158,7 @@ Semaphore: struct {
 
     /// A semaphore holding `count` units (none when `count` is negative).
     new: fn(count: Int) -> Semaphore Never! {
-        {count: Shared{if count < 0 -> 0 else -> count}, changed: Condition.new()}
+        {count: Shared{if count < 0 { 0 } else { count }}, changed: Condition.new()}
     }
 
     /// Takes a unit, waiting until one is free; false when the wait ends
@@ -173,7 +173,7 @@ Semaphore: struct {
     /// Takes a unit when one is free, without waiting.
     try_acquire: fn(self) -> Bool Never! {
         ^guard: self.count.guard_edit()
-        if guard.value <= 0 -> return false
+        if guard.value <= 0 { return false }
         guard.value -= 1
         true
     }
@@ -182,7 +182,7 @@ Semaphore: struct {
     /// when none came in time or the task is canceled. A timer task marks
     /// the wait expired under the count's guard, so the waiter can't miss it.
     acquire_within: fn(self, limit: time.Duration) -[Time.Wait]> Bool Never! {
-        if self.try_acquire() -> return true
+        if self.try_acquire() { return true }
         expired: Shared{false}
         alarm: task self.expire(expired, limit)
         taken: self.take_unless(expired)
@@ -208,7 +208,7 @@ Semaphore: struct {
     priv take_unless: fn(self, expired: Shared<Bool>) -[Time.Wait]> Bool Never! {
         ^guard: self.count.guard_edit()
         guard.wait(self.changed, fn(units) { units > 0 || Semaphore.is_set(expired) }) !! return false
-        if guard.value <= 0 -> return false
+        if guard.value <= 0 { return false }
         guard.value -= 1
         true
     }
@@ -260,14 +260,14 @@ wait: fn<T>(rx: Receiver<T>) -[Time.Wait]> T? Never! { recv(rx) }
 /// One receive per receiver, in order; None where a channel closed drained.
 waitall: fn<T>(receivers: [Receiver<T>]) -[Time.Wait]> [T?] Never! {
     ^out: [T?]{}
-    loop rx in receivers -> out.push(recv(rx))
+    loop rx in receivers { out.push(recv(rx)) }
     out
 }
 
 /// The index of the receiver that answered and its value (None when that
 /// channel closed drained). The list must not be empty.
 waitany: fn<T>(receivers: [Receiver<T>]) -[Time.Wait]> {index: Int, value: T?} Never! {
-    if receivers.len() == 0 -> panic("waitany needs at least one receiver")
+    if receivers.len() == 0 { panic("waitany needs at least one receiver") }
     // Receiver readiness is owned by the scheduler's opaque handle. This
     // convenience rail keeps the deterministic first-arm selection; callers
     // needing a true race should use the host select surface.
@@ -384,7 +384,7 @@ SupervisedGroup: struct {
     cancel: fn(self) Never! {
         ^guard: self.state.guard_edit()
         guard.value.canceled = true
-        loop entry in guard.value.runners -> entry.task_handle.cancel()
+        loop entry in guard.value.runners { entry.task_handle.cancel() }
     }
 
     /// Waits for every worker in the group to finish and joins them all.
@@ -393,14 +393,14 @@ SupervisedGroup: struct {
     wait: fn(self) -[Time.Wait]> GroupFailure! {
         defer { supervised_cancel_and_join_all(self.state) }
         loop {
-            if supervised_runner_count(self.state) == 0 -> break
+            if supervised_runner_count(self.state) == 0 { break }
             finished_id: self.done_rx.receive() !! break
             supervised_join_by_id(self.state, finished_id)
         }
         supervised_join_remaining(self.state)
         guard: self.state.guard_read()
-        if guard.value.failure == .Val(report) -> return Err(report.copy())
-        if guard.value.canceled -> return Err(GroupFailure.Canceled)
+        if guard.value.failure == .Val(report) { return Err(report.copy()) }
+        if guard.value.canceled { return Err(GroupFailure.Canceled) }
         Ok()
     }
 
@@ -422,7 +422,7 @@ supervised_group: fn(policy: RestartPolicy) -> SupervisedGroup Never! {
 
 priv supervised_alloc_id: fn(state: Shared<SupervisedState>) -> Int? Never! {
     ^guard: state.guard_edit()
-    if guard.value.canceled || guard.value.failure != None -> return None
+    if guard.value.canceled || guard.value.failure != None { return None }
     id: guard.value.next_id
     guard.value.next_id += 1
     Val(id)
@@ -450,9 +450,9 @@ priv supervised_runner_count: fn(state: Shared<SupervisedState>) -> Int Never! {
 
 priv supervised_fail: fn(state: Shared<SupervisedState>, failure: GroupFailure) Never! {
     ^guard: state.guard_edit()
-    if guard.value.failure == None -> guard.value.failure = Val(failure)
+    if guard.value.failure == None { guard.value.failure = Val(failure) }
     guard.value.canceled = true
-    loop entry in guard.value.runners -> entry.task_handle.cancel()
+    loop entry in guard.value.runners { entry.task_handle.cancel() }
 }
 
 priv supervised_take_by_id: fn(state: Shared<SupervisedState>, target: Int) -> [Task<Int>] Never! {
@@ -484,11 +484,11 @@ priv supervised_join_by_id: fn(state: Shared<SupervisedState>, target: Int) Neve
 
 priv supervised_take_all: fn(state: Shared<SupervisedState>, cancel_each: Bool) -> [Task<Int>] Never! {
     ^guard: state.guard_edit()
-    if cancel_each -> guard.value.canceled = true
+    if cancel_each { guard.value.canceled = true }
     ^taken: [Task<Int>]{}
     loop {
         entry: guard.value.runners.pop() ?? break
-        if cancel_each -> entry.task_handle.cancel()
+        if cancel_each { entry.task_handle.cancel() }
         taken.push(entry.task_handle)
     }
     taken
@@ -542,7 +542,7 @@ priv supervised_worker_loop: fn(
     }
     ^restarts: [Int]{}
     loop {
-        if supervised_stopped(state) -> return
+        if supervised_stopped(state) { return }
         ^outcome: String?{None}
         task.group attempt_group {
             attempt: task {
@@ -559,15 +559,15 @@ priv supervised_worker_loop: fn(
             }
         }
         failure: outcome ?? return
-        if supervised_stopped(state) -> return
+        if supervised_stopped(state) { return }
         now: rt.clock_mono_ns()
-        window_ns: if policy.window.ns < 0 -> 0 else -> policy.window.ns
+        window_ns: if policy.window.ns < 0 { 0 } else { policy.window.ns }
         ^kept: [Int]{}
         loop ts in restarts {
-            if now - ts <= window_ns -> kept.push(ts)
+            if now - ts <= window_ns { kept.push(ts) }
         }
         restarts = kept
-        limit: if policy.limit < 0 -> 0 else -> policy.limit
+        limit: if policy.limit < 0 { 0 } else { policy.limit }
         if restarts.len() >= limit {
             supervised_fail(
                 state,
@@ -629,14 +629,14 @@ impl Err.From(TaskStateError) {
 
 // Pure value-state transitions; these are separate from the runtime channel.
 channel: fn(capacity: Int) -> TaskState TaskStateError! {
-    if capacity < 1 -> return Err(TaskStateError.InvalidCapacity{capacity: capacity})
+    if capacity < 1 { return Err(TaskStateError.InvalidCapacity{capacity: capacity}) }
     TaskState{values: [Int]{}, capacity: capacity, closed: false, locked: false, generation: 0}
 }
 
 put: fn(state: TaskState, value: Int) -> TaskState TaskStateError! {
-    if state.closed -> return Err(TaskStateError.Closed)
-    if state.capacity < 1 -> return Err(TaskStateError.InvalidCapacity{capacity: state.capacity})
-    if state.values.len() >= state.capacity -> return Err(TaskStateError.Full{value: value})
+    if state.closed { return Err(TaskStateError.Closed) }
+    if state.capacity < 1 { return Err(TaskStateError.InvalidCapacity{capacity: state.capacity}) }
+    if state.values.len() >= state.capacity { return Err(TaskStateError.Full{value: value}) }
     ^values: state.values.copy()
     values.push(value)
     TaskState{
@@ -649,12 +649,12 @@ put: fn(state: TaskState, value: Int) -> TaskState TaskStateError! {
 }
 
 clear: fn(state: TaskState) -> TaskState Never! {
-    if state.values.len() == 0 -> return state.copy()
+    if state.values.len() == 0 { return state.copy() }
     TaskState{values: [Int]{}, capacity: state.capacity, closed: state.closed, locked: state.locked, generation: state.generation + 1}
 }
 
 shutdown: fn(state: TaskState) -> TaskState Never! {
-    if state.closed -> return state.copy()
+    if state.closed { return state.copy() }
     TaskState{values: state.values.copy(), capacity: state.capacity, closed: true, locked: state.locked, generation: state.generation + 1}
 }
 
@@ -669,13 +669,13 @@ lock: fn() -> TaskState Never! {
 }
 
 acquire: fn(state: TaskState) -> TaskState TaskStateError! {
-    if state.closed -> return Err(TaskStateError.Closed)
-    if state.locked -> return Err(TaskStateError.AlreadyLocked)
+    if state.closed { return Err(TaskStateError.Closed) }
+    if state.locked { return Err(TaskStateError.AlreadyLocked) }
     TaskState{values: state.values.copy(), capacity: state.capacity, closed: state.closed, locked: true, generation: state.generation + 1}
 }
 
 release: fn(state: TaskState) -> TaskState Never! {
-    if !state.locked -> return state.copy()
+    if !state.locked { return state.copy() }
     TaskState{values: state.values.copy(), capacity: state.capacity, closed: state.closed, locked: false, generation: state.generation + 1}
 }
 
@@ -772,7 +772,7 @@ spawn_name: fn(name: String) -> String Never! { name.copy() }
 #Test("the task CPU clock advances while the task computes") {
     before: cpu_ns()
     ^total: 0
-    loop n in 0..<3000000 -> total += n % 7
+    loop n in 0..<3000000 { total += n % 7 }
     assert(total > 0)
     assert(cpu_ns() - before > 0)
 }
@@ -903,7 +903,7 @@ priv test_bump: fn(cell: Shared<Int>, delta: Int) -> Int Never! {
     group: supervised_group(RestartPolicy{limit: 3, window: 5s, backoff: 5ms})
     group.spawn("recovering", fn() Err! {
         n: test_bump(counter, 1)
-        if n <= 3 -> panic("transient {n}")
+        if n <= 3 { panic("transient {n}") }
         Ok()
     })
     if group.wait() == {

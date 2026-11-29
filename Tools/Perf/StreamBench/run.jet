@@ -30,7 +30,7 @@ CASES: ["creation", "pull", "early_close"]
 // Each case's producer and the loop body that drains it once.
 SHAPES: [
     "creation": {producer: "empty: fn() -> Stream<Int> {{}}", body: "loop value in empty() {{ break }}"},
-    "pull": {producer: "one: fn() -> Stream<Int> {{\n    emit(1)\n}}", body: "loop value in one() -> total += value"},
+    "pull": {producer: "one: fn() -> Stream<Int> {{\n    emit(1)\n}}", body: "loop value in one() {{ total += value }}"},
     "early_close": {producer: "many: fn() -> Stream<Int> {{\n    emit(1)\n    emit(2)\n}}", body: "loop value in many() {{ break }}"},
 ]
 
@@ -139,7 +139,7 @@ run: fn() -> Never Err! {
         process.exec(["python3", "-c", LAUNCH, "python3", "-c", PYTHON_WORKER].concat(args.skip(1).to_list()))
     }
     if args.get(0) == Val("--jet-worker") {
-        if args.len() < 4 -> return Err("IndexError: list index out of range")
+        if args.len() < 4 { return Err("IndexError: list index out of range") }
         size: Int.parse(args[2].trim()) ?? return Err("ValueError: invalid literal for int() with base 10: {python_repr(args[2])}")
         print(tight(json.to_string_pretty(jet_worker(root, args[1], size, args[3]))))
         process.exit(0)
@@ -171,15 +171,15 @@ row: fn(root: String, source: String, case: String, size: Int) -> Row Err! {
     files.write(source, jet_source(case, size))
     receipt: process.cmd(["python3", "-c", LAUNCH, "python3", "-c", PYTHON_WORKER, case, "{size}"]).cwd(root).run()
     if !receipt.success {
-        return Err(if receipt.errors != "" -> receipt.errors.copy() else -> receipt.output.copy())  // copy: the message outlives the receipt
+        return Err(if receipt.errors != "" { receipt.errors.copy() } else { receipt.output.copy() })  // copy: the message outlives the receipt
     }
     Ok(Row{case: case, n: size, python: json.parse(receipt.output), jet: jet_worker(root, case, size, source)})
 }
 
 // What the case's program prints.
 expected_stdout: fn(case: String, size: Int) -> String Err! {
-    if !SHAPES.has_key(case) -> return Err("ValueError: unknown case: {case}")
-    Ok(if case == "pull" -> "{size}" else -> "ok")
+    if !SHAPES.has_key(case) { return Err("ValueError: unknown case: {case}") }
+    Ok(if case == "pull" { "{size}" } else { "ok" })
 }
 
 // The Jet program of one row: `size` times, one loop over the case's stream.
@@ -192,11 +192,11 @@ jet_source: fn(case: String, size: Int) -> String Err! {
 // or the repository's JetEnv wrapper.
 jet_command: fn() -> [String] Err! {
     configured: process.env_get("JET_STREAM_BENCH_COMMAND") ?? ""
-    if configured == "" -> return Ok(["Tools/Agent/JetEnv.jet", "jet"])
+    if configured == "" { return Ok(["Tools/Agent/JetEnv.jet", "jet"]) }
     // What no word takes is an unclosed quote or a trailing backslash.
     left: WORD.replace(configured, "").trim()
     if left != "" {
-        return Err(if left.ends_with("\\") -> "ValueError: No escaped character" else -> "ValueError: No closing quotation")
+        return Err(if left.ends_with("\\") { "ValueError: No escaped character" } else { "ValueError: No closing quotation" })
     }
     Ok(WORD.find_all(configured).map(fn(word) { unquote(word) }))
 }
@@ -230,7 +230,7 @@ jet_worker: fn(root: String, case: String, size: Int, source: String) -> JetRow 
     argv.extend(jet_command())
     argv.extend(["run", source])
     receipt: process.cmd(argv).cwd(root).run()
-    if !receipt.success -> return Err(receipt.errors.copy())  // copy: the message outlives the receipt
+    if !receipt.success { return Err(receipt.errors.copy()) }  // copy: the message outlives the receipt
     measured: json.decode<Measured>(receipt.output)
     if measured.returncode != 0 {
         return Err("Jet benchmark failed for {case}/{size}:\nstdout:\n{measured.stdout}\nstderr:\n{measured.stderr}")

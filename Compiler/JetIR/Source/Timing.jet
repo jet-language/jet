@@ -30,7 +30,7 @@ use {
 // Whether a slot of `f` is marked fixed.
 ir_timing_marked: fn(f: IRFunction) -> Bool Never! {
     loop bit in f.slot_fixed {
-        if bit -> return true
+        if bit { return true }
     }
     false
 }
@@ -44,7 +44,7 @@ ir_timing_fixed: fn(f: IRFunction) -> [Bool] Never! {
         grew = false
         loop at in 0..<f.op.len() {
             dst: f.dst[at]
-            if dst < 0 || fixed[dst] -> skip
+            if dst < 0 || fixed[dst] { skip }
             if ir_timing_flows(f, fixed, at) {
                 fixed[dst] = true
                 grew = true
@@ -72,7 +72,7 @@ ir_timing_at: fn(fixed: [Bool], slot: Int) -> Bool Never! {
 
 ir_timing_any: fn(fixed: [Bool], slots: [Int]) -> Bool Never! {
     loop slot in slots {
-        if ir_timing_at(fixed, slot) -> return true
+        if ir_timing_at(fixed, slot) { return true }
     }
     false
 }
@@ -102,7 +102,7 @@ ir_timing_x64_row: fn(m: IRModule, f: IRFunction, at: Int) -> String Never! {
             .Unit | .Int | .Float | .Float32 | .String | .Pointer | .Aggregate -> ""
         }
         .Call | .CallRuntime | .CallIndirect | .Return -> "MOV"
-        .Drop -> if m.types[f.slot_type[f.a[at]]].drop == "" -> "none" else -> ""
+        .Drop -> if m.types[f.slot_type[f.a[at]]].drop == "" { "none" } else { "" }
         .Nop | .Const | .ConstText | .ConstBigInt | .Close | .Div | .Rem | .FloorDiv | .Mod | .Concat | .FunctionAddress | .DataAddress | .Load | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Unreachable | .Sqrt | .IntBig | .StreamStore -> ""
     }
 }
@@ -119,7 +119,7 @@ ir_timing_x64_check: fn(m: IRModule, f: IRFunction, log: [X64EmitRow], errors: ^
     ^reads: [Int]{}
     loop at in 0..<f.op.len() {
         ir_x64_reads_into(f, at, ^reads)
-        if !ir_timing_any(fixed, reads) -> skip
+        if !ir_timing_any(fixed, reads) { skip }
         if ir_timing_x64_row(m, f, at) == "" {
             errors.push(ir_timing_finding(f, at, "a fixed operand meets an instruction the x86-64 table has no row for"))
         }
@@ -130,22 +130,22 @@ ir_timing_x64_check: fn(m: IRModule, f: IRFunction, log: [X64EmitRow], errors: ^
     }
     loop row in log {
         at: row.at
-        if at < 0 || at >= f.op.len() -> skip
+        if at < 0 || at >= f.op.len() { skip }
         ir_x64_reads_into(f, at, ^reads)
         operand: ir_timing_any(fixed, reads)
         op: f.op[at]
         what: if row.kind == {
             .Jcc -> {
-                decided: if row.tests >= 0 -> ir_timing_at(fixed, row.tests) else -> operand
-                if !decided -> "" else if row.stop -> "a stop decided by a fixed value" else -> "a branch decided by a fixed value"
+                decided: if row.tests >= 0 { ir_timing_at(fixed, row.tests) } else { operand }
+                if !decided { "" } else if row.stop { "a stop decided by a fixed value" } else { "a branch decided by a fixed value" }
             }
             .Memory -> ir_timing_x64_memory(f, fixed, row, operand)
-            .Div -> if operand -> "a division of a fixed value" else -> ""
+            .Div -> if operand { "a division of a fixed value" } else { "" }
             // A copy's byte count is an immediate (IR.jet CopyBytes): its
             // string instruction runs a fixed length.
-            .String -> if op != .CopyBytes && operand -> "a string operation with a fixed operand" else -> ""
-            .CallReg -> if op == .CallIndirect && ir_timing_at(fixed, f.a[at]) -> "a call through a fixed register" else -> ""
-            .Asm -> if operand -> "an inline-asm template given a fixed value, whose bytes are not checked" else -> ""
+            .String -> if op != .CopyBytes && operand { "a string operation with a fixed operand" } else { "" }
+            .CallReg -> if op == .CallIndirect && ir_timing_at(fixed, f.a[at]) { "a call through a fixed register" } else { "" }
+            .Asm -> if operand { "an inline-asm template given a fixed value, whose bytes are not checked" } else { "" }
             .Jmp | .Call -> ""
         }
         if what != "" {
@@ -158,11 +158,11 @@ ir_timing_x64_check: fn(m: IRModule, f: IRFunction, log: [X64EmitRow], errors: ^
 // one off the frame at a fixed address, or in an instruction with a fixed
 // operand (`operand`) that is no load, store or copy.
 ir_timing_x64_memory: fn(f: IRFunction, fixed: [Bool], row: X64EmitRow, operand: Bool) -> String Never! {
-    if ir_timing_frame(row.base) && ir_timing_frame(row.index) -> return ""
+    if ir_timing_frame(row.base) && ir_timing_frame(row.index) { return "" }
     at: row.at
     op: f.op[at]
     if op == .Load || op == .Store || op == .StreamStore {
-        if ir_timing_at(fixed, f.a[at]) -> return "a memory access at a fixed address"
+        if ir_timing_at(fixed, f.a[at]) { return "a memory access at a fixed address" }
         return ""
     }
     if op == .CopyBytes {
@@ -171,7 +171,7 @@ ir_timing_x64_memory: fn(f: IRFunction, fixed: [Bool], row: X64EmitRow, operand:
         }
         return ""
     }
-    if operand -> return "a memory operand of an instruction with a fixed operand"
+    if operand { return "a memory operand of an instruction with a fixed operand" }
     ""
 }
 
@@ -180,7 +180,7 @@ ir_timing_frame: fn(reg: Int) -> Bool Never! { reg < 0 || reg == X64_RBP || reg 
 
 // A finding at instruction `at` of `f`, with its source line.
 ir_timing_finding: fn(f: IRFunction, at: Int, message: String) -> String Never! {
-    line: if at < f.code_line.len() -> ir_code_line_source(f.code_line[at]) else -> 0
+    line: if at < f.code_line.len() { ir_code_line_source(f.code_line[at]) } else { 0 }
     "{f.name}: instruction {at} ({ir_op_name(f.op[at])}) at {f.source_file}:{line}: fixed timing: {message}"
 }
 
@@ -210,7 +210,7 @@ ir_timing_test_errors: fn(op: IROp, overflow: Int) -> [String] Never! {
 
 ir_timing_test_has: fn(errors: [String], text: String) -> Bool Never! {
     loop error in errors {
-        if error.contains(text) -> return true
+        if error.contains(text) { return true }
     }
     false
 }

@@ -24,9 +24,9 @@ SINGLE_HEADERS: ["age", "authorization", "content-length", "content-type", "etag
 http_probe: fn(port: Int, probe: Dyn, timeout_ms: Int) -[Net, Time, Time.Wait]> Dyn {
     started: time.instant()
     method: or_text(member(probe, "method"), "GET")
-    path: if truthy_at(probe, "path") -> js_text(dyn_at(probe, "path")) else -> "/"
+    path: if truthy_at(probe, "path") { js_text(dyn_at(probe, "path")) } else { "/" }
     ^request: client.request(method, "http://127.0.0.1:{port}{path}").timeout(timeout_ms).redirects(0)
-    if value_at(probe, "body") == .Val(sent) -> request = request.body(js_text(sent))
+    if value_at(probe, "body") == .Val(sent) { request = request.body(js_text(sent)) }
     answer: request.send() !! return failed_probe(probe_error(err, port, started, timeout_ms), started)
     body: answer.text() !! return failed_probe(probe_error(err, port, started, timeout_ms), started)
     ^out: Dyn.object()
@@ -43,7 +43,7 @@ http_probe: fn(port: Int, probe: Dyn, timeout_ms: Int) -[Net, Time, Time.Wait]> 
 // status and body are the expected ones when the probe names them, and its
 // headers carry every expected header.
 probe_matches: fn(probe: Dyn, result: Dyn, protocol: Dyn) -> Bool {
-    if !truthy_at(result, "ok") -> return false
+    if !truthy_at(result, "ok") { return false }
     if protocol == Dyn.Text("line") {
         return strictly_equal(value_at(result, "body"), value_at(probe, "expect"))
     }
@@ -55,9 +55,9 @@ probe_matches: fn(probe: Dyn, result: Dyn, protocol: Dyn) -> Bool {
 // Whether the response headers `actual` carry every header of `expected`,
 // named in any case, a content type compared as a media type.
 expected_headers_match: fn(expected: Dyn, actual: Dyn) -> Bool {
-    if !is_header_map(expected) || !(actual == .Object(_)) -> return false
+    if !is_header_map(expected) || !(actual == .Object(_)) { return false }
     ^lowered: Dyn.object()
-    loop header in members(actual) -> lowered[header.key.lower()] = header.value
+    loop header in members(actual) { lowered[header.key.lower()] = header.value }
     members(expected).all(fn(header) { header_matches(header.key, js_text(header.value), dyn_at(lowered, header.key.lower())) })
 }
 
@@ -74,7 +74,7 @@ header_matches: fn(name: String, value: String, found: Dyn) -> Bool {
 // and parameter names also in lowercase and its parameters sorted.
 normalized_header_value: fn(name: String, value: String) -> String {
     trimmed: value.trim()
-    if name.lower() != "content-type" -> return trimmed
+    if name.lower() != "content-type" { return trimmed }
     parts: trimmed.split(";").to_list()
     ^parameters: parts.slice(1, parts.len()).map(fn(part) { normalized_parameter(part) })
     parameters.sort()
@@ -85,7 +85,7 @@ normalized_header_value: fn(name: String, value: String) -> String {
 // lowercase, its value trimmed.
 normalized_parameter: fn(part: String) -> String {
     pieces: part.split("=").to_list()
-    if pieces.len() == 1 -> return part.trim().lower()
+    if pieces.len() == 1 { return part.trim().lower() }
     "{pieces[0].trim().lower()}={pieces.slice(1, pieces.len()).join("=").trim()}"
 }
 
@@ -148,7 +148,7 @@ line_probe: fn(port: Int, probe: Dyn, timeout_ms: Int) -[Net, Time, Time.Wait]> 
     started: time.instant()
     address: net.socket_addr_parse("127.0.0.1:{port}") !! return failed_probe("{err}", started)
     ^stream: connect_within(address, timeout_ms) !! return failed_probe(line_error(started, timeout_ms, "connect ECONNREFUSED 127.0.0.1:{port}"), started)
-    sent: if dyn_at(probe, "send") == .Null -> "" else -> js_text(dyn_at(probe, "send"))
+    sent: if dyn_at(probe, "send") == .Null { "" } else { js_text(dyn_at(probe, "send")) }
     net.tcp_write_text(stream, sent) !! return closed_probe(stream, failed_probe("{err}", started))
     net.tcp_shutdown(stream, NetShutdown.Write) !! return closed_probe(stream, failed_probe("{err}", started))
     ^body: [U8]{}
@@ -162,7 +162,7 @@ line_probe: fn(port: Int, probe: Dyn, timeout_ms: Int) -[Net, Time, Time.Wait]> 
             return closed_probe(stream, failed_probe("line probe timeout", started))
         }
         part: net.tcp_read_bytes(stream, 8192) !! return closed_probe(stream, failed_probe("{err}", started))
-        if part.len() == 0 -> break
+        if part.len() == 0 { break }
         body = body.concat(part)
         text: String.from_bytes_lossy(body)
         if text.index_of("\n") == .Val(newline) {
@@ -175,7 +175,7 @@ line_probe: fn(port: Int, probe: Dyn, timeout_ms: Int) -[Net, Time, Time.Wait]> 
 // A line probe's error: a timeout once `timeout_ms` passed since `started`,
 // else `error`.
 line_error: fn(started: time.Instant, timeout_ms: Int, error: String) -> String {
-    if started.elapsed_millis() >= timeout_ms -> "line probe timeout" else -> error
+    if started.elapsed_millis() >= timeout_ms { "line probe timeout" } else { error }
 }
 
 // The line probe's answer `body`.
@@ -196,13 +196,13 @@ closed_probe: fn(stream: TCPStream, result: ^^Dyn) -> Dyn {
 // One probe of the service on local `port` over `protocol`: a line probe
 // for "line", else an HTTP probe, each failing after 5 seconds.
 service_probe: fn(port: Int, probe: Dyn, protocol: String) -[Net, Time, Time.Wait]> Dyn {
-    if protocol == "line" -> line_probe(port, probe, PROBE_TIMEOUT_MS) else -> http_probe(port, probe, PROBE_TIMEOUT_MS)
+    if protocol == "line" { line_probe(port, probe, PROBE_TIMEOUT_MS) } else { http_probe(port, probe, PROBE_TIMEOUT_MS) }
 }
 
 // Why the answer `result` to `probe` over `protocol` is not the expected
 // one: the error of a probe that failed, else the first part that differs.
 probe_mismatch: fn(probe: Dyn, result: Dyn, protocol: String) -> String {
-    if !truthy_at(result, "ok") -> return js_text(dyn_at(result, "error"))
+    if !truthy_at(result, "ok") { return js_text(dyn_at(result, "error")) }
     if protocol == "line" {
         return "body {json_shown(value_at(result, "body"))}, expected {json_shown(value_at(probe, "expect"))}"
     }
@@ -221,7 +221,7 @@ probe_mismatch: fn(probe: Dyn, result: Dyn, protocol: String) -> String {
 // carries with another value.
 header_mismatch: fn(probe: Dyn, result: Dyn) -> String {
     expected: dyn_at(probe, "expectHeaders")
-    if !is_header_map(expected) -> return "missing expected response headers"
+    if !is_header_map(expected) { return "missing expected response headers" }
     ^lowered: Dyn.object()
     if dyn_at(result, "headers") == .Object(_) {
         loop header in members(dyn_at(result, "headers")) {

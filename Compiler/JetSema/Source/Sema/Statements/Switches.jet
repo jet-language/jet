@@ -30,7 +30,7 @@ use jet_foundation.[
     type_carrier_identity,
 ]
 
-// The case that none of a value block's trailing `if cond -> return …` guards
+// The case that none of a value block's trailing `if cond { return … }` guards
 // covers.
 sema_stmt_uncovered_guard_path: fn(statements: [Stmt]) -> String? {
     ^reversed: [Expr]{}
@@ -59,7 +59,7 @@ sema_stmt_uncovered_guard_path: fn(statements: [Stmt]) -> String? {
 }
 
 sema_stmt_guard_path: fn(reversed: [Expr]) -> String? {
-    if reversed.len() == 0 -> return None
+    if reversed.len() == 0 { return None }
     ^conds: [Expr]{}
     ^index: reversed.len() - 1
     loop index >= 0 {
@@ -82,8 +82,8 @@ sema_stmt_guard_path: fn(reversed: [Expr]) -> String? {
             }
             if left == .Int(value, _, _, _, _) && right == .Ident(name, _, _) {
                 ^flipped: op
-                if op == BinOp.Lt -> flipped = BinOp.Gt
-                if op == BinOp.Gt -> flipped = BinOp.Lt
+                if op == BinOp.Lt { flipped = BinOp.Gt }
+                if op == BinOp.Gt { flipped = BinOp.Lt }
                 comparison = Val(SemaGuardComparison{op: flipped, name: name, value: value})
             }
         }
@@ -114,11 +114,11 @@ sema_stmt_guard_path: fn(reversed: [Expr]) -> String? {
     if has_point && single_point && below && above {
         return Val("`{point_name}` is `{point_value}`")
     }
-    texts: loop cond in conds -> {
+    texts: [loop cond in conds {
         text: sema_stmt_guard_text(cond) ?? return None
         "`{text}`"
-    }
-    if texts.len() == 1 -> return Val("{texts[0]} is false")
+    }]
+    if texts.len() == 1 { return Val("{texts[0]} is false") }
     Val("none of {texts.join(", ")} is true")
 }
 
@@ -134,7 +134,7 @@ sema_stmt_guard_text: fn(expr: Expr) -> String? {
     if expr == {
         .Ident(name, _, _) -> return Val(name)
         .Int(value, _, _, raw, _) -> return Val(raw ?? "{value}")
-        .Bool(value, _, _) -> return Val(if value -> "true" else -> "false")
+        .Bool(value, _, _) -> return Val(if value { "true" } else { "false" })
         .Field(base, member, _, _) -> {
             base_text: sema_stmt_guard_text(base) ?? return None
             return Val("{base_text}.{member}")
@@ -184,9 +184,9 @@ sema_stmt_guard_operator: fn(op: BinOp) -> String? {
 // miss). A guarded head (`.Val(x) && x > 0`) counts: it covers no case, and
 // coverage proves that the other arms cover the subject (E0307).
 sema_stmt_switch_all_patterns: fn(arms: [SwitchArm]) -> Bool Never! {
-    if arms.len() == 0 -> return false
+    if arms.len() == 0 { return false }
     loop arm in arms {
-        if !sema_stmt_switch_pattern_head(arm.cond) -> return false
+        if !sema_stmt_switch_pattern_head(arm.cond) { return false }
     }
     true
 }
@@ -229,10 +229,10 @@ sema_stmt_check_subject_switch: fn(subject: Expr, arms: [SwitchArm], else_body: 
     sema_scope_enter(^check.scopes, ^check.state, "if.subject@{span.start}")
     ^carrier: false
     loop arm in arms {
-        if sema_expression_if_condition_tests_carrier(arm.cond, None, check) -> carrier = true
+        if sema_expression_if_condition_tests_carrier(arm.cond, None, check) { carrier = true }
     }
-    ^checked_subject: if carrier -> sema_check_expression_carrier(subject, None, ^check) else -> sema_check_expression(subject, None, ^check)
-    success: if carrier -> sema_expression_carrier_success_enum(subject, checked_subject, check) else -> None
+    ^checked_subject: if carrier { sema_check_expression_carrier(subject, None, ^check) } else { sema_check_expression(subject, None, ^check) }
+    success: if carrier { sema_expression_carrier_success_enum(subject, checked_subject, check) } else { None }
     if success != None {
         ^names_case: false
         loop arm in arms {
@@ -260,13 +260,13 @@ sema_stmt_check_subject_switch: fn(subject: Expr, arms: [SwitchArm], else_body: 
     // elements and windows of windows).
     it_frame: check.scopes.current
     bounds: checked_cost_integer_bounds(init)
-    window: if init.kind == .Borrow(_, borrow_access) -> borrow_access == AccessConvention.Write else -> false
+    window: if init.kind == .Borrow(_, borrow_access) { borrow_access == AccessConvention.Write } else { false }
     subject_has_view: window || sema_stmt_type_may_hold_view(check.program.*, check.environment.module_identity, init.ty)
     in_place: !window && subject_has_view && sema_expression_source_reads_in_place(subject, check.scopes)
-    access: if window -> AccessConvention.Write else -> AccessConvention.Read
+    access: if window { AccessConvention.Write } else { AccessConvention.Read }
     sema_ownership_declare_binding(^check.state, symbol, false)
     sema_scope_push_binding(^check.scopes, SemaScopeBinding{frame: it_frame, symbol: symbol, key: key, mutable: window, access: access, integer_bounds: bounds, string_view: false, compiler_builtin: false})
-    if in_place -> sema_scope_mark_place_alias(^check.scopes, INTERNAL_TABLE_SUBJECT)
+    if in_place { sema_scope_mark_place_alias(^check.scopes, INTERNAL_TABLE_SUBJECT) }
     // The arms' payload sources are rooted at the internal subject; the
     // subject it holds decides whether a payload moves out of a named place.
     sema_copy_site_note_subject(^check.state, INTERNAL_TABLE_SUBJECT, subject_span, subject)
@@ -278,15 +278,15 @@ sema_stmt_check_subject_switch: fn(subject: Expr, arms: [SwitchArm], else_body: 
     it_local.integer_bounds = bounds
     checked: sema_stmt_check_switch(local, sema_stmt_rebind_switch_arms(arms, subject_span, local), else_body, span, return_type, ^check, loop_depth)
     sema_single_use_leave_scope(^check)
-    if !checked.complete -> return checked
+    if !checked.complete { return checked }
     ^body: [TStmt]{TStmt.Let{local: it_local, let_ty: TLetTy.Inferred, init: init, span: subject_span}}
-    loop statement in checked.value -> body.push(statement)
+    loop statement in checked.value { body.push(statement) }
     SemaStatementResult{value: [TStmt]{TStmt.Inline{body: body, span: span}}, complete: true}
 }
 
 // Every arm head that tests the dispatch subject reads `replacement` instead.
 sema_stmt_rebind_switch_arms: fn(arms: [SwitchArm], subject_span: Span, replacement: Expr) -> [SwitchArm] {
-    rebound: loop arm in arms -> SwitchArm{cond: sema_expression_if_replace_subject(arm.cond, subject_span, replacement), body: arm.body, span: arm.span, through: arm.through}
+    rebound: [loop arm in arms { SwitchArm{cond: sema_expression_if_replace_subject(arm.cond, subject_span, replacement), body: arm.body, span: arm.span, through: arm.through} }]
     rebound
 }
 
@@ -296,7 +296,7 @@ sema_stmt_rebind_switch_arms: fn(arms: [SwitchArm], subject_span: Span, replacem
 // The type of a checked loop condition; an unchecked one reads as Bool.
 sema_stmt_condition_type: fn(condition: TExpr?) -> Type Never! {
     // copy: the condition keeps its type; the caller compares or reports this one.
-    if condition == .Val(value) -> return value.ty.copy()
+    if condition == .Val(value) { return value.ty.copy() }
     Type.Bool
 }
 
@@ -311,7 +311,7 @@ sema_stmt_check_unit_branch: fn(body: [Stmt], value_expr: Expr, bindings: [SemaC
         // surrounding type (`()`, a missing `else`, `.Case`, `None`, an
         // inferred literal) still reads Unit.
         discarded: !sema_stmt_unit_arm_form(value_expr)
-        expected: if discarded -> None else -> Val(Type.Named{name: "Unit"})
+        expected: if discarded { None } else { Val(Type.Named{name: "Unit"}) }
         fact_start: check.context.call_facts.len()
         checked_value: sema_check_expression(value_expr, expected, ^check)
         if {
@@ -456,10 +456,10 @@ sema_stmt_check_unit_if_arms: fn(
     sema_ownership_fork_apply(^check.state, joined)
     sema_ownership_fork_close(^check.state, fork)
     // Only paths that reach the merge count.
-    if then_reaches_merge && !else_reaches_merge -> check.state.uninit = then_path.uninit
-    if else_reaches_merge && !then_reaches_merge -> check.state.uninit = else_path.uninit
-    loop site in then_path.share_found -> sema_ownership_note_share_found(^check.state, site)
-    loop site in else_path.share_found -> sema_ownership_note_share_found(^check.state, site)
+    if then_reaches_merge && !else_reaches_merge { check.state.uninit = then_path.uninit }
+    if else_reaches_merge && !then_reaches_merge { check.state.uninit = else_path.uninit }
+    loop site in then_path.share_found { sema_ownership_note_share_found(^check.state, site) }
+    loop site in else_path.share_found { sema_ownership_note_share_found(^check.state, site) }
     if checked_condition == None || !then_result.complete || !else_result.complete {
         return SemaStatementResult{value: [TStmt]{}, complete: false}
     }
@@ -478,14 +478,14 @@ sema_stmt_check_unit_if: fn(expr: Expr, return_type: Type?, check: ^SemaBodyChec
             if sema_expression_if_dispatch_subject(condition, else_value) == .Val(subject) {
                 // A value table's `it` lives in the table's own scope.
                 table_it: sema_expression_if_subject_is_table_it(subject)
-                if table_it -> sema_scope_enter(^check.scopes, ^check.state, "if.it@{span.start}")
+                if table_it { sema_scope_enter(^check.scopes, ^check.state, "if.it@{span.start}") }
                 bound: sema_expression_if_bind_subject(subject, condition, else_value, ^check)
-                table: if bound != None -> sema_stmt_check_unit_if_parts(sema_expression_if_rebound_condition(subject, condition), then_body, then_value, else_body, sema_expression_if_rebound_chain(subject, else_value), span, return_type, ^check, loop_depth) else -> SemaStatementResult{value: [TStmt]{}, complete: false}
-                if table_it -> sema_single_use_leave_scope(^check)
+                table: if bound != None { sema_stmt_check_unit_if_parts(sema_expression_if_rebound_condition(subject, condition), then_body, then_value, else_body, sema_expression_if_rebound_chain(subject, else_value), span, return_type, ^check, loop_depth) } else { SemaStatementResult{value: [TStmt]{}, complete: false} }
+                if table_it { sema_single_use_leave_scope(^check) }
                 binding: bound ?? return SemaStatementResult{value: [TStmt]{}, complete: false}
-                if !table.complete -> return table
+                if !table.complete { return table }
                 ^statements: [TStmt]{binding}
-                loop statement in table.value -> statements.push(statement)
+                loop statement in table.value { statements.push(statement) }
                 return SemaStatementResult{value: statements, complete: true}
             }
             // A stable `x == None` test reads as its presence
@@ -520,7 +520,7 @@ sema_stmt_check_switch: fn(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?,
     // `if T == { Int -> … else -> … }` over a type parameter
     // is a type table (sema_stmt_type_switch_param).
     ^type_param: String?{None}
-    if !(subject_is_true || multi_head) -> type_param = sema_stmt_type_switch_param(subject, check)
+    if !(subject_is_true || multi_head) { type_param = sema_stmt_type_switch_param(subject, check) }
     ^type_arms: [Type]{}
     // The arms of `if subject OP { … }` over a plain name test that name
     // directly; any other subject is read once as the `it` the pattern heads
@@ -534,8 +534,8 @@ sema_stmt_check_switch: fn(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?,
     // A table that ends a value block is that block's value, so each arm ends
     // in a value line or leaves.
     value_tail: check.context.value_tail_span == (Val(span))
-    // `if x == None -> a else -> b` over a stable Optional reads as
-    // `if x == .Val(x) -> b else -> a`, so `b` holds the payload. The guard is
+    // `if x == None { a } else { b }` over a stable Optional reads as
+    // `if x == .Val(x) { b } else { a }`, so `b` holds the payload. The guard is
     // evaluated once at the same point; only the mutually exclusive bodies
     // change places.
     subjectless_guard: sema_stmt_refutable_is_subjectless_guard(subject, span)
@@ -595,13 +595,13 @@ sema_stmt_check_switch: fn(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?,
         ^caught: SemaCatchAllErr?{None}
         // A guard arm `T == Int` (the one-arm `if T == Int { … }`, or an
         // `else if` link) is the same type test.
-        guard_param: if subject_is_true && !readiness -> sema_expression_type_table_param(arms[arm_index].cond, check) else -> None
+        guard_param: if subject_is_true && !readiness { sema_expression_type_table_param(arms[arm_index].cond, check) } else { None }
         if readiness {
             if sema_readiness_check_head(arms[arm_index].cond, ^readiness_table, ^check) == .Val(binding) {
                 arm_bindings.push(binding)
             }
-            if readiness_table.arms[arm_index] == None -> complete = false
-        } else if (if subject_is_true -> guard_param else -> type_param) == .Val(param) {
+            if readiness_table.arms[arm_index] == None { complete = false }
+        } else if (if subject_is_true { guard_param } else { type_param }) == .Val(param) {
             target: sema_stmt_type_switch_target(param, arms[arm_index].cond, type_arms, check.environment.*, check.program.*, check.scopes, ^check.diagnostics)
             if target == .Val(_) {
                 arm_type: target ?? Type.Named{name: "Unit"}
@@ -619,15 +619,15 @@ sema_stmt_check_switch: fn(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?,
             // A catch-all `.Err(e)` over an open failure union binds `e` as `Err`
             // (sema_catch_all_err_arm).
             caught = sema_catch_all_err_arm(arms[arm_index].cond, check)
-            condition_result: if caught == .Val(found) -> sema_expression_check_condition(found.cond, ^check) else -> sema_expression_check_condition(arms[arm_index].cond, ^check)
-            if condition_result.checked == None -> complete = false
+            condition_result: if caught == .Val(found) { sema_expression_check_condition(found.cond, ^check) } else { sema_expression_check_condition(arms[arm_index].cond, ^check) }
+            if condition_result.checked == None { complete = false }
             arm_bindings = condition_result.bindings
             conditions.push(condition_result.checked)
         }
         branch_mark: sema_scope_mark(^check.scopes)
         // After the mark, so the rollback below puts the rebound rows back.
         if has_arm_target {
-            if (if subject_is_true && !readiness -> guard_param else -> type_param) == .Val(param) {
+            if (if subject_is_true && !readiness { guard_param } else { type_param }) == .Val(param) {
                 sema_stmt_type_switch_rebind(^check.scopes, param, type_arms[type_arms.len() - 1])
             }
         }
@@ -647,24 +647,24 @@ sema_stmt_check_switch: fn(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?,
             check.context.value_tail_span = sema_stmt_value_tail_marker(arms[arm_index].body)
         }
         ^branch: if {
-            caught == .Val(found) -> if arm_return != None -> sema_catch_all_err_check_body(found, arms[arm_index].body, arm_return, ^check, loop_depth) else -> sema_catch_all_err_check_body(found, arms[arm_index].body, return_type, ^check, loop_depth)
+            caught == .Val(found) -> if arm_return != None { sema_catch_all_err_check_body(found, arms[arm_index].body, arm_return, ^check, loop_depth) } else { sema_catch_all_err_check_body(found, arms[arm_index].body, return_type, ^check, loop_depth) }
             arm_return != None -> sema_check_statements(arms[arm_index].body, arm_return, ^check, loop_depth)
             else -> sema_check_statements(arms[arm_index].body, return_type, ^check, loop_depth)
         }
         // An arm whose body did not check leaves no complete checked tree for it; the
         // table must not lower that arm as an empty fall-through.
-        if !branch.complete -> complete = false
+        if !branch.complete { complete = false }
         if value_tail {
             check.context.value_tail_span = Val(span)
-            ends: if arm_return != None -> sema_stmt_check_value_block_end(arms[arm_index].body, branch.value, arm_return, arms[arm_index].span, check.context.function_name, check.scopes, ^check.diagnostics) else -> sema_stmt_check_value_block_end(arms[arm_index].body, branch.value, return_type, arms[arm_index].span, check.context.function_name, check.scopes, ^check.diagnostics)
-            if !ends -> complete = false
+            ends: if arm_return != None { sema_stmt_check_value_block_end(arms[arm_index].body, branch.value, arm_return, arms[arm_index].span, check.context.function_name, check.scopes, ^check.diagnostics) } else { sema_stmt_check_value_block_end(arms[arm_index].body, branch.value, return_type, arms[arm_index].span, check.context.function_name, check.scopes, ^check.diagnostics) }
+            if !ends { complete = false }
         }
         sema_single_use_leave_scope(^check)
         // `#Through`: the next arm's body runs after this one.
         if arms[arm_index].through == .Val(through) {
-            if through_from == None -> through_from = Val(check.diagnostics.len())
-            ran_on: if arm_return != None -> sema_stmt_check_through(arms, arm_index, else_body, through, value_tail, ^branch.value, arm_return, ^check, loop_depth) else -> sema_stmt_check_through(arms, arm_index, else_body, through, value_tail, ^branch.value, return_type, ^check, loop_depth)
-            if !ran_on -> complete = false
+            if through_from == None { through_from = Val(check.diagnostics.len()) }
+            ran_on: if arm_return != None { sema_stmt_check_through(arms, arm_index, else_body, through, value_tail, ^branch.value, arm_return, ^check, loop_depth) } else { sema_stmt_check_through(arms, arm_index, else_body, through, value_tail, ^branch.value, return_type, ^check, loop_depth) }
+            if !ran_on { complete = false }
         }
         branch_path: sema_ownership_fork_path(check.state, branch_fork)
         sema_ownership_fork_rollback(^check.state, branch_fork)
@@ -673,7 +673,7 @@ sema_stmt_check_switch: fn(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?,
         falls_through: sema_stmt_tree_block_can_fall_through(branch.value)
         branches.push(branch)
         // An arm that leaves does not reach the merge.
-        loop site in branch_path.share_found -> arm_found.push(site)
+        loop site in branch_path.share_found { arm_found.push(site) }
         if falls_through {
             reach = Val(sema_ownership_state_fork(check.state))
             arm_paths.push(branch_path)
@@ -697,9 +697,9 @@ sema_stmt_check_switch: fn(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?,
             }
         }
         complement: sema_stmt_else_presence_names(arms, check.scopes)
-        if value_tail -> check.context.value_tail_span = sema_stmt_value_tail_marker(body)
-        ^checked_else: if complement.len() == 0 -> sema_stmt_check_block(body, return_type, ^check, "if.else@{span.start}", loop_depth) else -> sema_stmt_check_else_complement(complement, body, span, return_type, ^check, loop_depth)
-        if !checked_else.complete -> complete = false
+        if value_tail { check.context.value_tail_span = sema_stmt_value_tail_marker(body) }
+        ^checked_else: if complement.len() == 0 { sema_stmt_check_block(body, return_type, ^check, "if.else@{span.start}", loop_depth) } else { sema_stmt_check_else_complement(complement, body, span, return_type, ^check, loop_depth) }
+        if !checked_else.complete { complete = false }
         if value_tail {
             check.context.value_tail_span = Val(span)
             if !sema_stmt_check_value_block_end(body, checked_else.value, return_type, span, check.context.function_name, check.scopes, ^check.diagnostics) {
@@ -710,7 +710,7 @@ sema_stmt_check_switch: fn(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?,
         checked_else.value = [TStmt]{}
         else_result = Val(checked_value.move())
     }
-    if through_from == .Val(from) -> sema_stmt_through_dedupe(^check.diagnostics, from)
+    if through_from == .Val(from) { sema_stmt_through_dedupe(^check.diagnostics, from) }
     else_path: sema_ownership_fork_path(check.state, else_fork)
     sema_ownership_fork_rollback(^check.state, else_fork)
     sema_ownership_fork_close(^check.state, else_fork)
@@ -718,12 +718,12 @@ sema_stmt_check_switch: fn(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?,
     sema_scope_rollback(^check.scopes, fallthrough_mark)
     // A blocking readiness wait always selects an arm, so without an `else` no
     // path skips the table.
-    else_reaches_merge: if else_body == None -> !readiness else -> sema_stmt_tree_block_can_fall_through(else_result ?? [TStmt]{})
+    else_reaches_merge: if else_body == None { !readiness } else { sema_stmt_tree_block_can_fall_through(else_result ?? [TStmt]{}) }
     // The paths that reach the merge ran the conditions up to the last arm
     // among them, or all of them when the else path reaches it. The
     // fallthrough state keeps just those, taken as one path.
     if !else_reaches_merge {
-        if reach == .Val(mark) -> sema_ownership_fork_rollback(^check.state, mark) else {
+        if reach == .Val(mark) { sema_ownership_fork_rollback(^check.state, mark) } else {
             sema_ownership_fork_rollback(^check.state, fork)
         }
     }
@@ -732,7 +732,7 @@ sema_stmt_check_switch: fn(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?,
     // table again, which the single-use check reads.
     sema_ownership_fork_rollback(^check.state, fork)
     ^single_use_moves: [[Bool]]{}
-    loop path in arm_paths -> single_use_moves.push(sema_single_use_path_moves(check.state, path))
+    loop path in arm_paths { single_use_moves.push(sema_single_use_path_moves(check.state, path)) }
     if else_reaches_merge {
         single_use_moves.push(sema_single_use_path_moves(check.state, else_path))
     }
@@ -752,14 +752,14 @@ sema_stmt_check_switch: fn(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?,
     }
     sema_ownership_fork_apply(^check.state, joined)
     sema_ownership_fork_close(^check.state, fork)
-    loop site in arm_found -> sema_ownership_note_share_found(^check.state, site)
-    loop site in else_path.share_found -> sema_ownership_note_share_found(^check.state, site)
+    loop site in arm_found { sema_ownership_note_share_found(^check.state, site) }
+    loop site in else_path.share_found { sema_ownership_note_share_found(^check.state, site) }
     // Types are an open set, so a type table ends in `else`.
     if type_param != None && else_body == None {
         check.diagnostics.push(sema_error("E0003", span, "a type table needs an `else` arm", "types are an open set, so no list of type arms covers every `{type_param ?? ""}`", "add `else -> {{ ... }}` after the last arm"))
         return SemaStatementResult{value: [TStmt]{}, complete: false}
     }
-    if !complete -> return SemaStatementResult{value: [TStmt]{}, complete: false}
+    if !complete { return SemaStatementResult{value: [TStmt]{}, complete: false} }
     if readiness {
         table_tree: sema_readiness_tree(readiness_table, branches, else_result, span, ^check.context) ?? return SemaStatementResult{value: [TStmt]{}, complete: false}
         return SemaStatementResult{value: [TStmt]{table_tree}, complete: true}
@@ -770,7 +770,7 @@ sema_stmt_check_switch: fn(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?,
     if !subjectless_guard && type_param == None {
         ^noted_conditions: [TExpr]{}
         loop condition in conditions {
-            if condition == .Val(noted) -> noted_conditions.push(noted.value)
+            if condition == .Val(noted) { noted_conditions.push(noted.value) }
         }
         if noted_conditions.len() == conditions.len() {
             sema_coverage_check_unreachable_arms(noted_conditions, multi_head, ^check.diagnostics)
@@ -794,10 +794,10 @@ sema_stmt_check_switch: fn(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?,
                 return SemaStatementResult{value: [TStmt]{}, complete: false}
             }
         } else {
-            checked_conditions: loop condition in conditions -> {
+            checked_conditions: [loop condition in conditions {
                 checked: condition ?? return SemaStatementResult{value: [TStmt]{}, complete: false}
                 checked.value
-            }
+            }]
             sema_coverage_check_table(checked_conditions, multi_head, span, ^check)
             // The miss path of a covered else-less table is unreachable (codegen
             // ends it in an Unreachable terminator), so it never falls through to
@@ -807,7 +807,7 @@ sema_stmt_check_switch: fn(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?,
         }
     }
     loop condition in conditions {
-        if condition == None -> return SemaStatementResult{value: [TStmt]{}, complete: false}
+        if condition == None { return SemaStatementResult{value: [TStmt]{}, complete: false} }
     }
     SemaStatementResult{value: sema_stmt_switch_chain(conditions, branches, arms, else_result, span) ?? [TStmt]{}, complete: true}
 }
@@ -832,7 +832,7 @@ sema_stmt_check_through: fn(arms: [SwitchArm], index: Int, else_body: [Stmt]?, t
         ast_visit_expr(check.environment.tables, arms[index + 1].cond, fn(value: ExprNode) { sema_stmt_through_bound_names(ast_expr(check.environment.tables, value), ^names) })
         if names.len() > 0 {
             ^scan: SemaStmtThroughScan{names: [String]{}, found: None}
-            loop bound in names -> scan.names.push(bound.name)
+            loop bound in names { scan.names.push(bound.name) }
             ast_visit_body(check.environment.tables, arms[index + 1].body, fn(value: ExprNode) { sema_stmt_through_note_read(^scan, ast_expr(check.environment.tables, value)) }, false)
             if scan.found == .Val(read) {
                 check.diagnostics.push(sema_error("E1127", read.span, "`{read.name}` is bound by this arm, so an arm before it cannot run on into it", "`#Through` on the arm before runs this body without testing this arm's pattern, so `{read.name}` holds no value then", "remove `#Through` from the arm before, or read the value without the pattern binding"))
@@ -859,15 +859,15 @@ sema_stmt_check_through_body: fn(body: [Stmt], through: Span, arm_body: ^[TStmt]
     sema_scope_enter(^check.scopes, ^check.state, "if.through@{through.start}")
     checked: sema_check_statements(body, return_type, ^check, loop_depth)
     sema_single_use_leave_scope(^check)
-    if !checked.complete -> return false
+    if !checked.complete { return false }
     ran_on: checked.value.move()
-    loop statement in ran_on -> arm_body.push(statement)
+    loop statement in ran_on { arm_body.push(statement) }
     true
 }
 
 // The names a pattern test in an arm's head binds.
 sema_stmt_through_bound_names: fn(value: Expr, names: ^[BindName]) Never! {
-    if value == .PatternTest(_, pattern, _, _) -> sema_pattern_test_binding_names(pattern, ^names)
+    if value == .PatternTest(_, pattern, _, _) { sema_pattern_test_binding_names(pattern, ^names) }
 }
 
 SemaStmtThroughScan: struct {
@@ -880,7 +880,7 @@ sema_stmt_through_note_read: fn(scan: ^SemaStmtThroughScan, value: Expr) Never! 
         return
     }
     if value == .Ident(name, span, _) {
-        if scan.names.contains(name) -> scan.found = Val(NamedSpan{name: name, span: span})
+        if scan.names.contains(name) { scan.found = Val(NamedSpan{name: name, span: span}) }
     }
 }
 
@@ -891,12 +891,12 @@ sema_stmt_through_dedupe: fn(diagnostics: ^[Diagnostic], from: Int) Never! {
     ^seen: SemaKeyRows{}
     ^repeated: [Int]{}
     loop (index, diagnostic) in diagnostics {
-        if index < from -> skip
+        if index < from { skip }
         if !sema_key_report_first(^seen, diagnostic.code, diagnostic.span, diagnostic.what) {
             repeated.push(index)
         }
     }
-    loop repeated.pop() == .Val(index) -> ^_: diagnostics.remove(index, .Slot)
+    loop repeated.pop() == .Val(index) { ^_: diagnostics.remove(index, .Slot) }
 }
 
 // The subject of `if T == { … }` when it names a type
@@ -904,9 +904,9 @@ sema_stmt_through_dedupe: fn(diagnostics: ^[Diagnostic], from: Int) Never! {
 sema_stmt_type_switch_param: fn(subject: Expr, check: SemaBodyCheck) -> String? {
     if subject == {
         .Ident(name, _, _) -> {
-            if sema_scope_resolve_index(check.scopes, name) != None -> return None
+            if sema_scope_resolve_index(check.scopes, name) != None { return None }
             loop parameter in check.environment.generic_params {
-                if parameter.name == name -> return Val(name.copy())
+                if parameter.name == name { return Val(name.copy()) }
             }
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
@@ -920,10 +920,10 @@ sema_stmt_type_switch_param: fn(subject: Expr, check: SemaBodyCheck) -> String? 
 sema_stmt_type_switch_head: fn(param: String, condition: Expr) -> NamedSpan? {
     if condition == {
         .Binary(op, left, right, _, _) -> {
-            if op != BinOp.Eq -> return None
+            if op != BinOp.Eq { return None }
             if left == {
                 .Ident(name, _, _) -> {
-                    if name != param -> return None
+                    if name != param { return None }
                 }
                 .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return None
             }
@@ -953,7 +953,7 @@ sema_stmt_type_switch_resolve: fn(name: String, environment: SemaScopeEnvironmen
     }
     graph: program.registration_graph
     resolved: sema_type_graph_lookup_symbol(graph, environment.module_identity, name) ?? return None
-    if sema_resolved_kind(graph, resolved) != SymbolKind.Type -> return None
+    if sema_resolved_kind(graph, resolved) != SymbolKind.Type { return None }
     Val(sema_type_resolve_declared(graph, Type.Named{name: name}, environment.module_identity))
 }
 
@@ -969,15 +969,15 @@ sema_stmt_type_switch_target: fn(param: String, condition: Expr, earlier: [Type]
         return None
     })
     resolved: sema_stmt_type_switch_resolve(head.name, environment, program) ?? {
-        written: if is_list -> "[{head.name}]" else -> head.name
+        written: if is_list { "[{head.name}]" } else { head.name }
         diagnostics.push(sema_error("E0119", head.span, "`{written}` isn't a known type", "a type-table arm names one type: a primitive, a declared type, or an imported one", "check the spelling, or import the type"))
         return None
     }
-    target: if is_list -> Type.List{element: resolved} else -> resolved
+    target: if is_list { Type.List{element: resolved} } else { resolved }
     identity: type_carrier_identity(target)
     loop seen in earlier {
         if type_carrier_identity(seen) == identity {
-            written: if is_list -> "[{head.name}]" else -> head.name
+            written: if is_list { "[{head.name}]" } else { head.name }
             diagnostics.push(sema_error("E0365", head.span, "arm `{written}` is unreachable — that type is already handled", "an earlier arm already names the same type", "remove this arm or merge it with the one above"))
             return None
         }
@@ -988,16 +988,16 @@ sema_stmt_type_switch_target: fn(param: String, condition: Expr, earlier: [Type]
 // The element name of a list arm `T == [U8]`, or None for any other head.
 sema_stmt_type_switch_list_element: fn(param: String, condition: Expr) -> NamedSpan? {
     if condition == .Binary(op, left, right, _, _) {
-        if op != BinOp.Eq -> return None
+        if op != BinOp.Eq { return None }
         subject: if left == {
             .Ident(name, _, _) -> name
             .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) -> {
                 return None
             }
         }
-        if subject != param -> return None
+        if subject != param { return None }
         if right == .ListLit(elements, _, _) {
-            if elements.len() != 1 -> return None
+            if elements.len() != 1 { return None }
             if elements[0] == .Ident(name, span, _) {
                 return Val(NamedSpan{name: name.copy(), span: span})
             }
@@ -1036,9 +1036,9 @@ sema_stmt_type_switch_rebind: fn(scopes: ^SemaScopeTable, param: String, target:
 }
 
 sema_stmt_type_switch_rebound: fn(symbol: Symbol, names: [String], actuals: [Type]) -> Type? Never! {
-    if symbol.kind != SymbolKind.Local && symbol.kind != SymbolKind.Parameter -> return None
+    if symbol.kind != SymbolKind.Local && symbol.kind != SymbolKind.Parameter { return None }
     declared: symbol.ty ?? return None
-    if !sema_checked_type_contains_name(declared, names) -> return None
+    if !sema_checked_type_contains_name(declared, names) { return None }
     Val(sema_inference_substitute_type(declared, names, actuals))
 }
 
@@ -1056,7 +1056,7 @@ sema_stmt_switch_chain: fn(conditions: ^^[SemaCheckedCondition?], branches: ^^[S
         condition_row: owned_conditions.pop() ?? return None
         condition: condition_row.move() ?? return None
         branch: owned_branches.pop() ?? return None
-        arm_span: if index == 0 -> span else -> arms[index].span
+        arm_span: if index == 0 { span } else { arms[index].span }
         rest: chain.move()
         chain = Val([TStmt]{TStmt.If{condition: condition.condition.move(), then_body: branch.value.move(), else_body: rest.move(), else_is_elseif: index + 1 < arms.len(), span: arm_span}})
     }

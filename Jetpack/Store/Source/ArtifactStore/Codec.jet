@@ -46,12 +46,12 @@ store_artifact_push_le64: fn(out: ^[U8], value: Int) Never! {
 // The little-endian u64 at `bytes[start..<start + 8]`.
 store_artifact_read_le64: fn(bytes: [U8], start: Int) -> Int Never! {
     ^value: 0
-    loop offset in 0..<8 -> value = (value) | (Int{bytes[start + offset]} << (offset * 8))
+    loop offset in 0..<8 { value = (value) | (Int{bytes[start + offset]} << (offset * 8)) }
     value
 }
 
 store_artifact_slice: fn(bytes: [U8], start: Int, end: Int) -> [U8] Never! {
-    if end <= start -> return [U8]{}
+    if end <= start { return [U8]{} }
     bytes[start..<end]
 }
 
@@ -94,9 +94,9 @@ store_artifact_decode_action: fn(action: ActionHandle, bytes: [U8]) -> [U8] Arti
 // not 1): a miss, never corruption.
 store_artifact_is_unsupported_version: fn(bytes: [U8]) -> Bool Never! {
     prefix: "jet.store.v".bytes()
-    if !pkg_bytes_starts_with(bytes, 0, prefix) || bytes.len() <= prefix.len() -> return false
+    if !pkg_bytes_starts_with(bytes, 0, prefix) || bytes.len() <= prefix.len() { return false }
     version: Int{bytes[prefix.len()]}
-    if version < 48 || version > 57 || version == 49 -> return false
+    if version < 48 || version > 57 || version == 49 { return false }
     bytes.len() > prefix.len() + 1 && Int{bytes[prefix.len() + 1]} == 0
 }
 
@@ -109,7 +109,7 @@ store_artifact_encode_record: fn(object: ObjectHandle, executable: Bool) -> [U8]
     ^out: store_artifact_record_magic()
     out.extend(object.digest().as_bytes())
     store_artifact_push_le64(^out, object.length())
-    out.push(if executable -> U8{1} else -> U8{0})
+    out.push(if executable { U8{1} } else { U8{0} })
     out
 }
 
@@ -117,12 +117,12 @@ store_artifact_encode_record: fn(object: ObjectHandle, executable: Bool) -> [U8]
 store_artifact_decode_record: fn(bytes: [U8]) -> {object: ObjectHandle, executable: Bool}? Never! {
     magic: store_artifact_record_magic()
     expected: magic.len() + 32 + 8 + 1
-    if bytes.len() != expected || !pkg_bytes_starts_with(bytes, 0, magic) -> return None
+    if bytes.len() != expected || !pkg_bytes_starts_with(bytes, 0, magic) { return None }
     digest_start: magic.len()
     digest_end: digest_start + 32
     length: store_artifact_read_le64(bytes, digest_end)
     flag: Int{bytes[digest_end + 8]}
-    if flag != 0 && flag != 1 -> return None
+    if flag != 0 && flag != 1 { return None }
     executable: flag == 1
     object: ObjectHandle.new(ArtifactDigest{bytes: store_artifact_slice(bytes, digest_start, digest_end)}, length)
     Val({executable: executable, object: object})
@@ -160,7 +160,7 @@ store_artifact_read_file: fn(path: String) -[FS]> ArtifactRawRead ArtifactStoreE
     metadata: if files.stat(path) == {
         .Ok(info) -> info
         .Err(error) -> {
-            if store_artifact_io_missing(error) -> return Ok(ArtifactRawRead.Missing)
+            if store_artifact_io_missing(error) { return Ok(ArtifactRawRead.Missing) }
             return Err(ArtifactStoreError.IO(error))
         }
     }
@@ -181,7 +181,7 @@ store_artifact_read_file: fn(path: String) -[FS]> ArtifactRawRead ArtifactStoreE
     ^bytes: [U8]{}
     loop {
         chunk: reader.read_bytes(65536)!
-        if chunk.len() == 0 -> break
+        if chunk.len() == 0 { break }
         bytes.extend(chunk)
     }
     after: reader.stat()!
@@ -216,7 +216,7 @@ store_artifact_replace_file: fn(path: String, bytes: [U8], durable: Bool) -[FS, 
     if path == "" || path == "/" {
         return Err(ArtifactStoreError.Config("store path has no parent: {path}"))
     }
-    if file_name == "" -> return Err(ArtifactStoreError.InvalidKey(path))
+    if file_name == "" { return Err(ArtifactStoreError.InvalidKey(path)) }
     store_artifact_ensure_dir(parent, durable: durable)!
     temporary: files.join(parent, ".{file_name}.tmp-{sys.pid()}-{store_artifact_unique_token()!}")
     if store_artifact_replace_with(temporary, path, parent, bytes, durable) == {
@@ -232,16 +232,16 @@ store_artifact_replace_file: fn(path: String, bytes: [U8], durable: Bool) -[FS, 
 store_artifact_replace_with: fn(temporary: String, path: String, parent: String, bytes: [U8], durable: Bool) -[FS]> ArtifactStoreError! {
     ^writer: files.create(temporary, if_exists: .Refuse)!
     writer.write_bytes(bytes)!
-    if durable -> writer.fsync()!
+    if durable { writer.fsync()! }
     close(writer)
     files.rename(temporary, path)!
-    if durable -> store_artifact_sync_dir(parent)!
+    if durable { store_artifact_sync_dir(parent)! }
 }
 
 store_artifact_set_executable: fn(path: String, executable: Bool) -[FS]> ArtifactStoreError! {
     info: files.stat(path)!
     mode: info.mode
-    updated_mode: if executable -> (mode) | 0o111 else -> mode - ((mode) & 0o111)
+    updated_mode: if executable { (mode) | 0o111 } else { mode - ((mode) & 0o111) }
     files.set_mode(path, updated_mode)!
 }
 
@@ -266,9 +266,9 @@ store_artifact_append: fn(path: String, bytes: [U8], durable: Bool) -[FS]> Artif
     }
     ^writer: files.append(path)!
     writer.write_bytes(bytes)!
-    if durable -> writer.fsync()!
+    if durable { writer.fsync()! }
     close(writer)
-    if durable -> store_artifact_sync_dir(files.dirname(path))!
+    if durable { store_artifact_sync_dir(files.dirname(path))! }
 }
 
 // Create one store directory (its parent must exist), refusing a link or a
@@ -288,10 +288,10 @@ store_artifact_ensure_dir: fn(path: String, durable: Bool) -[FS]> ArtifactStoreE
             return Err(ArtifactStoreError.Config("store path is not a directory: {path}"))
         }
         .Err(error) -> {
-            if !store_artifact_io_missing(error) -> return Err(ArtifactStoreError.IO(error))
+            if !store_artifact_io_missing(error) { return Err(ArtifactStoreError.IO(error)) }
             if files.create_dir_all(path) == {
                 .Ok(_) -> {
-                    if durable -> store_artifact_sync_dir(files.dirname(path))!
+                    if durable { store_artifact_sync_dir(files.dirname(path))! }
                 }
                 .Err(created) -> {
                     // A concurrent opener of the same store created it first.
@@ -322,7 +322,7 @@ store_artifact_sync_dir: fn(path: String) -[FS]> ArtifactStoreError! {
 // The children of `directory`, ordered by path.
 store_artifact_sorted_children: fn(directory: String) -[FS]> [String] ArtifactStoreError! {
     ^paths: [String]{}
-    loop entry in files.list_dir(directory)! -> paths.push(entry.path)
+    loop entry in files.list_dir(directory)! { paths.push(entry.path) }
     paths.sort()
     Ok(paths)
 }
@@ -344,14 +344,14 @@ ArtifactDiskStats: struct {
 store_artifact_filesystem_stats: fn(path: String) -[Exec, Time]> ArtifactDiskStats? Never! {
     spec: process.cmd([String]{"df", "-Pk", path}).env("LC_ALL", "C").stdout(.Capture).stderr(.Capture)
     receipt: process.run_spec(spec) !! return None
-    if !receipt.success -> return None
+    if !receipt.success { return None }
     ^line: ""
     loop row in receipt.output.split("\n") {
-        if row.trim() != "" -> line = row
+        if row.trim() != "" { line = row }
     }
-    if line == "" -> return None
+    if line == "" { return None }
     fields: store_artifact_split_whitespace(line)
-    if fields.len() < 5 -> return None
+    if fields.len() < 5 { return None }
     total: store_artifact_parse_count(fields[1]) ?? return None
     available: store_artifact_parse_count(fields[3]) ?? return None
     if total > STORE_ARTIFACT_U64_MAX /% 1024 || available > STORE_ARTIFACT_U64_MAX /% 1024 {
@@ -363,9 +363,9 @@ store_artifact_filesystem_stats: fn(path: String) -[Exec, Time]> ArtifactDiskSta
 // A non-negative decimal count, or None. A count above the u64 ceiling is
 // refused, not accepted as a wider Jet Int.
 store_artifact_parse_count: fn(text: String) -> Int? Never! {
-    if text == "" || !store_artifact_all_digits(text) -> return None
+    if text == "" || !store_artifact_all_digits(text) { return None }
     count: Int.parse(text) !! return None
-    if count > STORE_ARTIFACT_U64_MAX -> return None
+    if count > STORE_ARTIFACT_U64_MAX { return None }
     Val(count)
 }
 
@@ -386,6 +386,6 @@ store_artifact_split_whitespace: fn(text: String) -> [String] Never! {
             else -> {}
         }
     }
-    if start >= 0 -> fields.push(pkg_bytes_text(raw, start, raw.len()))
+    if start >= 0 { fields.push(pkg_bytes_text(raw, start, raw.len())) }
     fields
 }

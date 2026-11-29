@@ -27,21 +27,21 @@ pkg_lock_read_text: fn(path: String) -[FS]> String LockError! {
     ^line_number: 1
     loop {
         chunk: reader.read_bytes(8192)!
-        if chunk.len() == 0 -> break
+        if chunk.len() == 0 { break }
         ^offset: 0
         loop offset < chunk.len() {
             ^end: offset
-            loop end < chunk.len() && (Int{chunk[end]}) != 10 -> end += 1
+            loop end < chunk.len() && (Int{chunk[end]}) != 10 { end += 1 }
             has_newline: end < chunk.len()
             content_length: end - offset
-            take_length: if has_newline -> content_length + 1 else -> content_length
+            take_length: if has_newline { content_length + 1 } else { content_length }
             if line_length + content_length > PKG_MAX_LOCK_VALUE_BYTES {
                 return Err(LockError.Invalid(pkg_lock_oversized_value_message(line_number)))
             }
             if raw.len() + take_length > PKG_MAX_LOCK_BYTES {
                 return Err(LockError.Invalid(pkg_lock_oversized_file_message()))
             }
-            loop index in offset..<(offset + take_length) -> raw.push(chunk[index])
+            loop index in offset..<(offset + take_length) { raw.push(chunk[index]) }
             if {
                 has_newline -> {
                     line_length = 0
@@ -69,7 +69,7 @@ pkg_lock_load_strict: fn(project_root: String) -[FS]> LockFile? LockError! {
     if pkg_lock_read_text(path) == {
         .Ok(raw) -> Ok(Val(pkg_lock_parse(raw)!))
         .Err(error) -> {
-            if error.is_not_found() -> return Ok(None)
+            if error.is_not_found() { return Ok(None) }
             Err(LockError.Invalid("could not read `{path}`: {error.message()}"))
         }
     }
@@ -83,7 +83,7 @@ pkg_lock_load_strict_with_path: fn(project_root: String) -[FS]> LockFile? LockEr
     if pkg_lock_read_text(path) == {
         .Ok(raw) -> Ok(Val(pkg_lock_parse_with_path(raw, path)!))
         .Err(error) -> {
-            if error.is_not_found() -> return Ok(None)
+            if error.is_not_found() { return Ok(None) }
             Err(LockError.Reported(pkg_lock_e1205_lock_corrupt(path)))
         }
     }
@@ -99,7 +99,7 @@ pkg_lock_load_for_update: fn(project_root: String) -[FS]> LockFile LockError! {
             .Err(error) -> Err(LockError.Invalid("could not parse project lock `{path}`: {error.message()}"))
         }
         .Err(error) -> {
-            if error.is_not_found() -> return Ok(LockFile.empty())
+            if error.is_not_found() { return Ok(LockFile.empty()) }
             Err(LockError.Invalid("could not read project lock `{path}`: {error.message()}"))
         }
     }
@@ -177,7 +177,7 @@ pkg_lock_upsert_package: fn(lock: ^LockFile, entry: LockedPackage, matches: fn(L
 // The first package record satisfying `matches`.
 pkg_lock_find_package_where: fn(lock: LockFile, matches: fn(LockedPackage) -> Bool Never!) -> LockedPackage? Never! {
     loop package in lock.packages {
-        if matches(package) -> return Val(package)
+        if matches(package) { return Val(package) }
     }
     None
 }
@@ -216,10 +216,10 @@ pkg_lock_record_nix_realization: fn(project_root: String, name: String, version:
     }
     ^existing_receipt: String?{None}
     loop package in lock.packages {
-        if package.name != name || package.version != version -> skip
+        if package.name != name || package.version != version { skip }
         if package.source == {
             .Nix(locked_reference, locked_output) -> {
-                if locked_reference != reference || locked_output != output -> skip
+                if locked_reference != reference || locked_output != output { skip }
                 locked_closure: package.nix_closure ?? skip
                 if locked_closure != nix_closure || !pkg_lock_envelope_output_is(package, envelope.output_hash) {
                     skip
@@ -240,7 +240,7 @@ pkg_lock_record_nix_realization: fn(project_root: String, name: String, version:
 pkg_lock_reference_source_name: fn(reference: String) -> String Never! {
     halves: reference.cut_last(REF_PROVIDER_AT) ?? return REF_SOURCE_JETPACK
     source: halves.after.split_once(REF_CHANNEL_MARKER)?.before ?? halves.after
-    if source == "" -> return REF_SOURCE_JETPACK
+    if source == "" { return REF_SOURCE_JETPACK }
     source
 }
 
@@ -284,13 +284,13 @@ pkg_lock_record_rust_bridge: fn(project_root: String, bridge_identity: String, p
     loop package in lock.packages {
         if package.provenance_build() == {
             .Val(build) -> {
-                if build.starts_with(PKG_RUST_BRIDGE_PROVENANCE_PREFIX) -> skip
+                if build.starts_with(PKG_RUST_BRIDGE_PROVENANCE_PREFIX) { skip }
             }
             .None -> {}
         }
         kept.push(package)
     }
-    loop package in packages -> kept.push(package.copy())
+    loop package in packages { kept.push(package.copy()) }
     lock.packages = kept
     pkg_lock_ensure_build_stamp(project_root, ^lock)
     pkg_lock_write_atomically(project_root, pkg_lock_write(lock).bytes())!
@@ -329,7 +329,7 @@ pkg_lock_locked_nix_package_strict: fn(project_root: String, reference_input: St
     loop package in lock.packages {
         if package.source == {
             .Nix(locked_reference, output) -> {
-                if locked_reference != reference -> skip
+                if locked_reference != reference { skip }
                 closure: package.nix_closure ?? return Err(LockError.Invalid("Nix package is missing its portable closure record"))
                 if closure.output != output {
                     return Err(LockError.Invalid("Nix source output disagrees with its closure record"))
@@ -474,7 +474,7 @@ pkg_lock_record_toolchain: fn(project_root: String, toolchain: LockedToolchain) 
             replaced = true
         }
     }
-    if !replaced -> lock.toolchains.push(toolchain.copy())
+    if !replaced { lock.toolchains.push(toolchain.copy()) }
     lock.validate_completeness()!
     pkg_lock_ensure_build_stamp(project_root, ^lock)
     if pkg_lock_write_atomically(project_root, pkg_lock_write(lock).bytes()) == {
@@ -495,7 +495,7 @@ pkg_lock_record_browser: fn(project_root: String, browser: LockedBrowser) -[FS, 
             replaced = true
         }
     }
-    if !replaced -> lock.browsers.push(browser.copy())
+    if !replaced { lock.browsers.push(browser.copy()) }
     pkg_lock_ensure_build_stamp(project_root, ^lock)
     pkg_lock_publish_or_report(project_root, pkg_lock_write(lock))
 }
@@ -522,7 +522,7 @@ pkg_lock_record_source_channel: fn(project_root: String, input: LockedSourceChan
             replaced = true
         }
     }
-    if !replaced -> lock.source_channels.push(source)
+    if !replaced { lock.source_channels.push(source) }
     lock.validate_completeness()!
     pkg_lock_ensure_build_stamp(project_root, ^lock)
     if pkg_lock_write_atomically(project_root, pkg_lock_write(lock).bytes()) == {

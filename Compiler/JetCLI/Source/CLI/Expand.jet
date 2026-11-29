@@ -54,13 +54,13 @@ jet_cli_expand_span: fn(span: Span, source: String?) -> JetCLIStatusValue Never!
 
 jet_cli_expand_source: fn(modules: [JetDriverDocModule], path: String) -> String? Never! {
     loop unit in modules {
-        if unit.path == path || unit.physical_path == path -> return Val(unit.source)
+        if unit.path == path || unit.physical_path == path { return Val(unit.source) }
     }
     None
 }
 
 jet_cli_expand_sort_facts: fn(facts: ^[JetCLIExpandFact]) Never! {
-    facts = loop fresh_item in facts -> fresh_item
+    facts = [loop fresh_item in facts { fresh_item }]
     facts.sort_by(fn(left: JetCLIExpandFact, right: JetCLIExpandFact) { (left.source <=> right.source).then(left.offset <=> right.offset).then(left.name <=> right.name) })
 }
 
@@ -68,9 +68,9 @@ jet_cli_expand_inline_function: fn(function: Func, owner: String?, unit: JetDriv
     if !function.is_inline && !function.is_inline_always {
         return
     }
-    contract: if function.is_inline_always -> "#Inline(Always)" else -> "#Inline"
-    attribute: if function.is_inline_always -> "#[inline(always)]" else -> "#[inline]"
-    name: if owner == .Val(value) -> "{value}.{function.name}" else -> function.name
+    contract: if function.is_inline_always { "#Inline(Always)" } else { "#Inline" }
+    attribute: if function.is_inline_always { "#[inline(always)]" } else { "#[inline]" }
+    name: if owner == .Val(value) { "{value}.{function.name}" } else { function.name }
     span: function.inline_span ?? function.name_span
     line: diagnostic_line_at(unit.source, span.start)
     column: diagnostic_column_at(unit.source, span.start)
@@ -116,7 +116,7 @@ jet_cli_expand_inline_items: fn(items: [Item], owner: String?, unit: JetDriverDo
                 }
             }
             .CodeModule(code) -> {
-                if code.body == .Val(body) -> jet_cli_expand_inline_items(body, owner, unit, ^facts)
+                if code.body == .Val(body) { jet_cli_expand_inline_items(body, owner, unit, ^facts) }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -129,17 +129,17 @@ jet_cli_expand_inline: fn(modules: [JetDriverDocModule], json: Bool) -> [JetCLIE
         ^rows: [JetCLIExpandFact]{}
         jet_cli_expand_inline_items(unit.items, None, unit, ^rows)
         rows.sort_by(fn(left: JetCLIExpandFact, right: JetCLIExpandFact) { left.offset <=> right.offset })
-        loop row in rows -> output.push(row)
+        loop row in rows { output.push(row) }
     }
-    if json -> jet_cli_expand_sort_facts(^output)
+    if json { jet_cli_expand_sort_facts(^output) }
     output
 }
 
 jet_cli_expand_effects: fn(index: SemIndex) -> [JetCLIExpandFact] Never! {
     ^output: [JetCLIExpandFact]{}
     loop row in index.effects {
-        provenance: loop proof in row.provenance -> {
-            spans: loop span in proof.spans -> jet_cli_expand_span(span, None)
+        provenance: [loop proof in row.provenance {
+            spans: [loop span in proof.spans { jet_cli_expand_span(span, None) }]
             jet_cli_status_object(
                 [JetCLIStatusField]{
                     jet_cli_status_field("effect", jet_cli_status_text(proof.effect_name)),
@@ -147,7 +147,7 @@ jet_cli_expand_effects: fn(index: SemIndex) -> [JetCLIExpandFact] Never! {
                     jet_cli_status_field("spans", jet_cli_status_array(spans)),
                 },
             )
-        }
+        }]
         value: jet_cli_status_object(
             [JetCLIStatusField]{
                 jet_cli_status_field("function", jet_cli_status_text(row.function)),
@@ -160,7 +160,7 @@ jet_cli_expand_effects: fn(index: SemIndex) -> [JetCLIExpandFact] Never! {
                 jet_cli_status_field("provenance", jet_cli_status_array(provenance)),
             },
         )
-        maximal: if row.maximal -> " (maximal)" else -> ""
+        maximal: if row.maximal { " (maximal)" } else { "" }
         output.push(JetCLIExpandFact{source: "", offset: 0, name: row.function, text: "{row.function}: resolved=[{row.inferred.join(", ")}]{maximal}", value: value})
     }
     output
@@ -174,7 +174,7 @@ jet_cli_expand_derive: fn(index: SemIndex, modules: [JetDriverDocModule]) -> [Je
     ^output: [JetCLIExpandFact]{}
     ^forwards: [Int:SemaDistinctForwards]{}
     loop definition in index.definitions {
-        if definition.derives.len() == 0 -> skip
+        if definition.derives.len() == 0 { skip }
         row: definition.def
         forwarded: jet_cli_expand_distinct_forward(modules, row.module_path, row.name, definition.derives, ^forwards)
         value: jet_cli_status_object(
@@ -188,7 +188,7 @@ jet_cli_expand_derive: fn(index: SemIndex, modules: [JetDriverDocModule]) -> [Je
             },
         )
         ^text: "{row.name}: {definition.derives.join(", ")} [{row.identity}]"
-        loop line in forwarded.split("\n") -> text = "{text}\n    {line}".trim_end()
+        loop line in forwarded.split("\n") { text = "{text}\n    {line}".trim_end() }
         output.push(JetCLIExpandFact{source: row.module_path, offset: row.def_span.start, name: row.name, text: text, value: value})
     }
     jet_cli_expand_sort_facts(^output)
@@ -200,14 +200,14 @@ jet_cli_expand_derive: fn(index: SemIndex, modules: [JetDriverDocModule]) -> [Je
 // module's generated source, by its row in `modules`, so a module expands once.
 jet_cli_expand_distinct_forward: fn(modules: [JetDriverDocModule], path: String, name: String, derives: [String], forwards: ^[Int:SemaDistinctForwards]) -> String {
     loop (unit_index, unit) in modules {
-        if unit.path != path && unit.physical_path != path -> skip
+        if unit.path != path && unit.physical_path != path { skip }
         loop item in unit.items {
             if item == .Distinct(declaration) {
-                if declaration.name != name -> skip
+                if declaration.name != name { skip }
                 if forwards.get(unit_index) == None {
                     forwards[unit_index] = sema_derive_distinct_forward_source(unit.items)
                 }
-                ^source: if forwards.get(unit_index) == .Val(generated) -> sema_derive_distinct_forward(generated, name) ?? "" else -> ""
+                ^source: if forwards.get(unit_index) == .Val(generated) { sema_derive_distinct_forward(generated, name) ?? "" } else { "" }
                 ^native: [String]{}
                 loop derived in derives {
                     if derived != "Equatable" && derived != "Comparable" {
@@ -246,9 +246,9 @@ jet_cli_expand_templates: fn(modules: [JetDriverDocModule]) -> [JetCLIExpandFact
     loop unit in modules {
         ^has_loop: false
         loop line in unit.source.split("\n") {
-            if line.trim_start().starts_with("#loop") -> has_loop = true
+            if line.trim_start().starts_with("#loop") { has_loop = true }
         }
-        if !has_loop -> skip
+        if !has_loop { skip }
         loop item in unit.items {
             if item == {
                 .Struct(structure) -> {
@@ -268,10 +268,10 @@ jet_cli_expand_templates: fn(modules: [JetDriverDocModule]) -> [JetCLIExpandFact
                     }
                 }
                 .Impl(implementation) -> {
-                    if implementation.is_generated_serde -> skip
-                    methods: loop function in implementation.methods -> function.name
-                    suffix: if implementation.trait_name == .Val(name) -> ": {name}" else -> ""
-                    members: if methods.len() == 0 -> "" else -> " [{methods.join(", ")}]"
+                    if implementation.is_generated_serde { skip }
+                    methods: [loop function in implementation.methods { function.name }]
+                    suffix: if implementation.trait_name == .Val(name) { ": {name}" } else { "" }
+                    members: if methods.len() == 0 { "" } else { " [{methods.join(", ")}]" }
                     output.push(jet_cli_expand_template(unit, implementation.span, "impl", implementation.type_name, methods, "impl {implementation.type_name}{suffix}{members}"))
                 }
                 .Test(test) -> {
@@ -293,10 +293,10 @@ jet_cli_expand_templates: fn(modules: [JetDriverDocModule]) -> [JetCLIExpandFact
 }
 
 jet_cli_expand_lens_section_text: fn(lens: JetCLIExpandLensSpec, facts: [JetCLIExpandFact]) -> String Never! {
-    plural: if facts.len() == 1 -> "" else -> "s"
+    plural: if facts.len() == 1 { "" } else { "s" }
     ^text: "{lens.name} — {lens.summary} ({facts.len()} fact{plural})\n"
-    if facts.len() == 0 -> text = "{text}  (none in this program)\n"
-    loop fact in facts -> text = "{text}  {fact.text}\n"
+    if facts.len() == 0 { text = "{text}  (none in this program)\n" }
+    loop fact in facts { text = "{text}  {fact.text}\n" }
     text
 }
 
@@ -309,7 +309,7 @@ jet_cli_expand_text: fn(index: SemIndex, lens: JetCLIExpandLensSpec, facts: [Jet
 
 jet_cli_expand_all_text: fn(index: SemIndex, sections: [String], check_text: String) -> String Never! {
     ^text: "Effect Roles\n  {jet_cli_effect_projection_line(index.effect_projection)}\n"
-    loop section in sections -> text = "{text}{section}"
+    loop section in sections { text = "{text}{section}" }
     semindex_display_text(index, "{text}{check_text}")
 }
 
@@ -322,7 +322,7 @@ jet_cli_expand_json: fn(index: SemIndex, selection: String, lenses: [JetCLIStatu
 }
 
 jet_cli_expand_lens_value: fn(lens: JetCLIExpandLensSpec, facts: [JetCLIExpandFact]) -> JetCLIStatusValue Never! {
-    values: loop fact in facts -> fact.value
+    values: [loop fact in facts { fact.value }]
     jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("name", jet_cli_status_text(lens.name)), jet_cli_status_field("summary", jet_cli_status_text(lens.summary)), jet_cli_status_field("facts", jet_cli_status_array(values))})
 }
 
@@ -335,32 +335,32 @@ jet_cli_expand_view_source: fn(path: ViewSourcePath) -> String Never! {
 }
 
 jet_cli_expand_view_projections: fn(path: ViewSourcePath) -> [String] Never! {
-    loop projection in path.projections -> if projection == {
+    [loop projection in path.projections { if projection == {
         .Field(name) -> "field:{name}"
         .Index -> "index"
         .Range -> "range"
-    }
+    } }]
 }
 
 // Inputs retain semindex order.
 jet_cli_expand_view_text: fn(entry: ViewProvenanceEntry) -> String Never! {
-    slot: if entry.slot.len() == 0 -> "$" else -> entry.slot.join(".")
-    access: if entry.value.mutable -> "write" else -> "read"
+    slot: if entry.slot.len() == 0 { "$" } else { entry.slot.join(".") }
+    access: if entry.value.mutable { "write" } else { "read" }
     if entry.value.sources.len() == 1 {
         path: entry.value.sources[0]
         return "slot:{slot};{jet_cli_expand_view_source(path)};access:{access};path:{jet_cli_expand_view_projections(path).join("/")}"
     }
-    sources: loop path in entry.value.sources -> "{jet_cli_expand_view_source(path)};path:{jet_cli_expand_view_projections(path).join("/")}"
+    sources: [loop path in entry.value.sources { "{jet_cli_expand_view_source(path)};path:{jet_cli_expand_view_projections(path).join("/")}" }]
     "slot:{slot};one_of({sources.join(",")});access:{access}"
 }
 
 jet_cli_expand_view_value: fn(entry: ViewProvenanceEntry) -> JetCLIStatusValue Never! {
-    sources: loop path in entry.value.sources -> jet_cli_status_object(
+    sources: [loop path in entry.value.sources { jet_cli_status_object(
         [JetCLIStatusField]{
             jet_cli_status_field("source", jet_cli_status_text(jet_cli_expand_view_source(path))),
             jet_cli_status_field("projections", jet_cli_status_texts(jet_cli_expand_view_projections(path))),
         },
-    )
+    ) }]
     jet_cli_status_object(
         [JetCLIStatusField]{
             jet_cli_status_field("output_path", jet_cli_status_texts(entry.slot)),
@@ -372,10 +372,10 @@ jet_cli_expand_view_value: fn(entry: ViewProvenanceEntry) -> JetCLIStatusValue N
 
 jet_cli_expand_parameter_text: fn(parameter: SemParam) -> String Never! {
     access_name: semindex_access_name(parameter.access)
-    access: if access_name == "read" -> "" else -> "{access_name} "
-    label: if parameter.label == "" || parameter.label == parameter.name -> parameter.name else -> "{parameter.label}: {parameter.name}"
-    default: if parameter.default == .Val(value) -> "{{{value.source_text}}}" else -> ""
-    variadic: if parameter.variadic -> "..." else -> ""
+    access: if access_name == "read" { "" } else { "{access_name} " }
+    label: if parameter.label == "" || parameter.label == parameter.name { parameter.name } else { "{parameter.label}: {parameter.name}" }
+    default: if parameter.default == .Val(value) { "{{{value.source_text}}}" } else { "" }
+    variadic: if parameter.variadic { "..." } else { "" }
     "{access}{variadic}{label}{default}: {type_name(parameter.ty)} [{semindex_zone_name(parameter.zone)}]"
 }
 
@@ -383,35 +383,35 @@ jet_cli_expand_callable: fn(index: SemIndex, modules: [JetDriverDocModule]) -> [
     ^output: [JetCLIExpandFact]{}
     loop definition in index.definitions {
         row: definition.def
-        callable: (if row.kind == .Function(value) -> Val(value) else -> SemCallable?{None}) ?? skip
-        if !callable.signature_facts_available -> skip
-        parameters: loop parameter in callable.params -> jet_cli_expand_parameter_text(parameter)
+        callable: (if row.kind == .Function(value) { Val(value) } else { SemCallable?{None} }) ?? skip
+        if !callable.signature_facts_available { skip }
+        parameters: [loop parameter in callable.params { jet_cli_expand_parameter_text(parameter) }]
         ^effects: "unavailable"
         if {
             callable.effect_via == .Val(via) -> effects = "[via {via.name}]"
             callable.effects == .Val(rows) -> {
-                names: loop entry in rows -> entry.name
+                names: [loop entry in rows { entry.name }]
                 effects = "[{names.join(", ")}]"
             }
             else -> {}
         }
         ^errors: "unavailable"
         ^failure: "unavailable"
-        ^failure_source: if callable.failure_unavailable == .Val(unavailable) -> unavailable.reason else -> ""
+        ^failure_source: if callable.failure_unavailable == .Val(unavailable) { unavailable.reason } else { "" }
         if callable.failure_contract == .Val(contract) {
             effective: failure_contract_shown_type(contract)
             failure = failure_contract_shown_name(contract)
             failure_source = failure_contract_source(contract)
             ^names: [String]{}
             if effective == .Result(_, err) {
-                never: if err == .Named(name) -> name == "Never" else -> false
-                if !never -> names.push(type_name(err))
+                never: if err == .Named(name) { name == "Never" } else { false }
+                if !never { names.push(type_name(err)) }
             }
             errors = "[{names.join(", ")}]"
         }
-        generics: if callable.generic_parameters == .Val(names) -> names.join(", ") else -> "unavailable"
-        policies: loop policy in callable.policies -> semindex_policy_display(policy)
-        return_type: if callable.return_type == .Val(ty) -> type_name(ty) else -> "no value"
+        generics: if callable.generic_parameters == .Val(names) { names.join(", ") } else { "unavailable" }
+        policies: [loop policy in callable.policies { semindex_policy_display(policy) }]
+        return_type: if callable.return_type == .Val(ty) { type_name(ty) } else { "no value" }
         ^view_texts: [String]{}
         ^view_values: [JetCLIStatusValue]{}
         if definition.view_provenance == .Val(map) {
@@ -449,10 +449,10 @@ jet_cli_expand_usage: fn(code: String, what: String, why: String, fix: String, j
         output: jet_cli_reports_status_json("cli", false, jet_cli_report_base(""), "", "", [Diagnostic]{diagnostic})
         return JetCLIExpandParse.Done{output: JetDriverVerbOutput{stdout: output, stderr: "", exit_code: JET_DRIVER_EXIT_USER_ERROR}}
     }
-    text_why: if code == "E2941" -> "jet prove accepts only its registered proof lenses" else -> jet_cli_why(code)
-    text_fix: if code == "E2941" -> "use `all`, `refinements`, `effects`, `taint`, `contracts`, `tests`, `budgets`, `replay`, or `solver`" else -> "correct the named argument or input, then run the command again"
+    text_why: if code == "E2941" { "jet prove accepts only its registered proof lenses" } else { jet_cli_why(code) }
+    text_fix: if code == "E2941" { "use `all`, `refinements`, `effects`, `taint`, `contracts`, `tests`, `budgets`, `replay`, or `solver`" } else { "correct the named argument or input, then run the command again" }
     error: jet_cli_report(code, what, text_why, text_fix, color)
-    suffix: if list_lenses -> jet_cli_expand_available_lenses() else -> ""
+    suffix: if list_lenses { jet_cli_expand_available_lenses() } else { "" }
     JetCLIExpandParse.Done{output: JetDriverVerbOutput{stdout: "", stderr: "{error}{suffix}", exit_code: JET_DRIVER_EXIT_USER_ERROR}}
 }
 
@@ -481,7 +481,7 @@ jet_cli_expand_parse: fn(args: [String], json: Bool, color: Bool) -> JetCLIExpan
     if selection == .Val(name) {
         ^known: false
         loop lens in JET_CLI_EXPAND_LENSES {
-            if lens.name == name -> known = true
+            if lens.name == name { known = true }
         }
         if !known {
             return jet_cli_expand_usage("E2941", "unknown expand lens `{name}`", "only registered lenses have checked semantic facts", "use `inline`, `memory`, `web`, `effects`, `layout`, `origin`, `reflect`, `derive`, `templates`, or `callable-signature`", json, color, true)

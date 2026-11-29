@@ -43,16 +43,16 @@ pkg_fetch_registry_plan: fn(resolver: PackageFetchResolver, manifest: Manifest) 
         pending.sort()
         name: pending[0]
         pending = pending[1..<pending.len()]
-        if visited.contains(name) -> skip
+        if visited.contains(name) { skip }
         visited.push(name.copy())
         registry: pkg_fetch_registry_config(resolver, name)
         available: publication_resolve_and_verify_all(registry, name) !! return Err(pkg_fetch_registry_evidence_error(name, err.diagnostic))
         previous: pkg_fetch_previous_package(resolver, name)
-        locked: if !pkg_fetch_update_requested(resolver, name) && previous == .Val(package) -> Val(package.version) else -> None
+        locked: if !pkg_fetch_update_requested(resolver, name) && previous == .Val(package) { Val(package.version) } else { None }
         ^choices: [PublicationSolverCandidate]{}
         ^indexed: [PublicationIndexEntry]{}
         loop entry in available.entries {
-            if entry.yanked && locked != Val(entry.version) -> skip
+            if entry.yanked && locked != Val(entry.version) { skip }
             version: publication_parse_semver(entry.version) ?? return Err(pkg_fetch_registry_error(name, "registry entry has invalid SemVer `{entry.version}`"))
             snapshot: publication_snapshot_verified_artifact(publication_index_repo_path(registry), entry) !! return Err(pkg_fetch_registry_error(name, "published artifact is unavailable or corrupt: {err}"))
             dep_manifest: pkg_fetch_load_manifest(snapshot.path(), name)!
@@ -78,14 +78,14 @@ pkg_fetch_registry_plan: fn(resolver: PackageFetchResolver, manifest: Manifest) 
                     dependencies.push(PublicationVersionConstraint{package: edge.name, req: pkg_fetch_requirement(edge.name, raw)!, from: "{name} {entry.version} ({edge.roles.join(",")})"})
                 }
                 ^preferences: [PublicationVersionReq]{}
-                loop raw in edge.prefer -> preferences.push(pkg_fetch_requirement(edge.name, raw)!)
+                loop raw in edge.prefer { preferences.push(pkg_fetch_requirement(edge.name, raw)!) }
                 preferred[edge.name] = preferences
                 ^rejects: [PublicationSemVer]{}
                 loop raw in edge.reject {
                     rejects.push(publication_parse_semver(raw) ?? return Err(pkg_fetch_registry_error(edge.name, "registry dependency has an invalid reject version")))
                 }
                 rejected[edge.name] = rejects
-                if edge.strict -> strict.push(edge.name)
+                if edge.strict { strict.push(edge.name) }
                 if !pending.contains(edge.name) && !visited.contains(edge.name) {
                     pending.push(edge.name)
                 }
@@ -147,7 +147,7 @@ pkg_fetch_registry_node: fn(verification: StoreVerification, roots: HangarRoots,
                     versions.push(version)
                 }
             }
-            mode: if resolver.options.resolution == .LowestDirect && chain.len() > 2 -> PublicationResolveMode.Latest else -> resolver.options.resolution
+            mode: if resolver.options.resolution == .LowestDirect && chain.len() > 2 { PublicationResolveMode.Latest } else { resolver.options.resolution }
             version: publication_select_compatible(name, [PublicationVersionConstraint]{PublicationVersionConstraint{package: name, req: requirement, from: chain.join(" -> ")}}, versions, mode) !! return Err(PackageFetchError{diagnostic: err.diagnostic})
             loop entry in available.entries {
                 if publication_parse_semver(entry.version) == Val((version)) {
@@ -209,7 +209,7 @@ pkg_fetch_registry_node: fn(verification: StoreVerification, roots: HangarRoots,
         }
     }
     loop edge in edges {
-        specs[edge.name] = DepSpec.Registry(if edge.requirements.len() > 0 -> edge.requirements[0] else -> "*")
+        specs[edge.name] = DepSpec.Registry(if edge.requirements.len() > 0 { edge.requirements[0] } else { "*" })
     }
     ^dependencies: specs.keys().to_list()
     dependencies.sort()
@@ -227,19 +227,19 @@ pkg_fetch_registry_node: fn(verification: StoreVerification, roots: HangarRoots,
         }
     }
     fingerprint: pkg_lock_compute_fingerprint(entry.content_hash, fingerprints, pkg_project_capability_digest(snapshot.path()))
-    installed: pkg_fetch_registry_ingest(verification, roots, resolver, registry, entry, snapshot.path(), references, if reused -> None else -> resolver.advisory, receipt, exception, reused)!
+    installed: pkg_fetch_registry_ingest(verification, roots, resolver, registry, entry, snapshot.path(), references, if reused { None } else { resolver.advisory }, receipt, exception, reused)!
     close(snapshot)
     // A hashing failure is a failed content hash; the entry hash is never empty here.
     if (publication_registry_artifact_hash(installed.out) !! "") != entry.content_hash {
         return Err(pkg_fetch_registry_error(name, "stored registry artifact failed its content hash"))
     }
     replaced: pkg_source_store_view_into_project(installed.out, files.join(files.join(resolver.root, ".jet/build/deps"), name)) !! return Err(PackageFetchError{diagnostic: err.diagnostic})
-    if replaced -> resolver.replaced_views.push(name.copy())
+    if replaced { resolver.replaced_views.push(name.copy()) }
     ^provenance: pkg_fetch_existing_provenance(resolver, name, entry.version, entry.content_hash) ?? DependencyProvenance.empty()
     if entry.public_key != "" && entry.signature != "" {
         provenance.publisher = Val("ed25519:{entry.public_key}")
     }
-    Ok(PackageFetchNode{package: LockedPackage{name: name, version: entry.version, source: .Registry{registry: registry.name, reference: "{entry.name}#{entry.version}", output: installed.out, source_hash: entry.content_hash, repository: registry.url, authority: "jet-registry-index", tier: publication_tier_label(entry.tier), gate_status: publication_gate_summary(entry.gate_status)}, fingerprint: fingerprint, content_hash: Val(entry.content_hash), dependencies: dependencies, provenance: if provenance.transparency != None || provenance.publisher != None || provenance.build != None -> Val(provenance) else -> None}, directory: installed.out})
+    Ok(PackageFetchNode{package: LockedPackage{name: name, version: entry.version, source: .Registry{registry: registry.name, reference: "{entry.name}#{entry.version}", output: installed.out, source_hash: entry.content_hash, repository: registry.url, authority: "jet-registry-index", tier: publication_tier_label(entry.tier), gate_status: publication_gate_summary(entry.gate_status)}, fingerprint: fingerprint, content_hash: Val(entry.content_hash), dependencies: dependencies, provenance: if provenance.transparency != None || provenance.publisher != None || provenance.build != None { Val(provenance) } else { None }}, directory: installed.out})
 }
 
 // `reuse` is an exact lock's pin: its Hangar object, admitted with the receipt

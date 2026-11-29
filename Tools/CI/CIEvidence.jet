@@ -52,19 +52,19 @@ run: fn() {
 repo_root: fn() -[Env, FS]> String Never! {
     tool: "/Tools/CI/CiEvidence.jet"
     script: sys.executable()
-    if script.ends_with(tool) -> return script.removesuffix(tool)
+    if script.ends_with(tool) { return script.removesuffix(tool) }
     files.cwd() !! "."
 }
 
 hash_file: fn(path: String) -[FS]> String Never! {
-    if !files.is_file(path) -> return "unavailable"
+    if !files.is_file(path) { return "unavailable" }
     bytes: files.read_bytes(path) !! return "unavailable"
     crypto.sha256(bytes).hex()
 }
 
 run_text: fn(argv: [String], dir: String) -[Exec, Time.Wait]> String Never! {
     receipt: process.cmd(argv).cwd(dir).run() !! return ""
-    if receipt.code != 0 -> return ""
+    if receipt.code != 0 { return "" }
     receipt.output.trim()
 }
 
@@ -80,7 +80,7 @@ is_hex: fn(text: String) -> Bool Never! {
 
 pad: fn(value: Int, width: Int) -> String Never! {
     ^text: "{value}"
-    loop text.len() < width -> text = "0{text}"
+    loop text.len() < width { text = "0{text}" }
     text
 }
 
@@ -103,11 +103,11 @@ system_name: fn() -[Env]> String Never! {
 
 // One argument as bash's `printf %q` writes it.
 shell_quote: fn(arg: String) -> String Never! {
-    if arg == "" -> return "''"
+    if arg == "" { return "''" }
     safe: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789,._+:@%/-="
     ^control: false
     loop ch in arg.chars() {
-        if "{ch}" == "\n" || "{ch}" == "\t" || "{ch}" == "\r" -> control = true
+        if "{ch}" == "\n" || "{ch}" == "\t" || "{ch}" == "\r" { control = true }
     }
     ^out: ""
     if control {
@@ -126,7 +126,7 @@ shell_quote: fn(arg: String) -> String Never! {
     }
     loop ch in arg.chars() {
         piece: "{ch}"
-        out = if safe.contains(piece) -> "{out}{piece}" else -> "{out}\\{piece}"
+        out = if safe.contains(piece) { "{out}{piece}" } else { "{out}\\{piece}" }
     }
     out
 }
@@ -163,16 +163,16 @@ gate: fn(root: String, dir: String, command: [String]) -[Env, Exec, FS, IO, Time
             problems.push("evidence report contains stale file: {path}")
         }
     }
-    if github && runner_os == "" -> problems.push("GitHub runner OS identity is missing")
+    if github && runner_os == "" { problems.push("GitHub runner OS identity is missing") }
     if github && runner_arch == "" {
         problems.push("GitHub runner architecture identity is missing")
     }
-    if runner_os == "" -> runner_os = if github -> "unknown" else -> system_name()
-    if runner_arch == "" -> runner_arch = if github -> "unknown" else -> sys.arch()
+    if runner_os == "" { runner_os = if github { "unknown" } else { system_name() } }
+    if runner_arch == "" { runner_arch = if github { "unknown" } else { sys.arch() } }
 
     files.write(stdout_file, "") !! problems.push("cannot initialize evidence stdout: {stdout_file}")
     nix: run_text([String]{"nix", "--version"}, root)
-    files.write(toolchain, "=== nix ===\n{if nix == "" -> "(unavailable)" else -> nix}\n") !! problems.push("cannot write toolchain evidence: {toolchain}")
+    files.write(toolchain, "=== nix ===\n{if nix == "" { "(unavailable)" } else { nix }}\n") !! problems.push("cannot write toolchain evidence: {toolchain}")
 
     artifact_name: process.env_nonempty("JET_CI_ARTIFACT_NAME") ?? "not-published"
     signature_candidate: process.env_nonempty("JET_CI_SIGNATURE_CANDIDATE") ?? candidate
@@ -231,17 +231,17 @@ gate: fn(root: String, dir: String, command: [String]) -[Env, Exec, FS, IO, Time
     spec: process.cmd(command).stdin(.Inherit).stdout(.Capture).stderr(.Capture).output_limit(1073741824)
     results: process.run_all([ProcessSpec]{spec}, 1) !! return start_failed(evidence, "{err}")
     receipt: results[0] !! return start_failed(evidence, "{err}")
-    code: if receipt.signal == .Val(number) -> 128 + number else -> receipt.code
+    code: if receipt.signal == .Val(number) { 128 + number } else { receipt.code }
     files.write(stdout_file, receipt.output) !! ()
     files.write(stderr_file, receipt.errors) !! ()
     ^out: term.stdout()
     out.write(receipt.output).drop("gate stdout")
     ^errors: term.stderr()
     errors.write(receipt.errors).drop("gate stderr")
-    status: if code == 0 && candidate != "" && candidate != "unknown" -> "pass" else -> "fail"
+    status: if code == 0 && candidate != "" && candidate != "unknown" { "pass" } else { "fail" }
     if !finalize(evidence, status, "{code}") {
         term.eprint("evidence finalization failed; refusing a green gate")
-        return if code == 0 -> FAILED_IDENTITY else -> code
+        return if code == 0 { FAILED_IDENTITY } else { code }
     }
     code
 }
@@ -264,18 +264,18 @@ finalize: fn(e: Evidence, status: String, command_exit: String) -[Env, FS, IO]> 
     run_id: process.env_nonempty("GITHUB_RUN_ID") ?? "local"
     attempt: process.env_nonempty("GITHUB_RUN_ATTEMPT") ?? "1"
     ref: process.env_nonempty("GITHUB_REF") ?? "local"
-    shown: if e.candidate == "" -> "unknown" else -> e.candidate.copy()
+    shown: if e.candidate == "" { "unknown" } else { e.candidate.copy() }
     bindings: "source_candidate_commit={e.candidate}\ntoolchain_candidate_commit={e.candidate}\nartifact_candidate_commit={e.candidate}\nsignature_candidate_commit={e.signature_candidate}\ntest_candidate_commit={e.candidate}\nsupport_matrix_candidate_commit={e.candidate}\nprovenance_candidate_commit={e.candidate}\nrelease_metadata_candidate_commit={e.release_candidate}\n"
-    manifest: "schema=jet.ci-candidate.v1\ncandidate_commit={e.candidate}\n{bindings}source_revision={if e.checkout == "" -> "unknown" else -> e.checkout}\nsource_manifest_sha256={e.source_hash}\nworkflow_sha256={e.workflow_hash}\ntoolchain_sha256={e.toolchain_hash}\nartifact_name={e.artifact_name}\nsignature=not-required-for-ci-test-gate\nsupport_matrix={matrix}\nprovenance=github-actions:{run_id}/{attempt}\nrelease_ref={ref}\n"
+    manifest: "schema=jet.ci-candidate.v1\ncandidate_commit={e.candidate}\n{bindings}source_revision={if e.checkout == "" { "unknown" } else { e.checkout }}\nsource_manifest_sha256={e.source_hash}\nworkflow_sha256={e.workflow_hash}\ntoolchain_sha256={e.toolchain_hash}\nartifact_name={e.artifact_name}\nsignature=not-required-for-ci-test-gate\nsupport_matrix={matrix}\nprovenance=github-actions:{run_id}/{attempt}\nrelease_ref={ref}\n"
     candidate_path: "{e.dir}/candidate.txt"
-    if !replace(candidate_path, manifest) -> return false
+    if !replace(candidate_path, manifest) { return false }
     ^quoted: ""
-    loop arg in e.command -> quoted = "{quoted}{shell_quote(arg)} "
+    loop arg in e.command { quoted = "{quoted}{shell_quote(arg)} " }
     ^receipt: "schema=jet.ci-evidence.v1\nstatus={status}\ncandidate_commit={shown}\ncandidate_manifest={candidate_path}\n{bindings}"
     receipt = "{receipt}runner_os={e.runner_os}\nrunner_arch={e.runner_arch}\nworkflow={process.env_nonempty("GITHUB_WORKFLOW") ?? "CI"}\njob={process.env_nonempty("GITHUB_JOB") ?? "local"}\nrun_id={run_id}\nrun_attempt={attempt}\nevent={process.env_nonempty("GITHUB_EVENT_NAME") ?? "local"}\nref={ref}\n"
     receipt = "{receipt}test_shard={process.env_nonempty("JET_TEST_SHARD") ?? "not-applicable"}\ntest_shard_count={process.env_nonempty("JET_TEST_SHARD_COUNT") ?? "not-applicable"}\nsupport_matrix={matrix}\nartifact_name={e.artifact_name}\nprovenance=github-actions:{run_id}/{attempt}\nrelease_ref={ref}\n"
     receipt = "{receipt}source_manifest_sha256={e.source_hash}\nworkflow_sha256={e.workflow_hash}\ntoolchain_sha256={e.toolchain_hash}\nstarted_at={e.started_at}\ncommand_exit={command_exit}\ncommand={quoted}\nstdout={e.dir}/command.stdout\nstderr={e.dir}/command.stderr\nsignature=not-required-for-ci-test-gate\npublication=github-actions-artifact\n"
-    if !replace("{e.dir}/receipt.txt", receipt) -> return false
+    if !replace("{e.dir}/receipt.txt", receipt) { return false }
     loop path in evidence_paths(e.dir) {
         if !regular(path) {
             term.eprint("evidence report incomplete: missing regular file {path}")
@@ -288,7 +288,7 @@ finalize: fn(e: Evidence, status: String, command_exit: String) -[Env, FS, IO]> 
 // Replace `path` with `text` through a temporary file; refuse a symlink or a
 // non-file at `path`.
 replace: fn(path: String, text: String) -[Env, FS]> Bool Never! {
-    if files.is_symlink(path) || (files.exists(path) && !files.is_file(path)) -> return false
+    if files.is_symlink(path) || (files.exists(path) && !files.is_file(path)) { return false }
     temporary: "{path}.tmp.{sys.pid()}"
     files.write(temporary, text) !! return false
     files.rename(temporary, path) !! {

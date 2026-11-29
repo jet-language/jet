@@ -40,23 +40,23 @@ int_node: fn(value: I64) -> I64 Never! { value & I64{4611686018427387903} }
 int_tag: fn(node: I64) -> I64 Never! { node | I64{4611686018427387904} }
 
 int_negative: fn(value: I64) -> Bool {
-    if int_inline(value) -> return value < I64{0}
+    if int_inline(value) { return value < I64{0} }
     int_load(wrapping(int_node(value) + I64{16})) != I64{0}
 }
 
 int_len: fn(value: I64) -> I64 {
-    if !int_inline(value) -> return int_load(wrapping(int_node(value) + I64{32}))
-    magnitude: if (value < I64{0}) -> -value else -> value
+    if !int_inline(value) { return int_load(wrapping(int_node(value) + I64{32})) }
+    magnitude: if (value < I64{0}) { -value } else { value }
     if (magnitude >= I64{1000000000000000000}) { return I64{3} }
-    return if (magnitude >= I64{1000000000}) -> I64{2} else -> I64{1}
+    return if (magnitude >= I64{1000000000}) { I64{2} } else { I64{1} }
 }
 
 int_limb: fn(value: I64, index: I64) -> I64 {
-    if index >= int_len(value) -> return I64{0}
+    if index >= int_len(value) { return I64{0} }
     if !int_inline(value) {
         return int_u32(wrapping(int_load(wrapping(int_node(value) + I64{24})) + index * I64{4}))
     }
-    ^magnitude: if (value < I64{0}) -> -value else -> value
+    ^magnitude: if (value < I64{0}) { -value } else { value }
     ^at: I64{0}
     loop at < index {
         magnitude = magnitude /% I64{1000000000}
@@ -122,7 +122,7 @@ int_set: fn(node: I64, index: I64, limb: I64) {
 
 // Limb `index` of a workspace node `length` limbs long; zero past its end.
 int_rest_limb: fn(node: I64, length: I64, index: I64) -> I64 {
-    if index >= length -> return I64{0}
+    if index >= length { return I64{0} }
     int_get(node, index)
 }
 
@@ -135,12 +135,12 @@ int_free_node: fn(node: I64) {
 int_discard: fn(value: I64) {
     // Only private arithmetic results reach here, never a borrowed owner or
     // a carrier loaded from an atomic location (which needs hazard retirement).
-    if !int_inline(value) -> int_free_node(int_node(value))
+    if !int_inline(value) { int_free_node(int_node(value)) }
 }
 
 int_normalize: fn(node: I64) {
     ^length: int_load(wrapping(node + I64{32}))
-    loop length > (I64{1}) && int_get(node, length - I64{1}) == (I64{0}) -> length -= I64{1}
+    loop length > (I64{1}) && int_get(node, length - I64{1}) == (I64{0}) { length -= I64{1} }
     int_store(wrapping(node + I64{32}), length)
     if (length == I64{1} && int_get(node, I64{0}) == I64{0}) {
         int_store(wrapping(node + I64{16}), I64{0})
@@ -167,7 +167,7 @@ int_word: fn(value: I64) -> I64 {
         at -= I64{1}
         magnitude = wrapping(wrapping(magnitude * I64{1000000000}) + int_limb(value, at))
     }
-    return if (int_negative(value)) -> wrapping(I64{0} - magnitude) else -> magnitude
+    return if (int_negative(value)) { wrapping(I64{0} - magnitude) } else { magnitude }
 }
 
 // The I64 an exact-Int carrier lent to a route export holds, saturated: a
@@ -178,18 +178,18 @@ int_word: fn(value: I64) -> I64 {
 // such a word as a number reads it through this or another carrier reader,
 // never as the bare word, which above the inline range is a node address.
 int_saturated: fn(value: I64) -> I64 {
-    if int_inline(value) -> return value
+    if int_inline(value) { return value }
     negative: int_negative(value)
-    bound: if negative -> U64{9223372036854775808} else -> U64{9223372036854775807}
-    if int_fits(value, bound) -> return int_word(value)
-    if negative -> I64{-9223372036854775807 - 1} else -> I64{9223372036854775807}
+    bound: if negative { U64{9223372036854775808} } else { U64{9223372036854775807} }
+    if int_fits(value, bound) { return int_word(value) }
+    if negative { I64{-9223372036854775807 - 1} } else { I64{9223372036854775807} }
 }
 
 int_pack: fn(node: I64) -> I64 {
     int_normalize(node)
     tagged: int_tag(node)
-    bound: if int_negative(tagged) -> U64{4611686018427387904} else -> U64{4611686018427387903}
-    if !int_fits(tagged, bound) -> return tagged
+    bound: if int_negative(tagged) { U64{4611686018427387904} } else { U64{4611686018427387903} }
+    if !int_fits(tagged, bound) { return tagged }
     value: int_word(tagged)
     int_free_node(node)
     value
@@ -204,34 +204,34 @@ int_copy: fn(value: I64, extra: I64) -> I64 {
         at += I64{1}
     }
     int_store(wrapping(node + I64{32}), length)
-    if int_negative(value) -> int_store(wrapping(node + I64{16}), I64{1})
+    if int_negative(value) { int_store(wrapping(node + I64{16}), I64{1}) }
     node
 }
 
 int_compare_abs: fn(left: I64, right: I64) -> I64 {
     ll: int_len(left)
     rl: int_len(right)
-    if ll != rl -> return if (ll < rl) -> I64{-1} else -> I64{1}
+    if ll != rl { return if (ll < rl) { I64{-1} } else { I64{1} } }
     ^at: ll
     loop at > (I64{0}) {
         at -= I64{1}
         a: int_limb(left, at)
         b: int_limb(right, at)
-        if a != b -> return if (a < b) -> I64{-1} else -> I64{1}
+        if a != b { return if (a < b) { I64{-1} } else { I64{1} } }
     }
     I64{0}
 }
 
 #Export(c) jet_int_compare: fn(left: I64, right: I64) -> I64 {
     if int_inline(left) && int_inline(right) {
-        if left == right -> return I64{0}
-        return if left < right -> I64{-1} else -> I64{1}
+        if left == right { return I64{0} }
+        return if left < right { I64{-1} } else { I64{1} }
     }
     ln: int_negative(left)
     rn: int_negative(right)
-    if ln != rn -> return if ln -> I64{-1} else -> I64{1}
+    if ln != rn { return if ln { I64{-1} } else { I64{1} } }
     order: int_compare_abs(left, right)
-    if ln -> return -order
+    if ln { return -order }
     order
 }
 
@@ -246,7 +246,7 @@ int_add_fill: fn(node: I64, left: I64, right: I64, length: I64, negative: Bool) 
     }
     int_set(node, length, carry)
     int_store(wrapping(node + I64{32}), length + I64{1})
-    if negative -> int_store(wrapping(node + I64{16}), I64{1})
+    if negative { int_store(wrapping(node + I64{16}), I64{1}) }
 }
 
 int_sub_fill: fn(node: I64, larger: I64, smaller: I64, length: I64, negative: Bool) {
@@ -263,7 +263,7 @@ int_sub_fill: fn(node: I64, larger: I64, smaller: I64, length: I64, negative: Bo
         at += I64{1}
     }
     int_store(wrapping(node + I64{32}), length)
-    if negative -> int_store(wrapping(node + I64{16}), I64{1})
+    if negative { int_store(wrapping(node + I64{16}), I64{1}) }
 }
 
 int_add_signed: fn(left: I64, right: I64, subtract: Bool) -> I64 {
@@ -272,18 +272,18 @@ int_add_signed: fn(left: I64, right: I64, subtract: Bool) -> I64 {
     ll: int_len(left)
     rl: int_len(right)
     if ln == rn {
-        length: if ll > rl -> ll else -> rl
+        length: if ll > rl { ll } else { rl }
         node: int_new(length + I64{1})
         int_add_fill(node, left, right, length, ln)
         return int_pack(node)
     }
     order: int_compare_abs(left, right)
     if (order == I64{0}) { return I64{0} }
-    larger: if (order > I64{0}) -> left else -> right
-    smaller: if (order > I64{0}) -> right else -> left
+    larger: if (order > I64{0}) { left } else { right }
+    smaller: if (order > I64{0}) { right } else { left }
     length: int_len(larger)
     node: int_new(length)
-    int_sub_fill(node, larger, smaller, length, if (order > I64{0}) -> ln else -> rn)
+    int_sub_fill(node, larger, smaller, length, if (order > I64{0}) { ln } else { rn })
     int_pack(node)
 }
 
@@ -300,7 +300,7 @@ int_try_add: fn(left: I64, right: I64, output: I64, requested: I64, probed: I64)
     }
     ln: int_negative(left)
     rn: int_negative(right)
-    order: if ln != rn -> int_compare_abs(left, right) else -> I64{0}
+    order: if ln != rn { int_compare_abs(left, right) } else { I64{0} }
     if (ln != rn && order == I64{0}) {
         int_store(output, I64{0})
         return true
@@ -315,19 +315,19 @@ int_try_add: fn(left: I64, right: I64, output: I64, requested: I64, probed: I64)
     if ln == rn {
         ll: int_len(left)
         rl: int_len(right)
-        length: if ll > rl -> ll else -> rl
+        length: if ll > rl { ll } else { rl }
         node: int_try_new(length + I64{1}, requested)
         if (node == I64{0}) { return false }
         int_add_fill(node, left, right, length, ln)
         int_store(output, int_pack(node))
         return true
     }
-    larger: if (order > I64{0}) -> left else -> right
-    smaller: if (order > I64{0}) -> right else -> left
+    larger: if (order > I64{0}) { left } else { right }
+    smaller: if (order > I64{0}) { right } else { left }
     length: int_len(larger)
     node: int_try_new(length, requested)
     if (node == I64{0}) { return false }
-    int_sub_fill(node, larger, smaller, length, if (order > I64{0}) -> ln else -> rn)
+    int_sub_fill(node, larger, smaller, length, if (order > I64{0}) { ln } else { rn })
     int_store(output, int_pack(node))
     true
 }
@@ -335,7 +335,7 @@ int_try_add: fn(left: I64, right: I64, output: I64, requested: I64, probed: I64)
 #Export(c) jet_int_add: fn(left: I64, right: I64) -> I64 {
     if int_inline(left) && int_inline(right) {
         sum: left + right
-        if int_inline(sum) -> return sum
+        if int_inline(sum) { return sum }
     }
     int_add_signed(left, right, false)
 }
@@ -343,7 +343,7 @@ int_try_add: fn(left: I64, right: I64, output: I64, requested: I64, probed: I64)
 #Export(c) jet_int_sub: fn(left: I64, right: I64) -> I64 {
     if int_inline(left) && int_inline(right) {
         difference: left - right
-        if int_inline(difference) -> return difference
+        if int_inline(difference) { return difference }
     }
     int_add_signed(left, right, true)
 }
@@ -351,10 +351,10 @@ int_try_add: fn(left: I64, right: I64, output: I64, requested: I64, probed: I64)
 #Export(c) jet_int_mul: fn(left: I64, right: I64) -> I64 {
     if (left == I64{0} || right == I64{0}) { return I64{0} }
     if int_inline(left) && int_inline(right) {
-        a: if (left < I64{0}) -> -left else -> left
-        b: if (right < I64{0}) -> -right else -> right
-        bound: if ((left < I64{0}) != (right < I64{0})) -> I64{4611686018427387904} else -> I64{4611686018427387903}
-        if a <= bound /% b -> return left * right
+        a: if (left < I64{0}) { -left } else { left }
+        b: if (right < I64{0}) { -right } else { right }
+        bound: if ((left < I64{0}) != (right < I64{0})) { I64{4611686018427387904} } else { I64{4611686018427387903} }
+        if a <= bound /% b { return left * right }
     }
     ll: int_len(left)
     rl: int_len(right)
@@ -392,7 +392,7 @@ int_try_add: fn(left: I64, right: I64, output: I64, requested: I64, probed: I64)
         }
     }
     int_store(wrapping(node + I64{32}), ll + rl)
-    if int_negative(left) != int_negative(right) -> int_store(wrapping(node + I64{16}), I64{1})
+    if int_negative(left) != int_negative(right) { int_store(wrapping(node + I64{16}), I64{1}) }
     int_pack(node)
 }
 
@@ -417,10 +417,10 @@ int_mul_pass: fn(out: I64, limbs: I64, length: I64, factor: I64, offset: I64) {
 }
 
 #Export(c) jet_int_owned_from_i64: fn(value: I64) -> I64 {
-    if int_inline(value) -> return value
+    if int_inline(value) { return value }
     node: int_new(I64{3})
     // Negative division keeps I64.MIN representable throughout.
-    ^remaining: if (value > I64{0}) -> -value else -> value
+    ^remaining: if (value > I64{0}) { -value } else { value }
     ^at: I64{0}
     loop remaining != (I64{0}) {
         int_set(node, at, -(remaining %% I64{1000000000}))
@@ -439,7 +439,7 @@ int_mul_pass: fn(out: I64, limbs: I64, length: I64, factor: I64, offset: I64) {
 INT_OPTION_NONE: I64{4611686018427387904}
 
 #Export(c) jet_rt_int_clone: fn(value: I64) -> I64 {
-    if int_inline(value) || value == INT_OPTION_NONE -> return value
+    if int_inline(value) || value == INT_OPTION_NONE { return value }
     node: int_node(value)
     loop {
         refs: int_load(node)
@@ -449,7 +449,7 @@ INT_OPTION_NONE: I64{4611686018427387904}
         // The caller holds an existing owner, so this atomic retain cannot
         // race final-owner retirement.
         old: sync_cas(node, refs, refs + I64{1})
-        if old == refs -> return value
+        if old == refs { return value }
     }
 }
 
@@ -469,7 +469,7 @@ INT_OPTION_NONE: I64{4611686018427387904}
         // The caller consumes one owner; the atomic decrement publishes refs0
         // before shared-domain retirement.
         old: sync_cas(node, refs, next_refs)
-        if old != refs -> skip
+        if old != refs { skip }
         if (next_refs == I64{0}) {
             #Unsafe("the final owner has reached zero; the remaining shared hazard domain decides immediate free or retirement") {
                 jet_rt_int_retire_zero(node)
@@ -509,8 +509,8 @@ int_stop: fn(file: I64, file_len: I64, line: I64, reason: I64) {
 }
 
 #Export(c) jet_int_owned_to_i64: fn(value: I64) -> I64 {
-    if int_inline(value) -> return value
-    bound: if int_negative(value) -> U64{9223372036854775808} else -> U64{9223372036854775807}
+    if int_inline(value) { return value }
+    bound: if int_negative(value) { U64{9223372036854775808} } else { U64{9223372036854775807} }
     if !int_fits(value, bound) {
         int_stop(I64{0}, I64{0}, I64{0}, I64{4})
         if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
@@ -523,8 +523,8 @@ int_stop: fn(file: I64, file_len: I64, line: I64, reason: I64) {
 // outside the native i64 range stops at the user's file and line. The
 // result is the index's word.
 #Export(c) jet_int_native_i64_at: fn(value: I64, file: I64, file_len: I64, line: I64) -> I64 {
-    if int_inline(value) -> return value
-    bound: if int_negative(value) -> U64{9223372036854775808} else -> U64{9223372036854775807}
+    if int_inline(value) { return value }
+    bound: if int_negative(value) { U64{9223372036854775808} } else { U64{9223372036854775807} }
     if !int_fits(value, bound) {
         reason: rt_static_text("exact Int does not fit the native i64 ABI")
         trap_simple(I64{1}, file, file_len, line, rt_text_data(reason), rt_text_len(reason))
@@ -540,11 +540,11 @@ int_fixed_fits: fn(value: I64, kind: I64) -> Bool {
     if (kind >= I64{4} && negative) { return false }
     ^bound: U64{18446744073709551615}
     if {
-        (kind == I64{0}) -> bound = if negative -> U64{128} else -> U64{127}
-        (kind == I64{1}) -> bound = if negative -> U64{32768} else -> U64{32767}
-        (kind == I64{2}) -> bound = if negative -> U64{2147483648} else -> U64{2147483647}
+        (kind == I64{0}) -> bound = if negative { U64{128} } else { U64{127} }
+        (kind == I64{1}) -> bound = if negative { U64{32768} } else { U64{32767} }
+        (kind == I64{2}) -> bound = if negative { U64{2147483648} } else { U64{2147483647} }
         (kind == I64{3}) -> {
-            bound = if negative -> U64{9223372036854775808} else -> U64{9223372036854775807}
+            bound = if negative { U64{9223372036854775808} } else { U64{9223372036854775807} }
         }
         (kind == I64{4}) -> bound = U64{255}
         (kind == I64{5}) -> bound = U64{65535}
@@ -613,24 +613,24 @@ int_division: fn(left: I64, right: I64, file: I64, file_len: I64, line: I64, kin
     // values take the limb-by-limb long division below. Magnitudes up to
     // I64.MAX keep every intermediate in range (|r| < |right|, q = left/right).
     if int_word_sized(left) && int_word_sized(right) {
-        lw: if int_inline(left) -> left else -> int_word(left)
-        rw: if int_inline(right) -> right else -> int_word(right)
+        lw: if int_inline(left) { left } else { int_word(left) }
+        rw: if int_inline(right) { right } else { int_word(right) }
         initial_r: lw %% rw
         initial_q: (lw - initial_r) /% rw
         ln: lw < I64{0}
         rn: rw < I64{0}
         adjust: initial_r != I64{0} && (((kind == I64{2} || kind == I64{3}) && ln != rn) || ((kind == I64{4} || kind == I64{5}) && ln))
         if ((kind & I64{1}) == I64{0}) {
-            delta: if (!adjust) -> I64{0} else if (kind == I64{4} && rn) -> I64{1} else -> I64{-1}
+            delta: if (!adjust) { I64{0} } else if (kind == I64{4} && rn) { I64{1} } else { I64{-1} }
             return jet_int_owned_from_i64(initial_q + delta)
         }
-        if !adjust -> return jet_int_owned_from_i64(initial_r)
-        return jet_int_owned_from_i64(if (kind == I64{5} && rn) -> initial_r - rw else -> initial_r + rw)
+        if !adjust { return jet_int_owned_from_i64(initial_r) }
+        return jet_int_owned_from_i64(if (kind == I64{5} && rn) { initial_r - rw } else { initial_r + rw })
     }
     ll: int_len(left)
     rl: int_len(right)
     want_quotient: (kind & I64{1}) == I64{0}
-    quotient: if want_quotient -> int_new(ll) else -> I64{0}
+    quotient: if want_quotient { int_new(ll) } else { I64{0} }
     rest: int_new(rl + I64{1})
     product: int_new(rl + I64{1})
     // Each quotient limb is bounded from the leading limbs, so the search
@@ -682,7 +682,7 @@ int_division: fn(left: I64, right: I64, file: I64, file_len: I64, line: I64, kin
                 hi = mid - I64{1}
             }
         }
-        if want_quotient -> int_set(quotient, at, lo)
+        if want_quotient { int_set(quotient, at, lo) }
         if (lo != I64{0}) {
             int_mul_small_into(product, right, lo)
             int_sub_assign(rest, int_tag(product))
@@ -692,22 +692,22 @@ int_division: fn(left: I64, right: I64, file: I64, file_len: I64, line: I64, kin
     ln: int_negative(left)
     rn: int_negative(right)
     nonzero: !(int_load(wrapping(rest + I64{32})) == I64{1} && int_get(rest, I64{0}) == I64{0})
-    if ln && nonzero -> int_store(wrapping(rest + I64{16}), I64{1})
+    if ln && nonzero { int_store(wrapping(rest + I64{16}), I64{1}) }
     adjust: nonzero && (((kind == I64{2} || kind == I64{3}) && ln != rn) || ((kind == I64{4} || kind == I64{5}) && ln))
     if want_quotient {
         int_store(wrapping(quotient + I64{32}), ll)
-        if ln != rn -> int_store(wrapping(quotient + I64{16}), I64{1})
+        if ln != rn { int_store(wrapping(quotient + I64{16}), I64{1}) }
         int_free_node(rest)
         initial: int_pack(quotient)
-        if !adjust -> return initial
-        delta: if (kind == I64{4} && rn) -> I64{1} else -> I64{-1}
+        if !adjust { return initial }
+        delta: if (kind == I64{4} && rn) { I64{1} } else { I64{-1} }
         result: jet_int_add(initial, delta)
         int_discard(initial)
         return result
     }
     initial: int_pack(rest)
-    if !adjust -> return initial
-    result: if (kind == I64{5} && rn) -> jet_int_sub(initial, right) else -> jet_int_add(initial, right)
+    if !adjust { return initial }
+    result: if (kind == I64{5} && rn) { jet_int_sub(initial, right) } else { jet_int_add(initial, right) }
     int_discard(initial)
     result
 }
@@ -786,7 +786,7 @@ int_shift_count: fn(count: I64, file: I64, len: I64, line: I64) -> I64 {
     node: int_copy(value, bits /% I64{29} + I64{1})
     ^remaining: bits
     loop remaining > (I64{0}) {
-        step: if (remaining > I64{29}) -> I64{29} else -> remaining
+        step: if (remaining > I64{29}) { I64{29} } else { remaining }
         int_scale(node, I64{1} << step, I64{0})
         remaining -= step
     }
@@ -797,7 +797,7 @@ int_shift_count: fn(count: I64, file: I64, len: I64, line: I64) -> I64 {
     bits: int_shift_count(count, file, len, line)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     if int_inline(value) {
-        step: if (bits > I64{63}) -> I64{63} else -> bits
+        step: if (bits > I64{63}) { I64{63} } else { bits }
         return value >> step
     }
     node: int_copy(value, I64{1})
@@ -807,7 +807,7 @@ int_shift_count: fn(count: I64, file: I64, len: I64, line: I64) -> I64 {
         if (int_load(wrapping(node + I64{32})) == I64{1} && int_get(node, I64{0}) == I64{0}) {
             break
         }
-        step: if (remaining > I64{29}) -> I64{29} else -> remaining
+        step: if (remaining > I64{29}) { I64{29} } else { remaining }
         if (int_div_small(node, I64{1} << step) != I64{0}) { lost = true }
         remaining -= step
     }
@@ -826,26 +826,26 @@ int_shift_count: fn(count: I64, file: I64, len: I64, line: I64) -> I64 {
     if (exponent == I64{0}) { return I64{1} }
     if (value == I64{0} || value == I64{1}) { return value }
     if (value == I64{-1}) {
-        return if ((int_limb(exponent, I64{0}) & I64{1}) == I64{0}) -> I64{1} else -> I64{-1}
+        return if ((int_limb(exponent, I64{0}) & I64{1}) == I64{0}) { I64{1} } else { I64{-1} }
     }
     // Exponents are arbitrary precision too; dividing their private copy by
     // two avoids imposing an I64/u32 restriction.
     small: int_inline(exponent)
-    power: if small -> I64{0} else -> int_copy(exponent, I64{0})
-    ^remaining: if small -> exponent else -> I64{0}
-    ^base: if int_inline(value) -> value else -> int_pack(int_copy(value, I64{0}))
+    power: if small { I64{0} } else { int_copy(exponent, I64{0}) }
+    ^remaining: if small { exponent } else { I64{0} }
+    ^base: if int_inline(value) { value } else { int_pack(int_copy(value, I64{0})) }
     ^result: I64{1}
     loop {
-        active: if small -> (remaining != I64{0}) else -> !(int_load(wrapping(power + I64{32})) == I64{1} && int_get(power, I64{0}) == I64{0})
-        if !active -> break
-        bit: if small -> remaining & I64{1} else -> int_div_small(power, I64{2})
-        if small -> remaining >>= I64{1}
+        active: if small { (remaining != I64{0}) } else { !(int_load(wrapping(power + I64{32})) == I64{1} && int_get(power, I64{0}) == I64{0}) }
+        if !active { break }
+        bit: if small { remaining & I64{1} } else { int_div_small(power, I64{2}) }
+        if small { remaining >>= I64{1} }
         if (bit != I64{0}) {
             next_result: jet_int_mul(result, base)
             int_discard(result)
             result = next_result
         }
-        more: if small -> (remaining != I64{0}) else -> (int_load(wrapping(power + I64{32})) != I64{1} || int_get(power, I64{0}) != I64{0})
+        more: if small { (remaining != I64{0}) } else { (int_load(wrapping(power + I64{32})) != I64{1} || int_get(power, I64{0}) != I64{0}) }
         if more {
             next_base: jet_int_mul(base, base)
             int_discard(base)
@@ -853,7 +853,7 @@ int_shift_count: fn(count: I64, file: I64, len: I64, line: I64) -> I64 {
         }
     }
     int_discard(base)
-    if !small -> int_free_node(power)
+    if !small { int_free_node(power) }
     result
 }
 
@@ -887,7 +887,7 @@ int_bitwise: fn(left: I64, right: I64, kind: I64) -> I64 {
     }
     ll: int_len(left)
     rl: int_len(right)
-    length: if ll > rl -> ll else -> rl
+    length: if ll > rl { ll } else { rl }
     width: length * I64{30} /% I64{32} + I64{2}
     a: int_binary(left, width)
     b: int_binary(right, width)
@@ -895,7 +895,7 @@ int_bitwise: fn(left: I64, right: I64, kind: I64) -> I64 {
     loop at < width {
         av: int_u32(wrapping(a + at * I64{4}))
         bv: int_u32(wrapping(b + at * I64{4}))
-        word: if (kind == I64{0}) -> av & bv else if (kind == I64{1}) -> av | bv else -> av ~ bv
+        word: if (kind == I64{0}) { av & bv } else if (kind == I64{1}) { av | bv } else { av ~ bv }
         int_put_u32(wrapping(a + at * I64{4}), word)
         at += I64{1}
     }
@@ -918,7 +918,7 @@ int_bitwise: fn(left: I64, right: I64, kind: I64) -> I64 {
         int_scale(node, I64{4294967296}, int_u32(wrapping(a + at * I64{4})))
     }
     jet_rt_free(a, width * I64{4}, I64{4})
-    if negative -> int_store(wrapping(node + I64{16}), I64{1})
+    if negative { int_store(wrapping(node + I64{16}), I64{1}) }
     int_pack(node)
 }
 
@@ -946,7 +946,7 @@ int_bitwise: fn(left: I64, right: I64, kind: I64) -> I64 {
             small = small * I64{10} + digit
             at += I64{1}
         }
-        return if negative -> -small else -> small
+        return if negative { -small } else { small }
     }
     // Limbs are base 1e9, so each takes the next nine digits from the right
     // as they are: one pass over the digits, with no repeated rescaling.
@@ -955,7 +955,7 @@ int_bitwise: fn(left: I64, right: I64, kind: I64) -> I64 {
     ^end: len
     ^index: I64{0}
     loop index < count {
-        start: if (end - I64{9} > at) -> end - I64{9} else -> at
+        start: if (end - I64{9} > at) { end - I64{9} } else { at }
         ^limb: I64{0}
         ^cursor: start
         loop cursor < end {
@@ -969,16 +969,16 @@ int_bitwise: fn(left: I64, right: I64, kind: I64) -> I64 {
         index += I64{1}
     }
     int_store(wrapping(node + I64{32}), count)
-    if negative -> int_store(wrapping(node + I64{16}), I64{1})
+    if negative { int_store(wrapping(node + I64{16}), I64{1}) }
     int_pack(node)
 }
 
 #Export(c) jet_int_owned_to_f64: fn(value: I64) -> Float {
-    if int_inline(value) -> return int_inline_to_f64(value)
+    if int_inline(value) { return int_inline_to_f64(value) }
     length: int_len(value)
     if (length > I64{35} || (length == I64{35} && int_limb(value, I64{34}) >= I64{1000})) {
         infinity: Float{1.0} / Float{0.0}
-        return if int_negative(value) -> -infinity else -> infinity
+        return if int_negative(value) { -infinity } else { infinity }
     }
     // Mirrors CtBigInt/JetBigInt's guard/sticky round-half-even projection;
     // only the final <=53-bit integer crosses the machine numeric conversion.
@@ -1007,7 +1007,7 @@ int_bitwise: fn(left: I64, right: I64, kind: I64) -> I64 {
     }
     ^result: Float{top}
     if (exponent > I64{1023}) {
-        return if (int_negative(value)) -> -(Float{1.0} / Float{0.0}) else -> Float{1.0} / Float{0.0}
+        return if (int_negative(value)) { -(Float{1.0} / Float{0.0}) } else { Float{1.0} / Float{0.0} }
     }
     if (bits > I64{53}) {
         ^shift: exponent - I64{52}
@@ -1018,13 +1018,13 @@ int_bitwise: fn(left: I64, right: I64, kind: I64) -> I64 {
             if (shift != I64{0}) { scale *= scale }
         }
     }
-    return if (int_negative(value)) -> -result else -> result
+    return if (int_negative(value)) { -result } else { result }
 }
 
 // The nearest Float to an inline Int, ties to even; `Float{n}` itself only
 // takes a word the Float holds exactly.
 int_inline_to_f64: fn(value: I64) -> Float {
-    magnitude: if (value < I64{0}) -> -value else -> value
+    magnitude: if (value < I64{0}) { -value } else { value }
     width: int_word_bits(magnitude)
     if (width <= I64{53}) { return Float{value} }
     dropped: width - I64{53}
@@ -1033,7 +1033,7 @@ int_inline_to_f64: fn(value: I64) -> Float {
     half: I64{1} << (dropped - I64{1})
     if (lost > half || (lost == half && mantissa & I64{1} != I64{0})) { mantissa += I64{1} }
     result: int_scale_f64(Float{mantissa}, dropped)
-    if (value < I64{0}) -> -result else -> result
+    if (value < I64{0}) { -result } else { result }
 }
 
 // JetBigInt.ratio_to_f64: `left / right` rounded once to the nearest
@@ -1054,19 +1054,19 @@ int_ratio_to_f64: fn(left: I64, right: I64) -> Float {
     ^sticky: false
     ^settled: false
     loop !settled {
-        scaled: if (shift >= I64{0}) -> jet_int_shl(numerator, shift, I64{0}, I64{0}, I64{0}) else -> jet_rt_int_clone(numerator)
-        divisor: if (shift >= I64{0}) -> jet_rt_int_clone(denominator) else -> jet_int_shl(denominator, -shift, I64{0}, I64{0}, I64{0})
+        scaled: if (shift >= I64{0}) { jet_int_shl(numerator, shift, I64{0}, I64{0}, I64{0}) } else { jet_rt_int_clone(numerator) }
+        divisor: if (shift >= I64{0}) { jet_rt_int_clone(denominator) } else { jet_int_shl(denominator, -shift, I64{0}, I64{0}, I64{0}) }
         whole: jet_int_div(scaled, divisor, I64{0}, I64{0}, I64{0})
         rest: jet_int_rem(scaled, divisor, I64{0}, I64{0}, I64{0})
         jet_rt_int_drop(scaled)
         jet_rt_int_drop(divisor)
-        width: if int_inline(whole) -> int_word_bits(whole) else -> int_bits_estimate(whole)
+        width: if int_inline(whole) { int_word_bits(whole) } else { int_bits_estimate(whole) }
         if (width >= I64{55} && width <= I64{62}) {
             word = whole
             sticky = rest != I64{0}
             settled = true
         } else { shift += I64{58} - width }
-        if !settled -> jet_rt_int_drop(whole)
+        if !settled { jet_rt_int_drop(whole) }
         jet_rt_int_drop(rest)
     }
     jet_rt_int_drop(numerator)
@@ -1075,9 +1075,9 @@ int_ratio_to_f64: fn(left: I64, right: I64) -> Float {
     // floor(log2(|left / right|)).
     exponent: width - I64{1} - shift
     infinity: Float{1.0} / Float{0.0}
-    if (exponent > I64{1023}) { return if negative -> -infinity else -> infinity }
-    precision: if (exponent < I64{-1022}) -> exponent + I64{1075} else -> I64{53}
-    if (precision < I64{0}) { return if negative -> -Float{0.0} else -> Float{0.0} }
+    if (exponent > I64{1023}) { return if negative { -infinity } else { infinity } }
+    precision: if (exponent < I64{-1022}) { exponent + I64{1075} } else { I64{53} }
+    if (precision < I64{0}) { return if negative { -Float{0.0} } else { Float{0.0} } }
     dropped: width - precision
     ^mantissa: word >> dropped
     lost: word & (I64{1} << dropped) - I64{1}
@@ -1086,11 +1086,11 @@ int_ratio_to_f64: fn(left: I64, right: I64) -> Float {
         mantissa += I64{1}
     }
     result: int_scale_f64(Float{mantissa}, dropped - shift)
-    if negative -> -result else -> result
+    if negative { -result } else { result }
 }
 
 int_magnitude: fn(value: I64) -> I64 {
-    if int_negative(value) -> return jet_int_sub(I64{0}, value)
+    if int_negative(value) { return jet_int_sub(I64{0}, value) }
     jet_rt_int_clone(value)
 }
 
@@ -1122,8 +1122,8 @@ int_bits_estimate: fn(value: I64) -> I64 {
 // product lies between value and the result.
 int_scale_f64: fn(value: Float, power: I64) -> Float {
     ^result: value
-    ^scale: if (power < I64{0}) -> Float{0.5} else -> Float{2.0}
-    ^remaining: if (power < I64{0}) -> -power else -> power
+    ^scale: if (power < I64{0}) { Float{0.5} } else { Float{2.0} }
+    ^remaining: if (power < I64{0}) { -power } else { power }
     loop remaining > (I64{0}) {
         if ((remaining & I64{1}) != I64{0}) { result *= scale }
         remaining >>= I64{1}
@@ -1143,8 +1143,8 @@ int_scale_f64: fn(value: Float, power: I64) -> Float {
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     ^inside: false
     ^raw: value
-    if int_inline(value) -> inside = raw >= low && raw <= high else {
-        bound: if int_negative(value) -> U64{9223372036854775808} else -> U64{9223372036854775807}
+    if int_inline(value) { inside = raw >= low && raw <= high } else {
+        bound: if int_negative(value) { U64{9223372036854775808} } else { U64{9223372036854775807} }
         if int_fits(value, bound) {
             raw = int_word(value)
             inside = raw >= low && raw <= high

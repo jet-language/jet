@@ -32,7 +32,7 @@ priv Document: Grammar{
 priv JSON_SEEN_SCAN: 16
 
 priv byte_place: fn(bytes: [U8], at: Int) -> {line: Int, column: Int} Never! {
-    stop: if at < 0 -> 0 else if at > bytes.len() -> bytes.len() else -> at
+    stop: if at < 0 { 0 } else if at > bytes.len() { bytes.len() } else { at }
     ^line: 1
     ^column: 1
     loop i in 0..<stop {
@@ -97,12 +97,12 @@ priv hex_nibble: fn(b: U8) -> Int Never! {
 }
 
 priv parse_hex4_bytes: fn(raw: [U8], at: Int) -> Int? Never! {
-    if at + 4 > raw.len() -> return None
+    if at + 4 > raw.len() { return None }
     d0: hex_nibble(raw[at])
     d1: hex_nibble(raw[at + 1])
     d2: hex_nibble(raw[at + 2])
     d3: hex_nibble(raw[at + 3])
-    if d0 < 0 || d1 < 0 || d2 < 0 || d3 < 0 -> return None
+    if d0 < 0 || d1 < 0 || d2 < 0 || d3 < 0 { return None }
     Val(((d0 << 12) | (d1 << 8) | (d2 << 4) | d3))
 }
 
@@ -128,10 +128,10 @@ priv push_utf8_scalar: fn(out: ^[U8], cp: Int) Never! {
 }
 
 priv unescape_json_span: fn(raw: [U8], start: Int, end: Int, path: [String]) -> String EncodingError! {
-    if stream.plain_quoted(raw, start) == .Val(plain) -> return Ok(plain)
-    if end - start < 2 -> return Err(syntax_at(raw, start, path, "unterminated string"))
+    if stream.plain_quoted(raw, start) == .Val(plain) { return Ok(plain) }
+    if end - start < 2 { return Err(syntax_at(raw, start, path, "unterminated string")) }
     inner_end: end - 1
-    if inner_end == start + 1 -> return Ok("")
+    if inner_end == start + 1 { return Ok("") }
     ^has_escape: false
     loop i in start + 1..<inner_end {
         if raw[i] == (U8{92}) {
@@ -153,7 +153,7 @@ priv unescape_json_span: fn(raw: [U8], start: Int, end: Int, path: [String]) -> 
             skip
         }
         i += 1
-        if i >= inner_end -> return Err(syntax_at(raw, i, path, "unterminated string escape"))
+        if i >= inner_end { return Err(syntax_at(raw, i, path, "unterminated string escape")) }
         esc: Int{raw[i]}
         i += 1
         if {
@@ -235,7 +235,7 @@ priv JSONDynSink: struct {
             self.frames[top].has_pending_key = false
             self.frames[top].saw_colon = false
             self.frames[top].pending_dup_pos = -1
-            if dup_pos >= 0 -> self.frames[top].entries[dup_pos].value = val else {
+            if dup_pos >= 0 { self.frames[top].entries[dup_pos].value = val } else {
                 if self.frames[top].positions.len() > 0 {
                     _: self.frames[top].positions.add(name.copy(), self.frames[top].entries.len())
                 }
@@ -267,7 +267,7 @@ priv JSONDynSink: struct {
         self.depth += 1
         if self.depth > self.max_depth {
             self.error = Val(limit_at(self.bytes, start, self.path, "nesting exceeds max_depth ({self.max_depth})"))
-            if pushed -> ^_: self.path.pop()
+            if pushed { ^_: self.path.pop() }
             return
         }
         self.frames.push(
@@ -293,7 +293,7 @@ priv JSONDynSink: struct {
                 return
             }
             r: DocumentRule.from_int(rule) !! return
-            if r == .Member -> self.expect_member_key = true
+            if r == .Member { self.expect_member_key = true }
         }
 
         close: fn(^self, _rule: Int) Never! {}
@@ -322,14 +322,14 @@ priv JSONDynSink: struct {
                 .RightBrace -> {
                     frame: self.frames.pop() ?? return
                     self.depth -= 1
-                    if frame.pushed_path -> ^_: self.path.pop()
+                    if frame.pushed_path { ^_: self.path.pop() }
                     self.finish_value(stream.object_from_entries(frame.entries))
                 }
                 .LeftBracket -> { self.open_container(false, start) }
                 .RightBracket -> {
                     frame: self.frames.pop() ?? return
                     self.depth -= 1
-                    if frame.pushed_path -> ^_: self.path.pop()
+                    if frame.pushed_path { ^_: self.path.pop() }
                     self.finish_value(Dyn.Array(frame.items))
                 }
                 .Colon -> {
@@ -372,7 +372,7 @@ priv JSONDynSink: struct {
                             self.error = Val(err)
                             return
                         }
-                        if !self.item_within(key, start) -> return
+                        if !self.item_within(key, start) { return }
                         top: self.frames.len() - 1
                         if top < 0 {
                             return
@@ -393,14 +393,14 @@ priv JSONDynSink: struct {
                     }
                     text: unescape_json_span(self.bytes, start, end, self.path) !! {
                         self.error = Val(err)
-                        if pushed_elem -> ^_: self.path.pop()
+                        if pushed_elem { ^_: self.path.pop() }
                         return
                     }
                     if !self.item_within(text, start) {
-                        if pushed_elem -> ^_: self.path.pop()
+                        if pushed_elem { ^_: self.path.pop() }
                         return
                     }
-                    if pushed_elem -> ^_: self.path.pop()
+                    if pushed_elem { ^_: self.path.pop() }
                     self.finish_value(Dyn.Text(text))
                 }
                 .Num -> {
@@ -422,13 +422,13 @@ priv diagnose_broken_string: fn(bytes: [U8], start: Int, path: [String]) -> Enco
     ^i: start + 1
     loop i < bytes.len() {
         b: Int{bytes[i]}
-        if b == 34 -> return syntax_at(bytes, i + 1, path, "invalid UTF-8 in string")
+        if b == 34 { return syntax_at(bytes, i + 1, path, "invalid UTF-8 in string") }
         if b < 32 {
             return syntax_at(bytes, i + 1, path, "unescaped control character in string; use a JSON escape")
         }
         if b == 92 {
             i += 1
-            if i >= bytes.len() -> return syntax_at(bytes, i, path, "unterminated string escape")
+            if i >= bytes.len() { return syntax_at(bytes, i, path, "unterminated string escape") }
             e: Int{bytes[i]}
             i += 1
             if e == 34 || e == 92 || e == 47 || e == 98 || e == 102 || e == 110 || e == 114 || e == 116 {
@@ -436,7 +436,7 @@ priv diagnose_broken_string: fn(bytes: [U8], start: Int, path: [String]) -> Enco
             }
             if e == 117 {
                 loop _ in 0..<4 {
-                    if i >= bytes.len() -> return syntax_at(bytes, i, path, "truncated \\u escape")
+                    if i >= bytes.len() { return syntax_at(bytes, i, path, "truncated \\u escape") }
                     if hex_nibble(bytes[i]) < 0 {
                         return syntax_at(bytes, i + 1, path, "\\u escape needs four hexadecimal digits")
                     }
@@ -455,14 +455,14 @@ priv diagnose_literal: fn(bytes: [U8], start: Int, path: [String], spelling: Str
     want: spelling.bytes()
     loop k in 0..<want.len() {
         at: start + k
-        if at >= bytes.len() -> return syntax_at(bytes, at, path, "input ended inside `{spelling}`")
-        if bytes[at] != want[k] -> return syntax_at(bytes, at + 1, path, "expected `{spelling}`")
+        if at >= bytes.len() { return syntax_at(bytes, at, path, "input ended inside `{spelling}`") }
+        if bytes[at] != want[k] { return syntax_at(bytes, at + 1, path, "expected `{spelling}`") }
     }
     syntax_at(bytes, start + want.len(), path, "expected `{spelling}`")
 }
 
 priv diagnose_value_error: fn(bytes: [U8], offset: Int, path: [String], typed_rail: Bool) -> EncodingError Never! {
-    if offset >= bytes.len() -> return truncated_at(bytes, offset, path)
+    if offset >= bytes.len() { return truncated_at(bytes, offset, path) }
     b: Int{bytes[offset]}
     if {
         b == 34 -> diagnose_broken_string(bytes, offset, path)
@@ -474,10 +474,10 @@ priv diagnose_value_error: fn(bytes: [U8], offset: Int, path: [String], typed_ra
                 return syntax_at(bytes, offset + 1, path, "input ended inside a number")
             }
             n1: Int{bytes[offset + 1]}
-            if n1 < 48 || n1 > 57 -> return syntax_at(bytes, offset + 1, path, "expected a digit")
-            syntax_at(bytes, offset, path, if typed_rail -> "expected a JSON value" else -> "expected a JSON value (object, array, string, number, true, false, or null)")
+            if n1 < 48 || n1 > 57 { return syntax_at(bytes, offset + 1, path, "expected a digit") }
+            syntax_at(bytes, offset, path, if typed_rail { "expected a JSON value" } else { "expected a JSON value (object, array, string, number, true, false, or null)" })
         }
-        else -> syntax_at(bytes, offset, path, if typed_rail -> "expected a JSON value" else -> "expected a JSON value (object, array, string, number, true, false, or null)")
+        else -> syntax_at(bytes, offset, path, if typed_rail { "expected a JSON value" } else { "expected a JSON value (object, array, string, number, true, false, or null)" })
     }
 }
 
@@ -496,9 +496,9 @@ priv classify_grammar_error: fn(bytes: [U8], gerr: GrammarError, sink: JSONDynSi
         }
     }
     if sink.has_root {
-        return syntax_at(bytes, offset, sink.path, if typed_rail -> "extra text after JSON value" else -> "unexpected trailing data after the JSON value")
+        return syntax_at(bytes, offset, sink.path, if typed_rail { "extra text after JSON value" } else { "unexpected trailing data after the JSON value" })
     }
-    if sink.frames.len() == 0 -> return diagnose_value_error(bytes, offset, sink.path, typed_rail)
+    if sink.frames.len() == 0 { return diagnose_value_error(bytes, offset, sink.path, typed_rail) }
     top: sink.frames.len() - 1
     if sink.frames[top].is_object {
         if sink.frames[top].has_pending_key {
@@ -536,7 +536,7 @@ priv classify_grammar_error: fn(bytes: [U8], gerr: GrammarError, sink: JSONDynSi
     if sink.frames[top].items.len() == 0 {
         return diagnose_value_error(bytes, offset, sink.path, typed_rail)
     }
-    if offset >= bytes.len() -> return syntax_at(bytes, offset, sink.path, "unterminated array")
+    if offset >= bytes.len() { return syntax_at(bytes, offset, sink.path, "unterminated array") }
     syntax_at(bytes, offset, sink.path, "expected ',' or ']' after an array element")
 }
 
@@ -564,12 +564,12 @@ json_parse_into: fn(text: String, allow_duplicates: Bool, max_depth: Int, max_it
     }
     if Document.parse_into(text, ^sink) == {
         .Ok(_) -> {
-            if sink.error == .Val(err) -> return Err(err)
-            if !sink.has_root -> return Err(truncated_at(bytes, bytes.len(), sink.path))
+            if sink.error == .Val(err) { return Err(err) }
+            if !sink.has_root { return Err(truncated_at(bytes, bytes.len(), sink.path)) }
             Ok(sink.root)
         }
         .Err(gerr) -> {
-            if sink.error == .Val(err) -> return Err(err)
+            if sink.error == .Val(err) { return Err(err) }
             Err(classify_grammar_error(bytes, gerr, sink, typed_rail))
         }
     }

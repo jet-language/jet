@@ -64,7 +64,7 @@ ELF64_JET_PART_NOTE: 1246056449
 // reaches past the end of the file. A PT_PHDR row moves with the table.
 x64_executable_add_parts: fn(image: [U8], names: [String], payloads: [[U8]]) -> [U8] Err! {
     plan: x64_image_segments(image)
-    if plan.failure != "" -> return Err(plan.failure)
+    if plan.failure != "" { return Err(plan.failure) }
     if names.len() != payloads.len() || names.len() == 0 {
         return Err("image parts need one payload per name, and at least one")
     }
@@ -78,7 +78,7 @@ x64_executable_add_parts: fn(image: [U8], names: [String], payloads: [[U8]]) -> 
             return Err("the image already holds a part named `{name}`")
         }
         loop earlier in labels {
-            if earlier == label -> return Err("two image parts are named `{name}`")
+            if earlier == label { return Err("two image parts are named `{name}`") }
         }
         labels.push(label)
     }
@@ -91,12 +91,12 @@ x64_executable_add_parts: fn(image: [U8], names: [String], payloads: [[U8]]) -> 
     first: plan.segments[0]
     distance: first.vaddr - first.offset
     ^at: os_page_round(image.len())
-    if distance + at < plan.high -> at = plan.high - distance
+    if distance + at < plan.high { at = plan.high - distance }
     ^table: [U8]{}
     table.extend(image[phoff..<phoff + phnum * 56])
     table_size: count * 56
     loop k in 0..<phnum {
-        if loader_u32(table, k * 56) != 6 -> skip
+        if loader_u32(table, k * 56) != 6 { skip }
         link_put64(^table, k * 56 + 8, at)
         link_put64(^table, k * 56 + 16, distance + at)
         link_put64(^table, k * 56 + 24, distance + at)
@@ -131,7 +131,7 @@ x64_executable_add_parts: fn(image: [U8], names: [String], payloads: [[U8]]) -> 
         elf64_u32(^out, 4)
         elf64_u32(^out, descriptor + payloads[k].len())
         elf64_u32(^out, ELF64_JET_PART_NOTE)
-        loop byte in ([U8]{U8{74}, U8{101}, U8{116}, U8{0}}) -> out.push(byte)
+        loop byte in ([U8]{U8{74}, U8{101}, U8{116}, U8{0}}) { out.push(byte) }
         out.extend(label[0..<label.len()])
         link_pad_to(^out, note_at[k] + 16 + descriptor, 0)
         out.extend(payloads[k][0..<payloads[k].len()])
@@ -145,18 +145,18 @@ x64_executable_add_parts: fn(image: [U8], names: [String], payloads: [[U8]]) -> 
 // (x64_executable_add_parts), read through its program headers' file
 // offsets; None when it has no such part.
 x64_executable_part: fn(image: [U8], name: String) -> [U8]? Never! {
-    if image.len() < 64 -> return None
+    if image.len() < 64 { return None }
     phoff: loader_u64(image, 32)
     phnum: loader_u16(image, 56)
-    if phoff + phnum * 56 > image.len() -> return None
+    if phoff + phnum * 56 > image.len() { return None }
     label: name.bytes()
     descriptor: (label.len() + 8) /% 8 * 8
     loop k in 0..<phnum {
         row: phoff + k * 56
-        if loader_u32(image, row) != 4 -> skip
+        if loader_u32(image, row) != 4 { skip }
         at: loader_u64(image, row + 8)
         size: loader_u64(image, row + 32)
-        if at + size > image.len() -> skip
+        if at + size > image.len() { skip }
         if x64_part_note(image, at, size, label) == .Val(length) {
             ^bytes: [U8]{}
             bytes.extend(image[at + 16 + descriptor..<at + 16 + descriptor + length])
@@ -171,15 +171,15 @@ x64_executable_part: fn(image: [U8], name: String) -> [U8]? Never! {
 // (x64_executable_add_parts); None when it is another note.
 x64_part_note: fn(bytes: [U8], from: Int, size: Int, label: [U8]) -> Int? Never! {
     descriptor: (label.len() + 8) /% 8 * 8
-    if from < 0 || from + 16 + descriptor > bytes.len() || size < 16 + descriptor -> return None
+    if from < 0 || from + 16 + descriptor > bytes.len() || size < 16 + descriptor { return None }
     if loader_u32(bytes, from) != 4 || loader_u32(bytes, from + 8) != ELF64_JET_PART_NOTE || loader_u32(bytes, from + 12) != 0x0074654a {
         return None
     }
     length: loader_u32(bytes, from + 4)
-    if length < descriptor || 16 + length > size -> return None
-    if bytes[from + 16 + label.len()] != 0 -> return None
+    if length < descriptor || 16 + length > size { return None }
+    if bytes[from + 16 + label.len()] != 0 { return None }
     loop index in 0..<label.len() {
-        if bytes[from + 16 + index] != label[index] -> return None
+        if bytes[from + 16 + index] != label[index] { return None }
     }
     Val(length - descriptor)
 }
@@ -203,7 +203,7 @@ x64_part_note: fn(bytes: [U8], from: Int, size: Int, label: [U8]) -> Int? Never!
     elf64_u16(^image, 0)
     elf64_u16(^image, 0)
     link_phdr(^image, 0, 1, 5, 0x400000, 0x80, 0x3000, OS_PAGE_SIZE)
-    loop image.len() < 0x80 -> image.push(U8{0xc3})
+    loop image.len() < 0x80 { image.push(U8{0xc3}) }
     payload: [U8]{U8{1}, U8{2}, U8{3}, U8{4}, U8{5}}
     identity: [U8]{U8{106}, U8{101}, U8{116}}
     out: x64_executable_add_parts(image, [String]{"core", "jet.identity"}, [[U8]]{payload, identity}) !! panic("the parts add: {err}")

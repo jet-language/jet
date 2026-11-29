@@ -33,7 +33,7 @@ sema_expr_check_site_root: fn(name: String, span: Span, expected: Type?, check: 
         return None
     }
     if name == "#phase" {
-        lexical: if check.scopes.comptime_execution_depth > 0 -> "Preparation" else -> "Runtime"
+        lexical: if check.scopes.comptime_execution_depth > 0 { "Preparation" } else { "Runtime" }
         written: Expr.EnumLit{type_name: "Phase", variant: lexical, variant_span: None, args: [EnumLitArg]{}, leading_dot: false, span: span, id: AST_NODE_GENERATED}
         if check.scopes.comptime_execution_depth > 0 {
             return sema_check_expression(written, expected, ^check)
@@ -130,12 +130,12 @@ sema_expr_check_identifier: fn(name: String, span: Span, expected: Type?, check:
     // as that literal written here (Expressions/NumberNames.jet).
     if unresolved_index == .Val(number_index) && check.scopes.bindings[number_index].number_literal != None {
         number_read: sema_expr_number_name_read(name, span, number_index, expected, false, ^check)
-        if number_read.handled -> return number_read.value
+        if number_read.handled { return number_read.value }
     }
     // So does a module constant bound to a number literal.
     if expected != None && unresolved_index == .Val(constant_index) && check.scopes.bindings[constant_index].symbol.kind == SymbolKind.Constant {
         constant_read: sema_expr_number_constant_read(name, span, constant_index, expected, ^check)
-        if constant_read.handled -> return constant_read.value
+        if constant_read.handled { return constant_read.value }
     }
     // E0420: a `Type{ uninit }` binding read before
     // every path wrote it reports once, then the read resolves as usual.
@@ -151,7 +151,7 @@ sema_expr_check_identifier: fn(name: String, span: Span, expected: Type?, check:
     // type parameter's, the type each instance fills it with.
     if unresolved_index == None && (!(foundation_named_type(name) == .Named(_)) || sema_type_name_is_generic(check.environment.generic_params, name)) {
         type_value: sema_type_value_name(name, span, expected, ^check)
-        if type_value != None -> return type_value
+        if type_value != None { return type_value }
     }
     // A module named as a value is its Module record (ModuleMeta.jet).
     if unresolved_index == .Val(alias_index) {
@@ -160,14 +160,14 @@ sema_expr_check_identifier: fn(name: String, span: Span, expected: Type?, check:
             graph: check.program.registration_graph
             if sema_registration_lookup_qualified(graph, check.environment.module_identity, name, SEMA_MODULE_META) == .Val(record) {
                 read: sema_expression_module_constant_read(graph, record, name, span, expected, ^check)
-                if read.handled -> return read.value
+                if read.handled { return read.value }
             }
         }
     }
     value: sema_expr_check_ident_resolved(name, span, unresolved_index, expected, check.environment.*, check.program.*, ^check.scopes, ^check.context, ^check.diagnostics) ?? {
         // A read the check refuses (the value doesn't fit here) still names
         // its binding: the error belongs to that read of that name.
-        if unresolved_index == .Val(refused) -> sema_expr_note_name_reference(span, refused, ^check)
+        if unresolved_index == .Val(refused) { sema_expr_note_name_reference(span, refused, ^check) }
         if !sema_has_error_since(check.diagnostics, diagnostics_before) {
             if {
                 unresolved_index == .Val(alias_idx) && (check.scopes.bindings[alias_idx].symbol.kind == SymbolKind.Module || check.scopes.bindings[alias_idx].symbol.kind == SymbolKind.Import) -> {
@@ -176,7 +176,7 @@ sema_expr_check_identifier: fn(name: String, span: Span, expected: Type?, check:
                 sema_expression_type_symbol(^check.scopes, check.environment.*, check.program.*, name) != None -> {
                     // Where a `Type` is expected, a type name is that type's value.
                     type_value: sema_type_value_name(name, span, expected, ^check)
-                    if type_value != None -> return type_value
+                    if type_value != None { return type_value }
                     check.diagnostics.push(sema_type_used_as_value(name, span))
                 }
                 else -> {
@@ -192,12 +192,12 @@ sema_expr_check_identifier: fn(name: String, span: Span, expected: Type?, check:
         if kind == SymbolKind.Local || kind == SymbolKind.Parameter {
             b_frame: check.scopes.bindings[unresolved].frame
             visible_here: check.scopes.frames[b_frame].parent < 0 || check.scopes.position_free || check.scopes.bindings[unresolved].symbol.span.start <= span.start
-            noted: if visible_here -> sema_ownership_note_reference_at(^check.state, name, span, check.scopes, unresolved, AccessConvention.Read) else -> sema_ownership_note_reference(^check.state, name, span, check.scopes, AccessConvention.Read)
-            if !noted -> return None
+            noted: if visible_here { sema_ownership_note_reference_at(^check.state, name, span, check.scopes, unresolved, AccessConvention.Read) } else { sema_ownership_note_reference(^check.state, name, span, check.scopes, AccessConvention.Read) }
+            if !noted { return None }
         }
     }
-    use_checked: if check.context.suppress_partial_move_root_read -> sema_ownership_check_root_base_use(^check, expr) else -> sema_ownership_check_use(^check.state, expr, check.scopes, ^check.diagnostics)
-    if !use_checked -> return None
+    use_checked: if check.context.suppress_partial_move_root_read { sema_ownership_check_root_base_use(^check, expr) } else { sema_ownership_check_use(^check.state, expr, check.scopes, ^check.diagnostics) }
+    if !use_checked { return None }
     sema_string_view_check_read(name, span, ^check)
     binding_index: unresolved_index ?? return Val(value)
     sema_expr_note_name_reference(span, binding_index, ^check)
@@ -267,15 +267,15 @@ sema_expr_check_ident_resolved: fn(name: String, span: Span, resolved_index: Int
         // A name bound to `^map[key]` (SemaScopeBinding.map_slot), where a
         // `ViewMut` of the value's type is expected, is a window over that one
         // map value, read and written as `w[0]`.
-        window: if scopes.bindings[index].map_slot -> sema_expr_one_value_window(place.ty, expected) else -> None
-        value: if window == .Val(window_ty) -> TExpr{ty: window_ty, kind: TExprKind.Borrow{place: place, access: AccessConvention.Write}, span: span} else -> place
+        window: if scopes.bindings[index].map_slot { sema_expr_one_value_window(place.ty, expected) } else { None }
+        value: if window == .Val(window_ty) { TExpr{ty: window_ty, kind: TExprKind.Borrow{place: place, access: AccessConvention.Write}, span: span} } else { place }
         result = sema_expr_expected_owned(value, expected, environment, program, ^diagnostics)
     }
     if kind == SymbolKind.Constant || kind == SymbolKind.Function {
         if kind == SymbolKind.Function && sema_expr_marked_function_value(name, scopes.bindings[index].symbol.id, span, expected, environment, program, ^diagnostics) {
             return None
         }
-        value_ty: if kind == SymbolKind.Function -> sema_function_value_type(program, ty, scopes.bindings[index].symbol.module_identity, expected) else -> ty
+        value_ty: if kind == SymbolKind.Function { sema_function_value_type(program, ty, scopes.bindings[index].symbol.module_identity, expected) } else { ty }
         value: sema_node(^context, value_ty, NodeKind.ConstRef{symbol: scopes.bindings[index].symbol.id}, span)
         result = sema_expr_expected_owned(value, expected, environment, program, ^diagnostics)
     }
@@ -286,7 +286,7 @@ sema_expr_check_ident_resolved: fn(name: String, span: Span, resolved_index: Int
 sema_expr_one_value_window: fn(value: Type, expected: Type?) -> Type? Never! {
     required: expected ?? return None
     if sema_expr_unwrap_tag(required) == .Apply(name, args) {
-        if name == "ViewMut" && args.len() == 1 && args[0] == value -> return Val(required.copy())
+        if name == "ViewMut" && args.len() == 1 && args[0] == value { return Val(required.copy()) }
     }
     None
 }
@@ -304,7 +304,7 @@ sema_expr_marked_function_value: fn(name: String, id: SymbolID, span: Span, expe
                 break false
             }
         } ?? true
-        if same -> return false
+        if same { return false }
     }
     if param.script_variable {
         diagnostics.push(sema_script_value_diagnostic(name, param.name, span))

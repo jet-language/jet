@@ -35,18 +35,18 @@ PreparedNixIdentity: struct {
 // not invalidate the same cached realization. A missing project or lock is "".
 provider_project_lock_digest: fn(project: String?) -[FS]> String ProviderError! {
     root: project ?? return Ok("")
-    if !files.is_dir(root) -> return Ok("")
+    if !files.is_dir(root) { return Ok("") }
     path: pkg_lock_path(root)
     raw: if files.read_bytes(path) == {
         .Ok(bytes) -> bytes
         .Err(error) -> {
-            if store_io_is_not_found(error) -> return Ok("")
+            if store_io_is_not_found(error) { return Ok("") }
             return Err(ProviderError.BadOutput("could not read project lock `{path}`: {error}"))
         }
     }
     text: String.from_bytes(raw) !! return Err(ProviderError.BadOutput("project lock `{path}` is not valid UTF-8"))
     ^lock: pkg_lock_parse(text) !! return Err(ProviderError.BadOutput("could not parse project lock `{path}`: {err.message()}"))
-    loop index in 0..<lock.packages.len() -> lock.packages[index].receipt = None
+    loop index in 0..<lock.packages.len() { lock.packages[index].receipt = None }
     Ok(pkg_sha256_hex(pkg_lock_write(lock).bytes()))
 }
 
@@ -108,7 +108,7 @@ provider_admitted_output_digest: fn(verification: StoreVerification, ctx: Provid
         .Err(_) -> return None
     }
     sealed: store_check_seal(verification, expected, hangar) !! return None
-    if path == expected && digest != "" && sealed == Val((digest)) -> return Val(digest)
+    if path == expected && digest != "" && sealed == Val((digest)) { return Val(digest) }
     None
 }
 
@@ -197,7 +197,7 @@ provider_prepared_nix_facts: fn(identity: PreparedNixIdentity) -> [String:String
     }
     facts["nix.cache.key"] = provider_nix_cache_key(identity.cache_identity)
     build: provider_nix_build_facts_record()
-    loop key in provider_sorted_keys(build) -> facts[key] = build[key]
+    loop key in provider_sorted_keys(build) { facts[key] = build[key] }
     loop name in provider_sorted_keys(identity.named_output_digests) {
         facts["nix.output.{name}.digest"] = identity.named_output_digests[name]
     }
@@ -238,7 +238,7 @@ provider_nix_build_environment_facts: fn() -> [String:String] Never! {
 provider_nix_build_facts_digest: fn() -> String Never! {
     ^canonical: ""
     build: provider_nix_build_facts()
-    loop key in provider_sorted_keys(build) -> canonical = "{canonical}{key}={build[key]}\n"
+    loop key in provider_sorted_keys(build) { canonical = "{canonical}{key}={build[key]}\n" }
     environment: provider_nix_build_environment_facts()
     loop key in provider_sorted_keys(environment) {
         canonical = "{canonical}nix.build.env.{key}={environment[key]}\n"
@@ -249,9 +249,9 @@ provider_nix_build_facts_digest: fn() -> String Never! {
 provider_nix_build_facts_record: fn() -> [String:String] Never! {
     ^facts: [String:String]{"nix.build.facts.digest": provider_nix_build_facts_digest()}
     build: provider_nix_build_facts()
-    loop key in provider_sorted_keys(build) -> facts[key] = build[key]
+    loop key in provider_sorted_keys(build) { facts[key] = build[key] }
     environment: provider_nix_build_environment_facts()
-    loop key in provider_sorted_keys(environment) -> facts["nix.build.env.{key}"] = environment[key]
+    loop key in provider_sorted_keys(environment) { facts["nix.build.env.{key}"] = environment[key] }
     facts
 }
 
@@ -271,7 +271,7 @@ provider_validate_nix_build_facts: fn(producer: ProducerRecord) ProviderError! {
 // Only the fixed, audited environment projection a Nix producer recorded.
 // PATH stays under Jetpack's package composition law.
 provider_nix_runtime_environment: fn(producer: ProducerRecord) -> [String:String] Never! {
-    if producer.provider != "nix" -> return [String:String]{}
+    if producer.provider != "nix" { return [String:String]{} }
     if provider_validate_nix_build_facts(producer) == {
         .Ok(_) -> provider_nix_build_environment_facts()
         .Err(_) -> [String:String]{}
@@ -294,7 +294,7 @@ provider_validate_nix_lock_before_store: fn(ctx: ProviderCtx, realized: Realized
     expected: realized.producer.facts.get("nix.lock.digest") ?? return Err(ProviderError.BadOutput("Nix realization is missing its prepared lock digest"))
     if ctx.project_dir == {
         .Val(project) -> {
-            if files.is_dir(project) -> provider_validate_project_lock_layout(project)!
+            if files.is_dir(project) { provider_validate_project_lock_layout(project)! }
         }
         .None -> {}
     }
@@ -347,15 +347,15 @@ provider_nix_closure_record: fn(entry: StoreEntry, producer: ProducerRecord, pro
 // missing or non-directory project root intentionally does nothing.
 provider_record_nix_lock_after_store: fn(verification: StoreVerification, ctx: ProviderCtx, roots: HangarRoots, entry: StoreEntry) -[IO, FS, Env, Exec, Time, Time.Wait]> StoreEntry ProviderError! {
     project: ctx.project_dir ?? return Ok(entry)
-    if !files.is_dir(project) -> return Ok(entry)
-    if entry.reference == "" || entry.envelope.output_hash == "" -> return Ok(entry)
+    if !files.is_dir(project) { return Ok(entry) }
+    if entry.reference == "" || entry.envelope.output_hash == "" { return Ok(entry) }
     producer: ProducerRecord.decode(entry.producer_record) !! return Ok(entry)
     // A project lock pins a catalog closure, so only an index-backed
     // realization (one carrying its signed index revision) publishes one; a
     // fixture provider result has no catalog to pin.
     nix_realization: producer.provider == "nix" && producer.facts.has_key("nix.index.revision") && entry.cache_identity.source_fingerprint == entry.envelope.output_hash && entry.cache_identity.recipe_fingerprint == pkg_sha256_hex(PROVIDER_NIX_RECIPE_ID.bytes())
     local_native: producer.facts.has_key("nix.fallback.provenance") || provider_is_local_native(producer.facts, producer.provider)
-    if !nix_realization && !local_native -> return Ok(entry)
+    if !nix_realization && !local_native { return Ok(entry) }
 
     expected_lock_digest: producer.facts.get("nix.lock.digest") ?? return Err(ProviderError.BadOutput("Nix Store entry is missing its prepared lock digest"))
     provider_validate_project_lock_layout(project)!
@@ -396,8 +396,8 @@ provider_record_nix_lock_after_store: fn(verification: StoreVerification, ctx: P
     project_cas_bundle: store_publish_nix_cas_bundle(verification, project, roots, entry.id) !! return Err(ProviderError.BadOutput("could not publish portable Nix CAS bundle: {err.message()}"))
     nix_closure: provider_nix_closure_record(entry, producer, project_cas_bundle)!
     local_import: producer.facts.has_key("nix.fallback.provenance")
-    catalog_tier: producer.facts.get("nix.index.tier") ?? (if local_import -> "local-import" else -> "")
-    catalog_trust: producer.facts.get("nix.index.trust") ?? (if local_import -> "unverified-local-nix" else -> "")
+    catalog_tier: producer.facts.get("nix.index.tier") ?? (if local_import { "local-import" } else { "" })
+    catalog_trust: producer.facts.get("nix.index.trust") ?? (if local_import { "unverified-local-nix" } else { "" })
     // Once the lock is published its cache key becomes the stable policy
     // identity, so the warm path uses the same verified key cold replay
     // reconstructs from the portable closure.
@@ -478,11 +478,11 @@ provider_locked_nix_index_key_for_project: fn(spec: RefSpec, table: SourceTable,
         .Val(declared) -> {
             before: declared.split_once("@")?.before ?? declared
             segment: before.cut_last("/")?.after ?? before
-            if provider_is_lower_hex(segment, 40) -> "" else -> segment
+            if provider_is_lower_hex(segment, 40) { "" } else { segment }
         }
         .None -> ""
     }
-    channel: if declared_channel != "" -> declared_channel else -> locked.channel
+    channel: if declared_channel != "" { declared_channel } else { locked.channel }
     if channel != "nixpkgs-unstable" && channel != "nixos-unstable" {
         return Err(ProviderError.Unsupported("Nix channel `{channel}` is not covered by the signed nixpkgs index"))
     }
@@ -506,12 +506,12 @@ provider_has_locked_nix_index_key: fn(spec: RefSpec, table: SourceTable, project
 
 // An optional `+`, then only ASCII digits, in range.
 provider_parse_u64: fn(text: String) -> Int? Never! {
-    digits: if text.starts_with("+") -> text.removeprefix("+") else -> text
+    digits: if text.starts_with("+") { text.removeprefix("+") } else { text }
     raw: digits.bytes()
-    if raw.len() == 0 -> return None
+    if raw.len() == 0 { return None }
     loop byte in raw {
         code: Int{byte}
-        if code < 48 || code > 57 -> return None
+        if code < 48 || code > 57 { return None }
     }
     parsed: Int.parse(digits) !! return None
     Val(parsed)
@@ -520,10 +520,10 @@ provider_parse_u64: fn(text: String) -> Int? Never! {
 // Exactly `count` lowercase hexadecimal digits.
 provider_is_lower_hex: fn(value: String, count: Int) -> Bool Never! {
     raw: value.bytes()
-    if raw.len() != count -> return false
+    if raw.len() != count { return false }
     loop byte in raw {
         code: Int{byte}
-        if !((code >= 48 && code <= 57) || (code >= 97 && code <= 102)) -> return false
+        if !((code >= 48 && code <= 57) || (code >= 97 && code <= 102)) { return false }
     }
     true
 }
@@ -573,7 +573,7 @@ provider_missing_nix_store_path: fn(verification: StoreVerification, roots: Hang
             .Ok(digest) -> digest == entry.envelope.output_hash
             .Err(_) -> false
         }
-        if !matches -> return Val(store_path)
+        if !matches { return Val(store_path) }
     }
     None
 }
@@ -703,7 +703,7 @@ provider_realization_from_index: fn(spec: RefSpec, key: NixIndexKey, verified: N
         facts["nix.cache.output.{name}.proof.sha256"] = object.upstream_proof_sha256
         replay_facts["nix.output.{name}"] = store_path
     }
-    primary_name: if named_outputs.has_key("out") -> "out" else -> "bin"
+    primary_name: if named_outputs.has_key("out") { "out" } else { "bin" }
     primary: named_outputs.get(primary_name) ?? return Err(ProviderError.BadOutput("indexed Nix record has no primary output"))
     bin_root: named_outputs.get("bin") ?? primary
     // Libraries (R packages, header-only outputs) ship no `bin/`; record the
@@ -801,7 +801,7 @@ provider_parse_realization: fn(spec: RefSpec, stdout: String) -[FS, Env]> Realiz
     out: pkg_json_text(out_value) ?? return Err(parsed.bad_output("provider output had no `out`/`bin` store path"))
 
     ^bin_root: named_outputs.get("bin") ?? out
-    loop bin_root.ends_with("/") -> bin_root = bin_root.removesuffix("/")
+    loop bin_root.ends_with("/") { bin_root = bin_root.removesuffix("/") }
     bin: "{bin_root}/bin"
     name: provider_nix_package_name(spec.short_name())
     envelope: Envelope.for_output(out, spec.raw, "nix")
@@ -873,13 +873,13 @@ provider_parse_realization: fn(spec: RefSpec, stdout: String) -[FS, Env]> Realiz
 // back to `<name>-<fp>` rather than guessing.
 provider_nix_store_version: fn(out: String, name: String) -> String Never! {
     ^trimmed: out
-    loop trimmed.ends_with("/") -> trimmed = trimmed.removesuffix("/")
+    loop trimmed.ends_with("/") { trimmed = trimmed.removesuffix("/") }
     base: trimmed.cut_last("/")?.after ?? trimmed
     raw: base.bytes()
-    if raw.len() < PROVIDER_NIX_HASH_LEN -> return ""
+    if raw.len() < PROVIDER_NIX_HASH_LEN { return "" }
     ^rest: String.from_bytes(raw[PROVIDER_NIX_HASH_LEN..<raw.len()]) !! return ""
-    if rest.starts_with("-") -> rest = rest.removeprefix("-")
-    if !rest.starts_with("{name}-") -> return ""
+    if rest.starts_with("-") { rest = rest.removeprefix("-") }
+    if !rest.starts_with("{name}-") { return "" }
     ^version: rest.removeprefix("{name}-")
     loop suffix in PROVIDER_NIX_OUTPUT_SUFFIXES {
         if version.ends_with(suffix) {
@@ -888,6 +888,6 @@ provider_nix_store_version: fn(out: String, name: String) -> String Never! {
         }
     }
     bytes: version.bytes()
-    if bytes.len() > 0 && (Int{bytes[0]}) >= 48 && (Int{bytes[0]}) <= 57 -> return version
+    if bytes.len() > 0 && (Int{bytes[0]}) >= 48 && (Int{bytes[0]}) <= 57 { return version }
     ""
 }

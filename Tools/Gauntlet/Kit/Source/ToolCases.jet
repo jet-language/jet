@@ -55,7 +55,7 @@ ToolCase: struct {
 // copied as they are), and runs through Tools/Agent/JetEnv.jet of the
 // repository `repo_dir` with the case's `env` added.
 run_tool_entry: fn(repo_dir: String, dir: String, entry: Dyn, jet_bin: String, work_dir: String, root: String) -[Env, Exec, FS, Time.Wait]> Dyn Err! {
-    tool: if dyn_at(entry, "tool") == .Object(_) -> dyn_at(entry, "tool") else -> Dyn.object()
+    tool: if dyn_at(entry, "tool") == .Object(_) { dyn_at(entry, "tool") } else { Dyn.object() }
     ^issues: [String]{}
     loop field in ["original", "jet"] {
         path: text_or_empty(tool, field)
@@ -68,7 +68,7 @@ run_tool_entry: fn(repo_dir: String, dir: String, entry: Dyn, jet_bin: String, w
         }
     }
     listed: items_at(tool, "cases")
-    if listed.len() == 0 -> issues.push("tool.cases is empty")
+    if listed.len() == 0 { issues.push("tool.cases is empty") }
     entry_bytes: files.read_bytes(files.join(dir, "entry.json")) !! return Err("{err}")
     ^provenance: Dyn.object()
     provenance["entry_json_sha256"] = Dyn.Text(crypto.sha256(entry_bytes).hex())
@@ -85,7 +85,7 @@ run_tool_entry: fn(repo_dir: String, dir: String, entry: Dyn, jet_bin: String, w
         return Ok(out)
     }
     env_runner: files.join(repo_dir, "Tools/Agent/JetEnv.jet")
-    fixtures: if dyn_at(tool, "fixtures") == .Text(path) -> path_joined(dir, path) else -> ""
+    fixtures: if dyn_at(tool, "fixtures") == .Text(path) { path_joined(dir, path) } else { "" }
     ^inner: [EnvSetting]{}
     if jet_bin.contains("/") {
         named: files.resolve(jet_bin) !! jet_bin.copy()
@@ -100,20 +100,20 @@ run_tool_entry: fn(repo_dir: String, dir: String, entry: Dyn, jet_bin: String, w
     ^passed: true
     loop index in 0..<listed.len() {
         item: listed[index]
-        settings: if dyn_at(item, "env") == .Object(rows) -> rows.map(fn(row) { EnvSetting{name: row.key.copy(), value: js_text(row.value)} }) else -> [EnvSetting]{}
+        settings: if dyn_at(item, "env") == .Object(rows) { rows.map(fn(row) { EnvSetting{name: row.key.copy(), value: js_text(row.value)} }) } else { [EnvSetting]{} }
         expected_value: dyn_at(item, "expected")
-        expected_name: if expected_value == .Null -> "" else -> js_text(expected_value)
+        expected_name: if expected_value == .Null { "" } else { js_text(expected_value) }
         expected_path: path_joined(dir, expected_name)
-        expected: if files.exists(expected_path) -> Val(files.read_bytes(expected_path) !! return Err("{err}")) else -> None
+        expected: if files.exists(expected_path) { Val(files.read_bytes(expected_path) !! return Err("{err}")) } else { None }
         case: ToolCase{
-            args: if dyn_at(item, "args") == .Array(list) -> list.map(fn(arg) { js_text(arg) }) else -> [String]{},
+            args: if dyn_at(item, "args") == .Array(list) { list.map(fn(arg) { js_text(arg) }) } else { [String]{} },
             env: inner.concat(settings),
             exit: int_at(item, "exit") ?? 0,
             check: text_or_empty(item, "check"),
             expected: expected ?? [U8]{},
         }
         ^shown_env: Dyn.object()
-        loop setting in settings -> shown_env[setting.name] = Dyn.Text(setting.value.copy())
+        loop setting in settings { shown_env[setting.name] = Dyn.Text(setting.value.copy()) }
         ^row: Dyn.object()
         row["case"] = Dyn.Int(index + 1)
         row["args"] = Dyn.Array(case.args.map(fn(arg) { Dyn.Text(arg.copy()) }))
@@ -124,20 +124,20 @@ run_tool_entry: fn(repo_dir: String, dir: String, entry: Dyn, jet_bin: String, w
         loop side in 0..<2 {
             label: TOOL_SIDES[side]
             cwd: files.join(work_dir, "case-{index + 1}-{label}")
-            reason: if expected == None -> "expected output `{expected_name}` does not exist" else -> run_side(env_runner, case, programs[side], dir, cwd, fixtures, jet_bin, timeout_ms)!
+            reason: if expected == None { "expected output `{expected_name}` does not exist" } else { run_side(env_runner, case, programs[side], dir, cwd, fixtures, jet_bin, timeout_ms)! }
             ^verdict: Dyn.object()
-            verdict["status"] = Dyn.Text(if reason == "" -> "pass" else -> "fail")
+            verdict["status"] = Dyn.Text(if reason == "" { "pass" } else { "fail" })
             if reason != "" {
                 verdict["reason"] = Dyn.Text(reason)
                 row_passed = false
             }
             row[label] = verdict
         }
-        row["status"] = Dyn.Text(if row_passed -> "pass" else -> "fail")
-        if !row_passed -> passed = false
+        row["status"] = Dyn.Text(if row_passed { "pass" } else { "fail" })
+        if !row_passed { passed = false }
         cases.push(row)
     }
-    out["status"] = Dyn.Text(if passed -> "pass" else -> "fail")
+    out["status"] = Dyn.Text(if passed { "pass" } else { "fail" })
     out["cases"] = Dyn.Array(cases)
     out["provenance"] = provenance
     Ok(out)
@@ -150,13 +150,13 @@ run_side: fn(env_runner: String, case: ToolCase, command: [String], dir: String,
     files.create_dir_all(cwd) !! return Err("{err}")
     if fixtures != "" {
         copied: process.cmd(["cp", "-a", "{fixtures}/.", cwd.copy()]).run() !! return Err("{err}")
-        if copied.code != 0 -> return Err("the fixtures cannot be copied: {copied.errors.trim()}")
+        if copied.code != 0 { return Err("the fixtures cannot be copied: {copied.errors.trim()}") }
     }
     run: run_tool_command(env_runner, cwd, command.concat(case.args), case.env, timeout_ms)
     if run.code != case.exit {
         return Ok("exit {run.code}, not {case.exit}: {limited(run.stderr.trim(), TOOL_REASON_LIMIT)}")
     }
-    if case.check == "" -> return Ok(byte_mismatch(case.expected, run.stdout.bytes()))
+    if case.check == "" { return Ok(byte_mismatch(case.expected, run.stdout.bytes())) }
     printed: "{cwd}.stdout"
     files.write(printed, run.stdout) !! return Err("{err}")
     checked: run_tool_command(env_runner, cwd, [jet_bin.copy(), path_joined(dir, case.check), printed.copy()], case.env, timeout_ms)
@@ -172,24 +172,24 @@ run_side: fn(env_runner: String, case: ToolCase, command: [String], dir: String,
 // a signal stopped it and 127 when it could not start.
 run_tool_command: fn(env_runner: String, cwd: String, command: [String], env: [EnvSetting], timeout_ms: Int) -> ToolRun {
     ^spec: process.cmd([env_runner].concat(command)).cwd(cwd).timeout(time.duration_ms(timeout_ms))
-    loop setting in env -> spec = spec.env(setting.name, setting.value)
+    loop setting in env { spec = spec.env(setting.name, setting.value) }
     receipt: spec.run() !! return ToolRun{code: 127, stdout: "", stderr: "{err}"}
     if receipt.timed_out {
         return ToolRun{code: 124, stdout: receipt.output, stderr: "timeout after {seconds_text(timeout_ms)}s"}
     }
-    ToolRun{code: if receipt.signal == None -> receipt.code else -> 128, stdout: receipt.output, stderr: receipt.errors}
+    ToolRun{code: if receipt.signal == None { receipt.code } else { 128 }, stdout: receipt.output, stderr: receipt.errors}
 }
 
 // How long a run may take, in milliseconds: $JET_GAUNTLET_TIMEOUT_MS when it
 // is a positive whole number, else 300 seconds.
 tool_timeout_ms: fn() -> Int {
     value: Int.parse(sys.get("JET_GAUNTLET_TIMEOUT_MS") ?? "") !! return TOOL_TIMEOUT_MS
-    if value > 0 -> value else -> TOOL_TIMEOUT_MS
+    if value > 0 { value } else { TOOL_TIMEOUT_MS }
 }
 
 // `ms` milliseconds as a number of seconds, as JavaScript writes it.
 seconds_text: fn(ms: Int) -> String {
-    if ms %% 1000 == 0 -> "{ms /% 1000}" else -> "{Float.from_int(ms) / 1000.0}"
+    if ms %% 1000 == 0 { "{ms /% 1000}" } else { "{Float.from_int(ms) / 1000.0}" }
 }
 
 // The command that runs a tool's original: the interpreter its extension
@@ -206,21 +206,21 @@ tool_command: fn(script: String) -> [String] {
 
 // `path` under `base`, as node's `path.join` writes it.
 path_joined: fn(base: String, path: String) -> String {
-    files.normalize(if path == "" -> base.copy() else -> "{base}/{path}")
+    files.normalize(if path == "" { base.copy() } else { "{base}/{path}" })
 }
 
 // Where `actual` first differs from `expected`, or "" when they are equal.
 byte_mismatch: fn(expected: [U8], actual: [U8]) -> String {
-    limit: if expected.len() < actual.len() -> expected.len() else -> actual.len()
+    limit: if expected.len() < actual.len() { expected.len() } else { actual.len() }
     ^at: 0
-    loop at < limit && expected[at] == actual[at] -> at += 1
-    if at == expected.len() && at == actual.len() -> return ""
+    loop at < limit && expected[at] == actual[at] { at += 1 }
+    if at == expected.len() && at == actual.len() { return "" }
     "byte {at}: expected {shown_bytes(expected, at)}, got {shown_bytes(actual, at)} (length {expected.len()}/{actual.len()})"
 }
 
 // At most 80 bytes of `bytes` from `at`, as a JSON string.
 shown_bytes: fn(bytes: [U8], at: Int) -> String {
-    end: if at + TOOL_MISMATCH_SHOWN < bytes.len() -> at + TOOL_MISMATCH_SHOWN else -> bytes.len()
+    end: if at + TOOL_MISMATCH_SHOWN < bytes.len() { at + TOOL_MISMATCH_SHOWN } else { bytes.len() }
     json.stringify(Dyn.Text(String.from_bytes_lossy(bytes[at..<end])))
 }
 
@@ -238,7 +238,7 @@ hash_tree: fn(hasher: ^crypto.Hasher, dir: String, relative: String) IOError! {
     names.sort()
     loop name in names {
         full: files.join(dir, name)
-        below: if relative == "" -> name.copy() else -> "{relative}/{name}"
+        below: if relative == "" { name.copy() } else { "{relative}/{name}" }
         if {
             files.is_symlink(full) -> {}
             files.is_dir(full) -> hash_tree(^hasher, full, below)!

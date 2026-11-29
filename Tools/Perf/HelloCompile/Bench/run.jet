@@ -106,7 +106,7 @@ run: fn() -> Never Err! {
             files.remove(files.join(dir, name))
         }
         warm: timed(toolchain.build(dir), dir)
-        binary: if toolchain.out == .Val(name) -> Val(files.join(dir, name)) else -> jet_binary(dir)
+        binary: if toolchain.out == .Val(name) { Val(files.join(dir, name)) } else { jet_binary(dir) }
         sizes: size(binary, strip)
         row: Row{toolchain: toolchain.label.copy(), cold: cold, warm: warm, binary: binary.encode(), size_bytes: sizes.built.encode(), stripped_bytes: sizes.stripped.encode(), run_ms: runtime(binary).encode()}  // copy: the row keeps the label
         print(json.stringify(row))
@@ -152,25 +152,25 @@ timed: fn(argv: [String], dir: String) -> Phase Err! {
             peak = max(peak, group_resident(group))
             sample_at += 50000000
         }
-        if child.exited() !! true -> break
+        if child.exited() !! true { break }
         time.sleep(time.duration_ms(1))
     }
     receipt: child.wait()
     wall: Float.from_int(started.elapsed().ns) / 1000000000.0
     scalars: receipt.output.chars()
-    rc: if receipt.signal == .Val(signal) -> -signal else -> receipt.code
+    rc: if receipt.signal == .Val(signal) { -signal } else { receipt.code }
     Phase{
         rc: rc,
         wall_s: math.round_even(wall * 100.0) / 100.0,
         peak_tree_mb: math.round_even(Float.from_int(peak) / 100000.0) / 10.0,
-        log: if rc != 0 -> Val(collections.slice_clamped(scalars, -600, scalars.len()).join("")) else -> None,
+        log: if rc != 0 { Val(collections.slice_clamped(scalars, -600, scalars.len()).join("")) } else { None },
     }
 }
 
 // The resident bytes of every process whose process group is `group`.
 group_resident: fn(group: Int) -> Int {
     ^total: 0
-    loop entry in files.list_dir("/proc") !! return 0 -> total += resident(entry.name, group) !! 0
+    loop entry in files.list_dir("/proc") !! return 0 { total += resident(entry.name, group) !! 0 }
     total
 }
 
@@ -179,7 +179,7 @@ group_resident: fn(group: Int) -> Int {
 // benchmark, never in the build's group.
 resident: fn(pid: String, group: Int) -> Int Err! {
     fields: files.read("/proc/{pid}/stat").rpartition(")").tail.split(" ").filter(fn(field) { field != "" }).to_list()
-    if (Int.parse(fields[2]) !! -1) != group -> return Ok(0)
+    if (Int.parse(fields[2]) !! -1) != group { return Ok(0) }
     Ok((Int.parse(files.read("/proc/{pid}/statm").split(" ").to_list()[1]) !! 0) * 4096)
 }
 
@@ -187,7 +187,7 @@ resident: fn(pid: String, group: Int) -> Int Err! {
 // missing.
 size: fn(binary: String?, strip: String) -> {built: Int?, stripped: Int?} Err! {
     path: binary ?? return Ok({built: None, stripped: None})
-    if !files.exists(path) -> return Ok({built: None, stripped: None})
+    if !files.exists(path) { return Ok({built: None, stripped: None}) }
     target: "{path}.stripped"
     files.copy(path, target)
     _: process.cmd([strip, target]).run()
@@ -198,13 +198,13 @@ size: fn(binary: String?, strip: String) -> {built: Int?, stripped: Int?} Err! {
 // missing.
 runtime: fn(binary: String?) -> Float? Err! {
     path: binary ?? return Ok(None)
-    if !files.exists(path) -> return Ok(None)
+    if !files.exists(path) { return Ok(None) }
     ^best: 1000000000.0
     loop _ in 0..<5 {
         started: time.instant()
         _: process.cmd([path.copy()]).run()
         seconds: Float.from_int(started.elapsed().ns) / 1000000000.0
-        if seconds < best -> best = seconds
+        if seconds < best { best = seconds }
     }
     Ok(Val(math.round_even(best * 100000.0) / 100.0))
 }
@@ -220,7 +220,7 @@ jet_binary: fn(dir: String) -> String? Err! {
             skip
         }
         stat: files.stat(path) !! skip
-        if !stat.is_file || files.read_at(path, 0, 4) != ELF_MAGIC -> skip
+        if !stat.is_file || files.read_at(path, 0, 4) != ELF_MAGIC { skip }
         modified: stat.modified.to_unix_ns() !! 0
         if modified > newest {
             best = Val(path.copy())  // copy: the walk's entry goes with the loop

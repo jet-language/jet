@@ -24,7 +24,7 @@ priv sema_inference_substitution_binding_index: fn(name: String, bindings: [Sema
             break
         }
     }
-    if current < 0 -> return None
+    if current < 0 { return None }
     loop {
         visited.push(current)
         if bindings[current].ty == .Named(next_name) {
@@ -63,9 +63,9 @@ priv sema_inference_substitute_named: fn(name: String, bindings: [SemaInferenceB
         }
         return None
     }
-    if seen.contains(name) -> return None
+    if seen.contains(name) { return None }
     binding_index: sema_inference_substitution_binding_index(name, bindings, seen) ?? return None
-    if bindings[binding_index].ty == .Named(bound_name) && bound_name == name -> return None
+    if bindings[binding_index].ty == .Named(bound_name) && bound_name == name { return None }
     seen.push(name.copy())
     substituted: sema_inference_substitute_type_inner(bindings[binding_index].ty, bindings, ^seen, chain)
     ^_: seen.pop()
@@ -83,16 +83,16 @@ sema_inference_substitute_type_inner: fn(ty: Type, bindings: [SemaInferenceBindi
         .Option(inner) -> Type.Option{inner: sema_inference_substitute_type_inner(inner, bindings, ^seen, chain)}
         .Result(ok, err) -> Type.Result{ok: sema_inference_substitute_type_inner(ok, bindings, ^seen, chain), err: sema_inference_substitute_type_inner(err, bindings, ^seen, chain)}
         .Fn(params, ret, effects, contract, metadata, provenance) -> {
-            normalized: loop param in params -> sema_inference_substitute_type_inner(param, bindings, ^seen, chain)
-            normalized_ret: if ret == .Val(declared) -> Val(sema_inference_substitute_type_inner(declared, bindings, ^seen, chain)) else -> None
+            normalized: [loop param in params { sema_inference_substitute_type_inner(param, bindings, ^seen, chain) }]
+            normalized_ret: if ret == .Val(declared) { Val(sema_inference_substitute_type_inner(declared, bindings, ^seen, chain)) } else { None }
             Type.Fn{params: normalized, ret: normalized_ret, effect_bound: effects, param_contract: contract, call_metadata: metadata, return_view_provenance: provenance}
         }
         .Apply(name, args) -> {
-            normalized: loop arg in args -> sema_inference_substitute_type_inner(arg, bindings, ^seen, chain)
+            normalized: [loop arg in args { sema_inference_substitute_type_inner(arg, bindings, ^seen, chain) }]
             Type.Apply{name: name, args: normalized}
         }
         .Tuple(fields) -> {
-            normalized: loop field in fields -> TypeTupleField{name: field.name, ty: sema_inference_substitute_type_inner(field.ty, bindings, ^seen, chain)}
+            normalized: [loop field in fields { TypeTupleField{name: field.name, ty: sema_inference_substitute_type_inner(field.ty, bindings, ^seen, chain)} }]
             Type.Tuple{fields: normalized}
         }
         .FixedList(element, length) -> Type.FixedList{elem: sema_inference_substitute_type_inner(element, bindings, ^seen, chain), len: sema_inference_substitute_length(length, bindings, ^seen, chain)}
@@ -100,7 +100,7 @@ sema_inference_substitute_type_inner: fn(ty: Type, bindings: [SemaInferenceBindi
         // copy: `marker` is a payload of read parameter `ty`, which keeps the original; field `marker` of the new Type.Tagged owns this one
         .Tagged(marker, inner) -> Type.Tagged{marker: marker.copy(), inner: sema_inference_substitute_type_inner(inner, bindings, ^seen, chain)}
         .Union(members) -> {
-            normalized: loop member in members -> sema_inference_substitute_type_inner(member, bindings, ^seen, chain)
+            normalized: [loop member in members { sema_inference_substitute_type_inner(member, bindings, ^seen, chain) }]
             if sema_inference_union_binds_member(members, bindings, chain) {
                 return sema_inference_failure_union(normalized)
             }
@@ -132,13 +132,13 @@ sema_inference_union_binds_member: fn(members: [Type], bindings: [SemaInferenceB
 // `Never`.
 sema_inference_failure_union: fn(members: [Type]) -[]> Type {
     ^flat: [Type]{}
-    loop member in members -> sema_failure_union_flatten(member, ^flat)
+    loop member in members { sema_failure_union_flatten(member, ^flat) }
     ^index: flat.len()
     loop index > 0 {
         index -= 1
-        if flat[index] == (Type.Named{name: "Never"}) -> ^_: flat.remove(index, .Slot)
+        if flat[index] == (Type.Named{name: "Never"}) { ^_: flat.remove(index, .Slot) }
     }
-    if flat.len() == 0 -> return Type.Named{name: "Never"}
+    if flat.len() == 0 { return Type.Named{name: "Never"} }
     sema_failure_union_canonical(flat)
 }
 
@@ -160,7 +160,7 @@ sema_inference_substitute_length: fn(length: Measure, bindings: [SemaInferenceBi
 priv sema_inference_substitute_with_chain: fn(ty: Type, bindings: [SemaInferenceBinding], chain: Bool) -> Type Never! {
     // copy: a type no binding changes is the input itself; one copy replaces
     // the rebuild that copied every part of it.
-    if bindings.len() == 0 || !sema_inference_type_changes(ty, bindings, chain) -> return ty.copy()
+    if bindings.len() == 0 || !sema_inference_type_changes(ty, bindings, chain) { return ty.copy() }
     ^seen: [String]{}
     sema_inference_substitute_type_inner(ty, bindings, ^seen, chain)
 }
@@ -176,11 +176,11 @@ sema_inference_resolve_type_bindings: fn(ty: Type, bindings: [SemaInferenceBindi
 priv sema_inference_name_changes: fn(name: String, bindings: [SemaInferenceBinding], chain: Bool) -> Bool Never! {
     if !chain {
         binding: sema_inference_binding_at(bindings, name) ?? return false
-        if binding.ty == .Named(bound_name) -> return bound_name != name
+        if binding.ty == .Named(bound_name) { return bound_name != name }
         return true
     }
     index: sema_inference_substitution_binding_index(name, bindings, [String]{}) ?? return false
-    if bindings[index].ty == .Named(bound_name) -> return bound_name != name
+    if bindings[index].ty == .Named(bound_name) { return bound_name != name }
     true
 }
 
@@ -198,7 +198,7 @@ sema_inference_type_changes: fn(ty: Type, bindings: [SemaInferenceBinding], chai
         .Result(ok, err) -> return sema_inference_type_changes(ok, bindings, chain) || sema_inference_type_changes(err, bindings, chain)
         .Fn(params, ret, _, _, _, _) -> {
             loop index in 0..<params.len() {
-                if sema_inference_type_changes(params[index], bindings, chain) -> return true
+                if sema_inference_type_changes(params[index], bindings, chain) { return true }
             }
             if ret == .Val(declared) {
                 return sema_inference_type_changes(declared, bindings, chain)
@@ -207,13 +207,13 @@ sema_inference_type_changes: fn(ty: Type, bindings: [SemaInferenceBinding], chai
         }
         .Apply(_, args) -> {
             loop index in 0..<args.len() {
-                if sema_inference_type_changes(args[index], bindings, chain) -> return true
+                if sema_inference_type_changes(args[index], bindings, chain) { return true }
             }
             return false
         }
         .Tuple(fields) -> {
             loop index in 0..<fields.len() {
-                if sema_inference_type_changes(fields[index].ty, bindings, chain) -> return true
+                if sema_inference_type_changes(fields[index].ty, bindings, chain) { return true }
             }
             return false
         }
@@ -227,7 +227,7 @@ sema_inference_type_changes: fn(ty: Type, bindings: [SemaInferenceBinding], chai
         .Quantity(base, _) -> return sema_inference_type_changes(base, bindings, chain)
         .Union(members) -> {
             loop index in 0..<members.len() {
-                if sema_inference_type_changes(members[index], bindings, chain) -> return true
+                if sema_inference_type_changes(members[index], bindings, chain) { return true }
             }
             return false
         }
@@ -236,7 +236,7 @@ sema_inference_type_changes: fn(ty: Type, bindings: [SemaInferenceBinding], chai
 }
 
 sema_inference_substitute_type: fn(ty: Type, names: [String], actuals: [Type]) -> Type Never! {
-    bindings: loop index in 0..<names.len() if index < actuals.len() -> SemaInferenceBinding{name: names[index], ty: actuals[index], source: "specialization"}
+    bindings: [loop index in 0..<names.len() if index < actuals.len() { SemaInferenceBinding{name: names[index], ty: actuals[index], source: "specialization"} }]
     sema_inference_substitute_type_bindings(ty, bindings)
 }
 
@@ -260,31 +260,31 @@ sema_inference_type_mentions_param: fn(ty: Type, name: String) -> Bool Never! {
         .Result(ok, err) -> sema_inference_type_mentions_param(ok, name) || sema_inference_type_mentions_param(err, name)
         .Fn(params, ret, _, _, _, _) -> {
             loop param in params {
-                if sema_inference_type_mentions_param(param, name) -> return true
+                if sema_inference_type_mentions_param(param, name) { return true }
             }
-            if ret == .Val(declared) -> sema_inference_type_mentions_param(declared, name) else -> false
+            if ret == .Val(declared) { sema_inference_type_mentions_param(declared, name) } else { false }
         }
         .Apply(_, args) -> {
             loop arg in args {
-                if sema_inference_type_mentions_param(arg, name) -> return true
+                if sema_inference_type_mentions_param(arg, name) { return true }
             }
             false
         }
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_inference_type_mentions_param(field.ty, name) -> return true
+                if sema_inference_type_mentions_param(field.ty, name) { return true }
             }
             false
         }
         .FixedList(element, length) -> {
-            if length == .Symbol(_, length_name) && length_name == name -> return true
+            if length == .Symbol(_, length_name) && length_name == name { return true }
             sema_inference_type_mentions_param(element, name)
         }
         .InlineRange(base, _, _) -> sema_inference_type_mentions_param(base, name)
         .Tagged(_, inner) | .Case(_, inner) -> sema_inference_type_mentions_param(inner, name)
         .Union(members) -> {
             loop member in members {
-                if sema_inference_type_mentions_param(member, name) -> return true
+                if sema_inference_type_mentions_param(member, name) { return true }
             }
             false
         }

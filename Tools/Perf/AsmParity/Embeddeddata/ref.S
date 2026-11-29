@@ -525,5 +525,5 @@ e_magic_end:
 e_chan:
     .ascii "Error: bad channel\n"
     .ascii "  failed here: run (run.jet:30)\n"
-    .ascii "      if channel >= channels.len() -> return Err(\"bad channel\")\n"
+    .ascii "      if channel >= channels.len() { return Err(\"bad channel\") }\n"
 e_chan_end:

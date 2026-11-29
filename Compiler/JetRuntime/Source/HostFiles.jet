@@ -15,21 +15,21 @@ fd_lock: fn(state: I64) { sync_mutex_lock(state) }
 fd_unlock: fn(state: I64) { sync_mutex_unlock(state) }
 
 host_error_out: fn(result: I64, stage: I64, error: I64) {
-    fd_put(error, I64{0}, if (result < I64{0}) -> (stage << I64{32}) | I64{1} else -> I64{0})
-    fd_put(error, I64{8}, if (result < I64{0}) -> wrapping(I64{0} - result) else -> I64{0})
+    fd_put(error, I64{0}, if (result < I64{0}) { (stage << I64{32}) | I64{1} } else { I64{0} })
+    fd_put(error, I64{8}, if (result < I64{0}) { wrapping(I64{0} - result) } else { I64{0} })
     fd_put(error, I64{16}, I64{0})
     fd_put(error, I64{24}, I64{0})
 }
 
 fd_error: fn(result: I64, error: I64) -> I64 {
     host_error_out(result, I64{0}, error)
-    if (result < I64{0}) -> I64{-1} else -> result
+    if (result < I64{0}) { I64{-1} } else { result }
 }
 
 // Portable OpenOptions bits shared with non-Linux mechanical seeds. Source
 // owns option validation (including truncate-without-write), never the leaf.
 fd_open_flags: fn(portable: I64) -> I64 {
-    ^flags: if ((portable & I64{3}) == I64{3}) -> I64{2} else if ((portable & I64{2}) != I64{0}) -> I64{1} else -> I64{0}
+    ^flags: if ((portable & I64{3}) == I64{3}) { I64{2} } else if ((portable & I64{2}) != I64{0}) { I64{1} } else { I64{0} }
     if ((portable & I64{4}) != I64{0}) { flags |= I64{64} }
     if ((portable & I64{8}) != I64{0}) { flags |= I64{512} }
     if ((portable & I64{16}) != I64{0}) { flags |= I64{1024} }
@@ -59,7 +59,7 @@ fd_c_path_drop: fn(data_value: I64, path: I64) {
 // `fd_c_fs_path_drop` frees the exact resolved buffer; never modifies non-path
 // callers (DNS hosts, xattr names, usernames) or `*at` dirfd-relative names.
 fd_c_fs_path_bytes: fn(bytes: I64, length: I64) -> I64 {
-    cur: if (length > I64{0} && rt_text_byte(bytes) != I64{47}) -> context_dir_current() else -> I64{0}
+    cur: if (length > I64{0} && rt_text_byte(bytes) != I64{47}) { context_dir_current() } else { I64{0} }
     if (cur == I64{0}) {
         alloc_size: wrapping(length + I64{9})
         raw: jet_rt_alloc(alloc_size, I64{8})
@@ -72,7 +72,7 @@ fd_c_fs_path_bytes: fn(bytes: I64, length: I64) -> I64 {
     cur_len: rt_text_len(cur)
     cur_data: rt_text_data(cur)
     need_slash: cur_len > I64{0} && rt_text_byte(wrapping(cur_data + wrapping(cur_len - I64{1}))) != I64{47}
-    sep: if need_slash -> I64{1} else -> I64{0}
+    sep: if need_slash { I64{1} } else { I64{0} }
     total: wrapping(wrapping(cur_len + sep) + length)
     alloc_size: wrapping(total + I64{9})
     raw: jet_rt_alloc(alloc_size, I64{8})
@@ -99,9 +99,9 @@ fd_new: fn(number: I64, path: I64, writer: Bool) -> I64 {
     fd_put(state, I64{0}, I64{0})
     fd_put(state, I64{8}, number)
     fd_put(state, I64{16}, I64{0})
-    fd_put(state, I64{24}, if (path == I64{0}) -> I64{0} else -> jet_rt_string_clone(path))
+    fd_put(state, I64{24}, if (path == I64{0}) { I64{0} } else { jet_rt_string_clone(path) })
     fd_put(state, I64{32}, I64{0})
-    fd_put(state, I64{40}, if writer -> I64{-8192} else -> I64{0})
+    fd_put(state, I64{40}, if writer { I64{-8192} } else { I64{0} })
     fd_put(state, I64{48}, I64{0})
     fd_put(state, I64{56}, I64{0})
     fd_put(state, I64{64}, I64{1})
@@ -118,7 +118,7 @@ fd_new: fn(number: I64, path: I64, writer: Bool) -> I64 {
     result: host_call(I64{2}, name, bits | I64{524288}, native_mode & I64{4294967295})
     fd_c_fs_path_drop(name)
     ^_: fd_error(result, errno)
-    if (result < I64{0}) -> I64{0} else -> fd_new(result, path, (bits & I64{3}) != I64{0})
+    if (result < I64{0}) { I64{0} } else { fd_new(result, path, (bits & I64{3}) != I64{0}) }
 }
 
 // Takes ownership of a native descriptor supplied by another runtime leaf.
@@ -130,7 +130,7 @@ fd_new: fn(number: I64, path: I64, writer: Bool) -> I64 {
 
 #Export(c) jet_fd_number_raw: fn(state: I64) -> I64 {
     fd_lock(state)
-    number: if (fd_word(state, I64{16}) != I64{0}) -> I64{-1} else -> fd_word(state, I64{8})
+    number: if (fd_word(state, I64{16}) != I64{0}) { I64{-1} } else { fd_word(state, I64{8}) }
     fd_unlock(state)
     number
 }
@@ -138,7 +138,7 @@ fd_new: fn(number: I64, path: I64, writer: Bool) -> I64 {
 #Export(c) jet_fd_path_raw: fn(state: I64) -> I64 {
     fd_lock(state)
     path: fd_word(state, I64{24})
-    result: if (path == I64{0}) -> I64{0} else -> jet_rt_string_clone(path)
+    result: if (path == I64{0}) { I64{0} } else { jet_rt_string_clone(path) }
     fd_unlock(state)
     result
 }
@@ -158,17 +158,17 @@ fd_flush_locked: fn(state: I64) -> I64 {
     buffer: fd_word(state, I64{32})
     ^at: I64{0}
     ^failure: I64{0}
-    began: if (filled > I64{0}) -> perf_samples_io_start() else -> I64{0}
+    began: if (filled > I64{0}) { perf_samples_io_start() } else { I64{0} }
     loop at < filled {
         count: host_call(I64{1}, fd_word(state, I64{8}), wrapping(buffer + at), wrapping(filled - at))
         if (count == I64{-4}) { skip }
         if (count <= I64{0}) {
-            failure = if (count == I64{0}) -> HOST_WRITE_ZERO else -> count
+            failure = if (count == I64{0}) { HOST_WRITE_ZERO } else { count }
             break
         }
         at = wrapping(at + count)
     }
-    perf_samples_io_file(began, PERF_SAMPLES_IO_WRITE, if (failure < I64{0} && failure != HOST_WRITE_ZERO) -> failure else -> at, state)
+    perf_samples_io_file(began, PERF_SAMPLES_IO_WRITE, if (failure < I64{0} && failure != HOST_WRITE_ZERO) { failure } else { at }, state)
     remaining: wrapping(filled - at)
     // Text.jet rt_text_bytes_copy advances at from 0 upward; dst < src overlap
     // is therefore safe and preserves exactly the unwritten suffix.
@@ -197,9 +197,9 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
     ^result: fd_flush_locked(state)
     if (result == I64{0}) {
         // A writer's filled bytes are pending output, never readable input.
-        unread: if (fd_word(state, I64{40}) > I64{0}) -> fd_word(state, I64{48}) - fd_word(state, I64{56}) else -> I64{0}
+        unread: if (fd_word(state, I64{40}) > I64{0}) { fd_word(state, I64{48}) - fd_word(state, I64{56}) } else { I64{0} }
         if (unread != I64{0}) {
-            result = if (requested < unread) -> requested else -> unread
+            result = if (requested < unread) { requested } else { unread }
             rt_text_bytes_copy(bytes, wrapping(fd_word(state, I64{32}) + fd_word(state, I64{56})), result)
             fd_put(state, I64{56}, fd_word(state, I64{56}) + result)
         } else {
@@ -261,12 +261,12 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
     result: fd_flush_locked(state)
     fd_unlock(state)
     fd_zero(result, zero)
-    ^_: fd_error(if (result == HOST_WRITE_ZERO) -> I64{0} else -> result, errno)
+    ^_: fd_error(if (result == HOST_WRITE_ZERO) { I64{0} } else { result }, errno)
 }
 
 #Export(c) jet_fd_sync_raw: fn(state: I64, data_only: Bool, errno: I64) {
     fd_lock(state)
-    result: if (fd_word(state, I64{16}) != I64{0}) -> I64{-9} else -> host_call(if data_only -> I64{75} else -> I64{74}, fd_word(state, I64{8}), I64{0}, I64{0})
+    result: if (fd_word(state, I64{16}) != I64{0}) { I64{-9} } else { host_call(if data_only { I64{75} } else { I64{74} }, fd_word(state, I64{8}), I64{0}, I64{0}) }
     fd_unlock(state)
     ^_: fd_error(result, errno)
 }
@@ -281,7 +281,7 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
     if (result == I64{0}) {
         // A line read may have filled ahead. SEEK_CUR is relative to the
         // logical cursor, not the descriptor's end-of-buffer position.
-        unread: if (fd_word(state, I64{40}) > I64{0}) -> fd_word(state, I64{48}) - fd_word(state, I64{56}) else -> I64{0}
+        unread: if (fd_word(state, I64{40}) > I64{0}) { fd_word(state, I64{48}) - fd_word(state, I64{56}) } else { I64{0} }
         ^adjusted: delta
         if (origin == I64{1} && unread != I64{0}) {
             if (delta < I64{-9223372036854775808} + unread) {
@@ -307,12 +307,12 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
         return I64{-1}
     }
     result = fd_error(result, errno)
-    if (result < I64{0}) -> result else -> jet_int_owned_from_i64(result)
+    if (result < I64{0}) { result } else { jet_int_owned_from_i64(result) }
 }
 
 fd_operation: fn(state: I64, syscall: I64, a2: I64, a3: I64, errno: I64) {
     fd_lock(state)
-    result: if (fd_word(state, I64{16}) != I64{0}) -> I64{-9} else -> host_call(syscall, fd_word(state, I64{8}), a2, a3)
+    result: if (fd_word(state, I64{16}) != I64{0}) { I64{-9} } else { host_call(syscall, fd_word(state, I64{8}), a2, a3) }
     fd_unlock(state)
     ^_: fd_error(result, errno)
 }
@@ -362,7 +362,7 @@ fd_operation: fn(state: I64, syscall: I64, a2: I64, a3: I64, errno: I64) {
     }
     fd_unlock(state)
     fd_zero(result, zero)
-    ^_: fd_error(if (result == HOST_WRITE_ZERO) -> I64{0} else -> result, errno)
+    ^_: fd_error(if (result == HOST_WRITE_ZERO) { I64{0} } else { result }, errno)
 }
 
 #Export(c) jet_fd_retain_raw: fn(state: I64) -> I64 {
@@ -409,7 +409,7 @@ fd_operation: fn(state: I64, syscall: I64, a2: I64, a3: I64, errno: I64) {
     fd_lock(state)
     ^result: fd_flush_locked(state)
     if (result == I64{0}) { result = host_call(I64{72}, fd_word(state, I64{8}), I64{1030}, I64{3}) }
-    duplicate: if (result < I64{0}) -> I64{0} else -> fd_new(result, fd_word(state, I64{24}), fd_word(state, I64{40}) < I64{0})
+    duplicate: if (result < I64{0}) { I64{0} } else { fd_new(result, fd_word(state, I64{24}), fd_word(state, I64{40}) < I64{0}) }
     fd_unlock(state)
     ^_: fd_read_error(result, errno)
     duplicate
@@ -421,7 +421,7 @@ fd_operation: fn(state: I64, syscall: I64, a2: I64, a3: I64, errno: I64) {
     ^result: I64{0}
     rt_test_reads_path(I64{83}, I64{-100}, name)
     #Unsafe("the terminated borrowed path and 128-byte stat fact output are live for the syscall") {
-        result = os_stat_facts_i64(if follow -> I64{4} else -> I64{6}, name, stat)
+        result = os_stat_facts_i64(if follow { I64{4} } else { I64{6} }, name, stat)
     }
     fd_c_fs_path_drop(name)
     ^_: fd_error(result, errno)
@@ -440,7 +440,7 @@ fd_operation: fn(state: I64, syscall: I64, a2: I64, a3: I64, errno: I64) {
 
 #Export(c) jet_fs_unlink_raw: fn(path: I64, directory: Bool, errno: I64) {
     name: fd_c_fs_path(path)
-    result: host_call(if directory -> I64{84} else -> I64{87}, name, I64{0}, I64{0})
+    result: host_call(if directory { I64{84} } else { I64{87} }, name, I64{0}, I64{0})
     fd_c_fs_path_drop(name)
     ^_: fd_error(result, errno)
 }
@@ -448,9 +448,9 @@ fd_operation: fn(state: I64, syscall: I64, a2: I64, a3: I64, errno: I64) {
 #Export(c) jet_fs_link_raw: fn(old: I64, new: I64, symbolic: Bool, errno: I64) {
     // Symlink targets are stored verbatim; only hard-link source and linkpath
     // resolve relative to the task's working directory.
-    a: if symbolic -> fd_c_path(old) else -> fd_c_fs_path(old)
+    a: if symbolic { fd_c_path(old) } else { fd_c_fs_path(old) }
     b: fd_c_fs_path(new)
-    result: host_call(if symbolic -> I64{88} else -> I64{86}, a, b, I64{0})
+    result: host_call(if symbolic { I64{88} } else { I64{86} }, a, b, I64{0})
     if symbolic { fd_c_path_drop(a, old) } else { fd_c_fs_path_drop(a) }
     fd_c_fs_path_drop(b)
     ^_: fd_error(result, errno)
@@ -469,14 +469,14 @@ fd_operation: fn(state: I64, syscall: I64, a2: I64, a3: I64, errno: I64) {
     requested: host_native_int(length)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     fd_lock(state)
-    result: if (fd_word(state, I64{16}) != I64{0}) -> I64{-9} else -> host_call(I64{217}, fd_word(state, I64{8}), bytes, requested)
+    result: if (fd_word(state, I64{16}) != I64{0}) { I64{-9} } else { host_call(I64{217}, fd_word(state, I64{8}), bytes, requested) }
     fd_unlock(state)
     fd_error(result, errno)
 }
 
 fd_zero: fn(result: I64, zero: I64) {
     // The caller lends one writable Bool byte.
-    rt_text_put(zero, if (result == HOST_WRITE_ZERO) -> I64{1} else -> I64{0})
+    rt_text_put(zero, if (result == HOST_WRITE_ZERO) { I64{1} } else { I64{0} })
 }
 
 #Export(c) jet_fd_open_at_raw: fn(directory: I64, path: I64, flags: I64, mode: I64, errno: I64) -> I64 {
@@ -497,7 +497,7 @@ fd_zero: fn(result: I64, zero: I64) {
     fd_unlock(directory)
     fd_c_path_drop(name, path)
     ^_: fd_error(result, errno)
-    if (result < I64{0}) -> I64{0} else -> fd_new(result, path, (bits & I64{3}) != I64{0})
+    if (result < I64{0}) { I64{0} } else { fd_new(result, path, (bits & I64{3}) != I64{0}) }
 }
 
 // A held-directory entry is statted without following its final symlink and
@@ -533,7 +533,7 @@ fd_zero: fn(result: I64, zero: I64) {
 // any source alias cannot race descriptor-number reuse or invert two locks.
 fd_dup_number: fn(state: I64) -> I64 {
     fd_lock(state)
-    result: if (fd_word(state, I64{16}) != I64{0}) -> I64{-9} else -> host_call(I64{72}, fd_word(state, I64{8}), I64{1030}, I64{3})
+    result: if (fd_word(state, I64{16}) != I64{0}) { I64{-9} } else { host_call(I64{72}, fd_word(state, I64{8}), I64{1030}, I64{3}) }
     fd_unlock(state)
     result
 }
@@ -541,7 +541,7 @@ fd_dup_number: fn(state: I64) -> I64 {
 // BirthTime24: available word, signed seconds, nanoseconds. Linux statx's
 // BTIME support mask is a fact, not a source-level Unsupported error.
 fd_created_finish: fn(result: I64, output: I64, errno: I64) {
-    fd_put(output, I64{0}, if (result == I64{0} && (fd_word(output, I64{0}) & I64{2048}) != I64{0}) -> I64{1} else -> I64{0})
+    fd_put(output, I64{0}, if (result == I64{0} && (fd_word(output, I64{0}) & I64{2048}) != I64{0}) { I64{1} } else { I64{0} })
     fd_put(output, I64{16}, fd_word(output, I64{16}) & I64{4294967295})
     ^_: fd_error(result, errno)
 }
@@ -563,7 +563,7 @@ fd_created_finish: fn(result: I64, output: I64, errno: I64) {
     name: fd_c_fs_path(path)
     ^result: I64{0}
     #Unsafe("the terminated source-approved path and three writable birth-time output words stay live through statx") {
-        result = os_statx_created_i64(I64{-100}, name, if follow -> I64{0} else -> I64{256}, output)
+        result = os_statx_created_i64(I64{-100}, name, if follow { I64{0} } else { I64{256} }, output)
     }
     fd_c_fs_path_drop(name)
     fd_created_finish(result, output, errno)
@@ -640,7 +640,7 @@ fd_created_finish: fn(result: I64, output: I64, errno: I64) {
 
 #Export(c) jet_fd_unlink_at_raw: fn(directory: I64, path: I64, is_directory: Bool, errno: I64) {
     name: fd_c_path(path)
-    fd_operation(directory, I64{263}, name, if is_directory -> I64{512} else -> I64{0}, errno)
+    fd_operation(directory, I64{263}, name, if is_directory { I64{512} } else { I64{0} }, errno)
     fd_c_path_drop(name, path)
 }
 

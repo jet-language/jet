@@ -21,13 +21,13 @@ SyntaxLedgerQuoted: struct {
 
 priv syntax_ledger_tail: fn(text: String, start: Int) -> String Never! {
     bytes: text.bytes()
-    if start >= bytes.len() -> return ""
+    if start >= bytes.len() { return "" }
     String.from_bytes_lossy(bytes[start..<bytes.len()])
 }
 
 priv syntax_ledger_quoted: fn(text: String, field: String) -> SyntaxLedgerQuoted? Never! {
     bytes: text.bytes()
-    if bytes.len() == 0 || (Int{bytes[0]}) != 34 -> return None
+    if bytes.len() == 0 || (Int{bytes[0]}) != 34 { return None }
     ^out: [U8]{}
     ^index: 1
     loop index < bytes.len() {
@@ -36,7 +36,7 @@ priv syntax_ledger_quoted: fn(text: String, field: String) -> SyntaxLedgerQuoted
             return Val(SyntaxLedgerQuoted{value: String.from_bytes_lossy(out), rest: syntax_ledger_tail(text, index + 1)})
         }
         if code == 92 {
-            if index + 1 >= bytes.len() -> return None
+            if index + 1 >= bytes.len() { return None }
             escaped: Int{bytes[index + 1]}
             decoded: if {
                 escaped == 110 -> 10
@@ -46,7 +46,7 @@ priv syntax_ledger_quoted: fn(text: String, field: String) -> SyntaxLedgerQuoted
                 escaped == 92 || escaped == 34 -> escaped
                 else -> -1
             }
-            if decoded < 0 -> return None
+            if decoded < 0 { return None }
             byte: checked(U8{decoded}) ?? return None
             out.push(byte)
             index += 2
@@ -73,7 +73,7 @@ priv syntax_ledger_name_byte: fn(code: Int, at: Int) -> Bool Never! {
 priv syntax_ledger_name_len: fn(text: String) -> Int Never! {
     bytes: text.bytes()
     ^end: 0
-    loop end < bytes.len() && syntax_ledger_name_byte(Int{bytes[end]}, end) -> end += 1
+    loop end < bytes.len() && syntax_ledger_name_byte(Int{bytes[end]}, end) { end += 1 }
     end
 }
 
@@ -84,27 +84,27 @@ priv syntax_ledger_resolve_constant: fn(syntax_files: [CoreDeclarationFile], nam
         loop raw_line in file.text.lines() {
             end: syntax_ledger_name_len(raw_line)
             bytes: raw_line.bytes()
-            if end == 0 || end >= bytes.len() || (Int{bytes[end]}) != 58 -> skip
+            if end == 0 || end >= bytes.len() || (Int{bytes[end]}) != 58 { skip }
             decl_name: String.from_bytes_lossy(bytes[0..<end])
-            if decl_name != name -> skip
+            if decl_name != name { skip }
             count += 1
             initializer: syntax_ledger_tail(raw_line, end + 1).trim()
             if initializer.starts_with("\"") {
                 if syntax_ledger_quoted(initializer, name) == .Val(literal) {
-                    if literal.rest.trim() == "" -> found = Val(literal.value)
+                    if literal.rest.trim() == "" { found = Val(literal.value) }
                 }
             }
         }
     }
-    if count != 1 -> return None
+    if count != 1 { return None }
     found
 }
 
 priv syntax_ledger_parse_row: fn(raw_line: String, syntax_files: [CoreDeclarationFile]) -> SyntaxLexicalEntry? Never! {
     body: raw_line.trim()
-    if !body.starts_with("{{") -> return None
+    if !body.starts_with("{{") { return None }
     head: body.removeprefix("{{").trim_start()
-    if !head.starts_with("spelling:") -> return None
+    if !head.starts_with("spelling:") { return None }
     value: head.removeprefix("spelling:").trim_start()
     ^spelling: ""
     ^after: ""
@@ -114,25 +114,25 @@ priv syntax_ledger_parse_row: fn(raw_line: String, syntax_files: [CoreDeclaratio
         after = literal.rest
     } else {
         end: syntax_ledger_name_len(value)
-        if end == 0 -> return None
+        if end == 0 { return None }
         const_name: String.from_bytes_lossy(value.bytes()[0..<end])
         spelling = syntax_ledger_resolve_constant(syntax_files, const_name) ?? return None
         after = syntax_ledger_tail(value, end)
     }
     separator: after.trim_start()
-    if !separator.starts_with(",") -> return None
+    if !separator.starts_with(",") { return None }
     field: separator.removeprefix(",").trim_start()
-    if !field.starts_with("meaning:") -> return None
+    if !field.starts_with("meaning:") { return None }
     meaning: syntax_ledger_quoted(field.removeprefix("meaning:").trim_start(), "meaning") ?? return None
     close: meaning.rest.trim()
-    if close != "}}" && close != "}}," -> return None
+    if close != "}}" && close != "}}," { return None }
     Val(SyntaxLexicalEntry{spelling: spelling, meaning: meaning.value})
 }
 
 syntax_lexical_ledger_rows: fn(syntax_files: [CoreDeclarationFile]) -> [SyntaxLexicalEntry] {
     ^spellings_text: String?{None}
     loop file in syntax_files {
-        if file.path == SYNTAX_LEXICAL_LEDGER_PATH -> spellings_text = Val(file.text)
+        if file.path == SYNTAX_LEXICAL_LEDGER_PATH { spellings_text = Val(file.text) }
     }
     source: spellings_text ?? build_time_refused("missing {SYNTAX_LEXICAL_LEDGER_PATH} in syntax registry files")
     ^rows: [SyntaxLexicalEntry]{}
@@ -140,14 +140,14 @@ syntax_lexical_ledger_rows: fn(syntax_files: [CoreDeclarationFile]) -> [SyntaxLe
     ^closed: false
     loop raw_line in source.lines() {
         if !inside {
-            if raw_line == SYNTAX_LEXICAL_LEDGER_HEAD -> inside = true
+            if raw_line == SYNTAX_LEXICAL_LEDGER_HEAD { inside = true }
             skip
         }
         if raw_line == "}}" {
             closed = true
             break
         }
-        if raw_line.trim() == "" -> skip
+        if raw_line.trim() == "" { skip }
         entry: syntax_ledger_parse_row(raw_line, syntax_files) ?? build_time_refused("unparsed LEXICAL_LEDGER row in {SYNTAX_LEXICAL_LEDGER_PATH}: {raw_line.trim()}")
         rows.push(entry)
     }

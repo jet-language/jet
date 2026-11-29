@@ -43,7 +43,7 @@ SemaPipePlacement: struct {
 // The first step that never reads `<>`.
 sema_expr_pipe_unread_step: fn(steps: [PipeStep]) -> Int? Never! {
     loop index in 0..<steps.len() {
-        if steps[index].reads == 0 -> return Val(index)
+        if steps[index].reads == 0 { return Val(index) }
     }
     None
 }
@@ -58,10 +58,10 @@ sema_expr_pipe_step_without_value: fn(step: PipeStep, check: ^SemaBodyCheck) -> 
     ^fits: [Int]{}
     forms: [Bool]{false, true}
     loop method in forms {
-        if fits.len() > 0 -> break
+        if fits.len() > 0 { break }
         loop (index, placement) in placements {
-            if placement.method != method -> skip
-            if sema_expr_pipe_fits(placement.value, ^check) -> fits.push(index)
+            if placement.method != method { skip }
+            if sema_expr_pipe_fits(placement.value, ^check) { fits.push(index) }
         }
     }
     if fits.len() == 0 {
@@ -71,7 +71,7 @@ sema_expr_pipe_step_without_value: fn(step: PipeStep, check: ^SemaBodyCheck) -> 
         fit: placements[fits[0]]
         return diagnostic_with_edit(sema_error("E0438", step.span, what, why, "Write `<>` where the value goes: `{fit.shown}`"), fit.edit)
     }
-    shown: (loop fit_index in fits -> "`{placements[fit_index].shown}`").join(", ")
+    shown: ([loop fit_index in fits { "`{placements[fit_index].shown}`" }]).join(", ")
     ^diagnostic: diagnostic_with_edit_grade(sema_error("E0438", step.span, what, why, "`<>` fits in more than one place: {shown}; write it where the value goes"), placements[fits[0]].edit, DiagnosticFixApplicability.Suggested, DiagnosticFixSafety.NeedsReview)
     loop index in 1..<fits.len() {
         diagnostic = diagnostic_with_alternative_edit(diagnostic, placements[fits[index]].edit)
@@ -104,8 +104,8 @@ sema_expr_pipe_placements: fn(step: PipeStep, check: ^SemaBodyCheck) -> [SemaPip
         return placements
     }
     if step.value == .Call(call, id) {
-        if sema_expr_pipe_fits(step.value, ^check) -> return placements
-        written: loop arg in call.args -> sema_expr_pipe_argument_text(arg)
+        if sema_expr_pipe_fits(step.value, ^check) { return placements }
+        written: [loop arg in call.args { sema_expr_pipe_argument_text(arg) }]
         // The step ends at the call's `)`.
         close: step.span.end - 1
         loop slot in 0..call.args.len() {
@@ -114,15 +114,15 @@ sema_expr_pipe_placements: fn(step: PipeStep, check: ^SemaBodyCheck) -> [SemaPip
             loop index in 0..<call.args.len() {
                 if index == slot {
                     args.push(sema_expr_pipe_argument(step))
-                    shown = if shown == "" -> "<>" else -> "{shown}, <>"
+                    shown = if shown == "" { "<>" } else { "{shown}, <>" }
                 }
                 // copy: each placement owns its rewritten step.
                 args.push(call.args[index].copy())
-                shown = if shown == "" -> written[index] else -> "{shown}, {written[index]}"
+                shown = if shown == "" { written[index] } else { "{shown}, {written[index]}" }
             }
             if slot == call.args.len() {
                 args.push(sema_expr_pipe_argument(step))
-                shown = if shown == "" -> "<>" else -> "{shown}, <>"
+                shown = if shown == "" { "<>" } else { "{shown}, <>" }
             }
             edit: sema_expr_pipe_slot_edit(call.args, slot, close)
             // copy: each placement owns its rewritten step.
@@ -144,7 +144,7 @@ sema_expr_pipe_slot_edit: fn(args: [CallArg], slot: Int, close: Int) -> TextEdit
     if slot < args.len() {
         return TextEdit{span: Span{start: args[slot].span.start, end: args[slot].span.start}, new_text: "<>, "}
     }
-    if args.len() > 0 -> return TextEdit{span: Span{start: close, end: close}, new_text: ", <>"}
+    if args.len() > 0 { return TextEdit{span: Span{start: close, end: close}, new_text: ", <>"} }
     TextEdit{span: Span{start: close, end: close}, new_text: "<>"}
 }
 
@@ -163,10 +163,10 @@ sema_expr_pipe_argument: fn(step: PipeStep) -> CallArg Never! {
 sema_expr_pipe_argument_text: fn(arg: CallArg) -> String Never! {
     ^text: "…"
     // copy: the text outlives the argument it reads.
-    if arg.expr == .Ident(name, _, _) -> text = name.copy()
-    if arg.expr == .Int(value, _, _, raw, _) -> text = raw ?? "{value}"
-    if arg.expr == .Bool(value, _, _) -> text = "{value}"
-    if arg.label == .Val(label) -> return "{label.name}: {text}"
+    if arg.expr == .Ident(name, _, _) { text = name.copy() }
+    if arg.expr == .Int(value, _, _, raw, _) { text = raw ?? "{value}" }
+    if arg.expr == .Bool(value, _, _) { text = "{value}" }
+    if arg.label == .Val(label) { return "{label.name}: {text}" }
     text
 }
 
@@ -181,22 +181,22 @@ sema_expr_pipe_argument_text: fn(arg: CallArg) -> String Never! {
 sema_expr_check_pipe: fn(head: Expr, steps: [PipeStep], span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
     // Step k reads its hidden name, bound to the head (k = 0) or to step k - 1.
     ^bindings: [Stmt]{}
-    in_place: if head == .Ident(name, _, _) -> name == steps[0].name else -> false
+    in_place: if head == .Ident(name, _, _) { name == steps[0].name } else { false }
     ^pipe_symbol: SymbolID?{None}
     if in_place {
         if sema_scope_resolve(check.scopes, steps[0].name) == .Val(symbol) {
             pipe_symbol = Val(symbol.id)
         }
     }
-    if !in_place -> bindings.push(sema_expr_pipe_binding(steps[0].name, head, steps[0].span))
+    if !in_place { bindings.push(sema_expr_pipe_binding(steps[0].name, head, steps[0].span)) }
     loop index in 1..<steps.len() {
         bindings.push(sema_expr_pipe_binding(steps[index].name, steps[index - 1].value, steps[index].span))
     }
     unread: sema_expr_pipe_unread_step(steps)
     // The bindings up to the one an unread step receives.
     if unread == .Val(index) {
-        bound: if in_place -> index else -> index + 1
-        loop bindings.len() > bound -> ^_: bindings.pop()
+        bound: if in_place { index } else { index + 1 }
+        loop bindings.len() > bound { ^_: bindings.pop() }
     }
     last: steps[steps.len() - 1]
     return_type: check.scopes.return_type
@@ -210,13 +210,13 @@ sema_expr_check_pipe: fn(head: Expr, steps: [PipeStep], span: Span, expected: Ty
         first_checked: sema_check_statements([Stmt]{bindings[0]}, return_type, ^check, check.scopes.loop_depth)
         check.scopes.pipe_in_place_symbol = previous_pipe_symbol
         checked_bindings_complete = first_checked.complete
-        loop stmt in first_checked.value -> checked_bindings_stmts.push(stmt)
+        loop stmt in first_checked.value { checked_bindings_stmts.push(stmt) }
         if checked_bindings_complete && bindings.len() > 1 {
             ^rest: [Stmt]{}
-            loop index in 1..<bindings.len() -> rest.push(bindings[index])
+            loop index in 1..<bindings.len() { rest.push(bindings[index]) }
             rest_checked: sema_check_statements(rest, return_type, ^check, check.scopes.loop_depth)
             checked_bindings_complete = rest_checked.complete
-            loop stmt in rest_checked.value -> checked_bindings_stmts.push(stmt)
+            loop stmt in rest_checked.value { checked_bindings_stmts.push(stmt) }
         }
     } else {
         check.scopes.pipe_in_place_symbol = previous_pipe_symbol
@@ -239,7 +239,7 @@ sema_expr_check_pipe: fn(head: Expr, steps: [PipeStep], span: Span, expected: Ty
         sema_scope_leave(^check.scopes, ^check.state)
         return None
     }
-    if in_place && steps.len() == 1 -> check.scopes.pipe_in_place_symbol = pipe_symbol else {
+    if in_place && steps.len() == 1 { check.scopes.pipe_in_place_symbol = pipe_symbol } else {
         check.scopes.pipe_in_place_symbol = previous_pipe_symbol
     }
     checked_last: sema_check_expression(last.value, expected, ^check)

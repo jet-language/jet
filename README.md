@@ -34,7 +34,7 @@ Args: struct {
 count_words: fn(text: String) -> [String:Int] {
     ^counts: [String:Int]{}
     loop word in text.lower().replace("\n", " ").split(" ") {
-        if word != "" -> counts[word] = (counts.get(word) ?? 0) + 1
+        if word != "" { counts[word] = (counts.get(word) ?? 0) + 1 }
     }
     counts
 }
@@ -48,9 +48,9 @@ count_words: fn(text: String) -> [String:Int] {
 run: fn(args: Args) {
     text: fs.read(args.path)!
     ^rows: [{word: String, n: Int}]{}
-    loop (word, n) in count_words(text) -> rows.push({word: word, n: n})
+    loop (word, n) in count_words(text) { rows.push({word: word, n: n}) }
     rows.sort_by(fn(a, b) { (b.n <=> a.n).then(a.word <=> b.word) })
-    loop row in rows.take(args.top) -> print("{row.n}  {row.word}")
+    loop row in rows.take(args.top) { print("{row.n}  {row.word}") }
 }
 ```
 
@@ -106,10 +106,10 @@ Every error says what happened, why the rule exists, and how to fix it:
 ```console
 $ jet run oops.jet
 Error: Jet.ImmutableAssignment: `total` was made with `:`, so it can't change
-  --> oops.jet:3:23
+  --> oops.jet:3:22
     |
-  3 |     loop n in 1..3 -> total = total + n
-    |                       ^^^^^
+  3 |     loop n in 1..3 { total = total + n }
+    |                      ^^^^^
  Why: Only changeable bindings and parameters declared with the write mark `^` can be changed
  Fix: Declare it with `^total: ...` instead
 More: jet-lang.dev/e/Jet.ImmutableAssignment

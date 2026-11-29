@@ -66,13 +66,13 @@ X509_CREATE_SET: 0x31
 x509_create_c_text: fn(text: String) -> [U8] Never! {
     s: text.bytes()
     ^end: 0
-    loop end < s.len() && s[end] != X509_CREATE_NUL -> end += 1
+    loop end < s.len() && s[end] != X509_CREATE_NUL { end += 1 }
     cipher.bytes_of(s, 0, end)
 }
 
 // The byte at s[at], the terminating NUL at or past `end`.
 x509_create_byte: fn(s: [U8], at: Int, end: Int) -> U8 Never! {
-    if at < end -> return s[at]
+    if at < end { return s[at] }
     X509_CREATE_NUL
 }
 
@@ -124,7 +124,7 @@ x509_attr_descr_from_name: fn(name: [U8]) -> X509AttrDescr? Never! {
 x509_create_hexpair: fn(s: [U8], at: Int) -> Int Never! {
     hi: x509.x509_hex_value(Int{s[at]})
     lo: x509.x509_hex_value(Int{s[at + 1]})
-    if hi < 0 || lo < 0 -> return -1
+    if hi < 0 || lo < 0 { return -1 }
     hi * 16 + lo
 }
 
@@ -138,16 +138,16 @@ x509_create_value_string: fn(s: [U8], from: Int, to: Int) -> [U8] x509.X509Error
     loop c < to {
         if s[c] == x509.X509_BACKSLASH {
             c += 1
-            n: if c + 1 < to -> x509_create_hexpair(s, c) else -> -1
+            n: if c + 1 < to { x509_create_hexpair(s, c) } else { -1 }
             if n != -1 {
-                if n == 0 -> return Err(.InvalidName(None))
+                if n == 0 { return Err(.InvalidName(None)) }
                 out.push(U8{n})
                 c += 1
             } else if c < to && X509_CREATE_ESCAPABLE.contains(s[c]) { out.push(s[c]) } else {
                 return Err(.InvalidName(None))
             }
         } else { out.push(s[c]) }
-        if out.len() == x509.X509_MAX_DN_NAME_SIZE -> return Err(.InvalidName(None))
+        if out.len() == x509.X509_MAX_DN_NAME_SIZE { return Err(.InvalidName(None)) }
         c += 1
     }
     Ok(out)
@@ -159,21 +159,21 @@ x509_create_value_string: fn(s: [U8], from: Int, to: Int) -> [U8] x509.X509Error
 // X509_MAX_DN_NAME_SIZE bytes, or a NUL in a string type is InvalidName.
 x509_create_value_hex_der: fn(s: [U8], from: Int, to: Int) -> {val: [U8], tag_id: Int} x509.X509Error! {
     digits: to - from
-    if digits %% 2 != 0 -> return Err(.InvalidName(None))
+    if digits %% 2 != 0 { return Err(.InvalidName(None)) }
     der_len: digits /% 2
-    if der_len > x509.X509_MAX_DN_NAME_SIZE + 4 || der_len < 1 -> return Err(.InvalidName(None))
+    if der_len > x509.X509_MAX_DN_NAME_SIZE + 4 || der_len < 1 { return Err(.InvalidName(None)) }
     ^der: [U8]{}
     loop i in 0..<der_len {
         v: x509_create_hexpair(s, from + 2 * i)
-        if v < 0 -> return Err(.InvalidName(None))
+        if v < 0 { return Err(.InvalidName(None)) }
         der.push(U8{v})
     }
     tag_id: Int{der[0]}
     ^p: 1
     val_len: asn1.get_len(der, ^p, der_len) !! return Err(.InvalidName(None))
-    if val_len > x509.X509_MAX_DN_NAME_SIZE -> return Err(.InvalidName(None))
+    if val_len > x509.X509_MAX_DN_NAME_SIZE { return Err(.InvalidName(None)) }
     val: cipher.bytes_of(der, p, val_len)
-    if asn1.is_string_tag(tag_id) && val.contains(X509_CREATE_NUL) -> return Err(.InvalidName(None))
+    if asn1.is_string_tag(tag_id) && val.contains(X509_CREATE_NUL) { return Err(.InvalidName(None)) }
     Ok({val: val, tag_id: tag_id})
 }
 
@@ -187,7 +187,7 @@ x509_create_value_hex_der: fn(s: [U8], from: Int, to: Int) -> {val: [U8], tag_id
 /// its first NUL, as the C string does. BadInput when `head` holds names;
 /// InvalidName for malformed text or text with no attribute.
 x509_string_to_names: fn(head: ^[asn1.NamedData], name: String) x509.X509Error! {
-    if head.len() != 0 -> return Err(.BadInput)
+    if head.len() != 0 { return Err(.BadInput) }
     s: x509_create_c_text(name)
     end: s.len()
     ^start: 0
@@ -217,7 +217,7 @@ x509_string_to_names: fn(head: ^[asn1.NamedData], name: String) x509.X509Error! 
             in_attr_type = false
         }
         if !in_attr_type && ((ch == X509_CREATE_COMMA && s[c - 1] != x509.X509_BACKSLASH) || c == end) {
-            if start == c -> return Err(.InvalidName(None))
+            if start == c { return Err(.InvalidName(None)) }
             ^value: [U8]{}
             ^tag_id: default_tag
             if s[start] == x509.X509_HASH_SIGN {
@@ -225,19 +225,19 @@ x509_string_to_names: fn(head: ^[asn1.NamedData], name: String) x509.X509Error! 
                 value = der.val
                 tag_id = der.tag_id
             } else {
-                if numericoid -> return Err(.InvalidName(None))
+                if numericoid { return Err(.InvalidName(None)) }
                 value = x509_create_value_string(s, start, c)!
             }
             at: asn1.store_named_data(^head, oid, value)
             head[at].val_tag = tag_id
-            loop c < end && x509_create_byte(s, c + 1, end) == x509.X509_SPACE -> c += 1
+            loop c < end && x509_create_byte(s, c + 1, end) == x509.X509_SPACE { c += 1 }
             start = c + 1
             in_attr_type = true
             parsed = true
         }
         c += 1
     }
-    if !parsed -> return Err(.InvalidName(None))
+    if !parsed { return Err(.InvalidName(None)) }
 }
 
 /// Add the extension `oid` to `head`, or replace its value, with the DER
@@ -245,8 +245,8 @@ x509_string_to_names: fn(head: ^[asn1.NamedData], name: String) x509.X509Error! 
 /// critical flag as one byte and then `val`, as mbedtls stores it.
 x509_set_extension: fn(head: ^[asn1.NamedData], oid: [U8], critical: Bool, val: [U8]) Never! {
     ^stored: [U8]{}
-    stored.push(if critical -> U8{1} else -> U8{0})
-    loop b in val -> stored.push(b)
+    stored.push(if critical { U8{1} } else { U8{0} })
+    loop b in val { stored.push(b) }
     _: asn1.store_named_data(^head, oid, stored)
 }
 
@@ -265,7 +265,7 @@ x509_write_name: fn(buf: ^[U8], p: ^Int, start: Int, entry: asn1.NamedData) -> I
 /// order (mbedtls_x509_write_names).
 x509_write_names: fn(buf: ^[U8], p: ^Int, start: Int, names: [asn1.NamedData]) -> Int asn1.ASN1Error! {
     ^len: 0
-    loop entry in names -> len += x509_write_name(^buf, ^p, start, entry)!
+    loop entry in names { len += x509_write_name(^buf, ^p, start, entry)! }
     total: asn1.write_len_and_tag(^buf, ^p, start, len, X509_CREATE_SEQUENCE)!
     Ok(total)
 }
@@ -274,10 +274,10 @@ x509_write_names: fn(buf: ^[U8], p: ^Int, start: Int, names: [asn1.NamedData]) -
 /// unless `pk_alg` is ECDSA, whose parameters RFC 5480 and RFC 5758 leave
 /// absent, then `sig` as a BIT STRING (mbedtls_x509_write_sig).
 x509_write_sig: fn(buf: ^[U8], p: ^Int, start: Int, oid: [U8], sig: [U8], pk_alg: oids.PKType) -> Int asn1.ASN1Error! {
-    if p < start || p - start < sig.len() -> return Err(.BufTooSmall)
+    if p < start || p - start < sig.len() { return Err(.BufTooSmall) }
     p -= sig.len()
-    loop i in 0..<sig.len() -> buf[p + i] = sig[i]
-    if p - start < 1 -> return Err(.BufTooSmall)
+    loop i in 0..<sig.len() { buf[p + i] = sig[i] }
+    if p - start < 1 { return Err(.BufTooSmall) }
     p -= 1
     buf[p] = U8{0}
     ^len: asn1.write_len_and_tag(^buf, ^p, start, sig.len() + 1, asn1.ASN1_BIT_STRING)!
@@ -290,7 +290,7 @@ x509_write_sig: fn(buf: ^[U8], p: ^Int, start: Int, oid: [U8], sig: [U8], pk_alg
 // (x509_write_extension).
 x509_write_extension: fn(buf: ^[U8], p: ^Int, start: Int, ext: asn1.NamedData) -> Int asn1.ASN1Error! {
     ^len: asn1.write_octet_string(^buf, ^p, start, cipher.bytes_of(ext.val, 1, ext.val.len() - 1))!
-    if ext.val[0] != (U8{0}) -> len += asn1.write_bool(^buf, ^p, start, true)!
+    if ext.val[0] != (U8{0}) { len += asn1.write_bool(^buf, ^p, start, true)! }
     len += asn1.write_oid(^buf, ^p, start, ext.oid)!
     total: asn1.write_len_and_tag(^buf, ^p, start, len, X509_CREATE_SEQUENCE)!
     Ok(total)
@@ -300,7 +300,7 @@ x509_write_extension: fn(buf: ^[U8], p: ^Int, start: Int, ext: asn1.NamedData) -
 /// around them (mbedtls_x509_write_extensions).
 x509_write_extensions: fn(buf: ^[U8], p: ^Int, start: Int, exts: [asn1.NamedData]) -> Int asn1.ASN1Error! {
     ^len: 0
-    loop ext in exts -> len += x509_write_extension(^buf, ^p, start, ext)!
+    loop ext in exts { len += x509_write_extension(^buf, ^p, start, ext)! }
     Ok(len)
 }
 
@@ -344,8 +344,8 @@ x509_write_set_san_common: fn(extensions: ^[asn1.NamedData], sans: [X509SanEntry
     // each value, and two of each around each name of a directoryName.
     ^buf_len: 0
     loop san in sans {
-        if x509write_san_unstructured(san.kind) -> buf_len += san.name.len() + 5 else if san.kind == x509.X509_SAN_DIRECTORY_NAME {
-            loop entry in san.directory -> buf_len += 10 + entry.oid.len() + entry.val.len()
+        if x509write_san_unstructured(san.kind) { buf_len += san.name.len() + 5 } else if san.kind == x509.X509_SAN_DIRECTORY_NAME {
+            loop entry in san.directory { buf_len += 10 + entry.oid.len() + entry.val.len() }
             buf_len += 5
         } else { return Err(.FeatureUnavailable(None)) }
     }
@@ -359,15 +359,15 @@ x509_write_set_san_common: fn(extensions: ^[asn1.NamedData], sans: [X509SanEntry
 // A key failure as mbedtls returns it: its bare ASN.1 code for a buffer the
 // key does not fit, the PK error otherwise.
 x509write_pk_failure: fn(e: pk.PKError) -> x509.X509Error Never! {
-    if e == .Asn1(a) -> return x509.X509Error.Asn1(a)
+    if e == .Asn1(a) { return x509.X509Error.Asn1(a) }
     x509.X509Error.PK(e)
 }
 
 // The signature algorithm of `key`: RSA for an RSA or RSA-alt key, ECDSA
 // for an EC one; InvalidAlg for none.
 x509write_pk_alg: fn(key: pk.PKContext) -> oids.PKType x509.X509Error! {
-    if pk.pk_can_do(key, .RSA) -> return Ok(.RSA)
-    if pk.pk_can_do(key, .ECDSA) -> return Ok(.ECDSA)
+    if pk.pk_can_do(key, .RSA) { return Ok(.RSA) }
+    if pk.pk_can_do(key, .ECDSA) { return Ok(.ECDSA) }
     Err(.InvalidAlg(None))
 }
 
@@ -379,7 +379,7 @@ x509write_signed: fn(size: Int, tbs: [U8], sig_oid: [U8], sig: [U8], pk_alg: oid
     ^c2: size
     sig_len: x509_write_sig(^buf, ^c2, tbs.len(), sig_oid, sig, pk_alg)!
     ^c: c2 - tbs.len()
-    loop i in 0..<tbs.len() -> buf[c + i] = tbs[i]
+    loop i in 0..<tbs.len() { buf[c + i] = tbs[i] }
     total: asn1.write_len_and_tag(^buf, ^c, 0, tbs.len() + sig_len, X509_CREATE_SEQUENCE)!
     Ok(cipher.bytes_of(buf, c, total))
 }
@@ -436,7 +436,7 @@ x509write_crt_set_issuer_name: fn(ctx: ^X509WriteCert, name: String) x509.X509Er
 /// (mbedtls_x509write_crt_set_serial_raw); BadInput past
 /// X509_RFC5280_MAX_SERIAL_LEN bytes.
 x509write_crt_set_serial_raw: fn(ctx: ^X509WriteCert, serial: [U8]) x509.X509Error! {
-    if serial.len() > X509_RFC5280_MAX_SERIAL_LEN -> return Err(.BadInput)
+    if serial.len() > X509_RFC5280_MAX_SERIAL_LEN { return Err(.BadInput) }
     ctx.serial = serial.copy()
 }
 
@@ -473,7 +473,7 @@ x509write_crt_set_extension: fn(ctx: ^X509WriteCert, oid: [U8], critical: Bool, 
 x509write_basic_constraints_der: fn(buf: ^[U8], p: ^Int, is_ca: Bool, max_pathlen: Int) -> Int asn1.ASN1Error! {
     ^len: 0
     if is_ca {
-        if max_pathlen >= 0 -> len += asn1.write_int(^buf, ^p, 0, max_pathlen)!
+        if max_pathlen >= 0 { len += asn1.write_int(^buf, ^p, 0, max_pathlen)! }
         len += asn1.write_bool(^buf, ^p, 0, true)!
     }
     total: asn1.write_len_and_tag(^buf, ^p, 0, len, X509_CREATE_SEQUENCE)!
@@ -485,7 +485,7 @@ x509write_basic_constraints_der: fn(buf: ^[U8], p: ^Int, is_ca: Bool, max_pathle
 /// 4.2.1.9); a negative `max_pathlen` leaves the path unlimited. BadInput
 /// for a CA path length over 127.
 x509write_crt_set_basic_constraints: fn(ctx: ^X509WriteCert, is_ca: Bool, max_pathlen: Int) x509.X509Error! {
-    if is_ca && max_pathlen > 127 -> return Err(.BadInput)
+    if is_ca && max_pathlen > 127 { return Err(.BadInput) }
     ^buf: cipher.zero_bytes(9)
     ^p: 9
     len: x509write_basic_constraints_der(^buf, ^p, is_ca, max_pathlen) !! return Err(.Asn1(err))
@@ -496,7 +496,7 @@ x509write_crt_set_basic_constraints: fn(ctx: ^X509WriteCert, is_ca: Bool, max_pa
 // AuthorityKeyIdentifier.
 x509write_key_identifier_der: fn(buf: ^[U8], p: ^Int, hash: [U8], tag_id: Int, authority: Bool) -> Int asn1.ASN1Error! {
     ^len: asn1.write_tagged_string(^buf, ^p, 0, tag_id, hash)!
-    if authority -> len = asn1.write_len_and_tag(^buf, ^p, 0, len, X509_CREATE_SEQUENCE)!
+    if authority { len = asn1.write_len_and_tag(^buf, ^p, 0, len, X509_CREATE_SEQUENCE)! }
     Ok(len)
 }
 
@@ -515,9 +515,9 @@ x509write_crt_set_key_identifier: fn(ctx: ^X509WriteCert, authority: Bool) x509.
     }
     hash: hashes.hash(.SHA1, cipher.bytes_of(buf, p, size - p))
     p = size
-    tag_id: if authority -> asn1.ASN1_CONTEXT_SPECIFIC else -> asn1.ASN1_OCTET_STRING
+    tag_id: if authority { asn1.ASN1_CONTEXT_SPECIFIC } else { asn1.ASN1_OCTET_STRING }
     len: x509write_key_identifier_der(^buf, ^p, hash, tag_id, authority) !! return Err(.Asn1(err))
-    oid: if authority -> oids.OID_AUTHORITY_KEY_IDENTIFIER else -> oids.OID_SUBJECT_KEY_IDENTIFIER
+    oid: if authority { oids.OID_AUTHORITY_KEY_IDENTIFIER } else { oids.OID_SUBJECT_KEY_IDENTIFIER }
     x509_set_extension(^ctx.extensions, oid, false, cipher.bytes_of(buf, p, len))
 }
 
@@ -540,12 +540,12 @@ X509WRITE_KU_ALLOWED: 0x80FF
 /// (mbedtls_x509write_crt_set_key_usage, RFC 5280 section 4.2.1.3);
 /// FeatureUnavailable for any other bit.
 x509write_crt_set_key_usage: fn(ctx: ^X509WriteCert, key_usage: Int) x509.X509Error! {
-    if key_usage &~ X509WRITE_KU_ALLOWED != 0 -> return Err(.FeatureUnavailable(None))
+    if key_usage &~ X509WRITE_KU_ALLOWED != 0 { return Err(.FeatureUnavailable(None)) }
     ku: [U8]{U8{key_usage & 0xFF}, U8{(key_usage >> 8) & 0xFF}}
     ^buf: cipher.zero_bytes(5)
     ^p: 5
     len: asn1.write_named_bitstring(^buf, ^p, 0, ku, 9) !! return Err(.Asn1(err))
-    if len < 3 || len > 5 -> return Err(.InvalidFormat(None))
+    if len < 3 || len > 5 { return Err(.InvalidFormat(None)) }
     x509_set_extension(^ctx.extensions, oids.OID_KEY_USAGE, true, cipher.bytes_of(buf, p, len))
 }
 
@@ -566,7 +566,7 @@ x509write_ext_key_usage_der: fn(buf: ^[U8], p: ^Int, exts: [[U8]]) -> Int asn1.A
 /// section 4.2.1.12). BadInput for no OID, and the ASN.1 BufTooSmall past
 /// the 256 bytes mbedtls gives the value.
 x509write_crt_set_ext_key_usage: fn(ctx: ^X509WriteCert, exts: [[U8]]) x509.X509Error! {
-    if exts.len() == 0 -> return Err(.BadInput)
+    if exts.len() == 0 { return Err(.BadInput) }
     ^buf: cipher.zero_bytes(256)
     ^p: 256
     len: x509write_ext_key_usage_der(^buf, ^p, exts) !! return Err(.Asn1(err))
@@ -654,7 +654,7 @@ x509write_crt_der: fn<R: RNG>(ctx: ^X509WriteCert, size: Int, rng: ^R) -> [U8] x
     // Serial ::= INTEGER, with a 0x00 byte first when its top bit is set.
     ^serial_len: asn1.write_raw_buffer(^buf, ^c, 0, ctx.serial) !! return Err(.Asn1(err))
     if buf[c] & (U8{0x80}) != (U8{0}) {
-        if c < 1 -> return Err(.BufferTooSmall)
+        if c < 1 { return Err(.BufferTooSmall) }
         c -= 1
         buf[c] = U8{0}
         serial_len += 1

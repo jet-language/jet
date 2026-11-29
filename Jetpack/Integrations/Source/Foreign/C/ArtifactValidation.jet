@@ -39,7 +39,7 @@ pkg_cffi_validate_link_inputs: fn(lib: String, project_root: String, target: Str
     generated: [String]{JAVA_MODULE_ROOT, JS_MODULE_ROOT, PY_MODULE_ROOT}
     loop root in generated {
         prefix: pkg_foreign_bridge_prefix(root)
-        if !lib.starts_with(prefix) -> skip
+        if !lib.starts_with(prefix) { skip }
         actual: lib.removeprefix(prefix)
         directory: files.join(bindings_root, pkg_foreign_bindings_subdir(root))
         return pkg_cffi_validate_generated_artifact(files.join(directory, "{actual}.provenance"), files.join(directory, "lib{lib}.a"), lib)!
@@ -148,12 +148,12 @@ pkg_cffi_validate_c_binding: fn(lib: String, project_root: String, overlay_overr
     source: files.read(cache) !! return Err(pkg_cffi_error(pkg_cffi_e3208(cache, lib, "the generated C cache could not be read ({err})")))
     ^expected: pkg_cffi_binding_symbols(source)
     loop overlay in overlay_overrides {
-        if overlay.lib != lib -> skip
+        if overlay.lib != lib { skip }
         ^remaining: [String]{}
         loop symbol in expected {
-            if symbol != overlay.generated_symbol -> remaining.push(symbol)
+            if symbol != overlay.generated_symbol { remaining.push(symbol) }
         }
-        if !remaining.contains(overlay.overlay_symbol) -> remaining.push(overlay.overlay_symbol)
+        if !remaining.contains(overlay.overlay_symbol) { remaining.push(overlay.overlay_symbol) }
         remaining.sort()
         expected = remaining
     }
@@ -163,7 +163,7 @@ pkg_cffi_validate_c_binding: fn(lib: String, project_root: String, overlay_overr
     defined: pkg_cffi_nm_symbols(input.path, false) !! return Err(pkg_cffi_error(pkg_cffi_e3208(cache, lib, "could not inventory exported symbols in `{input.path}` ({err.message})")))
     ^missing: [String]{}
     loop symbol in expected {
-        if !defined.contains(pkg_cffi_normalize_nm_symbol(symbol)) -> missing.push(symbol)
+        if !defined.contains(pkg_cffi_normalize_nm_symbol(symbol)) { missing.push(symbol) }
     }
     if missing.len() == 0 {
         return
@@ -195,7 +195,7 @@ pkg_cffi_binding_symbols: fn(source: String) -> [String] Never! {
             .Val(quoted) -> quoted.before
             .None -> parts.after
         }
-        if symbol != "" && !symbols.contains(symbol) -> symbols.push(symbol)
+        if symbol != "" && !symbols.contains(symbol) { symbols.push(symbol) }
     }
     symbols.sort()
     symbols
@@ -220,7 +220,7 @@ pkg_cffi_validate_cpp_symbols: fn(actual: String, lib: String, generated_archive
     }
     ^inputs: [ArchiveInput]{}
     loop input in pkg_bridge_local_archive_inputs(flags.lib_dirs, libraries) {
-        if files.is_file(input.path) -> inputs.push(input)
+        if files.is_file(input.path) { inputs.push(input) }
     }
     if inputs.len() == 0 {
         return
@@ -232,13 +232,13 @@ pkg_cffi_validate_cpp_symbols: fn(actual: String, lib: String, generated_archive
         }
         exported: pkg_cffi_nm_symbols(input.path, false) !! return Err(pkg_cffi_error(pkg_cffi_e3208(generated_archive, lib, "could not inventory exported symbols in `{input.path}` ({err.message})")))
         loop symbol in exported {
-            if !defined.contains(symbol) -> defined.push(symbol)
+            if !defined.contains(symbol) { defined.push(symbol) }
         }
     }
     undefined: pkg_cffi_nm_symbols(generated_archive, true) !! return Err(pkg_cffi_error(pkg_cffi_e3208(generated_archive, lib, "could not inventory bound symbols in `{generated_archive}` ({err.message})")))
     ^missing: [String]{}
     loop symbol in undefined {
-        if pkg_cffi_ignorable_cpp_symbol(symbol) || defined.contains(symbol) -> skip
+        if pkg_cffi_ignorable_cpp_symbol(symbol) || defined.contains(symbol) { skip }
         missing.push(symbol)
     }
     if missing.len() == 0 {
@@ -248,7 +248,7 @@ pkg_cffi_validate_cpp_symbols: fn(actual: String, lib: String, generated_archive
 }
 
 pkg_cffi_cpp_runtime_library: fn(name: String, target: String) -> Bool Never! {
-    if name == pkg_ffi_cxx_runtime_for_target(target) -> return true
+    if name == pkg_ffi_cxx_runtime_for_target(target) { return true }
     if name == {
         "c" | "m" | "dl" | "pthread" | "rt" | "gcc_s" -> true
         else -> false
@@ -258,12 +258,12 @@ pkg_cffi_cpp_runtime_library: fn(name: String, target: String) -> Bool Never! {
 // `nm -g [-u] <path>`: the sorted global (or undefined) symbols.
 pkg_cffi_nm_symbols: fn(path: String, undefined: Bool) -[Exec, Time.Wait]> [String] ForeignBridgeError! {
     ^argv: [String]{"nm", "-g"}
-    if undefined -> argv.push("-u")
+    if undefined { argv.push("-u") }
     argv.push(path.copy())
     receipt: process.cmd(argv).run() !! return Err(pkg_bridge_error(pkg_bridge_spawn_error("nm", err)))
     if !receipt.success {
         detail: receipt.errors.trim()
-        return Err(pkg_bridge_error(if detail == "" -> "nm rejected the native archive" else -> detail))
+        return Err(pkg_bridge_error(if detail == "" { "nm rejected the native archive" } else { detail }))
     }
     Ok(pkg_cffi_parse_nm_symbols(receipt.output, undefined))
 }
@@ -273,13 +273,13 @@ pkg_cffi_parse_nm_symbols: fn(output: String, undefined: Bool) -> [String] Never
     ^symbols: [String]{}
     loop line in pkg_bridge_text_lines(output) {
         tokens: pkg_cffi_whitespace_tokens(line)
-        if tokens.len() < 2 -> skip
+        if tokens.len() < 2 { skip }
         is_undefined: tokens.contains("U") || tokens.contains("u")
-        if undefined != is_undefined -> skip
+        if undefined != is_undefined { skip }
         symbol: tokens[tokens.len() - 1]
-        if symbol == "" || symbol == "?" -> skip
+        if symbol == "" || symbol == "?" { skip }
         normalized: pkg_cffi_normalize_nm_symbol(symbol)
-        if !symbols.contains(normalized) -> symbols.push(normalized)
+        if !symbols.contains(normalized) { symbols.push(normalized) }
     }
     symbols.sort()
     symbols
@@ -298,12 +298,12 @@ CFFI_IGNORABLE_CPP_NAMES: [String]{"abort", "free", "malloc", "memcpy", "memmove
 // leave undefined for the platform to supply.
 pkg_cffi_ignorable_cpp_symbol: fn(raw: String) -> Bool Never! {
     ^symbol: raw
-    loop symbol.starts_with("_") -> symbol = symbol.removeprefix("_")
+    loop symbol.starts_with("_") { symbol = symbol.removeprefix("_") }
     loop prefix in CFFI_IGNORABLE_CPP_PREFIXES {
-        if symbol.starts_with(prefix) -> return true
+        if symbol.starts_with(prefix) { return true }
     }
     loop fragment in CFFI_IGNORABLE_CPP_FRAGMENTS {
-        if symbol.contains(fragment) -> return true
+        if symbol.contains(fragment) { return true }
     }
     CFFI_IGNORABLE_CPP_NAMES.contains(symbol)
 }

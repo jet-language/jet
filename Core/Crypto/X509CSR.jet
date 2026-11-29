@@ -101,7 +101,7 @@ x509_csr_get_version: fn(data: [U8], p: ^Int, end: Int) -> Int x509.X509Error! {
     if asn1.get_int(data, ^p, end) == {
         .Ok(ver) -> Ok(ver)
         .Err(e) -> {
-            if e == .UnexpectedTag -> return Ok(0)
+            if e == .UnexpectedTag { return Ok(0) }
             Err(.InvalidVersion(Val(e)))
         }
     }
@@ -121,12 +121,12 @@ x509_csr_parse_extensions: fn(csr: ^X509CSR, data: [U8], p: ^Int, end: Int, cb: 
         if asn1.get_bool(data, ^p, end_ext_data) == {
             .Ok(value) -> { is_critical = value }
             .Err(e) -> {
-                if e != .UnexpectedTag -> return Err(.InvalidExtensions(Val(e)))
+                if e != .UnexpectedTag { return Err(.InvalidExtensions(Val(e))) }
             }
         }
         len = asn1.get_tag(data, ^p, end_ext_data, asn1.ASN1_OCTET_STRING) !! return Err(.InvalidExtensions(Val(err)))
         end_ext_octet: p + len
-        if end_ext_octet != end_ext_data -> return Err(.InvalidExtensions(Val(.LengthMismatch)))
+        if end_ext_octet != end_ext_data { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
         ext_type: oids.x509_ext_type(data, extn_oid) !! 0
         if ext_type == 0 {
             if cb == {
@@ -134,19 +134,19 @@ x509_csr_parse_extensions: fn(csr: ^X509CSR, data: [U8], p: ^Int, end: Int, cb: 
                     call: handler.call
                     if call(csr, data, extn_oid, is_critical, p, end_ext_octet) == {
                         .Err(e) -> {
-                            if is_critical -> return Err(e)
+                            if is_critical { return Err(e) }
                         }
                         .Ok(_) -> {}
                     }
                 }
                 .None -> {
-                    if is_critical -> return Err(.InvalidExtensions(Val(.UnexpectedTag)))
+                    if is_critical { return Err(.InvalidExtensions(Val(.UnexpectedTag))) }
                 }
             }
             p = end_ext_octet
             skip
         }
-        if csr.ext_types & ext_type != 0 -> return Err(.InvalidExtensions(Val(.InvalidData)))
+        if csr.ext_types & ext_type != 0 { return Err(.InvalidExtensions(Val(.InvalidData))) }
         csr.ext_types |= ext_type
         if {
             ext_type == oids.X509_EXT_KEY_USAGE -> {
@@ -160,12 +160,12 @@ x509_csr_parse_extensions: fn(csr: ^X509CSR, data: [U8], p: ^Int, end: Int, cb: 
             }
             else -> {
                 // Known to the OID table but not parsed here.
-                if is_critical -> return Err(.FeatureUnavailable(None))
+                if is_critical { return Err(.FeatureUnavailable(None)) }
                 p = end_ext_octet
             }
         }
     }
-    if p != end -> return Err(.InvalidExtensions(Val(.LengthMismatch)))
+    if p != end { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
 }
 
 // x509_csr_parse_attributes: the [0] Attributes, of which only an
@@ -181,32 +181,32 @@ x509_csr_parse_attributes: fn(csr: ^X509CSR, data: [U8], start: Int, end: Int, c
         if oids.is(oids.OID_PKCS9_CSR_EXT_REQ, data, attr_oid) {
             len = asn1.get_tag(data, ^p, end_attr_data, X509CSR_SET) !! return Err(.InvalidExtensions(Val(err)))
             end_set: p + len
-            if end_set != end_attr_data -> return Err(.InvalidExtensions(Val(.LengthMismatch)))
+            if end_set != end_attr_data { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
             len = asn1.get_tag(data, ^p, end_set, X509CSR_SEQUENCE) !! return Err(.InvalidExtensions(Val(err)))
             end_exts: p + len
-            if end_exts != end_set -> return Err(.InvalidExtensions(Val(.LengthMismatch)))
+            if end_exts != end_set { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
             x509_csr_parse_extensions(^csr, data, ^p, end_exts, cb)!
         }
         p = end_attr_data
     }
-    if p != end -> return Err(.InvalidExtensions(Val(.LengthMismatch)))
+    if p != end { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
 }
 
 // mbedtls_x509_csr_parse_der_internal: one request filling all of buf.
 x509_csr_parse_der_core: fn(buf: [U8], cb: X509CSRExtCallback?) -> X509CSR x509.X509Error! {
-    if buf.len() == 0 -> return Err(.BadInput)
+    if buf.len() == 0 { return Err(.BadInput) }
     ^csr: x509_csr_new()
     data: buf.copy()
     ^p: 0
     raw_end: data.len()
     ^len: asn1.get_tag(data, ^p, raw_end, X509CSR_SEQUENCE) !! return Err(.InvalidFormat(None))
-    if len != raw_end - p -> return Err(.InvalidFormat(Val(.LengthMismatch)))
+    if len != raw_end - p { return Err(.InvalidFormat(Val(.LengthMismatch))) }
     csr.cri.p = p
     len = asn1.get_tag(data, ^p, raw_end, X509CSR_SEQUENCE) !! return Err(.InvalidFormat(Val(err)))
     end: p + len
     csr.cri.len = end - csr.cri.p
     csr.version = x509_csr_get_version(data, ^p, end)!
-    if csr.version != 0 -> return Err(.UnknownVersion)
+    if csr.version != 0 { return Err(.UnknownVersion) }
     csr.version += 1
     // subject
     csr.subject_raw.p = p
@@ -227,7 +227,7 @@ x509_csr_parse_der_core: fn(buf: [U8], cb: X509CSRExtCallback?) -> X509CSR x509.
     csr.sig_pk = Val(sig_alg.pk)
     csr.sig_opts = sig_alg.pss
     csr.sig = x509.x509_get_sig(data, ^p, raw_end)!
-    if p != raw_end -> return Err(.InvalidFormat(Val(.LengthMismatch)))
+    if p != raw_end { return Err(.InvalidFormat(Val(.LengthMismatch))) }
     csr.raw = data
     Ok(csr)
 }
@@ -246,7 +246,7 @@ x509_csr_read_pem: fn(buf: [U8]) -> pem.PEMBlock pem.PEMError! {
     if pem.pem_read_buffer(X509CSR_PEM_BEGIN, X509CSR_PEM_END, buf, None) == {
         .Ok(block) -> Ok(block)
         .Err(e) -> {
-            if e != .NoHeaderFooterPresent -> return Err(e)
+            if e != .NoHeaderFooterPresent { return Err(e) }
             pem.pem_read_buffer(X509CSR_PEM_NEW_BEGIN, X509CSR_PEM_NEW_END, buf, None)!
         }
     }
@@ -256,11 +256,11 @@ x509_csr_read_pem: fn(buf: [U8]) -> pem.PEMBlock pem.PEMError! {
 /// its text up to the first NUL byte holds a CERTIFICATE REQUEST or NEW
 /// CERTIFICATE REQUEST block; otherwise all of it is DER.
 x509_csr_parse: fn(buf: [U8]) -> X509CSR x509.X509Error! {
-    if buf.len() == 0 -> return Err(.BadInput)
+    if buf.len() == 0 { return Err(.BadInput) }
     if x509_csr_read_pem(buf) == {
         .Ok(block) -> return x509_csr_parse_der(block.der)!
         .Err(e) -> {
-            if e != .NoHeaderFooterPresent -> return Err(.PEM(e))
+            if e != .NoHeaderFooterPresent { return Err(.PEM(e)) }
         }
     }
     x509_csr_parse_der(buf)!
@@ -283,8 +283,8 @@ x509_csr_info: fn(prefix: String, csr: X509CSR) -> [U8] x509.X509Error! {
         .None -> out.extend("???".bytes())
     }
     ^key_size: x509.x509_key_size_helper(pk.pk_get_name(csr.pk))
-    if key_size.len() >= X509CSR_BEFORE_COLON -> return Err(.BufferTooSmall)
-    loop key_size.len() < X509CSR_BEFORE_COLON -> key_size = "{key_size} "
+    if key_size.len() >= X509CSR_BEFORE_COLON { return Err(.BufferTooSmall) }
+    loop key_size.len() < X509CSR_BEFORE_COLON { key_size = "{key_size} " }
     out.extend("\n{prefix}{key_size}: {pk.pk_get_bitlen(csr.pk)} bits\n".bytes())
     if csr.ext_types & oids.X509_EXT_SUBJECT_ALT_NAME != 0 {
         out.extend("\n{prefix}subject alt name  :".bytes())
@@ -298,6 +298,6 @@ x509_csr_info: fn(prefix: String, csr: X509CSR) -> [U8] x509.X509Error! {
         out.extend("\n{prefix}key usage         : ".bytes())
         x509.x509_info_key_usage(^out, csr.key_usage)
     }
-    if csr.ext_types != 0 -> out.extend("\n".bytes())
+    if csr.ext_types != 0 { out.extend("\n".bytes()) }
     Ok(out)
 }

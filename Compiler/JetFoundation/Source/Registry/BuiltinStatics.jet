@@ -207,7 +207,7 @@ builtin_numeric_family_kinds: fn(prelude: String) -> [BuiltinNumericKind] Never!
         ty: foundation_family_type(alias.family, alias.sizes) ?? build_time_refused("`{alias.name}` names no family size")
         integer: alias.family != "IEEE"
         signed: alias.family != "Unsigned"
-        bits: if integer -> alias.sizes[0] else -> 1 + alias.sizes[0] + alias.sizes[1]
+        bits: if integer { alias.sizes[0] } else { 1 + alias.sizes[0] + alias.sizes[1] }
         word: if {
             !integer -> "f"
             signed -> "i"
@@ -235,7 +235,7 @@ builtin_numeric_family_sources: fn(prelude: String) -> [BuiltinNumericSource] Ne
     ^sources: [BuiltinNumericSource]{{method: "from_int", source: "Int"}}
     loop alias in foundation_size_alias_rows(prelude) {
         ty: foundation_family_type(alias.family, alias.sizes) ?? build_time_refused("`{alias.name}` names no family size")
-        if type_name(ty) != alias.name -> skip
+        if type_name(ty) != alias.name { skip }
         sources.push(BuiltinNumericSource{method: "from_{alias.name.lower()}", source: type_name(ty)})
     }
     sources.push(BuiltinNumericSource{method: "from_float", source: "Float"})
@@ -247,11 +247,11 @@ builtin_numeric_family_sources: fn(prelude: String) -> [BuiltinNumericSource] Ne
 #Test("each family size converts by its own name, with its family's host word") {
     ^methods: ""
     loop row in BUILTIN_NUMERIC_SOURCES {
-        methods = if methods == "" -> "{row.method}" else -> "{methods} {row.method}"
+        methods = if methods == "" { "{row.method}" } else { "{methods} {row.method}" }
     }
     assert_eq(methods, "from_int from_i8 from_i16 from_i32 from_i64 from_u8 from_u16 from_u32 from_u64 from_f32 from_float from_decimal from_fraction")
     ^words: [String]{}
-    loop kind in BUILTIN_NUMERIC_KINDS -> words.push("{kind.name}:{kind.rust}:{kind.bits}")
+    loop kind in BUILTIN_NUMERIC_KINDS { words.push("{kind.name}:{kind.rust}:{kind.bits}") }
     assert_eq(words.join(" "), "Int:i64:64 Float:f64:64 I8:i8:8 I16:i16:16 I32:i32:32 I64:i64:64 U8:u8:8 U16:u16:16 U32:u32:32 U64:u64:64 F32:f32:32 F64:f64:64")
     f64: builtin_numeric_kind("F64") ?? panic("F64 is a numeric kind")
     assert(f64.ty == Type.Float && !f64.integer && !f64.fixed)
@@ -261,38 +261,38 @@ builtin_numeric_family_sources: fn(prelude: String) -> [BuiltinNumericSource] Ne
 
 builtin_numeric_kind: fn(name: String) -> BuiltinNumericKind? {
     loop kind in BUILTIN_NUMERIC_KINDS {
-        if kind.name == name -> return Val(kind)
+        if kind.name == name { return Val(kind) }
     }
     None
 }
 
 builtin_numeric_source: fn(method: String) -> String? {
     loop row in BUILTIN_NUMERIC_SOURCES {
-        if row.method == method -> return Val(row.source)
+        if row.method == method { return Val(row.source) }
     }
     None
 }
 
 // The target's value range contains every source value.
 builtin_numeric_widening: fn(source: BuiltinNumericKind, target: BuiltinNumericKind) -> Bool Never! {
-    if source.signed && !target.signed -> return false
-    if !source.signed && target.signed -> return source.bits < target.bits
+    if source.signed && !target.signed { return false }
+    if !source.signed && target.signed { return source.bits < target.bits }
     source.bits <= target.bits
 }
 
 builtin_numeric_return: fn(source: BuiltinNumericKind, target: BuiltinNumericKind) -> Type Never! {
     checked: Type.Result{ok: target.ty, err: Type.String}
-    if source.name == "Int" && target.fixed -> return checked
-    if source.fixed && target.name == "Int" -> return target.ty
+    if source.name == "Int" && target.fixed { return checked }
+    if source.fixed && target.name == "Int" { return target.ty }
     if source.fixed && target.fixed {
-        return if builtin_numeric_widening(source, target) -> target.ty else -> checked
+        return if builtin_numeric_widening(source, target) { target.ty } else { checked }
     }
-    if source.ty == Type.Float && target.ty == Type.Float32 -> return checked
+    if source.ty == Type.Float && target.ty == Type.Float32 { return checked }
     target.ty
 }
 
 builtin_numeric_host_kind: fn(kind: BuiltinNumericKind) -> Int Never! {
-    offset: if kind.signed -> 0 else -> 4
+    offset: if kind.signed { 0 } else { 4 }
     step: if {
         kind.bits == 8 -> 0
         kind.bits == 16 -> 1
@@ -304,13 +304,13 @@ builtin_numeric_host_kind: fn(kind: BuiltinNumericKind) -> Int Never! {
 
 builtin_numeric_operation: fn(source: BuiltinNumericKind, target: BuiltinNumericKind) -> TNumericOp Never! {
     if !target.integer {
-        if target.ty == Type.Float32 && source.ty == Type.Float -> return TNumericOp.FloatNarrow
+        if target.ty == Type.Float32 && source.ty == Type.Float { return TNumericOp.FloatNarrow }
         // A whole number crosses into Float or F32 by the one checked rule
         // `T{n}` follows: it stops with E3010 when it has
         // no exact value there, and `approx(n)` is the rounding spelling. A
         // fixed source narrower than the target's precision is always exact.
         if source.integer {
-            precision: if target.ty == Type.Float32 -> 24 else -> 53
+            precision: if target.ty == Type.Float32 { 24 } else { 53 }
             if source.fixed && source.bits <= precision {
                 return TNumericOp.CastAs{dst_rust: target.rust}
             }
@@ -325,7 +325,7 @@ builtin_numeric_operation: fn(source: BuiltinNumericKind, target: BuiltinNumeric
     if source.name == "Int" && target.name != "Int" {
         return TNumericOp.TryFrom{host_kind: builtin_numeric_host_kind(target)}
     }
-    if builtin_numeric_widening(source, target) -> return TNumericOp.CastAs{dst_rust: target.rust}
+    if builtin_numeric_widening(source, target) { return TNumericOp.CastAs{dst_rust: target.rust} }
     TNumericOp.TryFrom{host_kind: builtin_numeric_host_kind(target)}
 }
 
@@ -337,7 +337,7 @@ builtin_static_numeric_row: fn(owner: String, method: String) -> BuiltinStaticRo
     target: builtin_numeric_kind(owner) ?? return None
     source_name: builtin_numeric_source(method) ?? return None
     source: builtin_numeric_kind(source_name) ?? return None
-    if target.integer && !source.integer -> return None
+    if target.integer && !source.integer { return None }
     Val(builtin_static(owner, method, [Type]{source.ty}, builtin_numeric_return(source, target), BuiltinStaticLowering.Numeric{operation: builtin_numeric_operation(source, target)}))
 }
 
@@ -346,7 +346,7 @@ builtin_static_numeric_row: fn(owner: String, method: String) -> BuiltinStaticRo
 builtin_static_owner_numeric_row: fn(owner: String, method: String) -> BuiltinStaticRow? {
     target: builtin_numeric_kind(owner) ?? return None
     source: builtin_numeric_kind(builtin_numeric_source(method) ?? return None) ?? return None
-    if target.integer && source.integer -> return None
+    if target.integer && source.integer { return None }
     builtin_static_numeric_row(owner, method)
 }
 
@@ -354,7 +354,7 @@ builtin_static_owner_numeric_row: fn(owner: String, method: String) -> BuiltinSt
 // whose module matches how the owner was named.
 builtin_static_rows: fn(owner: String, method: String) -> [BuiltinStaticRow] Never! {
     ^rows: builtin_static_rows_in(BUILTIN_STATIC_ROWS, owner, method)
-    if builtin_static_owner_numeric_row(owner, method) == .Val(row) -> rows.push(row)
+    if builtin_static_owner_numeric_row(owner, method) == .Val(row) { rows.push(row) }
     rows
 }
 
@@ -362,14 +362,14 @@ builtin_static_rows: fn(owner: String, method: String) -> [BuiltinStaticRow] Nev
 builtin_static_rows_in: fn(table: [BuiltinStaticRow], owner: String, method: String) -> [BuiltinStaticRow] Never! {
     ^rows: [BuiltinStaticRow]{}
     loop row in table {
-        if row.owner == owner && row.method == method -> rows.push(row.copy())
+        if row.owner == owner && row.method == method { rows.push(row.copy()) }
     }
     rows
 }
 
 builtin_static_is_type_param: fn(row: BuiltinStaticRow, name: String) -> Bool Never! {
     loop param in row.type_params {
-        if param == name -> return true
+        if param == name { return true }
     }
     false
 }

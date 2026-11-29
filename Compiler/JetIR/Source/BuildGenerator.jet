@@ -26,9 +26,9 @@ IR_GENERATOR_ENV_HEADER: 16
 ir_generator_element: fn(p: IRProgram, b: ^IRBuilder, function: FnBody) -> Type? Never! {
     written: function.ret ?? return None
     declared: ir_untag(ir_fact(p, ^b, written, function.source_span))
-    stream: if declared == .Result(ok, _) -> ir_untag(ok) else -> declared
+    stream: if declared == .Result(ok, _) { ir_untag(ok) } else { declared }
     if stream == .Apply(name, args) {
-        if name == "Stream" && args.len() == 1 -> return Val(args[0].copy())
+        if name == "Stream" && args.len() == 1 { return Val(args[0].copy()) }
     }
     None
 }
@@ -42,7 +42,7 @@ ir_build_generator: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBo
     if ir_receiver_access(function.kind) != "static" {
         moves.push(ir_receiver_access(function.kind) == "move")
     }
-    loop param in function.params -> moves.push(param.convention == .Move)
+    loop param in function.params { moves.push(param.convention == .Move) }
     ^captures: [IRGeneratorCapture]{}
     ^offset: IR_GENERATOR_ENV_HEADER
     loop (index, binding) in b.bindings {
@@ -55,7 +55,7 @@ ir_build_generator: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBo
         }
         captures.push(IRGeneratorCapture{name: binding.name.copy(), row: row, offset: offset, moved: index < moves.len() && moves[index]})
         size: m.types[row].size
-        if size > 0 -> offset += ir_align8(size)
+        if size > 0 { offset += ir_align8(size) }
     }
     pointer_row: ir_pointer_row(^m)
     env: ir_box_alloc(^m, ^b, offset, pointer_row)
@@ -68,9 +68,9 @@ ir_build_generator: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBo
     loop (index, capture) in captures {
         slot: b.bindings[index].slot
         owned: b.bindings[index].owned
-        if owned -> b.fresh[slot] = true
+        if owned { b.fresh[slot] = true }
         ir_store_at(^m, p, ^b, env, capture.offset, slot)
-        if owned -> ir_disown(^b, slot)
+        if owned { ir_disown(^b, slot) }
         ir_move_stored(^m, p, ^b, capture.row, env, capture.offset)
     }
     if ir_failed(b) {
@@ -156,17 +156,17 @@ ir_generator_producer: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: F
     a.transactions.push(IRTxFrame{handle: -1, stm: -1, snapshots: [IRTxSnapshot]{}, loops: 0, shield: false, deadline: -1, values: 1, allocator: -1, frame_id: -1, bindings: a.bindings.len()})
     if !ir_failed(a) {
         ir_stmts(^m, p, ^a, function.body)
-        if !ir_failed(a) && a.failures.len() == 0 -> ir_return_fallthrough(^m, p, ^a)
+        if !ir_failed(a) && a.failures.len() == 0 { ir_return_fallthrough(^m, p, ^a) }
     }
     failed: ir_failed(a) || a.failures.len() > 0
     loop row in a.failures {
         b.failures.push(IRFailureRow{message: row.message.copy(), span: row.span})
     }
-    if a.error != "" -> ir_fail(^b, a.error_span, a.error)
+    if a.error != "" { ir_fail(^b, a.error_span, a.error) }
     ir_resolve_deferred(^m, p, ^a)
     id: m.functions.len()
     m.functions.push(a.f.move())
-    if failed -> return -1
+    if failed { return -1 }
     id
 }
 
@@ -176,7 +176,7 @@ ir_generator_producer: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: F
 ir_generator_release: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBody, captures: [IRGeneratorCapture], bytes: Int) -> Int Never! {
     key: "{b.f.key}#generator.release"
     known: ir_keyed_function(m, key) ?? -1
-    if known >= 0 -> return known
+    if known >= 0 { return known }
     ^r: ir_builder_new(ir_hashed_function("{b.f.name}.generator.release", key, "jet_ir_generator_release_", b.f.source_file, function.line))
     r.instance = b.instance.copy()
     r.line = function.line
@@ -190,24 +190,24 @@ ir_generator_release: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: Fn
     ir_open_if(^r.f, unstarted, r.line)
     loop capture in captures {
         layout: m.types[capture.row]
-        if layout.kind == .Unit -> skip
+        if layout.kind == .Unit { skip }
         value: ir_load_at(m, ^r, env, capture.offset, capture.row)
         if capture.moved {
             glue: ir_close_glue(^m, p, ^r, capture.row, false, function.source_span)
-            if glue >= 0 -> ir_close_call(^r, glue, value)
+            if glue >= 0 { ir_close_call(^r, glue, value) }
         }
-        if layout.drop != "" -> ir_emit(^r.f, IROp.Drop, -1, value, -1, -1, r.line)
+        if layout.drop != "" { ir_emit(^r.f, IROp.Drop, -1, value, -1, -1, r.line) }
     }
     ir_end(^r.f, r.line)
     size: ir_word_const(^m, ^r, ir_align8(bytes))
     ir_free(^m, ^r, env, size)
     ir_emit(^r.f, IROp.Return, -1, -1, -1, -1, r.line)
-    if r.error != "" -> ir_fail(^b, r.error_span, r.error)
+    if r.error != "" { ir_fail(^b, r.error_span, r.error) }
     ir_resolve_deferred(^m, p, ^r)
     id: m.functions.len()
     m.functions.push(r.f.move())
     ir_function_bind(^m, key, id)
-    if ir_failed(b) -> return -1
+    if ir_failed(b) { return -1 }
     id
 }
 
@@ -217,7 +217,7 @@ ir_generator_release: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: Fn
 // unwinds the body).
 ir_generator_yield_with_state: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, state: Int, value: Int, span: Span) -> Int Never! {
     slot: ir_expr(^m, p, ^b, value)
-    if ir_failed(b) -> return -1
+    if ir_failed(b) { return -1 }
     ^size: 8
     if slot >= 0 {
         row: b.f.slot_type[slot]
@@ -239,6 +239,6 @@ ir_generator_yield_with_state: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, sta
 }
 
 ir_generator_yield: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, value: Int, span: Span) -> Int Never! {
-    if b.generator < 0 -> return ir_fail_slot(^b, span, "`emit` outside a generator body")
+    if b.generator < 0 { return ir_fail_slot(^b, span, "`emit` outside a generator body") }
     ir_generator_yield_with_state(^m, p, ^b, b.generator, value, span)
 }

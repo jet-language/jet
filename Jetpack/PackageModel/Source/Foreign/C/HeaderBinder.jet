@@ -55,7 +55,7 @@ CBindResult: struct {
 pkg_cbind_compute_bind_hash: fn(header_src: String, cflags: String) -> String Never! {
     ^input: header_src.bytes()
     input.push(U8{0})
-    loop byte in cflags.bytes() -> input.push(byte)
+    loop byte in cflags.bytes() { input.push(byte) }
     pkg_sha256_hex(input)
 }
 
@@ -64,10 +64,10 @@ pkg_cbind_compute_bind_hash: fn(header_src: String, cflags: String) -> String Ne
 pkg_cbind_hash_sidecar_path: fn(cache_path: String) -> String Never! {
     bytes: cache_path.bytes()
     ^name_start: bytes.len()
-    loop name_start > 0 && (Int{bytes[name_start - 1]}) != 47 -> name_start -= 1
+    loop name_start > 0 && (Int{bytes[name_start - 1]}) != 47 { name_start -= 1 }
     ^dot: bytes.len() - 1
-    loop dot > name_start && (Int{bytes[dot]}) != 46 -> dot -= 1
-    if dot > name_start && (Int{bytes[dot]}) == 46 -> return "{pkg_bytes_text(bytes, 0, dot)}.hash"
+    loop dot > name_start && (Int{bytes[dot]}) != 46 { dot -= 1 }
+    if dot > name_start && (Int{bytes[dot]}) == 46 { return "{pkg_bytes_text(bytes, 0, dot)}.hash" }
     "{cache_path}.hash"
 }
 
@@ -110,11 +110,11 @@ CBindFiles: struct {
 pkg_cbind_bind_files: fn(header_src: String, lib: String, overlay: HandleOverlay) -> CBindFiles CBindError! {
     result: pkg_cbind_generate_with_overlay(header_src, lib, overlay)!
     ^facts: [FFIHandleFact]{}
-    loop handle in result.handles -> facts.push(pkg_cffi_canonical_handle_fact(handle))
+    loop handle in result.handles { facts.push(pkg_cffi_canonical_handle_fact(handle)) }
     closure: pkg_cffi_canonical_link_closure(result.link_closure)
     closure_key: closure.stable_key()
-    handle_keys: loop fact in pkg_cffi_sorted_facts(facts) -> fact.stable_key()
-    metadata: if facts.len() == 0 && result.link_closure.transitive.len() == 0 -> None else -> Val(pkg_cffi_render_binding_metadata(result.link_closure.primary, facts, closure))
+    handle_keys: [loop fact in pkg_cffi_sorted_facts(facts) { fact.stable_key() }]
+    metadata: if facts.len() == 0 && result.link_closure.transitive.len() == 0 { None } else { Val(pkg_cffi_render_binding_metadata(result.link_closure.primary, facts, closure)) }
     Ok(CBindFiles{cache: result.source, metadata: metadata, hash: pkg_cbind_compute_bind_hash(header_src, ""), bound: result.bound, skipped: result.skipped, handle_skipped: result.handle_skipped, handle_keys: handle_keys, link_closure: closure_key, boundary: result.boundary})
 }
 
@@ -161,16 +161,16 @@ pkg_cbind_provenance: fn(bound: CBindFiles, lib: String, stem: String, header_pa
         {name: "cache", value: cache_path},
         {name: "cache-sha256", value: cache_sha},
     }
-    loop field in bound.boundary.provenance_fields() -> fields.push(field)
+    loop field in bound.boundary.provenance_fields() { fields.push(field) }
     // One `handle-fact` row per handle: a stable key is itself a
     // `key=value;...` record, never folded into one multi-line value.
-    loop key in bound.handle_keys -> fields.push({name: "handle-fact", value: key})
+    loop key in bound.handle_keys { fields.push({name: "handle-fact", value: key}) }
     fields.push({name: "link-closure", value: bound.link_closure})
-    if dependency == .Val(target) -> fields.push({name: "dependency", value: target})
+    if dependency == .Val(target) { fields.push({name: "dependency", value: target}) }
     loop input in archives {
         fields.push({name: "linked-library", value: input.library})
         fields.push({name: "linked-archive", value: input.path})
-        digest: if input.bytes == .Val(bytes) -> pkg_sha256_hex(bytes) else -> "missing"
+        digest: if input.bytes == .Val(bytes) { pkg_sha256_hex(bytes) } else { "missing" }
         fields.push({name: "linked-archive-sha256", value: digest})
     }
     ^artifacts: [{name: String, digest: String}]{{name: "{stem}.jet", digest: cache_sha}}
@@ -192,10 +192,10 @@ pkg_cbind_stale_input: fn(provenance: String, cache: [U8]) -[FS]> String? Never!
         if row.before == "cache-sha256" && row.after != pkg_sha256_hex(cache) {
             return Val("the generated cache")
         }
-        if row.before == "linked-archive" -> archive = row.after
-        if row.before != "linked-archive-sha256" || archive == "" -> skip
-        current: if cbind_core_files.read_bytes(archive) == .Ok(bytes) -> pkg_sha256_hex(bytes) else -> "missing"
-        if current != row.after -> return Val("the local archive `{archive}`")
+        if row.before == "linked-archive" { archive = row.after }
+        if row.before != "linked-archive-sha256" || archive == "" { skip }
+        current: if cbind_core_files.read_bytes(archive) == .Ok(bytes) { pkg_sha256_hex(bytes) } else { "missing" }
+        if current != row.after { return Val("the local archive `{archive}`") }
         archive = ""
     }
     None
@@ -217,8 +217,8 @@ pkg_cbind_declared_dependency: fn(package_source: String, package_path: String, 
 // directory target, relative to `project_root`, names `lib<lib>.a` there.
 // `system` and `nixpkgs:` targets are provisioned, never local archives.
 pkg_cbind_local_archives: fn(project_root: String, target: String, lib: String) -[FS, Env]> [ArchiveInput] Never! {
-    if target == SYSTEM_LIB_TARGET || target.starts_with("nixpkgs:") -> return [ArchiveInput]{}
-    directory: if cbind_core_files.is_absolute(target) -> target else -> cbind_core_files.join(project_root, target)
+    if target == SYSTEM_LIB_TARGET || target.starts_with("nixpkgs:") { return [ArchiveInput]{} }
+    directory: if cbind_core_files.is_absolute(target) { target } else { cbind_core_files.join(project_root, target) }
     pkg_bridge_local_archive_inputs([String]{directory}, [String]{lib})
 }
 
@@ -230,7 +230,7 @@ pkg_cffi_sorted_facts: fn(facts: [FFIHandleFact]) -> [FFIHandleFact] Never! {
     sorted.sort_by(fn(fact) { fact.stable_key() })
     ^unique: [FFIHandleFact]{}
     loop fact in sorted {
-        if unique.len() > 0 && unique[unique.len() - 1] == fact -> skip
+        if unique.len() > 0 && unique[unique.len() - 1] == fact { skip }
         unique.push(fact)
     }
     unique
@@ -340,18 +340,18 @@ pkg_cbind_generate_with_descriptor_and_overlay: fn(header_src: String, lib: Stri
     ^lines: [String]{}
     ^used_names: [String]{}
     loop handle in discovery.handles {
-        if !used_names.contains(handle.jet_name) -> used_names.push(handle.jet_name)
+        if !used_names.contains(handle.jet_name) { used_names.push(handle.jet_name) }
     }
 
     loop raw_decl in pkg_opaque_split_declarations(cleaned) {
         decl: raw_decl.trim()
-        if decl == "" -> skip
+        if decl == "" { skip }
         proto: pkg_cbind_parse_prototype(decl.copy()) ?? skip
         if pkg_cbind_render_binding(proto, ^used_names, contract, discovery, catalog) == {
             .Ok(line) -> {
                 bound.push(proto.name)
                 // A `#Close(...)` marker line comes first; each line is indented.
-                loop part in line.split("\n") -> lines.push("    {part}\n")
+                loop part in line.split("\n") { lines.push("    {part}\n") }
                 if pkg_cbind_managed_callback_param_index(proto, catalog) != None {
                     lines.push("    {proto.name}: fn(callback: fn(FfiCallbackEvent<I64>)) -> FfiCallbackRegistration = {pkg_cbind_quote(proto.name)}\n")
                 }
@@ -370,7 +370,7 @@ pkg_cbind_generate_with_descriptor_and_overlay: fn(header_src: String, lib: Stri
     // report names each prototype the binder skipped and why.
     if bound.len() == 0 {
         ^reasons: [String]{}
-        loop entry in skipped -> reasons.push("skipped `{entry.name}`: {entry.reason}")
+        loop entry in skipped { reasons.push("skipped `{entry.name}`: {entry.reason}") }
         ^unresolved: [String]{}
         loop entry in discovery.unresolved {
             unresolved.push("`{entry.typedef_name}`: {entry.reason}")
@@ -378,7 +378,7 @@ pkg_cbind_generate_with_descriptor_and_overlay: fn(header_src: String, lib: Stri
         if unresolved.len() > 0 {
             reasons.push("opaque handle bindings were unresolved: {unresolved.join("; ")}")
         }
-        suffix: if reasons.len() == 0 -> "" else -> "; {reasons.join("; ")}"
+        suffix: if reasons.len() == 0 { "" } else { "; {reasons.join("; ")}" }
         return Err(CBindError{message: "no bindable C function prototypes found for `{lib}`{suffix}"})
     }
 
@@ -398,13 +398,13 @@ pkg_cbind_generate_with_descriptor_and_overlay: fn(header_src: String, lib: Stri
         boundary.cleanup = "no generated close contract"
     } else {
         ^handle_names: [String]{}
-        loop handle in discovery.handles -> handle_names.push(handle.jet_name)
+        loop handle in discovery.handles { handle_names.push(handle.jet_name) }
         boundary.ownership = "owned opaque handles: {handle_names.join(",")}"
         boundary.cleanup = "overlay/conventional close symbol consumes each handle"
     }
     boundary.copy_cost = "scalar values copy by value; records retain declared C layout; handles never copy native state"
     ^assumptions: [String]{}
-    loop entry in discovery.unresolved -> assumptions.push("{entry.typedef_name}: {entry.reason}")
+    loop entry in discovery.unresolved { assumptions.push("{entry.typedef_name}: {entry.reason}") }
     boundary.assumptions = assumptions
     boundary_stamp: boundary.stamp()
     type_declarations: catalog.render_type_declarations()
@@ -477,7 +477,7 @@ pkg_cbind_boundary_overlay_identity: fn(overlay: HandleOverlay) -> String Never!
     ^links: overlay.links
     links.sort()
     ^quoted_links: [String]{}
-    loop link in links -> quoted_links.push(pkg_cbind_debug_quote(link))
+    loop link in links { quoted_links.push(pkg_cbind_debug_quote(link)) }
     "close={{{close.join(", ")}}};thread-safety={{{safety.join(", ")}}};links=[{quoted_links.join(", ")}]"
 }
 
@@ -510,7 +510,7 @@ pkg_cbind_debug_quote: fn(value: String) -> String Never! {
             13 -> out.push("\\r")
             0 -> out.push("\\0")
             else -> {
-                if code < 32 || code == 127 -> out.push("\\u{{{pkg_cbind_lower_hex(code)}}}") else {
+                if code < 32 || code == 127 { out.push("\\u{{{pkg_cbind_lower_hex(code)}}}") } else {
                     out.push(pkg_bytes_text(raw, index, index + width))
                 }
             }
@@ -523,7 +523,7 @@ pkg_cbind_debug_quote: fn(value: String) -> String Never! {
 
 pkg_cbind_lower_hex: fn(value: Int) -> String Never! {
     digits: "0123456789abcdef".bytes()
-    if value == 0 -> return "0"
+    if value == 0 { return "0" }
     ^out: ""
     ^rest: value
     loop rest > 0 {
@@ -540,17 +540,17 @@ pkg_cbind_overlay_contains_line_break: fn(overlay: HandleOverlay) -> Bool Never!
         }
     }
     loop entry in overlay.thread_safety {
-        if pkg_cbind_has_line_break(entry.key) -> return true
+        if pkg_cbind_has_line_break(entry.key) { return true }
     }
     loop link in overlay.links {
-        if pkg_cbind_has_line_break(link) -> return true
+        if pkg_cbind_has_line_break(link) { return true }
     }
     false
 }
 
 pkg_cbind_has_line_break: fn(value: String) -> Bool Never! {
     loop byte in value.bytes() {
-        if byte == (U8{10}) || byte == (U8{13}) -> return true
+        if byte == (U8{10}) || byte == (U8{13}) { return true }
     }
     false
 }

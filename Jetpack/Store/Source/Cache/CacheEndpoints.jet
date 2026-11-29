@@ -72,7 +72,7 @@ CacheEndpoint: enum {
 // Parse one mirror spelling. A bare absolute path is a local mirror.
 store_cache_parse_endpoint: fn(endpoint: String) -> CacheEndpoint StoreError! {
     store_cache_validate_text(endpoint, "cache endpoint")!
-    if endpoint == "hangar://local" || endpoint == "hangar://" -> return Ok(CacheEndpoint.Hangar)
+    if endpoint == "hangar://local" || endpoint == "hangar://" { return Ok(CacheEndpoint.Hangar) }
     if endpoint.starts_with("file://") {
         path: store_cache_absolute_endpoint_path(endpoint.removeprefix("file://"), "file cache endpoint")!
         return Ok(CacheEndpoint.Local(path))
@@ -96,7 +96,7 @@ store_cache_parse_endpoint: fn(endpoint: String) -> CacheEndpoint StoreError! {
 
 store_cache_trim_trailing_slashes: fn(value: String) -> String Never! {
     ^trimmed: value
-    loop trimmed.ends_with("/") -> trimmed = trimmed.removesuffix("/")
+    loop trimmed.ends_with("/") { trimmed = trimmed.removesuffix("/") }
     trimmed
 }
 
@@ -128,8 +128,8 @@ store_cache_parse_ssh_endpoint: fn(endpoint: String) -> CacheEndpoint StoreError
             safe = false
         }
     }
-    if !safe -> return Err(StoreError.InvalidData("SSH endpoint has an unsafe host name"))
-    root: if path == "" -> "/var/cache/jet" else -> "/{path}"
+    if !safe { return Err(StoreError.InvalidData("SSH endpoint has an unsafe host name")) }
+    root: if path == "" { "/var/cache/jet" } else { "/{path}" }
     store_cache_validate_remote_key(root)!
     if scheme != "ssh" && scheme != "ssh-ng" {
         return Err(StoreError.InvalidData("unknown SSH endpoint scheme"))
@@ -161,16 +161,16 @@ store_cache_validate_s3_uri: fn(endpoint: String) StoreError! {
     loop byte in bucket.bytes() {
         code: Int{byte}
         alphanumeric: (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
-        if !(alphanumeric || code == 46 || code == 45) -> safe = false
+        if !(alphanumeric || code == 46 || code == 45) { safe = false }
     }
-    if !safe -> return Err(StoreError.InvalidData("S3 endpoint has an unsafe bucket or prefix"))
+    if !safe { return Err(StoreError.InvalidData("S3 endpoint has an unsafe bucket or prefix")) }
 }
 
 // Whether `value` holds a Unicode White_Space scalar.
 store_cache_has_whitespace: fn(value: String) -> Bool Never! {
     raw: value.bytes()
     loop at in 0..<raw.len() {
-        if pkg_bytes_space_width(raw, at) > 0 -> return true
+        if pkg_bytes_space_width(raw, at) > 0 { return true }
     }
     false
 }
@@ -185,7 +185,7 @@ store_cache_validate_remote_key: fn(key: String) StoreError! {
             else -> {}
         }
     }
-    if rejected -> return Err(StoreError.InvalidData("remote cache path is unsafe"))
+    if rejected { return Err(StoreError.InvalidData("remote cache path is unsafe")) }
 }
 
 // A cache object key relative to its endpoint root.
@@ -193,9 +193,9 @@ store_cache_validate_relative_key: fn(key: String) StoreError! {
     ^rejected: key == "" || key.starts_with("/") || store_archive_path_components(key).contains("..")
     loop byte in key.bytes() {
         code: Int{byte}
-        if code < 32 || code == 127 || code == 63 || code == 35 || code == 37 -> rejected = true
+        if code < 32 || code == 127 || code == 63 || code == 35 || code == 37 { rejected = true }
     }
-    if rejected -> return Err(StoreError.InvalidData("cache object key is unsafe"))
+    if rejected { return Err(StoreError.InvalidData("cache object key is unsafe")) }
 }
 
 // The endpoint-specific address of one cache object.
@@ -224,7 +224,7 @@ store_cache_endpoint_get: fn(endpoint: CacheEndpoint, key: String, limit: Int) -
         .Local(_) -> {
             path: store_cache_endpoint_key(endpoint, key)!
             bytes: store_cache_read_regular_bounded(path, limit) !! {
-                if err.is_not_found() -> return Ok(None)
+                if err.is_not_found() { return Ok(None) }
                 return Err(err)
             }
             Ok(Val(bytes))
@@ -247,7 +247,7 @@ store_cache_endpoint_put: fn(endpoint: CacheEndpoint, key: String, bytes: [U8]) 
         .HTTP(_) -> { store_cache_http_put(remote, bytes)! }
         .SSH(target, _) -> {
             parent: files.dirname(remote)
-            if parent == "" -> return Err(StoreError.InvalidData("SSH cache object has no parent"))
+            if parent == "" { return Err(StoreError.InvalidData("SSH cache object has no parent")) }
             store_cache_ssh_mkdir(target, parent)!
             store_cache_ssh_put(target, remote, bytes)!
         }
@@ -300,7 +300,7 @@ store_cache_write_remote_resumable: fn(endpoint: CacheEndpoint, key: String, byt
         }
         .None -> {}
     }
-    if offset == 0 -> return store_cache_endpoint_put(endpoint, key, bytes)!
+    if offset == 0 { return store_cache_endpoint_put(endpoint, key, bytes)! }
     if endpoint == {
         .SSH(target, _) -> {
             store_cache_ssh_append(target, store_cache_endpoint_key(endpoint, key)!, bytes[offset..<bytes.len()])!
@@ -340,14 +340,14 @@ store_cache_promote_remote: fn(endpoint: CacheEndpoint, partial: String, final_k
 store_cache_http_get: fn(url: String, limit: Int) -> [U8]? StoreError! {
     response: http.get(url) !! return Err(StoreError.InvalidData("HTTP cache GET failed: {err}"))
     status: response.status()
-    if status == 404 || status == 410 -> return Ok(None)
+    if status == 404 || status == 410 { return Ok(None) }
     if status < 200 || status >= 300 {
         return Err(StoreError.InvalidData("HTTP cache GET failed with status {status}"))
     }
     ^bytes: [U8]{}
     loop part in response.body().chunks(65536) {
         chunk: part !! return Err(StoreError.InvalidData("HTTP cache response could not be read: {err}"))
-        loop byte in chunk -> bytes.push(byte)
+        loop byte in chunk { bytes.push(byte) }
         if bytes.len() > limit {
             return Err(StoreError.InvalidData("HTTP cache response exceeded its bound"))
         }
@@ -388,7 +388,7 @@ store_cache_ssh_mkdir: fn(target: String, root: String) StoreError! {
 store_cache_ssh_mkdir_for_key: fn(endpoint: CacheEndpoint, key: String) StoreError! {
     path: store_cache_endpoint_key(endpoint, key)!
     parent: files.dirname(path)
-    if parent == "" -> return Err(StoreError.InvalidData("SSH cache object has no parent"))
+    if parent == "" { return Err(StoreError.InvalidData("SSH cache object has no parent")) }
     if endpoint == {
         .SSH(target, _) -> store_cache_ssh_mkdir(target, parent)!
         .Local(_) | .HTTP(_) | .S3(_) | .Hangar -> {
@@ -437,7 +437,7 @@ store_cache_s3_get: fn(uri: String, limit: Int) -> [U8]? StoreError! {
 
 store_cache_s3_put: fn(uri: String, bytes: [U8]) StoreError! {
     output: store_cache_run_bounded_output(process.cmd([String]{"aws", "s3", "cp", "-", uri, "--only-show-errors"}), Val(bytes), 4096, "S3 cache response", "S3 cache adapter")!
-    if !output.success -> return Err(StoreError.InvalidData("S3 cache PUT failed: {output.stderr}"))
+    if !output.success { return Err(StoreError.InvalidData("S3 cache PUT failed: {output.stderr}")) }
 }
 
 store_cache_s3_promote: fn(partial: String, final_uri: String) StoreError! {
@@ -474,8 +474,8 @@ store_cache_run_bounded_output: fn(spec: ^^ProcessSpec, input: [U8]?, limit: Int
     ^stdout: [U8]{}
     loop {
         chunk: child.stdout.read_bytes(65536)!
-        if chunk.len() == 0 -> break
-        loop byte in chunk -> stdout.push(byte)
+        if chunk.len() == 0 { break }
+        loop byte in chunk { stdout.push(byte) }
         if stdout.len() > limit {
             child.kill().drop("the transport already exceeded its bound")
             child.wait().drop("the transport already exceeded its bound")
@@ -489,17 +489,17 @@ store_cache_run_bounded_output: fn(spec: ^^ProcessSpec, input: [U8]?, limit: Int
 // At most the first 4096 bytes of a diagnostic, lossily decoded and trimmed.
 store_cache_bounded_stderr: fn(text: String) -> String Never! {
     raw: text.bytes()
-    if raw.len() <= STORE_CACHE_STDERR_LIMIT -> return text.trim()
+    if raw.len() <= STORE_CACHE_STDERR_LIMIT { return text.trim() }
     // The diagnostic is valid UTF-8, so only the cut can split a scalar: back
     // off to its lead byte and render the partial scalar as U+FFFD.
     ^end: STORE_CACHE_STDERR_LIMIT
-    loop end > 0 && ((Int{raw[end]}) & 0xC0) == 0x80 -> end -= 1
+    loop end > 0 && ((Int{raw[end]}) & 0xC0) == 0x80 { end -= 1 }
     kept: pkg_bytes_text(raw, 0, end)
-    if end == STORE_CACHE_STDERR_LIMIT -> return kept.trim()
+    if end == STORE_CACHE_STDERR_LIMIT { return kept.trim() }
     "{kept}�".trim()
 }
 
 store_cache_null_device: fn() -> String Never! {
-    if sys.is_windows() -> return "NUL"
+    if sys.is_windows() { return "NUL" }
     "/dev/null"
 }

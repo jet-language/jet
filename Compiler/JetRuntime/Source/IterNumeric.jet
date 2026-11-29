@@ -1,11 +1,11 @@
 // Numeric terminals retain the reference's collect-before-reduce ordering.
 // Fixed-width integers sum into two machine words, then round only once.
 iter_unsigned: fn(word: I64) -> U64 {
-    wrapping(U64{word & I64{9223372036854775807}}) | (if (word < I64{0}) -> U64{9223372036854775808} else -> U64{0})
+    wrapping(U64{word & I64{9223372036854775807}}) | (if (word < I64{0}) { U64{9223372036854775808} } else { U64{0} })
 }
 
 iter_signed: fn(word: U64) -> I64 {
-    wrapping(I64{word & U64{9223372036854775807}}) | (if (word >= U64{9223372036854775808}) -> I64{-9223372036854775808} else -> I64{0})
+    wrapping(I64{word & U64{9223372036854775807}}) | (if (word >= U64{9223372036854775808}) { I64{-9223372036854775808} } else { I64{0} })
 }
 
 // Signed i128-as-f64 rounding, ties to even. Per-element Float conversion
@@ -16,7 +16,7 @@ iter_wide_float: fn(high: I64, low: U64) -> Float {
     ^lo: low
     if negative {
         lo = wrapping(~lo + U64{1})
-        hi = wrapping(~hi + (if (lo == U64{0}) -> U64{1} else -> U64{0}))
+        hi = wrapping(~hi + (if (lo == U64{0}) { U64{1} } else { U64{0} }))
     }
     if (hi == U64{0} && lo == U64{0}) { return Float{0.0} }
     ^exponent: I64{52}
@@ -49,7 +49,7 @@ iter_wide_float: fn(high: I64, low: U64) -> Float {
         value *= Float{2.0}
         scale -= I64{1}
     }
-    if negative -> -value else -> value
+    if negative { -value } else { value }
 }
 
 #Export(c) jet_rt_native_iter_average_float: fn(source: I64) -> Float {
@@ -65,7 +65,7 @@ iter_wide_float: fn(high: I64, low: U64) -> Float {
         at += I64{1}
     }
     jet_rt_native_iter_drop(node)
-    if (length == I64{0}) -> Float{0.0} else -> sum / iter_wide_float(I64{0}, wrapping(U64{length}))
+    if (length == I64{0}) { Float{0.0} } else { sum / iter_wide_float(I64{0}, wrapping(U64{length})) }
 }
 
 #Export(c) jet_rt_native_iter_average_int: fn(source: I64) -> Float {
@@ -104,14 +104,14 @@ iter_wide_float: fn(high: I64, low: U64) -> Float {
                 bits &= (U64{1} << wrapping(U64{width})) - U64{1}
             }
             added: wrapping(lo + bits)
-            hi = wrapping(hi + (if (kind == I64{2} && word < I64{0}) -> I64{-1} else -> I64{0}) + (if added < lo -> I64{1} else -> I64{0}))
+            hi = wrapping(hi + (if (kind == I64{2} && word < I64{0}) { I64{-1} } else { I64{0} }) + (if added < lo { I64{1} } else { I64{0} }))
             lo = added
             at += I64{1}
         }
         sum = iter_wide_float(hi, lo)
     }
     jet_rt_native_iter_drop(node)
-    if (length == I64{0}) -> Float{0.0} else -> sum / iter_wide_float(I64{0}, wrapping(U64{length}))
+    if (length == I64{0}) { Float{0.0} } else { sum / iter_wide_float(I64{0}, wrapping(U64{length})) }
 }
 
 // Seed lane zero, source i in lane i&7, then the fixed eight-lane tree. Scalar
@@ -169,13 +169,13 @@ coll_f64_fixed: fn(data_value: I64, length: I64, seed: Float) -> Float {
 #Export(c) jet_list_para_fold_add_fixed_f64: fn(data_value: I64, length: I64, seed: Float) -> Float {
     if (length <= I64{0}) { return seed }
     if (length <= I64{64}) { return coll_f64_fixed(data_value, length, seed) }
-    count: length / I64{64} + (if (length % I64{64} == I64{0}) -> I64{0} else -> I64{1})
+    count: length / I64{64} + (if (length % I64{64} == I64{0}) { I64{0} } else { I64{1} })
     partials: jet_rt_alloc(count * I64{8}, I64{8})
     ^chunk: I64{0}
     loop chunk < count {
         start: chunk * I64{64}
         remaining: length - start
-        width: if (remaining < I64{64}) -> remaining else -> I64{64}
+        width: if (remaining < I64{64}) { remaining } else { I64{64} }
         value: coll_f64_fixed(wrapping(data_value + start * I64{8}), width, seed)
         trap_store(wrapping(partials + chunk * I64{8}), rt_f64_bits(value))
         chunk += I64{1}

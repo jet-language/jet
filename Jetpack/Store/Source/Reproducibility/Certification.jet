@@ -31,7 +31,7 @@ store_recover_certification_staging_unlocked: fn(roots: HangarRoots) -[FS, Env]>
     info: if files.stat(parent) == {
         .Ok(found) -> found
         .Err(error) -> {
-            if store_io_is_not_found(error) -> return Ok(0)
+            if store_io_is_not_found(error) { return Ok(0) }
             return Err(StoreError.IO(error))
         }
     }
@@ -66,7 +66,7 @@ RootWorkspace: struct {
             sequence: process_sequence_take(STORE_REPRO_CERTIFICATION_SEQUENCE)
             candidate: files.join(parent, "{sys.pid()}-{side}-{attempt}-{sequence}")
             files.create_dir_all(candidate) !! {
-                if store_io_is_already_exists(err) -> skip
+                if store_io_is_already_exists(err) { skip }
                 return Err(StoreError.IO(err))
             }
             path = candidate
@@ -100,7 +100,7 @@ store_repro_copy_nix_cache_configuration: fn(target: HangarRoots, source: Hangar
         info: if files.stat(source_path) == {
             .Ok(found) -> found
             .Err(error) -> {
-                if store_io_is_not_found(error) -> skip
+                if store_io_is_not_found(error) { skip }
                 return Err(StoreError.IO(error))
             }
         }
@@ -123,7 +123,7 @@ PreparedRealization: struct {
     priv workspaces: [RootWorkspace],
 
     release: fn(self) -[FS]> Never! {
-        loop workspace in self.workspaces -> workspace.remove()
+        loop workspace in self.workspaces { workspace.remove() }
     }
 }
 
@@ -169,7 +169,7 @@ store_build_for_cache: fn(verification: StoreVerification, roots: HangarRoots, c
                     recipe_promote_failed_attempt(left_workspace.roots.hangar_dir(), roots.hangar_dir(), store_repro_request_package(request)).drop("failed-attempt evidence is best-effort")
                 }
                 left_workspace.remove()
-                if !final_attempt -> skip
+                if !final_attempt { skip }
                 return Err(error)
             }
         }
@@ -195,7 +195,7 @@ store_build_for_cache: fn(verification: StoreVerification, roots: HangarRoots, c
                 }
                 left_workspace.remove()
                 right_workspace.remove()
-                if !final_attempt -> skip
+                if !final_attempt { skip }
                 return Err(error)
             }
         }
@@ -240,7 +240,7 @@ store_repro_compare_independent: fn(verification: StoreVerification, left_worksp
     right_entry: store_repro_entry_from_realized(verification, right_workspace.roots, right)!
     left_action: store_entry_action_key(left_entry)
     right_action: store_entry_action_key(right_entry)
-    difference: if left_action != right_action -> Val(FirstDifference{path: ".", kind: .ActionIdentity, left: left_action, right: right_action}) else -> store_repro_compare_entries(verification, left_workspace.roots, left_entry, right_workspace.roots, right_entry)!
+    difference: if left_action != right_action { Val(FirstDifference{path: ".", kind: .ActionIdentity, left: left_action, right: right_action}) } else { store_repro_compare_entries(verification, left_workspace.roots, left_entry, right_workspace.roots, right_entry)! }
     Ok(IndependentComparison{left_entry: left_entry, right_entry: right_entry, left_action: left_action, right_action: right_action, difference: difference})
 }
 
@@ -294,7 +294,7 @@ store_repro_entry_from_realized: fn(verification: StoreVerification, roots: Hang
     }
     projections: [{label: String, path: String}]{{label: "out", path: realized.out}, {label: "bin", path: realized.bin}, {label: "rlib", path: realized.rlib}}
     loop projection in projections {
-        if projection.path == "" -> skip
+        if projection.path == "" { skip }
         canonical: files.canonicalize(projection.path) !! return Err(store_repro_invalid("independent root `{projection.label}` output is unavailable: {err}"))
         if !store_path_starts_with(canonical, canonical_out) {
             return Err(store_repro_invalid("independent root `{projection.label}` output escapes the primary output"))
@@ -342,9 +342,9 @@ store_repro_entry_from_realized: fn(verification: StoreVerification, roots: Hang
         if name == "out" && canonical != canonical_out {
             return Err(store_repro_invalid("independent named output `out` disagrees with the primary output"))
         }
-        named_outputs[name] = if name == "out" -> realized.envelope.output_hash else -> pkg_try_output_hash_of_in_hangar(path, canonical_hangar, false)!
+        named_outputs[name] = if name == "out" { realized.envelope.output_hash } else { pkg_try_output_hash_of_in_hangar(path, canonical_hangar, false)! }
     }
-    id: if producer.provider == "nix" -> store_content_addressed_entry_id(realized.name, realized.version, realized.reference, realized.envelope.output_hash) else -> store_entry_id(realized.name, realized.version, realized.reference, realized.out)
+    id: if producer.provider == "nix" { store_content_addressed_entry_id(realized.name, realized.version, realized.reference, realized.envelope.output_hash) } else { store_entry_id(realized.name, realized.version, realized.reference, realized.out) }
     Ok(
         StoreEntry{
             id: id,
@@ -401,10 +401,10 @@ store_repro_certify_registration: fn(verification: StoreVerification, roots: Han
         candidate_producer: store_repro_decode_producer(candidate)!
         store_repro_verify_existing_output(verification, roots, candidate)!
         entry_first: store_repro_sorts_first(entry, candidate)
-        left: if entry_first -> entry else -> candidate
-        right: if entry_first -> candidate else -> entry
-        left_producer: if entry_first -> producer else -> candidate_producer
-        right_producer: if entry_first -> candidate_producer else -> producer
+        left: if entry_first { entry } else { candidate }
+        right: if entry_first { candidate } else { entry }
+        left_producer: if entry_first { producer } else { candidate_producer }
+        right_producer: if entry_first { candidate_producer } else { producer }
         if store_repro_compare_registration_entries(verification, roots, left, right, left_producer, right_producer)! == {
             .Val(difference) -> {
                 report: store_repro_report_json(action_key, action_key, action_key, left, right, left_producer, right_producer, difference)
@@ -442,7 +442,7 @@ store_repro_compare_registration_entries: fn(verification: StoreVerification, le
     right_outputs: store_repro_nix_action_outputs(right, right_producer)
     ^names: left_outputs.keys().to_list()
     loop name in right_outputs.keys() {
-        if !left_outputs.has_key(name) -> names.push(name)
+        if !left_outputs.has_key(name) { names.push(name) }
     }
     names.sort()
     loop name in names {
@@ -466,7 +466,7 @@ store_repro_compare_registration_entries: fn(verification: StoreVerification, le
 // `["a", "b"]`.
 store_repro_debug_list: fn(values: [String]) -> String Never! {
     ^quoted: [String]{}
-    loop value in values -> quoted.push(json.to_string(Dyn.Text(value.copy())) !! "\"{value}\"")
+    loop value in values { quoted.push(json.to_string(Dyn.Text(value.copy())) !! "\"{value}\"") }
     "[{quoted.join(", ")}]"
 }
 
@@ -479,12 +479,12 @@ NixActionOutput: struct {
 store_repro_nix_action_outputs: fn(entry: StoreEntry, producer: ProducerRecord) -> [String:NixActionOutput] Never! {
     ^outputs: [String:NixActionOutput]{}
     loop fact in producer.facts {
-        if !fact.key.starts_with("nix.output.") -> skip
+        if !fact.key.starts_with("nix.output.") { skip }
         name: fact.key.removeprefix("nix.output.")
         digest: if entry.named_outputs.get(name) == {
             .Val(digest) -> digest
             .None -> {
-                if name != "out" -> skip
+                if name != "out" { skip }
                 entry.envelope.output_hash
             }
         }
@@ -500,7 +500,7 @@ store_reproducibility_blocked: fn(roots: HangarRoots, action_key: String) -[FS]>
     info: if files.stat(store_repro_report_path(directory, action_key)) == {
         .Ok(found) -> found
         .Err(error) -> {
-            if store_io_is_not_found(error) -> return Ok(false)
+            if store_io_is_not_found(error) { return Ok(false) }
             return Err(StoreError.IO(error))
         }
     }
@@ -631,7 +631,7 @@ store_repro_report_directory: fn(roots: HangarRoots, create: Bool) -[FS]> String
     root_info: if files.stat(root) == {
         .Ok(found) -> found
         .Err(error) -> {
-            if store_io_is_not_found(error) && !create -> return Ok(None)
+            if store_io_is_not_found(error) && !create { return Ok(None) }
             return Err(StoreError.IO(error))
         }
     }
@@ -640,10 +640,10 @@ store_repro_report_directory: fn(roots: HangarRoots, create: Bool) -[FS]> String
     }
     private_dir: files.join(root, "private")
     store_repro_ensure_directory(private_dir, create)!
-    if !store_repro_private_present(private_dir, create)! -> return Ok(None)
+    if !store_repro_private_present(private_dir, create)! { return Ok(None) }
     directory: files.join(private_dir, STORE_REPRO_REPORT_DIR)
     store_repro_ensure_directory(directory, create)!
-    if !store_repro_private_present(directory, create)! -> return Ok(None)
+    if !store_repro_private_present(directory, create)! { return Ok(None) }
     files.set_mode(directory, 0o700)!
     Ok(Val(directory))
 }
@@ -652,8 +652,8 @@ store_repro_ensure_directory: fn(path: String, create: Bool) -[FS]> StoreError! 
     info: if files.stat(path) == {
         .Ok(found) -> found
         .Err(error) -> {
-            if !store_io_is_not_found(error) -> return Err(StoreError.IO(error))
-            if create -> files.create_dir_all(path)!
+            if !store_io_is_not_found(error) { return Err(StoreError.IO(error)) }
+            if create { files.create_dir_all(path)! }
             return
         }
     }
@@ -666,7 +666,7 @@ store_repro_private_present: fn(path: String, create: Bool) -[FS]> Bool StoreErr
     info: if files.stat(path) == {
         .Ok(found) -> found
         .Err(error) -> {
-            if store_io_is_not_found(error) && !create -> return Ok(false)
+            if store_io_is_not_found(error) && !create { return Ok(false) }
             return Err(StoreError.IO(error))
         }
     }
@@ -689,10 +689,10 @@ store_repro_report_file_stem: fn(action_key: String) -> String Never! {
         loop index in 7..<71 {
             code: Int{raw[index]}
             is_hex: (code >= 48 && code <= 57) || (code >= 97 && code <= 102) || (code >= 65 && code <= 70)
-            if !is_hex -> valid = false
+            if !is_hex { valid = false }
         }
     }
-    if valid -> return action_key.copy()
+    if valid { return action_key.copy() }
     "sha256-{crypto.sha256(raw).hex()}"
 }
 

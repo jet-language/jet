@@ -5,12 +5,12 @@
 use jet_foundation.[Span, SymbolID, TCapture, TCaptureFacts, TEffectFacts, TEffectSpan, NodeKind, TFailureCarrier, TFieldRef, BodyLambda, BodyLambdaBody, TZipFillMode, TZipMode, Type, TypeTupleField, checked_generated_local]
 
 ir_zip: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: Int, args: [Int], mode: TZipMode, fields: [String], flatten: Bool, input_count: Int, fill_mode: TZipFillMode, field_types: [Type], span: Span) -> Int Never! {
-    fill_count: if mode == .Pad && fill_mode != .DefaultNone -> 1 else -> 0
+    fill_count: if mode == .Pad && fill_mode != .DefaultNone { 1 } else { 0 }
     if flatten || input_count < 2 || fields.len() != input_count || field_types.len() != input_count || args.len() != input_count - 1 + fill_count {
         return ir_fail_slot(^b, span, "builtin Zip with inconsistent column facts")
     }
     ^inputs: [Int]{receiver}
-    loop index in 0..<(input_count - 1) -> inputs.push(args[index])
+    loop index in 0..<(input_count - 1) { inputs.push(args[index]) }
     ^elements: [Type]{}
     loop input in inputs {
         input_ty: ir_ty(m, p, b, input)
@@ -21,41 +21,41 @@ ir_zip: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: Int, a
     ^columns: [Int]{}
     loop input in inputs {
         value: ir_expr(^m, p, ^b, input)
-        if ir_failed(b) || value < 0 -> return -1
+        if ir_failed(b) || value < 0 { return -1 }
         columns.push(value)
     }
     ^fill: -1
     ^fill_ty: Type.Named{name: "Unit"}
     if fill_count == 1 {
         fill = ir_expr(^m, p, ^b, args[input_count - 1])
-        if ir_failed(b) || fill < 0 -> return -1
+        if ir_failed(b) || fill < 0 { return -1 }
         fill_ty = ir_ty(m, p, b, args[input_count - 1])
     }
     // Owned values this build made and drops once the zip holds its copies.
     ^made: [Int]{}
-    if fill >= 0 -> made.push(fill)
+    if fill >= 0 { made.push(fill) }
     ^fills: [Int]{}
     loop index in 0..<input_count {
         if ir_iter_element(ir_ty(m, p, b, inputs[index])) == None {
             columns[index] = ir_lazy_from_list(^m, p, ^b, columns[index], pointer_row, span)
-            if columns[index] < 0 -> return -1
+            if columns[index] < 0 { return -1 }
         }
-        if mode != .Pad -> skip
+        if mode != .Pad { skip }
         if fill_mode == .DefaultNone {
             // Each element becomes Present; the ended side stands in Absent.
             local: ir_zip_local(^m, p, ^b, "zip_0", elements[index], span)
             present: ir_node(^m, p, ^b, field_types[index], NodeKind.Present{value: local}, span)
             mapped: ir_zip_adapter(^m, p, ^b, "zip_fill_{index}", [Type]{elements[index]}, [String]{"zip_0"}, field_types[index], present, span)
-            if mapped.closure < 0 -> return -1
+            if mapped.closure < 0 { return -1 }
             meta: ir_lazy_meta(^m, p, ^b, field_types[index], span)
-            if meta < 0 -> return -1
+            if meta < 0 { return -1 }
             release: mapped.release
             iter_row: ir_value_type(^m, p, Type.Apply{name: "Iter", args: [Type]{field_types[index].copy()}}) ?? return ir_type_fail(^b, span, field_types[index])
             source: columns[index]
             columns[index] = ir_lazy_runtime(^m, ^b, "jet_rt_native_iter_map", [Int]{source, mapped.closure, mapped.callback, release, meta}, iter_row, source)
             absent_node: ir_node(^m, p, ^b, field_types[index], NodeKind.Absent, span)
             absent: ir_expr(^m, p, ^b, absent_node)
-            if ir_failed(b) || absent < 0 -> return -1
+            if ir_failed(b) || absent < 0 { return -1 }
             made.push(absent)
             fills.push(absent)
             skip
@@ -72,21 +72,21 @@ ir_zip: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: Int, a
             // A fill of another numeric type converts (ir_numeric_cast).
             target_row: ir_value_type(^m, p, field_types[index]) ?? return ir_type_fail(^b, span, field_types[index])
             column_fill = ir_numeric_cast(^m, p, ^b, column_fill, target_row, span)
-            if ir_failed(b) || column_fill < 0 -> return -1
+            if ir_failed(b) || column_fill < 0 { return -1 }
             made.push(column_fill)
         }
         fills.push(column_fill)
     }
     ^left: columns[0]
     ^left_type: field_types[0].copy()
-    ^left_fill: if fills.len() > 0 -> fills[0] else -> -1
+    ^left_fill: if fills.len() > 0 { fills[0] } else { -1 }
     loop index in 1..<input_count {
-        row_fields: loop column in 0..<(index + 1) -> TypeTupleField{name: fields[column], ty: field_types[column].copy()}
+        row_fields: [loop column in 0..<(index + 1) { TypeTupleField{name: fields[column], ty: field_types[column].copy()} }]
         row_type: Type.Tuple{fields: row_fields}
         // The row so far and this column's value make the next row.
         ^values: [Int]{}
         prefix: ir_zip_local(^m, p, ^b, "zip_0", left_type, span)
-        if index == 1 -> values.push(prefix) else {
+        if index == 1 { values.push(prefix) } else {
             loop column in 0..<index {
                 field: TFieldRef{owner: None, name: fields[column], ty: row_fields[column].ty, boxed: false}
                 values.push(ir_node(^m, p, ^b, row_fields[column].ty, NodeKind.Field{receiver: prefix, field: field}, span))
@@ -95,14 +95,14 @@ ir_zip: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: Int, a
         values.push(ir_zip_local(^m, p, ^b, "zip_1", field_types[index], span))
         body: ir_node(^m, p, ^b, row_type, NodeKind.Tuple{values: values}, span)
         joined: ir_zip_adapter(^m, p, ^b, "zip_{index}", [Type]{left_type.copy(), field_types[index].copy()}, [String]{"zip_0", "zip_1"}, row_type, body, span)
-        if joined.closure < 0 -> return -1
+        if joined.closure < 0 { return -1 }
         last: index + 1 == input_count
-        result_row: if last -> (ir_value_type(^m, p, ty) ?? return ir_type_fail(^b, span, ty)) else -> {
+        result_row: if last { (ir_value_type(^m, p, ty) ?? return ir_type_fail(^b, span, ty)) } else {
             iter_ty: Type.Apply{name: "Iter", args: [Type]{row_type.copy()}}
             ir_value_type(^m, p, iter_ty) ?? return ir_type_fail(^b, span, iter_ty)
         }
         meta: ir_lazy_meta(^m, p, ^b, row_type, span)
-        if meta < 0 -> return -1
+        if meta < 0 { return -1 }
         release: joined.release
         right: columns[index]
         ^call_args: [Int]{left, right}
@@ -119,7 +119,7 @@ ir_zip: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: Int, a
         if mode == .Pad {
             left_meta: ir_lazy_meta(^m, p, ^b, left_type, span)
             right_meta: ir_lazy_meta(^m, p, ^b, field_types[index], span)
-            if left_meta < 0 || right_meta < 0 -> return -1
+            if left_meta < 0 || right_meta < 0 { return -1 }
             // The node clones both fills: the build keeps and drops its own.
             copied: ir_word_const(^m, ^b, 0)
             call_args.push(left_meta)
@@ -130,8 +130,8 @@ ir_zip: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: Int, a
         if mode == .Strict {
             symbol = "jet_rt_native_iter_zip_strict"
             context: ir_zip_strict_context(^m, p, ^b, span)
-            if ir_failed(b) -> return -1
-            loop value in context -> call_args.push(value)
+            if ir_failed(b) { return -1 }
+            loop value in context { call_args.push(value) }
         }
         zipped: ir_runtime(^m, ^b, symbol, call_args, result_row)
         ir_lazy_consumed(m, ^b, left)
@@ -154,7 +154,7 @@ ir_zip: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: Int, a
         }
         left_type = row_type
     }
-    loop value in made -> ir_release(m, ^b, value)
+    loop value in made { ir_release(m, ^b, value) }
     left
 }
 
@@ -162,7 +162,7 @@ ir_zip: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: Int, a
 // an Iter is drained into a List first.
 ir_unzip: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: Type, receiver: Int, span: Span) -> Int Never! {
     ^columns_shape: [TypeTupleField]{}
-    if ir_untag(result_ty) == .Tuple(fields) -> columns_shape = fields
+    if ir_untag(result_ty) == .Tuple(fields) { columns_shape = fields }
     input_ty: ir_ty(m, p, b, receiver)
     receiver_ty: ir_ty(m, p, b, receiver)
     item: ir_zip_element(input_ty) ?? return ir_fail_slot(^b, span, "builtin Unzip over {ir_type_name(receiver_ty)}")
@@ -174,11 +174,11 @@ ir_unzip: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: Type, receive
         return ir_fail_slot(^b, span, "builtin Unzip of {ir_type_name(item)} rows into {ir_type_name(result_ty)}")
     }
     ^source: ir_expr(^m, p, ^b, receiver)
-    if ir_failed(b) || source < 0 -> return -1
+    if ir_failed(b) || source < 0 { return -1 }
     list_ty: Type.List{element: item}
     if ir_iter_element(input_ty) != None {
         source = ir_lazy_route(^m, p, ^b, "jet_iter_to_list", list_ty, [Int]{source}, span)
-        if ir_failed(b) || source < 0 -> return -1
+        if ir_failed(b) || source < 0 { return -1 }
     }
     item_row: ir_value_type(^m, p, item) ?? return ir_type_fail(^b, span, item)
     ^columns: [Int]{}
@@ -206,7 +206,7 @@ ir_unzip: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: Type, receive
     loop (index, column) in columns {
         ^target: members[index]
         loop candidate in members {
-            if candidate.name == columns_shape[index].name -> target = candidate
+            if candidate.name == columns_shape[index].name { target = candidate }
         }
         ir_store_at(^m, p, ^b, storage, target.offset, column)
     }
@@ -215,14 +215,14 @@ ir_unzip: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: Type, receive
 
 // A zip input's element: a List's, a fixed List's or an Iter's.
 ir_zip_element: fn(ty: Type) -> Type? Never! {
-    if ir_sequence_element(ty) == .Val(element) -> return Val(element)
+    if ir_sequence_element(ty) == .Val(element) { return Val(element) }
     ir_iter_element(ty)
 }
 
 ir_zip_tuple_field: fn(ty: Type, name: String) -> Type? Never! {
     if ir_untag(ty) == .Tuple(fields) {
         loop field in fields {
-            if field.name == name -> return Val(field.ty.copy())
+            if field.name == name { return Val(field.ty.copy()) }
         }
     }
     None
@@ -280,9 +280,9 @@ ir_zip_adapter: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, role: String, para
     ir_emit(^b.f, IROp.FunctionAddress, code, id, -1, -1, b.line)
     ir_emit(^b.f, IROp.Store, -1, boxed, 8, code, b.line)
     helper: ir_lazy_helper(^m, p, ^b, "callback", closure_ty, span)
-    if helper < 0 -> return failed
+    if helper < 0 { return failed }
     handed: ir_closure_handover(^m, p, ^b, boxed, span)
-    if handed.held < 0 -> return failed
+    if handed.held < 0 { return failed }
     IRZipAdapter{closure: handed.held, callback: ir_lazy_address(^m, ^b, helper), release: handed.release}
 }
 

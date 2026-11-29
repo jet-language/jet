@@ -75,8 +75,8 @@ trust_json_parse_lenient: fn(input: String) -> TrustJSONDocument Never! {
     ^start: 0
     loop start < raw.len() {
         newline: trust_text_find_byte(raw, TRUST_NEWLINE, start)
-        end: if newline < 0 -> raw.len() else -> newline + 1
-        ^content_end: if newline < 0 -> raw.len() else -> newline
+        end: if newline < 0 { raw.len() } else { newline + 1 }
+        ^content_end: if newline < 0 { raw.len() } else { newline }
         if content_end > start && (Int{raw[content_end - 1]}) == TRUST_CARRIAGE_RETURN {
             content_end -= 1
         }
@@ -84,7 +84,7 @@ trust_json_parse_lenient: fn(input: String) -> TrustJSONDocument Never! {
         if {
             trust_json_is_provider_noise(content) -> noise.push(content)
             else -> {
-                loop index in start..<end -> kept.push(raw[index])
+                loop index in start..<end { kept.push(raw[index]) }
             }
         }
         start = end
@@ -96,9 +96,9 @@ trust_json_parse_lenient: fn(input: String) -> TrustJSONDocument Never! {
 }
 
 trust_json_with_noise: fn(error: String, noise: [String]) -> String Never! {
-    if noise.len() == 0 -> return error.copy()
+    if noise.len() == 0 { return error.copy() }
     ^lines: [String]{"{error}\nfiltered provider noise:"}
-    loop line in noise -> lines.push("\n  {line}")
+    loop line in noise { lines.push("\n  {line}") }
     lines.join("")
 }
 
@@ -106,21 +106,21 @@ trust_json_with_noise: fn(error: String, noise: [String]) -> String Never! {
 // of links` complaint.
 trust_json_is_provider_noise: fn(line: String) -> Bool Never! {
     trimmed: line.trim()
-    if trimmed.starts_with("warning:") -> return true
-    if !trimmed.starts_with("\"") -> return false
+    if trimmed.starts_with("warning:") { return true }
+    if !trimmed.starts_with("\"") { return false }
     quoted: trimmed.removeprefix("\"")
     suffix: "\" has maximum number of links"
-    if !quoted.ends_with(suffix) -> return false
+    if !quoted.ends_with(suffix) { return false }
     path: quoted.removesuffix(suffix)
     parts: trust_text_split_last_text(path, "/.links/") ?? return false
     if !parts.before.starts_with("/") || !parts.before.ends_with("/store") || path.contains("\"") {
         return false
     }
     link: parts.after.bytes()
-    if link.len() != 52 -> return false
+    if link.len() != 52 { return false }
     alphabet: TRUST_NIX_BASE32.bytes()
     loop byte in link {
-        if !alphabet.contains(byte) -> return false
+        if !alphabet.contains(byte) { return false }
     }
     true
 }
@@ -146,7 +146,7 @@ trust_json_object: fn(value: Dyn) -> [String:Dyn]? Never! {
         // The object's ordered pairs, indexed by name.
         .Object(fields) -> {
             ^members: [String:Dyn]{}
-            loop pair in fields -> members[pair.key] = pair.value
+            loop pair in fields { members[pair.key] = pair.value }
             Val(members)
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> None
@@ -207,14 +207,14 @@ trust_json_value: fn(text: String) -> Dyn Never! {
 
 trust_json_texts: fn(values: [String]) -> Dyn Never! {
     ^items: [Dyn]{}
-    loop value in values -> items.push(Dyn.Text(value.copy()))
+    loop value in values { items.push(Dyn.Text(value.copy())) }
     Dyn.Array(items)
 }
 
 // An object of `fields` keyed through a map.
 trust_json_object_tree: fn(fields: [TrustJSONField]) -> Dyn Never! {
     ^object: [String:Dyn]{}
-    loop field in fields -> object[field.key] = field.value
+    loop field in fields { object[field.key] = field.value }
     Dyn.Object(object)
 }
 
@@ -225,7 +225,7 @@ trust_json_object_text: fn(fields: [TrustJSONField]) -> String TrustError! {
 
 trust_flake_find_node: fn(nodes: [FlakeLockNode], name: String) -> FlakeLockNode? Never! {
     loop node in nodes {
-        if node.name == name -> return Val(node)
+        if node.name == name { return Val(node) }
     }
     None
 }
@@ -270,7 +270,7 @@ trust_flake_lock_node_name: fn(reference: Dyn?, nodes: [String:Dyn], start_node:
 trust_flake_resolve_reference: fn(value: Dyn, nodes: [String:Dyn], path: [FlakeFollowStep], start_node: String) -> String? TrustError! {
     if value == {
         .Text(name) -> {
-            if name == "" -> return Err(TrustError.IO("flake.lock node reference is empty"))
+            if name == "" { return Err(TrustError.IO("flake.lock node reference is empty")) }
             return Ok(Val(name))
         }
         .Array(segments) -> return trust_flake_resolve_follow_path(segments, nodes, path, start_node)!
@@ -279,7 +279,7 @@ trust_flake_resolve_reference: fn(value: Dyn, nodes: [String:Dyn], path: [FlakeF
 }
 
 trust_flake_resolve_follow_path: fn(segments: [Dyn], nodes: [String:Dyn], path: [FlakeFollowStep], start_node: String) -> String? TrustError! {
-    if segments.len() == 0 -> return Ok(None)
+    if segments.len() == 0 { return Ok(None) }
     // Nix uses a one-element array as a direct node reference when an input
     // follows a node outside the current input map. Resolve that form before
     // treating the array as an input path; otherwise
@@ -287,7 +287,7 @@ trust_flake_resolve_follow_path: fn(segments: [Dyn], nodes: [String:Dyn], path: 
     // looks like a cycle.
     if segments.len() == 1 {
         direct: trust_json_string(segments[0]) ?? ""
-        if direct != "" && nodes.has_key(direct) -> return Ok(Val(direct))
+        if direct != "" && nodes.has_key(direct) { return Ok(Val(direct)) }
     }
     ^current: start_node.copy()
     loop value in segments {
@@ -318,7 +318,7 @@ trust_flake_lock_node_values: fn(nodes: [FlakeLockNode]) -> [String:Dyn] TrustEr
         ^inputs: [String:Dyn]{}
         loop edge in node.inputs {
             target: trust_json_parse_or_io(edge.target, "flake.lock node `{node.name}` input `{edge.name}` is invalid")!
-            if inputs.get(edge.name) == None -> inputs[edge.name] = target
+            if inputs.get(edge.name) == None { inputs[edge.name] = target }
         }
         ^wrapper: [String:Dyn]{}
         wrapper["inputs"] = Dyn.Object(inputs)
@@ -333,10 +333,10 @@ trust_flake_indirect_alias: fn(original: String) -> String? TrustError! {
     object: trust_json_object(tree) ?? return Err(TrustError.IO("flake.lock original metadata is invalid: {TRUST_JSON_NOT_OBJECT}"))
     kind_value: object.get("type") ?? return Ok(None)
     kind: trust_json_string(kind_value) ?? return Err(TrustError.IO("flake.lock original type is invalid: {TRUST_JSON_NOT_STRING}"))
-    if kind != "indirect" -> return Ok(None)
+    if kind != "indirect" { return Ok(None) }
     id_value: object.get("id") ?? return Err(TrustError.IO("flake.lock indirect input has no id"))
     alias: trust_json_string(id_value) ?? return Err(TrustError.IO("flake.lock indirect id is invalid: {TRUST_JSON_NOT_STRING}"))
-    if alias == "" -> return Err(TrustError.IO("flake.lock indirect input has an empty id"))
+    if alias == "" { return Err(TrustError.IO("flake.lock indirect input has an empty id")) }
     Ok(Val(alias))
 }
 
@@ -400,9 +400,9 @@ trust_flake_url_matches: fn(url: String, original: [String:Dyn]) -> Bool Never! 
 // validated.
 trust_flake_query_matches: fn(query: [FlakeQueryField], original: [String:Dyn], locked: [String:Dyn], validate_revision: Bool) -> Bool Never! {
     loop field in query {
-        if field.key == "rev" && !validate_revision -> skip
-        actual: if field.key == "rev" -> trust_json_string_field(locked, "rev") else -> trust_flake_metadata_string(original, locked, field.key)
-        if !trust_text_is(actual, field.value) -> return false
+        if field.key == "rev" && !validate_revision { skip }
+        actual: if field.key == "rev" { trust_json_string_field(locked, "rev") } else { trust_flake_metadata_string(original, locked, field.key) }
+        if !trust_text_is(actual, field.value) { return false }
     }
     true
 }
@@ -416,11 +416,11 @@ trust_flake_metadata_string: fn(original: [String:Dyn], locked: [String:Dyn], ke
 }
 
 trust_flake_revision_matches: fn(revision: String?, input: FlakeInput, locked: [String:Dyn], validate_revision: Bool) -> Bool Never! {
-    if !validate_revision -> return true
+    if !validate_revision { return true }
     locked_revision: trust_json_string_field(locked, "rev")
     if revision == {
         .Val(expected) -> {
-            if !trust_text_is(locked_revision, expected) -> return false
+            if !trust_text_is(locked_revision, expected) { return false }
         }
         .None -> {}
     }
@@ -440,7 +440,7 @@ trust_flake_check_semantic_root_inputs: fn(graph: FlakeGraph) TrustError! {
         }
     }
     ^source_names: [String]{}
-    loop input in graph.inputs -> source_names.push(input.name)
+    loop input in graph.inputs { source_names.push(input.name) }
     loop name in trust_sorted_keys(root_inputs) {
         if !source_names.contains(name) {
             return Err(TrustError.StaleSemanticLock("root input `{name}` is not declared by flake.nix"))
@@ -459,7 +459,7 @@ trust_flake_check_semantic_root_inputs: fn(graph: FlakeGraph) TrustError! {
 // omit, `original`/`locked`, which are non-empty objects elsewhere.
 trust_flake_read_lock_node: fn(name: String, value: Dyn) -> FlakeLockNode TrustError! {
     object: trust_json_object(value) ?? return Err(TrustError.IO("flake.lock node `{name}` is invalid: {TRUST_JSON_NOT_OBJECT}"))
-    if name == "" -> return Err(TrustError.IO("flake.lock node name is empty"))
+    if name == "" { return Err(TrustError.IO("flake.lock node name is empty")) }
     has_original: object.has_key("original")
     has_locked: object.has_key("locked")
     root: name == "root"

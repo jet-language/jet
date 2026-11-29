@@ -81,10 +81,10 @@ BrowserTraceRelay: struct {
         }
         text: String.from_bytes(body) !! return Err(BrowserTraceRecordError.Malformed)
         ^keys: [String]{}
-        loop part in text.split("&") -> keys.push(part.split("=").to_list()[0])
+        loop part in text.split("&") { keys.push(part.split("=").to_list()[0]) }
         keys.sort()
         expected: [String]{"class", "clock_ns", "duration_ns", "start_ns", "symbol"}
-        if keys != expected -> return Err(BrowserTraceRecordError.Malformed)
+        if keys != expected { return Err(BrowserTraceRecordError.Malformed) }
         query: "?{text}"
         class: devserver_query_param(query, "class") ?? return Err(BrowserTraceRecordError.Malformed)
         symbol: devserver_query_param(query, "symbol") ?? return Err(BrowserTraceRecordError.Malformed)
@@ -98,7 +98,7 @@ BrowserTraceRelay: struct {
             return Err(BrowserTraceRecordError.Malformed)
         }
         host_now: (browser_trace_time.instant() - self.started).ns
-        mapped_start: if host_now > clock - start -> host_now - (clock - start) else -> 0
+        mapped_start: if host_now > clock - start { host_now - (clock - start) } else { 0 }
         if self.rows >= BROWSER_TRACE_ROW_LIMIT {
             if self.rows == BROWSER_TRACE_ROW_LIMIT {
                 self.append(browser_trace_status_line("browser.relay.truncated", [String]{}))!
@@ -123,7 +123,7 @@ BrowserTraceRelay: struct {
 // One shared status line: `{"schema":"jet.status/v1","action":…,"ok":true,"reports":[],…fields}`.
 browser_trace_status_line: fn(action: String, fields: [String]) -> String {
     ^rendered: "{{\"schema\":{foundation_json_quote(BROWSER_TRACE_STATUS_SCHEMA)},\"action\":{foundation_json_quote(action)},\"ok\":true,\"reports\":[]"
-    loop field in fields -> rendered = "{rendered},{field}"
+    loop field in fields { rendered = "{rendered},{field}" }
     "{rendered}}}\n"
 }
 
@@ -149,7 +149,7 @@ browser_trace_take_request: fn() -> Bool BrowserTraceError! {
     browser_trace_supported()!
     pid: browser_trace_sys.pid()
     path: browser_trace_request_path(pid)
-    if !browser_trace_files.exists(path) -> return false
+    if !browser_trace_files.exists(path) { return false }
     raw: browser_trace_secure_read(path, 256, "browser trace request")!
     parts: raw.trim().split("\t").to_list()
     current: browser_trace_process_start(pid) ?? return Err(browser_trace_error("browser trace process identity cannot be verified"))
@@ -190,9 +190,9 @@ browser_trace_secure_read: fn(path: String, limit: Int, label: String) -> String
     ^bytes: [U8]{}
     loop {
         chunk: reader.read_bytes(limit + 1 - bytes.len()) !! return Err(browser_trace_error("cannot read {label}"))
-        if chunk.len() == 0 -> break
-        loop byte in chunk -> bytes.push(byte)
-        if bytes.len() > limit -> return Err(browser_trace_error("{label} exceeds its limit"))
+        if chunk.len() == 0 { break }
+        loop byte in chunk { bytes.push(byte) }
+        if bytes.len() > limit { return Err(browser_trace_error("{label} exceeds its limit")) }
     }
     String.from_bytes(bytes) !! return Err(browser_trace_error("{label} is not UTF-8"))
 }
@@ -215,10 +215,10 @@ browser_trace_identity_from_manifest: fn(manifest: String) -> BrowserTraceIdenti
 // error when its closing quote is missing.
 browser_trace_manifest_field: fn(manifest: String, key: String, label: String) -> String? BrowserTraceError! {
     after: manifest.split(key).to_list()
-    if after.len() < 2 -> return None
+    if after.len() < 2 { return None }
     rest: after[1..after.len() - 1].join(key)
     value: rest.split("\"").to_list()
-    if value.len() < 2 -> return Err(browser_trace_error("web manifest {label} is malformed"))
+    if value.len() < 2 { return Err(browser_trace_error("web manifest {label} is malformed")) }
     Val(value[0])
 }
 
@@ -244,7 +244,7 @@ browser_trace_decode_sources: fn(text: String) -> [BrowserTraceSource] BrowserTr
     lines: text.split("\n").to_list()
     loop index in 0..<lines.len() {
         line: lines[index]
-        if line == "" && index == lines.len() - 1 -> break
+        if line == "" && index == lines.len() - 1 { break }
         parts: line.split("\t").to_list()
         if parts.len() == 3 && parts[0] == "source" {
             sha256: parts[2]
@@ -260,10 +260,10 @@ browser_trace_decode_sources: fn(text: String) -> [BrowserTraceSource] BrowserTr
             pending.push({path: browser_trace_unhex(parts[1])!, symbol: BrowserTraceSymbol{name: name, kind: parts[3]}})
         } else { return Err(browser_trace_error("compiler trace map row is malformed")) }
     }
-    if sources.len() == 0 -> return Err(browser_trace_error("compiler trace map has no sources"))
+    if sources.len() == 0 { return Err(browser_trace_error("compiler trace map has no sources")) }
     ^by_path: [String:Int]{}
     loop index in 0..<sources.len() {
-        if !by_path.has_key(sources[index].path) -> by_path[sources[index].path] = index
+        if !by_path.has_key(sources[index].path) { by_path[sources[index].path] = index }
     }
     ^names: [String:Bool]{}
     loop row in pending {
@@ -280,20 +280,20 @@ browser_trace_decode_sources: fn(text: String) -> [BrowserTraceSource] BrowserTr
 browser_trace_number: fn(value: String?) -> Int BrowserTraceRecordError! {
     text: value ?? return Err(BrowserTraceRecordError.Malformed)
     number: Int.parse(text) !! return Err(BrowserTraceRecordError.Malformed)
-    if number < 0 -> return Err(BrowserTraceRecordError.Malformed)
+    if number < 0 { return Err(BrowserTraceRecordError.Malformed) }
     number
 }
 
 // A browser symbol: 1 to 128 bytes of ASCII letters, digits, `_` or `$`.
 browser_trace_symbol_ok: fn(value: String) -> Bool {
     bytes: value.bytes()
-    if bytes.len() == 0 || bytes.len() > 128 -> return false
+    if bytes.len() == 0 || bytes.len() > 128 { return false }
     loop byte in bytes {
         digit: byte >= U8{48} && byte <= U8{57}
         upper: byte >= U8{65} && byte <= U8{90}
         lower: byte >= U8{97} && byte <= U8{122}
         mark: byte == U8{95} || byte == U8{36}
-        if !digit && !upper && !lower && !mark -> return false
+        if !digit && !upper && !lower && !mark { return false }
     }
     true
 }
@@ -302,7 +302,7 @@ browser_trace_lower_hex: fn(value: String) -> Bool {
     loop byte in value.bytes() {
         digit: byte >= U8{48} && byte <= U8{57}
         letter: byte >= U8{97} && byte <= U8{102}
-        if !digit && !letter -> return false
+        if !digit && !letter { return false }
     }
     true
 }
@@ -321,11 +321,11 @@ browser_trace_unhex: fn(text: String) -> String BrowserTraceError! {
 browser_trace_process_start: fn(pid: Int) -> String? {
     stat: browser_trace_files.read("/proc/{pid}/stat") !! return None
     parts: stat.split(") ").to_list()
-    if parts.len() < 2 -> return None
+    if parts.len() < 2 { return None }
     ^fields: [String]{}
     loop field in parts[parts.len() - 1].split(" ") {
-        if field != "" -> fields.push(field)
+        if field != "" { fields.push(field) }
     }
-    if fields.len() <= 19 -> return None
+    if fields.len() <= 19 { return None }
     Val(fields[19])
 }

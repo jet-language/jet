@@ -43,7 +43,7 @@ TransitionJournal: struct {
 env_transition_components: fn(path: String) -> [String] Never! {
     ^parts: [String]{}
     loop part in path.split("/") {
-        if part == "" || part == "." -> skip
+        if part == "" || part == "." { skip }
         parts.push(part)
     }
     parts
@@ -77,7 +77,7 @@ env_transition_read_state: fn(path: String) -[FS]> [U8]? EnvironmentError! {
             if info.is_symlink {
                 return Err(env_transition_error("{path} is a symlink; refusing a path-ambiguous transition"))
             }
-            if info.is_file -> return Ok(Val(env_transition_read_bounded(path)!))
+            if info.is_file { return Ok(Val(env_transition_read_bounded(path)!)) }
             if info.is_dir {
                 return Err(env_transition_error("{path} is a directory, not a transition file"))
             }
@@ -102,8 +102,8 @@ env_transition_read_bounded: fn(path: String) -[FS]> [U8] EnvironmentError! {
     ^bytes: [U8]{}
     loop {
         chunk: reader.read_bytes(TRANSITION_READ_CHUNK) !! return Err(env_transition_error("couldn't read {path}: {err}"))
-        if chunk.len() == 0 -> break
-        loop byte in chunk -> bytes.push(byte)
+        if chunk.len() == 0 { break }
+        loop byte in chunk { bytes.push(byte) }
         if bytes.len() > TRANSITION_MAX_JOURNAL_BYTES {
             return Err(env_transition_error("{path} exceeded the {TRANSITION_MAX_JOURNAL_BYTES}-byte transition limit while being read"))
         }
@@ -129,7 +129,7 @@ env_transition_safe_path: fn(root: String, relative: String) -[FS]> String Envir
 }
 
 env_transition_relative_inside: fn(root: String, path: String) -[FS]> String EnvironmentError! {
-    candidate: if files.is_absolute(path) -> path else -> files.join(root, path)
+    candidate: if files.is_absolute(path) { path } else { files.join(root, path) }
     relative: env_shell_strip_path_prefix(candidate, root) ?? return Err(env_transition_error("fold path {path} escapes the Package root"))
     parts: env_transition_components(relative)
     if parts.len() == 0 {
@@ -153,7 +153,7 @@ env_transition_ensure_new_file: fn(root: String, relative: String) -[FS]> Enviro
             }
         }
         next_parent: files.dirname(parent)
-        if next_parent == parent -> break
+        if next_parent == parent { break }
         parent = next_parent
     }
 }
@@ -168,7 +168,7 @@ env_transition_remove_regular: fn(root: String, path: String) -[FS, Env]> Enviro
             }
             files.remove(path) !! return Err(env_transition_error("couldn't remove {path}: {err}"))
             parent: files.dirname(path)
-            env_transition_sync_directory(if parent == "" -> root else -> parent) !! return Err(env_transition_error("couldn't sync {path}: {err}"))
+            env_transition_sync_directory(if parent == "" { root } else { parent }) !! return Err(env_transition_error("couldn't sync {path}: {err}"))
         }
         .Err(error) -> {
             if error == {
@@ -185,7 +185,7 @@ env_transition_apply_state: fn(root: String, path: String, state: [U8]?) -[FS, E
     if state == {
         .Val(bytes) -> {
             parent: files.dirname(path)
-            env_transition_create_real_dirs(root, if parent == "" -> root else -> parent)!
+            env_transition_create_real_dirs(root, if parent == "" { root } else { parent })!
             env_transition_write_atomic(path, bytes)!
         }
         .None -> env_transition_remove_regular(root, path)!
@@ -222,7 +222,7 @@ env_transition_create_real_dirs: fn(root: String, directory: String) -[FS, Env]>
 // directory so the rename is durable.
 env_transition_write_atomic: fn(path: String, bytes: [U8]) -[FS, Env]> EnvironmentError! {
     parent: files.dirname(path)
-    if parent == "" -> return Err(env_transition_error("{path} has no parent"))
+    if parent == "" { return Err(env_transition_error("{path} has no parent")) }
     name: files.basename(path)
     counter: process_sequence_take(ENV_TRANSITION_TEMP_COUNTER)
     temp: files.join(parent, ".{name}.jet-transition-{sys.pid()}-{counter}")
@@ -260,9 +260,9 @@ env_transition_sync_directory: fn(path: String) -[FS, Env]> IOError! {
 env_transition_journal_path: fn(root: String, operation: String, changes: [TransitionFileChange]) -> String Never! {
     ^identity: operation.bytes()
     loop change in changes {
-        loop byte in change.relative.bytes() -> identity.push(byte)
+        loop byte in change.relative.bytes() { identity.push(byte) }
         if change.before == .Val(bytes) {
-            loop byte in bytes -> identity.push(byte)
+            loop byte in bytes { identity.push(byte) }
         }
     }
     suffix: pkg_sha256_hex(identity)
@@ -321,14 +321,14 @@ env_transition_read_journal: fn(path: String) -[FS]> TransitionJournal Environme
             return Err(env_transition_error("journal {path} repeats file {relative}"))
         }
         seen[relative] = true
-        before: env_transition_decode_state(if parts.len() > 1 -> Val(parts[1]) else -> None, path)!
-        after: env_transition_decode_state(if parts.len() > 2 -> Val(parts[2]) else -> None, path)!
+        before: env_transition_decode_state(if parts.len() > 1 { Val(parts[1]) } else { None }, path)!
+        after: env_transition_decode_state(if parts.len() > 2 { Val(parts[2]) } else { None }, path)!
         if parts.len() > 3 {
             return Err(env_transition_error("journal {path} has an extra file field"))
         }
         changes.push(TransitionFileChange{relative: relative, before: before, after: after})
     }
-    if changes.len() == 0 -> return Err(env_transition_error("journal {path} has no file records"))
+    if changes.len() == 0 { return Err(env_transition_error("journal {path} has no file records")) }
     Ok(TransitionJournal{operation: operation, before_fingerprint: before_fingerprint, after_fingerprint: after_fingerprint, changes: changes})
 }
 
@@ -336,9 +336,9 @@ env_transition_validate_journal_operation: fn(operation: String, path: String) E
     ^unsafe_name: operation == "" || operation.bytes().len() > 128
     loop byte in operation.bytes() {
         code: Int{byte}
-        if !pkg_bytes_is_word(code) && code != 45 -> unsafe_name = true
+        if !pkg_bytes_is_word(code) && code != 45 { unsafe_name = true }
     }
-    if unsafe_name -> return Err(env_transition_error("journal {path} has an unsafe operation"))
+    if unsafe_name { return Err(env_transition_error("journal {path} has an unsafe operation")) }
 }
 
 env_transition_is_hex: fn(code: Int) -> Bool Never! {
@@ -352,7 +352,7 @@ env_transition_validate_journal_fingerprint: fn(fingerprint: String, field: Stri
     hex_value: fingerprint.removeprefix("sha256:").bytes()
     ^valid: hex_value.len() == 64
     loop byte in hex_value {
-        if !env_transition_is_hex(Int{byte}) -> valid = false
+        if !env_transition_is_hex(Int{byte}) { valid = false }
     }
     if !valid {
         return Err(env_transition_error("journal {path} has an invalid {field} fingerprint"))
@@ -363,23 +363,23 @@ env_transition_journal_value: fn(lines: [String], index: Int, key: String, path:
     prefix: "{key}="
     if index < lines.len() && lines[index].starts_with(prefix) {
         value: lines[index].removeprefix(prefix)
-        if value != "" -> return Ok(value)
+        if value != "" { return Ok(value) }
     }
     Err(env_transition_error("journal {path} is missing {key}"))
 }
 
 env_transition_decode_state: fn(value: String?, path: String) -> [U8]? EnvironmentError! {
     text: value ?? return Err(env_transition_error("journal {path} has an incomplete file record"))
-    if text == "-" -> return Ok(None)
+    if text == "-" { return Ok(None) }
     if !text.starts_with("f") {
         return Err(env_transition_error("journal {path} has an invalid file state"))
     }
     hex_value: text.removeprefix("f").bytes()
     ^valid: hex_value.len() % 2 == 0
     loop byte in hex_value {
-        if !env_transition_is_hex(Int{byte}) -> valid = false
+        if !env_transition_is_hex(Int{byte}) { valid = false }
     }
-    if !valid -> return Err(env_transition_error("journal {path} has invalid file bytes"))
+    if !valid { return Err(env_transition_error("journal {path} has invalid file bytes")) }
     ^bytes: [U8]{}
     loop index in 0..<(hex_value.len() /% 2) {
         high: env_files_hex_value(Int{hex_value[index * 2]})

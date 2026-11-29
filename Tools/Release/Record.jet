@@ -47,8 +47,8 @@ receipt_dyn: fn(receipt: Receipt) -> Dyn Never! {
     ^rows: [Dyn]{}
     loop row in receipt.rows {
         ^entry: [String:Dyn]{"scope": text(row.scope), "status": text(row.status)}
-        if row.total == .Val(total) -> entry["total"] = Dyn.Int(total)
-        if row.passed == .Val(passed) -> entry["passed"] = Dyn.Int(passed)
+        if row.total == .Val(total) { entry["total"] = Dyn.Int(total) }
+        if row.passed == .Val(passed) { entry["passed"] = Dyn.Int(passed) }
         rows.push(Dyn.Object(entry))
     }
     Dyn.Object(
@@ -69,7 +69,7 @@ receipt_dyn: fn(receipt: Receipt) -> Dyn Never! {
 
 upload_names: fn(candidate: Candidate) -> [String] Never! {
     ^names: [String]{}
-    loop artifact in candidate.staged -> names.push(artifact.path.copy())
+    loop artifact in candidate.staged { names.push(artifact.path.copy()) }
     names.extend([String]{CANDIDATE_FILE, SIGNATURE_FILE})
     names
 }
@@ -78,17 +78,17 @@ upload_names: fn(candidate: Candidate) -> [String] Never! {
 record_of: fn(candidate: Candidate) -> Dyn Never! {
     release: candidate.release
     ^receipts: [Dyn]{}
-    loop receipt in candidate.receipts -> receipts.push(receipt_dyn(receipt))
+    loop receipt in candidate.receipts { receipts.push(receipt_dyn(receipt)) }
     ^matrix: [Dyn]{}
     loop row in candidate.matrix {
         ^files: [Dyn]{}
         loop receipt in candidate.receipts {
-            if receipt.target == row.target -> files.push(text(receipt.file))
+            if receipt.target == row.target { files.push(text(receipt.file)) }
         }
         matrix.push(Dyn.Object([String:Dyn]{"asset": text(seed_asset_name(candidate.name, row.target)), "name": text(row.name), "receipts": Dyn.Array(files), "target": text(row.target)}))
     }
     ^assets: [Dyn]{}
-    loop name in upload_names(candidate) -> assets.push(text(name))
+    loop name in upload_names(candidate) { assets.push(text(name)) }
     Dyn.Object(
         [String:Dyn]{
             "schema": text(CANDIDATE_SCHEMA),
@@ -115,7 +115,7 @@ record_of: fn(candidate: Candidate) -> Dyn Never! {
             "support_matrix": Dyn.Array(matrix),
             "provenance": Dyn.Object(
                 [String:Dyn]{
-                    "gate": text(if release.kind == "admitted" -> "release-compiler" else -> "verify-full"),
+                    "gate": text(if release.kind == "admitted" { "release-compiler" } else { "verify-full" }),
                     "kind": text(release.kind),
                     "runtime_key": text(release.runtime_key),
                     "runtime_packed_by": text(release.runtime_compiler_sha256),
@@ -127,7 +127,7 @@ record_of: fn(candidate: Candidate) -> Dyn Never! {
                     "assets": Dyn.Array(assets),
                     "latest": Dyn.Bool(true),
                     "notes_sha256": text(candidate.notes_sha256),
-                    "tag": text(if release.kind == "admitted" -> "verify-tag" else -> "target"),
+                    "tag": text(if release.kind == "admitted" { "verify-tag" } else { "target" }),
                     "title": text(candidate.name),
                 },
             ),
@@ -139,7 +139,7 @@ without_digest: fn(tree: Dyn) -> Dyn Never! {
     ^kept: [String:Dyn]{}
     if tree == .Object(entries) {
         loop entry in entries {
-            if entry.key != "content_digest" -> kept[entry.key.copy()] = entry.value.copy()
+            if entry.key != "content_digest" { kept[entry.key.copy()] = entry.value.copy() }
         }
     }
     Dyn.Object(kept)
@@ -156,7 +156,7 @@ sealed_record: fn(record: Dyn) -> String Problem! {
     digest: content_digest(record) !! return Err(err)
     ^kept: [String:Dyn]{}
     if record == .Object(entries) {
-        loop entry in entries -> kept[entry.key.copy()] = entry.value.copy()
+        loop entry in entries { kept[entry.key.copy()] = entry.value.copy() }
     }
     kept["content_digest"] = text(digest)
     sealed: json.canonical(Dyn.Object(kept)) !! return Err(problem(MISMATCH, "the record has no canonical form: {err}"))
@@ -168,7 +168,7 @@ canonical_or_empty: fn(tree: Dyn) -> String Never! { json.canonical(tree) !! "" 
 keys_of: fn(tree: Dyn) -> [String] Never! {
     ^keys: [String]{}
     if tree == .Object(entries) {
-        loop entry in entries -> keys.push(entry.key.copy())
+        loop entry in entries { keys.push(entry.key.copy()) }
     }
     keys.sort_by(fn(left: String, right: String) { left <=> right })
     keys
@@ -180,19 +180,19 @@ record_mismatches: fn(stored: Dyn, fresh: Dyn) -> [Problem] Never! {
     ^problems: [Problem]{}
     ^names: keys_of(without_digest(stored))
     loop name in keys_of(fresh) {
-        if !contains_text(names, name) -> names.push(name.copy())
+        if !contains_text(names, name) { names.push(name.copy()) }
     }
     loop name in names {
         left: field(stored, name)
         right: field(fresh, name)
-        if canonical_or_empty(left) == canonical_or_empty(right) -> skip
+        if canonical_or_empty(left) == canonical_or_empty(right) { skip }
         if !is_object(left) || !is_object(right) {
             problems.push(problem(MISMATCH, "the record's `{name}` does not match the release directory"))
             skip
         }
         ^keys: keys_of(left)
         loop key in keys_of(right) {
-            if !contains_text(keys, key) -> keys.push(key.copy())
+            if !contains_text(keys, key) { keys.push(key.copy()) }
         }
         loop key in keys {
             if canonical_or_empty(field(left, key)) != canonical_or_empty(field(right, key)) {
@@ -221,7 +221,7 @@ verify_digest: fn(public_key: String, digest: String, signature: String) -> Bool
 release_notes: fn(candidate: Candidate, gate: String) -> String Never! {
     release: candidate.release
     asset: seed_asset_name(candidate.name, release.target)
-    short: if release.commit.len() >= 10 -> release.commit.slice(0..<10) else -> release.commit
+    short: if release.commit.len() >= 10 { release.commit.slice(0..<10) } else { release.commit }
     lines: [String]{
         "{candidate.name}: the jet compiler of dev {short}.",
         "",
@@ -244,12 +244,12 @@ release_notes: fn(candidate: Candidate, gate: String) -> String Never! {
 // The gate line of the notes.
 gate_text: fn(release: Release, receipts: [Receipt]) -> String Never! {
     ^checks: 0
-    loop receipt in receipts -> checks += receipt.rows.len()
+    loop receipt in receipts { checks += receipt.rows.len() }
     if release.kind == "admitted" {
         seed_name: text_field(field(release.admission, "seed"), "name")
         gains: int_field(field(release.admission, "gains"), "total") ?? 0
         return "`Tools/Release/Main.jet admit` admitted it from seed {seed_name} ({checks} checks, {gains} rows gained)"
     }
-    runners: if receipts.len() == 1 -> "1 runner" else -> "{receipts.len()} runners"
+    runners: if receipts.len() == 1 { "1 runner" } else { "{receipts.len()} runners" }
     "`Tools/Agent/VerifyFull.jet` passed on this commit with this binary ({checks} checks from {runners})"
 }

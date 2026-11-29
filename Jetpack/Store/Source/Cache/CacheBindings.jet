@@ -70,12 +70,12 @@ CacheBinding: struct {
         ^out: "{STORE_CACHE_BINDING_MAGIC}\n"
         store_cache_line(^out, "role", self.role)!
         store_cache_line(^out, "key", self.trust_key)!
-        store_cache_line(^out, "write", if self.allow_write -> "true" else -> "false")!
+        store_cache_line(^out, "write", if self.allow_write { "true" } else { "false" })!
         if self.credential_provider == {
             .Val(provider) -> { store_cache_line(^out, "credential", provider)! }
             .None -> {}
         }
-        loop mirror in self.mirrors -> store_cache_line(^out, "mirror", mirror)!
+        loop mirror in self.mirrors { store_cache_line(^out, "mirror", mirror)! }
         Ok(out)
     }
 
@@ -221,9 +221,9 @@ store_cache_extension_stem: fn(name: String, extension: String) -> String? Never
     raw: name.bytes()
     ^dot: -1
     loop index in 1..<raw.len() {
-        if (Int{raw[index]}) == 46 -> dot = index
+        if (Int{raw[index]}) == 46 { dot = index }
     }
-    if dot <= 0 || pkg_bytes_text(raw, dot + 1, raw.len()) != extension -> return None
+    if dot <= 0 || pkg_bytes_text(raw, dot + 1, raw.len()) != extension { return None }
     Val(pkg_bytes_text(raw, 0, dot))
 }
 
@@ -266,7 +266,7 @@ store_cache_write_new_key: fn(path: String) StoreError! {
     ^out: files.create(path, if_exists: .Refuse)!
     out.write_bytes(secret)!
     out.fsync()!
-    if sys.is_unix() -> files.set_mode(path, STORE_MODE_PRIVATE_FILE)!
+    if sys.is_unix() { files.set_mode(path, STORE_MODE_PRIVATE_FILE)! }
 }
 
 store_cache_bindings_dir: fn(roots: HangarRoots) -> String Never! {
@@ -312,9 +312,9 @@ store_cache_validate_component: fn(value: String, label: String) StoreError! {
     loop byte in raw {
         code: Int{byte}
         alphanumeric: (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
-        if !(alphanumeric || code == 45 || code == 95 || code == 46) -> safe = false
+        if !(alphanumeric || code == 45 || code == 95 || code == 46) { safe = false }
     }
-    if !safe -> return Err(StoreError.InvalidData("{label} is not a safe name"))
+    if !safe { return Err(StoreError.InvalidData("{label} is not a safe name")) }
 }
 
 // One-line text: no NUL, LF, or CR.
@@ -330,7 +330,7 @@ store_cache_validate_text: fn(value: String, label: String) StoreError! {
 // An absolute host path none of whose existing prefixes is a symlink and
 // which has no `..` component.
 store_cache_validate_path_components: fn(path: String) StoreError! {
-    if !path.starts_with("/") -> return Err(StoreError.InvalidData("cache path must be absolute"))
+    if !path.starts_with("/") { return Err(StoreError.InvalidData("cache path must be absolute")) }
     ^current: ""
     loop component in store_archive_path_components(path) {
         if component == "." || component == ".." {
@@ -361,7 +361,7 @@ store_cache_absolutize_host_path: fn(path: String) -> String StoreError! {
 
 store_cache_ensure_parent: fn(path: String) StoreError! {
     parent: files.dirname(path)
-    if parent == "" -> return Err(StoreError.InvalidData("cache path has no parent"))
+    if parent == "" { return Err(StoreError.InvalidData("cache path has no parent")) }
     store_cache_validate_path_components(parent)!
     files.create_dir_all(parent)!
 }
@@ -396,7 +396,7 @@ store_cache_atomic_replace: fn(path: String, bytes: [U8]) StoreError! {
 store_cache_finish_replace: fn(out: ^FileWriter, partial: String, path: String, bytes: [U8]) StoreError! {
     out.write_bytes(bytes)!
     out.fsync()!
-    if sys.is_windows() -> files.remove(path)!
+    if sys.is_windows() { files.remove(path)! }
     files.rename(partial, path)!
 }
 
@@ -425,11 +425,11 @@ store_cache_line: fn(output: ^String, name: String, value: String) StoreError! {
 // Split on LF, drop one trailing CR per line, and no final empty line.
 store_cache_lines: fn(text: String) -> [String] Never! {
     parts: text.split("\n").to_list()
-    count: if text.ends_with("\n") -> parts.len() - 1 else -> parts.len()
+    count: if text.ends_with("\n") { parts.len() - 1 } else { parts.len() }
     ^lines: [String]{}
     loop index in 0..<count {
         raw: parts[index].bytes()
-        end: if raw.len() > 0 && (Int{raw[raw.len() - 1]}) == 13 -> raw.len() - 1 else -> raw.len()
+        end: if raw.len() > 0 && (Int{raw[raw.len() - 1]}) == 13 { raw.len() - 1 } else { raw.len() }
         lines.push(pkg_bytes_text(raw, 0, end))
     }
     lines
@@ -443,7 +443,7 @@ store_make_tree_writable_for_removal: fn(path: String) StoreError! {
     metadata: store_archive_lstat_ok(path) ?? return
     if metadata.is_dir {
         files.set_mode(path, (metadata.mode) | STORE_MODE_WRITE_BITS)!
-        loop child in files.list_dir(path)! -> store_make_tree_writable_for_removal(child.path)!
+        loop child in files.list_dir(path)! { store_make_tree_writable_for_removal(child.path)! }
     }
 }
 
@@ -462,15 +462,15 @@ store_seal_node: fn(path: String) StoreError! { _: store_seal_tree_changed(path)
 // `store_seal_node`, reporting whether it cleared any write bit.
 store_seal_tree_changed: fn(path: String) -> Bool StoreError! {
     metadata: files.stat(path)!
-    if metadata.is_symlink -> return Ok(false)
+    if metadata.is_symlink { return Ok(false) }
     ^changed: false
     if metadata.is_dir {
         loop child in files.list_dir(path)! {
-            if store_seal_tree_changed(child.path)! -> changed = true
+            if store_seal_tree_changed(child.path)! { changed = true }
         }
     }
     sealed_mode: metadata.mode - ((metadata.mode) & STORE_MODE_WRITE_BITS)
-    if sealed_mode == metadata.mode -> return Ok(changed)
+    if sealed_mode == metadata.mode { return Ok(changed) }
     files.set_mode(path, sealed_mode)!
     Ok(true)
 }
@@ -494,6 +494,6 @@ store_cache_binding_json: fn(binding: CacheBinding) -> String ReportError! {
 // `jet.status/v1` for `cache list`.
 store_cache_bindings_json: fn(bindings: [CacheBinding]) -> String ReportError! {
     ^values: [Dyn]{}
-    loop binding in bindings -> values.push(report_status_object(binding.status_fields()))
+    loop binding in bindings { values.push(report_status_object(binding.status_fields())) }
     StatusEnvelope.new("cache-list", true).with_fields(StatusFields.new().with("bindings", Dyn.Array(values))).json()!
 }

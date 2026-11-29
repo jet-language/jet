@@ -40,9 +40,9 @@ ir_map_row: fn(m: ^IRModule, p: IRProgram, ty: Type, laying: [String]) -> Int? N
         if !ir_pointee_lays_out(^m, p, key, laying) || !ir_pointee_lays_out(^m, p, value, laying) {
             return None
         }
-        if ir_unit_type(ir_untag(value)) -> return None
+        if ir_unit_type(ir_untag(value)) { return None }
         key_row: ir_value_type_in(^m, p, key, laying) ?? return None
-        if ir_map_key_kind(m, p, key_row) == "" -> return None
+        if ir_map_key_kind(m, p, key_row) == "" { return None }
         tid: ir_intern_tid(^m, p, ty)
         interned: ir_intern_type(^m, type_carrier_identity(ty), ir_layout(IRTypeKind.Aggregate, tid, 24, 8, IRClass.Pointer, false, 64, ""))
         // The entry tuple's row, for the Map's DWARF type, as a List keeps
@@ -68,12 +68,12 @@ IRMapShape: struct {
 
 ir_map_shape: fn(m: ^IRModule, p: IRProgram, map_row: Int) -> IRMapShape? Never! {
     entry_ty: ir_map_entry_type(ir_row_ty(m, p, map_row)) ?? return None
-    fields: if entry_ty == .Tuple(fields) -> fields else -> {
+    fields: if entry_ty == .Tuple(fields) { fields } else {
         return None
     }
     entry: ir_value_type(^m, p, entry_ty) ?? return None
     members: ir_tuple_members(^m, p, fields) ?? return None
-    if members.len() != 2 -> return None
+    if members.len() != 2 { return None }
     Val(IRMapShape{entry: entry, entry_ty: entry_ty, key: members[0], value: members[1], value_ty: fields[1].ty, stride: ir_list_stride(m, entry), kind: ir_map_key_kind(m, p, members[0].ty)})
 }
 
@@ -81,9 +81,9 @@ ir_map_key_kind: fn(m: IRModule, p: IRProgram, row: Int) -> String Never! {
     if m.types[row].kind == {
         .Int -> "int"
         .String -> "string"
-        .Word -> if m.types[row].signed -> "word" else -> "uword"
+        .Word -> if m.types[row].signed { "word" } else { "uword" }
         .Char | .Bool -> "word"
-        .Aggregate | .Pointer -> if ir_ordered_type(ir_row_ty(m, p, row)) -> "order" else -> ""
+        .Aggregate | .Pointer -> if ir_ordered_type(ir_row_ty(m, p, row)) { "order" } else { "" }
         .Unit | .Float | .Float32 -> ""
     }
 }
@@ -99,7 +99,7 @@ ir_ordered_type: fn(ty: Type) -> Bool Never! {
         .List(element) -> ir_ordered_type(element)
         .Tuple(fields) -> {
             loop field in fields {
-                if !ir_ordered_type(field.ty) -> return false
+                if !ir_ordered_type(field.ty) { return false }
             }
             true
         }
@@ -117,7 +117,7 @@ IRMapOrder: struct {
 ir_map_order: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, kind: String, left: Int, right: Int) -> IRMapOrder Never! {
     if kind == "string" || kind == "order" {
         word_row: ir_word_row(^m)
-        order: if kind == "string" -> ir_runtime(^m, ^b, "jet_rt_string_compare", [Int]{left, right}, word_row) else -> ir_order_sign(^m, p, ^b, left, right, Span{start: 0, end: 0})
+        order: if kind == "string" { ir_runtime(^m, ^b, "jet_rt_string_compare", [Int]{left, right}, word_row) } else { ir_order_sign(^m, p, ^b, left, right, Span{start: 0, end: 0}) }
         zero: ir_word_const(^m, ^b, 0)
         return IRMapOrder{less: ir_bool_op(^m, ^b, IROp.Lt, order, zero), same: ir_bool_op(^m, ^b, IROp.Eq, order, zero)}
     }
@@ -142,7 +142,7 @@ ir_map_row_hashed: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool Never! {
 // The entry layout of the Map row `row`, or of the Set or Rank row `row`
 // (ir_set_shape: the key alone); None for any other row.
 ir_keyed_shape: fn(m: ^IRModule, p: IRProgram, row: Int) -> IRMapShape? Never! {
-    if ir_map_entry_type(ir_row_ty(m, p, row)) != None -> return ir_map_shape(^m, p, row)
+    if ir_map_entry_type(ir_row_ty(m, p, row)) != None { return ir_map_shape(^m, p, row) }
     ir_set_shape(^m, p, row)
 }
 
@@ -150,13 +150,13 @@ ir_keyed_shape: fn(m: ^IRModule, p: IRProgram, row: Int) -> IRMapShape? Never! {
 // built on first use; None for a row with no Map shape.
 ir_map_helper: fn(m: ^IRModule, p: IRProgram, map_row: Int, name: String) -> Int? Never! {
     key: "{name}<{type_carrier_identity(ir_row_ty(m, p, map_row))}>"
-    if ir_keyed_function(m, key) == .Val(known) -> return Val(known)
+    if ir_keyed_function(m, key) == .Val(known) { return Val(known) }
     shape: ir_keyed_shape(^m, p, map_row) ?? return None
     id: ir_reserve_slot(^m, key)
     symbol: ir_map_helper_symbol(name)
     ^a: ir_builder_new(ir_hashed_function(name, key, "jet_ir_map_{symbol}_", "", 0))
     map: ir_new_slot(^a, map_row, IRSlotKind.Param, ir_intern_name(^m, "map"))
-    if name == "map.order" -> ir_map_order_body(^m, p, ^a, shape, map_row, map) else if name == "map.settle" {
+    if name == "map.order" { ir_map_order_body(^m, p, ^a, shape, map_row, map) } else if name == "map.settle" {
         ir_map_settle_body(^m, p, ^a, shape, map_row, map)
     } else if name == "map.merge" {
         target: ir_new_slot(^a, ir_word_row(^m), IRSlotKind.Param, ir_intern_name(^m, "target"))
@@ -167,12 +167,12 @@ ir_map_helper: fn(m: ^IRModule, p: IRProgram, map_row: Int, name: String) -> Int
     } else {
         probe_key: ir_new_slot(^a, shape.key.ty, IRSlotKind.Param, ir_intern_name(^m, "key"))
         if name == "map.find" {
-            if ir_map_hashed(shape) -> ir_map_probe_body(^m, p, ^a, shape, map, probe_key) else {
+            if ir_map_hashed(shape) { ir_map_probe_body(^m, p, ^a, shape, map, probe_key) } else {
                 ir_map_find_body(^m, p, ^a, shape, map, probe_key)
             }
         } else if name == "map.set" || name == "map.insert" {
             value: ir_new_slot(^a, shape.value.ty, IRSlotKind.Param, ir_intern_name(^m, "value"))
-            option_row: if name == "map.insert" -> ir_value_type(^m, p, Type.Option{inner: shape.value_ty}) ?? -1 else -> -1
+            option_row: if name == "map.insert" { ir_value_type(^m, p, Type.Option{inner: shape.value_ty}) ?? -1 } else { -1 }
             ir_map_insert_body(^m, p, ^a, shape, map_row, map, probe_key, value, option_row)
         } else if name == "map.add" {
             value: ir_new_slot(^a, shape.value.ty, IRSlotKind.Param, ir_intern_name(^m, "value"))
@@ -569,7 +569,7 @@ ir_map_close_gap: fn(m: ^IRModule, a: ^IRBuilder, shape: IRMapShape, map: Int, d
         ir_map_slot_remove(^m, ^a, trailer, hash, index)
         ir_end(^a.f, a.line)
     }
-    if swaps -> ir_end(^a.f, a.line)
+    if swaps { ir_end(^a.f, a.line) }
 }
 
 // The sorted count of a hashed Map: every entry of a frozen buffer, the
@@ -822,7 +822,7 @@ ir_map_rebuild_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, shape: IRMapS
     block_row: ir_alloc_row_of(^m, p, word_row, map_row)
     fresh: ir_runtime(^m, ^a, "jet_rt_alloc", [Int]{bytes, eight}, block_row)
     ^sorted: length
-    if merge -> _: ir_map_call(^m, p, ^a, map_row, "map.merge", [Int]{map, fresh}, -1) else {
+    if merge { _: ir_map_call(^m, p, ^a, map_row, "map.merge", [Int]{map, fresh}, -1) } else {
         sorted = ir_map_sorted(^m, ^a, shape, map)
         width: ir_word_const(^m, ^a, shape.stride)
         moved: ir_word_op(^m, ^a, IROp.Mul, length, width)
@@ -990,7 +990,7 @@ ir_map_replace_value: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, shape: IRMap
     }
     a.fresh[value] = true
     ir_store_at(^m, p, ^a, entry, shape.value.offset, value)
-    if m.types[shape.key.ty].drop != "" -> ir_emit(^a.f, IROp.Drop, -1, key, -1, -1, a.line)
+    if m.types[shape.key.ty].drop != "" { ir_emit(^a.f, IROp.Drop, -1, key, -1, -1, a.line) }
     ir_emit(^a.f, IROp.Return, -1, old, -1, -1, a.line)
     ir_end(^a.f, a.line)
 }
@@ -1013,11 +1013,11 @@ ir_map_take_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, shape: IRMapShap
     entry: ir_element_address(^m, ^a, data, index, shape.stride)
     word_option: ir_option_inline(m, option_row)
     value_size: m.types[shape.value.ty].size
-    boxed: if word_option -> ir_temp(m, ^a, option_row) else -> ir_box_alloc(^m, ^a, value_size, option_row)
+    boxed: if word_option { ir_temp(m, ^a, option_row) } else { ir_box_alloc(^m, ^a, value_size, option_row) }
     if !removes {
         stored: ir_load_at(m, ^a, entry, shape.value.offset, shape.value.ty)
         copied: ir_copy_value(^m, p, ^a, stored, Span{start: 0, end: 0})
-        if word_option -> ir_emit(^a.f, IROp.Move, boxed, copied, -1, -1, a.line) else {
+        if word_option { ir_emit(^a.f, IROp.Move, boxed, copied, -1, -1, a.line) } else {
             ir_store_at(^m, p, ^a, boxed, 0, copied)
         }
         ir_emit(^a.f, IROp.Return, -1, boxed, -1, -1, a.line)
@@ -1046,7 +1046,7 @@ ir_map_take_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, shape: IRMapShap
 // A call of Map helper `name` with result row `result` (-1: none).
 ir_map_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, map_row: Int, name: String, args: [Int], result: Int) -> Int Never! {
     callee: ir_map_helper(^m, p, map_row, name) ?? return ir_fail_slot(^b, Span{start: 0, end: 0}, "Map helper {name} of {ir_type_name(ir_row_ty(m, p, map_row))}, which has no Map shape")
-    dst: if result >= 0 -> ir_fresh_temp(m, ^b, result) else -> -1
+    dst: if result >= 0 { ir_fresh_temp(m, ^b, result) } else { -1 }
     operands: ir_args(^b.f, args)
     ir_emit(^b.f, IROp.Call, dst, callee, operands, args.len(), b.line)
     ir_stop_check(^m, ^b)
@@ -1118,8 +1118,8 @@ ir_map_literal: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, entries:
     loop index in 0..<entries.len() {
         key: ir_value_as(^m, p, ^b, entries[index].key, shape.key.ty, span)
         value: ir_value_as(^m, p, ^b, entries[index].value, shape.value.ty, span)
-        if ir_failed(b) -> return -1
-        if key < 0 || value < 0 -> return ir_fail_slot(^b, span, "Unit map entry")
+        if ir_failed(b) { return -1 }
+        if key < 0 || value < 0 { return ir_fail_slot(^b, span, "Unit map entry") }
         owned_key: ir_own(^m, p, ^b, key)
         owned_value: ir_own(^m, p, ^b, value)
         found: ir_map_call(^m, p, ^b, row, "map.add", [Int]{map, owned_key, owned_value}, word_row)
@@ -1141,7 +1141,7 @@ ir_map_literal: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, entries:
     none: ir_word_const(^m, ^b, 0)
     repeated: ir_bool_op(^m, ^b, IROp.Ge, second, none)
     ir_open_if(^b.f, repeated, b.line)
-    if !ir_map_literal_stop(^m, p, ^b, shape, map, keys, second, held) -> return -1
+    if !ir_map_literal_stop(^m, p, ^b, shape, map, keys, second, held) { return -1 }
     ir_end(^b.f, b.line)
     map
 }
@@ -1173,7 +1173,7 @@ ir_map_literal_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRMapS
     builder: ir_runtime(^m, ^b, "jet_rt_string_builder_new", [Int]{}, pointer_row)
     b.fresh[builder] = false
     ir_push_static(^m, ^b, builder, "the map literal has the key ")
-    if !ir_map_push_key_text(^m, p, ^b, shape, builder, key) -> return false
+    if !ir_map_push_key_text(^m, p, ^b, shape, builder, key) { return false }
     ir_push_static(^m, ^b, builder, " twice: in entry ")
     ir_map_literal_push_count(^m, ^b, builder, first)
     ir_push_static(^m, ^b, builder, " and in entry ")
@@ -1200,7 +1200,7 @@ ir_map_literal_push_count: fn(m: ^IRModule, b: ^IRBuilder, builder: Int, index: 
 ir_map_push_key_text: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRMapShape, builder: Int, key: Int) -> Bool Never! {
     key_ty: ir_row_ty(m, p, shape.key.ty)
     text: ir_render(^m, p, ^b, key_ty, key, IRRender.Debug, Span{start: 0, end: 0})
-    if ir_failed(b) -> return false
+    if ir_failed(b) { return false }
     _: ir_runtime(^m, ^b, "jet_rt_string_builder_push", [Int]{builder, text}, -1)
     true
 }
@@ -1233,7 +1233,7 @@ ir_map_value_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, ma
     builder: ir_runtime(^m, ^b, "jet_rt_string_builder_new", [Int]{}, pointer_row)
     b.fresh[builder] = false
     ir_push_static(^m, ^b, builder, "the map has no entry for key ")
-    if !ir_map_push_key_text(^m, p, ^b, shape, builder, key) -> return -1
+    if !ir_map_push_key_text(^m, p, ^b, shape, builder, key) { return -1 }
     string_row: ir_string_row(^m)
     message: ir_runtime(^m, ^b, "jet_rt_string_builder_finish", [Int]{builder}, string_row)
     null: ir_word_const(^m, ^b, 0)
@@ -1249,11 +1249,11 @@ ir_map_value_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, ma
 ir_map_index: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, index: Int, span: Span) -> Int Never! {
     base_ty: ir_ty(m, p, b, base)
     map: ir_expr(^m, p, ^b, base)
-    if ir_failed(b) || map < 0 -> return -1
+    if ir_failed(b) || map < 0 { return -1 }
     row: b.f.slot_type[map]
     shape: ir_map_shape(^m, p, row) ?? return ir_fail_slot(^b, span, "map index of {ir_type_name(base_ty)}")
     key: ir_value_as(^m, p, ^b, index, shape.key.ty, span)
-    if ir_failed(b) || key < 0 -> return -1
+    if ir_failed(b) || key < 0 { return -1 }
     address: ir_map_value_address(^m, p, ^b, row, map, key)
     ir_release(m, ^b, key)
     read: ir_load_at(m, ^b, address, 0, shape.value.ty)
@@ -1268,7 +1268,7 @@ ir_map_index: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, index: In
 ir_map_place_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, index: Int, started: Bool, backs: ^[IRWriteBack], span: Span) -> Int Never! {
     base_ty: ir_ty(m, p, b, base)
     map: ir_place_address(^m, p, ^b, base, ^backs, span)
-    if ir_failed(b) -> return -1
+    if ir_failed(b) { return -1 }
     if map < 0 || ir_kind_of(m, b, map) != .Aggregate {
         return ir_fail_slot(^b, span, "write of a map entry of {ir_type_name(base_ty)}")
     }
@@ -1281,12 +1281,12 @@ ir_map_place_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, i
         value = ir_map_slot_entry(^m, p, ^b, shape, row, map, parts, span)
     } else {
         key: ir_value_as(^m, p, ^b, index, shape.key.ty, span)
-        if ir_failed(b) || key < 0 -> return -1
+        if ir_failed(b) || key < 0 { return -1 }
         value = ir_map_value_address(^m, p, ^b, row, map, key)
         ir_release(m, ^b, key)
     }
-    if ir_failed(b) || value < 0 -> return -1
-    if m.types[shape.value.ty].kind != .Aggregate -> return value
+    if ir_failed(b) || value < 0 { return -1 }
+    if m.types[shape.value.ty].kind != .Aggregate { return value }
     address: ir_temp(m, ^b, shape.value.ty)
     ir_emit(^b.f, IROp.Offset, address, value, 0, -1, b.line)
     address
@@ -1301,7 +1301,7 @@ IRMapSlotParts: struct {
 
 ir_map_slot_parts: fn(p: IRProgram, b: IRBuilder, pair: Int) -> IRMapSlotParts? Never! {
     if ir_body_node(p, b, pair).kind == .Tuple(values) {
-        if values.len() == 2 -> return Val(IRMapSlotParts{key: values[0], start: values[1]})
+        if values.len() == 2 { return Val(IRMapSlotParts{key: values[0], start: values[1]}) }
     }
     None
 }
@@ -1311,7 +1311,7 @@ ir_map_slot_parts: fn(p: IRProgram, b: IRBuilder, pair: Int) -> IRMapSlotParts? 
 // value, which runs only then, at the place the probe found for it.
 ir_map_slot_entry: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRMapShape, row: Int, map: Int, parts: IRMapSlotParts, span: Span) -> Int Never! {
     key: ir_value_as(^m, p, ^b, parts.key, shape.key.ty, span)
-    if ir_failed(b) || key < 0 -> return -1
+    if ir_failed(b) || key < 0 { return -1 }
     word_row: ir_word_row(^m)
     found: ir_map_call(^m, p, ^b, row, "map.find", [Int]{map, key}, word_row)
     at: ir_temp(m, ^b, word_row)
@@ -1322,10 +1322,10 @@ ir_map_slot_entry: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRMapSha
     // key is present (ir_meet_paths).
     before: ir_own_states(b, b.bindings.len())
     ir_open_if(^b.f, present, b.line)
-    if b.fresh[key] && ir_has_drop(m, b, key) -> ir_emit(^b.f, IROp.Drop, -1, key, -1, -1, b.line)
+    if b.fresh[key] && ir_has_drop(m, b, key) { ir_emit(^b.f, IROp.Drop, -1, key, -1, -1, b.line) }
     ir_else(^b.f, b.line)
     start: ir_value_as(^m, p, ^b, parts.start, shape.value.ty, span)
-    if ir_failed(b) || start < 0 -> return -1
+    if ir_failed(b) || start < 0 { return -1 }
     owned_start: ir_own(^m, p, ^b, start)
     ir_move_heap(^m, p, ^b, owned_start)
     owned_key: ir_own(^m, p, ^b, key)
@@ -1349,11 +1349,11 @@ ir_map_slot_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, pair:
     parts: ir_map_slot_parts(p, b, pair) ?? return ir_fail_slot(^b, span, "map slot without a key and a starting value")
     base_ty: ir_ty(m, p, b, base)
     map: ir_expr(^m, p, ^b, base)
-    if ir_failed(b) || map < 0 -> return -1
+    if ir_failed(b) || map < 0 { return -1 }
     row: b.f.slot_type[map]
     shape: ir_map_shape(^m, p, row) ?? return ir_fail_slot(^b, span, "map slot of {ir_type_name(base_ty)}")
     key: ir_value_as(^m, p, ^b, parts.key, shape.key.ty, span)
-    if ir_failed(b) || key < 0 -> return -1
+    if ir_failed(b) || key < 0 { return -1 }
     word_row: ir_word_row(^m)
     found: ir_map_call(^m, p, ^b, row, "map.find", [Int]{map, key}, word_row)
     ir_release(m, ^b, key)
@@ -1369,7 +1369,7 @@ ir_map_slot_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, pair:
     ir_store(^m, p, ^b, result, copied)
     ir_else(^b.f, b.line)
     start: ir_value_as(^m, p, ^b, parts.start, shape.value.ty, span)
-    if ir_failed(b) || start < 0 -> return -1
+    if ir_failed(b) || start < 0 { return -1 }
     owned_start: ir_own(^m, p, ^b, start)
     ir_store(^m, p, ^b, result, owned_start)
     ir_end(^b.f, b.line)
@@ -1412,7 +1412,7 @@ ir_map_slot_assign: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, pai
     if ir_failed(b) {
         return
     }
-    if m.types[shape.value.ty].drop != "" -> ir_emit(^b.f, IROp.Drop, -1, current, -1, -1, b.line)
+    if m.types[shape.value.ty].drop != "" { ir_emit(^b.f, IROp.Drop, -1, current, -1, -1, b.line) }
     ir_store_at(^m, p, ^b, address, 0, result)
 }
 
@@ -1460,7 +1460,7 @@ ir_map_index_assign: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, in
     if ir_failed(b) {
         return
     }
-    if m.types[shape.value.ty].drop != "" -> ir_emit(^b.f, IROp.Drop, -1, current, -1, -1, b.line)
+    if m.types[shape.value.ty].drop != "" { ir_emit(^b.f, IROp.Drop, -1, current, -1, -1, b.line) }
     ir_store_at(^m, p, ^b, address, 0, result)
 }
 
@@ -1516,10 +1516,10 @@ ir_map_update_reads: fn(m: IRModule, p: IRProgram, b: IRBuilder, id: Int) -> Int
             }
             ir_map_update_both(ir_map_update_reads(m, p, b, lhs), ir_map_update_reads(m, p, b, rhs))
         }
-        .Unary(_, operand) -> if ir_map_update_primitive(ir_ty(m, p, b, operand)) -> ir_map_update_reads(m, p, b, operand) else -> -1
-        .OrFallback(value, fallback, _) -> if fallback == .Value(other) -> ir_map_update_both(ir_map_update_reads(m, p, b, value), ir_map_update_reads(m, p, b, other)) else -> -1
+        .Unary(_, operand) -> if ir_map_update_primitive(ir_ty(m, p, b, operand)) { ir_map_update_reads(m, p, b, operand) } else { -1 }
+        .OrFallback(value, fallback, _) -> if fallback == .Value(other) { ir_map_update_both(ir_map_update_reads(m, p, b, value), ir_map_update_reads(m, p, b, other)) } else { -1 }
         .BuiltinMethod(receiver, operation, args) -> {
-            if operation != .GetMap || args.len() != 1 -> return -1
+            if operation != .GetMap || args.len() != 1 { return -1 }
             ir_map_update_both(ir_map_update_both(ir_map_update_reads(m, p, b, receiver), ir_map_update_reads(m, p, b, args[0])), 1)
         }
         .Borrow(place, _) -> ir_map_update_reads(m, p, b, place)
@@ -1530,7 +1530,7 @@ ir_map_update_reads: fn(m: IRModule, p: IRProgram, b: IRBuilder, id: Int) -> Int
 }
 
 ir_map_update_both: fn(left: Int, right: Int) -> Int Never! {
-    if left < 0 || right < 0 -> return -1
+    if left < 0 || right < 0 { return -1 }
     left + right
 }
 
@@ -1579,11 +1579,11 @@ ir_map_update: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, index: I
     entry: ir_element_address(^m, ^b, entries, found, shape.stride)
     if glue >= 0 || m.types[shape.value.ty].drop != "" {
         old: ir_load_at(m, ^b, entry, shape.value.offset, shape.value.ty)
-        if glue >= 0 -> ir_close_call(^b, glue, old)
-        if m.types[shape.value.ty].drop != "" -> ir_emit(^b.f, IROp.Drop, -1, old, -1, -1, b.line)
+        if glue >= 0 { ir_close_call(^b, glue, old) }
+        if m.types[shape.value.ty].drop != "" { ir_emit(^b.f, IROp.Drop, -1, old, -1, -1, b.line) }
     }
     ir_emit(^b.f, IROp.Store, -1, entry, shape.value.offset, owned, b.line)
-    if b.fresh[key] && ir_has_drop(m, b, key) -> ir_emit(^b.f, IROp.Drop, -1, key, -1, -1, b.line)
+    if b.fresh[key] && ir_has_drop(m, b, key) { ir_emit(^b.f, IROp.Drop, -1, key, -1, -1, b.line) }
     ir_else(^b.f, b.line)
     owned_key: ir_own(^m, p, ^b, key)
     _: ir_map_call(^m, p, ^b, row, "map.set", [Int]{map, owned_key, owned}, -1)
@@ -1596,7 +1596,7 @@ ir_map_update: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, index: I
 // The entry a probe of `map` for `key` found (ir_map_update), if one did.
 ir_map_probed: fn(b: IRBuilder, map: Int, key: Int) -> Int? Never! {
     probe: b.probe ?? return None
-    if probe.map == map && probe.key == key -> return Val(probe.found)
+    if probe.map == map && probe.key == key { return Val(probe.found) }
     None
 }
 
@@ -1646,14 +1646,14 @@ IRMapTake: struct {
 // JetSema's L0534 (Statements/Refutable.jet sema_stmt_map_group_moved)
 // matches the same shape in the source and stays silent on it.
 ir_map_take_fuses: fn(p: IRProgram, b: IRBuilder, body: [Int], at: Int) -> Int Never! {
-    if at + 1 >= body.len() -> return -1
+    if at + 1 >= body.len() { return -1 }
     update: ir_map_take_let(p, b, body[at]) ?? return -1
     ^index: at + 1
     loop index < body.len() {
         statement: ir_body_stmt(p, b, body[index])
         if statement == .Assign(place, op, value, _, _) {
             if op == None && ir_map_take_store(p, b, update, place, value) {
-                if !ir_map_take_stmts_ok(p, b, update, body, at + 1, index, true) -> return -1
+                if !ir_map_take_stmts_ok(p, b, update, body, at + 1, index, true) { return -1 }
                 if !ir_map_take_stmts_ok(p, b, update, body, index + 1, body.len(), false) {
                     return -1
                 }
@@ -1673,12 +1673,12 @@ ir_map_take_let: fn(p: IRProgram, b: IRBuilder, statement: Int) -> IRMapTake? Ne
         if local.generated || local.deref || local.place_borrow || local.address_lifetime != None || local.persist_key != None {
             return None
         }
-        if b.cells.contains(local.name) || b.transactions.len() > 0 -> return None
+        if b.cells.contains(local.name) || b.transactions.len() > 0 { return None }
         if ir_body_node(p, b, init).kind == .OrFallback(value, _, _) {
             if ir_body_node(p, b, value).kind == .BuiltinMethod(receiver, operation, args) {
-                if operation != .GetMap || args.len() != 1 -> return None
+                if operation != .GetMap || args.len() != 1 { return None }
                 key_root: ir_map_take_key_root(p, b, args[0]) ?? return None
-                if b.cells.contains(key_root.name) -> return None
+                if b.cells.contains(key_root.name) { return None }
                 map: ir_map_take_owned(p, b, receiver) ?? return None
                 return Val(IRMapTake{map: map, group: ir_map_take_name(local), key_root: ir_map_take_name(key_root), key: args[0]})
             }
@@ -1692,15 +1692,15 @@ ir_map_take_let: fn(p: IRProgram, b: IRBuilder, statement: Int) -> IRMapTake? Ne
 // in no frame cell and no closure of the body names.
 ir_map_take_owned: fn(p: IRProgram, b: IRBuilder, receiver: Int) -> String? Never! {
     local: ir_map_take_variable(p, b, receiver) ?? return None
-    if b.cells.contains(local.name) -> return None
+    if b.cells.contains(local.name) { return None }
     binding: ir_lookup_local(b, local) ?? return None
     slot: binding.slot
-    if binding.indirect >= 0 || binding.write || !binding.owned -> return None
+    if binding.indirect >= 0 || binding.write || !binding.owned { return None }
     if b.f.slot_kind[slot] != .Local || !ir_owned_binding(b, slot) || ir_lent(b, slot) {
         return None
     }
     name: ir_map_take_name(local)
-    if ir_map_take_captured(p, b, name) -> return None
+    if ir_map_take_captured(p, b, name) { return None }
     Val(name)
 }
 
@@ -1743,11 +1743,11 @@ ir_map_take_note: fn(p: IRProgram, b: IRBuilder, id: Int, name: String, found: ^
 ir_map_take_stmts_ok: fn(p: IRProgram, b: IRBuilder, update: IRMapTake, body: [Int], from: Int, to: Int, between: Bool) -> Bool Never! {
     loop index in from..<to {
         statement: body[index]
-        if !ir_map_take_stmt_ok(p, b, update, statement, between) -> return false
+        if !ir_map_take_stmt_ok(p, b, update, statement, between) { return false }
         ^bad: false
         kind: ir_body_stmt(p, b, statement)
         body_each_stmt_child(ir_builder_body(p, b.row)[0].tree, kind, fn(expression: Int) { ir_map_take_node_ok(p, b, update, expression, between, ^bad) })
-        if bad -> return false
+        if bad { return false }
     }
     true
 }
@@ -1765,13 +1765,13 @@ ir_map_take_stmt_ok: fn(p: IRProgram, b: IRBuilder, update: IRMapTake, statement
     nested: ir_map_take_nested(kind) ?? return false
     if kind == .Assign(place, _, _, _, _) {
         ^root: ""
-        if place == .Local(local) -> root = ir_map_take_name(local)
-        if place == .Expr(target) -> root = ir_map_take_root(p, b, target) ?? ""
-        if between && (root == update.map || root == update.key_root) -> return false
-        if !between && root == update.group -> return false
+        if place == .Local(local) { root = ir_map_take_name(local) }
+        if place == .Expr(target) { root = ir_map_take_root(p, b, target) ?? "" }
+        if between && (root == update.map || root == update.key_root) { return false }
+        if !between && root == update.group { return false }
     }
     loop inner in nested {
-        if !ir_map_take_stmt_ok(p, b, update, inner, between) -> return false
+        if !ir_map_take_stmt_ok(p, b, update, inner, between) { return false }
     }
     true
 }
@@ -1784,37 +1784,37 @@ ir_map_take_nested: fn(kind: StmtKind) -> [Int]? Never! {
     if kind == {
         .Let(_, _, _, _) | .Assign(_, _, _, _, _) | .ExprStmt(_, _) -> {}
         .If(_, then_body, else_body, _, _) -> {
-            loop inner in then_body -> nested.push(inner)
+            loop inner in then_body { nested.push(inner) }
             if else_body == .Val(other) {
-                loop inner in other -> nested.push(inner)
+                loop inner in other { nested.push(inner) }
             }
         }
         .Loop(_, body, _) | .While(_, _, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) -> {
-            loop inner in body -> nested.push(inner)
+            loop inner in body { nested.push(inner) }
         }
         .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) -> {
-            loop inner in body -> nested.push(inner)
+            loop inner in body { nested.push(inner) }
         }
         .ForRange(_, _, _, _, _, _, body, _, _) -> {
-            loop inner in body -> nested.push(inner)
+            loop inner in body { nested.push(inner) }
         }
         .Range(_, _, _, _, _, _, _, _, body, _) -> {
-            loop inner in body -> nested.push(inner)
+            loop inner in body { nested.push(inner) }
         }
         .CountedLoop(_, _, _, _, _, body, _) -> {
-            loop inner in body -> nested.push(inner)
+            loop inner in body { nested.push(inner) }
         }
         .Match(_, arms, _, _) -> {
             loop arm in arms {
-                loop inner in arm.body -> nested.push(inner)
+                loop inner in arm.body { nested.push(inner) }
             }
         }
         .EnumMatch(_, arms, else_body, _, _) -> {
             loop arm in arms {
-                loop inner in arm.body -> nested.push(inner)
+                loop inner in arm.body { nested.push(inner) }
             }
             if else_body == .Val(other) {
-                loop inner in other -> nested.push(inner)
+                loop inner in other { nested.push(inner) }
             }
         }
         .Contract(_) | .ContractScope(_, _, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Return(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .RangeSwitch(_, _, _, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .SentryPolicy(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _, _) -> return None
@@ -1835,7 +1835,7 @@ ir_map_take_node_ok: fn(p: IRProgram, b: IRBuilder, update: IRMapTake, id: Int, 
     node: ir_body_node(p, b, id)
     if !between {
         if node.kind == .Local(local) {
-            if ir_map_take_name(local) == update.group -> bad = true
+            if ir_map_take_name(local) == update.group { bad = true }
         }
     } else {
         if node.kind == {
@@ -1917,7 +1917,7 @@ ir_map_take_variable: fn(p: IRProgram, b: IRBuilder, id: Int) -> TLocal? Never! 
 }
 
 ir_map_take_name: fn(local: TLocal) -> String Never! {
-    if local.symbol_id == .Val(id) -> return "{local.name}/{id.id}"
+    if local.symbol_id == .Val(id) { return "{local.name}/{id.id}" }
     local.name
 }
 
@@ -1949,7 +1949,7 @@ ir_map_take: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, local: TLocal, init: 
             index = args[0]
         }
     }
-    if receiver < 0 -> return ir_fail(^b, span, "map group update")
+    if receiver < 0 { return ir_fail(^b, span, "map group update") }
     base_ty: ir_ty(m, p, b, receiver)
     map: ir_write_base(^m, p, ^b, receiver, span)
     if ir_failed(b) || map < 0 {
@@ -1973,7 +1973,7 @@ ir_map_take: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, local: TLocal, init: 
     // owns its value where the key is present (ir_meet_paths).
     before: ir_own_states(b, b.bindings.len())
     ir_open_if(^b.f, present, b.line)
-    if b.fresh[key] && ir_has_drop(m, b, key) -> ir_emit(^b.f, IROp.Drop, -1, key, -1, -1, b.line)
+    if b.fresh[key] && ir_has_drop(m, b, key) { ir_emit(^b.f, IROp.Drop, -1, key, -1, -1, b.line) }
     ir_else(^b.f, b.line)
     if fallback == .Value(_) {
         seed: ir_temp(m, ^b, value_row)
@@ -2002,7 +2002,7 @@ ir_map_take: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, local: TLocal, init: 
     entries: ir_load_word(^m, ^b, map, 16)
     entry: ir_element_address(^m, ^b, entries, at, shape.stride)
     value: ir_address_at(^m, ^b, entry, shape.value.offset)
-    symbol: if local.symbol_id == .Val(id) -> id else -> symbol_none()
+    symbol: if local.symbol_id == .Val(id) { id } else { symbol_none() }
     if m.types[value_row].kind != .Aggregate {
         b.bindings.push(IRBinding{name: local.name, slot: value, indirect: value_row, symbol: symbol})
         return
@@ -2050,7 +2050,7 @@ ir_render_map: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, builder: Int, slot:
 ir_map_ordered: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, map: Int) -> Int Never! {
     row: b.f.slot_type[map]
     shape: ir_keyed_shape(^m, p, row) ?? return map
-    if !ir_map_hashed(shape) -> return map
+    if !ir_map_hashed(shape) { return map }
     word_row: ir_word_row(^m)
     bytes_ty: Type.List{element: Type.IntN{signed: false, bits: 8}}
     bytes_row: ir_value_type(^m, p, bytes_ty) ?? return ir_type_fail(^b, Span{start: 0, end: 0}, bytes_ty)
@@ -2096,7 +2096,7 @@ ir_map_settle_for: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, collection: Int
             return
         }
         owner: local.mutable && binding.owned && binding.live < 0
-        if owner || binding.write -> _: ir_map_call(^m, p, ^b, row, "map.settle", [Int]{map}, -1)
+        if owner || binding.write { _: ir_map_call(^m, p, ^b, row, "map.settle", [Int]{map}, -1) }
     }
 }
 
@@ -2106,7 +2106,7 @@ ir_map_settle_for: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, collection: Int
 // (ir_map_part_closes), which a step can't share with the Map (a byte copy
 // shares it uncounted, so both would end it).
 ir_map_walk_takes: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, map: Int, paired: Bool, by_value: Bool, span: Span) -> Bool Never! {
-    if !paired || !(b.fresh[map] || (by_value && ir_owned_binding(b, map))) -> return false
+    if !paired || !(b.fresh[map] || (by_value && ir_owned_binding(b, map))) { return false }
     shape: ir_map_shape(^m, p, b.f.slot_type[map]) ?? return false
     key: ir_map_part_closes(^m, p, ^b, shape.key.ty, span)
     value: ir_map_part_closes(^m, p, ^b, shape.value.ty, span)
@@ -2125,9 +2125,9 @@ ir_map_walk_take: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, map: Int, span: 
     row: b.f.slot_type[map]
     shape: ir_map_shape(^m, p, row) ?? return ir_fail_slot(^b, span, "walk of {ir_type_name(ir_row_ty(m, p, row))}")
     ir_close_disarm(^b, map)
-    if !b.fresh[map] -> b.moving = map
+    if !b.fresh[map] { b.moving = map }
     owned: ir_own(^m, p, ^b, map)
-    if ir_failed(b) -> return -1
+    if ir_failed(b) { return -1 }
     holder: ir_temp(m, ^b, row)
     ir_emit(^b.f, IROp.StackAddress, holder, m.types[row].size, 8, -1, b.line)
     ir_emit(^b.f, IROp.CopyBytes, -1, holder, owned, m.types[row].size, b.line)
@@ -2135,7 +2135,7 @@ ir_map_walk_take: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, map: Int, span: 
     b.fresh[holder] = false
     b.bindings.push(IRBinding{name: "", slot: holder, owned: true})
     ir_make_unique(^m, p, ^b, holder)
-    if ir_map_hashed(shape) -> _: ir_map_call(^m, p, ^b, row, "map.settle", [Int]{holder}, -1)
+    if ir_map_hashed(shape) { _: ir_map_call(^m, p, ^b, row, "map.settle", [Int]{holder}, -1) }
     ir_map_reverse_entries(^m, ^b, shape, holder)
     glue: ir_map_rest_glue(^m, p, ^b, row, shape, span)
     if glue >= 0 {
@@ -2160,7 +2160,7 @@ ir_map_rest_glue: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, shape:
         ir_fail(^b, span, message)
         return -1
     }
-    if known != -3 -> return known
+    if known != -3 { return known }
     entry: ir_close_glue(^m, p, ^b, shape.entry, false, span)
     if entry < 0 {
         name_column_set(^m.close_glue_keys, ^m.close_glue, key, -1)
@@ -2205,7 +2205,7 @@ ir_map_rest_glue: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, shape:
 // Whether a value of type row `row` closes or is a move-only handle, as the
 // items a List walk takes over (ir_list_walk_takes).
 ir_map_part_closes: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, span: Span) -> Bool Never! {
-    if ir_close_handle(m, row) -> return true
+    if ir_close_handle(m, row) { return true }
     ir_close_glue(^m, p, ^b, row, false, span) >= 0
 }
 
@@ -2254,7 +2254,7 @@ ir_map_walk_entry: fn(m: ^IRModule, b: ^IRBuilder, map: Int, data: Int, length: 
 // own value, an aggregate copied out of the entry.
 ir_map_walk_part: fn(m: IRModule, b: ^IRBuilder, item: Int, part: IRMember, takes: Bool) -> Int Never! {
     read: ir_load_at(m, ^b, item, part.offset, part.ty)
-    if !takes || read < 0 -> return read
+    if !takes || read < 0 { return read }
     ^taken: read
     if m.types[part.ty].kind == .Aggregate {
         taken = ir_temp(m, ^b, part.ty)
@@ -2332,7 +2332,7 @@ ir_map_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, symbol: 
         }
         zero: ir_word_const(^m, ^b, 0)
         ir_emit(^b.f, IROp.Store, -1, subject, 0, zero, b.line)
-        if ir_map_hashed(shape) -> ir_map_clear_index(^m, ^b, shape, subject)
+        if ir_map_hashed(shape) { ir_map_clear_index(^m, ^b, shape, subject) }
         return Val(-1)
     }
     // `equal(other)` is the maps' equality; `merge(other)` is a copy of the
@@ -2343,7 +2343,7 @@ ir_map_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, symbol: 
             return Val(ir_fail_slot(^b, span, "Map {symbol} with {operands.len() - 1} arguments"))
         }
         other: ir_adapt(^m, p, ^b, operands[1], row, span)
-        if ir_failed(b) -> return Val(-1)
+        if ir_failed(b) { return Val(-1) }
         if symbol == "jet_map_equal" {
             same: ir_equal(^m, p, ^b, subject, other, span)
             ir_release(m, ^b, other)
@@ -2368,7 +2368,7 @@ ir_map_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, symbol: 
             return Val(ir_fail_slot(^b, span, "Map update with {operands.len() - 1} arguments"))
         }
         other: ir_adapt(^m, p, ^b, operands[1], row, span)
-        if ir_failed(b) -> return Val(-1)
+        if ir_failed(b) { return Val(-1) }
         walk: ir_walk_open(^m, ^b, other, shape.entry)
         key: ir_load_at(m, ^b, walk.item, shape.key.offset, shape.key.ty)
         value: ir_load_at(m, ^b, walk.item, shape.value.offset, shape.value.ty)
@@ -2388,7 +2388,7 @@ ir_map_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, symbol: 
             return Val(ir_fail_slot(^b, span, "Map merge_with with {operands.len() - 1} arguments"))
         }
         other: ir_adapt(^m, p, ^b, operands[1], row, span)
-        if ir_failed(b) -> return Val(-1)
+        if ir_failed(b) { return Val(-1) }
         return Val(ir_map_merge_with(^m, p, ^b, shape, row, subject, other, operands[2], span))
     }
     // `to_list()` / `items()`: the `(key, value)` entries in key order, as
@@ -2416,7 +2416,7 @@ ir_map_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, symbol: 
             return Val(ir_fail_slot(^b, span, "Map intersection without an operand"))
         }
         other: ir_adapt(^m, p, ^b, operands[1], row, span)
-        if ir_failed(b) -> return Val(-1)
+        if ir_failed(b) { return Val(-1) }
         target: ir_list_empty(^m, p, ^b, row)
         walk: ir_walk_open(^m, ^b, subject, shape.entry)
         key: ir_load_at(m, ^b, walk.item, shape.key.offset, shape.key.ty)
@@ -2438,14 +2438,14 @@ ir_map_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, symbol: 
             return Val(ir_fail_slot(^b, span, "Map contains_value without a value"))
         }
         needle: ir_adapt(^m, p, ^b, operands[1], shape.value.ty, span)
-        if ir_failed(b) -> return Val(-1)
+        if ir_failed(b) { return Val(-1) }
         bool_row: ir_type_row(^m, Type.Bool) ?? 0
         found: ir_temp(m, ^b, bool_row)
         ir_emit(^b.f, IROp.Const, found, 0, -1, -1, b.line)
         walk: ir_walk_open(^m, ^b, subject, shape.entry)
         value: ir_load_at(m, ^b, walk.item, shape.value.offset, shape.value.ty)
         same: ir_route_equal(^m, p, ^b, value, needle, span)
-        if ir_failed(b) -> return Val(-1)
+        if ir_failed(b) { return Val(-1) }
         ir_open_if(^b.f, same, b.line)
         ir_emit(^b.f, IROp.Const, found, 1, -1, -1, b.line)
         ir_emit(^b.f, IROp.Br, -1, 2, -1, -1, b.line)
@@ -2524,7 +2524,7 @@ ir_map_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, symbol: 
         return Val(ir_fail_slot(^b, span, "map builtin {symbol} without a key"))
     }
     key: ir_adapt(^m, p, ^b, operands[1], shape.key.ty, span)
-    if ir_failed(b) -> return Val(-1)
+    if ir_failed(b) { return Val(-1) }
     option_row: ir_value_type(^m, p, Type.Option{inner: shape.value_ty}) ?? return Val(ir_fail_slot(^b, span, "map builtin {symbol} result"))
     if symbol == "jet_map_insert" {
         if operands.len() != 3 || operands[2] < 0 {
@@ -2546,12 +2546,12 @@ ir_map_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, symbol: 
         if operands.len() != 3 || operands[2] < 0 {
             return Val(ir_fail_slot(^b, span, "map try_insert without a value"))
         }
-        err_ty: if ir_untag(ty) == .Result(_, err) -> err else -> {
+        err_ty: if ir_untag(ty) == .Result(_, err) { err } else {
             return Val(ir_fail_slot(^b, span, "try_insert without its checked Result"))
         }
         result_row: ir_value_type(^m, p, ty) ?? return Val(ir_type_fail(^b, span, ty))
         value: ir_adapt(^m, p, ^b, operands[2], shape.value.ty, span)
-        if ir_failed(b) -> return Val(-1)
+        if ir_failed(b) { return Val(-1) }
         owned_key: ir_own(^m, p, ^b, key)
         owned_value: ir_own(^m, p, ^b, value)
         string_row: ir_string_row(^m)
@@ -2591,7 +2591,7 @@ ir_map_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, symbol: 
             return Val(ir_fail_slot(^b, span, "map add_new without a value"))
         }
         value: ir_adapt(^m, p, ^b, operands[2], shape.value.ty, span)
-        if ir_failed(b) -> return Val(-1)
+        if ir_failed(b) { return Val(-1) }
         owned_key: ir_own(^m, p, ^b, key)
         owned_value: ir_own(^m, p, ^b, value)
         word_row: ir_word_row(^m)
@@ -2619,7 +2619,7 @@ ir_map_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, symbol: 
         found: ir_map_probed(b, subject, key) ?? -1
         result = ir_map_found_option(^m, p, ^b, shape, subject, found, option_row)
     } else {
-        result = ir_map_call(^m, p, ^b, row, if symbol == "jet_map_get_opt" -> "map.get" else -> "map.remove", [Int]{subject, key}, option_row)
+        result = ir_map_call(^m, p, ^b, row, if symbol == "jet_map_get_opt" { "map.get" } else { "map.remove" }, [Int]{subject, key}, option_row)
     }
     ir_release(m, ^b, key)
     Val(result)
@@ -2629,7 +2629,7 @@ ir_map_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, symbol: 
 // (values), in key order, handed to the runtime Iter by value; later map
 // writes never reach it.
 ir_map_view: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, shape: IRMapShape, map: Int, keys: Bool, span: Span) -> Int Never! {
-    member: if keys -> shape.key else -> shape.value
+    member: if keys { shape.key } else { shape.value }
     item_ty: ir_row_ty(m, p, member.ty)
     if m.types[member.ty].kind == .Unit {
         return ir_fail_slot(^b, span, "Map view of {ir_type_name(item_ty)}")
@@ -2644,7 +2644,7 @@ ir_map_view: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, shape: IRMa
     ir_walk_close(^m, ^b, walk)
     ir_map_ordered_end(m, ^b, map, ordered)
     meta: ir_lazy_meta(^m, p, ^b, item_ty, span)
-    if meta < 0 -> return -1
+    if meta < 0 { return -1 }
     ir_lazy_iter_from_list(^m, p, ^b, items, item_ty, meta, result_row, span)
 }
 
@@ -2653,7 +2653,7 @@ ir_map_view: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, shape: IRMa
 // the first least value, max the last greatest (Iterator::min / max).
 ir_map_pick: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, shape: IRMapShape, map: Int, symbol: String, span: Span) -> Int Never! {
     keyed: symbol == "jet_map_first_key"
-    member: if keyed -> shape.key else -> shape.value
+    member: if keyed { shape.key } else { shape.value }
     kind: ir_map_key_kind(m, p, member.ty)
     if !keyed && kind == "" {
         return ir_fail_slot(^b, span, "Map {symbol} of {ir_type_name(shape.value_ty)} values")
@@ -2665,7 +2665,7 @@ ir_map_pick: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, shape: IRMa
     // A hashed Map's least key is found by a scan, its appended entries
     // being out of order; ties between values that order equal yet differ
     // need the key order.
-    source: if !keyed && kind == "order" -> ir_map_ordered(^m, p, ^b, map) else -> map
+    source: if !keyed && kind == "order" { ir_map_ordered(^m, p, ^b, map) } else { map }
     length: ir_load_word(^m, ^b, source, 0)
     zero: ir_word_const(^m, ^b, 0)
     present: ir_bool_op(^m, ^b, IROp.Gt, length, zero)
@@ -2721,7 +2721,7 @@ ir_map_merge_with: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRMapSha
     entry: ir_element_address(^m, ^b, data, found, shape.stride)
     left: ir_load_at(m, ^b, entry, shape.value.offset, shape.value.ty)
     merged: ir_call_closure(^m, p, ^b, callback, [Int]{key, left, value}, shape.value.ty)
-    if left >= 0 && ir_has_drop(m, b, left) -> ir_emit(^b.f, IROp.Drop, -1, left, -1, -1, b.line)
+    if left >= 0 && ir_has_drop(m, b, left) { ir_emit(^b.f, IROp.Drop, -1, left, -1, -1, b.line) }
     ir_store_at(^m, p, ^b, entry, shape.value.offset, merged)
     ir_else(^b.f, b.line)
     ir_map_set(^m, p, ^b, row, target, key, value)
@@ -2751,7 +2751,7 @@ ir_map_top_n: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, shape: IRM
         return ir_fail_slot(^b, span, "Map top_n entries as {ir_type_name(ty)}")
     }
     limit: ir_native_index(^m, p, ^b, count, span)
-    if ir_failed(b) -> return -1
+    if ir_failed(b) { return -1 }
     word_row: ir_word_row(^m)
     length: ir_load_word(^m, ^b, map, 0)
     data: ir_load_word(^m, ^b, map, 16)
@@ -2937,7 +2937,7 @@ ir_map_from_keys: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, keys: Int, fallb
         return ir_fail_slot(^b, span, "Map.from_keys over {ir_type_name(keys_ty)}")
     }
     value: ir_adapt(^m, p, ^b, fallback, shape.value.ty, span)
-    if ir_failed(b) -> return -1
+    if ir_failed(b) { return -1 }
     // Every entry takes a copy: the default itself stays the caller's.
     was_fresh: b.fresh[value]
     b.fresh[value] = false
@@ -2946,6 +2946,6 @@ ir_map_from_keys: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, keys: Int, fallb
     ir_map_set(^m, p, ^b, row, map, walk.item, value)
     ir_walk_close(^m, ^b, walk)
     b.fresh[value] = was_fresh
-    if value != fallback -> ir_release(m, ^b, value)
+    if value != fallback { ir_release(m, ^b, value) }
     map
 }

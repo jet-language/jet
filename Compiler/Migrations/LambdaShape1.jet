@@ -37,7 +37,7 @@ lambda_shape1_file: fn(path: String, text: String, source: Bool) -> MigrationOut
     if source || path.ends_with(".jet") || path.ends_with(".template") {
         return lambda_shape1_source(path, text)
     }
-    if path.ends_with(".md") -> return lambda_shape1_markdown(path, text)
+    if path.ends_with(".md") { return lambda_shape1_markdown(path, text) }
     lambda_shape1_lines(path, text)
 }
 
@@ -52,7 +52,7 @@ lambda_shape1_lines: fn(path: String, text: String) -> MigrationOutcome {
         ^end: start
         ^ticks: false
         loop end < bytes.len() && bytes[end] != 10 {
-            if bytes[end] == 96 -> ticks = true
+            if bytes[end] == 96 { ticks = true }
             end += 1
         }
         if {
@@ -61,7 +61,7 @@ lambda_shape1_lines: fn(path: String, text: String) -> MigrationOutcome {
         }
         start = end + 1
     }
-    if rewritten == 0 -> return MigrationOutcome{text: text, rewritten: 0, skipped: [String]{}}
+    if rewritten == 0 { return MigrationOutcome{text: text, rewritten: 0, skipped: [String]{}} }
     result: lambda_shape1_apply(bytes, ^edits) ?? return MigrationOutcome{text: text, rewritten: 0, skipped: [String]{"{path}: overlapping edits, file left alone"}}
     MigrationOutcome{text: result, rewritten: rewritten, skipped: [String]{}}
 }
@@ -76,7 +76,7 @@ lambda_shape1_source: fn(path: String, text: String) -> MigrationOutcome {
     ^skipped: [String]{}
     ^rewritten: lambda_shape1_scan(path, bytes, lexed.tables, lexed.tokens, TOKEN_LBRACE, ^edits, ^skipped)
     loop token in lexed.tokens {
-        if token.kind != TOKEN_RAW_STRING && token.kind != TOKEN_STRING -> skip
+        if token.kind != TOKEN_RAW_STRING && token.kind != TOKEN_STRING { skip }
         if lambda_shape1_quoted(path, bytes, token, ^skipped) == .Val(quoted_edit) {
             rewritten += quoted_edit.rewritten
             edits.push(LambdaShapeEdit{start: quoted_edit.start, end: quoted_edit.end, text: quoted_edit.text})
@@ -94,7 +94,7 @@ lambda_shape1_source: fn(path: String, text: String) -> MigrationOutcome {
             }
         }
     }
-    if edits.len() == 0 -> return MigrationOutcome{text: text, rewritten: 0, skipped: skipped}
+    if edits.len() == 0 { return MigrationOutcome{text: text, rewritten: 0, skipped: skipped} }
     result: lambda_shape1_apply(bytes, ^edits) ?? {
         skipped.push("{path}: overlapping edits, file left alone")
         return MigrationOutcome{text: text, rewritten: 0, skipped: skipped}
@@ -126,20 +126,20 @@ LambdaShapeQuoted: struct {
 // declares an item, so prose that happens to hold an arrow stays as written.
 lambda_shape1_quoted: fn(path: String, bytes: [U8], token: Token, skipped: ^[String]) -> LambdaShapeQuoted? {
     raw: lambda_shape1_text(bytes, token.span.start, token.span.end)
-    if !raw.contains("->") && !raw.contains("-[") -> return None
-    quote: if token.kind == TOKEN_RAW_STRING -> lambda_shape1_fence(raw, 96) else -> lambda_shape1_fence(raw, 34)
-    if quote == 0 || raw.len() < quote * 2 -> return None
+    if !raw.contains("->") && !raw.contains("-[") { return None }
+    quote: if token.kind == TOKEN_RAW_STRING { lambda_shape1_fence(raw, 96) } else { lambda_shape1_fence(raw, 34) }
+    if quote == 0 || raw.len() < quote * 2 { return None }
     inner_raw: lambda_shape1_text(bytes, token.span.start + quote, token.span.end - quote)
-    inner: if token.kind == TOKEN_RAW_STRING -> inner_raw.copy() else -> lambda_shape1_unquote(inner_raw) ?? return None
-    if token.kind == TOKEN_STRING && lambda_shape1_quote(inner) != inner_raw -> return None
+    inner: if token.kind == TOKEN_RAW_STRING { inner_raw.copy() } else { lambda_shape1_unquote(inner_raw) ?? return None }
+    if token.kind == TOKEN_STRING && lambda_shape1_quote(inner) != inner_raw { return None }
     outcome: lambda_shape1_source("{path}:{lambda_shape1_line(bytes, token.span.start)}", inner)
-    if outcome.rewritten == 0 -> return None
+    if outcome.rewritten == 0 { return None }
     parsed: parse_generated_source(outcome.text.bytes())
     if parsed.program.items.len() == 0 || parsed.diagnostics.any(fn(d) { d.code.starts_with("E") }) {
         return None
     }
-    loop reason in outcome.skipped -> skipped.push(reason.copy())
-    replaced: if token.kind == TOKEN_RAW_STRING -> outcome.text.copy() else -> lambda_shape1_quote(outcome.text)
+    loop reason in outcome.skipped { skipped.push(reason.copy()) }
+    replaced: if token.kind == TOKEN_RAW_STRING { outcome.text.copy() } else { lambda_shape1_quote(outcome.text) }
     if token.kind == TOKEN_RAW_STRING && replaced.contains(lambda_shape1_text(bytes, token.span.start, token.span.start + quote)) {
         return None
     }
@@ -163,18 +163,18 @@ lambda_shape1_scan: fn(path: String, bytes: [U8], tables: TokenTables, raw: [Tok
                 }
             }
         }
-        enclosing: if stack.len() > 0 -> stack[stack.len() - 1] else -> outer
+        enclosing: if stack.len() > 0 { stack[stack.len() - 1] } else { outer }
         block: blocks.len() > 0 && blocks[blocks.len() - 1]
         ^params_end: -1
         if lambda_shape1_leads(bytes, tokens, index, enclosing, block, outer == LAMBDA_SHAPE_SPAN || outer == LAMBDA_SHAPE_TEXT) {
-            if token.kind == TOKEN_LPAREN -> params_end = lambda_shape1_match(tokens, index)
-            if token.kind == TOKEN_IDENT -> params_end = index
+            if token.kind == TOKEN_LPAREN { params_end = lambda_shape1_match(tokens, index) }
+            if token.kind == TOKEN_IDENT { params_end = index }
         }
         if params_end >= 0 {
             body: lambda_shape1_after_arrow(tokens, params_end + 1)
             if body > 0 && body < tokens.len() {
                 end: lambda_shape1_body_end(bytes, tokens, body, enclosing, stack.len() > 0)
-                reason: if end < 0 -> "unclosed group" else -> lambda_shape1_site_edits(bytes, tokens, index, params_end, body, end, ^edits)
+                reason: if end < 0 { "unclosed group" } else { lambda_shape1_site_edits(bytes, tokens, index, params_end, body, end, ^edits) }
                 if {
                     reason == "" -> rewritten += 1
                     else -> {
@@ -231,9 +231,9 @@ LAMBDA_SHAPE_TEXT: -2
 // lambda_shape1_block), such as a function body that ends in a lambda.
 lambda_shape1_leads: fn(bytes: [U8], tokens: [Token], index: Int, enclosing: Int, block: Bool, span: Bool) -> Bool {
     kind: tokens[index].kind
-    if kind != TOKEN_LPAREN && kind != TOKEN_IDENT -> return false
-    if enclosing == TOKEN_HASH -> return false
-    if kind == TOKEN_IDENT && lambda_shape1_capital(bytes, tokens[index]) -> return false
+    if kind != TOKEN_LPAREN && kind != TOKEN_IDENT { return false }
+    if enclosing == TOKEN_HASH { return false }
+    if kind == TOKEN_IDENT && lambda_shape1_capital(bytes, tokens[index]) { return false }
     if kind == TOKEN_LPAREN && index + 1 < tokens.len() && tokens[index + 1].kind == TOKEN_IDENT && lambda_shape1_capital(bytes, tokens[index + 1]) && !(index + 2 < tokens.len() && tokens[index + 2].kind == TOKEN_COLON) {
         return false
     }
@@ -241,7 +241,7 @@ lambda_shape1_leads: fn(bytes: [U8], tokens: [Token], index: Int, enclosing: Int
         return enclosing == TOKEN_LPAREN || (enclosing == LAMBDA_SHAPE_SPAN && kind == TOKEN_LPAREN)
     }
     before: tokens[index - 1].kind
-    if before == TOKEN_COMMA -> return enclosing == TOKEN_LPAREN || enclosing == TOKEN_LBRACKET
+    if before == TOKEN_COMMA { return enclosing == TOKEN_LPAREN || enclosing == TOKEN_LBRACKET }
     if span && kind == TOKEN_IDENT {
         if index + 1 >= tokens.len() || tokens[index].span.end == tokens[index + 1].span.start {
             return false
@@ -251,7 +251,7 @@ lambda_shape1_leads: fn(bytes: [U8], tokens: [Token], index: Int, enclosing: Int
     if before == TOKEN_LBRACE {
         return enclosing == TOKEN_LBRACKET || (block && kind == TOKEN_LPAREN) || (index >= 2 && tokens[index - 2].kind == TOKEN_IDENT && lambda_shape1_text(bytes, tokens[index - 2].span.start, tokens[index - 2].span.end) == "via")
     }
-    if before == TOKEN_SEMI -> return block && kind == TOKEN_LPAREN
+    if before == TOKEN_SEMI { return block && kind == TOKEN_LPAREN }
     if before == TOKEN_IDENT {
         return !span && kind == TOKEN_LPAREN && tokens[index - 1].span.end < tokens[index].span.start && !lambda_shape1_capital(bytes, tokens[index - 1])
     }
@@ -264,28 +264,28 @@ lambda_shape1_leads: fn(bytes: [U8], tokens: [Token], index: Int, enclosing: Int
 // `->` or `else`), or a default value after a parameter's type. An arm list
 // (`== {`, `if {`) never is: a `(…)` group starting an arm is a pattern.
 lambda_shape1_block: fn(tokens: [Token], index: Int) -> Bool {
-    if index == 0 -> return false
+    if index == 0 { return false }
     before: tokens[index - 1].kind
-    if before == TOKEN_IDENT -> return index >= 2 && tokens[index - 2].kind == TOKEN_UNIFIED_ARROW
+    if before == TOKEN_IDENT { return index >= 2 && tokens[index - 2].kind == TOKEN_UNIFIED_ARROW }
     before == TOKEN_RPAREN || before == TOKEN_RBRACKET || before == TOKEN_GT || before == TOKEN_QUESTION || before == TOKEN_UNIFIED_ARROW || before == TOKEN_KW_ELSE
 }
 
 // Whether the `{` at `index` opens a collection literal (`[T]{…}`,
 // `[K: V]{…}`): it follows a `[…]` type that does not index a value.
 lambda_shape1_collection: fn(tokens: [Token], index: Int) -> Bool {
-    if index < 2 || tokens[index - 1].kind != TOKEN_RBRACKET -> return false
+    if index < 2 || tokens[index - 1].kind != TOKEN_RBRACKET { return false }
     ^depth: 0
     ^at: index - 1
     loop at >= 0 {
         kind: tokens[at].kind
-        if kind == TOKEN_RBRACKET -> depth += 1
+        if kind == TOKEN_RBRACKET { depth += 1 }
         if kind == TOKEN_LBRACKET {
             depth -= 1
-            if depth == 0 -> break
+            if depth == 0 { break }
         }
         at -= 1
     }
-    if at <= 0 -> return at == 0
+    if at <= 0 { return at == 0 }
     before: tokens[at - 1].kind
     before != TOKEN_IDENT && before != TOKEN_RPAREN && before != TOKEN_RBRACKET && before != TOKEN_STRING
 }
@@ -307,13 +307,13 @@ lambda_shape1_spans: fn(bytes: [U8], start: Int, end: Int, mark: Int, doubled: B
             skip
         }
         ^run_end: index
-        loop run_end < end && (Int{bytes[run_end]}) == mark -> run_end += 1
+        loop run_end < end && (Int{bytes[run_end]}) == mark { run_end += 1 }
         if run_end - index != 1 {
             index = run_end
             skip
         }
         ^close: index + 1
-        loop close < end && (Int{bytes[close]}) != mark && bytes[close] != 10 -> close += 1
+        loop close < end && (Int{bytes[close]}) != mark && bytes[close] != 10 { close += 1 }
         if close >= end || (Int{bytes[close]}) != mark {
             index = close
             skip
@@ -329,10 +329,10 @@ lambda_shape1_spans: fn(bytes: [U8], start: Int, end: Int, mark: Int, doubled: B
 // read through them and written back quoted.
 lambda_shape1_snippet: fn(bytes: [U8], token: Token, edits: ^[LambdaShapeEdit]) -> Int {
     raw: lambda_shape1_text(bytes, token.span.start, token.span.end)
-    if !raw.contains("->") && !raw.contains("-[") -> return 0
+    if !raw.contains("->") && !raw.contains("-[") { return 0 }
     raw_string: token.kind == TOKEN_RAW_STRING
-    quote: if raw_string -> lambda_shape1_fence(raw, 96) else -> lambda_shape1_fence(raw, 34)
-    if quote == 0 || raw.len() < quote * 2 -> return 0
+    quote: if raw_string { lambda_shape1_fence(raw, 96) } else { lambda_shape1_fence(raw, 34) }
+    if quote == 0 || raw.len() < quote * 2 { return 0 }
     from: token.span.start + quote
     to: token.span.end - quote
     inner_raw: lambda_shape1_text(bytes, from, to)
@@ -340,11 +340,11 @@ lambda_shape1_snippet: fn(bytes: [U8], token: Token, edits: ^[LambdaShapeEdit]) 
         return lambda_shape1_plain(bytes, from, to, !raw_string, ^edits)
     }
     inner: lambda_shape1_unquote(inner_raw) ?? return 0
-    if lambda_shape1_quote(inner) != inner_raw -> return 0
+    if lambda_shape1_quote(inner) != inner_raw { return 0 }
     inner_bytes: inner.bytes()
     ^inner_edits: [LambdaShapeEdit]{}
     count: lambda_shape1_plain(inner_bytes, 0, inner_bytes.len(), false, ^inner_edits)
-    if count == 0 -> return 0
+    if count == 0 { return 0 }
     rewritten_inner: lambda_shape1_apply(inner_bytes, ^inner_edits) ?? return 0
     edits.push(LambdaShapeEdit{start: from, end: to, text: lambda_shape1_quote(rewritten_inner)})
     count
@@ -354,7 +354,7 @@ lambda_shape1_snippet: fn(bytes: [U8], token: Token, edits: ^[LambdaShapeEdit]) 
 // (`jet -e '…'`) when it has any, otherwise the whole text as one span.
 lambda_shape1_plain: fn(bytes: [U8], from: Int, to: Int, doubled: Bool, edits: ^[LambdaShapeEdit]) -> Int {
     loop at in from..<to {
-        if bytes[at] == 39 -> return lambda_shape1_spans(bytes, from, to, 39, doubled, ^edits)
+        if bytes[at] == 39 { return lambda_shape1_spans(bytes, from, to, 39, doubled, ^edits) }
     }
     lambda_shape1_span(bytes, from, to, LAMBDA_SHAPE_TEXT, doubled, ^edits)
 }
@@ -366,15 +366,15 @@ lambda_shape1_span: fn(bytes: [U8], from: Int, to: Int, mode: Int, doubled: Bool
     // A `…` placeholder reads as a name of its three bytes.
     written: String.from_bytes(bytes[from..<to]) !! ""
     placeholder: written.contains("…") && !written.contains("___")
-    content: if placeholder -> written.replace("…", "___").bytes() else -> written.bytes()
+    content: if placeholder { written.replace("…", "___").bytes() } else { written.bytes() }
     lexed: lex_generated(content)
     ^span_edits: [LambdaShapeEdit]{}
     ^span_skipped: [String]{}
     count: lambda_shape1_scan("", content, lexed.tables, lexed.tokens, mode, ^span_edits, ^span_skipped)
-    if count == 0 || span_skipped.len() > 0 -> return 0
+    if count == 0 || span_skipped.len() > 0 { return 0 }
     loop edit in span_edits {
-        restored: if placeholder -> edit.text.replace("___", "…") else -> edit.text.copy()
-        text: if doubled -> restored.replace("{{", "{{{{").replace("}}", "}}}}") else -> restored
+        restored: if placeholder { edit.text.replace("___", "…") } else { edit.text.copy() }
+        text: if doubled { restored.replace("{{", "{{{{").replace("}}", "}}}}") } else { restored }
         edits.push(LambdaShapeEdit{start: edit.start + from, end: edit.end + from, text: text, order: edit.order + from})
     }
     count
@@ -383,8 +383,8 @@ lambda_shape1_span: fn(bytes: [U8], from: Int, to: Int, mode: Int, doubled: Bool
 // The index of the first token after the arrow at `at` (`->` or `-[E]>`), or
 // -1 when no arrow starts there.
 lambda_shape1_after_arrow: fn(tokens: [Token], at: Int) -> Int {
-    if at >= tokens.len() -> return -1
-    if tokens[at].kind == TOKEN_UNIFIED_ARROW -> return at + 1
+    if at >= tokens.len() { return -1 }
+    if tokens[at].kind == TOKEN_UNIFIED_ARROW { return at + 1 }
     if tokens[at].kind != TOKEN_MINUS || at + 1 >= tokens.len() || tokens[at + 1].kind != TOKEN_LBRACKET || tokens[at].span.end != tokens[at + 1].span.start {
         return -1
     }
@@ -417,9 +417,9 @@ lambda_shape1_body_end: fn(bytes: [U8], tokens: [Token], body: Int, enclosing: I
                 break
             }
         }
-        if kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET || kind == TOKEN_LBRACE -> depth += 1
+        if kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET || kind == TOKEN_LBRACE { depth += 1 }
         if closer {
-            if depth == 0 -> break
+            if depth == 0 { break }
             depth -= 1
         }
         last = index
@@ -448,9 +448,9 @@ lambda_shape1_site_edits: fn(bytes: [U8], tokens: [Token], first: Int, params_en
     head_end: tokens[params_end].span.end
     arrow: tokens[params_end + 1]
     body_from: tokens[body - 1].span.end
-    row: if arrow.kind == TOKEN_MINUS -> " {lambda_shape1_text(bytes, arrow.span.start, body_from)}" else -> ""
+    row: if arrow.kind == TOKEN_MINUS { " {lambda_shape1_text(bytes, arrow.span.start, body_from)}" } else { "" }
     body_start: tokens[body].span.start
-    body_close: if tokens[body].kind == TOKEN_LBRACE -> lambda_shape1_match(tokens, body) else -> -1
+    body_close: if tokens[body].kind == TOKEN_LBRACE { lambda_shape1_match(tokens, body) } else { -1 }
     braced: tokens[body].kind == TOKEN_LBRACE && (body_close < 0 || tokens[body_close].span.end == end)
     // A value body that starts on a later line keeps its lines; its closing
     // brace then sits on its own line at the lambda line's indent.
@@ -460,15 +460,15 @@ lambda_shape1_site_edits: fn(bytes: [U8], tokens: [Token], first: Int, params_en
         split -> " {{{lambda_shape1_text(bytes, body_from, body_start)}"
         else -> " {{ "
     }
-    close_params: if bare -> ")" else -> ""
+    close_params: if bare { ")" } else { "" }
     body_kind: tokens[body].kind
     if end <= body_start || body_kind == TOKEN_COMMA || body_kind == TOKEN_RPAREN || body_kind == TOKEN_RBRACKET || body_kind == TOKEN_RBRACE {
         return "empty body"
     }
-    edits.push(LambdaShapeEdit{start: start, end: start, text: if bare -> "fn(" else -> "fn"})
+    edits.push(LambdaShapeEdit{start: start, end: start, text: if bare { "fn(" } else { "fn" }})
     edits.push(LambdaShapeEdit{start: head_end, end: body_start, text: "{close_params}{row}{open_body}"})
     if !braced {
-        edits.push(LambdaShapeEdit{start: end, end: end, text: if split -> "\n{lambda_shape1_indent(bytes, start)}}}" else -> " }}", order: start})
+        edits.push(LambdaShapeEdit{start: end, end: end, text: if split { "\n{lambda_shape1_indent(bytes, start)}}}" } else { " }}" }, order: start})
     }
     ""
 }
@@ -487,7 +487,7 @@ lambda_shape1_apply: fn(bytes: [U8], edits: ^[LambdaShapeEdit]) -> String? {
     ^out: [String]{}
     ^cursor: 0
     loop edit in edits {
-        if edit.start < cursor -> return None
+        if edit.start < cursor { return None }
         out.push(lambda_shape1_text(bytes, cursor, edit.start))
         out.push(edit.text.copy())
         cursor = edit.end
@@ -508,10 +508,10 @@ lambda_shape1_match: fn(tokens: [Token], open: Int) -> Int {
     ^index: open
     loop index < tokens.len() {
         kind: tokens[index].kind
-        if kind == opener -> depth += 1
+        if kind == opener { depth += 1 }
         if kind == closer {
             depth -= 1
-            if depth == 0 -> return index
+            if depth == 0 { return index }
         }
         index += 1
     }
@@ -525,14 +525,14 @@ lambda_shape1_text: fn(bytes: [U8], start: Int, end: Int) -> String {
 lambda_shape1_line: fn(bytes: [U8], offset: Int) -> Int {
     ^line: 1
     loop index in 0..<offset {
-        if bytes[index] == 10 -> line += 1
+        if bytes[index] == 10 { line += 1 }
     }
     line
 }
 
 lambda_shape1_newline: fn(bytes: [U8], start: Int, end: Int) -> Bool {
     loop index in start..<end {
-        if bytes[index] == 10 -> return true
+        if bytes[index] == 10 { return true }
     }
     false
 }
@@ -540,9 +540,9 @@ lambda_shape1_newline: fn(bytes: [U8], start: Int, end: Int) -> Bool {
 // The leading blanks of the line holding `offset`.
 lambda_shape1_indent: fn(bytes: [U8], offset: Int) -> String {
     ^start: offset
-    loop start > 0 && bytes[start - 1] != 10 -> start -= 1
+    loop start > 0 && bytes[start - 1] != 10 { start -= 1 }
     ^end: start
-    loop end < bytes.len() && (bytes[end] == 32 || bytes[end] == 9) -> end += 1
+    loop end < bytes.len() && (bytes[end] == 32 || bytes[end] == 9) { end += 1 }
     lambda_shape1_text(bytes, start, end)
 }
 
@@ -550,7 +550,7 @@ lambda_shape1_indent: fn(bytes: [U8], offset: Int) -> String {
 lambda_shape1_fence: fn(raw: String, mark: Int) -> Int {
     bytes: raw.bytes()
     ^count: 0
-    loop count < bytes.len() && (Int{bytes[count]}) == mark -> count += 1
+    loop count < bytes.len() && (Int{bytes[count]}) == mark { count += 1 }
     count
 }
 
@@ -564,7 +564,7 @@ lambda_shape1_unquote: fn(raw: String) -> String? {
     loop index < bytes.len() {
         byte: Int{bytes[index]}
         if byte == 92 {
-            if index + 1 >= bytes.len() -> return None
+            if index + 1 >= bytes.len() { return None }
             escaped: Int{bytes[index + 1]}
             if {
                 escaped == 92 || escaped == 34 -> out.push(bytes[index + 1])
@@ -576,7 +576,7 @@ lambda_shape1_unquote: fn(raw: String) -> String? {
             skip
         }
         if byte == 123 || byte == 125 {
-            if index + 1 >= bytes.len() || (Int{bytes[index + 1]}) != byte -> return None
+            if index + 1 >= bytes.len() || (Int{bytes[index + 1]}) != byte { return None }
             out.push(bytes[index])
             index += 2
             skip
@@ -626,12 +626,12 @@ lambda_shape1_markdown: fn(path: String, text: String) -> MigrationOutcome {
         if {
             fence && block.len() > 0 -> {
                 outcome: lambda_shape1_source("{path}:{index - block.len()}", block.join("\n"))
-                loop reason in outcome.skipped -> skipped.push(reason.copy())
+                loop reason in outcome.skipped { skipped.push(reason.copy()) }
                 rewritten += outcome.rewritten
-                loop rewritten_line in outcome.text.split("\n") -> out.push(rewritten_line.copy())
+                loop rewritten_line in outcome.text.split("\n") { out.push(rewritten_line.copy()) }
             }
             else -> {
-                loop kept in block -> out.push(kept)
+                loop kept in block { out.push(kept) }
             }
         }
         // The closing fence.

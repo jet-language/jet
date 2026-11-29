@@ -34,9 +34,9 @@ use {
 // names.
 parser_type_companions: fn(marker: MarkerDecl?, effect_impl: EffectImpl?) -> [Item] Never! {
     ^items: [Item]{}
-    if marker == .Val(declaration) -> items.push(Item.MarkerDecl{value: declaration})
+    if marker == .Val(declaration) { items.push(Item.MarkerDecl{value: declaration}) }
     if effect_impl == .Val(declared) {
-        loop declaration in declared.decls -> items.push(Item.EffectDecl{value: declaration})
+        loop declaration in declared.decls { items.push(Item.EffectDecl{value: declaration}) }
     }
     items
 }
@@ -50,13 +50,13 @@ parser_type_companions: fn(marker: MarkerDecl?, effect_impl: EffectImpl?) -> [It
 // for recovery; it yields None so the type keeps its first block.
 parser_parse_effect_impl: fn(state: ^JetParserState, type_name: String, repeated: Bool) -> EffectImpl? {
     start: parser_bump(^state)
-    if repeated -> parser_add_report(^state, parser_effect_repeated_report(start.span, type_name))
+    if repeated { parser_add_report(^state, parser_effect_repeated_report(start.span, type_name)) }
     parser_bump(^state)
     parser_expect(^state, TOKEN_LBRACE, "`{{` to open the `impl Effect` body")
     ^declared: EffectImpl{span: start.span, irreversible: None, method_span: None, decls: [EffectDecl]{}}
     loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF && !parser_aborting(^state) {
         parser_skip_semicolons(^state)
-        if parser_current_kind(^state) == TOKEN_RBRACE -> break
+        if parser_current_kind(^state) == TOKEN_RBRACE { break }
         token: parser_current(^state)
         if token.kind == TOKEN_IDENT && parser_kind_at(^state, 1) == TOKEN_COLON && !parser_method_starts_here(^state) {
             written: parser_parse_effect_setting(^state) ?? skip
@@ -75,10 +75,10 @@ parser_parse_effect_impl: fn(state: ^JetParserState, type_name: String, repeated
         method: parser_parse_type_method(^state)
         ^reports: [Diagnostic]{}
         parser_effect_method_take(^declared, method, type_name, ^reports)
-        loop report in reports -> parser_add_report(^state, report)
+        loop report in reports { parser_add_report(^state, report) }
     }
     parser_expect(^state, TOKEN_RBRACE, "`}}` to close the `impl Effect` body")
-    if repeated -> return None
+    if repeated { return None }
     Val(declared)
 }
 
@@ -107,14 +107,14 @@ parser_effect_method_take: fn(declared: ^EffectImpl, method: Func, type_name: St
         reports.push(parser_effect_method_twice_report(method.name_span, method.name))
         return
     }
-    if expert -> declared.expert_span = Val(method.span) else {
+    if expert { declared.expert_span = Val(method.span) } else {
         declared.method_span = Val(method.span)
     }
     body: parser_effect_method_body(method) ?? {
         reports.push(parser_effect_body_report(method.name_span, type_name, method.name))
         return
     }
-    if expert -> declared.expert = Val(body) else -> declared.irreversible = Val(body)
+    if expert { declared.expert = Val(body) } else { declared.irreversible = Val(body) }
 }
 
 // `name: value` in `impl Effect`: the one setting `parent: Name`, a dotted
@@ -147,12 +147,12 @@ parser_effect_body_report: fn(span: Span, type_name: String, method: String) -> 
 }
 
 parser_effect_access_report: fn(span: Span, type_name: String) -> Diagnostic Never! {
-    diagnostic_from_registry("E0633", Val(span), "this `access: fn` body is not an effect access fact", "the compiler reads `access` without running it, so its body is `.Reads`, `.Adds`, `.Replaces`, or an `if self == .Case -> … else -> …` chain naming cases of `{type_name}`", "write `{{ .Reads }}`, `{{ .Adds }}`, `{{ .Replaces }}`, or `{{ if self == .Read -> .Reads else -> .Replaces }}`")
+    diagnostic_from_registry("E0633", Val(span), "this `access: fn` body is not an effect access fact", "the compiler reads `access` without running it, so its body is `.Reads`, `.Adds`, `.Replaces`, or an `if self == .Case {{ … }} else {{ … }}` chain naming cases of `{type_name}`", "write `{{ .Reads }}`, `{{ .Adds }}`, `{{ .Replaces }}`, or `{{ if self == .Read {{ .Reads }} else {{ .Replaces }} }}`")
 }
 
 // `report`, unless the parser is abandoning the item it is in.
 parser_add_report: fn(state: ^JetParserState, report: ^^Diagnostic) {
-    if !parser_aborting(^state) -> state.diagnostics.push(report.move())
+    if !parser_aborting(^state) { state.diagnostics.push(report.move()) }
 }
 
 // The report for a second `impl Effect` block of `type_name` at `span`.
@@ -165,7 +165,7 @@ parser_effect_repeated_report: fn(span: Span, type_name: String) -> Diagnostic N
 // or None for one of those.
 parser_effect_method_problem: fn(method: Func) -> Diagnostic? Never! {
     ^returns_bool: false
-    if method.return_type == .Val(returned) && returned == .Bool -> returns_bool = true
+    if method.return_type == .Val(returned) && returned == .Bool { returns_bool = true }
     if method.return_type == .Val(returned) && returned == .Named(returned_name) && returned_name == "Bool" {
         returns_bool = true
     }
@@ -174,10 +174,10 @@ parser_effect_method_problem: fn(method: Func) -> Diagnostic? Never! {
         returns_access = true
     }
     known: method.name == "irreversible" || method.name == "expert" || method.name == "access"
-    return_ok: if method.name == "access" -> returns_access else -> returns_bool
+    return_ok: if method.name == "access" { returns_access } else { returns_bool }
     shaped: known && method.type_params.len() == 0 && method.params.len() == 1 && method.params[0].name == "self" && method.params[0].convention == AccessConvention.Read && return_ok && method.declared_effects == None
-    if shaped -> return None
-    what: if known -> "`{method.name}: fn` doesn't match the `Effect` contract" else -> "`{method.name}` is not a method of `Effect`"
+    if shaped { return None }
+    what: if known { "`{method.name}: fn` doesn't match the `Effect` contract" } else { "`{method.name}` is not a method of `Effect`" }
     Val(diagnostic_from_registry("E0907", Val(method.name_span), what, "`impl Effect` accepts `irreversible: fn(self) -> Bool` and `access: fn(self) -> EffectAccess`", "write `irreversible: fn(self) -> Bool {{ … }}` or `access: fn(self) -> EffectAccess {{ … }}`"))
 }
 
@@ -195,7 +195,7 @@ parser_effect_setting_report: fn(span: Span, key: String) -> Diagnostic Never! {
 
 // The one expression an `irreversible` body holds, or None.
 parser_effect_method_body: fn(method: Func) -> Expr? Never! {
-    if method.body.len() == 1 && method.body[0] == .Expr(value) -> return Val(value)
+    if method.body.len() == 1 && method.body[0] == .Expr(value) { return Val(value) }
     None
 }
 
@@ -204,7 +204,7 @@ parser_finish_effect_type: fn(state: ^JetParserState, type_name: String, name_sp
     declared: effect_impl ?? return None
     ^reports: [Diagnostic]{}
     finished: parser_effect_type_decls(type_name, name_span, declared, cases, ^reports)
-    loop report in reports -> parser_add_report(^state, report)
+    loop report in reports { parser_add_report(^state, report) }
     Val(finished)
 }
 
@@ -218,7 +218,7 @@ parser_effect_type_decls: fn(type_name: String, name_span: Span, effect_impl: Ef
     // children (EffectVocabulary.jet), and it declares no name of its own.
     ^nested: String?{None}
     if cases.len() > 0 && declared.parent == .Val(written) {
-        if parser_effect_vocabulary_children(written.name, cases) -> nested = Val(written.name) else {
+        if parser_effect_vocabulary_children(written.name, cases) { nested = Val(written.name) } else {
             reports.push(diagnostic_from_registry("E0907", Val(written.span), "the effect family `{type_name}` names a parent", "a package effect that is a kind of another effect is a struct; an enum family's cases are the kinds of the family itself", "remove `parent: {written.name}`, or declare `{type_name}` as a struct with `impl Effect {{ parent: {written.name} }}`"))
             declared.parent = None
         }
@@ -227,7 +227,7 @@ parser_effect_type_decls: fn(type_name: String, name_span: Span, effect_impl: Ef
     ^names: [String]{}
     loop member in cases {
         ^unit: false
-        if member.payload == .Unit -> unit = true
+        if member.payload == .Unit { unit = true }
         if !unit {
             reports.push(diagnostic_from_registry("E0634", Val(member.name_span), "the effect family case `{type_name}.{member.name}` carries a payload", "an effect family's cases are effect names, which a row writes as `-[{prefix}.{member.name}]>`; a name carries no value", "remove the payload from `{member.name}`"))
             skip
@@ -259,34 +259,34 @@ parser_effect_type_decls: fn(type_name: String, name_span: Span, effect_impl: Ef
     ^parent_access: EffectAccess.Reads
     if access_body == None && declared.parent == .Val(written) {
         loop row in EFFECT_VOCABULARY_ROWS {
-            if row.name == written.name -> parent_access = row.access
+            if row.name == written.name { parent_access = row.access }
         }
     }
     ^case_decls: [EffectDecl]{}
     ^any: false
     ^root_access: EffectAccess.Reads
     loop member in cases {
-        if !names.contains(member.name) -> skip
+        if !names.contains(member.name) { skip }
         irreversible: parser_effect_fact_value(body, Val(member.name))
-        if irreversible -> any = true
-        case_access: if access_body == None && declared.parent != None -> parent_access else -> parser_effect_access_value(access_body, Val(member.name))
+        if irreversible { any = true }
+        case_access: if access_body == None && declared.parent != None { parent_access } else { parser_effect_access_value(access_body, Val(member.name)) }
         root_access = effect_access_max(root_access, case_access)
         case_decls.push(EffectDecl{name: "{prefix}.{member.name}", name_span: member.name_span, irreversible: irreversible, span: member.name_span, access: case_access})
     }
-    ^root: if cases.len() == 0 -> parser_effect_fact_value(body, None) else -> any
+    ^root: if cases.len() == 0 { parser_effect_fact_value(body, None) } else { any }
     if cases.len() == 0 {
-        root_access = if access_body == None && declared.parent != None -> parent_access else -> parser_effect_access_value(access_body, None)
+        root_access = if access_body == None && declared.parent != None { parent_access } else { parser_effect_access_value(access_body, None) }
     }
     if body == None && nested == None && declared.parent == .Val(written) {
         loop row in EFFECT_VOCABULARY_ROWS {
-            if row.name == written.name -> root = row.irreversible
+            if row.name == written.name { root = row.irreversible }
         }
     }
     ^decls: [EffectDecl]{}
     if nested == None {
         decls.push(EffectDecl{name: type_name, name_span: name_span, irreversible: root, span: name_span, access: root_access})
     }
-    loop declaration in case_decls -> decls.push(declaration)
+    loop declaration in case_decls { decls.push(declaration) }
     declared.decls = decls
     declared.irreversible = body
     declared.access = access_body
@@ -297,7 +297,7 @@ parser_effect_type_decls: fn(type_name: String, name_span: Span, effect_impl: Ef
 // the case `parent` (`Meta.Code.Raw` for `parent: Meta.Code`).
 parser_effect_vocabulary_children: fn(parent: String, cases: [Variant]) -> Bool Never! {
     loop member in cases {
-        if !parser_effect_vocabulary_has("{parent}.{member.name}") -> return false
+        if !parser_effect_vocabulary_has("{parent}.{member.name}") { return false }
     }
     true
 }
@@ -306,17 +306,17 @@ parser_effect_vocabulary_children: fn(parent: String, cases: [Variant]) -> Bool 
 // under `nested`, the children) with the cases `names`: the toolchain's own
 // declaration, the one place an `expert` fact is written.
 parser_effect_vocabulary_declares: fn(type_name: String, nested: String?, names: [String]) -> Bool Never! {
-    if nested == None && !parser_effect_vocabulary_has(type_name) -> return false
+    if nested == None && !parser_effect_vocabulary_has(type_name) { return false }
     prefix: nested ?? type_name
     loop name in names {
-        if !parser_effect_vocabulary_has("{prefix}.{name}") -> return false
+        if !parser_effect_vocabulary_has("{prefix}.{name}") { return false }
     }
     true
 }
 
 parser_effect_vocabulary_has: fn(name: String) -> Bool Never! {
     loop row in EFFECT_VOCABULARY_ROWS {
-        if row.name == name -> return true
+        if row.name == name { return true }
     }
     false
 }
@@ -364,7 +364,7 @@ parser_attach_effect_impls: fn(items: ^[Item], reports: ^[Diagnostic]) Never! {
             replaced = Val(Item.CodeModule{value: updated})
         }
         item: replaced ?? skip
-        if item == .Struct(_) || item == .Enum(_) -> joined.push(index)
+        if item == .Struct(_) || item == .Enum(_) { joined.push(index) }
         items[index] = item
     }
     // From the end, so the indexes still to visit stay put.
@@ -375,7 +375,7 @@ parser_attach_effect_impls: fn(items: ^[Item], reports: ^[Diagnostic]) Never! {
             ^_: items.remove(index, .Slot)
             skip
         }
-        if joined.len() == 0 || joined[joined.len() - 1] != index -> skip
+        if joined.len() == 0 || joined[joined.len() - 1] != index { skip }
         ^_: joined.pop()
         ^group: groups.pop() ?? [Item]{}
         loop {
@@ -389,10 +389,10 @@ parser_attach_effect_impls: fn(items: ^[Item], reports: ^[Diagnostic]) Never! {
 // `items` declare.
 parser_effect_impl_joins: fn(items: [Item], definition: ImplDef) -> Bool Never! {
     trait_name: definition.trait_name ?? return false
-    if trait_name != "Effect" || definition.type_params.len() > 0 -> return false
+    if trait_name != "Effect" || definition.type_params.len() > 0 { return false }
     loop item in items {
-        if item == .Struct(declared) && declared.name == definition.type_name -> return true
-        if item == .Enum(declared) && declared.name == definition.type_name -> return true
+        if item == .Struct(declared) && declared.name == definition.type_name { return true }
+        if item == .Enum(declared) && declared.name == definition.type_name { return true }
     }
     false
 }
@@ -401,7 +401,7 @@ parser_effect_impl_joins: fn(items: [Item], definition: ImplDef) -> Bool Never! 
 // Name.Effect` block that joins its type (parser_attach_effect_impls).
 parser_effect_impls_outside: fn(items: [Item]) -> Bool Never! {
     loop item in items {
-        if item == .Impl(definition) && parser_effect_impl_joins(items, definition) -> return true
+        if item == .Impl(definition) && parser_effect_impl_joins(items, definition) { return true }
         if item == .CodeModule(definition) && definition.body == .Val(inner) && parser_effect_impls_outside(inner) {
             return true
         }
@@ -462,7 +462,7 @@ parser_effect_impl_from: fn(definition: ImplDef, type_name: String, reports: ^[D
 
 // The dotted name `Log` or `Log.Audit` a `parent:` value spells, or None.
 parser_effect_parent_name: fn(value: Expr) -> String? Never! {
-    if value == .Ident(name, _, _) -> return Val(name)
+    if value == .Ident(name, _, _) { return Val(name) }
     if value == .Field(base, member, _, _) {
         head: parser_effect_parent_name(base) ?? return None
         return Val("{head}.{member}")
@@ -486,14 +486,14 @@ parser_effect_fact_problem: fn(expr: Expr, cases: [String], family: Bool) -> Spa
         .Paren(value, _, _) -> return parser_effect_fact_problem(value, cases, family)
         .Binary(op, left, right, _, _) -> {
             if op == BinOp.Or {
-                if parser_effect_fact_problem(left, cases, family) == .Val(span) -> return Val(span)
+                if parser_effect_fact_problem(left, cases, family) == .Val(span) { return Val(span) }
                 return parser_effect_fact_problem(right, cases, family)
             }
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
     }
     named: parser_effect_fact_case(expr) ?? return Val(expr_span(expr))
-    if !family || !cases.contains(named) -> return Val(expr_span(expr))
+    if !family || !cases.contains(named) { return Val(expr_span(expr)) }
     None
 }
 
@@ -501,7 +501,7 @@ parser_effect_fact_problem: fn(expr: Expr, cases: [String], family: Bool) -> Spa
 // pattern test of `self` against the case.
 parser_effect_fact_case: fn(expr: Expr) -> String? Never! {
     if expr == .PatternTest(subject, pattern, _, _) && pattern == .Variant(variant, bindings, leading_dot, _) && leading_dot && bindings.len() == 0 && !variant.contains(".") {
-        if subject == .Ident(name, _, _) && name == "self" -> return Val(variant)
+        if subject == .Ident(name, _, _) && name == "self" { return Val(variant) }
     }
     None
 }
@@ -520,7 +520,7 @@ parser_effect_fact_holds: fn(expr: Expr, member: String?) -> Bool Never! {
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
     }
     named: parser_effect_fact_case(expr) ?? return false
-    if member == .Val(case_name) -> return case_name == named
+    if member == .Val(case_name) { return case_name == named }
     false
 }
 
@@ -530,8 +530,8 @@ parser_effect_access_literal: fn(expr: Expr) -> EffectAccess? Never! {
     if expr == {
         .Paren(inner, _, _) -> return parser_effect_access_literal(inner)
         .EnumLit(type_name, variant, _, args, leading_dot, _, _) -> {
-            if args.len() != 0 -> return None
-            if !leading_dot && type_name != "EffectAccess" -> return None
+            if args.len() != 0 { return None }
+            if !leading_dot && type_name != "EffectAccess" { return None }
             if variant == {
                 "Reads" -> return Val(EffectAccess.Reads)
                 "Adds" -> return Val(EffectAccess.Adds)
@@ -555,15 +555,15 @@ parser_effect_access_literal: fn(expr: Expr) -> EffectAccess? Never! {
 }
 
 // The first part of an `access` body outside `.Reads`/`.Adds`/`.Replaces` or
-// an `if self == .Case -> … else -> …` chain, or None when valid.
+// an `if self == .Case { … } else { … }` chain, or None when valid.
 parser_effect_access_problem: fn(expr: Expr, cases: [String], family: Bool) -> Span? Never! {
-    if parser_effect_access_literal(expr) != None -> return None
+    if parser_effect_access_literal(expr) != None { return None }
     if expr == {
         .Paren(inner, _, _) -> return parser_effect_access_problem(inner, cases, family)
         .If(cond, then_body, then_value, else_body, else_value, span, _) -> {
-            if !family || then_body.len() != 0 || else_body.len() != 0 -> return Val(span)
-            if parser_effect_fact_problem(cond, cases, family) == .Val(problem) -> return Val(problem)
-            if parser_effect_access_literal(then_value) == None -> return Val(expr_span(then_value))
+            if !family || then_body.len() != 0 || else_body.len() != 0 { return Val(span) }
+            if parser_effect_fact_problem(cond, cases, family) == .Val(problem) { return Val(problem) }
+            if parser_effect_access_literal(then_value) == None { return Val(expr_span(then_value)) }
             return parser_effect_access_problem(else_value, cases, family)
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
@@ -577,11 +577,11 @@ parser_effect_access_value: fn(body: Expr?, member: String?) -> EffectAccess Nev
 }
 
 parser_effect_access_eval: fn(expr: Expr, member: String?) -> EffectAccess Never! {
-    if parser_effect_access_literal(expr) == .Val(direct) -> return direct
+    if parser_effect_access_literal(expr) == .Val(direct) { return direct }
     if expr == {
         .Paren(inner, _, _) -> return parser_effect_access_eval(inner, member)
         .If(cond, _, then_value, _, else_value, _, _) -> {
-            if parser_effect_fact_holds(cond, member) -> return parser_effect_access_eval(then_value, member)
+            if parser_effect_fact_holds(cond, member) { return parser_effect_access_eval(then_value, member) }
             return parser_effect_access_eval(else_value, member)
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}

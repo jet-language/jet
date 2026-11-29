@@ -163,11 +163,11 @@ native_fix_symbols: fn(elf: [U8]) -> NativeFixSymbols Never! {
     headers: link_debug_addr(elf, 40)
     size: link_debug_le(elf, 58, 2)
     count: link_debug_le(elf, 60, 2)
-    if headers < 0 || size < 64 -> return symbols
+    if headers < 0 || size < 64 { return symbols }
     loop k in 0..<count {
         header: headers + k * size
         // SHT_SYMTAB; its sh_link names the string table.
-        if link_debug_le(elf, header + 4, 4) != 2 -> skip
+        if link_debug_le(elf, header + 4, 4) != 2 { skip }
         table: link_debug_addr(elf, header + 24)
         length: link_debug_addr(elf, header + 32)
         link: link_debug_le(elf, header + 40, 4)
@@ -178,9 +178,9 @@ native_fix_symbols: fn(elf: [U8]) -> NativeFixSymbols Never! {
         loop s in 0..<length.div_euclid(24) {
             at: table + s * 24
             address: link_debug_addr(elf, at + 8)
-            if address <= 0 -> skip
+            if address <= 0 { skip }
             name: x64_jetline_text(elf, names + link_debug_le(elf, at, 4))
-            if name == "" -> skip
+            if name == "" { skip }
             native_fix_symbol_add(^symbols, name, NativeFixSymbol{address: address, size: link_debug_addr(elf, at + 16)})
         }
     }
@@ -202,7 +202,7 @@ native_fix_symbol_add: fn(symbols: ^NativeFixSymbols, name: String, symbol: ^^Na
 // name, 0 when it has none.
 native_fix_runtime_address: fn(symbols: NativeFixSymbols, symbol: String) -> Int Never! {
     slot: symbols.slots.get(symbol) ?? return 0
-    if symbols.named[slot].len() == 0 -> return 0
+    if symbols.named[slot].len() == 0 { return 0 }
     symbols.named[slot][0].address
 }
 
@@ -227,11 +227,11 @@ native_fix_latest: fn(address: Int, fixed: [NativeFixed]) -> Int Never! {
 // program didn't run before.
 native_fix_runnings: fn(name: String, symbols: NativeFixSymbols, text: [U8], text_address: Int, fixed: [NativeFixed]) -> [NativeFixRunning] Never! {
     ^runnings: [NativeFixRunning]{}
-    if name == "" -> return runnings
+    if name == "" { return runnings }
     if symbols.slots.get(name) == .Val(slot) {
         loop symbol in symbols.named[slot] {
             start: symbol.address - text_address
-            if symbol.size <= 0 || start < 0 || start + symbol.size > text.len() -> skip
+            if symbol.size <= 0 || start < 0 || start + symbol.size > text.len() { skip }
             last: native_fix_latest(symbol.address, fixed)
             if {
                 last >= 0 -> {
@@ -244,9 +244,9 @@ native_fix_runnings: fn(name: String, symbols: NativeFixSymbols, text: [U8], tex
         }
     }
     loop (k, placed) in fixed {
-        if placed.name != name || placed.was >= 0 -> skip
+        if placed.name != name || placed.was >= 0 { skip }
         last: native_fix_latest(placed.address, fixed)
-        at: if last >= 0 -> last else -> k
+        at: if last >= 0 { last } else { k }
         runnings.push(NativeFixRunning{address: fixed[at].address, code: fixed[at].code[0..<fixed[at].code.len()]})
     }
     runnings
@@ -258,36 +258,36 @@ native_fix_runnings: fn(name: String, symbols: NativeFixSymbols, text: [U8], tex
 // is, else the one at the same place (or the first), whose code the
 // function's changes. -1 when the program runs none of that name.
 native_fix_pick: fn(function: X64CompiledFunction, ordinal: Int, runnings: [NativeFixRunning]) -> Int Never! {
-    if runnings.len() == 0 -> return -1
+    if runnings.len() == 0 { return -1 }
     if ordinal < runnings.len() && native_fix_same_bytes(function, runnings[ordinal]) {
         return ordinal
     }
     loop (k, running) in runnings {
-        if native_fix_same_bytes(function, running) -> return k
+        if native_fix_same_bytes(function, running) { return k }
     }
-    if ordinal < runnings.len() -> return ordinal
+    if ordinal < runnings.len() { return ordinal }
     0
 }
 
 // The key a relocation target is known by in NativeFixTargets.clashed.
 native_fix_key: fn(reloc: X64Reloc, runtime_symbols: [String]) -> String Never! {
-    if reloc.kind == X64_RELOC_FUNCTION -> return "f{reloc.target}"
-    if reloc.kind == X64_RELOC_DATA -> return "d{reloc.target}"
+    if reloc.kind == X64_RELOC_FUNCTION { return "f{reloc.target}" }
+    if reloc.kind == X64_RELOC_DATA { return "d{reloc.target}" }
     "r{x64_reloc_symbol(reloc, runtime_symbols)}"
 }
 
 // Whether `code` is `running`'s code but for the rel32 fields `function`'s
 // relocations hold.
 native_fix_same_bytes: fn(function: X64CompiledFunction, running: NativeFixRunning) -> Bool Never! {
-    if function.code.len() != running.code.len() -> return false
-    ^masked: loop _ in 0..<function.code.len() -> false
+    if function.code.len() != running.code.len() { return false }
+    ^masked: [loop _ in 0..<function.code.len() { false }]
     loop reloc in function.relocs {
         loop k in reloc.at..<reloc.at + 4 {
-            if k < masked.len() -> masked[k] = true
+            if k < masked.len() { masked[k] = true }
         }
     }
     loop k in 0..<function.code.len() {
-        if !masked[k] && function.code[k] != running.code[k] -> return false
+        if !masked[k] && function.code[k] != running.code[k] { return false }
     }
     true
 }
@@ -305,10 +305,10 @@ native_fix_learn: fn(targets: ^NativeFixTargets, reloc: X64Reloc, runtime_symbol
     }
     known: native_fix_known(targets, reloc, runtime_symbols)
     if known == .Val(found) {
-        if found != address -> targets.clashed[key] = true
+        if found != address { targets.clashed[key] = true }
         return
     }
-    if reloc.kind == X64_RELOC_FUNCTION -> targets.functions[reloc.target] = address else if reloc.kind == X64_RELOC_DATA {
+    if reloc.kind == X64_RELOC_FUNCTION { targets.functions[reloc.target] = address } else if reloc.kind == X64_RELOC_DATA {
         targets.data[reloc.target] = address
     } else { targets.runtime[x64_reloc_symbol(reloc, runtime_symbols)] = address }
 }
@@ -316,9 +316,9 @@ native_fix_learn: fn(targets: ^NativeFixTargets, reloc: X64Reloc, runtime_symbol
 // Where the running code reaches `reloc`'s target; None when no unchanged code
 // reaches it or two places do.
 native_fix_known: fn(targets: NativeFixTargets, reloc: X64Reloc, runtime_symbols: [String]) -> Int? Never! {
-    if targets.clashed.get(native_fix_key(reloc, runtime_symbols)) != None -> return None
-    if reloc.kind == X64_RELOC_FUNCTION -> return targets.functions.get(reloc.target)
-    if reloc.kind == X64_RELOC_DATA -> return targets.data.get(reloc.target)
+    if targets.clashed.get(native_fix_key(reloc, runtime_symbols)) != None { return None }
+    if reloc.kind == X64_RELOC_FUNCTION { return targets.functions.get(reloc.target) }
+    if reloc.kind == X64_RELOC_DATA { return targets.data.get(reloc.target) }
     targets.runtime.get(x64_reloc_symbol(reloc, runtime_symbols))
 }
 
@@ -331,11 +331,11 @@ native_fix_known: fn(targets: NativeFixTargets, reloc: X64Reloc, runtime_symbols
 native_fix_layout_change: fn(image: NativeImage, name: String, size: Int, members: [X64DebugMember]) -> String? Never! {
     ^first: ""
     loop (_, old) in image.types {
-        if old.name != name || old.tag != NATIVE_TAG_STRUCT || old.group < 0 -> skip
+        if old.name != name || old.tag != NATIVE_TAG_STRUCT || old.group < 0 { skip }
         change: native_fix_layout_against(image.members[old.group], old.size, size, members) ?? return None
-        if first == "" -> first = change
+        if first == "" { first = change }
     }
-    if first == "" -> return None
+    if first == "" { return None }
     Val(first)
 }
 
@@ -343,20 +343,20 @@ native_fix_layout_against: fn(before: [NativeMember], old_size: Int, size: Int, 
     loop member in members {
         ^found: false
         loop was in before {
-            if was.name != member.name -> skip
+            if was.name != member.name { skip }
             found = true
-            if was.offset != member.offset -> return Val("field `{member.name}` moved")
+            if was.offset != member.offset { return Val("field `{member.name}` moved") }
         }
-        if !found -> return Val("field `{member.name}` added")
+        if !found { return Val("field `{member.name}` added") }
     }
     loop was in before {
         ^kept: false
         loop member in members {
-            if member.name == was.name -> kept = true
+            if member.name == was.name { kept = true }
         }
-        if !kept -> return Val("field `{was.name}` removed")
+        if !kept { return Val("field `{was.name}` removed") }
     }
-    if old_size != size -> return Val("its size changed from {old_size} to {size} bytes")
+    if old_size != size { return Val("its size changed from {old_size} to {size} bytes") }
     None
 }
 
@@ -365,7 +365,7 @@ native_fix_layout_against: fn(before: [NativeMember], old_size: Int, size: Int, 
 // image knows keeps its layout.
 native_fix_layouts: fn(image: NativeImage, object: X64ObjectModule) -> String? Never! {
     loop ty in object.debug.types {
-        if ty.name == "" -> skip
+        if ty.name == "" { skip }
         if ty.kind == .Struct(members) {
             if native_fix_layout_change(image, ty.name, ty.size, members) == .Val(change) {
                 return Val("`{native_jet_spelling(ty.name)}` changed its layout ({change})")
@@ -410,10 +410,10 @@ native_fix_diff: fn(image: NativeImage, edit: NativeFixEdit, symbols: NativeFixS
         ^found: NativeFixRunning?{None}
         ^k: 0
         loop candidate in runnings.move() {
-            if k == pick -> found = Val(candidate)
+            if k == pick { found = Val(candidate) }
             k += 1
         }
-        alike: if found == .Val(was) -> native_fix_same_bytes(function, was) else -> false
+        alike: if found == .Val(was) { native_fix_same_bytes(function, was) } else { false }
         if alike && found == .Val(was) {
             loop reloc in function.relocs {
                 native_fix_learn(^targets, reloc, edit.object.runtime_symbols, native_fix_reached(was, reloc.at))
@@ -440,15 +440,15 @@ native_fix_diff: fn(image: NativeImage, edit: NativeFixEdit, symbols: NativeFixS
                 }
                 if reloc.kind == X64_RELOC_FUNCTION {
                     callee: row_of.get(reloc.target) ?? -1
-                    if callee < 0 || running[callee] == None -> moved = true
-                    if running[callee] == .Val(called) && called.address != reached -> moved = true
+                    if callee < 0 || running[callee] == None { moved = true }
+                    if running[callee] == .Val(called) && called.address != reached { moved = true }
                 }
             }
         }
-        if moved -> changed.push(row)
+        if moved { changed.push(row) }
     }
-    addresses: loop found in running -> if found == .Val(was) -> was.address else -> -1
-    lengths: loop found in running -> if found == .Val(was) -> was.code.len() else -> 0
+    addresses: [loop found in running { if found == .Val(was) { was.address } else { -1 } }]
+    lengths: [loop found in running { if found == .Val(was) { was.code.len() } else { 0 } }]
     Ok(NativeFixPlan{changed: changed, pieces: [NativeFixPiece]{}, size: 0, targets: targets, placed: [Int:Int]{}, copied: [Int:Int]{}, running: addresses, lengths: lengths})
 }
 
@@ -461,21 +461,21 @@ native_fix_plan: fn(image: NativeImage, edit: NativeFixEdit, symbols: NativeFixS
         return Err(NativeDebugError{detail: "the edit was compiled at O{edit.object.debug.level}, and the program runs O{image.level} code"})
     }
     diff: native_fix_diff(image, edit, symbols, text, text_address, fixed) !! return Err(err)
-    if diff.changed.len() == 0 -> return Ok(diff)
+    if diff.changed.len() == 0 { return Ok(diff) }
     ^row_of: [Int:Int]{}
-    loop (row, function) in edit.functions -> row_of[function.id.value] = row
+    loop (row, function) in edit.functions { row_of[function.id.value] = row }
     // `main` (row 0) runs the entry once; an edit of either can't take
     // effect in a program already past them.
     ^entry: -1
     loop reloc in edit.functions[0].relocs {
-        if reloc.kind == X64_RELOC_FUNCTION -> entry = row_of.get(reloc.target) ?? -1
+        if reloc.kind == X64_RELOC_FUNCTION { entry = row_of.get(reloc.target) ?? -1 }
     }
     loop row in diff.changed {
         if row == 0 || row == entry {
             return Err(NativeDebugError{detail: "the edit changes `{native_fix_shown(edit, row)}`, the program's start, which has already run"})
         }
     }
-    ^laid: native_fix_lay_out(edit, symbols, diff.targets, diff.changed, row_of, loop at in diff.running -> at >= 0) !! return Err(err)
+    ^laid: native_fix_lay_out(edit, symbols, diff.targets, diff.changed, row_of, [loop at in diff.running { at >= 0 }]) !! return Err(err)
     laid.running = diff.running.move()
     laid.lengths = diff.lengths.move()
     Ok(laid)
@@ -485,7 +485,7 @@ native_fix_plan: fn(image: NativeImage, edit: NativeFixEdit, symbols: NativeFixS
 // a function inlined into it, each `name: Type`, joined by ", ".
 native_fix_parameters: fn(edit: NativeFixEdit, row: Int) -> String Never! {
     id: edit.functions[row].id.value
-    if id < 0 || id >= edit.object.functions.len() -> return ""
+    if id < 0 || id >= edit.object.functions.len() { return "" }
     ^shown: [String]{}
     loop variable in edit.object.functions[id].variables {
         if variable.parameter && variable.site == 0 {
@@ -498,10 +498,10 @@ native_fix_parameters: fn(edit: NativeFixEdit, row: Int) -> String Never! {
 // The Jet spelling of the edit's debug type `ty`: an unnamed pointer or
 // typedef is spelled by the type it reaches.
 native_fix_type_shown: fn(debug_value: X64ModuleDebug, ty: Int, depth: Int) -> String Never! {
-    if ty < 0 || ty >= debug_value.types.len() -> return "?"
+    if ty < 0 || ty >= debug_value.types.len() { return "?" }
     found: debug_value.types[ty]
-    if found.name != "" -> return native_jet_spelling(found.name)
-    if depth >= NATIVE_FIX_TYPE_DEPTH -> return "?"
+    if found.name != "" { return native_jet_spelling(found.name) }
+    if depth >= NATIVE_FIX_TYPE_DEPTH { return "?" }
     if found.kind == {
         .Pointer(target) -> native_fix_type_shown(debug_value, target, depth + 1)
         .Typedef(target) -> native_fix_type_shown(debug_value, target, depth + 1)
@@ -513,7 +513,7 @@ native_fix_type_shown: fn(debug_value: X64ModuleDebug, ty: Int, depth: Int) -> S
 // edit's.
 native_fix_image_type: fn(image: NativeImage, ty: Int, depth: Int) -> String Never! {
     found: image.types.get(ty) ?? return "?"
-    if found.name != "" -> return native_jet_spelling(found.name)
+    if found.name != "" { return native_jet_spelling(found.name) }
     if depth < NATIVE_FIX_TYPE_DEPTH && (found.tag == NATIVE_TAG_POINTER || found.tag == NATIVE_TAG_TYPEDEF) {
         return native_fix_image_type(image, found.target, depth + 1)
     }
@@ -526,10 +526,10 @@ native_fix_image_type: fn(image: NativeImage, ty: Int, depth: Int) -> String Nev
 // function there.
 native_fix_running_parameters: fn(image: NativeImage, fixed: [NativeFixed], address: Int) -> String? Never! {
     loop placed in fixed {
-        if placed.address == address -> return Val(placed.parameters)
+        if placed.address == address { return Val(placed.parameters) }
     }
     loop function in image.functions {
-        if function.low != address -> skip
+        if function.low != address { skip }
         ^shown: [String]{}
         loop variable in function.variables {
             if variable.role == .Parameter && variable.site < 0 {
@@ -550,14 +550,14 @@ native_fix_running_parameters: fn(image: NativeImage, fixed: [NativeFixed], addr
 native_fix_types: fn(image: NativeImage, edit: NativeFixEdit, plan: NativeFixPlan, fixed: [NativeFixed], live: [Int]) -> String? Never! {
     loop row in plan.changed {
         at: plan.running[row]
-        if at < 0 -> skip
+        if at < 0 { skip }
         before: native_fix_running_parameters(image, fixed, at) ?? skip
         after: native_fix_parameters(edit, row)
-        if before == after -> skip
+        if before == after { skip }
         id: edit.functions[row].id.value
         loop (caller, function) in edit.functions {
             low: plan.running[caller]
-            if low < 0 || !native_fix_calls(function, id) -> skip
+            if low < 0 || !native_fix_calls(function, id) { skip }
             if native_fix_on_stack(image, low, low + plan.lengths[caller], live) {
                 return Val("`{native_fix_shown(edit, row)}` changed its parameters from ({before}) to ({after}), and `{native_fix_shown(edit, caller)}`, on the stack, still passes the old ones")
             }
@@ -569,7 +569,7 @@ native_fix_types: fn(image: NativeImage, edit: NativeFixEdit, plan: NativeFixPla
 // // Whether `function` calls the edit's function `id`.
 native_fix_calls: fn(function: X64CompiledFunction, id: Int) -> Bool Never! {
     loop reloc in function.relocs {
-        if reloc.kind == X64_RELOC_FUNCTION && reloc.target == id -> return true
+        if reloc.kind == X64_RELOC_FUNCTION && reloc.target == id { return true }
     }
     false
 }
@@ -579,11 +579,11 @@ native_fix_calls: fn(function: X64CompiledFunction, id: Int) -> Bool Never! {
 // (an earlier fix's, or the image's own before a fix).
 native_fix_on_stack: fn(image: NativeImage, low: Int, high: Int, live: [Int]) -> Bool Never! {
     found: x64_jetline_find(image.lines, low)
-    name: if found >= 0 -> image.lines.functions[found].name else -> ""
+    name: if found >= 0 { image.lines.functions[found].name } else { "" }
     loop pc in live {
-        if pc >= low && pc < high -> return true
+        if pc >= low && pc < high { return true }
         at: x64_jetline_find(image.lines, pc)
-        if name != "" && at >= 0 && image.lines.functions[at].name == name -> return true
+        if name != "" && at >= 0 && image.lines.functions[at].name == name { return true }
     }
     false
 }
@@ -612,23 +612,23 @@ native_fix_place_all: fn(edit: NativeFixEdit, symbols: NativeFixSymbols, plan: N
     ^pending: [Int]{}
     loop (row, function) in edit.functions {
         row_of[function.id.value] = row
-        if function.name == entry -> start = row
-        if also != "" && function.name == also -> pending.push(row)
+        if function.name == entry { start = row }
+        if also != "" && function.name == also { pending.push(row) }
     }
-    if start < 0 -> return Err(NativeDebugError{detail: "the compiled condition has no `{entry}`"})
+    if start < 0 { return Err(NativeDebugError{detail: "the compiled condition has no `{entry}`"}) }
     pending.push(start)
     ^rows: [Int]{}
     ^reached: [Int:Bool]{}
     loop pending.len() > 0 {
         row: pending.pop() ?? -1
-        if row < 0 || reached.has_key(row) -> skip
+        if row < 0 || reached.has_key(row) { skip }
         reached[row] = true
         rows.push(row)
         loop reloc in edit.functions[row].relocs {
-            if reloc.kind == X64_RELOC_FUNCTION -> pending.push(row_of.get(reloc.target) ?? -1)
+            if reloc.kind == X64_RELOC_FUNCTION { pending.push(row_of.get(reloc.target) ?? -1) }
         }
     }
-    native_fix_lay_out(edit, symbols, plan.targets, rows, row_of, loop _ in edit.functions -> false, trapped: true)!
+    native_fix_lay_out(edit, symbols, plan.targets, rows, row_of, [loop _ in edit.functions { false }], trapped: true)!
 }
 
 // The region that places the functions of `rows`, then each data object
@@ -664,7 +664,7 @@ native_fix_lay_out: fn(edit: NativeFixEdit, symbols: NativeFixSymbols, targets: 
                     if !trapped {
                         return Err(NativeDebugError{detail: "`{native_fix_shown(edit, row)}` now calls the runtime's `{symbol}`, which the running image does not hold"})
                     }
-                    if !absent.has_key(symbol) -> absent[symbol] = absent.len()
+                    if !absent.has_key(symbol) { absent[symbol] = absent.len() }
                 }
             } else if reloc.kind == X64_RELOC_RUNTIME_DATA {
                 symbol: x64_reloc_symbol(reloc, edit.object.runtime_symbols)
@@ -681,9 +681,9 @@ native_fix_lay_out: fn(edit: NativeFixEdit, symbols: NativeFixSymbols, targets: 
     }
     loop wanted.len() > 0 {
         id: wanted.pop() ?? -1
-        if id < 0 || id >= edit.object.data.len() || copied.get(id) != None -> skip
+        if id < 0 || id >= edit.object.data.len() || copied.get(id) != None { skip }
         object: edit.object.data[id]
-        align: if object.align > 0 -> object.align else -> 1
+        align: if object.align > 0 { object.align } else { 1 }
         offset = (offset + align - 1).div_euclid(align) * align
         copied[id] = pieces.len()
         pieces.push(NativeFixPiece{function: -1, data: id, offset: offset})
@@ -720,19 +720,19 @@ native_fix_address: fn(plan: NativeFixPlan, symbols: NativeFixSymbols, runtime_s
     if reloc.kind == X64_RELOC_FUNCTION {
         if plan.placed.get(reloc.target) == .Val(row) {
             loop piece in plan.pieces {
-                if piece.function == row -> return base + piece.offset
+                if piece.function == row { return base + piece.offset }
             }
         }
     } else if reloc.kind == X64_RELOC_DATA {
-        if plan.copied.get(reloc.target) == .Val(piece) -> return base + plan.pieces[piece].offset
+        if plan.copied.get(reloc.target) == .Val(piece) { return base + plan.pieces[piece].offset }
     } else if reloc.kind == X64_RELOC_RUNTIME {
         symbol: x64_reloc_symbol(reloc, runtime_symbols)
-        if plan.entries.get(symbol) == .Val(entry) -> return base + entry
+        if plan.entries.get(symbol) == .Val(entry) { return base + entry }
         if plan.absent.get(symbol) == .Val(place) {
             return base + plan.traps + NATIVE_FIX_TRAP * place
         }
     }
-    if native_fix_known(plan.targets, reloc, runtime_symbols) == .Val(found) -> return found
+    if native_fix_known(plan.targets, reloc, runtime_symbols) == .Val(found) { return found }
     if reloc.kind == X64_RELOC_RUNTIME || reloc.kind == X64_RELOC_RUNTIME_DATA {
         return native_fix_runtime_address(symbols, x64_reloc_symbol(reloc, runtime_symbols))
     }
@@ -741,14 +741,14 @@ native_fix_address: fn(plan: NativeFixPlan, symbols: NativeFixSymbols, runtime_s
 
 // Write the little-endian `value` over `size` bytes of `bytes` at `at`.
 native_fix_put: fn(bytes: ^[U8], at: Int, value: Int, size: Int) Never! {
-    loop k in 0..<size -> bytes[at + k] = U8{(value >> (8 * k)) & 255}
+    loop k in 0..<size { bytes[at + k] = U8{(value >> (8 * k)) & 255} }
 }
 
 // The bytes of the plan's region mapped at `base`, every relocation
 // resolved, with the runtime pack's sections it loaded
 // (NativeFixPack.jet native_fix_pack_write).
 native_fix_region: fn(plan: NativeFixPlan, edit: NativeFixEdit, symbols: NativeFixSymbols, base: Int) -> [U8] Never! {
-    ^region: loop _ in 0..<plan.size -> U8{0}
+    ^region: [loop _ in 0..<plan.size { U8{0} }]
     loop (_, place) in plan.absent {
         at: plan.traps + NATIVE_FIX_TRAP * place
         region[at] = U8{0x0f}
@@ -757,7 +757,7 @@ native_fix_region: fn(plan: NativeFixPlan, edit: NativeFixEdit, symbols: NativeF
     loop piece in plan.pieces {
         if piece.function >= 0 {
             function: edit.functions[piece.function]
-            loop (k, byte) in function.code -> region[piece.offset + k] = byte
+            loop (k, byte) in function.code { region[piece.offset + k] = byte }
             loop reloc in function.relocs {
                 at: piece.offset + reloc.at
                 reached: native_fix_address(plan, symbols, edit.object.runtime_symbols, base, reloc)
@@ -766,7 +766,7 @@ native_fix_region: fn(plan: NativeFixPlan, edit: NativeFixEdit, symbols: NativeF
             skip
         }
         object: edit.object.data[piece.data]
-        loop (k, byte) in object.bytes -> region[piece.offset + k] = byte
+        loop (k, byte) in object.bytes { region[piece.offset + k] = byte }
         loop reloc in object.relocs {
             reached: native_fix_address(plan, symbols, edit.object.runtime_symbols, base, x64_reloc_data(0, reloc.target.value))
             native_fix_put(^region, piece.offset + reloc.offset, reached + reloc.addend, 8)
@@ -798,7 +798,7 @@ native_fix_lines: fn(lines: ^X64Jetline, low: Int, size: Int, debug_value: X64Fu
     // A function placed below the table's last one leaves the table out of
     // order, searched function by function (X64Jetline.ascending).
     count: lines.functions.len()
-    if count > 0 && low < lines.functions[count - 1].high -> lines.ascending = false
+    if count > 0 && low < lines.functions[count - 1].high { lines.ascending = false }
     lines.functions.push(X64JetlineFunction{low: low, high: low + size, name: name, file: file, dir: dir, decl: decl, rows: rows, rows_end: lines.table.len()})
 }
 
@@ -806,7 +806,7 @@ native_fix_lines: fn(lines: ^X64Jetline, low: Int, size: Int, debug_value: X64Fu
 // `low`; None when no code is on it.
 native_fix_line_address: fn(debug_value: X64FunctionDebug, low: Int, line: Int) -> Int? Never! {
     loop row in debug_value.lines {
-        if !row.call && row.line == line -> return Val(low + row.at)
+        if !row.call && row.line == line { return Val(low + row.at) }
     }
     None
 }
@@ -815,9 +815,9 @@ native_fix_line_address: fn(debug_value: X64FunctionDebug, low: Int, line: Int) 
     // main at 0x1000 calls p.run at 0x1020, which calls p.g at 0x1010:
     // `mov eax, 1`, `ret`.
     ^text: [U8]{0xe8, 0x1b, 0, 0, 0, 0xc3}
-    loop text.len() < 16 -> text.push(U8{0x90})
+    loop text.len() < 16 { text.push(U8{0x90}) }
     text.extend([U8]{0xb8, 1, 0, 0, 0, 0xc3})
-    loop text.len() < 32 -> text.push(U8{0x90})
+    loop text.len() < 32 { text.push(U8{0x90}) }
     text.extend([U8]{0xe8, 0xeb, 0xff, 0xff, 0xff, 0xc3})
     ^symbols: NativeFixSymbols{slots: [String:Int]{}, named: [[NativeFixSymbol]]{}}
     native_fix_symbol_add(^symbols, "main", NativeFixSymbol{address: 0x1000, size: 6})
@@ -845,9 +845,9 @@ native_fix_line_address: fn(debug_value: X64FunctionDebug, low: Int, line: Int) 
     // main at 0x1020 (`ret`) and two functions named p.eq: `mov eax, 1`,
     // `ret` at 0x1000 and `mov eax, 2`, `ret` at 0x1010.
     ^text: [U8]{0xb8, 1, 0, 0, 0, 0xc3}
-    loop text.len() < 16 -> text.push(U8{0x90})
+    loop text.len() < 16 { text.push(U8{0x90}) }
     text.extend([U8]{0xb8, 2, 0, 0, 0, 0xc3})
-    loop text.len() < 32 -> text.push(U8{0x90})
+    loop text.len() < 32 { text.push(U8{0x90}) }
     text.push(U8{0xc3})
     ^symbols: NativeFixSymbols{slots: [String:Int]{}, named: [[NativeFixSymbol]]{}}
     native_fix_symbol_add(^symbols, "p.eq", NativeFixSymbol{address: 0x1000, size: 6})

@@ -8,11 +8,11 @@ use {
 // The Docs scans index one byte array per text: slicing the remaining text at
 // every match made them quadratic and drove the guards harness past 12 GB.
 s3_truth_find_bytes: fn(raw: [U8], needle: [U8], from: Int) -> Int {
-    if needle.len() == 0 -> return from
-    if from > raw.len() - needle.len() -> return -1
+    if needle.len() == 0 { return from }
+    if from > raw.len() - needle.len() { return -1 }
     first: needle[0]
     loop at in from..<(raw.len() - needle.len() + 1) {
-        if raw[at] != first -> skip
+        if raw[at] != first { skip }
         ^matched: true
         loop j in 1..<needle.len() {
             if raw[at + j] != needle[j] {
@@ -20,29 +20,29 @@ s3_truth_find_bytes: fn(raw: [U8], needle: [U8], from: Int) -> Int {
                 break
             }
         }
-        if matched -> return at
+        if matched { return at }
     }
     -1
 }
 
 // The UTF-8 sequence length a lead byte starts.
 s3_truth_utf8_width: fn(b: U8) -> Int Never! {
-    if b < (U8{192}) -> return 1
-    if b < (U8{224}) -> return 2
-    if b < (U8{240}) -> return 3
+    if b < (U8{192}) { return 1 }
+    if b < (U8{224}) { return 2 }
+    if b < (U8{240}) { return 3 }
     4
 }
 
 s3_truth_md_paths: fn(directory: String) -> [String] {
     entries: s3_truth_files.list_dir(directory) !! return [String]{}
     ^paths: [String]{}
-    loop entry in entries -> paths.push(entry.path.copy())
+    loop entry in entries { paths.push(entry.path.copy()) }
     paths.sort()
     ^result: [String]{}
     loop path in paths {
         if s3_truth_files.is_dir(path) {
             nested: s3_truth_md_paths(path)
-            loop item in nested -> result.push(item)
+            loop item in nested { result.push(item) }
         } else if path.ends_with(".md") && !path.ends_with("/.md") && path != ".md" {
             result.push(path)
         }
@@ -58,13 +58,13 @@ s3_truth_example_paths: fn(text: String) -> [String] {
     ^at: 0
     loop {
         pos: s3_truth_find_bytes(raw, wanted, at)
-        if pos < 0 -> break
+        if pos < 0 { break }
         start: pos + wanted.len()
         ^end: start
         // Rust char::is_alphanumeric: Unicode alphabetic OR Unicode numeric.
         loop end < raw.len() {
             width: s3_truth_utf8_width(raw[end])
-            if end + width > raw.len() -> break
+            if end + width > raw.len() { break }
             if width == 1 {
                 b: raw[end]
                 if !s3_truth_ascii_word_byte(b) && b != (U8{46}) && b != (U8{45}) && b != (U8{47}) {
@@ -72,12 +72,12 @@ s3_truth_example_paths: fn(text: String) -> [String] {
                 }
             } else {
                 ch: policy_slice_raw(raw, end, end + width)
-                if !s3_truth_text.is_alphabetic(ch) && !s3_truth_text.is_numeric(ch) -> break
+                if !s3_truth_text.is_alphabetic(ch) && !s3_truth_text.is_numeric(ch) { break }
             }
             end += width
         }
         tail: policy_slice_raw(raw, start, end)
-        if tail.ends_with(".jet") -> result.push("{prefix}{tail}")
+        if tail.ends_with(".jet") { result.push("{prefix}{tail}") }
         at = start
     }
     result
@@ -88,13 +88,13 @@ s3_guard_docs_examples: fn() {
     ^parts: [String]{s3_truth_files.read("README.md") !! ""}
     entries: s3_truth_files.list_dir("Docs") !! panic("Docs/ missing")
     ^paths: [String]{}
-    loop entry in entries -> paths.push(entry.path.copy())
+    loop entry in entries { paths.push(entry.path.copy()) }
     paths.sort()
     loop path in paths {
         if s3_truth_files.is_dir(path) {
             // Rust excluded the top-level historical directories; dated
             // evidence is the shared definition in retirement_ratchet.jet.
-            if guards_dated_evidence("{path}/") -> skip
+            if guards_dated_evidence("{path}/") { skip }
             nested: s3_truth_md_paths(path)
             loop item in nested {
                 body: s3_truth_files.read(item) !! skip
@@ -108,7 +108,7 @@ s3_guard_docs_examples: fn() {
     content: parts.join("")
     ^missing: [String]{}
     loop path in s3_truth_example_paths(content) {
-        if !s3_truth_files.exists(path) -> missing.push(path)
+        if !s3_truth_files.exists(path) { missing.push(path) }
     }
     assert(missing.len() == 0, "docs reference example files that do not exist: {missing}")
 }
@@ -129,13 +129,13 @@ s3_truth_contains_word: fn(text: String, needle: String) -> Bool {
     ^offset: 0
     loop {
         start: s3_truth_find_bytes(raw, wanted, offset)
-        if start < 0 -> return false
+        if start < 0 { return false }
         end: start + wanted.len()
         ^before: false
         ^after: false
-        if start > 0 -> before = s3_truth_ascii_word_byte(raw[start - 1])
-        if end < raw.len() -> after = s3_truth_ascii_word_byte(raw[end])
-        if !before && !after -> return true
+        if start > 0 { before = s3_truth_ascii_word_byte(raw[start - 1]) }
+        if end < raw.len() { after = s3_truth_ascii_word_byte(raw[end]) }
+        if !before && !after { return true }
         offset = end
     }
 }
@@ -159,9 +159,9 @@ s3_truth_retired_senses: fn(text: String) -> [String] {
     }
     // Original sort_unstable + dedup order and unique labels.
     ^result: [String]{}
-    if codec -> result.push("codec mode called a stream")
-    if collecting -> result.push("collecting loop called yielding")
-    if event -> result.push("event called a stream")
+    if codec { result.push("codec mode called a stream") }
+    if collecting { result.push("collecting loop called yielding") }
+    if event { result.push("event called a stream") }
     result
 }
 
@@ -173,9 +173,9 @@ s3_truth_link_targets: fn(text: String) -> [String] {
     ^at: 0
     loop {
         start: s3_truth_find_bytes(raw, open, at)
-        if start < 0 -> break
+        if start < 0 { break }
         end: s3_truth_find_bytes(raw, close, start + 2)
-        if end < 0 -> break
+        if end < 0 { break }
         body: policy_slice_raw(raw, start + 2, end)
         ^first: ""
         loop word in policy_split_whitespace(body) {
@@ -193,15 +193,15 @@ s3_truth_link_path: fn(raw: String) -> String {
     ^start: 0
     ^end: bytes.len()
     // Rust trim_matches('<').trim_matches('>') in that exact order.
-    loop start < end && bytes[start] == (U8{60}) -> start += 1
-    loop end > start && bytes[end - 1] == (U8{60}) -> end -= 1
-    loop start < end && bytes[start] == (U8{62}) -> start += 1
-    loop end > start && bytes[end - 1] == (U8{62}) -> end -= 1
+    loop start < end && bytes[start] == (U8{60}) { start += 1 }
+    loop end > start && bytes[end - 1] == (U8{60}) { end -= 1 }
+    loop start < end && bytes[start] == (U8{62}) { start += 1 }
+    loop end > start && bytes[end - 1] == (U8{62}) { end -= 1 }
     trimmed: policy_slice_bytes(raw, start, end)
     ^bound: trimmed.bytes().len()
-    if s3_truth_parse.find(trimmed, "#") == .Val(hash) -> bound = hash
+    if s3_truth_parse.find(trimmed, "#") == .Val(hash) { bound = hash }
     if s3_truth_parse.find(trimmed, "?") == .Val(question) {
-        if question < bound -> bound = question
+        if question < bound { bound = question }
     }
     policy_slice_bytes(trimmed, 0, bound)
 }
@@ -214,7 +214,7 @@ s3_guard_vocabulary_senses: fn() {
         found: s3_truth_retired_senses(hostile[i])
         ^matched: false
         loop label in found {
-            if label == labels[i] -> matched = true
+            if label == labels[i] { matched = true }
         }
         assert(matched, "hostile fixture must be rejected: {labels[i]}")
     }
@@ -227,15 +227,15 @@ s3_guard_vocabulary_senses: fn() {
         text: s3_truth_files.read(source) !! skip
         loop raw in s3_truth_link_targets(text) {
             target: s3_truth_link_path(raw)
-            if target == "" || target.starts_with("/") || target.contains("://") -> skip
+            if target == "" || target.starts_with("/") || target.contains("://") { skip }
             candidate: s3_truth_files.canonicalize(s3_truth_files.join(s3_truth_files.dirname(source), target)) !! skip
-            if candidate != docs_root && !candidate.starts_with("{docs_root}/") -> skip
-            if !candidate.ends_with(".md") || candidate.ends_with("/.md") -> skip
+            if candidate != docs_root && !candidate.starts_with("{docs_root}/") { skip }
+            if !candidate.ends_with(".md") || candidate.ends_with("/.md") { skip }
             // Dated evidence keeps its words as recorded (retirement_ratchet.jet).
             if guards_dated_evidence("Docs{policy_slice_bytes(candidate, docs_root.count_bytes(), candidate.count_bytes())}") {
                 skip
             }
-            if seen.get(candidate) ?? false -> skip
+            if seen.get(candidate) ?? false { skip }
             _: seen.add(candidate.copy(), true)
             targets.push(candidate)
         }
@@ -245,11 +245,11 @@ s3_guard_vocabulary_senses: fn() {
         text: s3_truth_files.read(target) !! skip
         if target != vocabulary_path {
             retired: s3_truth_retired_senses(text)
-            if retired.len() > 0 -> violations.push("{target}: retired senses: {retired}")
+            if retired.len() > 0 { violations.push("{target}: retired senses: {retired}") }
             ^has_word: false
             words: [String]{"stream", "reader", "event", "collecting loop"}
             loop word in words {
-                if s3_truth_contains_word(text, word) -> has_word = true
+                if s3_truth_contains_word(text, word) { has_word = true }
             }
             if has_word && !text.contains("vocabulary.md") {
                 violations.push("{target}: uses Jet vocabulary without linking Docs/Spec/vocabulary.md")
@@ -276,11 +276,11 @@ s3_truth_exact_decision_token: fn(text: String, authority: String) -> Bool {
         end: found + length
         ^before: false
         ^after: false
-        if found > 0 -> before = s3_truth_decision_id_byte(raw[found - 1])
-        if end < raw.len() -> after = s3_truth_decision_id_byte(raw[end])
-        if !before && !after -> return true
+        if found > 0 { before = s3_truth_decision_id_byte(raw[found - 1]) }
+        if end < raw.len() { after = s3_truth_decision_id_byte(raw[end]) }
+        if !before && !after { return true }
         // The original match_indices is non-overlapping.
-        if length > 0 -> offset = end else {
+        if length > 0 { offset = end } else {
             offset = found + 1
             loop offset < raw.len() && raw[offset] >= (U8{128}) && raw[offset] < (U8{192}) {
                 offset += 1
@@ -301,20 +301,20 @@ s3_truth_ratified_section: fn(docs: String) -> String {
 s3_truth_ratified_decision_exists: fn(docs: String, tower: String, authority: String) -> Bool {
     loop raw in s3_truth_ratified_section(docs).lines() {
         ^line: raw.trim_start()
-        if line.starts_with("- ") -> line = policy_slice_bytes(line, 2, line.bytes().len())
-        if !line.starts_with("**") -> skip
+        if line.starts_with("- ") { line = policy_slice_bytes(line, 2, line.bytes().len()) }
+        if !line.starts_with("**") { skip }
         rest: policy_slice_bytes(line, 2, line.bytes().len())
         end: s3_truth_parse.find(rest, "**") ?? skip
         heading: policy_slice_bytes(rest, 0, end)
-        if s3_truth_exact_decision_token(heading, authority) -> return true
+        if s3_truth_exact_decision_token(heading, authority) { return true }
     }
     split: s3_truth_parse.rfind(authority, "=")
-    id: if split == .Val(cut) -> policy_slice_bytes(authority, 0, cut) else -> authority
+    id: if split == .Val(cut) { policy_slice_bytes(authority, 0, cut) } else { authority }
     marker: "\"id\": \"{id}\""
     found: s3_truth_parse.find(tower, marker) ?? return false
     tail: policy_slice_bytes(tower, found + marker.bytes().len(), tower.bytes().len())
-    record: if s3_truth_parse.find(tail, "\n      \"id\": \"") == .Val(record_end) -> policy_slice_bytes(tail, 0, record_end) else -> tail
-    if !record.contains("\"status\": \"ratified\"") -> return false
+    record: if s3_truth_parse.find(tail, "\n      \"id\": \"") == .Val(record_end) { policy_slice_bytes(tail, 0, record_end) } else { tail }
+    if !record.contains("\"status\": \"ratified\"") { return false }
     at: split ?? return true
     outcome: policy_slice_bytes(authority, at + 1, authority.bytes().len())
     record.contains("\"outcome\": \"{outcome}\"")

@@ -71,7 +71,7 @@ channel_new: fn(bound: I64, kind: I64, delay_ms: I64) -> I64 {
     thread_zero(channel_value, CHANNEL_BYTES)
     ledger: jet_rt_alloc(I64{32}, I64{8})
     thread_zero(ledger, I64{32})
-    observe_id: jet_rt_observe_channel_new(if (bound >= I64{0}) -> I64{1} else -> I64{0}, bound)
+    observe_id: jet_rt_observe_channel_new(if (bound >= I64{0}) { I64{1} } else { I64{0} }, bound)
     replay_id: replay_object_new()
     #Unsafe("channel_value is freshly allocated and unpublished") {
         ch: rt_ptr<ChannelStateLayout>(channel_value)
@@ -99,7 +99,7 @@ channel_release: fn(channel_value: I64) {
         meta: ch.owned_meta
         capacity: ch.cap
         data_value: ch.data
-        stride: if (meta == I64{0}) -> I64{0} else -> coll_size(meta)
+        stride: if (meta == I64{0}) { I64{0} } else { coll_size(meta) }
         if (meta != I64{0}) {
             jet_rt_session_shield_enter()
             length: ch.len
@@ -184,7 +184,7 @@ channel_ledger_add: fn(channel_value: I64, control: I64, delta: I64) -> I64 {
         ledger: rt_ptr<ChannelStateLayout>(channel_value).ledger
         l: rt_ptr<ChannelLedgerLayout>(ledger)
         if (l.lost != I64{0}) { return I64{0} }
-        row_index: if (control == I64{0}) -> I64{-1} else -> channel_ledger_row_index(ledger, control)
+        row_index: if (control == I64{0}) { I64{-1} } else { channel_ledger_row_index(ledger, control) }
         count: l.count
         if (row_index < I64{0}) {
             if (control == I64{0} || delta < I64{0} || count >= CHANNEL_LEDGER_ROWS) {
@@ -193,7 +193,7 @@ channel_ledger_add: fn(channel_value: I64, control: I64, delta: I64) -> I64 {
             }
             capacity: l.capacity
             if (count == capacity) {
-                grown: if (capacity == I64{0}) -> I64{4} else -> capacity * I64{2}
+                grown: if (capacity == I64{0}) { I64{4} } else { capacity * I64{2} }
                 rows: jet_rt_alloc(grown * I64{16}, I64{8})
                 old: l.rows
                 if (count > I64{0}) {
@@ -316,7 +316,7 @@ channel_senders: fn(channel_value: I64, walk: I64, text: I64) -> I64 {
                 if (walk != I64{0} && !wait_cycle_walk_add(walk, control)) { known = false }
                 if (text != I64{0}) {
                     if (at > I64{0}) {
-                        wait_cycle_push(text, if (at == count - I64{1}) -> rt_static_text(" and ") else -> rt_static_text(", "))
+                        wait_cycle_push(text, if (at == count - I64{1}) { rt_static_text(" and ") } else { rt_static_text(", ") })
                     }
                     wait_cycle_name(text, control, false)
                 }
@@ -336,8 +336,8 @@ channel_grow: fn(channel_value: I64, needed: I64) {
     if (needed <= capacity) {
         return
     }
-    ^grown: if (capacity == I64{0}) -> I64{4} else -> capacity
-    loop grown < needed -> grown *= I64{2}
+    ^grown: if (capacity == I64{0}) { I64{4} } else { capacity }
+    loop grown < needed { grown *= I64{2} }
     bound: sync_load(wrapping(channel_value + I64{48}))
     if (bound > I64{0} && grown > bound) { grown = bound }
     meta: sync_load(wrapping(channel_value + I64{56}))
@@ -382,7 +382,7 @@ channel_wait_remove: fn(channel_value: I64, node: I64, sending: Bool) {
             return
         }
         ch: rt_ptr<ChannelStateLayout>(channel_value)
-        ^current: if sending -> ch.send_wait else -> ch.recv_wait
+        ^current: if sending { ch.send_wait } else { ch.recv_wait }
         ^prev: I64{0}
         loop current != (I64{0}) {
             if (current == node) {
@@ -404,7 +404,7 @@ channel_wait_remove: fn(channel_value: I64, node: I64, sending: Bool) {
 channel_wake_one: fn(channel_value: I64, sending: Bool) {
     #Unsafe("caller holds the channel mutex") {
         ch: rt_ptr<ChannelStateLayout>(channel_value)
-        node: if sending -> ch.send_wait else -> ch.recv_wait
+        node: if sending { ch.send_wait } else { ch.recv_wait }
         if (node == I64{0}) {
             return
         }
@@ -424,7 +424,7 @@ channel_wake_one: fn(channel_value: I64, sending: Bool) {
 channel_wake_all: fn(channel_value: I64, sending: Bool) {
     #Unsafe("caller holds the channel mutex") {
         ch: rt_ptr<ChannelStateLayout>(channel_value)
-        ^node: if sending -> ch.send_wait else -> ch.recv_wait
+        ^node: if sending { ch.send_wait } else { ch.recv_wait }
         if sending {
             ch.send_wait = I64{0}
             ch.send_wait_count = I64{0}
@@ -470,7 +470,7 @@ channel_close: fn(channel_value: I64, canceled: Bool) {
     ticket: replay_take(REPLAY_CLOSE, object)
     sync_mutex_lock(channel_value)
     sync_store(wrapping(channel_value + I64{88}), I64{1})
-    if canceled -> sync_store(wrapping(channel_value + I64{96}), I64{1})
+    if canceled { sync_store(wrapping(channel_value + I64{96}), I64{1}) }
     channel_wake_all(channel_value, false)
     channel_wake_all(channel_value, true)
     channel_update(channel_value)
@@ -749,7 +749,7 @@ channel_receive: fn(channel_value: I64, out: I64) -> Bool {
     sync_mutex_lock(channel_value)
     ready: sync_load(wrapping(channel_value + I64{16})) != I64{0} || sync_load(wrapping(channel_value + I64{88})) != I64{0}
     sync_mutex_unlock(channel_value)
-    if ready -> I64{1} else -> I64{0}
+    if ready { I64{1} } else { I64{0} }
 }
 
 // Receiver metadata: kind104 (1 timer, 2 interval), canceled96 and the
@@ -762,15 +762,15 @@ channel_word: fn(channel_value: I64, offset: I64) -> I64 {
 }
 
 #Export(c) jet_rt_native_receiver_is_timer: fn(channel_value: I64) -> I64 {
-    if (channel_word(channel_value, I64{104}) == I64{1}) -> I64{1} else -> I64{0}
+    if (channel_word(channel_value, I64{104}) == I64{1}) { I64{1} } else { I64{0} }
 }
 
 #Export(c) jet_rt_native_receiver_is_interval: fn(channel_value: I64) -> I64 {
-    if (channel_word(channel_value, I64{104}) == I64{2}) -> I64{1} else -> I64{0}
+    if (channel_word(channel_value, I64{104}) == I64{2}) { I64{1} } else { I64{0} }
 }
 
 #Export(c) jet_rt_native_receiver_is_canceled: fn(channel_value: I64) -> I64 {
-    if (channel_word(channel_value, I64{96}) != I64{0}) -> I64{1} else -> I64{0}
+    if (channel_word(channel_value, I64{96}) != I64{0}) { I64{1} } else { I64{0} }
 }
 
 #Export(c) jet_rt_native_receiver_delay_ms: fn(channel_value: I64) -> I64 {
@@ -789,14 +789,14 @@ channel_word: fn(channel_value: I64, offset: I64) -> I64 {
         ^_: channel_pop_locked(channel_value, result)
     }
     channel_update(channel_value)
-    replay_log(if (result == I64{0}) -> REPLAY_TRY_RECEIVE + REPLAY_FAILED else -> REPLAY_TRY_RECEIVE, object)
+    replay_log(if (result == I64{0}) { REPLAY_TRY_RECEIVE + REPLAY_FAILED } else { REPLAY_TRY_RECEIVE }, object)
     sync_mutex_unlock(channel_value)
     replay_give(ticket)
     result
 }
 
 #Export(c) jet_rt_native_receiver_receive: fn(channel_value: I64, out: I64) -> I64 {
-    if channel_receive(channel_value, out) -> return I64{1}
+    if channel_receive(channel_value, out) { return I64{1} }
     if (jet_rt_session_propagate() != I64{0}) { return I64{0} }
     // Closed is zero-sized: preserve Box<Closed>'s non-null dangling owner.
     sync_store(out, I64{1})
@@ -806,7 +806,7 @@ channel_word: fn(channel_value: I64, offset: I64) -> I64 {
 channel_iter_pull: fn(channel_value: I64, out: I64) -> Bool { channel_receive(channel_value, out) }
 
 #Export(c) jet_rt_native_receiver_iter: fn(channel_value: I64, by_value: I64, meta: I64) -> I64 {
-    receiver: if ((by_value & I64{255}) != I64{0}) -> channel_value else -> jet_rt_native_receiver_clone(channel_value)
+    receiver: if ((by_value & I64{255}) != I64{0}) { channel_value } else { jet_rt_native_receiver_clone(channel_value) }
     iter_channel_new(receiver, meta)
 }
 
@@ -906,7 +906,7 @@ channel_reservation_commit: fn(reservation: I64, slot: I64) -> Bool {
         else -> channel_wake_one(channel_value, true)
     }
     channel_update(channel_value)
-    replay_log(if accepted -> REPLAY_SEND else -> REPLAY_SEND + REPLAY_FAILED, object)
+    replay_log(if accepted { REPLAY_SEND } else { REPLAY_SEND + REPLAY_FAILED }, object)
     sync_mutex_unlock(channel_value)
     replay_give(ticket)
     jet_rt_free(reservation, I64{16}, I64{8})
@@ -1019,8 +1019,8 @@ channel_select_drop_inputs: fn(receivers: I64, count: I64, capacity: I64, conver
         }
         // duration.to_millis truncates towards zero; negative delays default0.
         millis: nanoseconds /% I64{1000000}
-        delay: if (millis < I64{0}) -> I64{0} else -> millis * I64{1000000}
-        deadline: if (delay > I64{9223372036854775807} - started) -> I64{9223372036854775807} else -> started + delay
+        delay: if (millis < I64{0}) { I64{0} } else { millis * I64{1000000} }
+        deadline: if (delay > I64{9223372036854775807} - started) { I64{9223372036854775807} } else { started + delay }
         sync_store(wrapping(converted + at * I64{16}), deadline)
         at += I64{1}
     }
@@ -1038,7 +1038,7 @@ channel_select_drop_inputs: fn(receivers: I64, count: I64, capacity: I64, conver
     ^registrations: I64{0}
     // Under `jet debug --replay` the select takes its recorded turn and arm.
     ticket: replay_take(REPLAY_SELECT, I64{0})
-    ^result: if (ticket >= I64{0}) -> channel_select_replayed(receivers, count, arm, value) else if (count == I64{0} && timer_count == I64{0}) -> I64{3} else -> channel_select_probe(receivers, count, converted, timer_count, started, arm, value)
+    ^result: if (ticket >= I64{0}) { channel_select_replayed(receivers, count, arm, value) } else if (count == I64{0} && timer_count == I64{0}) { I64{3} } else { channel_select_probe(receivers, count, converted, timer_count, started, arm, value) }
     if (result == I64{0} && (probing & I64{255}) == I64{0} && ticket < I64{0}) {
         park = sync_park_new()
         if (count != I64{0}) {
@@ -1125,7 +1125,7 @@ channel_select_drop_inputs: fn(receivers: I64, count: I64, capacity: I64, conver
 
 // The six exact E4 messages below are emitted without Core String values.
 channel_text: fn(kind: I64) -> I64 {
-    length: if (kind == I64{0}) -> I64{15} else if (kind == I64{1}) -> I64{12} else if (kind == I64{2}) -> I64{11} else if (kind == I64{3}) -> I64{36} else if (kind == I64{4}) -> I64{13} else -> I64{26}
+    length: if (kind == I64{0}) { I64{15} } else if (kind == I64{1}) { I64{12} } else if (kind == I64{2}) { I64{11} } else if (kind == I64{3}) { I64{36} } else if (kind == I64{4}) { I64{13} } else { I64{26} }
     text: scheduler_text_new(length)
     buffer: sync_load(text)
     if {

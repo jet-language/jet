@@ -70,8 +70,8 @@ CoreCallbackFindings: struct {
 
 // The callback `ty` is (`fn(..)`, or `fn(..)?`), else None.
 cc_callback: fn(ty: Type) -> Type? Never! {
-    if ty == .Option(inner) -> return cc_callback(inner)
-    if ty == .Fn(_, _, _, _, _, _) -> return Val(ty)
+    if ty == .Option(inner) { return cc_callback(inner) }
+    if ty == .Fn(_, _, _, _, _, _) { return Val(ty) }
     None
 }
 
@@ -79,17 +79,17 @@ cc_callback: fn(ty: Type) -> Type? Never! {
 // nothing it names.
 cc_failure: fn(ty: Type?) -> Type? Never! {
     result: ty ?? return None
-    if result == .Result(_, err) -> return Val(err)
+    if result == .Result(_, err) { return Val(err) }
     None
 }
 
 // Whether `failure` is the type parameter `name`, or a union holding it.
 cc_holds: fn(failure: Type?, name: String) -> Bool Never! {
     found: failure ?? return false
-    if found == .Named(member) -> return member == name
+    if found == .Named(member) { return member == name }
     if found == .Union(members) {
         loop member in members {
-            if member == .Named(written) && written == name -> return true
+            if member == .Named(written) && written == name { return true }
         }
     }
     false
@@ -101,13 +101,13 @@ cc_public: fn(name: String) -> Bool Never! { !name.starts_with("_") }
 // gains `name` when the function takes a callback.
 cc_problems: fn(name: String, function: Func, callers: ^[String]) -> [String] Never! {
     ^own: [String]{}
-    loop param in function.type_params -> own.push("{param.name}")
+    loop param in function.type_params { own.push("{param.name}") }
     ^problems: [String]{}
     ^bound: [String]{}
     loop param in function.params {
         callback: cc_callback(param.ty) ?? skip
-        if !callers.contains(name) -> callers.push("{name}")
-        ret: if callback == .Fn(_, written, _, _, _, _) -> written else -> None
+        if !callers.contains(name) { callers.push("{name}") }
+        ret: if callback == .Fn(_, written, _, _, _, _) { written } else { None }
         failure: cc_failure(ret)
         if failure == .Val(.Named(parameter)) && own.contains(parameter) {
             bound.push("{parameter}")
@@ -126,7 +126,7 @@ cc_problems: fn(name: String, function: Func, callers: ^[String]) -> [String] Ne
 // Whether `name` is a reviewed function.
 cc_reviewed: fn(name: String) -> Bool Never! {
     loop reviewed in CORE_CALLBACKS_REVIEWED {
-        if reviewed.name == name -> return true
+        if reviewed.name == name { return true }
     }
     false
 }
@@ -134,7 +134,7 @@ cc_reviewed: fn(name: String) -> Bool Never! {
 cc_check: fn(name: String, function: Func, out: ^CoreCallbackFindings) {
     found: cc_problems(name, function, out.callers)
     if !cc_reviewed(name) {
-        loop problem in found -> out.problems.push(problem)
+        loop problem in found { out.problems.push(problem) }
         return
     }
     if found.is_empty() {
@@ -160,8 +160,8 @@ cc_read: fn(row: CoreDeclarationSource, source: String, out: ^CoreCallbackFindin
         if item == .Func(function) && row.members.contains(function.name) && cc_public(function.name) {
             cc_check("{row.module_name}.{function.name}", function, out)
         }
-        if item == .Struct(value) -> cc_check_methods(row, value.name, value.methods, out)
-        if item == .Enum(value) -> cc_check_methods(row, value.name, value.methods, out)
+        if item == .Struct(value) { cc_check_methods(row, value.name, value.methods, out) }
+        if item == .Enum(value) { cc_check_methods(row, value.name, value.methods, out) }
         if item == .Impl(value) && value.trait_name == None {
             cc_check_methods(row, value.type_name, value.methods, out)
         }
@@ -172,13 +172,13 @@ cc_read: fn(row: CoreDeclarationSource, source: String, out: ^CoreCallbackFindin
     guards_enter_root()
     ^out: CoreCallbackFindings{problems: [String]{}, callers: [String]{}}
     loop row in CORE_DECLARATIONS.source_rows {
-        if row.runtime -> skip
+        if row.runtime { skip }
         cc_read(row, cc_files.read(row.path) !! panic("read {row.path}: {err}"), out)
     }
     assert(out.callers.len() > 20, "the guard must find Core's callbacks, found {out.callers.len()}")
     ^stale: [String]{}
     loop reviewed in CORE_CALLBACKS_REVIEWED {
-        if !out.callers.contains(reviewed.name) -> stale.push("{reviewed.name}")
+        if !out.callers.contains(reviewed.name) { stale.push("{reviewed.name}") }
     }
     assert(stale.is_empty(), "CORE_CALLBACKS_REVIEWED names functions that take no callback: {stale.join(", ")}")
     assert(out.problems.is_empty(), "{out.problems.len()} Core callback(s) lack their failure type parameter `E` (write `fn(T) -> U E!` and fail with `E`):\n{out.problems.join("\n")}")

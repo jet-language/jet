@@ -87,11 +87,11 @@ jet_config_plain_literal: fn(expr: Expr) -> CtValue? Never! {
     if expr == {
         .Paren(inner, _, _) -> jet_config_plain_literal(inner)
         .Bool(flag, _, _) -> Val(CtValue.Bool{value: flag})
-        .Int(number, _, width, _, _) -> if width == None -> Val(CtValue.Int{value: number}) else -> None
+        .Int(number, _, width, _, _) -> if width == None { Val(CtValue.Int{value: number}) } else { None }
         .Str(parts, _, _) -> {
             ^text: [String]{}
             loop part in parts {
-                if part == .Lit(piece) -> text.push(piece.copy()) else -> return None
+                if part == .Lit(piece) { text.push(piece.copy()) } else { return None }
             }
             Val(CtValue.Str{value: text.join("")})
         }
@@ -105,20 +105,20 @@ jet_config_literal: fn(value: CtValue) -> String? Never! {
     if value == {
         .Int(number) -> Val("{number}")
         .BigInt(decimal) -> Val(decimal)
-        .Bool(flag) -> Val(if flag -> "true" else -> "false")
+        .Bool(flag) -> Val(if flag { "true" } else { "false" })
         .Float(number) -> if number == {
             .F64(inner) -> {
                 shown: "{inner}"
-                if !shown.contains(".") && !shown.contains("e") -> return None
+                if !shown.contains(".") && !shown.contains("e") { return None }
                 Val(shown)
             }
             .F32(_) -> None
         }
         .Str(text) -> Val("\"{jet_config_string_escape(text)}\"")
         .List(values) -> {
-            element: if values.len() == 0 -> "Int" else -> type_name(ast_comptime_value_type(values[0]))
+            element: if values.len() == 0 { "Int" } else { type_name(ast_comptime_value_type(values[0])) }
             ^items: [String]{}
-            loop item in values -> items.push(jet_config_literal(item) ?? return None)
+            loop item in values { items.push(jet_config_literal(item) ?? return None) }
             Val(["[", element, "]{{", items.join(", "), "}}"].join(""))
         }
         .Map(entries) -> {
@@ -146,17 +146,17 @@ jet_config_data_value: fn(value: ^^CtValue) -> CtValue Never! {
     if value == {
         .List(values) -> {
             ^items: [CtValue]{}
-            loop item in values -> items.push(jet_config_data_value(item))
+            loop item in values { items.push(jet_config_data_value(item)) }
             CtValue.List{values: items}
         }
         .Map(entries) -> {
-            items: loop entry in entries -> CtMapEntry{key: entry.key, value: jet_config_data_value(entry.value)}
+            items: [loop entry in entries { CtMapEntry{key: entry.key, value: jet_config_data_value(entry.value)} }]
             CtValue.Map{entries: items}
         }
         .Struct(type_name, fields) -> {
             ^kept: [NamedCtValue]{}
             loop field in fields {
-                if jet_config_value_absent(field.value) -> skip
+                if jet_config_value_absent(field.value) { skip }
                 kept.push(NamedCtValue{name: field.name, value: jet_config_data_value(field.value)})
             }
             CtValue.Struct{type_name: type_name, fields: kept}
@@ -164,7 +164,7 @@ jet_config_data_value: fn(value: ^^CtValue) -> CtValue Never! {
         .Enum(type_name, variant, args) -> {
             ^kept: [CtEnumArg]{}
             loop argument in args {
-                if jet_config_value_absent(argument.value) -> skip
+                if jet_config_value_absent(argument.value) { skip }
                 kept.push(CtEnumArg{label: argument.label, value: jet_config_data_value(argument.value)})
             }
             CtValue.Enum{type_name: type_name, variant: variant, args: kept}
@@ -227,7 +227,7 @@ compiler_service_render: fn(value: Dyn) -> String Never! {
 compiler_service_get: fn(value: Dyn, name: String) -> Dyn? Never! {
     if value == .Object(fields) {
         loop entry in fields {
-            if entry.key == name -> return Val(entry.value)
+            if entry.key == name { return Val(entry.value) }
         }
     }
     None
@@ -235,7 +235,7 @@ compiler_service_get: fn(value: Dyn, name: String) -> Dyn? Never! {
 
 compiler_service_text: fn(value: Dyn, name: String) -> String? Never! {
     field: compiler_service_get(value, name) ?? return None
-    if field == .Text(text) -> return Val(text)
+    if field == .Text(text) { return Val(text) }
     None
 }
 
@@ -245,13 +245,13 @@ compiler_service_int: fn(value: Dyn, name: String) -> Int? Never! {
 
 compiler_service_array: fn(value: Dyn, name: String) -> [Dyn]? Never! {
     field: compiler_service_get(value, name) ?? return None
-    if field == .Array(items) -> return Val(items)
+    if field == .Array(items) { return Val(items) }
     None
 }
 
 // The rows of a JSON array, or None.
 compiler_service_rows: fn(value: Dyn) -> [Dyn]? Never! {
-    if value == .Array(rows) -> return Val(rows)
+    if value == .Array(rows) { return Val(rows) }
     None
 }
 
@@ -290,12 +290,12 @@ compiler_service_value_wire: fn(value: CtValue) -> Dyn? Never! {
         .Str(text) -> Val(compiler_service_tag("Str", Dyn.Text(text)))
         .BigInt(decimal) -> Val(compiler_service_tag("BigInt", Dyn.Text(decimal)))
         .Bytes(bytes) -> {
-            items: loop byte in bytes -> Dyn.Int(Int{byte})
+            items: [loop byte in bytes { Dyn.Int(Int{byte}) }]
             Val(compiler_service_tag("Bytes", Dyn.Array(items)))
         }
         .List(values) -> {
             ^items: [Dyn]{}
-            loop item in values -> items.push(compiler_service_value_wire(item) ?? return None)
+            loop item in values { items.push(compiler_service_value_wire(item) ?? return None) }
             Val(compiler_service_tag("List", Dyn.Array(items)))
         }
         .Map(entries) -> {
@@ -317,7 +317,7 @@ compiler_service_value_wire: fn(value: CtValue) -> Dyn? Never! {
         .Enum(type_name, variant, args) -> {
             ^items: [Dyn]{}
             loop argument in args {
-                label: if argument.label == .Val(text) -> Dyn.Text(text) else -> Dyn.Null
+                label: if argument.label == .Val(text) { Dyn.Text(text) } else { Dyn.Null }
                 items.push(Dyn.Object(["label": label, "value": compiler_service_value_wire(argument.value) ?? return None]))
             }
             Val(compiler_service_tag("Enum", Dyn.Object(["type": Dyn.Text(type_name), "variant": Dyn.Text(variant), "args": Dyn.Array(items)])))
@@ -330,13 +330,13 @@ compiler_service_value_wire: fn(value: CtValue) -> Dyn? Never! {
 
 compiler_service_char: fn(text: String) -> Char? Never! {
     chars: text.chars()
-    if chars.len() != 1 -> return None
+    if chars.len() != 1 { return None }
     Val(chars[0])
 }
 
 compiler_service_value_from_wire: fn(value: Dyn) -> CtValue? Never! {
     if value == .Text(word) {
-        if word == "Unit" -> return Val(CtValue.Unit)
+        if word == "Unit" { return Val(CtValue.Unit) }
         return None
     }
     tagged: compiler_service_tagged(value) ?? return None
@@ -346,7 +346,7 @@ compiler_service_value_from_wire: fn(value: Dyn) -> CtValue? Never! {
         "F32" -> Val(CtValue.Float{value: CtFloat.F32{value: service_math.from_bits(foundation_json_integer(payload) ?? return None)}})
         "F64" -> Val(CtValue.Float{value: CtFloat.F64{value: service_math.from_bits(foundation_json_integer(payload) ?? return None)}})
         "Bool" -> {
-            if payload == .Bool(flag) -> return Val(CtValue.Bool{value: flag})
+            if payload == .Bool(flag) { return Val(CtValue.Bool{value: flag}) }
             return None
         }
         "Char" -> {
@@ -356,11 +356,11 @@ compiler_service_value_from_wire: fn(value: Dyn) -> CtValue? Never! {
             return None
         }
         "Str" -> {
-            if payload == .Text(text) -> return Val(CtValue.Str{value: text})
+            if payload == .Text(text) { return Val(CtValue.Str{value: text}) }
             return None
         }
         "BigInt" -> {
-            if payload == .Text(text) -> return Val(CtValue.BigInt{value: text})
+            if payload == .Text(text) { return Val(CtValue.BigInt{value: text}) }
             return None
         }
         "Bytes" -> {
@@ -368,7 +368,7 @@ compiler_service_value_from_wire: fn(value: Dyn) -> CtValue? Never! {
             ^bytes: [U8]{}
             loop item in items {
                 number: foundation_json_integer(item) ?? return None
-                if number < 0 || number > 255 -> return None
+                if number < 0 || number > 255 { return None }
                 bytes.push(U8{number})
             }
             Val(CtValue.Bytes{value: bytes})
@@ -376,7 +376,7 @@ compiler_service_value_from_wire: fn(value: Dyn) -> CtValue? Never! {
         "List" -> {
             items: compiler_service_rows(payload) ?? return None
             ^values: [CtValue]{}
-            loop item in items -> values.push(compiler_service_value_from_wire(item) ?? return None)
+            loop item in items { values.push(compiler_service_value_from_wire(item) ?? return None) }
             Val(CtValue.List{values: values})
         }
         "Map" -> {
@@ -416,7 +416,7 @@ compiler_service_value_from_wire: fn(value: Dyn) -> CtValue? Never! {
 }
 
 compiler_service_named_keys_wire: fn(fields: [NamedCtKey]) -> Dyn Never! {
-    items: loop field in fields -> Dyn.Object(["name": Dyn.Text(field.name), "value": compiler_service_key_wire(field.value)])
+    items: [loop field in fields { Dyn.Object(["name": Dyn.Text(field.name), "value": compiler_service_key_wire(field.value)]) }]
     Dyn.Array(items)
 }
 
@@ -450,15 +450,15 @@ compiler_service_key_from_wire: fn(value: Dyn) -> CtKey? Never! {
     if tagged.label == {
         "Int" -> Val(CtKey.Int{value: foundation_json_integer(payload) ?? return None})
         "BigInt" -> {
-            if payload == .Text(text) -> return Val(CtKey.BigInt{decimal: text})
+            if payload == .Text(text) { return Val(CtKey.BigInt{decimal: text}) }
             return None
         }
         "Str" -> {
-            if payload == .Text(text) -> return Val(CtKey.Str{value: text})
+            if payload == .Text(text) { return Val(CtKey.Str{value: text}) }
             return None
         }
         "Bool" -> {
-            if payload == .Bool(flag) -> return Val(CtKey.Bool{value: flag})
+            if payload == .Bool(flag) { return Val(CtKey.Bool{value: flag}) }
             return None
         }
         "Char" -> {
@@ -484,7 +484,7 @@ compiler_service_key_from_wire: fn(value: Dyn) -> CtKey? Never! {
 // code, the span within the requester's own source, and the three sentences.
 // The diagnostic moves in; its texts move into the wire, uncopied.
 compiler_service_diagnostic_wire: fn(diagnostic: ^^Diagnostic) -> Dyn Never! {
-    span: if diagnostic.span == .Val(found) -> Dyn.Object(["start": Dyn.Int(found.start), "end": Dyn.Int(found.end)]) else -> Dyn.Null
+    span: if diagnostic.span == .Val(found) { Dyn.Object(["start": Dyn.Int(found.start), "end": Dyn.Int(found.end)]) } else { Dyn.Null }
     Dyn.Object(
         [
             "severity": Dyn.Int(diagnostic.severity),
@@ -561,7 +561,7 @@ compiler_service_module_values_response: fn(outcome: ^^JetModuleValuesOutcome) -
     }
     ^rows: [Dyn]{}
     ^names: [Dyn]{}
-    loop name in outcome.unreadable -> names.push(Dyn.Text(name))
+    loop name in outcome.unreadable { names.push(Dyn.Text(name)) }
     loop named in outcome.values {
         if {
             compiler_service_value_wire(named.value) == .Val(wire) -> {
@@ -586,7 +586,7 @@ compiler_service_module_values_outcome: fn(response: Dyn) -> JetModuleValuesOutc
     }
     ^unreadable: [String]{}
     loop row in compiler_service_array(response, "unreadable") ?? return None {
-        if row == .Text(name) -> unreadable.push(name) else -> return None
+        if row == .Text(name) { unreadable.push(name) } else { return None }
     }
     Val(JetModuleValuesOutcome{values: values, unreadable: unreadable, refused: None})
 }
@@ -603,7 +603,7 @@ compiler_service_check_request_from: fn(request: Dyn) -> {file: String, source: 
 }
 
 compiler_service_check_response: fn(diagnostics: ^^[Diagnostic]) -> String Never! {
-    rows: loop diagnostic in diagnostics.move() -> compiler_service_diagnostic_wire(diagnostic)
+    rows: [loop diagnostic in diagnostics.move() { compiler_service_diagnostic_wire(diagnostic) }]
     compiler_service_render(Dyn.Object(["diagnostics": Dyn.Array(rows)]))
 }
 

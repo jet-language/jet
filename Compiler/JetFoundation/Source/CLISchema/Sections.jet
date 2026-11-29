@@ -15,25 +15,25 @@ read_executable: fn(bytes: View<U8>, usize_max: U64) -> CLICommandSchema RecordD
             return Err(RecordDecodeError.UnknownFormat)
         }
     }
-    if sections.is_empty() -> return Err(RecordDecodeError.Missing)
-    if sections.len() != 1 -> return Err(RecordDecodeError.Duplicate)
+    if sections.is_empty() { return Err(RecordDecodeError.Missing) }
+    if sections.len() != 1 { return Err(RecordDecodeError.Duplicate) }
     decode_record(sections[0])!
 }
 
 cli_schema_size_add: fn(left: Int, right: Int, maximum: U64) -> Int? Never! {
     bound: Int{maximum}
-    if left < 0 || right < 0 || right > bound || left > bound - right -> None else -> Val(left + right)
+    if left < 0 || right < 0 || right > bound || left > bound - right { None } else { Val(left + right) }
 }
 
 cli_schema_size_mul: fn(left: Int, right: Int, maximum: U64) -> Int? Never! {
     bound: Int{maximum}
-    if left < 0 || right < 0 || left > bound || right > bound -> return None
-    if right != 0 && left > bound /% right -> None else -> Val(left * right)
+    if left < 0 || right < 0 || left > bound || right > bound { return None }
+    if right != 0 && left > bound /% right { None } else { Val(left * right) }
 }
 
 cli_schema_bounds: fn(bytes: View<U8>, at: Int, length: Int, maximum: U64) -> View<U8> RecordDecodeError! from bytes {
     end: cli_schema_size_add(at, length, maximum) ?? return Err(RecordDecodeError.Malformed{why: "section range overflow"})
-    if end > bytes.len() -> return Err(RecordDecodeError.Malformed{why: "section outside file"})
+    if end > bytes.len() { return Err(RecordDecodeError.Malformed{why: "section outside file"}) }
     Ok(bytes[at..<end])
 }
 
@@ -44,14 +44,14 @@ cli_schema_read_num: fn(bytes: View<U8>, at: Int, width: Int, little: Bool, maxi
     }
     ^number: U64{0}
     loop index in 0..<width {
-        shift: if little -> index * 8 else -> (width - index - 1) * 8
+        shift: if little { index * 8 } else { (width - index - 1) * 8 }
         number |= (U64{value[index]} << shift)
     }
     Ok(number)
 }
 
 cli_schema_usize_num: fn(value: U64, maximum: U64) -> Int RecordDecodeError! {
-    if value > maximum -> return Err(RecordDecodeError.Malformed{why: "file offset overflow"})
+    if value > maximum { return Err(RecordDecodeError.Malformed{why: "file offset overflow"}) }
     Ok(Int{value})
 }
 
@@ -100,9 +100,9 @@ cli_schema_c_name_is: fn(bytes: View<U8>, expected: String) -> Bool RecordDecode
 }
 
 cli_schema_elf_sections: fn(bytes: View<U8>, maximum: U64) -> [View<U8>] RecordDecodeError! from bytes {
-    if bytes.len() <= 4 -> return Err(RecordDecodeError.Malformed{why: "truncated ELF header"})
+    if bytes.len() <= 4 { return Err(RecordDecodeError.Malformed{why: "truncated ELF header"}) }
     class: bytes[4]
-    if bytes.len() <= 5 -> return Err(RecordDecodeError.Malformed{why: "invalid ELF byte order"})
+    if bytes.len() <= 5 { return Err(RecordDecodeError.Malformed{why: "invalid ELF byte order"}) }
     little: if bytes[5] == {
         CLI_SCHEMA_ELF_CLASS_1 -> true
         CLI_SCHEMA_ELF_CLASS_2 -> false
@@ -166,7 +166,7 @@ cli_schema_pe_sections: fn(bytes: View<U8>, maximum: U64) -> [View<U8>] RecordDe
     ^found: [View<U8>]{}
     loop index in 0..<count {
         base: table + index * 40
-        if !cli_schema_c_name_is(cli_schema_bounds(bytes, base, 8, maximum)!, PE_SECTION)! -> skip
+        if !cli_schema_c_name_is(cli_schema_bounds(bytes, base, 8, maximum)!, PE_SECTION)! { skip }
         size: cli_schema_usize_num(cli_schema_read_num(bytes, base + 16, 4, true, maximum)!, maximum)!
         offset: cli_schema_usize_num(cli_schema_read_num(bytes, base + 20, 4, true, maximum)!, maximum)!
         raw: cli_schema_bounds(bytes, offset, size, maximum)!
@@ -193,19 +193,19 @@ cli_schema_pe_sections: fn(bytes: View<U8>, maximum: U64) -> [View<U8>] RecordDe
 }
 
 cli_schema_is_mach: fn(bytes: View<U8>) -> Bool Never! {
-    if bytes.len() < 4 -> return false
+    if bytes.len() < 4 { return false }
     ((bytes[0] == U8{206} || bytes[0] == U8{207}) && bytes[1] == U8{250} && bytes[2] == U8{237} && bytes[3] == U8{254}) || cli_schema_is_fat_mach(bytes)
 }
 
 cli_schema_is_fat_mach: fn(bytes: View<U8>) -> Bool Never! {
-    if bytes.len() < 4 -> return false
+    if bytes.len() < 4 { return false }
     (bytes[0] == U8{202} && bytes[1] == U8{254} && bytes[2] == U8{186} && (bytes[3] == U8{190} || bytes[3] == U8{191})) || ((bytes[0] == U8{190} || bytes[0] == U8{191}) && bytes[1] == U8{186} && bytes[2] == U8{254} && bytes[3] == U8{202})
 }
 
 cli_schema_mach_sections: fn(bytes: View<U8>, maximum: U64) -> [View<U8>] RecordDecodeError! from bytes {
-    if cli_schema_is_fat_mach(bytes) -> return cli_schema_fat_mach_sections(bytes, maximum)!
+    if cli_schema_is_fat_mach(bytes) { return cli_schema_fat_mach_sections(bytes, maximum)! }
     is_64: cli_schema_bytes_start(bytes, [U8]{207, 250, 237, 254})
-    header: if is_64 -> 32 else -> 28
+    header: if is_64 { 32 } else { 28 }
     _: cli_schema_bounds(bytes, 0, header, maximum)!
     count: cli_schema_usize_num(cli_schema_read_num(bytes, 16, 4, true, maximum)!, maximum)!
     ^command: header
@@ -217,14 +217,14 @@ cli_schema_mach_sections: fn(bytes: View<U8>, maximum: U64) -> [View<U8>] Record
             return Err(RecordDecodeError.Malformed{why: "invalid Mach-O load command size"})
         }
         _: cli_schema_bounds(bytes, command, size, maximum)!
-        segment_kind: if is_64 -> U64{25} else -> U64{1}
+        segment_kind: if is_64 { U64{25} } else { U64{1} }
         if kind == segment_kind {
-            nsects_at: if is_64 -> 64 else -> 48
-            sections_at: if is_64 -> 72 else -> 56
-            section_size: if is_64 -> 80 else -> 68
-            file_offset_at: if is_64 -> 48 else -> 40
-            section_len_at: if is_64 -> 40 else -> 36
-            section_len_width: if is_64 -> 8 else -> 4
+            nsects_at: if is_64 { 64 } else { 48 }
+            sections_at: if is_64 { 72 } else { 56 }
+            section_size: if is_64 { 80 } else { 68 }
+            file_offset_at: if is_64 { 48 } else { 40 }
+            section_len_at: if is_64 { 40 } else { 36 }
+            section_len_width: if is_64 { 8 } else { 4 }
             nsects: cli_schema_usize_num(cli_schema_read_num(bytes, command + nsects_at, 4, true, maximum)!, maximum)!
             span: cli_schema_size_mul(nsects, section_size, maximum) ?? return Err(RecordDecodeError.Malformed{why: "Mach-O section count overflow"})
             needed: cli_schema_size_add(sections_at, span, maximum) ?? return Err(RecordDecodeError.Malformed{why: "Mach-O section count overflow"})
@@ -253,13 +253,13 @@ cli_schema_fat_mach_sections: fn(bytes: View<U8>, maximum: U64) -> [View<U8>] Re
     if count == 0 || count > 64 {
         return Err(RecordDecodeError.Malformed{why: "invalid universal Mach-O architecture count"})
     }
-    entry_size: if is_64 -> 32 else -> 20
+    entry_size: if is_64 { 32 } else { 20 }
     table_length: cli_schema_size_mul(count, entry_size, maximum) ?? return Err(RecordDecodeError.Malformed{why: "universal Mach-O table overflow"})
     _: cli_schema_bounds(bytes, 8, table_length, maximum)!
     ^canonical: View<U8>?{None}
     loop index in 0..<count {
         arch: 8 + index * entry_size
-        width: if is_64 -> 8 else -> 4
+        width: if is_64 { 8 } else { 4 }
         offset: cli_schema_usize_num(cli_schema_read_num(bytes, arch + 8, width, little, maximum)!, maximum)!
         size: cli_schema_usize_num(cli_schema_read_num(bytes, arch + 8 + width, width, little, maximum)!, maximum)!
         slice: cli_schema_bounds(bytes, offset, size, maximum)!
@@ -267,8 +267,8 @@ cli_schema_fat_mach_sections: fn(bytes: View<U8>, maximum: U64) -> [View<U8>] Re
             return Err(RecordDecodeError.Malformed{why: "nested universal Mach-O slice"})
         }
         sections: cli_schema_mach_sections(slice, maximum)!
-        if sections.is_empty() -> return Err(RecordDecodeError.Missing)
-        if sections.len() != 1 -> return Err(RecordDecodeError.Duplicate)
+        if sections.is_empty() { return Err(RecordDecodeError.Missing) }
+        if sections.len() != 1 { return Err(RecordDecodeError.Duplicate) }
         if canonical == {
             None -> { canonical = Val(sections[0]) }
             .Val(record) -> {
@@ -290,15 +290,15 @@ cli_schema_fat_mach_sections: fn(bytes: View<U8>, maximum: U64) -> [View<U8>] Re
 cli_schema_wasm_leb: fn(bytes: View<U8>, at: ^Int, maximum: U64) -> Int RecordDecodeError! {
     ^value: U64{0}
     ^shift: 0
-    bits: if maximum <= (U64{0xffffffff}) -> 32 else -> 64
+    bits: if maximum <= (U64{0xffffffff}) { 32 } else { 64 }
     loop shift < 35 {
-        if at >= bytes.len() -> return Err(RecordDecodeError.Malformed{why: "truncated Wasm LEB"})
+        if at >= bytes.len() { return Err(RecordDecodeError.Malformed{why: "truncated Wasm LEB"}) }
         byte: bytes[at]
         at += 1
-        if shift >= bits -> return Err(RecordDecodeError.Malformed{why: "Wasm LEB overflow"})
+        if shift >= bits { return Err(RecordDecodeError.Malformed{why: "Wasm LEB overflow"}) }
         // A word-sized shift truncates high bits on a 32-bit reader.
         value = (value | (U64{byte & U8{127}} << shift)) & maximum
-        if byte & (U8{128}) == (U8{0}) -> return Ok(Int{value})
+        if byte & (U8{128}) == (U8{0}) { return Ok(Int{value}) }
         shift += 7
     }
     Err(RecordDecodeError.Malformed{why: "Wasm LEB too long"})
@@ -336,9 +336,9 @@ cli_schema_put_wasm_leb: fn(out: ^[U8], input: Int) Never! {
     loop {
         ^byte: value & 127
         value = value >> 7
-        if value != 0 -> byte |= 128
+        if value != 0 { byte |= 128 }
         out.push(wrapping(U8{byte}))
-        if value == 0 -> break
+        if value == 0 { break }
     }
 }
 
@@ -349,9 +349,9 @@ cli_schema_embed_wasm_record: fn(wasm: ^[U8], record: [U8], usize_max: U64) Reco
     name: WASM_SECTION.bytes()
     ^payload: [U8]{}
     cli_schema_put_wasm_leb(^payload, name.len())
-    loop byte in name -> payload.push(byte)
-    loop byte in record -> payload.push(byte)
+    loop byte in name { payload.push(byte) }
+    loop byte in record { payload.push(byte) }
     wasm.push(U8{0})
     cli_schema_put_wasm_leb(^wasm, payload.len())
-    loop byte in payload -> wasm.push(byte)
+    loop byte in payload { wasm.push(byte) }
 }

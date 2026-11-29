@@ -2,7 +2,7 @@
 // recursive function, which inlining never takes, whose body starts by
 // testing its parameters and returning at once,
 //
-//     g: fn(n: Int) -> Int { if n < 2 -> return n; ... }
+//     g: fn(n: Int) -> Int { if n < 2 { return n }; ... }
 //
 // is called only when that test fails. Each direct call of it, with the
 // drops after it and its stop point,
@@ -53,12 +53,12 @@ ir_opt_entry: fn(m: IRModule, functions: ^[IRFunction], recursive: [Bool], keys:
 // the End of the If that returns, each reading only parameters and what an
 // instruction before it wrote; None when g does not start so.
 ir_opt_entry_guard: fn(m: IRModule, g: IRFunction, clone: Int) -> IRFunction? Never! {
-    if g.asm != None || g.op.len() == 0 -> return None
+    if g.asm != None || g.op.len() == 0 { return None }
     ^known: [Bool]{}
-    loop slot in 0..<g.slot_type.len() -> known.push(slot < g.param_count)
+    loop slot in 0..<g.slot_type.len() { known.push(slot < g.param_count) }
     ^at: 0
     loop at < g.op.len() && at < IR_OPT_ENTRY_LIMIT && ir_opt_entry_test(g.op[at]) {
-        if !ir_opt_entry_reads(m, g, known, at) -> return None
+        if !ir_opt_entry_reads(m, g, known, at) { return None }
         known[g.dst[at]] = true
         at += 1
     }
@@ -68,7 +68,7 @@ ir_opt_entry_guard: fn(m: IRModule, g: IRFunction, clone: Int) -> IRFunction? Ne
     branch: at
     at += 1
     loop at < g.op.len() && at < IR_OPT_ENTRY_LIMIT && ir_opt_entry_arm(g, clone, at) {
-        if !ir_opt_entry_reads(m, g, known, at) -> return None
+        if !ir_opt_entry_reads(m, g, known, at) { return None }
         known[g.dst[at]] = true
         at += 1
     }
@@ -84,8 +84,8 @@ ir_opt_entry_guard: fn(m: IRModule, g: IRFunction, clone: Int) -> IRFunction? Ne
     ^guard: ir_function_new(g.name, g.key, "", g.source_file, g.line)
     ^map: [Int]{}
     loop slot in 0..<g.slot_type.len() {
-        map.push(if slot < g.param_count -> ir_slot(^guard, g.slot_type[slot], IRSlotKind.Param, -1, 0) else -> -1)
-        if slot < g.param_count && g.slot_fixed[slot] -> guard.slot_fixed[map[slot]] = true
+        map.push(if slot < g.param_count { ir_slot(^guard, g.slot_type[slot], IRSlotKind.Param, -1, 0) } else { -1 })
+        if slot < g.param_count && g.slot_fixed[slot] { guard.slot_fixed[map[slot]] = true }
     }
     guard.result = g.result
     guard.inline_sites = g.inline_sites.copy()
@@ -98,7 +98,7 @@ ir_opt_entry_guard: fn(m: IRModule, g: IRFunction, clone: Int) -> IRFunction? Ne
         }
         ir_opt_emit_mapped(^guard, g, k, map, g.code_line[k])
     }
-    ^_: ir_emit(^guard, IROp.Return, -1, if value >= 0 -> map[value] else -> -1, -1, -1, g.code_line[at])
+    ^_: ir_emit(^guard, IROp.Return, -1, if value >= 0 { map[value] } else { -1 }, -1, -1, g.code_line[at])
     ^_: ir_emit(^guard, IROp.End, -1, -1, -1, -1, g.code_line[at + 1])
     ir_opt_compact(^guard)
     Val(guard)
@@ -131,17 +131,17 @@ ir_opt_entry_reads: fn(m: IRModule, g: IRFunction, known: [Bool], at: Int) -> Bo
         return false
     }
     op: g.op[at]
-    if op == .Const -> return true
+    if op == .Const { return true }
     if op == .CallRuntime {
         loop index in g.b[at]..<(g.b[at] + g.c[at]) {
             slot: g.args[index]
-            if !ir_opt_entry_known(known, slot) || !ir_opt_entry_scalar(m, g, slot) -> return false
+            if !ir_opt_entry_known(known, slot) || !ir_opt_entry_scalar(m, g, slot) { return false }
         }
         return true
     }
-    if !ir_opt_entry_known(known, g.a[at]) || !ir_opt_entry_scalar(m, g, g.a[at]) -> return false
-    if op == .Move -> return g.a[at] >= g.param_count
-    if op == .Not || op == .Copy -> return true
+    if !ir_opt_entry_known(known, g.a[at]) || !ir_opt_entry_scalar(m, g, g.a[at]) { return false }
+    if op == .Move { return g.a[at] >= g.param_count }
+    if op == .Not || op == .Copy { return true }
     ir_opt_entry_known(known, g.b[at]) && ir_opt_entry_scalar(m, g, g.b[at])
 }
 
@@ -153,9 +153,9 @@ ir_opt_entry_build: fn(caller: IRFunction, guards: [[IRFunction]], keys: [String
     loop at in 0..<caller.op.len() {
         last: ir_opt_entry_site(caller, guards, keys, at)
         lasts.push(last)
-        if last >= 0 -> any = true
+        if last >= 0 { any = true }
     }
-    if !any -> return None
+    if !any { return None }
     ^out: ir_function_new(caller.name, caller.key, caller.symbol, caller.source_file, caller.line)
     out.inline_always = caller.inline_always
     out.symbol_hash = caller.symbol_hash
@@ -174,9 +174,9 @@ ir_opt_entry_build: fn(caller: IRFunction, guards: [[IRFunction]], keys: [String
     }
     out.slot_fixed = caller.slot_fixed.copy()
     out.result = caller.result
-    loop value in caller.args -> out.args.push(value)
-    loop value in caller.binds -> out.binds.push(value)
-    loop value in caller.scattered -> out.scattered.push(value)
+    loop value in caller.args { out.args.push(value) }
+    loop value in caller.binds { out.binds.push(value) }
+    loop value in caller.scattered { out.scattered.push(value) }
     ^at: 0
     loop at < caller.op.len() {
         last: lasts[at]
@@ -199,15 +199,15 @@ ir_opt_entry_build: fn(caller: IRFunction, guards: [[IRFunction]], keys: [String
 // (TailCalls.jet), a jump that a guard around it would turn back into a
 // call growing the stack.
 ir_opt_entry_site: fn(caller: IRFunction, guards: [[IRFunction]], keys: [String], at: Int) -> Int Never! {
-    if caller.op[at] != .Call -> return -1
+    if caller.op[at] != .Call { return -1 }
     callee: caller.a[at]
-    if callee < 0 || callee >= guards.len() || guards[callee].len() == 0 -> return -1
+    if callee < 0 || callee >= guards.len() || guards[callee].len() == 0 { return -1 }
     params: guards[callee][0].param_count
-    if caller.c[at] != params -> return -1
+    if caller.c[at] != params { return -1 }
     dst: caller.dst[at]
     returned: guards[callee][0].a[guards[callee][0].op.len() - 2]
-    if (dst >= 0) != (returned >= 0) -> return -1
-    if dst >= 0 && caller.slot_type[dst] != guards[callee][0].result -> return -1
+    if (dst >= 0) != (returned >= 0) { return -1 }
+    if dst >= 0 && caller.slot_type[dst] != guards[callee][0].result { return -1 }
     loop slot in 0..<params {
         if caller.slot_type[caller.args[caller.b[at] + slot]] != guards[callee][0].slot_type[slot] {
             return -1
@@ -215,12 +215,12 @@ ir_opt_entry_site: fn(caller: IRFunction, guards: [[IRFunction]], keys: [String]
     }
     count: caller.op.len()
     ^last: at
-    loop last + 1 < count && caller.op[last + 1] == .Drop -> last += 1
+    loop last + 1 < count && caller.op[last + 1] == .Drop { last += 1 }
     if ir_opt_stops_poll(caller, keys, last + 1) {
         end: caller.c[last + 2]
         loop k in (last + 3)..<end {
             op: caller.op[k]
-            if op != .Drop && op != .Return -> return -1
+            if op != .Drop && op != .Return { return -1 }
         }
         last = end
     }
@@ -228,7 +228,7 @@ ir_opt_entry_site: fn(caller: IRFunction, guards: [[IRFunction]], keys: [String]
     loop after < count && (caller.op[after] == .Drop || caller.op[after] == .Move || caller.op[after] == .Copy) {
         after += 1
     }
-    if after < count && caller.op[after] == .Return -> return -1
+    if after < count && caller.op[after] == .Return { return -1 }
     last
 }
 
@@ -237,13 +237,13 @@ ir_opt_entry_site: fn(caller: IRFunction, guards: [[IRFunction]], keys: [String]
 // call's result and the drops after the call; Else the call through `last`.
 ir_opt_entry_splice: fn(f: ^IRFunction, caller: IRFunction, guard: IRFunction, at: Int, last: Int) Never! {
     line: caller.code_line[at]
-    map: loop slot in 0..<guard.slot_type.len() -> if slot < guard.param_count -> caller.args[caller.b[at] + slot] else -> ir_slot(^f, guard.slot_type[slot], IRSlotKind.Temp, -1, 0)
+    map: [loop slot in 0..<guard.slot_type.len() { if slot < guard.param_count { caller.args[caller.b[at] + slot] } else { ir_slot(^f, guard.slot_type[slot], IRSlotKind.Temp, -1, 0) } }]
     // The head's slots are some of the guarded function's own.
     f.frame_bound = ir_frame_bound_add(f.frame_bound, guard.frame_bound)
     returning: guard.op.len() - 2
-    loop k in 0..<returning -> ir_opt_emit_mapped(^f, guard, k, map, line)
+    loop k in 0..<returning { ir_opt_emit_mapped(^f, guard, k, map, line) }
     value: guard.a[returning]
-    if value >= 0 -> ^_: ir_emit(^f, IROp.Move, caller.dst[at], map[value], -1, -1, line)
+    if value >= 0 { ^_: ir_emit(^f, IROp.Move, caller.dst[at], map[value], -1, -1, line) }
     ^k: at + 1
     loop k <= last && caller.op[k] == .Drop {
         ^_: ir_emit(^f, IROp.Drop, -1, caller.a[k], -1, -1, caller.code_line[k])
@@ -256,7 +256,7 @@ ir_opt_entry_splice: fn(f: ^IRFunction, caller: IRFunction, guard: IRFunction, a
     ^_: ir_emit(^f, IROp.End, -1, -1, -1, -1, line)
 }
 
-// g(n) = if n < 2 -> n else g(n - 1) + n over I64 words: at O1 and O2 g's
+// g(n) = if n < 2 { n } else { g(n - 1) + n } over I64 words: at O1 and O2 g's
 // call of itself sits in the Else of a copy of its test, and IR Lint finds
 // nothing after any pass. (Without "accumulate", which would make g a loop
 // with no call.)
@@ -298,7 +298,7 @@ ir_opt_entry_splice: fn(f: ^IRFunction, caller: IRFunction, guard: IRFunction, a
         ^calls: 0
         ^guarded: false
         loop at in 0..<f.op.len() {
-            if f.op[at] != .Call -> skip
+            if f.op[at] != .Call { skip }
             calls += 1
             guarded = at > 0 && f.op[at - 1] == .Else
         }

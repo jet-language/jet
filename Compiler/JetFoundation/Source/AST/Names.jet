@@ -42,11 +42,11 @@ name_table: fn() -> NameTable Never! { name_table_sized(NAME_TABLE_INITIAL_SLOTS
 // immediate grow on construction.
 name_table_sized: fn(slots: Int) -> NameTable Never! {
     ^capacity: 4
-    loop capacity < slots -> capacity *= 2
+    loop capacity < slots { capacity *= 2 }
     mask: capacity - 1
     ^initial: [Int]{}
     initial.try_reserve(capacity) !! ()
-    loop _ in 0..<capacity -> initial.push(0)
+    loop _ in 0..<capacity { initial.push(0) }
     initial[NAME_EMPTY_HASH & mask] = (NAME_EMPTY_HASH << 32) | 1
     NameTable{texts: [String]{""}, bytes: [U8]{}, ends: [Int]{0}, hashes: [Int]{NAME_EMPTY_HASH}, slots: initial, mask: mask}
 }
@@ -61,7 +61,7 @@ name_text: fn(table: NameTable, name: Name) -> String Never! { table.texts[Int{n
 name_count: fn(table: NameTable) -> Int Never! { table.texts.len() }
 
 name_start: fn(table: NameTable, id: Int) -> Int Never! {
-    if id == 0 -> 0 else -> table.ends[id - 1]
+    if id == 0 { 0 } else { table.ends[id - 1] }
 }
 
 name_hash: fn(bytes: [U8], start: Int, end: Int) -> Int Never! {
@@ -98,18 +98,18 @@ name_hash: fn(bytes: [U8], start: Int, end: Int) -> Int Never! {
 name_bytes_match: fn(table: NameTable, id: Int, bytes: [U8], start: Int, end: Int) -> Bool Never! {
     first: name_start(table, id)
     len: end - start
-    if table.ends[id] - first != len -> return false
-    if len == 0 -> return true
-    if table.bytes[first] != bytes[start] -> return false
+    if table.ends[id] - first != len { return false }
+    if len == 0 { return true }
+    if table.bytes[first] != bytes[start] { return false }
     loop offset in 1..<len {
-        if table.bytes[first + offset] != bytes[start + offset] -> return false
+        if table.bytes[first + offset] != bytes[start + offset] { return false }
     }
     true
 }
 
 // Whether id `id` spells `bytes[start..<end]`, whose `name_hash` is `hash`.
 name_bytes_equal: fn(table: NameTable, id: Int, hash: Int, bytes: [U8], start: Int, end: Int) -> Bool Never! {
-    if table.hashes[id] != hash -> return false
+    if table.hashes[id] != hash { return false }
     name_bytes_match(table, id, bytes, start, end)
 }
 
@@ -123,10 +123,10 @@ name_slot: fn(table: NameTable, hash: Int, bytes: [U8], start: Int, end: Int) ->
     ^slot: hash & mask
     loop {
         entry: table.slots[slot]
-        if entry == 0 -> break
+        if entry == 0 { break }
         if (entry >> 32) == hash_tag {
             id: (entry & 0xffffffff) - 1
-            if name_bytes_match(table, id, bytes, start, end) -> return slot
+            if name_bytes_match(table, id, bytes, start, end) { return slot }
         }
         slot = (slot + 1) & mask
     }
@@ -140,10 +140,10 @@ name_slot_text: fn(table: NameTable, hash: Int, text: String) -> Int Never! {
     ^slot: hash & mask
     loop {
         entry: table.slots[slot]
-        if entry == 0 -> break
+        if entry == 0 { break }
         if (entry >> 32) == hash_tag {
             id: (entry & 0xffffffff) - 1
-            if table.texts[id] == text -> return slot
+            if table.texts[id] == text { return slot }
         }
         slot = (slot + 1) & mask
     }
@@ -154,12 +154,12 @@ name_slot_text: fn(table: NameTable, hash: Int, text: String) -> Int Never! {
 // next id at the empty slot `slot`.
 name_insert: fn(table: ^NameTable, slot: Int, hash: Int, bytes: [U8], start: Int, end: Int, text: ^^String) -> Name Never! {
     id: table.texts.len()
-    if end > start -> table.bytes.extend(bytes[start..<end])
+    if end > start { table.bytes.extend(bytes[start..<end]) }
     table.ends.push(table.bytes.len())
     table.hashes.push(hash)
     table.texts.push(text)
     table.slots[slot] = ((hash & 0x3fffffff) << 32) | (id + 1)
-    if (id + 1) * 2 > table.mask -> name_table_grow(^table)
+    if (id + 1) * 2 > table.mask { name_table_grow(^table) }
     Name{id: U32{id}}
 }
 
@@ -169,7 +169,7 @@ name_intern_bytes: fn(table: ^NameTable, bytes: [U8], start: Int, end: Int) -> N
     hash: name_hash(bytes, start, end)
     slot: name_slot(table, hash, bytes, start, end)
     entry: table.slots[slot]
-    if entry != 0 -> return Name{id: U32{(entry & 0xffffffff) - 1}}
+    if entry != 0 { return Name{id: U32{(entry & 0xffffffff) - 1}} }
     name_insert(^table, slot, hash, bytes, start, end, String.from_bytes(bytes.slice(start, end)) !! "")
 }
 
@@ -177,16 +177,16 @@ name_text_hash: fn(text: String) -> Int Never! { Int{text.hash() & U64{0x3ffffff
 
 // The id of `text` when the table holds it; never interns.
 name_find: fn(table: NameTable, text: String) -> Name? Never! {
-    if table.texts.len() <= 1 -> return if text == "" -> Val(name_empty()) else -> None
+    if table.texts.len() <= 1 { return if text == "" { Val(name_empty()) } else { None } }
     name_find_hashed(table, text, name_text_hash(text))
 }
 
 // The id of `text` (whose `name_text_hash` is `hash`) when the table holds it.
 name_find_hashed: fn(table: NameTable, text: String, hash: Int) -> Name? Never! {
-    if table.texts.len() <= 1 -> return if text == "" -> Val(name_empty()) else -> None
+    if table.texts.len() <= 1 { return if text == "" { Val(name_empty()) } else { None } }
     slot: name_slot_text(table, hash, text)
     entry: table.slots[slot]
-    if entry == 0 -> return None
+    if entry == 0 { return None }
     Val(Name{id: U32{(entry & 0xffffffff) - 1}})
 }
 
@@ -195,7 +195,7 @@ name_find_hashed: fn(table: NameTable, text: String, hash: Int) -> Name? Never! 
 name_find_bytes: fn(table: NameTable, bytes: [U8], start: Int, end: Int) -> Name? Never! {
     slot: name_slot(table, name_hash(bytes, start, end), bytes, start, end)
     entry: table.slots[slot]
-    if entry == 0 -> return None
+    if entry == 0 { return None }
     Val(Name{id: U32{(entry & 0xffffffff) - 1}})
 }
 
@@ -206,7 +206,7 @@ name_intern: fn(table: ^NameTable, text: String) -> Name Never! {
 name_intern_hashed: fn(table: ^NameTable, text: String, hash: Int) -> Name Never! {
     slot: name_slot_text(table, hash, text)
     entry: table.slots[slot]
-    if entry != 0 -> return Name{id: U32{(entry & 0xffffffff) - 1}}
+    if entry != 0 { return Name{id: U32{(entry & 0xffffffff) - 1}} }
     bytes: text.bytes()
     name_insert(^table, slot, hash, bytes, 0, bytes.len(), String.from_bytes(bytes) !! "")
 }
@@ -231,11 +231,11 @@ name_table_grow: fn(table: ^NameTable) Never! {
     mask: capacity - 1
     ^slots: [Int]{}
     slots.try_reserve(capacity) !! ()
-    loop _ in 0..<capacity -> slots.push(0)
+    loop _ in 0..<capacity { slots.push(0) }
     loop id in 0..<table.texts.len() {
         hash: table.hashes[id]
         ^slot: hash & mask
-        loop slots[slot] != 0 -> slot = (slot + 1) & mask
+        loop slots[slot] != 0 { slot = (slot + 1) & mask }
         slots[slot] = ((hash & 0x3fffffff) << 32) | (id + 1)
     }
     table.slots = slots.move()
@@ -331,7 +331,7 @@ NAME_POINTER: Name{id: U32{8}}
 name_table_merge: fn(into: ^NameTable, from: NameTable, first: Int) -> [Name] Never! {
     ^ids: [Name]{}
     count: from.texts.len() - first
-    if count > 0 -> ids.try_reserve(count) !! ()
+    if count > 0 { ids.try_reserve(count) !! () }
     loop id in first..<from.texts.len() {
         start: name_start(from, id)
         end: from.ends[id]
@@ -412,7 +412,7 @@ module_count: fn(table: ModuleTable) -> Int Never! { name_count(table.identities
 module_is_core: fn(module_id: ModuleID) -> Bool Never! { module_id.id & MODULE_CORE_BIT != U32{0} }
 
 module_id_of: fn(name: Name, text: String) -> ModuleID Never! {
-    if text.starts_with(MODULE_CORE_PREFIX) -> return ModuleID{id: name.id | MODULE_CORE_BIT}
+    if text.starts_with(MODULE_CORE_PREFIX) { return ModuleID{id: name.id | MODULE_CORE_BIT} }
     ModuleID{id: name.id}
 }
 
@@ -444,7 +444,7 @@ NAME_COLUMN_UNBOUND: -4611686018427387904
 // An empty column for a table expected to hold about `expected` keys.
 name_column: fn(expected: Int{0}) -> [Int] Never! {
     ^rows: [Int]{}
-    if expected > 0 -> rows.try_reserve(expected + 1) !! ()
+    if expected > 0 { rows.try_reserve(expected + 1) !! () }
     rows.push(NAME_COLUMN_UNBOUND)
     rows
 }
@@ -454,7 +454,7 @@ name_column_table: fn(expected: Int{0}) -> NameTable Never! { name_table_sized(e
 
 // The row `rows` binds at id `id`, whatever its sign; None when unbound.
 name_column_at: fn(rows: [Int], id: Int) -> Int? Never! {
-    if id >= rows.len() || rows[id] == NAME_COLUMN_UNBOUND -> return None
+    if id >= rows.len() || rows[id] == NAME_COLUMN_UNBOUND { return None }
     Val(rows[id])
 }
 
@@ -462,7 +462,7 @@ name_column_at: fn(rows: [Int], id: Int) -> Int? Never! {
 name_column_get: fn(names: NameTable, rows: [Int], text: String) -> Int? Never! {
     found: name_find(names, text) ?? return None
     row: name_column_at(rows, name_index(found)) ?? return None
-    if row < 0 -> return None
+    if row < 0 { return None }
     Val(row)
 }
 
@@ -470,7 +470,7 @@ name_column_get: fn(names: NameTable, rows: [Int], text: String) -> Int? Never! 
 name_column_get_hashed: fn(names: NameTable, rows: [Int], text: String, hash: Int) -> Int? Never! {
     found: name_find_hashed(names, text, hash) ?? return None
     row: name_column_at(rows, name_index(found)) ?? return None
-    if row < 0 -> return None
+    if row < 0 { return None }
     Val(row)
 }
 
@@ -488,15 +488,15 @@ name_column_set: fn(names: ^NameTable, rows: ^[Int], text: String, row: Int) Nev
 // name_column_set of a `text` whose name_text_hash is `hash`.
 name_column_set_hashed: fn(names: ^NameTable, rows: ^[Int], text: String, hash: Int, row: Int) Never! {
     id: name_index(name_intern_hashed(^names, text, hash))
-    loop rows.len() <= id -> rows.push(NAME_COLUMN_UNBOUND)
+    loop rows.len() <= id { rows.push(NAME_COLUMN_UNBOUND) }
     rows[id] = row
 }
 
 // Binds `text` to `row` (>= 0) unless it is bound: a key's first row stands.
 name_column_set_first: fn(names: ^NameTable, rows: ^[Int], text: String, row: Int) Never! {
     id: name_index(name_intern(^names, text))
-    loop rows.len() <= id -> rows.push(NAME_COLUMN_UNBOUND)
-    if rows[id] < 0 -> rows[id] = row
+    loop rows.len() <= id { rows.push(NAME_COLUMN_UNBOUND) }
+    if rows[id] < 0 { rows[id] = row }
 }
 
 // The keys `rows` binds to a row >= 0 and their rows, in ascending key
@@ -504,7 +504,7 @@ name_column_set_first: fn(names: ^NameTable, rows: ^[Int], text: String, row: In
 name_column_sorted: fn(names: NameTable, rows: [Int]) -> [{key: String, local: Int}] Never! {
     ^run: [{key: String, local: Int}]{}
     loop id in 0..<rows.len() {
-        if rows[id] >= 0 -> run.push({key: names.texts[id].copy(), local: rows[id]})
+        if rows[id] >= 0 { run.push({key: names.texts[id].copy(), local: rows[id]}) }
     }
     run.sort()
     run

@@ -6,7 +6,7 @@ use jet_foundation.[Span, BodyCallArg, BodyCoreClosureKind, BodyHandleOp, BodyLa
 // The element of a `Task<T>`.
 ir_task_element: fn(ty: Type) -> Type? Never! {
     if ir_untag(ty) == .Apply(name, args) {
-        if name == "Task" && args.len() == 1 -> return Val(args[0].copy())
+        if name == "Task" && args.len() == 1 { return Val(args[0].copy()) }
     }
     None
 }
@@ -110,7 +110,7 @@ ir_code_row: fn(m: ^IRModule, p: IRProgram, ty: Type) -> Int Never! {
         code_ty: Type.Apply{name: IR_CODE_TYPE, args: [Type]{ir_untag(ty)}}
         ^written: ""
         loop index in 0..<params.len() {
-            if function_param_writes(metadata, index) -> written = "{written}&{index}"
+            if function_param_writes(metadata, index) { written = "{written}&{index}" }
         }
         code_tid: ir_intern_tid(^m, p, code_ty)
         return ir_intern_type(^m, "{IR_CODE_TYPE}:{type_carrier_identity(ty)}{written}", ir_layout(IRTypeKind.Pointer, code_tid, 8, 8, IRClass.Pointer, false, 64, ""))
@@ -174,20 +174,20 @@ ir_closure_release: fn(m: ^IRModule, p: IRProgram, bytes: Int, captures: [IRCapt
     ^key: "#closure.release<{ir_align8(bytes)}"
     loop capture in captures {
         if capture.body_owned {
-            if capture.close < 0 && m.types[capture.row].drop == "" -> skip
+            if capture.close < 0 && m.types[capture.row].drop == "" { skip }
             key = "{key}|{capture.offset}~{ir_row_key(m, capture.row)}"
             unstarted.push(capture.copy())
             skip
         }
-        dropped: if capture.owned_row >= 0 -> capture.owned_row else -> capture.row
-        if capture.by_ref || capture.borrowed || (capture.close < 0 && !ir_glue_drops(m, dropped)) -> skip
-        closes: if capture.close >= 0 -> "!" else -> ""
+        dropped: if capture.owned_row >= 0 { capture.owned_row } else { capture.row }
+        if capture.by_ref || capture.borrowed || (capture.close < 0 && !ir_glue_drops(m, dropped)) { skip }
+        closes: if capture.close >= 0 { "!" } else { "" }
         key = "{key}|{capture.offset}:{ir_row_key(m, dropped)}{closes}"
         owned.push(IRCaptureSlot{name: capture.name.copy(), offset: capture.offset, row: dropped, by_ref: false, close: capture.close})
     }
     key = "{key}>"
     known: ir_keyed_function(m, key) ?? -1
-    if known >= 0 -> return known
+    if known >= 0 { return known }
     id: ir_reserve_slot(^m, key)
     ^a: ir_builder_new(ir_hashed_function("closure.release", key, "jet_ir_closure_release_", "", 0))
     boxed: ir_new_slot(^a, ir_pointer_row(^m), IRSlotKind.Param, ir_intern_name(^m, "boxed"))
@@ -203,15 +203,15 @@ ir_closure_release: fn(m: ^IRModule, p: IRProgram, bytes: Int, captures: [IRCapt
             if ir_sender_owned(m, p, capture) {
                 _: ir_runtime(^m, ^a, "jet_rt_native_sender_take", [Int]{value}, -1)
             }
-            if capture.close >= 0 -> ir_close_call(^a, capture.close, value)
-            if m.types[capture.row].drop != "" -> ir_emit(^a.f, IROp.Drop, -1, value, -1, -1, a.line)
+            if capture.close >= 0 { ir_close_call(^a, capture.close, value) }
+            if m.types[capture.row].drop != "" { ir_emit(^a.f, IROp.Drop, -1, value, -1, -1, a.line) }
         }
         ir_end(^a.f, a.line)
     }
     loop capture in owned {
         value: ir_load_at(m, ^a, boxed, capture.offset, capture.row)
-        if capture.close >= 0 -> ir_close_call(^a, capture.close, value)
-        if ir_glue_drops(m, capture.row) -> ir_emit(^a.f, IROp.Drop, -1, value, -1, -1, a.line)
+        if capture.close >= 0 { ir_close_call(^a, capture.close, value) }
+        if ir_glue_drops(m, capture.row) { ir_emit(^a.f, IROp.Drop, -1, value, -1, -1, a.line) }
     }
     size: ir_word_const(^m, ^a, ir_align8(bytes))
     ir_free(^m, ^a, boxed, size)
@@ -226,18 +226,18 @@ ir_closure_release: fn(m: ^IRModule, p: IRProgram, bytes: Int, captures: [IRCapt
 // (-1, -1) with `b` failed on an error.
 ir_closure_handover: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, closure: Int, span: Span) -> {held: Int, release: Int} Never! {
     closure_ty: ir_row_ty(m, p, b.f.slot_type[closure])
-    held: if b.fresh[closure] -> closure else -> ir_copy_value(^m, p, ^b, closure, span)
-    if ir_failed(b) -> return {held: -1, release: -1}
+    held: if b.fresh[closure] { closure } else { ir_copy_value(^m, p, ^b, closure, span) }
+    if ir_failed(b) { return {held: -1, release: -1} }
     b.fresh[held] = false
     release_id: ir_lazy_helper(^m, p, ^b, "release", closure_ty, span)
-    if release_id < 0 -> return {held: -1, release: -1}
+    if release_id < 0 { return {held: -1, release: -1} }
     {held: held, release: ir_lazy_address(^m, ^b, release_id)}
 }
 
 // Ends the function value in `slot` when it is a fresh temporary a call
 // only lent (ir_release).
 ir_release_closure: fn(m: IRModule, b: ^IRBuilder, slot: Int) Never! {
-    if ir_closure_slot(m, b, slot) -> ir_release(m, ^b, slot)
+    if ir_closure_slot(m, b, slot) { ir_release(m, ^b, slot) }
 }
 
 // task.release(env): drops the task body's closure box once the task is done
@@ -282,7 +282,7 @@ ir_task_spawn: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, task_ty: Type, grou
     ^group_slot: -1
     if group == .Val(group_value) {
         group_slot = ir_expr(^m, p, ^b, group_value)
-        if ir_failed(b) || group_slot < 0 -> return -1
+        if ir_failed(b) || group_slot < 0 { return -1 }
     }
     int_row: ir_type_row(^m, Type.Int) ?? 0
     ordinal: name_column_get(p.spawn_sites_keys, p.spawn_sites, "{b.f.source_file}:{executable.source_span.start}") ?? site
@@ -292,29 +292,29 @@ ir_task_spawn: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, task_ty: Type, grou
     label_text: ir_intern_text(^m, label)
     ir_emit(^b.f, IROp.ConstText, label_slot, label_text, -1, -1, b.line)
     ^checked: executable
-    checked.ret = if element == (Type.Named{name: "Unit"}) -> None else -> Val(element.copy())
+    checked.ret = if element == (Type.Named{name: "Unit"}) { None } else { Val(element.copy()) }
     checked.failure_carrier = ir_failure_carrier_for_type(element)
     closure_ty: ir_lambda_function_type(checked)
     env: ir_lambda_box(^m, p, ^b, closure_ty, checked, true, span)
-    if ir_failed(b) || env < 0 -> return -1
+    if ir_failed(b) || env < 0 { return -1 }
     invoke_id: ir_lazy_helper(^m, p, ^b, "callback", closure_ty, span)
-    if invoke_id < 0 -> return -1
+    if invoke_id < 0 { return -1 }
     invoke: ir_lazy_address(^m, ^b, invoke_id)
     handed: ir_closure_handover(^m, p, ^b, env, span)
-    if handed.held < 0 -> return -1
+    if handed.held < 0 { return -1 }
     release: handed.release
     meta: ir_lazy_meta(^m, p, ^b, element, span)
-    if meta < 0 -> return -1
+    if meta < 0 { return -1 }
     // A fallible body's error descriptor shows through Debug.
     if ir_untag(element) == .Result(_, err) {
         pointer_row: ir_pointer_row(^m)
         child: ir_temp(m, ^b, pointer_row)
         ir_emit(^b.f, IROp.Load, child, meta, 64, -1, b.line)
         ir_lazy_meta_trait(^m, p, ^b, child, err, "debug", span)
-        if ir_failed(b) -> return -1
+        if ir_failed(b) { return -1 }
     }
     ^args: [Int]{}
-    if group_slot >= 0 -> args.push(group_slot)
+    if group_slot >= 0 { args.push(group_slot) }
     args.push(site_slot)
     args.push(label_slot)
     args.push(handed.held)
@@ -327,7 +327,7 @@ ir_task_spawn: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, task_ty: Type, grou
         else -> "jet_rt_native_group_spawn"
     }
     spawned: ir_runtime(^m, ^b, symbol, args, task_row)
-    if group_slot >= 0 -> ir_release(m, ^b, group_slot)
+    if group_slot >= 0 { ir_release(m, ^b, group_slot) }
     spawned
 }
 
@@ -337,14 +337,14 @@ ir_task_spawn: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, task_ty: Type, grou
 // a `Let`). Nothing between the spawn and the join can wait for the task, so
 // deferring its start to the join changes no outcome.
 ir_spawn_joined_next: fn(p: IRProgram, b: IRBuilder, body: [Int], at: Int) -> Bool Never! {
-    if at + 1 >= body.len() -> return false
+    if at + 1 >= body.len() { return false }
     if ir_body_stmt(p, b, body[at]) == .Let(local, _, init, _) {
         if ir_body_node(p, b, init).kind == .CoreClosureCall(kind) {
             if kind == .Spawn(group, _, _, _) {
-                if group == None -> return false
+                if group == None { return false }
                 name: ir_map_take_name(local)
                 next: ir_body_stmt(p, b, body[at + 1])
-                if next == .ExprStmt(value, _) -> return ir_spawn_joined_first(p, b, value, name)
+                if next == .ExprStmt(value, _) { return ir_spawn_joined_first(p, b, value, name) }
                 if next == .Let(_, _, value, _) {
                     return ir_spawn_joined_first(p, b, value, name)
                 }
@@ -362,8 +362,8 @@ ir_spawn_joined_first: fn(p: IRProgram, b: IRBuilder, id: Int, name: String) -> 
     if kind == .HandleMethod(receiver, operation, args) {
         return operation == .TaskJoin && args.len() == 0 && ir_spawn_joined_local(p, b, receiver, name)
     }
-    if kind == .OrFallback(value, _, _) -> return ir_spawn_joined_first(p, b, value, name)
-    if kind == .Try(value, _, _) -> return ir_spawn_joined_first(p, b, value, name)
+    if kind == .OrFallback(value, _, _) { return ir_spawn_joined_first(p, b, value, name) }
+    if kind == .Try(value, _, _) { return ir_spawn_joined_first(p, b, value, name) }
     if kind == .TryWithContext(inner, _, _, _, _, _) {
         return ir_spawn_joined_first(p, b, inner, name)
     }
@@ -377,9 +377,9 @@ ir_spawn_joined_first: fn(p: IRProgram, b: IRBuilder, id: Int, name: String) -> 
 // moved or borrowed.
 ir_spawn_joined_local: fn(p: IRProgram, b: IRBuilder, id: Int, name: String) -> Bool Never! {
     kind: ir_body_node(p, b, id).kind
-    if kind == .Move(value) -> return ir_spawn_joined_local(p, b, value, name)
-    if kind == .Borrow(place, _) -> return ir_spawn_joined_local(p, b, place, name)
-    if kind == .Local(local) -> return name == "" || ir_map_take_name(local) == name
+    if kind == .Move(value) { return ir_spawn_joined_local(p, b, value, name) }
+    if kind == .Borrow(place, _) { return ir_spawn_joined_local(p, b, place, name) }
+    if kind == .Local(local) { return name == "" || ir_map_take_name(local) == name }
     false
 }
 
@@ -394,7 +394,7 @@ ir_spawn_label: fn(p: IRProgram, b: IRBuilder, executable: BodyLambda) -> String
             if ir_body_node(p, b, id).kind == {
                 .Call(callee, _, _) -> {
                     row: ir_decl_row(p, callee)
-                    if row >= 0 -> return p.functions[row].name.copy()
+                    if row >= 0 { return p.functions[row].name.copy() }
                     return ""
                 }
                 .Try(inner, _, _) -> { id = inner }
@@ -411,7 +411,7 @@ ir_spawn_label: fn(p: IRProgram, b: IRBuilder, executable: BodyLambda) -> String
 ir_scope_guard: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, executable: BodyLambda, span: Span) -> Int Never! {
     closure_ty: ir_lambda_function_type(executable)
     env: ir_lambda(^m, p, ^b, closure_ty, executable, span)
-    if ir_failed(b) || env < 0 -> return -1
+    if ir_failed(b) || env < 0 { return -1 }
     guard_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(^b, span, ty)
     guard: ir_fresh_temp(m, ^b, guard_row)
     ir_emit(^b.f, IROp.Copy, guard, env, -1, -1, b.line)
@@ -433,14 +433,14 @@ ir_alloc_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, ctor: TAll
         length: ir_word_const(^m, ^b, size)
         return ir_runtime(^m, ^b, "jet_rt_mem_fixed_storage_over", [Int]{data, length}, row)
     }
-    if args.len() != 1 -> return ir_fail_slot(^b, span, "Fixed.over with {args.len()} arguments")
+    if args.len() != 1 { return ir_fail_slot(^b, span, "Fixed.over with {args.len()} arguments") }
     buffer_ty: ir_ty(m, p, b, args[0].value)
-    element_ty: if ir_untag(buffer_ty) == .FixedList(element, _) -> element else -> {
+    element_ty: if ir_untag(buffer_ty) == .FixedList(element, _) { element } else {
         return ir_fail_slot(^b, span, "Fixed.over buffer of type {ir_type_name(buffer_ty)}")
     }
     element_row: ir_value_type(^m, p, element_ty) ?? return ir_type_fail(^b, span, element_ty)
     buffer: ir_expr(^m, p, ^b, args[0].value)
-    if ir_failed(b) || buffer < 0 -> return -1
+    if ir_failed(b) || buffer < 0 { return -1 }
     count: ir_list_length(^m, ^b, buffer)
     stride_bytes: ir_list_stride(m, element_row)
     stride: ir_word_const(^m, ^b, stride_bytes)
@@ -454,7 +454,7 @@ ir_alloc_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, ctor: TAll
 // on unsupervised.
 ir_task_detach: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, span: Span) -> Int Never! {
     handle: ir_expr(^m, p, ^b, receiver)
-    if ir_failed(b) || handle < 0 -> return -1
+    if ir_failed(b) || handle < 0 { return -1 }
     _: ir_lazy_runtime(^m, ^b, "jet_rt_native_task_detach", [Int]{handle}, -1, handle)
     return -1
 }
@@ -463,12 +463,18 @@ ir_task_detach: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, spa
 // `task.cancel()`: control-plane hooks over the borrowed handle (JetRuntime
 // Task.jet jet_rt_native_task_pause / _pause_with_mode / _resume /
 // _cancel). A `TaskPauseMode` is its tag word (WaitPoints 0, CheckLoops 1,
-// the runtime's pauseMode). They return nothing and the caller keeps the
-// handle.
+// the runtime's pauseMode). `g.cancel()` on a task group cancels its
+// unfinished children (TaskGroup.jet jet_rt_native_task_group_cancel). They
+// return nothing and the caller keeps the handle.
 ir_task_control: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, operation: BodyHandleOp, args: [Int], span: Span) -> Int Never! {
     handle: ir_expr(^m, p, ^b, receiver)
-    if ir_failed(b) || handle < 0 -> return -1
+    if ir_failed(b) || handle < 0 { return -1 }
     ^operands: [Int]{handle}
+    if operation == .TaskCancel && ir_untag(ir_ty(m, p, b, receiver)) == (Type.Named{name: "Group"}) {
+        _: ir_runtime(^m, ^b, "jet_rt_native_task_group_cancel", operands, -1)
+        ir_release(m, ^b, handle)
+        return -1
+    }
     ^symbol: if operation == {
         .TaskPause -> "jet_rt_native_task_pause"
         .TaskResume -> "jet_rt_native_task_resume"
@@ -481,7 +487,7 @@ ir_task_control: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, op
             return ir_fail_slot(^b, span, "Task.pause mode of type {ir_type_name(mode_ty)}")
         }
         mode: ir_expr(^m, p, ^b, args[0])
-        if ir_failed(b) || mode < 0 -> return -1
+        if ir_failed(b) || mode < 0 { return -1 }
         operands.push(ir_enum_tag_of(^m, ^b, mode))
         symbol = "jet_rt_native_task_pause_with_mode"
     }
@@ -495,11 +501,11 @@ ir_task_control: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, op
 // without flattening).
 ir_task_join: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_ty: Type, receiver: Int, span: Span) -> Int Never! {
     ^err_ty: Type.Int
-    if ir_untag(result_ty) == .Result(_, failure) -> err_ty = failure else {
+    if ir_untag(result_ty) == .Result(_, failure) { err_ty = failure } else {
         return ir_fail_slot(^b, span, "Task.join result {ir_type_name(result_ty)}")
     }
     handle: ir_expr(^m, p, ^b, receiver)
-    if ir_failed(b) || handle < 0 -> return -1
+    if ir_failed(b) || handle < 0 { return -1 }
     flatten: ir_word_const(^m, ^b, 0)
     boxed: ir_task_outcome(^m, p, ^b, "jet_rt_native_task_join", [Int]{handle, flatten}, result_ty, err_ty, span)
     ir_lazy_consumed(m, ^b, handle)

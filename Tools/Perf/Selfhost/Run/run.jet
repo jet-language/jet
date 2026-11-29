@@ -338,7 +338,7 @@ parse_args: fn(argv: [String], workloads: [Workload]) -> Options Refusal! {
             else -> return Err(Refusal{message: "unknown option: {arg}"})
         }
     }
-    if pending != "" -> return Err(Refusal{message: "{pending} requires a value"})
+    if pending != "" { return Err(Refusal{message: "{pending} requires a value"}) }
     if !PHASES.contains(options.phase ?? "all") {
         return Err(Refusal{message: "unknown phase: {options.phase ?? ""}"})
     }
@@ -347,7 +347,7 @@ parse_args: fn(argv: [String], workloads: [Workload]) -> Options Refusal! {
     }
     known: workloads.map(fn(workload) { workload.id.copy() })
     loop id in options.workloads {
-        if !known.contains(id) -> return Err(Refusal{message: "unknown workload: {id}"})
+        if !known.contains(id) { return Err(Refusal{message: "unknown workload: {id}"}) }
     }
     Ok(options)
 }
@@ -361,7 +361,7 @@ digest: fn(path: String, bytes: [U8]) -> Dyn {
 
 // The digest of the file at `path`, shown as `shown`, or null when there is none.
 file_digest: fn(path: String, shown: String) -> Dyn IOError! {
-    if !files.exists(path) -> return Ok(Dyn.Null)
+    if !files.exists(path) { return Ok(Dyn.Null) }
     Ok(digest(shown, files.read_bytes(path)))
 }
 
@@ -388,9 +388,9 @@ copy_tree: fn(source: String, destination: String) (IOError | Refusal)! {
         files.create_dir_all(files.dirname(destination))
         return files.copy(source, destination)
     }
-    target: if files.basename(source) == "fixture-state" -> files.join(files.dirname(destination), ".jet") else -> destination
+    target: if files.basename(source) == "fixture-state" { files.join(files.dirname(destination), ".jet") } else { destination }
     files.create_dir_all(target)
-    loop entry in files.list_dir(source) -> copy_tree(entry.path, files.join(target, entry.name))
+    loop entry in files.list_dir(source) { copy_tree(entry.path, files.join(target, entry.name)) }
     Ok()
 }
 
@@ -405,7 +405,7 @@ collect_files: fn(root: String) -> [String] (IOError | Refusal)! {
     ^found: [String]{}
     loop entry in files.list_dir(root) {
         refuse_link(entry.path)
-        if entry.is_dir -> found.extend(collect_files(entry.path)) else -> found.push(entry.path)
+        if entry.is_dir { found.extend(collect_files(entry.path)) } else { found.push(entry.path) }
     }
     found.sort()
     Ok(found)
@@ -432,13 +432,13 @@ complexity_for: fn(directory: String) -> Dyn (IOError | Refusal | RegexError)! {
     ^shapes: [Dyn]{}
     ^total: Totals{bytes: 0, lines: 0, comments: 0, declarations: 0, control_forms: 0}
     loop path in collect_files(directory) {
-        if !path.ends_with(".jet") -> skip
+        if !path.ends_with(".jet") { skip }
         source: files.read(path)
         lines: source.split("\n").to_list()
         shape: Shape{
             path: files.relative(path, directory),
             bytes: source.bytes().len(),
-            lines: if source == "" -> 0 else -> lines.len(),
+            lines: if source == "" { 0 } else { lines.len() },
             comments: lines.filter(fn(line) { COMMENT_LINE.is_match(line) }).len(),
             declarations: declaration.matches(source).len(),
             control_forms: CONTROL_FORM.matches(source).len(),
@@ -489,7 +489,7 @@ command_environment: fn(root: String) -> [Setting] IOError! {
         {name: "JET_TEST_SCRATCH_DIR", value: files.join(root, "test-scratch")},
         {name: "TMPDIR", value: tmp},
     }
-    loop dir in dirs -> files.create_dir_all(dir.value)
+    loop dir in dirs { files.create_dir_all(dir.value) }
     Ok(dirs.concat([Setting]{{name: "CARGO_INCREMENTAL", value: "0"}, {name: "NO_COLOR", value: "1"}, {name: "TMP", value: tmp}, {name: "TEMP", value: tmp}}))
 }
 
@@ -497,7 +497,7 @@ run_command: fn(command: String, args: [String], cwd: String, env: [Setting], ti
     started: time.unix_ns()
     ^ran: Ran{status: "unavailable", command: command, identity: command_identity(command), args: args.copy(), exit_code: None, signal: None, stdout: "", stderr: "", latency_ms: 0.0, peak_rss_bytes: None}
     ^spec: process.cmd([command].concat(args)).cwd(cwd).timeout(time.duration_ms(timeout)).output_limit(OUTPUT_LIMIT)
-    loop setting in env -> spec = spec.env(setting.name, setting.value)
+    loop setting in env { spec = spec.env(setting.name, setting.value) }
     if spec.run() == {
         .Err(failure) -> { ran.stderr = "{failure}" }
         .Ok(receipt) -> {
@@ -507,7 +507,7 @@ run_command: fn(command: String, args: [String], cwd: String, env: [Setting], ti
                 receipt.code == 0 && receipt.signal == None -> "completed"
                 else -> "failed"
             }
-            ran.exit_code = if receipt.signal == None -> Val(receipt.code) else -> None
+            ran.exit_code = if receipt.signal == None { Val(receipt.code) } else { None }
             ran.signal = receipt.signal.map(fn(number) { SIGNALS.get(number) ?? "SIG{number}" })
             ran.stdout = receipt.output
             ran.stderr = receipt.errors
@@ -540,7 +540,7 @@ parse_diagnostic: fn(text: String) -> Dyn? {
     unset: [Dyn.Null, Dyn.Bool(false), Dyn.Text(""), Dyn.Int(0)]
     loop line in text.split("\n") {
         trimmed: line.trim()
-        if !trimmed.starts_with("{{") -> skip
+        if !trimmed.starts_with("{{") { skip }
         candidate: json.parse(trimmed.copy()) !! skip
         if at(candidate, "schema") == Dyn.Text("jet.report/v1") || !unset.contains(at(candidate, "code")) {
             return Val(candidate)
@@ -550,14 +550,14 @@ parse_diagnostic: fn(text: String) -> Dyn? {
 }
 
 same_span: fn(seen: SeenSpan?, want: Span) -> Bool {
-    if seen == .Val(placed) -> return placed.start == want.start && placed.end == want.end
+    if seen == .Val(placed) { return placed.start == want.start && placed.end == want.end }
     false
 }
 
 // Whether `seen`'s span is in the file named `want`, by base name.
 same_file: fn(seen: SeenSpan?, want: String) -> Bool {
     if seen == .Val(placed) {
-        if placed.file == .Val(file) -> return files.basename(file) == want
+        if placed.file == .Val(file) { return files.basename(file) == want }
     }
     false
 }
@@ -575,7 +575,7 @@ diagnostic_matches: fn(actual: Dyn?, want: ExpectedDiagnostic) -> Bool {
 // Whether `got` is `want` exactly; null when the case states no `want` or
 // the mode, check, prints no output to hold.
 exact: fn(want: String?, got: String, mode: String) -> Bool? {
-    if mode == "check" -> None else -> want.map(fn(text) { text == got })
+    if mode == "check" { None } else { want.map(fn(text) { text == got }) }
 }
 
 compare: fn(ran: Ran, expected: Dyn, mode: String) -> Compared [FieldError]! {
@@ -607,7 +607,7 @@ comparison_tree: fn(comparison: Comparison) -> Dyn {
 // The case a built program is held to: the first that runs.
 run_case: fn(workload: Workload) -> Case {
     loop case in workload.cases {
-        if case.kind != Val("check") -> return case.copy()
+        if case.kind != Val("check") { return case.copy() }
     }
     workload.cases[0].copy()
 }
@@ -622,9 +622,9 @@ native_provider: fn(study: Study, workload: Workload, workspace: String, env: [S
     ran: run_command("/bin/sh", [script], workspace, env, timeout_ms(study, workload, "build"))
     artifact_path: files.resolve(files.join(workspace, plan.artifact))
     native_root: files.dirname(artifact_path)
-    identity: if files.exists(native_root) -> identity_for(native_root) else -> Dyn.Null
+    identity: if files.exists(native_root) { identity_for(native_root) } else { Dyn.Null }
     artifact: file_digest(artifact_path, files.relative(artifact_path, workspace))
-    status: if ran.status == "completed" && artifact == Dyn.Null -> "failed" else -> ran.status.copy()
+    status: if ran.status == "completed" && artifact == Dyn.Null { "failed" } else { ran.status.copy() }
     ^tree: ran_tree(ran)
     tree["status"] = status
     tree["toolchain"] = Dyn{[String:Dyn]{"command": "/bin/sh", "script": plan.build, "target": workload.targets}}
@@ -641,9 +641,9 @@ jet_cases: fn(study: Study, workload: Workload, mode: String, workspace: String,
             runs.push(CaseRun{tree: Dyn{[String:Dyn]{"id": case.id, "status": "not-applicable", "reason": "diagnostic check case is not a runtime case"}}, applicable: false, matches: false, unavailable: false})
             skip
         }
-        selected: if diagnostic -> "check" else -> mode
+        selected: if diagnostic { "check" } else { mode }
         entry: case.program ?? workload.entry
-        argv: [String]{"jet"}.concat(if selected == "check" -> [String]{"check", entry, "--json"} else -> mode_args(entry, selected))
+        argv: [String]{"jet"}.concat(if selected == "check" { [String]{"check", entry, "--json"} } else { mode_args(entry, selected) })
         ran: run_command(study.jet_env, argv, workspace, env, timeout_ms(study, workload, selected))
         compared: compare(ran, case.expected, selected)
         tree: Dyn{
@@ -663,7 +663,7 @@ jet_cases: fn(study: Study, workload: Workload, mode: String, workspace: String,
 
 // A runtime mode: its foreign provider built, then each case run.
 jet_mode: fn(study: Study, workload: Workload, mode: String, workspace: String, env: [Setting]) -> Record (IOError | Refusal | [FieldError])! {
-    native: if mode == "check" -> None else -> native_provider(study, workload, workspace, env)
+    native: if mode == "check" { None } else { native_provider(study, workload, workspace, env) }
     built: native ?? Record{status: "completed", tree: Dyn.Null}
     if built.status != "completed" {
         return Ok(Record{status: built.status, tree: Dyn{[String:Dyn]{"mode": mode, "native": built.tree, "cases": Dyn.Array([Dyn]{})}}})
@@ -760,9 +760,9 @@ validate_capture: fn(capture: Dyn, study: Study, workload: Workload) -> Record {
     }
     entries: at(capture, "tasks").decode<[Dyn]>() !! [Dyn]{}
     ids: entries.map(fn(entry) { at(entry, "id") })
-    if entries.len() != REASONING_TASKS.len() -> return verdict("rejected", ONE_EACH)
+    if entries.len() != REASONING_TASKS.len() { return verdict("rejected", ONE_EACH) }
     loop id in REASONING_TASKS {
-        if ids.count(Dyn.Text(id.copy())) != 1 -> return verdict("rejected", ONE_EACH)
+        if ids.count(Dyn.Text(id.copy())) != 1 { return verdict("rejected", ONE_EACH) }
     }
     ^tasks: [Dyn]{}
     loop id in REASONING_TASKS {
@@ -837,10 +837,10 @@ requested: fn(options: Options, phase: String) -> Bool {
 // The modes a workload is run in: every supported one for all phases, else
 // the --mode (or the phase's own mode) of a build, check or run phase.
 modes_to_run: fn(workload: Workload, options: Options) -> [String] {
-    if requested(options, "all") -> return workload.supported_modes.copy()
+    if requested(options, "all") { return workload.supported_modes.copy() }
     phase: options.phase ?? ""
     phase_modes: [String]{"build", "check", "run"}
-    if phase_modes.contains(phase) -> return [options.mode ?? phase]
+    if phase_modes.contains(phase) { return [options.mode ?? phase] }
     [String]{}
 }
 
@@ -848,16 +848,16 @@ evidence_tree: fn(workload: Workload, identity: Dyn, complexity: Dyn, rows: [Mod
     ^modes: [Dyn]{}
     loop row in rows {
         ^tree: Dyn{[String:Dyn]{"mode": row.mode, "status": row.status}}
-        if row.record == .Val(record) -> tree["record"] = record
+        if row.record == .Val(record) { tree["record"] = record }
         modes.push(tree)
     }
     expected: workload.cases.map(fn(case) { Dyn{[String:Dyn]{"id": case.id, "expected": case.expected}} })
-    foreign: if workload.native == .Val(plan) -> plan.trust ?? NO_FOREIGN else -> NO_FOREIGN
+    foreign: if workload.native == .Val(plan) { plan.trust ?? NO_FOREIGN } else { NO_FOREIGN }
     Dyn{
         [String:Dyn]{
             "identity": identity,
             "sourceComplexity": complexity,
-            "machine": Dyn{[String:Dyn]{"status": if records.len() > 0 -> "observed" else -> "unavailable", "records": Dyn.Array(records.copy())}},
+            "machine": Dyn{[String:Dyn]{"status": if records.len() > 0 { "observed" } else { "unavailable" }, "records": Dyn.Array(records.copy())}},
             "model": Dyn{[String:Dyn]{"status": "unrun", "contracts": workload.contract, "expected": Dyn.Array(expected)}},
             "human": Dyn{[String:Dyn]{"status": "unavailable", "records": Dyn.Array([Dyn]{}), "note": "No participant observation is authored by this driver."}},
             "trust": Dyn{
@@ -883,7 +883,7 @@ evaluate: fn(study: Study, workload: Workload, options: Options, run_root: Strin
     ^rows: workload.supported_modes.map(fn(mode) { ModeRow{mode: mode, status: "unrun", record: None} })
     ^records: [Dyn]{}
     ^jet: [Dyn]{}
-    ^status: if requested(options, "complexity") || requested(options, "identity") -> "specified" else -> "unrun"
+    ^status: if requested(options, "complexity") || requested(options, "identity") { "specified" } else { "unrun" }
     to_run: modes_to_run(workload, options)
     ^passed: to_run.len() > 0
     loop mode in to_run {
@@ -895,9 +895,9 @@ evaluate: fn(study: Study, workload: Workload, options: Options, run_root: Strin
         mode_root: files.join(files.join(run_root, workload.id), "mode-{mode}")
         mode_workspace: fresh_workspace(source, files.join(mode_root, "workspace"))
         env: command_environment(files.join(mode_root, "environment"))
-        outcome: if mode == "build" -> jet_build(study, workload, mode, mode_workspace, env) else -> jet_mode(study, workload, mode, mode_workspace, env)
-        record: if mode == "build" -> outcome.tree.copy() else -> outcome.tree["cases"]
-        jet.push(if mode == "build" -> Dyn{[String:Dyn]{"mode": mode, "build": outcome.tree}} else -> outcome.tree)
+        outcome: if mode == "build" { jet_build(study, workload, mode, mode_workspace, env) } else { jet_mode(study, workload, mode, mode_workspace, env) }
+        record: if mode == "build" { outcome.tree.copy() } else { outcome.tree["cases"] }
+        jet.push(if mode == "build" { Dyn{[String:Dyn]{"mode": mode, "build": outcome.tree}} } else { outcome.tree })
         wanted: mode.copy()
         row: rows.position(fn(candidate) { candidate.mode == wanted }) ?? 0
         rows[row].status = outcome.status.copy()
@@ -907,7 +907,7 @@ evaluate: fn(study: Study, workload: Workload, options: Options, run_root: Strin
         }
         passed = passed && outcome.status == "observed"
     }
-    if passed -> status = "observed"
+    if passed { status = "observed" }
     ^oracle: Dyn.Null
     if requested(options, "all") {
         oracle_root: files.join(files.join(run_root, workload.id), "oracle")
@@ -923,7 +923,7 @@ evaluate: fn(study: Study, workload: Workload, options: Options, run_root: Strin
         repair_workspace: fresh_workspace(source, files.join(repair_root, "workspace"))
         repair = run_repair(study, workload, repair_workspace, command_environment(files.join(repair_root, "environment")))
     }
-    if status == "unrun" && reasoning.status == "observed" -> status = "reasoning-observed"
+    if status == "unrun" && reasoning.status == "observed" { status = "reasoning-observed" }
     repaired: [Dyn.Text("observed"), Dyn.Text("not-applicable")].contains(at(repair, "status"))
     complete: status == "observed" && records.len() > 0 && at(oracle, "matches") == Dyn.Bool(true) && repaired && reasoning.status == "observed"
     tree: Dyn{
@@ -963,13 +963,13 @@ go_no_go: fn(items: [Evaluated], study: Study) -> Dyn {
     observed: items.len() == study.manifest.workloads.len() && items.all(fn(item) { item.complete })
     Dyn{
         [String:Dyn]{
-            "decision": if observed -> "owner-decision-required" else -> "unresolved",
-            "portfolio": if observed -> "supported-within-scope" else -> "unresolved",
+            "decision": if observed { "owner-decision-required" } else { "unresolved" },
+            "portfolio": if observed { "supported-within-scope" } else { "unresolved" },
             "readiness": false,
             "portApproval": "not-addressed",
             "owner": "#217",
             "portOwner": "#218",
-            "reason": if observed -> "All supported machine modes, same-job oracles, repairs, and reasoning captures were observed, but this portfolio cannot approve or certify a compiler port." else -> "At least one workload, supported mode, oracle, repair, or reasoning obligation remains unrun, unavailable, or failed.",
+            "reason": if observed { "All supported machine modes, same-job oracles, repairs, and reasoning captures were observed, but this portfolio cannot approve or certify a compiler port." } else { "At least one workload, supported mode, oracle, repair, or reasoning obligation remains unrun, unavailable, or failed." },
             "retainedBoundary": "The Rust same-job oracles and foreign artifacts remain explicit trust boundaries.",
         }
     }
@@ -992,7 +992,7 @@ receipt_for: fn(study: Study, options: Options) -> Dyn (IOError | Refusal)! {
     ^items: [Evaluated]{}
     ^ids: [String]{}
     loop workload in study.manifest.workloads {
-        if options.workloads.len() > 0 && !options.workloads.contains(workload.id) -> skip
+        if options.workloads.len() > 0 && !options.workloads.contains(workload.id) { skip }
         ids.push(workload.id.copy())
         items.push(evaluate(study, workload, options, run_root) !! failed_workload(workload.id, "{err}"))
     }
@@ -1003,7 +1003,7 @@ receipt_for: fn(study: Study, options: Options) -> Dyn (IOError | Refusal)! {
             [String:Dyn]{
                 "schema": "jet.selfhost.receipt.v1",
                 "study": study.manifest.study,
-                "status": if decision["decision"] == Dyn.Text("owner-decision-required") -> "observed-within-scope" else -> "unresolved",
+                "status": if decision["decision"] == Dyn.Text("owner-decision-required") { "observed-within-scope" } else { "unresolved" },
                 "generatedAt": generated,
                 "manifest": Dyn{[String:Dyn]{"path": Dyn.Text(files.relative(manifest_path, study.repo)), "sha256": Dyn.Text(crypto.sha256(files.read_bytes(manifest_path)).hex())}},
                 "runRoot": run_root,

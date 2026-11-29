@@ -23,7 +23,7 @@ PROVIDER_READ_CHUNK_BYTES: 65536
 provider_source_repo: fn(upstream: String, want_package: String, ctx: ProviderCtx) -[FS, Env, Exec, Net, Time.Wait, Rand]> String ProviderError! {
     if upstream.starts_with("path:") {
         path: upstream.removeprefix("path:")
-        if files.is_abs(path) -> return Ok(path)
+        if files.is_abs(path) { return Ok(path) }
         return Ok(files.join(files.cwd() !! "", path))
     }
     if upstream == BATTERIES_UPSTREAM {
@@ -40,7 +40,7 @@ provider_source_repo: fn(upstream: String, want_package: String, ctx: ProviderCt
 // outside the workspace is E1233.
 provider_fetch_remote_repo_indexed: fn(remote: RemoteSource, want_package: String, ctx: ProviderCtx) -[FS, Env, Exec, Net, Time.Wait, Rand]> String ProviderError! {
     cache: provider_source_cache_dir(ctx.store_dir, remote)
-    if provider_cache_is_real_directory(cache)! -> return Ok(cache)
+    if provider_cache_is_real_directory(cache)! { return Ok(cache) }
     if ctx.offline {
         return Err(ProviderError.Offline("`{remote.label}` has no cached checkout and --offline forbids fetching source"))
     }
@@ -75,11 +75,11 @@ SparseOutcome: enum {
 // anything is checked out; exactly the wanted subtrees are then materialized.
 provider_try_sparse_member_fetch: fn(remote: RemoteSource, want_package: String, cache: String) -[FS, Env, Exec, Net, Time.Wait, Rand]> SparseOutcome Never! {
     // No git at all: the full-clone path reports the missing tool.
-    if !provider_git_available() -> return SparseOutcome.NotMonorepo
+    if !provider_git_available() { return SparseOutcome.NotMonorepo }
     cache_parent: HeldCacheParent.open_or_create(cache) !! return SparseOutcome.SparseFailed
     if cache_parent.is_real_directory() == {
         .Ok(present) -> {
-            if present -> return SparseOutcome.Materialized(cache)
+            if present { return SparseOutcome.Materialized(cache) }
         }
         .Err(_) -> return SparseOutcome.SparseFailed
     }
@@ -93,7 +93,7 @@ provider_try_sparse_member_fetch: fn(remote: RemoteSource, want_package: String,
 // staging tree whatever the outcome.
 provider_sparse_member_fetch_in: fn(remote: RemoteSource, want_package: String, cache: String, cache_parent: HeldCacheParent, staging: HeldDirectoryEntry) -[FS, Env, Exec, Net, Time.Wait, Rand]> SparseOutcome Never! {
     tmp: staging.directory.path
-    if !provider_remote_revision_is_safe(remote.rev) -> return SparseOutcome.SparseFailed
+    if !provider_remote_revision_is_safe(remote.rev) { return SparseOutcome.SparseFailed }
     rev: remote.rev ?? "HEAD"
     if !(provider_git_in(tmp, [String]{"init", "--quiet"}) && provider_git_in(tmp, [String]{"remote", "add", "origin", remote.url})) {
         return SparseOutcome.SparseFailed
@@ -107,10 +107,10 @@ provider_sparse_member_fetch_in: fn(remote: RemoteSource, want_package: String, 
     member_dirs: provider_member_dirs_from_listing(listing)
     ^target: ""
     loop dir in member_dirs {
-        if target == "" && provider_dir_basename(dir) == want_package -> target = dir
+        if target == "" && provider_dir_basename(dir) == want_package { target = dir }
     }
     // Not a subtree member (single-package repo or another layout).
-    if target == "" -> return SparseOutcome.NotMonorepo
+    if target == "" { return SparseOutcome.NotMonorepo }
     ^wanted: [String]{target}
     all_dirs: provider_all_tree_dirs(listing)
     ^marker: String?{None}
@@ -129,7 +129,7 @@ provider_sparse_member_fetch_in: fn(remote: RemoteSource, want_package: String, 
                     loop name in names {
                         if provider_classify_canonical_dep(name, facts.deps[name], target, member_dirs, all_dirs) == {
                             .Member(path) -> {
-                                if !wanted.contains(path) -> wanted.push(path)
+                                if !wanted.contains(path) { wanted.push(path) }
                             }
                             .OutsideWorkspace(path) -> return SparseOutcome.DepOutside(ProviderError.MemberOutsideWorkspace("package `{want_package}` depends on in-repo `{path}`, which is not a workspace member of `{remote.label}`"))
                             .External -> {}
@@ -147,8 +147,8 @@ provider_sparse_member_fetch_in: fn(remote: RemoteSource, want_package: String, 
         return SparseOutcome.SparseFailed
     }
     ^set_args: [String]{"sparse-checkout", "set"}
-    loop path in wanted -> set_args.push(path)
-    if !provider_git_in(tmp, set_args) -> return SparseOutcome.SparseFailed
+    loop path in wanted { set_args.push(path) }
+    if !provider_git_in(tmp, set_args) { return SparseOutcome.SparseFailed }
     if !provider_git_in(tmp, [String]{"checkout", "--quiet", "FETCH_HEAD"}) {
         return SparseOutcome.SparseFailed
     }
@@ -188,7 +188,7 @@ provider_publish_remote_checkout_held: fn(source: HeldDirectoryEntry, cache: Hel
 provider_fetch_remote_repo: fn(remote: RemoteSource, ctx: ProviderCtx) -[FS, Env, Exec, Net, Time.Wait, Rand]> String ProviderError! {
     provider_validate_remote_source(remote)!
     cache: provider_source_cache_dir(ctx.store_dir, remote)
-    if provider_cache_is_real_directory(cache)! -> return Ok(cache)
+    if provider_cache_is_real_directory(cache)! { return Ok(cache) }
     if ctx.offline {
         return Err(ProviderError.Offline("`{remote.label}` has no cached checkout and --offline forbids fetching source"))
     }
@@ -198,7 +198,7 @@ provider_fetch_remote_repo: fn(remote: RemoteSource, ctx: ProviderCtx) -[FS, Env
     }
     cache_parent: HeldCacheParent.open_or_create(cache) !! return Err(ProviderError.CoreBuild("could not create source cache: {err}"))
     present: cache_parent.is_real_directory() !! return Err(ProviderError.CoreBuild("could not inspect source cache: {err}"))
-    if present -> return Ok(cache)
+    if present { return Ok(cache) }
     staging: HeldDirectoryEntry.create_temp(cache_parent.directory, "jetpack-source") !! return Err(ProviderError.CoreBuild("could not create temporary source checkout: {err}"))
     if provider_clone_into_staging(remote, cache, cache_parent, staging) == {
         .Ok(path) -> {
@@ -241,7 +241,7 @@ provider_clone_into_staging: fn(remote: RemoteSource, cache: String, cache_paren
 // The last line of trimmed tool output, or `fallback` when there is none.
 provider_last_line: fn(text: String, fallback: String) -> String Never! {
     lines: text.trim().split("\n").to_list()
-    if lines.len() == 0 || lines[lines.len() - 1] == "" -> return fallback.copy()
+    if lines.len() == 0 || lines[lines.len() - 1] == "" { return fallback.copy() }
     lines[lines.len() - 1]
 }
 
@@ -251,7 +251,7 @@ provider_cache_is_real_directory: fn(cache: String) -[FS]> Bool ProviderError! {
     parent: if HeldCacheParent.open(cache) == {
         .Ok(opened) -> opened
         .Err(error) -> {
-            if store_io_is_not_found(error) -> return Ok(false)
+            if store_io_is_not_found(error) { return Ok(false) }
             return Err(ProviderError.CoreBuild("source cache parent must contain only real directories: {error}"))
         }
     }
@@ -262,16 +262,16 @@ provider_cache_is_real_directory: fn(cache: String) -[FS]> Bool ProviderError! {
 // Open `path` one component at a time without following links, optionally
 // creating missing private directories. `..` components are refused.
 provider_open_held_directory: fn(path: String, create: Bool) -[FS]> Directory IOError! {
-    ^current: files.open_directory(if files.is_abs(path) -> "/" else -> ".")!
+    ^current: files.open_directory(if files.is_abs(path) { "/" } else { "." })!
     loop part in files.split_slash(path) {
-        if part == "" || part == "." -> skip
+        if part == "" || part == "." { skip }
         if part == ".." {
             return Err(provider_io_error_invalid(path, "directory path contains a parent component"))
         }
         if current.open_directory(part) == {
             .Ok(next_directory) -> { current = next_directory }
             .Err(error) -> {
-                if !create || !store_io_is_not_found(error) -> return Err(error)
+                if !create || !store_io_is_not_found(error) { return Err(error) }
                 provider_create_private_child(current, part)!
                 current = current.open_directory(part)!
             }
@@ -299,7 +299,7 @@ HeldCacheParent: struct {
             return Err(provider_io_error_invalid(cache, "cache path has no final name"))
         }
         parent: files.dirname(cache)
-        directory: provider_open_held_directory(if parent == "" -> "." else -> parent, create)!
+        directory: provider_open_held_directory(if parent == "" { "." } else { parent }, create)!
         Ok(HeldCacheParent{directory: directory, name: name})
     }
 
@@ -309,12 +309,12 @@ HeldCacheParent: struct {
         if self.directory.open_directory(self.name) == {
             .Ok(_) -> Ok(true)
             .Err(error) -> {
-                if store_io_is_not_found(error) -> return Ok(false)
+                if store_io_is_not_found(error) { return Ok(false) }
                 info: self.directory.entry_stat(self.name) !! return Err(error)
                 if info.is_symlink {
                     return Err(IOError.PermissionDenied(IOContext{operation: .Read, resource: Val(self.name), os_code: None, cause: Val("source cache path must not be a symlink")}))
                 }
-                if !info.is_dir -> return Ok(false)
+                if !info.is_dir { return Ok(false) }
                 Err(error)
             }
         }
@@ -343,7 +343,7 @@ provider_open_or_create_child: fn(parent: Directory, name: String) -[FS]> Direct
     if parent.open_directory(name) == {
         .Ok(found) -> Ok(found)
         .Err(error) -> {
-            if !store_io_is_not_found(error) -> return Err(error)
+            if !store_io_is_not_found(error) { return Err(error) }
             provider_create_private_child(parent, name)!
             Ok(parent.open_directory(name)!)
         }
@@ -362,7 +362,7 @@ HeldDirectoryEntry: struct {
             return Err(provider_io_error_invalid(path, "directory path has no final name"))
         }
         parent_path: files.dirname(path)
-        parent: provider_open_held_directory(if parent_path == "" -> "." else -> parent_path, false)!
+        parent: provider_open_held_directory(if parent_path == "" { "." } else { parent_path }, false)!
         directory: parent.open_directory(name)!
         Ok(HeldDirectoryEntry{parent: parent, name: name, directory: directory})
     }
@@ -385,7 +385,7 @@ HeldDirectoryEntry: struct {
             if parent.create_directory(child, mode: Val(PROVIDER_HELD_PRIVATE_MODE)) == {
                 .Ok(_) -> return HeldDirectoryEntry.from_child(parent, child)!
                 .Err(error) -> {
-                    if !store_io_is_already_exists(error) -> return Err(error)
+                    if !store_io_is_already_exists(error) { return Err(error) }
                 }
             }
         }
@@ -430,8 +430,8 @@ provider_read_all: fn(reader: ^FileReader) -[FS]> [U8] IOError! {
     ^bytes: [U8]{}
     loop {
         chunk: reader.read_bytes(PROVIDER_READ_CHUNK_BYTES)!
-        if chunk.len() == 0 -> break
-        loop byte in chunk -> bytes.push(byte)
+        if chunk.len() == 0 { break }
+        loop byte in chunk { bytes.push(byte) }
     }
     Ok(bytes)
 }
@@ -452,10 +452,10 @@ provider_tree_fingerprint_held: fn(root: Directory) -[FS]> String ProviderReason
     found.sort_by(fn(file) { file.relative })
     ^input: [U8]{}
     loop file in found {
-        loop byte in file.relative.bytes() -> input.push(byte)
+        loop byte in file.relative.bytes() { input.push(byte) }
         input.push(U8{0})
         provider_push_be(^input, file.bytes.len(), 8)
-        loop byte in file.bytes -> input.push(byte)
+        loop byte in file.bytes { input.push(byte) }
         provider_push_be(^input, file.mode, 4)
     }
     Ok(pkg_sha256_hex(input))
@@ -464,7 +464,7 @@ provider_tree_fingerprint_held: fn(root: Directory) -[FS]> String ProviderReason
 provider_collect_fingerprint_files: fn(directory: Directory, relative: String, out: ^[{relative: String, bytes: [U8], mode: Int}]) -[FS]> IOError! {
     entries: directory.list()!
     loop entry in entries {
-        child_relative: if relative == "" -> entry.name else -> "{relative}/{entry.name}"
+        child_relative: if relative == "" { entry.name } else { "{relative}/{entry.name}" }
         info: directory.entry_stat(entry.name)!
         if info.is_symlink {
             return Err(provider_io_error_other(files.join(directory.path, entry.name), "refusing symlink in fingerprinted package tree: {files.join(directory.path, entry.name)}"))
@@ -534,7 +534,7 @@ provider_copy_held_file: fn(source: Directory, source_name: String, destination:
             provider_reject_multiply_linked(existing)!
         }
         .Err(error) -> {
-            if !store_io_is_not_found(error) -> return Err(error)
+            if !store_io_is_not_found(error) { return Err(error) }
         }
     }
     mode: (before.mode) & 0o7777
@@ -556,7 +556,7 @@ provider_create_temp_file_name: fn(destination: Directory, mode: Int) -[FS, Rand
         if destination.create(name, if_exists: .Refuse, mode: Val(mode)) == {
             .Ok(writer) -> return Ok({name: name, writer: writer})
             .Err(error) -> {
-                if !store_io_is_already_exists(error) -> return Err(error)
+                if !store_io_is_already_exists(error) { return Err(error) }
             }
         }
     }
@@ -566,7 +566,7 @@ provider_create_temp_file_name: fn(destination: Directory, mode: Int) -[FS, Rand
 provider_fill_temp_file: fn(reader: ^FileReader, before: Stat, destination: Directory, temporary: String, writer: ^FileWriter, mode: Int, destination_name: String) -[FS]> IOError! {
     loop {
         chunk: reader.read_bytes(PROVIDER_READ_CHUNK_BYTES)!
-        if chunk.len() == 0 -> break
+        if chunk.len() == 0 { break }
         writer.write_bytes(chunk)!
     }
     writer.set_mode(mode)!

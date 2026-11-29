@@ -145,19 +145,19 @@ session_policy: fn() -> SessionPolicy {
 
 session_value: fn(req: HTTPRequest, policy: SessionPolicy) -> String {
     header_value: req.header(policy.session_header) ?? ""
-    if header_value != "" -> return header_value
+    if header_value != "" { return header_value }
     cookie_header: req.header("cookie") ?? ""
     loop part in cookie_header.split(";").to_list() {
         pair_opt: part.trim().split_once("=")
         if pair_opt == .Val(pair) {
-            if pair.before.trim() == policy.cookie_name -> return pair.after.trim()
+            if pair.before.trim() == policy.cookie_name { return pair.after.trim() }
         }
     }
     return ""
 }
 
 request_id: fn(raw: String) -> RequestID {
-    if raw == "" -> return RequestID{value: "unassigned"}
+    if raw == "" { return RequestID{value: "unassigned"} }
     return RequestID{value: raw}
 }
 
@@ -198,9 +198,9 @@ decode_order: fn(req: HTTPRequest) -> OrderRequest HTTPError! { return req.json<
 role_allowed: fn(req: HTTPRequest, session_id: String, expected_role: String, now: Int) -[DB, Time]> Bool {
     policy: session_policy()
     provided: session_value(req, policy)
-    if provided == "" || provided != session_id -> return false
+    if provided == "" || provided != session_id { return false }
     role: req.header(policy.role_header) ?? ""
-    if role != expected_role -> return false
+    if role != expected_role { return false }
     _checked: auth.session_validate(provided, now) !! return false
     return true
 }
@@ -216,7 +216,7 @@ register_account: fn(user: String, password: crypto.Secret) -[DB, Rand]> crypto.
 // A session for `user` when `password` verifies against the Argon2id hash
 // `stored`, or "" when it does not.
 issue_session: fn(user: String, password: crypto.Secret, stored: crypto.PasswordHash, now: Int, ttl_ms: Int) -[DB, Rand, Time]> String {
-    if !(crypto.password_verify(password, stored) !! false) -> return ""
+    if !(crypto.password_verify(password, stored) !! false) { return "" }
     session: auth.password_login(user, stored.text, now, ttl_ms) !! return ""
     return auth.session_id(session)
 }
@@ -241,7 +241,7 @@ sqlite_fixture: fn() -> MigrationReceipt {
     tx.rollback() !! panic("db.rollback")
     row: scoped.query_one(SQL{SELECT item FROM orders ORDER BY id LIMIT 1}) !! panic("db.query_one")
     first_item: db.row_text(row, "item") !! "missing"
-    if !scoped.close() -> panic("db.close")
+    if !scoped.close() { panic("db.close") }
     return MigrationReceipt{
         name: migration_name,
         checksum: checksum,
@@ -255,7 +255,7 @@ sqlite_fixture: fn() -> MigrationReceipt {
 pool_fixture: fn(path: String) -> PoolReceipt {
     pool: db.pool(path, max: 2) !! panic("db.pool")
     ready: pool.ready() !! panic("db.pool.ready")
-    if !ready -> panic("db.pool.not-ready")
+    if !ready { panic("db.pool.not-ready") }
     lease: pool.acquire(deadline: 1s) !! panic("db.pool.acquire")
     before: "{pool.receipt()}"
     lease.close() !! panic("db.pool.release")
@@ -308,8 +308,8 @@ durable_queue: fn(state_path: String, payload: String, key: String) -> QueueRece
 
 configure_trace: fn(path: String, format: String, trace_id: String) -> TraceReceipt {
     log.setup("json")
-    if format == "otlp" -> log.otlp_file(path)
-    if format != "otlp" -> log.set_sink(format, path)
+    if format == "otlp" { log.otlp_file(path) }
+    if format != "otlp" { log.set_sink(format, path) }
     log.set_trace_id(trace_id)
     span: log.span("backend.request")
     log.info_fields(
@@ -394,7 +394,7 @@ load_worker: fn(address: String, count: Int, sender: Sender<LoadSample>) {
 }
 
 percentile: fn(samples: [Int], percent: Int) -> Int {
-    if samples.len() == 0 -> return 0
+    if samples.len() == 0 { return 0 }
     ^ordered: samples.copy()
     ordered.sort()
     index: (ordered.len() - 1) * percent /% 100
@@ -409,7 +409,7 @@ load_test: fn(address: String) -> LoadSummary {
     ^worker: 0
     loop worker < worker_limit {
         ^count: users /% worker_limit
-        if worker < users % worker_limit -> count += 1
+        if worker < users % worker_limit { count += 1 }
         tx: sender.copy()
         addr: address.copy()
         workers.push(
@@ -425,16 +425,16 @@ load_test: fn(address: String) -> LoadSummary {
     }
     sender.close()
     ^raw: [LoadSample]{}
-    loop sample in receiver -> raw.push(sample)
+    loop sample in receiver { raw.push(sample) }
     ^samples: [Int]{}
     ^ok: 0
     ^errors: 0
     ^transport_errors: 0
     loop sample in raw {
         samples.push(sample.latency_ms)
-        if sample.status >= 200 && sample.status < 300 -> ok += 1
-        if sample.status >= 400 && sample.status != 599 -> errors += 1
-        if sample.status == 599 -> transport_errors += 1
+        if sample.status >= 200 && sample.status < 300 { ok += 1 }
+        if sample.status >= 400 && sample.status != 599 { errors += 1 }
+        if sample.status == 599 { transport_errors += 1 }
     }
     return LoadSummary{
         users: users,

@@ -59,35 +59,35 @@ ProvenRow: struct {
 
 phase_sources: fn() -[Exec, IO, Time.Wait]> [String] RatchetError! {
     ^argv: [String]{"git", "ls-files", "--"}
-    loop phase in PHASES -> argv.push("Compiler/{phase}/Source")
+    loop phase in PHASES { argv.push("Compiler/{phase}/Source") }
     receipt: process.cmd(argv).stdout(.Capture).stderr(.Capture).run() !! return Err(RatchetError{message: "cannot run git ls-files: {err}"})
     if receipt.code != 0 {
         return Err(RatchetError{message: "git ls-files failed ({receipt.code}): {receipt.errors}"})
     }
     ^paths: [String]{}
     loop path in receipt.output.split("\n") {
-        if path.ends_with(".jet") -> paths.push(path.copy())
+        if path.ends_with(".jet") { paths.push(path.copy()) }
     }
     Ok(paths)
 }
 
 // The byte at `at` of `bytes`, or -1 past either end.
 byte_at: fn(bytes: [U8], at: Int) -> Int Never! {
-    if at < 0 || at >= bytes.len() -> return -1
+    if at < 0 || at >= bytes.len() { return -1 }
     Int{bytes[at]}
 }
 
 // Blanks `bytes[start..<end]` to spaces, keeping newlines.
 blank: fn(bytes: ^[U8], start: Int, end: Int) Never! {
     loop index in start..<end {
-        if index < bytes.len() && bytes[index] != (U8{10}) -> bytes[index] = U8{32}
+        if index < bytes.len() && bytes[index] != (U8{10}) { bytes[index] = U8{32} }
     }
 }
 
 // Whether `fence` backticks start at `at`.
 fence_at: fn(bytes: [U8], at: Int, fence: Int) -> Bool Never! {
     loop offset in 0..<fence {
-        if byte_at(bytes, at + offset) != 96 -> return false
+        if byte_at(bytes, at + offset) != 96 { return false }
     }
     true
 }
@@ -105,15 +105,15 @@ code_bytes: fn(source: String) -> [U8] Never! {
         if {
             code == 47 && byte_at(out, at + 1) == 47 -> {
                 start: at
-                loop at < out.len() && byte_at(out, at) != 10 -> at += 1
+                loop at < out.len() && byte_at(out, at) != 10 { at += 1 }
                 blank(^out, start, at)
             }
             code == 96 -> {
                 ^fence: 0
-                loop byte_at(out, at + fence) == 96 -> fence += 1
+                loop byte_at(out, at + fence) == 96 { fence += 1 }
                 start: at + fence
                 at = start
-                loop at < out.len() && !fence_at(out, at, fence) -> at += 1
+                loop at < out.len() && !fence_at(out, at, fence) { at += 1 }
                 blank(^out, start, at)
                 at += fence
             }
@@ -121,7 +121,7 @@ code_bytes: fn(source: String) -> [U8] Never! {
                 start: at + 3
                 at = start
                 loop at < out.len() && !(byte_at(out, at) == 34 && byte_at(out, at + 1) == 34 && byte_at(out, at + 2) == 34) {
-                    at += if byte_at(out, at) == 92 -> 2 else -> 1
+                    at += if byte_at(out, at) == 92 { 2 } else { 1 }
                 }
                 blank(^out, start, at)
                 at += 3
@@ -130,7 +130,7 @@ code_bytes: fn(source: String) -> [U8] Never! {
                 start: at + 1
                 at = start
                 loop at < out.len() && byte_at(out, at) != 34 && byte_at(out, at) != 10 {
-                    at += if byte_at(out, at) == 92 -> 2 else -> 1
+                    at += if byte_at(out, at) == 92 { 2 } else { 1 }
                 }
                 blank(^out, start, at)
                 at += 1
@@ -152,7 +152,7 @@ code_bytes: fn(source: String) -> [U8] Never! {
 // Whether `code` spells `word` from `at`.
 spells_at: fn(code: [U8], at: Int, word: [U8]) -> Bool Never! {
     loop offset in 0..<word.len() {
-        if byte_at(code, at + offset) != (Int{word[offset]}) -> return false
+        if byte_at(code, at + offset) != (Int{word[offset]}) { return false }
     }
     true
 }
@@ -167,13 +167,13 @@ name_byte: fn(code: Int) -> Bool Never! {
 // source text from the opening quote of its first argument to the next
 // unescaped quote, or "" when the first argument is no string literal.
 stop_message: fn(line: [U8], open: Int) -> String Never! {
-    if byte_at(line, open) != 34 -> return ""
+    if byte_at(line, open) != 34 { return "" }
     ^message: [U8]{}
     ^escaped: false
     first: open + 1
     loop at in first..<line.len() {
         byte: line[at]
-        if !escaped && byte == (U8{34}) -> break
+        if !escaped && byte == (U8{34}) { break }
         escaped = !escaped && byte == (U8{92})
         message.push(byte)
     }
@@ -187,7 +187,7 @@ line_stops: fn(code: [U8], line: [U8]) -> [String] Never! {
     unreachable_word: "unreachable(".bytes()
     ^messages: [String]{}
     loop at in 0..<code.len() {
-        if name_byte(byte_at(code, at - 1)) -> skip
+        if name_byte(byte_at(code, at - 1)) { skip }
         if spells_at(code, at, panic_word) {
             messages.push(stop_message(line, at + panic_word.len()))
         }
@@ -207,9 +207,9 @@ stop_messages: fn(source: String) -> [String] Never! {
     ^messages: [String]{}
     ^in_test: false
     loop index in 0..<lines.len() {
-        code: if index < codes.len() -> codes[index] else -> ""
+        code: if index < codes.len() { codes[index] } else { "" }
         if in_test {
-            if code.starts_with("}}") && code.trim() == "}}" -> in_test = false
+            if code.starts_with("}}") && code.trim() == "}}" { in_test = false }
             skip
         }
         if code.starts_with("#Test(") {
@@ -227,7 +227,7 @@ live_stops: fn() -[Exec, FS, IO, Time.Wait]> [String:[String]] RatchetError! {
     loop path in phase_sources() !! return Err(err) {
         source: files.read(path) !! return Err(RatchetError{message: "cannot read {path}: {err}"})
         messages: stop_messages(source)
-        if messages.len() > 0 -> stops[path] = messages
+        if messages.len() > 0 { stops[path] = messages }
     }
     Ok(stops)
 }
@@ -236,7 +236,7 @@ live_stops: fn() -[Exec, FS, IO, Time.Wait]> [String:[String]] RatchetError! {
 parse_baseline: fn(text: String) -> [String:Int] RatchetError! {
     ^rows: [String:Int]{}
     loop line in text.split("\n") {
-        if line.trim() == "" -> skip
+        if line.trim() == "" { skip }
         cells: line.partition("\t")
         count: Int.parse(cells.tail) !! return Err(RatchetError{message: "{BASELINE}: unparsed line `{line}`"})
         rows[cells.head] = count
@@ -247,8 +247,8 @@ parse_baseline: fn(text: String) -> [String:Int] RatchetError! {
 render_baseline: fn(counts: [String:Int]) -> String Never! {
     ^paths: counts.keys().to_list()
     paths.sort()
-    lines: loop path in paths -> "{path}\t{counts.get(path) ?? 0}"
-    if lines.len() == 0 -> return ""
+    lines: [loop path in paths { "{path}\t{counts.get(path) ?? 0}" }]
+    if lines.len() == 0 { return "" }
     "{lines.join("\n")}\n"
 }
 
@@ -257,7 +257,7 @@ render_baseline: fn(counts: [String:Int]) -> String Never! {
 parse_proven: fn(text: String, problems: ^[String]) -> [ProvenRow] Never! {
     ^rows: [ProvenRow]{}
     loop line in text.split("\n") {
-        if line.trim() == "" || line.starts_with("#") -> skip
+        if line.trim() == "" || line.starts_with("#") { skip }
         cells: line.split("\t").to_list()
         if cells.len() != 4 || cells[3].trim() == "" {
             problems.push("{PROVEN}: `{line}` is no `path<TAB>message<TAB>file:symbol<TAB>reason` row")
@@ -271,7 +271,7 @@ parse_proven: fn(text: String, problems: ^[String]) -> [ProvenRow] Never! {
 // Whether `source` declares `symbol` at the top level.
 declares: fn(source: String, symbol: String) -> Bool Never! {
     loop line in source.split("\n") {
-        if line.starts_with("{symbol}:") || line.starts_with("priv {symbol}:") -> return true
+        if line.starts_with("{symbol}:") || line.starts_with("priv {symbol}:") { return true }
     }
     false
 }
@@ -281,7 +281,7 @@ stops_saying: fn(stops: [String:[String]], path: String, message: String) -> Int
     found: stops.get(path) ?? return 0
     ^count: 0
     loop said in found {
-        if said == message -> count += 1
+        if said == message { count += 1 }
     }
     count
 }
@@ -331,11 +331,11 @@ unproven_counts: fn(stops: [String:[String]], rows: [ProvenRow]) -> [String:Int]
         loop message in found {
             ^proven: false
             loop row in rows {
-                if row.path == path && row.message == message -> proven = true
+                if row.path == path && row.message == message { proven = true }
             }
-            if !proven -> count += 1
+            if !proven { count += 1 }
         }
-        if count > 0 -> counts[path] = count
+        if count > 0 { counts[path] = count }
     }
     counts
 }
@@ -381,7 +381,7 @@ panic_ratchet_main: fn(write: Bool) -[Exec, FS, IO, Time.Wait]> Int RatchetError
     ^cited: [String:String]{}
     loop row in proven {
         file: row.citation.partition(":").head
-        if file == "" || cited.get(file) != None || !files.is_file(file) -> skip
+        if file == "" || cited.get(file) != None || !files.is_file(file) { skip }
         cited[file] = files.read(file) !! return Err(RatchetError{message: "cannot read {file}: {err}"})
     }
     problems.extend(proven_problems(proven, stops, cited))
@@ -392,20 +392,20 @@ panic_ratchet_main: fn(write: Bool) -[Exec, FS, IO, Time.Wait]> Int RatchetError
         text: files.read(BASELINE) !! return Err(RatchetError{message: "cannot read {BASELINE}: {err}"})
         baseline = parse_baseline(text) !! return Err(err)
     }
-    over: if seeded || !write -> over_rows(counts, baseline) else -> [String]{}
+    over: if seeded || !write { over_rows(counts, baseline) } else { [String]{} }
     ^under: [String]{}
     if write && over.len() == 0 && problems.len() == 0 {
         files.write(BASELINE, render_baseline(counts)) !! return Err(RatchetError{message: "cannot write {BASELINE}: {err}"})
     } else { under = under_rows(counts, baseline) }
     if over.len() == 0 && under.len() == 0 && problems.len() == 0 {
         ^total: 0
-        loop path in counts.keys() -> total += counts.get(path) ?? 0
+        loop path in counts.keys() { total += counts.get(path) ?? 0 }
         print("panic-ratchet: ok ({total} panic or unreachable call(s) in {counts.len()} compiler phase file(s) remain in {BASELINE}; {proven.len()} proven unreachable in {PROVEN})")
         return Ok(0)
     }
-    loop line in over -> term.eprint(line)
-    loop line in under -> term.eprint(line)
-    loop line in problems -> term.eprint(line)
+    loop line in over { term.eprint(line) }
+    loop line in under { term.eprint(line) }
+    loop line in problems { term.eprint(line) }
     term.eprint("panic-ratchet: {over.len()} file(s) over and {under.len()} under their baseline; {problems.len()} PROVEN problem(s)")
     Ok(1)
 }
@@ -417,7 +417,7 @@ run: fn() {
         process.fail(64, "usage: jet Tools/Agent/PanicRatchet.jet [--write]")
     }
     code: panic_ratchet_main(write) !! process.fail(1, err.message)
-    if code != 0 -> process.exit(code)
+    if code != 0 { process.exit(code) }
 }
 
 #Test("a stop call counts in code, not in comments, strings after a comment, or other names") {

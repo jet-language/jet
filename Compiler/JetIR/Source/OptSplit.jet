@@ -35,7 +35,7 @@ ir_opt_split_loops: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
     loop at in 0..<count {
         ir_x64_reads_into(f, at, ^reads)
         loop slot in reads {
-            if slot >= 0 && slot < slots -> uses[slot] = uses[slot] + 1
+            if slot >= 0 && slot < slots { uses[slot] = uses[slot] + 1 }
         }
         written: ir_x64_write(f, at)
         if written >= 0 && written < slots {
@@ -44,7 +44,7 @@ ir_opt_split_loops: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
             last_write[written] = at
         }
     }
-    splittable: loop slot in 0..<slots -> ir_opt_splittable(m, f, slot, writes[slot], last_write[slot])
+    splittable: [loop slot in 0..<slots { ir_opt_splittable(m, f, slot, writes[slot], last_write[slot]) }]
     // Per Loop with splits, in order: its rows of the split columns, from
     // first[row] for counts[row], and the Loop's instruction.
     ^first: [Int]{}
@@ -57,19 +57,19 @@ ir_opt_split_loops: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
     // Per instruction: the row whose splits move in before it (a Loop),
     // end at it (the Loop's End) and move back after it (the End of the
     // Block around the Loop); -1 for none.
-    ^enter_of: loop _ in 0..<count -> -1
-    ^close_of: loop _ in 0..<count -> -1
-    ^back_of: loop _ in 0..<count -> -1
+    ^enter_of: [loop _ in 0..<count { -1 }]
+    ^close_of: [loop _ in 0..<count { -1 }]
+    ^back_of: [loop _ in 0..<count { -1 }]
     // Per slot: the last Loop that counted it, its references in that Loop
     // and whether that Loop writes it.
-    ^mark: loop _ in 0..<slots -> -1
-    ^inside: loop _ in 0..<slots -> 0
-    ^changed: loop _ in 0..<slots -> false
+    ^mark: [loop _ in 0..<slots { -1 }]
+    ^inside: [loop _ in 0..<slots { 0 }]
+    ^changed: [loop _ in 0..<slots { false }]
     ^touched: [Int]{}
     loop head in 0..<count {
-        if f.op[head] != .Loop -> skip
+        if f.op[head] != .Loop { skip }
         tail: f.a[head]
-        if tail <= head || tail >= count -> skip
+        if tail <= head || tail >= count { skip }
         exits: ir_opt_split_exits(f, head, tail)
         touched.clear()
         loop at in head..<(tail + 1) {
@@ -81,7 +81,7 @@ ir_opt_split_loops: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
         }
         start: split_slot.len()
         loop slot in touched {
-            if !splittable[slot] || inside[slot] == uses[slot] || (changed[slot] && !exits) -> skip
+            if !splittable[slot] || inside[slot] == uses[slot] || (changed[slot] && !exits) { skip }
             split_slot.push(slot)
             split: ir_slot(^f, f.slot_type[slot], .Temp, -1, f.slot_line[slot])
             f.slot_fixed[split] = f.slot_fixed[slot]
@@ -91,19 +91,19 @@ ir_opt_split_loops: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
             split_old.push(-1)
             split_written.push(changed[slot])
         }
-        if split_slot.len() == start -> skip
+        if split_slot.len() == start { skip }
         row: first.len()
         first.push(start)
         counts.push(split_slot.len() - start)
         heads.push(head)
         enter_of[head] = row
         close_of[tail] = row
-        if exits -> back_of[tail + 1] = row
+        if exits { back_of[tail + 1] = row }
     }
-    if split_slot.len() == 0 -> return 0
+    if split_slot.len() == 0 { return 0 }
     // The name each slot has at the current instruction, the open Loops
     // with splits (innermost last) and the open Blocks, Loops and Ifs.
-    ^current: loop slot in 0..<f.slot_type.len() -> slot
+    ^current: [loop slot in 0..<f.slot_type.len() { slot }]
     ^open_rows: [Int]{}
     ^opens: [Int]{}
     ^code: IROptCode{op: [IROp]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
@@ -136,8 +136,8 @@ ir_opt_split_loops: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
             }
         }
         ir_opt_split_put(^code, ^f, current, at)
-        if op == .Block || op == .Loop || op == .If -> opens.push(at)
-        if op == .End -> ^_: opens.pop()
+        if op == .Block || op == .Loop || op == .If { opens.push(at) }
+        if op == .End { ^_: opens.pop() }
         closing: close_of[at]
         if closing >= 0 {
             loop k in first[closing]..<(first[closing] + counts[closing]) {
@@ -170,9 +170,9 @@ ir_opt_split_loops: fn(m: IRModule, f: ^IRFunction) -> Int Never! {
 ir_opt_splittable: fn(m: IRModule, f: IRFunction, slot: Int, writes: Int, last: Int) -> Bool Never! {
     type_row: f.slot_type[slot]
     kind: m.types[type_row].kind
-    if kind != .Bool && kind != .Int && kind != .Word && kind != .Pointer -> return false
-    if ir_x64_class(ir_x64_shape(m.types[type_row])) != .General -> return false
-    if writes != 1 || f.slot_kind[slot] != .Temp -> return true
+    if kind != .Bool && kind != .Int && kind != .Word && kind != .Pointer { return false }
+    if ir_x64_class(ir_x64_shape(m.types[type_row])) != .General { return false }
+    if writes != 1 || f.slot_kind[slot] != .Temp { return true }
     op: f.op[last]
     op != .Const && op != .StackAddress && op != .Offset
 }
@@ -189,7 +189,7 @@ ir_opt_split_note: fn(mark: ^[Int], inside: ^[Int], changed: ^[Bool], touched: ^
         touched.push(slot)
     }
     inside[slot] = inside[slot] + 1
-    if write -> changed[slot] = true
+    if write { changed[slot] = true }
 }
 
 // Whether every way out of the Loop `head`..=`tail` but a Br or a Return
@@ -197,13 +197,13 @@ ir_opt_split_note: fn(mark: ^[Int], inside: ^[Int], changed: ^[Bool], touched: ^
 // before the Loop and ends right after it, and no BrIf inside leaves
 // further.
 ir_opt_split_exits: fn(f: IRFunction, head: Int, tail: Int) -> Bool Never! {
-    if head == 0 || f.op[head - 1] != .Block || f.a[head - 1] != tail + 1 -> return false
+    if head == 0 || f.op[head - 1] != .Block || f.a[head - 1] != tail + 1 { return false }
     ^nest: 0
     loop at in (head + 1)..<tail {
         op: f.op[at]
-        if op == .Block || op == .Loop || op == .If -> nest += 1
-        if op == .End -> nest -= 1
-        if op == .BrIf && f.b[at] > nest + 1 -> return false
+        if op == .Block || op == .Loop || op == .If { nest += 1 }
+        if op == .End { nest -= 1 }
+        if op == .BrIf && f.b[at] > nest + 1 { return false }
     }
     true
 }
@@ -217,25 +217,25 @@ ir_opt_split_put: fn(code: ^IROptCode, f: ^IRFunction, current: [Int], at: Int) 
     ^b: f.b[at]
     ^c: f.c[at]
     ^dst: f.dst[at]
-    if form != IR_X64_READS_NONE && form != IR_X64_READS_ARGS && a >= 0 -> a = current[a]
-    if form == IR_X64_READS_AB && b >= 0 -> b = current[b]
-    if form == IR_X64_READS_AC && c >= 0 -> c = current[c]
+    if form != IR_X64_READS_NONE && form != IR_X64_READS_ARGS && a >= 0 { a = current[a] }
+    if form == IR_X64_READS_AB && b >= 0 { b = current[b] }
+    if form == IR_X64_READS_AC && c >= 0 { c = current[c] }
     if form == IR_X64_READS_ARGS || form == IR_X64_READS_A_ARGS {
         ^renamed: false
         loop index in b..<(b + c) {
             value: f.args[index]
-            if value >= 0 && current[value] != value -> renamed = true
+            if value >= 0 && current[value] != value { renamed = true }
         }
         if renamed {
             start: f.args.len()
             loop index in b..<(b + c) {
                 value: f.args[index]
-                f.args.push(if value >= 0 -> current[value] else -> value)
+                f.args.push(if value >= 0 { current[value] } else { value })
             }
             b = start
         }
     }
-    if ir_x64_write(f, at) >= 0 && dst >= 0 -> dst = current[dst]
+    if ir_x64_write(f, at) >= 0 && dst >= 0 { dst = current[dst] }
     ir_opt_code_put(^code, op, dst, a, b, c, f.code_line[at])
 }
 

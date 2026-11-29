@@ -33,12 +33,12 @@ JetCLISolverRow: struct {
 // checked functions; its front-end errors already fail the run.
 jet_cli_prove_solver: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMember], groups: [JetCLIProveGroup], cwd: String, color: Bool) -> [JetCLISolverRow] JetCLIProveStop! {
     ^rows: [JetCLISolverRow]{}
-    ^claimed: loop _ in members -> false
+    ^claimed: [loop _ in members { false }]
     loop group in groups {
         ^owned: [JetCLIProveMember]{}
         loop (index, member) in members {
-            if claimed[index] -> skip
-            if index != group.entry && !group.files.contains(member.absolute) -> skip
+            if claimed[index] { skip }
+            if index != group.entry && !group.files.contains(member.absolute) { skip }
             claimed[index] = true
             owned.push(member.copy())
         }
@@ -48,7 +48,7 @@ jet_cli_prove_solver: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMem
             .Refused(output) -> return Err(JetCLIProveStop{output: output.copy()})
             .Checked(found) -> {
                 if found == .Val(inputs) {
-                    loop row in jet_cli_solver_rows(identity, owned, inputs, cwd) -> rows.push(row)
+                    loop row in jet_cli_solver_rows(identity, owned, inputs, cwd) { rows.push(row) }
                 }
             }
         }
@@ -96,12 +96,12 @@ jet_cli_solver_obligation_id: fn(identity: JetCLIProveIdentity, kind: String, pa
         "{diagnostic_column_at(source, span.end)}",
         formula_sha,
     }
-    loop field in fields -> jet_driver_run_receipt_frame(^out, field.bytes())
+    loop field in fields { jet_driver_run_receipt_frame(^out, field.bytes()) }
     prove_crypto.sha256(out).hex()
 }
 
 jet_cli_solver_row_order: fn(left: JetCLISolverRow, right: JetCLISolverRow) -> Ordering Never! {
-    if left.path != right.path -> return left.path <=> right.path
+    if left.path != right.path { return left.path <=> right.path }
     if left.obligation.span.start != right.obligation.span.start {
         return left.obligation.span.start <=> right.obligation.span.start
     }
@@ -119,19 +119,19 @@ jet_cli_solver_row_order: fn(left: JetCLISolverRow, right: JetCLISolverRow) -> O
 // function's file is the path the compile was given, relative to `cwd`.
 jet_cli_solver_rows: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMember], inputs: JetDriverLoweringInputs, cwd: String) -> [JetCLISolverRow] Never! {
     ^names: [String:String]{}
-    loop function in inputs.functions -> names[function.key] = function.name
+    loop function in inputs.functions { names[function.key] = function.name }
     callees: JetCLISolverCallees{decls: inputs.decls, symbols: inputs.symbols, interner: inputs.interner, names: names}
     ^files: [String]{}
     loop function in inputs.functions {
-        if !files.contains(function.source_file) -> files.push(function.source_file.copy())
+        if !files.contains(function.source_file) { files.push(function.source_file.copy()) }
     }
     ^rows: [JetCLISolverRow]{}
     loop member in members {
         home: jet_cli_solver_absolute(member.absolute, cwd)
         loop file in files {
-            if jet_cli_solver_absolute(file, cwd) != home -> skip
+            if jet_cli_solver_absolute(file, cwd) != home { skip }
             loop obligation in jet_cli_solver_obligations(inputs.functions, callees, file, member.source) {
-                formula_sha: if obligation.formula == .Val(formula) -> jet_cli_solver_formula_sha256(formula) else -> ""
+                formula_sha: if obligation.formula == .Val(formula) { jet_cli_solver_formula_sha256(formula) } else { "" }
                 obligation_id: jet_cli_solver_obligation_id(identity, obligation.kind, member.path, member.source, obligation.span, formula_sha)
                 rows.push(
                     JetCLISolverRow{
@@ -155,10 +155,10 @@ jet_cli_solver_rows: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMemb
 
 // `file` as an absolute path with empty and `.` parts dropped.
 jet_cli_solver_absolute: fn(file: String, cwd: String) -> String Never! {
-    joined: if file.starts_with("/") -> file.copy() else -> "{cwd}/{file}"
+    joined: if file.starts_with("/") { file.copy() } else { "{cwd}/{file}" }
     ^parts: [String]{}
     loop part in joined.split("/").to_list() {
-        if part != "" && part != "." -> parts.push(part)
+        if part != "" && part != "." { parts.push(part) }
     }
     "/{parts.join("/")}"
 }
@@ -183,7 +183,7 @@ jet_cli_solver_checked_outcome: fn(formula: JetCLISolverFormula) -> JetCLISolver
 }
 
 jet_cli_solver_quote_or_null: fn(value: String) -> String Never! {
-    if value == "" -> "null" else -> foundation_json_quote(value)
+    if value == "" { "null" } else { foundation_json_quote(value) }
 }
 
 // The row's evidence body, open for the derivation.
@@ -193,7 +193,7 @@ jet_cli_solver_row_body: fn(row: JetCLISolverRow, indexes: String) -> String Nev
     payload: if row.outcome == {
         .Proved(proved) -> "{{{head},\"certificate\":{proved.certificate},\"certificateSha256\":{foundation_json_quote(prove_crypto.sha256("{proved.certificate}\n".bytes()).hex())},\"counterexample\":null,{tail},\"reason\":null,\"status\":\"proved\",\"stepLimit\":{JET_CLI_SOLVER_MAX_STEPS},\"steps\":{proved.steps}}}"
         .Disproved(disproved) -> {
-            values: loop value in disproved.values -> "{{\"name\":{foundation_json_quote(value.name)},\"value\":\"{value.value}\"}}"
+            values: [loop value in disproved.values { "{{\"name\":{foundation_json_quote(value.name)},\"value\":\"{value.value}\"}}" }]
             "{{{head},\"certificate\":null,\"certificateSha256\":null,\"counterexample\":[{values.join(",")}],{tail},\"reason\":null,\"status\":\"disproved\",\"stepLimit\":{JET_CLI_SOLVER_MAX_STEPS},\"steps\":{disproved.steps}}}"
         }
         .Unknown(unknown) -> "{{{head},\"certificate\":null,\"certificateSha256\":null,\"counterexample\":null,{tail},\"reason\":{foundation_json_quote(unknown.reason)},\"status\":\"unknown\",\"stepLimit\":{JET_CLI_SOLVER_MAX_STEPS},\"steps\":{unknown.steps}}}"
@@ -212,7 +212,7 @@ jet_cli_solver_status: fn(row: JetCLISolverRow) -> String Never! {
 jet_cli_solver_count: fn(rows: [JetCLISolverRow], status: String) -> Int Never! {
     ^count: 0
     loop row in rows {
-        if jet_cli_solver_status(row) == status -> count += 1
+        if jet_cli_solver_status(row) == status { count += 1 }
     }
     count
 }
@@ -225,7 +225,7 @@ jet_cli_solver_summary_json: fn(rows: [JetCLISolverRow]) -> String Never! {
 
 // A disproved row's E2950, or None.
 jet_cli_solver_diagnostic: fn(row: JetCLISolverRow) -> Diagnostic? Never! {
-    if row.outcome == .Disproved(disproved) -> Val(jet_cli_solver_counterexample(row, disproved.values)) else -> None
+    if row.outcome == .Disproved(disproved) { Val(jet_cli_solver_counterexample(row, disproved.values)) } else { None }
 }
 
 // The report's E2950 entry, at the obligation's span.
@@ -248,7 +248,7 @@ jet_cli_solver_human: fn(rows: [JetCLISolverRow]) -> String Never! {
                 text = "{text}  Backend {JET_CLI_SOLVER_BACKEND}-v{JET_CLI_SOLVER_BACKEND_VERSION}; steps {disproved.steps}/{JET_CLI_SOLVER_MAX_STEPS}\n"
             }
             .Unknown(unknown) -> {
-                detail: if unknown.reason == row.obligation.reason && row.obligation.detail != "" -> " ({row.obligation.detail})" else -> ""
+                detail: if unknown.reason == row.obligation.reason && row.obligation.detail != "" { " ({row.obligation.detail})" } else { "" }
                 text = "{text}  Reason: {unknown.reason}{detail}\n"
             }
         }
@@ -261,8 +261,8 @@ jet_cli_solver_human: fn(rows: [JetCLISolverRow]) -> String Never! {
 // "`a = 1`", "`a = 1` and `b = 2`", "`a = 1`, `b = 2` and `c = 3`": code is
 // quoted, as diagnostic prose quotes it, so sentence case never touches a name.
 jet_cli_solver_values_text: fn(values: [JetCLISolverValue]) -> String Never! {
-    parts: loop value in values -> "`{value.name} = {value.value}`"
-    if parts.len() <= 1 -> return parts.join("")
+    parts: [loop value in values { "`{value.name} = {value.value}`" }]
+    if parts.len() <= 1 { return parts.join("") }
     "{parts.slice(0, parts.len() - 1).join(", ")} and {parts[parts.len() - 1]}"
 }
 
@@ -277,7 +277,7 @@ jet_cli_solver_return_rule: fn(claim: String) -> String? Never! {
         [String]{"result < ", "is less than "},
     }
     loop rule in rules {
-        if claim.starts_with(rule[0]) -> return Val("{rule[1]}`{claim.removeprefix(rule[0])}`")
+        if claim.starts_with(rule[0]) { return Val("{rule[1]}`{claim.removeprefix(rule[0])}`") }
     }
     None
 }
@@ -286,20 +286,20 @@ jet_cli_solver_return_rule: fn(claim: String) -> String? Never! {
 // that do it, and the fix for that kind of claim.
 jet_cli_solver_counterexample: fn(row: JetCLISolverRow, values: [JetCLISolverValue]) -> Diagnostic Never! {
     obligation: row.obligation
-    callee: if obligation.callee == "" -> "its callee" else -> "`{obligation.callee}`"
+    callee: if obligation.callee == "" { "its callee" } else { "`{obligation.callee}`" }
     subject: if obligation.kind == {
         "function_postcondition" -> "function postcondition `{obligation.function}`"
         "call_precondition" -> "call precondition {callee} in `{obligation.function}`"
         else -> "fixed-list index bound in `{obligation.function}`"
     }
     // One value reads "x = 0 satisfies … but makes …"; more read "satisfy … make".
-    satisfy: if values.len() == 1 -> "satisfies" else -> "satisfy"
-    make: if values.len() == 1 -> "makes" else -> "make"
-    holds: if obligation.pre -> "{satisfy} the precondition" else -> "{satisfy} every assumption"
+    satisfy: if values.len() == 1 { "satisfies" } else { "satisfy" }
+    make: if values.len() == 1 { "makes" } else { "make" }
+    holds: if obligation.pre { "{satisfy} the precondition" } else { "{satisfy} every assumption" }
     fix: if obligation.kind == {
         "function_postcondition" -> {
             rule: jet_cli_solver_return_rule(obligation.claim)
-            if rule == .Val(text) -> "change `{obligation.function}` so every return {text}, or correct the `#Post` claim" else -> "change `{obligation.function}` so every return makes `{obligation.claim}` true, or correct the `#Post` claim"
+            if rule == .Val(text) { "change `{obligation.function}` so every return {text}, or correct the `#Post` claim" } else { "change `{obligation.function}` so every return makes `{obligation.claim}` true, or correct the `#Post` claim" }
         }
         "call_precondition" -> "check that `{obligation.claim}` holds before calling {callee}, or correct the `#Pre` claim"
         else -> "keep the index inside the list, or give the index a type whose range fits"

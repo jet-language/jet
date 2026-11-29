@@ -58,7 +58,7 @@ ExpiringSecret: struct<T> {
     expires_at_ms: fn(self) -> Int Never! { self.deadline_ms }
 
     with: fn<R, E>(self, callback: fn(T) -> R E!) -> R (E | Expired)! {
-        if self.observer.now() > self.deadline_ms -> take_expired<T>(self.value)
+        if self.observer.now() > self.deadline_ms { take_expired<T>(self.value) }
         guard: self.value.guard_read()
         loan_secret<T, R, E>(guard.value, callback)!
     }
@@ -229,8 +229,8 @@ WrappedVaultKey: struct {
 
     impl Display {
         display: fn(self) -> String {
-            mode: if self.mode == 1 -> "recipient" else -> "passphrase"
-            key_type: if self.key_type == 1 -> "signing" else -> "x25519"
+            mode: if self.mode == 1 { "recipient" } else { "passphrase" }
+            key_type: if self.key_type == 1 { "signing" } else { "x25519" }
             "WrappedVaultKey(mode:{mode},type:{key_type},origin:{self.origin_name}@v{self.origin_generation})"
         }
     }
@@ -324,7 +324,7 @@ prepare_store: fn<T>(name: String, key: ^^T) -[Secret]> MutationPlan<T> VaultErr
 
 prepare_import_signing: fn(name: String, bytes: ^^[U8]) -[Secret]> MutationPlan<SigningKey> VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
-    if bytes.len() != 32 -> return Err(VaultError.InvalidEncoding)
+    if bytes.len() != 32 { return Err(VaultError.InvalidEncoding) }
     #Unsafe("vault key import: signing key material") {
         return vault.prepare_import_signing(name, bytes)!
     }
@@ -332,7 +332,7 @@ prepare_import_signing: fn(name: String, bytes: ^^[U8]) -[Secret]> MutationPlan<
 
 prepare_import_x25519: fn(name: String, bytes: ^^[U8]) -[Secret]> MutationPlan<X25519SecretKey> VaultError! {
     validate_name(name) ?? return Err(VaultError.InvalidName)
-    if bytes.len() != 32 -> return Err(VaultError.InvalidEncoding)
+    if bytes.len() != 32 { return Err(VaultError.InvalidEncoding) }
     #Unsafe("vault key import: X25519 secret material") {
         return vault.prepare_import_x25519(name, bytes)!
     }
@@ -461,29 +461,29 @@ PlanBits: struct {
 priv same_text: fn(left: String, right: String) -> Bool Never! {
     a: left.bytes()
     b: right.bytes()
-    if a.len() != b.len() -> return false
+    if a.len() != b.len() { return false }
     loop i in 0..<a.len() {
-        if a[i] != b[i] -> return false
+        if a[i] != b[i] { return false }
     }
     true
 }
 
 priv validate_name: fn(name: String) -> Bool? {
     raw: name.bytes()
-    if raw.len() == 0 || raw.len() > 128 -> return None
+    if raw.len() == 0 || raw.len() > 128 { return None }
     trimmed: name.trim()
     trim_ok: same_text(name, trimmed)
     dot: same_text(name, ".")
     dotdot: same_text(name, "..")
-    if trim_ok == false || dot || dotdot -> return None
+    if trim_ok == false || dot || dotdot { return None }
     nfc: unicode.nfc(name)
-    if same_text(name, nfc) == false -> return None
+    if same_text(name, nfc) == false { return None }
     loop i in 0..<raw.len() {
         n: Int{raw[i]}
-        if n < 32 || n == 47 || n == 92 || n == 127 -> return None
+        if n < 32 || n == 47 || n == 92 || n == 127 { return None }
         if n == 194 && i + 1 < raw.len() {
             next: Int{raw[i + 1]}
-            if next >= 128 && next <= 159 -> return None
+            if next >= 128 && next <= 159 { return None }
         }
     }
     Val(true)
@@ -491,21 +491,21 @@ priv validate_name: fn(name: String) -> Bool? {
 
 priv validate_reason: fn(reason: String) -> Bool? {
     raw: reason.bytes()
-    if raw.len() == 0 || raw.len() > 256 -> return None
+    if raw.len() == 0 || raw.len() > 256 { return None }
     trimmed: reason.trim()
-    if same_text(reason, trimmed) == false -> return None
+    if same_text(reason, trimmed) == false { return None }
     normalized: unicode.nfc(reason)
-    if same_text(reason, normalized) == false -> return None
+    if same_text(reason, normalized) == false { return None }
     loop i in 0..<raw.len() {
         n: Int{raw[i]}
-        if n < 32 || n == 127 -> return None
+        if n < 32 || n == 127 { return None }
         if n == 194 && i + 1 < raw.len() {
             next: Int{raw[i + 1]}
-            if next >= 128 && next <= 159 -> return None
+            if next >= 128 && next <= 159 { return None }
         }
         if n == 226 && i + 2 < raw.len() && (Int{raw[i + 1]}) == 128 {
             last: Int{raw[i + 2]}
-            if last == 168 || last == 169 -> return None
+            if last == 168 || last == 169 { return None }
         }
     }
     Val(true)
@@ -547,7 +547,7 @@ priv wrapped_nonzero: fn(bytes: [U8], at: ^Int, count: Int) -> Bool KeyWrapError
     start: wrapped_take(bytes, ^at, count) !! return Err(err)
     ^nonzero: false
     loop i in 0..<count {
-        if bytes[start + i] != (U8{0}) -> nonzero = true
+        if bytes[start + i] != (U8{0}) { nonzero = true }
     }
     Ok(nonzero)
 }
@@ -559,14 +559,14 @@ priv wrapped_metadata: fn(bytes: [U8]) -> WrappedMetadata KeyWrapError! {
     if bytes[0] != (U8{74}) || bytes[1] != (U8{86}) || bytes[2] != (U8{75}) || bytes[3] != (U8{87}) {
         return Err(wrap_error("invalid wrapped vault key encoding"))
     }
-    if bytes[4] != (U8{1}) -> return Err(wrap_error("unsupported wrapped vault key version"))
+    if bytes[4] != (U8{1}) { return Err(wrap_error("unsupported wrapped vault key version")) }
     mode: Int{bytes[5]}
-    if mode != 1 && mode != 2 -> return Err(wrap_error("unsupported wrapped vault key mode"))
+    if mode != 1 && mode != 2 { return Err(wrap_error("unsupported wrapped vault key mode")) }
     key_type: Int{bytes[6]}
     if key_type != 1 && key_type != 2 {
         return Err(wrap_error("unsupported wrapped vault key type"))
     }
-    if bytes[7] != (U8{0}) -> return Err(wrap_error("invalid wrapped vault key encoding"))
+    if bytes[7] != (U8{0}) { return Err(wrap_error("invalid wrapped vault key encoding")) }
     ^fixed: 8
     header_len: wrapped_uint(bytes, ^fixed, 4) !! return Err(err)
     ciphertext_len: wrapped_uint(bytes, ^fixed, 4) !! return Err(err)
@@ -577,10 +577,10 @@ priv wrapped_metadata: fn(bytes: [U8]) -> WrappedMetadata KeyWrapError! {
     ^at: 16
     repo_nonzero: wrapped_nonzero(bytes, ^at, 16) !! return Err(err)
     name_len: wrapped_uint(bytes, ^at, 2) !! return Err(err)
-    if name_len < 1 || name_len > 128 -> return Err(wrap_error("invalid wrapped vault key length"))
+    if name_len < 1 || name_len > 128 { return Err(wrap_error("invalid wrapped vault key length")) }
     name_at: wrapped_take(bytes, ^at, name_len) !! return Err(err)
     ^name_bytes: [U8]{}
-    loop i in 0..<name_len -> name_bytes.push(bytes[name_at + i])
+    loop i in 0..<name_len { name_bytes.push(bytes[name_at + i]) }
     name: String.from_bytes(name_bytes) !! return Err(wrap_error("invalid wrapped vault key encoding"))
     validate_name(name) ?? return Err(wrap_error("invalid wrapped vault key encoding"))
     generation: wrapped_uint(bytes, ^at, 8) !! return Err(err)
@@ -594,7 +594,7 @@ priv wrapped_metadata: fn(bytes: [U8]) -> WrappedMetadata KeyWrapError! {
     }
     if mode == 1 {
         count: wrapped_uint(bytes, ^at, 2) !! return Err(err)
-        if count < 1 || count > 16 -> return Err(wrap_error("invalid wrapped vault key length"))
+        if count < 1 || count > 16 { return Err(wrap_error("invalid wrapped vault key length")) }
         wrapped_take(bytes, ^at, 48) !! return Err(err)
         ^previous: -1
         loop _ in 0..<count {
@@ -614,7 +614,7 @@ priv wrapped_metadata: fn(bytes: [U8]) -> WrappedMetadata KeyWrapError! {
                         break
                     }
                 }
-                if order >= 0 -> return Err(wrap_error("invalid wrapped vault key encoding"))
+                if order >= 0 { return Err(wrap_error("invalid wrapped vault key encoding")) }
             }
             previous = recipient
         }
@@ -628,7 +628,7 @@ priv wrapped_metadata: fn(bytes: [U8]) -> WrappedMetadata KeyWrapError! {
             return Err(wrap_error("invalid wrapped vault key encoding"))
         }
     }
-    if at != header_end -> return Err(wrap_error("invalid wrapped vault key length"))
+    if at != header_end { return Err(wrap_error("invalid wrapped vault key length")) }
     Ok(WrappedMetadata{mode: mode, key_type: key_type, name: name, generation: generation, header_len: header_len})
 }
 
@@ -649,20 +649,20 @@ priv wrapped_metadata: fn(bytes: [U8]) -> WrappedMetadata KeyWrapError! {
 #Test("JVKW passphrase header preserves public metadata without copying key material") {
     // Exact JVKW/v1: 154-byte header, 64-byte ciphertext, 16-byte tag.
     ^bytes: [U8]{74, 86, 75, 87, 1, 2, 1, 0, 154, 0, 0, 0, 64, 0, 0, 0}
-    loop _ in 0..<16 -> bytes.push(U8{1})
+    loop _ in 0..<16 { bytes.push(U8{1}) }
     bytes.push(U8{4})
     bytes.push(U8{0})
-    loop b in "name".bytes() -> bytes.push(b)
+    loop b in "name".bytes() { bytes.push(b) }
     bytes.push(U8{1})
-    loop _ in 0..<7 -> bytes.push(U8{0})
-    loop _ in 0..<16 -> bytes.push(U8{1})
-    loop _ in 0..<32 -> bytes.push(U8{1})
-    loop _ in 0..<8 -> bytes.push(U8{0})
-    loop _ in 0..<16 -> bytes.push(U8{1})
-    loop _ in 0..<24 -> bytes.push(U8{0})
-    loop _ in 0..<16 -> bytes.push(U8{0})
-    loop b in ([U8]{0, 0, 1, 0, 3, 0, 0, 0, 1, 0, 0, 0}) -> bytes.push(b)
-    loop _ in 0..<80 -> bytes.push(U8{0})
+    loop _ in 0..<7 { bytes.push(U8{0}) }
+    loop _ in 0..<16 { bytes.push(U8{1}) }
+    loop _ in 0..<32 { bytes.push(U8{1}) }
+    loop _ in 0..<8 { bytes.push(U8{0}) }
+    loop _ in 0..<16 { bytes.push(U8{1}) }
+    loop _ in 0..<24 { bytes.push(U8{0}) }
+    loop _ in 0..<16 { bytes.push(U8{0}) }
+    loop b in ([U8]{0, 0, 1, 0, 3, 0, 0, 0, 1, 0, 0, 0}) { bytes.push(b) }
+    loop _ in 0..<80 { bytes.push(U8{0}) }
     meta: wrapped_metadata(bytes) !! panic("valid JVKW fixture rejected")
     assert_eq(meta.mode, 2)
     assert_eq(meta.key_type, 1)

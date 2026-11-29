@@ -47,7 +47,7 @@ publication_checkout_cleanup_diagnostic: fn(checkout: PublicationPublishCheckout
 publication_attach_checkout_cleanup: fn(primary: PublicationDiagnosticError, checkout: PublicationPublishCheckout, error: IOError) -> PublicationDiagnosticError Never! {
     ^diagnostic: primary.diagnostic
     existing: diagnostic.detail ?? ""
-    separator: if existing != "" && !existing.ends_with("\n") -> "\n" else -> ""
+    separator: if existing != "" && !existing.ends_with("\n") { "\n" } else { "" }
     diagnostic.detail = Val("{existing}{separator}cleanup failed: {publication_checkout_cleanup_problem(checkout, error)}")
     PublicationDiagnosticError{diagnostic: diagnostic}
 }
@@ -108,16 +108,16 @@ publication_checkout_git: fn(registry: PublicationRegistryConfig, transport: Pub
 // `path` relative to the checkout `repo`, with `/` separators; None when it
 // escapes the checkout.
 publication_checkout_relative: fn(repo: String, path: String) -> String? Never! {
-    prefix: if repo.ends_with("/") -> repo else -> "{repo}/"
-    if !path.starts_with(prefix) -> return None
+    prefix: if repo.ends_with("/") { repo } else { "{repo}/" }
+    if !path.starts_with(prefix) { return None }
     relative: path.removeprefix(prefix)
-    if relative == "" -> return None
+    if relative == "" { return None }
     Val(relative)
 }
 
 publication_staged_path_allowed: fn(allowed: [String], staged: String) -> Bool Never! {
     loop path in allowed {
-        if pkg_paths.is_relative_to(pkg_paths.of(staged), pkg_paths.of(path)) -> return true
+        if pkg_paths.is_relative_to(pkg_paths.of(staged), pkg_paths.of(path)) { return true }
     }
     false
 }
@@ -160,13 +160,13 @@ publication_push_index_inner: fn(registry: PublicationRegistryConfig, repo: Stri
         add.push(relative)
     }
     added: publication_checkout_git(registry, transport, repo, add)!
-    if !added.success -> return Err(publication_registry_cache_error(registry, "git add failed"))
+    if !added.success { return Err(publication_registry_cache_error(registry, "git add failed")) }
     staged: publication_checkout_git(registry, transport, repo, [String]{"diff", "--cached", "--name-only"})!
     if !staged.success {
         return Err(publication_registry_cache_error(registry, "git staged-path inspection failed"))
     }
     loop line in staged.output.lines() {
-        if line.trim() == "" -> skip
+        if line.trim() == "" { skip }
         if !publication_staged_path_allowed(allowed, line) {
             return Err(publication_registry_cache_error(registry, "publication attempted to stage a path outside its transaction"))
         }
@@ -213,15 +213,15 @@ publication_verify_remote_winner: fn(registry: PublicationRegistryConfig, expect
         .Ok(matched) -> { verdict = matched }
         .Err(error) -> failure = Val(error)
     }
-    if publication_finish_publish_checkout(checkout, failure) == .Val(error) -> return Err(error)
+    if publication_finish_publish_checkout(checkout, failure) == .Val(error) { return Err(error) }
     Ok(verdict)
 }
 
 publication_verify_remote_winner_in: fn(registry: PublicationRegistryConfig, repo: String, expected: PublicationIndexEntry) -[FS, Env, Time]> Bool PublicationDiagnosticError! {
     entries: publication_verify_registry_package(repo, registry.name, expected.name)!
     loop actual in entries {
-        if actual.version != expected.version -> skip
-        if actual != expected -> return Ok(false)
+        if actual.version != expected.version { skip }
+        if actual != expected { return Ok(false) }
         publication_snapshot_verified_artifact(repo, actual) !! return Err(PublicationDiagnosticError{diagnostic: publication_e2607("concurrent registry winner", "{err}")})
         return Ok(true)
     }
@@ -235,7 +235,7 @@ publication_rebuild_publication_after_race: fn(registry: PublicationRegistryConf
     if publication_rebuild_publication_in(registry, checkout.path, stale_repo, message, entry) == .Err(error) {
         failure = Val(error)
     }
-    if publication_finish_publish_checkout(checkout, failure) == .Val(error) -> return Err(error)
+    if publication_finish_publish_checkout(checkout, failure) == .Val(error) { return Err(error) }
 }
 
 publication_rebuild_publication_in: fn(registry: PublicationRegistryConfig, repo: String, stale_repo: String, message: String, expected: PublicationIndexEntry) -[FS, Env, Exec, Net, Time, Time.Wait]> PublicationDiagnosticError! {
@@ -275,7 +275,7 @@ publication_rebuild_publication_in: fn(registry: PublicationRegistryConfig, repo
         paths.push(publication_artifact_path(repo, expected.name, expected.version) !! return Err(publication_registry_cache_error(registry, "{err}")))
     }
     metadata: publication_refresh_registry_metadata(repo, registry.name) !! return Err(publication_registry_cache_error(registry, err.diagnostic.what))
-    loop path in metadata.paths -> paths.push(path)
+    loop path in metadata.paths { paths.push(path) }
     publication_push_index_inner(registry, repo, message, paths, Val(expected), false)!
 }
 
@@ -296,21 +296,21 @@ publication_remote_contains_entry: fn(registry: PublicationRegistryConfig, trans
             return false
         }
     }
-    if !shown.success -> return false
+    if !shown.success { return false }
     ^matched: false
     loop line in shown.output.lines() {
         if publication_index_parse_line(line) == .Val(entry) {
-            if entry == expected -> matched = true
+            if entry == expected { matched = true }
         }
     }
-    if !matched -> return false
+    if !matched { return false }
     artifact: publication_artifact_path(repo, expected.name, expected.version) !! return false
-    if !publication_checkout_remote_has(registry, transport, repo, remote, artifact) -> return false
+    if !publication_checkout_remote_has(registry, transport, repo, remote, artifact) { return false }
     metadata: publication_registry_package_metadata_path(repo, expected.name) !! return false
     transparency: files.join(repo, "transparency")
     loop path in
         ([String]{metadata, files.join(transparency, "log"), files.join(transparency, "checkpoint")}) {
-        if !publication_checkout_remote_has(registry, transport, repo, remote, path) -> return false
+        if !publication_checkout_remote_has(registry, transport, repo, remote, path) { return false }
     }
     true
 }

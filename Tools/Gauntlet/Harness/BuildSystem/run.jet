@@ -149,17 +149,17 @@ count: fn(flag: String, value: String?) -> Int {
 run_step: fn(spec: ProcessSpec) -> Step {
     started: time.instant()
     done: spec.timeout(1800s).run() ?? return Step{code: None, output: "", errors: "{err}", wall_ns: started.elapsed().ns}
-    Step{code: if done.timed_out || done.signal != None -> None else -> Val(done.code), output: done.output, errors: done.errors, wall_ns: started.elapsed().ns}
+    Step{code: if done.timed_out || done.signal != None { None } else { Val(done.code) }, output: done.output, errors: done.errors, wall_ns: started.elapsed().ns}
 }
 
 // The step `spec` runs, which must exit 0; `what` and `argv` name it in the
 // failure, with the last three lines of its stderr.
 checked: fn(what: String, argv: [String], spec: ProcessSpec) -> Step Err! {
     done: run_step(spec)
-    if done.code == Val(0) -> return Ok(done)
-    ended: if done.code == .Val(code) -> "exited {code}" else -> "did not exit"
+    if done.code == Val(0) { return Ok(done) }
+    ended: if done.code == .Val(code) { "exited {code}" } else { "did not exit" }
     lines: done.errors.trim().split("\n").to_list()
-    tail: lines.slice(if lines.len() > 3 -> lines.len() - 3 else -> 0, lines.len())
+    tail: lines.slice(if lines.len() > 3 { lines.len() - 3 } else { 0 }, lines.len())
     Err("{what}: `{argv.join(" ")}` {ended}: {tail.join(" | ")}")
 }
 
@@ -178,22 +178,22 @@ machine: fn() -> Machine {
 // The samples `values` summarized; the median of an even count is the mean
 // of its middle two, rounded.
 summary: fn(values: [Int]) -> Summary? {
-    if values.len() == 0 -> return None
+    if values.len() == 0 { return None }
     ^sorted: values.copy()
     sorted.sort()
     mid: sorted.len() /% 2
-    median: if sorted.len() % 2 == 1 -> sorted[mid] else -> Int{math.round(Float.from_int(sorted[mid - 1] + sorted[mid]) / 2.0)}
+    median: if sorted.len() % 2 == 1 { sorted[mid] } else { Int{math.round(Float.from_int(sorted[mid - 1] + sorted[mid]) / 2.0)} }
     Val(Summary{samples_ns: values, median_ns: median, min_ns: sorted[0], max_ns: sorted[sorted.len() - 1]})
 }
 
 // Removes `path` and everything under it, when it exists.
 remove_if_exists: fn(path: String) Err! {
-    if files.exists(path) -> files.remove_all(path)
+    if files.exists(path) { files.remove_all(path) }
 }
 
 verdict_of: fn(target: Dyn, ratio: Float) -> String {
-    win: if number_at(target, "ratio_max") == .Val(bound) -> ratio <= bound else -> ratio < (number_at(target, "ratio_lt") ?? 0.0)
-    if win -> "win" else -> "loss"
+    win: if number_at(target, "ratio_max") == .Val(bound) { ratio <= bound } else { ratio < (number_at(target, "ratio_lt") ?? 0.0) }
+    if win { "win" } else { "loss" }
 }
 
 // The project, the private stores and caches, and the samples so far.
@@ -307,13 +307,13 @@ Workspace: struct {
     measure: fn(^self, cell: Dyn, id: String, peer: String) -> Int Err! {
         argv: self.expand(texts_at(cell, peer))
         what: "{id} ({peer})"
-        done: if peer == "jet" -> self.must_jet(what, argv) else -> checked(what, argv, process.cmd(argv).cwd(self.nix_dir))
+        done: if peer == "jet" { self.must_jet(what, argv) } else { checked(what, argv, process.cmd(argv).cwd(self.nix_dir)) }
         // An eval cell builds nothing, so only Nix's printed derivation is checked.
         if {
             id == "eval" && peer == "nix" && !done.output.trim().ends_with(".drv") -> return Err("nix eval printed {json.stringify(Dyn.Text(done.output.copy()))}")
             id == "eval" -> {}
             peer == "jet" -> self.validate_jet()
-            else -> self.validate_nix(done, if id == "cold_cache" -> self.nix_store_root else -> "")
+            else -> self.validate_nix(done, if id == "cold_cache" { self.nix_store_root } else { "" })
         }
         Ok(done.wall_ns)
     }
@@ -322,14 +322,14 @@ Workspace: struct {
     rounds: fn(^self, cells: [Dyn], samples: Int, warmups: Int) Err! {
         self.set_up()
         loop round in 0..<(warmups + samples) {
-            order: if round % 2 == 0 -> ["jet", "nix"] else -> ["nix", "jet"]
+            order: if round % 2 == 0 { ["jet", "nix"] } else { ["nix", "jet"] }
             loop at in 0..<cells.len() {
                 id: self.rows[at].id.copy()
                 loop peer in order {
                     self.prepare(id, peer)
                     wall: self.measure(cells[at], id, peer)
-                    if round < warmups -> skip
-                    if peer == "jet" -> self.rows[at].jet.push(wall) else {
+                    if round < warmups { skip }
+                    if peer == "jet" { self.rows[at].jet.push(wall) } else {
                         self.rows[at].nix.push(wall)
                     }
                 }
@@ -377,15 +377,15 @@ measure_build_system: fn(axis: Dyn, options: Options, work_dir: String, repo: St
     cells: items_at(axis, "cells")
     ^space: open_workspace(work_dir, options.jet, repo, cells)
     ^failures: [String]{}
-    if space.rounds(cells, samples, warmups) == .Err(error) -> failures.push(error.message)
+    if space.rounds(cells, samples, warmups) == .Err(error) { failures.push(error.message) }
     ^measured: [CellReceipt]{}
     loop row in space.rows {
         complete: row.jet.len() == samples && row.nix.len() == samples
         jet: summary(row.jet)
         nix: summary(row.nix)
-        ratio: if complete && jet == .Val(left) && nix == .Val(right) -> Val(four_places(Float.from_int(left.median_ns) / Float.from_int(right.median_ns))) else -> Float?{None}
-        verdict: if ratio == .Val(value) -> verdict_of(row.target, value) else -> "unmeasured"
-        measured.push(CellReceipt{id: row.id, target: row.target, status: if complete -> "measured" else -> "unmeasured", jet: jet, nix: nix, ratio: ratio, verdict: verdict})
+        ratio: if complete && jet == .Val(left) && nix == .Val(right) { Val(four_places(Float.from_int(left.median_ns) / Float.from_int(right.median_ns))) } else { Float?{None} }
+        verdict: if ratio == .Val(value) { verdict_of(row.target, value) } else { "unmeasured" }
+        measured.push(CellReceipt{id: row.id, target: row.target, status: if complete { "measured" } else { "unmeasured" }, jet: jet, nix: nix, ratio: ratio, verdict: verdict})
     }
     passed: failures.len() == 0 && measured.all(fn(cell) { cell.verdict == "win" })
     Ok(
@@ -407,16 +407,16 @@ measure_build_system: fn(axis: Dyn, options: Options, work_dir: String, repo: St
 table: fn(receipt: Receipt) -> String {
     ^lines: ["cell\tjet_ms\tnix_ms\tjet/nix\ttarget\tverdict"]
     loop cell in receipt.cells {
-        bound: if number_at(cell.target, "ratio_max") == .Val(max) -> "<= {max:Fixed(2)}" else -> "< {(number_at(cell.target, "ratio_lt") ?? 0.0):Fixed(2)}"
-        ratio: if cell.ratio == .Val(value) -> "{value}" else -> "-"
+        bound: if number_at(cell.target, "ratio_max") == .Val(max) { "<= {max:Fixed(2)}" } else { "< {(number_at(cell.target, "ratio_lt") ?? 0.0):Fixed(2)}" }
+        ratio: if cell.ratio == .Val(value) { "{value}" } else { "-" }
         lines.push("{cell.id}\t{milliseconds(cell.jet)}\t{milliseconds(cell.nix)}\t{ratio}\t{bound}\t{cell.verdict}")
     }
-    loop failure in receipt.failures -> lines.push("failure: {failure}")
+    loop failure in receipt.failures { lines.push("failure: {failure}") }
     lines.join("\n")
 }
 
 milliseconds: fn(found: Summary?) -> String {
-    if found == .Val(summary) -> return "{(Float.from_int(summary.median_ns) / 1000000.0):Fixed(1)}"
+    if found == .Val(summary) { return "{(Float.from_int(summary.median_ns) / 1000000.0):Fixed(1)}" }
     "-"
 }
 
@@ -428,7 +428,7 @@ measure_from_manifest: fn(options: Options) -> Receipt Err! {
     manifest: json.parse(files.read(files.join(repo, "Tools/Gauntlet/measurement-manifest.json")))
     axis: dyn_at(manifest, "axes/build_system")
     issues: build_system_contract_issues(axis)
-    if issues.len() > 0 -> return Err(issues.join("; "))
+    if issues.len() > 0 { return Err(issues.join("; ")) }
     receipt: measure_build_system(axis, options, options.work_dir ?? files.mkdtemp("jet-build-system-"), repo)
     if options.receipt == .Val(path) {
         target: files.absolute(path)
@@ -441,5 +441,5 @@ measure_from_manifest: fn(options: Options) -> Receipt Err! {
 run: fn() {
     receipt: measure_from_manifest(parse_options(process.args())) !! fail(err.message)
     print(table(receipt))
-    if receipt.failures.len() > 0 -> process.exit(1)
+    if receipt.failures.len() > 0 { process.exit(1) }
 }

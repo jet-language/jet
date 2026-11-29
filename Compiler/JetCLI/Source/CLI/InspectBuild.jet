@@ -103,7 +103,7 @@ jet_cli_build_report: fn(query: JetDriverBuildQueryResult, subject: String?, jso
             return "{jet_cli_status_render("inspect.build", true, [jet_cli_status_field("label", jet_cli_status_text(explanation.label)), jet_cli_status_field("provenance", jet_cli_status_texts(explanation.provenance))])}\n"
         }
         ^text: "{explanation.label}\n"
-        loop fact in explanation.provenance -> text += "  {fact}\n"
+        loop fact in explanation.provenance { text += "  {fact}\n" }
         return text
     }
     if json {
@@ -113,8 +113,8 @@ jet_cli_build_report: fn(query: JetDriverBuildQueryResult, subject: String?, jso
     }
     graph: query.graph ?? panic("checked plan lost its graph")
     ^text: ""
-    loop target in graph.targets -> text += "target\t{target.name}\t{target.kind}\n"
-    loop action in graph.actions -> text += "action\t{action.name}\t{action.outputs.join(",")}\n"
+    loop target in graph.targets { text += "target\t{target.name}\t{target.kind}\n" }
+    loop action in graph.actions { text += "action\t{action.name}\t{action.outputs.join(",")}\n" }
     text
 }
 
@@ -139,7 +139,7 @@ jet_cli_inspect_build_times: fn(file: String, json: Bool, color: Bool) -[FS]> Je
         name: jet_cli_status_string(jet_cli_status_get(row, "name")) ?? return malformed
         wall: jet_cli_status_integer(jet_cli_status_get(row, "wall_ms")) ?? return malformed
         reused: jet_cli_status_boolean(jet_cli_status_get(row, "reused")) ?? return malformed
-        out = "{out}{kind}\t{name}\t{wall}\t{if reused -> "reused" else -> "made"}\n"
+        out = "{out}{kind}\t{name}\t{wall}\t{if reused { "reused" } else { "made" }}\n"
     }
     jet_cli_done(out, "", JET_DRIVER_EXIT_OK)
 }
@@ -172,7 +172,7 @@ jet_cli_inspect_build_options: fn(file: String, json: Bool, color: Bool) -[FS]> 
 }
 
 jet_cli_build_query_failure: fn(request: JetDriverCompileRequest, query: JetDriverBuildQueryResult, file: String, json: Bool, color: Bool, verbose: Bool) -> JetDriverVerbOutput Never! {
-    if query.internal_problem == .Val(problem) -> return jet_cli_ice(problem)
+    if query.internal_problem == .Val(problem) { return jet_cli_ice(problem) }
     diagnostics: jet_driver_present_diagnostics(query.diagnostics, request.authorized_sources, query.generated_source_files)
     errors: jet_cli_errors(diagnostics)
     if errors.len() == 0 {
@@ -181,12 +181,12 @@ jet_cli_build_query_failure: fn(request: JetDriverCompileRequest, query: JetDriv
     ^source: ""
     loop root in request.authorized_sources.roots {
         loop input in root.files {
-            if input.path == request.authorized_sources.entry_path -> source = input.source
+            if input.path == request.authorized_sources.entry_path { source = input.source }
         }
     }
     ^shown: [Diagnostic]{}
     loop diagnostic in diagnostics {
-        if verbose || diagnostic.severity != DIAGNOSTIC_LINT -> shown.push(diagnostic)
+        if verbose || diagnostic.severity != DIAGNOSTIC_LINT { shown.push(diagnostic) }
     }
     if json {
         return {stdout: jet_cli_reports_status_json("diagnostics", false, jet_cli_report_base(file), file, source, shown), stderr: "", exit_code: jet_driver_problems_exit(shown)}
@@ -212,7 +212,7 @@ jet_cli_build_query_failure: fn(request: JetDriverCompileRequest, query: JetDriv
 // then its own package from that package's entry (jet_cli_workspace_package_entry).
 jet_cli_build_package: fn(file: String, color: Bool, options: BuildOptions, build_args: [String], threads: Int?, invocation: JetCLIInvocationAuthority?, locked: Bool, trace_sink: JetCLITraceSink?) -> JetDriverVerbOutput {
     members: jet_cli_build_workspace_members(file, color, options, threads, locked, trace_sink)!
-    if members.exit_code != JET_DRIVER_EXIT_OK -> return members
+    if members.exit_code != JET_DRIVER_EXIT_OK { return members }
     jet_cli_build_package_as(jet_cli_workspace_package_entry(file, color), color, options, build_args, threads, invocation, None, locked, trace_sink)!
 }
 
@@ -224,7 +224,7 @@ jet_cli_build_package: fn(file: String, color: Bool, options: BuildOptions, buil
 // it is no workspace index.
 jet_cli_workspace_package_entry: fn(file: String, color: Bool) -[FS, Env]> String Never! {
     index: jet_cli_workspace_index_of(file, color) ?? return file.copy()
-    if jet_cli_declares_build_entry(build_files.read(file) !! "") -> return file.copy()
+    if jet_cli_declares_build_entry(build_files.read(file) !! "") { return file.copy() }
     loop relative in JET_CLI_STOCK_ENTRIES {
         path: jet_cli_checked_file(index.root, relative) ?? skip
         return path
@@ -245,9 +245,9 @@ jet_cli_workspace_package_entry: fn(file: String, color: Bool) -[FS, Env]> Strin
 // files, by path and kind.
 jet_cli_build_plan_moments: fn(graph: BuildPlanExecution) -> [CompilerEventRecord] Never! {
     ^outputs: [TComptimeValue]{}
-    loop target in graph.targets -> outputs.push(TComptimeValue.String{value: target.name})
+    loop target in graph.targets { outputs.push(TComptimeValue.String{value: target.name}) }
     ^steps: [TComptimeValue]{}
-    loop action in graph.actions -> steps.push(TComptimeValue.String{value: action.name})
+    loop action in graph.actions { steps.push(TComptimeValue.String{value: action.name}) }
     ^moments: [CompilerEventRecord]{compiler_event_record(COMPILER_EVENT_BUILD_PLANNED, [TComptimeValue]{TComptimeValue.List{values: outputs}, TComptimeValue.List{values: steps}})}
     loop asset in graph.files {
         moments.push(compiler_event_record(COMPILER_EVENT_BUILD_ASSET, [TComptimeValue]{TComptimeValue.String{value: asset.path}, TComptimeValue.String{value: asset.kind}}))
@@ -271,7 +271,7 @@ jet_cli_build_package_as: fn(file: String, color: Bool, options: BuildOptions, b
     // The plan query is the trace's `build.plan` span: the check of the
     // build entry and its `build: fn` run, whose driver phases trace inside
     // it (BuildQueries.jet jet_driver_query_build_plan).
-    if trace_sink == .Val(sink) -> sink.begin("build.plan", "", -1, -1)
+    if trace_sink == .Val(sink) { sink.begin("build.plan", "", -1, -1) }
     // What `build: fn` read through `find`, `embed_file` and `embed_bytes`.
     ^build_reads: [JetDriverComptimeInputRecord]{}
     // The moment hooks the package's sources declare, run on its plan.
@@ -312,7 +312,7 @@ jet_cli_build_package_as: fn(file: String, color: Bool, options: BuildOptions, b
                 query.plan == .Val(plan) -> {
                     if jet_cli_settings_package(snapshot) == .Val(package) {
                         recorded: jet_cli_record_build_contributions(plan, package, response.request, color)
-                        if recorded.move() == .Val(refusal) -> refused = Val(refusal)
+                        if recorded.move() == .Val(refusal) { refused = Val(refusal) }
                     }
                     selection = Val(build_plan_selection(plan))
                     execution = Val(build_plan_execution(plan))
@@ -320,7 +320,7 @@ jet_cli_build_package_as: fn(file: String, color: Bool, options: BuildOptions, b
                     policy = query.authority_policy
                     generated = build_plan_generated(plan)
                     ^keyed: response.request.move()
-                    if options.profile != "" -> keyed.profile = options.profile
+                    if options.profile != "" { keyed.profile = options.profile }
                     keyed.setting_overrides = options.settings
                     entry_lock: jet_cli_entry_lock(snapshot)
                     if entry_lock.move() == .Val(lock) {
@@ -333,7 +333,7 @@ jet_cli_build_package_as: fn(file: String, color: Bool, options: BuildOptions, b
                     // alone; it is written and locked as the whole function the
                     // target compiles load.
                     loop index in 0..<generated.len() {
-                        if generated[index].rewrites == None -> skip
+                        if generated[index].rewrites == None { skip }
                         loop module_row in target_generated {
                             if module_row.relative_path == generated[index].path {
                                 generated[index].source = module_row.source.copy()
@@ -344,8 +344,8 @@ jet_cli_build_package_as: fn(file: String, color: Bool, options: BuildOptions, b
             }
         }
     }
-    if trace_sink == .Val(sink) -> sink.end("build.plan", if refused == None -> 1 else -> 0)
-    if refused.move() == .Val(output) -> return output
+    if trace_sink == .Val(sink) { sink.end("build.plan", if refused == None { 1 } else { 0 }) }
+    if refused.move() == .Val(output) { return output }
     selected: selection ?? return jet_cli_ice("the completed build query has no plan")
     if selected.unsupported.len() > 0 {
         return jet_cli_build_failed("`jet build` doesn't run these build targets yet: {selected.unsupported.join(", ")}", jet_cli_why("E2105"), "select an executable target with `b.default(...)`, or build its source file directly", color)
@@ -361,7 +361,7 @@ jet_cli_build_package_as: fn(file: String, color: Bool, options: BuildOptions, b
                     return jet_cli_report_output("", policy_refusal.code, policy_refusal.what, jet_cli_why(policy_refusal.code), policy_refusal.fix, color, JET_DRIVER_EXIT_USAGE)
                 }
             }
-            loop note in notes -> jet_cli_write_notice("{note}\n")
+            loop note in notes { jet_cli_write_notice("{note}\n") }
             // The command line and profile removals were noted before the compile (jet_cli_build_options).
             loop choice in build_options_check_removals(enforced) {
                 if choice.layer == BuildOptionLayer.Code {
@@ -410,11 +410,11 @@ jet_cli_build_package_as: fn(file: String, color: Bool, options: BuildOptions, b
     // target's compile reads it after the graph runs.
     ^produced: [String]{}
     loop action in graph.actions {
-        loop output in action.outputs -> produced.push(output.copy())
+        loop output in action.outputs { produced.push(output.copy()) }
     }
     missing: jet_cli_build_missing_sources(root, selected, generated, produced)
     if missing.len() > 0 {
-        return jet_cli_build_failed("{if missing.len() == 1 -> "a build target source doesn't" else -> "{missing.len()} build target sources don't"} exist: {missing.join(", ")}", jet_cli_why("E2105"), "create the file, or remove it from the target's sources in `build: fn`", color)
+        return jet_cli_build_failed("{if missing.len() == 1 { "a build target source doesn't" } else { "{missing.len()} build target sources don't" }} exist: {missing.join(", ")}", jet_cli_why("E2105"), "create the file, or remove it from the target's sources in `build: fn`", color)
     }
     // The package's moment hooks run on the settled plan before any step
     // runs or anything is written (jet_cli_moment_hooks_run).
@@ -426,7 +426,7 @@ jet_cli_build_package_as: fn(file: String, color: Bool, options: BuildOptions, b
     // `build: fn`'s own reads are locked beside what it generated, under the
     // same `--locked` check.
     ^generated_inputs: jet_cli_generated_lock_inputs(generated)
-    loop input in jet_cli_comptime_lock_rows(root, build_reads) -> generated_inputs.push(input)
+    loop input in jet_cli_comptime_lock_rows(root, build_reads) { generated_inputs.push(input) }
     if locked {
         if pkg_lock_record_generated_inputs(root, generated_inputs, true, BuildStamp.default()) == .Err(error) {
             return jet_cli_lock_refusal(error, color)
@@ -434,29 +434,29 @@ jet_cli_build_package_as: fn(file: String, color: Bool, options: BuildOptions, b
     }
     // Under `--locked`, what each action output held before the graph runs,
     // so one that drifts from its lock row is put back.
-    before: if locked -> jet_cli_action_outputs_snapshot(root, produced) else -> [JetCLIActionOutput]{}
+    before: if locked { jet_cli_action_outputs_snapshot(root, produced) } else { [JetCLIActionOutput]{} }
     shadowed: jet_cli_generated_shadow(file, root, generated, color)
-    if shadowed.move() == .Val(refusal) -> return refusal
+    if shadowed.move() == .Val(refusal) { return refusal }
     // Under `write_generated: on` every generated source is written; a
     // module a step reads is that step's input, promised to it, so it is
     // written before any step runs whatever the option says (JetDriver
     // BuildSession/Schedule.jet).
     write_all: build_options_value(selected_options, "write_generated") == "on"
     unwritten: jet_cli_generated_write(file, root, generated, graph, write_all, color)
-    if unwritten.move() == .Val(refusal) -> return refusal
+    if unwritten.move() == .Val(refusal) { return refusal }
     built: jet_cli_build_run_graph(graph, projected, generated, settings, selected, root, policy, invocation, member, selected_options, threads, target_generated, trace_sink, color)!
-    if built.exit_code != JET_DRIVER_EXIT_OK -> return built
+    if built.exit_code != JET_DRIVER_EXIT_OK { return built }
     // Each action output is locked beside what `build: fn` generated and
     // read, as a generated input of the targets. A locked build whose outputs
     // drift from their rows is refused, with the outputs restored.
     outputs: jet_cli_action_output_lock_rows(root, produced)
-    drifted: if locked -> jet_cli_locked_action_drift(root, outputs) else -> None
+    drifted: if locked { jet_cli_locked_action_drift(root, outputs) } else { None }
     if drifted == .Val(path) {
         jet_cli_action_outputs_restore(root, before)
         return jet_cli_lock_refusal(LockError.Reported(pkg_lock_e3512("locked generated input `{path}` drifted", "`--locked` requires generated input and output hashes to match the unified lock exactly", "rerun without `--locked` to review and record the new generated provenance")), color)
     }
     if !locked {
-        loop row in outputs -> generated_inputs.push(row)
+        loop row in outputs { generated_inputs.push(row) }
     }
     ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     // A `build: fn` that selects no executable keeps the stock build of the
@@ -465,7 +465,7 @@ jet_cli_build_package_as: fn(file: String, color: Bool, options: BuildOptions, b
         source: build_files.read(file) !! ""
         if jet_cli_top_level_function_lines(source, "run").len() > 0 {
             output = jet_cli_compile_target(file, jet_cli_stem(file), source, [String]{}, target_generated, color, selected_options.move(), threads, invocation, trace_sink)!
-            if output.exit_code != JET_DRIVER_EXIT_OK -> return output
+            if output.exit_code != JET_DRIVER_EXIT_OK { return output }
         }
     }
     if !locked && generated_inputs.len() > 0 {
@@ -493,20 +493,20 @@ jet_cli_build_missing_sources: fn(root: String, selected: BuildPlanSelection, ge
 
 jet_cli_build_missing_target_sources: fn(root: String, target: BuildPlanExecutable, generated: [BuildSessionGeneratedModule], produced: [String], missing: ^[String]) -[FS]> Never! {
     loop source in target.sources {
-        if produced.contains(source) || build_files.exists(jet_cli_entry_join(root, source)) -> skip
+        if produced.contains(source) || build_files.exists(jet_cli_entry_join(root, source)) { skip }
         made: loop made_module in generated {
             if made_module.path == source {
                 break true
             }
         } ?? false
-        if !made -> missing.push("`{source}` of `{target.name}`")
+        if !made { missing.push("`{source}` of `{target.name}`") }
     }
 }
 
 // Whether a step of `graph` reads `path`.
 jet_cli_build_steps_read: fn(graph: BuildPlanExecution, path: String) -> Bool Never! {
     loop action in graph.actions {
-        if action.inputs.contains(path) -> return true
+        if action.inputs.contains(path) { return true }
     }
     false
 }
@@ -514,7 +514,7 @@ jet_cli_build_steps_read: fn(graph: BuildPlanExecution, path: String) -> Bool Ne
 // The `[[comptime_inputs]]` rows of `generated`: each source's package-relative
 // path and the SHA-256 of its bytes.
 jet_cli_generated_lock_inputs: fn(generated: [BuildSessionGeneratedModule]) -> [ComptimeInput] Never! {
-    inputs: loop source_file in generated -> ComptimeInput{path: source_file.path.copy(), hash: "sha256:{pkg_sha256_hex(source_file.source.bytes())}"}
+    inputs: [loop source_file in generated { ComptimeInput{path: source_file.path.copy(), hash: "sha256:{pkg_sha256_hex(source_file.source.bytes())}"} }]
     inputs
 }
 
@@ -531,7 +531,7 @@ JetCLIActionOutput: struct {
 jet_cli_action_output_paths: fn(produced: [String]) -> [String] Never! {
     ^paths: [String]{}
     loop path in produced {
-        if path.starts_with(".jet/") || paths.contains(path) -> skip
+        if path.starts_with(".jet/") || paths.contains(path) { skip }
         paths.push(path.copy())
     }
     paths
@@ -539,12 +539,12 @@ jet_cli_action_output_paths: fn(produced: [String]) -> [String] Never! {
 
 // What each action output `produced` names holds under `root` now.
 jet_cli_action_outputs_snapshot: fn(root: String, produced: [String]) -[FS]> [JetCLIActionOutput] Never! {
-    loop path in jet_cli_action_output_paths(produced) -> {
+    [loop path in jet_cli_action_output_paths(produced) {
         full: jet_cli_entry_join(root, path)
         present: build_files.is_file(full)
-        bytes: if present -> build_files.read_bytes(full) !! [U8]{} else -> [U8]{}
+        bytes: if present { build_files.read_bytes(full) !! [U8]{} } else { [U8]{} }
         JetCLIActionOutput{path: path, present: present, bytes: bytes}
-    }
+    }]
 }
 
 // Put each snapshotted action output back: its old bytes, or no file. One
@@ -579,9 +579,9 @@ jet_cli_action_output_lock_rows: fn(root: String, produced: [String]) -[FS]> [Co
 // same hash.
 jet_cli_locked_action_drift: fn(root: String, outputs: [ComptimeInput]) -[FS]> String? Never! {
     loaded: pkg_lock_load(root)
-    recorded: if loaded.move() == .Val(lock) -> lock.comptime_inputs else -> [ComptimeInput]{}
+    recorded: if loaded.move() == .Val(lock) { lock.comptime_inputs } else { [ComptimeInput]{} }
     loop output in outputs {
-        if !recorded.contains(output) -> return Val(output.path.copy())
+        if !recorded.contains(output) { return Val(output.path.copy()) }
     }
     None
 }
@@ -594,7 +594,7 @@ jet_cli_locked_action_drift: fn(root: String, outputs: [ComptimeInput]) -[FS]> S
 // report points at the `b.generate` call in the build file `file`.
 jet_cli_generated_shadow: fn(file: String, root: String, generated: [BuildSessionGeneratedModule], color: Bool) -[FS]> JetDriverVerbOutput? Never! {
     loaded: pkg_lock_load(root)
-    recorded: if loaded.move() == .Val(lock) -> lock.comptime_inputs else -> [ComptimeInput]{}
+    recorded: if loaded.move() == .Val(lock) { lock.comptime_inputs } else { [ComptimeInput]{} }
     loop source_file in generated {
         path: jet_cli_entry_join(root, source_file.path)
         ^prefix: root.copy()
@@ -604,17 +604,17 @@ jet_cli_generated_shadow: fn(file: String, root: String, generated: [BuildSessio
                 break true
             }
         } ?? false
-        if !linked && !build_files.exists(path) -> skip
+        if !linked && !build_files.exists(path) { skip }
         if !linked && build_files.is_file(path) {
             on_disk: build_files.read(path) !! ""
-            if on_disk == source_file.source -> skip
+            if on_disk == source_file.source { skip }
             digest: "sha256:{pkg_sha256_hex(on_disk.bytes())}"
             managed: loop input in recorded {
                 if input.path == source_file.path && input.hash == digest {
                     break true
                 }
             } ?? false
-            if managed -> skip
+            if managed { skip }
         }
         return Val(jet_cli_generated_report(file, source_file, "E3510", "`b.generate(\"{source_file.name}\")` would shadow the module at `{source_file.path}`", "generation is additive: what you wrote is always what compiles", "rename the generated module, or delete the hand-written one", color))
     }
@@ -631,14 +631,14 @@ jet_cli_generated_shadow: fn(file: String, root: String, generated: [BuildSessio
 jet_cli_generated_write: fn(file: String, root: String, generated: [BuildSessionGeneratedModule], graph: BuildPlanExecution, write_all: Bool, color: Bool) -[FS, IO]> JetDriverVerbOutput? Never! {
     ^written: [JetCLIActionOutput]{}
     loop source_file in generated {
-        if !write_all && !jet_cli_build_steps_read(graph, source_file.path) -> skip
+        if !write_all && !jet_cli_build_steps_read(graph, source_file.path) { skip }
         path: jet_cli_entry_join(root, source_file.path)
         present: build_files.is_file(path)
-        before: if present -> build_files.read_bytes(path) !! [U8]{} else -> [U8]{}
+        before: if present { build_files.read_bytes(path) !! [U8]{} } else { [U8]{} }
         if jet_cli_generated_publish(path, source_file.source) == .Val(problem) {
             jet_cli_action_outputs_restore(root, written)
             directory: jet_cli_parent(source_file.path) ?? "."
-            fix: if write_all -> "make `{directory}` writable and clear what stands at `{source_file.path}{JET_CLI_GENERATED_STAGED}`, or build with `--write-generated off`" else -> "make `{directory}` writable and clear what stands at `{source_file.path}{JET_CLI_GENERATED_STAGED}`"
+            fix: if write_all { "make `{directory}` writable and clear what stands at `{source_file.path}{JET_CLI_GENERATED_STAGED}`, or build with `--write-generated off`" } else { "make `{directory}` writable and clear what stands at `{source_file.path}{JET_CLI_GENERATED_STAGED}`" }
             // The file system names the absolute path; the report names it from the package folder.
             return Val(jet_cli_generated_report(file, source_file, "E3502", "`b.generate(\"{source_file.name}\")` couldn't be written to `{source_file.path}`: {problem.replace("{root}/", "")}", "generated Jet must become a whole file before it is checked, so a build that can't write one of its modules leaves none of them written", fix, color))
         }
@@ -674,7 +674,7 @@ jet_cli_generated_publish: fn(path: String, source: String) -[FS]> String? Never
 // no place.
 jet_cli_generated_report: fn(file: String, row: BuildSessionGeneratedModule, code: String, what: String, why: String, fix: String, color: Bool) -[FS]> JetDriverVerbOutput Never! {
     source: build_files.read(file) !! ""
-    at: if row.producer == None && row.package == None && row.start < row.end && row.end <= source.count_bytes() -> Val(Span{start: row.start, end: row.end}) else -> Span?{None}
+    at: if row.producer == None && row.package == None && row.start < row.end && row.end <= source.count_bytes() { Val(Span{start: row.start, end: row.end}) } else { Span?{None} }
     report: diagnostic_from_registry(code, at, what, why, fix)
     reports: [Diagnostic]{report}
     {stdout: "", stderr: jet_driver_report_problems(file, source, reports, color, false), exit_code: JET_DRIVER_EXIT_USER_ERROR, failure: Val(JetDriverFailure{reports: reports, notice: ""})}
@@ -703,7 +703,7 @@ jet_cli_build_workspace_members: fn(file: String, color: Bool, options: BuildOpt
             .Refused(plan) -> return jet_cli_execute(plan)!
             .Absent -> {}
         }
-        loop notice in notices -> jet_cli_write_notice(notice)
+        loop notice in notices { jet_cli_write_notice(notice) }
         found: entry ?? skip
         if {
             jet_cli_package_declares_build_entry(found.path) -> {
@@ -711,11 +711,11 @@ jet_cli_build_workspace_members: fn(file: String, color: Bool, options: BuildOpt
             }
             else -> {
                 source: build_files.read(found.path) !! skip
-                if jet_cli_top_level_function_lines(source, "run").len() == 0 -> skip
+                if jet_cli_top_level_function_lines(source, "run").len() == 0 { skip }
                 built = jet_cli_compile_target(found.path, jet_cli_stem(found.path), source, [String]{}, [JetDriverGeneratedModule]{}, color, options, threads, None, trace_sink)!
             }
         }
-        if built.exit_code != JET_DRIVER_EXIT_OK -> return built
+        if built.exit_code != JET_DRIVER_EXIT_OK { return built }
     }
     built
 }
@@ -733,7 +733,7 @@ jet_cli_workspace_index_of: fn(file: String, color: Bool) -[FS]> JetCLIWorkspace
     root: jet_cli_parent(canonical) ?? return None
     if jet_cli_workspace_source(root, color) == {
         .Index(path) -> {
-            if (build_files.realpath(path) !! path) != canonical -> return None
+            if (build_files.realpath(path) !! path) != canonical { return None }
             Val(JetCLIWorkspaceIndex{root: root, path: path})
         }
         .Absent | .Authority(_) | .Failed(_) -> None
@@ -743,18 +743,18 @@ jet_cli_workspace_index_of: fn(file: String, color: Bool) -[FS]> JetCLIWorkspace
 // `members` with each after the members its manifest names as path `deps:`,
 // index order among those ready; members in a dependency cycle keep index order.
 jet_cli_workspace_build_order: fn(root: String, members: [JetCLIWorkspaceMember]) -[FS, Env]> [JetCLIWorkspaceMember] Never! {
-    directories: loop member in members -> {
+    directories: [loop member in members {
         member_root: jet_cli_entry_join(root, member.path)
         build_files.realpath(member_root) !! member_root
-    }
-    needs: (loop directory in directories -> jet_cli_workspace_member_needs(directory, directories))
-    ^placed: (loop _ in directories -> false)
+    }]
+    needs: ([loop directory in directories { jet_cli_workspace_member_needs(directory, directories) }])
+    ^placed: ([loop _ in directories { false }])
     ^order: [JetCLIWorkspaceMember]{}
     ^progressed: true
     loop progressed {
         progressed = false
         loop (index, member) in members {
-            if placed[index] -> skip
+            if placed[index] { skip }
             ready: loop need in needs[index] {
                 if !placed[need] {
                     break false
@@ -768,7 +768,7 @@ jet_cli_workspace_build_order: fn(root: String, members: [JetCLIWorkspaceMember]
         }
     }
     loop (index, member) in members {
-        if !placed[index] -> order.push(member.copy())
+        if !placed[index] { order.push(member.copy()) }
     }
     order
 }
@@ -782,7 +782,7 @@ jet_cli_workspace_member_needs: fn(directory: String, directories: [String]) -[F
         if manifest.dependencies[name] == .Path(path) {
             target: build_files.realpath(jet_cli_entry_join(directory, path)) !! skip
             loop (index, candidate) in directories {
-                if candidate == target && candidate != directory -> needs.push(index)
+                if candidate == target && candidate != directory { needs.push(index) }
             }
         }
     }
@@ -795,9 +795,9 @@ jet_cli_workspace_member_needs: fn(directory: String, directories: [String]) -[F
 // the target's whole folder, which every listed source is in
 // (jet_cli_prepare_snapshot).
 jet_cli_check_library: fn(file: String, source: String, sources: [String], generated: [JetDriverGeneratedModule], color: Bool, threads: Int?, trace_sink: JetCLITraceSink?) -> JetDriverVerbOutput {
-    if trace_sink == .Val(sink) -> sink.begin("sources", "", -1, -1)
+    if trace_sink == .Val(sink) { sink.begin("sources", "", -1, -1) }
     prepared: jet_cli_prepare_overlays(file, file, [JetDriverSourceDocument]{}, color, threads, JetDriverCompileMode.Check, false, true)
-    if trace_sink == .Val(sink) -> sink.end("sources", jet_cli_prepared_file_count(prepared))
+    if trace_sink == .Val(sink) { sink.end("sources", jet_cli_prepared_file_count(prepared)) }
     if prepared.move() == {
         .Refused(refusal) -> refusal
         .Prepared(request, snapshot) -> {
@@ -812,7 +812,7 @@ jet_cli_check_library: fn(file: String, source: String, sources: [String], gener
                     if errors.len() > 0 {
                         return JetDriverVerbOutput{stdout: "", stderr: diagnostic_render_all(file, source, errors, color), exit_code: JET_DRIVER_EXIT_USER_ERROR}
                     }
-                    if result.internal_problem == .Val(problem) -> return jet_cli_ice(problem)
+                    if result.internal_problem == .Val(problem) { return jet_cli_ice(problem) }
                     JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
                 }
             }
@@ -838,12 +838,12 @@ jet_cli_settings_package: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> Jet
     ^declared: false
     loop root in snapshot.roots {
         facts: jet_cli_root_package_facts(root) ?? skip
-        if facts.settings.len() > 0 -> declared = true
+        if facts.settings.len() > 0 { declared = true }
         if root.identity == snapshot.entry_root_identity {
             entry = Val(JetCLISettingsPackage{root: root.canonical_path.copy(), name: facts.name.move()})
         }
     }
-    if !declared -> return None
+    if !declared { return None }
     entry
 }
 
@@ -852,20 +852,20 @@ jet_cli_settings_package: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> Jet
 // compile reports it.
 jet_cli_root_package_facts: fn(root: JetDriverAuthorizedSourceRoot) -> PackageFacts? Never! {
     loop file in root.files {
-        if file.relative_path != "package.jet" -> skip
+        if file.relative_path != "package.jet" { skip }
         facts: PackageFacts.parse_uncomposed(file.source, file.path) !! return None
         return Val(facts)
     }
     loop relative in JET_CLI_STOCK_ENTRIES {
         loop file in root.files {
-            if file.relative_path != relative -> skip
+            if file.relative_path != relative { skip }
             inline: if PackageFacts.parse_inline(file.source, file.path) == {
                 .Ok(value) -> value
                 .Err(_) -> {
                     return None
                 }
             }
-            if inline.move() == .Val(carrier) -> return Val(carrier.facts.move())
+            if inline.move() == .Val(carrier) { return Val(carrier.facts.move()) }
         }
     }
     None
@@ -893,7 +893,7 @@ JetCLIContributedRequest: struct {
 jet_cli_contributed_request: fn(owned_request: ^^JetDriverCompileRequest, load_generated: Bool, color: Bool) -> JetCLIContributedRequest {
     ^request: owned_request.move()
     probe: jet_driver_entry_build_probe(^request)!
-    if !probe.has_build && !probe.profiled -> return {request: request.move(), refusal: None}
+    if !probe.has_build && !probe.profiled { return {request: request.move(), refusal: None} }
     declared: probe.has_build
     settings: jet_cli_settings_package(request.authorized_sources)
     if settings == None && ((!load_generated && declared) || request.generated_modules.len() > 0) {
@@ -966,19 +966,19 @@ jet_cli_generated_request: fn(owned_request: ^^JetDriverCompileRequest) -> JetCL
     response: jet_driver_query_build_plan(request, ^scope, generated_only: true)!
     query: response.query.move()
     ^folded: response.request.move()
-    if query.internal_problem != None -> return {request: folded.move(), reports: [Diagnostic]{}}
+    if query.internal_problem != None { return {request: folded.move(), reports: [Diagnostic]{}} }
     if !query.complete {
         // The build's own reports, after the compile's (build_reports_from).
         ^own: [Diagnostic]{}
         if query.build_reports_from >= 0 {
             loop (index, report) in query.diagnostics.move() {
-                if index >= query.build_reports_from -> own.push(report)
+                if index >= query.build_reports_from { own.push(report) }
             }
         }
         return {request: folded.move(), reports: own}
     }
     folded.generated_modules = query.generated.move()
-    reports: if folded.mode == JetDriverCompileMode.Check -> query.tidy.move() else -> [Diagnostic]{}
+    reports: if folded.mode == JetDriverCompileMode.Check { query.tidy.move() } else { [Diagnostic]{} }
     {request: folded.move(), reports: reports}
 }
 
@@ -1005,11 +1005,11 @@ jet_cli_record_build_contributions: fn(plan: BuildSessionPlan, package: JetCLISe
             },
         )
     }
-    loop overridden in jet_driver_overridden_entry_writers(request) -> facts.push(overridden)
+    loop overridden in jet_driver_overridden_entry_writers(request) { facts.push(overridden) }
     if pkg_lock_load(package.root) == .Val(lock) && lock.build_stamp != None {
         ^recorded: [LockedBuildContribution]{}
         loop row in lock.build_contributions {
-            if row.package == package.name -> recorded.push(row.copy())
+            if row.package == package.name { recorded.push(row.copy()) }
         }
         if pkg_lock_sorted_contributions(recorded) == pkg_lock_locked_build_contribution_set(package.name, facts) {
             return None
@@ -1061,17 +1061,17 @@ jet_cli_lock_reports: fn(reports: [Diagnostic], color: Bool) -> JetDriverVerbOut
 // does the effect summary.
 jet_cli_lock_effect_rows: fn(file: String, result: JetDriverCompileResult, snapshot: JetDriverAuthorizedSourceSnapshot, locked: Bool, color: Bool, json: Bool) -[FS, Env, Time]> JetDriverVerbOutput Never! {
     ^recorded: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-    if result.package_effects.len() == 0 -> return recorded
+    if result.package_effects.len() == 0 { return recorded }
     root: jet_cli_manifest_root(jet_cli_parent(file) ?? ".") ?? return recorded
     gains: pkg_lock_record_effect_rows(root, result.package_effects, locked) !! return jet_cli_lock_refusal(err, color)
     if locked && gains.len() > 0 {
         ^reports: [Diagnostic]{}
         loop gain in gains {
-            loop reach in gain.reaches -> reports.push(pkg_lock_e3513(gain.name, reach))
+            loop reach in gain.reaches { reports.push(pkg_lock_e3513(gain.name, reach)) }
         }
         return jet_cli_lock_reports(jet_driver_present_diagnostics(reports, snapshot, result.generated_source_files), color)
     }
-    if json -> return recorded
+    if json { return recorded }
     loop gain in gains {
         loop reach in gain.reaches {
             recorded.stderr = "{recorded.stderr}{pkg_lock_widened_note(gain.name, reach)}"
@@ -1088,11 +1088,11 @@ jet_cli_lock_effect_rows: fn(file: String, result: JetDriverCompileResult, snaps
 // A loose file, a compile that read none and a `locked` build record nothing.
 jet_cli_lock_comptime_inputs: fn(file: String, result: JetDriverCompileResult, locked: Bool, color: Bool) -[FS, Env, Exec, Time]> JetDriverVerbOutput Never! {
     recorded: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-    if locked || result.comptime_inputs.len() == 0 -> return recorded
+    if locked || result.comptime_inputs.len() == 0 { return recorded }
     root: jet_cli_manifest_root(jet_cli_parent(file) ?? ".") ?? return recorded
     physical: build_files.realpath(root) !! root
     inputs: jet_cli_comptime_lock_rows(physical, result.comptime_inputs)
-    if inputs.len() == 0 -> return recorded
+    if inputs.len() == 0 { return recorded }
     stamp: pkg_lock_build_stamp(root, false) !! return jet_cli_lock_refusal(err, color)
     if pkg_lock_record_generated_inputs(root, inputs, false, stamp) == .Err(error) {
         return jet_cli_lock_refusal(error, color)
@@ -1112,7 +1112,7 @@ jet_cli_comptime_lock_rows: fn(physical: String, read: [JetDriverComptimeInputRe
             skip
         }
         file: build_files.realpath(input.file) !! input.file.copy()
-        if !file.starts_with("{physical}/") -> skip
+        if !file.starts_with("{physical}/") { skip }
         inputs.push(ComptimeInput{path: file.slice(physical.len() + 1..<file.len()), hash: "sha256:{input.sha256}"})
     }
     inputs
@@ -1124,26 +1124,26 @@ jet_cli_comptime_lock_rows: fn(physical: String, read: [JetDriverComptimeInputRe
 // as the loader displays it beside the package root).
 jet_cli_build_code_options: fn(file: String, set: [BuildSessionOption]) -> [BuildOptionChoice] {
     ^choices: [BuildOptionChoice]{}
-    if set.len() == 0 -> return choices
+    if set.len() == 0 { return choices }
     directory: jet_cli_parent(file) ?? "."
     root: jet_cli_manifest_root(directory) ?? directory
-    relative: if file.starts_with("{root}/") -> file.slice(root.len() + 1..<file.len()) else -> file
+    relative: if file.starts_with("{root}/") { file.slice(root.len() + 1..<file.len()) } else { file }
     // A dependency's site (`../tool/tool.jet`) resolves against the root's
     // canonical path, which a relative root (`handed`, `.`) is not.
     physical: build_files.realpath(root) !! root
     loop option in set {
-        site: if option.file == "" -> relative else -> option.file
+        site: if option.file == "" { relative } else { option.file }
         source: build_files.read(jet_driver_physical_path(physical, site)) !! ""
         bytes: source.bytes()
         ^end: option.start
-        if end > bytes.len() -> end = bytes.len()
+        if end > bytes.len() { end = bytes.len() }
         ^line: 1
         loop index in 0..<end {
-            if bytes[index] == (U8{10}) -> line += 1
+            if bytes[index] == (U8{10}) { line += 1 }
         }
         row: build_option_row(option.name) ?? panic("the build session set `{option.name}`, which is no build-option row")
         value: build_option_argument(row, option.value)
-        written: if option.pinned -> "b.pin(.{option.name}, {value})" else -> "b.{option.name}({value})"
+        written: if option.pinned { "b.pin(.{option.name}, {value})" } else { "b.{option.name}({value})" }
         choices.push(BuildOptionChoice{name: option.name.copy(), value: option.value.copy(), layer: BuildOptionLayer.Code, written: written, site: "at {site}:{line}", pinned: option.pinned})
     }
     choices
@@ -1165,7 +1165,7 @@ jet_cli_build_host: fn(owned_request: ^^JetDriverCompileRequest, scope: ^JetDriv
 jet_cli_build_duration: fn(value: Float) -> String Never! {
     bits: build_math.to_bits(value)
     raw_exponent: (bits >> 52) & 2047
-    if raw_exponent == 2047 -> panic("build record duration must be finite")
+    if raw_exponent == 2047 { panic("build record duration must be finite") }
     ^significand: bits & 4503599627370495
     ^exponent: -1071
     if raw_exponent != 0 {
@@ -1175,13 +1175,13 @@ jet_cli_build_duration: fn(value: Float) -> String Never! {
     ^scaled: significand * 125
     if exponent < 0 {
         shift: -exponent
-        if shift > 60 -> scaled = 0 else {
+        if shift > 60 { scaled = 0 } else {
             divisor: 1 << shift
             quotient: scaled /% divisor
             remainder: scaled % divisor
             half: divisor /% 2
             scaled = quotient
-            if remainder > half || (remainder == half && quotient % 2 != 0) -> scaled += 1
+            if remainder > half || (remainder == half && quotient % 2 != 0) { scaled += 1 }
         }
         exponent = 0
     }
@@ -1189,7 +1189,7 @@ jet_cli_build_duration: fn(value: Float) -> String Never! {
     loop {
         digits.push(scaled % 10)
         scaled /%= 10
-        if scaled == 0 -> break
+        if scaled == 0 { break }
     }
     loop exponent > 0 {
         ^carry: 0
@@ -1198,17 +1198,17 @@ jet_cli_build_duration: fn(value: Float) -> String Never! {
             digits[index] = doubled % 10
             carry = doubled /% 10
         }
-        if carry != 0 -> digits.push(carry)
+        if carry != 0 { digits.push(carry) }
         exponent -= 1
     }
-    loop digits.len() < 4 -> digits.push(0)
+    loop digits.len() < 4 { digits.push(0) }
     ^bytes: [U8]{}
-    if bits < 0 -> bytes.push(U8{45})
+    if bits < 0 { bytes.push(U8{45}) }
     ^index: digits.len()
     loop index > 0 {
         index -= 1
         bytes.push(U8{48 + digits[index]})
-        if index == 3 -> bytes.push(U8{46})
+        if index == 3 { bytes.push(U8{46}) }
     }
     String.from_bytes(bytes) !! panic("decimal digits are ASCII")
 }

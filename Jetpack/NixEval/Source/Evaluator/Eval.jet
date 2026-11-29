@@ -57,7 +57,7 @@ NixEvaluator: struct {
     evaluate_source: fn(^self, source: String, base_path: String) -> NixEvalValue NixEvalError! {
         tokens: NixEvalLexer.tokenize(source)!
         syntax: NixEvalParser.parse(tokens, self.exprs.len())!
-        loop node in syntax.nodes -> self.exprs.push(node)
+        loop node in syntax.nodes { self.exprs.push(node) }
         frame: self.root_frame(base_path)
         self.evaluate_expr(syntax.root, frame, 0)!
     }
@@ -194,7 +194,7 @@ NixEvaluator: struct {
             }
             .List(values) -> {
                 ^items: [Int]{}
-                loop value in values -> items.push(self.expression_thunk(value, frame))
+                loop value in values { items.push(self.expression_thunk(value, frame)) }
                 NixEvalValue.List(items)
             }
             .Lambda(_, _) -> NixEvalValue.Function{lambda: expression, frame: frame}
@@ -228,7 +228,7 @@ NixEvaluator: struct {
             .If(condition, then_branch, else_branch) -> {
                 chosen: self.evaluate_expr(condition, frame, depth + 1)!
                 flag: nixeval_condition(chosen)!
-                branch: if flag -> then_branch else -> else_branch
+                branch: if flag { then_branch } else { else_branch }
                 self.evaluate_expr(branch, frame, depth + 1)!
             }
             .Merge(left, right) -> {
@@ -260,7 +260,7 @@ NixEvaluator: struct {
             }
             nixeval_push_text(^value, text.value)
             loop context in text.contexts {
-                if !nixeval_contains_text(contexts, context) -> contexts.push(context)
+                if !nixeval_contains_text(contexts, context) { contexts.push(context) }
             }
         }
         Ok(NixEvalText{value: String.from_bytes(value) !! "", contexts: contexts}.into_value())
@@ -415,7 +415,7 @@ NixEvaluator: struct {
                 nested[nixeval_slice(key, prefix.len(), key.len())] = entry.value
             }
         }
-        if nested.len() == 0 -> return None
+        if nested.len() == 0 { return None }
         Val(self.value_thunk(NixEvalValue.AttrSet(nested)))
     }
 
@@ -463,7 +463,7 @@ NixEvaluator: struct {
         if !nixeval_is_required_system(target) {
             return Err(NixEvalError.Unsupported("cross target authority returned unsupported system {target}"))
         }
-        scoped: if prefix == "" -> "cross:{target}" else -> "cross:{target}:{prefix}"
+        scoped: if prefix == "" { "cross:{target}" } else { "cross:{target}:{prefix}" }
         Ok(Val(self.value_thunk(NixEvalValue.Packages(NixEvalPackageSet{prefix: scoped, overlay: None}))))
     }
 
@@ -484,7 +484,7 @@ NixEvaluator: struct {
 
     // The external flake whose sources are being evaluated, if any.
     active_flake: fn(self) -> String? Never! {
-        if self.active_flakes.len() == 0 -> return None
+        if self.active_flakes.len() == 0 { return None }
         Val(self.active_flakes[self.active_flakes.len() - 1])
     }
 
@@ -495,8 +495,8 @@ NixEvaluator: struct {
         if self.imports >= NIXEVAL_IMPORT_LIMIT {
             return Err(NixEvalError.ResourceLimit("foreign flake imports exceed {NIXEVAL_IMPORT_LIMIT} files"))
         }
-        active_path: if self.active_flakes.len() == 0 -> path else -> "{self.active_flakes[self.active_flakes.len() - 1]}:{path}"
-        if nixeval_contains_text(self.active_imports, active_path) -> return Err(NixEvalError.Cycle)
+        active_path: if self.active_flakes.len() == 0 { path } else { "{self.active_flakes[self.active_flakes.len() - 1]}:{path}" }
+        if nixeval_contains_text(self.active_imports, active_path) { return Err(NixEvalError.Cycle) }
         self.imports += 1
         self.active_imports.push(active_path)
         if self.import_source(path) == {
@@ -518,7 +518,7 @@ NixEvaluator: struct {
         }
         bytes: path.bytes()
         slash: nixeval_last_byte(bytes, 47)
-        parent: if slash < 0 -> "" else -> nixeval_slice(bytes, 0, slash)
+        parent: if slash < 0 { "" } else { nixeval_slice(bytes, 0, slash) }
         self.evaluate_source(source, parent)!
     }
 
@@ -530,7 +530,7 @@ NixEvaluator: struct {
         if self.authority == None {
             return Err(NixEvalError.Unsupported("external flakes require explicit provider authority"))
         }
-        if nixeval_contains_text(self.active_flakes, reference) -> return Err(NixEvalError.Cycle)
+        if nixeval_contains_text(self.active_flakes, reference) { return Err(NixEvalError.Cycle) }
         if self.imports >= NIXEVAL_IMPORT_LIMIT {
             return Err(NixEvalError.ResourceLimit("external flake sources exceed {NIXEVAL_IMPORT_LIMIT} files"))
         }
@@ -558,7 +558,7 @@ NixEvaluator: struct {
     }
 
     project_external_flake: fn(^self, root: NixEvalValue) -> NixEvalValue NixEvalError! {
-        if root.is_function() -> return self.apply_flake_arguments(root)!
+        if root.is_function() { return self.apply_flake_arguments(root)! }
         fields: root.attr_fields() ?? return Err(NixEvalError.TypeMismatch{expected: "external flake attribute set", actual: root.type_name()})
         outputs: self.attr_field(fields, "outputs") ?? return Ok(NixEvalValue.AttrSet(fields))
         forced: self.force(outputs)!
@@ -599,7 +599,7 @@ NixEvaluator: struct {
     }
 
     extend_overlay: fn(^self, table: Int, fields: [String:Int]) Never! {
-        loop entry in fields -> self.overlays[table][entry.key] = entry.value
+        loop entry in fields { self.overlays[table][entry.key] = entry.value }
     }
 
     // Apply one overlay function to `current` with `final_table` as the final
@@ -644,7 +644,7 @@ NixEvaluator: struct {
             .AttrSet(fields) -> {
                 additions: nixeval_attribute_set(right, "attribute set")!
                 ^merged: fields
-                loop entry in additions -> merged[entry.key] = entry.value
+                loop entry in additions { merged[entry.key] = entry.value }
                 return Ok(NixEvalValue.AttrSet(merged))
             }
             .Null | .Bool(_) | .Integer(_) | .Str(_) | .Contextual(_, _) | .Path(_) | .Package(_) | .CrossPackages(_) | .BuiltinsNamespace | .LibraryNamespace | .List(_) | .Derivation(_, _) | .Function(_, _) | .Native(_) -> {}
@@ -696,7 +696,7 @@ nixeval_resolve_path_literal: fn(raw: String, base: String) -> String NixEvalErr
     }
     ^components: [String]{}
     loop component in base.split("/") {
-        if component != "" -> components.push(component)
+        if component != "" { components.push(component) }
     }
     loop component in raw.split("/") {
         if component == {

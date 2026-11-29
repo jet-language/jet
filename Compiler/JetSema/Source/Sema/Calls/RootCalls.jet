@@ -33,9 +33,9 @@ SemaRootCallTarget: struct {
 // parameters (`generic_names`).
 sema_root_call_param_accepts: fn(signature: Type, generic_names: [String], receiver_type: Type, check: SemaBodyCheck) -> Bool {
     params: sema_call_params_from_type(signature) ?? return false
-    if params.len() == 0 || params[0].convention != AccessConvention.Read -> return false
+    if params.len() == 0 || params[0].convention != AccessConvention.Read { return false }
     declared: params[0].ty ?? return false
-    if declared == .Named(name) && generic_names.contains(name) -> return true
+    if declared == .Named(name) && generic_names.contains(name) { return true }
     parameter_type: sema_call_resolved_type(declared, check.environment.*, check.program.*)
     type_identity_equal(parameter_type, receiver_type) || sema_expr_numeric_widening_to(receiver_type, parameter_type) == (Val(true))
 }
@@ -44,11 +44,11 @@ sema_root_call_param_accepts: fn(signature: Type, generic_names: [String], recei
 sema_root_call_local: fn(method: String, receiver_type: Type, check: SemaBodyCheck) -> Bool {
     nearest: sema_scope_resolve_index(check.scopes, method) ?? return false
     symbol: sema_scope_binding_symbol(check.environment.*, check.scopes, nearest)
-    if symbol.kind != SymbolKind.Function -> return false
+    if symbol.kind != SymbolKind.Function { return false }
     facts: sema_contract_function_facts(check.environment.*, check.program.*, symbol.id) ?? return false
-    if !facts.root_receiver -> return false
+    if !facts.root_receiver { return false }
     signature: symbol.ty ?? return false
-    generic_names: loop param in sema_scope_declaration_function_type_params(check, symbol.id) -> param.name
+    generic_names: [loop param in sema_scope_declaration_function_type_params(check, symbol.id) { param.name }]
     sema_root_call_param_accepts(signature, generic_names, receiver_type, check)
 }
 
@@ -56,7 +56,7 @@ sema_root_call_local: fn(method: String, receiver_type: Type, check: SemaBodyChe
 // whole-module import, is a `#Root` function: the cheap gate that keeps the
 // receiver probe off every other method call.
 sema_root_call_named: fn(method: String, check: SemaBodyCheck) -> Bool {
-    if method == "print" -> return true
+    if method == "print" { return true }
     if sema_scope_resolve_index(check.scopes, method) == .Val(nearest) {
         symbol: sema_scope_binding_symbol(check.environment.*, check.scopes, nearest)
         if symbol.kind == SymbolKind.Function && sema_contract_function_facts(check.environment.*, check.program.*, symbol.id) == .Val(facts) && facts.root_receiver {
@@ -71,7 +71,7 @@ sema_root_call_named: fn(method: String, check: SemaBodyCheck) -> Bool {
 sema_root_call_imported: fn(method: String, receiver: Type?, check: SemaBodyCheck) -> [SemaRootCallTarget] {
     ^targets: [SemaRootCallTarget]{}
     graph: check.program.registration_graph
-    if !graph.root_functions -> return targets
+    if !graph.root_functions { return targets }
     module_index: sema_scope_caller_index(check.environment.*, graph) ?? return targets
     ^aliases: [String]{}
     loop import_row in graph.modules[module_index].imports {
@@ -86,7 +86,7 @@ sema_root_call_imported: fn(method: String, receiver: Type?, check: SemaBodyChec
     ^seen: [String]{}
     loop alias in aliases.move() {
         imported: sema_call_source_import_target(check.environment.*, check.program.*, alias) ?? skip
-        if seen.contains(imported.module_identity) -> skip
+        if seen.contains(imported.module_identity) { skip }
         seen.push(imported.module_identity)
         target_index: sema_registration_module_index_text(graph, imported.module_identity) ?? skip
         export: sema_registration_resolve_export(graph, target_index, method, check.environment.module_identity, check.environment.package_identity) ?? skip
@@ -96,9 +96,9 @@ sema_root_call_imported: fn(method: String, receiver: Type?, check: SemaBodyChec
             skip
         }
         if receiver == .Val(receiver_type) {
-            generic_names: loop param in registered.generic_params -> param.name
-            signature: sema_type_resolve_declared_with_generics(graph, registered.signature, export.source_module_identity, loop param in registered.generic_params -> TGenericParam{name: param.name, bounds: [SymbolID]{}})
-            if !sema_root_call_param_accepts(signature, generic_names, receiver_type, check) -> skip
+            generic_names: [loop param in registered.generic_params { param.name }]
+            signature: sema_type_resolve_declared_with_generics(graph, registered.signature, export.source_module_identity, [loop param in registered.generic_params { TGenericParam{name: param.name, bounds: [SymbolID]{}} }])
+            if !sema_root_call_param_accepts(signature, generic_names, receiver_type, check) { skip }
         }
         shown: "{alias}.{method}"
         targets.push(SemaRootCallTarget{alias: Val(alias), shown: shown})
@@ -124,35 +124,35 @@ sema_root_call_owner_declares: fn(receiver_type: Type, method: String, method_sp
 // `#Root` function that accepts the receiver; unhandled otherwise.
 sema_root_call_try: fn(receiver: Expr, method: String, method_span: Span, type_args: [Type], args: [CallArg], expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     unhandled: SemaMethodSpecialCheck{handled: false, value: None}
-    if !sema_root_call_named(method, check) -> return unhandled
+    if !sema_root_call_named(method, check) { return unhandled }
     ^probe_diagnostics: [Diagnostic]{}
     probed: sema_probe_expression(receiver, None, ^check, ^probe_diagnostics) ?? return unhandled
     receiver_type: sema_call_resolved_type(probed.ty, check.environment.*, check.program.*)
     ^candidates: [SemaRootCallTarget]{}
     local: sema_root_call_local(method, receiver_type, check)
-    if local -> candidates.push(SemaRootCallTarget{alias: None, shown: method})
+    if local { candidates.push(SemaRootCallTarget{alias: None, shown: method}) }
     if method == "print" && !local && !sema_root_call_owner_declares(receiver_type, method, method_span, check) && sema_call_gate_is_unshadowed(method, check.scopes) && sema_call_ambient_printable(receiver_type, check.environment.*, check.program.*) {
         candidates.push(SemaRootCallTarget{alias: None, shown: "core.term.print"})
     }
     loop imported in sema_root_call_imported(method, Val(receiver_type), check) {
         candidates.push(imported)
     }
-    if candidates.len() == 0 -> return unhandled
+    if candidates.len() == 0 { return unhandled }
     failed: SemaMethodSpecialCheck{handled: true, value: None}
     if sema_root_call_owner_declares(receiver_type, method, method_span, check) {
         check.diagnostics.push(sema_error("E0105", method_span, "dot call `.{method}()` conflicts with a method on `{type_name(receiver_type)}`", "a `#Root` function cannot silently compete with a real instance method", "rename the `#Root` function or call it as `{method}(value, …)`"))
-        loop argument in args -> ^_: sema_check_expression(argument.expr, None, ^check)
+        loop argument in args { ^_: sema_check_expression(argument.expr, None, ^check) }
         return failed
     }
     if candidates.len() > 1 {
-        names: loop candidate in candidates -> candidate.shown
+        names: [loop candidate in candidates { candidate.shown }]
         check.diagnostics.push(sema_error("E0105", method_span, "dot call `.{method}()` is ambiguous", "more than one imported `#Root` function accepts this receiver: {names.join(", ")}", "call one function explicitly: `{method}(value, …)`"))
-        loop argument in args -> ^_: sema_check_expression(argument.expr, None, ^check)
+        loop argument in args { ^_: sema_check_expression(argument.expr, None, ^check) }
         return failed
     }
     ^call_args: [CallArg]{CallArg{convention: AccessConvention.Read, expr: receiver, span: method_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}
-    loop argument in args -> call_args.push(argument.copy())
+    loop argument in args { call_args.push(argument.copy()) }
     call: Call{name: method, name_span: method_span, type_args: type_args, args: call_args}
-    rewritten: if candidates[0].alias == .Val(alias) -> Expr.MethodCall{receiver: Expr.Ident{name: alias, span: method_span, id: AST_NODE_GENERATED}, method: method, method_span: method_span, owner_type_args: [Type]{}, type_args: type_args, args: call_args, id: AST_NODE_GENERATED} else -> Expr.Call{call: call, id: AST_NODE_GENERATED}
+    rewritten: if candidates[0].alias == .Val(alias) { Expr.MethodCall{receiver: Expr.Ident{name: alias, span: method_span, id: AST_NODE_GENERATED}, method: method, method_span: method_span, owner_type_args: [Type]{}, type_args: type_args, args: call_args, id: AST_NODE_GENERATED} } else { Expr.Call{call: call, id: AST_NODE_GENERATED} }
     SemaMethodSpecialCheck{handled: true, value: sema_check_expression(rewritten, expected, ^check)}
 }

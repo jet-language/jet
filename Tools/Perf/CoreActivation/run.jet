@@ -180,11 +180,11 @@ run: fn() -> Never Err! {
         i += 2
     }
     samples: Int.parse(args["samples"].trim()) !! 0
-    if samples < 1 -> return Err("--samples must be a positive integer")
+    if samples < 1 { return Err("--samples must be a positive integer") }
     table: batteries()
     names: args["batteries"].split(",").to_list()
     unknown: names.find(fn(name) { !batteries().has_key(name) })
-    if unknown == .Val(name) -> return Err("unknown battery {name}")
+    if unknown == .Val(name) { return Err("unknown battery {name}") }
     jet: args["jet"]
     work: args["work"]
     files.create_dir_all(work)
@@ -229,7 +229,7 @@ run: fn() -> Never Err! {
         commit: git(root, [String]{"rev-parse", "HEAD"}).trim(),
         dirty_tree: git(root, [String]{"status", "--porcelain"}).trim() != "",
         jet: jet.copy(),  // copy: the report owns its text
-        jet_version: if named != "" -> named else -> version.stderr.trim(),
+        jet_version: if named != "" { named } else { version.stderr.trim() },
         host: host(),
         samples: samples,
         targets: {host_aot: "measured", jet_run: "one wall sample incl. compile", other_targets: "unavailable: no cross toolchain run"},
@@ -246,12 +246,12 @@ timed: fn(spec: ProcessSpec) -> Ran {
     started: time.instant()
     receipt: spec.output_limit(268435456).run() ?? return Ran{status: None, stdout: "", stderr: "", wall_ns: started.elapsed().ns}
     wall_ns: started.elapsed().ns
-    Ran{status: if receipt.signal == None -> Val(receipt.code) else -> None, stdout: receipt.output, stderr: receipt.errors, wall_ns: wall_ns}
+    Ran{status: if receipt.signal == None { Val(receipt.code) } else { None }, stdout: receipt.output, stderr: receipt.errors, wall_ns: wall_ns}
 }
 
 // An exit status as JavaScript prints it.
 shown: fn(status: Int?) -> String Never! {
-    if status == .Val(code) -> return "{code}"
+    if status == .Val(code) { return "{code}" }
     "null"
 }
 
@@ -266,13 +266,13 @@ median: fn(values: [Int]) -> Int Never! {
     ^sorted: values.copy()  // copy: the samples keep their run order
     sorted.sort()
     m: sorted.len() /% 2
-    if sorted.len() % 2 == 1 -> return sorted[m]
+    if sorted.len() % 2 == 1 { return sorted[m] }
     (sorted[m - 1] + sorted[m] + 1) /% 2
 }
 
 program: fn(battery: Battery, arm: String) -> String Never! {
-    if arm == "control" -> return "run: fn() {{\n    print(\"42\")\n}}\n"
-    if arm == "import" -> return "{battery.use_line}\n\nrun: fn() {{\n    print(\"42\")\n}}\n"
+    if arm == "control" { return "run: fn() {{\n    print(\"42\")\n}}\n" }
+    if arm == "import" { return "{battery.use_line}\n\nrun: fn() {{\n    print(\"42\")\n}}\n" }
     "{battery.use_line}\n\nrun: fn() {{\n    print({battery.call})\n}}\n"
 }
 
@@ -281,7 +281,7 @@ program: fn(battery: Battery, arm: String) -> String Never! {
 // there), or "unavailable" when it refuses the image.
 sections: fn(jet: String, dir: String, stem: String) -> Dyn {
     ran: timed(process.cmd([jet, "debug", ".jet/build/{stem}", "--do", "sections"]).cwd(dir))
-    if ran.status != Val(0) -> return "unavailable".encode()
+    if ran.status != Val(0) { return "unavailable".encode() }
     ^out: [{key: String, value: Dyn}]{}
     loop line in ran.stdout.split("\n") {
         found: regex.match(Regex{^(\S+)\s+\S+\s+offset \S+\s+address \S+\s+size (\d+)}, line) ?? skip
@@ -296,13 +296,13 @@ sections: fn(jet: String, dir: String, stem: String) -> Dyn {
 // no symbol table has none.
 symbol_count: fn(jet: String, dir: String, stem: String) -> Dyn {
     ran: timed(process.cmd([jet, "debug", ".jet/build/{stem}", "--do", "symbols"]).cwd(dir))
-    if ran.status != Val(0) -> return "unavailable".encode()
-    if ran.stdout.ends_with(" keeps no symbol table\n") -> return 0.encode()
+    if ran.status != Val(0) { return "unavailable".encode() }
+    if ran.stdout.ends_with(" keeps no symbol table\n") { return 0.encode() }
     ran.stdout.split("\n").filter(fn(line) { line != "" }).len().encode()
 }
 
 reachable_core_modules: fn(rust_path: String) -> Dyn Err! {
-    if !files.exists(rust_path) -> return Ok("unavailable".encode())
+    if !files.exists(rust_path) { return Ok("unavailable".encode()) }
     ^modules: regex.matches(Regex{corelib_x3e_sCore_s([a-z0-9_]+?)_s}, files.read(rust_path)).map(fn(hit) { hit.groups[0].copy() }).to_set().to_list()  // copy: the match keeps its groups
     modules.sort()
     Ok(Reach{generated_rust_bytes: files.stat(rust_path).size, modules: modules}.encode())
@@ -311,7 +311,7 @@ reachable_core_modules: fn(rust_path: String) -> Dyn Err! {
 build_alloc_counter: fn(work: String, root: String) -> String {
     lib: files.join(work, "liballoccount.so")
     ran: timed(process.cmd([String]{"cc", "-O2", "-shared", "-fPIC", "-o", lib, files.join(root, "Tools/Perf/alloccount.c")}))
-    if ran.status == Val(0) -> lib else -> ""
+    if ran.status == Val(0) { lib } else { "" }
 }
 
 unavailable: fn(reason: String) -> Dyn Never! {
@@ -387,7 +387,7 @@ measure_arm: fn(jet: String, work: String, samples: Int, name: String, battery: 
             row.startup = Val(Startup{status: "unavailable", reason: Val("exit {shown(ran.status)}"), stderr: Val(last_chars(ran.stderr, 400)), samples: None, median_ns: None, stdout: None})
             break
         }
-        if walls.len() == 0 -> stdout = ran.stdout
+        if walls.len() == 0 { stdout = ran.stdout }
         walls.push(ran.wall_ns)
     }
     if walls.len() == samples {

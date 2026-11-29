@@ -74,10 +74,10 @@ PKError: enum {
 
         detail: fn(self) -> String Never! {
             if self == {
-                .KeyInvalidFormat(e) -> if e == .Val(inner) -> "pk key invalid format: {inner.detail()}" else -> "pk error: key invalid format"
+                .KeyInvalidFormat(e) -> if e == .Val(inner) { "pk key invalid format: {inner.detail()}" } else { "pk error: key invalid format" }
                 .KeyInvalidFormatEcp(e) -> "pk ecp key invalid format: {e.detail()}"
-                .InvalidPubkey(e) -> if e == .Val(inner) -> "pk invalid pubkey: {inner.detail()}" else -> "pk error: invalid pubkey"
-                .InvalidAlg(e) -> if e == .Val(inner) -> "pk invalid alg: {inner.detail()}" else -> "pk error: invalid alg"
+                .InvalidPubkey(e) -> if e == .Val(inner) { "pk invalid pubkey: {inner.detail()}" } else { "pk error: invalid pubkey" }
+                .InvalidAlg(e) -> if e == .Val(inner) { "pk invalid alg: {inner.detail()}" } else { "pk error: invalid alg" }
                 .RSA(e) -> "pk rsa error: {e.detail()}"
                 .Ecp(e) -> "pk ecp error: {e.detail()}"
                 .ECDSA(e) -> "pk ecdsa error: {e.detail()}"
@@ -195,7 +195,7 @@ pk_info_from_type: fn(kind: oids.PKType) -> oids.PKType? Never! {
 pk_setup: fn(ctx: ^PKContext, info: oids.PKType?) PKError! {
     given: info ?? return Err(.BadInput)
     kind: pk_info_from_type(given) ?? return Err(.BadInput)
-    if ctx.kind != None -> return Err(.BadInput)
+    if ctx.kind != None { return Err(.BadInput) }
     ctx.kind = Val(kind)
     ctx.rsa = rsa.rsa_new()
     ctx.ec = ecp.keypair_new()
@@ -203,7 +203,7 @@ pk_setup: fn(ctx: ^PKContext, info: oids.PKType?) PKError! {
 
 /// Make a context with no key an RSA-alt key (mbedtls_pk_setup_rsa_alt).
 pk_setup_rsa_alt: fn(ctx: ^PKContext, key: RSAAltKey) PKError! {
-    if ctx.kind != None -> return Err(.BadInput)
+    if ctx.kind != None { return Err(.BadInput) }
     ctx.kind = Val(.RSAAlt)
     ctx.alt = Val(key)
 }
@@ -284,7 +284,7 @@ alt_key_len: fn(ctx: PKContext) -> Int Never! {
 /// followed by more bytes.
 pk_verify: fn(ctx: ^PKContext, md: hashes.Md?, hash: [U8], sig: [U8]) PKError! {
     own: ctx.kind ?? return Err(.BadInput)
-    if hash.len() == 0 -> return Err(.BadInput)
+    if hash.len() == 0 { return Err(.BadInput) }
     if own == {
         .RSA -> rsa_verify_wrap(^ctx.rsa, md, hash, sig)!
         .ECKey | .ECDSA -> ecdsa_verify_wrap(ctx.ec, hash, sig)!
@@ -294,11 +294,11 @@ pk_verify: fn(ctx: ^PKContext, md: hashes.Md?, hash: [U8], sig: [U8]) PKError! {
 
 // rsa_verify_wrap: the signature is the modulus's length of bytes.
 rsa_verify_wrap: fn(key: ^rsa.RSAContext, md: hashes.Md?, hash: [U8], sig: [U8]) PKError! {
-    if md == None && hash.len() > 0xFFFFFFFF -> return Err(.BadInput)
+    if md == None && hash.len() > 0xFFFFFFFF { return Err(.BadInput) }
     rsa_len: key.len
-    if sig.len() < rsa_len -> return Err(.RSA(.VerifyFailed))
+    if sig.len() < rsa_len { return Err(.RSA(.VerifyFailed)) }
     rsa.rsa_pkcs1_verify(^key, md, hash, cipher.bytes_of(sig, 0, rsa_len)) !! return Err(.RSA(err))
-    if sig.len() > rsa_len -> return Err(.SigLenMismatch)
+    if sig.len() > rsa_len { return Err(.SigLenMismatch) }
 }
 
 // ecdsa_verify_wrap: the digest is not used, only the hash.
@@ -306,7 +306,7 @@ ecdsa_verify_wrap: fn(key: ecp.Keypair, hash: [U8], sig: [U8]) PKError! {
     if ecdsa.ecdsa_read_signature(key, hash, sig) == {
         .Ok(_) -> {}
         .Err(e) -> {
-            if e == .Ecp(.SigLenMismatch) -> return Err(.SigLenMismatch)
+            if e == .Ecp(.SigLenMismatch) { return Err(.SigLenMismatch) }
             return Err(.ECDSA(e))
         }
     }
@@ -316,17 +316,17 @@ ecdsa_verify_wrap: fn(key: ecp.Keypair, hash: [U8], sig: [U8]) PKError! {
 /// any other type none (mbedtls_pk_verify_ext).
 pk_verify_ext: fn(kind: oids.PKType, options: PSSOptions?, ctx: ^PKContext, md: hashes.Md?, hash: [U8], sig: [U8]) PKError! {
     own: ctx.kind ?? return Err(.BadInput)
-    if !pk_can_do(ctx, kind) -> return Err(.TypeMismatch)
+    if !pk_can_do(ctx, kind) { return Err(.TypeMismatch) }
     if kind == {
         .RSASSAPSS -> {
-            if own != .RSA -> return Err(.FeatureUnavailable)
-            if md == None && hash.len() > 0xFFFFFFFF -> return Err(.BadInput)
+            if own != .RSA { return Err(.FeatureUnavailable) }
+            if md == None && hash.len() > 0xFFFFFFFF { return Err(.BadInput) }
             opts: options ?? return Err(.BadInput)
             len: pk_get_len(ctx)
-            if sig.len() < len -> return Err(.RSA(.VerifyFailed))
+            if sig.len() < len { return Err(.RSA(.VerifyFailed)) }
             rsa_len: ctx.rsa.len
             rsa.rsa_rsassa_pss_verify_ext(^ctx.rsa, md, hash, opts.mgf1_hash_id, opts.expected_salt_len, cipher.bytes_of(sig, 0, rsa_len)) !! return Err(.RSA(err))
-            if sig.len() > len -> return Err(.SigLenMismatch)
+            if sig.len() > len { return Err(.SigLenMismatch) }
         }
         .RSA | .ECKey | .ECKeyDH | .ECDSA | .RSAAlt | .Opaque -> {
             if options == {
@@ -342,7 +342,7 @@ pk_verify_ext: fn(kind: oids.PKType, options: PSSOptions?, ctx: ^PKContext, md: 
 /// padding, ECDSA deterministically (RFC 6979) (mbedtls_pk_sign).
 pk_sign: fn<R: RNG>(ctx: ^PKContext, md: hashes.Md?, hash: [U8], sig_size: Int, rng: ^R) -> [U8] PKError! {
     own: ctx.kind ?? return Err(.BadInput)
-    if hash.len() == 0 -> return Err(.BadInput)
+    if hash.len() == 0 { return Err(.BadInput) }
     if own == {
         .RSA -> rsa_sign_wrap(^ctx.rsa, md, hash, sig_size, ^rng)
         .ECKey -> ecdsa_sign_wrap(ctx.ec, md, hash, sig_size, ^rng)
@@ -353,8 +353,8 @@ pk_sign: fn<R: RNG>(ctx: ^PKContext, md: hashes.Md?, hash: [U8], sig_size: Int, 
 }
 
 rsa_sign_wrap: fn<R: RNG>(key: ^rsa.RSAContext, md: hashes.Md?, hash: [U8], sig_size: Int, rng: ^R) -> [U8] PKError! {
-    if md == None && hash.len() > 0xFFFFFFFF -> return Err(.BadInput)
-    if sig_size < key.len -> return Err(.BufferTooSmall)
+    if md == None && hash.len() > 0xFFFFFFFF { return Err(.BadInput) }
+    if sig_size < key.len { return Err(.BufferTooSmall) }
     sig: rsa.rsa_pkcs1_sign(^key, ^rng, md, hash) !! return Err(.RSA(err))
     Ok(sig)
 }
@@ -369,11 +369,11 @@ ecdsa_sign_wrap: fn<R: RNG>(key: ecp.Keypair, md: hashes.Md?, hash: [U8], sig_si
 
 rsa_alt_sign_wrap: fn(ctx: PKContext, md: hashes.Md?, hash: [U8], sig_size: Int) -> [U8] PKError! {
     alt: ctx.alt ?? return Err(.BadInput)
-    if hash.len() > 0xFFFFFFFF -> return Err(.BadInput)
+    if hash.len() > 0xFFFFFFFF { return Err(.BadInput) }
     key_len: alt.key_len
     sig_len: key_len()
-    if sig_len > PK_SIGNATURE_MAX_SIZE -> return Err(.BadInput)
-    if sig_len > sig_size -> return Err(.BufferTooSmall)
+    if sig_len > PK_SIGNATURE_MAX_SIZE { return Err(.BadInput) }
+    if sig_len > sig_size { return Err(.BufferTooSmall) }
     sign: alt.sign
     sig: sign(md, hash)!
     Ok(sig)
@@ -383,11 +383,11 @@ rsa_alt_sign_wrap: fn(ctx: PKContext, md: hashes.Md?, hash: [U8], sig_size: Int)
 /// salt whatever the key's padding, any other type as pk_sign
 /// (mbedtls_pk_sign_ext).
 pk_sign_ext: fn<R: RNG>(kind: oids.PKType, ctx: ^PKContext, md: hashes.Md?, hash: [U8], sig_size: Int, rng: ^R) -> [U8] PKError! {
-    if ctx.kind == None -> return Err(.BadInput)
-    if !pk_can_do(ctx, kind) -> return Err(.TypeMismatch)
-    if kind != .RSASSAPSS -> return pk_sign(^ctx, md, hash, sig_size, ^rng)!
-    if sig_size < pk_get_len(ctx) -> return Err(.BufferTooSmall)
-    if hash.len() == 0 -> return Err(.BadInput)
+    if ctx.kind == None { return Err(.BadInput) }
+    if !pk_can_do(ctx, kind) { return Err(.TypeMismatch) }
+    if kind != .RSASSAPSS { return pk_sign(^ctx, md, hash, sig_size, ^rng)! }
+    if sig_size < pk_get_len(ctx) { return Err(.BufferTooSmall) }
+    if hash.len() == 0 { return Err(.BadInput) }
     sig: rsa.rsa_rsassa_pss_sign_no_mode_check(^ctx.rsa, ^rng, md, hash) !! return Err(.RSA(err))
     Ok(sig)
 }
@@ -401,13 +401,13 @@ pk_sign_ext: fn<R: RNG>(kind: oids.PKType, ctx: ^PKContext, md: hashes.Md?, hash
 pk_decrypt_fixed: fn<R: RNG>(ctx: ^PKContext, input: [U8], len: Int, rng: ^R) -> rsa.V15Fixed PKError! {
     own: ctx.kind ?? return Err(.BadInput)
     if own == .RSA {
-        if input.len() != ctx.rsa.len -> return Err(.RSA(.BadInput(None)))
+        if input.len() != ctx.rsa.len { return Err(.RSA(.BadInput(None))) }
         out: rsa.rsa_rsaes_pkcs1_v15_decrypt_fixed(^ctx.rsa, ^rng, input, len) !! return Err(.RSA(err))
         return Ok(out)
     }
     if own == .RSAAlt {
         alt: ctx.alt ?? return Err(.BadInput)
-        if input.len() != alt_key_len(ctx) -> return Err(.RSA(.BadInput(None)))
+        if input.len() != alt_key_len(ctx) { return Err(.RSA(.BadInput(None))) }
         return Ok(pk_alt_decrypt_fixed(alt.decrypt, input, len))
     }
     Err(.TypeMismatch)
@@ -421,7 +421,7 @@ pk_alt_decrypt_fixed: fn(decrypt: fn([U8], Int) -[]> [U8] PKError!, input: [U8],
     if decrypt(input, len) == {
         .Ok(out) -> {
             bad = ctime.size_ne(out.len(), len)
-            if out.len() == len -> fixed = out.copy()
+            if out.len() == len { fixed = out.copy() }
         }
         .Err(_) -> {}
     }
@@ -432,8 +432,8 @@ pk_alt_decrypt_fixed: fn(decrypt: fn([U8], Int) -[]> [U8] PKError!, input: [U8],
 /// osize bytes (mbedtls_pk_encrypt).
 pk_encrypt: fn<R: RNG>(ctx: ^PKContext, input: [U8], osize: Int, rng: ^R) -> [U8] PKError! {
     own: ctx.kind ?? return Err(.BadInput)
-    if own != .RSA -> return Err(.TypeMismatch)
-    if ctx.rsa.len > osize -> return Err(.RSA(.OutputTooLarge))
+    if own != .RSA { return Err(.TypeMismatch) }
+    if ctx.rsa.len > osize { return Err(.RSA(.OutputTooLarge)) }
     out: rsa.rsa_pkcs1_encrypt(^ctx.rsa, ^rng, input) !! return Err(.RSA(err))
     Ok(out)
 }
@@ -446,15 +446,15 @@ pk_check_pair: fn<R: RNG>(public: ^PKContext, prv: PKContext, rng: ^R) PKError! 
     prv_kind: prv.kind ?? return Err(.BadInput)
     if prv_kind == {
         .RSA -> {
-            if pub_kind != .RSA -> return Err(.TypeMismatch)
+            if pub_kind != .RSA { return Err(.TypeMismatch) }
             rsa.rsa_check_pub_priv(public.rsa, prv.rsa) !! return Err(.RSA(err))
         }
         .RSAAlt -> {
-            if pub_kind != .RSA -> return Err(.TypeMismatch)
+            if pub_kind != .RSA { return Err(.TypeMismatch) }
             rsa_alt_check_pair(^public, prv) !! return Err(err)
         }
         .ECKey | .ECKeyDH | .ECDSA | .RSASSAPSS | .Opaque -> {
-            if pub_kind != prv_kind -> return Err(.TypeMismatch)
+            if pub_kind != prv_kind { return Err(.TypeMismatch) }
             ecp.check_pub_priv(public.ec, prv.ec, ^rng) !! return Err(.Ecp(err))
         }
     }
@@ -467,7 +467,7 @@ rsa_alt_check_pair: fn(public: ^PKContext, prv: PKContext) PKError! {
         return Err(.RSA(.KeyCheckFailed(None)))
     }
     ^hash: [U8]{}
-    loop _ in 0..<32 -> hash.push(U8{0x2a})
+    loop _ in 0..<32 { hash.push(U8{0x2a}) }
     sig: rsa_alt_sign_wrap(prv, None, hash, rsa.MPI_MAX_SIZE)!
     if rsa_verify_wrap(^public.rsa, None, hash, sig) == {
         .Ok(_) -> {}
@@ -479,7 +479,7 @@ rsa_alt_check_pair: fn(public: ^PKContext, prv: PKContext) PKError! {
 /// An RSA-alt key shows none: TypeMismatch.
 pk_debug: fn(ctx: PKContext) -> [PKDebugItem] PKError! {
     own: ctx.kind ?? return Err(.BadInput)
-    if own == .RSAAlt -> return Err(.TypeMismatch)
+    if own == .RSAAlt { return Err(.TypeMismatch) }
     if own == .RSA {
         return Ok(
             [PKDebugItem]{
@@ -498,7 +498,7 @@ pk_debug: fn(ctx: PKContext) -> [PKDebugItem] PKError! {
 /// Load curve `id` into an EC key; a key already on another curve is
 /// KeyInvalidFormat (mbedtls_pk_ecc_set_group).
 pk_ecc_set_group: fn(ctx: ^PKContext, id: ecp.GroupID) PKError! {
-    if ctx.ec.grp.id != .Unknown && ctx.ec.grp.id != id -> return Err(.KeyInvalidFormat(None))
+    if ctx.ec.grp.id != .Unknown && ctx.ec.grp.id != id { return Err(.KeyInvalidFormat(None)) }
     ctx.ec.grp = ecp.group_load(id) !! return Err(.Ecp(err))
 }
 

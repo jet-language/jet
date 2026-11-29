@@ -14,7 +14,7 @@ use {
 // The private trace log of one cached run.
 cli_task_access_trace_path: fn(cache_key: String) -[Env]> String Never! {
     raw: cache_key.bytes()
-    prefix: String.from_bytes(raw[0..<(if raw.len() < 24 -> raw.len() else -> 24)]) !! cache_key
+    prefix: String.from_bytes(raw[0..<(if raw.len() < 24 { raw.len() } else { 24 })]) !! cache_key
     files.join(sys.temp_dir(), "jet-job-access-{sys.pid()}-{prefix}.log")
 }
 
@@ -25,13 +25,13 @@ cli_run_job_with_access_trace: fn(env: ^ShellEnv, argv: [String], project_dir: S
     }
     // A leased `strace` stays a bare name the run resolves through its
     // lease; a host one is found along our bin dirs and the base PATH.
-    tracer: if env.leases_executable("strace") -> "strace" else -> {
-        base_path: if clean -> env_shell_clean_path() else -> sys.get("PATH") ?? ""
+    tracer: if env.leases_executable("strace") { "strace" } else {
+        base_path: if clean { env_shell_clean_path() } else { sys.get("PATH") ?? "" }
         cli_resolve_executable_path_in("strace", env.host_path(base_path))!
     }
     files.remove(trace_path).drop("a stale trace from an earlier run is replaced")
     ^traced: [String]{tracer, "-f", "-qq", "-e", "trace=%file", "-o", trace_path}
-    loop arg in argv -> traced.push(arg.copy())
+    loop arg in argv { traced.push(arg.copy()) }
     code: if {
         clean && silent -> env.run_clean_command_in_silent(traced, Val(project_dir))
         clean -> env.run_clean_command_in(traced, Val(project_dir))
@@ -67,19 +67,19 @@ cli_task_undeclared_accesses: fn(project_dir: String, job_cwd: String, entry: St
     ^unexpected: [String]{}
     loop line in trace.lines() {
         loop raw in cli_strace_paths(line) {
-            joined: if files.is_abs(raw) -> raw else -> files.join(job_cwd, raw)
+            joined: if files.is_abs(raw) { raw } else { files.join(job_cwd, raw) }
             normalized: cli_normalize_trace_path(joined) ?? {
                 shown: joined.replace("\\", "/")
-                if !unexpected.contains(shown) -> unexpected.push(shown)
+                if !unexpected.contains(shown) { unexpected.push(shown) }
                 skip
             }
-            path: if files.exists(normalized) -> files.canonicalize(normalized) !! normalized else -> normalized
+            path: if files.exists(normalized) { files.canonicalize(normalized) !! normalized } else { normalized }
             if !cli_path_starts_with(path, project_root) || cli_path_starts_with(path, git_dir) || cli_path_starts_with(path, target_dir) || path == entry_path {
                 skip
             }
-            if cli_path_covered(path, declared) || cli_path_covered(path, outputs) -> skip
+            if cli_path_covered(path, declared) || cli_path_covered(path, outputs) { skip }
             shown: path.replace("\\", "/")
-            if !unexpected.contains(shown) -> unexpected.push(shown)
+            if !unexpected.contains(shown) { unexpected.push(shown) }
         }
     }
     unexpected.sort()
@@ -88,7 +88,7 @@ cli_task_undeclared_accesses: fn(project_dir: String, job_cwd: String, entry: St
 
 cli_path_covered: fn(path: String, allowed: [String]) -> Bool Never! {
     loop root in allowed {
-        if cli_path_starts_with(path, root) -> return true
+        if cli_path_starts_with(path, root) { return true }
     }
     false
 }
@@ -100,15 +100,15 @@ cli_normalize_trace_path: fn(path: String) -> String? Never! {
     absolute: path.starts_with("/")
     ^parts: [String]{}
     loop part in path.split("/") {
-        if part == "" || part == "." -> skip
+        if part == "" || part == "." { skip }
         if part == ".." {
-            if parts.len() == 0 -> return None
+            if parts.len() == 0 { return None }
             _: parts.pop()
             skip
         }
         parts.push(part)
     }
-    if absolute -> return Val("/{parts.join("/")}")
+    if absolute { return Val("/{parts.join("/")}") }
     Val(parts.join("/"))
 }
 
@@ -124,7 +124,7 @@ cli_strace_path_indices: fn(name: String, count: Int) -> [Int] Never! {
         "symlinkat" -> [Int]{0, 2}
         else -> {
             ^all: [Int]{}
-            loop index in 0..<count -> all.push(index)
+            loop index in 0..<count { all.push(index) }
             all
         }
     }
@@ -134,15 +134,15 @@ cli_strace_path_indices: fn(name: String, count: Int) -> [Int] Never! {
 cli_strace_paths: fn(line: String) -> [String] Never! {
     open: line.split_once("(") ?? return [String]{}
     words: trust_text_words(open.before)
-    if words.len() == 0 -> return [String]{}
+    if words.len() == 0 { return [String]{} }
     name: words[words.len() - 1]
     args: cli_strace_argument_tokens(open.after)
     ^paths: [String]{}
     loop index in cli_strace_path_indices(name, args.len()) {
-        if index >= args.len() -> skip
+        if index >= args.len() { skip }
         quoted: cli_strace_quoted_argument(args[index]) ?? skip
         decoded: cli_decode_strace_string(quoted) ?? skip
-        if decoded.len() == 0 || decoded == "?".bytes() -> skip
+        if decoded.len() == 0 || decoded == "?".bytes() { skip }
         paths.push(String.from_bytes(decoded) !! skip)
     }
     paths
@@ -172,7 +172,7 @@ cli_strace_argument_tokens: fn(text: String) -> [String] Never! {
             code == 34 -> quoted = true
             code == 91 || code == 123 -> depth += 1
             code == 93 || code == 125 -> {
-                if depth > 0 -> depth -= 1
+                if depth > 0 { depth -= 1 }
             }
             code == 44 && depth == 0 -> {
                 tokens.push(String.from_bytes(raw[start..<index]) !! "")
@@ -191,7 +191,7 @@ cli_strace_argument_tokens: fn(text: String) -> [String] Never! {
 // The contents of a leading quoted argument, still escaped.
 cli_strace_quoted_argument: fn(argument: String) -> String? Never! {
     raw: argument.trim().bytes()
-    if raw.len() == 0 || (Int{raw[0]}) != 34 -> return None
+    if raw.len() == 0 || (Int{raw[0]}) != 34 { return None }
     ^escaped: false
     loop index in 1..<raw.len() {
         code: Int{raw[index]}
@@ -221,7 +221,7 @@ cli_decode_strace_string: fn(text: String) -> [U8]? Never! {
             skip
         }
         index += 1
-        if index >= raw.len() -> return None
+        if index >= raw.len() { return None }
         escaped: Int{raw[index]}
         if {
             escaped == 97 -> decoded.push(U8{7})
@@ -232,7 +232,7 @@ cli_decode_strace_string: fn(text: String) -> [U8]? Never! {
             escaped == 116 -> decoded.push(U8{9})
             escaped == 118 -> decoded.push(U8{11})
             escaped == 120 -> {
-                if index + 2 >= raw.len() -> return None
+                if index + 2 >= raw.len() { return None }
                 high: cli_hex_digit(Int{raw[index + 1]}) ?? return None
                 low: cli_hex_digit(Int{raw[index + 2]}) ?? return None
                 decoded.push(U8{high * 16 + low})
@@ -243,7 +243,7 @@ cli_decode_strace_string: fn(text: String) -> [U8]? Never! {
                 ^consumed: 1
                 loop consumed < 3 && index + consumed < raw.len() {
                     next_code: Int{raw[index + consumed]}
-                    if next_code < 48 || next_code > 55 -> break
+                    if next_code < 48 || next_code > 55 { break }
                     value = (value * 8 + next_code - 48) %% 256
                     consumed += 1
                 }
@@ -260,8 +260,8 @@ cli_decode_strace_string: fn(text: String) -> [U8]? Never! {
 }
 
 cli_hex_digit: fn(code: Int) -> Int? Never! {
-    if code >= 48 && code <= 57 -> return Val(code - 48)
-    if code >= 97 && code <= 102 -> return Val(code - 87)
-    if code >= 65 && code <= 70 -> return Val(code - 55)
+    if code >= 48 && code <= 57 { return Val(code - 48) }
+    if code >= 97 && code <= 102 { return Val(code - 87) }
+    if code >= 65 && code <= 70 { return Val(code - 55) }
     None
 }

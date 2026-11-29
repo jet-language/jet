@@ -71,7 +71,7 @@ sparse: fn(r: Int) -> Int {{
 }}
 
 mask_of: fn(r: Int) -> Int {{
-    if r % 2 == 0 -> return dense(r)
+    if r % 2 == 0 {{ return dense(r) }}
     return sparse(r)
 }}
 """
@@ -82,7 +82,7 @@ mk: fn(mask: Int) -> Set<Case> {{
     ^out: Set.from([Case]{{}})
     ^i: 0
     loop i < {k} {{
-        if (mask >> i) & 1 == 1 -> ^out.add(ALL[i])
+        if (mask >> i) & 1 == 1 {{ ^out.add(ALL[i]) }}
         i += 1
     }}
     return out
@@ -105,7 +105,7 @@ mk: fn(mask: Int) -> Bits {{
     ^out: Bits.new()
     ^i: 0
     loop i < {k} {{
-        if (mask >> i) & 1 == 1 -> ^out.add(i)
+        if (mask >> i) & 1 == 1 {{ ^out.add(i) }}
         i += 1
     }}
     return out
@@ -124,9 +124,9 @@ combine: fn(a: Bits, b: Bits, op: Int) -> Bits {{
         x: a.has(i)
         y: b.has(i)
         ^keep: x && !y
-        if op == 0 -> keep = x || y
-        if op == 1 -> keep = x && y
-        if keep -> ^out.add(i)
+        if op == 0 {{ keep = x || y }}
+        if op == 1 {{ keep = x && y }}
+        if keep {{ ^out.add(i) }}
         i += 1
     }}
     return out
@@ -179,7 +179,7 @@ to_mask: fn(s: {ty}) -> Int {{
     ^m: 0
     ^i: 0
     loop i < {k} {{
-        if has(s, i) -> m = m | (1 << i)
+        if has(s, i) {{ m = m | (1 << i) }}
         i += 1
     }}
     return m % 1000003
@@ -189,7 +189,7 @@ items: fn(s: {ty}) -> [Int] {{
     ^out: [Int]{{}}
     ^i: 0
     loop i < {k} {{
-        if has(s, i) -> ^out.push(i)
+        if has(s, i) {{ ^out.push(i) }}
         i += 1
     }}
     return out
@@ -197,7 +197,7 @@ items: fn(s: {ty}) -> [Int] {{
 
 from_items: fn(xs: [Int]) -> {ty} {{
     ^m: 0
-    loop x in xs -> m = m | (1 << x)
+    loop x in xs {{ m = m | (1 << x) }}
     return mk(m)
 }}
 
@@ -218,7 +218,7 @@ run: fn() {{
     r = 0
     loop r < rounds {{
         set_bit(^s, r % {kbits})
-        if r % 3 == 0 -> clear_bit(^s, (r * 5) % {kbits})
+        if r % 3 == 0 {{ clear_bit(^s, (r * 5) % {kbits}) }}
         r += 1
     }}
     check = (check * 31 + to_mask(s)) % 1000000007
@@ -229,7 +229,7 @@ run: fn() {{
     ^hits: 0
     r = 0
     loop r < rounds {{
-        if has(probe, r % {k}) -> hits += 1
+        if has(probe, r % {k}) {{ hits += 1 }}
         r += 1
     }}
     check = (check * 31 + hits) % 1000000007
@@ -249,7 +249,7 @@ run: fn() {{
     ^total: 0
     r = 0
     loop r < rounds /% 8 {{
-        loop x in items(probe) -> total += x
+        loop x in items(probe) {{ total += x }}
         r += 1
     }}
     check = (check * 31 + total) % 1000000007

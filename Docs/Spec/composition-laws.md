@@ -44,6 +44,12 @@ interact, one of the forms is defective. The test matrix for each law is
 `loop x in xs -> item / Head{loop x in xs -> item}`. `Spellings.jet:81` defines
 "value body" positions, including "an arm's arrow".
 
+**Status.** Points 1 and 2 are live: the parser reads a `->` body after an
+`if`, `else` or `loop` head only to report E0450, whose fix writes the braces,
+and the registered `brace-body1` rewrite (`Spellings.jet` `LANGUAGE_REWRITES`)
+moved every source to braces. Arm tables, hole tables, type tables and the
+`else ->` arm inside them keep `->` (G1.1, G1.2), and so do signatures.
+
 **Adversarial gaps.**
 - **G1.1 (open owner question: scope of `->` removal).** `->` also has three other
   jobs: function signatures (`Spellings.jet:68`), match arms inside
@@ -96,6 +102,9 @@ interact, one of the forms is defective. The test matrix for each law is
   `Type.Named{name: "Never"}` (see `Expressions/Control.jet:1385`) and is also used
   as an error-contract head (`-> String Never!`, `Types.jet:1861`).
 - Loop labels are registered as snake-case names (`Spellings.jet:292`).
+- **Status.** Point 1's wrappers are live: `[loop x in xs { f(x) }]`,
+  `Set<T>{loop … { … }}` and `[K: V]{loop … { k: v }}` collect, a `->` loop
+  body is E0450 and the bare value-position collecting loop is gone.
 
 **Adversarial gaps.**
 - **G2.1.** A first-class `Never` needs a `Type.Never` variant. Adding it touches
@@ -264,8 +273,16 @@ enclosing construct falls into one of three classes:
 - **G8.1.** `#run` is sealed because it runs at build time. A `return` there would
   return from a build-time evaluation into run-time code. State this as the reason.
 - **G8.2.** `#Task` and `task.group` unwinding must define what a `break` out of a
-  group does to sibling tasks. Recommended: cancel the siblings, join them, then
-  jump. This needs an O0/O1/O2 test with observable cleanup order.
+  group does to sibling tasks. Settled and live: failure cancels, ordinary exits
+  wait. A failure (`return Err(…)`, `!` propagation) or a stop leaving a group
+  cancels its unfinished children, joins them, then continues; a fallthrough,
+  `return`, `break` or `skip` (a labelled `break` across several groups too)
+  waits for them without canceling. A failure caught inside the group is an ok
+  exit, a group inside `#Transact` left by `return` waits, a failure crossing
+  nested groups cancels the inner group's children first, and `g.cancel()`
+  cancels every unfinished child of a named group. Spec "Structured
+  concurrency" states the rule; `Examples/Concurrency/GroupExits.jet` proves the
+  observable cleanup order on O0, O1 and O2.
 - **G8.3.** Every marked block in Law 9 must be assigned a class in the registry
   row, not in code, so that adding a new marker forces a classification.
 

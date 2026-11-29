@@ -219,7 +219,7 @@ generate_corpus: fn(spec: Dyn) -> Corpus Err! {
         state = xorshift32(state)
         data.push(U8{state & 255})
     }
-    out_of_bounds: if 255 - payload > 1 -> 255 - payload else -> 1
+    out_of_bounds: if 255 - payload > 1 { 255 - payload } else { 1 }
     loop index in 0..<corpus.case_count {
         offset: index * corpus.bytes_per_case
         kind: index % CASE_KINDS.len()
@@ -229,7 +229,7 @@ generate_corpus: fn(spec: Dyn) -> Corpus Err! {
                 declared: 1 + random(0) % payload
                 {declared: declared, requested: random(1) % declared}
             }
-            kind == CASE_BOUNDARY -> if index % 2 == 0 -> {declared: 0, requested: 0} else -> {declared: payload, requested: payload - 1}
+            kind == CASE_BOUNDARY -> if index % 2 == 0 { {declared: 0, requested: 0} } else { {declared: payload, requested: payload - 1} }
             kind == CASE_OOB -> {declared: payload + 1 + random(2) % out_of_bounds, requested: payload + random(3) % out_of_bounds}
             kind == CASE_USE_AFTER_FREE -> {
                 declared: 1 + random(4) % payload
@@ -267,8 +267,8 @@ record_summary: fn(corpus: Corpus) -> CorpusSummary {
         counts[kind] = counts[kind] + 1
         declared: byte_at(data, offset + 1)
         requested: byte_at(data, offset + 2)
-        bounded: if declared < payload -> declared else -> payload
-        safe: if requested < payload -> requested else -> payload
+        bounded: if declared < payload { declared } else { payload }
+        safe: if requested < payload { requested } else { payload }
         start: offset + corpus.metadata_bytes
         value: if {
             kind == CASE_VALID || kind == CASE_OOB -> data.slice(start, start + bounded).map(fn(byte) { Int{byte} }).sum() & WORD_MASK
@@ -289,22 +289,22 @@ expected_output: fn(summary: CorpusSummary, corpus: Corpus) -> String {
 
 case_counts: fn(summary: CorpusSummary) -> Dyn {
     ^out: Dyn.object()
-    loop i in 0..<CASE_KINDS.len() -> out[CASE_KINDS[i]] = summary.counts[i]
+    loop i in 0..<CASE_KINDS.len() { out[CASE_KINDS[i]] = summary.counts[i] }
     out
 }
 
 sha256_text: fn(text: String) -> String { crypto.sha256(text.bytes()).hex() }
 
 limited: fn(text: String, limit: Int) -> String {
-    if text.len() > limit -> text.slice(0, limit) else -> text.copy()
+    if text.len() > limit { text.slice(0, limit) } else { text.copy() }
 }
 
 texts: fn(list: [String]) -> Dyn { Dyn.Array(list.map(fn(text) { Dyn.Text(text.copy()) })) }
 
-or_null_int: fn(value: Int?) -> Dyn { if value == .Val(n) -> Dyn.Int(n) else -> Dyn.Null }
+or_null_int: fn(value: Int?) -> Dyn { if value == .Val(n) { Dyn.Int(n) } else { Dyn.Null } }
 
 or_null_text: fn(value: String?) -> Dyn {
-    if value == .Val(text) -> Dyn.Text(text) else -> Dyn.Null
+    if value == .Val(text) { Dyn.Text(text) } else { Dyn.Null }
 }
 
 // Sets `key` of `out` to the member of `tree` at `path` when it is set.
@@ -372,10 +372,10 @@ evidence_hits: fn(patterns: [String], output: String) -> [Hit] {
 
 kind_for_evidence: fn(hit: Hit) -> String {
     sanitizer: Regex{sanitizer|undefinedbehavior|use-after-free|out.of.bounds|heap-buffer-overflow|stack-buffer-overflow}
-    if sanitizer.is_match("{hit.pattern} {hit.line}".lower()) -> "sanitizer" else -> "crash"
+    if sanitizer.is_match("{hit.pattern} {hit.line}".lower()) { "sanitizer" } else { "crash" }
 }
 
-shown_code: fn(code: Int?) -> String { if code == .Val(n) -> "{n}" else -> "null" }
+shown_code: fn(code: Int?) -> String { if code == .Val(n) { "{n}" } else { "null" } }
 
 // The budget's wall timeout as the axis declares it.
 wall_budget: fn(pass: AxisPass) -> String {
@@ -399,7 +399,7 @@ classify: fn(phase: String, evidence: Evidence, pass: AxisPass, patterns: [Strin
     }
     failed: evidence.signal != None || (evidence.code != None && evidence.code != Val(0))
     if !stopped && hits.len() == 0 && failed {
-        detail: if evidence.signal == .Val(signal) -> "signal {signal}" else -> "exit {shown_code(evidence.code)}"
+        detail: if evidence.signal == .Val(signal) { "signal {signal}" } else { "exit {shown_code(evidence.code)}" }
         excerpt: if {
             evidence.stderr != "" -> evidence.stderr.copy()
             evidence.stdout != "" -> evidence.stdout.copy()
@@ -449,7 +449,7 @@ hardening_payload: fn(finding: Finding, runner: Dyn, process: Dyn, pass: AxisPas
     minimized: minimized_case(pass, finding.kind)
     key: hardening_key(finding.kind)
     id: "HF-{sha256_text(key).slice(0, 16)}"
-    actual: if finding.kind == "wrong-output" -> finding.detail.copy() else -> "{finding.kind}: {finding.detail}"
+    actual: if finding.kind == "wrong-output" { finding.detail.copy() } else { "{finding.kind}: {finding.detail}" }
     expected: pass.expected.trim_end()
     ^evidence: Dyn.object()
     evidence["source"] = "fuzz-input.bin#case-{json.stringify(dyn_at(minimized, "index"))};base64:{text_or_empty(minimized, "bytes")}"
@@ -512,7 +512,7 @@ findings_tree: fn(findings: [Finding], pass: AxisPass, probes: [Dyn]) -> Dyn {
 // the expected and actual digests, another finding's its normalized
 // detail), opening the receipt on its first occurrence.
 record_finding: fn(receipts: ^[FindingReceipt], finding: Finding, runner: Dyn, process: Dyn, pass: AxisPass, command: Dyn) {
-    signature: if finding.kind == "wrong-output" -> "{finding.kind}:{sha256_text(pass.expected)}:{sha256_text(text_or_empty(process, "stdout"))}" else -> "{finding.kind}:{normalize_finding_text(finding.detail, pass.run, 500)}"
+    signature: if finding.kind == "wrong-output" { "{finding.kind}:{sha256_text(pass.expected)}:{sha256_text(text_or_empty(process, "stdout"))}" } else { "{finding.kind}:{normalize_finding_text(finding.detail, pass.run, 500)}" }
     key: sha256_text("memory_safety_fuzz{NUL}{finding.kind}{NUL}{signature}")
     wanted: key.copy()
     found: receipts.position(fn(receipt) { receipt.dedupe_key == wanted })
@@ -521,7 +521,7 @@ record_finding: fn(receipts: ^[FindingReceipt], finding: Finding, runner: Dyn, p
     }
     at: found ?? receipts.len() - 1
     rail: text_or_empty(runner, "id")
-    if !receipts[at].rails.contains(rail) -> receipts[at].rails.push(rail.copy())
+    if !receipts[at].rails.contains(rail) { receipts[at].rails.push(rail.copy()) }
     receipts[at].rails.sort()
     ^occurrence: Dyn.object()
     occurrence["runner"] = rail
@@ -553,7 +553,7 @@ receipt_tree: fn(receipt: FindingReceipt) -> Dyn {
     out["axis"] = "memory_safety_fuzz"
     out["kind"] = receipt.kind
     out["classification"] = "correctness"
-    out["severity"] = if receipt.kind == "wrong-output" -> "P0" else -> "P1"
+    out["severity"] = if receipt.kind == "wrong-output" { "P0" } else { "P1" }
     out["signature"] = receipt.signature
     out["rails"] = texts(receipt.rails)
     out["occurrences"] = Dyn.Array(receipt.occurrences.copy())
@@ -614,10 +614,10 @@ stage_failure: fn(stage: String, reason: Dyn) -> Dyn {
 // already recorded (its command and process) and the command it ran.
 mark_runner_failure: fn(result: ^Dyn, stage: String, command: Dyn, reason: String) {
     found: dyn_at(result, stage)
-    ^entry: if found == .Object(_) -> found else -> Dyn.object()
+    ^entry: if found == .Object(_) { found } else { Dyn.object() }
     entry["status"] = "failed"
-    entry["command"] = if command != Dyn.Null -> command else -> dyn_at(entry, "command")
-    if member(entry, "process") == None -> entry["process"] = failure_process(reason)
+    entry["command"] = if command != Dyn.Null { command } else { dyn_at(entry, "command") }
+    if member(entry, "process") == None { entry["process"] = failure_process(reason) }
     ^failure: Dyn.object()
     failure["stage"] = stage
     failure["reason"] = reason
@@ -649,7 +649,7 @@ run_stages: fn<H: MemoryAxisHost>(pass: AxisPass, runner: Dyn, host: H, result: 
     runner_dir: files.join(pass.axis_dir, Regex{[^A-Za-z0-9_.-]}.replace(text_or_empty(runner, "id"), "_"))
     files.create_dir_all(runner_dir)!
     staged: host.stage_files(runner_dir, dyn_at(runner, "files"))!
-    if staged == .Array(_) -> result["source_files"] = staged else {
+    if staged == .Array(_) { result["source_files"] = staged } else {
         return Err("axis file staging did not return a file list")
     }
     input_path: host.stage_path(runner_dir, text_or_empty(pass.axis, "corpus/path"))!
@@ -698,7 +698,7 @@ run_stages: fn<H: MemoryAxisHost>(pass: AxisPass, runner: Dyn, host: H, result: 
         progress.findings.extend(classify("compile", evidence, pass, patterns))
         if evidence.code != Val(0) || evidence.timed_out || evidence.resource_exceeded != None {
             result["findings"] = findings_tree(progress.findings, pass, progress.probes)
-            if progress.findings.len() > 0 -> result["status"] = "finding" else {
+            if progress.findings.len() > 0 { result["status"] = "finding" } else {
                 fail_runner(^result, "compile exited {shown_code(evidence.code)}")
             }
             return Ok()
@@ -762,7 +762,7 @@ finished: fn(result: Dyn) -> Bool {
 run_memory_safety_fuzz_axis: fn<H: MemoryAxisHost>(axis: Dyn, run: FuzzRun, host: H) -[FS, Exec]> Dyn Err! {
     declared: items_at(axis, "runners")
     spec: member(axis, "corpus") ?? return Err("memory-safety axis has no corpus or runners")
-    if declared.len() == 0 -> return Err("memory-safety axis has no corpus or runners")
+    if declared.len() == 0 { return Err("memory-safety axis has no corpus or runners") }
     axis_dir: files.join(run.run_dir, "axes/memory-safety-fuzz")
     files.create_dir_all(axis_dir)!
     corpus: generate_corpus(spec)!
@@ -807,16 +807,16 @@ run_memory_safety_fuzz_axis: fn<H: MemoryAxisHost>(axis: Dyn, run: FuzzRun, host
     corpus_out["adversarial_case_count"] = corpus.case_count - valid
     corpus_out["format"] = "jet-memory-safety-case-v1"
     declared_oracle: dyn_at(axis, "oracle")
-    ^oracle: if declared_oracle == .Object(_) -> declared_oracle else -> Dyn.object()
+    ^oracle: if declared_oracle == .Object(_) { declared_oracle } else { Dyn.object() }
     oracle["algorithm"] = "memory-safety-case-summary-v1"
     oracle["output"] = expected
     counts: [{key: "memory_safety_findings", value: receipts.len()}, {key: "finding_occurrences", value: occurrences}, {key: "valid_cases", value: valid}, {key: "adversarial_cases", value: corpus.case_count - valid}]
     ^metrics: Dyn.object()
     loop count in counts {
-        metrics[count.key] = if measured -> Dyn.Int(count.value) else -> Dyn.Null
+        metrics[count.key] = if measured { Dyn.Int(count.value) } else { Dyn.Null }
     }
     ^publication: Dyn.object()
-    publication["status"] = if blockers.len() == 0 -> "ready" else -> "blocked"
+    publication["status"] = if blockers.len() == 0 { "ready" } else { "blocked" }
     publication["blockers"] = texts(blockers)
     publication["finding_receipts_deduplicated"] = Dyn.Bool(true)
     publication["tower_transport"] = "cli-only"
@@ -824,7 +824,7 @@ run_memory_safety_fuzz_axis: fn<H: MemoryAxisHost>(axis: Dyn, run: FuzzRun, host
     ^out: Dyn.object()
     out["id"] = "memory_safety_fuzz"
     out["required"] = Dyn.Bool(text_at(axis, "status") == Val("required"))
-    out["status"] = if measured -> "complete" else -> "incomplete"
+    out["status"] = if measured { "complete" } else { "incomplete" }
     out["contract"] = axis
     copy_member(^out, "schema", axis, "schema")
     copy_member(^out, "metric", axis, "metric")
@@ -855,7 +855,7 @@ TestMemoryHost: struct {
 
     impl MemoryAxisHost {
         stage_files: fn(self, _dir: String, declared: Dyn) -> Dyn Err! {
-            if self.fails == "staging" -> return Err("staging failed")
+            if self.fails == "staging" { return Err("staging failed") }
             Ok(declared)
         }
 
@@ -879,7 +879,7 @@ TestMemoryHost: struct {
         }
 
         file_sha256: fn(self, path: String) -> String Err! {
-            if self.fails == "digest" -> return Ok("bad-digest")
+            if self.fails == "digest" { return Ok("bad-digest") }
             Ok(crypto.sha256(files.read_bytes(path)!).hex())
         }
     }

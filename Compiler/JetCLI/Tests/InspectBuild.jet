@@ -60,7 +60,7 @@ use {
 }
 
 inspect_build_require: fn(ok: Bool, message: String) Never! {
-    if !ok -> panic("InspectBuild: {message}")
+    if !ok { panic("InspectBuild: {message}") }
 }
 
 inspect_build_node: fn(node: BuildGraphNode, kind: String, subject: String, key: String, inputs: [String]) Never! {
@@ -297,7 +297,7 @@ inspect_build_stopped_codes: fn(ran: ^^[Diagnostic]) -> [String] Never! {
     response: jet_driver_build_query_stopped(request, staged, reports, true, false, held)
     query: response.query.move()
     inspect_build_require(!query.complete && query.internal_problem == None, "a stopped build is a failed query, not an internal problem")
-    loop reported in query.diagnostics.move() -> reported.code
+    [loop reported in query.diagnostics.move() { reported.code }]
 }
 
 // A build cut short midway, past its step limit or ended from outside jet (a
@@ -370,7 +370,7 @@ inspect_build_native_request: fn() -> JetDriverCompileRequest {
     response: jet_driver_query_build_plan(promising, ^scope)!
     owner: response.request.move()
     query: response.query.move()
-    rows: loop reported in query.diagnostics -> "{reported.code}|{reported.what}|{reported.detail ?? "-"}"
+    rows: [loop reported in query.diagnostics { "{reported.code}|{reported.what}|{reported.detail ?? "-"}" }]
     failure: jet_cli_build_query_failure(owner, query, "main.jet", false, false, false)
     inspect_build_require(failure.exit_code == JET_DRIVER_EXIT_USER_ERROR && failure.stderr.contains(" Note: `run` uses `answer`, which `b.generate(\"facts\")` at main.jet:2 promised") && failure.stderr.contains("3 problems found"), "the rendered report carries the promise note")
     assert_eq(
@@ -395,7 +395,7 @@ inspect_build_native_request: fn() -> JetDriverCompileRequest {
     promising.authorized_sources.roots[0].files.push({path: "/inspect-build/package.jet", relative_path: "package.jet", identity: "build-package", source: "name: \"promise\"\nversion: \"0.1.0\"\nbuild: fn(b: Build) {{\n    b.generate(\"facts\") {{\n        answer: fn() -> Int {{ 42 }}\n    }}\n    b.generate(\"facts\") {{\n        other: fn() -> Int {{ 1 }}\n    }}\n}}\n"})
     response: jet_driver_query_build_plan(promising, ^scope)!
     query: response.query.move()
-    rows: loop reported in query.diagnostics -> "{reported.code}|{reported.what}|{reported.detail ?? "-"}"
+    rows: [loop reported in query.diagnostics { "{reported.code}|{reported.what}|{reported.detail ?? "-"}" }]
     assert_eq(
         rows,
         [String]{
@@ -463,7 +463,7 @@ inspect_build_native_request: fn() -> JetDriverCompileRequest {
 // keeps going without it, and a handler that panics stops both with its
 // own report, worded as compile-time code that stopped the build.
 #Test("inspect_build a check reports what the build's call watches raised") {
-    watched: "Loud: struct {{\n    impl Diagnostic {{\n        code: \"app.Loud\",\n        tier: .Tidy,\n\n        what: fn(self) -> String {{ \"loud call\" }}\n\n        why: fn(self) -> String {{ \"quiet\" }}\n\n        fix: fn(self) -> String {{ \"hush\" }}\n    }}\n}}\n\nbuild: fn(b: Build) {{\n    app: b.add_executable(\"app\", [\"main.jet\"], [])\n    meta: b.compiler(app)\n    meta.events(watch: .Calls{{to: print}}, fn(event) {{\n        if event == .Checked(.Call(c)) -> HANDLER\n    }})\n    b.default(app)\n}}\n\nrun: fn() {{ print(1) }}\n"
+    watched: "Loud: struct {{\n    impl Diagnostic {{\n        code: \"app.Loud\",\n        tier: .Tidy,\n\n        what: fn(self) -> String {{ \"loud call\" }}\n\n        why: fn(self) -> String {{ \"quiet\" }}\n\n        fix: fn(self) -> String {{ \"hush\" }}\n    }}\n}}\n\nbuild: fn(b: Build) {{\n    app: b.add_executable(\"app\", [\"main.jet\"], [])\n    meta: b.compiler(app)\n    meta.events(watch: .Calls{{to: print}}, fn(event) {{\n        if event == .Checked(.Call(c)) {{ HANDLER }}\n    }})\n    b.default(app)\n}}\n\nrun: fn() {{ print(1) }}\n"
     shapes: [String]{"meta.report(Loud{{}}, at: c)", "panic(\"the watch refused\")"}
     modes: [JetDriverCompileMode]{JetDriverCompileMode.Check, JetDriverCompileMode.Program}
     ^rows: [String]{}

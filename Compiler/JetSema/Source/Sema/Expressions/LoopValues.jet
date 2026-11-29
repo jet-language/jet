@@ -31,21 +31,21 @@ use jet_foundation.[
 ]
 
 sema_loop_value_check_result_exit: fn(check: ^SemaBodyCheck, frame_index: Int, value: TExpr) -> TExpr? {
-    frame: if frame_index >= 0 && frame_index < check.context.loop_value_frames.len() -> Val(check.context.loop_value_frames[frame_index]) else -> None
+    frame: if frame_index >= 0 && frame_index < check.context.loop_value_frames.len() { Val(check.context.loop_value_frames[frame_index]) } else { None }
     target: frame ?? return None
-    if target.kind != SemaLoopValueKind.Result -> return None
+    if target.kind != SemaLoopValueKind.Result { return None }
     if target.ty == None {
         sema_loop_value_set_result_type(^check.context, frame_index, value.ty)
         return Val(value)
     }
     expected: target.ty ?? value.ty
-    if type_identity_equal(expected, value.ty) -> return Val(value)
+    if type_identity_equal(expected, value.ty) { return Val(value) }
     common: sema_expr_numeric_join(expected, value.ty) ?? {
         check.diagnostics.push(sema_error("E0076", value.span, "this loop breaks with `{type_name(value.ty)}`, but another exit uses `{type_name(expected)}`", "an ordinary loop used as a value has one result type", "make every break payload use the same type"))
         return None
     }
     sema_loop_value_set_result_type(^check.context, frame_index, common)
-    if type_identity_equal(common, value.ty) -> return Val(value)
+    if type_identity_equal(common, value.ty) { return Val(value) }
     if sema_expr_numeric_value_widening(value, common) == (Val(true)) {
         line: sema_source_line_at(check.environment.source_segments, value.span) ?? 0
         return sema_expr_numeric_literal_conversion(value, common, value.span, line, ^check.diagnostics)
@@ -54,14 +54,14 @@ sema_loop_value_check_result_exit: fn(check: ^SemaBodyCheck, frame_index: Int, v
 }
 
 sema_loop_value_check_collecting_item: fn(value: Expr, span: Span, check: ^SemaBodyCheck) -> TExpr? {
-    if check.context.collect_item_types.len() == 0 -> return None
+    if check.context.collect_item_types.len() == 0 { return None }
     expected: sema_loop_value_collecting_type(check.context)
     ^checked_expected: expected
     if expected == .Val(expected_type) && sema_expr_is_numeric(expected_type) {
         checked_expected = None
     }
     outer_item_if: check.context.collect_item_if
-    check.context.collect_item_if = if value == .If(_, _, _, _, _, _, _) -> Val(span) else -> None
+    check.context.collect_item_if = if value == .If(_, _, _, _, _, _, _) { Val(span) } else { None }
     checked_value: sema_check_expression(value, checked_expected, ^check)
     check.context.collect_item_if = outer_item_if
     checked: checked_value ?? return None
@@ -74,13 +74,13 @@ sema_loop_value_check_collecting_item: fn(value: Expr, span: Span, check: ^SemaB
         return Val(checked)
     }
     required: expected
-    if type_identity_equal(required, checked.ty) -> return Val(checked)
+    if type_identity_equal(required, checked.ty) { return Val(checked) }
     common: sema_expr_numeric_join(required, checked.ty) ?? {
         check.diagnostics.push(sema_error("E0074", span, "this collecting loop produces incompatible item types", "one collecting loop builds one List, but this item is `{type_name(checked.ty)}` instead of `{type_name(required)}`", "convert every item to one type, or split the loops"))
         return None
     }
     sema_loop_value_set_collecting_type(^check.context, common)
-    if type_identity_equal(common, checked.ty) -> return Val(checked)
+    if type_identity_equal(common, checked.ty) { return Val(checked) }
     if sema_expr_numeric_value_widening(checked, common) == (Val(true)) {
         line: sema_source_line_at(check.environment.source_segments, checked.span) ?? 0
         return sema_expr_numeric_literal_conversion(checked, common, checked.span, line, ^check.diagnostics)
@@ -99,8 +99,8 @@ sema_loop_value_collect_push: fn(local: TLocal, item_type: Type, value: TExpr, s
 }
 
 sema_loop_value_collect_widen: fn(value: TExpr, item_type: Type, check: ^SemaBodyCheck) -> TExpr? {
-    if type_identity_equal(value.ty, item_type) -> return Val(value)
-    if sema_expr_numeric_value_widening(value, item_type) != (Val(true)) -> return None
+    if type_identity_equal(value.ty, item_type) { return Val(value) }
+    if sema_expr_numeric_value_widening(value, item_type) != (Val(true)) { return None }
     line: sema_source_line_at(check.environment.source_segments, value.span) ?? 0
     sema_expr_numeric_literal_conversion(value, item_type, value.span, line, ^check.diagnostics)
 }
@@ -114,30 +114,30 @@ priv sema_loop_value_rewrite_collecting_statement: fn(statement: ^TStmt, local: 
                 value = sema_tree_node(Type.Named{name: "Unit"}, TExprKind.BuiltinMethod{receiver: receiver, operation: TBuiltinOp.Push, args: [TExpr]{widened}}, span)
             }
         }
-        .CountedLoop(_, _, _, _, _, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) -> return false }
-        .ForRange(_, _, _, _, _, _, body, _, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) -> return false }
-        .Range(_, _, _, _, _, _, _, _, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) -> return false }
-        .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) -> return false }
-        .While(_, _, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) -> return false }
-        .Loop(_, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) -> return false }
-        .RefutableBind(_, _, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) -> return false }
-        .ContractScope(_, body, _, _, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) -> return false }
-        .TaskGroup(_, _, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) -> return false }
-        .Layout(_, _, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) -> return false }
-        .ContextBlock(_, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) -> return false }
-        .Unsafe(_, body) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) -> return false }
-        .Inline(body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) -> return false }
-        .DebugOnly(body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) -> return false }
-        .DeepCheck(body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) -> return false }
-        .UnsafeBlock(_, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) -> return false }
-        .SentryPolicy(_, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) -> return false }
-        .Impure(body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) -> return false }
-        .Region(body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) -> return false }
-        .Live(body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) -> return false }
-        .Shield(body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) -> return false }
-        .Defer(body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) -> return false }
-        .ScopeMember(_, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) -> return false }
-        .Transact(_, _, _, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) -> return false }
+        .CountedLoop(_, _, _, _, _, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) { return false } }
+        .ForRange(_, _, _, _, _, _, body, _, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) { return false } }
+        .Range(_, _, _, _, _, _, _, _, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) { return false } }
+        .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) { return false } }
+        .While(_, _, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) { return false } }
+        .Loop(_, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) { return false } }
+        .RefutableBind(_, _, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) { return false } }
+        .ContractScope(_, body, _, _, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) { return false } }
+        .TaskGroup(_, _, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) { return false } }
+        .Layout(_, _, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) { return false } }
+        .ContextBlock(_, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) { return false } }
+        .Unsafe(_, body) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) { return false } }
+        .Inline(body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) { return false } }
+        .DebugOnly(body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) { return false } }
+        .DeepCheck(body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) { return false } }
+        .UnsafeBlock(_, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) { return false } }
+        .SentryPolicy(_, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) { return false } }
+        .Impure(body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) { return false } }
+        .Region(body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) { return false } }
+        .Live(body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) { return false } }
+        .Shield(body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) { return false } }
+        .Defer(body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) { return false } }
+        .ScopeMember(_, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) { return false } }
+        .Transact(_, _, _, body, _) -> { if !sema_loop_value_rewrite_collecting_statements(^body, local, item_type, ^check) { return false } }
         .If(_, then_body, else_body, _, _) -> {
             if !sema_loop_value_rewrite_collecting_statements(^then_body, local, item_type, ^check) {
                 return false
@@ -218,7 +218,7 @@ sema_loop_value_lower_collecting_body: fn(body: ^[TStmt], item_type: Type, span:
 }
 
 sema_loop_value_result_exit_matches: fn(label: String?, root_label: String?, allow_unlabeled: Bool) -> Bool Never! {
-    if label == .Val(name) -> return root_label == (Val(name))
+    if label == .Val(name) { return root_label == (Val(name)) }
     allow_unlabeled && root_label == None
 }
 
@@ -235,30 +235,30 @@ priv sema_loop_value_widen_result_break_statement: fn(statement: ^TStmt, root_la
                 value = widened
             }
         }
-        .CountedLoop(_, _, _, _, _, body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, false, ^check) -> return false }
-        .ForRange(_, _, _, _, _, _, body, _, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, false, ^check) -> return false }
-        .Range(_, _, _, _, _, _, _, _, body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, false, ^check) -> return false }
-        .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, false, ^check) -> return false }
-        .While(_, _, body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, false, ^check) -> return false }
-        .Loop(_, body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, false, ^check) -> return false }
-        .RefutableBind(_, _, body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) -> return false }
-        .ContractScope(_, body, _, _, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) -> return false }
-        .TaskGroup(_, _, body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) -> return false }
-        .Layout(_, _, body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) -> return false }
-        .ContextBlock(_, body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) -> return false }
-        .Unsafe(_, body) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) -> return false }
-        .Inline(body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) -> return false }
-        .DebugOnly(body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) -> return false }
-        .DeepCheck(body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) -> return false }
-        .UnsafeBlock(_, body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) -> return false }
-        .SentryPolicy(_, body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) -> return false }
-        .Impure(body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) -> return false }
-        .Region(body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) -> return false }
-        .Live(body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) -> return false }
-        .Shield(body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) -> return false }
-        .Defer(body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) -> return false }
-        .ScopeMember(_, body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) -> return false }
-        .Transact(_, _, _, body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) -> return false }
+        .CountedLoop(_, _, _, _, _, body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, false, ^check) { return false } }
+        .ForRange(_, _, _, _, _, _, body, _, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, false, ^check) { return false } }
+        .Range(_, _, _, _, _, _, _, _, body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, false, ^check) { return false } }
+        .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, false, ^check) { return false } }
+        .While(_, _, body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, false, ^check) { return false } }
+        .Loop(_, body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, false, ^check) { return false } }
+        .RefutableBind(_, _, body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) { return false } }
+        .ContractScope(_, body, _, _, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) { return false } }
+        .TaskGroup(_, _, body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) { return false } }
+        .Layout(_, _, body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) { return false } }
+        .ContextBlock(_, body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) { return false } }
+        .Unsafe(_, body) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) { return false } }
+        .Inline(body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) { return false } }
+        .DebugOnly(body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) { return false } }
+        .DeepCheck(body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) { return false } }
+        .UnsafeBlock(_, body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) { return false } }
+        .SentryPolicy(_, body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) { return false } }
+        .Impure(body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) { return false } }
+        .Region(body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) { return false } }
+        .Live(body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) { return false } }
+        .Shield(body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) { return false } }
+        .Defer(body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) { return false } }
+        .ScopeMember(_, body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) { return false } }
+        .Transact(_, _, _, body, _) -> { if !sema_loop_value_widen_result_breaks_in(^body, root_label, result_type, allow_unlabeled, ^check) { return false } }
         .If(_, then_body, else_body, _, _) -> {
             if !sema_loop_value_widen_result_breaks_in(^then_body, root_label, result_type, allow_unlabeled, ^check) {
                 return false
@@ -329,9 +329,9 @@ sema_loop_value_widen_result_breaks: fn(body: ^[TStmt], root_label: String?, res
 }
 
 // A set or map head written around one collecting loop builds that collection
-// from the loop's items, in loop order: `Set<Int>{loop n in counts -> n}`.
+// from the loop's items, in loop order: `Set<Int>{loop n in counts { n }}`.
 // A map loop's item is the head's own `key: value` form. The parser reads it
-// as one entry keyed by the loop (`[Int: Int]{loop n in counts -> n: n * n}`),
+// as one entry keyed by the loop (`[Int: Int]{loop n in counts { n: n * n }}`),
 // and each item sets its key, so a later key replaces an earlier one. A list
 // head needs none of this, because its loop's List is already the value. The
 // head is checked as the value loop it means:
@@ -367,7 +367,7 @@ sema_loop_value_typed_head: fn(result_head: Type, body: TypedLitBody, span: Span
     head: Expr.Ident{name: head_name, span: span, id: AST_NODE_GENERATED}
     sema_loop_value_head_items(^filled, head, entry_value)
     ^statements: [Stmt]{Stmt.Val{binding: ast_binding(head_name, span, true, empty ?? return None, Val(span))}}
-    loop statement in filled -> statements.push(statement)
+    loop statement in filled { statements.push(statement) }
     statements.push(Stmt.BreakValue{value: head, span: span})
     ^meta: ast_empty_lambda_meta()
     meta.result_loop = true
@@ -376,7 +376,7 @@ sema_loop_value_typed_head: fn(result_head: Type, body: TypedLitBody, span: Span
     Val(Expr.CallValue{callee: Expr.Lambda{lambda: lambda, id: AST_NODE_GENERATED}, args: [CallArg]{}, span: span, id: AST_NODE_GENERATED})
 }
 
-// The statements of a parsed collecting loop (`loop … -> item`), which the
+// The statements of a parsed collecting loop (`[loop … { item }]`), which the
 // parser builds as a call of a no-parameter lambda.
 sema_loop_value_collecting_body: fn(value: Expr) -> [Stmt]? Never! {
     if value == .CallValue(callee, _, _, _) {
@@ -491,17 +491,17 @@ priv sema_set_typed_literal_element_type: fn(head: Type?, expected: Type?, check
 priv sema_set_typed_literal_is_set_head: fn(head: Type?, expected: Type?, check: SemaBodyCheck) -> Bool Never! {
     if head == .Val(written) {
         resolved: sema_expr_expected_type(sema_expr_unwrap_tag(written), check.environment.*, check.program.*)
-        if resolved == .Apply(name, args) && name == "Set" && args.len() == 1 -> return true
-        if resolved == .Named(name) && name == "Set" -> return true
+        if resolved == .Apply(name, args) && name == "Set" && args.len() == 1 { return true }
+        if resolved == .Named(name) && name == "Set" { return true }
         return false
     }
     sema_set_typed_literal_expected_element(expected, check) != None
 }
 
 priv sema_set_typed_literal_fields_are_elements: fn(fields: [ExprField]) -> Bool Never! {
-    if fields.len() == 0 -> return false
+    if fields.len() == 0 { return false }
     loop field in fields {
-        if !sema_expression_field_is_shorthand(field) -> return false
+        if !sema_expression_field_is_shorthand(field) { return false }
     }
     true
 }
@@ -509,7 +509,7 @@ priv sema_set_typed_literal_fields_are_elements: fn(fields: [ExprField]) -> Bool
 // True when `head{body}` is an ergonomic `Set<T>{...}` or `Set{...}` literal
 // (excluding collecting loops, which `sema_loop_value_typed_head` handles).
 sema_set_typed_literal_matches: fn(head: Type?, body: TypedLitBody, expected: Type?, check: SemaBodyCheck) -> Bool Never! {
-    if !sema_set_typed_literal_is_set_head(head, expected, check) -> return false
+    if !sema_set_typed_literal_is_set_head(head, expected, check) { return false }
     if body == {
         .Empty -> sema_set_typed_literal_element_type(head, expected, check) != None
         .Elements(_) -> true
@@ -545,7 +545,7 @@ sema_check_set_typed_literal: fn(head: Type?, body: TypedLitBody, span: Span, ex
             ^elem_t: element_ty
             loop field in fields {
                 item: sema_check_expression(field.value, elem_t, ^check) ?? return None
-                if elem_t == None -> elem_t = Val(item.ty)
+                if elem_t == None { elem_t = Val(item.ty) }
                 checked_items.push(item)
             }
             resolved_elem: elem_t ?? Type.Int
@@ -553,7 +553,7 @@ sema_check_set_typed_literal: fn(head: Type?, body: TypedLitBody, span: Span, ex
         }
         .Empty | .Entries(_) | .ByteText(_) -> return None
     }
-    final_elem: if checked_list.ty == .List(elem) -> elem else -> element_ty ?? Type.Int
+    final_elem: if checked_list.ty == .List(elem) { elem } else { element_ty ?? Type.Int }
     if !sema_type_hashable(check.environment.*, check.program.*, final_elem) {
         element_name: type_name(final_elem)
         if sema_comparability_written_order_of(check.environment.*, check.program.*, final_elem) == .Val(written) {

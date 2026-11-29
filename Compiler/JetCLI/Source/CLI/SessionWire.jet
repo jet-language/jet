@@ -66,7 +66,7 @@ jet_cli_session_reader: fn(fd: Int) -> JetSessionReader Never! {
 // Fill the reader's internal buffer with one read(2) call. Returns true if
 // bytes were added, false on EOF or read error (returned via `error`).
 jet_cli_session_fill: fn(reader: ^JetSessionReader, error: ^String) -> Bool Never! {
-    if reader.eof -> return false
+    if reader.eof { return false }
     buf: os_map(JET_SESSION_READ_BUF, OS_PROT_READ | OS_PROT_WRITE)
     if os_failed(buf) {
         error = "failed to allocate session read buffer"
@@ -124,8 +124,8 @@ jet_cli_session_read_line: fn(reader: ^JetSessionReader, max_bytes: Int{JET_SESS
                     return JetSessionLine.TooLong{bytes: total_bytes}
                 }
                 ^end: line.len()
-                if end > 0 && line[end - 1] == (U8{13}) -> end -= 1
-                text: String.from_bytes(if end == line.len() -> line else -> line[0..<end]) !! return JetSessionLine.ReadError{message: "session message is not valid UTF-8"}
+                if end > 0 && line[end - 1] == (U8{13}) { end -= 1 }
+                text: String.from_bytes(if end == line.len() { line } else { line[0..<end] }) !! return JetSessionLine.ReadError{message: "session message is not valid UTF-8"}
                 return JetSessionLine.Line{text: text}
             }
             total_bytes += 1
@@ -140,12 +140,12 @@ jet_cli_session_read_line: fn(reader: ^JetSessionReader, max_bytes: Int{JET_SESS
         }
         ^read_err: ""
         if !jet_cli_session_fill(^reader, ^read_err) {
-            if read_err != "" -> return JetSessionLine.ReadError{message: read_err}
-            if total_bytes == 0 -> return JetSessionLine.EOF
-            if oversized -> return JetSessionLine.TooLong{bytes: total_bytes}
+            if read_err != "" { return JetSessionLine.ReadError{message: read_err} }
+            if total_bytes == 0 { return JetSessionLine.EOF }
+            if oversized { return JetSessionLine.TooLong{bytes: total_bytes} }
             ^end: line.len()
-            if end > 0 && line[end - 1] == (U8{13}) -> end -= 1
-            text: String.from_bytes(if end == line.len() -> line else -> line[0..<end]) !! return JetSessionLine.ReadError{message: "session message is not valid UTF-8"}
+            if end > 0 && line[end - 1] == (U8{13}) { end -= 1 }
+            text: String.from_bytes(if end == line.len() { line } else { line[0..<end] }) !! return JetSessionLine.ReadError{message: "session message is not valid UTF-8"}
             return JetSessionLine.Line{text: text}
         }
     }
@@ -153,39 +153,39 @@ jet_cli_session_read_line: fn(reader: ^JetSessionReader, max_bytes: Int{JET_SESS
 
 // Pure line-limit check over an in-memory line payload (excluding `\n`) for tests.
 jet_cli_session_check_line_bytes: fn(payload: [U8], max_bytes: Int{JET_SESSION_MAX_LINE_BYTES}) -> JetSessionLine Never! {
-    if payload.len() > max_bytes -> return JetSessionLine.TooLong{bytes: payload.len()}
+    if payload.len() > max_bytes { return JetSessionLine.TooLong{bytes: payload.len()} }
     ^end: payload.len()
-    if end > 0 && payload[end - 1] == (U8{13}) -> end -= 1
-    text: String.from_bytes(if end == payload.len() -> payload else -> payload[0..<end]) !! return JetSessionLine.ReadError{message: "session message is not valid UTF-8"}
+    if end > 0 && payload[end - 1] == (U8{13}) { end -= 1 }
+    text: String.from_bytes(if end == payload.len() { payload } else { payload[0..<end] }) !! return JetSessionLine.ReadError{message: "session message is not valid UTF-8"}
     JetSessionLine.Line{text: text}
 }
 
 // Write every byte of `text` to `fd`, retrying short writes and EINTR.
 jet_cli_session_write_all: fn(fd: Int, text: String) -> Bool Never! {
     bytes: text.bytes()
-    if bytes.len() == 0 -> return true
+    if bytes.len() == 0 { return true }
     chunk_cap: 8192
     buf: os_map(chunk_cap, OS_PROT_READ | OS_PROT_WRITE)
-    if os_failed(buf) -> return false
+    if os_failed(buf) { return false }
     ^pos: 0
     ^ok: true
     loop pos < bytes.len() {
         rem: bytes.len() - pos
-        step: if rem < chunk_cap -> rem else -> chunk_cap
+        step: if rem < chunk_cap { rem } else { chunk_cap }
         #Unsafe("buf holds `chunk_cap` writable bytes and `step <= chunk_cap`") {
             os_copy_in_range(buf, bytes, pos, step)
         }
         ^written: 0
         loop written < step {
             wrote: os_write(fd, buf + written, step - written)
-            if wrote == -OS_EINTR -> skip
+            if wrote == -OS_EINTR { skip }
             if wrote <= 0 {
                 ok = false
                 break
             }
             written += wrote
         }
-        if !ok -> break
+        if !ok { break }
         pos += step
     }
     ^_: os_unmap(buf, chunk_cap)
@@ -202,7 +202,7 @@ jet_cli_session_const_time_eq: fn(left: String, right: String) -> Bool Never! {
     a: left.bytes()
     b: right.bytes()
     ^diff: a.len() ~ b.len()
-    limit: if a.len() < b.len() -> a.len() else -> b.len()
+    limit: if a.len() < b.len() { a.len() } else { b.len() }
     loop i in 0..<limit {
         diff = diff | (Int{a[i]} ~ Int{b[i]})
     }
@@ -212,7 +212,7 @@ jet_cli_session_const_time_eq: fn(left: String, right: String) -> Bool Never! {
 // JSON array of strings.
 jet_cli_session_string_array_json: fn(values: [String]) -> String Never! {
     ^parts: [String]{}
-    loop value in values -> parts.push(jet_cli_json_control_quote(value))
+    loop value in values { parts.push(jet_cli_json_control_quote(value)) }
     "[{parts.join(",")}]"
 }
 
@@ -230,16 +230,16 @@ jet_cli_session_hello_line: fn(toolchain: String, verb: String, attached: Bool, 
     ^fields: [String]{
         "\"schema\":{jet_cli_json_control_quote(JET_SESSION_SCHEMA)}",
         "\"kind\":\"hello\"",
-        "\"ok\":{if ok -> "true" else -> "false"}",
+        "\"ok\":{if ok { "true" } else { "false" }}",
         "\"toolchain\":{jet_cli_json_control_quote(toolchain)}",
-        "\"attached\":{if attached -> "true" else -> "false"}",
+        "\"attached\":{if attached { "true" } else { "false" }}",
         "\"pid\":{pid}",
     }
-    if verb != "" -> fields.push("\"verb\":{jet_cli_json_control_quote(verb)}")
-    if session_id != "" -> fields.push("\"session_id\":{jet_cli_json_control_quote(session_id)}")
-    if owner_pid > 0 -> fields.push("\"owner_pid\":{owner_pid}")
-    if error != "" -> fields.push("\"error\":{jet_cli_json_control_quote(error)}")
-    if request_id == .Val(rid) -> fields.push("\"id\":{rid}")
+    if verb != "" { fields.push("\"verb\":{jet_cli_json_control_quote(verb)}") }
+    if session_id != "" { fields.push("\"session_id\":{jet_cli_json_control_quote(session_id)}") }
+    if owner_pid > 0 { fields.push("\"owner_pid\":{owner_pid}") }
+    if error != "" { fields.push("\"error\":{jet_cli_json_control_quote(error)}") }
+    if request_id == .Val(rid) { fields.push("\"id\":{rid}") }
     "{{{fields.join(",")}}}"
 }
 
@@ -259,12 +259,12 @@ jet_cli_session_response_line: fn(request_id: Int?, status: String, exit_code: I
         "\"schema\":{jet_cli_json_control_quote(JET_SESSION_SCHEMA)}",
         "\"kind\":\"response\"",
     }
-    if request_id == .Val(rid) -> fields.push("\"id\":{rid}")
+    if request_id == .Val(rid) { fields.push("\"id\":{rid}") }
     fields.push("\"status\":{jet_cli_json_control_quote(status)}")
     fields.push("\"exit\":{exit_code}")
-    if code != "" -> fields.push("\"code\":{jet_cli_json_control_quote(code)}")
-    if message != "" -> fields.push("\"message\":{jet_cli_json_control_quote(message)}")
-    if extra_json != "" -> fields.push("{extra_json}")
+    if code != "" { fields.push("\"code\":{jet_cli_json_control_quote(code)}") }
+    if message != "" { fields.push("\"message\":{jet_cli_json_control_quote(message)}") }
+    if extra_json != "" { fields.push("{extra_json}") }
     "{{{fields.join(",")}}}"
 }
 
@@ -278,16 +278,16 @@ jet_cli_session_report_line: fn(code: String, what: String, why: String, fix: St
 // `test.output`) so no line ever approaches the 1 MiB cap.
 jet_cli_session_stream_output: fn(fd: Int, request_id: Int, seq: ^Int, event_name: String, stream: String, text: String) -> Bool Never! {
     bytes: text.bytes()
-    if bytes.len() == 0 -> return true
+    if bytes.len() == 0 { return true }
     ^pos: 0
     loop pos < bytes.len() {
         ^end: pos + JET_SESSION_CHUNK_BYTES
-        if end > bytes.len() -> end = bytes.len()
+        if end > bytes.len() { end = bytes.len() }
         // Do not split in the middle of a multi-byte UTF-8 sequence.
         loop end > pos && end < bytes.len() && (Int{bytes[end]} & 0xC0) == 0x80 {
             end -= 1
         }
-        if end == pos -> end = pos + 1
+        if end == pos { end = pos + 1 }
         piece: foundation_byte_text(bytes, pos, end)
         seq += 1
         data: "{{\"stream\":{jet_cli_json_control_quote(stream)},\"text\":{jet_cli_json_control_quote(piece)}}}"
@@ -304,7 +304,7 @@ jet_cli_session_read_string_array: fn(obj: Dyn, name: String) -> [String] Never!
     ^out: [String]{}
     items: compiler_service_array(obj, name) ?? return out
     loop item in items {
-        if item == .Text(text) -> out.push(text)
+        if item == .Text(text) { out.push(text) }
     }
     out
 }
@@ -326,13 +326,13 @@ jet_cli_session_read_env_map: fn(obj: Dyn, name: String) -> [JetCLIEnvVar] Never
 // Extract an optional Bool field from a parsed protocol JSON object.
 jet_cli_session_read_bool: fn(obj: Dyn, name: String) -> Bool? Never! {
     field: compiler_service_get(obj, name) ?? return None
-    if field == .Bool(flag) -> return Val(flag)
+    if field == .Bool(flag) { return Val(flag) }
     None
 }
 
 // Parse one JSON object line; None if malformed or not a JSON object.
 jet_cli_session_parse_object: fn(line: String) -> Dyn? Never! {
     parsed: foundation_parse_protocol_json(line) ?? return None
-    if parsed == .Object(_) -> return Val(parsed)
+    if parsed == .Object(_) { return Val(parsed) }
     None
 }

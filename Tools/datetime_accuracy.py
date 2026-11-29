@@ -743,7 +743,7 @@ parse_status: fn(text: String) String -> {
 field: fn(meta: String, key: String) String -> {
     loop part in meta.split(";") {
         pair: part.split_once("=") ?? next
-        if pair.before == key -> return pair.after
+        if pair.before == key { return pair.after }
     }
     return ""
 }
@@ -796,7 +796,7 @@ run: fn() {
 field: fn(meta: String, key: String) String -> {
     loop part in meta.split(";") {
         pair: part.split_once("=") ?? next
-        if pair.before == key -> return pair.after
+        if pair.before == key { return pair.after }
     }
     return ""
 }
@@ -878,7 +878,7 @@ run: fn() {
 field: fn(meta: String, key: String) String -> {
     loop part in meta.split(";") {
         pair: part.split_once("=") ?? next
-        if pair.before == key -> return pair.after
+        if pair.before == key { return pair.after }
     }
     return ""
 }

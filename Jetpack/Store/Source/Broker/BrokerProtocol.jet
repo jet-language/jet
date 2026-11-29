@@ -59,11 +59,11 @@ store_broker_net_error: fn(error: NetError) -> StoreError Never! {
 // Optional `+`, then only ASCII digits, within the Int range.
 store_broker_parse_unsigned: fn(text: String) -> Int? Never! {
     raw: text.bytes()
-    start: if raw.len() > 0 && (Int{raw[0]}) == 43 -> 1 else -> 0
-    if start >= raw.len() || raw.len() - start > 19 -> return None
+    start: if raw.len() > 0 && (Int{raw[0]}) == 43 { 1 } else { 0 }
+    if start >= raw.len() || raw.len() - start > 19 { return None }
     loop index in start..<raw.len() {
         code: Int{raw[index]}
-        if code < 48 || code > 57 -> return None
+        if code < 48 || code > 57 { return None }
     }
     parsed: Int.parse(pkg_bytes_text(raw, start, raw.len())) !! return None
     Val(parsed)
@@ -78,7 +78,7 @@ store_broker_decode_hex: fn(value: String) -> [U8] StoreError! {
     loop byte in raw {
         code: Int{byte}
         digit: (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102)
-        if !digit -> return Err(store_broker_invalid("shared-store field is not valid hexadecimal"))
+        if !digit { return Err(store_broker_invalid("shared-store field is not valid hexadecimal")) }
     }
     Ok(hex.decode(value) !! return Err(store_broker_invalid("shared-store field is not valid hexadecimal")))
 }
@@ -181,7 +181,7 @@ BrokerWireReader: struct {
 
     // Write `bytes` back over this exchange's stream.
     reply: fn(^self, bytes: [U8]) StoreError! {
-        if self.stream.in_place() == .Val(stream) -> return store_broker_send(^stream, bytes)!
+        if self.stream.in_place() == .Val(stream) { return store_broker_send(^stream, bytes)! }
         Err(StoreError.Other("an in-memory broker exchange has no stream to reply on"))
     }
 
@@ -190,7 +190,7 @@ BrokerWireReader: struct {
         if self.stream.in_place() == {
             .Val(stream) -> Ok(net.unix_read_bytes(^stream, limit) !! return Err(store_broker_net_error(err)))
             .None -> {
-                end: if self.position + limit < self.bytes.len() -> self.position + limit else -> self.bytes.len()
+                end: if self.position + limit < self.bytes.len() { self.position + limit } else { self.bytes.len() }
                 chunk: self.bytes[self.position..<end]
                 self.position = end
                 Ok(chunk)
@@ -203,8 +203,8 @@ BrokerWireReader: struct {
         ^out: [U8]{}
         loop out.len() < count {
             chunk: self.read_some(count - out.len())!
-            if chunk.len() == 0 -> return Err(StoreError.Other("failed to fill whole buffer"))
-            loop byte in chunk -> out.push(byte)
+            if chunk.len() == 0 { return Err(StoreError.Other("failed to fill whole buffer")) }
+            loop byte in chunk { out.push(byte) }
         }
         Ok(out)
     }
@@ -231,15 +231,15 @@ BrokerWireReader: struct {
         ^out: [U8]{}
         loop out.len() < limit {
             chunk: self.read_some(limit - out.len())!
-            if chunk.len() == 0 -> break
-            loop byte in chunk -> out.push(byte)
+            if chunk.len() == 0 { break }
+            loop byte in chunk { out.push(byte) }
         }
         Ok(out)
     }
 }
 
 store_broker_append: fn(out: ^[U8], bytes: [U8]) Never! {
-    loop byte in bytes -> out.push(byte)
+    loop byte in bytes { out.push(byte) }
 }
 
 // A provenance-bound write of one unsigned archive.
@@ -277,7 +277,7 @@ store_broker_header_fields: fn(header: [U8], label: String, magic: String, allow
     ^fields: [String:String]{}
     loop index in 1..<lines.len() {
         line: lines[index]
-        if line == "" -> skip
+        if line == "" { skip }
         pair: line.split_once("=") ?? return Err(store_broker_invalid("{label} has a malformed field"))
         if !allowed.contains(pair.before) || fields.has_key(pair.before) {
             return Err(store_broker_invalid("{label} has an unknown or duplicate field"))
@@ -371,7 +371,7 @@ store_broker_read_response: fn(reader: ^BrokerWireReader) -> Bool StoreError! {
     ^status: String?{None}
     loop index in 1..<lines.len() {
         line: lines[index]
-        if line == "" -> skip
+        if line == "" { skip }
         pair: line.split_once("=") ?? return Err(store_broker_invalid("shared-store response has a malformed field"))
         if pair.before != "status" || status != None {
             return Err(store_broker_invalid("shared-store response has an unknown or duplicate field"))
@@ -493,14 +493,14 @@ store_broker_parse_writer_grant: fn(text: String) -> WriterGrant StoreError! {
     ^grant: WriterGrant.empty()
     loop index in 1..<lines.len() {
         line: lines[index]
-        if line == "" -> skip
+        if line == "" { skip }
         if line == {
             "read" | "write" -> {
                 if seen.contains(line) {
                     return Err(store_broker_invalid("shared-store peer enrollment repeats `{line}`"))
                 }
                 seen.push(line.copy())
-                if line == "read" -> grant.read = true else -> grant.write = true
+                if line == "read" { grant.read = true } else { grant.write = true }
             }
             else -> {
                 pair: line.split_once("=") ?? return Err(store_broker_invalid("shared-store peer enrollment has a malformed field"))
@@ -536,11 +536,11 @@ store_broker_parse_writer_grant: fn(text: String) -> WriterGrant StoreError! {
 
 // Authorize a grant at time `now` (Unix seconds).
 store_broker_authorize_grant: fn(grant: WriterGrant, write: Bool, binding: ProvenanceBinding, credential: String, now: Int) StoreError! {
-    if !grant.read -> return Err(store_broker_invalid("shared-store peer has no read authority"))
+    if !grant.read { return Err(store_broker_invalid("shared-store peer has no read authority")) }
     if !write {
         return
     }
-    if !grant.write -> return Err(store_broker_invalid("shared-store peer has no write authority"))
+    if !grant.write { return Err(store_broker_invalid("shared-store peer has no write authority")) }
     if grant.credential == .Val(granted) && granted == STORE_BROKER_PRIVATE_OWNER {
         if credential != STORE_BROKER_PRIVATE_OWNER {
             return Err(store_broker_invalid("shared-store writer credential is invalid"))
@@ -548,7 +548,7 @@ store_broker_authorize_grant: fn(grant: WriterGrant, write: Bool, binding: Prove
         return
     }
     expires: grant.expires ?? return Err(store_broker_invalid("shared-store writer grant has no expiry"))
-    if now >= expires -> return Err(store_broker_invalid("shared-store writer grant is expired"))
+    if now >= expires { return Err(store_broker_invalid("shared-store writer grant is expired")) }
     if grant.credential != Val(credential) {
         return Err(store_broker_invalid("shared-store writer credential is invalid"))
     }
@@ -556,7 +556,7 @@ store_broker_authorize_grant: fn(grant: WriterGrant, write: Bool, binding: Prove
     loop list in grant.allowlists() {
         ^value: ""
         loop field in actual {
-            if field.key == list.label -> value = field.value
+            if field.key == list.label { value = field.value }
         }
         if !list.allowed.contains(value) {
             return Err(store_broker_invalid("shared-store writer {list.label} is not allowlisted"))
@@ -567,6 +567,6 @@ store_broker_authorize_grant: fn(grant: WriterGrant, write: Bool, binding: Prove
 // Unix seconds, saturating at zero before the epoch.
 store_broker_now_secs: fn() -[Time]> Int Never! {
     seconds: time.unix_ns() /% 1000000000
-    if seconds < 0 -> return 0
+    if seconds < 0 { return 0 }
     seconds
 }

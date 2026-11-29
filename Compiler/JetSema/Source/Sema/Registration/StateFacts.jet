@@ -40,7 +40,7 @@ SemaStateGraphEdge: struct {
 
 sema_state_graph_contains: fn(values: [String], name: String) -> Bool Never! {
     loop value in values {
-        if value == name -> return true
+        if value == name { return true }
     }
     false
 }
@@ -52,12 +52,12 @@ priv sema_state_graph_add_typed_method: fn(method: Func, owner: String, state_na
     ^sources: [String]{}
     ^targets: [String]{}
     loop typed in method.state_types {
-        if typed.owner != owner -> skip
+        if typed.owner != owner { skip }
         if typed.position == 0 {
-            sources = loop name in typed.states if sema_state_graph_contains(state_names, name) -> name
+            sources = [loop name in typed.states if sema_state_graph_contains(state_names, name) { name }]
         }
         if typed.position == -1 {
-            targets = loop name in typed.states if sema_state_graph_contains(state_names, name) -> name
+            targets = [loop name in typed.states if sema_state_graph_contains(state_names, name) { name }]
         }
     }
     loop target in targets {
@@ -82,7 +82,7 @@ sema_state_graph_add_typed_transitions: fn(methods: [Func], owner: String, state
 
 sema_state_graph_for_struct: fn(definition: StructDef, items: [Item]) -> SemaStateGraphFact Never! {
     state: definition.state ?? StateDecl{is_pub: false, is_package_pub: false, type_name: definition.name, type_name_span: definition.name_span, states: [NamedSpan]{}, span: definition.span}
-    state_names: loop member in state.states -> member.name
+    state_names: [loop member in state.states { member.name }]
     ^edges: [SemaStateGraphEdge]{}
     ^transitions: [SemaStateGraphTransition]{}
     ^entries: [String]{}
@@ -118,7 +118,7 @@ sema_state_graph_for_struct: fn(definition: StructDef, items: [Item]) -> SemaSta
     ^reachable_states: [String]{}
     if has_entries {
         loop entry in entries.move() {
-            if !sema_state_graph_contains(reachable_states, entry) -> reachable_states.push(entry)
+            if !sema_state_graph_contains(reachable_states, entry) { reachable_states.push(entry) }
         }
         ^cursor: 0
         loop cursor < reachable_states.len() {
@@ -134,7 +134,7 @@ sema_state_graph_for_struct: fn(definition: StructDef, items: [Item]) -> SemaSta
     ^nodes: [SemaStateGraphNode]{}
     loop name in state_names.move() {
         terminal: !sema_state_graph_contains(outgoing, name)
-        reachable: if !has_entries -> None else -> Val(sema_state_graph_contains(reachable_states, name))
+        reachable: if !has_entries { None } else { Val(sema_state_graph_contains(reachable_states, name)) }
         nodes.push(
             SemaStateGraphNode{
                 name: name,
@@ -158,7 +158,7 @@ sema_state_graph_facts: fn(items: [Item]) -> [SemaStateGraphFact] Never! {
 
 sema_state_methods_use_state_types: fn(methods: [Func]) -> Bool Never! {
     loop method in methods {
-        if method.state_types.len() > 0 -> return true
+        if method.state_types.len() > 0 { return true }
     }
     false
 }
@@ -174,7 +174,7 @@ sema_state_items_use_typestate: fn(items: [Item]) -> Bool Never! {
                 }
             }
             .Impl(implementation) -> {
-                if sema_state_methods_use_state_types(implementation.methods) -> return true
+                if sema_state_methods_use_state_types(implementation.methods) { return true }
             }
             .Enum(definition) -> {
                 if definition.state != None || sema_state_methods_use_state_types(definition.methods) {
@@ -182,7 +182,7 @@ sema_state_items_use_typestate: fn(items: [Item]) -> Bool Never! {
                 }
             }
             .Func(function) -> {
-                if function.state_types.len() > 0 -> return true
+                if function.state_types.len() > 0 { return true }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -211,7 +211,7 @@ sema_state_check_reference: fn(state: String, type_name: String, kind: String, s
     if sema_state_graph_contains(state_names, state) {
         return
     }
-    candidates: loop name in state_names if sema_taint_edit_distance(state, name) <= 2 -> name
+    candidates: [loop name in state_names if sema_taint_edit_distance(state, name) <= 2 { name }]
     diagnostics.push(sema_state_unknown(state, type_name, kind, candidates, span, Val(span)))
 }
 
@@ -253,17 +253,17 @@ sema_state_declared_names: fn(state: StateDecl, type_name: String, kind: String,
 sema_state_validate_enum: fn(definition: EnumDef, state: StateDecl, diagnostics: ^[Diagnostic]) Never! {
     type_name: definition.name
     seen: sema_state_declared_names(state, type_name, "enum", ^diagnostics)
-    cases: loop variant in definition.variants -> variant.name
+    cases: [loop variant in definition.variants { variant.name }]
     loop member in state.states {
-        if sema_state_graph_contains(cases, member.name) -> skip
-        candidates: loop name in cases if sema_taint_edit_distance(member.name, name) <= 2 -> name
+        if sema_state_graph_contains(cases, member.name) { skip }
+        candidates: [loop name in cases if sema_taint_edit_distance(member.name, name) <= 2 { name }]
         suggestion: sema_suggest_field(member.name, candidates)
         fix: if suggestion == {
             .Val(candidate) -> "did you mean `{candidate}`? An enum's states are its cases"
             .None -> "add `{member.name}` as a case of `{type_name}`, or correct the spelling"
         }
         diagnostic: sema_error("E0151", member.span, "`{member.name}` is not a case of `{type_name}`", "the states of an enum are its cases, so a state list in `{type_name}: enum` names only cases", fix)
-        diagnostics.push(if suggestion == .Val(candidate) -> diagnostic_with_edit(diagnostic, TextEdit{span: member.span, new_text: candidate}) else -> diagnostic)
+        diagnostics.push(if suggestion == .Val(candidate) { diagnostic_with_edit(diagnostic, TextEdit{span: member.span, new_text: candidate}) } else { diagnostic })
     }
     sema_state_validate_list(state, type_name, "enum", seen, ^diagnostics)
 }
@@ -282,11 +282,11 @@ sema_state_validate_owner: fn(definition: StructDef, state: StateDecl, all_items
         members.push(definition.methods[method_index].name)
     }
     loop block in definition.trait_impls {
-        loop method in block.methods -> members.push(method.name)
+        loop method in block.methods { members.push(method.name) }
     }
     loop item in all_items {
         if item == .Impl(implementation) && implementation.type_name == type_name {
-            loop method in implementation.methods -> members.push(method.name)
+            loop method in implementation.methods { members.push(method.name) }
         }
     }
     loop member in state.states {
@@ -296,7 +296,7 @@ sema_state_validate_owner: fn(definition: StructDef, state: StateDecl, all_items
     }
     graph: sema_state_graph_for_struct(definition, all_items)
     loop node in graph.states {
-        if node.reachable != Val(false) -> skip
+        if node.reachable != Val(false) { skip }
         ^span: Span{start: 0, end: 0}
         loop member in state.states {
             if member.name == node.name {
@@ -383,19 +383,19 @@ sema_state_validate_typed: fn(function: Func, all_items: [Item], diagnostics: ^[
     }
     loop typed in function.state_types {
         list: sema_state_owner_list(all_items, typed.owner) ?? skip
-        names: loop entry in list.state.states -> entry.name
+        names: [loop entry in list.state.states { entry.name }]
         // The span is the whole type, so a suggestion stays in the fix text.
         loop state in typed.states {
-            if names.contains(state) -> skip
-            candidates: loop name in names if sema_taint_edit_distance(state, name) <= 2 -> name
+            if names.contains(state) { skip }
+            candidates: [loop name in names if sema_taint_edit_distance(state, name) <= 2 { name }]
             diagnostics.push(sema_state_unknown(state, typed.owner, list.kind, candidates, typed.span, None))
         }
     }
     ^from: StateTypeUse?{None}
     ^to: StateTypeUse?{None}
     loop typed in function.state_types {
-        if typed.position == 0 -> from = Val(typed)
-        if typed.position == -1 -> to = Val(typed)
+        if typed.position == 0 { from = Val(typed) }
+        if typed.position == -1 { to = Val(typed) }
     }
     start: from ?? return
     end: to ?? return
@@ -404,13 +404,13 @@ sema_state_validate_typed: fn(function: Func, all_items: [Item], diagnostics: ^[
     }
     list: sema_state_owner_list(all_items, end.owner) ?? return
     // An unknown state already has its E0151.
-    declared: loop entry in list.state.states -> entry.name
+    declared: [loop entry in list.state.states { entry.name }]
     loop source in start.states {
         loop target in end.states {
-            if !declared.contains(source) || !declared.contains(target) -> skip
-            if source == target || sema_state_list_has_arrow(list.state, source, target) -> skip
-            sources: loop arrow in list.state.arrows if sema_state_arrow_reaches(arrow, target) -> arrow.from.name
-            fix: if sources.len() == 0 -> "add `{source} -> {target}` to the state list of `{end.owner}`" else -> "add `{source} -> {target}` to the state list of `{end.owner}`, or start from `{end.owner}.{sources[0]}`"
+            if !declared.contains(source) || !declared.contains(target) { skip }
+            if source == target || sema_state_list_has_arrow(list.state, source, target) { skip }
+            sources: [loop arrow in list.state.arrows if sema_state_arrow_reaches(arrow, target) { arrow.from.name }]
+            fix: if sources.len() == 0 { "add `{source} -> {target}` to the state list of `{end.owner}`" } else { "add `{source} -> {target}` to the state list of `{end.owner}`, or start from `{end.owner}.{sources[0]}`" }
             diagnostics.push(sema_error("E0174", end.span, "`{end.owner}` has no `{source} -> {target}` in its state list", "`{function.name}` takes `{end.owner}.{source}` and returns `{end.owner}.{target}`, so it is a move, and every move is an arrow in the state list", fix))
         }
     }
@@ -418,14 +418,14 @@ sema_state_validate_typed: fn(function: Func, all_items: [Item], diagnostics: ^[
 
 sema_state_list_has_arrow: fn(state: StateDecl, source: String, target: String) -> Bool Never! {
     loop arrow in state.arrows {
-        if arrow.from.name == source && sema_state_arrow_reaches(arrow, target) -> return true
+        if arrow.from.name == source && sema_state_arrow_reaches(arrow, target) { return true }
     }
     false
 }
 
 sema_state_arrow_reaches: fn(arrow: StateArrow, target: String) -> Bool Never! {
     loop to in arrow.to {
-        if to.name == target -> return true
+        if to.name == target { return true }
     }
     false
 }

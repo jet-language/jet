@@ -77,7 +77,7 @@ NixIndexClient: struct {
         endpoint_path: files.join(roots.root, NIX_INDEX_ENDPOINT_CONFIG)
         parents: [String]{files.dirname(trust_path), files.dirname(endpoint_path)}
         loop parent in parents {
-            if nix_index_path_exists(parent)! -> nix_index_ensure_real_directory(parent)!
+            if nix_index_path_exists(parent)! { nix_index_ensure_real_directory(parent)! }
         }
         trust_exists: nix_index_path_exists(trust_path)!
         endpoint_exists: nix_index_path_exists(endpoint_path)!
@@ -129,7 +129,7 @@ NixIndexClient: struct {
 
     resolve: fn(self, key: NixIndexKey) -[FS, Env, Net, Time, Time.Wait]> NixVerifiedIndexRecord NixIndexError! {
         nix_index_validate_key(key)!
-        if self.local_catalog -> return self.resolve_local_catalog(key)!
+        if self.local_catalog { return self.resolve_local_catalog(key)! }
         now: self.clock.now_unix()
         manifest: self.current_manifest(key.channel, now)!
         if manifest.manifest.issued_unix > now + NIX_INDEX_MAX_MANIFEST_FUTURE_SKEW_SECONDS {
@@ -174,7 +174,7 @@ NixIndexClient: struct {
         if document.records.len() != target.record_count {
             return Err(NixIndexError.Invalid("nix index record count disagrees with manifest"))
         }
-        if cached == None -> self.cache_target_atomically(key, target, compressed, signature_bytes)!
+        if cached == None { self.cache_target_atomically(key, target, compressed, signature_bytes)! }
         self.cache_manifest_atomically(key.channel, manifest)!
         record: document.record_for(key.attrpath) ?? return Err(document.not_indexed(key))
         proof: NixIndexProof{
@@ -200,7 +200,7 @@ NixIndexClient: struct {
             .Ok(found) -> {
                 if found == {
                     .Val(cached) -> {
-                        if cached.manifest.expires_unix > now -> return Ok(cached)
+                        if cached.manifest.expires_unix > now { return Ok(cached) }
                         if self.offline {
                             return Err(NixIndexError.Offline("signed nixpkgs channel manifest expired; refresh required"))
                         }
@@ -213,7 +213,7 @@ NixIndexClient: struct {
                 }
             }
             .Err(error) -> {
-                if self.offline -> return Err(error)
+                if self.offline { return Err(error) }
             }
         }
         self.fetch_manifest(channel_value)!
@@ -236,7 +236,7 @@ NixIndexClient: struct {
                 return Err(NixIndexError.Invalid("local nixpkgs channel manifest disagrees with its requested channel"))
             }
             loop target in manifest.targets {
-                if target.system == system -> return Ok(target.revision)
+                if target.system == system { return Ok(target.revision) }
             }
             return Err(NixIndexError.Invalid("local nixpkgs channel manifest has no target for {channel_value} on {system}"))
         }
@@ -251,7 +251,7 @@ NixIndexClient: struct {
             candidate: entries[index].name
             nix_index_validate_revision(candidate)!
             nix_index_ensure_real_directory(entries[index].path)!
-            if !nix_index_path_exists(files.join(entries[index].path, system))! -> skip
+            if !nix_index_path_exists(files.join(entries[index].path, system))! { skip }
             _: self.load_local_index(NixIndexKey{channel: channel_value, revision: candidate, system: system, attrpath: [String]{}})!
             if revision != None {
                 return Err(NixIndexError.Invalid("local catalog has multiple revisions; provide an explicit channel manifest"))
@@ -266,9 +266,9 @@ NixIndexClient: struct {
     // consult it, so a bad signed index cannot become an unsigned source.
     // `package` may pin a version as `name#version=<version>`.
     resolve_native_recipe: fn(self, package: String) -[FS]> NixNativeRecipe? NixIndexError! {
-        if !self.local_catalog -> return Ok(None)
+        if !self.local_catalog { return Ok(None) }
         path: files.join(self.root, NIX_INDEX_LOCAL_NATIVE_RECIPE_ROOT)
-        if !nix_index_path_exists(path)! -> return Ok(None)
+        if !nix_index_path_exists(path)! { return Ok(None) }
         recipes: nix_index_parse_local_native_recipes(nix_index_read_regular(path, NIX_INDEX_MAX_NATIVE_RECIPE_BYTES)!)!
         ^name: package
         ^requested: String?{None}
@@ -301,7 +301,7 @@ NixIndexClient: struct {
         if matches.len() > 1 {
             return Err(NixIndexError.Invalid("local unofficial native catalog has ambiguous recipes for `{package}`"))
         }
-        if matches.len() == 0 -> return Ok(None)
+        if matches.len() == 0 { return Ok(None) }
         Ok(Val(matches[0]))
     }
 
@@ -321,7 +321,7 @@ NixIndexClient: struct {
             if info.is_symlink {
                 return Err(NixIndexError.Invalid("local unofficial nixpkgs catalog contains a symlink"))
             }
-            if !entry.name.ends_with(".json.zst") -> skip
+            if !entry.name.ends_with(".json.zst") { skip }
             digest: entry.name.removesuffix(".json.zst")
             if !nix_is_lower_hex(digest, 64) {
                 return Err(NixIndexError.Invalid("local unofficial nixpkgs catalog target digest is malformed"))
@@ -370,7 +370,7 @@ NixIndexClient: struct {
         signature_path: files.join(directory, "current.sig.json")
         bytes_exists: nix_index_path_exists(bytes_path)!
         signature_exists: nix_index_path_exists(signature_path)!
-        if !bytes_exists && !signature_exists -> return Ok(None)
+        if !bytes_exists && !signature_exists { return Ok(None) }
         if !bytes_exists || !signature_exists {
             return Err(NixIndexError.Invalid("cached nix index manifest is missing its signature pair"))
         }
@@ -417,7 +417,7 @@ NixIndexClient: struct {
         signature_path: "{bytes_path}.sig.json"
         bytes_exists: nix_index_path_exists(bytes_path)!
         signature_exists: nix_index_path_exists(signature_path)!
-        if !bytes_exists && !signature_exists -> return Ok(None)
+        if !bytes_exists && !signature_exists { return Ok(None) }
         if !bytes_exists || !signature_exists {
             return Err(NixIndexError.Invalid("cached nix index target is missing its signature pair"))
         }
@@ -460,7 +460,7 @@ NixIndexClient: struct {
 
     load_highest_generation: fn(self, channel_value: String) -[FS]> {generation: Int, digest: String}? NixIndexError! {
         path: files.join(self.generation_dir(channel_value)!, "highest")
-        if !nix_index_path_exists(path)! -> return Ok(None)
+        if !nix_index_path_exists(path)! { return Ok(None) }
         bytes: nix_index_read_regular(path, 256)!
         text: String.from_bytes(bytes) !! return Err(NixIndexError.Invalid("nix index rollback state is not UTF-8"))
         lines: nix_text_lines(text)
@@ -527,7 +527,7 @@ nix_index_native_get: fn(scheme: String, url: String, max_bytes: Int) -[Net, Tim
     request: http_client.request("GET", url).total_timeout(NIX_INDEX_TRANSPORT_TIMEOUT_MS).redirects(0)
     response: http_client.send(request) !! return Err(NixIndexError.Transport("{err}"))
     status: response.status()
-    if status != 200 -> return Err(NixIndexError.Transport("index endpoint returned HTTP {status}"))
+    if status != 200 { return Err(NixIndexError.Transport("index endpoint returned HTTP {status}")) }
     declared: nix_index_content_length(response)
     if (declared ?? 0) > max_bytes {
         return Err(NixIndexError.Invalid("index response exceeds its bound"))
@@ -564,11 +564,11 @@ nix_index_parse_network_url: fn(url: String) -> {scheme: String, host: String, p
     }
     ^authority: parts.after
     separators: [String]{"/", "?", "#"}
-    loop separator in separators -> authority = authority.split(separator).to_list()[0]
+    loop separator in separators { authority = authority.split(separator).to_list()[0] }
     if authority == "" || authority.contains("@") {
         return Err(NixIndexError.Invalid("nix index URL authority is malformed"))
     }
-    default_port: if scheme == "https" -> 443 else -> 80
+    default_port: if scheme == "https" { 443 } else { 80 }
     ^host: ""
     ^port: default_port
     bracketed: authority.starts_with("[")
@@ -598,22 +598,22 @@ nix_index_parse_network_url: fn(url: String) -> {scheme: String, host: String, p
 
 nix_index_parse_index_port: fn(text: String) -> Int NixIndexError! {
     port: nix_index_parse_decimal(text) ?? return Err(NixIndexError.Invalid("nix index port is malformed"))
-    if port > 65535 -> return Err(NixIndexError.Invalid("nix index port is malformed"))
-    if port == 0 -> return Err(NixIndexError.Invalid("nix index port must not be zero"))
+    if port > 65535 { return Err(NixIndexError.Invalid("nix index port is malformed")) }
+    if port == 0 { return Err(NixIndexError.Invalid("nix index port must not be zero")) }
     Ok(port)
 }
 
 // ASCII digits with an optional leading `+`.
 nix_index_parse_decimal: fn(text: String) -> Int? Never! {
     digits: text.removeprefix("+").bytes()
-    if digits.len() == 0 -> return None
+    if digits.len() == 0 { return None }
     ^value: 0
     loop byte in digits {
         code: Int{byte}
-        if !nixeval_is_ascii_digit(code) -> return None
+        if !nixeval_is_ascii_digit(code) { return None }
         value = value * 10 + code - 48
     }
-    if value > NIX_INDEX_U64_MAX -> return None
+    if value > NIX_INDEX_U64_MAX { return None }
     Val(value)
 }
 
@@ -621,7 +621,7 @@ nix_index_parse_generation: fn(line: String) -> Int? Never! { nix_index_parse_de
 
 nix_index_is_hex: fn(text: String) -> Bool Never! {
     loop byte in text.bytes() {
-        if !nixeval_is_ascii_hexdigit(Int{byte}) -> return false
+        if !nixeval_is_ascii_hexdigit(Int{byte}) { return false }
     }
     true
 }
@@ -644,7 +644,7 @@ nix_index_path_exists: fn(path: String) -[FS]> Bool NixIndexError! {
     if files.stat(path) == {
         .Ok(_) -> Ok(true)
         .Err(error) -> {
-            if nix_io_is_not_found(error) -> return Ok(false)
+            if nix_io_is_not_found(error) { return Ok(false) }
             Err(NixIndexError.Transport("inspect {path}: {error}"))
         }
     }
@@ -653,11 +653,11 @@ nix_index_path_exists: fn(path: String) -[FS]> Bool NixIndexError! {
 // Every existing component of `path` must be a real directory; missing ones
 // are created one at a time.
 nix_index_ensure_real_directory: fn(path: String) -[FS]> NixIndexError! {
-    ^current: if path.starts_with("/") -> "/" else -> ""
+    ^current: if path.starts_with("/") { "/" } else { "" }
     segments: path.split("/").to_list()
     loop segment in segments {
-        if segment == "" -> skip
-        current = if current == "" -> segment else -> files.join(current, segment)
+        if segment == "" { skip }
+        current = if current == "" { segment } else { files.join(current, segment) }
         if files.stat(current) == {
             .Ok(info) -> {
                 if info.is_symlink || !info.is_dir {
@@ -692,8 +692,8 @@ nix_index_read_regular: fn(path: String, limit: Int) -[FS]> [U8] NixIndexError! 
     ^bytes: [U8]{}
     loop {
         chunk: reader.read_bytes(65536) !! return Err(NixIndexError.Transport("read {path}: {err}"))
-        if chunk.len() == 0 -> break
-        loop byte in chunk -> bytes.push(byte)
+        if chunk.len() == 0 { break }
+        loop byte in chunk { bytes.push(byte) }
         if bytes.len() > limit {
             return Err(NixIndexError.Invalid("read {path}: file exceeds its read bound"))
         }
@@ -710,7 +710,7 @@ nix_index_read_regular: fn(path: String, limit: Int) -[FS]> [U8] NixIndexError! 
 // existing object must already hold exactly these bytes).
 nix_index_write_atomic: fn(path: String, bytes: [U8], replace: Bool) -[FS, Env]> NixIndexError! {
     parent: files.dirname(path)
-    if parent == "" -> return Err(NixIndexError.Invalid("nix index state file has no parent"))
+    if parent == "" { return Err(NixIndexError.Invalid("nix index state file has no parent")) }
     nix_index_ensure_real_directory(parent)!
     if files.stat(path) == {
         .Ok(info) -> {
@@ -729,7 +729,7 @@ nix_index_write_atomic: fn(path: String, bytes: [U8], replace: Bool) -[FS, Env]>
     }
     sequence: process_sequence_take(NIX_INDEX_TEMP_SEQUENCE)
     basename: files.basename(path)
-    name: if basename == "" -> "index" else -> basename
+    name: if basename == "" { "index" } else { basename }
     temporary: files.join(parent, ".{name}.partial-{process.current_pid()}-{sequence}")
     if nix_index_publish(temporary, path, parent, bytes, replace) == {
         .Ok(_) -> return
