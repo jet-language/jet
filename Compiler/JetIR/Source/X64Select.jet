@@ -4751,7 +4751,10 @@ ir_x64_stop_quiet: fn(code: ^X64Code, bits: Int) -> IRX64StopQuiet {
 // (ir_x64_pad_key); an edge that is a bare Return (nothing to clean up) is
 // the stop `exit` itself, and every Return in an edge leaves by it. An edge
 // runs in the body's frame with the open constructs of its If (every one
-// already laid out); one that falls off its end resumes after the If.
+// already laid out); one that falls off its end resumes after the If. Its
+// code starts at its If's line, the stop point's, so an instruction of it
+// with no line of its own is named there and not by the code laid out
+// before it.
 //
 // A cleanup edge (ir_x64_pad_token) drops the variables live at its stop
 // point latest first, so edges of later points end in the drops of earlier
@@ -4860,6 +4863,7 @@ ir_x64_pads: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocatio
                     e.fused = -1
                     stop: if share >= 0 { share } else { pad.end }
                     ^offsets: [Int]{}
+                    ir_x64_debug_line(^lines, e.code.bytes.len(), ir_code_line_source(f.code_line[pad.at]))
                     loop at in (pad.at + 1)..<stop {
                         offsets.push(e.code.bytes.len())
                         ir_x64_debug_line(^lines, e.code.bytes.len(), ir_code_line_source(f.code_line[at]))
@@ -5052,20 +5056,26 @@ ir_x64_share_safe: fn(f: IRFunction, al: IRX64Allocation, pad: IRX64Pad, from: I
     true
 }
 
-// What laying out stop edge `pad` depends on, lines aside: each
-// instruction's op and operands, where a slot that lives only inside the
+// What laying out stop edge `pad` depends on: each instruction's op, its
+// code line and its operands, where a slot that lives only inside the
 // edge is numbered in order of first use (with its type). Edges with one
 // key share one layout: each slot keeps one place over its range
 // (X64Alloc), and every way out is a Return (or a trap), after which no
 // slot is read. An edge that can leave otherwise (a branch out of it, as
 // an inlined callee's edge does, or its end) runs on in the body, where
 // another edge's temporaries may share a live register: its key is its own.
-// Each instruction is its op code, then fields that op's code fixes the
-// number of (a slot is ir_x64_key_slot's tagged form, reads come counted),
-// so equal keys are equal edges. From instruction `from` on: a cleanup
-// edge's tail (ir_x64_pads), whose cleanup token `token` (-1 for none) is
-// the edge's slot number 0, as if written before `from`, and whose branch
-// out of its own If names the construct it leaves to.
+// The key starts with the source line in force at `from` (the edge's own
+// If's, which ir_x64_pads lays out first, or a later one of its
+// instructions): a call in a shared layout has one return address, and
+// a backtrace names its frame by that address's line, so edges of
+// different lines (a stop's cleanup after `print` on one line and after
+// `panic` on the next, say) keep layouts of their own.
+// Each instruction is its op code and code line, then fields that op's
+// code fixes the number of (a slot is ir_x64_key_slot's tagged form, reads
+// come counted), so equal keys are equal edges. From instruction `from`
+// on: a cleanup edge's tail (ir_x64_pads), whose cleanup token `token` (-1
+// for none) is the edge's slot number 0, as if written before `from`, and
+// whose branch out of its own If names the construct it leaves to.
 ir_x64_pad_key: fn(f: IRFunction, al: IRX64Allocation, pad: IRX64Pad, from: Int, token: Int) -> [Int] {
     ^names: [Int:Int]{}
     ^order: [Int]{}
@@ -5078,12 +5088,19 @@ ir_x64_pad_key: fn(f: IRFunction, al: IRX64Allocation, pad: IRX64Pad, from: Int,
     ^depth: 0
     last: f.op[pad.end - 1]
     ^escapes: pad.end == pad.at + 1 || (last != .Return && last != .Unreachable && (token < 0 || last != .Br))
+    ^line: 0
+    loop at in pad.at..<from {
+        source: ir_code_line_source(f.code_line[at])
+        if source > 0 { line = source }
+    }
+    out.push(line)
     loop at in from..<pad.end {
         op: f.op[at]
         a: f.a[at]
         b: f.b[at]
         c: f.c[at]
         out.push(ir_op_code(op))
+        out.push(f.code_line[at])
         if op == {
             .Block | .Loop -> {
                 out.push(a - at)
@@ -8231,6 +8248,42 @@ ir_x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
         first: pads[0]
         second: pads[1]
         assert(ir_x64_share_safe(f, al, first, first.at + 1, second) == (shape < 2))
+    }
+}
+
+// Two stop edges alike but for their lines, each `jet_rt_cleanup_enter`, a
+// call that may stop, its leave and a Return: edges of one line share a
+// key, and edges of two lines keep keys of their own, since the call's one
+// return address in a shared layout would name one line for both.
+#Test("Stop edges of different lines keep layouts of their own") {
+    loop apart in ([Bool]{false, true}) {
+        ^m: ir_module_new()
+        flag: ir_scalar_type_row(^m, Type.Bool)
+        word: ir_word_row(^m)
+        enter: ir_intern_name(^m, "jet_rt_cleanup_enter")
+        leave: ir_intern_name(^m, "jet_rt_cleanup_leave")
+        closing: ir_intern_name(^m, "jet_rt_close")
+        ^f: ir_function_new("f", "test:lines.jet.f", "", "lines.jet", 2)
+        c: ir_slot(^f, flag, IRSlotKind.Param, ir_intern_name(^m, "c"), 1)
+        ^pads: [IRX64Pad]{}
+        loop edge in 0..<2 {
+            line: if apart { 4 + edge } else { 4 }
+            at: ir_open_if(^f, c, line)
+            token: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
+            none: ir_args(^f, [Int]{})
+            ^_: ir_emit(^f, IROp.CallRuntime, token, enter, none, 0, line)
+            ^_: ir_emit(^f, IROp.CallRuntime, -1, closing, none, 0, line)
+            held: ir_args(^f, [Int]{token})
+            ^_: ir_emit(^f, IROp.CallRuntime, -1, leave, held, 1, line)
+            ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, line)
+            ir_end(^f, line)
+            pads.push(IRX64Pad{at: at, end: f.op.len() - 1, site: -1, open: [Int]{}, heads: [Int]{}})
+        }
+        ^_: ir_emit(^f, IROp.Return, -1, -1, -1, -1, 6)
+        al: ir_x64_allocate(m, f)
+        first: ir_x64_pad_key(f, al, pads[0], pads[0].at + 1, -1)
+        second: ir_x64_pad_key(f, al, pads[1], pads[1].at + 1, -1)
+        assert_eq(ir_x64_same_key(first, second), !apart)
     }
 }
 
