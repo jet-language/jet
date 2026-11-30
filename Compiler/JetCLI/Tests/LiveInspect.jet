@@ -3,7 +3,7 @@
 // witnesses are separate real-filesystem fixtures.
 use {
     jet_cli.[jet_cli_live_event_render, jet_cli_live_json_report, jet_cli_live_text]
-    jet_foundation.[JetLiveChannel, JetLiveEvent, JetLiveGameFunction, JetLiveGameRecord, JetLiveRuntime, JetLiveSnapshot, JetLiveTask, JetLiveValue, jet_live_bind, jet_live_decode]
+    jet_foundation.[JetLiveChannel, JetLiveEffects, JetLiveEvent, JetLiveGameFunction, JetLiveGameRecord, JetLiveResources, JetLiveRuntime, JetLiveSnapshot, JetLiveTask, JetLiveValue, jet_live_bind, jet_live_decode]
 }
 
 // The runtime's record layout (JetRuntime ObserveLive.jet): little-endian
@@ -49,8 +49,9 @@ live_inspect_bytes: fn(snapshot: JetLiveSnapshot) -> [U8] {
     live_inspect_u64(^out, snapshot.start_ticks)
     live_inspect_word(^out, snapshot.clock_hz)
     live_inspect_word(^out, if snapshot.runtime.exit { 1 } else { 0 })
-    loop key in ([String]{"arenas", "arena_allocations", "arena_bytes", "workers", "queued"}) {
-        live_inspect_word(^out, snapshot.resources.get(key) ?? 0)
+    resources: snapshot.resources
+    loop count in ([Int]{resources.arenas, resources.arena_allocations, resources.arena_bytes, resources.workers, resources.queued}) {
+        live_inspect_word(^out, count)
     }
     live_inspect_put(^out, Val(snapshot.session_id.copy()))
     live_inspect_put(^out, Val(snapshot.source_id.copy()))
@@ -148,12 +149,7 @@ live_inspect_value: fn(value_id: String, type_identity: String, disposition: Str
 }
 
 live_inspect_fixture: fn() -> JetLiveSnapshot {
-    ^resources: [String:Int]{}
-    resources["arenas"] = 1
-    resources["arena_allocations"] = 2
-    resources["arena_bytes"] = 64
-    resources["workers"] = 1
-    resources["queued"] = 0
+    resources: JetLiveResources{workers: 1, arenas: 1, arena_allocations: 2, arena_bytes: 64}
     JetLiveSnapshot{
         protocol: "jet.live.v2",
         session_id: "session",
@@ -167,7 +163,7 @@ live_inspect_fixture: fn() -> JetLiveSnapshot {
         values: [JetLiveValue]{live_inspect_value("static:app.counter", "Int", "kept", Val("7"))},
         tasks: [JetLiveTask]{JetLiveTask{id: 2, parent: 1, label: "transform", spawn_site: 3, state: "blocked", wait: "channel send", deadline_ms: Val(480), canceled: false, open_spans: 2, arena_allocations: 5}},
         channels: [JetLiveChannel]{JetLiveChannel{id: 1, depth: 4, capacity: Val(4), send_waiters: 1, recv_waiters: 0, closed: false}},
-        effects: [String:Int]{},
+        effects: JetLiveEffects{},
         resources: resources,
         runtime: JetLiveRuntime{elapsed_ns: 7, cpu_ns: None, exit: false},
         event_records: [JetLiveEvent]{live_inspect_event(1)},
@@ -242,8 +238,8 @@ live_inspect_stat: fn(start: String, user: String, system: String) -> String {
     assert(view.tasks[0].label == "run" && view.tasks[4].label == "task@1" && view.tasks[4].spawn_site == 1)
     assert(view.tasks[0].open_spans == 1 && view.tasks[0].arena_allocations == 3 && view.tasks[1].open_spans == 0)
     assert(view.channels[0].id == 2 && view.channels[1].capacity == None)
-    assert(view.effects.get("compute") == Val(2) && view.effects.get("waiting") == Val(3) && view.effects.get("channel") == Val(0) && view.effects.get("time") == Val(1) && view.effects.get("io") == Val(2))
-    assert(view.resources.get("running") == Val(1) && view.resources.get("canceled") == Val(1))
+    assert(view.effects.compute == 2 && view.effects.waiting == 3 && view.effects.channel == 0 && view.effects.time == 1 && view.effects.io == 2)
+    assert(view.resources.running == 1 && view.resources.canceled == 1)
     assert(jet_cli_live_text(view).contains("Channel 7     depth 0/∞ blocked send=0 recv=0 closed=true"))
     ^many_channels: live_inspect_fixture()
     many_channels.channels = [loop index in 0..<4097 { JetLiveChannel{id: 4097 - index, depth: 0, capacity: None, send_waiters: 0, recv_waiters: 0, closed: false} }]
@@ -264,7 +260,7 @@ live_inspect_stat: fn(start: String, user: String, system: String) -> String {
     // Unsigned words above Int's range saturate; signed words keep their sign.
     ^wide: live_inspect_bytes(live_inspect_fixture())
     loop index in 88..<96 { wide[index] = U8{255} }
-    assert((jet_live_decode(wide) !! panic(err.message)).resources.get("arena_bytes") == Val(9223372036854775807))
+    assert((jet_live_decode(wide) !! panic(err.message)).resources.arena_bytes == 9223372036854775807)
     // The process facts: start time binds the snapshot, CPU is since the run start.
     ^bound: live_inspect_decoded(live_inspect_fixture())
     jet_live_bind(^bound, live_inspect_stat("1234", "5", "2")) !! panic(err.message)

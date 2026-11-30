@@ -5,8 +5,8 @@ NameLedger: struct {
     facts: NameFacts,
     declarations: [{module_index: Int, name: String}:Int],
     aliases: [{module_index: Int, name: String}:Int],
-    declaration_names: [String:[Int]],
-    alias_names: [String:[Int]],
+    declaration_names: NameLeafRows,
+    alias_names: NameLeafRows,
     display_paths: [{module_index: Int, path: String}:String],
     // The run's symbol table: it names the SymbolIDs the facts the ledger
     // presents carry (a call fact's callee, a body's constant).
@@ -84,7 +84,7 @@ dotted_path_unresolved: fn(path: String, modules: [NameModule], package: String,
 // order would cost time quadratic in the rows. A repeated key keeps its last
 // row, as a fill in row order does.
 name_ledger_from_facts: fn(facts: ^^NameFacts) -> NameLedger {
-    ^ledger: NameLedger{facts: facts.move(), declarations: [{module_index: Int, name: String}:Int]{}, aliases: [{module_index: Int, name: String}:Int]{}, declaration_names: [String:[Int]]{}, alias_names: [String:[Int]]{}, display_paths: [{module_index: Int, path: String}:String]{}}
+    ^ledger: NameLedger{facts: facts.move(), declarations: [{module_index: Int, name: String}:Int]{}, aliases: [{module_index: Int, name: String}:Int]{}, declaration_names: NameLeafRows{}, alias_names: NameLeafRows{}, display_paths: [{module_index: Int, path: String}:String]{}}
     ^modules: [Int]{}
     ^names: [String]{}
     ^leaves: [String]{}
@@ -129,25 +129,32 @@ name_rows_by_key: fn(modules: [Int], names: [String]) -> [Int] {
     order
 }
 
-// Each leaf's row positions, ascending, filled in leaf order.
-name_leaf_positions: fn(leaves: [String]) -> [String:[Int]] {
-    ^order: [Int]{}
-    loop index in 0..<leaves.len() { order.push(index) }
-    order.sort_by(fn(a: Int, b: Int) { (leaves[a] <=> leaves[b]).then(a <=> b) })
-    ^positions: [String:[Int]]{}
-    ^start: 0
-    loop start < order.len() {
-        leaf: leaves[order[start]]
-        ^rows: [Int]{}
-        ^end: start
-        loop end < order.len() && leaves[order[end]] == leaf {
-            rows.push(order[end])
-            end += 1
+// Each leaf's row positions, ascending: a leaf's id in `leaves` binds its
+// row in `positions`.
+NameLeafRows: struct {
+    leaves: NameTable{name_column_table()},
+    rows: [Int]{name_column()},
+    positions: [[Int]]{[[Int]]{}},
+}
+
+name_leaf_positions: fn(leaves: [String]) -> NameLeafRows {
+    ^index: NameLeafRows{leaves: name_column_table(leaves.len()), rows: name_column(leaves.len()), positions: [[Int]]{}}
+    loop position in 0..<leaves.len() {
+        if name_column_get(index.leaves, index.rows, leaves[position]) == {
+            .Val(row) -> { index.positions[row].push(position) }
+            .None -> {
+                name_column_set(^index.leaves, ^index.rows, leaves[position], index.positions.len())
+                index.positions.push([Int]{position})
+            }
         }
-        positions[leaf] = rows.move()
-        start = end
     }
-    positions
+    index
+}
+
+// The rows whose leaf is `leaf`, ascending; none when no row has it.
+name_leaf_rows: fn(index: NameLeafRows, leaf: String) -> [Int] {
+    row: name_column_get(index.leaves, index.rows, leaf) ?? return [Int]{}
+    index.positions[row]
 }
 
 name_ledger_declaration: fn(ledger: NameLedger, module_index_value: Int, name: String) -> NameDeclaration? {
@@ -200,7 +207,7 @@ name_ledger_display_path: fn(ledger: NameLedger, from: Int, name: String, resolv
     ^least: String?{None}
     ^ambiguous: false
     ^projected: false
-    loop index in (ledger.declaration_names.get(leaf) ?? [Int]{}) {
+    loop index in name_leaf_rows(ledger.declaration_names, leaf) {
         row: ledger.facts.declarations[index]
         if !name_ledger_visible(ledger, from, row.module_index, leaf) { skip }
         path: name_ledger_display_declaration_path(ledger, row.module_index, row.name) ?? skip
@@ -215,7 +222,7 @@ name_ledger_display_path: fn(ledger: NameLedger, from: Int, name: String, resolv
             projected = true
         }
     }
-    loop index in (ledger.alias_names.get(leaf) ?? [Int]{}) {
+    loop index in name_leaf_rows(ledger.alias_names, leaf) {
         alias: ledger.facts.aliases[index]
         if !name_ledger_visible(ledger, from, alias.module_index, leaf) { skip }
         ^path: String?{None}

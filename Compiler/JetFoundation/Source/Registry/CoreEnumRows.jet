@@ -39,15 +39,25 @@ CORE_RECORD_SOURCE_DEMANDS: #run core_record_source_demands(CORE_DECLARATIONS, C
 
 core_enum_case_rows: fn(declared: CoreDeclarations) -> [CoreModuleTypeExport] {
     ^rows: [CoreModuleTypeExport]{}
-    ^seen: [String:String]{}
+    // Each enum leaf's id in `seen` binds its first variants in `variant_sets`.
+    ^seen: name_column_table()
+    ^seen_rows: name_column()
+    ^variant_sets: [String]{}
     loop entry in declared.modules {
         loop leaf in entry.types {
             if leaf.generic_arity > 0 || leaf.variants.len() == 0 { skip }
             variants: leaf.variants.join("|")
-            if seen.get(leaf.name) == .Val(earlier) && earlier != variants {
-                build_time_refused("{CORE_DECLARATIONS_CORE_PATH}:{entry.line}: Core enum leaf {leaf.name} has different variants in {entry.name}")
+            if name_column_get(seen, seen_rows, leaf.name) == {
+                .Val(earlier) -> {
+                    if variant_sets[earlier] != variants {
+                        build_time_refused("{CORE_DECLARATIONS_CORE_PATH}:{entry.line}: Core enum leaf {leaf.name} has different variants in {entry.name}")
+                    }
+                }
+                .None -> {
+                    name_column_set(^seen, ^seen_rows, leaf.name, variant_sets.len())
+                    variant_sets.push(variants)
+                }
             }
-            seen[leaf.name] = variants
             rows.push(CoreModuleTypeExport{name: leaf.name.copy(), kind: CoreLeafKind.Enum{variants: leaf.variants.copy()}})
         }
     }
@@ -120,33 +130,43 @@ core_source_owned_types: fn(declared: CoreDeclarations) -> [CoreSourceOwnedType]
 
 core_record_source_demands: fn(declared: CoreDeclarations, rows: [CoreRecordFieldRow]) -> [CoreRecordSourceDemand] {
     // Each Core type's declaring module: the source module that owns it, else
-    // the first module line that exports it. An enum maps to "".
-    ^modules: [String:String]{}
+    // the first module line that exports it. A type's id in `types` binds its
+    // module's row in `modules`, an enum's -1.
+    ^types: name_column_table()
+    ^type_rows: name_column()
+    ^modules: [String]{}
     loop source in declared.source_rows {
         loop owned in source.owned_types {
-            if modules.get(owned) == None { modules[owned] = source.module_name.copy() }
+            if name_column_value(types, type_rows, owned) == None {
+                name_column_set(^types, ^type_rows, owned, modules.len())
+                modules.push(source.module_name.copy())
+            }
         }
     }
     loop entry in declared.modules {
         loop leaf in entry.types {
             if {
-                leaf.generic_arity == 0 && leaf.variants.len() > 0 -> modules[leaf.name] = ""
-                modules.get(leaf.name) == None -> { modules[leaf.name] = entry.name.copy() }
+                leaf.generic_arity == 0 && leaf.variants.len() > 0 -> { name_column_set(^types, ^type_rows, leaf.name, -1) }
+                name_column_value(types, type_rows, leaf.name) == None -> {
+                    name_column_set(^types, ^type_rows, leaf.name, modules.len())
+                    modules.push(entry.name.copy())
+                }
             }
         }
     }
     ^demands: [CoreRecordSourceDemand]{}
-    ^seen: [String:Bool]{}
+    ^seen: name_column_table()
+    ^seen_rows: name_column()
     loop row in rows {
-        owner_module: modules.get(row.owner) ?? ""
+        owner_module: if name_column_get(types, type_rows, row.owner) == .Val(at) { modules[at] } else { "" }
         ^names: [String]{}
         core_record_layout_names(row.ty, ^names)
         loop name in names {
-            module_name: modules.get(name) ?? ""
+            module_name: if name_column_get(types, type_rows, name) == .Val(at) { modules[at] } else { "" }
             key: "{owner_module} {name}"
-            if module_name == "" || module_name == owner_module || seen.get(key) != None { skip }
-            seen[key] = true
-            demands.push(CoreRecordSourceDemand{owner_module: owner_module.copy(), type_name: name.copy(), module_name: module_name})
+            if module_name == "" || module_name == owner_module || name_column_get(seen, seen_rows, key) != None { skip }
+            name_column_set(^seen, ^seen_rows, key, 0)
+            demands.push(CoreRecordSourceDemand{owner_module: owner_module.copy(), type_name: name.copy(), module_name: module_name.copy()})
         }
     }
     demands

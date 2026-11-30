@@ -2,24 +2,34 @@
 // implementation, never a second parser.
 use evidence_payload_json: core.encoding.json
 
-evidence_schedule_object: fn(value: Dyn, what: String) -> [String:Dyn] EvidenceCodecError! {
+// A payload object's fields: a field name's id in `names` binds its row in
+// `values`.
+EvidenceFields: struct {
+    names: NameTable,
+    rows: [Int],
+    values: [Dyn],
+}
+
+evidence_schedule_object: fn(value: Dyn, what: String) -> EvidenceFields EvidenceCodecError! {
     if value == {
         .Object(fields) -> {
-            ^values: [String:Dyn]{}
+            ^object: EvidenceFields{names: name_column_table(fields.len()), rows: name_column(fields.len()), values: [Dyn]{}}
             loop field in fields {
-                if values.get(field.key) == .Val(_) {
+                if name_column_get(object.names, object.rows, field.key) != None {
                     return Err(evidence_codec_error("duplicate {what} field `{field.key}`"))
                 }
-                values[field.key] = field.value
+                name_column_set(^object.names, ^object.rows, field.key, object.values.len())
+                object.values.push(field.value)
             }
-            Ok(values)
+            Ok(object)
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> Err(evidence_codec_error("expected {what} object"))
     }
 }
 
-evidence_schedule_field: fn(fields: [String:Dyn], name: String) -> Dyn EvidenceCodecError! {
-    Ok(fields.get(name) ?? return Err(evidence_codec_error("frame schedule is missing `{name}`")))
+evidence_schedule_field: fn(fields: EvidenceFields, name: String) -> Dyn EvidenceCodecError! {
+    row: name_column_get(fields.names, fields.rows, name) ?? return Err(evidence_codec_error("frame schedule is missing `{name}`"))
+    Ok(fields.values[row])
 }
 
 evidence_schedule_array: fn(value: Dyn, what: String) -> [Dyn] EvidenceCodecError! {
@@ -134,9 +144,9 @@ evidence_schedule_completion: fn(value: Dyn) -> FrameCompletion EvidenceCodecErr
 evidence_schedule_operation: fn(value: Dyn) -> FrameOperation EvidenceCodecError! {
     fields: evidence_schedule_object(value, "frame operation")!
     accesses: [loop access in evidence_schedule_array(evidence_schedule_field(fields, "accesses")!, "operation accesses")! { evidence_schedule_access(access)! }]
-    provider: if fields.get("completion_provider") == {
+    provider: if name_column_get(fields.names, fields.rows, "completion_provider") == {
         .None -> None
-        .Val(provider_value) -> evidence_schedule_optional(provider_value, "completion provider")!
+        .Val(row) -> evidence_schedule_optional(fields.values[row], "completion provider")!
     }
     Ok(FrameOperation{name: evidence_schedule_text(evidence_schedule_field(fields, "name")!, "operation name")!, source_index: evidence_schedule_unsigned(evidence_schedule_field(fields, "source_index")!, "source index")!, accesses: accesses, completion: evidence_schedule_completion(evidence_schedule_field(fields, "completion")!)!, completion_provider: provider, external_effect: evidence_schedule_bool(evidence_schedule_field(fields, "external_effect")!, "external effect")!})
 }

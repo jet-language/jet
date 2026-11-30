@@ -343,9 +343,17 @@ perf_validate_measurement: fn(value: CanonicalJSON) PerfBudgetError! {
     return Err(perf_error("measurement is not an object"))
 }
 
-perf_validate_phase_totals: fn(value: CanonicalJSON, name: String) -> [String:Int] PerfBudgetError! {
+// A phase's total time.
+PerfPhaseTotal: struct {
+    name: String,
+    ns: Int,
+}
+
+// The totals in phase order: a phase sorting at or before its predecessor,
+// a repeat among them, is refused.
+perf_validate_phase_totals: fn(value: CanonicalJSON, name: String) -> [PerfPhaseTotal] PerfBudgetError! {
     perf_report_array(value, name)!
-    ^totals: [String:Int]{}
+    ^totals: [PerfPhaseTotal]{}
     ^prior: ""
     if value == .Array(entries) {
         loop entry in entries {
@@ -356,10 +364,7 @@ perf_validate_phase_totals: fn(value: CanonicalJSON, name: String) -> [String:In
                     return Err(perf_error("{name} is not sorted by phase name"))
                 }
                 ns: perf_report_unsigned(f[perf_report_index(f, "ns")!].value, "{name}.ns")!
-                if totals.has_key(phase) {
-                    return Err(perf_error("{name} contains a duplicate phase"))
-                }
-                totals[phase] = ns
+                totals.push(PerfPhaseTotal{name: phase, ns: ns})
                 prior = phase
             }
         }
@@ -368,8 +373,11 @@ perf_validate_phase_totals: fn(value: CanonicalJSON, name: String) -> [String:In
     Ok(totals)
 }
 
+// The samples' running sums: a phase name's id in `phase_names` binds its
+// summed time in `phases`.
 PerfCompileAggregate: struct {
-    phases: [String:Int],
+    phase_names: NameTable{name_column_table()},
+    phases: [Int]{name_column()},
     elapsed: [PerfRational],
     peak_rss_bytes: Int,
 }
@@ -393,8 +401,8 @@ perf_validate_compile_record: fn(value: CanonicalJSON, root: [CanonicalJSONField
         rss: perf_report_unsigned(f[perf_report_index(f, "peak_rss_bytes")!].value, "compile sample peak_rss_bytes")!
         if rss > aggregate.peak_rss_bytes { aggregate.peak_rss_bytes = rss }
         phases: perf_validate_phase_totals(f[perf_report_index(f, "phase_totals")!].value, "compile sample phase_totals")!
-        loop (name, phase_ns) in phases {
-            aggregate.phases[name] = (aggregate.phases.get(name) ?? 0) + phase_ns
+        loop phase in phases {
+            name_column_set(^aggregate.phase_names, ^aggregate.phases, phase.name, (name_column_get(aggregate.phase_names, aggregate.phases, phase.name) ?? 0) + phase.ns)
         }
     }
 }
@@ -428,7 +436,7 @@ perf_validate_compile_metadata: fn(value: CanonicalJSON, measurement_samples: Ca
         }
         records: perf_report_index(f, "sample_records")!
         perf_report_array(f[records].value, "compile.sample_records")!
-        ^aggregate: PerfCompileAggregate{phases: [String:Int]{}, elapsed: [PerfRational]{}, peak_rss_bytes: 0}
+        ^aggregate: PerfCompileAggregate{elapsed: [PerfRational]{}, peak_rss_bytes: 0}
         if f[records].value == .Array(entries) {
             if entries.len() != samples {
                 return Err(perf_error("compile.sample_records count does not match compile.samples"))
@@ -450,7 +458,12 @@ perf_validate_compile_metadata: fn(value: CanonicalJSON, measurement_samples: Ca
             }
         }
         phases: perf_validate_phase_totals(f[perf_report_index(f, "phase_totals")!].value, "compile.phase_totals")!
-        if phases != aggregate.phases {
+        summed: name_column_sorted(aggregate.phase_names, aggregate.phases)
+        ^same: phases.len() == summed.len()
+        loop index in 0..<phases.len() {
+            if same && (phases[index].name != summed[index].key || phases[index].ns != summed[index].local) { same = false }
+        }
+        if !same {
             return Err(perf_error("compile.phase_totals does not equal the per-sample phase totals"))
         }
         ^sum: perf_rational_zero()

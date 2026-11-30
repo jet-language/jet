@@ -21,6 +21,10 @@ use {
         jet_config_eval_diagnostic,
         jet_config_eval_error,
         jet_config_literal,
+        name_column,
+        name_column_get,
+        name_column_set,
+        name_column_table,
         name_find,
         name_index,
         name_intern,
@@ -41,44 +45,50 @@ use {
 }
 
 // The typed program for one config value. Each global the expression reads
-// becomes one ALL_CAPS module constant, and each read is respelled to it.
-jet_config_program: fn(expr: Expr, source: String, funcs: [String:Func], globals: [String:CtValue]) -> String ComptimeEvalError! {
+// becomes one ALL_CAPS module constant, and each read is respelled to it;
+// the source's functions are carried by their text, in source order.
+jet_config_program: fn(expr: Expr, source: String, funcs: [Func], globals: [NamedCtValue]) -> String ComptimeEvalError! {
     bytes: source.bytes()
     span: jet_config_value_extent(expr, lex_config(bytes).tokens) ?? return Err(jet_config_eval_error(expr, "this config value has no source text to evaluate"))
     if span.start < 0 || span.end > bytes.len() || span.start > span.end {
         return Err(jet_config_eval_error(expr, "this config value has no source text to evaluate"))
     }
+    // Each global's id in `global_names` binds its row in `globals`; a
+    // repeated name binds its last.
+    ^global_names: name_column_table(globals.len())
+    ^global_rows: name_column(globals.len())
+    loop (row, global) in globals { name_column_set(^global_names, ^global_rows, global.name, row) }
+    // Each read in source order, and the row in `globals` it reads.
     ^sites: [ComptimeNameSite]{}
+    ^site_globals: [Int]{}
     loop site in comptime_walk_identifiers(expr) {
-        if globals.get(site.name) == None { skip }
+        global: name_column_get(global_names, global_rows, site.name) ?? skip
         if site.span.start < span.start || site.span.end > span.end {
             return Err(jet_config_eval_error(expr, "`{site.name}` is read outside this config value's source text"))
         }
         ^index: sites.len()
         loop index > 0 && sites[index - 1].span.start > site.span.start { index -= 1 }
         sites.insert(index, site)
+        site_globals.insert(index, global)
     }
-    // Per global read, by id in a table of their names: the number of the
-    // constant it became, or -1 before its first read.
-    ^globals_read: name_table_sized(16)
-    ^constant_of: [Int]{}
+    // Per global: the number of the constant it became, or -1 before its
+    // first read.
+    ^constant_of: [loop _ in globals { -1 }]
     ^constants: 0
     ^lines: [String]{}
-    loop name in funcs.keys() {
-        if funcs[name].span.start < 0 || funcs[name].span.end > bytes.len() { skip }
-        lines.push(String.from_bytes(bytes.slice(funcs[name].span.start, funcs[name].span.end)) !! return Err(jet_config_eval_error(expr, "the function `{name}` is not valid text")))
+    loop func in funcs {
+        if func.span.start < 0 || func.span.end > bytes.len() { skip }
+        lines.push(String.from_bytes(bytes.slice(func.span.start, func.span.end)) !! return Err(jet_config_eval_error(expr, "the function `{func.name}` is not valid text")))
     }
     ^text: [String]{}
     ^cursor: span.start
-    loop site in sites {
+    loop (at, site) in sites {
         if site.span.start < cursor { skip }
-        read: name_index(name_intern(^globals_read, site.name))
-        loop constant_of.len() <= read { constant_of.push(-1) }
+        read: site_globals[at]
         if constant_of[read] < 0 {
             constant_of[read] = constants
             constants += 1
-            value: globals[site.name]
-            literal: jet_config_literal(value) ?? return Err(jet_config_eval_error(expr, "`{site.name}` holds a value this config value can't read as literal data"))
+            literal: jet_config_literal(globals[read].value) ?? return Err(jet_config_eval_error(expr, "`{site.name}` holds a value this config value can't read as literal data"))
             lines.push("JET_CONFIG_GLOBAL_{constant_of[read]}: {literal}")
         }
         constant: "JET_CONFIG_GLOBAL_{constant_of[read]}"

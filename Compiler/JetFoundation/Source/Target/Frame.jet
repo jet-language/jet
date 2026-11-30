@@ -132,7 +132,7 @@ jet_frame_precompute_type: fn(types: ^JetFrameTypes, ty: Type, laying: ^[Int]) -
             }
             ^active_keys: [String]{}
             loop idx in laying { active_keys.push(types.defs[idx].key) }
-            jet_frame_nominal(types, name, args, [String:Int]{}, active_keys) ?? -1
+            jet_frame_nominal(types, name, args, JetFrameEnv{}, active_keys) ?? -1
         }
     }
 }
@@ -176,7 +176,7 @@ jet_frame_storage_fast: fn(types: JetFrameTypes, ty: Type) -> Int? {
             if name_column_get(types.keys, types.rows, name) == None {
                 return Val(JET_FRAME_CARRIER_BYTES)
             }
-            jet_frame_nominal(types, name, args, [String:Int]{}, [String]{})
+            jet_frame_nominal(types, name, args, JetFrameEnv{}, [String]{})
         }
     }
 }
@@ -193,15 +193,30 @@ jet_frame_value_bytes: fn(types: JetFrameTypes, ty: Type) -> Int? {
     Val(JET_FRAME_VALUE_SLOTS * slot)
 }
 
+// The generic parameters of the declaration at `row` of the frame types,
+// each bound at its position in `bound`: a type parameter to its argument's
+// storage, a number parameter to its length. Row -1 binds none.
+JetFrameEnv: struct {
+    row: Int{-1},
+    bound: [Int]{[Int]{}},
+}
+
+// What `env` binds parameter `name` to.
+jet_frame_bound: fn(types: JetFrameTypes, env: JetFrameEnv, name: String) -> Int? {
+    if env.row < 0 { return None }
+    loop (index, parameter) in types.defs[env.row].generic_params {
+        if parameter.name == name { return Val(env.bound[index]) }
+    }
+    None
+}
+
 // The stack storage a value of `ty` takes beside its home word, as JetIR
 // BuildTypes.jet ir_value_type lays it out, rounded up to 8 bytes. It is 0
 // for a value carried in one word.
-// - `env` binds each generic parameter of the declaration being sized: a
-//   type parameter to its argument's storage, a number parameter to its
-//   length.
+// - `env` binds each generic parameter of the declaration being sized.
 // - `laying` holds the declarations being sized. A declaration reached
 //   again inline has no finite size.
-jet_frame_storage_bytes: fn(types: JetFrameTypes, ty: Type, env: [String:Int], laying: [String]) -> Int? {
+jet_frame_storage_bytes: fn(types: JetFrameTypes, ty: Type, env: JetFrameEnv, laying: [String]) -> Int? {
     if ty == {
         .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN(_, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Union(_) | .Case(_, _) | .Measure(_) | .Never -> Val(0)
         // A list or map header: its length, capacity and data address.
@@ -218,7 +233,7 @@ jet_frame_storage_bytes: fn(types: JetFrameTypes, ty: Type, env: [String:Int], l
         }
         // `[T#N]` is inline, or the List of its N elements.
         .FixedList(elem, len) -> {
-            count: jet_frame_measure(len, env) ?? return None
+            count: jet_frame_measure(types, len, env) ?? return None
             element: jet_frame_storage_bytes(types, elem, env, laying) ?? return None
             inline: count * jet_frame_member_bytes(element)
             Val(if inline > 24 { inline } else { 24 })
@@ -234,13 +249,13 @@ jet_frame_member_bytes: fn(storage: Int) -> Int { if storage == 0 { 8 } else { s
 
 // The length of a fixed list of `measure`, with each number parameter read
 // from `env`.
-jet_frame_measure: fn(measure: Measure, env: [String:Int]) -> Int? {
+jet_frame_measure: fn(types: JetFrameTypes, measure: Measure, env: JetFrameEnv) -> Int? {
     if measure == {
         .Literal(_, value) -> Val(value)
-        .Symbol(_, name) -> env.get(name)
+        .Symbol(_, name) -> jet_frame_bound(types, env, name)
         .Combined(_, rule, left, right) -> {
-            l: jet_frame_measure(left, env) ?? return None
-            r: jet_frame_measure(right, env) ?? return None
+            l: jet_frame_measure(types, left, env) ?? return None
+            r: jet_frame_measure(types, right, env) ?? return None
             if rule == {
                 .Add -> Val(l + r)
                 .Mul -> Val(l * r)
@@ -262,11 +277,9 @@ jet_frame_measure: fn(measure: Measure, env: [String:Int]) -> Int? {
 // so it takes at least JET_FRAME_CARRIER_BYTES. An applied name with no
 // declaration is such a carrier. A bare name with no declaration has no
 // known size.
-jet_frame_nominal: fn(types: JetFrameTypes, name: String, args: [Type], env: [String:Int], laying: [String]) -> Int? {
+jet_frame_nominal: fn(types: JetFrameTypes, name: String, args: [Type], env: JetFrameEnv, laying: [String]) -> Int? {
     if args.len() == 0 {
-        if env.len() > 0 {
-            if env.get(name) == .Val(bound) { return Val(bound) }
-        }
+        if jet_frame_bound(types, env, name) == .Val(bound) { return Val(bound) }
         if name == "Unit" || name == "()" { return Val(0) }
     }
     if name == "SharedSnapshot" && args.len() == 2 {
@@ -284,10 +297,10 @@ jet_frame_nominal: fn(types: JetFrameTypes, name: String, args: [Type], env: [St
     if laying.contains(definition.key) { return None }
     if definition.generic_params.len() != args.len() { return None }
     if args.len() == 0 && types.fixed_storage[row] >= 0 { return Val(types.fixed_storage[row]) }
-    ^params: [String:Int]{}
-    loop (index, parameter) in definition.generic_params {
-        bound: if args[index] == .Measure(measure) { jet_frame_measure(measure, env) } else { jet_frame_storage_bytes(types, args[index], env, laying) }
-        params[parameter.name.copy()] = bound ?? return None
+    ^params: JetFrameEnv{row: row, bound: [Int]{}}
+    loop index in 0..<args.len() {
+        bound: if args[index] == .Measure(measure) { jet_frame_measure(types, measure, env) } else { jet_frame_storage_bytes(types, args[index], env, laying) }
+        params.bound.push(bound ?? return None)
     }
     ^inner: laying
     inner.push(definition.key.copy())

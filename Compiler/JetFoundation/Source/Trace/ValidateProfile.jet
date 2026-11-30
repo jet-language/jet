@@ -109,15 +109,16 @@ jettrace_validate_profile: fn(value: CanonicalJSON, source_identity: CanonicalJS
         return Err(jettrace_error("truncated profile must retain bounded rows"))
     }
     identities: jettrace_array(source_identity, "content.source_identity")!
-    // Source identities have been validated already. Index path+digest once,
-    // so this stays linear in rows plus source identities.
-    ^identity_index: [String:[String:Bool]]{}
+    // Source identities have been validated already. Index each path+digest
+    // pair once, by its slot over `identity_names`, so this stays linear in
+    // rows plus source identities.
+    ^identity_names: name_column_table()
+    ^identity_index: [Int:Bool]{}
     loop identity in identities {
         identity_fields: jettrace_object_keys(identity, "content.source_identity", [String]{"path", "sha256", "symbols"})!
         path: jettrace_text(identity_fields[jettrace_get(identity_fields, "path")!].value, "content.source_identity.path")!
         digest: jettrace_text(identity_fields[jettrace_get(identity_fields, "sha256")!].value, "content.source_identity.sha256")!
-        if !identity_index.has_key(path) { identity_index[path.copy()] = [String:Bool]{} }
-        identity_index[path][digest.copy()] = true
+        identity_index[name_pair_slot(^identity_names, path, digest)] = true
     }
     loop index in 0..<rows.len() {
         label: "content.profile.rows[{index}]"
@@ -160,10 +161,8 @@ jettrace_validate_profile: fn(value: CanonicalJSON, source_identity: CanonicalJS
             return Err(jettrace_error("{label}.symbol.path does not match source.path"))
         }
         _: jettrace_text(symbol[jettrace_get(symbol, "name")!].value, "{label}.symbol.name")!
-        if !identity_index.has_key(path) {
-            return Err(jettrace_error("{label}.source does not match content.source_identity"))
-        }
-        if !identity_index[path].has_key(digest) {
+        slot: name_pair_find_slot(identity_names, path, digest) ?? return Err(jettrace_error("{label}.source does not match content.source_identity"))
+        if !identity_index.has_key(slot) {
             return Err(jettrace_error("{label}.source does not match content.source_identity"))
         }
     }

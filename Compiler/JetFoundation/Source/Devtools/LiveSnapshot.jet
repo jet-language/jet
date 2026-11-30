@@ -50,6 +50,29 @@ JetLiveRuntime: struct {
     exit: Bool,
 }
 
+// What the snapshot's tasks wait on: `waiting` counts the blocked tasks,
+// `channel`, `time` and `io` the blocked tasks by what their recorded wait
+// names, and `compute` the tasks not blocked.
+JetLiveEffects: struct {
+    compute: Int{0},
+    waiting: Int{0},
+    channel: Int{0},
+    time: Int{0},
+    io: Int{0},
+}
+
+// The runtime's counters: the five the snapshot records, and the running
+// and canceled tasks the decoder counts.
+JetLiveResources: struct {
+    workers: Int{0},
+    running: Int{0},
+    queued: Int{0},
+    canceled: Int{0},
+    arenas: Int{0},
+    arena_allocations: Int{0},
+    arena_bytes: Int{0},
+}
+
 JetLiveEvent: struct {
     sequence: Int,
     source: String,
@@ -131,8 +154,8 @@ JetLiveSnapshot: struct {
     values: [JetLiveValue],
     tasks: [JetLiveTask],
     channels: [JetLiveChannel],
-    effects: [String:Int],
-    resources: [String:Int],
+    effects: JetLiveEffects,
+    resources: JetLiveResources,
     runtime: JetLiveRuntime,
     event_records: [JetLiveEvent],
     game_records: [JetLiveGameRecord],
@@ -298,10 +321,12 @@ jet_live_decode: fn(bytes: [U8]) -> JetLiveSnapshot JetLiveSnapshotError! {
     start_ticks: jet_live_word(^cursor)!
     clock_hz: jet_live_signed(^cursor)!
     exit: jet_live_word(^cursor)! != U64{0}
-    ^resources: [String:Int]{}
-    loop key in ([String]{"arenas", "arena_allocations", "arena_bytes", "workers", "queued"}) {
-        resources[key] = jet_live_unsigned(^cursor)!
-    }
+    ^resources: JetLiveResources{}
+    resources.arenas = jet_live_unsigned(^cursor)!
+    resources.arena_allocations = jet_live_unsigned(^cursor)!
+    resources.arena_bytes = jet_live_unsigned(^cursor)!
+    resources.workers = jet_live_unsigned(^cursor)!
+    resources.queued = jet_live_unsigned(^cursor)!
     session_id: jet_live_read_text(^cursor, "live runtime snapshot `session_id`")!
     source_id: jet_live_read_text(^cursor, "live runtime snapshot `source_id`")!
     build_id: jet_live_read_text(^cursor, "live runtime snapshot `build_id`")!
@@ -312,8 +337,7 @@ jet_live_decode: fn(bytes: [U8]) -> JetLiveSnapshot JetLiveSnapshotError! {
     ^channels: [JetLiveChannel]{}
     ^events: [JetLiveEvent]{}
     ^games: [JetLiveGameRecord]{}
-    ^effects: [String:Int]{}
-    loop key in ([String]{"compute", "waiting", "channel", "time", "io"}) { effects[key] = 0 }
+    ^effects: JetLiveEffects{}
     ^running: 0
     ^canceled: 0
     ^seen: [Int]{}
@@ -352,15 +376,15 @@ jet_live_decode: fn(bytes: [U8]) -> JetLiveSnapshot JetLiveSnapshotError! {
                         // The effect counters read the recorded wait, before display.
                     }
                     if state_word == (U64{2}) {
-                        effects["waiting"] = (effects.get("waiting") ?? 0) + 1
+                        effects.waiting += 1
                         if jet_live_starts(wait_raw, "channel ") {
-                            effects["channel"] = (effects.get("channel") ?? 0) + 1
+                            effects.channel += 1
                         }
                         if jet_live_starts(wait_raw, "time ") {
-                            effects["time"] = (effects.get("time") ?? 0) + 1
+                            effects.time += 1
                         }
                         if jet_live_contains(wait_raw, "tcp") || jet_live_contains(wait_raw, "network") || jet_live_starts(wait_raw, "udp ") || jet_live_starts(wait_raw, "unix ") || jet_live_starts(wait_raw, "io ") {
-                            effects["io"] = (effects.get("io") ?? 0) + 1
+                            effects.io += 1
                         }
                     }
                     if task_canceled { canceled += 1 }
@@ -470,9 +494,9 @@ jet_live_decode: fn(bytes: [U8]) -> JetLiveSnapshot JetLiveSnapshotError! {
     tasks.sort_by(fn(left: JetLiveTask, right: JetLiveTask) { left.id <=> right.id })
     channels.sort_by(fn(left: JetLiveChannel, right: JetLiveChannel) { left.id <=> right.id })
     if channels.len() > 4096 { channels = channels[0..<4096].copy() }
-    effects["compute"] = tasks.len() - (effects.get("waiting") ?? 0)
-    resources["running"] = running
-    resources["canceled"] = canceled
+    effects.compute = tasks.len() - effects.waiting
+    resources.running = running
+    resources.canceled = canceled
     Ok(JetLiveSnapshot{protocol: "jet.live.v2", session_id: session_id, source_id: source_id, build_id: build_id, revision: revision, world_id: world_id, pid: pid, start_id: "", captured_ms: captured_ms, values: values, tasks: tasks, channels: channels, effects: effects, resources: resources, runtime: JetLiveRuntime{elapsed_ns: elapsed_ns, cpu_ns: None, exit: exit}, event_records: events, game_records: games, events: None, boot_ns: boot_ns, start_ticks: start_ticks, clock_hz: clock_hz})
 }
 

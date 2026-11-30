@@ -296,13 +296,15 @@ jet_ring_closure_order: fn(rows: [JetRingLayerFact]) -> [Int] {
 }
 
 jet_ring_classify_prelude_closure: fn(roots: [String]) -> [JetRingLayerFact] {
+    // `pending` holds every key ever queued, those before `cursor` classified;
+    // a key's id in `queued` marks it queued.
     ^pending: [String]{}
-    ^pending_keys: [String:Bool]{}
-    ^classified: [String:Bool]{}
+    ^queued_keys: name_column_table()
+    ^queued: name_column()
     loop root in roots {
-        if !jet_ring_is_closure_marker(root) && !(pending_keys.get(root) ?? false) {
+        if !jet_ring_is_closure_marker(root) && name_column_get(queued_keys, queued, root) == None {
             pending.push(root.copy())
-            pending_keys[root] = true
+            name_column_set(^queued_keys, ^queued, root, 0)
         }
     }
     ^closure: [JetRingLayerFact]{}
@@ -310,13 +312,11 @@ jet_ring_classify_prelude_closure: fn(roots: [String]) -> [JetRingLayerFact] {
     loop cursor < pending.len() {
         current: pending[cursor]
         cursor += 1
-        pending_keys[current] = false
-        classified[current] = true
         closure.push(JetRingLayerFact{key: current, layer: jet_ring_core_usage_layer(current)})
         loop dependency in jet_ring_dependency_keys(current) {
-            if !(pending_keys.get(dependency) ?? false) && !(classified.get(dependency) ?? false) {
+            if name_column_get(queued_keys, queued, dependency) == None {
                 pending.push(dependency.copy())
-                pending_keys[dependency] = true
+                name_column_set(^queued_keys, ^queued, dependency, 0)
             }
         }
     }

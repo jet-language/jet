@@ -1,6 +1,6 @@
 // run_inspect_live and LiveInspect.render. Every output comes from the
 // validated retained snapshot, never source guesses.
-use jet_foundation.[JetLiveChannel, JetLiveSnapshot, JetLiveTask]
+use jet_foundation.[JetLiveChannel, JetLiveEffects, JetLiveResources, JetLiveSnapshot, JetLiveTask]
 
 jet_cli_live_text: fn(snapshot: JetLiveSnapshot) -> String {
     ^event_lines: snapshot.events
@@ -22,7 +22,7 @@ jet_cli_live_text: fn(snapshot: JetLiveSnapshot) -> String {
     }
     effects: snapshot.effects
     resources: snapshot.resources
-    out = "{out}\nEffects: compute={effects.get("compute") ?? 0} waiting={effects.get("waiting") ?? 0} channel={effects.get("channel") ?? 0} time={effects.get("time") ?? 0} io={effects.get("io") ?? 0}\nResources: workers={resources.get("workers") ?? 0} running={resources.get("running") ?? 0} queued={resources.get("queued") ?? 0} canceled={resources.get("canceled") ?? 0} arenas={resources.get("arenas") ?? 0} arena_allocations={resources.get("arena_allocations") ?? 0} arena_bytes={resources.get("arena_bytes") ?? 0}\n\nValues\n"
+    out = "{out}\nEffects: compute={effects.compute} waiting={effects.waiting} channel={effects.channel} time={effects.time} io={effects.io}\nResources: workers={resources.workers} running={resources.running} queued={resources.queued} canceled={resources.canceled} arenas={resources.arenas} arena_allocations={resources.arena_allocations} arena_bytes={resources.arena_bytes}\n\nValues\n"
     if snapshot.values.len() == 0 { out = "{out}  (no live value decisions)\n" }
     loop value in snapshot.values {
         reason: if value.reason == "" { "" } else { " reason={value.reason}" }
@@ -82,8 +82,8 @@ jet_cli_live_json_report: fn(snapshot: JetLiveSnapshot, plane: String) -> String
     fields.extend(jet_cli_live_identity_fields(snapshot))
     fields.push(jet_cli_status_field("tasks", jet_cli_status_array(snapshot.tasks.map(fn(live_task) { jet_cli_live_task_json(live_task) }))))
     fields.push(jet_cli_status_field("channels", jet_cli_status_array(snapshot.channels.map(fn(channel) { jet_cli_live_channel_json(channel) }))))
-    fields.push(jet_cli_status_field("effects", jet_cli_live_counts_json(snapshot.effects, [String]{"compute", "waiting", "channel", "time", "io"})))
-    fields.push(jet_cli_status_field("resources", jet_cli_live_counts_json(snapshot.resources, [String]{"workers", "running", "queued", "canceled", "arenas", "arena_allocations", "arena_bytes"})))
+    fields.push(jet_cli_status_field("effects", jet_cli_live_effects_json(snapshot.effects)))
+    fields.push(jet_cli_status_field("resources", jet_cli_live_resources_json(snapshot.resources)))
     fields.push(jet_cli_status_field("values", jet_cli_status_array(values)))
     fields.push(jet_cli_status_field("shapes", jet_cli_status_array(shapes)))
     "{jet_cli_status_render("inspect.{plane}", true, fields)}\n"
@@ -123,7 +123,30 @@ jet_cli_live_channel_json: fn(ch: JetLiveChannel) -> JetCLIStatusValue {
     )
 }
 
-// The named counters, in the text view's order, each 0 when unrecorded.
-jet_cli_live_counts_json: fn(counts: [String:Int], names: [String]) -> JetCLIStatusValue {
-    jet_cli_status_object(names.map(fn(name) { jet_cli_status_field(name, jet_cli_status_int(counts.get(name) ?? 0)) }))
+// The effect counters, in the text view's order.
+jet_cli_live_effects_json: fn(effects: JetLiveEffects) -> JetCLIStatusValue {
+    jet_cli_status_object(
+        [
+            jet_cli_status_field("compute", jet_cli_status_int(effects.compute)),
+            jet_cli_status_field("waiting", jet_cli_status_int(effects.waiting)),
+            jet_cli_status_field("channel", jet_cli_status_int(effects.channel)),
+            jet_cli_status_field("time", jet_cli_status_int(effects.time)),
+            jet_cli_status_field("io", jet_cli_status_int(effects.io)),
+        ],
+    )
+}
+
+// The resource counters, in the text view's order.
+jet_cli_live_resources_json: fn(resources: JetLiveResources) -> JetCLIStatusValue {
+    jet_cli_status_object(
+        [
+            jet_cli_status_field("workers", jet_cli_status_int(resources.workers)),
+            jet_cli_status_field("running", jet_cli_status_int(resources.running)),
+            jet_cli_status_field("queued", jet_cli_status_int(resources.queued)),
+            jet_cli_status_field("canceled", jet_cli_status_int(resources.canceled)),
+            jet_cli_status_field("arenas", jet_cli_status_int(resources.arenas)),
+            jet_cli_status_field("arena_allocations", jet_cli_status_int(resources.arena_allocations)),
+            jet_cli_status_field("arena_bytes", jet_cli_status_int(resources.arena_bytes)),
+        ],
+    )
 }

@@ -198,7 +198,7 @@ JobRegistry: struct {
 
     validate_graph: fn(self) CLIJobGraphError! {
         index: cli_schema_job_index(self.jobs)
-        ^names: index.keys().to_list()
+        ^names: index.keys
         names.sort()
         ^state: [Int]{}
         loop _ in 0..<self.jobs.len() { state.push(0) }
@@ -214,10 +214,11 @@ JobRegistry: struct {
 
     completion_words: fn(self) -> [String] {
         ^words: [String]{}
-        ^seen: [String:Bool]{}
+        ^seen_names: name_column_table(self.jobs.len())
+        ^seen: name_column(self.jobs.len())
         loop job in self.jobs {
-            if job.scope == .Internal || seen.get(job.name) != None { skip }
-            seen[job.name] = true
+            if job.scope == .Internal || name_column_get(seen_names, seen, job.name) != None { skip }
+            name_column_set(^seen_names, ^seen, job.name, 0)
             words.push(job.name)
         }
         words.move()
@@ -229,16 +230,30 @@ CLIJobVisit: struct {
     dependency: Int,
 }
 
-cli_schema_job_index: fn(jobs: [JobFact]) -> [String:Int] {
-    ^index: [String:Int]{}
+// Each job's row by its name, -1 for a name two jobs declare: a name's id in
+// `names` binds its row in `rows`. `keys` lists each name once.
+CLIJobIndex: struct {
+    names: NameTable,
+    rows: [Int],
+    keys: [String],
+}
+
+cli_schema_job_index: fn(jobs: [JobFact]) -> CLIJobIndex {
+    ^index: CLIJobIndex{names: name_column_table(jobs.len()), rows: name_column(jobs.len()), keys: [String]{}}
     loop (row, job) in jobs {
-        if index.get(job.name) == None { index[job.name] = row } else { index[job.name] = -1 }
+        if {
+            name_column_value(index.names, index.rows, job.name) == None -> {
+                name_column_set(^index.names, ^index.rows, job.name, row)
+                index.keys.push(job.name)
+            }
+            else -> { name_column_set(^index.names, ^index.rows, job.name, -1) }
+        }
     }
     index.move()
 }
 
-cli_schema_job_enter: fn(jobs: [JobFact], index: [String:Int], name: String, state: ^[Int], stack: ^[CLIJobVisit]) CLIJobGraphError! {
-    row: index.get(name) ?? return Err(CLIJobGraphError{message: "job graph references unknown job `{name}`"})
+cli_schema_job_enter: fn(jobs: [JobFact], index: CLIJobIndex, name: String, state: ^[Int], stack: ^[CLIJobVisit]) CLIJobGraphError! {
+    row: name_column_value(index.names, index.rows, name) ?? return Err(CLIJobGraphError{message: "job graph references unknown job `{name}`"})
     if row < 0 { return Err(CLIJobGraphError{message: "job `{name}` has an ambiguous declaration"}) }
     if state[row] == 2 { return Ok() }
     if state[row] == 1 {
@@ -259,7 +274,7 @@ cli_schema_job_enter: fn(jobs: [JobFact], index: [String:Int], name: String, sta
     Ok()
 }
 
-cli_schema_job_finish: fn(jobs: [JobFact], index: [String:Int], state: ^[Int], stack: ^[CLIJobVisit]) -> Int? CLIJobGraphError! {
+cli_schema_job_finish: fn(jobs: [JobFact], index: CLIJobIndex, state: ^[Int], stack: ^[CLIJobVisit]) -> Int? CLIJobGraphError! {
     loop stack.len() > 0 {
         last: stack.len() - 1
         row: stack[last].row

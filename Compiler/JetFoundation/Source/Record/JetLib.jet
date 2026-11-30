@@ -412,11 +412,10 @@ pkg_jetlib_payload_digest: fn(payload: View<U8>) -> String {
 }
 
 jetlib_effects_canonical: fn(effects: [String]) -> [String] {
-    ^set: [String:Bool]{}
-    loop effect_name in effects { set[effect_name] = true }
-    ^result: [String]{}
-    loop (effect_name, _) in set { result.push(effect_name) }
-    result
+    ^names: name_column_table(effects.len())
+    ^rows: name_column(effects.len())
+    loop effect_name in effects { name_column_set(^names, ^rows, effect_name, 0) }
+    [loop cell in name_column_sorted(names, rows) { cell.key }]
 }
 
 // The emitted C symbol of an export name: ASCII alphanumerics and `_` kept,
@@ -529,8 +528,10 @@ pkg_jetlib_validate_load_metadata: fn(stamp: JetLibStamp, target: String, loader
     if stamp.exports.len() == 0 {
         return jetlib_metadata_failure("Jet.InvalidLibraryOutput: library `{stamp.library_name}` has no exported functions", false)
     }
-    ^names: [String:Bool]{}
-    ^symbols: [String:Bool]{}
+    ^names: name_column_table(stamp.exports.len())
+    ^name_rows: name_column(stamp.exports.len())
+    ^symbols: name_column_table(stamp.exports.len())
+    ^symbol_rows: name_column(stamp.exports.len())
     loop export in stamp.exports {
         if export.name == "" || export.name.contains(JETLIB_NUL) {
             return jetlib_metadata_failure("Jet.InvalidLibraryOutput: .jetlib metadata has an invalid export name", false)
@@ -538,14 +539,14 @@ pkg_jetlib_validate_load_metadata: fn(stamp: JetLibStamp, target: String, loader
         if export.symbol == "" || export.symbol.contains(JETLIB_NUL) || export.symbol != pkg_jetlib_c_symbol(export.name) {
             return jetlib_metadata_failure("Jet.InvalidLibraryOutput: .jetlib export `{export.name}` has an invalid native symbol `{export.symbol}`", false)
         }
-        if names.has_key(export.name) {
+        if name_column_get(names, name_rows, export.name) != None {
             return jetlib_metadata_failure("Jet.InvalidLibraryOutput: .jetlib metadata repeats export `{export.name}`", false)
         }
-        names[export.name] = true
-        if symbols.has_key(export.symbol) {
+        name_column_set(^names, ^name_rows, export.name, 0)
+        if name_column_get(symbols, symbol_rows, export.symbol) != None {
             return jetlib_metadata_failure("Jet.InvalidLibraryOutput: .jetlib metadata repeats native symbol `{export.symbol}`", false)
         }
-        symbols[export.symbol] = true
+        name_column_set(^symbols, ^symbol_rows, export.symbol, 0)
         if (Int{export.params}) > JETLIB_MAX_EXPORT_PARAMS || export.conventions.len() != (Int{export.params}) {
             return jetlib_metadata_failure("Jet.InvalidLibraryOutput: .jetlib export `{export.name}` has invalid access-convention metadata", false)
         }
