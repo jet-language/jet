@@ -140,7 +140,7 @@ extern int64_t jet_sys_umask_raw(int64_t, int64_t);
 extern void jet_sys_waitpid_raw(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
 extern void jet_std_os_close_fd(int64_t);
 extern void jet_std_process_exit(int64_t);
-extern int64_t jet_sys_errno_text_raw(int64_t);
+extern void jet_sys_errno_text_raw_into(JetString *, int64_t);
 extern int64_t jet_host_os_error_text_raw(int64_t, int64_t);
 extern void jet_process_kill_raw(int64_t, int64_t, bool, int64_t);
 extern int64_t jet_process_read_raw(int64_t, int64_t, int64_t, int64_t, int64_t);
@@ -346,7 +346,7 @@ static void run_int_stop(int64_t test) {
         case 99: jet_sys_waitpid_raw(0, big, a, b, c, d); break;
         case 100: jet_std_os_close_fd(big); break;
         case 101: jet_std_process_exit(big); break;
-        case 102: assert(jet_sys_errno_text_raw(big) == 0); break;
+        case 102: { JetString errno_text; jet_sys_errno_text_raw_into(&errno_text, big); assert(jet_string_len(&errno_text) == 0); } break;
         case 103: assert(jet_host_os_error_text_raw(0, big) == 0); break;
         case 104: jet_process_kill_raw(0, big, false, a); break;
         case 105: assert(jet_process_read_raw(0, big, b, 1, a) == 0); break;

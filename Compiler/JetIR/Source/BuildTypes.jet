@@ -1126,10 +1126,10 @@ ir_process_member: fn(m: ^IRModule, p: IRProgram, ty: Type, name: String) -> IRM
 // address it returns, a String or converted carrier through the header it
 // writes into a frame slot, a nested handle as the word it returns, an
 // optional handle as a selector with a retained payload it writes, a derived
-// "Text.Owned" String as the fresh value it returns, a "List.Text" List of
-// String as the fresh List of values it writes into a frame slot. The handle
-// keeps a lent field, so the read is copied out before a fresh `base` is
-// released.
+// "Text.Owned" String as the fresh value it writes into a frame cell, a
+// "List.Text" List of String as the fresh List of values it writes into a
+// frame slot. The handle keeps a lent field, so the read is copied out
+// before a fresh `base` is released.
 // -2 when the handle lends no such field.
 ir_handle_field: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, base: Int, name: String, field_ty: Type, span: Span) -> Int {
     if !ir_is_handle(m, b.f.slot_type[base]) { return -2 }
@@ -1159,7 +1159,9 @@ ir_handle_field: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, base: I
         return value
     }
     if lent.kind == "Text.Owned" {
-        value: ir_runtime(^m, ^b, symbol, [Int]{base}, row)
+        value: ir_fresh_temp(m, ^b, row)
+        ir_emit(^b.f, IROp.StackAddress, value, 24, 8, -1, b.line)
+        _: ir_runtime(^m, ^b, symbol, [Int]{base, value}, -1)
         ir_release(m, ^b, base)
         return value
     }
@@ -1807,7 +1809,7 @@ ir_text_record: fn(m: IRModule, p: IRProgram, row: Int) -> IRWordRecord? {
     name: ir_nominal_name(ir_untag(ir_row_ty(m, p, row))) ?? return None
     handle: ir_handle_runtime(p, name) ?? return None
     if handle.runtime == "JetPath" {
-        return Val(IRWordRecord{field: "raw", getter: "jet_path_to_string", constructor: "jet_path_from"})
+        return Val(IRWordRecord{field: "raw", getter: "jet_path_to_string_into", constructor: "jet_path_from"})
     }
     None
 }
@@ -2011,7 +2013,7 @@ ir_render: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, slot: Int, mo
     kind: ir_kind_of(m, b, slot)
     if ir_text_row(m, b.f.slot_type[slot]) {
         if mode != .Debug { return slot }
-        return ir_runtime(^m, ^b, "jet_rt_require_debug_string", [Int]{slot}, string_row)
+        return ir_runtime(^m, ^b, "jet_rt_require_debug_string_into", [Int]{slot}, string_row)
     }
     if kind == .Aggregate || ir_carrier_type(ty) || ir_enum_def(m, p, b.f.slot_type[slot]) != None {
         builder: ir_text_builder(^m, ^b)
@@ -2303,7 +2305,7 @@ ir_render_push: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, builder: Int, slot
             return
         }
         string_row: ir_string_row(^m)
-        quoted: ir_runtime(^m, ^b, "jet_rt_require_debug_string", [Int]{slot}, string_row)
+        quoted: ir_runtime(^m, ^b, "jet_rt_require_debug_string_into", [Int]{slot}, string_row)
         _: ir_runtime(^m, ^b, "jet_rt_string_builder_push", [Int]{builder, quoted}, -1)
         ir_release(m, ^b, quoted)
         return

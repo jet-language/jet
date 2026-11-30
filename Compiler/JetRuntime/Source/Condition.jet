@@ -147,9 +147,10 @@ condition_reacquire: fn(cell: I64) -> Bool {
 // guard_slot is the caller's owned, mutable 8-byte token, NOT a cell address.
 // Held=cell (alloc80/align8), unheld=cell|1. The owner remains until guard drop.
 // The callback is synchronous (env,payload,out)->status, Bool output ONE byte.
-// failure_out borrows 8 bytes as predicate scratch; it becomes an initialized
-// owned E4 String pointer only on status1. Status0 is Ok(Unit); a stop leaves
-// no initialized String owner and must propagate before the caller reads it.
+// failure_out is the caller's 24-byte String cell, its first byte borrowed as
+// predicate scratch; it holds an initialized owned String value only on
+// status 1. Status0 is Ok(Unit); a stop leaves no initialized String value
+// and must propagate before the caller reads it.
 #Export(c) jet_rt_native_shared_guard_wait: fn(guard_slot: I64, editable: I64, condition: I64, env: I64, invoke: I64, failure_out: I64) -> I64 {
     guard: sync_load(guard_slot)
     // A projected guard shares its permit (a split's other half may still
@@ -159,7 +160,7 @@ condition_reacquire: fn(cell: I64) -> Bool {
         return jet_rt_session_propagate()
     }
     if editable == (I64{0}) {
-        sync_store(failure_out, condition_text(I64{0}))
+        rt_text_settle(failure_out, condition_text(I64{0}))
         return I64{1}
     }
     cell: shared_guard_cell(guard)
@@ -195,7 +196,7 @@ condition_reacquire: fn(cell: I64) -> Bool {
             break
         }
         if !reacquired {
-            sync_store(failure_out, condition_text(I64{1}))
+            rt_text_settle(failure_out, condition_text(I64{1}))
             result = I64{1}
             break
         }

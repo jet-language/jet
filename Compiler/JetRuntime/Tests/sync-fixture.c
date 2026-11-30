@@ -200,8 +200,8 @@ static W stale_ready(W env,W input,W output) { (void)input; unsigned *calls=(uns
 static void *condition_waiter(void *argument) {
     jet_rt_thread_attach(); Wait *w=argument; W save[4]; jet_rt_control_enter(w->control,(W)save);
     W body=jet_rt_sync_fixture_body_enter();
-    W token=jet_rt_native_shared_guard_edit(w->cell),failure=0;
-    W result=jet_rt_native_shared_guard_wait((W)&token,1,w->condition,0,(W)ready_word,(W)&failure);
+    W token=jet_rt_native_shared_guard_edit(w->cell),failure[3]={0};
+    W result=jet_rt_native_shared_guard_wait((W)&token,1,w->condition,0,(W)ready_word,(W)failure);
     if (w->cancel) {
         assert(result==1 && jet_rt_control_status(w->control)==1 && token==(w->cell|1));
         jet_rt_control_discard_stop(w->control);
@@ -243,14 +243,14 @@ static void *physical_condition_waiter(void *argument) {
 static void condition_tests(void) {
     W condition=jet_rt_native_condition_new(); W alias=jet_rt_native_condition_clone(condition);
     jet_rt_native_condition_drop(alias); jet_rt_sync_fixture_condition_fifo(condition);
-    W value=0,cell=jet_rt_native_shared_new((W)&value,&word_meta,(W)release_word),failure=0;
+    W value=0,cell=jet_rt_native_shared_new((W)&value,&word_meta,(W)release_word),failure[3]={0};
     W read=jet_rt_native_shared_guard_read(cell);
-    assert(jet_rt_native_shared_guard_wait((W)&read,0,condition,0,(W)ready_word,(W)&failure)==1);
-    text_is(failure,"a condition wait needs an edit guard"); jet_rt_string_drop(failure);
+    assert(jet_rt_native_shared_guard_wait((W)&read,0,condition,0,(W)ready_word,(W)failure)==1);
+    text_is((W)failure,"a condition wait needs an edit guard"); jet_rt_string_drop((W)failure);
     jet_rt_native_shared_read_guard_drop(read);
     W guard=jet_rt_native_shared_guard_edit(cell); unsigned calls=0;
     jet_rt_native_condition_notify_one(condition);
-    assert(jet_rt_native_shared_guard_wait((W)&guard,1,condition,(W)&calls,(W)stale_ready,(W)&failure)==0);
+    assert(jet_rt_native_shared_guard_wait((W)&guard,1,condition,(W)&calls,(W)stale_ready,(W)failure)==0);
     assert(calls==2 && guard==cell); jet_rt_native_shared_edit_guard_drop(guard);
     // Reset revision for the separate cancellation-cleanup acceptance case.
     jet_rt_sync_fixture_set_revision(cell,0);

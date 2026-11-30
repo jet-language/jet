@@ -572,17 +572,22 @@ ir_lazy_consumed: fn(m: IRModule, b: ^IRBuilder, slot: Int) {
 // A runtime route that takes over the Iter in `taken` (-1: none), whatever
 // its outcome: the slot is cleared (ir_lazy_consumed) before the route's stop
 // check, so a stop edge never drops an Iter the runtime already owns. A
-// String result is the route's handle settled into a frame cell (ir_text_take).
+// String result is written by the route's `_into` export into a fresh frame
+// cell passed ahead of `args` (as ir_runtime_into).
 ir_lazy_runtime: fn(m: ^IRModule, b: ^IRBuilder, symbol: String, args: [Int], ty: Int, taken: Int) -> Int {
     text: ir_text_row(m, ty)
-    word_row: ir_word_row(^m)
-    row: if text { word_row } else { ty }
-    dst: if row >= 0 { ir_fresh_temp(m, ^b, row) } else { -1 }
-    start: ir_args(^b.f, args)
-    ir_emit(^b.f, IROp.CallRuntime, dst, ir_intern_name(^m, symbol), start, args.len(), b.line)
+    ^full: [Int]{}
+    dst: if ty >= 0 { ir_fresh_temp(m, ^b, ty) } else { -1 }
+    if text {
+        ir_emit(^b.f, IROp.StackAddress, dst, 24, 8, -1, b.line)
+        full.push(dst)
+    }
+    loop arg in args { full.push(arg) }
+    name: if text { "{symbol}_into" } else { symbol }
+    start: ir_args(^b.f, full)
+    ir_emit(^b.f, IROp.CallRuntime, if text { -1 } else { dst }, ir_intern_name(^m, name), start, full.len(), b.line)
     ir_lazy_consumed(m, ^b, taken)
-    if ir_route_can_stop(m, symbol) { ir_stop_check(^m, ^b) }
-    if text { return ir_text_take(^m, ^b, dst) }
+    if ir_route_can_stop(m, name) { ir_stop_check(^m, ^b) }
     dst
 }
 

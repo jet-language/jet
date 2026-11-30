@@ -28,7 +28,7 @@ extern void jet_rt_string_builder_push_static(Text,const void *,int64_t);
 extern void jet_rt_string_builder_push(Text,Text);
 extern void jet_rt_int_to_string_into(JetString *,int64_t);
 extern void jet_term_write_stdout_line(Text,uint8_t);
-extern Text jet_rt_require_debug_string(Text);
+extern void jet_rt_require_debug_string_into(JetString *,Text);
 extern int64_t jet_int_div_euclid(int64_t,int64_t,const void *,int64_t,int64_t);
 extern int64_t jet_int_rem_euclid(int64_t,int64_t,const void *,int64_t,int64_t);
 extern void jet_rt_numeric_stop(const void *,int64_t,int64_t,const void *,int64_t);
@@ -49,7 +49,7 @@ static void print_int(int64_t value) { JetString cell; jet_rt_int_to_string_into
 static void values(void) {
     print_int(jet_int_div_euclid(-7,2,file,sizeof(file)-1,4));
     print_int(jet_int_rem_euclid(-7,2,file,sizeof(file)-1,4));
-    Text raw=text("a\"b\n"); print_owned(jet_rt_require_debug_string(raw)); jet_rt_string_drop(raw);
+    Text raw=text("a\"b\n"); JetString quoted; jet_rt_require_debug_string_into(&quoted,raw); print_owned((Text)(void *)&quoted); jet_rt_string_drop(raw);
 }
 static int64_t count_of(Text value) { return ((const int64_t *)(const void *)value)[-1]; }
 static void text_carriers(void) {

@@ -3,11 +3,12 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <string.h>
+#include "JetStringValue.h"
 
 typedef struct { unsigned char *ptr; int64_t len, cap; } Text;
 extern void jet_rt_host_arguments(int64_t, char **, char **);
 extern void jet_rt_logical_env_seed(void);
-extern Text *jet_rt_logical_env_get(Text *);
+extern int64_t jet_rt_logical_env_get(Text *, JetString *);
 extern int64_t jet_rt_logical_env_get_os(Text *, unsigned char **, int64_t *);
 extern int64_t jet_rt_logical_env_set(Text *, Text *);
 extern int64_t jet_rt_logical_env_unset(Text *);
@@ -17,10 +18,17 @@ extern void jet_rt_string_drop(Text *);
 static Text text(const char *s) { return (Text){(unsigned char *)s, (int64_t)strlen(s), 0}; }
 static void drop_text(Text *t) { jet_rt_string_drop(t); }
 static void strict(Text *key, const char *expected) {
-    Text *actual = jet_rt_logical_env_get(key);
-    assert(actual && actual->len == (int64_t)strlen(expected));
-    assert(memcmp(actual->ptr, expected, (size_t)actual->len) == 0);
-    drop_text(actual);
+    JetString actual;
+    assert(jet_rt_logical_env_get(key, &actual) == 1);
+    assert(jet_string_len(&actual) == (int64_t)strlen(expected));
+    assert(memcmp(jet_string_data(&actual), expected, strlen(expected)) == 0);
+    drop_text((Text *)(void *)&actual);
+}
+static int64_t absent_text(Text *key) {
+    JetString untouched = {0, 0, 0};
+    int64_t presence = jet_rt_logical_env_get(key, &untouched);
+    assert(untouched.w0 == 0 && untouched.w1 == 0 && untouched.w2 == 0);
+    return presence;
 }
 static void raw(Text *key, int64_t presence, const char *expected, int64_t length) {
     unsigned char *data = (unsigned char *)1;
@@ -43,10 +51,12 @@ static void *writer(void *unused) {
 static void *reader(void *unused) {
     (void)unused;
     for (int i = 0; i < 500; ++i) {
-        Text *value = jet_rt_logical_env_get(&concurrent_key);
-        assert(value && ((value->len == 5 && memcmp(value->ptr, "alpha", 5) == 0) ||
-                         (value->len == 4 && memcmp(value->ptr, "beta", 4) == 0)));
-        drop_text(value);
+        JetString value;
+        assert(jet_rt_logical_env_get(&concurrent_key, &value) == 1);
+        int64_t value_len = jet_string_len(&value);
+        assert((value_len == 5 && memcmp(jet_string_data(&value), "alpha", 5) == 0) ||
+               (value_len == 4 && memcmp(jet_string_data(&value), "beta", 4) == 0));
+        drop_text((Text *)(void *)&value);
         unsigned char *bytes = 0;
         int64_t length = 0;
         assert(jet_rt_logical_env_get_os(&concurrent_key, &bytes, &length) == 1);
@@ -67,9 +77,9 @@ int main(void) {
     Text a = text("A"), absent = text("ABSENT"), invalid_utf8 = text("NONUTF"), empty = text("EMPTY");
     strict(&a, "last");
     raw(&a, 1, "last", 4);
-    assert(jet_rt_logical_env_get(&absent) == 0);
+    assert(absent_text(&absent) == 0);
     raw(&absent, 0, "", 0);
-    assert(jet_rt_logical_env_get(&invalid_utf8) == 0);
+    assert(absent_text(&invalid_utf8) == 0);
     raw(&invalid_utf8, 1, "val_\xfe", 5);
     strict(&empty, "");
     raw(&empty, 1, "", 0);
@@ -90,7 +100,7 @@ int main(void) {
     assert(jet_rt_logical_env_unset(&invalid_equals) == -1);
     assert(jet_rt_logical_env_unset(&invalid_nul_name) == -1);
     assert(jet_rt_logical_env_unset(&a) == 1);
-    assert(jet_rt_logical_env_get(&a) == 0);
+    assert(absent_text(&a) == 0);
     raw(&a, 0, "", 0);
     assert(jet_rt_logical_env_unset(&a) == 0);
 

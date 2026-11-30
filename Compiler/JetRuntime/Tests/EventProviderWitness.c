@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 typedef struct { const char *data; int64_t length, capacity; } Text;
 extern void jet_rt_alloc_init(void);
 extern void *jet_rt_alloc(int64_t, int64_t);
@@ -20,7 +21,7 @@ extern void jet_rt_handle_drop_jet_event(void *);
 extern void *jet_event_listen(void *, void *, int64_t, int64_t, void *, void *, void *);
 extern void *jet_event_emit(void *, void *);
 extern int64_t jet_event_listener_count(void *);
-extern Text *jet_event_trace(void *);
+extern void jet_event_trace_into(JetString *, void *);
 extern void *jet_event_scope_new(void);
 extern void jet_event_scope_cancel(void *);
 extern int64_t jet_event_scope_active_count(void *);
@@ -33,7 +34,7 @@ extern void jet_rt_handle_drop_jet_subscription(void *);
 extern int64_t jet_event_trace_delivered(void *);
 extern int64_t jet_event_trace_queued(void *);
 extern int64_t jet_event_trace_dropped(void *);
-extern Text *jet_event_trace_summary(void *);
+extern void jet_event_trace_summary_into(JetString *, void *);
 extern void *jet_rt_handle_clone_jet_event_trace(void *);
 extern void jet_rt_handle_drop_jet_event_trace(void *);
 
@@ -92,10 +93,11 @@ static int64_t emit(void *event, int64_t payload, int64_t expect_delivered) {
     jet_rt_handle_drop_jet_event_trace(trace);
     return delivered;
 }
-static void text_is(Text *text, const char *expected) {
-    assert(text->length == (int64_t)strlen(expected));
-    assert(memcmp(text->data, expected, strlen(expected)) == 0);
-    jet_rt_string_drop(text);
+// Checks and drops the String value `text` an `_into` export wrote.
+static void text_is(JetString *text, const char *expected) {
+    assert(jet_string_len(text) == (int64_t)strlen(expected));
+    assert(memcmp(jet_string_data(text), expected, strlen(expected)) == 0);
+    jet_rt_string_drop((Text *)(void *)text);
 }
 static void *new_event(void) {
     int64_t *policy = jet_event_policy_sync();
@@ -109,7 +111,9 @@ static void *new_event(void) {
 static void goldens(void) {
     void *events = new_event();
     assert(jet_event_listener_count(events) == 0);
-    text_is(jet_event_trace(events), "listeners=0 queued=0 dropped=0");
+    JetString shown;
+    jet_event_trace_into(&shown, events);
+    text_is(&shown, "listeners=0 queued=0 dropped=0");
     jet_rt_handle_drop_jet_event(events);
 
     char log[256] = "";
@@ -122,7 +126,9 @@ static void goldens(void) {
     assert(jet_event_trace_delivered(trace) == 1);
     void *copy = jet_rt_handle_clone_jet_event_trace(trace);
     jet_rt_handle_drop_jet_event_trace(trace);
-    text_is(jet_event_trace_summary(copy), "event delivered=1 queued=0 dropped=0");
+    JetString summary;
+    jet_event_trace_summary_into(&summary, copy);
+    text_is(&summary, "event delivered=1 queued=0 dropped=0");
     jet_rt_handle_drop_jet_event_trace(copy);
     jet_event_scope_cancel(app);
     assert(seen.released == 1);

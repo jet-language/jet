@@ -19,7 +19,7 @@ extern void jet_rt_alloc_init(void);
 extern void jet_rt_host_arguments(int64_t,char **,char **);
 extern Text *jet_rt_string_from_static(const void *,int64_t);
 extern void jet_rt_string_drop(Text *);
-extern int64_t jet_rt_logical_env_get(Text *);
+extern int64_t jet_rt_logical_env_get(Text *,JetString *);
 // The command, environment and removal columns are Lists of String values.
 extern Spec *jet_process_spec_fields_raw(JetString *,int64_t,bool,Text *,bool,JetString *,int64_t,JetString *,int64_t,JetString *,int64_t,bool,int64_t,int64_t,int64_t,bool,int64_t,bool,int64_t,bool,int64_t,bool,int64_t,bool,int64_t,bool,bool,void *,bool,Text *);
 extern Spec *jet_rt_handle_clone_process_spec(Spec *);
@@ -80,7 +80,7 @@ static void adapters(void){
 static void environment(void){
  Text *name=text("JET_PROCESS_ROUTES_WITNESS_PRIVATE"),*value=text("logical"),*bad=text("bad=name");void *error=(void *)(uintptr_t)0x1234;
  assert(!getenv("JET_PROCESS_ROUTES_WITNESS_PRIVATE"));assert(jet_std_env_try_set(name,value,&error)==1&&error==(void *)(uintptr_t)0x1234);
- Text *got=(Text *)(uintptr_t)jet_rt_logical_env_get(name);equal(got,"logical");jet_rt_string_drop(got);assert(!getenv("JET_PROCESS_ROUTES_WITNESS_PRIVATE"));
+ JetString got;assert(jet_rt_logical_env_get(name,&got)==1);assert(jet_string_len(&got)==7&&!memcmp(jet_string_data(&got),"logical",7));jet_rt_string_drop((Text *)(void *)&got);assert(!getenv("JET_PROCESS_ROUTES_WITNESS_PRIVATE"));
  struct { unsigned char before;bool removed;unsigned char after; } slot={0x5a,false,0xa5};
  assert(jet_std_env_unset(name,&slot.removed,&error)==1&&slot.removed&&slot.before==0x5a&&slot.after==0xa5);
  assert(jet_std_env_unset(name,&slot.removed,&error)==1&&!slot.removed&&slot.before==0x5a&&slot.after==0xa5);
