@@ -9,14 +9,14 @@
 #include "JetStringValue.h"
 typedef struct { unsigned char *data; int64_t length, capacity; } Text;
 typedef struct { int64_t tag; } Enum;
-typedef struct { Text *kind; int64_t present, code; Text *message; } Cause;
+typedef struct { JET_TEXT_SLOT(Text, kind); int64_t present, code; JET_TEXT_SLOT(Text, message); } Cause;
 typedef struct {
     int64_t format, kind, offset, line_present, line, column_present, column;
-    Text *path, *reason; Cause *cause;
+    JET_TEXT_SLOT(Text, path); JET_TEXT_SLOT(Text, reason); Cause *cause;
 } Error;
 _Static_assert(sizeof(Enum)==8, "EncodingABI enum8");
-_Static_assert(sizeof(Cause)==32 && offsetof(Cause, code)==16 && offsetof(Cause,message)==24, "EncodingABI cause32");
-_Static_assert(sizeof(Error)==80 && offsetof(Error,path)==56 && offsetof(Error,cause)==72, "EncodingABI error80");
+_Static_assert(sizeof(Cause)==64 && offsetof(Cause, code)==32 && offsetof(Cause,message)==40, "EncodingABI cause64");
+_Static_assert(sizeof(Error)==112 && offsetof(Error,path)==56 && offsetof(Error,cause)==104, "EncodingABI error112");
 extern void jet_rt_alloc_init(void);
 extern void *jet_rt_alloc(int64_t, int64_t);
 extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);
@@ -78,8 +78,8 @@ static void watch(void *pointer,int64_t bytes,int64_t align) {
 static void watch_text(Text *t) { watch((char *)(t)-8,104,8); if((const char *)t->data!=(const char *)t+32) watch(t->data,t->capacity,1); }
 // Heap text is [count][data,len,cap,cache]; the owner count is the word before.
 static int64_t owners(Text *t) { return *(int64_t *)((char *)t-8)&INT64_C(0x3fffffffffffffff); }
-static void watch_cause(Cause *c) { watch(c,32,8); watch_text(c->kind); watch_text(c->message); }
-static void watch_error(Error *e) { watch(e,80,8); watch_text(e->path); watch_text(e->reason); if(e->cause) watch_cause(e->cause); }
+static void watch_cause(Cause *c) { watch(c,sizeof(Cause),8); watch_text(c->kind); watch_text(c->message); }
+static void watch_error(Error *e) { watch(e,sizeof(Error),8); watch_text(e->path); watch_text(e->reason); if(e->cause) watch_cause(e->cause); }
 static Text *text(const char *s) { return jet_rt_string_from_static(s,(int64_t)strlen(s)); }
 static void text_is(Text *t,const char *s) { assert(t->length==(int64_t)strlen(s)); assert(memcmp(t->data,s,(size_t)t->length)==0); }
 static void value_is(const JetString *v,const char *s) { assert(jet_string_len(v)==(int64_t)strlen(s)); assert(memcmp(jet_string_data(v),s,strlen(s))==0); }

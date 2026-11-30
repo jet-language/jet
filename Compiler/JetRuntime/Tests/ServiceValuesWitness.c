@@ -6,9 +6,9 @@
 #include <string.h>
 #include "JetStringValue.h"
 typedef struct { const char *data; int64_t len, capacity; } Text;
-typedef struct { Text *path; } Store;
-typedef struct { Text *store; int64_t retention; } Runtime;
-_Static_assert(sizeof(Store) == 8 && sizeof(Runtime) == 16, "private service values");
+typedef struct { JET_TEXT_SLOT(Text, path); } Store;
+typedef struct { JET_TEXT_SLOT(Text, store); int64_t retention; } Runtime;
+_Static_assert(sizeof(Store) == 24 && sizeof(Runtime) == 32, "private service values");
 extern void jet_rt_alloc_init(void);
 extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);
 extern int64_t jet_int_owned_from_i64(int64_t);
@@ -108,7 +108,7 @@ int main(int argc, char **argv) {
         assert(a != b && a->path == input && b->path == input && owners(input) == 3);
         jet_rt_string_drop(input);
         assert(jet_rt_handle_eq_jet_service_state_store(a, b));
-        Text *different = jet_rt_string_from_static("other", 5); Store fixture = {different};
+        Text *different = jet_rt_string_from_static("other", 5); Store fixture = {.path = different};
         assert(!jet_rt_handle_eq_jet_service_state_store(a, &fixture));
         jet_rt_string_drop(different);
         Text *getter = jet_rt_record_get_jet_service_state_store_path(a);

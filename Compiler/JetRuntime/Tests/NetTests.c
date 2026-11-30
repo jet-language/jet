@@ -9,13 +9,14 @@
 #include <stdint.h>
 #include <string.h>
 #include <netinet/in.h>
+#include "JetStringValue.h"
 
 typedef struct { unsigned char *ptr; int64_t len, cap; } Text;
 typedef struct { int64_t family; uint8_t octets[16]; } IP;
 typedef struct { IP ip; int64_t port, flow, scope, reserved; } Address;
-typedef struct { int64_t kind, has_os_code, os_code; Text *message; } ResolveError;
+typedef struct { int64_t kind, has_os_code, os_code; JET_TEXT_SLOT(Text, message); } ResolveError;
 _Static_assert(sizeof(IP) == 24 && sizeof(Address) == 56, "network carrier sizes");
-_Static_assert(sizeof(ResolveError) == 32, "resolve carrier size");
+_Static_assert(sizeof(ResolveError) == 48, "resolve carrier size");
 typedef struct {
     int64_t lock, number, closed;
     Text *path;

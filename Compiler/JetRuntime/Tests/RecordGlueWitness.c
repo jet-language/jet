@@ -8,9 +8,9 @@
 #include "JetStringValue.h"
 typedef struct { unsigned char *data; int64_t length, capacity; } Text;
 typedef struct { int64_t hits, misses, size; Text *bound; } Memo;
-typedef struct { int64_t domain, kind; Text *path, *detail; int64_t pid, port; } Event;
+typedef struct { int64_t domain, kind; JET_TEXT_SLOT(Text, path); JET_TEXT_SLOT(Text, detail); int64_t pid, port; } Event;
 _Static_assert(sizeof(Memo)==32 && offsetof(Memo,bound)==24,"MemoABI");
-_Static_assert(sizeof(Event)==48 && offsetof(Event,path)==16 && offsetof(Event,pid)==32,"CoreLayoutABI WatchEvent");
+_Static_assert(sizeof(Event)==80 && offsetof(Event,path)==16 && offsetof(Event,pid)==64,"CoreLayoutABI WatchEvent");
 extern void jet_rt_alloc_init(void);
 extern void *jet_rt_alloc(int64_t,int64_t);
 extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);
@@ -127,7 +127,7 @@ static void event_cases(void) {
         b->pid=0;assert(!jet_rt_handle_eq_watch_event(a,b));b->pid=INT64_MAX;
         b->port=0;assert(!jet_rt_handle_eq_watch_event(a,b));b->port=INT64_MIN;
         Text *survivor=jet_rt_record_get_watch_event_path(a);assert(survivor==a->path && owners(survivor)==3);
-        watch(a,48,8);watch(b,48,8);watch_text(a->path);watch_text(a->detail);
+        watch(a,sizeof(Event),8);watch(b,sizeof(Event),8);watch_text(a->path);watch_text(a->detail);
         unsigned before=intercepted;jet_rt_handle_drop_watch_event(a);jet_rt_handle_drop_watch_event(b);
         // The getter's owner keeps the shared path alive past both records.
         assert(owners(survivor)==1);for(size_t j=0;j<count;++j) assert(watched[j].frees==(text_block(survivor,watched[j].p)?0u:1u));

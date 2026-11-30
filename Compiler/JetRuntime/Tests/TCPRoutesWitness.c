@@ -23,7 +23,7 @@ typedef struct { int64_t family; unsigned char octets[16]; int64_t port, flow, s
 typedef struct { int64_t lock, number, closed; void *path, *buffer; int64_t capacity, filled, position, references; } FD;
 typedef struct { FD *fd; int64_t reserved, read_shutdown, write_shutdown, read_ms, write_ms, mutex; } Stream;
 typedef struct { FD *fd; } Listener;
-typedef struct { Text *operation, *address, *name, *message; int64_t present, code; } Detail;
+typedef struct { JET_TEXT_SLOT(Text, operation); int64_t address_present; JET_TEXT_SLOT(Text, address); int64_t name_present; JET_TEXT_SLOT(Text, name); JET_TEXT_SLOT(Text, message); int64_t present, code; } Detail;
 typedef struct { int64_t tag; Detail *payload; } Error;
 _Static_assert(sizeof(Address) == 56 && sizeof(Stream) == 56 && sizeof(FD) == 72, "native network carriers");
 extern void jet_rt_host_arguments(int64_t, char **, char **);

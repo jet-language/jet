@@ -8,9 +8,9 @@
 #include "PluginErrorGoldens.h"
 #include "JetStringValue.h"
 typedef struct { unsigned char *data; int64_t length,capacity; } Text;
-typedef struct { Text *function,*component; int64_t offset; } Frame;
+typedef struct { JET_TEXT_SLOT(Text, function); JET_TEXT_SLOT(Text, component); int64_t offset; } Frame;
 typedef struct { int64_t length,capacity; Frame *data; } Frames;
-typedef struct { Text *export_name,*message; Frames *frames; } Fault;
+typedef struct { JET_TEXT_SLOT(Text, export_name); JET_TEXT_SLOT(Text, message); Frames *frames; } Fault;
 typedef struct { int64_t tag; Fault *fault; int64_t limit; } Error;
 _Static_assert(sizeof(Error)==24 && offsetof(Error,fault)==8 && offsetof(Error,limit)==16,"PluginABI Error");
 extern void jet_rt_alloc_init(void);
@@ -57,8 +57,8 @@ static Text *flipped(Text *t) {
     return jet_rt_string_from_static(bytes,t->length);
 }
 static void watch_error(Error *e) {
-    watch(e,24,8);Fault *f=e->fault;watch(f,24,8);watch_text(f->export_name);watch_text(f->message);
-    Frames *s=f->frames;watch(s,24,8);if(s->capacity) watch(s->data,s->capacity*24,8);
+    watch(e,24,8);Fault *f=e->fault;watch(f,sizeof(Fault),8);watch_text(f->export_name);watch_text(f->message);
+    Frames *s=f->frames;watch(s,24,8);if(s->capacity) watch(s->data,s->capacity*(int64_t)sizeof(Frame),8);
     for(int64_t i=0;i<s->length;++i) { watch_text(s->data[i].function);watch_text(s->data[i].component); }
 }
 static Text *text(const char *s) { return jet_rt_string_from_static(s,(int64_t)strlen(s)); }

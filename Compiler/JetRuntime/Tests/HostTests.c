@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <unistd.h>
+#include "JetStringValue.h"
 
 // A heap text is this 32-byte body behind its 8-byte owner word; borrowed()
 // builds an immortal view (cap 0 over a real buffer) that no clone or drop touches.
@@ -26,8 +27,8 @@ typedef struct {
 } IOError;
 _Static_assert(sizeof(Text) == 32 && sizeof(Bytes) == 24, "carrier sizes");
 _Static_assert(sizeof(IOError) == 56, "IOError size");
-typedef struct { int64_t kind, has_os_code, os_code; Text *message; } ResolveError;
-_Static_assert(sizeof(ResolveError) == 32, "ResolveError size");
+typedef struct { int64_t kind, has_os_code, os_code; JET_TEXT_SLOT(Text, message); } ResolveError;
+_Static_assert(sizeof(ResolveError) == 48, "ResolveError size");
 extern ResolveError *jet_rt_record_new_jet_resolve_error(int64_t, int64_t, int64_t, Text *);
 extern ResolveError *jet_rt_handle_clone_jet_resolve_error(ResolveError *);
 extern void jet_rt_handle_drop_jet_resolve_error(ResolveError *);

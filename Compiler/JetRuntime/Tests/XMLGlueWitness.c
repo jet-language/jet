@@ -12,10 +12,10 @@ typedef struct { unsigned char *data; int64_t length, capacity; } Text;
 typedef struct { int64_t tag; } Enum;
 typedef struct {
     int64_t kind, byte_present, byte_offset, line_present, line, column_present, column;
-    Text *path, *reason;
+    JET_TEXT_SLOT(Text, path); JET_TEXT_SLOT(Text, reason);
 } Error;
 typedef struct { int64_t encoding, lexical; } Render;
-_Static_assert(sizeof(Error)==72 && offsetof(Error,path)==56 && offsetof(Error,column)==48, "XML error ABI");
+_Static_assert(sizeof(Error)==104 && offsetof(Error,path)==56 && offsetof(Error,column)==48, "XML error ABI");
 _Static_assert(sizeof(Render)==16 && offsetof(Render,lexical)==8, "XML render ABI");
 _Static_assert(sizeof(Enum)==8, "XML enum ABI");
 extern void jet_rt_alloc_init(void);
@@ -76,7 +76,7 @@ static void watch(void *p,int64_t bytes,int64_t align) {
     watched[count].align=align; watched[count++].frees=0;
 }
 static void watch_text(Text *t) { watch((char *)(t)-8,104,8); if((const char *)t->data!=(const char *)t+32) watch(t->data,t->capacity,1); }
-static void watch_error(Error *e) { watch(e,72,8); watch_text(e->path); watch_text(e->reason); }
+static void watch_error(Error *e) { watch(e,sizeof(Error),8); watch_text(e->path); watch_text(e->reason); }
 // Heap text is [count][data,len,cap,cache]; the owner count is the word before.
 static int64_t owners(Text *t) { return *(int64_t *)((char *)t-8)&INT64_C(0x3fffffffffffffff); }
 static bool text_block(Text *t,void *p) { return p==(char *)t-8 || ((const char *)t->data!=(const char *)t+32 && p==t->data); }

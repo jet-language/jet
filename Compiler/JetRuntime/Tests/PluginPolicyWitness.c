@@ -5,16 +5,17 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 typedef struct { unsigned char *data; int64_t length,capacity; } Text;
-typedef struct { Text *function,*component; int64_t offset; } Frame;
+typedef struct { JET_TEXT_SLOT(Text, function); JET_TEXT_SLOT(Text, component); int64_t offset; } Frame;
 typedef struct { int64_t length,capacity; Frame *data; } Frames;
-typedef struct { Text *export_name,*message; Frames *frames; } Fault;
-typedef struct { int64_t id; Text *name; } Span;
+typedef struct { JET_TEXT_SLOT(Text, export_name); JET_TEXT_SLOT(Text, message); Frames *frames; } Fault;
+typedef struct { int64_t id; JET_TEXT_SLOT(Text, name); } Span;
 typedef struct { int64_t capacity,overflow; } Policy;
-_Static_assert(sizeof(Frame)==24 && offsetof(Frame,offset)==16,"PluginABI Frame");
-_Static_assert(sizeof(Fault)==24 && offsetof(Fault,frames)==16,"PluginABI Fault");
+_Static_assert(sizeof(Frame)==56 && offsetof(Frame,offset)==48,"PluginABI Frame");
+_Static_assert(sizeof(Fault)==56 && offsetof(Fault,frames)==48,"PluginABI Fault");
 _Static_assert(sizeof(Frames)==24 && offsetof(Frames,data)==16,"List24");
-_Static_assert(sizeof(Span)==16 && offsetof(Span,name)==8,"CoreLayoutABI LogSpan");
+_Static_assert(sizeof(Span)==32 && offsetof(Span,name)==8,"CoreLayoutABI LogSpan");
 _Static_assert(sizeof(Policy)==16,"AsyncPolicyABI");
 extern void jet_rt_alloc_init(void);
 extern void *jet_rt_alloc(int64_t,int64_t);
@@ -93,8 +94,8 @@ static Text *flipped(Text *t) {
 }
 static void watch_frame_fields(Frame *f) { watch_text(f->function);watch_text(f->component); }
 static void watch_fault(Fault *f) {
-    watch(f,24,8);watch_text(f->export_name);watch_text(f->message);watch(f->frames,24,8);
-    if(f->frames->capacity) watch(f->frames->data,f->frames->capacity*24,8);
+    watch(f,sizeof(Fault),8);watch_text(f->export_name);watch_text(f->message);watch(f->frames,24,8);
+    if(f->frames->capacity) watch(f->frames->data,f->frames->capacity*(int64_t)sizeof(Frame),8);
     for(int64_t i=0;i<f->frames->length;++i) watch_frame_fields(f->frames->data+i);
 }
 static Text *text(const char *s) { return jet_rt_string_from_static(s,(int64_t)strlen(s)); }
@@ -117,14 +118,14 @@ static void frame_cases(void) {
     Text *kept=b->function,*other=flipped(kept);b->function=other;assert(!jet_rt_handle_eq_plugin_frame(a,b));b->function=kept;jet_rt_string_drop(other);
     kept=b->component;other=flipped(kept);b->component=other;assert(!jet_rt_handle_eq_plugin_frame(a,b));b->component=kept;jet_rt_string_drop(other);
     b->offset=0;assert(!jet_rt_handle_eq_plugin_frame(a,b));
-    watch(a,24,8);watch(b,24,8);watch_frame_fields(a);watch_frame_fields(b);
+    watch(a,sizeof(Frame),8);watch(b,sizeof(Frame),8);watch_frame_fields(a);watch_frame_fields(b);
     unsigned before=intercepted;jet_rt_handle_drop_plugin_frame(a);jet_rt_handle_drop_plugin_frame(b);freed(before);jet_rt_handle_drop_plugin_frame(NULL);
 }
 static void fault_cases(void) {
     for(int64_t n=0;n<=9;n+=9) {
         Frames *seq=jet_rt_record_seq_list_rec_plugin_frame_new(n?1:0);
         for(int64_t i=0;i<n;++i) {
-            Frame *f=frame(i==0?INT64_MAX:i);watch(f,24,8);unsigned before=intercepted;
+            Frame *f=frame(i==0?INT64_MAX:i);watch(f,sizeof(Frame),8);unsigned before=intercepted;
             jet_rt_record_seq_list_rec_plugin_frame_push(seq,f);freed(before); // Shell consumed once, fields moved.
             assert(jet_rt_record_seq_list_rec_plugin_frame_len(seq)==i+1);
         }
@@ -164,7 +165,7 @@ static void span_policy_cases(void) {
         integer(jet_rt_record_get_log_span_id(a),edges[i]);Text *get=jet_rt_record_get_log_span_name(a);assert(get==a->name && owners(get)==3);
         assert(jet_rt_handle_eq_log_span(a,a) && jet_rt_handle_eq_log_span(a,b));b->id^=1;assert(!jet_rt_handle_eq_log_span(a,b));b->id^=1;
         Text *kept=b->name,*other=flipped(kept);b->name=other;assert(!jet_rt_handle_eq_log_span(a,b));b->name=kept;jet_rt_string_drop(other);
-        watch(a,16,8);watch(b,16,8);watch_text(a->name);unsigned before=intercepted;jet_rt_handle_drop_log_span(a);jet_rt_handle_drop_log_span(b);
+        watch(a,sizeof(Span),8);watch(b,sizeof(Span),8);watch_text(a->name);unsigned before=intercepted;jet_rt_handle_drop_log_span(a);jet_rt_handle_drop_log_span(b);
         // The getter's owner keeps the shared name alive past both records.
         assert(owners(get)==1);for(size_t j=0;j<count;++j) assert(watched[j].frees==(text_block(get,watched[j].pointer)?0u:1u));
         expect(get,"span");freed(before);

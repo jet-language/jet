@@ -9,9 +9,9 @@
 #include <string.h>
 #include "JetStringValue.h"
 typedef struct { unsigned char *data; int64_t length,capacity,cache; } Text;
-typedef struct { Text *message; } Message;
+typedef struct { JET_TEXT_SLOT(Text, message); } Message;
 typedef struct { Text *path,*reason; } Field;
-_Static_assert(sizeof(Message)==8 && sizeof(Field)==16,"error layouts");
+_Static_assert(sizeof(Message)==24 && sizeof(Field)==16,"error layouts");
 extern void jet_rt_alloc_init(void);
 extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);
 extern Text *jet_rt_string_from_static(const void *,int64_t);
@@ -87,7 +87,7 @@ static void messages(MessageAPI api) {
         assert(g==a->message); text_is(g,goldens[i]); value_is(&s,goldens[i]); value_is(&d,goldens[i]); value_is(&dbg,goldens[i]);
         if(b->message->length) { Text *flip=b->message; b->message=flipped(flip); assert(!api.eq(a,b)); jet_rt_string_drop(b->message); b->message=flip; }
         Text *saved=b->message; b->message=text("other"); assert(!api.eq(a,b)); jet_rt_string_drop(b->message); b->message=saved;
-        watch(a,8,8); watch(b,8,8); watch_text(g);
+        watch(a,sizeof(Message),8); watch(b,sizeof(Message),8); watch_text(g);
         api.drop(a); api.drop(b); assert(frees_of(a)==1 && frees_of(b)==1 && frees_of((char *)g-8)==0 && owners(g)==(shared ? 4 : 1)); text_is(g,goldens[i]);
         // The last owner frees the message once: a shared render outlives the getter's text.
         if(shared) { jet_rt_string_drop(g); drop_value(&s); drop_value(&d); assert(owners(g)==1 && frees_of((char *)g-8)==0); value_is(&dbg,goldens[i]); drop_value(&dbg); }

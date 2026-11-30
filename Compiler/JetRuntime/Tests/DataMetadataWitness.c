@@ -10,11 +10,11 @@
 #include "JetStringValue.h"
 typedef struct { unsigned char *data; int64_t len, cap, cache; } Text;
 typedef struct { int64_t len, cap; Text **data; } TextList;
-typedef struct { Text *scope, *revision; } Authority;
-typedef struct { int64_t kind; Text *locator, *member; TextList *parameters; } Source;
+typedef struct { JET_TEXT_SLOT(Text, scope); JET_TEXT_SLOT(Text, revision); } Authority;
+typedef struct { int64_t kind; JET_TEXT_SLOT(Text, locator); JET_TEXT_SLOT(Text, member); TextList *parameters; } Source;
 typedef struct { Source *source; int64_t format; Authority *authority; } Provenance;
-typedef struct { Text *id, *source, *content, *schema; int64_t format; } Snapshot;
-_Static_assert(sizeof(Authority)==16 && sizeof(Source)==32 && sizeof(Provenance)==24 && sizeof(Snapshot)==40 && sizeof(TextList)==24,"DataABI private carriers");
+typedef struct { JET_TEXT_SLOT(Text, id); JET_TEXT_SLOT(Text, source); JET_TEXT_SLOT(Text, content); JET_TEXT_SLOT(Text, schema); int64_t format; } Snapshot;
+_Static_assert(sizeof(Authority)==48 && sizeof(Source)==64 && sizeof(Provenance)==24 && sizeof(Snapshot)==104 && sizeof(TextList)==24,"DataABI private carriers");
 extern void jet_rt_alloc_init(void);
 extern void *jet_rt_alloc(int64_t,int64_t);
 extern void jet_rt_free(void *,int64_t,int64_t);
@@ -59,8 +59,8 @@ static void observe_free(void *ptr,int64_t size,int64_t align) {
 // text block; each block is watched once and must be freed exactly once.
 static void watch(void *p,int64_t n,int64_t a){for(size_t i=0;i<count;i++)if(watched[i].ptr==p){assert(watched[i].size==n && watched[i].align==a);return;}assert(count<128);watched[count].ptr=p;watched[count].size=n;watched[count].align=a;watched[count++].frees=0;}
 static void watch_text(Text *t){watch((char *)(t)-8,104,8);if((const char *)t->data!=(const char *)t+32)watch(t->data,t->cap,1);}
-static void watch_authority(Authority *a){watch(a,16,8);watch_text(a->scope);watch_text(a->revision);}
-static void watch_source_shell(Source *s){watch(s,32,8);watch(s->parameters,24,8);if(s->parameters->cap)watch(s->parameters->data,s->parameters->cap*8,8);}
+static void watch_authority(Authority *a){watch(a,sizeof(Authority),8);watch_text(a->scope);watch_text(a->revision);}
+static void watch_source_shell(Source *s){watch(s,sizeof(Source),8);watch(s->parameters,24,8);if(s->parameters->cap)watch(s->parameters->data,s->parameters->cap*8,8);}
 static void watch_source(Source *s){watch_source_shell(s);watch_text(s->locator);watch_text(s->member);for(int64_t i=0;i<s->parameters->len;i++)watch_text(s->parameters->data[i]);}
 static void done(void){for(size_t i=0;i<count;i++)assert(watched[i].frees==1);count=0;}
 static int64_t refs(Text *t){return *(int64_t *)((char *)t-8) & 0x3fffffffffffffff;}
@@ -76,7 +76,7 @@ static void expected(Text *t,const char *s){expect(t,s,strlen(s));}
 static void shows(JetString v,const void *s,size_t n){assert(jet_string_len(&v)==(int64_t)n);assert(!memcmp(jet_string_data(&v),s,n));jet_string_watch_blocks(&v,watch);jet_rt_string_drop((Text *)(void *)&v);done();}
 static void shown(JetString v,const char *s){shows(v,s,strlen(s));}
 static void drop_value(JetString *v){jet_rt_string_drop((Text *)(void *)v);}
-static Source *source(Text *locator,Text *member,Text *parameter){Source *s=jet_rt_alloc(32,8);s->kind=3;s->locator=locator;s->member=member;s->parameters=jet_rt_alloc(24,8);s->parameters->len=s->parameters->cap=parameter?1:0;s->parameters->data=parameter?jet_rt_alloc(8,8):(Text **)(uintptr_t)8;if(parameter)s->parameters->data[0]=parameter;return s;}
+static Source *source(Text *locator,Text *member,Text *parameter){Source *s=jet_rt_alloc(sizeof(Source),8);s->kind=3;s->locator=locator;s->member=member;s->parameters=jet_rt_alloc(24,8);s->parameters->len=s->parameters->cap=parameter?1:0;s->parameters->data=parameter?jet_rt_alloc(8,8):(Text **)(uintptr_t)8;if(parameter)s->parameters->data[0]=parameter;return s;}
 static void policy_goldens(void){
     for(size_t i=0;i<sizeof(parameter_goldens)/sizeof(*parameter_goldens);i++){
         const PublicGolden *g=&parameter_goldens[i];Source *s=source(text(""),text(""),bytes(g->input,g->input_len));JetString out=jet_rt_handle_show_data_source_identity(s);const unsigned char *od=jet_string_data(&out);assert(jet_string_len(&out)==(int64_t)g->expected_len+7);assert(!memcmp(od,"Value:?",7));assert(!memcmp(od+7,g->expected,g->expected_len));drop_value(&out);jet_rt_handle_drop_data_source_identity(s);
@@ -101,7 +101,7 @@ static void enums(void){
 static void owners(void){
     Text *scope=text("scope"),*revision=text("rev");Authority *a=jet_rt_record_new_data_authority(scope,revision),*b=jet_rt_handle_clone_data_authority(a);assert(a!=b && a->scope==scope && b->scope==scope && a->revision==revision && b->revision==revision && refs(scope)==3 && refs(revision)==3 && jet_rt_handle_eq_data_authority(a,b));shown(jet_rt_handle_show_data_authority(a),"scope@rev");Text *got=jet_rt_record_get_data_authority_scope(a);assert(got==scope && refs(scope)==4);same(got,"scope",5,3);got=jet_rt_record_get_data_authority_revision(a);assert(got==revision && refs(revision)==4);same(got,"rev",3,3);
     Text *shared=b->scope;b->scope=flipped(shared);assert(!jet_rt_handle_eq_data_authority(a,b));jet_rt_string_drop(b->scope);b->scope=shared;shared=b->revision;b->revision=flipped(shared);assert(!jet_rt_handle_eq_data_authority(a,b));jet_rt_string_drop(b->revision);b->revision=shared;
-    watch(a,16,8);watch(b,16,8);jet_rt_handle_drop_data_authority(a);jet_rt_handle_drop_data_authority(b);done();assert(refs(scope)==1 && refs(revision)==1);expected(scope,"scope");expected(revision,"rev");
+    watch(a,sizeof(Authority),8);watch(b,sizeof(Authority),8);jet_rt_handle_drop_data_authority(a);jet_rt_handle_drop_data_authority(b);done();assert(refs(scope)==1 && refs(revision)==1);expected(scope,"scope");expected(revision,"rev");
     Source *s=source(text("loc"),text("mem"),text("key=value")),*copy=jet_rt_handle_clone_data_source_identity(s);assert(s!=copy && s->locator==copy->locator && s->member==copy->member && s->parameters!=copy->parameters && s->parameters->data!=copy->parameters->data && s->parameters->data[0]==copy->parameters->data[0] && refs(s->locator)==2 && refs(s->member)==2 && refs(s->parameters->data[0])==2);assert(jet_rt_handle_eq_data_source_identity(s,copy));
     Text borrowed;jet_rt_handle_field_data_source_identity_locator(s,&borrowed);assert(borrowed.data==s->locator->data && borrowed.len==3 && borrowed.cap==s->locator->cap);jet_rt_handle_field_data_source_identity_member(s,&borrowed);assert(borrowed.data==s->member->data && borrowed.len==3);
     copy->kind=0;assert(!jet_rt_handle_eq_data_source_identity(s,copy));copy->kind=3;

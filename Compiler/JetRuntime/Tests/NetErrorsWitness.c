@@ -8,10 +8,10 @@
 #include <string.h>
 #include "JetStringValue.h"
 typedef struct { unsigned char *data; int64_t length,capacity,cache; } Text;
-typedef struct { Text *operation,*address,*name,*message; int64_t present,code; } Detail;
+typedef struct { JET_TEXT_SLOT(Text, operation); int64_t address_present; JET_TEXT_SLOT(Text, address); int64_t name_present; JET_TEXT_SLOT(Text, name); JET_TEXT_SLOT(Text, message); int64_t present,code; } Detail;
 typedef struct { int64_t tag; Text *text; } DNS;
 typedef struct { int64_t tag; void *payload; } Error;
-_Static_assert(sizeof(Detail)==48 && offsetof(Detail,code)==40, "Net Detail48");
+_Static_assert(sizeof(Detail)==128 && offsetof(Detail,address)==32 && offsetof(Detail,name)==64 && offsetof(Detail,message)==88 && offsetof(Detail,code)==120, "Net Detail128");
 _Static_assert(sizeof(DNS)==16 && offsetof(DNS,text)==8, "Net DNS16");
 _Static_assert(sizeof(Error)==16 && offsetof(Error,payload)==8, "Net Error16");
 extern void jet_rt_alloc_init(void);
@@ -79,7 +79,7 @@ static void watch(void *p,int64_t bytes,int64_t align) {
 }
 static int64_t owners(Text *t) { return *(int64_t *)((char *)t-8) & 0x3fffffffffffffff; }
 static void watch_text(Text *t) { watch((char *)(t)-8,104,8); if((const char *)t->data!=(const char *)t+32) watch(t->data,t->capacity,1); }
-static void watch_detail(Detail *d) { watch(d,48,8); watch_text(d->operation); if(d->address) watch_text(d->address); if(d->name) watch_text(d->name); watch_text(d->message); }
+static void watch_detail(Detail *d) { watch(d,sizeof(Detail),8); watch_text(d->operation); if(d->address) watch_text(d->address); if(d->name) watch_text(d->name); watch_text(d->message); }
 static void watch_error(Error *e) { watch(e,16,8); if(e->tag==14) { DNS *d=e->payload; watch(d,16,8); watch_text(d->text); } else watch_detail(e->payload); }
 static Text *text(const char *s) { return jet_rt_string_from_static(s,(int64_t)strlen(s)); }
 static void text_is(Text *t,const char *s) { assert(t->length==(int64_t)strlen(s)); assert(!memcmp(t->data,s,(size_t)t->length)); }

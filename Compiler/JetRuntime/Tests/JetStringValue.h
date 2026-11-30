@@ -95,4 +95,8 @@ static inline void jet_string_watch_blocks(const JetString *value, void (*watch)
     extern void name##_into(JetString *, param); \
     static inline JetString name(param argument) { JetString out; name##_into(&out, argument); return out; }
 
+/* A record field the layout gives a 24-byte String slot while the runtime
+ * still stores a text handle in it: the handle is the slot's first word. */
+#define JET_TEXT_SLOT(Handle, name) Handle *name; uint64_t name##_slot_rest[2]
+
 #endif
