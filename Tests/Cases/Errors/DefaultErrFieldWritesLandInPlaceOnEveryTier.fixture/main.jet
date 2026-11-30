@@ -1,0 +1,64 @@
+// A default Err's fields are written in place: `message` (plainly and with
+// `+=`), `code` (set and cleared) and `cause` (set, replaced and cleared) on
+// a changeable local, through a write parameter, in a list element and in a
+// record field, and on the `.Err(e)` window of a stored Result. A copy taken
+// before a write keeps its own fields; the cause written is the value's own
+// copy, so a later write to the source leaves it as it was.
+
+Holder: struct {
+    label: String,
+    error: Err,
+}
+
+describe: fn(error: Err) -> String {
+    code: error.code ?? "-"
+    if error.cause == .Val(inner) {
+        return "{error.message} [{code}] <- {describe(inner)}"
+    }
+    "{error.message} [{code}]"
+}
+
+reword: fn(error: ^Err, text: String) {
+    error.message = text
+    error.code = Val("E{text.len()}")
+}
+
+run: fn() {
+    ^local: Err("first")
+    kept: local
+    local.message = "second"
+    local.message += "!"
+    local.code = Val("E1")
+    print("local: {describe(local)} / copy: {describe(kept)}")
+
+    ^root: Err("root")
+    local.cause = Val(root)
+    root.message = "root changed"
+    print("cause: {describe(local)} / source: {describe(root)}")
+    local.cause = Val(Err("other"))
+    print("replaced: {describe(local)}")
+    local.cause = None
+    local.code = None
+    print("cleared: {describe(local)}")
+
+    ^param: Err("param")
+    reword(^param, "by write parameter")
+    print("param: {describe(param)}")
+
+    ^list: [Err]{Err("zero"), Err("one")}
+    list[1].message = "one edited"
+    reword(^list[0], "zero edited")
+    print("list: {describe(list[0])} / {describe(list[1])}")
+
+    ^holder: Holder{label: "held", error: Err("inside")}
+    holder.error.message = "inside edited"
+    holder.error.cause = Val(Err("why"))
+    print("field: {holder.label} {describe(holder.error)}")
+
+    ^stored: (Int Err!){Err(Err("stored"))}
+    if stored.in_place() == .Err(e) {
+        e.message = "stored edited"
+        e.code = Val("E9")
+    }
+    if stored == .Err(e) { print("result: {describe(e)}") }
+}

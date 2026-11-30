@@ -194,6 +194,30 @@ err_details_clone: fn(value: I64) -> I64 {
     jet_rt_free(value, ERR_BYTES, I64{8})
 }
 
+// `error.message = text`, `.code = text?` and `.cause = err?` on an Err a
+// place holds: the place owns its JetErr (a copy clones it,
+// jet_rt_handle_clone_jet_err), so the write replaces the field in that
+// record and drops what it held. The text arguments cross as
+// jet_rt_record_new_jet_err's do (borrowed and cloned; the code as 0 or a
+// word holding the text); the cause handle is taken.
+#Export(c) jet_rt_record_set_jet_err_message: fn(error: I64, message: I64) {
+    old: rt_text_word(wrapping(error + ERR_MESSAGE))
+    rt_text_store(wrapping(error + ERR_MESSAGE), rt_text_clone(message))
+    jet_rt_string_drop(old)
+}
+
+#Export(c) jet_rt_record_set_jet_err_code: fn(error: I64, code: I64) {
+    old: rt_text_word(wrapping(error + ERR_CODE))
+    rt_text_store(wrapping(error + ERR_CODE), if (code == I64{0}) { I64{0} } else { rt_text_clone(rt_text_word(code)) })
+    jet_rt_string_drop(old)
+}
+
+#Export(c) jet_rt_record_set_jet_err_cause: fn(error: I64, cause: I64) {
+    old: rt_text_word(wrapping(error + ERR_CAUSE))
+    rt_text_store(wrapping(error + ERR_CAUSE), cause)
+    jet_rt_handle_drop_jet_err(old)
+}
+
 #Export(c) jet_rt_handle_eq_jet_err: fn(left: I64, right: I64) -> Bool {
     if (left == I64{0} || right == I64{0}) { return left == right }
     if !err_text_eq(rt_text_word(wrapping(left + ERR_MESSAGE)), rt_text_word(wrapping(right + ERR_MESSAGE))) || !err_text_eq(rt_text_word(wrapping(left + ERR_CODE)), rt_text_word(wrapping(right + ERR_CODE))) || !err_text_eq(rt_text_word(wrapping(left + ERR_IDENTITY)), rt_text_word(wrapping(right + ERR_IDENTITY))) {
