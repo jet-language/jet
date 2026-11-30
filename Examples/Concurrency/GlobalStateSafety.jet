@@ -8,6 +8,12 @@
 // - Outliving tasks coordinate shared state through `Shared{...}`, and raw
 //   words whose every write sits inside `#Unsafe` stay available to low-level
 //   code.
+// - On the web a browser refuses `task.group`, so only the main task touches
+//   a global there; the rest of the program runs the same.
+// - The same reads run while building: a `#run` value's group workers,
+//   `task.all` branches and `para_map` workers read the start values.
+// - Every `#Test` starts from the start values: `jet test` restores each
+//   global, resets `Shared` holders and clears `#Memo` caches between tests.
 package: {
     name: "global_state_safety"
     authority: { allow: [IO, Time, Time.Wait] }
@@ -41,24 +47,56 @@ set_raw_tag: fn(tag: I64) {
     #Unsafe("single-threaded setup of a raw word") { raw_tag = tag }
 }
 
+// Group workers, `task.all` branches and `para_map` workers read globals the
+// same way while building; on the web the main task makes the group's reads.
+build_reads: fn() -> String {
+    ^sum: 0
+    #if #build.target.os == {
+        .Web -> { sum = difficulty * 2 + read_difficulty() * 3 }
+        .Linux | .MacOS | .Windows | .Wasm | .Freestanding -> {
+            task.group readers {
+                r1: task { difficulty * 2 }
+                r2: task { read_difficulty() * 3 }
+                sum = (r1.join() !! panic("r1 failed")) + (r2.join() !! panic("r2 failed"))
+            }
+        }
+    }
+    all: (task.all {difficulty + 1, read_difficulty() + 2}) !! panic("task.all failed")
+    scaled: [Int]{1, 2, 3, 4}.para_map(fn(x: Int) { x * difficulty })
+    "{sum} {all[0]} {all[1]} {scaled[3]}"
+}
+
+BUILD_READS: #run build_reads()
+
 run: fn() {
     // 1. `task.group` workers borrow globals for reading and disjointly write
     // separate globals (including via lent `^` borrows); every write is
-    // visible after the group joins.
+    // visible after the group joins. A web build runs one thread and refuses
+    // `task.group`, so there the main task does the same reads and writes.
     ^group_sum: 0
-    task.group workers {
-        r1: task { difficulty * 2 }
-        r2: task { read_difficulty() * 3 }
-        w1: task {
+    #if #build.target.os == {
+        .Web -> {
             score += 9
             bump_ref(^score)
-        }
-        w2: task {
             bonus += 5
+            group_sum = difficulty * 2 + read_difficulty() * 3
         }
-        group_sum = (r1.join() !! panic("r1 failed")) + (r2.join() !! panic("r2 failed"))
-        w1.join() !! panic("w1 failed")
-        w2.join() !! panic("w2 failed")
+        .Linux | .MacOS | .Windows | .Wasm | .Freestanding -> {
+            task.group workers {
+                r1: task { difficulty * 2 }
+                r2: task { read_difficulty() * 3 }
+                w1: task {
+                    score += 9
+                    bump_ref(^score)
+                }
+                w2: task {
+                    bonus += 5
+                }
+                group_sum = (r1.join() !! panic("r1 failed")) + (r2.join() !! panic("r2 failed"))
+                w1.join() !! panic("w1 failed")
+                w2.join() !! panic("w2 failed")
+            }
+        }
     }
     print("group_reads {group_sum}")
     print("after_group score={score} bonus={bonus}")
@@ -92,4 +130,30 @@ run: fn() {
     // 6. A raw word whose every write sits inside `#Unsafe`.
     set_raw_tag(I64{99})
     print("raw_tag {raw_tag}")
+
+    // 7. The reads of sections 1 to 3, made while building by `BUILD_READS`.
+    print("build_reads {BUILD_READS}")
+}
+
+// 8. Each test starts from the start values, whatever an earlier test wrote.
+// `jet test` runs tests side by side in separate processes; `--serial` runs
+// them in one process and restores the globals between them.
+#Test("a hit scores from the start value") {
+    assert_eq(score, 0)
+    assert_eq(HITS.value, 0)
+    assert_eq(weighted.cache().size, 0)
+    score += 5
+    HITS.value += 1
+    assert_eq(weighted(4, score), 20)
+    assert_eq(weighted.cache().misses, 1)
+}
+
+#Test("a second hit sees none of the first test's writes") {
+    assert_eq(score, 0)
+    assert_eq(HITS.value, 0)
+    assert_eq(weighted.cache().size, 0)
+    score += 5
+    HITS.value += 1
+    assert_eq(weighted(4, score), 20)
+    assert_eq(weighted.cache().misses, 1)
 }

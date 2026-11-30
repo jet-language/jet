@@ -87,12 +87,17 @@ Terms such as stream, reader and event are used as
   stay owned by the main task and are safe across concurrency, purity, caching,
   and tests: scoped `task.group` workers may read module globals in parallel or
   borrow disjoint fields/indices for writing (`E1101` on overlap), while
-  detached/external tasks and `#Export(c)` callbacks are refused (`E3203`,
-  `E3219`, `E1106`) unless coordinated through `Shared{...}` (or raw word cells
-  inside `#Unsafe` runtime code). Pure `-[]>` functions and `#Memo` functions
-  cannot read or write changeable module state (`E3401`, `E0938`), and
-  `jet test` resets mutable module globals between tests so tests never leak
-  state across runs. See
+  outliving tasks (`E1102`), detached group children (`E1106`), foreign C
+  callbacks (`E3203`) and `#Export(c)` functions (`E3219`) are refused unless
+  coordinated through `Shared{...}` (or raw word cells inside `#Unsafe`
+  runtime code). Pure `-[]>` functions and `#Memo` functions
+  cannot read or write changeable module state (`E3401`, `E0938`). A browser
+  refuses task groups, so on the web only the main task touches a global; a
+  `#run` value's group workers, `task.all` branches and `para_*` workers read
+  globals while building as they do at run time. `jet test` resets mutable
+  module globals, `Shared{...}` holders and `#Memo` caches between tests, which
+  run in separate processes by default and in one process under `--serial`,
+  so tests never leak state across runs. See
   [`Examples/Concurrency/GlobalStateSafety.jet`](../../../Examples/Concurrency/GlobalStateSafety.jet).
 - **Typed key paths (`KeyPath<T, V>`):** The prelude's `KeyPath<T, V>` is a
   compiler-checked, copyable path to a stored field or nested stored-field
