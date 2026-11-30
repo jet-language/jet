@@ -20,10 +20,12 @@ rt_static_text: fn(_literal: String) -> I64 { I64{0} }
 //   bytes 0..len, byte 23 the tag. data = the value's address.
 // - 0x80: owned; w0/w1 data and length, the low 48 bits of w2 the counted
 //   handle (a heap or slice block's header, below) this value holds one
-//   owner of: its owner.
+//   owner of: its owner. With bit 48 (RT_TEXT_COMPACT) set, the owner is a
+//   compact text instead, named by its payload.
 // - 0x90: a view; data and length as owned, the low 48 bits its owner
-//   borrowed, not held (a frame view's root). A view's clone holds the
-//   owner. A view of owner 0 is a static value: its bytes are immortal.
+//   borrowed, not held (a frame view's root), bit 48 as for owned. A view's
+//   clone holds the owner. A view of owner 0 is a static value: its bytes
+//   are immortal.
 // - 0: a static handle [data, len, 0] (rodata, rt_static_text): it is its
 //   own clone, so no value carries word 0 (a copy of a value is not durable).
 // Every handle third word stays outside 0x80..0xD7: a heap cap is positive,
@@ -65,6 +67,92 @@ rt_text_owner_tag: fn(kind: I64, owner: I64) -> I64 {
     kind | owner
 }
 
+// The w2 of a value naming root `root` (rt_text_root) under `kind`: a
+// compact root keeps its bit. A heap address is below 2^47 on every target
+// (x86-64 user space, wasm32), so no header address carries bit 48.
+rt_text_root_tag: fn(kind: I64, root: I64) -> I64 {
+    if rt_text_root_compact(root) { return rt_text_owner_tag(kind, root &~ RT_TEXT_COMPACT) | RT_TEXT_COMPACT }
+    rt_text_owner_tag(kind, root)
+}
+
+// A compact text: a copy of 24 to RT_TEXT_COMPACT_BYTES bytes that no
+// holder grows (a kept `trim()` of a large text, a short clone rule R
+// refuses to share) is one counted block whose payload is the bytes, with
+// no header: the allocator's align-8 count word is its count
+// (Refcount.jet jet_rt_block_retain), as for a List's buffer. A block of
+// RT_TEXT_COMPACT_BYTES is the allocator's 64-byte class, where a heap
+// text's block (RT_TEXT_BLOCK) is the 128-byte one. A value names it by
+// its payload with RT_TEXT_COMPACT in w2; rt_text_root gives it as that
+// payload with the same bit (a compact root), which no heap header address
+// carries. It has no cache word and no room: it is no handle, so a
+// handle-taking entry gets a copy (rt_text_lend), and every append grows
+// into a fresh owner. Rule R holds: its 40 bytes are at most four times
+// any range of 10 bytes or more, and a holder has at least 24.
+RT_TEXT_COMPACT: I64{281474976710656}
+
+RT_TEXT_COMPACT_BYTES: I64{40}
+
+// Whether owned or view w2 `tag` names a compact text.
+rt_text_tag_compact: fn(tag: I64) -> Bool { tag < RT_TEXT_VALUE_INLINE && (tag & RT_TEXT_COMPACT) != I64{0} }
+
+// Whether `tag` is an owned value's of a compact text (it holds one count).
+rt_text_tag_compact_owned: fn(tag: I64) -> Bool { (tag &~ RT_TEXT_OWNER_BITS) == (RT_TEXT_VALUE_OWNED | RT_TEXT_COMPACT) }
+
+// Whether root `root` (rt_text_root) is a compact text's payload.
+rt_text_root_compact: fn(root: I64) -> Bool { (root & RT_TEXT_COMPACT) != I64{0} }
+
+// One more holder of root `root` (0: immortal bytes, nothing to count).
+rt_text_root_retain: fn(root: I64) {
+    if (root == I64{0}) { return }
+    if rt_text_root_compact(root) {
+        jet_rt_block_retain(root & RT_TEXT_OWNER_BITS)
+        return
+    }
+    jet_rt_rc_retain(wrapping(root - I64{8}))
+}
+
+// A compact text of the `len` (24..=RT_TEXT_COMPACT_BYTES) bytes at `ptr`:
+// its payload, or 0 after a propagated allocation failure.
+rt_text_compact: fn(ptr: I64, len: I64) -> I64 {
+    payload: jet_rt_alloc_8(RT_TEXT_COMPACT_BYTES)
+    if (payload == I64{0}) { return I64{0} }
+    rt_text_bytes_copy(payload, ptr, len)
+    payload
+}
+
+// Releases one holder of the compact text at `payload`; the last frees it.
+rt_text_compact_release: fn(payload: I64) {
+    if jet_rt_block_release(payload) { jet_rt_free_8(payload, RT_TEXT_COMPACT_BYTES) }
+}
+
+// Writes the value owning compact text `payload` (its `len` bytes) to `out`.
+rt_text_put_compact: fn(out: I64, payload: I64, len: I64) {
+    rt_text_store(out, payload)
+    rt_text_store(wrapping(out + I64{8}), len)
+    rt_text_store(wrapping(out + I64{16}), rt_text_root_tag(RT_TEXT_VALUE_OWNED, payload | RT_TEXT_COMPACT))
+}
+
+// A fresh copy of the `len` bytes at `ptr` as the value at `out`: inline
+// when they fit, a compact text up to RT_TEXT_COMPACT_BYTES, else a heap
+// text (rt_text_copy). The bytes are read before `out` is written. After a
+// propagated allocation failure `out` is the empty value.
+rt_text_copy_into: fn(out: I64, ptr: I64, len: I64) {
+    if (len <= RT_TEXT_VALUE_INLINE_MAX) {
+        rt_text_put_inline(out, ptr, len)
+        return
+    }
+    if (len <= RT_TEXT_COMPACT_BYTES) {
+        payload: rt_text_compact(ptr, len)
+        if (payload == I64{0}) {
+            rt_text_put_inline(out, I64{0}, I64{0})
+            return
+        }
+        rt_text_put_compact(out, payload, len)
+        return
+    }
+    rt_text_settle(out, rt_text_copy(ptr, len))
+}
+
 // Whether `value` is a layout A value (inline, owned or a view), not a handle.
 rt_text_is_value: fn(value: I64) -> Bool { rt_text_tag(value) < RT_TEXT_VALUE_INLINE_END }
 
@@ -104,7 +192,8 @@ rt_text_put_inline: fn(out: I64, ptr: I64, len: I64) {
 // A separate buffer stays owned while rule R holds for it (rt_text_shares;
 // a sole holder's requested room counts as text), so reserved or grown room
 // outlives the move into a value; otherwise its text moves into a fitted
-// owner (inline when it fits) and the buffer is released.
+// owner (inline when it fits, a compact text up to RT_TEXT_COMPACT_BYTES)
+// and the buffer is released.
 rt_text_settle: fn(out: I64, handle: I64) {
     if (handle == I64{0}) {
         rt_text_put_inline(out, I64{0}, I64{0})
@@ -127,17 +216,18 @@ rt_text_settle: fn(out: I64, handle: I64) {
                 jet_rt_string_drop(handle)
                 return
             }
-            fitted: rt_text_copy(data_value, len)
+            compact: len <= RT_TEXT_COMPACT_BYTES
+            fitted: if compact { rt_text_compact(data_value, len) } else { rt_text_copy(data_value, len) }
             if (fitted != I64{0}) {
                 jet_rt_string_drop(handle)
-                rt_text_settle(out, fitted)
+                if compact { rt_text_put_compact(out, fitted, len) } else { rt_text_settle(out, fitted) }
                 return
             }
         }
     }
     owner_tag: if {
         (tag == I64{0}) -> RT_TEXT_VALUE_VIEW
-        (tag == RT_TEXT_FRAME) -> rt_text_owner_tag(RT_TEXT_VALUE_VIEW, rt_text_root(handle, tag))
+        (tag == RT_TEXT_FRAME) -> rt_text_root_tag(RT_TEXT_VALUE_VIEW, rt_text_root(handle, tag))
         else -> rt_text_owner_tag(RT_TEXT_VALUE_OWNED, handle)
     }
     rt_text_store(out, data_value)
@@ -160,13 +250,13 @@ rt_text_slice_into: fn(out: I64, value: I64, start: I64, end: I64) {
     tag: rt_text_tag(value)
     root: rt_text_root(value, tag)
     if (!rt_text_shares(root, len) || (tag != I64{0} && tag != RT_TEXT_VALUE_VIEW && alloc_user_used())) {
-        rt_text_settle(out, rt_text_copy(data_value, len))
+        rt_text_copy_into(out, data_value, len)
         return
     }
-    if (root != I64{0}) { jet_rt_rc_retain(wrapping(root - I64{8})) }
+    rt_text_root_retain(root)
     rt_text_store(out, data_value)
     rt_text_store(wrapping(out + I64{8}), len)
-    rt_text_store(wrapping(out + I64{16}), if (root == I64{0}) { RT_TEXT_VALUE_VIEW } else { rt_text_owner_tag(RT_TEXT_VALUE_OWNED, root) })
+    rt_text_store(wrapping(out + I64{16}), if (root == I64{0}) { RT_TEXT_VALUE_VIEW } else { rt_text_root_tag(RT_TEXT_VALUE_OWNED, root) })
 }
 
 // The bytes start..<end of `value` as a view at `out` (a frame view's
@@ -181,7 +271,7 @@ rt_text_view_into: fn(out: I64, value: I64, start: I64, end: I64) {
     }
     rt_text_store(out, data_value)
     rt_text_store(wrapping(out + I64{8}), len)
-    rt_text_store(wrapping(out + I64{16}), rt_text_owner_tag(RT_TEXT_VALUE_VIEW, rt_text_root(value, rt_text_tag(value))))
+    rt_text_store(wrapping(out + I64{16}), rt_text_root_tag(RT_TEXT_VALUE_VIEW, rt_text_root(value, rt_text_tag(value))))
 }
 
 // The inline words of `left_len` bytes at `left` then `right_len` at
@@ -282,8 +372,9 @@ rt_text_list_values_into: fn(out: I64, column: I64) {
 // A handle for the text `value` names that its caller may consume without
 // consuming `value`, and whether it was made fresh (`boxed`): a handle, or
 // an owned value that covers its owner's whole text, lends its owner (no
-// count change); an inline value, a view or a window of its owner is boxed
-// into a fresh owner (rt_text_hold). 0 after a propagated allocation failure.
+// count change); an inline value, a view, a compact text or a window of its
+// owner is boxed into a fresh owner (rt_text_hold). 0 after a propagated
+// allocation failure.
 RtTextLent: struct {
     handle: I64,
     boxed: Bool,
@@ -357,14 +448,16 @@ rt_text_lent_done: fn(out: I64, value: I64, lent: RtTextLent, result: I64) -> Bo
     second: rt_text_word(wrapping(value + I64{8}))
     if rt_text_tag_owner(tag) {
         owner: rt_text_owner(tag)
-        if (owner != I64{0} && !rt_text_shares(rt_text_root(owner, rt_text_tag(owner)), second)) {
-            rt_text_settle(out, rt_text_copy(first, second))
-            return
+        if (owner != I64{0}) {
+            if !rt_text_shares(rt_text_root(value, tag), second) {
+                rt_text_copy_into(out, first, second)
+                return
+            }
+            if rt_text_tag_compact(tag) { jet_rt_block_retain(owner) } else { jet_rt_rc_retain(wrapping(owner - I64{8})) }
         }
-        if (owner != I64{0}) { jet_rt_rc_retain(wrapping(owner - I64{8})) }
         rt_text_store(out, first)
         rt_text_store(wrapping(out + I64{8}), second)
-        rt_text_store(wrapping(out + I64{16}), if (owner == I64{0}) { tag } else { RT_TEXT_VALUE_OWNED | owner })
+        rt_text_store(wrapping(out + I64{16}), if (owner == I64{0}) { tag } else { RT_TEXT_VALUE_OWNED | (tag & (RT_TEXT_OWNER_BITS | RT_TEXT_COMPACT)) })
         return
     }
     rt_text_store(out, first)
@@ -533,7 +626,8 @@ rt_text_requested: fn(header: I64) -> I64 {
 // `root` (rt_text_root: 0 for immortal bytes) rather than copy its bytes.
 rt_text_shares: fn(root: I64, len: I64) -> Bool {
     if (root == I64{0}) { return true }
-    len >= I64{24} && rt_text_within_four(rt_text_buffer_size(root), len)
+    size: if rt_text_root_compact(root) { RT_TEXT_COMPACT_BYTES } else { rt_text_buffer_size(root) }
+    len >= I64{24} && rt_text_within_four(size, len)
 }
 
 // Whether a buffer of `size` bytes is at most four times `len` (both at
@@ -562,13 +656,14 @@ rt_text_frontiers_reset: fn(header: I64) {
 // costs a later reader the work of finding it again).
 // rt_text_cache_home is the cache word's address for `value`, 0 for none: a
 // handle's own, and an owned value's or a view's only when it covers its
-// owner's whole text (the word keeps facts about that text); a static text
-// and an inline value have none.
+// owner's whole text (the word keeps facts about that text); a static text,
+// a compact text and an inline value have none.
 rt_text_cache_home: fn(value: I64, len: I64) -> I64 {
     if (len <= I64{0} || len >= I64{2147483648}) { return I64{0} }
     tag: rt_text_tag(value)
     if (tag == I64{0} || rt_text_tag_inline(tag)) { return I64{0} }
     if !rt_text_tag_owner(tag) { return wrapping(value + I64{24}) }
+    if rt_text_tag_compact(tag) { return I64{0} }
     owner: rt_text_owner(tag)
     if (owner != I64{0} && rt_text_word(owner) == rt_text_word(value) && rt_text_word(wrapping(owner + I64{8})) == len) {
         return wrapping(owner + I64{24})
@@ -697,9 +792,10 @@ rt_text_slice: fn(value: I64, start: I64, end: I64) -> I64 {
     cap: rt_text_tag(value)
     root: rt_text_root(value, cap)
     shares: rt_text_shares(root, len)
-    if (shares && rt_text_tag_owner(cap)) {
+    if (shares && rt_text_tag_owner(cap) && !rt_text_tag_compact(cap)) {
         // A value covering its owner's whole text is that owner, retained,
-        // as a heap handle's clone is.
+        // as a heap handle's clone is. A compact text is no handle: at most
+        // RT_TEXT_COMPACT_BYTES, it copies below.
         owner: rt_text_owner(cap)
         if (owner != I64{0} && data_value == rt_text_word(owner) && len == rt_text_word(wrapping(owner + I64{8}))) {
             jet_rt_rc_retain(wrapping(owner - I64{8}))
@@ -725,11 +821,14 @@ rt_text_slice: fn(value: I64, start: I64, end: I64) -> I64 {
 // The counted text whose bytes `value` (its cap word `cap`) reads, which a
 // slice of it retains: a slice's root, a frame view's (rt_text_frame_view),
 // 0 for a static text, and a heap text itself; for a value, its owner's
-// (0 for a static value and for inline bytes, which a slice copies).
+// (0 for a static value and for inline bytes, which a slice copies), and a
+// compact text's payload with RT_TEXT_COMPACT (a compact root: at most
+// RT_TEXT_COMPACT_BYTES, so never a slice block's root).
 rt_text_root: fn(value: I64, cap: I64) -> I64 {
     if rt_text_tag_owner(cap) {
         owner: rt_text_owner(cap)
         if (owner == I64{0}) { return I64{0} }
+        if rt_text_tag_compact(cap) { return owner | RT_TEXT_COMPACT }
         return rt_text_root(owner, rt_text_tag(owner))
     }
     if {
@@ -1386,8 +1485,9 @@ rt_text_request: fn(header: I64, room: I64) {
 // root's owner (rt_text_slice). rt_static_text headers
 // (Lower/StaticText.jet) are process-lifetime rodata objects without a count
 // word, cap 0 over a real buffer (a heap header's cap is positive, so the
-// test is exact): never freed. An owned layout A value releases its owner;
-// inline bytes and a view own none.
+// test is exact): never freed. An owned layout A value releases its owner
+// (rt_text_compact_release for a compact text); inline bytes and a view own
+// none.
 #Export(c) jet_rt_string_drop: fn(value: I64) {
     if (value == I64{0}) {
         return
@@ -1397,7 +1497,11 @@ rt_text_request: fn(header: I64, room: I64) {
         return
     }
     if (tag < RT_TEXT_VALUE_INLINE_END) {
-        if rt_text_tag_owned(tag) { jet_rt_string_drop(rt_text_owner(tag)) }
+        if rt_text_tag_owned(tag) {
+            jet_rt_string_drop(rt_text_owner(tag))
+        } else if rt_text_tag_compact_owned(tag) {
+            rt_text_compact_release(rt_text_owner(tag))
+        }
         return
     }
     if !jet_rt_rc_release(wrapping(value - I64{8})) {
@@ -2132,8 +2236,9 @@ rt_text_trim: fn(value: I64) -> I64 {
 // cell in its function's frame: [count][data, len, cap RT_TEXT_FRAME,
 // cache], its data a window into the root's bytes. No allocation, no copy.
 // Its count word is -2 - root, root the counted text a slice of it retains
-// (rt_text_root: 0 for a static root, else an address, so the word is at
-// most -2). The negative count makes every retain and release a no-op, as
+// (rt_text_root: 0 for a static root, else an address, a compact root's
+// with bit 48, so the word is at most -2). The negative count makes every
+// retain and release a no-op, as
 // for any immortal block, so a drop frees nothing and the X64 inline clone
 // and drop fall back to these routines. A clone is a slice of the root
 // (jet_rt_string_clone), which retains the root or copies a short text, so
@@ -2999,8 +3104,12 @@ rt_text_reopen_done_into: fn(out: I64, sink: I64, served: Bool) {
 
 #Export(c) jet_rt_string_reopen_done_value_into: fn(out: I64, sink: I64) { rt_text_reopen_done_into(out, sink, true) }
 
+// A value that is no handle's owner clears to the empty value; a compact
+// text's holder releases it first.
 #Export(c) jet_rt_string_clear_into: fn(out: I64, value: I64) {
-    if (rt_text_is_value(value) && !rt_text_tag_owned(rt_text_tag(value))) {
+    tag: rt_text_tag(value)
+    if (rt_text_is_value(value) && !rt_text_tag_owned(tag)) {
+        if rt_text_tag_compact_owned(tag) { rt_text_compact_release(rt_text_owner(tag)) }
         rt_text_put_inline(out, I64{0}, I64{0})
         return
     }
@@ -3053,9 +3162,12 @@ rt_text_reopen_done_into: fn(out: I64, sink: I64, served: Bool) {
 }
 
 // A move or serve of inline bytes or a view copies its words: it holds no
-// owner a younger allocator served.
+// owner a younger allocator served. So does a move of a compact text, which
+// is always the heap's (rt_text_copy_into); a serve copies it into the
+// served allocator as it does a heap owner (jet_rt_string_serve).
 rt_text_move_into: fn(out: I64, value: I64, serve: Bool) {
-    if (rt_text_is_value(value) && !rt_text_tag_owned(rt_text_tag(value))) {
+    tag: rt_text_tag(value)
+    if (rt_text_is_value(value) && !rt_text_tag_owned(tag) && !(serve && rt_text_tag_compact_owned(tag))) {
         first: rt_text_word(value)
         second: rt_text_word(wrapping(value + I64{8}))
         third: rt_text_tag(value)

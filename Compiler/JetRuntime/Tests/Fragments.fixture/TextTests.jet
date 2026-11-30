@@ -436,7 +436,7 @@ text_test_values: fn() {
     // a user allocator it copies its bytes instead); a short one is inline.
     shared: !alloc_user_used()
     rt_text_slice_into(second, first, I64{2}, I64{30})
-    text_test_require(rt_text_tag_owned(rt_text_tag(second)) && rt_text_len(second) == I64{28} && rt_text_byte(rt_text_data(second)) == I64{97})
+    text_test_require((rt_text_tag_owned(rt_text_tag(second)) || rt_text_tag_compact_owned(rt_text_tag(second))) && rt_text_len(second) == I64{28} && rt_text_byte(rt_text_data(second)) == I64{97})
     if shared {
         text_test_require(rt_text_tag(second) == (RT_TEXT_VALUE_OWNED | long) && rt_text_data(second) == data + I64{2})
         text_test_require(rt_text_cache_home(second, I64{28}) == I64{0})
@@ -518,6 +518,14 @@ text_test_values: fn() {
     jet_rt_free(snapshot, I64{64}, I64{8})
 }
 
+// The bytes the owner value `value` keeps alive: a compact text's block, or
+// its owner's buffer.
+text_test_kept: fn(value: I64) -> I64 {
+    tag: rt_text_tag(value)
+    if rt_text_tag_compact(tag) { return RT_TEXT_COMPACT_BYTES }
+    rt_text_buffer_size(rt_text_owner(tag))
+}
+
 // Rule R (audit 2026-11-29 §4): every counted holder keeps at most four
 // times its own text alive, so a small slice that outlives a large text
 // keeps only a buffer of its own size, and a wide slice shares.
@@ -531,11 +539,11 @@ text_test_retention: fn() {
     jet_rt_string_into(big, text_test_run(I64{65536}, I64{97}))
     root: rt_text_owner(rt_text_tag(big))
     text_test_require(rt_text_buffer_size(root) >= I64{65536})
-    // 40 bytes are under a quarter of the buffer: the slice copies them.
+    // 40 bytes are under a quarter of the buffer: the slice copies them,
+    // into a compact text.
     rt_text_slice_into(small, big, I64{100}, I64{140})
-    kept: rt_text_owner(rt_text_tag(small))
-    text_test_require(rt_text_tag_owned(rt_text_tag(small)) && kept != root && rt_text_len(small) == I64{40})
-    text_test_require(rt_text_buffer_size(kept) <= I64{4} * rt_text_len(small))
+    text_test_require(rt_text_tag_compact_owned(rt_text_tag(small)) && rt_text_len(small) == I64{40})
+    text_test_require(text_test_kept(small) <= I64{4} * rt_text_len(small))
     // Half the text is at least a quarter of the buffer: the slice shares it.
     rt_text_slice_into(wide, big, I64{0}, I64{32768})
     if !alloc_user_used() { text_test_require(rt_text_owner(rt_text_tag(wide)) == root && rt_text_data(wide) == rt_text_data(big)) }
@@ -543,7 +551,7 @@ text_test_retention: fn() {
     // The large holders go; the small slice alone keeps its own buffer.
     jet_rt_string_drop(big)
     jet_rt_string_drop(wide)
-    text_test_require(rt_text_buffer_size(kept) <= I64{4} * rt_text_len(small) && rt_text_byte(rt_text_data(small)) == I64{97})
+    text_test_require(text_test_kept(small) <= I64{4} * rt_text_len(small) && rt_text_byte(rt_text_data(small)) == I64{97})
     jet_rt_string_drop(small)
     jet_rt_free(cells, I64{72}, I64{8})
     text_test_require(text_test_unchanged(snapshot))
@@ -580,7 +588,7 @@ text_test_retention_boundary: fn() {
         rt_text_slice_into(out, source, I64{10}, I64{50})
         shared: rt_text_owner(rt_text_tag(out)) == root
         if !alloc_user_used() { text_test_require(shared == (extra == I64{0})) }
-        text_test_require(rt_text_buffer_size(rt_text_owner(rt_text_tag(out))) <= I64{160})
+        text_test_require(text_test_kept(out) <= I64{160})
         jet_rt_string_drop(out)
         jet_rt_string_drop(source)
         // A settle of 40 bytes in a buffer of 160 + extra.
@@ -592,7 +600,7 @@ text_test_retention_boundary: fn() {
         }
         jet_rt_string_into(out, own)
         text_test_require((rt_text_owner(rt_text_tag(out)) == own) == (extra == I64{0}))
-        text_test_require(rt_text_buffer_size(rt_text_owner(rt_text_tag(out))) <= I64{160} && rt_text_len(out) == I64{40})
+        text_test_require(text_test_kept(out) <= I64{160} && rt_text_len(out) == I64{40})
         jet_rt_string_drop(out)
         // 30 bytes whose sole holder asked for 40 bytes of room.
         asked: rt_text_builder_with_capacity(I64{160} + extra)
@@ -604,7 +612,7 @@ text_test_retention_boundary: fn() {
         rt_text_request(asked, I64{40})
         jet_rt_string_into(out, asked)
         text_test_require((rt_text_owner(rt_text_tag(out)) == asked) == (extra == I64{0}))
-        text_test_require(rt_text_buffer_size(rt_text_owner(rt_text_tag(out))) <= I64{160} && rt_text_len(out) == I64{30})
+        text_test_require(text_test_kept(out) <= I64{160} && rt_text_len(out) == I64{30})
         jet_rt_string_drop(out)
         extra += I64{1}
     }
@@ -650,6 +658,82 @@ text_test_c_ready: fn() {
     jet_rt_free(snapshot, I64{64}, I64{8})
 }
 
+// A compact text (RT_TEXT_COMPACT): a kept copy of 24 to 40 bytes is one
+// counted block with no header. Its clone and a window rule R lets share
+// hold it; a view and a frame view name it, and their clones hold it; a
+// hold, a lend and a narrow window copy; a move keeps it; an append and a
+// clear release it; nothing is left behind.
+text_test_compact: fn() {
+    snapshot: jet_rt_alloc(I64{64}, I64{8})
+    text_test_snapshot(snapshot)
+    cells: jet_rt_alloc(I64{120}, I64{8})
+    big: cells
+    kept: cells + I64{24}
+    other: cells + I64{48}
+    view: cells + I64{72}
+    short: cells + I64{96}
+    jet_rt_string_into(big, text_test_run(I64{4096}, I64{97}))
+    rt_text_slice_into(kept, big, I64{8}, I64{48})
+    tag: rt_text_tag(kept)
+    payload: rt_text_owner(tag)
+    text_test_require(rt_text_tag_compact_owned(tag) && !rt_text_tag_owned(tag) && rt_text_data(kept) == payload && rt_text_len(kept) == I64{40})
+    text_test_require(rt_text_cache_home(kept, I64{40}) == I64{0} && jet_char_len(kept) == I64{40})
+    text_test_require(rt_text_root(kept, tag) == (payload | RT_TEXT_COMPACT))
+    jet_rt_string_drop(big)
+    text_test_require(rt_text_byte(payload + I64{39}) == I64{97} && jet_rt_block_unique(payload))
+    jet_rt_string_clone_into(other, kept)
+    text_test_require(rt_text_tag(other) == tag && !jet_rt_block_unique(payload) && jet_rt_string_eq(other, kept))
+    jet_rt_string_drop(other)
+    text_test_require(jet_rt_block_unique(payload))
+    // 40 bytes are at most four times 30: that window shares; 10 are inline.
+    rt_text_slice_into(other, kept, I64{5}, I64{35})
+    if !alloc_user_used() { text_test_require(rt_text_tag(other) == tag && rt_text_data(other) == payload + I64{5}) }
+    text_test_require(rt_text_len(other) == I64{30})
+    jet_rt_string_drop(other)
+    rt_text_slice_into(short, kept, I64{0}, I64{10})
+    text_test_require(rt_text_tag_inline(rt_text_tag(short)) && rt_text_len(short) == I64{10})
+    // A view borrows it; the view's clone holds it.
+    rt_text_view_into(view, kept, I64{0}, I64{40})
+    text_test_require(rt_text_tag(view) == (RT_TEXT_VALUE_VIEW | RT_TEXT_COMPACT | payload))
+    jet_rt_string_clone_into(other, view)
+    text_test_require(rt_text_tag(other) == tag)
+    jet_rt_string_drop(other)
+    jet_rt_string_drop(view)
+    text_test_require(jet_rt_block_unique(payload))
+    // A frame view settles to a view of it; its clone is a fresh copy.
+    frame: jet_rt_alloc(I64{40}, I64{8})
+    framed: jet_rt_text_trim_frame(kept, frame)
+    text_test_require(rt_text_word(frame) < I64{-2} && rt_text_len(framed) == I64{40})
+    framed_clone: jet_rt_string_clone(framed)
+    text_test_require(framed_clone != framed && rt_text_tag(framed_clone) > I64{0} && jet_rt_string_eq(framed_clone, kept))
+    jet_rt_string_drop(framed_clone)
+    jet_rt_string_into(view, framed)
+    text_test_require(rt_text_tag(view) == (RT_TEXT_VALUE_VIEW | RT_TEXT_COMPACT | payload))
+    jet_rt_free(frame, I64{40}, I64{8})
+    // A hold and a lend box a copy: it is no handle.
+    held: jet_rt_string_hold(kept)
+    text_test_require(!rt_text_is_value(held) && rt_text_tag(held) > I64{0} && jet_rt_string_eq(held, kept))
+    jet_rt_string_drop(held)
+    lent: rt_text_lend(kept)
+    text_test_require(lent.boxed && jet_rt_string_eq(lent.handle, kept))
+    jet_rt_string_drop(lent.handle)
+    // A move keeps it; an append grows into a fresh owner and releases it.
+    jet_rt_string_move_into(other, kept)
+    text_test_require(rt_text_tag(other) == tag && rt_text_data(other) == payload)
+    jet_rt_string_clone_into(kept, other)
+    text_test_require(jet_rt_string_append_into(other, other, short))
+    text_test_require(rt_text_tag_owned(rt_text_tag(other)) && rt_text_len(other) == I64{50} && jet_rt_block_unique(payload))
+    jet_rt_string_drop(other)
+    // A clear releases it.
+    jet_rt_string_clone_into(other, kept)
+    jet_rt_string_clear_into(other, other)
+    text_test_require(rt_text_tag_inline(rt_text_tag(other)) && rt_text_len(other) == I64{0} && jet_rt_block_unique(payload))
+    jet_rt_string_drop(kept)
+    jet_rt_free(cells, I64{120}, I64{8})
+    text_test_require(text_test_unchanged(snapshot))
+    jet_rt_free(snapshot, I64{64}, I64{8})
+}
+
 text_tests: fn() {
     jet_rt_alloc_init()
     text_test_concat()
@@ -661,6 +745,7 @@ text_tests: fn() {
     text_test_byte_slice()
     text_test_c_scans()
     text_test_c_ready()
+    text_test_compact()
     empty: jet_rt_string_builder_new()
     text_test_require(rt_text_inline(empty, rt_text_data(empty)) && rt_text_word(empty + I64{16}) == RT_TEXT_INLINE)
     text_test_require(jet_string_is_empty(empty) && jet_char_len(empty) == I64{0})

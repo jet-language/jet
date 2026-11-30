@@ -1,0 +1,60 @@
+// A short piece kept from a long text (24 to 40 bytes: a field `trim()` cut
+// from a parsed line) is copied, because sharing would keep the whole line
+// alive. Every String operation on such a copy, and on its clones, windows
+// and views, gives the same text as on any other String, on every tier and
+// at compile time, and the copies outlive the text they came from.
+package: {
+    name: "run"
+    authority: { allow: [IO, Mem.Alloc] }
+}
+
+line_of: fn(i: Int) -> String {
+    "{i}, a field of thirty-odd bytes no {i} , and a long tail of the line that the parser drops, {i}"
+}
+
+field_of: fn(line: String) -> String {
+    line.after(",").before(",").trim()
+}
+
+COMPTIME_FIELD: #run field_of(line_of(99))
+
+run: fn() {
+    ^text: ""
+    loop i in 0..<6 { text += "{line_of(i)}\n" }
+    ^kept: [String]{}
+    loop line in text.lines() { kept.push(field_of(line)) }
+    text = "gone"
+    loop k in kept { print("[{k}] {k.count_bytes()} {k.len()} {k.count("t")} {k.capacity() >= k.count_bytes()}") }
+
+    first: kept[0]
+    twin: first.copy()
+    print("clone: [{twin}] same: {twin == first} hash: {twin.hash() == first.hash()}")
+    print("window: [{first.after("field").trim()}] [{first.before("bytes")}] [{first.after("a ").before(" no")}]")
+    print("search: {first.contains("thirty")} {first.starts_with("a field")} {first.ends_with("no 0")}")
+
+    ^grown: kept[1]
+    grown += " and more"
+    print("append: [{grown}] kept: [{kept[1]}]")
+    ^front: kept[2]
+    front = "<< {front}"
+    print("prepend: [{front}] kept: [{kept[2]}]")
+    ^edited: kept[3]
+    edited.insert(2, "short ")
+    print("insert: [{edited}] kept: [{kept[3]}]")
+    edited.truncate(10)
+    print("truncate: [{edited}]")
+    ^cleared: kept[4]
+    cleared = ""
+    print("clear: [{cleared}] {cleared.is_empty()} kept: [{kept[4]}]")
+    ^reserved: kept[5]
+    reserved.reserve(64)
+    reserved += "!"
+    print("reserve: [{reserved}] {reserved.capacity() >= 64} kept: [{kept[5]}]")
+
+    ^moved: [String]{}
+    loop k in kept { moved.push(k) }
+    kept = [String]{}
+    print("moved: {moved.len()} [{moved[5]}]")
+    print("compare: {moved[0].compare(moved[1])} {moved[1].compare(moved[0])} {moved[2].compare(moved[2])}")
+    print("comptime: [{COMPTIME_FIELD}] same: {COMPTIME_FIELD == field_of(line_of(99))}")
+}

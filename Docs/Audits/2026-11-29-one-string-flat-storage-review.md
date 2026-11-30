@@ -92,8 +92,23 @@ handle rows, which stage C deletes:
 | `0x80 << 56 \| owner` | owned range | `data` inside the owner's buffer, `len` | holds one count of `owner` |
 | `0x90 << 56 \| owner` | view | as owned | no: borrows a live counted holder (sema-proven frame view) |
 | `0x90 << 56` (owner 0) | static | rodata bytes, `len` | no: immortal |
+| `0x80 << 56 \| 1 << 48 \| block` | compact | `data` inside a 40-byte block of text with no header, `len` | holds one count of `block` |
+| `0x90 << 56 \| 1 << 48 \| block` | view of a compact text | as compact | no |
 
 The `0x90` view is compiler-internal; users only ever see `String`.
+
+**Compact texts.** A fresh copy of 24 to 40 bytes that rule R makes (a kept
+`trim()` of a large text, a short clone R refuses to share, a settle that
+drops an oversized buffer) is a compact text: one counted block of 40
+bytes holding only the bytes. Its count is the allocator's own count word,
+as for a List's buffer, so it needs no owner header: the block is the
+allocator's 64-byte class, where an owner with a header (3.2) is the
+128-byte one. It has no frontiers and no cache word. An append to it grows
+into a fresh owner (3.4). A C call copies it (section 7). A runtime entry
+that takes a whole owner boxes a copy (`rt_text_lend`). It satisfies R
+(4.1): 40 bytes are at most four times any holder of 24 or more. Bit 48 is
+free in every owner address, because a heap address is below 2^47 on every
+target (x86-64 user space, wasm32).
 
 ### 3.2 The owner (one allocation)
 
@@ -224,7 +239,8 @@ Each point creates or shrinks a counted holder:
 1. **Making an owned range from a range** (`rt_text_slice_into`; the clone
    of a view; returning, storing, sending or capturing a view): shared iff
    `cap(O) <= 4 x len`. Otherwise the bytes go inline (23 or fewer) or are
-   copied into a fresh owner sized to the length.
+   copied into a fresh owner sized to the length: a compact text up to 40
+   bytes (3.1), a heap owner above.
 2. **A shrinking sole-holder edit** (`truncate`, `remove`, clear): when the
    result breaks R, the owner shrinks in place if it is the buffer's
    allocator's last block (direct-mapped buffers shrink by `mremap`, which

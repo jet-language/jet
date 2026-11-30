@@ -218,28 +218,16 @@ RT_FILL_STRING_FROM: I64{2048}
     if (found < I64{0}) { I64{0} } else { wrapping(source + found) }
 }
 
-// The index of the lowest set bit of nonzero `mask` below bit 32.
+// The index of the lowest set bit of nonzero `mask` below bit 32: the count
+// of the ones below it, (mask & -mask) - 1, summed two bits, four, then eight
+// at a time and the four byte sums gathered by one multiply. No branch: where
+// a string's terminator falls in its block is no pattern a branch predicts.
 rt_low_bit: fn(mask: I64) -> I64 {
-    ^at: I64{0}
-    ^rest: mask
-    if (rest & I64{65535} == I64{0}) {
-        at = I64{16}
-        rest = rest >> I64{16}
-    }
-    if (rest & I64{255} == I64{0}) {
-        at = wrapping(at + I64{8})
-        rest = rest >> I64{8}
-    }
-    if (rest & I64{15} == I64{0}) {
-        at = wrapping(at + I64{4})
-        rest = rest >> I64{4}
-    }
-    if (rest & I64{3} == I64{0}) {
-        at = wrapping(at + I64{2})
-        rest = rest >> I64{2}
-    }
-    if (rest & I64{1} == I64{0}) { at = wrapping(at + I64{1}) }
-    at
+    ^rest: wrapping((mask & wrapping(I64{0} - mask)) - I64{1})
+    rest = wrapping(rest - ((rest >> I64{1}) & I64{1431655765}))
+    rest = wrapping((rest & I64{858993459}) + ((rest >> I64{2}) & I64{858993459}))
+    rest = wrapping(rest + (rest >> I64{4})) & I64{252645135}
+    (wrapping(rest * I64{16843009}) >> I64{24}) & I64{255}
 }
 
 // The first differing byte of the two ranges, as unsigned bytes: below zero
