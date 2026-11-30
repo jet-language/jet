@@ -79,10 +79,16 @@ Pareto gains first**—even when they are architectural, larger, or harder.
   status). Never commit generated catalogs or duplicate status tables in docs.
   Audits and research keep dated findings, never live work state; only the owner
   may delete audits or final reports.
-- **Greenfield cutover:** Ship one canonical current form. When syntax, APIs,
-  ABIs, formats, paths, or commands change, migrate all callers, tests, examples,
-  tools, and docs together and delete legacy shims/aliases unless an
-  owner-ratified decision explicitly keeps them.
+- **Greenfield cutover (no retired machinery):** Jet is greenfield until 1.0.
+  Ship one canonical current form. When syntax, APIs, ABIs, formats, paths, or
+  commands change, migrate all callers, tests, examples, tools, and docs
+  together and delete the old form completely: no legacy shims or aliases, no
+  "retired"/"legacy"/"removed" diagnostic codes or registry rows, no parser or
+  sema recognition of removed syntax, no tests of removed forms, and no
+  "retired" wording in specs, registries, or comments. A removed form gets only
+  the ordinary diagnostic any unknown token, name, or type gets. Migrations of
+  in-repo code use throwaway tooling kept in scratch, never compiler code.
+  Existing retired machinery is debt to delete; never add more.
 - **Repo tooling is Jet:** Scripts in `Tools/Agent/`, `Tools/Release/`, and
   `Tools/CI/` are written in Jet—or paired with a Jet twin under
   `Tools/Gauntlet/Entries/` until the twin passes `Tools/Agent/ScriptPairing.jet`
@@ -151,6 +157,11 @@ A violation stops the affected work until fixed at the root.
 - **Perf-motivated syntax:** Any surface added for performance requires a paired
   two-program cell proving it strictly beats the plain spelling before
   ratification.
+- **Architecture vs. hill-climbing:** Measured speed and memory targets
+  (µs/line, lines/s, peak RSS, phase times) are G7 hill-climbing and live on G7
+  cards. Architectural cards (for example the data-oriented core) carry only
+  structural criteria proven by a deterministic check (a census, guard, or code
+  review), and record before/after measurements without gating on them.
 
 ## Git, Tower, and resource limits
 
@@ -183,7 +194,7 @@ A violation stops the affected work until fixed at the root.
   - At most **5 worktrees** exist at any time (master checkout and `dev`
     worktree included; git hooks hard-cap at 10). Each worktree has one live
     owner, holds no commits of its own, and is removed once its work lands.
-  - At most **3 subagents** run at a time (reviewers and helpers included).
+  - At most **8 subagents** run at a time (reviewers and helpers included).
     Workers do not spawn workers.
 - **Machine safety:** Keep build output and scratch outside the repo using
   `Tools/Agent/roots.env`. Run at most one heavy job (compiler build, full
@@ -202,14 +213,23 @@ A violation stops the affected work until fixed at the root.
   review for structural/cutover claims (copies deleted, one source, rule matches
   approved text); a targeted test/case for behavior; per-tier runs for tier
   claims ("every tier" includes web and comptime where applicable, or states
-  explicitly why not); and a full suite for cross-cutting changes (sema rules,
-  codegen, runtime, Core-wide cutovers, ledger removals). Record exact command,
-  compiler identity, and result. A proof that silently skips on a missing tool
-  or file proves nothing on that host.
-- **Full suite cadence:** Land batches after a build and targeted proofs, but
-  run the full suite (collect-all, compared with the last run) at least every
-  few batches, and cleanly before any `a0.0.N` release. A card with a
-  cross-cutting change closes only after a full suite that includes it. Local
+  explicitly why not); and the targeted close gate below for cross-cutting
+  changes (sema rules, codegen, runtime, Core-wide cutovers, ledger removals).
+  Record exact command, compiler identity, and result. A proof that silently
+  skips on a missing tool or file proves nothing on that host.
+- **Targeted close gate:** A card closes on (a) feature proof: the cases, UI
+  snapshots and goldens that exercise each criterion, on every tier it names;
+  (b) a repo-wide `jet check --keep-going` sweep of every Jet package; and (c)
+  `jet test Compiler --profile guards`. All three run on the batch compiler,
+  with zero new failures against the last full-suite baseline and at most 5
+  minutes of test time. Full-suite health is owned by the "all suites green"
+  card that gates G7, not by each feature card.
+- **Full suite cadence:** Land batches after a build and the targeted close
+  gate. Run the full suite (collect-all, compared with the last run) only for
+  the all-suites-green card, when the owner asks, and cleanly before any
+  `a0.0.N` release. Each
+  regression a cadence run finds becomes a criterion on the open card owning
+  that area (or the all-suites-green card), naming the cause commit. Local
   gates: `Tools/Agent/LaneCheck.jet` and `Tools/Agent/VerifyFull.jet`.
 - **Honest evidence and known-failing ledger:** Evidence states what was proven,
   nothing more: compute metrics as defined (a sweep where every hit was correct
