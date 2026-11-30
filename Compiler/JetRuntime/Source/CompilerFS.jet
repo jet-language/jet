@@ -5,7 +5,7 @@ compiler_fs_error: fn(kind: I64, operation: I64, path: I64, code: I64, cause: I6
     value: jet_rt_alloc(I64{56}, I64{8})
     rt_text_store(value, kind)
     rt_text_store(wrapping(value + I64{8}), operation)
-    rt_text_store(wrapping(value + I64{16}), if (path == I64{0}) { I64{0} } else { jet_rt_string_clone(path) })
+    rt_text_store(wrapping(value + I64{16}), if (path == I64{0}) { I64{0} } else { rt_text_clone(path) })
     rt_text_store(wrapping(value + I64{24}), if (code == I64{0}) { I64{0} } else { I64{1} })
     rt_text_store(wrapping(value + I64{32}), code)
     rt_text_store(wrapping(value + I64{40}), cause)
@@ -60,7 +60,7 @@ compiler_fs_admit: fn(path: I64, operation: I64, follow: Bool, error: I64) -> Bo
     ^at: I64{0}
     loop at < rt_text_len(path) {
         if (rt_text_byte(wrapping(rt_text_data(path) + at)) == I64{0}) {
-            ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, operation, path, I64{0}, jet_rt_string_clone(rt_static_text("file name contained an unexpected NUL byte")), error)
+            ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, operation, path, I64{0}, rt_text_clone(rt_static_text("file name contained an unexpected NUL byte")), error)
             return false
         }
         at += I64{1}
@@ -70,7 +70,7 @@ compiler_fs_admit: fn(path: I64, operation: I64, follow: Bool, error: I64) -> Bo
 
 compiler_fs_fault: fn(path: I64, error: I64) -> Bool {
     if !jet_fault_should_fail(rt_static_text("FS.Read")) { return false }
-    ^_: host_io_other_take(HOST_IO_OP_READ, jet_rt_string_clone(path), jet_rt_string_clone(rt_static_text("fault injected: FS.Read")), error)
+    ^_: host_io_other_take(HOST_IO_OP_READ, rt_text_clone(path), rt_text_clone(rt_static_text("fault injected: FS.Read")), error)
     true
 }
 
@@ -122,7 +122,7 @@ compiler_fs_bytes_take: fn(bytes: I64, capacity: I64, length: I64, output: I64, 
     jet_rt_free(cells, I64{24}, I64{8})
     if (rt_text_valid_run(bytes, used) != used) {
         jet_rt_free(bytes, capacity, I64{1})
-        return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_READ, path, I64{0}, jet_rt_string_clone(rt_static_text("stream did not contain valid UTF-8")), error)
+        return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_READ, path, I64{0}, rt_text_clone(rt_static_text("stream did not contain valid UTF-8")), error)
     }
     // A buffer the bytes fill exactly is taken whole. A short text, or one a
     // larger buffer holds (a file without a size), is copied as
@@ -249,7 +249,7 @@ compiler_fs_write_open: fn(path: I64, data_value: I64, length: I64, error: I64, 
     ^_: host_call(I64{3}, fd, I64{0}, I64{0})
     perf_samples_io(began, PERF_SAMPLES_IO_WRITE, if (failure < I64{0} && failure != HOST_WRITE_ZERO) { failure } else { at }, PERF_SAMPLES_TARGET_PATH, rt_text_data(path), rt_text_len(path))
     if (failure == HOST_WRITE_ZERO) {
-        return host_io_other_take(HOST_IO_OP_WRITE, jet_rt_string_clone(path), host_write_zero_text(), error)
+        return host_io_other_take(HOST_IO_OP_WRITE, rt_text_clone(path), host_write_zero_text(), error)
     }
     if (failure < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, -failure, error) }
     I64{1}
@@ -369,7 +369,7 @@ compiler_fs_mkdir_prefix: fn(name: I64, at: I64, scratch: I64) -> I64 {
             cause: jet_rt_string_builder_new()
             jet_rt_string_builder_push(cause, rt_static_text("read needs a positive byte count, got "))
             rt_text_push_number(cause, count)
-            return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_READ, path, I64{0}, jet_rt_string_builder_finish(cause), error)
+            return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_READ, path, I64{0}, rt_text_finish(cause), error)
         }
         limit = jet_int_owned_to_i64(maximum)
     }
@@ -407,7 +407,7 @@ compiler_fs_mkdir_prefix: fn(name: I64, at: I64, scratch: I64) -> I64 {
         cause: jet_rt_string_builder_new()
         jet_rt_string_builder_push(cause, rt_static_text("read_into needs a positive byte count, got "))
         rt_text_push_number(cause, count)
-        return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_READ, path, I64{0}, jet_rt_string_builder_finish(cause), error)
+        return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_READ, path, I64{0}, rt_text_finish(cause), error)
     }
     ^limit: I64{16777216}
     if (jet_int_compare(maximum, limit) < I64{0}) { limit = jet_int_owned_to_i64(maximum) }
@@ -416,7 +416,7 @@ compiler_fs_mkdir_prefix: fn(name: I64, at: I64, scratch: I64) -> I64 {
         gate: encoding_hostile_read_gate(hostile)
         if (gate == I64{1}) { return compiler_fs_errno(HOST_IO_OP_READ, path, I64{4}, error) }
         if (gate == I64{2}) {
-            return host_io_other_take(HOST_IO_OP_READ, jet_rt_string_clone(path), jet_rt_string_clone(rt_static_text("hostile encoding I/O failure")), error)
+            return host_io_other_take(HOST_IO_OP_READ, rt_text_clone(path), rt_text_clone(rt_static_text("hostile encoding I/O failure")), error)
         }
         limit = encoding_hostile_read_cap(hostile, limit)
     }
@@ -433,7 +433,7 @@ compiler_fs_mkdir_prefix: fn(name: I64, at: I64, scratch: I64) -> I64 {
         return compiler_fs_errno(HOST_IO_OP_READ, path, rt_text_word(wrapping(scratch + I64{8})), error)
     }
     if (hostile != I64{0} && count > I64{0} && encoding_hostile_read_done(hostile, count)) {
-        return host_io_other_take(HOST_IO_OP_READ, jet_rt_string_clone(path), jet_rt_string_clone(rt_static_text("hostile encoding I/O failure")), error)
+        return host_io_other_take(HOST_IO_OP_READ, rt_text_clone(path), rt_text_clone(rt_static_text("hostile encoding I/O failure")), error)
     }
     rt_text_store(header, length + count)
     rt_text_store(output, jet_int_owned_from_i64(count))
@@ -451,7 +451,7 @@ compiler_fs_mkdir_prefix: fn(name: I64, at: I64, scratch: I64) -> I64 {
         cause: jet_rt_string_builder_new()
         jet_rt_string_builder_push(cause, rt_static_text("seek needs a non-negative byte position, got "))
         rt_text_push_number(cause, offset)
-        return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_READ, path, I64{0}, jet_rt_string_builder_finish(cause), error)
+        return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_READ, path, I64{0}, rt_text_finish(cause), error)
     }
     scratch: jet_rt_alloc(I64{40}, I64{8})
     result: jet_fd_seek_raw(reader, position, I64{0}, scratch, wrapping(scratch + I64{32}))
@@ -533,7 +533,7 @@ compiler_fs_space_bytes: fn(blocks: I64, unit: I64) -> I64 {
     if (result < I64{0}) {
         jet_rt_free(facts, I64{120}, I64{8})
         if (result == I64{-38}) {
-            return compiler_fs_error(HOST_IO_KIND_UNSUPPORTED, HOST_IO_OP_READ, path, I64{38}, jet_rt_string_clone(rt_static_text("this system has no statfs")), error)
+            return compiler_fs_error(HOST_IO_KIND_UNSUPPORTED, HOST_IO_OP_READ, path, I64{38}, rt_text_clone(rt_static_text("this system has no statfs")), error)
         }
         return compiler_fs_errno(HOST_IO_OP_READ, path, -result, error)
     }

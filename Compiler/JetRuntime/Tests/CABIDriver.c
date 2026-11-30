@@ -26,7 +26,6 @@ extern bool jet_string_is_empty(Text);
 extern Text jet_rt_string_builder_new(void);
 extern void jet_rt_string_builder_push_static(Text,const void *,int64_t);
 extern void jet_rt_string_builder_push(Text,Text);
-extern Text jet_rt_string_builder_finish(Text);
 extern void jet_rt_int_to_string_into(JetString *,int64_t);
 extern void jet_term_write_stdout_line(Text,uint8_t);
 extern Text jet_rt_require_debug_string(Text);
@@ -77,9 +76,10 @@ static void text_carriers(void) {
     assert(empty->ptr==grown);
     window=empty->ptr; uint64_t count=empty->len;
     jet_rt_string_builder_push_static(empty,window,(int64_t)count); // aliases + grows
-    Text finished=jet_rt_string_builder_finish(empty); assert(finished==empty && finished->len==12*len);
-    for(uint64_t i=0;i<12;++i) assert(!memcmp(finished->ptr+i*len,input,(size_t)len));
-    jet_rt_string_drop(finished); jet_rt_string_drop(NULL);
+    // The builder is the finished text.
+    assert(empty->len==12*len);
+    for(uint64_t i=0;i<12;++i) assert(!memcmp(empty->ptr+i*len,input,(size_t)len));
+    jet_rt_string_drop(empty); jet_rt_string_drop(NULL);
 }
 // A builder must be unique when written: a shared one is a runtime defect stop.
 static void shared_text_write(void) {

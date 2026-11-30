@@ -12,7 +12,6 @@ extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);
 extern Text *jet_rt_string_from_static(const void *,int64_t);
 extern Text *jet_rt_string_builder_new(void);
 extern void jet_rt_string_builder_push_static(Text *,const void *,int64_t);
-extern Text *jet_rt_string_builder_finish(Text *);
 extern void jet_rt_string_drop(Text *);
 extern void rt_text_push_rust_debug_str(Text *,Text *);
 extern Text *jet_rt_require_debug_string(Text *);
@@ -42,8 +41,8 @@ int main(void) {
         rt_text_push_rust_debug_str(builder,input);
         jet_rt_string_builder_push_static(builder,"|",1);
         rt_text_push_rust_debug_str(builder,input);
-        Text *output=jet_rt_string_builder_finish(builder);
-        assert(output==builder && output!=input);
+        Text *output=builder;
+        assert(output!=input);
         int64_t n=debug_goldens[i].expected_length;
         assert(output->length==8+2*n);
         assert(memcmp(output->data,"prefix:",7)==0);

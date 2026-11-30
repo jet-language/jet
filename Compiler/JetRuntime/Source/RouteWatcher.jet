@@ -120,7 +120,7 @@ watch_snapshot: fn(root: I64, snapshot: I64, error: I64) -> Bool {
     ^stack: jet_rt_alloc(I64{64}, I64{8})
     ^stack_capacity: I64{8}
     ^depth: I64{1}
-    trap_store(stack, jet_rt_string_clone(root))
+    trap_store(stack, rt_text_clone(root))
     facts: jet_rt_alloc(I64{160}, I64{8})
     buffer: jet_rt_alloc(FILES_DIRENT_BYTES, I64{8})
     ^failed: false
@@ -139,7 +139,7 @@ watch_snapshot: fn(root: I64, snapshot: I64, error: I64) -> Bool {
         seconds: trap_word(wrapping(facts + I64{80}))
         modified: if (seconds < I64{0}) { I64{0} } else { seconds * I64{1000} + trap_word(wrapping(facts + I64{88})) /% I64{1000000} }
         directory: mode == I64{16384}
-        watch_snapshot_push(snapshot, jet_rt_string_clone(path), modified, trap_word(wrapping(facts + I64{56})), if directory { I64{1} } else { I64{0} })
+        watch_snapshot_push(snapshot, rt_text_clone(path), modified, trap_word(wrapping(facts + I64{56})), if directory { I64{1} } else { I64{0} })
         if directory {
             name: fd_c_fs_path(path)
             ^fd: I64{-4}
@@ -246,7 +246,7 @@ watch_snapshot_sort: fn(snapshot: I64) {
         watch_snapshot_drop(snapshot)
         return I64{0}
     }
-    rt_text_store(output, watch_state_new(I64{0}, jet_rt_string_clone(path), I64{0}, snapshot, I64{0}))
+    rt_text_store(output, watch_state_new(I64{0}, rt_text_clone(path), I64{0}, snapshot, I64{0}))
     I64{1}
 }
 
@@ -270,7 +270,7 @@ watch_process_alive: fn(pid: I64) -> Bool {
 #Export(c) jet_watcher_port: fn(host: I64, port: I64) -> I64 {
     native: jet_int_owned_to_i64(port)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    watch_state_new(I64{2}, jet_rt_string_clone(host), native, I64{0}, I64{0})
+    watch_state_new(I64{2}, rt_text_clone(host), native, I64{0}, I64{0})
 }
 
 // WatchSet.new: an empty shared handle list.
@@ -301,7 +301,7 @@ watch_words_push: fn(list: I64, word: I64) {
 
 // One event's three owned texts; `kind` is a static WatchKind name.
 watch_event_push: fn(events: I64, kind: I64, path: I64, detail: I64) {
-    watch_words_push(events, jet_rt_string_clone(kind))
+    watch_words_push(events, rt_text_clone(kind))
     watch_words_push(events, path)
     watch_words_push(events, detail)
 }
@@ -309,7 +309,7 @@ watch_event_push: fn(events: I64, kind: I64, path: I64, detail: I64) {
 // jet_watch_event: a file event names its row's path and "dir" or "file".
 watch_file_event: fn(events: I64, kind: I64, row: I64) {
     detail: if (trap_word(wrapping(row + I64{24})) != I64{0}) { rt_static_text("dir") } else { rt_static_text("file") }
-    watch_event_push(events, kind, jet_rt_string_clone(trap_word(row)), jet_rt_string_clone(detail))
+    watch_event_push(events, kind, rt_text_clone(trap_word(row)), rt_text_clone(detail))
 }
 
 // The (modified, len, isDir) facts of two rows are equal.
@@ -375,7 +375,7 @@ watch_poll_files: fn(state: I64, events: I64) {
     } else {
         watch_snapshot_drop(next)
         failure: trap_word(error)
-        watch_event_push(events, rt_static_text("Error"), jet_rt_string_clone(root), jet_rt_handle_debug_io_error(failure))
+        watch_event_push(events, rt_static_text("Error"), rt_text_clone(root), jet_rt_handle_debug_io_error(failure))
         jet_rt_handle_drop_io_error(failure)
     }
     jet_rt_free(error, I64{8}, I64{8})
@@ -388,12 +388,12 @@ watch_poll_process: fn(state: I64, events: I64) {
     seen: sync_load(wrapping(state + I64{40})) != I64{0}
     if (seen && !alive) {
         sync_store(wrapping(state + I64{40}), I64{0})
-        watch_event_push(events, rt_static_text("Exited"), jet_rt_string_builder_new(), jet_rt_string_clone(rt_static_text("process exited")))
+        watch_event_push(events, rt_static_text("Exited"), jet_rt_string_builder_new(), rt_text_clone(rt_static_text("process exited")))
     } else if (!seen && alive) {
         sync_store(wrapping(state + I64{40}), I64{1})
-        watch_event_push(events, rt_static_text("Ready"), jet_rt_string_builder_new(), jet_rt_string_clone(rt_static_text("process is running")))
+        watch_event_push(events, rt_static_text("Ready"), jet_rt_string_builder_new(), rt_text_clone(rt_static_text("process is running")))
     } else if (!seen && !alive) {
-        watch_event_push(events, rt_static_text("Exited"), jet_rt_string_builder_new(), jet_rt_string_clone(rt_static_text("process is not running")))
+        watch_event_push(events, rt_static_text("Exited"), jet_rt_string_builder_new(), rt_text_clone(rt_static_text("process is not running")))
     }
 }
 
@@ -423,7 +423,7 @@ watch_poll_port: fn(state: I64, events: I64) {
         jet_rt_string_builder_push(detail, host)
         jet_rt_string_builder_push(detail, rt_static_text(":"))
         rt_text_push_number(detail, port)
-        watch_event_push(events, rt_static_text("Ready"), jet_rt_string_builder_new(), jet_rt_string_builder_finish(detail))
+        watch_event_push(events, rt_static_text("Ready"), jet_rt_string_builder_new(), rt_text_finish(detail))
     } else if (!ready && seen) { sync_store(wrapping(state + I64{40}), I64{0}) }
 }
 
@@ -464,7 +464,7 @@ watch_poll_port: fn(state: I64, events: I64) {
 }
 
 #Export(c) jet_watcher_text: fn(state: I64) -> I64 {
-    jet_rt_string_clone(sync_load(wrapping(state + I64{16})))
+    rt_text_clone(sync_load(wrapping(state + I64{16})))
 }
 
 #Export(c) jet_watcher_number: fn(state: I64) -> I64 {

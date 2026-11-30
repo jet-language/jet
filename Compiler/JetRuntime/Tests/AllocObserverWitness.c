@@ -17,7 +17,6 @@ extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);
 extern Text *jet_rt_string_from_static(const void *, int64_t);
 extern Text *jet_rt_string_builder_new(void);
 extern void jet_rt_string_builder_push_static(Text *, const void *, int64_t);
-extern Text *jet_rt_string_builder_finish(Text *);
 extern void jet_rt_string_drop(Text *);
 static struct { int64_t address, bytes, align; bool live; } ledger[256];
 static size_t allocations, frees;
@@ -59,7 +58,6 @@ int main(int argc, char **argv) {
     Text *built = jet_rt_string_builder_new();
     jet_rt_string_builder_push_static(built, "runtime frees ", 14);
     jet_rt_string_builder_push_static(built, "are visible", 11);
-    built = jet_rt_string_builder_finish(built);
     assert(built->length == 25 && memcmp(built->data, "runtime frees are visible", 25) == 0);
     size_t before = frees;
     jet_rt_string_drop(owned);

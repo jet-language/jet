@@ -2635,9 +2635,9 @@ ir_log_configure: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) {
     }
     string_row: ir_string_row(^m)
     package_args: ir_static_text(^m, ^b, p.checks.log_package)
-    package: ir_runtime(^m, ^b, "jet_rt_string_from_static", package_args, string_row)
+    package: ir_runtime(^m, ^b, "jet_rt_string_from_static_into", package_args, string_row)
     flag_args: ir_static_text(^m, ^b, p.checks.log_flag)
-    flag: ir_runtime(^m, ^b, "jet_rt_string_from_static", flag_args, string_row)
+    flag: ir_runtime(^m, ^b, "jet_rt_string_from_static_into", flag_args, string_row)
     _: ir_runtime(^m, ^b, "jet_rt_log_configure", [Int]{package, flag}, -1)
 }
 
@@ -2650,7 +2650,7 @@ ir_device_package: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) {
     }
     string_row: ir_string_row(^m)
     args: ir_static_text(^m, ^b, p.checks.entry_package)
-    package: ir_runtime(^m, ^b, "jet_rt_string_from_static", args, string_row)
+    package: ir_runtime(^m, ^b, "jet_rt_string_from_static_into", args, string_row)
     _: ir_runtime(^m, ^b, "jet_rt_entry_package_set", [Int]{package}, -1)
 }
 
@@ -2665,7 +2665,7 @@ ir_entry_job: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, job: IRJob, declared
     if job.stripped {
         message: ir_static_text(^m, ^b, "unknown command `{job.name}` (Jet.UnknownJob: no job named `{job.name}`; declared jobs: {declared.join(", ")}): a release binary runs only `#Job(.Ship)` jobs; mark `{job.name}` `#Job(.Ship)` to ship it")
         string_row: ir_string_row(^m)
-        text: ir_runtime(^m, ^b, "jet_rt_string_from_static", message, string_row)
+        text: ir_runtime(^m, ^b, "jet_rt_string_from_static_into", message, string_row)
         _: ir_runtime(^m, ^b, "jet_rt_entry_error_exit", [Int]{text}, -1)
         ir_emit(^b.f, IROp.Unreachable, -1, -1, -1, -1, b.line)
     } else {
@@ -2757,7 +2757,7 @@ ir_entry_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, callee: Int, row: I
             ir_open_if(^b.f, absent, b.line)
             message: ir_static_text(^m, ^b, "entry returned no value")
             string_row: ir_string_row(^m)
-            text: ir_runtime(^m, ^b, "jet_rt_string_from_static", message, string_row)
+            text: ir_runtime(^m, ^b, "jet_rt_string_from_static_into", message, string_row)
             _: ir_runtime(^m, ^b, "jet_rt_entry_error_exit", [Int]{text}, -1)
             ir_emit(^b.f, IROp.Unreachable, -1, -1, -1, -1, b.line)
             ir_end(^b.f, b.line)
@@ -4067,14 +4067,12 @@ ir_runtime: fn(m: ^IRModule, b: ^IRBuilder, symbol: String, args: [Int], ty: Int
 
 // A runtime call whose result is a String (type row `ty`): the 24-byte
 // value goes into a fresh frame cell. An `_into` route writes it there
-// itself, the cell first (ir_runtime_into), as does the `_into` twin of a
-// handle route that has one (ir_text_twin); any other answers a handle the
+// itself, the cell first (ir_runtime_into); any other answers a handle the
 // cell settles (jet_rt_string_into, audit §10.6).
 ir_runtime_text: fn(m: ^IRModule, b: ^IRBuilder, symbol: String, args: [Int], ty: Int) -> Int {
     cell: ir_fresh_temp(m, ^b, ty)
     ir_emit(^b.f, IROp.StackAddress, cell, 24, 8, -1, b.line)
     if symbol.ends_with("_into") { return ir_runtime_into(^m, ^b, symbol, args, cell) }
-    if ir_text_twin(symbol) { return ir_runtime_into(^m, ^b, "{symbol}_into", args, cell) }
     word_row: ir_word_row(^m)
     handle: ir_runtime(^m, ^b, symbol, args, word_row)
     b.fresh[handle] = false
@@ -4117,15 +4115,6 @@ ir_text_hold: fn(m: ^IRModule, b: ^IRBuilder, value: Int) -> Int {
     held: ir_runtime(^m, ^b, "jet_rt_string_hold", [Int]{value}, word_row)
     ir_release(m, ^b, value)
     held
-}
-
-// Whether handle route `symbol` has an `_into` twin that writes its String
-// result into a cell passed first, its other arguments unchanged.
-ir_text_twin: fn(symbol: String) -> Bool {
-    if symbol == {
-        "jet_rt_string_builder_finish" | "jet_rt_string_clone" | "jet_rt_string_from_static" -> true
-        else -> false
-    }
 }
 
 // Stop points (Docs/Research/jet-backend-design-2026-10-01.md "Stop

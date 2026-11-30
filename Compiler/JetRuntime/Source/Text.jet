@@ -374,7 +374,7 @@ rt_text_lend: fn(value: I64) -> RtTextLent {
     RtTextLent{handle: rt_text_hold(value), boxed: true}
 }
 
-// A fresh owner (a handle) of the text `value` names: jet_rt_string_clone of
+// A fresh owner (a handle) of the text `value` names: rt_text_clone of
 // a value. An owned value or view covering its owner's whole text is that
 // owner, retained; a wider text a slice of the owner's root; short bytes a
 // copy (rt_text_slice).
@@ -396,7 +396,7 @@ rt_text_lent_done: fn(out: I64, value: I64, lent: RtTextLent, result: I64) -> Bo
 }
 
 // The bridge (audit §10.6): a handle out of a value, and a value out of a handle.
-#Export(c) jet_rt_string_hold: fn(value: I64) -> I64 { jet_rt_string_clone(value) }
+#Export(c) jet_rt_string_hold: fn(value: I64) -> I64 { rt_text_clone(value) }
 
 #Export(c) jet_rt_string_into: fn(out: I64, handle: I64) { rt_text_settle(out, handle) }
 
@@ -404,10 +404,10 @@ rt_text_lent_done: fn(out: I64, value: I64, lent: RtTextLent, result: I64) -> Bo
 // view becomes owned (its owner retained), inline bytes and a static text
 // copy as they are. A holder rule R refuses (rt_text_shares: a short range
 // of a large buffer, a reserved buffer's text) copies its bytes. A handle
-// `src` is held first (jet_rt_string_clone).
+// `src` is held first (rt_text_clone).
 #Export(c) jet_rt_string_clone_into: fn(out: I64, value: I64) {
     if !rt_text_is_value(value) {
-        rt_text_settle(out, jet_rt_string_clone(value))
+        rt_text_settle(out, rt_text_clone(value))
         return
     }
     tag: rt_text_tag(value)
@@ -768,7 +768,7 @@ rt_text_slice: fn(value: I64, start: I64, end: I64) -> I64 {
     }
     if (len <= RT_TEXT_INLINE || !shares) { return rt_text_copy(data_value, len) }
     if (cap != I64{0} && cap != RT_TEXT_VALUE_VIEW && alloc_user_used()) { return rt_text_copy(data_value, len) }
-    if (!rt_text_tag_owner(cap) && start == I64{0} && len == rt_text_len(value)) { return jet_rt_string_clone(value) }
+    if (!rt_text_tag_owner(cap) && start == I64{0} && len == rt_text_len(value)) { return rt_text_clone(value) }
     block: jet_rt_alloc_8(RT_TEXT_BLOCK)
     if (block == I64{0}) { return I64{0} }
     rc_init(block)
@@ -1076,6 +1076,9 @@ rt_text_lossy: fn(ptr: I64, len: I64) -> I64 {
     result
 }
 
+// The handle of `len` bytes at `ptr`, for the C witnesses whose runtime
+// records still hold handles; compiled programs take a value
+// (jet_rt_string_from_static_into).
 #Export(c) jet_rt_string_from_static: fn(ptr: I64, len: I64) -> I64 { rt_text_lossy(ptr, len) }
 
 #Export(c) jet_rt_string_data: fn(value: I64) -> I64 { rt_text_data(value) }
@@ -1086,7 +1089,7 @@ rt_text_lossy: fn(ptr: I64, len: I64) -> I64 {
 // RT_TEXT_INLINE) or a slice (RT_TEXT_SLICE) is retained, and a static one
 // (cap 0) is its own clone. A layout A value is held the same way
 // (rt_text_hold): its result is a handle, never the value's own address.
-#Export(c) jet_rt_string_clone: fn(value: I64) -> I64 {
+rt_text_clone: fn(value: I64) -> I64 {
     cap: rt_text_tag(value)
     if (cap > I64{0} || cap == RT_TEXT_SLICE) {
         count: wrapping(value - I64{8})
@@ -1100,6 +1103,10 @@ rt_text_lossy: fn(ptr: I64, len: I64) -> I64 {
     if (cap == I64{0}) { return value }
     rt_text_slice(value, I64{0}, rt_text_len(value))
 }
+
+// rt_text_clone for the C witnesses whose runtime records still hold
+// handles; compiled programs clone a value (jet_rt_string_clone_into).
+#Export(c) jet_rt_string_clone: fn(value: I64) -> I64 { rt_text_clone(value) }
 
 // Borrow both carriers; publish one fresh owner (inline when it fits).
 rt_string_concat: fn(left: I64, right: I64) -> I64 {
@@ -2113,7 +2120,7 @@ rt_sink_promote: fn(sink: I64, top: I64, count: I64) -> I64 {
     owner
 }
 
-#Export(c) jet_rt_string_builder_finish: fn(target: I64) -> I64 { target }
+rt_text_finish: fn(target: I64) -> I64 { target }
 
 // Where `value.after(needle)` starts: just past the first `needle`, or 0.
 rt_text_after_start: fn(value: I64, needle: I64) -> I64 {
@@ -2168,7 +2175,7 @@ rt_text_trim: fn(value: I64) -> I64 {
     start: rt_text_trim_start(value)
     end: rt_text_trim_end(value, start)
     // Nothing to trim: the text is its own result, shared, not copied.
-    if (start == I64{0} && end == rt_text_len(value)) { return jet_rt_string_clone(value) }
+    if (start == I64{0} && end == rt_text_len(value)) { return rt_text_clone(value) }
     rt_text_slice(value, start, end)
 }
 
@@ -2329,8 +2336,8 @@ rt_text_slice_range: fn(value: I64, start: I64, end: I64, exclusive: U8, file: I
 // strings and one piece per Unicode scalar, exactly.
 text_iter_state: fn(text: I64, separator: I64) -> I64 {
     state: jet_rt_alloc(I64{24}, I64{8})
-    rt_text_store(state, jet_rt_string_clone(text))
-    rt_text_store(wrapping(state + I64{8}), jet_rt_string_clone(separator))
+    rt_text_store(state, rt_text_clone(text))
+    rt_text_store(wrapping(state + I64{8}), rt_text_clone(separator))
     rt_text_store(wrapping(state + I64{16}), I64{0})
     state
 }

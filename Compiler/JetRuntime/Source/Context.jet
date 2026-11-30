@@ -289,7 +289,7 @@ context_frame_materialize_borrowed: fn(head: I64) {
             if ((flags & CONTEXT_FRAME_FLAG_BORROWED_TEXT) != I64{0}) {
                 text: sync_load(wrapping(at + CONTEXT_FRAME_TEXT))
                 if (text != I64{0}) {
-                    sync_store(wrapping(at + CONTEXT_FRAME_TEXT), jet_rt_string_clone(text))
+                    sync_store(wrapping(at + CONTEXT_FRAME_TEXT), rt_text_clone(text))
                 }
                 sync_store(wrapping(at + CONTEXT_FRAME_FLAGS), flags & wrapping(I64{0} - I64{1} - CONTEXT_FRAME_FLAG_BORROWED_TEXT))
             }
@@ -357,8 +357,8 @@ context_imperative_node_clone: fn(node: I64) -> I64 {
         sync_store(wrapping(fresh + CONTEXT_NODE_NEXT), I64{0})
         text: sync_load(wrapping(node + CONTEXT_FRAME_TEXT))
         file: sync_load(wrapping(node + CONTEXT_FRAME_FILE))
-        sync_store(wrapping(fresh + CONTEXT_FRAME_TEXT), if (text == I64{0}) { I64{0} } else { jet_rt_string_clone(text) })
-        sync_store(wrapping(fresh + CONTEXT_FRAME_FILE), if (file == I64{0}) { I64{0} } else { jet_rt_string_clone(file) })
+        sync_store(wrapping(fresh + CONTEXT_FRAME_TEXT), if (text == I64{0}) { I64{0} } else { rt_text_clone(text) })
+        sync_store(wrapping(fresh + CONTEXT_FRAME_FILE), if (file == I64{0}) { I64{0} } else { rt_text_clone(file) })
         sync_store(wrapping(fresh + CONTEXT_FRAME_LINE), sync_load(wrapping(node + CONTEXT_FRAME_LINE)))
         sync_store(wrapping(fresh + CONTEXT_FRAME_ID), sync_load(wrapping(node + CONTEXT_FRAME_ID)))
         sync_store(wrapping(fresh + CONTEXT_FRAME_START), sync_load(wrapping(node + CONTEXT_FRAME_START)))
@@ -475,7 +475,7 @@ context_dir_normalize: fn(bytes: I64, length: I64) -> I64 {
         }
     }
     jet_rt_free(segs, wrapping(seg_cap * I64{16}), I64{8})
-    jet_rt_string_builder_finish(builder)
+    rt_text_finish(builder)
 }
 
 // Resolve `raw` (borrowed String) against the current task's working directory
@@ -485,14 +485,14 @@ context_dir_resolve_owned: fn(raw: I64) -> I64 {
     data_value: rt_text_data(raw)
     if (len > I64{0} && rt_text_byte(data_value) == I64{47}) { return context_dir_normalize(data_value, len) }
     cur: context_dir_current()
-    base: if (cur != I64{0}) { jet_rt_string_clone(cur) } else { context_os_getcwd() }
-    if (base == I64{0}) { return jet_rt_string_clone(raw) }
+    base: if (cur != I64{0}) { rt_text_clone(cur) } else { context_os_getcwd() }
+    if (base == I64{0}) { return rt_text_clone(raw) }
     if (len == I64{0}) { return base }
     builder: jet_rt_string_builder_new()
     jet_rt_string_builder_push(builder, base)
     jet_rt_string_builder_push(builder, rt_static_text("/"))
     jet_rt_string_builder_push(builder, raw)
-    joined: jet_rt_string_builder_finish(builder)
+    joined: rt_text_finish(builder)
     jet_rt_string_drop(base)
     normalized: context_dir_normalize(rt_text_data(joined), rt_text_len(joined))
     jet_rt_string_drop(joined)
@@ -608,7 +608,7 @@ context_env_lookup: fn(bytes: I64, length: I64) -> I64 {
 context_env_set_imperative: fn(key: I64, value: I64) {
     head_slot: wrapping(context_current() + CONTEXT_VALUES)
     head: sync_load(head_slot)
-    stored_val: if (value == I64{0}) { context_env_tombstone() } else { jet_rt_string_clone(value) }
+    stored_val: if (value == I64{0}) { context_env_tombstone() } else { rt_text_clone(value) }
     if (head != I64{0} && sync_load(wrapping(head + CONTEXT_NODE_KEY)) == (CONTEXT_ENV_KEY | CONTEXT_IMPERATIVE_FLAG) && sync_load(head) == I64{1}) {
         len: sync_load(wrapping(head + I64{40}))
         cap: sync_load(wrapping(head + I64{48}))
@@ -798,8 +798,8 @@ context_frame_push: fn(text: I64, file: I64, line: I64, id: I64, start_ns: I64, 
     rt_text_store(wrapping(node + CONTEXT_NODE_RELEASE), I64{0})
     rt_text_store(wrapping(node + CONTEXT_NODE_KEY), CONTEXT_FRAME_KEY | CONTEXT_IMPERATIVE_FLAG)
     rt_text_store(wrapping(node + CONTEXT_NODE_NEXT), head)
-    rt_text_store(wrapping(node + CONTEXT_FRAME_TEXT), if (text == I64{0}) { I64{0} } else { jet_rt_string_clone(text) })
-    rt_text_store(wrapping(node + CONTEXT_FRAME_FILE), if (file == I64{0}) { I64{0} } else { jet_rt_string_clone(file) })
+    rt_text_store(wrapping(node + CONTEXT_FRAME_TEXT), if (text == I64{0}) { I64{0} } else { rt_text_clone(text) })
+    rt_text_store(wrapping(node + CONTEXT_FRAME_FILE), if (file == I64{0}) { I64{0} } else { rt_text_clone(file) })
     rt_text_store(wrapping(node + CONTEXT_FRAME_LINE), line)
     rt_text_store(wrapping(node + CONTEXT_FRAME_ID), assigned_id)
     rt_text_store(wrapping(node + CONTEXT_FRAME_START), start_ns)
@@ -852,7 +852,7 @@ context_frame_build_path_from: fn(start_node: I64) -> I64 {
         i += I64{1}
     }
     jet_rt_free(texts, wrapping(count * I64{8}), I64{8})
-    jet_rt_string_builder_finish(builder)
+    rt_text_finish(builder)
 }
 
 // Unlink the innermost active CONTEXT_FRAME_KEY node matching `match_kind`
@@ -883,7 +883,7 @@ context_frame_pop_match: fn(match_kind: I64, match_id: I64, out_text: I64, out_s
     if (cur == I64{0}) { return false }
     if (out_text != I64{0}) {
         text: sync_load(wrapping(cur + CONTEXT_FRAME_TEXT))
-        rt_text_store(out_text, if (text == I64{0}) { I64{0} } else { jet_rt_string_clone(text) })
+        rt_text_store(out_text, if (text == I64{0}) { I64{0} } else { rt_text_clone(text) })
     }
     if (out_start != I64{0}) {
         rt_text_store(out_start, sync_load(wrapping(cur + CONTEXT_FRAME_START)))
@@ -985,8 +985,8 @@ context_frame_snapshot_to_err: fn(err_ptr: I64) {
             text: sync_load(wrapping(at + CONTEXT_FRAME_TEXT))
             file: sync_load(wrapping(at + CONTEXT_FRAME_FILE))
             line: sync_load(wrapping(at + CONTEXT_FRAME_LINE))
-            rt_text_store(row, if (text == I64{0}) { jet_rt_string_clone(rt_static_text("")) } else { jet_rt_string_clone(text) })
-            rt_text_store(wrapping(row + I64{8}), if (file == I64{0}) { jet_rt_string_clone(rt_static_text("")) } else { jet_rt_string_clone(file) })
+            rt_text_store(row, if (text == I64{0}) { rt_text_clone(rt_static_text("")) } else { rt_text_clone(text) })
+            rt_text_store(wrapping(row + I64{8}), if (file == I64{0}) { rt_text_clone(rt_static_text("")) } else { rt_text_clone(file) })
             rt_text_store(wrapping(row + I64{16}), line & I64{4294967295})
         }
         at = sync_load(wrapping(at + CONTEXT_NODE_NEXT))
@@ -1305,7 +1305,7 @@ context_on_stop_message: fn(kind: I64, a: I64, b: I64, c: I64, d: I64) -> I64 {
     if (kind == I64{4}) {
         if (a != I64{1}) {
             if (b == I64{0}) { return rt_text_copy(I64{0}, I64{0}) }
-            return jet_rt_string_clone(b)
+            return rt_text_clone(b)
         }
         message: jet_rt_string_builder_new()
         trap_build_msg_expected(message)
