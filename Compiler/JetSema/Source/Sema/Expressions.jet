@@ -401,7 +401,9 @@ sema_expr_check_method_call_expr: fn(receiver: Expr, method: String, method_span
     // A writing call on a place inside a shared cell edits the stored value
     // through the cell's locked-edit callback, not a read copy of the place.
     // Whatever a writing call stores into a cell must not close a strong
-    // cycle; that check runs once the call's references are recorded.
+    // cycle; that check runs once the call's references are recorded. An
+    // argument or index that may lock the cell again inside the edit is
+    // refused here (E0229); a statement binds those first.
     written_place: sema_stmt_binding_is_write_place(receiver)
     if written_place {
         if sema_shared_access_call_place(receiver, method_span, ^check) == .Val(cell) {
@@ -410,6 +412,7 @@ sema_expr_check_method_call_expr: fn(receiver: Expr, method: String, method_span
                     sema_call_marks_check_receiver(^check, receiver, value, SemaReceiverMarkFrame{receiver_span: expr_span(value), convention: Val(AccessConvention.Write), written_mark: true}, method)
                 }
             }
+            sema_shared_access_refuse_locking_edit(cell.handle, cell.place, args, ^check)
             rewritten: sema_shared_access_desugar_place_call(cell.handle, cell.place, cell.place_span, method, method_span, owner_type_args, type_args, args, cell.span, cell.name)
             edited: sema_check_expression(rewritten, expected, ^check)
             if receiver == .Place(value, _, _, _) {
@@ -426,6 +429,7 @@ sema_expr_check_method_call_expr: fn(receiver: Expr, method: String, method_span
         place: Expr.Place{value: receiver, access: PlaceAccess.Write, span: expr_span(receiver), id: AST_NODE_GENERATED}
         if sema_shared_access_call_place(place, method_span, ^check) == .Val(cell) {
             if sema_expr_shared_place_call_writes(receiver, method, method_span, owner_type_args, type_args, args, ^check) {
+                sema_shared_access_refuse_locking_edit(cell.handle, cell.place, args, ^check)
                 rewritten: sema_shared_access_desugar_place_call(cell.handle, cell.place, cell.place_span, method, method_span, owner_type_args, type_args, args, cell.span, cell.name)
                 edited: sema_check_expression(rewritten, expected, ^check)
                 sema_shared_cycle_check_call(receiver, args, ^check)

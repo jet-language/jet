@@ -172,9 +172,12 @@ leaf exported by a Core module the program imports (`App` under
 `App` too), else the one declaration any loaded Core module exports (`App`
 under `use { db: core.db }`, which loads `app` alone, is `app.App`). When
 none or several answer, whatever the order of the imports, the bare spelling
-names none of them. Type equality and the type interner both answer by that
-rule, and a compiler constant naming a Core type is checked against it while
-the compiler builds.
+names none of them and is refused where it is written (E0179
+`Jet.AmbiguousCoreTypeName`), once: the fix lists every qualified spelling,
+and when the program imports some of the declarations, an edit to review
+writes its first import's. Type equality and the type interner both answer
+by that rule, and a compiler constant naming a Core type is checked against
+it while the compiler builds.
 
 Parsed Core declarations retain their original module and owner identity, ordered
 generic binders (including authoritative empty binders), logical fields,

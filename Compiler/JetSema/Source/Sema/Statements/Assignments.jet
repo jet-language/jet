@@ -1122,24 +1122,48 @@ sema_stmt_check_shared_transaction: fn(transaction: Stmt, check: ^SemaBodyCheck)
     }
 }
 
-sema_stmt_check_shared_place_assignment: fn(handle: Expr, target: LValue, op: BinOp?, op_span: Span, expr: Expr, span: Span, payload: String, check: ^SemaBodyCheck) -> TStmt? {
-    needs_transaction: sema_shared_access_expr_touches_shared(expr, check.scopes)
-    ^value: expr
-    ^body: [Stmt]{}
-    if needs_transaction {
-        binding: ast_binding(SEMA_SHARED_HOISTED_RHS, expr_span(expr), false, expr, None)
-        body.push(Stmt.Val{binding: binding})
-        value = Expr.Ident{name: SEMA_SHARED_HOISTED_RHS, span: expr_span(expr), id: AST_NODE_GENERATED}
-    }
-    rewritten_expr: sema_shared_access_desugar_place_write(handle, target, op, op_span, value, span, payload)
-    if needs_transaction {
-        body.push(Stmt.Expr{expr: rewritten_expr})
-        transaction_span: Span{start: span.start, end: expr_span(expr).end}
-        transaction: Stmt.Transact{name: None, name_span: None, body: body, implicit: true, span: transaction_span}
+// A statement that edits a cell, after the values it binds first
+// (SemaSharedBound): in one implicit transaction when a bound value reads
+// shared state, so the read and the edit stay one atomic step; otherwise in a
+// plain block, as if the bindings were written ahead of the statement.
+sema_stmt_check_shared_bound: fn(bound: SemaSharedBound, check: ^SemaBodyCheck) -> TStmt? {
+    if bound.reads {
+        transaction: Stmt.Transact{name: None, name_span: None, body: bound.body, implicit: true, span: bound.span}
         return sema_stmt_check_shared_transaction(transaction, ^check)
     }
-    checked: sema_check_expression(rewritten_expr, Val(Type.Named{name: "Unit"}), ^check) ?? return None
-    Val(TStmt.ExprStmt{value: checked, span: expr_span(rewritten_expr)})
+    return_type: check.scopes.return_type
+    loop_depth: check.scopes.loop_depth
+    nested: sema_stmt_check_block(bound.body, return_type, ^check, "shared-edit@{bound.span.start}", loop_depth)
+    if !nested.complete { return None }
+    Val(TStmt.Region{body: nested.value, span: bound.span})
+}
+
+// The right side, then each index below the cell, binds first when it may
+// lock (sema_shared_access_bind_first): the order an assignment runs them.
+sema_stmt_check_shared_place_assignment: fn(handle: Expr, target: LValue, op: BinOp?, op_span: Span, expr: Expr, span: Span, payload: String, check: ^SemaBodyCheck) -> TStmt? {
+    all: sema_shared_access_bound_writes(expr, check.scopes) || sema_shared_access_target_bound_writes(target, check.scopes)
+    ^bound: SemaSharedBound{body: [Stmt]{}, all: all, reads: false, span: Span{start: span.start, end: expr_span(expr).end}}
+    value: sema_shared_access_bind_first(expr, ^bound, check.scopes)
+    bound_target: sema_shared_access_bind_first_target(target, ^bound, check.scopes)
+    if bound.body.len() == 0 {
+        rewritten_expr: sema_shared_access_desugar_place_write(handle, target, op, op_span, expr, span, payload)
+        checked: sema_check_expression(rewritten_expr, Val(Type.Named{name: "Unit"}), ^check) ?? return None
+        return Val(TStmt.ExprStmt{value: checked, span: expr_span(rewritten_expr)})
+    }
+    if value == .Val(bound_value) {
+        if bound_target == .Val(bound_place) {
+            bound.body.push(Stmt.Expr{expr: sema_shared_access_desugar_place_write(handle, bound_place, op, op_span, bound_value, span, payload)})
+        } else {
+            bound.body.push(Stmt.Expr{expr: sema_shared_access_desugar_place_write(handle, target, op, op_span, bound_value, span, payload)})
+        }
+    } else {
+        if bound_target == .Val(bound_place) {
+            bound.body.push(Stmt.Expr{expr: sema_shared_access_desugar_place_write(handle, bound_place, op, op_span, expr, span, payload)})
+        } else {
+            bound.body.push(Stmt.Expr{expr: sema_shared_access_desugar_place_write(handle, target, op, op_span, expr, span, payload)})
+        }
+    }
+    sema_stmt_check_shared_bound(bound, ^check)
 }
 
 sema_stmt_check_assignment_place: fn(target: LValue, compound: Bool, check: ^SemaBodyCheck) -> TExpr? {

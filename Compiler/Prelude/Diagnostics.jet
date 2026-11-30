@@ -3603,6 +3603,30 @@ LinkPlaceNotShared: struct {
     }
 }
 
+AmbiguousCoreTypeName: struct {
+    name: String,
+    choices: String,
+
+    impl Diagnostic {
+        code: "E0179",
+        safety_class: .Soundness,
+        safety_reason: "Each Core declaration of a shared name is its own type, so a bare name several of them answer would type the program with none of them.",
+        expert_path: "none: the qualified name picks one declaration",
+        meaning: "A bare Core type name that more than one Core declaration answers",
+        structured_fix: .SuggestedSourceEdit,
+        no_fix: None,
+        fix_safety: .NeedsReview,
+
+        what: fn(self) -> String { "`{self.name}` names more than one Core type here" }
+
+        why: fn(self) -> String {
+            "Each Core declaration of `{self.name}` is its own type, and more than one of them answers this bare name, so it means none of them"
+        }
+
+        fix: fn(self) -> String { "Write the qualified name of the one you mean: {self.choices}" }
+    }
+}
+
 YieldOutsideStream: struct {
     impl Diagnostic {
         code: "E0805",
@@ -4412,6 +4436,29 @@ CallMarkRequired: struct {
 
         fix: fn(self) -> String {
             "Write `^` before the named argument the quoted signature changes, or `^^` (or no mark) for a whole-name take."
+        }
+    }
+}
+
+SharedEditArgumentMayLock: struct {
+    cell: String,
+
+    impl Diagnostic {
+        code: "E0229",
+        safety_class: .Soundness,
+        safety_reason: "The cell's write lock is held while the argument runs and is not reentrant; an argument that locks the same cell again waits forever, and the program hangs with no report.",
+        expert_path: "none: no opt-in runs a locking argument inside a cell's edit",
+        meaning: "An argument of a writing call on a shared place, inside a larger expression, may lock the cell again",
+        no_fix: .Behavior,
+
+        what: fn(self) -> String { "`{self.cell}` is locked while this argument runs, and the argument may lock it again" }
+
+        why: fn(self) -> String {
+            "A writing call on a place inside a cell runs its arguments under the cell's write lock, which is not reentrant; a call or shared read in them that reaches the same cell waits forever"
+        }
+
+        fix: fn(self) -> String {
+            "Bind the argument to a name in a statement before this one (`value: …`) and pass the name; a write that is a statement of its own binds such arguments first"
         }
     }
 }

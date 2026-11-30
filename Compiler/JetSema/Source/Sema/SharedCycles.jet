@@ -366,14 +366,16 @@ sema_shared_cycle_check_stored: fn(found: {owner: Type, place: Type}?, span: Spa
 // a statement bound ahead of the edit (SEMA_SHARED_HOISTED_RHS) were checked
 // there.
 sema_shared_cycle_check_call: fn(place: Expr, args: [CallArg], check: ^SemaBodyCheck) {
-    sema_shared_cycle_check_call_filtered(place, args, false, ^check)
+    sema_shared_cycle_check_call_filtered(place, args, false, false, ^check)
 }
 
-priv sema_shared_cycle_check_call_filtered: fn(place: Expr, args: [CallArg], only_touching: Bool, check: ^SemaBodyCheck) {
+// `only_bound` checks only the arguments a statement binds ahead of the edit
+// (sema_shared_access_binds_first with `all`).
+priv sema_shared_cycle_check_call_filtered: fn(place: Expr, args: [CallArg], only_bound: Bool, all: Bool, check: ^SemaBodyCheck) {
     ^first_index: -1
     ^last_index: -1
     loop (index, argument) in args {
-        if only_touching && !sema_shared_access_expr_touches_shared(argument.expr, check.scopes) { skip }
+        if only_bound && !sema_shared_access_binds_first(argument.expr, all, check.scopes) { skip }
         if first_index < 0 { first_index = index }
         last_index = index
     }
@@ -388,7 +390,7 @@ priv sema_shared_cycle_check_call_filtered: fn(place: Expr, args: [CallArg], onl
     // the allowed extent starts at its receiver.
     ^allowed: [Span]{Span{start: expr_source_span(args[first_index].expr).start, end: expr_span(args[last_index].expr).end}}
     loop argument in args {
-        if only_touching && !sema_shared_access_expr_touches_shared(argument.expr, check.scopes) { skip }
+        if only_bound && !sema_shared_access_binds_first(argument.expr, all, check.scopes) { skip }
         if argument.expr == .Ident(name, _, _) && name.starts_with(SEMA_SHARED_HOISTED_RHS) { skip }
         // A place that holds no function value cannot store one: a function
         // argument (`kids.sort_by(fn(kid) { … })`) is a callback the call runs.
@@ -407,11 +409,14 @@ sema_shared_cycle_function_argument: fn(argument: Expr, check: ^SemaBodyCheck) -
 }
 
 // E0221 for the arguments a writing call statement binds ahead of its edit
-// (sema_shared_access_place_call_transaction): the ones that read shared state.
+// (sema_shared_access_place_call_bound).
 sema_shared_cycle_check_hoisted_call: fn(expr: Expr, check: ^SemaBodyCheck) {
     if expr == .MethodCall(receiver, _, _, _, _, args, _) {
+        all: sema_shared_access_call_binds_all(receiver, args, check.scopes)
         if receiver == .Place(value, _, _, _) {
-            sema_shared_cycle_check_call_filtered(value, args, true, ^check)
+            sema_shared_cycle_check_call_filtered(value, args, true, all, ^check)
+        } else {
+            sema_shared_cycle_check_call_filtered(receiver, args, true, all, ^check)
         }
     }
 }

@@ -2951,6 +2951,20 @@ that needs its cell captures a weak handle (`back: cell.downgrade()`, then
 (`cell.items.push(x)`) edits the stored value under the cell's write lock, like
 a field write.
 
+That lock is not reentrant, so the edit runs nothing that may take it again. A
+write that is a statement of its own evaluates first each argument, right side
+or index that may lock (one that calls, branches with `if`, or reads a shared
+field), in the statement's own order: an assignment's right side, then the
+place's indexes; a writing call's receiver indexes, then its arguments left to
+right. Then it runs the edit. `cell.items.push(make(cell))` therefore
+completes, with `make`'s own writes to `cell` landing first. When such a value
+reads shared state, it and the edit form one implicit transaction, so the
+statement stays one atomic step. A writing call inside a larger expression
+cannot run its arguments first: one that may lock is refused (E0229), and the
+fix is to bind it first (`at: last(cell)`, then
+`taken: cell.items.remove(at)`). See the
+[bind-first test](../../Tests/Cases/SharedTransaction/SharedEditBindsLockingArgumentsFirst.fixture/run.jet).
+
 The complete assignment place stays under that lock: `store.items[key] = value`
 updates the stored map, and nested field or indexed-record writes update the
 payload rather than a copied read. This also holds inside `#Transact` and through

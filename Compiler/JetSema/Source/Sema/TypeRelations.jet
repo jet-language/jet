@@ -3,6 +3,10 @@
 use jet_foundation.[
     CallContractRow,
     Diagnostic,
+    DiagnosticFixApplicability,
+    DiagnosticFixSafety,
+    TextEdit,
+    diagnostic_with_edit_grade,
     Expr,
     Func,
     Item,
@@ -1047,12 +1051,42 @@ sema_type_graph_resolve_unbound: fn(graph: SemaRegistrationGraph, name: String, 
 // declarations answer: the bare spelling then names none of them, whatever
 // the order of the imports.
 sema_type_core_scoped_head: fn(graph: SemaRegistrationGraph, name: String, caller: Int) -> String? {
-    if caller < 0 || module_is_core(graph.modules[caller].module_identity) { return None }
-    if !core_type_leaf_unowned(name) || symbol_builtin(SymbolKind.Type, name) != None { return None }
+    candidates: sema_type_core_leaf_candidates(graph, name, caller) ?? return None
     ^imported: SemaRegistrationRowRef?{None}
     ^imported_count: 0
-    ^loaded: SemaRegistrationRowRef?{None}
-    ^loaded_count: 0
+    loop candidate in candidates {
+        if candidate.alias != "" {
+            imported = Val(candidate.row)
+            imported_count += 1
+        }
+    }
+    if imported_count == 1 {
+        if imported == .Val(row) { return Val(sema_registration_nominal_spelling(graph, row)) }
+    }
+    if imported_count == 0 && candidates.len() == 1 {
+        return Val(sema_registration_nominal_spelling(graph, candidates[0].row))
+    }
+    None
+}
+
+// A loaded Core declaration a program's bare spelling of an unowned Core leaf
+// could name, with the alias the program imports its module under and the
+// place of that import among its imports ("" and -1 when it does not import
+// the module itself, only loads it through another).
+SemaTypeCoreLeafCandidate: struct {
+    row: SemaRegistrationRowRef,
+    alias: String,
+    position: Int,
+}
+
+// The exported Core type declarations of `name`, a bare Core leaf no one
+// Core declaration owns (core_type_leaf_unowned), that the loaded modules
+// hold, for the program module row `caller`. None for a Core caller, which
+// names Core types by module, and for a leaf with a bare owner.
+sema_type_core_leaf_candidates: fn(graph: SemaRegistrationGraph, name: String, caller: Int) -> [SemaTypeCoreLeafCandidate]? {
+    if caller < 0 || module_is_core(graph.modules[caller].module_identity) { return None }
+    if !core_type_leaf_unowned(name) || symbol_builtin(SymbolKind.Type, name) != None { return None }
+    ^candidates: [SemaTypeCoreLeafCandidate]{}
     loop row in sema_registration_nominal_rows_named(graph, name) {
         if !module_is_core(graph.modules[row.module_index].module_identity) || graph.modules[row.module_index].nominals[row.row].compiler_owned {
             skip
@@ -1060,36 +1094,101 @@ sema_type_core_scoped_head: fn(graph: SemaRegistrationGraph, name: String, calle
         nominal_kind: graph.modules[row.module_index].nominals[row.row].kind
         if nominal_kind == SemaRegistrationNominalKind.Trait || nominal_kind == SemaRegistrationNominalKind.TypeAlias { skip }
         if !core_module_has_type(graph.modules[row.module_index].module_name, name) { skip }
-        if sema_type_caller_imports_module(graph, caller, row.module_index) {
-            imported = Val(row)
-            imported_count += 1
-        }
-        loaded = Val(row)
-        loaded_count += 1
+        ^candidate: SemaTypeCoreLeafCandidate{row: row, alias: "", position: -1}
+        sema_type_caller_import_of(graph, caller, row.module_index, ^candidate)
+        candidates.push(candidate)
     }
-    if imported_count == 1 {
-        if imported == .Val(row) { return Val(sema_registration_nominal_spelling(graph, row)) }
-    }
-    if imported_count == 0 && loaded_count == 1 {
-        if loaded == .Val(row) { return Val(sema_registration_nominal_spelling(graph, row)) }
-    }
-    None
+    Val(candidates)
 }
 
-// Whether module row `caller` imports module row `target` itself (`use web:
-// core.web`), not only through a module it imports.
-sema_type_caller_imports_module: fn(graph: SemaRegistrationGraph, caller: Int, target: Int) -> Bool {
-    loop import in graph.modules[caller].imports {
+// Sets `candidate`'s alias and position from the first import of module row
+// `caller` that imports module row `target` itself (`use web: core.web`),
+// not only through a module it imports. An import of some of its names
+// (`use core.encoding.json.[parse]`) binds no alias: the plain `use`'s is
+// given.
+sema_type_caller_import_of: fn(graph: SemaRegistrationGraph, caller: Int, target: Int, candidate: ^SemaTypeCoreLeafCandidate) {
+    loop (position, import) in graph.modules[caller].imports {
         if sema_registration_module_index(graph, import.target_module_identity) == .Val(index) {
-            if index == target { return true }
+            if index == target {
+                candidate.alias = if import.declaration.alias != "" { "{import.declaration.alias}" } else { sema_type_module_word(graph.modules[target].module_name) }
+                candidate.position = position
+                return
+            }
         }
         loop binding in import.bindings {
             if binding.target_module_index == .Val(index) {
-                if index == target { return true }
+                if index == target {
+                    candidate.alias = if binding.symbol.kind == SymbolKind.Module && binding.local != "" { "{binding.local}" } else { sema_type_module_word(graph.modules[target].module_name) }
+                    candidate.position = position
+                    return
+                }
             }
         }
     }
-    false
+}
+
+// The last segment of a module name (`json` of `core.encoding.json`), the
+// alias a plain `use` binds.
+sema_type_module_word: fn(module_name: String) -> String {
+    word: module_name.cut_last(".") ?? return "{module_name}"
+    "{word.after}"
+}
+
+// The loaded Core declarations of `name`, written bare in program module row
+// `caller` and bound by nothing it sees, when `name` is an unowned Core leaf
+// that no one of them answers (sema_type_core_scoped_head): two or more the
+// caller's imports export, or none imported and two or more loaded, or none
+// loaded at all (an empty list). None when the spelling resolves or is no
+// such leaf, and for a bare `Group`, which is the task group handle
+// (sema_type_graph_resolve_named). Such a spelling names no type: E0179 is
+// its one report.
+sema_type_core_leaf_unanswered: fn(graph: SemaRegistrationGraph, caller: Int, name: String, generic_names: [String]) -> [SemaTypeCoreLeafCandidate]? {
+    if !graph.complete || caller < 0 || name == "Group" || !core_type_leaf_unowned(name) || generic_names.contains(name) || sema_type_graph_lookup_symbol_at(graph, caller, name) != None { return None }
+    candidates: sema_type_core_leaf_candidates(graph, name, caller) ?? return None
+    ^imported: 0
+    loop candidate in candidates {
+        if candidate.alias != "" { imported += 1 }
+    }
+    if imported == 1 || (imported == 0 && candidates.len() == 1) { return None }
+    Val(candidates)
+}
+
+// E0179 at `span` for a bare Core name no one declaration answers
+// (sema_type_core_leaf_unanswered). The fix lists each qualified spelling;
+// with imported declarations, the edit writes the first import's, which
+// changes the program's meaning, so it needs review.
+sema_type_core_leaf_ambiguity: fn(graph: SemaRegistrationGraph, caller: Int, name: String, generic_names: [String], span: Span) -> Diagnostic? {
+    candidates: sema_type_core_leaf_unanswered(graph, caller, name, generic_names) ?? return None
+    // The imported candidates, in the order of the caller's imports.
+    ^imported: [Int]{}
+    loop (index, candidate) in candidates {
+        if candidate.alias == "" { skip }
+        ^at: imported.len()
+        loop at > 0 && candidates[imported[at - 1]].position > candidate.position { at -= 1 }
+        imported.insert(at, index)
+    }
+    ^choices: [String]{}
+    if imported.len() > 0 {
+        loop index in imported { choices.push("`{candidates[index].alias}.{name}`") }
+    } else if candidates.len() > 0 {
+        loop candidate in candidates {
+            module_name: graph.modules[candidate.row.module_index].module_name
+            choices.push("`{sema_type_module_word(module_name)}.{name}` after `use {module_name}`")
+        }
+    } else {
+        loop module_name in core_type_modules(name) {
+            choices.push("`{sema_type_module_word(module_name)}.{name}` after `use {module_name}`")
+        }
+    }
+    ^listed: ""
+    loop (index, choice) in choices {
+        listed = if index == 0 { "{choice}" } else if index + 1 == choices.len() { "{listed} or {choice}" } else { "{listed}, {choice}" }
+    }
+    ambiguous: sema_error("E0179", span, "`{name}` names more than one Core type here", "each Core declaration of `{name}` is its own type, and more than one of them answers this bare name, so it means none of them", "write the qualified name of the one you mean: {listed}")
+    if imported.len() > 0 && sema_source_word_span(graph, caller, span, name) == .Val(written) {
+        return Val(diagnostic_with_edit_grade(ambiguous, TextEdit{span: written, new_text: "{candidates[imported[0]].alias}.{name}"}, DiagnosticFixApplicability.Suggested, DiagnosticFixSafety.NeedsReview))
+    }
+    Val(ambiguous)
 }
 
 // A size name (`U8`) nothing the caller sees binds is Core's alias of it
@@ -1571,17 +1670,20 @@ sema_type_graph_declares_assoc_type: fn(graph: SemaRegistrationGraph, name: Stri
 
 // Whether `ty`, a parameter type an argument is checked against, spells a
 // name the caller cannot resolve and no module declares as a type or a type
-// parameter, or a function type whose effect row names an unknown effect. The
-// declaration that wrote it already reported E0119, so the argument's
-// mismatch against it is no second error (#6294, #5540).
+// parameter, a bare Core name no one Core declaration answers
+// (sema_type_core_leaf_unanswered), or a function type whose effect row names
+// an unknown effect. The declaration that wrote it already reported E0119 or
+// E0179, so the argument's mismatch against it is no second error (#6294,
+// #5540).
 sema_type_names_undeclared: fn(graph: SemaRegistrationGraph, caller: Int, ty: Type, generic_names: [String]) -> Bool {
     if ty == {
         .Never -> sema_type_written_name_unknown(graph, caller, "Never", generic_names) && !sema_type_graph_declares_name(graph, "Never")
-        .Named(name) -> sema_type_written_name_unknown(graph, caller, name, generic_names) && !sema_type_graph_declares_name(graph, name)
+        .Named(name) -> (sema_type_written_name_unknown(graph, caller, name, generic_names) && !sema_type_graph_declares_name(graph, name)) || sema_type_core_leaf_unanswered(graph, caller, name, generic_names) != None
         .Apply(name, args) -> {
             if sema_type_written_name_unknown(graph, caller, name, generic_names) && !sema_type_graph_declares_name(graph, name) {
                 return true
             }
+            if sema_type_core_leaf_unanswered(graph, caller, name, generic_names) != None { return true }
             loop arg in args {
                 if sema_type_names_undeclared(graph, caller, arg, generic_names) { return true }
             }
@@ -1715,19 +1817,25 @@ sema_type_graph_declares_name: fn(graph: SemaRegistrationGraph, name: String) ->
 }
 
 // E0119 for every name a declared member type (`field: Foo`, `[Bar]?`,
-// `Foo<Int>`) writes that names nothing, in walk order, and E0363 for a
-// named union case whose name another member of its union takes.
+// `Foo<Int>`) writes that names nothing, E0179 for every bare Core name it
+// writes that more than one Core declaration answers
+// (sema_type_core_leaf_ambiguity), in walk order, and E0363 for a named
+// union case whose name another member of its union takes.
 sema_type_unknown_written_names: fn(graph: SemaRegistrationGraph, caller: Int, ty: Type, span: Span, generic_names: [String], diagnostics: ^[Diagnostic]) {
     if ty == {
         .Named(_) | .Never -> {
             name: type_written_head(ty)
             if sema_type_written_name_unknown(graph, caller, name, generic_names) {
                 diagnostics.push(sema_unknown_type_name(name, span, sema_type_declared_names(graph, caller), sema_source_word_span(graph, caller, span, name)))
+            } else if sema_type_core_leaf_ambiguity(graph, caller, name, generic_names, span) == .Val(ambiguous) {
+                diagnostics.push(ambiguous)
             }
         }
         .Apply(name, args) -> {
             if sema_type_written_name_unknown(graph, caller, name, generic_names) {
                 sema_unknown_generic_type_name(name, span, ^diagnostics)
+            } else if sema_type_core_leaf_ambiguity(graph, caller, name, generic_names, span) == .Val(ambiguous) {
+                diagnostics.push(ambiguous)
             } else if sema_type_family_size_refused(graph, caller, name, args, generic_names) == .Val(written) {
                 diagnostics.push(sema_error("E0314", span, "`{written}` is no size of the `{name}` family", "a number family has only its standard sizes: {foundation_family_size_list(name)}", "use a standard size, or a range type such as `Int(0..127)` for a narrower set of values"))
             }

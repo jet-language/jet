@@ -1,0 +1,61 @@
+package: {
+    name: "memory_shared_edit_binds_locking_arguments_first"
+    version: "0.1.0"
+    authority: { allow: [IO, Mem.Alloc, Mem.Rc, Time.Wait] }
+}
+
+// A statement that edits a shared cell runs only the edit under the cell's
+// write lock. An argument, right side or index that may lock the same cell
+// again (a call given the handle, a function value that captures it, a field
+// read through it) runs first, as if bound ahead of the statement; run inside
+// the edit, it would wait forever on the lock the edit holds. Binding keeps
+// the statement's order: an index read before an argument that writes it
+// (`bump(^at)`) still reads the value it had first.
+Holder: struct {
+    xs: [Int],
+    n: Int,
+}
+
+Rows: struct {
+    rows: [[Int]],
+}
+
+bump: fn(n: ^Int) -> Int {
+    n += 1
+    3
+}
+
+make: fn(h: Shared<Holder>) -> Int {
+    h.xs.push(1)
+    7
+}
+
+size: fn(h: Shared<Holder>) -> Int {
+    h.xs.len()
+}
+
+last: fn(h: Shared<Holder>) -> Int {
+    h.xs.len() - 1
+}
+
+run: fn() {
+    shared: Shared{Holder{xs: [], n: 0}}
+    shared.xs.push(make(shared))
+    print(shared.xs.len())
+    shared.n = make(shared)
+    shared.n += make(shared)
+    print("{shared.n} {shared.xs.len()}")
+    shared.xs.push(size(shared))
+    shared.xs.push(shared.n + 1)
+    shared.xs[last(shared)] = 5
+    count: fn() -> Int { shared.xs.len() }
+    shared.xs.push(count())
+    #Transact {
+        shared.xs.push(make(shared))
+    }
+    print(shared.xs)
+    grid: Shared{Rows{rows: [[Int]{}, [Int]{}]}}
+    ^at: 0
+    grid.rows[at].push(bump(^at))
+    print("{at} {grid.rows[0].len()} {grid.rows[1].len()}")
+}
