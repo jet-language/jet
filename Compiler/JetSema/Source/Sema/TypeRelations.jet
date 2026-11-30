@@ -38,9 +38,7 @@ use jet_foundation.[
     TypeTupleField,
     ViewProvenance,
     ViewProvenanceMap,
-    ViewSource,
     ViewSourcePath,
-    ViewSourceProjection,
     core_bare_source_declared,
     core_bare_source_module,
     core_module_export,
@@ -216,53 +214,13 @@ sema_view_slot_equal: fn(left: [String], right: [String]) -> Bool {
     true
 }
 
-sema_view_source_equal: fn(left: ViewSource, right: ViewSource) -> Bool {
-    if left == {
-        .Receiver -> if right == {
-            .Receiver -> true
-            .Parameter(_) | .Static(_, _) -> false
-        }
-        .Parameter(index) -> if right == {
-            .Parameter(other) -> index == other
-            .Receiver | .Static(_, _) -> false
-        }
-        .Static(module_path, name) -> if right == {
-            .Static(other_module, other_name) -> module_path == other_module && name == other_name
-            .Receiver | .Parameter(_) -> false
-        }
-    }
-}
-
-sema_view_projection_equal: fn(left: ViewSourceProjection, right: ViewSourceProjection) -> Bool {
-    if left == {
-        .Field(name) -> if right == {
-            .Field(other) -> name == other
-            .Index | .Range -> false
-        }
-        .Index -> if right == {
-            .Index -> true
-            .Field(_) | .Range -> false
-        }
-        .Range -> if right == {
-            .Range -> true
-            .Field(_) | .Index -> false
-        }
-    }
-}
-
-sema_view_source_path_equal: fn(left: ViewSourcePath, right: ViewSourcePath) -> Bool {
-    if !sema_view_source_equal(left.source, right.source) { return false }
-    if left.projections.len() != right.projections.len() { return false }
-    loop (index, projection) in left.projections {
-        if !sema_view_projection_equal(projection, right.projections[index]) { return false }
-    }
-    true
-}
-
+// Every view `candidate` names stays inside an owner `allowed` names: the
+// same source, reached through an allowed path's projections and maybe
+// more, so a callback returning `line[0..1]` meets a type's `from _0`.
 sema_view_sources_subset: fn(candidate: [ViewSourcePath], allowed: [ViewSourcePath]) -> Bool {
     loop path in candidate {
         found: loop allowed_path in allowed {
-            if sema_view_source_path_equal(path, allowed_path) {
+            if sema_function_view_source_within(allowed_path, path) {
                 break true
             }
         } ?? false

@@ -31,6 +31,7 @@ use jet_foundation.[
     type_name,
     type_unqualified_name,
     type_written_head,
+    ViewSourcePath,
 ]
 
 SemaSourceOrigin: enum {
@@ -716,6 +717,51 @@ sema_nested_fn_failure_mismatch: fn(required: Type, offered: Type, span: Span) -
     row: sema_diagnostic_row("E0638")
     what: row.what.replace("{{required}}", type_name(required)).replace("{{required_form}}", required_form).replace("{{offered_form}}", offered_form)
     Val(sema_error("E0638", span, what, row.why, row.fix))
+}
+
+// A function value offered for a function type whose return-view `from`
+// clause it does not keep: it prints like the required type, so the message
+// shows both with their `from` clauses, the offered one naming the arguments
+// its returned view borrows from.
+sema_view_from_fn_mismatch: fn(callee: String, index: Int, required: Type, offered: Type, span: Span) -> Diagnostic? {
+    shown: type_name(required)
+    if shown != type_name(offered) { return None }
+    required_from: sema_type_view_from_text(required)
+    if required_from == "" { return None }
+    Val(sema_error("E0112", span, "`{callee}` wants {shown}{required_from} for argument {index + 1}, but this is {shown}{sema_type_view_from_text(offered)}", "a function value's returned view may borrow only from the arguments its parameter type names after `from`", "return a view of an argument named after `from`, or widen the `from` clause of the parameter's function type"))
+}
+
+// The return-view `from` clause written after function type `ty`
+// (` from _0`, ` from (head: _0 | _1)`), its parameters by their `_N` index
+// since function types keep no parameter names; "" when it names no owner.
+sema_type_view_from_text: fn(ty: Type) -> String {
+    if ty == .Fn(_, _, _, _, _, views) {
+        map: views ?? return ""
+        if map.entries.len() == 1 && map.entries[0].slot.len() == 0 {
+            owners: sema_view_owners_text(map.entries[0].value.sources)
+            return if owners == "" { "" } else { " from {owners}" }
+        }
+        if map.entries.len() > 0 {
+            slots: [loop entry in map.entries { "{entry.slot.join(".")}: {sema_view_owners_text(entry.value.sources)}" }]
+            return " from ({slots.join(", ")})"
+        }
+    }
+    ""
+}
+
+// The owners views at `sources` borrow from, each once, joined as a `from`
+// clause joins them.
+sema_view_owners_text: fn(sources: [ViewSourcePath]) -> String {
+    ^owners: [String]{}
+    loop path in sources {
+        owner: if path.source == {
+            .Receiver -> "self"
+            .Parameter(parameter) -> "_{parameter}"
+            .Static(module_path, name) -> if module_path.len() > 0 { "static.{module_path}.{name}" } else { "static.{name}" }
+        }
+        if !owners.contains(owner) { owners.push(owner) }
+    }
+    owners.join(" | ")
 }
 
 // A slot whose check reports its own mismatch wording finds the generic
