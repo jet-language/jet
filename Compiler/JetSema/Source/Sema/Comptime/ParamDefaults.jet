@@ -5,13 +5,49 @@
 use jet_foundation.[
     Expr,
     ModuleID,
+    NameTable,
     TypedLitBody,
     module_index,
+    name_column,
+    name_column_get,
+    name_column_set,
+    name_column_table,
 ]
 
 SemaRunDefaultPrimary: struct {
     module_identity: ModuleID,
     key: String,
+}
+
+// The `#run` default primaries by dedup key (sema_run_default_cache_key): at
+// the key's id in `keys`, `rows` holds the primary's row in `primaries`, and
+// `texts` holds each row's key, so a merge reads them in insertion order.
+SemaRunDefaultCache: struct {
+    keys: NameTable{name_column_table()},
+    rows: [Int]{name_column()},
+    primaries: [SemaRunDefaultPrimary]{[SemaRunDefaultPrimary]{}},
+    texts: [String]{[String]{}},
+}
+
+sema_run_default_cache_get: fn(cache: SemaRunDefaultCache, key: String) -> SemaRunDefaultPrimary? {
+    row: name_column_get(cache.keys, cache.rows, key) ?? return None
+    Val(cache.primaries[row])
+}
+
+// Binds `key` to `primary`, replacing any earlier primary of that key.
+sema_run_default_cache_set: fn(cache: ^SemaRunDefaultCache, key: String, primary: SemaRunDefaultPrimary) {
+    if name_column_get(cache.keys, cache.rows, key) == .Val(row) {
+        cache.primaries[row] = primary.copy()
+        return
+    }
+    name_column_set(^cache.keys, ^cache.rows, key, cache.primaries.len())
+    cache.primaries.push(primary.copy())
+    cache.texts.push("{key}")
+}
+
+// Binds every key of `from` in `into`, in `from`'s insertion order.
+sema_run_default_cache_merge: fn(into: ^SemaRunDefaultCache, from: SemaRunDefaultCache) {
+    loop (row, key) in from.texts { sema_run_default_cache_set(^into, key, from.primaries[row]) }
 }
 
 SemaRunDefaultAlias: struct {
@@ -237,8 +273,8 @@ sema_run_default_dedup_add: fn(
     graph: SemaRegistrationGraph,
     source: SemaComptimeBodySource,
     known: ^SemaComptimeKeySet,
-    default_cache: [String:SemaRunDefaultPrimary],
-    batch_primaries: ^[String:SemaRunDefaultPrimary],
+    default_cache: SemaRunDefaultCache,
+    batch_primaries: ^SemaRunDefaultCache,
     body_sources: ^[SemaComptimeItemSource],
     run_sources: ^[SemaComptimeItemSource],
     aliases: ^[SemaRunDefaultAlias],
@@ -248,8 +284,8 @@ sema_run_default_dedup_add: fn(
         return
     }
     if sema_run_default_cache_key(graph, source) == .Val(cache_key) {
-        ^existing: default_cache.get(cache_key)
-        if existing == None { existing = batch_primaries.get(cache_key) }
+        ^existing: sema_run_default_cache_get(default_cache, cache_key)
+        if existing == None { existing = sema_run_default_cache_get(batch_primaries, cache_key) }
         if existing == .Val(primary) {
             aliases.push(SemaRunDefaultAlias{
                 primary_module: primary.module_identity,
@@ -262,10 +298,10 @@ sema_run_default_dedup_add: fn(
             body_sources.push(item)
             return
         }
-        batch_primaries[cache_key] = SemaRunDefaultPrimary{
+        sema_run_default_cache_set(^batch_primaries, cache_key, SemaRunDefaultPrimary{
             module_identity: source.module_identity,
             key: "{source.key}",
-        }
+        })
     }
     body_sources.push(item)
     run_sources.push(sema_comptime_body_item_source(source))

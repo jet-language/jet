@@ -37,6 +37,7 @@ use jet_foundation.[
     Item,
     Marker,
     ModuleCap,
+    NameTable,
     NamedSpan,
     Span,
     TGenericParam,
@@ -50,6 +51,12 @@ use jet_foundation.[
     effect_value_is_valued,
     effect_vocabulary_access,
     expr_span,
+    name_column,
+    name_column_get,
+    name_column_set,
+    name_column_table,
+    name_find,
+    name_intern,
     sema_effect_covers,
     type_carrier_identity,
     type_name,
@@ -122,12 +129,20 @@ SemaLibraryEffectDenial: struct {
     span: Span,
 }
 
-// The library effects each function reaches, and the ancestors of each
-// reached token (empty for an effect that is no kind of another).
+// The library effects each function reaches, the ancestors of each reached
+// token that is a kind of another, and the tokens `#Effect` traits name.
 SemaLibraryEffectReach: struct {
     reached: [[String]],
-    ancestry: [String:[String]],
-    trait_tokens: [String:Bool]{[String:Bool]{}},
+    ancestry: SemaEffectAncestry,
+    trait_tokens: NameTable{name_column_table()},
+}
+
+// The ancestors of each token that is a kind of another effect: `rows` binds
+// a token to its list in `lists`; a token that is no kind of another is unbound.
+SemaEffectAncestry: struct {
+    keys: NameTable{name_column_table()},
+    rows: [Int]{name_column()},
+    lists: [[String]]{[[String]]{}},
 }
 
 // Metadata extracted from an `#Effect(...)` marker on a trait declaration.
@@ -713,10 +728,10 @@ sema_effect_emit_covers_generic: fn(discharged: String, effect_name: String, cal
 
 // Whether every call from `caller` to `callee_key` discharges `effect_name`
 // (either directly or via an ancestor of `effect_name` in `ancestry`).
-sema_effect_edge_discharges: fn(caller: SemaEffectNode, callee_key: String, callee_type_params: [String], effect_name: String, ancestry: [String:[String]]) -> Bool {
+sema_effect_edge_discharges: fn(caller: SemaEffectNode, callee_key: String, callee_type_params: [String], effect_name: String, ancestry: SemaEffectAncestry) -> Bool {
     rare: caller.rare ?? return false
     if rare.discharged_calls.len() == 0 { return false }
-    if rare.undischarged_callees.get(callee_key) == Val(true) { return false }
+    if name_find(rare.undischarged_callees, callee_key) != None { return false }
     ^matched_any: false
     loop call in rare.discharged_calls {
         if call.callee != callee_key { skip }
@@ -727,7 +742,8 @@ sema_effect_edge_discharges: fn(caller: SemaEffectNode, callee_key: String, call
                 covered = true
                 break
             }
-            if ancestry.get(effect_name) == .Val(ancestors) {
+            if name_column_get(ancestry.keys, ancestry.rows, effect_name) == .Val(row) {
+                ancestors: ancestry.lists[row]
                 loop ancestor in ancestors {
                     if discharged == ancestor || sema_effect_covers(discharged, ancestor) {
                         covered = true
@@ -757,22 +773,27 @@ sema_library_effect_seed_one: fn(reached: ^[String], pending: ^[SemaEffectPendin
 // trait calls name with the effects they are kinds of, and every one a
 // function it can call reaches (minus effects discharged by `#Context`).
 sema_library_effect_reach: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> SemaLibraryEffectReach {
-    ^ancestry: [String:[String]]{}
-    ^trait_tokens: [String:Bool]{}
+    ^ancestry: SemaEffectAncestry{}
+    ^trait_tokens: name_column_table()
+    ^any_trait: false
     loop node in nodes {
         rare: node.rare ?? skip
         loop row in rare.library_rows {
-            if row.ancestors.len() > 0 && ancestry.get(row.token) == None {
-                ancestry[row.token] = row.ancestors.copy()  // copy: the map keeps its own list.
+            if row.ancestors.len() > 0 && name_column_get(ancestry.keys, ancestry.rows, row.token) == None {
+                name_column_set(^ancestry.keys, ^ancestry.rows, row.token, ancestry.lists.len())
+                ancestry.lists.push(row.ancestors.copy())  // copy: the ancestry keeps its own list.
             }
-            if row.is_trait { trait_tokens[row.token] = true }
+            if row.is_trait {
+                ^_: name_intern(^trait_tokens, row.token)
+                any_trait = true
+            }
         }
         loop direct in rare.direct_library {
-            trait_tokens[direct.name] = true
+            ^_: name_intern(^trait_tokens, direct.name)
+            any_trait = true
         }
     }
-    any_kind: ancestry.len() > 0
-    any_trait: trait_tokens.len() > 0
+    any_kind: ancestry.lists.len() > 0
     any_value: loop node in nodes {
         if node.rare == .Val(rare) && rare.library_rows.any(fn(row) { effect_value_is_valued(row.token) }) {
             break true
@@ -794,8 +815,11 @@ sema_library_effect_reach: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> Sema
             sema_library_effect_seed_one(^reached[index], ^pending, index, row.token, row.ancestors)
         }
         loop direct in rare.direct_library {
-            ancestors: ancestry.get(direct.name) ?? [String]{}
-            sema_library_effect_seed_one(^reached[index], ^pending, index, direct.name, ancestors)
+            if name_column_get(ancestry.keys, ancestry.rows, direct.name) == .Val(row) {
+                sema_library_effect_seed_one(^reached[index], ^pending, index, direct.name, ancestry.lists[row])
+            } else {
+                sema_library_effect_seed_one(^reached[index], ^pending, index, direct.name, [String]{})
+            }
         }
     }
     ^cursor: 0
@@ -822,9 +846,10 @@ sema_library_effect_check_traits: fn(node: SemaEffectNode, reach: SemaLibraryEff
     if reached.len() == 0 { return }
     rare: node.rare ?? SEMA_EFFECT_NODE_NO_RARE
     loop token in reached {
-        if reach.trait_tokens.get(token) != Val(true) { skip }
+        if name_find(reach.trait_tokens, token) == None { skip }
         ^covered: sema_library_effect_row_names(rare.library_rows, token)
-        if !covered && reach.ancestry.get(token) == .Val(ancestors) {
+        if !covered && name_column_get(reach.ancestry.keys, reach.ancestry.rows, token) == .Val(row) {
+            ancestors: reach.ancestry.lists[row]
             loop ancestor in ancestors {
                 if sema_library_effect_row_names(rare.library_rows, ancestor) {
                     covered = true
@@ -924,7 +949,8 @@ sema_library_effect_check_kinds: fn(node: SemaEffectNode, reach: SemaLibraryEffe
     }
     loop token in reached {
         if !token.contains("/") || own.contains(effect_value_base(token)) { skip }
-        ancestors: reach.ancestry.get(token) ?? skip
+        ancestry_row: name_column_get(reach.ancestry.keys, reach.ancestry.rows, token) ?? skip
+        ancestors: reach.ancestry.lists[ancestry_row]
         if ancestors.len() == 0 { skip }
         root: ancestors[ancestors.len() - 1]
         if root.contains("/") || !roots.contains(root) || ancestors.any(fn(ancestor) { named.contains(ancestor) }) {

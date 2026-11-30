@@ -15,6 +15,7 @@ use jet_foundation.[
     InternerDelta,
     Marker,
     MarkerHook,
+    NameTable,
     Span,
     SymbolID,
     TFieldRef,
@@ -27,6 +28,9 @@ use jet_foundation.[
     diagnostic_with_label,
     expr_source_start,
     expr_span,
+    name_find,
+    name_intern,
+    name_table_sized,
     type_name,
     type_syntax,
 ]
@@ -38,7 +42,8 @@ SemaEveryFieldTarget: struct {
     display_name: String,
     type_args: [Type]?,
     marker_span: Span,
-    skipped: [String:Bool],
+    // The stored field names `except:` skips, each interned once.
+    skipped: NameTable,
 }
 
 // Check every `#EveryField(of: T)` marker attached to `func` against its
@@ -73,8 +78,8 @@ sema_every_field_check_function: fn(func: Func, flat: FnBody, environment: SemaS
         ^missed: [String]{}
         loop field in nominal.fields {
             if field.computed { skip }
-            if target.skipped.get(field.symbol.name) != None { skip }
-            if read.get(field.symbol.name) == None { missed.push("`{field.symbol.name}`") }
+            if name_find(target.skipped, field.symbol.name) != None { skip }
+            if name_find(read, field.symbol.name) == None { missed.push("`{field.symbol.name}`") }
         }
         if missed.len() > 0 {
             listed: missed.join(", ")
@@ -154,7 +159,7 @@ sema_every_field_parse_except: fn(
     stored_fields: [String],
     computed_fields: [String],
     diagnostics: ^[Diagnostic],
-) -> [String:Bool]? {
+) -> NameTable? {
     elements: if except_expr == {
         .ListLit(items, _, _) -> items
         .TypedLit(_, body, _, _) -> if body == {
@@ -171,12 +176,12 @@ sema_every_field_parse_except: fn(
         }
     }
     listed_stored: if stored_fields.len() == 0 { "none" } else { ([loop name in stored_fields { "`{name}`" }]).join(", ") }
-    ^skipped: [String:Bool]{}
+    ^skipped: name_table_sized(8)
     ^had_error: false
     loop entry in elements {
         entry_span: Span{start: expr_source_start(entry), end: expr_span(entry).end}
         if entry == .Field(base, member, member_span, _) && sema_expr_is_bare_subject(base) {
-            if skipped.get(member) != None {
+            if name_find(skipped, member) != None {
                 diagnostics.push(sema_error("E0976", entry_span, "duplicate skipped field `.{member}` in `#EveryField` `except:`", "each deliberately skipped stored field of `{display_name}` should appear at most once in `except:`", "remove the duplicate `.{member}` from `except:`"))
                 had_error = true
                 skip
@@ -206,7 +211,7 @@ sema_every_field_parse_except: fn(
                 had_error = true
                 skip
             }
-            skipped[member] = true
+            ^_: name_intern(^skipped, member)
             skip
         }
         if sema_field_ref_extract_chain(entry) != None {
@@ -277,7 +282,7 @@ sema_every_field_resolve_target: fn(marker: Marker, environment: SemaScopeEnviro
         diagnostics.push(sema_error("E0974", marker.span, "`#EveryField(of: {display_name})` cannot check inaccessible private {noun} {listed}", "stored {noun} {listed} on `{display_name}` {verb} not visible in this module, so this function cannot read every stored field of `{display_name}`", "move this `#EveryField` function into `{nominal.symbol.name}`'s module, or make {listed} visible"))
         return None
     }
-    ^skipped: [String:Bool]{}
+    ^skipped: name_table_sized(8)
     except_index: sema_every_field_arg_index(marker, "except", if marker.args.len() == 2 && of_index == 0 { Val(1) } else { None })
     if except_index == .Val(ex_idx) {
         if sema_marker_rules_marker_expression(marker, ex_idx) == .Val(except_expr) {
@@ -409,20 +414,20 @@ sema_every_field_map_value: fn(subject_ty: Type?) -> Type? {
     None
 }
 
-sema_every_field_pattern: fn(shape: BodyPatternShape, subject_ty: Type?, target: SemaEveryFieldTarget, read: ^[String:Bool], environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) {
+sema_every_field_pattern: fn(shape: BodyPatternShape, subject_ty: Type?, target: SemaEveryFieldTarget, read: ^NameTable, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) {
     if shape == {
         .Struct(fields, _) -> {
             matched: if subject_ty == .Val(st) { sema_every_field_type_matches(st, target, environment, program, generic_params) } else { false }
             loop field in fields {
                 if field == {
                     .Bind(field_name, local, _) -> {
-                        if matched && local != "_" { read[field_name] = true }
+                        if matched && local != "_" { ^_: name_intern(^read, field_name) }
                     }
                     .Value(field_name, _, _) -> {
-                        if matched { read[field_name] = true }
+                        if matched { ^_: name_intern(^read, field_name) }
                     }
                     .Nested(field_name, nested, _) -> {
-                        if matched { read[field_name] = true }
+                        if matched { ^_: name_intern(^read, field_name) }
                         nested_ty: if subject_ty == .Val(st) { sema_every_field_struct_field_type(st, field_name, environment, program, generic_params) } else { None }
                         sema_every_field_pattern(nested.shape, nested_ty, target, ^read, environment, program, generic_params)
                     }
@@ -478,7 +483,7 @@ sema_every_field_pattern: fn(shape: BodyPatternShape, subject_ty: Type?, target:
     }
 }
 
-sema_every_field_if_cond: fn(condition: BodyIfCond, tree: BodyTree, target: SemaEveryFieldTarget, read: ^[String:Bool], environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam], type_delta: [InternerDelta]) {
+sema_every_field_if_cond: fn(condition: BodyIfCond, tree: BodyTree, target: SemaEveryFieldTarget, read: ^NameTable, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam], type_delta: [InternerDelta]) {
     if condition == {
         .Plain(_) -> {}
         .And(left, right) -> {
@@ -492,10 +497,10 @@ sema_every_field_if_cond: fn(condition: BodyIfCond, tree: BodyTree, target: Sema
     }
 }
 
-sema_every_field_note_guard_path: fn(path: [TFieldRef], target: SemaEveryFieldTarget, read: ^[String:Bool]) {
+sema_every_field_note_guard_path: fn(path: [TFieldRef], target: SemaEveryFieldTarget, read: ^NameTable) {
     loop field in path {
         if field.owner == Val(target.symbol_id) {
-            read[field.name] = true
+            ^_: name_intern(^read, field.name)
         }
     }
 }
@@ -513,14 +518,15 @@ sema_every_field_field_node_matches: fn(receiver: Int, field: TFieldRef, tree: B
     false
 }
 
-sema_every_field_collect_reads: fn(tree: BodyTree, written: [Int:Bool], target: SemaEveryFieldTarget, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam], type_delta: [InternerDelta]) -> [String:Bool] {
-    ^read: [String:Bool]{}
+// The stored field names of `target` the body reads, each interned once.
+sema_every_field_collect_reads: fn(tree: BodyTree, written: [Int:Bool], target: SemaEveryFieldTarget, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam], type_delta: [InternerDelta]) -> NameTable {
+    ^read: name_table_sized(16)
     interner: program.registration_graph.interner
     loop statement in tree.stmts {
         if statement == .StructDestructure(temp, _, _, binds, _) {
             if sema_every_field_type_matches(temp.ty, target, environment, program, generic_params) {
                 loop bind in binds {
-                    if bind.local.name != "_" { read[bind.field] = true }
+                    if bind.local.name != "_" { ^_: name_intern(^read, bind.field) }
                 }
             }
         }
@@ -548,13 +554,13 @@ sema_every_field_collect_reads: fn(tree: BodyTree, written: [Int:Bool], target: 
         kind: node.kind
         if kind == .Field(receiver, field) && written.get(node.id) == None {
             if sema_every_field_field_node_matches(receiver, field, tree, target, environment, program, generic_params, type_delta) {
-                read[field.name] = true
+                ^_: name_intern(^read, field.name)
             }
         }
         if kind == .OptField(base, member, _) {
             if sema_every_field_option_inner(sema_every_field_node_type(interner, type_delta, tree, base)) == .Val(inner) {
                 if sema_every_field_type_matches(inner, target, environment, program, generic_params) {
-                    read[member] = true
+                    ^_: name_intern(^read, member)
                 }
             }
         }

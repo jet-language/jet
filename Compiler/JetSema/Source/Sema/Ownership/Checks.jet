@@ -458,7 +458,8 @@ sema_ownership_block_allocator_refuses: fn(state: SemaOwnershipState, places: [S
 // block.
 sema_ownership_check_context_borrow_escape: fn(lambda: TLambda, span: Span, state: SemaOwnershipState, diagnostics: ^[Diagnostic]) {
     if state.context_borrows.len() == 0 { return }
-    ^reported: [String:Bool]{[String:Bool]{}}
+    // The few effect tokens already reported, one E0783 each.
+    ^reported: [String]{}
     sema_ownership_scan_lambda_effect_escape(lambda, span, state.context_borrows, ^reported, ^diagnostics)
 }
 
@@ -473,19 +474,19 @@ sema_ownership_check_returned_context_borrow_escape: fn(expr: TExpr, span: Span,
     })
 }
 
-sema_ownership_scan_lambda_effect_escape: fn(lambda: TLambda, span: Span, borrows: [SemaOwnershipContextBorrow], reported: ^[String:Bool], diagnostics: ^[Diagnostic]) {
+sema_ownership_scan_lambda_effect_escape: fn(lambda: TLambda, span: Span, borrows: [SemaOwnershipContextBorrow], reported: ^[String], diagnostics: ^[Diagnostic]) {
     tree_each_lambda_child(lambda, fn(child_expr: TExpr) {
         sema_ownership_scan_expr_effect_escape(child_expr, span, borrows, ^reported, ^diagnostics)
     })
 }
 
-sema_ownership_scan_expr_effect_escape: fn(expr: TExpr, span: Span, borrows: [SemaOwnershipContextBorrow], reported: ^[String:Bool], diagnostics: ^[Diagnostic]) {
+sema_ownership_scan_expr_effect_escape: fn(expr: TExpr, span: Span, borrows: [SemaOwnershipContextBorrow], reported: ^[String], diagnostics: ^[Diagnostic]) {
     if expr.kind == .HostCall(call) {
         if call == .EffectCall(_, effect_token, _, _, _, _, _) {
             loop borrow in borrows {
                 if borrow.effect_token == effect_token && (borrow.borrowed || borrow.has_write_receiver) {
-                    if reported.get(borrow.effect_token) == None {
-                        reported[borrow.effect_token] = true
+                    if !reported.contains(borrow.effect_token) {
+                        reported.push(borrow.effect_token)
                         diagnostics.push(sema_error("E0783", span, "Scoped `#Context` handler for `{borrow.effect_name}` cannot escape into a spawned task or escaping closure", "A borrowed `#Context({borrow.effect_name}: ^local)` handler or an `#Effect` trait with `^self` methods is scoped to the current task and block; sharing it across tasks or letting it outlive the block would race or dangle", "Call `{borrow.effect_name}` inside the `#Context` block without spawning a task that uses it, or install an owned `self`-only handler"))
                     }
                     break
