@@ -1567,8 +1567,12 @@ jet_eval_ir_list_header: fn(s: ^JetEvalIRState, data: Int, length: Int, target: 
 }
 
 // The 24 bytes of the String value (JetRuntime Text.jet, layout A) of
-// `text`: its bytes inline when at most 23, else owning a runtime String of
-// them (data, length, then the owned tag 0x80 over the String's header).
+// `text`, in the form the runtime's own copy takes (rt_text_copy_into): its
+// bytes inline when at most 23; up to 40 a compact text, a 40-byte counted
+// block of the child's heap holding the bytes (data, length, then the owned
+// tag 0x80 with the compact bit 48 over the block's payload), so the value
+// keeps no more than rule R lets it; longer, owning a runtime String of them
+// (data, length, then the owned tag 0x80 over the String's header).
 jet_eval_ir_text_value_bytes: fn(s: ^JetEvalIRState, text: String) -> [U8]? {
     bytes: text.bytes()
     ^value: [U8]{}
@@ -1576,6 +1580,18 @@ jet_eval_ir_text_value_bytes: fn(s: ^JetEvalIRState, text: String) -> [U8]? {
         loop byte in bytes { value.push(byte) }
         loop value.len() < 23 { value.push(U8{0}) }
         value.push(U8{192 + bytes.len()})
+        return Val(value)
+    }
+    if bytes.len() <= 40 {
+        // jet_rt_alloc(40, 8) is jet_rt_alloc_8(40) (Text.jet
+        // rt_text_compact): one counted block, its count 1.
+        payload: jet_eval_native_alloc(^s, 40, 8) ?? return None
+        if !jet_eval_native_put(^s, payload, bytes) { return None }
+        x64_comptime_put_word(^value, payload)
+        x64_comptime_put_word(^value, bytes.len())
+        x64_comptime_put_word(^value, payload)
+        value[22] = U8{1}
+        value[23] = U8{128}
         return Val(value)
     }
     header: jet_eval_ir_store_text(^s, text) ?? return None
