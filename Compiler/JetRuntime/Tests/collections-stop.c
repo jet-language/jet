@@ -12,7 +12,7 @@ extern bool jet_rt_comptime_begin(uint64_t fuel, uint64_t depth);
 extern void jet_rt_comptime_work(uint64_t units);
 extern void jet_rt_comptime_end(void);
 extern uint64_t jet_rt_session_propagate(void);
-extern int64_t jet_rt_string_from_static(int64_t data, int64_t length);
+extern void jet_rt_string_from_static_into(int64_t out, int64_t data, int64_t length);
 extern void jet_rt_free(int64_t address, int64_t size, int64_t alignment);
 extern void collections_stop_test(int64_t family, int64_t unary, int64_t binary,
                                   int64_t show, int64_t release, int64_t list_drop);
@@ -41,12 +41,14 @@ static int64_t binary(int64_t env, int64_t a, int64_t b, int64_t output) {
     if (!stopped()) *(unsigned char *)(intptr_t)output = 0;
     return 0;
 }
-static int64_t show(int64_t input) {
+static int64_t show(int64_t input, int64_t out) {
     (void)input;
     // Poison must never be read or dropped by join on the stopped edge.
-    if (stopped()) return 1;
+    int64_t *words = (int64_t *)(intptr_t)out;
+    if (stopped()) { words[0] = words[1] = words[2] = 1; return 0; }
     static const char text[] = "x";
-    return jet_rt_string_from_static((int64_t)(intptr_t)text, 1);
+    jet_rt_string_from_static_into(out, (int64_t)(intptr_t)text, 1);
+    return 0;
 }
 static void release(int64_t env) {
     (void)env;

@@ -6,9 +6,10 @@
 // cannot erase completed outcomes.
 //
 // Per test:
-//   test.invoke(env) -> String?  calls the body; null on success, else the
-//                                failure message (a Result error's Debug
-//                                text, or "test returned no value" for None).
+//   test.invoke(env, out) -> Int calls the body; 0 on success, else 1 with
+//                                the failure message (a Result error's Debug
+//                                text, or "test returned no value" for None)
+//                                written as the String value at `out`.
 //                                A property body's env is the property
 //                                context: each parameter is generated from
 //                                it and the rendered inputs handed over
@@ -292,7 +293,7 @@ ir_test_exit: fn(m: ^IRModule, b: ^IRBuilder, code: Int) {
     _: ir_emit(^b.f, IROp.Unreachable, -1, -1, -1, -1, b.line)
 }
 
-// test.invoke(env) for the test body `body`.
+// test.invoke(env, out) for the test body `body`.
 ir_test_invoke: fn(m: ^IRModule, p: IRProgram, body: Int, failures: ^[IRBuildFailure]) -> Int {
     ^b: ir_test_builder(m, "test.invoke", body, "invoke")
     b.line = m.functions[body].line
@@ -300,10 +301,9 @@ ir_test_invoke: fn(m: ^IRModule, p: IRProgram, body: Int, failures: ^[IRBuildFai
     pointer_row: ir_pointer_row(^m)
     env_name: ir_intern_name(^m, "env")
     env: ir_new_slot(^b, pointer_row, IRSlotKind.Param, env_name)
-    b.f.result = pointer_row
+    out: ir_new_slot(^b, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "out"))
+    b.f.result = ir_word_row(^m)
     no_args: [Int]{}
-    null: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.Const, null, 0, -1, -1, b.line)
     ^result: -1
     if m.functions[body].param_count > 0 { result = ir_test_property_call(^m, p, ^b, body, env, span) } else {
         row: m.functions[body].result
@@ -326,10 +326,10 @@ ir_test_invoke: fn(m: ^IRModule, p: IRProgram, body: Int, failures: ^[IRBuildFai
                     err_row: ir_value_type(^m, p, err_ty) ?? pointer_row
                     error: ir_load_at(m, ^b, result, 8, err_row)
                     text: ir_render(^m, p, ^b, err_ty, error, IRRender.Debug, span)
-                    // The returned message's handle outlives the dropped carrier.
-                    owned_word: ir_test_message_word(^m, ^b, text)
+                    // The message outlives the dropped carrier.
+                    reported: ir_test_message(^m, p, ^b, out, text)
                     ir_test_drop(m, ^b, result)
-                    ir_emit(^b.f, IROp.Return, -1, owned_word, -1, -1, b.line)
+                    ir_emit(^b.f, IROp.Return, -1, reported, -1, -1, b.line)
                     ir_end(^b.f, b.line)
                 }
             }
@@ -340,8 +340,8 @@ ir_test_invoke: fn(m: ^IRModule, p: IRProgram, body: Int, failures: ^[IRBuildFai
                     absent: ir_is_null(^m, ^b, result)
                     ir_open_if(^b.f, absent, b.line)
                     message: ir_test_text(^m, ^b, "test returned no value")
-                    message_word: ir_test_message_word(^m, ^b, message)
-                    ir_emit(^b.f, IROp.Return, -1, message_word, -1, -1, b.line)
+                    reported: ir_test_message(^m, p, ^b, out, message)
+                    ir_emit(^b.f, IROp.Return, -1, reported, -1, -1, b.line)
                     ir_end(^b.f, b.line)
                 }
             }
@@ -351,18 +351,16 @@ ir_test_invoke: fn(m: ^IRModule, p: IRProgram, body: Int, failures: ^[IRBuildFai
         }
         ir_test_drop(m, ^b, result)
     }
-    ir_emit(^b.f, IROp.Return, -1, null, -1, -1, b.line)
+    passed: ir_word_const(^m, ^b, 0)
+    ir_emit(^b.f, IROp.Return, -1, passed, -1, -1, b.line)
     ir_test_finish(^m, p, b, ^failures)
 }
 
-// The pointer word test.invoke returns for the failure message `text`: an
-// owned handle of it (jet_rt_string_hold), which the test runtime takes;
-// `text` itself is released when the frame owned it.
-ir_test_message_word: fn(m: ^IRModule, b: ^IRBuilder, text: Int) -> Int {
-    row: ir_pointer_row(^m)
-    word: ir_runtime(^m, ^b, "jet_rt_string_hold", [Int]{text}, row)
-    ir_release(m, ^b, text)
-    word
+// The word test.invoke returns for the failure message `text`: 1, with
+// `text` written as the String value at `out`, which the test runtime owns.
+ir_test_message: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, out: Int, text: Int) -> Int {
+    ir_store_at(^m, p, ^b, out, 0, text)
+    ir_word_const(^m, ^b, 1)
 }
 
 // The call of property body `body` on parameters generated from the property
@@ -417,7 +415,6 @@ ir_test_property_reject: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int,
         b.bindings.push(IRBinding{name: param.local.name, slot: values[index], owned: false, symbol: symbol})
     }
     bool_row: ir_type_row(^m, Type.Bool) ?? 0
-    pointer_row: ir_pointer_row(^m)
     loop clause in pre {
         condition: ir_expr(^m, p, ^b, clause.condition)
         if ir_failed(b) || condition < 0 { break }
@@ -428,9 +425,8 @@ ir_test_property_reject: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int,
         loop value in values {
             if b.fresh[value] { ir_test_drop(m, ^b, value) }
         }
-        null: ir_temp(m, ^b, pointer_row)
-        ir_emit(^b.f, IROp.Const, null, 0, -1, -1, b.line)
-        ir_emit(^b.f, IROp.Return, -1, null, -1, -1, b.line)
+        passed: ir_word_const(^m, ^b, 0)
+        ir_emit(^b.f, IROp.Return, -1, passed, -1, -1, b.line)
         ir_end(^b.f, b.line)
     }
     ir_truncate_bindings(^b, mark)

@@ -733,14 +733,17 @@ iter_repeat: fn(source: I64, count: I64, loops: Bool) -> I64 {
     jet_rt_native_iter_drop(source)
 }
 
-// The joined text as the String value at `out`; empty after a stop.
+// The joined text as the String value at `out`; empty after a stop. Each
+// element's text is the String value its show writes to `text`; a stopped
+// show leaves `text` unwritten.
 #Export(c) jet_rt_native_iter_join_into: fn(out: I64, source: I64, separator: I64, meta: I64) {
     builder: jet_rt_string_builder_new()
     slot: coll_slot_new(iter_meta(source))
+    text: jet_rt_alloc(I64{24}, I64{8})
     ^at: I64{0}
     loop iter_pull(source, slot) {
         if (at != I64{0}) { jet_rt_string_builder_push(builder, separator) }
-        text: coll_call1(trap_word(wrapping(meta + I64{24})), slot)
+        ^_: coll_call2(trap_word(wrapping(meta + I64{24})), slot, text)
         if (jet_rt_session_propagate() != I64{0}) {
             coll_slot_drop(slot, iter_meta(source))
             break
@@ -750,15 +753,15 @@ iter_repeat: fn(source: I64, count: I64, loops: Bool) -> I64 {
         coll_slot_drop(slot, iter_meta(source))
         at += I64{1}
     }
+    jet_rt_free(text, I64{24}, I64{8})
     jet_rt_free(slot, coll_size(iter_meta(source)), I64{8})
     jet_rt_native_iter_drop(source)
-    result: rt_text_finish(builder)
     if (jet_rt_session_propagate() != I64{0}) {
-        jet_rt_string_drop(result)
+        jet_rt_string_drop(builder)
         rt_text_put_inline(out, I64{0}, I64{0})
         return
     }
-    rt_text_settle(out, result)
+    jet_rt_string_builder_finish_into(out, builder)
 }
 
 #Export(c) jet_rt_native_iter_compare: fn(source: I64, other: I64, meta: I64, by_value: I64) -> I64 {
