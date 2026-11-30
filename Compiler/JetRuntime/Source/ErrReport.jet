@@ -1,5 +1,5 @@
 // Reuses its typed field order and root rendering; no display-text
-// reconstruction. Err96 is borrowed; output E4 is owned.
+// reconstruction. The Err is borrowed; output E4 is owned.
 err_append: fn(out: I64, text: I64) {
     if (text != I64{0}) { rt_text_append(out, rt_text_data(text), rt_text_len(text)) }
 }
@@ -14,21 +14,19 @@ err_spaces: fn(out: I64, depth: I64) {
 
 err_root: fn(out: I64, error: I64, depth: I64) {
     if (depth == I64{0}) {
-        code: rt_text_word(wrapping(error + ERR_CODE))
         rt_text_push_word(out, I64{9071462425195077}, I64{7})  // "Error: "
-        if (code != I64{0} && rt_text_len(code) != I64{0}) {
-            err_append(out, code)
+        if (rt_text_word(wrapping(error + ERR_HAS_CODE)) != I64{0} && rt_text_len(wrapping(error + ERR_CODE)) != I64{0}) {
+            err_append(out, wrapping(error + ERR_CODE))
             rt_text_push_word(out, I64{8250}, I64{2})  // ": "
         }
     } else {
         err_spaces(out, depth)
         rt_text_push_word(out, I64{9071406657921379}, I64{7})  // cause:
     }
-    err_append(out, rt_text_word(wrapping(error + ERR_MESSAGE)))
-    identity: rt_text_word(wrapping(error + ERR_IDENTITY))
-    if (identity != I64{0}) {
+    err_append(out, wrapping(error + ERR_MESSAGE))
+    if (rt_text_word(wrapping(error + ERR_HAS_IDENTITY)) != I64{0}) {
         rt_text_push_word(out, I64{2322280091611310112}, I64{8})
-        err_append(out, identity)
+        err_append(out, wrapping(error + ERR_IDENTITY))
         rt_text_push_scalar(out, I64{41})
     }
     cause: rt_text_word(wrapping(error + ERR_CAUSE))
@@ -45,11 +43,11 @@ err_root: fn(out: I64, error: I64, depth: I64) {
         err_spaces(out, depth + I64{1})
         rt_text_push_word(out, I64{2338626483652554595}, I64{8})
         rt_text_push_scalar(out, I64{40})
-        err_append(out, rt_text_word(wrapping(frame + I64{8})))
+        err_append(out, wrapping(frame + ERR_ROW_SECOND))
         rt_text_push_scalar(out, I64{58})
-        rt_text_push_number(out, rt_text_word(wrapping(frame + I64{16})))
+        rt_text_push_number(out, rt_text_word(wrapping(frame + ERR_ROW_WORDS)))
         rt_text_push_word(out, I64{2112041}, I64{3})
-        err_append(out, rt_text_word(frame))
+        err_append(out, frame)
         row += I64{1}
     }
     conversions: rt_text_word(wrapping(wrapping(error + ERR_CONVERSIONS) + I64{16}))
@@ -60,9 +58,9 @@ err_root: fn(out: I64, error: I64, depth: I64) {
         err_spaces(out, depth + I64{1})
         rt_text_push_word(out, I64{7598542776408371043}, I64{8})
         rt_text_push_word(out, I64{540700271}, I64{4})
-        err_append(out, rt_text_word(frame))
+        err_append(out, frame)
         rt_text_push_word(out, I64{540945696}, I64{4})
-        err_append(out, rt_text_word(wrapping(frame + I64{8})))
+        err_append(out, wrapping(frame + ERR_ROW_SECOND))
         row += I64{1}
     }
 }
@@ -102,8 +100,9 @@ err_json_quote: fn(out: I64, text: I64) {
     rt_text_push_scalar(out, I64{34})
 }
 
-err_json_optional: fn(out: I64, text: I64) {
-    if (text == I64{0}) { err_json_null(out) } else { err_json_quote(out, text) }
+// The `String?` (presence word `has`, value at `at`) of `record`.
+err_json_optional: fn(out: I64, record: I64, has: I64, at: I64) {
+    if (rt_text_word(wrapping(record + has)) == I64{0}) { err_json_null(out) } else { err_json_quote(out, wrapping(record + at)) }
 }
 
 err_json_hop: fn(out: I64, hop: I64) {
@@ -127,7 +126,7 @@ err_json_hop: fn(out: I64, hop: I64) {
 err_json_details: fn(out: I64, details: I64) {
     rt_text_push_word(out, I64{7953754356895326843}, I64{8})
     rt_text_push_word(out, I64{3809908}, I64{3})
-    err_json_quote(out, rt_text_word(wrapping(details + ERR_DETAILS_VARIANT)))
+    err_json_quote(out, wrapping(details + ERR_DETAILS_VARIANT))
     rt_text_push_word(out, I64{8314889994848576044}, I64{8})
     rt_text_push_word(out, I64{8075810}, I64{3})
     data_value: rt_text_word(wrapping(wrapping(details + ERR_DETAILS_FIELDS) + I64{16}))
@@ -135,9 +134,9 @@ err_json_details: fn(out: I64, details: I64) {
     loop row < rt_text_word(wrapping(details + ERR_DETAILS_FIELDS)) {
         if (row != I64{0}) { rt_text_push_scalar(out, I64{44}) }
         field: wrapping(data_value + row * ERR_FIELD_BYTES)
-        err_json_quote(out, rt_text_word(field))
+        err_json_quote(out, field)
         rt_text_push_scalar(out, I64{58})
-        err_append(out, rt_text_word(wrapping(field + I64{8})))  // canonical JSON value
+        err_append(out, wrapping(field + ERR_ROW_SECOND))  // canonical JSON value
         row += I64{1}
     }
     rt_text_push_word(out, I64{7165919078633319549}, I64{8})
@@ -156,17 +155,16 @@ err_json_details: fn(out: I64, details: I64) {
 err_json: fn(out: I64, error: I64, journey: I64) {
     jet_rt_string_builder_push(out, rt_static_text("{{\"schema\":\"jet.err/v1\",\"message\""))
     rt_text_push_scalar(out, I64{58})
-    err_json_quote(out, rt_text_word(wrapping(error + ERR_MESSAGE)))
+    err_json_quote(out, wrapping(error + ERR_MESSAGE))
     rt_text_push_word(out, I64{4189022085447885356}, I64{8})
-    err_json_optional(out, rt_text_word(wrapping(error + ERR_CODE)))
+    err_json_optional(out, error, ERR_HAS_CODE, ERR_CODE)
     rt_text_push_word(out, I64{2478514117919580716}, I64{8})
     rt_text_push_scalar(out, I64{58})
     cause: rt_text_word(wrapping(error + ERR_CAUSE))
     if (cause == I64{0}) { err_json_null(out) } else { err_json(out, cause, I64{0}) }
-    identity: rt_text_word(wrapping(error + ERR_IDENTITY))
-    if (identity != I64{0}) {
+    if (rt_text_word(wrapping(error + ERR_HAS_IDENTITY)) != I64{0}) {
         jet_rt_string_builder_push(out, rt_static_text(",\"typed_identity\":"))
-        err_json_quote(out, identity)
+        err_json_quote(out, wrapping(error + ERR_IDENTITY))
     }
     ^row: I64{0}
     if (rt_text_word(wrapping(error + ERR_CONTEXT)) != I64{0}) {
@@ -176,11 +174,11 @@ err_json: fn(out: I64, error: I64, journey: I64) {
             if (row != I64{0}) { rt_text_push_scalar(out, I64{44}) }
             frame: data + row * ERR_CONTEXT_BYTES
             rt_text_push_word(out, I64{4189038663854989947}, I64{8})
-            err_json_quote(out, rt_text_word(frame))
+            err_json_quote(out, frame)
             rt_text_push_word(out, I64{4189022119707157036}, I64{8})
-            err_json_quote(out, rt_text_word(wrapping(frame + I64{8})))
+            err_json_quote(out, wrapping(frame + ERR_ROW_SECOND))
             rt_text_push_word(out, I64{4189022128297484844}, I64{8})
-            rt_text_push_number(out, rt_text_word(wrapping(frame + I64{16})))
+            rt_text_push_number(out, rt_text_word(wrapping(frame + ERR_ROW_WORDS)))
             rt_text_push_scalar(out, I64{125})
             row += I64{1}
         }
@@ -215,10 +213,10 @@ err_json: fn(out: I64, error: I64, journey: I64) {
             frame: data + row * ERR_CONVERSION_BYTES
             rt_text_push_word(out, I64{7305808869231633019}, I64{8})
             rt_text_push_word(out, I64{14882}, I64{2})
-            err_json_quote(out, rt_text_word(frame))
+            err_json_quote(out, frame)
             rt_text_push_word(out, I64{8387223622006350380}, I64{8})
             rt_text_push_word(out, I64{14882}, I64{2})
-            err_json_quote(out, rt_text_word(wrapping(frame + I64{8})))
+            err_json_quote(out, wrapping(frame + ERR_ROW_SECOND))
             rt_text_push_scalar(out, I64{125})
             row += I64{1}
         }

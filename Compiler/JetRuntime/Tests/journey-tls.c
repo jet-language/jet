@@ -13,7 +13,7 @@ _Static_assert(sizeof(Text)==32,"Text body: data, length, capacity, cache");
 typedef struct { W length, capacity; void *data; } List;
 typedef struct { Text *function, *file; W line,column; Text *note; W count; Text *source; } Hop;
 typedef struct { Hop *origin; List hops; } Journey;
-typedef struct Err { Text *message,*code; struct Err *cause; Text *identity; List context,conversions; void *details; } Err;
+typedef struct Err Err;
 extern char **environ;
 extern void jet_rt_host_arguments(W,W,W);
 extern Text *jet_rt_string_from_static(const char *,W);

@@ -5,7 +5,7 @@ use {
     jet_foundation.[AccessConvention, BinEndian, BinMatchPart, BinOp, BodyNode, COMPTIME_SITE_TRAIT, DeclID, Span, StrMatchPart, SymbolID, Type, TBinaryPatternPart, TBuiltinOp, BodyCallArg, TCanonicalField, TComptimeEnumArg, TComptimeField, TComptimeKey, TComptimeMapEntry, TComptimeValue, TDestructureBinding, BodyEnumArg, BodyEnumPayload, NodeKind, FnBody, TFuncKind, BodyHandleOp, BodyIfCond, BodyLambda, BodyListSpreadPart, TLocal, BodyMapPatternEntry, BodyMatchArm, TMethodRef, BodyMixedArm, BodyNestedPattern, TNumericOp, BodyOrFallback, TPanicLoc, BodyPattern, BodyPatternBinding, BodyPatternShape, BodyRangeArm, BodyRequireKind, TStaticOwner, BodyStrPart, BodyStructFieldValue, TTextPatternPart, TTryConvert, TypeTupleField, comptime_site_constant_key, measure_literal_value, body_each_expr_child, body_each_or_fallback_child, body_each_stmt_child, body_node_index, body_stmt, checked_generated_local, checked_user_local, type_carrier_identity, StmtKind]
     jet_foundation.[AutoVectorizationFacts, FunctionCallMetadata, core_identity_is, function_param_writes, ir_host_value_name, name_column_get, name_column_set, number_argument_value, symbol_key_names, symbol_none, type_is_once_fn]
     jet_foundation.[ComponentSignatureDescriptor, ComponentTypeDescriptor, ComponentTypeField, FAILURE_INTO_ERR_METHOD]
-    jet_backend.[ERR_CONTEXT, ERR_CONTEXT_BYTES, ERR_CONVERSIONS, ERR_CONVERSION_BYTES, ERR_DETAILS, ERR_DETAILS_BYTES, ERR_DETAILS_END, ERR_DETAILS_FIELDS, ERR_DETAILS_HAS_SPAN, ERR_DETAILS_START, ERR_DETAILS_VARIANT, ERR_FIELD_BYTES, ERR_IDENTITY, ERR_PAYLOAD]
+    jet_backend.[ERR_CONTEXT, ERR_CONTEXT_BYTES, ERR_CONVERSIONS, ERR_CONVERSION_BYTES, ERR_DETAILS, ERR_DETAILS_BYTES, ERR_DETAILS_END, ERR_DETAILS_FIELDS, ERR_DETAILS_HAS_SPAN, ERR_DETAILS_START, ERR_DETAILS_VARIANT, ERR_FIELD_BYTES, ERR_HAS_IDENTITY, ERR_IDENTITY, ERR_PAYLOAD, ERR_ROW_SECOND, ERR_ROW_WORDS]
     jet_sema.[sema_type_def_instance_type]
 }
 
@@ -5594,8 +5594,9 @@ ir_receiver_access: fn(kind: TFuncKind) -> String {
 // Err, then each compiler-owned record its fields reach, in the order a walk
 // of those fields first reaches it, with its fields in declaration order. Err's
 // private metadata is the identity, context, conversion and details words; a
-// context frame, conversion and detail field are the runtime's Context24,
-// Conversion16 and Field16 rows, and a detail span its has_span/start/end words.
+// context frame, conversion and detail field are the runtime's rows of two
+// String values (then the frame's line word), and a detail span its
+// has_span/start/end words.
 IRErrABIRecord: struct {
     name: String,
     fields: [String],
@@ -10123,6 +10124,7 @@ ir_comptime_default_err: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type,
         }
     }
     if ir_comptime_field(metadata, "typed_identity") == .Val(.Present(identity)) {
+        ir_comptime_err_word(^m, p, ^b, error, Int{ERR_HAS_IDENTITY}, 1)
         ir_comptime_err_text(^m, p, ^b, error, Int{ERR_IDENTITY}, identity, span)
     }
     frames: ir_comptime_field(metadata, "context_frames") ?? TComptimeValue.List{values: []}
@@ -10166,14 +10168,12 @@ ir_comptime_field: fn(fields: [TComptimeField], name: String) -> TComptimeValue?
     None
 }
 
-// Stores the String constant `text` at byte `at` of `base`, a word of the
-// native JetErr the runtime owns: the held handle of the value
-// (ir_text_hold), as the runtime's own writers store one (Err.jet).
+// Stores the String constant `text` at byte `at` of `base`, a String value of
+// the native JetErr the runtime owns (Err.jet).
 ir_comptime_err_text: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, at: Int, text: TComptimeValue, span: Span) {
     value: ir_comptime(^m, p, ^b, Type.String, text, span)
     if value < 0 { return }
-    held: ir_text_hold(^m, ^b, value)
-    ir_store_at(^m, p, ^b, base, at, held)
+    ir_store_at(^m, p, ^b, base, at, value)
 }
 
 // Stores the machine word `word` at byte `at` of `base`.
@@ -10184,7 +10184,8 @@ ir_comptime_err_word: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, a
 
 // The rows `items` (a List of records) as the native inline List at byte `at`
 // of `base` (length, capacity, data): a buffer of `stride`-byte rows, each the
-// texts `texts` names in order, then the Int `number` names.
+// two texts `texts` names in order (String values at 0 and ERR_ROW_SECOND),
+// then the Int `number` names (ERR_ROW_WORDS).
 ir_comptime_err_rows: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, at: Int, stride: Int, items: TComptimeValue, texts: [String], number: String?, span: Span) {
     rows: if items == {
         .List(values) -> values
@@ -10203,7 +10204,7 @@ ir_comptime_err_rows: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, a
         }
         loop (position, name) in texts {
             text: ir_comptime_field(fields, name) ?? return ir_fail(^b, span, "default Err metadata row without {name}")
-            ir_comptime_err_text(^m, p, ^b, buffer, index * stride + position * 8, text, span)
+            ir_comptime_err_text(^m, p, ^b, buffer, index * stride + position * Int{ERR_ROW_SECOND}, text, span)
         }
         if number == .Val(name) {
             word: if ir_comptime_field(fields, name) == {
@@ -10212,7 +10213,7 @@ ir_comptime_err_rows: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, a
                     return ir_fail(^b, span, "default Err metadata row without {name}")
                 }
             }
-            ir_comptime_err_word(^m, p, ^b, buffer, index * stride + texts.len() * 8, word)
+            ir_comptime_err_word(^m, p, ^b, buffer, index * stride + Int{ERR_ROW_WORDS}, word)
         }
     }
     ir_comptime_err_word(^m, p, ^b, base, at, count)

@@ -9,12 +9,14 @@
 typedef intptr_t W;
 typedef struct { char *data; W length, capacity, cache; } Text;
 typedef struct { W length, capacity; void *data; } List;
-typedef struct { Text *text, *file; W line; } Context;
-typedef struct { Text *source, *target; } Conversion;
-typedef struct { Text *name, *value; } Field;
-typedef struct { Text *variant; List fields; W has_span, start, end; } Details;
-typedef struct Err { Text *message, *code; struct Err *cause; Text *identity; List context, conversions; Details *details; W *payload; } Err;
-_Static_assert(sizeof(Text)==32 && sizeof(Err)==96 && sizeof(Details)==56 && sizeof(Context)==24 && sizeof(Conversion)==16 && sizeof(Field)==16,"canonical native error ABI");
+// Every Err text is a String value in place; a `String?` is a presence word
+// before its value.
+typedef struct { JetString text, file; W line; } Context;
+typedef struct { JetString source, target; } Conversion;
+typedef struct { JetString name, value; } Field;
+typedef struct { JetString variant; List fields; W has_span, start, end; } Details;
+typedef struct Err { JetString message; W has_code; JetString code; struct Err *cause; W has_identity; JetString identity; List context, conversions; Details *details; W *payload; } Err;
+_Static_assert(sizeof(Text)==32 && sizeof(Err)==160 && sizeof(Details)==72 && sizeof(Context)==56 && sizeof(Conversion)==48 && sizeof(Field)==48,"canonical native error ABI");
 typedef struct { Text *function, *file; W line, column; Text *note; W count; Text *source; } Hop;
 typedef struct { Hop *origin; List hops; } Journey;
 _Static_assert(sizeof(Hop)==56 && sizeof(Journey)==32,"canonical native Journey ABI");
@@ -62,6 +64,10 @@ static void equal_value(JetString value,const char *expected) {
     assert(jet_string_len(&value)==(int64_t)strlen(expected));
     assert(!memcmp(jet_string_data(&value),expected,strlen(expected)));
     jet_rt_string_drop((Text *)(void *)&value);
+}
+static void same(const JetString *value,const char *expected) {
+    assert(jet_string_len(value)==(int64_t)strlen(expected));
+    assert(!memcmp(jet_string_data(value),expected,strlen(expected)));
 }
 static Text borrowed(char *value) { return (Text){value,(W)strlen(value),0,0}; }
 static void journey_goldens(void) {
@@ -211,27 +217,28 @@ int main(void) {
     Text *message=text("outer"), *code=text("E42"), *cause_message=text("inner");
     Err *cause=jet_err_from_message(cause_message);
     jet_rt_string_drop(cause_message);
-    // cause TAKEN; message and code are borrowed and shared by one more owner.
+    // cause TAKEN; message and code are borrowed and cloned into the record's
+    // own String values: short texts copy inline and share no owner.
     assert(owners(message)==1 && owners(code)==1);
     Err *value=jet_rt_record_new_jet_err(message,&code,cause);
-    assert(value->cause==cause && value->message==message && value->code==code && owners(message)==2 && owners(code)==2);
+    assert(value->cause==cause && value->has_code==1 && jet_string_is_inline(&value->message) && jet_string_is_inline(&value->code) && owners(message)==1 && owners(code)==1);
+    same(&value->message,"outer"); same(&value->code,"E42");
     jet_rt_string_drop(message); jet_rt_string_drop(code);
     Text *source=text("Source"), *target=text("Target");
     Err *converted=jet_err_apply_conversion(value,source,target,NULL);
     jet_rt_string_drop(source); jet_rt_string_drop(target); jet_rt_handle_drop_jet_err(value);
     Context *context=jet_rt_alloc(sizeof(*context),8);
-    *context=(Context){text("note\n\t\"\\\177\302\200"),text("main.jet"),7};
+    *context=(Context){jet_string_static("note\n\t\"\\\177\302\200"),jet_string_static("main.jet"),7};
     converted->context=(List){1,1,context};
     Details *details=jet_rt_alloc(sizeof(*details),8);
     Field *field=jet_rt_alloc(sizeof(*field),8);
-    *field=(Field){text("n"),text("[1,{\"x\":true}]")};
-    *details=(Details){text("Variant"),{1,1,field},1,10,20};
+    *field=(Field){jet_string_static("n"),jet_string_static("[1,{\"x\":true}]")};
+    *details=(Details){jet_string_static("Variant"),{1,1,field},1,10,20};
     converted->details=details;
-    // A clone is a fresh record over fresh rows; its texts are shared owners.
-    // The identity is also the conversion row's source, so the clone adds two.
-    W identity_owners=owners(converted->identity);
+    // A clone is a fresh record over fresh rows holding its own String values.
     Err *clone=jet_rt_handle_clone_jet_err(converted);
-    assert(clone!=converted && clone->cause!=converted->cause && clone->identity==converted->identity && owners(clone->identity)==identity_owners+2);
+    assert(clone!=converted && clone->cause!=converted->cause && clone->has_identity==1 && !memcmp(&clone->identity,&converted->identity,sizeof(JetString)));
+    same(&clone->identity,"Source");
     assert(clone->context.data!=converted->context.data && clone->conversions.data!=converted->conversions.data);
     assert(clone->details!=details && clone->details->fields.data!=details->fields.data);
     assert(jet_rt_handle_eq_jet_err(converted,clone));
@@ -266,6 +273,6 @@ int main(void) {
     jet_rt_handle_drop_jet_err(value);
     assert(jet_rt_program_allocator_fact(2)==0); // LIVE BYTES, not allocation history
     jet_rt_program_allocator_restore(mode,cap);
-    puts("Err96: taken cause, deep clone/projection/metadata, shared payload node, root+wire bytes, ledger zero");
+    puts("Err: taken cause, deep clone/projection/metadata, shared payload node, root+wire bytes, ledger zero");
     return 0;
 }

@@ -8,7 +8,7 @@ use {
     jet_foundation.[BUILD_DEBUG, CompilerThreads, DeclTable, IR_MARKER_ARG_VALUE, Interner, NameTable, SymbolTable, TComptimeEnumArg, TComptimeField, TComptimeKey, TComptimeKeyField, TComptimeMapEntry, TComptimeReport, TComptimeValue, TConstantDef, TImplDef, TTypeDef, Type, build_debug_on, compiler_threads_single, compiler_threads_taken, checked_comptime_integer_key, symbol_table_count, type_name, FnBody]
     jet_ir.[IRBuildFailure, IRMember, IRModule, IRProgram, IRSourceTexts, IR_OPTION_INT_NONE, ir_build_roots_in, ir_declared_field_type, ir_default_err, ir_default_err_drift, ir_enum_def, ir_fixed_shape, ir_foreign_index, ir_handle_row_is, ir_host_value_row, ir_keyed_function, ir_list_stride, ir_map_row_hashed, ir_map_shape, ir_option_inline, ir_program_bind, ir_program_new, ir_program_put_constant, ir_program_take_sources, ir_row_args, ir_row_ty, ir_source_index, ir_source_texts, ir_static_map_order, ir_struct_members, ir_text_row, ir_tuple_members, ir_type_args, ir_type_def, ir_type_handle_row, ir_untag, ir_value_type, ir_variant_members]
     jet_sema.[SemaCheckedForeignFunction]
-    jet_backend.[ERR_BYTES, ERR_CAUSE, ERR_CODE, ERR_CONTEXT, ERR_CONTEXT_BYTES, ERR_CONVERSIONS, ERR_CONVERSION_BYTES, ERR_DETAILS, ERR_DETAILS_BYTES, ERR_DETAILS_END, ERR_DETAILS_FIELDS, ERR_DETAILS_HAS_SPAN, ERR_DETAILS_START, ERR_DETAILS_VARIANT, ERR_FIELD_BYTES, ERR_IDENTITY, ERR_MESSAGE]
+    jet_backend.[ERR_BYTES, ERR_CAUSE, ERR_CODE, ERR_CONTEXT, ERR_CONTEXT_BYTES, ERR_CONVERSIONS, ERR_CONVERSION_BYTES, ERR_DETAILS, ERR_DETAILS_BYTES, ERR_DETAILS_END, ERR_DETAILS_FIELDS, ERR_DETAILS_HAS_SPAN, ERR_DETAILS_START, ERR_DETAILS_VARIANT, ERR_FIELD_BYTES, ERR_HAS_CODE, ERR_HAS_IDENTITY, ERR_IDENTITY, ERR_MESSAGE, ERR_ROW_SECOND, ERR_ROW_WORDS]
 }
 
 // What one IR evaluation produced: its value (when it completed with data),
@@ -391,10 +391,10 @@ jet_eval_ir_err_data: fn(s: ^JetEvalIRState, p: IRProgram, ty: Type, error: Int)
         return None
     }
     message: jet_eval_ir_err_text(^s, error, ERR_MESSAGE) ?? return None
-    code: jet_eval_ir_err_optional_text(^s, error, ERR_CODE) ?? return None
+    code: jet_eval_ir_err_optional_text(^s, error, ERR_HAS_CODE, ERR_CODE) ?? return None
     cause_word: jet_eval_ir_read_word(^s, error + Int{ERR_CAUSE}) ?? return None
     cause: if cause_word == 0 { TComptimeValue.Failed{report: TComptimeReport.Clean{ty: ty.copy()}} } else { TComptimeValue.Present{value: jet_eval_ir_err_data(^s, p, ty, cause_word) ?? return None} }
-    identity: jet_eval_ir_err_optional_text(^s, error, ERR_IDENTITY) ?? return None
+    identity: jet_eval_ir_err_optional_text(^s, error, ERR_HAS_IDENTITY, ERR_IDENTITY) ?? return None
     frames: jet_eval_ir_err_rows(^s, error + Int{ERR_CONTEXT}, Int{ERR_CONTEXT_BYTES}, "__jet_ErrorContextFrame", [String]{"text", "file"}, Val("line")) ?? return None
     conversions: jet_eval_ir_err_rows(^s, error + Int{ERR_CONVERSIONS}, Int{ERR_CONVERSION_BYTES}, "__jet_ErrorConversion", [String]{"source", "target"}, None) ?? return None
     details_word: jet_eval_ir_read_word(^s, error + Int{ERR_DETAILS}) ?? return None
@@ -448,26 +448,26 @@ jet_eval_ir_err_data: fn(s: ^JetEvalIRState, p: IRProgram, ty: Type, error: Int)
     })
 }
 
-// The String whose header word is at byte `offset` of `base`.
+// The String value at byte `offset` of `base`.
 jet_eval_ir_err_text: fn(s: ^JetEvalIRState, base: Int, offset: I64) -> TComptimeValue? {
-    header: jet_eval_ir_read_word(^s, base + Int{offset}) ?? return None
-    text: jet_eval_ir_text(^s, header) ?? return None
+    text: jet_eval_ir_text(^s, base + Int{offset}) ?? return None
     Val(TComptimeValue.String{value: text})
 }
 
-// The `String?` whose header word (0: none) is at byte `offset` of `base`.
-jet_eval_ir_err_optional_text: fn(s: ^JetEvalIRState, base: Int, offset: I64) -> TComptimeValue? {
-    header: jet_eval_ir_read_word(^s, base + Int{offset}) ?? return None
-    if header == 0 {
+// The `String?` of `base`: its presence word (0: none) at byte `has`, its
+// String value at byte `offset`.
+jet_eval_ir_err_optional_text: fn(s: ^JetEvalIRState, base: Int, has: I64, offset: I64) -> TComptimeValue? {
+    present: jet_eval_ir_read_word(^s, base + Int{has}) ?? return None
+    if present == 0 {
         return Val(TComptimeValue.Failed{report: TComptimeReport.Clean{ty: Type.String}})
     }
-    text: jet_eval_ir_text(^s, header) ?? return None
+    text: jet_eval_ir_text(^s, base + Int{offset}) ?? return None
     Val(TComptimeValue.Present{value: TComptimeValue.String{value: text}})
 }
 
 // The native inline List at `list` (length, capacity, data) of `stride`-byte
-// rows, each read as a `record` of the texts `texts` names in order, then the
-// Int `number` names.
+// rows, each read as a `record` of the two texts `texts` names in order (String
+// values at 0 and ERR_ROW_SECOND), then the Int `number` names (ERR_ROW_WORDS).
 jet_eval_ir_err_rows: fn(s: ^JetEvalIRState, list: Int, stride: Int, record: String, texts: [String], number: String?) -> TComptimeValue? {
     count: jet_eval_ir_read_word(^s, list) ?? return None
     data: jet_eval_ir_read_word(^s, list + 16) ?? return None
@@ -476,12 +476,11 @@ jet_eval_ir_err_rows: fn(s: ^JetEvalIRState, list: Int, stride: Int, record: Str
         row: data + index * stride
         ^fields: [TComptimeField]{}
         loop (position, name) in texts {
-            header: jet_eval_ir_read_word(^s, row + position * 8) ?? return None
-            text: jet_eval_ir_text(^s, header) ?? return None
+            text: jet_eval_ir_text(^s, row + position * Int{ERR_ROW_SECOND}) ?? return None
             fields.push(TComptimeField{name: name.copy(), value: TComptimeValue.String{value: text}})
         }
         if number == .Val(name) {
-            word: jet_eval_ir_read_word(^s, row + texts.len() * 8) ?? return None
+            word: jet_eval_ir_read_word(^s, row + Int{ERR_ROW_WORDS}) ?? return None
             fields.push(TComptimeField{name: name.copy(), value: TComptimeValue.Int{value: word}})
         }
         rows.push(TComptimeValue.Struct{type_name: record.copy(), fields: fields.move()})
@@ -503,7 +502,7 @@ jet_eval_ir_err_word: fn(s: ^JetEvalIRState, p: IRProgram, ty: Type, value: TCom
     message: jet_eval_ir_err_member(^s, fields, "message") ?? return None
     if !jet_eval_ir_err_put_text(^s, error + Int{ERR_MESSAGE}, message) { return None }
     code: jet_eval_ir_err_member(^s, fields, "code") ?? return None
-    if !jet_eval_ir_err_put_optional_text(^s, error + Int{ERR_CODE}, code) { return None }
+    if !jet_eval_ir_err_put_optional_text(^s, error, ERR_HAS_CODE, ERR_CODE, code) { return None }
     cause: jet_eval_ir_err_member(^s, fields, "cause") ?? return None
     if cause == .Present(inner) {
         cause_word: jet_eval_ir_err_word(^s, p, ty, inner) ?? return None
@@ -512,7 +511,7 @@ jet_eval_ir_err_word: fn(s: ^JetEvalIRState, p: IRProgram, ty: Type, value: TCom
     metadata_value: jet_eval_ir_err_member(^s, fields, "__jet___memo_error_metadata") ?? return None
     metadata: jet_eval_ir_err_record(^s, metadata_value) ?? return None
     identity: jet_eval_ir_err_member(^s, metadata, "typed_identity") ?? return None
-    if !jet_eval_ir_err_put_optional_text(^s, error + Int{ERR_IDENTITY}, identity) { return None }
+    if !jet_eval_ir_err_put_optional_text(^s, error, ERR_HAS_IDENTITY, ERR_IDENTITY, identity) { return None }
     frames: jet_eval_ir_err_member(^s, metadata, "context_frames") ?? return None
     if !jet_eval_ir_err_put_rows(^s, error + Int{ERR_CONTEXT}, Int{ERR_CONTEXT_BYTES}, frames, [String]{"text", "file"}, Val("line")) {
         return None
@@ -585,7 +584,7 @@ jet_eval_ir_err_zeroed: fn(s: ^JetEvalIRState, bytes: Int) -> Int? {
     Val(base)
 }
 
-// Writes the runtime String of text `value` as the header word at `at`.
+// Writes the String value of text `value` at `at`.
 jet_eval_ir_err_put_text: fn(s: ^JetEvalIRState, at: Int, value: TComptimeValue) -> Bool {
     text: if {
         value == .String(raw) -> raw
@@ -594,15 +593,15 @@ jet_eval_ir_err_put_text: fn(s: ^JetEvalIRState, at: Int, value: TComptimeValue)
             return false
         }
     }
-    header: jet_eval_ir_store_text(^s, text) ?? return false
-    jet_eval_ir_write(^s, at, 8, header)
+    jet_eval_ir_store_text_value(^s, text, at) != None
 }
 
-// Writes the `String?` `value` at `at`: its header word, or 0 when absent.
-jet_eval_ir_err_put_optional_text: fn(s: ^JetEvalIRState, at: Int, value: TComptimeValue) -> Bool {
+// Writes the `String?` `value` into `base`'s zeroed presence word at byte
+// `has` (1 when present) and String value at byte `offset`.
+jet_eval_ir_err_put_optional_text: fn(s: ^JetEvalIRState, base: Int, has: I64, offset: I64, value: TComptimeValue) -> Bool {
     if value == .Failed(_) { return true }
-    if value == .Present(present) { return jet_eval_ir_err_put_text(^s, at, present) }
-    jet_eval_ir_err_put_text(^s, at, value)
+    present: if value == .Present(inner) { inner } else { value }
+    jet_eval_ir_write(^s, base + Int{has}, 8, 1) && jet_eval_ir_err_put_text(^s, base + Int{offset}, present)
 }
 
 // Writes the records of list `value` as the native inline List at `list` of
@@ -625,11 +624,11 @@ jet_eval_ir_err_put_rows: fn(s: ^JetEvalIRState, list: Int, stride: Int, value: 
         base: data + index * stride
         loop (position, name) in texts {
             text: jet_eval_ir_err_member(^s, fields, name) ?? return false
-            if !jet_eval_ir_err_put_text(^s, base + position * 8, text) { return false }
+            if !jet_eval_ir_err_put_text(^s, base + position * Int{ERR_ROW_SECOND}, text) { return false }
         }
         if number == .Val(name) {
             word: jet_eval_ir_err_int(^s, fields, name) ?? return false
-            if !jet_eval_ir_write(^s, base + texts.len() * 8, 8, word) { return false }
+            if !jet_eval_ir_write(^s, base + Int{ERR_ROW_WORDS}, 8, word) { return false }
         }
     }
     true
