@@ -1,0 +1,50 @@
+// Copies of one String grow at both ends in several tasks at once. Every copy
+// shares the buffer, whose room lies after and before the text: of the tasks
+// that grow at one end, the first claims the room and the others copy, so
+// each task's text is its own, and the text they all started from never
+// changes, nor does any copy a task kept on the way.
+package: {
+    name: "string_copies_grow_across_tasks"
+    authority: { allow: [IO, Mem.Alloc, Mem.Rc] }
+}
+
+TASKS: 8
+
+STEPS: 400
+
+grow: fn(seed: String, tag: String) -> String {
+    ^text: seed
+    kept: text.copy()
+    loop _ in 0..<STEPS {
+        text += tag
+        text = "{tag}{text}"
+    }
+    if kept != seed { return "a kept copy changed" }
+    text
+}
+
+run: fn() {
+    ^seed: "a shared seed text, long enough to live in a buffer "
+    loop step in 0..<8 { seed += "after {step} " }
+    loop step in 0..<8 { seed = "before {step} {seed}" }
+    before: seed.copy()
+    ^tasks: [Task<String>]{}
+    task.group {
+        loop at in 0..<TASKS { tasks.push(task grow(seed, "<{at}>")) }
+        ^own: 0
+        ^at: 0
+        loop handle in tasks {
+            grown: handle.join() !! "the task failed"
+            tag: "<{at}>"
+            expected: "{tag.repeat(STEPS)}{before}{tag.repeat(STEPS)}"
+            if grown == expected { own += 1 } else { print("task {at}: wrong text, {grown.count_bytes()} bytes") }
+            at += 1
+        }
+        print("tasks with their own text: {own} of {TASKS}")
+    }
+    print("seed unchanged: {seed == before}, {seed.count_bytes()} bytes")
+    seed += "and the seed grows after the tasks"
+    seed = "the seed also grows in front: {seed}"
+    print(seed.byte_slice(0..<40))
+    print(seed.after("after 7 "))
+}

@@ -2897,6 +2897,23 @@ length again at the end it grows, so a growing history copies its bytes
 O(log n) times. See [`StringLayout.jet`](../../Examples/Text/StringLayout.jet)
 and [`StringStorage.jet`](../../Examples/Memory/StringStorage.jet).
 
+A String's bytes are always valid UTF-8: `String.from_bytes` fails with a
+`UTF8Error` on bytes that are not, and `String.from_bytes_lossy` writes
+U+FFFD for each broken sequence. `len()`, `slice(a, b)` and `chars()` count
+Unicode scalars, and `count_bytes()` counts bytes; none of them counts
+graphemes. `trim`, `before`, `after`, `split` and `lines()` cut only between
+scalars. `byte_slice(a..<b)` cuts at byte offsets, and a scalar the cut
+splits at either end becomes one U+FFFD: `"hé".byte_slice(0..<2)` is `h`
+followed by U+FFFD. These rules hold for every form above and on every tier.
+
+Copies of one String may live in different tasks. A copy's bytes never
+change while any copy holds them, the buffer's count is atomic, and the
+last copy to go frees the buffer. Of copies in different tasks that grow at
+the same end of one buffer, the first claims the room with one atomic step
+and each other copies its own bytes first, so each task's text is its own.
+See
+[`StringCopiesGrowAcrossTasks.jet`](../../Tests/Run/Concurrency/StringCopiesGrowAcrossTasks.jet).
+
 ### Zero-copy string views
 
 Binding `String.trim()`, `.after(sep)`, or `.before(sep)` to a local creates a
