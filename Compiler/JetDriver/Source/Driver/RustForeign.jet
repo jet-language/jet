@@ -1,7 +1,7 @@
 // User Rust helpers retain the hosted bridge's ordered identity record and
 // cache layout. Native static-musl artifacts occupy an explicit separate mode.
 use {
-    jet_foundation.[Type, ExternFn, Item, Field, AccessConvention, ModuleID, ast_comptime_generated_path, dimension_identity, measure_expression, measure_signed_value, type_internal_tag_name, sha256_bytes, sha256_hex_bytes, type_written_head]
+    jet_foundation.[Type, ExternFn, Item, Field, AccessConvention, ModuleID, Name, NameTable, ast_comptime_generated_path, dimension_identity, measure_expression, measure_signed_value, name_column, name_column_get, name_column_set, name_column_set_first, name_column_table, name_text, type_internal_tag_name, sha256_bytes, sha256_hex_bytes, type_written_head]
     jet_sema.[SemaRegistrationGraph, SemaRegistrationForeignOwner]
 }
 
@@ -35,10 +35,23 @@ JetDriverRustForeignEntry: struct {
     declaration: JetDriverRustForeignFunction,
 }
 
+// Each C record's Rust name by its Jet spelling (`Name` and `Owner::Name`):
+// a spelling's id in `keys` binds its row in `rust_names`.
+JetDriverRustForeignRecordNames: struct {
+    keys: NameTable{name_column_table()},
+    rows: [Int]{name_column()},
+    rust_names: [String]{[String]{}},
+}
+
+jet_driver_rust_foreign_record_name: fn(names: JetDriverRustForeignRecordNames, name: String) -> String? {
+    row: name_column_get(names.keys, names.rows, name) ?? return None
+    Val(names.rust_names[row])
+}
+
 JetDriverRustForeignFacts: struct {
     entries: [JetDriverRustForeignEntry],
     record_source: String,
-    record_names: [String:String],
+    record_names: JetDriverRustForeignRecordNames{JetDriverRustForeignRecordNames{}},
 }
 
 JetDriverRustForeignDependency: struct {
@@ -54,7 +67,6 @@ JetDriverRustForeignPlan: struct {
     dependencies: [JetDriverRustForeignDependency],
     entries: [JetDriverRustForeignEntry],
     record_source: String,
-    record_names: [String:String],
     manifest: String,
     source: String,
 }
@@ -69,7 +81,7 @@ JetDriverRustForeignError: struct {
 }
 
 jet_driver_rust_foreign_empty: fn() -> JetDriverRustForeignFacts {
-    JetDriverRustForeignFacts{entries: [], record_source: "", record_names: [String:String]{}}
+    JetDriverRustForeignFacts{entries: [], record_source: ""}
 }
 
 jet_driver_rust_foreign_mangle: fn(name: String) -> String {
@@ -147,8 +159,10 @@ jet_driver_rust_foreign_convention: fn(convention: AccessConvention) -> String {
 }
 
 jet_driver_rust_foreign_dependencies: fn(entries: [JetDriverRustForeignEntry]) -> [JetDriverRustForeignDependency] JetDriverRustForeignError! {
-    ^versions: [String:String]{}
-    ^names: [String]{}
+    // A crate's id in `crates` binds its row in `rows_out`; a later pin wins.
+    ^crates: name_column_table()
+    ^crate_rows: name_column()
+    ^rows_out: [JetDriverRustForeignDependency]{}
     loop entry in entries {
         if entry.crate_spec == "std" { skip }
         parts: entry.crate_spec.split("@").to_list()
@@ -157,12 +171,15 @@ jet_driver_rust_foreign_dependencies: fn(entries: [JetDriverRustForeignEntry]) -
         if parts.len() < 2 || parts[0] == "" { skip }
         version: entry.crate_spec.removeprefix("{parts[0]}@")
         if version == "" { skip }
-        if versions.get(parts[0]) == None { names.push(parts[0]) }
-        versions[parts[0]] = version
+        if name_column_get(crates, crate_rows, parts[0]) == .Val(row) {
+            rows_out[row].version = version
+            skip
+        }
+        name_column_set(^crates, ^crate_rows, parts[0], rows_out.len())
+        rows_out.push(JetDriverRustForeignDependency{name: parts[0], version: version})
     }
-    names.sort()
-    rows: [loop name in names { JetDriverRustForeignDependency{name: name.copy(), version: versions[name]} }]
-    Ok(rows)
+    rows_out.sort_by(fn(left: JetDriverRustForeignDependency, right: JetDriverRustForeignDependency) { left.name <=> right.name })
+    Ok(rows_out)
 }
 
 jet_driver_rust_foreign_manifest: fn(crate_name: String, deps: [JetDriverRustForeignDependency]) -> String {
@@ -222,19 +239,28 @@ jet_driver_rust_foreign_plan: fn(facts: JetDriverRustForeignFacts, rust_toolchai
     // scripts as well as the final archive; never reuse their stale outputs.
     jet_driver_rust_foreign_field(^shared, "native_helper_link_closure", link_closure.bytes())
     crate_name: "jet_ffi_{key}"
-    Ok(JetDriverRustForeignPlan{key: key, crate_name: crate_name, shared_key: jet_driver_rust_foreign_digest(shared), target: target, dependencies: dependencies, entries: facts.entries, record_source: facts.record_source, record_names: facts.record_names, manifest: jet_driver_rust_foreign_manifest(crate_name, dependencies), source: jet_driver_rust_foreign_source(facts)})
+    Ok(JetDriverRustForeignPlan{key: key, crate_name: crate_name, shared_key: jet_driver_rust_foreign_digest(shared), target: target, dependencies: dependencies, entries: facts.entries, record_source: facts.record_source, manifest: jet_driver_rust_foreign_manifest(crate_name, dependencies), source: jet_driver_rust_foreign_source(facts)})
 }
 
 JetDriverRustForeignRecord: struct {
-    rust_name: String,
     fields: [Field],
     alignment: Int?,
 }
 
+// Record `index` of `records` has the Rust name `names.rust_names[index]`;
+// an alias spelling's id in `alias_keys` binds its row in `aliases`.
 JetDriverRustForeignRecordIndex: struct {
-    records: [JetDriverRustForeignRecord],
-    names: [String:String],
-    aliases: [String:Type],
+    records: [JetDriverRustForeignRecord]{[JetDriverRustForeignRecord]{}},
+    names: JetDriverRustForeignRecordNames{JetDriverRustForeignRecordNames{}},
+    alias_keys: NameTable{name_column_table()},
+    alias_rows: [Int]{name_column()},
+    aliases: [Type]{[Type]{}},
+}
+
+jet_driver_rust_foreign_alias_add: fn(records: ^JetDriverRustForeignRecordIndex, key: String, name: String, base: Type) {
+    name_column_set(^records.alias_keys, ^records.alias_rows, key, records.aliases.len())
+    name_column_set_first(^records.alias_keys, ^records.alias_rows, name, records.aliases.len())
+    records.aliases.push(base.copy())
 }
 
 jet_driver_rust_foreign_function: fn(declaration: ExternFn) -> JetDriverRustForeignFunction {
@@ -258,30 +284,23 @@ jet_driver_rust_foreign_collect_items: fn(items: [Item], owner: String, module_i
                 }
                 if !is_c { skip }
                 key: if owner == "" { definition.name } else { "{owner}::{definition.name}" }
-                rust_name: "__JetCRecord_{jet_driver_rust_foreign_mangle(key)}"
-                records.names[key] = rust_name.copy()
-                if records.names.get(definition.name) == None {
-                    records.names[definition.name] = rust_name.copy()
-                }
+                row: records.records.len()
+                name_column_set(^records.names.keys, ^records.names.rows, key, row)
+                name_column_set_first(^records.names.keys, ^records.names.rows, definition.name, row)
+                records.names.rust_names.push("__JetCRecord_{jet_driver_rust_foreign_mangle(key)}")
                 alignment: if definition.layout == {
                     .Val(.CAligned(value, _)) -> Val(value)
                     .Val(_) | .None -> None
                 }
-                records.records.push(JetDriverRustForeignRecord{rust_name: rust_name, fields: definition.fields, alignment: alignment})
+                records.records.push(JetDriverRustForeignRecord{fields: definition.fields, alignment: alignment})
             }
             .Distinct(definition) -> {
                 key: if owner == "" { definition.name } else { "{owner}::{definition.name}" }
-                records.aliases[key] = definition.base
-                if records.aliases.get(definition.name) == None {
-                    records.aliases[definition.name] = definition.base
-                }
+                jet_driver_rust_foreign_alias_add(^records, key, definition.name, definition.base)
             }
             .TypeAlias(definition) -> {
                 key: if owner == "" { definition.name } else { "{owner}::{definition.name}" }
-                records.aliases[key] = definition.target
-                if records.aliases.get(definition.name) == None {
-                    records.aliases[definition.name] = definition.target
-                }
+                jet_driver_rust_foreign_alias_add(^records, key, definition.name, definition.target)
             }
             .CodeModule(module_block) -> {
                 if module_block.body == .Val(body) {
@@ -329,9 +348,10 @@ jet_driver_rust_foreign_record_type: fn(ty: Type, records: JetDriverRustForeignR
                 else -> None
             }
             if primitive != None { return primitive }
-            if records.names.get(name) == .Val(value) { return Val(value) }
+            if jet_driver_rust_foreign_record_name(records.names, name) == .Val(value) { return Val(value) }
             if stack.contains(name) { return None }
-            base: records.aliases.get(name) ?? return None
+            alias: name_column_get(records.alias_keys, records.alias_rows, name) ?? return None
+            base: records.aliases[alias]
             ^next: stack
             next.push(name.copy())
             return jet_driver_rust_foreign_record_type(base, records, next)
@@ -360,7 +380,7 @@ jet_driver_rust_foreign_present: fn(graph: SemaRegistrationGraph) -> Bool {
 jet_driver_rust_foreign_facts: fn(graph: SemaRegistrationGraph) -> JetDriverRustForeignFacts {
     if !jet_driver_rust_foreign_present(graph) { return jet_driver_rust_foreign_empty() }
     ^entries: [JetDriverRustForeignEntry]{}
-    ^records: JetDriverRustForeignRecordIndex{records: [], names: [String:String]{}, aliases: [String:Type]{}}
+    ^records: JetDriverRustForeignRecordIndex{}
     loop module_row in graph.modules {
         jet_driver_rust_foreign_collect_items(module_row.declarations, module_row.module_name, module_row.module_identity, ^entries, ^records)
     }
@@ -382,11 +402,10 @@ jet_driver_rust_foreign_facts: fn(graph: SemaRegistrationGraph) -> JetDriverRust
             if !ok {
                 keep_value[index] = false
                 dropped = true
-                ^drop_keys: [String]{}
-                loop (key, value) in records.names {
-                    if value == record.rust_name { drop_keys.push(key) }
+                // Unbind every spelling of the dropped record.
+                loop id in 0..<records.names.rows.len() {
+                    if records.names.rows[id] == index { records.names.rows[id] = -1 }
                 }
-                loop key in drop_keys { ^_: records.names.remove(key) }
             }
         }
         if !dropped { break }
@@ -395,7 +414,7 @@ jet_driver_rust_foreign_facts: fn(graph: SemaRegistrationGraph) -> JetDriverRust
     loop (index, record) in records.records {
         if !keep_value[index] { skip }
         repr: if record.alignment == .Val(alignment) { "#[repr(C, align({alignment}))]" } else { "#[repr(C)]" }
-        source.push("{repr}\nstruct {record.rust_name} {{\n")
+        source.push("{repr}\nstruct {records.names.rust_names[index]} {{\n")
         loop field in record.fields {
             if jet_driver_rust_foreign_record_type(field.ty, records, [String]{}) == .Val(ty) {
                 source.push("    {jet_driver_rust_foreign_mangle(field.name)}: {ty},\n")
@@ -404,9 +423,14 @@ jet_driver_rust_foreign_facts: fn(graph: SemaRegistrationGraph) -> JetDriverRust
         source.push("}}\n\n")
     }
     // Alias record names use the same checked representation, not opaque handles.
-    loop (name, _) in records.aliases {
+    loop id in 0..<records.alias_rows.len() {
+        if records.alias_rows[id] < 0 { skip }
+        name: name_text(records.alias_keys, Name{id: U32{id}})
         ty: jet_driver_rust_foreign_record_type(Type.Named{name: name}, records, [String]{}) ?? skip
-        if ty.starts_with("__JetCRecord_") { records.names[name] = ty }
+        if ty.starts_with("__JetCRecord_") {
+            name_column_set(^records.names.keys, ^records.names.rows, name, records.names.rust_names.len())
+            records.names.rust_names.push(ty)
+        }
     }
     JetDriverRustForeignFacts{entries: entries, record_source: source.join(""), record_names: records.names}
 }
