@@ -6,8 +6,8 @@
 // holds none. A text-keyed lookup is a map, set or tally keyed by `String`.
 // A payload enum is an enum declaration with a variant that carries a
 // payload: each of its values is a counted heap box. Counts are of the
-// source text, comments included, so a count falls only when the code
-// changes; a string or character literal is skipped, since what it spells
+// code only: a comment (`//`, `///` or `/* */`) is skipped, since it holds
+// no data, and so is a string or character literal, since what it spells
 // is text the compiler writes for another program, not compiler data. A
 // count never rises: `--check` refuses a file above its row, and a file
 // below its row until the row is lowered; `--write` lowers the rows to the
@@ -370,8 +370,8 @@ compiler_data_piece: fn(bytes: [U8], start: Int, end: Int) -> String {
     String.from_bytes(bytes[start..(end - 1)]) !! ""
 }
 
-// The source of `text` between its string and character literals, piece by
-// piece; comments stay in the pieces.
+// The code of `text` between its comments and its string and character
+// literals, piece by piece.
 compiler_data_code_pieces: fn(text: String) -> [String] {
     bytes: text.bytes()
     ^pieces: [String]{}
@@ -381,7 +381,9 @@ compiler_data_code_pieces: fn(text: String) -> [String] {
         value: compiler_data_at(bytes, cursor)
         after: compiler_data_at(bytes, cursor + 1)
         if value == 47 && (after == 47 || after == 42) {
+            pieces.push(compiler_data_piece(bytes, start, cursor))
             cursor = compiler_data_token(bytes, cursor).start
+            start = cursor
             skip
         }
         if value == 34 || value == 96 || value == 39 {
@@ -562,9 +564,9 @@ run: fn() {
     assert_eq(counts.payload_enums, 1)
 }
 
-// A literal's text is another program's; a comment's text still counts.
-#Test("the census skips what string and character literals spell") {
-    text: "GEN: \"^seen: [String: Int] Set<String> Shared<X>\"\nQ: '\"'\nRAW: `Tally<String>`\n// a Shared<Y> cell, \"quoted\"\nkept: [String:Int]\n"
+// A literal's text is another program's, and a comment holds no data.
+#Test("the census skips what string and character literals and comments spell") {
+    text: "GEN: \"^seen: [String: Int] Set<String> Shared<X>\"\nQ: '\"'\nRAW: `Tally<String>`\n// a Shared<Y> cell, \"quoted\"\n/// a Shared<Z> doc, [String:Int]\n/* Set<String> */kept: [String:Int]\nheld: Shared<W>\n"
     counts: compiler_data_counts(text)
     assert_eq(counts.text_keys, 1)
     assert_eq(counts.shared, 1)
