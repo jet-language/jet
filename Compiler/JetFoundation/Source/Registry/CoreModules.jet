@@ -2,9 +2,10 @@ CoreModuleExportNames: struct {
     module_name: String,
     members: [String],
     type_exports: [String],
-    // Per type export, the module whose source declares it: the module
-    // itself, or the end of its `from(core.x)` re-export chain.
-    type_declarers: [String],
+    // Per type export, the row (in this table) of the module whose source
+    // declares it: the module itself, or the end of its `from(core.x)`
+    // re-export chain.
+    type_declarers: [Int],
 }
 
 CoreLeafKind: enum {
@@ -101,11 +102,11 @@ core_type_head: fn(leaf: String) -> String {
 // `leaf`: the bare leaf when it names that declaration, otherwise its Core
 // identity (`<corelib>/core.reactive.Effect`). A module that does not export
 // the type stops the build.
-core_module_type_head: fn(module_name: String, leaf: String) -> String {
+core_module_type_head: fn(module_name: String, leaf: ^^String) -> String {
     if !core_module_has_type(module_name, leaf) {
         build_time_refused("the compiler names the Core type `{module_name}.{leaf}`, which that module does not export (Compiler/Prelude/Core.rows)")
     }
-    if core_export_is_bare_declaration(module_name, leaf) { return leaf.copy() }
+    if core_export_is_bare_declaration(module_name, leaf) { return leaf }
     "{MODULE_CORE_PREFIX}{module_name}.{leaf}"
 }
 
@@ -243,7 +244,7 @@ intrinsic_bare_names: fn(text: String) -> [CoreBareSourceModule] {
         module_name: line.removeprefix("bare_names ").partition(" ").head
         loop entry in intrinsic_row_names(line, "bare_names {module_name}") {
             pair: entry.partition(":")
-            rows.push(CoreBareSourceModule{name: pair.head.copy(), module_name: module_name.copy(), declared: pair.tail.copy()})
+            rows.push(CoreBareSourceModule{name: pair.head, module_name: module_name.copy(), declared: pair.tail})
         }
     }
     rows
@@ -442,7 +443,7 @@ core_precise_yields: fn(leaf: String, trait_name: String) -> String {
     entry: core_precise_trait(leaf, trait_name) ?? return leaf.copy()
     split: entry.partition(":")
     if split.sep == "" { return leaf.copy() }
-    split.tail.copy()
+    split.tail
 }
 
 // Whether `leaf` is an exact core.math number a bare spelling names wherever
@@ -470,7 +471,8 @@ intrinsic_bare_word_rows: fn(text: String) -> [IntrinsicBareWords] {
     loop line in text.split("\n").to_list() {
         if !line.starts_with("bare_words ") { skip }
         name: line.removeprefix("bare_words ").partition(" ").head
-        rows.push(IntrinsicBareWords{name: name.copy(), words: intrinsic_row_names(line, "bare_words {name}")})
+        words: intrinsic_row_names(line, "bare_words {name}")
+        rows.push(IntrinsicBareWords{name: name, words: words})
     }
     rows
 }
@@ -930,8 +932,9 @@ CORE_TYPE_EXPORT_KEY_ROWS: #run ir_key_index(CORE_TYPE_EXPORT_LEAVES)
 
 CORE_TYPE_EXPORT_KEYS: #run ir_key_index_keys(CORE_TYPE_EXPORT_LEAVES, CORE_TYPE_EXPORT_KEY_ROWS)
 
-// Per CORE_TYPE_EXPORT_LEAVES leaf, the module declaring the Core type a
-// bare spelling of it names, "" when it names no one declaration.
+// Per CORE_TYPE_EXPORT_LEAVES leaf, the CORE_MODULE_EXPORTS row of the module
+// declaring the Core type a bare spelling of it names, -1 when it names no
+// one declaration.
 CORE_TYPE_BARE_OWNERS: #run core_type_bare_owners(CORE_MODULE_EXPORTS, CORE_TYPE_EXPORT_LEAVES, CORE_BARE_SOURCE_MODULES)
 
 CORE_BARE_SOURCE_KEY_ROWS: #run ir_key_index(core_bare_source_names(CORE_BARE_SOURCE_MODULES))
@@ -987,79 +990,82 @@ core_bare_source_names: fn(rows: [CoreBareSourceModule]) -> [String] {
 
 core_module_export_rows: fn(declared: CoreDeclarations) -> [CoreModuleExportNames] {
     ^rows: [CoreModuleExportNames]{}
-    loop entry in declared.modules {
+    loop (at, entry) in declared.modules {
         types: [loop leaf in entry.types { leaf.name }]
-        declarers: [loop leaf in entry.types { core_type_declarer(declared.modules, entry.name, leaf) }]
+        declarers: [loop leaf in entry.types { core_type_declarer(declared.modules, at, leaf.name) }]
         rows.push(CoreModuleExportNames{module_name: entry.name, members: entry.members, type_exports: types, type_declarers: declarers})
     }
     rows
 }
 
-// The module whose source declares the type `leaf` that Core module
-// `module_name` exports: `module_name` itself, or the module its
+// The index in `modules` of the module whose source declares the type `name`
+// that `modules[exporter]` exports: that module itself, or the module its
 // `from(core.x)` re-export chain ends at.
-core_type_declarer: fn(modules: [CoreDeclarationModule], module_name: String, leaf: CoreDeclarationType) -> String {
-    ^owner: module_name.copy()
-    ^from: leaf.from_module.copy()
-    loop from != "" {
-        owner = from.copy()
-        from = core_type_from_module(modules, owner, leaf.name)
+core_type_declarer: fn(modules: [CoreDeclarationModule], exporter: Int, name: String) -> Int {
+    ^owner: exporter
+    ^from: core_type_from_index(modules, owner, name)
+    loop from >= 0 {
+        owner = from
+        from = core_type_from_index(modules, owner, name)
     }
     owner
 }
 
-// The `from(core.x)` module of Core module `module_name`'s type export
-// `name`, or "" for a defining export.
-core_type_from_module: fn(modules: [CoreDeclarationModule], module_name: String, name: String) -> String {
-    loop entry in modules {
-        if entry.name != module_name { skip }
-        loop leaf in entry.types {
-            if leaf.name == name { return leaf.from_module.copy() }
+// The index in `modules` of the `from(core.x)` module of
+// `modules[exporter]`'s type export `name`, or -1 for a defining export.
+core_type_from_index: fn(modules: [CoreDeclarationModule], exporter: Int, name: String) -> Int {
+    loop leaf in modules[exporter].types {
+        if leaf.name != name { skip }
+        if leaf.from_module == "" { return -1 }
+        loop (index, entry) in modules {
+            if entry.name == leaf.from_module { return index }
         }
-        return ""
+        return -1
     }
-    ""
+    -1
 }
 
-// Per leaf of `leaves`, the module declaring the Core type a bare spelling of
-// the leaf names (core_type_bare_owner).
-core_type_bare_owners: fn(rows: [CoreModuleExportNames], leaves: [String], bare: [CoreBareSourceModule]) -> [String] {
+// Per leaf of `leaves`, the row of `rows` whose module declares the Core type
+// a bare spelling of the leaf names (core_type_bare_owner).
+core_type_bare_owners: fn(rows: [CoreModuleExportNames], leaves: [String], bare: [CoreBareSourceModule]) -> [Int] {
     key_rows: ir_key_index(leaves)
     keys: ir_key_index_keys(leaves, key_rows)
-    ^declarers: [[String]]{}
-    loop _ in 0..<leaves.len() { declarers.push([String]{}) }
+    ^declarers: [[Int]]{}
+    loop _ in 0..<leaves.len() { declarers.push([Int]{}) }
     loop row in rows {
         loop at in 0..<row.type_exports.len() {
             slot: ir_key_row(keys, key_rows, row.type_exports[at]) ?? skip
-            if !declarers[slot].contains(row.type_declarers[at]) { declarers[slot].push(row.type_declarers[at].copy()) }
+            if !declarers[slot].contains(row.type_declarers[at]) { declarers[slot].push(row.type_declarers[at]) }
         }
     }
-    ^owners: [String]{}
-    loop (slot, leaf) in leaves { owners.push(core_type_bare_owner(declarers[slot], leaf, bare)) }
+    ^owners: [Int]{}
+    loop (slot, leaf) in leaves { owners.push(core_type_bare_owner(rows, declarers[slot], leaf, bare)) }
     owners
 }
 
-// The module declaring the Core type a bare spelling of `leaf` names, given
-// the distinct modules `declarers` that declare a type `leaf` some Core
-// module exports: the one declarer, or among several the one the leaf's
-// established bare spelling (CORE_BARE_SOURCE_MODULES) owns, its module
-// itself or else its one submodule declaring it (`Clock` is core.time's,
-// `Path` core.files.path's). "" when the bare leaf names no one declaration:
-// `Codec` is six encoding modules' type, and none of them is the bare `Codec`.
-core_type_bare_owner: fn(declarers: [String], leaf: String, bare: [CoreBareSourceModule]) -> String {
-    if declarers.len() == 1 { return declarers[0].copy() }
+// The row of `rows` whose module declares the Core type a bare spelling of
+// `leaf` names, given the distinct rows `declarers` whose modules declare a
+// type `leaf` some Core module exports: the one declarer, or among several
+// the one the leaf's established bare spelling (CORE_BARE_SOURCE_MODULES)
+// owns, its module itself or else its one submodule declaring it (`Clock` is
+// core.time's, `Path` core.files.path's). -1 when the bare leaf names no one
+// declaration: `Codec` is six encoding modules' type, and none of them is the
+// bare `Codec`.
+core_type_bare_owner: fn(rows: [CoreModuleExportNames], declarers: [Int], leaf: String, bare: [CoreBareSourceModule]) -> Int {
+    if declarers.len() == 1 { return declarers[0] }
     loop row in bare {
         if row.name != leaf || row.declared != "" { skip }
-        if declarers.contains(row.module_name) { return row.module_name.copy() }
-        ^owner: ""
-        loop module_name in declarers {
-            if !module_name.starts_with("{row.module_name}.") { skip }
-            if owner != "" { return "" }
-            owner = module_name.copy()
+        ^owner: -1
+        ^submodules: 0
+        loop declarer in declarers {
+            if rows[declarer].module_name == row.module_name { return declarer }
+            if !rows[declarer].module_name.starts_with("{row.module_name}.") { skip }
+            owner = declarer
+            submodules += 1
         }
-        return owner
+        return if submodules == 1 { owner } else { -1 }
     }
-    ""
+    -1
 }
 
 // Whether Core module `module_name`'s export `leaf` is the one declaration a
@@ -1070,10 +1076,11 @@ core_type_bare_owner: fn(declarers: [String], leaf: String, bare: [CoreBareSourc
 // exports it as a name (`core.mem`'s `Ptr`).
 core_export_is_bare_declaration: fn(module_name: String, leaf: String) -> Bool {
     slot: ir_key_row(CORE_TYPE_EXPORT_KEYS, CORE_TYPE_EXPORT_KEY_ROWS, leaf) ?? return core_module_has_member(module_name, leaf)
-    if CORE_TYPE_BARE_OWNERS[slot] == "" { return false }
+    owner: CORE_TYPE_BARE_OWNERS[slot]
+    if owner < 0 { return false }
     row: core_module_export(module_name) ?? return false
     loop at in 0..<row.type_exports.len() {
-        if row.type_exports[at] == leaf { return row.type_declarers[at] == CORE_TYPE_BARE_OWNERS[slot] }
+        if row.type_exports[at] == leaf { return row.type_declarers[at] == owner }
     }
     false
 }
