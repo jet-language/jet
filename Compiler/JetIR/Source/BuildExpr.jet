@@ -9239,7 +9239,14 @@ ir_lambda_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, lambda: B
         source: if ir_lookup_binding(b, capture.source) != None { capture.source } else { capture.local.name }
         binding: ir_lookup_binding(b, source) ?? return -1
         if slot.by_ref {
-            address: if binding.indirect >= 0 || m.types[slot.row].kind == .Aggregate { binding.slot } else { ir_cell_binding(^m, ^b, source) }
+            // A String is its 24 bytes in place (layout A), never one word:
+            // the box holds its address as a pointer word.
+            address: if {
+                binding.indirect >= 0 -> binding.slot
+                ir_text_row(m, slot.row) -> ir_address_at(^m, ^b, binding.slot, 0)
+                m.types[slot.row].kind == .Aggregate -> binding.slot
+                else -> ir_cell_binding(^m, ^b, source)
+            }
             ir_emit(^b.f, IROp.Store, -1, boxed, slot.offset, address, b.line)
         } else if slot.borrowed {
             // A scoped task's lent scalar or handle is borrowed from its owner
@@ -9414,11 +9421,19 @@ ir_build_lambda: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, job: IRLambdaJob)
             b.bindings.push(IRBinding{name: capture.name, slot: value, owned: false})
         } else if capture.by_ref {
             pointer_row: ir_pointer_row(^m)
-            address: ir_temp(m, ^b, if aggregate { capture.row } else { pointer_row })
+            text: ir_text_row(m, capture.row)
+            address: ir_temp(m, ^b, if aggregate && !text { capture.row } else { pointer_row })
             ir_emit(^b.f, IROp.Load, address, env, capture.offset, -1, b.line)
+            // A String is read in place (layout A): its slot is the value at
+            // the pointer word the box holds.
+            ^place: address
+            if text {
+                place = ir_temp(m, ^b, capture.row)
+                ir_emit(^b.f, IROp.Offset, place, address, 0, -1, b.line)
+            }
             // A captured aggregate is the outer variable's storage: a whole
             // assignment in the body writes through it.
-            b.bindings.push(IRBinding{name: capture.name, slot: address, indirect: if aggregate { -1 } else { capture.row }, write: aggregate})
+            b.bindings.push(IRBinding{name: capture.name, slot: place, indirect: if aggregate { -1 } else { capture.row }, write: aggregate})
         } else {
             pointer_row: ir_pointer_row(^m)
             address: ir_temp(m, ^b, if aggregate { capture.row } else { pointer_row })
