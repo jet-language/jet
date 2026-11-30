@@ -20,7 +20,19 @@
 //                    jet Tools/Agent/RuntimeGenerators.jet fault-report`)
 //                    into X64/FaultReport.jet; --check writes nothing
 // Run it from the repository root; every path is relative to it.
+package: {
+    name: "runtime_generators"
+    version: "0.0.1"
+    deps: {
+        // The lexer decides which `Type{...}` bodies are DSL text (code_only).
+        jet_lexer: ../../Compiler/JetLexer,
+        // The lexer's own dependency: a path dependency outside the script is declared by the root.
+        jet_foundation: ../../Compiler/JetFoundation,
+    }
+}
+
 use {
+    jet_lexer.[TOKEN_DSL_BODY, lex]
     crypto: core.crypto
     json: core.encoding.json
     files: core.files
@@ -2001,11 +2013,27 @@ mask_scan: fn(source: [U8], code: ^[U8], start: Int, interpolation: Bool) -> Int
 }
 
 // `source` with every comment and literal text replaced by spaces, offsets kept.
+// A DSL body (`Regex{...}`, `Grammar{...}`) is literal text too, and the lexer
+// alone decides which `Type{...}` bodies are DSL text: its DSL body tokens are
+// blanked before the scan, which then never reads their quotes or braces.
 code_only: fn(source: String) -> String GeneratorError! {
-    bytes: source.bytes()
+    original: source.bytes()
+    ^bytes: source.bytes()
     ^code: source.bytes()
+    loop token in lex(original).tokens {
+        if token.kind == TOKEN_DSL_BODY {
+            blank_range(original, ^bytes, token.span.start, token.span.end)
+            blank_range(original, ^code, token.span.start, token.span.end)
+        }
+    }
     mask_scan(bytes, ^code, 0, false) !! return Err(err)
     Ok(String.from_bytes_lossy(code))
+}
+
+#Test("DSL bodies with lone or escaped quotes are literal text, by the lexer's rule") {
+    source: "Q: Regex{{\\\"([^\\\"]*)\\\"}}\nG: Grammar{{\n    S : '\\'' ('\\'\\'' | [^'])* '\\'' ;\n}}\nexit_code: 70\n"
+    code: code_only(source) !! panic(err.message)
+    assert_eq(code, "Q: Regex{{            }}\nG: Grammar{{\n                                    \n}}\nexit_code: 70\n")
 }
 
 // The index of the byte that closes the group opened just before `from`

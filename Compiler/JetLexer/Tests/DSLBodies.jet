@@ -1,0 +1,56 @@
+// A `Type{...}` body that ordinary lexing would misread lexes as one DSL body
+// token, from just inside its `{` to its closing `}`. Tools that mask literal
+// text take these spans as the lexer's rule (RuntimeGenerators code_only), so
+// the quotes and braces inside never open a string or a group.
+use jet_lexer.[TOKEN_DSL_BODY, TOKEN_IDENT, TOKEN_STRING, lex]
+
+// The text of each DSL body token of `source`, in order.
+dsl_bodies: fn(source: String) -> [String] {
+    bytes: source.bytes()
+    lexed: lex(bytes)
+    ^bodies: [String]{}
+    loop token in lexed.tokens {
+        if token.kind == TOKEN_DSL_BODY {
+            bodies.push(String.from_bytes(bytes[token.span.start..token.span.end - 1]) !! "")
+        }
+    }
+    bodies
+}
+
+// How many tokens of `source` are of `kind`.
+kind_count: fn(source: String, kind: Int) -> Int {
+    ^count: 0
+    loop token in lex(source.bytes()).tokens {
+        if token.kind == kind { count += 1 }
+    }
+    count
+}
+
+#Test("escaped_quotes_in_a_regex_body_stay_inside_the_body") {
+    line: `QUOTED_PATH: Regex{\"([^\"]*)\"}`
+    source: "{line}\nnext: 1\n"
+    bodies: dsl_bodies(source)
+    assert(bodies.len() == 1, "one DSL body")
+    assert(bodies[0] == `\"([^\"]*)\"`, "the body runs to the closing brace")
+    assert(kind_count(source, TOKEN_STRING) == 0, "no quote inside the body opens a string")
+    assert(kind_count(source, TOKEN_IDENT) == 3, "the lexer resumes after the body")
+}
+
+#Test("lone_quotes_in_a_grammar_body_stay_inside_the_body") {
+    rules: [String]{
+        `    STRING_LIT : '\'' ('\'\'' | [^'])* '\'' ;`,
+        `    QUOTED_ID : '"' ('""' | [^"])* '"' | '[' [^\]]* ']' ;`,
+    }
+    body: "\n{rules.join("\n")}\n"
+    source: "G: Grammar{{{body}}}\nnext: 1\n"
+    bodies: dsl_bodies(source)
+    assert(bodies.len() == 1, "one DSL body")
+    assert(bodies[0] == body, "the body runs to the closing brace")
+    assert(kind_count(source, TOKEN_STRING) == 0, "no lone quote inside the body opens a string")
+}
+
+#Test("a_record_literal_with_strings_is_no_dsl_body") {
+    source: "p: Point{{x: \"a\", y: \"{{b}}\"}}\n"
+    assert(dsl_bodies(source).len() == 0, "a record literal stays code")
+    assert(kind_count(source, TOKEN_STRING) == 2, "its strings lex as strings")
+}
