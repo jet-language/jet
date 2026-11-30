@@ -648,9 +648,8 @@ jet_driver_reach_method_rows: fn(rows: ^JetDriverReachRows, position: Int, owner
 
 // A lazy type's row, reached by its name, and a row for each of its methods
 // and each of its lazy trait blocks.
-jet_driver_reach_type_rows: fn(rows: ^JetDriverReachRows, types: ^[String:Bool], position: Int, name: String, methods: [Func], blocks: [TraitImplBlock], span: Span) {
-    // copy: the name stays in the unit's items, which the load keeps.
-    types[name.copy()] = true
+jet_driver_reach_type_rows: fn(rows: ^JetDriverReachRows, types: ^NameTable, position: Int, name: String, methods: [Func], blocks: [TraitImplBlock], span: Span) {
+    ^_: name_intern(^types, name)
     owner: rows.items.len()
     jet_driver_reach_row(^rows, position, "", -1, name, true, span)
     jet_driver_reach_method_rows(^rows, position, owner, methods)
@@ -698,7 +697,8 @@ jet_driver_reach_rows: fn(items: [Item], held: [JetDriverReachDeclaration], part
         }
         jet_driver_reach_name_rows(^rows, JetDriverReachDeclaration{position: position, name: jet_driver_reach_item_name(item), name_start: span.start, span: span, constant: item == .Const(_)})
     }
-    ^types: [String:Bool]{}
+    // The names of the lazy types given rows.
+    ^types: name_table()
     loop (position, item) in items {
         span: jet_driver_reach_lazy_type(item) ?? skip
         if item == {
@@ -729,20 +729,20 @@ jet_driver_reach_rows: fn(items: [Item], held: [JetDriverReachDeclaration], part
     }
     loop (position, item) in items {
         if item == .Struct(value) {
-            if types.get(value.name) == None {
+            if name_find(types, value.name) == None {
                 jet_driver_reach_block_rows(^rows, position, -1, value.name, value.trait_impls)
             }
         } else if item == .Enum(value) {
-            if types.get(value.name) == None {
+            if name_find(types, value.name) == None {
                 jet_driver_reach_block_rows(^rows, position, -1, value.name, value.trait_impls)
             }
         } else if item == .Impl(value) {
             if value.markers.len() > 0 || value.is_generated_serde || value.os_target != None {
                 skip
             }
-            if types.get(value.type_name) != None {
+            if name_find(types, value.type_name) != None {
                 jet_driver_reach_row(^rows, position, "", -1, value.type_name, false, value.span)
-            } else if value.operator_rhs == .Val(rhs) && rhs == .Named(rhs_name) && types.get(rhs_name) != None {
+            } else if value.operator_rhs == .Val(rhs) && rhs == .Named(rhs_name) && name_find(types, rhs_name) != None {
                 jet_driver_reach_row(^rows, position, "", -1, rhs_name, false, value.span)
             } else if value.trait_name == .Val(trait_name) && value.delegation_field == None && (jet_driver_reach_lazy_trait(trait_name) || (trait_name == "DSL" && BOUNDARY_TYPED_HEADS.contains(value.type_name))) {
                 jet_driver_reach_impl_row(^rows, position, -1, value.type_name, trait_name, value.span)
@@ -776,18 +776,18 @@ JET_DRIVER_ROUTED_MODULES: [String]{"core.math"}
 JetDriverCoreRoutes: struct {
     module_name: String,
     routed: Bool,
-    names: [String:Bool],
+    names: NameTable,
 }
 
 jet_driver_core_routes: fn(module_name: String) -> JetDriverCoreRoutes {
-    ^routes: JetDriverCoreRoutes{module_name: module_name, routed: JET_DRIVER_ROUTED_MODULES.contains(module_name), names: [String:Bool]{}}
+    ^routes: JetDriverCoreRoutes{module_name: module_name, routed: JET_DRIVER_ROUTED_MODULES.contains(module_name), names: name_table_sized(8)}
     // A user unit has no routes.
     if module_name == "" { return routes }
     prefix: "{module_name}."
     loop route in JET_DRIVER_SOURCE_ROUTES {
         if !route.starts_with(prefix) { skip }
         member: route.slice(prefix.len(), route.len())
-        if !member.contains(".") { routes.names[member] = true }
+        if member != "" && !member.contains(".") { ^_: name_intern(^routes.names, member) }
     }
     routes
 }
@@ -798,7 +798,7 @@ jet_driver_core_routes: fn(module_name: String) -> JetDriverCoreRoutes {
 // carries its role marker, so it is never lazy (jet_driver_reach_lazy_func).
 jet_driver_core_route: fn(routes: JetDriverCoreRoutes, name: String) -> Bool {
     if !routes.routed && name.starts_with("__") { return true }
-    routes.names.get(name) != None
+    name != "" && name_find(routes.names, name) != None
 }
 
 // The jet_builtins role the one marker of function `value` of a routed

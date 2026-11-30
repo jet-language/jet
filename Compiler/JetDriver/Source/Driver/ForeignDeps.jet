@@ -3,7 +3,7 @@
 use {
     core.collections.[Rows]
     jet_lexer.[lex_config, token_decoded, TOKEN_STRING, TOKEN_RAW_STRING]
-    jet_foundation.[AccessConvention, Diagnostic, SourceFile, Type, stable_id]
+    jet_foundation.[AccessConvention, Diagnostic, NameTable, SourceFile, Type, name_column, name_column_get, name_column_set, name_column_table, name_find, name_intern, name_table_sized, stable_id]
     jet_sema.[SemaGraphModuleResult]
 }
 
@@ -100,11 +100,14 @@ jet_driver_foreign_link_empty: fn() -> JetDriverForeignLinkFacts {
 // x64_link_live_undefined), the C providers of their modules with those
 // providers' links, and the inline C bodies called. Only a live C or Rust
 // row needs the program's C platform. No live declaration leaves no closure.
-jet_driver_foreign_link_live: fn(facts: JetDriverForeignLinkFacts, live: [String:Bool]) -> JetDriverForeignLinkFacts {
+jet_driver_foreign_link_live: fn(facts: JetDriverForeignLinkFacts, live: [String]) -> JetDriverForeignLinkFacts {
+    // Symbols are never empty, so the table's id 0 never answers.
+    ^live_names: name_table_sized(live.len() * 2 + 2)
+    loop symbol in live { ^_: name_intern(^live_names, symbol) }
     ^kept: jet_driver_foreign_link_empty()
     ^modules: [U32:Bool]{}
     loop declaration in facts.declarations {
-        if live.get(declaration.symbol) == None { skip }
+        if declaration.symbol == "" || name_find(live_names, declaration.symbol) == None { skip }
         if declaration.language == "c" || declaration.language == "rust" {
             kept.c_or_rust_rows = true
         }
@@ -130,7 +133,7 @@ jet_driver_foreign_link_live: fn(facts: JetDriverForeignLinkFacts, live: [String
     }
     kept.direct_links = direct
     loop body in facts.inline_c {
-        if live.get(body.symbol) != None { kept.inline_c.push(body.copy()) }
+        if body.symbol != "" && name_find(live_names, body.symbol) != None { kept.inline_c.push(body.copy()) }
     }
     kept
 }
@@ -179,9 +182,11 @@ jet_driver_inline_c_body: fn(source_files: [SourceFile], path: String, start: In
 }
 
 // The newline offsets of each source file a foreign row names, in order,
-// scanned once per file: `files` gives a path's row of `newlines`.
+// scanned once per file: a path's id in `paths` binds its row of `newlines`
+// in `slots`.
 JetDriverForeignLines: struct {
-    files: [String:Int]{[String:Int]{}},
+    paths: NameTable{name_column_table()},
+    slots: [Int]{name_column()},
     newlines: [[Int]]{[[Int]]{}},
 }
 
@@ -190,7 +195,7 @@ JetDriverForeignLines: struct {
 // file's newlines are scanned into `lines` the first time a row names it, so
 // each row is a binary search instead of a scan from the file's start.
 jet_driver_foreign_line: fn(lines: ^JetDriverForeignLines, source_files: [SourceFile], path: String, offset: Int) -> Int {
-    ^slot: lines.files.get(path) ?? -1
+    ^slot: name_column_get(lines.paths, lines.slots, path) ?? -1
     if slot < 0 {
         found: loop (index, source_file) in source_files {
             if source_file.path == path {
@@ -204,7 +209,7 @@ jet_driver_foreign_line: fn(lines: ^JetDriverForeignLines, source_files: [Source
             if bytes[at] == (U8{10}) { positions.push(at) }
         }
         slot = lines.newlines.len()
-        lines.files[path] = slot
+        name_column_set(^lines.paths, ^lines.slots, path, slot)
         lines.newlines.push(positions)
     }
     // The newlines before `offset`: every newline is inside the file, so

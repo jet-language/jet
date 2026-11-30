@@ -3,6 +3,7 @@
 // program-wide key is `{alias}.{key}`, as the driver writes it.
 use {
     jet_pkg_model.[
+        EffectBudgetFunctions,
         EffectBudgetImport,
         EffectBudgetModule,
         EffectBudgetProgram,
@@ -13,6 +14,7 @@ use {
         PackageFacts,
         PackageGrant,
         pkg_compute_package_effects,
+        pkg_effect_functions_add,
         pkg_effect_enforce,
         pkg_effect_enforce_with_written_allow,
         pkg_effect_module_owners,
@@ -36,31 +38,24 @@ pkg_test_effect_program: fn() -> EffectBudgetProgram {
     EffectBudgetProgram{
         entry: 0,
         modules: [EffectBudgetModule]{
-            {path: "/workspace/app/run.jet", alias: "run", function_keys: [String]{"run"}, function_spans: [String:Span]{"run": Span{start: 3, end: 6}}, imports: [EffectBudgetImport]{}, has_build_entry: false},
-            {path: "/workspace/deps/email/src/crypto.jet", alias: "crypto", function_keys: [String]{"migrate_v1", "seal", "unused"}, function_spans: [String:Span]{"migrate_v1": Span{start: 3, end: 13}, "seal": Span{start: 22, end: 26}, "unused": Span{start: 35, end: 41}}, imports: [EffectBudgetImport]{}, has_build_entry: false},
+            {path: "/workspace/app/run.jet", alias: "run", function_keys: [String]{"run"}, function_spans: [Span]{Span{start: 3, end: 6}}, imports: [EffectBudgetImport]{}, has_build_entry: false},
+            {path: "/workspace/deps/email/src/crypto.jet", alias: "crypto", function_keys: [String]{"migrate_v1", "seal", "unused"}, function_spans: [Span]{Span{start: 3, end: 13}, Span{start: 22, end: 26}, Span{start: 35, end: 41}}, imports: [EffectBudgetImport]{}, has_build_entry: false},
         },
-        dep_roots: [String:String]{"email": "/workspace/deps/email"},
+        dep_names: [String]{"email"},
+        dep_roots: [String]{"/workspace/deps/email"},
         selected_output: None,
     }
 }
 
-pkg_test_effect_summaries: fn(root_calls_migrate: Bool) -> [String:PackageEffectSummary] {
+// The fixture's functions; `run.run` performs `run_effects`.
+pkg_test_effect_functions: fn(root_calls_migrate: Bool, run_effects: [String]) -> EffectBudgetFunctions {
     run_edges: if root_calls_migrate { [String]{"crypto.migrate_v1"} } else { [String]{} }
-    [String:PackageEffectSummary]{
-        "run.run": pkg_test_effect_summary([String]{}, run_edges, false),
-        "crypto.migrate_v1": pkg_test_effect_summary([String]{}, [String]{"crypto.seal"}, false),
-        "crypto.seal": pkg_test_effect_summary([String]{"Rand"}, [String]{}, false),
-        "crypto.unused": pkg_test_effect_summary([String]{"Rand"}, [String]{}, false),
-    }
-}
-
-pkg_test_effect_solved: fn() -> [String:[String]] {
-    [String:[String]]{
-        "run.run": [String]{},
-        "crypto.migrate_v1": [String]{"Rand"},
-        "crypto.seal": [String]{"Rand"},
-        "crypto.unused": [String]{"Rand"},
-    }
+    ^functions: EffectBudgetFunctions{}
+    pkg_effect_functions_add(^functions, "run.run", pkg_test_effect_summary([String]{}, run_edges, false), run_effects.copy())
+    pkg_effect_functions_add(^functions, "crypto.migrate_v1", pkg_test_effect_summary([String]{}, [String]{"crypto.seal"}, false), [String]{"Rand"})
+    pkg_effect_functions_add(^functions, "crypto.seal", pkg_test_effect_summary([String]{"Rand"}, [String]{}, false), [String]{"Rand"})
+    pkg_effect_functions_add(^functions, "crypto.unused", pkg_test_effect_summary([String]{"Rand"}, [String]{}, false), [String]{"Rand"})
+    functions
 }
 
 pkg_test_effect_package: fn(entries: [PackageEffects], name: String) -> PackageEffects {
@@ -82,7 +77,7 @@ pkg_test_package_effects: fn(name: String, effects: [String], chains: [String:[S
 }
 
 #Test("package budget ignores an unreachable loaded rand helper") {
-    entries: pkg_compute_package_effects(pkg_test_effect_program(), pkg_test_effect_solved(), pkg_test_effect_summaries(false))
+    entries: pkg_compute_package_effects(pkg_test_effect_program(), pkg_test_effect_functions(false, [String]{}))
     email: pkg_test_effect_package(entries, "email")
     assert_eq(email.effects.len(), 0)
     assert_eq(email.effect_chains.len(), 0)
@@ -90,7 +85,7 @@ pkg_test_package_effects: fn(name: String, effects: [String], chains: [String:[S
 }
 
 #Test("package budget keeps reachable rand at the dependency boundary") {
-    entries: pkg_compute_package_effects(pkg_test_effect_program(), pkg_test_effect_solved(), pkg_test_effect_summaries(true))
+    entries: pkg_compute_package_effects(pkg_test_effect_program(), pkg_test_effect_functions(true, [String]{}))
     email: pkg_test_effect_package(entries, "email")
     assert(email.effects.contains("Rand"))
     assert_eq(email.effect_chains.get("Rand"), Val([String]{"crypto.migrate_v1", "crypto.seal"}))
@@ -103,9 +98,7 @@ pkg_test_package_effects: fn(name: String, effects: [String], chains: [String:[S
 }
 
 #Test("package budget preserves the authored effect witness location") {
-    ^solved: pkg_test_effect_solved()
-    solved["run.run"] = [String]{"Rand"}
-    entries: pkg_compute_package_effects(pkg_test_effect_program(), solved, pkg_test_effect_summaries(true))
+    entries: pkg_compute_package_effects(pkg_test_effect_program(), pkg_test_effect_functions(true, [String]{"Rand"}))
     diagnostics: pkg_effect_enforce(entries, pkg_test_budget_manifest([String]{"IO"}))
     assert_eq(diagnostics.len(), 2)
     loop diagnostic in diagnostics {
@@ -128,7 +121,7 @@ pkg_test_package_effects: fn(name: String, effects: [String], chains: [String:[S
 }
 
 pkg_test_owner_module: fn(path: String) -> EffectBudgetModule {
-    EffectBudgetModule{path: path, alias: "m", function_keys: [String]{}, function_spans: [String:Span]{}, imports: [EffectBudgetImport]{}, has_build_entry: false}
+    EffectBudgetModule{path: path, alias: "m", function_keys: [String]{}, function_spans: [Span]{}, imports: [EffectBudgetImport]{}, has_build_entry: false}
 }
 
 #Test("a module belongs to the first dependency in name order whose root holds its path") {
@@ -148,7 +141,8 @@ pkg_test_owner_module: fn(path: String) -> EffectBudgetModule {
             pkg_test_owner_module("x/g.jet"),
             pkg_test_owner_module("../h.jet"),
         },
-        dep_roots: [String:String]{"lib": "/w/deps/lib/", "lib2": "/w/deps/lib2", "zz_outer": "/w/deps", "rel": "deps/./rel", "zzz_here": "."},
+        dep_names: [String]{"lib", "lib2", "zz_outer", "rel", "zzz_here"},
+        dep_roots: [String]{"/w/deps/lib/", "/w/deps/lib2", "/w/deps", "deps/./rel", "."},
         selected_output: None,
     }
     assert_eq(pkg_effect_module_owners(program), [String]{"root", "lib2", "lib", "zz_outer", "lib", "lib", "rel", "zzz_here", "root"})
@@ -276,12 +270,11 @@ pkg_test_owner_module: fn(path: String) -> EffectBudgetModule {
 }
 
 #Test("effect entry summary ignores open callback possibilities") {
-    summaries: [String:PackageEffectSummary]{
-        "run": pkg_test_effect_summary([String]{"IO"}, [String]{"callbacks.apply_twice"}, true),
-        "callbacks.apply_twice": pkg_test_effect_summary([String]{}, [String]{}, true),
-    }
-    assert_eq(pkg_effect_summary_line_for_entry(summaries, "run"), "effects: IO")
-    assert((pkg_effect_summary_json_for_entry(summaries, "run") !! panic("render effects")).contains("\"action\":\"build.effects\""))
+    ^functions: EffectBudgetFunctions{}
+    pkg_effect_functions_add(^functions, "run", pkg_test_effect_summary([String]{"IO"}, [String]{"callbacks.apply_twice"}, true), [String]{})
+    pkg_effect_functions_add(^functions, "callbacks.apply_twice", pkg_test_effect_summary([String]{}, [String]{}, true), [String]{})
+    assert_eq(pkg_effect_summary_line_for_entry(functions, "run"), "effects: IO")
+    assert((pkg_effect_summary_json_for_entry(functions, "run") !! panic("render effects")).contains("\"action\":\"build.effects\""))
 }
 
 #Test("effect projection json keeps required granted denied and authority distinct") {

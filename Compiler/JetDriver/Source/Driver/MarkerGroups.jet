@@ -1,7 +1,7 @@
 // Replay the loader's immutable source closure through the
 // ordinary parser; sema's resolver binds each member in its declaring module.
 use {
-    jet_foundation.[CompilerTraceSink, Diagnostic, ImportDecl, Item, ModuleID, SourceFile, Marker, diagnostic_with_source_path, sema_casing_marker_qualifier]
+    jet_foundation.[CompilerTraceSink, Diagnostic, ImportDecl, Item, ModuleID, NameTable, SourceFile, Marker, diagnostic_with_source_path, name_column, name_column_get, name_column_set, name_column_set_first, name_column_table, sema_casing_marker_qualifier]
     jet_lexer.[lex, lex_generated]
     jet_parser.[NamedMarkerGroupTokens, named_marker_groups, expand_named_marker_groups_with_uses, parse_lexed_with_source, parser_line_starts]
     jet_sema.[SemaRegistrationImportEdge, SemaMarkerModuleResolution, SemaMarkerModuleBinding, sema_marker_module_target_in_scope, sema_marker_module_resolve_items, sema_marker_module_declarations, sema_marker_module_declaration_by_span, sema_marker_module_bind_program]
@@ -25,15 +25,28 @@ jet_driver_scoped_imports: fn(imports: [ImportDecl], items: [Item], scope: Strin
     }
 }
 
-jet_driver_scoped_alias: fn(aliases: [String:Int], name: String, scope: String) -> Int? {
+// A file's import aliases by scoped name (`scope.alias`, or `alias` at file
+// scope): a name's id in `names` binds the aliased module's unit row in
+// `rows`.
+JetDriverScopedAliases: struct {
+    names: NameTable{name_column_table()},
+    rows: [Int]{name_column()},
+
+    // Binds `name` to `row`, replacing an earlier binding.
+    bind: fn(^self, name: String, row: Int) { name_column_set(^self.names, ^self.rows, name, row) }
+
+    // Binds `name` to `row` unless it is bound.
+    bind_first: fn(^self, name: String, row: Int) { name_column_set_first(^self.names, ^self.rows, name, row) }
+}
+
+jet_driver_scoped_alias: fn(aliases: JetDriverScopedAliases, name: String, scope: String) -> Int? {
     ^prefix: scope
     loop prefix != "" {
-        key: "{prefix}.{name}"
-        if aliases.get(key) == .Val(index) { return Val(index) }
+        if name_column_get(aliases.names, aliases.rows, "{prefix}.{name}") == .Val(index) { return Val(index) }
         parts: prefix.split(".").to_list()
         prefix = parts.slice(0, parts.len() - 1).join(".")
     }
-    aliases.get(name)
+    name_column_get(aliases.names, aliases.rows, name)
 }
 
 JetDriverMarkerGroup: struct {
@@ -132,23 +145,26 @@ jet_driver_marker_group_replay_item: fn(existing: Item, parsed: Item) -> Item {
         module_value.body = jet_driver_marker_group_items(old.body, module_value.body)
         return Item.GenericModule{value: module_value}
     }
-    // copy: `parsed` is a view into the replay map `rows` (or the existing item list) of
-    // jet_driver_marker_group_items, which keeps both. The rebuilt item list owns its own items.
+    // copy: `parsed` is a view into the parsed item list (or the existing item list) of
+    // jet_driver_marker_group_items. The rebuilt item list owns its own items.
     parsed.copy()
 }
 
 // Preserve the loader's retained item set (notably owned Core functions), and
 // replay authored declarations, including visibility changed by file groups.
+// An item key's id in `keys` binds the row of the last parsed item with that
+// key in `rows`.
 jet_driver_marker_group_items: fn(existing: [Item], parsed: [Item]) -> [Item] {
-    ^rows: [String:Item]{}
-    loop item in parsed {
+    ^keys: name_column_table(parsed.len())
+    ^rows: name_column(parsed.len())
+    loop (row, item) in parsed {
         key: jet_driver_marker_group_item_key(item)
-        if key != "" { ^_: rows.add(key, item.copy()) }
+        if key != "" { name_column_set(^keys, ^rows, key, row) }
     }
     ^items: [Item]{}
     loop item in existing {
         key: jet_driver_marker_group_item_key(item)
-        replacement: rows.get(key) ?? item
+        replacement: if name_column_get(keys, rows, key) == .Val(row) { parsed[row] } else { item }
         items.push(jet_driver_marker_group_replay_item(item, replacement))
     }
     items

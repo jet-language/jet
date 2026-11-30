@@ -18,8 +18,14 @@ use {
     jet_sema.[sema_output_legacy_run_contract, sema_output_resolve]
     jet_foundation.[
         Diagnostic,
+        NameTable,
         SourceFile,
         module_text,
+        name_column,
+        name_column_get,
+        name_column_set,
+        name_column_set_first,
+        name_column_table,
         source_file_id,
     ]
     jet_sema.[
@@ -84,24 +90,30 @@ JetDriverCompilerCheckResult: struct {
 
 // Invocation-owned documents use paths already resolved by the CLI's retained
 // authority adapter. This service never reopens or canonicalizes a display path.
+// A path's id in `paths` binds its document's row in `rows`; `documents`
+// holds the rows.
 JetDriverCompilerQueries: struct {
-    documents: [String:String],
+    paths: NameTable,
+    rows: [Int],
+    documents: [JetDriverSourceDocument],
 }
 
 jet_driver_compiler_queries_new: fn() -> JetDriverCompilerQueries {
-    JetDriverCompilerQueries{documents: [String:String]{}}
+    JetDriverCompilerQueries{paths: name_column_table(), rows: name_column(), documents: [JetDriverSourceDocument]{}}
 }
 
 jet_driver_compiler_queries_set_document: fn(queries: ^JetDriverCompilerQueries, path: String, source: String) {
-    queries.documents[path] = source
+    if name_column_get(queries.paths, queries.rows, path) == .Val(row) {
+        queries.documents[row].source = source
+        return
+    }
+    name_column_set(^queries.paths, ^queries.rows, path, queries.documents.len())
+    queries.documents.push(JetDriverSourceDocument{path: path, source: source})
 }
 
 // Each document the session was given, ordered by path.
 jet_driver_compiler_queries_documents: fn(queries: JetDriverCompilerQueries) -> [JetDriverSourceDocument] {
-    ^documents: [JetDriverSourceDocument]{}
-    loop (path, source) in queries.documents {
-        documents.push(JetDriverSourceDocument{path: path, source: source})
-    }
+    ^documents: queries.documents.copy()
     documents.sort_by(fn(a, b) { a.path <=> b.path })
     documents
 }
@@ -165,19 +177,25 @@ jet_driver_compiler_check_entry_source: fn(load: JetDriverLoadResult) -> String?
 }
 
 // Path -> position of its first loaded source text, built once per compile so
-// each module reads its text without rescanning the file list.
-jet_driver_source_file_positions: fn(files: [SourceFile]) -> [String:Int] {
-    ^positions: [String:Int]{}
+// each module reads its text without rescanning the file list: a path's id in
+// `paths` binds its position in `rows`.
+JetDriverSourcePositions: struct {
+    paths: NameTable,
+    rows: [Int],
+}
+
+jet_driver_source_file_positions: fn(files: [SourceFile]) -> JetDriverSourcePositions {
+    ^positions: JetDriverSourcePositions{paths: name_column_table(files.len()), rows: name_column(files.len())}
     loop (index, file) in files {
-        if positions.get(file.path) == None { positions[file.path] = index }
+        name_column_set_first(^positions.paths, ^positions.rows, file.path, index)
     }
     positions
 }
 
 // The loaded text of `path`; a module with no loaded text (a compiler-synthetic
 // unit) has none.
-jet_driver_source_text_at: fn(files: [SourceFile], positions: [String:Int], path: String) -> String {
-    if positions.get(path) == .Val(index) { return files[index].source }
+jet_driver_source_text_at: fn(files: [SourceFile], positions: JetDriverSourcePositions, path: String) -> String {
+    if name_column_get(positions.paths, positions.rows, path) == .Val(index) { return files[index].source }
     ""
 }
 

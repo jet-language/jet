@@ -51,7 +51,7 @@ use {
         record_decode,
         record_encode,
     ]
-    jet_foundation.[ModuleLayer, NameTable, TComptimeValue, SymbolTable, name_table_sized, symbol_is_local, symbol_table_key]
+    jet_foundation.[ModuleLayer, NameTable, TComptimeValue, SymbolTable, name_column, name_column_get, name_column_set, name_column_table, name_pair_slot, name_table_sized, symbol_is_local, symbol_table_key]
     jet_sema.[
         SemaCallSiteFact,
         SemaNameReferenceFact,
@@ -64,7 +64,7 @@ use {
         SemaSourceOrigin,
         SemaSourceSegment,
         SemaUnitSourceMentions,
-        SchemaSnapshot,
+        SchemaSnapshots,
     ]
     jet_eval.[JetCompilerServicesTypeTable, JetEvalConfig]
     jet_ir.[IRPoolMark]
@@ -333,7 +333,7 @@ JetDriverCompileRequest: struct {
     core_interface: JetDriverCoreInterfaceReader?{None},
     // Captured snapshots override the canonical project schema cache; absence
     // reads that cache once through the same ordinary populated checker.
-    schema_snapshots: [String:SchemaSnapshot]?{None},
+    schema_snapshots: SchemaSnapshots?{None},
     // The host's streaming trace (`JET_TRACE_FILE`); `None` traces nothing.
     trace_sink: CompilerTraceSink?,
     // The compile records its public moments (CompilerEvents.jet) in the
@@ -899,11 +899,18 @@ JetDriverPackageOutputs: struct {
     entry_modules: [String],
 }
 
+// The loaded source units by key. A source identity's id in `identities`
+// and a canonical path's id in `paths` bind the unit's row in their
+// columns. The slot of a (package identity, module name) pair over
+// `modules` binds the unit's row in `module_rows`, or -1 when more than one
+// unit has that module name.
 JetDriverSourceIndex: struct {
-    by_identity: [String:Int],
-    by_module_name: [String:Int],
-    ambiguous_module_names: [String:Bool],
-    by_path: [String:Int],
+    identities: NameTable,
+    identity_rows: [Int],
+    paths: NameTable,
+    path_rows: [Int],
+    modules: NameTable,
+    module_rows: [Int:Int],
 }
 
 JetDriverSourceIndexResult: struct {
@@ -1311,19 +1318,18 @@ jet_driver_diagnostic_at_source: fn(code: String, span: Span?, source_path: Stri
     diagnostic_with_source_path(diagnostic, source_path, aggregate_source_offset)
 }
 
-jet_driver_module_index_key: fn(package_identity: String, module_name: String) -> String {
-    "{package_identity.len()}:{package_identity}:{module_name}"
-}
-
 jet_driver_build_source_index: fn(source_units: [JetDriverSourceUnit]) -> JetDriverSourceIndexResult {
-    ^by_identity: [String:Int]{}
-    ^by_module_name: [String:Int]{}
-    ^ambiguous_module_names: [String:Bool]{}
-    ^by_path: [String:Int]{}
+    ^index: JetDriverSourceIndex{
+        identities: name_column_table(source_units.len()),
+        identity_rows: name_column(source_units.len()),
+        paths: name_column_table(source_units.len()),
+        path_rows: name_column(source_units.len()),
+        modules: name_column_table(source_units.len()),
+        module_rows: [Int:Int]{},
+    }
     ^diagnostics: [Diagnostic]{}
-    loop (index, unit) in source_units {
+    loop (row, unit) in source_units {
         identity: jet_driver_source_identity(unit.package_identity, unit.path)
-        module_key: jet_driver_module_index_key(unit.package_identity, unit.module_name)
         ^valid: true
         if unit.package_identity.len() == 0 {
             diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a source unit has no package identity", "module identities must be scoped to the package selected by the loader", "resolve the package identity from its authorized manifest"))
@@ -1337,36 +1343,23 @@ jet_driver_build_source_index: fn(source_units: [JetDriverSourceUnit]) -> JetDri
             diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a source unit has no canonical path", "source identity and diagnostics require a stable path inside one authority root", "supply the canonical path and root-relative path selected by the native authority adapter"))
             valid = false
         }
-        if by_identity.get(identity) != None {
+        if name_column_get(index.identities, index.identity_rows, identity) != None {
             diagnostics.push(jet_driver_diagnostic_without_span("E0105", "the source unit identity is duplicated", "one package path identifies exactly one source unit", "remove the duplicate source unit"))
             valid = false
         }
-        if by_path.get(unit.path) != None {
+        if name_column_get(index.paths, index.path_rows, unit.path) != None {
             diagnostics.push(jet_driver_diagnostic_without_span("E0105", "the canonical source path is duplicated", "one path identifies exactly one checked source record", "keep only one source record for this canonical path"))
             valid = false
         }
         if valid {
-            ^_: by_identity.add(identity, index)
-            ^_: by_path.add(unit.path, index)
-            if {
-                by_module_name.get(module_key) != None -> {
-                    ^_: ambiguous_module_names.add(module_key, true)
-                }
-                else -> ^_: by_module_name.add(module_key, index)
-            }
+            name_column_set(^index.identities, ^index.identity_rows, identity, row)
+            name_column_set(^index.paths, ^index.path_rows, unit.path, row)
+            slot: name_pair_slot(^index.modules, unit.package_identity, unit.module_name)
+            index.module_rows[slot] = if index.module_rows.get(slot) == None { row } else { -1 }
         }
     }
     complete: diagnostics.len() == 0
-    JetDriverSourceIndexResult{
-        index: JetDriverSourceIndex{
-            by_identity: by_identity,
-            by_module_name: by_module_name,
-            ambiguous_module_names: ambiguous_module_names,
-            by_path: by_path,
-        },
-        diagnostics: diagnostics,
-        complete: complete,
-    }
+    JetDriverSourceIndexResult{index: index, diagnostics: diagnostics, complete: complete}
 }
 
 // The Receipt closure for one driver request. The host
@@ -1467,14 +1460,14 @@ jet_driver_package_source_digest: fn(package: JetDriverPackageInfo, request: Jet
 
 // The package check key: `None` when the host names no compiler identity or
 // a direct dependency has no interface digest yet (it must be checked
-// first). `interface_digests` maps package identity to interface digest.
-jet_driver_package_check_key: fn(package: JetDriverPackageInfo, packages: [JetDriverPackageInfo], interface_digests: [String:String], request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit]) -> String? {
+// first). `interface_digests[k]` is the interface digest of `packages[k]`.
+jet_driver_package_check_key: fn(package: JetDriverPackageInfo, packages: [JetDriverPackageInfo], interface_digests: [String?], request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit]) -> String? {
     compiler: request.host_facts.compiler_identity ?? return None
     ^dependencies: [PackageKeyDependency]{}
     loop dependency in package.dependencies {
-        loop candidate in packages {
+        loop (row, candidate) in packages {
             if candidate.root_index != dependency.target_root_index { skip }
-            digest: interface_digests.get(candidate.identity) ?? return None
+            digest: interface_digests[row] ?? return None
             dependencies.push(PackageKeyDependency{identity: candidate.identity, interface_digest: digest})
         }
     }

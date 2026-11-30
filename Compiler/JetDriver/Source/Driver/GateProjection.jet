@@ -2,7 +2,7 @@
 // The host supplies owning package policies and external lock/trust/build facts;
 // no CLI reader re-scans source text to discover an unsafe operation.
 use {
-    jet_foundation.[GateLedger, Diagnostic, Item, Program, Stmt, ast_program, compiler_transfer_rows, diagnostic_with_source_path, gate_ledger_sort]
+    jet_foundation.[GateLedger, Diagnostic, Item, Program, Stmt, ast_program, compiler_transfer_rows, diagnostic_with_source_path, gate_ledger_sort, name_column, name_column_get, name_column_set, name_column_table]
     jet_sema.[SemaGateModule, SemaGraphResult, SemaRegistrationGraph, SemaSourceOrigin, SemaUnitMap, sema_gate_ledger_collect, sema_gate_dsl_string_names, sema_gate_policy_diagnostics, sema_gate_source_policy_diagnostics, sema_unsafe_inspect, sema_unsafe_unit_map]
 }
 
@@ -122,7 +122,11 @@ jet_driver_gate_module_policy: fn(row: ^SemaGateModule, request: JetDriverCompil
 jet_driver_unsafe_check: fn(request: JetDriverCompileRequest, load: ^JetDriverLoadResult) {
     ^modules: [SemaGateModule]{}
     ^owners: [Int]{}
-    ^unit_paths: [String:String]{}
+    // Physical path -> the unit's own path: a path's id in `unit_paths`
+    // binds its row in `unit_sources`.
+    ^unit_paths: name_column_table()
+    ^unit_rows: name_column()
+    ^unit_sources: [String]{}
     loop index in 0..<load.modules.len() {
         unit_index: load.modules[index].source_unit_index
         if jet_driver_unit_is_core(load.source_units[unit_index]) { skip }
@@ -136,7 +140,8 @@ jet_driver_unsafe_check: fn(request: JetDriverCompileRequest, load: ^JetDriverLo
             physical = file.path
             unit = sema_unsafe_unit_map(load.modules[index].package_identity, file.source)
         }
-        unit_paths[physical] = source
+        name_column_set(^unit_paths, ^unit_rows, physical, unit_sources.len())
+        unit_sources.push(source.copy())
         ^program: ast_program()
         compiler_transfer_rows<Item>(^program.items, ^load.modules[index].program.items)
         compiler_transfer_rows<Stmt>(^program.script_body, ^load.modules[index].program.script_body)
@@ -159,9 +164,11 @@ jet_driver_unsafe_check: fn(request: JetDriverCompileRequest, load: ^JetDriverLo
         compiler_transfer_rows<Stmt>(^load.modules[owners[position]].program.script_body, ^modules[position].program.script_body)
     }
     loop entry in inspection.diagnostics {
-        load.diagnostics.push(diagnostic_with_source_path(entry.diagnostic, unit_paths.get(entry.source) ?? entry.source, 0))
+        source_path: if name_column_get(unit_paths, unit_rows, entry.source) == .Val(row) { unit_sources[row] } else { entry.source }
+        load.diagnostics.push(diagnostic_with_source_path(entry.diagnostic, source_path, 0))
     }
     loop entry in refusals {
-        load.diagnostics.push(diagnostic_with_source_path(entry.diagnostic, unit_paths.get(entry.source) ?? entry.source, 0))
+        source_path: if name_column_get(unit_paths, unit_rows, entry.source) == .Val(row) { unit_sources[row] } else { entry.source }
+        load.diagnostics.push(diagnostic_with_source_path(entry.diagnostic, source_path, 0))
     }
 }

@@ -17,6 +17,9 @@ use {
         compiler_threads_partition,
         lint_auto_derive_name,
         diagnostic_with_source_path,
+        name_column,
+        name_column_get,
+        name_column_set,
         name_count,
         name_find,
         name_index,
@@ -128,8 +131,10 @@ jet_driver_build_entry_members: fn(request: JetDriverCompileRequest, source_unit
     ^reached: [Bool]{}
     loop _ in source_units { reached.push(false) }
     reached[entry] = true
-    ^spelled: [String:Bool]{}
-    loop word in entry_spelled.words { spelled[word] = true }
+    // The words the reached members spell; source words are never empty, so
+    // id 0 never answers.
+    ^spelled: name_table()
+    loop word in entry_spelled.words { ^_: name_intern(^spelled, word) }
     // The members not reached yet, each with its top-level names and the
     // words it spells.
     ^waiting: [Int]{}
@@ -147,7 +152,7 @@ jet_driver_build_entry_members: fn(request: JetDriverCompileRequest, source_unit
         }
         if source_units[index].relative_path == "package.jet" || jet_driver_has_errors(member.parsed.diagnostics) || jet_driver_program_adds_unnamed(member.parsed.program) {
             reached[index] = true
-            loop word in found.words { spelled[word] = true }
+            loop word in found.words { ^_: name_intern(^spelled, word) }
             skip
         }
         ^names: [String]{}
@@ -164,13 +169,13 @@ jet_driver_build_entry_members: fn(request: JetDriverCompileRequest, source_unit
         loop position in 0..<waiting.len() {
             if reached[waiting[position]] { skip }
             named: loop name in waiting_names[position] {
-                if spelled.get(name) != None {
+                if name_find(spelled, name) != None {
                     break true
                 }
             } ?? false
             if !named { skip }
             reached[waiting[position]] = true
-            loop word in waiting_words[position] { spelled[word] = true }
+            loop word in waiting_words[position] { ^_: name_intern(^spelled, word) }
             grew = true
         }
     }
@@ -324,31 +329,26 @@ jet_driver_template_default_regions: fn(body: [DeriveBodyItem], module_index: In
 // namespace for a module whose items come from a template elsewhere.
 // `members` and `owners` hold each package of two or more members: its
 // module positions and its name -> member position table.
-jet_driver_namespace_reach: fn(modules: ^[JetDriverLoadedModule], source_units: [JetDriverSourceUnit], request: JetDriverCompileRequest, members: [[Int]], owners: [[String:Int]]) Err! {
+jet_driver_namespace_reach: fn(modules: ^[JetDriverLoadedModule], source_units: [JetDriverSourceUnit], request: JetDriverCompileRequest, members: [[Int]], owners: [JetDriverNamespaceOwners]) Err! {
     ^regions: [JetDriverDefaultRegion]{}
     loop module_index in 0..<modules.len() {
         jet_driver_default_regions(modules[module_index].program.items, false, module_index, ^regions)
     }
-    // Default key -> slot of its words; each default keeps the words that
-    // name a namespace member or another default.
+    // Default key -> slot of its words: a key's id in `default_table` binds
+    // its slot in `default_slots`. Each default keeps the words that name a
+    // namespace member or another default.
     ^default_table: name_table()
-    ^default_has: [Bool]{false}
-    ^default_entries: [{key: String, slot: Int}]{}
+    ^default_slots: name_column()
+    ^default_keys: [String]{}
     ^default_words: [[String]]{}
     ^default_seen: [NameTable]{}
     loop region in regions {
-        id: name_index(name_intern(^default_table, region.key))
-        loop default_has.len() <= id { default_has.push(false) }
-        if default_has[id] { skip }
-        default_has[id] = true
-        slot: default_words.len()
-        default_entries.push({key: region.key, slot: slot})
+        if name_column_get(default_table, default_slots, region.key) != None { skip }
+        name_column_set(^default_table, ^default_slots, region.key, default_words.len())
+        default_keys.push(region.key)
         default_words.push([String]{})
         default_seen.push(name_table_sized(64))
     }
-    default_entries.sort_by(fn(left: {key: String, slot: Int}, right: {key: String, slot: Int}) { left.key <=> right.key })
-    ^default_slots: [String:Int]{}
-    loop entry in default_entries { default_slots[entry.key] = entry.slot }
     ^namespace_names: name_table()
     loop table_index in 0..<members.len() {
         loop module_index in members[table_index] {
@@ -364,25 +364,25 @@ jet_driver_namespace_reach: fn(modules: ^[JetDriverLoadedModule], source_units: 
             bytes = (jet_driver_source_unit_text(request, source_units[modules[region.module_index].source_unit_index]) ?? "").bytes()
             bytes_module = region.module_index
         }
-        slot: default_slots.get(region.key) ?? skip
+        slot: name_column_get(default_table, default_slots, region.key) ?? skip
         ^words: [String]{}
         sema_source_words(bytes, region.start, region.end, ^default_seen[slot], ^words)
         loop word in words {
-            if name_find(namespace_names, word) != None || default_slots.get(word) != None {
+            if name_find(namespace_names, word) != None || name_column_get(default_table, default_slots, word) != None {
                 default_words[slot].push(word)
             }
         }
     }
     ^always: [String]{}
-    if default_slots.get("") == .Val(slot) { always = default_words[slot] }
+    if name_column_get(default_table, default_slots, "") == .Val(slot) { always = default_words[slot] }
     // Only a word a member of this package declares or that keys a default
     // adds a ref or splices words in, so a member's source is read for those
     // words alone; its refs, in order, are unchanged.
     ^wanted: [NameTable]{}
     loop table_index in 0..<members.len() {
         ^table: name_table()
-        loop (name, _) in owners[table_index] { ^_: name_intern(^table, name) }
-        loop (name, _) in default_slots { ^_: name_intern(^table, name) }
+        loop owned in owners[table_index].names { ^_: name_intern(^table, owned) }
+        loop key in default_keys { ^_: name_intern(^table, key) }
         wanted.push(table)
     }
     // One job per member, in table then member order; each reads only its
@@ -401,7 +401,7 @@ jet_driver_namespace_reach: fn(modules: ^[JetDriverLoadedModule], source_units: 
             targets.push(module_index)
         }
     }
-    inputs: JetDriverReachShared{wanted: wanted.move(), owners: owners, default_slots: default_slots.move(), default_words: default_words.move(), always: always.move()}
+    inputs: JetDriverReachShared{wanted: wanted.move(), owners: owners, default_table: default_table.move(), default_slots: default_slots.move(), default_words: default_words.move(), always: always.move()}
     workers: compiler_threads_admit(request.compiler_threads, jobs.len(), total, JET_DRIVER_REACH_MIN_BYTES, 0, 0)
     ^refs: [[String]]{}
     if workers <= 1 {
@@ -427,13 +427,24 @@ jet_driver_namespace_reach: fn(modules: ^[JetDriverLoadedModule], source_units: 
 JET_DRIVER_REACH_MIN_BYTES: 262144
 
 // What every namespace reach thread reads: per package table its wanted
-// words and name -> member position table, and the defaults' words.
+// words and name -> member position table, and the defaults' words by key
+// (a key's id in `default_table` binds its slot in `default_slots`).
 JetDriverReachShared: struct {
     wanted: [NameTable],
-    owners: [[String:Int]],
-    default_slots: [String:Int],
+    owners: [JetDriverNamespaceOwners],
+    default_table: NameTable,
+    default_slots: [Int],
     default_words: [[String]],
     always: [String],
+}
+
+// One package's top-level names and the member that declares each: a name's
+// id in `table` binds the member's position in `positions`; `names` lists
+// them in declaration order.
+JetDriverNamespaceOwners: struct {
+    table: NameTable,
+    positions: [Int],
+    names: [String],
 }
 
 // One member's reach: its package table, its position in it, its source.
@@ -490,10 +501,10 @@ jet_driver_member_reach: fn(inputs: JetDriverReachShared, job: JetDriverReachJob
     loop cursor < words.len() {
         word: words[cursor]
         cursor += 1
-        if inputs.owners[job.table_index].get(word) == .Val(owner) {
+        if name_column_get(inputs.owners[job.table_index].table, inputs.owners[job.table_index].positions, word) == .Val(owner) {
             if owner != job.position { refs.push(word.copy()) }
         }
-        slot: inputs.default_slots.get(word) ?? skip
+        slot: name_column_get(inputs.default_table, inputs.default_slots, word) ?? skip
         loop extra in inputs.default_words[slot] {
             known_extra: name_count(seen)
             if name_index(name_intern(^seen, extra)) < known_extra { skip }
@@ -525,7 +536,7 @@ jet_driver_bind_package_namespaces: fn(
 ) -> Bool Err! {
     // Packages of two or more members, for jet_driver_namespace_reach.
     ^shared_members: [[Int]]{}
-    ^shared_owners: [[String:Int]]{}
+    ^shared_owners: [JetDriverNamespaceOwners]{}
     loop package in packages {
         ^members: [Int]{}
         loop module_index in 0..<modules.len() {
@@ -581,14 +592,11 @@ jet_driver_bind_package_namespaces: fn(
             modules[module_index].namespace_private = member_private
         }
         ^owner_table: name_table()
-        ^owner_first: [Int]{-1}
-        ^owner_entries: [{name: String, pos: Int}]{}
+        ^owner_first: name_column()
+        ^owner_names: [String]{}
         loop position in 0..<names.len() {
             loop declared in names[position] {
-                id: name_index(name_intern(^owner_table, declared.name))
-                loop owner_first.len() <= id { owner_first.push(-1) }
-                first: owner_first[id]
-                if first >= 0 {
+                if name_column_get(owner_table, owner_first, declared.name) == .Val(first) {
                     if first == position { skip }
                     unit: source_units[modules[members[position]].source_unit_index]
                     other: source_units[modules[members[first]].source_unit_index]
@@ -596,13 +604,10 @@ jet_driver_bind_package_namespaces: fn(
                     diagnostics.push(jet_driver_diagnostic_at_source("E0624", Val(declared.span), unit.path, 0, "`{declared.name}` is declared in two files of package `{package_name}`", "the files of one package share one namespace, so each top-level name belongs to exactly one file; the other declaration is in `{other.relative_path}`.", "rename one of the declarations, or keep only one of them."))
                     return false
                 }
-                owner_first[id] = position
-                owner_entries.push({name: declared.name, pos: position})
+                name_column_set(^owner_table, ^owner_first, declared.name, position)
+                owner_names.push(declared.name)
             }
         }
-        owner_entries.sort_by(fn(left: {name: String, pos: Int}, right: {name: String, pos: Int}) { left.name <=> right.name })
-        ^owners: [String:Int]{}
-        loop entry in owner_entries { ^_: owners.add(entry.name, entry.pos) }
         // A library package has no `run: fn`, not even in a `run.jet` home.
         if package.outputs.library && !package.outputs.executable {
             loop module_index in members {
@@ -621,7 +626,7 @@ jet_driver_bind_package_namespaces: fn(
         }
         if members.len() > 1 {
             shared_members.push(members)
-            shared_owners.push(owners)
+            shared_owners.push(JetDriverNamespaceOwners{table: owner_table.move(), positions: owner_first.move(), names: owner_names.move()})
         }
     }
     if shared_members.len() > 0 {

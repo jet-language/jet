@@ -3,7 +3,7 @@
 // `core.compiler.receipt(path)` (ComptimeCompiler.jet) both read receipts
 // through it.
 use {
-    jet_foundation.[CanonicalJSON, CanonicalJSONField, canonical_json_parse, canonical_json_object, sha256_hex]
+    jet_foundation.[CanonicalJSON, CanonicalJSONField, canonical_json_parse, canonical_json_object, name_find, name_intern, name_table, sha256_hex]
     receipt_text: core.text
     receipt_crypto: core.crypto
 }
@@ -419,19 +419,20 @@ jet_driver_run_receipt_encode: fn(receipt: JetDriverRunReceipt) -> [U8] JetDrive
 
 jet_driver_run_receipt_query_sections: fn(sections: [JetDriverRunReceiptSection], names: [String]?) -> CanonicalJSON JetDriverRunReceiptError! {
     normalized: jet_driver_run_receipt_normalized_sections(sections)!
-    ^requested: [String:Bool]{}
+    // Section names are never empty, so the table's id 0 never answers.
+    ^requested: name_table()
     if names == .Val(selected) {
         loop name in selected {
             jet_driver_run_receipt_section_name_validate(name)!
-            if requested.get(name) != None {
+            if name_find(requested, name) != None {
                 return Err(jet_driver_run_receipt_error("receipt section `{name}` is duplicated in query"))
             }
-            requested[name] = true
+            ^_: name_intern(^requested, name)
         }
     }
     ^fields: [CanonicalJSONField]{}
     loop section in normalized {
-        if names != None && requested.get(section.name) == .None { skip }
+        if names != None && name_find(requested, section.name) == None { skip }
         value: canonical_json_parse(section.bytes) !! return Err(jet_driver_run_receipt_error("canonical JSON is invalid: {err.message}"))
         fields.push(CanonicalJSONField{key: section.name, value: value})
     }

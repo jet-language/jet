@@ -23,6 +23,7 @@ use {
         FIRST_PARTY_RESERVED,
         diagnostic_with_source_path,
         source_file_id,
+        name_column_get,
         name_table,
         ModuleTable,
         module_intern,
@@ -145,7 +146,7 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
     if !source_index_result.complete {
         failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Collect)
     }
-    entry_index: source_index_result.index.by_path.get(jet_driver_display_path(jet_driver_entry_root_path(request.authorized_sources), request.authorized_sources.entry_path))
+    entry_index: name_column_get(source_index_result.index.paths, source_index_result.index.path_rows, jet_driver_display_path(jet_driver_entry_root_path(request.authorized_sources), request.authorized_sources.entry_path))
     if entry_index == None {
         diagnostics.push(jet_driver_diagnostic_without_span("E0603", "the entry source unit is not in the selected package source snapshot", "compilation begins from one exact source file beneath the selected authority root", "select the entry source from the authorized package snapshot"))
         failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Collect)
@@ -751,7 +752,7 @@ jet_driver_load_walk: fn(
 
         ^scoped_imports: [JetDriverScopedImport]{}
         jet_driver_scoped_imports(program.imports, program.items, "", true, ^scoped_imports)
-        ^aliases: [String:Int]{}
+        ^aliases: JetDriverScopedAliases{}
         loop scoped in scoped_imports {
             if jet_driver_is_foreign_provider_import(scoped.declaration) { skip }
             if !jet_driver_check_reserved_import(scoped.declaration, JET_DRIVER_RESERVED_ROOTS, ^diagnostics) {
@@ -820,7 +821,7 @@ jet_driver_load_walk: fn(
             }
             target_unit_index: target_index ?? 0
             alias_key: if scoped.scope == "" { scoped.declaration.alias } else { "{scoped.scope}.{scoped.declaration.alias}" }
-            ^_: aliases.add(alias_key, target_unit_index)
+            aliases.bind(alias_key, target_unit_index)
             target_unit: source_units[target_unit_index]
             target_identity: module_intern(^table, jet_driver_unit_module_identity(target_unit))
             // Core library modules import one another as a transitive Core
@@ -943,9 +944,7 @@ jet_driver_load_walk: fn(
                         outer: declared_modules.get(source_unit_index) ?? ""
                         declared_modules[target_unit_index] = if outer == "" { definition.name.copy() } else { "{outer}.{definition.name}" }
                     }
-                    if aliases.get(definition.name) == None {
-                        ^_: aliases.add(definition.name, target_unit_index)
-                    }
+                    aliases.bind_first(definition.name, target_unit_index)
                     edge: SemaRegistrationImportEdge{
                         source_module_identity: module_identity,
                         target_module_identity: target_identity,

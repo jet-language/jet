@@ -361,6 +361,7 @@ use {
     jet_eval.[JetEvalComptimeInputAdapter]
     jet_pkg_model.[
         EFFECT_PANIC_EDGE,
+        EffectBudgetFunctions,
         EffectBudgetImport,
         EffectBudgetModule,
         EffectBudgetOutput,
@@ -9297,11 +9298,11 @@ jet_driver_package_effect_rows: fn(load: JetDriverLoadResult, functions: [FnBody
     if dependency_count == 0 && jet_driver_effect_budget_root(load) == None { return None }
     ^by_key: IRFunctionRows{keys: name_column_table(), rows: name_column()}
     // The budget package reads each dependency's source root by its name.
-    ^dep_roots: [String:String]{}
+    ^program: EffectBudgetProgram{entry: -1, modules: [EffectBudgetModule]{}, dep_names: [String]{}, dep_roots: [String]{}, selected_output: None}
     loop id in 1..<name_count(dep_names.roots) {
-        dep_roots[name_text(dep_names.roots, Name{id: U32{id}})] = dep_names.root_paths[id]
+        program.dep_names.push(name_text(dep_names.roots, Name{id: U32{id}}))
+        program.dep_roots.push(dep_names.root_paths[id])
     }
-    ^program: EffectBudgetProgram{entry: -1, modules: [EffectBudgetModule]{}, dep_roots: dep_roots.move(), selected_output: None}
     ^module_identities: [ModuleID]{}
     ^module_rows: [U32:Int]{}
     ^aliases: name_table_sized(2)
@@ -9326,7 +9327,7 @@ jet_driver_package_effect_rows: fn(load: JetDriverLoadResult, functions: [FnBody
             ^_: name_intern(^aliases, alias)
             module_rows[loaded.module_identity.id] = program.modules.len()
             module_identities.push(loaded.module_identity)
-            program.modules.push(EffectBudgetModule{path: jet_driver_physical_path(root.root_path, unit.path), alias: alias, function_keys: [String]{}, function_spans: [String:Span]{}, imports: [EffectBudgetImport]{}, has_build_entry: false})
+            program.modules.push(EffectBudgetModule{path: jet_driver_physical_path(root.root_path, unit.path), alias: alias, function_keys: [String]{}, function_spans: [Span]{}, imports: [EffectBudgetImport]{}, has_build_entry: false})
         }
         owners = pkg_effect_module_owners(program)
         loop function in functions { rows.push(module_rows.get(function.module_identity.id) ?? -1) }
@@ -9667,11 +9668,10 @@ jet_driver_package_effect_rows: fn(load: JetDriverLoadResult, functions: [FnBody
     }
     // The enforcer's keys: `module.function`, a method `module.Type.name`.
     // Only entry-reachable functions participate in pkg_compute_package_effects;
-    // keep function_keys in function index order so witness order is unchanged,
-    // and insert into the sorted String maps in ascending key order (O(1) append
-    // instead of O(N^2) shifts across tens of thousands of keys).
+    // keep function_keys in function index order so witness order is unchanged.
+    // A witness is the function's name; a function registration does not
+    // name (a lambda, a generated body) is its declaration.
     ^sites: ([loop _ in functions { "" }])
-    ^key_pos: ([loop _ in functions { -1 }])
     ^sited: [Int]{}
     sited.try_reserve(order.len()) !! ()
     loop (index, function) in functions {
@@ -9680,14 +9680,14 @@ jet_driver_package_effect_rows: fn(load: JetDriverLoadResult, functions: [FnBody
         if row < 0 { skip }
         effect_key: sema_effect_chain_name(function)
         sites[index] = "{program.modules[row].alias}.{effect_key}"
-        key_pos[index] = program.modules[row].function_keys.len()
         program.modules[row].function_keys.push(effect_key)
+        program.modules[row].function_spans.push(jet_driver_budget_name_span_of(name_spans, function.key) ?? function.source_span)
         sited.push(index)
     }
     site_keys: sites
-    sited.sort_by(fn(left: Int, right: Int) { (site_keys[left] <=> site_keys[right]).then(left <=> right) })
-    ^summaries: [String:PackageEffectSummary]{}
-    ^solved: [String:[String]]{}
+    // The summary and solved effects of each site, in `sited` order.
+    ^summaries: [PackageEffectSummary]{}
+    ^solved: [[String]]{}
     if threads.cap != Val(1) && sited.len() >= 1024 && !overflow {
         task.group driver_budget_maps {
             t_summaries: task {
@@ -9702,7 +9702,7 @@ jet_driver_package_effect_rows: fn(load: JetDriverLoadResult, functions: [FnBody
                         text: if edge_idx >= 0 { function.effects.call_edges[edge_idx] } else { function.effects.value_edges[-(edge_idx + 1)] }
                         kept_edges.push(text.copy())
                     }
-                    out_s[site_keys[index]] = PackageEffectSummary{direct: function.effects.direct.copy(), edges: kept_edges.move(), maximal: false}
+                    out_s.push(PackageEffectSummary{direct: function.effects.direct.copy(), edges: kept_edges.move(), maximal: false})
                 }
                 out_s.move()
             }
@@ -9718,14 +9718,9 @@ jet_driver_package_effect_rows: fn(load: JetDriverLoadResult, functions: [FnBody
                             }
                         }
                     }
-                    out_v[site_keys[index]] = effects.move()
+                    out_v.push(effects.move())
                 }
                 out_v.move()
-            }
-            loop index in sited {
-                function: functions[index]
-                row: rows[index]
-                program.modules[row].function_spans[program.modules[row].function_keys[key_pos[index]]] = jet_driver_budget_name_span_of(name_spans, function.key) ?? function.source_span
             }
             summaries = compiler_threads_joined(t_summaries)
             solved = compiler_threads_joined(t_solved)
@@ -9733,10 +9728,6 @@ jet_driver_package_effect_rows: fn(load: JetDriverLoadResult, functions: [FnBody
     } else {
         loop index in sited {
             function: functions[index]
-            row: rows[index]
-            // A witness is the function's name; a function registration does not
-            // name (a lambda, a generated body) is its declaration.
-            program.modules[row].function_spans[program.modules[row].function_keys[key_pos[index]]] = jet_driver_budget_name_span_of(name_spans, function.key) ?? function.source_span
             // A same-package edge names its callee's site, and one to a callee
             // with no site leaves, built from the already-resolved BFS edges.
             ^kept_edges: [String]{}
@@ -9748,7 +9739,7 @@ jet_driver_package_effect_rows: fn(load: JetDriverLoadResult, functions: [FnBody
                 kept_edges.push("{text}")
             }
             direct_rows: [loop eff in function.effects.direct { "{eff}" }]
-            summaries[site_keys[index]] = PackageEffectSummary{direct: direct_rows.move(), edges: kept_edges.move(), maximal: false}
+            summaries.push(PackageEffectSummary{direct: direct_rows.move(), edges: kept_edges.move(), maximal: false})
             if !overflow {
                 ^effects: [String]{}
                 bits: local_bits[index]
@@ -9759,11 +9750,11 @@ jet_driver_package_effect_rows: fn(load: JetDriverLoadResult, functions: [FnBody
                         }
                     }
                 }
-                solved[site_keys[index]] = effects.move()
+                solved.push(effects.move())
             } else {
                 ^effects: [String]{}
                 loop effect_id in local[index] { effects.push(name_text(effect_table, Name{id: effect_id})) }
-                solved[site_keys[index]] = effects.move()
+                solved.push(effects.move())
             }
         }
     }
@@ -9780,7 +9771,11 @@ jet_driver_package_effect_rows: fn(load: JetDriverLoadResult, functions: [FnBody
         program.modules[entry_module].imports.push(EffectBudgetImport{name: name.move(), span: span})
     }
     program.selected_output = Val(EffectBudgetOutput{module_index: rows[entry_row], semantic_name: sema_effect_chain_name(functions[entry_row])})
-    entries: pkg_compute_package_effects(program, solved, summaries)
+    // A site's id in `keys` binds its row of `summaries` and `solved`; a
+    // later function of one site replaces an earlier one.
+    ^budget_functions: EffectBudgetFunctions{summaries: summaries.move(), solved: solved.move()}
+    loop (position, index) in sited { name_column_set(^budget_functions.keys, ^budget_functions.rows, site_keys[index], position) }
+    entries: pkg_compute_package_effects(program, budget_functions)
     Val(JetDriverPackageEffectRows{program: program.move(), module_identities: module_identities.move(), entries: entries})
 }
 
