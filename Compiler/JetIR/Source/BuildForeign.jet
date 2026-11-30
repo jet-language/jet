@@ -286,6 +286,7 @@ ir_foreign_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: SemaChec
     ^lowered: [Int]{}
     ^strings: [Int]{}
     ^string_texts: [Int]{}
+    ^string_packed: [Int]{}
     ^staged: [Int]{}
     ^staged_sizes: [Int]{}
     ^moved: [Int]{}
@@ -384,11 +385,24 @@ ir_foreign_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: SemaChec
                     // A String crosses as a NUL-terminated pointer for the call:
                     // its own bytes when the byte after them can be the
                     // terminator, else a copy (JetRuntime Text.jet
-                    // jet_rt_c_string_pack), given back after the call.
+                    // jet_rt_c_string_pack), given back after the call. A
+                    // text whose owner is marked C-ready lends its bytes
+                    // with neither call (ir_foreign_c_ready).
                     values.push(value)
-                    pointer: ir_runtime(^m, ^b, "jet_rt_c_string_pack", [Int]{value}, pointer_row)
+                    ready: ir_foreign_c_ready(^m, ^b, value)
+                    pointer: ir_temp(m, ^b, pointer_row)
+                    zero: ir_word_const(^m, ^b, 0)
+                    unready: ir_bool_op(^m, ^b, IROp.Eq, ready, zero)
+                    ir_open_if(^b.f, unready, b.line)
+                    packed: ir_runtime(^m, ^b, "jet_rt_c_string_pack", [Int]{value}, pointer_row)
+                    ir_emit(^b.f, IROp.Copy, pointer, packed, -1, -1, b.line)
+                    ir_else(^b.f, b.line)
+                    data: ir_load_at(m, ^b, value, 0, pointer_row)
+                    ir_emit(^b.f, IROp.Copy, pointer, data, -1, -1, b.line)
+                    ir_end(^b.f, b.line)
                     strings.push(pointer)
                     string_texts.push(value)
+                    string_packed.push(unready)
                     lowered.push(pointer)
                 } else if ir_foreign_list(param.ty) {
                     element: ir_list_element_of(^m, p, row) ?? return ir_fail_slot(^b, span, "foreign C parameter {param.name} has no native C ABI marshaling")
@@ -495,7 +509,9 @@ ir_foreign_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: SemaChec
     }
     ir_write_backs(^m, p, ^b, backs, span)
     loop (index, pointer) in strings {
+        ir_open_if(^b.f, string_packed[index], b.line)
         _: ir_runtime(^m, ^b, "jet_rt_c_string_free", [Int]{string_texts[index], pointer}, -1)
+        ir_end(^b.f, b.line)
     }
     loop (index, buffer) in staged {
         eight: ir_word_const(^m, ^b, 8)
@@ -508,6 +524,43 @@ ir_foreign_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: SemaChec
     }
 
     dst
+}
+
+// Nonzero when the String value at `value` may cross to C as its own bytes
+// with no runtime call: it is owned (top 16 bits of its third word 0x8000;
+// JetRuntime Text.jet RT_TEXT_VALUE_OWNED) and covers its owner's whole text
+// (equal data and length words), and the owner's cache word holds
+// RT_TEXT_C_READY (bit 31): its bytes hold no NUL and the byte after them is
+// a 0 claimed for good (rt_text_c_claim). A word slot; 0 otherwise.
+ir_foreign_c_ready: fn(m: ^IRModule, b: ^IRBuilder, value: Int) -> Int {
+    word_row: ir_word_row(^m)
+    ready: ir_temp(m, ^b, word_row)
+    zero: ir_word_const(^m, ^b, 0)
+    ir_emit(^b.f, IROp.Copy, ready, zero, -1, -1, b.line)
+    tag: ir_load_at(m, ^b, value, 16, word_row)
+    forty_eight: ir_word_const(^m, ^b, 48)
+    kind: ir_word_op(^m, ^b, IROp.Shr, tag, forty_eight)
+    owned_kind: ir_word_const(^m, ^b, -32768)
+    owned: ir_bool_op(^m, ^b, IROp.Eq, kind, owned_kind)
+    ir_open_if(^b.f, owned, b.line)
+    owner_bits: ir_word_const(^m, ^b, 281474976710655)
+    owner: ir_word_op(^m, ^b, IROp.BitAnd, tag, owner_bits)
+    owner_data: ir_load_at(m, ^b, owner, 0, word_row)
+    value_data: ir_load_at(m, ^b, value, 0, word_row)
+    same_data: ir_bool_op(^m, ^b, IROp.Eq, owner_data, value_data)
+    ir_open_if(^b.f, same_data, b.line)
+    owner_len: ir_load_at(m, ^b, owner, 8, word_row)
+    value_len: ir_load_at(m, ^b, value, 8, word_row)
+    same_len: ir_bool_op(^m, ^b, IROp.Eq, owner_len, value_len)
+    ir_open_if(^b.f, same_len, b.line)
+    c_ready: ir_word_const(^m, ^b, 2147483648)
+    cache: ir_load_at(m, ^b, owner, 24, word_row)
+    marked: ir_word_op(^m, ^b, IROp.BitAnd, cache, c_ready)
+    ir_emit(^b.f, IROp.Copy, ready, marked, -1, -1, b.line)
+    ir_end(^b.f, b.line)
+    ir_end(^b.f, b.line)
+    ir_end(^b.f, b.line)
+    ready
 }
 
 // A C callback argument: the address of code that C calls with its own

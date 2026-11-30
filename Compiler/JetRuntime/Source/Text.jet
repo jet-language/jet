@@ -552,12 +552,14 @@ rt_text_frontiers_reset: fn(header: I64) {
 }
 
 // The cache word at +24 of a heap text of `len` bytes (0 < len < 2^31) holds
-// facts about its bytes, which never change once published: the low 32 bits
-// the length of its known ASCII prefix, the high bits its scalar count plus
-// one (0: not counted yet). Every in-place writer clears it
-// (rt_text_writable). Static texts have no cache word; 0 here means nothing is
-// known. Threads sharing a text may store concurrently: every stored value is
-// a true fact about the same immutable bytes, written as one word.
+// facts about its bytes, which never change once published: the low 31 bits
+// the length of its known ASCII prefix, bit 31 RT_TEXT_C_READY, the high
+// bits its scalar count plus one (0: not counted yet). Every in-place writer
+// clears it (rt_text_writable). Static texts have no cache word; 0 here means
+// nothing is known. Threads sharing a text may store concurrently: every
+// stored value is a true fact about the same immutable bytes, written as one
+// word (a store that drops a fact another thread stored meanwhile only
+// costs a later reader the work of finding it again).
 // rt_text_cache_home is the cache word's address for `value`, 0 for none: a
 // handle's own, and an owned value's or a view's only when it covers its
 // owner's whole text (the word keeps facts about that text); a static text
@@ -574,8 +576,16 @@ rt_text_cache_home: fn(value: I64, len: I64) -> I64 {
     I64{0}
 }
 
+// The cache word's fact that the heap text's bytes hold no NUL and the byte
+// after them is a 0 claimed for good (rt_text_c_claim): a C call borrows the
+// bytes themselves, with nothing to give back after it (the IR checks this
+// bit inline, JetIR BuildForeign.jet ir_foreign_c_ready).
+RT_TEXT_C_READY: I64{2147483648}
+
+rt_text_cache_prefix: fn(cache: I64) -> I64 { cache & I64{2147483647} }
+
 rt_text_cache_store: fn(home: I64, prefix: I64, counted: I64) {
-    rt_text_store(home, (counted << I64{32}) | prefix)
+    rt_text_store(home, (counted << I64{32}) | prefix | (rt_text_word(home) & RT_TEXT_C_READY))
 }
 
 // Texts up to RT_TEXT_INLINE bytes (including 0-byte texts, which callers may
@@ -1561,7 +1571,7 @@ rt_text_equal_bytes: fn(left: I64, right: I64, len: I64) -> Bool {
     cache: rt_text_word(home)
     counted: cache >> I64{32}
     if (counted != I64{0}) { return counted - I64{1} }
-    prefix: cache & I64{4294967295}
+    prefix: rt_text_cache_prefix(cache)
     scalars: prefix + rt_text_scalars(rt_text_data(value) + prefix, len - prefix)
     rt_text_cache_store(home, if (scalars == len) { len } else { prefix }, scalars + I64{1})
     scalars
@@ -2224,7 +2234,7 @@ rt_text_push_number: fn(target: I64, value: I64) {
         len: rt_text_len(value)
         cap: rt_text_word(wrapping(value + I64{16}))
         if (cap > I64{0} && len < I64{2147483648}) {
-            prefix: rt_text_word(wrapping(value + I64{24})) & I64{4294967295}
+            prefix: rt_text_cache_prefix(rt_text_word(wrapping(value + I64{24})))
             if (end <= prefix) {
                 slice_len: end - start
                 if (slice_len == I64{0}) { return rt_static_text("") }
@@ -2283,7 +2293,7 @@ rt_text_slice_range: fn(value: I64, start: I64, end: I64, exclusive: U8, file: I
         home: rt_text_cache_home(value, len)
         if (home != I64{0}) {
             cache: rt_text_word(home)
-            prefix = cache & I64{4294967295}
+            prefix = rt_text_cache_prefix(cache)
             want: if past < len { past } else { len }
             if (prefix < want) {
                 prefix = rt_text_ascii_end(data_value, prefix, want)
@@ -2544,7 +2554,9 @@ rt_c_string_stop: fn(kind: I64) {
 // when the byte after them is already 0 or can be claimed for the
 // terminator: an inline value of up to 22 bytes (its bytes past the text are
 // 0; the caller's frame holds it for the call), or an owned range that ends
-// at its buffer's high frontier with a byte of room (rt_text_c_claim).
+// at its buffer's high frontier with a byte of room (rt_text_c_claim; a
+// value covering its owner's whole text keeps the claim and marks the owner
+// RT_TEXT_C_READY, so its later calls skip this entry and the free).
 // Anything else is a fresh copy.
 #Export(c) jet_rt_c_string_pack: fn(text: I64) -> I64 {
     source: rt_text_data(text)
@@ -2594,7 +2606,12 @@ rt_text_c_clean: fn(data_value: I64, len: I64) -> Bool {
 // a holder appending meanwhile copies instead. The sole holder of a buffer
 // writes the byte with no claim: no other value can reach the buffer while
 // the call borrows this one, and its own next write goes past its length,
-// over the terminator.
+// over the terminator. A range covering its owner's whole text keeps the
+// byte for good: the frontier stays past it (the sole holder's too, for the
+// holders it may gain), and the owner's cache word gains RT_TEXT_C_READY
+// once the 0 is written, so every later C call of the text borrows its
+// bytes with no entry call (jet_rt_c_string_free gives back only a window's
+// byte).
 rt_text_c_claim: fn(text: I64) -> Bool {
     owner: rt_text_owner(rt_text_tag(text))
     cap: rt_text_word(wrapping(owner + I64{16}))
@@ -2603,22 +2620,34 @@ rt_text_c_claim: fn(text: I64) -> Bool {
     end: wrapping(rt_text_word(text) + rt_text_word(wrapping(text + I64{8})))
     if (end >= wrapping(data_owner + cap)) { return false }
     published: wrapping(data_owner + rt_text_word(wrapping(owner + I64{8})))
+    whole: rt_text_word(text) == data_owner && end == published
+    frontier_at: wrapping(owner + I64{32})
     if jet_rt_rc_unique(wrapping(owner - I64{8})) {
         if (end < published) { return false }
         rt_text_put(end, I64{0})
+        if whole {
+            rt_text_store(frontier_at, wrapping(end + I64{1}))
+            rt_text_c_ready(owner)
+        }
         return true
     }
-    frontier_at: wrapping(owner + I64{32})
     loop {
         seen: sync_load(frontier_at)
         frontier: if (seen > published) { seen } else { published }
         if (end != frontier) { return false }
         if (sync_cas(frontier_at, seen, wrapping(end + I64{1})) == seen) {
             rt_text_put(end, I64{0})
+            if whole { rt_text_c_ready(owner) }
             return true
         }
     }
     false
+}
+
+// Marks heap owner `owner` RT_TEXT_C_READY after its terminator was written.
+rt_text_c_ready: fn(owner: I64) {
+    home: wrapping(owner + I64{24})
+    sync_store(home, rt_text_word(home) | RT_TEXT_C_READY)
 }
 
 #Export(c) jet_rt_c_string_unpack: fn(ptr: I64) -> I64 {
@@ -2641,15 +2670,20 @@ rt_text_c_claim: fn(text: I64) -> Bool {
 }
 
 // After the C call: a lent pointer `ptr` (`text`'s own bytes) gives its
-// claimed terminator byte back when no holder claimed past it since (a sole
-// holder's terminator was never claimed); a copy is freed.
+// claimed terminator byte back when no holder claimed past it since, unless
+// `text` covers its owner's whole text, whose terminator stays
+// (rt_text_c_claim; a sole holder's window's terminator was never claimed);
+// a copy is freed.
 #Export(c) jet_rt_c_string_free: fn(text: I64, ptr: I64) {
     if (ptr == I64{0}) { return }
     if (rt_text_is_value(text) && ptr == rt_text_data(text)) {
         tag: rt_text_tag(text)
         if rt_text_tag_owned(tag) {
-            end: wrapping(ptr + rt_text_len(text))
-            frontier_at: wrapping(rt_text_owner(tag) + I64{32})
+            owner: rt_text_owner(tag)
+            len: rt_text_len(text)
+            if (rt_text_word(owner) == ptr && rt_text_word(wrapping(owner + I64{8})) == len) { return }
+            end: wrapping(ptr + len)
+            frontier_at: wrapping(owner + I64{32})
             if (sync_load(frontier_at) == wrapping(end + I64{1})) { _: sync_cas(frontier_at, wrapping(end + I64{1}), end) }
         }
         return

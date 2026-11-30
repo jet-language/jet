@@ -321,7 +321,7 @@ the call's duration. C must not keep it, which is the existing contract.
 | Static literal | Its rodata bytes; literals are emitted with a trailing NUL, and a literal with an interior NUL is refused at compile time | none |
 | Inline, len <= 22 | The argument value's own bytes: byte `len` is 0 (bytes past `len` are zeroed) and the value is pinned in the caller's frame for the call | none |
 | Inline, len 23 | Byte 23 is the tag, not NUL | temporary copy |
-| Owned range ending at `O.hi` with room | Claim one byte (3.3), write 0, pass `data`, and after the call give the byte back by compare-and-swap if `hi` is still the claimed one | none |
+| Owned range ending at `O.hi` with room | Claim one byte (3.3), write 0, pass `data`, and after the call give the byte back by compare-and-swap if `hi` is still the claimed one. A range that covers its owner's whole text keeps the byte for good and marks the owner C-ready (below) | none |
 | Anything else (interior range, a lost claim, no room, a view) | Fresh NUL-terminated temporary, freed after the call (today's `jet_rt_c_string_pack`) | one |
 
 An embedded NUL stops the call, as today. That is the binding contract's
@@ -329,6 +329,20 @@ explicit rejection, and it still costs one byte scan. A length-aware C API
 remains a binding-level choice, out of scope here. While the C call runs,
 the frontier claim makes a concurrent appender copy instead of overwriting
 the terminator.
+
+**C-ready texts.** A text that is passed to C once is usually passed again,
+so a whole-text claim is not given back. The owner's cache word gains a
+C-ready bit once the 0 is written: the bytes hold no NUL, and the byte after
+them is a claimed 0. From then on the call site checks the bit inline:
+- the value is owned;
+- its data and length equal its owner's;
+- the owner's bit is set.
+
+If all three hold, it passes `data` with no runtime call before or after
+the C call. The kept claim makes other holders copy on append, as a live
+claim does. The sole holder's own append in place clears the cache word and
+so the bit. A store that loses the bit to a racing cache store costs only
+speed: the kept claim stays, so the next call copies.
 
 ## 8. One meaning on every tier
 
