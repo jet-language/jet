@@ -164,6 +164,7 @@ use {
         PolicyKey,
         FnBody,
         DeclTable,
+        compiler_take_rows,
         interner_empty,
         symbol_table,
         ast_comptime_value_json,
@@ -213,6 +214,7 @@ use {
         IRJob,
         IRModule,
         IR_PLUGIN_GUEST_PREFIX,
+        IRPoolMark,
         IRProgram,
         IRSourceTexts,
         IRTestCase,
@@ -717,7 +719,9 @@ jet_cli_eval_result: fn(file: String, source: String, color: Bool, json: Bool, r
     loop function in checked.functions {
         if function.key == entry_key { span = function.source_span }
     }
-    ^built: ir_build_program(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), entry_key, ir_checks_stock(), result.compiler_threads, None)
+    ^checks: ir_checks_stock()
+    checks.pool_pins = checked.pool_pins.move()
+    ^built: ir_build_program(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), entry_key, checks, result.compiler_threads, None)
     if built.failures.len() > 0 {
         ^census: [JetDriverIceRow]{}
         loop failure in built.failures {
@@ -1890,7 +1894,7 @@ jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLo
     trace_sink: result.trace_sink
     level: jet_cli_native_level(options)
     ^checked: inputs.move()
-    ^checks: jet_cli_native_checks(result, checked, options, runtime)
+    ^checks: jet_cli_native_checks(result, ^checked, options, runtime)
     checks.roots = [loop key in roots { "{key}" }]
     declarations: jet_driver_checked_declarations(^checked)
     // The program's C closure defines its foreign functions' symbols. An
@@ -2027,8 +2031,8 @@ jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLo
 // build's own: a checked heap, an observation start, the log filters, the
 // hardening fact, its Core calls bound to the runtime image and the
 // runtime's quiet routes.
-jet_cli_native_checks: fn(result: JetDriverCompileResult, checked: JetDriverLoweringInputs, options: BuildOptions, runtime: JetCLIRuntimeExports) -> IRChecks {
-    ^checks: jet_cli_ir_checks(result, checked, options)
+jet_cli_native_checks: fn(result: JetDriverCompileResult, checked: ^JetDriverLoweringInputs, options: BuildOptions, runtime: JetCLIRuntimeExports) -> IRChecks {
+    ^checks: jet_cli_ir_checks(result, ^checked, options)
     checks.checked_alloc = jet_cli_checked_alloc(options)
     // A recorded run starts its log where an observed run starts observing.
     checks.observe = options.observe || options.record != ""
@@ -2295,7 +2299,7 @@ jet_cli_native_level: fn(options: BuildOptions) -> Int {
 // in a dev build, a `.Ship` job only in a `release` build. Any other first
 // word is the unknown-job report (E1294), naming every declared job in a dev
 // build and the shipped ones in a release build.
-jet_cli_ir_checks: fn(result: JetDriverCompileResult, inputs: JetDriverLoweringInputs, options: BuildOptions) -> IRChecks {
+jet_cli_ir_checks: fn(result: JetDriverCompileResult, inputs: ^JetDriverLoweringInputs, options: BuildOptions) -> IRChecks {
     bounds: build_options_value(options, "bounds")
     dead_code: build_options_value(options, "dead_code")
     ^modules: [U32:Bool]{}
@@ -2307,6 +2311,9 @@ jet_cli_ir_checks: fn(result: JetDriverCompileResult, inputs: JetDriverLoweringI
         }
     }
     ^checks: ir_checks_of(bounds, build_options_value(options, "backtrace"), dead_code, modules)
+    // The element types whose layout the program's compile-time code read
+    // keep the layout it read.
+    checks.pool_pins = compiler_take_rows<IRPoolMark>(^inputs.pool_pins)
     if result.allocator == .Counting(cap) {
         checks.counting = Val(if cap == .Val(size) { size.bytes } else { 0 })
     }

@@ -3114,6 +3114,35 @@ generation. The Layout row of `jet inspect choices` says which of the two
 each element type has and why. A library, test or compile-time build keeps
 the generation.
 
+An element type with one lineage carries no lineage at all. That is a type
+the whole program makes exactly one store of, with one `Slots<T>.new()` in
+the program entry, outside every loop, in an entry nothing calls again. No
+copy of that store is ever made, and no compile-time store or `ID<T>` of
+the type exists. Its store holds no lineage word, and its entries and IDs
+hold no stamp: an `ID<T>` is its index alone. The one store made every ID,
+and its entries only grow, so indexing reads the slot with no bounds check.
+A removed slot keeps its place with no value, so a live check asks whether
+the value is present, and an add-only type with one lineage checks nothing
+at all. The count is conservative and whole-program: anything that may make
+a second lineage gives the type several. The Layout row names the lineage
+count and, for several, the first cause found.
+
+A compile-time `ID<T>` (a constant a compile-time run returns) names a slot
+of a store the compile-time program made. It keeps its index and carries
+lineage tag 0, which no running store mints, so it reads as missing in every
+store: `has` is false, `get` and `remove` return `None`, and indexing stops
+naming another store.
+
+`T.reflect().layout` of a type that holds an `ID<E>` or a `Slots<E>` says
+its guarantee is "set by the program's stores", and every read of it in one
+program gives one answer. A compile-time read sees each `ID<E>` and
+`Slots<E>` at the 64-bit, generation-carrying, several-lineage layout (an
+ID of 16 bytes, a store of 40), and pins every element type `E` the type
+holds to that layout in the program, whose Layout row then names the pin.
+A run-time read of a bound record (`info: T.reflect()`, then
+`info.layout.size`) answers with the program's own layout of `T`: its size,
+alignment, stride and each field's offset and size.
+
 `c.get(key)` is the one optional lookup of a list, a map, a view and `Slots`;
 `c[key]` stops where the key finds nothing, so `c[key]?.` is **E0047**, whose
 fix rewrites it to `c.get(key)?.`. Followed by `?.`, `get` is also a place:

@@ -14,6 +14,7 @@ use jet_foundation.[
     FactRead,
     Func,
     Item,
+    LAYOUT_GUARANTEE_STORES,
     Marker,
     MarkerDecl,
     NameVisibility,
@@ -1518,15 +1519,40 @@ sema_fact_type_info_read_type: fn(read: FactRead) -> Type? {
 }
 
 // Fact `read` of the TypeInfo record `info`, with its type; None for a fact
-// the record does not answer.
+// the record does not answer. A layout that rests on the program's stores
+// (LAYOUT_GUARANTEE_STORES) is no constant, nor are the field offsets it
+// sets: the read is of the record's field, which the program build answers
+// (SemaFactReadValue.record).
 sema_fact_type_info_read: fn(read: FactRead, info: TComptimeValue) -> SemaFactReadValue? {
     ty: sema_fact_type_info_read_type(read) ?? return None
     if read == FactRead.Layout || read == FactRead.Name || read == FactRead.Fields {
-        field: sema_fact_struct_field(info, sema_fact_type_info_field(read)) ?? return None
+        name: sema_fact_type_info_field(read)
+        field: sema_fact_struct_field(info, name) ?? return None
+        if read != FactRead.Name && sema_fact_type_info_stores(info) {
+            return Val(SemaFactReadValue{ty: ty, value: sema_fact_declared_value(info), record: Val(name)})
+        }
         return Val(SemaFactReadValue{ty: ty, value: sema_fact_declared_value(field)})
     }
     value: sema_fact_reflected_read(info, read) ?? return None
     Val(SemaFactReadValue{ty: ty, value: value})
+}
+
+// Whether the TypeInfo record `info` reports a layout that rests on the
+// program's stores (LAYOUT_GUARANTEE_STORES).
+sema_fact_type_info_stores: fn(info: TComptimeValue) -> Bool {
+    layout: sema_fact_struct_field(info, "layout") ?? return false
+    if sema_fact_struct_field(layout, "guarantee") == .Val(.String(guarantee)) { return guarantee == LAYOUT_GUARANTEE_STORES }
+    false
+}
+
+// The checked node of the fact read `resolved`: its value, or the read of
+// its `record` field off the TypeInfo record it holds.
+sema_fact_read_node: fn(resolved: SemaFactReadValue, span: Span) -> TExpr {
+    if resolved.record == .Val(field) {
+        record: sema_tree_node(sema_fact_named("TypeInfo"), TExprKind.CtLit{value: resolved.value}, span)
+        return sema_tree_node(resolved.ty, TExprKind.Field{receiver: record, field: TFieldRef{owner: None, name: field, ty: resolved.ty, boxed: false}}, span)
+    }
+    sema_tree_node(resolved.ty, TExprKind.CtLit{value: resolved.value}, span)
 }
 
 // `T.reflect().fact` over a type parameter `T` that a record answers. In the
@@ -1541,7 +1567,7 @@ sema_fact_type_param_read: fn(read: FactRead, name: String, span: Span, expected
     ty: sema_fact_type_info_read_type(read) ?? return None
     if sema_comptime_bound_reflection(name, ^check) == .Val(info) {
         resolved: sema_fact_type_info_read(read, info) ?? return None
-        folded: sema_tree_node(resolved.ty, TExprKind.CtLit{value: resolved.value}, span)
+        folded: sema_fact_read_node(resolved, span)
         return Val(SemaFactReadCheck{handled: true, value: sema_expr_expected(folded, expected, check.environment.*, check.program.*, ^check.diagnostics)})
     }
     if sema_comptime_unreflected(name, span, ^check) { return Val(sema_fact_read_failed()) }
@@ -1836,9 +1862,12 @@ sema_fact_uses_at: fn(graph: SemaRegistrationGraph, module_index: Int, markers: 
     true
 }
 
+// `record`: `value` is the TypeInfo record and the read is its field so
+// named (sema_fact_type_info_read).
 SemaFactReadValue: struct {
     ty: Type,
     value: TComptimeValue,
+    record: String?{None},
 }
 
 sema_fact_read_no_value: fn(member: String, span: Span, diagnostics: ^[Diagnostic]) -> SemaFactReadCheck {
@@ -1918,7 +1947,7 @@ sema_fact_read_check: fn(base: Expr, member: String, span: Span, expected: Type?
                 }
                 return sema_fact_read_no_value(member, span, ^check.diagnostics)
             }
-            folded: sema_tree_node(resolved.ty, TExprKind.CtLit{value: resolved.value}, span)
+            folded: sema_fact_read_node(resolved, span)
             return SemaFactReadCheck{handled: true, value: sema_expr_expected(folded, expected, check.environment.*, check.program.*, ^check.diagnostics)}
         }
     }
@@ -1933,7 +1962,7 @@ sema_fact_read_check: fn(base: Expr, member: String, span: Span, expected: Type?
     if base == .Field(_, _, _, _) && (read == FactRead.Layout || read == FactRead.Name || read == FactRead.Fields) {
         if sema_fact_expr_path(base) == .Val(path) {
             if sema_fact_subject_value(read, path, None, ^check) == .Val(resolved) {
-                folded: sema_tree_node(resolved.ty, TExprKind.CtLit{value: resolved.value}, span)
+                folded: sema_fact_read_node(resolved, span)
                 return SemaFactReadCheck{handled: true, value: sema_expr_expected(folded, expected, check.environment.*, check.program.*, ^check.diagnostics)}
             }
         }

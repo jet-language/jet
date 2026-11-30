@@ -63,10 +63,21 @@ FieldLayoutFacts: struct {
 }
 
 // The one physical-layout result consumed by sema, IR lowering and reflection.
+// `stores`: the layout holds an `ID<T>` or a `Slots<T>`, whose bytes the
+// whole program's stores of `T` set; the bytes here take each at its
+// conservative layout (jet_target_layout_native_type).
 LayoutFacts: struct {
     bytes: ByteLayout?,
     fields: [FieldLayoutFacts],
+    stores: Bool{false},
 }
+
+// The `guarantee` reflection reports for a layout that holds an `ID<T>` or
+// a `Slots<T>` (LayoutFacts.stores): the bytes are the program's own, set
+// by its stores of `T`. The compiler's checks read the facts at the
+// conservative layout, and the program build answers a run-time read with
+// its own bytes (JetIR ir_pool_reflect_layout).
+LAYOUT_GUARANTEE_STORES: "set by the program's stores"
 
 CheckedLayoutFacts: struct {
     physical: LayoutFacts,
@@ -148,6 +159,8 @@ JetTargetLayoutQuery: struct {
     completed_keys: NameTable,
     completed_positions: [Int],
     completed: [ByteLayout?],
+    // The query laid out an `ID<T>` or a `Slots<T>` (LayoutFacts.stores).
+    stores: Bool{false},
 }
 
 jet_target_layout_resolution_key: fn(owner: String, source: String) -> String {
@@ -395,7 +408,9 @@ jet_target_layout_engine_target: fn(engine: TargetLayoutEngine) -> JetTargetLayo
 jet_target_layout_struct_facts_in_module: fn(engine: TargetLayoutEngine, definition: StructDef, module_text_value: String) -> LayoutFacts {
     ^query: jet_target_layout_query()
     identity: if module_text_value == "" { definition.name } else { "{module_text_value}.{definition.name}" }
-    jet_target_layout_struct_facts_inner_named(engine, definition, identity, identity, ^query)
+    ^facts: jet_target_layout_struct_facts_inner_named(engine, definition, identity, identity, ^query)
+    facts.stores = query.stores
+    facts
 }
 
 // `#Layout(U8)` names the integer type that backs a
@@ -624,7 +639,12 @@ jet_target_layout_native_aggregate_facts: fn(names: [String], layouts: [ByteLayo
 // enums, raw pointers, closures, trait values and Shared handles are one
 // word; an IntN packs into 1, 2, 4 or 8 bytes; a String is its 24-byte value
 // and a List its 24-byte header; a record is its members inline
-// (jet_target_layout_native_record).
+// (jet_target_layout_native_record). An `ID<T>` and a `Slots<T>` take their
+// conservative layout, the one a program that knows nothing of its stores
+// of `T` gives them: an ID its 64-bit index and generation, 16 bytes, and a
+// store its lineage word, live count and entries List, 40 bytes. The whole
+// program's stores may narrow both, so the query notes it
+// (JetTargetLayoutQuery.stores).
 // Core declarations are carried by the runtime, not by their declared fields,
 // and stay unknown.
 jet_target_layout_native_type: fn(engine: TargetLayoutEngine, ty: Type, owner_qualified_name: String, query: ^JetTargetLayoutQuery) -> ByteLayout? {
@@ -647,7 +667,18 @@ jet_target_layout_native_type: fn(engine: TargetLayoutEngine, ty: Type, owner_qu
         .InlineRange(base, _, _) | .Tagged(_, base) | .Quantity(base, _) -> jet_target_layout_native_type(engine, base, owner_qualified_name, ^query)
         .Never -> jet_target_layout_native_named(engine, "Never", owner_qualified_name, ^query)
         .Named(name) -> jet_target_layout_native_named(engine, name, owner_qualified_name, ^query)
-        .Apply(name, args) -> if (name == "Ptr" && args.len() == 1) || jet_target_layout_bit_set(engine, name, args, owner_qualified_name) { Val(jet_target_layout_scalar(8)) } else { None }
+        .Apply(name, args) -> {
+            if (name == "Ptr" && args.len() == 1) || jet_target_layout_bit_set(engine, name, args, owner_qualified_name) { return Val(jet_target_layout_scalar(8)) }
+            if name == "ID" && args.len() == 1 {
+                query.stores = true
+                return Val(ByteLayout{size: 16, alignment: 8, stride: 16})
+            }
+            if name == "Slots" && (args.len() == 1 || args.len() == 2) {
+                query.stores = true
+                return Val(ByteLayout{size: 40, alignment: 8, stride: 40})
+            }
+            None
+        }
         .Tuple(fields) -> jet_target_layout_native_record(engine, fields, owner_qualified_name, ^query).bytes
         .Map(_, _, _) | .FixedList(_, _) | .Union(_) | .Case(_, _) | .Measure(_) -> None
     }

@@ -491,6 +491,10 @@ IRChecks: struct {
     // call of one calls the image's code there and builds no body for it
     // (ir_held_bound). Empty builds every function it calls.
     held: NameTable{name_table_sized(2)},
+    // The element types whose layout the program's compile-time code read
+    // (IRModule.pool_pins of each compile-time build): the build lays each
+    // out as compile-time code saw it (BuildPools.jet ir_pool_facts).
+    pool_pins: [IRPoolMark]{[IRPoolMark]{}},
 }
 
 // An argv-selectable job: the checked function `key` that the program word
@@ -2246,9 +2250,8 @@ ir_build_program: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
         return IRBuildResult{program: ir_module_for(p), failures: failures}
     }
     p.entry = row
-    p.pools = ir_pool_facts(p)
-    pool_layouts: ir_pool_layout_rows(p)
-    ^roots: [IRWaveJob]{IRWaveJob{key: p.functions[row].key, row: row, args: [Type]{}, lambda: -1, part: -1, local: -1}}
+    pins: compiler_take_rows<IRPoolMark>(^p.checks.pool_pins)
+    p.pools = ir_pool_facts(p, pins)
     ^kept_rows: [Int]{}
     if p.checks.keep {
         loop kept in 0..<p.functions.len() {
@@ -2271,27 +2274,27 @@ ir_build_program: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
         root_row: ir_function_row(p, key) ?? skip
         if root_row != row && !kept_rows.contains(root_row) { kept_rows.push(root_row) }
     }
-    ^kept_keys: [String]{}
+    // The build's roots: the entry, then each kept function that is not
+    // generic, owned by a binder or an intrinsic.
+    ^roots: [Int]{row}
     loop kept in kept_rows {
         if p.functions[kept].generic_params.len() > 0 || ir_owner_binders(p, p.functions[kept]).len() > 0 || ir_intrinsic_of(p, p.functions[kept].key) != None {
             skip
         }
-        roots.push(IRWaveJob{key: p.functions[kept].key.copy(), row: kept, args: [Type]{}, lambda: -1, part: -1, local: -1})
-        kept_keys.push(p.functions[kept].key.copy())
+        roots.push(kept)
     }
     if trace_sink == .Val(sink) { sink.end("ir.build.program", p.functions.len()) }
-    release_program: !p.checks.debug_views
-    waves: ir_build_waves_kept(p, roots, true, threads, trace_sink, release_program: release_program)
+    waves: ir_build_checked_waves(p, roots, threads, trace_sink)
     ^built: waves.result.move()
-    loop key in kept_keys {
-        at: name_column_get(built.program.function_rows_keys, built.program.function_rows, key) ?? skip
+    loop kept in roots {
+        if kept == row { skip }
+        at: name_column_get(built.program.function_rows_keys, built.program.function_rows, waves.program.functions[kept].key) ?? skip
         built.program.kept.push(at)
     }
     loop hook in waves.program.checks.hooks.move() {
         at: name_column_get(built.program.function_rows_keys, built.program.function_rows, hook.key) ?? skip
         built.program.hooks.push(IRLibraryExport{function: at, symbol: hook.symbol, init_priority: -1, fini_priority: -1, guards: [Int]{}})
     }
-    built.program.pool_layouts = pool_layouts
     if waves.program.checks.debug_views {
         loop view in waves.program.trait_methods.rows[ir_trait_method_slot(waves.program.trait_methods, "DebugView", "debug_view")] {
             at: name_column_get(built.program.function_rows_keys, built.program.function_rows, waves.program.functions[view].key) ?? skip
@@ -2306,6 +2309,31 @@ ir_build_program: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
     if waves.program.checks.core == .Val(image) { ir_core_cells_bind(^built.program, image) }
     if trace_sink == .Val(sink) { sink.end("ir.build.core_cells", -1) }
     built
+}
+
+// Builds the functions at `rows` of `p` (ir_build_waves_kept) and lays out
+// its pools' Layout rows (IRModule.pool_layouts). When `p` lays out an
+// element type with one lineage and the build refutes it (ir_pool_refuted),
+// builds again from the interner `p` started from, with each refuted type
+// at several lineages, until no candidate is left or none is refuted.
+ir_build_checked_waves: fn(p: ^^IRProgram, rows: [Int], threads: CompilerThreads, trace_sink: CompilerTraceSink?) -> IRBuildKept {
+    checking: ir_pool_candidates(p.pools)
+    // The build interns into `p`'s interner; building again starts from
+    // the one `p` holds now.
+    saved: if checking { p.interner.copy() } else { interner_empty() }
+    pool_layouts: ir_pool_layout_rows(p)
+    roots: ir_build_root_jobs(p, rows)
+    release_program: !p.checks.debug_views && !checking
+    ^waves: ir_build_waves_kept(p, roots, true, threads, trace_sink, release_program: release_program)
+    waves.result.program.pool_layouts = pool_layouts
+    if !checking { return waves }
+    marks: compiler_take_rows<IRPoolMark>(^waves.result.program.pool_marks)
+    refuted: ir_pool_refuted(waves.program.pools, marks, waves.result.program, waves.program.functions[waves.program.entry].key)
+    if refuted.len() == 0 { return waves }
+    ^again: waves.program.move()
+    again.interner = saved
+    ir_pool_refute(^again.pools, refuted)
+    ir_build_checked_waves(again, rows, threads, trace_sink)
 }
 
 // Builds the functions `root_keys` name in `program` (ir_program_new, or

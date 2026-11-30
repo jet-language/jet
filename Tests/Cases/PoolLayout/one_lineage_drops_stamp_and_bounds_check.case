@@ -1,0 +1,51 @@
+# An element type the whole program makes one store of, once, in the
+# program entry, never copied and never made at compile time, has one
+# lineage: its store holds no lineage word and its entries and IDs no stamp,
+# so `ID<Hero>` is its 16-bit index alone. Indexing needs no bounds check,
+# since that one store made every ID and its entries only grow. A removed
+# slot keeps its place with no value, so `Spell` still reads a removed ID as
+# missing. Each other way to make a second lineage keeps the tag and names
+# its cause under Layout, and a compile-time ID reads as missing in every
+# store. Every tier prints the same.
+fixture: OneLineage.fixture
+env: NO_COLOR=1
+step layout: jet inspect choices main.jet
+exit: 0
+stdout: ~ "Layout: `ID<Hero>`: index U16 (16 checked bits) because its widest store is `Slots<Hero, 1024>`; one lineage (one store of it, made once in the program entry and never copied) and add-only (no `remove` takes from a store of it), so no stamp and no live check; ID 8 bytes, entry stride 8 bytes" # the index alone
+stdout: ~ "Layout: `ID<Spell>`: index I64 (64 checked bits) because a store of it is unbounded, `Slots<Spell>`; one lineage (one store of it, made once in the program entry and never copied), so no stamp, and a removed slot keeps no value (a `remove` takes from a store of it); ID 8 bytes, entry stride 8 bytes" # removed slots keep no value
+step run_o0: jet run -O0 main.jet
+exit: 0
+stdout: = "14 true 2 false\n[Ann, Bo]\ntrue false true true 5 1\n[5]\ntrue (index) { index: 0 }\n"
+step run_o1: jet run -O1 main.jet
+exit: 0
+stdout: = "14 true 2 false\n[Ann, Bo]\ntrue false true true 5 1\n[5]\ntrue (index) { index: 0 }\n"
+step run_o2: jet run -O2 main.jet
+exit: 0
+stdout: = "14 true 2 false\n[Ann, Bo]\ntrue false true true 5 1\n[5]\ntrue (index) { index: 0 }\n"
+step causes: jet inspect choices causes.jet
+exit: 0
+stdout: ~ "Layout: `ID<Copied>`: index I64 (64 checked bits) because a store of it is unbounded, `Slots<Copied>`; several lineages (a store of it is copied)" # the build saw the copy
+stdout: ~ "Layout: `ID<Looped>`: index I64 (64 checked bits) because a store of it is unbounded, `Slots<Looped>`; several lineages (a store of it is made in a loop)" # made once per pass
+stdout: ~ "Layout: `ID<Made>`: index I64 (64 checked bits) because a store of it is unbounded, `Slots<Made>`; several lineages (a store of it is made outside the program entry)" # a helper may run twice
+stdout: ~ "Layout: `ID<Twice>`: index I64 (64 checked bits) because a store of it is unbounded, `Slots<Twice>`; several lineages (more than one store of it is made)" # two stores
+step causes_o0: jet run -O0 causes.jet
+exit: 0
+stdout: = "2 false 2 false true\n"
+step causes_o1: jet run -O1 causes.jet
+exit: 0
+stdout: = "2 false 2 false true\n"
+step causes_o2: jet run -O2 causes.jet
+exit: 0
+stdout: = "2 false 2 false true\n"
+step comptime_layout: jet inspect choices comptime_id.jet
+exit: 0
+stdout: ~ "Layout: `ID<Hero>`: index I64 (64 checked bits) because a store of it is unbounded, `Slots<Hero>`; several lineages (a compile-time store or ID of it may exist)" # FAR is a compile-time ID
+step comptime_o0: jet run -O0 comptime_id.jet
+exit: 0
+stdout: = "false true false true 2\nmissing\n"
+step comptime_o1: jet run -O1 comptime_id.jet
+exit: 0
+stdout: = "false true false true 2\nmissing\n"
+step comptime_o2: jet run -O2 comptime_id.jet
+exit: 0
+stdout: = "false true false true 2\nmissing\n"

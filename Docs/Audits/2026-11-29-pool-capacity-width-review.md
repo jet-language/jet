@@ -172,3 +172,9 @@ that runs once, and no copy of any value that holds such a store) is not
 sound against clone glue generated inside generic Core bodies. So this
 cut keeps the bounds check everywhere. That remainder is stated in the
 card's evidence.
+
+Superseded by `2026-11-30-pool-one-lineage-review.md`. The lineage count
+is now taken from what the build lowered: every copy of a store, clone
+glue included, passes through one copy fixup that marks it, and a refuted
+count rebuilds the program with the type at several lineages. With one
+lineage the bounds check goes; with several it stays.
