@@ -411,11 +411,8 @@ sema_expression_list_elements: fn(elements: [Expr], expected_element: Type?, che
                 element_types.push(Val(spread_element))
             }
             .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
-                // A `[View<str>]` item reads a string view as itself, as a
-                // `View<str>` field does.
-                string_view: if expected_element == .Val(required) { sema_stmt_string_view_type(required) } else { false }
                 checked_start: check.diagnostics.len()
-                checked: if string_view { sema_string_view_check_field(element, expected_element ?? Type.String, ^check) } else if expected_element != None { sema_check_expression(element, expected_element, ^check) } else { sema_check_expression(element, None, ^check) }
+                checked: if expected_element != None { sema_check_expression(element, expected_element, ^check) } else { sema_check_expression(element, None, ^check) }
                 value: checked ?? {
                     if expected_element == .Val(required) {
                         sema_expression_list_item_replace_mismatch(required, element, checked_start, ^check)
@@ -1095,8 +1092,7 @@ sema_expression_index_inner: fn(base: Expr, index: Expr, ast_kind: IndexKind, re
     // any other such index meets `Int` as before.
     named_position: sema_expression_index_self_typed(index) && index_expected == (Val(Type.Int))
     borrows_map_string_key: read_only && index_expected == (Val(Type.String))
-    view_str_key: borrows_map_string_key && sema_stmt_string_view_type(sema_stmt_return_known_type(index, check.environment.*, check.scopes) ?? Type.Int)
-    hint: if named_position || view_str_key { Type?{None} } else { index_expected }
+    hint: if named_position { Type?{None} } else { index_expected }
     index_start: check.diagnostics.len()
     previous_borrow: check.context.borrow_ctx
     previous_view_read: check.context.allow_string_view_read
@@ -1110,7 +1106,7 @@ sema_expression_index_inner: fn(base: Expr, index: Expr, ast_kind: IndexKind, re
     checked_index_opt: sema_check_expression(index, hint, ^check)
     check.context.borrow_ctx = previous_borrow
     check.context.allow_string_view_read = previous_view_read
-    ^inferred_index: checked_index_opt ?? {
+    inferred_index: checked_index_opt ?? {
         if sema_value_mismatch_index(check.diagnostics, index_start, expr_span(index)) != None {
             ^probe_diagnostics: [Diagnostic]{}
             if sema_probe_expression(index, None, ^check, ^probe_diagnostics) == .Val(offered) {
@@ -1122,9 +1118,6 @@ sema_expression_index_inner: fn(base: Expr, index: Expr, ast_kind: IndexKind, re
     if read_only {
         kp_read: sema_key_path_index_read(base, base_ty, index, inferred_index.ty, span, expected, ^check)
         if kp_read.handled { return kp_read.value }
-    }
-    if view_str_key && sema_stmt_string_view_type(inferred_index.ty) {
-        tree_expr_retype(^inferred_index, Type.String)
     }
     // A `distinct Int(lo..hi)` position on a `[T#N]` indexes by its raw Int,
     // and its declared range is the interval the bounds proof reads.

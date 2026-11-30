@@ -280,6 +280,10 @@ Control flow).
 **S53 — concurrency**: superseded as a deferral. Concurrency is live ratified
 law; see the D-CONC entries above.
 **S81 — `?continue`**: superseded by `expr ?? next` (D-LOOP-CONTROLWORD1=B), now spelled `expr ?? skip` (#7048 A8).
+**`View<str>` — string view type**: retired by D-STR-VIEW-RETIRE1=A. Text is
+`String`, whose slices already share their source's bytes; a written
+`View<str>`, or a `from` clause on a `String` result or parameter, is E2308 with
+an edit to plain `String`. List `View<T>` and its `from` clauses stay.
 **D-MARKER-FAMILY1 / D-MARKERMOVE1/2/3 — two-plane `@`/`#` sigil law**:
 superseded by D-VERDICT-732-1; every marker is back on `#`, `@` is reserved
 for locations/sources.

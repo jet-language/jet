@@ -21,6 +21,7 @@ use {
         TypeTupleField,
         diagnostic_from_registry,
         diagnostic_with_edit,
+        diagnostic_with_migration_edit,
         type_name,
         type_union_sort,
         foundation_link_type,
@@ -932,7 +933,14 @@ parser_parse_function_type_with_once: fn(state: ^JetParserState, depth: Int, sta
     }
     if result == None && parser_current_kind(^state) == TOKEN_BANG { parser_refuse_lone_failure_mark(^state) }
     owners: [loop index in 0..<names.len() { if names[index] == "" { "_{index}" } else { names[index] } }]
-    return_view: parser_parse_opt_declared_view_from(^state, owners)
+    result_end: parser_lookahead(^state, -1).span.end
+    from_start: parser_current(^state).span.start
+    ^return_view: parser_parse_opt_declared_view_from(^state, owners)
+    if return_view != None && parser_string_from_slot(returned) {
+        clause_end: parser_lookahead(^state, -1).span.end
+        parser_report_retired_string_from(^state, result_end, from_start, clause_end)
+        return_view = None
+    }
     // An effect row comes right after the parameters; one after the result
     // is not a function type, so it gets the generic parse error.
     if effect_bound == None && parser_func_effect_starts_here(^state) {
@@ -1006,8 +1014,48 @@ parser_parse_applied_type: fn(state: ^JetParserState, name: String, prefix: Span
         return ParsedType{ty: Type.Apply{name: name, args: args}, span: parser_cover(prefix, token.span)}
     }
     close: parser_type_gt_span(^state)
-    ty: parser_apply_named_type(name, args)
-    ParsedType{ty: ty, span: parser_cover(prefix, close)}
+    span: parser_cover(prefix, close)
+    if parser_retired_string_view(name, args) {
+        parser_report_retired_string_view(^state, span)
+        return ParsedType{ty: Type.String, span: span}
+    }
+    ParsedType{ty: parser_apply_named_type(name, args), span: span}
+}
+
+// `View<str>` left the language: text is a plain `String`, whose slices
+// already share their bytes. A list `View<T>` stays.
+parser_retired_string_view: fn(name: String, args: [Type]) -> Bool {
+    if name != "View" || args.len() != 1 { return false }
+    args[0] == (Type.Named{name: "str"}) || args[0] == (Type.Apply{name: "str", args: [Type]{}})
+}
+
+// E2308 at a written `View<str>`: the migration edit writes `String`, and the
+// type recovers as `String`, so nothing after it reads a string view slot.
+parser_report_retired_string_view: fn(state: ^JetParserState, span: Span) {
+    if parser_aborting(^state) { return }
+    diagnostic: diagnostic_from_registry("E2308", Val(span), "`View<str>` is no longer a type", "text is one type, `String`: a `String` slice already shares its source's bytes, so a separate string view type adds nothing", "write `String`")
+    state.diagnostics.push(diagnostic_with_migration_edit(diagnostic, TextEdit{span: span, new_text: "String"}))
+}
+
+// A `from` clause on a slot whose written type is a `String`: a `String`
+// result or argument borrows from nothing, so the clause has nothing to name.
+parser_string_from_slot: fn(ty: Type?) -> Bool {
+    written: ty ?? return false
+    if written == {
+        .String -> true
+        .Option(inner) -> inner == Type.String
+        .Result(ok, _) -> ok == Type.String || ok == (Type.Option{inner: Type.String})
+        .Int | .Float | .Bool | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+// E2308 at a `from` clause (`from_start..end` of the source) on a `String`
+// slot: the migration edit deletes it with the space before it (from
+// `cut_start`), and the slot recovers with no provenance.
+parser_report_retired_string_from: fn(state: ^JetParserState, cut_start: Int, from_start: Int, end: Int) {
+    if parser_aborting(^state) { return }
+    diagnostic: diagnostic_from_registry("E2308", Val(Span{start: from_start, end: end}), "a `String` takes no `from` clause", "a `String` owns its text, so a `String` result or parameter borrows from nothing for `from` to name", "delete the `from` clause")
+    state.diagnostics.push(diagnostic_with_migration_edit(diagnostic, TextEdit{span: Span{start: cut_start, end: end}, new_text: ""}))
 }
 
 // One written type argument. An integer literal is the argument of a

@@ -405,11 +405,10 @@ sema_atomic_field_initializer: fn(field_ty: Type, value: TExpr, source: Expr, ch
 }
 
 // One struct field as a literal of its owner fills it: its type with the
-// owner's generic arguments substituted, whether that type is a string view,
-// the field's symbol and whether its edge is boxed.
+// owner's generic arguments substituted, the field's symbol and whether its
+// edge is boxed.
 SemaStructFieldFact: struct {
     field_ty: Type,
-    string_view: Bool,
     symbol: Symbol,
     boxed: Bool,
     // The field type holds a view (sema_check_type_contains_view).
@@ -425,7 +424,7 @@ sema_expression_struct_field_fact: fn(field: Field, owner: Symbol, names: [Strin
     ^seen: [U32:Bool]{}
     // Snapshot: a lone program's check marks no field as holding a view.
     holds_view: graph.mode == .Program && sema_check_type_contains_view(graph, owner.module_identity, field_ty, ^seen)
-    SemaStructFieldFact{field_ty: field_ty, string_view: sema_stmt_string_view_type(field_ty), symbol: symbol, boxed: sema_scope_environment_boxed_edge(environment, program, owner.id, field.name), holds_view: holds_view}
+    SemaStructFieldFact{field_ty: field_ty, symbol: symbol, boxed: sema_scope_environment_boxed_edge(environment, program, owner.id, field.name), holds_view: holds_view}
 }
 
 // The facts of a non-generic struct's fields, in declaration order, from the
@@ -454,10 +453,8 @@ sema_expression_struct_field_value: fn(field: Field, field_value: Expr, field_re
 sema_expression_struct_field_checked: fn(fact: SemaStructFieldFact, field_value: Expr, field_reference_span: Span, atomic_payload: Bool, owner: Symbol, check: ^SemaBodyCheck) -> TStructFieldValue? {
     field_ty: fact.field_ty
     expected_ty: if atomic_payload { sema_atomic_field_inner(field_ty) ?? field_ty } else { field_ty }
-    string_view: fact.string_view
-    if !string_view { sema_copy_site_check_field(field_value, ^check) }
-    checked_value: if string_view { sema_string_view_check_field(field_value, field_ty, ^check) } else { sema_check_expression_with_lambda_escapes(field_value, Val(expected_ty), ^check, Val(true)) }
-    checked: checked_value ?? return None
+    sema_copy_site_check_field(field_value, ^check)
+    checked: sema_check_expression_with_lambda_escapes(field_value, Val(expected_ty), ^check, Val(true)) ?? return None
     sema_expression_struct_field_finish(fact, checked, field_value, field_reference_span, atomic_payload, owner, ^check)
 }
 
@@ -466,9 +463,8 @@ sema_expression_struct_field_checked: fn(fact: SemaStructFieldFact, field_value:
 sema_expression_struct_field_finish: fn(fact: SemaStructFieldFact, checked: TExpr, field_value: Expr, field_reference_span: Span, atomic_payload: Bool, owner: Symbol, check: ^SemaBodyCheck) -> TStructFieldValue? {
     field_ty: fact.field_ty
     expected_ty: if atomic_payload { sema_atomic_field_inner(field_ty) ?? field_ty } else { field_ty }
-    string_view: fact.string_view
-    if !string_view && !sema_copy_site_check_guard_owned(checked, ^check, false) { return None }
-    if !string_view { sema_expression_struct_field_view_escape(field_value, ^check) }
+    if !sema_copy_site_check_guard_owned(checked, ^check, false) { return None }
+    sema_expression_struct_field_view_escape(field_value, ^check)
     // A supported Atomic field checks its scalar initializer against the
     // scalar (`expected_ty`); the Atomic.new carrier is added below.
     compatible: sema_expr_expected_assignable(expected_ty, checked.ty, check.environment.*, check.program.*) ?? return None
@@ -476,7 +472,7 @@ sema_expression_struct_field_finish: fn(fact: SemaStructFieldFact, checked: TExp
         check.diagnostics.push(sema_type_mismatch(sema_expr_expected_type(expected_ty, check.environment.*, check.program.*), sema_expr_expected_type(checked.ty, check.environment.*, check.program.*), expr_span(field_value), check.program.*))
         return None
     }
-    if !string_view && !sema_copy_site_record_move(field_value, "the struct literal", ^check) {
+    if !sema_copy_site_record_move(field_value, "the struct literal", ^check) {
         return None
     }
     check.context.name_references.push(sema_name_reference(field_reference_span, fact.symbol, Val(SymbolKind.Field)))
@@ -495,7 +491,7 @@ sema_expression_struct_field_view_escape: fn(field_value: Expr, check: ^SemaBody
     if field_value == .Ident(name, span, _) {
         index: sema_scope_resolve_index_at(check.scopes, name, span) ?? return
         ty: check.scopes.bindings[index].symbol.ty ?? return
-        if check.scopes.bindings[index].string_view || sema_stmt_string_view_type(ty) {
+        if check.scopes.bindings[index].string_view {
             return
         }
         window: if sema_expr_unwrap_tag(ty) == {
@@ -924,7 +920,7 @@ sema_expression_struct_literal: fn(struct_name: String, type_args: [Type], field
         }
         if base_local_opt == .Val(base_local) {
             fact: if facts >= 0 { check.context.struct_field_facts[facts + index] } else { sema_expression_struct_field_fact(field, owner, names, args, check.environment.*, check.program.*, ^check.context) }
-            copy_facts: sema_copy_classify(fact.field_ty, SemaCopyIntent.Explicit, check.environment.*, check.program.*, check.context.generic_params, fact.string_view)
+            copy_facts: sema_copy_classify(fact.field_ty, SemaCopyIntent.Explicit, check.environment.*, check.program.*, check.context.generic_params, false)
             if !copy_facts.accepted {
                 check.diagnostics.push(sema_error("E0201", span, "cannot copy non-copyable field `{field.name}` from `...` base", "field `{field.name}` of `{type_name(result_ty)}` has type `{type_name(fact.field_ty)}`, which cannot be implicitly copied by struct update", "override `{field.name}: …` explicitly in the struct literal"))
                 return None

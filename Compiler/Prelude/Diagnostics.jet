@@ -18191,25 +18191,48 @@ RetiredRefLabel: struct {
 StringViewOutlivesOwner: struct {
     impl Diagnostic {
         code: "E2307",
-        safety_class: .Soundness,
-        safety_reason: "A string view that outlives its owning `String` would read freed memory.",
-        expert_path: "none: the string's owner lives as long as the view, or the string is copied",
-        meaning: "A declared string view would outlive its owning `String`, or the compiler cannot infer, prove, and stabilize its public owner provenance",
+        safety_class: .Opinion,
+        safety_reason: "The default owning copy would be defined; `copies: .Explicit` asks that every copy be written, so the implicit one is refused.",
+        meaning: "Under `copies: .Explicit`, a zero-copy `.trim()`/`.after()`/`.before()` binding is read where an owned `String` is needed",
         detail: true,
         structured_fix: .SourceEdit,
         no_fix: None,
         fix_safety: .NeedsReview,
 
         what: fn(self) -> String {
-            "A declared string view would outlive a possible owning `String`, has no stable public owner set, or `copies: .Explicit` forbids the owning materialization needed at a non-view destination."
+            "A zero-copy string binding is read where an owned `String` is needed, and `copies: .Explicit` forbids the implicit owning copy."
         }
 
         why: fn(self) -> String {
-            "`View<str>` follows the same inferred owner-set rule as `View<T>` through calls, aggregates, callbacks, and trait contracts. Local and temporary owners still die too soon; an owned `String` still cannot fill a declared `View<str>` slot."
+            "`x: s.trim()`, `s.after(sep)` and `s.before(sep)` bind a window into `s` without copying; an owning destination materializes it by default, and `copies: .Explicit` turns that hidden copy off."
         }
 
         fix: fn(self) -> String {
-            "Keep every possible owner alive, use a proven `View<str>` boundary, write `view.copy()` at the highlighted owning expression (the checker grades that edit), or remove `copies: .Explicit` for the default owning copy."
+            "Write `view.copy()` at the highlighted read (the checker grades that edit), or remove `copies: .Explicit` for the default owning copy."
+        }
+    }
+}
+
+RetiredStringView: struct {
+    impl Diagnostic {
+        code: "E2308",
+        stage: [.Parse],
+        safety_class: .Opinion,
+        safety_reason: "`String` holds the same bytes and its slices already share them, so the rewrite keeps every result; Jet refuses the retired spelling so one text type remains.",
+        meaning: "A retired string view: a written `View<str>`, or a `from` clause on a `String` result or parameter",
+        detail: true,
+        structured_fix: .SourceEdit,
+        no_fix: None,
+        fix_safety: .BehaviorPreserving,
+
+        what: fn(self) -> String { "`View<str>` and `String` `from` clauses are retired" }
+
+        why: fn(self) -> String {
+            "Text is one type, `String`: a `String` slice already shares its source's bytes, and a `String` owns its text, so it borrows from nothing for `from` to name. A list `View<T>` and its `from` clauses stay."
+        }
+
+        fix: fn(self) -> String {
+            "Write `String` for `View<str>` and delete the `from` clause of a `String` result or parameter; `jet fix` applies both edits."
         }
     }
 }

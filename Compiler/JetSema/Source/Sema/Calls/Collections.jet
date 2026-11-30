@@ -89,9 +89,8 @@ sema_call_collections_check_argument: fn(argument: CallArg, method: String, inde
         open_slot = (required_ret == None || failure_open) && !is_lambda
     }
     self_typed: !callback && sema_stmt_numeric_slot_self_typed(argument.expr, required, check)
-    view_str_arg: borrows_string_view && sema_stmt_string_view_type(sema_stmt_return_known_type(argument.expr, check.environment.*, check.scopes) ?? Type.Int)
     checked: if {
-        open_slot || self_typed || view_str_arg -> sema_check_expression(argument.expr, None, ^check)
+        open_slot || self_typed -> sema_check_expression(argument.expr, None, ^check)
         callback -> sema_expression_lambda_collection_callback(argument.expr, Val(required), ^check)
         // An open callback result is adopted here and checked below.
         else -> sema_check_expression(argument.expr, Val(required), ^check)
@@ -100,14 +99,10 @@ sema_call_collections_check_argument: fn(argument: CallArg, method: String, inde
     check.context.borrow_ctx = previous_borrow
     check.context.allow_string_view_read = previous_view_read
     check.context.callback_failure_open = false
-    if !callback && !open_slot && !self_typed && !view_str_arg {
+    if !callback && !open_slot && !self_typed {
         sema_value_method_replace_mismatch(argument.expr, method, index, required, reported, ^check)
     }
-    ^value: checked ?? return None
-    if view_str_arg && sema_stmt_string_view_type(value.ty) {
-        tree_expr_retype(^value, Type.String)
-        return Val(value)
-    }
+    value: checked ?? return None
     if self_typed { return sema_stmt_numeric_slot_value(value, required, ^check) }
     if open_slot {
         if value.ty == .Fn(_, _, _, _, _, _) { return Val(value) }

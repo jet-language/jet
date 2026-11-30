@@ -2706,8 +2706,7 @@ bounded set of receiver, parameter, or static owner paths for each output slot.
 Every possible owner remains live while the view is live. Lists, tuples, options,
 results, enum payloads, named aggregates, callbacks, and closed trait dispatch
 carry the same hidden relation. Temporary owners, unbounded dynamic dispatch,
-and incompatible read/write paths are E2305, or E2307 for string views
-(D-MEM-VIEWRET1, D-MEMPROVENANCE2=A).
+and incompatible read/write paths are E2305 (D-MEM-VIEWRET1, D-MEMPROVENANCE2=A).
 A value `if` or arm table handed back as the result (a `return` or the last
 line) has no view of its own. Each arm that reaches the end proves its own
 value's owners, including names its pattern binds (`.One(values) -> values`).
@@ -2727,9 +2726,9 @@ window `xs[i..i].in_place()`. A `slot: fn(m: ^[String: [Int]], key: String) ->
 ViewMut<[Int]> from m` whose body binds `w: m[key].in_place()` and returns `w` lets the
 caller edit the entry by `s[0].push(1)`. A missing key stops as `m[key]` does,
 and while the window lives the map cannot gain or lose entries (E0220, E0212).
-At a string boundary, fill `View<str>` only from `.trim()`, `.after()`,
-`.before()`, or a tracked string-view binding; a plain owned `String` is not a
-borrowed window.
+Text has no view type: a written `View<str>`, and a `from` clause on a `String`
+result or parameter, are retired (E2308, D-STR-VIEW-RETIRE1=A). Text crosses a
+boundary as a plain `String`, whose slices already share their source's bytes.
 
 An ordinary owned field owns its value:
 
@@ -2816,7 +2815,7 @@ and trait dispatch. Each output slot has a bounded deterministic source set;
 branches and compatible trait implementations union their sources. All paths
 for one output slot must agree on access. Open dynamic dispatch without a
 proven contract, temporary owners, captured mutable views, and incompatible
-access paths are E2305/E2307. Function types carry the same hidden relation;
+access paths are E2305. Function types carry the same hidden relation;
 a generic callback without a narrower declaration conservatively keeps every
 compatible non-scalar argument live.
 
@@ -2927,14 +2926,13 @@ domain: email.after("@")
 print("padded still readable: {padded}")
 ```
 
-A local view may chain another string-view operation, be interpolated, be placed
-in a view-typed aggregate, or be copied with `.copy()`. An owning destination
-holds it as any slice is held (see String storage); returning it does not move
-the original owner. A
-returned window likewise retains its owner's provenance rather than consuming
-the owner's storage. At a named boundary, `View<str>` states the owner-tied contract;
-E2307 rejects a temporary or unstable owner, or an explicit-copy policy that was
-not satisfied. See
+A local view may chain another string-view operation, be interpolated, or be
+copied with `.copy()`. An owning destination holds it as any slice is held (see
+String storage); returning it does not move the original owner. Text crosses a
+function boundary as a plain `String`: there is no string view type and no
+`from` clause on a `String` result or parameter (E2308, D-STR-VIEW-RETIRE1=A).
+Under `copies: .Explicit`, reading a local view where an owned `String` is
+needed is E2307 until the copy is written. See
 [`string_view.jet`](../../Examples/Memory/Views/StringView.jet) and
 [`returned_views.jet`](../../Examples/Memory/Views/ReturnedViews.jet).
 

@@ -253,25 +253,20 @@ sema_call_return_view_facts: fn(signature: Type, receiver: Expr?, args: [CallArg
             return [SemaCallReturnViewFact]{}
         }
     }
-    string_result: if signature == {
-        .Fn(_, ret, _, _, _, _) -> if ret == .Val(result) { sema_stmt_string_view_type(sema_call_view_result_success(result)) } else { false }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
     ^facts: [SemaCallReturnViewFact]{}
     loop entry in map.entries {
         ^places: [SemaOwnershipPlace]{}
         ^temporaries: [Span]{}
-        is_root: entry.slot.len() == 0
         loop source_path in entry.value.sources {
             if source_path.source == {
                 .Receiver -> {
                     if receiver == .Val(expression) {
-                        sema_call_return_view_collect_source(expression, source_path.projections, string_result, is_root, span, ^check, ^places, ^temporaries)
+                        sema_call_return_view_collect_source(expression, source_path.projections, span, ^check, ^places, ^temporaries)
                     }
                 }
                 .Parameter(parameter) -> {
                     if sema_call_return_view_parameter_expr(parameter, binding, args) == .Val(expression) {
-                        sema_call_return_view_collect_source(expression, source_path.projections, string_result, is_root, span, ^check, ^places, ^temporaries)
+                        sema_call_return_view_collect_source(expression, source_path.projections, span, ^check, ^places, ^temporaries)
                     }
                 }
                 .Static(_, _) -> {}
@@ -292,7 +287,7 @@ sema_call_return_view_facts: fn(signature: Type, receiver: Expr?, args: [CallArg
     facts
 }
 
-priv sema_call_return_view_collect_source: fn(expression: Expr, projections: [ViewSourceProjection], string_result: Bool, is_root: Bool, span: Span, check: ^SemaBodyCheck, places: ^[SemaOwnershipPlace], temporaries: ^[Span]) {
+priv sema_call_return_view_collect_source: fn(expression: Expr, projections: [ViewSourceProjection], span: Span, check: ^SemaBodyCheck, places: ^[SemaOwnershipPlace], temporaries: ^[Span]) {
     ^projected_expr: expression
     ^consumed: 0
     loop consumed < projections.len() {
@@ -312,7 +307,7 @@ priv sema_call_return_view_collect_source: fn(expression: Expr, projections: [Vi
     if source_places.len() == 0 {
         temporary: expr_source_span(expression)
         if !sema_call_static_text_literal(expression) {
-            sema_call_report_temporary_view_source(temporary, string_result && is_root, ^check.diagnostics)
+            sema_call_report_temporary_view_source(temporary, ^check.diagnostics)
         }
         temporaries.push(temporary)
     }
@@ -349,15 +344,14 @@ sema_call_static_text_literal: fn(expression: Expr) -> Bool {
 }
 
 // A view-returning call whose source owner is a temporary. A source span is
-// reported once, whichever of the two codes reached it first.
-sema_call_report_temporary_view_source: fn(span: Span, string_view: Bool, diagnostics: ^[Diagnostic]) {
+// reported once.
+sema_call_report_temporary_view_source: fn(span: Span, diagnostics: ^[Diagnostic]) {
     loop previous in diagnostics {
-        if (previous.code == "E2305" || previous.code == "E2307") && previous.span == span {
+        if previous.code == "E2305" && previous.span == span {
             return
         }
     }
-    diagnostic: if string_view { sema_error("E2307", span, "A returned view cannot borrow from a temporary argument", "The temporary owner is dropped at the end of this statement, while the returned view remains live", "Store the owner in a named binding first, then pass that binding to the view-returning call") } else { sema_error("E2305", span, "a returned view cannot borrow from a temporary argument", "the temporary owner is dropped at the end of this statement, while the returned view remains live", "store the owner in a named binding first, then pass that binding to the view-returning call") }
-    diagnostics.push(diagnostic)
+    diagnostics.push(sema_error("E2305", span, "a returned view cannot borrow from a temporary argument", "the temporary owner is dropped at the end of this statement, while the returned view remains live", "store the owner in a named binding first, then pass that binding to the view-returning call"))
 }
 
 sema_call_validate_binding: fn(callee: String, params: [SemaCallParam], binding: SemaCallBinding, args: [CallArg], span: Span, diagnostics: ^[Diagnostic]) -> Bool {
