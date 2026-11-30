@@ -3105,6 +3105,15 @@ or a store of a type parameter, keeps 64 bits. `jet inspect choices` lists
 each element type's width and its cause under Layout. A library, test or
 compile-time build sees no whole program and keeps 64 bits.
 
+An element type no `remove` in the program takes from a store of (and no
+generic body removes from a store of a type parameter) is add-only: none of
+its slots ever empties, so its entries and IDs carry no generation, only
+the store's 32-bit lineage tag (`{index, tag}`, an 8-byte `ID<T>` whenever
+its index fits 32 bits), and indexing checks the index and the tag, never a
+generation. The Layout row of `jet inspect choices` says which of the two
+each element type has and why. A library, test or compile-time build keeps
+the generation.
+
 `c.get(key)` is the one optional lookup of a list, a map, a view and `Slots`;
 `c[key]` stops where the key finds nothing, so `c[key]?.` is **E0047**, whose
 fix rewrites it to `c.get(key)?.`. Followed by `?.`, `get` is also a place:
