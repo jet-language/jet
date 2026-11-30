@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 typedef struct { unsigned char *data; int64_t length, capacity; } Text;
 typedef struct { int64_t tag; } Enum;
 typedef struct {
@@ -45,9 +46,9 @@ extern int64_t jet_rt_record_get_xml_error_line(Error *,int64_t *);
 extern int64_t jet_rt_record_get_xml_error_column(Error *,int64_t *);
 extern Text *jet_rt_record_get_xml_error_path(Error *);
 extern Text *jet_rt_record_get_xml_error_reason(Error *);
-extern Text *jet_rt_handle_show_xml_error(Error *);
-extern Text *jet_rt_handle_display_xml_error(Error *);
-extern Text *jet_rt_handle_debug_xml_error(Error *);
+JET_STRING_INTO(jet_rt_handle_show_xml_error,Error *)
+JET_STRING_INTO(jet_rt_handle_display_xml_error,Error *)
+JET_STRING_INTO(jet_rt_handle_debug_xml_error,Error *)
 extern Render *jet_rt_record_new_xml_render_options(int64_t,int64_t);
 extern Render *jet_rt_handle_clone_xml_render_options(Render *);
 extern void jet_rt_handle_drop_xml_render_options(Render *);
@@ -107,12 +108,13 @@ static Error *error(int64_t kind,const int64_t *offset,const int64_t *line,const
     jet_rt_string_drop(p); jet_rt_string_drop(r);
     return e;
 }
+static void value_is(const JetString *v,const char *s) { assert(jet_string_len(v)==(int64_t)strlen(s)); assert(memcmp(jet_string_data(v),s,strlen(s))==0); }
+// Renders are String values: each block they hold is freed exactly once.
 static void rendered(Error *e,const char *golden) {
-    Text *a=jet_rt_handle_show_xml_error(e), *b=jet_rt_handle_display_xml_error(e), *c=jet_rt_handle_debug_xml_error(e);
-    assert(a!=b && a!=c && b!=c);
-    text_is(a,golden); text_is(b,golden); text_is(c,golden);
-    watch_text(a); watch_text(b); watch_text(c);
-    jet_rt_string_drop(a); jet_rt_string_drop(b); jet_rt_string_drop(c); done();
+    JetString a=jet_rt_handle_show_xml_error(e), b=jet_rt_handle_display_xml_error(e), c=jet_rt_handle_debug_xml_error(e);
+    value_is(&a,golden); value_is(&b,golden); value_is(&c,golden);
+    jet_string_watch_blocks(&a,watch); jet_string_watch_blocks(&b,watch); jet_string_watch_blocks(&c,watch);
+    jet_rt_string_drop((Text *)(void *)&a); jet_rt_string_drop((Text *)(void *)&b); jet_rt_string_drop((Text *)(void *)&c); done();
 }
 static void enum_cases(int64_t variants,Enum *(*clone)(Enum *),void (*drop)(Enum *),bool (*eq)(Enum *,Enum *)) {
     for(int64_t i=0;i<variants;++i) {

@@ -42,7 +42,7 @@ extern bool jet_rt_record_get_dyn_bool(void *);
 extern double jet_rt_record_get_dyn_float(void *);
 extern Text *jet_rt_record_get_dyn_text(void *);
 extern Text *jet_rt_record_get_dyn_number(void *);
-extern Text *jet_rt_handle_show_dyn(void *);
+JET_STRING_INTO(jet_rt_handle_show_dyn, void *)
 extern void jet_rt_handle_drop_dyn(void *);
 extern void *jet_rt_codec_encode_int(W);
 extern void *jet_rt_codec_encode_bool(uint8_t);
@@ -99,7 +99,8 @@ static void value_is(JetString *value, const char *expected) {
 }
 static void number(void *tree, const char *expected) {
     assert(jet_rt_record_tag_dyn(tree) == DYN_INT);
-    text_is(jet_rt_handle_show_dyn(tree), expected);
+    JetString shown = jet_rt_handle_show_dyn(tree);
+    value_is(&shown, expected);
     jet_rt_handle_drop_dyn(tree);
 }
 static void *field(const char *name, const char *reason) {

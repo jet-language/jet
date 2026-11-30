@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 typedef struct { unsigned char *data; int64_t length, capacity; } Text;
 typedef struct { int64_t hits, misses, size; Text *bound; } Memo;
 typedef struct { int64_t domain, kind; Text *path, *detail; int64_t pid, port; } Event;
@@ -30,7 +31,7 @@ extern Event *jet_rt_record_new_watch_event(int64_t,int64_t,Text *,Text *,int64_
 extern Event *jet_rt_handle_clone_watch_event(Event *);
 extern void jet_rt_handle_drop_watch_event(Event *);
 extern bool jet_rt_handle_eq_watch_event(Event *,Event *);
-extern Text *jet_rt_handle_show_watch_event(Event *);
+JET_STRING_INTO(jet_rt_handle_show_watch_event,Event *)
 extern int64_t jet_rt_record_get_watch_event_domain(Event *);
 extern int64_t jet_rt_record_get_watch_event_kind(Event *);
 extern Text *jet_rt_record_get_watch_event_path(Event *);
@@ -79,6 +80,10 @@ static Text *text(const char *s) { return jet_rt_string_from_static(s,(int64_t)s
 static void expect(Text *t,const char *s) {
     assert(t->length==(int64_t)strlen(s)); assert(memcmp(t->data,s,(size_t)t->length)==0); jet_rt_string_drop(t);
 }
+// A rendering is a String value the caller owns.
+static void expect_value(JetString v,const char *s) {
+    assert(jet_string_len(&v)==(int64_t)strlen(s)); assert(memcmp(jet_string_data(&v),s,strlen(s))==0); jet_rt_string_drop((Text *)(void *)&v);
+}
 static void integer(int64_t owner,int64_t expected) { assert(jet_int_owned_to_i64(owner)==expected); jet_rt_int_drop(owner); }
 static void memo_cases(void) {
     int64_t hi=jet_int_owned_from_i64(INT64_MAX),lo=jet_int_owned_from_i64(INT64_MIN);
@@ -114,7 +119,7 @@ static void event_cases(void) {
         expect(p,"a\"\n");expect(t,"detail\\raw");
         char golden[160];snprintf(golden,sizeof(golden),"WatchEvent { domain: %s, kind: %s, path: a\"\n, detail: detail\\raw }",domains[d],kinds[k]);
         // Unquoted raw text, no pid/port.
-        expect(jet_rt_handle_show_watch_event(a),golden);assert(jet_rt_handle_eq_watch_event(a,a) && jet_rt_handle_eq_watch_event(a,b));
+        expect_value(jet_rt_handle_show_watch_event(a),golden);assert(jet_rt_handle_eq_watch_event(a,a) && jet_rt_handle_eq_watch_event(a,b));
         b->domain=(d+1)%3;assert(!jet_rt_handle_eq_watch_event(a,b));b->domain=d;
         b->kind=(k+1)%6;assert(!jet_rt_handle_eq_watch_event(a,b));b->kind=k;
         Text *kept=b->path,*other=flipped(kept);b->path=other;assert(!jet_rt_handle_eq_watch_event(a,b));b->path=kept;jet_rt_string_drop(other);

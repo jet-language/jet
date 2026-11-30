@@ -9,6 +9,7 @@
 #include <string.h>
 #include <limits.h>
 #include <inttypes.h>
+#include "JetStringValue.h"
 typedef struct { unsigned char *data; int64_t len,capacity,cache; } Text;
 typedef struct { int64_t operation; Text *resource; int64_t present,code; Text *cause; } Context;
 typedef struct { int64_t kind,operation; Text *resource; int64_t present,code; Text *cause; int64_t limit; } Error;
@@ -28,7 +29,7 @@ extern Context *jet_rt_record_new_io_context(int64_t,Text **,int64_t *,Text **);
 extern Context *jet_rt_handle_clone_io_context(Context *);
 extern void jet_rt_handle_drop_io_context(Context *);
 extern bool jet_rt_handle_eq_io_context(Context *,Context *);
-extern Text *jet_rt_handle_debug_io_context(Context *);
+JET_STRING_INTO(jet_rt_handle_debug_io_context,Context *)
 extern int64_t jet_rt_record_get_io_context_operation(Context *);
 extern int64_t jet_rt_record_get_io_context_resource(Context *,Text **);
 extern int64_t jet_rt_record_get_io_context_cause(Context *,Text **);
@@ -36,9 +37,9 @@ extern int64_t jet_rt_record_get_io_context_os_code(Context *,int64_t *);
 extern Error *jet_rt_handle_clone_io_error(Error *);
 extern void jet_rt_handle_drop_io_error(Error *);
 extern bool jet_rt_handle_eq_io_error(Error *,Error *);
-extern Text *jet_rt_handle_debug_io_error(Error *);
-extern Text *jet_rt_handle_show_io_error(Error *);
-extern Text *jet_rt_handle_display_io_error(Error *);
+JET_STRING_INTO(jet_rt_handle_debug_io_error,Error *)
+JET_STRING_INTO(jet_rt_handle_show_io_error,Error *)
+JET_STRING_INTO(jet_rt_handle_display_io_error,Error *)
 extern int64_t jet_rt_record_tag_io_error(Error *);
 extern Error *jet_rt_record_new_io_error_resource_limit(int64_t);
 extern int64_t jet_rt_record_get_io_error_resource_limit(Error *);
@@ -85,7 +86,14 @@ static void text_watch(Text *text) {
 }
 static void context_watch(Context *c) { watch(c,40,8); text_watch(c->resource); text_watch(c->cause); }
 static void error_watch(Error *e,bool children) { watch(e,56,8); if(children) { text_watch(e->resource); text_watch(e->cause); } }
-static void expect(Text *got,const char *wanted) {
+// A rendering is a String value the caller owns: each block it holds is freed once.
+static void expect(JetString got,const char *wanted) {
+    assert(jet_string_len(&got)==(int64_t)strlen(wanted));
+    assert(!memcmp(jet_string_data(&got),wanted,strlen(wanted)));
+    jet_string_watch_blocks(&got,watch); jet_rt_string_drop((Text *)(void *)&got);
+}
+// A stored text a getter returns is a handle the caller owns.
+static void expect_text(Text *got,const char *wanted) {
     assert(got && got->len==(int64_t)strlen(wanted));
     assert(!memcmp(got->data,wanted,(size_t)got->len));
     text_watch(got); jet_rt_string_drop(got);
@@ -159,9 +167,9 @@ int main(int argc,char **argv) {
         assert(owners(resource)==1+(int64_t)(mask&1) && owners(cause)==1+(int64_t)((mask>>2)&1));
         Text *out=NULL; int64_t out_code=0;
         assert(jet_rt_record_get_io_context_resource(c,&out)==(int64_t)(mask&1));
-        if(mask&1) { assert(out==c->resource && owners(out)==3); expect(out,texts[ti]); assert(owners(resource)==2); }
+        if(mask&1) { assert(out==c->resource && owners(out)==3); expect_text(out,texts[ti]); assert(owners(resource)==2); }
         assert(jet_rt_record_get_io_context_cause(c,&out)==(int64_t)((mask>>2)&1));
-        if(mask&4) { assert(out==c->cause && owners(out)==3); expect(out,texts[ti]); assert(owners(cause)==2); }
+        if(mask&4) { assert(out==c->cause && owners(out)==3); expect_text(out,texts[ti]); assert(owners(cause)==2); }
         assert(jet_rt_record_get_io_context_os_code(c,&out_code)==(int64_t)((mask>>1)&1));
         if(mask&2) { assert(jet_int_owned_to_i64(out_code)==codes[ci]); jet_rt_int_drop(out_code); c->present=0x100; }
         Context *cc=jet_rt_handle_clone_io_context(c); context_watch(cc);

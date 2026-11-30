@@ -263,27 +263,31 @@ dyn_render: fn(target: I64, tree: I64) {
     rt_text_push_word(target, if object { I64{125} } else { I64{93} }, I64{1})
 }
 
-#Export(c) jet_rt_handle_show_dyn: fn(tree: I64) -> I64 {
+rt_dyn_show: fn(tree: I64) -> I64 {
     kind: dyn_word(wrapping(tree + DYN_TAG))
     value: dyn_word(wrapping(tree + DYN_PAYLOAD))
     if kind == DYN_TEXT || kind == DYN_NUMBER { return rt_text_clone(value) }
     if kind == DYN_INT { return rt_int_to_string(value) }
     if kind == DYN_FLOAT { return rt_float_debug(rt_f64_from_bits(value)) }
     if kind == DYN_BOOL {
-        return rt_text_clone(if (value == I64{0}) { rt_static_text("false") } else { rt_static_text("true") })
+        return if (value == I64{0}) { rt_static_text("false") } else { rt_static_text("true") }
     }
     if kind == DYN_BYTE_LIST { return data_dyn_bytes_text(value) }
     if kind == DYN_DATETIME { return data_dyn_datetime_text(value) }
-    jet_rt_handle_debug_dyn(tree)
+    rt_dyn_debug(tree)
 }
 
-#Export(c) jet_rt_handle_display_dyn: fn(tree: I64) -> I64 { jet_rt_handle_show_dyn(tree) }
-
-#Export(c) jet_rt_handle_debug_dyn: fn(tree: I64) -> I64 {
+rt_dyn_debug: fn(tree: I64) -> I64 {
     target: jet_rt_string_builder_new()
     dyn_render(target, tree)
     rt_text_finish(target)
 }
+
+#Export(c) jet_rt_handle_show_dyn_into: fn(out: I64, tree: I64) { rt_text_settle(out, rt_dyn_show(tree)) }
+
+#Export(c) jet_rt_handle_display_dyn_into: fn(out: I64, tree: I64) { rt_text_settle(out, rt_dyn_show(tree)) }
+
+#Export(c) jet_rt_handle_debug_dyn_into: fn(out: I64, tree: I64) { rt_text_settle(out, rt_dyn_debug(tree)) }
 
 // JetDynAccess.field: the first entry with this key is cloned out; a missing
 // key or non-object tree is ONE FieldError at path `name`. The C adapter lends
@@ -325,11 +329,11 @@ dyn_render: fn(target: I64, tree: I64) {
 }
 
 // JetDynAccess.to_text: scalar leaves project exactly as Show does
-// (jet_rt_handle_show_dyn); Null, Array and Object are None.
+// (jet_rt_handle_show_dyn_into); Null, Array and Object are None.
 #Export(c) jet_dyn_to_text: fn(tree: I64, some: I64) -> I64 {
     kind: dyn_word(wrapping(tree + DYN_TAG))
     if kind == DYN_NULL || kind >= DYN_ARRAY { return I64{0} }
-    rt_text_settle(some, jet_rt_handle_show_dyn(tree))
+    rt_text_settle(some, rt_dyn_show(tree))
     I64{1}
 }
 

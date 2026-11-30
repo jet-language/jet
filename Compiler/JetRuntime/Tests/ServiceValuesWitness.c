@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 typedef struct { const char *data; int64_t len, capacity; } Text;
 typedef struct { Text *path; } Store;
 typedef struct { Text *store; int64_t retention; } Runtime;
@@ -22,15 +23,15 @@ extern Store *jet_rt_handle_clone_jet_service_state_store(const Store *);
 extern void jet_rt_handle_drop_jet_service_state_store(Store *);
 extern bool jet_rt_handle_eq_jet_service_state_store(const Store *, const Store *);
 extern Text *jet_rt_record_get_jet_service_state_store_path(const Store *);
-extern Text *jet_rt_handle_show_jet_service_state_store(const Store *);
-extern Text *jet_rt_handle_display_jet_service_state_store(const Store *);
+JET_STRING_INTO(jet_rt_handle_show_jet_service_state_store, const Store *)
+JET_STRING_INTO(jet_rt_handle_display_jet_service_state_store, const Store *)
 extern Runtime *jet_rt_record_new_jet_service_runtime(const Text *, int64_t);
 extern Runtime *jet_rt_handle_clone_jet_service_runtime(const Runtime *);
 extern void jet_rt_handle_drop_jet_service_runtime(Runtime *);
 extern Text *jet_rt_record_get_jet_service_runtime_store(const Runtime *);
 extern int64_t jet_rt_record_get_jet_service_runtime_retention_ms(const Runtime *);
-extern Text *jet_rt_handle_show_jet_service_runtime(const Runtime *);
-extern Text *jet_rt_handle_display_jet_service_runtime(const Runtime *);
+JET_STRING_INTO(jet_rt_handle_show_jet_service_runtime, const Runtime *)
+JET_STRING_INTO(jet_rt_handle_display_jet_service_runtime, const Runtime *)
 static struct { void *pointer; int64_t bytes, align; unsigned frees; } watched[3];
 // The checked heap reports every free it accepts here, the runtime's own
 // included (jet_rt_alloc_check_observe), before it reclaims the block.
@@ -62,13 +63,22 @@ static void text(const Text *value, const char *expected, size_t length) {
     assert(value->len == (int64_t)length);
     if (length) assert(memcmp(value->data, expected, length) == 0);
 }
-static void render(Text *value, const char *prefix, const char *raw, size_t length, const char *suffix) {
+// Two renders of one record are apart from each other and from its text `held`:
+// neither holds the other's block nor the record's.
+static void apart(const JetString *show, const JetString *display, const Text *held) {
+    uint64_t text_owner = (uint64_t)(uintptr_t)held;
+    assert(jet_string_owner(show) != text_owner && jet_string_owner(display) != text_owner);
+    assert(!jet_string_is_owned(show) || jet_string_owner(show) != jet_string_owner(display));
+}
+// A rendering is a String value the caller owns.
+static void render(JetString value, const char *prefix, const char *raw, size_t length, const char *suffix) {
     size_t pre = strlen(prefix), post = strlen(suffix);
-    assert(value->len == (int64_t)(pre + length + post));
-    assert(memcmp(value->data, prefix, pre) == 0);
-    if (length) assert(memcmp(value->data + pre, raw, length) == 0);
-    assert(memcmp(value->data + pre + length, suffix, post) == 0);
-    jet_rt_string_drop(value);
+    const unsigned char *data = jet_string_data(&value);
+    assert(jet_string_len(&value) == (int64_t)(pre + length + post));
+    assert(memcmp(data, prefix, pre) == 0);
+    if (length) assert(memcmp(data + pre, raw, length) == 0);
+    assert(memcmp(data + pre + length, suffix, post) == 0);
+    jet_rt_string_drop((Text *)(void *)&value);
 }
 int main(int argc, char **argv) {
     assert(jet_rt_alloc_check_observe(0, (int64_t)(uintptr_t)observe_free) == 1);
@@ -104,8 +114,8 @@ int main(int argc, char **argv) {
         Text *getter = jet_rt_record_get_jet_service_state_store_path(a);
         assert(getter == a->path && owners(getter) == 3);
         text(a->path, raw, length); text(b->path, raw, length);
-        Text *show = jet_rt_handle_show_jet_service_state_store(a), *display = jet_rt_handle_display_jet_service_state_store(a);
-        assert(show != display && show != a->path && display != a->path);
+        JetString show = jet_rt_handle_show_jet_service_state_store(a), display = jet_rt_handle_display_jet_service_state_store(a);
+        apart(&show, &display, a->path);
         render(show, "ServiceStateStore(", raw, length, ")");
         render(display, "ServiceStateStore(", raw, length, ")");
         watch(a, 8, a->path); jet_rt_handle_drop_jet_service_state_store(a); shell_only();
@@ -130,8 +140,8 @@ int main(int argc, char **argv) {
             Text *fresh = jet_rt_record_get_jet_service_runtime_store(r);
             assert(fresh == r->store && fresh == clone->store && owners(fresh) == 3);
             text(r->store, raw, length); text(clone->store, raw, length);
-            Text *rs = jet_rt_handle_show_jet_service_runtime(r), *rd = jet_rt_handle_display_jet_service_runtime(r);
-            assert(rs != rd && rs != r->store && rd != r->store);
+            JetString rs = jet_rt_handle_show_jet_service_runtime(r), rd = jet_rt_handle_display_jet_service_runtime(r);
+            apart(&rs, &rd, r->store);
             char suffix[80]; (void)snprintf(suffix, sizeof(suffix), ", retention_ms=%s", decimals[i]);
             render(rs, "ServiceRuntime(store=", raw, length, suffix);
             render(rd, "ServiceRuntime(store=", raw, length, suffix);

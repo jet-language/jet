@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 typedef struct { const char *data; int64_t len, capacity, cache; } Text;
 typedef struct { int64_t tag; Text *payload; } Error;
 _Static_assert(sizeof(Error) == 16, "canonical private Error16");
@@ -12,7 +13,7 @@ extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);
 extern Error *jet_rt_handle_clone_jet_service_error(const Error *);
 extern void jet_rt_handle_drop_jet_service_error(Error *);
 extern bool jet_rt_handle_eq_jet_service_error(const Error *, const Error *);
-extern Text *jet_rt_handle_show_jet_service_error(const Error *);
+JET_STRING_INTO(jet_rt_handle_show_jet_service_error, const Error *)
 extern Text *jet_rt_string_from_static(const void *, int64_t);
 extern int64_t jet_rt_record_tag_jet_service_error(const Error *);
 extern void jet_rt_string_drop(Text *);
@@ -73,6 +74,10 @@ static void text(const Text *value, const char *bytes, size_t length) {
     assert(value->len == (int64_t)length);
     if (length) assert(memcmp(value->data, bytes, length) == 0);
 }
+static void shown_is(const JetString *v, const char *bytes, size_t length) {
+    assert(jet_string_len(v) == (int64_t)length);
+    if (length) assert(memcmp(jet_string_data(v), bytes, length) == 0);
+}
 int main(int argc, char **argv) {
     assert(jet_rt_alloc_check_observe(0, (int64_t)(uintptr_t)observe_free) == 1);
     jet_rt_alloc_init();
@@ -105,8 +110,9 @@ int main(int argc, char **argv) {
             Error *clone = jet_rt_handle_clone_jet_service_error(value);
             assert(clone != value && clone->payload == value->payload && owners(value->payload) == 2 && jet_rt_handle_eq_jet_service_error(value, clone));
             text(value->payload, raw, length);
-            Text *getter = getters[variant](value), *show = jet_rt_handle_show_jet_service_error(value);
-            assert(getter == value->payload && show == value->payload && owners(value->payload) == 4);
+            // Show gives the short payload as an inline String value: no owner taken.
+            Text *getter = getters[variant](value); JetString show = jet_rt_handle_show_jet_service_error(value);
+            assert(getter == value->payload && jet_string_is_inline(&show) && owners(value->payload) == 3);
             for (unsigned other = 0; other < 10; ++other) {
                 Error fixture = {(int64_t)other, clone->payload};
                 assert(jet_rt_handle_eq_jet_service_error(value, &fixture) == (variant == other));
@@ -116,9 +122,9 @@ int main(int argc, char **argv) {
             assert(!jet_rt_handle_eq_jet_service_error(value, &fixture));
             jet_rt_string_drop(different);
             drop(value, false);
-            assert(owners(getter) == 3);
-            text(getter, raw, length); text(show, raw, length); text(clone->payload, raw, length);
-            jet_rt_string_drop(getter); jet_rt_string_drop(show); assert(owners(clone->payload) == 1); drop(clone, true);
+            assert(owners(getter) == 2);
+            text(getter, raw, length); shown_is(&show, raw, length); text(clone->payload, raw, length);
+            jet_rt_string_drop(getter); jet_rt_string_drop((Text *)(void *)&show); assert(owners(clone->payload) == 1); drop(clone, true);
         }
     }
     jet_rt_handle_drop_jet_service_error(NULL);

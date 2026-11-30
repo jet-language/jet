@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 #include <unistd.h>
 #include <sys/wait.h>
 typedef struct { unsigned char *data; int64_t length, capacity, cache; } Text;
@@ -20,7 +21,7 @@ extern void jet_rt_string_drop(Text *);
 extern Text *jet_rt_handle_clone_##T(Text *); \
 extern void jet_rt_handle_drop_##T(Text *); \
 extern bool jet_rt_handle_eq_##T(Text *,Text *); \
-extern Text *jet_rt_handle_show_##T(Text *);
+JET_STRING_INTO(jet_rt_handle_show_##T,Text *)
 DECLARE_TEXT(jet_http_method)
 DECLARE_TEXT(jet_http_header_name)
 DECLARE_TEXT(jet_http_header_value)
@@ -28,7 +29,7 @@ DECLARE_TEXT(jet_http_header_value)
 extern Word *jet_rt_handle_clone_##T(Word *); \
 extern void jet_rt_handle_drop_##T(Word *); \
 extern bool jet_rt_handle_eq_##T(Word *,Word *); \
-extern Text *jet_rt_handle_show_##T(Word *);
+JET_STRING_INTO(jet_rt_handle_show_##T,Word *)
 DECLARE_WORD(jet_http_status)
 DECLARE_WORD(jet_http_version)
 static struct { void *p; int64_t n,a; unsigned freed; } watched[16];
@@ -52,22 +53,27 @@ static void none_freed(void) { for(size_t i=0;i<count;i++) assert(watched[i].fre
 static int64_t owners(Text *t) { return *(int64_t *)((char *)t-8) & 0x3fffffffffffffff; }
 static Text *text(const char *s) { return jet_rt_string_from_static(s,(int64_t)strlen(s)); }
 static void text_is(Text *t,const char *s) { assert(t->length==(int64_t)strlen(s)); assert(!memcmp(t->data,s,(size_t)t->length)); }
-// Text handles share one refcounted block: clone and show retain the same text.
-static void text_case(const char *s,Text *(*clone)(Text *),void (*drop)(Text *),bool (*eq)(Text *,Text *),Text *(*show)(Text *)) {
-    Text *a=text(s),*b=clone(a),*c=show(a),*d=text("different");
-    assert(a==b && a==c && owners(a)==3 && owners(d)==1); text_is(a,s);
+static void value_is(const JetString *v,const char *s) { assert(jet_string_len(v)==(int64_t)strlen(s)); assert(!memcmp(jet_string_data(v),s,strlen(s))); }
+// Text handles share one refcounted block: clone retains the same text, and
+// show renders a String value: inline when short, else one more owner of it.
+static void text_case(const char *s,Text *(*clone)(Text *),void (*drop)(Text *),bool (*eq)(Text *,Text *),JetString (*show)(Text *)) {
+    Text *a=text(s),*b=clone(a),*d=text("different"); JetString c=show(a);
+    bool shared=strlen(s)>JET_STRING_INLINE_MAX;
+    assert(a==b && owners(a)==(shared ? 3 : 2) && owners(d)==1); text_is(a,s); value_is(&c,s);
+    if(shared) assert(jet_string_is_owned(&c) && jet_string_owner(&c)==(uint64_t)(uintptr_t)a); else assert(jet_string_is_inline(&c));
     assert(eq(a,b) && eq(b,a) && !eq(a,d) && !eq(d,a));
     watch_text(a); watch_text(d);
-    drop(a); assert(owners(b)==2); text_is(b,s); drop(b); assert(owners(c)==1); text_is(c,s); none_freed();
-    jet_rt_string_drop(c); drop(d); drop(NULL); all_freed();
+    drop(a); assert(owners(b)==(shared ? 2 : 1)); text_is(b,s); drop(b);
+    if(shared) { assert(owners(a)==1); none_freed(); }
+    value_is(&c,s); jet_rt_string_drop((Text *)(void *)&c); drop(d); drop(NULL); all_freed();
 }
-static void word_case(int64_t n,const char *s,Word *(*clone)(Word *),void (*drop)(Word *),bool (*eq)(Word *,Word *),Text *(*show)(Word *)) {
+static void word_case(int64_t n,const char *s,Word *(*clone)(Word *),void (*drop)(Word *),bool (*eq)(Word *,Word *),JetString (*show)(Word *)) {
     Word *a=jet_rt_alloc(8,8); a->word=n;
     Word *b=clone(a),different={n+1};
     assert(a!=b && b->word==n && eq(a,b) && eq(b,a) && !eq(a,&different));
-    Text *render=show(a); text_is(render,s);
-    watch(a,8,8); watch(b,8,8); watch_text(render);
-    drop(a); assert(b->word==n); drop(b); jet_rt_string_drop(render); drop(NULL); all_freed();
+    JetString render=show(a); value_is(&render,s);
+    watch(a,8,8); watch(b,8,8); jet_string_watch_blocks(&render,watch);
+    drop(a); assert(b->word==n); drop(b); jet_rt_string_drop((Text *)(void *)&render); drop(NULL); all_freed();
 }
 static void invalid_version(void) {
     int fd[2]; assert(pipe(fd)==0); pid_t pid=fork(); assert(pid>=0);
@@ -88,7 +94,7 @@ int main(void) {
     jet_rt_alloc_init();
     TEXT_CASE(jet_http_method,"GET"); TEXT_CASE(jet_http_method,"PURGE");
     TEXT_CASE(jet_http_header_name,"X-Mixed-Case");
-    TEXT_CASE(jet_http_header_value,""); TEXT_CASE(jet_http_header_value,"caf\xc3\xa9\tvalue");
+    TEXT_CASE(jet_http_header_value,""); TEXT_CASE(jet_http_header_value,"caf\xc3\xa9\tvalue"); TEXT_CASE(jet_http_header_value,"a header value long enough to share");
     WORD_CASE(jet_http_status,100,"100"); WORD_CASE(jet_http_status,599,"599");
     WORD_CASE(jet_http_version,0,"HTTP/1.0"); WORD_CASE(jet_http_version,1,"HTTP/1.1"); WORD_CASE(jet_http_version,2,"HTTP/2");
     invalid_version();

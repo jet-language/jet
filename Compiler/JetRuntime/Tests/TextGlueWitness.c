@@ -1,12 +1,13 @@
 // Real Jet-object client. No runtime substitutes.
 // Native TextGlueABI layout. Goldens: a single message copied verbatim by every
-// render.
+// render, as a String value: inline when short, else an owner of the message.
 #include <assert.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 typedef struct { unsigned char *data; int64_t length,capacity,cache; } Text;
 typedef struct { Text *message; } Message;
 typedef struct { Text *path,*reason; } Field;
@@ -21,9 +22,9 @@ extern Message *jet_rt_handle_clone_##name(Message *); \
 extern void jet_rt_handle_drop_##name(Message *); \
 extern bool jet_rt_handle_eq_##name(Message *,Message *); \
 extern Text *jet_rt_record_get_##name##_##field(Message *); \
-extern Text *jet_rt_handle_show_##name(Message *); \
-extern Text *jet_rt_handle_display_##name(Message *); \
-extern Text *jet_rt_handle_debug_##name(Message *)
+JET_STRING_INTO(jet_rt_handle_show_##name,Message *) \
+JET_STRING_INTO(jet_rt_handle_display_##name,Message *) \
+JET_STRING_INTO(jet_rt_handle_debug_##name,Message *)
 MESSAGE_API(text_error,message); MESSAGE_API(utf8_error,message); MESSAGE_API(range_error,reason);
 extern Field *jet_rt_record_new_field_error(Text *,Text *);
 extern Field *jet_rt_handle_clone_field_error(Field *);
@@ -31,9 +32,9 @@ extern void jet_rt_handle_drop_field_error(Field *);
 extern bool jet_rt_handle_eq_field_error(Field *,Field *);
 extern Text *jet_rt_record_get_field_error_path(Field *);
 extern Text *jet_rt_record_get_field_error_reason(Field *);
-extern Text *jet_rt_handle_show_field_error(Field *);
-extern Text *jet_rt_handle_display_field_error(Field *);
-extern Text *jet_rt_handle_debug_field_error(Field *);
+JET_STRING_INTO(jet_rt_handle_show_field_error,Field *)
+JET_STRING_INTO(jet_rt_handle_display_field_error,Field *)
+JET_STRING_INTO(jet_rt_handle_debug_field_error,Field *)
 static struct { void *pointer; int64_t bytes,align; unsigned frees; } watched[40];
 static size_t count;
 static unsigned intercepted;
@@ -57,6 +58,10 @@ static void watch_text(Text *t) { watch((char *)(t)-8,104,8); if((const char *)t
 static void done(void) { assert(intercepted>0); for(size_t i=0;i<count;++i) assert(watched[i].frees==1); count=0; }
 static Text *text(const char *s) { return jet_rt_string_from_static(s,(int64_t)strlen(s)); }
 static void text_is(Text *t,const char *s) { assert(t->length==(int64_t)strlen(s)); assert(memcmp(t->data,s,(size_t)t->length)==0); }
+static void value_is(const JetString *v,const char *s) { assert(jet_string_len(v)==(int64_t)strlen(s)); assert(memcmp(jet_string_data(v),s,strlen(s))==0); }
+static void drop_value(JetString *v) { jet_rt_string_drop((Text *)(void *)v); }
+// Whether render `v` is owned by text `t`: one more owner of its bytes.
+static bool owned_by(const JetString *v,Text *t) { return jet_string_is_owned(v) && jet_string_owner(v)==(uint64_t)(uintptr_t)t && jet_string_data(v)==t->data; }
 // An owned copy whose first byte differs, for inequality probes on shared texts.
 static Text *flipped(Text *t) {
     unsigned char b[32]; assert(t->length>0 && t->length<=32); memcpy(b,t->data,(size_t)t->length); b[0]^=1;
@@ -65,49 +70,56 @@ static Text *flipped(Text *t) {
 typedef struct {
     Message *(*new_value)(Text *), *(*clone)(Message *);
     void (*drop)(Message *); bool (*eq)(Message *,Message *);
-    Text *(*get)(Message *), *(*show)(Message *), *(*display)(Message *), *(*debug)(Message *);
+    Text *(*get)(Message *); JetString (*show)(Message *), (*display)(Message *), (*debug)(Message *);
 } MessageAPI;
 #define API(name,field) {jet_rt_record_new_##name,jet_rt_handle_clone_##name,jet_rt_handle_drop_##name,jet_rt_handle_eq_##name,jet_rt_record_get_##name##_##field,jet_rt_handle_show_##name,jet_rt_handle_display_##name,jet_rt_handle_debug_##name}
 static void messages(MessageAPI api) {
-    const char *goldens[]={"","plain","\xcf\x80\n`quoted`"};
-    for(size_t i=0;i<3;++i) {
+    const char *goldens[]={"","plain","\xcf\x80\n`quoted`","a message long enough to share"};
+    for(size_t i=0;i<4;++i) {
         Text *input=text(goldens[i]); Message *a=api.new_value(input), *b=api.clone(a);
         assert(a!=b && a->message==input && b->message==input && owners(input)==3 && api.eq(a,b) && api.eq(a,a));
         jet_rt_string_drop(input);
-        Text *g=api.get(a), *s=api.show(a), *d=api.display(a), *dbg=api.debug(a);
-        assert(g==a->message && s==g && d==g && dbg==g && owners(g)==6);
-        text_is(g,goldens[i]);
-        if(b->message->length) { Text *shared=b->message; b->message=flipped(shared); assert(!api.eq(a,b)); jet_rt_string_drop(b->message); b->message=shared; }
+        Text *g=api.get(a); JetString s=api.show(a), d=api.display(a), dbg=api.debug(a);
+        // A short message renders inline; a long one renders as one more owner of it.
+        bool shared=strlen(goldens[i])>JET_STRING_INLINE_MAX;
+        if(shared) assert(owned_by(&s,g) && owned_by(&d,g) && owned_by(&dbg,g) && owners(g)==6);
+        else assert(jet_string_is_inline(&s) && jet_string_is_inline(&d) && jet_string_is_inline(&dbg) && owners(g)==3);
+        assert(g==a->message); text_is(g,goldens[i]); value_is(&s,goldens[i]); value_is(&d,goldens[i]); value_is(&dbg,goldens[i]);
+        if(b->message->length) { Text *flip=b->message; b->message=flipped(flip); assert(!api.eq(a,b)); jet_rt_string_drop(b->message); b->message=flip; }
         Text *saved=b->message; b->message=text("other"); assert(!api.eq(a,b)); jet_rt_string_drop(b->message); b->message=saved;
         watch(a,8,8); watch(b,8,8); watch_text(g);
-        api.drop(a); api.drop(b); assert(frees_of(a)==1 && frees_of(b)==1 && frees_of((char *)g-8)==0 && owners(g)==4); text_is(g,goldens[i]);
-        jet_rt_string_drop(g); jet_rt_string_drop(s); jet_rt_string_drop(d); assert(owners(dbg)==1 && frees_of((char *)dbg-8)==0);
-        jet_rt_string_drop(dbg); done();
+        api.drop(a); api.drop(b); assert(frees_of(a)==1 && frees_of(b)==1 && frees_of((char *)g-8)==0 && owners(g)==(shared ? 4 : 1)); text_is(g,goldens[i]);
+        // The last owner frees the message once: a shared render outlives the getter's text.
+        if(shared) { jet_rt_string_drop(g); drop_value(&s); drop_value(&d); assert(owners(g)==1 && frees_of((char *)g-8)==0); value_is(&dbg,goldens[i]); drop_value(&dbg); }
+        else { drop_value(&s); drop_value(&d); drop_value(&dbg); assert(owners(g)==1 && frees_of((char *)g-8)==0); jet_rt_string_drop(g); }
+        done();
     }
     api.drop(NULL);
 }
 static void fields(void) {
-    const char *paths[]={"","x.y","items[0]","\xcf\x80`\n"};
-    const char *goldens[]={"bad","at `x.y`: bad","at `items[0]`: bad","at `\xcf\x80`\n`: bad"};
-    for(size_t i=0;i<4;++i) {
+    const char *paths[]={"","x.y","items[0]","\xcf\x80`\n","a.long.path.that.needs.a.heap"};
+    const char *goldens[]={"bad","at `x.y`: bad","at `items[0]`: bad","at `\xcf\x80`\n`: bad","at `a.long.path.that.needs.a.heap`: bad"};
+    for(size_t i=0;i<5;++i) {
         Text *p=text(paths[i]), *r=text("bad"); Field *a=jet_rt_record_new_field_error(p,r), *b=jet_rt_handle_clone_field_error(a);
         assert(a!=b && a->path==p && b->path==p && a->reason==r && b->reason==r && owners(p)==3 && owners(r)==3);
         jet_rt_string_drop(p); jet_rt_string_drop(r); assert(jet_rt_handle_eq_field_error(a,b));
         Text *gp=jet_rt_record_get_field_error_path(a), *gr=jet_rt_record_get_field_error_reason(a);
         assert(gp==a->path && gr==a->reason && owners(gp)==3 && owners(gr)==3);
-        Text *s=jet_rt_handle_show_field_error(a), *d=jet_rt_handle_display_field_error(a), *dbg=jet_rt_handle_debug_field_error(a);
-        // An empty path renders the reason itself; any other path builds a new text.
-        if(i==0) assert(s==gr && d==gr && dbg==gr && owners(gr)==6);
-        else assert(s!=d && s!=dbg && d!=dbg && s!=gr && d!=gr && dbg!=gr && owners(s)==1 && owners(d)==1 && owners(dbg)==1 && owners(gr)==3);
-        text_is(s,goldens[i]); text_is(d,goldens[i]); text_is(dbg,goldens[i]);
+        JetString s=jet_rt_handle_show_field_error(a), d=jet_rt_handle_display_field_error(a), dbg=jet_rt_handle_debug_field_error(a);
+        // An empty path renders the reason; any other path builds a new text. A
+        // short render is inline; a long one owns its own block.
+        if(strlen(goldens[i])<=JET_STRING_INLINE_MAX) assert(jet_string_is_inline(&s) && jet_string_is_inline(&d) && jet_string_is_inline(&dbg));
+        else assert(jet_string_is_owned(&s) && jet_string_is_owned(&d) && jet_string_is_owned(&dbg) && jet_string_owner(&s)!=jet_string_owner(&d) && jet_string_owner(&s)!=jet_string_owner(&dbg) && jet_string_owner(&d)!=jet_string_owner(&dbg) && jet_string_owner(&s)!=(uint64_t)(uintptr_t)gp);
+        assert(owners(gp)==3 && owners(gr)==3);
+        value_is(&s,goldens[i]); value_is(&d,goldens[i]); value_is(&dbg,goldens[i]);
         Text *old=b->path; b->path=text("changed"); assert(!jet_rt_handle_eq_field_error(a,b)); jet_rt_string_drop(b->path); b->path=old;
         old=b->reason; b->reason=flipped(old); assert(!jet_rt_handle_eq_field_error(a,b)); jet_rt_string_drop(b->reason); b->reason=old;
-        watch(a,16,8); watch(b,16,8); watch_text(gp); watch_text(gr); watch_text(s); watch_text(d); watch_text(dbg);
+        watch(a,16,8); watch(b,16,8); watch_text(gp); watch_text(gr); jet_string_watch_blocks(&s,watch); jet_string_watch_blocks(&d,watch); jet_string_watch_blocks(&dbg,watch);
         jet_rt_handle_drop_field_error(a); jet_rt_handle_drop_field_error(b);
         assert(frees_of(a)==1 && frees_of(b)==1 && frees_of((char *)gp-8)==0 && frees_of((char *)gr-8)==0);
-        assert(owners(gp)==1 && owners(gr)==(i==0 ? 4 : 1));
+        assert(owners(gp)==1 && owners(gr)==1);
         text_is(gp,paths[i]); text_is(gr,"bad");
-        jet_rt_string_drop(gp); jet_rt_string_drop(gr); jet_rt_string_drop(s); jet_rt_string_drop(d); jet_rt_string_drop(dbg); done();
+        jet_rt_string_drop(gp); jet_rt_string_drop(gr); drop_value(&s); drop_value(&d); drop_value(&dbg); done();
     }
     jet_rt_handle_drop_field_error(NULL);
 }

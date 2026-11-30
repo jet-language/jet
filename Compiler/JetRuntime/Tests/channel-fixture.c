@@ -54,7 +54,8 @@ extern void jet_rt_native_shared_edit(W,W,W,W);
 extern W jet_rt_handle_clone_closed(W);
 extern void jet_rt_handle_drop_closed(W);
 extern uint8_t jet_rt_handle_eq_closed(W,W);
-extern W jet_rt_handle_show_closed(W);
+// Writes the rendering, a 24-byte String value, into the cell at its first word.
+extern void jet_rt_handle_show_closed_into(W,W);
 extern W jet_rt_string_data(W);
 extern W jet_rt_string_byte_len(W);
 extern void jet_rt_string_drop(W);
@@ -65,10 +66,11 @@ extern W jet_fixture_rust_closed_show(W);
 static void closed_cross(void) {
     W from_rust = jet_fixture_rust_closed_new();
     assert(from_rust == 1);
-    W shown = jet_rt_handle_show_closed(from_rust);
-    assert(jet_rt_string_byte_len(shown) == 6);
-    assert(!memcmp((void *)jet_rt_string_data(shown), "Closed", 6));
-    jet_rt_string_drop(shown);
+    W shown[3];
+    jet_rt_handle_show_closed_into((W)shown, from_rust);
+    assert(jet_rt_string_byte_len((W)shown) == 6);
+    assert(!memcmp((void *)jet_rt_string_data((W)shown), "Closed", 6));
+    jet_rt_string_drop((W)shown);
     jet_rt_handle_drop_closed(from_rust);
     W from_jet = jet_rt_handle_clone_closed(1);
     shown = jet_fixture_rust_closed_show(from_jet);
@@ -116,7 +118,7 @@ static uint64_t inspect(W,W,W);
 static uint64_t now_ns(void) { struct timespec t; assert(!clock_gettime(CLOCK_MONOTONIC,&t)); return (uint64_t)t.tv_sec*1000000000u+(uint64_t)t.tv_nsec; }
 static W receive(W rx) { W out=0; assert(jet_rt_native_receiver_receive(rx,(W)&out)==1); return out; }
 static Header words(const W *p,size_t n) { Header h={n,n,0}; if(n){h.data=jet_rt_alloc(n*8,8);memcpy((void*)h.data,p,n*8);}return h; }
-static void closed(W rx) { W out=0; assert(jet_rt_native_receiver_receive(rx,(W)&out)==0); assert(out==1); assert(jet_rt_handle_clone_closed(out)==1); assert(jet_rt_handle_eq_closed(out,1)); W text=jet_rt_handle_show_closed(out); assert(jet_rt_string_byte_len(text)==6); assert(!memcmp((void*)jet_rt_string_data(text),"Closed",6));jet_rt_string_drop(text);jet_rt_handle_drop_closed(out); }
+static void closed(W rx) { W out=0; assert(jet_rt_native_receiver_receive(rx,(W)&out)==0); assert(out==1); assert(jet_rt_handle_clone_closed(out)==1); assert(jet_rt_handle_eq_closed(out,1)); W text[3]; jet_rt_handle_show_closed_into((W)text,out); assert(jet_rt_string_byte_len((W)text)==6); assert(!memcmp((void*)jet_rt_string_data((W)text),"Closed",6));jet_rt_string_drop((W)text);jet_rt_handle_drop_closed(out); }
 
 static void queue_tests(void) {
 #ifdef JET_CLOSED_CROSS

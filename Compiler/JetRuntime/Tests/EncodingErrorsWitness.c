@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 typedef struct { unsigned char *data; int64_t length, capacity; } Text;
 typedef struct { int64_t tag; } Enum;
 typedef struct { Text *kind; int64_t present, code; Text *message; } Cause;
@@ -50,9 +51,9 @@ extern int64_t jet_rt_record_get_encoding_error_column(Error *,int64_t *);
 extern Text *jet_rt_record_get_encoding_error_path(Error *);
 extern Text *jet_rt_record_get_encoding_error_reason(Error *);
 extern int64_t jet_rt_record_get_encoding_error_cause(Error *,Cause **);
-extern Text *jet_rt_handle_show_encoding_error(Error *);
-extern Text *jet_rt_handle_display_encoding_error(Error *);
-extern Text *jet_rt_handle_debug_encoding_error(Error *);
+JET_STRING_INTO(jet_rt_handle_show_encoding_error,Error *)
+JET_STRING_INTO(jet_rt_handle_display_encoding_error,Error *)
+JET_STRING_INTO(jet_rt_handle_debug_encoding_error,Error *)
 static struct { void *pointer; int64_t bytes, align; unsigned frees; } watched[80];
 static size_t watched_count;
 static unsigned intercepted;
@@ -81,12 +82,15 @@ static void watch_cause(Cause *c) { watch(c,32,8); watch_text(c->kind); watch_te
 static void watch_error(Error *e) { watch(e,80,8); watch_text(e->path); watch_text(e->reason); if(e->cause) watch_cause(e->cause); }
 static Text *text(const char *s) { return jet_rt_string_from_static(s,(int64_t)strlen(s)); }
 static void text_is(Text *t,const char *s) { assert(t->length==(int64_t)strlen(s)); assert(memcmp(t->data,s,(size_t)t->length)==0); }
+static void value_is(const JetString *v,const char *s) { assert(jet_string_len(v)==(int64_t)strlen(s)); assert(memcmp(jet_string_data(v),s,strlen(s))==0); }
+// Two renders never share one block: each owned render has its own owner.
+static bool apart(const JetString *x,const JetString *y) { return !jet_string_is_owned(x) || !jet_string_is_owned(y) || jet_string_owner(x)!=jet_string_owner(y); }
 static void rendered(Error *e,const char *golden) {
     // CommonTypes182-217 -> Core/EncodingError8-28.
-    Text *a=jet_rt_handle_show_encoding_error(e), *b=jet_rt_handle_display_encoding_error(e), *c=jet_rt_handle_debug_encoding_error(e);
-    text_is(a,golden); text_is(b,golden); text_is(c,golden);
-    assert(a!=b && b!=c && a!=c);
-    jet_rt_string_drop(a); jet_rt_string_drop(b); jet_rt_string_drop(c);
+    JetString a=jet_rt_handle_show_encoding_error(e), b=jet_rt_handle_display_encoding_error(e), c=jet_rt_handle_debug_encoding_error(e);
+    value_is(&a,golden); value_is(&b,golden); value_is(&c,golden);
+    assert(apart(&a,&b) && apart(&b,&c) && apart(&a,&c));
+    jet_rt_string_drop((Text *)(void *)&a); jet_rt_string_drop((Text *)(void *)&b); jet_rt_string_drop((Text *)(void *)&c);
 }
 static Cause *cause(const char *kind,const int64_t *code,const char *message) {
     Text *a=text(kind), *b=text(message);

@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 typedef struct { unsigned char *data; int64_t length,capacity,cache; } Text;
 typedef struct { Text *operation,*address,*name,*message; int64_t present,code; } Detail;
 typedef struct { int64_t tag; Text *text; } DNS;
@@ -42,9 +43,9 @@ extern Error *jet_rt_handle_clone_jet_net_error(Error *);
 extern void jet_rt_handle_drop_jet_net_error(Error *);
 extern bool jet_rt_handle_eq_jet_net_error(Error *,Error *);
 extern int64_t jet_rt_record_tag_jet_net_error(Error *);
-extern Text *jet_rt_handle_show_jet_net_error(Error *);
-extern Text *jet_rt_handle_display_jet_net_error(Error *);
-extern Text *jet_rt_handle_debug_jet_net_error(Error *);
+JET_STRING_INTO(jet_rt_handle_show_jet_net_error,Error *)
+JET_STRING_INTO(jet_rt_handle_display_jet_net_error,Error *)
+JET_STRING_INTO(jet_rt_handle_debug_jet_net_error,Error *)
 #define DETAIL_VARIANTS(X) X(invalid_input) X(permission_denied) X(address_in_use) X(address_unavailable) X(connection_refused) X(connection_reset) X(not_connected) X(closed) X(timeout) X(canceled) X(unsupported) X(tls) X(protocol) X(other)
 #define DECLARE(NAME) extern Error *jet_rt_record_new_jet_net_error_##NAME(Detail *); extern Detail *jet_rt_record_get_jet_net_error_##NAME(Error *);
 DETAIL_VARIANTS(DECLARE)
@@ -93,14 +94,20 @@ static void probe(Text **slot,bool (*differs)(void *,void *),void *a,void *b) {
 static bool detail_differs(void *a,void *b) { return !jet_rt_handle_eq_jet_net_error_detail(a,b); }
 static bool error_differs(void *a,void *b) { return !jet_rt_handle_eq_jet_net_error(a,b); }
 static bool dns_differs(void *a,void *b) { return !jet_rt_handle_eq_jet_net_dns_error(a,b); }
-// Detail and DNS-failure renders retain the stored message; DNS not-found builds a new text.
+static void value_is(const JetString *v,const char *s) { assert(jet_string_len(v)==(int64_t)strlen(s)); assert(!memcmp(jet_string_data(v),s,strlen(s))); }
+// Two renders never share one block: each owned render has its own owner.
+static bool apart(const JetString *x,const JetString *y) { return !jet_string_is_owned(x) || !jet_string_is_owned(y) || jet_string_owner(x)!=jet_string_owner(y); }
+// Detail and DNS-failure renders give the stored message as a String value:
+// inline when it is short, else one more owner of it. DNS not-found builds a new text.
 static void render(Error *e,const char *s,Text *shared) {
     int64_t before=shared ? owners(shared) : 0;
-    Text *a=jet_rt_handle_show_jet_net_error(e), *b=jet_rt_handle_display_jet_net_error(e), *c=jet_rt_handle_debug_jet_net_error(e);
-    if(shared) assert(a==shared && b==shared && c==shared && owners(shared)==before+3);
-    else assert(a!=b && b!=c && a!=c && owners(a)==1 && owners(b)==1 && owners(c)==1);
-    text_is(a,s); text_is(b,s); text_is(c,s);
-    jet_rt_string_drop(a); jet_rt_string_drop(b); jet_rt_string_drop(c);
+    bool held=shared && strlen(s)>JET_STRING_INLINE_MAX;
+    JetString a=jet_rt_handle_show_jet_net_error(e), b=jet_rt_handle_display_jet_net_error(e), c=jet_rt_handle_debug_jet_net_error(e);
+    uint64_t owner=(uint64_t)(uintptr_t)shared;
+    if(held) assert(jet_string_owner(&a)==owner && jet_string_owner(&b)==owner && jet_string_owner(&c)==owner && owners(shared)==before+3);
+    else assert(apart(&a,&b) && apart(&b,&c) && apart(&a,&c) && (!shared || owners(shared)==before));
+    value_is(&a,s); value_is(&b,s); value_is(&c,s);
+    jet_rt_string_drop((Text *)(void *)&a); jet_rt_string_drop((Text *)(void *)&b); jet_rt_string_drop((Text *)(void *)&c);
     if(shared) assert(owners(shared)==before);
 }
 static Detail *detail(const char *address,const char *name,const int64_t *code) {

@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 #ifndef DYN_U8_STRIDE
 #define DYN_U8_STRIDE 1
 #endif
@@ -32,9 +33,9 @@ extern void jet_rt_int_drop(int64_t);
 extern Tree *jet_rt_handle_clone_dyn(Tree *);
 extern void jet_rt_handle_drop_dyn(Tree *);
 extern bool jet_rt_handle_eq_dyn(Tree *, Tree *);
-extern Text *jet_rt_handle_show_dyn(Tree *);
-extern Text *jet_rt_handle_display_dyn(Tree *);
-extern Text *jet_rt_handle_debug_dyn(Tree *);
+JET_STRING_INTO(jet_rt_handle_show_dyn, Tree *)
+JET_STRING_INTO(jet_rt_handle_display_dyn, Tree *)
+JET_STRING_INTO(jet_rt_handle_debug_dyn, Tree *)
 extern int64_t jet_rt_record_tag_dyn(Tree *);
 extern Tree *jet_rt_record_new_dyn_null(void);
 extern Tree *jet_rt_record_new_dyn_bool(uint8_t);
@@ -117,7 +118,13 @@ static void drop_pair(Tree *a, Tree *b) {
     watched_count = 0;
 }
 static Text *text(const char *bytes) { return jet_rt_string_from_static(bytes, (int64_t)strlen(bytes)); }
-static void expect(Text *actual, const char *expected) {
+static void expect(JetString actual, const char *expected) {
+    assert(jet_string_len(&actual) == (int64_t)strlen(expected));
+    assert(memcmp(jet_string_data(&actual), expected, strlen(expected)) == 0);
+    jet_rt_string_drop((Text *)(void *)&actual);
+}
+// A stored text a getter returns is a handle the caller owns.
+static void expect_text(Text *actual, const char *expected) {
     assert(actual->length == (int64_t)strlen(expected));
     assert(memcmp(actual->data, expected, (size_t)actual->length) == 0);
     jet_rt_string_drop(actual);
@@ -173,8 +180,8 @@ static void text_cases(void) {
     drop_pair(a,b); drop_pair(c,d);
     input = text("1.2300e+09"); a = jet_rt_record_new_dyn_number(input); b = jet_rt_record_new_dyn_text(input);
     jet_rt_string_drop(input);
-    expect(jet_rt_record_get_dyn_number(a), "1.2300e+09");
-    expect(jet_rt_record_get_dyn_text(b), "1.2300e+09");
+    expect_text(jet_rt_record_get_dyn_number(a), "1.2300e+09");
+    expect_text(jet_rt_record_get_dyn_text(b), "1.2300e+09");
     expect(jet_rt_handle_display_dyn(a), "1.2300e+09");
     expect(jet_rt_handle_debug_dyn(b), "\"1.2300e+09\"");
     assert(!jet_rt_handle_eq_dyn(a,b)); drop_pair(a,b);
@@ -193,7 +200,7 @@ static void sequence_cases(void) {
     assert(child == ((Entry *)seq->data)[0].value && key == ((Entry *)seq->data)[0].key);
     // The clone's entry, the source's entry and the getter's owner share one key.
     assert(((Entry *)((Sequence *)a->payload)->data)[0].key == key && owners(key) == 3);
-    expect(key,"z"); assert(owners(((Entry *)seq->data)[0].key) == 2);
+    expect_text(key,"z"); assert(owners(((Entry *)seq->data)[0].key) == 2);
     assert(jet_rt_handle_eq_dyn(a,b)); drop_pair(a,b);
     a = object("x", "x"); b = object("x", "y");
     expect(jet_rt_handle_show_dyn(a), "{\"x\":1,\"x\":2}"); assert(!jet_rt_handle_eq_dyn(a,b)); drop_pair(a,b);

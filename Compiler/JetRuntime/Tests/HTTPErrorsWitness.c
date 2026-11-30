@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 #include <unistd.h>
 #include <sys/wait.h>
 typedef struct { unsigned char *data; int64_t length,capacity; } Text;
@@ -20,9 +21,9 @@ extern void jet_rt_string_drop(Text *);
 extern Error *jet_rt_handle_clone_jet_http_error(Error *);
 extern void jet_rt_handle_drop_jet_http_error(Error *);
 extern bool jet_rt_handle_eq_jet_http_error(Error *,Error *);
-extern Text *jet_rt_handle_show_jet_http_error(Error *);
-extern Text *jet_rt_handle_display_jet_http_error(Error *);
-extern Text *jet_rt_handle_debug_jet_http_error(Error *);
+JET_STRING_INTO(jet_rt_handle_show_jet_http_error,Error *)
+JET_STRING_INTO(jet_rt_handle_display_jet_http_error,Error *)
+JET_STRING_INTO(jet_rt_handle_debug_jet_http_error,Error *)
 extern Operation *jet_rt_handle_clone_jet_http_operation(Operation *);
 extern void jet_rt_handle_drop_jet_http_operation(Operation *);
 extern bool jet_rt_handle_eq_jet_http_operation(Operation *,Operation *);
@@ -46,10 +47,13 @@ static void text_is(Text *t,const char *s) { assert(t->length==(int64_t)strlen(s
 static Error *error(int64_t tag,int64_t payload,const char *s) {
     Error *e=jet_rt_alloc(16,8); e->tag=tag; e->payload=(tag>=9 && tag<=19)?(int64_t)(uintptr_t)text(s):payload; return e;
 }
+static void value_is(const JetString *v,const char *s) { assert(jet_string_len(v)==(int64_t)strlen(s) && !memcmp(jet_string_data(v),s,strlen(s))); }
+// Two renders never share one block: each owned render has its own owner.
+static bool apart(const JetString *x,const JetString *y) { return !jet_string_is_owned(x) || !jet_string_is_owned(y) || jet_string_owner(x)!=jet_string_owner(y); }
 static void renders(Error *e,const char *golden) {
-    Text *a=jet_rt_handle_show_jet_http_error(e),*b=jet_rt_handle_display_jet_http_error(e),*c=jet_rt_handle_debug_jet_http_error(e);
-    assert(a!=b && b!=c && a!=c); text_is(a,golden); text_is(b,golden); text_is(c,golden);
-    jet_rt_string_drop(a); jet_rt_string_drop(b); jet_rt_string_drop(c);
+    JetString a=jet_rt_handle_show_jet_http_error(e),b=jet_rt_handle_display_jet_http_error(e),c=jet_rt_handle_debug_jet_http_error(e);
+    assert(apart(&a,&b) && apart(&b,&c) && apart(&a,&c)); value_is(&a,golden); value_is(&b,golden); value_is(&c,golden);
+    jet_rt_string_drop((Text *)(void *)&a); jet_rt_string_drop((Text *)(void *)&b); jet_rt_string_drop((Text *)(void *)&c);
 }
 static const char *goldens[]={
     "invalid HTTP method","invalid HTTP URL","invalid HTTP header","invalid HTTP status",

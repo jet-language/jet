@@ -57,8 +57,8 @@ typedef struct { int64_t readable, writable; } Ready;
 extern void jet_rt_free(void *, int64_t, int64_t);
 extern void jet_rt_handle_drop_jet_net_ready(Ready *);
 extern Listener *jet_rt_handle_clone_jet_tcp_listener(Listener *);
-extern Text *jet_rt_handle_show_jet_tcp_listener(Listener *);
-extern Text *jet_rt_handle_show_jet_tcp_stream(Stream *);
+JET_STRING_INTO(jet_rt_handle_show_jet_tcp_listener, Listener *)
+JET_STRING_INTO(jet_rt_handle_show_jet_tcp_stream, Stream *)
 extern int64_t jet_net_listener_local_addr(Listener *, JetString *, Error **);
 extern int64_t jet_net_tcp_local_addr(Stream *, JetString *, Error **);
 extern int64_t jet_net_tcp_peer_addr(Stream *, JetString *, Error **);
@@ -115,12 +115,12 @@ static void handles(Listener *listener, Address *address) {
     jet_rt_string_drop((Text *)&value);
     assert(jet_net_tcp_local_addr(client, &value, &error) == 1 && jet_string_len(&value) > 0);
     jet_rt_string_drop((Text *)&value);
-    Text *shown = jet_rt_handle_show_jet_tcp_listener(listener);
-    assert(shown->length > 12 && !memcmp(shown->data, "TcpListener(", 12));
-    jet_rt_string_drop(shown);
-    shown = jet_rt_handle_show_jet_tcp_stream(client);
-    assert(shown->length > 10 && !memcmp(shown->data, "TcpStream(", 10));
-    jet_rt_string_drop(shown);
+    value = jet_rt_handle_show_jet_tcp_listener(listener);
+    assert(jet_string_len(&value) > 12 && !memcmp(jet_string_data(&value), "TcpListener(", 12));
+    jet_rt_string_drop((Text *)&value);
+    value = jet_rt_handle_show_jet_tcp_stream(client);
+    assert(jet_string_len(&value) > 10 && !memcmp(jet_string_data(&value), "TcpStream(", 10));
+    jet_rt_string_drop((Text *)&value);
     Ready *ready = NULL;
     assert(jet_net_tcp_ready_deadline(client, 1, second, &ready, &error) == 1 && ready->writable);
     jet_rt_handle_drop_jet_net_ready(ready);

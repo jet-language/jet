@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 #ifndef BYTE_HANDLE_U8_STRIDE
 #define BYTE_HANDLE_U8_STRIDE 1
 #endif
@@ -24,9 +25,9 @@ extern Text *jet_rt_string_clone(const Text *);
 extern void jet_rt_string_drop(Text *);
 extern Sequence *jet_rt_bytes_unpack(const unsigned char *,int64_t);
 #define RENDER_DECL(T,N) \
-extern Text *jet_rt_handle_show_##N(T *); \
-extern Text *jet_rt_handle_display_##N(T *); \
-extern Text *jet_rt_handle_debug_##N(T *);
+JET_STRING_INTO(jet_rt_handle_show_##N,T *) \
+JET_STRING_INTO(jet_rt_handle_display_##N,T *) \
+JET_STRING_INTO(jet_rt_handle_debug_##N,T *)
 extern Buffer *jet_rt_handle_clone_jet_byte_buffer(Buffer *);
 extern void jet_rt_handle_drop_jet_byte_buffer(Buffer *);
 RENDER_DECL(Buffer,jet_byte_buffer)
@@ -62,8 +63,9 @@ static void watch(void *p,int64_t size,int64_t align) {
 }
 static void freed(unsigned before) { assert(intercepted>before);for(size_t i=0;i<count;++i) assert(watched[i].frees==1);count=0; }
 static void watch_sequence(Sequence *s,int64_t stride) { watch(s,24,8);if(s->capacity) watch(s->data,s->capacity*stride,8); }
-static void expect(Text *t,const void *bytes,size_t n) { assert(t->length==(int64_t)n);assert(memcmp(t->data,bytes,n)==0);jet_rt_string_drop(t); }
-static void expect_s(Text *t,const char *s) { expect(t,s,strlen(s)); }
+// A rendering is a String value the caller owns.
+static void expect(JetString v,const void *bytes,size_t n) { assert(jet_string_len(&v)==(int64_t)n);assert(memcmp(jet_string_data(&v),bytes,n)==0);jet_rt_string_drop((Text *)(void *)&v); }
+static void expect_s(JetString v,const char *s) { expect(v,s,strlen(s)); }
 static unsigned byte_at(Sequence *s,int64_t at) {
     if(BYTE_HANDLE_U8_STRIDE==1) return s->data[at];
     uint64_t word;memcpy(&word,s->data+at*BYTE_HANDLE_U8_STRIDE,sizeof word);return (unsigned)(word&255);

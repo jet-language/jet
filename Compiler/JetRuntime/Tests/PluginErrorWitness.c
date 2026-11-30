@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "PluginErrorGoldens.h"
+#include "JetStringValue.h"
 typedef struct { unsigned char *data; int64_t length,capacity; } Text;
 typedef struct { Text *function,*component; int64_t offset; } Frame;
 typedef struct { int64_t length,capacity; Frame *data; } Frames;
@@ -26,9 +27,9 @@ extern void jet_rt_record_seq_list_rec_plugin_frame_push(Frames *,Frame *);
 extern Error *jet_rt_handle_clone_plugin_error(Error *);
 extern void jet_rt_handle_drop_plugin_error(Error *);
 extern bool jet_rt_handle_eq_plugin_error(Error *,Error *);
-extern Text *jet_rt_handle_show_plugin_error(Error *);
-extern Text *jet_rt_handle_display_plugin_error(Error *);
-extern Text *jet_rt_handle_debug_plugin_error(Error *);
+JET_STRING_INTO(jet_rt_handle_show_plugin_error,Error *)
+JET_STRING_INTO(jet_rt_handle_display_plugin_error,Error *)
+JET_STRING_INTO(jet_rt_handle_debug_plugin_error,Error *)
 static struct { void *pointer; int64_t size,align; unsigned frees; } watched[64];
 static size_t count;
 static unsigned intercepted;
@@ -48,7 +49,6 @@ static void watch(void *p,int64_t size,int64_t align) {
 static void watch_text(Text *t) { watch((char *)(t)-8,104,8); if((const char *)t->data!=(const char *)t+32) watch(t->data,t->capacity,1); }
 // Heap text is [count][data,len,cap,cache]; the owner count is the word before.
 static int64_t owners(Text *t) { return *(int64_t *)((char *)t-8)&INT64_C(0x3fffffffffffffff); }
-static bool text_block(Text *t,void *p) { return p==(char *)t-8 || ((const char *)t->data!=(const char *)t+32 && p==t->data); }
 // An owned copy of t whose first byte differs: clones share t's bytes, so a
 // differing field is a different text, never a write through a shared one.
 static Text *flipped(Text *t) {
@@ -76,7 +76,8 @@ static Error *error(int64_t tag,int64_t limit,int64_t frames) {
     // Valid native carrier construction; never reinterpret or mock a box.
     Error *e=jet_rt_alloc(24,8);e->tag=tag;e->fault=fault;e->limit=limit;return e;
 }
-static void expect(Text *t,const char *bytes,int64_t length) { assert(t->length==length);assert(memcmp(t->data,bytes,(size_t)length)==0);jet_rt_string_drop(t); }
+// A rendering is a String value the caller owns.
+static void expect(JetString v,const char *bytes,int64_t length) { assert(jet_string_len(&v)==length);assert(memcmp(jet_string_data(&v),bytes,(size_t)length)==0);jet_rt_string_drop((Text *)(void *)&v); }
 int main(void) {
     assert(jet_rt_alloc_check_observe(0, (int64_t)(uintptr_t)observe_free) == 1);
     jet_rt_alloc_init();
@@ -98,9 +99,9 @@ int main(void) {
         // All 4 variants, all 5 budget limits, empty/two-frame vectors: actual
         // pinned rustc derives and Display(:65-68).
         expect(jet_rt_handle_debug_plugin_error(a),plugin_goldens[i].debug,plugin_goldens[i].debug_length);
-        Text *show=jet_rt_handle_show_plugin_error(a),*display=jet_rt_handle_display_plugin_error(a);
-        // Show and Display lend the stored message as one more owner each.
-        assert(show==a->fault->message && display==a->fault->message && owners(a->fault->message)==4);
+        JetString show=jet_rt_handle_show_plugin_error(a),display=jet_rt_handle_display_plugin_error(a);
+        // The short stored message renders inline: no render holds an owner of it.
+        assert(jet_string_is_inline(&show) && jet_string_is_inline(&display) && owners(a->fault->message)==2);
         expect(show,plugin_goldens[i].display,plugin_goldens[i].display_length);expect(display,plugin_goldens[i].display,plugin_goldens[i].display_length);
         assert(owners(a->fault->message)==2);
         assert(jet_rt_handle_eq_plugin_error(a,a) && jet_rt_handle_eq_plugin_error(a,b));
@@ -109,14 +110,14 @@ int main(void) {
         Text *kept=b->fault->message,*other=flipped(kept);b->fault->message=other;assert(!jet_rt_handle_eq_plugin_error(a,b));b->fault->message=kept;jet_rt_string_drop(other);
         kept=b->fault->export_name;other=flipped(kept);b->fault->export_name=other;assert(!jet_rt_handle_eq_plugin_error(a,b));b->fault->export_name=kept;jet_rt_string_drop(other);
         if(b->fault->frames->length) { b->fault->frames->data[0].offset=0;assert(!jet_rt_handle_eq_plugin_error(a,b));b->fault->frames->data[0].offset=INT64_MIN; }
-        Text *survivor=jet_rt_handle_display_plugin_error(a);
-        assert(survivor==a->fault->message && owners(survivor)==3);
+        JetString survivor=jet_rt_handle_display_plugin_error(a);
+        assert(jet_string_is_inline(&survivor) && owners(a->fault->message)==2);
         watch_error(a);watch_error(b);unsigned before=intercepted;jet_rt_handle_drop_plugin_error(a);jet_rt_handle_drop_plugin_error(b);
-        // Every block is freed once except the message the survivor still owns.
-        assert(intercepted>before && owners(survivor)==1);
-        for(size_t j=0;j<count;++j) assert(watched[j].frees==(text_block(survivor,watched[j].pointer)?0u:1u));
+        // Every block is freed once; the inline survivor keeps its own bytes.
+        assert(intercepted>before);
+        for(size_t j=0;j<count;++j) assert(watched[j].frees==1);
+        count=0;
         expect(survivor,plugin_goldens[i].display,plugin_goldens[i].display_length);
-        for(size_t j=0;j<count;++j) assert(watched[j].frees==1);count=0;
     }
     jet_rt_handle_drop_plugin_error(NULL);puts("plugin-error witness OK (16 pinned Rust vectors)");return 0;
 }

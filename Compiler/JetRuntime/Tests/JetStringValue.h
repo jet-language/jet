@@ -71,4 +71,28 @@ static inline JetString jet_string_of_handle(const void *handle) {
     return jet_string_borrow((const void *)(uintptr_t)words[0], (int64_t)words[1], handle);
 }
 
+/* Passes each heap block owned value `value` holds to `watch(pointer, size,
+ * align)`, as the checked heap reports the free of it: a compact owner's
+ * 40-byte payload, or a heap text's header block and its separate buffer.
+ * An inline, static or view value holds none. */
+static inline void jet_string_watch_blocks(const JetString *value, void (*watch)(void *, int64_t, int64_t)) {
+    if (!jet_string_is_owned(value)) return;
+    uint64_t owner = value->w2 & JET_STRING_OWNER_BITS;
+    if (value->w2 & JET_STRING_COMPACT) {
+        watch((void *)(uintptr_t)owner, 40, 8);
+        return;
+    }
+    const uint64_t *handle = (const uint64_t *)(uintptr_t)owner;
+    watch((char *)(uintptr_t)owner - 8, 104, 8);
+    if (handle[0] != owner + 32) watch((void *)(uintptr_t)handle[0], (int64_t)handle[2], 1);
+}
+
+/* Declares the runtime export `name##_into(JetString *, param)`, which writes
+ * a String value into its first argument, and a static `name(param)` that
+ * returns the value it writes. The caller owns that value and drops it with
+ * jet_rt_string_drop on the cell. */
+#define JET_STRING_INTO(name, param) \
+    extern void name##_into(JetString *, param); \
+    static inline JetString name(param argument) { JetString out; name##_into(&out, argument); return out; }
+
 #endif

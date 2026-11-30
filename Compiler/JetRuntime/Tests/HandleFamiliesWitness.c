@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 #ifndef WS_MESSAGE_U8_STRIDE
 #define WS_MESSAGE_U8_STRIDE 1
 #endif
@@ -28,17 +29,17 @@ extern Bytes *jet_rt_bytes_unpack(const void *,int64_t);
 extern int64_t *jet_rt_handle_clone_##T(int64_t *); \
 extern void jet_rt_handle_drop_##T(int64_t *); \
 extern bool jet_rt_handle_eq_##T(int64_t *,int64_t *); \
-extern Text *jet_rt_handle_show_##T(int64_t *); \
-extern Text *jet_rt_handle_debug_##T(int64_t *); \
-extern Text *jet_rt_handle_display_##T(int64_t *);
+JET_STRING_INTO(jet_rt_handle_show_##T,int64_t *) \
+JET_STRING_INTO(jet_rt_handle_debug_##T,int64_t *) \
+JET_STRING_INTO(jet_rt_handle_display_##T,int64_t *)
 UNIT_DECL(env_error)
 UNIT_DECL(jet_task_status)
 extern WsError *jet_rt_handle_clone_jet_ws_error(WsError *);
 extern void jet_rt_handle_drop_jet_ws_error(WsError *);
 extern bool jet_rt_handle_eq_jet_ws_error(WsError *,WsError *);
-extern Text *jet_rt_handle_show_jet_ws_error(WsError *);
-extern Text *jet_rt_handle_debug_jet_ws_error(WsError *);
-extern Text *jet_rt_handle_display_jet_ws_error(WsError *);
+JET_STRING_INTO(jet_rt_handle_show_jet_ws_error,WsError *)
+JET_STRING_INTO(jet_rt_handle_debug_jet_ws_error,WsError *)
+JET_STRING_INTO(jet_rt_handle_display_jet_ws_error,WsError *)
 extern Message *jet_rt_handle_clone_jet_ws_message(Message *);
 extern void jet_rt_handle_drop_jet_ws_message(Message *);
 extern bool jet_rt_handle_eq_jet_ws_message(Message *,Message *);
@@ -50,9 +51,9 @@ extern Text *jet_rt_record_get_jet_task_failure_panicked(Failure *);
 extern Failure *jet_rt_handle_clone_jet_task_failure(Failure *);
 extern void jet_rt_handle_drop_jet_task_failure(Failure *);
 extern bool jet_rt_handle_eq_jet_task_failure(Failure *,Failure *);
-extern Text *jet_rt_handle_show_jet_task_failure(Failure *);
-extern Text *jet_rt_handle_debug_jet_task_failure(Failure *);
-extern Text *jet_rt_handle_display_jet_task_failure(Failure *);
+JET_STRING_INTO(jet_rt_handle_show_jet_task_failure,Failure *)
+JET_STRING_INTO(jet_rt_handle_debug_jet_task_failure,Failure *)
+JET_STRING_INTO(jet_rt_handle_display_jet_task_failure,Failure *)
 static struct { void *pointer; int64_t size,align; unsigned frees; } watched[32];
 static size_t count;
 static unsigned intercepted;
@@ -73,8 +74,10 @@ static Text *text(const char *s) { return jet_rt_string_from_static(s,(int64_t)s
 // An owned copy whose first byte differs, for inequality probes on shared texts.
 static Text *flipped(Text *t) { char b[32];assert(t->length>0 && t->length<=32);memcpy(b,t->data,(size_t)t->length);b[0]^=1;Text *c=jet_rt_string_from_static(b,t->length);assert(c!=t && c->length==t->length && memcmp(c->data,b,(size_t)t->length)==0 && owners(c)==1);return c; }
 static void expect_bytes(Text *t,const char *s,int64_t n) { assert(t->length==n);assert(memcmp(t->data,s,(size_t)n)==0);jet_rt_string_drop(t); }
-static void expect(Text *t,const char *s) { expect_bytes(t,s,(int64_t)strlen(s)); }
-static void unit_cases(const char *const *goldens,int64_t variants,int64_t *(*clone)(int64_t *),void (*drop)(int64_t *),bool (*eq)(int64_t *,int64_t *),Text *(*show)(int64_t *),Text *(*debug)(int64_t *),Text *(*display)(int64_t *)) {
+// A rendering is a String value the caller owns.
+static void expect_value(JetString v,const char *s,int64_t n) { assert(jet_string_len(&v)==n);assert(memcmp(jet_string_data(&v),s,(size_t)n)==0);jet_rt_string_drop((Text *)(void *)&v); }
+static void expect(JetString v,const char *s) { expect_value(v,s,(int64_t)strlen(s)); }
+static void unit_cases(const char *const *goldens,int64_t variants,int64_t *(*clone)(int64_t *),void (*drop)(int64_t *),bool (*eq)(int64_t *,int64_t *),JetString (*show)(int64_t *),JetString (*debug)(int64_t *),JetString (*display)(int64_t *)) {
     for(int64_t kind=0;kind<variants;++kind) {
         int64_t *a=jet_rt_alloc(8,8);*a=kind;int64_t *b=clone(a);assert(a!=b && *b==kind && eq(a,a) && eq(a,b));
         expect(show(a),goldens[kind]);expect(debug(a),goldens[kind]);expect(display(a),goldens[kind]);*b=(kind+1)%variants;assert(!eq(a,b));
@@ -134,7 +137,7 @@ static void failure_cases(void) {
         Text *getter=NULL;
         if(kind==2) {
             assert(a->reason==input && b->reason==input && owners(input)==3);getter=jet_rt_record_get_jet_task_failure_panicked(a);assert(getter==input && owners(input)==4);
-            expect_bytes(jet_rt_handle_show_jet_task_failure(a),raw,(int64_t)sizeof(raw)-1);expect_bytes(jet_rt_handle_display_jet_task_failure(a),raw,(int64_t)sizeof(raw)-1);
+            expect_value(jet_rt_handle_show_jet_task_failure(a),raw,(int64_t)sizeof(raw)-1);expect_value(jet_rt_handle_display_jet_task_failure(a),raw,(int64_t)sizeof(raw)-1);
             expect(jet_rt_handle_debug_jet_task_failure(a),"Panicked(\"\\u{301}panic \\\"x\\\"\\n\\0\")");Text *shared=b->reason;b->reason=flipped(shared);assert(!jet_rt_handle_eq_jet_task_failure(a,b));jet_rt_string_drop(b->reason);b->reason=shared;
         } else { const char *s=kind==0?"Canceled":"DeadlineBlown";expect(jet_rt_handle_show_jet_task_failure(a),s);expect(jet_rt_handle_debug_jet_task_failure(a),s);expect(jet_rt_handle_display_jet_task_failure(a),s); }
         jet_rt_string_drop(input);b->kind=(kind+1)%3;assert(!jet_rt_handle_eq_jet_task_failure(a,b));b->kind=kind;

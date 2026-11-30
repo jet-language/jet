@@ -29,7 +29,7 @@ extern Spec *jet_std_process_cmd(Text *const *,int64_t);
 extern Spec *jet_rt_handle_clone_process_spec(const Spec *);
 extern void jet_rt_handle_drop_process_spec(Spec *);
 extern bool jet_rt_handle_eq_process_spec(const Spec *,const Spec *);
-extern Text *jet_rt_handle_show_process_spec(const Spec *);
+JET_STRING_INTO(jet_rt_handle_show_process_spec,const Spec *)
 extern const bool *jet_rt_handle_field_process_spec_env_clear(const Spec *);
 extern const bool *jet_rt_handle_field_process_spec_detached(const Spec *);
 extern Spec *jet_process_spec_arg(Spec *,const Text *);
@@ -101,6 +101,12 @@ static void watch_spec(Spec *s) {
 static void done(void) { assert(intercepted>0); for(size_t i=0;i<count;++i) assert(watched[i].frees==1); count=0; }
 static Text *text(const char *s) { return jet_rt_string_from_static(s,(int64_t)strlen(s)); }
 static void bytes(Text *t,const char *s) { assert(t->len==(int64_t)strlen(s)); assert(memcmp(t->data,s,(size_t)t->len)==0); }
+// The render is a String value the caller owns.
+static void shows(const Spec *s,const char *expected) {
+    JetString v=jet_rt_handle_show_process_spec(s);
+    assert(jet_string_len(&v)==(int64_t)strlen(expected)); assert(memcmp(jet_string_data(&v),expected,strlen(expected))==0);
+    jet_rt_string_drop((Text *)(void *)&v);
+}
 // Builders consume the spec they are given and return it changed in place.
 static void replace(Spec **s,Spec *next) { assert(*s==next); }
 // The compiler passes a spec another holder keeps as its own clone.
@@ -115,7 +121,7 @@ static void defaults(Spec *s) {
 }
 static void clone_cases(void) {
     Spec *a=jet_std_process_cmd(NULL,0); defaults(a);
-    Text *shown=jet_rt_handle_show_process_spec(a); bytes(shown,"ProcessSpec([])"); jet_rt_string_drop(shown);
+    shows(a,"ProcessSpec([])");
     Text *arg=text("run"), *cwd=text("/secret"), *name=text("TOKEN"), *value=text("credential"), *other=text("PATH"), *gone=text("GONE");
     Spec *b=jet_process_spec_arg(own(a),arg); defaults(a); assert(b!=a && b->cmd->len==1 && b->cmd->data[0]==arg && owners(arg)==2); bytes(b->cmd->data[0],"run");
     replace(&b,jet_process_spec_cwd(b,cwd)); replace(&b,jet_process_spec_env(b,name,arg)); replace(&b,jet_process_spec_env(b,gone,value));
@@ -160,7 +166,7 @@ static void clone_cases(void) {
     int64_t *saved=c->in; c->in=NULL; assert(!jet_rt_handle_eq_process_spec(b,c)); c->in=saved;
     saved=c->output; c->output=NULL; assert(!jet_rt_handle_eq_process_spec(b,c)); c->output=saved;
     assert(jet_rt_handle_eq_process_spec(b,c));
-    shown=jet_rt_handle_show_process_spec(c); bytes(shown,"ProcessSpec([\"run\"])"); jet_rt_string_drop(shown);
+    shows(c,"ProcessSpec([\"run\"])");
     watch_spec(a); watch_spec(b); watch_spec(c);
     jet_rt_handle_drop_process_spec(a); jet_rt_handle_drop_process_spec(b);
     assert(owners(c->cwd)==2 && owners(c->wire)==1);
@@ -248,8 +254,7 @@ static void modes_and_debug(void) {
     static const unsigned char raw[]={'\0','\t','\n','\r','"','\\','\'',0xcc,0x81};
     Text *input=jet_rt_string_from_static(raw,(int64_t)sizeof(raw)); Text *plain=text("x"); Text *args[]={input,plain};
     Spec *a=jet_std_process_cmd(args,2); assert(a->cmd->data[0]==input && owners(input)==2);
-    Text *shown=jet_rt_handle_show_process_spec(a);
-    bytes(shown,"ProcessSpec([\"\\0\\t\\n\\r\\\"\\\\'\\u{301}\", \"x\"])"); jet_rt_string_drop(shown);
+    shows(a,"ProcessSpec([\"\\0\\t\\n\\r\\\"\\\\'\\u{301}\", \"x\"])");
     // The extension's elements are String values; a short one (inline) is
     // copied into a handle of its own.
     JetString values[]={jet_string_of_handle(input),jet_string_of_handle(plain)};

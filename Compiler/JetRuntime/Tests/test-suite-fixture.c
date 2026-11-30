@@ -5,11 +5,11 @@
 #include <stdio.h>
 #include <string.h>
 #include <pthread.h>
+#include "JetStringValue.h"
 
 typedef int64_t Word;
 typedef struct { Word iteration, result, runner; } Suite;
 typedef struct { Word refs, code, release; } Runner;
-typedef struct { unsigned char *data; Word len, cap; } Text;
 extern Word jet_rt_alloc(Word, Word);
 extern void jet_rt_free(Word, Word, Word);
 extern void jet_rt_thread_attach(void);
@@ -20,7 +20,7 @@ extern Word jet_test_suite_run(Word);
 extern Word jet_test_suite_status(void);
 extern Word jet_rt_handle_clone_jet_test_suite(Word);
 extern void jet_rt_handle_drop_jet_test_suite(Word);
-extern Word jet_rt_handle_show_jet_test_suite(Word);
+extern void jet_rt_handle_show_jet_test_suite_into(JetString *, Word);
 extern void jet_rt_string_drop(Word);
 extern Word jet_rt_test_suite_fixture_first(Word, Word);
 extern Word jet_rt_test_suite_fixture_second(Word, Word);
@@ -45,12 +45,13 @@ static Runner *runner(Word (*code)(Word, Word)) {
 }
 static Suite *snapshot(void) { return (Suite *)(uintptr_t)jet_test_suite_new(); }
 static void drop(Suite *suite) { jet_rt_handle_drop_jet_test_suite(address(suite)); }
+// The rendering is a String value the caller owns.
 static void show(Suite *suite, const char *expected) {
-    Word value = jet_rt_handle_show_jet_test_suite(address(suite));
-    Text *text = (Text *)(uintptr_t)value;
-    assert(text->len == (Word)strlen(expected));
-    assert(memcmp(text->data, expected, (size_t)text->len) == 0);
-    jet_rt_string_drop(value);
+    JetString value;
+    jet_rt_handle_show_jet_test_suite_into(&value, address(suite));
+    assert(jet_string_len(&value) == (Word)strlen(expected));
+    assert(memcmp(jet_string_data(&value), expected, strlen(expected)) == 0);
+    jet_rt_string_drop(address(&value));
 }
 static void *worker(void *argument) {
     Runner *own = argument;

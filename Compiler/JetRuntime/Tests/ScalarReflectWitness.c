@@ -35,9 +35,9 @@ extern bool jet_rt_handle_eq_jet_range(Range *,Range *);
 extern int64_t jet_rt_record_get_jet_range_start(Range *);
 extern int64_t jet_rt_record_get_jet_range_end(Range *);
 extern bool jet_rt_record_get_jet_range_exclusive(Range *);
-extern Text *jet_rt_handle_show_jet_range(Range *);
-extern Text *jet_rt_handle_display_jet_range(Range *);
-extern Text *jet_rt_handle_debug_jet_range(Range *);
+JET_STRING_INTO(jet_rt_handle_show_jet_range,Range *)
+JET_STRING_INTO(jet_rt_handle_display_jet_range,Range *)
+JET_STRING_INTO(jet_rt_handle_debug_jet_range,Range *)
 extern Solver *jet_rt_record_new_solver(int64_t,int64_t,int64_t);
 extern Solver *jet_rt_handle_clone_solver(Solver *);
 extern void jet_rt_handle_drop_solver(Solver *);
@@ -45,7 +45,7 @@ extern bool jet_rt_handle_eq_solver(Solver *,Solver *);
 extern int64_t jet_rt_record_get_solver_seed(Solver *);
 extern int64_t jet_rt_record_get_solver_checked(Solver *);
 extern int64_t jet_rt_record_get_solver_failures(Solver *);
-extern Text *jet_rt_handle_show_solver(Solver *);
+JET_STRING_INTO(jet_rt_handle_show_solver,Solver *)
 extern List *jet_rt_record_seq_list_rec_jet_reflect_field_new(int64_t);
 extern int64_t jet_rt_record_seq_list_rec_jet_reflect_field_len(List *);
 extern Field *jet_rt_record_seq_list_rec_jet_reflect_field_get(List *,int64_t);
@@ -57,14 +57,14 @@ extern Text *jet_rt_record_get_jet_reflect_value_type_name(Value *);
 extern Text *jet_rt_record_get_jet_reflect_value_path(Value *);
 extern Text *jet_rt_record_get_jet_reflect_value_display(Value *);
 extern List *jet_rt_record_get_jet_reflect_value_fields(Value *);
-extern Text *jet_rt_handle_show_jet_reflect_value(Value *);
-extern Text *jet_rt_handle_display_jet_reflect_value(Value *);
+JET_STRING_INTO(jet_rt_handle_show_jet_reflect_value,Value *)
+JET_STRING_INTO(jet_rt_handle_display_jet_reflect_value,Value *)
 extern Field *jet_rt_record_new_jet_reflect_field(Text *,Value *);
 extern Field *jet_rt_handle_clone_jet_reflect_field(Field *);
 extern void jet_rt_handle_drop_jet_reflect_field(Field *);
 extern Text *jet_rt_record_get_jet_reflect_field_name(Field *);
 extern Value *jet_rt_record_get_jet_reflect_field_value(Field *);
-extern Text *jet_rt_handle_show_jet_reflect_field(Field *);
+JET_STRING_INTO(jet_rt_handle_show_jet_reflect_field,Field *)
 extern void jet_rt_reflect_value_hold_int(Value *,int64_t);
 extern void jet_rt_reflect_value_hold_float(Value *,double);
 extern void jet_rt_reflect_value_hold_bool(Value *,bool);
@@ -81,7 +81,7 @@ extern void jet_rt_handle_drop_jet_reflect_case(Case *);
 extern Text *jet_rt_record_get_jet_reflect_case_name(Case *);
 extern Text *jet_rt_record_get_jet_reflect_case_path(Case *);
 extern List *jet_rt_record_get_jet_reflect_case_fields(Case *);
-extern Text *jet_rt_handle_show_jet_reflect_case(Case *);
+JET_STRING_INTO(jet_rt_handle_show_jet_reflect_case,Case *)
 extern void jet_rt_reflect_value_set_case(Value *,Case *);
 extern int64_t jet_rt_reflect_value_case(Value *,int64_t *);
 static struct { void *pointer; int64_t bytes,align; unsigned frees; } watched[256];
@@ -109,7 +109,9 @@ static unsigned frees_of(Text *t) { for(size_t i=0;i<count;++i) if(watched[i].po
 static void done(void) { assert(intercepted>0); for(size_t i=0;i<count;++i) assert(watched[i].frees==1); count=0; }
 static Text *text(const char *s) { return jet_rt_string_from_static(s,(int64_t)strlen(s)); }
 static void text_is(Text *t,const char *s) { assert(t->length==(int64_t)strlen(s)); assert(memcmp(t->data,s,(size_t)t->length)==0); }
-static void owned_text_is(Text *t,const char *s) { text_is(t,s); watch_text(t); jet_rt_string_drop(t); done(); }
+static void value_is(const JetString *v,const char *s) { assert(jet_string_len(v)==(int64_t)strlen(s)); assert(memcmp(jet_string_data(v),s,strlen(s))==0); }
+// A rendering is a String value the caller owns: its drop frees each block it holds once.
+static void owned_text_is(JetString v,const char *s) { value_is(&v,s); jet_string_watch_blocks(&v,watch); jet_rt_string_drop((Text *)(void *)&v); done(); }
 static void owned_int_is(int64_t t,int64_t raw) { assert(jet_int_owned_to_i64(t)==raw); jet_rt_int_drop(t); }
 static void ranges(void) {
     int64_t hi=jet_int_owned_from_i64(INT64_MAX),lo=jet_int_owned_from_i64(INT64_MIN);
@@ -186,8 +188,8 @@ static void reflections(void) {
     Value *got=jet_rt_record_get_jet_reflect_field_value(f); Field *fc=jet_rt_handle_clone_jet_reflect_field(f);
     assert(got!=leaf && got->display==leaf->display && fc!=f && fc->value!=leaf && fc->name==f->name && owners(f->name)==4);
     owned_text_is(jet_rt_handle_show_jet_reflect_value(root),"Value(Record)");
-    Text *shown=jet_rt_handle_display_jet_reflect_value(root); // display lends the stored text as one more owner
-    text_is(shown,"{x: 42}"); assert(shown==d && owners(d)==4); jet_rt_string_drop(shown); assert(owners(d)==3);
+    JetString shown=jet_rt_handle_display_jet_reflect_value(root); // a short display is inline: the record's text keeps its owners
+    value_is(&shown,"{x: 42}"); assert(jet_string_is_inline(&shown) && owners(d)==3); jet_rt_string_drop((Text *)(void *)&shown); assert(owners(d)==3);
     owned_text_is(jet_rt_handle_show_jet_reflect_field(f),"Field(x: 42)");
     watch_value(root); watch_value(clone); watch_value(got); watch_field(fc);
     jet_rt_handle_drop_jet_reflect_value(root); jet_rt_handle_drop_jet_reflect_value(clone); jet_rt_handle_drop_jet_reflect_value(got); jet_rt_handle_drop_jet_reflect_field(fc);
