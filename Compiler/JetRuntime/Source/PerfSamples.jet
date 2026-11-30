@@ -4212,10 +4212,9 @@ perf_samples_scratch: fn(slot: I64, buffer: I64) -> I64 {
 // The file `<samples><suffix>`, opened to append to as the samples file is,
 // or -1 when it cannot be.
 perf_samples_open_beside: fn(samples: I64, suffix: I64) -> I64 {
-    builder: jet_rt_string_builder_new()
-    jet_rt_string_builder_push(builder, samples)
-    jet_rt_string_builder_push(builder, suffix)
-    path: rt_text_finish(builder)
+    path: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(path, samples)
+    jet_rt_string_builder_push(path, suffix)
     name: fd_c_path(path)
     fd: observe_syscall(I64{2}, name, PERF_SAMPLES_OPEN, I64{384}, I64{0})
     fd_c_path_drop(name, path)
@@ -6327,21 +6326,20 @@ perf_flight_keep: fn(state: I64, record: I64, bytes: I64) {
 
 // `<home>/jet-flight-<pid>.samples`, a fresh text.
 perf_flight_path: fn(directory: I64) -> I64 {
-    builder: jet_rt_string_builder_new()
-    observe_append_directory(builder, directory)
-    jet_rt_string_builder_push(builder, rt_static_text("jet-flight-"))
-    observe_decimal_unsigned(builder, observe_syscall(I64{39}, I64{0}, I64{0}, I64{0}, I64{0}))
-    jet_rt_string_builder_push(builder, rt_static_text(".samples"))
-    rt_text_finish(builder)
+    path: jet_rt_string_builder_new()
+    observe_append_directory(path, directory)
+    jet_rt_string_builder_push(path, rt_static_text("jet-flight-"))
+    observe_decimal_unsigned(path, observe_syscall(I64{39}, I64{0}, I64{0}, I64{0}, I64{0}))
+    jet_rt_string_builder_push(path, rt_static_text(".samples"))
+    path
 }
 
 // Write the `length` bytes at `bytes` to the file `path` names, staged
 // beside it and renamed over it, owner-only; whether it was.
 perf_flight_file: fn(path: I64, bytes: I64, length: I64) -> Bool {
-    builder: jet_rt_string_builder_new()
-    jet_rt_string_builder_push(builder, path)
-    jet_rt_string_builder_push(builder, rt_static_text(".stage"))
-    staged: rt_text_finish(builder)
+    staged: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(staged, path)
+    jet_rt_string_builder_push(staged, rt_static_text(".stage"))
     name: observe_cstring(staged)
     ^done: false
     // O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC, mode 0600.
@@ -6370,10 +6368,10 @@ perf_flight_unlink: fn(path: I64) {
 
 // `path` with `suffix` after it, a fresh text.
 perf_flight_beside: fn(path: I64, suffix: I64) -> I64 {
-    builder: jet_rt_string_builder_new()
-    jet_rt_string_builder_push(builder, path)
-    jet_rt_string_builder_push(builder, suffix)
-    rt_text_finish(builder)
+    beside: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(beside, path)
+    jet_rt_string_builder_push(beside, suffix)
+    beside
 }
 
 // The flight recorder's own directory, apart from the temporary directory
@@ -6384,19 +6382,18 @@ perf_flight_beside: fn(path: I64, suffix: I64) -> I64 {
 // others), and then nothing is published there and no request is read
 // from it.
 perf_flight_home: fn(temp: I64) -> I64 {
-    builder: jet_rt_string_builder_new()
+    home: jet_rt_string_builder_new()
     runtime: rt_logical_env_get(rt_static_text("XDG_RUNTIME_DIR"))
     if (runtime != I64{0} && rt_text_len(runtime) > I64{0} && trap_byte(rt_text_data(runtime)) == I64{47}) {
-        observe_append_directory(builder, runtime)
-        jet_rt_string_builder_push(builder, rt_static_text("jet"))
+        observe_append_directory(home, runtime)
+        jet_rt_string_builder_push(home, rt_static_text("jet"))
     } else {
-        observe_append_directory(builder, temp)
-        jet_rt_string_builder_push(builder, rt_static_text("jet-"))
+        observe_append_directory(home, temp)
+        jet_rt_string_builder_push(home, rt_static_text("jet-"))
         // geteuid
-        observe_decimal_unsigned(builder, observe_syscall(I64{107}, I64{0}, I64{0}, I64{0}, I64{0}))
+        observe_decimal_unsigned(home, observe_syscall(I64{107}, I64{0}, I64{0}, I64{0}, I64{0}))
     }
     if (runtime != I64{0}) { jet_rt_string_drop(runtime) }
-    home: rt_text_finish(builder)
     name: observe_cstring(home)
     // mkdir(name, 0700); one already there is checked as a new one is.
     ^_: observe_syscall(I64{83}, name, I64{448}, I64{0}, I64{0})
@@ -6532,12 +6529,11 @@ perf_flight_leased: fn(home: I64) -> Bool {
     directory: observe_syscall(I64{257}, I64{-100}, named, I64{589824}, I64{0})
     jet_rt_free(named, wrapping(rt_text_len(home) + I64{1}), I64{1})
     if (directory < I64{0}) { return false }
-    builder: jet_rt_string_builder_new()
-    jet_rt_string_builder_push(builder, rt_static_text("jet-flight-"))
+    prefix: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(prefix, rt_static_text("jet-flight-"))
     // getpid
-    observe_decimal_unsigned(builder, observe_syscall(I64{39}, I64{0}, I64{0}, I64{0}, I64{0}))
-    jet_rt_string_builder_push(builder, rt_static_text(".samples.zones."))
-    prefix: rt_text_finish(builder)
+    observe_decimal_unsigned(prefix, observe_syscall(I64{39}, I64{0}, I64{0}, I64{0}, I64{0}))
+    jet_rt_string_builder_push(prefix, rt_static_text(".samples.zones."))
     length: rt_text_len(prefix)
     scratch: jet_rt_alloc(PERF_FLIGHT_LEASES_BYTES, I64{8})
     now: perf_flight_realtime()
@@ -6935,11 +6931,10 @@ perf_live_path: fn(path: I64) -> I64 {
     beside: perf_live_memory(ring)
     jet_rt_free(ring, wrapping(rt_text_len(path) + I64{1}), I64{1})
     if (beside) { return perf_flight_beside(path, rt_static_text(".live")) }
-    builder: jet_rt_string_builder_new()
-    jet_rt_string_builder_push(builder, rt_static_text("/dev/shm/jet-"))
+    directory: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(directory, rt_static_text("/dev/shm/jet-"))
     // geteuid
-    observe_decimal_unsigned(builder, observe_syscall(I64{107}, I64{0}, I64{0}, I64{0}, I64{0}))
-    directory: rt_text_finish(builder)
+    observe_decimal_unsigned(directory, observe_syscall(I64{107}, I64{0}, I64{0}, I64{0}, I64{0}))
     name: observe_cstring(directory)
     // mkdir(name, 0700); one already there is checked as a new one is.
     ^_: observe_syscall(I64{83}, name, I64{448}, I64{0}, I64{0})

@@ -1,6 +1,24 @@
-// Iterator-owned opaque State64: total0 (-1 unknown), owned description8, owned
-// format16, HOST Instant seconds24/nanos32, unsigned count40, displayed48,
-// finished56. Only these leaves dereference/free the state.
+// Iterator-owned opaque State96: total (-1 unknown), the owned description
+// and format values, the HOST Instant's seconds and nanos, the unsigned
+// count, displayed and finished. Only these leaves dereference/free the state.
+PROGRESS_STATE_BYTES: I64{96}
+
+PROGRESS_STATE_TOTAL: I64{0}
+
+PROGRESS_STATE_DESCRIPTION: I64{8}
+
+PROGRESS_STATE_FORMAT: I64{32}
+
+PROGRESS_STATE_SECONDS: I64{56}
+
+PROGRESS_STATE_NANOS: I64{64}
+
+PROGRESS_STATE_COUNT: I64{72}
+
+PROGRESS_STATE_DISPLAYED: I64{80}
+
+PROGRESS_STATE_FINISHED: I64{88}
+
 progress_bound: fn(text: I64) -> I64 {
     data_value: rt_text_data(text)
     length: rt_text_len(text)
@@ -133,7 +151,7 @@ progress_render: fn(description: I64, format: I64, count: I64, total: I64, elaps
     template: if (rt_text_len(format) == I64{0}) { rt_static_text("{{description}} {{percent}}% {{count}}/{{total}} elapsed {{elapsed}} remaining {{remaining}} rate {{rate}}") } else { format }
     ^rendered: progress_bound(template)
     rendered = progress_substitute(rendered, rt_static_text("{{description}}"), progress_bound(description))
-    ^percent: rt_text_clone(rt_static_text("?"))
+    ^percent: rt_static_text("?")
     if (total >= I64{0}) {
         jet_rt_string_drop(percent)
         if (total == I64{0}) { percent = rt_i64_to_string(I64{100}) } else {
@@ -150,15 +168,15 @@ progress_render: fn(description: I64, format: I64, count: I64, total: I64, elaps
     }
     rendered = progress_substitute(rendered, rt_static_text("{{percent}}"), percent)
     rendered = progress_substitute(rendered, rt_static_text("{{count}}"), progress_unsigned_text(count))
-    rendered = progress_substitute(rendered, rt_static_text("{{total}}"), if (total < I64{0}) { rt_text_clone(rt_static_text("?")) } else { rt_i64_to_string(total) })
+    rendered = progress_substitute(rendered, rt_static_text("{{total}}"), if (total < I64{0}) { rt_static_text("?") } else { rt_i64_to_string(total) })
     rendered = progress_substitute(rendered, rt_static_text("{{elapsed}}"), progress_fixed2(elapsed, rt_static_text("s")))
     remaining: if {
-        (total >= I64{0} && count >= total) -> rt_text_clone(rt_static_text("0.00s"))
+        (total >= I64{0} && count >= total) -> rt_static_text("0.00s")
         (total >= I64{0} && count > I64{0}) -> progress_fixed2(elapsed * Float{total - count} / Float{count}, rt_static_text("s"))
-        else -> rt_text_clone(rt_static_text("?"))
+        else -> rt_static_text("?")
     }
     rendered = progress_substitute(rendered, rt_static_text("{{remaining}}"), remaining)
-    rate: if (elapsed > Float{0.0}) { progress_fixed2(progress_unsigned_float(count) / elapsed, rt_static_text("/s")) } else { rt_text_clone(rt_static_text("?/s")) }
+    rate: if (elapsed > Float{0.0}) { progress_fixed2(progress_unsigned_float(count) / elapsed, rt_static_text("/s")) } else { rt_static_text("?/s") }
     rendered = progress_substitute(rendered, rt_static_text("{{rate}}"), rate)
     bounded: progress_bound(rendered)
     jet_rt_string_drop(rendered)
@@ -189,11 +207,11 @@ progress_write: fn(text: I64, newline: Bool) -> Bool {
     ^cause: I64{0}
     if {
         jet_fault_should_fail(rt_static_text("IO.Write")) -> {
-            cause = rt_text_clone(rt_static_text("fault injected: IO.Write"))
+            cause = rt_static_text("fault injected: IO.Write")
         }
         jet_fault_should_fail(rt_static_text("IO.Flush")) -> {
             operation = HOST_IO_OP_FLUSH
-            cause = rt_text_clone(rt_static_text("fault injected: IO.Flush"))
+            cause = rt_static_text("fault injected: IO.Flush")
         }
     }
     slot: jet_rt_alloc(I64{8}, I64{8})
@@ -219,57 +237,57 @@ progress_write: fn(text: I64, newline: Bool) -> Bool {
 }
 
 #Export(c) jet_rt_progress_state_new: fn(description: I64, format: I64, total: I64) -> I64 {
-    state: jet_rt_alloc(I64{64}, I64{8})
-    thread_zero(state, I64{64})
-    rt_text_store(state, if (total < I64{0}) { I64{-1} } else { total })
-    rt_text_store(wrapping(state + I64{8}), rt_text_clone(description))
-    rt_text_store(wrapping(state + I64{16}), rt_text_clone(format))
+    state: jet_rt_alloc(PROGRESS_STATE_BYTES, I64{8})
+    thread_zero(state, PROGRESS_STATE_BYTES)
+    rt_text_store(wrapping(state + PROGRESS_STATE_TOTAL), if (total < I64{0}) { I64{-1} } else { total })
+    jet_rt_string_clone_into(wrapping(state + PROGRESS_STATE_DESCRIPTION), description)
+    jet_rt_string_clone_into(wrapping(state + PROGRESS_STATE_FORMAT), format)
     instant: time_clock_read(I64{1})
-    rt_text_store(wrapping(state + I64{24}), sync_load(instant))
-    rt_text_store(wrapping(state + I64{32}), sync_load(wrapping(instant + I64{8})))
+    rt_text_store(wrapping(state + PROGRESS_STATE_SECONDS), sync_load(instant))
+    rt_text_store(wrapping(state + PROGRESS_STATE_NANOS), sync_load(wrapping(instant + I64{8})))
     state
 }
 
 #Export(c) jet_rt_progress_state_finish: fn(state: I64) {
-    if (rt_text_word(wrapping(state + I64{56})) != I64{0}) {
+    if (rt_text_word(wrapping(state + PROGRESS_STATE_FINISHED)) != I64{0}) {
         return
     }
-    rt_text_store(wrapping(state + I64{56}), I64{1})
-    if (rt_text_word(wrapping(state + I64{48})) != I64{0}) {
+    rt_text_store(wrapping(state + PROGRESS_STATE_FINISHED), I64{1})
+    if (rt_text_word(wrapping(state + PROGRESS_STATE_DISPLAYED)) != I64{0}) {
         ^_: progress_write(rt_static_text(""), true)
     }
 }
 
 #Export(c) jet_rt_progress_state_advance: fn(state: I64) {
-    if (rt_text_word(wrapping(state + I64{56})) != I64{0}) {
+    if (rt_text_word(wrapping(state + PROGRESS_STATE_FINISHED)) != I64{0}) {
         return
     }
-    previous: rt_text_word(wrapping(state + I64{40}))
+    previous: rt_text_word(wrapping(state + PROGRESS_STATE_COUNT))
     ^count: if (previous == I64{-1}) { previous } else { wrapping(previous + I64{1}) }
-    total: rt_text_word(state)
+    total: rt_text_word(wrapping(state + PROGRESS_STATE_TOTAL))
     if (total >= I64{0} && world_unsigned_before(total, count)) { count = total }
-    rt_text_store(wrapping(state + I64{40}), count)
+    rt_text_store(wrapping(state + PROGRESS_STATE_COUNT), count)
     instant: time_clock_read(I64{1})
-    ^seconds: sync_load(instant) - rt_text_word(wrapping(state + I64{24}))
-    ^nanos: sync_load(wrapping(instant + I64{8})) - rt_text_word(wrapping(state + I64{32}))
+    ^seconds: sync_load(instant) - rt_text_word(wrapping(state + PROGRESS_STATE_SECONDS))
+    ^nanos: sync_load(wrapping(instant + I64{8})) - rt_text_word(wrapping(state + PROGRESS_STATE_NANOS))
     if (nanos < I64{0}) {
         seconds -= I64{1}
         nanos += I64{1000000000}
     }
     elapsed: if (seconds < I64{0}) { Float{0.0} } else { Float{seconds} + Float{nanos} / Float{1000000000} }
-    text: progress_render(rt_text_word(wrapping(state + I64{8})), rt_text_word(wrapping(state + I64{16})), count, total, elapsed, terminal_color_enabled())
+    text: progress_render(wrapping(state + PROGRESS_STATE_DESCRIPTION), wrapping(state + PROGRESS_STATE_FORMAT), count, total, elapsed, terminal_color_enabled())
     emitted: progress_write(text, false)
     jet_rt_string_drop(text)
     if !emitted {
         return
     }
-    rt_text_store(wrapping(state + I64{48}), I64{1})
+    rt_text_store(wrapping(state + PROGRESS_STATE_DISPLAYED), I64{1})
     if (total >= I64{0} && count == total) { jet_rt_progress_state_finish(state) }
 }
 
 #Export(c) jet_rt_progress_state_drop: fn(state: I64) {
     jet_rt_progress_state_finish(state)
-    jet_rt_string_drop(rt_text_word(wrapping(state + I64{8})))
-    jet_rt_string_drop(rt_text_word(wrapping(state + I64{16})))
-    jet_rt_free(state, I64{64}, I64{8})
+    jet_rt_string_drop(wrapping(state + PROGRESS_STATE_DESCRIPTION))
+    jet_rt_string_drop(wrapping(state + PROGRESS_STATE_FORMAT))
+    jet_rt_free(state, PROGRESS_STATE_BYTES, I64{8})
 }
