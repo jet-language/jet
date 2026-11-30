@@ -242,13 +242,22 @@ jet_eval_ir_data: fn(m: ^IRModule, p: IRProgram, s: ^JetEvalIRState, word: Int, 
                 return Val(TComptimeValue.Struct{type_name: "Decimal", fields: [TComptimeField]{TComptimeField{name: "negative", value: TComptimeValue.Bool{value: coefficient < 0}}, TComptimeField{name: "magnitude", value: digits}, TComptimeField{name: "scale", value: TComptimeValue.Int{value: scale}}}})
             }
             // An Authority is its runtime handle: the List of its held
-            // rights, byte-sorted and unique (JetRuntime Authority.jet). It
-            // reads back as that List, which a constant rebuilds through
-            // `from_rights`.
+            // rights, byte-sorted and unique (JetRuntime Authority.jet), a
+            // length@0 and a buffer@16 of one text handle word per right,
+            // not a [String]'s 24-byte values. It reads back as those
+            // rights' List, which a constant rebuilds through `from_rights`.
             if ir_handle_row_is(m, row, "JetAuthority") {
-                rights_row: ir_value_type(^m, p, Type.List{element: Type.String}) ?? return jet_eval_ir_transport_fail(^s, checked)
-                rights: jet_eval_ir_data(^m, p, ^s, word, rights_row) ?? return None
-                return Val(TComptimeValue.Struct{type_name: "Authority", fields: [TComptimeField]{TComptimeField{name: "rights", value: rights}}})
+                length: jet_eval_ir_read(^s, word, 8) ?? return None
+                ^rights: [TComptimeValue]{}
+                if length > 0 {
+                    data: jet_eval_ir_read(^s, word + 16, 8) ?? return None
+                    loop index in 0..<length {
+                        handle: jet_eval_ir_read(^s, data + index * 8, 8) ?? return None
+                        right: jet_eval_ir_text(^s, handle) ?? return None
+                        rights.push(TComptimeValue.String{value: right})
+                    }
+                }
+                return Val(TComptimeValue.Struct{type_name: "Authority", fields: [TComptimeField]{TComptimeField{name: "rights", value: TComptimeValue.List{values: rights}}}})
             }
             if ir_default_err(p, checked) { return jet_eval_ir_err_data(^s, p, checked, word) }
             jet_eval_ir_transport_fail(^s, checked)
