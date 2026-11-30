@@ -150,9 +150,11 @@ Generated from `Core/` by `Tools/Agent/CoreSourceRows.jet` (never hand-edited):
 | `Set<T>` | `bits()` | borrows | Measure | 0 | current |
 | `Set<T>` | `to_set()` | borrows | Copy | empty Set | current |
 | `Set<T>` | `add(item)` | exclusive, in place | Mutate | true | current |
+| `Set<T>` | `insert(item)` | exclusive, in place | Mutate | true | current |
 | `Set<T>` | `remove(item)` | exclusive, in place | Mutate | Unit | current |
 | `Set<T>` | `discard(item)` | exclusive, in place | Mutate | Unit | current |
 | `Set<T>` | `has(item)` | borrows | Measure | false | current |
+| `Set<T>` | `contains(item)` | borrows | Measure | false | current |
 | `Set<T>` | `pop(item)` | exclusive, in place | Mutate | None | current |
 | `Set<T>` | `take(item)` | exclusive, in place | Mutate | None | current |
 | `Set<T>` | `replace(item)` | exclusive, in place | Mutate | None | current |
@@ -249,6 +251,7 @@ Generated from `Core/` by `Tools/Agent/CoreSourceRows.jet` (never hand-edited):
 | `[K:V]` | `pop(key)` | exclusive, in place | Mutate | None | current |
 | `[K:V]` | `get(key)` | borrows | Lookup | None | current |
 | `[K:V]` | `has_key(key)` | borrows | Measure | false | current |
+| `[K:V]` | `contains_key(key)` | borrows | Measure | false | current |
 | `[K:V]` | `contains_value(value)` | borrows | Measure | false | current |
 | `[K:V]` | `pop_first()` | exclusive, in place | Mutate | None | current |
 | `[K:V]` | `update(map)` | exclusive, in place | Mutate | Unit | current |
@@ -289,7 +292,7 @@ Generated from `Core/` by `Tools/Agent/CoreSourceRows.jet` (never hand-edited):
 | `[T]` | `edit_disjoint([Int], fn(ViewMut<item>, ViewMut<item>) { T })` | exclusive, in place | Disjoint | Err for a selection that does not name two items | current |
 | `[T]` | `replace(item, item)` | exclusive, in place | Decide | false | current |
 | `[T]` | `binary_search(item)` | borrows | Lookup | None | current |
-| `[T]` | `binary_search_by(fn(item) { T })` | borrows | Search | None | current |
+| `[T]` | `binary_search_by(fn(item) { the item's Ordering against the target })` | borrows | Search | None | current |
 | `[T]` | `random()` | borrows | Lookup | None | current |
 | `[T]` | `min_max()` | borrows | Lookup | None | current |
 | `[T]` | `min_max_by(fn(item) { T })` | borrows | Fold | None | current |

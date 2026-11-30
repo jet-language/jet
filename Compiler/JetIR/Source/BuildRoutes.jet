@@ -2121,7 +2121,7 @@ ir_list_value_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, s
     }
     needle: ir_adapt(^m, p, ^b, operands[1], element, span)
     if ir_failed(b) { return Val(-1) }
-    found: ir_list_binary_search(^m, p, ^b, list, element, needle, kind, result_row)
+    found: ir_list_binary_search(^m, p, ^b, list, element, IRSearchProbe.Needle{value: needle, kind: kind}, result_row, span)
     ir_release(m, ^b, needle)
     Val(found)
 }
@@ -2172,9 +2172,20 @@ ir_list_float_extremum: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int,
     result
 }
 
-// binary_search(needle) over an ascending List: Some(an index whose element
-// equals the needle; which one among duplicates is unspecified), else None.
-ir_list_binary_search: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, element: Int, needle: Int, kind: String, result_row: Int) -> Int {
+// How a binary search weighs a probed item: against a needle in their key
+// kind (binary_search), or by the Ordering a callback answers for the item
+// against the target it holds (binary_search_by; variant indexes `less` and
+// `equal` of the Ordering row `order_row`).
+IRSearchProbe: enum {
+    Needle(value: Int, kind: String),
+    Verdict(callback: Int, closure_ty: Type, order_row: Int, less: Int, equal: Int),
+}
+
+// binary_search(needle) / binary_search_by(f) over a List ascending in the
+// probe's sense: Some(an index whose item the probe finds equal; which one
+// among duplicates is unspecified), else None. A callback runs once per
+// probed item, in binary-search order, and the search stops at Equal.
+ir_list_binary_search: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, element: Int, probe: IRSearchProbe, result_row: Int, span: Span) -> Int {
     result: ir_fresh_temp(m, ^b, result_row)
     ir_option_none(m, ^b, result)
     data: ir_load_word(^m, ^b, list, 16)
@@ -2191,7 +2202,18 @@ ir_list_binary_search: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, 
     stride: ir_list_stride(m, element)
     address: ir_element_address(^m, ^b, data, mid, stride)
     item: ir_load_at(m, ^b, address, 0, element)
-    order: ir_map_order(^m, p, ^b, kind, item, needle)
+    order: if probe == {
+        .Needle(needle, kind) -> ir_map_order(^m, p, ^b, kind, item, needle)
+        .Verdict(callback, closure_ty, order_row, less, equal) -> {
+            verdict: ir_call_callback(^m, p, ^b, callback, closure_ty, [Int]{item}, order_row, span)
+            tag: ir_enum_tag_of(^m, ^b, verdict)
+            less_tag: ir_temp_like(m, ^b, tag)
+            ir_emit(^b.f, IROp.Const, less_tag, less, -1, -1, b.line)
+            equal_tag: ir_temp_like(m, ^b, tag)
+            ir_emit(^b.f, IROp.Const, equal_tag, equal, -1, -1, b.line)
+            IRMapOrder{less: ir_bool_op(^m, ^b, IROp.Eq, tag, less_tag), same: ir_bool_op(^m, ^b, IROp.Eq, tag, equal_tag)}
+        }
+    }
     ir_open_if(^b.f, order.same, b.line)
     int_row: ir_type_row(^m, Type.Int) ?? 0
     exact: ir_runtime(^m, ^b, "jet_int_owned_from_i64", [Int]{mid}, int_row)
@@ -2633,8 +2655,8 @@ ir_closure_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, recei
     // The in-place methods write the List's own buffer, reached as a write
     // place (ir_builtin's receiver).
     in_place: if operation == {
-        .UpdateFirst | .SortBy | .SortByDesc | .TrySortBy | .TrySortByDesc | .SortByCompare | .EditDisjoint | .DedupBy -> true
-        .Map | .MapMut | .TryMap | .Filter | .TryFilter | .Each | .EachMut | .TryEach | .EachMap | .MapAny | .MapAll | .MapFilter | .MapMap | .MapFold | .MapFlatMap | .ListBinarySearchBy | .ListMinMaxBy | .Find | .Any | .BagAny | .All | .CountWhere | .Reduce | .TakeWhile | .SkipWhile | .FlatMap | .Scan | .Position | .MinBy | .MaxBy | .Fold | .GroupBy | .CountBy | .Partition | .IsSortedBy | .ChunkWhile | .FilterMap | .ParaMap | .ParaFilter | .ParaPartition | .ParaFold | .OptionMap | .ViewFold | .ViewMap -> false
+        .UpdateFirst | .SortBy | .SortByDesc | .TrySortBy | .TrySortByDesc | .SortByCompare | .EditDisjoint -> true
+        .Map | .MapMut | .TryMap | .Filter | .TryFilter | .Each | .EachMut | .TryEach | .EachMap | .MapAny | .MapAll | .MapFilter | .MapMap | .MapFold | .MapFlatMap | .ListBinarySearchBy | .ListMinMaxBy | .Find | .Any | .BagAny | .All | .CountWhere | .Reduce | .TakeWhile | .SkipWhile | .DedupBy | .FlatMap | .Scan | .Position | .MinBy | .MaxBy | .Fold | .GroupBy | .CountBy | .Partition | .IsSortedBy | .ChunkWhile | .FilterMap | .ParaMap | .ParaFilter | .ParaPartition | .ParaFold | .OptionMap | .ViewFold | .ViewMap -> false
     }
     if walks {
         source: ir_expr(^m, p, ^b, receiver)
@@ -3035,6 +3057,19 @@ ir_closure_list_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, 
             return result
         }
         .MinBy | .MaxBy -> return ir_closure_extreme_by(^m, p, ^b, result_row, list, element, callback, callback_ty, operation == .MaxBy, span)
+        .ListMinMaxBy -> return ir_closure_min_max_by(^m, p, ^b, ty, list, element, callback, callback_ty, span)
+        // binary_search_by(f): f answers the Ordering of a probed item
+        // against the target (Less: the target lies after it).
+        .ListBinarySearchBy -> {
+            ret: ir_closure_result(callback_ty) ?? return ir_fail_slot(^b, span, "binary_search_by closure without a result type")
+            order_ty: ir_never_carrier_success(ret) ?? ret
+            order_row: ir_value_type(^m, p, order_ty) ?? return ir_type_fail(^b, span, order_ty)
+            definition: ir_enum_def(m, p, order_row) ?? return ir_fail_slot(^b, span, "binary_search_by closure result {ir_type_name(ret)} has no definition")
+            less: ir_variant_index(p, definition, "Less") ?? return ir_fail_slot(^b, span, "binary_search_by closure result {ir_type_name(ret)} has no Less variant")
+            equal: ir_variant_index(p, definition, "Equal") ?? return ir_fail_slot(^b, span, "binary_search_by closure result {ir_type_name(ret)} has no Equal variant")
+            probe: IRSearchProbe.Verdict{callback: callback, closure_ty: callback_ty, order_row: order_row, less: less, equal: equal}
+            return ir_list_binary_search(^m, p, ^b, list, element, probe, result_row, span)
+        }
         .SortBy | .SortByDesc | .TrySortBy | .TrySortByDesc | .SortByCompare -> return ir_closure_sort(^m, p, ^b, ty, list, element, callback, callback_ty, operation, span)
         .UpdateFirst -> {
             // update_first(predicate, replacement): the closure comes first.
@@ -3077,7 +3112,7 @@ ir_closure_list_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, 
         .TryFilter -> return ir_closure_try_filter(^m, p, ^b, ty, list, element, callback, callback_ty, span)
         .GroupBy -> return ir_closure_group_by(^m, p, ^b, result_row, list, element, callback, span)
         .CountBy -> return ir_closure_count_by(^m, p, ^b, result_row, list, element, callback, span)
-        .EachMap | .MapAny | .MapAll | .MapFilter | .MapMap | .MapFold | .MapFlatMap | .ListBinarySearchBy | .ListMinMaxBy | .BagAny | .TakeWhile | .SkipWhile | .DedupBy | .IsSortedBy | .ChunkWhile | .FilterMap | .ParaMap | .ParaFilter | .ParaPartition | .ParaFold | .OptionMap -> return ir_fail_slot(^b, span, "closure method {ir_closure_op_name(operation)}")
+        .EachMap | .MapAny | .MapAll | .MapFilter | .MapMap | .MapFold | .MapFlatMap | .BagAny | .TakeWhile | .SkipWhile | .DedupBy | .IsSortedBy | .ChunkWhile | .FilterMap | .ParaMap | .ParaFilter | .ParaPartition | .ParaFold | .OptionMap -> return ir_fail_slot(^b, span, "closure method {ir_closure_op_name(operation)}")
     }
 }
 
@@ -3543,6 +3578,102 @@ ir_closure_extreme_by: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, result_row:
     ir_option_set(m, ^b, result, copied)
     ir_end(^b.f, b.line)
     result
+}
+
+// `xs.min_max_by(key)`: each key computed once, in List order; the
+// `(min: T, max: T)?` box holds copies of the elements min_by and max_by
+// choose (a tie replaces either best, so equal keys keep the last item),
+// None for an empty List. Each best keeps a key copy of its own: one key can
+// be both.
+ir_closure_min_max_by: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, list: Int, element: Int, callback: Int, closure_ty: Type, span: Span) -> Int {
+    key_ty: ir_closure_result(closure_ty) ?? return ir_fail_slot(^b, span, "min_max_by key closure without a result type")
+    key_row: ir_value_type(^m, p, key_ty) ?? return ir_type_fail(^b, span, key_ty)
+    float_key: ir_float_key(m, key_row)
+    kind: if float_key { "word" } else { ir_map_key_kind(m, p, key_row) }
+    if kind == "" { return ir_fail_slot(^b, span, "min_max_by with a {ir_type_name(key_ty)} key") }
+    key_drops: m.types[key_row].drop != ""
+    aggregate_key: m.types[key_row].kind == .Aggregate
+    least_key: ir_temp(m, ^b, key_row)
+    greatest_key: ir_temp(m, ^b, key_row)
+    if aggregate_key {
+        ir_emit(^b.f, IROp.StackAddress, least_key, m.types[key_row].size, m.types[key_row].align, -1, b.line)
+        ir_emit(^b.f, IROp.StackAddress, greatest_key, m.types[key_row].size, m.types[key_row].align, -1, b.line)
+    } else {
+        ir_emit(^b.f, IROp.Const, least_key, 0, -1, -1, b.line)
+        ir_emit(^b.f, IROp.Const, greatest_key, 0, -1, -1, b.line)
+    }
+    zero: ir_word_const(^m, ^b, 0)
+    least: ir_word_const(^m, ^b, -1)
+    greatest: ir_word_const(^m, ^b, -1)
+    walk: ir_walk_open(^m, ^b, list, element)
+    key: ir_call_closure(^m, p, ^b, callback, [Int]{walk.item}, key_row)
+    b.fresh[key] = false
+    bool_row: ir_type_row(^m, Type.Bool) ?? 0
+    take_least: ir_temp(m, ^b, bool_row)
+    ir_emit(^b.f, IROp.Const, take_least, 1, -1, -1, b.line)
+    take_greatest: ir_temp(m, ^b, bool_row)
+    ir_emit(^b.f, IROp.Const, take_greatest, 1, -1, -1, b.line)
+    seen: ir_bool_op(^m, ^b, IROp.Ge, least, zero)
+    ir_open_if(^b.f, seen, b.line)
+    ^key_word: key
+    ^least_word: least_key
+    ^greatest_word: greatest_key
+    if float_key {
+        key_word = ir_float_total_value(^m, p, ^b, key, span)
+        least_word = ir_float_total_value(^m, p, ^b, least_key, span)
+        greatest_word = ir_float_total_value(^m, p, ^b, greatest_key, span)
+    }
+    below: ir_map_order(^m, p, ^b, kind, least_word, key_word)
+    ir_emit(^b.f, IROp.Not, take_least, below.less, -1, -1, b.line)
+    above: ir_map_order(^m, p, ^b, kind, key_word, greatest_word)
+    ir_emit(^b.f, IROp.Not, take_greatest, above.less, -1, -1, b.line)
+    ir_end(^b.f, b.line)
+    ir_open_if(^b.f, take_least, b.line)
+    if key_drops {
+        ir_open_if(^b.f, seen, b.line)
+        ir_emit(^b.f, IROp.Drop, -1, least_key, -1, -1, b.line)
+        ir_end(^b.f, b.line)
+    }
+    ir_key_keep(^m, p, ^b, least_key, key, key_row)
+    ir_emit(^b.f, IROp.Copy, least, walk.index, -1, -1, b.line)
+    ir_end(^b.f, b.line)
+    ir_open_if(^b.f, take_greatest, b.line)
+    if key_drops {
+        ir_open_if(^b.f, seen, b.line)
+        ir_emit(^b.f, IROp.Drop, -1, greatest_key, -1, -1, b.line)
+        ir_end(^b.f, b.line)
+    }
+    ir_key_keep(^m, p, ^b, greatest_key, key, key_row)
+    ir_emit(^b.f, IROp.Copy, greatest, walk.index, -1, -1, b.line)
+    ir_end(^b.f, b.line)
+    if key_drops { ir_emit(^b.f, IROp.Drop, -1, key, -1, -1, b.line) }
+    ir_walk_close(^m, ^b, walk)
+    if key_drops {
+        chosen: ir_bool_op(^m, ^b, IROp.Ge, least, zero)
+        ir_open_if(^b.f, chosen, b.line)
+        ir_emit(^b.f, IROp.Drop, -1, least_key, -1, -1, b.line)
+        ir_emit(^b.f, IROp.Drop, -1, greatest_key, -1, -1, b.line)
+        ir_end(^b.f, b.line)
+    }
+    ir_min_max_pair(^m, p, ^b, ty, list, element, least, greatest, span)
+}
+
+// Makes the best-key slot `kept` (row `key_row`; an aggregate's own storage)
+// the owner of a copy of `key`, which stays the caller's (ir_copy_value's
+// copy, into storage held across the walk).
+ir_key_keep: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, kept: Int, key: Int, key_row: Int) {
+    if m.types[key_row].kind == .Aggregate {
+        ir_emit(^b.f, IROp.CopyBytes, -1, kept, key, m.types[key_row].size, b.line)
+        ir_copy_fixup(^m, p, ^b, key_row, kept)
+        return
+    }
+    if m.types[key_row].clone == "" {
+        ir_emit(^b.f, IROp.Copy, kept, key, -1, -1, b.line)
+        return
+    }
+    copied: ir_clone(^m, ^b, key, key_row)
+    ir_emit(^b.f, IROp.Move, kept, copied, -1, -1, b.line)
+    b.fresh[copied] = false
 }
 
 // `xs.sort_by(key)` / `sort_by_desc(key)`, their fallible `try_` forms and
@@ -4726,24 +4857,6 @@ ir_list_extreme: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, row: I
 // the last greatest element in the derived order (ir_list_extreme's two
 // choices in one walk), None for an empty List.
 ir_list_min_max: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, list: Int, row: Int, span: Span) -> Int {
-    pair_ty: if ir_untag(ty) == .Option(inner) { inner } else {
-        return ir_fail_slot(^b, span, "min_max producing {ir_type_name(ty)}")
-    }
-    fields: if ir_untag(pair_ty) == .Tuple(checked) { checked } else {
-        return ir_fail_slot(^b, span, "min_max producing {ir_type_name(ty)}")
-    }
-    members: ir_tuple_members(^m, p, fields) ?? return ir_type_fail(^b, span, pair_ty)
-    if members.len() != 2 { return ir_fail_slot(^b, span, "min_max producing {ir_type_name(ty)}") }
-    ^least_offset: members[0].offset
-    ^greatest_offset: members[1].offset
-    loop member in members {
-        if member.name == "min" { least_offset = member.offset }
-        if member.name == "max" { greatest_offset = member.offset }
-    }
-    result_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(^b, span, ty)
-    pair_row: ir_value_type(^m, p, pair_ty) ?? return ir_type_fail(^b, span, pair_ty)
-    found: ir_fresh_temp(m, ^b, result_row)
-    ir_option_none(m, ^b, found)
     data: ir_load_word(^m, ^b, list, 16)
     stride: ir_list_stride(m, row)
     zero: ir_word_const(^m, ^b, 0)
@@ -4773,8 +4886,36 @@ ir_list_min_max: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, list: I
     ir_end(^b.f, b.line)
     ir_end(^b.f, b.line)
     ir_walk_close(^m, ^b, walk)
+    ir_min_max_pair(^m, p, ^b, ty, list, row, least, greatest, span)
+}
+
+// The `(min: T, max: T)?` of min_max and min_max_by: a box of copies of the
+// List's elements at positions `least` and `greatest`, None while `least`
+// is -1 (no element was chosen).
+ir_min_max_pair: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, list: Int, row: Int, least: Int, greatest: Int, span: Span) -> Int {
+    pair_ty: if ir_untag(ty) == .Option(inner) { inner } else {
+        return ir_fail_slot(^b, span, "min_max producing {ir_type_name(ty)}")
+    }
+    fields: if ir_untag(pair_ty) == .Tuple(checked) { checked } else {
+        return ir_fail_slot(^b, span, "min_max producing {ir_type_name(ty)}")
+    }
+    members: ir_tuple_members(^m, p, fields) ?? return ir_type_fail(^b, span, pair_ty)
+    if members.len() != 2 { return ir_fail_slot(^b, span, "min_max producing {ir_type_name(ty)}") }
+    ^least_offset: members[0].offset
+    ^greatest_offset: members[1].offset
+    loop member in members {
+        if member.name == "min" { least_offset = member.offset }
+        if member.name == "max" { greatest_offset = member.offset }
+    }
+    result_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(^b, span, ty)
+    pair_row: ir_value_type(^m, p, pair_ty) ?? return ir_type_fail(^b, span, pair_ty)
+    found: ir_fresh_temp(m, ^b, result_row)
+    ir_option_none(m, ^b, found)
+    zero: ir_word_const(^m, ^b, 0)
     present: ir_bool_op(^m, ^b, IROp.Ge, least, zero)
     ir_open_if(^b.f, present, b.line)
+    data: ir_load_word(^m, ^b, list, 16)
+    stride: ir_list_stride(m, row)
     pair: ir_fresh_temp(m, ^b, pair_row)
     ir_emit(^b.f, IROp.StackAddress, pair, m.types[pair_row].size, 8, -1, b.line)
     // The stores copy the borrowed elements (ir_store_at owns a held value).
