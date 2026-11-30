@@ -42,10 +42,42 @@ ir_young_storage: fn(b: IRBuilder, slot: Int) -> Bool {
 // element at `len`, which moves into the allocator owning the buffer
 // (BuildMove.jet).
 ir_list_push: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, row: Int, value: Int) {
-    slot: ir_list_slot(^m, p, ^b, list, row)
-    ir_store_at(^m, p, ^b, slot.address, 0, value)
+    source: ir_list_source(^m, ^b, value)
+    ir_list_push_from(^m, p, ^b, list, row, value, source)
+}
+
+// ir_list_push with an aggregate's bytes read at `source` (ir_list_source;
+// -1: at the value itself).
+ir_list_push_from: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, row: Int, value: Int, source: Int) {
+    slot: ir_list_slot(^m, p, ^b, list, row, source)
+    ir_store_from(^m, p, ^b, slot.address, 0, value, if source >= 0 { source } else { value })
     ir_move_stored(^m, p, ^b, row, slot.address, 0)
     ir_list_counted(^m, ^b, list, slot.length)
+}
+
+// A pointer to the bytes of `value` when it is an aggregate read from a
+// place, which may be an element of the very List a push grows
+// (`xs.push(xs[0])`); -1 for a fresh or a word value, which no List buffer
+// holds.
+ir_list_source: fn(m: ^IRModule, b: ^IRBuilder, value: Int) -> Int {
+    if value < 0 || b.fresh[value] || ir_kind_of(m, b, value) != .Aggregate {
+        return -1
+    }
+    pointer_row: ir_pointer_row(^m)
+    source: ir_temp(m, ^b, pointer_row)
+    ir_emit(^b.f, IROp.Offset, source, value, 0, -1, b.line)
+    source
+}
+
+// Copies the `size` bytes at `source` (ir_list_source) to the frame and
+// points `source` there, ahead of a growth that releases the buffer they
+// may lie in.
+ir_list_hold: fn(m: ^IRModule, b: ^IRBuilder, source: Int, size: Int) {
+    pointer_row: ir_pointer_row(^m)
+    held: ir_temp(m, ^b, pointer_row)
+    ir_emit(^b.f, IROp.StackAddress, held, (size + 7) /% 8 * 8, 8, -1, b.line)
+    ir_emit(^b.f, IROp.CopyBytes, -1, held, source, size, b.line)
+    ir_emit(^b.f, IROp.Copy, source, held, -1, -1, b.line)
 }
 
 // The words an align-8 heap block keeps ahead of its payload (JetRuntime
@@ -97,8 +129,9 @@ IR_LIST_FIRST_BLOCK: 256
 // The address of the element after the last of the List header at `list`
 // (element row `row`), whose buffer first grows (ir_list_growth) when full,
 // and the List's length; the caller stores the element there, then counts
-// it (ir_list_counted).
-ir_list_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, row: Int) -> {address: Int, length: Int} {
+// it (ir_list_counted). A growth first holds the bytes at `source` (-1:
+// none; ir_list_hold).
+ir_list_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, row: Int, source: Int) -> {address: Int, length: Int} {
     stride: ir_list_stride(m, row)
     growth: ir_list_growth(stride)
     width: ir_word_const(^m, ^b, stride)
@@ -106,6 +139,7 @@ ir_list_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, row: Int)
     capacity: ir_load_word(^m, ^b, list, 8)
     full: ir_bool_op(^m, ^b, IROp.Eq, length, capacity)
     ir_open_if(^b.f, full, b.line)
+    if source >= 0 { ir_list_hold(^m, ^b, source, m.types[row].size) }
     grown: ir_list_grown(^m, ^b, capacity, growth.step)
     first: ir_word_const(^m, ^b, growth.first)
     small: ir_bool_op(^m, ^b, IROp.Lt, capacity, first)
@@ -741,7 +775,8 @@ ir_list_append: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, row: In
 // negative request asks for 0 bytes; one above I64.MAX, or whose bytes would
 // pass I64.MAX, saturates there. The Ok payload is `payload` (-1: Unit).
 // `pushed` (-1: none) is the element `xs.try_push` stores into the reserved
-// room on Ok; a refusal drops it.
+// room on Ok; a refusal drops it. A growth holds its bytes first
+// (ir_list_hold), as the buffer it releases may hold them.
 ir_list_try_reserve: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, list: Int, row: Int, additional: Int, payload: Int, pushed: Int, span: Span) -> Int {
     err_ty: if ir_untag(ty) == .Result(_, err) { err } else {
         return ir_fail_slot(^b, span, "try_reserve without its checked Result")
@@ -760,6 +795,7 @@ ir_list_try_reserve: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, lis
     bool_row: ir_type_row(^m, Type.Bool) ?? 0
     failed: ir_temp(m, ^b, bool_row)
     ir_emit(^b.f, IROp.Const, failed, 0, -1, -1, b.line)
+    source: if pushed >= 0 { ir_list_source(^m, ^b, pushed) } else { -1 }
     requested: ir_word_const(^m, ^b, 0)
     zero_int: ir_int_constant(^m, ^b, int_row, 0)
     negative: ir_bool_op(^m, ^b, IROp.Lt, additional, zero_int)
@@ -796,6 +832,7 @@ ir_list_try_reserve: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, lis
     grow: ir_bool_op(^m, ^b, IROp.Gt, required, capacity)
     if unit_element { ir_emit(^b.f, IROp.Const, grow, 0, -1, -1, b.line) }
     ir_open_if(^b.f, grow, b.line)
+    if source >= 0 { ir_list_hold(^m, ^b, source, m.types[row].size) }
     // Geometric growth bounded before the multiply, the request the floor.
     grown: ir_word_op(^m, ^b, IROp.Add, capacity, capacity)
     threshold: ir_word_const(^m, ^b, limit /% 2)
@@ -854,7 +891,7 @@ ir_list_try_reserve: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, lis
         unbounded: ir_word_const(^m, ^b, largest)
         ir_emit(^b.f, IROp.Store, -1, list, 8, unbounded, b.line)
     }
-    if pushed >= 0 { ir_list_push(^m, p, ^b, list, row, pushed) }
+    if pushed >= 0 { ir_list_push_from(^m, p, ^b, list, row, pushed, source) }
     reserved: ir_result_box(^m, p, ^b, ty, true, payload)
     ir_emit(^b.f, IROp.Copy, result, reserved, -1, -1, b.line)
     b.fresh[reserved] = false
