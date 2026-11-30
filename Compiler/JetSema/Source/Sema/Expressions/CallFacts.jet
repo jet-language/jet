@@ -56,14 +56,14 @@ sema_expr_comptime_method_target: fn(methods: [Func], owner_name: String, module
 }
 
 // A body's own id names no declaration.
-sema_expr_comptime_local_method_target: fn(check: SemaBodyCheck, symbol: SymbolID) -> SemaExprComptimeTarget? {
+sema_expr_comptime_local_method_target: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, symbol: SymbolID) -> SemaExprComptimeTarget? {
     if symbol_is_local(symbol) { return None }
-    symbol_key: sema_program_symbol_key(check.program.*, symbol)
-    module_text_value: sema_scope_environment_module_text(check.environment.*, check.program.*)
-    loop row_index in 0..<check.environment.declarations.len() {
-        target: if check.environment.declarations[row_index].item == {
-            .Struct(value) -> sema_expr_comptime_method_target(value.methods, value.name, check.environment.module_identity, module_text_value, symbol_key)
-            .Enum(value) -> sema_expr_comptime_method_target(value.methods, value.name, check.environment.module_identity, module_text_value, symbol_key)
+    symbol_key: sema_program_symbol_key(program, symbol)
+    module_text_value: sema_scope_environment_module_text(environment, program)
+    loop row_index in 0..<environment.declarations.len() {
+        target: if environment.declarations[row_index].item == {
+            .Struct(value) -> sema_expr_comptime_method_target(value.methods, value.name, environment.module_identity, module_text_value, symbol_key)
+            .Enum(value) -> sema_expr_comptime_method_target(value.methods, value.name, environment.module_identity, module_text_value, symbol_key)
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> None
         }
         if target != None { return target }
@@ -71,11 +71,11 @@ sema_expr_comptime_local_method_target: fn(check: SemaBodyCheck, symbol: SymbolI
     None
 }
 
-sema_expr_comptime_target: fn(check: SemaBodyCheck, symbol: SymbolID) -> SemaExprComptimeTarget? {
-    graph: check.program.registration_graph
+sema_expr_comptime_target: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, symbol: SymbolID) -> SemaExprComptimeTarget? {
+    graph: program.registration_graph
     // Snapshot: a lone program's compile-time targets are its own
     // declarations in scope.
-    if graph.mode == .Snapshot { return sema_expr_comptime_local_target(check, symbol) }
+    if graph.mode == .Snapshot { return sema_expr_comptime_local_target(program, environment, check, symbol) }
     // One keyed callable lookup: top-level functions and nominal methods
     // are compile-time targets.
     row: sema_registration_callable_row_of(graph, symbol) ?? return None
@@ -88,9 +88,9 @@ sema_expr_comptime_target: fn(check: SemaBodyCheck, symbol: SymbolID) -> SemaExp
 
 // A lone program's compile-time target `symbol`: a function declaration in
 // scope is the checked module's own, since no import resolves.
-sema_expr_comptime_local_target: fn(check: SemaBodyCheck, symbol: SymbolID) -> SemaExprComptimeTarget? {
-    declaration: sema_scope_resolve_declaration(check.environment.*, check.program.*, symbol) ?? {
-        target: sema_expr_comptime_local_method_target(check, symbol) ?? return None
+sema_expr_comptime_local_target: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, symbol: SymbolID) -> SemaExprComptimeTarget? {
+    declaration: sema_scope_resolve_declaration(environment, program, symbol) ?? {
+        target: sema_expr_comptime_local_method_target(program, environment, check, symbol) ?? return None
         return Val(target)
     }
     if declaration == {
@@ -102,12 +102,12 @@ sema_expr_comptime_local_target: fn(check: SemaBodyCheck, symbol: SymbolID) -> S
 
 // Whether sema_expr_comptime_target's target for `symbol` is declared
 // `#run`, read in place from the graph rows.
-sema_expr_comptime_target_declared: fn(check: SemaBodyCheck, symbol: SymbolID) -> Bool {
-    graph: check.program.registration_graph
+sema_expr_comptime_target_declared: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, symbol: SymbolID) -> Bool {
+    graph: program.registration_graph
     // Snapshot: a lone program's compile-time targets are its own
     // declarations in scope.
     if graph.mode == .Snapshot {
-        target: sema_expr_comptime_local_target(check, symbol) ?? return false
+        target: sema_expr_comptime_local_target(program, environment, check, symbol) ?? return false
         return target.declaration.is_comptime
     }
     row: sema_registration_callable_row_of(graph, symbol) ?? return false
@@ -183,19 +183,19 @@ sema_expr_comptime_call_args: fn(value: TExpr, context: SemaCheckContext) -> [TC
     }
 }
 
-sema_expr_record_call_fact: fn(check: ^SemaBodyCheck, span: Span, checked: SemaCallChecked) -> Bool {
+sema_expr_record_call_fact: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span, checked: SemaCallChecked) -> Bool {
     // The API spelling only names a wall violation, so a call outside every
     // `#Transact` block never builds it (the wall passes at depth 0).
-    api: if check.scopes.transaction_wall_depth > 0 { sema_effect_call_api(check.program.*, checked.value) } else { "" }
-    wall: sema_effect_check_transaction_wall(check.environment.*, check.program.*, check.scopes, checked.facts.effect_bound, api, span, ^check.diagnostics)
+    api: if check.scopes.transaction_wall_depth > 0 { sema_effect_call_api(program, checked.value) } else { "" }
+    wall: sema_effect_check_transaction_wall(environment, program, check.scopes, checked.facts.effect_bound, api, span, ^check.diagnostics)
     allowed: wall ?? return false
     if !allowed { return false }
-    callee: sema_expr_call_callee(check.program.*, checked.value)
-    foreign_effect_root: sema_expr_call_foreign_effect_root(check.program.*, callee)
+    callee: sema_expr_call_callee(program, checked.value)
+    foreign_effect_root: sema_expr_call_foreign_effect_root(program, callee)
     // A foreign call is a boundary of an authored `#Transact` block unless its
     // binding declares `#Undo`.
-    if check.scopes.transaction_wall_depth > 0 && sema_expr_call_foreign_without_undo(check.program.*, callee) {
-        check.diagnostics.push(sema_effect_transaction_wall_diagnostic(sema_effect_call_api(check.program.*, checked.value), "FFI", span))
+    if check.scopes.transaction_wall_depth > 0 && sema_expr_call_foreign_without_undo(program, callee) {
+        check.diagnostics.push(sema_effect_transaction_wall_diagnostic(sema_effect_call_api(program, checked.value), "FFI", span))
         return false
     }
     check.context.call_facts.push(
@@ -209,10 +209,10 @@ sema_expr_record_call_fact: fn(check: ^SemaBodyCheck, span: Span, checked: SemaC
             detail: sema_call_site_detail_of(
                 SemaCallSiteDetail{
                     foreign_effect_root: foreign_effect_root,
-                    foreign_opaque: sema_expr_call_foreign_opaque(check.program.*, callee),
-                    unsafe_foreign_name: sema_expr_call_unsafe_foreign_name(check.program.*, callee, foreign_effect_root),
-                    foreign_capability: sema_expr_call_foreign_capability(check.program.*, callee),
-                    replacement_hidden: sema_expr_call_replacement_hidden(check, callee, span),
+                    foreign_opaque: sema_expr_call_foreign_opaque(program, callee),
+                    unsafe_foreign_name: sema_expr_call_unsafe_foreign_name(program, callee, foreign_effect_root),
+                    foreign_capability: sema_expr_call_foreign_capability(program, callee),
+                    replacement_hidden: sema_expr_call_replacement_hidden(program, environment, check, callee, span),
                     hole_header: sema_expr_hole_header_site(check.scopes, span),
                 },
             ),
@@ -220,8 +220,8 @@ sema_expr_record_call_fact: fn(check: ^SemaBodyCheck, span: Span, checked: SemaC
     )
     // Demand: a codec call requires the generated codec it reaches, and a
     // call of a demand-checked derived method requires its body.
-    sema_codec_demand_call(check.program.*, callee, checked.value, checked.facts.return_type)
-    sema_derive_demand_call(check.program.*, callee)
+    sema_codec_demand_call(program, callee, checked.value, checked.facts.return_type)
+    sema_derive_demand_call(program, callee)
     symbol: callee ?? return true
     // Every early return here is the same `true`, and the target lookup is
     // pure, so the cheap tests go first and only a `#run` target builds
@@ -229,7 +229,7 @@ sema_expr_record_call_fact: fn(check: ^SemaBodyCheck, span: Span, checked: SemaC
     if check.scopes.comptime_execution_depth > 0 {
         // Compile-time code never runs a `#Runtime(.Only)` function: the
         // mark keeps it to the running program.
-        graph: check.program.registration_graph
+        graph: program.registration_graph
         row: sema_registration_callable_row_of(graph, symbol) ?? return true
         if sema_callable_runtime_only(graph, row) {
             check.diagnostics.push(sema_runtime_only_build_time_diagnostic("Compile-time code calls `{sema_effect_comptime_callee_name(symbol_table_key(graph.symbols, symbol))}`", span))
@@ -237,11 +237,11 @@ sema_expr_record_call_fact: fn(check: ^SemaBodyCheck, span: Span, checked: SemaC
         }
         return true
     }
-    if !sema_expr_comptime_target_declared(check, symbol) { return true }
-    target: sema_expr_comptime_target(check, symbol) ?? return true
+    if !sema_expr_comptime_target_declared(program, environment, check, symbol) { return true }
+    target: sema_expr_comptime_target(program, environment, check, symbol) ?? return true
     // A `#run fn` runs while building: run-time code never calls it, or it
     // would run with the program.
-    if sema_expr_runtime_body_owner(check) != None {
+    if sema_expr_runtime_body_owner(program, environment, check) != None {
         check.diagnostics.push(sema_comptime_method_runtime_call_diagnostic(target.path, span))
         return false
     }
@@ -249,7 +249,7 @@ sema_expr_record_call_fact: fn(check: ^SemaBodyCheck, span: Span, checked: SemaC
         check.diagnostics.push(sema_error("E0956", span, "compile-time call `{target.path}` needs compile-time value arguments", "the deferred IR evaluator receives only canonical TComptimeValue arguments", "pass supported compile-time values to this call"))
         return false
     }
-    callee_key: sema_symbol_key(check.program.*, check.context, symbol)
+    callee_key: sema_symbol_key(program, check.context, symbol)
     check.context.comptime_requests.push(SemaComptimeRequest{callee_key: callee_key, module_identity: target.module_identity, args: args, span: span, dsl: None})
     true
 }
@@ -333,9 +333,9 @@ sema_expr_call_foreign_without_undo: fn(program: SemaProgramTables, callee: Symb
 // replacement would fail to call it: at the call, the replacement's name
 // resolves to a local or parameter, or to nothing (a function of that name,
 // or an import of it, is the rename).
-sema_expr_call_replacement_hidden: fn(check: SemaBodyCheck, callee: SymbolID?, span: Span) -> Bool {
+sema_expr_call_replacement_hidden: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, callee: SymbolID?, span: Span) -> Bool {
     symbol: callee ?? return false
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     row: sema_registration_callable_row_of(graph, symbol) ?? return false
     if row == .Function(module_index, index) {
         if graph.modules[module_index].functions[index].declaration.markers.len() == 0 {

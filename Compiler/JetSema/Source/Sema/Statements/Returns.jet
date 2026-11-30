@@ -104,12 +104,12 @@ sema_stmt_return_types_are_carriers: fn(actual: Type, required: Type) -> Bool {
     false
 }
 
-sema_stmt_return_expr_is_carrier: fn(value: Expr, return_type: Type?, check: SemaBodyCheck) -> Bool {
+sema_stmt_return_expr_is_carrier: fn(value: Expr, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if !sema_stmt_return_is_carrier(return_type) { return false }
     required: sema_stmt_return_required_type(return_type)
     normalized: sema_expr_unwrap_tag(required)
     if value == {
-        .Paren(inner, _, _) | .Tainted(inner, _, _, _) | .Copy(inner, _, _) -> return sema_stmt_return_expr_is_carrier(inner, return_type, check)
+        .Paren(inner, _, _) | .Tainted(inner, _, _, _) | .Copy(inner, _, _) -> return sema_stmt_return_expr_is_carrier(inner, return_type, program, environment, check)
         // A value `if` is checked against the whole return type. A `T?` slot
         // lifts each plain arm itself, so any value `if` there is checked as
         // the carrier (an arm may be a bound `T?` local, a `Val(x)`, a `None`,
@@ -118,7 +118,7 @@ sema_stmt_return_expr_is_carrier: fn(value: Expr, return_type: Type?, check: Sem
         // (the table lifts into the carrier, so it is this body's own failure
         // source); a table of plain arms and calls takes the payload route,
         // where each call propagates.
-        .If(_, _, _, _, _, _, _) -> return normalized == .Option(_) || (sema_stmt_return_if_builds_carrier(value, return_type, check) && sema_stmt_return_if_arms_fit_carrier(value, return_type, check))
+        .If(_, _, _, _, _, _, _) -> return normalized == .Option(_) || (sema_stmt_return_if_builds_carrier(value, return_type, program, environment, check) && sema_stmt_return_if_arms_fit_carrier(value, return_type, program, environment, check))
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
     }
     if normalized == {
@@ -178,7 +178,7 @@ sema_stmt_return_expr_is_carrier: fn(value: Expr, return_type: Type?, check: Sem
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
-    known_type: sema_stmt_return_known_type(value, check.environment.*, check.scopes) ?? return false
+    known_type: sema_stmt_return_known_type(value, environment, check.scopes) ?? return false
     if sema_stmt_return_types_are_carriers(known_type, required) { return true }
     // A call root propagates its failure so a `T? E!` callee (`T? Never!`
     // included) meets a `T?` slot with its own `T?` success, inferred against
@@ -191,28 +191,28 @@ sema_stmt_return_expr_is_carrier: fn(value: Expr, return_type: Type?, check: Sem
 
 // A value `if` that builds the `T E!` carrier on some arm, through nested
 // decision levels and grouping.
-sema_stmt_return_if_builds_carrier: fn(value: Expr, return_type: Type?, check: SemaBodyCheck) -> Bool {
+sema_stmt_return_if_builds_carrier: fn(value: Expr, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if value == {
-        .Paren(inner, _, _) | .Tainted(inner, _, _, _) | .Copy(inner, _, _) -> return sema_stmt_return_if_builds_carrier(inner, return_type, check)
-        .If(_, _, then_value, _, else_value, _, _) -> return sema_stmt_return_if_builds_carrier(then_value, return_type, check) || sema_stmt_return_if_builds_carrier(else_value, return_type, check)
+        .Paren(inner, _, _) | .Tainted(inner, _, _, _) | .Copy(inner, _, _) -> return sema_stmt_return_if_builds_carrier(inner, return_type, program, environment, check)
+        .If(_, _, then_value, _, else_value, _, _) -> return sema_stmt_return_if_builds_carrier(then_value, return_type, program, environment, check) || sema_stmt_return_if_builds_carrier(else_value, return_type, program, environment, check)
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
     }
-    sema_stmt_return_expr_is_carrier(value, return_type, check)
+    sema_stmt_return_expr_is_carrier(value, return_type, program, environment, check)
 }
 
 // Every arm of a value `if`, through nested decision levels and grouping, is
 // a carrier or a direct call whose own result already is the carrier. The
 // missing `else` of a covered table never runs, so it fits any slot.
-sema_stmt_return_if_arms_fit_carrier: fn(value: Expr, return_type: Type?, check: SemaBodyCheck) -> Bool {
+sema_stmt_return_if_arms_fit_carrier: fn(value: Expr, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if value == {
-        .Paren(inner, _, _) | .Tainted(inner, _, _, _) | .Copy(inner, _, _) -> return sema_stmt_return_if_arms_fit_carrier(inner, return_type, check)
-        .If(_, _, then_value, _, else_value, _, _) -> return sema_stmt_return_if_arms_fit_carrier(then_value, return_type, check) && sema_stmt_return_if_arms_fit_carrier(else_value, return_type, check)
+        .Paren(inner, _, _) | .Tainted(inner, _, _, _) | .Copy(inner, _, _) -> return sema_stmt_return_if_arms_fit_carrier(inner, return_type, program, environment, check)
+        .If(_, _, then_value, _, else_value, _, _) -> return sema_stmt_return_if_arms_fit_carrier(then_value, return_type, program, environment, check) && sema_stmt_return_if_arms_fit_carrier(else_value, return_type, program, environment, check)
         .NoElse(_, _) -> return true
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
     }
-    if sema_stmt_return_expr_is_carrier(value, return_type, check) { return true }
+    if sema_stmt_return_expr_is_carrier(value, return_type, program, environment, check) { return true }
     if !sema_expression_propagating_call(value, check.scopes) { return false }
-    known_type: sema_stmt_return_known_type(value, check.environment.*, check.scopes) ?? return false
+    known_type: sema_stmt_return_known_type(value, environment, check.scopes) ?? return false
     required: sema_stmt_return_required_type(return_type)
     // A `T Never!` call has no failure to bring into a fallible carrier, so it
     // lifts like a plain arm.
@@ -226,24 +226,24 @@ sema_stmt_return_if_arms_fit_carrier: fn(value: Expr, return_type: Type?, check:
 // another arm is a plain success value (`.Int(_) -> Val(n)` beside
 // `else -> Err(…)`). The table is inferred against the whole carrier and each
 // plain arm lifts into it through `Ok`.
-sema_stmt_return_if_mixes_carrier: fn(value: Expr, return_type: Type?, check: SemaBodyCheck) -> Bool {
+sema_stmt_return_if_mixes_carrier: fn(value: Expr, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if !sema_stmt_return_type_is_result(Val(sema_expr_unwrap_tag(sema_stmt_return_required_type(return_type)))) {
         return false
     }
     if value == {
-        .Paren(inner, _, _) -> return sema_stmt_return_if_mixes_carrier(inner, return_type, check)
-        .If(_, _, _, _, _, _, _) -> return sema_stmt_return_if_builds_carrier(value, return_type, check) && !sema_stmt_return_if_arms_fit_carrier(value, return_type, check)
+        .Paren(inner, _, _) -> return sema_stmt_return_if_mixes_carrier(inner, return_type, program, environment, check)
+        .If(_, _, _, _, _, _, _) -> return sema_stmt_return_if_builds_carrier(value, return_type, program, environment, check) && !sema_stmt_return_if_arms_fit_carrier(value, return_type, program, environment, check)
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return false
     }
 }
 
 // The table with every plain arm that reaches the merge written as `Ok(arm)`.
-sema_stmt_return_lift_if_arms: fn(value: Expr, return_type: Type?, check: SemaBodyCheck) -> Expr {
+sema_stmt_return_lift_if_arms: fn(value: Expr, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Expr {
     if value == {
-        .Paren(inner, span, node) -> return Expr.Paren{value: sema_stmt_return_lift_if_arms(inner, return_type, check), span: span, id: node}
+        .Paren(inner, span, node) -> return Expr.Paren{value: sema_stmt_return_lift_if_arms(inner, return_type, program, environment, check), span: span, id: node}
         .If(cond, then_body, then_value, else_body, else_value, span, node) -> {
-            then_lifted: sema_stmt_return_lift_arm(then_body, then_value, return_type, check)
-            else_lifted: sema_stmt_return_lift_arm(else_body, else_value, return_type, check)
+            then_lifted: sema_stmt_return_lift_arm(then_body, then_value, return_type, program, environment, check)
+            else_lifted: sema_stmt_return_lift_arm(else_body, else_value, return_type, program, environment, check)
             // copy: `cond` and the arm bodies are payloads of read parameter `value`, which keeps the originals; the new Expr.If owns these
             return Expr.If{cond: cond.copy(), then_body: then_body.copy(), then_value: then_lifted, else_body: else_body.copy(), else_value: else_lifted, span: span, id: node}
         }
@@ -252,38 +252,38 @@ sema_stmt_return_lift_if_arms: fn(value: Expr, return_type: Type?, check: SemaBo
     }
 }
 
-sema_stmt_return_lift_arm: fn(body: [Stmt], value: Expr, return_type: Type?, check: SemaBodyCheck) -> Expr {
+sema_stmt_return_lift_arm: fn(body: [Stmt], value: Expr, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Expr {
     nested: if value == {
         .If(_, _, _, _, _, _, _) -> true
         .Paren(inner, _, _) -> inner == .If(_, _, _, _, _, _, _)
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
     }
-    if nested { return sema_stmt_return_lift_if_arms(value, return_type, check) }
+    if nested { return sema_stmt_return_lift_if_arms(value, return_type, program, environment, check) }
     diverges: sema_stmt_block_has_no_fallthrough(body) || (body.len() > 0 && sema_stmt_definitely_returns(body[body.len() - 1]))
     placeholder: if value == {
         .NoElse(_, _) | .Todo(_, _, _) -> true
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> false
     }
-    plain: !diverges && !placeholder && !sema_stmt_return_if_arms_fit_carrier(value, return_type, check)
+    plain: !diverges && !placeholder && !sema_stmt_return_if_arms_fit_carrier(value, return_type, program, environment, check)
     // copy: the arm value is a payload of the caller's read table, which keeps the original; the result owns this one
     if !plain { return value.copy() }
     // copy: as above; the new Expr.Ok owns the lifted arm value
     Expr.Ok{value: value.copy(), span: expr_span(value), id: AST_NODE_GENERATED}
 }
 
-sema_stmt_check_return_value: fn(value: Expr, return_type: Type?, check: ^SemaBodyCheck) -> TExpr? {
+sema_stmt_check_return_value: fn(value: Expr, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     diagnostic_start: check.diagnostics.len()
-    checked: sema_stmt_check_return_value_typed(value, return_type, ^check)
+    checked: sema_stmt_check_return_value_typed(value, return_type, program, environment, ^check)
     // A written return type that names nothing already failed with its
     // one E0119; the value is not measured against a poisoned type, whether
     // or not it checked.
-    poisoned: sema_stmt_return_type_poisoned(return_type, check)
+    poisoned: sema_stmt_return_type_poisoned(return_type, program, environment, check)
     if checked == .Val(returned) {
         if check.state.context_borrows.len() > 0 {
             sema_ownership_check_returned_context_borrow_escape(returned, expr_span(value), check.state, ^check.diagnostics)
         }
     } else if !poisoned {
-        sema_stmt_value_return_mismatch(value, return_type, diagnostic_start, ^check)
+        sema_stmt_value_return_mismatch(value, return_type, diagnostic_start, program, environment, ^check)
     }
     if poisoned {
         // A call's span is its name's (expr_span), and a mismatch at the
@@ -308,7 +308,7 @@ sema_stmt_check_return_value: fn(value: Expr, return_type: Type?, check: ^SemaBo
 // with a Close cleanup that is still open in the function (a live owner, or
 // one a `defer close` takes at scope exit) closes after the call returns, so
 // the call keeps its frame; name each one.
-sema_stmt_lint_blocked_tail_call: fn(span: Span, check: ^SemaBodyCheck) {
+sema_stmt_lint_blocked_tail_call: fn(span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     ^frames: [Int]{}
     ^frame: check.scopes.current
     loop frame > 0 && frame < check.scopes.frames.len() {
@@ -324,7 +324,7 @@ sema_stmt_lint_blocked_tail_call: fn(span: Span, check: ^SemaBodyCheck) {
         owned: binding.symbol.kind == SymbolKind.Local || (binding.symbol.kind == SymbolKind.Parameter && binding.access == AccessConvention.Move)
         if !owned { skip }
         if binding.symbol.ty == .Val(ty) {
-            if !sema_ownership_type_owns_close(ty, check) { skip }
+            if !sema_ownership_type_owns_close(ty, program, environment, check) { skip }
             ^deferred: false
             ^moved: false
             loop entry in check.state.moved {
@@ -343,31 +343,31 @@ sema_stmt_lint_blocked_tail_call: fn(span: Span, check: ^SemaBodyCheck) {
 }
 
 // Whether `value` calls a function of this module by its name.
-sema_stmt_returns_module_call: fn(value: Expr, check: SemaBodyCheck) -> Bool {
+sema_stmt_returns_module_call: fn(value: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if value == {
-        .Paren(inner, _, _) -> return sema_stmt_returns_module_call(inner, check)
+        .Paren(inner, _, _) -> return sema_stmt_returns_module_call(inner, program, environment, check)
         .Call(call, _) -> {
             symbol: sema_scope_resolve(check.scopes, call.name) ?? return false
-            return symbol.kind == SymbolKind.Function && symbol.module_identity == check.environment.module_identity
+            return symbol.kind == SymbolKind.Function && symbol.module_identity == environment.module_identity
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return false
     }
 }
 
-priv sema_stmt_check_ok_view_payload: fn(ok_value: Expr, return_type: Type?, check: ^SemaBodyCheck) -> {handled: Bool, value: TExpr?} {
+priv sema_stmt_check_ok_view_payload: fn(ok_value: Expr, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> {handled: Bool, value: TExpr?} {
     if sema_stmt_is_bare_range_place(ok_value, check.scopes, check.state) {
-        return {handled: true, value: sema_stmt_check_returned_value(Expr.Place{value: ok_value, access: PlaceAccess.Read, span: expr_span(ok_value), id: AST_NODE_GENERATED}, return_type, ^check)}
+        return {handled: true, value: sema_stmt_check_returned_value(Expr.Place{value: ok_value, access: PlaceAccess.Read, span: expr_span(ok_value), id: AST_NODE_GENERATED}, return_type, program, environment, ^check)}
     }
-    if sema_stmt_whole_list_window(ok_value, ^check) == .Val(window) {
-        return {handled: true, value: sema_stmt_check_returned_value(window, return_type, ^check)}
+    if sema_stmt_whole_list_window(ok_value, program, environment, ^check) == .Val(window) {
+        return {handled: true, value: sema_stmt_check_returned_value(window, return_type, program, environment, ^check)}
     }
     {handled: false, value: None}
 }
 
 // A returned value (a `return` or a value tail) with its ownership and view
 // obligations: the value moves out and its views must outlive the call.
-sema_stmt_check_returned_value: fn(value: Expr, return_type: Type?, check: ^SemaBodyCheck) -> TExpr? {
-    if sema_stmt_never_contract_returns_err(value, value, ^check) { return None }
+sema_stmt_check_returned_value: fn(value: Expr, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    if sema_stmt_never_contract_returns_err(value, value, program, environment, ^check) { return None }
     if sema_ownership_report_lending_view_escape(value, "be returned", ^check) {
         // The view-return check still runs on the lent view, whose loan names
         // no stable owner (E2305).
@@ -385,7 +385,7 @@ sema_stmt_check_returned_value: fn(value: Expr, return_type: Type?, check: ^Sema
     // arena, which drops at scope end; `context.scratch` would outlive the
     // borrow of the task's arena.
     if sema_ownership_report_arena_view_escape(^check, value, "be returned") { return None }
-    if sema_stmt_context_scratch(value, ^check) {
+    if sema_stmt_context_scratch(value, program, environment, ^check) {
         check.diagnostics.push(sema_ownership_diag_scratch_escape(expr_span(value), "be returned"))
         return None
     }
@@ -393,11 +393,11 @@ sema_stmt_check_returned_value: fn(value: Expr, return_type: Type?, check: ^Sema
     // acquired explicitly so the returned type stays a view instead of a
     // materialized list.
     if sema_stmt_return_is_view_boundary(return_type) && sema_stmt_is_bare_range_place(value, check.scopes, check.state) {
-        return sema_stmt_check_returned_value(Expr.Place{value: value, access: PlaceAccess.Read, span: expr_span(value), id: AST_NODE_GENERATED}, return_type, ^check)
+        return sema_stmt_check_returned_value(Expr.Place{value: value, access: PlaceAccess.Read, span: expr_span(value), id: AST_NODE_GENERATED}, return_type, program, environment, ^check)
     }
     if sema_stmt_return_is_view_boundary(return_type) {
-        if sema_stmt_whole_list_window(value, ^check) == .Val(window) {
-            return sema_stmt_check_returned_value(window, return_type, ^check)
+        if sema_stmt_whole_list_window(value, program, environment, ^check) == .Val(window) {
+            return sema_stmt_check_returned_value(window, return_type, program, environment, ^check)
         }
     }
     // `Ok(place)` fills the same view success slot: return the window itself,
@@ -405,10 +405,10 @@ sema_stmt_check_returned_value: fn(value: Expr, return_type: Type?, check: ^Sema
     // never materializes the view.
     if sema_stmt_return_is_view_boundary(return_type) && sema_stmt_return_type_is_result(return_type) {
         if value == .Ok(ok_value, _, _) {
-            ok_checked: sema_stmt_check_ok_view_payload(ok_value, return_type, ^check)
+            ok_checked: sema_stmt_check_ok_view_payload(ok_value, return_type, program, environment, ^check)
             if ok_checked.handled { return ok_checked.value }
         } else if value == .Call(ok_call, _) && ok_call.name == "Ok" && ok_call.args.len() == 1 {
-            ok_checked: sema_stmt_check_ok_view_payload(ok_call.args[0].expr, return_type, ^check)
+            ok_checked: sema_stmt_check_ok_view_payload(ok_call.args[0].expr, return_type, program, environment, ^check)
             if ok_checked.handled { return ok_checked.value }
         }
     }
@@ -420,31 +420,31 @@ sema_stmt_check_returned_value: fn(value: Expr, return_type: Type?, check: ^Sema
     returned_if: value == .If(_, _, _, _, _, _, _)
     saved_returned_if: check.context.returned_if_span
     if returned_if { check.context.returned_if_span = Val(expr_span(value)) }
-    returned: sema_stmt_check_return_value(value, return_type, ^check)
+    returned: sema_stmt_check_return_value(value, return_type, program, environment, ^check)
     check.context.returned_if_span = saved_returned_if
     checked: returned ?? {
         if !returned_if { sema_stmt_report_ownerless_view_return(value, return_type, diagnostics_before, ^check) }
         return None
     }
-    if sema_stmt_returns_module_call(value, check) {
-        sema_stmt_lint_blocked_tail_call(expr_span(value), ^check)
+    if sema_stmt_returns_module_call(value, program, environment, check) {
+        sema_stmt_lint_blocked_tail_call(expr_span(value), program, environment, ^check)
     }
-    if !sema_stmt_return_is_view_boundary(return_type) && !check.context.return_view_declared && !sema_copy_site_check_guard_owned(checked, ^check, false) {
+    if !sema_stmt_return_is_view_boundary(return_type) && !check.context.return_view_declared && !sema_copy_site_check_guard_owned(checked, program, environment, ^check, false) {
         return None
     }
     if return_type != None && sema_contains_expiring_secret_loan(checked.ty) {
         check.diagnostics.push(sema_error("E0201", expr_span(value), "an ExpiringSecret loan cannot be returned", "the callback parameter is valid only while `.with` is running", "return a non-secret result computed from the loan"))
     }
     view_diagnostics_before: check.diagnostics.len()
-    views: if returned_if { SemaReturnedViews{valid: !sema_has_error_since(check.diagnostics, diagnostics_before), keeps_owner: false} } else { sema_stmt_record_returned_value_views(value, checked, return_type, ^check) }
+    views: if returned_if { SemaReturnedViews{valid: !sema_has_error_since(check.diagnostics, diagnostics_before), keeps_owner: false} } else { sema_stmt_record_returned_value_views(value, checked, return_type, program, environment, ^check) }
     // A named `View<T>` boundary reads every bare place through a window, so
     // only other returns are audited.
     if return_type != None && !sema_stmt_return_is_view_boundary(return_type) {
-        sema_copy_site_check_borrowed_return(value, ^check)
+        sema_copy_site_check_borrowed_return(value, program, environment, ^check)
     }
     // Neither a returned window nor its owning copy moves the window's owner;
     // nor does a one-value window over a map value.
-    moved: views.keeps_owner || (!views.valid) || sema_stmt_move_direct(value, ^check, "`return`")
+    moved: views.keeps_owner || (!views.valid) || sema_stmt_move_direct(value, program, environment, ^check, "`return`")
     if !moved || (!views.valid && !sema_has_error_since(check.diagnostics, view_diagnostics_before)) { return None }
     Val(checked)
 }
@@ -459,7 +459,7 @@ SemaReturnedViews: struct {
 
 // The view obligations of one value handed back as `checked`: a `return`, a
 // value tail, or one arm of a value `if` handed back whole.
-sema_stmt_record_returned_value_views: fn(value: Expr, checked: TExpr, return_type: Type?, check: ^SemaBodyCheck) -> SemaReturnedViews {
+sema_stmt_record_returned_value_views: fn(value: Expr, checked: TExpr, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaReturnedViews {
     // Classify the value, not the enclosing Result/Option rail.
     returned_success: sema_stmt_return_success_type(Val(checked.ty))
     materialized_string_view: sema_string_view_owning_read(value, returned_success, check.scopes)
@@ -483,7 +483,7 @@ sema_stmt_record_returned_value_views: fn(value: Expr, checked: TExpr, return_ty
             recorded_ty = ok_ty
         } else if checked.kind == .Ok(_) || value == .Place(_, _, _, _) || one_value_window {
             recorded_ty = ok_ty
-        } else if sema_stmt_return_known_type(value, check.environment.*, check.scopes) == .Val(known) {
+        } else if sema_stmt_return_known_type(value, environment, check.scopes) == .Val(known) {
             if sema_stmt_view_access(known) != None { recorded_ty = ok_ty }
         }
     }
@@ -494,7 +494,7 @@ sema_stmt_record_returned_value_views: fn(value: Expr, checked: TExpr, return_ty
             if err_call.name == "Err" && err_call.args.len() == 1 { failure_exit = true }
         }
     }
-    may_hold_view: sema_stmt_type_may_hold_view(check.program.*, check.environment.module_identity, recorded_ty)
+    may_hold_view: sema_stmt_type_may_hold_view(program, environment.module_identity, recorded_ty)
     valid: materialized_string_view || failure_exit || sema_stmt_record_return_views(recorded_value, recorded_ty, may_hold_view, check.scopes, ^check.state, ^check.context, ^check.diagnostics)
     SemaReturnedViews{valid: valid, keeps_owner: materialized_string_view || one_value_window}
 }
@@ -503,32 +503,32 @@ sema_stmt_record_returned_value_views: fn(value: Expr, checked: TExpr, return_ty
 // an arm that reaches the end hands back its own value, so it records that
 // value's views here, where its names are live. A nested `if` arm records
 // its own arms, and an arm that leaves hands back nothing.
-sema_stmt_record_returned_arm_views: fn(arm_value: Expr, checked: TExpr, reaches_end: Bool, return_type: Type?, check: ^SemaBodyCheck) {
+sema_stmt_record_returned_arm_views: fn(arm_value: Expr, checked: TExpr, reaches_end: Bool, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     if !reaches_end || arm_value == .If(_, _, _, _, _, _, _) || arm_value == .NoElse(_, _) { return }
-    ^_: sema_stmt_record_returned_value_views(arm_value, checked, return_type, ^check)
+    ^_: sema_stmt_record_returned_value_views(arm_value, checked, return_type, program, environment, ^check)
 }
 
 // A `Never!` contract denies failure, so an `Err(…)` it returns (a `return`
 // or a value tail, `returned` as written) is a failure outside it: E2404
 // names what the `Err` fails with and offers the return type that admits
 // it. Answers whether it reported.
-sema_stmt_never_contract_returns_err: fn(value: Expr, returned: Expr, check: ^SemaBodyCheck) -> Bool {
+sema_stmt_never_contract_returns_err: fn(value: Expr, returned: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     if value == .Paren(inner, _, _) {
-        return sema_stmt_never_contract_returns_err(inner, returned, ^check)
+        return sema_stmt_never_contract_returns_err(inner, returned, program, environment, ^check)
     }
     contract: check.scopes.return_type ?? return false
     ^denied: false
     // A success slot that holds the default error (`-> Err Never!`, `Err?`)
     // takes `Err(…)` as its value, not as a failure.
     if sema_expr_unwrap_tag(contract) == .Result(success, error) {
-        denied = sema_expr_unwrap_tag(error) == (Type.Never) && sema_expr_expected_assignable(success, Type.Named{name: "Err"}, check.environment.*, check.program.*) != (Val(true))
+        denied = sema_expr_unwrap_tag(error) == (Type.Never) && sema_expr_expected_assignable(success, Type.Named{name: "Err"}, environment, program) != (Val(true))
     }
     if !denied { return false }
     ^found: false
     ^failure: ""
     if value == .Err(payload, _, _) {
         found = true
-        failure = sema_stmt_denied_err_failure(payload, ^check)
+        failure = sema_stmt_denied_err_failure(payload, program, environment, ^check)
     }
     if value == .Call(call, _) {
         if call.name != "Err" || call.args.len() != 1 || call.args[0].label != None { return false }
@@ -538,7 +538,7 @@ sema_stmt_never_contract_returns_err: fn(value: Expr, returned: Expr, check: ^Se
             }
         }
         found = true
-        failure = sema_stmt_denied_err_failure(call.args[0].expr, ^check)
+        failure = sema_stmt_denied_err_failure(call.args[0].expr, program, environment, ^check)
     }
     if !found { return false }
     if check.context.unwritten_failure_at >= 0 {
@@ -560,9 +560,9 @@ sema_stmt_never_contract_returns_err: fn(value: Expr, returned: Expr, check: ^Se
 // What a returned `Err(payload)` fails with: the default `Err` for a message,
 // else the payload's error type; empty when the payload's type needs the
 // contract to infer (`Err(.Empty)`).
-sema_stmt_denied_err_failure: fn(payload: Expr, check: ^SemaBodyCheck) -> String {
+sema_stmt_denied_err_failure: fn(payload: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> String {
     ^probe_diagnostics: [Diagnostic]{}
-    probed: sema_probe_expression(payload, None, ^check, ^probe_diagnostics) ?? return ""
+    probed: sema_probe_expression(payload, None, program, environment, ^check, ^probe_diagnostics) ?? return ""
     if sema_expr_unwrap_tag(probed.ty) == Type.String { return "Err" }
     sema_failure_conversion_leaf(probed.ty)
 }
@@ -594,11 +594,11 @@ sema_stmt_report_ownerless_view_return: fn(value: Expr, return_type: Type?, at: 
 // later one must fit it; a row a propagated fallible call gave first is that
 // call's carrier, and a value fits its success. The value stays the
 // callback's result, so its caller still judges it.
-sema_stmt_check_open_callback_return: fn(value: Expr, check: ^SemaBodyCheck) -> TExpr? {
+sema_stmt_check_open_callback_return: fn(value: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if sema_ownership_report_lending_view_escape(value, "be returned", ^check) {
         return None
     }
-    checked: sema_check_expression(value, None, ^check) ?? return None
+    checked: sema_check_expression(value, None, program, environment, ^check) ?? return None
     if check.context.callback_return_row == .Val(row) {
         // A Result row is a propagated call's carrier; a plain row is the
         // value an earlier `return` handed back.
@@ -649,7 +649,7 @@ sema_stmt_return_success_is_view: fn(return_type: Type?) -> Bool {
 
 // With a written return type, a value that does not fit it is E0113 about the
 // value itself, replacing the generic E0108 at the value.
-sema_stmt_value_return_mismatch: fn(value: Expr, return_type: Type?, diagnostic_start: Int, check: ^SemaBodyCheck) {
+sema_stmt_value_return_mismatch: fn(value: Expr, return_type: Type?, diagnostic_start: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     if sema_stmt_return_success_type(return_type) == (Type.Named{name: "Unit"}) {
         return
     }
@@ -657,7 +657,7 @@ sema_stmt_value_return_mismatch: fn(value: Expr, return_type: Type?, diagnostic_
     mismatch_index: sema_value_mismatch_index(check.diagnostics, diagnostic_start, value_span) ?? return
     // The value's own type, inferred without the return type as a target.
     ^probe_diagnostics: [Diagnostic]{}
-    offered: sema_probe_expression(value, None, ^check, ^probe_diagnostics) ?? return
+    offered: sema_probe_expression(value, None, program, environment, ^check, ^probe_diagnostics) ?? return
     check.diagnostics[mismatch_index] = sema_return_value_mismatch(sema_stmt_return_owner(check.context), sema_stmt_return_required_type(return_type), check.context.return_alias, offered.ty, value_span)
 }
 
@@ -665,14 +665,14 @@ sema_stmt_value_return_mismatch: fn(value: Expr, return_type: Type?, diagnostic_
 // names nothing: the named function's written one
 // (SemaCheckContext.return_type_poisoned), or `return_type` in this module
 // (sema_type_names_nothing).
-sema_stmt_return_type_poisoned: fn(return_type: Type?, check: SemaBodyCheck) -> Bool {
+sema_stmt_return_type_poisoned: fn(return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if check.context.return_type_poisoned && sema_stmt_return_owner(check.context) != None { return true }
     declared: return_type ?? return false
-    graph: check.program.registration_graph
-    row: sema_scope_caller_row(check.environment.*, graph)
+    graph: program.registration_graph
+    row: sema_scope_caller_row(environment, graph)
     if row < 0 || row >= graph.modules.len() { return false }
     ^generic_names: [String]{}
-    loop param in check.environment.generic_params { generic_names.push(param.name.copy()) }
+    loop param in environment.generic_params { generic_names.push(param.name.copy()) }
     loop param in check.context.generic_params { generic_names.push(param.name.copy()) }
     sema_type_names_nothing(graph, row, declared, generic_names)
 }
@@ -690,10 +690,10 @@ sema_stmt_return_owner: fn(context: SemaCheckContext) -> String? {
 // returns as-is. The syntactic carrier test above cannot see such a value's
 // type, so it is inferred here on its own. A `T E!` slot keeps method and
 // value calls on the payload route, where their failure propagates.
-sema_stmt_return_probed_carrier: fn(value: Expr, return_type: Type?, check: ^SemaBodyCheck) -> Bool {
+sema_stmt_return_probed_carrier: fn(value: Expr, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     if !sema_stmt_return_is_carrier(return_type) { return false }
     required: sema_stmt_return_required_type(return_type)
-    if sema_stmt_return_known_type(value, check.environment.*, check.scopes) == .Val(known) {
+    if sema_stmt_return_known_type(value, environment, check.scopes) == .Val(known) {
         // A generic callee declares its result as its own parameter (`-> T`),
         // so only the call's inferred type shows whether it is the carrier.
         if !(sema_stmt_return_unparen(value) == .Call(_, _)) || sema_stmt_return_types_are_carriers(known, required) {
@@ -703,7 +703,7 @@ sema_stmt_return_probed_carrier: fn(value: Expr, return_type: Type?, check: ^Sem
         return false
     }
     ^probe_diagnostics: [Diagnostic]{}
-    probed: sema_probe_expression(value, None, ^check, ^probe_diagnostics) ?? return false
+    probed: sema_probe_expression(value, None, program, environment, ^check, ^probe_diagnostics) ?? return false
     sema_stmt_return_types_are_carriers(probed.ty, required)
 }
 
@@ -729,18 +729,18 @@ sema_stmt_return_probe_shape: fn(value: Expr, optional_slot: Bool) -> Bool {
     }
 }
 
-sema_stmt_check_return_value_typed: fn(value: Expr, return_type: Type?, check: ^SemaBodyCheck) -> TExpr? {
+sema_stmt_check_return_value_typed: fn(value: Expr, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     required: sema_stmt_return_required_type(return_type)
-    if sema_stmt_return_if_mixes_carrier(value, return_type, check) {
-        lifted: sema_stmt_return_lift_if_arms(value, return_type, check)
-        table: sema_check_expression(lifted, Val(required), ^check) ?? return None
+    if sema_stmt_return_if_mixes_carrier(value, return_type, program, environment, check) {
+        lifted: sema_stmt_return_lift_if_arms(value, return_type, program, environment, check)
+        table: sema_check_expression(lifted, Val(required), program, environment, ^check) ?? return None
         if sema_stmt_type_is_fallible_result(table.ty) { check.context.failure_direct_source = true }
         return Val(table)
     }
     success: sema_stmt_return_success_type(return_type)
-    widened_call: sema_stmt_return_call_widening(value, success, ^check)
-    if widened_call == None && (sema_stmt_return_expr_is_carrier(value, return_type, check) || sema_stmt_return_probed_carrier(value, return_type, ^check)) {
-        carrier: sema_check_expression(value, Val(required), ^check) ?? return None
+    widened_call: sema_stmt_return_call_widening(value, success, program, environment, ^check)
+    if widened_call == None && (sema_stmt_return_expr_is_carrier(value, return_type, program, environment, check) || sema_stmt_return_probed_carrier(value, return_type, program, environment, ^check)) {
+        carrier: sema_check_expression(value, Val(required), program, environment, ^check) ?? return None
         // #3708: a fallible value returned as-is (not an `Ok`/`Err` written
         // here) is this body's own failure source.
         if !sema_stmt_is_written_carrier(value, Val(required), check.scopes) && sema_stmt_type_is_fallible_result(carrier.ty) {
@@ -749,9 +749,9 @@ sema_stmt_check_return_value_typed: fn(value: Expr, return_type: Type?, check: ^
         return Val(carrier)
     }
     if !sema_stmt_return_is_carrier(return_type) {
-        return sema_stmt_check_return_payload(value, required, widened_call, ^check)
+        return sema_stmt_check_return_payload(value, required, widened_call, program, environment, ^check)
     }
-    payload: sema_stmt_check_return_payload(value, success, widened_call, ^check) ?? return None
+    payload: sema_stmt_check_return_payload(value, success, widened_call, program, environment, ^check) ?? return None
     normalized: sema_expr_unwrap_tag(required)
     if normalized == {
         .Result(_, _) -> return Val(sema_tree_node(required, TExprKind.Ok{value: payload}, expr_span(value)))
@@ -764,10 +764,10 @@ sema_stmt_check_return_value_typed: fn(value: Expr, return_type: Type?, check: ^
 // success slot: the call is inferred alone, its failure propagates, and its
 // payload converts like any other widened return. A checked widening keeps
 // the slot as the call's inference target. The call's own success type.
-sema_stmt_return_call_widening: fn(value: Expr, success: Type, check: ^SemaBodyCheck) -> Type? {
+sema_stmt_return_call_widening: fn(value: Expr, success: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Type? {
     if !sema_expr_is_numeric(success) || !sema_stmt_return_call_shape(value) { return None }
     ^probe_diagnostics: [Diagnostic]{}
-    probe: sema_probe_expression(value, None, ^check, ^probe_diagnostics) ?? return None
+    probe: sema_probe_expression(value, None, program, environment, ^check, ^probe_diagnostics) ?? return None
     ^own: probe.ty
     unwrapped: sema_expr_unwrap_tag(probe.ty)
     if unwrapped == .Result(ok, _) { own = ok }
@@ -783,20 +783,20 @@ sema_stmt_return_call_widening: fn(value: Expr, success: Type, check: ^SemaBodyC
 // widening counts, a lossless one (U8 into Int) as well as a checked one. A
 // widened call (`sema_stmt_return_call_widening`) is checked on its own success
 // type.
-sema_stmt_check_return_payload: fn(value: Expr, success: Type, call_type: Type?, check: ^SemaBodyCheck) -> TExpr? {
-    numeric_source: if call_type == None { sema_stmt_return_numeric_source(value, check) } else { None }
+sema_stmt_check_return_payload: fn(value: Expr, success: Type, call_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    numeric_source: if call_type == None { sema_stmt_return_numeric_source(value, program, environment, check) } else { None }
     if (if call_type == .Val(_) { call_type } else { numeric_source }) == .Val(source) && sema_expr_is_numeric(success) && !type_identity_equal(source, success) && sema_expr_numeric_widening_to(source, success) != None {
-        checked: sema_check_expression(value, call_type, ^check) ?? return None
-        line: sema_source_line_at(check.environment.source_segments, checked.span) ?? 0
+        checked: sema_check_expression(value, call_type, program, environment, ^check) ?? return None
+        line: sema_source_line_at(environment.source_segments, checked.span) ?? 0
         return sema_expr_numeric_literal_conversion(checked, success, checked.span, line, ^check.diagnostics)
     }
     // A returned string view becomes an owned `String`.
     if sema_string_view_owning_read(value, success, check.scopes) {
         if value == .Ident(name, name_span, _) {
-            return sema_string_view_materialize(name, name_span, Val(success), ^check)
+            return sema_string_view_materialize(name, name_span, Val(success), program, environment, ^check)
         }
     }
-    sema_check_expression(value, Val(success), ^check)
+    sema_check_expression(value, Val(success), program, environment, ^check)
 }
 
 sema_stmt_return_call_shape: fn(value: Expr) -> Bool {
@@ -811,9 +811,9 @@ sema_stmt_return_call_shape: fn(value: Expr) -> Bool {
 // an arithmetic value (`return n - 48` with `n: U8` under `-> Int`) widens on
 // its operand carrier: two operands of one type, or one typed operand and a
 // bare integer literal that adopts it.
-sema_stmt_return_numeric_source: fn(value: Expr, check: SemaBodyCheck) -> Type? {
+sema_stmt_return_numeric_source: fn(value: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Type? {
     if value == {
-        .Paren(inner, _, _) -> return sema_stmt_return_numeric_source(inner, check)
+        .Paren(inner, _, _) -> return sema_stmt_return_numeric_source(inner, program, environment, check)
         .Binary(op, left, right, _, _) -> {
             if op != BinOp.Add && op != BinOp.Sub && op != BinOp.Mul && op != BinOp.Mod && op != BinOp.Rem {
                 return None
@@ -821,14 +821,14 @@ sema_stmt_return_numeric_source: fn(value: Expr, check: SemaBodyCheck) -> Type? 
             left_literal: left == .Int(_, _, _, _, _)
             right_literal: right == .Int(_, _, _, _, _)
             if left_literal && right_literal { return None }
-            if left_literal { return sema_stmt_return_numeric_source(right, check) }
-            if right_literal { return sema_stmt_return_numeric_source(left, check) }
-            left_type: sema_stmt_return_numeric_source(left, check) ?? return None
-            right_type: sema_stmt_return_numeric_source(right, check) ?? return None
+            if left_literal { return sema_stmt_return_numeric_source(right, program, environment, check) }
+            if right_literal { return sema_stmt_return_numeric_source(left, program, environment, check) }
+            left_type: sema_stmt_return_numeric_source(left, program, environment, check) ?? return None
+            right_type: sema_stmt_return_numeric_source(right, program, environment, check) ?? return None
             if type_identity_equal(left_type, right_type) { return Val(left_type) }
             return None
         }
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return sema_stmt_return_known_type(value, check.environment.*, check.scopes)
+        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> return sema_stmt_return_known_type(value, environment, check.scopes)
     }
 }
 
@@ -985,11 +985,11 @@ sema_stmt_discarded_call: fn(checked: TExpr) -> SemaStmtDiscardedCall? {
 // reports it when the callee's row is empty (pure means an
 // empty row and nothing passed with `^`). A call whose carrier can still fail
 // waits for the failure solve.
-sema_stmt_mark_discarded_result: fn(check: ^SemaBodyCheck, checked: TExpr, fact_start: Int) {
+sema_stmt_mark_discarded_result: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, checked: TExpr, fact_start: Int) {
     discarded: sema_stmt_discarded_call(checked) ?? return
     call: discarded.call
     callee: if call.kind == {
-        .Call(callee, _, args) -> if sema_stmt_discard_args_effectful(args) { SymbolID?{None} } else { sema_symbol_find(check.program.*, sema_program_decl_key(check.program.*, callee)) }
+        .Call(callee, _, args) -> if sema_stmt_discard_args_effectful(args) { SymbolID?{None} } else { sema_symbol_find(program, sema_program_decl_key(program, callee)) }
         .StaticCall(_, _, method, _, args) -> if sema_stmt_discard_args_effectful(args) { SymbolID?{None} } else { Val(method.symbol) }
         .MethodCall(receiver, method, _, args) -> {
             written: if receiver.kind == {
@@ -1023,7 +1023,7 @@ sema_stmt_mark_discarded_result: fn(check: ^SemaBodyCheck, checked: TExpr, fact_
 // may also fill the success side of a promised `T? Err!` or `T?`: the
 // closing `None` of a marker's `check` rule after an unconditional `reject`
 // is the rule's `CompilerRejection?`.
-sema_stmt_check_dead_value_tail: fn(tail: Expr, return_type: Type?, check: ^SemaBodyCheck) -> Bool {
+sema_stmt_check_dead_value_tail: fn(tail: Expr, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     ^expected: Type?{None}
     ^candidates: [Type?]{return_type}
     if sema_stmt_return_is_carrier(return_type) {
@@ -1031,11 +1031,11 @@ sema_stmt_check_dead_value_tail: fn(tail: Expr, return_type: Type?, check: ^Sema
     }
     loop candidate in candidates {
         ^probe_diagnostics: [Diagnostic]{}
-        probed: sema_probe_expression(tail, candidate, ^check, ^probe_diagnostics)
+        probed: sema_probe_expression(tail, candidate, program, environment, ^check, ^probe_diagnostics)
         if probed != None && !sema_has_error_since(probe_diagnostics, 0) {
             expected = candidate
             break
         }
     }
-    sema_check_expression(tail, expected, ^check) != None
+    sema_check_expression(tail, expected, program, environment, ^check) != None
 }

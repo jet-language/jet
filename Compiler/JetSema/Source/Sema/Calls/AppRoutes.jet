@@ -170,9 +170,9 @@ sema_app_no_screen: fn(state: String, span: Span) -> Diagnostic {
 // query, signed_in, open)`, where `open` is the screen's opener
 // (`sema_app_screen_opener`), checked with no effect bound
 // (`sema_app_screen_callback`).
-sema_call_app_screen: fn(receiver_value: TExpr, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_app_screen: fn(receiver_value: TExpr, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     rejected: SemaMethodSpecialCheck{handled: true, value: None}
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     ^positional: [CallArg]{}
     ^signed_in: Expr?{None}
     loop argument in args {
@@ -202,7 +202,7 @@ sema_call_app_screen: fn(receiver_value: TExpr, args: [CallArg], span: Span, exp
         check.diagnostics.push(sema_app_screen_error(path, "the path does not start with `/`", positional[0].span))
         return rejected
     }
-    handler: sema_app_named_handler("screen", positional[1], ^check) ?? return rejected
+    handler: sema_app_named_handler("screen", positional[1], program, environment, ^check) ?? return rejected
     view_module: handler.function.symbol.module_identity
     ^states: [Type]{}
     // The view's parameters in order: the service of each `app.Remote<S>`
@@ -210,7 +210,7 @@ sema_call_app_screen: fn(receiver_value: TExpr, args: [CallArg], span: Span, exp
     ^services: [{ty: Type, key: String}?]{}
     loop parameter in handler.function.declaration.params {
         ty: sema_type_resolve_declared(graph, parameter.ty, view_module)
-        if !sema_app_is_remote(ty, check) {
+        if !sema_app_is_remote(ty, program, environment, check) {
             states.push(ty)
             services.push(None)
             skip
@@ -277,12 +277,12 @@ sema_call_app_screen: fn(receiver_value: TExpr, args: [CallArg], span: Span, exp
         return rejected
     }
     text: if node { [Type]{} } else { [Type]{shown} }
-    opener: sema_app_screen_callback(sema_app_screen_opener(positional[1].expr, services.move(), states[0], text, found, graph, span), sema_app_mux_param_type(receiver_value, SEMA_APP_SCREEN, 4, span, ^check) ?? return rejected, span, ^check) ?? return rejected
+    opener: sema_app_screen_callback(sema_app_screen_opener(positional[1].expr, services.move(), states[0], text, found, graph, span), sema_app_mux_param_type(receiver_value, SEMA_APP_SCREEN, 4, span, program, environment, ^check) ?? return rejected, span, program, environment, ^check) ?? return rejected
     query: [loop field in found.query { sema_app_text(field, span) }]
     listed: sema_app_strings(query, span)
-    queried: sema_check_expression(listed, Val(sema_app_mux_param_type(receiver_value, SEMA_APP_SCREEN, 2, span, ^check) ?? return rejected), ^check) ?? return rejected
+    queried: sema_check_expression(listed, Val(sema_app_mux_param_type(receiver_value, SEMA_APP_SCREEN, 2, span, program, environment, ^check) ?? return rejected), program, environment, ^check) ?? return rejected
     open: signed_in ?? Expr.Bool{value: false, span: span, id: AST_NODE_GENERATED}
-    gated: sema_check_expression(open, Val(sema_app_mux_param_type(receiver_value, SEMA_APP_SCREEN, 3, span, ^check) ?? return rejected), ^check) ?? return rejected
+    gated: sema_check_expression(open, Val(sema_app_mux_param_type(receiver_value, SEMA_APP_SCREEN, 3, span, program, environment, ^check) ?? return rejected), program, environment, ^check) ?? return rejected
     _: positional.pop()
     written: positional.pop() ?? {
         check.context.incomplete_reasons.push("`.screen` was checked to have a path")
@@ -299,7 +299,7 @@ sema_call_app_screen: fn(receiver_value: TExpr, args: [CallArg], span: Span, exp
         sema_call_http_static_tree_arg(gated, sema_http_mount_arg(open, span)),
         opener,
     }
-    ^candidates: sema_expr_registration_method_candidates(graph, check.environment.module_identity, receiver_value.ty, SEMA_APP_SCREEN, [Type]{}, [Type]{}, span, check.environment.*, check.program.*, ^check.diagnostics)
+    ^candidates: sema_expr_registration_method_candidates(graph, environment.module_identity, receiver_value.ty, SEMA_APP_SCREEN, [Type]{}, [Type]{}, span, environment, program, ^check.diagnostics)
     registered: candidates.pop() ?? {
         check.context.incomplete_reasons.push("App.{SEMA_APP_SCREEN} is not registered")
         return SemaMethodSpecialCheck{handled: true, value: None}
@@ -310,9 +310,9 @@ sema_call_app_screen: fn(receiver_value: TExpr, args: [CallArg], span: Span, exp
         check.context.incomplete_reasons.push("App.{SEMA_APP_SCREEN} has no result")
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    result_type: sema_call_resolved_type(sema_owned_infallible(declared_result), check.environment.*, check.program.*)
+    result_type: sema_call_resolved_type(sema_owned_infallible(declared_result), environment, program)
     built: sema_tree_node(result_type, TExprKind.MethodCall{receiver: receiver_value, method: registered.method, type_args: [Type]{viewed}, args: registration}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(built, expected, check.environment.*, check.program.*, ^check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(built, expected, environment, program, ^check.diagnostics)}
 }
 
 // A screen's opener `opener`, checked as the escaping callback type
@@ -320,13 +320,13 @@ sema_call_app_screen: fn(receiver_value: TExpr, args: [CallArg], span: Span, exp
 // mounted method's answer is (`sema_app_mount_callback`): a view may use
 // whatever its package's authority allows, its reads and its Remotes' calls
 // among them, and the framework runs it on a request worker.
-sema_app_screen_callback: fn(opener: Expr, callback_type: Type, span: Span, check: ^SemaBodyCheck) -> TCallArg? {
+sema_app_screen_callback: fn(opener: Expr, callback_type: Type, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TCallArg? {
     ^argument: sema_http_mount_arg(opener, span)
     unbounded: if {
         callback_type == .Fn(params, ret, _, contract, metadata, provenance) -> Type.Fn{params: params, ret: ret, effect_bound: None, param_contract: contract, call_metadata: metadata, return_view_provenance: provenance}
         else -> callback_type
     }
-    callback: sema_check_expression_with_lambda_escapes(argument.expr, Val(unbounded), ^check, Val(true)) ?? return None
+    callback: sema_check_expression_with_lambda_escapes(argument.expr, Val(unbounded), program, environment, ^check, Val(true)) ?? return None
     argument.convention = AccessConvention.Move
     Val(sema_call_http_static_tree_arg(callback, argument))
 }
@@ -344,9 +344,9 @@ sema_app_reply_key: fn(graph: SemaRegistrationGraph, ty: Type, module_identity: 
 
 // `graph.cache<V>(policy)` on an `app.App`: lowers the call to
 // `graph.__cache<V>(key, policy)`, `key` naming `V` (`sema_app_reply_key`).
-sema_call_app_cache: fn(receiver: Expr, receiver_value: TExpr, type_args: [Type], args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_app_cache: fn(receiver: Expr, receiver_value: TExpr, type_args: [Type], args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     rejected: SemaMethodSpecialCheck{handled: true, value: None}
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     if type_args.len() != 1 {
         check.diagnostics.push(sema_error("E0119", span, "`.cache` expects exactly one type argument, got {type_args.len()}", "`.cache<V>(policy)` sets how the replies of the type `V` may be kept", "write the reply type: `.cache<V>(.Public(max_age: 10min))`"))
         return rejected
@@ -355,12 +355,12 @@ sema_call_app_cache: fn(receiver: Expr, receiver_value: TExpr, type_args: [Type]
         check.diagnostics.push(sema_call_arity_diagnostic("cache", 1, args.len(), false, span))
         return rejected
     }
-    reply: sema_type_resolve_declared(graph, type_args[0], check.environment.module_identity)
+    reply: sema_type_resolve_declared(graph, type_args[0], environment.module_identity)
     registration: [CallArg]{
-        sema_app_arg(sema_app_text(sema_app_reply_key(graph, reply, check.environment.module_identity), span), AccessConvention.Read, span),
+        sema_app_arg(sema_app_text(sema_app_reply_key(graph, reply, environment.module_identity), span), AccessConvention.Read, span),
         args[0].copy(),  // copy: the caller's argument list keeps the written policy
     }
-    value: sema_expr_check_declared_method(receiver, receiver_value, SEMA_APP_CACHE, SEMA_APP_CACHE, span, [Type]{}, [Type]{reply}, registration, expected, ^check)
+    value: sema_expr_check_declared_method(receiver, receiver_value, SEMA_APP_CACHE, SEMA_APP_CACHE, span, [Type]{}, [Type]{reply}, registration, expected, program, environment, ^check)
     SemaMethodSpecialCheck{handled: true, value: value}
 }
 
@@ -375,9 +375,9 @@ SEMA_APP_ADDRESS_TEXT: "__address_text"
 // state's fields' address text in field order, so the sitemap takes each
 // listed state's address as `url_of` does. The sitemap lists only states
 // whose screen opens for a caller who is not signed in (app.sitemap).
-sema_call_app_sitemap: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_app_sitemap: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     rejected: SemaMethodSpecialCheck{handled: true, value: None}
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     if args.len() != 1 {
         check.diagnostics.push(sema_call_arity_diagnostic("sitemap", 1, args.len(), false, span))
         return rejected
@@ -386,7 +386,7 @@ sema_call_app_sitemap: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg]
         check.diagnostics.push(sema_error("E0104", args[0].span, "`.sitemap` takes one unlabeled argument", "`.sitemap(list)` takes the function that gives the states of the pages the sitemap lists", "pass the function's name alone"))
         return rejected
     }
-    handler: sema_app_named_handler("sitemap", args[0], ^check) ?? return rejected
+    handler: sema_app_named_handler("sitemap", args[0], program, environment, ^check) ?? return rejected
     shape: "`{handler.name}` must take nothing and give a list of the states of public screens, as `fn() -> [LandingView]`"
     if handler.function.declaration.params.len() != 0 {
         check.diagnostics.push(sema_error("E2810", args[0].span, "App `sitemap` requires a function that takes nothing, and `{handler.name}` takes {handler.function.declaration.params.len()} parameters", "the sitemap asks the function for its pages each time a crawler reads it", shape))
@@ -432,7 +432,7 @@ sema_call_app_sitemap: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg]
         args[0].copy(),  // copy: the caller's argument list keeps the written function
         sema_app_arg(address, AccessConvention.Read, span),
     }
-    value: sema_expr_check_declared_method(receiver, receiver_value, SEMA_APP_SITEMAP, SEMA_APP_SITEMAP, span, [Type]{}, [Type]{listed}, registration, expected, ^check)
+    value: sema_expr_check_declared_method(receiver, receiver_value, SEMA_APP_SITEMAP, SEMA_APP_SITEMAP, span, [Type]{}, [Type]{listed}, registration, expected, program, environment, ^check)
     SemaMethodSpecialCheck{handled: true, value: value}
 }
 
@@ -445,9 +445,9 @@ SEMA_APP_HEAD: "__head"
 // (`sema_app_state_made`), as `current<V>()` makes it; the registration's
 // parameter checks that `head` gives an `app.Head`. A page asks the
 // function for the state at its address, so `V` derives `Decode`.
-sema_call_app_head: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_app_head: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     rejected: SemaMethodSpecialCheck{handled: true, value: None}
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     if args.len() != 1 {
         check.diagnostics.push(sema_call_arity_diagnostic("head", 1, args.len(), false, span))
         return rejected
@@ -456,7 +456,7 @@ sema_call_app_head: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg], s
         check.diagnostics.push(sema_error("E0104", args[0].span, "`.head` takes one unlabeled argument", "`.head(head)` takes the function that gives a screen's page metadata", "pass the function's name alone"))
         return rejected
     }
-    handler: sema_app_named_handler("head", args[0], ^check) ?? return rejected
+    handler: sema_app_named_handler("head", args[0], program, environment, ^check) ?? return rejected
     shape: "`{handler.name}` must take a screen's state and give its page's metadata, as `fn(view: LandingView) -> app.Head`"
     if handler.function.declaration.params.len() != 1 {
         check.diagnostics.push(sema_error("E2810", args[0].span, "App `head` requires a function that takes one screen state, and `{handler.name}` takes {handler.function.declaration.params.len()} parameters", "a page asks the function for the metadata of the state it shows", shape))
@@ -481,7 +481,7 @@ sema_call_app_head: fn(receiver: Expr, receiver_value: TExpr, args: [CallArg], s
         sema_app_arg(decode, AccessConvention.Read, span),
         args[0].copy(),  // copy: the caller's argument list keeps the written function
     }
-    value: sema_expr_check_declared_method(receiver, receiver_value, SEMA_APP_HEAD, SEMA_APP_HEAD, span, [Type]{}, [Type]{viewed}, registration, expected, ^check)
+    value: sema_expr_check_declared_method(receiver, receiver_value, SEMA_APP_HEAD, SEMA_APP_HEAD, span, [Type]{}, [Type]{viewed}, registration, expected, program, environment, ^check)
     SemaMethodSpecialCheck{handled: true, value: value}
 }
 
@@ -577,9 +577,9 @@ sema_app_lambda: fn(params: [LambdaParam], value: Expr, span: Span) -> Expr {
 // `graph.api<S>(path, max_upload:)` on an `app.App`: lowers to
 // `graph.__api<S>(path, key, max_upload)`, where `key` names `S`, the key
 // `App.__remote<S>` finds the service by.
-sema_call_app_api: fn(receiver: Expr, receiver_value: TExpr, type_args: [Type], args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_app_api: fn(receiver: Expr, receiver_value: TExpr, type_args: [Type], args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     rejected: SemaMethodSpecialCheck{handled: true, value: None}
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     shape: "`.api<S>(path, max_upload:)` declares the service `S` its clients reach at `path`"
     ^positional: [CallArg]{}
     ^max_upload: Expr?{None}
@@ -606,8 +606,8 @@ sema_call_app_api: fn(receiver: Expr, receiver_value: TExpr, type_args: [Type], 
         check.diagnostics.push(sema_error("E0104", span, "`.api` names no service", shape, "name the service: `.api<S>(path)`"))
         return rejected
     }
-    service: sema_call_resolved_type(type_args[0], check.environment.*, check.program.*)
-    row: sema_type_resolve_nominal_row(graph, service, check.environment.module_identity) ?? {
+    service: sema_call_resolved_type(type_args[0], environment, program)
+    row: sema_type_resolve_nominal_row(graph, service, environment.module_identity) ?? {
         check.diagnostics.push(sema_error("E0104", span, "`.api<{type_name(service)}>` names no service struct", shape, "name a struct whose methods `#App.Public` or `#App.SignedIn` marks"))
         return rejected
     }
@@ -622,20 +622,20 @@ sema_call_app_api: fn(receiver: Expr, receiver_value: TExpr, type_args: [Type], 
         sema_app_arg(sema_app_text(key, span), AccessConvention.Read, span),
         sema_app_arg(limit, AccessConvention.Read, span),
     }
-    value: sema_expr_check_declared_method(receiver, receiver_value, SEMA_APP_API, SEMA_APP_API, span, [Type]{}, [Type]{service}, registration, expected, ^check)
+    value: sema_expr_check_declared_method(receiver, receiver_value, SEMA_APP_API, SEMA_APP_API, span, [Type]{}, [Type]{service}, registration, expected, program, environment, ^check)
     SemaMethodSpecialCheck{handled: true, value: value}
 }
 
 // A method of the app graph the compiler lowers: `.screen`, `.api`,
 // `.mount` of a service, `.cache<V>`, `.sitemap` and `.head`.
-sema_call_app_graph_method: fn(receiver: Expr, receiver_value: TExpr, method: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_app_graph_method: fn(receiver: Expr, receiver_value: TExpr, method: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if method == {
-        "screen" -> sema_call_app_screen(receiver_value, args, span, expected, ^check)
-        "api" -> sema_call_app_api(receiver, receiver_value, type_args, args, span, expected, ^check)
-        "mount" -> sema_call_http_mount(receiver, receiver_value, args, span, expected, ^check)
-        "cache" -> sema_call_app_cache(receiver, receiver_value, type_args, args, span, expected, ^check)
-        "sitemap" -> sema_call_app_sitemap(receiver, receiver_value, args, span, expected, ^check)
-        "head" -> sema_call_app_head(receiver, receiver_value, args, span, expected, ^check)
+        "screen" -> sema_call_app_screen(receiver_value, args, span, expected, program, environment, ^check)
+        "api" -> sema_call_app_api(receiver, receiver_value, type_args, args, span, expected, program, environment, ^check)
+        "mount" -> sema_call_http_mount(receiver, receiver_value, args, span, expected, program, environment, ^check)
+        "cache" -> sema_call_app_cache(receiver, receiver_value, type_args, args, span, expected, program, environment, ^check)
+        "sitemap" -> sema_call_app_sitemap(receiver, receiver_value, args, span, expected, program, environment, ^check)
+        "head" -> sema_call_app_head(receiver, receiver_value, args, span, expected, program, environment, ^check)
         else -> SemaMethodSpecialCheck{handled: false, value: None}
     }
 }
@@ -649,9 +649,9 @@ sema_call_app_graph_method: fn(receiver: Expr, receiver_value: TExpr, method: St
 // and `notify` to `alias.App.__notify(to, title, body, address)`, or to
 // `alias.App.__notify_here(title, body, address)` without `to:`, and `go`
 // opens it: `alias.App.__go<V>(key, fields, texts)`.
-sema_call_app_address: fn(member: String, alias: String, args: [CallArg], type_args: [Type], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_call_app_address: fn(member: String, alias: String, args: [CallArg], type_args: [Type], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     rejected: SemaDirectSpecialCheck{handled: true, value: None}
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     if type_args.len() != 0 {
         check.diagnostics.push(sema_call_not_generic_diagnostic(member, span))
         return rejected
@@ -695,7 +695,7 @@ sema_call_app_address: fn(member: String, alias: String, args: [CallArg], type_a
         // own (E0120), and a name reads the same value each time.
         if value == .Ident(name, name_span, _) {
             if slot == state_slot {
-                read: sema_check_expression(Expr.Ident{name: "{name}", span: name_span, id: AST_NODE_GENERATED}, None, ^check) ?? {
+                read: sema_check_expression(Expr.Ident{name: "{name}", span: name_span, id: AST_NODE_GENERATED}, None, program, environment, ^check) ?? {
                     sema_single_use_leave_scope(^check)
                     return rejected
                 }
@@ -707,7 +707,7 @@ sema_call_app_address: fn(member: String, alias: String, args: [CallArg], type_a
         }
         local: "__jet_app_{span.start}_{params[slot]}"
         binding: ast_binding(local, args[index].span, false, value, None)
-        statement: sema_stmt_check_binding(binding, None, ^check) ?? {
+        statement: sema_stmt_check_binding(binding, None, program, environment, ^check) ?? {
             sema_single_use_leave_scope(^check)
             return rejected
         }
@@ -722,7 +722,7 @@ sema_call_app_address: fn(member: String, alias: String, args: [CallArg], type_a
         sema_single_use_leave_scope(^check)
         return rejected
     }
-    found: sema_app_state(graph, ty, check.environment.module_identity) ?? {
+    found: sema_app_state(graph, ty, environment.module_identity) ?? {
         check.diagnostics.push(sema_app_no_screen(type_name(ty), view_span))
         sema_single_use_leave_scope(^check)
         return rejected
@@ -741,7 +741,7 @@ sema_call_app_address: fn(member: String, alias: String, args: [CallArg], type_a
         "presence" -> sema_app_graph_call(alias, SEMA_APP_PRESENCE, [Type]{}, [CallArg]{sema_live_arg(address, span)}, span)
         else -> address
     }
-    checked: sema_check_expression(lowered, None, ^check) ?? {
+    checked: sema_check_expression(lowered, None, program, environment, ^check) ?? {
         sema_single_use_leave_scope(^check)
         return rejected
     }
@@ -749,7 +749,7 @@ sema_call_app_address: fn(member: String, alias: String, args: [CallArg], type_a
     body.push(TStmt.ExprStmt{value: checked, span: span})
     sema_single_use_leave_scope(^check)
     lowered_value: sema_tree_node(result_type, TExprKind.InlineBlock{body: body}, span)
-    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(lowered_value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
+    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(lowered_value, expected, environment, program, ^check.diagnostics)}
 }
 
 // What the address call `member` does, for its argument diagnostics; `here`
@@ -782,9 +782,9 @@ sema_app_notify_here: fn(args: [CallArg]) -> Bool {
 // open now when it is a `V`, `alias.App.__current<V>(key, fn(graph, fields)
 // { made })`, where `made` is the state made from the address's field texts
 // (`sema_app_state_made`).
-sema_call_app_current: fn(alias: String, args: [CallArg], type_args: [Type], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_call_app_current: fn(alias: String, args: [CallArg], type_args: [Type], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     rejected: SemaDirectSpecialCheck{handled: true, value: None}
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     if args.len() != 0 {
         check.diagnostics.push(sema_call_arity_diagnostic("current", 0, args.len(), false, span))
         return rejected
@@ -793,8 +793,8 @@ sema_call_app_current: fn(alias: String, args: [CallArg], type_args: [Type], spa
         check.diagnostics.push(sema_error("E0104", span, "`{alias}.current` names no state", "`current<V>()` gives the state of the screen open now when it is a `V`", "name the state: `{alias}.current<V>()`"))
         return rejected
     }
-    ty: sema_call_resolved_type(type_args[0], check.environment.*, check.program.*)
-    found: sema_app_state(graph, ty, check.environment.module_identity) ?? {
+    ty: sema_call_resolved_type(type_args[0], environment, program)
+    found: sema_app_state(graph, ty, environment.module_identity) ?? {
         check.diagnostics.push(sema_app_no_screen(type_name(ty), span))
         return rejected
     }
@@ -803,7 +803,7 @@ sema_call_app_current: fn(alias: String, args: [CallArg], type_args: [Type], spa
     made: sema_app_state_made(sema_app_ident(graph_name, span), found, ty, fields_name, graph, span)
     decode: sema_app_lambda([LambdaParam]{sema_app_lambda_param(graph_name, None, span), sema_app_lambda_param(fields_name, None, span)}, made, span)
     lowered: sema_app_graph_call(alias, SEMA_APP_CURRENT, [Type]{ty}, [CallArg]{sema_live_arg(sema_app_text(found.key, span), span), sema_live_arg(decode, span)}, span)
-    SemaDirectSpecialCheck{handled: true, value: sema_check_expression(lowered, expected, ^check)}
+    SemaDirectSpecialCheck{handled: true, value: sema_check_expression(lowered, expected, program, environment, ^check)}
 }
 
 // The first of `count` parameters no slot of `slots` passes, or -1.
@@ -986,9 +986,9 @@ sema_app_graph_member: fn(module_row: SemaRegistrationModule, name: String) -> U
 
 // ---- web.form elaboration -----------------------------------------------
 
-sema_call_http_core_unwrap_result: fn(value: TExpr, payload: Type, message: String, span: Span, check: SemaBodyCheck) -> TExpr {
+sema_call_http_core_unwrap_result: fn(value: TExpr, payload: Type, message: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TExpr {
     text: sema_call_http_core_string(message, span)
-    sema_tree_node(payload, TExprKind.OrFallback{value: value, fallback: TOrFallback.Panic{message: text, location: sema_expression_panic_location(check.environment.*, check.program.*, check.scopes, span)}, ambient_err: None}, span)
+    sema_tree_node(payload, TExprKind.OrFallback{value: value, fallback: TOrFallback.Panic{message: text, location: sema_expression_panic_location(environment, program, check.scopes, span)}, ambient_err: None}, span)
 }
 
 sema_call_http_form_text: fn(value: String, span: Span) -> Expr {
@@ -1026,12 +1026,12 @@ sema_call_http_core_form_descriptor: fn(field: Field, value_variant: String, con
 // `#Web.Form` model struct and lowers into `core.web.forms.input` and
 // `core.web.forms.typed<Model>`. Core's `#Web.Form` marker hears the call
 // first and rejects an action that does not take the model.
-sema_call_try_web_form: fn(module_name: String, member: String, alias: String, alias_span: Span, args: [CallArg], type_args: [Type], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_call_try_web_form: fn(module_name: String, member: String, alias: String, alias_span: Span, args: [CallArg], type_args: [Type], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     if module_name != SEMA_WEB_MARKER_MODULE || member != "form" {
         return SemaDirectSpecialCheck{handled: false, value: None}
     }
-    imported: sema_call_core_import_target(check.environment.*, check.program.*, alias) ?? return SemaDirectSpecialCheck{handled: false, value: None}
-    if !sema_call_core_record_import_reference(^check, imported, alias_span) {
+    imported: sema_call_core_import_target(environment, program, alias) ?? return SemaDirectSpecialCheck{handled: false, value: None}
+    if !sema_call_core_record_import_reference(program, environment, ^check, imported, alias_span) {
         return SemaDirectSpecialCheck{handled: false, value: None}
     }
     ^rules: [SemaCallRule]{}
@@ -1039,18 +1039,18 @@ sema_call_try_web_form: fn(module_name: String, member: String, alias: String, a
     if args.len() == 2 && args[0].label == .Val(label) && label.name == "action" { action_index = 0 }
     model_index: 1 - action_index
     ^model: Type.Named{name: ""}
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     if sema_call_rules_heard_here(check.scopes) && args.len() == 2 && args[model_index].expr == .Ident(name, _, _) {
         model = Type.Named{name: name}
-        rules = sema_call_rules_of_type(graph, model, check.environment.module_row)
+        rules = sema_call_rules_of_type(graph, model, environment.module_row)
     }
-    if rules.len() == 0 { return sema_call_http_web_form(args, type_args, span, expected, ^check) }
-    hearing: sema_call_rules_hear(rules, None, member, span, [CallArg]{args[action_index]}, [Type?]{}, [Type]{}, None, Val(model), None, args[model_index].span, None, "", check.scopes.current, ^check)
+    if rules.len() == 0 { return sema_call_http_web_form(args, type_args, span, expected, program, environment, ^check) }
+    hearing: sema_call_rules_hear(rules, None, member, span, [CallArg]{args[action_index]}, [Type?]{}, [Type]{}, None, Val(model), None, args[model_index].span, None, "", check.scopes.current, program, environment, ^check)
     if hearing.rejected { return SemaDirectSpecialCheck{handled: true, value: None} }
-    if !hearing.staged { return sema_call_http_web_form(args, type_args, span, expected, ^check) }
+    if !hearing.staged { return sema_call_http_web_form(args, type_args, span, expected, program, environment, ^check) }
     ^held: [Diagnostic]{}
     sema_body_check_swap_diagnostics(^check, ^held)
-    checked: sema_call_http_web_form(args, type_args, span, expected, ^check)
+    checked: sema_call_http_web_form(args, type_args, span, expected, program, environment, ^check)
     sema_body_check_swap_diagnostics(^check, ^held)
     if sema_call_rules_hold(hearing, held, ^check) {
         return SemaDirectSpecialCheck{handled: true, value: None}
@@ -1058,13 +1058,13 @@ sema_call_try_web_form: fn(module_name: String, member: String, alias: String, a
     checked
 }
 
-sema_call_http_web_form: fn(args: [CallArg], type_args: [Type], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_call_http_web_form: fn(args: [CallArg], type_args: [Type], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     if !sema_call_core_check_type_args(SEMA_WEB_MARKER_MODULE, "form", 0, false, type_args, span, ^check.diagnostics) {
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
     if args.len() != 2 {
         check.diagnostics.push(sema_call_arity_diagnostic("form", 2, args.len(), false, span))
-        loop argument in args { ^_: sema_check_expression(argument.expr, None, ^check) }
+        loop argument in args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
     ^action_index: 1
@@ -1075,20 +1075,20 @@ sema_call_http_web_form: fn(args: [CallArg], type_args: [Type], span: Span, expe
         .Ident(name, _, _) -> name
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
             check.diagnostics.push(sema_error("E2474", args[model_index].span, "web.form needs a named model type", "the form field set is derived from one declared struct, so a runtime value cannot provide its schema", "pass the struct name as the first argument: `web.form(Checkout, action: submit)`"))
-            loop argument in args { ^_: sema_check_expression(argument.expr, None, ^check) }
+            loop argument in args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
             return SemaDirectSpecialCheck{handled: true, value: None}
         }
     }
-    definition: sema_http_route_find_struct(check, Type.Named{name: model_name}, check.environment.module_identity) ?? {
+    definition: sema_http_route_find_struct(program, environment, check, Type.Named{name: model_name}, environment.module_identity) ?? {
         check.diagnostics.push(sema_error("E2474", args[model_index].span, "web.form model `{model_name}` is not a declared struct", "the form field set must come from the model's declared fields", "declare `{model_name}: struct {{ ... }}` before constructing the form"))
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    if !sema_web_type_marked(Type.Named{name: model_name}, SEMA_WEB_MARKER_FORM, check.environment.*, check.program.*) {
+    if !sema_web_type_marked(Type.Named{name: model_name}, SEMA_WEB_MARKER_FORM, environment, program) {
         check.diagnostics.push(sema_error("E2474", args[model_index].span, "the web.form model `{model_name}` is not marked `#Web.Form`", "a form derives its fields only from a model struct the web module's `#Form` marks", "mark the model: `#Web.Form {model_name}: struct {{ ... }}`"))
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    graph: check.program.registration_graph
-    model_row: sema_type_resolve_nominal_row(graph, Type.Named{name: model_name}, check.environment.module_identity) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    graph: program.registration_graph
+    model_row: sema_type_resolve_nominal_row(graph, Type.Named{name: model_name}, environment.module_identity) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     model_module_identity: graph.modules[model_row.module_index].module_identity
     action_name: if args[action_index].expr == {
         .Ident(name, _, _) -> name
@@ -1106,7 +1106,7 @@ sema_call_http_web_form: fn(args: [CallArg], type_args: [Type], span: Span, expe
         check.diagnostics.push(sema_error("E2474", args[action_index].span, "web.form action must be a named function", "the action is registered through the existing typed server-function boundary", "pass a named action function: `web.form({model_name}, action: submit)`"))
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    if sema_http_route_find_function(check, action_name) == None {
+    if sema_http_route_find_function(program, environment, check, action_name) == None {
         check.diagnostics.push(sema_error("E2474", args[action_index].span, "form action `{action_name}` does not accept `{model_name}`", "the form derives its fields from the model and the one server-function action must receive that exact input type", "change `{action_name}` to accept `{model_name}` as its only parameter"))
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
@@ -1142,7 +1142,7 @@ sema_call_http_web_form: fn(args: [CallArg], type_args: [Type], span: Span, expe
             }
         }
         descriptor: sema_call_http_core_form_descriptor(field, value_variant, control_variant)
-        descriptor_value: sema_check_expression(descriptor, Val(Type.Named{name: SEMA_CORE_WEB_FORM_FIELD_SPEC}), ^check) ?? {
+        descriptor_value: sema_check_expression(descriptor, Val(Type.Named{name: SEMA_CORE_WEB_FORM_FIELD_SPEC}), program, environment, ^check) ?? {
             valid = false
             skip
         }
@@ -1151,12 +1151,12 @@ sema_call_http_web_form: fn(args: [CallArg], type_args: [Type], span: Span, expe
     if !valid { return SemaDirectSpecialCheck{handled: true, value: None} }
 
     input_values: [TExpr]{sema_call_http_core_string(model_name, span), sema_tree_node(Type.List{element: Type.Named{name: SEMA_CORE_WEB_FORM_FIELD_SPEC}}, TExprKind.ListLit{values: descriptor_values}, span)}
-    input_call: sema_call_core_source_declared("core.web.forms", "input", [Type]{}, input_values, span, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    input: sema_call_http_core_unwrap_result(input_call, Type.Named{name: SEMA_CORE_WEB_FORM_INPUT}, "web.form could not construct its derived input", span, check)
+    input_call: sema_call_core_source_declared("core.web.forms", "input", [Type]{}, input_values, span, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    input: sema_call_http_core_unwrap_result(input_call, Type.Named{name: SEMA_CORE_WEB_FORM_INPUT}, "web.form could not construct its derived input", span, program, environment, check)
 
-    model_args: [Type]{sema_expr_expected_type(Type.Named{name: model_name}, check.environment.*, check.program.*)}
-    typed_call: sema_call_core_source_declared("core.web.forms", "typed", model_args, [TExpr]{input, sema_call_http_core_string(action_name, span)}, span, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    form_type: Type.Apply{name: sema_core_source_type_name(check.program.*, "core.web.forms", "WebFormTyped"), args: model_args}
-    result: sema_call_http_core_unwrap_result(typed_call, form_type, "web.form could not register its typed action", span, check)
-    return SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(result, expected, check.environment.*, check.program.*, ^check.diagnostics)}
+    model_args: [Type]{sema_expr_expected_type(Type.Named{name: model_name}, environment, program)}
+    typed_call: sema_call_core_source_declared("core.web.forms", "typed", model_args, [TExpr]{input, sema_call_http_core_string(action_name, span)}, span, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    form_type: Type.Apply{name: sema_core_source_type_name(program, "core.web.forms", "WebFormTyped"), args: model_args}
+    result: sema_call_http_core_unwrap_result(typed_call, form_type, "web.form could not register its typed action", span, program, environment, check)
+    return SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(result, expected, environment, program, ^check.diagnostics)}
 }

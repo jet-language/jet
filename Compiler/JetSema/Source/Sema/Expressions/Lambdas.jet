@@ -1116,7 +1116,7 @@ sema_expression_lambda_bound_statements_mut_use: fn(statements: [Stmt], name: St
 // every write lands on the owner. Without a written local, copyable captures
 // are copied at closure creation (the escaping route). `written` names the
 // locals the checked body is known to write beyond its visible assignments.
-sema_expression_lambda_bound_capture_escapes: fn(lambda: Lambda, written: [String], check: ^SemaBodyCheck) -> Bool? {
+sema_expression_lambda_bound_capture_escapes: fn(lambda: Lambda, written: [String], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool? {
     parameter_names: [loop parameter in lambda.params { parameter.name }]
     ^used_indexes: [Int]{}
     ^mutated_flags: [Bool]{}
@@ -1156,7 +1156,7 @@ sema_expression_lambda_bound_capture_escapes: fn(lambda: Lambda, written: [Strin
     }
     ^position: 0
     loop position < used_indexes.len() {
-        candidate: sema_scope_binding_row(check.environment.*, check.scopes, used_indexes[position])
+        candidate: sema_scope_binding_row(environment, check.scopes, used_indexes[position])
         mutated: mutated_flags[position]
         position += 1
         if candidate.string_view { return Val(false) }
@@ -1167,7 +1167,7 @@ sema_expression_lambda_bound_capture_escapes: fn(lambda: Lambda, written: [Strin
         }
         shared_capture: if capture_ty == .Shared(_) { true } else { false }
         if mutated && candidate.mutable && !shared_capture { skip }
-        facts: sema_copy_classify(capture_ty, SemaCopyIntent.Clone, check.environment.*, check.program.*, check.context.generic_params, candidate.string_view)
+        facts: sema_copy_classify(capture_ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, candidate.string_view)
         if !facts.complete { return None }
         if facts.cloneable && !writes_local { return Val(true) }
         if facts.resource && !mutated { return Val(true) }
@@ -1178,7 +1178,7 @@ sema_expression_lambda_bound_capture_escapes: fn(lambda: Lambda, written: [Strin
 // Borrowed-tail liveness is decided before the binding enters the scope.
 // Non-call uses escape immediately; direct-call-only uses use the native
 // capture classification rather than assuming capture-free identity.
-sema_expression_lambda_bound_escapes: fn(binding: Binding, statements: [Stmt], start_index: Int, check: ^SemaBodyCheck) -> Bool? {
+sema_expression_lambda_bound_escapes: fn(binding: Binding, statements: [Stmt], start_index: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool? {
     is_lambda: if binding.init == .Lambda(_, _) { true } else { false }
     if !is_lambda { return None }
     ^saw_use: false
@@ -1210,7 +1210,7 @@ sema_expression_lambda_bound_escapes: fn(binding: Binding, statements: [Stmt], s
     }
     if binding.init == .Lambda(lambda, _) {
         sema_ownership_note_direct_call_lambda(^check.state, lambda.span)
-        return sema_expression_lambda_bound_capture_escapes(lambda, [String]{}, ^check)
+        return sema_expression_lambda_bound_capture_escapes(lambda, [String]{}, program, environment, ^check)
     }
     None
 }
@@ -1663,8 +1663,8 @@ sema_expression_lambda_append_name: fn(names: ^[String], name: String) {
 
 // Whether a task capture of `ty` is one the crossing prover refuses outright:
 // a view (a borrow) or a `#Local` value (the thread that made it keeps it).
-sema_expression_lambda_refused_crossing: fn(ty: Type, check: SemaBodyCheck) -> Bool {
-    problem: sema_ownership_crossing_problem(ty, SemaSendCrossing.TaskCapture, true, check.environment.*, check.program.*, check.scopes, check.context) ?? return false
+sema_expression_lambda_refused_crossing: fn(ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    problem: sema_ownership_crossing_problem(ty, SemaSendCrossing.TaskCapture, true, environment, program, check.scopes, check.context) ?? return false
     if problem.kind == {
         .ViewBorrow | .DeclaredLocal(_) -> true
         .ClosureNeedsTake | .ClosureCaptures | .CallableValue | .TraitValue(_) | .ThreadConfined(_) | .LocalReactive(_) | .SharedMutation | .UnknownType(_) -> false
@@ -1701,13 +1701,13 @@ sema_expression_lambda_block_value_type: fn(statements: [TStmt], fallback: ^^Typ
 // Whether a closure's last line, checked with no expected type, is Unit. The
 // line is checked as a probe: scopes, context and ownership state roll back
 // and its diagnostics are dropped (sema_expr_shared_place_call_writes).
-sema_expression_lambda_tail_is_unit: fn(value: Expr, check: ^SemaBodyCheck) -> Bool {
+sema_expression_lambda_tail_is_unit: fn(value: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     scope_mark: sema_scope_mark(^check.scopes)
     context_mark: sema_check_context_mark(^check.context)
     fork: sema_ownership_fork(^check.state)
     ^probe_diagnostics: [Diagnostic]{}
     sema_body_check_swap_diagnostics(^check, ^probe_diagnostics)
-    checked: sema_check_expression(value, None, ^check)
+    checked: sema_check_expression(value, None, program, environment, ^check)
     sema_body_check_swap_diagnostics(^check, ^probe_diagnostics)
     sema_ownership_fork_rollback(^check.state, fork)
     sema_ownership_fork_close(^check.state, fork)
@@ -1832,25 +1832,25 @@ sema_expression_lambda_diverging_tail: fn(tail: Type, returned: Type?) -> Type {
     tail.copy()
 }
 
-sema_expression_lambda: fn(lambda: Lambda, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
-    if sema_expression_lambda_expects_http_handler(expected, check) {
-        return sema_expression_lambda_http_handler(lambda, expected, ^check)
+sema_expression_lambda: fn(lambda: Lambda, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    if sema_expression_lambda_expects_http_handler(expected, program, environment, check) {
+        return sema_expression_lambda_http_handler(lambda, expected, program, environment, ^check)
     }
     // Where an optional function type is expected (`(fn(Int) -> String)?`),
     // the lambda is checked against that function type and fills the slot.
-    if sema_expression_optional_fn_slot(expected, check) == .Val(slot) {
-        value: sema_expression_lambda_with_host(lambda, Val(slot), ^check, false, false, false, false) ?? return None
-        return sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)
+    if sema_expression_optional_fn_slot(expected, program, environment, check) == .Val(slot) {
+        value: sema_expression_lambda_with_host(lambda, Val(slot), program, environment, ^check, false, false, false, false) ?? return None
+        return sema_expr_expected(value, expected, environment, program, ^check.diagnostics)
     }
-    sema_expression_lambda_with_host(lambda, expected, ^check, false, false, false, false)
+    sema_expression_lambda_with_host(lambda, expected, program, environment, ^check, false, false, false, false)
 }
 
 // The function type an optional function slot `(F)?` holds, read through
 // aliases; None for any other expectation.
-sema_expression_optional_fn_slot: fn(expected: Type?, check: SemaBodyCheck) -> Type? {
+sema_expression_optional_fn_slot: fn(expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Type? {
     wanted: expected ?? return None
-    if sema_expr_unwrap_tag(sema_call_resolved_type(wanted, check.environment.*, check.program.*)) == .Option(inner) {
-        slot: sema_call_resolved_type(inner, check.environment.*, check.program.*)
+    if sema_expr_unwrap_tag(sema_call_resolved_type(wanted, environment, program)) == .Option(inner) {
+        slot: sema_call_resolved_type(inner, environment, program)
         if slot == .Fn(_, _, _, _, _, _) { return Val(slot) }
     }
     None
@@ -1858,9 +1858,9 @@ sema_expression_optional_fn_slot: fn(expected: Type?, check: SemaBodyCheck) -> T
 
 // The canonical `core.http.server` request handler, never a same-named user
 // type.
-sema_expression_lambda_expects_http_handler: fn(expected: Type?, check: SemaBodyCheck) -> Bool {
+sema_expression_lambda_expects_http_handler: fn(expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     wanted: expected ?? return false
-    if sema_call_resolved_type(wanted, check.environment.*, check.program.*) == {
+    if sema_call_resolved_type(wanted, environment, program) == {
         .Never -> core_identity_is("Never", "core.http.server", "HTTPHandler")
         .Named(name) -> core_identity_is(name, "core.http.server", "HTTPHandler")
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
@@ -1871,13 +1871,13 @@ sema_expression_lambda_expects_http_handler: fn(expected: Type?, check: SemaBody
 // handler that wraps `next`) is that handler: it checks and runs as the call
 // of the core.http.server function that fills the HTTPHandlerNew role, the
 // constructor every route uses.
-sema_expression_lambda_http_handler: fn(lambda: Lambda, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_lambda_http_handler: fn(lambda: Lambda, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     span: lambda.span
-    if sema_call_core_module_identity(check.environment.*, check.program.*, "core.http.server") == None {
+    if sema_call_core_module_identity(environment, program, "core.http.server") == None {
         check.diagnostics.push(sema_error("E0003", span, "the HTTP server source module is not loaded", "a lambda used as an `HTTPHandler` runs as `core.http.server` builds every handler", "load the registered Core HTTP server source module"))
         return None
     }
-    target: sema_call_core_role_target("HTTPHandlerNew", [Type]{}, span, check.environment.*, check.program.*, ^check.diagnostics) ?? {
+    target: sema_call_core_role_target("HTTPHandlerNew", [Type]{}, span, environment, program, ^check.diagnostics) ?? {
         check.diagnostics.push(sema_error("E0003", span, "the HTTP handler constructor is not available", "a lambda used as an `HTTPHandler` runs as `core.http.server` builds every handler", "load the registered Core HTTP server source function"))
         return None
     }
@@ -1885,12 +1885,12 @@ sema_expression_lambda_http_handler: fn(lambda: Lambda, expected: Type?, check: 
     source_args: [CallArg]{CallArg{convention: AccessConvention.Move, expr: handler, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}
     // The constructor is `HTTPHandler Never!`: its proven `Never` rail unwraps
     // to the handler the slot expects.
-    built: sema_call_core_check_source_owned(target, "HTTPHandler", [Type]{}, source_args, span, None, ^check) ?? return None
+    built: sema_call_core_check_source_owned(target, "HTTPHandler", [Type]{}, source_args, span, None, program, environment, ^check) ?? return None
     if !sema_expression_lambda_never_rail(built.ty) {
-        return sema_expr_expected(built, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        return sema_expr_expected(built, expected, environment, program, ^check.diagnostics)
     }
     handler_value: sema_expression_propagated(built, TTryConvert.NoConversion, span) ?? return None
-    sema_expr_expected(handler_value, expected, check.environment.*, check.program.*, ^check.diagnostics)
+    sema_expr_expected(handler_value, expected, environment, program, ^check.diagnostics)
 }
 
 sema_expression_lambda_never_rail: fn(ty: Type) -> Bool {
@@ -1904,7 +1904,7 @@ sema_expression_lambda_never_rail: fn(ty: Type) -> Bool {
 // adopts the callback's own result, whether a lambda or a named function value;
 // the collection method then checks that result against its own callback
 // contract (`open_ret` skips E0108).
-sema_expression_lambda_collection_callback: fn(expr: Expr, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_lambda_collection_callback: fn(expr: Expr, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     previous_lambda_escapes: check.context.lambda_escapes
     check.context.lambda_escapes = Val(false)
     ^open_result: false
@@ -1918,25 +1918,25 @@ sema_expression_lambda_collection_callback: fn(expr: Expr, expected: Type?, chec
     // of reading as a name.
     keeps_slot: open_result && shorthand == None && sema_expr_is_bare_member_chain(source)
     checked: if source == {
-        .Lambda(lambda, _) -> sema_expression_lambda_with_host(lambda, expected, ^check, false, false, false, true)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> sema_check_expression(source, if open_result && !keeps_slot { None } else { expected }, ^check)
+        .Lambda(lambda, _) -> sema_expression_lambda_with_host(lambda, expected, program, environment, ^check, false, false, false, true)
+        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> sema_check_expression(source, if open_result && !keeps_slot { None } else { expected }, program, environment, ^check)
     }
     if shorthand != None { check.context.subject_shorthand_depth -= 1 }
     check.context.lambda_escapes = previous_lambda_escapes
     checked
 }
 
-sema_expression_lambda_host_callback: fn(expr: Expr, expected: Type?, write: Bool, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_lambda_host_callback: fn(expr: Expr, expected: Type?, write: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if expr == {
-        .Lambda(lambda, _) -> return sema_expression_lambda_with_host(lambda, expected, ^check, true, write, false, false)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> sema_check_expression(expr, expected, ^check)
+        .Lambda(lambda, _) -> return sema_expression_lambda_with_host(lambda, expected, program, environment, ^check, true, write, false, false)
+        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> sema_check_expression(expr, expected, program, environment, ^check)
     }
 }
 
-sema_expression_lambda_host_callback_stored: fn(expr: Expr, expected: Type?, write: Bool, check: ^SemaBodyCheck) -> TExpr? {
+sema_expression_lambda_host_callback_stored: fn(expr: Expr, expected: Type?, write: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if expr == {
-        .Lambda(lambda, _) -> return sema_expression_lambda_with_host(lambda, expected, ^check, true, write, true, false)
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> sema_check_expression(expr, expected, ^check)
+        .Lambda(lambda, _) -> return sema_expression_lambda_with_host(lambda, expected, program, environment, ^check, true, write, true, false)
+        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> sema_check_expression(expr, expected, program, environment, ^check)
     }
 }
 
@@ -2038,11 +2038,11 @@ sema_expression_lambda_install_loop_label: fn(lambda: ^Lambda, label: NamedSpan)
 // The lambda is checked in its own frame on the live scope table and rolled
 // back, instead of on a copy of the whole table (every module binding) per
 // lambda; no scope state of the lambda flows back to the enclosing table.
-sema_expression_lambda_with_host: fn(lambda: Lambda, expected: Type?, check: ^SemaBodyCheck, host_callback: Bool, host_write: Bool, host_stored: Bool, open_result: Bool) -> TExpr? {
+sema_expression_lambda_with_host: fn(lambda: Lambda, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, host_callback: Bool, host_write: Bool, host_stored: Bool, open_result: Bool) -> TExpr? {
     outer_return_type: check.scopes.return_type
     outer_failure_carrier: check.scopes.failure_carrier
     lambda_mark: sema_scope_mark(^check.scopes)
-    checked: sema_expression_lambda_with_host_in_frame(lambda, expected, outer_return_type, outer_failure_carrier, ^check, host_callback, host_write, host_stored, open_result)
+    checked: sema_expression_lambda_with_host_in_frame(lambda, expected, outer_return_type, outer_failure_carrier, program, environment, ^check, host_callback, host_write, host_stored, open_result)
     sema_scope_rollback(^check.scopes, lambda_mark)
     checked
 }
@@ -2050,9 +2050,9 @@ sema_expression_lambda_with_host: fn(lambda: Lambda, expected: Type?, check: ^Se
 // A lambda's written, expected and inferred returns are one type when they
 // agree in resolved form: an expected `[module.Name]` (resolved by the slot
 // that supplied it) and a body's bare `[Name]` name the same declaration.
-sema_expression_lambda_return_fits: fn(required: Type, offered: Type, check: SemaBodyCheck) -> Bool {
+sema_expression_lambda_return_fits: fn(required: Type, offered: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if sema_type_assignable(required, offered) { return true }
-    sema_type_assignable(sema_expr_expected_type(required, check.environment.*, check.program.*), sema_expr_expected_type(offered, check.environment.*, check.program.*))
+    sema_type_assignable(sema_expr_expected_type(required, environment, program), sema_expr_expected_type(offered, environment, program))
 }
 
 // A lambda body is checked against the whole expected return: an
@@ -2060,8 +2060,8 @@ sema_expression_lambda_return_fits: fn(required: Type, offered: Type, check: Sem
 // itself, as a function's `return Ok(…)` does, and so does a value `if` or
 // match whose arms build it (`if f() == { .Ok(b) -> Ok(b) … }`); any other
 // value is the success row it is lifted into.
-sema_expression_lambda_uses_expected_ret: fn(value: Expr, expected_ret: Type?, check: SemaBodyCheck) -> Bool {
-    expected_ret == .Val(.Result(_, _)) && (sema_stmt_is_written_carrier(value, expected_ret, check.scopes) || sema_stmt_return_expr_is_carrier(value, expected_ret, check))
+sema_expression_lambda_uses_expected_ret: fn(value: Expr, expected_ret: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    expected_ret == .Val(.Result(_, _)) && (sema_stmt_is_written_carrier(value, expected_ret, check.scopes) || sema_stmt_return_expr_is_carrier(value, expected_ret, program, environment, check))
 }
 
 // The record a lambda with no written result ends its body in, such as
@@ -2088,14 +2088,14 @@ sema_expression_lambda_drop_record_tail: fn(lambda: ^Lambda, diagnostics: ^[Diag
 // (E0113): an expression body whose own check rejected it against the expected
 // return with the generic E0108 is the lambda's return mismatch, reported on
 // the lambda with the body's own type.
-sema_expression_lambda_return_replace_mismatch: fn(required: Type, value: Expr, lambda_span: Span, diagnostic_start: Int, check: ^SemaBodyCheck) {
+sema_expression_lambda_return_replace_mismatch: fn(required: Type, value: Expr, lambda_span: Span, diagnostic_start: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     mismatch_index: sema_value_mismatch_index(check.diagnostics, diagnostic_start, expr_span(value)) ?? return
     ^probe_diagnostics: [Diagnostic]{}
-    offered: sema_probe_expression(value, None, ^check, ^probe_diagnostics) ?? return
+    offered: sema_probe_expression(value, None, program, environment, ^check, ^probe_diagnostics) ?? return
     check.diagnostics[mismatch_index] = sema_error("E0113", lambda_span, "this lambda should return {sema_type_show(required)}, not {sema_type_show(offered.ty)}", "the lambda's return type must match what's expected here", sema_type_fix_hint(required, offered.ty))
 }
 
-sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, outer_return_type: Type?, outer_failure_carrier: TFailureCarrier?, check: ^SemaBodyCheck, host_callback: Bool, host_write: Bool, host_stored: Bool, open_result: Bool) -> TExpr? {
+sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, outer_return_type: Type?, outer_failure_carrier: TFailureCarrier?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, host_callback: Bool, host_write: Bool, host_stored: Bool, open_result: Bool) -> TExpr? {
     ^lambda_work: lambda
     // Read once: a lambda nested in this body has its own slot.
     failure_open: open_result && check.context.callback_failure_open
@@ -2124,7 +2124,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
                 expected_provenance = provenance
             }
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-                check.diagnostics.push(sema_type_mismatch(normalized, Type.Fn{params: [Type]{}, ret: None, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}, lambda.span, check.program.*))
+                check.diagnostics.push(sema_type_mismatch(normalized, Type.Fn{params: [Type]{}, ret: None, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}, lambda.span, program))
                 return None
             }
         }
@@ -2160,7 +2160,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
     // A written result (`fn(n: Int) -> Int {…}`) is the body's, as a named
     // function's is; the expected callable type is checked against it below.
     if lambda.result == .Val(written) {
-        expected_ret = Val(sema_expr_expected_type(written, check.environment.*, check.program.*))
+        expected_ret = Val(sema_expr_expected_type(written, environment, program))
     }
     // A slot whose callable type gives back nothing (`fn(Int)`) takes no
     // record from a body that ends in one.
@@ -2194,7 +2194,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
     ^lambda_state: sema_ownership_state_snapshot(check.state)
     // A `^^name` capture moves when the lambda is made, before the body runs,
     // so a move of the name inside the body is the lambda's own last use.
-    takes_valid: if inline_loop { true } else { sema_ownership_check_take_captures(^check.state, lambda, check.scopes, ^check.diagnostics) }
+    takes_valid: if inline_loop { true } else { sema_ownership_check_take_captures(program, environment, ^check.state, lambda, check.scopes, ^check.diagnostics) }
     ^lambda_context: sema_check_context_snapshot(check.context)
     // A debugger probe inside the body answers through the enclosing walk.
     defer sema_eval_walk_take_back(^check.context, ^lambda_context)
@@ -2269,7 +2269,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
         // A written type names its declaration the way a fn parameter's does
         // (`files.DirEntry` is core.files' DirEntry), so the lowered lambda
         // takes the resolved type.
-        parameter_type: if parameter.ty != None { sema_expr_expected_type(written_type, check.environment.*, check.program.*) } else { written_type }
+        parameter_type: if parameter.ty != None { sema_expr_expected_type(written_type, environment, program) } else { written_type }
         // A task group reaches code only as a direct fn or method parameter
         // (E1110 for the other positions); a lambda has no `Group` type to
         // name, so its written `(group: Group)` is an unknown type.
@@ -2280,7 +2280,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
         // A written `(item: Item)` and an expected `module.Item` (resolved
         // by the generic slot that supplied it) name one declaration.
         if parameter.ty != None && expected_params == .Val(required_params) {
-            if index < required_params.len() && !type_identity_equal(sema_expr_expected_type(parameter_type, check.environment.*, check.program.*), sema_expr_expected_type(required_params[index], check.environment.*, check.program.*)) {
+            if index < required_params.len() && !type_identity_equal(sema_expr_expected_type(parameter_type, environment, program), sema_expr_expected_type(required_params[index], environment, program)) {
                 // (E0113): a written lambda parameter type must equal the expected one.
                 check.diagnostics.push(sema_error("E0113", parameter.ty_span ?? parameter.name_span, "this lambda parameter should be {sema_type_show(required_params[index])}, not {sema_type_show(parameter_type)}", "a written lambda parameter type must equal the expected parameter type", sema_type_fix_hint(required_params[index], parameter_type)))
                 return None
@@ -2301,10 +2301,10 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
             return None
         }
         parameter_owner: sema_scope_local_owner_key(check.scopes)
-        parameter_module: sema_scope_environment_module_text(check.environment.*, check.program.*)
+        parameter_module: sema_scope_environment_module_text(environment, program)
         parameter_key: symbol_key_text(SymbolKind.Parameter, parameter_module, parameter_owner, parameter.name)
-        parameter_id: sema_symbol_id_of(check.program.*, ^lambda_context, parameter_key)
-        parameter_symbol: Symbol{id: parameter_id, kind: SymbolKind.Parameter, name: parameter.name, module_identity: check.environment.module_identity, owner: Val(parameter_owner), span: parameter.name_span, ty: Val(parameter_type), visibility: 0}
+        parameter_id: sema_symbol_id_of(program, ^lambda_context, parameter_key)
+        parameter_symbol: Symbol{id: parameter_id, kind: SymbolKind.Parameter, name: parameter.name, module_identity: environment.module_identity, owner: Val(parameter_owner), span: parameter.name_span, ty: Val(parameter_type), visibility: 0}
         if !sema_scope_declare_local(^check.scopes, parameter_symbol, parameter_key, (host_callback && host_write) || convention == AccessConvention.Write, convention, None, false) {
             check.diagnostics.push(sema_already_defined(parameter.name, parameter.name_span))
             return None
@@ -2405,7 +2405,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
         .Expr(value) -> {
             body_start: check.diagnostics.len()
             sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
-            checked_value: if sema_expression_lambda_uses_expected_ret(value, expected_ret, check) { sema_check_expression(value, expected_ret, ^check) } else { sema_check_expression(value, body_expected, ^check) }
+            checked_value: if sema_expression_lambda_uses_expected_ret(value, expected_ret, program, environment, check) { sema_check_expression(value, expected_ret, program, environment, ^check) } else { sema_check_expression(value, body_expected, program, environment, ^check) }
             sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
             sema_ownership_keep_share_found(^check.state, lambda_state)
             sema_ownership_keep_mutations(^check.state, lambda_state)
@@ -2413,7 +2413,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
                 sema_expression_lambda_keep_waits(lambda_context, ^check.context, name_reference_start)
                 if !inline_loop && expected_ret == .Val(required) && !sema_expression_lambda_type_is_result(required) {
                     sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
-                    sema_expression_lambda_return_replace_mismatch(required, value, lambda.span, body_start, ^check)
+                    sema_expression_lambda_return_replace_mismatch(required, value, lambda.span, body_start, program, environment, ^check)
                     sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
                 }
                 return None
@@ -2444,7 +2444,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
                 lambda_context.value_tail_span = sema_stmt_value_tail_marker(statements)
             }
             sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
-            checked_block: sema_check_statements(statement_body, statement_return, ^check, 0)
+            checked_block: sema_check_statements(statement_body, statement_return, program, environment, ^check, 0)
             sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
             lambda_context.value_tail_span = saved_value_tail
             sema_ownership_keep_share_found(^check.state, lambda_state)
@@ -2469,8 +2469,8 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
             ^shared_tail: SemaSharedBound?{None}
             if !inline_loop && tail_source == .Val(last_line) && (body_expected == None || body_expected == (Type.Named{name: "Unit"})) {
                 sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
-                shared_tail = sema_shared_access_place_call_bound(last_line, ^check)
-                if shared_tail != None && body_expected == None && !sema_expression_lambda_tail_is_unit(last_line, ^check) {
+                shared_tail = sema_shared_access_place_call_bound(last_line, program, environment, ^check)
+                if shared_tail != None && body_expected == None && !sema_expression_lambda_tail_is_unit(last_line, program, environment, ^check) {
                     shared_tail = None
                 }
                 sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
@@ -2479,8 +2479,8 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
                 shared_tail == .Val(bound_tail) -> {
                     tail: tail_source ?? Expr.Unit{span: lambda.span, id: AST_NODE_GENERATED}
                     sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
-                    edited: sema_stmt_check_shared_bound(bound_tail, ^check)
-                    sema_shared_cycle_check_hoisted_call(tail, ^check)
+                    edited: sema_stmt_check_shared_bound(bound_tail, program, environment, ^check)
+                    sema_shared_cycle_check_hoisted_call(tail, program, environment, ^check)
                     sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
                     sema_ownership_keep_share_found(^check.state, lambda_state)
                     sema_ownership_keep_mutations(^check.state, lambda_state)
@@ -2495,7 +2495,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
                     tail: tail_source ?? Expr.Unit{span: lambda.span, id: AST_NODE_GENERATED}
                     tail_start: check.diagnostics.len()
                     sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
-                    checked_tail_value: if sema_expression_lambda_uses_expected_ret(tail, expected_ret, check) { sema_check_expression(tail, expected_ret, ^check) } else { sema_check_expression(tail, body_expected, ^check) }
+                    checked_tail_value: if sema_expression_lambda_uses_expected_ret(tail, expected_ret, program, environment, check) { sema_check_expression(tail, expected_ret, program, environment, ^check) } else { sema_check_expression(tail, body_expected, program, environment, ^check) }
                     sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
                     sema_ownership_keep_share_found(^check.state, lambda_state)
                     sema_ownership_keep_mutations(^check.state, lambda_state)
@@ -2505,7 +2505,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
                         sema_expression_lambda_keep_waits(lambda_context, ^check.context, name_reference_start)
                         if !inline_loop && statements.len() == 1 && expected_ret == .Val(required) && !sema_expression_lambda_type_is_result(required) {
                             sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
-                            sema_expression_lambda_return_replace_mismatch(required, tail, lambda.span, tail_start, ^check)
+                            sema_expression_lambda_return_replace_mismatch(required, tail, lambda.span, tail_start, program, environment, ^check)
                             sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
                         }
                         return None
@@ -2539,15 +2539,15 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
             // A declared `module.Name` slot and a written `Name` item are one
             // type: both sides are compared in their resolved form.
             if expected_ret == .Val(.List(expected_item)) {
-                resolved_expected: sema_expr_expected_type(expected_item, check.environment.*, check.program.*)
-                resolved_item: sema_expr_expected_type(item_type, check.environment.*, check.program.*)
+                resolved_expected: sema_expr_expected_type(expected_item, environment, program)
+                resolved_item: sema_expr_expected_type(item_type, environment, program)
                 if !type_identity_equal(resolved_item, resolved_expected) {
                     common: sema_expr_numeric_join(resolved_item, resolved_expected) ?? {
-                        check.diagnostics.push(sema_type_mismatch(Type.List{element: expected_item}, Type.List{element: item_type}, lambda.span, check.program.*))
+                        check.diagnostics.push(sema_type_mismatch(Type.List{element: expected_item}, Type.List{element: item_type}, lambda.span, program))
                         return None
                     }
                     if !type_identity_equal(common, resolved_expected) {
-                        check.diagnostics.push(sema_type_mismatch(Type.List{element: expected_item}, Type.List{element: item_type}, lambda.span, check.program.*))
+                        check.diagnostics.push(sema_type_mismatch(Type.List{element: expected_item}, Type.List{element: item_type}, lambda.span, program))
                         return None
                     }
                 }
@@ -2556,7 +2556,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
             body_result_ty = Type.List{element: item_type}
             if executable.in_place() == .Val(body_val) {
                 if body_val.in_place() == .Block(checked_body) {
-                    if !sema_loop_value_lower_collecting_body(^checked_body, item_type, lambda.span, ^check) { return None }
+                    if !sema_loop_value_lower_collecting_body(^checked_body, item_type, lambda.span, program, environment, ^check) { return None }
                 }
             }
         }
@@ -2591,7 +2591,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
     ^effect_edges: [String]{}
     ^effect_spans: [TEffectSpan]{}
     ^effect_maximal: false
-    sema_expression_lambda_add_effect_facts(check.program.*, lambda_context, call_fact_start, ^direct_effects, ^effect_edges, ^effect_spans, ^effect_maximal)
+    sema_expression_lambda_add_effect_facts(program, lambda_context, call_fact_start, ^direct_effects, ^effect_edges, ^effect_spans, ^effect_maximal)
     ^effect_seed: [String]{}
     loop name in direct_effects { sema_expression_lambda_append_name(^effect_seed, name) }
     lambda_work.meta.effect_direct = direct_effects
@@ -2720,7 +2720,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
             // (`items.push(n)`) is known only now; the lambda borrows that local
             // too, or the write would land on a copy made at creation.
             if !host_stored && escape_fact == (Val(true)) && lambda_work.meta.mut_captures.len() > 0 && sema_ownership_is_direct_call_lambda(check.state, lambda.span) {
-                refined: sema_expression_lambda_bound_capture_escapes(lambda, lambda_work.meta.mut_captures, ^check)
+                refined: sema_expression_lambda_bound_capture_escapes(lambda, lambda_work.meta.mut_captures, program, environment, ^check)
                 if refined == (Val(false)) { escape_fact = Val(false) }
             }
             if capture_keys.len() > 0 && escape_fact == None { return None }
@@ -2747,7 +2747,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
                 key: binding.symbol.id
                 if binding.frame < frame && capture_keys.contains(key) {
                     sema_expression_lambda_add_capture_key(^found_capture_keys, key)
-                    capture_ty: sema_scope_binding_type(check.environment.*, check.scopes, index) ?? return None
+                    capture_ty: sema_scope_binding_type(environment, check.scopes, index) ?? return None
                     ^local: checked_symbol_local(binding.symbol.name, binding.symbol.span, binding.symbol.id, capture_ty)
                     local.mutable = binding.mutable
                     local.integer_bounds = binding.integer_bounds
@@ -2789,13 +2789,13 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
                         // or a `#Local` value (a `Fixed` handle), is refused
                         // there (E1102), not moved into the task first: a body
                         // that consumes it has already given it up.
-                        task_body && sema_expression_lambda_refused_crossing(capture_ty, check) -> {}
+                        task_body && sema_expression_lambda_refused_crossing(capture_ty, program, environment, check) -> {}
                         // An Atomic cell a task does not take is neither copied nor
                         // moved into it: the task holds the owner's cell by address
                         // (ir_lambda_box), and the crossing check admits that borrow
                         // for a `task.group` child or refuses it (E1102,
                         // sema_taskgroup_check_lambda_captures).
-                        task_body && !explicit_move && sema_taskgroup_holds_atomic(capture_ty, check.environment.*, check.program.*, ^atomic_walk) -> {}
+                        task_body && !explicit_move && sema_taskgroup_holds_atomic(capture_ty, environment, program, ^atomic_walk) -> {}
                         !escapes -> {
                             if explicit_move {
                                 sema_expression_lambda_append_name(^lambda_work.meta.moved_captures, binding.symbol.name)
@@ -2817,7 +2817,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
                                 check.diagnostics.push(sema_expression_lambda_view_diagnostic(binding.symbol.name, binding.symbol.span))
                                 return None
                             }
-                            facts: sema_copy_classify(capture_ty, SemaCopyIntent.Clone, check.environment.*, check.program.*, check.context.generic_params, binding.string_view)
+                            facts: sema_copy_classify(capture_ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, binding.string_view)
                             if !facts.complete {
                                 sema_check_unsupported(^check.context, "the copy of captured `{binding.symbol.name}` (`{type_name(capture_ty)}`) has no complete classification")
                                 return None
@@ -2838,7 +2838,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
                             left_captures.push(captures.len() - 1)
                         }
                         else -> {
-                            facts: sema_copy_classify(capture_ty, SemaCopyIntent.Clone, check.environment.*, check.program.*, check.context.generic_params, binding.string_view)
+                            facts: sema_copy_classify(capture_ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, binding.string_view)
                             if !facts.complete {
                                 sema_check_unsupported(^check.context, "the copy of captured `{binding.symbol.name}` (`{type_name(capture_ty)}`) has no complete classification")
                                 return None
@@ -2870,7 +2870,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
                                     // loop, is E0121.
                                     sema_expression_lambda_append_name(^lambda_work.meta.moved_captures, binding.symbol.name)
                                     consumer: if task_body { "a task that captures it" } else { "an escaping lambda" }
-                                    if !sema_ownership_mark_move(^check.state, Expr.Ident{name: binding.symbol.name, span: lambda.span, id: AST_NODE_GENERATED}, check.scopes, consumer, ^check.diagnostics) {
+                                    if !sema_ownership_mark_move(program, environment, ^check.state, Expr.Ident{name: binding.symbol.name, span: lambda.span, id: AST_NODE_GENERATED}, check.scopes, consumer, ^check.diagnostics) {
                                         return None
                                     }
                                 }
@@ -2934,7 +2934,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
     if (failure_open || (lambda.result != None && !sema_expression_lambda_type_is_result(expected_ret ?? Type.Named{name: "Unit"}))) && lambda_work.meta.fallible_propagation && ret_ty == .Result(success, _) {
         fit_ty = success
     }
-    if expected_ret != None && !sema_expression_lambda_return_fits(expected_ret ?? fit_ty, fit_ty, check) {
+    if expected_ret != None && !sema_expression_lambda_return_fits(expected_ret ?? fit_ty, fit_ty, program, environment, check) {
         // The inferred carrier cannot fit a plain expected return: the failure
         // has no route out of this callback (E0403).
         if lambda_work.meta.fallible_propagation && ret_ty == .Result(_, inferred_error) {
@@ -2942,7 +2942,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
             check.diagnostics.push(sema_failure_no_carrier(inferred_error, body_span, true))
             return None
         }
-        check.diagnostics.push(sema_type_mismatch(expected_ret ?? ret_ty, ret_ty, lambda.span, check.program.*))
+        check.diagnostics.push(sema_type_mismatch(expected_ret ?? ret_ty, ret_ty, lambda.span, program))
         return None
     }
     // A concrete lambda's checked body, not a same-named file function,
@@ -2969,10 +2969,10 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
     // E2305. The enclosing function's receiver and parameters stay stable
     // sources; the check only reports, and leaves the lambda's recorded
     // provenance as it was.
-    view_graph: check.program.registration_graph
+    view_graph: program.registration_graph
     if ast_lambda_single_expr_span(lambda.body) != None {
         ^view_seen: [U32:Bool]{}
-        if sema_check_type_contains_view(view_graph, check.environment.module_identity, ret_ty, ^view_seen) {
+        if sema_check_type_contains_view(view_graph, environment.module_identity, ret_ty, ^view_seen) {
             was_empty_receiver: lambda_context.return_view_receiver_key == ""
             saved_keys_len: lambda_context.return_view_parameter_keys.len()
             if was_empty_receiver {
@@ -3073,7 +3073,7 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
         effect_scope: effect_scope_descriptor("a lambda in {check.context.function_name}", "", false, written_row),
     }
     result: sema_tree_node(fn_ty, TExprKind.Lambda{value: lambda_value}, lambda.span)
-    checked_opt: if arity_reported || ((host_callback || open_result) && (expected_ret == None || failure_open)) { Val(result) } else { sema_expr_expected(result, expected, check.environment.*, check.program.*, ^check.diagnostics) }
+    checked_opt: if arity_reported || ((host_callback || open_result) && (expected_ret == None || failure_open)) { Val(result) } else { sema_expr_expected(result, expected, environment, program, ^check.diagnostics) }
     if checked_opt == .None {
         sema_ownership_note_lambda_body(^check.state, lambda_state.move())
         return None

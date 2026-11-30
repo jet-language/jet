@@ -38,11 +38,11 @@ sema_expr_empty_brace_collection: fn(type_name: String, fields: [ExprField], exp
     None
 }
 
-sema_expr_check_brace_literal: fn(type_name: String, type_args: [Type], fields: [ExprField], inferred: Bool, as_trait: String?, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
-    if sema_expr_empty_brace_collection(type_name, fields, expected, check.environment.*, check.program.*) == .Val(collection) {
-        return sema_check_typed_literal(Val(collection), TypedLitBody.Empty, span, expected, ^check)
+sema_expr_check_brace_literal: fn(type_name: String, type_args: [Type], fields: [ExprField], inferred: Bool, as_trait: String?, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    if sema_expr_empty_brace_collection(type_name, fields, expected, environment, program) == .Val(collection) {
+        return sema_check_typed_literal(Val(collection), TypedLitBody.Empty, span, expected, program, environment, ^check)
     }
-    sema_expression_struct_literal(type_name, type_args, fields, inferred, as_trait, span, expected, ^check)
+    sema_expression_struct_literal(type_name, type_args, fields, inferred, as_trait, span, expected, program, environment, ^check)
 }
 
 // A Core row's type (a builtin Core record's field, a fixed Core call's
@@ -78,8 +78,8 @@ sema_expr_expected_trait_coercion: fn(value: ^^TExpr, required: Type, offered: T
 // type is already fixed, so the lift never picks a callee or infers a generic;
 // it adds exactly one `Present` last. A value that is already optional or
 // fallible, or that never returns, keeps the ordinary checks (E0108/E0309).
-sema_expr_optional_lift: fn(value: TExpr, required: Type, offered: Type, check: SemaBodyCheck) -> TExpr? {
-    lifted_type: sema_expr_optional_lift_type(required, offered, check.environment.*, check.program.*) ?? return None
+sema_expr_optional_lift: fn(value: TExpr, required: Type, offered: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TExpr? {
+    lifted_type: sema_expr_optional_lift_type(required, offered, environment, program) ?? return None
     // copy: the caller keeps its operand; the lifted node owns its own.
     Val(sema_tree_node(lifted_type, TExprKind.Present{value: value.copy()}, value.span))
 }
@@ -89,17 +89,17 @@ sema_expr_optional_lift: fn(value: TExpr, required: Type, offered: Type, check: 
 // (a type parameter, `Dyn`, a union's named case). Every other type is never
 // None: a struct such as `FileLock`, an enum (no variant can be named `None`),
 // a distinct type, a number, a string, a list.
-sema_expr_can_hold_none: fn(ty: Type, check: SemaBodyCheck) -> Bool {
-    resolved: sema_expr_expected_type(sema_expr_unwrap_tag(ty), check.environment.*, check.program.*)
+sema_expr_can_hold_none: fn(ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    resolved: sema_expr_expected_type(sema_expr_unwrap_tag(ty), environment, program)
     if resolved == {
         .Option(_) | .Case(_, _) -> return true
-        .Tagged(_, inner) -> return sema_expr_can_hold_none(inner, check)
+        .Tagged(_, inner) -> return sema_expr_can_hold_none(inner, program, environment, check)
         .Union(members) -> {
             loop member in members {
-                if sema_expr_can_hold_none(member, check) { return true }
+                if sema_expr_can_hold_none(member, program, environment, check) { return true }
             }
         }
-        .Named(_) | .Never | .Apply(_, _) -> return sema_expr_nominal_can_hold_none(resolved, check)
+        .Named(_) | .Never | .Apply(_, _) -> return sema_expr_nominal_can_hold_none(resolved, program, environment, check)
         .Int | .Float | .Float32 | .Bool | .String | .Char | .IntN(_, _) | .InlineRange(_, _, _) | .Quantity(_, _) | .Measure(_) -> {}
         .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Tuple(_) | .FixedList(_, _) | .TraitObject(_) -> {}
     }
@@ -109,14 +109,14 @@ sema_expr_can_hold_none: fn(ty: Type, check: SemaBodyCheck) -> Bool {
 // The nominal side of sema_expr_can_hold_none: a struct, an enum and a
 // distinct type are never None. A type parameter, `Dyn` and a name sema has
 // no struct, enum or distinct row for stay open.
-sema_expr_nominal_can_hold_none: fn(ty: Type, check: SemaBodyCheck) -> Bool {
+sema_expr_nominal_can_hold_none: fn(ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if ty == .Named(name) {
-        if sema_type_name_is_generic(check.environment.generic_params, name) || sema_dyn_is_type(ty) {
+        if sema_type_name_is_generic(environment.generic_params, name) || sema_dyn_is_type(ty) {
             return true
         }
     }
-    graph: check.program.registration_graph
-    row: sema_type_resolve_nominal_row_at(graph, ty, sema_scope_caller_row(check.environment.*, graph)) ?? return true
+    graph: program.registration_graph
+    row: sema_type_resolve_nominal_row_at(graph, ty, sema_scope_caller_row(environment, graph)) ?? return true
     kind: sema_scope_nominal_kind(graph, row.module_index, row.row) ?? return true
     if kind == {
         .Struct | .Enum | .Distinct -> return false
@@ -129,8 +129,8 @@ sema_expr_nominal_can_hold_none: fn(ty: Type, check: SemaBodyCheck) -> Bool {
 // when `ty` is never None: the comparison answers the same every time. One
 // E0109 for both spellings, whether `== None` reached sema as a pattern test
 // or as a comparison.
-sema_expr_none_comparison_refused: fn(ty: Type, equal: Bool, span: Span, check: SemaBodyCheck) -> Diagnostic? {
-    if sema_expr_can_hold_none(ty, check) { return None }
+sema_expr_none_comparison_refused: fn(ty: Type, equal: Bool, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Diagnostic? {
+    if sema_expr_can_hold_none(ty, program, environment, check) { return None }
     answer: if equal { "false" } else { "true" }
     Val(sema_error("E0109", span, "only an optional value can be compared with `None`, but this is {sema_type_show(ty)}", "a value whose type isn't optional is never None, so this comparison is always {answer}", "remove the comparison, or give the value an optional type such as `{type_name(ty)}?` if it can be missing"))
 }

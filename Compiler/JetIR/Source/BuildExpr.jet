@@ -237,9 +237,6 @@ ir_window_cells: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, captured: [String]
 ir_window_cells_in: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, nodes: [BodyNode], names: ^[String]) {
     loop node in nodes {
         if node.kind == .Borrow(inner, access) {
-            if ir_link_inner(ir_ty(m, p, b, node.id)) != None && ir_body_node(p, b, inner).kind == .Local(local) {
-                if !names.contains(local.name) { names.push(local.name) }
-            }
             if access == .Write && ir_body_node(p, b, inner).kind == .Local(local) {
                 if ir_node_row(^m, p, b, inner) == .Val(row) {
                     if ir_option_inline(m, row) && !names.contains(local.name) {
@@ -2499,7 +2496,6 @@ ir_expr_slot_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, 
             self_slot: if {
                 receiver_access == "write" -> ir_place_address(^m, p, ^b, receiver, ^backs, span)
                 receiver_access == "move" -> ir_move_receiver(^m, p, ^b, receiver, span)
-                ir_body_node(p, b, receiver).kind == .Deref(ptr) && ir_link_inner(ir_ty(m, p, b, ptr)) != None -> ir_link_read_deref_scoped(^m, p, ^b, receiver_ty, ptr, ^backs, span)
                 else -> ir_expr(^m, p, ^b, receiver)
             }
             if ir_failed(b) { return -1 }
@@ -3245,9 +3241,6 @@ ir_option_unwrap: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, inner: Int, span
 // it; the pointee's owner keeps it, so a consumer takes its own copy.
 ir_raw_deref: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, value: Int, span: Span) -> Int {
     row: ir_value_type(^m, p, ty) ?? return ir_type_fail(^b, span, ty)
-    if ir_link_inner(ir_ty(m, p, b, value)) != None {
-        return ir_link_deref_read(^m, p, ^b, row, value, span)
-    }
     if ir_allocator_view_type(ir_ty(m, p, b, value)) {
         storage: ir_view_address(^m, p, ^b, value, span)
         if ir_failed(b) || storage < 0 { return -1 }
@@ -4134,9 +4127,6 @@ ir_copy_word: fn(m: IRModule, b: ^IRBuilder, slot: Int, row: Int) -> Int {
 // instance's concrete owner has; a Prelude owner's crosses its runtime route
 // `<path>.<member>` with the arguments' borrow mask.
 ir_static_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, owner: TStaticOwner, owner_type: Type?, method: TMethodRef, type_args: [Type], args: [BodyCallArg], span: Span) -> Int {
-    if owner == .User(owner_name) && owner_name == "__jet_link" {
-        return ir_link_static_call(^m, p, ^b, ty, method.name, type_args, args, span)
-    }
     if owner == .Prelude(rooted, path, _) {
         if method.trait_owner != None {
             return ir_fail_slot(^b, span, "trait-qualified Prelude static call {path}.{method.name}")
@@ -4941,9 +4931,6 @@ ir_call_row: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, type_args: 
         } else if lend && ir_lent_carrier_arg(p, b, arg.value) && (ir_node_row(^m, p, b, arg.value) ?? -1) == param_row {
             carrier_ty: ir_ty(m, p, b, arg.value)
             slot = ir_carrier_lent(^m, p, ^b, carrier_ty, arg.value, ^lends, span)
-        } else if lend && ir_body_node(p, b, arg.value).kind == .Deref(ptr) && ir_link_inner(ir_ty(m, p, b, ptr)) != None && (ir_node_row(^m, p, b, arg.value) ?? -1) == param_row {
-            deref_ty: ir_ty(m, p, b, arg.value)
-            slot = ir_link_read_deref_scoped(^m, p, ^b, deref_ty, ptr, ^backs, span)
         } else { slot = ir_value_as(^m, p, ^b, arg.value, param_row, span) }
         if ir_failed(b) { return -1 }
         // A call whose result is a view (`-> T from x`) may borrow from a
@@ -5340,7 +5327,7 @@ ir_place_needs_address_in: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, node: Bo
         if call == .TupleIndex(receiver, _) { return ir_place_needs_address(^m, p, b, receiver) }
         return false
     }
-    if node.kind == .Deref(pointer) { return ir_link_inner(ir_ty(m, p, b, pointer)) != None }
+    if node.kind == .Deref(_) { return false }
     if node.kind == {
         .Borrow(inner, _) -> return ir_place_needs_address(^m, p, b, inner)
         .Move(inner) -> return ir_place_needs_address(^m, p, b, inner)
@@ -5515,9 +5502,6 @@ ir_place_address_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, n
     // pointee's own storage at the pointer, once the sentry passes the write.
     if node.kind == .Deref(pointer) {
         row: ir_value_type(^m, p, place_ty) ?? return ir_type_fail(^b, span, place_ty)
-        if ir_link_inner(ir_ty(m, p, b, pointer)) != None {
-            return ir_link_write_deref_address(^m, p, ^b, row, pointer, ^backs, span)
-        }
         ^target: -1
         if ir_allocator_view_type(ir_ty(m, p, b, pointer)) {
             target = ir_view_address(^m, p, ^b, pointer, span)
@@ -8977,7 +8961,6 @@ ir_range_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, start: I
 // `Pin<T>` (`mem.pin(place)`) holds as a pointer.
 ir_borrow: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, value: Int, access: AccessConvention, span: Span) -> Int {
     if ir_pin_target(p, ty) != None { return ir_pin_address(^m, p, ^b, ty, value, span) }
-    if ir_link_inner(ty) != None { return ir_link_brief(^m, p, ^b, ty, value, span) }
     value_ty: ir_ty(m, p, b, value)
     if access == .Read {
         if ir_body_node(p, b, value).kind == .Slice(base, start, end, range, location) {

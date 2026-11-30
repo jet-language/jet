@@ -14,7 +14,6 @@ Run a lesson from the repository root, for example `jet run Examples/Memory/<Les
 - [EntityTree](EntityTree.jet)
 - [EntityWorld](EntityWorld.jet) — Slots: `Slots<T>`/`ID<T>` — a generational value store.
 - [ExpiringSecret](ExpiringSecret.jet)
-- [LiveLinks](LiveLinks.jet) — Live links (`@T`): shared references with auto-deref reads/writes, value equality (`==`), identity comparison (`.same()`), and recursive optional links (`@Node?`).
 - [LocalCache](LocalCache.jet)
 - [Memoize](Memoize.jet) — Pure function-result memoization has one bounded default and one explicit unbounded spelling.
 - [MethodFootprint](MethodFootprint.jet) — Sema infers the record fields each method reads or changes through `self`; an expert may state them on the receiver with `^self.field` or the member spread…
@@ -27,6 +26,7 @@ Run a lesson from the repository root, for example `jet run Examples/Memory/<Les
 - [ScopeCloseSafetyNet](ScopeCloseSafetyNet.jet) — Automatic scope-end cleanup is the safety net.
 - [ScopeCloseSafetyNetPanic](ScopeCloseSafetyNetPanic.jet) — A panic still runs the automatic scope-end close for every live `Close` local of the stopping function before the process stops, in reverse declaration order.
 - [ScopeGuard](ScopeGuard.jet) — Scope-exit cleanup via `core.mem.scope.guard`.
+- [SharedLinks](SharedLinks.jet) — Shared links: one `Shared<T>` object reached from many places, with direct field reads and writes, identity through `.same()`, a `Shared<Node>?` chain and a `Shared.Weak<T>` link back written through with `?.`.
 - [StreamStore](StreamStore.jet) — `mem.stream_store(dst, value)` is `dst = value` written without filling the cache.
 - [StringStorage](StringStorage.jet) — Where a String's bytes live: in the String itself up to 23 bytes, in the program image for a literal, else a range of a shared buffer that slices share and appends and prepends grow into.
 - [TakeLastUse](TakeLastUse.jet) — Call-site moves: an unmarked argument to a take (`^^T`) parameter moves when the call is the name's last use, exactly as `name.move()` would.
@@ -63,6 +63,7 @@ Specialized state holders kept outside everyday first fixes (prefer a plain valu
 - [SharedGuardProjection](Shared/SharedGuardProjection.jet) — Map and split an edit guard into direct fields.
 - [SharedGuardQueue](Shared/SharedGuardQueue.jet)
 - [SharedSame](Shared/SharedSame.jet)
+- [SharedTaskCrossing](Shared/SharedTaskCrossing.jet)
 - [SharedTransact](Shared/SharedTransact.jet)
 - [SharedWeakCycle](Shared/SharedWeakCycle.jet)
 - [ShareOnReuse](Shared/ShareOnReuse.jet) — An unmarked use gives a value away only when it is the name's last use.

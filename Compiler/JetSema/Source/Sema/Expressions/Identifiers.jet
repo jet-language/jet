@@ -26,7 +26,7 @@ use jet_foundation.[
 // body builds as `.Preparation`, the build entry's copy as `.Build` and the
 // program as `.Runtime` (JetIR BuildExpr.jet), so each copy folds its own
 // `if #phase == ...`.
-sema_expr_check_site_root: fn(name: String, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_site_root: fn(name: String, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if name == "#caller" {
         row: sema_diagnostic_row("E2427")
         check.diagnostics.push(sema_error("E2427", span, row.what, row.why, row.fix))
@@ -36,28 +36,28 @@ sema_expr_check_site_root: fn(name: String, span: Span, expected: Type?, check: 
         lexical: if check.scopes.comptime_execution_depth > 0 { "Preparation" } else { "Runtime" }
         written: Expr.EnumLit{type_name: "Phase", variant: lexical, variant_span: None, args: [EnumLitArg]{}, leading_dot: false, span: span, id: AST_NODE_GENERATED}
         if check.scopes.comptime_execution_depth > 0 {
-            return sema_check_expression(written, expected, ^check)
+            return sema_check_expression(written, expected, program, environment, ^check)
         }
         // A `Phase` that is not the enum reports as the written `Phase.Runtime` would.
-        owner: sema_expression_type_symbol(^check.scopes, check.environment.*, check.program.*, "Phase") ?? return sema_check_expression(written, expected, ^check)
-        if !sema_scope_declaration_is(check, owner.id, SemaScopeDeclarationKind.Enum) {
-            return sema_check_expression(written, expected, ^check)
+        owner: sema_expression_type_symbol(^check.scopes, environment, program, "Phase") ?? return sema_check_expression(written, expected, program, environment, ^check)
+        if !sema_scope_declaration_is(program, environment, check, owner.id, SemaScopeDeclarationKind.Enum) {
+            return sema_check_expression(written, expected, program, environment, ^check)
         }
-        phase_ty: sema_expression_field_owner_type(check.environment.*, check.program.*, owner.module_identity, Type.Named{name: owner.name}, [String]{})
-        owner_text: sema_scope_module_text(check.environment.*, check.program.*, owner.module_identity)
-        owner_key: sema_symbol_key(check.program.*, check.context, owner.id)
-        preparation: sema_symbol_id(check.program.*, ^check.context, SymbolKind.Variant, owner_text, owner_key, "Preparation")
-        build: sema_symbol_id(check.program.*, ^check.context, SymbolKind.Variant, owner_text, owner_key, "Build")
-        runtime: sema_symbol_id(check.program.*, ^check.context, SymbolKind.Variant, owner_text, owner_key, "Runtime")
+        phase_ty: sema_expression_field_owner_type(environment, program, owner.module_identity, Type.Named{name: owner.name}, [String]{})
+        owner_text: sema_scope_module_text(environment, program, owner.module_identity)
+        owner_key: sema_symbol_key(program, check.context, owner.id)
+        preparation: sema_symbol_id(program, ^check.context, SymbolKind.Variant, owner_text, owner_key, "Preparation")
+        build: sema_symbol_id(program, ^check.context, SymbolKind.Variant, owner_text, owner_key, "Build")
+        runtime: sema_symbol_id(program, ^check.context, SymbolKind.Variant, owner_text, owner_key, "Runtime")
         copy_phase: NodeKind.CopyPhase{
             owner: owner.id,
             preparation: preparation,
             build: build,
             runtime: runtime,
         }
-        return sema_expr_expected(sema_node(^check.context, phase_ty, copy_phase, span), expected, check.environment.*, check.program.*, ^check.diagnostics)
+        return sema_expr_expected(sema_node(^check.context, phase_ty, copy_phase, span), expected, environment, program, ^check.diagnostics)
     }
-    sema_check_expression(sema_site_location_expr("SourceLocation", check.environment.*, check.program.*, check.scopes, span), expected, ^check)
+    sema_check_expression(sema_site_location_expr("SourceLocation", environment, program, check.scopes, span), expected, program, environment, ^check)
 }
 
 // A `#here` parameter default is E2428: it would name the declaration, and
@@ -74,7 +74,7 @@ sema_site_root_name: fn(name: String) -> Bool {
     name == "#here" || name == "#caller" || name == "#phase"
 }
 
-sema_expr_check_identifier: fn(name: String, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_identifier: fn(name: String, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     diagnostics_before: check.diagnostics.len()
     if sema_scope_has_loop_label(check.scopes, name) {
         check.diagnostics.push(sema_error("E0988", span, "loop label `{name}` is not a runtime value", "a loop label names a control-flow destination, so it cannot be read, passed, or stored", "use `break({name})` or `skip({name})` to control the loop"))
@@ -88,8 +88,8 @@ sema_expr_check_identifier: fn(name: String, span: Span, expected: Type?, check:
     // reads this binding again (sema_expr_check_ident only reads the table).
     unresolved_index: sema_scope_resolve_index(check.scopes, name)
     if unresolved_index == .Val(unresolved) {
-        if check.scopes.bindings[unresolved].symbol.kind == SymbolKind.Constant && sema_scope_binding_type(check.environment.*, check.scopes, unresolved) == None {
-            check.context.name_references.push(sema_name_reference(span, sema_scope_binding_symbol(check.environment.*, check.scopes, unresolved), Val(SymbolKind.Constant)))
+        if check.scopes.bindings[unresolved].symbol.kind == SymbolKind.Constant && sema_scope_binding_type(environment, check.scopes, unresolved) == None {
+            check.context.name_references.push(sema_name_reference(span, sema_scope_binding_symbol(environment, check.scopes, unresolved), Val(SymbolKind.Constant)))
             // A comptime item check reads this reference as a dependency wait; a
             // body check after the comptime run reaches here only when the
             // constant's value never landed, which the reason names.
@@ -100,7 +100,7 @@ sema_expr_check_identifier: fn(name: String, span: Span, expected: Type?, check:
     // A prepared local reads as its compile-time value.
     if unresolved_index == .Val(prepared_index) {
         if check.scopes.bindings[prepared_index].prepared != None {
-            prepared_binding: sema_scope_binding_row(check.environment.*, check.scopes, prepared_index)
+            prepared_binding: sema_scope_binding_row(environment, check.scopes, prepared_index)
             if prepared_binding.prepared == .Val(known) {
                 prepared_ty: prepared_binding.symbol.ty ?? {
                     sema_check_unsupported(^check.context, "prepared local `{name}` (read at offset {span.start}) has no checked type")
@@ -118,23 +118,23 @@ sema_expr_check_identifier: fn(name: String, span: Span, expected: Type?, check:
                     return None
                 }
                 if sema_compiler_host_value_held(prepared_ty) == .Val(held) {
-                    sema_compiler_host_value_runtime_read(name, held, span, check.scopes, check.environment.*, check.program.*, ^check.diagnostics)
+                    sema_compiler_host_value_runtime_read(name, held, span, check.scopes, environment, program, ^check.diagnostics)
                 }
-                sema_comptime_use_value_read(name, prepared_ty, span, check.environment.*, check.program.*, check.scopes, ^check.diagnostics)
-                prepared: sema_fact_prepared_expr(known, prepared_ty, span, check.environment.*, check.program.*, ^check.context) ?? return None
-                return sema_expr_expected_owned(prepared, expected, check.environment.*, check.program.*, ^check.diagnostics)
+                sema_comptime_use_value_read(name, prepared_ty, span, environment, program, check.scopes, ^check.diagnostics)
+                prepared: sema_fact_prepared_expr(known, prepared_ty, span, environment, program, ^check.context) ?? return None
+                return sema_expr_expected_owned(prepared, expected, environment, program, ^check.diagnostics)
             }
         }
     }
     // A name bound to a number literal reads, where its own type is refused,
     // as that literal written here (Expressions/NumberNames.jet).
     if unresolved_index == .Val(number_index) && check.scopes.bindings[number_index].number_literal != None {
-        number_read: sema_expr_number_name_read(name, span, number_index, expected, false, ^check)
+        number_read: sema_expr_number_name_read(name, span, number_index, expected, false, program, environment, ^check)
         if number_read.handled { return number_read.value }
     }
     // So does a module constant bound to a number literal.
     if expected != None && unresolved_index == .Val(constant_index) && check.scopes.bindings[constant_index].symbol.kind == SymbolKind.Constant {
-        constant_read: sema_expr_number_constant_read(name, span, constant_index, expected, ^check)
+        constant_read: sema_expr_number_constant_read(name, span, constant_index, expected, program, environment, ^check)
         if constant_read.handled { return constant_read.value }
     }
     // E0420: a `Type{ uninit }` binding read before
@@ -144,27 +144,27 @@ sema_expr_check_identifier: fn(name: String, span: Span, expected: Type?, check:
     }
     // The ambient `input`, when no binding shadows it: the program's lines.
     if unresolved_index == None && name == "input" {
-        return sema_call_check_ambient_input(span, expected, ^check)
+        return sema_call_check_ambient_input(span, expected, program, environment, ^check)
     }
     // A builtin type's name (`Int`, `U8`), which no binding or declaration
     // holds, is that type's value where a `Type` is expected, and so is a
     // type parameter's, the type each instance fills it with.
-    if unresolved_index == None && (!(foundation_named_type(name) == .Named(_)) || sema_type_name_is_generic(check.environment.generic_params, name)) {
-        type_value: sema_type_value_name(name, span, expected, ^check)
+    if unresolved_index == None && (!(foundation_named_type(name) == .Named(_)) || sema_type_name_is_generic(environment.generic_params, name)) {
+        type_value: sema_type_value_name(name, span, expected, program, environment, ^check)
         if type_value != None { return type_value }
     }
     // A module named as a value is its Module record (ModuleMeta.jet).
     if unresolved_index == .Val(alias_index) {
         alias_kind: check.scopes.bindings[alias_index].symbol.kind
         if alias_kind == SymbolKind.Module || alias_kind == SymbolKind.Import {
-            graph: check.program.registration_graph
-            if sema_registration_lookup_qualified(graph, check.environment.module_identity, name, SEMA_MODULE_META) == .Val(record) {
-                read: sema_expression_module_constant_read(graph, record, name, span, expected, ^check)
+            graph: program.registration_graph
+            if sema_registration_lookup_qualified(graph, environment.module_identity, name, SEMA_MODULE_META) == .Val(record) {
+                read: sema_expression_module_constant_read(graph, record, name, span, expected, program, environment, ^check)
                 if read.handled { return read.value }
             }
         }
     }
-    value: sema_expr_check_ident_resolved(name, span, unresolved_index, expected, check.environment.*, check.program.*, ^check.scopes, ^check.context, ^check.diagnostics) ?? {
+    value: sema_expr_check_ident_resolved(name, span, unresolved_index, expected, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? {
         // A read the check refuses (the value doesn't fit here) still names
         // its binding: the error belongs to that read of that name.
         if unresolved_index == .Val(refused) { sema_expr_note_name_reference(span, refused, ^check) }
@@ -173,9 +173,9 @@ sema_expr_check_identifier: fn(name: String, span: Span, expected: Type?, check:
                 unresolved_index == .Val(alias_idx) && (check.scopes.bindings[alias_idx].symbol.kind == SymbolKind.Module || check.scopes.bindings[alias_idx].symbol.kind == SymbolKind.Import) -> {
                     check.diagnostics.push(sema_module_used_as_value(name, span))
                 }
-                sema_expression_type_symbol(^check.scopes, check.environment.*, check.program.*, name) != None -> {
+                sema_expression_type_symbol(^check.scopes, environment, program, name) != None -> {
                     // Where a `Type` is expected, a type name is that type's value.
-                    type_value: sema_type_value_name(name, span, expected, ^check)
+                    type_value: sema_type_value_name(name, span, expected, program, environment, ^check)
                     if type_value != None { return type_value }
                     check.diagnostics.push(sema_type_used_as_value(name, span))
                 }

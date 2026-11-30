@@ -391,19 +391,19 @@ sema_pattern_core_enum_payload: fn(owner_name: String, variant: String, span: Sp
 // The one union member whose enum declares the case
 // `variant`, when `variant` names no member itself. `None` for an
 // unknown or ambiguous case, which reaches the ordinary E0305 member check.
-sema_pattern_flat_union_owner: fn(carrier: Type, variant: String, check: SemaBodyCheck, span: Span) -> Type? {
+sema_pattern_flat_union_owner: fn(carrier: Type, variant: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, span: Span) -> Type? {
     members: if carrier == {
         .Union(values) -> values
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> [Type]{}
     }
     if members.len() == 0 { return None }
-    if sema_pattern_union_arm(members, variant, check.environment.*, check.program.*).indexes.len() > 0 {
+    if sema_pattern_union_arm(members, variant, environment, program).indexes.len() > 0 {
         return None
     }
     ^owners: [Type]{}
     loop member in members {
         ^probe: [Diagnostic]{}
-        if sema_pattern_payload(member, variant, check.environment.*, check.program.*, span, ^probe).known {
+        if sema_pattern_payload(member, variant, environment, program, span, ^probe).known {
             owners.push(member)
         }
     }
@@ -413,8 +413,8 @@ sema_pattern_flat_union_owner: fn(carrier: Type, variant: String, check: SemaBod
 
 // The flat-case owner's checked type name, which a leading-dot constructor
 // resolves as its enum.
-sema_pattern_flat_union_owner_name: fn(carrier: Type, variant: String, check: SemaBodyCheck, span: Span) -> String? {
-    owner: sema_pattern_flat_union_owner(carrier, variant, check, span) ?? return None
+sema_pattern_flat_union_owner_name: fn(carrier: Type, variant: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, span: Span) -> String? {
+    owner: sema_pattern_flat_union_owner(carrier, variant, program, environment, check, span) ?? return None
     Val(type_name(sema_pattern_unwrap_tags(owner)))
 }
 
@@ -622,10 +622,10 @@ sema_pattern_payload: fn(subject_ty: Type, variant: String, env: SemaScopeEnviro
 // A bare name `light == Red` compares against: when no binding has that name
 // but the subject's enum declares a case of it, the leading `.` of `.Red` is
 // missing (E0367), not the name. None when the name is no such case.
-sema_pattern_bare_case: fn(subject_ty: Type, name: String, span: Span, check: SemaBodyCheck) -> Diagnostic? {
+sema_pattern_bare_case: fn(subject_ty: Type, name: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Diagnostic? {
     if name.len() == 0 || (Int{name.bytes()[0]}) < 65 || (Int{name.bytes()[0]}) > 90 { return None }
     ^probe: [Diagnostic]{}
-    payload: sema_pattern_payload(subject_ty, name, check.environment.*, check.program.*, span, ^probe)
+    payload: sema_pattern_payload(subject_ty, name, environment, program, span, ^probe)
     if !payload.known || payload.group || payload.owner == None { return None }
     written: if payload.types.len() > 0 { ".{name}(…)" } else { ".{name}" }
     Val(sema_error("E0367", span, "pattern `{name}` needs a leading `.`", "match patterns take a leading dot so the name isn't read as a variable or call", "write `{written}`"))
@@ -681,7 +681,7 @@ sema_pattern_range_valid: fn(ty: Type, lo: Int, hi: Int, span: Span, diagnostics
     }
 }
 
-sema_pattern_slot_facts: fn(slots: [PatSlot], expected: [Type], variant: String, range_forbidden: Bool, check: ^SemaBodyCheck, span: Span, mutable: Bool, facts: ^[TPatternBindingFact], tree_bindings: ^[TPatternBinding]) -> Bool {
+sema_pattern_slot_facts: fn(slots: [PatSlot], expected: [Type], variant: String, range_forbidden: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span, mutable: Bool, facts: ^[TPatternBindingFact], tree_bindings: ^[TPatternBinding]) -> Bool {
     ^complete: true
     loop (index, slot) in slots {
         has_type: index < expected.len()
@@ -713,7 +713,7 @@ sema_pattern_slot_facts: fn(slots: [PatSlot], expected: [Type], variant: String,
             // slot's payload type; its bindings join this pattern's.
             .Nested(nested) -> {
                 if has_type {
-                    nested_check: sema_pattern_validate_nested(expected[index], nested, ^check, mutable)
+                    nested_check: sema_pattern_validate_nested(expected[index], nested, program, environment, ^check, mutable)
                     if !nested_check.complete { complete = false }
                     loop fact in nested_check.bindings { facts.push(fact) }
                     tree_bindings.push(TPatternBinding.Nested{pattern: TNestedPattern{shape: nested_check.shape, enum_type: nested_check.enum_type}})
@@ -721,10 +721,10 @@ sema_pattern_slot_facts: fn(slots: [PatSlot], expected: [Type], variant: String,
             }
             .Value(value) -> {
                 if has_type {
-                    checked: sema_check_expression(value, Val(expected[index]), ^check)
+                    checked: sema_check_expression(value, Val(expected[index]), program, environment, ^check)
                     if checked == .Val(typed) {
                         if !sema_type_assignable(expected[index], typed.ty) {
-                            check.diagnostics.push(sema_type_mismatch(expected[index], typed.ty, typed.span, check.program.*))
+                            check.diagnostics.push(sema_type_mismatch(expected[index], typed.ty, typed.span, program))
                             complete = false
                         }
                         tree_bindings.push(TPatternBinding.Value{value: typed})
@@ -739,7 +739,7 @@ sema_pattern_slot_facts: fn(slots: [PatSlot], expected: [Type], variant: String,
         complete = false
         ^diagnostic: sema_error("E0306", span, "pattern `{variant}` expects {expected.len()} binding{if expected.len() == 1 { "" } else { "s" }}, got {slots.len()}", "each payload field needs its own binding slot", "write the variant with the declared payload arity")
         if slots.len() < expected.len() {
-            if sema_pattern_missing_slots_edit(slots.len(), expected.len(), span, check) == .Val(edit) {
+            if sema_pattern_missing_slots_edit(slots.len(), expected.len(), span, program, environment, check) == .Val(edit) {
                 diagnostic = diagnostic_with_edit(diagnostic, edit)
             }
         }
@@ -751,9 +751,9 @@ sema_pattern_slot_facts: fn(slots: [PatSlot], expected: [Type], variant: String,
 // The edit that pads a positional payload pattern written with too few slots
 // with `_` wildcards before its `)`, so each written slot keeps its field.
 // None when the pattern does not end in `)` in the source.
-sema_pattern_missing_slots_edit: fn(written: Int, arity: Int, span: Span, check: SemaBodyCheck) -> TextEdit? {
-    graph: check.program.registration_graph
-    caller: sema_scope_caller_index(check.environment.*, graph) ?? return None
+sema_pattern_missing_slots_edit: fn(written: Int, arity: Int, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TextEdit? {
+    graph: program.registration_graph
+    caller: sema_scope_caller_index(environment, graph) ?? return None
     raw: graph.modules[caller].source_bytes
     if span.end < 2 || span.end > raw.len() || raw[span.end - 1] != (U8{41}) { return None }
     ^before: span.end - 2
@@ -933,10 +933,10 @@ sema_payload_label_suggestion: fn(label: String, declared: [String], written: [B
 
 // The case a dotless `Name.Case` pattern names when `Name` is the subject's
 // own enum, which it tests exactly as `.Case`. None for any other path.
-sema_pattern_qualified_case: fn(subject_ty: Type, variant: String, check: SemaBodyCheck) -> String? {
+sema_pattern_qualified_case: fn(subject_ty: Type, variant: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String? {
     qualified: variant.split_once(".") ?? return None
-    graph: check.program.registration_graph
-    owner: sema_pattern_nominal_row(graph, check.environment.module_identity, sema_pattern_unwrap_tags(subject_ty)) ?? return None
+    graph: program.registration_graph
+    owner: sema_pattern_nominal_row(graph, environment.module_identity, sema_pattern_unwrap_tags(subject_ty)) ?? return None
     if graph.modules[owner.module_index].nominals[owner.row].symbol.name == qualified.before {
         return Val(qualified.after)
     }
@@ -945,9 +945,9 @@ sema_pattern_qualified_case: fn(subject_ty: Type, variant: String, check: SemaBo
 
 // `name_start` is where the arm writes the case's name, past its leading `.`
 // or its type's name.
-sema_pattern_validate_variant: fn(subject_ty: Type, variant: String, written_slots: [PatSlot], leading_dot: Bool, span: Span, name_start: Int, check: ^SemaBodyCheck, mutable: Bool) -> SemaPatternValidation {
-    if !leading_dot && sema_pattern_qualified_case(subject_ty, variant, check) == .Val(named_case) {
-        return sema_pattern_validate_variant(subject_ty, named_case, written_slots, true, span, name_start + variant.count_bytes() - named_case.count_bytes(), ^check, mutable)
+sema_pattern_validate_variant: fn(subject_ty: Type, variant: String, written_slots: [PatSlot], leading_dot: Bool, span: Span, name_start: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, mutable: Bool) -> SemaPatternValidation {
+    if !leading_dot && sema_pattern_qualified_case(subject_ty, variant, program, environment, check) == .Val(named_case) {
+        return sema_pattern_validate_variant(subject_ty, named_case, written_slots, true, span, name_start + variant.count_bytes() - named_case.count_bytes(), program, environment, ^check, mutable)
     }
     named: sema_pattern_has_named_slots(written_slots)
     carrier: sema_pattern_unwrap_tags(subject_ty)
@@ -959,15 +959,15 @@ sema_pattern_validate_variant: fn(subject_ty: Type, variant: String, written_slo
     // A case that exactly one union member declares may be
     // matched flat (`.Err(.NotFound(w))` over `FindError | ParseError`); it is
     // checked as the member arm `.FindError(.NotFound(w))`.
-    if sema_pattern_flat_union_owner(carrier, variant, check, span) == .Val(owner) {
+    if sema_pattern_flat_union_owner(carrier, variant, program, environment, check, span) == .Val(owner) {
         flat: Pattern.Variant{variant: variant, bindings: written_slots, leading_dot: leading_dot, span: span}
         owner_tag: if carrier == .Union(members) { sema_pattern_union_tag(members, owner) } else { type_union_member_tag(owner) }
-        return sema_pattern_validate_variant(subject_ty, owner_tag, [PatSlot.Nested{pattern: flat}], true, span, name_start, ^check, mutable)
+        return sema_pattern_validate_variant(subject_ty, owner_tag, [PatSlot.Nested{pattern: flat}], true, span, name_start, program, environment, ^check, mutable)
     }
     // A compiler-owned fact enum has no registered nominal.
-    fact_enum: sema_fact_enum_pattern(carrier, variant, written_slots, leading_dot, span, check.environment.*, check.program.*, ^check.diagnostics)
+    fact_enum: sema_fact_enum_pattern(carrier, variant, written_slots, leading_dot, span, environment, program, ^check.diagnostics)
     if fact_enum == .Val(validation) { return validation }
-    payload: sema_pattern_payload(subject_ty, variant, check.environment.*, check.program.*, span, ^check.diagnostics)
+    payload: sema_pattern_payload(subject_ty, variant, environment, program, span, ^check.diagnostics)
     ^facts: [TPatternBindingFact]{}
     ^tree_bindings: [TPatternBinding]{}
     ^complete: payload.known
@@ -1028,7 +1028,7 @@ sema_pattern_validate_variant: fn(subject_ty: Type, variant: String, written_slo
             }
         }
         else -> {
-            if !sema_pattern_slot_facts(slots, payload.types, variant, payload.range_forbidden, ^check, span, mutable, ^facts, ^tree_bindings) {
+            if !sema_pattern_slot_facts(slots, payload.types, variant, payload.range_forbidden, program, environment, ^check, span, mutable, ^facts, ^tree_bindings) {
                 complete = false
             }
         }
@@ -1040,14 +1040,14 @@ sema_pattern_invalid_value: fn(span: Span, context: ^SemaCheckContext) -> TExpr 
     sema_node(^context, Type.Never, NodeKind.InvariantViolation{construct: "invalid pattern value", span: span}, span)
 }
 
-sema_pattern_struct: fn(subject_ty: Type, fields: [StructPatField], rest: Span?, span: Span, type_head: PatternTypeHead?, check: ^SemaBodyCheck, mutable: Bool) -> SemaPatternValidation {
+sema_pattern_struct: fn(subject_ty: Type, fields: [StructPatField], rest: Span?, span: Span, type_head: PatternTypeHead?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, mutable: Bool) -> SemaPatternValidation {
     // Snapshot: a struct pattern reads registered fields, and a lone program registers none.
-    if check.program.registration_graph.mode == .Snapshot {
+    if program.registration_graph.mode == .Snapshot {
         check.diagnostics.push(sema_error("E0313", span, "a struct pattern needs the declaration graph", "struct patterns read registered fields", "resolve the subject declaration before matching it"))
         return SemaPatternValidation{shape: TPatternShape.Struct{fields: [TPatternField]{}, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
     }
-    graph: check.program.registration_graph
-    nominal_row: sema_pattern_nominal_row(graph, check.environment.module_identity, subject_ty) ?? {
+    graph: program.registration_graph
+    nominal_row: sema_pattern_nominal_row(graph, environment.module_identity, subject_ty) ?? {
         check.diagnostics.push(sema_error("E0313", span, "`{{ … }}` can only match a struct value, but this is `{type_name(subject_ty)}`", "a struct pattern reads named fields from a struct value", "match a struct value instead"))
         return SemaPatternValidation{shape: TPatternShape.Struct{fields: [TPatternField]{}, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
     }
@@ -1098,11 +1098,11 @@ sema_pattern_struct: fn(subject_ty: Type, fields: [StructPatField], rest: Span?,
                     tree_fields.push(TPatternField.Bind{field: field_name, local: local, span: local_span})
                 }
                 .Value(_, field_span, value) -> {
-                    checked: sema_check_expression(value, Val(resolved_ty), ^check)
+                    checked: sema_check_expression(value, Val(resolved_ty), program, environment, ^check)
                     if checked == {
                         .Val(typed) -> {
                             if !sema_type_assignable(resolved_ty, typed.ty) {
-                                check.diagnostics.push(sema_type_mismatch(resolved_ty, typed.ty, typed.span, check.program.*))
+                                check.diagnostics.push(sema_type_mismatch(resolved_ty, typed.ty, typed.span, program))
                                 complete = false
                             }
                             tree_fields.push(TPatternField.Value{field: field_name, value: typed, span: field_span})
@@ -1114,7 +1114,7 @@ sema_pattern_struct: fn(subject_ty: Type, fields: [StructPatField], rest: Span?,
                     }
                 }
                 .Nested(_, field_span, nested) -> {
-                    checked: sema_pattern_validate_nested(resolved_ty, nested, ^check, mutable)
+                    checked: sema_pattern_validate_nested(resolved_ty, nested, program, environment, ^check, mutable)
                     if !checked.complete { complete = false }
                     loop fact in checked.bindings { facts.push(fact) }
                     tree_fields.push(TPatternField.Nested{field: field_name, pattern: TNestedPattern{shape: checked.shape, enum_type: checked.enum_type}, span: field_span})
@@ -1136,7 +1136,7 @@ sema_pattern_struct: fn(subject_ty: Type, fields: [StructPatField], rest: Span?,
     SemaPatternValidation{shape: TPatternShape.Struct{fields: tree_fields, span: span}, enum_type: None, bindings: facts, complete: complete}
 }
 
-sema_pattern_list: fn(subject_ty: Type, items: [PatSlot], rest: ListPatRest?, span: Span, check: ^SemaBodyCheck) -> SemaPatternValidation {
+sema_pattern_list: fn(subject_ty: Type, items: [PatSlot], rest: ListPatRest?, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPatternValidation {
     ^elem: Type.Never
     ^complete: true
     if sema_pattern_unwrap_tags(subject_ty) == {
@@ -1158,7 +1158,7 @@ sema_pattern_list: fn(subject_ty: Type, items: [PatSlot], rest: ListPatRest?, sp
     ^facts: [TPatternBindingFact]{}
     ^slots: [TPatternBinding]{}
     expected: [loop _ in items { elem.copy() }]
-    if !sema_pattern_slot_facts(items, expected, "list", false, ^check, span, false, ^facts, ^slots) {
+    if !sema_pattern_slot_facts(items, expected, "list", false, program, environment, ^check, span, false, ^facts, ^slots) {
         complete = false
     }
     ^lowered_rest: TListPatternRest?{None}
@@ -1200,8 +1200,8 @@ sema_pattern_map_key_written: fn(key: Expr) -> Bool {
     }
 }
 
-sema_pattern_map_resolve_key: fn(key: TExpr, check: SemaBodyCheck) -> TExpr {
-    graph: check.program.registration_graph
+sema_pattern_map_resolve_key: fn(key: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TExpr {
+    graph: program.registration_graph
     if key.kind == .Flat(index) && check.context.arena.tree.nodes[index - check.context.arena.tree.node_base].kind == .ConstRef(symbol) {
         loop module_row_index in 0..<graph.modules.len() {
             loop constant_index in 0..<graph.modules[module_row_index].constants.len() {
@@ -1223,7 +1223,7 @@ sema_pattern_map_resolve_key: fn(key: TExpr, check: SemaBodyCheck) -> TExpr {
     key.copy()
 }
 
-sema_pattern_map: fn(subject_ty: Type, entries: [MapPatEntry], rest: Span?, span: Span, check: ^SemaBodyCheck) -> SemaPatternValidation {
+sema_pattern_map: fn(subject_ty: Type, entries: [MapPatEntry], rest: Span?, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPatternValidation {
     ^key_ty: Type.Never
     ^value_ty: Type.Never
     ^complete: true
@@ -1253,12 +1253,14 @@ sema_pattern_map: fn(subject_ty: Type, entries: [MapPatEntry], rest: Span?, span
             check.diagnostics.push(sema_error("E0305", expr_span(entry.key), "a map-pattern key must be written out", "each arm looks its keys up directly, so a key is a literal, an enum case or an ALL_CAPS constant", "write the key as a literal or a constant, or test a computed key with a guard: `m.get(key) == .Val(v)`"))
             complete = false
         }
-        checked: sema_check_expression(entry.key, Val(key_ty), ^check)
+        checked: sema_check_expression(entry.key, Val(key_ty), program, environment, ^check)
         key: sema_pattern_map_resolve_key(
             checked ?? {
                 complete = false
                 skip
             },
+            program,
+            environment,
             check,
         )
         if tree_pattern_key_identity(key, check.context) == .Val(identity) {
@@ -1270,7 +1272,7 @@ sema_pattern_map: fn(subject_ty: Type, entries: [MapPatEntry], rest: Span?, span
         }
         ^slots: [TPatternBinding]{}
         slot_ty: if entry.optional { Type.Option{inner: value_ty.copy()} } else { value_ty }
-        if !sema_pattern_slot_facts([PatSlot]{entry.slot}, [Type]{slot_ty}, "map", false, ^check, entry.span, false, ^facts, ^slots) {
+        if !sema_pattern_slot_facts([PatSlot]{entry.slot}, [Type]{slot_ty}, "map", false, program, environment, ^check, entry.span, false, ^facts, ^slots) {
             complete = false
         }
         if slots.len() == 1 {
@@ -1632,9 +1634,9 @@ sema_pattern_normalize_contextual: fn(pattern: Pattern, subject_ty: Type, check:
 
 // S31: normalize a nested payload pattern against its payload type, then
 // validate it there.
-sema_pattern_validate_nested: fn(payload_ty: Type, pattern: Pattern, check: ^SemaBodyCheck, mutable: Bool) -> SemaPatternValidation {
+sema_pattern_validate_nested: fn(payload_ty: Type, pattern: Pattern, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, mutable: Bool) -> SemaPatternValidation {
     normalized: sema_pattern_normalize_contextual(pattern, payload_ty, check)
-    sema_pattern_validate_internal(payload_ty, normalized, ^check, mutable)
+    sema_pattern_validate_internal(payload_ty, normalized, program, environment, ^check, mutable)
 }
 
 sema_pattern_carrier_shape: fn(kind: String, binding: String, binding_span: Span, inner: TNestedPattern?, span: Span) -> TPatternShape {
@@ -1647,9 +1649,9 @@ sema_pattern_carrier_shape: fn(kind: String, binding: String, binding_span: Span
 
 // A `.Val`, `.Ok`, or `.Err` pattern over its payload type: the carrier
 // binding, or an S31 nested pattern that binds its own names.
-sema_pattern_validate_carrier: fn(kind: String, payload_ty: Type, binding: String, binding_span: Span, inner: Pattern?, span: Span, check: ^SemaBodyCheck, mutable: Bool) -> SemaPatternValidation {
+sema_pattern_validate_carrier: fn(kind: String, payload_ty: Type, binding: String, binding_span: Span, inner: Pattern?, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, mutable: Bool) -> SemaPatternValidation {
     if inner == .Val(nested) {
-        nested_check: sema_pattern_validate_nested(payload_ty, nested, ^check, mutable)
+        nested_check: sema_pattern_validate_nested(payload_ty, nested, program, environment, ^check, mutable)
         return SemaPatternValidation{shape: sema_pattern_carrier_shape(kind, binding, binding_span, Val(TNestedPattern{shape: nested_check.shape, enum_type: nested_check.enum_type}), span), enum_type: None, bindings: nested_check.bindings, complete: nested_check.complete}
     }
     ^facts: [TPatternBindingFact]{}
@@ -1668,11 +1670,11 @@ sema_pattern_option_result_mismatch: fn(subject_ty: Type, variant: String, bindi
     }
 }
 
-sema_pattern_validate_internal: fn(subject_ty: Type, pattern: Pattern, check: ^SemaBodyCheck, mutable: Bool) -> SemaPatternValidation {
+sema_pattern_validate_internal: fn(subject_ty: Type, pattern: Pattern, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, mutable: Bool) -> SemaPatternValidation {
     span: sema_pattern_span(pattern)
     if pattern == {
         .Present(binding, binding_span, inner, _) -> if sema_pattern_unwrap_tags(subject_ty) == {
-            .Option(payload) -> sema_pattern_validate_carrier("Val", payload, binding, binding_span, inner, span, ^check, mutable)
+            .Option(payload) -> sema_pattern_validate_carrier("Val", payload, binding, binding_span, inner, span, program, environment, ^check, mutable)
             .Result(_, _) -> {
                 check.diagnostics.push(sema_pattern_option_result_mismatch(subject_ty, "Val", binding, span))
                 SemaPatternValidation{shape: TPatternShape.Present{binding: binding, binding_span: binding_span, inner: None, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
@@ -1694,7 +1696,7 @@ sema_pattern_validate_internal: fn(subject_ty: Type, pattern: Pattern, check: ^S
             }
         }
         .Ok(binding, binding_span, inner, _) -> if sema_pattern_unwrap_tags(subject_ty) == {
-            .Result(ok, _) -> sema_pattern_validate_carrier("Ok", ok, binding, binding_span, inner, span, ^check, mutable)
+            .Result(ok, _) -> sema_pattern_validate_carrier("Ok", ok, binding, binding_span, inner, span, program, environment, ^check, mutable)
             .Option(_) -> {
                 check.diagnostics.push(sema_pattern_option_result_mismatch(subject_ty, "Ok", binding, span))
                 SemaPatternValidation{shape: TPatternShape.Ok{binding: binding, binding_span: binding_span, inner: None, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
@@ -1705,7 +1707,7 @@ sema_pattern_validate_internal: fn(subject_ty: Type, pattern: Pattern, check: ^S
             }
         }
         .Err(binding, binding_span, inner, _) -> if sema_pattern_unwrap_tags(subject_ty) == {
-            .Result(_, err) -> sema_pattern_validate_carrier("Err", err, binding, binding_span, inner, span, ^check, mutable)
+            .Result(_, err) -> sema_pattern_validate_carrier("Err", err, binding, binding_span, inner, span, program, environment, ^check, mutable)
             .Option(_) -> {
                 check.diagnostics.push(sema_pattern_option_result_mismatch(subject_ty, "Err", binding, span))
                 SemaPatternValidation{shape: TPatternShape.Err{binding: binding, binding_span: binding_span, inner: None, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
@@ -1719,18 +1721,18 @@ sema_pattern_validate_internal: fn(subject_ty: Type, pattern: Pattern, check: ^S
             complete: sema_pattern_range_valid(sema_pattern_unwrap_tags(subject_ty), lo, hi, span, ^check.diagnostics)
             SemaPatternValidation{shape: TPatternShape.Range{lo: lo, hi: hi, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: complete}
         }
-        .Struct(fields, rest, _, type_head) -> sema_pattern_struct(subject_ty, fields, rest, span, type_head, ^check, mutable)
-        .List(items, rest, _) -> sema_pattern_list(subject_ty, items, rest, span, ^check)
-        .Map(entries, rest, _) -> sema_pattern_map(subject_ty, entries, rest, span, ^check)
+        .Struct(fields, rest, _, type_head) -> sema_pattern_struct(subject_ty, fields, rest, span, type_head, program, environment, ^check, mutable)
+        .List(items, rest, _) -> sema_pattern_list(subject_ty, items, rest, span, program, environment, ^check)
+        .Map(entries, rest, _) -> sema_pattern_map(subject_ty, entries, rest, span, program, environment, ^check)
         .StrMatch(parts, _) -> sema_pattern_text(subject_ty, parts, span, ^check, mutable, true)
         .BinMatch(parts, _) -> sema_pattern_binary(subject_ty, parts, span, ^check, mutable, true)
-        .Variant(variant, slots, leading_dot, _) -> sema_pattern_validate_variant(subject_ty, variant, slots, leading_dot, span, span.start + (if leading_dot { 1 } else { 0 }), ^check, mutable)
+        .Variant(variant, slots, leading_dot, _) -> sema_pattern_validate_variant(subject_ty, variant, slots, leading_dot, span, span.start + (if leading_dot { 1 } else { 0 }), program, environment, ^check, mutable)
         .Or(alternatives, _) -> {
             if alternatives.len() == 0 {
                 check.diagnostics.push(sema_error("E0317", span, "an or-pattern needs at least one alternative", "or-patterns compare one or more valid pattern shapes", "write a pattern before the `|`"))
                 return SemaPatternValidation{shape: TPatternShape.Or{alternatives: [TPatternShape]{}, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}
             }
-            results: [loop alternative in alternatives { sema_pattern_validate_internal(subject_ty, alternative, ^check, mutable) }]
+            results: [loop alternative in alternatives { sema_pattern_validate_internal(subject_ty, alternative, program, environment, ^check, mutable) }]
             shapes: [loop result in results { result.shape }]
             ^complete: results[0].complete
             loop index in 1..<results.len() {
@@ -1824,11 +1826,11 @@ sema_pattern_retired_outcome_diagnostic: fn(span: Span, state: Pattern, subject_
 // `T? E!` names its three states directly, so a source
 // `.Ok(.Val(x))` / `.Ok(.None)` on such a value is the retired nested
 // spelling (E0392). Walks the raw pattern before normalization.
-sema_pattern_report_retired_outcome: fn(pattern: Pattern, subject_ty: Type, check: ^SemaBodyCheck) {
+sema_pattern_report_retired_outcome: fn(pattern: Pattern, subject_ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     if pattern == {
         .Or(alternatives, _) -> {
             loop alternative in alternatives {
-                sema_pattern_report_retired_outcome(alternative, subject_ty, ^check)
+                sema_pattern_report_retired_outcome(alternative, subject_ty, program, environment, ^check)
             }
         }
         .Variant(variant, slots, leading_dot, span) -> {
@@ -1847,19 +1849,19 @@ sema_pattern_report_retired_outcome: fn(pattern: Pattern, subject_ty: Type, chec
                 }
             }
             if slots[0] == .Nested(inner) {
-                payload_ty: sema_coverage_payload_type(normalized_ty, variant, 0, check) ?? return
-                sema_pattern_report_retired_outcome(inner, payload_ty, ^check)
+                payload_ty: sema_coverage_payload_type(normalized_ty, variant, 0, program, environment, check) ?? return
+                sema_pattern_report_retired_outcome(inner, payload_ty, program, environment, ^check)
             }
         }
         .Present(_, _, _, _) | .Absent(_) | .Ok(_, _, _, _) | .Err(_, _, _, _) | .Range(_, _, _) | .Struct(_, _, _, _) | .List(_, _, _) | .Map(_, _, _) | .StrMatch(_, _) | .BinMatch(_, _) -> {}
     }
 }
 
-sema_check_pattern: fn(subject: TExpr, pattern: Pattern, position: TPatternPosition, mutable: Bool, boxed: Bool, check: ^SemaBodyCheck) -> SemaPatternCheck {
+sema_check_pattern: fn(subject: TExpr, pattern: Pattern, position: TPatternPosition, mutable: Bool, boxed: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPatternCheck {
     before: check.diagnostics.len()
-    sema_pattern_report_retired_outcome(pattern, subject.ty, ^check)
+    sema_pattern_report_retired_outcome(pattern, subject.ty, program, environment, ^check)
     normalized: sema_pattern_normalize_contextual(pattern, subject.ty, check)
-    validation: sema_pattern_validate_internal(subject.ty, normalized, ^check, mutable)
+    validation: sema_pattern_validate_internal(subject.ty, normalized, program, environment, ^check, mutable)
     if position == TPatternPosition.Binding {
         loop index in before..<check.diagnostics.len() {
             diagnostic: check.diagnostics[index]

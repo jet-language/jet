@@ -106,26 +106,26 @@ sema_live_member: fn(module_name: String, member: String) -> Bool {
 }
 
 // A live-binding call through a Core module alias (`use app`).
-sema_call_try_live: fn(module_name: String, member: String, alias: String, alias_span: Span, args: [CallArg], type_args: [Type], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_call_try_live: fn(module_name: String, member: String, alias: String, alias_span: Span, args: [CallArg], type_args: [Type], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     if !sema_live_member(module_name, member) { return sema_live_unhandled() }
     // A nested module path (`alias.leaf.member`) names another module.
-    imported_module: sema_call_core_import_module(check.environment.*, check.program.*, alias) ?? return sema_live_unhandled()
+    imported_module: sema_call_core_import_module(environment, program, alias) ?? return sema_live_unhandled()
     if imported_module != module_name { return sema_live_unhandled() }
-    imported: sema_call_core_import_target(check.environment.*, check.program.*, alias) ?? return sema_live_unhandled()
-    if !sema_call_core_record_import_reference(^check, imported, alias_span) {
+    imported: sema_call_core_import_target(environment, program, alias) ?? return sema_live_unhandled()
+    if !sema_call_core_record_import_reference(program, environment, ^check, imported, alias_span) {
         return sema_live_unhandled()
     }
-    sema_call_live(member, alias, args, type_args, span, expected, ^check)
+    sema_call_live(member, alias, args, type_args, span, expected, program, environment, ^check)
 }
 
 // `alias.member(source, args...)`, where `alias` names `app`
 // and the import is already recorded.
-sema_call_live: fn(member: String, alias: String, args: [CallArg], type_args: [Type], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_call_live: fn(member: String, alias: String, args: [CallArg], type_args: [Type], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     if member == {
-        "enqueue" -> return sema_call_enqueue(alias, args, span, expected, ^check)
-        "endpoints" -> return sema_call_app_endpoints(alias, type_args, args, span, expected, ^check)
-        "url_of" | "presence" | "notify" | "go" -> return sema_call_app_address(member, alias, args, type_args, span, expected, ^check)
-        "current" -> return sema_call_app_current(alias, args, type_args, span, expected, ^check)
+        "enqueue" -> return sema_call_enqueue(alias, args, span, expected, program, environment, ^check)
+        "endpoints" -> return sema_call_app_endpoints(alias, type_args, args, span, expected, program, environment, ^check)
+        "url_of" | "presence" | "notify" | "go" -> return sema_call_app_address(member, alias, args, type_args, span, expected, program, environment, ^check)
+        "current" -> return sema_call_app_current(alias, args, type_args, span, expected, program, environment, ^check)
         else -> {}
     }
     callee: "{alias}.{member}"
@@ -156,7 +156,7 @@ sema_call_live: fn(member: String, alias: String, args: [CallArg], type_args: [T
         return sema_live_rejected()
     }
     source_span: expr_span(positional[0].expr)
-    found: if member == "live" && sema_live_is_closure(positional[0].expr) { sema_live_remote_source(positional[0].expr, positional.len() - 1, ^check) } else { sema_live_source(positional[0].expr, member, ^check) }
+    found: if member == "live" && sema_live_is_closure(positional[0].expr) { sema_live_remote_source(positional[0].expr, positional.len() - 1, program, environment, ^check) } else { sema_live_source(positional[0].expr, member, program, environment, ^check) }
     source: found ?? return sema_live_rejected()
     // A closure's one call gives the arguments; a named source's follow it.
     ^first: 1
@@ -174,7 +174,7 @@ sema_call_live: fn(member: String, alias: String, args: [CallArg], type_args: [T
         check.diagnostics.push(sema_call_arity_diagnostic(source.name, source.params.len(), supplied, false, source_span))
         return sema_live_rejected()
     }
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     role: if member == {
         "live" -> "LiveBind"
         "subscribe" -> "LivePoll"
@@ -199,7 +199,7 @@ sema_call_live: fn(member: String, alias: String, args: [CallArg], type_args: [T
     loop index in 0..<supplied {
         argument: positional.pop() ?? break
         param_ty: source_params.pop() ?? break
-        encodes: sema_type_bound_satisfied(graph, param_ty, "Encode", check.environment.module_identity) == (Val(true))
+        encodes: sema_type_bound_satisfied(graph, param_ty, "Encode", environment.module_identity) == (Val(true))
         borrowed: sema_copy_site_borrowed_param(argument.expr, check.scopes) != None
         argument_span: argument.span
         given: argument.expr.move()
@@ -211,7 +211,7 @@ sema_call_live: fn(member: String, alias: String, args: [CallArg], type_args: [T
         init: if borrowed { Expr.Copy{value: given, span: argument_span, id: AST_NODE_GENERATED} } else { given }
         ^binding: ast_binding(local_name, argument_span, false, init, None)
         binding.ty = Val(param_ty)
-        statement: sema_stmt_check_binding(binding, None, ^check) ?? {
+        statement: sema_stmt_check_binding(binding, None, program, environment, ^check) ?? {
             sema_single_use_leave_scope(^check)
             return sema_live_rejected()
         }
@@ -230,7 +230,7 @@ sema_call_live: fn(member: String, alias: String, args: [CallArg], type_args: [T
     ^key_binding: ast_binding(key_name, span, false, Expr.ListLit{elements: keys, span: span, id: AST_NODE_GENERATED}, None)
     key_binding.ty = Val(Type.List{element: Type.String})
     if !whole_source {
-        key_statement: sema_stmt_check_binding(key_binding, None, ^check) ?? {
+        key_statement: sema_stmt_check_binding(key_binding, None, program, environment, ^check) ?? {
             sema_single_use_leave_scope(^check)
             return sema_live_rejected()
         }
@@ -246,7 +246,7 @@ sema_call_live: fn(member: String, alias: String, args: [CallArg], type_args: [T
         value_name: "__jet_live_{span.start}_value"
         ^value_binding: ast_binding(value_name, given_span, false, given, None)
         value_binding.ty = Val(source.ok.copy())  // copy: the source signature keeps its value type
-        value_statement: sema_stmt_check_binding(value_binding, None, ^check) ?? {
+        value_statement: sema_stmt_check_binding(value_binding, None, program, environment, ^check) ?? {
             sema_single_use_leave_scope(^check)
             return sema_live_rejected()
         }
@@ -268,7 +268,7 @@ sema_call_live: fn(member: String, alias: String, args: [CallArg], type_args: [T
         whole_source -> sema_live_module_call(alias, lowered_member, [Type]{}, [CallArg]{sema_live_arg(wire, span)}, span)
         else -> sema_live_module_call(alias, lowered_member, [Type]{}, [CallArg]{sema_live_arg(wire, span), sema_live_arg(key, span)}, span)
     }
-    checked: sema_check_expression(lowered, None, ^check) ?? {
+    checked: sema_check_expression(lowered, None, program, environment, ^check) ?? {
         sema_single_use_leave_scope(^check)
         return sema_live_rejected()
     }
@@ -276,7 +276,7 @@ sema_call_live: fn(member: String, alias: String, args: [CallArg], type_args: [T
     body.push(TStmt.ExprStmt{value: checked, span: span})
     sema_single_use_leave_scope(^check)
     lowered_value: sema_tree_node(result_type, TExprKind.InlineBlock{body: body}, span)
-    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(lowered_value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
+    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(lowered_value, expected, environment, program, ^check.diagnostics)}
 }
 
 sema_live_shape: fn(member: String) -> String {
@@ -290,7 +290,7 @@ sema_live_shape: fn(member: String) -> String {
 
 // The named source function: its wire name (module path and name), parameter
 // types, and result and error types, each Encode and Decode.
-sema_live_source: fn(expression: Expr, member: String, check: ^SemaBodyCheck) -> SemaLiveSource? {
+sema_live_source: fn(expression: Expr, member: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaLiveSource? {
     source_span: expr_span(expression)
     name: if expression == {
         .Ident(written, _, _) -> written
@@ -307,7 +307,7 @@ sema_live_source: fn(expression: Expr, member: String, check: ^SemaBodyCheck) ->
         check.diagnostics.push(sema_error("E0112", source_span, "`{name}` is a value, not a named function", "a live binding re-runs its source by name, and the source's module path names it on the wire; a closure has no such name", "declare the source as a top-level `fn` and pass its name"))
         return None
     }
-    ty: sema_scope_binding_type(check.environment.*, check.scopes, index) ?? return None
+    ty: sema_scope_binding_type(environment, check.scopes, index) ?? return None
     if ty == .Fn(params, ret, effect_bound, _, metadata, _) {
         if metadata == .Val(call) {
             loop convention in call.conventions {
@@ -325,9 +325,9 @@ sema_live_source: fn(expression: Expr, member: String, check: ^SemaBodyCheck) ->
             if member == "subscribe" && !sema_live_subscribable(name, effect_bound, source_span, ^check.diagnostics) {
                 return None
             }
-            graph: check.program.registration_graph
-            if !sema_live_codable(graph, name, "result", ok, ^check, source_span) { return None }
-            if !sema_live_codable(graph, name, "error", err, ^check, source_span) { return None }
+            graph: program.registration_graph
+            if !sema_live_codable(graph, name, "result", ok, program, environment, ^check, source_span) { return None }
+            if !sema_live_codable(graph, name, "error", err, program, environment, ^check, source_span) { return None }
             return Val(SemaLiveSource{name: name.copy(), wire: "{module_text(graph.module_table, check.scopes.bindings[index].symbol.module_identity)}.{check.scopes.bindings[index].symbol.name}", params: params.copy(), ok: ok.copy(), err: err.copy(), receiver: "", receiver_span: source_span, receiver_id: AST_NODE_GENERATED, call_span: source_span, call_id: AST_NODE_GENERATED, args: [CallArg]{}})
         }
         check.diagnostics.push(sema_error("E0112", source_span, "`{name}` can't fail, so its binding has no error to carry", "a live binding's state is loaded or failed with the source's own error", "declare `{name}` with the error it reports: `-> {sema_type_show(result)} E!`"))
@@ -354,7 +354,7 @@ sema_live_not_remote: fn(found: String, at: Span, diagnostics: ^[Diagnostic]) ->
 // The closure `expression` given to `live`, which must take no parameters
 // and be one call, `remote.method(args)` (sema_live_remote_call). `extra`
 // counts the arguments written after it; its call gives them instead.
-sema_live_remote_source: fn(expression: Expr, extra: Int, check: ^SemaBodyCheck) -> SemaLiveSource? {
+sema_live_remote_source: fn(expression: Expr, extra: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaLiveSource? {
     span: expr_span(expression)
     if extra != 0 {
         return sema_live_not_remote("arguments follow it, but its one call gives them", span, ^check.diagnostics)
@@ -363,10 +363,10 @@ sema_live_remote_source: fn(expression: Expr, extra: Int, check: ^SemaBodyCheck)
         if lambda.params.len() != 0 {
             return sema_live_not_remote("it takes parameters", span, ^check.diagnostics)
         }
-        if lambda.body == .Expr(value) { return sema_live_remote_call(value, span, ^check) }
+        if lambda.body == .Expr(value) { return sema_live_remote_call(value, span, program, environment, ^check) }
         if lambda.body == .Block(statements) {
             if statements.len() == 1 {
-                if statements[0] == .Expr(value) { return sema_live_remote_call(value, span, ^check) }
+                if statements[0] == .Expr(value) { return sema_live_remote_call(value, span, program, environment, ^check) }
             }
         }
         return sema_live_not_remote("its body is not one call", span, ^check.diagnostics)
@@ -378,9 +378,9 @@ sema_live_remote_source: fn(expression: Expr, extra: Int, check: ^SemaBodyCheck)
 // arguments on a name that holds an `app.Remote<S>`. The endpoint can fail,
 // so the call is written with its plain `!` mark; the live source carries
 // that failure as the closure's own.
-sema_live_remote_call: fn(call: Expr, span: Span, check: ^SemaBodyCheck) -> SemaLiveSource? {
+sema_live_remote_call: fn(call: Expr, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaLiveSource? {
     if call == .Try(inner, _, _, context, is_option, _) {
-        if !is_option && context == None { return sema_live_remote_call(inner, span, ^check) }
+        if !is_option && context == None { return sema_live_remote_call(inner, span, program, environment, ^check) }
     }
     if call == .MethodCall(receiver, method, method_span, owner_type_args, type_args, args, call_id) {
         if owner_type_args.len() != 0 || type_args.len() != 0 {
@@ -398,11 +398,11 @@ sema_live_remote_call: fn(call: Expr, span: Span, check: ^SemaBodyCheck) -> Sema
             return sema_live_not_remote("the receiver of `{method}` is not a name that holds an `app.Remote`", expr_span(receiver), ^check.diagnostics)
         }
         index: sema_scope_resolve_index(check.scopes, holder) ?? return sema_live_not_remote("`{holder}` names nothing here", holder_span, ^check.diagnostics)
-        held: sema_scope_binding_type(check.environment.*, check.scopes, index) ?? return None
-        remote_ty: sema_call_resolved_type(held, check.environment.*, check.program.*)
+        held: sema_scope_binding_type(environment, check.scopes, index) ?? return None
+        remote_ty: sema_call_resolved_type(held, environment, program)
         if remote_ty == .Apply(_, remote_args) {
-            if remote_args.len() == 1 && sema_app_is_remote(remote_ty, check) {
-                return sema_live_remote_endpoint(remote_args[0], holder, holder_span, holder_id, method, method_span, args, call_id, ^check)
+            if remote_args.len() == 1 && sema_app_is_remote(remote_ty, program, environment, check) {
+                return sema_live_remote_endpoint(remote_args[0], holder, holder_span, holder_id, method, method_span, args, call_id, program, environment, ^check)
             }
         }
         return sema_live_not_remote("`{holder}` is a {sema_type_show_quoted(remote_ty)}, not an `app.Remote`", holder_span, ^check.diagnostics)
@@ -416,12 +416,12 @@ sema_live_remote_call: fn(call: Expr, span: Span, check: ^SemaBodyCheck) -> Sema
 // in its place, and each parameter type must be Encode and Decode. Its wire
 // name is the service's module path, name and method; its result and error
 // are the method's.
-sema_live_remote_endpoint: fn(service: Type, holder: String, holder_span: Span, holder_id: Int, method: String, method_span: Span, args: [CallArg], call_id: Int, check: ^SemaBodyCheck) -> SemaLiveSource? {
-    graph: check.program.registration_graph
-    row: sema_type_resolve_nominal_row(graph, service, check.environment.module_identity) ?? return None
+sema_live_remote_endpoint: fn(service: Type, holder: String, holder_span: Span, holder_id: Int, method: String, method_span: Span, args: [CallArg], call_id: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaLiveSource? {
+    graph: program.registration_graph
+    row: sema_type_resolve_nominal_row(graph, service, environment.module_identity) ?? return None
     service_module: graph.modules[row.module_index].module_identity
     service_name: graph.modules[row.module_index].nominals[row.row].symbol.name
-    definition: sema_http_route_find_struct(check, service, check.environment.module_identity) ?? return None
+    definition: sema_http_route_find_struct(program, environment, check, service, environment.module_identity) ?? return None
     at: loop (index, candidate) in definition.methods {
         if candidate.name != method { skip }
         endpoint: loop marker in candidate.markers {
@@ -449,7 +449,7 @@ sema_live_remote_endpoint: fn(service: Type, holder: String, holder_span: Span, 
     loop index in 1..<declaration.params.len() {
         param: sema_type_resolve_declared(graph, declaration.params[index].ty, service_module)
         missing: loop codec in owned_trait_codec_names() {
-            if sema_type_bound_satisfied(graph, param, codec, check.environment.module_identity) != (Val(true)) {
+            if sema_type_bound_satisfied(graph, param, codec, environment.module_identity) != (Val(true)) {
                 break "{codec}"
             }
         } ?? ""
@@ -469,10 +469,10 @@ sema_live_remote_endpoint: fn(service: Type, holder: String, holder_span: Span, 
         made.ok = value
         made.err = failure
     }
-    if !sema_live_codable(graph, "{service_name}.{method}", "result", made.ok, ^check, method_span) {
+    if !sema_live_codable(graph, "{service_name}.{method}", "result", made.ok, program, environment, ^check, method_span) {
         return None
     }
-    if !sema_live_codable(graph, "{service_name}.{method}", "error", made.err, ^check, method_span) {
+    if !sema_live_codable(graph, "{service_name}.{method}", "error", made.err, program, environment, ^check, method_span) {
         return None
     }
     Val(made)
@@ -511,9 +511,9 @@ sema_live_subscribable: fn(name: String, effect_bound: [EffectRowEntry]?, span: 
     true
 }
 
-sema_live_codable: fn(graph: SemaRegistrationGraph, name: String, role: String, ty: Type, check: ^SemaBodyCheck, span: Span) -> Bool {
+sema_live_codable: fn(graph: SemaRegistrationGraph, name: String, role: String, ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span) -> Bool {
     loop codec in owned_trait_codec_names() {
-        if sema_type_bound_satisfied(graph, ty, codec, check.environment.module_identity) != (Val(true)) {
+        if sema_type_bound_satisfied(graph, ty, codec, environment.module_identity) != (Val(true)) {
             check.diagnostics.push(sema_error("E0112", span, "`{name}`'s {role} type {sema_type_show(ty)} isn't `{codec}`", "a live binding stores and sends its source's result and error as encoded data", "derive `Encode` and `Decode` for {sema_type_show(ty)}"))
             return false
         }

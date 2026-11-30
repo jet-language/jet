@@ -7,7 +7,6 @@ use jet_foundation.[
     ArithmeticOperation,
     BinOp,
     NodeKind,
-    foundation_link_inner,
     CallArg,
     Diagnostic,
     Expr,
@@ -62,33 +61,33 @@ sema_expr_fixed_int_expected: fn(op: BinOp, expr: Expr, expected: Type?) -> Type
     None
 }
 
-sema_expr_check_binary: fn(op: BinOp, left: Expr, right: Expr, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
-    if op == BinOp.Add && sema_expr_str_chain_habit(left, right, check) == .Val(habit) {
+sema_expr_check_binary: fn(op: BinOp, left: Expr, right: Expr, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    if op == BinOp.Add && sema_expr_str_chain_habit(left, right, program, environment, check) == .Val(habit) {
         check.diagnostics.push(habit)
         return None
     }
     if left == .Binary(_, _, _, _, _) {
-        return sema_expr_check_binary_chain(op, left, right, span, expected, ^check)
+        return sema_expr_check_binary_chain(op, left, right, span, expected, program, environment, ^check)
     }
     sema_expr_lint_path_prefix(op, left, right, span, ^check)
     if (op == BinOp.Eq || op == BinOp.Ne) && sema_expr_wants_expected_form(left) && !sema_expr_wants_expected_form(right) {
-        checked_rhs: sema_check_expression(right, None, ^check) ?? return None
+        checked_rhs: sema_check_expression(right, None, program, environment, ^check) ?? return None
         left_expected: Val(sema_expr_rhs_hint(op, checked_rhs.ty, left))
-        checked_lhs: sema_check_expression(left, left_expected, ^check) ?? return None
-        return sema_expr_check_binary_operands(op, left, right, span, expected, checked_lhs, ^check, checked_right: Val(checked_rhs))
+        checked_lhs: sema_check_expression(left, left_expected, program, environment, ^check) ?? return None
+        return sema_expr_check_binary_operands(op, left, right, span, expected, checked_lhs, program, environment, ^check, checked_right: Val(checked_rhs))
     }
     // A failure value compared with an `Err` is read as `Err`
     // (sema_failure_err_coercion); the `Err` side is checked first to tell.
-    if (op == BinOp.Eq || op == BinOp.Ne) && !sema_expr_wants_expected_form(right) && sema_failure_set_value(left, check) != None {
-        checked_rhs: sema_check_expression(right, None, ^check) ?? return None
+    if (op == BinOp.Eq || op == BinOp.Ne) && !sema_expr_wants_expected_form(right) && sema_failure_set_value(left, program, environment, check) != None {
+        checked_rhs: sema_check_expression(right, None, program, environment, ^check) ?? return None
         left_expected: if sema_expr_unwrap_tag(checked_rhs.ty) == (Type.Named{name: "Err"}) { Type?{Val(Type.Named{name: "Err"})} } else { Type?{None} }
-        checked_lhs: sema_check_expression(left, left_expected, ^check) ?? return None
-        return sema_expr_check_binary_operands(op, left, right, span, expected, checked_lhs, ^check, checked_right: Val(checked_rhs))
+        checked_lhs: sema_check_expression(left, left_expected, program, environment, ^check) ?? return None
+        return sema_expr_check_binary_operands(op, left, right, span, expected, checked_lhs, program, environment, ^check, checked_right: Val(checked_rhs))
     }
-    lhs_dec: sema_expr_decimal_lhs_expected(op, sema_expr_decimal_literal_operand(left, true), right, expected, ^check)
+    lhs_dec: sema_expr_decimal_lhs_expected(op, sema_expr_decimal_literal_operand(left, true), right, expected, program, environment, ^check)
     lhs_expected: if lhs_dec != None { Val(lhs_dec) } else { sema_expr_fixed_int_expected(op, left, expected) }
-    checked_lhs: sema_check_expression(left, lhs_expected, ^check) ?? return None
-    sema_expr_check_binary_operands(op, left, right, span, expected, checked_lhs, ^check)
+    checked_lhs: sema_check_expression(left, lhs_expected, program, environment, ^check) ?? return None
+    sema_expr_check_binary_operands(op, left, right, span, expected, checked_lhs, program, environment, ^check)
 }
 
 // One inner operator of a left-leaning chain (`a + b + c …`): its Binary
@@ -106,28 +105,28 @@ SemaBinaryLevel: struct {
 // sema_check_expression does. That is the order checking level by level
 // runs them. Every left operand on the chain shares its innermost one's
 // decimal-literal shape, so that walk runs once.
-sema_expr_check_binary_chain: fn(op: BinOp, left: Expr, right: Expr, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_binary_chain: fn(op: BinOp, left: Expr, right: Expr, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     decimal: sema_expr_decimal_literal_operand(left, true)
     sema_expr_lint_path_prefix(op, left, right, span, ^check)
     ^levels: [SemaBinaryLevel]{}
-    top_dec: sema_expr_decimal_lhs_expected(op, decimal, right, expected, ^check)
+    top_dec: sema_expr_decimal_lhs_expected(op, decimal, right, expected, program, environment, ^check)
     ^operand_expected: if top_dec != None { Val(top_dec) } else { sema_expr_fixed_int_expected(op, left, expected) }
     ^operand: left
     loop {
         if operand == .Binary(level_op, level_left, level_right, level_span, _) {
             sema_expr_lint_path_prefix(level_op, level_left, level_right, level_span, ^check)
-            inner_dec: sema_expr_decimal_lhs_expected(level_op, decimal, level_right, operand_expected, ^check)
+            inner_dec: sema_expr_decimal_lhs_expected(level_op, decimal, level_right, operand_expected, program, environment, ^check)
             inner_expected: if inner_dec != None { Val(inner_dec) } else { sema_expr_fixed_int_expected(level_op, level_left, operand_expected) }
             levels.push(SemaBinaryLevel{expr: operand, expected: operand_expected})
             operand_expected = inner_expected
             operand = level_left
         } else { break }
     }
-    ^checked: sema_check_expression(operand, operand_expected, ^check) ?? return None
+    ^checked: sema_check_expression(operand, operand_expected, program, environment, ^check) ?? return None
     ^index: levels.len() - 1
     loop index >= 0 {
         if levels[index].expr == .Binary(level_op, level_left, level_right, level_span, _) {
-            ^value: sema_expr_check_binary_operands(level_op, level_left, level_right, level_span, levels[index].expected, checked, ^check) ?? return None
+            ^value: sema_expr_check_binary_operands(level_op, level_left, level_right, level_span, levels[index].expected, checked, program, environment, ^check) ?? return None
             if sema_core_type_uses_default_int(value.ty) { check.context.exact_int_reachable = true }
             sema_cell_guard_check_construct(levels[index].expr, value.ty, ^check.diagnostics)
             sema_check_record_expr_id(levels[index].expr, ^value, ^check.context)
@@ -135,7 +134,7 @@ sema_expr_check_binary_chain: fn(op: BinOp, left: Expr, right: Expr, span: Span,
         }
         index -= 1
     }
-    sema_expr_check_binary_operands(op, left, right, span, expected, checked, ^check)
+    sema_expr_check_binary_operands(op, left, right, span, expected, checked, program, environment, ^check)
 }
 
 // A float power keeps one width, as an operator or as `a.pow(b)`.
@@ -149,7 +148,7 @@ sema_expr_pow_width_mismatch: fn(span: Span) -> Diagnostic {
 
 // A binary operator whose left operand `left` is checked (`checked_left`):
 // its right operand and the operator.
-sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Span, expected: Type?, checked_left: ^^TExpr, check: ^SemaBodyCheck, checked_right: TExpr?{None}) -> TExpr? {
+sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Span, expected: Type?, checked_left: ^^TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, checked_right: TExpr?{None}) -> TExpr? {
     ^checked_lhs: checked_left.move()
     ^checked_rhs_opt: checked_right
     if checked_rhs_opt == None {
@@ -159,17 +158,17 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
                 rhs_expected = Val(Type.Float)
             }
             sema_expr_decimal_literal_operand(right, true) -> {
-                rhs_expected = sema_expr_decimal_rhs_expected(op, checked_lhs.ty, check.environment.*, check.program.*)
+                rhs_expected = sema_expr_decimal_rhs_expected(op, checked_lhs.ty, environment, program)
             }
             sema_expr_same_type_operator(op) && sema_expr_wants_expected_form(right) -> {
                 rhs_expected = Val(sema_expr_rhs_hint(op, checked_lhs.ty, right))
             }
             // `t == Position` and a `Position ->` arm of `if t == { … }`
             // read the type name as a `Type` value.
-            (op == BinOp.Eq || op == BinOp.Ne) && sema_type_value_operand(right) && sema_type_value_resolved(checked_lhs.ty, check) != None -> {
+            (op == BinOp.Eq || op == BinOp.Ne) && sema_type_value_operand(right) && sema_type_value_resolved(checked_lhs.ty, program, environment, check) != None -> {
                 rhs_expected = Val(sema_expr_rhs_hint(op, checked_lhs.ty, right))
             }
-            (op == BinOp.Eq || op == BinOp.Ne) && sema_expr_unwrap_tag(checked_lhs.ty) == (Type.Named{name: "Err"}) && sema_failure_set_value(right, check) != None -> {
+            (op == BinOp.Eq || op == BinOp.Ne) && sema_expr_unwrap_tag(checked_lhs.ty) == (Type.Named{name: "Err"}) && sema_failure_set_value(right, program, environment, check) != None -> {
                 rhs_expected = Val(Type.Named{name: "Err"})
             }
             op != BinOp.Shl && op != BinOp.Shr && sema_expr_fixed_int_expected(op, right, expected) != None -> {
@@ -180,7 +179,7 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
         if op == BinOp.Eq || op == BinOp.Ne {
             if right == .Ident(bare, bare_span, _) {
                 if sema_scope_resolve_index(check.scopes, bare) == None {
-                    if sema_pattern_bare_case(checked_lhs.ty, bare, bare_span, check) == .Val(bare_case) {
+                    if sema_pattern_bare_case(checked_lhs.ty, bare, bare_span, program, environment, check) == .Val(bare_case) {
                         check.diagnostics.push(bare_case)
                         return None
                     }
@@ -191,33 +190,21 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
         // (Expressions/NumberNames.jet): `price * rate` with `price: Float` and
         // `rate: 0.5` multiplies two Floats. The left operand is read again only
         // when the right one is no number name, so one operator adapts one side.
-        right_number: sema_expr_number_operand_read(right, checked_lhs.ty, false, ^check)
+        right_number: sema_expr_number_operand_read(right, checked_lhs.ty, false, program, environment, ^check)
         right_handled: right_number.handled
         ^rhs_checked: right_number.value
         if right_handled && rhs_checked == None { return None }
-        if !right_handled { rhs_checked = sema_check_expression(right, rhs_expected, ^check) }
+        if !right_handled { rhs_checked = sema_check_expression(right, rhs_expected, program, environment, ^check) }
         checked_rhs_opt = rhs_checked
     }
-    ^checked_rhs: checked_rhs_opt ?? return None
-    ^left_expr: left
-    ^right_expr: right
-    if op == BinOp.Eq || op == BinOp.Ne {
-        if foundation_link_inner(checked_lhs.ty) == .Val(lhs_inner) {
-            checked_lhs = sema_tree_node(lhs_inner, TExprKind.Deref{value: checked_lhs}, checked_lhs.span)
-            left_expr = Expr.Deref{value: left_expr, span: checked_lhs.span, id: AST_NODE_GENERATED}
-        }
-        if foundation_link_inner(checked_rhs.ty) == .Val(rhs_inner) {
-            checked_rhs = sema_tree_node(rhs_inner, TExprKind.Deref{value: checked_rhs}, checked_rhs.span)
-            right_expr = Expr.Deref{value: right_expr, span: checked_rhs.span, id: AST_NODE_GENERATED}
-        }
-    }
-    if !sema_expr_number_name_operand(right, check) {
-        left_number: sema_expr_number_operand_read(left, checked_rhs.ty, true, ^check)
+    checked_rhs: checked_rhs_opt ?? return None
+    if !sema_expr_number_name_operand(right, program, environment, check) {
+        left_number: sema_expr_number_operand_read(left, checked_rhs.ty, true, program, environment, ^check)
         if left_number.handled { checked_lhs = left_number.value ?? return None }
     }
     // A fractional literal before a Dyn, Complex, or Quaternion operand is a Float, not a Decimal.
     rhs_precise: sema_expr_precise_name(checked_rhs.ty)
-    if sema_dyn_float_literal_value(left) == .Val(number) && (sema_dyn_is_type(sema_expr_expected_type(checked_rhs.ty, check.environment.*, check.program.*)) || rhs_precise == (Val("Complex")) || rhs_precise == (Val("Quaternion"))) {
+    if sema_dyn_float_literal_value(left) == .Val(number) && (sema_dyn_is_type(sema_expr_expected_type(checked_rhs.ty, environment, program)) || rhs_precise == (Val("Complex")) || rhs_precise == (Val("Quaternion"))) {
         checked_lhs = sema_node(^check.context, Type.Float, NodeKind.FloatLit{value: number}, checked_lhs.span)
     }
     // A value whose type is not optional is never None, so `x == None` /
@@ -230,7 +217,7 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
             else -> Type?{None}
         }
         if compared == .Val(value_ty) {
-            if sema_expr_none_comparison_refused(value_ty, op == BinOp.Eq, span, check) == .Val(refused) {
+            if sema_expr_none_comparison_refused(value_ty, op == BinOp.Eq, span, program, environment, check) == .Val(refused) {
                 check.diagnostics.push(refused)
                 return None
             }
@@ -241,13 +228,13 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
                 none_right: sema_expression_absent_none(right)
                 none_span: if none_right { expr_span(right) } else { expr_span(left) }
                 subject: if none_right { checked_lhs } else { checked_rhs }
-                checked_pattern: sema_check_pattern(subject, Pattern.Absent{span: none_span}, TPatternPosition.Arm, false, false, ^check)
+                checked_pattern: sema_check_pattern(subject, Pattern.Absent{span: none_span}, TPatternPosition.Arm, false, false, program, environment, ^check)
                 checked: checked_pattern.checked ?? return None
                 absent: sema_tree_node(Type.Bool, TExprKind.PatternMatches{subject: checked.subject, pattern: checked.pattern}, span)
                 if op == BinOp.Eq {
-                    return sema_expr_expected_owned(absent, expected, check.environment.*, check.program.*, ^check.diagnostics)
+                    return sema_expr_expected_owned(absent, expected, environment, program, ^check.diagnostics)
                 }
-                return sema_expr_expected_owned(sema_tree_node(Type.Bool, TExprKind.Unary{op: TUnaryOp.Not, operand: absent}, span), expected, check.environment.*, check.program.*, ^check.diagnostics)
+                return sema_expr_expected_owned(sema_tree_node(Type.Bool, TExprKind.Unary{op: TUnaryOp.Not, operand: absent}, span), expected, environment, program, ^check.diagnostics)
             }
         }
     }
@@ -255,25 +242,25 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
     // `x != 5` is its opposite. The plain side lifts once, so the comparison
     // is the existing optional equality.
     equality: op == BinOp.Eq || op == BinOp.Ne
-    lifted_rhs: if equality && sema_expr_unwrap_tag(checked_lhs.ty) == .Option(_) { sema_expr_optional_lift(checked_rhs, checked_lhs.ty, checked_rhs.ty, check) } else { None }
-    lifted_lhs: if equality && lifted_rhs == None && sema_expr_unwrap_tag(checked_rhs.ty) == .Option(_) { sema_expr_optional_lift(checked_lhs, checked_rhs.ty, checked_lhs.ty, check) } else { None }
+    lifted_rhs: if equality && sema_expr_unwrap_tag(checked_lhs.ty) == .Option(_) { sema_expr_optional_lift(checked_rhs, checked_lhs.ty, checked_rhs.ty, program, environment, check) } else { None }
+    lifted_lhs: if equality && lifted_rhs == None && sema_expr_unwrap_tag(checked_rhs.ty) == .Option(_) { sema_expr_optional_lift(checked_lhs, checked_rhs.ty, checked_lhs.ty, program, environment, check) } else { None }
     lhs: lifted_lhs ?? checked_lhs
     rhs: lifted_rhs ?? checked_rhs
     // `a + b`, `a * 2` on fixed arrays of numbers, and `a & b`, `a << 2` on
     // integer lane types: slot by slot (Expressions/FixedArithmetic.jet).
-    if sema_expr_fixed_elementwise_applies(op, lhs.ty, rhs.ty, check) {
-        return sema_expr_check_fixed_binary(op, left, right, lhs, rhs, span, expected, ^check)
+    if sema_expr_fixed_elementwise_applies(op, lhs.ty, rhs.ty, program, environment, check) {
+        return sema_expr_check_fixed_binary(op, left, right, lhs, rhs, span, expected, program, environment, ^check)
     }
     if op == BinOp.Pow && sema_expr_pow_widths_mixed(lhs.ty, rhs.ty) {
         check.diagnostics.push(sema_expr_pow_width_mismatch(span))
         return None
     }
-    line: sema_source_line_at(check.environment.source_segments, span) ?? return None
+    line: sema_source_line_at(environment.source_segments, span) ?? return None
     // `a.width + 16.0`, `a.right <= b.left`: layout values combine into
     // layout values and compare into a Constraint (E2932 across axes).
-    layout: sema_expr_check_layout_binary(op, lhs, rhs, span, line, expected, ^check)
+    layout: sema_expr_check_layout_binary(op, lhs, rhs, span, line, expected, program, environment, ^check)
     if layout.handled { return layout.value }
-    if sema_dyn_is_type(sema_expr_expected_type(lhs.ty, check.environment.*, check.program.*)) || sema_dyn_is_type(sema_expr_expected_type(rhs.ty, check.environment.*, check.program.*)) {
+    if sema_dyn_is_type(sema_expr_expected_type(lhs.ty, environment, program)) || sema_dyn_is_type(sema_expr_expected_type(rhs.ty, environment, program)) {
         if op == BinOp.And || op == BinOp.Or {
             check.diagnostics.push(sema_dyn_condition_error(span))
             return None
@@ -284,18 +271,18 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
             check.diagnostics.push(sema_error("E0109", span, "`{sema_expr_binary_name(op)}` is not defined for Dyn", "Dyn supports arithmetic, equality and ordered comparisons only", "use a supported Dyn operator"))
             return None
         }
-        dynamic_left: sema_expr_expected(lhs, Val(sema_dyn_type()), check.environment.*, check.program.*, ^check.diagnostics) ?? return None
-        dynamic_right: sema_expr_expected(rhs, Val(sema_dyn_type()), check.environment.*, check.program.*, ^check.diagnostics) ?? return None
+        dynamic_left: sema_expr_expected(lhs, Val(sema_dyn_type()), environment, program, ^check.diagnostics) ?? return None
+        dynamic_right: sema_expr_expected(rhs, Val(sema_dyn_type()), environment, program, ^check.diagnostics) ?? return None
         ty: if arithmetic { sema_dyn_type() } else { Type.Bool }
         if equality {
             value: sema_tree_node(ty, TExprKind.Binary{op: op, overflow: false, line: line, lhs: dynamic_left, rhs: dynamic_right}, span)
-            return sema_expr_expected_owned(value, expected, check.environment.*, check.program.*, ^check.diagnostics)
+            return sema_expr_expected_owned(value, expected, environment, program, ^check.diagnostics)
         }
         site: "{sema_dyn_site(left)} {sema_expr_binary_name(op)} {sema_dyn_site(right)}"
-        location: sema_expression_panic_location(check.environment.*, check.program.*, check.scopes, span)
+        location: sema_expression_panic_location(environment, program, check.scopes, span)
         operation: if arithmetic { BodyHandleOp.DynBinary{op: sema_expr_binary_name(op), site: site, location: location} } else { BodyHandleOp.DynCompare{op: sema_expr_binary_name(op), site: site, location: location} }
         value: sema_tree_node(ty, TExprKind.HandleMethod{receiver: dynamic_left, operation: operation, args: [TExpr]{dynamic_right}}, span)
-        return sema_expr_expected_owned(value, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        return sema_expr_expected_owned(value, expected, environment, program, ^check.diagnostics)
     }
     if op == BinOp.And || op == BinOp.Or {
         // Each side of `||`/`&&` is reported at its own span.
@@ -309,7 +296,7 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
         ty: sema_expr_binary_type(op, lhs.ty, rhs.ty, span, ^check.diagnostics) ?? return None
         value: TExpr{ty: ty, kind: TExprKind.Binary{op: op, overflow: false, line: line, lhs: lhs, rhs: rhs}, span: span}
         if sema_expr_expected_keeps(value.ty, expected) { return Val(value) }
-        return sema_expr_expected_owned(value, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        return sema_expr_expected_owned(value, expected, environment, program, ^check.diagnostics)
     }
 
     sema_expr_lint_zero_divisor(op, right, lhs.ty, rhs.ty, span, check.scopes, ^check.diagnostics)
@@ -317,7 +304,7 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
     // the operator (`Fraction.from_parts` names the same parts with no operator).
     if op == BinOp.Div && lhs.ty == Type.Int && rhs.ty == Type.Int {
         value: sema_tree_node(Type.Named{name: SEMA_CORE_FRACTION}, TExprKind.PreciseBuiltin{type_name: "Fraction", function: "quotient", args: [TExpr]{lhs, rhs}}, span)
-        return sema_expr_expected_owned(value, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        return sema_expr_expected_owned(value, expected, environment, program, ^check.diagnostics)
     }
     // E2512: `Matrix * Matrix` matches the left column measure against the
     // right row measure, and the product is the Core `matmul`, shaped by the
@@ -330,8 +317,8 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
             return None
         }
         if sema_expr_matrix_product_type(lhs.ty, rhs.ty) == .Val(product_type) {
-            product: sema_call_core_source("core.compute", "matmul", [TExpr]{lhs, rhs}, product_type, false, span, ^check) ?? return None
-            return sema_expr_expected_owned(product, expected, check.environment.*, check.program.*, ^check.diagnostics)
+            product: sema_call_core_source("core.compute", "matmul", [TExpr]{lhs, rhs}, product_type, false, span, program, environment, ^check) ?? return None
+            return sema_expr_expected_owned(product, expected, environment, program, ^check.diagnostics)
         }
     }
     if (sema_expr_measurement_type(lhs.ty) || sema_expr_measurement_type(rhs.ty)) && (op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.Div) {
@@ -344,7 +331,7 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
             }
             if operand.ty == Type.Float {
                 zero: sema_node(^check.context, Type.Float, NodeKind.FloatLit{value: 0.0}, span)
-                operand = sema_expression_measurement_source_call("MeasurementNew", [TExpr]{operand, zero}, measured_type, span, ^check) ?? return None
+                operand = sema_expression_measurement_source_call("MeasurementNew", [TExpr]{operand, zero}, measured_type, span, program, environment, ^check) ?? return None
             }
             if !type_identity_equal(operand.ty, measured_type) {
                 ^_: sema_expr_binary_type(op, lhs.ty, rhs.ty, span, ^check.diagnostics)
@@ -358,8 +345,8 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
             .Mul -> "MeasurementMul"
             .Div | .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Gt | .Le | .Ge | .Compare | .And | .Or -> "MeasurementDiv"
         }
-        value: sema_expression_measurement_source_call(role, operands, measured_type, span, ^check) ?? return None
-        return sema_expr_expected_owned(value, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        value: sema_expression_measurement_source_call(role, operands, measured_type, span, program, environment, ^check) ?? return None
+        return sema_expr_expected_owned(value, expected, environment, program, ^check.diagnostics)
     }
     left_point: if lhs.ty == {
         .Never -> false
@@ -387,7 +374,7 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
             {convention: AccessConvention.Read, expr: right, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
         }
         constructor: Expr.MethodCall{receiver: Expr.Ident{name: "Instant", span: span, id: AST_NODE_GENERATED}, method: point_method, method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: arguments, id: AST_NODE_GENERATED}
-        return sema_check_expression(constructor, expected, ^check)
+        return sema_check_expression(constructor, expected, program, environment, ^check)
     }
     if (op == BinOp.Add && left_point && right_point) || (op == BinOp.Sub && left_delta && right_point) {
         check.diagnostics.push(sema_error("E0127", span, "`{sema_expr_binary_name(op)}` is not available between `{type_name(lhs.ty)}` and `{type_name(rhs.ty)}`", "Time points are positions; only point + delta, point - delta, point - point, and delta + delta are defined", "subtract two Instants for a Duration, or add a Duration to an Instant"))
@@ -395,54 +382,54 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
     }
     duration: sema_expr_check_duration_binary(op, lhs, rhs, span)
     if duration != None {
-        return sema_expr_expected(duration, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        return sema_expr_expected(duration, expected, environment, program, ^check.diagnostics)
     }
     time: sema_expr_check_time_binary(op, lhs, rhs, span, line)
     if time != None {
-        return sema_expr_expected(time, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        return sema_expr_expected(time, expected, environment, program, ^check.diagnostics)
     }
     if (lhs.ty == Type.Named{name: SEMA_CORE_INSTANT} && rhs.ty == Type.Named{name: SEMA_CORE_INSTANT} && op == BinOp.Add) || (lhs.ty == Type.Named{name: SEMA_CORE_DURATION} && rhs.ty == Type.Named{name: SEMA_CORE_INSTANT} && op == BinOp.Sub) {
         check.diagnostics.push(sema_error("E0127", span, "`{sema_expr_binary_name(op)}` is not available between `{type_name(lhs.ty)}` and `{type_name(rhs.ty)}`", "Time points are positions; only point + delta, point - delta, point - point, and delta + delta are defined", "subtract two Instants for a Duration, or add a Duration to an Instant"))
         return None
     }
-    unit_present: sema_expr_unit_fact(lhs.ty, check.environment.*, check.program.*) != None || sema_expr_unit_fact(rhs.ty, check.environment.*, check.program.*) != None || sema_expr_unit_dimension(lhs.ty, check.environment.*, check.program.*) != None || sema_expr_unit_dimension(rhs.ty, check.environment.*, check.program.*) != None
-    unit: sema_expr_check_unit_binary(op, lhs, rhs, span, line, check.environment.*, check.program.*, ^check.scopes, check.context, ^check.diagnostics)
+    unit_present: sema_expr_unit_fact(lhs.ty, environment, program) != None || sema_expr_unit_fact(rhs.ty, environment, program) != None || sema_expr_unit_dimension(lhs.ty, environment, program) != None || sema_expr_unit_dimension(rhs.ty, environment, program) != None
+    unit: sema_expr_check_unit_binary(op, lhs, rhs, span, line, environment, program, ^check.scopes, check.context, ^check.diagnostics)
     if unit != None {
-        return sema_expr_expected(unit, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        return sema_expr_expected(unit, expected, environment, program, ^check.diagnostics)
     }
     if unit_present { return None }
-    distinct_lhs: sema_expr_distinct_facts(lhs.ty, ^check)
-    distinct_rhs: sema_expr_distinct_facts(rhs.ty, ^check)
+    distinct_lhs: sema_expr_distinct_facts(lhs.ty, program, environment, ^check)
+    distinct_rhs: sema_expr_distinct_facts(rhs.ty, program, environment, ^check)
     if distinct_lhs != None || distinct_rhs != None {
         before: check.diagnostics.len()
         distinct: sema_expr_check_distinct_binary(op, lhs, rhs, span, line, distinct_lhs, distinct_rhs, ^check)
         if distinct != None {
-            return sema_expr_expected(distinct, expected, check.environment.*, check.program.*, ^check.diagnostics)
+            return sema_expr_expected(distinct, expected, environment, program, ^check.diagnostics)
         }
         if check.diagnostics.len() != before { return None }
         // `<=>`, `<`, `<=`, `>` and `>=` between one distinct type take the
         // comparability rule: a `#Comparable` distinct orders as its base
         // does, and any other one reports E0109.
-        comparison: sema_comparability_check_binary(op, lhs, rhs, span, line, ^check)
+        comparison: sema_comparability_check_binary(op, lhs, rhs, span, line, program, environment, ^check)
         if comparison.handled {
             compared: comparison.value ?? return None
-            return sema_expr_expected(compared, expected, check.environment.*, check.program.*, ^check.diagnostics)
+            return sema_expr_expected(compared, expected, environment, program, ^check.diagnostics)
         }
         check.diagnostics.push(sema_expr_op_mismatch(op, lhs.ty, rhs.ty, span))
         return None
     }
-    endian_binary: sema_expr_endian_binary(op, left, right, lhs, rhs, span, expected, ^check)
+    endian_binary: sema_expr_endian_binary(op, left, right, lhs, rhs, span, expected, program, environment, ^check)
     if endian_binary.handled { return endian_binary.value }
     // An exact number (`Decimal`, `Fraction`, `Complex`, `Quaternion`) mixed
     // with a plain operand or a different precise type takes the precise route
     // below, which lifts integers/Complex into the wider exact carrier.
     ^source_operator: false
     ^core_math_operand: false
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     if sema_expr_precise_name(lhs.ty) == sema_expr_precise_name(rhs.ty) {
         left_name: sema_expr_type_base_name(lhs.ty) ?? ""
         right_name: sema_expr_type_base_name(rhs.ty) ?? ""
-        caller: sema_scope_caller_row(check.environment.*, graph)
+        caller: sema_scope_caller_row(environment, graph)
         left_core: sema_type_source_owns_nominal(graph, left_name, caller)
         right_core: sema_type_source_owns_nominal(graph, right_name, caller)
         source_operator = left_core || right_core
@@ -455,7 +442,7 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
     hooks: !(equality && sema_call_reflection_secret_bearing(lhs.ty))
     if source_operator && sema_expr_operator_trait(op) != None && hooks {
         before: check.diagnostics.len()
-        value: sema_expr_check_operator(op, left_expr, right_expr, lhs, rhs, span, expected, ^check, line)
+        value: sema_expr_check_operator(op, left, right, lhs, rhs, span, expected, program, environment, ^check, line)
         if value != None || check.diagnostics.len() != before { return value }
         // An exact number with no source hook keeps its built-in exact
         // operations (the precise route below).
@@ -475,7 +462,7 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
     }
     geometry: sema_expr_check_geometry_binary(op, lhs, rhs, span, line, ^check.diagnostics)
     if geometry != None {
-        return sema_expr_expected(geometry, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        return sema_expr_expected(geometry, expected, environment, program, ^check.diagnostics)
     }
     if geometry_present { return None }
     // Operator hooks: a same-typed exact number that implements `Comparable`
@@ -484,22 +471,22 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
     if sema_expr_precise_orders_by_compare(op, lhs.ty, rhs.ty) {
         argument: CallArg{convention: AccessConvention.Read, expr: right, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
         call: Expr.MethodCall{receiver: left, method: "compare", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{argument}, id: AST_NODE_GENERATED}
-        comparison: sema_check_expression(call, None, ^check) ?? return None
+        comparison: sema_check_expression(call, None, program, environment, ^check) ?? return None
         if op == BinOp.Compare {
-            return sema_expr_expected(comparison, expected, check.environment.*, check.program.*, ^check.diagnostics)
+            return sema_expr_expected(comparison, expected, environment, program, ^check.diagnostics)
         }
-        return sema_expr_expected_owned(sema_expr_operator_ordering_test(op, comparison, span, line), expected, check.environment.*, check.program.*, ^check.diagnostics)
+        return sema_expr_expected_owned(sema_expr_operator_ordering_test(op, comparison, span, line), expected, environment, program, ^check.diagnostics)
     }
     precise: sema_expr_check_precise_binary(op, lhs, rhs, span, line, ^check)
     if precise != None {
-        return sema_expr_expected(precise, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        return sema_expr_expected(precise, expected, environment, program, ^check.diagnostics)
     }
     if sema_expr_precise_name(lhs.ty) != None || sema_expr_precise_name(rhs.ty) != None {
         return None
     }
     math_value: sema_expr_check_math_binary(op, lhs, rhs, span, line, ^check.diagnostics)
     if math_value != None {
-        return sema_expr_expected(math_value, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        return sema_expr_expected(math_value, expected, environment, program, ^check.diagnostics)
     }
     math_left: sema_expr_type_base_name(lhs.ty)
     math_right: sema_expr_type_base_name(rhs.ty)
@@ -507,21 +494,21 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
         check.diagnostics.push(sema_expr_math_shape_mismatch(op, lhs.ty, rhs.ty, span))
         return None
     }
-    bound_operator: sema_expr_generic_bound_operator(op, lhs, rhs, span, line, check)
+    bound_operator: sema_expr_generic_bound_operator(op, lhs, rhs, span, line, program, environment, check)
     if bound_operator != None {
-        return sema_expr_expected(bound_operator, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        return sema_expr_expected(bound_operator, expected, environment, program, ^check.diagnostics)
     }
     if hooks && (sema_expr_has_numeric_overload(lhs.ty) || sema_expr_has_numeric_overload(rhs.ty)) {
         before: check.diagnostics.len()
-        operator_value: sema_expr_check_operator(op, left_expr, right_expr, lhs, rhs, span, expected, ^check, line)
+        operator_value: sema_expr_check_operator(op, left, right, lhs, rhs, span, expected, program, environment, ^check, line)
         // A hook that recurses through its own operator (E0361) has no
         // missing hook to report as well.
         if operator_value != None || check.diagnostics.len() != before { return operator_value }
     }
-    comparison: sema_comparability_check_binary(op, lhs, rhs, span, line, ^check)
+    comparison: sema_comparability_check_binary(op, lhs, rhs, span, line, program, environment, ^check)
     if comparison.handled {
         compared: comparison.value ?? return None
-        return sema_expr_expected(compared, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        return sema_expr_expected(compared, expected, environment, program, ^check.diagnostics)
     }
     if (op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.Div) && (sema_expr_has_numeric_overload(lhs.ty) || sema_expr_has_numeric_overload(rhs.ty)) {
         // Only a named left operand owns a missing hook (E0360); a built-in
@@ -584,7 +571,7 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
     }
     if op == BinOp.Pow && effective_lhs.ty == Type.Int && effective_rhs.ty == Type.Int && sema_expr_written_negative_integer(right) {
         exact: sema_expr_negative_int_power(effective_lhs, effective_rhs, line, span)
-        return sema_expr_expected_owned(exact, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        return sema_expr_expected_owned(exact, expected, environment, program, ^check.diagnostics)
     }
     if op == BinOp.Add && effective_lhs.ty == Type.String {
         check.diagnostics.push(sema_expr_text_plus(left, right, span))
@@ -600,7 +587,7 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
         }
         policed: sema_expr_arithmetic_policy_value(policy, operation, ty, span, line, effective_lhs, effective_rhs)
         if sema_expr_expected_keeps(policed.ty, expected) { return Val(policed) }
-        return sema_expr_expected_owned(policed, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        return sema_expr_expected_owned(policed, expected, environment, program, ^check.diagnostics)
     }
     ^overflow: false
     if (op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.Div) && (sema_expr_is_integer(effective_lhs.ty) || sema_expr_is_integer(effective_rhs.ty)) {
@@ -614,5 +601,5 @@ sema_expr_check_binary_operands: fn(op: BinOp, left: Expr, right: Expr, span: Sp
     // and with it both operand trees, at every level).
     value: TExpr{ty: ty, kind: TExprKind.Binary{op: op, overflow: overflow, line: line, lhs: effective_lhs, rhs: effective_rhs}, span: span}
     if sema_expr_expected_keeps(value.ty, expected) { return Val(value) }
-    sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)
+    sema_expr_expected(value, expected, environment, program, ^check.diagnostics)
 }

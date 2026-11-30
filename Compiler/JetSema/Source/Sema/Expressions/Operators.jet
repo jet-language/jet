@@ -47,13 +47,13 @@ sema_expr_operator_commutative: fn(op: BinOp) -> Bool { op == BinOp.Add || op ==
 // Whether `rhs` has the type of the hook's right-hand parameter: the
 // parameter declared right after `self` (FunctionCheck declares a function's
 // parameters in order). A hook without one keeps the receiver-only reading.
-sema_expr_operator_hook_rhs_matches: fn(check: SemaBodyCheck, self_index: Int, rhs: Type) -> Bool {
+sema_expr_operator_hook_rhs_matches: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, self_index: Int, rhs: Type) -> Bool {
     next: self_index + 1
     if next >= check.scopes.bindings.len() || check.scopes.bindings[next].symbol.kind != SymbolKind.Parameter {
         return true
     }
     if check.scopes.bindings[next].symbol.ty == .Val(declared) {
-        return sema_expression_nominal_identity(declared, rhs, check)
+        return sema_expression_nominal_identity(declared, rhs, program, environment, check)
     }
     true
 }
@@ -155,14 +155,14 @@ sema_expr_operator_ordering_test: fn(op: BinOp, comparison: TExpr, span: Span, l
     sema_tree_node(Type.Bool, TExprKind.Binary{op: test_op, overflow: false, line: line, lhs: comparison, rhs: ordering}, span)
 }
 
-sema_expr_check_operator: fn(op: BinOp, left: Expr, right: Expr, lhs: TExpr, rhs: TExpr, span: Span, expected: Type?, check: ^SemaBodyCheck, line: Int) -> TExpr? {
+sema_expr_check_operator: fn(op: BinOp, left: Expr, right: Expr, lhs: TExpr, rhs: TExpr, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, line: Int) -> TExpr? {
     ^resolution: SemaExprOperatorResolution?{None}
     if {
         op == BinOp.Eq || op == BinOp.Ne -> {
-            resolution = sema_expr_equality_resolution(check.program.registration_graph, op, lhs.ty, rhs.ty, span, check.environment.*, check.program.*, ^check.scopes, ^check.diagnostics)
+            resolution = sema_expr_equality_resolution(program.registration_graph, op, lhs.ty, rhs.ty, span, environment, program, ^check.scopes, ^check.diagnostics)
         }
         else -> {
-            resolution = sema_expr_operator_resolution(op, lhs.ty, rhs.ty, span, check.environment.*, check.program.*, ^check.scopes, ^check.diagnostics)
+            resolution = sema_expr_operator_resolution(op, lhs.ty, rhs.ty, span, environment, program, ^check.scopes, ^check.diagnostics)
         }
     }
     resolved: resolution ?? return None
@@ -172,11 +172,11 @@ sema_expr_check_operator: fn(op: BinOp, left: Expr, right: Expr, lhs: TExpr, rhs
     // hook (`impl Add(F32)` adding a `Complex32` calls `impl Add`).
     relational: op == BinOp.Lt || op == BinOp.Gt || op == BinOp.Le || op == BinOp.Ge
     hook_method: sema_expr_operator_method(op) ?? ""
-    if (relational || op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.Div) && (check.scopes.location_function ?? check.environment.function_name) == hook_method {
+    if (relational || op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.Div) && (check.scopes.location_function ?? environment.function_name) == hook_method {
         self_index: sema_scope_resolve_index(check.scopes, "self")
         if self_index == .Val(index) {
             if check.scopes.bindings[index].symbol.ty == .Val(self_ty) {
-                if sema_expression_nominal_identity(self_ty, lhs.ty, check) && sema_expr_operator_hook_rhs_matches(check, index, rhs.ty) {
+                if sema_expression_nominal_identity(self_ty, lhs.ty, program, environment, check) && sema_expr_operator_hook_rhs_matches(program, environment, check, index, rhs.ty) {
                     fix: if relational { "compare the value's fields or call a different named helper inside the hook" } else { "combine the value's fields or call a different named helper inside the hook" }
                     check.diagnostics.push(sema_error("E0361", span, "`{hook_method}` calls itself through `{sema_expr_binary_name(op)}`", "the operator symbol dispatches back to this same hook, so evaluation would recurse forever", fix))
                     return None
@@ -195,11 +195,11 @@ sema_expr_check_operator: fn(op: BinOp, left: Expr, right: Expr, lhs: TExpr, rhs
     site: SemaOperatorSite{negated: op == BinOp.Ne, receiver: expr_span(receiver_expr), argument: expr_span(argument_expr), bare: sema_expr_operand_bare(receiver_expr)}
     argument: CallArg{convention: AccessConvention.Read, expr: argument_expr, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
     check.scopes.ownership_call_depth += 1
-    checked: sema_call_check_method_candidate_from_value_owned(^check, receiver_expr, receiver_value, resolved.candidate, [CallArg]{argument}, [SemaCallDefaultValue]{}, span, None)
+    checked: sema_call_check_method_candidate_from_value_owned(program, environment, ^check, receiver_expr, receiver_value, resolved.candidate, [CallArg]{argument}, [SemaCallDefaultValue]{}, span, None)
     check.scopes.ownership_call_depth -= 1
     value_checked: checked ?? return None
     check.context.call_return_views.push(SemaCallReturnView{span: span, facts: value_checked.return_view_facts})
-    if !sema_expr_record_call_fact(^check, span, value_checked) { return None }
+    if !sema_expr_record_call_fact(program, environment, ^check, span, value_checked) { return None }
     if op == BinOp.Eq || op == BinOp.Ne {
         last: check.context.call_facts.len() - 1
         ^detail: sema_call_site_detail(check.context.call_facts[last])
@@ -214,22 +214,22 @@ sema_expr_check_operator: fn(op: BinOp, left: Expr, right: Expr, lhs: TExpr, rhs
         value = sema_expression_propagated(value, TTryConvert.Never, span) ?? return None
     }
     if op == BinOp.Compare {
-        return sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        return sema_expr_expected(value, expected, environment, program, ^check.diagnostics)
     }
     if op == BinOp.Eq || op == BinOp.Ne {
         if resolved.candidate.method.name == "compare" {
             result: sema_expr_operator_ordering_test(op, value, span, line)
-            return sema_expr_expected_owned(result, expected, check.environment.*, check.program.*, ^check.diagnostics)
+            return sema_expr_expected_owned(result, expected, environment, program, ^check.diagnostics)
         }
         if op == BinOp.Ne {
             result: sema_tree_node(Type.Bool, TExprKind.Unary{op: TUnaryOp.Not, operand: value}, span)
-            return sema_expr_expected_owned(result, expected, check.environment.*, check.program.*, ^check.diagnostics)
+            return sema_expr_expected_owned(result, expected, environment, program, ^check.diagnostics)
         }
     }
     if op == BinOp.Lt || op == BinOp.Gt || op == BinOp.Le || op == BinOp.Ge {
-        return sema_expr_expected_owned(sema_expr_operator_ordering_test(op, value, span, line), expected, check.environment.*, check.program.*, ^check.diagnostics)
+        return sema_expr_expected_owned(sema_expr_operator_ordering_test(op, value, span, line), expected, environment, program, ^check.diagnostics)
     }
-    sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)
+    sema_expr_expected(value, expected, environment, program, ^check.diagnostics)
 }
 
 // Whether `.method(...)` can follow `expr`'s text with no parentheses

@@ -67,10 +67,10 @@ sema_expr_decimal_literal: fn(text: String, span: Span) -> TExpr {
     sema_tree_node(Type.Named{name: SEMA_CORE_DECIMAL}, TExprKind.PreciseBuiltin{type_name: "Decimal", function: "from_str", args: [TExpr]{spelling}}, span)
 }
 
-sema_expr_float_literal: fn(value: Float, is_f32: Bool, raw: String?, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_float_literal: fn(value: Float, is_f32: Bool, raw: String?, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if raw == .Val(text) {
         if sema_expr_expects_decimal(expected) {
-            return sema_expr_expected_owned(sema_expr_decimal_literal(text, span), expected, check.environment.*, check.program.*, ^check.diagnostics)
+            return sema_expr_expected_owned(sema_expr_decimal_literal(text, span), expected, environment, program, ^check.diagnostics)
         }
     }
     ^ty: Type.Float
@@ -80,7 +80,7 @@ sema_expr_float_literal: fn(value: Float, is_f32: Bool, raw: String?, span: Span
     if expected == .Val(.Union(members)) {
         if sema_expr_union_machine_float(members) == .Val(machine) { ty = machine }
     }
-    sema_expr_expected_owned(sema_node(^check.context, ty, NodeKind.FloatLit{value: value}, span), expected, check.environment.*, check.program.*, ^check.diagnostics)
+    sema_expr_expected_owned(sema_node(^check.context, ty, NodeKind.FloatLit{value: value}, span), expected, environment, program, ^check.diagnostics)
 }
 
 // The opposite Dyn operand contextualizes a fractional literal without
@@ -141,19 +141,19 @@ sema_expr_unit_probe_shape: fn(expr: Expr) -> Bool {
 
 // The left operand keeps the surrounding expectation, and a literal before a
 // Decimal, F32, measurement, or scalable unit adopts that carrier symmetrically.
-sema_expr_decimal_lhs_expected: fn(op: BinOp, decimal: Bool, right: Expr, expected: Type?, check: ^SemaBodyCheck) -> Type? {
+sema_expr_decimal_lhs_expected: fn(op: BinOp, decimal: Bool, right: Expr, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Type? {
     if !decimal { return None }
     // copy: the left-hand expectation is a new owned Type equal to `expected`, the caller's
     // expectation (a read parameter), which the caller keeps for the right side.
     if sema_expr_expects_machine_float(expected) || sema_expr_expects_decimal(expected) { return expected.copy() }
     if !sema_expr_unit_probe_shape(right) { return None }
     ^probe_diagnostics: [Diagnostic]{}
-    probed: sema_probe_expression(right, None, ^check, ^probe_diagnostics) ?? return None
+    probed: sema_probe_expression(right, None, program, environment, ^check, ^probe_diagnostics) ?? return None
     if sema_expr_same_type_operator(op) {
         if sema_expr_precise_name(probed.ty) == (Val("Decimal")) { return Val(probed.ty) }
         if probed.ty == Type.Float32 { return Val(Type.Float32) }
     }
-    if sema_expr_measurement_type(probed.ty) || ((op == BinOp.Mul || op == BinOp.Div) && sema_expr_scalable_unit_type(probed.ty, check.environment.*, check.program.*)) {
+    if sema_expr_measurement_type(probed.ty) || ((op == BinOp.Mul || op == BinOp.Div) && sema_expr_scalable_unit_type(probed.ty, environment, program)) {
         return Val(Type.Float)
     }
     // A scalar scales a math value by its lane scalar (`2.0 * v`).
@@ -242,13 +242,13 @@ sema_expr_missing_operator_hook: fn(op: BinOp, owner: Type, span: Span) -> Diagn
 // A generic parameter with the bare operator bound (`T: Add`, whose `Rhs`
 // and `Output` are `T`) gives that operator on two `T` values; each
 // instantiation lowers it through its own hook (IR ir_operator_impl).
-sema_expr_generic_bound_operator: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, line: Int, check: SemaBodyCheck) -> TExpr? {
+sema_expr_generic_bound_operator: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, line: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TExpr? {
     if op != BinOp.Add && op != BinOp.Sub && op != BinOp.Mul && op != BinOp.Div { return None }
-    is_generic: if lhs.ty == .Named(name) { sema_type_name_is_generic(check.environment.generic_params, name) } else { false }
+    is_generic: if lhs.ty == .Named(name) { sema_type_name_is_generic(environment.generic_params, name) } else { false }
     if !is_generic || !type_identity_equal(lhs.ty, rhs.ty) { return None }
     trait_name: sema_expr_operator_trait(op) ?? return None
-    graph: check.program.registration_graph
-    bound: sema_type_bound_satisfied_at(graph, lhs.ty, trait_name, sema_scope_caller_row(check.environment.*, graph), check.environment.generic_params) ?? return None
+    graph: program.registration_graph
+    bound: sema_type_bound_satisfied_at(graph, lhs.ty, trait_name, sema_scope_caller_row(environment, graph), environment.generic_params) ?? return None
     if !bound { return None }
     // A fixed-width instantiation checks overflow as its concrete operator
     // does (sema_expr_check_binary_operands), at this operator's line.

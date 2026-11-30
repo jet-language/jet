@@ -143,7 +143,7 @@ SemaEndianBinaryResult: struct {
 // same-type `+`/`-`/`*`/`/` and comparisons run their trait impls; integer
 // bitwise/shift/remainder/floor-div ops and mixed endian-with-literal ops
 // unwrap via `.get()`, evaluate on the native scalar, and re-encode via `.new()`.
-sema_expr_endian_binary: fn(op: BinOp, left: Expr, right: Expr, lhs: TExpr, rhs: TExpr, span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaEndianBinaryResult {
+sema_expr_endian_binary: fn(op: BinOp, left: Expr, right: Expr, lhs: TExpr, rhs: TExpr, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaEndianBinaryResult {
     left_endian: sema_expression_endian_leaf(lhs.ty)
     right_endian: sema_expression_endian_leaf(rhs.ty)
     if left_endian == None && right_endian == None {
@@ -166,7 +166,7 @@ sema_expr_endian_binary: fn(op: BinOp, left: Expr, right: Expr, lhs: TExpr, rhs:
         combined: Expr.Binary{op: op, left: left_get, right: right_get, span: span, id: AST_NODE_GENERATED}
         call_arg: CallArg{convention: AccessConvention.Read, expr: combined, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
         wrapped: Expr.MethodCall{receiver: Expr.Ident{name: leaf, span: span, id: AST_NODE_GENERATED}, method: "new", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{call_arg}, id: AST_NODE_GENERATED}
-        return SemaEndianBinaryResult{handled: true, value: sema_check_expression(wrapped, expected, ^check)}
+        return SemaEndianBinaryResult{handled: true, value: sema_check_expression(wrapped, expected, program, environment, ^check)}
     }
     // One side is an endian type and the other is a compatible literal (or shift count).
     if left_endian != None && right_endian != None {
@@ -212,11 +212,11 @@ sema_expr_endian_binary: fn(op: BinOp, left: Expr, right: Expr, lhs: TExpr, rhs:
     }
     combined: Expr.Binary{op: op, left: left_native, right: right_native, span: span, id: AST_NODE_GENERATED}
     if is_comparison {
-        return SemaEndianBinaryResult{handled: true, value: sema_check_expression(combined, expected, ^check)}
+        return SemaEndianBinaryResult{handled: true, value: sema_check_expression(combined, expected, program, environment, ^check)}
     }
     call_arg: CallArg{convention: AccessConvention.Read, expr: combined, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
     wrapped: Expr.MethodCall{receiver: Expr.Ident{name: leaf, span: span, id: AST_NODE_GENERATED}, method: "new", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{call_arg}, id: AST_NODE_GENERATED}
-    SemaEndianBinaryResult{handled: true, value: sema_check_expression(wrapped, expected, ^check)}
+    SemaEndianBinaryResult{handled: true, value: sema_check_expression(wrapped, expected, program, environment, ^check)}
 }
 
 sema_expr_is_math_type_name: fn(name: String) -> Bool {
@@ -490,9 +490,9 @@ sema_expr_distinct_same: fn(lhs: Type, rhs: Type, left_facts: SemaExprDistinctFa
 
 // A quantity unit type's declared base: `.raw()` extracts its unchanged
 // magnitude.
-sema_expr_quantity_raw_base: fn(ty: Type, check: ^SemaBodyCheck) -> Type? {
+sema_expr_quantity_raw_base: fn(ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Type? {
     if ty == .Quantity(base, _) { return Val(base) }
-    if sema_expr_unit_fact(ty, check.environment.*, check.program.*) != None {
+    if sema_expr_unit_fact(ty, environment, program) != None {
         return Val(Type.Float)
     }
     name: if ty == {
@@ -502,33 +502,33 @@ sema_expr_quantity_raw_base: fn(ty: Type, check: ^SemaBodyCheck) -> Type? {
             return None
         }
     }
-    owner: sema_expression_type_symbol(^check.scopes, check.environment.*, check.program.*, name) ?? return None
-    definition_value: sema_scope_declaration_distinct(check, owner.id) ?? return None
+    owner: sema_expression_type_symbol(^check.scopes, environment, program, name) ?? return None
+    definition_value: sema_scope_declaration_distinct(program, environment, check, owner.id) ?? return None
     if definition_value.quantity == None { return None }
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     Val(sema_type_resolve_declared(graph, definition_value.base, owner.module_identity))
 }
 
-sema_expr_distinct_facts: fn(ty: Type, check: ^SemaBodyCheck) -> SemaExprDistinctFacts? {
-    sema_expr_declared_distinct_facts(ty, false, ^check)
+sema_expr_distinct_facts: fn(ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaExprDistinctFacts? {
+    sema_expr_declared_distinct_facts(ty, false, program, environment, ^check)
 }
 
 // A `#UnitFamily` member is a distinct type with a quantity facet: it owns the
 // same base conversion (`Meter.from_float`), while its arithmetic is the unit
 // algebra's, so only the conversion admits it.
-sema_expr_declared_distinct_facts: fn(ty: Type, admit_quantity: Bool, check: ^SemaBodyCheck) -> SemaExprDistinctFacts? {
+sema_expr_declared_distinct_facts: fn(ty: Type, admit_quantity: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaExprDistinctFacts? {
     ^name: ""
     if ty == {
         .Never -> name = "Never"
         .Named(value) -> name = value
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
     }
-    owner: sema_expression_type_symbol(^check.scopes, check.environment.*, check.program.*, name) ?? return None
-    definition_value: sema_scope_declaration_distinct(check, owner.id) ?? return None
+    owner: sema_expression_type_symbol(^check.scopes, environment, program, name) ?? return None
+    definition_value: sema_scope_declaration_distinct(program, environment, check, owner.id) ?? return None
     if definition_value.quantity != None && !admit_quantity { return None }
     // Imported projections retain nominal bases from the declaring module.
     ^base: definition_value.base
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     base = sema_type_resolve_declared(graph, base, owner.module_identity)
     ^numeric: false
     loop marker in definition_value.derives {
@@ -539,7 +539,7 @@ sema_expr_declared_distinct_facts: fn(ty: Type, admit_quantity: Bool, check: ^Se
         value: definition_value.range ?? return None
         range = Val(TIntegerBounds{lo: value.lo, hi: value.hi})
     }
-    Val(SemaExprDistinctFacts{name: name, key: sema_program_symbol_key(check.program.*, owner.id), base: base, numeric: numeric, range: range})
+    Val(SemaExprDistinctFacts{name: name, key: sema_program_symbol_key(program, owner.id), base: base, numeric: numeric, range: range})
 }
 
 sema_expr_check_distinct_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, line: Int, left_facts: SemaExprDistinctFacts?, right_facts: SemaExprDistinctFacts?, check: ^SemaBodyCheck) -> TExpr? {

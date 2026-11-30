@@ -853,9 +853,9 @@ SemaScopeEnvironment: struct {
 // program's call that leads to it, and a body the program never reaches is
 // never refused. User bodies consume the selected machine fact, never a host
 // OS guess. A function body is checked with the graph in the program tables.
-sema_scope_environment_no_os: fn(check: SemaBodyCheck) -> Bool {
-    graph: check.program.registration_graph
-    graph.target_machine.no_os && check.environment.package_identity == graph.package_identity
+sema_scope_environment_no_os: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    graph: program.registration_graph
+    graph.target_machine.no_os && environment.package_identity == graph.package_identity
 }
 
 // The declaration scopes of the modules compile-time checks (item checks,
@@ -1262,14 +1262,12 @@ SemaCheckContext: struct {
 // (`check.state`) to a helper that takes only those. An entry lent its
 // caller's findings list or scope table swaps it into `diagnostics` or
 // `scopes` for the check and back after (sema_body_check_swap_diagnostics,
-// sema_body_check_swap_scopes). `program` and `environment` link the
-// entry's read parameters: a checker reads `check.program.x`, and hands the
-// target on as `check.program.*`. A check in another environment (a default
-// in its owner module's) runs on a record of its own, made where that
-// environment lives (sema_body_check_swap_tail_store).
+// sema_body_check_swap_scopes). The program tables and scope environment are
+// not parts: a checker takes them as read parameters (`program`,
+// `environment`) ahead of the record, so a check in another environment (a
+// default in its owner module's) passes that environment with a record of
+// its own (sema_body_check_swap_tail_store).
 SemaBodyCheck: struct {
-    program: @SemaProgramTables,
-    environment: @SemaScopeEnvironment,
     state: SemaOwnershipState,
     tail_store: SemaStatementTailStore,
     context: SemaCheckContext,
@@ -1521,8 +1519,8 @@ sema_symbol_id_of: fn(program: SemaProgramTables, context: ^SemaCheckContext, ke
 
 // The id keyed `key`, a run-wide one or one of the checking body's own; None
 // for a key no declaration holds.
-sema_symbol_lookup: fn(check: SemaBodyCheck, key: String) -> SymbolID? {
-    if sema_symbol_find(check.program.*, key) == .Val(found) { return Val(found) }
+sema_symbol_lookup: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, key: String) -> SymbolID? {
+    if sema_symbol_find(program, key) == .Val(found) { return Val(found) }
     symbol_local_keys_find(check.context.arena.tree.symbols, key)
 }
 
@@ -1756,9 +1754,9 @@ sema_scope_caller_index: fn(environment: SemaScopeEnvironment, graph: SemaRegist
 // The AST tables of the module that declares a node: the environment's own
 // for its module, else that module's from the graph. None when no graph
 // registers the module.
-sema_scope_module_tables: fn(check: SemaBodyCheck, module_identity: ModuleID) -> ASTTables? {
-    if module_identity == check.environment.module_identity { return Val(check.environment.tables) }
-    graph: check.program.registration_graph
+sema_scope_module_tables: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, module_identity: ModuleID) -> ASTTables? {
+    if module_identity == environment.module_identity { return Val(environment.tables) }
+    graph: program.registration_graph
     module_index: sema_registration_module_index(graph, module_identity) ?? return None
     Val(graph.modules[module_index].program.tables)
 }
@@ -1858,24 +1856,17 @@ sema_check_context_init: fn() -> SemaCheckContext {
     }
 }
 
-sema_body_check_init: fn(program: @SemaProgramTables, environment: @SemaScopeEnvironment) -> SemaBodyCheck {
-    ^state: sema_ownership_state_init()
-    state.copy_program = Val(program)
-    state.copy_environment = Val(environment)
-    SemaBodyCheck{program: program, environment: environment, state: state.move(), tail_store: sema_statement_tail_store_init(), context: sema_check_context_init(), diagnostics: [Diagnostic]{}, scopes: sema_scope_init(module_none())}
+sema_body_check_init: fn() -> SemaBodyCheck {
+    SemaBodyCheck{state: sema_ownership_state_init(), tail_store: sema_statement_tail_store_init(), context: sema_check_context_init(), diagnostics: [Diagnostic]{}, scopes: sema_scope_init(module_none())}
 }
 
 // A check on another ownership state (a snapshot, a lambda's, a default's
 // owner scope) swaps it into the record and back after: the first call puts
 // `state` in the record's place and the record's own state in `state`, and a
 // second call undoes it. Nothing is copied. A state made outside a body
-// check takes the record's Copy-judgment tables.
+// check takes the record's Copy-judgment generic parameters.
 sema_body_check_swap_state: fn(check: ^SemaBodyCheck, state: ^SemaOwnershipState) {
-    if state.copy_program == None {
-        state.copy_program = check.state.copy_program
-        state.copy_environment = check.state.copy_environment
-        state.copy_generics = check.state.copy_generics
-    }
+    if state.copy_generics.len() == 0 { state.copy_generics = check.state.copy_generics }
     held: check.state
     check.state = state
     state = held
@@ -3504,24 +3495,24 @@ sema_scope_storage_non_sendable: fn(ty: Type, environment: SemaScopeEnvironment,
     sema_ownership_crossing_problem(ty, SemaSendCrossing.TaskCapture, true, environment, program, scopes, context) != None
 }
 
-sema_scope_record_module_storage_write: fn(symbol: Symbol, name: String, span: Span, check: ^SemaBodyCheck) -> Bool {
-    if sema_scope_module_storage_binding(check.environment.*, check.program.*, symbol) == None {
+sema_scope_record_module_storage_write: fn(symbol: Symbol, name: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+    if sema_scope_module_storage_binding(environment, program, symbol) == None {
         return false
     }
     ^_: sema_taskgroup_check_global_opener_write(^check, symbol.id, name, span)
-    non_sendable: if symbol.ty == .Val(ty) { sema_scope_storage_non_sendable(ty, check.environment.*, check.program.*, check.scopes, check.context) } else { false }
+    non_sendable: if symbol.ty == .Val(ty) { sema_scope_storage_non_sendable(ty, environment, program, check.scopes, check.context) } else { false }
     check.context.module_writes.push(TEffectSpan{name: name, span: span, storage: true, in_unsafe: check.context.unsafe_depth > 0, non_sendable: non_sendable})
     sema_taskgroup_note_global_access(^check.context, symbol, name, span, AccessConvention.Write)
     true
 }
 
-sema_scope_record_module_write: fn(place: Expr, span: Span, check: ^SemaBodyCheck) {
+sema_scope_record_module_write: fn(place: Expr, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     name: sema_scope_place_root(place) ?? return
     index: sema_scope_resolve_index(check.scopes, name) ?? return
     binding: check.scopes.bindings[index]
     kind: binding.symbol.kind
     if kind != SymbolKind.Parameter && kind != SymbolKind.Local {
-        if sema_scope_record_module_storage_write(binding.symbol, name, span, ^check) { return }
+        if sema_scope_record_module_storage_write(binding.symbol, name, span, program, environment, ^check) { return }
         check.context.module_writes.push(TEffectSpan{name: name, span: span})
         return
     }
@@ -3539,7 +3530,7 @@ sema_scope_record_module_write: fn(place: Expr, span: Span, check: ^SemaBodyChec
 // A place lent to a `^` parameter: the callee's writes through it are not
 // recorded (sema_scope_record_module_write), so the caller records a module
 // root as its own write. A local or parameter it lends is its own to lend.
-sema_scope_record_lent_write: fn(place: Expr, span: Span, check: ^SemaBodyCheck) {
+sema_scope_record_lent_write: fn(place: Expr, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     name: sema_scope_place_root(place) ?? return
     index: sema_scope_resolve_index(check.scopes, name) ?? return
     binding: check.scopes.bindings[index]
@@ -3547,7 +3538,7 @@ sema_scope_record_lent_write: fn(place: Expr, span: Span, check: ^SemaBodyCheck)
     if kind == SymbolKind.Parameter || kind == SymbolKind.Local {
         return
     }
-    if sema_scope_record_module_storage_write(binding.symbol, name, span, ^check) { return }
+    if sema_scope_record_module_storage_write(binding.symbol, name, span, program, environment, ^check) { return }
     check.context.module_writes.push(TEffectSpan{name: name, span: span})
 }
 
@@ -3845,14 +3836,14 @@ sema_scope_item_kind: fn(item: Item) -> SemaScopeDeclarationKind {
     }
 }
 
-sema_scope_declaration_kind: fn(check: SemaBodyCheck, id: SymbolID) -> SemaScopeDeclarationKind? {
-    site: sema_scope_declaration_site(check.environment.*, check.program.*, id) ?? return None
+sema_scope_declaration_kind: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, id: SymbolID) -> SemaScopeDeclarationKind? {
+    site: sema_scope_declaration_site(environment, program, id) ?? return None
     if site == .Local(index) {
-        return Val(sema_scope_item_kind(check.environment.declarations[index].item))
+        return Val(sema_scope_item_kind(environment.declarations[index].item))
     }
     if site == .Function(_, _) { return Val(SemaScopeDeclarationKind.Func) }
     if site == .Nominal(module_index, row) {
-        graph: check.program.registration_graph
+        graph: program.registration_graph
         return sema_scope_nominal_kind(graph, module_index, row)
     }
     None
@@ -3867,8 +3858,8 @@ sema_scope_nominal_kind: fn(graph: SemaRegistrationGraph, module_index: Int, row
     None
 }
 
-sema_scope_declaration_is: fn(check: SemaBodyCheck, id: SymbolID, kind: SemaScopeDeclarationKind) -> Bool {
-    found: sema_scope_declaration_kind(check, id) ?? return false
+sema_scope_declaration_is: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, id: SymbolID, kind: SemaScopeDeclarationKind) -> Bool {
+    found: sema_scope_declaration_kind(program, environment, check, id) ?? return false
     found == kind
 }
 
@@ -3929,13 +3920,13 @@ sema_scope_declaration_struct_c_layout: fn(environment: SemaScopeEnvironment, pr
 // The labels of a struct declaration's `state { … }` section (empty when it
 // has none); none when sema_scope_resolve_declaration(environment, id) is not
 // a struct.
-sema_scope_declaration_struct_states: fn(check: SemaBodyCheck, id: SymbolID) -> [String]? {
-    site: sema_scope_declaration_site(check.environment.*, check.program.*, id) ?? return None
+sema_scope_declaration_struct_states: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, id: SymbolID) -> [String]? {
+    site: sema_scope_declaration_site(environment, program, id) ?? return None
     if site == .Local(index) {
-        return sema_scope_item_struct_states(check.environment.declarations[index].item)
+        return sema_scope_item_struct_states(environment.declarations[index].item)
     }
     if site == .Nominal(module_index, row) {
-        graph: check.program.registration_graph
+        graph: program.registration_graph
         if graph.modules[module_index].nominals[row].source == .SourceAST(item) {
             return sema_scope_item_struct_states(item)
         }
@@ -3969,8 +3960,8 @@ sema_scope_item_enum: fn(item: Item) -> SemaScopeEnumShape? {
 }
 
 // The enum shape when sema_scope_resolve_declaration(environment, id) is an enum.
-sema_scope_declaration_enum: fn(check: SemaBodyCheck, id: SymbolID) -> SemaScopeEnumShape? {
-    sema_scope_declaration_enum_env(check.environment.*, check.program.*, id)
+sema_scope_declaration_enum: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, id: SymbolID) -> SemaScopeEnumShape? {
+    sema_scope_declaration_enum_env(environment, program, id)
 }
 
 sema_scope_declaration_enum_env: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, id: SymbolID) -> SemaScopeEnumShape? {
@@ -4002,13 +3993,13 @@ sema_scope_item_enum_declares: fn(item: Item, variant: String) -> Bool {
 }
 
 // sema_scope_resolve_declaration(environment, id) is an enum declaring `variant`.
-sema_scope_declaration_enum_declares: fn(check: SemaBodyCheck, id: SymbolID, variant: String) -> Bool {
-    site: sema_scope_declaration_site(check.environment.*, check.program.*, id) ?? return false
+sema_scope_declaration_enum_declares: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, id: SymbolID, variant: String) -> Bool {
+    site: sema_scope_declaration_site(environment, program, id) ?? return false
     if site == .Local(index) {
-        return sema_scope_item_enum_declares(check.environment.declarations[index].item, variant)
+        return sema_scope_item_enum_declares(environment.declarations[index].item, variant)
     }
     if site == .Nominal(module_index, row) {
-        graph: check.program.registration_graph
+        graph: program.registration_graph
         return sema_scope_nominal_enum_declares(graph, module_index, row, variant)
     }
     false
@@ -4029,13 +4020,13 @@ sema_scope_item_distinct: fn(item: Item) -> DistinctDef? {
 
 // The declaration when sema_scope_resolve_declaration(environment, id) is a
 // distinct type; a distinct declaration has no methods to leave behind.
-sema_scope_declaration_distinct: fn(check: SemaBodyCheck, id: SymbolID) -> DistinctDef? {
-    site: sema_scope_declaration_site(check.environment.*, check.program.*, id) ?? return None
+sema_scope_declaration_distinct: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, id: SymbolID) -> DistinctDef? {
+    site: sema_scope_declaration_site(environment, program, id) ?? return None
     if site == .Local(index) {
-        return sema_scope_item_distinct(check.environment.declarations[index].item)
+        return sema_scope_item_distinct(environment.declarations[index].item)
     }
     if site == .Nominal(module_index, row) {
-        graph: check.program.registration_graph
+        graph: program.registration_graph
         return sema_scope_nominal_distinct(graph, module_index, row)
     }
     None
@@ -4055,12 +4046,12 @@ sema_scope_item_function_type_params: fn(item: Item) -> [TypeParam] {
 
 // The type parameters when sema_scope_resolve_declaration(environment, id) is
 // a function, else none; the function's body is never copied.
-sema_scope_declaration_function_type_params: fn(check: SemaBodyCheck, id: SymbolID) -> [TypeParam] {
-    site: sema_scope_declaration_site(check.environment.*, check.program.*, id) ?? return [TypeParam]{}
+sema_scope_declaration_function_type_params: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, id: SymbolID) -> [TypeParam] {
+    site: sema_scope_declaration_site(environment, program, id) ?? return [TypeParam]{}
     if site == .Local(index) {
-        return sema_scope_item_function_type_params(check.environment.declarations[index].item)
+        return sema_scope_item_function_type_params(environment.declarations[index].item)
     }
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     if site == .Function(module_index, row) {
         return graph.modules[module_index].functions[row].declaration.type_params
     }

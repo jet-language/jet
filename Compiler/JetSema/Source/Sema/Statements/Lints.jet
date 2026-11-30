@@ -379,8 +379,8 @@ sema_stmt_empty_start_report: fn(binding: Binding, statements: [Stmt], index: In
 // first line only skips directories (`if entry.is_dir { skip }`) and whose
 // other lines read the entry only as `entry.path`, with no exit or fallback
 // route, restates `fs.walk_files(root)`.
-sema_stmt_lint_walk_filter: fn(var: String, collection: Expr, body: [Stmt], check: ^SemaBodyCheck) {
-    walk: sema_stmt_direct_fs_walk(collection, check) ?? return
+sema_stmt_lint_walk_filter: fn(var: String, collection: Expr, body: [Stmt], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    walk: sema_stmt_direct_fs_walk(collection, program, environment, check) ?? return
     if body.len() == 0 || !sema_stmt_is_directory_filter(body[0], var) {
         return
     }
@@ -390,7 +390,7 @@ sema_stmt_lint_walk_filter: fn(var: String, collection: Expr, body: [Stmt], chec
             return
         }
         ^facts: SemaStmtWalkFacts{path_uses: 0, path_bases: [Int]{}, variable_uses: [Int]{}, fallback_exit: false}
-        ast_visit_statement(check.environment.tables, body[index], fn(expression: ExprNode) { sema_stmt_note_walk_use(^facts, var, ast_expr(check.environment.tables, expression)) }, true)
+        ast_visit_statement(environment.tables, body[index], fn(expression: ExprNode) { sema_stmt_note_walk_use(^facts, var, ast_expr(environment.tables, expression)) }, true)
         if facts.fallback_exit {
             return
         }
@@ -447,7 +447,7 @@ sema_stmt_int_listed: fn(values: [Int], wanted: Int) -> Bool {
 // `fs.walk(root).list()` (optionally `ignore:`), behind `??` or `?`, on the
 // `core.files` import spelled `fs`: the span from `fs` through the walk
 // call's `)`.
-sema_stmt_direct_fs_walk: fn(collection: Expr, check: SemaBodyCheck) -> Span? {
+sema_stmt_direct_fs_walk: fn(collection: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Span? {
     ^expression: sema_registration_cli_without_parens(collection)
     if expression == .OrFallback(value, _, _, _, _) {
         expression = sema_registration_cli_without_parens(value)
@@ -470,7 +470,7 @@ sema_stmt_direct_fs_walk: fn(collection: Expr, check: SemaBodyCheck) -> Span? {
         if sema_stmt_ident_name(receiver) != (Val("fs")) || !sema_expr_core_module_alias_visible("fs", check.scopes) {
             return None
         }
-        if sema_call_core_import_module(check.environment.*, check.program.*, "fs") != (Val("core.files")) {
+        if sema_call_core_import_module(environment, program, "fs") != (Val("core.files")) {
             return None
         }
         return Val(Span{start: expr_source_start(receiver), end: args[args.len() - 1].span.end + 1})

@@ -241,13 +241,13 @@ sema_expr_builtin_impl_method_candidates: fn(graph: SemaRegistrationGraph, recei
 
 // Resolve the method owner's home through the declaration index, without
 // changing the annotation's public spelling or inventing a Core alias table.
-sema_expr_receiver_nominal_identity: fn(check: SemaBodyCheck, receiver_type: Type) -> String {
+sema_expr_receiver_nominal_identity: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, receiver_type: Type) -> String {
     base_name: sema_expr_type_base_name(receiver_type) ?? return type_name(receiver_type)
     // A builtin handle is its own identity, whatever program type shares its
     // name (sema_type_is_builtin_handle).
     if sema_type_is_builtin_handle(receiver_type, base_name) { return base_name }
-    graph: check.program.registration_graph
-    if sema_type_resolve_nominal_row_at(graph, receiver_type, sema_scope_caller_row(check.environment.*, graph)) == .Val(row) {
+    graph: program.registration_graph
+    if sema_type_resolve_nominal_row_at(graph, receiver_type, sema_scope_caller_row(environment, graph)) == .Val(row) {
         nominal: graph.modules[row.module_index].nominals[row.row]
         return "{module_text(graph.module_table, nominal.symbol.module_identity)}.{nominal.symbol.name}"
     }
@@ -267,8 +267,8 @@ sema_expr_receiver_nominal_identity: fn(check: SemaBodyCheck, receiver_type: Typ
 // method of the same owner leaf and name (Core's `URL`/`MIME`, or a user type
 // spelled like a handle carrier); every other declared method keeps the
 // special routes.
-sema_expr_declares_nominal_method: fn(check: SemaBodyCheck, receiver_type: Type, method: String, needs_receiver: Bool) -> Bool {
-    graph: check.program.registration_graph
+sema_expr_declares_nominal_method: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, receiver_type: Type, method: String, needs_receiver: Bool) -> Bool {
+    graph: program.registration_graph
     // A resolved receiver carries its canonical identity (`module.URL`).
     base_name: sema_expr_type_base_name(sema_expr_unwrap_tag(receiver_type)) ?? return false
     // A builtin handle declares no methods; a program type of its name is
@@ -289,7 +289,7 @@ sema_expr_declares_nominal_method: fn(check: SemaBodyCheck, receiver_type: Type,
         }
     }
     receiver_name: sema_expr_operator_row_name(base_name)
-    caller: sema_scope_caller_row(check.environment.*, graph)
+    caller: sema_scope_caller_row(environment, graph)
     ^source_declaration: sema_type_source_owns_nominal(graph, base_name, caller)
     if sema_type_resolve_nominal_row_at(graph, sema_expr_unwrap_tag(receiver_type), caller) == .Val(owner) {
         module_row: graph.modules[owner.module_index]
@@ -327,8 +327,8 @@ sema_expr_function_takes_self: fn(function: SemaRegistrationFunction) -> Bool {
 // Encode contract route. A generic type's generated codec method is not its
 // own: it declares the type's parameters as its own (codec_params), which no
 // receiver binds, while the contract route codes the receiver's instance.
-sema_expr_declares_own_method: fn(check: SemaBodyCheck, receiver_type: Type, method: String) -> Bool {
-    graph: check.program.registration_graph
+sema_expr_declares_own_method: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, receiver_type: Type, method: String) -> Bool {
+    graph: program.registration_graph
     base_name: sema_expr_type_base_name(sema_expr_unwrap_tag(receiver_type)) ?? return false
     if sema_registration_source_impl_owners(graph, base_name) == .Val(owner_modules) {
         loop owner_index in owner_modules {
@@ -344,7 +344,7 @@ sema_expr_declares_own_method: fn(check: SemaBodyCheck, receiver_type: Type, met
             }
         }
     }
-    caller: sema_type_module_row(graph, check.environment.module_identity)
+    caller: sema_type_module_row(graph, environment.module_identity)
     owner: sema_type_resolve_nominal_row_at(graph, sema_expr_unwrap_tag(receiver_type), caller) ?? return false
     loop function in graph.modules[owner.module_index].nominals[owner.row].methods {
         if function.declaration.compiler_generated && function.generic_params.len() > 0 { skip }

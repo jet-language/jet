@@ -511,19 +511,19 @@ sema_comparability_definition_incomparable_field: fn(environment: SemaScopeEnvir
     None
 }
 
-sema_comparability_incomparable_field: fn(check: SemaBodyCheck, module_identity: ModuleID, ty: Type, query: ^SemaComparabilityQuery) -> String? {
+sema_comparability_incomparable_field: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, module_identity: ModuleID, ty: Type, query: ^SemaComparabilityQuery) -> String? {
     if ty == {
         .Named(_) | .Never -> {
             name: type_written_head(ty)
-            definition: sema_comparability_definition(check.environment.*, check.program.*, module_identity, name) ?? return None
+            definition: sema_comparability_definition(environment, program, module_identity, name) ?? return None
             if query.visited.get(definition.key) == None { query.visited[definition.key] = true }
-            sema_comparability_definition_incomparable_field(check.environment.*, check.program.*, definition, ^query)
+            sema_comparability_definition_incomparable_field(environment, program, definition, ^query)
         }
-        .Option(inner) -> sema_comparability_incomparable_field(check, module_identity, inner, ^query)
+        .Option(inner) -> sema_comparability_incomparable_field(program, environment, check, module_identity, inner, ^query)
         .Result(ok, err) -> {
-            found: sema_comparability_incomparable_field(check, module_identity, ok, ^query)
+            found: sema_comparability_incomparable_field(program, environment, check, module_identity, ok, ^query)
             if found != None { return found }
-            sema_comparability_incomparable_field(check, module_identity, err, ^query)
+            sema_comparability_incomparable_field(program, environment, check, module_identity, err, ^query)
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
@@ -536,9 +536,9 @@ sema_types_comparable: fn(environment: SemaScopeEnvironment, program: SemaProgra
 }
 
 // The first field (or `payload`) that blocks comparing values of `ty`.
-sema_incomparable_field: fn(check: SemaBodyCheck, ty: Type) -> String? {
+sema_incomparable_field: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, ty: Type) -> String? {
     ^query: sema_comparability_query()
-    sema_comparability_incomparable_field(check, check.environment.module_identity, ty, ^query)
+    sema_comparability_incomparable_field(program, environment, check, environment.module_identity, ty, ^query)
 }
 
 // A registered `Comparable` implementation, bound, or derive, else the
@@ -684,7 +684,7 @@ sema_comparability_scalar_operand: fn(ty: Type) -> Bool {
 // `==`/`!=`, `<=>` (Compare), and `<`/`<=`/`>`/`>=` over one operand type
 // without a registered operator hook. Mismatched operand types stay with the
 // scalar path's mismatch diagnostics.
-sema_comparability_check_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, line: Int, check: ^SemaBodyCheck) -> SemaComparabilityBinary {
+sema_comparability_check_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, line: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaComparabilityBinary {
     skipped: SemaComparabilityBinary{handled: false, value: None}
     rejected: SemaComparabilityBinary{handled: true, value: None}
     equality: op == BinOp.Eq || op == BinOp.Ne
@@ -693,15 +693,15 @@ sema_comparability_check_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Spa
     // A declared type names a nominal by its canonical `module.Name` while a
     // literal keeps the written `Name`; the operands compare by the identity
     // both spellings resolve to.
-    if !type_identity_equal(sema_expr_expected_type(lhs.ty, check.environment.*, check.program.*), sema_expr_expected_type(rhs.ty, check.environment.*, check.program.*)) || sema_comparability_scalar_operand(lhs.ty) {
+    if !type_identity_equal(sema_expr_expected_type(lhs.ty, environment, program), sema_expr_expected_type(rhs.ty, environment, program)) || sema_comparability_scalar_operand(lhs.ty) {
         return skipped
     }
     shown: type_name(lhs.ty)
     label: "`{sema_expr_binary_name(op)}`"
     if equality {
         if lhs.ty == Type.Bool || lhs.ty == Type.String || lhs.ty == Type.Char { return skipped }
-        if !sema_type_equatable(check.environment.*, check.program.*, lhs.ty) {
-            field: sema_incomparable_field(check, lhs.ty)
+        if !sema_type_equatable(environment, program, lhs.ty) {
+            field: sema_incomparable_field(program, environment, check, lhs.ty)
             field_name: field ?? ""
             if {
                 sema_call_reflection_secret_bearing(lhs.ty) -> {
@@ -718,7 +718,7 @@ sema_comparability_check_binary: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Spa
         }
         return SemaComparabilityBinary{handled: true, value: Val(sema_tree_node(Type.Bool, TExprKind.Binary{op: op, overflow: false, line: line, lhs: lhs, rhs: rhs}, span))}
     }
-    if !sema_type_comparable(check.environment.*, check.program.*, lhs.ty) {
+    if !sema_type_comparable(environment, program, lhs.ty) {
         check.diagnostics.push(sema_error("E0109", span, "{label} can't compare or combine {shown} and {type_name(rhs.ty)}", "{label} is not defined for {shown}", "use an operation supported by {shown}, or call a named method"))
         return rejected
     }

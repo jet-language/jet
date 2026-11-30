@@ -49,8 +49,8 @@ sema_stmt_range_integer_type: fn(ty: Type) -> Bool {
     }
 }
 
-sema_stmt_check_range_endpoint: fn(expr: Expr, which: String, check: ^SemaBodyCheck) -> TExpr? {
-    value: sema_check_expression(expr, None, ^check) ?? return None
+sema_stmt_check_range_endpoint: fn(expr: Expr, which: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    value: sema_check_expression(expr, None, program, environment, ^check) ?? return None
     if !sema_stmt_range_integer_type(value.ty) {
         check.diagnostics.push(sema_error("E0109", expr_span(expr), "the {which} of a `for` range must be Int, not {type_name(value.ty)}", "`loop` counts whole numbers between two ends", "use Int values for both ends, like `1..10` or `0..<n`"))
         return None
@@ -58,8 +58,8 @@ sema_stmt_check_range_endpoint: fn(expr: Expr, which: String, check: ^SemaBodyCh
     Val(value)
 }
 
-sema_stmt_check_range_stride: fn(expr: Expr, check: ^SemaBodyCheck) -> TExpr? {
-    value: sema_check_expression(expr, None, ^check) ?? return None
+sema_stmt_check_range_stride: fn(expr: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    value: sema_check_expression(expr, None, program, environment, ^check) ?? return None
     if !sema_stmt_range_integer_type(value.ty) {
         check.diagnostics.push(sema_error("E0123", expr_span(expr), "a range loop stride must be Int, not {type_name(value.ty)}", "the stride is how far to count each turn, so it must be a whole number", "use an Int stride, like `loop i in 0..10, 2`"))
         return None
@@ -240,14 +240,14 @@ sema_stmt_for_in_trait_impl: fn(graph: SemaRegistrationGraph, trait_name: String
 // so a failure of it passes up as an implicit fallible call's does, through
 // the same conversion (sema_expression_propagation_conversion) at the
 // header `span`.
-sema_stmt_for_in_iterable_fact: fn(check: ^SemaBodyCheck, collection_type: Type, span: Span, loop_span: Span, failure_mark: Span?) -> SemaForInIterableFact? {
+sema_stmt_for_in_iterable_fact: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, collection_type: Type, span: Span, loop_span: Span, failure_mark: Span?) -> SemaForInIterableFact? {
     if sema_stmt_for_in_named_type_name(collection_type) == None { return None }
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     // Impls key their target by the declaring nominal's identity, so a
     // source type and its `Iter` resolve to that nominal first (a Core
     // type written by its bare name, `HTTPBodyChunks`, included).
     ^collection_identity: type_identity_key(collection_type)
-    if sema_type_resolve_nominal_row_at(graph, collection_type, sema_scope_caller_row(check.environment.*, graph)) == .Val(row) {
+    if sema_type_resolve_nominal_row_at(graph, collection_type, sema_scope_caller_row(environment, graph)) == .Val(row) {
         collection_identity = graph.modules[row.module_index].nominals[row.row].identity_key
     }
     iterable: sema_stmt_for_in_trait_impl(graph, "Iterable", collection_identity) ?? return None
@@ -285,14 +285,14 @@ sema_stmt_for_in_iterable_fact: fn(check: ^SemaBodyCheck, collection_type: Type,
         // method), so the receiver is not read.
         step_call: Expr.MethodCall{receiver: Expr.Unit{span: span, id: AST_NODE_GENERATED}, method: "next", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED}
         callee: SemaFailureCallee{key: next_key, inferable: false}
-        converted: sema_expression_propagation_conversion(Type.Result{ok: Type.Option{inner: item}, err: error}, Val(step_call), Val(callee), span, true, check.environment.*, check.program.*, ^check.scopes, ^check.context, ^check.diagnostics)
+        converted: sema_expression_propagation_conversion(Type.Result{ok: Type.Option{inner: item}, err: error}, Val(step_call), Val(callee), span, true, environment, program, ^check.scopes, ^check.context, ^check.diagnostics)
         routed = converted != None
         failure = converted ?? TTryConvert.Never
         if converted == .Val(conversion) {
-            sema_failure_marks_require_loop_step(loop_span, failure_mark, conversion, Val(callee), check.environment.*, check.program.*, check.scopes, check.context, ^check.diagnostics)
+            sema_failure_marks_require_loop_step(loop_span, failure_mark, conversion, Val(callee), environment, program, check.scopes, check.context, ^check.diagnostics)
         }
     } else if failure_mark == .Val(mark) {
-        sema_failure_marks_warn_unused(mark, check.environment.*, check.program.*, check.scopes, check.context, ^check.diagnostics)
+        sema_failure_marks_warn_unused(mark, environment, program, check.scopes, check.context, ^check.diagnostics)
     }
     Val(SemaForInIterableFact{
         method_kind: TForInMethod.Iterable{coll_type: collection_identity, iter_type: iterator_identity, iter_symbol: iter_key, next_symbol: next_key, item_type: item, failure: failure},
@@ -304,9 +304,9 @@ sema_stmt_for_in_iterable_fact: fn(check: ^SemaBodyCheck, collection_type: Type,
 // A Core reader, one whose `next(^self)` answers `Item? E!` (`JSONReader`,
 // `CBORReader`, `CSVReader`, ...): the loop calls that `next` each step
 // (IR ir_encoding_reader_walk), so the item is the `Item` Core declares.
-sema_stmt_for_in_reader_fact: fn(check: SemaBodyCheck, collection_type: Type) -> SemaForInIterableFact? {
-    graph: check.program.registration_graph
-    row: sema_type_resolve_nominal_row_at(graph, collection_type, sema_scope_caller_row(check.environment.*, graph)) ?? return None
+sema_stmt_for_in_reader_fact: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, collection_type: Type) -> SemaForInIterableFact? {
+    graph: program.registration_graph
+    row: sema_type_resolve_nominal_row_at(graph, collection_type, sema_scope_caller_row(environment, graph)) ?? return None
     if !module_is_core(graph.modules[row.module_index].nominals[row.row].symbol.module_identity) {
         return None
     }
@@ -506,7 +506,7 @@ sema_stmt_for_in_borrowed_elements: fn(expression: Expr, scopes: SemaScopeTable)
 // resource (#6429): each loop name reads an element the list keeps, whoever
 // owns the list, so taking it (`x.move()`) or copying it into an owning position
 // (`out.push(x)`, `-> x`) would leave two owners closing one resource.
-sema_stmt_for_in_resource_elements: fn(expression: Expr, collection_type: Type, item_type: Type, check: SemaBodyCheck) -> Bool {
+sema_stmt_for_in_resource_elements: fn(expression: Expr, collection_type: Type, item_type: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if expression == .Place(_, access, _, _) {
         if access == PlaceAccess.Take { return false }
     }
@@ -514,7 +514,7 @@ sema_stmt_for_in_resource_elements: fn(expression: Expr, collection_type: Type, 
     source: if expression == .Place(inner, _, _, _) { inner } else { expression }
     if !sema_stmt_for_in_plain_place(source) { return false }
     if sema_ownership_type_is_copy(item_type) || item_type == .String { return false }
-    facts: sema_copy_classify(item_type, SemaCopyIntent.Clone, check.environment.*, check.program.*, check.context.generic_params, false)
+    facts: sema_copy_classify(item_type, SemaCopyIntent.Clone, environment, program, check.context.generic_params, false)
     facts.complete && facts.holds_resource
 }
 
@@ -1014,9 +1014,9 @@ sema_stmt_index_write_is_collection: fn(ty: Type) -> Bool {
 
 // E1108: the element name of a `[S]` whose struct is
 // `#Layout(columnar)`; v1 supports only the core read surface on it.
-sema_columnar_list_element: fn(check: SemaBodyCheck, ty: Type) -> String? {
+sema_columnar_list_element: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, ty: Type) -> String? {
     if sema_expr_unwrap_tag(ty) == .List(inner) {
-        if inner == .Named(element) && sema_stmt_for_in_columnar(check, inner) {
+        if inner == .Named(element) && sema_stmt_for_in_columnar(program, environment, check, inner) {
             return Val(element)
         }
     }
@@ -1275,15 +1275,15 @@ sema_stmt_for_in_check_mut_exclusivity: fn(root_name: String?, root_id: SymbolID
     true
 }
 
-sema_stmt_for_in_decl_loop_local: fn(name: String, name_span: Span, ty: Type?, owes_duty: Bool, check: ^SemaBodyCheck, mutable: Bool{false}) -> TLocal? {
+sema_stmt_for_in_decl_loop_local: fn(name: String, name_span: Span, ty: Type?, owes_duty: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, mutable: Bool{false}) -> TLocal? {
     owner: sema_scope_local_owner_key(check.scopes)
-    local_module: sema_scope_environment_module_text(check.environment.*, check.program.*)
+    local_module: sema_scope_environment_module_text(environment, program)
     key: symbol_key_text(SymbolKind.Local, local_module, owner, name)
     symbol: Symbol{
-        id: sema_symbol_id_of(check.program.*, ^check.context, key),
+        id: sema_symbol_id_of(program, ^check.context, key),
         kind: SymbolKind.Local,
         name: name,
-        module_identity: check.environment.module_identity,
+        module_identity: environment.module_identity,
         owner: Val(owner),
         span: name_span,
         ty: ty,
@@ -1297,7 +1297,7 @@ sema_stmt_for_in_decl_loop_local: fn(name: String, name_span: Span, ty: Type?, o
     if !mutable { sema_scope_mark_loop_item(^check.scopes, name) }
     checked_ty: ty ?? return None
     sema_ownership_declare_binding(^check.state, symbol, mutable)
-    if owes_duty { sema_single_use_note_binding(^check, symbol) }
+    if owes_duty { sema_single_use_note_binding(program, environment, ^check, symbol) }
     ^local: checked_symbol_local(name, name_span, symbol.id, checked_ty)
     local.mutable = mutable
     Val(local)
@@ -1428,9 +1428,9 @@ sema_stmt_for_in_item_type: fn(collection_type: Type, method_kind: TForInMethod?
 
 // A body pass's tables carry no checked types, so the layout comes from the
 // struct's declaration in the registration graph.
-sema_stmt_for_in_columnar: fn(check: SemaBodyCheck, item_type: Type) -> Bool {
-    graph: check.program.registration_graph
-    nominal_row: sema_type_resolve_nominal_row(graph, item_type, check.environment.module_identity) ?? return false
+sema_stmt_for_in_columnar: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, item_type: Type) -> Bool {
+    graph: program.registration_graph
+    nominal_row: sema_type_resolve_nominal_row(graph, item_type, environment.module_identity) ?? return false
     nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
     if nominal.kind != SemaRegistrationNominalKind.Struct { return false }
     if sema_registration_nominal_source_item(nominal.source) == .Val(.Struct(definition)) {
@@ -1439,8 +1439,8 @@ sema_stmt_for_in_columnar: fn(check: SemaBodyCheck, item_type: Type) -> Bool {
     false
 }
 
-sema_stmt_check_source_stride: fn(expr: Expr, check: ^SemaBodyCheck) -> TExpr? {
-    value: sema_check_expression(expr, None, ^check) ?? return None
+sema_stmt_check_source_stride: fn(expr: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    value: sema_check_expression(expr, None, program, environment, ^check) ?? return None
     if !sema_stmt_range_integer_type(value.ty) {
         check.diagnostics.push(sema_error("E0123", expr_span(expr), "a source loop stride must be {sema_type_show(Type.Int)}, not {sema_type_show(value.ty)}", "the stride counts source pulls, so it must be a positive whole number", "use an Int stride of 1 or more"))
         return None

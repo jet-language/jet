@@ -29,14 +29,14 @@ SemaFrameCallScan: struct {
 
 // The schedule facts of `lambda`, the callback of one `on_frame` call, checked
 // against the scope that encloses the call.
-sema_frame_lambda_schedule: fn(lambda: Lambda, check: SemaBodyCheck) -> SemaFrameScheduleFacts {
+sema_frame_lambda_schedule: fn(lambda: Lambda, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaFrameScheduleFacts {
     ^scan: SemaFrameCallScan{operations: [FrameOperation]{}, refusal: None, refusal_index: -1}
     if lambda.body == {
         .Expr(value) -> {
-            ast_visit_expr(check.environment.tables, value, fn(expression: ExprNode) { sema_frame_note_call(^scan, ast_expr(check.environment.tables, expression), check) })
+            ast_visit_expr(environment.tables, value, fn(expression: ExprNode) { sema_frame_note_call(^scan, ast_expr(environment.tables, expression), program, environment, check) })
         }
         .Block(body) -> {
-            ast_visit_body(check.environment.tables, body, fn(expression: ExprNode) { sema_frame_note_call(^scan, ast_expr(check.environment.tables, expression), check) }, true)
+            ast_visit_body(environment.tables, body, fn(expression: ExprNode) { sema_frame_note_call(^scan, ast_expr(environment.tables, expression), program, environment, check) }, true)
         }
     }
     if scan.refusal != None {
@@ -44,8 +44,8 @@ sema_frame_lambda_schedule: fn(lambda: Lambda, check: SemaBodyCheck) -> SemaFram
     }
     ^operations: scan.operations.move()
     operations.sort_by(fn(left: FrameOperation, right: FrameOperation) { left.source_index <=> right.source_index })
-    source: sema_source_file_at(check.environment.source_segments, check.environment.source_file, check.environment.source_origin, lambda.span)
-    sema_frame_schedule_produce(operations, check, source, lambda.span.start)
+    source: sema_source_file_at(environment.source_segments, environment.source_file, environment.source_origin, lambda.span)
+    sema_frame_schedule_produce(operations, program, environment, check, source, lambda.span.start)
 }
 
 sema_frame_note_refusal: fn(scan: ^SemaFrameCallScan, detail: String, source_index: Int) {
@@ -64,15 +64,15 @@ sema_frame_note_fact: fn(scan: ^SemaFrameCallScan, fact: SemaFrameOperationFact,
     if fact.operation == .Val(operation) { scan.operations.push(operation.copy()) }
 }
 
-sema_frame_note_call: fn(scan: ^SemaFrameCallScan, expression: Expr, check: SemaBodyCheck) {
+sema_frame_note_call: fn(scan: ^SemaFrameCallScan, expression: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) {
     if expression == {
         .Call(call, _) -> {
             index: call.name_span.start
-            sema_frame_note_fact(^scan, sema_frame_direct_call_operation(call.name, call.args, index, check), index)
+            sema_frame_note_fact(^scan, sema_frame_direct_call_operation(call.name, call.args, index, program, environment, check), index)
         }
         .MethodCall(receiver, method, method_span, _, _, args, _) -> {
             index: method_span.start
-            if sema_frame_module_call_operation(receiver, method, args, index, check) == .Val(fact) { sema_frame_note_fact(^scan, fact, index) }
+            if sema_frame_module_call_operation(receiver, method, args, index, program, environment, check) == .Val(fact) { sema_frame_note_fact(^scan, fact, index) }
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
     }
@@ -81,35 +81,35 @@ sema_frame_note_call: fn(scan: ^SemaFrameCallScan, expression: Expr, check: Sema
 // A bare call: a registered callable's checked contract, else a callable the
 // callback check accepted with no registered row (a prelude builtin or a
 // closure value), whose call-site conventions are its checked accesses.
-sema_frame_direct_call_operation: fn(name: String, args: [CallArg], index: Int, check: SemaBodyCheck) -> SemaFrameOperationFact {
+sema_frame_direct_call_operation: fn(name: String, args: [CallArg], index: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaFrameOperationFact {
     binding: sema_scope_resolve_index(check.scopes, name) ?? return sema_frame_checked_call_operation(name, args, None, false, true, index)
-    symbol: sema_scope_binding_symbol(check.environment.*, check.scopes, binding)
-    sema_frame_registered_call_operation(name, args, symbol.id, index, check.program.*)
+    symbol: sema_scope_binding_symbol(environment, check.scopes, binding)
+    sema_frame_registered_call_operation(name, args, symbol.id, index, program)
 }
 
 // `alias.member(...)` through a visible import: a Core record, a Core
 // module's registered function, or a module's registered callable. None for
 // any other receiver.
-sema_frame_module_call_operation: fn(receiver: Expr, method: String, args: [CallArg], index: Int, check: SemaBodyCheck) -> SemaFrameOperationFact? {
+sema_frame_module_call_operation: fn(receiver: Expr, method: String, args: [CallArg], index: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaFrameOperationFact? {
     path: sema_expr_core_module_receiver_path(receiver) ?? return None
     if !sema_expr_core_module_alias_visible(path.alias, check.scopes) { return None }
-    if sema_call_core_import_module(check.environment.*, check.program.*, path.alias) == .Val(core_module) {
+    if sema_call_core_import_module(environment, program, path.alias) == .Val(core_module) {
         ^module_name: core_module
         loop leaf in path.leaves {
             module_name = "{module_name}.{leaf}"
             if core_module_export(module_name) == None { return None }
         }
         // A Core function resolves through its registered declaration.
-        graph: check.program.registration_graph
-        identity: sema_call_core_module_identity(check.environment.*, check.program.*, module_name) ?? return None
+        graph: program.registration_graph
+        identity: sema_call_core_module_identity(environment, program, module_name) ?? return None
         module_index: sema_registration_module_index(graph, identity) ?? return None
-        export: sema_registration_resolve_export(graph, module_index, method, check.environment.module_identity, check.environment.package_identity) ?? return None
-        return Val(sema_frame_registered_call_operation("{module_name}.{method}", args, export.symbol.id, index, check.program.*))
+        export: sema_registration_resolve_export(graph, module_index, method, environment.module_identity, environment.package_identity) ?? return None
+        return Val(sema_frame_registered_call_operation("{module_name}.{method}", args, export.symbol.id, index, program))
     }
     if path.leaves.len() > 0 { return None }
-    graph: check.program.registration_graph
-    resolved: sema_registration_lookup_qualified(graph, check.environment.module_identity, path.alias, method) ?? return None
-    Val(sema_frame_registered_call_operation("{path.alias}.{method}", args, sema_resolved_id(graph, resolved), index, check.program.*))
+    graph: program.registration_graph
+    resolved: sema_registration_lookup_qualified(graph, environment.module_identity, path.alias, method) ?? return None
+    Val(sema_frame_registered_call_operation("{path.alias}.{method}", args, sema_resolved_id(graph, resolved), index, program))
 }
 
 sema_frame_registered_call_operation: fn(name: String, args: [CallArg], target: SymbolID, index: Int, program: SemaProgramTables) -> SemaFrameOperationFact {

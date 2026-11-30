@@ -403,12 +403,9 @@ SemaOwnershipState: struct {
     // The scoped or borrowed `#Context(Effect: ^h)` handlers active in the
     // enclosing blocks, outermost first.
     context_borrows: [SemaOwnershipContextBorrow]{[SemaOwnershipContextBorrow]{}},
-    // What the structural Copy judgment reads (sema_ownership_state_type_is_copy):
-    // the body check's program and environment (sema_body_check_init) and
-    // its generic parameters. None outside a body check, where only the
-    // representation-only judgment (sema_ownership_type_is_copy) applies.
-    copy_program: @SemaProgramTables?{None},
-    copy_environment: @SemaScopeEnvironment?{None},
+    // The generic parameters the structural Copy judgment reads
+    // (sema_ownership_state_type_is_copy) beside the program tables and scope
+    // environment its caller passes.
     copy_generics: [TGenericParam]{[TGenericParam]{}},
 }
 
@@ -757,8 +754,6 @@ sema_ownership_state_snapshot: fn(source: SemaOwnershipState) -> SemaOwnershipSt
     loop open in source.context_borrows {
         snapshot.context_borrows.push(SemaOwnershipContextBorrow{effect_name: open.effect_name, effect_token: open.effect_token, place_name: open.place_name, place_id: open.place_id, has_write_receiver: open.has_write_receiver, borrowed: open.borrowed, emit_element: open.emit_element})
     }
-    snapshot.copy_program = source.copy_program
-    snapshot.copy_environment = source.copy_environment
     snapshot.copy_generics = source.copy_generics
     snapshot
 }
@@ -875,19 +870,16 @@ sema_ownership_type_is_copy: fn(ty: Type) -> Bool {
         .InlineRange(_, _, _) -> true
         .Never -> true
         .Named(name) -> name == "Unit" || name == "IOOperation"
-        .Apply(name, args) -> name == "@" && args.len() == 1
-        .String | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Union(_) | .Case(_, _) -> false
+        .String | .List(_) | .Map(_, _, _) | .Shared(_) | .Apply(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Union(_) | .Case(_, _) -> false
     }
 }
 
 // The one Copy judgment the ownership walk uses: the representation-only
 // rule, then the structural rule for named types (sema_copy_is_copy), so a
 // small plain all-scalar struct copies wherever a scalar does.
-sema_ownership_state_type_is_copy: fn(state: SemaOwnershipState, ty: Type) -> Bool {
+sema_ownership_state_type_is_copy: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: SemaOwnershipState, ty: Type) -> Bool {
     if sema_ownership_type_is_copy(ty) { return true }
-    program: state.copy_program ?? return false
-    environment: state.copy_environment ?? return false
-    sema_copy_is_copy(ty, environment.*, program.*, state.copy_generics)
+    sema_copy_is_copy(ty, environment, program, state.copy_generics)
 }
 
 // The by-value numeric and boolean leaves (and raw pointers). Unlike Copy it
@@ -2081,7 +2073,7 @@ sema_ownership_rebase_root: fn(expr: Expr, source: Expr) -> Expr {
 // parameter's refill is not proven here). A list or map pattern's bindings
 // record no subject (Expressions/Control.jet).
 // -1: rejected; 0: not a match payload binding; 1: the payload is taken.
-sema_ownership_move_pattern_payload: fn(check: ^SemaBodyCheck, expr: Expr, mark_span: Span) -> Int {
+sema_ownership_move_pattern_payload: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, expr: Expr, mark_span: Span) -> Int {
     root: sema_ownership_binding_for_expr(^check.state, expr, check.scopes) ?? return 0
     key: sema_ownership_payload_key(root.symbol.name, root.symbol.span)
     // Taken out while the subject places are marked (marking writes the
@@ -2100,7 +2092,7 @@ sema_ownership_move_pattern_payload: fn(check: ^SemaBodyCheck, expr: Expr, mark_
         // A payload of a payload binding: take it from the outer subject. A
         // binding that refines its own subject (`x == .Val(x)`) is its root.
         own_root: owner.symbol.name == root.symbol.name && owner.symbol.span.start == root.symbol.span.start
-        nested: if own_root { 0 } else { sema_ownership_move_pattern_payload(^check, place, mark_span) }
+        nested: if own_root { 0 } else { sema_ownership_move_pattern_payload(program, environment, ^check, place, mark_span) }
         if nested < 0 { return -1 }
         if nested > 0 {
             taken = 1
@@ -2116,7 +2108,7 @@ sema_ownership_move_pattern_payload: fn(check: ^SemaBodyCheck, expr: Expr, mark_
             return -1
         }
         if sema_ownership_binding_lends(owner) { skip }
-        if !sema_ownership_mark_move(^check.state, place, check.scopes, "`{root.symbol.name}.move()`", ^check.diagnostics) {
+        if !sema_ownership_mark_move(program, environment, ^check.state, place, check.scopes, "`{root.symbol.name}.move()`", ^check.diagnostics) {
             return -1
         }
         taken = 1
@@ -3825,16 +3817,16 @@ sema_ownership_clear_moved: fn(state: ^SemaOwnershipState, place: SemaOwnershipP
 
 // Whether a value of `ty` has its own Close implementation (a nominal Close
 // impl, or a generic parameter bounded by Close).
-sema_ownership_type_owns_close: fn(ty: Type, check: SemaBodyCheck) -> Bool {
-    graph: check.program.registration_graph
-    if sema_type_resolve_nominal_row_at(graph, ty, sema_scope_caller_row(check.environment.*, graph)) == .Val(row) {
-        if sema_copy_nominal_close(check.program.registration_graph, check.program.copy_facts, graph.modules[row.module_index].nominals[row.row], row).value {
+sema_ownership_type_owns_close: fn(ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    graph: program.registration_graph
+    if sema_type_resolve_nominal_row_at(graph, ty, sema_scope_caller_row(environment, graph)) == .Val(row) {
+        if sema_copy_nominal_close(program.registration_graph, program.copy_facts, graph.modules[row.module_index].nominals[row.row], row).value {
             return true
         }
     }
     if ty == .Named(name) {
-        loop param in check.environment.generic_params {
-            if param.name == name && sema_copy_generic_bound(param, "Close", check.program.registration_graph) {
+        loop param in environment.generic_params {
+            if param.name == name && sema_copy_generic_bound(param, "Close", program.registration_graph) {
                 return true
             }
         }
@@ -3844,8 +3836,8 @@ sema_ownership_type_owns_close: fn(ty: Type, check: SemaBodyCheck) -> Bool {
 
 // Field typing supplies prefix facts; never copy the registration graph into
 // per-function ownership state.
-sema_ownership_note_close_owner: fn(check: ^SemaBodyCheck, expr: Expr, ty: Type) {
-    if !sema_ownership_type_owns_close(ty, check) {
+sema_ownership_note_close_owner: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, expr: Expr, ty: Type) {
+    if !sema_ownership_type_owns_close(ty, program, environment, check) {
         return
     }
     loop place in sema_ownership_places_from_expr_in_state(expr, check.scopes, check.state) {
@@ -3874,14 +3866,14 @@ sema_ownership_reject_partial_close_move: fn(state: SemaOwnershipState, place: S
 
 // An exact move: a `.move()`, a consuming call or receiver, or a capture.
 // A later use stays E0121.
-sema_ownership_mark_move: fn(state: ^SemaOwnershipState, expr: Expr, scopes: SemaScopeTable, consumer: String, diagnostics: ^[Diagnostic]) -> Bool {
-    sema_ownership_mark_move_as(^state, expr, scopes, consumer, false, ^diagnostics)
+sema_ownership_mark_move: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, expr: Expr, scopes: SemaScopeTable, consumer: String, diagnostics: ^[Diagnostic]) -> Bool {
+    sema_ownership_mark_move_as(program, environment, ^state, expr, scopes, consumer, false, ^diagnostics)
 }
 
 // An unmarked owning position (binding, assignment,
 // return, field, element). A later use turns this move into a share.
-sema_ownership_mark_unmarked_move: fn(state: ^SemaOwnershipState, expr: Expr, scopes: SemaScopeTable, consumer: String, diagnostics: ^[Diagnostic]) -> Bool {
-    sema_ownership_mark_move_as(^state, expr, scopes, consumer, true, ^diagnostics)
+sema_ownership_mark_unmarked_move: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, expr: Expr, scopes: SemaScopeTable, consumer: String, diagnostics: ^[Diagnostic]) -> Bool {
+    sema_ownership_mark_move_as(program, environment, ^state, expr, scopes, consumer, true, ^diagnostics)
 }
 
 // An unmarked owning position (binding, assignment, return, element) moves only
@@ -3896,13 +3888,13 @@ sema_ownership_unmarked_moves_name: fn(expr: Expr) -> Bool {
     }
 }
 
-sema_ownership_mark_move_as: fn(state: ^SemaOwnershipState, expr: Expr, scopes: SemaScopeTable, consumer: String, unmarked: Bool, diagnostics: ^[Diagnostic]) -> Bool {
+sema_ownership_mark_move_as: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, expr: Expr, scopes: SemaScopeTable, consumer: String, unmarked: Bool, diagnostics: ^[Diagnostic]) -> Bool {
     // A `#SingleUse` name an owning position wraps in `Val`, `Ok` or `Err`
     // (`return Ok(block)`) moves into the wrapper with its duty; it never
     // copies, so the wrapper's move is the name's own.
     wrapped: if expr == .Ident(_, _, _) { false } else { true }
     if unmarked && wrapped && sema_ownership_moved_name(expr) == .Val(inner) && sema_single_use_argument(state, inner, scopes) != None {
-        return sema_ownership_mark_move_as(^state, inner, scopes, consumer, unmarked, ^diagnostics)
+        return sema_ownership_mark_move_as(program, environment, ^state, inner, scopes, consumer, unmarked, ^diagnostics)
     }
     // A share site copies; the source stays usable.
     if unmarked && sema_ownership_is_share_site(state, expr_span(expr)) { return true }
@@ -3934,7 +3926,7 @@ sema_ownership_mark_move_as: fn(state: ^SemaOwnershipState, expr: Expr, scopes: 
         // would have to copy). A function item names immutable code, so naming
         // it as a value moves nothing.
         root_ty: info.symbol.ty ?? Type.Named{name: "Unit"}
-        if sema_ownership_state_type_is_copy(state, root_ty) || info.symbol.kind == SymbolKind.Function || info.string_view || (unmarked && sema_ownership_binding_lends(info)) || (unmarked && !sema_ownership_unmarked_moves_name(expr)) {
+        if sema_ownership_state_type_is_copy(program, environment, state, root_ty) || info.symbol.kind == SymbolKind.Function || info.string_view || (unmarked && sema_ownership_binding_lends(info)) || (unmarked && !sema_ownership_unmarked_moves_name(expr)) {
             loop place in places {
                 sema_ownership_note_place_reference(^state, expr, place, expr_span(expr), scopes, AccessConvention.Move)
             }
@@ -4016,7 +4008,7 @@ sema_ownership_mark_move_as: fn(state: ^SemaOwnershipState, expr: Expr, scopes: 
         info: binding
         move_ty = info.symbol.ty ?? Type.Named{name: "Unit"}
     }
-    if !sema_ownership_state_type_is_copy(state, move_ty) {
+    if !sema_ownership_state_type_is_copy(program, environment, state, move_ty) {
         ^origin: sema_ownership_move_origin(expr, move_ty, consumer, unmarked, scopes.copies_explicit)
         // A `#SingleUse` value keeps its exact move; it never copies.
         if sema_single_use_key(state, places[0].root_id) { origin.share_ty = None }
@@ -4119,7 +4111,7 @@ sema_ownership_moved_name: fn(expr: Expr) -> Expr? {
     }
 }
 
-sema_ownership_consume_expression: fn(state: ^SemaOwnershipState, expr: Expr, scopes: SemaScopeTable, consumer: String, diagnostics: ^[Diagnostic]) -> Bool {
+sema_ownership_consume_expression: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, expr: Expr, scopes: SemaScopeTable, consumer: String, diagnostics: ^[Diagnostic]) -> Bool {
     // (#3714): `place.move()` is one exact move. The expression
     // check and the consuming position both reach it, so a place this very
     // mark already moved is the same move, not a use after it.
@@ -4132,10 +4124,10 @@ sema_ownership_consume_expression: fn(state: ^SemaOwnershipState, expr: Expr, sc
                     }
                 }
             }
-            if !sema_ownership_check_expression(^state, value, scopes, ^diagnostics) { return false }
+            if !sema_ownership_check_expression(program, environment, ^state, value, scopes, ^diagnostics) { return false }
             // Exact projected takes enter the same recorder as whole roots.
             if sema_ownership_places_from_expr_in_state(value, scopes, state).len() > 0 {
-                if !sema_ownership_mark_move(^state, value, scopes, consumer, ^diagnostics) {
+                if !sema_ownership_mark_move(program, environment, ^state, value, scopes, consumer, ^diagnostics) {
                     return false
                 }
                 sema_ownership_label_moves(^state, expr_span(value), mark_span)
@@ -4143,9 +4135,9 @@ sema_ownership_consume_expression: fn(state: ^SemaOwnershipState, expr: Expr, sc
             return true
         }
     }
-    if !sema_ownership_check_expression(^state, expr, scopes, ^diagnostics) { return false }
+    if !sema_ownership_check_expression(program, environment, ^state, expr, scopes, ^diagnostics) { return false }
     if sema_ownership_places_from_expr_in_state(expr, scopes, state).len() > 0 {
-        return sema_ownership_mark_unmarked_move(^state, expr, scopes, consumer, ^diagnostics)
+        return sema_ownership_mark_unmarked_move(program, environment, ^state, expr, scopes, consumer, ^diagnostics)
     }
     true
 }
@@ -4305,7 +4297,7 @@ sema_ownership_diag_place_alias_move: fn(name: String, consumer: String, span: S
 // its loan through the call. `single_use` is false for a receiver call: E0142
 // belongs to direct calls and function values
 // (check_callable_argument_ownership), never to a Core route or a method call.
-sema_ownership_check_call_arguments_with_accesses: fn(state: ^SemaOwnershipState, callee: String, params: [SemaCallParam], receiver: AccessConvention?, args: ^[CallArg], scopes: SemaScopeTable, diagnostics: ^[Diagnostic], initial_accesses: ^^[SemaOwnershipCallAccess], initial_accepted: Bool, initial_complete: Bool, borrowed_read: Bool, single_use: Bool) -> SemaOwnershipCheckResult {
+sema_ownership_check_call_arguments_with_accesses: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, callee: String, params: [SemaCallParam], receiver: AccessConvention?, args: ^[CallArg], scopes: SemaScopeTable, diagnostics: ^[Diagnostic], initial_accesses: ^^[SemaOwnershipCallAccess], initial_accepted: Bool, initial_complete: Bool, borrowed_read: Bool, single_use: Bool) -> SemaOwnershipCheckResult {
     ^accesses: initial_accesses
     ^accepted: initial_accepted
     ^complete: initial_complete
@@ -4336,7 +4328,7 @@ sema_ownership_check_call_arguments_with_accesses: fn(state: ^SemaOwnershipState
             }
         }
         if !binder_rooted {
-            sema_call_marks_check_argument(scopes, callee, receiver, params, param, arg, sema_ownership_state_type_is_copy(state, param.ty ?? Type.Named{name: "_"}), ^diagnostics)
+            sema_call_marks_check_argument(scopes, callee, receiver, params, param, arg, sema_ownership_state_type_is_copy(program, environment, state, param.ty ?? Type.Named{name: "_"}), ^diagnostics)
         }
         if !binder_rooted && single_use && !callee.starts_with("core.") && !sema_single_use_check_argument(state, callee, param.convention, arg.expr, scopes, ^diagnostics) {
             accepted = false
@@ -4362,12 +4354,12 @@ sema_ownership_check_call_arguments_with_accesses: fn(state: ^SemaOwnershipState
                 .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
             }
         }
-        param_is_copy: sema_ownership_state_type_is_copy(state, param.ty ?? Type.Named{name: "Unit"})
+        param_is_copy: sema_ownership_state_type_is_copy(program, environment, state, param.ty ?? Type.Named{name: "Unit"})
         // E0204: an earlier argument of this call already holds the name, or
         // the projected place (`pair(d.title, d.title.move())`), a take
         // parameter would receive.
         take_lent: param.convention == AccessConvention.Move && !binder_rooted && (sema_ownership_unmarked_moves_name(arg.expr) || sema_ownership_takes_projected_place(arg)) && !param_is_copy && sema_ownership_call_places_lent(accesses, places)
-        if !binder_rooted && !sema_ownership_check_argument_evaluation(^state, accesses, arg, places.len() > 0, scopes, known, ^diagnostics) {
+        if !binder_rooted && !sema_ownership_check_argument_evaluation(program, environment, ^state, accesses, arg, places.len() > 0, scopes, known, ^diagnostics) {
             accepted = false
         }
         read_held: arg.convention == AccessConvention.Read && param.convention == AccessConvention.Read && borrowed_read && !sema_ownership_type_is_scalar(param.ty ?? Type.Named{name: "Unit"})
@@ -4415,7 +4407,7 @@ sema_ownership_check_call_arguments_with_accesses: fn(state: ^SemaOwnershipState
                 }
             }
         }
-        if !binder_rooted && !sema_ownership_check_argument_captures(^state, ^accesses, arg, scopes, known, ^diagnostics) {
+        if !binder_rooted && !sema_ownership_check_argument_captures(program, environment, ^state, ^accesses, arg, scopes, known, ^diagnostics) {
             accepted = false
         }
         ^mark_implicit_take: false
@@ -4440,7 +4432,7 @@ sema_ownership_check_call_arguments_with_accesses: fn(state: ^SemaOwnershipState
             // call. A call never copies on its own.
             if !binder_rooted {
                 mark_implicit_take = true
-                if !sema_ownership_mark_implicit_take(^state, arg.expr, scopes, callee, ^diagnostics) {
+                if !sema_ownership_mark_implicit_take(program, environment, ^state, arg.expr, scopes, callee, ^diagnostics) {
                     accepted = false
                 }
             }
@@ -4459,7 +4451,7 @@ sema_ownership_check_call_arguments_with_accesses: fn(state: ^SemaOwnershipState
                 diagnostics.push(sema_ownership_diag_take_while_lent(sema_ownership_taken_name(arg, places), callee, expr_source_span(arg.expr)))
                 skip
             }
-            if !sema_ownership_mark_move(^state, arg.expr, scopes, sema_ownership_callee_text(callee), ^diagnostics) {
+            if !sema_ownership_mark_move(program, environment, ^state, arg.expr, scopes, sema_ownership_callee_text(callee), ^diagnostics) {
                 accepted = false
             }
         }
@@ -4470,7 +4462,7 @@ sema_ownership_check_call_arguments_with_accesses: fn(state: ^SemaOwnershipState
                 if sema_ownership_place_moved(state, place) != None { moved_before = true }
             }
             if !moved_before {
-                if sema_ownership_mark_move(^state, arg.expr, scopes, "`{sema_expression_move_mark_text(arg.expr)}.move()`", ^diagnostics) {
+                if sema_ownership_mark_move(program, environment, ^state, arg.expr, scopes, "`{sema_expression_move_mark_text(arg.expr)}.move()`", ^diagnostics) {
                     sema_ownership_label_moves(^state, expr_span(arg.expr), expr_source_span(arg.expr))
                 } else { accepted = false }
             }
@@ -4567,8 +4559,8 @@ sema_ownership_exact_field_take: fn(state: SemaOwnershipState, expr: Expr) -> Bo
 
 // The move of an eligible unmarked take argument: an exact move whose origin
 // names the callee, so a later use reports E0209 at the argument.
-sema_ownership_mark_implicit_take: fn(state: ^SemaOwnershipState, expr: Expr, scopes: SemaScopeTable, callee: String, diagnostics: ^[Diagnostic]) -> Bool {
-    if !sema_ownership_mark_move(^state, expr, scopes, sema_ownership_callee_text(callee), ^diagnostics) {
+sema_ownership_mark_implicit_take: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, expr: Expr, scopes: SemaScopeTable, callee: String, diagnostics: ^[Diagnostic]) -> Bool {
+    if !sema_ownership_mark_move(program, environment, ^state, expr, scopes, sema_ownership_callee_text(callee), ^diagnostics) {
         return false
     }
     span: expr_span(expr)
@@ -4956,8 +4948,8 @@ sema_ownership_type_mentions_generic: fn(ty: Type, generic_params: [TGenericPara
     }
 }
 
-sema_ownership_check_call_arguments: fn(state: ^SemaOwnershipState, callee: String, params: [SemaCallParam], args: ^[CallArg], scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> SemaOwnershipCheckResult {
-    sema_ownership_check_call_arguments_with_accesses(^state, callee, params, None, ^args, scopes, ^diagnostics, [SemaOwnershipCallAccess]{}, true, true, true, true)
+sema_ownership_check_call_arguments: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, callee: String, params: [SemaCallParam], args: ^[CallArg], scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> SemaOwnershipCheckResult {
+    sema_ownership_check_call_arguments_with_accesses(program, environment, ^state, callee, params, None, ^args, scopes, ^diagnostics, [SemaOwnershipCallAccess]{}, true, true, true, true)
 }
 
 sema_ownership_argument_name: fn(arg: CallArg) -> String {
@@ -4970,14 +4962,14 @@ sema_ownership_argument_name: fn(arg: CallArg) -> String {
 // The small receiver hook is separate because method resolution owns the
 // receiver convention.  It reserves the receiver only for the duration of a
 // call and therefore cannot leak a borrow into later statements.
-sema_ownership_check_call_receiver: fn(check: ^SemaBodyCheck, receiver: Expr, convention: AccessConvention, span: Span) -> Bool {
-    sema_ownership_check_call_receiver_as(^check, receiver, convention, true, "", "", [SemaCallParam]{}, span, expr_span(receiver))
+sema_ownership_check_call_receiver: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, receiver: Expr, convention: AccessConvention, span: Span) -> Bool {
+    sema_ownership_check_call_receiver_as(program, environment, ^check, receiver, convention, true, "", "", [SemaCallParam]{}, span, expr_span(receiver))
 }
 
 // A built-in method's receiver check: a consuming receiver names the method
 // it moved into (`t` was consumed by `.join()`), never a generic phrase.
-sema_ownership_check_method_receiver: fn(check: ^SemaBodyCheck, receiver: Expr, convention: AccessConvention, method: String, span: Span) -> Bool {
-    sema_ownership_check_call_receiver_as(^check, receiver, convention, true, "", "`.{method}()`", [SemaCallParam]{}, span, expr_span(receiver))
+sema_ownership_check_method_receiver: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, receiver: Expr, convention: AccessConvention, method: String, span: Span) -> Bool {
+    sema_ownership_check_call_receiver_as(program, environment, ^check, receiver, convention, true, "", "`.{method}()`", [SemaCallParam]{}, span, expr_span(receiver))
 }
 
 // `change_span` anchors the missing write-capability report: the receiver for a
@@ -4985,7 +4977,7 @@ sema_ownership_check_method_receiver: fn(check: ^SemaBodyCheck, receiver: Expr, 
 // method a consuming receiver moves into; empty when the caller has no method
 // spelling to show. `params` are the method's, for the signature line a
 // changeability error quotes.
-sema_ownership_check_call_receiver_as: fn(check: ^SemaBodyCheck, receiver: Expr, convention: AccessConvention, capability: Bool, method: String, consumer: String, params: [SemaCallParam], span: Span, change_span: Span) -> Bool {
+sema_ownership_check_call_receiver_as: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, receiver: Expr, convention: AccessConvention, capability: Bool, method: String, consumer: String, params: [SemaCallParam], span: Span, change_span: Span) -> Bool {
     sema_ownership_note_call_receiver(^check.state, receiver, convention)
     if sema_receiver_mark_needs_signature(check.state, receiver) {
         sema_receiver_mark_sign(^check.state, receiver, sema_ownership_signature_line(method, Val(convention), params))
@@ -5007,11 +4999,11 @@ sema_ownership_check_call_receiver_as: fn(check: ^SemaBodyCheck, receiver: Expr,
         }
         .Move -> {
             if sema_ownership_binding_for_expr(^check.state, receiver, check.scopes) == .Val(root_info) {
-                if root_info.symbol.ty == .Val(root_ty) && sema_ownership_state_type_is_copy(check.state, root_ty) {
+                if root_info.symbol.ty == .Val(root_ty) && sema_ownership_state_type_is_copy(program, environment, check.state, root_ty) {
                     return sema_ownership_check_use(^check.state, receiver, check.scopes, ^check.diagnostics)
                 }
             }
-            if !sema_ownership_mark_move(^check.state, receiver, check.scopes, if consumer == "" { "a consuming method call" } else { consumer }, ^check.diagnostics) {
+            if !sema_ownership_mark_move(program, environment, ^check.state, receiver, check.scopes, if consumer == "" { "a consuming method call" } else { consumer }, ^check.diagnostics) {
                 return false
             }
             // A field receiver's own span is its name; the label covers the place.
@@ -5162,8 +5154,8 @@ sema_receiver_mark_forget: fn(state: ^SemaOwnershipState, receiver: Expr) {
 // Closes the receiver frame `sema_receiver_mark_begin` opened.
 sema_receiver_mark_finish: fn(state: ^SemaOwnershipState) { ^_: state.receiver_frames.pop() }
 
-sema_ownership_check_method_call: fn(check: ^SemaBodyCheck, callee: String, receiver: Expr, receiver_convention: AccessConvention, params: [SemaCallParam], args: ^[CallArg], span: Span) -> SemaOwnershipCheckResult {
-    sema_ownership_check_method_call_as(^check, callee, sema_ownership_receiver_consumer(callee), receiver, receiver_convention, true, false, true, params, ^args, span, expr_span(receiver))
+sema_ownership_check_method_call: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, callee: String, receiver: Expr, receiver_convention: AccessConvention, params: [SemaCallParam], args: ^[CallArg], span: Span) -> SemaOwnershipCheckResult {
+    sema_ownership_check_method_call_as(program, environment, ^check, callee, sema_ownership_receiver_consumer(callee), receiver, receiver_convention, true, false, true, params, ^args, span, expr_span(receiver))
 }
 
 // Ordinary method-call syntax reserves a `^` receiver, evaluates the arguments,
@@ -5172,15 +5164,15 @@ sema_ownership_check_method_call: fn(check: ^SemaBodyCheck, callee: String, rece
 // `borrowed_read` is false for a built-in collection method, whose arguments
 // retain no call loan; `change_span` is where a missing write capability is
 // reported.
-sema_ownership_check_two_phase_method_call: fn(check: ^SemaBodyCheck, callee: String, consumer: String, receiver: Expr, receiver_convention: AccessConvention, borrowed_read: Bool, params: [SemaCallParam], args: ^[CallArg], span: Span, change_span: Span) -> SemaOwnershipCheckResult {
-    sema_ownership_check_method_call_as(^check, callee, consumer, receiver, receiver_convention, true, receiver_convention == AccessConvention.Write, borrowed_read, params, ^args, span, change_span)
+sema_ownership_check_two_phase_method_call: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, callee: String, consumer: String, receiver: Expr, receiver_convention: AccessConvention, borrowed_read: Bool, params: [SemaCallParam], args: ^[CallArg], span: Span, change_span: Span) -> SemaOwnershipCheckResult {
+    sema_ownership_check_method_call_as(program, environment, ^check, callee, consumer, receiver, receiver_convention, true, receiver_convention == AccessConvention.Write, borrowed_read, params, ^args, span, change_span)
 }
 
 // A Core stream or codec handle writes through the handle it names, so a write
 // receiver keeps its call access and change checks but asks no write capability
 // of the binding holding it.
-sema_ownership_check_handle_method_call: fn(check: ^SemaBodyCheck, callee: String, receiver: Expr, receiver_convention: AccessConvention, params: [SemaCallParam], args: ^[CallArg], span: Span) -> SemaOwnershipCheckResult {
-    sema_ownership_check_method_call_as(^check, callee, sema_ownership_receiver_consumer(callee), receiver, receiver_convention, false, false, true, params, ^args, span, expr_span(receiver))
+sema_ownership_check_handle_method_call: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, callee: String, receiver: Expr, receiver_convention: AccessConvention, params: [SemaCallParam], args: ^[CallArg], span: Span) -> SemaOwnershipCheckResult {
+    sema_ownership_check_method_call_as(program, environment, ^check, callee, sema_ownership_receiver_consumer(callee), receiver, receiver_convention, false, false, true, params, ^args, span, expr_span(receiver))
 }
 
 // A call is written plain and takes each input's
@@ -5273,9 +5265,9 @@ sema_ownership_method_receiver_accesses: fn(receiver_places: [SemaOwnershipPlace
 // Check a method call's receiver against its bounded field footprint when
 // `SEMA_OWNERSHIP_DISJOINT_METHOD_FOOTPRINT` is active, so live borrows of
 // disjoint fields stay valid across the call while overlapping borrows fail.
-sema_ownership_check_call_receiver_with_footprint: fn(check: ^SemaBodyCheck, receiver: Expr, convention: AccessConvention, receiver_footprint: [String]?, capability: Bool, method: String, consumer: String, params: [SemaCallParam], span: Span, change_span: Span) -> Bool {
+sema_ownership_check_call_receiver_with_footprint: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, receiver: Expr, convention: AccessConvention, receiver_footprint: [String]?, capability: Bool, method: String, consumer: String, params: [SemaCallParam], span: Span, change_span: Span) -> Bool {
     if !SEMA_OWNERSHIP_DISJOINT_METHOD_FOOTPRINT || receiver_footprint == None || convention == AccessConvention.Move {
-        return sema_ownership_check_call_receiver_as(^check, receiver, convention, capability, method, consumer, params, span, change_span)
+        return sema_ownership_check_call_receiver_as(program, environment, ^check, receiver, convention, capability, method, consumer, params, span, change_span)
     }
     sema_ownership_note_call_receiver(^check.state, receiver, convention)
     if sema_receiver_mark_needs_signature(check.state, receiver) {
@@ -5389,42 +5381,42 @@ sema_ownership_check_call_receiver_with_footprint: fn(check: ^SemaBodyCheck, rec
     true
 }
 
-sema_ownership_check_method_call_with_footprint: fn(check: ^SemaBodyCheck, callee: String, consumer: String, receiver: Expr, receiver_convention: AccessConvention, receiver_footprint: [String]?, capability: Bool, reserved: Bool, borrowed_read: Bool, params: [SemaCallParam], args: ^[CallArg], span: Span, change_span: Span) -> SemaOwnershipCheckResult {
-    accepted: sema_ownership_check_call_receiver_with_footprint(^check, receiver, receiver_convention, receiver_footprint, capability, sema_window_plain_name(callee), consumer, params, span, change_span)
+sema_ownership_check_method_call_with_footprint: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, callee: String, consumer: String, receiver: Expr, receiver_convention: AccessConvention, receiver_footprint: [String]?, capability: Bool, reserved: Bool, borrowed_read: Bool, params: [SemaCallParam], args: ^[CallArg], span: Span, change_span: Span) -> SemaOwnershipCheckResult {
+    accepted: sema_ownership_check_call_receiver_with_footprint(program, environment, ^check, receiver, receiver_convention, receiver_footprint, capability, sema_window_plain_name(callee), consumer, params, span, change_span)
     check.state.receiver_accesses[sema_ownership_span_key(expr_span(receiver))] = SemaOwnershipReceiverAccess{convention: receiver_convention, reserved: reserved}
     receiver_places: sema_ownership_places_from_expr_in_state(receiver, check.scopes, check.state)
     accesses: sema_ownership_method_receiver_accesses(receiver_places, receiver_convention, receiver_footprint, SEMA_OWNERSHIP_DISJOINT_METHOD_FOOTPRINT, span, reserved)
-    sema_ownership_check_call_arguments_with_accesses(^check.state, callee, params, Val(receiver_convention), ^args, check.scopes, ^check.diagnostics, accesses, accepted, true, borrowed_read, false)
+    sema_ownership_check_call_arguments_with_accesses(program, environment, ^check.state, callee, params, Val(receiver_convention), ^args, check.scopes, ^check.diagnostics, accesses, accepted, true, borrowed_read, false)
 }
 
-sema_ownership_check_method_call_as: fn(check: ^SemaBodyCheck, callee: String, consumer: String, receiver: Expr, receiver_convention: AccessConvention, capability: Bool, reserved: Bool, borrowed_read: Bool, params: [SemaCallParam], args: ^[CallArg], span: Span, change_span: Span) -> SemaOwnershipCheckResult {
-    sema_ownership_check_method_call_with_footprint(^check, callee, consumer, receiver, receiver_convention, None, capability, reserved, borrowed_read, params, ^args, span, change_span)
+sema_ownership_check_method_call_as: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, callee: String, consumer: String, receiver: Expr, receiver_convention: AccessConvention, capability: Bool, reserved: Bool, borrowed_read: Bool, params: [SemaCallParam], args: ^[CallArg], span: Span, change_span: Span) -> SemaOwnershipCheckResult {
+    sema_ownership_check_method_call_with_footprint(program, environment, ^check, callee, consumer, receiver, receiver_convention, None, capability, reserved, borrowed_read, params, ^args, span, change_span)
 }
 
 // A Read receiver the call materializes into its own value before any
 // argument runs (`Option.or_err`, whose canonical body takes it by move)
 // keeps no loan on its place, so an argument may still change that place.
-sema_ownership_check_snapshot_receiver_call: fn(check: ^SemaBodyCheck, callee: String, receiver: Expr, params: [SemaCallParam], args: ^[CallArg], span: Span) -> SemaOwnershipCheckResult {
-    accepted: sema_ownership_check_call_receiver_as(^check, receiver, AccessConvention.Read, true, sema_window_plain_name(callee), sema_ownership_receiver_consumer(callee), params, span, expr_span(receiver))
+sema_ownership_check_snapshot_receiver_call: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, callee: String, receiver: Expr, params: [SemaCallParam], args: ^[CallArg], span: Span) -> SemaOwnershipCheckResult {
+    accepted: sema_ownership_check_call_receiver_as(program, environment, ^check, receiver, AccessConvention.Read, true, sema_window_plain_name(callee), sema_ownership_receiver_consumer(callee), params, span, expr_span(receiver))
     check.state.receiver_accesses[sema_ownership_span_key(expr_span(receiver))] = SemaOwnershipReceiverAccess{convention: AccessConvention.Read, reserved: false}
-    sema_ownership_check_call_arguments_with_accesses(^check.state, callee, params, Val(AccessConvention.Read), ^args, check.scopes, ^check.diagnostics, [SemaOwnershipCallAccess]{}, accepted, true, true, false)
+    sema_ownership_check_call_arguments_with_accesses(program, environment, ^check.state, callee, params, Val(AccessConvention.Read), ^args, check.scopes, ^check.diagnostics, [SemaOwnershipCallAccess]{}, accepted, true, true, false)
 }
 
 // An allocator handle named as the receiver of `alloc`/`try_alloc` keeps its
 // Read call access but runs no place read on the name: the arena's `[fresh]`
 // views look into storage the handle does not read.
-sema_ownership_check_allocator_handle_call: fn(check: ^SemaBodyCheck, callee: String, receiver: Expr, params: [SemaCallParam], args: ^[CallArg], span: Span) -> SemaOwnershipCheckResult {
+sema_ownership_check_allocator_handle_call: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, callee: String, receiver: Expr, params: [SemaCallParam], args: ^[CallArg], span: Span) -> SemaOwnershipCheckResult {
     sema_ownership_note_call_receiver(^check.state, receiver, AccessConvention.Read)
     accesses: [loop receiver_place in sema_ownership_places_from_expr_in_state(receiver, check.scopes, check.state) { SemaOwnershipCallAccess{place: receiver_place, access: AccessConvention.Read, span: span, reserved: false, retained: true} }]
-    sema_ownership_check_call_arguments_with_accesses(^check.state, callee, params, Val(AccessConvention.Read), ^args, check.scopes, ^check.diagnostics, accesses, true, true, true, false)
+    sema_ownership_check_call_arguments_with_accesses(program, environment, ^check.state, callee, params, Val(AccessConvention.Read), ^args, check.scopes, ^check.diagnostics, accesses, true, true, true, false)
 }
 
 // A `^^name` capture moves its name out of the enclosing body when the lambda
 // is made, before the body runs, so it is checked against the enclosing state.
-sema_ownership_check_take_captures: fn(state: ^SemaOwnershipState, lambda: Lambda, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
+sema_ownership_check_take_captures: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, lambda: Lambda, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
     ^valid: true
     loop capture in lambda.take_names {
-        if !sema_ownership_mark_move(^state, Expr.Ident{name: capture.name, span: capture.span, id: AST_NODE_GENERATED}, scopes, "a lambda that captures it", ^diagnostics) {
+        if !sema_ownership_mark_move(program, environment, ^state, Expr.Ident{name: capture.name, span: capture.span, id: AST_NODE_GENERATED}, scopes, "a lambda that captures it", ^diagnostics) {
             valid = false
         }
     }
@@ -5783,8 +5775,8 @@ sema_ownership_walk_root_type: fn(scopes: SemaScopeTable, expr: Expr) -> Type? {
     scopes.bindings[index].symbol.ty
 }
 
-sema_ownership_walk_type_is_copy: fn(state: SemaOwnershipState, ty: Type?) -> Bool {
-    if ty == .Val(known) { return sema_ownership_state_type_is_copy(state, known) }
+sema_ownership_walk_type_is_copy: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: SemaOwnershipState, ty: Type?) -> Bool {
+    if ty == .Val(known) { return sema_ownership_state_type_is_copy(program, environment, state, known) }
     false
 }
 
@@ -5854,7 +5846,7 @@ priv sema_ownership_truncate_bound: fn(bound: ^SemaOwnershipBoundNames, mark: In
     loop bound.stack.len() > mark { ^_: bound.stack.pop() }
 }
 
-sema_ownership_collect_lvalue_access: fn(state: ^SemaOwnershipState, target: LValue, bound: ^SemaOwnershipBoundNames, nested: Bool, scopes: SemaScopeTable, events: ^[SemaOwnershipEvaluatedAccess], checks: ^[SemaOwnershipNestedCheck]) {
+sema_ownership_collect_lvalue_access: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, target: LValue, bound: ^SemaOwnershipBoundNames, nested: Bool, scopes: SemaScopeTable, events: ^[SemaOwnershipEvaluatedAccess], checks: ^[SemaOwnershipNestedCheck]) {
     if target == {
         .Local(name, name_span) -> {
             sema_ownership_push_evaluated_access(state, Expr.Ident{name: name, span: name_span, id: AST_NODE_GENERATED}, AccessConvention.Write, bound, scopes, ^events)
@@ -5866,7 +5858,7 @@ sema_ownership_collect_lvalue_access: fn(state: ^SemaOwnershipState, target: LVa
         .Index(base, index, span, kind) -> {
             // copy: `base` and `index` are payloads of read parameter `target`; the new Expr.Index owns these
             sema_ownership_push_evaluated_access(state, Expr.Index{base: base.copy(), index: index.copy(), span: span, kind: kind, id: AST_NODE_GENERATED}, AccessConvention.Write, bound, scopes, ^events)
-            sema_ownership_collect_evaluated_expr_accesses(^state, index, SemaOwnershipAccessWalk.EvaluateNow, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, index, SemaOwnershipAccessWalk.EvaluateNow, ^bound, nested, scopes, ^events, ^checks)
         }
     }
 }
@@ -5879,17 +5871,17 @@ sema_ownership_collect_lvalue_access: fn(state: ^SemaOwnershipState, target: LVa
 // capture of a lambda that writes one, and a view) stays lent through the call
 // that receives the lambda, where the callee may run it: a write beside a
 // borrowed capture in that call conflicts.
-sema_ownership_collect_lambda_requirement_events: fn(state: ^SemaOwnershipState, lambda: Lambda, scopes: SemaScopeTable, events: ^[SemaOwnershipEvaluatedAccess]) {
+sema_ownership_collect_lambda_requirement_events: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, lambda: Lambda, scopes: SemaScopeTable, events: ^[SemaOwnershipEvaluatedAccess]) {
     ^bound: SemaOwnershipBoundNames{}
     loop param in lambda.params { sema_ownership_bound_push(^bound, param.name) }
     ^captured: [SemaOwnershipEvaluatedAccess]{}
     ^ignored: [SemaOwnershipNestedCheck]{}
     if lambda.body == {
         .Expr(body) -> {
-            sema_ownership_collect_evaluated_expr_accesses(^state, body, SemaOwnershipAccessWalk.CaptureRequirements, ^bound, false, scopes, ^captured, ^ignored)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, body, SemaOwnershipAccessWalk.CaptureRequirements, ^bound, false, scopes, ^captured, ^ignored)
         }
         .Block(body) -> {
-            sema_ownership_collect_evaluated_stmt_accesses(^state, body, SemaOwnershipAccessWalk.CaptureRequirements, ^bound, false, scopes, ^captured, ^ignored)
+            sema_ownership_collect_evaluated_stmt_accesses(program, environment, ^state, body, SemaOwnershipAccessWalk.CaptureRequirements, ^bound, false, scopes, ^captured, ^ignored)
         }
     }
     // `take` captures move at construction even when the body never names them.
@@ -5911,14 +5903,14 @@ sema_ownership_collect_lambda_requirement_events: fn(state: ^SemaOwnershipState,
                 captured[index].place.projections = [String]{}
                 captured[index].place.typed_projections = [SemaOwnershipProjection]{}
                 captured[index].access = AccessConvention.Read
-            } else if (facts.moved.contains(name) || facts.escapes) && !captured[index].capture_is_view && !sema_ownership_walk_type_is_copy(state, captured[index].capture_ty) && sema_ownership_walk_root_is_local(scopes, captured[index].site) {
+            } else if (facts.moved.contains(name) || facts.escapes) && !captured[index].capture_is_view && !sema_ownership_walk_type_is_copy(program, environment, state, captured[index].capture_ty) && sema_ownership_walk_root_is_local(scopes, captured[index].site) {
                 captured[index].place = sema_ownership_place_snapshot(captured[index].capture_place)
                 captured[index].access = AccessConvention.Write
                 captured[index].moves_owner = true
             }
             // A read-only lambda's read of a Copy capture is its own copy:
             // nothing of the captured place stays lent.
-            lent: has_write || !sema_ownership_walk_type_is_copy(state, captured[index].capture_ty)
+            lent: has_write || !sema_ownership_walk_type_is_copy(program, environment, state, captured[index].capture_ty)
             captured[index].through_call = (captured[index].capture_is_view || (retains && lent && !taken.contains(name))) && !captured[index].moves_owner
         }
     }
@@ -5942,17 +5934,17 @@ sema_ownership_collect_lambda_requirement_events: fn(state: ^SemaOwnershipState,
     }
 }
 
-sema_ownership_collect_evaluated_list: fn(state: ^SemaOwnershipState, values: [Expr], mode: SemaOwnershipAccessWalk, bound: ^SemaOwnershipBoundNames, nested: Bool, scopes: SemaScopeTable, events: ^[SemaOwnershipEvaluatedAccess], checks: ^[SemaOwnershipNestedCheck]) {
+sema_ownership_collect_evaluated_list: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, values: [Expr], mode: SemaOwnershipAccessWalk, bound: ^SemaOwnershipBoundNames, nested: Bool, scopes: SemaScopeTable, events: ^[SemaOwnershipEvaluatedAccess], checks: ^[SemaOwnershipNestedCheck]) {
     loop value in values {
-        sema_ownership_collect_evaluated_expr_accesses(^state, value, mode, ^bound, nested, scopes, ^events, ^checks)
+        sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, value, mode, ^bound, nested, scopes, ^events, ^checks)
     }
 }
 
 // The capture-requirement walk of call arguments: a `^` argument lends its
 // place for the call; it never moves the captured owner.
-sema_ownership_collect_argument_requirements: fn(state: ^SemaOwnershipState, args: [CallArg], bound: ^SemaOwnershipBoundNames, scopes: SemaScopeTable, events: ^[SemaOwnershipEvaluatedAccess], checks: ^[SemaOwnershipNestedCheck]) {
+sema_ownership_collect_argument_requirements: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, args: [CallArg], bound: ^SemaOwnershipBoundNames, scopes: SemaScopeTable, events: ^[SemaOwnershipEvaluatedAccess], checks: ^[SemaOwnershipNestedCheck]) {
     loop arg in args {
-        sema_ownership_collect_evaluated_expr_accesses(^state, arg.expr, SemaOwnershipAccessWalk.CaptureRequirements, ^bound, false, scopes, ^events, ^checks)
+        sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, arg.expr, SemaOwnershipAccessWalk.CaptureRequirements, ^bound, false, scopes, ^events, ^checks)
         if arg.convention == AccessConvention.Write {
             sema_ownership_push_evaluated_access(state, arg.expr, AccessConvention.Write, bound, scopes, ^events)
         }
@@ -5966,7 +5958,7 @@ sema_ownership_walk_inline_loop: fn(callee: Expr) -> Lambda? {
     None
 }
 
-sema_ownership_collect_evaluated_expr_accesses: fn(state: ^SemaOwnershipState, expr: Expr, mode: SemaOwnershipAccessWalk, bound: ^SemaOwnershipBoundNames, nested: Bool, scopes: SemaScopeTable, events: ^[SemaOwnershipEvaluatedAccess], checks: ^[SemaOwnershipNestedCheck]) {
+sema_ownership_collect_evaluated_expr_accesses: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, expr: Expr, mode: SemaOwnershipAccessWalk, bound: ^SemaOwnershipBoundNames, nested: Bool, scopes: SemaScopeTable, events: ^[SemaOwnershipEvaluatedAccess], checks: ^[SemaOwnershipNestedCheck]) {
     places: sema_ownership_walk_places(state, expr, scopes)
     if places.len() > 0 {
         ^unbound: false
@@ -5980,14 +5972,14 @@ sema_ownership_collect_evaluated_expr_accesses: fn(state: ^SemaOwnershipState, e
         }
         if expr == {
             .Index(_, index, _, _, _) -> {
-                sema_ownership_collect_evaluated_expr_accesses(^state, index, mode, ^bound, nested, scopes, ^events, ^checks)
+                sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, index, mode, ^bound, nested, scopes, ^events, ^checks)
             }
             .Slice(_, start, end, range, _, _) -> {
                 if range == .Val(range_expr) {
-                    sema_ownership_collect_evaluated_expr_accesses(^state, range_expr, mode, ^bound, nested, scopes, ^events, ^checks)
+                    sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, range_expr, mode, ^bound, nested, scopes, ^events, ^checks)
                 } else {
-                    sema_ownership_collect_evaluated_expr_accesses(^state, start, mode, ^bound, nested, scopes, ^events, ^checks)
-                    sema_ownership_collect_evaluated_expr_accesses(^state, end, mode, ^bound, nested, scopes, ^events, ^checks)
+                    sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, start, mode, ^bound, nested, scopes, ^events, ^checks)
+                    sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, end, mode, ^bound, nested, scopes, ^events, ^checks)
                 }
             }
             .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
@@ -5998,15 +5990,15 @@ sema_ownership_collect_evaluated_expr_accesses: fn(state: ^SemaOwnershipState, e
     if expr == {
         .Lambda(lambda, _) -> {
             if mode != SemaOwnershipAccessWalk.EvaluateNow {
-                sema_ownership_collect_lambda_requirement_events(^state, lambda, scopes, ^events)
+                sema_ownership_collect_lambda_requirement_events(program, environment, ^state, lambda, scopes, ^events)
             }
         }
         .Call(call, _) -> {
             if requirements {
-                sema_ownership_collect_argument_requirements(^state, call.args, ^bound, scopes, ^events, ^checks)
+                sema_ownership_collect_argument_requirements(program, environment, ^state, call.args, ^bound, scopes, ^events, ^checks)
             } else if nested {
                 loop arg in call.args {
-                    sema_ownership_nested_argument_checks(^state, arg, mode, scopes, ^checks)
+                    sema_ownership_nested_argument_checks(program, environment, ^state, arg, mode, scopes, ^checks)
                 }
             }
         }
@@ -6014,11 +6006,11 @@ sema_ownership_collect_evaluated_expr_accesses: fn(state: ^SemaOwnershipState, e
             if requirements {
                 receiver_access: sema_ownership_walk_receiver_access(state, receiver)
                 sema_ownership_push_evaluated_access(state, receiver, receiver_access, bound, scopes, ^events)
-                sema_ownership_collect_argument_requirements(^state, args, ^bound, scopes, ^events, ^checks)
+                sema_ownership_collect_argument_requirements(program, environment, ^state, args, ^bound, scopes, ^events, ^checks)
             } else if nested {
-                sema_ownership_nested_receiver_checks(^state, receiver, method_span, mode, scopes, ^checks)
+                sema_ownership_nested_receiver_checks(program, environment, ^state, receiver, method_span, mode, scopes, ^checks)
                 loop arg in args {
-                    sema_ownership_nested_argument_checks(^state, arg, mode, scopes, ^checks)
+                    sema_ownership_nested_argument_checks(program, environment, ^state, arg, mode, scopes, ^checks)
                 }
             }
         }
@@ -6026,11 +6018,11 @@ sema_ownership_collect_evaluated_expr_accesses: fn(state: ^SemaOwnershipState, e
             if requirements {
                 receiver_access: sema_ownership_walk_receiver_access(state, receiver)
                 sema_ownership_push_evaluated_access(state, receiver, receiver_access, bound, scopes, ^events)
-                sema_ownership_collect_argument_requirements(^state, args, ^bound, scopes, ^events, ^checks)
+                sema_ownership_collect_argument_requirements(program, environment, ^state, args, ^bound, scopes, ^events, ^checks)
             } else if nested {
-                sema_ownership_nested_receiver_checks(^state, receiver, method_span, mode, scopes, ^checks)
+                sema_ownership_nested_receiver_checks(program, environment, ^state, receiver, method_span, mode, scopes, ^checks)
                 loop arg in args {
-                    sema_ownership_nested_argument_checks(^state, arg, mode, scopes, ^checks)
+                    sema_ownership_nested_argument_checks(program, environment, ^state, arg, mode, scopes, ^checks)
                 }
             }
         }
@@ -6038,112 +6030,112 @@ sema_ownership_collect_evaluated_expr_accesses: fn(state: ^SemaOwnershipState, e
             if sema_ownership_walk_inline_loop(callee) == .Val(inline) {
                 if inline.body == {
                     .Expr(body) -> {
-                        sema_ownership_collect_evaluated_expr_accesses(^state, body, mode, ^bound, nested, scopes, ^events, ^checks)
+                        sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, body, mode, ^bound, nested, scopes, ^events, ^checks)
                     }
                     .Block(body) -> {
                         mark: bound.stack.len()
-                        sema_ownership_collect_evaluated_stmt_accesses(^state, body, mode, ^bound, nested, scopes, ^events, ^checks)
+                        sema_ownership_collect_evaluated_stmt_accesses(program, environment, ^state, body, mode, ^bound, nested, scopes, ^events, ^checks)
                         sema_ownership_truncate_bound(^bound, mark)
                     }
                 }
                 loop arg in args {
-                    sema_ownership_collect_evaluated_expr_accesses(^state, arg.expr, mode, ^bound, nested, scopes, ^events, ^checks)
+                    sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, arg.expr, mode, ^bound, nested, scopes, ^events, ^checks)
                     if arg.convention == AccessConvention.Write {
                         sema_ownership_push_evaluated_access(state, arg.expr, AccessConvention.Write, bound, scopes, ^events)
                     }
                 }
             } else if requirements {
-                sema_ownership_collect_evaluated_expr_accesses(^state, callee, mode, ^bound, false, scopes, ^events, ^checks)
-                sema_ownership_collect_argument_requirements(^state, args, ^bound, scopes, ^events, ^checks)
+                sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, callee, mode, ^bound, false, scopes, ^events, ^checks)
+                sema_ownership_collect_argument_requirements(program, environment, ^state, args, ^bound, scopes, ^events, ^checks)
             } else if nested {
-                sema_ownership_nested_called_value_checks(^state, callee, mode, scopes, ^checks)
+                sema_ownership_nested_called_value_checks(program, environment, ^state, callee, mode, scopes, ^checks)
                 loop arg in args {
-                    sema_ownership_nested_argument_checks(^state, arg, mode, scopes, ^checks)
+                    sema_ownership_nested_argument_checks(program, environment, ^state, arg, mode, scopes, ^checks)
                 }
             }
         }
         .Binary(_, left, right, _, _) -> {
-            sema_ownership_collect_evaluated_expr_accesses(^state, left, mode, ^bound, nested, scopes, ^events, ^checks)
-            sema_ownership_collect_evaluated_expr_accesses(^state, right, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, left, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, right, mode, ^bound, nested, scopes, ^events, ^checks)
         }
         .CompareChain(operands, _, _, _, _) | .ListLit(operands, _, _) -> {
-            sema_ownership_collect_evaluated_list(^state, operands, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_list(program, environment, ^state, operands, mode, ^bound, nested, scopes, ^events, ^checks)
         }
         .Unary(_, inner, _, _) | .Spread(inner, _, _) | .Deref(inner, _, _) | .RawOf(inner, _, _) | .Copy(inner, _, _) | .Place(inner, _, _, _) | .Tainted(inner, _, _, _) | .Present(inner, _, _) | .Ok(inner, _, _) | .Err(inner, _, _) | .Paren(inner, _, _) -> {
-            sema_ownership_collect_evaluated_expr_accesses(^state, inner, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, inner, mode, ^bound, nested, scopes, ^events, ^checks)
         }
         .Try(inner, _, _, context, _, _) -> {
-            sema_ownership_collect_evaluated_expr_accesses(^state, inner, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, inner, mode, ^bound, nested, scopes, ^events, ^checks)
             if context == .Val(note) {
-                sema_ownership_collect_evaluated_expr_accesses(^state, note, mode, ^bound, nested, scopes, ^events, ^checks)
+                sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, note, mode, ^bound, nested, scopes, ^events, ^checks)
             }
         }
         .Field(base, _, _, _) | .OptField(base, _, _, _, _, _) | .MemberSpread(base, _, _, _) -> {
-            sema_ownership_collect_evaluated_expr_accesses(^state, base, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, base, mode, ^bound, nested, scopes, ^events, ^checks)
         }
         .Index(base, index, _, _, _) -> {
-            sema_ownership_collect_evaluated_expr_accesses(^state, base, mode, ^bound, nested, scopes, ^events, ^checks)
-            sema_ownership_collect_evaluated_expr_accesses(^state, index, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, base, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, index, mode, ^bound, nested, scopes, ^events, ^checks)
         }
         .Slice(base, start, end, range, _, _) -> {
-            sema_ownership_collect_evaluated_expr_accesses(^state, base, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, base, mode, ^bound, nested, scopes, ^events, ^checks)
             if range == .Val(range_expr) {
-                sema_ownership_collect_evaluated_expr_accesses(^state, range_expr, mode, ^bound, nested, scopes, ^events, ^checks)
+                sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, range_expr, mode, ^bound, nested, scopes, ^events, ^checks)
             } else {
-                sema_ownership_collect_evaluated_expr_accesses(^state, start, mode, ^bound, nested, scopes, ^events, ^checks)
-                sema_ownership_collect_evaluated_expr_accesses(^state, end, mode, ^bound, nested, scopes, ^events, ^checks)
+                sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, start, mode, ^bound, nested, scopes, ^events, ^checks)
+                sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, end, mode, ^bound, nested, scopes, ^events, ^checks)
             }
         }
         .Range(start, end, _, _, _) -> {
-            sema_ownership_collect_evaluated_expr_accesses(^state, start, mode, ^bound, nested, scopes, ^events, ^checks)
-            sema_ownership_collect_evaluated_expr_accesses(^state, end, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, start, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, end, mode, ^bound, nested, scopes, ^events, ^checks)
         }
         .MapLit(entries, _, _) -> {
             loop entry in entries {
-                sema_ownership_collect_evaluated_expr_accesses(^state, entry.key, mode, ^bound, nested, scopes, ^events, ^checks)
-                sema_ownership_collect_evaluated_expr_accesses(^state, entry.value, mode, ^bound, nested, scopes, ^events, ^checks)
+                sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, entry.key, mode, ^bound, nested, scopes, ^events, ^checks)
+                sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, entry.value, mode, ^bound, nested, scopes, ^events, ^checks)
             }
         }
         .StructLit(_, _, _, _, fields, _, _, _) -> {
             loop field in fields {
-                sema_ownership_collect_evaluated_expr_accesses(^state, field.value, mode, ^bound, nested, scopes, ^events, ^checks)
+                sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, field.value, mode, ^bound, nested, scopes, ^events, ^checks)
             }
         }
         .TypedLit(_, body, _, _) -> {
             if body == {
                 .Fields(fields) -> {
                     loop field in fields {
-                        sema_ownership_collect_evaluated_expr_accesses(^state, field.value, mode, ^bound, nested, scopes, ^events, ^checks)
+                        sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, field.value, mode, ^bound, nested, scopes, ^events, ^checks)
                     }
                 }
                 .Elements(elements) -> {
-                    sema_ownership_collect_evaluated_list(^state, elements, mode, ^bound, nested, scopes, ^events, ^checks)
+                    sema_ownership_collect_evaluated_list(program, environment, ^state, elements, mode, ^bound, nested, scopes, ^events, ^checks)
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        sema_ownership_collect_evaluated_expr_accesses(^state, entry.key, mode, ^bound, nested, scopes, ^events, ^checks)
-                        sema_ownership_collect_evaluated_expr_accesses(^state, entry.value, mode, ^bound, nested, scopes, ^events, ^checks)
+                        sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, entry.key, mode, ^bound, nested, scopes, ^events, ^checks)
+                        sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, entry.value, mode, ^bound, nested, scopes, ^events, ^checks)
                     }
                 }
                 .Value(value) -> {
-                    sema_ownership_collect_evaluated_expr_accesses(^state, value, mode, ^bound, nested, scopes, ^events, ^checks)
+                    sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, value, mode, ^bound, nested, scopes, ^events, ^checks)
                 }
                 .ByteText(_) | .Empty -> {}
             }
         }
         .TupleLit(fields, _, _, _) -> {
             loop field in fields {
-                sema_ownership_collect_evaluated_expr_accesses(^state, field.value, mode, ^bound, nested, scopes, ^events, ^checks)
+                sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, field.value, mode, ^bound, nested, scopes, ^events, ^checks)
             }
         }
         .EnumLit(_, _, _, args, _, _, _) -> {
             loop arg in args {
                 if arg == {
                     .Positional(value) -> {
-                        sema_ownership_collect_evaluated_expr_accesses(^state, value, mode, ^bound, nested, scopes, ^events, ^checks)
+                        sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, value, mode, ^bound, nested, scopes, ^events, ^checks)
                     }
                     .Named(_, value) -> {
-                        sema_ownership_collect_evaluated_expr_accesses(^state, value, mode, ^bound, nested, scopes, ^events, ^checks)
+                        sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, value, mode, ^bound, nested, scopes, ^events, ^checks)
                     }
                 }
             }
@@ -6151,57 +6143,57 @@ sema_ownership_collect_evaluated_expr_accesses: fn(state: ^SemaOwnershipState, e
         .Str(parts, _, _) -> {
             loop part in parts {
                 if part == .Interp(value, _) {
-                    sema_ownership_collect_evaluated_expr_accesses(^state, value, mode, ^bound, nested, scopes, ^events, ^checks)
+                    sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, value, mode, ^bound, nested, scopes, ^events, ^checks)
                 }
             }
         }
         .PatternTest(subject, pattern, _, _) -> {
-            sema_ownership_collect_evaluated_expr_accesses(^state, subject, mode, ^bound, nested, scopes, ^events, ^checks)
-            sema_ownership_collect_pattern_accesses(^state, pattern, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, subject, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_pattern_accesses(program, environment, ^state, pattern, mode, ^bound, nested, scopes, ^events, ^checks)
         }
         .OrFallback(value, fallback, _, _, _) -> {
-            sema_ownership_collect_evaluated_expr_accesses(^state, value, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, value, mode, ^bound, nested, scopes, ^events, ^checks)
             if fallback == {
                 .Value(other) -> {
-                    sema_ownership_collect_evaluated_expr_accesses(^state, other, mode, ^bound, nested, scopes, ^events, ^checks)
+                    sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, other, mode, ^bound, nested, scopes, ^events, ^checks)
                 }
                 .Return(returned, _) -> {
                     if returned == .Val(other) {
-                        sema_ownership_collect_evaluated_expr_accesses(^state, other, mode, ^bound, nested, scopes, ^events, ^checks)
+                        sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, other, mode, ^bound, nested, scopes, ^events, ^checks)
                     }
                 }
                 .Panic(_, panic_args) -> {
                     loop arg in panic_args {
-                        sema_ownership_collect_evaluated_expr_accesses(^state, arg.expr, mode, ^bound, nested, scopes, ^events, ^checks)
+                        sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, arg.expr, mode, ^bound, nested, scopes, ^events, ^checks)
                     }
                 }
                 .Block(_, _, _) | .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
             }
         }
         .If(condition, then_body, then_value, else_body, else_value, _, _) -> {
-            sema_ownership_collect_evaluated_expr_accesses(^state, condition, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, condition, mode, ^bound, nested, scopes, ^events, ^checks)
             then_mark: bound.stack.len()
             if condition == .PatternTest(_, pattern, _, _) {
                 sema_ownership_bind_pattern_names(pattern, ^bound)
             }
-            sema_ownership_collect_evaluated_stmt_accesses(^state, then_body, mode, ^bound, nested, scopes, ^events, ^checks)
-            sema_ownership_collect_evaluated_expr_accesses(^state, then_value, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_stmt_accesses(program, environment, ^state, then_body, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, then_value, mode, ^bound, nested, scopes, ^events, ^checks)
             sema_ownership_truncate_bound(^bound, then_mark)
             else_mark: bound.stack.len()
-            sema_ownership_collect_evaluated_stmt_accesses(^state, else_body, mode, ^bound, nested, scopes, ^events, ^checks)
-            sema_ownership_collect_evaluated_expr_accesses(^state, else_value, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_stmt_accesses(program, environment, ^state, else_body, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, else_value, mode, ^bound, nested, scopes, ^events, ^checks)
             sema_ownership_truncate_bound(^bound, else_mark)
         }
         .PtrFromAddr(_, _, _, addr, _, _) -> {
-            sema_ownership_collect_evaluated_expr_accesses(^state, addr, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, addr, mode, ^bound, nested, scopes, ^events, ^checks)
         }
         // Each step's hidden name is bound before the step runs.
         .Pipe(head, steps, _, _) -> {
-            sema_ownership_collect_evaluated_expr_accesses(^state, head, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, head, mode, ^bound, nested, scopes, ^events, ^checks)
             step_mark: bound.stack.len()
             loop step in steps {
                 sema_ownership_bound_push(^bound, step.name)
-                sema_ownership_collect_evaluated_expr_accesses(^state, step.value, mode, ^bound, nested, scopes, ^events, ^checks)
+                sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, step.value, mode, ^bound, nested, scopes, ^events, ^checks)
             }
             sema_ownership_truncate_bound(^bound, step_mark)
         }
@@ -6211,31 +6203,31 @@ sema_ownership_collect_evaluated_expr_accesses: fn(state: ^SemaOwnershipState, e
 
 // Walks the value expressions a pattern compares against or looks up with, in
 // source order, without copying them into an intermediate list.
-priv sema_ownership_collect_pattern_accesses: fn(state: ^SemaOwnershipState, pattern: Pattern, mode: SemaOwnershipAccessWalk, bound: ^SemaOwnershipBoundNames, nested: Bool, scopes: SemaScopeTable, events: ^[SemaOwnershipEvaluatedAccess], checks: ^[SemaOwnershipNestedCheck]) {
+priv sema_ownership_collect_pattern_accesses: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, pattern: Pattern, mode: SemaOwnershipAccessWalk, bound: ^SemaOwnershipBoundNames, nested: Bool, scopes: SemaScopeTable, events: ^[SemaOwnershipEvaluatedAccess], checks: ^[SemaOwnershipNestedCheck]) {
     if pattern == {
         .Variant(_, bindings, _, _) -> {
             loop slot in bindings {
-                sema_ownership_collect_slot_accesses(^state, slot, mode, ^bound, nested, scopes, ^events, ^checks)
+                sema_ownership_collect_slot_accesses(program, environment, ^state, slot, mode, ^bound, nested, scopes, ^events, ^checks)
             }
         }
         .Present(_, _, inner, _) | .Ok(_, _, inner, _) | .Err(_, _, inner, _) -> {
             if inner == .Val(nested_pattern) {
-                sema_ownership_collect_pattern_accesses(^state, nested_pattern, mode, ^bound, nested, scopes, ^events, ^checks)
+                sema_ownership_collect_pattern_accesses(program, environment, ^state, nested_pattern, mode, ^bound, nested, scopes, ^events, ^checks)
             }
         }
         .Or(alternatives, _) -> {
             loop alternative in alternatives {
-                sema_ownership_collect_pattern_accesses(^state, alternative, mode, ^bound, nested, scopes, ^events, ^checks)
+                sema_ownership_collect_pattern_accesses(program, environment, ^state, alternative, mode, ^bound, nested, scopes, ^events, ^checks)
             }
         }
         .Struct(fields, _, _, _) -> {
             loop field in fields {
                 if field == {
                     .Value(_, _, value) -> {
-                        sema_ownership_collect_evaluated_expr_accesses(^state, value, mode, ^bound, nested, scopes, ^events, ^checks)
+                        sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, value, mode, ^bound, nested, scopes, ^events, ^checks)
                     }
                     .Nested(_, _, nested_pattern) -> {
-                        sema_ownership_collect_pattern_accesses(^state, nested_pattern, mode, ^bound, nested, scopes, ^events, ^checks)
+                        sema_ownership_collect_pattern_accesses(program, environment, ^state, nested_pattern, mode, ^bound, nested, scopes, ^events, ^checks)
                     }
                     .Bind(_, _, _, _) -> {}
                 }
@@ -6243,29 +6235,29 @@ priv sema_ownership_collect_pattern_accesses: fn(state: ^SemaOwnershipState, pat
         }
         .List(items, _, _) -> {
             loop slot in items {
-                sema_ownership_collect_slot_accesses(^state, slot, mode, ^bound, nested, scopes, ^events, ^checks)
+                sema_ownership_collect_slot_accesses(program, environment, ^state, slot, mode, ^bound, nested, scopes, ^events, ^checks)
             }
         }
         .Map(entries, _, _) -> {
             loop entry in entries {
-                sema_ownership_collect_evaluated_expr_accesses(^state, entry.key, mode, ^bound, nested, scopes, ^events, ^checks)
-                sema_ownership_collect_slot_accesses(^state, entry.slot, mode, ^bound, nested, scopes, ^events, ^checks)
+                sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, entry.key, mode, ^bound, nested, scopes, ^events, ^checks)
+                sema_ownership_collect_slot_accesses(program, environment, ^state, entry.slot, mode, ^bound, nested, scopes, ^events, ^checks)
             }
         }
         .Absent(_) | .Range(_, _, _) | .StrMatch(_, _) | .BinMatch(_, _) -> {}
     }
 }
 
-priv sema_ownership_collect_slot_accesses: fn(state: ^SemaOwnershipState, slot: PatSlot, mode: SemaOwnershipAccessWalk, bound: ^SemaOwnershipBoundNames, nested: Bool, scopes: SemaScopeTable, events: ^[SemaOwnershipEvaluatedAccess], checks: ^[SemaOwnershipNestedCheck]) {
+priv sema_ownership_collect_slot_accesses: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, slot: PatSlot, mode: SemaOwnershipAccessWalk, bound: ^SemaOwnershipBoundNames, nested: Bool, scopes: SemaScopeTable, events: ^[SemaOwnershipEvaluatedAccess], checks: ^[SemaOwnershipNestedCheck]) {
     if slot == {
         .Value(value) -> {
-            sema_ownership_collect_evaluated_expr_accesses(^state, value, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, value, mode, ^bound, nested, scopes, ^events, ^checks)
         }
         .Nested(pattern) -> {
-            sema_ownership_collect_pattern_accesses(^state, pattern, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_pattern_accesses(program, environment, ^state, pattern, mode, ^bound, nested, scopes, ^events, ^checks)
         }
         .Named(_, _, inner) -> {
-            sema_ownership_collect_slot_accesses(^state, inner, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_slot_accesses(program, environment, ^state, inner, mode, ^bound, nested, scopes, ^events, ^checks)
         }
         .Wildcard | .Bind(_, _) | .Range(_, _) | .Rest(_) -> {}
     }
@@ -6322,19 +6314,19 @@ sema_ownership_bind_slot_names: fn(slot: PatSlot, bound: ^SemaOwnershipBoundName
     }
 }
 
-sema_ownership_collect_evaluated_stmt_accesses: fn(state: ^SemaOwnershipState, body: [Stmt], mode: SemaOwnershipAccessWalk, bound: ^SemaOwnershipBoundNames, nested: Bool, scopes: SemaScopeTable, events: ^[SemaOwnershipEvaluatedAccess], checks: ^[SemaOwnershipNestedCheck]) {
+sema_ownership_collect_evaluated_stmt_accesses: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, body: [Stmt], mode: SemaOwnershipAccessWalk, bound: ^SemaOwnershipBoundNames, nested: Bool, scopes: SemaScopeTable, events: ^[SemaOwnershipEvaluatedAccess], checks: ^[SemaOwnershipNestedCheck]) {
     loop statement in body {
-        sema_ownership_collect_evaluated_one_stmt(^state, statement, mode, ^bound, nested, scopes, ^events, ^checks)
+        sema_ownership_collect_evaluated_one_stmt(program, environment, ^state, statement, mode, ^bound, nested, scopes, ^events, ^checks)
     }
 }
 
-priv sema_ownership_collect_evaluated_one_stmt: fn(state: ^SemaOwnershipState, statement: Stmt, mode: SemaOwnershipAccessWalk, bound: ^SemaOwnershipBoundNames, nested: Bool, scopes: SemaScopeTable, events: ^[SemaOwnershipEvaluatedAccess], checks: ^[SemaOwnershipNestedCheck]) {
+priv sema_ownership_collect_evaluated_one_stmt: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, statement: Stmt, mode: SemaOwnershipAccessWalk, bound: ^SemaOwnershipBoundNames, nested: Bool, scopes: SemaScopeTable, events: ^[SemaOwnershipEvaluatedAccess], checks: ^[SemaOwnershipNestedCheck]) {
     if statement == {
         .Expr(value) | .Yield(value, _) | .DeferClose(value, _) | .BreakValue(value, _) | .BreakLabelValue(_, _, value, _) -> {
-            sema_ownership_collect_evaluated_expr_accesses(^state, value, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, value, mode, ^bound, nested, scopes, ^events, ^checks)
         }
         .Val(binding) -> {
-            sema_ownership_collect_evaluated_expr_accesses(^state, binding.init, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, binding.init, mode, ^bound, nested, scopes, ^events, ^checks)
             if binding.pattern == .Val(pattern) {
                 loop name in sema_stmt_destructure_names(pattern) {
                     sema_ownership_bound_push(^bound, if name.rename == .Val(rename) { rename.name } else { name.name })
@@ -6342,70 +6334,70 @@ priv sema_ownership_collect_evaluated_one_stmt: fn(state: ^SemaOwnershipState, s
             } else { sema_ownership_bound_push(^bound, binding.name) }
         }
         .Assign(target, _, _, value) -> {
-            sema_ownership_collect_lvalue_access(^state, target, ^bound, nested, scopes, ^events, ^checks)
-            sema_ownership_collect_evaluated_expr_accesses(^state, value, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_lvalue_access(program, environment, ^state, target, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, value, mode, ^bound, nested, scopes, ^events, ^checks)
         }
         .Return(value, _) -> {
             if value == .Val(returned) {
-                sema_ownership_collect_evaluated_expr_accesses(^state, returned, mode, ^bound, nested, scopes, ^events, ^checks)
+                sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, returned, mode, ^bound, nested, scopes, ^events, ^checks)
             }
         }
         .While(condition, loop_body, _, _, _) -> {
-            sema_ownership_collect_evaluated_expr_accesses(^state, condition, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, condition, mode, ^bound, nested, scopes, ^events, ^checks)
             mark: bound.stack.len()
-            sema_ownership_collect_evaluated_stmt_accesses(^state, loop_body, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_stmt_accesses(program, environment, ^state, loop_body, mode, ^bound, nested, scopes, ^events, ^checks)
             sema_ownership_truncate_bound(^bound, mark)
         }
         .For(var, _, var2, kind, loop_body, _, _, _, _) -> {
             if kind == {
                 .Range(start, end, step, _) -> {
-                    sema_ownership_collect_evaluated_expr_accesses(^state, start, mode, ^bound, nested, scopes, ^events, ^checks)
-                    sema_ownership_collect_evaluated_expr_accesses(^state, end, mode, ^bound, nested, scopes, ^events, ^checks)
+                    sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, start, mode, ^bound, nested, scopes, ^events, ^checks)
+                    sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, end, mode, ^bound, nested, scopes, ^events, ^checks)
                     if step == .Val(step_expr) {
-                        sema_ownership_collect_evaluated_expr_accesses(^state, step_expr, mode, ^bound, nested, scopes, ^events, ^checks)
+                        sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, step_expr, mode, ^bound, nested, scopes, ^events, ^checks)
                     }
                 }
                 .In(collection, step, _) | .InMut(collection, step, _) -> {
-                    sema_ownership_collect_evaluated_expr_accesses(^state, collection, mode, ^bound, nested, scopes, ^events, ^checks)
+                    sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, collection, mode, ^bound, nested, scopes, ^events, ^checks)
                     if step == .Val(step_expr) {
-                        sema_ownership_collect_evaluated_expr_accesses(^state, step_expr, mode, ^bound, nested, scopes, ^events, ^checks)
+                        sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, step_expr, mode, ^bound, nested, scopes, ^events, ^checks)
                     }
                 }
             }
             mark: bound.stack.len()
             sema_ownership_bound_push(^bound, var)
             if var2 == .Val(second) { sema_ownership_bound_push(^bound, second.name) }
-            sema_ownership_collect_evaluated_stmt_accesses(^state, loop_body, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_stmt_accesses(program, environment, ^state, loop_body, mode, ^bound, nested, scopes, ^events, ^checks)
             sema_ownership_truncate_bound(^bound, mark)
         }
         .Switch(subject, arms, else_body, _) -> {
-            sema_ownership_collect_evaluated_expr_accesses(^state, subject, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, subject, mode, ^bound, nested, scopes, ^events, ^checks)
             switch_mark: bound.stack.len()
             sema_ownership_bound_push(^bound, INTERNAL_TABLE_SUBJECT)
             loop arm in arms {
-                sema_ownership_collect_evaluated_expr_accesses(^state, arm.cond, mode, ^bound, nested, scopes, ^events, ^checks)
+                sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, arm.cond, mode, ^bound, nested, scopes, ^events, ^checks)
                 arm_mark: bound.stack.len()
                 if arm.cond == .PatternTest(_, pattern, _, _) {
                     sema_ownership_bind_pattern_names(pattern, ^bound)
                 }
-                sema_ownership_collect_evaluated_stmt_accesses(^state, arm.body, mode, ^bound, nested, scopes, ^events, ^checks)
+                sema_ownership_collect_evaluated_stmt_accesses(program, environment, ^state, arm.body, mode, ^bound, nested, scopes, ^events, ^checks)
                 sema_ownership_truncate_bound(^bound, arm_mark)
             }
             sema_ownership_truncate_bound(^bound, switch_mark)
             if else_body == .Val(otherwise) {
                 else_mark: bound.stack.len()
-                sema_ownership_collect_evaluated_stmt_accesses(^state, otherwise, mode, ^bound, nested, scopes, ^events, ^checks)
+                sema_ownership_collect_evaluated_stmt_accesses(program, environment, ^state, otherwise, mode, ^bound, nested, scopes, ^events, ^checks)
                 sema_ownership_truncate_bound(^bound, else_mark)
             }
         }
         .CountedLoop(init, condition, step, loop_body, _, _, _) -> {
-            sema_ownership_collect_evaluated_expr_accesses(^state, init.init, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, init.init, mode, ^bound, nested, scopes, ^events, ^checks)
             loop_mark: bound.stack.len()
             sema_ownership_bound_push(^bound, init.name)
-            sema_ownership_collect_evaluated_expr_accesses(^state, condition, mode, ^bound, nested, scopes, ^events, ^checks)
-            sema_ownership_collect_evaluated_stmt_accesses(^state, loop_body, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, condition, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_stmt_accesses(program, environment, ^state, loop_body, mode, ^bound, nested, scopes, ^events, ^checks)
             if step == .Val(step_stmt) {
-                sema_ownership_collect_evaluated_one_stmt(^state, step_stmt, mode, ^bound, nested, scopes, ^events, ^checks)
+                sema_ownership_collect_evaluated_one_stmt(program, environment, ^state, step_stmt, mode, ^bound, nested, scopes, ^events, ^checks)
             }
             sema_ownership_truncate_bound(^bound, loop_mark)
         }
@@ -6413,19 +6405,19 @@ priv sema_ownership_collect_evaluated_one_stmt: fn(state: ^SemaOwnershipState, s
         .Switched(marker, switched_body, _) -> {
             if !sema_authority_switched_erased(marker.name) {
                 mark: bound.stack.len()
-                sema_ownership_collect_evaluated_stmt_accesses(^state, switched_body, mode, ^bound, nested, scopes, ^events, ^checks)
+                sema_ownership_collect_evaluated_stmt_accesses(program, environment, ^state, switched_body, mode, ^bound, nested, scopes, ^events, ^checks)
                 sema_ownership_truncate_bound(^bound, mark)
             }
         }
         .Loop(inner, _, _, _) | .Unsafe(_, _, inner, _) | .Impure(_, _, inner, _) | .Shield(inner, _) | .Defer(inner, _) | .Region(_, _, inner, _) | .Policy(_, inner, _) | .TaskGroup(_, _, _, inner, _) | .Layout(_, _, inner, _) | .AuthorityScope(_, _, _, inner, _) | .Transact(_, _, inner, _, _) | .AssumeDet(_, _, inner, _) | .Live(inner, _) -> {
             mark: bound.stack.len()
-            sema_ownership_collect_evaluated_stmt_accesses(^state, inner, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_stmt_accesses(program, environment, ^state, inner, mode, ^bound, nested, scopes, ^events, ^checks)
             sema_ownership_truncate_bound(^bound, mark)
         }
         .Reactive(inner, _) -> {
             mark: bound.stack.len()
             ^captures: [SemaOwnershipEvaluatedAccess]{}
-            sema_ownership_collect_evaluated_stmt_accesses(^state, inner, SemaOwnershipAccessWalk.CaptureRequirements, ^bound, false, scopes, ^captures, ^checks)
+            sema_ownership_collect_evaluated_stmt_accesses(program, environment, ^state, inner, SemaOwnershipAccessWalk.CaptureRequirements, ^bound, false, scopes, ^captures, ^checks)
             sema_ownership_truncate_bound(^bound, mark)
             // Reactive registration clones every free capture: body writes
             // run later against the clones, so construction reads each
@@ -6458,16 +6450,16 @@ priv sema_ownership_collect_evaluated_one_stmt: fn(state: ^SemaOwnershipState, s
         }
         .ContextBlock(fields, inner, _) -> {
             loop field in fields {
-                sema_ownership_collect_evaluated_expr_accesses(^state, field.value, mode, ^bound, nested, scopes, ^events, ^checks)
+                sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, field.value, mode, ^bound, nested, scopes, ^events, ^checks)
             }
             mark: bound.stack.len()
-            sema_ownership_collect_evaluated_stmt_accesses(^state, inner, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_stmt_accesses(program, environment, ^state, inner, mode, ^bound, nested, scopes, ^events, ^checks)
             sema_ownership_truncate_bound(^bound, mark)
         }
         .ScopeMember(_, _, member_args, _, inner, _, _, _) -> {
-            sema_ownership_collect_evaluated_list(^state, member_args, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_list(program, environment, ^state, member_args, mode, ^bound, nested, scopes, ^events, ^checks)
             mark: bound.stack.len()
-            sema_ownership_collect_evaluated_stmt_accesses(^state, inner, mode, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_stmt_accesses(program, environment, ^state, inner, mode, ^bound, nested, scopes, ^events, ^checks)
             sema_ownership_truncate_bound(^bound, mark)
         }
         // Comptime forms erase before runtime evaluation.
@@ -6476,25 +6468,25 @@ priv sema_ownership_collect_evaluated_one_stmt: fn(state: ^SemaOwnershipState, s
 }
 
 // The index and range operands a projected place argument evaluates.
-sema_ownership_collect_call_projection_accesses: fn(state: ^SemaOwnershipState, expr: Expr, nested: Bool, scopes: SemaScopeTable, events: ^[SemaOwnershipEvaluatedAccess], checks: ^[SemaOwnershipNestedCheck]) {
+sema_ownership_collect_call_projection_accesses: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, expr: Expr, nested: Bool, scopes: SemaScopeTable, events: ^[SemaOwnershipEvaluatedAccess], checks: ^[SemaOwnershipNestedCheck]) {
     if expr == {
         .Index(base, index, _, _, _) -> {
-            sema_ownership_collect_call_projection_accesses(^state, base, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_call_projection_accesses(program, environment, ^state, base, nested, scopes, ^events, ^checks)
             ^bound: SemaOwnershipBoundNames{}
-            sema_ownership_collect_evaluated_expr_accesses(^state, index, SemaOwnershipAccessWalk.EvaluateNow, ^bound, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, index, SemaOwnershipAccessWalk.EvaluateNow, ^bound, nested, scopes, ^events, ^checks)
         }
         .Slice(base, start, end, range, _, _) -> {
-            sema_ownership_collect_call_projection_accesses(^state, base, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_call_projection_accesses(program, environment, ^state, base, nested, scopes, ^events, ^checks)
             ^bound: SemaOwnershipBoundNames{}
             if range == .Val(range_expr) {
-                sema_ownership_collect_evaluated_expr_accesses(^state, range_expr, SemaOwnershipAccessWalk.EvaluateNow, ^bound, nested, scopes, ^events, ^checks)
+                sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, range_expr, SemaOwnershipAccessWalk.EvaluateNow, ^bound, nested, scopes, ^events, ^checks)
             } else {
-                sema_ownership_collect_evaluated_expr_accesses(^state, start, SemaOwnershipAccessWalk.EvaluateNow, ^bound, nested, scopes, ^events, ^checks)
-                sema_ownership_collect_evaluated_expr_accesses(^state, end, SemaOwnershipAccessWalk.EvaluateNow, ^bound, nested, scopes, ^events, ^checks)
+                sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, start, SemaOwnershipAccessWalk.EvaluateNow, ^bound, nested, scopes, ^events, ^checks)
+                sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, end, SemaOwnershipAccessWalk.EvaluateNow, ^bound, nested, scopes, ^events, ^checks)
             }
         }
         .Field(base, _, _, _) | .Place(base, _, _, _) | .Paren(base, _, _) | .Deref(base, _, _) -> {
-            sema_ownership_collect_call_projection_accesses(^state, base, nested, scopes, ^events, ^checks)
+            sema_ownership_collect_call_projection_accesses(program, environment, ^state, base, nested, scopes, ^events, ^checks)
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
     }
@@ -6547,19 +6539,19 @@ sema_ownership_nested_arg_access: fn(state: SemaOwnershipState, arg: CallArg) ->
 // nested argument. A nested read of a reserved `^` place ends before the outer
 // call activates its write (two-phase), so it holds nothing; a nested write,
 // move, or already-moved place still holds.
-sema_ownership_nested_argument_checks: fn(state: ^SemaOwnershipState, arg: CallArg, mode: SemaOwnershipAccessWalk, scopes: SemaScopeTable, checks: ^[SemaOwnershipNestedCheck]) {
+sema_ownership_nested_argument_checks: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, arg: CallArg, mode: SemaOwnershipAccessWalk, scopes: SemaScopeTable, checks: ^[SemaOwnershipNestedCheck]) {
     ^transient: [SemaOwnershipEvaluatedAccess]{}
     ^inner: [SemaOwnershipNestedCheck]{}
     if mode == SemaOwnershipAccessWalk.EvaluateNow {
         places: sema_ownership_walk_places(state, arg.expr, scopes)
         if places.len() == 0 {
             ^bound: SemaOwnershipBoundNames{}
-            sema_ownership_collect_evaluated_expr_accesses(^state, arg.expr, mode, ^bound, true, scopes, ^transient, ^inner)
+            sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, arg.expr, mode, ^bound, true, scopes, ^transient, ^inner)
             sema_ownership_append_nested_events(transient, ^checks)
             sema_ownership_append_nested_checks(inner, ^checks)
             return
         }
-        sema_ownership_collect_call_projection_accesses(^state, arg.expr, true, scopes, ^transient, ^inner)
+        sema_ownership_collect_call_projection_accesses(program, environment, ^state, arg.expr, true, scopes, ^transient, ^inner)
         sema_ownership_append_nested_events(transient, ^checks)
         sema_ownership_append_nested_checks(inner, ^checks)
         nested_access: sema_ownership_nested_arg_access(state, arg)
@@ -6573,20 +6565,20 @@ sema_ownership_nested_argument_checks: fn(state: ^SemaOwnershipState, arg: CallA
         return
     }
     ^bound: SemaOwnershipBoundNames{}
-    sema_ownership_collect_evaluated_expr_accesses(^state, arg.expr, mode, ^bound, true, scopes, ^transient, ^inner)
+    sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, arg.expr, mode, ^bound, true, scopes, ^transient, ^inner)
     sema_ownership_append_nested_checks(inner, ^checks)
     sema_ownership_append_nested_events(transient, ^checks)
 }
 
 // The receiver's evaluation check, then the resolved receiver access or
 // reservation at the method name.
-sema_ownership_nested_receiver_checks: fn(state: ^SemaOwnershipState, receiver: Expr, method_span: Span, mode: SemaOwnershipAccessWalk, scopes: SemaScopeTable, checks: ^[SemaOwnershipNestedCheck]) {
+sema_ownership_nested_receiver_checks: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, receiver: Expr, method_span: Span, mode: SemaOwnershipAccessWalk, scopes: SemaScopeTable, checks: ^[SemaOwnershipNestedCheck]) {
     ^transient: [SemaOwnershipEvaluatedAccess]{}
     ^inner: [SemaOwnershipNestedCheck]{}
     if mode != SemaOwnershipAccessWalk.EvaluateNow {
         // Constructing captures: only calls inside the receiver build lambdas.
         ^bound: SemaOwnershipBoundNames{}
-        sema_ownership_collect_evaluated_expr_accesses(^state, receiver, mode, ^bound, true, scopes, ^transient, ^inner)
+        sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, receiver, mode, ^bound, true, scopes, ^transient, ^inner)
         sema_ownership_append_nested_checks(inner, ^checks)
         return
     }
@@ -6597,12 +6589,12 @@ sema_ownership_nested_receiver_checks: fn(state: ^SemaOwnershipState, receiver: 
     places: sema_ownership_walk_places(state, unmarked, scopes)
     if places.len() == 0 {
         ^bound: SemaOwnershipBoundNames{}
-        sema_ownership_collect_evaluated_expr_accesses(^state, unmarked, mode, ^bound, true, scopes, ^transient, ^inner)
+        sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, unmarked, mode, ^bound, true, scopes, ^transient, ^inner)
         sema_ownership_append_nested_events(transient, ^checks)
         sema_ownership_append_nested_checks(inner, ^checks)
         return
     }
-    sema_ownership_collect_call_projection_accesses(^state, unmarked, true, scopes, ^transient, ^inner)
+    sema_ownership_collect_call_projection_accesses(program, environment, ^state, unmarked, true, scopes, ^transient, ^inner)
     sema_ownership_append_nested_events(transient, ^checks)
     sema_ownership_append_nested_checks(inner, ^checks)
     loop place in places {
@@ -6616,28 +6608,28 @@ sema_ownership_nested_receiver_checks: fn(state: ^SemaOwnershipState, receiver: 
 }
 
 // The callee reads as a receiver, then its lambda captures are built.
-sema_ownership_nested_called_value_checks: fn(state: ^SemaOwnershipState, callee: Expr, mode: SemaOwnershipAccessWalk, scopes: SemaScopeTable, checks: ^[SemaOwnershipNestedCheck]) {
+sema_ownership_nested_called_value_checks: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, callee: Expr, mode: SemaOwnershipAccessWalk, scopes: SemaScopeTable, checks: ^[SemaOwnershipNestedCheck]) {
     if mode == SemaOwnershipAccessWalk.EvaluateNow {
-        sema_ownership_nested_receiver_value_check(^state, callee, scopes, ^checks)
+        sema_ownership_nested_receiver_value_check(program, environment, ^state, callee, scopes, ^checks)
         return
     }
     ^transient: [SemaOwnershipEvaluatedAccess]{}
     ^inner: [SemaOwnershipNestedCheck]{}
     ^bound: SemaOwnershipBoundNames{}
-    sema_ownership_collect_evaluated_expr_accesses(^state, callee, mode, ^bound, true, scopes, ^transient, ^inner)
+    sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, callee, mode, ^bound, true, scopes, ^transient, ^inner)
     sema_ownership_append_nested_checks(inner, ^checks)
     sema_ownership_append_nested_events(transient, ^checks)
 }
 
-sema_ownership_nested_receiver_value_check: fn(state: ^SemaOwnershipState, callee: Expr, scopes: SemaScopeTable, checks: ^[SemaOwnershipNestedCheck]) {
+sema_ownership_nested_receiver_value_check: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, callee: Expr, scopes: SemaScopeTable, checks: ^[SemaOwnershipNestedCheck]) {
     ^transient: [SemaOwnershipEvaluatedAccess]{}
     ^inner: [SemaOwnershipNestedCheck]{}
     places: sema_ownership_walk_places(state, callee, scopes)
     if places.len() == 0 {
         ^bound: SemaOwnershipBoundNames{}
-        sema_ownership_collect_evaluated_expr_accesses(^state, callee, SemaOwnershipAccessWalk.EvaluateNow, ^bound, true, scopes, ^transient, ^inner)
+        sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, callee, SemaOwnershipAccessWalk.EvaluateNow, ^bound, true, scopes, ^transient, ^inner)
     } else {
-        sema_ownership_collect_call_projection_accesses(^state, callee, true, scopes, ^transient, ^inner)
+        sema_ownership_collect_call_projection_accesses(program, environment, ^state, callee, true, scopes, ^transient, ^inner)
     }
     sema_ownership_append_nested_events(transient, ^checks)
     sema_ownership_append_nested_checks(inner, ^checks)
@@ -6708,14 +6700,14 @@ sema_ownership_place_addresses_element: fn(place: SemaOwnershipPlace, from: Int)
 // The access check for what is evaluated before the argument's own place: a
 // composite argument's accesses, or a projected place's index and range
 // operands. Each ends with the evaluation.
-sema_ownership_check_argument_evaluation: fn(state: ^SemaOwnershipState, accesses: [SemaOwnershipCallAccess], arg: CallArg, is_place: Bool, scopes: SemaScopeTable, known: Int, diagnostics: ^[Diagnostic]) -> Bool {
+sema_ownership_check_argument_evaluation: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, accesses: [SemaOwnershipCallAccess], arg: CallArg, is_place: Bool, scopes: SemaScopeTable, known: Int, diagnostics: ^[Diagnostic]) -> Bool {
     ^events: [SemaOwnershipEvaluatedAccess]{}
     ^checks: [SemaOwnershipNestedCheck]{}
     if is_place {
-        sema_ownership_collect_call_projection_accesses(^state, arg.expr, true, scopes, ^events, ^checks)
+        sema_ownership_collect_call_projection_accesses(program, environment, ^state, arg.expr, true, scopes, ^events, ^checks)
     } else {
         ^bound: SemaOwnershipBoundNames{}
-        sema_ownership_collect_evaluated_expr_accesses(^state, arg.expr, SemaOwnershipAccessWalk.EvaluateNow, ^bound, true, scopes, ^events, ^checks)
+        sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, arg.expr, SemaOwnershipAccessWalk.EvaluateNow, ^bound, true, scopes, ^events, ^checks)
     }
     ^accepted: true
     loop event in events {
@@ -6732,11 +6724,11 @@ sema_ownership_check_argument_evaluation: fn(state: ^SemaOwnershipState, accesse
 // Constructing the argument's lambdas evaluates their captures now. A capture a
 // non-escaping closure (or a view) retains stays lent through the call; an
 // owned move capture moves.
-sema_ownership_check_argument_captures: fn(state: ^SemaOwnershipState, accesses: ^[SemaOwnershipCallAccess], arg: CallArg, scopes: SemaScopeTable, known: Int, diagnostics: ^[Diagnostic]) -> Bool {
+sema_ownership_check_argument_captures: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, accesses: ^[SemaOwnershipCallAccess], arg: CallArg, scopes: SemaScopeTable, known: Int, diagnostics: ^[Diagnostic]) -> Bool {
     ^events: [SemaOwnershipEvaluatedAccess]{}
     ^checks: [SemaOwnershipNestedCheck]{}
     ^bound: SemaOwnershipBoundNames{}
-    sema_ownership_collect_evaluated_expr_accesses(^state, arg.expr, SemaOwnershipAccessWalk.ConstructCaptures, ^bound, true, scopes, ^events, ^checks)
+    sema_ownership_collect_evaluated_expr_accesses(program, environment, ^state, arg.expr, SemaOwnershipAccessWalk.ConstructCaptures, ^bound, true, scopes, ^events, ^checks)
     ^accepted: sema_ownership_check_nested_accesses(accesses, checks, known, ^diagnostics)
     loop event in events {
         // Every construction capture holds against a reserved `^` argument:
@@ -6776,15 +6768,15 @@ sema_ownership_mark_capture_move: fn(state: ^SemaOwnershipState, place: SemaOwne
 // that can carry a name or an access marker; registry-dependent operations are
 // visited but do not invent ownership facts.
 
-sema_ownership_check_expr_list: fn(state: ^SemaOwnershipState, values: [Expr], scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
+sema_ownership_check_expr_list: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, values: [Expr], scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
     ^valid: true
     loop value in values {
-        if !sema_ownership_check_expression(^state, value, scopes, ^diagnostics) { valid = false }
+        if !sema_ownership_check_expression(program, environment, ^state, value, scopes, ^diagnostics) { valid = false }
     }
     valid
 }
 
-sema_ownership_check_projected_read: fn(state: ^SemaOwnershipState, expr: Expr, base: Expr, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
+sema_ownership_check_projected_read: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, expr: Expr, base: Expr, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
     places: sema_ownership_places_from_expr_in_state(expr, scopes, state)
     if places.len() > 0 {
         ^valid: true
@@ -6796,30 +6788,30 @@ sema_ownership_check_projected_read: fn(state: ^SemaOwnershipState, expr: Expr, 
         if !sema_ownership_check_use(^state, expr, scopes, ^diagnostics) { valid = false }
         return valid
     }
-    sema_ownership_check_expression(^state, base, scopes, ^diagnostics)
+    sema_ownership_check_expression(program, environment, ^state, base, scopes, ^diagnostics)
 }
 
-sema_ownership_check_nested_call_value: fn(state: ^SemaOwnershipState, value: Expr, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
+sema_ownership_check_nested_call_value: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, value: Expr, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
     if sema_ownership_places_from_expr_in_state(value, scopes, state).len() > 0 { return true }
-    sema_ownership_check_expression(^state, value, scopes, ^diagnostics)
+    sema_ownership_check_expression(program, environment, ^state, value, scopes, ^diagnostics)
 }
 
 // The values a window's place path reads besides its root: every range bound
 // and element index on the way to the window.
-sema_ownership_check_window_operands: fn(state: ^SemaOwnershipState, place: Expr, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
+sema_ownership_check_window_operands: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, place: Expr, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
     if place == {
-        .Paren(value, _, _) -> sema_ownership_check_window_operands(^state, value, scopes, ^diagnostics)
-        .Field(base, _, _, _) -> sema_ownership_check_window_operands(^state, base, scopes, ^diagnostics)
+        .Paren(value, _, _) -> sema_ownership_check_window_operands(program, environment, ^state, value, scopes, ^diagnostics)
+        .Field(base, _, _, _) -> sema_ownership_check_window_operands(program, environment, ^state, base, scopes, ^diagnostics)
         .Index(base, index, _, _, _) -> {
-            ^valid: sema_ownership_check_window_operands(^state, base, scopes, ^diagnostics)
-            if !sema_ownership_check_expression(^state, index, scopes, ^diagnostics) { valid = false }
+            ^valid: sema_ownership_check_window_operands(program, environment, ^state, base, scopes, ^diagnostics)
+            if !sema_ownership_check_expression(program, environment, ^state, index, scopes, ^diagnostics) { valid = false }
             valid
         }
         .Slice(base, start, end, range, _, _) -> {
-            ^valid: sema_ownership_check_window_operands(^state, base, scopes, ^diagnostics)
-            if !sema_ownership_check_expression(^state, start, scopes, ^diagnostics) { valid = false }
-            if !sema_ownership_check_expression(^state, end, scopes, ^diagnostics) { valid = false }
-            if range != None && !sema_ownership_check_expression(^state, range, scopes, ^diagnostics) {
+            ^valid: sema_ownership_check_window_operands(program, environment, ^state, base, scopes, ^diagnostics)
+            if !sema_ownership_check_expression(program, environment, ^state, start, scopes, ^diagnostics) { valid = false }
+            if !sema_ownership_check_expression(program, environment, ^state, end, scopes, ^diagnostics) { valid = false }
+            if range != None && !sema_ownership_check_expression(program, environment, ^state, range, scopes, ^diagnostics) {
                 valid = false
             }
             valid
@@ -6828,23 +6820,23 @@ sema_ownership_check_window_operands: fn(state: ^SemaOwnershipState, place: Expr
     }
 }
 
-sema_ownership_check_expression: fn(state: ^SemaOwnershipState, expr: Expr, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
+sema_ownership_check_expression: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, expr: Expr, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
     if expr == {
         // As the expression check notes it (sema_expression_ident): only a
         // local or a parameter is owned state. A type, module or constant
         // root (`Float.NAN`, `Dyn.Null` inside a consumed payload) has no
         // reference to note.
         .Ident(name, span, _) -> sema_ownership_check_ident_reference(^state, name, span, scopes) && sema_ownership_check_use(^state, expr, scopes, ^diagnostics)
-        .Paren(value, _, _) -> sema_ownership_check_expression(^state, value, scopes, ^diagnostics)
-        .Copy(value, _, _) -> sema_ownership_check_expression(^state, value, scopes, ^diagnostics)
-        .Deref(value, _, _) -> sema_ownership_check_expression(^state, value, scopes, ^diagnostics)
-        .RawOf(value, _, _) -> sema_ownership_check_expression(^state, value, scopes, ^diagnostics)
-        .Tainted(value, _, _, _) -> sema_ownership_check_expression(^state, value, scopes, ^diagnostics)
-        .Present(value, _, _) -> sema_ownership_check_expression(^state, value, scopes, ^diagnostics)
-        .Ok(value, _, _) -> sema_ownership_check_expression(^state, value, scopes, ^diagnostics)
-        .Err(value, _, _) -> sema_ownership_check_expression(^state, value, scopes, ^diagnostics)
-        .Field(base, _, _, _) -> sema_ownership_check_projected_read(^state, expr, base, scopes, ^diagnostics)
-        .OptField(base, _, _, _, _, _) -> sema_ownership_check_projected_read(^state, expr, base, scopes, ^diagnostics)
+        .Paren(value, _, _) -> sema_ownership_check_expression(program, environment, ^state, value, scopes, ^diagnostics)
+        .Copy(value, _, _) -> sema_ownership_check_expression(program, environment, ^state, value, scopes, ^diagnostics)
+        .Deref(value, _, _) -> sema_ownership_check_expression(program, environment, ^state, value, scopes, ^diagnostics)
+        .RawOf(value, _, _) -> sema_ownership_check_expression(program, environment, ^state, value, scopes, ^diagnostics)
+        .Tainted(value, _, _, _) -> sema_ownership_check_expression(program, environment, ^state, value, scopes, ^diagnostics)
+        .Present(value, _, _) -> sema_ownership_check_expression(program, environment, ^state, value, scopes, ^diagnostics)
+        .Ok(value, _, _) -> sema_ownership_check_expression(program, environment, ^state, value, scopes, ^diagnostics)
+        .Err(value, _, _) -> sema_ownership_check_expression(program, environment, ^state, value, scopes, ^diagnostics)
+        .Field(base, _, _, _) -> sema_ownership_check_projected_read(program, environment, ^state, expr, base, scopes, ^diagnostics)
+        .OptField(base, _, _, _, _, _) -> sema_ownership_check_projected_read(program, environment, ^state, expr, base, scopes, ^diagnostics)
         .Index(base, index, _, _, _) -> {
             places: sema_ownership_places_from_expr_in_state(expr, scopes, state)
             ^valid: true
@@ -6857,9 +6849,9 @@ sema_ownership_check_expression: fn(state: ^SemaOwnershipState, expr: Expr, scop
                     }
                     if !sema_ownership_check_use(^state, expr, scopes, ^diagnostics) { valid = false }
                 }
-                !sema_ownership_check_expression(^state, base, scopes, ^diagnostics) -> valid = false
+                !sema_ownership_check_expression(program, environment, ^state, base, scopes, ^diagnostics) -> valid = false
             }
-            if !sema_ownership_check_expression(^state, index, scopes, ^diagnostics) { valid = false }
+            if !sema_ownership_check_expression(program, environment, ^state, index, scopes, ^diagnostics) { valid = false }
             valid
         }
         .Slice(base, start, end, range, _, _) -> {
@@ -6874,11 +6866,11 @@ sema_ownership_check_expression: fn(state: ^SemaOwnershipState, expr: Expr, scop
                     }
                     if !sema_ownership_check_use(^state, expr, scopes, ^diagnostics) { valid = false }
                 }
-                !sema_ownership_check_expression(^state, base, scopes, ^diagnostics) -> valid = false
+                !sema_ownership_check_expression(program, environment, ^state, base, scopes, ^diagnostics) -> valid = false
             }
-            if !sema_ownership_check_expression(^state, start, scopes, ^diagnostics) { valid = false }
-            if !sema_ownership_check_expression(^state, end, scopes, ^diagnostics) { valid = false }
-            if range != None && !sema_ownership_check_expression(^state, range, scopes, ^diagnostics) {
+            if !sema_ownership_check_expression(program, environment, ^state, start, scopes, ^diagnostics) { valid = false }
+            if !sema_ownership_check_expression(program, environment, ^state, end, scopes, ^diagnostics) { valid = false }
+            if range != None && !sema_ownership_check_expression(program, environment, ^state, range, scopes, ^diagnostics) {
                 valid = false
             }
             valid
@@ -6887,11 +6879,11 @@ sema_ownership_check_expression: fn(state: ^SemaOwnershipState, expr: Expr, scop
             // (#3714): a take mark on a bare place is an
             // exact move, which the expression check records; it opens no view.
             if access == PlaceAccess.Take || sema_ownership_places_from_expr_in_state(value, scopes, state).len() == 0 {
-                return sema_ownership_check_expression(^state, value, scopes, ^diagnostics)
+                return sema_ownership_check_expression(program, environment, ^state, value, scopes, ^diagnostics)
             }
             // A write window's bounds and indexes are read before it opens:
             // `^data[0..<data.len()]` reads `data`, then lends it.
-            if access == PlaceAccess.Write && !sema_ownership_check_window_operands(^state, value, scopes, ^diagnostics) {
+            if access == PlaceAccess.Write && !sema_ownership_check_window_operands(program, environment, ^state, value, scopes, ^diagnostics) {
                 return false
             }
             first_seq: state.next_seq
@@ -6901,14 +6893,14 @@ sema_ownership_check_expression: fn(state: ^SemaOwnershipState, expr: Expr, scop
             }
             opened
         }
-        .ListLit(elements, _, _) -> sema_ownership_check_expr_list(^state, elements, scopes, ^diagnostics)
+        .ListLit(elements, _, _) -> sema_ownership_check_expr_list(program, environment, ^state, elements, scopes, ^diagnostics)
         .MapLit(entries, _, _) -> {
             ^valid: true
             loop entry in entries {
-                if !sema_ownership_check_expression(^state, entry.key, scopes, ^diagnostics) {
+                if !sema_ownership_check_expression(program, environment, ^state, entry.key, scopes, ^diagnostics) {
                     valid = false
                 }
-                if !sema_ownership_check_expression(^state, entry.value, scopes, ^diagnostics) {
+                if !sema_ownership_check_expression(program, environment, ^state, entry.value, scopes, ^diagnostics) {
                     valid = false
                 }
             }
@@ -6917,16 +6909,16 @@ sema_ownership_check_expression: fn(state: ^SemaOwnershipState, expr: Expr, scop
         .Call(call, _) -> {
             ^valid: true
             loop arg in call.args {
-                if !sema_ownership_check_nested_call_value(^state, arg.expr, scopes, ^diagnostics) {
+                if !sema_ownership_check_nested_call_value(program, environment, ^state, arg.expr, scopes, ^diagnostics) {
                     valid = false
                 }
             }
             valid
         }
         .CallValue(callee, args, _, _) -> {
-            ^valid: sema_ownership_check_expression(^state, callee, scopes, ^diagnostics)
+            ^valid: sema_ownership_check_expression(program, environment, ^state, callee, scopes, ^diagnostics)
             loop arg in args {
-                if !sema_ownership_check_nested_call_value(^state, arg.expr, scopes, ^diagnostics) {
+                if !sema_ownership_check_nested_call_value(program, environment, ^state, arg.expr, scopes, ^diagnostics) {
                     valid = false
                 }
             }
@@ -6942,35 +6934,35 @@ sema_ownership_check_expression: fn(state: ^SemaOwnershipState, expr: Expr, scop
                 static_receiver = sema_scope_resolve_index_at(scopes, receiver_name, receiver_span) == None
             }
             if receiver_places.len() == 0 && !static_receiver {
-                valid = sema_ownership_check_expression(^state, receiver, scopes, ^diagnostics)
+                valid = sema_ownership_check_expression(program, environment, ^state, receiver, scopes, ^diagnostics)
             }
             loop arg in args {
-                if !sema_ownership_check_nested_call_value(^state, arg.expr, scopes, ^diagnostics) {
+                if !sema_ownership_check_nested_call_value(program, environment, ^state, arg.expr, scopes, ^diagnostics) {
                     valid = false
                 }
             }
             valid
         }
         .OptMethodCall(receiver, _, _, _, args, _, _) -> {
-            ^valid: sema_ownership_check_expression(^state, receiver, scopes, ^diagnostics)
+            ^valid: sema_ownership_check_expression(program, environment, ^state, receiver, scopes, ^diagnostics)
             loop arg in args {
-                if !sema_ownership_check_nested_call_value(^state, arg.expr, scopes, ^diagnostics) {
+                if !sema_ownership_check_nested_call_value(program, environment, ^state, arg.expr, scopes, ^diagnostics) {
                     valid = false
                 }
             }
             valid
         }
-        .Unary(_, value, _, _) -> sema_ownership_check_expression(^state, value, scopes, ^diagnostics)
+        .Unary(_, value, _, _) -> sema_ownership_check_expression(program, environment, ^state, value, scopes, ^diagnostics)
         .Binary(_, left, right, _, _) -> {
-            ^valid: sema_ownership_check_expression(^state, left, scopes, ^diagnostics)
-            if !sema_ownership_check_expression(^state, right, scopes, ^diagnostics) { valid = false }
+            ^valid: sema_ownership_check_expression(program, environment, ^state, left, scopes, ^diagnostics)
+            if !sema_ownership_check_expression(program, environment, ^state, right, scopes, ^diagnostics) { valid = false }
             valid
         }
-        .CompareChain(operands, _, _, _, _) -> sema_ownership_check_expr_list(^state, operands, scopes, ^diagnostics)
+        .CompareChain(operands, _, _, _, _) -> sema_ownership_check_expr_list(program, environment, ^state, operands, scopes, ^diagnostics)
         .TupleLit(fields, _, _, _) -> {
             ^valid: true
             loop field in fields {
-                if !sema_ownership_check_expression(^state, field.value, scopes, ^diagnostics) {
+                if !sema_ownership_check_expression(program, environment, ^state, field.value, scopes, ^diagnostics) {
                     valid = false
                 }
             }
@@ -6979,7 +6971,7 @@ sema_ownership_check_expression: fn(state: ^SemaOwnershipState, expr: Expr, scop
         .StructLit(_, _, _, _, fields, _, _, _) -> {
             ^valid: true
             loop field in fields {
-                if !sema_ownership_check_expression(^state, field.value, scopes, ^diagnostics) {
+                if !sema_ownership_check_expression(program, environment, ^state, field.value, scopes, ^diagnostics) {
                     valid = false
                 }
             }
@@ -6989,26 +6981,26 @@ sema_ownership_check_expression: fn(state: ^SemaOwnershipState, expr: Expr, scop
             .Fields(fields) -> {
                 ^valid: true
                 loop field in fields {
-                    if !sema_ownership_check_expression(^state, field.value, scopes, ^diagnostics) {
+                    if !sema_ownership_check_expression(program, environment, ^state, field.value, scopes, ^diagnostics) {
                         valid = false
                     }
                 }
                 valid
             }
-            .Elements(elements) -> sema_ownership_check_expr_list(^state, elements, scopes, ^diagnostics)
+            .Elements(elements) -> sema_ownership_check_expr_list(program, environment, ^state, elements, scopes, ^diagnostics)
             .Entries(entries) -> {
                 ^valid: true
                 loop entry in entries {
-                    if !sema_ownership_check_expression(^state, entry.key, scopes, ^diagnostics) {
+                    if !sema_ownership_check_expression(program, environment, ^state, entry.key, scopes, ^diagnostics) {
                         valid = false
                     }
-                    if !sema_ownership_check_expression(^state, entry.value, scopes, ^diagnostics) {
+                    if !sema_ownership_check_expression(program, environment, ^state, entry.value, scopes, ^diagnostics) {
                         valid = false
                     }
                 }
                 valid
             }
-            .Value(value) -> sema_ownership_check_expression(^state, value, scopes, ^diagnostics)
+            .Value(value) -> sema_ownership_check_expression(program, environment, ^state, value, scopes, ^diagnostics)
             .ByteText(_) | .Empty -> true
         }
         .EnumLit(_, _, _, args, _, _, _) -> {
@@ -7016,12 +7008,12 @@ sema_ownership_check_expression: fn(state: ^SemaOwnershipState, expr: Expr, scop
             loop arg in args {
                 if arg == {
                     .Positional(value) -> {
-                        if !sema_ownership_check_expression(^state, value, scopes, ^diagnostics) {
+                        if !sema_ownership_check_expression(program, environment, ^state, value, scopes, ^diagnostics) {
                             valid = false
                         }
                     }
                     .Named(_, value) -> {
-                        if !sema_ownership_check_expression(^state, value, scopes, ^diagnostics) {
+                        if !sema_ownership_check_expression(program, environment, ^state, value, scopes, ^diagnostics) {
                             valid = false
                         }
                     }
@@ -7030,25 +7022,25 @@ sema_ownership_check_expression: fn(state: ^SemaOwnershipState, expr: Expr, scop
             valid
         }
         .If(condition, then_body, then_value, else_body, else_value, _, _) -> {
-            ^valid: sema_ownership_check_expression(^state, condition, scopes, ^diagnostics)
+            ^valid: sema_ownership_check_expression(program, environment, ^state, condition, scopes, ^diagnostics)
             // Each arm runs on the live state inside a fork and is rolled
             // back; the join is that of the arms' whole-state copies.
             fork: sema_ownership_fork(^state)
             sema_ownership_enter_scope(^state)
-            if !sema_ownership_check_statements(^state, then_body, scopes, ^diagnostics).complete {
+            if !sema_ownership_check_statements(program, environment, ^state, then_body, scopes, ^diagnostics).complete {
                 valid = false
             }
-            if !sema_ownership_check_expression(^state, then_value, scopes, ^diagnostics) {
+            if !sema_ownership_check_expression(program, environment, ^state, then_value, scopes, ^diagnostics) {
                 valid = false
             }
             sema_ownership_leave_scope(^state)
             then_path: sema_ownership_fork_path(state, fork)
             sema_ownership_fork_rollback(^state, fork)
             sema_ownership_enter_scope(^state)
-            if !sema_ownership_check_statements(^state, else_body, scopes, ^diagnostics).complete {
+            if !sema_ownership_check_statements(program, environment, ^state, else_body, scopes, ^diagnostics).complete {
                 valid = false
             }
-            if !sema_ownership_check_expression(^state, else_value, scopes, ^diagnostics) {
+            if !sema_ownership_check_expression(program, environment, ^state, else_value, scopes, ^diagnostics) {
                 valid = false
             }
             sema_ownership_leave_scope(^state)
@@ -7058,7 +7050,7 @@ sema_ownership_check_expression: fn(state: ^SemaOwnershipState, expr: Expr, scop
             valid
         }
         .OrFallback(value, fallback, _, _, _) -> {
-            ^valid: sema_ownership_check_expression(^state, value, scopes, ^diagnostics)
+            ^valid: sema_ownership_check_expression(program, environment, ^state, value, scopes, ^diagnostics)
             fork: sema_ownership_fork(^state)
             // A fallback route that leaves (`return`, `panic`, `break`,
             // `skip`, or a block that always does) never reaches the join, so
@@ -7066,18 +7058,18 @@ sema_ownership_check_expression: fn(state: ^SemaOwnershipState, expr: Expr, scop
             ^fallback_reaches_merge: false
             if fallback == {
                 .Value(other) -> {
-                    if !sema_ownership_check_expression(^state, other, scopes, ^diagnostics) {
+                    if !sema_ownership_check_expression(program, environment, ^state, other, scopes, ^diagnostics) {
                         valid = false
                     }
                     fallback_reaches_merge = true
                 }
                 .Block(body, result, _) -> {
                     sema_ownership_enter_scope(^state)
-                    nested: sema_ownership_check_statements(^state, body, scopes, ^diagnostics)
+                    nested: sema_ownership_check_statements(program, environment, ^state, body, scopes, ^diagnostics)
                     if !nested.complete { valid = false }
                     fallback_reaches_merge = nested.falls_through
                     if result == .Val(result_expr) {
-                        if !sema_ownership_check_expression(^state, result_expr, scopes, ^diagnostics) {
+                        if !sema_ownership_check_expression(program, environment, ^state, result_expr, scopes, ^diagnostics) {
                             valid = false
                         }
                     }
@@ -7085,7 +7077,7 @@ sema_ownership_check_expression: fn(state: ^SemaOwnershipState, expr: Expr, scop
                 }
                 .Return(other, _) -> {
                     if other == .Val(returned) {
-                        if !sema_ownership_check_expression(^state, returned, scopes, ^diagnostics) {
+                        if !sema_ownership_check_expression(program, environment, ^state, returned, scopes, ^diagnostics) {
                             valid = false
                         }
                     }
@@ -7102,10 +7094,10 @@ sema_ownership_check_expression: fn(state: ^SemaOwnershipState, expr: Expr, scop
             }
             valid
         }
-        .PatternTest(subject, _, _, _) -> sema_ownership_check_expression(^state, subject, scopes, ^diagnostics)
+        .PatternTest(subject, _, _, _) -> sema_ownership_check_expression(program, environment, ^state, subject, scopes, ^diagnostics)
         .Try(value, _, _, context, _, _) -> {
-            ^valid: sema_ownership_check_expression(^state, value, scopes, ^diagnostics)
-            if context != None && !sema_ownership_check_expression(^state, context, scopes, ^diagnostics) {
+            ^valid: sema_ownership_check_expression(program, environment, ^state, value, scopes, ^diagnostics)
+            if context != None && !sema_ownership_check_expression(program, environment, ^state, context, scopes, ^diagnostics) {
                 valid = false
             }
             valid
@@ -7117,16 +7109,16 @@ sema_ownership_check_expression: fn(state: ^SemaOwnershipState, expr: Expr, scop
             fork: sema_ownership_fork(^state)
             if lambda.body == {
                 .Expr(value) -> {
-                    ^_: sema_ownership_check_expression(^state, value, scopes, ^diagnostics)
+                    ^_: sema_ownership_check_expression(program, environment, ^state, value, scopes, ^diagnostics)
                 }
                 .Block(body) -> {
-                    ^_: sema_ownership_check_statements(^state, body, scopes, ^diagnostics)
+                    ^_: sema_ownership_check_statements(program, environment, ^state, body, scopes, ^diagnostics)
                 }
             }
             deferred: sema_ownership_fork_path(state, fork)
             sema_ownership_fork_rollback(^state, fork)
             sema_ownership_fork_close(^state, fork)
-            taken: sema_ownership_check_take_captures(^state, lambda, scopes, ^diagnostics)
+            taken: sema_ownership_check_take_captures(program, environment, ^state, lambda, scopes, ^diagnostics)
             if !sema_ownership_check_escaping_write_captures(^state, lambda, scopes, ^diagnostics) || !taken {
                 return false
             }
@@ -7804,8 +7796,8 @@ sema_ownership_join_loop_value_paths: fn(check: ^SemaBodyCheck, frame_index: Int
 // ────────────────────────────────────────────────────────────────────────────
 // Statement walk used by the parent integration hook
 
-sema_ownership_check_binding: fn(state: ^SemaOwnershipState, binding: Binding, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
-    if !sema_ownership_consume_expression(^state, binding.init, scopes, "the binding `{binding.name}`", ^diagnostics) {
+sema_ownership_check_binding: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, binding: Binding, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
+    if !sema_ownership_consume_expression(program, environment, ^state, binding.init, scopes, "the binding `{binding.name}`", ^diagnostics) {
         return false
     }
     if sema_scope_resolve_index_at(scopes, binding.name, binding.name_span) == .Val(symbol_index) {
@@ -7855,16 +7847,16 @@ sema_ownership_record_assignment_view: fn(state: ^SemaOwnershipState, target: LV
     valid
 }
 
-sema_ownership_check_assignment: fn(state: ^SemaOwnershipState, target: LValue, value: Expr, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
-    ^valid: sema_ownership_check_expression(^state, value, scopes, ^diagnostics)
-    lvalue_ok: sema_ownership_check_lvalue_write(^state, target, scopes, ^diagnostics)
+sema_ownership_check_assignment: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, target: LValue, value: Expr, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
+    ^valid: sema_ownership_check_expression(program, environment, ^state, value, scopes, ^diagnostics)
+    lvalue_ok: sema_ownership_check_lvalue_write(program, environment, ^state, target, scopes, ^diagnostics)
     if {
         lvalue_ok -> { ^_: sema_ownership_record_assignment_view(^state, target, value, scopes) }
         else -> valid = false
     }
     if value == {
         .Ident(_, _, _) | .Paren(_, _, _) | .Present(_, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Tainted(_, _, _, _) -> {
-            if !sema_ownership_mark_unmarked_move(^state, value, scopes, "the assignment", ^diagnostics) {
+            if !sema_ownership_mark_unmarked_move(program, environment, ^state, value, scopes, "the assignment", ^diagnostics) {
                 valid = false
             }
         }
@@ -7873,56 +7865,56 @@ sema_ownership_check_assignment: fn(state: ^SemaOwnershipState, target: LValue, 
     valid
 }
 
-sema_ownership_check_lvalue_write: fn(state: ^SemaOwnershipState, target: LValue, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
-    sema_ownership_check_lvalue_write_as(^state, target, true, scopes, ^diagnostics)
+sema_ownership_check_lvalue_write: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, target: LValue, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
+    sema_ownership_check_lvalue_write_as(program, environment, ^state, target, true, scopes, ^diagnostics)
 }
 
 // `capability` false: the write edits a window's owner, so the target's
 // root binding needs no write capability of its own.
-sema_ownership_check_lvalue_write_as: fn(state: ^SemaOwnershipState, target: LValue, capability: Bool, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
+sema_ownership_check_lvalue_write_as: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, target: LValue, capability: Bool, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
     if target == {
         .Local(name, span) -> sema_ownership_check_write_as(^state, Expr.Ident{name: name, span: span, id: AST_NODE_GENERATED}, "be assigned", "", None, [SemaCallParam]{}, capability, scopes, ^diagnostics)
         // copy: `base` is a payload of read parameter `target`, which keeps the original; field `base` of the new Expr.Field owns this one
         .Field(base, field, span) -> sema_ownership_check_write_as(^state, Expr.Field{base: base.copy(), member: field, span: span, id: AST_NODE_GENERATED}, "be assigned", "", None, [SemaCallParam]{}, capability, scopes, ^diagnostics)
         .Index(base, index, span, kind) -> {
-            if !sema_ownership_check_expression(^state, index, scopes, ^diagnostics) { return false }
+            if !sema_ownership_check_expression(program, environment, ^state, index, scopes, ^diagnostics) { return false }
             sema_ownership_check_write_as(^state, Expr.Index{base: base, index: index, span: span, kind: kind, id: AST_NODE_GENERATED}, "be assigned", "", None, [SemaCallParam]{}, capability, scopes, ^diagnostics)
         }
     }
 }
 
-sema_ownership_check_scoped_body: fn(state: ^SemaOwnershipState, body: [Stmt], scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> SemaOwnershipFlowResult {
+sema_ownership_check_scoped_body: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, body: [Stmt], scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> SemaOwnershipFlowResult {
     sema_ownership_enter_scope(^state)
-    nested: sema_ownership_check_statements(^state, body, scopes, ^diagnostics)
+    nested: sema_ownership_check_statements(program, environment, ^state, body, scopes, ^diagnostics)
     sema_ownership_leave_scope(^state)
     nested
 }
 
-sema_ownership_check_statement: fn(state: ^SemaOwnershipState, statement: Stmt, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> SemaOwnershipFlowResult {
+sema_ownership_check_statement: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, statement: Stmt, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> SemaOwnershipFlowResult {
     if statement == {
-        .Expr(expr) -> SemaOwnershipFlowResult{complete: sema_ownership_check_expression(^state, expr, scopes, ^diagnostics), falls_through: true}
-        .Val(binding) -> SemaOwnershipFlowResult{complete: sema_ownership_check_binding(^state, binding, scopes, ^diagnostics), falls_through: true}
-        .Assign(target, _, _, value) -> SemaOwnershipFlowResult{complete: sema_ownership_check_assignment(^state, target, value, scopes, ^diagnostics), falls_through: true}
+        .Expr(expr) -> SemaOwnershipFlowResult{complete: sema_ownership_check_expression(program, environment, ^state, expr, scopes, ^diagnostics), falls_through: true}
+        .Val(binding) -> SemaOwnershipFlowResult{complete: sema_ownership_check_binding(program, environment, ^state, binding, scopes, ^diagnostics), falls_through: true}
+        .Assign(target, _, _, value) -> SemaOwnershipFlowResult{complete: sema_ownership_check_assignment(program, environment, ^state, target, value, scopes, ^diagnostics), falls_through: true}
         .Return(value, _) -> {
-            valid: if value == .Val(returned) { sema_ownership_consume_expression(^state, returned, scopes, "`return`", ^diagnostics) } else { true }
+            valid: if value == .Val(returned) { sema_ownership_consume_expression(program, environment, ^state, returned, scopes, "`return`", ^diagnostics) } else { true }
             SemaOwnershipFlowResult{complete: valid, falls_through: false}
         }
         .BreakValue(value, _) | .BreakLabelValue(_, _, value, _) -> {
-            valid: sema_ownership_consume_expression(^state, value, scopes, "the loop `break`", ^diagnostics)
+            valid: sema_ownership_consume_expression(program, environment, ^state, value, scopes, "the loop `break`", ^diagnostics)
             SemaOwnershipFlowResult{complete: valid, falls_through: false}
         }
         .Break(_) | .BreakLabel(_, _) | .Continue(_) | .ContinueLabel(_, _) -> SemaOwnershipFlowResult{complete: true, falls_through: false}
         .Yield(value, _) -> {
-            valid: sema_ownership_consume_expression(^state, value, scopes, "`yield`", ^diagnostics)
+            valid: sema_ownership_consume_expression(program, environment, ^state, value, scopes, "`yield`", ^diagnostics)
             SemaOwnershipFlowResult{complete: valid, falls_through: true}
         }
         .While(condition, body, _, _, _) -> {
-            ^valid: sema_ownership_check_expression(^state, condition, scopes, ^diagnostics)
+            ^valid: sema_ownership_check_expression(program, environment, ^state, condition, scopes, ^diagnostics)
             // The body runs on the live state inside a fork, rolled back and
             // joined with the path that skips it.
             fork: sema_ownership_fork(^state)
             sema_ownership_enter_scope(^state)
-            nested: sema_ownership_check_statements(^state, body, scopes, ^diagnostics)
+            nested: sema_ownership_check_statements(program, environment, ^state, body, scopes, ^diagnostics)
             sema_ownership_leave_scope(^state)
             body_path: sema_ownership_fork_path(state, fork)
             sema_ownership_fork_rollback(^state, fork)
@@ -7933,7 +7925,7 @@ sema_ownership_check_statement: fn(state: ^SemaOwnershipState, statement: Stmt, 
         .Loop(body, _, _, _) -> {
             fork: sema_ownership_fork(^state)
             sema_ownership_enter_scope(^state)
-            nested: sema_ownership_check_statements(^state, body, scopes, ^diagnostics)
+            nested: sema_ownership_check_statements(program, environment, ^state, body, scopes, ^diagnostics)
             sema_ownership_leave_scope(^state)
             body_path: sema_ownership_fork_path(state, fork)
             sema_ownership_fork_rollback(^state, fork)
@@ -7944,21 +7936,21 @@ sema_ownership_check_statement: fn(state: ^SemaOwnershipState, statement: Stmt, 
             ^valid: true
             if kind == {
                 .Range(start, end, step, _) -> {
-                    if !sema_ownership_check_expression(^state, start, scopes, ^diagnostics) {
+                    if !sema_ownership_check_expression(program, environment, ^state, start, scopes, ^diagnostics) {
                         valid = false
                     }
-                    if !sema_ownership_check_expression(^state, end, scopes, ^diagnostics) {
+                    if !sema_ownership_check_expression(program, environment, ^state, end, scopes, ^diagnostics) {
                         valid = false
                     }
-                    if step != None && !sema_ownership_check_expression(^state, step, scopes, ^diagnostics) {
+                    if step != None && !sema_ownership_check_expression(program, environment, ^state, step, scopes, ^diagnostics) {
                         valid = false
                     }
                 }
                 .In(collection, step, _) | .InMut(collection, step, _) -> {
-                    if !sema_ownership_check_expression(^state, collection, scopes, ^diagnostics) {
+                    if !sema_ownership_check_expression(program, environment, ^state, collection, scopes, ^diagnostics) {
                         valid = false
                     }
-                    if step != None && !sema_ownership_check_expression(^state, step, scopes, ^diagnostics) {
+                    if step != None && !sema_ownership_check_expression(program, environment, ^state, step, scopes, ^diagnostics) {
                         valid = false
                     }
                 }
@@ -7971,7 +7963,7 @@ sema_ownership_check_statement: fn(state: ^SemaOwnershipState, statement: Stmt, 
                     sema_ownership_declare_binding(^state, loop_symbol, false)
                 }
             }
-            nested: sema_ownership_check_statements(^state, body, scopes, ^diagnostics)
+            nested: sema_ownership_check_statements(program, environment, ^state, body, scopes, ^diagnostics)
             sema_ownership_leave_scope(^state)
             body_path: sema_ownership_fork_path(state, fork)
             sema_ownership_fork_rollback(^state, fork)
@@ -7980,34 +7972,34 @@ sema_ownership_check_statement: fn(state: ^SemaOwnershipState, statement: Stmt, 
             SemaOwnershipFlowResult{complete: valid, falls_through: true}
         }
         .CountedLoop(init, condition, step, body, _, _, _) -> {
-            ^valid: sema_ownership_check_binding(^state, init, scopes, ^diagnostics)
-            if !sema_ownership_check_expression(^state, condition, scopes, ^diagnostics) {
+            ^valid: sema_ownership_check_binding(program, environment, ^state, init, scopes, ^diagnostics)
+            if !sema_ownership_check_expression(program, environment, ^state, condition, scopes, ^diagnostics) {
                 valid = false
             }
             if step == .Val(step_statement) {
-                nested_step: sema_ownership_check_statement(^state, step_statement, scopes, ^diagnostics)
+                nested_step: sema_ownership_check_statement(program, environment, ^state, step_statement, scopes, ^diagnostics)
                 if !nested_step.complete { valid = false }
             }
-            nested: sema_ownership_check_statements(^state, body, scopes, ^diagnostics)
+            nested: sema_ownership_check_statements(program, environment, ^state, body, scopes, ^diagnostics)
             if !nested.complete { valid = false }
             SemaOwnershipFlowResult{complete: valid, falls_through: true}
         }
         .Switch(subject, arms, else_body, _) -> {
-            ^valid: sema_ownership_check_expression(^state, subject, scopes, ^diagnostics)
+            ^valid: sema_ownership_check_expression(program, environment, ^state, subject, scopes, ^diagnostics)
             before: sema_ownership_state_snapshot(state)
             ^joined: sema_ownership_state_snapshot(before)
             loop arm in arms {
                 ^arm_state: sema_ownership_state_snapshot(before)
-                if !sema_ownership_check_expression(^arm_state, arm.cond, scopes, ^diagnostics) {
+                if !sema_ownership_check_expression(program, environment, ^arm_state, arm.cond, scopes, ^diagnostics) {
                     valid = false
                 }
-                nested: sema_ownership_check_statements(^arm_state, arm.body, scopes, ^diagnostics)
+                nested: sema_ownership_check_statements(program, environment, ^arm_state, arm.body, scopes, ^diagnostics)
                 if !nested.complete { valid = false }
                 sema_ownership_join_paths(^joined, before, arm_state, before, false)
             }
             if else_body == .Val(else_statements) {
                 ^else_state: sema_ownership_state_snapshot(before)
-                nested: sema_ownership_check_statements(^else_state, else_statements, scopes, ^diagnostics)
+                nested: sema_ownership_check_statements(program, environment, ^else_state, else_statements, scopes, ^diagnostics)
                 if !nested.complete { valid = false }
                 arms_state: sema_ownership_state_snapshot(joined)
                 sema_ownership_join_paths(^joined, before, arms_state, else_state, true)
@@ -8017,25 +8009,25 @@ sema_ownership_check_statement: fn(state: ^SemaOwnershipState, statement: Stmt, 
             sema_ownership_keep_mutations(^state, joined)
             SemaOwnershipFlowResult{complete: valid, falls_through: true}
         }
-        .Unsafe(_, _, body, _) -> sema_ownership_check_scoped_body(^state, body, scopes, ^diagnostics)
-        .Impure(_, _, body, _) -> sema_ownership_check_scoped_body(^state, body, scopes, ^diagnostics)
-        .Reactive(body, _) -> sema_ownership_check_scoped_body(^state, body, scopes, ^diagnostics)
-        .Shield(body, _) | .Defer(body, _) -> sema_ownership_check_scoped_body(^state, body, scopes, ^diagnostics)
-        .Switched(_, body, _) -> sema_ownership_check_scoped_body(^state, body, scopes, ^diagnostics)
-        .Region(_, _, body, _) -> sema_ownership_check_scoped_body(^state, body, scopes, ^diagnostics)
-        .Policy(_, body, _) -> sema_ownership_check_scoped_body(^state, body, scopes, ^diagnostics)
-        .Live(body, _) -> sema_ownership_check_scoped_body(^state, body, scopes, ^diagnostics)
-        .Transact(_, _, body, _, _) -> sema_ownership_check_scoped_body(^state, body, scopes, ^diagnostics)
+        .Unsafe(_, _, body, _) -> sema_ownership_check_scoped_body(program, environment, ^state, body, scopes, ^diagnostics)
+        .Impure(_, _, body, _) -> sema_ownership_check_scoped_body(program, environment, ^state, body, scopes, ^diagnostics)
+        .Reactive(body, _) -> sema_ownership_check_scoped_body(program, environment, ^state, body, scopes, ^diagnostics)
+        .Shield(body, _) | .Defer(body, _) -> sema_ownership_check_scoped_body(program, environment, ^state, body, scopes, ^diagnostics)
+        .Switched(_, body, _) -> sema_ownership_check_scoped_body(program, environment, ^state, body, scopes, ^diagnostics)
+        .Region(_, _, body, _) -> sema_ownership_check_scoped_body(program, environment, ^state, body, scopes, ^diagnostics)
+        .Policy(_, body, _) -> sema_ownership_check_scoped_body(program, environment, ^state, body, scopes, ^diagnostics)
+        .Live(body, _) -> sema_ownership_check_scoped_body(program, environment, ^state, body, scopes, ^diagnostics)
+        .Transact(_, _, body, _, _) -> sema_ownership_check_scoped_body(program, environment, ^state, body, scopes, ^diagnostics)
         .ComptimeIf(condition, _, then_body, else_body, _, _) -> {
-            ^valid: sema_ownership_check_expression(^state, condition, scopes, ^diagnostics)
+            ^valid: sema_ownership_check_expression(program, environment, ^state, condition, scopes, ^diagnostics)
             fork: sema_ownership_fork(^state)
-            nested_then: sema_ownership_check_statements(^state, then_body, scopes, ^diagnostics)
+            nested_then: sema_ownership_check_statements(program, environment, ^state, then_body, scopes, ^diagnostics)
             if !nested_then.complete { valid = false }
             then_path: sema_ownership_fork_path(state, fork)
             sema_ownership_fork_rollback(^state, fork)
             ^else_path: sema_ownership_fork_base(fork)
             if else_body != None {
-                nested_else: sema_ownership_check_statements(^state, else_body, scopes, ^diagnostics)
+                nested_else: sema_ownership_check_statements(program, environment, ^state, else_body, scopes, ^diagnostics)
                 if !nested_else.complete { valid = false }
                 else_path = sema_ownership_fork_path(state, fork)
                 sema_ownership_fork_rollback(^state, fork)
@@ -8047,12 +8039,12 @@ sema_ownership_check_statement: fn(state: ^SemaOwnershipState, statement: Stmt, 
     }
 }
 
-sema_ownership_check_statements: fn(state: ^SemaOwnershipState, statements: [Stmt], scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> SemaOwnershipFlowResult {
+sema_ownership_check_statements: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, statements: [Stmt], scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> SemaOwnershipFlowResult {
     ^valid: true
     ^falls_through: true
     loop statement in statements {
         if !falls_through { break }
-        checked: sema_ownership_check_statement(^state, statement, scopes, ^diagnostics)
+        checked: sema_ownership_check_statement(program, environment, ^state, statement, scopes, ^diagnostics)
         if !checked.complete { valid = false }
         falls_through = checked.falls_through
     }

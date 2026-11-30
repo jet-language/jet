@@ -18,9 +18,9 @@ sema_expr_require_unsafe: fn(operation: String, span: Span, check: ^SemaBodyChec
     false
 }
 
-sema_expr_core_import_module: fn(check: SemaBodyCheck, alias: String) -> String? {
-    graph: check.program.registration_graph
-    module_index: sema_scope_caller_index(check.environment.*, graph) ?? return None
+sema_expr_core_import_module: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, alias: String) -> String? {
+    graph: program.registration_graph
+    module_index: sema_scope_caller_index(environment, graph) ?? return None
     if sema_core_registration_import(graph.modules[module_index], graph.module_table, alias) == .Val(imported) {
         target: sema_registration_module_index_text(graph, imported.module_name)
         if target != None {
@@ -39,25 +39,25 @@ sema_expr_core_import_module: fn(check: SemaBodyCheck, alias: String) -> String?
     None
 }
 
-sema_expr_check_pointer_from_address: fn(alias: String, alias_span: Span, element: Type, address: Expr, span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
-    graph: check.program.registration_graph
-    caller_package: if sema_scope_caller_index(check.environment.*, graph) == .Val(caller_index) { graph.modules[caller_index].package_identity } else { "" }
+sema_expr_check_pointer_from_address: fn(alias: String, alias_span: Span, element: Type, address: Expr, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    graph: program.registration_graph
+    caller_package: if sema_scope_caller_index(environment, graph) == .Val(caller_index) { graph.modules[caller_index].package_identity } else { "" }
     ^is_runtime_package: false
     loop prefix in SEMA_GUEST_RUNTIME_PACKAGES {
         if caller_package.starts_with(prefix) { is_runtime_package = true }
     }
-    bare_runtime_ptr: alias == "" && (sema_module_no_prelude(check.environment.*, check.program.*) || is_runtime_package)
-    if !bare_runtime_ptr && sema_expr_core_import_module(check, alias) != (Val("core.mem")) {
+    bare_runtime_ptr: alias == "" && (sema_module_no_prelude(environment, program) || is_runtime_package)
+    if !bare_runtime_ptr && sema_expr_core_import_module(program, environment, check, alias) != (Val("core.mem")) {
         fix_prefix: if alias == "" { "mem" } else { alias }
         check.diagnostics.push(sema_error("E3102", alias_span, "`Ptr` is part of the low-level tier", "naming `Ptr`, `volatile_read`, or an allocator needs the discovery gate", "add `use core.mem;` and call through `{fix_prefix}.…`"))
-        ^_: sema_check_expression(address, None, ^check)
+        ^_: sema_check_expression(address, None, program, environment, ^check)
         return None
     }
     forbidden: check.context.unsafe_depth == 0
     if forbidden {
         check.diagnostics.push(sema_error("E3101", span, "`from_addr` can only run inside an `#Unsafe` block", "this operation can violate memory safety, so it must sit in an audited region", "wrap it: #Unsafe(\"why this is safe\") {{ … }}"))
     }
-    checked: sema_check_expression(address, None, ^check) ?? return None
+    checked: sema_check_expression(address, None, program, environment, ^check) ?? return None
     valid_address: if sema_expr_unwrap_tag(checked.ty) == {
         .Int | .InlineRange(_, _, _) -> true
         .IntN(_, bits) -> bits == 64
@@ -69,7 +69,7 @@ sema_expr_check_pointer_from_address: fn(alias: String, alias_span: Span, elemen
     }
     if forbidden { return None }
     pointer: Type.Apply{name: "Ptr", args: [Type]{element}}
-    sema_expr_expected_owned(sema_tree_node(pointer, TExprKind.PtrFromAddr{address: checked, element: element}, span), expected, check.environment.*, check.program.*, ^check.diagnostics)
+    sema_expr_expected_owned(sema_tree_node(pointer, TExprKind.PtrFromAddr{address: checked, element: element}, span), expected, environment, program, ^check.diagnostics)
 }
 
 // `err.as<T>()` on the default Err: the failure value whose conversion built
@@ -77,7 +77,7 @@ sema_expr_check_pointer_from_address: fn(alias: String, alias_span: Span, elemen
 // checked tree is the host method `as` of the Err with no arguments, typed
 // `T?`; the IR reads the payload the conversion left (BuildExpr.jet
 // ir_err_as).
-sema_expr_try_err_as: fn(receiver: Expr, receiver_value: TExpr, method: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_expr_try_err_as: fn(receiver: Expr, receiver_value: TExpr, method: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     unhandled: SemaMethodSpecialCheck{handled: false, value: None}
     rejected: SemaMethodSpecialCheck{handled: true, value: None}
     if method != "as" || sema_expr_unwrap_tag(receiver_value.ty) != (Type.Named{name: "Err"}) {
@@ -91,12 +91,12 @@ sema_expr_try_err_as: fn(receiver: Expr, receiver_value: TExpr, method: String, 
         check.diagnostics.push(sema_call_arity_diagnostic(method, 0, args.len(), false, span))
         return rejected
     }
-    if !sema_ownership_check_call_receiver(^check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(program, environment, ^check, receiver, AccessConvention.Read, span) {
         return rejected
     }
-    failure: sema_expr_expected_type(type_args[0], check.environment.*, check.program.*)
+    failure: sema_expr_expected_type(type_args[0], environment, program)
     value: sema_tree_node(Type.Option{inner: failure}, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: method, args: [TExpr]{}}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected_owned(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected_owned(value, expected, environment, program, ^check.diagnostics)}
 }
 
 // `p.cast<U>()` on a raw pointer `*T`: the same address as a `*U`, so reads
@@ -104,7 +104,7 @@ sema_expr_try_err_as: fn(receiver: Expr, receiver_value: TExpr, method: String, 
 // tree is the `Ptr<U>.from_addr` of the pointer's own word, which moves no
 // bytes; the sentry checks U's size and alignment where the new pointer is
 // read or written.
-sema_expr_try_pointer_cast: fn(receiver: Expr, receiver_value: TExpr, method: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_expr_try_pointer_cast: fn(receiver: Expr, receiver_value: TExpr, method: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     unhandled: SemaMethodSpecialCheck{handled: false, value: None}
     rejected: SemaMethodSpecialCheck{handled: true, value: None}
     if method != "cast" { return unhandled }
@@ -121,18 +121,18 @@ sema_expr_try_pointer_cast: fn(receiver: Expr, receiver_value: TExpr, method: St
         check.diagnostics.push(sema_call_arity_diagnostic(method, 0, args.len(), false, span))
         return rejected
     }
-    if !sema_ownership_check_call_receiver(^check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(program, environment, ^check, receiver, AccessConvention.Read, span) {
         return rejected
     }
-    element: sema_expr_expected_type(type_args[0], check.environment.*, check.program.*)
+    element: sema_expr_expected_type(type_args[0], environment, program)
     pointer: Type.Apply{name: "Ptr", args: [Type]{element.copy()}}
     value: sema_tree_node(pointer, TExprKind.PtrFromAddr{address: receiver_value, element: element}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected_owned(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected_owned(value, expected, environment, program, ^check.diagnostics)}
 }
 
 // `p.add(n)` on a raw pointer `*T`: the pointer `n` elements (at T's stride)
 // past `p`, of the same type `*T`. It is E3101 outside `#Unsafe`.
-sema_expr_try_pointer_add: fn(receiver: Expr, receiver_value: TExpr, method: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_expr_try_pointer_add: fn(receiver: Expr, receiver_value: TExpr, method: String, type_args: [Type], args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     unhandled: SemaMethodSpecialCheck{handled: false, value: None}
     rejected: SemaMethodSpecialCheck{handled: true, value: None}
     if method != "add" { return unhandled }
@@ -151,10 +151,10 @@ sema_expr_try_pointer_add: fn(receiver: Expr, receiver_value: TExpr, method: Str
         check.diagnostics.push(sema_call_arity_diagnostic(method, 1, args.len(), false, span))
         return rejected
     }
-    if !sema_ownership_check_call_receiver(^check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(program, environment, ^check, receiver, AccessConvention.Read, span) {
         return rejected
     }
-    step_value: sema_check_expression(args[0].expr, None, ^check) ?? return rejected
+    step_value: sema_check_expression(args[0].expr, None, program, environment, ^check) ?? return rejected
     step_ty: sema_expr_unwrap_tag(step_value.ty)
     valid_step: if step_ty == {
         .Int | .InlineRange(_, _, _) -> true
@@ -167,5 +167,5 @@ sema_expr_try_pointer_add: fn(receiver: Expr, receiver_value: TExpr, method: Str
     }
     pointer: Type.Apply{name: "Ptr", args: pointee_args}
     value: sema_tree_node(pointer, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: method, args: [TExpr]{step_value}}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected_owned(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected_owned(value, expected, environment, program, ^check.diagnostics)}
 }

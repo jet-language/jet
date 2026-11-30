@@ -458,14 +458,14 @@ sema_shared_access_is_payload: fn(place: Expr, name: String) -> Bool {
 // The locked-edit callback spans the whole written place, from its first
 // byte: the payload name the projection reads (spanned at the cell handle)
 // resolves against the callback parameter, which must not start after it.
-sema_shared_access_write_place: fn(target: LValue, check: ^SemaBodyCheck) -> {handle: Expr, target: LValue, span: Span, name: String}? {
+sema_shared_access_write_place: fn(target: LValue, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> {handle: Expr, target: LValue, span: Span, name: String}? {
     if target == {
         .Field(base, field, span) -> {
-            projected: sema_shared_access_project_place(base, check.environment.*, check.program.*, ^check.scopes) ?? return None
+            projected: sema_shared_access_project_place(base, environment, program, ^check.scopes) ?? return None
             return Val({handle: projected.handle, span: Span{start: sema_shared_access_place_start(base), end: span.end}, target: LValue.Field{base: projected.place, field: field, span: span}, name: projected.name})
         }
         .Index(base, index, span, kind) -> {
-            projected: sema_shared_access_project_place(base, check.environment.*, check.program.*, ^check.scopes) ?? return None
+            projected: sema_shared_access_project_place(base, environment, program, ^check.scopes) ?? return None
             return Val({handle: projected.handle, span: Span{start: sema_shared_access_place_start(base), end: span.end}, target: LValue.Index{base: projected.place, index: index, span: span, kind: kind}, name: projected.name})
         }
         .Local(_, _) -> {
@@ -499,10 +499,10 @@ sema_shared_access_desugar_place_call: fn(handle: Expr, place: Expr, place_span:
 // the place below it, the call's span from the place's first byte, and the
 // edit callback's payload name. None when the receiver is not a written place
 // inside a cell.
-sema_shared_access_call_place: fn(receiver: Expr, method_span: Span, check: ^SemaBodyCheck) -> {handle: Expr, place: Expr, place_span: Span, span: Span, name: String}? {
+sema_shared_access_call_place: fn(receiver: Expr, method_span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> {handle: Expr, place: Expr, place_span: Span, span: Span, name: String}? {
     if receiver == .Place(value, access, place_span, _) {
         if access != PlaceAccess.Write { return None }
-        projected: sema_shared_access_project_place(value, check.environment.*, check.program.*, ^check.scopes) ?? return None
+        projected: sema_shared_access_project_place(value, environment, program, ^check.scopes) ?? return None
         if sema_shared_access_is_payload(projected.place, projected.name) { return None }
         return Val({handle: projected.handle, place: projected.place, place_span: place_span, span: Span{start: sema_shared_access_place_start(value), end: method_span.end}, name: projected.name})
     }
@@ -639,19 +639,19 @@ sema_shared_access_written_span: fn(tables: ASTTables, expr: Expr) -> Span {
 // first (SemaSharedBound). One that reads shared state runs with the edit in
 // one implicit transaction (sema_stmt_check_shared_bound). None when the
 // statement edits no cell or nothing in it may lock.
-sema_shared_access_place_call_bound: fn(expr: Expr, check: ^SemaBodyCheck) -> SemaSharedBound? {
+sema_shared_access_place_call_bound: fn(expr: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaSharedBound? {
     if expr == .MethodCall(receiver, method, method_span, owner_type_args, type_args, args, node) {
-        place_locks: if receiver == .Place(inner, _, _, _) { sema_shared_access_place_locking_index(inner, check.scopes, check.environment.tables) != None } else { sema_shared_access_place_locking_index(receiver, check.scopes, check.environment.tables) != None }
+        place_locks: if receiver == .Place(inner, _, _, _) { sema_shared_access_place_locking_index(inner, check.scopes, environment.tables) != None } else { sema_shared_access_place_locking_index(receiver, check.scopes, environment.tables) != None }
         if !place_locks && !sema_shared_access_expr_call_args_reach(args, check.scopes, .Locks) { return None }
         ^start: 0
         if sema_stmt_binding_is_write_place(receiver) {
-            found: sema_shared_access_call_place(receiver, method_span, ^check) ?? return None
+            found: sema_shared_access_call_place(receiver, method_span, program, environment, ^check) ?? return None
             start = found.span.start
         } else {
             if sema_receiver_mark_place_root(receiver) == None { return None }
             place: Expr.Place{value: receiver, access: PlaceAccess.Write, span: expr_span(receiver), id: AST_NODE_GENERATED}
-            found: sema_shared_access_call_place(place, method_span, ^check) ?? return None
-            if !sema_expr_shared_place_call_writes(receiver, method, method_span, owner_type_args, type_args, args, ^check) { return None }
+            found: sema_shared_access_call_place(place, method_span, program, environment, ^check) ?? return None
+            if !sema_expr_shared_place_call_writes(receiver, method, method_span, owner_type_args, type_args, args, program, environment, ^check) { return None }
             start = found.span.start
         }
         ^bound: SemaSharedBound{body: [Stmt]{}, reads: false, span: Span{start: start, end: expr_span(expr).end}}
@@ -683,12 +683,12 @@ sema_shared_access_bound_call: fn(receiver: Expr, method: String, method_span: S
 // (sema_shared_access_place_call_bound). A call whose value is used (inside a
 // larger expression, bound to a name, or returned) can't, so one that may
 // lock is refused, underlined where it is written.
-sema_shared_access_refuse_locking_edit: fn(handle: Expr, place: Expr, args: [CallArg], check: ^SemaBodyCheck) {
-    ^found: sema_shared_access_place_locking_index(place, check.scopes, check.environment.tables)
+sema_shared_access_refuse_locking_edit: fn(handle: Expr, place: Expr, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    ^found: sema_shared_access_place_locking_index(place, check.scopes, environment.tables)
     if found == None {
         loop argument in args {
             if sema_shared_access_expr_may_lock(argument.expr, check.scopes) {
-                found = Val(sema_shared_access_written_span(check.environment.tables, argument.expr))
+                found = Val(sema_shared_access_written_span(environment.tables, argument.expr))
                 break
             }
         }

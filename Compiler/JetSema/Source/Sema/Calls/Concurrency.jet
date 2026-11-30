@@ -65,20 +65,20 @@ sema_call_concurrency_sender_element: fn(ty: Type) -> Type? {
     }
 }
 
-sema_call_concurrency_check_value: fn(argument: CallArg, required: Type, check: ^SemaBodyCheck) -> TExpr? {
+sema_call_concurrency_check_value: fn(argument: CallArg, required: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     expected: if argument.expr == {
         .Lambda(_, _) -> Val(required)
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
     }
-    checked: sema_check_expression(argument.expr, expected, ^check) ?? return None
+    checked: sema_check_expression(argument.expr, expected, program, environment, ^check) ?? return None
     if type_identity_equal(checked.ty, required) { return Val(checked) }
-    compatible: sema_call_type_assignable(required, checked.ty, check) ?? return None
+    compatible: sema_call_type_assignable(required, checked.ty, program, environment, check) ?? return None
     if compatible { return Val(checked) }
     if sema_expr_numeric_value_widening(checked, required) == (Val(true)) {
-        line: sema_source_line_at(check.environment.source_segments, checked.span) ?? 0
+        line: sema_source_line_at(environment.source_segments, checked.span) ?? 0
         return sema_expr_numeric_literal_conversion(checked, required, checked.span, line, ^check.diagnostics)
     }
-    check.diagnostics.push(sema_type_mismatch(required, checked.ty, argument.span, check.program.*))
+    check.diagnostics.push(sema_type_mismatch(required, checked.ty, argument.span, program))
     None
 }
 
@@ -89,18 +89,18 @@ sema_call_concurrency_success_type: fn(ty: Type) -> Type {
     }
 }
 
-sema_call_concurrency_reject_parallel_type: fn(role: String, ty: Type, span: Span, check: ^SemaBodyCheck) {
-    problem: sema_ownership_crossing_problem(ty, SemaSendCrossing.ParallelWorker, true, check.environment.*, check.program.*, check.scopes, check.context)
+sema_call_concurrency_reject_parallel_type: fn(role: String, ty: Type, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    problem: sema_ownership_crossing_problem(ty, SemaSendCrossing.ParallelWorker, true, environment, program, check.scopes, check.context)
     if problem == .Val(found) {
         check.diagnostics.push(sema_ownership_crossing_diagnostic("parallel {role}", ty, found, SemaSendCrossing.ParallelWorker, span))
         return
     }
     // An item or result of the function's own type parameter crosses as each
     // call's type argument, given away (Ownership/GenericCrossings.jet).
-    sema_generic_crossing_note(ty, SemaSendCrossing.ParallelWorker, true, false, check.environment.*, check.program.*, ^check.context)
+    sema_generic_crossing_note(ty, SemaSendCrossing.ParallelWorker, true, false, environment, program, ^check.context)
 }
 
-sema_call_concurrency_check_parallel_callback: fn(value: TExpr, source: Expr, check: ^SemaBodyCheck) -> Bool {
+sema_call_concurrency_check_parallel_callback: fn(value: TExpr, source: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     if value.kind == {
         .Lambda(lambda) -> {
             ^updated_lambda: lambda
@@ -115,14 +115,14 @@ sema_call_concurrency_check_parallel_callback: fn(value: TExpr, source: Expr, ch
                     if name == capture.source { mutable = true }
                 }
                 if mutable { skip }
-                closure_taken: sema_ownership_crossing_capture_taken(updated_lambda, capture, check.environment.*, check.program.*, check.context.generic_params)
-                problem: sema_ownership_crossing_problem_for_name(capture.source, capture.ty, SemaSendCrossing.ParallelWorker, closure_taken, check.environment.*, check.program.*, check.scopes, check.state, check.context)
+                closure_taken: sema_ownership_crossing_capture_taken(updated_lambda, capture, environment, program, check.context.generic_params)
+                problem: sema_ownership_crossing_problem_for_name(capture.source, capture.ty, SemaSendCrossing.ParallelWorker, closure_taken, environment, program, check.scopes, check.state, check.context)
                 if problem == .Val(found) {
                     check.diagnostics.push(sema_ownership_crossing_diagnostic(capture.source, capture.ty, found, SemaSendCrossing.ParallelWorker, updated_lambda.source_span))
                     valid = false
                     skip
                 }
-                sema_generic_crossing_note(capture.ty, SemaSendCrossing.ParallelWorker, false, true, check.environment.*, check.program.*, ^check.context)
+                sema_generic_crossing_note(capture.ty, SemaSendCrossing.ParallelWorker, false, true, environment, program, ^check.context)
             }
             sema_function_reactive_note_parallel_lambda(^check.context, updated_lambda)
             updated_lambda.is_move = true
@@ -156,27 +156,27 @@ sema_call_concurrency_names_module_function: fn(scopes: SemaScopeTable, name: St
 // parameter types differ from the slot's checks on its own types and is one
 // argument mismatch (E0108), shown with the slot's `result` when the caller
 // knows it.
-sema_call_concurrency_infer_callback: fn(argument: CallArg, params: [Type], method: String, index: Int, result: Type?, check: ^SemaBodyCheck) -> TExpr? {
+sema_call_concurrency_infer_callback: fn(argument: CallArg, params: [Type], method: String, index: Int, result: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     required: Type.Fn{params: params, ret: None, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
-    if sema_call_concurrency_written_params_differ(argument.expr, required, check) {
-        written: sema_check_expression_with_lambda_escapes(argument.expr, None, ^check, Val(false)) ?? return None
+    if sema_call_concurrency_written_params_differ(argument.expr, required, program, environment, check) {
+        written: sema_check_expression_with_lambda_escapes(argument.expr, None, program, environment, ^check, Val(false)) ?? return None
         shown: if result == .Val(slot_result) { Type.Fn{params: params, ret: Val(slot_result.copy()), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None} } else { required }
         check.diagnostics.push(sema_value_method_argument_mismatch(method, index, shown, written.ty, argument.span))
         return None
     }
     global_access_start: check.context.taskgroups.global_accesses.len()
-    checked: sema_expression_lambda_collection_callback(argument.expr, Val(required), ^check) ?? {
+    checked: sema_expression_lambda_collection_callback(argument.expr, Val(required), program, environment, ^check) ?? {
         if !check.context.taskgroups.in_spawn {
             loop check.context.taskgroups.global_accesses.len() > global_access_start { ^_: check.context.taskgroups.global_accesses.pop() }
         }
-        sema_call_concurrency_failed_callback_writes(check.environment.tables, argument.expr, check.scopes, ^check.diagnostics)
+        sema_call_concurrency_failed_callback_writes(environment.tables, argument.expr, check.scopes, ^check.diagnostics)
         return None
     }
-    if !sema_taskgroup_check_para_global_accesses(^check, global_access_start) { return None }
+    if !sema_taskgroup_check_para_global_accesses(program, environment, ^check, global_access_start) { return None }
     contract: if checked.ty == .Fn(_, adopted, _, _, _, _) { Type.Fn{params: params, ret: adopted, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None} } else { Type.Fn{params: params, ret: None, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None} }
-    compatible: sema_call_host_callback_assignable(contract, checked.ty, check) ?? return None
+    compatible: sema_call_host_callback_assignable(contract, checked.ty, program, environment, check) ?? return None
     if !compatible {
-        check.diagnostics.push(sema_type_mismatch(contract, checked.ty, argument.span, check.program.*))
+        check.diagnostics.push(sema_type_mismatch(contract, checked.ty, argument.span, program))
         return None
     }
     Val(checked)
@@ -184,7 +184,7 @@ sema_call_concurrency_infer_callback: fn(argument: CallArg, params: [Type], meth
 
 // Whether `source` is a lambda that writes every parameter's type and one
 // of them is not the slot's.
-sema_call_concurrency_written_params_differ: fn(source: Expr, required: Type, check: SemaBodyCheck) -> Bool {
+sema_call_concurrency_written_params_differ: fn(source: Expr, required: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     lambda: if source == {
         .Lambda(found, _) -> found
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Ident(_, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {
@@ -201,7 +201,7 @@ sema_call_concurrency_written_params_differ: fn(source: Expr, required: Type, ch
     ^differs: false
     loop (index, parameter) in lambda.params {
         written: parameter.ty ?? return false
-        if !type_identity_equal(sema_expr_expected_type(written, check.environment.*, check.program.*), sema_expr_expected_type(params[index], check.environment.*, check.program.*)) {
+        if !type_identity_equal(sema_expr_expected_type(written, environment, program), sema_expr_expected_type(params[index], environment, program)) {
             differs = true
         }
     }
@@ -233,20 +233,20 @@ sema_call_concurrency_note_marked_write: fn(tables: ASTTables, written: ^[String
     }
 }
 
-sema_call_concurrency_check_sender: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_concurrency_check_sender: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     ^updated_args: args
-    if !sema_ownership_check_call_receiver(^check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(program, environment, ^check, receiver, AccessConvention.Read, span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     sema_call_concurrency_check_labels(method, updated_args, span, ^check.diagnostics)
     if updated_args.len() != 1 {
-        loop argument in updated_args { ^_: sema_check_expression(argument.expr, None, ^check) }
+        loop argument in updated_args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
         check.diagnostics.push(sema_error("E0104", span, "`{method}` expects 1 argument, got {updated_args.len()}", "a sender sends exactly one payload value", "write `.{method}(value)` with one payload"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     payload_ty: sema_call_concurrency_sender_element(receiver_value.ty) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    payload: sema_call_concurrency_check_value(updated_args[0], payload_ty, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    crossing_problem: sema_ownership_crossing_problem_for_expr(updated_args[0].expr, payload_ty, SemaSendCrossing.ChannelSend, updated_args[0].convention == AccessConvention.Move, check)
+    payload: sema_call_concurrency_check_value(updated_args[0], payload_ty, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    crossing_problem: sema_ownership_crossing_problem_for_expr(updated_args[0].expr, payload_ty, SemaSendCrossing.ChannelSend, updated_args[0].convention == AccessConvention.Move, program, environment, check)
     if crossing_problem == .Val(problem) {
         value_name: if updated_args[0].expr == {
             .Ident(name, _, _) -> name
@@ -255,9 +255,9 @@ sema_call_concurrency_check_sender: fn(receiver: Expr, receiver_value: TExpr, me
         check.diagnostics.push(sema_ownership_crossing_diagnostic(value_name, payload_ty, problem, SemaSendCrossing.ChannelSend, updated_args[0].span))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    sema_generic_crossing_note(payload_ty, SemaSendCrossing.ChannelSend, updated_args[0].convention == AccessConvention.Move, false, check.environment.*, check.program.*, ^check.context)
+    sema_generic_crossing_note(payload_ty, SemaSendCrossing.ChannelSend, updated_args[0].convention == AccessConvention.Move, false, environment, program, ^check.context)
     params: [SemaCallParam]{SemaCallParam{label: "value", name: "value", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Move, ty: Val(payload_ty), variadic: false}}
-    ownership: sema_ownership_check_method_call(^check, method, receiver, AccessConvention.Read, params, ^updated_args, span)
+    ownership: sema_ownership_check_method_call(program, environment, ^check, method, receiver, AccessConvention.Read, params, ^updated_args, span)
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
@@ -268,23 +268,23 @@ sema_call_concurrency_check_sender: fn(receiver: Expr, receiver_value: TExpr, me
     // `try_send` never parks and fails with `SendRefused<T>` (`.Full(T)` or
     // `.Closed(T)`), returning ownership of the identical value without copy.
     err_leaf: if try_send { "SendRefused" } else { "SendError" }
-    send_error: Type.Apply{name: sema_core_source_type_name(check.program.*, "core.prelude", err_leaf), args: [Type]{payload_ty}}
+    send_error: Type.Apply{name: sema_core_source_type_name(program, "core.prelude", err_leaf), args: [Type]{payload_ty}}
     result_type: Type.Result{ok: Type.Named{name: "Unit"}, err: send_error}
     // `send` may block on a bounded channel (`Time.Wait`); `try_send` never parks.
     effect_name: if try_send { "" } else { "Time.Wait" }
-    if !sema_handle_effect_fact(^check, "Sender.{method}", span, result_type, effect_name) {
+    if !sema_handle_effect_fact(program, environment, ^check, "Sender.{method}", span, result_type, effect_name) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     operation: if try_send { BodyHandleOp.SenderTrySend } else { BodyHandleOp.SenderSend }
     built: sema_tree_node(result_type, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: lowered}, span)
-    checked: sema_expr_expected(built, expected, check.environment.*, check.program.*, ^check.diagnostics)
+    checked: sema_expr_expected(built, expected, environment, program, ^check.diagnostics)
     SemaMethodSpecialCheck{handled: true, value: checked}
 }
 
-sema_call_concurrency_parallel: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_concurrency_parallel: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     element: sema_call_concurrency_list_element(receiver_value.ty) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     sema_call_concurrency_check_labels(method, args, span, ^check.diagnostics)
-    if !sema_ownership_check_call_receiver(^check, receiver, AccessConvention.Read, span) {
+    if !sema_ownership_check_call_receiver(program, environment, ^check, receiver, AccessConvention.Read, span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     expected_count: if {
@@ -296,7 +296,7 @@ sema_call_concurrency_parallel: fn(receiver: Expr, receiver_value: TExpr, method
         else -> 1
     }
     if args.len() != expected_count || (method == "para_map" && args.len() > 2) {
-        loop argument in args { ^_: sema_check_expression(argument.expr, None, ^check) }
+        loop argument in args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
         expected_description: if {
             method == "para_map" -> "1 or 2"
             method == "para_fold" -> "3"
@@ -309,8 +309,8 @@ sema_call_concurrency_parallel: fn(receiver: Expr, receiver_value: TExpr, method
     ^typed: [TExpr]{}
     ^result_type: Type.Named{name: "Unit"}
     if method == "para_map" {
-        callback: sema_call_concurrency_infer_callback(args[0], [Type]{element}, method, 0, None, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-        ^_: sema_call_concurrency_check_parallel_callback(callback, args[0].expr, ^check)
+        callback: sema_call_concurrency_infer_callback(args[0], [Type]{element}, method, 0, None, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        ^_: sema_call_concurrency_check_parallel_callback(callback, args[0].expr, program, environment, ^check)
         ^callback_result: Type.Named{name: "Unit"}
         ^callback_error: Type?{None}
         if sema_call_signature_return(callback.ty) == .Val(ret) {
@@ -321,10 +321,10 @@ sema_call_concurrency_parallel: fn(receiver: Expr, receiver_value: TExpr, method
         }
         typed.push(callback)
         result_type = Type.List{element: callback_result}
-        sema_call_concurrency_reject_parallel_type("item", element, span, ^check)
-        sema_call_concurrency_reject_parallel_type("result", result_type, span, ^check)
+        sema_call_concurrency_reject_parallel_type("item", element, span, program, environment, ^check)
+        sema_call_concurrency_reject_parallel_type("result", result_type, span, program, environment, ^check)
         if args.len() == 2 {
-            limit: sema_call_concurrency_check_value(args[1], Type.Int, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+            limit: sema_call_concurrency_check_value(args[1], Type.Int, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
             typed.push(limit)
         }
         operation: TClosureOp.ParaMap
@@ -334,16 +334,16 @@ sema_call_concurrency_parallel: fn(receiver: Expr, receiver_value: TExpr, method
         // Try, as for a fallible `map` (TryMap).
         call_type: if callback_error == .Val(error) { Type.Result{ok: result_type, err: error} } else { result_type }
         built: sema_tree_node(call_type, TExprKind.ClosureMethod{receiver: receiver_value, operation: operation, args: typed}, span)
-        checked: sema_expression_call_expected(built, expected, ^check)
+        checked: sema_expression_call_expected(built, expected, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: checked}
     }
 
     if method == "para_filter" || method == "para_partition" {
         // The result slot stays open so a fallible predicate checks; its
         // success must be Bool.
-        callback: sema_call_concurrency_infer_callback(args[0], [Type]{element}, method, 0, Val(Type.Bool), ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-        makes_callback: sema_call_concurrency_callback_makes(callback.ty, [Type]{element}, Type.Bool, args[0].span, ^check)
-        ^_: sema_call_concurrency_check_parallel_callback(callback, args[0].expr, ^check)
+        callback: sema_call_concurrency_infer_callback(args[0], [Type]{element}, method, 0, Val(Type.Bool), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        makes_callback: sema_call_concurrency_callback_makes(callback.ty, [Type]{element}, Type.Bool, args[0].span, program, environment, ^check)
+        ^_: sema_call_concurrency_check_parallel_callback(callback, args[0].expr, program, environment, ^check)
         if !makes_callback { return SemaMethodSpecialCheck{handled: true, value: None} }
         // As for para_map, a fallible predicate's failure
         // leaves the call, which is the Result of the selection.
@@ -351,42 +351,42 @@ sema_call_concurrency_parallel: fn(receiver: Expr, receiver_value: TExpr, method
         typed.push(callback)
         if method == "para_filter" {
             result_type = Type.List{element: element}
-            sema_call_concurrency_reject_parallel_type("item", element, span, ^check)
-            sema_call_concurrency_reject_parallel_type("result", result_type, span, ^check)
+            sema_call_concurrency_reject_parallel_type("item", element, span, program, environment, ^check)
+            sema_call_concurrency_reject_parallel_type("result", result_type, span, program, environment, ^check)
             operation: TClosureOp.ParaFilter
-            return sema_call_concurrency_parallel_result(receiver_value, operation, typed, result_type, callback_error, span, expected, ^check)
+            return sema_call_concurrency_parallel_result(receiver_value, operation, typed, result_type, callback_error, span, expected, program, environment, ^check)
         }
         fields: [TypeTupleField]{TypeTupleField{name: "false_", ty: Type.List{element: element}}, TypeTupleField{name: "true_", ty: Type.List{element: element}}}
         result_type = Type.Tuple{fields: fields}
-        sema_call_concurrency_reject_parallel_type("item", element, span, ^check)
-        sema_call_concurrency_reject_parallel_type("result", result_type, span, ^check)
+        sema_call_concurrency_reject_parallel_type("item", element, span, program, environment, ^check)
+        sema_call_concurrency_reject_parallel_type("result", result_type, span, program, environment, ^check)
         operation: TClosureOp.ParaPartition
-        return sema_call_concurrency_parallel_result(receiver_value, operation, typed, result_type, callback_error, span, expected, ^check)
+        return sema_call_concurrency_parallel_result(receiver_value, operation, typed, result_type, callback_error, span, expected, program, environment, ^check)
     }
 
-    seed: sema_call_concurrency_infer_callback(args[0], [Type]{}, method, 0, None, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    ^_: sema_call_concurrency_check_parallel_callback(seed, args[0].expr, ^check)
+    seed: sema_call_concurrency_infer_callback(args[0], [Type]{}, method, 0, None, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    ^_: sema_call_concurrency_check_parallel_callback(seed, args[0].expr, program, environment, ^check)
     ^accumulator: Type.Named{name: "Unit"}
     if sema_call_signature_return(seed.ty) == .Val(ret) {
         accumulator = sema_call_concurrency_success_type(ret)
     }
     // Each slot is checked even after an earlier one fails, and the fold's
     // result still crosses the worker boundary.
-    step_checked: sema_call_concurrency_infer_callback(args[1], [Type]{accumulator, element}, method, 1, Val(accumulator), ^check)
+    step_checked: sema_call_concurrency_infer_callback(args[1], [Type]{accumulator, element}, method, 1, Val(accumulator), program, environment, ^check)
     ^makes_step: false
     if step_checked == .Val(checked_step) {
-        makes_step = sema_call_concurrency_callback_makes(checked_step.ty, [Type]{accumulator, element}, accumulator, args[1].span, ^check)
-        ^_: sema_call_concurrency_check_parallel_callback(checked_step, args[1].expr, ^check)
+        makes_step = sema_call_concurrency_callback_makes(checked_step.ty, [Type]{accumulator, element}, accumulator, args[1].span, program, environment, ^check)
+        ^_: sema_call_concurrency_check_parallel_callback(checked_step, args[1].expr, program, environment, ^check)
     }
-    merge_checked: sema_call_concurrency_infer_callback(args[2], [Type]{accumulator, accumulator}, method, 2, Val(accumulator), ^check)
+    merge_checked: sema_call_concurrency_infer_callback(args[2], [Type]{accumulator, accumulator}, method, 2, Val(accumulator), program, environment, ^check)
     ^makes_merge: false
     if merge_checked == .Val(checked_merge) {
-        makes_merge = sema_call_concurrency_callback_makes(checked_merge.ty, [Type]{accumulator, accumulator}, accumulator, args[2].span, ^check)
-        ^_: sema_call_concurrency_check_parallel_callback(checked_merge, args[2].expr, ^check)
+        makes_merge = sema_call_concurrency_callback_makes(checked_merge.ty, [Type]{accumulator, accumulator}, accumulator, args[2].span, program, environment, ^check)
+        ^_: sema_call_concurrency_check_parallel_callback(checked_merge, args[2].expr, program, environment, ^check)
     }
     if !makes_step || !makes_merge {
-        sema_call_concurrency_reject_parallel_type("item", element, span, ^check)
-        sema_call_concurrency_reject_parallel_type("result", accumulator, span, ^check)
+        sema_call_concurrency_reject_parallel_type("item", element, span, program, environment, ^check)
+        sema_call_concurrency_reject_parallel_type("result", accumulator, span, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     step: step_checked ?? return SemaMethodSpecialCheck{handled: true, value: None}
@@ -401,7 +401,7 @@ sema_call_concurrency_parallel: fn(receiver: Expr, receiver_value: TExpr, method
         if sema_call_concurrency_callback_error(typed[index].ty) == .Val(error) {
             if fold_error == .Val(known) {
                 if known != error {
-                    check.diagnostics.push(sema_type_mismatch(known, error, args[index].span, check.program.*))
+                    check.diagnostics.push(sema_type_mismatch(known, error, args[index].span, program))
                     return SemaMethodSpecialCheck{handled: true, value: None}
                 }
             }
@@ -409,19 +409,19 @@ sema_call_concurrency_parallel: fn(receiver: Expr, receiver_value: TExpr, method
         }
     }
     result_type = accumulator
-    sema_call_concurrency_reject_parallel_type("item", element, span, ^check)
-    sema_call_concurrency_reject_parallel_type("result", result_type, span, ^check)
-    sema_call_concurrency_parallel_result(receiver_value, TClosureOp.ParaFold, typed, result_type, fold_error, span, expected, ^check)
+    sema_call_concurrency_reject_parallel_type("item", element, span, program, environment, ^check)
+    sema_call_concurrency_reject_parallel_type("result", result_type, span, program, environment, ^check)
+    sema_call_concurrency_parallel_result(receiver_value, TClosureOp.ParaFold, typed, result_type, fold_error, span, expected, program, environment, ^check)
 }
 
 // Whether a callback of type `ty`, checked against an open result slot,
 // makes `want` (its success, for a fallible callback); a mismatch against
 // `fn(params) -> want` is reported at `span`.
-sema_call_concurrency_callback_makes: fn(ty: Type, params: [Type], want: Type, span: Span, check: ^SemaBodyCheck) -> Bool {
+sema_call_concurrency_callback_makes: fn(ty: Type, params: [Type], want: Type, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     ret: sema_call_signature_return(ty) ?? return true
     if sema_call_concurrency_success_type(ret) == want { return true }
     required: Type.Fn{params: params, ret: Val(want), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
-    check.diagnostics.push(sema_type_mismatch(required, ty, span, check.program.*))
+    check.diagnostics.push(sema_type_mismatch(required, ty, span, program))
     false
 }
 
@@ -437,22 +437,22 @@ sema_call_concurrency_callback_error: fn(ty: Type) -> Type? {
 
 // The parallel call over `typed`: `result_type`, or the Result of it when a
 // callback can fail, whose Try the dispatcher's auto-propagation inserts.
-sema_call_concurrency_parallel_result: fn(receiver_value: TExpr, operation: TClosureOp, typed: [TExpr], result_type: Type, error: Type?, span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_concurrency_parallel_result: fn(receiver_value: TExpr, operation: TClosureOp, typed: [TExpr], result_type: Type, error: Type?, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     failure: error ?? {
         built: sema_tree_node(result_type, TExprKind.ClosureMethod{receiver: receiver_value, operation: operation, args: typed}, span)
-        return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(built, expected, check.environment.*, check.program.*, ^check.diagnostics)}
+        return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(built, expected, environment, program, ^check.diagnostics)}
     }
     built: sema_tree_node(Type.Result{ok: result_type, err: failure}, TExprKind.ClosureMethod{receiver: receiver_value, operation: operation, args: typed}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expression_call_expected(built, expected, ^check)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expression_call_expected(built, expected, program, environment, ^check)}
 }
 
-sema_call_try_builtin_concurrency: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_try_builtin_concurrency: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if (method == "send" || method == "try_send") && sema_type_is_builtin_handle(receiver_value.ty, sema_registration_core_builtin_sender_name()) {
-        return sema_call_concurrency_check_sender(receiver, receiver_value, method, args, span, expected, ^check)
+        return sema_call_concurrency_check_sender(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     }
     if method == "para_map" || method == "para_filter" || method == "para_partition" || method == "para_fold" {
         if sema_call_concurrency_list_element(receiver_value.ty) != None {
-            return sema_call_concurrency_parallel(receiver, receiver_value, method, args, span, expected, ^check)
+            return sema_call_concurrency_parallel(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
         }
     }
     SemaMethodSpecialCheck{handled: false, value: None}
@@ -478,14 +478,14 @@ sema_channel_capacity_literal: fn(expr: Expr) -> Int? {
 // `channel<T>()` and `channel<T>(capacity)`: a sender and receiver pair over
 // core.tasks' unbounded or bounded channel. A literal capacity below 1 is
 // E0395.
-sema_call_check_channel: fn(call: Call, expected: Type?, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_call_check_channel: fn(call: Call, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     if call.args.len() > 1 {
-        sema_handle_infer_args(call.args, ^check)
+        sema_handle_infer_args(call.args, program, environment, ^check)
         check.diagnostics.push(sema_call_arity_diagnostic("channel", 1, call.args.len(), false, call.name_span))
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
     if call.type_args.len() != 1 {
-        sema_handle_infer_args(call.args, ^check)
+        sema_handle_infer_args(call.args, program, environment, ^check)
         check.diagnostics.push(sema_error("E0904", call.name_span, "`channel` needs a type argument to infer the element type", "the element type `T` cannot be guessed from an empty channel", "call it with an explicit type argument: `channel<T>()`"))
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
@@ -493,7 +493,7 @@ sema_call_check_channel: fn(call: Call, expected: Type?, check: ^SemaBodyCheck) 
     if call.args.len() == 1 {
         params.push(SemaCallParam{label: "capacity", name: "capacity", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Read, ty: Val(Type.Int), variadic: false})
     }
-    values: sema_handle_checked_args("channel", params, call.args, None, None, AccessConvention.Read, 0, call.name_span, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    values: sema_handle_checked_args("channel", params, call.args, None, None, AccessConvention.Read, 0, call.name_span, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     if call.args.len() == 1 {
         if sema_channel_capacity_literal(call.args[0].expr) == .Val(capacity) {
             if capacity < 1 {
@@ -502,7 +502,7 @@ sema_call_check_channel: fn(call: Call, expected: Type?, check: ^SemaBodyCheck) 
             }
         }
     }
-    element: sema_call_resolved_type(call.type_args[0], check.environment.*, check.program.*)
+    element: sema_call_resolved_type(call.type_args[0], environment, program)
     result_type: Type.Tuple{
         fields: [TypeTupleField]{
             {name: "sender", ty: Type.Apply{name: "Sender", args: [Type]{element}}},
@@ -512,11 +512,11 @@ sema_call_check_channel: fn(call: Call, expected: Type?, check: ^SemaBodyCheck) 
     // The Core function that fills the constructor's role makes the pair
     // (Core/Tasks/Tasks.jet).
     role: if call.args.len() == 0 { "InlineChannelNew" } else { "InlineChannelBounded" }
-    target: sema_call_core_role_target(role, [Type]{element}, call.name_span, check.environment.*, check.program.*, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    target: sema_call_core_role_target(role, [Type]{element}, call.name_span, environment, program, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     declared: sema_call_params_from_type(target.signature) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    callee: sema_call_callee_decl(check.program.*, target.symbol.id, call.name_span, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    made: sema_tree_node(result_type, TExprKind.Call{callee: callee, type_args: [Type]{element}, args: sema_call_core_source_arguments(values, declared, check)}, call.name_span)
-    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(made, expected, check.environment.*, check.program.*, ^check.diagnostics)}
+    callee: sema_call_callee_decl(program, target.symbol.id, call.name_span, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    made: sema_tree_node(result_type, TExprKind.Call{callee: callee, type_args: [Type]{element}, args: sema_call_core_source_arguments(values, declared, program, environment, check)}, call.name_span)
+    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(made, expected, environment, program, ^check.diagnostics)}
 }
 
 sema_channel_handle_spec: fn(owner: String, method: String, receiver_type: Type) -> SemaBuiltinHandleSpec? {
@@ -553,17 +553,17 @@ sema_channel_handle_spec: fn(owner: String, method: String, receiver_type: Type)
     None
 }
 
-sema_call_try_channel_handle_method: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_try_channel_handle_method: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     owner: sema_builtin_handle_owner(receiver_value.ty) ?? return SemaMethodSpecialCheck{handled: false, value: None}
-    if (owner != "Sender" && owner != "Receiver") || !sema_builtin_handle_is_canonical(receiver_value.ty, owner, check.environment.*, check.program.*) {
+    if (owner != "Sender" && owner != "Receiver") || !sema_builtin_handle_is_canonical(receiver_value.ty, owner, environment, program) {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
     spec: sema_channel_handle_spec(owner, method, receiver_value.ty) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     if args.len() != spec.params.len() {
-        sema_handle_infer_args(args, ^check)
+        sema_handle_infer_args(args, program, environment, ^check)
         check.diagnostics.push(sema_call_arity_diagnostic("{owner}.{method}", spec.params.len(), args.len(), false, span))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    typed_args: sema_handle_checked_args("{owner}.{method}", spec.params, args, Val(receiver), receiver_value, spec.receiver_convention, -1, span, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    sema_handle_finish(receiver_value, spec.operation, typed_args, spec.result_type, spec.effect_name, "{owner}.{method}", span, expected, ^check)
+    typed_args: sema_handle_checked_args("{owner}.{method}", spec.params, args, Val(receiver), receiver_value, spec.receiver_convention, -1, span, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    sema_handle_finish(receiver_value, spec.operation, typed_args, spec.result_type, spec.effect_name, "{owner}.{method}", span, expected, program, environment, ^check)
 }

@@ -32,29 +32,29 @@ use jet_foundation.[
 
 // S58: an inert numeric address is a place operation, not a by-value
 // forwarding function. Keep the caller's storage identity through the checked tree.
-sema_call_memory_address_of: fn(args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+sema_call_memory_address_of: fn(args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if args.len() != 1 {
         check.diagnostics.push(sema_error("E0104", span, "`address_of` expects 1 argument, got {args.len()}", "an address names one value's storage", "pass the value whose address is needed"))
-        sema_call_memory_discard_args(args, ^check)
+        sema_call_memory_discard_args(args, program, environment, ^check)
         return None
     }
     if check.scopes.comptime_execution_depth > 0 {
         check.diagnostics.push(sema_error("E0956", span, "`core.mem.address_of` isn't supported by the current evaluator yet", "a `#run` block runs while compiling, where no value has a runtime address to bake into the program", "take the address in runtime code, outside the `#run` block"))
-        sema_call_memory_discard_args(args, ^check)
+        sema_call_memory_discard_args(args, program, environment, ^check)
         return None
     }
-    value: sema_check_expression(args[0].expr, None, ^check) ?? return None
-    sema_expr_expected_owned(sema_tree_node(Type.Int, TExprKind.RawAddressOf{place: TPlace.Expr{value: value}}, span), expected, check.environment.*, check.program.*, ^check.diagnostics)
+    value: sema_check_expression(args[0].expr, None, program, environment, ^check) ?? return None
+    sema_expr_expected_owned(sema_tree_node(Type.Int, TExprKind.RawAddressOf{place: TPlace.Expr{value: value}}, span), expected, environment, program, ^check.diagnostics)
 }
 
 // `mem.pin(place) -> Pin<T>` borrows the place in a write window
 // typed `Pin<T>`; it never copies it. Pinning a place that already is a
 // `Pin<T>` keeps that pin (no `Pin<Pin<T>>`). The binding's no-move view
 // fact is recorded with the binding (sema_pin_record_binding).
-sema_call_memory_pin: fn(args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+sema_call_memory_pin: fn(args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if args.len() != 1 {
         check.diagnostics.push(sema_error("E0104", span, "`pin` expects 1 argument, got {args.len()}", "a pin names one storage location", "write `mem.pin(place)`"))
-        sema_call_memory_discard_args(args, ^check)
+        sema_call_memory_discard_args(args, program, environment, ^check)
         return None
     }
     argument: args[0]
@@ -64,20 +64,20 @@ sema_call_memory_pin: fn(args: [CallArg], span: Span, expected: Type?, check: ^S
     }
     previous_root_read: check.context.suppress_partial_move_root_read
     check.context.suppress_partial_move_root_read = true
-    checked_value: sema_check_expression(target, None, ^check)
+    checked_value: sema_check_expression(target, None, program, environment, ^check)
     check.context.suppress_partial_move_root_read = previous_root_read
     checked: checked_value ?? return None
     if !sema_pin_check_call(args, ^check.diagnostics) { return None }
     if sema_pin_type(checked.ty) {
-        return sema_expr_expected_owned(checked, expected, check.environment.*, check.program.*, ^check.diagnostics)
+        return sema_expr_expected_owned(checked, expected, environment, program, ^check.diagnostics)
     }
     parameter: SemaCallParam{label: "place", name: "place", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Write, ty: Val(checked.ty), variadic: false}
     ^call_args: [CallArg]{argument}
-    ownership: sema_ownership_check_call_arguments(^check.state, "pin", [SemaCallParam]{parameter}, ^call_args, check.scopes, ^check.diagnostics)
+    ownership: sema_ownership_check_call_arguments(program, environment, ^check.state, "pin", [SemaCallParam]{parameter}, ^call_args, check.scopes, ^check.diagnostics)
     if !ownership.accepted { return None }
     pinned_ty: Type.Apply{name: SEMA_CORE_PIN, args: [Type]{checked.ty}}
     pinned: sema_tree_node(pinned_ty, TExprKind.Borrow{place: checked, access: AccessConvention.Write}, span)
-    sema_expr_expected_owned(pinned, expected, check.environment.*, check.program.*, ^check.diagnostics)
+    sema_expr_expected_owned(pinned, expected, environment, program, ^check.diagnostics)
 }
 
 // The Core identity of core.mem's Arena: `context.scratch`, the task's own
@@ -104,8 +104,8 @@ sema_call_memory_allocator_name: fn(ty: Type) -> String? {
     return None
 }
 
-sema_call_memory_discard_args: fn(args: [CallArg], check: ^SemaBodyCheck) {
-    loop argument in args { ^_: sema_check_expression(argument.expr, None, ^check) }
+sema_call_memory_discard_args: fn(args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    loop argument in args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
 }
 
 sema_call_memory_call_arg: fn(argument: CallArg, value: TExpr, borrow: Bool, mut_borrow: Bool) -> TCallArg {
@@ -127,15 +127,15 @@ sema_call_memory_call_arg: fn(argument: CallArg, value: TExpr, borrow: Bool, mut
     }
 }
 
-sema_call_memory_static_arity: fn(method: String, over: Bool, args: [CallArg], span: Span, check: ^SemaBodyCheck) -> Bool {
+sema_call_memory_static_arity: fn(method: String, over: Bool, args: [CallArg], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     if args.len() == 1 { return true }
     fix: if over { "write `mem.Fixed.over(bytes)`" } else { "write `mem.Fixed.new(size: N)`" }
     check.diagnostics.push(sema_error("E0103", span, "`Fixed.{method}` has the wrong number of arguments", "a fixed allocator needs one size or backing buffer", fix))
-    sema_call_memory_discard_args(args, ^check)
+    sema_call_memory_discard_args(args, program, environment, ^check)
     return false
 }
 
-sema_call_memory_compiletime_int: fn(expression: Expr, checked: TExpr, check: SemaBodyCheck) -> Int? {
+sema_call_memory_compiletime_int: fn(expression: Expr, checked: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Int? {
     comptime_value: sema_expr_comptime_value(checked, check.context)
     if comptime_value == .Val(value) {
         number: if value == {
@@ -150,7 +150,7 @@ sema_call_memory_compiletime_int: fn(expression: Expr, checked: TExpr, check: Se
             index: sema_scope_resolve_index(check.scopes, name) ?? return None
             symbol: check.scopes.bindings[index].symbol
             if symbol.kind != SymbolKind.Constant { return None }
-            declaration: sema_scope_resolve_declaration(check.environment.*, check.program.*, symbol.id) ?? return None
+            declaration: sema_scope_resolve_declaration(environment, program, symbol.id) ?? return None
             if declaration == .Const(definition) && definition.ct == .Val(inner) && inner == .Int(number) { Val(number) } else { None }
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
@@ -170,7 +170,7 @@ sema_call_memory_reads_runtime_local: fn(expression: Expr, scopes: SemaScopeTabl
     return false
 }
 
-sema_call_memory_check_fixed_buffer: fn(argument: CallArg, value: TExpr, check: ^SemaBodyCheck) -> Bool {
+sema_call_memory_check_fixed_buffer: fn(argument: CallArg, value: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     fixed_bytes: if value.ty == {
         .FixedList(element, length) -> element == Type.IntN{signed: false, bits: 8} && (measure_literal_value(length) ?? 0) > 0
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
@@ -188,7 +188,7 @@ sema_call_memory_check_fixed_buffer: fn(argument: CallArg, value: TExpr, check: 
     }
     parameter: SemaCallParam{label: "buffer", name: "buffer", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Write, ty: Val(value.ty), variadic: false}
     ^call_args: [CallArg]{argument}
-    ownership: sema_ownership_check_call_arguments(^check.state, "Fixed.over", [SemaCallParam]{parameter}, ^call_args, check.scopes, ^check.diagnostics)
+    ownership: sema_ownership_check_call_arguments(program, environment, ^check.state, "Fixed.over", [SemaCallParam]{parameter}, ^call_args, check.scopes, ^check.diagnostics)
     return ownership.accepted && ownership.complete
 }
 
@@ -208,37 +208,37 @@ SEMA_CORE_ROLE_FIXED_OVER: "FixedOver"
 // storage, checked before any argument is. Every route that calls a Core
 // module's function (`mem.address_of(place)`, `mem.pin(place)`) asks here
 // once it resolves the declaration, before it checks the call's arguments.
-sema_call_try_memory_place: fn(target: SemaCallDirectTarget, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    role: sema_core_symbol_role(check.program.registration_graph, target.symbol)
+sema_call_try_memory_place: fn(target: SemaCallDirectTarget, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    role: sema_core_symbol_role(program.registration_graph, target.symbol)
     if role == SEMA_CORE_ROLE_MEM_PIN {
-        return SemaMethodSpecialCheck{handled: true, value: sema_call_memory_pin(args, span, expected, ^check)}
+        return SemaMethodSpecialCheck{handled: true, value: sema_call_memory_pin(args, span, expected, program, environment, ^check)}
     }
     if role == SEMA_CORE_ROLE_MEM_ADDRESS_OF {
-        return SemaMethodSpecialCheck{handled: true, value: sema_call_memory_address_of(args, span, expected, ^check)}
+        return SemaMethodSpecialCheck{handled: true, value: sema_call_memory_address_of(args, span, expected, program, environment, ^check)}
     }
     SemaMethodSpecialCheck{handled: false, value: None}
 }
 
 // Whether `target` fills the MemAddressOf or MemPin role. Its call is a place
 // operation only through its module (sema_call_try_memory_place).
-sema_call_memory_place_target: fn(target: SemaCallDirectTarget, check: SemaBodyCheck) -> Bool {
-    role: sema_core_symbol_role(check.program.registration_graph, target.symbol)
+sema_call_memory_place_target: fn(target: SemaCallDirectTarget, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    role: sema_core_symbol_role(program.registration_graph, target.symbol)
     role == SEMA_CORE_ROLE_MEM_ADDRESS_OF || role == SEMA_CORE_ROLE_MEM_PIN
 }
 
 // The role of the Core static that `receiver.method` calls (`mem.Fixed.new`
 // fills FixedFrame), or "" when it calls none that fills a role.
-sema_call_memory_static_role: fn(receiver: Expr, method: String, check: SemaBodyCheck) -> String {
-    owner: sema_call_static_source_owner(receiver, method, [Type]{}, check) ?? return ""
+sema_call_memory_static_role: fn(receiver: Expr, method: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String {
+    owner: sema_call_static_source_owner(receiver, method, [Type]{}, program, environment, check) ?? return ""
     if owner.symbol.kind != SymbolKind.Type || !module_is_core(owner.symbol.module_identity) { return "" }
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     row: sema_type_graph_nominal_row(graph, owner.symbol.id) ?? return ""
     sema_core_method_role(graph, row, method)
 }
 
 // Whether `receiver.method` calls one of Fixed's constructors.
-sema_call_memory_fixed_constructor: fn(receiver: Expr, method: String, check: SemaBodyCheck) -> Bool {
-    role: sema_call_memory_static_role(receiver, method, check)
+sema_call_memory_fixed_constructor: fn(receiver: Expr, method: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    role: sema_call_memory_static_role(receiver, method, program, environment, check)
     role == SEMA_CORE_ROLE_FIXED_FRAME || role == SEMA_CORE_ROLE_FIXED_OVER
 }
 
@@ -249,12 +249,12 @@ sema_call_memory_fixed_constructor: fn(receiver: Expr, method: String, check: Se
 // a lexical binding. Every static call passes here first, so a binding's
 // permission covers its own initializer only, never a constructor nested in
 // its arguments.
-sema_call_try_memory_fixed: fn(owner: Symbol, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_try_memory_fixed: fn(owner: Symbol, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     fixed_allowed: check.context.allow_fixed_constructor
     check.context.allow_fixed_constructor = false
     unhandled: SemaMethodSpecialCheck{handled: false, value: None}
     if !module_is_core(owner.module_identity) { return unhandled }
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     row: sema_type_graph_nominal_row(graph, owner.id) ?? return unhandled
     role: sema_core_method_role(graph, row, method)
     over: role == SEMA_CORE_ROLE_FIXED_OVER
@@ -262,18 +262,18 @@ sema_call_try_memory_fixed: fn(owner: Symbol, method: String, args: [CallArg], s
     if !fixed_allowed {
         check.diagnostics.push(sema_error("E0103", span, "`Fixed.{method}` must directly initialize a lexical binding", "the Fixed handle borrows inline storage whose lifetime and drop order are fixed at its declaration", "write `fixed: mem.Fixed.{method}(…)`"))
     }
-    if !sema_call_memory_static_arity(method, over, args, span, ^check) {
+    if !sema_call_memory_static_arity(method, over, args, span, program, environment, ^check) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     rejected: SemaMethodSpecialCheck{handled: true, value: None}
     argument: args[0]
     required: if over { None } else { Val(Type.Int) }
-    checked: sema_check_expression(argument.expr, required, ^check) ?? return rejected
-    if over && !sema_call_memory_check_fixed_buffer(argument, checked, ^check) { return rejected }
+    checked: sema_check_expression(argument.expr, required, program, environment, ^check) ?? return rejected
+    if over && !sema_call_memory_check_fixed_buffer(argument, checked, program, environment, ^check) { return rejected }
     ^constructor: TAllocCtor.FixedOver
     ^tree_value: checked
     if !over {
-        size: sema_call_memory_fixed_size(argument, checked, span, ^check) ?? return rejected
+        size: sema_call_memory_fixed_size(argument, checked, span, program, environment, ^check) ?? return rejected
         constructor = TAllocCtor.Fixed{size: size}
         tree_value = sema_expr_unbounded_integer_literal(size, argument.span)
     }
@@ -283,22 +283,22 @@ sema_call_try_memory_fixed: fn(owner: Symbol, method: String, args: [CallArg], s
     module_row: graph.modules[row.module_index]
     fixed_ty: Type.Named{name: sema_checked_nominal_key(graph, module_row, module_row.nominals[row.row])}
     value: sema_tree_node(fixed_ty, TExprKind.AllocNew{ctor: constructor, args: tree_args}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, environment, program, ^check.diagnostics)}
 }
 
 // The byte size of `Fixed.new(size)`, whose argument `argument` is checked as
 // `checked`: a positive compile-time Int, else E0103. None too while body-level
 // comptime staging has yet to resolve it.
-sema_call_memory_fixed_size: fn(argument: CallArg, checked: TExpr, span: Span, check: ^SemaBodyCheck) -> Int? {
+sema_call_memory_fixed_size: fn(argument: CallArg, checked: TExpr, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Int? {
     refused: sema_error("E0103", argument.span, "`Fixed.new` needs a positive compile-time byte size", "runtime-sized storage cannot become an inline fixed array in the current stack frame", "use a positive literal or comptime integer, e.g. `mem.Fixed.new(size: 4096)`")
-    ^size_value: sema_call_memory_compiletime_int(argument.expr, checked, check)
+    ^size_value: sema_call_memory_compiletime_int(argument.expr, checked, program, environment, check)
     if size_value == None && sema_call_memory_reads_runtime_local(argument.expr, check.scopes) {
         check.diagnostics.push(refused)
         return None
     }
     if size_value == None {
-        staged: sema_comptime_body_value_find(check.context, check.environment.module_identity, sema_scope_function_owner_key(check.scopes), argument.span, span) ?? {
-            ^_: sema_comptime_body_capture(^check.context, check.environment.*, check.program.*, check.scopes, "Fixed.new size", argument.expr, Type.Int, argument.span, span)
+        staged: sema_comptime_body_value_find(check.context, environment.module_identity, sema_scope_function_owner_key(check.scopes), argument.span, span) ?? {
+            ^_: sema_comptime_body_capture(^check.context, environment, program, check.scopes, "Fixed.new size", argument.expr, Type.Int, argument.span, span)
             return None
         }
         size_value = if staged.value == {
@@ -315,11 +315,11 @@ sema_call_memory_fixed_size: fn(argument: CallArg, checked: TExpr, span: Span, c
     Val(size)
 }
 
-sema_call_memory_record_allocator_effect: fn(name: String, method: String, result_type: Type, span: Span, check: ^SemaBodyCheck) -> Bool {
+sema_call_memory_record_allocator_effect: fn(name: String, method: String, result_type: Type, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     row: [EffectRowEntry]{EffectRowEntry{name: "Mem", span: span}}
     sema_effect_record_intrinsic_fact(
-        check.environment.*,
-        check.program.*,
+        environment,
+        program,
         check.scopes,
         ^check.context,
         "{name}.{method}",
@@ -335,7 +335,7 @@ sema_call_memory_record_allocator_effect: fn(name: String, method: String, resul
     )
 }
 
-sema_call_memory_allocator_method: fn(receiver: Expr, receiver_value: TExpr, name: String, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_memory_allocator_method: fn(receiver: Expr, receiver_value: TExpr, name: String, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     ^updated_args: args
     if method != "alloc" && method != "try_alloc" && method != "reset" {
         return SemaMethodSpecialCheck{handled: false, value: None}
@@ -343,7 +343,7 @@ sema_call_memory_allocator_method: fn(receiver: Expr, receiver_value: TExpr, nam
     expected_arity: if method == "reset" { 0 } else { 1 }
     if updated_args.len() != expected_arity {
         check.diagnostics.push(sema_error("E0103", span, "`{name}.{method}` takes {expected_arity} argument{if expected_arity == 1 { "" } else { "s" }}", if method == "reset" { "reset clears all allocations, keeping the backing buffer" } else { "pass the value you want to store in the allocator" }, if method == "reset" { "write `{name}.reset()`" } else { "write `{name}.{method}(my_value)`" }))
-        sema_call_memory_discard_args(updated_args, ^check)
+        sema_call_memory_discard_args(updated_args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     if method == "reset" {
@@ -359,7 +359,7 @@ sema_call_memory_allocator_method: fn(receiver: Expr, receiver_value: TExpr, nam
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
         result_type: Type.Named{name: "Unit"}
-        if !sema_call_memory_record_allocator_effect(name, method, result_type, span, ^check) {
+        if !sema_call_memory_record_allocator_effect(name, method, result_type, span, program, environment, ^check) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
         receiver_is_ident: if receiver == {
@@ -378,26 +378,26 @@ sema_call_memory_allocator_method: fn(receiver: Expr, receiver_value: TExpr, nam
             }
         }
         value: sema_tree_node(result_type, TExprKind.HandleMethod{receiver: receiver_value, operation: BodyHandleOp.AllocReset, args: [TExpr]{}}, span)
-        return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
+        return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, environment, program, ^check.diagnostics)}
     }
-    payload: sema_check_expression(updated_args[0].expr, None, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    payload: sema_check_expression(updated_args[0].expr, None, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     parameter: SemaCallParam{label: "value", name: "value", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Move, ty: Val(payload.ty), variadic: false}
     // `arena.alloc(v)` records no receiver write: it reads the allocator
     // handle (only `reset` writes it). On an allocator name that read is no
     // place read, so the arena's own views never meet it; the name's moves were
     // checked when it was read (sema_ownership_check_root_base_use).
-    ownership: if receiver == .Ident(_, _, _) { sema_ownership_check_allocator_handle_call(^check, "{name}.{method}", receiver, [SemaCallParam]{parameter}, ^updated_args, span) } else { sema_ownership_check_method_call(^check, "{name}.{method}", receiver, AccessConvention.Read, [SemaCallParam]{parameter}, ^updated_args, span) }
+    ownership: if receiver == .Ident(_, _, _) { sema_ownership_check_allocator_handle_call(program, environment, ^check, "{name}.{method}", receiver, [SemaCallParam]{parameter}, ^updated_args, span) } else { sema_ownership_check_method_call(program, environment, ^check, "{name}.{method}", receiver, AccessConvention.Read, [SemaCallParam]{parameter}, ^updated_args, span) }
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     view: Type.Tagged{marker: TagMarker.Internal{internal_tag: InternalTag.AllocatorView}, inner: payload.ty}
     result: if method == "try_alloc" { Type.Result{ok: view, err: Type.Named{name: SEMA_CORE_ALLOC_ERROR}} } else { view }
     operation: if method == "try_alloc" { BodyHandleOp.AllocTryAlloc } else { BodyHandleOp.AllocAlloc }
-    if !sema_call_memory_record_allocator_effect(name, method, result, span, ^check) {
+    if !sema_call_memory_record_allocator_effect(name, method, result, span, program, environment, ^check) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     value: sema_tree_node(result, TExprKind.HandleMethod{receiver: receiver_value, operation: operation, args: [TExpr]{payload}}, span)
-    return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
+    return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, environment, program, ^check.diagnostics)}
 }
 
 SemaCallMemoryGuard: struct {
@@ -496,10 +496,10 @@ sema_call_memory_guard_tree_projection: fn(value: TExpr, parameter: String) -> [
     return Val(fields)
 }
 
-sema_call_memory_guard_projection_stored: fn(path: [TFieldRef], check: SemaBodyCheck) -> Bool {
+sema_call_memory_guard_projection_stored: fn(path: [TFieldRef], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     loop reference in path {
         if reference.owner == .Val(owner) {
-            declaration: sema_scope_resolve_declaration(check.environment.*, check.program.*, owner)
+            declaration: sema_scope_resolve_declaration(environment, program, owner)
             if declaration == .Val(item) && item == .Struct(definition) {
                 loop field in definition.fields {
                     if field.name == reference.name && field.computed != None { return false }
@@ -521,17 +521,17 @@ sema_call_memory_guard_paths_overlap: fn(first: [TFieldRef], second: [TFieldRef]
     return true
 }
 
-sema_call_memory_guard_check_lambda: fn(argument: CallArg, value_type: Type, return_type: Type?, editable: Bool, check: ^SemaBodyCheck) -> TExpr? {
+sema_call_memory_guard_check_lambda: fn(argument: CallArg, value_type: Type, return_type: Type?, editable: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     expected: Type.Fn{params: [Type]{value_type}, ret: return_type, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
     if argument.expr == .Lambda(_, _) {
-        return sema_expression_lambda_host_callback(argument.expr, Val(expected), editable, ^check)
+        return sema_expression_lambda_host_callback(argument.expr, Val(expected), editable, program, environment, ^check)
     }
-    _: sema_check_expression(argument.expr, None, ^check)
+    _: sema_check_expression(argument.expr, None, program, environment, ^check)
     check.diagnostics.push(sema_error("E0112", argument.span, "a SharedGuard operation needs a lambda", "the callback runs while the guard protects its value", "write a one-parameter lambda, such as `value -> value.field`"))
     return None
 }
 
-sema_call_memory_shared_guard_method: fn(receiver: Expr, receiver_value: TExpr, guard: SemaCallMemoryGuard, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_memory_shared_guard_method: fn(receiver: Expr, receiver_value: TExpr, guard: SemaCallMemoryGuard, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if method != "map" && method != "split" && method != "wait" {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
@@ -543,27 +543,27 @@ sema_call_memory_shared_guard_method: fn(receiver: Expr, receiver_value: TExpr, 
             else -> "write `guard.wait(condition, fn(value) {{ predicate }})`"
         }
         check.diagnostics.push(sema_error("E0104", span, "`{method}` expects {wanted} argument{if wanted == 1 { "" } else { "s" }}, got {args.len()}", if method == "wait" { "waiting needs one Condition and one predicate" } else { "projecting a guard needs the expected number of field closures" }, guidance))
-        sema_call_memory_discard_args(args, ^check)
+        sema_call_memory_discard_args(args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     if method == "wait" {
         if !guard.editable {
             check.diagnostics.push(sema_error("E0205", span, "`SharedGuard.wait` needs an edit guard", "waiting releases and reacquires exclusive access before the predicate is checked again", "create this guard with `guard_edit()`"))
         }
-        condition: sema_check_expression(args[0].expr, Val(Type.Named{name: "Condition"}), ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-        predicate: sema_call_memory_guard_check_lambda(args[1], guard.value_type, Val(Type.Bool), false, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        condition: sema_check_expression(args[0].expr, Val(Type.Named{name: "Condition"}), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+        predicate: sema_call_memory_guard_check_lambda(args[1], guard.value_type, Val(Type.Bool), false, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
         if predicate.kind == .Lambda(lambda) {
             // `wait` records no receiver convention: the edit guard is required
             // (E0205 above), but the guard binding takes no `^` mark.
-            if !sema_ownership_check_call_receiver(^check, receiver, AccessConvention.Read, span) {
+            if !sema_ownership_check_call_receiver(program, environment, ^check, receiver, AccessConvention.Read, span) {
                 return SemaMethodSpecialCheck{handled: true, value: None}
             }
             // Waiting blocks until a notify; it reads no clock.
-            if !sema_effect_record_intrinsic_effects(^check, "SharedGuard.wait", span, [EffectRowEntry]{EffectRowEntry{name: "Time.Wait", span: span}}) {
+            if !sema_effect_record_intrinsic_effects(program, environment, ^check, "SharedGuard.wait", span, [EffectRowEntry]{EffectRowEntry{name: "Time.Wait", span: span}}) {
                 return SemaMethodSpecialCheck{handled: true, value: None}
             }
             value: sema_tree_node(Type.Result{ok: Type.Named{name: "Unit"}, err: Type.String}, TExprKind.SharedGuardWait{guard: receiver_value, condition: condition, predicate: lambda}, span)
-            return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
+            return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, environment, program, ^check.diagnostics)}
         }
         check.diagnostics.push(sema_error("E0112", args[1].span, "`SharedGuard.wait` predicate must be a lambda", "wait rechecks the predicate after each wake", "write `value -> predicate`"))
         return SemaMethodSpecialCheck{handled: true, value: None}
@@ -581,7 +581,7 @@ sema_call_memory_shared_guard_method: fn(receiver: Expr, receiver_value: TExpr, 
                 updated_args[index].expr = Expr.Lambda{lambda: updated_lambda, id: AST_NODE_GENERATED}
             }
         }
-        callback: sema_call_memory_guard_check_lambda(args[index], guard.value_type, None, guard.editable, ^check) ?? {
+        callback: sema_call_memory_guard_check_lambda(args[index], guard.value_type, None, guard.editable, program, environment, ^check) ?? {
             paths.push(None)
             values.push(None)
             index += 1
@@ -594,7 +594,7 @@ sema_call_memory_shared_guard_method: fn(receiver: Expr, receiver_value: TExpr, 
         path: sema_call_memory_guard_tree_projection(callback, parameter_name)
         ^path_valid: path != None
         if path_valid {
-            path_valid = sema_call_memory_guard_projection_stored(path ?? [TFieldRef]{}, check)
+            path_valid = sema_call_memory_guard_projection_stored(path ?? [TFieldRef]{}, program, environment, check)
         }
         if !path_valid {
             check.diagnostics.push(sema_error("E0215", expr_span(args[index].expr), "`SharedGuard.{method}` needs a stored field projection", "a projected guard must keep a stable stored place inside the value protected by the original lock; computed fields are values, not places", "write a direct projection such as `guard.map(fn(value) {{ value.field }})`"))
@@ -615,19 +615,19 @@ sema_call_memory_shared_guard_method: fn(receiver: Expr, receiver_value: TExpr, 
     first_callback: values[0] ?? return SemaMethodSpecialCheck{handled: true, value: None}
     if method == "map" {
         projection: paths[0] ?? return SemaMethodSpecialCheck{handled: true, value: None}
-        if !sema_ownership_check_method_receiver(^check, receiver, AccessConvention.Move, method, span) {
+        if !sema_ownership_check_method_receiver(program, environment, ^check, receiver, AccessConvention.Move, method, span) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
         mapped_type: sema_call_signature_return(first_callback.ty) ?? Type.Named{name: "Unit"}
         mapped_guard: Type.Tagged{marker: guard.marker, inner: Type.Apply{name: "SharedGuard", args: [Type]{mapped_type}}}
         guard_row: sema_arena_adopt(^check.context, receiver_value)
         value: sema_node(^check.context, mapped_guard, NodeKind.SharedGuardMap{guard: guard_row, path: projection, editable: guard.editable}, span)
-        return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
+        return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, environment, program, ^check.diagnostics)}
     }
     second_callback: values[1] ?? return SemaMethodSpecialCheck{handled: true, value: None}
     first_path: paths[0] ?? return SemaMethodSpecialCheck{handled: true, value: None}
     second_path: paths[1] ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    if !sema_ownership_check_method_receiver(^check, receiver, AccessConvention.Move, method, span) {
+    if !sema_ownership_check_method_receiver(program, environment, ^check, receiver, AccessConvention.Move, method, span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     first_type: sema_call_signature_return(first_callback.ty) ?? Type.Named{name: "Unit"}
@@ -637,29 +637,29 @@ sema_call_memory_shared_guard_method: fn(receiver: Expr, receiver_value: TExpr, 
     result_type: Type.Tuple{fields: [TypeTupleField]{TypeTupleField{name: "first", ty: first_guard}, TypeTupleField{name: "second", ty: second_guard}}}
     guard_row: sema_arena_adopt(^check.context, receiver_value)
     value: sema_node(^check.context, result_type, NodeKind.SharedGuardSplit{guard: guard_row, first: first_path, second: second_path, editable: guard.editable}, span)
-    return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
+    return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, environment, program, ^check.diagnostics)}
 }
 
-sema_call_try_memory_method: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_try_memory_method: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     allocator: sema_call_memory_allocator_name(receiver_value.ty)
     if allocator != None {
-        return sema_call_memory_allocator_method(receiver, receiver_value, allocator, method, args, span, expected, ^check)
+        return sema_call_memory_allocator_method(receiver, receiver_value, allocator, method, args, span, expected, program, environment, ^check)
     }
-    step: sema_call_try_raw_pointer_step(receiver, receiver_value, method, args, span, expected, ^check)
+    step: sema_call_try_raw_pointer_step(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if step.handled { return step }
     guard: sema_call_memory_guard_shape(receiver, receiver_value.ty, check.scopes)
     if guard != None {
-        return sema_call_memory_shared_guard_method(receiver, receiver_value, guard, method, args, span, expected, ^check)
+        return sema_call_memory_shared_guard_method(receiver, receiver_value, guard, method, args, span, expected, program, environment, ^check)
     }
     // `Condition.notify_one()` and `.notify_all()` wake one or every waiter; the value is Unit.
     if receiver_value.ty == .Named(name) {
         if name == "Condition" && args.is_empty() && (method == "notify_one" || method == "notify_all") {
             condition_row: sema_arena_adopt(^check.context, receiver_value)
             value: sema_node(^check.context, Type.Named{name: "Unit"}, NodeKind.ConditionNotify{condition: condition_row, all: method == "notify_all"}, span)
-            return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
+            return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(value, expected, environment, program, ^check.diagnostics)}
         }
     }
-    sema_call_try_shared_owner_method(receiver, receiver_value, method, args, span, expected, ^check)
+    sema_call_try_shared_owner_method(receiver, receiver_value, method, args, span, expected, program, environment, ^check)
 }
 
 // `p.offset(n)` / `p.byte_offset(n)` on a raw pointer `*T`: the pointer `n`
@@ -668,7 +668,7 @@ sema_call_try_memory_method: fn(receiver: Expr, receiver_value: TExpr, method: S
 // sentry checks the new pointer where it is read or written. The method is
 // checked as a call of the core.mem function that fills the InlinePtrOffset
 // / InlinePtrByteOffset role, which the compiler builds inline.
-sema_call_try_raw_pointer_step: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_try_raw_pointer_step: fn(receiver: Expr, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     unhandled: SemaMethodSpecialCheck{handled: false, value: None}
     rejected: SemaMethodSpecialCheck{handled: true, value: None}
     role: if method == {
@@ -689,20 +689,20 @@ sema_call_try_raw_pointer_step: fn(receiver: Expr, receiver_value: TExpr, method
         check.diagnostics.push(sema_call_arity_diagnostic(method, 1, args.len(), false, span))
         return rejected
     }
-    if sema_call_core_module_identity(check.environment.*, check.program.*, "core.mem") == None {
+    if sema_call_core_module_identity(environment, program, "core.mem") == None {
         check.diagnostics.push(sema_error("E3102", span, "`{method}` on a raw pointer is part of the low-level tier", "stepping a `Ptr` needs the discovery gate", "add `use core.mem;`"))
         return rejected
     }
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     filler: sema_core_role_function(graph, role) ?? {
         check.diagnostics.push(sema_missing_core_role(role, span))
         return rejected
     }
-    target: sema_call_core_source_target(check.environment.*, check.program.*, filler.module_identity, filler.name, element_args, span, true, ^check.diagnostics) ?? return rejected
+    target: sema_call_core_source_target(environment, program, filler.module_identity, filler.name, element_args, span, true, ^check.diagnostics) ?? return rejected
     ^call_args: [CallArg]{CallArg{convention: AccessConvention.Read, expr: receiver, span: expr_span(receiver), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}
     loop argument in args { call_args.push(argument.copy()) }
     check.scopes.ownership_call_depth += 1
-    value: sema_call_core_check_source_owned(target, method, element_args, call_args, span, expected, ^check)
+    value: sema_call_core_check_source_owned(target, method, element_args, call_args, span, expected, program, environment, ^check)
     check.scopes.ownership_call_depth -= 1
     SemaMethodSpecialCheck{handled: true, value: value}
 }

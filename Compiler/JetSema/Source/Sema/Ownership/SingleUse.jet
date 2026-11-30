@@ -114,9 +114,9 @@ sema_single_use_job_calls: fn(methods: [String]) -> String {
 // The duty transfers on `y: x`: the move marks `x` consumed and `y` owns it.
 // The binding is keyed by its symbol's id. A record or tuple that holds the
 // duty in its fields is also consumed once each of those fields is moved out.
-sema_single_use_note_binding: fn(check: ^SemaBodyCheck, symbol: Symbol) {
+sema_single_use_note_binding: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, symbol: Symbol) {
     ty: symbol.ty ?? return
-    if !sema_single_use_type(ty, check.environment.*, check.program.*) {
+    if !sema_single_use_type(ty, environment, program) {
         return
     }
     row: sema_ownership_last_row(check.state, symbol.id)
@@ -125,8 +125,8 @@ sema_single_use_note_binding: fn(check: ^SemaBodyCheck, symbol: Symbol) {
     }
     sema_ownership_set_single_use(^check.state, row)
     check.state.declarations[row].duty_methods = sema_single_use_duty_methods(ty)
-    check.state.declarations[row].duty_fields = sema_single_use_duty_fields(ty, check)
-    check.state.declarations[row].lendable = sema_single_use_lendable(ty, check)
+    check.state.declarations[row].duty_fields = sema_single_use_duty_fields(ty, program, environment, check)
+    check.state.declarations[row].lendable = sema_single_use_lendable(ty, program, environment, check)
 }
 
 // Whether a plain write of `value` to the binding `id` leaves it owing
@@ -150,30 +150,30 @@ sema_single_use_note_cleared: fn(check: ^SemaBodyCheck, symbol: Symbol) {
 
 // After any other plain write to `symbol`'s local binding: given a value
 // again, it owes its job once more. A parameter never owes it.
-sema_single_use_note_write: fn(check: ^SemaBodyCheck, symbol: Symbol) {
+sema_single_use_note_write: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, symbol: Symbol) {
     row: sema_ownership_last_row(check.state, symbol.id)
     if row < 0 || check.state.declarations[row].parameter { return }
     ty: symbol.ty ?? return
-    if sema_single_use_type(ty, check.environment.*, check.program.*) { sema_ownership_set_single_use(^check.state, row) }
+    if sema_single_use_type(ty, environment, program) { sema_ownership_set_single_use(^check.state, row) }
 }
 
 // The fields of a tuple or of a struct (not itself `#SingleUse`) that hold
 // its duty; empty when only a move of the whole value discharges it.
-sema_single_use_duty_fields: fn(ty: Type, check: SemaBodyCheck) -> [String] {
+sema_single_use_duty_fields: fn(ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> [String] {
     ^fields: [String]{}
     if ty == {
         .Tuple(members) -> {
             loop member in members {
-                if sema_single_use_type(member.ty, check.environment.*, check.program.*) {
+                if sema_single_use_type(member.ty, environment, program) {
                     fields.push(member.name)
                 }
             }
         }
         .Named(_) | .Apply(_, _) | .Never -> {
             name: type_written_head(ty)
-            if sema_single_use_declared(name, check.environment.*, check.program.*) { return fields }
-            graph: check.program.registration_graph
-            caller: sema_type_module_row(graph, check.environment.module_identity)
+            if sema_single_use_declared(name, environment, program) { return fields }
+            graph: program.registration_graph
+            caller: sema_type_module_row(graph, environment.module_identity)
             row: sema_copy_fork_row_at(ty, graph, caller) ?? return fields
             nominal: graph.modules[row.module_index].nominals[row.row]
             if nominal.kind != SemaRegistrationNominalKind.Struct { return fields }
@@ -218,15 +218,15 @@ sema_single_use_argument: fn(state: SemaOwnershipState, expr: Expr, scopes: Sema
 // and the holder may be lent. A declared `#SingleUse` value, a task, and a
 // List, Option, Result, Map, tuple or type argument holding one are moved
 // only (E0142).
-sema_single_use_lendable: fn(ty: Type, check: SemaBodyCheck) -> Bool {
+sema_single_use_lendable: fn(ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if sema_stmt_for_in_type_requires_owned_iteration(ty) { return false }
     if ty == {
-        .Never -> return !sema_single_use_declared("Never", check.environment.*, check.program.*)
-        .Named(name) -> return !sema_single_use_declared(name, check.environment.*, check.program.*)
+        .Never -> return !sema_single_use_declared("Never", environment, program)
+        .Named(name) -> return !sema_single_use_declared(name, environment, program)
         .Apply(name, args) -> {
-            if sema_single_use_declared(name, check.environment.*, check.program.*) { return false }
+            if sema_single_use_declared(name, environment, program) { return false }
             loop arg in args {
-                if sema_single_use_type(arg, check.environment.*, check.program.*) { return false }
+                if sema_single_use_type(arg, environment, program) { return false }
             }
             return true
         }
@@ -444,21 +444,21 @@ sema_single_use_check_paths: fn(check: ^SemaBodyCheck, paths: [[Bool]]) {
 // Discarding a `#SingleUse` value this way is legal only in an audited
 // `#Unsafe("reason")` region or function (E0143). The value is consumed even
 // on the E0143 path, so no E0140 cascades at scope end.
-sema_single_use_check_consume: fn(call: Call, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_single_use_check_consume: fn(call: Call, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     if call.args.len() != 1 {
         check.diagnostics.push(sema_error("E0103", call.name_span, "`consume` discards exactly one value", "`drop` throws a single value away, running its cleanup", "e.g. consume(x)"))
         loop argument_index in 0..<call.args.len() {
-            ^_: sema_check_expression(call.args[argument_index].expr, None, ^check)
+            ^_: sema_check_expression(call.args[argument_index].expr, None, program, environment, ^check)
         }
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
     argument: call.args[0]
-    value: sema_check_expression(argument.expr, None, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    value: sema_check_expression(argument.expr, None, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     if argument.expr == .Ident(name, span, _) {
         if check.context.unsafe_depth == 0 && sema_single_use_argument(check.state, argument.expr, check.scopes) != None {
             check.diagnostics.push(sema_single_use_diag_unaudited(name, span))
         }
-        if !sema_ownership_mark_move(^check.state, argument.expr, check.scopes, "`consume`", ^check.diagnostics) {
+        if !sema_ownership_mark_move(program, environment, ^check.state, argument.expr, check.scopes, "`consume`", ^check.diagnostics) {
             return SemaDirectSpecialCheck{handled: true, value: None}
         }
     }

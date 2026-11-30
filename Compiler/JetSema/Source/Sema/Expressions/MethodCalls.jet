@@ -5,7 +5,6 @@ use jet_foundation.[
     AccessConvention,
     NodeKind,
     module_is_core,
-    foundation_link_inner,
     CallArg,
     Diagnostic,
     Expr,
@@ -19,23 +18,23 @@ use jet_foundation.[
     type_name,
 ]
 
-sema_expr_check_method_call: fn(receiver: Expr, method: String, method_span: Span, owner_type_args: [Type], type_args: [Type], args: [CallArg], expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_method_call: fn(receiver: Expr, method: String, method_span: Span, owner_type_args: [Type], type_args: [Type], args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     // L0505 / L0506: a growing call in a loop of a `core.mem` file, or inside
     // a `#Context` block that names no allocator, may reach the global heap.
     if method == "push" || method == "append" || method == "insert" || method == "add" || method == "add_new" {
-        if check.scopes.loop_depth > 0 && sema_stmt_module_uses_core_mem(check) {
+        if check.scopes.loop_depth > 0 && sema_stmt_module_uses_core_mem(program, environment, check) {
             check.diagnostics.push(sema_lint("L0505", method_span, "Heap growth inside a loop — consider an arena", "Each `push` may allocate on the global heap; in a hot loop that adds up", "Bind `arena: mem.Arena.new()` outside the loop and use `arena.alloc(…)` for scratch data"))
         }
         if check.scopes.context_allocation == 1 {
             check.diagnostics.push(sema_lint("L0506", method_span, "Hidden allocation inside `#Context` without an allocator", "This call may allocate on the global heap while a scoped context is active", "Add `allocator: …` to the `#Context(…)` fields, or move the allocation outside the block"))
         }
     }
-    sema_expr_lint_unit_scalar_rewrap(receiver, method, args, method_span, ^check)
+    sema_expr_lint_unit_scalar_rewrap(receiver, method, args, method_span, program, environment, ^check)
     // This rule a=A: `.new(...)` leaves only the static receiver implicit; the
     // ordinary expected type names it (E0356 when there is none).
     if receiver == .Ident(receiver_name, receiver_span, _) && receiver_name == "" {
         owner: sema_expr_inferred_new_owner(expected) ?? {
-            loop argument in args { ^_: sema_check_expression(argument.expr, None, ^check) }
+            loop argument in args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
             check.diagnostics.push(sema_error("E0356", method_span, "`.new(...)` needs one known receiver type here", "the inferred constructor uses the surrounding expected type; Jet does not search a global constructor registry", "write the full `Type.new(...)` form, or use `.new(...)` where its type is already expected"))
             return None
         }
@@ -50,31 +49,31 @@ sema_expr_check_method_call: fn(receiver: Expr, method: String, method_span: Spa
             .Named(name) -> owner_name = name
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
         }
-        return sema_expr_check_method_call(Expr.Ident{name: owner_name, span: receiver_span, id: AST_NODE_GENERATED}, method, method_span, inferred_args, type_args, args, expected, ^check)
+        return sema_expr_check_method_call(Expr.Ident{name: owner_name, span: receiver_span, id: AST_NODE_GENERATED}, method, method_span, inferred_args, type_args, args, expected, program, environment, ^check)
     }
-    context_get: sema_context_get(receiver, method, method_span, args, expected, ^check)
+    context_get: sema_context_get(receiver, method, method_span, args, expected, program, environment, ^check)
     if context_get.handled { return context_get.value }
-    dsl_literal: sema_expression_dsl_static_method_call(receiver, method, method_span, owner_type_args, type_args, args, expected, ^check)
+    dsl_literal: sema_expression_dsl_static_method_call(receiver, method, method_span, owner_type_args, type_args, args, expected, program, environment, ^check)
     if dsl_literal.handled { return dsl_literal.value }
-    explicit_unit: sema_expr_try_explicit_unit_method(receiver, method, method_span, args, expected, ^check)
+    explicit_unit: sema_expr_try_explicit_unit_method(receiver, method, method_span, args, expected, program, environment, ^check)
     if explicit_unit.handled { return explicit_unit.value }
-    enum_variant: sema_expression_enum_variant_call(receiver, method, method_span, owner_type_args, type_args, args, expected, ^check)
+    enum_variant: sema_expression_enum_variant_call(receiver, method, method_span, owner_type_args, type_args, args, expected, program, environment, ^check)
     if enum_variant.handled { return enum_variant.value }
-    receipt_attach: sema_receipt_try_attach(receiver, method, method_span, args, expected, ^check)
+    receipt_attach: sema_receipt_try_attach(receiver, method, method_span, args, expected, program, environment, ^check)
     if receipt_attach.handled { return receipt_attach.value }
-    pre_receiver: sema_expr_try_method_static_routes(receiver, method, method_span, owner_type_args, type_args, args, expected, ^check)
+    pre_receiver: sema_expr_try_method_static_routes(receiver, method, method_span, owner_type_args, type_args, args, expected, program, environment, ^check)
     if pre_receiver.handled { return pre_receiver.value }
-    memo_stats: sema_function_header_memo_stats(receiver, method, args, method_span, ^check)
+    memo_stats: sema_function_header_memo_stats(receiver, method, args, method_span, program, environment, ^check)
     if memo_stats.handled { return memo_stats.value }
-    root_call: sema_root_call_try(receiver, method, method_span, type_args, args, expected, ^check)
+    root_call: sema_root_call_try(receiver, method, method_span, type_args, args, expected, program, environment, ^check)
     if root_call.handled { return root_call.value }
-    ambient_input: sema_call_try_ambient_input_method(receiver, method, method_span, type_args, args, expected, ^check)
+    ambient_input: sema_call_try_ambient_input_method(receiver, method, method_span, type_args, args, expected, program, environment, ^check)
     if ambient_input.handled { return ambient_input.value }
-    effect_trait_call: sema_call_effect_trait_method(receiver, method, method_span, owner_type_args, type_args, args, expected, ^check)
+    effect_trait_call: sema_call_effect_trait_method(receiver, method, method_span, owner_type_args, type_args, args, expected, program, environment, ^check)
     if effect_trait_call.handled { return effect_trait_call.value }
-    missing: sema_call_static_missing_member(receiver, method, method_span, args, ^check)
+    missing: sema_call_static_missing_member(receiver, method, method_span, args, program, environment, ^check)
     if missing.handled { return missing.value }
-    outcome_read: sema_value_method_outcome_read(receiver, method, method_span, args, expected, ^check)
+    outcome_read: sema_value_method_outcome_read(receiver, method, method_span, args, expected, program, environment, ^check)
     if outcome_read.handled { return outcome_read.value }
     check.scopes.ownership_call_depth += 1
     // Chaining `.trim()`/`.after()`/`.before()` onto a string view reads it as
@@ -88,58 +87,52 @@ sema_expr_check_method_call: fn(receiver: Expr, method: String, method_span: Spa
     if exempt_view_receiver { check.context.allow_string_view_read = true }
     ^receiver_checked: TExpr?{None}
     if !exempt_view_receiver && method != "starts_with" && method != "ends_with" && method != "contains" && sema_string_view_owning_read(receiver, Type.String, check.scopes) && receiver == .Ident(view_name, view_span, _) {
-        receiver_checked = sema_string_view_materialize(view_name, view_span, None, ^check)
+        receiver_checked = sema_string_view_materialize(view_name, view_span, None, program, environment, ^check)
     } else {
         // `alloc` and `reset` on an allocator name run no owner read on it, or
         // a live arena view would be E0220 before `reset` can invalidate it.
         previous_root_read: check.context.suppress_partial_move_root_read
-        if sema_expr_allocator_view_receiver(receiver, method, check) || (SEMA_OWNERSHIP_DISJOINT_METHOD_FOOTPRINT && (check.state.views.len() > 0 || check.state.loans.len() > 0) && sema_expr_receiver_has_method_footprint(receiver, method, check)) {
+        if sema_expr_allocator_view_receiver(receiver, method, program, environment, check) || (SEMA_OWNERSHIP_DISJOINT_METHOD_FOOTPRINT && (check.state.views.len() > 0 || check.state.loans.len() > 0) && sema_expr_receiver_has_method_footprint(receiver, method, program, environment, check)) {
             check.context.suppress_partial_move_root_read = true
         }
-        receiver_checked = sema_check_expression(receiver, None, ^check)
+        receiver_checked = sema_check_expression(receiver, None, program, environment, ^check)
         check.context.suppress_partial_move_root_read = previous_root_read
     }
     check.context.allow_string_view_read = previous_string_view_read
     check.scopes.ownership_call_depth -= 1
-    ^receiver_value: receiver_checked ?? {
+    receiver_value: receiver_checked ?? {
         sema_call_dotted_idiom_edit(receiver, method, method_span, ^check.diagnostics)
         return None
-    }
-    if foundation_link_inner(receiver_value.ty) == .Val(link_inner) {
-        if method == "same" {
-            return sema_link_check_same(receiver_value, link_inner, args, method_span, expected, ^check)
-        }
-        receiver_value = sema_tree_node(link_inner, TExprKind.Deref{value: receiver_value}, receiver_value.span)
     }
     // A method call on a struct or enum that carries a marker hears that
     // marker's `check` rule before the method resolves (Calls/CheckRules.jet).
     ^rules: [SemaCallRule]{}
-    graph: check.program.registration_graph
+    graph: program.registration_graph
     if sema_call_rules_heard_here(check.scopes) {
-        rules = sema_call_rules_of_type(graph, receiver_value.ty, check.environment.module_row)
+        rules = sema_call_rules_of_type(graph, receiver_value.ty, environment.module_row)
     }
     if rules.len() == 0 {
-        return sema_expr_check_method_on(receiver, receiver_value, method, method_span, owner_type_args, type_args, args, expected, ^check)
+        return sema_expr_check_method_on(receiver, receiver_value, method, method_span, owner_type_args, type_args, args, expected, program, environment, ^check)
     }
     ^written_types: [Type]{}
     loop ty in type_args {
-        written_types.push(sema_type_resolve_declared(graph, ty, check.environment.module_identity))
+        written_types.push(sema_type_resolve_declared(graph, ty, environment.module_identity))
     }
-    hearing: sema_call_rules_hear(rules, None, method, method_span, args, [Type?]{}, written_types, Val(receiver), Val(receiver_value.ty), sema_rule_known(receiver_value, check), receiver_value.span, None, "", check.scopes.current, ^check)
+    hearing: sema_call_rules_hear(rules, None, method, method_span, args, [Type?]{}, written_types, Val(receiver), Val(receiver_value.ty), sema_rule_known(receiver_value, program, environment, check), receiver_value.span, None, "", check.scopes.current, program, environment, ^check)
     if hearing.rejected { return None }
     if !hearing.staged {
-        return sema_expr_check_method_on(receiver, receiver_value, method, method_span, owner_type_args, type_args, args, expected, ^check)
+        return sema_expr_check_method_on(receiver, receiver_value, method, method_span, owner_type_args, type_args, args, expected, program, environment, ^check)
     }
     ^held: [Diagnostic]{}
     sema_body_check_swap_diagnostics(^check, ^held)
-    checked: sema_expr_check_method_on(receiver, receiver_value, method, method_span, owner_type_args, type_args, args, expected, ^check)
+    checked: sema_expr_check_method_on(receiver, receiver_value, method, method_span, owner_type_args, type_args, args, expected, program, environment, ^check)
     sema_body_check_swap_diagnostics(^check, ^held)
     if sema_call_rules_hold(hearing, held, ^check) { return None }
     checked
 }
 
 // sema_expr_check_method_call once its receiver is checked.
-sema_expr_check_method_on: fn(receiver: Expr, receiver_value: TExpr, method: String, method_span: Span, owner_type_args: [Type], type_args: [Type], args: [CallArg], expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_method_on: fn(receiver: Expr, receiver_value: TExpr, method: String, method_span: Span, owner_type_args: [Type], type_args: [Type], args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if method == "text" {
         sema_expr_lint_default_body_text(receiver, receiver_value.ty, args, ^check)
     }
@@ -149,19 +142,19 @@ sema_expr_check_method_on: fn(receiver: Expr, receiver_value: TExpr, method: Str
     // `.call(…)` on a function value is the one spelling of a callable field
     // that shares its name with a method. Any other function value is called
     // with plain parentheses (E0802); it is still checked as that call.
-    receiver_signature: sema_call_resolved_type(receiver_value.ty, check.environment.*, check.program.*)
+    receiver_signature: sema_call_resolved_type(receiver_value.ty, environment, program)
     // `app.Remote<S>` offers only the methods of `S` an endpoint marker marks.
     // The calls `sema_app_remote_call` lowers a remote call to (`__call`,
     // `__arg`, …) name the Remote through a generated local, so they reach
     // the Remote's own methods; a written `__call` is still a remote call.
     lowered_remote: if receiver == .Ident(_, _, receiver_id) { receiver_id == AST_NODE_GENERATED } else { false }
     if receiver_signature == .Apply(_, remote_args) {
-        if remote_args.len() == 1 && !lowered_remote && sema_app_is_remote(receiver_signature, check) {
-            return sema_call_app_remote_method(receiver, remote_args[0], method, method_span, owner_type_args, type_args, args, expected, ^check)
+        if remote_args.len() == 1 && !lowered_remote && sema_app_is_remote(receiver_signature, program, environment, check) {
+            return sema_call_app_remote_method(receiver, remote_args[0], method, method_span, owner_type_args, type_args, args, expected, program, environment, ^check)
         }
     }
     if method == "call" && sema_call_type_is_function(receiver_signature) {
-        if !sema_expr_names_shadowed_callable_field(receiver, receiver_value, check) {
+        if !sema_expr_names_shadowed_callable_field(receiver, receiver_value, program, environment, check) {
             // Spanned at `.call`, the text its fix removes: the receiver's
             // own span ends at its name when it is a call.
             check.diagnostics.push(sema_error("E0802", Span{start: method_span.start - 1, end: method_span.end}, "this function value is called through `.call(…)`", "a function value is called with plain parentheses; `.call(…)` only selects a callable field that shares its name with a method", "remove `.call` and write `callee(…)`"))
@@ -169,30 +162,30 @@ sema_expr_check_method_on: fn(receiver: Expr, receiver_value: TExpr, method: Str
         ^call_end: method_span.end
         if args.len() > 0 { call_end = expr_span(args[args.len() - 1].expr).end }
         check.scopes.ownership_call_depth += 1
-        projected: sema_call_value_checked_from_type(^check, receiver, receiver_value, receiver_signature, args, Span{start: expr_span(receiver).start, end: call_end}, [SemaCallDefaultValue]{}, expected)
+        projected: sema_call_value_checked_from_type(program, environment, ^check, receiver, receiver_value, receiver_signature, args, Span{start: expr_span(receiver).start, end: call_end}, [SemaCallDefaultValue]{}, expected)
         check.scopes.ownership_call_depth -= 1
         projected_value: projected ?? return None
         check.context.call_return_views.push(SemaCallReturnView{span: method_span, facts: projected_value.return_view_facts})
-        if !sema_expr_record_call_fact(^check, method_span, projected_value) { return None }
+        if !sema_expr_record_call_fact(program, environment, ^check, method_span, projected_value) { return None }
         return Val(projected_value.value)
     }
-    routed_method: core_source_receiver_method(if core_source_receiver_method_routes(method, args.len()) { sema_expr_receiver_nominal_identity(check, receiver_value.ty) } else { type_name(receiver_value.ty) }, method, args.len())
+    routed_method: core_source_receiver_method(if core_source_receiver_method_routes(method, args.len()) { sema_expr_receiver_nominal_identity(program, environment, check, receiver_value.ty) } else { type_name(receiver_value.ty) }, method, args.len())
     // Only method absence enables the callable field. As in the reference,
     // the callee field is spanned at the method name and the call runs from
     // that name to its last argument.
-    if sema_expr_function_field(receiver_value.ty, method, routed_method, check) {
+    if sema_expr_function_field(receiver_value.ty, method, routed_method, program, environment, check) {
         ^call_end: method_span.end
         if args.len() > 0 { call_end = expr_span(args[args.len() - 1].expr).end }
-        return sema_expr_check_indirect_call(Expr.Field{base: receiver, member: method, span: method_span, id: AST_NODE_GENERATED}, args, Span{start: method_span.start, end: call_end}, expected, ^check)
+        return sema_expr_check_indirect_call(Expr.Field{base: receiver, member: method, span: method_span, id: AST_NODE_GENERATED}, args, Span{start: method_span.start, end: call_end}, expected, program, environment, ^check)
     }
-    take_pattern: sema_expr_check_take_pattern_method(receiver, receiver_value, method, args, method_span, expected, ^check)
+    take_pattern: sema_expr_check_take_pattern_method(receiver, receiver_value, method, args, method_span, expected, program, environment, ^check)
     if take_pattern.handled { return take_pattern.value }
-    zip: sema_expression_zip_method(receiver, receiver_value, method, args, method_span, expected, ^check)
+    zip: sema_expression_zip_method(receiver, receiver_value, method, args, method_span, expected, program, environment, ^check)
     if zip.handled { return zip.value }
     // A `Validate.over(value)` rule binds `at:` to a field of
     // the validated type, then checks as the Core builder method.
-    if method == SEMA_VALIDATE_CHECK && sema_validate_over_receiver(receiver_value.ty, check) == .Val(subject) {
-        rule: sema_validate_over_rule(subject, args, method_span, ^check) ?? {
+    if method == SEMA_VALIDATE_CHECK && sema_validate_over_receiver(receiver_value.ty, program, environment, check) == .Val(subject) {
+        rule: sema_validate_over_rule(subject, args, method_span, program, environment, ^check) ?? {
             // The `at:` field name is not a value; its E0354 is the report.
             ^discarded: [CallArg]{}
             loop argument in args {
@@ -201,37 +194,37 @@ sema_expr_check_method_on: fn(receiver: Expr, receiver_value: TExpr, method: Str
                 }
                 discarded.push(argument.copy())  // copy: `args` is the caller's read parameter
             }
-            sema_data_check_discarded_arguments(discarded, ^check)
+            sema_data_check_discarded_arguments(discarded, program, environment, ^check)
             return None
         }
-        return sema_expr_check_declared_method(receiver, receiver_value, method, routed_method, method_span, owner_type_args, type_args, rule, expected, ^check)
+        return sema_expr_check_declared_method(receiver, receiver_value, method, routed_method, method_span, owner_type_args, type_args, rule, expected, program, environment, ^check)
     }
     if method == "count_by" && args.len() == 1 && type_args.len() == 0 && receiver_signature == .Apply(query_name, query_params) && sema_data_nominal_is(query_name, "Query") && query_params.len() == 1 {
-        if sema_data_count_by_target(args[0].expr, query_params[0], check) == .Val(target) {
+        if sema_data_count_by_target(args[0].expr, query_params[0], program, environment, check) == .Val(target) {
             col_expr: Expr.Str{parts: [StrPart]{StrPart.Lit{text: target.column}}, span: method_span, id: AST_NODE_GENERATED}
             planned_args: [CallArg]{sema_call_http_core_synthetic_arg(col_expr, method_span), args[0]}
-            return sema_expr_check_declared_method(receiver, receiver_value, method, target.method, method_span, owner_type_args, [Type]{}, planned_args, expected, ^check)
+            return sema_expr_check_declared_method(receiver, receiver_value, method, target.method, method_span, owner_type_args, [Type]{}, planned_args, expected, program, environment, ^check)
         }
         ^probe_diagnostics: [Diagnostic]{}
         sema_body_check_swap_diagnostics(^check, ^probe_diagnostics)
-        probe_cb: sema_data_infer_query_callback("count_by", query_params[0], args[0], ^check)
+        probe_cb: sema_data_infer_query_callback("count_by", query_params[0], args[0], program, environment, ^check)
         sema_body_check_swap_diagnostics(^check, ^probe_diagnostics)
         fallback_method: if probe_cb.result == .Val(ret_ty) { if ret_ty == Type.Int { "__count_by_int" } else if ret_ty == Type.String { "__count_by_string" } else if ret_ty == Type.Bool { "__count_by_bool" } else { "" } } else { "" }
         if fallback_method != "" {
             empty_col: Expr.Str{parts: [StrPart]{StrPart.Lit{text: ""}}, span: method_span, id: AST_NODE_GENERATED}
             planned_args: [CallArg]{sema_call_http_core_synthetic_arg(empty_col, method_span), args[0]}
-            return sema_expr_check_declared_method(receiver, receiver_value, method, fallback_method, method_span, owner_type_args, [Type]{}, planned_args, expected, ^check)
+            return sema_expr_check_declared_method(receiver, receiver_value, method, fallback_method, method_span, owner_type_args, [Type]{}, planned_args, expected, program, environment, ^check)
         }
     }
-    if method == "guard" && args.len() == 1 && type_args.len() == 0 && !module_is_core(check.environment.module_identity) && receiver_signature == .Apply(table_name, table_params) && sema_db_is_table_type(table_name, table_params) {
-        plan: sema_db_policy_plan(args[0].expr, table_params[1], check)
+    if method == "guard" && args.len() == 1 && type_args.len() == 0 && !module_is_core(environment.module_identity) && receiver_signature == .Apply(table_name, table_params) && sema_db_is_table_type(table_name, table_params) {
+        plan: sema_db_policy_plan(args[0].expr, table_params[1], program, environment, check)
         name_expr: Expr.Str{parts: [StrPart]{StrPart.Lit{text: plan.policy_name}}, span: method_span, id: AST_NODE_GENERATED}
         spec_expr: Expr.Str{parts: [StrPart]{StrPart.Lit{text: plan.join_spec}}, span: method_span, id: AST_NODE_GENERATED}
         planned_args: [CallArg]{sema_call_http_core_synthetic_arg(name_expr, method_span), sema_call_http_core_synthetic_arg(spec_expr, method_span), args[0]}
         // The call checks as `__guard_plan(name, spec, policy)`; a policy
         // that doesn't fit is reported as the `guard(policy)` call written.
         first: check.diagnostics.len()
-        checked: sema_expr_check_declared_method(receiver, receiver_value, method, "__guard_plan", method_span, owner_type_args, [Type]{}, planned_args, expected, ^check)
+        checked: sema_expr_check_declared_method(receiver, receiver_value, method, "__guard_plan", method_span, owner_type_args, [Type]{}, planned_args, expected, program, environment, ^check)
         loop at in first..<check.diagnostics.len() {
             if check.diagnostics[at].code == "E0112" {
                 check.diagnostics[at].what = check.diagnostics[at].what.replace("`__guard_plan` wants", "`guard` wants").replace(" for argument 3,", " for argument 1,")
@@ -243,54 +236,54 @@ sema_expr_check_method_on: fn(receiver: Expr, receiver_value: TExpr, method: Str
         return None
     }
     if method == "routes" {
-        sema_call_app_route_root(receiver, receiver_value, args, method_span, ^check)
+        sema_call_app_route_root(receiver, receiver_value, args, method_span, program, environment, ^check)
     }
     if method == "csr" || method == "island" || method == "hydration_dev" || method == "hydration_release" {
-        sema_call_app_browser_feature(receiver_value, method, method_span, check.environment.*, check.program.*, check.context.function_name, ^check.diagnostics)
+        sema_call_app_browser_feature(receiver_value, method, method_span, environment, program, check.context.function_name, ^check.diagnostics)
     }
     if method == "background" {
-        sema_call_app_native_feature(receiver_value, method, method_span, check.environment.*, check.program.*, check.context.function_name, ^check.diagnostics)
+        sema_call_app_native_feature(receiver_value, method, method_span, environment, program, check.context.function_name, ^check.diagnostics)
     }
-    if method == "images" { sema_call_app_image_settings(receiver_value, args, ^check) }
+    if method == "images" { sema_call_app_image_settings(receiver_value, args, program, environment, ^check) }
     // Core declares the UI backends' `set_focus_group`, so its focus-ring lint
     // runs ahead of the declared-method check, not among the builtin routes.
-    sema_call_ui_backend_lint(receiver_value, method, args, method_span, ^check)
+    sema_call_ui_backend_lint(receiver_value, method, args, method_span, program, environment, ^check)
     // The app graph's methods lower before the declared-method check, which
     // matches a receiver by its leaf name: Core's `web.App` declares a
     // `cache` of its own.
-    if sema_app_is_graph(receiver_value.ty, check.environment.*, check.program.*) {
-        graph_method: sema_call_app_graph_method(receiver, receiver_value, method, type_args, args, method_span, expected, ^check)
+    if sema_app_is_graph(receiver_value.ty, environment, program) {
+        graph_method: sema_call_app_graph_method(receiver, receiver_value, method, type_args, args, method_span, expected, program, environment, ^check)
         if graph_method.handled { return graph_method.value }
     }
     // core.build's `Build` declares its methods, but the checker shapes a
     // build option, `b.generate`, `b.contribute` and an output's `options:`,
     // and holds `b.compiler` to the root build, ahead of the declared check.
-    build: sema_call_try_build_context_method(receiver, receiver_value, method, args, method_span, expected, ^check)
+    build: sema_call_try_build_context_method(receiver, receiver_value, method, args, method_span, expected, program, environment, ^check)
     if build.handled { return build.value }
     // A declared nominal owns the methods it declares, even when its leaf
     // spells a builtin carrier such as Core's `URL` or `MIME`; builtin handle
     // routes apply only when no declared method matches.
-    declared: sema_expr_declares_nominal_method(check, receiver_value.ty, routed_method, true)
+    declared: sema_expr_declares_nominal_method(program, environment, check, receiver_value.ty, routed_method, true)
     if !declared {
-        special: sema_expr_try_method_special_routes(receiver, receiver_value, method, owner_type_args, type_args, args, method_span, expected, ^check)
+        special: sema_expr_try_method_special_routes(receiver, receiver_value, method, owner_type_args, type_args, args, method_span, expected, program, environment, ^check)
         if special.handled { return special.value }
     } else if sema_clock_handle_receiver_name(receiver_value.ty) == "Clock" {
         // Core declares Clock's methods, but reading a Clock that is neither
         // deterministic nor the system clock still reads ambient time: the time
         // route records that site before the declared method checks the call.
-        if sema_clock_record_read(receiver_value, method, args, method_span, ^check) == .Val(recorded) && !recorded {
+        if sema_clock_record_read(receiver_value, method, args, method_span, program, environment, ^check) == .Val(recorded) && !recorded {
             return None
         }
     }
-    if method == "with" && sema_expr_expiring_secret_inner(receiver_value.ty, check) == .Val(secret_type) {
-        return sema_expr_check_expiring_secret_with(receiver, receiver_value, secret_type, routed_method, method_span, owner_type_args, type_args, args, expected, ^check)
+    if method == "with" && sema_expr_expiring_secret_inner(receiver_value.ty, program, environment, check) == .Val(secret_type) {
+        return sema_expr_check_expiring_secret_with(receiver, receiver_value, secret_type, routed_method, method_span, owner_type_args, type_args, args, expected, program, environment, ^check)
     }
-    sema_expr_check_declared_method(receiver, receiver_value, method, routed_method, method_span, owner_type_args, type_args, args, expected, ^check)
+    sema_expr_check_declared_method(receiver, receiver_value, method, routed_method, method_span, owner_type_args, type_args, args, expected, program, environment, ^check)
 }
 
 // The ordinary registered-method call: operator or declared candidates,
 // inference over the argument types, then the checked candidate.
-sema_expr_check_declared_method: fn(receiver: Expr, receiver_value: TExpr, method: String, routed_method: String, method_span: Span, owner_type_args: [Type], type_args: [Type], args: [CallArg], expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_declared_method: fn(receiver: Expr, receiver_value: TExpr, method: String, routed_method: String, method_span: Span, owner_type_args: [Type], type_args: [Type], args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     before: check.diagnostics.len()
     operator_trait: owned_trait_for_operator_hook(method)
     ^argument_types: [Type?]{}
@@ -304,7 +297,7 @@ sema_expr_check_declared_method: fn(receiver: Expr, receiver_value: TExpr, metho
             }
             else -> {
                 ^probe_diagnostics: [Diagnostic]{}
-                checked_argument: sema_probe_expression(argument.expr, None, ^check, ^probe_diagnostics)
+                checked_argument: sema_probe_expression(argument.expr, None, program, environment, ^check, ^probe_diagnostics)
                 if {
                     checked_argument != None -> {
                         checked_value: checked_argument
@@ -318,36 +311,33 @@ sema_expr_check_declared_method: fn(receiver: Expr, receiver_value: TExpr, metho
     }
     ^candidates: [SemaCallMethodCandidate]{}
     if args.len() == 1 && operator_trait == .Val(trait_name) {
-        graph: check.program.registration_graph
+        graph: program.registration_graph
         if argument_types[0] == .Val(rhs) {
-            loop resolution in sema_expr_registration_operator_candidates(graph, receiver_value.ty, rhs, trait_name, method, false, method_span, check.environment.*, check.program.*, ^check.scopes, ^check.diagnostics) {
+            loop resolution in sema_expr_registration_operator_candidates(graph, receiver_value.ty, rhs, trait_name, method, false, method_span, environment, program, ^check.scopes, ^check.diagnostics) {
                 candidates.push(resolution.candidate)
             }
         }
     }
     if candidates.len() == 0 {
         // Snapshot: a lone program's methods are its own declarations'.
-        candidates = if check.program.registration_graph.mode == .Snapshot { sema_call_local_method_candidates(check.environment.*, check.program.*, routed_method, owner_type_args, type_args) } else { sema_expr_registration_method_candidates(check.program.registration_graph, check.environment.module_identity, receiver_value.ty, routed_method, owner_type_args, type_args, method_span, check.environment.*, check.program.*, ^check.diagnostics) }
+        candidates = if program.registration_graph.mode == .Snapshot { sema_call_local_method_candidates(environment, program, routed_method, owner_type_args, type_args) } else { sema_expr_registration_method_candidates(program.registration_graph, environment.module_identity, receiver_value.ty, routed_method, owner_type_args, type_args, method_span, environment, program, ^check.diagnostics) }
     }
-    candidate: sema_call_resolve_method_with_inference(receiver_value.ty, routed_method, args, argument_types, expected, candidates, ^check, method_span) ?? return None
-    if receiver_value.kind == .Deref(_) && candidate.receiver_convention == AccessConvention.Write {
-        if !sema_link_check_write_access(receiver, ^check, method_span) { return None }
-    }
+    candidate: sema_call_resolve_method_with_inference(receiver_value.ty, routed_method, args, argument_types, expected, candidates, program, environment, ^check, method_span) ?? return None
     check.scopes.ownership_call_depth += 1
-    checked: sema_call_check_method_candidate_from_value_owned(^check, receiver, receiver_value, candidate, args, [SemaCallDefaultValue]{}, method_span, expected)
+    checked: sema_call_check_method_candidate_from_value_owned(program, environment, ^check, receiver, receiver_value, candidate, args, [SemaCallDefaultValue]{}, method_span, expected)
     check.scopes.ownership_call_depth -= 1
     value: checked ?? return None
-    if sema_call_core_method_unbuilt(receiver_value.ty, routed_method, method_span, before, ^check) {
+    if sema_call_core_method_unbuilt(receiver_value.ty, routed_method, method_span, before, program, environment, ^check) {
         return None
     }
     check.context.call_return_views.push(SemaCallReturnView{span: method_span, facts: value.return_view_facts})
-    if !sema_expr_record_call_fact(^check, method_span, value) { return None }
+    if !sema_expr_record_call_fact(program, environment, ^check, method_span, value) { return None }
     Val(value.value)
 }
 
 // The secret type `T` of an `ExpiringSecret<T>` receiver.
-sema_expr_expiring_secret_inner: fn(ty: Type, check: SemaBodyCheck) -> Type? {
-    resolved: sema_expr_unwrap_tag(sema_call_resolved_type(ty, check.environment.*, check.program.*))
+sema_expr_expiring_secret_inner: fn(ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Type? {
+    resolved: sema_expr_unwrap_tag(sema_call_resolved_type(ty, environment, program))
     if resolved == .Apply(name, args) {
         if sema_is_expiring_secret_name(name) && args.len() == 1 { return Val(args[0]) }
     }
@@ -363,10 +353,10 @@ sema_expr_expiring_secret_inner: fn(ty: Type, check: SemaBodyCheck) -> Type? {
 // `R` and its failure as `E` (`Never` for a callback that can't fail);
 // otherwise the call stands as the `R (Expired | E)!` it would return (`Unit`
 // for an escaped result), so its own failure route is still judged.
-sema_expr_check_expiring_secret_with: fn(receiver: Expr, receiver_value: TExpr, secret_type: Type, routed_method: String, method_span: Span, owner_type_args: [Type], type_args: [Type], args: [CallArg], expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_expiring_secret_with: fn(receiver: Expr, receiver_value: TExpr, secret_type: Type, routed_method: String, method_span: Span, owner_type_args: [Type], type_args: [Type], args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if args.len() != 1 {
         check.diagnostics.push(sema_error("E0104", method_span, "`with` expects 1 argument, got {args.len()}", "`.with` takes exactly one closure", "call `.with(fn(value) {{ ... }})` with a closure"))
-        loop argument in args { ^_: sema_check_expression(argument.expr, None, ^check) }
+        loop argument in args { ^_: sema_check_expression(argument.expr, None, program, environment, ^check) }
         return None
     }
     callback_is_lambda: if args[0].expr == {
@@ -375,12 +365,12 @@ sema_expr_check_expiring_secret_with: fn(receiver: Expr, receiver_value: TExpr, 
     }
     if !callback_is_lambda {
         check.diagnostics.push(sema_error("E0112", expr_span(args[0].expr), "`with` needs a lambda, not a value", "`.with` runs a short function against the locked value", "write `.with(fn(value) {{ … }})`"))
-        ^_: sema_check_expression(args[0].expr, None, ^check)
+        ^_: sema_check_expression(args[0].expr, None, program, environment, ^check)
         return None
     }
     // Reading the expiry observes the secret's injected clock, a `Time`
     // read: a pure body refuses it (E3403).
-    if !sema_effect_record_clock_intrinsic(Type.Named{name: "Unit"}, "Time", "ExpiringSecret.with", method_span, ^check) {
+    if !sema_effect_record_clock_intrinsic(Type.Named{name: "Unit"}, "Time", "ExpiringSecret.with", method_span, program, environment, ^check) {
         return None
     }
     loan_expected: Type.Fn{params: [Type]{sema_expiring_secret_loan_type(secret_type)}, ret: None, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
@@ -389,7 +379,7 @@ sema_expr_check_expiring_secret_with: fn(receiver: Expr, receiver_value: TExpr, 
     context_mark: sema_check_context_mark(^check.context)
     fork: sema_ownership_fork(^check.state)
     sema_body_check_swap_diagnostics(^check, ^loan_reports)
-    callback: sema_expression_lambda_collection_callback(args[0].expr, Val(loan_expected), ^check)
+    callback: sema_expression_lambda_collection_callback(args[0].expr, Val(loan_expected), program, environment, ^check)
     sema_body_check_swap_diagnostics(^check, ^loan_reports)
     sema_ownership_fork_rollback(^check.state, fork)
     sema_ownership_fork_close(^check.state, fork)
@@ -411,7 +401,7 @@ sema_expr_check_expiring_secret_with: fn(receiver: Expr, receiver_value: TExpr, 
     escaped: returns_function || sema_contains_expiring_secret_loan(result)
     if !escaped && !sema_has_error_since(loan_reports, 0) {
         result_args: if type_args.len() > 0 { type_args } else { [Type]{result, failure} }
-        return sema_expr_check_declared_method(receiver, receiver_value, "with", routed_method, method_span, owner_type_args, result_args, args, expected, ^check)
+        return sema_expr_check_declared_method(receiver, receiver_value, "with", routed_method, method_span, owner_type_args, result_args, args, expected, program, environment, ^check)
     }
     loop report in loan_reports { check.diagnostics.push(report) }
     if escaped {

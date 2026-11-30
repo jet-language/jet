@@ -2843,12 +2843,13 @@ identity. Adding, removing, or changing a possible source changes the API digest
 and is a breaking provenance change. The IR builder receives only sema-approved provenance
 and lowering flags; it does not infer owners, overlaps, lifetimes, or escapes.
 
-A kept link into a growable container follows D-LINK-ITEM1=A. A brief link
-into a list item is a view: it pauses growth until its last use. A link the
-checker cannot bound to a brief range must point at an object, so a list
-whose items are kept is declared `[@T]`; a stored link into an item of `[T]`
-is rejected with a fix that rewrites the element type. This rule takes effect
-with the D-MEMREF1 link build.
+The live link `@` is retired (E0183). One object is shared through `Shared<T>`
+and linked back to through `Shared.Weak<T>`, whose fields read and write
+directly (`bob.parent?.hp -= 1`); a function that read one place through a
+link takes that place as a read parameter. The parser reads the program as if
+the `@` were absent and offers each shape's edit: `@T` becomes `Shared<T>` and
+`@value` becomes `Shared{value}`, both behavior-preserving; `@x` on a place
+drops the `@`, and its read-parameter rewrite needs review. Prefix `@` is free.
 
 A method's field footprint (D-METHOD-FOOTPRINT1=A) is the set of receiver
 fields its body reads or changes through `self`, including the footprints of

@@ -7,6 +7,8 @@ use {
         CallablePolicy,
         CallablePolicyChain,
         CallContractRow,
+        DiagnosticFixApplicability,
+        DiagnosticFixSafety,
         EffectRowEntry,
         FunctionCallMetadata,
         FunctionDefaultRef,
@@ -20,11 +22,11 @@ use {
         Type,
         TypeTupleField,
         diagnostic_from_registry,
+        diagnostic_registry_with_edit_grade,
         diagnostic_with_edit,
         diagnostic_with_migration_edit,
         type_name,
         type_union_sort,
-        foundation_link_type,
         foundation_named_type,
         FOUNDATION_SIZE_ALIASES,
         name_find,
@@ -281,6 +283,31 @@ parser_add_type_mark_error: fn(state: ^JetParserState, code: String, span: Span,
     state.diagnostics.push(diagnostic_with_edit(diagnostic, TextEdit{span: span, new_text: replacement}))
 }
 
+// The shapes of the retired live link `@` (E0183): a type `@T`, a fresh
+// object `@Name{…}` or `@make()`, and a link to a place `@x`, `@x.field`,
+// `@list[i]`.
+ParserRetiredLink: enum {
+    Type,
+    Object,
+    Place,
+}
+
+// E0183 at a retired `@` whose operand spans `operand`. The edit writes the
+// shape's replacement: `Shared<T>` and `Shared{…}` keep the program's
+// meaning; a place link becomes a read parameter, which needs review. The
+// caller reads the operand as if the `@` were absent.
+parser_report_retired_link: fn(state: ^JetParserState, at: Int, operand: Span, shape: ParserRetiredLink) {
+    text: parser_source_text(state, operand)
+    whole: Span{start: at, end: operand.end}
+    why: "Jet shares one object through `Shared<T>` and links back to it through `Shared.Weak<T>`; the `@` live link is retired"
+    report: if shape == {
+        .Type -> diagnostic_registry_with_edit_grade(diagnostic_from_registry("E0183", Val(whole), "`@{text}` is a retired live-link type", why, "Write `Shared<{text}>`."), TextEdit{span: whole, new_text: "Shared<{text}>"}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
+        .Object -> diagnostic_registry_with_edit_grade(diagnostic_from_registry("E0183", Val(whole), "`@{text}` makes a retired live link", why, "Write `Shared{{{text}}}`."), TextEdit{span: whole, new_text: "Shared{{{text}}}"}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
+        .Place -> diagnostic_registry_with_edit_grade(diagnostic_from_registry("E0183", Val(whole), "`@{text}` links to a place, which is a retired live link", "A record cannot hold a borrow of one place; the code that reads the place takes it as a read parameter", "Pass `{text}` as a read parameter to each function that reads it, ahead of the record that held the link."), TextEdit{span: whole, new_text: text}, DiagnosticFixApplicability.Suggested, DiagnosticFixSafety.NeedsReview)
+    }
+    parser_add_report(^state, report)
+}
+
 parser_parse_type_union: fn(state: ^JetParserState, depth: Int) -> ParsedType {
     ty: parser_parse_type_atom(^state, depth + 1)
     parser_parse_type_union_tail(^state, ty, depth + 1)
@@ -413,7 +440,8 @@ parser_parse_type_base: fn(state: ^JetParserState, depth: Int) -> ParsedType {
         TOKEN_AT -> {
             parser_bump(^state)
             elem: parser_parse_type_atom(^state, depth + 1)
-            ParsedType{ty: foundation_link_type(elem.ty), span: parser_cover(start.span, elem.span)}
+            parser_report_retired_link(^state, start.span.start, elem.span, ParserRetiredLink.Type)
+            ParsedType{ty: elem.ty, span: parser_cover(start.span, elem.span)}
         }
         TOKEN_KW_FN -> parser_parse_function_type(^state, depth + 1)
         TOKEN_LBRACKET -> parser_parse_collection_type(^state, depth + 1)
@@ -459,9 +487,7 @@ parser_parse_type_base: fn(state: ^JetParserState, depth: Int) -> ParsedType {
             }
             if parser_current_kind(^state) == TOKEN_LT {
                 applied: parser_parse_applied_type(^state, name, parser_cover(start.span, end), depth + 1)
-                if is_link {
-                    return ParsedType{ty: foundation_link_type(applied.ty), span: applied.span}
-                }
+                if is_link { parser_report_retired_link(^state, start.span.start, Span{start: start.span.start + 1, end: applied.span.end}, ParserRetiredLink.Type) }
                 return applied
             }
             // `Box<>`: `<>` is one token, the value a pipe step receives, so
@@ -471,7 +497,8 @@ parser_parse_type_base: fn(state: ^JetParserState, depth: Int) -> ParsedType {
                 diagnostic: diagnostic_from_registry("E0440", Val(empty.span), "`{name}<>` has an empty type-argument list", "A type's arguments go between `<` and `>`; `<>` lists none, so it only adds noise", "Write the type arguments, such as `{name}<Int>`, or drop the `<>`")
                 state.diagnostics.push(diagnostic_with_edit(diagnostic, TextEdit{span: empty.span, new_text: ""}))
                 base_ty: parser_named_type(state, name)
-                return ParsedType{ty: if is_link { foundation_link_type(base_ty) } else { base_ty }, span: parser_cover(start.span, empty.span)}
+                if is_link { parser_report_retired_link(^state, start.span.start, Span{start: start.span.start + 1, end: empty.span.end}, ParserRetiredLink.Type) }
+                return ParsedType{ty: base_ty, span: parser_cover(start.span, empty.span)}
             }
             // E0119: a fact read `T.reflect().fact`, a build fact such as
             // `#build.target.os` or a `$fact` segment reads a compile-time
@@ -489,7 +516,8 @@ parser_parse_type_base: fn(state: ^JetParserState, depth: Int) -> ParsedType {
                 parser_add_error_code(^state, "E0119", head, "`{name}` is a fact value, not a type", "facts classify values at compile time; they do not mint or select types", "read the fact in a compile-time value position instead")
             }
             base_ty: parser_named_type(state, name)
-            ParsedType{ty: if is_link { foundation_link_type(base_ty) } else { base_ty }, span: parser_cover(start.span, end)}
+            if is_link { parser_report_retired_link(^state, start.span.start, Span{start: start.span.start + 1, end: end.end}, ParserRetiredLink.Type) }
+            ParsedType{ty: base_ty, span: parser_cover(start.span, end)}
         }
     }
 }

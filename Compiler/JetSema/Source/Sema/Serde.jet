@@ -96,8 +96,8 @@ sema_serde_lack_why: fn(lacking: String, shown: String) -> String {
     "{lacking} has no wire form, so {shown} has none"
 }
 
-sema_serde_check_admissible: fn(direction: SemaSerdeDirection, ty: Type, span: Span, check: ^SemaBodyCheck) {
-    lack: sema_serde_lack(check, ty, direction) ?? return
+sema_serde_check_admissible: fn(direction: SemaSerdeDirection, ty: Type, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    lack: sema_serde_lack(program, environment, check, ty, direction) ?? return
     shown: sema_type_show_quoted(ty)
     check.diagnostics.push(sema_error("E2411", span, "{shown} can't be {if direction == SemaSerdeDirection.Encode { "serialized" } else { "decoded" }}", sema_serde_lack_why(lack.shown, shown), lack.fix))
 }
@@ -105,24 +105,24 @@ sema_serde_check_admissible: fn(direction: SemaSerdeDirection, ty: Type, span: S
 // The type on `ty`'s path with no `direction` codec, innermost first: an
 // element, a map value, a union member or a type argument that has none,
 // else `ty` itself. None when `ty` has the codec.
-sema_serde_lack: fn(check: SemaBodyCheck, ty: Type, direction: SemaSerdeDirection) -> SemaSerdeLack? {
-    if sema_serde_type_is_admissible(check.environment.*, check.program.*, ty, direction) {
+sema_serde_lack: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, ty: Type, direction: SemaSerdeDirection) -> SemaSerdeLack? {
+    if sema_serde_type_is_admissible(environment, program, ty, direction) {
         return None
     }
     inner: if ty == {
-        .List(element) | .Option(element) | .Shared(element) | .FixedList(element, _) -> sema_serde_lack(check, element, direction)
-        .Map(key, _, value) -> if key == Type.String { sema_serde_lack(check, value, direction) } else { None }
-        .Union(members) -> sema_serde_lack_first(check, members, direction)
-        .Apply(_, args) -> sema_serde_lack_first(check, args, direction)
+        .List(element) | .Option(element) | .Shared(element) | .FixedList(element, _) -> sema_serde_lack(program, environment, check, element, direction)
+        .Map(key, _, value) -> if key == Type.String { sema_serde_lack(program, environment, check, value, direction) } else { None }
+        .Union(members) -> sema_serde_lack_first(program, environment, check, members, direction)
+        .Apply(_, args) -> sema_serde_lack_first(program, environment, check, args, direction)
         .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
-    found: inner ?? return Val(sema_serde_lack_of(check, ty, direction))
+    found: inner ?? return Val(sema_serde_lack_of(program, environment, check, ty, direction))
     Val(found)
 }
 
-sema_serde_lack_first: fn(check: SemaBodyCheck, types: [Type], direction: SemaSerdeDirection) -> SemaSerdeLack? {
+sema_serde_lack_first: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, types: [Type], direction: SemaSerdeDirection) -> SemaSerdeLack? {
     loop ty in types {
-        lack: sema_serde_lack(check, ty, direction) ?? skip
+        lack: sema_serde_lack(program, environment, check, ty, direction) ?? skip
         return Val(lack)
     }
     None
@@ -131,10 +131,10 @@ sema_serde_lack_first: fn(check: SemaBodyCheck, types: [Type], direction: SemaSe
 // `ty` itself has no `direction` codec. A distinct type codes as its base:
 // when the base has one the type was refused one, otherwise the fix is the
 // base's.
-sema_serde_lack_of: fn(check: SemaBodyCheck, ty: Type, direction: SemaSerdeDirection) -> SemaSerdeLack {
+sema_serde_lack_of: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, ty: Type, direction: SemaSerdeDirection) -> SemaSerdeLack {
     shown: sema_type_show_quoted(ty)
-    if ty == .Named(name) && sema_serde_type_definition(check.environment.*, check.program.*, name) == .Val(definition) && definition.kind == .Distinct(base, _) {
-        fix: if sema_serde_type_is_admissible(check.environment.*, check.program.*, base, direction) { sema_serde_distinct_wire_fix(shown, direction) } else { sema_serde_distinct_base_wire_fix(shown, sema_type_show_quoted(base)) }
+    if ty == .Named(name) && sema_serde_type_definition(environment, program, name) == .Val(definition) && definition.kind == .Distinct(base, _) {
+        fix: if sema_serde_type_is_admissible(environment, program, base, direction) { sema_serde_distinct_wire_fix(shown, direction) } else { sema_serde_distinct_base_wire_fix(shown, sema_type_show_quoted(base)) }
         return SemaSerdeLack{shown: shown, fix: fix}
     }
     fix: sema_serde_wire_fix(shown, direction)
@@ -299,15 +299,15 @@ sema_serde_type_is_admissible: fn(environment: SemaScopeEnvironment, program: Se
 // Whether `ty` has the storage codec in `direction` (`value.encode_stored()`,
 // `tree.decode_stored<T>()`): what has the wire codec, and `#Secret T` when T
 // has it.
-sema_serde_stored_is_admissible: fn(check: SemaBodyCheck, ty: Type, direction: SemaSerdeDirection) -> Bool {
+sema_serde_stored_is_admissible: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, ty: Type, direction: SemaSerdeDirection) -> Bool {
     if ty == .Tagged(marker, inner) {
         if marker == .User(name) {
             if name == "Secret" {
-                return sema_serde_type_is_admissible(check.environment.*, check.program.*, inner, direction)
+                return sema_serde_type_is_admissible(environment, program, inner, direction)
             }
         }
     }
-    sema_serde_type_is_admissible(check.environment.*, check.program.*, ty, direction)
+    sema_serde_type_is_admissible(environment, program, ty, direction)
 }
 
 // Whether `ty`, as module `module_identity` names it, has the `direction`
@@ -390,11 +390,11 @@ sema_serde_shape_fix: fn(ty: Type, codec: String) -> String? {
 // answers for a generic codec's head, so `Wrap<Plain>` passes it even when
 // `Plain` has no wire form. The applied value is E2411 at the argument
 // (a non-codable type argument fails at the use site).
-sema_data_encode_check_value: fn(target: SemaCallDirectTarget, args: [CallArg], checked: TExpr, check: ^SemaBodyCheck) -> Bool {
+sema_data_encode_check_value: fn(target: SemaCallDirectTarget, args: [CallArg], checked: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     if target.symbol.name != "to_string" || args.len() != 1 { return true }
     ^encoder: false
     loop module_name in ["core.encoding.json", "core.encoding.toml", "core.encoding.yaml"] {
-        if sema_call_core_module_is(check, module_name, target.symbol.module_identity) {
+        if sema_call_core_module_is(program, environment, check, module_name, target.symbol.module_identity) {
             encoder = true
         }
     }
@@ -405,9 +405,9 @@ sema_data_encode_check_value: fn(target: SemaCallDirectTarget, args: [CallArg], 
         value = inferred[0]
     } else { return true }
     applied: value == .Apply(_, _)
-    if !applied || sema_serde_type_is_admissible(check.environment.*, check.program.*, value, SemaSerdeDirection.Encode) {
+    if !applied || sema_serde_type_is_admissible(environment, program, value, SemaSerdeDirection.Encode) {
         return true
     }
-    sema_serde_check_admissible(SemaSerdeDirection.Encode, value, expr_source_span(args[0].expr), ^check)
+    sema_serde_check_admissible(SemaSerdeDirection.Encode, value, expr_source_span(args[0].expr), program, environment, ^check)
     false
 }

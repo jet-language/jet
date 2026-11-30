@@ -299,17 +299,17 @@ sema_call_never_type_args_valid: fn(signature: Type, generic_params: [SemaInfere
 // so the nearest binding of `name` decides. A value binding that is not a
 // function is E0803 even when a declared function of the same name is visible
 // further out.
-sema_call_resolve_direct: fn(name: String, type_args: [Type], check: ^SemaBodyCheck, span: Span) -> SemaCallDirectTarget? {
+sema_call_resolve_direct: fn(name: String, type_args: [Type], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span) -> SemaCallDirectTarget? {
     nearest: sema_scope_resolve_index(check.scopes, name) ?? {
-        owners: sema_call_method_owners(check, name)
+        owners: sema_call_method_owners(program, environment, check, name)
         if owners.len() > 0 {
             check.diagnostics.push(sema_call_method_called_as_function(name, owners, span))
             return None
         }
-        check.diagnostics.push(sema_call_unknown_function_in(name, span, check.scopes, sema_module_no_prelude(check.environment.*, check.program.*)))
+        check.diagnostics.push(sema_call_unknown_function_in(name, span, check.scopes, sema_module_no_prelude(environment, program)))
         return None
     }
-    symbol: sema_scope_binding_symbol(check.environment.*, check.scopes, nearest)
+    symbol: sema_scope_binding_symbol(environment, check.scopes, nearest)
     if symbol.kind != SymbolKind.Function {
         ty: symbol.ty ?? {
             // A binding whose type was already lost to a reported error is
@@ -321,11 +321,11 @@ sema_call_resolve_direct: fn(name: String, type_args: [Type], check: ^SemaBodyCh
         }
         // A distinct type is not a conversion function: its destination-owned
         // conversion names the base, `UserID.from_int(value)`.
-        if symbol.kind == SymbolKind.Type && sema_scope_declaration_distinct(check, symbol.id) == .Val(definition) {
+        if symbol.kind == SymbolKind.Type && sema_scope_declaration_distinct(program, environment, check, symbol.id) == .Val(definition) {
             check.diagnostics.push(sema_error("E0753", span, "`{name}(value)` is not a distinct conversion", "explicit conversions are owned by the destination type and name their source", "write `{name}.{sema_call_distinct_base_method(definition.base)}(value)`"))
             return None
         }
-        check.diagnostics.push(sema_call_not_callable_value(name, ty, check.program.*, span))
+        check.diagnostics.push(sema_call_not_callable_value(name, ty, program, span))
         return None
     }
     signature: symbol.ty ?? {
@@ -339,10 +339,10 @@ sema_call_resolve_direct: fn(name: String, type_args: [Type], check: ^SemaBodyCh
     // I47: a header whose written type names nothing already failed with its
     // one E0119 at the declaration. A call to it checks to nothing, so the
     // bindings it feeds stay poisoned instead of cascading into mismatches.
-    if sema_call_header_poisoned(check, symbol.id, signature) { return None }
+    if sema_call_header_poisoned(program, environment, check, symbol.id, signature) { return None }
 
     // Only the callee's type parameters: its declaration is never copied.
-    generic_params_source: sema_scope_declaration_function_type_params(check, symbol.id)
+    generic_params_source: sema_scope_declaration_function_type_params(program, environment, check, symbol.id)
     generic_params: sema_inference_type_params(generic_params_source)
     if generic_params.len() == 0 {
         if type_args.len() > 0 {
@@ -362,9 +362,9 @@ sema_call_resolve_direct: fn(name: String, type_args: [Type], check: ^SemaBodyCh
         return None
     }
     caller_module: check.scopes.module_identity
-    caller_package: check.program.registration_graph.package_identity
-    ^context: sema_inference_context(caller_module, caller_package, generic_params, check.environment.generic_params, None)
-    result: sema_infer_validate_explicit(check.program.registration_graph, ^context, type_args, span, ^check.diagnostics) ?? return None
+    caller_package: program.registration_graph.package_identity
+    ^context: sema_inference_context(caller_module, caller_package, generic_params, environment.generic_params, None)
+    result: sema_infer_validate_explicit(program.registration_graph, ^context, type_args, span, ^check.diagnostics) ?? return None
     specialized: sema_inference_substitute_type_bindings(signature, result.substitutions)
     SemaCallDirectTarget{symbol: symbol, signature: specialized, type_args: result.type_args, generic_params: generic_params, generic_substitutions: result.substitutions, generic_evidence: result.evidence}
 }
@@ -373,14 +373,14 @@ sema_call_resolve_direct: fn(name: String, type_args: [Type], check: ^SemaBodyCh
 // nothing in its own module (sema_type_names_nothing), or a generic bound that
 // names no trait (sema_type_bound_names_nothing): its header already failed,
 // and every use of it is poisoned.
-sema_call_header_poisoned: fn(check: SemaBodyCheck, id: SymbolID, signature: Type) -> Bool {
-    graph: check.program.registration_graph
-    site: sema_scope_declaration_site(check.environment.*, check.program.*, id) ?? return false
+sema_call_header_poisoned: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, id: SymbolID, signature: Type) -> Bool {
+    graph: program.registration_graph
+    site: sema_scope_declaration_site(environment, program, id) ?? return false
     ^row: -1
     if site == .Function(module_index, _) { row = module_index }
-    if site == .Local(_) { row = sema_scope_caller_row(check.environment.*, graph) }
+    if site == .Local(_) { row = sema_scope_caller_row(environment, graph) }
     if row < 0 || row >= graph.modules.len() { return false }
-    type_params: sema_scope_declaration_function_type_params(check, id)
+    type_params: sema_scope_declaration_function_type_params(program, environment, check, id)
     loop param in type_params {
         loop bound in param.bounds {
             if sema_type_bound_names_nothing(graph, graph.modules[row].module_identity, bound) { return true }
@@ -394,12 +394,12 @@ sema_call_header_poisoned: fn(check: SemaBodyCheck, id: SymbolID, signature: Typ
 // parameters unbound, and its arguments are still checked against the declared
 // parameter types. The declared signature when `type_args` is that mismatch,
 // else None.
-sema_call_direct_type_arg_mismatch_signature: fn(name: String, type_args: [Type], check: SemaBodyCheck) -> Type? {
+sema_call_direct_type_arg_mismatch_signature: fn(name: String, type_args: [Type], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Type? {
     if type_args.len() == 0 { return None }
     nearest: sema_scope_resolve_index(check.scopes, name) ?? return None
-    symbol: sema_scope_binding_symbol(check.environment.*, check.scopes, nearest)
+    symbol: sema_scope_binding_symbol(environment, check.scopes, nearest)
     if symbol.kind != SymbolKind.Function { return None }
-    generic_params: sema_inference_type_params(sema_scope_declaration_function_type_params(check, symbol.id))
+    generic_params: sema_inference_type_params(sema_scope_declaration_function_type_params(program, environment, check, symbol.id))
     if generic_params.len() == 0 || generic_params.len() == type_args.len() { return None }
     symbol.ty
 }
@@ -519,18 +519,18 @@ sema_call_method_shape_matches: fn(candidate: SemaCallMethodCandidate, method: S
     sema_call_bind_method(method, candidate.signature, candidate.receiver_offset, ^probe, span, ^probe_diagnostics) != None
 }
 
-sema_call_resolve_method: fn(receiver_type: Type, method: String, args: [CallArg], span: Span, candidates: [SemaCallMethodCandidate], check: ^SemaBodyCheck) -> SemaCallMethodCandidate? {
+sema_call_resolve_method: fn(receiver_type: Type, method: String, args: [CallArg], span: Span, candidates: [SemaCallMethodCandidate], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaCallMethodCandidate? {
     ^receiver_matches: [Int]{}
     loop (index, candidate) in candidates {
         if candidate.method.name == method {
             if sema_call_method_receiver_candidate_type(candidate) == .Val(expected) {
-                compatible: sema_call_type_assignable(expected, receiver_type, check) ?? false
+                compatible: sema_call_type_assignable(expected, receiver_type, program, environment, check) ?? false
                 if compatible { receiver_matches.push(index) }
             }
         }
     }
     if receiver_matches.len() == 0 {
-        check.diagnostics.push(sema_call_missing_method_diagnostic(receiver_type, method, args.len(), span, check.environment.*, check.program.*))
+        check.diagnostics.push(sema_call_missing_method_diagnostic(receiver_type, method, args.len(), span, environment, program))
         return None
     }
     shape_matches: [loop index in receiver_matches if sema_call_method_shape_matches(candidates[index], method, args, span) { index }]

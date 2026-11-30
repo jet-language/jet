@@ -112,7 +112,7 @@ sema_coverage_collect_nested: fn(shape: TPatternShape, key: String, inner: ^[TPa
 
 // The payload type of field `field` behind a head key, when nested coverage
 // applies.
-sema_coverage_payload_type: fn(subject_ty: Type, key: String, field: Int, check: SemaBodyCheck) -> Type? {
+sema_coverage_payload_type: fn(subject_ty: Type, key: String, field: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Type? {
     if subject_ty == {
         // copy: `inner` is a payload of read parameter `subject_ty`, which keeps the original; the Val carrier owns this one
         .Option(inner) -> {
@@ -123,12 +123,12 @@ sema_coverage_payload_type: fn(subject_ty: Type, key: String, field: Int, check:
             if key == "Err" { return Val(err) }
         }
         .Named(_) | .Never | .Apply(_, _) -> {
-            graph: check.program.registration_graph
-            nominal_row: sema_pattern_nominal_row(graph, check.environment.module_identity, subject_ty) ?? return None
+            graph: program.registration_graph
+            nominal_row: sema_pattern_nominal_row(graph, environment.module_identity, subject_ty) ?? return None
             nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
             loop row in nominal.variants {
                 if row.symbol.name == key {
-                    types: sema_pattern_variant_types(check.program.registration_graph, row.payload, nominal, subject_ty)
+                    types: sema_pattern_variant_types(program.registration_graph, row.payload, nominal, subject_ty)
                     if field < types.len() { return Val(types[field]) }
                 }
             }
@@ -171,7 +171,7 @@ sema_coverage_group_nested: fn(shape: TPatternShape, groups: ^[String:[{field: I
 // S31: the covered keys of a set of arm shapes over `subject_ty`. A head key
 // with only nested payload arms is covered when the nested arms on one of
 // its payload fields jointly cover that field's type (to any depth).
-sema_coverage_keys: fn(subject_ty: Type, shapes: [TPatternShape], check: SemaBodyCheck, ranges: ^[SemaIntegerRange]) -> [String] {
+sema_coverage_keys: fn(subject_ty: Type, shapes: [TPatternShape], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, ranges: ^[SemaIntegerRange]) -> [String] {
     ^keys: [String]{}
     ^partial_keys: [String]{}
     ^groups: [String:[{field: Int, inner: TPatternShape}]]{}
@@ -188,7 +188,7 @@ sema_coverage_keys: fn(subject_ty: Type, shapes: [TPatternShape], check: SemaBod
             if !fields.contains(entry.field) { fields.push(entry.field) }
         }
         loop field in fields {
-            if sema_coverage_field_covers(subject_ty, key, field, group, check) {
+            if sema_coverage_field_covers(subject_ty, key, field, group, program, environment, check) {
                 keys.push(key.copy())
                 key_set[key] = true
                 break
@@ -200,30 +200,30 @@ sema_coverage_keys: fn(subject_ty: Type, shapes: [TPatternShape], check: SemaBod
 
 // True when `ty` resolves to an `#Open` enum declared in another package:
 // external matches and nested patterns treat it as an open set.
-sema_coverage_is_open_enum: fn(ty: Type, check: SemaBodyCheck) -> Bool {
+sema_coverage_is_open_enum: fn(ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if !(ty == .Named(_) || ty == .Apply(_, _)) { return false }
-    graph: check.program.registration_graph
-    nominal_row: sema_pattern_nominal_row(graph, check.environment.module_identity, ty) ?? return false
+    graph: program.registration_graph
+    nominal_row: sema_pattern_nominal_row(graph, environment.module_identity, ty) ?? return false
     nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
     if nominal.kind != SemaRegistrationNominalKind.Enum || !nominal.is_open { return false }
-    graph.modules[nominal_row.module_index].package_identity != check.environment.package_identity
+    graph.modules[nominal_row.module_index].package_identity != environment.package_identity
 }
 
 // Whether the nested arms on payload field `field` of head `key` jointly
 // cover that field's closed type.
-sema_coverage_field_covers: fn(subject_ty: Type, key: String, field: Int, group: [{field: Int, inner: TPatternShape}], check: SemaBodyCheck) -> Bool {
-    payload_ty: sema_pattern_unwrap_tags(sema_coverage_payload_type(subject_ty, key, field, check) ?? return false)
-    if !sema_coverage_is_closed(payload_ty) || sema_coverage_is_open_enum(payload_ty, check) {
+sema_coverage_field_covers: fn(subject_ty: Type, key: String, field: Int, group: [{field: Int, inner: TPatternShape}], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    payload_ty: sema_pattern_unwrap_tags(sema_coverage_payload_type(subject_ty, key, field, program, environment, check) ?? return false)
+    if !sema_coverage_is_closed(payload_ty) || sema_coverage_is_open_enum(payload_ty, program, environment, check) {
         return false
     }
     inner: [loop entry in group if entry.field == field { entry.inner }]
     if payload_ty == .List(_) || payload_ty == .FixedList(_, _) || payload_ty == .Map(_, _, _) {
         rows: [loop shape in inner { SemaPatternCoverageRow{cells: [SemaPatternCoverageCell]{SemaPatternCoverageCell.Shape{shape: shape}}} }]
-        return sema_pattern_matrix_complete(rows, [Type]{payload_ty}, check)
+        return sema_pattern_matrix_complete(rows, [Type]{payload_ty}, program, environment, check)
     }
     ^inner_ranges: [SemaIntegerRange]{}
-    inner_keys: sema_coverage_keys(payload_ty, inner, check, ^inner_ranges)
-    sema_coverage_missing(payload_ty, inner_keys, check).len() == 0
+    inner_keys: sema_coverage_keys(payload_ty, inner, program, environment, check, ^inner_ranges)
+    sema_coverage_missing(payload_ty, inner_keys, program, environment, check).len() == 0
 }
 
 // Every condition must be a pattern test on the same subject; otherwise the
@@ -351,14 +351,14 @@ sema_coverage_compiler_enum: fn(ty: Type) -> [String]? {
     core_enum_cases(name)
 }
 
-sema_coverage_missing: fn(subject_ty: Type, keys: [String], check: SemaBodyCheck) -> [String] {
+sema_coverage_missing: fn(subject_ty: Type, keys: [String], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> [String] {
     ^missing: [String]{}
     if subject_ty == {
         .Named(_) | .Never | .Apply(_, _) -> {
-            graph: check.program.registration_graph
+            graph: program.registration_graph
             // Snapshot: a lone program registers no enum, so no named case is missing.
             if graph.mode == .Snapshot { return missing }
-            nominal_row: sema_pattern_nominal_row(graph, check.environment.module_identity, subject_ty) ?? {
+            nominal_row: sema_pattern_nominal_row(graph, environment.module_identity, subject_ty) ?? {
                 variants: sema_coverage_compiler_enum(subject_ty) ?? return missing
                 loop variant in variants {
                     if !sema_coverage_has_key(keys, variant) { missing.push(variant) }
@@ -395,14 +395,14 @@ sema_coverage_missing: fn(subject_ty: Type, keys: [String], check: SemaBodyCheck
 
 // A `T? E!` subject reports its missing success states
 // directly (`Val(...)`, `None`), never as `Ok(...)`.
-sema_coverage_three_state_missing: fn(ok: Type, shapes: [TPatternShape], keys: [String], check: SemaBodyCheck) -> [String] {
+sema_coverage_three_state_missing: fn(ok: Type, shapes: [TPatternShape], keys: [String], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> [String] {
     ^missing: [String]{}
     if !sema_coverage_has_key(keys, "Ok") {
         ^inner: [TPatternShape]{}
         ^seen: [String]{}
         loop shape in shapes { sema_coverage_collect_nested(shape, "Ok", ^inner, ^seen) }
         ^inner_ranges: [SemaIntegerRange]{}
-        inner_keys: sema_coverage_keys(ok, inner, check, ^inner_ranges)
+        inner_keys: sema_coverage_keys(ok, inner, program, environment, check, ^inner_ranges)
         if !sema_coverage_has_key(inner_keys, "Val") { missing.push("Val(...)") }
         if !sema_coverage_has_key(inner_keys, "None") { missing.push("None") }
     }
@@ -412,11 +412,11 @@ sema_coverage_three_state_missing: fn(ok: Type, shapes: [TPatternShape], keys: [
 
 // A partly matched `Ok`/`Err` names the payload cases its nested arms leave
 // open (`Err(.High)`, `Err(.BadNumStr(_))`) instead of `Err(...)`.
-sema_coverage_nested_witnesses: fn(subject_ty: Type, missing: ^^[String], shapes: [TPatternShape], check: SemaBodyCheck) -> [String] {
+sema_coverage_nested_witnesses: fn(subject_ty: Type, missing: ^^[String], shapes: [TPatternShape], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> [String] {
     ^named: [String]{}
     loop entry in missing.move() {
         key: if entry == "Ok(...)" { "Ok" } else if entry == "Err(...)" { "Err" } else { "" }
-        cases: if key == "" { [String]{} } else { sema_coverage_nested_cases(subject_ty, key, shapes, check) }
+        cases: if key == "" { [String]{} } else { sema_coverage_nested_cases(subject_ty, key, shapes, program, environment, check) }
         if cases.len() == 0 {
             named.push(entry)
             skip
@@ -426,25 +426,25 @@ sema_coverage_nested_witnesses: fn(subject_ty: Type, missing: ^^[String], shapes
     named
 }
 
-sema_coverage_nested_cases: fn(subject_ty: Type, key: String, shapes: [TPatternShape], check: SemaBodyCheck) -> [String] {
+sema_coverage_nested_cases: fn(subject_ty: Type, key: String, shapes: [TPatternShape], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> [String] {
     ^inner: [TPatternShape]{}
     ^seen: [String]{}
     loop shape in shapes { sema_coverage_collect_nested(shape, key, ^inner, ^seen) }
     if inner.len() == 0 { return [String]{} }
-    payload_ty: sema_pattern_unwrap_tags(sema_coverage_payload_type(subject_ty, key, 0, check) ?? return [String]{})
-    if sema_coverage_is_open_enum(payload_ty, check) { return [String]{"_"} }
+    payload_ty: sema_pattern_unwrap_tags(sema_coverage_payload_type(subject_ty, key, 0, program, environment, check) ?? return [String]{})
+    if sema_coverage_is_open_enum(payload_ty, program, environment, check) { return [String]{"_"} }
     if !(payload_ty == .Named(_) || payload_ty == .Apply(_, _) || payload_ty == .Union(_)) {
         return [String]{}
     }
     ^ranges: [SemaIntegerRange]{}
-    keys: sema_coverage_keys(payload_ty, inner, check, ^ranges)
-    [loop name in sema_coverage_missing(payload_ty, keys, check) { ".{name}{if sema_coverage_case_has_payload(payload_ty, name, check) { "(_)" } else { "" }}" }]
+    keys: sema_coverage_keys(payload_ty, inner, program, environment, check, ^ranges)
+    [loop name in sema_coverage_missing(payload_ty, keys, program, environment, check) { ".{name}{if sema_coverage_case_has_payload(payload_ty, name, program, environment, check) { "(_)" } else { "" }}" }]
 }
 
-sema_coverage_case_has_payload: fn(ty: Type, name: String, check: SemaBodyCheck) -> Bool {
+sema_coverage_case_has_payload: fn(ty: Type, name: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if ty == .Union(_) { return true }
-    graph: check.program.registration_graph
-    nominal_row: sema_pattern_nominal_row(graph, check.environment.module_identity, ty) ?? return false
+    graph: program.registration_graph
+    nominal_row: sema_pattern_nominal_row(graph, environment.module_identity, ty) ?? return false
     nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
     loop row in nominal.variants {
         if row.symbol.name == name {
@@ -459,7 +459,7 @@ sema_coverage_case_has_payload: fn(ty: Type, name: String, check: SemaBodyCheck)
 
 // Reports E0307 for an else-less table whose checked pattern conditions leave a
 // case open.
-sema_coverage_check_table: fn(conditions: [TExpr], multi_head: Bool, span: Span, check: ^SemaBodyCheck) {
+sema_coverage_check_table: fn(conditions: [TExpr], multi_head: Bool, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     table: sema_coverage_table(conditions) ?? return
     // A text or byte arm can always fail to match, so the table needs `else`.
     if !multi_head {
@@ -495,13 +495,13 @@ sema_coverage_check_table: fn(conditions: [TExpr], multi_head: Bool, span: Span,
     }
     // A union E0363 refused where it was written has no case list to cover:
     // its arms add no second report.
-    if subject_ty == .Union(members) && sema_coverage_union_refused(members, check) {
+    if subject_ty == .Union(members) && sema_coverage_union_refused(members, program, environment, check) {
         return
     }
     // An `#Open` enum from another package may add new cases in future
     // releases, so external dispatches must include `else` (or a catch-all
     // head in a multi-head function).
-    if sema_coverage_is_open_enum(subject_ty, check) {
+    if sema_coverage_is_open_enum(subject_ty, program, environment, check) {
         shown: type_name(subject_ty)
         if multi_head {
             check.diagnostics.push(sema_error("E0307", span, "this multi-head function over `#Open` enum `{shown}` needs a catch-all head", "`{shown}` is `#Open` and declared in another package, so future releases may add new cases", "add a head that binds `{shown}` without testing a specific case"))
@@ -516,7 +516,7 @@ sema_coverage_check_table: fn(conditions: [TExpr], multi_head: Bool, span: Span,
     }
     if matrix {
         rows: [loop shape in table.shapes { SemaPatternCoverageRow{cells: [SemaPatternCoverageCell]{SemaPatternCoverageCell.Shape{shape: shape}}} }]
-        if sema_pattern_matrix_complete(rows, [Type]{subject_ty}, check) {
+        if sema_pattern_matrix_complete(rows, [Type]{subject_ty}, program, environment, check) {
             return
         }
         // A map pattern names some keys and a map can always hold others, so
@@ -525,12 +525,12 @@ sema_coverage_check_table: fn(conditions: [TExpr], multi_head: Bool, span: Span,
             check.diagnostics.push(sema_error("E0307", span, "this `if` doesn't cover every `{type_name(subject_ty)}` value — it needs an `else` arm", "every arm tests part of the value's shape, so some values match no arm", "add `else -> {{ … }}` after the last arm"))
             return
         }
-        witness: sema_pattern_collection_witness(subject_ty, rows, check)
+        witness: sema_pattern_collection_witness(subject_ty, rows, program, environment, check)
         check.diagnostics.push(sema_error("E0307", span, "this `if` doesn't cover every case — missing: {witness}", "pattern arms must cover every collection shape", "add an arm for `{witness}` or an `else` arm"))
         return
     }
     ^ranges: [SemaIntegerRange]{}
-    keys: sema_coverage_keys(subject_ty, table.shapes, check, ^ranges)
+    keys: sema_coverage_keys(subject_ty, table.shapes, program, environment, check, ^ranges)
     interval: sema_coverage_integer_interval(subject_ty)
     if interval == .Val(bounds) {
         if sema_coverage_ranges_cover(ranges, bounds.lo, bounds.hi) {
@@ -542,14 +542,14 @@ sema_coverage_check_table: fn(conditions: [TExpr], multi_head: Bool, span: Span,
         check.diagnostics.push(sema_error("E0307", span, "this `if` over `{sema_type_show(subject_ty)}` has no `else` arm — range arms can't cover every value", domain_note, "add `else -> {{ … }}` to handle values not matched by any range"))
         return
     }
-    ^missing: sema_coverage_missing(subject_ty, keys, check)
+    ^missing: sema_coverage_missing(subject_ty, keys, program, environment, check)
     if subject_ty == .Result(ok, _) {
         ok_ty: sema_pattern_unwrap_tags(ok)
         if sema_pattern_is_option(ok_ty) {
-            missing = sema_coverage_three_state_missing(ok_ty, table.shapes, keys, check)
+            missing = sema_coverage_three_state_missing(ok_ty, table.shapes, keys, program, environment, check)
         }
     }
-    missing = sema_coverage_nested_witnesses(subject_ty, missing.move(), table.shapes, check)
+    missing = sema_coverage_nested_witnesses(subject_ty, missing.move(), table.shapes, program, environment, check)
     if missing.len() == 0 {
         return
     }
@@ -559,10 +559,10 @@ sema_coverage_check_table: fn(conditions: [TExpr], multi_head: Bool, span: Span,
     // (`Step(.Right, .Right)`).
     if sema_coverage_any_multi_field_nested(table.shapes) {
         rows: [loop shape in table.shapes { SemaPatternCoverageRow{cells: [SemaPatternCoverageCell]{SemaPatternCoverageCell.Shape{shape: shape}}} }]
-        if sema_pattern_matrix_complete(rows, [Type]{subject_ty}, check) {
+        if sema_pattern_matrix_complete(rows, [Type]{subject_ty}, program, environment, check) {
             return
         }
-        sema_coverage_matrix_witnesses(subject_ty, ^missing, rows, check)
+        sema_coverage_matrix_witnesses(subject_ty, ^missing, rows, program, environment, check)
     }
     names: sema_coverage_shown_cases(subject_ty, missing)
     if multi_head {
@@ -577,7 +577,7 @@ sema_coverage_check_table: fn(conditions: [TExpr], multi_head: Bool, span: Span,
         fix = "add `else -> {{ … }}` after the last arm: no name in this module reaches {names}"
         ^arms: [String]{}
         loop name in missing {
-            if sema_coverage_case_pattern(subject_ty, name, check) == .Val(arm) {
+            if sema_coverage_case_pattern(subject_ty, name, program, environment, check) == .Val(arm) {
                 arms.push("`{arm}`")
             }
         }
@@ -591,13 +591,13 @@ sema_coverage_check_table: fn(conditions: [TExpr], multi_head: Bool, span: Span,
             patterns.push(".{name}")
             skip
         }
-        pattern: sema_coverage_case_pattern(subject_ty, name, check) ?? {
+        pattern: sema_coverage_case_pattern(subject_ty, name, program, environment, check) ?? {
             check.diagnostics.push(diagnostic)
             return
         }
         patterns.push(pattern)
     }
-    edit: sema_coverage_missing_arms_edit(patterns, span, check) ?? {
+    edit: sema_coverage_missing_arms_edit(patterns, span, program, environment, check) ?? {
         check.diagnostics.push(diagnostic)
         return
     }
@@ -608,9 +608,9 @@ sema_coverage_check_table: fn(conditions: [TExpr], multi_head: Bool, span: Span,
 // line before the table's closing brace, one level deeper than the brace.
 // None when the brace shares its line with an arm or the source does not
 // hold the table.
-sema_coverage_missing_arms_edit: fn(patterns: [String], span: Span, check: SemaBodyCheck) -> TextEdit? {
-    graph: check.program.registration_graph
-    caller: sema_scope_caller_index(check.environment.*, graph) ?? return None
+sema_coverage_missing_arms_edit: fn(patterns: [String], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TextEdit? {
+    graph: program.registration_graph
+    caller: sema_scope_caller_index(environment, graph) ?? return None
     raw: graph.modules[caller].source_bytes
     close: parser_table_close(raw, span.start) ?? return None
     ^line_start: close
@@ -803,8 +803,8 @@ sema_coverage_noelse_statement_conditions: fn(source: Expr, lowered: TStmt) -> [
 
 // E0641: the parser-recorded `else` arm of the dispatch table whose chain
 // levels all carry `span`.
-sema_coverage_else_arm: fn(check: SemaBodyCheck, span: Span) -> ElseArmSpan? {
-    loop arm in check.environment.else_arms {
+sema_coverage_else_arm: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, span: Span) -> ElseArmSpan? {
+    loop arm in environment.else_arms {
         if arm.table.start == span.start && arm.table.end == span.end { return Val(arm) }
     }
     None
@@ -820,25 +820,25 @@ sema_coverage_else_arm_at: fn(environment: SemaScopeEnvironment, start: Int) -> 
 }
 
 // True when this `if` level belongs to a dispatch table with an `else` arm.
-sema_coverage_is_else_table: fn(check: SemaBodyCheck, span: Span) -> Bool {
-    sema_coverage_else_arm(check, span) != None
+sema_coverage_is_else_table: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, span: Span) -> Bool {
+    sema_coverage_else_arm(program, environment, check, span) != None
 }
 
 // A closed set: an enum, `T?`, `T E!`, or a union. Numbers, text, and
 // structs stay open, so an `else` after their arms can still run.
-sema_coverage_is_closed_set: fn(ty: Type, check: SemaBodyCheck) -> Bool {
+sema_coverage_is_closed_set: fn(ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if ty == {
         .Option(_) | .Result(_, _) | .Union(_) | .Case(_, _) -> return true
         .Named(_) | .Never | .Apply(_, _) -> {}
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Quantity(_, _) | .Measure(_) -> return false
     }
     // Snapshot: a lone program registers no enum, so no named type is a closed set.
-    if check.program.registration_graph.mode == .Snapshot { return false }
-    graph: check.program.registration_graph
-    nominal_row: sema_pattern_nominal_row(graph, check.environment.module_identity, ty) ?? return sema_coverage_compiler_enum(ty) != None
+    if program.registration_graph.mode == .Snapshot { return false }
+    graph: program.registration_graph
+    nominal_row: sema_pattern_nominal_row(graph, environment.module_identity, ty) ?? return sema_coverage_compiler_enum(ty) != None
     nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
     if nominal.kind != SemaRegistrationNominalKind.Enum { return false }
-    if nominal.is_open && graph.modules[nominal_row.module_index].package_identity != check.environment.package_identity {
+    if nominal.is_open && graph.modules[nominal_row.module_index].package_identity != environment.package_identity {
         return false
     }
     true
@@ -847,28 +847,28 @@ sema_coverage_is_closed_set: fn(ty: Type, check: SemaBodyCheck) -> Bool {
 // True when any arm shape tests a specific case of an external `#Open` enum
 // nested inside `subject_ty`, so an `else` arm legitimately covers future
 // cases of that open enum.
-sema_coverage_shapes_test_open_enum: fn(subject_ty: Type, shapes: [TPatternShape], check: SemaBodyCheck) -> Bool {
+sema_coverage_shapes_test_open_enum: fn(subject_ty: Type, shapes: [TPatternShape], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     loop shape in shapes {
-        if sema_coverage_shape_tests_open_enum(subject_ty, shape, check) { return true }
+        if sema_coverage_shape_tests_open_enum(subject_ty, shape, program, environment, check) { return true }
     }
     false
 }
 
-sema_coverage_shape_tests_open_enum: fn(subject_ty: Type, shape: TPatternShape, check: SemaBodyCheck) -> Bool {
+sema_coverage_shape_tests_open_enum: fn(subject_ty: Type, shape: TPatternShape, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     plain: sema_pattern_unwrap_tags(subject_ty)
     if shape == {
         .Or(alternatives, _) -> {
             loop alt in alternatives {
-                if sema_coverage_shape_tests_open_enum(plain, alt, check) { return true }
+                if sema_coverage_shape_tests_open_enum(plain, alt, program, environment, check) { return true }
             }
             return false
         }
         .Variant(variant, bindings, _, _) -> {
-            if sema_coverage_is_open_enum(plain, check) { return true }
+            if sema_coverage_is_open_enum(plain, program, environment, check) { return true }
             loop (field_index, binding) in bindings {
                 if binding == .Nested(nested) {
-                    if sema_coverage_payload_type(plain, variant, field_index, check) == .Val(payload_ty) {
-                        if sema_coverage_shape_tests_open_enum(payload_ty, nested.shape, check) {
+                    if sema_coverage_payload_type(plain, variant, field_index, program, environment, check) == .Val(payload_ty) {
+                        if sema_coverage_shape_tests_open_enum(payload_ty, nested.shape, program, environment, check) {
                             return true
                         }
                     }
@@ -878,25 +878,25 @@ sema_coverage_shape_tests_open_enum: fn(subject_ty: Type, shape: TPatternShape, 
         }
         .Present(_, _, inner, _) -> {
             if inner == .Val(nested) && plain == .Option(inner_ty) {
-                return sema_coverage_shape_tests_open_enum(inner_ty, nested.shape, check)
+                return sema_coverage_shape_tests_open_enum(inner_ty, nested.shape, program, environment, check)
             }
             return false
         }
         .Ok(_, _, inner, _) -> {
             if inner == .Val(nested) && plain == .Result(ok_ty, _) {
-                return sema_coverage_shape_tests_open_enum(ok_ty, nested.shape, check)
+                return sema_coverage_shape_tests_open_enum(ok_ty, nested.shape, program, environment, check)
             }
             return false
         }
         .Err(_, _, inner, _) -> {
             if inner == .Val(nested) && plain == .Result(_, err_ty) {
-                return sema_coverage_shape_tests_open_enum(err_ty, nested.shape, check)
+                return sema_coverage_shape_tests_open_enum(err_ty, nested.shape, program, environment, check)
             }
             return false
         }
         .Struct(fields, _) -> {
-            graph: check.program.registration_graph
-            if sema_pattern_nominal_row(graph, check.environment.module_identity, plain) == .Val(owner) {
+            graph: program.registration_graph
+            if sema_pattern_nominal_row(graph, environment.module_identity, plain) == .Val(owner) {
                 nominal: graph.modules[owner.module_index].nominals[owner.row]
                 generic_names: [loop parameter in nominal.generic_params { parameter.name }]
                 args: sema_pattern_subject_args(plain)
@@ -905,7 +905,7 @@ sema_coverage_shape_tests_open_enum: fn(subject_ty: Type, shape: TPatternShape, 
                         loop declared in nominal.fields {
                             if declared.symbol.name == name {
                                 field_ty: sema_inference_substitute_type(declared.ty, generic_names, args)
-                                if sema_coverage_shape_tests_open_enum(field_ty, nested.shape, check) {
+                                if sema_coverage_shape_tests_open_enum(field_ty, nested.shape, program, environment, check) {
                                     return true
                                 }
                             }
@@ -923,7 +923,7 @@ sema_coverage_shape_tests_open_enum: fn(subject_ty: Type, shape: TPatternShape, 
             }
             if elem == .Val(elem_ty) {
                 loop item in items {
-                    if item == .Nested(nested) && sema_coverage_shape_tests_open_enum(elem_ty, nested.shape, check) {
+                    if item == .Nested(nested) && sema_coverage_shape_tests_open_enum(elem_ty, nested.shape, program, environment, check) {
                         return true
                     }
                 }
@@ -1037,7 +1037,7 @@ sema_coverage_else_switch_heads: fn(conditions: [TExpr]) -> [SemaCoverageElseHea
 
 // The source pattern that matches every value of case `name` of `subject_ty`,
 // as `jet fix` writes it in place of `else`; None when the case is unknown.
-sema_coverage_case_pattern: fn(subject_ty: Type, name: String, check: SemaBodyCheck) -> String? {
+sema_coverage_case_pattern: fn(subject_ty: Type, name: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String? {
     if subject_ty == {
         .Option(_) -> return Val(if name == "None" { ".None" } else { ".Val(_)" })
         .Result(_, _) -> return Val(if {
@@ -1052,7 +1052,7 @@ sema_coverage_case_pattern: fn(subject_ty: Type, name: String, check: SemaBodyCh
         .Union(members) -> {
             loop (index, member) in members {
                 if sema_pattern_union_tag(members, member) == name {
-                    return sema_pattern_member_arm(members, index, check.environment.*, check.program.*)
+                    return sema_pattern_member_arm(members, index, environment, program)
                 }
             }
             return Val(".{name}")
@@ -1064,7 +1064,7 @@ sema_coverage_case_pattern: fn(subject_ty: Type, name: String, check: SemaBodyCh
     // The case's payload as pattern checking resolves it, so a Core enum with
     // no registered nominal (`Dyn`, `IOError`) gets its arity too.
     ^probe: [Diagnostic]{}
-    payload: sema_pattern_payload(subject_ty, name, check.environment.*, check.program.*, Span{start: 0, end: 0}, ^probe)
+    payload: sema_pattern_payload(subject_ty, name, environment, program, Span{start: 0, end: 0}, ^probe)
     if !payload.known || payload.group { return None }
     Val(sema_coverage_case_slots(name, payload.types.len()))
 }
@@ -1125,18 +1125,18 @@ sema_coverage_spelled_missing: fn(subject_ty: Type, missing: [String]) -> Bool {
 // cases it stands for as one or-pattern arm, so a case added later raises
 // E0307 instead of falling into the `else` silently. A table with a
 // non-pattern arm stays open and keeps its `else`.
-sema_coverage_check_closed_else: fn(heads: [SemaCoverageElseHead]?, span: Span, check: ^SemaBodyCheck) {
-    arm: sema_coverage_else_arm(check, span) ?? return
+sema_coverage_check_closed_else: fn(heads: [SemaCoverageElseHead]?, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    arm: sema_coverage_else_arm(program, environment, check, span) ?? return
     table: heads ?? return
     if table.len() == 0 {
         return
     }
     subject_span: table[0].subject.span
     subject_ty: sema_pattern_unwrap_tags(table[0].subject.ty)
-    if subject_ty == .Union(members) && sema_coverage_union_refused(members, check) {
+    if subject_ty == .Union(members) && sema_coverage_union_refused(members, program, environment, check) {
         return
     }
-    if !sema_coverage_is_closed_set(subject_ty, check) {
+    if !sema_coverage_is_closed_set(subject_ty, program, environment, check) {
         return
     }
     ^shapes: [TPatternShape]{}
@@ -1147,18 +1147,18 @@ sema_coverage_check_closed_else: fn(heads: [SemaCoverageElseHead]?, span: Span, 
         if head.shape == .Val(shape) { shapes.push(shape) }
     }
     ^ranges: [SemaIntegerRange]{}
-    keys: sema_coverage_keys(subject_ty, shapes, check, ^ranges)
-    ^missing: sema_coverage_missing(subject_ty, keys, check)
+    keys: sema_coverage_keys(subject_ty, shapes, program, environment, check, ^ranges)
+    ^missing: sema_coverage_missing(subject_ty, keys, program, environment, check)
     if subject_ty == .Result(ok, _) {
         ok_ty: sema_pattern_unwrap_tags(ok)
         if sema_pattern_is_option(ok_ty) {
-            missing = sema_coverage_three_state_missing(ok_ty, shapes, keys, check)
+            missing = sema_coverage_three_state_missing(ok_ty, shapes, keys, program, environment, check)
         }
     }
     // When an arm tests a nested external `#Open` enum, `else` is a valid
     // catch-all for future cases of that open enum (unless every case of the
     // outer subject is already handled, making `else` dead).
-    if missing.len() > 0 && sema_coverage_shapes_test_open_enum(subject_ty, shapes, check) {
+    if missing.len() > 0 && sema_coverage_shapes_test_open_enum(subject_ty, shapes, program, environment, check) {
         return
     }
     // A union member no name in this module reaches has no arm; the `else`
@@ -1170,7 +1170,7 @@ sema_coverage_check_closed_else: fn(heads: [SemaCoverageElseHead]?, span: Span, 
     display_subject: type_name(type_unqualified_nominals(subject_ty))
     ^patterns: [String]{}
     loop name in missing {
-        pattern: sema_coverage_case_pattern(subject_ty, name, check) ?? {
+        pattern: sema_coverage_case_pattern(subject_ty, name, program, environment, check) ?? {
             if union_subject {
                 return
             }
@@ -1194,13 +1194,13 @@ sema_coverage_check_closed_else: fn(heads: [SemaCoverageElseHead]?, span: Span, 
 // parameter, trait object or function member (sema_union_member_open), or a
 // named case another member's name takes (sema_type_union_case_conflicts).
 // A table over it then adds no E0307 or E0641 of its own.
-sema_coverage_union_refused: fn(members: [Type], check: SemaBodyCheck) -> Bool {
-    generic_names: [loop param in check.environment.generic_params { param.name }]
+sema_coverage_union_refused: fn(members: [Type], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    generic_names: [loop param in environment.generic_params { param.name }]
     loop member in members {
         if sema_union_member_open(member, generic_names) { return true }
     }
     ^conflicts: [Diagnostic]{}
-    sema_type_union_case_conflicts_in(members, check.environment.*, check.program.*, Span{start: 0, end: 0}, ^conflicts)
+    sema_type_union_case_conflicts_in(members, environment, program, Span{start: 0, end: 0}, ^conflicts)
     conflicts.len() > 0
 }
 
@@ -1320,10 +1320,10 @@ sema_pattern_matrix_list_rows: fn(rows: [SemaPatternCoverageRow], length: Int, l
     specialized
 }
 
-sema_pattern_matrix_list_complete: fn(rows: [SemaPatternCoverageRow], elem: Type, length: Int, long: Bool, tail: [Type], check: SemaBodyCheck) -> Bool {
+sema_pattern_matrix_list_complete: fn(rows: [SemaPatternCoverageRow], elem: Type, length: Int, long: Bool, tail: [Type], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     ^types: ([loop _ in 0..<length { elem }])
     loop ty in tail { types.push(ty.copy()) }
-    sema_pattern_matrix_complete(sema_pattern_matrix_list_rows(rows, length, long), types, check)
+    sema_pattern_matrix_complete(sema_pattern_matrix_list_rows(rows, length, long), types, program, environment, check)
 }
 
 sema_pattern_matrix_list_limit: fn(rows: [SemaPatternCoverageRow]) -> Int {
@@ -1349,8 +1349,8 @@ sema_pattern_matrix_map_total: fn(shape: TPatternShape) -> Bool {
     false
 }
 
-sema_pattern_matrix_constructors: fn(ty: Type, check: SemaBodyCheck) -> [SemaPatternCoverageConstructor] {
-    if sema_coverage_is_open_enum(ty, check) { return [SemaPatternCoverageConstructor]{} }
+sema_pattern_matrix_constructors: fn(ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> [SemaPatternCoverageConstructor] {
+    if sema_coverage_is_open_enum(ty, program, environment, check) { return [SemaPatternCoverageConstructor]{} }
     if ty == {
         .Option(inner) -> {
             return [SemaPatternCoverageConstructor]{
@@ -1366,11 +1366,11 @@ sema_pattern_matrix_constructors: fn(ty: Type, check: SemaBodyCheck) -> [SemaPat
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
-    names: sema_coverage_missing(ty, [String]{}, check)
+    names: sema_coverage_missing(ty, [String]{}, program, environment, check)
     ^constructors: [SemaPatternCoverageConstructor]{}
     ^ignored: [Diagnostic]{}
     loop name in names {
-        payload: sema_pattern_payload(ty, name, check.environment.*, check.program.*, Span{start: 0, end: 0}, ^ignored)
+        payload: sema_pattern_payload(ty, name, environment, program, Span{start: 0, end: 0}, ^ignored)
         constructors.push(SemaPatternCoverageConstructor{name: name, payload: payload.types})
     }
     constructors
@@ -1421,27 +1421,27 @@ sema_pattern_matrix_constructor_rows: fn(rows: [SemaPatternCoverageRow], constru
     specialized
 }
 
-sema_pattern_matrix_complete: fn(written_rows: [SemaPatternCoverageRow], types: [Type], check: SemaBodyCheck) -> Bool {
+sema_pattern_matrix_complete: fn(written_rows: [SemaPatternCoverageRow], types: [Type], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if types.len() == 0 { return written_rows.len() > 0 }
     rows: sema_pattern_matrix_expand(written_rows)
     if rows.len() == 0 { return false }
     tail: sema_pattern_matrix_tail(types)
     defaults: sema_pattern_matrix_default(rows)
-    if sema_pattern_matrix_complete(defaults, tail, check) { return true }
+    if sema_pattern_matrix_complete(defaults, tail, program, environment, check) { return true }
     ty: sema_pattern_unwrap_tags(types[0])
     if ty == {
         .List(elem) -> {
             limit: sema_pattern_matrix_list_limit(rows)
             loop length in 0..limit {
-                if !sema_pattern_matrix_list_complete(rows, elem, length, false, tail, check) {
+                if !sema_pattern_matrix_list_complete(rows, elem, length, false, tail, program, environment, check) {
                     return false
                 }
             }
-            return sema_pattern_matrix_list_complete(rows, elem, limit + 1, true, tail, check)
+            return sema_pattern_matrix_list_complete(rows, elem, limit + 1, true, tail, program, environment, check)
         }
         .FixedList(elem, measure) -> {
             length: measure_literal_value(measure) ?? return false
-            return sema_pattern_matrix_list_complete(rows, elem, length, false, tail, check)
+            return sema_pattern_matrix_list_complete(rows, elem, length, false, tail, program, environment, check)
         }
         .Map(_, _, _) -> {
             ^settled: [SemaPatternCoverageRow]{}
@@ -1450,12 +1450,12 @@ sema_pattern_matrix_complete: fn(written_rows: [SemaPatternCoverageRow], types: 
                     settled.push(sema_pattern_matrix_append_tail([SemaPatternCoverageCell]{}, row))
                 }
             }
-            return sema_pattern_matrix_complete(settled, tail, check)
+            return sema_pattern_matrix_complete(settled, tail, program, environment, check)
         }
         .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
-    graph: check.program.registration_graph
-    if sema_pattern_nominal_row(graph, check.environment.module_identity, ty) == .Val(owner) {
+    graph: program.registration_graph
+    if sema_pattern_nominal_row(graph, environment.module_identity, ty) == .Val(owner) {
         nominal: graph.modules[owner.module_index].nominals[owner.row]
         if nominal.kind == SemaRegistrationNominalKind.Struct {
             ^field_types: [Type]{}
@@ -1489,26 +1489,26 @@ sema_pattern_matrix_complete: fn(written_rows: [SemaPatternCoverageRow], types: 
                 sema_pattern_matrix_append_tail(cells, row)
             }]
             loop rest_ty in tail { field_types.push(rest_ty) }
-            return sema_pattern_matrix_complete(specialized, field_types, check)
+            return sema_pattern_matrix_complete(specialized, field_types, program, environment, check)
         }
     }
-    constructors: sema_pattern_matrix_constructors(ty, check)
+    constructors: sema_pattern_matrix_constructors(ty, program, environment, check)
     if constructors.len() == 0 { return false }
     loop constructor in constructors {
         ^payload: constructor.payload
         loop rest_ty in tail { payload.push(rest_ty) }
-        if !sema_pattern_matrix_complete(sema_pattern_matrix_constructor_rows(rows, constructor), payload, check) {
+        if !sema_pattern_matrix_complete(sema_pattern_matrix_constructor_rows(rows, constructor), payload, program, environment, check) {
             return false
         }
     }
     true
 }
 
-sema_pattern_collection_witness: fn(ty: Type, rows: [SemaPatternCoverageRow], check: SemaBodyCheck) -> String {
+sema_pattern_collection_witness: fn(ty: Type, rows: [SemaPatternCoverageRow], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String {
     if ty == .List(elem) {
         limit: sema_pattern_matrix_list_limit(rows)
         loop length in 0..limit {
-            if !sema_pattern_matrix_list_complete(rows, elem, length, false, [Type]{}, check) {
+            if !sema_pattern_matrix_list_complete(rows, elem, length, false, [Type]{}, program, environment, check) {
                 items: [loop _ in 0..<length { "_" }]
                 return "[{items.join(", ")}]"
             }
@@ -1521,13 +1521,13 @@ sema_pattern_collection_witness: fn(ty: Type, rows: [SemaPatternCoverageRow], ch
 // Names each case `missing` lists by the first payload the matrix `rows`
 // leaves open (`Step(.Right, .Right)`), in place; a unit case, or one whose
 // payload no column names, stays as listed.
-sema_coverage_matrix_witnesses: fn(subject_ty: Type, missing: ^[String], rows: [SemaPatternCoverageRow], check: SemaBodyCheck) {
+sema_coverage_matrix_witnesses: fn(subject_ty: Type, missing: ^[String], rows: [SemaPatternCoverageRow], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) {
     expanded: sema_pattern_matrix_expand(rows)
-    constructors: sema_pattern_matrix_constructors(subject_ty, check)
+    constructors: sema_pattern_matrix_constructors(subject_ty, program, environment, check)
     loop index in 0..<missing.len() {
         loop constructor in constructors {
             if constructor.name != missing[index] || constructor.payload.len() == 0 { skip }
-            if sema_pattern_matrix_witness(sema_pattern_matrix_constructor_rows(expanded, constructor), constructor.payload, check) == .Val(found) {
+            if sema_pattern_matrix_witness(sema_pattern_matrix_constructor_rows(expanded, constructor), constructor.payload, program, environment, check) == .Val(found) {
                 missing[index] = sema_pattern_matrix_witness_case(constructor.name, found).removeprefix(".")
             }
             break
@@ -1539,18 +1539,18 @@ sema_coverage_matrix_witnesses: fn(subject_ty: Type, missing: ^[String], rows: [
 // (`.Right`, `.Val(_)`, `_`); None when the rows cover every vector
 // (sema_pattern_matrix_complete). A column of a type with no cases to
 // list (a struct, a list, a scalar) is named `_`.
-sema_pattern_matrix_witness: fn(written_rows: [SemaPatternCoverageRow], types: [Type], check: SemaBodyCheck) -> [String]? {
-    if sema_pattern_matrix_complete(written_rows, types, check) { return None }
+sema_pattern_matrix_witness: fn(written_rows: [SemaPatternCoverageRow], types: [Type], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> [String]? {
+    if sema_pattern_matrix_complete(written_rows, types, program, environment, check) { return None }
     wild: [loop _ in types { "_" }]
     if types.len() == 0 { return Val(wild) }
     rows: sema_pattern_matrix_expand(written_rows)
     tail: sema_pattern_matrix_tail(types)
     ty: sema_pattern_unwrap_tags(types[0])
     if ty == .Union(_) { return Val(wild) }
-    loop constructor in sema_pattern_matrix_constructors(ty, check) {
+    loop constructor in sema_pattern_matrix_constructors(ty, program, environment, check) {
         ^payload: constructor.payload
         loop rest_ty in tail { payload.push(rest_ty) }
-        found: sema_pattern_matrix_witness(sema_pattern_matrix_constructor_rows(rows, constructor), payload, check) ?? skip
+        found: sema_pattern_matrix_witness(sema_pattern_matrix_constructor_rows(rows, constructor), payload, program, environment, check) ?? skip
         arity: constructor.payload.len()
         ^cells: [String]{sema_pattern_matrix_witness_case(constructor.name, found.slice(0, arity))}
         loop rest in found.slice(arity, found.len()) { cells.push(rest) }

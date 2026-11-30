@@ -355,6 +355,11 @@ sema_ownership_crossing_type_inner: fn(ty: Type, crossing: SemaSendCrossing, clo
             if sema_ownership_crossing_intrinsic_apply(ty, leaf, environment, program, true) && (leaf == "Cell" || leaf == "CellReadGuard" || leaf == "CellEditGuard") {
                 return Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.ThreadConfined{name: leaf}))
             }
+            // A weak link counts the same lock-backed cell `Shared<T>` does
+            // and upgrades with a checked retain, so it crosses as `Shared<T>`.
+            if name == SEMA_SHARED_WEAK_TYPE && args.len() == 1 {
+                return if crossing == SemaSendCrossing.FrozenSnapshot { Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.SharedMutation)) } else { sema_ownership_crossing_type_inner(args[0], crossing, true, strict_callable, cell_only, environment, program, context, ^walk) }
+            }
             // A carrier the compiler types itself (`Atomic<Int>`,
             // `SharedGuard<T>`, `Task<T>`) has no nominal row, and a bare one
             // is the builtin even where the program declares a type of its
@@ -475,16 +480,16 @@ sema_ownership_crossing_problem_for_name: fn(name: String, ty: Type, crossing: S
     sema_ownership_crossing_problem(ty, crossing, closure_taken, environment, program, scopes, context)
 }
 
-sema_ownership_crossing_problem_for_expr: fn(expr: Expr, ty: Type, crossing: SemaSendCrossing, closure_taken: Bool, check: SemaBodyCheck) -> SemaSendabilityProblem? {
+sema_ownership_crossing_problem_for_expr: fn(expr: Expr, ty: Type, crossing: SemaSendCrossing, closure_taken: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaSendabilityProblem? {
     if expr == {
         .Ident(name, span, _) -> {
             if sema_scope_resolve_index_at(check.scopes, name, span) != None {
-                return sema_ownership_crossing_problem_for_name(name, ty, crossing, closure_taken, check.environment.*, check.program.*, check.scopes, check.state, check.context)
+                return sema_ownership_crossing_problem_for_name(name, ty, crossing, closure_taken, environment, program, check.scopes, check.state, check.context)
             }
         }
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> {}
     }
-    sema_ownership_crossing_problem(ty, crossing, closure_taken, check.environment.*, check.program.*, check.scopes, check.context)
+    sema_ownership_crossing_problem(ty, crossing, closure_taken, environment, program, check.scopes, check.context)
 }
 
 sema_ownership_crossing_capture_taken: fn(lambda: TLambda, capture: TCapture, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) -> Bool {
@@ -608,7 +613,7 @@ sema_ownership_crossing_diagnostic: fn(value: String, ty: Type, problem: SemaSen
 
 // Only a lambda's captures cross the HTTP handler worker boundary; a named
 // function or callable value carries no captured state to prove.
-sema_ownership_check_http_handler_callback: fn(value: TExpr, check: ^SemaBodyCheck) -> Bool {
+sema_ownership_check_http_handler_callback: fn(value: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     if value.kind == .Lambda(lambda) {
         ^updated_lambda: lambda
         ^valid: true
@@ -622,14 +627,14 @@ sema_ownership_check_http_handler_callback: fn(value: TExpr, check: ^SemaBodyChe
                 if name == capture.source { mutable = true }
             }
             if mutable { skip }
-            closure_taken: sema_ownership_crossing_capture_taken(updated_lambda, capture, check.environment.*, check.program.*, check.context.generic_params)
-            problem: sema_ownership_crossing_problem_for_name(capture.source, capture.ty, SemaSendCrossing.HTTPHandler, closure_taken, check.environment.*, check.program.*, check.scopes, check.state, check.context)
+            closure_taken: sema_ownership_crossing_capture_taken(updated_lambda, capture, environment, program, check.context.generic_params)
+            problem: sema_ownership_crossing_problem_for_name(capture.source, capture.ty, SemaSendCrossing.HTTPHandler, closure_taken, environment, program, check.scopes, check.state, check.context)
             if problem == .Val(found) {
                 check.diagnostics.push(sema_ownership_crossing_diagnostic(capture.source, capture.ty, found, SemaSendCrossing.HTTPHandler, updated_lambda.source_span))
                 valid = false
                 skip
             }
-            sema_generic_crossing_note(capture.ty, SemaSendCrossing.HTTPHandler, sema_taskgroup_contains_name(updated_lambda.capture_facts.moved, capture.source), true, check.environment.*, check.program.*, ^check.context)
+            sema_generic_crossing_note(capture.ty, SemaSendCrossing.HTTPHandler, sema_taskgroup_contains_name(updated_lambda.capture_facts.moved, capture.source), true, environment, program, ^check.context)
         }
         updated_lambda.is_move = true
         return valid
@@ -662,7 +667,7 @@ sema_ownership_foreign_callback_diagnostic: fn(name: String?, ty: Type, problem:
 
 // A managed C callback closure is retained by the C library and may be invoked
 // on any foreign thread: every capture must be immutable, owned and sendable.
-sema_ownership_check_managed_foreign_callback: fn(value: TExpr, check: ^SemaBodyCheck) -> Bool {
+sema_ownership_check_managed_foreign_callback: fn(value: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     if value.kind == .Lambda(lambda) {
         ^updated_lambda: lambda
         ^valid: true
@@ -676,20 +681,20 @@ sema_ownership_check_managed_foreign_callback: fn(value: TExpr, check: ^SemaBody
                 if name == capture.source { mutable = true }
             }
             if mutable { skip }
-            closure_taken: sema_ownership_crossing_capture_taken(updated_lambda, capture, check.environment.*, check.program.*, check.context.generic_params)
-            problem: sema_ownership_crossing_problem_for_name(capture.source, capture.ty, SemaSendCrossing.InterruptCallback, closure_taken, check.environment.*, check.program.*, check.scopes, check.state, check.context)
+            closure_taken: sema_ownership_crossing_capture_taken(updated_lambda, capture, environment, program, check.context.generic_params)
+            problem: sema_ownership_crossing_problem_for_name(capture.source, capture.ty, SemaSendCrossing.InterruptCallback, closure_taken, environment, program, check.scopes, check.state, check.context)
             if problem == .Val(found) {
                 check.diagnostics.push(sema_ownership_foreign_callback_diagnostic(Val(capture.source), capture.ty, found, updated_lambda.source_span))
                 valid = false
                 skip
             }
-            sema_generic_crossing_note(capture.ty, SemaSendCrossing.InterruptCallback, sema_taskgroup_contains_name(updated_lambda.capture_facts.moved, capture.source), true, check.environment.*, check.program.*, ^check.context)
+            sema_generic_crossing_note(capture.ty, SemaSendCrossing.InterruptCallback, sema_taskgroup_contains_name(updated_lambda.capture_facts.moved, capture.source), true, environment, program, ^check.context)
         }
         updated_lambda.is_move = true
         return valid
     }
     if value.kind == .FnValue(_) { return true }
-    if sema_ownership_crossing_body_problem(value.ty, SemaSendCrossing.InterruptCallback, true, check.environment.*, check.program.*, ^check.context) == .Val(found) {
+    if sema_ownership_crossing_body_problem(value.ty, SemaSendCrossing.InterruptCallback, true, environment, program, ^check.context) == .Val(found) {
         check.diagnostics.push(sema_ownership_foreign_callback_diagnostic(None, value.ty, found, value.span))
         return false
     }

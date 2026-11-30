@@ -133,22 +133,22 @@ sema_expr_int_literal_tree: fn(value: Int, ty: Type, width: TIntegerWidth?, span
 // A bare numeral in an `Int(lo..hi)` slot is a value of that
 // range, proved at compile time (E0135 outside it). The slot's bounds, or
 // None when it is not an integer range.
-sema_expr_literal_range: fn(expected: Type, check: SemaBodyCheck) -> SemaIntegerRange? {
-    resolved: sema_expr_expected_type(expected, check.environment.*, check.program.*)
+sema_expr_literal_range: fn(expected: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaIntegerRange? {
+    resolved: sema_expr_expected_type(expected, environment, program)
     if resolved == .InlineRange(base, lo, hi) {
         if base == Type.Int { return Val(SemaIntegerRange{lo: lo, hi: hi}) }
     }
     None
 }
 
-sema_expr_integer_literal: fn(value: Int, width: IntegerWidth?, expected: Type?, span: Span, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_integer_literal: fn(value: Int, width: IntegerWidth?, expected: Type?, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     // A bare numeral in a Float/F32 slot widens there,
     // checked exactly at compile time (E1003 past 2^53 / 2^24).
     if width == None && expected != None {
         contextual_expected: expected
         if contextual_expected == Type.Float || contextual_expected == Type.Float32 {
-            literal: sema_expr_int_literal_tree(value, Type.Int, None, span, check.environment.*, check.program.*) ?? return None
-            return sema_expr_numeric_literal_conversion(literal, contextual_expected, span, sema_source_line_at(check.environment.source_segments, span) ?? 0, ^check.diagnostics)
+            literal: sema_expr_int_literal_tree(value, Type.Int, None, span, environment, program) ?? return None
+            return sema_expr_numeric_literal_conversion(literal, contextual_expected, span, sema_source_line_at(environment.source_segments, span) ?? 0, ^check.diagnostics)
         }
     }
     ^ty: Type.Int
@@ -165,7 +165,7 @@ sema_expr_integer_literal: fn(value: Int, width: IntegerWidth?, expected: Type?,
                 ty = contextual
                 tree_width = Val(TIntegerWidth{signed: signed, bits: bits})
             }
-            if sema_expr_literal_range(contextual, check) == .Val(range) {
+            if sema_expr_literal_range(contextual, program, environment, check) == .Val(range) {
                 // An out-of-range literal still takes the range type, so the
                 // call it is an argument of keeps its type and every later
                 // statement is still checked.
@@ -186,18 +186,18 @@ sema_expr_integer_literal: fn(value: Int, width: IntegerWidth?, expected: Type?,
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
-    bounded: sema_expr_int_literal_tree(value, ty, tree_width, span, check.environment.*, check.program.*) ?? return None
-    sema_expr_expected(bounded, expected, check.environment.*, check.program.*, ^check.diagnostics)
+    bounded: sema_expr_int_literal_tree(value, ty, tree_width, span, environment, program) ?? return None
+    sema_expr_expected(bounded, expected, environment, program, ^check.diagnostics)
 }
 
 // `literal_span` is the written numeral's own span, where a range error points.
-sema_expr_negative_integer: fn(value: Int, width: IntegerWidth?, expected: Type?, span: Span, literal_span: Span, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_negative_integer: fn(value: Int, width: IntegerWidth?, expected: Type?, span: Span, literal_span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     // As sema_expr_integer_literal, `-7` in a Float slot.
     if width == None && expected != None {
         contextual_expected: expected
         if contextual_expected == Type.Float || contextual_expected == Type.Float32 {
-            literal: sema_expr_int_literal_tree(-value, Type.Int, None, span, check.environment.*, check.program.*) ?? return None
-            return sema_expr_numeric_literal_conversion(literal, contextual_expected, span, sema_source_line_at(check.environment.source_segments, span) ?? 0, ^check.diagnostics)
+            literal: sema_expr_int_literal_tree(-value, Type.Int, None, span, environment, program) ?? return None
+            return sema_expr_numeric_literal_conversion(literal, contextual_expected, span, sema_source_line_at(environment.source_segments, span) ?? 0, ^check.diagnostics)
         }
     }
     ^ty: Type.Int
@@ -214,7 +214,7 @@ sema_expr_negative_integer: fn(value: Int, width: IntegerWidth?, expected: Type?
                 ty = contextual
                 tree_width = Val(TIntegerWidth{signed: signed, bits: bits})
             }
-            if sema_expr_literal_range(contextual, check) == .Val(range) {
+            if sema_expr_literal_range(contextual, program, environment, check) == .Val(range) {
                 if -value < range.lo || -value > range.hi {
                     check.diagnostics.push(sema_inline_range_out_of_bounds(-value, range.lo, range.hi, literal_span))
                 }
@@ -233,6 +233,6 @@ sema_expr_negative_integer: fn(value: Int, width: IntegerWidth?, expected: Type?
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
-    folded: sema_expr_int_literal_tree(negated, ty, tree_width, span, check.environment.*, check.program.*) ?? return None
-    sema_expr_expected(folded, expected, check.environment.*, check.program.*, ^check.diagnostics)
+    folded: sema_expr_int_literal_tree(negated, ty, tree_width, span, environment, program) ?? return None
+    sema_expr_expected(folded, expected, environment, program, ^check.diagnostics)
 }

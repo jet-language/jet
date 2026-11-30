@@ -173,16 +173,16 @@ sema_context_field_default: fn(field: SemaContextFieldKey, ty: Type, span: Span,
 // The key a `#Context` label names: `dir` and `env` are built-in task context
 // keys (`String` and `[String:String]`), any other Core-carried field resolves
 // via `sema_context_field_key`, else a `#ContextKey` constant in scope.
-sema_context_label_key: fn(name: String, check: SemaBodyCheck) -> SemaContextKey? {
+sema_context_label_key: fn(name: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaContextKey? {
     if name == "dir" { return Val(SemaContextKey{key: CONTEXT_DIR_KEY, ty: Type.String}) }
     if name == "env" {
         return Val(SemaContextKey{key: CONTEXT_ENV_KEY, ty: Type.Map{key: Type.String, key_span: None, value: Type.String}})
     }
     if sema_context_field_module(name) != None {
-        field: sema_context_field_key(name, check.program.*) ?? return None
+        field: sema_context_field_key(name, program) ?? return None
         return Val(field.key)
     }
-    sema_context_key_resolve(name, check)
+    sema_context_key_resolve(name, program, environment, check)
 }
 
 // Whether `declaration` is a `#ContextKey`.
@@ -212,13 +212,13 @@ sema_context_key_check_declaration: fn(declaration: ConstDef, module_name: Strin
 }
 
 // The `#ContextKey` constant `name` names in `check.scopes`, if it is one.
-sema_context_key_resolve: fn(name: String, check: SemaBodyCheck) -> SemaContextKey? {
+sema_context_key_resolve: fn(name: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaContextKey? {
     index: sema_scope_resolve_index(check.scopes, name) ?? return None
-    symbol: sema_scope_binding_symbol(check.environment.*, check.scopes, index)
-    if symbol.kind != SymbolKind.Constant || !sema_context_key_symbol(check.program.*, symbol) {
+    symbol: sema_scope_binding_symbol(environment, check.scopes, index)
+    if symbol.kind != SymbolKind.Constant || !sema_context_key_symbol(program, symbol) {
         return None
     }
-    ty: sema_scope_binding_type(check.environment.*, check.scopes, index) ?? return None
+    ty: sema_scope_binding_type(environment, check.scopes, index) ?? return None
     Val(SemaContextKey{key: sema_scope_resolve_key(check.scopes, name) ?? return None, ty: ty})
 }
 
@@ -256,14 +256,14 @@ sema_context_marker_fields: fn(marker: Marker) -> Marker {
 // while no local hides the import, and the bare `context` names it while no
 // local or type of that name is in scope. Only an import binding pays for
 // the import lookup, and a use through an import is recorded on its alias.
-sema_context_root: fn(root: String, root_span: Span, check: ^SemaBodyCheck) -> Bool {
+sema_context_root: fn(root: String, root_span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     if sema_scope_resolve_index(check.scopes, root) == .Val(found) {
         if check.scopes.bindings[found].symbol.kind != SymbolKind.Import { return false }
-        imported: sema_call_core_import_target(check.environment.*, check.program.*, root) ?? return false
+        imported: sema_call_core_import_target(environment, program, root) ?? return false
         if imported.module_name != "core.context" { return false }
-        return sema_call_core_record_import_reference(^check, imported, root_span)
+        return sema_call_core_record_import_reference(program, environment, ^check, imported, root_span)
     }
-    root == "context" && sema_expression_type_symbol(^check.scopes, check.environment.*, check.program.*, root) == None
+    root == "context" && sema_expression_type_symbol(^check.scopes, environment, program, root) == None
 }
 
 // `context.get(key)`: the value the innermost `#Context` block of this
@@ -273,7 +273,7 @@ sema_context_root: fn(root: String, root_span: Span, check: ^SemaBodyCheck) -> B
 // and a `#Memo` key holds the value (Effects/Checks.jet
 // sema_effect_context_reach), compared by the type's equality.
 // Unhandled unless the receiver names the task context (sema_context_root).
-sema_context_get: fn(receiver: Expr, method: String, method_span: Span, args: [CallArg], expected: Type?, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
+sema_context_get: fn(receiver: Expr, method: String, method_span: Span, args: [CallArg], expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     unhandled: SemaDirectSpecialCheck{handled: false, value: None}
     ^root: ""
     ^root_span: Span{start: 0, end: 0}
@@ -281,7 +281,7 @@ sema_context_get: fn(receiver: Expr, method: String, method_span: Span, args: [C
         root = name
         root_span = name_span
     }
-    if root == "" || !sema_context_root(root, root_span, ^check) { return unhandled }
+    if root == "" || !sema_context_root(root, root_span, program, environment, ^check) { return unhandled }
     failed: SemaDirectSpecialCheck{handled: true, value: None}
     span: Span{start: expr_span(receiver).start, end: method_span.end}
     if method != "get" {
@@ -294,31 +294,31 @@ sema_context_get: fn(receiver: Expr, method: String, method_span: Span, args: [C
     }
     ^name: ""
     if args[0].expr == .Ident(written, _, _) { name = written }
-    resolved: if name == "" { SemaContextKey?{None} } else { sema_context_key_resolve(name, check) }
+    resolved: if name == "" { SemaContextKey?{None} } else { sema_context_key_resolve(name, program, environment, check) }
     found: resolved ?? {
         // A constant whose value is still being computed while building has
         // no type yet, so it can't be read as a key; reading the name records
         // the wait, and the check runs again once the value lands
         // (sema_check_comptime_function).
-        if name != "" && sema_context_key_waits(name, check) {
-            ^_: sema_check_expression(args[0].expr, None, ^check)
+        if name != "" && sema_context_key_waits(name, program, environment, check) {
+            ^_: sema_check_expression(args[0].expr, None, program, environment, ^check)
             return failed
         }
         check.diagnostics.push(sema_error("E0761", expr_span(args[0].expr), "`context.get` needs a context key", "only a constant declared with `#ContextKey` names a context value", "declare a snake_case key such as `#ContextKey frame_index: 0` and pass its name"))
         return failed
     }
-    default: sema_check_expression(args[0].expr, None, ^check) ?? return failed
-    if !sema_effect_record_intrinsic_effects(^check, "context.get", span, [EffectRowEntry]{}) {
+    default: sema_check_expression(args[0].expr, None, program, environment, ^check) ?? return failed
+    if !sema_effect_record_intrinsic_effects(program, environment, ^check, "context.get", span, [EffectRowEntry]{}) {
         return failed
     }
-    equatable: sema_type_equatable(check.environment.*, check.program.*, found.ty)
+    equatable: sema_type_equatable(environment, program, found.ty)
     read: sema_tree_node(found.ty, TExprKind.HostCall{call: THostCall.ContextGet{key: found.key, default: default, equatable: equatable}}, span)
-    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(read, expected, check.environment.*, check.program.*, ^check.diagnostics)}
+    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(read, expected, environment, program, ^check.diagnostics)}
 }
 
 // Whether `name` binds a constant whose type a value computed while building
 // has not given yet.
-sema_context_key_waits: fn(name: String, check: SemaBodyCheck) -> Bool {
+sema_context_key_waits: fn(name: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     index: sema_scope_resolve_index(check.scopes, name) ?? return false
-    sema_scope_binding_symbol(check.environment.*, check.scopes, index).kind == SymbolKind.Constant && sema_scope_binding_type(check.environment.*, check.scopes, index) == None
+    sema_scope_binding_symbol(environment, check.scopes, index).kind == SymbolKind.Constant && sema_scope_binding_type(environment, check.scopes, index) == None
 }

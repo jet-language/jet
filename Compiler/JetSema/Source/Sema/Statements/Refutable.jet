@@ -163,7 +163,7 @@ sema_stmt_collect_category_keys: fn(condition: Expr, keys: ^[String]) {
 // stable local with literals (`if key == "rev" || key == "r" { … }`) are one
 // categorical dispatch; an ordered subject table states it once. A guard body
 // that assigns the subject makes the guards order-dependent, so it ends the run.
-sema_stmt_lint_same_subject_dispatch: fn(statements: [Stmt], check: ^SemaBodyCheck) {
+sema_stmt_lint_same_subject_dispatch: fn(statements: [Stmt], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     ^index: 0
     loop index < statements.len() {
         ^run_end: index + 1
@@ -173,7 +173,7 @@ sema_stmt_lint_same_subject_dispatch: fn(statements: [Stmt], check: ^SemaBodyChe
             }
             if run_end - index >= 3 && sema_stmt_categorical_guard_distinct_count(statements, index, run_end) >= 2 && sema_stmt_guard_run_keeps_subject(statements, index, run_end, subject) {
                 ^diagnostic: sema_lint("L0514", sema_compiler_index_stmt_span(statements[index]), "Adjacent categorical guards over `{subject}` can be one ordered subject table", "Exclusive guards repeat one stable subject; an ordered table keeps the categories together", "Rewrite as `if {subject} == {{ … }}` and group aliases with `|`; see `Examples/Apps/Programs/Dispatch.jet`")
-                if sema_stmt_same_subject_table_edit(statements, index, run_end, subject, check) == .Val(edit) {
+                if sema_stmt_same_subject_table_edit(statements, index, run_end, subject, program, environment, check) == .Val(edit) {
                     diagnostic = diagnostic_with_edit_grade(diagnostic, edit, DiagnosticFixApplicability.Suggested, DiagnosticFixSafety.NeedsReview)
                 }
                 check.diagnostics.push(diagnostic)
@@ -206,9 +206,9 @@ SemaStmtMapGroupTake: struct {
 // copy (sema_stmt_map_group_moved) is not reported. Only a block that takes
 // a group copies the module's bytes (`String.bytes`): a copy for every block
 // makes a large module's check quadratic.
-sema_stmt_lint_map_group_round_trip: fn(statements: [Stmt], check: ^SemaBodyCheck) {
-    graph: check.program.registration_graph
-    caller: sema_scope_caller_index(check.environment.*, graph) ?? return
+sema_stmt_lint_map_group_round_trip: fn(statements: [Stmt], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    graph: program.registration_graph
+    caller: sema_scope_caller_index(environment, graph) ?? return
     loop index in 0..<statements.len() {
         if !sema_stmt_map_group_takes(statements[index]) { skip }
         raw: graph.modules[caller].source_bytes
@@ -466,9 +466,9 @@ sema_stmt_identifier_byte: fn(byte: U8) -> Bool {
 // The L0514 rewrite: one `if subject == { … }` table whose arms keep the
 // guards' order, with each guard's literals as one `|` head and its body as
 // the arm body, closed by an empty `else` (a String or Int subject is open).
-sema_stmt_same_subject_table_edit: fn(statements: [Stmt], start: Int, end: Int, subject: String, check: SemaBodyCheck) -> TextEdit? {
-    graph: check.program.registration_graph
-    caller: sema_scope_caller_index(check.environment.*, graph) ?? return None
+sema_stmt_same_subject_table_edit: fn(statements: [Stmt], start: Int, end: Int, subject: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TextEdit? {
+    graph: program.registration_graph
+    caller: sema_scope_caller_index(environment, graph) ?? return None
     raw: graph.modules[caller].source_bytes
     first: sema_compiler_index_stmt_span(statements[start])
     if first.start < 0 || first.start > raw.len() { return None }
@@ -1153,7 +1153,7 @@ sema_stmt_refutable_assign_capture_identity: fn(pattern: ^TPattern, name: BindNa
 // The miss route runs in its own frame on the live scope table and on the
 // live ownership state (sema_ownership_fork), both rolled back at the end
 // (instead of on copies of the whole table and state).
-sema_stmt_check_refutable_fallback: fn(fallback: OrFallback, subject_ty: Type, span: Span, check: ^SemaBodyCheck) -> SemaRefutableFallbackCheck {
+sema_stmt_check_refutable_fallback: fn(fallback: OrFallback, subject_ty: Type, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaRefutableFallbackCheck {
     if sema_body_fallback_exit(fallback, ^check) {
         return SemaRefutableFallbackCheck{or_fallback: None, statements: [TStmt]{}, complete: false, ambient_err: None}
     }
@@ -1166,9 +1166,9 @@ sema_stmt_check_refutable_fallback: fn(fallback: OrFallback, subject_ty: Type, s
     if carrier == {
         .Result(_, error_ty) -> {
             owner: sema_scope_local_owner_key(check.scopes)
-            local_module: sema_scope_environment_module_text(check.environment.*, check.program.*)
+            local_module: sema_scope_environment_module_text(environment, program)
             key: symbol_key_text(SymbolKind.Local, local_module, owner, "err")
-            symbol: Symbol{id: sema_symbol_id_of(check.program.*, ^check.context, key), kind: SymbolKind.Local, name: "err", module_identity: check.environment.module_identity, owner: Val(owner), span: span, ty: Val(error_ty), visibility: 0}
+            symbol: Symbol{id: sema_symbol_id_of(program, ^check.context, key), kind: SymbolKind.Local, name: "err", module_identity: environment.module_identity, owner: Val(owner), span: span, ty: Val(error_ty), visibility: 0}
             frame: check.scopes.current
             sema_scope_push_binding(^check.scopes, SemaScopeBinding{frame: frame, symbol: symbol, key: key.copy(), mutable: false, access: AccessConvention.Read, integer_bounds: None, string_view: false, compiler_builtin: false})
             sema_ownership_declare_ambient_binding(^check.state, symbol)
@@ -1183,7 +1183,7 @@ sema_stmt_check_refutable_fallback: fn(fallback: OrFallback, subject_ty: Type, s
     check.context.fallback_err_denial = sema_fallback_err_denial_for(carrier)
     if fallback == {
         .Value(value) -> {
-            checked: sema_check_expression(value, None, ^check)
+            checked: sema_check_expression(value, None, program, environment, ^check)
             if checked != None {
                 item: checked
                 result.or_fallback = Val(TOrFallback.Value{value: item})
@@ -1198,8 +1198,8 @@ sema_stmt_check_refutable_fallback: fn(fallback: OrFallback, subject_ty: Type, s
             // overwrites it. Jet has no exchange on a field of the write-borrowed `scopes`.
             block_return_type: check.scopes.return_type.copy()
             block_loop_depth: check.scopes.loop_depth
-            checked_block: sema_check_statements(body, block_return_type, ^check, block_loop_depth)
-            if value == .Val(tail) { ^_: sema_check_expression(tail, None, ^check) }
+            checked_block: sema_check_statements(body, block_return_type, program, environment, ^check, block_loop_depth)
+            if value == .Val(tail) { ^_: sema_check_expression(tail, None, program, environment, ^check) }
             sema_single_use_leave_scope(^check)
             sema_scope_rollback(^check.scopes, block_mark)
             diverges: value == None && (sema_stmt_refutable_block_exits(body) || sema_stmt_refutable_tree_block_has_never_expr(checked_block.value))
@@ -1227,7 +1227,7 @@ sema_stmt_check_refutable_fallback: fn(fallback: OrFallback, subject_ty: Type, s
                 .Val(expression) -> {
                     if {
                         check.scopes.return_type == None -> {
-                            ^_: sema_check_expression(expression, None, ^check)
+                            ^_: sema_check_expression(expression, None, program, environment, ^check)
                             check.diagnostics.push(sema_error("E0405", expr_span(expression), "`?? return value` cannot return a value here", "this function returns nothing", "drop the value from the return route"))
                         }
                         else -> {
@@ -1235,11 +1235,11 @@ sema_stmt_check_refutable_fallback: fn(fallback: OrFallback, subject_ty: Type, s
                             // fallback overwrites it. Jet has no exchange on a field of the
                             // write-borrowed `scopes`.
                             fallback_return_type: check.scopes.return_type.copy()
-                            checked: sema_stmt_check_return_value(expression, fallback_return_type, ^check)
+                            checked: sema_stmt_check_return_value(expression, fallback_return_type, program, environment, ^check)
                             if checked != None {
                                 checked_value: checked
-                                may_hold_view: sema_stmt_type_may_hold_view(check.program.*, check.environment.module_identity, checked_value.ty)
-                                if sema_stmt_record_return_views(expression, checked_value.ty, may_hold_view, check.scopes, ^check.state, ^check.context, ^check.diagnostics) && sema_stmt_move_direct(expression, ^check, "`return`") {
+                                may_hold_view: sema_stmt_type_may_hold_view(program, environment.module_identity, checked_value.ty)
+                                if sema_stmt_record_return_views(expression, checked_value.ty, may_hold_view, check.scopes, ^check.state, ^check.context, ^check.diagnostics) && sema_stmt_move_direct(expression, program, environment, ^check, "`return`") {
                                     return_tree = Val(TOrFallback.Return{value: Val(checked_value)})
                                     statement_value = Val(checked_value)
                                 }
@@ -1266,10 +1266,10 @@ sema_stmt_check_refutable_fallback: fn(fallback: OrFallback, subject_ty: Type, s
                     check.diagnostics.push(sema_error("E0103", name_span, "`panic` needs exactly one message", "a panic report needs something to show the user", "write `?? panic(\"message\")`"))
                 }
                 else -> {
-                    message: sema_check_expression(args[0].expr, Val(Type.String), ^check)
+                    message: sema_check_expression(args[0].expr, Val(Type.String), program, environment, ^check)
                     if message != None {
                         checked: message
-                        location: sema_expression_panic_location(check.environment.*, check.program.*, check.scopes, name_span)
+                        location: sema_expression_panic_location(environment, program, check.scopes, name_span)
                         result.or_fallback = Val(TOrFallback.Panic{message: checked, location: location})
                         panic_expr: sema_tree_node(Type.Never, TExprKind.RequireStop{kind: TRequireKind.Panic{msg: checked}, location: location, always_stops: true}, name_span)
                         result.statements.push(TStmt.ExprStmt{value: panic_expr, span: name_span})
@@ -1346,23 +1346,23 @@ sema_stmt_check_refutable_fallback: fn(fallback: OrFallback, subject_ty: Type, s
     result
 }
 
-sema_stmt_check_refutable_binding: fn(binding: Binding, pattern: Pattern, fallback: OrFallback, names: [BindName], span: Span, check: ^SemaBodyCheck) -> TStmt? {
+sema_stmt_check_refutable_binding: fn(binding: Binding, pattern: Pattern, fallback: OrFallback, names: [BindName], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
     before: check.diagnostics.len()
-    subject_value: sema_check_pattern_subject(binding.init, pattern, binding.ty, ^check)
+    subject_value: sema_check_pattern_subject(binding.init, pattern, binding.ty, program, environment, ^check)
     subject: subject_value ?? {
-        sema_stmt_destructure_recover(BindPattern.Refutable{pattern: pattern, fallback: fallback, names: names, span: span}, binding.mutable, ^check)
+        sema_stmt_destructure_recover(BindPattern.Refutable{pattern: pattern, fallback: fallback, names: names, span: span}, binding.mutable, program, environment, ^check)
         return None
     }
-    checked_pattern: sema_check_pattern(subject, sema_stmt_refutable_contextual_pattern(pattern, subject.ty, check), TPatternPosition.Binding, binding.mutable, false, ^check)
+    checked_pattern: sema_check_pattern(subject, sema_stmt_refutable_contextual_pattern(pattern, subject.ty, check), TPatternPosition.Binding, binding.mutable, false, program, environment, ^check)
     ^move_subject: false
     loop fact in checked_pattern.bindings {
-        if !sema_ownership_state_type_is_copy(check.state, fact.ty) { move_subject = true }
+        if !sema_ownership_state_type_is_copy(program, environment, check.state, fact.ty) { move_subject = true }
     }
     // The fallback runs only when the pattern missed, so the subject is
     // still whole there; the success path moves it into the captures after.
-    checked_fallback: sema_stmt_check_refutable_fallback(fallback, subject.ty, span, ^check)
+    checked_fallback: sema_stmt_check_refutable_fallback(fallback, subject.ty, span, program, environment, ^check)
     ^move_valid: true
-    if move_subject && !sema_stmt_move_direct(binding.init, ^check, "the pattern binding") {
+    if move_subject && !sema_stmt_move_direct(binding.init, program, environment, ^check, "the pattern binding") {
         move_valid = false
     }
     ^locals: [TLocal]{}
@@ -1379,7 +1379,7 @@ sema_stmt_check_refutable_binding: fn(binding: Binding, pattern: Pattern, fallba
             .Val(value) -> value.ty
             .None -> Type.Int
         }
-        installed: sema_stmt_destructure_local(name, ty, binding.mutable, ^check) ?? skip
+        installed: sema_stmt_destructure_local(name, ty, binding.mutable, program, environment, ^check) ?? skip
         if checked_pattern_tree != None {
             ^typed: checked_pattern_tree ?? skip
             sema_stmt_refutable_assign_capture_identity(^typed.pattern, name, installed)
@@ -1504,16 +1504,16 @@ sema_stmt_else_presence_names: fn(arms: [SwitchArm], scopes: SemaScopeTable) -> 
 // Refines the stable Optional `name` to its payload for the rest of the
 // current scope: check `x ?? fallback` and bind the payload under the same
 // name, as the refutable binding `x == .Val(x) ?? { fallback }` does.
-sema_stmt_check_optional_refinement: fn(name: BindName, fallback: OrFallback, span: Span, check: ^SemaBodyCheck) -> TStmt? {
+sema_stmt_check_optional_refinement: fn(name: BindName, fallback: OrFallback, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
     guarded: Expr.OrFallback{value: Expr.Ident{name: name.name, span: name.span, id: AST_NODE_GENERATED}, fallback: fallback, is_option: true, span: span, id: AST_NODE_GENERATED}
-    value: sema_check_expression(guarded, None, ^check) ?? return None
+    value: sema_check_expression(guarded, None, program, environment, ^check) ?? return None
     // The refinement is a new local; its identity names the guard so it never
     // collides with the carrier binding it shadows.
     owner: "{sema_scope_local_owner_key(check.scopes)}/flow@{span.start}"
-    local_module: sema_scope_environment_module_text(check.environment.*, check.program.*)
+    local_module: sema_scope_environment_module_text(environment, program)
     key: symbol_key_text(SymbolKind.Local, local_module, owner, name.name)
-    id: sema_symbol_id_of(check.program.*, ^check.context, key)
-    symbol: Symbol{id: id, kind: SymbolKind.Local, name: name.name, module_identity: check.environment.module_identity, owner: Val(owner), span: name.span, ty: Val(value.ty), visibility: 0}
+    id: sema_symbol_id_of(program, ^check.context, key)
+    symbol: Symbol{id: id, kind: SymbolKind.Local, name: name.name, module_identity: environment.module_identity, owner: Val(owner), span: name.span, ty: Val(value.ty), visibility: 0}
     sema_scope_refine_local(^check.scopes, symbol, key)
     sema_ownership_declare_binding(^check.state, symbol, false)
     Val(TStmt.Let{local: checked_symbol_local(name.name, name.span, id, value.ty), let_ty: TLetTy.Inferred, init: value, span: span})
@@ -1534,32 +1534,32 @@ SemaStmtBoundsRefinement: struct {
 // `i <= n` leaves lo n+1, and `a || b` leaves both. `limit` is an integer
 // literal or `.len()` of a fixed-size list. Bounds are only tightened: a
 // name with no known interval gains none, so no index check becomes stricter.
-sema_stmt_exit_guard_bound_refinements: fn(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?, span: Span, check: SemaBodyCheck) -> [SemaStmtBoundsRefinement] {
+sema_stmt_exit_guard_bound_refinements: fn(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> [SemaStmtBoundsRefinement] {
     ^refinements: [SemaStmtBoundsRefinement]{}
     if else_body != None || arms.len() != 1 || !sema_stmt_refutable_is_subjectless_guard(subject, span) {
         return refinements
     }
     if !sema_stmt_refutable_block_exits(arms[0].body) { return refinements }
-    sema_stmt_exit_guard_false_bounds(arms[0].cond, check, ^refinements)
+    sema_stmt_exit_guard_false_bounds(arms[0].cond, program, environment, check, ^refinements)
     refinements
 }
 
-sema_stmt_exit_guard_false_bounds: fn(cond: Expr, check: SemaBodyCheck, refinements: ^[SemaStmtBoundsRefinement]) {
+sema_stmt_exit_guard_false_bounds: fn(cond: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, refinements: ^[SemaStmtBoundsRefinement]) {
     if cond == {
-        .Paren(inner, _, _) -> { sema_stmt_exit_guard_false_bounds(inner, check, ^refinements) }
+        .Paren(inner, _, _) -> { sema_stmt_exit_guard_false_bounds(inner, program, environment, check, ^refinements) }
         .Binary(op, left, right, _, _) -> {
             if op == BinOp.Or {
-                sema_stmt_exit_guard_false_bounds(left, check, ^refinements)
-                sema_stmt_exit_guard_false_bounds(right, check, ^refinements)
+                sema_stmt_exit_guard_false_bounds(left, program, environment, check, ^refinements)
+                sema_stmt_exit_guard_false_bounds(right, program, environment, check, ^refinements)
                 return
             }
             if left == .Ident(name, name_span, _) {
-                limit: sema_stmt_guard_limit(right, check) ?? return
+                limit: sema_stmt_guard_limit(right, program, environment, check) ?? return
                 sema_stmt_note_false_bound(name, name_span, op, limit, check.scopes, ^refinements)
                 return
             }
             if right == .Ident(name, name_span, _) {
-                limit: sema_stmt_guard_limit(left, check) ?? return
+                limit: sema_stmt_guard_limit(left, program, environment, check) ?? return
                 mirrored: if op == {
                     .Lt -> BinOp.Gt
                     .Gt -> BinOp.Lt
@@ -1576,15 +1576,15 @@ sema_stmt_exit_guard_false_bounds: fn(cond: Expr, check: SemaBodyCheck, refineme
 
 // The constant a guard compares against: an integer literal, or `.len()` of a
 // name whose type is a fixed-size list.
-sema_stmt_guard_limit: fn(expr: Expr, check: SemaBodyCheck) -> Int? {
+sema_stmt_guard_limit: fn(expr: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Int? {
     if expr == {
-        .Paren(inner, _, _) -> return sema_stmt_guard_limit(inner, check)
+        .Paren(inner, _, _) -> return sema_stmt_guard_limit(inner, program, environment, check)
         .Int(value, _, _, _, _) -> return Val(value)
         .MethodCall(receiver, method, _, _, _, args, _) -> {
             if method != "len" || args.len() != 0 { return None }
             if receiver == .Ident(list_name, _, _) {
                 index: sema_scope_resolve_index(check.scopes, list_name) ?? return None
-                if sema_scope_binding_type(check.environment.*, check.scopes, index) == .Val(.FixedList(_, length)) {
+                if sema_scope_binding_type(environment, check.scopes, index) == .Val(.FixedList(_, length)) {
                     return measure_literal_value(length)
                 }
             }
@@ -1638,14 +1638,14 @@ sema_stmt_note_false_bound: fn(name: String, name_span: Span, op: BinOp, limit: 
 
 // Rebinds the guarded name for the rest of the block with its narrowed
 // interval, the way sema_stmt_check_optional_refinement rebinds a payload.
-sema_stmt_check_bounds_refinement: fn(refinement: SemaStmtBoundsRefinement, span: Span, check: ^SemaBodyCheck) -> TStmt? {
+sema_stmt_check_bounds_refinement: fn(refinement: SemaStmtBoundsRefinement, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
     read: Expr.Ident{name: refinement.name, span: refinement.name_span, id: AST_NODE_GENERATED}
-    value: sema_check_expression(read, None, ^check) ?? return None
+    value: sema_check_expression(read, None, program, environment, ^check) ?? return None
     owner: "{sema_scope_local_owner_key(check.scopes)}/bounds@{span.start}"
-    local_module: sema_scope_environment_module_text(check.environment.*, check.program.*)
+    local_module: sema_scope_environment_module_text(environment, program)
     key: symbol_key_text(SymbolKind.Local, local_module, owner, refinement.name)
-    id: sema_symbol_id_of(check.program.*, ^check.context, key)
-    symbol: Symbol{id: id, kind: SymbolKind.Local, name: refinement.name, module_identity: check.environment.module_identity, owner: Val(owner), span: refinement.name_span, ty: Val(value.ty), visibility: 0}
+    id: sema_symbol_id_of(program, ^check.context, key)
+    symbol: Symbol{id: id, kind: SymbolKind.Local, name: refinement.name, module_identity: environment.module_identity, owner: Val(owner), span: refinement.name_span, ty: Val(value.ty), visibility: 0}
     sema_scope_refine_local(^check.scopes, symbol, key)
     check.scopes.bindings[check.scopes.bindings.len() - 1].integer_bounds = Val(refinement.bounds)
     sema_ownership_declare_binding(^check.state, symbol, false)
@@ -1657,18 +1657,18 @@ sema_stmt_check_bounds_refinement: fn(refinement: SemaStmtBoundsRefinement, span
 // The `else` of a guard table holds the payload of every stable `x == None`
 // arm subject. Each refinement leads the block as `x: x ?? <no else arm>`, the
 // dead-end binding `x == .Val(x) ?? { }`.
-sema_stmt_check_else_complement: fn(names: [BindName], body: [Stmt], span: Span, return_type: Type?, check: ^SemaBodyCheck, loop_depth: Int) -> SemaStatementResult {
+sema_stmt_check_else_complement: fn(names: [BindName], body: [Stmt], span: Span, return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int) -> SemaStatementResult {
     sema_scope_enter(^check.scopes, ^check.state, "if.else@{span.start}")
     ^statements: [TStmt]{}
     ^complete: true
     loop name in names {
-        refined: sema_stmt_check_optional_refinement(name, OrFallback.Value{value: Expr.NoElse{span: name.span, id: AST_NODE_GENERATED}}, name.span, ^check)
+        refined: sema_stmt_check_optional_refinement(name, OrFallback.Value{value: Expr.NoElse{span: name.span, id: AST_NODE_GENERATED}}, name.span, program, environment, ^check)
         if refined == {
             .Val(statement) -> { statements.push(statement) }
             .None -> complete = false
         }
     }
-    checked: sema_check_statements(body, return_type, ^check, loop_depth)
+    checked: sema_check_statements(body, return_type, program, environment, ^check, loop_depth)
     sema_single_use_leave_scope(^check)
     loop statement in checked.value { statements.push(statement) }
     SemaStatementResult{value: statements, complete: complete && checked.complete}

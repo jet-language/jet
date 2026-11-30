@@ -290,17 +290,17 @@ SemaCatchAllErr: struct {
 
 SEMA_CATCH_ALL_ERR_PREFIX: "__caught_"
 
-sema_catch_all_err_arm: fn(cond: Expr, check: SemaBodyCheck) -> SemaCatchAllErr? {
+sema_catch_all_err_arm: fn(cond: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaCatchAllErr? {
     if cond == .PatternTest(subject, pattern, span, node) {
         if pattern == .Err(name, name_span, inner, pattern_span) {
             if inner == None {
-                return sema_catch_all_err_rewrite(subject, name, name_span, pattern_span, span, node, check)
+                return sema_catch_all_err_rewrite(subject, name, name_span, pattern_span, span, node, program, environment, check)
             }
         }
         if pattern == .Variant(variant, slots, leading_dot, pattern_span) {
             if variant == "Err" && leading_dot && slots.len() == 1 {
                 if slots[0] == .Bind(name, name_span) {
-                    return sema_catch_all_err_rewrite(subject, name, name_span, pattern_span, span, node, check)
+                    return sema_catch_all_err_rewrite(subject, name, name_span, pattern_span, span, node, program, environment, check)
                 }
             }
         }
@@ -308,7 +308,7 @@ sema_catch_all_err_arm: fn(cond: Expr, check: SemaBodyCheck) -> SemaCatchAllErr?
     None
 }
 
-sema_catch_all_err_rewrite: fn(subject: Expr, name: String, name_span: Span, pattern_span: Span, span: Span, node: Int, check: SemaBodyCheck) -> SemaCatchAllErr? {
+sema_catch_all_err_rewrite: fn(subject: Expr, name: String, name_span: Span, pattern_span: Span, span: Span, node: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaCatchAllErr? {
     if name == "_" || name.starts_with(SEMA_CATCH_ALL_ERR_PREFIX) { return None }
     ^index: Int?{None}
     if subject == .Ident(subject_name, _, _) {
@@ -324,7 +324,7 @@ sema_catch_all_err_rewrite: fn(subject: Expr, name: String, name_span: Span, pat
         loop member in members {
             if sema_expr_unwrap_tag(member) == (Type.Named{name: "Err"}) { open = true }
         }
-        if !open || !sema_error_source_reaches_err(failure, check.environment.*, check.program.*) {
+        if !open || !sema_error_source_reaches_err(failure, environment, program) {
             return None
         }
         hidden: "{SEMA_CATCH_ALL_ERR_PREFIX}{name}"
@@ -336,7 +336,7 @@ sema_catch_all_err_rewrite: fn(subject: Expr, name: String, name_span: Span, pat
         loop position >= 0 {
             ^value: Expr.Ident{name: "{payload}", span: name_span, id: AST_NODE_GENERATED}
             if sema_expr_unwrap_tag(members[position]) != (Type.Named{name: "Err"}) {
-                shown: if sema_error_auto_lifts_via_describe(members[position], check.environment.*, check.program.*) { Expr.MethodCall{receiver: value, method: "detail", method_span: name_span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED} } else { Expr.Str{parts: [StrPart]{StrPart.Interp{expr: value, format: None}}, span: name_span, id: AST_NODE_GENERATED} }
+                shown: if sema_error_auto_lifts_via_describe(members[position], environment, program) { Expr.MethodCall{receiver: value, method: "detail", method_span: name_span, owner_type_args: [Type]{}, type_args: [Type]{}, args: [CallArg]{}, id: AST_NODE_GENERATED} } else { Expr.Str{parts: [StrPart]{StrPart.Interp{expr: value, format: None}}, span: name_span, id: AST_NODE_GENERATED} }
                 argument: CallArg{convention: AccessConvention.Read, expr: shown, span: name_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
                 value = Expr.Call{call: Call{name: "Err", name_span: name_span, type_args: [Type]{}, args: [CallArg]{argument}}, id: AST_NODE_GENERATED}
             }
@@ -353,10 +353,10 @@ sema_catch_all_err_rewrite: fn(subject: Expr, name: String, name_span: Span, pat
 
 // A catch-all arm's body, checked in the arm's open scope behind the `Err`
 // binding it starts with (SemaCatchAllErr).
-sema_catch_all_err_check_body: fn(caught: SemaCatchAllErr, body: [Stmt], return_type: Type?, check: ^SemaBodyCheck, loop_depth: Int) -> SemaStatementResult {
-    ^bound: sema_check_statements(caught.bind, return_type, ^check, loop_depth)
+sema_catch_all_err_check_body: fn(caught: SemaCatchAllErr, body: [Stmt], return_type: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int) -> SemaStatementResult {
+    ^bound: sema_check_statements(caught.bind, return_type, program, environment, ^check, loop_depth)
     if !bound.complete { return bound }
-    rest: sema_check_statements(body, return_type, ^check, loop_depth)
+    rest: sema_check_statements(body, return_type, program, environment, ^check, loop_depth)
     loop statement in rest.value { bound.value.push(statement) }
     bound.complete = rest.complete
     bound
@@ -376,16 +376,16 @@ SemaFailureErrCoercion: struct {
     value: TExpr?,
 }
 
-sema_failure_err_coercion: fn(expr: Expr, expected: Type?, check: ^SemaBodyCheck) -> SemaFailureErrCoercion {
+sema_failure_err_coercion: fn(expr: Expr, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaFailureErrCoercion {
     unhandled: SemaFailureErrCoercion{handled: false, value: None}
     if expr == .Field(base, member, span, id) {
         // Only `Err`'s own fields can be answered through the conversion.
         if member != "message" && member != "code" && member != "cause" { return unhandled }
-        set: sema_failure_set_value(base, check) ?? return unhandled
-        if sema_failure_set_reads_field(set, member, ^check) { return unhandled }
-        converted: sema_failure_set_into_err(base, set, expr_span(base), ^check) ?? return SemaFailureErrCoercion{handled: true, value: None}
+        set: sema_failure_set_value(base, program, environment, check) ?? return unhandled
+        if sema_failure_set_reads_field(set, member, program, environment, ^check) { return unhandled }
+        converted: sema_failure_set_into_err(base, set, expr_span(base), program, environment, ^check) ?? return SemaFailureErrCoercion{handled: true, value: None}
         read: Expr.Field{base: converted, member: member, span: span, id: id}
-        return SemaFailureErrCoercion{handled: true, value: sema_check_expression(read, expected, ^check)}
+        return SemaFailureErrCoercion{handled: true, value: sema_check_expression(read, expected, program, environment, ^check)}
     }
     if !(expr == .Ident(_, _, _)) { return unhandled }
     wanted: expected ?? return unhandled
@@ -393,53 +393,53 @@ sema_failure_err_coercion: fn(expr: Expr, expected: Type?, check: ^SemaBodyCheck
     // the failure as its present value.
     place: if sema_expr_unwrap_tag(wanted) == .Option(inner) { sema_expr_unwrap_tag(inner) } else { sema_expr_unwrap_tag(wanted) }
     if place != (Type.Named{name: "Err"}) { return unhandled }
-    set: sema_failure_set_value(expr, check) ?? return unhandled
-    converted: sema_failure_set_into_err(expr, set, expr_span(expr), ^check) ?? return SemaFailureErrCoercion{handled: true, value: None}
-    SemaFailureErrCoercion{handled: true, value: sema_check_expression(converted, expected, ^check)}
+    set: sema_failure_set_value(expr, program, environment, check) ?? return unhandled
+    converted: sema_failure_set_into_err(expr, set, expr_span(expr), program, environment, ^check) ?? return SemaFailureErrCoercion{handled: true, value: None}
+    SemaFailureErrCoercion{handled: true, value: sema_check_expression(converted, expected, program, environment, ^check)}
 }
 
 // The failure type a bare name holds: an `#Error` type, a Core error, or a
 // set of them (with or without `Err` itself). `Err` alone is no set.
-sema_failure_set_value: fn(expr: Expr, check: SemaBodyCheck) -> Type? {
+sema_failure_set_value: fn(expr: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Type? {
     if expr == .Ident(name, _, _) {
         index: sema_scope_resolve_index(check.scopes, name) ?? return None
         ty: sema_expr_unwrap_tag(check.scopes.bindings[index].symbol.ty ?? return None)
-        if sema_failure_set_type(ty, check) { return Val(ty) }
+        if sema_failure_set_type(ty, program, environment, check) { return Val(ty) }
     }
     None
 }
 
-sema_failure_set_type: fn(ty: Type, check: SemaBodyCheck) -> Bool {
+sema_failure_set_type: fn(ty: Type, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if ty == (Type.Named{name: "Err"}) { return false }
     if ty == .Union(members) {
         if members.len() == 0 { return false }
         loop member in members {
             if sema_expr_unwrap_tag(member) == (Type.Named{name: "Err"}) { skip }
-            if !sema_failure_set_type(sema_expr_unwrap_tag(member), check) { return false }
+            if !sema_failure_set_type(sema_expr_unwrap_tag(member), program, environment, check) { return false }
         }
         return true
     }
     if ty == .Named(_) || ty == .Apply(_, _) {
-        return sema_core_error_family_source(ty) || sema_program_error_nominal(ty, check.environment.*, check.program.*)
+        return sema_core_error_family_source(ty) || sema_program_error_nominal(ty, environment, program)
     }
     false
 }
 
 // Whether `member` is a field the failure type declares itself: a struct's
 // field or an enum's shared field. A set has no fields of its own.
-sema_failure_set_reads_field: fn(set: Type, member: String, check: ^SemaBodyCheck) -> Bool {
+sema_failure_set_reads_field: fn(set: Type, member: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     ^name: ""
     if set == .Named(owner) { name = owner }
     if set == .Apply(owner, _) { name = owner }
     if name == "" { return false }
-    owner: sema_expression_type_symbol(^check.scopes, check.environment.*, check.program.*, name) ?? sema_expression_carrier_type_symbol(check.environment.*, check.program.*, name) ?? return true
-    if sema_scope_declaration_struct(check.environment.*, check.program.*, owner.id) == .Val(definition) {
+    owner: sema_expression_type_symbol(^check.scopes, environment, program, name) ?? sema_expression_carrier_type_symbol(environment, program, name) ?? return true
+    if sema_scope_declaration_struct(environment, program, owner.id) == .Val(definition) {
         loop field in definition.fields {
             if field.name == member { return true }
         }
         return false
     }
-    if sema_scope_declaration_enum_env(check.environment.*, check.program.*, owner.id) == .Val(definition) {
+    if sema_scope_declaration_enum_env(environment, program, owner.id) == .Val(definition) {
         loop field in definition.fields {
             if field.name == member { return true }
         }
@@ -451,7 +451,7 @@ sema_failure_set_reads_field: fn(set: Type, member: String, check: ^SemaBodyChec
 // `value` (a bare name holding `set`) as an `Err`: one member's conversion
 // applied to it, or for a set a table whose arm per member applies that
 // member's. None, reported, when a member has no conversion into `Err`.
-sema_failure_set_into_err: fn(value: Expr, set: Type, span: Span, check: ^SemaBodyCheck) -> Expr? {
+sema_failure_set_into_err: fn(value: Expr, set: Type, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Expr? {
     if set == .Union(members) {
         subject: if value == .Ident(name, _, _) { name } else {
             return None
@@ -461,7 +461,7 @@ sema_failure_set_into_err: fn(value: Expr, set: Type, span: Span, check: ^SemaBo
         ^position: members.len() - 1
         loop position >= 0 {
             held: Expr.Ident{name: "{payload}", span: span, id: AST_NODE_GENERATED}
-            converted: sema_failure_member_into_err(held, members[position], span, check) ?? {
+            converted: sema_failure_member_into_err(held, members[position], span, program, environment, check) ?? {
                 check.diagnostics.push(sema_failure_set_unconverted(set, members[position], span))
                 return None
             }
@@ -471,7 +471,7 @@ sema_failure_set_into_err: fn(value: Expr, set: Type, span: Span, check: ^SemaBo
         }
         return Val(chain)
     }
-    converted: sema_failure_member_into_err(value, set, span, check) ?? {
+    converted: sema_failure_member_into_err(value, set, span, program, environment, check) ?? {
         check.diagnostics.push(sema_failure_set_unconverted(set, set, span))
         return None
     }
@@ -484,13 +484,13 @@ sema_failure_set_into_err: fn(value: Expr, set: Type, span: Span, check: ^SemaBo
 // Prelude's), checked as the host method that keeps the failure on the Err
 // (FAILURE_INTO_ERR_METHOD). A conversion that takes the value takes a copy,
 // so the failure stays readable after the read.
-sema_failure_member_into_err: fn(value: Expr, member: Type, span: Span, check: SemaBodyCheck) -> Expr? {
+sema_failure_member_into_err: fn(value: Expr, member: Type, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Expr? {
     normalized: sema_expr_unwrap_tag(member)
     taken: Expr.Copy{value: value, span: span, id: AST_NODE_GENERATED}
     if normalized == (Type.Named{name: "Err"}) { return Val(taken) }
     if normalized == Type.String { return Val(sema_failure_err_call("Err", taken, span)) }
     target: Type.Named{name: "Err"}
-    key: sema_failure_declared_conversion(member, target, check.environment.*, check.program.*, check.scopes) ?? sema_prelude_error_conversion_key(member, target, check.environment.*, check.program.*) ?? return None
+    key: sema_failure_declared_conversion(member, target, environment, program, check.scopes) ?? sema_prelude_error_conversion_key(member, target, environment, program) ?? return None
     Val(Expr.MethodCall{receiver: taken, method: "{FAILURE_INTO_ERR_METHOD}{key}", method_span: span, owner_type_args: [Type]{}, type_args: [Type]{member.copy()}, args: [CallArg]{}, id: AST_NODE_GENERATED})
 }
 
@@ -499,10 +499,10 @@ sema_failure_member_into_err: fn(value: Expr, member: Type, span: Span, check: S
 // routine the method names, from the failure value. Its one argument is the
 // failure type as the set names it (`source`), the spelling the routine's
 // key is made from, so the Prelude demand walk injects that routine.
-sema_failure_into_err_check: fn(receiver_value: TExpr, method: String, source: Type, span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_failure_into_err_check: fn(receiver_value: TExpr, method: String, source: Type, span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     named: sema_node(^check.context, Type.String, NodeKind.TypePath{ty: source}, span)
     value: sema_tree_node(Type.Named{name: "Err"}, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: method, args: [TExpr]{named}}}, span)
-    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected_owned(value, expected, check.environment.*, check.program.*, ^check.diagnostics)}
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_expected_owned(value, expected, environment, program, ^check.diagnostics)}
 }
 
 sema_failure_err_call: fn(name: String, argument: Expr, span: Span) -> Expr {
@@ -530,7 +530,7 @@ SemaGoneFailure: struct {
     head: Span,
 }
 
-sema_gone_failure_arm: fn(cond: Expr, check: SemaBodyCheck) -> SemaGoneFailure? {
+sema_gone_failure_arm: fn(cond: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaGoneFailure? {
     if cond == .PatternTest(subject, pattern, _, _) {
         name: sema_gone_failure_written(pattern) ?? return None
         ^index: Int?{None}
@@ -548,10 +548,10 @@ sema_gone_failure_arm: fn(cond: Expr, check: SemaBodyCheck) -> SemaGoneFailure? 
             loop member in members {
                 if type_union_member_tag(sema_pattern_unwrap_tags(member)) == name { return None }
             }
-            if sema_pattern_flat_union_owner(failure, name, check, sema_pattern_span(pattern)) != None {
+            if sema_pattern_flat_union_owner(failure, name, program, environment, check, sema_pattern_span(pattern)) != None {
                 return None
             }
-            if sema_stmt_type_switch_resolve(name, check.environment.*, check.program.*) == None {
+            if sema_stmt_type_switch_resolve(name, environment, program) == None {
                 return None
             }
             return Val(SemaGoneFailure{name: name, head: sema_pattern_span(pattern)})
@@ -584,13 +584,13 @@ sema_gone_failure_member: fn(member: Pattern) -> String? {
 // reports none. A table left with no arm and no `else` keeps them all, and
 // each reports its E0305; so does an arm a `#Through` runs into or out of.
 // The arms are read in place: binding one copies its body.
-sema_gone_failure_arms: fn(arms: [SwitchArm], else_body: [Stmt]?, check: ^SemaBodyCheck) -> [SwitchArm]? {
+sema_gone_failure_arms: fn(arms: [SwitchArm], else_body: [Stmt]?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [SwitchArm]? {
     ^gone: [SemaGoneFailure]{}
     ^gone_at: [Int]{}
     ^index: 0
     loop index < arms.len() {
         through: arms[index].through != None || (index > 0 && arms[index - 1].through != None)
-        if !through && sema_gone_failure_arm(arms[index].cond, check) == .Val(found) {
+        if !through && sema_gone_failure_arm(arms[index].cond, program, environment, check) == .Val(found) {
             gone.push(found)
             gone_at.push(index)
         }
@@ -609,7 +609,7 @@ sema_gone_failure_arms: fn(arms: [SwitchArm], else_body: [Stmt]?, check: ^SemaBo
                 if arms[index].span.end > gone[next_gone].head.end {
                     recorded = Val(arms[index].span)
                 }
-                check.diagnostics.push(sema_gone_failure_lint(gone[next_gone], recorded, 0, check))
+                check.diagnostics.push(sema_gone_failure_lint(gone[next_gone], recorded, 0, program, environment, check))
                 next_gone += 1
             }
             else -> {
@@ -625,9 +625,9 @@ sema_gone_failure_arms: fn(arms: [SwitchArm], else_body: [Stmt]?, check: ^SemaBo
 // recorded it, else the pattern through `value_end`, the end of the arm's
 // value, or through the `}` that closes a braced body. A whole line goes with
 // the arm when the arm is all it holds.
-sema_gone_failure_lint: fn(gone: SemaGoneFailure, arm: Span?, value_end: Int, check: SemaBodyCheck) -> Diagnostic {
+sema_gone_failure_lint: fn(gone: SemaGoneFailure, arm: Span?, value_end: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Diagnostic {
     lint: sema_lint("L0304", gone.head, "arm `{gone.name}` can never match — `{gone.name}` can no longer reach this value", "a failure union holds only the failure types that can still reach it, and `{gone.name}` is no longer one of them", "delete this arm")
-    edit: sema_gone_failure_edit(gone.head, arm, value_end, check) ?? return lint
+    edit: sema_gone_failure_edit(gone.head, arm, value_end, program, environment, check) ?? return lint
     diagnostic_with_edit_grade(lint, edit, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
 }
 
@@ -638,9 +638,9 @@ sema_gone_failure_value_end: fn(then_body: [Stmt], then_value: Expr) -> Int {
     expr_span(then_value).end
 }
 
-sema_gone_failure_edit: fn(head: Span, arm: Span?, value_end: Int, check: SemaBodyCheck) -> TextEdit? {
-    graph: check.program.registration_graph
-    caller: sema_scope_caller_index(check.environment.*, graph) ?? return None
+sema_gone_failure_edit: fn(head: Span, arm: Span?, value_end: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TextEdit? {
+    graph: program.registration_graph
+    caller: sema_scope_caller_index(environment, graph) ?? return None
     raw: graph.modules[caller].source_bytes
     start: head.start
     end: if arm == .Val(recorded) { recorded.end } else { sema_gone_failure_braced_end(raw, head.end) ?? value_end }
@@ -2035,7 +2035,7 @@ SemaDropStatement: struct {
     value: TStmt?,
 }
 
-sema_stmt_check_drop: fn(expr: Expr, check: ^SemaBodyCheck) -> SemaDropStatement {
+sema_stmt_check_drop: fn(expr: Expr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDropStatement {
     if expr == {
         .MethodCall(receiver, method, method_span, _, _, args, _) -> {
             if method != "drop" { return SemaDropStatement{handled: false, value: None} }
@@ -2043,10 +2043,10 @@ sema_stmt_check_drop: fn(expr: Expr, check: ^SemaBodyCheck) -> SemaDropStatement
             if reason == .Val(problem) {
                 check.diagnostics.push(sema_error("E0407", method_span, problem.what, problem.why, problem.fix))
             }
-            checked: sema_check_expression_carrier(receiver, None, ^check) ?? return SemaDropStatement{handled: true, value: None}
+            checked: sema_check_expression_carrier(receiver, None, program, environment, ^check) ?? return SemaDropStatement{handled: true, value: None}
             // `.drop()` on a `#SingleUse` value throws it away with its job
             // undone (E0140); `consume` in an audited region is the discard.
-            if sema_single_use_type(checked.ty, check.environment.*, check.program.*) {
+            if sema_single_use_type(checked.ty, environment, program) {
                 check.diagnostics.push(sema_single_use_diag_discarded(sema_single_use_duty_methods(checked.ty), "`.drop()`", expr_span(expr)))
             }
             return SemaDropStatement{handled: true, value: Val(TStmt.ExprStmt{value: checked, span: expr_span(expr)})}

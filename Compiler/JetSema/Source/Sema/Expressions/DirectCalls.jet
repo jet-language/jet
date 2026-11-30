@@ -16,57 +16,57 @@ use jet_foundation.[
 // The nearest binding of the name is a parameter or local whose type is a
 // function, so the call reads that value even when a declared function of the
 // same name is visible further out.
-sema_expr_callable_local_index: fn(check: SemaBodyCheck, name: String) -> Int? {
+sema_expr_callable_local_index: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, name: String) -> Int? {
     index: sema_scope_resolve_index(check.scopes, name) ?? return None
     if check.scopes.bindings[index].symbol.kind == SymbolKind.Function { return None }
-    callable_ty: sema_scope_binding_type(check.environment.*, check.scopes, index) ?? return None
+    callable_ty: sema_scope_binding_type(environment, check.scopes, index) ?? return None
     if sema_call_type_is_function(callable_ty) { Val(index) } else { None }
 }
 
-sema_expr_check_direct_call: fn(call: Call, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_direct_call: fn(call: Call, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     // `close(value)` is the ambient `Close` sugar ahead of every declared
     // function.
-    if call.name == "close" { return sema_call_check_ambient_close(call, ^check) }
+    if call.name == "close" { return sema_call_check_ambient_close(call, program, environment, ^check) }
     // Teaching forms, `measurement` and `apply` precede name resolution.
-    forms: sema_call_try_direct_forms(call, expected, ^check)
+    forms: sema_call_try_direct_forms(call, expected, program, environment, ^check)
     if forms.handled { return forms.value }
     // A callable parameter or local wins over a same-named declared, Core or
     // ambient function.
-    if sema_expr_callable_local_index(check, call.name) != None {
-        return sema_expr_check_indirect_call(Expr.Ident{name: call.name, span: call.name_span, id: AST_NODE_GENERATED}, call.args, sema_expr_local_call_span(call), expected, ^check)
+    if sema_expr_callable_local_index(program, environment, check, call.name) != None {
+        return sema_expr_check_indirect_call(Expr.Ident{name: call.name, span: call.name_span, id: AST_NODE_GENERATED}, call.args, sema_expr_local_call_span(call), expected, program, environment, ^check)
     }
     // A device call through a member import of `app` gets the checks its
     // qualified spelling gets, whichever route then checks the call.
-    if sema_app_imported_member(call.name, check) == .Val(member) {
-        sema_call_app_device(SEMA_APP_MARKER_MODULE, member, SEMA_APP_MARKER_MODULE, call.name_span, call.args, check.environment.*, check.program.*, check.context.function_name, ^check.diagnostics)
+    if sema_app_imported_member(call.name, program, environment, check) == .Val(member) {
+        sema_call_app_device(SEMA_APP_MARKER_MODULE, member, SEMA_APP_MARKER_MODULE, call.name_span, call.args, environment, program, check.context.function_name, ^check.diagnostics)
     }
     // A loaded declaration owns the call even when Core also imports the name.
     if sema_expr_declared_function_named(check.scopes, call.name) {
-        return sema_expr_check_declared_direct_call(call, expected, ^check)
+        return sema_expr_check_declared_direct_call(call, expected, program, environment, ^check)
     }
     if sema_expression_zip_family_name(call.name) && sema_scope_resolve_index(check.scopes, call.name) == None {
-        return sema_expression_zip_free_call(call, expected, ^check)
+        return sema_expression_zip_free_call(call, expected, program, environment, ^check)
     }
-    no_prelude: sema_marker_rules_no_prelude_call(call, ^check)
+    no_prelude: sema_marker_rules_no_prelude_call(call, program, environment, ^check)
     if no_prelude { return None }
-    core_direct: sema_call_try_core_direct_call(call, expected, ^check)
+    core_direct: sema_call_try_core_direct_call(call, expected, program, environment, ^check)
     if core_direct.handled { return core_direct.value }
     // The `consume` builtin, unless a user `consume` shadows it.
     if call.name == "consume" && sema_call_gate_is_unshadowed(call.name, check.scopes) {
-        return sema_single_use_check_consume(call, ^check).value
+        return sema_single_use_check_consume(call, program, environment, ^check).value
     }
-    special: sema_call_try_knowledge_builtin(call, expected, ^check)
+    special: sema_call_try_knowledge_builtin(call, expected, program, environment, ^check)
     if special.handled { return special.value }
-    ambient: sema_call_try_ambient_prelude(call, expected, ^check)
+    ambient: sema_call_try_ambient_prelude(call, expected, program, environment, ^check)
     if ambient.handled { return ambient.value }
     if sema_call_default_err_candidate(call, expected, check.scopes) {
         check.scopes.ownership_call_depth += 1
-        checked_default: sema_call_check_default_err(call, expected, ^check)
+        checked_default: sema_call_check_default_err(call, expected, program, environment, ^check)
         check.scopes.ownership_call_depth -= 1
         value: checked_default ?? return None
         return Val(value)
     }
-    sema_expr_check_declared_direct_call(call, expected, ^check)
+    sema_expr_check_declared_direct_call(call, expected, program, environment, ^check)
 }
 
 // The span a call through a callable local is checked and published at: its
@@ -77,7 +77,7 @@ sema_expr_local_call_span: fn(call: Call) -> Span {
     Span{start: call.name_span.start, end: value_end}
 }
 
-sema_expr_check_declared_direct_call: fn(call: Call, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_declared_direct_call: fn(call: Call, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     // `Float(n)`: a number type is built with braces, not called.
     if call.type_args.len() == 0 && call.args.len() == 1 && SEMA_NUMBER_TYPE_NAMES.contains(call.name) && sema_scope_resolve_index(check.scopes, call.name) == None {
         check.diagnostics.push(sema_error("E0102", call.name_span, "`{call.name}` is a number type, not a function", "Jet builds a value of a number type with braces; parentheses call a function", "write `{call.name}{{{sema_expr_number_type_argument_text(call.args[0].expr)}}}`"))
@@ -87,24 +87,24 @@ sema_expr_check_declared_direct_call: fn(call: Call, expected: Type?, check: ^Se
     // another way (an idiom row in Calls/Methods.jet).
     if call.type_args.len() == 0 && call.args.len() == 1 && sema_scope_resolve_index(check.scopes, call.name) == None {
         idiom: sema_call_free_idiom_index(call.name)
-        if idiom >= 0 && sema_call_method_owners(check, call.name).len() == 0 {
-            check.diagnostics.push(sema_call_free_idiom_error(idiom, call, check))
+        if idiom >= 0 && sema_call_method_owners(program, environment, check, call.name).len() == 0 {
+            check.diagnostics.push(sema_call_free_idiom_error(idiom, call, program, environment, check))
             return None
         }
     }
     check.scopes.ownership_call_depth += 1
-    target: sema_call_resolve_direct(call.name, call.type_args, ^check, call.name_span) ?? {
+    target: sema_call_resolve_direct(call.name, call.type_args, program, environment, ^check, call.name_span) ?? {
         check.scopes.ownership_call_depth -= 1
-        sema_expr_check_mismatched_type_arg_call(call, ^check)
+        sema_expr_check_mismatched_type_arg_call(call, program, environment, ^check)
         return None
     }
-    checked: sema_call_check_direct_target_owned(^check, target, call, [SemaCallDefaultValue]{}, expected)
+    checked: sema_call_check_direct_target_owned(program, environment, ^check, target, call, [SemaCallDefaultValue]{}, expected)
     check.scopes.ownership_call_depth -= 1
     value: checked ?? return None
     check.context.call_return_views.push(SemaCallReturnView{span: call.name_span, facts: value.return_view_facts})
-    if !sema_expr_record_call_fact(^check, call.name_span, value) { return None }
+    if !sema_expr_record_call_fact(program, environment, ^check, call.name_span, value) { return None }
     last: check.context.call_facts.len() - 1
-    if sema_lifecycle_inline_edit(call, check.context.call_facts[last].callee, check) == .Val(edit) {
+    if sema_lifecycle_inline_edit(call, check.context.call_facts[last].callee, program, environment, check) == .Val(edit) {
         ^detail: sema_call_site_detail(check.context.call_facts[last])
         detail.lifecycle_inline = Val(edit)
         check.context.call_facts[last].detail = sema_call_site_detail_of(detail)
@@ -133,25 +133,25 @@ sema_expr_number_type_argument_text: fn(expr: Expr) -> String {
 // then: after a type-argument count mismatch (E0119) the arguments are still
 // checked, against the callee's declared parameter types with its type
 // parameters unbound (E0112).
-sema_expr_check_mismatched_type_arg_call: fn(call: Call, check: ^SemaBodyCheck) {
-    signature: sema_call_direct_type_arg_mismatch_signature(call.name, call.type_args, check) ?? return
+sema_expr_check_mismatched_type_arg_call: fn(call: Call, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    signature: sema_call_direct_type_arg_mismatch_signature(call.name, call.type_args, program, environment, check) ?? return
     params: sema_call_params_from_type(signature) ?? return
     loop (index, argument) in call.args {
-        value: sema_check_expression(argument.expr, None, ^check) ?? skip
+        value: sema_check_expression(argument.expr, None, program, environment, ^check) ?? skip
         if index >= params.len() { skip }
         required: params[index].ty ?? skip
-        if sema_call_type_assignable(required, value.ty, check) == (Val(false)) {
+        if sema_call_type_assignable(required, value.ty, program, environment, check) == (Val(false)) {
             check.diagnostics.push(sema_error("E0112", expr_span(argument.expr), "`{call.name}` wants {sema_type_show(required)} for argument {index + 1}, but this is {sema_type_show(value.ty)}", "every argument must match its parameter's type", sema_type_fix_hint(required, value.ty)))
         }
     }
 }
 
-sema_expr_check_indirect_call: fn(callee: Expr, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> TExpr? {
+sema_expr_check_indirect_call: fn(callee: Expr, args: [CallArg], span: Span, expected: Type?, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     check.scopes.ownership_call_depth += 1
-    checked: sema_call_check_value_owned(^check, callee, args, span, [SemaCallDefaultValue]{}, expected)
+    checked: sema_call_check_value_owned(program, environment, ^check, callee, args, span, [SemaCallDefaultValue]{}, expected)
     check.scopes.ownership_call_depth -= 1
     value: checked ?? return None
     check.context.call_return_views.push(SemaCallReturnView{span: span, facts: value.return_view_facts})
-    if !sema_expr_record_call_fact(^check, span, value) { return None }
+    if !sema_expr_record_call_fact(program, environment, ^check, span, value) { return None }
     Val(value.value)
 }
