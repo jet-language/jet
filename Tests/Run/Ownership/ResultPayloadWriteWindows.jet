@@ -1,0 +1,82 @@
+// A Result's payload is written in place through a write window (`if
+// place.in_place() == .Ok(payload)`), as an Option's `.Val(payload)` is: the
+// edit lands in the owner's storage and shows after the `if`. A window on an
+// Err leaves the value as it was and never runs the Ok arm: `next` and `note`
+// count the right-hand sides evaluated. Each place kind is covered: a local,
+// a write parameter, a list element and a record field; the value a local was
+// copied from keeps its own payload. An Err payload is written the same way.
+
+Payload: struct {
+    f: Int,
+}
+
+Holder: struct {
+    label: String,
+    got: Payload Err!,
+}
+
+next: fn(calls: ^Int, value: Int) -> Int {
+    calls += 1
+    value
+}
+
+note: fn(calls: ^Int, text: ^^String) -> String {
+    calls += 1
+    text
+}
+
+show: fn(r: Payload Err!) -> String {
+    if r == {
+        .Ok(p) -> "Ok({p.f})"
+        .Err(e) -> "Err({e.message})"
+    }
+}
+
+// Writes through the write parameter's own window.
+edit: fn(got: ^Payload Err!, calls: ^Int, value: Int) {
+    if got.in_place() == .Ok(p) { p.f = next(^calls, value) }
+}
+
+run: fn() {
+    ^calls: 0
+
+    // A local; the value it was copied from keeps its own payload.
+    original: (Payload Err!){Ok(Payload{f: 1})}
+    ^local: original
+    if local.in_place() == .Ok(p) { p.f = next(^calls, 2) }
+    print("local: {show(original)} / {show(local)} calls {calls}")
+
+    // An Err local is left as it was; the Ok arm's right-hand side never runs.
+    ^failed: (Payload Err!){Err(Err("no payload"))}
+    if failed.in_place() == .Ok(p) { p.f = next(^calls, 99) }
+    print("err local: {show(failed)} calls {calls}")
+
+    // A write parameter.
+    ^param: original
+    edit(^param, ^calls, 3)
+    ^param_err: failed
+    edit(^param_err, ^calls, 98)
+    print("param: {show(original)} / {show(param)} / {show(param_err)} calls {calls}")
+
+    // List elements, directly and through a write parameter.
+    ^list: [Payload Err!]{Ok(Payload{f: 10}), Err(Err("bad")), Ok(Payload{f: 20})}
+    if list[0].in_place() == .Ok(p) { p.f = next(^calls, p.f + 1) }
+    if list[1].in_place() == .Ok(p) { p.f = next(^calls, 97) }
+    edit(^list[2], ^calls, 21)
+    edit(^list[1], ^calls, 96)
+    print("list: {show(list[0])} {show(list[1])} {show(list[2])} calls {calls}")
+
+    // Record fields, directly and through a write parameter.
+    ^holder: Holder{label: "ok", got: Ok(Payload{f: 5})}
+    ^bad: Holder{label: "err", got: Err(Err("held"))}
+    if holder.got.in_place() == .Ok(p) { p.f = next(^calls, 6) }
+    if bad.got.in_place() == .Ok(p) { p.f = next(^calls, 95) }
+    edit(^bad.got, ^calls, 94)
+    print("field: {holder.label} {show(holder.got)} {bad.label} {show(bad.got)} calls {calls}")
+
+    // An Err payload is written in place the same way; an Ok value skips it.
+    ^reworded: (Payload Err!){Err(Err("first"))}
+    if reworded.in_place() == .Err(e) { e.message = note(^calls, "second") }
+    if list[0].in_place() == .Err(e) { e.message = note(^calls, "never") }
+    print("err payload: {show(reworded)} {show(list[0])} calls {calls}")
+}
