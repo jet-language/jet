@@ -1,6 +1,9 @@
 // One checked plan graph for queries and compiler-generated declarations.
 // No graph query executes an action, inspects a cache, or writes generated text.
-use core.build.[BuildGraph, BuildGraphAction, BuildGraphActionKey, BuildGraphFile, BuildGraphTarget]
+use {
+    core.build.[BuildGraph, BuildGraphAction, BuildGraphActionKey, BuildGraphFile, BuildGraphTarget]
+    jet_foundation.[NameTable, name_column, name_column_get, name_column_set, name_column_sorted, name_column_table]
+}
 
 BuildSessionGraphResult: struct {
     graph: BuildGraph?,
@@ -88,13 +91,16 @@ build_session_prerequisites: fn(state: BuildSessionState) -> [[Int]] {
             loop dep in dependencies { build_session_append_int(^edges[action], dep) }
         }
     }
-    ^owners: [String:Int]{}
+    // Each output path's action: a path's id in `owner_paths` binds its
+    // action in `owners`.
+    ^owner_paths: name_column_table()
+    ^owners: name_column()
     loop (id, action) in state.actions {
-        loop output in action.outputs { owners[output] = id }
+        loop output in action.outputs { name_column_set(^owner_paths, ^owners, output, id) }
     }
     loop (id, action) in state.actions {
         loop input in action.inputs {
-            if owners.get(input) == .Val(owner) && owner != id {
+            if name_column_get(owner_paths, owners, input) == .Val(owner) && owner != id {
                 build_session_append_int(^edges[id], owner)
             }
         }
@@ -110,7 +116,8 @@ build_session_validate: fn(state: BuildSessionState, default: Int) -> BuildSessi
     ^target_edges: [[Int]]{}
     ^target_names: [String]{}
     ^action_names: [String]{}
-    ^owners: [String:Int]{}
+    ^owner_paths: name_column_table()
+    ^owners: name_column()
     loop target in state.targets {
         loop id in target.actions {
             if id < 0 || id >= state.actions.len() {
@@ -136,20 +143,24 @@ build_session_validate: fn(state: BuildSessionState, default: Int) -> BuildSessi
             return Val(diagnostic)
         }
         loop output in action.outputs {
-            if owners.get(output) == .Val(first) {
+            if name_column_get(owner_paths, owners, output) == .Val(first) {
                 return Val(build_session_error_diag(state, BuildSessionError.DuplicateBuildOutput{output: output, first_action: state.actions[first].name, second_action: action.name}))
             }
-            owners[output] = id
+            name_column_set(^owner_paths, ^owners, output, id)
         }
     }
     // A folder a step reads whole is source, bound read-only into the step,
     // so no step can make a file inside one.
+    // Outputs are searched in ascending path order, so the first maker
+    // reported is the same on every run.
+    owned: name_column_sorted(owner_paths, owners)
     loop action in state.actions {
         loop folder_id in action.folders {
             folder: state.files[folder_id].path
-            loop output in owners.keys() {
+            loop made in owned {
+                output: made.key
                 if folder == "." || output == folder || output.starts_with("{folder}/") {
-                    maker: state.actions[owners[output]].name
+                    maker: state.actions[made.local].name
                     return Val(build_session_diag(state, "step `{maker}` makes `{output}` inside the folder `{folder}` that step `{action.name}` reads whole; move the output out of `{folder}`, or read only the files the step needs"))
                 }
             }
@@ -160,19 +171,19 @@ build_session_validate: fn(state: BuildSessionState, default: Int) -> BuildSessi
     // makes has no producer, even when an earlier build left a file there.
     loop target in state.targets {
         loop path in target.sources {
-            if build_session_unproduced(state, owners, path) {
+            if build_session_unproduced(state, owner_paths, owners, path) {
                 return Val(build_session_missing_producer(path, "the target `{target.name}`", target.start, target.end))
             }
         }
         loop path in target.inputs {
-            if build_session_unproduced(state, owners, path) {
+            if build_session_unproduced(state, owner_paths, owners, path) {
                 return Val(build_session_missing_producer(path, "the target `{target.name}`", target.start, target.end))
             }
         }
     }
     loop action in state.actions {
         loop path in action.inputs {
-            if build_session_unproduced(state, owners, path) {
+            if build_session_unproduced(state, owner_paths, owners, path) {
                 return Val(build_session_missing_producer(path, "the step `{action.name}`", action.start, action.end))
             }
         }
@@ -199,9 +210,10 @@ build_session_validate: fn(state: BuildSessionState, default: Int) -> BuildSessi
 
 // Whether `path` is under `.jet/generated/` and no producer of this build
 // makes it: no generated module (`b.generate`, `meta.add`,
-// `meta.rewrite_body`) and no step's declared output (`owners`).
-build_session_unproduced: fn(state: BuildSessionState, owners: [String:Int], path: String) -> Bool {
-    if !path.starts_with(".jet/generated/") || owners.get(path) == .Val(_) { return false }
+// `meta.rewrite_body`) and no step's declared output (`owners`, by the
+// path's id in `owner_paths`).
+build_session_unproduced: fn(state: BuildSessionState, owner_paths: NameTable, owners: [Int], path: String) -> Bool {
+    if !path.starts_with(".jet/generated/") || name_column_get(owner_paths, owners, path) != None { return false }
     loop generated in state.generated {
         if generated.path == path { return false }
     }
@@ -214,17 +226,33 @@ build_session_missing_producer: fn(path: String, user: String, start: Int, end: 
     {code: "E3515", what: "Nothing in this build makes `{path}`, which {user} uses", why: "A file under `.jet/generated/` is what this build's producers make, so one that none of them makes is stale or was never made, and nothing checks it", fix: "Restore the `b.generate`, `meta.add` or step output that made `{path}`, or remove it from {user}", start: start, end: end}
 }
 
-build_session_file_push_target: fn(file_rows: ^[String:BuildGraphFile], path: String, target_id: Int, unique: Bool) {
-    ^row: file_rows.get(path) ?? BuildGraphFile{path: path, owner: None, consumers: [Int]{}, targets: [Int]{}}
-    if unique { build_session_append_int(^row.targets, target_id) } else { row.targets.push(target_id) }
-    file_rows[path] = row.move()
+// A projection's files: each path's id in `paths` binds its row in `rows`,
+// an index into `files`.
+BuildSessionFileRows: struct {
+    paths: NameTable,
+    rows: [Int],
+    files: [BuildGraphFile],
+}
+
+// The row of `path`, added with no owner, consumer or target when new.
+build_session_file_row: fn(file_rows: ^BuildSessionFileRows, path: String) -> Int {
+    if name_column_get(file_rows.paths, file_rows.rows, path) == .Val(row) { return row }
+    row: file_rows.files.len()
+    name_column_set(^file_rows.paths, ^file_rows.rows, path, row)
+    file_rows.files.push(BuildGraphFile{path: path, owner: None, consumers: [Int]{}, targets: [Int]{}})
+    row
+}
+
+build_session_file_push_target: fn(file_rows: ^BuildSessionFileRows, path: String, target_id: Int, unique: Bool) {
+    row: build_session_file_row(^file_rows, path)
+    if unique { build_session_append_int(^file_rows.files[row].targets, target_id) } else { file_rows.files[row].targets.push(target_id) }
 }
 
 build_session_project: fn(state: BuildSessionState) -> BuildGraph {
     ^targets: [BuildGraphTarget]{}
     ^actions: [BuildGraphAction]{}
     ^keys: [BuildGraphActionKey]{}
-    ^file_rows: [String:BuildGraphFile]{}
+    ^file_rows: BuildSessionFileRows{paths: name_column_table(), rows: name_column(), files: [BuildGraphFile]{}}
     loop (id, target) in state.targets {
         ^paths: target.sources
         loop path in target.inputs { paths.push(path.copy()) }
@@ -237,14 +265,12 @@ build_session_project: fn(state: BuildSessionState) -> BuildGraph {
         actions.push(BuildGraphAction{id: id, name: action.name, kind: "generic", inputs: action.inputs, outputs: action.outputs, target: target, caps: [loop flag in action.caps { build_session_cap_name(flag) }], pools: [String]{"cpu"}, plugin: None, compiler_owned: false, key: key, cache_hit: None})
         keys.push(BuildGraphActionKey{action: action.name, key: key})
         loop output in action.outputs {
-            ^row: file_rows.get(output) ?? BuildGraphFile{path: output, owner: None, consumers: [Int]{}, targets: [Int]{}}
-            row.owner = Val(id)
-            file_rows[output] = row.move()
+            row: build_session_file_row(^file_rows, output)
+            file_rows.files[row].owner = Val(id)
         }
         loop input in action.inputs {
-            ^row: file_rows.get(input) ?? BuildGraphFile{path: input, owner: None, consumers: [Int]{}, targets: [Int]{}}
-            row.consumers.push(id)
-            file_rows[input] = row.move()
+            row: build_session_file_row(^file_rows, input)
+            file_rows.files[row].consumers.push(id)
         }
     }
     loop (id, target) in state.targets {
@@ -260,11 +286,9 @@ build_session_project: fn(state: BuildSessionState) -> BuildGraph {
             loop path in action.outputs { build_session_file_push_target(^file_rows, path, owner, true) }
         }
     }
-    ^paths: file_rows.keys().collect()
-    paths.sort()
+    // Files go out in ascending path order.
     ^files: [BuildGraphFile]{}
-    // `paths` are the keys of `file_rows` itself; the skip never runs.
-    loop path in paths { files.push(file_rows.get(path) ?? skip) }
+    loop entry in name_column_sorted(file_rows.paths, file_rows.rows) { files.push(file_rows.files[entry.local]) }
     BuildGraph{targets: targets.move(), actions: actions.move(), action_keys: keys.move(), cache_hits: [BuildGraphAction]{}, files: files.move(), affected_files: [BuildGraphFile]{}, nodes: state.nodes}
 }
 

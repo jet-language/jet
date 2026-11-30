@@ -47,13 +47,13 @@ sema_expr_check_selected: fn(value: Expr, checked: ^^TExpr, selector: StrSelecto
 // false).
 sema_expr_check_infallible_selector: fn(selector: StrSelector, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     failure: selector.failure ?? return true
-    if failure == {
-        .Propagate(mark) | .Context(mark) -> {
-            sema_failure_marks_warn_unused(mark, environment, program, check.scopes, check.context, ^check.diagnostics)
+    if failure.kind == {
+        .Propagate | .Context -> {
+            sema_failure_marks_warn_unused(failure.mark, environment, program, check.scopes, check.context, ^check.diagnostics)
             true
         }
-        .Recover(mark) -> {
-            check.diagnostics.push(sema_or_fallback_on_plain("!!", Type.String, mark))
+        .Recover -> {
+            check.diagnostics.push(sema_or_fallback_on_plain("!!", Type.String, failure.mark))
             false
         }
     }
@@ -332,9 +332,9 @@ sema_expr_check_format_style: fn(value: Expr, checked: TExpr, selector: StrSelec
         return Val(call)
     }
     if selector.failure == .Val(failure) {
-        if failure == .Recover(mark) {
+        if failure.kind == .Recover {
             fallback_value: suffix_part ?? return None
-            recovery_span: Span{start: selector.span.start, end: mark.end}
+            recovery_span: Span{start: selector.span.start, end: failure.mark.end}
             return sema_expression_or_fallback_checked(call, value, OrFallback.Value{value: fallback_value}, recovery_span, None, program, environment, ^check, true, false, false)
         }
     }
@@ -346,15 +346,13 @@ sema_expr_check_format_style: fn(value: Expr, checked: TExpr, selector: StrSelec
             if conversion != .Never { sema_failure_marks_require_selector(selector, method_callee, check.scopes, check.context, ^check.diagnostics) }
         }
         .Val(failure) -> {
-            mark: if failure == {
-                .Propagate(written) | .Context(written) | .Recover(written) -> written
-            }
+            mark: failure.mark
             if conversion == .Never {
                 sema_failure_marks_warn_unused(mark, environment, program, check.scopes, check.context, ^check.diagnostics)
             } else {
                 sema_failure_marks_defer_unused(mark, method_callee, environment, program, check.scopes, check.context, ^check.diagnostics)
             }
-            if failure == .Context(_) {
+            if failure.kind == .Context {
                 note_source: suffix_part ?? return None
                 // The note's ownership effects are discarded: it is checked
                 // inside a fork and rolled back, as a call's `!(note)` is.

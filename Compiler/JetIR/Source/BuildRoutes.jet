@@ -2121,7 +2121,7 @@ ir_list_value_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, s
     }
     needle: ir_adapt(^m, p, ^b, operands[1], element, span)
     if ir_failed(b) { return Val(-1) }
-    found: ir_list_binary_search(^m, p, ^b, list, element, IRSearchProbe.Needle{value: needle, kind: kind}, result_row, span)
+    found: ir_list_binary_search(^m, p, ^b, list, element, IRSearchProbe{value: needle, kind: kind}, result_row, span)
     ir_release(m, ^b, needle)
     Val(found)
 }
@@ -2172,13 +2172,20 @@ ir_list_float_extremum: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int,
     result
 }
 
-// How a binary search weighs a probed item: against a needle in their key
-// kind (binary_search), or by the Ordering a callback answers for the item
-// against the target it holds (binary_search_by; variant indexes `less` and
-// `equal` of the Ordering row `order_row`).
-IRSearchProbe: enum {
-    Needle(value: Int, kind: String),
-    Verdict(callback: Int, closure_ty: Type, order_row: Int, less: Int, equal: Int),
+// How a binary search weighs a probed item: against a needle `value` in
+// their key kind `kind` (binary_search), or, when `verdict` is set, by the
+// Ordering the callback `callback` (of type `closure_ty`) answers for the
+// item against the target it holds (binary_search_by; variant indexes
+// `less` and `equal` of the Ordering row `order_row`).
+IRSearchProbe: struct {
+    verdict: Bool{false},
+    value: Int{-1},
+    kind: String{""},
+    callback: Int{-1},
+    closure_ty: Type{Type.Int},
+    order_row: Int{-1},
+    less: Int{0},
+    equal: Int{0},
 }
 
 // binary_search(needle) / binary_search_by(f) over a List ascending in the
@@ -2202,17 +2209,16 @@ ir_list_binary_search: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, 
     stride: ir_list_stride(m, element)
     address: ir_element_address(^m, ^b, data, mid, stride)
     item: ir_load_at(m, ^b, address, 0, element)
-    order: if probe == {
-        .Needle(needle, kind) -> ir_map_order(^m, p, ^b, kind, item, needle)
-        .Verdict(callback, closure_ty, order_row, less, equal) -> {
-            verdict: ir_call_callback(^m, p, ^b, callback, closure_ty, [Int]{item}, order_row, span)
-            tag: ir_enum_tag_of(^m, ^b, verdict)
-            less_tag: ir_temp_like(m, ^b, tag)
-            ir_emit(^b.f, IROp.Const, less_tag, less, -1, -1, b.line)
-            equal_tag: ir_temp_like(m, ^b, tag)
-            ir_emit(^b.f, IROp.Const, equal_tag, equal, -1, -1, b.line)
-            IRMapOrder{less: ir_bool_op(^m, ^b, IROp.Eq, tag, less_tag), same: ir_bool_op(^m, ^b, IROp.Eq, tag, equal_tag)}
-        }
+    order: if probe.verdict {
+        verdict: ir_call_callback(^m, p, ^b, probe.callback, probe.closure_ty, [Int]{item}, probe.order_row, span)
+        tag: ir_enum_tag_of(^m, ^b, verdict)
+        less_tag: ir_temp_like(m, ^b, tag)
+        ir_emit(^b.f, IROp.Const, less_tag, probe.less, -1, -1, b.line)
+        equal_tag: ir_temp_like(m, ^b, tag)
+        ir_emit(^b.f, IROp.Const, equal_tag, probe.equal, -1, -1, b.line)
+        IRMapOrder{less: ir_bool_op(^m, ^b, IROp.Eq, tag, less_tag), same: ir_bool_op(^m, ^b, IROp.Eq, tag, equal_tag)}
+    } else {
+        ir_map_order(^m, p, ^b, probe.kind, item, probe.value)
     }
     ir_open_if(^b.f, order.same, b.line)
     int_row: ir_type_row(^m, Type.Int) ?? 0
@@ -3067,7 +3073,7 @@ ir_closure_list_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, 
             definition: ir_enum_def(m, p, order_row) ?? return ir_fail_slot(^b, span, "binary_search_by closure result {ir_type_name(ret)} has no definition")
             less: ir_variant_index(p, definition, "Less") ?? return ir_fail_slot(^b, span, "binary_search_by closure result {ir_type_name(ret)} has no Less variant")
             equal: ir_variant_index(p, definition, "Equal") ?? return ir_fail_slot(^b, span, "binary_search_by closure result {ir_type_name(ret)} has no Equal variant")
-            probe: IRSearchProbe.Verdict{callback: callback, closure_ty: callback_ty, order_row: order_row, less: less, equal: equal}
+            probe: IRSearchProbe{verdict: true, callback: callback, closure_ty: callback_ty, order_row: order_row, less: less, equal: equal}
             return ir_list_binary_search(^m, p, ^b, list, element, probe, result_row, span)
         }
         .SortBy | .SortByDesc | .TrySortBy | .TrySortByDesc | .SortByCompare -> return ir_closure_sort(^m, p, ^b, ty, list, element, callback, callback_ty, operation, span)
