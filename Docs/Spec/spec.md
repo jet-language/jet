@@ -2708,6 +2708,10 @@ results, enum payloads, named aggregates, callbacks, and closed trait dispatch
 carry the same hidden relation. Temporary owners, unbounded dynamic dispatch,
 and incompatible read/write paths are E2305, or E2307 for string views
 (D-MEM-VIEWRET1, D-MEMPROVENANCE2=A).
+A value `if` or arm table handed back as the result (a `return` or the last
+line) has no view of its own. Each arm that reaches the end proves its own
+value's owners, including names its pattern binds (`.One(values) -> values`).
+An arm that leaves with `return` or `panic` hands back nothing there.
 Constructing a struct prefixes each contained view's output path with its field
 name, including nested structs and views already bound to local names. This
 does not turn a local owner into a caller-owned one: returning such an aggregate

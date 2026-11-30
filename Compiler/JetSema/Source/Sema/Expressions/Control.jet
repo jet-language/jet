@@ -3384,6 +3384,11 @@ sema_expression_if: fn(condition: Expr, then_body: [Stmt], then_value: Expr, els
     if condition_check.checked == None && !sema_has_error_since(check.diagnostics, condition_mark) {
         return None
     }
+    // A value `if` handed back whole (SemaCheckContext.returned_if_span) has no
+    // value of its own: each arm records the views it hands back, in its own
+    // scope (sema_stmt_record_returned_arm_views). A nested `if` arm is handed
+    // back whole in turn; an `else if` link shares this level's span.
+    returned: check.context.returned_if_span == (Val(span))
     // Each arm runs in its own frame on the live scope table and on the live
     // ownership state, both rolled back (sema_ownership_fork). Only a deferred
     // bare `None` then-value, checked after the else arm, keeps a copy of the
@@ -3430,7 +3435,9 @@ sema_expression_if: fn(condition: Expr, then_body: [Stmt], then_value: Expr, els
         deferred_then_state.push(sema_ownership_state_snapshot(check.state))
     } else {
         carrier_sibling: expected == None && sema_expression_uncontextual_err_arm(else_value, check.scopes)
+        if returned && then_value == .If(_, _, _, _, _, then_if_span, _) { check.context.returned_if_span = Val(then_if_span) }
         first_value: if carrier_sibling { sema_check_expression_carrier(then_value, expected, ^check) } else { sema_check_expression(then_value, expected, ^check) }
+        if returned { check.context.returned_if_span = Val(span) }
         first: first_value ?? {
             sema_scope_leave(^check.scopes, ^check.state)
             sema_scope_rollback(^check.scopes, then_mark)
@@ -3440,6 +3447,9 @@ sema_expression_if: fn(condition: Expr, then_body: [Stmt], then_value: Expr, els
                 loop check.diagnostics.len() > then_diagnostic_start { ^_: check.diagnostics.pop() }
             }
             return None
+        }
+        if returned && !quiet_then {
+            sema_stmt_record_returned_arm_views(then_value, first, !sema_stmt_block_has_no_fallthrough(then_body) && first.ty != Type.Never, then_mark.return_type, ^check)
         }
         then_first = Val(first)
         sema_single_use_check_scope_end(check.state, ^then_end_diagnostics)
@@ -3485,7 +3495,9 @@ sema_expression_if: fn(condition: Expr, then_body: [Stmt], then_value: Expr, els
     // is one source nesting level; only the forms inside an arm nest deeper.
     chain_link: else_body.len() == 0 && else_value == .If(_, _, _, _, _, _, _)
     if chain_link { sema_leave_source_nesting(^check.context) }
+    if returned && else_value == .If(_, _, _, _, _, else_if_span, _) { check.context.returned_if_span = Val(else_if_span) }
     else_value_checked: if defer_then_err { sema_check_expression_carrier(else_value, else_expected, ^check) } else { sema_check_expression(else_value, else_expected, ^check) }
+    if returned { check.context.returned_if_span = Val(span) }
     if chain_link { check.context.source_nesting += 1 }
     else_checked: else_value_checked ?? {
         sema_scope_leave(^check.scopes, ^check.state)
@@ -3505,6 +3517,7 @@ sema_expression_if: fn(condition: Expr, then_body: [Stmt], then_value: Expr, els
         return None
     }
     else_reaches_merge: !sema_stmt_block_has_no_fallthrough(else_body) && else_checked.ty != Type.Never
+    if returned { sema_stmt_record_returned_arm_views(else_value, else_checked, else_reaches_merge, else_mark.return_type, ^check) }
     sema_single_use_leave_scope(^check)
     sema_scope_rollback(^check.scopes, else_mark)
     else_path: sema_ownership_fork_path(check.state, fork)
@@ -3516,6 +3529,9 @@ sema_expression_if: fn(condition: Expr, then_body: [Stmt], then_value: Expr, els
         sema_body_check_swap_state(^check, ^deferred_then_state[0])
         sema_body_check_swap_scopes(^check, ^deferred_then_scopes[0])
         deferred_checked: sema_check_expression(then_value, deferred_expected, ^check)
+        if returned && !quiet_then && deferred_checked == .Val(deferred_arm) {
+            sema_stmt_record_returned_arm_views(then_value, deferred_arm, !sema_stmt_block_has_no_fallthrough(then_body) && deferred_arm.ty != Type.Never, then_mark.return_type, ^check)
+        }
         sema_body_check_swap_scopes(^check, ^deferred_then_scopes[0])
         sema_body_check_swap_state(^check, ^deferred_then_state[0])
         deferred_checked ?? {
