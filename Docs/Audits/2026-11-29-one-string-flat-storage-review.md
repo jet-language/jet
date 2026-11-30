@@ -238,6 +238,14 @@ once per counted holder, never on a read. The decision forbids hidden
 relocation: R never moves another holder's bytes. It only decides, at the
 point a new holder is made, whether that holder shares.
 
+**A chain of pieces makes one holder.** In `line.after("=").before(";").trim()`
+each step but the last is a temporary that only the next step reads, so it
+is built as a frame view of the chain's first text (no count, no copy). R
+is decided once, for the last result against that text's buffer. A step
+that was its own counted holder would copy wherever R refuses to share, and
+the kept result would then share that copy and pin bytes the copy holds
+beyond the result.
+
 ### 4.4 Why not the alternatives
 
 - **Compact only when the source has other holders (`refs > 1`).** This is

@@ -1063,27 +1063,62 @@ ir_text_piece: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, local: TLocal, init
         return ir_text_pair(^m, p, ^b, local, init, value, fallback, ambient, span)
     }
     if node == .BuiltinMethod(receiver, operation, args) {
-        ^maker: ""
-        if operation == .TrimView && args.len() == 0 { maker = "jet_rt_text_trim_frame_into" }
-        if operation == .TrimStart && args.len() == 0 { maker = "jet_rt_text_trim_start_frame_into" }
-        if operation == .TrimEnd && args.len() == 0 { maker = "jet_rt_text_trim_end_frame_into" }
-        if operation == .AfterView && args.len() == 1 { maker = "jet_rt_text_after_frame_into" }
-        if operation == .BeforeView && args.len() == 1 { maker = "jet_rt_text_before_frame_into" }
-        if maker == "" || !ir_text_piece_types(^m, p, b, receiver, args) { return false }
-        inputs: ir_text_piece_inputs(^m, p, ^b, receiver, args)
+        if ir_text_chain_maker(operation, args.len()) == "" || !ir_text_piece_types(^m, p, b, receiver, args) { return false }
+        view: ir_text_piece_view(^m, p, ^b, receiver, operation, args)
         if ir_failed(b) { return true }
-        // The view (owner 0, JetRuntime Text.jet rt_text_view_into) is a
-        // String value in a cell of this frame.
-        view: ir_temp(m, ^b, ir_string_row(^m))
-        ir_emit(^b.f, IROp.StackAddress, view, 24, 8, -1, b.line)
-        ^call: [Int]{view}
-        loop input in inputs { call.push(input) }
-        _: ir_runtime(^m, ^b, maker, call, -1)
-        if args.len() == 1 { ir_release(m, ^b, inputs[1]) }
         ir_text_piece_bind(^b, local, view)
         return true
     }
     false
+}
+
+// The frame-view maker (JetRuntime Text.jet) of a piece of a text: `trim`,
+// `trim_start`, `trim_end` with no argument, `after` or `before` with one, in
+// the owned or the view form (both name the same bytes); "" for any other.
+ir_text_chain_maker: fn(operation: TBuiltinOp, arg_count: Int) -> String {
+    if arg_count == 0 {
+        if operation == .Trim || operation == .TrimView { return "jet_rt_text_trim_frame_into" }
+        if operation == .TrimStart { return "jet_rt_text_trim_start_frame_into" }
+        if operation == .TrimEnd { return "jet_rt_text_trim_end_frame_into" }
+    }
+    if arg_count == 1 {
+        if operation == .After || operation == .AfterView { return "jet_rt_text_after_frame_into" }
+        if operation == .Before || operation == .BeforeView { return "jet_rt_text_before_frame_into" }
+    }
+    ""
+}
+
+// The piece `operation` of `receiver` (ir_text_chain_maker names one) as a
+// frame view (owner 0, JetRuntime Text.jet rt_text_view_into): a String
+// value in a cell of this frame, which owns nothing. -1 when the build
+// failed.
+ir_text_piece_view: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, operation: TBuiltinOp, args: [Int]) -> Int {
+    inputs: ir_text_piece_inputs(^m, p, ^b, receiver, args)
+    if ir_failed(b) { return -1 }
+    view: ir_temp(m, ^b, ir_string_row(^m))
+    ir_emit(^b.f, IROp.StackAddress, view, 24, 8, -1, b.line)
+    ^call: [Int]{view}
+    loop input in inputs { call.push(input) }
+    _: ir_runtime(^m, ^b, ir_text_chain_maker(operation, args.len()), call, -1)
+    if args.len() == 1 { ir_release(m, ^b, inputs[1]) }
+    view
+}
+
+// The receiver `node` of a piece of a text (ir_builtin, ir_text_piece_inputs).
+// When it is itself a piece of a String, as `line.after("=")` is in
+// `line.after("=").trim()`, it is a temporary that only the outer piece reads,
+// so it is built as a frame view of its own receiver (ir_text_piece_view),
+// recursively: no copy and no count per step. The outer piece then shares or
+// copies from the root as rule R says, so what it keeps is sized to itself
+// and never pins an intermediate. Any other receiver is its value (ir_expr).
+ir_text_chain_subject: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, node: Int) -> Int {
+    if ir_masking(b) { return ir_expr(^m, p, ^b, node) }
+    if ir_body_node(p, b, node).kind == .BuiltinMethod(receiver, operation, args) {
+        if ir_text_chain_maker(operation, args.len()) != "" && ir_text_piece_types(^m, p, b, receiver, args) {
+            return ir_text_piece_view(^m, p, ^b, receiver, operation, args)
+        }
+    }
+    ir_expr(^m, p, ^b, node)
 }
 
 // ir_text_piece of `value ?? fallback`: a `split_once`/`cut_last` pair whose
@@ -1163,12 +1198,13 @@ ir_text_piece_types: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, receiver: Int,
     true
 }
 
-// The text and separator slots of a piece. A fresh text (a copy a place
-// read made) becomes a hidden variable of the open scope, so the views
-// into it end before it does.
+// The text and separator slots of a piece. A text that is itself a piece is
+// a frame view (ir_text_chain_subject). A fresh text (a copy a place read
+// made) becomes a hidden variable of the open scope, so the views into it
+// end before it does.
 ir_text_piece_inputs: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, args: [Int]) -> [Int] {
     ^inputs: [Int]{}
-    text: ir_expr(^m, p, ^b, receiver)
+    text: ir_text_chain_subject(^m, p, ^b, receiver)
     if ir_failed(b) { return inputs }
     if b.fresh[text] {
         b.fresh[text] = false
