@@ -59,8 +59,8 @@ extern void *jet_rt_codec_encode_i32(W);
 extern void *jet_rt_codec_encode_i64(W);
 extern void *jet_raw_typed_text(Text *);
 extern void *jet_rt_record_new_field_error(Text *, Text *);
-extern Text *jet_rt_record_get_field_error_path(void *);
-extern Text *jet_rt_record_get_field_error_reason(void *);
+JET_STRING_INTO(jet_rt_record_get_field_error_path, void *)
+JET_STRING_INTO(jet_rt_record_get_field_error_reason, void *)
 extern void jet_rt_handle_drop_field_error(void *);
 extern W jet_rt_codec_under(Text *, const uintptr_t *, W, uintptr_t **);
 extern W jet_rt_codec_parse_json(Text *, void **, uintptr_t **, W *);
@@ -97,6 +97,7 @@ static void value_is(JetString *value, const char *expected) {
     assert(jet_string_len(value) == (W)len && (len == 0 || memcmp(jet_string_data(value), expected, len) == 0));
     jet_rt_string_drop((Text *)value);
 }
+static void field_is(JetString value, const char *expected) { value_is(&value, expected); }
 static void number(void *tree, const char *expected) {
     assert(jet_rt_record_tag_dyn(tree) == DYN_INT);
     JetString shown = jet_rt_handle_show_dyn(tree);
@@ -148,11 +149,11 @@ static void codecs(void) {
     jet_rt_string_drop(segment);
     const char *paths[] = {"items", "items[1].name", "items.name"};
     const char *reasons[] = {"first", "second", "third"};
-    text_is(jet_rt_record_get_field_error_path((void *)input[0]), "");
+    field_is(jet_rt_record_get_field_error_path((void *)input[0]), "");
     for (int i = 0; i != 3; ++i) {
         assert(framed[i] != input[i]);
-        text_is(jet_rt_record_get_field_error_path((void *)framed[i]), paths[i]);
-        text_is(jet_rt_record_get_field_error_reason((void *)framed[i]), reasons[i]);
+        field_is(jet_rt_record_get_field_error_path((void *)framed[i]), paths[i]);
+        field_is(jet_rt_record_get_field_error_reason((void *)framed[i]), reasons[i]);
         jet_rt_handle_drop_field_error((void *)input[i]);
         jet_rt_handle_drop_field_error((void *)framed[i]);
     }
@@ -168,8 +169,8 @@ static void codecs(void) {
     s = text("\n?"); ok = (void *)(uintptr_t)723;
     assert(jet_rt_codec_parse_json(s, &ok, &errors, &count) == 0 && count == 1 && ok == (void *)(uintptr_t)723);
     jet_rt_string_drop(s);
-    text_is(jet_rt_record_get_field_error_path((void *)errors[0]), "");
-    text_is(jet_rt_record_get_field_error_reason((void *)errors[0]), "invalid JSON (line 2): expected a JSON value");
+    field_is(jet_rt_record_get_field_error_path((void *)errors[0]), "");
+    field_is(jet_rt_record_get_field_error_reason((void *)errors[0]), "invalid JSON (line 2): expected a JSON value");
     jet_rt_handle_drop_field_error((void *)errors[0]); jet_rt_free(errors, (W)sizeof(uintptr_t), 8);
 }
 // A checked Decode callback for `struct { n: Int }`: it borrows the row tree
@@ -192,8 +193,8 @@ static void csv(void) {
     assert(jet_rt_codec_csv(s, (uintptr_t)csv_int_row, &integer, &rows, &errors, &count) == 0);
     jet_rt_string_drop(s);
     assert(csv_rows == 3 && count == 1);
-    text_is(jet_rt_record_get_field_error_path((void *)errors[0]), "row 2");
-    text_is(jet_rt_record_get_field_error_reason((void *)errors[0]), "expected Int, found text \"4\\\"2\"");
+    field_is(jet_rt_record_get_field_error_path((void *)errors[0]), "row 2");
+    field_is(jet_rt_record_get_field_error_reason((void *)errors[0]), "expected Int, found text \"4\\\"2\"");
     jet_rt_handle_drop_field_error((void *)errors[0]); jet_rt_free(errors, (W)sizeof(uintptr_t), 8);
     s = text("n\n 7 \n-3");
     csv_rows = 0;
@@ -205,14 +206,14 @@ static void csv(void) {
     s = text("7"); void *cell = jet_rt_record_new_dyn_text(s); W value = 0;
     jet_rt_string_drop(s);
     assert(jet_rt_codec_decode_int(cell, &value, &errors, &count) == 0 && count == 1);
-    text_is(jet_rt_record_get_field_error_reason((void *)errors[0]), "expected Int, found text \"7\"");
+    field_is(jet_rt_record_get_field_error_reason((void *)errors[0]), "expected Int, found text \"7\"");
     jet_rt_handle_drop_field_error((void *)errors[0]); jet_rt_free(errors, (W)sizeof(uintptr_t), 8);
     jet_rt_handle_drop_dyn(cell);
     s = text("n\na\"b\n");
     assert(jet_rt_codec_csv(s, (uintptr_t)csv_int_row, &integer, &rows, &errors, &count) == 0 && count == 1);
     jet_rt_string_drop(s);
-    text_is(jet_rt_record_get_field_error_path((void *)errors[0]), "");
-    text_is(jet_rt_record_get_field_error_reason((void *)errors[0]), "Jet.MalformedRingInput: CSV row 2, line 2, column 2 \xe2\x80\x94 quote inside an unquoted field");
+    field_is(jet_rt_record_get_field_error_path((void *)errors[0]), "");
+    field_is(jet_rt_record_get_field_error_reason((void *)errors[0]), "Jet.MalformedRingInput: CSV row 2, line 2, column 2 \xe2\x80\x94 quote inside an unquoted field");
     jet_rt_handle_drop_field_error((void *)errors[0]); jet_rt_free(errors, (W)sizeof(uintptr_t), 8);
 }
 // A checked Decode callback for `struct { port: Int }`: the field's errors
@@ -244,14 +245,14 @@ static void env(void) {
     assert(jet_rt_logical_env_set(key, setting) == 0);
     jet_rt_string_drop(setting);
     assert(jet_rt_codec_env(prefix, file, &allow, names, (uintptr_t)env_port, &value, &errors, &count) == 0 && count == 1);
-    text_is(jet_rt_record_get_field_error_path((void *)errors[0]), "port");
-    text_is(jet_rt_record_get_field_error_reason((void *)errors[0]), "Jet.EnvDecodeFailed: env var JET_WITNESS_PORT -> port: expected Int, found text \"eighty\"");
+    field_is(jet_rt_record_get_field_error_path((void *)errors[0]), "port");
+    field_is(jet_rt_record_get_field_error_reason((void *)errors[0]), "Jet.EnvDecodeFailed: env var JET_WITNESS_PORT -> port: expected Int, found text \"eighty\"");
     jet_rt_handle_drop_field_error((void *)errors[0]); jet_rt_free(errors, (W)sizeof(uintptr_t), 8);
     assert(jet_rt_logical_env_unset(key) == 1);
     jet_rt_string_drop(key); jet_rt_string_drop(file);
     file = text("/etc/.env");
     assert(jet_rt_codec_env(prefix, file, &allow, names, (uintptr_t)env_port, &value, &errors, &count) == 0 && count == 1);
-    text_is(jet_rt_record_get_field_error_reason((void *)errors[0]), "Jet.EnvDecodeFailed: Dotenv.file must be project-relative");
+    field_is(jet_rt_record_get_field_error_reason((void *)errors[0]), "Jet.EnvDecodeFailed: Dotenv.file must be project-relative");
     jet_rt_handle_drop_field_error((void *)errors[0]); jet_rt_free(errors, (W)sizeof(uintptr_t), 8);
     jet_rt_string_drop(file); jet_rt_string_drop(prefix); jet_rt_string_drop(names);
 }

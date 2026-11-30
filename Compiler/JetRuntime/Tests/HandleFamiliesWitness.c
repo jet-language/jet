@@ -47,7 +47,7 @@ extern Failure *jet_rt_record_new_jet_task_failure_canceled(void);
 extern Failure *jet_rt_record_new_jet_task_failure_deadline_blown(void);
 extern Failure *jet_rt_record_new_jet_task_failure_panicked(Text *);
 extern int64_t jet_rt_record_tag_jet_task_failure(Failure *);
-extern Text *jet_rt_record_get_jet_task_failure_panicked(Failure *);
+JET_STRING_INTO(jet_rt_record_get_jet_task_failure_panicked,Failure *)
 extern Failure *jet_rt_handle_clone_jet_task_failure(Failure *);
 extern void jet_rt_handle_drop_jet_task_failure(Failure *);
 extern bool jet_rt_handle_eq_jet_task_failure(Failure *,Failure *);
@@ -68,12 +68,10 @@ static void observe_free(void *p,int64_t size,int64_t align) {
 static void watch(void *p,int64_t size,int64_t align) { for(size_t i=0;i<count;++i) if(watched[i].pointer==p) { assert(watched[i].size==size && watched[i].align==align);return; } assert(count<32);watched[count].pointer=p;watched[count].size=size;watched[count].align=align;watched[count++].frees=0; }
 static void freed(unsigned before) { assert(intercepted>before);for(size_t i=0;i<count;++i) assert(watched[i].frees==1);count=0; }
 static void watch_text(Text *t) { watch((char *)(t)-8,104,8);if((const char *)t->data!=(const char *)t+32) watch(t->data,t->capacity,1); }
-static void unfreed(Text *t) { for(size_t i=0;i<count;++i) if(watched[i].pointer==(char *)(t)-8) { assert(watched[i].frees==0);return; } assert(!"text not watched"); }
 static int64_t owners(Text *t) { return *(int64_t *)((char *)t-8) & 0x3fffffffffffffff; }
 static Text *text(const char *s) { return jet_rt_string_from_static(s,(int64_t)strlen(s)); }
 // An owned copy whose first byte differs, for inequality probes on shared texts.
 static Text *flipped(Text *t) { char b[32];assert(t->length>0 && t->length<=32);memcpy(b,t->data,(size_t)t->length);b[0]^=1;Text *c=jet_rt_string_from_static(b,t->length);assert(c!=t && c->length==t->length && memcmp(c->data,b,(size_t)t->length)==0 && owners(c)==1);return c; }
-static void expect_bytes(Text *t,const char *s,int64_t n) { assert(t->length==n);assert(memcmp(t->data,s,(size_t)n)==0);jet_rt_string_drop(t); }
 // A rendering is a String value the caller owns.
 static void expect_value(JetString v,const char *s,int64_t n) { assert(jet_string_len(&v)==n);assert(memcmp(jet_string_data(&v),s,(size_t)n)==0);jet_rt_string_drop((Text *)(void *)&v); }
 static void expect(JetString v,const char *s) { expect_value(v,s,(int64_t)strlen(s)); }
@@ -134,16 +132,17 @@ static void failure_cases(void) {
         Text *input=jet_rt_string_from_static(reason,(int64_t)sizeof(reason)-1);
         Failure *a=kind==0?jet_rt_record_new_jet_task_failure_canceled():kind==1?jet_rt_record_new_jet_task_failure_deadline_blown():jet_rt_record_new_jet_task_failure_panicked(input),*b=jet_rt_handle_clone_jet_task_failure(a);
         assert(a!=b && jet_rt_record_tag_jet_task_failure(a)==kind && jet_rt_handle_eq_jet_task_failure(a,a) && jet_rt_handle_eq_jet_task_failure(a,b));
-        Text *getter=NULL;
+        JetString getter={0,0,0};
         if(kind==2) {
-            assert(a->reason==input && b->reason==input && owners(input)==3);getter=jet_rt_record_get_jet_task_failure_panicked(a);assert(getter==input && owners(input)==4);
+            // The reason is short: the getter's value is inline, no owner of the reason.
+            assert(a->reason==input && b->reason==input && owners(input)==3);getter=jet_rt_record_get_jet_task_failure_panicked(a);assert(jet_string_is_inline(&getter) && owners(input)==3);
             expect_value(jet_rt_handle_show_jet_task_failure(a),raw,(int64_t)sizeof(raw)-1);expect_value(jet_rt_handle_display_jet_task_failure(a),raw,(int64_t)sizeof(raw)-1);
             expect(jet_rt_handle_debug_jet_task_failure(a),"Panicked(\"\\u{301}panic \\\"x\\\"\\n\\0\")");Text *shared=b->reason;b->reason=flipped(shared);assert(!jet_rt_handle_eq_jet_task_failure(a,b));jet_rt_string_drop(b->reason);b->reason=shared;
         } else { const char *s=kind==0?"Canceled":"DeadlineBlown";expect(jet_rt_handle_show_jet_task_failure(a),s);expect(jet_rt_handle_debug_jet_task_failure(a),s);expect(jet_rt_handle_display_jet_task_failure(a),s); }
         jet_rt_string_drop(input);b->kind=(kind+1)%3;assert(!jet_rt_handle_eq_jet_task_failure(a,b));b->kind=kind;
-        watch(a,16,8);watch(b,16,8);if(kind==2) {watch_text(a->reason);watch_text(b->reason);assert(owners(getter)==3);}
+        watch(a,16,8);watch(b,16,8);if(kind==2) {watch_text(a->reason);watch_text(b->reason);assert(owners(a->reason)==2);}
         unsigned before=intercepted;jet_rt_handle_drop_jet_task_failure(a);jet_rt_handle_drop_jet_task_failure(b);
-        if(getter) { assert(owners(getter)==1);unfreed(getter);expect_bytes(getter,reason,(int64_t)sizeof(reason)-1); }
+        if(kind==2) expect_value(getter,reason,(int64_t)sizeof(reason)-1);
         freed(before);
     }
     jet_rt_handle_drop_jet_task_failure(NULL);

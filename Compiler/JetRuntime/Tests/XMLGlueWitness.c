@@ -44,8 +44,8 @@ extern int64_t jet_rt_record_get_xml_error_kind(Error *);
 extern int64_t jet_rt_record_get_xml_error_byte_offset(Error *,int64_t *);
 extern int64_t jet_rt_record_get_xml_error_line(Error *,int64_t *);
 extern int64_t jet_rt_record_get_xml_error_column(Error *,int64_t *);
-extern Text *jet_rt_record_get_xml_error_path(Error *);
-extern Text *jet_rt_record_get_xml_error_reason(Error *);
+JET_STRING_INTO(jet_rt_record_get_xml_error_path,Error *)
+JET_STRING_INTO(jet_rt_record_get_xml_error_reason,Error *)
 JET_STRING_INTO(jet_rt_handle_show_xml_error,Error *)
 JET_STRING_INTO(jet_rt_handle_display_xml_error,Error *)
 JET_STRING_INTO(jet_rt_handle_debug_xml_error,Error *)
@@ -79,11 +79,6 @@ static void watch_text(Text *t) { watch((char *)(t)-8,104,8); if((const char *)t
 static void watch_error(Error *e) { watch(e,sizeof(Error),8); watch_text(e->path); watch_text(e->reason); }
 // Heap text is [count][data,len,cap,cache]; the owner count is the word before.
 static int64_t owners(Text *t) { return *(int64_t *)((char *)t-8)&INT64_C(0x3fffffffffffffff); }
-static bool text_block(Text *t,void *p) { return p==(char *)t-8 || ((const char *)t->data!=(const char *)t+32 && p==t->data); }
-// Every watched block is freed once except the texts the getters still own.
-static void held(Text *p,Text *r) {
-    for(size_t i=0;i<count;++i) assert(watched[i].frees==((text_block(p,watched[i].pointer)||text_block(r,watched[i].pointer))?0u:1u));
-}
 // An owned copy of t whose first byte differs: clones share t's bytes, so a
 // differing field is a different text, never a write through a shared one.
 static Text *flipped(Text *t) {
@@ -97,10 +92,6 @@ static void done(void) {
     count=0;
 }
 static Text *text(const char *s) { return jet_rt_string_from_static(s,(int64_t)strlen(s)); }
-static void text_is(Text *t,const char *s) {
-    assert(t->length==(int64_t)strlen(s));
-    assert(memcmp(t->data,s,(size_t)t->length)==0);
-}
 static Error *error(int64_t kind,const int64_t *offset,const int64_t *line,const int64_t *column,const char *path,const char *reason) {
     Text *p=text(path), *r=text(reason);
     Error *e=jet_rt_record_new_xml_error(kind,offset,line,column,p,r);
@@ -156,18 +147,18 @@ static void error_cases(void) {
     assert(jet_int_owned_to_i64(line)==INT64_MIN && jet_int_owned_to_i64(column)==INT64_MAX);
     jet_rt_int_drop(out1); jet_rt_int_drop(out2); jet_rt_int_drop(line); jet_rt_int_drop(column);
     assert(jet_rt_record_get_xml_error_kind(a)==2);
-    Text *p=jet_rt_record_get_xml_error_path(a), *r=jet_rt_record_get_xml_error_reason(a);
-    assert(p==a->path && p==b->path && r==a->reason && r==b->reason && owners(p)==3 && owners(r)==3);
+    Text *fp=a->path, *fr=a->reason; JetString p=jet_rt_record_get_xml_error_path(a), r=jet_rt_record_get_xml_error_reason(a);
+    // Short fields read inline: the records keep the only owners of their texts.
+    assert(fp==b->path && fr==b->reason && jet_string_is_inline(&p) && jet_string_is_inline(&r) && owners(fp)==2 && owners(fr)==2);
     int64_t *fields[]={&b->kind,&b->byte_present,&b->byte_offset,&b->line_present,&b->line,&b->column_present,&b->column};
     for(size_t i=0;i<7;++i) { *fields[i]^=1; assert(!jet_rt_handle_eq_xml_error(a,b)); *fields[i]^=1; }
     Text *kept=b->path,*other=flipped(kept); b->path=other; assert(!jet_rt_handle_eq_xml_error(a,b)); b->path=kept; jet_rt_string_drop(other);
     kept=b->reason; other=flipped(kept); b->reason=other; assert(!jet_rt_handle_eq_xml_error(a,b)); b->reason=kept; jet_rt_string_drop(other);
     rendered(a,"XML MismatchedTag at byte 9223372036854775807, line -9223372036854775808, column 9223372036854775807, path /\xcf\x80: oops");
     watch_error(a); watch_error(b); jet_rt_handle_drop_xml_error(a); jet_rt_handle_drop_xml_error(b);
-    // The getters' owners keep the shared texts alive past both records.
-    held(p,r); assert(owners(p)==1 && owners(r)==1);
-    text_is(p,"/\xcf\x80"); text_is(r,"oops");
-    watch_text(p); watch_text(r); jet_rt_string_drop(p); jet_rt_string_drop(r); done();
+    // The inline values outlive both records, whose texts go with them.
+    done(); value_is(&p,"/\xcf\x80"); value_is(&r,"oops");
+    jet_rt_string_drop((Text *)(void *)&p); jet_rt_string_drop((Text *)(void *)&r);
     int64_t zero=0;
     a=error(0,NULL,NULL,NULL,"","x"); b=error(0,&zero,NULL,NULL,"","x");
     assert(!jet_rt_handle_eq_xml_error(a,b));

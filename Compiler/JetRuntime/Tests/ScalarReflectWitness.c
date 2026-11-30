@@ -53,16 +53,16 @@ extern void jet_rt_record_seq_list_rec_jet_reflect_field_push(List *,Field *);
 extern Value *jet_rt_record_new_jet_reflect_value(Text *,Text *,Text *,List *);
 extern Value *jet_rt_handle_clone_jet_reflect_value(Value *);
 extern void jet_rt_handle_drop_jet_reflect_value(Value *);
-extern Text *jet_rt_record_get_jet_reflect_value_type_name(Value *);
-extern Text *jet_rt_record_get_jet_reflect_value_path(Value *);
-extern Text *jet_rt_record_get_jet_reflect_value_display(Value *);
+JET_STRING_INTO(jet_rt_record_get_jet_reflect_value_type_name,Value *)
+JET_STRING_INTO(jet_rt_record_get_jet_reflect_value_path,Value *)
+JET_STRING_INTO(jet_rt_record_get_jet_reflect_value_display,Value *)
 extern List *jet_rt_record_get_jet_reflect_value_fields(Value *);
 JET_STRING_INTO(jet_rt_handle_show_jet_reflect_value,Value *)
 JET_STRING_INTO(jet_rt_handle_display_jet_reflect_value,Value *)
 extern Field *jet_rt_record_new_jet_reflect_field(Text *,Value *);
 extern Field *jet_rt_handle_clone_jet_reflect_field(Field *);
 extern void jet_rt_handle_drop_jet_reflect_field(Field *);
-extern Text *jet_rt_record_get_jet_reflect_field_name(Field *);
+JET_STRING_INTO(jet_rt_record_get_jet_reflect_field_name,Field *)
 extern Value *jet_rt_record_get_jet_reflect_field_value(Field *);
 JET_STRING_INTO(jet_rt_handle_show_jet_reflect_field,Field *)
 extern void jet_rt_reflect_value_hold_int(Value *,int64_t);
@@ -78,8 +78,8 @@ extern int64_t jet_rt_reflect_value_string(Value *,JetString *);
 extern Case *jet_rt_record_new_jet_reflect_case(Text *,Text *,List *);
 extern Case *jet_rt_handle_clone_jet_reflect_case(Case *);
 extern void jet_rt_handle_drop_jet_reflect_case(Case *);
-extern Text *jet_rt_record_get_jet_reflect_case_name(Case *);
-extern Text *jet_rt_record_get_jet_reflect_case_path(Case *);
+JET_STRING_INTO(jet_rt_record_get_jet_reflect_case_name,Case *)
+JET_STRING_INTO(jet_rt_record_get_jet_reflect_case_path,Case *)
 extern List *jet_rt_record_get_jet_reflect_case_fields(Case *);
 JET_STRING_INTO(jet_rt_handle_show_jet_reflect_case,Case *)
 extern void jet_rt_reflect_value_set_case(Value *,Case *);
@@ -105,10 +105,8 @@ static void watch(void *p,int64_t bytes,int64_t align) {
 static void watch_text(Text *t) { watch((char *)(t)-8,104,8); if((const char *)t->data!=(const char *)t+32) watch(t->data,t->capacity,1); }
 // Heap text is [count][data,len,cap,cache]; the owner count is the word before.
 static int64_t owners(Text *t) { return *(int64_t *)((char *)t-8)&INT64_C(0x3fffffffffffffff); }
-static unsigned frees_of(Text *t) { for(size_t i=0;i<count;++i) if(watched[i].pointer==(char *)t-8) return watched[i].frees; assert(!"text not watched"); return 0; }
 static void done(void) { assert(intercepted>0); for(size_t i=0;i<count;++i) assert(watched[i].frees==1); count=0; }
 static Text *text(const char *s) { return jet_rt_string_from_static(s,(int64_t)strlen(s)); }
-static void text_is(Text *t,const char *s) { assert(t->length==(int64_t)strlen(s)); assert(memcmp(t->data,s,(size_t)t->length)==0); }
 static void value_is(const JetString *v,const char *s) { assert(jet_string_len(v)==(int64_t)strlen(s)); assert(memcmp(jet_string_data(v),s,strlen(s))==0); }
 // A rendering is a String value the caller owns: its drop frees each block it holds once.
 static void owned_text_is(JetString v,const char *s) { value_is(&v,s); jet_string_watch_blocks(&v,watch); jet_rt_string_drop((Text *)(void *)&v); done(); }
@@ -183,21 +181,21 @@ static void reflections(void) {
     assert(copied!=f && copied->name==f->name && owners(f->name)==2 && copied->value!=leaf && copied->value->fields!=empty);
     assert(copied->value->display==leaf->display && owners(leaf->display)==2);
     assert(jet_rt_record_get_jet_reflect_value_fields(root)==rows);
-    Text *tn=jet_rt_record_get_jet_reflect_value_type_name(root), *p=jet_rt_record_get_jet_reflect_value_path(root), *d=jet_rt_record_get_jet_reflect_value_display(root), *name=jet_rt_record_get_jet_reflect_field_name(f);
-    assert(tn==root->type_name && owners(tn)==3 && p==root->path && owners(p)==3 && d==root->display && owners(d)==3 && name==f->name && owners(name)==3);
+    JetString tn=jet_rt_record_get_jet_reflect_value_type_name(root), p=jet_rt_record_get_jet_reflect_value_path(root), d=jet_rt_record_get_jet_reflect_value_display(root), name=jet_rt_record_get_jet_reflect_field_name(f);
+    // Short fields read inline: the records keep the only owners of their texts.
+    assert(jet_string_is_inline(&tn) && owners(root->type_name)==2 && jet_string_is_inline(&p) && owners(root->path)==2 && jet_string_is_inline(&d) && owners(root->display)==2 && jet_string_is_inline(&name) && owners(f->name)==2);
     Value *got=jet_rt_record_get_jet_reflect_field_value(f); Field *fc=jet_rt_handle_clone_jet_reflect_field(f);
-    assert(got!=leaf && got->display==leaf->display && fc!=f && fc->value!=leaf && fc->name==f->name && owners(f->name)==4);
+    assert(got!=leaf && got->display==leaf->display && fc!=f && fc->value!=leaf && fc->name==f->name && owners(f->name)==3);
     owned_text_is(jet_rt_handle_show_jet_reflect_value(root),"Value(Record)");
     JetString shown=jet_rt_handle_display_jet_reflect_value(root); // a short display is inline: the record's text keeps its owners
-    value_is(&shown,"{x: 42}"); assert(jet_string_is_inline(&shown) && owners(d)==3); jet_rt_string_drop((Text *)(void *)&shown); assert(owners(d)==3);
+    value_is(&shown,"{x: 42}"); assert(jet_string_is_inline(&shown) && owners(root->display)==2); jet_rt_string_drop((Text *)(void *)&shown); assert(owners(root->display)==2);
     owned_text_is(jet_rt_handle_show_jet_reflect_field(f),"Field(x: 42)");
     watch_value(root); watch_value(clone); watch_value(got); watch_field(fc);
     jet_rt_handle_drop_jet_reflect_value(root); jet_rt_handle_drop_jet_reflect_value(clone); jet_rt_handle_drop_jet_reflect_value(got); jet_rt_handle_drop_jet_reflect_field(fc);
-    // The getters' owners outlive every record: their texts are not yet freed.
-    assert(owners(tn)==1 && owners(p)==1 && owners(d)==1 && owners(name)==1);
-    assert(!frees_of(tn) && !frees_of(p) && !frees_of(d) && !frees_of(name));
-    text_is(tn,"Record"); text_is(p,"root"); text_is(d,"{x: 42}"); text_is(name,"x");
-    jet_rt_string_drop(tn); jet_rt_string_drop(p); jet_rt_string_drop(d); jet_rt_string_drop(name); done();
+    // The inline values outlive every record, whose texts all go with them.
+    done();
+    value_is(&tn,"Record"); value_is(&p,"root"); value_is(&d,"{x: 42}"); value_is(&name,"x");
+    jet_rt_string_drop((Text *)(void *)&tn); jet_rt_string_drop((Text *)(void *)&p); jet_rt_string_drop((Text *)(void *)&d); jet_rt_string_drop((Text *)(void *)&name);
     jet_rt_handle_drop_jet_reflect_value(NULL); jet_rt_handle_drop_jet_reflect_field(NULL);
 }
 // A Value owns the Case it was given: a read hands out a copy, a clone copies
@@ -219,8 +217,8 @@ static void cases(void) {
     assert(jet_rt_reflect_value_case(shape,&out)==1);
     Case *read=(Case *)out; assert(read!=c && read->path==c->path && owners(c->path)==3);
     assert(jet_rt_record_get_jet_reflect_case_fields(read)==read->fields && read->fields->length==1);
-    Text *name=jet_rt_record_get_jet_reflect_case_name(read), *path=jet_rt_record_get_jet_reflect_case_path(read);
-    text_is(name,"Circle"); text_is(path,"shapes.Shape.Circle"); jet_rt_string_drop(name); jet_rt_string_drop(path);
+    JetString name=jet_rt_record_get_jet_reflect_case_name(read), path=jet_rt_record_get_jet_reflect_case_path(read);
+    value_is(&name,"Circle"); value_is(&path,"shapes.Shape.Circle"); jet_rt_string_drop((Text *)(void *)&name); jet_rt_string_drop((Text *)(void *)&path);
     owned_text_is(jet_rt_handle_show_jet_reflect_case(read),"Case(Circle)");
     Case *copy=jet_rt_handle_clone_jet_reflect_case(read);
     watch_case(read); watch_case(copy); watch_value(plain); watch_value(shape); watch_value(twin);

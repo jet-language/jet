@@ -28,7 +28,7 @@ extern int64_t jet_rt_record_new_dyn_null(void);
 extern Text *jet_rt_record_get_dyn_text(int64_t);
 extern void jet_rt_handle_drop_dyn(int64_t);
 extern int64_t jet_rt_record_tag_jet_task_failure(int64_t);
-extern Text *jet_rt_record_get_jet_task_failure_panicked(int64_t);
+JET_STRING_INTO(jet_rt_record_get_jet_task_failure_panicked, int64_t)
 extern void jet_rt_handle_drop_jet_task_failure(int64_t);
 extern void jet_rt_string_drop(Text *);
 extern Text *jet_rt_string_clone(Text *);
@@ -549,14 +549,15 @@ int main(int argc, char **argv, char **envp) {
         int64_t out[4] = {0};
         assert(jet_rt_native_task_join(task, 0, WORD(out)) == 0);
         assert(jet_rt_record_tag_jet_task_failure(out[0]) == 2);
-        Text *text = jet_rt_record_get_jet_task_failure_panicked(out[0]);
+        JetString reason = jet_rt_record_get_jet_task_failure_panicked(out[0]);
+        const unsigned char *text = jet_string_data(&reason);
         const char *expected = expected_reason(mode);
-        assert(text->length == identity->length + 2 + (int64_t)strlen(expected));
-        assert(memcmp(text->data, identity->data, (size_t)identity->length) == 0);
-        assert(memcmp(text->data + identity->length, ": ", 2) == 0);
-        assert(memcmp(text->data + identity->length + 2, expected, strlen(expected)) == 0);
+        assert(jet_string_len(&reason) == identity->length + 2 + (int64_t)strlen(expected));
+        assert(memcmp(text, identity->data, (size_t)identity->length) == 0);
+        assert(memcmp(text + identity->length, ": ", 2) == 0);
+        assert(memcmp(text + identity->length + 2, expected, strlen(expected)) == 0);
         jet_rt_string_drop(identity);
-        jet_rt_string_drop(text);
+        jet_rt_string_drop((Text *)(void *)&reason);
         jet_rt_handle_drop_jet_task_failure(out[0]);
         assert(jet_scheduler_native_propagate() == 0);
     }

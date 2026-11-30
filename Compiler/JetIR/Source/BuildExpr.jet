@@ -5822,8 +5822,10 @@ ir_default_err_assign: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: I
 
 // `error.message` / `.code` / `.cause` of a default `Err` (fields the checked
 // declaration orders, ir_default_err_drift): an owned copy through
-// jet_rt_record_get_jet_err_<field>; an optional field's getter writes its
-// payload to an out word and reports presence, and the value gets a new box.
+// jet_rt_record_get_jet_err_<field>; a String field's getter is its `_into`
+// form, writing the value to the out cell passed first; an optional field's
+// getter writes its payload to an out slot and reports presence, and the
+// value gets a new box.
 ir_default_err_field: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: Int, name: String, span: Span) -> Int {
     if ir_default_err_drift(p, ir_ty(m, p, b, receiver)) == .Val(drift) {
         return ir_fail_slot(^b, span, "the default Err declaration against the native JetErr: {drift}")
@@ -5836,14 +5838,16 @@ ir_default_err_field: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, re
     if ir_failed(b) || error < 0 { return -1 }
     getter: "jet_rt_record_get_jet_err_{name}"
     if name == "message" {
-        text: ir_runtime(^m, ^b, getter, [Int]{error}, row)
+        text: ir_runtime(^m, ^b, "{getter}_into", [Int]{error}, row)
         ir_release(m, ^b, error)
         return text
     }
-    out: ir_out_slot(^m, ^b, 1)
+    code: name == "code"
+    out: ir_out_slot(^m, ^b, if code { 3 } else { 1 })
     zero: ir_word_const(^m, ^b, 0)
     word_row: ir_word_row(^m)
-    presence: ir_runtime(^m, ^b, getter, [Int]{error, out}, word_row)
+    callee: if code { "{getter}_into" } else { getter }
+    presence: ir_runtime(^m, ^b, callee, if code { [Int]{out, error} } else { [Int]{error, out} }, word_row)
     boxed: ir_temp(m, ^b, row)
     ir_option_none(m, ^b, boxed)
     some: ir_bool_op(^m, ^b, IROp.Ne, presence, zero)
@@ -5851,11 +5855,12 @@ ir_default_err_field: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, re
     if ir_option_inline(m, row) {
         payload: ir_load_word(^m, ^b, out, 0)
         ir_emit(^b.f, IROp.Move, boxed, payload, -1, -1, b.line)
-    } else if name == "code" {
-        // The getter's out word is a text handle the box's String takes.
+    } else if code {
+        // The getter wrote the present String value to the out cell; the box
+        // takes it.
         present: ir_box_alloc(^m, ^b, 24, row)
-        code: ir_text_take_at(^m, ^b, out, 0)
-        ir_store_at(^m, p, ^b, present, 0, code)
+        taken: ir_text_at(^m, ^b, out, 0)
+        ir_store_at(^m, p, ^b, present, 0, taken)
         ir_emit(^b.f, IROp.Copy, boxed, present, -1, -1, b.line)
     } else {
         payload: ir_load_word(^m, ^b, out, 0)

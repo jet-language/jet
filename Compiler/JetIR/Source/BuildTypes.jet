@@ -1619,16 +1619,19 @@ ir_record_load_member: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, handle: Int
 // The member of type row `row` the getter reads from the borrowed record
 // `handle`, stored at byte `offset` of `base`: an Option through a presence
 // word and an out slot, a nested record through its own record.in, a leaf as
-// itself.
+// itself. A String member's getter is its `_into` form, which writes the
+// 24-byte value to the out cell passed first.
 ir_record_load_value: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, handle: Int, getter: String, row: Int, base: Int, offset: Int, span: Span) {
     ty: ir_row_ty(m, p, row)
     pointer_row: ir_pointer_row(^m)
     if ir_untag(ty) == .Option(inner) {
         inner_row: ir_value_type(^m, p, inner) ?? return ir_fail(^a, span, "type {ir_type_name(inner)}")
         nested: ir_record_runtime(^m, p, inner) != None
-        slot: ir_out_slot(^m, ^a, 1)
+        text: ir_text_row(m, inner_row)
+        slot: ir_out_slot(^m, ^a, if text { 3 } else { 1 })
         word_row: ir_word_row(^m)
-        presence: ir_runtime(^m, ^a, getter, [Int]{handle, slot}, word_row)
+        callee: if text { "{getter}_into" } else { getter }
+        presence: ir_runtime(^m, ^a, callee, if text { [Int]{slot, handle} } else { [Int]{handle, slot} }, word_row)
         zero: ir_word_const(^m, ^a, 0)
         present: ir_bool_op(^m, ^a, IROp.Ne, presence, zero)
         joined: ir_temp(m, ^a, row)
@@ -1649,10 +1652,11 @@ ir_record_load_value: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, handle: Int,
             payload: ir_temp(m, ^a, pointer_row)
             ir_emit(^a.f, IROp.Load, payload, slot, 0, -1, a.line)
             ir_record_in(^m, p, ^a, inner, payload, boxed, 0, span)
-        } else if ir_text_row(m, inner_row) {
-            // The getter's out word is a text handle the box's String takes.
-            text: ir_text_take_at(^m, ^a, slot, 0)
-            ir_store_at(^m, p, ^a, boxed, 0, text)
+        } else if text {
+            // The getter wrote the present String value to the out cell; the
+            // box takes it.
+            taken: ir_text_at(^m, ^a, slot, 0)
+            ir_store_at(^m, p, ^a, boxed, 0, taken)
         } else {
             payload: ir_temp(m, ^a, inner_row)
             ir_emit(^a.f, IROp.Load, payload, slot, 0, -1, a.line)
@@ -1687,7 +1691,7 @@ ir_record_load_value: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, handle: Int,
         copied: ir_list_clone(^m, p, ^a, lent, element, row)
         return ir_store_at(^m, p, ^a, base, offset, copied)
     }
-    value: ir_runtime(^m, ^a, getter, [Int]{handle}, row)
+    value: ir_runtime(^m, ^a, if ir_text_row(m, row) { "{getter}_into" } else { getter }, [Int]{handle}, row)
     ir_store_at(^m, p, ^a, base, offset, value)
 }
 

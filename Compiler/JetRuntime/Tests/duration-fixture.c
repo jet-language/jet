@@ -8,17 +8,17 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "JetStringValue.h"
 
 typedef int64_t H;
-typedef struct { const char *data; uint64_t len, cap; } Text;
 typedef struct { uint64_t refs, retired_next, negative; uint32_t *limbs; uint64_t len, cap; } IntNode;
 _Static_assert(sizeof(IntNode) == 48, "canonical base-1e9 exact Int");
 extern H jet_duration_from_int(H, H, H *, H *);
 extern H jet_int_owned_to_i64(H);
 extern void jet_rt_int_drop(H);
-extern Text *jet_rt_record_get_range_error_reason(H);
+JET_STRING_INTO(jet_rt_record_get_range_error_reason, H)
 extern void jet_rt_handle_drop_range_error(H);
-extern void jet_rt_string_drop(Text *);
+extern void jet_rt_string_drop(JetString *);
 static const int64_t scales[] = {1, 1000, 1000000, 1000000000, 60000000000LL, 3600000000000LL};
 
 /* Construct magnitude directly from integers, not a floating-point oracle. */
@@ -42,11 +42,11 @@ static void rejected(H value, int unit) {
     H output = 71, error = 73;
     assert(jet_duration_from_int(value, unit, &output, &error) == 0);
     assert(output == 71);
-    Text *reason = jet_rt_record_get_range_error_reason(error);
+    JetString reason = jet_rt_record_get_range_error_reason(error);
     static const char expected[] = "duration is outside the supported range";
-    assert(reason->len == sizeof expected - 1);
-    assert(memcmp(reason->data, expected, sizeof expected - 1) == 0);
-    jet_rt_string_drop(reason);
+    assert(jet_string_len(&reason) == sizeof expected - 1);
+    assert(memcmp(jet_string_data(&reason), expected, sizeof expected - 1) == 0);
+    jet_rt_string_drop(&reason);
     jet_rt_handle_drop_range_error(error);
 }
 static void invalid_unit(void) {

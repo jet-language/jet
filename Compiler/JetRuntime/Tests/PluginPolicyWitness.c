@@ -29,8 +29,8 @@ extern Frame *jet_rt_record_new_plugin_frame(Text *,Text *,int64_t);
 extern Frame *jet_rt_handle_clone_plugin_frame(Frame *);
 extern void jet_rt_handle_drop_plugin_frame(Frame *);
 extern bool jet_rt_handle_eq_plugin_frame(Frame *,Frame *);
-extern Text *jet_rt_record_get_plugin_frame_function(Frame *);
-extern Text *jet_rt_record_get_plugin_frame_component(Frame *);
+JET_STRING_INTO(jet_rt_record_get_plugin_frame_function,Frame *)
+JET_STRING_INTO(jet_rt_record_get_plugin_frame_component,Frame *)
 extern int64_t jet_rt_record_get_plugin_frame_offset(Frame *);
 extern Frames *jet_rt_record_seq_list_rec_plugin_frame_new(int64_t);
 extern int64_t jet_rt_record_seq_list_rec_plugin_frame_len(Frames *);
@@ -40,8 +40,8 @@ extern Fault *jet_rt_record_new_plugin_fault(Text *,Text *,Frames *);
 extern Fault *jet_rt_handle_clone_plugin_fault(Fault *);
 extern void jet_rt_handle_drop_plugin_fault(Fault *);
 extern bool jet_rt_handle_eq_plugin_fault(Fault *,Fault *);
-extern Text *jet_rt_record_get_plugin_fault_export(Fault *);
-extern Text *jet_rt_record_get_plugin_fault_message(Fault *);
+JET_STRING_INTO(jet_rt_record_get_plugin_fault_export,Fault *)
+JET_STRING_INTO(jet_rt_record_get_plugin_fault_message,Fault *)
 extern Frames *jet_rt_record_get_plugin_fault_frames(Fault *);
 extern int64_t *jet_rt_handle_clone_plugin_limit(int64_t *);
 extern void jet_rt_handle_drop_plugin_limit(int64_t *);
@@ -51,7 +51,7 @@ extern Span *jet_rt_handle_clone_log_span(Span *);
 extern void jet_rt_handle_drop_log_span(Span *);
 extern bool jet_rt_handle_eq_log_span(Span *,Span *);
 extern int64_t jet_rt_record_get_log_span_id(Span *);
-extern Text *jet_rt_record_get_log_span_name(Span *);
+JET_STRING_INTO(jet_rt_record_get_log_span_name,Span *)
 extern Policy *jet_rt_record_new_jet_async_policy(int64_t,int64_t);
 extern Policy *jet_rt_handle_clone_jet_async_policy(Policy *);
 extern void jet_rt_handle_drop_jet_async_policy(Policy *);
@@ -84,7 +84,6 @@ static void freed(unsigned before) {
 static void watch_text(Text *t) { watch((char *)(t)-8,104,8); if((const char *)t->data!=(const char *)t+32) watch(t->data,t->capacity,1); }
 // Heap text is [count][data,len,cap,cache]; the owner count is the word before.
 static int64_t owners(Text *t) { return *(int64_t *)((char *)t-8)&INT64_C(0x3fffffffffffffff); }
-static bool text_block(Text *t,void *p) { return p==(char *)t-8 || ((const char *)t->data!=(const char *)t+32 && p==t->data); }
 // An owned copy of t whose first byte differs: clones share t's bytes, so a
 // differing field is a different text, never a write through a shared one.
 static Text *flipped(Text *t) {
@@ -99,7 +98,8 @@ static void watch_fault(Fault *f) {
     for(int64_t i=0;i<f->frames->length;++i) watch_frame_fields(f->frames->data+i);
 }
 static Text *text(const char *s) { return jet_rt_string_from_static(s,(int64_t)strlen(s)); }
-static void expect(Text *t,const char *s) { assert(t->length==(int64_t)strlen(s));assert(memcmp(t->data,s,(size_t)t->length)==0);jet_rt_string_drop(t); }
+// A getter's text is a String value the caller owns.
+static void expect(JetString v,const char *s) { assert(jet_string_len(&v)==(int64_t)strlen(s));assert(memcmp(jet_string_data(&v),s,strlen(s))==0);jet_rt_string_drop((Text *)(void *)&v); }
 static void integer(int64_t x,int64_t value) { assert(jet_int_owned_to_i64(x)==value);jet_rt_int_drop(x); }
 static Frame *frame(int64_t offset) {
     Text *f=text("function"),*c=text("component");int64_t i=jet_int_owned_from_i64(offset);
@@ -110,8 +110,9 @@ static void frame_cases(void) {
     Frame *a=frame(INT64_MIN),*b=jet_rt_handle_clone_plugin_frame(a);
     // Records are reallocated; their texts are shared by owner count.
     assert(a!=b && a->function==b->function && owners(a->function)==2 && a->component==b->component && owners(a->component)==2);
-    Text *f=jet_rt_record_get_plugin_frame_function(a),*c=jet_rt_record_get_plugin_frame_component(a);
-    assert(f==a->function && owners(f)==3 && c==a->component && owners(c)==3);
+    // Short fields read inline: the stored texts gain no owner.
+    JetString f=jet_rt_record_get_plugin_frame_function(a),c=jet_rt_record_get_plugin_frame_component(a);
+    assert(jet_string_is_inline(&f) && owners(a->function)==2 && jet_string_is_inline(&c) && owners(a->component)==2);
     expect(f,"function");expect(c,"component");integer(jet_rt_record_get_plugin_frame_offset(a),INT64_MIN);
     assert(owners(a->function)==2 && owners(a->component)==2);
     assert(jet_rt_handle_eq_plugin_frame(a,a) && jet_rt_handle_eq_plugin_frame(a,b));
@@ -134,8 +135,8 @@ static void fault_cases(void) {
         assert(a->frames==seq && jet_rt_record_get_plugin_fault_frames(a)==seq && a!=b && a->frames!=b->frames);
         assert(a->export_name==e && a->message==m && b->export_name==a->export_name && b->message==a->message && owners(e)==3 && owners(m)==3);
         jet_rt_string_drop(e);jet_rt_string_drop(m);
-        Text *eg=jet_rt_record_get_plugin_fault_export(a),*mg=jet_rt_record_get_plugin_fault_message(a);
-        assert(eg==a->export_name && owners(eg)==3 && mg==a->message && owners(mg)==3);
+        JetString eg=jet_rt_record_get_plugin_fault_export(a),mg=jet_rt_record_get_plugin_fault_message(a);
+        assert(jet_string_is_inline(&eg) && owners(a->export_name)==2 && jet_string_is_inline(&mg) && owners(a->message)==2);
         expect(eg,"entry");expect(mg,"message");assert(jet_rt_handle_eq_plugin_fault(a,a) && jet_rt_handle_eq_plugin_fault(a,b));
         Text *kept=b->export_name,*other=flipped(kept);b->export_name=other;assert(!jet_rt_handle_eq_plugin_fault(a,b));b->export_name=kept;jet_rt_string_drop(other);
         kept=b->message;other=flipped(kept);b->message=other;assert(!jet_rt_handle_eq_plugin_fault(a,b));b->message=kept;jet_rt_string_drop(other);
@@ -162,13 +163,12 @@ static void span_policy_cases(void) {
     for(size_t i=0;i<3;++i) {
         int64_t id=jet_int_owned_from_i64(edges[i]);Text *name=text("span");Span *a=jet_rt_record_new_log_span(id,name),*b=jet_rt_handle_clone_log_span(a);
         jet_rt_int_drop(id);jet_rt_string_drop(name);assert(a!=b && a->id==edges[i] && a->name==b->name && owners(a->name)==2);
-        integer(jet_rt_record_get_log_span_id(a),edges[i]);Text *get=jet_rt_record_get_log_span_name(a);assert(get==a->name && owners(get)==3);
+        integer(jet_rt_record_get_log_span_id(a),edges[i]);JetString get=jet_rt_record_get_log_span_name(a);assert(jet_string_is_inline(&get) && owners(a->name)==2);
         assert(jet_rt_handle_eq_log_span(a,a) && jet_rt_handle_eq_log_span(a,b));b->id^=1;assert(!jet_rt_handle_eq_log_span(a,b));b->id^=1;
         Text *kept=b->name,*other=flipped(kept);b->name=other;assert(!jet_rt_handle_eq_log_span(a,b));b->name=kept;jet_rt_string_drop(other);
         watch(a,sizeof(Span),8);watch(b,sizeof(Span),8);watch_text(a->name);unsigned before=intercepted;jet_rt_handle_drop_log_span(a);jet_rt_handle_drop_log_span(b);
-        // The getter's owner keeps the shared name alive past both records.
-        assert(owners(get)==1);for(size_t j=0;j<count;++j) assert(watched[j].frees==(text_block(get,watched[j].pointer)?0u:1u));
-        expect(get,"span");freed(before);
+        // The inline value outlives both records, whose name goes with them.
+        freed(before);expect(get,"span");
         for(int64_t tag=0;tag<3;++tag) {
             int64_t capacity=jet_int_owned_from_i64(edges[i]);Policy *p=jet_rt_record_new_jet_async_policy(capacity,tag),*q=jet_rt_handle_clone_jet_async_policy(p);jet_rt_int_drop(capacity);
             assert(p!=q && p->capacity==edges[i] && q->capacity==edges[i] && q->overflow==tag);

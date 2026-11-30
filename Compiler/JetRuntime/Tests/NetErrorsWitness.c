@@ -26,15 +26,15 @@ extern Detail *jet_rt_record_new_jet_net_error_detail(Text *,const Text **,const
 extern Detail *jet_rt_handle_clone_jet_net_error_detail(Detail *);
 extern void jet_rt_handle_drop_jet_net_error_detail(Detail *);
 extern bool jet_rt_handle_eq_jet_net_error_detail(Detail *,Detail *);
-extern Text *jet_rt_record_get_jet_net_error_detail_operation(Detail *);
-extern Text *jet_rt_record_get_jet_net_error_detail_message(Detail *);
-extern int64_t jet_rt_record_get_jet_net_error_detail_address(Detail *,Text **);
-extern int64_t jet_rt_record_get_jet_net_error_detail_name(Detail *,Text **);
+JET_STRING_INTO(jet_rt_record_get_jet_net_error_detail_operation,Detail *)
+JET_STRING_INTO(jet_rt_record_get_jet_net_error_detail_message,Detail *)
+extern int64_t jet_rt_record_get_jet_net_error_detail_address_into(JetString *,Detail *);
+extern int64_t jet_rt_record_get_jet_net_error_detail_name_into(JetString *,Detail *);
 extern int64_t jet_rt_record_get_jet_net_error_detail_os_code(Detail *,int64_t *);
 extern DNS *jet_rt_record_new_jet_net_dns_error_not_found(Text *);
 extern DNS *jet_rt_record_new_jet_net_dns_error_failure(Text *);
-extern Text *jet_rt_record_get_jet_net_dns_error_not_found(DNS *);
-extern Text *jet_rt_record_get_jet_net_dns_error_failure(DNS *);
+JET_STRING_INTO(jet_rt_record_get_jet_net_dns_error_not_found,DNS *)
+JET_STRING_INTO(jet_rt_record_get_jet_net_dns_error_failure,DNS *)
 extern int64_t jet_rt_record_tag_jet_net_dns_error(DNS *);
 extern DNS *jet_rt_handle_clone_jet_net_dns_error(DNS *);
 extern void jet_rt_handle_drop_jet_net_dns_error(DNS *);
@@ -133,9 +133,9 @@ static void truth(void) {
     saved=b->name; b->name=NULL; assert(!jet_rt_handle_eq_jet_net_error_detail(a,b)); b->name=saved;
     jet_rt_handle_drop_jet_net_error_detail(a); jet_rt_handle_drop_jet_net_error_detail(b);
     a=detail(NULL,NULL,NULL); b=detail("","",NULL); assert(!jet_rt_handle_eq_jet_net_error_detail(a,b));
-    Text *out=(Text *)(uintptr_t)99; int64_t code=99;
-    assert(!jet_rt_record_get_jet_net_error_detail_address(a,&out) && out==(Text *)(uintptr_t)99);
-    assert(!jet_rt_record_get_jet_net_error_detail_name(a,&out) && out==(Text *)(uintptr_t)99);
+    JetString out={1,2,3}; int64_t code=99;
+    assert(!jet_rt_record_get_jet_net_error_detail_address_into(&out,a) && out.w0==1 && out.w1==2 && out.w2==3);
+    assert(!jet_rt_record_get_jet_net_error_detail_name_into(&out,a) && out.w0==1 && out.w1==2 && out.w2==3);
     assert(!jet_rt_record_get_jet_net_error_detail_os_code(a,&code) && code==99);
     Detail *c=jet_rt_handle_clone_jet_net_error_detail(a); a->code=12; c->code=13; assert(jet_rt_handle_eq_jet_net_error_detail(a,c));
     Detail *present=detail(NULL,NULL,&zero); assert(!jet_rt_handle_eq_jet_net_error_detail(a,present));
@@ -163,7 +163,8 @@ static void all_variants(void) {
         DNS *copy=jet_rt_handle_clone_jet_net_dns_error(d); assert(copy!=d && copy->text==d->text && owners(d->text)==2 && jet_rt_handle_eq_jet_net_dns_error(copy,d));
         copy->tag^=1; assert(!jet_rt_handle_eq_jet_net_dns_error(copy,d)); copy->tag^=1;
         probe(&copy->text,dns_differs,copy,d);
-        Text *g=tag==0 ? jet_rt_record_get_jet_net_dns_error_not_found(d) : jet_rt_record_get_jet_net_dns_error_failure(d); assert(g==d->text && owners(g)==3); jet_rt_string_drop(g);
+        JetString g=tag==0 ? jet_rt_record_get_jet_net_dns_error_not_found(d) : jet_rt_record_get_jet_net_dns_error_failure(d);
+        assert(jet_string_is_inline(&g) && owners(d->text)==2); value_is(&g,tag==0 ? "λ.example`" : "DNS failed λ"); jet_rt_string_drop((Text *)(void *)&g);
         Error *e=jet_rt_record_new_jet_net_error_dns(d); assert(e->payload==d && jet_rt_record_tag_jet_net_error(e)==14);
         DNS *payload=jet_rt_record_get_jet_net_error_dns(e); Error *clone=jet_rt_handle_clone_jet_net_error(e);
         assert(payload!=d && payload->text==d->text && jet_rt_handle_eq_jet_net_dns_error(payload,d) && jet_rt_handle_eq_jet_net_error(e,clone));
@@ -193,9 +194,11 @@ int main(int argc,char **argv) {
     int64_t min=jet_int_owned_from_i64(INT64_MIN);
     Error *a=jet_rt_record_new_jet_net_error_other(detail("address","name",&min)); jet_rt_int_drop(min);
     Error *b=jet_rt_handle_clone_jet_net_error(a); Detail *g=jet_rt_record_get_jet_net_error_other(a), *d=a->payload;
-    Text *op=jet_rt_record_get_jet_net_error_detail_operation(g), *msg=jet_rt_record_get_jet_net_error_detail_message(g), *addr=NULL,*name=NULL;
-    assert(jet_rt_record_get_jet_net_error_detail_address(g,&addr)==1 && jet_rt_record_get_jet_net_error_detail_name(g,&name)==1);
-    assert(op==g->operation && msg==g->message && addr==g->address && name==g->name && owners(op)==4 && owners(msg)==4 && owners(addr)==4 && owners(name)==4);
+    // Short texts come back inline: the stored blocks gain no owner.
+    JetString op=jet_rt_record_get_jet_net_error_detail_operation(g), msg=jet_rt_record_get_jet_net_error_detail_message(g), addr, name;
+    assert(jet_rt_record_get_jet_net_error_detail_address_into(&addr,g)==1 && jet_rt_record_get_jet_net_error_detail_name_into(&name,g)==1);
+    assert(jet_string_is_inline(&op) && jet_string_is_inline(&msg) && jet_string_is_inline(&addr) && jet_string_is_inline(&name));
+    assert(owners(g->operation)==3 && owners(g->message)==3 && owners(g->address)==3 && owners(g->name)==3);
     int64_t code=0,code2=0; assert(jet_rt_record_get_jet_net_error_detail_os_code(g,&code)==1 && jet_rt_record_get_jet_net_error_detail_os_code(g,&code2)==1);
     assert(code!=code2 && jet_int_owned_to_i64(code)==INT64_MIN && jet_int_owned_to_i64(code2)==INT64_MIN);
     jet_rt_int_drop(code); jet_rt_int_drop(code2);
@@ -204,11 +207,11 @@ int main(int argc,char **argv) {
     Text *s=text("watched.example"); DNS *dns=jet_rt_record_new_jet_net_dns_error_not_found(s); jet_rt_string_drop(s);
     Error *dns_error=jet_rt_record_new_jet_net_error_dns(dns), *dns_clone=jet_rt_handle_clone_jet_net_error(dns_error);
     // No more allocations while these tracked owners are being destroyed.
-    watch_error(a); watch_error(b); watch_detail(g); watch_text(op); watch_text(msg); watch_text(addr); watch_text(name); watch_error(dns_error); watch_error(dns_clone);
+    watch_error(a); watch_error(b); watch_detail(g); watch_error(dns_error); watch_error(dns_clone);
     jet_rt_handle_drop_jet_net_error(a); text_is(g->message,"failure λ"); text_is(((Detail *)b->payload)->message,"failure λ");
-    text_is(op,"connect"); text_is(addr,"address"); text_is(name,"name"); text_is(msg,"failure λ");
+    value_is(&op,"connect"); value_is(&addr,"address"); value_is(&name,"name"); value_is(&msg,"failure λ");
     jet_rt_handle_drop_jet_net_error(b); jet_rt_handle_drop_jet_net_error_detail(g);
-    jet_rt_string_drop(op); jet_rt_string_drop(msg); jet_rt_string_drop(addr); jet_rt_string_drop(name);
+    jet_rt_string_drop((Text *)(void *)&op); jet_rt_string_drop((Text *)(void *)&msg); jet_rt_string_drop((Text *)(void *)&addr); jet_rt_string_drop((Text *)(void *)&name);
     jet_rt_handle_drop_jet_net_error(dns_error); text_is(((DNS *)dns_clone->payload)->text,"watched.example"); jet_rt_handle_drop_jet_net_error(dns_clone);
     assert(intercepted>0 && watched_count>0); for(size_t i=0;i<watched_count;++i) assert(watched[i].frees==1);
     jet_rt_handle_drop_jet_net_error(NULL); jet_rt_handle_drop_jet_net_error_detail(NULL); jet_rt_handle_drop_jet_net_dns_error(NULL);

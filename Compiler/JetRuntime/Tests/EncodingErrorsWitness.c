@@ -36,8 +36,8 @@ extern Cause *jet_rt_record_new_encoding_cause(Text *, const int64_t *, Text *);
 extern Cause *jet_rt_handle_clone_encoding_cause(Cause *);
 extern void jet_rt_handle_drop_encoding_cause(Cause *);
 extern bool jet_rt_handle_eq_encoding_cause(Cause *, Cause *);
-extern Text *jet_rt_record_get_encoding_cause_kind(Cause *);
-extern Text *jet_rt_record_get_encoding_cause_message(Cause *);
+JET_STRING_INTO(jet_rt_record_get_encoding_cause_kind,Cause *)
+JET_STRING_INTO(jet_rt_record_get_encoding_cause_message,Cause *)
 extern int64_t jet_rt_record_get_encoding_cause_os_code(Cause *, int64_t *);
 extern Error *jet_rt_record_new_encoding_error(int64_t,int64_t,int64_t,const int64_t *,const int64_t *,Text *,Text *,Cause *);
 extern Error *jet_rt_handle_clone_encoding_error(Error *);
@@ -48,8 +48,8 @@ extern int64_t jet_rt_record_get_encoding_error_kind(Error *);
 extern int64_t jet_rt_record_get_encoding_error_byte_offset(Error *);
 extern int64_t jet_rt_record_get_encoding_error_line(Error *,int64_t *);
 extern int64_t jet_rt_record_get_encoding_error_column(Error *,int64_t *);
-extern Text *jet_rt_record_get_encoding_error_path(Error *);
-extern Text *jet_rt_record_get_encoding_error_reason(Error *);
+JET_STRING_INTO(jet_rt_record_get_encoding_error_path,Error *)
+JET_STRING_INTO(jet_rt_record_get_encoding_error_reason,Error *)
 extern int64_t jet_rt_record_get_encoding_error_cause(Error *,Cause **);
 JET_STRING_INTO(jet_rt_handle_show_encoding_error,Error *)
 JET_STRING_INTO(jet_rt_handle_display_encoding_error,Error *)
@@ -199,10 +199,11 @@ int main(int argc,char **argv) {
     assert(a!=b && a->path==b->path && owners(a->path)==2 && a->reason==b->reason && owners(a->reason)==2 && a->cause!=b->cause);
     assert(a->cause->kind==b->cause->kind && owners(a->cause->kind)==2 && a->cause->message==b->cause->message && owners(a->cause->message)==2);
     Cause *g=NULL; assert(jet_rt_record_get_encoding_error_cause(a,&g)==1 && g!=a->cause && jet_rt_handle_eq_encoding_cause(g,a->cause));
-    Text *path=jet_rt_record_get_encoding_error_path(a), *reason=jet_rt_record_get_encoding_error_reason(a);
-    Text *kind=jet_rt_record_get_encoding_cause_kind(g), *message=jet_rt_record_get_encoding_cause_message(g);
-    assert(path==a->path && owners(path)==3 && reason==a->reason && owners(reason)==3);
-    assert(g->kind==a->cause->kind && kind==g->kind && owners(kind)==4 && g->message==a->cause->message && message==g->message && owners(message)==4);
+    JetString path=jet_rt_record_get_encoding_error_path(a), reason=jet_rt_record_get_encoding_error_reason(a);
+    JetString kind=jet_rt_record_get_encoding_cause_kind(g), message=jet_rt_record_get_encoding_cause_message(g);
+    // Short fields read inline: the records keep the only owners of their texts.
+    assert(jet_string_is_inline(&path) && owners(a->path)==2 && jet_string_is_inline(&reason) && owners(a->reason)==2);
+    assert(g->kind==a->cause->kind && jet_string_is_inline(&kind) && owners(g->kind)==3 && g->message==a->cause->message && jet_string_is_inline(&message) && owners(g->message)==3);
     int64_t offset=jet_rt_record_get_encoding_error_byte_offset(a), offset2=jet_rt_record_get_encoding_error_byte_offset(a), line=0,column=0,code=0;
     assert(offset!=offset2 && jet_int_owned_to_i64(offset)==INT64_MIN && jet_int_owned_to_i64(offset2)==INT64_MIN);
     assert(jet_rt_record_get_encoding_error_line(a,&line)==1 && jet_int_owned_to_i64(line)==0);
@@ -210,12 +211,13 @@ int main(int argc,char **argv) {
     assert(jet_rt_record_get_encoding_cause_os_code(g,&code)==1 && jet_int_owned_to_i64(code)==INT64_MIN);
     jet_rt_int_drop(offset); jet_rt_int_drop(offset2); jet_rt_int_drop(line); jet_rt_int_drop(column); jet_rt_int_drop(code);
     // No subsequent allocations until watched owners are destroyed: addresses cannot be recycled.
-    watch_error(a); watch_error(b); watch_cause(g); watch_text(path); watch_text(reason); watch_text(kind); watch_text(message);
+    watch_error(a); watch_error(b); watch_cause(g);
     jet_rt_handle_drop_encoding_error(a);
     text_is(b->path,"$.name"); text_is(b->cause->message,"hidden cause");
-    text_is(path,"$.name"); text_is(reason,"bad UTF-8"); text_is(kind,"IO"); text_is(message,"hidden cause");
+    value_is(&path,"$.name"); value_is(&reason,"bad UTF-8"); value_is(&kind,"IO"); value_is(&message,"hidden cause");
     jet_rt_handle_drop_encoding_error(b); jet_rt_handle_drop_encoding_cause(g);
-    jet_rt_string_drop(path); jet_rt_string_drop(reason); jet_rt_string_drop(kind); jet_rt_string_drop(message);
+    value_is(&path,"$.name"); value_is(&message,"hidden cause");
+    jet_rt_string_drop((Text *)(void *)&path); jet_rt_string_drop((Text *)(void *)&reason); jet_rt_string_drop((Text *)(void *)&kind); jet_rt_string_drop((Text *)(void *)&message);
     assert(intercepted>0 && watched_count>0);
     for(size_t i=0;i<watched_count;++i) assert(watched[i].frees==1);
     jet_rt_handle_drop_encoding_error(NULL); jet_rt_handle_drop_encoding_cause(NULL);

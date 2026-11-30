@@ -22,13 +22,13 @@ extern Store *jet_rt_record_new_jet_service_state_store(const Text *);
 extern Store *jet_rt_handle_clone_jet_service_state_store(const Store *);
 extern void jet_rt_handle_drop_jet_service_state_store(Store *);
 extern bool jet_rt_handle_eq_jet_service_state_store(const Store *, const Store *);
-extern Text *jet_rt_record_get_jet_service_state_store_path(const Store *);
+JET_STRING_INTO(jet_rt_record_get_jet_service_state_store_path, const Store *)
 JET_STRING_INTO(jet_rt_handle_show_jet_service_state_store, const Store *)
 JET_STRING_INTO(jet_rt_handle_display_jet_service_state_store, const Store *)
 extern Runtime *jet_rt_record_new_jet_service_runtime(const Text *, int64_t);
 extern Runtime *jet_rt_handle_clone_jet_service_runtime(const Runtime *);
 extern void jet_rt_handle_drop_jet_service_runtime(Runtime *);
-extern Text *jet_rt_record_get_jet_service_runtime_store(const Runtime *);
+JET_STRING_INTO(jet_rt_record_get_jet_service_runtime_store, const Runtime *)
 extern int64_t jet_rt_record_get_jet_service_runtime_retention_ms(const Runtime *);
 JET_STRING_INTO(jet_rt_handle_show_jet_service_runtime, const Runtime *)
 JET_STRING_INTO(jet_rt_handle_display_jet_service_runtime, const Runtime *)
@@ -111,16 +111,16 @@ int main(int argc, char **argv) {
         Text *different = jet_rt_string_from_static("other", 5); Store fixture = {.path = different};
         assert(!jet_rt_handle_eq_jet_service_state_store(a, &fixture));
         jet_rt_string_drop(different);
-        Text *getter = jet_rt_record_get_jet_service_state_store_path(a);
-        assert(getter == a->path && owners(getter) == 3);
+        // A short path reads inline: the records keep the only owners of the text.
+        JetString getter = jet_rt_record_get_jet_service_state_store_path(a);
+        assert(jet_string_is_inline(&getter) && owners(a->path) == 2);
         text(a->path, raw, length); text(b->path, raw, length);
         JetString show = jet_rt_handle_show_jet_service_state_store(a), display = jet_rt_handle_display_jet_service_state_store(a);
         apart(&show, &display, a->path);
         render(show, "ServiceStateStore(", raw, length, ")");
         render(display, "ServiceStateStore(", raw, length, ")");
         watch(a, 8, a->path); jet_rt_handle_drop_jet_service_state_store(a); shell_only();
-        assert(owners(getter) == 2);
-        text(getter, raw, length); jet_rt_string_drop(getter); shell_only();
+        render(getter, "", raw, length, ""); shell_only();
         watch(b, 8, b->path); jet_rt_handle_drop_jet_service_state_store(b); done();
         for (unsigned i = 0; i < 4; ++i) {
             Text *source = jet_rt_string_from_static(raw, (int64_t)length);
@@ -137,8 +137,8 @@ int main(int argc, char **argv) {
             assert(jet_int_owned_to_i64(first) == values[i] && jet_int_owned_to_i64(second) == values[i]);
             if (values[i] == INT64_MIN || values[i] == INT64_MAX) assert(first != second);
             jet_rt_int_drop(first); jet_rt_int_drop(second);
-            Text *fresh = jet_rt_record_get_jet_service_runtime_store(r);
-            assert(fresh == r->store && fresh == clone->store && owners(fresh) == 3);
+            JetString fresh = jet_rt_record_get_jet_service_runtime_store(r);
+            assert(jet_string_is_inline(&fresh) && r->store == clone->store && owners(r->store) == 2);
             text(r->store, raw, length); text(clone->store, raw, length);
             JetString rs = jet_rt_handle_show_jet_service_runtime(r), rd = jet_rt_handle_display_jet_service_runtime(r);
             apart(&rs, &rd, r->store);
@@ -146,8 +146,7 @@ int main(int argc, char **argv) {
             render(rs, "ServiceRuntime(store=", raw, length, suffix);
             render(rd, "ServiceRuntime(store=", raw, length, suffix);
             watch(r, 16, r->store); jet_rt_handle_drop_jet_service_runtime(r); shell_only();
-            assert(owners(fresh) == 2);
-            text(fresh, raw, length); jet_rt_string_drop(fresh); shell_only(); text(clone->store, raw, length);
+            render(fresh, "", raw, length, ""); shell_only(); text(clone->store, raw, length);
             watch(clone, 16, clone->store); jet_rt_handle_drop_jet_service_runtime(clone); done();
         }
     }

@@ -36,17 +36,17 @@ JET_STRING_INTO(jet_rt_handle_show_data_authority,Authority *)
 JET_STRING_INTO(jet_rt_handle_show_data_source_identity,Source *)
 JET_STRING_INTO(jet_rt_handle_show_data_snapshot_identity,Snapshot *)
 extern Authority *jet_rt_record_new_data_authority(Text *,Text *);
-extern Text *jet_rt_record_get_data_authority_scope(Authority *);
-extern Text *jet_rt_record_get_data_authority_revision(Authority *);
+JET_STRING_INTO(jet_rt_record_get_data_authority_scope,Authority *)
+JET_STRING_INTO(jet_rt_record_get_data_authority_revision,Authority *)
 extern Source *jet_rt_handle_field_data_provenance_source(Provenance *);
 extern Authority *jet_rt_handle_field_data_provenance_authority(Provenance *);
 extern void jet_rt_handle_field_data_source_identity_locator(Source *,Text *);
 extern void jet_rt_handle_field_data_source_identity_member(Source *,Text *);
 extern Snapshot *jet_rt_record_new_data_snapshot_identity(Text *,Text *,Text *,Text *,int64_t);
-extern Text *jet_rt_record_get_data_snapshot_identity_id(Snapshot *);
-extern Text *jet_rt_record_get_data_snapshot_identity_source(Snapshot *);
-extern Text *jet_rt_record_get_data_snapshot_identity_content(Snapshot *);
-extern Text *jet_rt_record_get_data_snapshot_identity_schema(Snapshot *);
+JET_STRING_INTO(jet_rt_record_get_data_snapshot_identity_id,Snapshot *)
+JET_STRING_INTO(jet_rt_record_get_data_snapshot_identity_source,Snapshot *)
+JET_STRING_INTO(jet_rt_record_get_data_snapshot_identity_content,Snapshot *)
+JET_STRING_INTO(jet_rt_record_get_data_snapshot_identity_schema,Snapshot *)
 extern int64_t jet_rt_record_get_data_snapshot_identity_format(Snapshot *);
 static struct {void *ptr; int64_t size, align; unsigned frees;} watched[128];
 static size_t count;
@@ -64,8 +64,6 @@ static void watch_source_shell(Source *s){watch(s,sizeof(Source),8);watch(s->par
 static void watch_source(Source *s){watch_source_shell(s);watch_text(s->locator);watch_text(s->member);for(int64_t i=0;i<s->parameters->len;i++)watch_text(s->parameters->data[i]);}
 static void done(void){for(size_t i=0;i<count;i++)assert(watched[i].frees==1);count=0;}
 static int64_t refs(Text *t){return *(int64_t *)((char *)t-8) & 0x3fffffffffffffff;}
-// Checks a retained text's bytes and releases that one reference.
-static void same(Text *t,const void *s,size_t n,int64_t after){assert(t->len==(int64_t)n && !memcmp(t->data,s,n));jet_rt_string_drop(t);assert(refs(t)==after);}
 static Text *bytes(const void *s,size_t n){return jet_rt_string_from_static(s,(int64_t)n);}
 // An owned copy whose first byte differs, for inequality probes on shared texts.
 static Text *flipped(Text *t){unsigned char b[16];assert(t->len>0 && t->len<=16);memcpy(b,t->data,(size_t)t->len);b[0]^=0x20;Text *c=bytes(b,(size_t)t->len);assert(c!=t && c->len==t->len && !memcmp(c->data,b,(size_t)t->len) && refs(c)==1);return c;}
@@ -76,6 +74,9 @@ static void expected(Text *t,const char *s){expect(t,s,strlen(s));}
 static void shows(JetString v,const void *s,size_t n){assert(jet_string_len(&v)==(int64_t)n);assert(!memcmp(jet_string_data(&v),s,n));jet_string_watch_blocks(&v,watch);jet_rt_string_drop((Text *)(void *)&v);done();}
 static void shown(JetString v,const char *s){shows(v,s,strlen(s));}
 static void drop_value(JetString *v){jet_rt_string_drop((Text *)(void *)v);}
+// Checks a getter's String value of field text `t` and drops it: a short text
+// reads inline, a long one as one more owner of `t`; `after` owners remain.
+static void read_is(JetString v,Text *t,const void *s,size_t n,int64_t after){assert(jet_string_len(&v)==(int64_t)n && !memcmp(jet_string_data(&v),s,n));if(n<=JET_STRING_INLINE_MAX)assert(jet_string_is_inline(&v) && refs(t)==after);else assert(jet_string_owner(&v)==(uint64_t)(uintptr_t)t && refs(t)==after+1);drop_value(&v);assert(refs(t)==after);}
 static Source *source(Text *locator,Text *member,Text *parameter){Source *s=jet_rt_alloc(sizeof(Source),8);s->kind=3;s->locator=locator;s->member=member;s->parameters=jet_rt_alloc(24,8);s->parameters->len=s->parameters->cap=parameter?1:0;s->parameters->data=parameter?jet_rt_alloc(8,8):(Text **)(uintptr_t)8;if(parameter)s->parameters->data[0]=parameter;return s;}
 static void policy_goldens(void){
     for(size_t i=0;i<sizeof(parameter_goldens)/sizeof(*parameter_goldens);i++){
@@ -99,7 +100,7 @@ static void enums(void){
     jet_rt_handle_drop_data_format(NULL);jet_rt_handle_drop_data_loader_kind(NULL);
 }
 static void owners(void){
-    Text *scope=text("scope"),*revision=text("rev");Authority *a=jet_rt_record_new_data_authority(scope,revision),*b=jet_rt_handle_clone_data_authority(a);assert(a!=b && a->scope==scope && b->scope==scope && a->revision==revision && b->revision==revision && refs(scope)==3 && refs(revision)==3 && jet_rt_handle_eq_data_authority(a,b));shown(jet_rt_handle_show_data_authority(a),"scope@rev");Text *got=jet_rt_record_get_data_authority_scope(a);assert(got==scope && refs(scope)==4);same(got,"scope",5,3);got=jet_rt_record_get_data_authority_revision(a);assert(got==revision && refs(revision)==4);same(got,"rev",3,3);
+    Text *scope=text("scope"),*revision=text("rev");Authority *a=jet_rt_record_new_data_authority(scope,revision),*b=jet_rt_handle_clone_data_authority(a);assert(a!=b && a->scope==scope && b->scope==scope && a->revision==revision && b->revision==revision && refs(scope)==3 && refs(revision)==3 && jet_rt_handle_eq_data_authority(a,b));shown(jet_rt_handle_show_data_authority(a),"scope@rev");read_is(jet_rt_record_get_data_authority_scope(a),scope,"scope",5,3);read_is(jet_rt_record_get_data_authority_revision(a),revision,"rev",3,3);
     Text *shared=b->scope;b->scope=flipped(shared);assert(!jet_rt_handle_eq_data_authority(a,b));jet_rt_string_drop(b->scope);b->scope=shared;shared=b->revision;b->revision=flipped(shared);assert(!jet_rt_handle_eq_data_authority(a,b));jet_rt_string_drop(b->revision);b->revision=shared;
     watch(a,sizeof(Authority),8);watch(b,sizeof(Authority),8);jet_rt_handle_drop_data_authority(a);jet_rt_handle_drop_data_authority(b);done();assert(refs(scope)==1 && refs(revision)==1);expected(scope,"scope");expected(revision,"rev");
     Source *s=source(text("loc"),text("mem"),text("key=value")),*copy=jet_rt_handle_clone_data_source_identity(s);assert(s!=copy && s->locator==copy->locator && s->member==copy->member && s->parameters!=copy->parameters && s->parameters->data!=copy->parameters->data && s->parameters->data[0]==copy->parameters->data[0] && refs(s->locator)==2 && refs(s->member)==2 && refs(s->parameters->data[0])==2);assert(jet_rt_handle_eq_data_source_identity(s,copy));
@@ -120,14 +121,14 @@ static void owners(void){
     Source *empty_source=source(text(""),text(""),NULL),*empty_copy=jet_rt_handle_clone_data_source_identity(empty_source);
     assert(jet_rt_handle_eq_data_source_identity(empty_source,empty_copy));watch_source(empty_source);watch_source(empty_copy);jet_rt_handle_drop_data_source_identity(empty_source);jet_rt_handle_drop_data_source_identity(empty_copy);done();
     Provenance *p=jet_rt_alloc(24,8);p->source=s;p->format=1;scope=text("scope");revision=text("");p->authority=jet_rt_record_new_data_authority(scope,revision);jet_rt_string_drop(scope);jet_rt_string_drop(revision);Provenance *q=jet_rt_handle_clone_data_provenance(p);assert(p!=q && p->source!=q->source && p->authority!=q->authority && p->authority->scope==q->authority->scope && refs(p->authority->scope)==2 && jet_rt_handle_eq_data_provenance(p,q));assert(jet_rt_handle_field_data_provenance_source(p)==p->source && jet_rt_handle_field_data_provenance_authority(p)==p->authority);q->source->kind=1;assert(!jet_rt_handle_eq_data_provenance(p,q));q->source->kind=3;q->format=2;assert(!jet_rt_handle_eq_data_provenance(p,q));q->format=1;shared=q->authority->scope;q->authority->scope=flipped(shared);assert(!jet_rt_handle_eq_data_provenance(p,q));jet_rt_string_drop(q->authority->scope);q->authority->scope=shared;watch(p,24,8);watch_source(p->source);watch_authority(p->authority);watch(q,24,8);watch_source(q->source);watch_authority(q->authority);jet_rt_handle_drop_data_provenance(p);jet_rt_handle_drop_data_provenance(q);done();
-    Text *inputs[]={text("id"),text("source"),text("content"),text("schema")};Snapshot *n=jet_rt_record_new_data_snapshot_identity(inputs[0],inputs[1],inputs[2],inputs[3],4),*m=jet_rt_handle_clone_data_snapshot_identity(n);assert(n!=m && n->id==inputs[0] && m->id==inputs[0] && n->source==inputs[1] && m->source==inputs[1] && n->content==inputs[2] && m->content==inputs[2] && n->schema==inputs[3] && m->schema==inputs[3] && jet_rt_handle_eq_data_snapshot_identity(n,m));for(size_t i=0;i<4;i++)assert(refs(inputs[i])==3);Text *(*getters[])(Snapshot *)={jet_rt_record_get_data_snapshot_identity_id,jet_rt_record_get_data_snapshot_identity_source,jet_rt_record_get_data_snapshot_identity_content,jet_rt_record_get_data_snapshot_identity_schema};Text **fields[]={&m->id,&m->source,&m->content,&m->schema};const char *names[]={"id","source","content","schema"};for(size_t i=0;i<4;i++){got=getters[i](n);assert(got==inputs[i] && refs(got)==4);same(got,names[i],strlen(names[i]),3);shared=*fields[i];*fields[i]=flipped(shared);assert(!jet_rt_handle_eq_data_snapshot_identity(n,m));jet_rt_string_drop(*fields[i]);*fields[i]=shared;}
+    Text *inputs[]={text("id"),text("source"),text("content"),text("schema")};Snapshot *n=jet_rt_record_new_data_snapshot_identity(inputs[0],inputs[1],inputs[2],inputs[3],4),*m=jet_rt_handle_clone_data_snapshot_identity(n);assert(n!=m && n->id==inputs[0] && m->id==inputs[0] && n->source==inputs[1] && m->source==inputs[1] && n->content==inputs[2] && m->content==inputs[2] && n->schema==inputs[3] && m->schema==inputs[3] && jet_rt_handle_eq_data_snapshot_identity(n,m));for(size_t i=0;i<4;i++)assert(refs(inputs[i])==3);JetString (*getters[])(Snapshot *)={jet_rt_record_get_data_snapshot_identity_id,jet_rt_record_get_data_snapshot_identity_source,jet_rt_record_get_data_snapshot_identity_content,jet_rt_record_get_data_snapshot_identity_schema};Text **fields[]={&m->id,&m->source,&m->content,&m->schema};const char *names[]={"id","source","content","schema"};for(size_t i=0;i<4;i++){read_is(getters[i](n),inputs[i],names[i],strlen(names[i]),3);shared=*fields[i];*fields[i]=flipped(shared);assert(!jet_rt_handle_eq_data_snapshot_identity(n,m));jet_rt_string_drop(*fields[i]);*fields[i]=shared;}
     assert(jet_rt_record_get_data_snapshot_identity_format(n)==4);shown(jet_rt_handle_show_data_snapshot_identity(n),"SnapshotIdentity { id: id, source: source, content: content, schema: schema, format: arrow }");m->format=0;assert(!jet_rt_handle_eq_data_snapshot_identity(n,m));watch(n,40,8);watch(m,40,8);jet_rt_handle_drop_data_snapshot_identity(n);jet_rt_handle_drop_data_snapshot_identity(m);done();for(size_t i=0;i<4;i++){assert(refs(inputs[i])==1);expected(inputs[i],names[i]);}
     static const unsigned char raw_id[]={'i',0,'d','\n'};
     unsigned char long_raw[4200];memset(long_raw,'x',sizeof(long_raw));memcpy(long_raw,"token=raw",9);
     Text *raw=bytes(raw_id,sizeof(raw_id)),*long_text=bytes(long_raw,sizeof(long_raw));
     Snapshot *raw_snapshot=jet_rt_record_new_data_snapshot_identity(raw,long_text,long_text,long_text,0);
-    Text *raw_got=jet_rt_record_get_data_snapshot_identity_id(raw_snapshot);assert(raw_got==raw && refs(raw)==3);same(raw_got,raw_id,sizeof(raw_id),2);
-    raw_got=jet_rt_record_get_data_snapshot_identity_source(raw_snapshot);assert(raw_got==long_text && refs(long_text)==5);same(raw_got,long_raw,sizeof(long_raw),4);
+    read_is(jet_rt_record_get_data_snapshot_identity_id(raw_snapshot),raw,raw_id,sizeof(raw_id),2);
+    read_is(jet_rt_record_get_data_snapshot_identity_source(raw_snapshot),long_text,long_raw,sizeof(long_raw),4);
     JetString raw_show=jet_rt_handle_show_data_snapshot_identity(raw_snapshot);const unsigned char *raw_data=jet_string_data(&raw_show);
     assert(jet_string_len(&raw_show)==(int64_t)(sizeof("SnapshotIdentity { id: , source: , content: , schema: , format: csv }")-1+sizeof(raw_id)+3*sizeof(long_raw)) && !memcmp(raw_data,"SnapshotIdentity { id: ",23) && !memcmp(raw_data+23,raw_id,sizeof(raw_id)));
     assert(!memcmp(raw_data+37,long_raw,sizeof(long_raw)));drop_value(&raw_show);

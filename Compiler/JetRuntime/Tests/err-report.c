@@ -38,8 +38,8 @@ extern Err *jet_err_from_message(Text *);
 extern Err *jet_rt_handle_clone_jet_err(Err *);
 extern void jet_rt_handle_drop_jet_err(Err *);
 extern bool jet_rt_handle_eq_jet_err(Err *,Err *);
-extern Text *jet_rt_record_get_jet_err_message(Err *);
-extern W jet_rt_record_get_jet_err_code(Err *,Text **);
+JET_STRING_INTO(jet_rt_record_get_jet_err_message,Err *)
+extern W jet_rt_record_get_jet_err_code_into(JetString *,Err *);
 extern W jet_rt_record_get_jet_err_cause(Err *,Err **);
 JET_STRING_INTO(jet_rt_handle_display_jet_err,Err *)
 JET_STRING_INTO(jet_rt_handle_show_jet_err,Err *)
@@ -236,10 +236,10 @@ int main(void) {
     assert(clone->details!=details && clone->details->fields.data!=details->fields.data);
     assert(jet_rt_handle_eq_jet_err(converted,clone));
     jet_rt_handle_drop_jet_err(converted);
-    equal(jet_rt_record_get_jet_err_message(clone),"outer");
-    Text *projection=NULL; assert(jet_rt_record_get_jet_err_code(clone,&projection)==1); equal(projection,"E42");
+    equal_value(jet_rt_record_get_jet_err_message(clone),"outer");
+    JetString projection; assert(jet_rt_record_get_jet_err_code_into(&projection,clone)==1); equal_value(projection,"E42");
     Err *projected_cause=NULL; assert(jet_rt_record_get_jet_err_cause(clone,&projected_cause)==1);
-    assert(projected_cause!=clone->cause); equal(jet_rt_record_get_jet_err_message(projected_cause),"inner");
+    assert(projected_cause!=clone->cause); equal_value(jet_rt_record_get_jet_err_message(projected_cause),"inner");
     jet_rt_handle_drop_jet_err(projected_cause);
     equal_value(jet_rt_handle_display_jet_err(clone),"outer");
     equal_value(jet_rt_handle_show_jet_err(clone),"outer");
@@ -248,11 +248,11 @@ int main(void) {
     equal(jet_error_report_json(clone,NULL),"{\"schema\":\"jet.err/v1\",\"message\":\"outer\",\"code\":\"E42\",\"cause\":{\"schema\":\"jet.err/v1\",\"message\":\"inner\",\"code\":null,\"cause\":null},\"typed_identity\":\"Source\",\"context_frames\":[{\"text\":\"note\\n\\t\\\"\\\\\\u007f\\u0080\",\"file\":\"main.jet\",\"line\":7}],\"conversion_history\":[{\"source\":\"Source\",\"target\":\"Target\"}],\"details\":{\"variant\":\"Variant\",\"fields\":{\"n\":[1,{\"x\":true}]},\"source_span\":{\"start\":10,\"end\":20}}}");
     W getter_live=jet_rt_program_allocator_fact(2);
     for (unsigned i=0;i<1000;i++) {
-        Text *m=jet_rt_record_get_jet_err_message(clone), *c=NULL;
+        JetString m=jet_rt_record_get_jet_err_message(clone), c;
         Err *cause_copy=NULL;
-        assert(jet_rt_record_get_jet_err_code(clone,&c)==1);
+        assert(jet_rt_record_get_jet_err_code_into(&c,clone)==1);
         assert(jet_rt_record_get_jet_err_cause(clone,&cause_copy)==1);
-        jet_rt_string_drop(m); jet_rt_string_drop(c);
+        jet_rt_string_drop((Text *)(void *)&m); jet_rt_string_drop((Text *)(void *)&c);
         jet_rt_handle_drop_jet_err(cause_copy);
         assert(jet_rt_program_allocator_fact(2)==getter_live);
     }

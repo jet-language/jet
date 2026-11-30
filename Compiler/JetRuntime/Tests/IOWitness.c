@@ -31,8 +31,8 @@ extern void jet_rt_handle_drop_io_context(Context *);
 extern bool jet_rt_handle_eq_io_context(Context *,Context *);
 JET_STRING_INTO(jet_rt_handle_debug_io_context,Context *)
 extern int64_t jet_rt_record_get_io_context_operation(Context *);
-extern int64_t jet_rt_record_get_io_context_resource(Context *,Text **);
-extern int64_t jet_rt_record_get_io_context_cause(Context *,Text **);
+extern int64_t jet_rt_record_get_io_context_resource_into(JetString *,Context *);
+extern int64_t jet_rt_record_get_io_context_cause_into(JetString *,Context *);
 extern int64_t jet_rt_record_get_io_context_os_code(Context *,int64_t *);
 extern Error *jet_rt_handle_clone_io_error(Error *);
 extern void jet_rt_handle_drop_io_error(Error *);
@@ -91,12 +91,6 @@ static void expect(JetString got,const char *wanted) {
     assert(jet_string_len(&got)==(int64_t)strlen(wanted));
     assert(!memcmp(jet_string_data(&got),wanted,strlen(wanted)));
     jet_string_watch_blocks(&got,watch); jet_rt_string_drop((Text *)(void *)&got);
-}
-// A stored text a getter returns is a handle the caller owns.
-static void expect_text(Text *got,const char *wanted) {
-    assert(got && got->len==(int64_t)strlen(wanted));
-    assert(!memcmp(got->data,wanted,(size_t)got->len));
-    text_watch(got); jet_rt_string_drop(got);
 }
 static void shared_texts(Context *a,Context *b) {
     assert(a!=b && a->resource==b->resource && a->cause==b->cause);
@@ -165,11 +159,13 @@ int main(int argc,char **argv) {
         if(mask&1) assert(c->resource==resource); else assert(!c->resource);
         if(mask&4) assert(c->cause==cause); else assert(!c->cause);
         assert(owners(resource)==1+(int64_t)(mask&1) && owners(cause)==1+(int64_t)((mask>>2)&1));
-        Text *out=NULL; int64_t out_code=0;
-        assert(jet_rt_record_get_io_context_resource(c,&out)==(int64_t)(mask&1));
-        if(mask&1) { assert(out==c->resource && owners(out)==3); expect_text(out,texts[ti]); assert(owners(resource)==2); }
-        assert(jet_rt_record_get_io_context_cause(c,&out)==(int64_t)((mask>>2)&1));
-        if(mask&4) { assert(out==c->cause && owners(out)==3); expect_text(out,texts[ti]); assert(owners(cause)==2); }
+        // A present text reads as a String value: these are short, so inline,
+        // and the context keeps its own owner of the text.
+        JetString out; int64_t out_code=0;
+        assert(jet_rt_record_get_io_context_resource_into(&out,c)==(int64_t)(mask&1));
+        if(mask&1) { assert(jet_string_is_inline(&out)); expect(out,texts[ti]); assert(owners(resource)==2); }
+        assert(jet_rt_record_get_io_context_cause_into(&out,c)==(int64_t)((mask>>2)&1));
+        if(mask&4) { assert(jet_string_is_inline(&out)); expect(out,texts[ti]); assert(owners(cause)==2); }
         assert(jet_rt_record_get_io_context_os_code(c,&out_code)==(int64_t)((mask>>1)&1));
         if(mask&2) { assert(jet_int_owned_to_i64(out_code)==codes[ci]); jet_rt_int_drop(out_code); c->present=0x100; }
         Context *cc=jet_rt_handle_clone_io_context(c); context_watch(cc);

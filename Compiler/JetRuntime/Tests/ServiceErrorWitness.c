@@ -19,7 +19,7 @@ extern int64_t jet_rt_record_tag_jet_service_error(const Error *);
 extern void jet_rt_string_drop(Text *);
 #define DECLARE(name) \
     extern Error *jet_rt_record_new_jet_service_error_##name(const Text *); \
-    extern Text *jet_rt_record_get_jet_service_error_##name(const Error *);
+    JET_STRING_INTO(jet_rt_record_get_jet_service_error_##name, const Error *)
 DECLARE(full)
 DECLARE(ambiguous)
 DECLARE(unknown)
@@ -38,7 +38,7 @@ static Error *(*const ctors[])(const Text *) = {
     jet_rt_record_new_jet_service_error_partitioned, jet_rt_record_new_jet_service_error_revoked,
     jet_rt_record_new_jet_service_error_stale, jet_rt_record_new_jet_service_error_expired
 };
-static Text *(*const getters[])(const Error *) = {
+static JetString (*const getters[])(const Error *) = {
     jet_rt_record_get_jet_service_error_full, jet_rt_record_get_jet_service_error_ambiguous,
     jet_rt_record_get_jet_service_error_unknown, jet_rt_record_get_jet_service_error_not_started,
     jet_rt_record_get_jet_service_error_policy, jet_rt_record_get_jet_service_error_unavailable,
@@ -89,8 +89,8 @@ int main(int argc, char **argv) {
                 Text *input = jet_rt_string_from_static("wrong", 5);
                 Error *value = ctors[(i + 1) % 10](input);
                 jet_rt_string_drop(input);
-                Text *unexpected = getters[i](value);
-                jet_rt_string_drop(unexpected); drop(value, true);
+                JetString unexpected = getters[i](value);
+                jet_rt_string_drop((Text *)(void *)&unexpected); drop(value, true);
                 return 99; // A valid run must stop before this, not fake a fatal result.
             }
         }
@@ -110,9 +110,9 @@ int main(int argc, char **argv) {
             Error *clone = jet_rt_handle_clone_jet_service_error(value);
             assert(clone != value && clone->payload == value->payload && owners(value->payload) == 2 && jet_rt_handle_eq_jet_service_error(value, clone));
             text(value->payload, raw, length);
-            // Show gives the short payload as an inline String value: no owner taken.
-            Text *getter = getters[variant](value); JetString show = jet_rt_handle_show_jet_service_error(value);
-            assert(getter == value->payload && jet_string_is_inline(&show) && owners(value->payload) == 3);
+            // The getter and show give the short payload as inline String values: no owner taken.
+            JetString getter = getters[variant](value), show = jet_rt_handle_show_jet_service_error(value);
+            assert(jet_string_is_inline(&getter) && jet_string_is_inline(&show) && owners(value->payload) == 2);
             for (unsigned other = 0; other < 10; ++other) {
                 Error fixture = {(int64_t)other, clone->payload};
                 assert(jet_rt_handle_eq_jet_service_error(value, &fixture) == (variant == other));
@@ -122,9 +122,9 @@ int main(int argc, char **argv) {
             assert(!jet_rt_handle_eq_jet_service_error(value, &fixture));
             jet_rt_string_drop(different);
             drop(value, false);
-            assert(owners(getter) == 2);
-            text(getter, raw, length); shown_is(&show, raw, length); text(clone->payload, raw, length);
-            jet_rt_string_drop(getter); jet_rt_string_drop((Text *)(void *)&show); assert(owners(clone->payload) == 1); drop(clone, true);
+            assert(owners(clone->payload) == 1);
+            shown_is(&getter, raw, length); shown_is(&show, raw, length); text(clone->payload, raw, length);
+            jet_rt_string_drop((Text *)(void *)&getter); jet_rt_string_drop((Text *)(void *)&show); assert(owners(clone->payload) == 1); drop(clone, true);
         }
     }
     jet_rt_handle_drop_jet_service_error(NULL);
