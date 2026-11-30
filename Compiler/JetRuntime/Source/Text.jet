@@ -121,7 +121,7 @@ rt_text_settle: fn(out: I64, handle: I64) {
     if (tag > I64{0} && !rt_text_inline(handle, data_value)) {
         requested: if jet_rt_rc_unique(wrapping(handle - I64{8})) { rt_text_requested(handle) } else { I64{0} }
         keep: if (requested > len) { requested } else { len }
-        if (keep < I64{24} || rt_text_buffer_size(handle) / I64{4} > keep) {
+        if (keep < I64{24} || !rt_text_within_four(rt_text_buffer_size(handle), keep)) {
             if (len <= RT_TEXT_VALUE_INLINE_MAX) {
                 rt_text_put_inline(out, data_value, len)
                 jet_rt_string_drop(handle)
@@ -533,7 +533,15 @@ rt_text_requested: fn(header: I64) -> I64 {
 // `root` (rt_text_root: 0 for immortal bytes) rather than copy its bytes.
 rt_text_shares: fn(root: I64, len: I64) -> Bool {
     if (root == I64{0}) { return true }
-    len >= I64{24} && rt_text_buffer_size(root) / I64{4} <= len
+    len >= I64{24} && rt_text_within_four(rt_text_buffer_size(root), len)
+}
+
+// Whether a buffer of `size` bytes is at most four times `len` (both at
+// least 0), exactly: `size <= 4 * len`, with no rounding and no overflow
+// (a `len` past 2^61 bounds every size).
+rt_text_within_four: fn(size: I64, len: I64) -> Bool {
+    if (len > I64{2305843009213693951}) { return true }
+    size <= len * I64{4}
 }
 
 // After a sole owner's in-place write moved or emptied what it holds: no
@@ -815,7 +823,7 @@ rt_text_reserve_extra: fn(target: I64, old: I64, used: I64, extra: I64) -> I64 {
     grown: if (separate && cap <= I64{4611686018427387903}) { cap * I64{2} } else { needed }
     want: if (needed > grown) { needed } else { grown }
     ^capacity: rt_text_buffer_fill(want)
-    if (capacity / I64{4} > needed) { capacity = want }
+    if !rt_text_within_four(capacity, needed) { capacity = want }
     // A direct-mapped buffer grows by mremap: no second buffer, no copy.
     if (separate && base == old) {
         moved: alloc_grow_large(old, cap, capacity)
@@ -1946,10 +1954,26 @@ rt_text_into: fn(value: I64, carrier: I64) -> I64 {
     rt_sink_append(target, ptr, len)
 }
 
-// A text sink: what a builder push writes into. A fresh builder, or
-// HOST_STDOUT_SINK: the stdout buffer itself, while a print holds the output
-// lock (Host.jet jet_term_stdout_line_begin). 0, a builder whose allocation
-// failed with its stop pending, takes nothing.
+// A text sink: what a builder push writes into. A builder: a fresh owner
+// (handle), or a value sink: the 24 bytes of a String value a compiled
+// program renders in its own frame (JetIR BuildTypes.jet ir_text_builder).
+// Or HOST_STDOUT_SINK: the stdout buffer itself, while a print holds the
+// output lock (Host.jet jet_term_stdout_line_begin). 0, a builder whose
+// allocation failed with its stop pending, takes nothing.
+//
+// A value sink starts as the empty inline value, its byte 23 (the tag's top
+// byte) 0xC0, or 0xE0 (RT_TEXT_SINK_HEAP) for text whose owner comes from
+// the heap, not the allocator a `#Context(allocator:)` block serves values
+// from. While its text fits inline, bytes go straight into the value and a
+// commit adds to the length in byte 23, so a short render touches no heap.
+// When a reserve outgrows it, its bytes move into a fresh owner the value
+// then names (0x80, rt_sink_promote), and the owner takes every later write.
+// Sinks are told apart by byte 23 alone: a handle's is its cap's top byte,
+// 0. A render reads and writes byte 23 alone, so no word read of the value
+// waits on the bytes it just stored until the finish
+// (jet_rt_string_builder_finish_into) takes the value.
+RT_TEXT_SINK_HEAP: I64{2305843009213693952}
+
 rt_sink_append: fn(sink: I64, ptr: I64, len: I64) {
     if (sink == HOST_STDOUT_SINK) {
         ^_: host_stdout_put_locked(ptr, len)
@@ -1958,7 +1982,14 @@ rt_sink_append: fn(sink: I64, ptr: I64, len: I64) {
     if (sink == I64{0}) {
         return
     }
-    rt_text_append(sink, ptr, len)
+    if (rt_text_byte(wrapping(sink + I64{23})) < I64{128}) {
+        rt_text_append(sink, ptr, len)
+        return
+    }
+    at: rt_sink_reserve(sink, len)
+    if (at == I64{0}) { return }
+    rt_text_bytes_copy(at, ptr, len)
+    rt_sink_commit(sink, len)
 }
 
 // Where `count` more bytes go in `sink`, written in place before
@@ -1968,14 +1999,14 @@ rt_sink_append: fn(sink: I64, ptr: I64, len: I64) {
 rt_sink_reserve: fn(sink: I64, count: I64) -> I64 {
     if (sink == HOST_STDOUT_SINK) { return host_stdout_reserve_locked(count) }
     if (sink == I64{0}) { return I64{0} }
-    used: rt_text_len(sink)
-    if rt_text_room(sink, used, count) {
-        rt_text_store(wrapping(sink + I64{24}), I64{0})
-        return wrapping(rt_text_data(sink) + used)
-    }
-    data_value: rt_text_reserve_extra(sink, rt_text_data(sink), used, count)
-    if (data_value == I64{0}) { return I64{0} }
-    wrapping(data_value + used)
+    top: rt_text_byte(wrapping(sink + I64{23}))
+    if (top < I64{128}) { return rt_text_reserve_at(sink, count) }
+    if (top < I64{192}) { return rt_text_reserve_at(rt_text_owner(rt_text_tag(sink)), count) }
+    len: top & I64{31}
+    if (count <= RT_TEXT_VALUE_INLINE_MAX - len) { return wrapping(sink + len) }
+    owner: rt_sink_promote(sink, top, count)
+    if (owner == I64{0}) { return I64{0} }
+    rt_text_reserve_at(owner, count)
 }
 
 rt_sink_commit: fn(sink: I64, count: I64) {
@@ -1983,7 +2014,43 @@ rt_sink_commit: fn(sink: I64, count: I64) {
         host_stdout_commit_locked(count)
         return
     }
-    rt_text_store(wrapping(sink + I64{8}), rt_text_len(sink) + count)
+    top: rt_text_byte(wrapping(sink + I64{23}))
+    if (top >= I64{192}) {
+        rt_text_put(wrapping(sink + I64{23}), top + count)
+        return
+    }
+    target: if (top < I64{128}) { sink } else { rt_text_owner(rt_text_tag(sink)) }
+    rt_text_store(wrapping(target + I64{8}), rt_text_len(target) + count)
+}
+
+// Where `count` more bytes go in the builder handle `target`
+// (rt_sink_reserve).
+rt_text_reserve_at: fn(target: I64, count: I64) -> I64 {
+    used: rt_text_len(target)
+    if rt_text_room(target, used, count) {
+        rt_text_store(wrapping(target + I64{24}), I64{0})
+        return wrapping(rt_text_data(target) + used)
+    }
+    data_value: rt_text_reserve_extra(target, rt_text_data(target), used, count)
+    if (data_value == I64{0}) { return I64{0} }
+    wrapping(data_value + used)
+}
+
+// Moves the inline text of the value sink `sink` (tag top byte `top`) into
+// a fresh owner with room for `count` more bytes, from the heap when `top`
+// carries RT_TEXT_SINK_HEAP and else from the allocator a
+// `#Context(allocator:)` block serves values from (as
+// jet_rt_string_builder_value's). The sink then names the owner. 0 after a
+// failed allocation, its stop pending.
+rt_sink_promote: fn(sink: I64, top: I64, count: I64) -> I64 {
+    len: top & I64{31}
+    carrier: if ((top & I64{32}) == I64{0}) { alloc_user_current(I64{8}) } else { I64{0} }
+    owner: rt_text_builder_from(len + count, carrier)
+    if (owner == I64{0}) { return I64{0} }
+    rt_text_bytes_copy(rt_text_data(owner), sink, len)
+    rt_text_store(wrapping(owner + I64{8}), len)
+    rt_text_store(wrapping(sink + I64{16}), rt_text_owner_tag(RT_TEXT_VALUE_OWNED, owner))
+    owner
 }
 
 #Export(c) jet_rt_string_builder_finish: fn(target: I64) -> I64 { target }
@@ -2972,7 +3039,27 @@ rt_text_move_into: fn(out: I64, value: I64, serve: Bool) {
 
 #Export(c) jet_rt_string_serve_into: fn(out: I64, value: I64) { rt_text_move_into(out, value, true) }
 
-#Export(c) jet_rt_string_builder_finish_into: fn(out: I64, target: I64) { rt_text_settle(out, target) }
+// The text builder `target` made, as the value at `out`: a handle (0 after
+// a failed allocation) settles (rt_text_settle); a value sink
+// (rt_sink_append) still inline is that value, RT_TEXT_SINK_HEAP cleared,
+// and one that outgrew it settles its owner.
+#Export(c) jet_rt_string_builder_finish_into: fn(out: I64, target: I64) {
+    top: if (target == I64{0}) { I64{0} } else { rt_text_byte(wrapping(target + I64{23})) }
+    if (top < I64{128}) {
+        rt_text_settle(out, target)
+        return
+    }
+    if (top < I64{192}) {
+        rt_text_settle(out, rt_text_owner(rt_text_tag(target)))
+        return
+    }
+    first: rt_text_word(target)
+    second: rt_text_word(wrapping(target + I64{8}))
+    third: rt_text_tag(target) &~ RT_TEXT_SINK_HEAP
+    rt_text_store(out, first)
+    rt_text_store(wrapping(out + I64{8}), second)
+    rt_text_store(wrapping(out + I64{16}), third)
+}
 
 #Export(c) jet_string_after_into: fn(out: I64, value: I64, needle: I64) {
     rt_text_slice_into(out, value, rt_text_after_start(value, needle), rt_text_len(value))

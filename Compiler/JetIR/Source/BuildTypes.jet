@@ -2101,17 +2101,32 @@ ir_push_static: fn(m: ^IRModule, b: ^IRBuilder, builder: Int, text: String) {
     _: ir_runtime(^m, ^b, "jet_rt_string_builder_push_static", args, -1)
 }
 
-// A fresh text builder: a program's (IRModule.user_values) and the buffer it
-// grows into come from the allocator a `#Context(allocator: a)` block
-// serves values from (JetRuntime Text.jet jet_rt_string_builder_value), any
-// other from the heap.
+// A fresh text builder: a value sink, the 24 bytes of the empty inline
+// String in this frame (JetRuntime Text.jet rt_sink_append), so a render
+// that fits inline allocates nothing. jet_rt_string_builder_finish_into
+// makes its String. Text that outgrows it moves to an owner from the
+// allocator a `#Context(allocator: a)` block serves values from for a
+// program's text (IRModule.user_values), or else from the heap (the tag's
+// RT_TEXT_SINK_HEAP bit).
 ir_text_builder: fn(m: ^IRModule, b: ^IRBuilder) -> Int {
-    symbol: if m.user_values { "jet_rt_string_builder_value" } else { "jet_rt_string_builder_new" }
     pointer_row: ir_pointer_row(^m)
-    builder: ir_runtime(^m, ^b, symbol, [Int]{}, pointer_row)
+    builder: ir_temp(m, ^b, pointer_row)
+    ir_emit(^b.f, IROp.StackAddress, builder, 24, 8, -1, b.line)
+    zero: ir_word_const(^m, ^b, 0)
+    tag: ir_word_const(^m, ^b, if m.user_values { IR_TEXT_SINK_TAG } else { IR_TEXT_SINK_HEAP_TAG })
+    ir_emit(^b.f, IROp.Store, -1, builder, 0, zero, b.line)
+    ir_emit(^b.f, IROp.Store, -1, builder, 8, zero, b.line)
+    ir_emit(^b.f, IROp.Store, -1, builder, 16, tag, b.line)
     b.fresh[builder] = false
     builder
 }
+
+// The third word of an empty value sink (ir_text_builder): the empty inline
+// String's tag (0xC0 in the top byte), and the same with RT_TEXT_SINK_HEAP
+// (0xE0).
+IR_TEXT_SINK_TAG: -4611686018427387904
+
+IR_TEXT_SINK_HEAP_TAG: -2305843009213693952
 
 // `current + text` into the String place at `current`, in place: its text is
 // consumed and the joined one settles back into it (JetRuntime Text.jet

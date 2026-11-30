@@ -550,11 +550,75 @@ text_test_retention: fn() {
     jet_rt_free(snapshot, I64{64}, I64{8})
 }
 
+// Rule R at its boundary: a buffer of exactly 4 x the text shares, and one
+// to three bytes more copies (no rounding of `buffer / 4`), for a slice
+// (rt_text_shares), for a settle (rt_text_settle) and for a settle whose
+// sole holder asked for room (String.with_capacity, reserve: the asked
+// room counts as text). rt_text_within_four never overflows.
+text_test_retention_boundary: fn() {
+    text_test_require(rt_text_within_four(I64{160}, I64{40}))
+    text_test_require(!rt_text_within_four(I64{161}, I64{40}) && !rt_text_within_four(I64{162}, I64{40}) && !rt_text_within_four(I64{163}, I64{40}))
+    text_test_require(rt_text_within_four(I64{9223372036854775807}, I64{2305843009213693952}))
+    text_test_require(!rt_text_within_four(I64{9223372036854775807}, I64{2305843009213693951}))
+    snapshot: jet_rt_alloc(I64{64}, I64{8})
+    text_test_snapshot(snapshot)
+    cells: jet_rt_alloc(I64{48}, I64{8})
+    source: cells
+    out: cells + I64{24}
+    ^extra: I64{0}
+    loop extra < (I64{4}) {
+        // A slice of 40 bytes from a source whose buffer is 160 + extra.
+        held: rt_text_builder_with_capacity(I64{160} + extra)
+        ^at: I64{0}
+        loop at < (I64{160}) + extra {
+            rt_text_push_scalar(held, I64{97})
+            at += I64{1}
+        }
+        text_test_require(rt_text_buffer_size(held) == I64{160} + extra)
+        jet_rt_string_into(source, held)
+        root: rt_text_owner(rt_text_tag(source))
+        rt_text_slice_into(out, source, I64{10}, I64{50})
+        shared: rt_text_owner(rt_text_tag(out)) == root
+        if !alloc_user_used() { text_test_require(shared == (extra == I64{0})) }
+        text_test_require(rt_text_buffer_size(rt_text_owner(rt_text_tag(out))) <= I64{160})
+        jet_rt_string_drop(out)
+        jet_rt_string_drop(source)
+        // A settle of 40 bytes in a buffer of 160 + extra.
+        own: rt_text_builder_with_capacity(I64{160} + extra)
+        at = I64{0}
+        loop at < (I64{40}) {
+            rt_text_push_scalar(own, I64{98})
+            at += I64{1}
+        }
+        jet_rt_string_into(out, own)
+        text_test_require((rt_text_owner(rt_text_tag(out)) == own) == (extra == I64{0}))
+        text_test_require(rt_text_buffer_size(rt_text_owner(rt_text_tag(out))) <= I64{160} && rt_text_len(out) == I64{40})
+        jet_rt_string_drop(out)
+        // 30 bytes whose sole holder asked for 40 bytes of room.
+        asked: rt_text_builder_with_capacity(I64{160} + extra)
+        at = I64{0}
+        loop at < (I64{30}) {
+            rt_text_push_scalar(asked, I64{99})
+            at += I64{1}
+        }
+        rt_text_request(asked, I64{40})
+        jet_rt_string_into(out, asked)
+        text_test_require((rt_text_owner(rt_text_tag(out)) == asked) == (extra == I64{0}))
+        text_test_require(rt_text_buffer_size(rt_text_owner(rt_text_tag(out))) <= I64{160} && rt_text_len(out) == I64{30})
+        jet_rt_string_drop(out)
+        extra += I64{1}
+    }
+    jet_rt_free(cells, I64{48}, I64{8})
+    text_test_require(text_test_unchanged(snapshot))
+    jet_rt_free(snapshot, I64{64}, I64{8})
+}
+
 text_tests: fn() {
     jet_rt_alloc_init()
     text_test_concat()
     text_test_values()
     text_test_retention()
+    text_test_retention_boundary()
     text_test_search()
     text_test_routes()
     text_test_byte_slice()
