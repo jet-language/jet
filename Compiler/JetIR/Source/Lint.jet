@@ -430,32 +430,30 @@ ir_lint_module: fn(m: ^IRModule, pass: String, threads: CompilerThreads) -> [IRL
     compiler_transfer_rows<IRFunction>(^functions, ^m.functions)
     bounds: compiler_threads_partition(weights, workers)
     // Parts leave the list last-first: part `workers - 1` pops first.
-    ^slots: [Shared<IRLintPart>]{}
+    ^parts: [[IRFunction]]{}
     ^part: workers - 1
     loop part >= 0 {
         ^rows: [IRFunction]{}
+        rows.try_reserve(functions.len() - bounds[part]) !! ()
         loop functions.len() > bounds[part] {
             row: functions.pop() ?? break
             rows.push(row)
         }
         rows.reverse()
-        slots.push(Shared{IRLintPart{functions: rows.move(), found: [IRLintFinding]{}}})
+        parts.push(rows.move())
         part -= 1
     }
-    slots.reverse()
+    parts.reverse()
     ^view: ir_module_new()
     compiler_transfer_rows<IRType>(^view.types, ^m.types)
     compiler_transfer_rows<Interner>(^view.interner, ^m.interner)
-    reads: Shared{IRLintReads{views: [IRModule]{view.move()}, context: context.move(), pass: pass.copy()}}
-    _: ir_lint_threads(slots, reads, 0)
-    loop slot in slots {
-        ^held: slot.guard_edit()
-        m.functions.extend(compiler_take_rows<IRFunction>(^held.value.functions))
-        out.extend(compiler_take_rows<IRLintFinding>(^held.value.found))
+    ^done: ir_lint_threads(view, context, pass, ^parts, 0)
+    loop at in 0..<done.len() {
+        m.functions.extend(compiler_take_rows<IRFunction>(^done[at].functions))
+        out.extend(compiler_take_rows<IRLintFinding>(^done[at].found))
     }
-    ^held: reads.guard_edit()
-    compiler_transfer_rows<IRType>(^m.types, ^held.value.views[0].types)
-    compiler_transfer_rows<Interner>(^m.interner, ^held.value.views[0].interner)
+    compiler_transfer_rows<IRType>(^m.types, ^view.types)
+    compiler_transfer_rows<Interner>(^m.interner, ^view.interner)
     out
 }
 
@@ -469,35 +467,34 @@ IRLintPart: struct {
     found: [IRLintFinding],
 }
 
-// What every lint thread reads: the type rows (in a module of their own),
-// the context and the pass.
-IRLintReads: struct {
-    views: [IRModule],
-    context: IRLintContext,
-    pass: String,
-}
-
-// Runs a lint thread per slot from `at`; returns the functions checked.
-ir_lint_threads: fn(slots: [Shared<IRLintPart>], reads: Shared<IRLintReads>, at: Int) -> Int {
-    if at >= slots.len() { return 0 }
-    ^checked: 0
+// Checks `parts[at..]`: one thread per part, each part moved into its
+// thread, the last part on this thread; returns the parts in part order.
+// Every thread reads the type rows (`view`), the context and the pass in
+// place: nothing writes or moves them before the group joins.
+ir_lint_threads: fn(view: IRModule, context: IRLintContext, pass: String, parts: ^[[IRFunction]], at: Int) -> [IRLintPart] {
+    ^done: [IRLintPart]{}
+    if at >= parts.len() { return done }
+    if at == parts.len() - 1 {
+        done.push(ir_lint_part(view, context, pass, compiler_take_rows<IRFunction>(^parts[at])))
+        return done
+    }
+    head_rows: compiler_take_rows<IRFunction>(^parts[at])
     task.group ir_lint_group {
-        head: task ir_lint_part(slots[at], reads)
-        checked = ir_lint_threads(slots, reads, at + 1)
-        checked += compiler_threads_joined(head)
+        head: task ^^head_rows {
+            ir_lint_part(view, context, pass, head_rows)
+        }
+        rest: ir_lint_threads(view, context, pass, ^parts, at + 1)
+        done.push(compiler_threads_joined(head))
+        loop item in rest.move() { done.push(item) }
     }
-    checked
+    done
 }
 
-ir_lint_part: fn(slot: Shared<IRLintPart>, reads: Shared<IRLintReads>) -> Int {
-    shared_reads: reads.guard_read()
-    ^held: slot.guard_edit()
+ir_lint_part: fn(view: IRModule, context: IRLintContext, pass: String, functions: ^^[IRFunction]) -> IRLintPart {
+    rows: functions.move()
     ^found: [IRLintFinding]{}
-    loop f in held.value.functions {
-        ir_lint_function(shared_reads.value.views[0], shared_reads.value.context, f, shared_reads.value.pass, ^found)
-    }
-    held.value.found = found.move()
-    held.value.functions.len()
+    loop f in rows { ir_lint_function(view, context, f, pass, ^found) }
+    IRLintPart{functions: rows.move(), found: found.move()}
 }
 
 // The context of `m`'s functions (IRLintContext), read before the
