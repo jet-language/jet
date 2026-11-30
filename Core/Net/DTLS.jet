@@ -1700,23 +1700,23 @@ priv dtls_test_released: fn(dtls: DTLSState) -> Bool {
     srv_cfg0: DTLSServerConfig.from_pem(cert_bytes, key_bytes) !! panic("{err}")
     srv_cfg1: srv_cfg0.with_mtu(300) !! panic("{err}")
     srv_cfg: srv_cfg1.with_retransmit_timeouts(min_ms: 15, max_ms: 200) !! panic("{err}")
-    ^cookie: dtls_cookie_new(60) !! panic("{err}")
+    cookie: dtls_cookie_new(60) !! panic("{err}")
     shared_cookie: Shared{cookie}
     dummy_sock: net.udp_bind("127.0.0.1:0") !! panic("{err}")
     dummy_addr: net.udp_local_addr(dummy_sock) !! panic("{err}")
     peer_id: "127.0.0.1:54321".bytes()
-    ^cli_ctx: dtls_client_context("localhost", cli_cfg) !! panic("{err}")
-    ^srv_ctx: dtls_server_context(srv_cfg, Val(shared_cookie)) !! panic("{err}")
+    cli_ctx: dtls_client_context("localhost", cli_cfg) !! panic("{err}")
+    srv_ctx: dtls_server_context(srv_cfg, Val(shared_cookie)) !! panic("{err}")
     ^cli: dtls_open(cli_ctx, dummy_sock, dummy_addr, false, "localhost", cli_cfg.mtu) !! panic("{dtls_ssl_text(err)}")
     ^srv: dtls_open(srv_ctx, dummy_sock, dummy_addr, false, "", srv_cfg.mtu) !! panic("{dtls_ssl_text(err)}")
-    _: sslsrv12.ssl_set_client_transport_id(srv.ssl, peer_id.copy()) !! panic("{dtls_ssl_text(err)}")
+    _: sslsrv12.ssl_set_client_transport_id(^srv.ssl, peer_id.copy()) !! panic("{dtls_ssl_text(err)}")
     // Step 1: client sends ClientHello; simulate dropping it once and letting
     // the DTLS retransmit timer fire to resend it.
-    assert_eq(dtls_test_step(cli), C_DTLS_WANT_READ)
+    assert_eq(dtls_test_step(^cli), C_DTLS_WANT_READ)
     assert(cli.ssl.bio.tx_dgrams.len() >= 1)
     cli.ssl.bio.tx_dgrams.clear()
     rt.sleep_ns(25000000)
-    assert_eq(dtls_test_step(cli), C_DTLS_WANT_READ)
+    assert_eq(dtls_test_step(^cli), C_DTLS_WANT_READ)
     assert(cli.ssl.bio.tx_dgrams.len() >= 1)
     // Pump the retransmitted ClientHello; server must require HelloVerifyRequest
     // cookie exchange and emit HelloVerifyRequest.
@@ -1729,13 +1729,13 @@ priv dtls_test_released: fn(dtls: DTLSState) -> Bool {
     loop cli.ssl.state != ssldefs.SSL_HANDSHAKE_OVER || srv.ssl.state != ssldefs.SSL_HANDSHAKE_OVER {
         rounds += 1
         assert(rounds < 40)
-        _: dtls_test_pump(cli, srv)
-        srv_status: dtls_test_step(srv)
+        _: dtls_test_pump(^cli, ^srv)
+        srv_status: dtls_test_step(^srv)
         if srv_status == C_DTLS_HELLO_VERIFY_REQUIRED {
             saw_hvr = true
-            _: dtls_test_pump(srv, cli)
-            ssltls.ssl_session_reset(srv.ssl)
-            _: sslsrv12.ssl_set_client_transport_id(srv.ssl, peer_id.copy()) !! panic("{dtls_ssl_text(err)}")
+            _: dtls_test_pump(^srv, ^cli)
+            ssltls.ssl_session_reset(^srv.ssl)
+            _: sslsrv12.ssl_set_client_transport_id(^srv.ssl, peer_id.copy()) !! panic("{dtls_ssl_text(err)}")
         } else {
             assert(srv_status == 0 || srv_status == C_DTLS_WANT_READ)
             // Walk every DTLS 1.2 record in each server datagram (13-byte record header +
@@ -1764,9 +1764,9 @@ priv dtls_test_released: fn(dtls: DTLSState) -> Bool {
                     off += 13 + rec_len
                 }
             }
-            _: dtls_test_pump(srv, cli)
+            _: dtls_test_pump(^srv, ^cli)
         }
-        cli_status: dtls_test_step(cli)
+        cli_status: dtls_test_step(^cli)
         assert(cli_status == 0 || cli_status == C_DTLS_WANT_READ)
     }
     assert(saw_hvr)
@@ -1775,25 +1775,25 @@ priv dtls_test_released: fn(dtls: DTLSState) -> Bool {
     assert_eq(ssltls.ssl_get_version(srv.ssl), "DTLSv1.2")
     // Application datagram + replay protection check.
     payload: "secret dtls datagram".bytes()
-    wrote: sslmsg.ssl_write(cli.ssl, payload, payload.len(), cli.rng) !! panic("{dtls_ssl_text(err)}")
+    wrote: sslmsg.ssl_write(^cli.ssl, payload, payload.len(), ^cli.rng) !! panic("{dtls_ssl_text(err)}")
     assert_eq(wrote, payload.len())
     assert_eq(cli.ssl.bio.tx_dgrams.len(), 1)
     replayed_wire: cli.ssl.bio.tx_dgrams[0].copy()
-    _: dtls_test_pump(cli, srv)
-    got: sslmsg.ssl_read(srv.ssl, srv.buffer, C_DTLS_RECORD_BYTES, srv.rng) !! panic("{dtls_ssl_text(err)}")
+    _: dtls_test_pump(^cli, ^srv)
+    got: sslmsg.ssl_read(^srv.ssl, ^srv.buffer, C_DTLS_RECORD_BYTES, ^srv.rng) !! panic("{dtls_ssl_text(err)}")
     assert_eq(got, payload.len())
     assert_eq(dtls_byte_range(srv.buffer, 0, got), payload)
     // Inject the exact same encrypted datagram a second time: anti-replay must
     // drop it and return WantRead rather than delivering duplicate plaintext.
     srv.ssl.bio.rx_dgrams.push(replayed_wire)
     ^replay_dropped: false
-    if sslmsg.ssl_read(srv.ssl, srv.buffer, C_DTLS_RECORD_BYTES, srv.rng) == .Err(.WantRead) {
+    if sslmsg.ssl_read(^srv.ssl, ^srv.buffer, C_DTLS_RECORD_BYTES, ^srv.rng) == .Err(.WantRead) {
         replay_dropped = true
     }
     assert(replay_dropped)
     // Close wipes buffers and frees engines.
-    dtls_release(cli)
-    dtls_release(srv)
+    dtls_release(^cli)
+    dtls_release(^srv)
     assert(dtls_test_released(cli))
     assert(dtls_test_released(srv))
     dtls_close_udp(dummy_sock)
