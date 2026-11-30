@@ -93751,6 +93751,162 @@
       "outcome": "A",
       "ratifiedAt": "2026-11-21",
       "retiredAt": "2026-11-29T23:45:06.929Z"
+    },
+    {
+      "id": "D-ENDIAN-TYPES1",
+      "cardId": "c0x9xmde",
+      "group": "api",
+      "title": "Number types with a fixed byte order, such as U32be and F64le",
+      "situation": "Files, network packets and hardware registers store numbers with a fixed byte order, big-endian or little-endian, while each chip has its own. Jet handles byte order only when it reads or writes raw bytes, so a file header cannot be described as a plain struct and read in place. The vote decides whether Jet adds number types that carry their byte order, as Odin does; we recommend yes, with arithmetic still on ordinary numbers.",
+      "gist": "Should Jet add number types with a fixed byte order, such as `U32be` and `F64le`, for files and protocols?",
+      "lesson": "Byte order says whether a number's biggest byte comes first (big-endian) or last (little-endian). Files and networks fix the order, while chips differ. Today Jet chooses the order only when reading or writing bytes. Whichever option wins, arithmetic always happens on ordinary numbers.",
+      "explainer": "",
+      "story": "Kai maps a 2 GB image file whose header and tile index are big-endian. He wants to describe the header once and read fields directly, without copying or converting each one.",
+      "inWild": "// Odin\nmagic: u32be\n\n// Zig: order is chosen per read\nconst n = std.mem.readInt(u32, bytes[0..4], .big);\n\n// Rust: crates such as zerocopy provide U32<BigEndian>\nmagic: zerocopy::U32<zerocopy::BigEndian>",
+      "detail": "Source: owner scratch note, line 33: include the primitive types Odin has, such as quaternions, endian types, complex numbers and floats with endian specialization.\n\nJet today. Byte order lives in codecs: Bytes has typed writes such as write_u32_le (D-CORE-IO-BUF1), the binary pack contract is checked (D-BINARY-CANONICAL1), and bit patterns read and write fields (D-BITS1). Number sizes come from one family definition each (D-CORE-NUMFAMILY1). Files can be mapped as byte views (D-FOUND-VIEW1). No decision adds a byte-order type.\n\nOption A, technical. A byte-order parameter joins the integer and IEEE families, and the standard names are generated: U16le through U128be, I16le through I128be, F32le, F32be, F64le and F64be. They live in core.encoding.binary. They are storage types: reading converts to the native number, and assigning a native number converts back. They have no arithmetic of their own, so mixed-order sums cannot happen. They work in `#Layout(c)` and packed structs, in fixed arrays, and in mapped views.\n\nCost. On a chip with the other order a read is one swap instruction; with the same order it is a plain load.\n\nEvidence. Odin ships u16le, u32be, f64be and similar. Rust users reach for crates such as zerocopy and byteorder for the same job. Zig and Go pick the order per read call instead.\n\nWhy B loses: one order per record cannot describe mixed-order formats or a typed array of big-endian numbers.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Byte-order number types",
+          "detail": "Storage types with a fixed byte order, generated from the number families. Reading gives a normal number; writing a normal number converts it.",
+          "technical": "Families gain an order parameter; names U16le…U128be, I16le…I128be, F32le/F32be, F64le/F64be in core.encoding.binary. No arithmetic; implicit read and write conversion; valid in C-layout and packed structs, fixed arrays and mapped views.",
+          "code": "use core.encoding.binary.[U32be, U32le]\n#Layout(c) struct Header {\n    magic: U32be\n    length: U32le\n}\nfn body_end(h: Header) -> Int { h.length + 8 }  // a normal number\nfn stamp(h: &Header) { h.length = 512 }          // stored little-endian"
+        },
+        {
+          "key": "B",
+          "name": "One order per record",
+          "detail": "A `#Layout(c, order: .Big)` argument fixes the byte order for every number in a struct. No new types.",
+          "technical": "New layout argument; every numeric field converts on read and write.",
+          "code": "#Layout(c, order: .Big) struct Header {\n    magic: U32\n    length: U32\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Odin",
+          "note": "Endian-specific basic types.",
+          "code": "magic: u32be"
+        },
+        {
+          "lang": "Rust",
+          "note": "Byte-order types come from crates.",
+          "code": "magic: zerocopy::U32<zerocopy::BigEndian>"
+        },
+        {
+          "lang": "Zig",
+          "note": "Order chosen per read.",
+          "code": "std.mem.readInt(u32, bytes[0..4], .big)"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "The order belongs to the stored number, not to the code that reads it. A lets any field, array or mapped file say its order once, then reads as ordinary numbers.",
+        "gains": [
+          "File formats and protocols read in place, with no hand conversion.",
+          "Matches Odin's types one for one."
+        ],
+        "losses": [
+          {
+            "loss": "Many new type names.",
+            "mitigation": "They come from one family definition, live in one module, and beginners never import them."
+          },
+          {
+            "loss": "A read costs a byte swap when orders differ.",
+            "mitigation": "It is one instruction, and no swap happens when the order matches the chip."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "It cannot describe mixed-order records or a typed array of big-endian numbers, which real formats use."
+          }
+        ],
+        "tradeoff": "A family of storage types buys in-place reading of any binary format."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 4,
+      "reviewPasses": null,
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should Jet add number types with a fixed byte order, such as `U32be` and `F64le`, for files and protocols?",
+        "lesson": "Byte order says whether a number's biggest byte comes first (big-endian) or last (little-endian). Files and networks fix the order, while chips differ. Today Jet chooses the order only when reading or writing bytes. Whichever option wins, arithmetic always happens on ordinary numbers.",
+        "trio": {
+          "current": {
+            "note": "A C-layout record stores numbers in the chip's own order; the file's order is handled by hand.",
+            "code": "#Layout(c) struct Header {\n    magic: U32      // this chip's order, not the file's\n    length: U32\n}\n// convert each field by hand after mapping the file"
+          },
+          "wild": {
+            "lang": "Odin",
+            "note": "Odin has endian-specific integers and floats. See odin-lang.org/docs/overview, Basic types.",
+            "code": "Header :: struct {\n    magic:  u32be,\n    length: u32le,\n}"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Byte-order number types",
+            "gist": "`U32be`, `I16le`, `F64be` and friends store a fixed order and read as normal numbers.",
+            "gains": [
+              "A file or packet header is one struct, read in place.",
+              "Each field can have its own order."
+            ],
+            "losses": [
+              "Many new type names.",
+              "A read costs a byte swap when orders differ."
+            ],
+            "proposed": {
+              "code": "use core.encoding.binary.[U32be, U32le]\n#Layout(c) struct Header {\n    magic: U32be\n    length: U32le\n}\nfn body_end(h: Header) -> Int { h.length + 8 }  // a normal number"
+            }
+          },
+          {
+            "key": "B",
+            "name": "One order per record",
+            "gist": "`#Layout(c, order: .Big)` fixes the order of every number in a struct.",
+            "gains": [
+              "No new type names."
+            ],
+            "losses": [
+              "Records that mix orders still need manual conversion.",
+              "A plain array of big-endian numbers has no type."
+            ],
+            "proposed": {
+              "code": "#Layout(c, order: .Big) struct Header {\n    magic: U32\n    length: U32\n}\nfn body_end(h: Header) -> Int { h.length + 8 }"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "The order belongs to the stored number, not to the code that reads it. A lets any field, array or mapped file say its order once, then reads as ordinary numbers.",
+          "gains": [
+            "File formats and protocols read in place, with no hand conversion.",
+            "Matches Odin's types one for one."
+          ],
+          "losses": [
+            {
+              "loss": "Many new type names.",
+              "mitigation": "They come from one family definition, live in one module, and beginners never import them."
+            },
+            {
+              "loss": "A read costs a byte swap when orders differ.",
+              "mitigation": "It is one instruction, and no swap happens when the order matches the chip."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "It cannot describe mixed-order records or a typed array of big-endian numbers, which real formats use."
+            }
+          ],
+          "tradeoff": "A family of storage types buys in-place reading of any binary format."
+        }
+      },
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-10-07T13:09:46.011Z",
+      "outcome": "A",
+      "ratifiedAt": "2026-10-07",
+      "retiredAt": "2026-11-30T14:46:22.595Z"
     }
   ]
 }
