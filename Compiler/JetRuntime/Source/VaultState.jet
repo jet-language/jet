@@ -1128,26 +1128,32 @@ vault_current_at_root: fn(root: I64, name: I64, key_type: I64, out: I64) -> I64 
 }
 
 // The Core `KeyRef<T>` a runtime ref crosses as (Core/Crypto/Vault.jet): a
-// 40-byte shell of its declared fields, name String @0, version exact Int @8
-// and the private `identity: [U8]` List header @16 holding the store uuid,
-// record opaque id and record hash (64 bytes). With the provider word 0 and
-// the generation, that is every word of the runtime ref, so a later vault
-// call rebuilds the exact ref and vault_find re-verifies it.
-VAULT_KEY_REF_SHELL_BYTES: I64{40}
+// 56-byte shell of its declared fields, name String @0 (a 24-byte value),
+// version exact Int @24 and the private `identity: [U8]` List header @32
+// holding the store uuid, record opaque id and record hash (64 bytes). With
+// the provider word 0 and the generation, that is every word of the runtime
+// ref, so a later vault call rebuilds the exact ref and vault_find
+// re-verifies it.
+VAULT_KEY_REF_SHELL_BYTES: I64{56}
+
+VAULT_KEY_REF_VERSION: I64{24}
+
+VAULT_KEY_REF_IDENTITY: I64{32}
 
 VAULT_KEY_REF_IDENTITY_BYTES: I64{64}
 
 vault_key_ref_shell: fn(reference: I64) -> I64 {
     shell: jet_rt_alloc(VAULT_KEY_REF_SHELL_BYTES, I64{8})
-    rt_text_store(shell, jet_rt_string_clone(rt_text_word(wrapping(reference + VAULT_REF_NAME))))
-    rt_text_store(wrapping(shell + I64{8}), jet_int_owned_from_i64(rt_text_word(wrapping(reference + VAULT_REF_GENERATION))))
+    rt_text_settle(shell, jet_rt_string_clone(rt_text_word(wrapping(reference + VAULT_REF_NAME))))
+    rt_text_store(wrapping(shell + VAULT_KEY_REF_VERSION), jet_int_owned_from_i64(rt_text_word(wrapping(reference + VAULT_REF_GENERATION))))
     identity: jet_rt_alloc(VAULT_KEY_REF_IDENTITY_BYTES * RT_HOST_U8_STRIDE, I64{8})
     rt_text_bytes_copy(identity, wrapping(reference + VAULT_REF_UUID), I64{16})
     rt_text_bytes_copy(wrapping(identity + I64{16}), wrapping(reference + VAULT_REF_OPAQUE), I64{16})
     rt_text_bytes_copy(wrapping(identity + I64{32}), wrapping(reference + VAULT_REF_HASH), I64{32})
-    rt_text_store(wrapping(wrapping(shell + I64{16}) + DATA_SEQUENCE_LENGTH), VAULT_KEY_REF_IDENTITY_BYTES)
-    rt_text_store(wrapping(wrapping(shell + I64{16}) + DATA_SEQUENCE_CAPACITY), VAULT_KEY_REF_IDENTITY_BYTES)
-    rt_text_store(wrapping(wrapping(shell + I64{16}) + DATA_SEQUENCE_DATA), identity)
+    header: wrapping(shell + VAULT_KEY_REF_IDENTITY)
+    rt_text_store(wrapping(header + DATA_SEQUENCE_LENGTH), VAULT_KEY_REF_IDENTITY_BYTES)
+    rt_text_store(wrapping(header + DATA_SEQUENCE_CAPACITY), VAULT_KEY_REF_IDENTITY_BYTES)
+    rt_text_store(wrapping(header + DATA_SEQUENCE_DATA), identity)
     shell
 }
 

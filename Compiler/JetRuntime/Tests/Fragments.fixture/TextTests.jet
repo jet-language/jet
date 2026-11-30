@@ -252,6 +252,51 @@ text_test_range: fn(start: I64, end: I64, exclusive: Bool) -> I64 {
     jet_rt_record_new_jet_range(jet_int_owned_from_i64(start), jet_int_owned_from_i64(end), if exclusive { U8{1} } else { U8{0} })
 }
 
+// The runtime's C strlen and memchr (RawWords.jet) and the C-string pack's
+// NUL scan (rt_text_c_clean) against what a byte loop gives: every length
+// below 160 at every offset of a 32-byte block, with the terminator, the
+// match and the range's end at the last byte before a page that is not
+// mapped, so a scan that read past its aligned block would fault.
+text_test_c_scans: fn() {
+    mapping: alloc_map_try(I64{8192})
+    text_test_require(mapping != I64{0})
+    page_end: mapping + I64{4096}
+    alloc_guard(page_end, I64{4096})
+    ^len: I64{0}
+    loop len < (I64{160}) {
+        ^tail: I64{0}
+        loop tail < (I64{32}) {
+            // `len` bytes of 'a', a NUL, then `tail` bytes of 'b' up to the
+            // unmapped page; a byte of 'b' before the range.
+            start: page_end - tail - len - I64{1}
+            rt_text_put(start - I64{1}, I64{98})
+            ^at: I64{0}
+            loop at < len {
+                rt_text_put(start + at, I64{97})
+                at += I64{1}
+            }
+            rt_text_put(start + len, I64{0})
+            at = I64{0}
+            loop at < tail {
+                rt_text_put(start + len + I64{1} + at, I64{98})
+                at += I64{1}
+            }
+            span: len + I64{1} + tail
+            text_test_require(strlen(start) == len)
+            text_test_require(memchr(start, I64{0}, span) == start + len)
+            text_test_require(memchr(start, I64{256}, span) == start + len)
+            text_test_require(memchr(start, I64{0}, len) == I64{0})
+            text_test_require(memchr(start, I64{98}, span) == if (tail > I64{0}) { start + len + I64{1} } else { I64{0} })
+            text_test_require(memchr(start, I64{97}, span) == if (len > I64{0}) { start } else { I64{0} })
+            text_test_require(rt_text_c_clean(start, len) && !rt_text_c_clean(start, len + I64{1}))
+            text_test_require(rt_text_c_clean(start + len + I64{1}, tail))
+            tail += I64{1}
+        }
+        len += I64{1}
+    }
+    alloc_unmap(mapping, I64{8192})
+}
+
 // byte_slice cuts and frame-view clones over a root longer than
 // RT_TEXT_INLINE: a long cut on scalar boundaries and a long frame view's
 // clone are slices that retain the root, a short one copies, and a cut
@@ -473,13 +518,47 @@ text_test_values: fn() {
     jet_rt_free(snapshot, I64{64}, I64{8})
 }
 
+// Rule R (audit 2026-11-29 §4): every counted holder keeps at most four
+// times its own text alive, so a small slice that outlives a large text
+// keeps only a buffer of its own size, and a wide slice shares.
+text_test_retention: fn() {
+    snapshot: jet_rt_alloc(I64{64}, I64{8})
+    text_test_snapshot(snapshot)
+    cells: jet_rt_alloc(I64{72}, I64{8})
+    big: cells
+    small: cells + I64{24}
+    wide: cells + I64{48}
+    jet_rt_string_into(big, text_test_run(I64{65536}, I64{97}))
+    root: rt_text_owner(rt_text_tag(big))
+    text_test_require(rt_text_buffer_size(root) >= I64{65536})
+    // 40 bytes are under a quarter of the buffer: the slice copies them.
+    rt_text_slice_into(small, big, I64{100}, I64{140})
+    kept: rt_text_owner(rt_text_tag(small))
+    text_test_require(rt_text_tag_owned(rt_text_tag(small)) && kept != root && rt_text_len(small) == I64{40})
+    text_test_require(rt_text_buffer_size(kept) <= I64{4} * rt_text_len(small))
+    // Half the text is at least a quarter of the buffer: the slice shares it.
+    rt_text_slice_into(wide, big, I64{0}, I64{32768})
+    if !alloc_user_used() { text_test_require(rt_text_owner(rt_text_tag(wide)) == root && rt_text_data(wide) == rt_text_data(big)) }
+    text_test_require(rt_text_buffer_size(rt_text_owner(rt_text_tag(wide))) <= I64{4} * rt_text_len(wide))
+    // The large holders go; the small slice alone keeps its own buffer.
+    jet_rt_string_drop(big)
+    jet_rt_string_drop(wide)
+    text_test_require(rt_text_buffer_size(kept) <= I64{4} * rt_text_len(small) && rt_text_byte(rt_text_data(small)) == I64{97})
+    jet_rt_string_drop(small)
+    jet_rt_free(cells, I64{72}, I64{8})
+    text_test_require(text_test_unchanged(snapshot))
+    jet_rt_free(snapshot, I64{64}, I64{8})
+}
+
 text_tests: fn() {
     jet_rt_alloc_init()
     text_test_concat()
     text_test_values()
+    text_test_retention()
     text_test_search()
     text_test_routes()
     text_test_byte_slice()
+    text_test_c_scans()
     empty: jet_rt_string_builder_new()
     text_test_require(rt_text_inline(empty, rt_text_data(empty)) && rt_text_word(empty + I64{16}) == RT_TEXT_INLINE)
     text_test_require(jet_string_is_empty(empty) && jet_char_len(empty) == I64{0})
@@ -522,7 +601,7 @@ text_tests: fn() {
     unpacked: jet_rt_c_string_unpack(packed)
     unpacked_suffix: jet_rt_c_string_unpack(packed + I64{1})
     expected_suffix: rt_text_slice(unicode, I64{1}, I64{10})
-    jet_rt_c_string_free(packed, I64{11})
+    jet_rt_c_string_free(unicode, packed)
     text_test_require(jet_rt_string_eq(unpacked, unicode))
     text_test_require(jet_rt_string_eq(unpacked_suffix, expected_suffix))
     jet_rt_string_drop(unpacked)
@@ -531,7 +610,7 @@ text_tests: fn() {
     packed_empty: jet_rt_c_string_pack(empty)
     text_test_require(packed_empty != I64{0} && rt_text_byte(packed_empty) == I64{0})
     unpacked_empty: jet_rt_c_string_unpack(packed_empty)
-    jet_rt_c_string_free(packed_empty, I64{1})
+    jet_rt_c_string_free(empty, packed_empty)
     text_test_require(rt_text_len(unpacked_empty) == I64{0} && rt_text_inline(unpacked_empty, rt_text_data(unpacked_empty)))
     jet_rt_string_drop(unpacked_empty)
     sliced: jet_rt_string_slice_range(unicode, I64{1}, I64{3}, U8{1}, I64{1}, I64{0}, I64{0})

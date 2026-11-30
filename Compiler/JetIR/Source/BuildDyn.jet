@@ -183,7 +183,8 @@ ir_dyn_object_find: fn(m: ^IRModule, b: ^IRBuilder, layout: IRDynObject, tree: I
     ir_open_if(^b.f, missing, b.line)
     entry: ir_element_address(^m, ^b, data, index, stride)
     name: ir_load_at(m, ^b, entry, layout.entry[0].offset, layout.entry[0].ty)
-    same: ir_bool_op(^m, ^b, IROp.Eq, name, key)
+    bool_row: ir_type_row(^m, Type.Bool) ?? 0
+    same: ir_runtime(^m, ^b, "jet_rt_string_eq", [Int]{name, key}, bool_row)
     ir_open_if(^b.f, same, b.line)
     ir_emit(^b.f, IROp.Copy, hit, entry, -1, -1, b.line)
     ir_end(^b.f, b.line)
@@ -213,7 +214,7 @@ ir_dyn_key_lookup: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, dyn_r
     tree: ir_expr(^m, p, ^b, receiver)
     key: ir_expr(^m, p, ^b, args[0])
     if ir_failed(b) || tree < 0 || key < 0 { return -1 }
-    if ir_kind_of(m, b, key) != .String {
+    if !ir_text_slot(m, b, key) {
         key_ty: ir_ty(m, p, b, args[0])
         return ir_fail_slot(^b, span, "Dyn key lookup by {ir_type_name(key_ty)}")
     }
@@ -256,7 +257,7 @@ ir_dyn_field: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, dyn_row: I
     tree: ir_expr(^m, p, ^b, receiver)
     key: ir_expr(^m, p, ^b, args[0])
     if ir_failed(b) || tree < 0 || key < 0 { return -1 }
-    if ir_kind_of(m, b, key) != .String {
+    if !ir_text_slot(m, b, key) {
         key_ty: ir_ty(m, p, b, args[0])
         return ir_fail_slot(^b, span, "Dyn field lookup by {ir_type_name(key_ty)}")
     }
@@ -305,7 +306,7 @@ ir_dyn_route_lent: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
 ir_dyn_text_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, dyn_row: Int, tree: Int, symbol: String, span: Span) -> Int {
     text: ir_variant_index(p, dyn_row, "Text") ?? return ir_fail_slot(^b, span, "canonical Dyn has no Text variant")
     members: ir_variant_members(^m, p, dyn_row, [Type]{}, text) ?? [IRMember]{}
-    if members.len() != 1 || m.types[members[0].ty].kind != .String {
+    if members.len() != 1 || !ir_text_row(m, members[0].ty) {
         return ir_fail_slot(^b, span, "Dyn.Text has no String payload layout")
     }
     payload: members[0]
@@ -395,8 +396,7 @@ ir_dyn_set_path: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, dyn_row: Int, rec
     loop (index, key) in keys {
         step: ir_expr(^m, p, ^b, args[index])
         if ir_failed(b) || step < 0 { return -1 }
-        expected: if key { IRTypeKind.String } else { IRTypeKind.Int }
-        if ir_kind_of(m, b, step) != expected {
+        if (if key { !ir_text_slot(m, b, step) } else { ir_kind_of(m, b, step) != .Int }) {
             step_ty: ir_ty(m, p, b, args[index])
             return ir_fail_slot(^b, span, "Dyn path step {index} of type {ir_type_name(step_ty)} is neither a String key nor an Int index")
         }
@@ -419,11 +419,11 @@ ir_dyn_set_path: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, dyn_row: Int, rec
     zero: ir_word_const(^m, ^b, 0)
     refused: ir_bool_op(^m, ^b, IROp.Eq, selector, zero)
     ir_open_if(^b.f, refused, b.line)
-    message: ir_temp(m, ^b, string_row)
-    ir_emit(^b.f, IROp.Load, message, out, 0, -1, b.line)
+    handle: ir_load_word(^m, ^b, out, 0)
     // A canceled task refuses without a stop text: it propagates.
-    worded: ir_bool_op(^m, ^b, IROp.Ne, message, zero)
+    worded: ir_bool_op(^m, ^b, IROp.Ne, handle, zero)
     ir_open_if(^b.f, worded, b.line)
+    message: ir_text_take(^m, ^b, handle)
     ir_stop(^m, p, ^b, 2, message, zero, zero, ir_report_location(p, location))
     ir_end(^b.f, b.line)
     ir_end(^b.f, b.line)
@@ -442,7 +442,7 @@ ir_dyn_set_key: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, dyn_row: Int, rece
     layout: ir_dyn_object_layout(^m, p, ^b, dyn_row, span) ?? return -1
     key: ir_expr(^m, p, ^b, args[0])
     if ir_failed(b) || key < 0 { return -1 }
-    if ir_kind_of(m, b, key) != .String {
+    if !ir_text_slot(m, b, key) {
         key_ty: ir_ty(m, p, b, args[0])
         return ir_fail_slot(^b, span, "Dyn path step 0 of type {ir_type_name(key_ty)} is neither a String key nor an Int index")
     }
@@ -480,7 +480,7 @@ ir_dyn_set_key: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, dyn_row: Int, rece
     ir_emit(^b.f, IROp.Drop, -1, owned_key, -1, -1, b.line)
     ir_else(^b.f, b.line)
     slot: ir_list_slot(^m, p, ^b, entries, layout.entry_row)
-    ir_emit(^b.f, IROp.Store, -1, slot.address, layout.entry[0].offset, owned_key, b.line)
+    ir_store_at(^m, p, ^b, slot.address, layout.entry[0].offset, owned_key)
     ir_emit(^b.f, IROp.Store, -1, slot.address, layout.entry[1].offset, owned, b.line)
     ir_list_counted(^m, ^b, entries, slot.length)
     ir_end(^b.f, b.line)
@@ -523,7 +523,7 @@ ir_dyn_remove: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, dyn_row: 
     }
     key: ir_expr(^m, p, ^b, args[0])
     if ir_failed(b) || key < 0 { return -1 }
-    if ir_kind_of(m, b, key) != .String {
+    if !ir_text_slot(m, b, key) {
         key_ty: ir_ty(m, p, b, args[0])
         return ir_fail_slot(^b, span, "Dyn.remove by {ir_type_name(key_ty)}")
     }

@@ -7859,7 +7859,7 @@ native_render: fn(image: NativeImage, memory: NativeMemory, ty: Int, bytes: [U8]
                 value: native_debug_int(word, memory) ?? return None
                 Val("{value}")
             }
-            .String -> native_debug_string(word, memory)
+            .String -> native_debug_value_text(bytes, at, memory, true)
             .Named(_) | .Never -> {
                 if found.name == "Decimal" || found.name == "Fraction" {
                     return native_debug_precise(found.name, word, memory)
@@ -8068,13 +8068,13 @@ native_debug_key_order: fn(image: NativeImage, memory: NativeMemory, ty: Int, by
         entry.number = native_number(bytes, at, found.size, if signed { X64DebugEncoding.Signed } else { X64DebugEncoding.Unsigned })
         return
     }
-    if found.tag != NATIVE_TAG_TYPEDEF || at + 8 > bytes.len() {
+    if found.tag != NATIVE_TAG_TYPEDEF || at + 24 > bytes.len() {
         return
     }
     word: native_number(bytes, at, 8, X64DebugEncoding.Signed)
     named: foundation_named_type(found.name)
     if named == .Int { entry.number = native_debug_int(word, memory) ?? entry.number }
-    if named == .String { entry.text = native_debug_text(word, memory) ?? "" }
+    if named == .String { entry.text = native_debug_value_text(bytes, at, memory, false) ?? "" }
 }
 
 // Whether the type Jet spells `name` is a Map, `[K:V]`: a `:` inside its
@@ -8133,24 +8133,47 @@ native_debug_int: fn(word: Int, memory: NativeMemory) -> Int? {
     Val(if carrier[2] != 0 { -value } else { value })
 }
 
-// The String whose header [data, byte length, cap] is at `address`, quoted,
-// its first NATIVE_DEBUG_SHOWN_BYTES bytes shown.
+// The String whose value or runtime header is at `address`, quoted, its
+// first NATIVE_DEBUG_SHOWN_BYTES bytes shown.
 native_debug_string: fn(address: Int, memory: NativeMemory) -> String? {
     native_debug_text(address, memory, quoted: true)
 }
 
-// The String whose header is at `address`, as a Jet string literal when
-// `quoted`, else as its own text: its first NATIVE_DEBUG_SHOWN_BYTES bytes,
-// then its length when it has more.
+// The String whose 24-byte value (or the runtime's [data, byte length, cap]
+// header, whose first two words are a value's) is at `address`, as a Jet
+// string literal when `quoted`, else as its own text: its first
+// NATIVE_DEBUG_SHOWN_BYTES bytes, then its length when it has more.
 native_debug_text: fn(address: Int, memory: NativeMemory, quoted: Bool{false}) -> String? {
-    header: native_debug_read(memory, address, 8, 2) ?? return if native_debug_cut(memory, address, 16) { Val(NATIVE_DEBUG_CUT_OFF) } else { None }
-    length: header[1]
+    value: native_debug_bytes(memory, address, 24) ?? return if native_debug_cut(memory, address, 24) { Val(NATIVE_DEBUG_CUT_OFF) } else { None }
+    native_debug_value_text(value, 0, memory, quoted)
+}
+
+// The String whose 24 bytes start at `at` in `bytes` (JetRuntime Text.jet):
+// up to 23 bytes held in the value itself, its last byte 0xC0 plus their
+// count; else the address of its bytes and their count in its first two
+// words.
+native_debug_value_text: fn(bytes: [U8], at: Int, memory: NativeMemory, quoted: Bool) -> String? {
+    if at < 0 || at + 24 > bytes.len() { return None }
+    tag: Int{bytes[at + 23]}
+    if tag >= 0xc0 {
+        held: tag - 0xc0
+        if held > 23 { return None }
+        return native_debug_text_shown(bytes[at..<at + held], held, quoted)
+    }
+    data: native_number(bytes, at, 8, X64DebugEncoding.Signed)
+    length: native_number(bytes, at + 8, 8, X64DebugEncoding.Signed)
     if length < 0 { return None }
     shown: if length > NATIVE_DEBUG_SHOWN_BYTES { NATIVE_DEBUG_SHOWN_BYTES } else { length }
-    bytes: if shown == 0 { [U8]{} } else { native_debug_bytes(memory, header[0], shown) ?? return if native_debug_cut(memory, header[0], shown) { Val(NATIVE_DEBUG_CUT_OFF) } else { None } }
+    read: if shown == 0 { [U8]{} } else { native_debug_bytes(memory, data, shown) ?? return if native_debug_cut(memory, data, shown) { Val(NATIVE_DEBUG_CUT_OFF) } else { None } }
+    native_debug_text_shown(read, length, quoted)
+}
+
+// The first bytes `bytes` of a String of `length` bytes as the debugger
+// shows it (native_debug_text).
+native_debug_text_shown: fn(bytes: [U8], length: Int, quoted: Bool) -> String? {
     lossy: String.from_bytes_lossy(bytes)
     text: if quoted { native_debug_text_literal(lossy) } else { lossy }
-    if length > shown { return Val("{text}… ({length} bytes)") }
+    if length > bytes.len() { return Val("{text}… ({length} bytes)") }
     Val(text)
 }
 
@@ -8204,7 +8227,7 @@ native_debug_view_shown: fn(image: NativeImage, memory: NativeMemory, ty: Int, a
         ^label: NATIVE_DEBUG_UNAVAILABLE.copy()
         ^value: NATIVE_DEBUG_UNAVAILABLE.copy()
         loop member in image.members[found.group] {
-            text: native_debug_text(native_number(stored, k * size + member.offset, 8, X64DebugEncoding.Signed), memory) ?? NATIVE_DEBUG_UNAVAILABLE
+            text: native_debug_value_text(stored, k * size + member.offset, memory, false) ?? NATIVE_DEBUG_UNAVAILABLE
             if member.name == "label" { label = text.copy() }
             if member.name == "value" { value = text }
         }

@@ -244,8 +244,9 @@ ir_test_bool: fn(m: ^IRModule, b: ^IRBuilder, value: Bool) -> Int {
     slot
 }
 
-// The environment variable `name`: a String slot, null when it is unset.
-// String drop accepts null; every other read is guarded by its presence.
+// The environment variable `name`: the runtime's text handle word, null when
+// it is unset. Every read is a runtime call (its text readers take a handle)
+// guarded by its presence; ir_test_env_drop drops it.
 ir_test_env: fn(m: ^IRModule, b: ^IRBuilder, name: String) -> Int {
     pointer_row: ir_pointer_row(^m)
     word_row: ir_word_row(^m)
@@ -256,13 +257,16 @@ ir_test_env: fn(m: ^IRModule, b: ^IRBuilder, name: String) -> Int {
     ir_emit(^b.f, IROp.Store, -1, slot, 0, zero, b.line)
     _: ir_runtime(^m, ^b, "jet_std_env_get", [Int]{key, slot}, word_row)
     ir_test_drop(m, ^b, key)
-    string_row: ir_string_row(^m)
-    ir_load_at(m, ^b, slot, 0, string_row)
+    ir_load_word(^m, ^b, slot, 0)
 }
 
-// Whether the pointer-sized `value` is not null: compared as a raw word,
-// since a String `!=` is a text comparison. The word is a Move, a plain
-// transfer (a String Copy clones, which a null text cannot).
+// Drops an ir_test_env handle word (String drop accepts null).
+ir_test_env_drop: fn(m: ^IRModule, b: ^IRBuilder, handle: Int) {
+    _: ir_runtime(^m, ^b, "jet_rt_string_drop", [Int]{handle}, -1)
+}
+
+// Whether the ir_test_env handle word `value` is not null: compared as a raw
+// word.
 ir_test_present: fn(m: ^IRModule, b: ^IRBuilder, value: Int) -> Int {
     pointer_row: ir_pointer_row(^m)
     word: ir_temp(m, ^b, pointer_row)
@@ -285,7 +289,6 @@ ir_test_invoke: fn(m: ^IRModule, p: IRProgram, body: Int, failures: ^[IRBuildFai
     b.line = m.functions[body].line
     span: Span{start: 0, end: 0}
     pointer_row: ir_pointer_row(^m)
-    string_row: ir_string_row(^m)
     env_name: ir_intern_name(^m, "env")
     env: ir_new_slot(^b, pointer_row, IRSlotKind.Param, env_name)
     b.f.result = pointer_row
@@ -314,10 +317,9 @@ ir_test_invoke: fn(m: ^IRModule, p: IRProgram, body: Int, failures: ^[IRBuildFai
                     err_row: ir_value_type(^m, p, err_ty) ?? pointer_row
                     error: ir_load_at(m, ^b, result, 8, err_row)
                     text: ir_render(^m, p, ^b, err_ty, error, IRRender.Debug, span)
-                    // The returned message outlives the dropped carrier.
-                    owned: if text >= 0 && b.fresh[text] { text } else { ir_runtime(^m, ^b, "jet_rt_string_clone", [Int]{text}, string_row) }
+                    // The returned message's handle outlives the dropped carrier.
+                    owned_word: ir_test_message_word(^m, ^b, text)
                     ir_test_drop(m, ^b, result)
-                    owned_word: ir_test_message_word(^m, ^b, owned)
                     ir_emit(^b.f, IROp.Return, -1, owned_word, -1, -1, b.line)
                     ir_end(^b.f, b.line)
                 }
@@ -344,12 +346,13 @@ ir_test_invoke: fn(m: ^IRModule, p: IRProgram, body: Int, failures: ^[IRBuildFai
     ir_test_finish(^m, p, b, ^failures)
 }
 
-// The pointer word test.invoke returns for the owned failure message `text`:
-// the String moves out as its header pointer, which the test runtime takes.
+// The pointer word test.invoke returns for the failure message `text`: an
+// owned handle of it (jet_rt_string_hold), which the test runtime takes;
+// `text` itself is released when the frame owned it.
 ir_test_message_word: fn(m: ^IRModule, b: ^IRBuilder, text: Int) -> Int {
-    pointer_row: ir_pointer_row(^m)
-    word: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.Move, word, text, -1, -1, b.line)
+    row: ir_pointer_row(^m)
+    word: ir_runtime(^m, ^b, "jet_rt_string_hold", [Int]{text}, row)
+    ir_release(m, ^b, text)
     word
 }
 
@@ -370,7 +373,7 @@ ir_test_property_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, body: Int, 
     ir_test_property_reject(^m, p, ^b, row, ctx, values)
     if ir_failed(b) { return -1 }
     pointer_row: ir_pointer_row(^m)
-    string_row: ir_string_row(^m)
+    word_row: ir_word_row(^m)
     builder: ir_runtime(^m, ^b, "jet_rt_string_builder_new", [Int]{}, pointer_row)
     b.fresh[builder] = false
     loop (index, param) in params {
@@ -379,9 +382,9 @@ ir_test_property_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, body: Int, 
         ir_render_push(^m, p, ^b, builder, values[index], IRRender.Debug, true, span)
         if ir_failed(b) { return -1 }
     }
-    text: ir_runtime(^m, ^b, "jet_rt_string_builder_finish", [Int]{builder}, string_row)
-    _: ir_runtime(^m, ^b, "jet_rt_test_property_inputs", [Int]{ctx, text}, -1)
-    b.fresh[text] = false
+    // The context takes the rendered inputs as an owned handle word.
+    inputs: ir_runtime(^m, ^b, "jet_rt_string_builder_finish", [Int]{builder}, word_row)
+    _: ir_runtime(^m, ^b, "jet_rt_test_property_inputs", [Int]{ctx, inputs}, -1)
     result: ir_call_row_values(^m, p, ^b, row, values, span)
     if result >= 0 { b.fresh[result] = false }
     result
@@ -609,7 +612,9 @@ ir_test_stream: fn(m: ^IRModule, b: ^IRBuilder, handle: Int, id: Int, path: Int)
     string_row: ir_string_row(^m)
     outcome: ir_runtime(^m, ^b, "jet_rt_test_join", [Int]{handle}, pointer_row)
     wire: ir_runtime(^m, ^b, "jet_rt_test_outcome_wire", [Int]{outcome}, string_row)
-    ir_push_static(^m, ^b, wire, "\n")
+    newline: ir_test_text(^m, ^b, "\n")
+    ir_append(^m, ^b, wire, newline)
+    ir_test_drop(m, ^b, newline)
     identity: ir_test_text(^m, ^b, "JET_NATIVE_TEST {id}\n")
     ir_test_append(^m, ^b, path, identity)
     ir_test_append(^m, ^b, path, wire)
@@ -629,7 +634,7 @@ ir_test_report: fn(m: ^IRModule, b: ^IRBuilder, path: Int) {
     error_slot: ir_temp(m, ^b, pointer_row)
     ir_emit(^b.f, IROp.Offset, error_slot, cells, 8, -1, b.line)
     status: ir_runtime(^m, ^b, "jet_rt_test_read", [Int]{path, cells, error_slot}, word_row)
-    ir_test_drop(m, ^b, path)
+    ir_test_env_drop(^m, ^b, path)
     zero: ir_word_const(^m, ^b, 0)
     failed: ir_bool_op(^m, ^b, IROp.Eq, status, zero)
     ir_open_if(^b.f, failed, b.line)
@@ -639,7 +644,7 @@ ir_test_report: fn(m: ^IRModule, b: ^IRBuilder, path: Int) {
     _: ir_runtime(^m, ^b, "jet_rt_entry_error_exit", [Int]{text}, -1)
     ir_emit(^b.f, IROp.Unreachable, -1, -1, -1, -1, b.line)
     ir_end(^b.f, b.line)
-    wire: ir_load_at(m, ^b, cells, 0, string_row)
+    wire: ir_text_take_at(^m, ^b, cells, 0)
     ok: ir_runtime(^m, ^b, "jet_rt_test_finish_wire", [Int]{wire}, bool_row)
     ir_test_drop(m, ^b, wire)
     rejected: ir_temp(m, ^b, bool_row)
@@ -715,7 +720,7 @@ ir_test_main: fn(m: ^IRModule, p: IRProgram, harness: IRTestHarness, bodies: [In
         ir_test_call_override(^m, ^b, override)
         plan: ir_test_env(^m, ^b, TEST_SETTINGS_PLAN_ENV)
         planning: ir_test_present(^m, ^b, plan)
-        ir_test_drop(m, ^b, plan)
+        ir_test_env_drop(^m, ^b, plan)
         ir_open_if(^b.f, planning, b.line)
         ir_test_exit(^m, ^b, 0)
         ir_end(^b.f, b.line)
@@ -784,8 +789,8 @@ ir_test_main: fn(m: ^IRModule, p: IRProgram, harness: IRTestHarness, bodies: [In
         }
         ir_end(^b.f, b.line)
     }
-    ir_test_drop(m, ^b, selected)
-    ir_test_drop(m, ^b, records_path)
+    ir_test_env_drop(^m, ^b, selected)
+    ir_test_env_drop(^m, ^b, records_path)
     ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, b.line)
     ir_test_finish(^m, p, b, ^failures)
 }

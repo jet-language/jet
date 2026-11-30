@@ -620,15 +620,16 @@ jet_target_layout_native_aggregate_facts: fn(names: [String], layouts: [ByteLayo
 }
 
 // The bytes a value of `ty` takes as a member of a struct the native code
-// generator lays out, None when unknown. Int, Float, Char, String, Option,
-// Result, enums, raw pointers, closures, trait values and Shared handles are
-// one word; an IntN packs into 1, 2, 4 or 8 bytes; a List is its 24-byte
-// header; a record is its members inline (jet_target_layout_native_record).
+// generator lays out, None when unknown. Int, Float, Char, Option, Result,
+// enums, raw pointers, closures, trait values and Shared handles are one
+// word; an IntN packs into 1, 2, 4 or 8 bytes; a String is its 24-byte value
+// and a List its 24-byte header; a record is its members inline
+// (jet_target_layout_native_record).
 // Core declarations are carried by the runtime, not by their declared fields,
 // and stay unknown.
 jet_target_layout_native_type: fn(engine: TargetLayoutEngine, ty: Type, owner_qualified_name: String, query: ^JetTargetLayoutQuery) -> ByteLayout? {
     if ty == {
-        .Int | .Float | .Char | .String | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Shared(_) -> Val(jet_target_layout_scalar(8))
+        .Int | .Float | .Char | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Shared(_) -> Val(jet_target_layout_scalar(8))
         .Bool -> Val(jet_target_layout_scalar(1))
         .Float32 -> Val(jet_target_layout_scalar(4))
         .IntN(_, bits) -> {
@@ -642,7 +643,7 @@ jet_target_layout_native_type: fn(engine: TargetLayoutEngine, ty: Type, owner_qu
                 },
             ))
         }
-        .List(_) -> Val(ByteLayout{size: 24, alignment: 8, stride: 24})
+        .String | .List(_) -> Val(ByteLayout{size: 24, alignment: 8, stride: 24})
         .InlineRange(base, _, _) | .Tagged(_, base) | .Quantity(base, _) -> jet_target_layout_native_type(engine, base, owner_qualified_name, ^query)
         .Never -> jet_target_layout_native_named(engine, "Never", owner_qualified_name, ^query)
         .Named(name) -> jet_target_layout_native_named(engine, name, owner_qualified_name, ^query)
@@ -669,7 +670,8 @@ jet_target_layout_native_named: fn(engine: TargetLayoutEngine, name: String, own
         return jet_target_layout_native_type(engine, numeric, owner_qualified_name, ^query)
     }
     if name == "Bool" { return Val(jet_target_layout_scalar(1)) }
-    if name == "Char" || name == "String" { return Val(jet_target_layout_scalar(8)) }
+    if name == "Char" { return Val(jet_target_layout_scalar(8)) }
+    if name == "String" { return Val(ByteLayout{size: 24, alignment: 8, stride: 24}) }
     if name == "Unit" || name == "()" { return Val(ByteLayout{size: 0, alignment: 1, stride: 0}) }
     resolved_name: jet_target_layout_resolved_name(engine, owner_qualified_name, name)
     if jet_target_layout_numeric_type(resolved_name) == .Val(numeric_resolved) {

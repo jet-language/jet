@@ -75,7 +75,8 @@ xp_types: fn(m: ^IRModule) -> XPTypes {
     XPTypes{
         int: ir_intern_type(m, "Int", IRType{ty: TYPE_ID_INT, kind: IRTypeKind.Int, size: 8, align: 8, class: IRClass.Integer, signed: true, bits: 64, drop: "jet_rt_int_drop"}),
         bool: ir_intern_type(m, "Bool", IRType{ty: TYPE_ID_BOOL, kind: IRTypeKind.Bool, size: 1, align: 1, class: IRClass.Integer, signed: false, bits: 8, drop: ""}),
-        string: ir_intern_type(m, "String", IRType{ty: TYPE_ID_STRING, kind: IRTypeKind.String, size: 8, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: "jet_rt_string_drop"}),
+        // String: a slot holds the address of its 24-byte value.
+        string: ir_intern_type(m, "String", IRType{ty: TYPE_ID_STRING, kind: IRTypeKind.Aggregate, size: 24, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: "jet_rt_string_drop", clone: "jet_rt_string_clone_into"}),
         float: ir_intern_type(m, "Float", IRType{ty: TYPE_ID_FLOAT, kind: IRTypeKind.Float, size: 8, align: 8, class: IRClass.Float, signed: true, bits: 64, drop: ""}),
         i32: ir_intern_type(m, "I32", IRType{ty: TYPE_ID_I32, kind: IRTypeKind.Word, size: 4, align: 4, class: IRClass.Integer, signed: true, bits: 32, drop: ""}),
         u8: ir_intern_type(m, "U8", IRType{ty: TYPE_ID_U8, kind: IRTypeKind.Word, size: 1, align: 1, class: IRClass.Integer, signed: false, bits: 8, drop: ""}),
@@ -136,6 +137,13 @@ xp_text: fn(m: ^IRModule, f: ^IRFunction, t: XPTypes, text: String) -> Int {
     slot
 }
 
+// A fresh frame cell for a String value a runtime `_into` route writes.
+xp_text_cell: fn(f: ^IRFunction, t: XPTypes) -> Int {
+    slot: xp_temp(f, t.string)
+    ^_: ir_emit(f, IROp.StackAddress, slot, 24, 8, -1, 0)
+    slot
+}
+
 xp_runtime: fn(m: ^IRModule, f: ^IRFunction, name: String, args: [Int], dst: Int) {
     start: ir_args(f, args)
     ^_: ir_emit(f, IROp.CallRuntime, dst, ir_intern_name(m, name), start, args.len(), 0)
@@ -168,10 +176,10 @@ xp_print_text: fn(m: ^IRModule, f: ^IRFunction, t: XPTypes, text: String) {
     xp_drop(f, slot)
 }
 
-// print("{value}") through the display routine `symbol`.
+// print("{value}") through the display routine `symbol` (its `_into` twin).
 xp_print_value: fn(m: ^IRModule, f: ^IRFunction, t: XPTypes, symbol: String, value: Int) {
-    text: xp_temp(f, t.string)
-    xp_runtime(m, f, symbol, [Int]{value}, text)
+    text: xp_text_cell(f, t)
+    xp_runtime(m, f, "{symbol}_into", [Int]{text, value}, -1)
     xp_print(m, f, t, text)
     xp_drop(f, text)
 }
@@ -422,7 +430,8 @@ xp_strings: fn() -> IRModule {
     name: xp_param(m, greet, t.string, "name")
     greet.result = t.string
     hello: xp_text(m, greet, t, "hello, ")
-    greeting: xp_new(greet, t.string, IROp.Concat, hello, name)
+    greeting: xp_text_cell(greet, t)
+    xp_runtime(m, greet, "jet_rt_string_concat_into", [Int]{greeting, hello, name}, -1)
     xp_drop(greet, hello)
     xp_return(greet, greeting)
     greet_row: xp_add(m, greet)
@@ -434,12 +443,12 @@ xp_strings: fn() -> IRModule {
     xp_call(f, greet_row, [Int]{a}, b)
     xp_print(m, f, t, b)
     bang: xp_text(m, f, t, "!")
-    c: xp_local(m, f, t.string, "c")
-    xp_op(f, IROp.Concat, c, b, bang)
+    c: xp_text_cell(f, t)
+    xp_runtime(m, f, "jet_rt_string_concat_into", [Int]{c, b, bang}, -1)
     xp_print(m, f, t, c)
-    // A String Copy is jet_rt_string_clone.
-    d: xp_local(m, f, t.string, "d")
-    ^_: ir_emit(f, IROp.Copy, d, c, -1, -1, 0)
+    // A String Copy is jet_rt_string_clone_into.
+    d: xp_text_cell(f, t)
+    xp_runtime(m, f, "jet_rt_string_clone_into", [Int]{d, c}, -1)
     xp_print(m, f, t, d)
     xp_drop(f, d)
     expected: xp_text(m, f, t, "hello, jet!")
@@ -463,14 +472,14 @@ xp_strings: fn() -> IRModule {
         length: xp_const(f, t.int, piece.bytes().len())
         xp_runtime(m, f, "jet_rt_string_builder_push_static", [Int]{builder, bytes, length}, -1)
         if index == 0 {
-            shown: xp_temp(f, t.string)
-            xp_runtime(m, f, "jet_rt_int_to_string", [Int]{n}, shown)
+            shown: xp_text_cell(f, t)
+            xp_runtime(m, f, "jet_rt_int_to_string_into", [Int]{shown, n}, -1)
             xp_runtime(m, f, "jet_rt_string_builder_push", [Int]{builder, shown}, -1)
             xp_drop(f, shown)
         } else { xp_runtime(m, f, "jet_rt_string_builder_push", [Int]{builder, a}, -1) }
     }
-    line: xp_temp(f, t.string)
-    xp_runtime(m, f, "jet_rt_string_builder_finish", [Int]{builder}, line)
+    line: xp_text_cell(f, t)
+    xp_runtime(m, f, "jet_rt_string_builder_finish_into", [Int]{line, builder}, -1)
     xp_print(m, f, t, line)
     drops: [Int]{line, n, expected, c, bang, b, a}
     loop slot in drops { xp_drop(f, slot) }
@@ -493,8 +502,8 @@ xp_ownership: fn() -> IRModule {
     xp_print_int(m, f, t, y)
     moved: xp_text(m, f, t, "moved")
     bang: xp_text(m, f, t, "!")
-    s: xp_local(m, f, t.string, "s")
-    xp_op(f, IROp.Concat, s, moved, bang)
+    s: xp_text_cell(f, t)
+    xp_runtime(m, f, "jet_rt_string_concat_into", [Int]{s, moved, bang}, -1)
     // Move ends `s`; only `t` is released afterwards, by Close.
     owner: xp_local(m, f, t.string, "t")
     ^_: ir_emit(f, IROp.Move, owner, s, -1, -1, 0)

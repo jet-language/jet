@@ -3551,7 +3551,7 @@ ir_owned_member: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, receiver: Int, nam
 // (jet_ir_closure_drop) a null box.
 ir_zeroable: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
     kind: m.types[row].kind
-    if m.types[row].drop == "" || kind == .Int || kind == .String || m.types[row].drop == "jet_rt_int_drop" {
+    if m.types[row].drop == "" || kind == .Int || ir_text_row(m, row) || m.types[row].drop == "jet_rt_int_drop" {
         return true
     }
     if kind == .Pointer {
@@ -3576,6 +3576,14 @@ ir_zero_drops: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, offset: 
     if m.types[row].kind != .Aggregate {
         zero: ir_word_const(^m, ^b, 0)
         ir_emit(^b.f, IROp.Store, -1, base, offset, zero, b.line)
+        return
+    }
+    if ir_text_row(m, row) {
+        // All three words zero: the empty static text, whose drop ends nothing.
+        zero: ir_word_const(^m, ^b, 0)
+        ir_emit(^b.f, IROp.Store, -1, base, offset, zero, b.line)
+        ir_emit(^b.f, IROp.Store, -1, base, offset + 8, zero, b.line)
+        ir_emit(^b.f, IROp.Store, -1, base, offset + 16, zero, b.line)
         return
     }
     if ir_counted_entry(^m, p, row) != None {
@@ -4011,13 +4019,113 @@ ir_type_fail: fn(b: ^IRBuilder, span: Span, ty: Type) -> Int {
 }
 
 // A runtime route call with a fresh result of type row `ty` (-1: none).
-// A route that can deliver a runtime stop is followed by its stop check.
+// A route that can deliver a runtime stop is followed by its stop check. A
+// route crossing a List of Strings calls its `_strided` twin, which takes
+// the 24-byte element stride last (ir_text_strided).
 ir_runtime: fn(m: ^IRModule, b: ^IRBuilder, symbol: String, args: [Int], ty: Int) -> Int {
+    if ir_text_row(m, ty) { return ir_runtime_text(^m, ^b, symbol, args, ty) }
+    if ir_text_strided(symbol) {
+        ^strided: args
+        strided.push(ir_word_const(^m, ^b, 24))
+        return ir_runtime(^m, ^b, "{symbol}_strided", strided, ty)
+    }
     dst: if ty >= 0 { ir_fresh_temp(m, ^b, ty) } else { -1 }
     start: ir_args(^b.f, args)
     ir_emit(^b.f, IROp.CallRuntime, dst, ir_intern_name(^m, symbol), start, args.len(), b.line)
     if ir_route_can_stop(m, symbol) { ir_stop_check(^m, ^b) }
     dst
+}
+
+// Whether runtime route `symbol` crosses a List of Strings (a parameter or
+// result carrier List{Text}) as handle words, where its `_strided` twin
+// reads and writes the List's own elements at a stride it is given.
+ir_text_strided: fn(symbol: String) -> Bool {
+    if symbol == {
+        "jet_authority_from_rights" | "jet_byte_buffer_join" | "jet_byte_buffer_lines" | "jet_byte_buffer_split"
+            | "jet_coll_chain_push" | "jet_coll_counter_elements" | "jet_coll_counter_from" | "jet_coll_counter_names"
+            | "jet_coll_map_keys" | "jet_coll_map_values" | "jet_dyn_keys" | "jet_fs_xattr_names"
+            | "jet_game_scene_query" | "jet_mod_read_context_raw" | "jet_net_dns_ptr" | "jet_net_dns_ptr_lookup"
+            | "jet_net_dns_txt" | "jet_net_dns_txt_at_lookup" | "jet_net_dns_txt_lookup" | "jet_process_spec_args_extend"
+            | "jet_process_spec_fields_raw" | "jet_std_io_args" | "jet_string_lines" | "jet_string_words" | "jet_watcher_poll" -> true
+        else -> false
+    }
+}
+
+// A runtime call whose result is a String (type row `ty`): the 24-byte
+// value goes into a fresh frame cell. A route with an `_into` twin
+// (ir_text_into) writes it there itself, the cell first; any other answers a
+// handle the cell settles (jet_rt_string_into, audit §10.6).
+ir_runtime_text: fn(m: ^IRModule, b: ^IRBuilder, symbol: String, args: [Int], ty: Int) -> Int {
+    cell: ir_fresh_temp(m, ^b, ty)
+    ir_emit(^b.f, IROp.StackAddress, cell, 24, 8, -1, b.line)
+    into: ir_text_into(symbol)
+    if into != "" {
+        ^full: [Int]{cell}
+        loop arg in args { full.push(arg) }
+        _: ir_runtime(^m, ^b, into, full, -1)
+        return cell
+    }
+    word_row: ir_word_row(^m)
+    handle: ir_runtime(^m, ^b, symbol, args, word_row)
+    b.fresh[handle] = false
+    _: ir_runtime(^m, ^b, "jet_rt_string_into", [Int]{cell, handle}, -1)
+    cell
+}
+
+// The owned String value of the owned runtime handle word `handle` (a
+// runtime out cell's or record's), settled into a fresh frame cell
+// (jet_rt_string_into); the handle is the cell's now.
+ir_text_take: fn(m: ^IRModule, b: ^IRBuilder, handle: Int) -> Int {
+    row: ir_string_row(^m)
+    cell: ir_fresh_temp(m, ^b, row)
+    ir_emit(^b.f, IROp.StackAddress, cell, 24, 8, -1, b.line)
+    if handle >= 0 && handle < b.fresh.len() { b.fresh[handle] = false }
+    _: ir_runtime(^m, ^b, "jet_rt_string_into", [Int]{cell, handle}, -1)
+    cell
+}
+
+// ir_text_take of the handle word at byte `offset` of `base`.
+ir_text_take_at: fn(m: ^IRModule, b: ^IRBuilder, base: Int, offset: Int) -> Int {
+    handle: ir_load_word(^m, ^b, base, offset)
+    ir_text_take(^m, ^b, handle)
+}
+
+// The owned runtime handle word of String value `value`, for storage the
+// runtime owns (a runtime record, list or channel slot): a clone of it
+// (jet_rt_string_hold), `value` itself released when the frame owned it.
+ir_text_hold: fn(m: ^IRModule, b: ^IRBuilder, value: Int) -> Int {
+    word_row: ir_word_row(^m)
+    held: ir_runtime(^m, ^b, "jet_rt_string_hold", [Int]{value}, word_row)
+    ir_release(m, ^b, value)
+    held
+}
+
+// The `_into` twin of runtime route `symbol` whose String result it writes
+// into a cell passed first, its other arguments unchanged ("" when it has
+// none; `symbol` when it is one already). Each twin's base answers a handle
+// (JetRuntime, audit §10.6).
+ir_text_into: fn(symbol: String) -> String {
+    if symbol == {
+        "jet_rt_string_clone_into" | "jet_rt_string_into" -> symbol
+        "jet_fmt_decimal" | "jet_fmt_grouped" | "jet_fmt_quantity" | "jet_raw_bytes_into_text"
+            | "jet_rt_bool_to_string" | "jet_rt_c_string_unpack" | "jet_rt_char_to_string"
+            | "jet_rt_float32_debug" | "jet_rt_float32_to_string" | "jet_rt_float_debug" | "jet_rt_float_to_string"
+            | "jet_rt_i64_to_string" | "jet_rt_int_to_string" | "jet_rt_u64_to_string"
+            | "jet_rt_string_append" | "jet_rt_string_append_value" | "jet_rt_string_builder_finish"
+            | "jet_rt_string_clear" | "jet_rt_string_clone" | "jet_rt_string_concat" | "jet_rt_string_concat_value"
+            | "jet_rt_string_from_static" | "jet_rt_string_insert" | "jet_rt_string_move" | "jet_rt_string_push" | "jet_rt_string_remove"
+            | "jet_rt_string_reserve" | "jet_rt_string_serve" | "jet_rt_string_truncate" | "jet_rt_string_with_capacity"
+            | "jet_string_after" | "jet_string_before" | "jet_string_byte_slice" | "jet_string_copy"
+            | "jet_string_from_bytes_lossy" | "jet_string_repeat" | "jet_string_replace" | "jet_string_slice"
+            | "jet_string_slice_builtin"
+            | "jet_text_ascii_lower" | "jet_text_ascii_upper" | "jet_text_capitalize" | "jet_text_casefold"
+            | "jet_text_center_ref" | "jet_text_expandtabs" | "jet_text_nfc" | "jet_text_normalize_nfc"
+            | "jet_text_pad_end_ref" | "jet_text_pad_start_ref" | "jet_text_parse_lstrip" | "jet_text_parse_rstrip"
+            | "jet_text_parse_strip" | "jet_text_remove_prefix" | "jet_text_remove_suffix" | "jet_text_reverse"
+            | "jet_text_swapcase" | "jet_text_title" | "jet_text_trim_end" | "jet_text_trim_start" | "jet_text_zfill_ref"
+            | "jet_unicode_lower" | "jet_unicode_trim" | "jet_unicode_upper" -> "{symbol}_into"
+        else -> ""
+    }
 }
 
 // Stop points (Docs/Research/jet-backend-design-2026-10-01.md "Stop
@@ -4399,7 +4507,7 @@ ir_recursion_drop_slots: fn(f: ^IRFunction, written: [Int]) {
                 if d >= min_w && d <= max_w { dropped[d] = false }
                 if a >= min_w && a <= max_w { dropped[a] = false }
             }
-            .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Concat -> {
+            .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {
                 if d >= min_w && d <= max_w { dropped[d] = false }
                 if a >= min_w && a <= max_w { dropped[a] = false }
                 if b >= min_w && b <= max_w { dropped[b] = false }
@@ -4465,7 +4573,7 @@ ir_recursion_drop_slots: fn(f: ^IRFunction, written: [Int]) {
                 a: f.a[at]
                 if a >= min_w { f.a[at] = renamed[a] }
             }
-            .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Concat -> {
+            .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {
                 d: f.dst[at]
                 if d >= min_w { f.dst[at] = renamed[d] }
                 a: f.a[at]
@@ -4665,7 +4773,7 @@ ir_op_can_stop: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
         .Div | .Rem | .FloorDiv | .Mod -> kind == .Int || kind == .Word
         .Shl | .Shr -> kind == .Int || trap
         .Add | .Sub | .Mul | .Neg -> trap
-        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .BitAnd | .BitOr | .BitXor | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
+        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .BitAnd | .BitOr | .BitXor | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
     }
 }
 
@@ -4957,6 +5065,22 @@ ir_alloc_served: fn(m: IRModule, row: Int) -> IRAllocServed? {
 
 ir_string_row: fn(m: ^IRModule) -> Int { ir_type_row(^m, Type.String) ?? 0 }
 
+// A String's drop and clone (JetRuntime Text.jet): the value at an address
+// ends; a clone writes a value of its own into the result cell.
+IR_TEXT_DROP: "jet_rt_string_drop"
+IR_TEXT_CLONE: "jet_rt_string_clone_into"
+
+// Whether type row `row` is a String's: the 24-byte layout A value (audit
+// §10.6), an aggregate the builder passes by address.
+ir_text_row: fn(m: IRModule, row: Int) -> Bool {
+    row >= 0 && row < m.types.len() && m.types[row].kind == .Aggregate && m.types[row].drop == IR_TEXT_DROP
+}
+
+// Whether `slot` holds a String (ir_text_row).
+ir_text_slot: fn(m: IRModule, b: IRBuilder, slot: Int) -> Bool {
+    slot >= 0 && ir_text_row(m, b.f.slot_type[slot])
+}
+
 // A source location argument triple: (path address, path length, line).
 ir_location: fn(m: ^IRModule, b: ^IRBuilder, line: Int) -> [Int] {
     path: b.f.source_file
@@ -5093,8 +5217,25 @@ ir_word_op: fn(m: ^IRModule, b: ^IRBuilder, op: IROp, left: Int, right: Int) -> 
     slot
 }
 
+// `left op right` as a Bool. Two String values compare by their bytes
+// (jet_rt_string_eq, jet_rt_string_compare): no comparison reads a value.
 ir_bool_op: fn(m: ^IRModule, b: ^IRBuilder, op: IROp, left: Int, right: Int) -> Int {
     bool_row: ir_type_row(^m, Type.Bool) ?? 0
+    if ir_text_slot(m, b, left) {
+        if op == .Eq { return ir_runtime(^m, ^b, "jet_rt_string_eq", [Int]{left, right}, bool_row) }
+        if op == .Ne {
+            same: ir_runtime(^m, ^b, "jet_rt_string_eq", [Int]{left, right}, bool_row)
+            differ: ir_temp(m, ^b, bool_row)
+            ir_emit(^b.f, IROp.Not, differ, same, -1, -1, b.line)
+            return differ
+        }
+        word_row: ir_word_row(^m)
+        order: ir_runtime(^m, ^b, "jet_rt_string_compare", [Int]{left, right}, word_row)
+        zero: ir_word_const(^m, ^b, 0)
+        ordered: ir_temp(m, ^b, bool_row)
+        ir_emit(^b.f, op, ordered, order, zero, -1, b.line)
+        return ordered
+    }
     slot: ir_temp(m, ^b, bool_row)
     ir_emit(^b.f, op, slot, left, right, -1, b.line)
     slot

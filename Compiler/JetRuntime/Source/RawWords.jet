@@ -191,6 +191,57 @@ RT_FILL_STRING_FROM: I64{2048}
     target
 }
 
+// The length of the NUL-terminated string at `text`, 32 bytes a step
+// (os_zero_mask_32_i64): the first step reads the 32-aligned block holding
+// `text` and drops the lanes before it. An aligned block never crosses a
+// page, so no step reads a page the string does not reach.
+#Export(c) strlen: fn(text: I64) -> I64 {
+    #Unsafe("C hands a NUL-terminated string at text; each 32-aligned block up to its terminator shares a page with one of its bytes") {
+        ^block: text & I64{-32}
+        ^mask: os_zero_mask_32_i64(block) >> (text & I64{31})
+        if (mask != I64{0}) { return rt_low_bit(mask) }
+        loop {
+            block = wrapping(block + I64{32})
+            mask = os_zero_mask_32_i64(block)
+            if (mask != I64{0}) { return wrapping(wrapping(block - text) + rt_low_bit(mask)) }
+        }
+    }
+    I64{0}
+}
+
+// The first of `count` bytes at `source` equal to the low byte of `value`,
+// or 0 for none: the word-at-a-time search of the runtime's text
+// (Text.jet rt_text_find_byte), which reads no byte past `count`.
+#Export(c) memchr: fn(source: I64, value: I64, count: I64) -> I64 {
+    if (count <= I64{0}) { return I64{0} }
+    found: rt_text_find_byte(source, count, value & I64{255}, I64{0}, false)
+    if (found < I64{0}) { I64{0} } else { wrapping(source + found) }
+}
+
+// The index of the lowest set bit of nonzero `mask` below bit 32.
+rt_low_bit: fn(mask: I64) -> I64 {
+    ^at: I64{0}
+    ^rest: mask
+    if (rest & I64{65535} == I64{0}) {
+        at = I64{16}
+        rest = rest >> I64{16}
+    }
+    if (rest & I64{255} == I64{0}) {
+        at = wrapping(at + I64{8})
+        rest = rest >> I64{8}
+    }
+    if (rest & I64{15} == I64{0}) {
+        at = wrapping(at + I64{4})
+        rest = rest >> I64{4}
+    }
+    if (rest & I64{3} == I64{0}) {
+        at = wrapping(at + I64{2})
+        rest = rest >> I64{2}
+    }
+    if (rest & I64{1} == I64{0}) { at = wrapping(at + I64{1}) }
+    at
+}
+
 // The first differing byte of the two ranges, as unsigned bytes: below zero
 // when `left`'s is lower, above when higher, 0 when the ranges are equal.
 // It is also the native lowering's equality of two Lists of plain data

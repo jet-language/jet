@@ -959,7 +959,7 @@ patch_cc: fn(op: IROp, unsigned: Bool) -> Int {
         .Le -> if unsigned { 6 } else { 14 }
         .Gt -> if unsigned { 7 } else { 15 }
         .Ge -> if unsigned { 3 } else { 13 }
-        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> 4
+        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> 4
     }
 }
 
@@ -2015,40 +2015,6 @@ patch_transfer: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, m: IRModule, f: IR
             }
             return
         }
-        if k == O0_KIND_STRING {
-            if p.in_stop_edge {
-                patch_load_slot(^p, 7, src)
-                patch_call_out(^p, f, patch_make_rt(fast, 0, O0_RT_STRING_CLONE), false, -1)
-                patch_store_slot(^p, dst, 0)
-                return
-            }
-            patch_load_slot(^p, 0, src)
-            patch_ensure(^p, 48)
-            hb: p.pos
-            p.pos = o0_st_str_clone_head(^p.code, hb)
-            patch_store_slot(^p, dst, 0)
-            ib: p.pos
-            p.pos = if m.single_thread { o0_st_str_inc_st(^p.code, ib) } else { o0_st_str_inc_mt(^p.code, ib) }
-            p.rax_slot = -1
-            s1: p.cold_sites.len()
-            p.cold_sites.push(hb + 9)
-            p.cold_sites.push(hb + 22)
-            ^cold: patch_cold_new(IRX64ColdKind.Route, s1, 2)
-            cold.resume = p.pos
-            cold.sym_id = O0_RT_STRING_CLONE
-            cold.left = src
-            cold.dst = dst
-            cold.at = at
-            p.colds.push(cold)
-            s2: p.cold_sites.len()
-            p.cold_sites.push(ib + (if m.single_thread { 6 } else { 7 }))
-            ^ovf: patch_cold_new(IRX64ColdKind.Route, s2, 1)
-            ovf.resume = p.pos
-            ovf.sym_id = O0_RT_PANIC_OVERFLOW
-            ovf.at = at
-            p.colds.push(ovf)
-            return
-        }
         ty: m.types[trow]
         p.errors.push("{f.name}: Copy of {ir_kind_name(ty.kind)} with drop {ty.drop} has no clone route")
         return
@@ -2135,24 +2101,6 @@ patch_drop_slot: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, m: IRModule, f: I
             p.pos = o0_st_int_drop_32(^p.code, b, h)
             patch_reloc_rt_id(^p, fast, b + 16, rt_id)
         }
-        return
-    }
-    if fast.type_drop_is_str_rt[trow] {
-        patch_load_slot(^p, 0, slot)
-        patch_ensure(^p, 52)
-        b: p.pos
-        p.pos = if m.single_thread { o0_st_str_drop_st(^p.code, b) } else { o0_st_str_drop_mt(^p.code, b) }
-        p.rax_slot = -1
-        s_start: p.cold_sites.len()
-        p.cold_sites.push(b + 24)
-        p.cold_sites.push(b + (if m.single_thread { 39 } else { 41 }))
-        ^cold: patch_cold_new(IRX64ColdKind.Route, s_start, 2)
-        cold.resume = p.pos
-        cold.sym_id = O0_RT_STRING_DROP
-        cold.left = slot
-        cold.at = at
-        cold.line = line
-        p.colds.push(cold)
         return
     }
     patch_load_slot(^p, 7, slot)
@@ -2613,7 +2561,7 @@ patch_emit_op: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, m: IRModule, f: IRF
                 } else { patch_exact_binary(^p, fast, f, at) }
             } else if k == O0_KIND_FLOAT || k == O0_KIND_FLOAT32 {
                 patch_float_binary(^p, fast, f, at, k == O0_KIND_FLOAT32)
-            } else if k == O0_KIND_STRING { patch_string_binary(^p, fast, f, at) } else if k == O0_KIND_WORD || k == O0_KIND_BOOL || k == O0_KIND_CHAR || k == O0_KIND_POINTER {
+            } else if ir_text_row(m, trow) { patch_string_binary(^p, fast, f, at) } else if k == O0_KIND_WORD || k == O0_KIND_BOOL || k == O0_KIND_CHAR || k == O0_KIND_POINTER {
                 patch_word_binary(^p, fast, f, at, k, fast.type_signed[trow], fast.type_bits[trow], false)
             } else {
                 p.errors.push("{f.name}: no arithmetic on {ir_kind_name(m.types[trow].kind)}")
@@ -2624,12 +2572,6 @@ patch_emit_op: fn(p: ^IRPatchEmitter, fast: IRX64FastModule, m: IRModule, f: IRF
         .Sqrt -> { patch_sqrt(^p, fast, f, at) }
         .IntBig -> { patch_int_big(^p, f, at) }
         .Convert -> { patch_convert(^p, fast, f, at) }
-        .Concat -> {
-            patch_load_slot(^p, 7, f.a[at])
-            patch_load_slot(^p, 6, f.b[at])
-            patch_call_out(^p, f, patch_make_rt(fast, 0, if f.c[at] == 1 { O0_RT_STRING_CONCAT_VALUE } else { O0_RT_STRING_CONCAT }), false, -1)
-            patch_store_slot(^p, dst, 0)
-        }
         .Call -> {
             callee: f.a[at]
             if callee < 0 || callee >= m.functions.len() {
@@ -3096,7 +3038,7 @@ patch_cleanup_edge: fn(p: IRPatchEmitter, fast: IRX64FastModule, f: IRFunction, 
                 if depth <= 0 { return none }
             }
             .Block | .Loop | .Br | .BrIf | .Return | .Unreachable -> return none
-            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Sqrt | .IntBig | .StreamStore -> {}
+            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Sqrt | .IntBig | .StreamStore -> {}
         }
     }
     if depth != 0 { return none }
@@ -3150,7 +3092,7 @@ patch_group_eq: fn(f: IRFunction, s1: Int, e1: Int, s2: Int, e2: Int) -> Bool {
                     if f.args[f.b[k1] + j] != f.args[f.b[k2] + j] { return false }
                 }
             }
-            .ConstText | .ConstBigInt | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .Shl | .Shr | .Neg | .Convert | .Concat | .CallIndirect | .FunctionAddress | .DataAddress | .Store | .StackAddress | .CopyBytes | .Block | .Loop | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> return false
+            .ConstText | .ConstBigInt | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .Shl | .Shr | .Neg | .Convert | .CallIndirect | .FunctionAddress | .DataAddress | .Store | .StackAddress | .CopyBytes | .Block | .Loop | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> return false
         }
     }
     true
@@ -3175,7 +3117,7 @@ patch_group_hash: fn(f: IRFunction, s: Int, e: Int) -> Int {
             .Ne -> 10
             .Call -> 11
             .CallRuntime -> 12
-            .Nop | .ConstText | .ConstBigInt | .Copy | .Move | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitOr | .BitXor | .Shl | .Shr | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Concat | .CallIndirect | .FunctionAddress | .DataAddress | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> 13
+            .Nop | .ConstText | .ConstBigInt | .Copy | .Move | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitOr | .BitXor | .Shl | .Shr | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .CallIndirect | .FunctionAddress | .DataAddress | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> 13
         }
         h = (h * 33 + tag) & 2147483647
         if op == .Drop || op == .Close { h = (h * 33 + f.a[k]) & 2147483647 }

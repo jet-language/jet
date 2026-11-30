@@ -24,7 +24,7 @@ use {
     textparse: core.text.parse
     math: core.math
     jet_foundation.[BuildDebugEvent, CompilerThreads, NameTable, Span, TComptimeValue, build_debug_ask, build_debug_on, build_debug_tell, build_debug_tracer, compiler_take_rows, compiler_threads_single, diagnostic_from_registry, diagnostic_registry_row_of, diagnostic_stop_parse, diagnostic_with_rights, name_find, name_index, name_intern, name_table_sized]
-    jet_ir.[IRFunction, IRMember, IRModule, IROp, IRProgram, IRSlotKind, IRType, IRX64Program, IR_X64_COMPTIME_STEPS_SYMBOL, ir_align8, ir_args, ir_emit, ir_function_bind, ir_function_new, ir_intern_name, ir_intern_text, ir_keyed_function, ir_module_new, ir_opt_inline_marked_module, ir_opt_report, ir_pointer_row, ir_row_ty, ir_slot, ir_string_row, ir_word_row, ir_x64_compile_module, ir_x64_debug_program, ir_x64_object, ir_x64_program]
+    jet_ir.[IRFunction, IRMember, IRModule, IROp, IRProgram, IRSlotKind, IRType, IRX64Program, IR_X64_COMPTIME_STEPS_SYMBOL, ir_align8, ir_args, ir_emit, ir_function_bind, ir_function_new, ir_intern_name, ir_intern_text, ir_keyed_function, ir_module_new, ir_opt_inline_marked_module, ir_opt_report, ir_pointer_row, ir_row_ty, ir_slot, ir_word_row, ir_x64_compile_module, ir_x64_debug_program, ir_x64_object, ir_x64_program]
     jet_backend.[
         X64BindResult,
         X64ComptimeChild,
@@ -840,7 +840,7 @@ jet_eval_native_missing_stub: fn(code: ^IRModule, name: String, symbol: String, 
     word: ir_word_row(^code)
     area: ir_slot(^f, pointer, IRSlotKind.Temp, -1, 0)
     ^_: ir_emit(^f, IROp.StackAddress, area, 8, 8, -1, 0)
-    text: ir_slot(^f, ir_string_row(^code), IRSlotKind.Temp, -1, 0)
+    text: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
     ^_: ir_emit(^f, IROp.ConstText, text, ir_intern_text(^code, symbol), -1, -1, 0)
     ^_: ir_emit(^f, IROp.Store, -1, area, 0, text, 0)
     kind: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
@@ -1515,7 +1515,7 @@ jet_eval_ir_comptime_input_read: fn(adapter: JetEvalComptimeInputAdapter, builti
 // any other.
 jet_eval_ir_store_data: fn(s: ^JetEvalIRState, value: TComptimeValue, row: Int, target: Int{0}) -> Int? {
     if value == {
-        .String(text) -> return jet_eval_ir_store_text(^s, text)
+        .String(text) -> return jet_eval_ir_store_text_value(^s, text, target)
         .Bytes(bytes) -> {
             ^data: 0
             if bytes.len() > 0 {
@@ -1529,8 +1529,8 @@ jet_eval_ir_store_data: fn(s: ^JetEvalIRState, value: TComptimeValue, row: Int, 
             loop item in values {
                 if {
                     item == .String(text) -> {
-                        word: jet_eval_ir_store_text(^s, text) ?? return None
-                        x64_comptime_put_word(^words, word)
+                        encoded: jet_eval_ir_text_value_bytes(^s, text) ?? return None
+                        loop byte in encoded { words.push(byte) }
                     }
                     else -> {
                         jet_eval_ir_unsupported(^s, "a comptime input list of {item}")
@@ -1564,6 +1564,35 @@ jet_eval_ir_list_header: fn(s: ^JetEvalIRState, data: Int, length: Int, target: 
     x64_comptime_put_word(^words, data)
     if !jet_eval_native_put(^s, header, words) { return None }
     Val(header)
+}
+
+// The 24 bytes of the String value (JetRuntime Text.jet, layout A) of
+// `text`: its bytes inline when at most 23, else owning a runtime String of
+// them (data, length, then the owned tag 0x80 over the String's header).
+jet_eval_ir_text_value_bytes: fn(s: ^JetEvalIRState, text: String) -> [U8]? {
+    bytes: text.bytes()
+    ^value: [U8]{}
+    if bytes.len() <= 23 {
+        loop byte in bytes { value.push(byte) }
+        loop value.len() < 23 { value.push(U8{0}) }
+        value.push(U8{192 + bytes.len()})
+        return Val(value)
+    }
+    header: jet_eval_ir_store_text(^s, text) ?? return None
+    data: jet_eval_ir_read_word(^s, header) ?? return None
+    x64_comptime_put_word(^value, data)
+    x64_comptime_put_word(^value, bytes.len())
+    x64_comptime_put_word(^value, header)
+    value[23] = U8{128}
+    Val(value)
+}
+
+// The String value of `text` written to `target` (fresh storage when 0).
+jet_eval_ir_store_text_value: fn(s: ^JetEvalIRState, text: String, target: Int{0}) -> Int? {
+    value: jet_eval_ir_text_value_bytes(^s, text) ?? return None
+    cell: if target != 0 { target } else { jet_eval_native_alloc(^s, 24, 8) ?? return None }
+    if !jet_eval_native_put(^s, cell, value) { return None }
+    Val(cell)
 }
 
 // A runtime String of `text`'s bytes.
@@ -1781,8 +1810,15 @@ jet_eval_ir_write: fn(s: ^JetEvalIRState, pointer: Int, width: Int, value: Int) 
     jet_eval_native_put(^s, pointer, bytes)
 }
 
-// The text of the String whose header is at `header`.
+// The text of the String at `header`: a String value (JetRuntime Text.jet,
+// layout A), whose tag byte 0xC0..0xD7 marks its own bytes inline, or data
+// and length words as a runtime header [data, length, cap] has them.
 jet_eval_ir_text: fn(s: ^JetEvalIRState, header: Int) -> String? {
+    tag: ((jet_eval_ir_read_word(^s, header + 16) ?? return None) >> 56) & 255
+    if tag >= 192 && tag < 216 {
+        inline: jet_eval_ir_bytes(^s, header, tag & 31) ?? return None
+        return Val(String.from_bytes_lossy(inline))
+    }
     data: jet_eval_ir_read_word(^s, header) ?? return None
     length: jet_eval_ir_read_word(^s, header + 8) ?? return None
     bytes: jet_eval_ir_bytes(^s, data, length) ?? return None
@@ -1918,7 +1954,7 @@ jet_eval_ir_width: fn(ty: IRType) -> Int {
         .Bool -> 1
         .Float32 -> 4
         .Word -> if ty.size == 1 || ty.size == 2 || ty.size == 4 { ty.size } else { 8 }
-        .Int | .Float | .Char | .String | .Pointer | .Aggregate -> 8
+        .Int | .Float | .Char | .Pointer | .Aggregate -> 8
     }
 }
 

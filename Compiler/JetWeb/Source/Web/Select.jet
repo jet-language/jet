@@ -15,7 +15,7 @@
 // `flag` local that point reads.
 use {
     jet_backend.[LINK_FAULT_REPORT]
-    jet_ir.[IRFunction, IRModule, IROp, IRSlotKind, IRType, IRX64Tables, IR_INT_INLINE_BITS, IR_OVERFLOW_WRAP, IR_STOP_TURN_KEY, IR_TAIL_JUMP, IR_X64_DIVIDED_BY_ZERO, ir_args, ir_clone_shares, ir_code_line_source, ir_emit, ir_end, ir_function_new, ir_keyed_function, ir_kind_name, ir_module_new, ir_op_name, ir_open, ir_open_if, ir_opt_polls_checks_call, ir_overflow_wraps, ir_slot, ir_stop_key, ir_stop_poll, ir_timing_marked, ir_type_row, ir_word_row, ir_x64_overflow_message, ir_x64_tables, ir_x64_text_rows_get]
+    jet_ir.[IRFunction, IRModule, IROp, IRSlotKind, IRType, IRX64Tables, IR_INT_INLINE_BITS, IR_OVERFLOW_WRAP, IR_STOP_TURN_KEY, IR_TAIL_JUMP, IR_X64_DIVIDED_BY_ZERO, ir_args, ir_clone_shares, ir_code_line_source, ir_emit, ir_end, ir_function_new, ir_keyed_function, ir_kind_name, ir_module_new, ir_op_name, ir_open, ir_open_if, ir_opt_polls_checks_call, ir_overflow_wraps, ir_slot, ir_stop_key, ir_stop_poll, ir_text_row, ir_timing_marked, ir_type_row, ir_word_row, ir_x64_overflow_message, ir_x64_tables, ir_x64_text_rows_get]
     jet_foundation.[Type]
     jet_wasm.[WASM_F32, WASM_F64, WASM_I32, WASM_I64, wasm_put_unsigned, wasm_sig_type]
 }
@@ -411,12 +411,6 @@ web_select: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, tables
         }
         .IntBig -> { web_int_big(^e, ^st, m, f, at) }
         .Convert -> { web_convert(^e, ^st, m, f, at) }
-        .Concat -> {
-            web_load(^e, f.a[at])
-            web_load(^e, f.b[at])
-            web_runtime(^e, ^st, f, at, if f.c[at] == 1 { "jet_rt_string_concat_value" } else { "jet_rt_string_concat" }, "ll", "l")
-            web_store(^e, dst)
-        }
         .Call -> { web_direct_call(^e, ^st, m, f, at) }
         .CallRuntime -> {
             if f.a[at] < 0 || f.a[at] >= m.names.len() {
@@ -672,11 +666,6 @@ web_transfer: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, at: 
         if ty.kind == .Int || ty.clone == "jet_rt_int_clone" {
             return web_int_route(^e, ^st, f, at, "jet_rt_int_clone", src, dst)
         }
-        if ty.kind == .String {
-            web_load(^e, src)
-            web_runtime(^e, ^st, f, at, "jet_rt_string_clone", "l", "l")
-            return web_store(^e, dst)
-        }
         return web_fail(^e, ^st, f, at, "Copy of {ir_kind_name(ty.kind)} with drop {ty.drop} has no clone route")
     }
     from: e.locals[src]
@@ -798,12 +787,12 @@ web_binary: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, tables
             web_exact_binary(^e, ^st, f, tables, at)
         }
         .Float | .Float32 -> { web_float_binary(^e, ^st, f, at, ty) }
-        .String -> {
-            if web_is_compare(f.op[at]) { return web_string_compare(^e, ^st, f, at) }
-            web_fail(^e, ^st, f, at, "String operands take Concat or a comparison")
-        }
         .Word | .Bool | .Char | .Pointer -> web_word_binary(^e, ^st, m, f, tables, at, ty)
-        .Unit | .Aggregate -> web_fail(^e, ^st, f, at, "no arithmetic on {ir_kind_name(ty.kind)}")
+        .Unit | .Aggregate -> {
+            // A String value compares by its address (the runtime reads it).
+            if ir_text_row(m, f.slot_type[f.a[at]]) && web_is_compare(f.op[at]) { return web_string_compare(^e, ^st, f, at) }
+            web_fail(^e, ^st, f, at, "no arithmetic on {ir_kind_name(ty.kind)}")
+        }
     }
 }
 
@@ -819,7 +808,7 @@ web_compare_op: fn(op: IROp, unsigned: Bool) -> Int {
         .Lt -> if unsigned { 0x54 } else { 0x53 }
         .Gt -> if unsigned { 0x56 } else { 0x55 }
         .Le -> if unsigned { 0x58 } else { 0x57 }
-        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> if unsigned { 0x5a } else { 0x59 }
+        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> if unsigned { 0x5a } else { 0x59 }
     }
 }
 
@@ -1036,7 +1025,7 @@ web_division_symbol: fn(op: IROp) -> String {
         .Div -> "jet_int_div"
         .Rem -> "jet_int_rem"
         .FloorDiv -> "jet_int_floor_div"
-        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> "jet_int_mod"
+        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> "jet_int_mod"
     }
 }
 
@@ -1182,7 +1171,7 @@ web_word_binary: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, t
         .BitAnd -> web_op(^e, 0x83)
         .BitOr -> web_op(^e, 0x84)
         .BitXor -> web_op(^e, 0x85)
-        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> return web_fail(^e, ^st, f, at, "no fixed-width form")
+        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> return web_fail(^e, ^st, f, at, "no fixed-width form")
     }
     web_store(^e, dst)
 }
@@ -1373,7 +1362,7 @@ web_float_binary: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, at: Int, ty: 
             .Lt -> 0x63
             .Gt -> 0x64
             .Le -> 0x65
-            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> 0x66
+            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> 0x66
         }
         web_op(^e, if single { code - 0x06 } else { code })
         return web_store_truth(^e, dst)
@@ -1384,7 +1373,7 @@ web_float_binary: fn(e: ^WebEmitter, st: ^WebState, f: IRFunction, at: Int, ty: 
         .Sub -> web_op(^e, base + 1)
         .Mul -> web_op(^e, base + 2)
         .Div | .FloorDiv -> web_op(^e, base + 3)
-        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Rem | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> return web_fail(^e, ^st, f, at, "no Float form")
+        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Rem | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> return web_fail(^e, ^st, f, at, "no Float form")
     }
     if op == .FloorDiv { web_op(^e, if single { 0x8e } else { 0x9c }) }
     web_store(^e, dst)
@@ -1456,7 +1445,7 @@ web_neg: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, tables: I
             web_narrow(^e, ty.signed, bits)
             web_store(^e, dst)
         }
-        .Unit | .Bool | .Char | .String | .Pointer | .Aggregate -> {
+        .Unit | .Bool | .Char | .Pointer | .Aggregate -> {
             web_fail(^e, ^st, f, at, "no negation of {ir_kind_name(ty.kind)}")
         }
     }
@@ -1522,7 +1511,7 @@ web_not: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, at: Int) 
             web_store(^e, dst)
             web_end(^e)
         }
-        .Unit | .Float | .Float32 | .Char | .String | .Pointer | .Aggregate -> {
+        .Unit | .Float | .Float32 | .Char | .Pointer | .Aggregate -> {
             web_fail(^e, ^st, f, at, "no `not` of {ir_kind_name(ty.kind)}")
         }
     }

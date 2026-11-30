@@ -1,6 +1,7 @@
 // Native process-edge stops: registered stops exit 70; IR Never is a defect
-// (101). Text handles borrow the one E4 JetText ABI: [ptr, byte length,
-// capacity], three 8-byte words.
+// (101). A text argument is a String value (inline, owned or a view) or a
+// runtime handle; its bytes are read through rt_text_data / rt_text_len,
+// which read either.
 
 // Word reads borrow an initialized word of a live JetText or static require
 // descriptor; byte reads borrow one initialized byte of a live UTF-8 carrier.
@@ -142,7 +143,7 @@ rt_trap_invalid_box_layout: fn() {
 }
 
 trap_write_handle: fn(handle: I64) {
-    trap_write(trap_word(handle), trap_word(wrapping(handle + I64{8})))
+    trap_write(rt_text_data(handle), rt_text_len(handle))
 }
 
 // A stop under the process root is published to it (the root half returns
@@ -1025,7 +1026,7 @@ rt_seq_index_oob_stop: fn(length: I64, index: I64) {
 }
 
 #Export(c) jet_panic: fn(file: I64, line: I64, message: I64) {
-    trap_simple(I64{0}, trap_word(file), trap_word(wrapping(file + I64{8})), trap_line(line), trap_word(message), trap_word(wrapping(message + I64{8})))
+    trap_simple(I64{0}, rt_text_data(file), rt_text_len(file), trap_line(line), rt_text_data(message), rt_text_len(message))
 }
 
 // record_index_stop publishes this exact seed reason: "record variant index out
@@ -1041,22 +1042,24 @@ trap_rich: fn(file: I64, line: I64, function: I64, source: I64, column: I64, car
     // Task bodies receive the original message, never the rendered report
     // (architecture.md TaskFailure.Panicked); the report context goes with
     // it as the stop's site.
-    trap_stop(I64{1}, trap_word(message), trap_word(wrapping(message + I64{8})), I64{0}, I64{0})
+    message_data: rt_text_data(message)
+    message_len: rt_text_len(message)
+    trap_stop(I64{1}, message_data, message_len, I64{0}, I64{0})
     if trap_task_site_begin() {
-        trap_context(trap_word(file), trap_word(wrapping(file + I64{8})), trap_line(line), trap_word(function), trap_word(wrapping(function + I64{8})), trap_word(source), trap_word(wrapping(source + I64{8})), trap_line(column), trap_line(caret))
-        trap_task_site_end(trap_word(message), trap_word(wrapping(message + I64{8})))
+        trap_context(rt_text_data(file), rt_text_len(file), trap_line(line), rt_text_data(function), rt_text_len(function), rt_text_data(source), rt_text_len(source), trap_line(column), trap_line(caret))
+        trap_task_site_end(message_data, message_len)
     }
-    if rt_task_panic_publish(trap_word(message), trap_word(wrapping(message + I64{8})), I64{0}) {
+    if rt_task_panic_publish(message_data, message_len, I64{0}) {
         return
     }
-    production_receipt_write(I64{0}, trap_word(file), trap_word(wrapping(file + I64{8})), trap_line(line), trap_word(function), trap_word(wrapping(function + I64{8})))
+    production_receipt_write(I64{0}, rt_text_data(file), rt_text_len(file), trap_line(line), rt_text_data(function), rt_text_len(function))
     trap_header(I64{0})
     trap_write_handle(message)
     trap_msg_message_end()
-    trap_context(trap_word(file), trap_word(wrapping(file + I64{8})), trap_line(line), trap_word(function), trap_word(wrapping(function + I64{8})), trap_word(source), trap_word(wrapping(source + I64{8})), trap_line(column), trap_line(caret))
+    trap_context(rt_text_data(file), rt_text_len(file), trap_line(line), rt_text_data(function), rt_text_len(function), rt_text_data(source), rt_text_len(source), trap_line(column), trap_line(caret))
     trap_locals(locals)
     trap_backtrace(I64{0}, I64{0})
-    trap_joined_site(trap_word(message), trap_word(wrapping(message + I64{8})))
+    trap_joined_site(message_data, message_len)
     trap_footer(I64{0})
 }
 
@@ -1074,7 +1077,7 @@ trap_rich: fn(file: I64, line: I64, function: I64, source: I64, column: I64, car
     trap_msg_todo_expected()
     trap_write_handle(expected_type)
     trap_msg_message_end()
-    trap_context(trap_word(file), trap_word(wrapping(file + I64{8})), trap_line(line), I64{0}, I64{0}, I64{0}, I64{0}, I64{1}, I64{1})
+    trap_context(rt_text_data(file), rt_text_len(file), trap_line(line), I64{0}, I64{0}, I64{0}, I64{0}, I64{1}, I64{1})
     trap_footer(I64{2})
 }
 
@@ -1120,9 +1123,9 @@ trap_require_stop: fn(kind: I64, descriptor: I64, message: I64, left: I64, right
     // that re-raises this failure names where it stopped (trap_task_site_end).
     if trap_task_site_begin() {
         trap_context(trap_word(descriptor), trap_word(wrapping(descriptor + I64{8})), trap_line(trap_word(wrapping(descriptor + I64{16}))), trap_word(wrapping(descriptor + I64{24})), trap_word(wrapping(descriptor + I64{32})), trap_word(wrapping(descriptor + I64{40})), trap_word(wrapping(descriptor + I64{48})), trap_line(trap_word(wrapping(descriptor + I64{56}))), trap_line(trap_word(wrapping(descriptor + I64{64}))))
-        trap_task_site_end(trap_word(raw), trap_word(wrapping(raw + I64{8})))
+        trap_task_site_end(rt_text_data(raw), rt_text_len(raw))
     }
-    published: rt_task_panic_publish(trap_word(raw), trap_word(wrapping(raw + I64{8})), I64{0})
+    published: rt_task_panic_publish(rt_text_data(raw), rt_text_len(raw), I64{0})
     if (kind == I64{1}) { jet_rt_string_drop(raw) }
     if published {
         return
@@ -1147,7 +1150,7 @@ trap_require_stop: fn(kind: I64, descriptor: I64, message: I64, left: I64, right
     trap_backtrace(trap_word(wrapping(descriptor + I64{72})), trap_word(wrapping(descriptor + I64{80})))
     // An equality stop's message is its operands, never a joined reason.
     if (kind != I64{1}) {
-        trap_joined_site(trap_word(message), trap_word(wrapping(message + I64{8})))
+        trap_joined_site(rt_text_data(message), rt_text_len(message))
     }
     trap_footer(I64{0})
 }
@@ -1156,8 +1159,8 @@ trap_require_stop: fn(kind: I64, descriptor: I64, message: I64, left: I64, right
 // (file, line, function, source line, 1-based column, caret width, and any
 // inlined callers at offsets 72..88).
 trap_numeric_descriptor_stop: fn(descriptor: I64, message: I64, locals: I64) {
-    data_value: trap_word(message)
-    length: trap_word(wrapping(message + I64{8}))
+    data_value: rt_text_data(message)
+    length: rt_text_len(message)
     trap_stop(I64{1}, data_value, length, I64{0}, I64{0})
     if trap_task_site_begin() {
         trap_context(trap_word(descriptor), trap_word(wrapping(descriptor + I64{8})), trap_line(trap_word(wrapping(descriptor + I64{16}))), trap_word(wrapping(descriptor + I64{24})), trap_word(wrapping(descriptor + I64{32})), trap_word(wrapping(descriptor + I64{40})), trap_word(wrapping(descriptor + I64{48})), trap_line(trap_word(wrapping(descriptor + I64{56}))), trap_line(trap_word(wrapping(descriptor + I64{64}))))
@@ -1189,7 +1192,7 @@ trap_detail: fn(detail: I64) {
     if (detail == I64{0} || fault_frames_off()) {
         return
     }
-    if (trap_word(wrapping(detail + I64{8})) > I64{0}) {
+    if (rt_text_len(detail) > I64{0}) {
         trap_write_handle(detail)
     }
 }
@@ -1200,7 +1203,7 @@ trap_locals: fn(locals: I64) {
     if (locals == I64{0} || fault_frames_off()) {
         return
     }
-    if (trap_word(wrapping(locals + I64{8})) > I64{0}) {
+    if (rt_text_len(locals) > I64{0}) {
         trap_msg_locals()
         trap_write_handle(locals)
         trap_msg_newline()
@@ -1212,8 +1215,8 @@ trap_locals: fn(locals: I64) {
 // the row's Why quotes it. A task body publishes that message as a `panic`
 // does; an expectation frame records it under E3005.
 trap_contract_stop: fn(descriptor: I64, message: I64, locals: I64) {
-    data_value: trap_word(message)
-    length: trap_word(wrapping(message + I64{8}))
+    data_value: rt_text_data(message)
+    length: rt_text_len(message)
     test_scope_record_raw_stop(TEST_SCOPE_E3005, I64{5}, data_value, length)
     if rt_task_panic_publish_recorded(data_value, length) {
         return

@@ -446,10 +446,12 @@ ir_assert_build_diagram: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, captures:
         col_word: ir_word_const(^m, ^b, c.col)
         ir_emit(^b.f, IROp.Store, -1, cols_addr, offset, col_word, b.line)
         ir_emit(^b.f, IROp.Store, -1, texts_addr, offset, zero, b.line)
+        // The table borrows each rendered String by its value's address.
         if !c.conditional {
             rendered: ir_render(^m, p, ^b, c.ty, c.slot, IRRender.Debug, span)
             if ir_failed(b) { return -1 }
-            ir_emit(^b.f, IROp.Store, -1, texts_addr, offset, rendered, b.line)
+            word: ir_raw_address_result(m, ^b, pointer_row, rendered)
+            ir_emit(^b.f, IROp.Store, -1, texts_addr, offset, word, b.line)
         } else {
             flag: ir_load_word(^m, ^b, c.flag_addr, 0)
             reached: ir_bool_op(^m, ^b, IROp.Ne, flag, zero)
@@ -458,7 +460,8 @@ ir_assert_build_diagram: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, captures:
             if val_slot >= 0 {
                 rendered: ir_render(^m, p, ^b, c.ty, val_slot, IRRender.Debug, span)
                 if !ir_failed(b) {
-                    ir_emit(^b.f, IROp.Store, -1, texts_addr, offset, rendered, b.line)
+                    word: ir_raw_address_result(m, ^b, pointer_row, rendered)
+                    ir_emit(^b.f, IROp.Store, -1, texts_addr, offset, word, b.line)
                 }
             }
             ir_end(^b.f, b.line)
@@ -477,7 +480,7 @@ ir_assert_build_diagram: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, captures:
 ir_diff_is_structured: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
     if row < 0 || row >= m.types.len() { return false }
     kind: m.types[row].kind
-    if kind == .String { return true }
+    if ir_text_row(m, row) { return true }
     ty: ir_untag(ir_row_ty(m, p, row))
     if ir_is_handle(m, row) || ir_native_carrier(ty) { return false }
     if ir_map_row_hashed(^m, p, row) || ir_map_entry_type(ty) != None { return true }
@@ -526,20 +529,21 @@ ir_assert_eq_diff: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, left:
     emitted: ir_load_word(^m, ^b, count_addr, 0)
     has_diff: ir_bool_op(^m, ^b, IROp.Gt, emitted, zero)
     ir_open_if(^b.f, has_diff, b.line)
-    finished: ir_runtime(^m, ^b, "jet_rt_string_builder_finish", [Int]{builder}, string_row)
-    b.fresh[finished] = false
+    word_row: ir_word_row(^m)
+    finished: ir_runtime(^m, ^b, "jet_rt_string_builder_finish", [Int]{builder}, word_row)
     ir_emit(^b.f, IROp.Store, -1, result_cell, 0, finished, b.line)
     ir_else(^b.f, b.line)
     _: ir_runtime(^m, ^b, "jet_rt_string_drop", [Int]{builder}, -1)
     ir_end(^b.f, b.line)
-    ir_load_at(m, ^b, result_cell, 0, string_row)
+    ir_load_word(^m, ^b, result_cell, 0)
 }
 
 ir_diff_join_field: fn(m: ^IRModule, b: ^IRBuilder, path: Int, field_name: String) -> Int {
     string_row: ir_string_row(^m)
     child_builder: ir_text_builder(^m, ^b)
     b.fresh[child_builder] = false
-    path_len: ir_load_word(^m, ^b, path, 8)
+    word_row: ir_word_row(^m)
+    path_len: ir_runtime(^m, ^b, "jet_rt_string_byte_len", [Int]{path}, word_row)
     zero: ir_word_const(^m, ^b, 0)
     non_empty: ir_bool_op(^m, ^b, IROp.Gt, path_len, zero)
     ir_open_if(^b.f, non_empty, b.line)
@@ -603,7 +607,8 @@ ir_diff_close_cap: fn(m: ^IRModule, b: ^IRBuilder, builder: Int, count_addr: Int
 }
 
 ir_diff_emit_leaf: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, builder: Int, path: Int, left: Int, right: Int, count_addr: Int, span: Span) {
-    path_len: ir_load_word(^m, ^b, path, 8)
+    word_row: ir_word_row(^m)
+    path_len: ir_runtime(^m, ^b, "jet_rt_string_byte_len", [Int]{path}, word_row)
     zero: ir_word_const(^m, ^b, 0)
     has_path: ir_bool_op(^m, ^b, IROp.Gt, path_len, zero)
     ir_open_if(^b.f, has_path, b.line)
@@ -676,7 +681,7 @@ ir_diff_push: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, builder: I
     if kind == .Unit { return }
     ty: ir_untag(ir_row_ty(m, p, row))
     // String: delegate directly to `jet_rt_assert_diff_text`.
-    if kind == .String {
+    if ir_text_row(m, row) {
         _: ir_runtime(^m, ^b, "jet_rt_assert_diff_text", [Int]{builder, path, left, right, count_addr}, -1)
         return
     }

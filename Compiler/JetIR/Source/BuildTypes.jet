@@ -218,7 +218,9 @@ ir_type_row: fn(m: ^IRModule, ty: Type) -> Int? {
         .Float -> ir_layout(IRTypeKind.Float, wk, 8, 8, IRClass.Float, true, 64, "")
         .Float32 -> ir_layout(IRTypeKind.Float32, wk, 4, 4, IRClass.Float, true, 32, "")
         .Char -> ir_layout(IRTypeKind.Char, wk, 8, 8, IRClass.Integer, false, 32, "")
-        .String -> ir_owned_layout(IRTypeKind.String, wk, "jet_rt_string_drop", "jet_rt_string_clone")
+        // Layout A (audit §10.6): the 24-byte value, passed by address as an
+        // aggregate; its drop and clone are the runtime's value routines.
+        .String -> IRType{ty: wk, kind: IRTypeKind.Aggregate, size: 24, align: 8, class: IRClass.Pointer, signed: false, bits: 64, drop: IR_TEXT_DROP, clone: IR_TEXT_CLONE}
         .IntN(signed, bits) -> {
             if bits > 64 { return None }
             tid: if wk.id != 0 { wk } else if m.interner.len() > 0 { ir_module_intern_tid(^m, ty) } else {
@@ -1016,11 +1018,22 @@ ir_host_route: fn(m: ^IRModule, b: ^IRBuilder, kind: Int, row: Int, operands: [I
             if zero < 0 { zero = ir_word_const(^m, ^b, 0) }
             ir_emit(^b.f, IROp.Store, -1, area, 8 * (index + 1), zero, b.line)
         }
-        ir_emit(^b.f, IROp.Store, -1, area, 8 * (index + 1), operand, b.line)
+        // A String crosses as its value's address (the compiler reads it
+        // in place, JetEval jet_eval_ir_text).
+        word: if ir_text_slot(m, b, operand) { ir_raw_address_result(m, ^b, pointer_row, operand) } else { operand }
+        ir_emit(^b.f, IROp.Store, -1, area, 8 * (index + 1), word, b.line)
     }
     kind_word: ir_word_const(^m, ^b, kind)
     count_word: ir_word_const(^m, ^b, count)
     row_kind: m.types[row].kind
+    // A String answer is written in place into a frame cell, as an
+    // aggregate's is (JetEval jet_eval_ir_host_fill).
+    if ir_text_row(m, row) {
+        cell: ir_fresh_temp(m, ^b, row)
+        ir_emit(^b.f, IROp.StackAddress, cell, 24, 8, -1, b.line)
+        _: ir_runtime(^m, ^b, "jet_comptime_host_into", [Int]{cell, kind_word, area, count_word}, pointer_row)
+        return cell
+    }
     if row_kind == .Aggregate {
         return ir_runtime(^m, ^b, "jet_comptime_host_into", [Int]{kind_word, area, count_word}, row)
     }
@@ -1085,7 +1098,14 @@ ir_process_member: fn(m: ^IRModule, p: IRProgram, ty: Type, name: String) -> IRM
     row: ir_value_type(^m, p, declared) ?? return None
     kind: m.types[row].kind
     if handle.runtime == "JetTestSuite" && kind != .Int { return None }
-    if kind != .Int && kind != .Bool && kind != .String && kind != .Pointer && kind != .Aggregate && !ir_option_inline(m, row) {
+    // A String field's word is a runtime text handle, read through the
+    // handle's field export (ir_handle_field), which copies it out; so is a
+    // List of String's, whose elements are handle words ("List.Text").
+    if ir_text_row(m, row) { return None }
+    if ir_untag(declared) == .List(item) {
+        if ir_untag(item) == .String { return None }
+    }
+    if kind != .Int && kind != .Bool && kind != .Pointer && kind != .Aggregate && !ir_option_inline(m, row) {
         return None
     }
     loop (index, field) in fields {
@@ -1101,8 +1121,10 @@ ir_process_member: fn(m: ^IRModule, p: IRProgram, ty: Type, name: String) -> IRM
 // address it returns, a String or converted carrier through the header it
 // writes into a frame slot, a nested handle as the word it returns, an
 // optional handle as a selector with a retained payload it writes, a derived
-// "Text.Owned" String as the fresh value it returns. The handle keeps a
-// lent field, so the read is copied out before a fresh `base` is released.
+// "Text.Owned" String as the fresh value it returns, a "List.Text" List of
+// String as the fresh List of values it writes into a frame slot. The handle
+// keeps a lent field, so the read is copied out before a fresh `base` is
+// released.
 // -2 when the handle lends no such field.
 ir_handle_field: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, base: Int, name: String, field_ty: Type, span: Span) -> Int {
     if !ir_is_handle(m, b.f.slot_type[base]) { return -2 }
@@ -1112,7 +1134,8 @@ ir_handle_field: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, base: I
     row: ir_value_type(^m, p, field_ty) ?? return ir_type_fail(^b, span, field_ty)
     kind: m.types[row].kind
     matches: if lent.kind == {
-        "Text" | "Text.Owned" -> kind == .String
+        "Text" | "Text.Owned" -> ir_text_row(m, row)
+        "List.Text" -> kind == .Aggregate && lent.header_bytes > 0
         "Float" -> kind == .Float
         "Flag" -> kind == .Bool
         "List.Byte" -> kind == .Aggregate && lent.header_bytes > 0
@@ -1132,6 +1155,13 @@ ir_handle_field: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, base: I
     }
     if lent.kind == "Text.Owned" {
         value: ir_runtime(^m, ^b, symbol, [Int]{base}, row)
+        ir_release(m, ^b, base)
+        return value
+    }
+    if lent.kind == "List.Text" {
+        value: ir_fresh_temp(m, ^b, row)
+        ir_emit(^b.f, IROp.StackAddress, value, lent.header_bytes, 8, -1, b.line)
+        _: ir_runtime(^m, ^b, symbol, [Int]{base, value}, -1)
         ir_release(m, ^b, base)
         return value
     }
@@ -1212,8 +1242,9 @@ ir_record_member_crosses: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
         return ir_record_byte_list(^m, p, row) || ir_record_runtime(^m, p, item) != None
     }
     if ir_is_handle(m, row) { return false }
+    if ir_text_row(m, row) { return true }
     if m.types[row].kind == {
-        .Bool | .Int | .Word | .Float | .String -> true
+        .Bool | .Int | .Word | .Float -> true
         .Unit | .Float32 | .Char | .Pointer | .Aggregate -> false
     }
 }
@@ -1498,6 +1529,21 @@ ir_record_member_arg: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, m
         }
         box: ir_temp(m, ^b, pointer_row)
         ir_emit(^b.f, IROp.Load, box, holder, at, -1, b.line)
+        if ir_text_row(m, ir_value_type(^m, p, inner) ?? -1) {
+            // The runtime reads a String payload's word at the box: a frame
+            // word holding the box's address, the String value's, which its
+            // text readers take as a borrowed text (audit §10.6).
+            scratch: ir_out_slot(^m, ^b, 1)
+            ir_emit(^b.f, IROp.Store, -1, scratch, 0, box, b.line)
+            lent: ir_temp(m, ^b, pointer_row)
+            ir_emit(^b.f, IROp.Const, lent, 0, -1, -1, b.line)
+            zero: ir_word_const(^m, ^b, 0)
+            some: ir_bool_op(^m, ^b, IROp.Ne, box, zero)
+            ir_open_if(^b.f, some, b.line)
+            ir_emit(^b.f, IROp.Copy, lent, scratch, -1, -1, b.line)
+            ir_end(^b.f, b.line)
+            return lent
+        }
         if ir_record_runtime(^m, p, inner) == None { return box }
         inner_row: ir_value_type(^m, p, inner) ?? return ir_type_fail(^b, span, inner)
         converted: ir_temp(m, ^b, pointer_row)
@@ -1592,9 +1638,17 @@ ir_record_load_value: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, handle: Int,
         }
         inner_size: m.types[inner_row].size
         boxed: ir_box_alloc(^m, ^a, inner_size, row)
-        payload: ir_temp(m, ^a, if nested { pointer_row } else { inner_row })
-        ir_emit(^a.f, IROp.Load, payload, slot, 0, -1, a.line)
-        if nested { ir_record_in(^m, p, ^a, inner, payload, boxed, 0, span) } else {
+        if nested {
+            payload: ir_temp(m, ^a, pointer_row)
+            ir_emit(^a.f, IROp.Load, payload, slot, 0, -1, a.line)
+            ir_record_in(^m, p, ^a, inner, payload, boxed, 0, span)
+        } else if ir_text_row(m, inner_row) {
+            // The getter's out word is a text handle the box's String takes.
+            text: ir_text_take_at(^m, ^a, slot, 0)
+            ir_store_at(^m, p, ^a, boxed, 0, text)
+        } else {
+            payload: ir_temp(m, ^a, inner_row)
+            ir_emit(^a.f, IROp.Load, payload, slot, 0, -1, a.line)
             ir_emit(^a.f, IROp.Store, -1, boxed, 0, payload, a.line)
         }
         ir_emit(^a.f, IROp.Copy, joined, boxed, -1, -1, a.line)
@@ -1803,7 +1857,7 @@ ir_option_scalar_payload: fn(m: ^IRModule, p: IRProgram, written: Type, laying: 
     if m.types[row].kind == {
         .Bool | .Char -> true
         .Word -> (!m.types[row].signed && m.types[row].bits <= 62) || ir_enum_def(m, p, row) != None
-        .Unit | .Int | .Float | .Float32 | .String | .Pointer | .Aggregate -> false
+        .Unit | .Int | .Float | .Float32 | .Pointer | .Aggregate -> false
     }
 }
 
@@ -1950,7 +2004,7 @@ ir_render: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, slot: Int, mo
         return ir_runtime(^m, ^b, symbol, [Int]{slot}, string_row)
     }
     kind: ir_kind_of(m, b, slot)
-    if kind == .String {
+    if ir_text_row(m, b.f.slot_type[slot]) {
         if mode != .Debug { return slot }
         return ir_runtime(^m, ^b, "jet_rt_require_debug_string", [Int]{slot}, string_row)
     }
@@ -1972,7 +2026,7 @@ ir_render: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, slot: Int, mo
         .Float -> if mode == .Debug { "jet_rt_float_debug" } else { "jet_rt_float_to_string" }
         // F32 renders like Float: Display keeps the `.0` (Debug form).
         .Float32 -> "jet_rt_float32_debug"
-        .Unit | .String | .Pointer | .Aggregate -> {
+        .Unit | .Pointer | .Aggregate -> {
             return ir_fail_slot(^b, span, "display of {ir_type_name(ty)}")
         }
     }
@@ -2025,7 +2079,7 @@ ir_render_scalar_route: fn(m: IRModule, p: IRProgram, b: IRBuilder, ty: Type, sl
         .Char -> if mode == .Debug { "" } else { "jet_rt_string_builder_push_char" }
         .Float -> "jet_rt_string_builder_push_float"
         .Float32 -> "jet_rt_string_builder_push_float32"
-        .Unit | .String | .Pointer | .Aggregate -> ""
+        .Unit | .Pointer | .Aggregate -> ""
     }
 }
 
@@ -2054,13 +2108,14 @@ ir_text_builder: fn(m: ^IRModule, b: ^IRBuilder) -> Int {
     builder
 }
 
-// `current + text` into `current`, an owned String it consumes (JetRuntime
-// Text.jet jet_rt_string_append): a fresh text it makes for a program
+// `current + text` into the String place at `current`, in place: its text is
+// consumed and the joined one settles back into it (JetRuntime Text.jet
+// jet_rt_string_append_into). A fresh text it makes for a program
 // (IRModule.user_values) comes from the allocator a `#Context(allocator: a)`
 // block serves values from.
-ir_append: fn(m: ^IRModule, b: ^IRBuilder, current: Int, text: Int, row: Int) -> Int {
-    symbol: if m.user_values { "jet_rt_string_append_value" } else { "jet_rt_string_append" }
-    ir_runtime(^m, ^b, symbol, [Int]{current, text}, row)
+ir_append: fn(m: ^IRModule, b: ^IRBuilder, current: Int, text: Int) {
+    symbol: if m.user_values { "jet_rt_string_append_value_into" } else { "jet_rt_string_append_into" }
+    _: ir_runtime(^m, ^b, symbol, [Int]{current, current, text}, -1)
 }
 
 // ir_render for a text that becomes a program's value (`to_string()`): a
@@ -2222,7 +2277,11 @@ ir_render_push: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, builder: Int, slot
         ir_release(m, ^b, rendered)
         return
     }
-    if kind == .String && member {
+    if ir_text_row(m, b.f.slot_type[slot]) {
+        if !member && mode != .Debug {
+            _: ir_runtime(^m, ^b, "jet_rt_string_builder_push", [Int]{builder, slot}, -1)
+            return
+        }
         string_row: ir_string_row(^m)
         quoted: ir_runtime(^m, ^b, "jet_rt_require_debug_string", [Int]{slot}, string_row)
         _: ir_runtime(^m, ^b, "jet_rt_string_builder_push", [Int]{builder, quoted}, -1)
@@ -2640,9 +2699,26 @@ ir_binary: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, op: BinOp, overflow: Bo
     bool_row: ir_type_row(^m, Type.Bool) ?? 0
     site: if line > 0 { line } else { b.line }
     if ir_compare_op(op) {
+        // A String compares by the runtime's equality, or by the sign of its
+        // three-way order.
+        if ir_text_row(m, b.f.slot_type[left]) {
+            if op == .Eq || op == .Ne {
+                same: ir_runtime(^m, ^b, "jet_rt_string_eq", [Int]{left, right}, bool_row)
+                if op == .Eq { return same }
+                differ: ir_temp(m, ^b, bool_row)
+                ir_emit(^b.f, IROp.Not, differ, same, -1, -1, site)
+                return differ
+            }
+            order_row: ir_word_row(^m)
+            order: ir_runtime(^m, ^b, "jet_rt_string_compare", [Int]{left, right}, order_row)
+            zero: ir_word_const(^m, ^b, 0)
+            dst: ir_temp(m, ^b, bool_row)
+            ir_emit(^b.f, ir_binary_op(op) ?? IROp.Eq, dst, order, zero, -1, site)
+            return dst
+        }
         // An inline Option compares as an Option (ir_equal, ir_order_sign),
         // and a TypeId handle as a TypeId (ir_equal_into).
-        scalar: kind == .Int || (kind == .Word && !ir_option_inline(m, b.f.slot_type[left]) && !ir_type_handle_row(m, p, b.f.slot_type[left])) || kind == .Bool || kind == .Char || kind == .Float || kind == .Float32 || kind == .String
+        scalar: kind == .Int || (kind == .Word && !ir_option_inline(m, b.f.slot_type[left]) && !ir_type_handle_row(m, p, b.f.slot_type[left])) || kind == .Bool || kind == .Char || kind == .Float || kind == .Float32
         if !scalar {
             if op == .Eq || op == .Ne {
                 same: ir_equal(^m, p, ^b, left, right, span)
@@ -2663,15 +2739,13 @@ ir_binary: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, op: BinOp, overflow: Bo
         return dst
     }
     if op == .Compare { return ir_three_way(^m, p, ^b, left, right, span) }
-    if kind == .String {
+    if ir_text_row(m, b.f.slot_type[left]) {
         if op != .Add || right_ty != Type.String {
             return ir_fail_slot(^b, span, "String operator {op}")
         }
-        dst: ir_fresh_like(m, ^b, left)
         // A program's own text comes from the allocator a
-        // `#Context(allocator: a)` block serves values from (IR.jet Concat).
-        ir_emit(^b.f, IROp.Concat, dst, left, right, if m.user_values { 1 } else { -1 }, site)
-        return dst
+        // `#Context(allocator: a)` block serves values from.
+        return ir_runtime(^m, ^b, if m.user_values { "jet_rt_string_concat_value" } else { "jet_rt_string_concat" }, [Int]{left, right}, b.f.slot_type[left])
     }
     if kind == .Int {
         // Exact Int arithmetic, division and bit operators are IR ops (the
@@ -2900,7 +2974,7 @@ ir_three_way: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, left: Int, right: In
     greater: ir_variant_index(p, ordering, "Greater") ?? return ir_fail_slot(^b, span, "Ordering has no Greater variant")
     ^a: left
     ^c: right
-    if kind == .String {
+    if ir_text_slot(m, b, left) {
         word: ir_word_row(^m)
         a = ir_runtime(^m, ^b, "jet_rt_string_compare", [Int]{left, right}, word)
         c = ir_word_const(^m, ^b, 0)
@@ -2958,16 +3032,15 @@ ir_order_into: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, left: Int
         high: ir_float_total_value(^m, p, ^b, right, span)
         return ir_order_step(^m, ^b, low, high, sign, decided)
     }
+    if ir_text_row(m, row) {
+        word_row: ir_word_row(^m)
+        order: ir_runtime(^m, ^b, "jet_rt_string_compare", [Int]{left, right}, word_row)
+        zero: ir_word_const(^m, ^b, 0)
+        return ir_order_step(^m, ^b, order, zero, sign, decided)
+    }
     // An inline Option is a Word of its own order (the Option arm).
-    if kind == .Int || (kind == .Word && !ir_option_inline(m, row)) || kind == .Char || kind == .String {
-        ^a: left
-        ^c: right
-        if kind == .String {
-            word_row: ir_word_row(^m)
-            a = ir_runtime(^m, ^b, "jet_rt_string_compare", [Int]{left, right}, word_row)
-            c = ir_word_const(^m, ^b, 0)
-        }
-        return ir_order_step(^m, ^b, a, c, sign, decided)
+    if kind == .Int || (kind == .Word && !ir_option_inline(m, row)) || kind == .Char {
+        return ir_order_step(^m, ^b, left, right, sign, decided)
     }
     if kind == .Bool {
         // false before true: they differ, so `right` holding puts `left` first.
@@ -3315,8 +3388,13 @@ ir_equal_into: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, left: Int
     if left < 0 || right < 0 { return ir_fail(^b, span, "comparison of {ir_type_name(ty)}") }
     // An inline Option compares its Int payloads (the Option arm): two big
     // Ints of one value are two words. A TypeId handle compares as a TypeId.
-    if kind == .Int || (kind == .Word && !ir_option_inline(m, row) && !ir_type_handle(p, ty)) || kind == .Bool || kind == .Char || kind == .Float || kind == .Float32 || kind == .String {
+    if kind == .Int || (kind == .Word && !ir_option_inline(m, row) && !ir_type_handle(p, ty)) || kind == .Bool || kind == .Char || kind == .Float || kind == .Float32 {
         equal: ir_bool_op(^m, ^b, IROp.Eq, left, right)
+        return ir_exit_unless(m, ^b, equal, differ)
+    }
+    if ir_text_row(m, row) {
+        bool_row: ir_type_row(^m, Type.Bool) ?? 0
+        equal: ir_runtime(^m, ^b, "jet_rt_string_eq", [Int]{left, right}, bool_row)
         return ir_exit_unless(m, ^b, equal, differ)
     }
     if ir_is_handle(m, row) {
@@ -5229,8 +5307,9 @@ ir_text_pattern_rows: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, parts: [TTex
                 hole: ir_untag(ty)
                 if hole == {
                     .String -> {
+                        // The capture settles as a String value in its cell.
                         part_kind = 1
-                        storage = 4
+                        storage = 7
                     }
                     .Int -> {
                         part_kind = 2
@@ -5259,7 +5338,7 @@ ir_text_pattern_rows: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, parts: [TTex
                 }
                 if name == "" || name == "_" { storage = 5 } else {
                     row: ir_value_type(^m, p, ty) ?? return ir_type_fail(^b, span, ty)
-                    destination = ir_out_slot(^m, ^b, 1)
+                    destination = ir_out_slot(^m, ^b, if storage == 7 { 3 } else { 1 })
                     slot: ir_new_slot(^b, row, IRSlotKind.Local, ir_intern_name(^m, name))
                     pending.push(IRPending{name: name, slot: slot, subject: destination, offset: 0})
                 }
@@ -5282,7 +5361,7 @@ ir_text_pattern_rows: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, parts: [TTex
 // The Bool test of a text pattern on the String `subject`: the holes bind
 // from their capture cells.
 ir_text_pattern_test: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int, parts: [TTextPatternPart], span: Span) -> Int {
-    if ir_kind_of(m, b, subject) != .String {
+    if !ir_text_slot(m, b, subject) {
         return ir_fail_slot(^b, span, "text pattern on a non-String subject")
     }
     word: ir_word_row(^m)
@@ -5535,7 +5614,7 @@ ir_try_from_ok_row: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, value: Int, ty
     ok_row: ir_value_type(^m, p, ok_ty) ?? return ir_type_fail(^b, span, ok_ty)
     if ir_untag(ty) == .Result(_, err_ty) {
         err_row: ir_value_type(^m, p, err_ty) ?? return ir_type_fail(^b, span, err_ty)
-        if m.types[err_row].kind != .String { return ir_fail_slot(^b, span, unsupported) }
+        if !ir_text_row(m, err_row) { return ir_fail_slot(^b, span, unsupported) }
     }
     if m.types[ok_row].kind != .Word { return ir_fail_slot(^b, span, unsupported) }
     t_bits: m.types[ok_row].bits

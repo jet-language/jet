@@ -1,0 +1,99 @@
+// Where a String's bytes live. A String is three words: up to 23 bytes are
+// held in the String itself, a literal names its bytes in the program image,
+// and a longer text is a range of a shared buffer. `trim`, `before`, `after`,
+// a line of `lines()` and a returned slice are ranges of the text they came
+// from: no byte is copied and the result is a plain String. Appending to a
+// String whose range ends where its buffer's text ends writes into the room
+// after it, even while a copy taken earlier shares the buffer (the copy keeps
+// its own range); prepending writes into room before it the same way. Two
+// copies that both try to grow at one end: the first claims the room, the
+// other copies its bytes.
+//
+// The probes read the String's storage words under #Unsafe: `form` names the
+// form and `data` is the address of its first byte.
+use mem: core.mem
+
+word: fn(at: I64) -> I64 {
+    ^seen: I64{0}
+    #Unsafe("reads a storage word of a String the caller holds") {
+        seen = mem.volatile_read(mem.Ptr<I64>.from_addr(Int{at}))
+    }
+    seen
+}
+
+form: fn(s: String) -> String {
+    tag: word(I64{mem.address_of(s)} + I64{16})
+    if ((tag >> I64{56}) & I64{255}) >= I64{192} { return "inline" }
+    if (tag & I64{281474976710655}) == I64{0} { return "literal" }
+    "shared range"
+}
+
+data: fn(s: String) -> I64 { word(I64{mem.address_of(s)}) }
+
+// Bytes from the start of `whole` to the start of `part` when `part` is a
+// range of the same bytes, else -1.
+offset: fn(part: String, whole: String) -> I64 {
+    at: data(part) - data(whole)
+    if at < I64{0} || at > I64{whole.count_bytes()} { return I64{-1} }
+    at
+}
+
+first_line: fn(text: String) -> String {
+    loop line in text.lines() { return line.trim() }
+    ""
+}
+
+run: fn() {
+    ^short: ""
+    short += "short"
+    print("short: {form(short)}")
+    print("literal: {form("a literal longer than twenty-three bytes")}")
+
+    ^body: ""
+    loop at in 0..<8 { body += "field{at} = value number {at}\n" }
+    print("built: {form(body)}, {body.count_bytes()} bytes")
+
+    padded: "   {body}   "
+    trimmed: padded.trim()
+    print("trim: {form(trimmed)} at {offset(trimmed, padded)}")
+    print("before: {form(padded.before("field7"))} at {offset(padded.before("field7"), padded)}")
+    after: padded.after("field1 = ")
+    print("after: {form(after)} at {offset(after, padded)}")
+    // A line keeps its text's buffer when it is at least a quarter of it; a
+    // short line of a long text copies, so it never keeps the long text alive.
+    report: "   {body.before("\n")}, the first line of a short report\nlast\n"
+    line: first_line(report)
+    print("returned line: [{line}] {form(line)} at {offset(line, report)}")
+    long_text: "{report}{body}{body}{body}{body}"
+    small: first_line(long_text)
+    print("line of a long text: {form(small)}, {small.count_bytes()} of {long_text.count_bytes()} bytes, inside the long text {offset(small, long_text) >= I64{0}}")
+
+    ^grown: body.copy()
+    kept: grown.copy()
+    start: data(grown)
+    grown += "appended after a copy shares the buffer\n"
+    print("append after copy: in place {data(grown) == start}, copy kept {kept.count_bytes()} bytes, grown {grown.count_bytes()} bytes")
+    ^other: kept.copy()
+    other += "second claim at the same end\n"
+    print("second claim copies: {data(other) != data(kept)}, kept still {kept.count_bytes()} bytes")
+
+    ^history: body.copy()
+    ^moved: 0
+    ^last: data(history)
+    loop step in 0..<200 {
+        history += "step {step};"
+        if data(history) != last { moved += 1 }
+        last = data(history)
+    }
+    print("append history: {history.count_bytes()} bytes, buffer moves {moved}")
+
+    ^front: body.copy()
+    ^front_moves: 0
+    ^front_last: data(front)
+    loop step in 0..<200 {
+        front = "<{step}>{front}"
+        if data(front) != front_last - I64{"<{step}>".count_bytes()} { front_moves += 1 }
+        front_last = data(front)
+    }
+    print("prepend history: {front.count_bytes()} bytes, buffer moves {front_moves}, starts [{front.byte_slice(0..<10)}]")
+}

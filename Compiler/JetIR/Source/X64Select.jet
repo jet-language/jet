@@ -408,7 +408,7 @@ ir_x64_bits: fn(ty: IRX64Shape) -> Int {
 ir_x64_unsigned: fn(ty: IRX64Shape) -> Bool {
     if ty.kind == {
         .Word -> !ty.signed
-        .Bool | .Char | .Pointer | .String -> true
+        .Bool | .Char | .Pointer -> true
         .Unit | .Int | .Float | .Float32 | .Aggregate -> false
     }
 }
@@ -1400,7 +1400,7 @@ ir_x64_condition: fn(op: IROp, unsigned: Bool) -> X64Cond {
         .Lt -> if unsigned { X64Cond.B } else { X64Cond.L }
         .Le -> if unsigned { X64Cond.BE } else { X64Cond.LE }
         .Gt -> if unsigned { X64Cond.A } else { X64Cond.G }
-        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> if unsigned { X64Cond.AE } else { X64Cond.GE }
+        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> if unsigned { X64Cond.AE } else { X64Cond.GE }
     }
 }
 
@@ -1427,7 +1427,7 @@ ir_x64_exact_arithmetic: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IR
         if op == {
             .Add -> { x64_alu_rr(^e.code, X64Alu.Add, X64_RAX, other) }
             .Sub -> x64_alu_rr(^e.code, X64Alu.Sub, X64_RAX, other)
-            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {
+            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {
                 x64_imul_rr(^e.code, X64_RAX, other)
                 sites.push(x64_jcc_rel32(^e.code, X64Cond.O))
             }
@@ -2227,7 +2227,7 @@ ir_x64_zone_quiet: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, poll: Int
             .If -> at > start && ir_x64_zone_edge(f, poll, at - 1)
             .Br | .Return -> at > start + 1 && ir_x64_zone_edge(f, poll, at - 2)
             .CallRuntime -> ir_x64_zone_route(m, f, at)
-            .ConstBigInt | .Copy | .Move | .Close | .Shl | .Shr | .Neg | .Concat | .CallIndirect | .FunctionAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Loop | .Else | .BrIf | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
+            .ConstBigInt | .Copy | .Move | .Close | .Shl | .Shr | .Neg | .CallIndirect | .FunctionAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Loop | .Else | .BrIf | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
         }
         if !quiet { return false }
     }
@@ -2240,7 +2240,7 @@ ir_x64_zone_total: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
     if ir_x64_type(m, f, f.a[at]).kind == {
         .Int | .Float | .Float32 | .Bool -> true
         .Word -> ir_overflow_wraps(f.c[at])
-        .Unit | .Char | .String | .Pointer | .Aggregate -> false
+        .Unit | .Char | .Pointer | .Aggregate -> false
     }
 }
 
@@ -2342,64 +2342,71 @@ ir_x64_block_release: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64
     e.colds.push(slow)
 }
 
-// jet_rt_string_clone(src) inline (Text.jet): a header with a buffer (a
-// nonzero capacity word at +16, so no static text) whose count (the word 8
-// bytes before it) is not immortal gains one owner by one `lock inc` (a
-// plain inc in a single-thread program, IRModule.single_thread). Any
-// other header calls the routine in a slow path. A count that passes the
-// largest value stops as the routine does.
-ir_x64_string_clone: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocation, src: Int, dst: Int) {
-    ^sites: [Int]{}
-    reg: ir_x64_use(^e, m, f, al, src, X64_RAX)
-    x64_load(^e.code, X64_RCX, reg, 16)
-    x64_test_rr(^e.code, X64_RCX, X64_RCX)
-    sites.push(x64_jcc_rel32(^e.code, X64Cond.E))
-    x64_load(^e.code, X64_RCX, reg, -8)
-    x64_test_rr(^e.code, X64_RCX, X64_RCX)
-    sites.push(x64_jcc_rel32(^e.code, X64Cond.S))
-    // The clone is the same header: stored before the step, so a stop
-    // after an overflowing one leaves it set as the routine does.
-    ir_x64_store(^e, m, f, al, dst, reg)
-    x64_count_step(^e.code, reg, -8, true, !m.single_thread)
-    overflow: x64_jcc_rel32(^e.code, X64Cond.O)
-    ^slow: ir_x64_cold(IRX64ColdKind.Route, sites)
-    slow.resume = e.code.bytes.len()
-    slow.symbol = "jet_rt_string_clone"
-    slow.left = src
-    slow.dst = dst
-    e.colds.push(slow)
-    ir_x64_overflow_trap(^e, overflow)
-}
-
-// jet_rt_string_drop(slot) inline: a header with a buffer and a count above
-// 1 loses one owner by one `lock dec` (a plain dec in a single-thread
-// program, IRModule.single_thread); a null header and a static text (a
-// capacity word of 0, which no heap text has) are left alone. The last owner
-// (a count of 1) calls the routine, which frees the text. A `lock dec` that
-// reaches zero because another owner dropped meanwhile takes the count back
-// to 1 (no other owner is left to see it) and calls the routine too.
-ir_x64_string_drop: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocation, slot: Int) {
-    ^sites: [Int]{}
+// The Drop of the String value (Runtime Text.jet, layout A) whose address
+// `slot` holds: only an owned value (top nibble of w2 0x8) holds an owner,
+// so inline bytes, a view and a static value skip the call.
+ir_x64_text_drop: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocation, slot: Int) {
     ^done: [Int]{}
-    reg: ir_x64_use(^e, m, f, al, slot, X64_RAX)
-    x64_test_rr(^e.code, reg, reg)
-    done.push(x64_jcc_rel32(^e.code, X64Cond.E))
-    x64_load(^e.code, X64_RCX, reg, 16)
-    x64_test_rr(^e.code, X64_RCX, X64_RCX)
-    done.push(x64_jcc_rel32(^e.code, X64Cond.E))
-    x64_load(^e.code, X64_RCX, reg, -8)
-    x64_alu_ri(^e.code, X64Alu.Cmp, X64_RCX, 1)
-    sites.push(x64_jcc_rel32(^e.code, X64Cond.LE))
-    x64_count_step(^e.code, reg, -8, false, !m.single_thread)
-    done.push(x64_jcc_rel32(^e.code, X64Cond.NE))
-    x64_count_step(^e.code, reg, -8, true, !m.single_thread)
-    sites.push(x64_jmp_rel32(^e.code))
+    if al.frames[slot] == 0 {
+        reg: ir_x64_use(^e, m, f, al, slot, X64_RAX)
+        x64_test_rr(^e.code, reg, reg)
+        done.push(x64_jcc_rel32(^e.code, X64Cond.E))
+    }
+    place: ir_x64_address(^e, m, f, al, slot, 16, X64_RAX)
+    x64_load(^e.code, X64_RCX, place.base, place.disp)
+    x64_shift_ri(^e.code, X64Shift.Sar, X64_RCX, 60)
+    x64_alu_ri(^e.code, X64Alu.Cmp, X64_RCX, -8)
+    sites: [Int]{x64_jcc_rel32(^e.code, X64Cond.E)}
     loop site in done { ir_x64_land(^e, site) }
     ^slow: ir_x64_cold(IRX64ColdKind.Route, sites)
     slow.resume = e.code.bytes.len()
-    slow.symbol = "jet_rt_string_drop"
+    slow.symbol = IR_TEXT_DROP
     slow.left = slot
     if e.at >= 0 && e.at < f.code_line.len() { slow.line = ir_code_line_source(f.code_line[e.at]) }
+    e.colds.push(slow)
+}
+
+// A static String value's w2 (Runtime Text.jet RT_TEXT_VALUE_VIEW): a view of
+// owner 0, whose bytes are immortal.
+IR_X64_TEXT_STATIC: -8070450532247928832
+
+// IR_TEXT_CLONE(out, src) inline (layout A): inline bytes (w2's top byte
+// 0xC0..0xD7) are their own clone, so their 24 bytes are copied (none when
+// `out` is `src`). A literal's immortal header [data, len, 0] (a ConstText)
+// clones to the static value of its bytes, w2 IR_X64_TEXT_STATIC, as the
+// runtime's clone settles it: a place never keeps the header's 0, which the
+// runtime reads as an immortal handle (its own clone, so a hold of the place
+// would name the place itself). An owned value and a view (whose clone holds
+// its owner) call the routine.
+ir_x64_text_clone: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocation, out: Int, src: Int) {
+    from: ir_x64_address(^e, m, f, al, src, 0, X64_R10)
+    to: ir_x64_address(^e, m, f, al, out, 0, if from.base == X64_R11 { X64_R10 } else { X64_R11 })
+    ^temp: X64_RAX
+    if from.base == temp || to.base == temp { temp = X64_RCX }
+    if from.base == temp || to.base == temp { temp = X64_RDX }
+    x64_load(^e.code, temp, from.base, from.disp + 16)
+    x64_shift_ri(^e.code, X64Shift.Sar, temp, 56)
+    x64_alu_ri(^e.code, X64Alu.Cmp, temp, -64)
+    sites: [Int]{x64_jcc_rel32(^e.code, X64Cond.L)}
+    if out != src {
+        ^word: 0
+        loop word < 16 {
+            x64_load(^e.code, temp, from.base, from.disp + word)
+            x64_store(^e.code, to.base, to.disp + word, temp)
+            word += 8
+        }
+    }
+    x64_load(^e.code, temp, from.base, from.disp + 16)
+    x64_test_rr(^e.code, temp, temp)
+    tagged: x64_jcc_rel32(^e.code, X64Cond.NE)
+    x64_mov_ri(^e.code, temp, IR_X64_TEXT_STATIC)
+    ir_x64_land(^e, tagged)
+    x64_store(^e.code, to.base, to.disp + 16, temp)
+    ^slow: ir_x64_cold(IRX64ColdKind.Route, sites)
+    slow.resume = e.code.bytes.len()
+    slow.symbol = IR_TEXT_CLONE
+    slow.left = out
+    slow.right = src
     e.colds.push(slow)
 }
 
@@ -2653,7 +2660,7 @@ ir_x64_division_symbol: fn(op: IROp) -> String {
         .Div -> "jet_int_div"
         .Rem -> "jet_int_rem"
         .FloorDiv -> "jet_int_floor_div"
-        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> "jet_int_mod"
+        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> "jet_int_mod"
     }
 }
 
@@ -2805,7 +2812,7 @@ ir_x64_int_binary: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64All
         .BitAnd -> { ir_x64_exact_bitwise(^e, m, f, al, at, X64Alu.And, "jet_int_bit_and") }
         .BitOr -> { ir_x64_exact_bitwise(^e, m, f, al, at, X64Alu.Or, "jet_int_bit_or") }
         .BitXor -> ir_x64_exact_bitwise(^e, m, f, al, at, X64Alu.Xor, "jet_int_bit_xor")
-        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {
+        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {
             ir_x64_exact_compare(^e, m, f, al, at)
         }
     }
@@ -2828,7 +2835,7 @@ ir_x64_word_arithmetic: fn(e: ^IRX64Emitter, f: IRFunction, tables: IRX64Functio
         if op == {
             .Add -> { x64_alu_rr(^e.code, X64Alu.Add, X64_RAX, other) }
             .Sub -> x64_alu_rr(^e.code, X64Alu.Sub, X64_RAX, other)
-            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {
+            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {
                 if unsigned && bits == 64 { x64_mul(^e.code, other) } else {
                     x64_imul_rr(^e.code, X64_RAX, other)
                 }
@@ -3106,7 +3113,7 @@ ir_x64_word_binary: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Al
             .Sub -> X64Alu.Sub
             .BitAnd -> X64Alu.And
             .BitOr -> X64Alu.Or
-            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> X64Alu.Xor
+            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> X64Alu.Xor
         }
         if source != target {
             // A wrapping Add, or Sub of a constant, whose left operand sits
@@ -3164,7 +3171,7 @@ ir_x64_word_binary: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Al
                 x64_alu_rr(^e.code, alu, X64_RAX, other)
             }
         }
-        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> return ir_x64_fail(^e, f, at, "no fixed-width form")
+        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> return ir_x64_fail(^e, f, at, "no fixed-width form")
     }
     ir_x64_store(^e, m, f, al, f.dst[at], X64_RAX)
 }
@@ -3200,7 +3207,7 @@ ir_x64_float_binary: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64A
                 x64_alu_rr(^e.code, X64Alu.Or, X64_RAX, X64_RCX)
             }
             .Gt | .Lt -> x64_setcc(^e.code, X64Cond.A, X64_RAX)
-            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Le | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {
+            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Le | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {
                 x64_setcc(^e.code, X64Cond.AE, X64_RAX)
             }
         }
@@ -3222,7 +3229,7 @@ ir_x64_float_binary: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64A
         .Add -> X64FloatOp.Add
         .Sub -> X64FloatOp.Sub
         .Mul -> X64FloatOp.Mul
-        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> X64FloatOp.Div
+        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> X64FloatOp.Div
     }
     if {
         held >= 0 -> x64_float_op(^e.code, float_op, single, target, held)
@@ -3266,12 +3273,12 @@ ir_x64_binary: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocat
             ir_x64_int_binary(^e, m, f, al, at)
         }
         .Float | .Float32 -> { ir_x64_float_binary(^e, m, f, al, at, ty) }
-        .String -> {
-            if ir_x64_is_compare(f.op[at]) { return ir_x64_string_binary(^e, m, f, al, at) }
-            ir_x64_fail(^e, f, at, "String operands take Concat or a comparison")
-        }
         .Word | .Bool | .Char | .Pointer -> ir_x64_word_binary(^e, m, f, al, tables, at, ty)
-        .Unit | .Aggregate -> ir_x64_fail(^e, f, at, "no arithmetic on {ir_kind_name(ty.kind)}")
+        .Unit | .Aggregate -> {
+            // A String value compares by its address (the runtime reads it).
+            if ir_text_row(m, f.slot_type[f.a[at]]) && ir_x64_is_compare(f.op[at]) { return ir_x64_string_binary(^e, m, f, al, at) }
+            ir_x64_fail(^e, f, at, "no arithmetic on {ir_kind_name(ty.kind)}")
+        }
     }
 }
 
@@ -3308,7 +3315,7 @@ ir_x64_neg: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocation
             ir_x64_narrow(^e, X64_RAX, ty.signed, bits)
             ir_x64_store(^e, m, f, al, dst, X64_RAX)
         }
-        .Unit | .Bool | .Char | .String | .Pointer | .Aggregate -> {
+        .Unit | .Bool | .Char | .Pointer | .Aggregate -> {
             ir_x64_fail(^e, f, at, "no negation of {ir_kind_name(ty.kind)}")
         }
     }
@@ -3348,7 +3355,7 @@ ir_x64_not: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocation
             e.colds.push(cold)
             return
         }
-        .Unit | .Float | .Float32 | .Char | .String | .Pointer | .Aggregate -> return ir_x64_fail(^e, f, at, "no `not` of {ir_kind_name(ty.kind)}")
+        .Unit | .Float | .Float32 | .Char | .Pointer | .Aggregate -> return ir_x64_fail(^e, f, at, "no `not` of {ir_kind_name(ty.kind)}")
     }
     ir_x64_store(^e, m, f, al, dst, X64_RAX)
 }
@@ -3555,7 +3562,7 @@ ir_x64_select_safe: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, at: Int)
         .Add | .Sub | .Mul -> f.c[at] == IR_OVERFLOW_WRAP && !(op == .Mul && !ty.signed && ir_x64_bits(ty) == 64)
         .BitAnd | .BitOr | .BitXor -> true
         .Div | .FloorDiv | .Mod | .Rem -> ir_x64_power_of_two(al, f.b[at]) > 0
-        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {
+        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {
             count: ir_x64_imm(al, f.b[at]) ?? -1
             count >= 0 && count < ir_x64_bits(ty)
         }
@@ -3698,7 +3705,6 @@ ir_x64_transfer: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Alloc
             ir_x64_int_route(^e, m, f, al, "jet_rt_int_clone", X64_RAX)
             return ir_x64_store(^e, m, f, al, dst, X64_RAX)
         }
-        if ty.kind == .String { return ir_x64_string_clone(^e, m, f, al, src, dst) }
         return ir_x64_fail(^e, f, at, "Copy of {ir_kind_name(ty.kind)} with drop {drop} has no clone route")
     }
     if src == dst {
@@ -3732,8 +3738,8 @@ ir_x64_drop: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocatio
         reg: ir_x64_use(^e, m, f, al, slot, X64_RAX)
         return ir_x64_int_route(^e, m, f, al, drop, reg)
     }
-    if ty.kind == .String && drop == "jet_rt_string_drop" {
-        return ir_x64_string_drop(^e, m, f, al, slot)
+    if ty.kind == .Aggregate && drop == IR_TEXT_DROP {
+        return ir_x64_text_drop(^e, m, f, al, slot)
     }
     // A drop routine the module builds itself (the ScopeGuard drop) is
     // registered under its symbol.
@@ -3754,7 +3760,7 @@ ir_x64_value_width: fn(ty: IRX64Shape) -> Int {
         .Bool -> 1
         .Float32 -> 4
         .Word -> if ty.size == 1 || ty.size == 2 || ty.size == 4 { ty.size } else { 8 }
-        .Unit | .Int | .Float | .Char | .String | .Pointer | .Aggregate -> 8
+        .Unit | .Int | .Float | .Char | .Pointer | .Aggregate -> 8
     }
 }
 
@@ -4128,7 +4134,7 @@ ir_x64_mark_test: fn(e: ^IRX64Emitter, f: IRFunction, at: Int) {
                 }
                 exits += 1
             }
-            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Concat | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Sqrt | .IntBig -> {}
+            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Sqrt | .IntBig -> {}
         }
     }
     if ir_x64_marks(e) != e.marked + exits {
@@ -4280,9 +4286,6 @@ ir_x64_select: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocat
         .Sqrt -> { ir_x64_sqrt(^e, m, f, al, at) }
         .IntBig -> { ir_x64_int_big(^e, m, f, al, at) }
         .Convert -> { ir_x64_convert(^e, m, f, al, at) }
-        .Concat -> {
-            ir_x64_helper(^e, m, f, al, if f.c[at] == 1 { "jet_rt_string_concat_value" } else { "jet_rt_string_concat" }, [IRX64Arg]{IRX64Arg.Slot{slot: f.a[at]}, IRX64Arg.Slot{slot: f.b[at]}}, dst)
-        }
         .Call -> {
             if f.a[at] < 0 || f.a[at] >= m.functions.len() {
                 return ir_x64_fail(^e, f, at, "function {f.a[at]} is not in the module")
@@ -4335,6 +4338,9 @@ ir_x64_select: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocat
                 }
                 f.c[at] == 1 && dst < 0 && symbol == "jet_rt_block_retain" -> {
                     ir_x64_block_retain(^e, m, f, al, f.args[f.b[at]])
+                }
+                f.c[at] == 2 && dst < 0 && symbol == IR_TEXT_CLONE -> {
+                    ir_x64_text_clone(^e, m, f, al, f.args[f.b[at]], f.args[f.b[at] + 1])
                 }
                 (symbol == "jet_int_checked_fixed" || symbol == "jet_int_native_i64_at") && ir_x64_checked_fixed(^e, m, f, al, at, symbol) -> {
                     e.routed = at
@@ -4933,7 +4939,7 @@ ir_x64_pad_token: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, pad: IRX64
                 if depth <= 0 { return -1 }
             }
             .Nop | .Drop | .Close | .Load | .Const | .Copy | .Move | .CallRuntime | .Call | .BitAnd | .BitOr | .BitXor | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Not | .Offset -> {}
-            .ConstText | .ConstBigInt | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .Shl | .Shr | .Neg | .Convert | .Concat | .CallIndirect | .FunctionAddress | .DataAddress | .Store | .StackAddress | .CopyBytes | .Block | .Loop | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> return -1
+            .ConstText | .ConstBigInt | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .Shl | .Shr | .Neg | .Convert | .CallIndirect | .FunctionAddress | .DataAddress | .Store | .StackAddress | .CopyBytes | .Block | .Loop | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> return -1
         }
     }
     if depth != 0 { return -1 }
@@ -4951,7 +4957,7 @@ ir_x64_tail_entry: fn(e: IRX64Emitter, f: IRFunction, al: IRX64Allocation, pad: 
     op: f.op[from]
     if op == {
         .Drop | .Close | .Load | .If | .Const | .Copy | .Move | .BitAnd | .BitOr | .BitXor | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Not | .Offset | .Call | .CallRuntime -> {}
-        .Nop | .ConstText | .ConstBigInt | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .Shl | .Shr | .Neg | .Convert | .Concat | .CallIndirect | .FunctionAddress | .DataAddress | .Store | .StackAddress | .CopyBytes | .Block | .Loop | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> return false
+        .Nop | .ConstText | .ConstBigInt | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .Shl | .Shr | .Neg | .Convert | .CallIndirect | .FunctionAddress | .DataAddress | .Store | .StackAddress | .CopyBytes | .Block | .Loop | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> return false
     }
     ^depth: 0
     loop at in first..<from {
@@ -5107,7 +5113,7 @@ ir_x64_pad_key: fn(f: IRFunction, al: IRX64Allocation, pad: IRX64Pad, from: Int,
                 }
                 if op == .BrIf { ir_x64_key_slot(f, al, pad, ^names, ^order, ^out, a) }
             }
-            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {
+            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {
                 ir_x64_key_slot(f, al, pad, ^names, ^order, ^out, ir_x64_write(f, at))
                 ir_x64_reads_into(f, at, ^reads)
                 out.push(reads.len())
@@ -5118,7 +5124,7 @@ ir_x64_pad_key: fn(f: IRFunction, al: IRX64Allocation, pad: IRX64Pad, from: Int,
                         out.push(a)
                         out.push(c)
                     }
-                    .CallIndirect | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Concat | .CopyBytes -> {
+                    .CallIndirect | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .CopyBytes -> {
                         out.push(c)
                     }
                     .Copy | .Move | .Drop | .Close | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset -> {
@@ -5971,7 +5977,7 @@ ir_x64_wrap_op: fn(m: IRModule, f: IRFunction, al: IRX64Allocation, picks: [Int]
         .If -> picks[at] < 0
         .Return -> f.b[at] != IR_TAIL_JUMP
         .Mul -> ir_x64_folded(m, f, al, at)
-        .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .StackAddress | .CopyBytes | .Loop | .Unreachable | .Sqrt | .IntBig | .StreamStore -> ir_x64_quiet(m, f, al.consts, al.values, at)
+        .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .StackAddress | .CopyBytes | .Loop | .Unreachable | .Sqrt | .IntBig | .StreamStore -> ir_x64_quiet(m, f, al.consts, al.values, at)
     }
 }
 

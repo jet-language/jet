@@ -16,7 +16,7 @@
 // own rows (host_types), whose existing rows are the module's.
 use {
     jet_foundation.[Span, TComptimeValue, Type, comptime_type_id_row, name_column_set, name_column_value, type_name]
-    jet_ir.[IRMember, IRModule, IRProgram, IR_OPTION_INT_NONE, ir_align8, ir_comptime_answered_member, ir_constant_row, ir_default_err, ir_enum_def, ir_enum_variant_box_size, ir_fixed_shape, ir_host_literal_row, ir_host_value_row, ir_list_stride, ir_option_inline, ir_row_args, ir_row_ty, ir_static_literal_key, ir_struct_members, ir_struct_size, ir_tuple_members, ir_type_args, ir_type_def, ir_type_handle_row, ir_untag, ir_value_type, ir_variant_members]
+    jet_ir.[IRMember, IRModule, IRProgram, IR_OPTION_INT_NONE, ir_align8, ir_comptime_answered_member, ir_constant_row, ir_default_err, ir_enum_def, ir_enum_variant_box_size, ir_fixed_shape, ir_host_literal_row, ir_host_value_row, ir_list_stride, ir_option_inline, ir_row_args, ir_row_ty, ir_static_literal_key, ir_struct_members, ir_struct_size, ir_text_row, ir_tuple_members, ir_type_args, ir_type_def, ir_type_handle_row, ir_untag, ir_value_type, ir_variant_members]
 }
 
 // The compiler value host word `word` holds.
@@ -302,9 +302,6 @@ jet_eval_ir_host_store: fn(types: ^IRModule, p: IRProgram, s: ^JetEvalIRState, v
         .Char -> {
             if value == .Char(code) { return Val(code) }
         }
-        .String -> {
-            if value == .String(text) { return jet_eval_ir_store_text(^s, text) }
-        }
         .Word -> {
             // An inline Option: None is the niche word, Some its payload's word.
             if checked == .Option(inner) && ir_option_inline(types, row) {
@@ -473,10 +470,16 @@ jet_eval_ir_host_member: fn(types: ^IRModule, p: IRProgram, s: ^JetEvalIRState, 
     jet_eval_ir_host_put(^types, p, ^s, value, member.ty, holder)
 }
 
-// Writes the aggregate `value` of type row `row` at `address`: a List
-// header over a runtime buffer, or a tuple's or struct's members.
+// Writes the aggregate `value` of type row `row` at `address`: a String
+// value, a List header over a runtime buffer, or a tuple's or struct's
+// members.
 jet_eval_ir_host_fill: fn(types: ^IRModule, p: IRProgram, s: ^JetEvalIRState, value: TComptimeValue, row: Int, address: Int) -> Bool {
     checked: ir_untag(ir_row_ty(types, p, row))
+    if ir_text_row(types, row) {
+        if value == .String(text) { return jet_eval_ir_store_text_value(^s, text, address) != None }
+        jet_eval_ir_host_unwritable(^s, value, checked)
+        return false
+    }
     if ir_fixed_shape(^types, p, row) == .Val(shape) {
         // An inline `[T#N]` takes its N elements in place.
         items: if {

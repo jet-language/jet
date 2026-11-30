@@ -2047,6 +2047,25 @@ os_equal_64_i64: fn(left: I64, right: I64) -> I64 {
     """
 }
 
+// One 32-byte step of the runtime's C string length (RawWords.jet strlen):
+// bit i of the result is set when byte i of the 32 bytes at `at` is 0.
+// SSE2 is baseline on x86-64, so every x86-64 processor runs it.
+#[Unsafe("the caller holds the 32 bytes at at readable"), FFI(asm)]
+os_zero_mask_32_i64: fn(at: I64) -> I64 {
+    """
+    movups xmm0, xmmword ptr [{at}]
+    movups xmm1, xmmword ptr [{at} + 16]
+    pxor xmm2, xmm2
+    pcmpeqb xmm0, xmm2
+    pcmpeqb xmm1, xmm2
+    pmovmskb rax, xmm0
+    pmovmskb rcx, xmm1
+    shl rcx, 16
+    or rax, rcx ; -> return
+    ; clobbers rcx, xmm0, xmm1, xmm2
+    """
+}
+
 // The word store for the runtime's fill (Collections.jet jet_rt_mem_fill):
 // stores `word` into `count` 8-byte words from `target` upward.
 #[Unsafe("the caller owns count writable words starting at target"), FFI(asm)]

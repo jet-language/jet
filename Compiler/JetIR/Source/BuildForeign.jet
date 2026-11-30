@@ -261,7 +261,7 @@ ir_foreign_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: SemaChec
                 return ir_fail_slot(^b, span, "foreign C result {ir_type_name(ty)} has no native C ABI marshaling")
             }
             if m.types[result_row].kind == {
-                .Int | .Word | .Bool | .Float | .Float32 | .String -> {}
+                .Int | .Word | .Bool | .Float | .Float32 -> {}
                 .Pointer -> {
                     if !ir_foreign_handle_type(p, ty) {
                         return ir_fail_slot(^b, span, "foreign C result {ir_type_name(ty)} has no native C ABI marshaling")
@@ -274,7 +274,7 @@ ir_foreign_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: SemaChec
                     } else if ir_foreign_c_struct_members(^m, p, result_row) == .Val(members) {
                         result_c_struct = members
                         result_is_c_struct = true
-                    } else {
+                    } else if !ir_text_row(m, result_row) {
                         return ir_fail_slot(^b, span, "foreign C result {ir_type_name(ty)} has no native C ABI marshaling")
                     }
                 }
@@ -285,7 +285,7 @@ ir_foreign_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: SemaChec
     ^values: [Int]{}
     ^lowered: [Int]{}
     ^strings: [Int]{}
-    ^sizes: [Int]{}
+    ^string_texts: [Int]{}
     ^staged: [Int]{}
     ^staged_sizes: [Int]{}
     ^moved: [Int]{}
@@ -341,7 +341,7 @@ ir_foreign_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: SemaChec
                         return ir_fail_slot(^b, span, "foreign C out-parameter {param.name} has no native C ABI marshaling")
                     }
                 }
-                .Unit | .Bool | .Int | .Char | .String -> return ir_fail_slot(^b, span, "foreign C out-parameter {param.name} has no native C ABI marshaling")
+                .Unit | .Bool | .Int | .Char -> return ir_fail_slot(^b, span, "foreign C out-parameter {param.name} has no native C ABI marshaling")
             }
             address: ir_place_address(^m, p, ^b, arg.value, ^backs, span)
             if ir_failed(b) { return -1 }
@@ -364,17 +364,6 @@ ir_foreign_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: SemaChec
                 values.push(value)
                 lowered.push(value)
             }
-            .String -> {
-                values.push(value)
-                pointer: ir_runtime(^m, ^b, "jet_rt_c_string_pack", [Int]{value}, pointer_row)
-                length: ir_runtime(^m, ^b, "jet_rt_string_byte_len", [Int]{value}, word_row)
-                one: ir_word_const(^m, ^b, 1)
-                size: ir_temp(m, ^b, word_row)
-                ir_emit(^b.f, IROp.Add, size, length, one, IR_OVERFLOW_WRAP, b.line)
-                strings.push(pointer)
-                sizes.push(size)
-                lowered.push(pointer)
-            }
             .Pointer -> {
                 if !ir_foreign_handle_type(p, param.ty) {
                     return ir_fail_slot(^b, span, "foreign C parameter {param.name} has no native C ABI marshaling")
@@ -391,7 +380,17 @@ ir_foreign_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: SemaChec
                 }
             }
             .Aggregate -> {
-                if ir_foreign_list(param.ty) {
+                if ir_text_row(m, row) {
+                    // A String crosses as a NUL-terminated pointer for the call:
+                    // its own bytes when the byte after them can be the
+                    // terminator, else a copy (JetRuntime Text.jet
+                    // jet_rt_c_string_pack), given back after the call.
+                    values.push(value)
+                    pointer: ir_runtime(^m, ^b, "jet_rt_c_string_pack", [Int]{value}, pointer_row)
+                    strings.push(pointer)
+                    string_texts.push(value)
+                    lowered.push(pointer)
+                } else if ir_foreign_list(param.ty) {
                     element: ir_list_element_of(^m, p, row) ?? return ir_fail_slot(^b, span, "foreign C parameter {param.name} has no native C ABI marshaling")
                     width: ir_foreign_c_width(^m, p, element) ?? return ir_fail_slot(^b, span, "foreign C parameter {param.name} has no C array layout")
                     values.push(value)
@@ -467,14 +466,13 @@ ir_foreign_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: SemaChec
             zero: ir_word_const(^m, ^b, 0)
             dst = ir_bool_op(^m, ^b, IROp.Ne, low, zero)
         }
-        .String -> {
-            // Own the String before freeing the arguments: a C function may
-            // return a pointer into one of its CString arguments.
-            raw: ir_runtime(^m, ^b, foreign.symbol, lowered, pointer_row)
-            dst = ir_runtime(^m, ^b, "jet_rt_c_string_unpack", [Int]{raw}, result_row)
-        }
         .Aggregate -> {
-            if result_is_c_struct {
+            if ir_text_row(m, result_row) {
+                // Own the String before freeing the arguments: a C function may
+                // return a pointer into one of its CString arguments.
+                raw: ir_runtime(^m, ^b, foreign.symbol, lowered, pointer_row)
+                dst = ir_runtime(^m, ^b, "jet_rt_c_string_unpack", [Int]{raw}, result_row)
+            } else if result_is_c_struct {
                 m.c_abi_returns[foreign.symbol] = true
                 dst = ir_runtime(^m, ^b, foreign.symbol, lowered, result_row)
                 loop member in result_c_struct {
@@ -497,7 +495,7 @@ ir_foreign_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: SemaChec
     }
     ir_write_backs(^m, p, ^b, backs, span)
     loop (index, pointer) in strings {
-        _: ir_runtime(^m, ^b, "jet_rt_c_string_free", [Int]{pointer, sizes[index]}, -1)
+        _: ir_runtime(^m, ^b, "jet_rt_c_string_free", [Int]{string_texts[index], pointer}, -1)
     }
     loop (index, buffer) in staged {
         eight: ir_word_const(^m, ^b, 8)
@@ -646,7 +644,7 @@ ir_foreign_c_width: fn(m: ^IRModule, p: IRProgram, row: Int) -> Int? {
     if m.types[row].kind == {
         .Word | .Float | .Float32 | .Bool -> return Val(m.types[row].size)
         .Aggregate -> {}
-        .Unit | .Int | .Char | .String | .Pointer -> return None
+        .Unit | .Int | .Char | .Pointer -> return None
     }
     ty: ir_untag(ir_row_ty(m, p, row))
     nominal: ir_nominal_name(ty) ?? return None
@@ -659,7 +657,7 @@ ir_foreign_c_width: fn(m: ^IRModule, p: IRProgram, row: Int) -> Int? {
         if member.boxed || ir_enum_def(m, p, member.ty) != None { return None }
         if m.types[member.ty].kind == {
             .Word | .Float | .Float32 | .Bool -> {}
-            .Unit | .Int | .Char | .String | .Pointer | .Aggregate -> return None
+            .Unit | .Int | .Char | .Pointer | .Aggregate -> return None
         }
         reach: member.offset + m.types[member.ty].size
         if reach > end { end = reach }
@@ -772,13 +770,14 @@ ir_rust_foreign_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: Sem
                 wide: ir_runtime(^m, ^b, "jet_int_owned_to_i64", [Int]{value}, word_row)
                 ir_emit(^b.f, IROp.Store, -1, slots, base, wide, b.line)
             }
-            .String -> {
+            .Aggregate -> {
+                if !ir_text_row(m, row) { return ir_fail_slot(^b, span, "extern rust parameter {param.name} has no native slot descriptor: only read Strings and scalars cross") }
                 data: ir_runtime(^m, ^b, "jet_rt_string_data", [Int]{value}, pointer_row)
                 length: ir_runtime(^m, ^b, "jet_rt_string_byte_len", [Int]{value}, word_row)
                 ir_emit(^b.f, IROp.Store, -1, slots, base + 8, data, b.line)
                 ir_emit(^b.f, IROp.Store, -1, slots, base + 16, length, b.line)
             }
-            .Unit | .Bool | .Word | .Float | .Float32 | .Char | .Pointer | .Aggregate -> {
+            .Unit | .Bool | .Word | .Float | .Float32 | .Char | .Pointer -> {
                 ir_emit(^b.f, IROp.Store, -1, slots, base, value, b.line)
             }
         }
@@ -800,13 +799,17 @@ ir_rust_foreign_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: Sem
                 wide: ir_load_word(^m, ^b, out, 0)
                 dst = ir_runtime(^m, ^b, "jet_int_owned_from_i64", [Int]{wide}, result_row)
             }
-            .String -> {
-                data: ir_load_word(^m, ^b, out, 8)
-                length: ir_load_word(^m, ^b, out, 16)
-                dst = ir_runtime(^m, ^b, "jet_rt_string_from_static", [Int]{data, length}, result_row)
-                _: ir_runtime(^m, ^b, "jet_ffi_cabi_free", [Int]{data, length}, -1)
+            .Aggregate -> {
+                if ir_text_row(m, result_row) {
+                    data: ir_load_word(^m, ^b, out, 8)
+                    length: ir_load_word(^m, ^b, out, 16)
+                    dst = ir_runtime(^m, ^b, "jet_rt_string_from_static", [Int]{data, length}, result_row)
+                    _: ir_runtime(^m, ^b, "jet_ffi_cabi_free", [Int]{data, length}, -1)
+                } else {
+                    dst = ir_load_at(m, ^b, out, 0, result_row)
+                }
             }
-            .Unit | .Bool | .Word | .Float | .Float32 | .Char | .Pointer | .Aggregate -> {
+            .Unit | .Bool | .Word | .Float | .Float32 | .Char | .Pointer -> {
                 dst = ir_load_at(m, ^b, out, 0, result_row)
             }
         }
@@ -820,8 +823,9 @@ ir_rust_foreign_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: Sem
 // float, a Bool or a Char.
 ir_rust_slot_crosses: fn(m: IRModule, p: IRProgram, row: Int) -> Bool {
     if ir_option_inline(m, row) { return false }
+    if ir_text_row(m, row) { return true }
     if m.types[row].kind == {
-        .Int | .Bool | .Float | .Float32 | .Char | .String -> true
+        .Int | .Bool | .Float | .Float32 | .Char -> true
         .Word -> ir_untag(ir_row_ty(m, p, row)) == .IntN(_, _)
         .Unit | .Pointer | .Aggregate -> false
     }
@@ -843,7 +847,7 @@ ir_foreign_c_struct_members: fn(m: ^IRModule, p: IRProgram, row: Int) -> [IRMemb
         if member.boxed { return None }
         if m.types[member.ty].kind == {
             .Int | .Word | .Bool | .Char -> {}
-            .Unit | .Float | .Float32 | .String | .Pointer | .Aggregate -> return None
+            .Unit | .Float | .Float32 | .Pointer | .Aggregate -> return None
         }
     }
     Val(members)
@@ -863,7 +867,7 @@ ir_foreign_plain_struct: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
             .Aggregate -> {
                 if !ir_foreign_plain_struct(^m, p, member.ty) { return false }
             }
-            .Unit | .Int | .Char | .String | .Pointer -> return false
+            .Unit | .Int | .Char | .Pointer -> return false
         }
     }
     true
@@ -888,7 +892,7 @@ ir_asm_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: SemaCheckedF
         if m.types[row].kind == {
             .Int -> leaf_params.push(word_row)
             .Word | .Pointer -> leaf_params.push(row)
-            .Unit | .Bool | .Float | .Float32 | .Char | .String | .Aggregate -> return ir_fail_slot(^b, span, "inline asm: parameter {param.name} is not a machine word")
+            .Unit | .Bool | .Float | .Float32 | .Char | .Aggregate -> return ir_fail_slot(^b, span, "inline asm: parameter {param.name} is not a machine word")
         }
         if param.convention == AccessConvention.Write {
             return ir_fail_slot(^b, span, "inline asm: write parameters are unsupported")
@@ -906,7 +910,7 @@ ir_asm_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, foreign: SemaCheckedF
             if m.types[result_row].kind == {
                 .Int -> leaf_result = word_row
                 .Word | .Pointer -> leaf_result = result_row
-                .Unit | .Bool | .Float | .Float32 | .Char | .String | .Aggregate -> return ir_fail_slot(^b, span, "inline asm: result is not a machine word")
+                .Unit | .Bool | .Float | .Float32 | .Char | .Aggregate -> return ir_fail_slot(^b, span, "inline asm: result is not a machine word")
             }
         }
     }

@@ -40,6 +40,10 @@
 // jet_ctx_push_arena are not here), so with none no carrier serves or
 // moves. jet_rt_process_entry_return only marks the end of a rooted
 // process, so an owned main drops its calls.
+// A route's `_into` and `_strided` twins (a String value written in place,
+// a List of Strings at its element stride) are root-free as the route is,
+// and so are the String value's settle, hold and byte order
+// (jet_rt_string_into, jet_rt_string_hold, jet_rt_string_compare).
 // Int shifts are not here: jet_int_shl/shr read the scheduler on every call.
 // The checked Int-to-Float widening stops through the same report as the
 // numeric stop (Numeric.jet numeric_widen_stop), and to_bits is a bit copy.
@@ -107,6 +111,7 @@ IR_ROOT_FREE_ROUTES: #run { [String]{
     "jet_rt_block_retain",
     "jet_rt_block_unique",
     "jet_rt_bool_to_string",
+    "jet_rt_bool_to_string_into",
     "jet_rt_cleanup_enter",
     "jet_rt_cleanup_leave",
     "jet_rt_entry_error_exit",
@@ -114,13 +119,16 @@ IR_ROOT_FREE_ROUTES: #run { [String]{
     "jet_rt_fault_backtrace",
     "jet_rt_fixed_shift_stop",
     "jet_rt_float_to_string",
+    "jet_rt_float_to_string_into",
     "jet_rt_free",
     "jet_rt_free_8",
     "jet_rt_handle_drop_utf8_error",
     "jet_rt_i64_to_string",
+    "jet_rt_i64_to_string_into",
     "jet_rt_int_clone",
     "jet_rt_int_drop",
     "jet_rt_int_to_string",
+    "jet_rt_int_to_string_into",
     "jet_rt_link_alloc_local",
     "jet_rt_link_alloc_shared",
     "jet_rt_link_data",
@@ -158,8 +166,11 @@ IR_ROOT_FREE_ROUTES: #run { [String]{
     "jet_rt_sentry_set_release",
     "jet_rt_session_propagate",
     "jet_rt_string_append",
+    "jet_rt_string_append_into",
     "jet_rt_string_append_value",
+    "jet_rt_string_append_value_into",
     "jet_rt_string_builder_finish",
+    "jet_rt_string_builder_finish_into",
     "jet_rt_string_builder_new",
     "jet_rt_string_builder_push",
     "jet_rt_string_builder_push_bool",
@@ -170,21 +181,38 @@ IR_ROOT_FREE_ROUTES: #run { [String]{
     "jet_rt_string_builder_push_u64",
     "jet_rt_string_builder_value",
     "jet_rt_string_clear",
+    "jet_rt_string_clear_into",
     "jet_rt_string_clone",
+    "jet_rt_string_clone_into",
+    "jet_rt_string_compare",
     "jet_rt_string_drop",
     "jet_rt_string_eq",
     "jet_rt_string_from_static",
+    "jet_rt_string_from_static_into",
+    "jet_rt_string_hold",
+    "jet_rt_string_into",
     "jet_rt_string_move",
+    "jet_rt_string_move_into",
+    "jet_rt_string_prepend_into",
+    "jet_rt_string_prepend_value_into",
     "jet_rt_string_reopen",
+    "jet_rt_string_reopen_done_into",
+    "jet_rt_string_reopen_done_value_into",
+    "jet_rt_string_reopen_into",
     "jet_rt_string_reopen_value",
+    "jet_rt_string_reopen_value_into",
     "jet_rt_string_serve",
+    "jet_rt_string_serve_into",
     "jet_rt_timing_admit",
     "jet_rt_u64_to_string",
+    "jet_rt_u64_to_string_into",
     "jet_rt_unreachable",
     "jet_std_io_args",
+    "jet_std_io_args_strided",
     "jet_std_process_exit",
     "jet_string_bytes",
     "jet_string_from_bytes",
+    "jet_string_from_bytes_into",
     "jet_term_stderr_is_terminal",
     "jet_term_stdio_put_text_raw",
     "jet_term_stdout_is_terminal",
@@ -301,7 +329,7 @@ ir_entry_quiet: fn(m: IRModule, f: IRFunction, at: Int, quiet: IREntryQuiet) -> 
             glue: quiet.glue[f.slot_type[f.a[at]]]
             glue == -1 || (glue >= 0 && quiet.functions[glue])
         }
-        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Concat | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Sqrt | .IntBig | .StreamStore -> true
+        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Sqrt | .IntBig | .StreamStore -> true
     }
 }
 
@@ -324,7 +352,7 @@ ir_entry_quiet_functions: fn(m: IRModule, seeds: [Int]) -> IREntryQuiet {
     ^seen: q.functions.copy()
     ^work: seeds.copy()
     loop row in m.types {
-        id: if row.drop == "" || row.kind == .Int || row.kind == .String { -1 } else { ir_keyed_function(m, row.drop) ?? -2 }
+        id: if row.drop == "" || row.kind == .Int || row.drop == IR_TEXT_DROP { -1 } else { ir_keyed_function(m, row.drop) ?? -2 }
         q.glue.push(id)
         if id >= 0 { work.push(id) }
     }

@@ -293,11 +293,12 @@ ir_lazy_equal_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, ty: Type, span
 }
 
 // lazy.show(slot) -> String: the value rendered for display in an owned
-// String; lazy.debug renders it through Debug.
+// String handle the runtime keeps (jet_rt_string_hold); lazy.debug renders
+// it through Debug.
 ir_lazy_show_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, ty: Type, mode: IRRender, span: Span) {
     pointer_row: ir_pointer_row(^m)
-    string_row: ir_string_row(^m)
-    a.f.result = string_row
+    word_row: ir_word_row(^m)
+    a.f.result = word_row
     slot: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "slot"))
     row: ir_value_type(^m, p, ty) ?? return ir_fail(^a, span, "type {ir_type_name(ty)}")
     value: ir_load_at(m, ^a, slot, 0, row)
@@ -305,9 +306,9 @@ ir_lazy_show_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, ty: Type, mode:
     if ir_failed(a) || text < 0 {
         return
     }
-    fresh: a.fresh[text]
-    owned: if fresh { text } else { ir_runtime(^m, ^a, "jet_rt_string_clone", [Int]{text}, string_row) }
-    _: ir_emit(^a.f, IROp.Return, -1, owned, -1, -1, a.line)
+    held: ir_runtime(^m, ^a, "jet_rt_string_hold", [Int]{text}, word_row)
+    ir_release(m, ^a, text)
+    _: ir_emit(^a.f, IROp.Return, -1, held, -1, -1, a.line)
 }
 
 // lazy.compare(left, right) -> -1, 0 or 1.
@@ -325,13 +326,14 @@ ir_lazy_compare_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, ty: Type, sp
         return
     }
     kind: ir_kind_of(m, a, left)
-    if kind == .Pointer || kind == .Aggregate || ir_option_inline(m, row) {
+    text: ir_text_row(m, row)
+    if !text && (kind == .Pointer || kind == .Aggregate || ir_option_inline(m, row)) {
         return ir_fail(^a, span, "ordering of {ir_type_name(ty)} is not lowered at O0 yet")
     }
     right: ir_load_at(m, ^a, right_slot, 0, row)
     ^less: -1
     ^greater: -1
-    if kind == .String {
+    if text {
         order: ir_runtime(^m, ^a, "jet_rt_string_compare", [Int]{left, right}, word_row)
         zero: ir_word_const(^m, ^a, 0)
         less = ir_bool_op(^m, ^a, IROp.Lt, order, zero)
@@ -569,13 +571,18 @@ ir_lazy_consumed: fn(m: IRModule, b: ^IRBuilder, slot: Int) {
 
 // A runtime route that takes over the Iter in `taken` (-1: none), whatever
 // its outcome: the slot is cleared (ir_lazy_consumed) before the route's stop
-// check, so a stop edge never drops an Iter the runtime already owns.
+// check, so a stop edge never drops an Iter the runtime already owns. A
+// String result is the route's handle settled into a frame cell (ir_text_take).
 ir_lazy_runtime: fn(m: ^IRModule, b: ^IRBuilder, symbol: String, args: [Int], ty: Int, taken: Int) -> Int {
-    dst: if ty >= 0 { ir_fresh_temp(m, ^b, ty) } else { -1 }
+    text: ir_text_row(m, ty)
+    word_row: ir_word_row(^m)
+    row: if text { word_row } else { ty }
+    dst: if row >= 0 { ir_fresh_temp(m, ^b, row) } else { -1 }
     start: ir_args(^b.f, args)
     ir_emit(^b.f, IROp.CallRuntime, dst, ir_intern_name(^m, symbol), start, args.len(), b.line)
     ir_lazy_consumed(m, ^b, taken)
     if ir_route_can_stop(m, symbol) { ir_stop_check(^m, ^b) }
+    if text { return ir_text_take(^m, ^b, dst) }
     dst
 }
 
@@ -1405,17 +1412,21 @@ ir_text_walk_receiver: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, text: Int) -
 
 // `loop piece in text.split(sep)` (`sep_node` the separator) or `loop line
 // in text.lines()` (`sep_node` -1) with no stride: each step cuts the next
-// piece with jet_rt_text_split_step or jet_rt_text_line_step straight into
-// the binding, with no Iter, List, cursor or item copy between the cut and
-// the body, so a line is freed when its step ends. The walk owns the text
-// and the separator (a kept one is cloned, as the split Iter clones it), so
-// the body may reassign their variables. The frame cell holds the cut's
-// cursor, zeroed here, then the piece word.
+// piece with jet_rt_text_split_step or jet_rt_text_line_step as a frame view
+// of the text (JetRuntime Text.jet rt_text_view_into) in a cell of this
+// frame, with no Iter, List, allocation or copy between the cut and the
+// body. The binding owns nothing, so a step's end drops nothing; every use
+// that hands a piece on copies it (ir_own), and the clone of a frame view is
+// a slice of its root (JetRuntime Text.jet jet_rt_string_clone). The walk
+// holds the text and the separator unchanged for every step: it reads them
+// in place when sema proved their roots unchanged for the whole function
+// (TLocal.place_borrow on the loop variable; JetSema PlaceBorrows.jet), and
+// owns them otherwise (a kept one is cloned, as the split Iter clones it), so
+// the body may reassign their variables.
 ir_text_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, variable: TLocal, variable_two: TLocal?, text_node: Int, sep_node: Int, body: [Int], span: Span) {
     pointer_row: ir_pointer_row(^m)
     word_row: ir_word_row(^m)
     int_row: ir_type_row(^m, Type.Int) ?? 0
-    row: ir_string_row(^m)
     // `-1` marks `text.lines()`; any other id (including negative flattened
     // generated node ids <= TEXPR_FIRST_FLAT_ID) is a `text.split(sep)` separator.
     splits: sep_node != -1
@@ -1428,45 +1439,38 @@ ir_text_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, vari
         return
     }
     ir_scope_open(^b)
-    text: ir_own(^m, p, ^b, text_value)
+    text: ir_text_walk_input(^m, p, ^b, variable, text_value)
     if ir_failed(b) || text < 0 {
         return
     }
-    b.fresh[text] = false
-    b.bindings.push(IRBinding{name: "", slot: text, owned: true})
     ^sep: -1
     if splits {
-        sep = ir_own(^m, p, ^b, sep_value)
+        sep = ir_text_walk_input(^m, p, ^b, variable, sep_value)
         if ir_failed(b) || sep < 0 {
             return
         }
-        b.fresh[sep] = false
-        b.bindings.push(IRBinding{name: "", slot: sep, owned: true})
     }
     zero: ir_word_const(^m, ^b, 0)
-    one: ir_word_const(^m, ^b, 1)
-    index: ir_word_const(^m, ^b, 0)
-    // jet_rt_text_split_step's cursor is three words, jet_rt_text_line_step's one.
-    piece_at: if splits { 24 } else { 8 }
-    cell: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.StackAddress, cell, piece_at + 8, 8, -1, b.line)
-    ^at: 0
-    loop at < piece_at {
-        ir_emit(^b.f, IROp.Store, -1, cell, at, zero, b.line)
-        at += 8
-    }
+    // `loop (i, piece) in ...` counts its steps; a walk without `i` keeps no count.
+    index: if variable_two != None { ir_word_const(^m, ^b, 0) } else { -1 }
+    one: if index >= 0 { ir_word_const(^m, ^b, 1) } else { -1 }
+    // Both steps' cursor is one word, zeroed before the first step.
+    cursor: ir_temp(m, ^b, pointer_row)
+    ir_emit(^b.f, IROp.StackAddress, cursor, 8, 8, -1, b.line)
+    ir_emit(^b.f, IROp.Store, -1, cursor, 0, zero, b.line)
+    item: ir_temp(m, ^b, ir_string_row(^m))
+    ir_emit(^b.f, IROp.StackAddress, item, 24, 8, -1, b.line)
+    b.fresh[item] = false
     edge: ir_loop_edge(^m, ^b)
     exit: ir_open(^b.f, IROp.Block, b.line)
     _: ir_open(^b.f, IROp.Loop, b.line)
-    status: if splits { ir_runtime(^m, ^b, "jet_rt_text_split_step", [Int]{text, sep, cell}, word_row) } else { ir_runtime(^m, ^b, "jet_rt_text_line_step", [Int]{text, cell}, word_row) }
+    status: if splits { ir_runtime(^m, ^b, "jet_rt_text_split_step", [Int]{item, text, sep, cursor}, word_row) } else { ir_runtime(^m, ^b, "jet_rt_text_line_step", [Int]{item, text, cursor}, word_row) }
     more: ir_bool_op(^m, ^b, IROp.Ne, status, zero)
     ir_exit_unless(m, ^b, more, exit)
     step_block: ir_open(^b.f, IROp.Block, b.line)
     ir_scope_open(^b)
     b.loops.push(IRLoopFrame{label: label, exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge})
     ir_loop_check(^m, ^b)
-    item: ir_load_at(m, ^b, cell, piece_at, row)
-    b.fresh[item] = false
     if variable_two == .Val(second) {
         position: ir_new_slot(^b, int_row, IRSlotKind.Local, ir_intern_name(^m, variable.name))
         ir_emit(^b.f, IROp.Copy, position, index, -1, -1, b.line)
@@ -1474,22 +1478,35 @@ ir_text_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, vari
         b.bindings.push(IRBinding{name: variable.name, slot: position})
         _: ir_binder_holds(^m, p, ^b, second, item, span)
         ir_walk_item_named(^m, ^b, item, second)
-        b.bindings.push(IRBinding{name: second.name, slot: item, owned: true})
+        ir_text_piece_bind(^b, second, item)
     } else {
         _: ir_binder_holds(^m, p, ^b, variable, item, span)
         ir_walk_item_named(^m, ^b, item, variable)
-        b.bindings.push(IRBinding{name: variable.name, slot: item, owned: true})
+        ir_text_piece_bind(^b, variable, item)
     }
     ir_stmts(^m, p, ^b, body)
     _: b.loops.pop()
     ir_scope_close(^m, ^b)
     ir_end(^b.f, b.line)
-    ir_emit(^b.f, IROp.Add, index, index, one, IR_OVERFLOW_WRAP, b.line)
+    if index >= 0 { ir_emit(^b.f, IROp.Add, index, index, one, IR_OVERFLOW_WRAP, b.line) }
     ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
     ir_end(^b.f, b.line)
     ir_end(^b.f, b.line)
     ir_loop_join(^m, ^b, edge, true)
     ir_scope_close(^m, ^b)
+}
+
+// The slot a text walk reads its text or separator `value` from: `value`
+// itself, a place read in place, when sema marked the walk's `variable` as
+// borrowing (see ir_text_walk); otherwise a value the walk owns, a hidden
+// variable of the open scope.
+ir_text_walk_input: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, variable: TLocal, value: Int) -> Int {
+    if variable.place_borrow && !b.fresh[value] { return value }
+    owned: ir_own(^m, p, ^b, value)
+    if ir_failed(b) || owned < 0 { return -1 }
+    b.fresh[owned] = false
+    b.bindings.push(IRBinding{name: "", slot: owned, owned: true})
+    owned
 }
 
 // Whether `loop x in xs.move()` (or a walk of a fresh List, or one Sema checked as
@@ -1642,7 +1659,6 @@ ir_line_next_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?,
     pointer_row: ir_pointer_row(^m)
     word_row: ir_word_row(^m)
     int_row: ir_type_row(^m, Type.Int) ?? 0
-    row: ir_string_row(^m)
     ir_scope_open(^b)
     if owned {
         b.fresh[handle] = false
@@ -1650,8 +1666,9 @@ ir_line_next_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?,
     }
     one: ir_word_const(^m, ^b, 1)
     index: ir_word_const(^m, ^b, 0)
+    string_row: ir_string_row(^m)
     line_slot: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.StackAddress, line_slot, 8, 8, -1, b.line)
+    ir_emit(^b.f, IROp.StackAddress, line_slot, 24, 8, -1, b.line)
     edge: ir_loop_edge(^m, ^b)
     exit: ir_open(^b.f, IROp.Block, b.line)
     _: ir_open(^b.f, IROp.Loop, b.line)
@@ -1666,7 +1683,8 @@ ir_line_next_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?,
     mark: b.bindings.len()
     b.loops.push(IRLoopFrame{label: label, exit: exit, next: step_block, mark: mark, guards: b.statement_guards.len(), edge: edge})
     ir_loop_check(^m, ^b)
-    item: ir_load_at(m, ^b, line_slot, 0, row)
+    // `line_slot` holds the moved line's String value (line_next's `output`).
+    item: ir_load_at(m, ^b, line_slot, 0, string_row)
     b.fresh[item] = false
     if variable_two == .Val(second) {
         position: ir_new_slot(^b, int_row, IRSlotKind.Local, ir_intern_name(^m, variable.name))
@@ -1724,8 +1742,8 @@ ir_lines_source: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, handle_ty: Type, 
     ir_runtime(^m, ^b, export, [Int]{adapter, moved, meta}, iter_row)
 }
 
-// lazy.line_next(payload, output) -> 0 at end, 1 with the moved line in
-// `output`, -1 stopped: one call of the handle's Core line reader
+// lazy.line_next(payload, output) -> 0 at end, 1 with the moved line's
+// String value in `output`, -1 stopped: one call of the handle's Core line reader
 // (ir_line_reader_key), a method on the handle or, for a process stream, the
 // function that fills its line reader's jet_builtins role and reads the
 // handle as its one parameter. A read error panics with
@@ -1808,7 +1826,6 @@ ir_line_next_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, handle_ty: Type
     string_row: ir_string_row(^m)
     line: ir_box_take(^m, p, ^a, option, 0, string_row)
     ir_store_at(^m, p, ^a, output, 0, line)
-    a.fresh[line] = false
     moved: ir_word_const(^m, ^a, 1)
     ir_emit(^a.f, IROp.Return, -1, moved, -1, -1, a.line)
     ir_end(^a.f, a.line)
@@ -1820,8 +1837,8 @@ ir_line_next_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, handle_ty: Type
     if ir_failed(a) || text < 0 {
         return
     }
-    data: ir_load_word(^m, ^a, text, 0)
-    length: ir_load_word(^m, ^a, text, 8)
+    data: ir_runtime(^m, ^a, "jet_rt_string_data", [Int]{text}, pointer_row)
+    length: ir_runtime(^m, ^a, "jet_rt_string_byte_len", [Int]{text}, word_row)
     _: ir_runtime(^m, ^a, "jet_rt_panic_message", [Int]{data, length}, -1)
     if text != error { ir_release(m, ^a, text) }
     ir_release(m, ^a, error)
@@ -1917,8 +1934,9 @@ ir_stdin_line_panic: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, error_slot: I
     b.fresh[error] = true
     text: ir_render(^m, p, ^b, error_ty, error, IRRender.Display, span)
     if ir_failed(b) || text < 0 { return false }
-    data: ir_load_word(^m, ^b, text, 0)
-    length: ir_load_word(^m, ^b, text, 8)
+    data: ir_runtime(^m, ^b, "jet_rt_string_data", [Int]{text}, pointer_row)
+    word_row: ir_word_row(^m)
+    length: ir_runtime(^m, ^b, "jet_rt_string_byte_len", [Int]{text}, word_row)
     _: ir_runtime(^m, ^b, "jet_rt_panic_message", [Int]{data, length}, -1)
     if text != error { ir_release(m, ^b, text) }
     ir_release(m, ^b, error)
@@ -1934,13 +1952,13 @@ ir_stdin_lines_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String
     pointer_row: ir_pointer_row(^m)
     word_row: ir_word_row(^m)
     int_row: ir_type_row(^m, Type.Int) ?? 0
-    row: ir_string_row(^m)
     ir_scope_open(^b)
     one: ir_word_const(^m, ^b, 1)
     two: ir_word_const(^m, ^b, 2)
     index: ir_word_const(^m, ^b, 0)
+    string_row: ir_string_row(^m)
     line_slot: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.StackAddress, line_slot, 8, 8, -1, b.line)
+    ir_emit(^b.f, IROp.StackAddress, line_slot, 24, 8, -1, b.line)
     error_slot: ir_temp(m, ^b, pointer_row)
     ir_emit(^b.f, IROp.StackAddress, error_slot, 8, 8, -1, b.line)
     edge: ir_loop_edge(^m, ^b)
@@ -1962,7 +1980,7 @@ ir_stdin_lines_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String
     mark: b.bindings.len()
     b.loops.push(IRLoopFrame{label: label, exit: exit, next: step_block, mark: mark, guards: b.statement_guards.len(), edge: edge})
     ir_loop_check(^m, ^b)
-    item: ir_load_at(m, ^b, line_slot, 0, row)
+    item: ir_load_at(m, ^b, line_slot, 0, string_row)
     b.fresh[item] = false
     if variable_two == .Val(second) {
         position: ir_new_slot(^b, int_row, IRSlotKind.Local, ir_intern_name(^m, variable.name))

@@ -28,6 +28,7 @@ Run a lesson from the repository root, for example `jet run Examples/Memory/<Les
 - [ScopeCloseSafetyNetPanic](ScopeCloseSafetyNetPanic.jet) — A panic still runs the automatic scope-end close for every live `Close` local of the stopping function before the process stops, in reverse declaration order.
 - [ScopeGuard](ScopeGuard.jet) — Scope-exit cleanup via `core.mem.scope.guard`.
 - [StreamStore](StreamStore.jet) — `mem.stream_store(dst, value)` is `dst = value` written without filling the cache.
+- [StringStorage](StringStorage.jet) — Where a String's bytes live: in the String itself up to 23 bytes, in the program image for a literal, else a range of a shared buffer that slices share and appends and prepends grow into.
 - [TakeLastUse](TakeLastUse.jet) — Call-site moves: an unmarked argument to a take (`^^T`) parameter moves when the call is the name's last use, exactly as `name.move()` would.
 
 ## Allocation

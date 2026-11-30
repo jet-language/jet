@@ -56,7 +56,7 @@ IR_OPT_SIMPLIFY_ROUNDS: 8
 ir_opt_simplify: fn(m: IRModule, f: ^IRFunction, report: ^IROptReport) {
     ^round: 0
     fixed: ir_interned_name(m, "jet_int_checked_fixed") ?? -2
-    texts: OptTextRoutes{clone: ir_interned_name(m, "jet_rt_string_clone") ?? -2, scalars: ir_interned_name(m, "jet_char_len") ?? -2}
+    scalars: ir_interned_name(m, "jet_char_len") ?? -2
     // The facts stay true until a sweep changes the function, so they are
     // computed again (in place, their buffers reused) only after one does
     // (most sweeps change nothing, and the last round none). `fresh` says
@@ -67,7 +67,7 @@ ir_opt_simplify: fn(m: IRModule, f: ^IRFunction, report: ^IROptReport) {
     ^fresh: true
     loop round < IR_OPT_SIMPLIFY_ROUNDS {
         if !fresh { ir_opt_facts_refill(f, ^facts) }
-        ^changed: ir_opt_fold(m, ^f, facts, fixed, texts, ^report)
+        ^changed: ir_opt_fold(m, ^f, facts, fixed, scalars, ^report)
         changed += ir_opt_unreachable(^f, ^report)
         if changed > 0 { ir_opt_facts_refill(f, ^facts) }
         ^step: ir_opt_fuse_compares(m, ^f, facts, ^report)
@@ -123,7 +123,7 @@ ir_opt_inverse: fn(op: IROp) -> IROp {
         .Lt -> IROp.Ge
         .Le -> IROp.Gt
         .Gt -> IROp.Le
-        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> IROp.Lt
+        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> IROp.Lt
     }
 }
 
@@ -188,7 +188,7 @@ ir_opt_fold_value: fn(ty: IRX64Shape, op: IROp, left: Int, right: Int, trap: Boo
             .Lt -> left < right
             .Le -> left <= right
             .Gt -> left > right
-            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> left >= right
+            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> left >= right
         }
         return Val(if holds { 1 } else { 0 })
     }
@@ -196,7 +196,7 @@ ir_opt_fold_value: fn(ty: IRX64Shape, op: IROp, left: Int, right: Int, trap: Boo
     exact: if op == {
         .Add -> left + right
         .Sub -> left - right
-        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> left * right
+        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> left * right
     }
     if ty.kind == .Int {
         if ir_int_inline(exact) { return Val(exact) }
@@ -220,13 +220,6 @@ ir_opt_set_copy: fn(f: ^IRFunction, at: Int, source: Int) {
     f.c[at] = -1
 }
 
-// The ids of the String routes the fold reads (-2 when the module calls
-// none).
-OptTextRoutes: struct {
-    clone: Int,
-    scalars: Int,
-}
-
 // The Unicode scalars of UTF-8 text `bytes`: its bytes less its
 // continuation bytes, as JetRuntime Text.jet rt_text_scalars counts them.
 ir_opt_text_scalars: fn(bytes: [U8]) -> Int {
@@ -238,23 +231,13 @@ ir_opt_text_scalars: fn(bytes: [U8]) -> Int {
     bytes.len() - continuations
 }
 
-// A clone of an immortal String is that String (the runtime's clone returns
-// it), and its scalar count is the count of its data row, noted in
-// `report.text_lengths`. Returns whether instruction `at` folded.
-ir_opt_fold_text: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, texts: OptTextRoutes, at: Int, report: ^IROptReport) -> Bool {
-    route: f.a[at]
-    if (route != texts.clone && route != texts.scalars) || f.c[at] != 1 || f.dst[at] < 0 {
-        return false
-    }
-    row: ir_opt_text_at(f, facts, f.args[f.b[at]], at, texts.clone) ?? return false
+// The scalar count of an immortal String is the count of its data row,
+// noted in `report.text_lengths`. Returns whether instruction `at` (a call of
+// route `scalars`) folded.
+ir_opt_fold_text: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, scalars: Int, at: Int, report: ^IROptReport) -> Bool {
+    if f.a[at] != scalars || f.c[at] != 1 || f.dst[at] < 0 { return false }
+    row: ir_opt_text_at(f, facts, f.args[f.b[at]], at) ?? return false
     if row >= m.data.len() { return false }
-    if route == texts.clone {
-        f.op[at] = .ConstText
-        f.a[at] = row
-        f.b[at] = -1
-        f.c[at] = -1
-        return true
-    }
     kind: ir_opt_type(m, f, f.dst[at]).kind
     if kind != .Int && kind != .Word { return false }
     count: ir_opt_text_scalars(m.data[row])
@@ -264,7 +247,7 @@ ir_opt_fold_text: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, texts: OptTex
     true
 }
 
-ir_opt_fold: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, fixed: Int, texts: OptTextRoutes, report: ^IROptReport) -> Int {
+ir_opt_fold: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, fixed: Int, scalars: Int, report: ^IROptReport) -> Int {
     // Only folding an If reads the nesting. The folds before the first one
     // change no Block, Loop, If, Else or End, so it is taken there.
     ^nesting: OptNesting{end: [Int]{}, els: [Int]{}}
@@ -303,7 +286,7 @@ ir_opt_fold: fn(m: IRModule, f: ^IRFunction, facts: OptFacts, fixed: Int, texts:
             skip
         }
         if op == .CallRuntime {
-            if ir_opt_fold_text(m, ^f, facts, texts, at, ^report) {
+            if ir_opt_fold_text(m, ^f, facts, scalars, at, ^report) {
                 report.folded += 1
                 changed += 1
                 skip
@@ -1078,7 +1061,7 @@ ir_opt_rename_reads: fn(f: ^IRFunction, at: Int, replace: [Int]) {
         .Copy | .Move | .Drop | .Close | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset | .If | .BrIf -> {
             f.a[at] = ir_opt_renamed(replace, f.a[at])
         }
-        .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Concat | .CopyBytes -> {
+        .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .CopyBytes -> {
             f.a[at] = ir_opt_renamed(replace, f.a[at])
             f.b[at] = ir_opt_renamed(replace, f.b[at])
         }
@@ -1176,7 +1159,7 @@ ir_opt_common_code: fn(op: IROp) -> Int {
         .Neg -> 13
         .Sqrt -> 14
         .Offset -> 15
-        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .IntBig | .StreamStore -> 0
+        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .IntBig | .StreamStore -> 0
     }
 }
 
@@ -1392,7 +1375,7 @@ ir_opt_template_call: fn(keys: [String], f: IRFunction, k: Int) -> Bool {
 ir_opt_plain: fn(keys: [String], f: IRFunction, k: Int) -> Bool {
     op: f.op[k]
     if op == .Call { return ir_opt_template_call(keys, f, k) }
-    op != .CallRuntime && op != .CallIndirect && op != .Drop && op != .Close && op != .Concat && op != .CopyBytes && op != .IntBig && op != .ConstBigInt
+    op != .CallRuntime && op != .CallIndirect && op != .Drop && op != .Close && op != .CopyBytes && op != .IntBig && op != .ConstBigInt
 }
 
 // Moves instruction `from` to `to` (> from); the ones between move up one.
@@ -1426,7 +1409,7 @@ ir_opt_rotate: fn(f: ^IRFunction, from: Int, to: Int) {
 ir_opt_removable: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
     op: f.op[at]
     if op == {
-        .Const | .ConstText | .ConstBigInt | .DataAddress | .FunctionAddress | .StackAddress | .Offset | .Load | .Not | .Sqrt | .IntBig | .Convert | .Concat | .Copy | .Move -> return true
+        .Const | .ConstText | .ConstBigInt | .DataAddress | .FunctionAddress | .StackAddress | .Offset | .Load | .Not | .Sqrt | .IntBig | .Convert | .Copy | .Move -> return true
         .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> return true
         .Add | .Sub | .Mul | .Neg | .BitAnd | .BitOr | .BitXor | .Div | .Shl | .Shr -> {
             kind: ir_opt_type(m, f, f.a[at]).kind
@@ -1461,14 +1444,13 @@ ir_opt_dead: fn(m: IRModule, f: ^IRFunction, facts: ^OptFacts, report: ^IROptRep
 
 ir_opt_dead_sweep: fn(m: IRModule, f: ^IRFunction, facts: OptFacts) -> Int {
     ^removed: 0
-    clone: ir_interned_name(m, "jet_rt_string_clone") ?? -2
     enter: ir_interned_name(m, "jet_rt_cleanup_enter") ?? -2
     leave: ir_interned_name(m, "jet_rt_cleanup_leave") ?? -2
     loop at in 0..<f.op.len() {
         op: f.op[at]
         if op == .Drop {
             slot: f.a[at]
-            immortal: ir_opt_text_at(f, facts, slot, at, clone) != None
+            immortal: ir_opt_text_at(f, facts, slot, at) != None
             if immortal || (ir_opt_type(m, f, slot).kind == .Int && (ir_opt_const_at(f, facts, slot, at) != None || ir_opt_masked_at(f, facts, slot, at) != None)) {
                 ir_opt_kill(^f, at)
                 removed += 1
@@ -1570,7 +1552,7 @@ ir_opt_structure: fn(f: ^IRFunction, report: ^IROptReport) -> Int {
                     }
                 }
             }
-            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Else | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {}
+            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Else | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {}
         }
         at += 1
     }

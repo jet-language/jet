@@ -20,6 +20,12 @@
 // binding lives; lowering builds the pieces as frame views without a copy
 // (JetIR ir_text_piece) and every use that hands one on copies it.
 //
+// So does a text walk (`loop piece in s.split(sep)`, `loop line in
+// s.lines()`) whose text and separator are string literals or places in
+// roots: sema marks its loop variable (TLocal.place_borrow), and lowering
+// reads the text and separator in place instead of copying them for the
+// walk (JetIR ir_text_walk). Its pieces are frame views either way.
+//
 // So does the payload of a place that diverges on a miss
 // (`graph: program.graph ?? return`, or `!! return` on a fallible): an
 // Option or Result read in place whose fallback leaves, with no error
@@ -41,6 +47,7 @@ use jet_foundation.[
     BodyTree,
     NameTable,
     SymbolID,
+    TBuiltinOp,
     TIndexKind,
     TypeKind,
     TLetTy,
@@ -114,7 +121,7 @@ sema_place_borrow_statements: fn(body: ^[TStmt], census: SemaPlaceBorrowCensus, 
                         sema_place_borrow_place(init, false, program, context) -> sema_place_borrow_root(init, arena)
                         else -> sema_place_borrow_payload_root(init, program, context)
                     }
-                    if !symbol_is_none(root.key) && table.roots.get(root.key.id) != None && table.blocked.get(root.key.id) == None && !sema_place_borrow_consumed(census, root.key, root.name) {
+                    if sema_place_borrow_lends(root, census, table) {
                         borrow = true
                     }
                 }
@@ -744,7 +751,10 @@ sema_place_borrow_nested: fn(statement: ^TStmt, census: SemaPlaceBorrowCensus, p
         .While(_, _, body, _) -> {
             sema_place_borrow_statements(^body, census, program, context, ^table)
         }
-        .ForIn(_, variable, _, _, _, _, _, _, _, _, body, _) -> {
+        .ForIn(_, variable, _, _, collection, step, _, _, _, _, body, _) -> {
+            if step == None && sema_place_borrow_text_walk(collection, census, program, context, table) {
+                variable.place_borrow = true
+            }
             sema_place_borrow_loop_root(variable, census, ^table)
             sema_place_borrow_statements(^body, census, program, context, ^table)
         }
@@ -810,4 +820,59 @@ sema_place_borrow_loop_root: fn(variable: TLocal, census: SemaPlaceBorrowCensus,
         return
     }
     ^_: table.roots.add(key.id, true)
+}
+
+// Whether `collection` is a walk of text pieces (`text.split(sep)`,
+// `text.lines()`; JetIR ir_text_walk) that reads its text and separator in
+// place: each is a string literal or a place in a root nothing changes,
+// moves or drops in the function (as a text piece's text, see the header).
+// The walk's pieces are frame views of the text, which then stays put for
+// the whole walk with no copy of its own.
+sema_place_borrow_text_walk: fn(collection: TExpr, census: SemaPlaceBorrowCensus, program: SemaProgramTables, context: SemaCheckContext, table: SemaPlaceBorrowRoots) -> Bool {
+    if collection.kind == .Flat(index) {
+        if context.arena.tree.nodes[index - context.arena.tree.node_base].kind == .BuiltinMethod(receiver, operation, args) {
+            if !sema_place_borrow_walk_operation(operation, args.len()) { return false }
+            if !sema_place_borrow_row_walk_input(receiver, census, program, context, table) { return false }
+            loop arg in args {
+                if !sema_place_borrow_row_walk_input(arg, census, program, context, table) { return false }
+            }
+            return true
+        }
+        return false
+    }
+    if collection.kind == .BuiltinMethod(receiver, operation, args) {
+        if !sema_place_borrow_walk_operation(operation, args.len()) { return false }
+        if !sema_place_borrow_walk_input(receiver, census, program, context, table) { return false }
+        loop arg in args {
+            if !sema_place_borrow_walk_input(arg, census, program, context, table) { return false }
+        }
+        return true
+    }
+    false
+}
+
+sema_place_borrow_walk_operation: fn(operation: TBuiltinOp, arity: Int) -> Bool {
+    (operation == .Split && arity == 1) || (operation == .Lines && arity == 0)
+}
+
+// Whether a text walk's text or separator `input` stays put for the whole
+// walk: a string literal, or a place in a root a borrow may read from.
+sema_place_borrow_walk_input: fn(input: TExpr, census: SemaPlaceBorrowCensus, program: SemaProgramTables, context: SemaCheckContext, table: SemaPlaceBorrowRoots) -> Bool {
+    if input.kind == .Flat(index) {
+        return sema_place_borrow_row_walk_input(index, census, program, context, table)
+    }
+    if input.kind == .StrLit(_) { return true }
+    sema_place_borrow_lends(sema_place_borrow_text_root(input, program, context), census, table)
+}
+
+// sema_place_borrow_walk_input of node row `index`.
+sema_place_borrow_row_walk_input: fn(index: Int, census: SemaPlaceBorrowCensus, program: SemaProgramTables, context: SemaCheckContext, table: SemaPlaceBorrowRoots) -> Bool {
+    if context.arena.tree.nodes[index - context.arena.tree.node_base].kind == .StrLit(_) { return true }
+    sema_place_borrow_lends(sema_place_borrow_row_text_root(program, context, index), census, table)
+}
+
+// Whether `root` names a variable a borrow may read from: a root (see the
+// header), declared once, that nothing consumes.
+sema_place_borrow_lends: fn(root: SemaPlaceBorrowRoot, census: SemaPlaceBorrowCensus, table: SemaPlaceBorrowRoots) -> Bool {
+    !symbol_is_none(root.key) && table.roots.get(root.key.id) != None && table.blocked.get(root.key.id) == None && !sema_place_borrow_consumed(census, root.key, root.name)
 }

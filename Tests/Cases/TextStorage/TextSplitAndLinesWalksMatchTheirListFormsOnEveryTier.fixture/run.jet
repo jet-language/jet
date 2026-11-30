@@ -3,7 +3,9 @@
 // (`split(sep).to_list()`, a `lines()` List bound and then walked) and a
 // hand-written expectation, including empty separators and pieces, CR before
 // LF, a trailing LF, a separator that overlaps itself, multibyte text, `break`,
-// an index binding, and a body that reassigns the walked text.
+// an index binding, and a body that reassigns the walked text. Pieces past
+// the inline size are views of the walked text (a parameter, a static
+// literal); those the body keeps or returns outlive the walk.
 package: {
     name: "run"
     authority: { allow: [IO, Mem.Alloc] }
@@ -36,6 +38,21 @@ lines_listed: fn(text: String) -> [String] {
     ^out: [String]{}
     loop line in all { out.push(line) }
     out
+}
+
+long_kept: fn(text: String) -> [String] {
+    ^out: [String]{}
+    loop line in text.lines() {
+        if line.count_bytes() > 23 { out.push(line) }
+    }
+    out
+}
+
+first_long: fn(text: String) -> String {
+    loop line in text.lines() {
+        if line.count_bytes() > 23 { return line }
+    }
+    ""
 }
 
 // Each check prints its number and verdict, not the pieces: one holds a CR.
@@ -110,4 +127,10 @@ run: fn() {
         }
     }
     print("words={count} long={long} bytes={bytes}")
+
+    block: "the first line is longer than inline\nshort\nthe third line also runs past inline\n"
+    print("long {show(long_kept(block))} first={first_long(block)}")
+    ^static_kept: [String]{}
+    loop piece in "a piece of static text that is long;another static piece past the inline size".split(";") { static_kept.push(piece) }
+    print("static {show(static_kept)}")
 }

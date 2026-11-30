@@ -959,80 +959,6 @@ add_fastpath_stencils: fn(s: ^[StencilSpec]) {
             StencilHole{at: call_at2, kind: HOLE_ZERO32, param: ""},
         },
     )
-    ^c3: x64_code()
-    x64_load(^c3, X64_RCX, X64_RAX, 16)
-    x64_test_rr(^c3, X64_RCX, X64_RCX)
-    j1: x64_jcc_rel32(^c3, X64Cond.E)
-    x64_load(^c3, X64_RCX, X64_RAX, -8)
-    x64_test_rr(^c3, X64_RCX, X64_RCX)
-    j2: x64_jcc_rel32(^c3, X64Cond.S)
-    add_stencil(
-        ^s,
-        "o0_st_str_clone_head",
-        false,
-        [String]{},
-        c3.bytes,
-        [StencilHole]{
-            StencilHole{at: j1, kind: HOLE_ZERO32, param: ""},
-            StencilHole{at: j2, kind: HOLE_ZERO32, param: ""},
-        },
-    )
-    ^c4: x64_code()
-    x64_count_step(^c4, X64_RAX, -8, true, true)
-    jo4: x64_jcc_rel32(^c4, X64Cond.O)
-    add_stencil(^s, "o0_st_str_inc_mt", true, [String]{}, c4.bytes, [StencilHole]{StencilHole{at: jo4, kind: HOLE_ZERO32, param: ""}})
-    ^c5: x64_code()
-    x64_count_step(^c5, X64_RAX, -8, true, false)
-    jo5: x64_jcc_rel32(^c5, X64Cond.O)
-    add_stencil(^s, "o0_st_str_inc_st", true, [String]{}, c5.bytes, [StencilHole]{StencilHole{at: jo5, kind: HOLE_ZERO32, param: ""}})
-    ^c6: x64_code()
-    x64_test_rr(^c6, X64_RAX, X64_RAX)
-    x64_jcc_rel8(^c6, X64Cond.E, 40)
-    x64_load(^c6, X64_RCX, X64_RAX, 16)
-    x64_test_rr(^c6, X64_RCX, X64_RCX)
-    x64_jcc_rel8(^c6, X64Cond.E, 31)
-    x64_load(^c6, X64_RCX, X64_RAX, -8)
-    x64_alu_ri(^c6, X64Alu.Cmp, X64_RCX, 1)
-    j6a: x64_jcc_rel32(^c6, X64Cond.LE)
-    x64_count_step(^c6, X64_RAX, -8, false, true)
-    x64_jcc_rel8(^c6, X64Cond.NE, 10)
-    x64_count_step(^c6, X64_RAX, -8, true, true)
-    j6b: x64_jmp_rel32(^c6)
-    add_stencil(
-        ^s,
-        "o0_st_str_drop_mt",
-        false,
-        [String]{},
-        c6.bytes,
-        [StencilHole]{
-            StencilHole{at: j6a, kind: HOLE_ZERO32, param: ""},
-            StencilHole{at: j6b, kind: HOLE_ZERO32, param: ""},
-        },
-    )
-    ^c7: x64_code()
-    x64_test_rr(^c7, X64_RAX, X64_RAX)
-    x64_jcc_rel8(^c7, X64Cond.E, 38)
-    x64_load(^c7, X64_RCX, X64_RAX, 16)
-    x64_test_rr(^c7, X64_RCX, X64_RCX)
-    x64_jcc_rel8(^c7, X64Cond.E, 29)
-    x64_load(^c7, X64_RCX, X64_RAX, -8)
-    x64_alu_ri(^c7, X64Alu.Cmp, X64_RCX, 1)
-    j7a: x64_jcc_rel32(^c7, X64Cond.LE)
-    x64_count_step(^c7, X64_RAX, -8, false, false)
-    x64_jcc_rel8(^c7, X64Cond.NE, 9)
-    x64_count_step(^c7, X64_RAX, -8, true, false)
-    j7b: x64_jmp_rel32(^c7)
-    add_stencil(
-        ^s,
-        "o0_st_str_drop_st",
-        false,
-        [String]{},
-        c7.bytes,
-        [StencilHole]{
-            StencilHole{at: j7a, kind: HOLE_ZERO32, param: ""},
-            StencilHole{at: j7b, kind: HOLE_ZERO32, param: ""},
-        },
-    )
     ^c8: x64_code()
     x64_load(^c8, X64_RCX, X64_RAX, -24)
     x64_test_rr(^c8, X64_RCX, X64_RCX)
@@ -1681,7 +1607,6 @@ run: fn() -[Exec.Args, Exec.Exit, FS, IO]> {
     assert(specs.len() >= 180, "expected >= 180 stencils, got {specs.len()}")
     // Spot-check critical multi-instruction stencils against canonical x86-64 bytes.
     ^found_pro: false
-    ^found_str_drop_mt: false
     ^found_unique: false
     loop sp in specs {
         if {
@@ -1693,12 +1618,6 @@ run: fn() -[Exec.Args, Exec.Exit, FS, IO]> {
                 assert_eq(Int{sp.bytes[5]}, 0x81)
                 assert_eq(Int{sp.bytes[6]}, 0xec)
             }
-            sp.name == "o0_st_str_drop_mt" -> {
-                found_str_drop_mt = true
-                assert_eq(sp.bytes.len(), 45)
-                assert_eq(sp.holes[0].at, 24)
-                assert_eq(sp.holes[1].at, 41)
-            }
             sp.name == "o0_st_unique_body" -> {
                 found_unique = true
                 assert_eq(sp.bytes.len(), 30)
@@ -1707,5 +1626,5 @@ run: fn() -[Exec.Args, Exec.Exit, FS, IO]> {
             }
         }
     }
-    assert(found_pro && found_str_drop_mt && found_unique, "missing key stencils")
+    assert(found_pro && found_unique, "missing key stencils")
 }

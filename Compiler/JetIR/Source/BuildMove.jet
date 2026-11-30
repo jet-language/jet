@@ -9,7 +9,7 @@
 //
 // Only the served kinds come from a block's allocator: a String a program
 // builds (BuildTypes.jet ir_text_builder, ir_append, ir_render_value, a
-// Concat), a box of a box row (ir_box_alloc), a recursive edge's wrapper
+// concatenation), a box of a box row (ir_box_alloc), a recursive edge's wrapper
 // (ir_wrapper_alloc) and a List's buffer (ir_list_buffer_alloc,
 // ir_list_grow_buffer). Every other buffer (a Map's, a Set's, a
 // PriorityQueue's, a closure's environment, a trait box, a Shared cell, a
@@ -41,7 +41,7 @@ ir_move_list: fn(m: IRModule, p: IRProgram, row: Int) -> Bool {
     m.types[row].kind == .Aggregate && ir_untag(ir_row_ty(m, p, row)) == .List(_)
 }
 
-ir_move_text: fn(m: IRModule, row: Int) -> Bool { m.types[row].kind == .String }
+ir_move_text: fn(m: IRModule, row: Int) -> Bool { ir_text_row(m, row) }
 
 // Moves `value`, a value the caller holds, into the allocator `enter`
 // (IR_MOVE_ENTER, IR_MOVE_ENTER_AT) names for the word in `target`: a box
@@ -203,13 +203,12 @@ ir_move_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int) -> Int {
     boxed: m.types[row].kind != .Aggregate
     if boxed {
         a.f.result = row
-        if ir_move_text(m, row) {
-            // A text a younger allocator served is copied into the running
-            // move's allocator, and the old one loses an owner (JetRuntime
-            // Text.jet jet_rt_string_move).
-            moved: ir_runtime(^m, ^a, "jet_rt_string_move", [Int]{value}, row)
-            ir_emit(^a.f, IROp.Move, value, moved, -1, -1, a.line)
-        } else { ir_move_box_body(^m, p, ^a, row, value) }
+        ir_move_box_body(^m, p, ^a, row, value)
+    } else if ir_move_text(m, row) {
+        // A text a younger allocator served is copied in place into the
+        // running move's allocator, and the old one loses an owner
+        // (JetRuntime Text.jet jet_rt_string_move_into).
+        _: ir_runtime(^m, ^a, "jet_rt_string_move_into", [Int]{value, value}, -1)
     } else if ir_move_list(m, p, row) { ir_move_list_body(^m, p, ^a, row, value) } else {
         members: ir_inline_members(^m, p, row) ?? [IRMember]{}
         loop member in members { ir_move_part(^m, p, ^a, value, member) }

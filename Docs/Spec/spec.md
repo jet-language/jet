@@ -2866,6 +2866,33 @@ merge under the lattice `read < write < take`:
   parameters carry that exact inferred footprint (`x: T`, `x: ^T`, `x: ^^T`).
   See `Examples/Tooling/BlockFootprint/BlockFootprint.jet`.
 
+### String storage
+
+A `String` is one 24-byte value (three machine words) on every tier and at
+compile time. It has three forms, none visible in the language:
+
+- up to 23 bytes are held in the value itself;
+- a literal names its bytes in the program image;
+- a longer text is a range (start, length) of a reference-counted buffer that
+  copies of it share.
+
+Copying a String never copies its bytes, and every copy keeps its own text
+whatever another copy does next. A slice (`trim`, `trim_start`, `trim_end`,
+`before`, `after`, `byte_slice`, `slice`, a line of `lines()` or a piece of
+`split`) is a plain `String`: a short one is held in the value, and a longer
+one is a range of the same buffer when it is at least a quarter of that
+buffer, else a copy of its bytes. So no String keeps alive more than four
+times the bytes it holds; a sole owner cut down in place (`truncate`,
+`remove`, `s = ""`) gives the rest back, unless it asked for that room
+(`String.with_capacity`, `reserve`). `s += t` writes into the room after
+`s`'s range when the range ends where the buffer's written bytes end, even
+while another copy shares the buffer; `s = "{t}{s}"` writes
+into room before it the same way. Of two copies growing at one end, the first
+claims the room and the other copies. A text that must move gets room for its
+length again at the end it grows, so a growing history copies its bytes
+O(log n) times. See [`StringLayout.jet`](../../Examples/Text/StringLayout.jet)
+and [`StringStorage.jet`](../../Examples/Memory/StringStorage.jet).
+
 ### Zero-copy string views
 
 Binding `String.trim()`, `.after(sep)`, or `.before(sep)` to a local creates a
@@ -2880,8 +2907,9 @@ print("padded still readable: {padded}")
 ```
 
 A local view may chain another string-view operation, be interpolated, be placed
-in a view-typed aggregate, or be copied with `.copy()`. An owning destination copies it
-by default; returning that owned copy does not move the original owner. A
+in a view-typed aggregate, or be copied with `.copy()`. An owning destination
+holds it as any slice is held (see String storage); returning it does not move
+the original owner. A
 returned window likewise retains its owner's provenance rather than consuming
 the owner's storage. At a named boundary, `View<str>` states the owner-tied contract;
 E2307 rejects a temporary or unstable owner, or an explicit-copy policy that was
@@ -5998,6 +6026,13 @@ call, and the caller creates and initializes the slot through `core.mem`,
 checks the returned status, and reads the slot only when the ABI promises it
 was initialized. Raw pointer work still requires `use core.mem` and
 `#Unsafe("reason")`. (D-CABI-RESULT1)
+
+A `String` argument crosses to C as a NUL-terminated pointer that is valid
+for the call only; C must not keep it. A text of up to 22 bytes held in the
+String, or a range whose buffer has a free byte right after it (no other copy
+has grown past it), lends its own bytes with that byte as the terminator;
+any other text crosses as a copy freed after the call. A text containing a
+NUL byte stops the call.
 
 A C `String` return must be non-null, NUL-terminated, and valid UTF-8. Jet
 copies it immediately and never frees the C pointer. Owned buffers, nullable

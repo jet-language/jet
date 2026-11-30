@@ -2,10 +2,10 @@
 // when a string builder (`jet_rt_string_builder_new` or `jet_rt_string_builder_value`)
 // is fed only by `jet_rt_string_builder_push_static` and `jet_rt_string_builder_push`
 // in straight-line code inside one region and finished by
-// `jet_rt_string_builder_finish` into a String `s` whose only read in the entire
-// function is a single `jet_char_len(s)` (followed by optional `Drop(s)`), the
-// entire allocation, formatting and refcount drop collapse to exact additive
-// UTF-8 scalar-length arithmetic:
+// `jet_rt_string_builder_finish_into` into a fresh String frame cell `s` whose only
+// other read in the entire function is a single `jet_char_len(s)` (followed by
+// optional `Drop(s)`), the cell, the entire allocation, formatting and refcount
+// drop collapse to exact additive UTF-8 scalar-length arithmetic:
 //   - Static parts fold at compile time via `ir_opt_text_scalars`.
 //   - Dynamic `push(b, str_i)` calls become `t_i = jet_char_len(str_i)` IN PLACE
 //     at the exact push site (preserving `str_i`'s lifetime even if `str_i` is
@@ -25,7 +25,7 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int {
     rt_new: ir_builder_route(m, "jet_rt_string_builder_new")
     rt_val: ir_builder_route(m, "jet_rt_string_builder_value")
     if rt_new < 0 && rt_val < 0 { return 0 }
-    rt_finish: ir_builder_route(m, "jet_rt_string_builder_finish")
+    rt_finish: ir_builder_route(m, "jet_rt_string_builder_finish_into")
     if rt_finish < 0 { return 0 }
     rt_char_len: ir_builder_route(m, "jet_char_len")
     if rt_char_len < 0 { return 0 }
@@ -144,7 +144,7 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int {
                     k += 1
                     skip
                 }
-                if sym == rt_finish && f.c[k] == 1 && f.args[f.b[k]] == builder && f.dst[k] >= f.param_count {
+                if sym == rt_finish && f.c[k] == 2 && f.args[f.b[k] + 1] == builder {
                     finish_at = k
                     builder_uses += 1
                     break
@@ -161,11 +161,14 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int {
         if !valid || finish_at < 0 || builder_uses != read_count[builder] { skip }
         if !ir_int_inline(static_scalars) { skip }
 
-        // Check finished String `s`: must be written once, read ONCE by
-        // `jet_char_len(s)` in the same straight-line region, and dropped at
-        // most once (not moved/copied/escaped anywhere).
-        str_slot: f.dst[finish_at]
-        if writes[str_slot] != 1 || read_count[str_slot] != 1 || drop_count[str_slot] > 1 { skip }
+        // Check finished String cell `s`: a fresh frame cell written once, read
+        // only by the finish and ONCE by `jet_char_len(s)` in the same
+        // straight-line region, and dropped at most once (not moved, copied or
+        // escaped anywhere).
+        str_slot: f.args[f.b[finish_at]]
+        if str_slot < f.param_count || str_slot >= slots || writes[str_slot] != 1 || read_count[str_slot] != 2 || drop_count[str_slot] > 1 { skip }
+        cell_at: write_at[str_slot]
+        if cell_at < 0 || f.op[cell_at] != .StackAddress { skip }
 
         ^len_at: -1
         ^j: finish_at + 1
@@ -211,6 +214,7 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int {
             part_slots.push(tmp)
         }
         kill[create_at] = true
+        kill[cell_at] = true
         loop sp in static_pushes { kill[sp] = true }
         kill[finish_at] = true
         if s_drop >= 0 { kill[s_drop] = true }
@@ -285,7 +289,7 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int {
     rt_val: ir_intern_name(^m, "jet_rt_string_builder_value")
     rt_ps: ir_intern_name(^m, "jet_rt_string_builder_push_static")
     rt_p: ir_intern_name(^m, "jet_rt_string_builder_push")
-    rt_fin: ir_intern_name(^m, "jet_rt_string_builder_finish")
+    rt_fin: ir_intern_name(^m, "jet_rt_string_builder_finish_into")
     rt_len: ir_intern_name(^m, "jet_char_len")
     row_lt: ir_intern_text(^m, "<")
     row_gt: ir_intern_text(^m, ">")
@@ -311,8 +315,9 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int {
     ^_: ir_emit(^g, IROp.Const, c2, 1, -1, -1, 2)
     a3: ir_args(^g, [Int]{b, da2, c2})
     ^_: ir_emit(^g, IROp.CallRuntime, -1, rt_ps, a3, 3, 2)
-    a4: ir_args(^g, [Int]{b})
-    ^_: ir_emit(^g, IROp.CallRuntime, s, rt_fin, a4, 1, 2)
+    ^_: ir_emit(^g, IROp.StackAddress, s, 24, 8, -1, 2)
+    a4: ir_args(^g, [Int]{s, b})
+    ^_: ir_emit(^g, IROp.CallRuntime, -1, rt_fin, a4, 2, 2)
     a5: ir_args(^g, [Int]{s})
     ^_: ir_emit(^g, IROp.CallRuntime, n, rt_len, a5, 1, 3)
     ^_: ir_emit(^g, IROp.Drop, -1, s, -1, -1, 3)
@@ -327,12 +332,15 @@ ir_opt_builders: fn(m: IRModule, f: ^IRFunction) -> Int {
     f: m.functions[0]
     ^builders: 0
     ^lens: 0
+    ^cells: 0
     loop at in 0..<f.op.len() {
         if f.op[at] == .CallRuntime {
             if f.a[at] == rt_val || f.a[at] == rt_fin { builders += 1 }
             if f.a[at] == rt_len { lens += 1 }
         }
+        if f.op[at] == .StackAddress { cells += 1 }
     }
     assert_eq(builders, 0)
     assert_eq(lens, 1)
+    assert_eq(cells, 0)
 }

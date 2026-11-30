@@ -897,11 +897,9 @@ ir_string_try_push: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, rece
     ir_emit(^b.f, IROp.Copy, result, failed, -1, -1, b.line)
     b.fresh[failed] = false
     ir_else(^b.f, b.line)
-    // The place's owner is consumed and the joined text stored back, in the
-    // allocator owning the place (BuildMove.jet).
-    current: ir_load_at(m, ^b, address, 0, string_row)
-    appended: ir_append(^m, ^b, current, text, string_row)
-    ir_emit(^b.f, IROp.Store, -1, address, 0, appended, b.line)
+    // The place's text is consumed and the joined text settles back into it,
+    // in the allocator owning the place (BuildMove.jet).
+    ir_append(^m, ^b, address, text)
     ir_move_stored(^m, p, ^b, string_row, address, 0)
     pushed: ir_result_box(^m, p, ^b, ty, true, -1)
     ir_emit(^b.f, IROp.Copy, result, pushed, -1, -1, b.line)
@@ -926,7 +924,7 @@ ir_string_edit: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, sym
     loop arg in args {
         value: ir_expr(^m, p, ^b, arg)
         if ir_failed(b) || value < 0 { return -1 }
-        if ir_kind_of(m, b, value) == .String {
+        if ir_text_slot(m, b, value) {
             texts.push(value)
             operands.push(value)
             skip
@@ -939,15 +937,16 @@ ir_string_edit: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, sym
     ^backs: [IRWriteBack]{}
     address: ir_place_address(^m, p, ^b, receiver, ^backs, span)
     if ir_failed(b) || address < 0 { return -1 }
-    string_row: ir_string_row(^m)
-    ^call: [Int]{ir_load_at(m, ^b, address, 0, string_row)}
+    // The place is both the text edited and the cell the edited text
+    // settles in (the symbol's `_into` twin, Build.jet ir_text_into).
+    into: ir_text_into(symbol)
+    if into == "" { return ir_fail_slot(^b, span, "String edit {symbol} has no in-place form") }
+    ^call: [Int]{address, address}
     loop operand in operands { call.push(operand) }
     loop value in ir_location(^m, ^b, b.line) { call.push(value) }
-    routed: if symbol == "jet_rt_string_push" && m.user_values { "jet_rt_string_push_value" } else { symbol }
-    edited: ir_runtime(^m, ^b, routed, call, string_row)
+    routed: if symbol == "jet_rt_string_push" && m.user_values { "jet_rt_string_push_value_into" } else { into }
+    _: ir_runtime(^m, ^b, routed, call, -1)
     if ir_failed(b) { return -1 }
-    ir_emit(^b.f, IROp.Store, -1, address, 0, edited, b.line)
-    b.fresh[edited] = false
     ir_write_backs(^m, p, ^b, backs, span)
     loop text in texts { ir_release(m, ^b, text) }
     return -1
@@ -1178,11 +1177,15 @@ ir_list_remove_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, r
     ir_release(m, ^b, needle)
 }
 
-// `left == right` for two elements: a scalar or String in place, any other
-// type structurally (ir_equal).
+// `left == right` for two elements: a scalar in place, a String by its
+// bytes, any other type structurally (ir_equal).
 ir_route_equal: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, left: Int, right: Int, span: Span) -> Int {
+    if ir_text_slot(m, b, left) {
+        bool_row: ir_type_row(^m, Type.Bool) ?? 0
+        return ir_runtime(^m, ^b, "jet_rt_string_eq", [Int]{left, right}, bool_row)
+    }
     kind: ir_kind_of(m, b, left)
-    if kind != .Int && kind != .Word && kind != .Bool && kind != .Char && kind != .String {
+    if kind != .Int && kind != .Word && kind != .Bool && kind != .Char {
         return ir_equal(^m, p, ^b, left, right, span)
     }
     // An inline Int? holds a big Int by handle: compare by value.
@@ -1259,7 +1262,6 @@ ir_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: In
 
 // ir_builtin on the receiver value (or write place) `subject`.
 ir_builtin_on: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver_ty: Type, operation: TBuiltinOp, subject: Int, mutates: Bool, args: [Int], span: Span) -> Int {
-    kind: ir_kind_of(m, b, subject)
     ^element: -1
     if ir_list_element(^m, p, b, subject) == .Val(row) { element = row }
     ^operands: [Int]{subject}
@@ -1508,7 +1510,7 @@ ir_builtin_on: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver_
             .AtomicMethod(_) | .LenString | .ListTryNew | .ListTryWithCapacity | .TryInsertMap | .TryStringPush | .StringEdit(_) | .PriorityQueuePop | .InsertMap | .AddNewMap | .MapUpdate | .MapMerge | .MapMergeWith | .RemoveMap | .CountList | .Counts | .GetMap | .GetList | .First | .Last | .Contains | .IndexOf | .OrderingThen | .OrderingReverse | .Sum(_, _) | .Product(_) | .Min(_) | .Max(_) | .Flatten | .Intersperse | .Unzip | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .Trim | .TrimStart | .TrimEnd | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringMethod(_) | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .StartsWith | .EndsWith | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .Slice(_) | .After | .Before | .TrimView | .AfterView | .BeforeView | .Keys | .Values | .ContainsKey | .ToString | .Take | .Skip | .IterToList | .IterCollect | .ListLazy | .StepBy | .Dedup | .Chunks | .Windows | .IterRepeat | .IterCycle | .IterDropLast | .IterNext | .IterShuffle | .IterIsSorted | .IterLastIndexOf | .IterAverage(_) | .IterCompare | .IterSplit | .ListSlice | .ListEqual | .ListBinarySearch | .ListUnion | .ListIntersection | .ListDifference | .ListRandom | .MapEqual | .MapFirst | .MapToList | .MapTopN | .MapMin | .MapMax | .MapIntersection | .MapSliceKeys | .MapFromKeys | .MapContainsValue | .MapPopFirst | .Indexes | .Zip(_, _, _, _, _, _) | .OptionZip(_) | .SetFrom | .SetInsert | .SetUpdate | .SetDifferenceUpdate | .SetIntersectionUpdate | .SetSymmetricDifferenceUpdate | .SetRemove | .SetToList | .SetUnion | .SetIntersection | .SetDifference | .SetSymmetricDifference | .SetIsSubset | .SetIsSuperset | .SetIsDisjoint | .SetEqual | .SetCapacity | .SetFirst | .SetValues | .SetPop | .SetReplace | .SetSort | .SetShuffle | .SortedSetFrom | .SortedSetInsert | .SortedSetRemove | .SortedSetToList | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .PriorityQueueRemove(_, _) | .KeyOrdered(_, _) | .LRUPut | .LRUAddNew | .LRUGet | .LRURemove | .LRUCapacity | .LRUKeys | .BitSetAdd | .BitSetRemove | .BitSetCount | .BitSetToList | .ByteBufferFrom | .ByteBufferWrite(_) | .ByteBufferToBytes | .ByteBufferMethod(_) | .ByteBufferWithCapacity | .BagAdd | .BagRemove | .BagHas | .BagCount | .DequeFrom | .TryCollect | .ViewNew(_) | .RangeRev -> {}
         }
     }
-    if kind == .String {
+    if ir_text_slot(m, b, subject) {
         // These String builtins call their runtime exports directly; every other
         // String builtin crosses its runtime route.
         symbol: if operation == {
@@ -4166,7 +4168,7 @@ ir_float_narrow: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, value: Int, ty: T
         return ir_fail_slot(^b, span, unsupported)
     }
     err_row: ir_value_type(^m, p, err_ty) ?? return ir_type_fail(^b, span, err_ty)
-    if m.types[err_row].kind != .String { return ir_fail_slot(^b, span, unsupported) }
+    if !ir_text_row(m, err_row) { return ir_fail_slot(^b, span, unsupported) }
     ok_row: ir_value_type(^m, p, ok_ty) ?? return ir_type_fail(^b, span, ok_ty)
     if m.types[ok_row].kind != .Float32 { return ir_fail_slot(^b, span, unsupported) }
     result_row: target_row
@@ -4925,7 +4927,7 @@ ir_string_cut: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, name: String, input
     last: name == "jet_unicode_cut_last"
     member: if last { "string_cut_last" } else { "string_split_once" }
     unsupported: "builtin method {member} of this shape is not lowered at O0 yet"
-    text_inputs: inputs.len() == 2 && ir_kind_of(m, b, inputs[0]) == .String && ir_kind_of(m, b, inputs[1]) == .String
+    text_inputs: inputs.len() == 2 && ir_text_slot(m, b, inputs[0]) && ir_text_slot(m, b, inputs[1])
     if !text_inputs { return ir_fail_slot(^b, span, unsupported) }
     inner: if ir_untag(result) == .Option(payload) { payload } else {
         return ir_fail_slot(^b, span, unsupported)
@@ -4934,7 +4936,7 @@ ir_string_cut: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, name: String, input
         return ir_fail_slot(^b, span, unsupported)
     }
     members: ir_tuple_members(^m, p, fields) ?? return ir_fail_slot(^b, span, unsupported)
-    if members.len() != 2 || m.types[members[0].ty].kind != .String || m.types[members[1].ty].kind != .String {
+    if members.len() != 2 || !ir_text_row(m, members[0].ty) || !ir_text_row(m, members[1].ty) {
         return ir_fail_slot(^b, span, unsupported)
     }
     result_row: ir_value_type(^m, p, result) ?? return ir_type_fail(^b, span, result)
@@ -4950,7 +4952,6 @@ ir_string_cut: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, name: String, input
     }
     found: ir_fresh_temp(m, ^b, result_row)
     ir_emit(^b.f, IROp.Const, found, 0, -1, -1, b.line)
-    string_row: ir_string_row(^m)
     word_row: ir_word_row(^m)
     zero: ir_word_const(^m, ^b, 0)
     if last {
@@ -4961,8 +4962,9 @@ ir_string_cut: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, name: String, input
         hit: ir_bool_op(^m, ^b, IROp.Ne, found_flag, zero)
         ir_open_if(^b.f, hit, b.line)
         _: ir_runtime(^m, ^b, cut.export, cut_args, -1)
-        rest: ir_load_at(m, ^b, slot, 8, string_row)
-        ir_emit(^b.f, IROp.Drop, -1, rest, -1, -1, b.line)
+        // The runtime's out cells hold handle words.
+        after: ir_load_word(^m, ^b, slot, 8)
+        _: ir_runtime(^m, ^b, IR_TEXT_DROP, [Int]{after}, -1)
     } else {
         _: ir_runtime(^m, ^b, cut.export, cut_args, -1)
         cut_flag: ir_load_word(^m, ^b, slot, 0)
@@ -4974,16 +4976,16 @@ ir_string_cut: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, name: String, input
     swapped: members[0].name == "after"
     pair_size: m.types[pair_row].size
     boxed: ir_box_alloc(^m, ^b, pair_size, result_row)
-    before: ir_load_word(^m, ^b, slot, if last { 0 } else { 8 })
-    ir_emit(^b.f, IROp.Store, -1, boxed, if swapped { members[1].offset } else { members[0].offset }, before, b.line)
-    after: ir_load_word(^m, ^b, slot, 16)
-    ir_emit(^b.f, IROp.Store, -1, boxed, if swapped { members[0].offset } else { members[1].offset }, after, b.line)
+    first: ir_text_take_at(^m, ^b, slot, if last { 0 } else { 8 })
+    ir_store_at(^m, p, ^b, boxed, if swapped { members[1].offset } else { members[0].offset }, first)
+    second: ir_text_take_at(^m, ^b, slot, 16)
+    ir_store_at(^m, p, ^b, boxed, if swapped { members[0].offset } else { members[1].offset }, second)
     ir_emit(^b.f, IROp.Copy, found, boxed, -1, -1, b.line)
     if !last {
         ir_else(^b.f, b.line)
         loop index in 1..<3 {
-            part: ir_load_at(m, ^b, slot, 8 * index, string_row)
-            ir_emit(^b.f, IROp.Drop, -1, part, -1, -1, b.line)
+            half: ir_load_word(^m, ^b, slot, 8 * index)
+            _: ir_runtime(^m, ^b, IR_TEXT_DROP, [Int]{half}, -1)
         }
     }
     ir_end(^b.f, b.line)
@@ -5106,8 +5108,15 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
                 lowered.push(slot)
             }
             .Text -> {
-                if kind != .String {
+                if !ir_text_row(m, slot_row) {
                     return ir_fail_slot(^b, span, "runtime route {name} Text argument of {shown}")
+                }
+                // A borrowed String crosses as its value's address, which
+                // the runtime reads in either encoding; a consumed one the
+                // route keeps as a handle it owns (ir_text_hold).
+                if index < borrowed.len() && !borrowed[index] {
+                    lowered.push(ir_text_hold(^m, ^b, slot))
+                    skip
                 }
                 lowered.push(slot)
             }
@@ -5711,6 +5720,12 @@ ir_route_store_payload: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int,
         ir_emit(^b.f, IROp.Store, -1, base, offset, handle, b.line)
         return
     }
+    // A String payload arrives as an owned handle word, which settles into
+    // the box's 24-byte value.
+    if carrier == .Text && ir_text_row(m, row) {
+        text: ir_text_take_at(^m, ^b, out, 0)
+        return ir_store_at(^m, p, ^b, base, offset, text)
+    }
     // A failure the runtime writes as its text, typed as a Core error whose
     // one stored member is that text (ParseError's `message`): the text
     // becomes the member.
@@ -5720,9 +5735,8 @@ ir_route_store_payload: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int,
         if members.len() != 1 || members[0].ty != string_row {
             return ir_fail(^b, span, "runtime route Text payload as {payload}")
         }
-        text: ir_temp(m, ^b, string_row)
-        ir_emit(^b.f, IROp.Load, text, out, 0, -1, b.line)
-        ir_emit(^b.f, IROp.Store, -1, base, offset + members[0].offset, text, b.line)
+        message: ir_text_take_at(^m, ^b, out, 0)
+        ir_store_at(^m, p, ^b, base, offset + members[0].offset, message)
         return
     }
     value: ir_temp(m, ^b, row)
@@ -6078,20 +6092,18 @@ ir_route_result: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, a
         call_args.push(out)
         word_row: ir_word_row(^m)
         selector: ir_runtime(^m, ^b, export, call_args, word_row)
-        string_row: ir_string_row(^m)
-        text: ir_fresh_temp(m, ^b, string_row)
-        ir_emit(^b.f, IROp.Load, text, out, 0, -1, b.line)
+        handle: ir_load_word(^m, ^b, out, 0)
         zero: ir_word_const(^m, ^b, 0)
         failed: ir_bool_op(^m, ^b, IROp.Eq, selector, zero)
         ir_open_if(^b.f, failed, b.line)
         site: b.line
         ^stop: ir_location(^m, ^b, site)
-        stop.push(ir_load_word(^m, ^b, text, 0))
-        stop.push(ir_load_word(^m, ^b, text, 8))
+        stop.push(ir_load_word(^m, ^b, handle, 0))
+        stop.push(ir_load_word(^m, ^b, handle, 8))
         _: ir_runtime(^m, ^b, "jet_rt_numeric_stop", stop, -1)
         ir_emit(^b.f, IROp.Unreachable, -1, -1, -1, -1, b.line)
         ir_end(^b.f, b.line)
-        return text
+        return ir_text_take(^m, ^b, handle)
     }
     // Each side writes its out words from `out` (ir_route_carrier_slots): a
     // List its data then length, an Option its tag then payload words.
@@ -6187,7 +6199,7 @@ ir_route_split_ok: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, split: IRRouteS
         ir_emit(^b.f, IROp.Copy, value, split.value, -1, -1, b.line)
         return value
     }
-    scalar: split.ok == .Flag || split.ok == .Float || split.ok == .Text || split.ok == .Tag(_, _) || (split.ok == .Word && ir_word_record(m, p, row) == None && m.types[row].kind != .Aggregate)
+    scalar: split.ok == .Flag || split.ok == .Float || split.ok == .Tag(_, _) || (split.ok == .Word && ir_word_record(m, p, row) == None && m.types[row].kind != .Aggregate)
     if scalar {
         value: ir_temp(m, ^b, row)
         ir_emit(^b.f, IROp.Load, value, split.out, 0, -1, b.line)
@@ -6304,9 +6316,7 @@ ir_route_store_err_message: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: 
     row: ir_value_type(^m, p, err_ty) ?? return ir_fail(^b, span, "payload type {err_ty}")
     code_row: ir_value_type(^m, p, Type.Option{inner: Type.String}) ?? return ir_fail(^b, span, "the default Err code")
     cause_row: ir_value_type(^m, p, Type.Option{inner: err_ty}) ?? return ir_fail(^b, span, "the default Err cause")
-    string_row: ir_string_row(^m)
-    message: ir_fresh_temp(m, ^b, string_row)
-    ir_emit(^b.f, IROp.Load, message, out, 0, -1, b.line)
+    message: ir_text_take_at(^m, ^b, out, 0)
     code: ir_option_none_temp(m, ^b, code_row)
     cause: ir_option_none_temp(m, ^b, cause_row)
     error: ir_default_err_new(^m, ^b, row, message, code, cause)

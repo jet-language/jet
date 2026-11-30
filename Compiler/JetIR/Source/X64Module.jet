@@ -304,7 +304,7 @@ IR_X64_SHARED_PAYLOAD: 64
 
 // The DWARF type of every IR type row, by its checked type and machine
 // layout: debug row r describes m.types[r]; the rows they name follow. A
-// String is a pointer to its header [data, byte length, cap]; a List its
+// String is its 24-byte value [data, byte length, form]; a List its
 // inline header [len, cap, data], data pointing at its element row
 // (IRModule.list_elements), and a Map the same header, data pointing at its
 // entry tuple row; a struct or tuple its members at their offsets
@@ -349,15 +349,6 @@ ir_x64_debug_type: fn(m: IRModule, tables: ^IRX64Tables, shared: ^IRX64DebugRows
         .Float -> X64DebugType{name: "Float", size: 8, kind: X64DebugTypeKind.Base{encoding: X64DebugEncoding.Float}}
         .Float32 -> X64DebugType{name: "F32", size: 4, kind: X64DebugTypeKind.Base{encoding: X64DebugEncoding.Float}}
         .Char -> X64DebugType{name: "Char", size: 4, kind: X64DebugTypeKind.Base{encoding: X64DebugEncoding.Char}}
-        .String -> {
-            if shared.string < 0 {
-                data: ir_x64_debug_pointer(^tables, shared.byte)
-                members: [X64DebugMember]{X64DebugMember{name: "data", offset: 0, ty: data}, X64DebugMember{name: "len", offset: 8, ty: shared.word}, X64DebugMember{name: "cap", offset: 16, ty: shared.word}}
-                header: ir_x64_debug_add(^tables, X64DebugType{name: "String", size: 24, kind: X64DebugTypeKind.Struct{members: members}})
-                shared.string = ir_x64_debug_pointer(^tables, header)
-            }
-            X64DebugType{name: "String", size: 8, kind: X64DebugTypeKind.Typedef{target: shared.string}}
-        }
         .Pointer -> {
             // A precise number's or a Duration's handle, known by its row
             // (the row's type is a table spelling, keyed or bare).
@@ -403,6 +394,18 @@ ir_x64_debug_type: fn(m: IRModule, tables: ^IRX64Tables, shared: ^IRX64DebugRows
         }
         .Aggregate -> {
             written: ir_module_row_ty(m, row)
+            // A String's 24 bytes: its data address, byte length and form
+            // word, or up to 23 bytes held in the value (JetRuntime
+            // Text.jet); the debugger reads both (JetDebug Native.jet
+            // native_debug_value_text).
+            if ir_untag(written) == .String {
+                if shared.string < 0 {
+                    data: ir_x64_debug_pointer(^tables, shared.byte)
+                    members: [X64DebugMember]{X64DebugMember{name: "data", offset: 0, ty: data}, X64DebugMember{name: "len", offset: 8, ty: shared.word}, X64DebugMember{name: "form", offset: 16, ty: shared.word}}
+                    shared.string = ir_x64_debug_add(^tables, X64DebugType{name: "String", size: 24, kind: X64DebugTypeKind.Struct{members: members}})
+                }
+                return X64DebugType{name: "String", size: 24, kind: X64DebugTypeKind.Typedef{target: shared.string}}
+            }
             if ir_untag(written) == .List(_) || ir_untag(written) == .Map(_, _, _) {
                 target: m.list_elements.get(row) ?? -1
                 data: ir_x64_debug_pointer(^tables, target)
@@ -587,14 +590,12 @@ ir_x64_use_rows: fn(tables: IRX64Tables, uses: IRX64Uses) -> [Int] {
 }
 
 // After every function's uses: a static object's address words (a data
-// row's address, or the String header a ConstText of the target row
-// reads) and the debug types.
+// row's address) and the debug types.
 ir_x64_tables_finish: fn(m: IRModule, tables: ^IRX64Tables) {
     loop row in 0..<m.data.len() {
         relocs: m.data_relocs.get(row) ?? skip
         loop reloc in relocs {
-            target: if reloc.text { ir_x64_text_header(^tables, reloc.target) } else { reloc.target }
-            tables.data[row].relocs.push(X64DataReloc{offset: reloc.offset, target: X64DataID{value: target}, addend: reloc.addend})
+            tables.data[row].relocs.push(X64DataReloc{offset: reloc.offset, target: X64DataID{value: reloc.target}, addend: reloc.addend})
         }
     }
     if tables.debug_types.len() == 0 { ir_x64_debug_types(m, ^tables) }
@@ -709,7 +710,7 @@ ir_x64_function_tables_in: fn(m: IRModule, f: IRFunction, names: [String]) -> IR
                     }
                 }
             }
-            .Nop | .Const | .Copy | .Move | .Drop | .Close | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Not | .Convert | .Concat | .Call | .CallIndirect | .FunctionAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {}
+            .Nop | .Const | .Copy | .Move | .Drop | .Close | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Not | .Convert | .Call | .CallIndirect | .FunctionAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {}
         }
     }
     if reads.len() > 0 {
@@ -1096,8 +1097,6 @@ O0_KIND_FLOAT32: U8{5}
 
 O0_KIND_CHAR: U8{6}
 
-O0_KIND_STRING: U8{7}
-
 O0_KIND_POINTER: U8{8}
 
 O0_KIND_AGGREGATE: U8{9}
@@ -1184,57 +1183,49 @@ O0_RT_INT_FROM_STATIC: 15
 
 O0_RT_INT_OWNED_FROM_I64: 16
 
-O0_RT_STRING_CLONE: 17
+O0_RT_STRING_EQ: 17
 
-O0_RT_STRING_EQ: 18
+O0_RT_STRING_COMPARE: 18
 
-O0_RT_STRING_COMPARE: 19
+O0_RT_BLOCK_RELEASE: 19
 
-O0_RT_STRING_CONCAT: 20
+O0_RT_PANIC_OVERFLOW: 20
 
-O0_RT_STRING_CONCAT_VALUE: 21
+O0_RT_NUMERIC_STOP: 21
 
-O0_RT_BLOCK_RELEASE: 22
+O0_RT_FIXED_SHIFT_STOP: 22
 
-O0_RT_PANIC_OVERFLOW: 23
+O0_RT_SESSION_PROPAGATE: 23
 
-O0_RT_NUMERIC_STOP: 24
+O0_RT_CLEANUP_ENTER: 24
 
-O0_RT_FIXED_SHIFT_STOP: 25
+O0_RT_CLEANUP_LEAVE: 25
 
-O0_RT_SESSION_PROPAGATE: 26
+O0_RT_STACK_GROW: 26
 
-O0_RT_CLEANUP_ENTER: 27
+O0_RT_STACK_SHRINK: 27
 
-O0_RT_CLEANUP_LEAVE: 28
+O0_RT_ALLOC_8: 28
 
-O0_RT_STACK_GROW: 29
+O0_RT_ALLOC_VALUE_8: 29
 
-O0_RT_STACK_SHRINK: 30
+O0_RT_FREE_8: 30
 
-O0_RT_ALLOC_8: 31
+O0_RT_FMOD: 31
 
-O0_RT_ALLOC_VALUE_8: 32
+O0_RT_FMODF: 32
 
-O0_RT_FREE_8: 33
+O0_RT_FLOOR: 33
 
-O0_RT_FMOD: 34
+O0_RT_FLOORF: 34
 
-O0_RT_FMODF: 35
+O0_RT_CHECKS_ARMED: 35
 
-O0_RT_FLOOR: 36
+O0_RT_PROCESS_ENDING: 36
 
-O0_RT_FLOORF: 37
+O0_RT_PERF_ZONES: 37
 
-O0_RT_CHECKS_ARMED: 38
-
-O0_RT_PROCESS_ENDING: 39
-
-O0_RT_PERF_ZONES: 40
-
-O0_RT_STRING_DROP: 41
-
-O0_RT_COMPTIME_STEPS: 42
+O0_RT_COMPTIME_STEPS: 38
 
 IRX64FastModule: struct {
     type_class: [U8],
@@ -1246,7 +1237,6 @@ IRX64FastModule: struct {
     type_is_str_drop: [Bool],
     type_has_drop: [Bool],
     type_drop_is_int: [Bool],
-    type_drop_is_str_rt: [Bool],
     type_copy_clones: [Bool],
     type_clone_is_int: [Bool],
     type_drop_fn: [Int],
@@ -1274,7 +1264,6 @@ ir_x64_fast_module_empty: fn() -> IRX64FastModule {
         type_is_str_drop: [Bool]{},
         type_has_drop: [Bool]{},
         type_drop_is_int: [Bool]{},
-        type_drop_is_str_rt: [Bool]{},
         type_copy_clones: [Bool]{},
         type_clone_is_int: [Bool]{},
         type_drop_fn: [Int]{},
@@ -1305,7 +1294,7 @@ ir_x64_fast_module_new: fn(m: IRModule, use_indexed_rt: Bool) -> IRX64FastModule
     ^rt_table: IRX64TextRows{}
     ^rt_syms: [String]{}
     rt_syms.try_reserve(128) !! ()
-    // Fixed slots 0..41 matching O0_RT_* compile-time constants.
+    // Fixed slots 0..37 matching O0_RT_* compile-time constants.
     ^_: ir_x64_fast_intern_rt(^rt_table, ^rt_syms, "jet_int_add")
     ^_: ir_x64_fast_intern_rt(^rt_table, ^rt_syms, "jet_int_sub")
     ^_: ir_x64_fast_intern_rt(^rt_table, ^rt_syms, "jet_int_mul")
@@ -1323,11 +1312,8 @@ ir_x64_fast_module_new: fn(m: IRModule, use_indexed_rt: Bool) -> IRX64FastModule
     ^_: ir_x64_fast_intern_rt(^rt_table, ^rt_syms, "jet_rt_int_drop")
     ^_: ir_x64_fast_intern_rt(^rt_table, ^rt_syms, "jet_rt_int_from_static")
     ^_: ir_x64_fast_intern_rt(^rt_table, ^rt_syms, "jet_int_owned_from_i64")
-    ^_: ir_x64_fast_intern_rt(^rt_table, ^rt_syms, "jet_rt_string_clone")
     ^_: ir_x64_fast_intern_rt(^rt_table, ^rt_syms, "jet_rt_string_eq")
     ^_: ir_x64_fast_intern_rt(^rt_table, ^rt_syms, "jet_rt_string_compare")
-    ^_: ir_x64_fast_intern_rt(^rt_table, ^rt_syms, "jet_rt_string_concat")
-    ^_: ir_x64_fast_intern_rt(^rt_table, ^rt_syms, "jet_rt_string_concat_value")
     ^_: ir_x64_fast_intern_rt(^rt_table, ^rt_syms, "jet_rt_block_release")
     ^_: ir_x64_fast_intern_rt(^rt_table, ^rt_syms, "jet_rt_panic_overflow")
     ^_: ir_x64_fast_intern_rt(^rt_table, ^rt_syms, "jet_rt_numeric_stop")
@@ -1347,7 +1333,6 @@ ir_x64_fast_module_new: fn(m: IRModule, use_indexed_rt: Bool) -> IRX64FastModule
     ^_: ir_x64_fast_intern_rt(^rt_table, ^rt_syms, IR_X64_CHECKS_ARMED_SYMBOL)
     ^_: ir_x64_fast_intern_rt(^rt_table, ^rt_syms, IR_X64_PROCESS_ENDING_SYMBOL)
     ^_: ir_x64_fast_intern_rt(^rt_table, ^rt_syms, IR_X64_PERF_ZONES_SYMBOL)
-    ^_: ir_x64_fast_intern_rt(^rt_table, ^rt_syms, "jet_rt_string_drop")
     ^_: ir_x64_fast_intern_rt(^rt_table, ^rt_syms, IR_X64_COMPTIME_STEPS_SYMBOL)
 
     tcount: m.types.len()
@@ -1360,7 +1345,6 @@ ir_x64_fast_module_new: fn(m: IRModule, use_indexed_rt: Bool) -> IRX64FastModule
     ^type_is_str_drop: [Bool]{}
     ^type_has_drop: [Bool]{}
     ^type_drop_is_int: [Bool]{}
-    ^type_drop_is_str_rt: [Bool]{}
     ^type_copy_clones: [Bool]{}
     ^type_clone_is_int: [Bool]{}
     ^type_drop_fn: [Int]{}
@@ -1375,7 +1359,6 @@ ir_x64_fast_module_new: fn(m: IRModule, use_indexed_rt: Bool) -> IRX64FastModule
     type_is_str_drop.try_reserve(tcount) !! ()
     type_has_drop.try_reserve(tcount) !! ()
     type_drop_is_int.try_reserve(tcount) !! ()
-    type_drop_is_str_rt.try_reserve(tcount) !! ()
     type_copy_clones.try_reserve(tcount) !! ()
     type_clone_is_int.try_reserve(tcount) !! ()
     type_drop_fn.try_reserve(tcount) !! ()
@@ -1390,7 +1373,6 @@ ir_x64_fast_module_new: fn(m: IRModule, use_indexed_rt: Bool) -> IRX64FastModule
             .Float -> O0_KIND_FLOAT
             .Float32 -> O0_KIND_FLOAT32
             .Char -> O0_KIND_CHAR
-            .String -> O0_KIND_STRING
             .Pointer -> O0_KIND_POINTER
             .Aggregate -> O0_KIND_AGGREGATE
         }
@@ -1403,9 +1385,8 @@ ir_x64_fast_module_new: fn(m: IRModule, use_indexed_rt: Bool) -> IRX64FastModule
         type_signed.push(ty.signed)
         has_d: ty.drop != ""
         type_has_drop.push(has_d)
-        type_is_str_drop.push(k == O0_KIND_STRING && has_d)
+        type_is_str_drop.push(ty.drop == IR_TEXT_DROP)
         type_drop_is_int.push(k == O0_KIND_INT || ty.drop == "jet_rt_int_drop")
-        type_drop_is_str_rt.push(k == O0_KIND_STRING && ty.drop == "jet_rt_string_drop")
         type_copy_clones.push(has_d && k != O0_KIND_AGGREGATE && !ir_clone_shares(ty.clone))
         type_clone_is_int.push(k == O0_KIND_INT || ty.clone == "jet_rt_int_clone")
         if has_d {
@@ -1504,7 +1485,6 @@ ir_x64_fast_module_new: fn(m: IRModule, use_indexed_rt: Bool) -> IRX64FastModule
         type_is_str_drop: type_is_str_drop.move(),
         type_has_drop: type_has_drop.move(),
         type_drop_is_int: type_drop_is_int.move(),
-        type_drop_is_str_rt: type_drop_is_str_rt.move(),
         type_copy_clones: type_copy_clones.move(),
         type_clone_is_int: type_clone_is_int.move(),
         type_drop_fn: type_drop_fn.move(),

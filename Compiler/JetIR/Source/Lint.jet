@@ -213,7 +213,6 @@ IRLintTyping: enum {
     Convert,
     Move,
     Copy,
-    Concat,
     Call,
     Route,
     Control,
@@ -271,13 +270,11 @@ IR_LINT_FLOAT32: 32
 
 IR_LINT_CHAR: 64
 
-IR_LINT_STRING: 128
+IR_LINT_POINTER: 128
 
-IR_LINT_POINTER: 256
+IR_LINT_AGGREGATE: 256
 
-IR_LINT_AGGREGATE: 512
-
-IR_LINT_ANY: 1023
+IR_LINT_ANY: 511
 
 // Arithmetic operands: exact Int, fixed-width words, IEEE floats.
 IR_LINT_NUMERIC: 60
@@ -285,26 +282,27 @@ IR_LINT_NUMERIC: 60
 // Bitwise operands: Int, Word, Bool.
 IR_LINT_BITS: 14
 
-// Raw machine words, compared bit for bit: Bool, Word, Char, String and
-// Pointer (a null check compares a pointer with a zero word).
-IR_LINT_RAW: 458
+// Raw machine words, compared bit for bit: Bool, Word, Char and Pointer
+// (a null check compares a pointer with a zero word).
+IR_LINT_RAW: 202
 
 // Comparable operands: every kind that is one value (no Unit, no Aggregate).
-IR_LINT_SCALAR: 510
+IR_LINT_SCALAR: 254
 
 // An address operand of Load, Store, Offset, CopyBytes: a pointer, the
-// address an Aggregate slot holds, a word, or a String's header pointer.
-IR_LINT_ADDRESS: 904
+// address an Aggregate slot holds, or a word.
+IR_LINT_ADDRESS: 392
 
 // A frame address result.
-IR_LINT_ADDRESS_RESULT: 776
+IR_LINT_ADDRESS_RESULT: 392
 
 // A code address result: a pointer or a word.
-IR_LINT_CODE_RESULT: 264
+IR_LINT_CODE_RESULT: 136
 
-// A ConstText result: a String, or the raw static-text address the
-// runtime library's `rt_static_text` yields as a Word (BuildLibrary.jet).
-IR_LINT_TEXT: 136
+// A ConstText result: a String (the address of its static 24-byte value,
+// an Aggregate), or the raw static-text address the runtime library's
+// `rt_static_text` yields as a Word (BuildLibrary.jet).
+IR_LINT_TEXT: 264
 
 // One opcode's operand table row: the role of dst, a, b and c, the kinds
 // dst and a may hold (IR_LINT_ANY: any), and its typing rule. IR_LINT_OPS
@@ -350,7 +348,6 @@ IR_LINT_OPS: #run { [IRLintOp]{
     IRLintOp{op: IROp.Neg, dst: IRLintRole.Slot, a: IRLintRole.Slot, b: IRLintRole.Unused, c: IRLintRole.Unused, dst_kinds: IR_LINT_ANY, a_kinds: IR_LINT_NUMERIC, typing: IRLintTyping.Unary},
     IRLintOp{op: IROp.Not, dst: IRLintRole.Slot, a: IRLintRole.Slot, b: IRLintRole.Unused, c: IRLintRole.Unused, dst_kinds: IR_LINT_ANY, a_kinds: IR_LINT_BITS, typing: IRLintTyping.Unary},
     IRLintOp{op: IROp.Convert, dst: IRLintRole.Slot, a: IRLintRole.Slot, b: IRLintRole.Unused, c: IRLintRole.Unused, dst_kinds: IR_LINT_WORD + IR_LINT_FLOAT + IR_LINT_FLOAT32, a_kinds: IR_LINT_WORD + IR_LINT_FLOAT + IR_LINT_FLOAT32, typing: IRLintTyping.Convert},
-    IRLintOp{op: IROp.Concat, dst: IRLintRole.Slot, a: IRLintRole.Slot, b: IRLintRole.Slot, c: IRLintRole.Immediate, dst_kinds: IR_LINT_STRING, a_kinds: IR_LINT_STRING, typing: IRLintTyping.Concat},
     IRLintOp{op: IROp.Call, dst: IRLintRole.SlotOrNone, a: IRLintRole.Function, b: IRLintRole.Args, c: IRLintRole.Count, dst_kinds: IR_LINT_ANY, a_kinds: IR_LINT_ANY, typing: IRLintTyping.Call},
     IRLintOp{op: IROp.CallRuntime, dst: IRLintRole.SlotOrNone, a: IRLintRole.Name, b: IRLintRole.Args, c: IRLintRole.Count, dst_kinds: IR_LINT_ANY, a_kinds: IR_LINT_ANY, typing: IRLintTyping.Route},
     IRLintOp{op: IROp.CallIndirect, dst: IRLintRole.SlotOrNone, a: IRLintRole.Slot, b: IRLintRole.Args, c: IRLintRole.Count, dst_kinds: IR_LINT_ANY, a_kinds: IR_LINT_POINTER + IR_LINT_WORD, typing: IRLintTyping.Indirect},
@@ -391,7 +388,6 @@ ir_lint_kind_bit: fn(kind: IRTypeKind) -> Int {
         .Float -> IR_LINT_FLOAT
         .Float32 -> IR_LINT_FLOAT32
         .Char -> IR_LINT_CHAR
-        .String -> IR_LINT_STRING
         .Pointer -> IR_LINT_POINTER
         .Aggregate -> IR_LINT_AGGREGATE
     }
@@ -400,7 +396,7 @@ ir_lint_kind_bit: fn(kind: IRTypeKind) -> Int {
 ir_lint_kinds_text: fn(kinds: Int) -> String {
     ^names: [String]{}
     loop kind in
-        ([IRTypeKind]{IRTypeKind.Unit, IRTypeKind.Bool, IRTypeKind.Int, IRTypeKind.Word, IRTypeKind.Float, IRTypeKind.Float32, IRTypeKind.Char, IRTypeKind.String, IRTypeKind.Pointer, IRTypeKind.Aggregate}) {
+        ([IRTypeKind]{IRTypeKind.Unit, IRTypeKind.Bool, IRTypeKind.Int, IRTypeKind.Word, IRTypeKind.Float, IRTypeKind.Float32, IRTypeKind.Char, IRTypeKind.Pointer, IRTypeKind.Aggregate}) {
         if kinds & ir_lint_kind_bit(kind) != 0 { names.push(ir_kind_name(kind)) }
     }
     names.join("|")
@@ -688,10 +684,10 @@ ir_lint_types: fn(m: IRModule, pass: String, out: ^[IRLintFinding]) {
 }
 
 // The kinds a row of checked type `ty` may have, from the type alone: a
-// scalar its own kind, Unit's spellings Unit, a fixed-width integer a Word,
-// an Option an inline word or a box, the other boxes a Pointer, a List or a
-// tuple an Aggregate, and a nominal type (struct, enum, handle, alias) a
-// Word, Pointer or Aggregate.
+// scalar its own kind, a String its 24-byte Aggregate value, Unit's
+// spellings Unit, a fixed-width integer a Word, an Option an inline word or
+// a box, the other boxes a Pointer, a List or a tuple an Aggregate, and a
+// nominal type (struct, enum, handle, alias) a Word, Pointer or Aggregate.
 ir_lint_type_kinds: fn(ty: Type) -> Int {
     if ty == {
         .Int -> IR_LINT_INT
@@ -699,7 +695,7 @@ ir_lint_type_kinds: fn(ty: Type) -> Int {
         .Float -> IR_LINT_FLOAT
         .Float32 -> IR_LINT_FLOAT32
         .Char -> IR_LINT_CHAR
-        .String -> IR_LINT_STRING
+        .String -> IR_LINT_AGGREGATE
         .IntN(_, _) -> IR_LINT_WORD
         .Tagged(_, inner) -> ir_lint_type_kinds(inner)
         .InlineRange(base, _, _) -> ir_lint_type_kinds(base)
@@ -740,9 +736,6 @@ ir_lint_layout_problem: fn(ty: IRType, written: Type) -> String {
             if ty.size != 4 || ty.class != .Float {
                 return "Float32 of size {ty.size}, class {ty.class}"
             }
-        }
-        .String -> {
-            if ty.size != 8 { return "String of size {ty.size}" }
         }
         .Pointer -> {
             if ty.size != 8 || ty.class != .Pointer {
@@ -897,7 +890,7 @@ ir_lint_fixed: fn(m: IRModule, f: IRFunction, pass: String, out: ^[IRLintFinding
             .Load | .Store | .StreamStore | .Offset -> if a { "is an address" } else { "" }
             .CopyBytes -> if a || b { "is an address" } else { "" }
             .CallIndirect -> if a { "is a call target" } else { "" }
-            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .BitAnd | .BitOr | .BitXor | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Concat | .Call | .CallRuntime | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .Else | .End | .Br | .Return | .Unreachable | .Sqrt | .IntBig -> ""
+            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .BitAnd | .BitOr | .BitXor | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .Else | .End | .Br | .Return | .Unreachable | .Sqrt | .IntBig -> ""
         }
         if what != "" { out.push(ir_lint_at(f, at, pass, IR_LINT_FIXED, "a fixed value {what}")) }
     }
@@ -1063,7 +1056,7 @@ ir_lint_class: fn(kind: IRTypeKind) -> Int {
         .Float -> 1
         .Float32 -> 2
         .Unit -> 3
-        .Bool | .Int | .Word | .Char | .String | .Pointer | .Aggregate -> 0
+        .Bool | .Int | .Word | .Char | .Pointer | .Aggregate -> 0
     }
 }
 
@@ -1118,6 +1111,11 @@ ir_lint_typing: fn(m: IRModule, context: IRLintContext, f: IRFunction, at: Int, 
         .Address -> { ir_lint_word_result(m, context, f, at, IR_LINT_ACCESS, pass, ^out) }
         .Memory -> {
             value: if f.op[at] == .Load { dst } else { c }
+            // A String is its 24 bytes (layout A): it is read in place
+            // (Offset) and written by CopyBytes, never as one word.
+            if ir_text_row(m, f.slot_type[value]) {
+                out.push(ir_lint_at(f, at, pass, IR_LINT_KIND, "s{value} is a String value, which no word {ir_op_name(f.op[at])} moves"))
+            }
             if {
                 b < IR_LINT_I32_MIN || b > IR_LINT_I32_MAX -> {
                     out.push(ir_lint_at(f, at, pass, IR_LINT_ACCESS, "displacement {b} does not fit 32 bits"))
@@ -1232,7 +1230,7 @@ ir_lint_typing: fn(m: IRModule, context: IRLintContext, f: IRFunction, at: Int, 
             // A Copy of an owned value makes a second owner: an exact Int
             // or a String clones, an inline Int? clones as its Int, a box or
             // function value is shared; any other owned value only moves.
-            if context.kind_bits[source] & IR_LINT_AGGREGATE + IR_LINT_INT + IR_LINT_STRING == 0 && m.types[source].drop != "" {
+            if context.kind_bits[source] & IR_LINT_AGGREGATE + IR_LINT_INT == 0 && m.types[source].drop != "" {
                 clone: m.types[source].clone
                 if clone != "jet_rt_int_clone" && !IR_LINT_SHARES.contains(clone) {
                     out.push(ir_lint_at(f, at, pass, IR_LINT_CLONE, "Copy of {ir_lint_row_text(m, source)} with drop {m.types[source].drop} and clone \"{clone}\""))
@@ -1246,11 +1244,6 @@ ir_lint_typing: fn(m: IRModule, context: IRLintContext, f: IRFunction, at: Int, 
             float_to: to == .Float || to == .Float32
             if !(float_from && to == .Word) && !(from == .Word && float_to) && !(float_from && float_to) {
                 out.push(ir_lint_at(f, at, pass, IR_LINT_CONVERT, "no conversion from {ir_kind_name(from)} to {ir_kind_name(to)}"))
-            }
-        }
-        .Concat -> {
-            if context.kind_bits[f.slot_type[b]] != IR_LINT_STRING {
-                out.push(ir_lint_at(f, at, pass, IR_LINT_KIND, "b s{b} is {ir_kind_name(ir_lint_kind(m, f, b))}, not String"))
             }
         }
         .Call -> { ir_lint_call(m, context, f, at, pass, ^out) }
@@ -1453,7 +1446,7 @@ ir_lint_width: fn(ty: IRType) -> Int {
         .Bool -> 1
         .Float32 -> 4
         .Word -> ty.size
-        .Int | .Float | .Char | .String | .Pointer | .Aggregate -> 8
+        .Int | .Float | .Char | .Pointer | .Aggregate -> 8
     }
 }
 
@@ -1533,14 +1526,15 @@ ir_lint_result_words: fn(result: IRRouteResult) -> {words: Int, value: Bool} {
 }
 
 // The slot kinds a parameter word of `carrier` holds: Word an Int or a
-// fixed-width word, Flag a Bool, Float a Float, Text a String, Tag a Word; 0
-// for any.
+// fixed-width word, Flag a Bool, Float a Float, Text a String value's
+// address (an Aggregate) or a handle word it holds (ir_text_hold), Tag a
+// Word; 0 for any.
 ir_lint_carrier_kinds: fn(carrier: IRRouteCarrier) -> Int {
     if carrier == {
         .Word -> IR_LINT_INT + IR_LINT_WORD
         .Flag -> IR_LINT_BOOL
         .Float -> IR_LINT_FLOAT
-        .Text -> IR_LINT_STRING
+        .Text -> IR_LINT_TEXT
         .Tag(_, _) -> IR_LINT_WORD
         .Unit | .Handle(_) | .HandleMut(_) | .List(_) | .ListMut(_) | .Frozen(_) | .Option(_) | .Tuple(_) | .Callback -> 0
     }

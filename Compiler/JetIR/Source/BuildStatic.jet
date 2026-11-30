@@ -37,14 +37,12 @@ IR_STATIC_INT_COUNT: 4611686018427387904
 IR_STATIC_INT_TAG: 4611686018427387904
 
 // A word of a static object while its constant is laid out: a plain word,
-// or an address (`target` a local object, else a module data row, or the
-// immortal String of a data row when `text`).
+// or an address (`target` a local object, else a module data row).
 IRStaticWord: struct {
     word: Int,
     target: Int{-1},
     addend: Int{0},
     local: Bool{false},
-    text: Bool{false},
 }
 
 IRStaticReloc: struct {
@@ -52,7 +50,6 @@ IRStaticReloc: struct {
     target: Int,
     addend: Int,
     local: Bool,
-    text: Bool,
 }
 
 // The objects of one constant, numbered locally until they become data rows,
@@ -134,7 +131,7 @@ ir_static_big_int: fn(s: ^IRStaticBuild, value: Int) -> IRStaticWord? {
 // `object` (an address takes a whole word).
 ir_static_put: fn(s: ^IRStaticBuild, object: Int, offset: Int, value: IRStaticWord, size: Int) {
     if value.target >= 0 {
-        s.relocs[object].push(IRStaticReloc{offset: offset, target: value.target, addend: value.addend, local: value.local, text: value.text})
+        s.relocs[object].push(IRStaticReloc{offset: offset, target: value.target, addend: value.addend, local: value.local})
         return
     }
     loop byte in 0..<size { s.bytes[object][offset + byte] = U8{(value.word >> (8 * byte)) & 255} }
@@ -178,7 +175,7 @@ ir_static_commit: fn(m: ^IRModule, s: ^^IRStaticBuild) -> Int {
         ^relocs: [IRDataReloc]{}
         loop reloc in s.relocs[object] {
             target: if reloc.local { base + reloc.target } else { reloc.target }
-            relocs.push(IRDataReloc{offset: reloc.offset, target: target, addend: reloc.addend, text: reloc.text})
+            relocs.push(IRDataReloc{offset: reloc.offset, target: target, addend: reloc.addend})
         }
         m.data.push(bytes)
         m.data_relocs[base + object] = relocs
@@ -606,10 +603,8 @@ ir_static_word: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, ty: Type, row:
             if kind == .Pointer { return None }
             return Val(IRStaticWord{word: ir_float_constant_bits(number, kind == .Float32)})
         }
-        .String(text) -> {
-            if kind != .String { return None }
-            return Val(IRStaticWord{word: 0, target: ir_intern_text(^m, text), text: true})
-        }
+        // A String is laid out in place (ir_static_fill), never as a word.
+        .String(_) -> return None
         .BigInt(decimal) -> {
             if kind == .Word {
                 bits: ir_constant_u64_bits(decimal) ?? return None
@@ -823,8 +818,35 @@ ir_static_fill: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int, o
             ir_static_put(^s, object, offset + 16, IRStaticWord{word: 0, target: ir_intern_bytes(^m, bytes)}, 8)
             return true
         }
-        .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .String(_) | .BigInt(_) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Function(_) -> return false
+        .String(text) -> {
+            if !ir_text_row(m, row) { return false }
+            ir_static_text_value(^m, ^s, object, offset, text)
+            return true
+        }
+        .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .BigInt(_) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Function(_) -> return false
     }
+}
+
+// Lays the static String value of `text` at `offset` of `object` (audit
+// §10.6): the empty text all zero, up to 23 bytes inline (tag 0xC0 + length
+// in the top byte), any longer text a view of its interned bytes with owner 0,
+// which drop and clone leave as it is.
+ir_static_text_value: fn(m: ^IRModule, s: ^IRStaticBuild, object: Int, offset: Int, text: String) {
+    raw: text.bytes()
+    length: raw.len()
+    if length == 0 { return }
+    if length <= 23 {
+        loop (index, byte) in raw {
+            ir_static_put(^s, object, offset + index, IRStaticWord{word: Int{byte}}, 1)
+        }
+        ir_static_put(^s, object, offset + 23, IRStaticWord{word: 192 + length}, 1)
+        return
+    }
+    ^bytes: [U8]{}
+    loop byte in raw { bytes.push(byte) }
+    ir_static_put(^s, object, offset, IRStaticWord{word: 0, target: ir_intern_bytes(^m, bytes)}, 8)
+    ir_static_put(^s, object, offset + 8, IRStaticWord{word: length}, 8)
+    ir_static_put(^s, object, offset + 23, IRStaticWord{word: 144}, 1)
 }
 
 // Lays struct value `fields` of type `ty` (type row `row`) out at `offset`
@@ -1019,7 +1041,7 @@ ir_static_key_atoms: fn(m: ^IRModule, p: IRProgram, row: Int, key: TComptimeKey,
             true
         }
         .String(text) -> {
-            if kind != .String { return false }
+            if !ir_text_row(m, row) { return false }
             atoms.push({n: 0, s: text})
             true
         }

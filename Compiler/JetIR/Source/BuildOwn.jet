@@ -57,6 +57,12 @@ ir_copy_fixup: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, at: Int) 
 }
 
 ir_copy_fixup_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, at: Int) {
+    if ir_text_row(m, row) {
+        // A String's byte copy shares its owner: the clone reads all three
+        // words before it writes the value of its own over them.
+        _: ir_runtime(^m, ^b, IR_TEXT_CLONE, [Int]{at, at}, -1)
+        return
+    }
     if ir_atomic_scalar(ir_row_ty(m, p, row)) != None {
         // Sema keeps Atomic non-Clone; a byte copy the builder makes of a
         // moved holder publishes its own owner of the exact Int, so the
@@ -1023,6 +1029,11 @@ ir_unique_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int) -> Int
 // storage of its own in place through its row's helper, a value with a
 // runtime clone is cloned.
 ir_copy_fixup_at: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, base: Int, offset: Int) {
+    if ir_text_row(m, row) {
+        address: ir_load_at(m, ^b, base, offset, row)
+        ir_copy_fixup_body(^m, p, ^b, row, address)
+        return
+    }
     if m.types[row].kind == .Aggregate {
         if !ir_copy_needs(^m, p, row) {
             return
