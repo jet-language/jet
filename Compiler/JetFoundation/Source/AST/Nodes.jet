@@ -6,10 +6,10 @@
 // `ast_add_stmt` or `ast_add_pattern` and keeps the handle.
 //
 // Until the parser writes the AST as columns (Docs/Spec/compiler-data.md), a
-// handle is the tree node itself and the tables hold nothing. Then a handle
-// becomes the node's id into its file's columns and a view is built from
-// them, and no reader or builder changes. The nodes' own child fields keep
-// their `Expr`, `Stmt` and `Pattern` types until then: a type's derived
+// handle is the tree node itself and the tables hold only `call_closes`. Then
+// a handle becomes the node's id into its file's columns and a view is built
+// from them, and no reader or builder changes. The nodes' own child fields
+// keep their `Expr`, `Stmt` and `Pattern` types until then: a type's derived
 // equality does not look through an alias.
 
 ExprNode: Expr
@@ -18,7 +18,30 @@ StmtNode: Stmt
 
 PatternNode: Pattern
 
-ASTTables: struct {}
+// Where a call written in this file closes. A call's own span is only its
+// name, which its diagnostics point at, so a reader that needs the whole
+// call (an edit that wraps or moves it) looks its end up here by where the
+// name starts: the method name for a method call, the function name, past
+// any receiver, for a call (`ast_call_close_end`). `close_end` is the byte
+// after the `)` that closes the arguments. The parser files one row for every
+// `(` it matches after a name or a `<…>` type-argument list, so a `(` that
+// opens no call files a row no call looks up.
+CallClose: struct {
+    name_start: Int,
+    close_end: Int,
+}
+
+// One file's tables. The rows are keyed by byte offsets into that file's
+// source, so they belong to the file's own Program: a module's reader reads
+// its own `program.tables`, and a Program cut into pieces carries each
+// piece's rows with it (JetDriver/Driver/CoreInterface.jet).
+ASTTables: struct {
+    // Every call the parser matched in the file, mostly in source order (a
+    // Core module's held declarations append theirs). A call the compiler
+    // built (a desugaring, a compile-time expansion, a codemod's output)
+    // has no row: its end is unknown, never guessed.
+    call_closes: [CallClose]{[CallClose]{}},
+}
 
 ast_tables: fn() -> ASTTables { ASTTables{} }
 
@@ -33,6 +56,35 @@ ast_expr_span: fn(_tables: ASTTables, node: ExprNode) -> Span { expr_span(node) 
 
 // The expression's NodeId (`expr_node_id`).
 ast_expr_id: fn(_tables: ASTTables, node: ExprNode) -> Int { expr_node_id(node) }
+
+// The byte after the `)` that closes the written call whose name starts at
+// `start`; None for a call the compiler built (CallClose).
+ast_call_close_end: fn(tables: ASTTables, start: Int) -> Int? {
+    loop close in tables.call_closes {
+        if close.name_start == start { return Val(close.close_end) }
+    }
+    None
+}
+
+// The byte after the last one `expr` is written with: for a call, the `)`
+// that closes its arguments (ast_call_close_end); for any other expression,
+// the end of its own span, which the parser makes cover the whole of it.
+// None when the tree can't tell: a call with no CallClose row, or `x?(note)`,
+// whose span stops at the note before its `)`.
+expr_source_end: fn(tables: ASTTables, expr: Expr) -> Int? {
+    if expr == .Call(call, _) { return ast_call_close_end(tables, call.name_span.start) }
+    if expr == .MethodCall(_, _, method_span, _, _, _, _) { return ast_call_close_end(tables, method_span.start) }
+    if expr == .Try(_, _, _, context, _, _) {
+        if context != None { return None }
+    }
+    Val(expr_span(expr).end)
+}
+
+// Where `expr` is written, from its first byte to the byte after its last
+// (expr_source_start, expr_source_end); None when its end is unknown.
+expr_written_span: fn(tables: ASTTables, expr: Expr) -> Span? {
+    Val(Span{start: expr_source_start(expr), end: expr_source_end(tables, expr) ?? return None})
+}
 
 ast_add_expr: fn(_tables: ^ASTTables, view: ^^Expr) -> ExprNode { view }
 

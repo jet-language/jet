@@ -204,10 +204,14 @@ only when the link finds its target, as `if kid.parent.upgrade() == .Val(p) {
 p.hp -= log_hit(3) }` would. The question mark shows the guard; with the
 target gone the write and its right side are both skipped. The opt-in lint
 `link_write_skips_value` (L0209) highlights a right side that calls or can
-fail; when the work must always happen, bind it before the guarded write. The
-same `?.` reads a field (`kid.parent?.name`); a `?.` write through anything
-but a `Shared.Weak<T>` link is E0178, since it holds no link to share the
-change through.
+fail; when the work must always happen, bind it before the guarded write (its
+edit does, graded for review). The same `?.` reads a field
+(`kid.parent?.name`); a `?.` write through anything but a `Shared.Weak<T>`
+link is E0178, since it holds no link to share the change through. Its Safe
+fix drops the `?` where the value is never missing (`cell?.hp = 9` on a
+`Shared<T>` becomes `cell.hp = 9`) and writes out the `if` on an optional
+(`if cell == .Val(item) { item.hp = 9 }`, with `in_place()` for a `T?` held
+in a `^` binding); a fallible value gets none.
 
 ### Guard-pinned rulings
 

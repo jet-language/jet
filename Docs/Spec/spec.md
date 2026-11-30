@@ -2997,10 +2997,21 @@ With the target gone the whole write is skipped, its right side included, as
 an `if` body is skipped (D-WEAK-STALE-WRITE1=A). The opt-in lint
 `link_write_skips_value` (L0209, `jet lint`) points at a right side that calls
 or can fail; when that work must always happen, bind it first
-(`hit: log_hit(3)`, then `kid.parent?.hp -= hit`). A `?.` write through
+(`hit: log_hit(3)`, then `kid.parent?.hp -= hit`). Its edit does that, and is
+graded for review, since the work then runs every time. A `?.` write through
 anything else, an optional included, is refused (E0178): it holds no link to
-share the change through. A write runs on the target's
-write lock as a field write on the `Shared` does. See
+share the change through. On a value that is never missing (a `Shared<T>`
+cell or a plain value) the fix drops the `?`, since `.` writes there every
+time, which is what the guard means when its test always holds. On an
+optional the fix writes out the `if` the write means, around the whole
+statement: `if cell == .Val(item) { item.hp = 9 }` for a `Shared<T>?`,
+`if link == .Val(item) { item?.hp = 9 }` for a `Shared.Weak<T>?`, and
+`if hero.in_place() == .Val(item) { item.hp = 9 }` for another optional in a
+`^` binding or a field of one, which changes it where it is held. A fallible
+value gets no edit, since whether its failure ends the function (`?`) or is
+handled (`!!`) is the author's choice, nor does a write whose end the
+compiler does not know. A write runs on the target's write lock as a field
+write on the `Shared` does. See
 [`WeakFieldWrite.jet`](../../Examples/Memory/Shared/WeakFieldWrite.jet).
 
 ```jet

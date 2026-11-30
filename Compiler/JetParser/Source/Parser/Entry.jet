@@ -2,6 +2,7 @@
 use {
     jet_foundation.[
         AppliedRuleApplication,
+        CallClose,
         CompilerThreads,
         DIAGNOSTIC_ERROR,
         DebugTraceSite,
@@ -68,6 +69,7 @@ use {
         TOKEN_FENCE_CLOSE,
         TOKEN_FENCE_OPEN,
         TOKEN_FLOAT,
+        TOKEN_GT,
         TOKEN_HASH,
         TOKEN_IDENT,
         TOKEN_INT,
@@ -87,6 +89,7 @@ use {
         TOKEN_LINE_COMMENT,
         TOKEN_LBRACKET,
         TOKEN_LPAREN,
+        TOKEN_LT,
         TOKEN_NULL,
         TOKEN_PLUS_EQ,
         TOKEN_PREP,
@@ -99,6 +102,7 @@ use {
         TOKEN_RPAREN,
         TOKEN_SELF,
         TOKEN_SEMI,
+        TOKEN_SHR,
         TOKEN_SHR_EQ,
         TOKEN_STAR,
         TOKEN_STRING,
@@ -516,6 +520,7 @@ parser_parse_prepared: fn(input: ^^ParserFenceExpansion, lexer_diagnostics: [Dia
     // After the names an import reads: a re-export spells its target.
     program.items = parser_reexport_declarations(program.items.move(), ^program.imports)
     program.debug_sites = parser_debug_trace_sites(state.tokens, state.tables[0], source)
+    program.tables.call_closes = parser_call_closes(state.tokens, state.tables[0])
     parser_state_marker_migration(program, source, ^state.diagnostics)
     ParseResult{program: program, diagnostics: state.diagnostics}
 }
@@ -525,12 +530,12 @@ parser_parse_prepared: fn(input: ^^ParserFenceExpansion, lexer_diagnostics: [Dia
 // `TokenTables`, its own `source` slice (`source_offset`), and its own
 // `line_starts` slice (`line_base`), eliminating 16× whole-file copies.
 // `ColonDeclarations`, `parser_marker_scopes`, `parser_used_import_names`,
-// `parser_reexport_declarations`, `parser_debug_trace_sites`, and
-// `parser_state_marker_migration` all map-reduce per chunk, joining compact
-// summaries in source order. Any chunk error or whole-file directive hands
-// the untouched stream to the one-thread parse for exact diagnostics, as
-// does a chunk that binds a size name (parser_bound_size_rows), which
-// changes how the whole file reads that name.
+// `parser_reexport_declarations`, `parser_debug_trace_sites`,
+// `parser_call_closes` and `parser_state_marker_migration` all map-reduce per
+// chunk, joining compact summaries in source order. Any chunk error or
+// whole-file directive hands the untouched stream to the one-thread parse
+// for exact diagnostics, as does a chunk that binds a size name
+// (parser_bound_size_rows), which changes how the whole file reads that name.
 
 // A chunk thread is admitted for at least this many tokens.
 PARSER_CHUNK_MIN_TOKENS: 8192
@@ -573,6 +578,7 @@ ParserChunkOutput: struct {
     statement_rules: [AppliedRuleApplication],
     has_scope_member: Bool{false},
     debug_sites: [DebugTraceSite]{[DebugTraceSite]{}},
+    call_closes: [CallClose]{[CallClose]{}},
     import_scan: ParserChunkImportScan{ParserChunkImportScan{ident_seen: [Bool]{}, marker_qualifiers: [String]{}, low_level_tier: false}},
     has_reexport: Bool{false},
     state_marker_sites: [StateMarkerSite]{[StateMarkerSite]{}},
@@ -1101,12 +1107,13 @@ parser_parse_slot_part: fn(marker_scopes: [ParserMarkerScope], source_end: Int, 
     if marker_scopes.len() > 0 { state.marker_scopes = marker_scopes.copy() }
     program: parser_parse_program(^state)
     debug_sites: parser_debug_trace_sites_at(state.tokens, state.tables[0], state.sources[0], state.source_offset)
+    call_closes: parser_call_closes(state.tokens, state.tables[0])
     import_scan: parser_chunk_scan_imports(state.tokens, state.tables[0], program.imports, program.items)
     has_reexport: parser_has_reexport_candidate(program.items)
     ^state_sites: [StateMarkerSite]{}
     parser_state_marker_sites(program.items, ^state_sites)
     kept_tables: state.tables.move()
-    permit.value.outputs.push(ParserChunkOutput{program: program.move(), diagnostics: state.diagnostics.move(), block_spans: state.block_spans.move(), else_arms: state.else_arms.move(), block_policy_declarations: state.block_policy_declarations.move(), statement_rules: state.statement_rules.move(), has_scope_member: state.has_scope_member, debug_sites: debug_sites.move(), import_scan: import_scan.move(), has_reexport: has_reexport, state_marker_sites: state_sites.move(), tables: kept_tables.move()})
+    permit.value.outputs.push(ParserChunkOutput{program: program.move(), diagnostics: state.diagnostics.move(), block_spans: state.block_spans.move(), else_arms: state.else_arms.move(), block_policy_declarations: state.block_policy_declarations.move(), statement_rules: state.statement_rules.move(), has_scope_member: state.has_scope_member, debug_sites: debug_sites.move(), call_closes: call_closes.move(), import_scan: import_scan.move(), has_reexport: has_reexport, state_marker_sites: state_sites.move(), tables: kept_tables.move()})
     1
 }
 
@@ -1276,6 +1283,7 @@ parser_finish_prepared_slots: fn(slots: [Shared<ParserChunkSlot>], source: [U8],
     ^statement_rules: [AppliedRuleApplication]{}
     ^debug_sites: [DebugTraceSite]{}
     if total_debug > 0 { debug_sites.try_reserve(total_debug) !! () }
+    ^call_closes: [CallClose]{}
     ^state_marker_sites: [StateMarkerSite]{}
     loop index in 0..<outputs.len() {
         if outputs[index].has_scope_member { program.has_scope_member = true }
@@ -1291,6 +1299,7 @@ parser_finish_prepared_slots: fn(slots: [Shared<ParserChunkSlot>], source: [U8],
         compiler_transfer_rows<PolicyDeclaration>(^block_policy_declarations, ^outputs[index].block_policy_declarations)
         compiler_transfer_rows<AppliedRuleApplication>(^statement_rules, ^outputs[index].statement_rules)
         compiler_transfer_rows<DebugTraceSite>(^debug_sites, ^outputs[index].debug_sites)
+        compiler_transfer_rows<CallClose>(^call_closes, ^outputs[index].call_closes)
         compiler_transfer_rows<StateMarkerSite>(^state_marker_sites, ^outputs[index].state_marker_sites)
     }
     program.block_spans = block_spans.move()
@@ -1306,6 +1315,7 @@ parser_finish_prepared_slots: fn(slots: [Shared<ParserChunkSlot>], source: [U8],
         program.items = parser_reexport_declarations(program.items.move(), ^program.imports)
     }
     program.debug_sites = debug_sites.move()
+    program.tables.call_closes = call_closes.move()
     if state_marker_sites.len() > 0 {
         parser_state_marker_migration_from_sites(program, state_marker_sites.move(), source, ^diagnostics)
     }
@@ -1670,12 +1680,69 @@ parser_collect_debug_trace_sites_at: fn(tokens: [Token], tables: TokenTables, de
         if last <= open { skip }
         start: tokens[open + 1].span.start
         end: tokens[last].span.end
-        close_end: tokens[close].span.end
-        if start < source_offset || end <= start || close_end > limit { skip }
+        if start < source_offset || end <= start || tokens[close].span.end > limit { skip }
         text: String.from_bytes(source.slice(start - source_offset, end - source_offset)) !! skip
         grouped: parser_debug_argument_compound(tokens, open + 1, last) && parser_debug_call_tight_at(tokens, source, source_offset, index, close)
-        sites.push(DebugTraceSite{name_start: token.span.start, text: text, close_end: close_end, grouped: grouped})
+        sites.push(DebugTraceSite{name_start: token.span.start, text: text, grouped: grouped})
     }
+}
+
+// Every `(` matched with its `)`, as the CallClose of the call it would open
+// (ASTTables.call_closes): keyed by where the name before it starts, past a
+// `<…>` type-argument list (`f<T>(…)`). Interpolations are scanned as well.
+parser_call_closes: fn(tokens: [Token], tables: TokenTables) -> [CallClose] {
+    ^closes: [CallClose]{}
+    parser_collect_call_closes(tokens, tables, ^closes)
+    closes
+}
+
+parser_collect_call_closes: fn(tokens: [Token], tables: TokenTables, closes: ^[CallClose]) {
+    count: tokens.len()
+    ^matched: [Int]{}
+    matched.try_reserve(count) !! ()
+    ^opens: [Int]{}
+    loop index in 0..<count {
+        matched.push(-1)
+        if tokens[index].kind == TOKEN_LPAREN { opens.push(index) }
+        if tokens[index].kind == TOKEN_RPAREN && opens.len() > 0 {
+            open: opens.pop() ?? -1
+            matched[open] = index
+        }
+    }
+    loop index in 0..<count {
+        token: tokens[index]
+        if token.literal >= 0 {
+            loop part in tables.literals[token.literal].string_parts {
+                if part.kind == STRING_PART_INTERPOLATION { parser_collect_call_closes(part.tokens, tables, ^closes) }
+            }
+        }
+        if token.kind != TOKEN_LPAREN || matched[index] < 0 { skip }
+        name: parser_call_close_name(tokens, index) ?? skip
+        closes.push(CallClose{name_start: tokens[name].span.start, close_end: tokens[matched[index]].span.end})
+    }
+}
+
+// The token that names the call a `(` at `open` would open: the one before
+// it, or the one before the `<…>` type arguments that end there. A `>` that
+// closes no list within a few dozen tokens is a comparison: None.
+parser_call_close_name: fn(tokens: [Token], open: Int) -> Int? {
+    ^at: open - 1
+    if at < 0 { return None }
+    if tokens[at].kind != TOKEN_GT && tokens[at].kind != TOKEN_SHR { return Val(at) }
+    floor: open - 64
+    ^depth: 0
+    loop at >= 0 && at > floor {
+        kind: tokens[at].kind
+        if kind == TOKEN_GT { depth += 1 }
+        if kind == TOKEN_SHR { depth += 2 }
+        if kind == TOKEN_LT { depth -= 1 }
+        if depth <= 0 {
+            if at == 0 { return None }
+            return Val(at - 1)
+        }
+        at -= 1
+    }
+    None
 }
 
 // Whether the argument tokens `first` through `last` are more than one

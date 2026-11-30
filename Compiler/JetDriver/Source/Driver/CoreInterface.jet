@@ -42,6 +42,7 @@ use {
     jet_foundation.[
         AppliedRuleApplication,
         BodyCodecIn,
+        CallClose,
         CompilerThreads,
         DebugTraceSite,
         DeclID,
@@ -431,6 +432,9 @@ jet_driver_core_ready_write: fn(row: JetDriverCoreInterfaceJob, heads: [Item], b
     loop site in whole.program.debug_sites {
         parts[jet_driver_core_region(ends, site.name_start)].debug_sites.push(site)
     }
+    loop close in whole.program.tables.call_closes {
+        parts[jet_driver_core_region(ends, close.name_start)].tables.call_closes.push(close)
+    }
     loop fenced in whole.program.fenced_statements {
         parts[jet_driver_core_region(ends, fenced.span.start)].fenced_statements.push(fenced)
     }
@@ -475,6 +479,9 @@ jet_driver_core_ready_write: fn(row: JetDriverCoreInterfaceJob, heads: [Item], b
         }
         loop site in open.program.debug_sites {
             if site.name_start >= from && site.name_start < to { part.debug_sites.push(site) }
+        }
+        loop close in open.program.tables.call_closes {
+            if close.name_start >= from && close.name_start < to { part.tables.call_closes.push(close) }
         }
         fragment: jet_driver_core_ready_put(^write.bytes, part, row.path) !! return Err(err)
         write.held.push(fragment)
@@ -1340,9 +1347,9 @@ jet_driver_core_interface_block_unit: fn(block: [U8], path: String, fragments_at
 // (jet_driver_parse_core_source with matching interface rows): its place
 // in the load's modules, its blanked `bodies`, where each item of its parse
 // ends (`item_ends`, jet_driver_core_item_ends), whether its hold held or
-// dropped any declaration, how many block spans, else arms and debug
-// sites its own parse gave it (its held declarations' parse appends more),
-// and where its ready parses sit in the interface.
+// dropped any declaration, how many block spans, else arms, debug sites
+// and call closes its own parse gave it (its held declarations' parse
+// appends more), and where its ready parses sit in the interface.
 JetDriverCoreLazyModule: struct {
     loaded: Int,
     bodies: [Span],
@@ -1351,6 +1358,7 @@ JetDriverCoreLazyModule: struct {
     block_spans: Int,
     else_arms: Int,
     debug_sites: Int,
+    call_closes: Int,
     ready: JetDriverCoreReady?,
 }
 
@@ -1562,6 +1570,9 @@ jet_driver_core_restore_join: fn(fresh: ^Program, part: ^^Program, stripped: [Sp
     loop site in part.debug_sites {
         if !jet_driver_core_stripped(stripped, site.name_start) { fresh.debug_sites.push(site) }
     }
+    loop close in part.tables.call_closes {
+        if !jet_driver_core_stripped(stripped, close.name_start) { fresh.tables.call_closes.push(close) }
+    }
     loop fenced in part.fenced_statements {
         if !jet_driver_core_stripped(stripped, fenced.span.start) {
             fresh.fenced_statements.push(fenced)
@@ -1678,6 +1689,11 @@ jet_driver_core_restore_whole: fn(program: ^Program, fresh: ^^Program, row: JetD
         sites.push(program.debug_sites[index])
     }
     program.debug_sites = sites.move()
+    ^closes: fresh.tables.call_closes.move()
+    loop index in row.call_closes..<program.tables.call_closes.len() {
+        closes.push(program.tables.call_closes[index])
+    }
+    program.tables.call_closes = closes.move()
     program.fenced_statements = fresh.fenced_statements.move()
     program.applied_rules = fresh.applied_rules.move()
     program.rule_facts = fresh.rule_facts.move()
@@ -1720,6 +1736,17 @@ jet_driver_core_restore_regions: fn(program: ^Program, fresh: ^^Program, row: Je
         sites.push(program.debug_sites[index])
     }
     program.debug_sites = sites.move()
+
+    own_closes: [loop index in 0..<row.call_closes { jet_driver_core_region(ends, program.tables.call_closes[index].name_start) }]
+    fresh_closes: [loop close in fresh.tables.call_closes { jet_driver_core_region(ends, close.name_start) }]
+    ^closes: [CallClose]{}
+    loop pick in jet_driver_core_side_order(own_closes, restored, fresh_closes) {
+        closes.push(if pick >= 0 { program.tables.call_closes[pick] } else { fresh.tables.call_closes[-pick - 1] })
+    }
+    loop index in row.call_closes..<program.tables.call_closes.len() {
+        closes.push(program.tables.call_closes[index])
+    }
+    program.tables.call_closes = closes.move()
 
     own_fenced: [loop fenced in program.fenced_statements { jet_driver_core_region(ends, fenced.span.start) }]
     fresh_fenced: [loop fenced in fresh.fenced_statements { jet_driver_core_region(ends, fenced.span.start) }]

@@ -5,7 +5,7 @@ use {
     textparse: core.text.parse
     jet_canvas.[is_space_byte, line_after, line_start, lvalue_span, pattern_arm_edit_span, snippet, stmt_execution_anchor, stmt_is_terminal, switch_was_classic_if]
     jet_driver.[JetDriverDocModule, JetDriverSourceDocument, jet_driver_apply_edits, jet_driver_has_errors]
-    jet_foundation.[ASTTables, DIAGNOSTIC_ERROR, Diagnostic, ExprNode, Func, Item, Span, StmtNode, SwitchArm, TextEdit, ast_expr, ast_expr_span, ast_stmt, ast_visit_body, foundation_byte_text, type_name]
+    jet_foundation.[ASTTables, DIAGNOSTIC_ERROR, Diagnostic, ExprNode, Func, Item, Span, StmtNode, SwitchArm, TextEdit, ast_call_close_end, ast_expr, ast_expr_span, ast_stmt, ast_visit_body, foundation_byte_text, type_name]
     jet_lsp.[LSPChecker]
     jet_parser.[jet_format_source, jfmt_is_subjectless_guard, jfmt_stmt_span, jfmt_uses_classic_if_spelling]
     jet_semindex.[SemIndex]
@@ -1026,7 +1026,8 @@ stmt_source_span: fn(tables: ASTTables, stmt: StmtNode) -> Span {
 }
 
 // An expression's source from its first through its last byte: a call
-// through its closing parenthesis, a `?` included.
+// through its closing parenthesis (ast_call_close_end), a `?` included. The
+// file was parsed from `src`, so every call in it has its CallClose row.
 source_expression_span: fn(tables: ASTTables, src: String, expression: ExprNode) -> Span {
     span: ast_expr_span(tables, expression)
     view: ast_expr(tables, expression)
@@ -1034,10 +1035,10 @@ source_expression_span: fn(tables: ASTTables, src: String, expression: ExprNode)
     ^end: span.end
     if view == .Call(call, _) {
         start = call.name_span.start
-        end = call_source_end(src, call.name_span.end, span.end)
+        end = ast_call_close_end(tables, call.name_span.start) ?? span.end
     } else if view == .MethodCall(receiver, _, method_span, _, _, _, _) {
         start = source_expression_span(tables, src, receiver).start
-        end = call_source_end(src, method_span.end, span.end)
+        end = ast_call_close_end(tables, method_span.start) ?? span.end
     } else if view == .Try(value, try_span, _, _, _, _) {
         inner: source_expression_span(tables, src, value)
         start = inner.start
@@ -1048,12 +1049,6 @@ source_expression_span: fn(tables: ASTTables, src: String, expression: ExprNode)
         start = source_expression_span(tables, src, value).start
     }
     Span{start: start, end: if end > start { end } else { start }}
-}
-
-call_source_end: fn(src: String, name_end: Int, fallback_end: Int) -> Int {
-    open: find_unquoted_byte(src, name_end, 40) ?? return fallback_end
-    close: matching_delimiter(src, open, 40, 41) ?? return fallback_end
-    close + 1
 }
 
 // Each statement body directly inside `stmt`.

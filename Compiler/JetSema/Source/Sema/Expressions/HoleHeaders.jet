@@ -19,6 +19,7 @@ use {
         TextEdit,
         ast_program,
         diagnostic_with_edit,
+        expr_source_end,
         expr_source_start,
         expr_span,
     ]
@@ -113,7 +114,7 @@ sema_expr_hole_header_fix: fn(expr: Expr, environment: SemaScopeEnvironment, pro
     caller: sema_scope_caller_index(environment, graph) ?? return shown
     raw: graph.modules[caller].source.bytes()
     start: expr_source_start(expr)
-    end: sema_expr_call_source_end(raw, expr_span(expr).end) ?? return shown
+    end: expr_source_end(environment.tables, expr) ?? return shown
     call: sema_stmt_source_text(raw, Span{start: start, end: end}) ?? return shown
     if call.contains("<>") {
         written: sema_stmt_source_text(raw, header) ?? return shown
@@ -135,58 +136,10 @@ sema_expr_hole_header_fix: fn(expr: Expr, environment: SemaScopeEnvironment, pro
 }
 
 // The called method's name, or `value` for another call, with a number
-// added while a binding in scope has it.
+// added while a binding in scope has it (sema_scope_unused_name).
 sema_expr_hole_value_name: fn(expr: Expr, scopes: SemaScopeTable) -> String {
-    ^base: "value"
-    if expr == .MethodCall(_, method, _, _, _, _, _) { base = method }
-    ^name: base
-    ^number: 2
-    loop sema_scope_resolve_index(scopes, name) != None {
-        name = "{base}{number}"
-        number += 1
-    }
-    name
-}
-
-// The end of the call whose name ends at `at`: past its type arguments and
-// the `)` that closes its arguments, skipping quoted text. None when no
-// argument list follows the name.
-sema_expr_call_source_end: fn(raw: [U8], at: Int) -> Int? {
-    ^position: at
-    if position < raw.len() && raw[position] == (U8{60}) {
-        ^angles: 0
-        loop position < raw.len() {
-            if raw[position] == (U8{60}) { angles += 1 }
-            if raw[position] == (U8{62}) { angles -= 1 }
-            position += 1
-            if angles == 0 { break }
-        }
-    }
-    if position >= raw.len() || raw[position] != (U8{40}) { return None }
-    ^depth: 0
-    ^quoted: false
-    loop position < raw.len() {
-        byte: raw[position]
-        position += 1
-        if quoted {
-            if {
-                byte == (U8{92}) -> position += 1
-                byte == (U8{34}) -> quoted = false
-                else -> {}
-            }
-            skip
-        }
-        if {
-            byte == (U8{34}) -> quoted = true
-            byte == (U8{40}) -> depth += 1
-            byte == (U8{41}) -> {
-                depth -= 1
-                if depth == 0 { return Val(position) }
-            }
-            else -> {}
-        }
-    }
-    None
+    if expr == .MethodCall(_, method, _, _, _, _, _) { return sema_scope_unused_name(scopes, method) }
+    sema_scope_unused_name(scopes, "value")
 }
 
 // The blanks before the `if` of the table whose header starts at

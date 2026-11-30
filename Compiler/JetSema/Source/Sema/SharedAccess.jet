@@ -29,6 +29,7 @@ use jet_foundation.[
     ast_visit_body,
     ast_visit_expr,
     expr_source_span,
+    expr_written_span,
     expr_span,
     slots_parts,
 ]
@@ -645,15 +646,24 @@ sema_shared_access_target_bound_writes: fn(target: LValue, scopes: SemaScopeTabl
     false
 }
 
-// The first index of `place` that may lock, from its root out.
-sema_shared_access_place_locking_index: fn(place: Expr, scopes: SemaScopeTable) -> Span? {
-    if place == .Field(base, _, _, _) { return sema_shared_access_place_locking_index(base, scopes) }
+// The written span of the first index of `place` that may lock, from its root
+// out (sema_shared_access_written_span).
+sema_shared_access_place_locking_index: fn(place: Expr, scopes: SemaScopeTable, tables: ASTTables) -> Span? {
+    if place == .Field(base, _, _, _) { return sema_shared_access_place_locking_index(base, scopes, tables) }
     if place == .Index(base, index, _, _, _) {
-        found: sema_shared_access_place_locking_index(base, scopes)
+        found: sema_shared_access_place_locking_index(base, scopes, tables)
         if found != None { return found }
-        if sema_shared_access_expr_may_lock(index, scopes) { return Val(expr_source_span(index)) }
+        if sema_shared_access_expr_may_lock(index, scopes) { return Val(sema_shared_access_written_span(tables, index)) }
     }
     None
+}
+
+// Where `expr` is written, a call through the `)` that closes it
+// (expr_written_span), so an underline covers the whole call. A call with no
+// call-close row (one the compiler wrote) underlines its own span, which ends
+// at its name.
+sema_shared_access_written_span: fn(tables: ASTTables, expr: Expr) -> Span {
+    expr_written_span(tables, expr) ?? expr_source_span(expr)
 }
 
 // A statement `cell.place.method(args)` whose method writes the place, marked
@@ -663,7 +673,7 @@ sema_shared_access_place_locking_index: fn(place: Expr, scopes: SemaScopeTable) 
 // nothing in it may lock.
 sema_shared_access_place_call_bound: fn(expr: Expr, check: ^SemaBodyCheck) -> SemaSharedBound? {
     if expr == .MethodCall(receiver, method, method_span, owner_type_args, type_args, args, node) {
-        place_locks: if receiver == .Place(inner, _, _, _) { sema_shared_access_place_locking_index(inner, check.scopes) != None } else { sema_shared_access_place_locking_index(receiver, check.scopes) != None }
+        place_locks: if receiver == .Place(inner, _, _, _) { sema_shared_access_place_locking_index(inner, check.scopes, check.environment.tables) != None } else { sema_shared_access_place_locking_index(receiver, check.scopes, check.environment.tables) != None }
         if !place_locks && !sema_shared_access_expr_call_args_reach(args, check.scopes, .Locks) { return None }
         ^start: 0
         if sema_stmt_binding_is_write_place(receiver) {
@@ -703,13 +713,14 @@ sema_shared_access_bound_call: fn(receiver: Expr, method: String, method_span: S
 // E0229: a writing call on a place inside a cell runs its arguments and the
 // place's indexes inside the cell's locked edit. A statement binds the ones
 // that may lock first (sema_shared_access_place_call_bound); a call inside a
-// larger expression can't, so one that may lock is refused.
+// larger expression can't, so one that may lock is refused, underlined where
+// it is written.
 sema_shared_access_refuse_locking_edit: fn(handle: Expr, place: Expr, args: [CallArg], check: ^SemaBodyCheck) {
-    ^found: sema_shared_access_place_locking_index(place, check.scopes)
+    ^found: sema_shared_access_place_locking_index(place, check.scopes, check.environment.tables)
     if found == None {
         loop argument in args {
             if sema_shared_access_expr_may_lock(argument.expr, check.scopes) {
-                found = Val(expr_source_span(argument.expr))
+                found = Val(sema_shared_access_written_span(check.environment.tables, argument.expr))
                 break
             }
         }

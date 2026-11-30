@@ -8,6 +8,8 @@ use jet_foundation.[
     BinOp,
     BodyHandleOp,
     CallArg,
+    DiagnosticFixApplicability,
+    DiagnosticFixSafety,
     Diagnostic,
     Expr,
     IndexKind,
@@ -34,6 +36,7 @@ use jet_foundation.[
     Symbol,
     SymbolID,
     SwitchArm,
+    TextEdit,
     SymbolKind,
     TLocal,
     TypeKind,
@@ -45,7 +48,10 @@ use jet_foundation.[
     ast_empty_lambda_meta,
     diagnostic_registry_row,
     diagnostic_registry_row_named,
+    diagnostic_with_edit_grade,
     expr_is_map_slot_or,
+    expr_source_start,
+    expr_written_span,
     expr_span,
     owned_trait_arithmetic,
     symbol_key_text,
@@ -1704,6 +1710,35 @@ sema_stmt_value_may_work: fn(value: Expr) -> Bool {
     if value == .Unary(_, operand, _, _) { return sema_stmt_value_may_work(operand) }
     if value == .Binary(_, left, right, _, _) { return sema_stmt_value_may_work(left) || sema_stmt_value_may_work(right) }
     true
+}
+
+// L0209 `skipped` with the edit that binds the value first, on a line of its
+// own above the write, which then writes the name (`name: value`, then
+// `link?.path op= name`), so the work runs whether or not the link finds its
+// target. It changes what runs, so whoever applies it reviews it: Suggested,
+// NeedsReview. `name` is the called method's, or `value`
+// (sema_expr_hole_value_name). None when the write doesn't start its line or
+// the value's end is unknown (expr_source_end).
+sema_stmt_link_bind_first: fn(skipped: Diagnostic, target: LValue, value: Expr, check: SemaBodyCheck) -> Diagnostic? {
+    graph: check.program.registration_graph
+    caller: sema_scope_caller_index(check.environment.*, graph) ?? return None
+    raw: graph.modules[caller].source_bytes
+    written: expr_written_span(check.environment.tables, value) ?? return None
+    text: sema_stmt_source_text(raw, written) ?? return None
+    start: if target == {
+        .Local(_, name_span) -> name_span.start
+        .Field(base, _, _) -> expr_source_start(base)
+        .Index(base, _, _, _) -> expr_source_start(base)
+    }
+    if start > raw.len() { return None }
+    ^line_start: start
+    loop line_start > 0 && (raw[line_start - 1] == (U8{32}) || raw[line_start - 1] == (U8{9})) { line_start -= 1 }
+    if line_start > 0 && raw[line_start - 1] != (U8{10}) { return None }
+    indent: if line_start == start { "" } else { sema_stmt_source_text(raw, Span{start: line_start, end: start}) ?? return None }
+    name: sema_expr_hole_value_name(value, check.scopes)
+    ^bound: diagnostic_with_edit_grade(skipped, TextEdit{span: Span{start: line_start, end: line_start}, new_text: "{indent}{name}: {text}\n"}, DiagnosticFixApplicability.Suggested, DiagnosticFixSafety.NeedsReview)
+    bound.fix_edits.push(TextEdit{span: written, new_text: name})
+    Val(bound)
 }
 
 // Whether the value checked since reference row `first` wrote or moved the

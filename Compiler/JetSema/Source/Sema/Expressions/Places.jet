@@ -1976,13 +1976,78 @@ sema_expression_weak_upgrade: fn(link: Expr, checked: TExpr, target: Type, span:
 
 // The subject of the test a `link?.path` write is (sema_stmt_link_guard): a
 // `Shared.Weak<T>` link, upgraded to the `Shared<T>?` it finds. Anything else
-// holds no link the write could go through (E0178).
+// holds no link the write could go through (E0178). A subject that is never
+// missing gets the Safe edit that drops the `?`: the write and its value then
+// run every time, as the `if` the write means does when its test always
+// holds (sema_expression_link_never_missing). An optional one gets the `if`
+// written out (sema_expression_link_wrap).
 sema_expression_link_subject: fn(link: Expr, checked: TExpr, span: Span, check: ^SemaBodyCheck) -> TExpr? {
     if sema_expression_weak_target(checked.ty) == .Val(target) {
         return sema_expression_weak_upgrade(link, checked, target, span, ^check)
     }
-    check.diagnostics.push(sema_error("E0178", span, "`?.` writes through a `Shared.Weak` link, not `{sema_registration_serde_label(checked.ty)}`", "A `?.` write changes the value its link shares; anything else holds no link to share it through", "Bind the value with `^item: value ?? fallback`, change `item`, then store it back; or keep the value in a `Shared` and hold a `Shared.Weak` link to it"))
+    refused: sema_error("E0178", span, "`?.` writes through a `Shared.Weak` link, not `{sema_registration_serde_label(checked.ty)}`", "A `?.` write changes the value its link shares; anything else holds no link to share it through", "Write `.` where the value is never missing. Test an optional first: `if cell == .Val(item) {{ item.field = value }}`, or `if place.in_place() == .Val(item) {{ item.field = value }}` to change it where it is held. A fallible value gets no edit, as only you can say whether its failure ends the function (`?`) or is handled (`!!`); nor does a statement whose end the compiler doesn't know")
+    reported: if {
+        sema_expression_link_never_missing(checked.ty) -> diagnostic_with_edit_grade(refused, TextEdit{span: span, new_text: ""}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
+        else -> sema_expression_link_wrap(refused, link, checked.ty, span, check) ?? refused
+    }
+    // The write is refused, not absent: its place keeps its `^` (E0514), as
+    // every edit above still writes it.
+    sema_ownership_note_possible_write(^check.state, link, check.scopes)
+    check.diagnostics.push(reported)
     None
+}
+
+// Whether a `?.` write subject of type `ty` is never missing, so `.` writes
+// what the `?.` write means: a `Shared<T>` cell, which `.` writes under its
+// lock, or a struct, tuple or applied value, which `.` writes in place. An
+// optional (`Shared<T>?` and `Shared.Weak<T>?` included), whose payload no
+// place reaches, and a fallible value, whose `?` would carry its failure, are
+// not.
+sema_expression_link_never_missing: fn(ty: Type) -> Bool {
+    plain: sema_expr_unwrap_tag(ty)
+    plain == .Shared(_) || plain == .Named(_) || plain == .Apply(_, _) || plain == .Tuple(_)
+}
+
+// E0178 `refused` with the Safe edit that writes out the `if` a `?.` write
+// through an optional subject `link` means, around the whole statement, so
+// the value still runs only when the test holds:
+// - `Shared<T>?`: `if link == .Val(item) { item.path op= value }`, which
+//   writes the cell under its lock;
+// - `Shared.Weak<T>?`: `if link == .Val(item) { item?.path op= value }`,
+//   the weak write through the link it holds;
+// - any other optional held in a changeable place (a `^` binding or a field
+//   of one): `if link.in_place() == .Val(item) { item.path op= value }`,
+//   which changes the payload where it is held.
+// `item` is a name no binding in scope has. None for any other subject (a
+// fallible value, an optional no place holds), and when the statement's end
+// is unknown (SemaCheckContext.link_write_end): an edit never guesses where a
+// statement ends.
+sema_expression_link_wrap: fn(refused: Diagnostic, link: Expr, ty: Type, span: Span, check: SemaBodyCheck) -> Diagnostic? {
+    close: check.context.link_write_end ?? return None
+    held: if sema_expr_unwrap_tag(ty) == .Option(inner) { sema_expr_unwrap_tag(inner) } else { return None }
+    name: sema_scope_unused_name(check.scopes, "item")
+    test: if {
+        held == .Shared(_) -> " == .Val({name}) {{ {name}"
+        sema_expression_weak_target(held) != None -> " == .Val({name}) {{ {name}?"
+        sema_expression_link_held_place(link, check.scopes) -> ".in_place() == .Val({name}) {{ {name}"
+        else -> return None
+    }
+    start: expr_source_start(link)
+    ^wrapped: diagnostic_with_edit_grade(refused, TextEdit{span: span, new_text: test}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
+    wrapped.fix_edits.push(TextEdit{span: Span{start: start, end: start}, new_text: "if "})
+    wrapped.fix_edits.push(TextEdit{span: Span{start: close, end: close}, new_text: " }}"})
+    Val(wrapped)
+}
+
+// Whether `link` names a place a write may change: a `^` binding, or a field
+// of one.
+sema_expression_link_held_place: fn(link: Expr, scopes: SemaScopeTable) -> Bool {
+    if link == .Field(base, _, _, _) { return sema_expression_link_held_place(base, scopes) }
+    if link == .Ident(name, _, _) {
+        row: sema_scope_resolve_index(scopes, name) ?? return false
+        return scopes.bindings[row].mutable
+    }
+    false
 }
 
 // S71 `receiver?.method(args)`: for a non-optional fallible call receiver
