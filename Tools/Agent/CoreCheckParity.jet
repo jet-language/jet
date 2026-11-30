@@ -1,7 +1,8 @@
 // `jet check Core/<file>.jet` must load a Core source exactly as `jet test`
 // does: the same Core package root, the same Core module and the same
 // diagnostics. This sweep runs both verbs on every `source_module` path of
-// Compiler/Prelude/Core.rows and compares each diagnostic header with its
+// Compiler/Prelude/Core.rows and every part path of
+// Compiler/Prelude/CoreSourceParts.tsv, and compares each diagnostic header with its
 // `-->` location, in order. `jet test` alone also reports Jet.NoTestsFound for
 // a source with no `#Test` block; that row is a test verdict, not a check
 // diagnostic, and is left out. `jet test` alone also compiles the source's
@@ -22,6 +23,8 @@ use {
 TOOL: "/Tools/Agent/CoreCheckParity.jet"
 
 CORE_ROWS: "Compiler/Prelude/Core.rows"
+
+CORE_PARTS: "Compiler/Prelude/CoreSourceParts.tsv"
 
 MAX_JOBS: 8
 
@@ -87,6 +90,17 @@ source_paths: fn(rows: String) -> [String] {
     paths
 }
 
+// The `path` column of every CoreSourceParts.tsv row, in file order.
+part_paths: fn(parts: String) -> [String] {
+    ^paths: [String]{}
+    loop line in parts.split("\n") {
+        if line == "" || line.starts_with("#") { skip }
+        columns: line.split("\t").to_list()
+        if columns.len() > 2 { paths.push(columns[2].copy()) }
+    }
+    paths
+}
+
 // Each `Error`/`Warning` header with its `-->` location, in output order,
 // without the test verdicts.
 diagnostics: fn(output: String) -> [String] {
@@ -138,10 +152,12 @@ main: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int ParityError!
     if jobs < 1 || jobs > MAX_JOBS || "{jobs}" != jobs_text { return Err(problem("--jobs takes 1..{MAX_JOBS}")) }
     root: repo_root() !! return Err(err)
     rows: files.read("{root}/{CORE_ROWS}") !! return Err(problem("`{CORE_ROWS}` cannot be read: {err}"))
-    known: source_paths(rows)
+    parts: files.read("{root}/{CORE_PARTS}") !! return Err(problem("`{CORE_PARTS}` cannot be read: {err}"))
+    ^known: source_paths(rows)
+    known.extend(part_paths(parts))
     paths: if option(args, "--only") == .Val(only) { only.split(",").to_list().filter(fn(path) { path != "" }) } else { known.copy() }
     unknown: paths.filter(fn(path) { !known.contains(path) })
-    if unknown.len() > 0 { return Err(problem("not a Core.rows source_module path: {unknown.join(", ")}")) }
+    if unknown.len() > 0 { return Err(problem("not a Core.rows source_module or CoreSourceParts.tsv path: {unknown.join(", ")}")) }
     ^specs: [ProcessSpec]{}
     loop path in paths {
         specs.push(verb_spec(jet, root, "check", path))
@@ -180,6 +196,11 @@ main: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int ParityError!
 #Test("source paths come from the source_module rows") {
     rows: "// header\nmodule core.x exports {{ a }}\nsource_module app path Core/App/App.jet alias app owns {{ a }}\nsource_module core.debug path Core/Debug/Debug.jet alias core_core_debug owns {{  }}\n"
     assert_eq(source_paths(rows), [String]{"Core/App/App.jet", "Core/Debug/Debug.jet"})
+}
+
+#Test("part paths come from the CoreSourceParts.tsv rows") {
+    parts: "# module\towner\tpath\talias\towns\timpls\n__core_math_bits\tcore.math\tCore/Math/Bits.jet\t__core_math_bits\t\t\n\n"
+    assert_eq(part_paths(parts), [String]{"Core/Math/Bits.jet"})
 }
 
 #Test("diagnostics keep each header with its location and drop test verdicts") {

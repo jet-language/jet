@@ -1,0 +1,959 @@
+// Compiler-private part of core.math: the kernels of its special functions:
+// the Bessel functions of the first and second kind, erf and erfc, and the
+// correctly rounded gamma and lgamma (CORE-MATH tgamma and lgamma).
+use {
+    core.math.[INFINITY, copysign, cos, fabs, fma, from_bits, is_inf, is_nan, ldexp, ln, sign_bit, sin, sqrt, to_bits]
+    __core_math_special_tables.[BESSEL_P0_R, BESSEL_P0_S, BESSEL_P1_R, BESSEL_P1_S, BESSEL_Q0_R, BESSEL_Q0_S, BESSEL_Q1_R, BESSEL_Q1_S, ERFC_ACC_CUT, ERFC_ASYMPT, ERFC_ASYMPT_ACC, ERFC_ASYMPT_CUT, ERFC_EXP_P, ERF_C, ERF_C2, ERF_TINY_P, GAMMA_LOG_C, GAMMA_LOG_L1, GAMMA_LOG_L2, GAMMA_LOG_R1, LGAMMA_ACC_B, LGAMMA_ACC_C0, LGAMMA_ASYM_ACC_14, LGAMMA_ASYM_ACC_48, LGAMMA_ASYM_ACC_C0, LGAMMA_ASYM_ACC_LO, LGAMMA_BRD, LGAMMA_CH, LGAMMA_CL, LGAMMA_HARD, LGAMMA_LOG_C, LGAMMA_LOG_H1, LGAMMA_LOG_H2, LGAMMA_ROOT, LGAMMA_ROOT_C, LGAMMA_ROOT_IX, LGAMMA_SIN_PI_C, LGAMMA_SIN_PI_S, LGAMMA_SIN_PI_T, TGAMMA_ACC0_C, TGAMMA_ACC0_CC, TGAMMA_ACC_CH, TGAMMA_ACC_CL, TGAMMA_ACC_SEG, TGAMMA_ASYM_FAR, TGAMMA_ASYM_NEAR, TGAMMA_EXP_C, TGAMMA_EXP_T0, TGAMMA_EXP_T1, TGAMMA_HARD]
+    __core_math_exp_log_tables.[LOG2CR_B, LOG2CR_R2]
+    __core_math_precise.[d_mul, fast_sum_dd, fast_two_sum, float_floor, hard_case, round_ties_even, s_mul, two_sum, two_sum_dd]
+    __core_math_exp_log_kernels.[exp2_cr_mulddd, exp_cr_muldd, exp_dd_fast, exp_m1_cr_opolydd, exp_m1_cr_opolyddd]
+}
+
+priv BESSEL_INVSQRTPI: Float{0.56418958354775628}
+
+priv BESSEL_TPI: Float{0.63661977236758138}
+
+priv BESSEL_SCALE: Float{3.2733906078961419e150}
+
+// The high word of x's bits, its sign cleared.
+priv bessel_high: fn(x: Float) -> Int { (to_bits(x) >> 32) & 0x7FFF_FFFF }
+
+// The interval of the p and q tables for x >= 2: [8, inf), [4.5454, 8),
+// [2.8571, 4.5454) or [2, 2.8571).
+priv bessel_row: fn(ix: Int) -> Int {
+    if ix >= 0x4020_0000 { return 0 }
+    if ix >= 0x4012_2E8B { return 1 }
+    if ix >= 0x4006_DB6D { return 2 }
+    3
+}
+
+// 1 + r(z)/s(z) with z = 1/x^2: musl's pzero and pone, over tables of six
+// numerator and five denominator coefficients per interval.
+priv bessel_p: fn(r: [Float], s: [Float], x: Float) -> Float {
+    row: bessel_row(bessel_high(x))
+    p: 6 * row
+    q: 5 * row
+    z: Float{1.0} / (x * x)
+    num: r[p] + z * (r[p + 1] + z * (r[p + 2] + z * (r[p + 3] + z * (r[p + 4] + z * r[p + 5]))))
+    den: Float{1.0} + z * (s[q] + z * (s[q + 1] + z * (s[q + 2] + z * (s[q + 3] + z * s[q + 4]))))
+    Float{1.0} + num / den
+}
+
+// (c + r(z)/s(z)) / x with z = 1/x^2: musl's qzero (c = -1/8) and qone
+// (c = 3/8), over tables of six coefficients per interval.
+priv bessel_q: fn(r: [Float], s: [Float], c: Float, x: Float) -> Float {
+    p: 6 * bessel_row(bessel_high(x))
+    z: Float{1.0} / (x * x)
+    num: r[p] + z * (r[p + 1] + z * (r[p + 2] + z * (r[p + 3] + z * (r[p + 4] + z * r[p + 5]))))
+    den: Float{1.0} + z * (s[p] + z * (s[p + 1] + z * (s[p + 2] + z * (s[p + 3] + z * (s[p + 4] + z * s[p + 5])))))
+    (c + num / den) / x
+}
+
+// J0 or Y0 for x >= 2: sqrt(2/(pi x)) (p0 cos(x - pi/4) -+ q0 sin(x - pi/4)),
+// with sin(x) +- cos(x) taken as -cos(2x)/(sin(x) -+ cos(x)) where the other
+// cancels.
+priv bessel_common0: fn(ix: Int, x: Float, second: Bool) -> Float {
+    s: sin(x)
+    ^c: cos(x)
+    if second { c = -c }
+    ^cc: s + c
+    // 2x overflows from 2^1023
+    if ix < 0x7FE0_0000 {
+        ^ss: s - c
+        z: -cos(Float{2.0} * x)
+        if s * c < 0.0 { cc = z / ss } else { ss = z / cc }
+        if ix < 0x4800_0000 {
+            if second { ss = -ss }
+            cc = bessel_p(BESSEL_P0_R, BESSEL_P0_S, x) * cc - bessel_q(BESSEL_Q0_R, BESSEL_Q0_S, -0.125, x) * ss
+        }
+    }
+    BESSEL_INVSQRTPI * cc / sqrt(x)
+}
+
+// J1 or Y1 for x >= 2, as bessel_common0 with the phase 3pi/4; `negative`
+// negates the result (J1 is odd).
+priv bessel_common1: fn(ix: Int, x: Float, second: Bool, negative: Bool) -> Float {
+    ^s: sin(x)
+    if second { s = -s }
+    c: cos(x)
+    ^cc: s - c
+    if ix < 0x7FE0_0000 {
+        ^ss: -s - c
+        z: cos(Float{2.0} * x)
+        if s * c > 0.0 { cc = z / ss } else { ss = z / cc }
+        if ix < 0x4800_0000 {
+            if second { ss = -ss }
+            cc = bessel_p(BESSEL_P1_R, BESSEL_P1_S, x) * cc - bessel_q(BESSEL_Q1_R, BESSEL_Q1_S, 0.375, x) * ss
+        }
+    }
+    if negative { cc = -cc }
+    BESSEL_INVSQRTPI * cc / sqrt(x)
+}
+
+priv bessel_j0: fn(x: Float) -> Float {
+    ix: bessel_high(x)
+    // 0 at +-inf, NaN for a NaN
+    if ix >= 0x7FF0_0000 { return Float{1.0} / (x * x) }
+    ax: fabs(x)
+    // Large ulp errors near the zeros 2.4, 5.52, 8.6537, ...
+    if ix >= 0x4000_0000 { return bessel_common0(ix, ax, false) }
+    if ix >= 0x3F20_0000 {
+        // 2^-13 <= |x| < 2: 1 - x^2/4 + x^2 R(x^2)/S(x^2)
+        z: ax * ax
+        r: z * (Float{0.015624999999999995} + z * (Float{-0.00018997929423885472} + z * (Float{1.8295404953270067e-06} + z * -4.6183268853210319e-09)))
+        s: Float{1.0} + z * (Float{0.015619102946489001} + z * (Float{0.00011692678466333745} + z * (Float{5.1354655020731811e-07} + z * 1.1661400333379e-09)))
+        return (Float{1.0} + ax / 2.0) * (Float{1.0} - ax / 2.0) + z * (r / s)
+    }
+    // 1 - x^2/4, with x^2/4 skipped where it underflows
+    if ix >= 0x3800_0000 { return Float{1.0} - Float{0.25} * ax * ax }
+    Float{1.0} - ax
+}
+
+priv bessel_y0: fn(x: Float) -> Float {
+    if x == 0.0 { return -INFINITY }
+    if is_inf(x) { return 0.0 }
+    ix: bessel_high(x)
+    // Large ulp errors near the zeros 3.958, 7.086, ...
+    if ix >= 0x4000_0000 { return bessel_common0(ix, x, true) }
+    if ix >= 0x3E40_0000 {
+        // 2^-27 <= x < 2: U(x^2)/V(x^2) + (2/pi) J0(x) ln(x), with a large
+        // ulp error near the first zero, 0.89
+        z: x * x
+        u: Float{-0.073804295108687232} + z * (Float{0.17666645250918112} + z * (Float{-0.01381856719455969} + z * (Float{0.00034745343209368365} + z * (Float{-3.8140705372436416e-06} + z * (Float{1.9559013703502292e-08} + z * -3.982051941321034e-11)))))
+        v: Float{1.0} + z * (Float{0.01273048348341237} + z * (Float{7.6006862735035325e-05} + z * (Float{2.5915085184045781e-07} + z * 4.4111031133267547e-10)))
+        return u / v + BESSEL_TPI * (bessel_j0(x) * ln(x))
+    }
+    Float{-0.073804295108687232} + BESSEL_TPI * ln(x)
+}
+
+priv bessel_j1: fn(x: Float) -> Float {
+    ix: bessel_high(x)
+    // +-0 at +-inf, as glibc's j1 gives (musl's is +0 for both)
+    if ix >= 0x7FF0_0000 { return Float{1.0} / x }
+    if ix >= 0x4000_0000 { return bessel_common1(ix, fabs(x), false, sign_bit(x)) }
+    ^z: x
+    if ix >= 0x3800_0000 {
+        // 2^-127 <= |x| < 2: x/2 + x R(x^2)/S(x^2)
+        zz: x * x
+        r: zz * (Float{-0.0625} + zz * (Float{0.0014070566695518971} + zz * (Float{-1.599556310840356e-05} + zz * 4.9672799960958445e-08)))
+        s: Float{1.0} + zz * (Float{0.019153759953836346} + zz * (Float{0.00018594678558863092} + zz * (Float{1.1771846404262368e-06} + zz * (Float{5.0463625707621704e-09} + zz * 1.2354227442613791e-11))))
+        z = r / s
+    }
+    (Float{0.5} + z) * x
+}
+
+priv bessel_y1: fn(x: Float) -> Float {
+    if x == 0.0 { return -INFINITY }
+    if is_inf(x) { return 0.0 }
+    ix: bessel_high(x)
+    if ix >= 0x4000_0000 { return bessel_common1(ix, x, true, false) }
+    // x < 2^-54: -2/(pi x)
+    if ix < 0x3C90_0000 { return -BESSEL_TPI / x }
+    z: x * x
+    u: Float{-0.19605709064623894} + z * (Float{0.050443871663981128} + z * (Float{-0.0019125689587576355} + z * (Float{2.352526005616105e-05} + z * -9.1909915803987887e-08)))
+    v: Float{1.0} + z * (Float{0.01991673182366499} + z * (Float{0.00020255258102513517} + z * (Float{1.3560880109751623e-06} + z * (Float{6.227414523646215e-09} + z * 1.6655924620799208e-11))))
+    x * (u / v) + BESSEL_TPI * (bessel_j1(x) * ln(x) - Float{1.0} / x)
+}
+
+// erf.c cr_erf_fast: erf(z) as hi + lo within err (hi + lo) relatively, for
+// 2^-61 <= z <= 5.9215871957945065.
+priv erf_fast: fn(z: Float) -> {hi: Float, lo: Float, err: Float} {
+    if (z < Float{0.0625}) {
+        // erf0.sollya's odd degree-11 polynomial, degree 1 and 3 as (hi, lo)
+        z2h: z * z
+        z2l: fma(z, z, -z2h)
+        z4: z2h * z2h
+        c9: fma(Float{-0.0008537735898387047}, z2h, Float{0.005223974478269176})
+        c5: fma(c9, z4, fma(Float{-0.02686617064150544}, z2h, Float{0.11283791670954989}))
+        t3: z2h * c5
+        s3: fast_two_sum(Float{-0.37612638903183754}, t3)
+        l3: s3.lo + (fma(z2h, c5, -t3) + Float{1.3488819958138915e-17})
+        t1: z2h * s3.hi
+        tl1: fma(z2h, s3.hi, -t1) + fma(z2h, l3, Float{1.5335458324517626e-17})
+        s1: fast_two_sum(Float{1.1283791670955126}, t1)
+        l1: s1.lo + fma(z2l, s3.hi, tl1)
+        h: s1.hi * z
+        return {hi: h, lo: fma(l1, z, fma(s1.hi, z, -h)), err: Float{2.4881592825595072e-21}}
+    }
+    // i/16 <= z < (i + 1)/16, and z - 1/32 - v/16 is exact
+    v: float_floor(Float{16.0} * z)
+    b: 13 * ((checked(Int{v}) ?? 1) - 1)
+    x: (z - Float{0.03125}) - Float{0.0625} * v
+    x2: x * x
+    x4: x2 * x2
+    c9: fma(ERF_C[b + 12], x, ERF_C[b + 11])
+    c7: fma(c9, x2, fma(ERF_C[b + 10], x, ERF_C[b + 9]))
+    c5: fma(ERF_C[b + 8], x, ERF_C[b + 7])
+    a3: fast_two_sum(ERF_C[b + 5], x * ERF_C[b + 6])
+    b3: fast_two_sum(a3.hi, c5 * x2)
+    c3: fast_two_sum(b3.hi, c7 * x4)
+    c3l: (a3.lo + b3.lo) + c3.lo
+    t2: x * c3.hi
+    s2: fast_two_sum(ERF_C[b + 4], t2)
+    c2l: s2.lo + fma(x, c3l, fma(x, c3.hi, -t2))
+    t1: x * s2.hi
+    s1: fast_two_sum(ERF_C[b + 2], t1)
+    l1: s1.lo + (fma(x, s2.hi, -t1) + fma(x, c2l, ERF_C[b + 3]))
+    t0: x * s1.hi
+    tl0: fma(x, l1, fma(x, s1.hi, -t0))
+    s0: fast_two_sum(ERF_C[b], t0)
+    {hi: s0.hi, lo: s0.lo + (tl0 + ERF_C[b + 1]), err: Float{1.8065624578158124e-21}}
+}
+
+// erf.c cr_erf_accurate: erf(z) as a double-double within about 2^-106
+// relatively, for 2^-61 <= z <= 5.9215871957945065.
+priv erf_accurate: fn(z: Float) -> {hi: Float, lo: Float} {
+    if (z < Float{0.125}) { return erf_accurate_tiny(z) }
+    v: float_floor(Float{8.0} * z)
+    b: 27 * ((checked(Int{v}) ?? 1) - 1)
+    x: (z - Float{0.0625}) - Float{0.125} * v
+    ^h: ERF_C2[b + 26]
+    ^j: 17
+    loop j > 10 {
+        h = fma(h, x, ERF_C2[b + 8 + j])
+        j -= 1
+    }
+    ^l: Float{0.0}
+    loop j >= 0 {
+        t: s_mul(x, h, l)
+        // two_sum: a small coefficient may follow a larger one
+        if j > 7 {
+            s: two_sum(ERF_C2[b + 8 + j], t.hi)
+            h = s.hi
+            l = s.lo + t.lo
+        } else {
+            s: two_sum(ERF_C2[b + 2 * j], t.hi)
+            h = s.hi
+            l = s.lo + (ERF_C2[b + 2 * j + 1] + t.lo)
+        }
+        j -= 1
+    }
+    {hi: h, lo: l}
+}
+
+// erf.c cr_erf_accurate_tiny: erf(z) as a double-double, for 2^-61 <= z <
+// 1/8.
+priv erf_accurate_tiny: fn(z: Float) -> {hi: Float, lo: Float} {
+    z2: z * z
+    ^h: ERF_TINY_P[14]
+    ^k: 13
+    loop k >= 10 {
+        h = fma(h, z2, ERF_TINY_P[k])
+        k -= 1
+    }
+    ^l: Float{0.0}
+    // (h + l) z^2, then the next coefficient: degree 11 and 9 as Floats,
+    // degree 7 to 1 as (hi, lo)
+    loop k >= 0 {
+        t: s_mul(z, h, l)
+        m: s_mul(z, t.hi, t.lo)
+        if k >= 8 {
+            s: fast_two_sum(ERF_TINY_P[k], m.hi)
+            h = s.hi
+            l = m.lo + s.lo
+            k -= 1
+        } else {
+            s: fast_two_sum(ERF_TINY_P[k - 1], m.hi)
+            h = s.hi
+            l = m.lo + (ERF_TINY_P[k] + s.lo)
+            k -= 2
+        }
+    }
+    s_mul(z, h, l)
+}
+
+// erfc.c cr_erfc_fast: erfc(x) as hi + lo within err absolutely, for
+// 4.91954768840207e-17 < |x| and -5.863584748755168 < x < 27.226017111108366.
+priv erfc_fast: fn(x: Float) -> {hi: Float, lo: Float, err: Float} {
+    if (x < Float{0.0}) {
+        e: erf_fast(-x)
+        s: fast_two_sum(Float{1.0}, e.hi)
+        return {hi: s.hi, lo: s.lo + e.lo, err: e.err * e.hi + Float{2.465190328815662e-31}}
+    }
+    if (x <= Float{2.8845070422535213}) {
+        e: erf_fast(x)
+        s: fast_two_sum(Float{1.0}, -e.hi)
+        err: e.err * e.hi
+        // from 0.4769362762044699, 1 - h is exact
+        return {hi: s.hi, lo: s.lo - e.lo, err: if (x >= Float{0.4769362762044699}) { err } else { err + Float{6.162975822039155e-32} }}
+    }
+    // erfc(x) = e^(-x^2) p(1/x): from 25.85589130550742 the accurate path
+    // takes it, away from underflow
+    if (x >= Float{25.85589130550742}) { return {hi: Float{0.0}, lo: Float{0.0}, err: Float{1.0}} }
+    uh: x * x
+    e: exp_dd_fast(-uh, -fma(x, x, -uh))
+    yh: Float{1.0} / x
+    yl: yh * fma(-x, yh, Float{1.0})
+    ^i: 0
+    loop yh > ERFC_ASYMPT_CUT[i] { i += 1 }
+    b: 13 * i
+    vh: yh * yh
+    vl: fma(Float{2.0} * yh, yl, fma(yh, yh, -vh))
+    // p(y) = y (c1 + y^2 (c3 + ...)): c1 as (hi, lo), then c3 to c23
+    p: s_mul(fma(fma(ERFC_ASYMPT[b + 12], vh, ERFC_ASYMPT[b + 11]), vh, ERFC_ASYMPT[b + 10]), vh, vl)
+    s: fast_two_sum(ERFC_ASYMPT[b + 9], p.hi)
+    ^zh: s.hi
+    ^zl: s.lo + p.lo
+    ^k: 8
+    loop k >= 2 {
+        d: d_mul(zh, zl, vh, vl)
+        t: fast_two_sum(ERFC_ASYMPT[b + k], d.hi)
+        zh = t.hi
+        zl = t.lo + d.lo
+        k -= 1
+    }
+    d: d_mul(zh, zl, vh, vl)
+    t: fast_two_sum(ERFC_ASYMPT[b], d.hi)
+    w: d_mul(t.hi, t.lo + (d.lo + ERFC_ASYMPT[b + 1]), yh, yl)
+    r: d_mul(w.hi, w.lo, e.hi, e.lo)
+    // relative error 2^-67.115, held up to an absolute 2^-1022 near underflow
+    {hi: r.hi, lo: r.lo, err: if (r.hi >= Float{3.5543726719065856e-288}) { Float{6.2601028758013134e-21} * r.hi } else { Float{2.2250738585072014e-308} }}
+}
+
+// erfc.c erfc_asympt_accurate: erfc(x) for 1.7094723742995113 < x <
+// 27.226017111108366, rounded once: e^(-x^2) p(1/x) within about 2^-105
+// relatively, its power of two applied last.
+priv erfc_asympt_accurate: fn(x: Float) -> Float {
+    // erfc(26.560485590559058) rounds to a subnormal its double-double misses
+    if (x == Float{26.560485590559058}) { return from_bits(0x6_67BD_620F_D95B) }
+    uh: x * x
+    e: erfc_exp_accurate(-uh, -fma(x, x, -uh))
+    yh: Float{1.0} / x
+    yl: yh * fma(-x, yh, Float{1.0})
+    ^i: 0
+    loop yh > ERFC_ACC_CUT[i] { i += 1 }
+    b: 30 * i
+    vh: yh * yh
+    vl: fma(Float{2.0} * yh, yl, fma(yh, yh, -vh))
+    // p(y) = y (c1 + y^2 (c3 + ...)): c1 to c11 as (hi, lo), then c13 to the
+    // degree 29 + 2i
+    ^zh: ERFC_ASYMPT_ACC[b + 20 + i]
+    ^zl: Float{0.0}
+    ^j: 27 + 2 * i
+    loop j >= 1 {
+        d: d_mul(zh, zl, vh, vl)
+        if j >= 13 {
+            s: two_sum(ERFC_ASYMPT_ACC[b + (j - 1) /% 2 + 6], d.hi)
+            zh = s.hi
+            zl = s.lo + d.lo
+        } else {
+            s: two_sum(ERFC_ASYMPT_ACC[b + j - 1], d.hi)
+            zh = s.hi
+            zl = s.lo + (d.lo + ERFC_ASYMPT_ACC[b + j])
+        }
+        j -= 2
+    }
+    w: d_mul(zh, zl, yh, yl)
+    u: fast_two_sum(w.hi, w.lo)
+    r: d_mul(u.hi, u.lo, e.hi, e.lo)
+    res: ldexp(r.hi + r.lo, e.k)
+    if (res >= Float{2.2250738585072014e-308}) { return res }
+    // a subnormal result: the bits h + l lost to its first rounding
+    res + ldexp((r.hi - ldexp(res, -e.k)) + r.lo, e.k)
+}
+
+// erfc.c exp_accurate: e^(xh + xl) as (hi + lo) 2^k within about 2^-104
+// relatively, for -742 < xh: xh + xl = k log(2) + y, then a degree-19
+// polynomial of y.
+priv erfc_exp_accurate: fn(xh: Float, xl: Float) -> {hi: Float, lo: Float, k: Int} {
+    kf: round_ties_even(xh * Float{1.4426950408889634})
+    // exact by Sterbenz
+    yh: fma(-kf, Float{0.6931471805599453}, xh)
+    t: two_sum(-kf * Float{2.31904681384628e-17}, xl)
+    y: fast_two_sum(yh, t.hi)
+    yl: fma(-kf, Float{1.94704509238075e-31}, y.lo + t.lo)
+    // y.lo is below 2^-104 in the terms of degree 16 to 19
+    ^h: fma(fma(fma(ERFC_EXP_P[27], y.hi, ERFC_EXP_P[26]), y.hi, ERFC_EXP_P[25]), y.hi, ERFC_EXP_P[24])
+    ^l: Float{0.0}
+    ^i: 15
+    loop i >= 0 {
+        d: d_mul(h, l, y.hi, yl)
+        if i >= 8 {
+            s: fast_two_sum(ERFC_EXP_P[i + 8], d.hi)
+            h = s.hi
+            l = s.lo + d.lo
+        } else {
+            s: fast_two_sum(ERFC_EXP_P[2 * i], d.hi)
+            h = s.hi
+            l = s.lo + (d.lo + ERFC_EXP_P[2 * i + 1])
+        }
+        i -= 1
+    }
+    {hi: h, lo: l, k: checked(Int{kf}) ?? 0}
+}
+
+// tgamma.c as_tgamma_accurate: gamma(x) for finite x where the fast paths
+// cannot round, from a triple-double-led polynomial on pieces of x and the
+// hard cases.
+priv tgamma_accurate: fn(x: Float) -> Float {
+    if (fabs(x) < Float{0.25}) {
+        x2: x * x
+        x4: x2 * x2
+        c: TGAMMA_ACC0_C
+        c0: (c[0] + x * c[1]) + x2 * (c[2] + x * c[3])
+        c4: (c[4] + x * c[5]) + x2 * (c[6] + x * c[7])
+        p: gamma_polyddd(x, TGAMMA_ACC0_CC, 0, 28, x * (c0 + x4 * c4))
+        fh: Float{1.0} / x
+        dh: fma(fh, -x, Float{1.0})
+        fl0: dh * fh
+        s: two_sum_dd(fl0, fma(fl0, -x, dh) * fh, p.hi, p.lo)
+        t: two_sum(s.hi, s.lo)
+        u: fast_two_sum(fh, t.hi)
+        v: fast_two_sum(u.lo, t.lo)
+        // fh + fl a tie: break it by the sign of the third part
+        et: fast_two_sum(u.hi, Float{2.0} * v.hi)
+        if (et.lo == Float{0.0}) {
+            if (copysign(Float{1.0}, v.hi) * copysign(Float{1.0}, v.lo) > Float{0.0}) {
+                return u.hi + v.hi * (Float{1.0} + Float{8.881784197001252e-16})
+            }
+            return u.hi + v.hi * (Float{1.0} - Float{8.881784197001252e-16})
+        }
+        return u.hi + v.hi
+    }
+    ix: float_floor(x)
+    d: Float{2.0} * (x - (ix + Float{0.5}))
+    i: checked(Int{ix}) ?? 0
+    ^seg: 0
+    loop seg < 8 && i <= TGAMMA_ACC_SEG[7 * seg] { seg += 1 }
+    sg: 7 * seg
+    f: gamma_poly3(d, TGAMMA_ACC_SEG[sg + 3], TGAMMA_ACC_SEG[sg + 4], TGAMMA_ACC_SEG[sg + 5], TGAMMA_ACC_SEG[sg + 6])
+    jm: TGAMMA_ACC_SEG[sg + 1] - i
+    ^eoff: TGAMMA_ACC_SEG[sg + 2]
+    ^wh: Float{1.0}
+    ^wl: Float{0.0}
+    if jm > 0 {
+        // x (x + 1) ... (x + jm - 1), rescaled by 2^-500 as it grows
+        ^xph: x
+        ^xpl: Float{0.0}
+        wh = x
+        ^j: jm - 1
+        loop j > 0 {
+            s: if (fabs(xph) > Float{1.0}) { fast_two_sum(xph, Float{1.0}) } else { fast_two_sum(Float{1.0}, xph) }
+            t: fast_two_sum(s.hi, xpl + s.lo)
+            xph = t.hi
+            xpl = t.lo
+            w: gamma_mul_dd3(xph, xpl, wh, wl)
+            wh = w.hi
+            wl = w.lo
+            if (fabs(wh) > Float{8.580997075163262e155}) {
+                wh *= Float{3.054936363499605e-151}
+                wl *= Float{3.054936363499605e-151}
+                eoff -= 500
+            }
+            j -= 1
+        }
+    } else if jm < 0 {
+        // (x - 1) (x - 2) ... (x + jm)
+        ^xph: x - Float{1.0}
+        ^xpl: Float{0.0}
+        wh = xph
+        ^j: -1 - jm
+        loop j > 0 {
+            s: fast_two_sum(xph, Float{-1.0})
+            t: fast_two_sum(s.hi, xpl + s.lo)
+            xph = t.hi
+            xpl = t.lo
+            w: gamma_mul_dd3(xph, xpl, wh, wl)
+            wh = w.hi
+            wl = w.lo
+            j -= 1
+        }
+    }
+    ^fh: f.hi
+    ^fl: f.lo
+    if jm > 0 {
+        rh: Float{1.0} / wh
+        g: gamma_mul_dd3(fh, fl, rh, (fma(rh, -wh, Float{1.0}) - wl * rh) * rh)
+        fh = g.hi
+        fl = g.lo
+    } else if jm < 0 {
+        g: gamma_mul_dd3(fh, fl, wh, wl)
+        fh = g.hi
+        fl = g.lo
+    }
+    eps: Float{1.8488927466117464e-31} * fh
+    r: fh + fl
+    re: (to_bits(r) >> 52) & 0x7FF
+    ^res: Float{0.0}
+    if re + eoff <= 0 {
+        // a subnormal result, rounded once as in gamma's reflection
+        s: fast_two_sum(copysign(ldexp(Float{1.0}, -1022 - eoff), r), fh)
+        res = from_bits(to_bits(s.hi + (fl + s.lo)) & -0x7FF0_0000_0000_0001)
+    } else { res = ldexp(r, eoff) }
+    if fh + (fl + eps) != fh + (fl - eps) {
+        h: hard_case(TGAMMA_HARD, x)
+        if !is_nan(h) { return h }
+    }
+    res
+}
+
+// tgamma.c poly3: sum ch[k] d^k with d^k carried as a triple-double t0 + t1 +
+// t2, t0 kept to multiples of 2^-25 so t0 ch[k] is exact, plus the
+// double-double polynomial of cl; ch and cl are runs of TGAMMA_ACC_CH and
+// TGAMMA_ACC_CL.
+priv gamma_poly3: fn(d: Float, ch: Int, nh: Int, cl: Int, nl: Int) -> {hi: Float, lo: Float} {
+    ^t0: Float{1.0}
+    ^t1: Float{0.0}
+    ^t2: Float{0.0}
+    ^s0: TGAMMA_ACC_CH[ch]
+    ^s1: Float{0.0}
+    ^s2: Float{0.0}
+    ^i: 1
+    loop i < nh {
+        // sprod: d (t0 + t1 + t2) as the triple t0 + t1 + t2 again
+        z0: d * t0
+        z0l: fma(d, t0, -z0)
+        z1: d * t1
+        z2: d * t2 + fma(d, t1, -z1)
+        zh: (z0 + Float{201326592.0}) - Float{201326592.0}
+        e: fast_two_sum(z0 - zh, z0l)
+        l1: two_sum(e.hi, z1)
+        t0 = zh
+        t1 = l1.hi
+        t2 = (l1.lo + e.lo) + z2
+        c: TGAMMA_ACC_CH[ch + i]
+        s0 += t0 * c
+        p: exp2_cr_mulddd(c, t1, t2)
+        s: two_sum_dd(s1, s2, p.hi, p.lo)
+        s1 = s.hi
+        s2 = s.lo
+        i += 1
+    }
+    q: gamma_polyddd(d, TGAMMA_ACC_CL, cl, nl, Float{0.0})
+    s: two_sum_dd(s1, s2, q.hi, q.lo)
+    a: fast_two_sum(s0, s.hi)
+    {hi: a.hi, lo: a.lo + s.lo}
+}
+
+// tgamma.c muldd3: (xh + xl) (yh + yl) renormalized, all four products kept.
+priv gamma_mul_dd3: fn(xh: Float, xl: Float, yh: Float, yl: Float) -> {hi: Float, lo: Float} {
+    ch: xh * yh
+    fast_two_sum(ch, fma(xh, yh, -ch) + ((xl * yl + xh * yl) + xl * yh))
+}
+
+// tgamma.c's and lgamma.c's polyddd: the n (hi, lo) pairs of c from index o
+// at the double x, Horner in double-double with two-sums, l added to the top
+// coefficient.
+priv gamma_polyddd: fn(x: Float, c: [Float], o: Int, n: Int, l: Float) -> {hi: Float, lo: Float} {
+    ^i: n - 1
+    t: fast_two_sum(c[o + 2 * i], l)
+    ^ch: t.hi
+    ^cl: t.lo + c[o + 2 * i + 1]
+    loop i > 0 {
+        i -= 1
+        p: exp2_cr_mulddd(x, ch, cl)
+        s: two_sum_dd(c[o + 2 * i], c[o + 2 * i + 1], p.hi, p.lo)
+        ch = s.hi
+        cl = s.lo
+    }
+    {hi: ch, lo: cl}
+}
+
+// tgamma.c's and lgamma.c's as_logd: ln(x) as a double-double for x > 0, by
+// log2's reduction to r (1 + m 2^-52) - 1 with r = r1[i1] r2[i2].
+priv gamma_log: fn(x: Float) -> {hi: Float, lo: Float} {
+    // a subnormal x scaled by 2^52 into the normal range
+    sub: (to_bits(x) >> 52) == 0
+    b: if sub { to_bits(x * Float{4503599627370496.0}) } else { to_bits(x) }
+    ed: Float{(b >> 52) - (if sub { 1075 } else { 1023 })}
+    m: b & 0xF_FFFF_FFFF_FFFF
+    i: m >> 47
+    d: m & 0x7FFF_FFFF_FFFF
+    j: (m + (LOG2CR_B[2 * i] << 33) + LOG2CR_B[2 * i + 1] * (d >> 16)) >> 42
+    i1: j >> 5
+    i2: j & 31
+    tf: from_bits(m | 0x3FF0_0000_0000_0000)
+    r: GAMMA_LOG_R1[i1] * LOG2CR_R2[i2]
+    o: r * tf
+    dxl: fma(r, tf, -o)
+    dxh: o - Float{1.0}
+    dx: fma(r, tf, Float{-1.0})
+    dx2: dx * dx
+    c: GAMMA_LOG_C
+    f: dx2 * ((c[0] + dx * c[1]) + dx2 * (c[2] + dx * c[3]))
+    lt: (GAMMA_LOG_L1[2 * i1 + 1] + GAMMA_LOG_L2[2 * i2 + 1]) + ed * Float{0.6931471805437468}
+    lh: lt + dxh
+    ll: (((lt - lh) + dxh) + (((GAMMA_LOG_L1[2 * i1] + GAMMA_LOG_L2[2 * i2]) + Float{1.619851018665656e-11} * ed) + dxl)) + f
+    {hi: lh, lo: ll}
+}
+
+// tgamma.c as_sinpid and lgamma.c as_sinpipid: sin(pi x) (t sin(pi i/128))
+// or sin(pi x)/pi (t sin(pi i/128)/pi) as a double-double for 0 <= x < 1, as
+// cos(pi (x - 1/2)) from t at the nearest multiple of 1/128.
+priv gamma_sin_pi: fn(x: Float, t: [Float]) -> {hi: Float, lo: Float} {
+    v: fabs(x - Float{0.5}) * Float{128.0}
+    iv: round_ties_even(v)
+    d: iv - v
+    d2: d * d
+    ky: checked(Int{iv}) ?? 0
+    kx: 64 - ky
+    sh: t[2 * kx + 1]
+    sl: t[2 * kx]
+    pc: d2 * (Float{1.5119880908790113e-8} + d2 * (Float{-3.0360360343398624e-13} + d2 * Float{3.2658548907715e-18}))
+    ps: d2 * (Float{-0.0000024641574764489986} + d2 * (Float{7.421954185251001e-11} + d2 * Float{-1.0645026354944996e-15}))
+    q: fast_two_sum(Float{0.02454369260617026}, ps)
+    cs: exp_cr_muldd(q.hi, q.lo + Float{9.567540887362087e-19}, t[2 * ky + 1], t[2 * ky])
+    tc: fast_two_sum(Float{-0.0003011964233730883}, pc)
+    td: exp2_cr_mulddd(d, tc.hi, tc.lo + Float{-1.912015617779642e-20})
+    p: exp_cr_muldd(td.hi, td.lo, sh, sl)
+    u: fast_sum_dd(cs.hi, cs.lo, p.hi, p.lo)
+    w: exp2_cr_mulddd(d, u.hi, u.lo)
+    fast_sum_dd(sh, sl, w.hi, w.lo)
+}
+
+// tgamma.c as_expd: e^(xh + xl) as (hi + lo) 2^e, by x 1024/ln(2) = k + y,
+// 2^(k/1024) from two tables and 2^(y/1024) - 1 by a polynomial.
+priv tgamma_exp: fn(xh: Float, xl: Float) -> {hi: Float, lo: Float, e: Int} {
+    t: exp_cr_muldd(xh, xl, Float{1477.3197218702985}, Float{2.0843800310713378e-14})
+    kf: round_ties_even(t.hi)
+    y: fast_two_sum(t.hi - kf, t.lo)
+    k: checked(Int{kf}) ?? 0
+    i0: (k >> 5) & 31
+    i1: k & 31
+    r: exp_cr_muldd(TGAMMA_EXP_T0[2 * i0 + 1], TGAMMA_EXP_T0[2 * i0], TGAMMA_EXP_T1[2 * i1 + 1], TGAMMA_EXP_T1[2 * i1])
+    c: TGAMMA_EXP_C
+    fl: y.hi * (c[2] + y.hi * (c[4] + y.hi * (c[6] + y.hi * c[8])))
+    f0: fast_two_sum(c[0], fl)
+    f: exp_cr_muldd(y.hi, y.lo, f0.hi, f0.lo + c[1])
+    g: fast_two_sum(Float{1.0}, f.hi)
+    p: exp_cr_muldd(r.hi, r.lo, g.hi, f.lo + g.lo)
+    {hi: p.hi, lo: p.lo, e: k >> 10}
+}
+
+// tgamma.c as_lgamma_asym: ln(gamma(x)) for x = xh + xl > 3 as a
+// double-double, Stirling's (x - 1/2) (ln(x) - 1) plus a series in 1/x.
+priv tgamma_lgamma_asym: fn(xh: Float, xl: Float) -> {hi: Float, lo: Float} {
+    zh: Float{1.0} / xh
+    dz: xl * zh
+    zl: (fma(zh, -xh, Float{1.0}) - dz) * zh
+    lg: gamma_log(xh)
+    m: exp_cr_muldd(xh - Float{0.5}, xl, lg.hi - Float{1.0}, lg.lo + dz)
+    z2: exp_cr_muldd(zh, zl, zh, zl)
+    x2: z2.hi * z2.hi
+    ^lh: Float{0.0}
+    ^ll: Float{0.0}
+    ^fh: Float{0.0}
+    ^fl: Float{0.0}
+    if (xh > Float{11.5}) {
+        c: TGAMMA_ASYM_FAR
+        l: fast_sum_dd(m.hi, m.lo, c[0], c[1])
+        lh = l.hi
+        ll = l.lo
+        tail: z2.hi * ((c[4] + z2.hi * c[6]) + x2 * ((c[8] + z2.hi * c[10]) + x2 * (c[12] + z2.hi * c[14])))
+        s: fast_two_sum(c[2], tail)
+        fh = s.hi
+        fl = c[3] + s.lo
+    } else {
+        c: TGAMMA_ASYM_NEAR
+        l: fast_sum_dd(m.hi, m.lo, c[0], c[1])
+        lh = l.hi
+        ll = l.lo
+        x4: x2 * x2
+        q4: (c[14] + z2.hi * c[16]) + x2 * ((c[18] + z2.hi * c[20]) + x2 * (c[22] + z2.hi * c[24]))
+        q0: ((c[6] + z2.hi * c[8]) + x2 * (c[10] + z2.hi * c[12])) + x4 * q4
+        s: fast_two_sum(c[4], z2.hi * q0)
+        p: exp_cr_muldd(z2.hi, z2.lo, s.hi, c[5] + s.lo)
+        s2: fast_two_sum(c[2], p.hi)
+        fh = s2.hi
+        fl = (c[3] + p.lo) + s2.lo
+    }
+    f: exp_cr_muldd(zh, zl, fh, fl)
+    fast_sum_dd(lh, ll, f.hi, f.lo)
+}
+
+// lgamma.c's piece of [1/2, 8.29541] for a = |x|'s bits >> 37, from a
+// quadratic guess corrected by one border.
+priv lgamma_piece: fn(a: Int) -> Int {
+    ou: a - LGAMMA_BRD[0]
+    j: ((0x1_57CE_D865 - ou * 0x150D) * ou + 0x1280_0000_0000) >> 45
+    if a < LGAMMA_BRD[j] { return j - 1 }
+    j
+}
+
+// lgamma on piece j at z = x - off[j]: degrees 0 to 4 in double-double, 5 to
+// 12 as Floats.
+priv lgamma_piece_poly: fn(j: Int, z: Float) -> {hi: Float, lo: Float} {
+    z2: z * z
+    z4: z2 * z2
+    o: 8 * j
+    q: LGAMMA_CL
+    fl: z * (((q[o] + z * q[o + 1]) + z2 * (q[o + 2] + z * q[o + 3])) + z4 * ((q[o + 4] + z * q[o + 5]) + z2 * (q[o + 6] + z * q[o + 7])))
+    exp_m1_cr_opolyddd(z, LGAMMA_CH, 10 * j, 5, fl)
+}
+
+// lgamma.c as_sinpipid: sin(pi x)/pi as a double-double for 0 < x < 1, by a
+// series in z = 1/2 - |x - 1/2| within 1/64 of 0 and 1.
+priv lgamma_sin_pi: fn(x: Float) -> {hi: Float, lo: Float} {
+    ax: fabs(x - Float{0.5})
+    if (round_ties_even(ax * Float{128.0}) <= Float{62.0}) {
+        return gamma_sin_pi(x, LGAMMA_SIN_PI_T)
+    }
+    z: Float{0.5} - ax
+    z2: z * z
+    z2l: fma(z, z, -z2)
+    t: fast_two_sum(Float{-1.6449340668482264}, z2 * (Float{0.8117424252833463} + z2 * (Float{-0.19075182400041193} + z2 * Float{0.026146961822224223})))
+    f: exp_cr_muldd(z2, z2l, t.hi, t.lo + Float{-3.02274545379001e-17})
+    g: exp2_cr_mulddd(z, f.hi, f.lo)
+    s: fast_two_sum(z, g.hi)
+    {hi: s.hi, lo: g.lo + s.lo}
+}
+
+// lgamma.c as_lgamma_accurate: ln|gamma(x)| for finite x where lgamma's
+// fast path cannot round, in triple-double, then near lgamma's roots on
+// (-10.5, -2) a polynomial in the distance to the root, and the hard cases.
+priv lgamma_accurate: fn(sx: Float) -> Float {
+    x: fabs(sx)
+    ^fh: Float{0.0}
+    ^fl: Float{0.0}
+    ^fll: Float{0.0}
+    if (x < Float{0.25}) {
+        if (x < Float{7.888609052210118e-31}) {
+            lg: lgamma_log_accurate(x)
+            a: fast_two_sum(-lg.hi, -lg.mid)
+            c: fast_two_sum(a.lo, -lg.lo)
+            fh = a.hi
+            fl = c.hi
+            fll = c.lo
+        } else {
+            // lgamma(x) = x P(x) - ln|x|
+            p: exp_m1_cr_opolyddd(sx, LGAMMA_ACC_C0, 0, LGAMMA_ACC_C0.len() /% 2, Float{0.0})
+            m: exp2_cr_mulddd(sx, p.hi, p.lo)
+            lg: lgamma_log_accurate(x)
+            s: two_sum_dd(m.hi, m.lo, -lg.mid, -lg.lo)
+            t: two_sum(-lg.hi, s.hi)
+            u: two_sum(t.lo, s.lo)
+            fh = t.hi
+            fl = u.hi
+            fll = u.lo
+        }
+        // fh + fl a tie: break it by the sign of fll
+        et: fast_two_sum(fh, Float{2.0} * fl)
+        if (et.lo == Float{0.0}) {
+            fl *= (Float{1.0} + copysign(Float{2.220446049250313e-16}, fl) * copysign(Float{1.0}, fll))
+        }
+    } else {
+        // near 1/2, 1, ..., 7/2: lgamma(1 + x) from lgamma(3/2 + d) or
+        // (lgamma(1 + d) + ln(1 + d))/d and logs of x - 1 and x - 2, then for
+        // sx < 0 the log of x (lgamma(1 + x) is the reflection's lgamma(1 - sx))
+        neg: (sx < Float{0.0})
+        ^addlog: neg
+        ^f: lgamma_dd3(Float{0.0}, Float{0.0}, Float{0.0})
+        if (fabs(x - Float{0.5}) < Float{0.25}) {
+            p: exp_m1_cr_opolyddd(x - Float{0.5}, LGAMMA_ACC_B, 0, LGAMMA_ACC_B.len() /% 2, Float{0.0})
+            f = lgamma_dd3(p.hi, p.lo, Float{0.0})
+            if !neg {
+                lg: lgamma_log_accurate(x)
+                f = lgamma_add3(f.hi, f.mid, f.lo, -lg.hi, -lg.mid, -lg.lo)
+            }
+            addlog = false
+        } else if (fabs(x - Float{2.5}) < Float{0.25}) {
+            p: exp_m1_cr_opolyddd(x - Float{2.5}, LGAMMA_ACC_B, 0, LGAMMA_ACC_B.len() /% 2, Float{0.0})
+            lg: lgamma_log_accurate(x - Float{1.0})
+            f = lgamma_add3(p.hi, p.lo, Float{0.0}, lg.hi, lg.mid, lg.lo)
+        } else if (fabs(x - Float{3.5}) < Float{0.25}) {
+            lg: lgamma_log2_accurate(x)
+            p: exp_m1_cr_opolyddd(x - Float{3.5}, LGAMMA_ACC_B, 0, LGAMMA_ACC_B.len() /% 2, Float{0.0})
+            f = lgamma_add3(p.hi, p.lo, Float{0.0}, lg.hi, lg.mid, lg.lo)
+        } else if (fabs(x - Float{1.0}) < Float{0.25}) {
+            p: exp_m1_cr_opolyddd(x - Float{1.0}, LGAMMA_ACC_C0, 0, LGAMMA_ACC_C0.len() /% 2, Float{0.0})
+            m: exp2_cr_mulddd(x - Float{1.0}, p.hi, p.lo)
+            f = lgamma_dd3(m.hi, m.lo, Float{0.0})
+        } else if (fabs(x - Float{1.5}) < Float{0.25}) {
+            p: exp_m1_cr_opolyddd(x - Float{1.5}, LGAMMA_ACC_B, 0, LGAMMA_ACC_B.len() /% 2, Float{0.0})
+            f = lgamma_dd3(p.hi, p.lo, Float{0.0})
+        } else if (fabs(x - Float{2.0}) < Float{0.25}) {
+            lg: lgamma_log_accurate(x - Float{1.0})
+            p: exp_m1_cr_opolyddd(x - Float{2.0}, LGAMMA_ACC_C0, 0, LGAMMA_ACC_C0.len() /% 2, Float{0.0})
+            m: exp2_cr_mulddd(x - Float{2.0}, p.hi, p.lo)
+            f = lgamma_add3(m.hi, m.lo, Float{0.0}, lg.hi, lg.mid, lg.lo)
+        } else if (fabs(x - Float{3.0}) < Float{0.25}) {
+            lg: lgamma_log2_accurate(x)
+            p: exp_m1_cr_opolyddd(x - Float{3.0}, LGAMMA_ACC_C0, 0, LGAMMA_ACC_C0.len() /% 2, Float{0.0})
+            m: exp2_cr_mulddd(x - Float{3.0}, p.hi, p.lo)
+            f = lgamma_add3(m.hi, m.lo, Float{0.0}, lg.hi, lg.mid, lg.lo)
+        } else {
+            // x > 3.75: Stirling at x, or at 1 + x for sx < 0
+            y: if neg { fast_two_sum(x, Float{1.0}) } else { fast_two_sum(x, Float{0.0}) }
+            f = lgamma_asym_accurate(y.hi, y.lo)
+            addlog = false
+        }
+        if addlog {
+            lg: lgamma_log_accurate(x)
+            f = lgamma_add3(f.hi, f.mid, f.lo, lg.hi, lg.mid, lg.lo)
+        }
+        if neg {
+            phi: if (sx < Float{-0.5}) { sx - float_floor(sx) } else { -sx }
+            sp: lgamma_sin_pi_accurate(phi)
+            lg: lgamma_log_accurate(sp.hi)
+            r: lgamma_add3(f.hi, f.mid, f.lo, lg.hi, lg.mid + (sp.lo / sp.hi + lg.lo), Float{0.0})
+            f = lgamma_dd3(-r.hi, -r.mid, -r.lo)
+        }
+        a: fast_two_sum(f.hi, f.mid)
+        c: fast_two_sum(a.lo, f.lo)
+        a2: fast_two_sum(a.hi, c.hi)
+        c2: fast_two_sum(a2.lo, c.lo)
+        fh = a2.hi
+        fl = c2.hi
+        fll = c2.lo
+        // fh + fl a tie: break it by the sign of fll
+        et: fast_two_sum(fh, Float{2.0} * fl)
+        if (et.lo == Float{0.0}) {
+            fl *= (Float{1.0} + copysign(Float{1.4901161193847656e-8}, fl) * copysign(Float{1.4901161193847656e-8}, fll))
+        }
+    }
+    if (fabs(fh) < Float{0.375}) {
+        // near a root x0 of lgamma: lgamma(x) = z P(sc z), z = x + x0
+        rt: LGAMMA_ROOT
+        ^k: 0
+        ^row: -1
+        loop k < 17 {
+            if (sx > rt[7 * k] && sx < rt[7 * k + 1]) { row = k }
+            k += 1
+        }
+        if row >= 0 && fabs(fh) < rt[7 * row + 2] {
+            o: LGAMMA_ROOT_IX[3 * row]
+            nd: LGAMMA_ROOT_IX[3 * row + 1]
+            nf: LGAMMA_ROOT_IX[3 * row + 2]
+            z: fast_two_sum(rt[7 * row + 3] + sx, rt[7 * row + 4])
+            zl: z.lo + rt[7 * row + 5]
+            sh: z.hi * rt[7 * row + 6]
+            sl: zl * rt[7 * row + 6]
+            c: LGAMMA_ROOT_C
+            ^i: nf - 1
+            ^pk: c[o + 2 * (nd + i)]
+            loop i > 0 {
+                i -= 1
+                pk = c[o + 2 * (nd + i)] + sh * pk
+            }
+            p: exp_m1_cr_opolydd(sh, sl, c, o, nd, sh * pk)
+            m: exp_cr_muldd(z.hi, zl, p.hi, p.lo)
+            fh = m.hi
+            fl = m.lo
+        }
+    }
+    // fl zero or within 2 ulps of a power of 2: fh + fl may be a hard case
+    if (to_bits(fl) + 2) & 0xF_FFFF_FFFF_FFFF <= 2 {
+        h: hard_case(LGAMMA_HARD, sx)
+        if !is_nan(h) { return h }
+    }
+    fh + fl
+}
+
+// A triple-double from its three parts.
+priv lgamma_dd3: fn(hi: Float, mid: Float, lo: Float) -> {hi: Float, mid: Float, lo: Float} {
+    {hi: hi, mid: mid, lo: lo}
+}
+
+// (fh + fm + fl) + (h + m + l), lgamma.c's sumdd and twosum chain.
+priv lgamma_add3: fn(fh: Float, fm: Float, fl: Float, h: Float, m: Float, l: Float) -> {hi: Float, mid: Float, lo: Float} {
+    s: two_sum_dd(fm, fl, m, l)
+    t: two_sum(fh, h)
+    r: two_sum_dd(s.hi, s.lo, t.lo, Float{0.0})
+    {hi: t.hi, mid: r.hi, lo: r.lo}
+}
+
+// ln(x - 1) + ln(x - 2) as a triple-double, for x near 3 and 7/2.
+priv lgamma_log2_accurate: fn(x: Float) -> {hi: Float, mid: Float, lo: Float} {
+    l2: lgamma_log_accurate(x - Float{2.0})
+    l1: lgamma_log_accurate(x - Float{1.0})
+    a: two_sum_dd(l1.mid, l1.lo, l2.mid, l2.lo)
+    h: fast_two_sum(l1.hi, l2.hi)
+    r: two_sum_dd(a.hi, a.lo, h.lo, Float{0.0})
+    {hi: h.hi, mid: r.hi, lo: r.lo}
+}
+
+// lgamma.c as_logd_accurate: ln(x) as a triple-double for x > 0, as
+// gamma_log with triple-double tables and a longer series.
+priv lgamma_log_accurate: fn(x: Float) -> {hi: Float, mid: Float, lo: Float} {
+    sub: (to_bits(x) >> 52) == 0
+    b: if sub { to_bits(x * Float{4503599627370496.0}) } else { to_bits(x) }
+    ed: Float{(b >> 52) - (if sub { 1075 } else { 1023 })}
+    m: b & 0xF_FFFF_FFFF_FFFF
+    i: m >> 47
+    d: m & 0x7FFF_FFFF_FFFF
+    j: (m + (LOG2CR_B[2 * i] << 33) + LOG2CR_B[2 * i + 1] * (d >> 16)) >> 42
+    i1: j >> 5
+    i2: j & 31
+    tf: from_bits(m | 0x3FF0_0000_0000_0000)
+    r: GAMMA_LOG_R1[i1] * LOG2CR_R2[i2]
+    o: r * tf
+    dx: fast_two_sum(o - Float{1.0}, fma(r, tf, -o))
+    c: LGAMMA_LOG_C
+    p: exp_m1_cr_opolydd(dx.hi, dx.lo, c, 0, 6, dx.hi * (c[12] + dx.hi * (c[14] + dx.hi * c[16])))
+    f: exp_cr_muldd(dx.hi, dx.lo, p.hi, p.lo)
+    s2: LGAMMA_LOG_H1[3 * i1 + 2] + LGAMMA_LOG_H2[3 * i2 + 2]
+    s1: LGAMMA_LOG_H1[3 * i1 + 1] + LGAMMA_LOG_H2[3 * i2 + 1]
+    s0: LGAMMA_LOG_H1[3 * i1] + LGAMMA_LOG_H2[3 * i2]
+    l0: Float{0.6931471805598903} * ed + s2
+    l1: two_sum_dd(Float{5.49792301870721e-14} * ed, Float{1.1612227229362532e-26} * ed, s1, s0)
+    l2: two_sum_dd(l1.hi, l1.lo, f.hi, f.lo)
+    a: fast_two_sum(l0, l2.hi)
+    e: fast_two_sum(a.lo, l2.lo)
+    {hi: a.hi, mid: e.hi, lo: e.lo}
+}
+
+// lgamma.c as_sinpipid_accurate: sin(pi x)/pi as a double-double for 0 < x
+// < 1, as gamma_sin_pi with double-double series.
+priv lgamma_sin_pi_accurate: fn(x: Float) -> {hi: Float, lo: Float} {
+    v: fabs(x - Float{0.5}) * Float{128.0}
+    iv: round_ties_even(v)
+    d: iv - v
+    ky: checked(Int{iv}) ?? 0
+    kx: 64 - ky
+    t: LGAMMA_SIN_PI_T
+    d2h: d * d
+    d2l: fma(d, d, -d2h)
+    p0: exp_m1_cr_opolydd(d2h, d2l, LGAMMA_SIN_PI_C, 0, 5, Float{0.0})
+    q0: exp_m1_cr_opolydd(d2h, d2l, LGAMMA_SIN_PI_S, 0, 6, Float{0.0})
+    p1: exp2_cr_mulddd(d, p0.hi, p0.lo)
+    p: exp_cr_muldd(t[2 * kx + 1], t[2 * kx], p1.hi, p1.lo)
+    q: exp_cr_muldd(t[2 * ky + 1], t[2 * ky], q0.hi, q0.lo)
+    c0: fast_sum_dd(q.hi, q.lo, p.hi, p.lo)
+    c: exp2_cr_mulddd(d, c0.hi, c0.lo)
+    fast_sum_dd(t[2 * kx + 1], t[2 * kx], c.hi, c.lo)
+}
+
+// lgamma.c as_lgamma_asym_accurate: ln(gamma(x)) for x = xh + xl > 3.75 as a
+// triple-double, (x - 1/2) (ln(x) - 1) + c0 plus a series in 1/x.
+priv lgamma_asym_accurate: fn(xh: Float, xl: Float) -> {hi: Float, mid: Float, lo: Float} {
+    lg: lgamma_log_accurate(xh)
+    l0: lg.hi - Float{1.0}
+    ^l1: lg.mid
+    ^l2: lg.lo
+    if (xh >= Float{1.329227995784916e36}) {
+        wl: xl - Float{0.5}
+        l0x: l0 * xh
+        l1x: l1 * xh
+        s: two_sum_dd(l1x, l2 * xh, fma(l0, xh, -l0x), fma(l1, xh, -l1x))
+        s2: two_sum_dd(s.hi, s.lo, l0 * wl, l1 * wl)
+        return {hi: l0x, mid: s2.hi, lo: s2.lo}
+    }
+    zh: Float{1.0} / xh
+    zl: (fma(zh, -xh, Float{1.0}) - xl * zh) * zh
+    if (xl != Float{0.0}) {
+        // ln(xh + xl) = ln(xh) + xl/xh - (xl/xh)^2/2
+        dl: exp2_cr_mulddd(xl, zh, fma(zh, -xh, Float{1.0}) * zh)
+        s: two_sum_dd(l1, l2, dl.hi, dl.lo - dl.hi * dl.hi / Float{2.0})
+        l1 = s.hi
+        l2 = s.lo
+    }
+    // x - 1/2 as wh + wl, exactly
+    big: (to_bits(xh) >> 52) > 0x3FF + 51
+    wh: if big { xh } else { xh - Float{0.5} }
+    wl: if big { xl - Float{0.5} } else { xl }
+    l0x: l0 * wh
+    l1x: l1 * wh
+    s: two_sum_dd(l1x, l2 * wh, fma(l0, wh, -l0x), fma(l1, wh, -l1x))
+    s2: two_sum_dd(s.hi, s.lo, l0 * wl, l1 * wl)
+    z2: exp_cr_muldd(zh, zl, zh, zl)
+    c0: LGAMMA_ASYM_ACC_C0
+    k: if (xh >= Float{48.0}) { 0 } else if (xh >= Float{14.5}) { 2 } else { 4 }
+    c: if k == 0 { LGAMMA_ASYM_ACC_48 } else if k == 2 { LGAMMA_ASYM_ACC_14 } else { LGAMMA_ASYM_ACC_LO }
+    s3: two_sum_dd(s2.hi, s2.lo, c0[k], c0[k + 1])
+    p: exp_m1_cr_opolydd(z2.hi, z2.lo, c, 0, c.len() /% 2, Float{0.0})
+    f: exp_cr_muldd(zh, zl, p.hi, p.lo)
+    s4: two_sum_dd(s3.hi, s3.lo, f.hi, f.lo)
+    a: fast_two_sum(l0x, s4.hi)
+    e: fast_two_sum(a.lo, s4.lo)
+    {hi: a.hi, mid: e.hi, lo: e.lo}
+}

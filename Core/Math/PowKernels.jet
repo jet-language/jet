@@ -1,0 +1,591 @@
+// Compiler-private part of core.math: the kernels of its powers and roots: the
+// exact cases, fast and accurate paths and Ziv rounding test of the correctly
+// rounded pow, root_n, compound_n, cbrt, rsqrt, hypot and log2, the integer
+// square root of isqrt, and the binary64 parts they scale by.
+use {
+    core.math.[INFINITY, NAN, __from_bits_i64, __to_bits_i64, fabs, fma, fraction, from_bits, gcd, is_nan, is_odd, isqrt, ldexp, log2, next_down, next_up, sqrt, to_bits]
+    __core_math_exp_log_tables.[LOG2CR_CL, LOG2CR_CY, LOG2CR_LL, LOG2CR_T1, LOG2CR_T2, LOG2CR_T3, LOG2CR_T4, POW_INVERSE, POW_LOG_INVERSE]
+    __core_math_precise.[add_dd, clz64, fast_sum_ddd, fast_two_sum, float_floor, float_i64, mul_dd, poly_dd, round_ties_even, s_mul]
+    __core_math_exp_log_kernels.[exp_dd_tail, log_cr_round3]
+}
+
+// One Newton step of cbrt.c: y - dy for zz^(1/3) with y^3 in double-double
+// (rr ~ 1/zz), as hi + lo with |lo| < ulp(hi)/2.
+priv cbrt_step: fn(y: Float, zz: Float, rr: Float) -> {hi: Float, lo: Float} {
+    y2: y * y
+    y2l: fma(y, y, -y2)
+    y3: y2 * y
+    y3l: fma(y, y2, -y3) + y * y2l
+    h: ((y3 - zz) + y3l) * rr
+    dy: h * (y * Float{0.3333333333333333})
+    y1: y - dy
+    {hi: y1, lo: (y - y1) - dy}
+}
+
+// sqrt(u^2 + v^2) for finite u >= v > 0, rounded from the exact sum of
+// squares: hypot.c's exact cases and its integer Newton refinement.
+priv hypot_exact: fn(u: Float, v: Float) -> Float {
+    pu: float_parts(u)
+    pv: float_parts(v)
+    s: ((pu.m * pu.m) << (2 * (pu.e - pv.e))) + pv.m * pv.m
+    b: bit_len(s)
+    // at least 60 root bits, so a sticky bit below the root decides alone
+    k: if b < 120 { (121 - b) /% 2 + 1 } else { 0 }
+    s2: s << (2 * k)
+    root: isqrt_floor(s2)
+    sticky: if root * root == s2 { 0 } else { 1 }
+    round_scaled(2 * root + sticky, pv.e - k - 1)
+}
+
+// floor(sqrt(n)) for n >= 0: Newton's iteration from a binary64 seed.
+priv isqrt_floor: fn(n: Int) -> Int {
+    if n < 2 { return n }
+    b: bit_len(n)
+    sh: if b > 100 { (b - 100) /% 2 } else { 0 }
+    seed: checked(Int{float_floor(sqrt(approx(n >> (2 * sh))))}) ?? 1
+    x0: if seed < 1 { Int{1} << sh } else { seed << sh }
+    // one step lands at or above floor(sqrt(n)); from there it decreases
+    ^x: (x0 + n /% x0) /% 2
+    loop {
+        y: (x + n /% x) /% 2
+        if y >= x { return x }
+        x = y
+    }
+}
+
+// x > 0 finite as 2^e (1 + m 2^-52), subnormals normalized.
+priv log2_cr_split: fn(n: Float) -> {m: Int, e: Int} {
+    b: to_bits(n)
+    if b >= 0x0010_0000_0000_0000 { return {m: b & 0xF_FFFF_FFFF_FFFF, e: (b >> 52) - 1023} }
+    k: clz64(b)
+    {m: (b << (k - 11)) & 0xF_FFFF_FFFF_FFFF, e: -1023 - (k - 12)}
+}
+
+// log2(x) when log2's fast path cannot round, from its estimate a: four
+// reciprocal levels t1 t2 t3 t4 picked by a's leading 16 fraction bits, so
+// that log2(x) = e + log2(1/t) + log2(1 + (t v - 1)) with |t v - 1| < 2^-16,
+// the tables' log2(1/t) as triple-doubles and a degree-6 polynomial.
+priv log2_cr_refine: fn(x: Float, a: Float) -> Float {
+    s: log2_cr_split(x)
+    tf: from_bits(s.m | 0x3FF0_0000_0000_0000)
+    ed: Float{s.e}
+    i: (to_bits(a - ed + Float{1.0000076293945312}) - 0x3FF0_0000_0000_0000) >> 36
+    // LOG2CR_LL[k] for k in 0..<4 holds 17 triples
+    k1: 3 * (i >> 12)
+    k2: 3 * (17 + ((i >> 8) & 15))
+    k3: 3 * (34 + ((i >> 4) & 15))
+    k4: 3 * (51 + (i & 15))
+    ll: LOG2CR_LL
+    l0: ll[k1] + ll[k2] + (ll[k3] + ll[k4]) + ed
+    l1: ll[k1 + 1] + ll[k2 + 1] + (ll[k3 + 1] + ll[k4 + 1])
+    l2: ll[k1 + 2] + ll[k2 + 2] + (ll[k3 + 2] + ll[k4 + 2])
+    t12: LOG2CR_T1[i >> 12] * LOG2CR_T2[(i >> 8) & 15]
+    t34: LOG2CR_T3[(i >> 4) & 15] * LOG2CR_T4[i & 15]
+    th: t12 * t34
+    tl: fma(t12, t34, -th)
+    dh: th * tf
+    dl: fma(th, tf, -dh)
+    sh: tl * tf
+    sl: fma(tl, tf, -sh)
+    x0: fast_two_sum(dh - Float{1.0}, dl)
+    xd: add_dd(x0.hi, x0.lo, sh, sl)
+    cl: LOG2CR_CL
+    tail: xd.hi * (cl[0] + xd.hi * (cl[1] + xd.hi * cl[2]))
+    p: poly_dd(xd.hi, xd.lo, LOG2CR_CY, 3, tail)
+    q: mul_dd(xd.hi, xd.lo, p.hi, p.lo)
+    sum: add_dd(q.hi, q.lo, l1, l2)
+    log_cr_round3(l0, sum.hi, sum.lo)
+}
+
+// The correctly rounded 1/sqrt(x) for a finite x > 0, from a candidate r
+// within an ulp: the midpoints on either side of r are tested exactly, by
+// comparing m * m * x with 1 in integers. No midpoint is ever exact.
+priv rsqrt_exact: fn(candidate: Float, n: Float) -> Float {
+    x: float_parts(n)
+    ^r: candidate
+    loop {
+        c: float_parts(r)
+        if square_times_below_one(2 * c.m + 1, c.e - 1, x) {
+            r = next_up(r)
+            skip
+        }
+        power_of_two: c.m == 0x10_0000_0000_0000 && c.e > -1074
+        low_m: if power_of_two { 4 * c.m - 1 } else { 2 * c.m - 1 }
+        low_e: if power_of_two { c.e - 2 } else { c.e - 1 }
+        if !square_times_below_one(low_m, low_e, x) {
+            r = next_down(r)
+            skip
+        }
+        return r
+    }
+}
+
+// A finite x >= 0 as m * 2^e with m an Int.
+priv float_parts: fn(n: Float) -> {m: Int, e: Int} {
+    bits: to_bits(n) & 0x7FFF_FFFF_FFFF_FFFF
+    biased: bits >> 52
+    fraction: bits & 0xF_FFFF_FFFF_FFFF
+    if biased == 0 { return {m: fraction, e: -1074} }
+    {m: fraction | 0x10_0000_0000_0000, e: biased - 1075}
+}
+
+// The Float nearest n 2^e for a whole n > 0, ties to even, an overflow the
+// infinity: n is first rounded to the bits the result keeps, 53 for a normal
+// and down to the unit 2^-1074 for a subnormal, so the last scaling is
+// exact.
+priv nearest_scaled: fn(n: Int, e: Int) -> Float {
+    ^shift: bit_len(n) - 53
+    if -1074 - e > shift { shift = -1074 - e }
+    if shift <= 0 { return ldexp(Float{n}, e) }
+    ^q: n >> shift
+    rest: n - (q << shift)
+    half: Int{1} << (shift - 1)
+    if rest > half || (rest == half && is_odd(q)) { q += 1 }
+    ldexp(Float{q}, e + shift)
+}
+
+// Whether (m * 2^e)^2 * x < 1, exactly.
+priv square_times_below_one: fn(m: Int, e: Int, x: {m: Int, e: Int}) -> Bool {
+    shift: 2 * e + x.e
+    if shift >= 0 { return false }
+    m * m * x.m < (Int{1} << -shift)
+}
+
+// a^y for finite a > 0 and finite y != 0 (CORE-MATH pow.c cr_pow): phase 1
+// in double-double, then y = 1, 2 and 1/2 directly, then pow_accurate.
+priv pow_cr: fn(a: Float, y: Float) -> Float {
+    l: pow_log_1(a)
+    ey: (__to_bits_i64(y) >> 52) & 0x7FF
+    // y log(a) could underflow below 2^-969 or overflow from 2^1014
+    if 0x36 <= ey && ey < 0x7F5 {
+        r: s_mul(y, l.hi, l.lo)
+        e: pow_exp_1(r.hi, r.lo)
+        // 2^-57.579 when log(a) canceled, else 2^-63.797
+        bound: if l.cancel { Float{4.6485168145316e-18} } else { Float{6.246867986000465e-20} }
+        low: e.hi + fma(bound, -e.hi, e.lo)
+        if low == e.hi + fma(bound, e.hi, e.lo) { return low }
+    }
+    if (y == Float{1.0}) { return a }
+    if (y == Float{2.0}) { return a * a }
+    if (y == Float{0.5}) { return sqrt(a) }
+    pow_accurate(a, y)
+}
+
+// log(x) as hi + lo for a finite x > 0 (CORE-MATH pow.c log_1): x = 2^e t
+// with t in (1/sqrt 2, sqrt 2), z = r t - 1 exact for the 9-bit inverse r,
+// log x = e log 2 - log r + log(1 + z). cancel when e = 0 and lo is not
+// below 2^-24 hi.
+priv pow_log_1: fn(x: Float) -> {hi: Float, lo: Float, cancel: Bool} {
+    u: __to_bits_i64(x)
+    ^m: u & 0xF_FFFF_FFFF_FFFF
+    ^e: (u >> 52) & 0x7FF
+    ^tb: I64{0}
+    if e != 0 {
+        tb = m | 0x3FF0_0000_0000_0000
+        m += 0x10_0000_0000_0000
+        e -= 0x3FF
+    } else {
+        k: I64{clz64(Int{m}) - 11}
+        e = -0x3FE - k
+        m = m << k
+        tb = m | 0x3FF0_0000_0000_0000
+    }
+    c: m >= 0x16_A09E_667F_3BCD
+    if c { e += 1 }
+    i: Int{if c { (m >> 45) - 181 } else { (m >> 44) - 181 }}
+    t: if c { __from_bits_i64(tb) * Float{0.5} } else { __from_bits_i64(tb) }
+    z: fma(POW_INVERSE[i], t, Float{-1.0})
+    ee: float_i64(e)
+    th: fma(ee, Float{0.6931471805598903}, POW_LOG_INVERSE[2 * i])
+    tl: fma(ee, Float{5.497923018708371e-14}, POW_LOG_INVERSE[2 * i + 1])
+    s: fast_sum_ddd(th, tl, z)
+    p: pow_p_1(z)
+    h: fast_sum_ddd(s.hi, s.lo + p.lo, p.hi)
+    if e == 0 && (fabs(h.lo) > fabs(h.hi) * Float{5.960464477539063e-8}) {
+        f: fast_two_sum(h.hi, h.lo)
+        return {hi: f.hi, lo: f.lo, cancel: true}
+    }
+    {hi: h.hi, lo: h.lo, cancel: false}
+}
+
+// log(1 + z) - z for |z| < 0.00403 as hi + lo (CORE-MATH pow.c p_1): a
+// degree-8 polynomial, -z^2/2 kept in double-double.
+priv pow_p_1: fn(z: Float) -> {hi: Float, lo: Float} {
+    wh: z * z
+    wl: fma(z, z, -wh)
+    t: fma(Float{-0.12500370131039634}, z, Float{0.1428610267999632})
+    ^u: fma(Float{-0.16666666662262275}, z, Float{0.19999999995699516})
+    ^v: fma(Float{-0.25000000000000017}, z, Float{0.3333333333333335})
+    u = fma(t, wh, u)
+    v = fma(u, wh, v)
+    {hi: Float{-0.5} * wh, lo: fma(v * wh, z, Float{-0.5} * wl)}
+}
+
+// e^(rh + rl) as hi + lo (CORE-MATH pow.c exp_1): rh + rl = k log(2)/4096 + z,
+// then 2^(k/4096) e^z. Sure overflow gives DBL_MAX twice and sure underflow
+// zeros; NaN where the result could overflow or be subnormal, for the slow
+// path to settle.
+priv pow_exp_1: fn(rh: Float, rl: Float) -> {hi: Float, lo: Float} {
+    if is_nan(rh) || (rh > Float{709.7826672320183}) {
+        if (rh > Float{709.7827585515907}) {
+            return {hi: Float{1.7976931348623157e308}, lo: Float{1.7976931348623157e308}}
+        }
+        return {hi: NAN, lo: NAN}
+    }
+    if (rh < Float{-656.4652340719966}) {
+        if (rh < Float{-745.1332670341407}) { return {hi: 0.0, lo: 0.0} }
+        return {hi: NAN, lo: NAN}
+    }
+    k: round_ties_even(rh * Float{5909.278887481194})
+    zh: fma(Float{0.0001692253858788929}, -k, rh)
+    zl: fma(Float{5.661735385366942e-21}, -k, rl)
+    exp_dd_tail(k, pow_q_1(zh + zl))
+}
+
+// e^z for |z| < 2^-12.905 as hi + lo (CORE-MATH pow.c q_1): degree 4.
+priv pow_q_1: fn(z: Float) -> {hi: Float, lo: Float} {
+    ^q: fma(Float{0.041666666688168076}, z, Float{0.16666666679061554})
+    q = fma(q, z, Float{0.5})
+    h0: fma(q, z, Float{1.0})
+    h1: z * h0
+    fast_sum_ddd(Float{1.0}, fma(z, h0, -h1), h1)
+}
+
+// a^y correctly rounded where phase 1 could not tell: an exact power or
+// midpoint exactly, a power far outside the Floats from log2, the rest by
+// pow_ziv.
+priv pow_accurate: fn(a: Float, y: Float) -> Float {
+    exact: pow_exact(a, y)
+    if !is_nan(exact) { return exact }
+    lg: y * log2(a)
+    if (lg > Float{1100.0}) { return INFINITY }
+    if (lg < Float{-1200.0}) { return 0.0 }
+    x: float_parts(a)
+    p: float_parts(fabs(y))
+    yn: if (y < Float{0.0}) { -p.m } else { p.m }
+    pow_ziv(x.m, x.e, yn, p.e, 1)
+}
+
+// a^n for finite a > 0 and |n| > 2^53: exact for a power of two, from log2
+// far outside the Floats, else by pow_ziv; no other such a^n is a Float or
+// a midpoint.
+priv pow_big: fn(a: Float, n: Int) -> Float {
+    if (a == Float{1.0}) { return a }
+    x: float_parts(a)
+    if x.m & x.m - 1 == 0 { return round_scaled(1, (x.e + bit_len(x.m) - 1) * n) }
+    cap: Int{1} << 1000
+    ^cn: n
+    if cn > cap { cn = cap }
+    if cn < -cap { cn = -cap }
+    lg: approx(cn) * log2(a)
+    if (lg > Float{1100.0}) { return INFINITY }
+    if (lg < Float{-1200.0}) { return 0.0 }
+    pow_ziv(x.m, x.e, n, 0, 1)
+}
+
+// a^(1/n) for finite a > 0, a != 1 and |n| >= 3: exact roots exactly, then
+// for |n| <= 2^53 pow's phase 1 on log(a)/n, then pow_ziv. No such root
+// lies outside the normal Floats, and none is a midpoint: one would need an
+// odd 54-bit significand whose nth power is a's 53-bit one.
+priv root_cr: fn(a: Float, n: Int) -> Float {
+    exact: root_exact(a, n)
+    if !is_nan(exact) { return exact }
+    if -0x20_0000_0000_0000 <= n && n <= 0x20_0000_0000_0000 {
+        l: pow_log_1(a)
+        d: Float{n}
+        rh: l.hi / d
+        rl: (fma(-rh, d, l.hi) + l.lo) / d
+        r: fast_two_sum(rh, rl)
+        e: pow_exp_1(r.hi, r.lo)
+        // pow's bounds plus 2^-90 for the division
+        bound: if l.cancel { Float{4.6485168145316e-18} } else { Float{6.246867986000465e-20} }
+        low: e.hi + fma(bound + Float{8.077935669463161e-28}, -e.hi, e.lo)
+        if low == e.hi + fma(bound + Float{8.077935669463161e-28}, e.hi, e.lo) { return low }
+    }
+    x: float_parts(a)
+    if n < 0 { return pow_ziv(x.m, x.e, -1, 0, -n) }
+    pow_ziv(x.m, x.e, 1, 0, n)
+}
+
+// a^(1/n) when it is a Float, else NaN: with a = m 2^e and m odd, n must
+// divide e and m must be the nth power of a whole s, and s = 1 for n < 0.
+priv root_exact: fn(a: Float, n: Int) -> Float {
+    x: float_parts(a)
+    ^m: x.m
+    ^e: x.e
+    loop m & 1 == 0 {
+        m = m >> 1
+        e += 1
+    }
+    if (e /% n) * n != e { return NAN }
+    if m == 1 { return ldexp(Float{1.0}, e /% n) }
+    // 3^34 > 2^53
+    if n < 0 || n > 33 { return NAN }
+    ^lo: 1
+    ^hi: Int{1} << (bit_len(m) /% n + 1)
+    loop lo + 1 < hi {
+        mid: (lo + hi) >> 1
+        if mid.pow(n) <= m { lo = mid } else { hi = mid }
+    }
+    if lo.pow(n) != m { return NAN }
+    ldexp(Float{lo}, e /% n)
+}
+
+// (1 + x)^n for bh + bl = 1 + x exactly, bl != 0 and n not 0 or 1: for
+// |n| <= 2^53 pow's phase 1 on n (log(bh) + log(1 + bl/bh)), then a power
+// far outside the Floats from an estimate of n log2(1 + x), and the rest by
+// pow_ziv on the exact 1 + x. As bl != 0 the odd part of 1 + x exceeds
+// 2^53, so no such power is a Float or the midpoint of two.
+priv compound_cr: fn(x: Float, bh: Float, bl: Float, n: Int) -> Float {
+    if -0x20_0000_0000_0000 <= n && n <= 0x20_0000_0000_0000 {
+        l: pow_log_1(bh)
+        ch: bl / bh
+        cl: fma(-ch, bh, bl) / bh
+        s: add_dd(l.hi, l.lo, ch, cl - Float{0.5} * ch * ch)
+        g: fast_two_sum(s.hi, s.lo)
+        r: s_mul(Float{n}, g.hi, g.lo)
+        e: pow_exp_1(r.hi, r.lo)
+        // twice pow's bounds, as log(bh) is at most twice log(1 + x), plus
+        // 2^-90 for the quotient and the sum
+        bound: if l.cancel { Float{9.2970336290632e-18} } else { Float{1.249373597200093e-19} }
+        low: e.hi + fma(bound + Float{8.077935669463161e-28}, -e.hi, e.lo)
+        if low == e.hi + fma(bound + Float{8.077935669463161e-28}, e.hi, e.lo) { return low }
+    }
+    // 1 + x = bm 2^be exactly
+    p: float_parts(x)
+    sx: if (x < Float{0.0}) { -p.m } else { p.m }
+    bm: if p.e < 0 { (Int{1} << -p.e) + sx } else { 1 + (sx << p.e) }
+    be: if p.e < 0 { p.e } else { 0 }
+    cap: Int{1} << 1000
+    ^cn: n
+    if cn > cap { cn = cap }
+    if cn < -cap { cn = -cap }
+    // log2(1 + x) within 2^-20 relative
+    l2: if (fabs(x) < Float{9.5367431640625e-7}) { x * Float{1.4426950408889634} } else { log2(bh) }
+    lg: approx(cn) * l2
+    if (lg > Float{1100.0}) { return INFINITY }
+    if (lg < Float{-1200.0}) { return 0.0 }
+    pow_ziv(bm, be, n, 0, 1)
+}
+
+// The sign of (xm 2^xe)^(yn 2^ye / yd) - a for xm, yd > 0, yn != 0 and a
+// binary32 midpoint a > 0: 0 when they are equal, else Ziv's strategy on
+// pow_fixed until its error interval leaves a (at 1024 bits its
+// approximation's side).
+priv pow_side: fn(xm: Int, xe: Int, yn: Int, ye: Int, yd: Int, a: Float) -> Int {
+    t: float_parts(a)
+    n: if ye > 0 { yn << ye } else { yn }
+    d: if ye < 0 { yd << -ye } else { yd }
+    if pow_equal(xm, xe, n, d, t.m, t.e) { return 0 }
+    ^w: 160
+    loop {
+        f: pow_fixed(xm, xe, yn, ye, yd, w)
+        // a and the approximation q 2^(k - w) in one unit
+        s: t.e - (f.k - w)
+        c: if s >= 0 { t.m << s } else { t.m }
+        lift: if s >= 0 { 0 } else { -s }
+        if ((f.q - f.err) << lift) > c { return 1 }
+        if ((f.q + f.err) << lift) < c { return -1 }
+        if w == 1024 { return (if (f.q << lift) > c { 1 } else { -1 }) }
+        w = if w > 512 { 1024 } else { 2 * w }
+    }
+}
+
+// Whether (xm 2^xe)^(n / d) = am 2^ae exactly, for xm, am, d > 0 and n !=
+// 0: with odd parts xo 2^xs = xm 2^xe and ao 2^ash = am 2^ae, that is
+// xo^n 2^(xs n) = ao^d 2^(ash d). For xo, ao > 1, n > 0 and g = gcd(n, d) it
+// is xo^(n/g) = ao^(d/g), so both are powers of one whole c >= 3: n/g < 16,
+// as ao < 2^25 here, and d/g at most the bit length of xo.
+priv pow_equal: fn(xm: Int, xe: Int, n: Int, d: Int, am: Int, ae: Int) -> Bool {
+    ^xo: xm
+    ^xs: xe
+    loop xo & 1 == 0 {
+        xo = xo >> 1
+        xs += 1
+    }
+    ^ao: am
+    ^ash: ae
+    loop ao & 1 == 0 {
+        ao = ao >> 1
+        ash += 1
+    }
+    if xs * n != ash * d { return false }
+    if xo == 1 || ao == 1 { return xo == ao }
+    if n < 0 { return false }
+    g: gcd(n, d)
+    p: n /% g
+    q: d /% g
+    if p >= 16 || q > bit_len(xo) { return false }
+    xo.pow(p) == ao.pow(q)
+}
+
+// a^y rounded when it is a Float or the midpoint of two, else NaN (the
+// cases of CORE-MATH pow.c is_exact). With a = m 2^e and y = n 2^f, m and n
+// odd: a power of two gives 2^(e y) when e y is whole; otherwise y > 0, and
+// m^y or, for y = n/2^k, the k-fold square root of m must be whole with an
+// odd power below 2^54.
+priv pow_exact: fn(a: Float, y: Float) -> Float {
+    x: float_parts(a)
+    ^m: x.m
+    ^e: x.e
+    loop m & 1 == 0 {
+        m = m >> 1
+        e += 1
+    }
+    p: float_parts(fabs(y))
+    ^n: p.m
+    ^f: p.e
+    loop n & 1 == 0 {
+        n = n >> 1
+        f += 1
+    }
+    if m == 1 {
+        g: if (y < Float{0.0}) { -e * n } else { e * n }
+        if f >= 0 { return round_scaled(1, g << f) }
+        if (g >> -f) << -f != g { return NAN }
+        return round_scaled(1, g >> -f)
+    }
+    if (y < Float{0.0}) || f > 5 || f < -5 { return NAN }
+    if f >= 0 {
+        power: n << f
+        if power > 34 { return NAN }
+        v: m.pow(power)
+        if v >= 0x40_0000_0000_0000 { return NAN }
+        return round_scaled(v, e * power)
+    }
+    ^r: m
+    ^k: -f
+    loop k > 0 {
+        if e & 1 != 0 { return NAN }
+        root: isqrt(r) ?? 0
+        if root * root != r { return NAN }
+        r = root
+        e = e >> 1
+        k -= 1
+    }
+    if n > 34 { return NAN }
+    v: r.pow(n)
+    if v >= 0x40_0000_0000_0000 { return NAN }
+    round_scaled(v, e * n)
+}
+
+// The bit length of v > 0.
+priv bit_len: fn(v: Int) -> Int {
+    ^r: v
+    ^n: 0
+    loop r > 0xFFFF_FFFF_FFFF_FFFF {
+        r = r >> 64
+        n += 64
+    }
+    // approx(r) rounds up to the next power of two at most
+    ^b: (to_bits(approx(r)) >> 52) - 1022
+    if (Int{1} << (b - 1)) > r { b -= 1 }
+    n + b
+}
+
+// m 2^e for a whole m >= 0, rounded to nearest, ties to even, with the
+// subnormals and overflow to +inf.
+priv round_scaled: fn(m: Int, e: Int) -> Float {
+    if m == 0 { return 0.0 }
+    b: bit_len(m)
+    if b + e > 1025 { return INFINITY }
+    if b + e < -1076 { return 0.0 }
+    shift: if b - 53 > -1074 - e { b - 53 } else { -1074 - e }
+    if shift <= 0 { return ldexp(Float{m}, e) }
+    ^q: m >> shift
+    rest: m - (q << shift)
+    half: Int{1} << (shift - 1)
+    if rest > half || (rest == half && q & 1 == 1) { q += 1 }
+    ldexp(Float{q}, e + shift)
+}
+
+// (xm 2^xe)^(yn 2^ye / yd) correctly rounded, for a power that is no Float
+// and no midpoint of two and lies within 2^±1200: Ziv's strategy on
+// pow_fixed, doubling the width until both ends of its error interval
+// round alike. CORE-MATH pow.c settles every Float base and exponent at
+// 2^-240.07 relative error, so pow decides by 320; past 1024 bits, the
+// width LN2_1024 allows, the approximation's own rounding is returned.
+priv pow_ziv: fn(xm: Int, xe: Int, yn: Int, ye: Int, yd: Int) -> Float {
+    ^w: 160
+    loop {
+        f: pow_fixed(xm, xe, yn, ye, yd, w)
+        if f.err < f.q {
+            low: round_scaled(f.q - f.err, f.k - w)
+            if low == round_scaled(f.q + f.err, f.k - w) { return low }
+        }
+        if w == 1024 { return round_scaled(f.q, f.k - w) }
+        w = if w > 512 { 1024 } else { 2 * w }
+    }
+}
+
+// e^(y log x) as q 2^(k - w) within err units of 2^(k - w), for x = xm 2^xe
+// > 0 and y = yn 2^ye / yd, in w-bit fixed point: log t = 2 atanh((t - 1) /
+// (t + 1)) for x = 2^E t with t in [1/sqrt 2, sqrt 2), then y log x =
+// k log 2 + r and e^r = (e^(r / 2^8))^(2^8). Every truncation is counted
+// into err.
+priv pow_fixed: fn(xm: Int, xe: Int, yn: Int, ye: Int, yd: Int, w: Int) -> {q: Int, err: Int, k: Int} {
+    one: Int{1} << w
+    b: bit_len(xm)
+    ^big_e: b + xe
+    ^t: if b <= w { xm << (w - b) } else { xm >> (b - w) }
+    ^terr: if b <= w { 0 } else { 1 }
+    if 2 * t * t < one * one {
+        t = t << 1
+        terr = 2 * terr
+        big_e -= 1
+    }
+    // atanh(|s|) for s = (t - 1)/(t + 1), |s| < 0.1716; each term within 2
+    // units, s and s^2 within serr and serr + 1, the tail below 1
+    d: if t >= one { t - one } else { one - t }
+    s: (d << w) /% (t + one)
+    serr: terr + 1
+    s2: (s * s) >> w
+    ^sum: s
+    ^term: s
+    ^j: 1
+    loop term != 0 {
+        term = (term * s2) >> w
+        j += 2
+        sum += term /% j
+    }
+    ln2: LN2_1024 >> (1024 - w)
+    logt: if t >= one { 2 * sum } else { -2 * sum }
+    lx: big_e * ln2 + logt
+    lxerr: 2 * (3 * serr + j + 3) + (if big_e < 0 { -big_e } else { big_e }) + 1
+    ^num: lx * yn
+    ^nerr: lxerr * (if yn < 0 { -yn } else { yn })
+    if ye >= 0 {
+        num = num << ye
+        nerr = nerr << ye
+    } else {
+        num = num >> -ye
+        nerr = (nerr >> -ye) + 2
+    }
+    if yd != 1 {
+        num = num /% yd
+        nerr = nerr /% yd + 2
+    }
+    k: ((num << w) /% ln2 + (one >> 1)) >> w
+    r: num - k * ln2
+    rerr: nerr + (if k < 0 { -k } else { k }) + 1
+    // e^(-|r| / 2^8) or e^(|r| / 2^8) by Taylor terms, each within 2 units
+    ra: (if r < 0 { -r } else { r }) >> 8
+    raerr: (rerr >> 8) + 2
+    ^q: one
+    ^a: one
+    ^i: 0
+    loop a != 0 {
+        i += 1
+        a = ((a * ra) >> w) /% i
+        if r < 0 && i & 1 == 1 { q -= a } else { q += a }
+    }
+    ^err: 2 * raerr + 2 * i + 4
+    loop _ in 0..<8 {
+        err = ((2 * q * err + err * err) >> w) + 2
+        q = (q * q) >> w
+    }
+    {q: q, err: err, k: k}
+}
+
+// log(2) to 1024 bits, truncated: floor(2^1024 log 2).
+priv LN2_1024: 0xb172_17f7_d1cf_79ab_c9e3_b398_03f2_f6af_40f3_4326_7298_b62d_8a0d_175b_8baa_fa2b_e7b8_7620_6deb_ac98_5595_52fb_4afa_1b10_ed2e_ae35_c138_2144_2757_3b29_1169_b825_3e96_ca16_224a_e8c5_1acb_da11_317c_387e_b9ea_9bc3_b136_603b_256f_a0ec_7657_f74b_72ce_87b1_9d65_48ca_f5df_a6bd_3830_3248_655f_a187_2f20_e3a2_da2d_97c5_0f3f_d5c6

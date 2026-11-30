@@ -1,0 +1,151 @@
+// Compiler-private part of core.math: the bit-level helpers of its floats and
+// integers: IEEE total-order keys and NaN payload bits, remquo's significand
+// and exponent, rounding modes, and the byte swaps and byte views of the
+// endian integer types.
+use {
+    core.math.[Roundable, Rounding, __to_bits_f32, canonicalize, copysign, fabs, is_nan, remainder, sign_bit, to_bits, trunc]
+    __core_math_precise.[float_ceil, float_floor, float_trunc, round_ties_even]
+}
+
+// remquo.c: the significand of binary64 `bits` with its leading bit at bit
+// 52, a subnormal's shifted up to it.
+priv remquo_significand: fn(bits: Int, biased: Int) -> Int {
+    if biased != 0 { return bits & 4503599627370495 | 4503599627370496 }
+    (bits << (1 - remquo_exponent(bits))) & 9007199254740991
+}
+
+// remquo.c: a subnormal's exponent, counted down from 0 to its leading bit.
+priv remquo_exponent: fn(bits: Int) -> Int {
+    ^i: (bits << 12) & 18446744073709551615
+    ^exponent: 0
+    loop i < 9223372036854775808 {
+        exponent -= 1
+        i = i << 1
+    }
+    exponent
+}
+
+// The integral Float nearest `n`, ties away from zero (C round).
+priv round_away: fn(n: Float) -> Float {
+    if !(fabs(n) < Float{4503599627370496.0}) { return n }
+    whole: float_trunc(n)
+    if (fabs(n - whole) >= Float{0.5}) { return whole + copysign(Float{1.0}, n) }
+    whole
+}
+
+// `n` rounded to an integral Float in `mode`.
+priv round_in_mode: fn(n: Float, mode: Rounding) -> Float {
+    if mode == {
+        .TowardNegative -> float_floor(n)
+        .TowardPositive -> float_ceil(n)
+        .TowardZero -> float_trunc(n)
+        .TiesToAway -> round_away(n)
+        .TiesToEven -> round_ties_even(n)
+    }
+}
+
+// Whether a value of sign `negative` and magnitude `quotient` + `remainder` /
+// `denominator` (0 <= remainder < denominator) rounds in `mode` to the
+// magnitude `quotient` + 1 rather than `quotient`: the exact rounding rule
+// Decimal and Fraction share.
+priv magnitude_rounds_up: fn(negative: Bool, quotient: Int, remainder: Int, denominator: Int, mode: Rounding) -> Bool {
+    if remainder == 0 { return false }
+    if mode == {
+        .TowardNegative -> negative
+        .TowardPositive -> !negative
+        .TowardZero -> false
+        .TiesToAway -> remainder * 2 >= denominator
+        .TiesToEven -> remainder * 2 > denominator || (remainder * 2 == denominator && quotient %% 2 == 1)
+    }
+}
+
+// The bits of `n` as a signed Int that orders as IEEE 754 totalOrder: a
+// negative pattern's magnitude bits flip, so -NaN < -inf < ... < -0 < +0.
+priv total_order_key: fn(n: Float) -> Int {
+    bits: to_bits(n)
+    if bits < 0 { return bits ~ 9223372036854775807 }
+    bits
+}
+
+// x86-64's result for an arithmetic operation on `a` and `b` when either is
+// a NaN: the first NaN operand, quieted. musl's `x + y` and `x * y` NaN
+// returns are this. Wasm leaves the choice open (V8 may commute the
+// operands), so naming it keeps every tier's bits the same.
+priv nan_pair: fn(a: Float, b: Float) -> Float { canonicalize(if is_nan(a) { a } else { b }) }
+
+// A payload Float's integer, when it is +0 or whole and below 2^51.
+priv payload_bits: fn(payload: Float) -> Int? {
+    if sign_bit(payload) || !(payload < Float{2251799813685248.0}) || float_trunc(payload) != payload {
+        return None
+    }
+    Val(checked(Int{payload}) ?? 0)
+}
+
+// The binary32 bits as an Int that orders as totalOrder: a negative
+// pattern's magnitude, negated and less one, sorts below every positive
+// pattern, so -0 precedes +0.
+priv total_order_key_f32: fn(n: F32) -> Int {
+    bits: __to_bits_f32(n)
+    if bits >= 0x8000_0000 { return 0x7FFF_FFFF - bits }
+    bits
+}
+
+// A binary32 payload's integer, when it is +0 or whole and below 2^22.
+priv payload_bits_f32: fn(payload: F32) -> Int? {
+    wide: Float.from_f32(payload)
+    if sign_bit(wide) || !(wide < Float{4194304.0}) || trunc(wide) != wide { return None }
+    Val(checked(Int{wide}) ?? 0)
+}
+
+priv bswap16: fn(x: U16) -> U16 {
+    ((x & U16{0x00FF}) << U16{8}) | ((x >> U16{8}) & U16{0x00FF})
+}
+
+priv bswap32: fn(x: U32) -> U32 {
+    ((x & U32{0x000000FF}) << U32{24}) | ((x & U32{0x0000FF00}) << U32{8}) | ((x >> U32{8}) & U32{0x0000FF00}) | ((x >> U32{24}) & U32{0x000000FF})
+}
+
+priv bswap64: fn(x: U64) -> U64 {
+    b0: (x & U64{0xFF}) << U64{56}
+    b1: ((x >> U64{8}) & U64{0xFF}) << U64{48}
+    b2: ((x >> U64{16}) & U64{0xFF}) << U64{40}
+    b3: ((x >> U64{24}) & U64{0xFF}) << U64{32}
+    b4: ((x >> U64{32}) & U64{0xFF}) << U64{24}
+    b5: ((x >> U64{40}) & U64{0xFF}) << U64{16}
+    b6: ((x >> U64{48}) & U64{0xFF}) << U64{8}
+    b7: (x >> U64{56}) & U64{0xFF}
+    b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7
+}
+
+priv bytes_from_u16_raw: fn(raw: U16) -> [U8#2] {
+    [U8#2]{wrapping(U8{raw}), wrapping(U8{raw >> U16{8}})}
+}
+
+priv u16_raw_from_bytes: fn(bytes: [U8#2]) -> U16 {
+    U16{bytes[0]} | (U16{bytes[1]} << U16{8})
+}
+
+priv bytes_from_u32_raw: fn(raw: U32) -> [U8#4] {
+    [U8#4]{wrapping(U8{raw}), wrapping(U8{raw >> U32{8}}), wrapping(U8{raw >> U32{16}}), wrapping(U8{raw >> U32{24}})}
+}
+
+priv u32_raw_from_bytes: fn(bytes: [U8#4]) -> U32 {
+    U32{bytes[0]} | (U32{bytes[1]} << U32{8}) | (U32{bytes[2]} << U32{16}) | (U32{bytes[3]} << U32{24})
+}
+
+priv bytes_from_u64_raw: fn(raw: U64) -> [U8#8] {
+    [U8#8]{
+        wrapping(U8{raw}),
+        wrapping(U8{raw >> U64{8}}),
+        wrapping(U8{raw >> U64{16}}),
+        wrapping(U8{raw >> U64{24}}),
+        wrapping(U8{raw >> U64{32}}),
+        wrapping(U8{raw >> U64{40}}),
+        wrapping(U8{raw >> U64{48}}),
+        wrapping(U8{raw >> U64{56}}),
+    }
+}
+
+priv u64_raw_from_bytes: fn(bytes: [U8#8]) -> U64 {
+    U64{bytes[0]} | (U64{bytes[1]} << U64{8}) | (U64{bytes[2]} << U64{16}) | (U64{bytes[3]} << U64{24}) | (U64{bytes[4]} << U64{32}) | (U64{bytes[5]} << U64{40}) | (U64{bytes[6]} << U64{48}) | (U64{bytes[7]} << U64{56})
+}

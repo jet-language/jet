@@ -1,0 +1,196 @@
+// Compiler-private part of core.math: the binary32 kernels of its F32 functions:
+// round-to-odd arithmetic in binary64 and its narrowing to F32, the listed
+// hard cases, and the scaling helpers of the F32 forms.
+use {
+    core.math.[__from_bits_f32, copysign, fabs, fma, from_bits, is_finite, is_nan, ldexp, sqrt, to_bits]
+    __core_math_precise.[two_sum]
+    __core_math_pow_kernels.[bit_len, float_parts]
+}
+
+// Whether r is the midpoint of two adjacent binary32 values, or of the
+// largest one and 2^128: r rounded to a binary32 is then a tie.
+priv f32_midpoint: fn(r: Float) -> Bool {
+    bits: to_bits(fabs(r))
+    biased: bits >> 52
+    // 2^-150 up to below 2^128
+    if biased < 873 || biased > 1150 { return false }
+    m: (bits & 0xF_FFFF_FFFF_FFFF) + 0x10_0000_0000_0000
+    // r = m 2^(biased - 1075); half the binary32 spacing is 2^(s + biased - 1075)
+    s: (if biased >= 897 { biased - 1023 } else { -126 }) - 24 - (biased - 1075)
+    (m >> s) & 1 == 1 && (m >> s) << s == m
+}
+
+// The binary32 midpoint r moved half a binary32 spacing away from zero for
+// side > 0 and toward it for side < 0; r itself for side = 0, as the exact
+// result is the midpoint and narrowing ties it to even.
+priv f32_step: fn(r: Float, side: Int) -> Float {
+    if side == 0 { return r }
+    a: fabs(r)
+    e: (to_bits(a) >> 52) - 1023
+    half: if e >= -126 { ldexp(Float{1.0}, e - 24) } else { ldexp(Float{1.0}, -150) }
+    copysign(if side > 0 { a + half } else { a - half }, r)
+}
+
+// The F32 form of a unary correctly rounded function: r, its Float result at
+// the widened binary32 x, narrows correctly unless r is a binary32 midpoint
+// the exact result is not. Checking every binary32 input finds those x; each
+// is listed in `sides` with 1.0 when the exact result lies beyond |r| and
+// -1.0 when it lies short of it.
+priv f32_listed: fn(x: Float, r: Float, sides: [Float]) -> Float {
+    if !f32_midpoint(r) { return r }
+    loop i in 0..<(sides.len() /% 2) {
+        if sides[2 * i] == x {
+            side: if (sides[2 * i + 1] > Float{0.0}) { 1 } else { -1 }
+            return f32_step(r, side)
+        }
+    }
+    r
+}
+
+// atan2 at binary32 width for |y/x| below 2^-24: z - z^3/3 with z = y/x, and
+// z moved by one bit toward the remainder's side when it lies within 2^-28
+// ulps of a binary32 value or midpoint.
+priv atan2_f32_tiny: fn(y: Float, x: Float) -> Float {
+    z: y / x
+    e0: fma(-z, x, y)
+    e: e0 / x + (Float{-0.3333333333333333} * z) * (z * z)
+    b: to_bits(z)
+    if b & 0xFFF_FFFF != 0 { return z }
+    if (z * e > Float{0.0}) { return from_bits(b + 1) }
+    from_bits(b - 1)
+}
+
+// The F32 nearest x, ties to even: a NaN is the F32 NaN, and a magnitude
+// from 2^128 - 2^103 (the midpoint above the largest F32) is the infinity.
+// The checked `F32{x}` would stop on both.
+priv f32_narrow: fn(x: Float) -> F32 {
+    if is_nan(x) { return F32.NAN }
+    a: fabs(x)
+    if a >= 3.4028235677973366e38 { return if x > 0.0 { F32.INFINITY } else { F32.NEG_INFINITY } }
+    if a > 3.4028234663852886e38 { return if x > 0.0 { F32.MAX } else { -F32.MAX } }
+    F32{x}
+}
+
+// A value rounded to odd, from s, its nearest Float, and e, of the sign of
+// the value minus s (zero when s is exact): s when it is exact, odd or not
+// finite, else s's odd neighbor on e's side.
+priv round_odd: fn(s: Float, e: Float) -> Float {
+    if e == 0.0 || !is_finite(s) { return s }
+    if s == 0.0 { return copysign(from_bits(1), e) }
+    bits: to_bits(s)
+    if bits & 1 == 1 { return s }
+    if (e > 0.0) == (s > 0.0) { return from_bits(bits + 1) }
+    from_bits(bits - 1)
+}
+
+// a + b rounded to odd; the two-sum error is exact.
+priv add_odd: fn(a: Float, b: Float) -> Float {
+    s: two_sum(a, b)
+    round_odd(s.hi, s.lo)
+}
+
+// a * b rounded to odd; above 2^-200 the fma error of the product is exact.
+priv mul_odd: fn(a: Float, b: Float) -> Float {
+    p: a * b
+    if !is_finite(p) || fabs(p) < 6.223015277861142e-61 { return p }
+    round_odd(p, fma(a, b, -p))
+}
+
+// a / b rounded to odd: the exact quotient lies on the side of q that the
+// remainder a - q b times the sign of b gives. The remainder is exact once
+// |a| is at least 2^-900, so a smaller a is scaled by 2^600 with b, which
+// leaves q alone and cannot overflow b when |q| is at least 2^-200.
+priv div_odd: fn(a: Float, b: Float) -> Float {
+    q: a / b
+    if !is_finite(q) || fabs(q) < 6.223015277861142e-61 { return q }
+    small: fabs(a) < 1.1830521861667747e-271
+    x: if small { a * 4.149515568880993e180 } else { a }
+    y: if small { b * 4.149515568880993e180 } else { b }
+    r: fma(-q, y, x)
+    round_odd(q, if y > 0.0 { r } else { -r })
+}
+
+// The square root of x rounded to odd: x - s^2, exact once x is at least
+// 2^-400, has the sign of the exact root minus s.
+priv sqrt_odd: fn(x: Float) -> Float {
+    s: sqrt(x)
+    if !is_finite(s) || x < 3.8725919148493183e-121 { return s }
+    round_odd(s, fma(-s, s, x))
+}
+
+// a * b + c rounded to odd. A Float sum f under 2^-200, an infinity or NaN,
+// or an overflow is f itself: each rounds to F32 as the exact sum does. A
+// product under 2^-800 is below half a step of c (|c| is then at least
+// 2^-201) and only decides c's side. Otherwise a * b = p + l exactly; with
+// l zero the two-sum of p and c is exact, and else p + l + c is summed as
+// one whole number of the least of their steps.
+priv fma_odd: fn(a: Float, b: Float, c: Float) -> Float {
+    f: fma(a, b, c)
+    p: a * b
+    if !is_finite(p) || !is_finite(c) || fabs(f) < 6.223015277861142e-61 { return f }
+    if fabs(p) < 1.499696813895631e-241 {
+        side: if a == 0.0 || b == 0.0 { Float{0.0} } else { copysign(1.0, a) * copysign(1.0, b) }
+        return round_odd(c, side)
+    }
+    l: fma(a, b, -p)
+    if l == 0.0 {
+        s: two_sum(p, c)
+        return round_odd(s.hi, s.lo)
+    }
+    if c == 0.0 { return round_odd(p, l) }
+    pe: float_parts(p).e
+    le: float_parts(l).e
+    ce: float_parts(c).e
+    e0: if pe < le { pe } else { le }
+    e: if ce < e0 { ce } else { e0 }
+    odd_scaled(scaled_at(p, e) + scaled_at(l, e) + scaled_at(c, e), e)
+}
+
+// A finite x as a whole multiple of 2^e, for an e at most its own exponent.
+priv scaled_at: fn(x: Float, e: Int) -> Int {
+    parts: float_parts(x)
+    m: parts.m << (parts.e - e)
+    if x < 0.0 { -m } else { m }
+}
+
+// n 2^e rounded to odd at Float width, for a whole n whose value is at
+// least 2^-1022 in magnitude (an overflow is the infinity).
+priv odd_scaled: fn(n: Int, e: Int) -> Float {
+    m: if n < 0 { -n } else { n }
+    b: bit_len(m)
+    shift: if b > 53 { b - 53 } else { 0 }
+    ^q: m >> shift
+    if (q << shift) != m { q |= 1 }
+    r: ldexp(Float{q}, e + shift)
+    if n < 0 { -r } else { r }
+}
+
+// Pure F32 scalbn/ldexp: scales by exact F32 powers of two (2^127 up or
+// 2^-102 down, never entering subnormal range before the final multiply) so
+// there is at most one rounding step.
+priv ldexp_f32: fn(value: F32, exponent: Int) -> F32 {
+    ^x: value
+    ^n: exponent
+    if n > 127 {
+        x *= __from_bits_f32(0x7F00_0000)
+        n -= 127
+        if n > 127 {
+            x *= __from_bits_f32(0x7F00_0000)
+            n -= 127
+            if n > 127 { n = 127 }
+        }
+    } else if n < -126 {
+        x *= __from_bits_f32(0x0C80_0000)
+        n += 102
+        if n < -126 {
+            x *= __from_bits_f32(0x0C80_0000)
+            n += 102
+            if n < -126 {
+                x *= __from_bits_f32(0x0C80_0000)
+                n += 102
+                if n < -126 { n = -126 }
+            }
+        }
+    }
+    x * __from_bits_f32((n + 127) << 23)
+}
