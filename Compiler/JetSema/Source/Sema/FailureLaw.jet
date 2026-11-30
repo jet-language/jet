@@ -1163,7 +1163,7 @@ SemaPreludeConversionDemand: struct {
     site: Span,
 }
 
-// // The demand walk's state: the module and its demands so far, in walk order.
+// The demand walk's state: the module and its demands so far, in walk order.
 SemaPreludeDemandWalk: struct {
     module_identity: String,
     demands: [SemaPreludeConversionDemand],
@@ -1171,8 +1171,7 @@ SemaPreludeDemandWalk: struct {
 
 // Fast flat pre-check: true only when `tree.nodes` holds at least one `.Try`
 // or `.TryWithContext` node, or a read of a failure value as `Err`. Most
-// functions hold none, so they skip both the Shared state allocation and the
-// recursive AST walk.
+// functions hold none, so they skip the recursive AST walk.
 sema_prelude_tree_has_try: fn(tree: BodyTree) -> Bool {
     loop i in 0..<tree.nodes.len() {
         if failure_into_err_node(tree, tree.nodes[i].kind) != None { return true }
@@ -1189,60 +1188,56 @@ sema_prelude_tree_has_try: fn(tree: BodyTree) -> Bool {
     false
 }
 
-sema_prelude_conversion_check_conversion: fn(state: Shared<SemaPreludeDemandWalk>, value: TTryConvert, span: Span) {
+sema_prelude_conversion_check_conversion: fn(state: ^SemaPreludeDemandWalk, value: TTryConvert, span: Span) {
     if value == .Typed(key, source, target) {
-        sema_prelude_conversion_demand_add(state, key, source, target, span)
+        sema_prelude_conversion_demand_add(^state, key, source, target, span)
     } else if value == .TypedIntoUnion(key, source, target, _, _) {
-        sema_prelude_conversion_demand_add(state, key, source, target, span)
+        sema_prelude_conversion_demand_add(^state, key, source, target, span)
     }
 }
 
-sema_prelude_conversion_walk_expr: fn(state: Shared<SemaPreludeDemandWalk>, tree: BodyTree, expression: Int) {
+sema_prelude_conversion_walk_expr: fn(state: ^SemaPreludeDemandWalk, tree: BodyTree, expression: Int) {
     idx: body_node_index(tree, expression)
     if failure_into_err_node(tree, tree.nodes[idx].kind) == .Val(read) {
-        sema_prelude_conversion_demand_push(state, read.key, read.source, tree.nodes[idx].span)
+        sema_prelude_conversion_demand_push(^state, read.key, read.source, tree.nodes[idx].span)
     }
     if tree.nodes[idx].kind == {
         .Try(_, value, _) -> {
-            sema_prelude_conversion_check_conversion(state, value, tree.nodes[idx].span)
+            sema_prelude_conversion_check_conversion(^state, value, tree.nodes[idx].span)
         }
         .TryWithContext(_, _, value, _, _, _) -> {
-            sema_prelude_conversion_check_conversion(state, value, tree.nodes[idx].span)
+            sema_prelude_conversion_check_conversion(^state, value, tree.nodes[idx].span)
         }
         .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
     }
-    body_each_expr_child(tree, tree.nodes[idx], fn(child) {
-        sema_prelude_conversion_walk_expr(state, tree, child)
-    })
+    body_each_expr_child(tree, tree.nodes[idx], fn(child: Int) { sema_prelude_conversion_walk_expr(^state, tree, child) })
 }
 
 // A declared conversion under the routine's key is a module function, which
 // the injection keeps (sema_inject_prelude_error_conversions), so the key
 // alone selects the demand.
-sema_prelude_conversion_demand_add: fn(state: Shared<SemaPreludeDemandWalk>, key: String, source: Type, target: Type, site: Span) {
-    permit: state.guard_edit()
-    expected: symbol_key_text(SymbolKind.Function, permit.value.module_identity, "", sema_failure_conversion_function_name(source, target))
+sema_prelude_conversion_demand_add: fn(state: ^SemaPreludeDemandWalk, key: String, source: Type, target: Type, site: Span) {
+    expected: symbol_key_text(SymbolKind.Function, state.module_identity, "", sema_failure_conversion_function_name(source, target))
     if key != expected || target != (Type.Named{name: "Err"}) {
         return
     }
-    loop demand in permit.value.demands {
+    loop demand in state.demands {
         if demand.key == key {
             return
         }
     }
-    permit.value.demands.push(SemaPreludeConversionDemand{key: key, source: source, site: site})
+    state.demands.push(SemaPreludeConversionDemand{key: key, source: source, site: site})
 }
 
 // A failure read as `Err` carries the routine key its check made
 // (sema_failure_member_into_err), so the key is the demand as written.
-sema_prelude_conversion_demand_push: fn(state: Shared<SemaPreludeDemandWalk>, key: String, source: Type, site: Span) {
-    permit: state.guard_edit()
-    loop demand in permit.value.demands {
+sema_prelude_conversion_demand_push: fn(state: ^SemaPreludeDemandWalk, key: String, source: Type, site: Span) {
+    loop demand in state.demands {
         if demand.key == key {
             return
         }
     }
-    permit.value.demands.push(SemaPreludeConversionDemand{key: key, source: source, site: site})
+    state.demands.push(SemaPreludeConversionDemand{key: key, source: source, site: site})
 }
 
 // Keeps a demand some function's own walk found (sema_prelude_conversion_demands),
@@ -1254,17 +1249,6 @@ sema_prelude_conversion_demand_keep: fn(demands: ^[SemaPreludeConversionDemand],
         }
     }
     demands.push(demand.copy())
-}
-
-sema_prelude_demand_walk_take: fn(state: Shared<SemaPreludeDemandWalk>) -> [SemaPreludeConversionDemand] {
-    permit: state.guard_edit()
-    ^demands: [SemaPreludeConversionDemand]{}
-    loop permit.value.demands.len() > 0 {
-        demand: permit.value.demands.pop() ?? break
-        demands.push(demand)
-    }
-    demands.reverse()
-    demands
 }
 
 // The prelude conversions `functions` demand, in function and body order,
@@ -1293,13 +1277,11 @@ sema_prelude_function_demands: fn(module_identity: String, function: FnBody, out
     if !sema_prelude_tree_has_try(function.tree) {
         return
     }
-    walk_state: Shared{SemaPreludeDemandWalk{module_identity: module_identity, demands: [SemaPreludeConversionDemand]{}}}
+    ^walk: SemaPreludeDemandWalk{module_identity: module_identity, demands: [SemaPreludeConversionDemand]{}}
     loop statement in function.body {
-        body_each_stmt_child(function.tree, function.tree.stmts[statement], fn(child) {
-            sema_prelude_conversion_walk_expr(walk_state, function.tree, child)
-        })
+        body_each_stmt_child(function.tree, function.tree.stmts[statement], fn(child: Int) { sema_prelude_conversion_walk_expr(^walk, function.tree, child) })
     }
-    loop demand in sema_prelude_demand_walk_take(walk_state) {
+    loop demand in walk.demands {
         sema_prelude_conversion_demand_keep(^out, demand)
     }
 }
