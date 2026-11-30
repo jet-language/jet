@@ -58,7 +58,7 @@ process_authority_digest_right: fn(right: I64) -> I64 {
     text: jet_rt_string_builder_new()
     rt_text_append(text, rt_text_data(right), I64{6})
     jet_rt_string_builder_push(text, rt_static_text("=<redacted>"))
-    rt_text_finish(text)
+    text
 }
 
 // The nonempty values of the policy's secret rights, in rights order.
@@ -142,7 +142,7 @@ process_authority_check: fn(spec: I64, failure: I64) -> Bool {
             rt_text_append(cause, rt_text_data(right), name)
             jet_rt_string_builder_push(cause, rt_static_text("` cannot be enforced by the native process boundary; refusing before spawn"))
             process_text_list_drop(rights, false)
-            ^_: process_execution_error(spec, HOST_IO_OP_RESOLVE, rt_text_finish(cause), failure)
+            ^_: process_execution_error(spec, HOST_IO_OP_RESOLVE, cause, failure)
             return false
         }
         at += I64{1}
@@ -173,7 +173,7 @@ process_authority_cwd: fn(spec: I64, failure: I64) -> I64 {
     }
     process_text_list_drop(rights, false)
     if ((cwd == I64{0} && paths) || (cwd != I64{0} && (rt_text_len(cwd) == I64{0} || rt_text_byte(rt_text_data(cwd)) != I64{47}))) {
-        ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_RESOLVE, rt_static_text("cwd"), I64{0}, rt_text_clone(rt_static_text("authority-bound process execution requires an explicit absolute cwd/PathAuthority")), failure)
+        ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_RESOLVE, rt_static_text("cwd"), I64{0}, rt_static_text("authority-bound process execution requires an explicit absolute cwd/PathAuthority"), failure)
         return I64{0}
     }
     if (cwd == I64{0}) { rt_static_text("/") } else { cwd }
@@ -396,7 +396,7 @@ process_authority_plan: fn(spec: I64, bwrap_out: I64, failure: I64) -> I64 {
     bwrap: process_authority_backend()
     if (bwrap == I64{0}) {
         jet_rt_string_drop(identity)
-        return process_execution_error(spec, HOST_IO_OP_RESOLVE, rt_text_clone(rt_static_text("authority-bound process plan refused before spawn: isolation backend unavailable")), failure)
+        return process_execution_error(spec, HOST_IO_OP_RESOLVE, rt_static_text("authority-bound process plan refused before spawn: isolation backend unavailable"), failure)
     }
     if (bwrap_out != I64{0}) { fd_put(bwrap_out, I64{0}, bwrap) } else { jet_rt_string_drop(bwrap) }
     secrets: process_execution_secrets(spec)
@@ -437,7 +437,7 @@ process_authority_real_directory: fn(spec: I64, path: I64, failure: I64) -> I64 
         jet_rt_string_builder_push(cause, rt_static_text("`: "))
         host_errno_cause_append(cause, fd_word(scratch, I64{136}))
         jet_rt_free(scratch, I64{176}, I64{8})
-        return process_execution_error(spec, HOST_IO_OP_RESOLVE, rt_text_finish(cause), failure)
+        return process_execution_error(spec, HOST_IO_OP_RESOLVE, cause, failure)
     }
     real: rt_text_lossy(bytes, fd_word(scratch, I64{160}))
     jet_rt_free(bytes, fd_word(scratch, I64{168}), I64{1})
@@ -450,19 +450,18 @@ process_authority_real_directory: fn(spec: I64, path: I64, failure: I64) -> I64 
     jet_rt_string_builder_push(cause, rt_static_text("sandbox path `"))
     jet_rt_string_builder_push(cause, path)
     jet_rt_string_builder_push(cause, rt_static_text("` is not a directory"))
-    process_execution_error(spec, HOST_IO_OP_RESOLVE, rt_text_finish(cause), failure)
+    process_execution_error(spec, HOST_IO_OP_RESOLVE, cause, failure)
 }
 
 // `parent/name` as a real directory, created when missing; a symlink or a
 // non-directory there is refused. Owned canonical path, or 0 with `err` set.
 process_authority_child_directory: fn(spec: I64, parent: I64, name: I64, failure: I64) -> I64 {
-    joined: jet_rt_string_builder_new()
-    jet_rt_string_builder_push(joined, parent)
+    path: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(path, parent)
     if (rt_text_len(parent) == I64{0} || rt_text_byte(wrapping(wrapping(rt_text_data(parent) + rt_text_len(parent)) - I64{1})) != I64{47}) {
-        jet_rt_string_builder_push(joined, rt_static_text("/"))
+        jet_rt_string_builder_push(path, rt_static_text("/"))
     }
-    jet_rt_string_builder_push(joined, name)
-    path: rt_text_finish(joined)
+    jet_rt_string_builder_push(path, name)
     scratch: jet_rt_alloc(I64{160}, I64{8})
     jet_fs_stat_raw(path, false, scratch, wrapping(scratch + I64{128}))
     ^errno: if (fd_word(scratch, I64{128}) == I64{0}) {
@@ -487,7 +486,7 @@ process_authority_child_directory: fn(spec: I64, parent: I64, name: I64, failure
         jet_rt_string_builder_push(cause, path)
         jet_rt_string_builder_push(cause, refusal)
         jet_rt_string_drop(path)
-        return process_execution_error(spec, HOST_IO_OP_RESOLVE, rt_text_finish(cause), failure)
+        return process_execution_error(spec, HOST_IO_OP_RESOLVE, cause, failure)
     }
     if (errno != I64{0}) {
         jet_rt_string_drop(path)

@@ -74,8 +74,9 @@ process_signal_state_ensure: fn() -> I64 {
     I64{0}
 }
 
+// Writes a copy of `text` as the String value at `error`.
 process_signal_error: fn(error: I64, text: I64) -> I64 {
-    rt_text_store(error, text)
+    jet_rt_string_clone_into(error, text)
     I64{0}
 }
 
@@ -85,7 +86,7 @@ process_signal_arm_interrupt: fn(state: I64, error: I64) -> I64 {
     if (sync_load(wrapping(state + I64{8})) == I64{0}) {
         if (process_signal_install(I64{2}, rt_process_signal_mark_address()) == I64{-1}) {
             sync_mutex_unlock(wrapping(state + I64{16}))
-            return process_signal_error(error, rt_text_clone(rt_static_text("could not install the SIGINT handler")))
+            return process_signal_error(error, rt_static_text("could not install the SIGINT handler"))
         }
         sync_store(wrapping(state + I64{8}), I64{1})
     }
@@ -115,7 +116,7 @@ process_signal_dispatcher_start: fn(state: I64, error: I64) -> I64 {
     }
     sync_mutex_unlock(wrapping(state + I64{16}))
     if (status == I64{1}) { return I64{1} }
-    process_signal_error(error, rt_text_clone(status))
+    process_signal_error(error, status)
 }
 
 // A delivered signal cancels the process: the root task control
@@ -224,15 +225,14 @@ process_signal_interrupt_run: fn(closure: I64) -> I64 {
     #Unsafe("an idempotent install: every writer stores the same code address") {
         process_signal_interrupt_code = rt_process_signal_interrupts_address()
     }
-    error: jet_rt_alloc(I64{8}, I64{8})
+    error: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
     if (process_signal_arm_interrupt(state, error) == I64{0} || process_signal_dispatcher_start(state, error) == I64{0}) {
-        text: rt_text_word(error)
-        jet_rt_free(error, I64{8}, I64{8})
-        jet_rt_panic_message(rt_text_data(text), rt_text_len(text))
-        jet_rt_string_drop(text)
+        jet_rt_panic_message(rt_text_data(error), rt_text_len(error))
+        jet_rt_string_drop(error)
+        jet_rt_free(error, RT_TEXT_VALUE_BYTES, I64{8})
         return
     }
-    jet_rt_free(error, I64{8}, I64{8})
+    jet_rt_free(error, RT_TEXT_VALUE_BYTES, I64{8})
 }
 
 // jet.runtime.sys on_interrupt: the handler crosses as its handed-over

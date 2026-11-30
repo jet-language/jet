@@ -40,9 +40,8 @@ process_scope_read: fn(path: I64) -> I64 {
     }
     spawn_close(file)
     jet_rt_free(scratch, I64{4096}, I64{1})
-    result: rt_text_finish(text)
-    if good { return result }
-    jet_rt_string_drop(result)
+    if good { return text }
+    jet_rt_string_drop(text)
     I64{0}
 }
 
@@ -103,7 +102,7 @@ process_scope_parent: fn() -> I64 {
     jet_rt_string_builder_push(text, rt_static_text("/sys/fs/cgroup"))
     rt_text_append(text, wrapping(rt_text_data(rows) + found), cut - found)
     jet_rt_string_drop(rows)
-    rt_text_finish(text)
+    text
 }
 
 // Makes a scope capped at `bytes` and opens its main leaf's cgroup.procs, which
@@ -115,16 +114,15 @@ process_scope_open: fn(bytes: I64, procs: I64, failed: I64) -> I64 {
     fd_put(failed, I64{0}, I64{0})
     parent: process_scope_parent()
     if (parent == I64{0}) {
-        fd_put(failed, I64{0}, rt_text_clone(rt_static_text("/proc/self/cgroup")))
+        fd_put(failed, I64{0}, rt_static_text("/proc/self/cgroup"))
         return I64{0}
     }
-    name: jet_rt_string_builder_new()
-    jet_rt_string_builder_push(name, parent)
-    jet_rt_string_builder_push(name, rt_static_text("/jet-scope-"))
-    rt_text_push_number(name, host_call(I64{39}, I64{0}, I64{0}, I64{0}))
-    jet_rt_string_builder_push(name, rt_static_text("-"))
-    rt_text_push_number(name, sync_now_ns())
-    dir: rt_text_finish(name)
+    dir: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(dir, parent)
+    jet_rt_string_builder_push(dir, rt_static_text("/jet-scope-"))
+    rt_text_push_number(dir, host_call(I64{39}, I64{0}, I64{0}, I64{0}))
+    jet_rt_string_builder_push(dir, rt_static_text("-"))
+    rt_text_push_number(dir, sync_now_ns())
     made: process_scope_mkdir(dir, rt_static_text(""))
     if (made < I64{0}) {
         fd_put(procs, I64{0}, made)
@@ -133,9 +131,8 @@ process_scope_open: fn(bytes: I64, procs: I64, failed: I64) -> I64 {
         return I64{0}
     }
     jet_rt_string_drop(parent)
-    limit: jet_rt_string_builder_new()
-    rt_text_push_number(limit, bytes)
-    max_value: rt_text_finish(limit)
+    max_value: jet_rt_string_builder_new()
+    rt_text_push_number(max_value, bytes)
     ^step: rt_static_text("/memory.max")
     ^result: process_scope_write(dir, step, max_value)
     jet_rt_string_drop(max_value)

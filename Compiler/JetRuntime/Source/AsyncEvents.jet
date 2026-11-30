@@ -117,17 +117,29 @@ async_wait: fn(core: I64) {
 
 // ---- DispatchReport --------------------------------------------------------
 
+// DispatchReport80 (DISPATCH_REPORT_*): count0 accepted8 state16
+// delivered24, the trace text value32, queued56, failures64, their meta72.
+DISPATCH_REPORT_TEXT: I64{32}
+
+DISPATCH_REPORT_QUEUED: I64{56}
+
+DISPATCH_REPORT_FAILURES: I64{64}
+
+DISPATCH_REPORT_META: I64{72}
+
+DISPATCH_REPORT_BYTES: I64{80}
+
 // The report takes `lines` (the handlers' trace steps, or 0) and `failures`.
 dispatch_report_new: fn(accepted: Bool, state: I64, delivered: I64, trace: I64, lines: I64, failures: I64, e_meta: I64) -> I64 {
-    report: jet_rt_alloc(I64{64}, I64{8})
+    report: jet_rt_alloc(DISPATCH_REPORT_BYTES, I64{8})
     sync_store(report, I64{1})
     sync_store(wrapping(report + I64{8}), if accepted { I64{1} } else { I64{0} })
     sync_store(wrapping(report + I64{16}), state)
     sync_store(wrapping(report + I64{24}), delivered)
-    sync_store(wrapping(report + I64{32}), async_trace_text(trace, lines, state))
-    sync_store(wrapping(report + I64{40}), if (trace & ASYNC_TRACE_QUEUED != I64{0}) { I64{1} } else { I64{0} })
-    sync_store(wrapping(report + I64{48}), failures)
-    sync_store(wrapping(report + I64{56}), if (failures != I64{0}) { coll_meta_copy(e_meta) } else { I64{0} })
+    jet_rt_string_builder_finish_into(wrapping(report + DISPATCH_REPORT_TEXT), async_trace_text(trace, lines, state))
+    sync_store(wrapping(report + DISPATCH_REPORT_QUEUED), if (trace & ASYNC_TRACE_QUEUED != I64{0}) { I64{1} } else { I64{0} })
+    sync_store(wrapping(report + DISPATCH_REPORT_FAILURES), failures)
+    sync_store(wrapping(report + DISPATCH_REPORT_META), if (failures != I64{0}) { coll_meta_copy(e_meta) } else { I64{0} })
     jet_rt_string_drop(lines)
     report
 }
@@ -148,7 +160,7 @@ async_trace_text: fn(trace: I64, lines: I64, state: I64) -> I64 {
     if (lines != I64{0}) { jet_rt_string_builder_push(text, lines) }
     jet_rt_string_builder_push(text, rt_static_text("terminal:"))
     jet_rt_string_builder_push(text, async_state_text(state))
-    rt_text_finish(text)
+    text
 }
 
 // The DispatchState name of `state`, static.
@@ -238,11 +250,11 @@ async_failures_push: fn(failures: I64, kind: I64, value: I64) -> I64 {
     if (sync_add(report, I64{-1}) != I64{1}) {
         return
     }
-    e_meta: sync_load(wrapping(report + I64{56}))
-    jet_rt_string_drop(sync_load(wrapping(report + I64{32})))
-    async_failures_free(sync_load(wrapping(report + I64{48})), e_meta)
+    e_meta: sync_load(wrapping(report + DISPATCH_REPORT_META))
+    jet_rt_string_drop(wrapping(report + DISPATCH_REPORT_TEXT))
+    async_failures_free(sync_load(wrapping(report + DISPATCH_REPORT_FAILURES)), e_meta)
     coll_meta_drop(e_meta)
-    jet_rt_free(report, I64{64}, I64{8})
+    jet_rt_free(report, DISPATCH_REPORT_BYTES, I64{8})
 }
 
 #Export(c) jet_dispatch_report_accepted: fn(report: I64) -> Bool {
@@ -263,14 +275,14 @@ async_failures_push: fn(failures: I64, kind: I64, value: I64) -> I64 {
 #Export(c) jet_dispatch_report_trace: fn(report: I64) -> I64 {
     state: sync_load(wrapping(report + I64{16}))
     dropped: if (state == DISPATCH_DROPPED_NEWEST || state == DISPATCH_DROPPED_OLDEST) { I64{1} } else { I64{0} }
-    event_trace_with_summary(sync_load(wrapping(report + I64{24})), sync_load(wrapping(report + I64{40})), dropped, rt_text_clone(sync_load(wrapping(report + I64{32}))))
+    event_trace_with_summary(sync_load(wrapping(report + I64{24})), sync_load(wrapping(report + DISPATCH_REPORT_QUEUED)), dropped, wrapping(report + DISPATCH_REPORT_TEXT))
 }
 
 // failures :903-905: the [DispatchFailure<E>] header at `out`, each
 // element a fresh enum box laid out by the `layout` words (FAILURE_*).
 #Export(c) jet_dispatch_report_failures: fn(report: I64, layout: I64, out: I64) {
-    failures: sync_load(wrapping(report + I64{48}))
-    e_meta: sync_load(wrapping(report + I64{56}))
+    failures: sync_load(wrapping(report + DISPATCH_REPORT_FAILURES))
+    e_meta: sync_load(wrapping(report + DISPATCH_REPORT_META))
     count: if (failures == I64{0}) { I64{0} } else { event_word(failures) / I64{2} }
     bytes: event_word(wrapping(layout + FAILURE_BYTES))
     data_value: if (count == I64{0}) { I64{0} } else { jet_rt_alloc(count * I64{8}, I64{8}) }
@@ -823,7 +835,6 @@ async_dispatch: fn(core: I64, entry: I64) -> I64 {
     jet_scheduler_shield_enter()
     jet_rt_free(scratch, coll_size(r_meta), I64{8})
     async_payload_free(payload, sync_load(wrapping(entry + I64{32})))
-    text: rt_text_finish(lines)
     async_lock(core)
     at = I64{0}
     loop at < count {
@@ -836,10 +847,10 @@ async_dispatch: fn(core: I64, entry: I64) -> I64 {
     async_prune_listeners(core)
     ^report: I64{0}
     if (stop == I64{0}) {
-        async_finish(entry, true, state, delivered, text, failures, e_meta)
+        async_finish(entry, true, state, delivered, lines, failures, e_meta)
         report = jet_rt_handle_clone_jet_dispatch_report(sync_load(wrapping(entry + I64{40})))
     } else {
-        jet_rt_string_drop(text)
+        jet_rt_string_drop(lines)
         async_failures_free(failures, e_meta)
         terminal: if (stop == I64{2}) { DISPATCH_DEADLINE_EXCEEDED } else { DISPATCH_CANCELED }
         async_complete(entry, true, terminal)
