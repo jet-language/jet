@@ -6,7 +6,10 @@
 // components with core modules and instances, aliases, `canon lift`/`lower`,
 // value and instance types, imports and exports. Anything else is a
 // WasmError naming the construct, at its byte offset in the text.
-use math: core.math
+use {
+    math: core.math
+    jet_foundation.[NameTable, name_column, name_column_get, name_column_set, name_column_table, name_pair_find_slot, name_pair_slot]
+}
 
 WAT_LIST: 0
 
@@ -343,6 +346,29 @@ wat_looks_textual: fn(text: String) -> Bool {
 // ---------------------------------------------------------------------------
 // Core modules.
 
+// The `$name` bindings over a family of index spaces: a space's id in
+// `table` binds its next index in `counts`, and the slot of a (space, name)
+// pair over `table` binds the index the name was defined at in `bound`.
+WatNames: struct {
+    table: NameTable{name_column_table()},
+    counts: [Int]{name_column()},
+    bound: [Int:Int]{[Int:Int]{}},
+
+    define: fn(^self, space: String, name: String) -> Int {
+        index: name_column_get(self.table, self.counts, space) ?? 0
+        name_column_set(^self.table, ^self.counts, space, index + 1)
+        if name != "" { self.bound[name_pair_slot(^self.table, space, name)] = index }
+        index
+    }
+
+    count: fn(self, space: String) -> Int { name_column_get(self.table, self.counts, space) ?? 0 }
+
+    find: fn(self, space: String, name: String) -> Int? {
+        slot: name_pair_find_slot(self.table, space, name) ?? return None
+        self.bound.get(slot)
+    }
+}
+
 WatSig: struct {
     type_index: Int,
     params: [Int],
@@ -355,8 +381,7 @@ WatModule: struct {
     tree: WatTree,
     ops: WasmOpTable,
     types: [WasmFuncType],
-    counts: [String:Int],
-    names: [String:Int],
+    names: WatNames,
     field_index: [Int:Int],
     func_types: [Int],
     func_nodes: [Int],
@@ -377,25 +402,22 @@ WatModule: struct {
     data_count: Int,
     needs_datacount: Bool,
     labels: [String],
-    locals: [String:Int],
+    // A local's id in `local_names` binds its index in `locals`.
+    local_names: NameTable,
+    locals: [Int],
 
     fail: fn(self, id: Int, message: String) -> WasmError { self.tree.fail(id, message) }
 
-    define: fn(^self, space: String, name: String) -> Int {
-        index: self.counts.get(space) ?? 0
-        self.counts[space] = index + 1
-        if name != "" { self.names["{space} {name}"] = index }
-        index
-    }
+    define: fn(^self, space: String, name: String) -> Int { self.names.define(space, name) }
 
-    count: fn(self, space: String) -> Int { self.counts.get(space) ?? 0 }
+    count: fn(self, space: String) -> Int { self.names.count(space) }
 
     // A `$name` or numeric reference into `space`.
     index: fn(self, space: String, id: Int) -> Int WasmError! {
         if !self.tree.is_atom(id) { return Err(self.fail(id, "expected a {space} reference")) }
         text: self.tree.atom(id)
         if text.starts_with("$") {
-            index: self.names.get("{space} {text}") ?? return Err(self.fail(id, "unknown {space} `{text}`"))
+            index: self.names.find(space, text) ?? return Err(self.fail(id, "unknown {space} `{text}`"))
             return Ok(index)
         }
         value: wat_int(text) ?? return Err(self.fail(id, "expected a {space} reference, found `{text}`"))
@@ -536,8 +558,7 @@ wat_encode_module: fn(tree: WatTree, root: Int, first: Int) -> [U8] WasmError! {
         tree: tree,
         ops: WasmOpTable.new(),
         types: [WasmFuncType]{},
-        counts: [String:Int]{},
-        names: [String:Int]{},
+        names: WatNames{},
         field_index: [Int:Int]{},
         func_types: [Int]{},
         func_nodes: [Int]{},
@@ -558,7 +579,8 @@ wat_encode_module: fn(tree: WatTree, root: Int, first: Int) -> [U8] WasmError! {
         data_count: 0,
         needs_datacount: false,
         labels: [String]{},
-        locals: [String:Int]{},
+        local_names: name_column_table(),
+        locals: name_column(),
     }
     all: tree.kids(root)
     ^fields: [Int]{}
@@ -846,7 +868,8 @@ wat_encode_global: fn(m: ^WatModule, items: [Int], from: Int) WasmError! {
 // A constant expression from `items[from..]`, terminated with `end`.
 wat_const_expr: fn(m: ^WatModule, out: ^[U8], items: [Int], from: Int) WasmError! {
     m.labels = [String]{}
-    m.locals = [String:Int]{}
+    m.local_names = name_column_table()
+    m.locals = name_column()
     wat_instructions(^m, ^out, items, from)!
     out.push(U8{0x0b})
 }
@@ -952,10 +975,11 @@ wat_encode_body: fn(m: ^WatModule, node: Int) -> [U8] WasmError! {
     sig: wat_signature(^m, items, k)!
     k = sig.next
     m.labels = [String]{}
-    m.locals = [String:Int]{}
+    m.local_names = name_column_table()
+    m.locals = name_column()
     ^count: 0
     loop name in sig.names {
-        if name != "" { m.locals[name] = count }
+        if name != "" { name_column_set(^m.local_names, ^m.locals, name, count) }
         count += 1
     }
     ^locals: [Int]{}
@@ -966,7 +990,7 @@ wat_encode_body: fn(m: ^WatModule, node: Int) -> [U8] WasmError! {
                 if parts.len() != 3 {
                     return Err(m.fail(items[k], "a named local declares exactly one type"))
                 }
-                m.locals[tree.atom(parts[1])] = count
+                name_column_set(^m.local_names, ^m.locals, tree.atom(parts[1]), count)
                 locals.push(wat_valtype(tree, parts[2])!)
                 count += 1
             }
@@ -1164,7 +1188,7 @@ wat_local: fn(m: WatModule, id: Int) -> Int WasmError! {
     tree: m.tree
     text: tree.atom(id)
     if text.starts_with("$") {
-        index: m.locals.get(text) ?? return Err(m.fail(id, "unknown local `{text}`"))
+        index: name_column_get(m.local_names, m.locals, text) ?? return Err(m.fail(id, "unknown local `{text}`"))
         return Ok(index)
     }
     value: wat_int(text) ?? return Err(m.fail(id, "expected a local"))
@@ -1379,12 +1403,14 @@ wat_op: fn(m: ^WatModule, out: ^[U8], node: Int, items: [Int], from: Int) -> Int
 WatTypeSpace: struct {
     instance: Bool,
     count: Int,
-    names: [String:Int],
+    // A type name's id in `names` binds its index in `rows`.
+    names: NameTable,
+    rows: [Int],
     defs: [U8],
     pending: Int,
 
     new: fn(instance: Bool) -> WatTypeSpace {
-        WatTypeSpace{instance: instance, count: 0, names: [String:Int]{}, defs: [U8]{}, pending: 0}
+        WatTypeSpace{instance: instance, count: 0, names: name_column_table(), rows: name_column(), defs: [U8]{}, pending: 0}
     }
 
     // Adds a type definition; returns its index.
@@ -1394,7 +1420,7 @@ WatTypeSpace: struct {
         self.pending += 1
         index: self.count
         self.count += 1
-        if name != "" { self.names[name] = index }
+        if name != "" { name_column_set(^self.names, ^self.rows, name, index) }
         index
     }
 }
@@ -1402,24 +1428,18 @@ WatTypeSpace: struct {
 WatComponent: struct {
     tree: WatTree,
     out: [U8],
-    counts: [String:Int],
-    names: [String:Int],
+    names: WatNames,
     types: WatTypeSpace,
 
     fail: fn(self, id: Int, message: String) -> WasmError { self.tree.fail(id, message) }
 
-    define: fn(^self, sort: String, name: String) -> Int {
-        index: self.counts.get(sort) ?? 0
-        self.counts[sort] = index + 1
-        if name != "" { self.names["{sort} {name}"] = index }
-        index
-    }
+    define: fn(^self, sort: String, name: String) -> Int { self.names.define(sort, name) }
 
     index: fn(self, sort: String, id: Int) -> Int WasmError! {
         if !self.tree.is_atom(id) { return Err(self.fail(id, "expected a {sort} reference")) }
         text: self.tree.atom(id)
         if text.starts_with("$") {
-            index: self.names.get("{sort} {text}") ?? return Err(self.fail(id, "unknown {sort} `{text}`"))
+            index: self.names.find(sort, text) ?? return Err(self.fail(id, "unknown {sort} `{text}`"))
             return Ok(index)
         }
         value: wat_int(text) ?? return Err(self.fail(id, "expected a {sort} reference, found `{text}`"))
@@ -1445,7 +1465,7 @@ WatComponent: struct {
 wat_type_ref: fn(tree: WatTree, space: WatTypeSpace, id: Int) -> Int WasmError! {
     text: tree.atom(id)
     if text.starts_with("$") {
-        index: space.names.get(text) ?? return Err(tree.fail(id, "unknown type `{text}`"))
+        index: name_column_get(space.names, space.rows, text) ?? return Err(tree.fail(id, "unknown type `{text}`"))
         return Ok(index)
     }
     value: wat_int(text) ?? return Err(tree.fail(id, "expected a type reference, found `{text}`"))
@@ -1785,7 +1805,7 @@ wat_canon_options: fn(c: ^WatComponent, items: [Int], from: Int) -> [U8] WasmErr
 }
 
 wat_encode_component: fn(tree: WatTree, root: Int) -> [U8] WasmError! {
-    ^c: WatComponent{tree: tree, out: [U8]{0, 0x61, 0x73, 0x6d, 0x0d, 0, 0x01, 0}, counts: [String:Int]{}, names: [String:Int]{}, types: WatTypeSpace.new(false)}
+    ^c: WatComponent{tree: tree, out: [U8]{0, 0x61, 0x73, 0x6d, 0x0d, 0, 0x01, 0}, names: WatNames{}, types: WatTypeSpace.new(false)}
     fields: tree.kids(root)
     ^k: 1
     if k < fields.len() && tree.is_id(fields[k]) { k += 1 }
@@ -1873,7 +1893,7 @@ wat_component_field: fn(c: ^WatComponent, field: Int) WasmError! {
                 sort == "type" -> {
                     index: c.types.count
                     c.types.count += 1
-                    if inner_name != "" { c.types.names[inner_name] = index }
+                    if inner_name != "" { name_column_set(^c.types.names, ^c.types.rows, inner_name, index) }
                 }
                 else -> { _: c.define(sort, inner_name) }
             }
@@ -1921,7 +1941,7 @@ wat_component_field: fn(c: ^WatComponent, field: Int) WasmError! {
                         sort == "type" -> {
                             index: c.types.count
                             c.types.count += 1
-                            if id != "" { c.types.names[id] = index }
+                            if id != "" { name_column_set(^c.types.names, ^c.types.rows, id, index) }
                         }
                         else -> { _: c.define(sort, id) }
                     }
@@ -1978,7 +1998,7 @@ wat_component_field: fn(c: ^WatComponent, field: Int) WasmError! {
                 sort == "type" -> {
                     index: c.types.count
                     c.types.count += 1
-                    if export_name != "" { c.types.names[export_name] = index }
+                    if export_name != "" { name_column_set(^c.types.names, ^c.types.rows, export_name, index) }
                 }
                 sort == "core" -> { _: c.define("core module", export_name) }
                 else -> { _: c.define(sort, export_name) }

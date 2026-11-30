@@ -4,6 +4,7 @@
 // this one table. A signature is "params:results" over the letters
 // i (i32), l (i64), f (f32), d (f64); "" for instructions the validator types
 // individually. `width` is a memory access's byte width (its natural alignment).
+use jet_foundation.[NameTable, name_column, name_column_get, name_column_set_first, name_column_table]
 
 WASM_IMM_NONE: 0
 
@@ -357,24 +358,27 @@ wasm_op_rows: fn() -> [WasmOpInfo] {
     }
 }
 
-// The instruction table indexed both ways: by opcode and by text name. The
-// untyped `select` (0x1b) owns the name; the typed form is chosen by the text
-// reader when a result type follows.
+// The instruction table indexed both ways: by opcode, and by text name, a
+// name's id in `names` binding its row in `by_name`. The untyped `select`
+// (0x1b) owns the name; the typed form is chosen by the text reader when a
+// result type follows.
 WasmOpTable: struct {
     rows: [WasmOpInfo],
     by_op: [Int:Int],
-    by_name: [String:Int],
+    names: NameTable,
+    by_name: [Int],
 
     new: fn() -> WasmOpTable {
         rows: wasm_op_rows()
         ^by_op: [Int:Int]{}
-        ^by_name: [String:Int]{}
+        ^names: name_column_table(rows.len())
+        ^by_name: name_column(rows.len())
         loop index in 0..<rows.len() {
             row: rows[index]
             by_op[row.op] = index
-            if by_name.get(row.name) == None { by_name[row.name] = index }
+            name_column_set_first(^names, ^by_name, row.name, index)
         }
-        WasmOpTable{rows: rows, by_op: by_op, by_name: by_name}
+        WasmOpTable{rows: rows, by_op: by_op, names: names, by_name: by_name}
     }
 
     info: fn(self, op: Int) -> WasmOpInfo? {
@@ -383,7 +387,7 @@ WasmOpTable: struct {
     }
 
     named: fn(self, name: String) -> WasmOpInfo? {
-        index: self.by_name.get(name) ?? return None
+        index: name_column_get(self.names, self.by_name, name) ?? return None
         Val(self.rows[index])
     }
 }
