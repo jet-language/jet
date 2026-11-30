@@ -209,6 +209,29 @@ RT_FILL_STRING_FROM: I64{2048}
     I64{0}
 }
 
+// Whether the `len` bytes at `data_value` hold no NUL byte, 32 bytes a step
+// as strlen goes (Text.jet jet_rt_c_string_pack's scan): each step reads the
+// 32-aligned block holding its first byte and keeps the lanes of the range.
+rt_text_c_clean: fn(data_value: I64, len: I64) -> Bool {
+    if (len <= I64{0}) { return true }
+    #Unsafe("each 32-aligned block read holds a byte of the len readable bytes at data_value, and an aligned block never crosses a page") {
+        ^block: data_value & I64{-32}
+        ^offset: data_value & I64{31}
+        ^left: len
+        loop {
+            lanes: I64{32} - offset
+            width: if (left < lanes) { left } else { lanes }
+            mask: (os_zero_mask_32_i64(block) >> offset) & wrapping((I64{1} << width) - I64{1})
+            if (mask != I64{0}) { return false }
+            left -= width
+            if (left <= I64{0}) { return true }
+            block = wrapping(block + I64{32})
+            offset = I64{0}
+        }
+    }
+    true
+}
+
 // The first of `count` bytes at `source` equal to the low byte of `value`,
 // or 0 for none: the word-at-a-time search of the runtime's text
 // (Text.jet rt_text_find_byte), which reads no byte past `count`.

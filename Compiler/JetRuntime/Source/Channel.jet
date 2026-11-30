@@ -94,12 +94,16 @@ channel_release: fn(channel_value: I64) {
     if (sync_add(wrapping(channel_value + I64{8}), I64{-1}) != I64{1}) {
         return
     }
+    ^data_value: I64{0}
+    ^capacity: I64{0}
+    ^stride: I64{0}
+    ^ledger: I64{0}
     #Unsafe("last channel refcount dropped to zero; channel_value is exclusively owned") {
         ch: rt_ptr<ChannelStateLayout>(channel_value)
         meta: ch.owned_meta
-        capacity: ch.cap
-        data_value: ch.data
-        stride: if (meta == I64{0}) { I64{0} } else { coll_size(meta) }
+        capacity = ch.cap
+        data_value = ch.data
+        stride = if (meta == I64{0}) { I64{0} } else { coll_size(meta) }
         if (meta != I64{0}) {
             jet_rt_session_shield_enter()
             length: ch.len
@@ -112,10 +116,11 @@ channel_release: fn(channel_value: I64) {
             coll_meta_drop(meta)
             jet_rt_session_shield_leave()
         }
-        if (capacity != I64{0}) { jet_rt_free(data_value, capacity * stride, I64{8}) }
         jet_rt_observe_channel_drop(ch.observe)
-        channel_ledger_drop(ch.ledger)
+        ledger = ch.ledger
     }
+    if (capacity != I64{0}) { jet_rt_free(data_value, capacity * stride, I64{8}) }
+    channel_ledger_drop(ledger)
     jet_rt_free(channel_value, CHANNEL_BYTES, I64{8})
 }
 
@@ -136,10 +141,12 @@ CHANNEL_LEDGER_ROWS: I64{64}
 ^channel_senders_escaped: I64{0}
 
 channel_ledger_drop: fn(ledger: I64) {
+    ^rows: I64{0}
+    ^capacity: I64{0}
     #Unsafe("channel_ledger_drop runs only from channel_release with exclusive ownership") {
         l: rt_ptr<ChannelLedgerLayout>(ledger)
         count: l.count
-        rows: l.rows
+        rows = l.rows
         if (count > I64{0}) {
             rows_ptr: rt_ptr<ChannelLedgerRowLayout>(rows)
             ^at: I64{0}
@@ -148,9 +155,9 @@ channel_ledger_drop: fn(ledger: I64) {
                 at += I64{1}
             }
         }
-        capacity: l.capacity
-        if (capacity != I64{0}) { jet_rt_free(rows, capacity * I64{16}, I64{8}) }
+        capacity = l.capacity
     }
+    if (capacity != I64{0}) { jet_rt_free(rows, capacity * I64{16}, I64{8}) }
     jet_rt_free(ledger, I64{32}, I64{8})
 }
 
@@ -176,6 +183,30 @@ channel_ledger_lose: fn(ledger: I64) {
     }
 }
 
+// Makes room in `ledger` for one more row: full rows move to a block twice
+// the size (4 at first). Under the channel's mutex.
+channel_ledger_reserve: fn(ledger: I64) {
+    ^count: I64{0}
+    ^capacity: I64{0}
+    ^old: I64{0}
+    #Unsafe("caller holds the channel mutex") {
+        l: rt_ptr<ChannelLedgerLayout>(ledger)
+        count = l.count
+        capacity = l.capacity
+        old = l.rows
+    }
+    if (count != capacity) { return }
+    grown: if (capacity == I64{0}) { I64{4} } else { capacity * I64{2} }
+    rows: jet_rt_alloc(grown * I64{16}, I64{8})
+    if (count > I64{0}) { jet_rt_mem_move(rows, old, count * I64{16}) }
+    if (capacity != I64{0}) { jet_rt_free(old, capacity * I64{16}, I64{8}) }
+    #Unsafe("caller holds the channel mutex") {
+        l: rt_ptr<ChannelLedgerLayout>(ledger)
+        l.capacity = grown
+        l.rows = rows
+    }
+}
+
 // Adds `delta` (1 or -1) to the Senders of `channel` that task `control`
 // holds. The control to drop once the mutex is free when its row ends,
 // else 0.
@@ -191,27 +222,7 @@ channel_ledger_add: fn(channel_value: I64, control: I64, delta: I64) -> I64 {
                 l.lost = I64{1}
                 return I64{0}
             }
-            capacity: l.capacity
-            if (count == capacity) {
-                grown: if (capacity == I64{0}) { I64{4} } else { capacity * I64{2} }
-                rows: jet_rt_alloc(grown * I64{16}, I64{8})
-                old: l.rows
-                if (count > I64{0}) {
-                    new_rows: rt_ptr<ChannelLedgerRowLayout>(rows)
-                    old_rows: rt_ptr<ChannelLedgerRowLayout>(old)
-                    ^at: I64{0}
-                    loop at < count {
-                        dst: new_rows.add(at)
-                        src: old_rows.add(at)
-                        dst.control = src.control
-                        dst.held = src.held
-                        at += I64{1}
-                    }
-                }
-                if (capacity != I64{0}) { jet_rt_free(old, capacity * I64{16}, I64{8}) }
-                l.capacity = grown
-                l.rows = rows
-            }
+            channel_ledger_reserve(ledger)
             scheduler_control_retain(control)
             added: rt_ptr<ChannelLedgerRowLayout>(l.rows).add(count)
             added.control = control
@@ -282,6 +293,14 @@ channel_ledger_move: fn(channel_value: I64, delta: I64) {
     }
 }
 
+// Whether the holder task `control` is one a receive's wait can name: no
+// Sender left it uncounted (leaky208), its wait is armed (WaitCycle.jet
+// waitArmed176) and no deadlock record was delivered to it (waitCycle184).
+// Under the wait lock, which keeps an armed holder alive.
+channel_holder_named: fn(control: I64) -> Bool {
+    sync_load(wrapping(control + I64{208})) == I64{0} && sync_load(wrapping(control + I64{176})) != I64{0} && sync_load(wrapping(control + I64{184})) == I64{0}
+}
+
 // The tasks holding `channel`'s Senders, while each waits in an armed wait
 // and the channel is an empty, open, unreserved plain channel whose ledger
 // counts every Sender: how many, each added to `walk` (WaitCycle.jet; 0 for
@@ -303,9 +322,7 @@ channel_senders: fn(channel_value: I64, walk: I64, text: I64) -> I64 {
             loop known && at < count {
                 row: rows_ptr.add(at)
                 control: row.control
-                if (sync_load(wrapping(control + I64{208})) != I64{0} || sync_load(wrapping(control + I64{176})) == I64{0} || sync_load(wrapping(control + I64{184})) != I64{0}) {
-                    known = false
-                }
+                if !channel_holder_named(control) { known = false }
                 held += row.held
                 at += I64{1}
             }

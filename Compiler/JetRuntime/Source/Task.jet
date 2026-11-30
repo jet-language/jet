@@ -182,18 +182,21 @@ task_drop: fn(child: I64) {
         return
     }
     task_live_unlink(child)
+    ^slot: I64{0}
+    ^slot_bytes: I64{0}
     #Unsafe("last task refcount dropped to zero; child is exclusively owned") {
         s: rt_ptr<TaskStateLayout>(child)
         meta: s.owned_meta
-        slot: s.result_slot
+        slot = s.result_slot
         if (s.initialized != I64{0}) { coll_slot_drop(slot, meta) }
-        if (slot != child + I64{160}) { jet_rt_free(slot, coll_size(meta), I64{8}) }
+        slot_bytes = coll_size(meta)
         coll_meta_drop(meta)
         scheduler_control_drop(s.control)
         sync_park_drop(s.completion_park)
         jet_rt_string_drop(s.identity)
         jet_rt_world_drop(s.owned_world)
     }
+    if (slot != child + I64{160}) { jet_rt_free(slot, slot_bytes, I64{8}) }
     context_release(wrapping(child + TASK_CONTEXT))
     jet_rt_free(child, task_state_bytes(), I64{8})
 }
@@ -249,6 +252,7 @@ task_state_new: fn(site: I64, label: I64, env: I64, invoke: I64, release: I64, m
     sync_store(wrapping(control + I64{104}), SCHEDULER_SCOPE_TASK)
     copied: coll_meta_copy(meta)
     slot: if (coll_size(copied) <= I64{24}) { child + I64{160} } else { coll_slot_new(copied) }
+    stack: if (group != I64{0}) { sync_load(wrapping(group + I64{72})) } else { fiber_stack_current() }
     #Unsafe("child is freshly allocated and unpublished during task_state_new") {
         s: rt_ptr<TaskStateLayout>(child)
         s.refs = I64{2}
@@ -259,7 +263,7 @@ task_state_new: fn(site: I64, label: I64, env: I64, invoke: I64, release: I64, m
         s.invoke = invoke
         s.release = release
         s.completion_park = sync_park_new()
-        s.stack = if (group != I64{0}) { sync_load(wrapping(group + I64{72})) } else { fiber_stack_current() }
+        s.stack = stack
         s.group = group
         s.permit = permit
     }
