@@ -1,4 +1,4 @@
-use jet_foundation.[ByteTextPart, DiagnosticFixSafety, expr_span, pattern_binding_names, type_name]
+use jet_foundation.[ByteTextPart, expr_span, pattern_binding_names, type_name]
 
 #Test("generic_module_slots_remain_unresolved_until_sema_without_casing_heuristics") {
     result: parser_test_result("Weird: module<lower>(UPPER: Int) {{ ready: fn() -> Bool {{ return true }} }}\nUse: Weird<String>(32)")
@@ -595,38 +595,4 @@ run: fn(addr: Int) {
     second.init == .PtrFromAddr(alias2, _, elem2, _, _, _) ?? panic("expected Expr.PtrFromAddr for core.mem.Ptr")
     assert_eq(alias2, "core.mem")
     assert_eq(type_name(elem2), "U8")
-}
-
-#Test("retired_live_link_reports_e0183_with_each_shape_edit") {
-    source: `Node: struct {
-    val: Int,
-    next: @Node?,
-}
-Pair: struct {
-    left: Shared<Node>,
-}
-make: fn(p: Node) -> Int {
-    a: @p.val
-    b: @Node{val: 1, next: None}
-    c: Pair{left: @Node{val: 2, next: None}}
-    a
-}`
-    result: parser_test_result(source)
-    codes: [loop diagnostic in result.diagnostics { diagnostic.code }]
-    assert_eq(codes, [String]{"E0183", "E0183", "E0183", "E0183"})
-    edits: [loop diagnostic in result.diagnostics { (diagnostic.edit ?? panic("E0183 carries an edit")).new_text }]
-    assert_eq(edits, [String]{"Shared<Node>", "p.val", "Shared{{Node{{val: 1, next: None}}}}", "Shared{{Node{{val: 2, next: None}}}}"})
-    whats: [loop diagnostic in result.diagnostics { diagnostic.what }]
-    assert_eq(whats, [String]{"`@Node` is a retired live-link type", "`@p.val` links to a place, which is a retired live link", "`@Node{{val: 1, next: None}}` makes a retired live link", "`@Node{{val: 2, next: None}}` makes a retired live link"})
-    assert_eq(result.diagnostics[0].safety, Val(DiagnosticFixSafety.BehaviorPreserving))
-    assert_eq(result.diagnostics[1].safety, Val(DiagnosticFixSafety.NeedsReview))
-    result.program.items[0] == .Struct(node_def) ?? panic("expected Node struct")
-    assert_eq(type_name(node_def.fields[1].ty), "Node?")
-    result.program.items[2] == .Func(make_fn) ?? panic("expected make fn")
-    make_fn.body[0] == .Val(bind_a) ?? panic("expected bind a")
-    bind_a.init == .Field(_, member_a, _, _) ?? panic("`@p.val` reads as `p.val`")
-    assert_eq(member_a, "val")
-    make_fn.body[2] == .Val(bind_c) ?? panic("expected bind c")
-    bind_c.init == .TypedLit(_, pair_body, _, _) ?? panic("expected the Pair literal")
-    assert(pair_body == .Fields(_), "a field holding `@` stays a record field")
 }

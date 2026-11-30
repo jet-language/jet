@@ -39,7 +39,6 @@ Do not hand-edit these rows. Add or change a spelling in Spellings.jet, then rer
 | `#Layout(c, align(N)) / #Layout(c, align(target, N))` | C layout with portable or target-supported explicit alignment |
 | `#Align` | retired standalone alignment marker |
 | `Atomic<T>` | safe lock-free scalar cell |
-| `@` | free: the retired live link (`Shared<T>` shares one object and `Shared.Weak<T>` links back to it), the retired compile-time `@NAME` constant, `@` template name splices and `@` fact spellings are not Jet syntax |
 | `#run` | compiler request: `#run { … }` runs while building; `NAME: #run build_table()` is the only binding that forces compile time (a plain `NAME: value` folds while building when it can); an unbraced `#run` takes one postfix operand, a call, a name or a literal, and anything larger keeps its braces; the `#run` word, `@ { … }` and `prep` are retired |
 | `#if` | build-time branch; unchosen arms are name-checked only |
 | `#loop` | build-time loop over statements or declarations |
@@ -213,15 +212,10 @@ fix drops the `?` where the value is never missing (`cell?.hp = 9` on a
 (`if cell == .Val(item) { item.hp = 9 }`, with `in_place()` for a `T?` held
 in a `^` binding); a fallible value gets none.
 
-**Live links retired; prefix `@` is free** *(2026-11-30, card #7059)*: the
-`@T` live link is gone from the language. `Shared<T>` shares one object,
+**Shared objects** *(card #7059)*: `Shared<T>` shares one object,
 `Shared.Weak<T>` links back to it, and both reach fields directly
-(`bob.parent?.hp -= 1`). A function that read a place through `@x` takes `x`
-as a read parameter instead. Any prefix `@` is E0183 (`Jet.LiveLinkRetired`):
-the parser reads the program as if the `@` were absent and offers the shape's
-edit, `@T` to `Shared<T>` and `@value` to `Shared{value}` as behavior-preserving
-rewrites, and `@x` on a place to `x` for review. Infix `@` keeps naming a
-package source.
+(`bob.parent?.hp -= 1`). A function that reads a place takes it as a read
+parameter. Infix `@` names a package source.
 
 ### Guard-pinned rulings
 
@@ -242,8 +236,8 @@ the type-position union separator.
 properties. Prefix `@` is now the compile-time and fact-read mark; infix `@`
 still separates a package target from its source. A leading `@Rule` in marker
 position produces E0063 with the canonical `#Rule` fix." Its `#` half stands;
-its `@` half is superseded: the ledger above frees prefix `@` (the live link
-it once named is retired) and gives `#run` as the compile-time request.
+its `@` half is superseded: the ledger above gives `#run` as the compile-time
+request.
 
 **U3 / D-SHAPE-MODULEINTERNAL1=A — Module declarations and internal discovery**
 *(ratified 2026-07-15, card #602)*: automatic discovery skips a module whose
@@ -290,17 +284,12 @@ Control flow).
 **S53 — concurrency**: superseded as a deferral. Concurrency is live ratified
 law; see the D-CONC entries above.
 **S81 — `?continue`**: superseded by `expr ?? next` (D-LOOP-CONTROLWORD1=B), now spelled `expr ?? skip` (#7048 A8).
-**`View<str>` — string view type**: retired by D-STR-VIEW-RETIRE1=A. Text is
-`String`, whose slices already share their source's bytes; a written
-`View<str>`, or a `from` clause on a `String` result or parameter, is E2308 with
-an edit to plain `String`. List `View<T>` and its `from` clauses stay.
 **D-MARKER-FAMILY1 / D-MARKERMOVE1/2/3 — two-plane `@`/`#` sigil law**:
 superseded by D-VERDICT-732-1; every marker is back on `#`, `@` is reserved
 for locations/sources.
-**D-MEMREF1 / D-LINK-ITEM1 — `@T` live links and links into list items**:
-superseded by the zero-magic memory trio (card #7059); `Shared<T>` and
-`Shared.Weak<T>` share and link back, a place is a read parameter, and prefix
-`@` is E0183.
+**D-MEMREF1 / D-LINK-ITEM1**: superseded by the zero-magic memory trio (card
+#7059): `Shared<T>` shares one object, `Shared.Weak<T>` links back to it, and
+a place is a read parameter.
 **D-CTMARKER1 — `$name` splice marker**: retired outright by D-META-STAGE1=B;
 `$` is the one compile-time mark, not a splice-only sigil.
 **D-AUTH-AMBIENT1 — manifest-less beginner default**: superseded by

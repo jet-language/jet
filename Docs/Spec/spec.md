@@ -2743,9 +2743,8 @@ window `xs[i..i].in_place()`. A `slot: fn(m: ^[String: [Int]], key: String) ->
 ViewMut<[Int]> from m` whose body binds `w: m[key].in_place()` and returns `w` lets the
 caller edit the entry by `s[0].push(1)`. A missing key stops as `m[key]` does,
 and while the window lives the map cannot gain or lose entries (E0220, E0212).
-Text has no view type: a written `View<str>`, and a `from` clause on a `String`
-result or parameter, are retired (E2308, D-STR-VIEW-RETIRE1=A). Text crosses a
-boundary as a plain `String`, whose slices already share their source's bytes.
+Text crosses a boundary as a plain `String`, whose slices already share their
+source's bytes.
 
 An ordinary owned field owns its value:
 
@@ -2843,13 +2842,10 @@ identity. Adding, removing, or changing a possible source changes the API digest
 and is a breaking provenance change. The IR builder receives only sema-approved provenance
 and lowering flags; it does not infer owners, overlaps, lifetimes, or escapes.
 
-The live link `@` is retired (E0183). One object is shared through `Shared<T>`
-and linked back to through `Shared.Weak<T>`, whose fields read and write
-directly (`bob.parent?.hp -= 1`); a function that read one place through a
-link takes that place as a read parameter. The parser reads the program as if
-the `@` were absent and offers each shape's edit: `@T` becomes `Shared<T>` and
-`@value` becomes `Shared{value}`, both behavior-preserving; `@x` on a place
-drops the `@`, and its read-parameter rewrite needs review. Prefix `@` is free.
+One object is shared through `Shared<T>` and linked back to through
+`Shared.Weak<T>`, whose fields read and write directly
+(`bob.parent?.hp -= 1`); a function that reads one place takes that place as a
+read parameter.
 
 A method's field footprint (D-METHOD-FOOTPRINT1=A) is the set of receiver
 fields its body reads or changes through `self`, including the footprints of
@@ -2947,8 +2943,8 @@ print("padded still readable: {padded}")
 A local view may chain another string-view operation, be interpolated, or be
 copied with `.copy()`. An owning destination holds it as any slice is held (see
 String storage); returning it does not move the original owner. Text crosses a
-function boundary as a plain `String`: there is no string view type and no
-`from` clause on a `String` result or parameter (E2308, D-STR-VIEW-RETIRE1=A).
+function boundary as a plain `String`, whose slices already share their
+source's bytes.
 Under `copies: .Explicit`, reading a local view where an owned `String` is
 needed is E2307 until the copy is written. See
 [`string_view.jet`](../../Examples/Memory/Views/StringView.jet) and

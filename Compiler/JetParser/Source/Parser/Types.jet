@@ -7,8 +7,6 @@ use {
         CallablePolicy,
         CallablePolicyChain,
         CallContractRow,
-        DiagnosticFixApplicability,
-        DiagnosticFixSafety,
         EffectRowEntry,
         FunctionCallMetadata,
         FunctionDefaultRef,
@@ -22,9 +20,7 @@ use {
         Type,
         TypeTupleField,
         diagnostic_from_registry,
-        diagnostic_registry_with_edit_grade,
         diagnostic_with_edit,
-        diagnostic_with_migration_edit,
         type_name,
         type_union_sort,
         foundation_named_type,
@@ -33,7 +29,6 @@ use {
         name_index,
     ]
     jet_lexer.[
-        TOKEN_AT,
         TOKEN_BANG,
         TOKEN_COLON,
         TOKEN_COMMA,
@@ -283,36 +278,6 @@ parser_add_type_mark_error: fn(state: ^JetParserState, code: String, span: Span,
     state.diagnostics.push(diagnostic_with_edit(diagnostic, TextEdit{span: span, new_text: replacement}))
 }
 
-// The shapes of the retired live link `@` (E0183): a type `@T`, a fresh
-// object `@Name{…}` or `@make()`, and a link to a place `@x`, `@x.field`,
-// `@list[i]`.
-ParserRetiredLink: enum {
-    Type,
-    Object,
-    Place,
-}
-
-// E0183 at a retired `@` whose operand spans `operand`. The edit writes the
-// shape's replacement: `Shared<T>` and `Shared{…}` keep the program's
-// meaning; a place link becomes a read parameter, which needs review. The
-// caller reads the operand as if the `@` were absent. The lexer may read the
-// `@` and the operand's first word as one token (`@hero`), which starts
-// before `operand`, so the text is rebuilt over the whole link and the
-// operand's bytes are cut from it (parser_source_text keeps offsets).
-parser_report_retired_link: fn(state: ^JetParserState, at: Int, operand: Span, shape: ParserRetiredLink) {
-    whole: Span{start: at, end: operand.end}
-    linked: parser_source_text(state, whole).bytes()
-    cut: operand.start - at
-    text: if cut >= 0 && cut <= linked.len() { String.from_bytes(linked[cut..<linked.len()]) !! "" } else { "" }
-    why: "Jet shares one object through `Shared<T>` and links back to it through `Shared.Weak<T>`; the `@` live link is retired"
-    report: if shape == {
-        .Type -> diagnostic_registry_with_edit_grade(diagnostic_from_registry("E0183", Val(whole), "`@{text}` is a retired live-link type", why, "Write `Shared<{text}>`."), TextEdit{span: whole, new_text: "Shared<{text}>"}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
-        .Object -> diagnostic_registry_with_edit_grade(diagnostic_from_registry("E0183", Val(whole), "`@{text}` makes a retired live link", why, "Write `Shared{{{text}}}`."), TextEdit{span: whole, new_text: "Shared{{{text}}}"}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
-        .Place -> diagnostic_registry_with_edit_grade(diagnostic_from_registry("E0183", Val(whole), "`@{text}` links to a place, which is a retired live link", "A record cannot hold a borrow of one place; the code that reads the place takes it as a read parameter", "Pass `{text}` as a read parameter to each function that reads it, ahead of the record that held the link."), TextEdit{span: whole, new_text: text}, DiagnosticFixApplicability.Suggested, DiagnosticFixSafety.NeedsReview)
-    }
-    parser_add_report(^state, report)
-}
-
 parser_parse_type_union: fn(state: ^JetParserState, depth: Int) -> ParsedType {
     ty: parser_parse_type_atom(^state, depth + 1)
     parser_parse_type_union_tail(^state, ty, depth + 1)
@@ -442,12 +407,6 @@ parser_parse_type_base: fn(state: ^JetParserState, depth: Int) -> ParsedType {
             elem: parser_parse_type_atom(^state, depth + 1)
             ParsedType{ty: Type.Apply{name: "Ptr", args: [Type]{elem.ty}}, span: parser_cover(start.span, elem.span)}
         }
-        TOKEN_AT -> {
-            parser_bump(^state)
-            elem: parser_parse_type_atom(^state, depth + 1)
-            parser_report_retired_link(^state, start.span.start, elem.span, ParserRetiredLink.Type)
-            ParsedType{ty: elem.ty, span: parser_cover(start.span, elem.span)}
-        }
         TOKEN_KW_FN -> parser_parse_function_type(^state, depth + 1)
         TOKEN_LBRACKET -> parser_parse_collection_type(^state, depth + 1)
         TOKEN_LPAREN -> parser_parse_tuple_type(^state, depth + 1)
@@ -469,13 +428,7 @@ parser_parse_type_base: fn(state: ^JetParserState, depth: Int) -> ParsedType {
                 return ParsedType{ty: Type.Named{name: "__jet_error"}, span: start.span}
             }
             parser_bump(^state)
-            raw_name: parser_value(state, start)
-            ^is_link: false
-            ^name: raw_name
-            if kind == TOKEN_IDENT && !site_value && state.derive_template_depth == 0 && raw_name.starts_with("@") && raw_name.len() > 1 {
-                is_link = true
-                name = String.from_bytes(raw_name.bytes()[1..<raw_name.bytes().len()]) !! ""
-            }
+            ^name: parser_value(state, start)
             ^end: start.span
             ^head: start.span
             if site_value {
@@ -491,9 +444,7 @@ parser_parse_type_base: fn(state: ^JetParserState, depth: Int) -> ParsedType {
                 end = member.span
             }
             if parser_current_kind(^state) == TOKEN_LT {
-                applied: parser_parse_applied_type(^state, name, parser_cover(start.span, end), depth + 1)
-                if is_link { parser_report_retired_link(^state, start.span.start, Span{start: start.span.start + 1, end: applied.span.end}, ParserRetiredLink.Type) }
-                return applied
+                return parser_parse_applied_type(^state, name, parser_cover(start.span, end), depth + 1)
             }
             // `Box<>`: `<>` is one token, the value a pipe step receives, so
             // an empty type-argument list is read and refused here.
@@ -502,7 +453,6 @@ parser_parse_type_base: fn(state: ^JetParserState, depth: Int) -> ParsedType {
                 diagnostic: diagnostic_from_registry("E0440", Val(empty.span), "`{name}<>` has an empty type-argument list", "A type's arguments go between `<` and `>`; `<>` lists none, so it only adds noise", "Write the type arguments, such as `{name}<Int>`, or drop the `<>`")
                 state.diagnostics.push(diagnostic_with_edit(diagnostic, TextEdit{span: empty.span, new_text: ""}))
                 base_ty: parser_named_type(state, name)
-                if is_link { parser_report_retired_link(^state, start.span.start, Span{start: start.span.start + 1, end: empty.span.end}, ParserRetiredLink.Type) }
                 return ParsedType{ty: base_ty, span: parser_cover(start.span, empty.span)}
             }
             // E0119: a fact read `T.reflect().fact`, a build fact such as
@@ -521,7 +471,6 @@ parser_parse_type_base: fn(state: ^JetParserState, depth: Int) -> ParsedType {
                 parser_add_error_code(^state, "E0119", head, "`{name}` is a fact value, not a type", "facts classify values at compile time; they do not mint or select types", "read the fact in a compile-time value position instead")
             }
             base_ty: parser_named_type(state, name)
-            if is_link { parser_report_retired_link(^state, start.span.start, Span{start: start.span.start + 1, end: end.end}, ParserRetiredLink.Type) }
             ParsedType{ty: base_ty, span: parser_cover(start.span, end)}
         }
     }
@@ -966,14 +915,7 @@ parser_parse_function_type_with_once: fn(state: ^JetParserState, depth: Int, sta
     }
     if result == None && parser_current_kind(^state) == TOKEN_BANG { parser_refuse_lone_failure_mark(^state) }
     owners: [loop index in 0..<names.len() { if names[index] == "" { "_{index}" } else { names[index] } }]
-    result_end: parser_lookahead(^state, -1).span.end
-    from_start: parser_current(^state).span.start
-    ^return_view: parser_parse_opt_declared_view_from(^state, owners)
-    if return_view != None && parser_string_from_slot(returned) {
-        clause_end: parser_lookahead(^state, -1).span.end
-        parser_report_retired_string_from(^state, result_end, from_start, clause_end)
-        return_view = None
-    }
+    return_view: parser_parse_opt_declared_view_from(^state, owners)
     // An effect row comes right after the parameters; one after the result
     // is not a function type, so it gets the generic parse error.
     if effect_bound == None && parser_func_effect_starts_here(^state) {
@@ -1048,47 +990,7 @@ parser_parse_applied_type: fn(state: ^JetParserState, name: String, prefix: Span
     }
     close: parser_type_gt_span(^state)
     span: parser_cover(prefix, close)
-    if parser_retired_string_view(name, args) {
-        parser_report_retired_string_view(^state, span)
-        return ParsedType{ty: Type.String, span: span}
-    }
     ParsedType{ty: parser_apply_named_type(name, args), span: span}
-}
-
-// `View<str>` left the language: text is a plain `String`, whose slices
-// already share their bytes. A list `View<T>` stays.
-parser_retired_string_view: fn(name: String, args: [Type]) -> Bool {
-    if name != "View" || args.len() != 1 { return false }
-    args[0] == (Type.Named{name: "str"}) || args[0] == (Type.Apply{name: "str", args: [Type]{}})
-}
-
-// E2308 at a written `View<str>`: the migration edit writes `String`, and the
-// type recovers as `String`, so nothing after it reads a string view slot.
-parser_report_retired_string_view: fn(state: ^JetParserState, span: Span) {
-    if parser_aborting(^state) { return }
-    diagnostic: diagnostic_from_registry("E2308", Val(span), "`View<str>` is no longer a type", "text is one type, `String`: a `String` slice already shares its source's bytes, so a separate string view type adds nothing", "write `String`")
-    state.diagnostics.push(diagnostic_with_migration_edit(diagnostic, TextEdit{span: span, new_text: "String"}))
-}
-
-// A `from` clause on a slot whose written type is a `String`: a `String`
-// result or argument borrows from nothing, so the clause has nothing to name.
-parser_string_from_slot: fn(ty: Type?) -> Bool {
-    written: ty ?? return false
-    if written == {
-        .String -> true
-        .Option(inner) -> inner == Type.String
-        .Result(ok, _) -> ok == Type.String || ok == (Type.Option{inner: Type.String})
-        .Int | .Float | .Bool | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
-}
-
-// E2308 at a `from` clause (`from_start..end` of the source) on a `String`
-// slot: the migration edit deletes it with the space before it (from
-// `cut_start`), and the slot recovers with no provenance.
-parser_report_retired_string_from: fn(state: ^JetParserState, cut_start: Int, from_start: Int, end: Int) {
-    if parser_aborting(^state) { return }
-    diagnostic: diagnostic_from_registry("E2308", Val(Span{start: from_start, end: end}), "a `String` takes no `from` clause", "a `String` owns its text, so a `String` result or parameter borrows from nothing for `from` to name", "delete the `from` clause")
-    state.diagnostics.push(diagnostic_with_migration_edit(diagnostic, TextEdit{span: Span{start: cut_start, end: end}, new_text: ""}))
 }
 
 // One written type argument. An integer literal is the argument of a
