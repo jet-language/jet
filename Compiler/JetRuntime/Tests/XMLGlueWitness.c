@@ -8,11 +8,10 @@
 #include <stdio.h>
 #include <string.h>
 #include "JetStringValue.h"
-typedef struct { unsigned char *data; int64_t length, capacity; } Text;
 typedef struct { int64_t tag; } Enum;
 typedef struct {
     int64_t kind, byte_present, byte_offset, line_present, line, column_present, column;
-    JET_TEXT_SLOT(Text, path); JET_TEXT_SLOT(Text, reason);
+    JetString path, reason;
 } Error;
 typedef struct { int64_t encoding, lexical; } Render;
 _Static_assert(sizeof(Error)==104 && offsetof(Error,path)==56 && offsetof(Error,column)==48, "XML error ABI");
@@ -21,8 +20,8 @@ _Static_assert(sizeof(Enum)==8, "XML enum ABI");
 extern void jet_rt_alloc_init(void);
 extern void *jet_rt_alloc(int64_t,int64_t);
 extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);
-extern Text *jet_rt_string_from_static(const void *,int64_t);
-extern void jet_rt_string_drop(Text *);
+extern void jet_rt_string_from_static_into(JetString *,const void *,int64_t);
+extern void jet_rt_string_drop(JetString *);
 extern int64_t jet_int_owned_from_i64(int64_t);
 extern int64_t jet_int_owned_to_i64(int64_t);
 extern int64_t jet_int_add(int64_t,int64_t);
@@ -36,7 +35,7 @@ extern bool jet_rt_handle_eq_xml_encoding(Enum *,Enum *);
 extern Enum *jet_rt_handle_clone_xml_lexical_policy(Enum *);
 extern void jet_rt_handle_drop_xml_lexical_policy(Enum *);
 extern bool jet_rt_handle_eq_xml_lexical_policy(Enum *,Enum *);
-extern Error *jet_rt_record_new_xml_error(int64_t,const int64_t *,const int64_t *,const int64_t *,Text *,Text *);
+extern Error *jet_rt_record_new_xml_error(int64_t,const int64_t *,const int64_t *,const int64_t *,const JetString *,const JetString *);
 extern Error *jet_rt_handle_clone_xml_error(Error *);
 extern void jet_rt_handle_drop_xml_error(Error *);
 extern bool jet_rt_handle_eq_xml_error(Error *,Error *);
@@ -75,28 +74,40 @@ static void watch(void *p,int64_t bytes,int64_t align) {
     watched[count].pointer=p; watched[count].bytes=bytes;
     watched[count].align=align; watched[count++].frees=0;
 }
-static void watch_text(Text *t) { watch((char *)(t)-8,104,8); if((const char *)t->data!=(const char *)t+32) watch(t->data,t->capacity,1); }
-static void watch_error(Error *e) { watch(e,sizeof(Error),8); watch_text(e->path); watch_text(e->reason); }
-// Heap text is [count][data,len,cap,cache]; the owner count is the word before.
-static int64_t owners(Text *t) { return *(int64_t *)((char *)t-8)&INT64_C(0x3fffffffffffffff); }
+static void watch_text(const JetString *t) { jet_string_watch_blocks(t,watch); }
+static void watch_error(Error *e) { watch(e,sizeof(Error),8); watch_text(&e->path); watch_text(&e->reason); }
+// An owned heap text is [count][data,len,cap,cache]; the owner count is the
+// word before. Every owned text here is past the compact sizes.
+static int64_t owners(const JetString *t) {
+    assert(jet_string_is_owned(t) && !(t->w2&JET_STRING_COMPACT));
+    return *(int64_t *)(uintptr_t)(jet_string_owner(t)-8)&INT64_C(0x3fffffffffffffff);
+}
+static JetString owned(const void *s,size_t n) { JetString t; jet_rt_string_from_static_into(&t,s,(int64_t)n); return t; }
 // An owned copy of t whose first byte differs: clones share t's bytes, so a
 // differing field is a different text, never a write through a shared one.
-static Text *flipped(Text *t) {
-    char raw[64]; assert(t->length>0 && t->length<=64);
-    memcpy(raw,t->data,(size_t)t->length); raw[0]^=1;
-    return jet_rt_string_from_static(raw,t->length);
+static JetString flipped(const JetString *t) {
+    char raw[64]; int64_t n=jet_string_len(t); assert(n>0 && n<=64);
+    memcpy(raw,jet_string_data(t),(size_t)n); raw[0]^=1;
+    return owned(raw,(size_t)n);
 }
 static void done(void) {
     assert(intercepted>0);
     for(size_t i=0;i<count;++i) assert(watched[i].frees==1);
     count=0;
 }
-static Text *text(const char *s) { return jet_rt_string_from_static(s,(int64_t)strlen(s)); }
+// A field cloned from `source` holds its bytes: inline when they fit, else
+// sharing the source's owner.
+static void cloned(const JetString *field,const JetString *source) {
+    int64_t n=jet_string_len(source);
+    assert(jet_string_len(field)==n && memcmp(jet_string_data(field),jet_string_data(source),(size_t)n)==0);
+    if(jet_string_is_owned(source)) assert(jet_string_owner(field)==jet_string_owner(source) && owners(source)==2);
+    else assert(jet_string_is_inline(field));
+}
 static Error *error(int64_t kind,const int64_t *offset,const int64_t *line,const int64_t *column,const char *path,const char *reason) {
-    Text *p=text(path), *r=text(reason);
-    Error *e=jet_rt_record_new_xml_error(kind,offset,line,column,p,r);
-    assert(e->path==p && e->reason==r && owners(p)==2 && owners(r)==2);
-    jet_rt_string_drop(p); jet_rt_string_drop(r);
+    JetString p=owned(path,strlen(path)), r=owned(reason,strlen(reason));
+    Error *e=jet_rt_record_new_xml_error(kind,offset,line,column,&p,&r);
+    cloned(&e->path,&p); cloned(&e->reason,&r);
+    jet_rt_string_drop(&p); jet_rt_string_drop(&r);
     return e;
 }
 static void value_is(const JetString *v,const char *s) { assert(jet_string_len(v)==(int64_t)strlen(s)); assert(memcmp(jet_string_data(v),s,strlen(s))==0); }
@@ -105,7 +116,7 @@ static void rendered(Error *e,const char *golden) {
     JetString a=jet_rt_handle_show_xml_error(e), b=jet_rt_handle_display_xml_error(e), c=jet_rt_handle_debug_xml_error(e);
     value_is(&a,golden); value_is(&b,golden); value_is(&c,golden);
     jet_string_watch_blocks(&a,watch); jet_string_watch_blocks(&b,watch); jet_string_watch_blocks(&c,watch);
-    jet_rt_string_drop((Text *)(void *)&a); jet_rt_string_drop((Text *)(void *)&b); jet_rt_string_drop((Text *)(void *)&c); done();
+    jet_rt_string_drop(&a); jet_rt_string_drop(&b); jet_rt_string_drop(&c); done();
 }
 static void enum_cases(int64_t variants,Enum *(*clone)(Enum *),void (*drop)(Enum *),bool (*eq)(Enum *,Enum *)) {
     for(int64_t i=0;i<variants;++i) {
@@ -129,11 +140,15 @@ static void render_options(void) {
     }
     jet_rt_handle_drop_xml_render_options(NULL);
 }
+// Past the compact sizes, so the records share it by owner count.
+static const char long_reason[]="oops: the closing tag names another element";
 static void error_cases(void) {
     int64_t hi=jet_int_owned_from_i64(INT64_MAX), lo=jet_int_owned_from_i64(INT64_MIN);
-    Error *a=error(2,&hi,&lo,&hi,"/\xcf\x80","oops"), *b=jet_rt_handle_clone_xml_error(a);
-    // Records are reallocated; constructor and clone share the texts by owner count.
-    assert(a!=b && a->path==b->path && a->reason==b->reason && owners(a->path)==2 && owners(a->reason)==2);
+    Error *a=error(2,&hi,&lo,&hi,"/\xcf\x80",long_reason), *b=jet_rt_handle_clone_xml_error(a);
+    // Records are reallocated; a short path is inline in each, and the long
+    // reason is shared by owner count.
+    assert(a!=b && jet_string_is_inline(&a->path) && jet_string_is_inline(&b->path));
+    assert(jet_string_owner(&a->reason)==jet_string_owner(&b->reason) && owners(&a->reason)==2);
     assert(jet_rt_handle_eq_xml_error(a,a) && jet_rt_handle_eq_xml_error(a,b));
     assert(a->byte_offset==INT64_MAX && a->line==INT64_MIN && a->column==INT64_MAX);
     int64_t out1, out2, line, column;
@@ -147,18 +162,18 @@ static void error_cases(void) {
     assert(jet_int_owned_to_i64(line)==INT64_MIN && jet_int_owned_to_i64(column)==INT64_MAX);
     jet_rt_int_drop(out1); jet_rt_int_drop(out2); jet_rt_int_drop(line); jet_rt_int_drop(column);
     assert(jet_rt_record_get_xml_error_kind(a)==2);
-    Text *fp=a->path, *fr=a->reason; JetString p=jet_rt_record_get_xml_error_path(a), r=jet_rt_record_get_xml_error_reason(a);
-    // Short fields read inline: the records keep the only owners of their texts.
-    assert(fp==b->path && fr==b->reason && jet_string_is_inline(&p) && jet_string_is_inline(&r) && owners(fp)==2 && owners(fr)==2);
+    JetString p=jet_rt_record_get_xml_error_path(a), r=jet_rt_record_get_xml_error_reason(a);
+    // The short path reads inline; the long reason's read is one more owner.
+    assert(jet_string_is_inline(&p) && jet_string_owner(&r)==jet_string_owner(&a->reason) && owners(&r)==3);
     int64_t *fields[]={&b->kind,&b->byte_present,&b->byte_offset,&b->line_present,&b->line,&b->column_present,&b->column};
     for(size_t i=0;i<7;++i) { *fields[i]^=1; assert(!jet_rt_handle_eq_xml_error(a,b)); *fields[i]^=1; }
-    Text *kept=b->path,*other=flipped(kept); b->path=other; assert(!jet_rt_handle_eq_xml_error(a,b)); b->path=kept; jet_rt_string_drop(other);
-    kept=b->reason; other=flipped(kept); b->reason=other; assert(!jet_rt_handle_eq_xml_error(a,b)); b->reason=kept; jet_rt_string_drop(other);
-    rendered(a,"XML MismatchedTag at byte 9223372036854775807, line -9223372036854775808, column 9223372036854775807, path /\xcf\x80: oops");
+    JetString kept=b->path, other=flipped(&kept); b->path=other; assert(!jet_rt_handle_eq_xml_error(a,b)); b->path=kept; jet_rt_string_drop(&other);
+    kept=b->reason; other=flipped(&kept); b->reason=other; assert(!jet_rt_handle_eq_xml_error(a,b)); b->reason=kept; jet_rt_string_drop(&other);
+    rendered(a,"XML MismatchedTag at byte 9223372036854775807, line -9223372036854775808, column 9223372036854775807, path /\xcf\x80: oops: the closing tag names another element");
     watch_error(a); watch_error(b); jet_rt_handle_drop_xml_error(a); jet_rt_handle_drop_xml_error(b);
-    // The inline values outlive both records, whose texts go with them.
-    done(); value_is(&p,"/\xcf\x80"); value_is(&r,"oops");
-    jet_rt_string_drop((Text *)(void *)&p); jet_rt_string_drop((Text *)(void *)&r);
+    // The read values outlive both records; the reason's blocks go with the last owner.
+    value_is(&p,"/\xcf\x80"); value_is(&r,long_reason);
+    jet_rt_string_drop(&p); jet_rt_string_drop(&r); done();
     int64_t zero=0;
     a=error(0,NULL,NULL,NULL,"","x"); b=error(0,&zero,NULL,NULL,"","x");
     assert(!jet_rt_handle_eq_xml_error(a,b));

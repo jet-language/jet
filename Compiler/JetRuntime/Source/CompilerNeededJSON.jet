@@ -32,7 +32,9 @@ compiler_json_ws: fn(state: I64) {
     }
 }
 
-compiler_json_error_owned: fn(state: I64, reason: I64) -> I64 {
+// A fresh EncodingError at the parser's line, stored as the parse's error;
+// the caller writes its reason slot.
+compiler_json_error_record: fn(state: I64) -> I64 {
     error: jet_rt_alloc(ENCODING_ERROR_BYTES, I64{8})
     encoding_store(wrapping(error + ENCODING_ERROR_FORMAT), I64{0})
     encoding_store(wrapping(error + ENCODING_ERROR_KIND), I64{0})
@@ -41,15 +43,15 @@ compiler_json_error_owned: fn(state: I64, reason: I64) -> I64 {
     encoding_store(wrapping(error + ENCODING_ERROR_LINE), rt_text_word(wrapping(state + I64{24})))
     encoding_store(wrapping(error + ENCODING_ERROR_COLUMN_PRESENT), I64{0})
     encoding_store(wrapping(error + ENCODING_ERROR_COLUMN), I64{0})
-    encoding_store(wrapping(error + ENCODING_ERROR_PATH), rt_text_copy(I64{1}, I64{0}))
-    encoding_store(wrapping(error + ENCODING_ERROR_REASON), reason)
+    rt_text_put_inline(wrapping(error + ENCODING_ERROR_PATH), I64{0}, I64{0})
     encoding_store(wrapping(error + ENCODING_ERROR_CAUSE), I64{0})
     rt_text_store(wrapping(state + I64{32}), error)
-    I64{0}
+    error
 }
 
 compiler_json_error: fn(state: I64, reason: I64) -> I64 {
-    compiler_json_error_owned(state, rt_text_clone(reason))
+    jet_rt_string_clone_into(wrapping(compiler_json_error_record(state) + ENCODING_ERROR_REASON), reason)
+    I64{0}
 }
 
 compiler_json_hex4: fn(state: I64) -> I64 {
@@ -270,7 +272,7 @@ compiler_json_container: fn(state: I64, depth: I64, object: Bool) -> I64 {
                 jet_rt_string_builder_push(reason, key)
                 rt_text_push_scalar(reason, I64{96})
                 jet_rt_string_drop(key)
-                ^_: compiler_json_error_owned(state, rt_text_finish(reason))
+                jet_rt_string_builder_finish_into(wrapping(compiler_json_error_record(state) + ENCODING_ERROR_REASON), reason)
                 break
             }
         }
