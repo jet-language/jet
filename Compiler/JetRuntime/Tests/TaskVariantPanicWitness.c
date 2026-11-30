@@ -8,6 +8,7 @@
 #include <string.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include "JetStringValue.h"
 
 typedef struct { unsigned char *data; int64_t length, capacity; } Text;
 #define WORD(p) ((int64_t)(uintptr_t)(p))
@@ -52,7 +53,7 @@ extern void jet_rt_handle_drop_process_spec(int64_t);
 extern int64_t jet_rt_record_new_terminal_size(int64_t, int64_t);
 extern int64_t jet_rt_record_new_terminal_policy(int64_t, int64_t);
 extern int64_t jet_rt_record_new_text_width(int64_t, int64_t);
-extern int64_t jet_string_slice(int64_t, int64_t, int64_t, int64_t, int64_t);
+extern void jet_string_slice_into(JetString *, int64_t, int64_t, int64_t, int64_t, int64_t);
 extern int64_t jet_rt_native_bits_new(void);
 extern bool jet_bitset_add(int64_t, int64_t);
 extern int64_t jet_bit_set_len(int64_t);
@@ -98,8 +99,8 @@ extern int64_t jet_rt_record_new_jet_memo_stats(int64_t, int64_t, int64_t, int64
 extern int64_t jet_rt_record_new_encoding_limits(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
 extern int64_t jet_rt_record_new_log_span(int64_t, int64_t);
 extern int64_t jet_rt_record_new_plugin_frame(int64_t, int64_t, int64_t);
-extern int64_t jet_string_repeat(int64_t, int64_t);
-extern int64_t jet_string_slice_builtin(int64_t, int64_t, int64_t);
+extern void jet_string_repeat_into(JetString *, int64_t, int64_t);
+extern void jet_string_slice_builtin_into(JetString *, int64_t, int64_t, int64_t);
 extern void jet_rt_native_channel(int64_t, int64_t, int64_t, int64_t);
 extern int64_t jet_rt_native_receiver_clone(int64_t);
 extern void jet_rt_native_receiver_drop(int64_t);
@@ -268,11 +269,13 @@ static void run_int_stop(int64_t test) {
     else if (test == 50) assert(jet_rt_record_new_terminal_size(80, big) == 0);
     else if (test == 51) assert(jet_rt_record_new_watch_event(0, 0, WORD(&key), WORD(&key), 0, big) == 0);
     else if (test == 52) assert(jet_rt_record_new_encoding_limits(1, 1, 1, WORD(&one), big, 1) == 0);
-    else if (test == 53) assert(jet_string_repeat(WORD(&key), big) == 0);
-    else if (test >= 54 && test <= 56) {
-        assert(jet_string_slice(WORD(&key), test == 54 ? big : 0, test == 55 ? big : 1, WORD(&key), test == 56 ? big : 0) == 0);
-    } else if (test == 57 || test == 58) {
-        assert(jet_string_slice_builtin(WORD(&key), test == 57 ? big : 0, test == 58 ? big : 1) == 0);
+    else if (test >= 53 && test <= 58) {
+        /* A stopped String route leaves the empty text in its cell. */
+        JetString out = jet_string_static("unwritten");
+        if (test == 53) jet_string_repeat_into(&out, WORD(&key), big);
+        else if (test <= 56) jet_string_slice_into(&out, WORD(&key), test == 54 ? big : 0, test == 55 ? big : 1, WORD(&key), test == 56 ? big : 0);
+        else jet_string_slice_builtin_into(&out, WORD(&key), test == 57 ? big : 0, test == 58 ? big : 1);
+        assert(jet_string_is_inline(&out) && jet_string_len(&out) == 0);
     } else if (test == 59) jet_rt_native_channel(1, big, a, b);
     else if (test >= 60 && test <= 62) {
         int64_t tx = 0, rx = 0;
@@ -420,7 +423,9 @@ static void run_stop(int64_t mode) {
     } else if (mode == 15 || mode == 16) {
         assert(jet_rt_record_new_text_width(mode == 15 ? 2 : 0, mode == 16 ? 2 : 0) == 0);
     } else if (mode == 17) {
-        assert(jet_string_slice(WORD(&key), 0, 1, WORD(&other), -1) == 0);
+        JetString out = jet_string_static("unwritten");
+        jet_string_slice_into(&out, WORD(&key), 0, 1, WORD(&other), -1);
+        assert(jet_string_is_inline(&out) && jet_string_len(&out) == 0);
     } else if (mode == 18) {
         int64_t bits = jet_rt_native_bits_new();
         int64_t last = jet_int_owned_from_i64(INT64_MAX);
@@ -457,7 +462,8 @@ static void run_stop(int64_t mode) {
         jet_rt_handle_drop_jet_counter(counter);
     } else if (mode == 26 || mode == 27) {
         int64_t empty = jet_coll_chain();
-        int64_t keys[1] = {WORD(&key)};
+        /* The keys are a List of String values. */
+        JetString keys[1] = {jet_string_of_handle(&key)};
         int64_t chain = jet_coll_chain_push(empty, WORD(keys), 1, 0, 0);
         jet_rt_handle_drop_jet_chain(empty);
         int64_t sentinel = INT64_C(0x12345678);

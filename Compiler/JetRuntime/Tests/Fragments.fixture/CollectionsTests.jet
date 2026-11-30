@@ -343,6 +343,12 @@ coll_test_short_text: fn(word: I64, length: I64) -> I64 {
     text
 }
 
+// A borrowed String value of `text` at `slot` (rt_text_view_into): a List
+// element a route reads.
+coll_test_put: fn(slot: I64, text: I64) {
+    rt_text_view_into(slot, text, I64{0}, rt_text_len(text))
+}
+
 coll_test_ordered_map: fn() {
     snapshot: jet_rt_alloc(I64{64}, I64{8})
     ^width: I64{32}
@@ -393,16 +399,12 @@ coll_test_ordered_map: fn() {
     jet_rt_string_drop(original_value)
     coll_test_require(jet_coll_map_keys(two, out) == I64{2})
     keys: trap_word(out)
-    coll_test_require(jet_rt_string_eq(trap_word(keys), a) && jet_rt_string_eq(trap_word(keys + I64{8}), b))
-    jet_rt_string_drop(trap_word(keys))
-    jet_rt_string_drop(trap_word(keys + I64{8}))
-    jet_rt_free(keys, I64{16}, I64{8})
+    coll_test_require(jet_rt_string_eq(keys, a) && jet_rt_string_eq(keys + RT_TEXT_VALUE_BYTES, b))
+    coll_test_text_slots_drop(keys, I64{2})
     coll_test_require(jet_coll_map_values(two, out) == I64{2})
     values: trap_word(out)
-    coll_test_require(jet_rt_string_eq(trap_word(values), nul) && jet_rt_string_eq(trap_word(values + I64{8}), y))
-    jet_rt_string_drop(trap_word(values))
-    jet_rt_string_drop(trap_word(values + I64{8}))
-    jet_rt_free(values, I64{16}, I64{8})
+    coll_test_require(jet_rt_string_eq(values, nul) && jet_rt_string_eq(values + RT_TEXT_VALUE_BYTES, y))
+    coll_test_text_slots_drop(values, I64{2})
     missing_copy: jet_coll_map_remove(one, b)
     removed: jet_coll_map_remove(two, a)
     coll_test_require(missing_copy != one && jet_coll_map_len(missing_copy) == I64{1})
@@ -436,13 +438,14 @@ coll_test_ordered_map: fn() {
     jet_rt_free(snapshot, I64{64}, I64{8})
 }
 
+// Drops a route's column of `length` String values and frees it.
 coll_test_text_slots_drop: fn(data: I64, length: I64) {
     ^at: I64{0}
     loop at < length {
-        jet_rt_string_drop(trap_word(data + at * I64{8}))
+        jet_rt_string_drop(data + at * RT_TEXT_VALUE_BYTES)
         at += I64{1}
     }
-    if (length != I64{0}) { jet_rt_free(data, length * I64{8}, I64{8}) }
+    if (length != I64{0}) { jet_rt_free(data, length * RT_TEXT_VALUE_BYTES, I64{8}) }
 }
 
 coll_test_counter: fn() {
@@ -457,11 +460,11 @@ coll_test_counter: fn() {
     a: coll_test_short_text(I64{97}, I64{1})
     b: coll_test_short_text(I64{98}, I64{1})
     c: coll_test_short_text(I64{99}, I64{1})
-    keys: jet_rt_alloc(I64{24}, I64{8})
+    keys: jet_rt_alloc(I64{3} * RT_TEXT_VALUE_BYTES, I64{8})
     out: jet_rt_alloc(I64{8}, I64{8})
-    trap_store(keys, a)
-    trap_store(keys + I64{8}, b)
-    trap_store(keys + I64{16}, a)
+    coll_test_put(keys, a)
+    coll_test_put(keys + RT_TEXT_VALUE_BYTES, b)
+    coll_test_put(keys + I64{2} * RT_TEXT_VALUE_BYTES, a)
     empty: jet_coll_counter()
     from: jet_coll_counter_from(keys, I64{3})
     clone: jet_rt_handle_clone_jet_counter(from)
@@ -495,11 +498,11 @@ coll_test_counter: fn() {
     jet_rt_free(expected, I64{40}, I64{8})
     coll_test_require(jet_coll_counter_names(from, out) == I64{2})
     names: trap_word(out)
-    coll_test_require(jet_rt_string_eq(trap_word(names), a) && jet_rt_string_eq(trap_word(names + I64{8}), b))
+    coll_test_require(jet_rt_string_eq(names, a) && jet_rt_string_eq(names + RT_TEXT_VALUE_BYTES, b))
     coll_test_text_slots_drop(names, I64{2})
     coll_test_require(jet_coll_counter_elements(negative, out) == I64{1})
     elements: trap_word(out)
-    coll_test_require(jet_rt_string_eq(trap_word(elements), b))
+    coll_test_require(jet_rt_string_eq(elements, b))
     coll_test_text_slots_drop(elements, I64{1})
     common: jet_coll_counter_most_common(inc, I64{-1})
     zero: jet_coll_counter_most_common(inc, I64{0})
@@ -539,7 +542,7 @@ coll_test_counter: fn() {
     coll_test_require(jet_coll_counter_total(clone) == I64{3})
     jet_rt_handle_drop_jet_counter(clone)
     jet_rt_handle_drop_jet_counter(I64{0})
-    jet_rt_free(keys, I64{24}, I64{8})
+    jet_rt_free(keys, I64{3} * RT_TEXT_VALUE_BYTES, I64{8})
     jet_rt_free(out, I64{8}, I64{8})
     width = I64{32}
     at = I64{0}
@@ -565,14 +568,14 @@ coll_test_chain: fn() {
     x: coll_test_short_text(I64{120}, I64{1})
     y: coll_test_short_text(I64{121}, I64{1})
     nul: coll_test_short_text(I64{6422625}, I64{3})
-    keys: jet_rt_alloc(I64{24}, I64{8})
-    values: jet_rt_alloc(I64{16}, I64{8})
+    keys: jet_rt_alloc(I64{3} * RT_TEXT_VALUE_BYTES, I64{8})
+    values: jet_rt_alloc(I64{2} * RT_TEXT_VALUE_BYTES, I64{8})
     out: jet_rt_alloc(I64{8}, I64{8})
-    trap_store(keys, a)
-    trap_store(keys + I64{8}, a)
-    trap_store(keys + I64{16}, b)
-    trap_store(values, x)
-    trap_store(values + I64{8}, y)
+    coll_test_put(keys, a)
+    coll_test_put(keys + RT_TEXT_VALUE_BYTES, a)
+    coll_test_put(keys + I64{2} * RT_TEXT_VALUE_BYTES, b)
+    coll_test_put(values, x)
+    coll_test_put(values + RT_TEXT_VALUE_BYTES, y)
     empty: jet_coll_chain()
     trap_store(out, I64{-1})
     coll_test_require(!jet_coll_chain_contains(empty, a) && jet_coll_chain_get(empty, a, out) == I64{0} && trap_word(out) == I64{-1})
@@ -641,7 +644,7 @@ coll_test_chain: fn() {
     coll_test_require(jet_coll_chain_contains(mismatch, a))
     extra: jet_coll_chain_push(one, keys, I64{1}, values, I64{2})
     coll_test_require(trap_word(trap_word(extra + I64{16}) + I64{24}) == I64{2})
-    trap_store(values, y)
+    coll_test_put(values, y)
     override: jet_coll_chain_push(one, keys, I64{1}, values, I64{1})
     coll_test_require(jet_coll_chain_get(override, a, out) == I64{1})
     preferred: trap_word(out)
@@ -650,8 +653,8 @@ coll_test_chain: fn() {
     skipped: jet_coll_chain_push(override, I64{0}, I64{0}, I64{0}, I64{0})
     coll_test_require(jet_coll_chain_get(skipped, a, out) == I64{1})
     survivor: trap_word(out)
-    trap_store(keys, nul)
-    trap_store(values, nul)
+    coll_test_put(keys, nul)
+    coll_test_put(values, nul)
     binary: jet_coll_chain_push(one, keys, I64{1}, values, I64{1})
     coll_test_require(jet_coll_chain_get(binary, nul, out) == I64{1})
     binary_survivor: trap_word(out)
@@ -678,8 +681,8 @@ coll_test_chain: fn() {
     jet_rt_handle_drop_jet_layer(I64{0})
     jet_rt_handle_drop_jet_chain(I64{0})
     jet_rt_free(expected, I64{56}, I64{8})
-    jet_rt_free(keys, I64{24}, I64{8})
-    jet_rt_free(values, I64{16}, I64{8})
+    jet_rt_free(keys, I64{3} * RT_TEXT_VALUE_BYTES, I64{8})
+    jet_rt_free(values, I64{2} * RT_TEXT_VALUE_BYTES, I64{8})
     jet_rt_free(out, I64{8}, I64{8})
     width = I64{32}
     at = I64{0}
@@ -694,9 +697,9 @@ coll_test_chain: fn() {
 coll_test_chain_bounds_stop: fn(contains: Bool) {
     jet_rt_alloc_init()
     key: coll_test_short_text(I64{97}, I64{1})
-    input: jet_rt_alloc(I64{8}, I64{8})
+    input: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
     out: jet_rt_alloc(I64{8}, I64{8})
-    trap_store(input, key)
+    coll_test_put(input, key)
     chain: jet_coll_chain_push(jet_coll_chain(), input, I64{1}, I64{0}, I64{0})
     if contains { ^_: jet_coll_chain_contains(chain, key) } else {
         ^_: jet_coll_chain_get(chain, key, out)

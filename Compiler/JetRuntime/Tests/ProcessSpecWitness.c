@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 typedef struct { unsigned char *data; int64_t len, capacity; } Text;
 typedef struct { int64_t len, capacity; Text **data; } List;
 typedef struct { int64_t cols, rows, mode; } Policy;
@@ -32,7 +33,8 @@ extern Text *jet_rt_handle_show_process_spec(const Spec *);
 extern const bool *jet_rt_handle_field_process_spec_env_clear(const Spec *);
 extern const bool *jet_rt_handle_field_process_spec_detached(const Spec *);
 extern Spec *jet_process_spec_arg(Spec *,const Text *);
-extern Spec *jet_process_spec_args_extend(Spec *,Text *const *,int64_t);
+// The arguments are a List of String values.
+extern Spec *jet_process_spec_args_extend(Spec *,const JetString *,int64_t);
 extern Spec *jet_process_spec_cwd(Spec *,const Text *);
 extern Spec *jet_process_spec_env(Spec *,const Text *,const Text *);
 extern Spec *jet_process_spec_env_remove(Spec *,const Text *);
@@ -248,10 +250,15 @@ static void modes_and_debug(void) {
     Spec *a=jet_std_process_cmd(args,2); assert(a->cmd->data[0]==input && owners(input)==2);
     Text *shown=jet_rt_handle_show_process_spec(a);
     bytes(shown,"ProcessSpec([\"\\0\\t\\n\\r\\\"\\\\'\\u{301}\", \"x\"])"); jet_rt_string_drop(shown);
-    Spec *extended=jet_process_spec_args_extend(own(a),args,2); assert(a->cmd->len==2 && extended->cmd->len==4);
-    assert(extended->cmd->data[0]==input && extended->cmd->data[2]==input && owners(input)==4); jet_rt_handle_drop_process_spec(extended);
+    // The extension's elements are String values; a short one (inline) is
+    // copied into a handle of its own.
+    JetString values[]={jet_string_of_handle(input),jet_string_of_handle(plain)};
+    Spec *extended=jet_process_spec_args_extend(own(a),values,2); assert(a->cmd->len==2 && extended->cmd->len==4);
+    assert(extended->cmd->data[0]==input && extended->cmd->data[2]!=input && owners(input)==3);
+    assert(extended->cmd->data[2]->len==(int64_t)sizeof(raw) && !memcmp(extended->cmd->data[2]->data,raw,sizeof(raw)));
+    jet_rt_handle_drop_process_spec(extended);
     extended=jet_process_spec_args_extend(own(a),NULL,9); assert(jet_rt_handle_eq_process_spec(a,extended)); jet_rt_handle_drop_process_spec(extended);
-    extended=jet_process_spec_args_extend(own(a),args,-1); assert(jet_rt_handle_eq_process_spec(a,extended)); jet_rt_handle_drop_process_spec(extended);
+    extended=jet_process_spec_args_extend(own(a),values,-1); assert(jet_rt_handle_eq_process_spec(a,extended)); jet_rt_handle_drop_process_spec(extended);
     Spec *empty=jet_std_process_cmd(NULL,9); defaults(empty); jet_rt_handle_drop_process_spec(empty);
     empty=jet_std_process_cmd(args,-1); defaults(empty); jet_rt_handle_drop_process_spec(empty);
     for(int64_t mode=0;mode<3;++mode) {

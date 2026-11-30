@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 
 typedef struct { unsigned char *data; int64_t len,cap; } Text;
 typedef struct { int64_t len,cap; Text **data; } Authority;
@@ -15,7 +16,7 @@ _Static_assert(sizeof(Authority)==24 && offsetof(Authority,data)==16,"Authority2
 extern void jet_rt_alloc_init(void);
 extern Text *jet_rt_string_from_static(const void *,int64_t);
 extern void jet_rt_string_drop(Text *);
-extern Authority *jet_authority_from_rights(Text *const *,int64_t);
+extern Authority *jet_authority_from_rights(const JetString *,int64_t);
 extern Authority *jet_authority_workspace(void);
 extern Authority *jet_authority_with(Authority *,Text *);
 extern Authority *jet_authority_without(Authority *,Text *);
@@ -71,8 +72,15 @@ static void authority_watch(Authority *value) {
         if(i) assert(compare(value->data[i-1],text)<0);
     }
 }
+// The rights a program hands over are a List of String values; the
+// authority keeps handles of its own.
 static Authority *from(Text *const *slots,int64_t length) {
-    Authority *value=jet_authority_from_rights(slots,length);
+    JetString values[8];
+    if(slots) {
+        assert(length<=8);
+        for(int64_t i=0;i<length;++i) values[i]=jet_string_of_handle(slots[i]);
+    }
+    Authority *value=jet_authority_from_rights(slots?values:NULL,length);
     authority_watch(value);
     return value;
 }
@@ -90,14 +98,17 @@ static void shared(Authority *a,Authority *b) {
     if(a->len) assert(a->data!=b->data);
     for(int64_t i=0;i<a->len;++i) assert(a->data[i]==b->data[i] && owners(a->data[i])>=2);
 }
+// A right handed over as a handle is shared by owner count; one handed over
+// as a short String value (every right here) is copied.
 static void narrow(Authority *held,const char *requested) {
     Text *text=heap(requested);
     Text *slots[]={text};
     Authority *value=jet_authority_with(held,text);
     authority_watch(value);
+    assert(value->len==1 && value->data[0]==text && owners(text)==2);
     Authority *expected=from(slots,1);
-    shared(value,expected);
-    assert(owners(text)==3);
+    independent(value,expected);
+    assert(owners(text)==2);
     jet_rt_handle_drop_jet_authority(value);
     jet_rt_handle_drop_jet_authority(expected);
     assert(owners(text)==1);
@@ -106,8 +117,8 @@ static void narrow(Authority *held,const char *requested) {
 int main(int argc,char **argv) {
     assert(jet_rt_alloc_check_observe(0, (int64_t)(uintptr_t)observe_free) == 1);
     jet_rt_alloc_init();
-    // Rights the runtime records are heap texts it shares by owner count; the
-    // probes it only reads stay borrowed.
+    // Rights a list of String values hands over are the runtime's own copies
+    // (each is short); the probes it only reads stay borrowed.
     Text *fs=heap("FS"),*net=heap("Net.Read"),*fsread=heap("FS.Read(\"repo\")"),*empty=heap("");
     unsigned char nul_bytes[]={'N',0,'x'};
     Text *nul=jet_rt_string_from_static(nul_bytes,3),*unicode=heap("\xe2\x98\x83");
@@ -115,7 +126,8 @@ int main(int argc,char **argv) {
     Text *slots[]={net,fs,fsread,fs,unicode,nul,empty,net};
     Authority *held=from(slots,8);
     assert(held->len==6 && slots[0]==net && slots[3]==fs && nul_bytes[1]==0);
-    for(int64_t i=0;i<held->len;++i) assert(owners(held->data[i])==2);
+    for(int64_t i=0;i<held->len;++i) assert(owners(held->data[i])==1);
+    assert(owners(net)==1 && owners(fs)==1 && owners(nul)==1);
     if(argc>1) {
         assert(argc==2 && strcmp(argv[1],"denied")==0);
         (void)jet_authority_with(held,&near);
@@ -123,16 +135,16 @@ int main(int argc,char **argv) {
     }
     Text *reverse[]={net,empty,nul,unicode,fs,fsread};
     Authority *permuted=from(reverse,6);
-    shared(held,permuted);
+    independent(held,permuted);
     Authority *clone=jet_rt_handle_clone_jet_authority(held);
     authority_watch(clone);
     shared(held,clone);
     nul_bytes[2]='y';
     assert(clone->data[3]->len==3 && clone->data[3]->data[2]=='x');
     nul_bytes[2]='x';
-    for(int64_t i=0;i<clone->len;++i) assert(owners(clone->data[i])==4);
+    for(int64_t i=0;i<clone->len;++i) assert(owners(clone->data[i])==2);
     jet_rt_handle_drop_jet_authority(held);
-    for(int64_t i=0;i<clone->len;++i) assert(owners(clone->data[i])==3);
+    for(int64_t i=0;i<clone->len;++i) assert(owners(clone->data[i])==1);
     assert(jet_rt_handle_eq_jet_authority(clone,permuted));
     Text *other_net=heap("Net.Write");
     Text *changed_slots[]={other_net,empty,nul,unicode,fs,fsread};
@@ -149,7 +161,8 @@ int main(int argc,char **argv) {
     authority_watch(without);
     Text *remaining[]={empty,nul,net,unicode};
     Authority *expected=from(remaining,4);
-    shared(without,expected);
+    independent(without,expected);
+    for(int64_t i=0;i<without->len;++i) assert(owners(without->data[i])==2);
     assert(!jet_rt_handle_eq_jet_authority(clone,without));
     Authority *unchanged=jet_authority_without(clone,&near);
     authority_watch(unchanged);

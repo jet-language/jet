@@ -7,7 +7,9 @@
 // - the result's out words follow: a tuple's in written field order (an
 //   Option field its tag then its payload, a List its data then length), an
 //   Option's or a fallible result's after its selector, which the export
-//   returns.
+//   returns;
+// - a String result is the value cell an `_into` export takes before its
+//   arguments.
 // The C export reads its parameters by position, and nothing else compares
 // the two: a binding whose fields run in another order than the export
 // writes them, or that crosses a word too many or too few, reads the wrong
@@ -338,8 +340,9 @@ rl_fields: fn(ty: String, start: Int, out: ^[RLField]) {
     }
 }
 
-// The C side `declaration` projects; None when the guard can't read it.
-rl_shape: fn(declaration: String) -> RLShape? {
+// The C side `declaration` of export `symbol` projects; None when the guard
+// can't read it.
+rl_shape: fn(declaration: String, symbol: String) -> RLShape? {
     ^text: declaration.trim()
     if text.starts_with("priv ") { text = text.slice("priv ".len(), text.len()) }
     parts: text.split_once(": fn(") ?? return None
@@ -399,6 +402,13 @@ rl_shape: fn(declaration: String) -> RLShape? {
     if carrier == "List" {
         return Val(RLShape{inputs: inputs, outs: 1, fields: fields, returned: "I64", lent: lent, owned: owned})
     }
+    // A String result is written into the value cell its `_into` export
+    // takes first (JetIR Build.jet ir_runtime_text).
+    if carrier == "Text" && symbol.ends_with("_into") {
+        ^cell: [String]{"I64"}
+        loop word in inputs { cell.push(word) }
+        return Val(RLShape{inputs: cell, outs: 0, fields: fields, returned: "", lent: lent, owned: owned})
+    }
     Val(RLShape{inputs: inputs, outs: 0, fields: fields, returned: rl_width(carrier), lent: lent, owned: owned})
 }
 
@@ -435,7 +445,7 @@ rl_field_word: fn(field_words: [String], symbol: String, field: String) -> Strin
 rl_binding_findings: fn(binding: RLBinding, export: RLExport?, rows: [RLRow], field_words: [String]) -> [String] {
     ^findings: [String]{}
     name: "{binding.module_name}.{binding.member}"
-    shape: rl_shape(binding.declaration) ?? {
+    shape: rl_shape(binding.declaration, binding.symbol) ?? {
         findings.push("{name}: the guard can't read the declaration `{binding.declaration}`")
         return findings
     }
@@ -514,7 +524,7 @@ rl_findings: fn(bindings: [RLBinding], exports: [String:RLExport], rows: [RLRow]
             ^used: false
             loop binding in bindings {
                 if binding.symbol != words[0] { skip }
-                shape: rl_shape(binding.declaration) ?? skip
+                shape: rl_shape(binding.declaration, binding.symbol) ?? skip
                 loop field in shape.fields {
                     if field.name == pair.before { used = true }
                 }
@@ -1202,7 +1212,7 @@ rl_int_findings: fn(bindings: [RLBinding], functions: [String:RLFunction]) -> [S
     core_rows: "dispatcher_row plain core.process __spec_parent_death | CoreCallRecord.new(\"core.process\", \"__spec_parent_death\", \"jet_process_spec_parent_death\", true, &[false])\ndispatcher_row plain core.process __spec_detached | CoreCallRecord.new(\"core.process\", \"__spec_detached\", \"jet_process_spec_detached\", true, &[true])\n"
     bindings: rl_bindings(interface)
     assert_eq(bindings.len(), 3)
-    shape: rl_shape(bindings[0].declaration) ?? panic("the guard can't read {bindings[0].declaration}")
+    shape: rl_shape(bindings[0].declaration, bindings[0].symbol) ?? panic("the guard can't read {bindings[0].declaration}")
     assert_eq(rl_mask_text(shape.lent), "&[false]")
     ^exports: [String:RLExport]{}
     rl_exports(runtime, ^exports)
@@ -1217,7 +1227,13 @@ rl_int_findings: fn(bindings: [RLBinding], functions: [String:RLFunction]) -> [S
 }
 
 #Test("a callback parameter crosses its closure box, invoke and release words") {
-    shape: rl_shape("priv callback: fn(rate_hz: Int, frames_per_buffer: Int, callback: fn([Float]) -[]>) -> RealtimeStream") ?? panic("the guard can't read a callback parameter")
+    shape: rl_shape("priv callback: fn(rate_hz: Int, frames_per_buffer: Int, callback: fn([Float]) -[]>) -> RealtimeStream", "") ?? panic("the guard can't read a callback parameter")
     assert_eq(shape.inputs.join(", "), "I64, I64, I64, I64, I64")
     assert_eq(shape.returned, "I64")
+}
+
+#Test("a String result crosses as the value cell its export takes first") {
+    shape: rl_shape("priv bytes_into_text: fn(bytes: [U8]) -> String", "jet_raw_bytes_into_text_into") ?? panic("the guard can't read a String result")
+    assert_eq(shape.inputs.join(", "), "I64, I64, I64")
+    assert_eq(shape.returned, "")
 }

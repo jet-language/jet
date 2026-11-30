@@ -4054,15 +4054,10 @@ ir_type_fail: fn(b: ^IRBuilder, span: Span, ty: Type) -> Int {
 
 // A runtime route call with a fresh result of type row `ty` (-1: none).
 // A route that can deliver a runtime stop is followed by its stop check. A
-// route crossing a List of Strings calls its `_strided` twin, which takes
-// the 24-byte element stride last (ir_text_strided).
+// route crossing a List of Strings reads and writes the List's own 24-byte
+// elements.
 ir_runtime: fn(m: ^IRModule, b: ^IRBuilder, symbol: String, args: [Int], ty: Int) -> Int {
     if ir_text_row(m, ty) { return ir_runtime_text(^m, ^b, symbol, args, ty) }
-    if ir_text_strided(symbol) {
-        ^strided: args
-        strided.push(ir_word_const(^m, ^b, 24))
-        return ir_runtime(^m, ^b, "{symbol}_strided", strided, ty)
-    }
     dst: if ty >= 0 { ir_fresh_temp(m, ^b, ty) } else { -1 }
     start: ir_args(^b.f, args)
     ir_emit(^b.f, IROp.CallRuntime, dst, ir_intern_name(^m, symbol), start, args.len(), b.line)
@@ -4070,39 +4065,29 @@ ir_runtime: fn(m: ^IRModule, b: ^IRBuilder, symbol: String, args: [Int], ty: Int
     dst
 }
 
-// Whether runtime route `symbol` crosses a List of Strings (a parameter or
-// result carrier List{Text}) as handle words, where its `_strided` twin
-// reads and writes the List's own elements at a stride it is given.
-ir_text_strided: fn(symbol: String) -> Bool {
-    if symbol == {
-        "jet_authority_from_rights" | "jet_byte_buffer_join" | "jet_byte_buffer_lines" | "jet_byte_buffer_split"
-            | "jet_coll_chain_push" | "jet_coll_counter_elements" | "jet_coll_counter_from" | "jet_coll_counter_names"
-            | "jet_coll_map_keys" | "jet_coll_map_values" | "jet_dyn_keys" | "jet_fs_xattr_names"
-            | "jet_game_scene_query" | "jet_mod_read_context_raw" | "jet_net_dns_ptr" | "jet_net_dns_ptr_lookup"
-            | "jet_net_dns_txt" | "jet_net_dns_txt_at_lookup" | "jet_net_dns_txt_lookup" | "jet_process_spec_args_extend"
-            | "jet_process_spec_fields_raw" | "jet_std_io_args" | "jet_string_lines" | "jet_string_words" | "jet_watcher_poll" -> true
-        else -> false
-    }
-}
-
 // A runtime call whose result is a String (type row `ty`): the 24-byte
-// value goes into a fresh frame cell. A route with an `_into` twin
-// (ir_text_into) writes it there itself, the cell first; any other answers a
-// handle the cell settles (jet_rt_string_into, audit §10.6).
+// value goes into a fresh frame cell. An `_into` route writes it there
+// itself, the cell first (ir_runtime_into), as does the `_into` twin of a
+// handle route that has one (ir_text_twin); any other answers a handle the
+// cell settles (jet_rt_string_into, audit §10.6).
 ir_runtime_text: fn(m: ^IRModule, b: ^IRBuilder, symbol: String, args: [Int], ty: Int) -> Int {
     cell: ir_fresh_temp(m, ^b, ty)
     ir_emit(^b.f, IROp.StackAddress, cell, 24, 8, -1, b.line)
-    into: ir_text_into(symbol)
-    if into != "" {
-        ^full: [Int]{cell}
-        loop arg in args { full.push(arg) }
-        _: ir_runtime(^m, ^b, into, full, -1)
-        return cell
-    }
+    if symbol.ends_with("_into") { return ir_runtime_into(^m, ^b, symbol, args, cell) }
+    if ir_text_twin(symbol) { return ir_runtime_into(^m, ^b, "{symbol}_into", args, cell) }
     word_row: ir_word_row(^m)
     handle: ir_runtime(^m, ^b, symbol, args, word_row)
     b.fresh[handle] = false
     _: ir_runtime(^m, ^b, "jet_rt_string_into", [Int]{cell, handle}, -1)
+    cell
+}
+
+// A call of `_into` route `into`, which writes its String result into
+// `cell` passed ahead of `args`; answers `cell`.
+ir_runtime_into: fn(m: ^IRModule, b: ^IRBuilder, into: String, args: [Int], cell: Int) -> Int {
+    ^full: [Int]{cell}
+    loop arg in args { full.push(arg) }
+    _: ir_runtime(^m, ^b, into, full, -1)
     cell
 }
 
@@ -4134,31 +4119,12 @@ ir_text_hold: fn(m: ^IRModule, b: ^IRBuilder, value: Int) -> Int {
     held
 }
 
-// The `_into` twin of runtime route `symbol` whose String result it writes
-// into a cell passed first, its other arguments unchanged ("" when it has
-// none; `symbol` when it is one already). Each twin's base answers a handle
-// (JetRuntime, audit §10.6).
-ir_text_into: fn(symbol: String) -> String {
+// Whether handle route `symbol` has an `_into` twin that writes its String
+// result into a cell passed first, its other arguments unchanged.
+ir_text_twin: fn(symbol: String) -> Bool {
     if symbol == {
-        "jet_rt_string_clone_into" | "jet_rt_string_into" -> symbol
-        "jet_fmt_decimal" | "jet_fmt_grouped" | "jet_fmt_quantity" | "jet_raw_bytes_into_text"
-            | "jet_rt_bool_to_string" | "jet_rt_c_string_unpack" | "jet_rt_char_to_string"
-            | "jet_rt_float32_debug" | "jet_rt_float32_to_string" | "jet_rt_float_debug" | "jet_rt_float_to_string"
-            | "jet_rt_i64_to_string" | "jet_rt_int_to_string" | "jet_rt_u64_to_string"
-            | "jet_rt_string_append" | "jet_rt_string_append_value" | "jet_rt_string_builder_finish"
-            | "jet_rt_string_clear" | "jet_rt_string_clone" | "jet_rt_string_concat" | "jet_rt_string_concat_value"
-            | "jet_rt_string_from_static" | "jet_rt_string_insert" | "jet_rt_string_move" | "jet_rt_string_push" | "jet_rt_string_remove"
-            | "jet_rt_string_reserve" | "jet_rt_string_serve" | "jet_rt_string_truncate" | "jet_rt_string_with_capacity"
-            | "jet_string_after" | "jet_string_before" | "jet_string_byte_slice" | "jet_string_copy"
-            | "jet_string_from_bytes_lossy" | "jet_string_repeat" | "jet_string_replace" | "jet_string_slice"
-            | "jet_string_slice_builtin"
-            | "jet_text_ascii_lower" | "jet_text_ascii_upper" | "jet_text_capitalize" | "jet_text_casefold"
-            | "jet_text_center_ref" | "jet_text_expandtabs" | "jet_text_nfc" | "jet_text_normalize_nfc"
-            | "jet_text_pad_end_ref" | "jet_text_pad_start_ref" | "jet_text_parse_lstrip" | "jet_text_parse_rstrip"
-            | "jet_text_parse_strip" | "jet_text_remove_prefix" | "jet_text_remove_suffix" | "jet_text_reverse"
-            | "jet_text_swapcase" | "jet_text_title" | "jet_text_trim_end" | "jet_text_trim_start" | "jet_text_zfill_ref"
-            | "jet_unicode_lower" | "jet_unicode_trim" | "jet_unicode_upper" -> "{symbol}_into"
-        else -> ""
+        "jet_rt_string_builder_finish" | "jet_rt_string_clone" | "jet_rt_string_from_static" -> true
+        else -> false
     }
 }
 

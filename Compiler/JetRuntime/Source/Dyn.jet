@@ -221,7 +221,7 @@ dyn_render: fn(target: I64, tree: I64) {
         if (kind == DYN_FLOAT && ((value & I64{9223372036854775807}) >> I64{52}) == I64{2047}) {
             panic("JSON cannot encode a non-finite Float")
         }
-        text: if kind == DYN_INT { jet_rt_int_to_string(value) } else { jet_rt_float_debug(rt_f64_from_bits(value)) }
+        text: if kind == DYN_INT { rt_int_to_string(value) } else { rt_float_debug(rt_f64_from_bits(value)) }
         jet_rt_string_builder_push(target, text)
         jet_rt_string_drop(text)
         return
@@ -267,8 +267,8 @@ dyn_render: fn(target: I64, tree: I64) {
     kind: dyn_word(wrapping(tree + DYN_TAG))
     value: dyn_word(wrapping(tree + DYN_PAYLOAD))
     if kind == DYN_TEXT || kind == DYN_NUMBER { return jet_rt_string_clone(value) }
-    if kind == DYN_INT { return jet_rt_int_to_string(value) }
-    if kind == DYN_FLOAT { return jet_rt_float_debug(rt_f64_from_bits(value)) }
+    if kind == DYN_INT { return rt_int_to_string(value) }
+    if kind == DYN_FLOAT { return rt_float_debug(rt_f64_from_bits(value)) }
     if kind == DYN_BOOL {
         return jet_rt_string_clone(if (value == I64{0}) { rt_static_text("false") } else { rt_static_text("true") })
     }
@@ -642,7 +642,7 @@ dyn_stop_begin: fn(site: I64) -> I64 {
 // Pushes the decimal text of a native i64.
 dyn_push_count: fn(target: I64, count: I64) {
     exact: jet_int_owned_from_i64(count)
-    text: jet_rt_int_to_string(exact)
+    text: rt_int_to_string(exact)
     jet_rt_string_builder_push(target, text)
     jet_rt_string_drop(text)
     jet_rt_int_drop(exact)
@@ -680,11 +680,8 @@ dyn_push_position_out_of_range: fn(target: I64, position: I64, array: I64) {
 #Export(c) jet_dyn_has: fn(tree: I64, key: I64) -> Bool { dyn_object_find(tree, key) != I64{0} }
 
 // jet_dyn_keys: an Object's keys in entry order; empty for every other kind.
-// Returns the count and an owned word column of texts.
-#Export(c) jet_dyn_keys: fn(tree: I64, output: I64) -> I64 { jet_dyn_keys_strided(tree, output, I64{8}) }
-
-// jet_dyn_keys with a column of `stride`-byte elements (Text.jet rt_text_slot_clone).
-#Export(c) jet_dyn_keys_strided: fn(tree: I64, output: I64, stride: I64) -> I64 {
+// Returns the count and an owned column of String values.
+#Export(c) jet_dyn_keys: fn(tree: I64, output: I64) -> I64 {
     if dyn_word(wrapping(tree + DYN_TAG)) != DYN_OBJECT {
         dyn_store(output, I64{0})
         return I64{0}
@@ -692,10 +689,10 @@ dyn_push_position_out_of_range: fn(target: I64, position: I64, array: I64) {
     sequence: dyn_word(wrapping(tree + DYN_PAYLOAD))
     length: dyn_word(wrapping(sequence + DATA_SEQUENCE_LENGTH))
     data_value: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
-    words: if (length == I64{0}) { I64{0} } else { jet_rt_alloc(length * stride, I64{8}) }
+    words: if (length == I64{0}) { I64{0} } else { jet_rt_alloc(length * RT_TEXT_VALUE_BYTES, I64{8}) }
     ^at: I64{0}
     loop at < length {
-        rt_text_slot_clone(wrapping(words + at * stride), dyn_word(wrapping(wrapping(data_value + at * DYN_ENTRY_BYTES) + DYN_ENTRY_KEY)), stride)
+        jet_rt_string_clone_into(wrapping(words + at * RT_TEXT_VALUE_BYTES), dyn_word(wrapping(wrapping(data_value + at * DYN_ENTRY_BYTES) + DYN_ENTRY_KEY)))
         at += I64{1}
     }
     dyn_store(output, words)

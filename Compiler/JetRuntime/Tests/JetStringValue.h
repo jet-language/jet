@@ -1,0 +1,74 @@
+/* A String value as a C witness hands one to a runtime route: the 24-byte
+ * element a List of Strings holds and the cell an `_into` export writes
+ * (JetRuntime Text.jet, "Layout A"). w2's top byte tells the forms apart:
+ * 0xC0|len (len <= 23) inline, the bytes the value's own bytes 0..len;
+ * 0x80 owned and 0x90 a view, w0/w1 the data and length and the low 48 bits
+ * of w2 the owner (bit 48: a compact owner, named by its payload). A view of
+ * owner 0 is a static value: its bytes are immortal. */
+#ifndef JET_STRING_VALUE_H
+#define JET_STRING_VALUE_H
+
+#include <stdint.h>
+#include <string.h>
+
+typedef struct { uint64_t w0, w1, w2; } JetString;
+_Static_assert(sizeof(JetString) == 24, "a String value is 24 bytes");
+
+#define JET_STRING_INLINE_MAX 23
+#define JET_STRING_OWNED UINT64_C(0x8000000000000000)
+#define JET_STRING_VIEW UINT64_C(0x9000000000000000)
+#define JET_STRING_INLINE UINT64_C(0xC000000000000000)
+#define JET_STRING_OWNER_BITS UINT64_C(0x0000FFFFFFFFFFFF)
+#define JET_STRING_COMPACT UINT64_C(0x0001000000000000)
+
+static inline int jet_string_is_inline(const JetString *value) {
+    uint64_t top = value->w2 >> 56;
+    return top >= 0xC0 && top <= 0xD7;
+}
+
+static inline int64_t jet_string_len(const JetString *value) {
+    return jet_string_is_inline(value) ? (int64_t)((value->w2 >> 56) & 31) : (int64_t)value->w1;
+}
+
+static inline const unsigned char *jet_string_data(const JetString *value) {
+    return jet_string_is_inline(value) ? (const unsigned char *)value : (const unsigned char *)(uintptr_t)value->w0;
+}
+
+/* The owner the value names (0: inline bytes or a static value). */
+static inline uint64_t jet_string_owner(const JetString *value) {
+    return jet_string_is_inline(value) ? 0 : (value->w2 & JET_STRING_OWNER_BITS);
+}
+
+static inline int jet_string_is_owned(const JetString *value) {
+    return (value->w2 >> 56) == 0x80;
+}
+
+/* The `len` bytes at `data` as a borrowed value: inline when they fit, else
+ * a view of `owner` (a counted handle the caller keeps alive, or 0 for bytes
+ * that outlive every use of the value). */
+static inline JetString jet_string_borrow(const void *data, int64_t len, const void *owner) {
+    JetString value = {0, 0, 0};
+    if (len <= JET_STRING_INLINE_MAX) {
+        if (len > 0) memcpy(&value, data, (size_t)len);
+        value.w2 |= JET_STRING_INLINE | ((uint64_t)len << 56);
+        return value;
+    }
+    value.w0 = (uint64_t)(uintptr_t)data;
+    value.w1 = (uint64_t)len;
+    value.w2 = JET_STRING_VIEW | ((uint64_t)(uintptr_t)owner & JET_STRING_OWNER_BITS);
+    return value;
+}
+
+/* A static value of a C string literal. */
+static inline JetString jet_string_static(const char *text) {
+    return jet_string_borrow(text, (int64_t)strlen(text), 0);
+}
+
+/* A borrowed value of the whole text of handle `handle` ([data, len, cap]),
+ * which the caller keeps alive while the value is read. */
+static inline JetString jet_string_of_handle(const void *handle) {
+    const uint64_t *words = (const uint64_t *)handle;
+    return jet_string_borrow((const void *)(uintptr_t)words[0], (int64_t)words[1], handle);
+}
+
+#endif

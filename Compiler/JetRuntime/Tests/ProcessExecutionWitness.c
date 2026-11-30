@@ -15,6 +15,7 @@
 #include <string.h>
 #include <sys/types.h>
 #include <time.h>
+#include "JetStringValue.h"
 
 // A heap text is this 32-byte body behind its 8-byte owner word.
 typedef struct { unsigned char *data; int64_t len, capacity, cache; } Text;
@@ -61,7 +62,7 @@ extern Spec *jet_process_spec_env(Spec *, const Text *, const Text *);
 extern Spec *jet_process_spec_terminal(Spec *);
 extern Spec *jet_process_spec_detached(Spec *);
 extern Spec *jet_std_process_spec_under(Spec *, JetAuthority *);
-extern JetAuthority *jet_authority_from_rights(const uint64_t *, int64_t);
+extern JetAuthority *jet_authority_from_rights(const JetString *, int64_t);
 extern void jet_rt_handle_drop_jet_authority(JetAuthority *);
 extern void jet_rt_handle_drop_process_spec(Spec *);
 extern int64_t jet_process_spec_run(Spec *, ProcessReceipt **, IOError **);
@@ -477,10 +478,8 @@ int main(int argc, char **argv, char **envp) {
     // 15. An authority grant the native boundary cannot enforce is refused
     //     before spawn: Other/Resolve, on any host.
     {
-        Text *grant = txt("Env");
-        const uint64_t rights[1] = { (uint64_t)(uintptr_t)grant };
+        const JetString rights[1] = { jet_string_static("Env") };
         JetAuthority *auth = jet_authority_from_rights(rights, 1);
-        jet_rt_string_drop(grant);
         Spec *s = SPEC("/bin/sh", "-c", "exit 0");
         s = replace(s, jet_std_process_spec_under(s, auth));
         jet_rt_handle_drop_jet_authority(auth);

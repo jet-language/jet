@@ -1,14 +1,13 @@
 // Canonical C marshaling, not a second launch policy. Inputs borrow
 // E4/List24/Spec136, except a ProcessSpec a builder route consumes and returns
 // changed (ProcessSpec.jet); every returned carrier owns its children.
-// A column of `stride`-byte String elements (Text.jet rt_text_slot) as a
-// list of owned handles.
-process_route_text_list: fn(data_value: I64, length: I64, stride: I64) -> I64 {
+// A column of String values as a list of owned handles.
+process_route_text_list: fn(data_value: I64, length: I64) -> I64 {
     count: if data_value == (I64{0}) || length <= (I64{0}) { I64{0} } else { length }
     result: data_sequence_new(count, DYN_ELEMENT_BYTES)
     ^index: I64{0}
     loop index < count {
-        process_text_list_push(result, rt_text_slot(wrapping(data_value + index * stride), stride))
+        process_text_list_push(result, wrapping(data_value + index * RT_TEXT_VALUE_BYTES))
         index += I64{1}
     }
     result
@@ -24,19 +23,15 @@ process_route_stream_mode: fn(mode: I64) {
     }
 }
 
+// The command, environment and removal columns hold String values.
 #Export(c) jet_process_spec_fields_raw: fn(cmd: I64, cmd_length: I64, has_cwd: Bool, cwd: I64, env_clear: Bool, names: I64, names_length: I64, values: I64, values_length: I64, removals: I64, removals_length: I64, has_stdin: Bool, stdin: I64, stdout: I64, stderr: I64, has_timeout: Bool, timeout: I64, has_output: Bool, output: I64, has_cpu: Bool, cpu: I64, has_memory: Bool, memory: I64, has_files: Bool, files_value: I64, detached: Bool, has_terminal: Bool, terminal: I64, has_policy: Bool, policy: I64) -> I64 {
-    jet_process_spec_fields_raw_strided(cmd, cmd_length, has_cwd, cwd, env_clear, names, names_length, values, values_length, removals, removals_length, has_stdin, stdin, stdout, stderr, has_timeout, timeout, has_output, output, has_cpu, cpu, has_memory, memory, has_files, files_value, detached, has_terminal, terminal, has_policy, policy, DYN_ELEMENT_BYTES)
-}
-
-// The command, environment and removal columns have `stride`-byte elements.
-#Export(c) jet_process_spec_fields_raw_strided: fn(cmd: I64, cmd_length: I64, has_cwd: Bool, cwd: I64, env_clear: Bool, names: I64, names_length: I64, values: I64, values_length: I64, removals: I64, removals_length: I64, has_stdin: Bool, stdin: I64, stdout: I64, stderr: I64, has_timeout: Bool, timeout: I64, has_output: Bool, output: I64, has_cpu: Bool, cpu: I64, has_memory: Bool, memory: I64, has_files: Bool, files_value: I64, detached: Bool, has_terminal: Bool, terminal: I64, has_policy: Bool, policy: I64, stride: I64) -> I64 {
     process_route_stream_mode(stdin)
     process_route_stream_mode(stdout)
     process_route_stream_mode(stderr)
     if jet_scheduler_native_propagate() != (I64{0}) { return I64{0} }
     result: jet_rt_alloc(PROCESS_SPEC_BYTES, I64{8})
     coll_zero(result, PROCESS_SPEC_BYTES)
-    encoding_store(wrapping(result + PROCESS_SPEC_CMD), process_route_text_list(cmd, cmd_length, stride))
+    encoding_store(wrapping(result + PROCESS_SPEC_CMD), process_route_text_list(cmd, cmd_length))
     encoding_store(wrapping(result + PROCESS_SPEC_CWD), if has_cwd { jet_rt_string_clone(cwd) } else { I64{0} })
     encoding_store(wrapping(result + PROCESS_SPEC_ENV_CLEAR), if env_clear { I64{1} } else { I64{0} })
     // Zipping stops at the shorter column; absent pointer means empty.
@@ -47,13 +42,13 @@ process_route_stream_mode: fn(mode: I64) {
     ^index: I64{0}
     loop index < count {
         slot: data_sequence_reserve(pairs, DYN_ENTRY_BYTES)
-        encoding_store(wrapping(slot + DYN_ENTRY_KEY), jet_rt_string_clone(rt_text_slot(wrapping(names + index * stride), stride)))
-        encoding_store(wrapping(slot + DYN_ENTRY_VALUE), jet_rt_string_clone(rt_text_slot(wrapping(values + index * stride), stride)))
+        encoding_store(wrapping(slot + DYN_ENTRY_KEY), jet_rt_string_clone(wrapping(names + index * RT_TEXT_VALUE_BYTES)))
+        encoding_store(wrapping(slot + DYN_ENTRY_VALUE), jet_rt_string_clone(wrapping(values + index * RT_TEXT_VALUE_BYTES)))
         encoding_store(wrapping(pairs + DATA_SEQUENCE_LENGTH), index + I64{1})
         index += I64{1}
     }
     encoding_store(wrapping(result + PROCESS_SPEC_ENV_SET), pairs)
-    encoding_store(wrapping(result + PROCESS_SPEC_ENV_REMOVE), process_route_text_list(removals, removals_length, stride))
+    encoding_store(wrapping(result + PROCESS_SPEC_ENV_REMOVE), process_route_text_list(removals, removals_length))
     encoding_store(wrapping(result + PROCESS_SPEC_STDIN), process_route_optional_word(has_stdin, stdin))
     encoding_store(wrapping(result + PROCESS_SPEC_STDOUT), stdout)
     encoding_store(wrapping(result + PROCESS_SPEC_STDERR), stderr)

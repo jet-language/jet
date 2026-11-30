@@ -77,7 +77,7 @@ ir_list_hold: fn(m: ^IRModule, b: ^IRBuilder, source: Int, size: Int) {
     held: ir_temp(m, ^b, pointer_row)
     ir_emit(^b.f, IROp.StackAddress, held, (size + 7) /% 8 * 8, 8, -1, b.line)
     ir_emit(^b.f, IROp.CopyBytes, -1, held, source, size, b.line)
-    ir_emit(^b.f, IROp.Copy, source, held, -1, -1, b.line)
+    _: ir_emit(^b.f, IROp.Copy, source, held, -1, -1, b.line)
 }
 
 // The words an align-8 heap block keeps ahead of its payload (JetRuntime
@@ -900,7 +900,7 @@ ir_list_try_reserve: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, lis
 }
 
 // `s.try_push(text)`: `text` appended to the String at the write place `s`
-// (jet_rt_string_append, as `s += text`), or `Err(AllocError)` naming the
+// (jet_rt_string_append_into, as `s += text`), or `Err(AllocError)` naming the
 // requested bytes with `s` untouched when the allocation is refused. The
 // value comes first, then the place (as ir_assign_place).
 ir_string_try_push: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: Int, args: [Int], span: Span) -> Int {
@@ -975,14 +975,13 @@ ir_string_edit: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, sym
     address: ir_place_address(^m, p, ^b, receiver, ^backs, span)
     if ir_failed(b) || address < 0 { return -1 }
     // The place is both the text edited and the cell the edited text
-    // settles in (the symbol's `_into` twin, Build.jet ir_text_into).
-    into: ir_text_into(symbol)
-    if into == "" { return ir_fail_slot(^b, span, "String edit {symbol} has no in-place form") }
+    // settles in: the method row names the route's `_into` export.
+    if !symbol.ends_with("_into") { return ir_fail_slot(^b, span, "String edit {symbol} has no in-place form") }
     ^call: [Int]{address, address}
     loop operand in operands { call.push(operand) }
     loop value in ir_location(^m, ^b, b.line) { call.push(value) }
-    routed: if symbol == "jet_rt_string_push" && m.user_values { "jet_rt_string_push_value_into" } else { into }
-    _: ir_runtime(^m, ^b, routed, call, -1)
+    value_push: symbol == "jet_rt_string_push_into" && m.user_values
+    _: ir_runtime(^m, ^b, if value_push { "jet_rt_string_push_value_into" } else { symbol }, call, -1)
     if ir_failed(b) { return -1 }
     ir_write_backs(^m, p, ^b, backs, span)
     loop text in texts { ir_release(m, ^b, text) }
@@ -1000,7 +999,7 @@ ir_string_with_capacity: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver:
     string_row: ir_string_row(^m)
     ^args: [Int]{capacity}
     loop item in ir_location(^m, ^b, b.line) { args.push(item) }
-    ir_runtime(^m, ^b, "jet_rt_string_with_capacity", args, string_row)
+    ir_runtime(^m, ^b, "jet_rt_string_with_capacity_into", args, string_row)
 }
 
 // The core.mem allocator family (`Arena`, `Bump`, `Pool`, `Fixed`) of a
@@ -5381,10 +5380,10 @@ ir_record_handles_free: fn(m: ^IRModule, b: ^IRBuilder, handles: IRRecordHandles
 
 // A view route is its owned twin.
 ir_route_symbol: fn(symbol: String) -> String {
-    if symbol == "jet_string_after_view" { return "jet_string_after" }
-    if symbol == "jet_string_before_view" { return "jet_string_before" }
+    if symbol == "jet_string_after_view" { return "jet_string_after_into" }
+    if symbol == "jet_string_before_view" { return "jet_string_before_into" }
     if symbol == "jet_string_trim_view" || symbol == "jet_unicode_trim_view" {
-        return "jet_unicode_trim"
+        return "jet_unicode_trim_into"
     }
     symbol.copy()
 }

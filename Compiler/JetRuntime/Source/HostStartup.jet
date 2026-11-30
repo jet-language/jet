@@ -351,7 +351,7 @@ host_startup_list: fn(bytes: I64, length: I64, output: I64) {
 }
 
 // jet_std_io_args: every process argument, argv[0] first, through the
-// generated list-out ABI (an exact count*8 buffer of owned Text words, 0 when
+// generated list-out ABI (an exact column of owned String values, 0 when
 // empty). A non-UTF-8 argument panics. A recording logs the count and each
 // argument; a replay answers the recorded ones (RecordReplay.jet).
 #Export(c) jet_std_io_args: fn(output: I64) -> I64 {
@@ -375,23 +375,15 @@ host_startup_list: fn(bytes: I64, length: I64, output: I64) {
         index = wrapping(index + I64{1})
     }
     listed: replay_word(REPLAY_ARGUMENTS, count)
-    data_value: if (listed <= I64{0}) { I64{0} } else { jet_rt_alloc(listed * I64{8}, I64{8}) }
+    data_value: if (listed <= I64{0}) { I64{0} } else { jet_rt_alloc(listed * RT_TEXT_VALUE_BYTES, I64{8}) }
     index = I64{0}
     loop index < listed {
         given: if (index < count) { rt_text_copy(host_argument_bytes(index), host_startup_byte_length(host_argument_bytes(index))) } else { I64{0} }
-        rt_text_store(wrapping(data_value + index * I64{8}), replay_text(REPLAY_ARGUMENT, given))
+        rt_text_settle(wrapping(data_value + index * RT_TEXT_VALUE_BYTES), replay_text(REPLAY_ARGUMENT, given))
         index = wrapping(index + I64{1})
     }
     rt_text_store(output, data_value)
     if (listed < I64{0}) { I64{0} } else { listed }
-}
-
-// jet_std_io_args into a column of `stride`-byte String elements (Text.jet
-// rt_text_column_restride).
-#Export(c) jet_std_io_args_strided: fn(output: I64, stride: I64) -> I64 {
-    count: jet_std_io_args(output)
-    rt_text_column_restride(output, count, stride)
-    count
 }
 
 host_argument_bytes: fn(index: I64) -> I64 {

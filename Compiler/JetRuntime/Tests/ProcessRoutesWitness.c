@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "JetStringValue.h"
 typedef struct { unsigned char *data; int64_t len,capacity; } Text;
 typedef struct { int64_t len,capacity; void *data; } List;
 typedef struct { void *owner; int64_t child,as_cwd; } Directory;
@@ -19,7 +20,8 @@ extern void jet_rt_host_arguments(int64_t,char **,char **);
 extern Text *jet_rt_string_from_static(const void *,int64_t);
 extern void jet_rt_string_drop(Text *);
 extern int64_t jet_rt_logical_env_get(Text *);
-extern Spec *jet_process_spec_fields_raw(Text **,int64_t,bool,Text *,bool,Text **,int64_t,Text **,int64_t,Text **,int64_t,bool,int64_t,int64_t,int64_t,bool,int64_t,bool,int64_t,bool,int64_t,bool,int64_t,bool,int64_t,bool,bool,void *,bool,Text *);
+// The command, environment and removal columns are Lists of String values.
+extern Spec *jet_process_spec_fields_raw(JetString *,int64_t,bool,Text *,bool,JetString *,int64_t,JetString *,int64_t,JetString *,int64_t,bool,int64_t,int64_t,int64_t,bool,int64_t,bool,int64_t,bool,int64_t,bool,int64_t,bool,int64_t,bool,bool,void *,bool,Text *);
 extern Spec *jet_rt_handle_clone_process_spec(Spec *);
 extern void jet_rt_handle_drop_process_spec(Spec *);
 extern bool jet_rt_handle_eq_process_spec(Spec *,Spec *);
@@ -29,12 +31,12 @@ extern int64_t jet_std_env_unset(Text *,bool *,void **);
 extern void jet_rt_handle_drop_env_error(void *);
 static Text *text(const char *s){ return jet_rt_string_from_static(s,(int64_t)strlen(s)); }
 static void equal(Text *t,const char *s){assert(t&&t->len==(int64_t)strlen(s)&&!memcmp(t->data,s,strlen(s)));}
-static Spec *fields(Text **cmd,Text **names,Text **values,Text *wire){return jet_process_spec_fields_raw(cmd,1,false,NULL,true,names,2,values,1,NULL,0,true,1,2,1,true,23,true,99,false,0,false,0,false,0,false,false,NULL,true,wire);}
+static Spec *fields(JetString *cmd,JetString *names,JetString *values,Text *wire){return jet_process_spec_fields_raw(cmd,1,false,NULL,true,names,2,values,1,NULL,0,true,1,2,1,true,23,true,99,false,0,false,0,false,0,false,false,NULL,true,wire);}
 static void adapters(void){
- Text *arg=text("echo"),*name=text("A"),*ignored=text("ignored"),*value=text("v"),*wire=text("policy");
- Text *cmd[]={arg},*names[]={name,ignored},*values[]={value}; Spec *s=fields(cmd,names,values,wire);
+ Text *wire=text("policy");
+ JetString cmd[]={jet_string_static("echo")},names[]={jet_string_static("A"),jet_string_static("ignored")},values[]={jet_string_static("v")}; Spec *s=fields(cmd,names,values,wire);
  assert(s->clear==1&&s->cmd->len==1&&s->set->len==1&&s->remove->len==0&&!s->directories);
- assert(((Text **)s->cmd->data)[0]==arg);equal(((Text **)s->cmd->data)[0],"echo");
+ equal(((Text **)s->cmd->data)[0],"echo");
  assert(s->in&&*s->in==1&&s->out==2&&s->err==1&&*s->timeout==23&&*s->output==99&&!s->cpu&&!s->memory&&!s->files&&!s->terminal);
  assert(s->wire==wire);equal(s->wire,"policy");
  int fd=open("/tmp",O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(fd>=0);
@@ -73,7 +75,7 @@ static void adapters(void){
  assert(supported.value&&assigned==-1&&error==EBADF&&!failed->directories&&failed->keep_refusal==EBADF&&!jet_rt_handle_eq_process_spec(s,failed));
  failed->keep_refusal=0;assert(jet_rt_handle_eq_process_spec(s,failed));
  jet_rt_handle_drop_process_spec(failed);jet_rt_handle_drop_process_spec(s);close(fd);
- jet_rt_string_drop(arg);jet_rt_string_drop(name);jet_rt_string_drop(ignored);jet_rt_string_drop(value);jet_rt_string_drop(wire);
+ jet_rt_string_drop(wire);
 }
 static void environment(void){
  Text *name=text("JET_PROCESS_ROUTES_WITNESS_PRIVATE"),*value=text("logical"),*bad=text("bad=name");void *error=(void *)(uintptr_t)0x1234;

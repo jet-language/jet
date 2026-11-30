@@ -46,7 +46,7 @@ byte_buffer_from_text: fn(text: I64) -> I64 {
 
 // The lossy UTF-8 reading of the buffer's bytes as a fresh text.
 byte_buffer_text: fn(buffer: I64) -> I64 {
-    jet_string_from_bytes_lossy(byte_buffer_data(buffer), byte_buffer_len(buffer))
+    rt_string_from_bytes_lossy(byte_buffer_data(buffer), byte_buffer_len(buffer))
 }
 
 // The write address of `extra` more bytes at the end, growing the sequence
@@ -181,10 +181,10 @@ byte_buffer_mapped: fn(buffer: I64, kind: I64) -> I64 {
     text: byte_buffer_text(buffer)
     mapped: if {
         (kind == I64{0}) -> rt_text_trim(text)
-        (kind == I64{1}) -> jet_text_trim_start(text)
-        (kind == I64{2}) -> jet_text_trim_end(text)
-        (kind == I64{3}) -> jet_unicode_lower(text)
-        (kind == I64{4}) -> jet_unicode_upper(text)
+        (kind == I64{1}) -> rt_text_trimmed_start(text)
+        (kind == I64{2}) -> rt_text_trimmed_end(text)
+        (kind == I64{3}) -> rt_unicode_lower(text)
+        (kind == I64{4}) -> rt_unicode_upper(text)
         else -> byte_buffer_title(text)
     }
     jet_rt_string_drop(text)
@@ -236,14 +236,14 @@ byte_buffer_find: fn(buffer: I64, needle: I64, some: I64, last: Bool) -> I64 {
     I64{1}
 }
 
-// A [Text] of `count` elements of `stride` bytes built by the caller:
-// storage at `output`.
-byte_buffer_text_words: fn(count: I64, output: I64, stride: I64) -> I64 {
-    if (count > I64{9223372036854775807} /% stride) {
+// A column of `count` String values built by the caller: storage at
+// `output`.
+byte_buffer_text_words: fn(count: I64, output: I64) -> I64 {
+    if (count > I64{9223372036854775807} /% RT_TEXT_VALUE_BYTES) {
         rt_seq_capacity_overflow_stop()
         return I64{0}
     }
-    words: if (count == I64{0}) { I64{0} } else { jet_rt_alloc(count * stride, I64{8}) }
+    words: if (count == I64{0}) { I64{0} } else { jet_rt_alloc(count * RT_TEXT_VALUE_BYTES, I64{8}) }
     dyn_store(output, words)
     words
 }
@@ -381,7 +381,7 @@ byte_buffer_assign: fn(target: I64, source: I64) {
     wanted: byte_buffer_index(count)
     position: byte_buffer_position(buffer)
     if (wanted < I64{0} || wanted > byte_buffer_len(buffer) - position) { return I64{0} }
-    dyn_store(some, jet_string_from_bytes_lossy(wrapping(byte_buffer_data(buffer) + position * RT_HOST_U8_STRIDE), wanted))
+    dyn_store(some, rt_string_from_bytes_lossy(wrapping(byte_buffer_data(buffer) + position * RT_HOST_U8_STRIDE), wanted))
     byte_buffer_set_position(buffer, position + wanted)
     I64{1}
 }
@@ -426,28 +426,22 @@ byte_buffer_assign: fn(target: I64, source: I64) {
 
 #Export(c) jet_byte_buffer_replace: fn(buffer: I64, from: I64, to: I64) -> I64 {
     text: byte_buffer_text(buffer)
-    replaced: jet_string_replace(text, from, to)
+    replaced: rt_string_replace(text, from, to)
     jet_rt_string_drop(text)
     byte_buffer_from_text(replaced)
 }
 
-#Export(c) jet_byte_buffer_lines: fn(buffer: I64, output: I64) -> I64 { jet_byte_buffer_lines_strided(buffer, output, I64{8}) }
-
-// Layout A stride twins: the column's elements are `stride` bytes apart
-// (Text.jet rt_text_slot_slice, rt_text_slot).
-#Export(c) jet_byte_buffer_lines_strided: fn(buffer: I64, output: I64, stride: I64) -> I64 {
+// The lines as a column of String values (jet_string_lines).
+#Export(c) jet_byte_buffer_lines: fn(buffer: I64, output: I64) -> I64 {
     text: byte_buffer_text(buffer)
-    count: jet_string_lines_strided(text, output, stride)
+    count: jet_string_lines(text, output)
     jet_rt_string_drop(text)
     count
 }
 
-// str.split; an empty separator yields "", each scalar, then "".
+// str.split; an empty separator yields "", each scalar, then "". The pieces
+// are a column of String values.
 #Export(c) jet_byte_buffer_split: fn(buffer: I64, separator: I64, output: I64) -> I64 {
-    jet_byte_buffer_split_strided(buffer, separator, output, I64{8})
-}
-
-#Export(c) jet_byte_buffer_split_strided: fn(buffer: I64, separator: I64, output: I64, stride: I64) -> I64 {
     text: byte_buffer_text(buffer)
     data_value: rt_text_data(text)
     length: rt_text_len(text)
@@ -455,21 +449,21 @@ byte_buffer_assign: fn(target: I64, source: I64) {
     ^count: I64{0}
     if (width == I64{0}) {
         count = jet_char_len(text) + I64{2}
-        words: byte_buffer_text_words(count, output, stride)
+        words: byte_buffer_text_words(count, output)
         if (words == I64{0}) {
             jet_rt_string_drop(text)
             return I64{0}
         }
-        rt_text_slot_slice(words, text, I64{0}, I64{0}, stride)
+        rt_text_slice_into(words, text, I64{0}, I64{0})
         ^index: I64{1}
         ^at: I64{0}
         loop at < length {
             step: rt_text_width(wrapping(data_value + at))
-            rt_text_slot_slice(wrapping(words + index * stride), text, at, at + step, stride)
+            rt_text_slice_into(wrapping(words + index * RT_TEXT_VALUE_BYTES), text, at, at + step)
             index += I64{1}
             at += step
         }
-        rt_text_slot_slice(wrapping(words + index * stride), text, length, length, stride)
+        rt_text_slice_into(wrapping(words + index * RT_TEXT_VALUE_BYTES), text, length, length)
         jet_rt_string_drop(text)
         return count
     }
@@ -481,7 +475,7 @@ byte_buffer_assign: fn(target: I64, source: I64) {
         count += I64{1}
         at = found + width
     }
-    words: byte_buffer_text_words(count, output, stride)
+    words: byte_buffer_text_words(count, output)
     if (words == I64{0}) {
         jet_rt_string_drop(text)
         return I64{0}
@@ -490,21 +484,18 @@ byte_buffer_assign: fn(target: I64, source: I64) {
     at = I64{0}
     loop index + (I64{1}) < count {
         found: rt_text_find(text, separator, at, false)
-        rt_text_slot_slice(wrapping(words + index * stride), text, at, found, stride)
+        rt_text_slice_into(wrapping(words + index * RT_TEXT_VALUE_BYTES), text, at, found)
         index += I64{1}
         at = found + width
     }
-    rt_text_slot_slice(wrapping(words + index * stride), text, at, length, stride)
+    rt_text_slice_into(wrapping(words + index * RT_TEXT_VALUE_BYTES), text, at, length)
     jet_rt_string_drop(text)
     count
 }
 
-// The parts joined with the buffer's lossy reading between them.
+// The parts, a column of String values, joined with the buffer's lossy
+// reading between them.
 #Export(c) jet_byte_buffer_join: fn(buffer: I64, parts: I64, count: I64) -> I64 {
-    jet_byte_buffer_join_strided(buffer, parts, count, I64{8})
-}
-
-#Export(c) jet_byte_buffer_join_strided: fn(buffer: I64, parts: I64, count: I64, stride: I64) -> I64 {
     separator: byte_buffer_text(buffer)
     result: jet_rt_string_builder_new()
     ^at: I64{0}
@@ -512,7 +503,7 @@ byte_buffer_assign: fn(target: I64, source: I64) {
         if (at != I64{0}) {
             rt_text_append(result, rt_text_data(separator), rt_text_len(separator))
         }
-        part: rt_text_slot(wrapping(parts + at * stride), stride)
+        part: wrapping(parts + at * RT_TEXT_VALUE_BYTES)
         rt_text_append(result, rt_text_data(part), rt_text_len(part))
         at += I64{1}
     }

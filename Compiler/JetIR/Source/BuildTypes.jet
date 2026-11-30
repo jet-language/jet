@@ -2025,13 +2025,13 @@ ir_render: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, slot: Int, mo
     }
     row: m.types[b.f.slot_type[slot]]
     symbol: if kind == {
-        .Int -> "jet_rt_int_to_string"
-        .Char -> if mode == .Debug { "jet_rt_char_debug" } else { "jet_rt_char_to_string" }
-        .Word -> if row.signed { "jet_rt_i64_to_string" } else { "jet_rt_u64_to_string" }
-        .Bool -> "jet_rt_bool_to_string"
-        .Float -> if mode == .Debug { "jet_rt_float_debug" } else { "jet_rt_float_to_string" }
+        .Int -> "jet_rt_int_to_string_into"
+        .Char -> if mode == .Debug { "jet_rt_char_debug" } else { "jet_rt_char_to_string_into" }
+        .Word -> if row.signed { "jet_rt_i64_to_string_into" } else { "jet_rt_u64_to_string_into" }
+        .Bool -> "jet_rt_bool_to_string_into"
+        .Float -> if mode == .Debug { "jet_rt_float_debug_into" } else { "jet_rt_float_to_string_into" }
         // F32 renders like Float: Display keeps the `.0` (Debug form).
-        .Float32 -> "jet_rt_float32_debug"
+        .Float32 -> "jet_rt_float32_debug_into"
         .Unit | .Pointer | .Aggregate -> {
             return ir_fail_slot(^b, span, "display of {ir_type_name(ty)}")
         }
@@ -2142,12 +2142,12 @@ ir_append: fn(m: ^IRModule, b: ^IRBuilder, current: Int, text: Int) {
 // ir_render for a text that becomes a program's value (`to_string()`): a
 // fresh one a runtime formatter made on the heap moves into the allocator a
 // `#Context(allocator: a)` block serves values from (JetRuntime Text.jet
-// jet_rt_string_serve).
+// jet_rt_string_serve_into).
 ir_render_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, slot: Int, mode: IRRender, span: Span) -> Int {
     text: ir_render(^m, p, ^b, ty, slot, mode, span)
     if text < 0 || ir_failed(b) || !m.user_values || !b.fresh[text] { return text }
     b.fresh[text] = false
-    ir_runtime(^m, ^b, "jet_rt_string_serve", [Int]{text}, b.f.slot_type[text])
+    ir_runtime(^m, ^b, "jet_rt_string_serve_into", [Int]{text}, b.f.slot_type[text])
 }
 
 // The owned String a selected Display (`display`) or Printable (`show`)
@@ -2766,7 +2766,7 @@ ir_binary: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, op: BinOp, overflow: Bo
         }
         // A program's own text comes from the allocator a
         // `#Context(allocator: a)` block serves values from.
-        return ir_runtime(^m, ^b, if m.user_values { "jet_rt_string_concat_value" } else { "jet_rt_string_concat" }, [Int]{left, right}, b.f.slot_type[left])
+        return ir_runtime(^m, ^b, if m.user_values { "jet_rt_string_concat_value_into" } else { "jet_rt_string_concat_into" }, [Int]{left, right}, b.f.slot_type[left])
     }
     if kind == .Int {
         // Exact Int arithmetic, division and bit operators are IR ops (the
@@ -4869,10 +4869,10 @@ ir_print_style_scalar: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, 
     float: kind == .Float
     integer: kind == .Int || (kind == .Word && (type_row.signed || type_row.size < 8))
     if (!float && !integer) || p.print_style == None { return -2 }
-    ^plain_symbol: "jet_rt_float_to_string"
-    if kind == .Int { plain_symbol = "jet_rt_int_to_string" }
+    ^plain_symbol: "jet_rt_float_to_string_into"
+    if kind == .Int { plain_symbol = "jet_rt_int_to_string_into" }
     if kind == .Word {
-        plain_symbol = if type_row.signed { "jet_rt_i64_to_string" } else { "jet_rt_u64_to_string" }
+        plain_symbol = if type_row.signed { "jet_rt_i64_to_string_into" } else { "jet_rt_u64_to_string_into" }
     }
     style: ir_print_style_find(^m, p, ^b) ?? return -2
     string_row: ir_string_row(^m)
@@ -4941,7 +4941,7 @@ ir_print_style_int: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, style: IRPrint
             opened += 1
         }
     }
-    decimal: ir_runtime(^m, ^b, "jet_rt_int_to_string", [Int]{value}, string_row)
+    decimal: ir_runtime(^m, ^b, "jet_rt_int_to_string_into", [Int]{value}, string_row)
     ir_store(^m, p, ^b, text, decimal)
     loop _ in 0..<opened { ir_end(^b.f, b.line) }
     b.fresh[text] = true
@@ -4968,7 +4968,7 @@ ir_print_style_float: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, style: IRPri
     if ir_failed(b) || made < 0 { return -1 }
     ir_store(^m, p, ^b, text, made)
     ir_else(^b.f, b.line)
-    plain: ir_runtime(^m, ^b, "jet_rt_float_to_string", [Int]{value}, string_row)
+    plain: ir_runtime(^m, ^b, "jet_rt_float_to_string_into", [Int]{value}, string_row)
     ir_store(^m, p, ^b, text, plain)
     ir_end(^b.f, b.line)
     b.fresh[text] = true

@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 typedef struct { unsigned char *ptr; uint64_t len,cap; } TextCarrier;
 typedef TextCarrier *Text;
 _Static_assert(sizeof(TextCarrier)==24 && offsetof(TextCarrier,cap)==16,"canonical E4 Text24");
@@ -26,7 +27,7 @@ extern Text jet_rt_string_builder_new(void);
 extern void jet_rt_string_builder_push_static(Text,const void *,int64_t);
 extern void jet_rt_string_builder_push(Text,Text);
 extern Text jet_rt_string_builder_finish(Text);
-extern Text jet_rt_int_to_string(int64_t);
+extern void jet_rt_int_to_string_into(JetString *,int64_t);
 extern void jet_term_write_stdout_line(Text,uint8_t);
 extern Text jet_rt_require_debug_string(Text);
 extern int64_t jet_int_div_euclid(int64_t,int64_t,const void *,int64_t,int64_t);
@@ -44,9 +45,11 @@ static void require_stop(int64_t kind,Text message,Text left,Text right,Text loc
     _Static_assert(sizeof(words)==11*sizeof(uintptr_t),"require descriptor11");
     jet_rt_require_stop(kind,words,message,left,right,locals);
 }
+// An Int's text is a String value written into the caller's cell.
+static void print_int(int64_t value) { JetString cell; jet_rt_int_to_string_into(&cell,value); print_owned((Text)(void *)&cell); }
 static void values(void) {
-    print_owned(jet_rt_int_to_string(jet_int_div_euclid(-7,2,file,sizeof(file)-1,4)));
-    print_owned(jet_rt_int_to_string(jet_int_rem_euclid(-7,2,file,sizeof(file)-1,4)));
+    print_int(jet_int_div_euclid(-7,2,file,sizeof(file)-1,4));
+    print_int(jet_int_rem_euclid(-7,2,file,sizeof(file)-1,4));
     Text raw=text("a\"b\n"); print_owned(jet_rt_require_debug_string(raw)); jet_rt_string_drop(raw);
 }
 static int64_t count_of(Text value) { return ((const int64_t *)(const void *)value)[-1]; }

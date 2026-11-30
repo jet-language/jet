@@ -642,22 +642,21 @@ coll_pair_copy: fn(pair: I64, numeric: Bool) -> I64 {
     result
 }
 
-// A clone of the header's text column as a fresh column of `stride`-byte
-// elements (Text.jet rt_text_slot_clone: 8, handle words; 24, values).
-coll_text_list_copy: fn(header: I64, out_data: I64, stride: I64) -> I64 {
+// A clone of the header's text column as a fresh column of String values.
+coll_text_list_copy: fn(header: I64, out_data: I64) -> I64 {
     length: trap_word(header)
     data_value: trap_word(wrapping(header + I64{16}))
-    result: coll_text_output(length, out_data, stride)
+    result: coll_text_output(length, out_data)
     ^at: I64{0}
     loop at < length {
-        rt_text_slot_clone(wrapping(result + at * stride), trap_word(wrapping(data_value + at * I64{8})), stride)
+        jet_rt_string_clone_into(wrapping(result + at * RT_TEXT_VALUE_BYTES), trap_word(wrapping(data_value + at * I64{8})))
         at += I64{1}
     }
     length
 }
 
-coll_text_output: fn(length: I64, out_data: I64, stride: I64) -> I64 {
-    data_value: if (length == I64{0}) { I64{0} } else { jet_rt_alloc(length * stride, I64{8}) }
+coll_text_output: fn(length: I64, out_data: I64) -> I64 {
+    data_value: if (length == I64{0}) { I64{0} } else { jet_rt_alloc(length * RT_TEXT_VALUE_BYTES, I64{8}) }
     trap_store(out_data, data_value)
     data_value
 }
@@ -682,20 +681,11 @@ coll_text_output: fn(length: I64, out_data: I64, stride: I64) -> I64 {
 }
 
 #Export(c) jet_coll_map_keys: fn(map: I64, out_data: I64) -> I64 {
-    coll_text_list_copy(map, out_data, I64{8})
+    coll_text_list_copy(map, out_data)
 }
 
 #Export(c) jet_coll_map_values: fn(map: I64, out_data: I64) -> I64 {
-    coll_text_list_copy(wrapping(map + I64{24}), out_data, I64{8})
-}
-
-// Layout A stride twins: the column's elements are `stride` bytes apart.
-#Export(c) jet_coll_map_keys_strided: fn(map: I64, out_data: I64, stride: I64) -> I64 {
-    coll_text_list_copy(map, out_data, stride)
-}
-
-#Export(c) jet_coll_map_values_strided: fn(map: I64, out_data: I64, stride: I64) -> I64 {
-    coll_text_list_copy(wrapping(map + I64{24}), out_data, stride)
+    coll_text_list_copy(wrapping(map + I64{24}), out_data)
 }
 
 #Export(c) jet_coll_map_set: fn(map: I64, key: I64, value: I64) -> I64 {
@@ -859,14 +849,12 @@ coll_counter_delta: fn(counter: I64, key: I64, amount: I64) {
 
 #Export(c) jet_coll_counter_clear: fn(counter: I64) -> I64 { jet_coll_counter() }
 
-#Export(c) jet_coll_counter_from: fn(keys: I64, length: I64) -> I64 { jet_coll_counter_from_strided(keys, length, I64{8}) }
-
-// The keys' column has `stride`-byte elements (Text.jet rt_text_slot).
-#Export(c) jet_coll_counter_from_strided: fn(keys: I64, length: I64, stride: I64) -> I64 {
+// The keys' column holds String values.
+#Export(c) jet_coll_counter_from: fn(keys: I64, length: I64) -> I64 {
     result: coll_pair_new(length)
     ^at: I64{0}
     loop at < length {
-        coll_counter_delta(result, rt_text_slot(wrapping(keys + at * stride), stride), I64{1})
+        coll_counter_delta(result, wrapping(keys + at * RT_TEXT_VALUE_BYTES), I64{1})
         if (jet_scheduler_native_propagate() != I64{0}) {
             jet_rt_handle_drop_jet_counter(result)
             return I64{0}
@@ -924,18 +912,10 @@ coll_counter_get: fn(counter: I64, key: I64) -> I64 {
 }
 
 #Export(c) jet_coll_counter_names: fn(counter: I64, out_data: I64) -> I64 {
-    coll_text_list_copy(counter, out_data, I64{8})
-}
-
-#Export(c) jet_coll_counter_names_strided: fn(counter: I64, out_data: I64, stride: I64) -> I64 {
-    coll_text_list_copy(counter, out_data, stride)
+    coll_text_list_copy(counter, out_data)
 }
 
 #Export(c) jet_coll_counter_elements: fn(counter: I64, out_data: I64) -> I64 {
-    jet_coll_counter_elements_strided(counter, out_data, I64{8})
-}
-
-#Export(c) jet_coll_counter_elements_strided: fn(counter: I64, out_data: I64, stride: I64) -> I64 {
     length: trap_word(counter)
     keys: trap_word(wrapping(counter + I64{16}))
     counts: trap_word(wrapping(counter + I64{40}))
@@ -949,14 +929,14 @@ coll_counter_get: fn(counter: I64, key: I64) -> I64 {
         }
         at += I64{1}
     }
-    result: coll_text_output(total, out_data, stride)
+    result: coll_text_output(total, out_data)
     at = I64{0}
     ^written: I64{0}
     loop at < length {
         count: trap_word(wrapping(counts + at * I64{8}))
         ^repeat: I64{0}
         loop repeat < count {
-            rt_text_slot_clone(wrapping(result + written * stride), trap_word(wrapping(keys + at * I64{8})), stride)
+            jet_rt_string_clone_into(wrapping(result + written * RT_TEXT_VALUE_BYTES), trap_word(wrapping(keys + at * I64{8})))
             written += I64{1}
             repeat += I64{1}
         }
@@ -1056,9 +1036,9 @@ coll_counter_render: fn(counter: I64) -> I64 {
 
 // Native Chain owns a list of inline 48-byte Layer pairs. Each Layer keeps both
 // input lengths, matching (not layer_from's Core source normalization). Only
-// matching an unpaired key raises bounds. The input columns' elements are
-// `stride` bytes apart (Text.jet rt_text_slot); the layer holds handles.
-coll_layer_init: fn(layer: I64, keys: I64, key_count: I64, values: I64, value_count: I64, stride: I64) {
+// matching an unpaired key raises bounds. The layer holds handles: clones of
+// the input columns' String values.
+coll_layer_init: fn(layer: I64, keys: I64, key_count: I64, values: I64, value_count: I64) {
     coll_zero(layer, I64{48})
     trap_store(layer, key_count)
     trap_store(wrapping(layer + I64{8}), key_count)
@@ -1068,18 +1048,21 @@ coll_layer_init: fn(layer: I64, keys: I64, key_count: I64, values: I64, value_co
     owned_values: coll_i64_output(value_count, wrapping(layer + I64{40}))
     ^at: I64{0}
     loop at < key_count {
-        trap_store(wrapping(owned_keys + at * I64{8}), jet_rt_string_clone(rt_text_slot(wrapping(keys + at * stride), stride)))
+        trap_store(wrapping(owned_keys + at * I64{8}), jet_rt_string_clone(wrapping(keys + at * RT_TEXT_VALUE_BYTES)))
         at += I64{1}
     }
     at = I64{0}
     loop at < value_count {
-        trap_store(wrapping(owned_values + at * I64{8}), jet_rt_string_clone(rt_text_slot(wrapping(values + at * stride), stride)))
+        trap_store(wrapping(owned_values + at * I64{8}), jet_rt_string_clone(wrapping(values + at * RT_TEXT_VALUE_BYTES)))
         at += I64{1}
     }
 }
 
+// A layer's two columns are handle lists ([len, cap, data] at +0 and +24);
+// a copy shares each handle by owner count.
 coll_layer_copy_into: fn(layer: I64, target: I64) {
-    coll_layer_init(target, trap_word(wrapping(layer + I64{16})), trap_word(layer), trap_word(wrapping(layer + I64{40})), trap_word(wrapping(layer + I64{24})), I64{8})
+    data_text_list_copy_into(layer, target)
+    data_text_list_copy_into(wrapping(layer + I64{24}), wrapping(target + I64{24}))
 }
 
 #Export(c) jet_rt_handle_clone_jet_layer: fn(layer: I64) -> I64 {
@@ -1132,16 +1115,12 @@ coll_chain_new: fn(length: I64) -> I64 {
     jet_rt_free(chain, I64{24}, I64{8})
 }
 
+// The keys' and values' columns hold String values (coll_layer_init).
 #Export(c) jet_coll_chain_push: fn(chain: I64, keys: I64, key_count: I64, values: I64, value_count: I64) -> I64 {
-    jet_coll_chain_push_strided(chain, keys, key_count, values, value_count, I64{8})
-}
-
-// The keys' and values' columns have `stride`-byte elements (coll_layer_init).
-#Export(c) jet_coll_chain_push_strided: fn(chain: I64, keys: I64, key_count: I64, values: I64, value_count: I64, stride: I64) -> I64 {
     length: trap_word(chain)
     result: coll_chain_new(length + I64{1})
     target: trap_word(wrapping(result + I64{16}))
-    coll_layer_init(target, keys, key_count, values, value_count, stride)
+    coll_layer_init(target, keys, key_count, values, value_count)
     source: trap_word(wrapping(chain + I64{16}))
     ^at: I64{0}
     loop at < length {
