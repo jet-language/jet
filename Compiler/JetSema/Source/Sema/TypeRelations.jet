@@ -45,6 +45,7 @@ use jet_foundation.[
     core_module_has_type,
     core_root_type,
     core_type_modules,
+    core_type_leaf_unowned,
     foundation_family_size_list,
     foundation_family_sizes,
     foundation_family_type,
@@ -990,7 +991,7 @@ sema_type_graph_resolve_named: fn(graph: SemaRegistrationGraph, name: String, ca
     if name == "Group" && (caller < 0 || sema_registration_lookup_name_at(graph, caller, graph.modules[caller].module_identity, name) == None) {
         return Type.Named{name: name}
     }
-    resolved: sema_type_graph_lookup_symbol_at(graph, caller, name) ?? return sema_type_graph_resolve_size_name(graph, name)
+    resolved: sema_type_graph_lookup_symbol_at(graph, caller, name) ?? return sema_type_graph_resolve_unbound(graph, name, caller)
     if sema_resolved_kind(graph, resolved) == {
         .Trait -> Type.TraitObject{bounds: [String]{sema_type_graph_canonical_symbol_name(graph, resolved)}}
         .Type -> {
@@ -1025,6 +1026,72 @@ sema_type_graph_resolve_named: fn(graph: SemaRegistrationGraph, name: String, ca
     }
 }
 
+// A name nothing the caller sees binds: the one declaration an unowned Core
+// leaf names in the caller's scope (sema_type_core_scoped_head), else a size
+// name's Core alias (sema_type_graph_resolve_size_name).
+sema_type_graph_resolve_unbound: fn(graph: SemaRegistrationGraph, name: String, caller: Int) -> Type {
+    if sema_type_core_scoped_head(graph, name, caller) == .Val(head) { return Type.Named{name: head} }
+    sema_type_graph_resolve_size_name(graph, name)
+}
+
+// The canonical head of `name`, a bare Core type leaf the caller (row
+// `caller`, a program module) neither declares nor imports, when no one Core
+// declaration owns the bare leaf (core_type_leaf_unowned): resolution names
+// the declaration here, once, so no bare head of such a leaf survives into a
+// checked type, where it would equal no declaration. The head is the one
+// exported Core declaration of the leaf in a Core module the caller imports
+// (`use web: core.web` makes `App` core.web's, though core.web loads app's
+// `App` too), else the one any loaded Core module declares (`use db:
+// core.db` loads app's `App` alone). None when the leaf has a bare owner,
+// whose declaration the bare leaf already is, and when no or several such
+// declarations answer: the bare spelling then names none of them, whatever
+// the order of the imports.
+sema_type_core_scoped_head: fn(graph: SemaRegistrationGraph, name: String, caller: Int) -> String? {
+    if caller < 0 || module_is_core(graph.modules[caller].module_identity) { return None }
+    if !core_type_leaf_unowned(name) || symbol_builtin(SymbolKind.Type, name) != None { return None }
+    ^imported: SemaRegistrationRowRef?{None}
+    ^imported_count: 0
+    ^loaded: SemaRegistrationRowRef?{None}
+    ^loaded_count: 0
+    loop row in sema_registration_nominal_rows_named(graph, name) {
+        if !module_is_core(graph.modules[row.module_index].module_identity) || graph.modules[row.module_index].nominals[row.row].compiler_owned {
+            skip
+        }
+        nominal_kind: graph.modules[row.module_index].nominals[row.row].kind
+        if nominal_kind == SemaRegistrationNominalKind.Trait || nominal_kind == SemaRegistrationNominalKind.TypeAlias { skip }
+        if !core_module_has_type(graph.modules[row.module_index].module_name, name) { skip }
+        if sema_type_caller_imports_module(graph, caller, row.module_index) {
+            imported = Val(row)
+            imported_count += 1
+        }
+        loaded = Val(row)
+        loaded_count += 1
+    }
+    if imported_count == 1 {
+        if imported == .Val(row) { return Val(sema_registration_nominal_spelling(graph, row)) }
+    }
+    if imported_count == 0 && loaded_count == 1 {
+        if loaded == .Val(row) { return Val(sema_registration_nominal_spelling(graph, row)) }
+    }
+    None
+}
+
+// Whether module row `caller` imports module row `target` itself (`use web:
+// core.web`), not only through a module it imports.
+sema_type_caller_imports_module: fn(graph: SemaRegistrationGraph, caller: Int, target: Int) -> Bool {
+    loop import in graph.modules[caller].imports {
+        if sema_registration_module_index(graph, import.target_module_identity) == .Val(index) {
+            if index == target { return true }
+        }
+        loop binding in import.bindings {
+            if binding.target_module_index == .Val(index) {
+                if index == target { return true }
+            }
+        }
+    }
+    false
+}
+
 // A size name (`U8`) nothing the caller sees binds is Core's alias of it
 // (`U8: Unsigned<8>` in core.prelude), resolved like any alias. The parser
 // leaves a written size name as a name only in a file that binds that name
@@ -1053,7 +1120,7 @@ sema_type_graph_resolve_apply_name: fn(graph: SemaRegistrationGraph, name: Strin
             }
         }
     }
-    resolved: sema_type_graph_lookup_symbol_at(graph, caller, name) ?? return name
+    resolved: sema_type_graph_lookup_symbol_at(graph, caller, name) ?? return sema_type_graph_unbound_apply_name(graph, name, caller)
     if sema_resolved_kind(graph, resolved) == SymbolKind.Type {
         nominal: sema_type_graph_resolved_nominal_row(graph, resolved)
         if nominal != None { return sema_type_graph_canonical_name_at(graph, resolved, nominal) }
@@ -1063,6 +1130,14 @@ sema_type_graph_resolve_apply_name: fn(graph: SemaRegistrationGraph, name: Strin
             }
         }
     }
+    if true { name } else { "" }
+}
+
+// A generic head nothing the caller sees binds: an unowned Core leaf's one
+// declaration in the caller's scope (sema_type_core_scoped_head), else the
+// head as written.
+sema_type_graph_unbound_apply_name: fn(graph: SemaRegistrationGraph, name: String, caller: Int) -> String {
+    if sema_type_core_scoped_head(graph, name, caller) == .Val(head) { return head }
     if true { name } else { "" }
 }
 
@@ -1935,6 +2010,9 @@ sema_type_resolve_declared_rows: fn(graph: SemaRegistrationGraph, ty: Type, call
                 }
             } else if !(caller >= 0 && module_is_core(graph.modules[caller].module_identity)) {
                 row = sema_type_unscoped_nominal_row(graph, name, caller)
+                if row == None {
+                    if sema_type_core_scoped_head(graph, name, caller) == .Val(core_head) { head = core_head }
+                }
             }
             // A number family nothing the caller sees binds is Core's, as a
             // size name is (sema_type_graph_resolve_size_name): `Unsigned<8>`

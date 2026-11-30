@@ -164,10 +164,17 @@ bare `Name` is too when it names exactly one Core declaration: the only one
 declaring the leaf, or among several the one its bare spelling's module
 owns (`Clock` is `core.time.Clock`). Declarations that share a leaf with no
 bare owner stay distinct types (`core.encoding.json.Codec` is not
-`core.encoding.csv.Codec`), and a bare spelling of such a leaf names none of
-them. Type equality and the type interner both answer by that rule, and a
-compiler constant naming a Core type is checked against it while the
-compiler builds.
+`core.encoding.csv.Codec`), and the leaf alone names none of them. A
+program's bare spelling of such a leaf, one it neither declares nor imports,
+is resolved once where it is written: it names the one declaration of the
+leaf exported by a Core module the program imports (`App` under
+`use { web: core.web }` is `core.web.App`, though core.web loads `app`'s
+`App` too), else the one declaration any loaded Core module exports (`App`
+under `use { db: core.db }`, which loads `app` alone, is `app.App`). When
+none or several answer, whatever the order of the imports, the bare spelling
+names none of them. Type equality and the type interner both answer by that
+rule, and a compiler constant naming a Core type is checked against it while
+the compiler builds.
 
 Parsed Core declarations retain their original module and owner identity, ordered
 generic binders (including authoritative empty binders), logical fields,

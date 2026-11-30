@@ -5887,9 +5887,10 @@ String-like operations decode UTF-8 lossily and then use String behavior:
 `shutdown`, `copy`/`clone`, `copy_to`, `equal`, `compare`, `capacity`,
 `get_buffer`/`buffer`, `to_bytes`, `len`, `is_empty`, and `clear`.
 
-Consuming typed reads remain on `core.encoding.Reader`; terminal output remains
-on the `core.term` writer. `Bytes` does not introduce a second reader or
-writer hierarchy. See `Examples/Systems/Bytes.jet`
+Consuming typed reads remain on `Reader` (core.term's cursor, which
+`Reader.over` makes); terminal output remains on the `core.term` writer.
+`Bytes` does not introduce a second reader or writer hierarchy. See
+`Examples/Systems/Bytes.jet`
 (D-ITERTOOLS1=A, #1467).
 
 ### `core.math`
