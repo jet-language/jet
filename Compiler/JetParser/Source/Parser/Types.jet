@@ -295,10 +295,15 @@ ParserRetiredLink: enum {
 // E0183 at a retired `@` whose operand spans `operand`. The edit writes the
 // shape's replacement: `Shared<T>` and `Shared{…}` keep the program's
 // meaning; a place link becomes a read parameter, which needs review. The
-// caller reads the operand as if the `@` were absent.
+// caller reads the operand as if the `@` were absent. The lexer may read the
+// `@` and the operand's first word as one token (`@hero`), which starts
+// before `operand`, so the text is rebuilt over the whole link and the
+// operand's bytes are cut from it (parser_source_text keeps offsets).
 parser_report_retired_link: fn(state: ^JetParserState, at: Int, operand: Span, shape: ParserRetiredLink) {
-    text: parser_source_text(state, operand)
     whole: Span{start: at, end: operand.end}
+    linked: parser_source_text(state, whole).bytes()
+    cut: operand.start - at
+    text: if cut >= 0 && cut <= linked.len() { String.from_bytes(linked[cut..<linked.len()]) !! "" } else { "" }
     why: "Jet shares one object through `Shared<T>` and links back to it through `Shared.Weak<T>`; the `@` live link is retired"
     report: if shape == {
         .Type -> diagnostic_registry_with_edit_grade(diagnostic_from_registry("E0183", Val(whole), "`@{text}` is a retired live-link type", why, "Write `Shared<{text}>`."), TextEdit{span: whole, new_text: "Shared<{text}>"}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
