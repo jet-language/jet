@@ -1,9 +1,17 @@
 // ---------------------------------------------------------------------------
-// Slots<T>: a generational store laid out as its lineage word with the List
-// of its entries; an entry is its slot's generation with the slot's value
-// (absent once removed). An ID<T> is the (index, generation) pair `add`
-// handed out: a removal bumps its slot's generation, so a stale ID reaches no
-// live value and indexing with it stops.
+// Slots<T>: a generational store laid out as its lineage word, its live
+// count and the List of its entries; an entry is its slot's generation with
+// the slot's value (absent once removed). An ID<T> is the (index,
+// generation) pair `add` handed out: a removal bumps its slot's generation,
+// so a stale ID reaches no live value and indexing with it stops.
+//
+// An ID's index is as wide as its element type's stores need, one fact for
+// the whole program (ir_pool_facts): the narrowest unsigned width that
+// numbers every position of the largest bounded store of the type, 64 bits
+// when any store of it is unbounded. Every load widens it to a word and
+// every store narrows it once. A bounded `Slots<T, N>` refuses an add, with
+// the value handed back in a `Refused<T>`, when it holds `N` values (Full)
+// or when its next position is past what the index can name (Spent).
 //
 // A generation word carries a lineage tag in the high 32 bits and the slot's
 // removal count in the low 32. A store's lineage word is the tag, shifted
@@ -17,12 +25,13 @@
 // (`has` is false, `get` and `remove` give None, `slots[id]` stops naming
 // another store). Slots are never reused, so a slot's count moves at most
 // once and never carries into the tag.
-use jet_foundation.[Type, name_column_set, name_column_value]
+use jet_foundation.[NameTable, Type, TypeID, TypeKind, name_column, name_column_get, name_column_set, name_column_table, name_column_value, name_find, name_intern, name_text, slots_index_bits, slots_parts, type_a_name, type_count, type_kind, type_syntax]
 
 IRPoolShape: struct {
-    // Byte offsets of the lineage word and of the entries List in a store,
-    // and the entries List's type row.
+    // Byte offsets of the lineage word, the live count and the entries List
+    // in a store, and the entries List's type row.
     lineage: Int,
+    live: Int,
     entries: Int,
     list: Int,
     entry: Int,
@@ -33,22 +42,24 @@ IRPoolShape: struct {
     id: Int,
     id_index: Int,
     id_generation: Int,
+    // The row of an ID's index and its bits (ir_pool_fact).
+    index_row: Int,
+    bits: Int,
 }
 
-// The value type a `Slots<T>` holds.
+// The value type a `Slots<T>` or `Slots<T, N>` holds.
 ir_pool_inner: fn(ty: Type) -> Type? {
-    if ir_untag(ty) == .Apply(name, args) {
-        if name == "Slots" && args.len() == 1 { return Val(args[0].copy()) }
-    }
-    None
+    parts: slots_parts(ir_untag(ty)) ?? return None
+    Val(parts.element)
 }
 
-// What a `Slots<T>` is laid out as: its lineage word and the List of its
-// entries.
+// What a `Slots<T>` is laid out as: its lineage word, its live count and the
+// List of its entries.
 ir_pool_carrier: fn(inner: Type) -> Type {
     Type.Tuple{
         fields: [TypeTupleField]{
             TypeTupleField{name: "lineage", ty: Type.IntN{signed: true, bits: 64}},
+            TypeTupleField{name: "live", ty: Type.IntN{signed: true, bits: 64}},
             TypeTupleField{name: "entries", ty: Type.List{element: ir_pool_entry_type(inner)}},
         },
     }
@@ -64,28 +75,225 @@ ir_pool_entry_type: fn(inner: Type) -> Type {
     }
 }
 
-// What an `ID<T>` is laid out as.
-ir_pool_id_carrier: fn() -> Type {
+// What an `ID<T>` is laid out as, its index `bits` wide (ir_pool_fact).
+ir_pool_id_carrier: fn(bits: Int) -> Type {
     Type.Tuple{
         fields: [TypeTupleField]{
-            TypeTupleField{name: "index", ty: Type.IntN{signed: true, bits: 64}},
+            TypeTupleField{name: "index", ty: ir_pool_index_type(bits)},
             TypeTupleField{name: "generation", ty: Type.IntN{signed: true, bits: 64}},
         },
     }
 }
 
+// An ID's index type: unsigned when narrow, the signed word at 64 bits.
+ir_pool_index_type: fn(bits: Int) -> Type {
+    if bits >= 64 { return Type.IntN{signed: true, bits: 64} }
+    Type.IntN{signed: false, bits: bits}
+}
+
+// One element type's index width: its IDs' index `bits` and the store type
+// that sets them (`cause`, rendered; `bounded` when it has a limit), with
+// the element type.
+IRPoolFact: struct {
+    element: Type,
+    bits: Int,
+    cause: String,
+    bounded: Bool,
+}
+
+// The index width of every element type a store of the program names, by
+// the type's identity (ir_trait_identity) at its row of `facts`, found once
+// for the whole program (ir_pool_facts). `open` is the widest store whose
+// element names a type parameter: any element type's store may be one, so
+// it widens them all. `known`: false for a build with no program entry (a
+// library, test or compile-time image), which lays every element type out
+// at 64 bits.
+IRPoolFacts: struct {
+    known: Bool,
+    keys: NameTable,
+    rows: [Int],
+    facts: [IRPoolFact],
+    open: IRPoolFact?,
+}
+
+ir_pool_facts_none: fn() -> IRPoolFacts {
+    IRPoolFacts{known: false, keys: name_column_table(), rows: name_column(), facts: [IRPoolFact]{}, open: None}
+}
+
+// The index widths of program `p`'s element types: every store type the
+// build interned raises its element type's bits to what its limit needs
+// (slots_index_bits), an unbounded one to 64.
+ir_pool_facts: fn(p: IRProgram) -> IRPoolFacts {
+    ^facts: IRPoolFacts{known: true, keys: name_column_table(), rows: name_column(), facts: [IRPoolFact]{}, open: None}
+    generics: ir_pool_generic_names(p)
+    loop index in 1..<type_count(p.interner) {
+        id: TypeID{id: U32{index}}
+        if type_kind(p.interner, id) != TypeKind.Apply { skip }
+        if name_text(p.interner.names, type_a_name(p.interner, id)) != "Slots" { skip }
+        store: type_syntax(p.interner, id)
+        parts: slots_parts(store) ?? skip
+        bits: if parts.limit == .Val(limit) { slots_index_bits(limit) } else { 64 }
+        bounded: parts.limit != None
+        cause: ir_pool_shown(store)
+        if ir_pool_open(p, generics, parts.element) {
+            if facts.open == .Val(open) && open.bits >= bits { skip }
+            facts.open = Val(IRPoolFact{element: parts.element, bits: bits, cause: cause, bounded: bounded})
+            skip
+        }
+        key: ir_trait_identity(p, parts.element)
+        if name_column_get(facts.keys, facts.rows, key) == .Val(row) {
+            if facts.facts[row].bits < bits || (facts.facts[row].bits == bits && facts.facts[row].bounded && !bounded) {
+                facts.facts[row].bits = bits
+                facts.facts[row].cause = cause
+                facts.facts[row].bounded = bounded
+            }
+            skip
+        }
+        name_column_set(^facts.keys, ^facts.rows, key, facts.facts.len())
+        facts.facts.push(IRPoolFact{element: parts.element, bits: bits, cause: cause, bounded: bounded})
+    }
+    facts
+}
+
+// The type parameter names any function or type of `p` declares.
+ir_pool_generic_names: fn(p: IRProgram) -> NameTable {
+    ^names: name_column_table()
+    loop function in p.functions {
+        loop name in ir_generic_names(p, function) { _: name_intern(^names, name) }
+    }
+    loop definition in p.types {
+        loop parameter in definition.generic_params { _: name_intern(^names, parameter.name) }
+    }
+    names
+}
+
+// Whether `ty` names a type parameter of `generics` that no declared type
+// shares: a store of it may be any element type's.
+ir_pool_open: fn(p: IRProgram, generics: NameTable, ty: Type) -> Bool {
+    if ty == {
+        .Named(name) -> name_find(generics, name) != None && ir_type_def(p, name) == None
+        .Apply(_, args) -> {
+            loop arg in args {
+                if ir_pool_open(p, generics, arg) { return true }
+            }
+            false
+        }
+        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .Quantity(inner, _) | .Case(_, inner) | .InlineRange(inner, _, _) | .FixedList(inner, _) -> ir_pool_open(p, generics, inner)
+        .Map(key, _, value) -> ir_pool_open(p, generics, key) || ir_pool_open(p, generics, value)
+        .Result(ok, err) -> ir_pool_open(p, generics, ok) || ir_pool_open(p, generics, err)
+        .Tuple(fields) -> {
+            loop field in fields {
+                if ir_pool_open(p, generics, field.ty) { return true }
+            }
+            false
+        }
+        .Union(members) -> {
+            loop member in members {
+                if ir_pool_open(p, generics, member) { return true }
+            }
+            false
+        }
+        .Fn(params, ret, _, _, _, _) -> {
+            loop param in params {
+                if ir_pool_open(p, generics, param) { return true }
+            }
+            if ret == .Val(result) { return ir_pool_open(p, generics, result) }
+            false
+        }
+        .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN(_, _) | .TraitObject(_) | .Measure(_) | .Never -> false
+    }
+}
+
+// One element type's index width as program `p` lays it out: its IDs'
+// index `bits`, `bounded` when the store that sets them has a limit, and
+// `open` when that store is one of a type parameter (IRPoolFacts.open).
+IRPoolWidth: struct {
+    bits: Int,
+    bounded: Bool,
+    open: Bool,
+}
+
+// Element type `element`'s index width in `p`: its own fact, widened by any
+// store of a type parameter's; 64 bits when the build has no facts or no
+// store names the type.
+ir_pool_fact: fn(p: IRProgram, element: Type) -> IRPoolWidth {
+    facts: p.pools
+    unknown: IRPoolWidth{bits: 64, bounded: false, open: false}
+    if !facts.known { return unknown }
+    row: name_column_get(facts.keys, facts.rows, ir_trait_identity(p, element)) ?? return unknown
+    own: facts.facts[row]
+    if facts.open == .Val(open) && open.bits > own.bits { return IRPoolWidth{bits: open.bits, bounded: open.bounded, open: true} }
+    IRPoolWidth{bits: own.bits, bounded: own.bounded, open: false}
+}
+
+// The layout report of program `p`'s element types (`jet inspect choices`):
+// each one's ID index width and its cause, then the bytes an ID and an
+// entry take, laid out in a module of its own.
+ir_pool_layout_rows: fn(p: IRProgram) -> [String] {
+    ^rows: [String]{}
+    if !p.pools.known || p.pools.facts.len() == 0 { return rows }
+    ^m: ir_module_for(p)
+    loop known in p.pools.facts {
+        width: ir_pool_fact(p, known.element)
+        // copy: the program keeps its facts; the shape lays out its own type
+        shape: ir_pool_shape(^m, p, known.element.copy()) ?? skip
+        if width.open && p.pools.open == .Val(open) {
+            rows.push(ir_pool_layout_row(m, shape, known.element, width, open.cause))
+        } else {
+            rows.push(ir_pool_layout_row(m, shape, known.element, width, known.cause))
+        }
+    }
+    rows
+}
+
+// One Layout row: `element`'s index width, the store type that sets it
+// (`store`, rendered), and the bytes its ID and its entry take in `m`.
+ir_pool_layout_row: fn(m: IRModule, shape: IRPoolShape, element: Type, width: IRPoolWidth, store: String) -> String {
+    index: ir_type_name(ir_pool_index_type(width.bits))
+    cause: if width.bounded { "its widest store is `{store}`" } else { "a store of it is unbounded, `{store}`" }
+    open: if width.open { ", a store of a type parameter that may hold it" } else { "" }
+    "`ID<{ir_pool_shown(element)}>`: index {index} ({width.bits} checked bits) because {cause}{open}; ID {m.types[shape.id].size} bytes, entry stride {ir_list_stride(m, shape.entry)} bytes"
+}
+
+// `ty` as the program spells it: each nominal head by its own name, not by
+// its module key.
+ir_pool_shown: fn(ty: Type) -> String {
+    if ty == .Named(name) { return ir_short_name(name) }
+    if ty == .Apply(name, args) {
+        names: [loop arg in args { ir_pool_shown(arg) }]
+        return "{ir_short_name(name)}<{names.join(", ")}>"
+    }
+    ir_type_name(ty)
+}
+
 ir_pool_shape: fn(m: ^IRModule, p: IRProgram, inner: Type) -> IRPoolShape? {
+    bits: ir_pool_fact(p, inner).bits
     store: ir_value_type(^m, p, ir_pool_carrier(inner.copy())) ?? return None
     lineage: ir_member_of_row(^m, p, store, "lineage") ?? return None
+    live: ir_member_of_row(^m, p, store, "live") ?? return None
     entries: ir_member_of_row(^m, p, store, "entries") ?? return None
     entry: ir_value_type(^m, p, ir_pool_entry_type(inner.copy())) ?? return None
     generation: ir_member_of_row(^m, p, entry, "generation") ?? return None
     value: ir_member_of_row(^m, p, entry, "value") ?? return None
     element: ir_value_type(^m, p, inner) ?? return None
-    id: ir_value_type(^m, p, ir_pool_id_carrier()) ?? return None
+    id: ir_value_type(^m, p, ir_pool_id_carrier(bits)) ?? return None
     id_index: ir_member_of_row(^m, p, id, "index") ?? return None
     id_generation: ir_member_of_row(^m, p, id, "generation") ?? return None
-    Val(IRPoolShape{lineage: lineage.offset, entries: entries.offset, list: entries.ty, entry: entry, generation: generation.offset, value: value.offset, option: value.ty, element: element, id: id, id_index: id_index.offset, id_generation: id_generation.offset})
+    Val(IRPoolShape{lineage: lineage.offset, live: live.offset, entries: entries.offset, list: entries.ty, entry: entry, generation: generation.offset, value: value.offset, option: value.ty, element: element, id: id, id_index: id_index.offset, id_generation: id_generation.offset, index_row: id_index.ty, bits: bits})
+}
+
+// The index of the ID at `id`, widened to a word.
+ir_pool_id_index: fn(m: ^IRModule, b: ^IRBuilder, shape: IRPoolShape, id: Int) -> Int {
+    word_row: ir_word_row(^m)
+    if shape.bits >= 64 { return ir_load_at(m, ^b, id, shape.id_index, word_row) }
+    narrow: ir_load_at(m, ^b, id, shape.id_index, shape.index_row)
+    ir_copy_word(m, ^b, narrow, word_row)
+}
+
+// Stores word `index` as the index of the ID at `id`, narrowed to its row.
+ir_pool_id_set_index: fn(m: IRModule, b: ^IRBuilder, shape: IRPoolShape, id: Int, index: Int) {
+    narrow: if shape.bits >= 64 { index } else { ir_copy_word(m, ^b, index, shape.index_row) }
+    ir_store_lent(m, ^b, id, shape.id_index, narrow, shape.index_row)
 }
 
 // `Slots<T>.new()`: no lineage yet and no entries.
@@ -101,14 +309,14 @@ ir_pool_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, span: Span)
     storage
 }
 
-// `slots.add(value)`, `slots.get(id)`, `slots.remove(id)`, `slots.has(id)`
-// and `slots.ids()`.
+// `slots.add(value)`, `slots.get(id)`, `slots.remove(id)`, `slots.has(id)`,
+// `slots.ids()`, `slots.len()` and a bounded store's `slots.capacity()`.
 ir_pool_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver: Int, method: String, args: [Int], span: Span) -> Int {
     receiver_ty: ir_ty(m, p, b, receiver)
-    inner: ir_pool_inner(receiver_ty) ?? return ir_fail_slot(^b, span, "Slots method {method} on {ir_type_name(receiver_ty)}")
-    shape: ir_pool_shape(^m, p, inner) ?? return ir_type_fail(^b, span, receiver_ty)
+    parts: slots_parts(ir_untag(receiver_ty)) ?? return ir_fail_slot(^b, span, "Slots method {method} on {ir_type_name(receiver_ty)}")
+    shape: ir_pool_shape(^m, p, parts.element) ?? return ir_type_fail(^b, span, receiver_ty)
     if method == "add" && args.len() == 1 {
-        return ir_pool_add(^m, p, ^b, shape, receiver, args[0], span)
+        return ir_pool_add(^m, p, ^b, shape, ty, parts.limit, receiver, args[0], span)
     }
     if method == "get" && args.len() == 1 {
         return ir_pool_get(^m, p, ^b, shape, receiver, args[0], span)
@@ -120,6 +328,17 @@ ir_pool_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiver
         return ir_pool_has(^m, p, ^b, shape, receiver, args[0], span)
     }
     if method == "ids" && args.len() == 0 { return ir_pool_ids(^m, p, ^b, ty, shape, receiver, span) }
+    if method == "len" && args.len() == 0 {
+        pool: ir_expr(^m, p, ^b, receiver)
+        if ir_failed(b) || pool < 0 { return -1 }
+        word_row: ir_word_row(^m)
+        live: ir_load_at(m, ^b, pool, shape.live, word_row)
+        return ir_core_word_int(^m, p, ^b, live, span)
+    }
+    if method == "capacity" && args.len() == 0 && parts.limit == .Val(limit) {
+        int_row: ir_value_type(^m, p, Type.Int) ?? return ir_type_fail(^b, span, Type.Int)
+        return ir_int_constant(^m, ^b, int_row, limit)
+    }
     ir_fail_slot(^b, span, "Slots method {method} on {ir_type_name(receiver_ty)}")
 }
 
@@ -261,14 +480,72 @@ ir_pool_record: fn(m: IRModule, b: ^IRBuilder, row: Int) -> Int {
     storage
 }
 
-// A new entry holding the value, stamped with the store's lineage and a
-// removal count of 0; its ID names the slot.
-ir_pool_add: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, receiver: Int, argument: Int, span: Span) -> Int {
+// `slots.add(value)`: an unbounded store's add appends (ir_pool_append) and
+// gives the ID. A bounded one (`limit`) gives `ty`, its Result: the ID, or
+// a `Refused<T>` holding the value when the store holds `limit` values
+// (Full) or its next position is past what the element type's index names
+// (Spent).
+ir_pool_add: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, ty: Type, limit: Int?, receiver: Int, argument: Int, span: Span) -> Int {
     pool: ir_expr(^m, p, ^b, receiver)
     if ir_failed(b) || pool < 0 { return -1 }
     value: ir_value_as(^m, p, ^b, argument, shape.element, span)
     if ir_failed(b) { return -1 }
     owned: ir_own(^m, p, ^b, value)
+    bound: limit ?? return ir_pool_append(^m, p, ^b, shape, pool, owned)
+    err_ty: if ir_untag(ty) == .Result(_, err) { err } else {
+        return ir_fail_slot(^b, span, "a bounded Slots add as {ir_type_name(ty)}")
+    }
+    err_row: ir_value_type(^m, p, err_ty) ?? return ir_type_fail(^b, span, err_ty)
+    value_member: ir_member_of_row(^m, p, err_row, "value") ?? return ir_fail_slot(^b, span, "{ir_type_name(err_ty)} without its value")
+    reason_member: ir_member_of_row(^m, p, err_row, "reason") ?? return ir_fail_slot(^b, span, "{ir_type_name(err_ty)} without its reason")
+    word_row: ir_word_row(^m)
+    bool_row: ir_type_row(^m, Type.Bool) ?? 0
+    // RefusedReason declares Full first (0), then Spent (1).
+    reason: ir_temp(m, ^b, reason_member.ty)
+    ir_emit(^b.f, IROp.Const, reason, 0, -1, -1, b.line)
+    live: ir_load_at(m, ^b, pool, shape.live, word_row)
+    most: ir_word_const(^m, ^b, bound)
+    full: ir_bool_op(^m, ^b, IROp.Le, most, live)
+    refused: ir_temp(m, ^b, bool_row)
+    ir_emit(^b.f, IROp.Copy, refused, full, -1, -1, b.line)
+    if shape.bits < 64 {
+        room_left: ir_temp_like(m, ^b, full)
+        ir_emit(^b.f, IROp.Not, room_left, full, -1, -1, b.line)
+        ir_open_if(^b.f, room_left, b.line)
+        entries: ir_pool_entries(m, ^b, shape, pool)
+        position: ir_load_word(^m, ^b, entries, 0)
+        room: ir_word_const(^m, ^b, 1 << shape.bits)
+        spent: ir_bool_op(^m, ^b, IROp.Le, room, position)
+        ir_open_if(^b.f, spent, b.line)
+        ir_emit(^b.f, IROp.Const, refused, 1, -1, -1, b.line)
+        ir_emit(^b.f, IROp.Const, reason, 1, -1, -1, b.line)
+        ir_end(^b.f, b.line)
+        ir_end(^b.f, b.line)
+    }
+    boxed: ir_result_box(^m, p, ^b, ty, true, -1)
+    ir_open_if(^b.f, refused, b.line)
+    zero: ir_word_const(^m, ^b, 0)
+    ir_emit(^b.f, IROp.Store, -1, boxed, 0, zero, b.line)
+    storage: ir_fresh_temp(m, ^b, err_row)
+    ir_emit(^b.f, IROp.StackAddress, storage, m.types[err_row].size, 8, -1, b.line)
+    b.fresh[owned] = true
+    ir_member_write(^m, p, ^b, storage, value_member, owned, -1)
+    ir_member_write(^m, p, ^b, storage, reason_member, reason, -1)
+    ir_store_at(^m, p, ^b, boxed, 8, storage)
+    ir_else(^b.f, b.line)
+    b.fresh[owned] = true
+    id: ir_pool_append(^m, p, ^b, shape, pool, owned)
+    ir_store_at(^m, p, ^b, boxed, 8, id)
+    ir_end(^b.f, b.line)
+    b.fresh[owned] = false
+    b.fresh[boxed] = true
+    boxed
+}
+
+// A new entry of the store at `pool` holding `owned`, stamped with the
+// store's lineage and a removal count of 0, counted live; its ID names the
+// slot.
+ir_pool_append: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, pool: Int, owned: Int) -> Int {
     element_size: m.types[shape.element].size
     made: ir_option_make(^m, p, ^b, shape.option, owned, element_size)
     entries: ir_pool_own_entries(^m, p, ^b, shape, pool)
@@ -279,9 +556,19 @@ ir_pool_add: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, r
     ir_store_at(^m, p, ^b, entry, shape.value, made)
     ir_list_push(^m, p, ^b, entries, shape.entry, entry)
     id: ir_pool_record(m, ^b, shape.id)
-    ir_emit(^b.f, IROp.Store, -1, id, shape.id_index, index, b.line)
+    ir_pool_id_set_index(m, ^b, shape, id, index)
     ir_emit(^b.f, IROp.Store, -1, id, shape.id_generation, generation, b.line)
+    ir_pool_count(^m, ^b, shape, pool, 1)
     id
+}
+
+// Moves the live count of the store at `pool` by `step`.
+ir_pool_count: fn(m: ^IRModule, b: ^IRBuilder, shape: IRPoolShape, pool: Int, step: Int) {
+    word_row: ir_word_row(^m)
+    live: ir_load_at(m, ^b, pool, shape.live, word_row)
+    by: ir_word_const(^m, ^b, step)
+    moved: ir_word_op(^m, ^b, IROp.Add, live, by)
+    ir_store_lent(m, ^b, pool, shape.live, moved, word_row)
 }
 
 // The live entry `id` names, as `live` (a Bool) and the entry's address
@@ -295,7 +582,7 @@ IRPoolEntry: struct {
 // store and holds the ID's generation word (lineage tag and removal count).
 ir_pool_find: fn(m: ^IRModule, b: ^IRBuilder, shape: IRPoolShape, entries: Int, id: Int) -> IRPoolEntry {
     word_row: ir_word_row(^m)
-    index: ir_load_at(m, ^b, id, shape.id_index, word_row)
+    index: ir_pool_id_index(^m, ^b, shape, id)
     generation: ir_load_at(m, ^b, id, shape.id_generation, word_row)
     length: ir_load_word(^m, ^b, entries, 0)
     data: ir_load_word(^m, ^b, entries, 16)
@@ -318,7 +605,7 @@ ir_pool_find: fn(m: ^IRModule, b: ^IRBuilder, shape: IRPoolShape, entries: Int, 
 // lineage's tag), or one this store made whose slot was removed.
 ir_pool_missing_stop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape, entries: Int, id: Int, report: TPanicLoc) {
     word_row: ir_word_row(^m)
-    index: ir_load_at(m, ^b, id, shape.id_index, word_row)
+    index: ir_pool_id_index(^m, ^b, shape, id)
     generation: ir_load_at(m, ^b, id, shape.id_generation, word_row)
     length: ir_load_word(^m, ^b, entries, 0)
     bool_row: ir_type_row(^m, Type.Bool) ?? 0
@@ -385,6 +672,7 @@ ir_pool_remove: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, shape: IRPoolShape
     one: ir_word_const(^m, ^b, 1)
     bumped: ir_word_op(^m, ^b, IROp.Add, held, one)
     ir_emit(^b.f, IROp.Store, -1, found.entry, shape.generation, bumped, b.line)
+    ir_pool_count(^m, ^b, shape, pool, -1)
     ir_end(^b.f, b.line)
     ir_release(m, ^b, id)
     result
@@ -424,7 +712,7 @@ ir_pool_ids: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, shape: IRPo
     some: ir_option_is_some(^m, ^b, current)
     ir_open_if(^b.f, some, b.line)
     id: ir_pool_record(m, ^b, shape.id)
-    ir_emit(^b.f, IROp.Store, -1, id, shape.id_index, index, b.line)
+    ir_pool_id_set_index(m, ^b, shape, id, index)
     generation: ir_load_at(m, ^b, entry, shape.generation, word_row)
     ir_emit(^b.f, IROp.Store, -1, id, shape.id_generation, generation, b.line)
     ir_list_push(^m, p, ^b, result, shape.id, id)
@@ -487,7 +775,8 @@ ir_pool_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, pool: Int,
 // constant takes in this run (ir_pool_constant_lineage), so an ID one use
 // hands out reads in every use, and the store itself has no lineage yet, so
 // its first add mints its own. The build's own tags count from another
-// counter, so they are not kept.
+// counter, so they are not kept. Its live count is its entries that hold a
+// value.
 ir_pool_comptime: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, value: TComptimeValue, span: Span) -> Int {
     inner: ir_pool_inner(ty) ?? return ir_fail_slot(^b, span, "Slots constant of {ir_type_name(ty)}")
     shape: ir_pool_shape(^m, p, inner.copy()) ?? return ir_type_fail(^b, span, ty)
@@ -516,6 +805,11 @@ ir_pool_comptime: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, value:
         count: ir_word_op(^m, ^b, IROp.BitAnd, held, count_mask)
         stamped: ir_word_op(^m, ^b, IROp.BitOr, count, lineage)
         ir_emit(^b.f, IROp.Store, -1, entry, shape.generation, stamped, b.line)
+        current: ir_load_at(m, ^b, entry, shape.value, shape.option)
+        some: ir_option_is_some(^m, ^b, current)
+        ir_open_if(^b.f, some, b.line)
+        ir_pool_count(^m, ^b, shape, pool, 1)
+        ir_end(^b.f, b.line)
         ir_list_push(^m, p, ^b, entries, shape.entry, entry)
     }
     pool

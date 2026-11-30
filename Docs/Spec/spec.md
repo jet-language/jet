@@ -3091,6 +3091,20 @@ foreign storage. `add`, `remove` and `slots[id] = v` change the store, so
 they need a writable binding: a changeable binding or a `^` parameter. Through
 an unmarked parameter, `add` and `remove` are **E0205**.
 
+`len()` counts the live entries. A bounded store, `Slots<T, N>`, holds at most
+`N` values at once; `N` is a whole number known at compile time (anything
+else is **E0119**), and an alias names it once (`Heroes: Slots<Hero, 1024>`,
+`Heroes.new()`). Its `capacity()` is `N`, and its `add` gives
+`ID<T> Refused<T>!`: the ID, or a `Refused<T>` (prelude) holding the value
+back with its `reason`, `.Full` when the store holds `N` values, or `.Spent`
+when every index `ID<T>` numbers is used (a removed slot's index is never
+handed out again). Without any unbounded `Slots<T>` in the program, an
+`ID<T>`'s index is the narrowest unsigned integer every bounded store of `T`
+needs: 8 bits up to 256, 16 up to 65,536, 32 up to 2^32; an unbounded store,
+or a store of a type parameter, keeps 64 bits. `jet inspect choices` lists
+each element type's width and its cause under Layout. A library, test or
+compile-time build sees no whole program and keeps 64 bits.
+
 `c.get(key)` is the one optional lookup of a list, a map, a view and `Slots`;
 `c[key]` stops where the key finds nothing, so `c[key]?.` is **E0047**, whose
 fix rewrites it to `c.get(key)?.`. Followed by `?.`, `get` is also a place:

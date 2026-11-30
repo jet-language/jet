@@ -41,6 +41,7 @@ use jet_foundation.[
     name_index,
     name_intern,
     name_table,
+    slots_parts,
     owned_trait_bundle,
     owned_trait_codec,
     owned_role_method,
@@ -1084,7 +1085,7 @@ sema_expression_index_inner: fn(base: Expr, index: Expr, ast_kind: IndexKind, re
         .List(_) -> Val(Type.Int)
         .FixedList(_, _) -> Val(Type.Int)
         .Map(key, _, _) -> Val(key)
-        .Apply(name, args) -> if (name == "View" || name == "ViewMut") && args.len() == 1 { Val(Type.Int) } else if name == "Slots" && args.len() == 1 { Val(Type.Apply{name: "ID", args: [Type]{args[0]}}) } else { None }
+        .Apply(name, args) -> if (name == "View" || name == "ViewMut") && args.len() == 1 { Val(Type.Int) } else if slots_parts(base_ty) == .Val(store) { Val(Type.Apply{name: "ID", args: [Type]{store.element}}) } else { None }
         .Named(_) | .Never -> if sema_call_math_lane_name(base_ty) != None { Val(Type.Int) } else { None }
         .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
@@ -1285,14 +1286,14 @@ sema_expression_index_inner: fn(base: Expr, index: Expr, ast_kind: IndexKind, re
             }
             // `slots[id]` reads the slot its own `ID<T>` names; a stale id
             // panics at run time.
-            if name == "Slots" && args.len() == 1 {
-                id_type: Type.Apply{name: "ID", args: [Type]{args[0]}}
+            if slots_parts(base_ty) == .Val(store) {
+                id_type: Type.Apply{name: "ID", args: [Type]{store.element}}
                 if !type_identity_equal(checked_index.ty, id_type) {
                     check.diagnostics.push(sema_error("E0112", expr_span(index), "`Slots` indexes need a matching `ID<T>`, not {sema_type_show(checked_index.ty)}", "a slot is only reached through the `ID<T>` its own `.add()` returned", "index with the `ID<T>` handle from `.add(...)`"))
                     return None
                 }
                 location: sema_expression_panic_location(check.environment.*, check.program.*, check.scopes, span)
-                slot: sema_tree_node(args[0], TExprKind.PoolSlot{pool: checked_base, id: checked_index, mutable: false, field: None, line: location.line, source_line: location.source_line}, span)
+                slot: sema_tree_node(store.element, TExprKind.PoolSlot{pool: checked_base, id: checked_index, mutable: false, field: None, line: location.line, source_line: location.source_line}, span)
                 return sema_expr_expected_owned(slot, expected, check.environment.*, check.program.*, ^check.diagnostics)
             }
             // `table[row]` on a Core `Rows<T>` reads (or, as an
@@ -1347,13 +1348,13 @@ sema_expression_get_place: fn(base_ty: Type, checked_base: TExpr, checked_index:
             element = Val(args[0])
             positional = true
         }
-        if name == "Slots" && args.len() == 1 {
-            id_type: Type.Apply{name: "ID", args: [Type]{args[0]}}
+        if slots_parts(base_ty) == .Val(store) {
+            id_type: Type.Apply{name: "ID", args: [Type]{store.element}}
             if !type_identity_equal(checked_index.ty, id_type) {
                 check.diagnostics.push(sema_error("E0112", index_span, "`Slots` indexes need a matching `ID<T>`, not {sema_type_show(checked_index.ty)}", "a slot is only reached through the `ID<T>` its own `.add()` returned", "index with the `ID<T>` handle from `.add(...)`"))
                 return None
             }
-            element = Val(args[0])
+            element = Val(store.element)
         }
     }
     item: element ?? {
@@ -1388,7 +1389,7 @@ sema_expression_index_mismatch: fn(base_ty: Type, offered: Type, span: Span) -> 
         .Map(key, _, _) -> return Val(sema_error("E0505", span, "this map holds keys of type {sema_type_show(key)}, not {sema_type_show(offered)}", "the key in `map[key]` must match the map's key type", "use a {type_name(key)} key here"))
         .Apply(name, args) -> {
             if (name == "View" || name == "ViewMut") && args.len() == 1 { return list_index }
-            if name == "Slots" && args.len() == 1 {
+            if slots_parts(base_ty) != None {
                 return Val(sema_error("E0112", span, "`Slots` indexes need a matching `ID<T>`, not {sema_type_show(offered)}", "a slot is only reached through the `ID<T>` its own `.add()` returned", "index with the `ID<T>` handle from `.add(...)`"))
             }
         }

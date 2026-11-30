@@ -1,0 +1,69 @@
+// A bounded store, `Slots<T, N>`: it holds at most N values, and its IDs
+// number their slots with the narrowest unsigned index every store of T
+// fits (N = 3 or 256: 8 bits; 1024: 16 bits; `jet inspect choices` names
+// each width and why). `add` gives the ID, or a `Refused<T>` handing the
+// value back: Full when the store already holds N values, Spent when every
+// index T's IDs number is used, since a removed slot's index is never
+// handed out again.
+Job: struct {
+    name: String,
+    cost: Int,
+}
+
+Tick: struct {
+    n: Int,
+}
+
+Hero: struct {
+    name: String,
+    hp: Int,
+}
+
+Jobs: Slots<Job, 3>
+Ticks: Slots<Tick, 256>
+Heroes: Slots<Hero, 1024>
+
+hp_of: fn(heroes: Heroes, id: ID<Hero>) -> Int { heroes[id].hp }
+
+run: fn() {
+    ^jobs: Jobs.new()
+    ^backlog: [String]{}
+    loop name in ["a", "b", "c", "d"] {
+        if jobs.add(Job{name: name.copy(), cost: jobs.len() + 1}) == {
+            .Ok(id) -> print("{name}: added, cost {jobs[id].cost}")
+            .Err(err) -> {
+                print("{name}: refused, {err}; kept {err.value.name}")
+                backlog.push(err.value.name)
+            }
+        }
+    }
+    print("jobs: {jobs.len()} of {jobs.capacity()}, backlog {backlog}")
+    first: jobs.ids()[0]
+    print("removed {jobs.remove(first)?.name ?? "nothing"}: {jobs.len()} of {jobs.capacity()}")
+    if jobs.add(Job{name: "e", cost: 5}) == {
+        .Ok(id) -> print("e: added, cost {jobs[id].cost}")
+        .Err(err) -> print("e: refused, {err}")
+    }
+
+    // 256 ticks use every 8-bit index. Removing one leaves room for a value
+    // but no index to number it, so the store is spent, not full.
+    ^ticks: Ticks.new()
+    ^added: 0
+    loop n in 0..<256 {
+        if ticks.add(Tick{n: n}) == {
+            .Ok(_) -> { added += 1 }
+            .Err(err) -> print("tick {n}: refused, {err}")
+        }
+    }
+    _: ticks.remove(ticks.ids()[255])
+    print("ticks: added {added}, {ticks.len()} of {ticks.capacity()}")
+    if ticks.add(Tick{n: 256}) == {
+        .Ok(_) -> print("tick 256: added")
+        .Err(err) -> print("tick 256: refused, {err}; kept {err.value.n}")
+    }
+
+    ^heroes: Heroes.new()
+    ann: heroes.add(Hero{name: "Ann", hp: 7}) !! return
+    bob: heroes.add(Hero{name: "Bob", hp: 9}) !! return
+    print("heroes: ann {hp_of(heroes, ann)}, bob {hp_of(heroes, bob)}, ann == bob: {ann == bob}, ann == ann: {ann == ann.copy()}")
+}

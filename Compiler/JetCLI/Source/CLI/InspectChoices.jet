@@ -40,6 +40,11 @@
 //   condition holds for, and a live query over it re-runs only for a write
 //   that changes such a row; any other predicate reads the whole table, and its
 //   live query re-runs for every write to it.
+// - Layout: in a program with a `run: fn`, the index width each `ID<T>`
+//   takes and its cause: the widest `Slots<T, N>` limit the program names
+//   for T (8, 16 or 32 bits), or 64 bits for an unbounded `Slots<T>` or a
+//   store of a type parameter, with the bytes an ID and an entry take
+//   (JetIR BuildPools.jet ir_pool_layout_rows).
 use {
     jet_driver.[BuildSessionOption, JetDriverBuildQueryScope, JetDriverCompileMode, JetDriverSourceDocument, JetDriverVerbOutput, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USAGE, build_plan_selection, jet_driver_entry_build_probe, jet_driver_present_diagnostics, jet_driver_query_build_plan]
     jet_foundation.[CompilerThreads, DeclTable, FnBody, SymbolTable, body_node, build_options_stock, build_options_with_code, decl_table_key, module_is_core, symbol_key_leaf]
@@ -47,7 +52,7 @@ use {
 }
 
 // The choice kinds the report lists, in order; a kind with no row says none.
-JET_CLI_CHOICE_KINDS: [String]{"storage form", "inlining", "copies", "placement", "exposure", "rights", "context", "live reads", "linkage"}
+JET_CLI_CHOICE_KINDS: [String]{"storage form", "inlining", "copies", "placement", "exposure", "rights", "context", "live reads", "linkage", "layout"}
 
 // One automatic choice: its kind, the function it was made in, and what was
 // chosen with its reason.
@@ -318,7 +323,7 @@ jet_cli_choices_report: fn(choices: [JetCLIChoice], scope: String, file: String,
             ^count: 0
             loop choice in choices {
                 if choice.kind != kind { skip }
-                if kind == "linkage" { text = "{text}{label}: {choice.choice}\n" } else {
+                if kind == "linkage" || kind == "layout" { text = "{text}{label}: {choice.choice}\n" } else {
                     text = "{text}{label}: {choice.file}:{choice.line} in {choice.function}: {choice.choice}\n"
                 }
                 count += 1
@@ -421,6 +426,9 @@ jet_cli_inspect_choices_host: fn(job: JetCLIInspectJob, source: String) -> JetDr
                 threads: CompilerThreads{cap: compiler_threads.cap, cores: compiler_threads.cores, memory_available: jet_cli_memory_available()}
                 decisions: jet_cli_decisions(inputs, build, threads, job.profile, front.compile.harden, false)
                 jet_cli_inline_choices(decisions.report.inlines, ^choices)
+                loop row in decisions.layouts.move() {
+                    choices.push(JetCLIChoice{kind: "layout", file: "", line: 0, function: "", choice: row})
+                }
             }
             ^linkage_parts: [JetCLILinkPart]{}
             if jet_cli_native_c_sources(sources, build) == .Ok(foreign_sources) {

@@ -49,6 +49,7 @@ use jet_foundation.[
     foundation_named_type,
     jet_target_layout_atomic_scalar_type,
     symbol_is_local,
+    slots_parts,
     symbol_key_text,
     type_identity_equal,
     type_name,
@@ -874,20 +875,40 @@ sema_call_builtin_static_lowered: fn(row: BuiltinStaticRow, values: [TExpr], arg
 sema_call_try_builtin_static: fn(owner: String, module_name: String, method: String, owner_type_args: [Type], type_args: [Type], args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     row: sema_call_builtin_static_row(owner, method, module_name) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     callee: "{owner}.{method}"
-    if !sema_call_builtin_static_shape(row, callee, owner_type_args, type_args, args, span, ^check.diagnostics) {
+    // A bounded store, `Slots<T, N>.new()`, writes its limit as the owner's
+    // second argument; the row binds the element alone, and the result
+    // keeps the limit.
+    ^owner_args: owner_type_args
+    ^limit: Type?{None}
+    if owner == "Slots" && owner_type_args.len() == 2 {
+        written: sema_call_resolved_type(owner_type_args[1], check.environment.*, check.program.*)
+        if slots_parts(Type.Apply{name: owner, args: [Type]{owner_type_args[0], written}}) == None {
+            check.diagnostics.push(sema_error("E0119", span, "the `Slots` limit `{type_name(written)}` is not a whole number", "a bounded `Slots<T, N>` holds at most `N` values at once, so `N` is a whole number known at compile time", "write the limit as a number, like `Slots<{type_name(owner_type_args[0])}, 1024>`"))
+            sema_call_builtin_static_discard(args, ^check)
+            return SemaMethodSpecialCheck{handled: true, value: None}
+        }
+        limit = Val(written)
+        owner_args = [Type]{owner_type_args[0]}
+    }
+    if !sema_call_builtin_static_shape(row, callee, owner_args, type_args, args, span, ^check.diagnostics) {
         sema_call_builtin_static_discard(args, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     ^bindings: [SemaInferenceBinding]{}
-    loop index in 0..<owner_type_args.len() {
-        bindings.push(SemaInferenceBinding{name: row.type_params[index], ty: sema_call_resolved_type(owner_type_args[index], check.environment.*, check.program.*), source: "builtin static owner"})
+    loop index in 0..<owner_args.len() {
+        bindings.push(SemaInferenceBinding{name: row.type_params[index], ty: sema_call_resolved_type(owner_args[index], check.environment.*, check.program.*), source: "builtin static owner"})
     }
     // With no owner type arguments written, an expected result
     // (`line_starts: Cell.new(None)` for a `Cell<[Int]?>` field) names them,
     // so an argument that needs its type (`None`) checks against it.
     if owner_type_args.len() == 0 && expected == .Val(wanted) {
+        hinted: sema_call_resolved_type(wanted, check.environment.*, check.program.*)
         ^seeded: [SemaInferenceBinding]{}
-        if sema_call_builtin_static_bind(row.return_type, sema_call_resolved_type(wanted, check.environment.*, check.program.*), row, ^seeded) {
+        if owner == "Slots" && hinted == .Apply(_, hinted_args) && hinted_args.len() == 2 && slots_parts(hinted) != None {
+            seeded.push(SemaInferenceBinding{name: row.type_params[0], ty: hinted_args[0], source: "builtin static owner"})
+            limit = Val(hinted_args[1])
+            bindings = seeded
+        } else if sema_call_builtin_static_bind(row.return_type, hinted, row, ^seeded) {
             bindings = seeded
         }
     }
@@ -973,7 +994,10 @@ sema_call_try_builtin_static: fn(owner: String, module_name: String, method: Str
             bindings.push(SemaInferenceBinding{name: name, ty: Type.Int, source: "builtin static default"})
         }
     }
-    result: sema_inference_substitute_type_bindings(row.return_type, bindings)
+    ^result: sema_inference_substitute_type_bindings(row.return_type, bindings)
+    if limit == .Val(bound) && result == .Apply(result_name, result_args) {
+        result = Type.Apply{name: result_name, args: [Type]{result_args[0], bound}}
+    }
     // E0506: `Set.new()` / `Set.from(list)` / `Tally.new()` need a hashable element.
     if (row.owner == "Set" || row.owner == "Tally") && result == .Apply(_, result_args) && result_args.len() == 1 && !sema_type_hashable(check.environment.*, check.program.*, result_args[0]) {
         element_name: type_name(result_args[0])
@@ -1557,6 +1581,13 @@ sema_call_try_static_method: fn(receiver: Expr, method: String, method_span: Spa
             builtin: sema_call_try_builtin_static(aliased, "", method, static_args, type_args, args, span, expected, ^check)
             if builtin.handled { return builtin }
         }
+        // An alias of a store type (`Heroes: Slots<Hero, 1024>`) has the
+        // store's statics with its type arguments: `Heroes.new()` is
+        // `Slots<Hero, 1024>.new()`.
+        if !generic_owner_method && static_args.len() == 0 && sema_call_static_aliased_store(type_name_value, check) == .Val(store_args) {
+            builtin: sema_call_try_builtin_static("Slots", "", method, store_args, type_args, args, span, expected, ^check)
+            if builtin.handled { return builtin }
+        }
         // Declared statics win; a canonical Core or compiler owner then falls back to its built-in rows.
         if !generic_owner_method && sema_expr_canonical_type_binding(type_name_value, check) {
             builtin: sema_call_try_builtin_static(type_name_value, sema_scope_module_text(check.environment.*, check.program.*, owner_symbol.module_identity), method, static_args, type_args, args, span, expected, ^check)
@@ -1610,6 +1641,15 @@ sema_call_static_aliased_builtin: fn(name: String, check: SemaBodyCheck) -> Stri
     aliased: sema_type_graph_resolve_named(graph, name, sema_scope_caller_row(check.environment.*, graph))
     if aliased == .Named(_) || aliased == .Apply(_, _) { return None }
     Val(type_name(aliased))
+}
+
+// The type arguments of the `Slots` store type the declared type `name` is
+// an alias of, or None when it names no store.
+sema_call_static_aliased_store: fn(name: String, check: SemaBodyCheck) -> [Type]? {
+    graph: check.program.registration_graph
+    aliased: sema_type_graph_resolve_named(graph, name, sema_scope_caller_row(check.environment.*, graph))
+    if aliased == .Apply(store_name, store_args) && store_name == "Slots" { return Val(store_args) }
+    None
 }
 
 // `T.method(…)` on a type parameter whose bound declares a static `method`

@@ -21,6 +21,8 @@ use jet_foundation.[
     Type,
     TypeTupleField,
     expr_span,
+    slots_parts,
+    SlotsParts,
     type_identity_equal,
     type_name,
 ]
@@ -453,17 +455,23 @@ sema_call_try_cell_method: fn(receiver: Expr, receiver_value: TExpr, name: Strin
 // `slots.get(id)` returns a copy of the live `T` `id` names (None for a
 // removed slot or an ID another store made), `slots.remove(id)` returns the
 // removed `T?`, `slots.has(id)` answers whether `id` still names a live value
-// of this store, `slots.ids()` lists every live `ID<T>`. `add` and `remove`
-// change the store, so like `slots[id] = v` they need a writable binding (a
+// of this store, `slots.ids()` lists every live `ID<T>`, `slots.len()` counts
+// them. A bounded `Slots<T, N>` holds at most `N` at once: its `capacity()`
+// is `N`, and its `add` returns the `ID<T>` or the `Refused<T>` that gives
+// the value back with the reason, `Full` at `N` values or `Spent` once every
+// index the element type's width numbers is used. `add` and `remove` change
+// the store, so like `slots[id] = v` they need a writable binding (a
 // changeable binding or a `^` parameter); the call site needs no `^` mark.
 // Each lowers to the plain `JetSlots<T>` method.
-sema_call_pool_method: fn(receiver: Expr, receiver_value: TExpr, element: Type, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+sema_call_pool_method: fn(receiver: Expr, receiver_value: TExpr, store: SlotsParts, method: String, args: [CallArg], span: Span, expected: Type?, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     failed: SemaMethodSpecialCheck{handled: true, value: None}
+    element: store.element
     id_type: Type.Apply{name: "ID", args: [Type]{element}}
-    wanted: if method == "ids" { 0 } else { 1 }
+    nullary: method == "ids" || method == "len" || method == "capacity"
+    wanted: if nullary { 0 } else { 1 }
     if args.len() != wanted {
         if {
-            method == "ids" -> {
+            nullary -> {
                 check.diagnostics.push(sema_wrong_core_arity(method, 0, args.len(), span))
             }
             else -> {
@@ -485,11 +493,12 @@ sema_call_pool_method: fn(receiver: Expr, receiver_value: TExpr, element: Type, 
         sema_call_memory_discard_args(args, ^check)
         return failed
     }
-    if method == "ids" {
+    if nullary {
         if !sema_ownership_check_call_receiver(^check, receiver, AccessConvention.Read, span) {
             return failed
         }
-        return sema_call_shared_owner_host_value(receiver_value, method, [TExpr]{}, Type.List{element: id_type}, span, expected, ^check)
+        result: if method == "ids" { Type.List{element: id_type} } else { Type.Int }
+        return sema_call_shared_owner_host_value(receiver_value, method, [TExpr]{}, result, span, expected, ^check)
     }
     if method == "has" || method == "get" {
         if !sema_ownership_check_call_receiver(^check, receiver, AccessConvention.Read, span) {
@@ -510,6 +519,13 @@ sema_call_pool_method: fn(receiver: Expr, receiver_value: TExpr, element: Type, 
     if !ownership.accepted || !ownership.complete { return failed }
     if !sema_ownership_check_receiver_write(^check, receiver, method, params, expr_span(receiver)) {
         return failed
+    }
+    if method == "add" && store.limit != None {
+        refused: Type.Apply{name: sema_core_source_type_name(check.program.*, "core.prelude", "Refused"), args: [Type]{element}}
+        result: Type.Result{ok: id_type, err: refused}
+        if !sema_handle_effect_fact(^check, "Slots.add", span, result, "") { return failed }
+        built: sema_tree_node(result, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value, method: method, args: [TExpr]{value}}}, span)
+        return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(built, expected, check.environment.*, check.program.*, ^check.diagnostics)}
     }
     result: if method == "add" { id_type } else { Type.Option{inner: element} }
     sema_call_shared_owner_host_value(receiver_value, method, [TExpr]{value}, result, span, expected, ^check)
@@ -543,8 +559,10 @@ sema_call_try_shared_owner_method: fn(receiver: Expr, receiver_value: TExpr, met
             }
         }
         .Apply(name, type_args) -> {
-            if name == "Slots" && type_args.len() == 1 && (method == "add" || method == "get" || method == "remove" || method == "has" || method == "ids") {
-                return sema_call_pool_method(receiver, receiver_value, type_args[0], method, args, span, expected, ^check)
+            if slots_parts(receiver_value.ty) == .Val(store) {
+                if method == "add" || method == "get" || method == "remove" || method == "has" || method == "ids" || method == "len" || (method == "capacity" && store.limit != None) {
+                    return sema_call_pool_method(receiver, receiver_value, store, method, args, span, expected, ^check)
+                }
             }
             cell: sema_call_try_cell_method(receiver, receiver_value, name, type_args, method, args, span, expected, ^check)
             if cell.handled { return cell }

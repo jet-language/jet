@@ -711,6 +711,9 @@ IRProgram: struct {
     // The program entry's function row (ir_build_program; -1: no entry): its
     // returns tell the runtime the process is ending (ir_emit_return).
     entry: Int{-1},
+    // The ID index width of each element type a store of the program names
+    // (BuildPools.jet ir_pool_facts); known only for a build with an entry.
+    pools: IRPoolFacts{ir_pool_facts_none()},
     // The runtime checks the built functions keep (ir_bounds_mode).
     checks: IRChecks{IRChecks{bounds: IRBoundsMode.Fatal, modules: [U32:Bool]{}, backtrace: IRBacktrace.Full, keep: false}},
 }
@@ -2243,6 +2246,8 @@ ir_build_program: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
         return IRBuildResult{program: ir_module_for(p), failures: failures}
     }
     p.entry = row
+    p.pools = ir_pool_facts(p)
+    pool_layouts: ir_pool_layout_rows(p)
     ^roots: [IRWaveJob]{IRWaveJob{key: p.functions[row].key, row: row, args: [Type]{}, lambda: -1, part: -1, local: -1}}
     ^kept_rows: [Int]{}
     if p.checks.keep {
@@ -2286,6 +2291,7 @@ ir_build_program: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
         at: name_column_get(built.program.function_rows_keys, built.program.function_rows, hook.key) ?? skip
         built.program.hooks.push(IRLibraryExport{function: at, symbol: hook.symbol, init_priority: -1, fini_priority: -1, guards: [Int]{}})
     }
+    built.program.pool_layouts = pool_layouts
     if waves.program.checks.debug_views {
         loop view in waves.program.trait_methods.rows[ir_trait_method_slot(waves.program.trait_methods, "DebugView", "debug_view")] {
             at: name_column_get(built.program.function_rows_keys, built.program.function_rows, waves.program.functions[view].key) ?? skip
