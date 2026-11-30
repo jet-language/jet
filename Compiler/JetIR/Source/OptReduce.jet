@@ -187,107 +187,113 @@ ir_opt_reduce_module: fn(m: ^IRModule, functions: ^[IRFunction], threads: Compil
     }
     bounds: compiler_threads_partition(weights, workers)
     // Parts leave the list last-first: part `workers - 1` pops first.
-    ^slots: [Shared<IROptReducePart>]{}
+    ^parts: [[IRFunction]]{}
     ^part: workers - 1
     loop part >= 0 {
         ^rows: [IRFunction]{}
+        rows.try_reserve(functions.len() - bounds[part]) !! ()
         loop functions.len() > bounds[part] {
             row: functions.pop() ?? break
             rows.push(row)
         }
         rows.reverse()
-        slots.push(Shared{IROptReducePart{functions: rows.move(), start: bounds[part], taken: [[IRReduceLoop]]{}, report: ir_opt_report(0)}})
+        parts.push(rows.move())
         part -= 1
     }
-    slots.reverse()
-    lent: ir_opt_lend(^m)
-    shared: Shared{IROptReduceView{views: [IRModule]{lent.move()}, word_row: word_row, leaves: [Int]{}, taken: [[IRReduceLoop]]{}}}
-    _: ir_opt_reducers(slots, shared, 0)
-    loop slot in slots {
-        ^held: slot.guard_edit()
-        taken.extend(compiler_take_rows<[IRReduceLoop]>(^held.value.taken))
-        ir_opt_report_add(^report, ^held.value.report)
+    parts.reverse()
+    ^view: ir_opt_lend(^m)
+    ^found: ir_opt_reduce_searchers(view, ^parts, 0)
+    ir_opt_lend_into(^m, ^view)
+    parts = [[IRFunction]]{}
+    loop at in 0..<found.len() {
+        taken.extend(compiler_take_rows<[IRReduceLoop]>(^found[at].taken))
+        ir_opt_report_add(^report, ^found[at].report)
+        parts.push(compiler_take_rows<IRFunction>(^found[at].functions))
     }
-    ir_opt_reduce_unlend(^m, shared)
     leaves: ir_opt_reduce_leaves(m, taken)
     changed: ir_opt_reduce_changed(taken)
     if changed.len() > 0 {
-        ir_opt_reduce_publish(shared, leaves, taken)
-        _: ir_opt_reducers(slots, shared, 0)
+        rewritten: ir_opt_reduce_rewriters(^parts, bounds, taken, leaves, word_row, 0)
+        parts = rewritten
     }
-    loop slot in slots {
-        ^held: slot.guard_edit()
-        functions.extend(compiler_take_rows<IRFunction>(^held.value.functions))
+    loop at in 0..<parts.len() {
+        functions.extend(compiler_take_rows<IRFunction>(^parts[at]))
     }
     ir_opt_reduce_add_leaves(^m, ^functions, leaves, bodies, word_row)
     changed
 }
 
-// The functions of one thread of ir_opt_reduce_module, in order, from
-// function `start`, with the Loops its search found in each
-// (ir_opt_reduce_loops) and its notes.
+// The functions of one search thread of ir_opt_reduce_module, in order,
+// with the Loops its search found in each (ir_opt_reduce_loops) and its
+// notes.
 IROptReducePart: struct {
     functions: [IRFunction],
-    start: Int,
     taken: [[IRReduceLoop]],
     report: IROptReport,
 }
 
-// What every thread of ir_opt_reduce_module reads: the module's lent rows
-// (ir_opt_lend), in a list of one, the word row, and once the search is
-// done the leaves' rows (ir_opt_reduce_leaves) and every body's Loops a
-// leaf takes.
-IROptReduceView: struct {
-    views: [IRModule],
-    word_row: Int,
-    leaves: [Int],
-    taken: [[IRReduceLoop]],
+// Searches `parts[at..]`: one thread per part, each part moved into its
+// thread, the last part on this thread; returns the parts in part order.
+// Every thread reads the module's lent rows (ir_opt_lend) in place.
+ir_opt_reduce_searchers: fn(view: IRModule, parts: ^[[IRFunction]], at: Int) -> [IROptReducePart] {
+    ^done: [IROptReducePart]{}
+    if at >= parts.len() { return done }
+    if at == parts.len() - 1 {
+        done.push(ir_opt_reduce_search_part(view, compiler_take_rows<IRFunction>(^parts[at])))
+        return done
+    }
+    head_rows: compiler_take_rows<IRFunction>(^parts[at])
+    task.group ir_opt_reduce_search_group {
+        head: task ^^head_rows {
+            ir_opt_reduce_search_part(view, head_rows)
+        }
+        rest: ir_opt_reduce_searchers(view, ^parts, at + 1)
+        done.push(compiler_threads_joined(head))
+        loop item in rest.move() { done.push(item) }
+    }
+    done
 }
 
-// Runs a reduction thread per slot from `at`; returns the functions they
-// read.
-ir_opt_reducers: fn(slots: [Shared<IROptReducePart>], shared: Shared<IROptReduceView>, at: Int) -> Int {
-    if at >= slots.len() { return 0 }
-    ^rows: 0
-    task.group ir_opt_reduce_group {
-        head: task ir_opt_reduce_part(slots[at], shared)
-        rows = ir_opt_reducers(slots, shared, at + 1)
-        rows += compiler_threads_joined(head)
+ir_opt_reduce_search_part: fn(view: IRModule, functions: ^^[IRFunction]) -> IROptReducePart {
+    ^rows: functions.move()
+    ^taken: [[IRReduceLoop]]{}
+    ^part_report: ir_opt_report(0)
+    loop row in 0..<rows.len() {
+        taken.push(ir_opt_reduce_loops(view, ^rows[row], ^part_report))
+    }
+    IROptReducePart{functions: rows.move(), taken: taken.move(), report: part_report}
+}
+
+// Rewrites `parts[at..]` (part `p` starts at function `bounds[p]`): one
+// thread per part, each part moved into its thread, the last part on this
+// thread; returns the parts in part order. Every thread reads the leaves'
+// rows (ir_opt_reduce_leaves) and every body's Loops in place.
+ir_opt_reduce_rewriters: fn(parts: ^[[IRFunction]], bounds: [Int], taken: [[IRReduceLoop]], leaves: [Int], word_row: Int, at: Int) -> [[IRFunction]] {
+    ^done: [[IRFunction]]{}
+    if at >= parts.len() { return done }
+    if at == parts.len() - 1 {
+        done.push(ir_opt_reduce_rewrite_part(compiler_take_rows<IRFunction>(^parts[at]), bounds[at], taken, leaves, word_row))
+        return done
+    }
+    head_rows: compiler_take_rows<IRFunction>(^parts[at])
+    start: bounds[at]
+    task.group ir_opt_reduce_rewrite_group {
+        head: task ^^head_rows {
+            ir_opt_reduce_rewrite_part(head_rows, start, taken, leaves, word_row)
+        }
+        rest: ir_opt_reduce_rewriters(^parts, bounds, taken, leaves, word_row, at + 1)
+        done.push(compiler_threads_joined(head))
+        loop item in rest.move() { done.push(item) }
+    }
+    done
+}
+
+ir_opt_reduce_rewrite_part: fn(functions: ^^[IRFunction], start: Int, taken: [[IRReduceLoop]], leaves: [Int], word_row: Int) -> [IRFunction] {
+    ^rows: functions.move()
+    loop row in 0..<rows.len() {
+        ir_opt_reduce_rewrite(^rows[row], taken[start + row], leaves, word_row)
     }
     rows
-}
-
-// One thread's functions: their search before the leaves have rows, their
-// rewrite after.
-ir_opt_reduce_part: fn(slot: Shared<IROptReducePart>, shared: Shared<IROptReduceView>) -> Int {
-    reads: shared.guard_read()
-    ^held: slot.guard_edit()
-    count: held.value.functions.len()
-    if reads.value.leaves.len() == 0 {
-        loop row in 0..<count {
-            held.value.taken.push(ir_opt_reduce_loops(reads.value.views[0], ^held.value.functions[row], ^held.value.report))
-        }
-        return count
-    }
-    start: held.value.start
-    loop row in 0..<count {
-        ir_opt_reduce_rewrite(^held.value.functions[row], reads.value.taken[start + row], reads.value.leaves, reads.value.word_row)
-    }
-    count
-}
-
-// Moves the module's rows back from the threads' view.
-ir_opt_reduce_unlend: fn(m: ^IRModule, shared: Shared<IROptReduceView>) {
-    ^held: shared.guard_edit()
-    ir_opt_lend_into(^m, ^held.value.views[0])
-}
-
-// Gives the threads the leaves' rows and the Loops they take, for the
-// rewrite.
-ir_opt_reduce_publish: fn(shared: Shared<IROptReduceView>, leaves: [Int], taken: ^^[[IRReduceLoop]]) {
-    ^held: shared.guard_edit()
-    loop row in leaves { held.value.leaves.push(row) }
-    held.value.taken = taken.move()
 }
 
 // The bodies some Loop of which (`taken`, by body) calls a leaf.

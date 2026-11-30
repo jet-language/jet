@@ -1,13 +1,13 @@
-// The parallel module build: one queue of jobs, the functions the serial
-// queue would build, that every build thread claims from and adds to. Each
-// thread builds into a module of its own (a part); a job is built the moment
-// a thread claims it, with no wave barrier, and the functions it queued join
-// the queue, each key once. A lambda body builds in the part that built its
-// enclosing function (its capture layout lives there). Every part interns its
-// own types, names, data and helpers; BuildMerge.jet merges the parts by
-// content and numbers every row by first use in a walk from the jobs taken in
-// key order, so the module is the same whichever thread built a job and in
-// whatever order the jobs were built.
+// The parallel module build: the jobs, the functions the serial queue would
+// build, built in rounds. Each round builds the jobs the last round queued,
+// split across the parts; each part builds into a module of its own, moved
+// into its thread for the round and back, and the functions its jobs queued
+// join the queue after the round, each key once. A lambda body builds in the
+// part that built its enclosing function (its capture layout lives there).
+// Every part interns its own types, names, data and helpers; BuildMerge.jet
+// merges the parts by content and numbers every row by first use in a walk
+// from the jobs taken in key order, so the module is the same whichever part
+// built a job and in whatever order the jobs were built.
 use jet_foundation.[interner_empty, CompilerThreads, CompilerTraceSink, FnBody, NameTable, TConstantDef, TImplDef, TTypeDef, Type, compiler_take_rows, compiler_threads_failed, compiler_threads_failure_text, compiler_threads_joined, compiler_threads_taken, name_column, name_column_set, name_column_table, name_column_value, symbol_table]
 
 // Building one checked function's body costs about this on one thread, so the
@@ -40,71 +40,47 @@ IRWaveBuilt: struct {
     failures: [IRBuildFailure],
 }
 
-// The building threads' read-only input: the checked program.
-IRWaveInputs: struct {
-    programs: [IRProgram],
-}
-
-// A part's module, kept across the build, its builds in claim order, and
-// its merge input once it is built (ir_merge_prepare).
-IRWaveWorker: struct {
-    modules: [IRModule],
-    built: [IRWaveBuilt],
-    preps: [IRMergePrep],
-}
-
-// The queue the parts share: every job in the order it was queued; the jobs
-// any part may claim, and per part its lambda jobs, each list claimed in
-// order; how many queued jobs are unclaimed and how many parts are building
-// (the build is done when both are zero); the job of a plain function (no
+// The jobs in the order they were queued; the job of a plain function (no
 // type arguments, not a lambda: its key is its checked row's, ir_function_id)
 // by that row, and of any other job by key.
 IRBuildQueue: struct {
     jobs: [IRWaveJob],
-    claimable: [Int],
-    claimed: Int,
-    own: [[Int]],
-    own_claimed: [Int],
-    waiting: Int,
-    busy: Int,
     row_jobs: [Int],
     keyed_jobs_keys: NameTable,
     keyed_jobs: [Int],
 }
 
-// Rung after jobs are queued, when a part stops building and when a part
-// fails: an idle part spins on it, not on the queue's lock. `stopped` is
-// set once a part fails, and every part then ends (ir_build_parts); each
-// part's seat holds the queue index of the job it is building (-1: none).
-IRBuildBell: struct {
-    rings: Atomic<Int>,
-    stopped: Atomic<Int>,
-    seats: [IRBuildSeat],
-}
-
+// The queue index of the job a part is building (-1: none), which names the
+// job a failed part stopped in.
 IRBuildSeat: struct {
     job: Atomic<Int>,
 }
 
-// How parts ended: the jobs they built, and the first failed part's panic
-// text (empty when none failed) with the queue index of the job it was
-// building (-1: it failed between jobs).
-IRBuildPartsEnd: struct {
-    built: Int,
+// A part's round: its module, moved into its thread and back, and the jobs
+// it builds with their queue indices.
+IRWavePart: struct {
+    part: Int,
+    modules: [IRModule],
+    indices: [Int],
+    jobs: [IRWaveJob],
+}
+
+// A part's round built: its module, its builds in order, and its panic text
+// (empty when it built every job) with the queue index of the job it was
+// building (-1: none).
+IRWaveRound: struct {
+    part: Int,
+    modules: [IRModule],
+    built: [IRWaveBuilt],
     stop: String,
     job: Int,
 }
 
-// A part's batch claim: the claimed jobs' queue indices and copies, whether
-// the step added new jobs to the queue, whether the part is building now,
-// whether it just stopped, and whether the build is done.
-IRBuildClaim: struct {
-    indices: [Int],
-    jobs: [IRWaveJob],
-    added: Bool,
-    busy: Bool,
-    idled: Bool,
-    done: Bool,
+// A part's module after its drop glue, and its merge input
+// (ir_merge_prepare).
+IRWaveGlued: struct {
+    modules: [IRModule],
+    preps: [IRMergePrep],
 }
 
 // Builds the jobs `roots` (checked functions, in order) and every function
@@ -142,67 +118,54 @@ ir_build_waves_kept: fn(program: ^^IRProgram, roots: ^^[IRWaveJob], entry: Bool,
 // steps and `ir.build.recursion`.
 ir_build_waves_parted: fn(program: ^^IRProgram, roots: ^^[IRWaveJob], entry: Bool, count: Int, trace_sink: CompilerTraceSink?, release_program: Bool{false}) -> IRBuildKept {
     p: program.move()
-    ^slots: [Shared<IRWaveWorker>]{}
-    ^own: [[Int]]{}
-    ^own_claimed: [Int]{}
+    ^slots: [[IRModule]]{}
+    ^built_parts: [[IRWaveBuilt]]{}
     ^seats: [IRBuildSeat]{}
     loop _ in 0..<count {
-        slot: Shared{IRWaveWorker{modules: [IRModule]{ir_module_for(p)}, built: [IRWaveBuilt]{}, preps: [IRMergePrep]{}}}
-        slots.push(slot)
-        own.push([Int]{})
-        own_claimed.push(0)
+        slots.push([IRModule]{ir_module_for(p)})
+        built_parts.push([IRWaveBuilt]{})
         seats.push(IRBuildSeat{job: -1})
     }
     ^row_jobs: [Int]{}
     loop _ in 0..<p.functions.len() { row_jobs.push(-1) }
-    queue: Shared{IRBuildQueue{jobs: [IRWaveJob]{}, claimable: [Int]{}, claimed: 0, own: own.move(), own_claimed: own_claimed.move(), waiting: 0, busy: 0, row_jobs: row_jobs.move(), keyed_jobs_keys: name_column_table(), keyed_jobs: name_column()}}
-    bell: Shared{IRBuildBell{rings: 0, stopped: 0, seats: seats.move()}}
-    ir_build_queue_add(queue, roots)
-    rooted: ir_build_queue_count(queue)
-    inputs: Shared{IRWaveInputs{programs: [IRProgram]{p.move()}}}
+    ^queue: IRBuildQueue{jobs: [IRWaveJob]{}, row_jobs: row_jobs.move(), keyed_jobs_keys: name_column_table(), keyed_jobs: name_column()}
+    ir_build_queue_add(^queue, roots)
+    rooted: queue.jobs.len()
     if trace_sink == .Val(sink) { sink.begin("ir.build.parts", "", -1, count) }
-    ^ended: ir_build_parts(inputs, slots, queue, bell, 0)
-    if ended.stop != "" {
-        compiler_threads_failed(TaskFailure.Panicked(ir_build_stop_text(ir_build_queue_jobs(queue), ended)))
-    }
-    if trace_sink == .Val(sink) { sink.end("ir.build.parts", ended.built) }
+    ^made: ir_build_drain(p, ^slots, ^built_parts, seats, ^queue, 0)
+    if trace_sink == .Val(sink) { sink.end("ir.build.parts", made) }
     ^entry_root: IRMergeRoot{part: -1, local: -1}
     ^entry_failures: [IRBuildFailure]{}
     if entry {
         if trace_sink == .Val(sink) { sink.begin("ir.build.entry", "", -1, -1) }
         ^part: 0
         ^local: -1
-        loop part < slots.len() {
-            local = ir_build_local(slots[part], 0)
+        loop part < count {
+            local = ir_build_local(built_parts[part], 0)
             if local >= 0 { break }
             part += 1
         }
         if local < 0 { panic("the IR build lost its entry job") }
-        ^built: ir_waves_entry_in(inputs, slots[part], part, local)
+        ^built: ir_wave_entry(^slots[part][0], p, part, local)
         entry_root = IRMergeRoot{part: part, local: built.local}
         entry_failures = compiler_take_rows<IRBuildFailure>(^built.failures)
-        reached: compiler_take_rows<IRWaveJob>(^built.found)
-        ir_build_queue_add(queue, reached)
-        ended = ir_build_parts(inputs, slots, queue, bell, 0)
-        if ended.stop != "" {
-            compiler_threads_failed(TaskFailure.Panicked(ir_build_stop_text(ir_build_queue_jobs(queue), ended)))
-        }
-        if trace_sink == .Val(sink) { sink.end("ir.build.entry", ended.built) }
+        reached_from: queue.jobs.len()
+        ir_build_queue_add(^queue, compiler_take_rows<IRWaveJob>(^built.found))
+        made = ir_build_drain(p, ^slots, ^built_parts, seats, ^queue, reached_from)
+        if trace_sink == .Val(sink) { sink.end("ir.build.entry", made) }
     }
     if trace_sink == .Val(sink) { sink.begin("ir.build.glues", "", -1, -1) }
-    glues: ir_waves_glues(inputs, slots, 0)
-    if trace_sink == .Val(sink) { sink.end("ir.build.glues", glues) }
-    jobs: ir_build_queue_jobs(queue)
-    ^built_parts: [[IRWaveBuilt]]{}
+    ^glued: ir_waves_glues(p, ^slots, 0)
+    if trace_sink == .Val(sink) { sink.end("ir.build.glues", glued.len()) }
+    jobs: compiler_take_rows<IRWaveJob>(^queue.jobs)
     ^parts: [IRModule]{}
     ^preps: [IRMergePrep]{}
-    loop slot in slots {
-        built_parts.push(ir_waves_take_built(slot))
-        parts.extend(ir_waves_take_modules(slot))
-        preps.extend(ir_waves_take_preps(slot))
+    loop at in 0..<glued.len() {
+        parts.extend(compiler_take_rows<IRModule>(^glued[at].modules))
+        preps.extend(compiler_take_rows<IRMergePrep>(^glued[at].preps))
     }
     if release_program {
-        ^old_program: ir_waves_take_program(inputs)
+        ^old_program: p.move()
         base_interner: old_program.interner.move()
         old_program.interner = interner_empty()
         ^kept_program: ir_program_declared([TTypeDef]{}, [TImplDef]{}, [TConstantDef]{}, [FnBody]{}, symbol_table(), interner_empty())
@@ -240,7 +203,7 @@ ir_build_waves_parted: fn(program: ^^IRProgram, roots: ^^[IRWaveJob], entry: Boo
         finished: compiler_threads_taken(^result_box)
         return IRBuildKept{result: finished.move(), program: kept_program.move()}
     }
-    ^program_out: ir_waves_take_program(inputs)
+    ^program_out: p.move()
     base_interner: program_out.interner.move()
     program_out.interner = interner_empty()
     finished: ir_build_waves_finish(jobs.move(), built_parts.move(), parts.move(), preps.move(), base_interner.move(), rooted, entry, entry_root.move(), entry_failures.move(), trace_sink)
@@ -290,61 +253,23 @@ ir_build_waves_finish: fn(owned_jobs: ^^[IRWaveJob], owned_built: ^^[[IRWaveBuil
     IRBuildResult{program: merged.move(), failures: failures}
 }
 
-ir_waves_take_program: fn(inputs: Shared<IRWaveInputs>) -> IRProgram {
-    ^held: inputs.guard_edit()
-    program: compiler_threads_taken(^held.value.programs)
-    program.move()
-}
-
-ir_waves_take_modules: fn(slot: Shared<IRWaveWorker>) -> [IRModule] {
-    ^held: slot.guard_edit()
-    compiler_take_rows<IRModule>(^held.value.modules)
-}
-
-ir_waves_take_preps: fn(slot: Shared<IRWaveWorker>) -> [IRMergePrep] {
-    ^held: slot.guard_edit()
-    compiler_take_rows<IRMergePrep>(^held.value.preps)
-}
-
-ir_waves_take_built: fn(slot: Shared<IRWaveWorker>) -> [IRWaveBuilt] {
-    ^held: slot.guard_edit()
-    compiler_take_rows<IRWaveBuilt>(^held.value.built)
-}
-
-// The id in `slot`'s part of the function job `index` built, -1 when the
-// part did not build it.
-ir_build_local: fn(slot: Shared<IRWaveWorker>, index: Int) -> Int {
-    held: slot.guard_edit()
-    loop row in held.value.built {
+// The id in its part of the function job `index` built, from the part's
+// builds; -1 when the part did not build it.
+ir_build_local: fn(built: [IRWaveBuilt], index: Int) -> Int {
+    loop row in built {
         if row.index == index { return row.local }
     }
     -1
 }
 
-ir_build_queue_jobs: fn(queue: Shared<IRBuildQueue>) -> [IRWaveJob] {
-    ^held: queue.guard_edit()
-    compiler_take_rows<IRWaveJob>(^held.value.jobs)
-}
-
-ir_build_queue_count: fn(queue: Shared<IRBuildQueue>) -> Int {
-    held: queue.guard_read()
-    held.value.jobs.len()
-}
-
-// Queues the jobs `found` (in order) not queued yet: a lambda job for the
-// part that queued it, any other for any part.
-ir_build_queue_add: fn(queue: Shared<IRBuildQueue>, found: ^^[IRWaveJob]) {
+// Queues the jobs `found` (in order) not queued yet.
+ir_build_queue_add: fn(queue: ^IRBuildQueue, found: ^^[IRWaveJob]) {
     ^rows: found.move()
-    ^held: queue.guard_edit()
     loop job in compiler_take_rows<IRWaveJob>(^rows) {
-        if ir_build_known(held.value, job) { skip }
-        index: held.value.jobs.len()
-        part: job.part
-        lambda: job.lambda >= 0
-        held.value.jobs.push(job)
-        ir_build_note(^held.value, index)
-        if lambda { held.value.own[part].push(index) } else { held.value.claimable.push(index) }
-        held.value.waiting += 1
+        if ir_build_known(queue, job) { skip }
+        index: queue.jobs.len()
+        queue.jobs.push(job)
+        ir_build_note(^queue, index)
     }
 }
 
@@ -365,148 +290,100 @@ ir_build_note: fn(q: ^IRBuildQueue, index: Int) {
     } else { name_column_set(^q.keyed_jobs_keys, ^q.keyed_jobs, q.jobs[index].key, index) }
 }
 
-// Part `part`'s fused queue step: queues `found` (discovered by its previous
-// batch), then claims up to 8 jobs (own lambda jobs first) under a single lock
-// acquisition so workers avoid lock contention on every function.
-ir_build_step: fn(queue: Shared<IRBuildQueue>, part: Int, busy: Bool, found: ^^[IRWaveJob]) -> IRBuildClaim {
-    ^rows: found.move()
-    ^held: queue.guard_edit()
-    ^added: false
-    loop job in compiler_take_rows<IRWaveJob>(^rows) {
-        if ir_build_known(held.value, job) { skip }
-        index: held.value.jobs.len()
-        job_part: job.part
-        lambda: job.lambda >= 0
-        held.value.jobs.push(job)
-        ir_build_note(^held.value, index)
-        if lambda { held.value.own[job_part].push(index) } else { held.value.claimable.push(index) }
-        held.value.waiting += 1
-        added = true
-    }
-    own_avail: held.value.own[part].len() - held.value.own_claimed[part]
-    shared_avail: held.value.claimable.len() - held.value.claimed
-    parts_count: held.value.own.len()
-    want: if {
-        own_avail > 0 -> if own_avail > 8 { 8 } else { own_avail }
-        shared_avail >= parts_count * 16 -> 8
-        shared_avail >= parts_count * 4 -> 4
-        else -> 1
-    }
-    ^indices: [Int]{}
-    ^jobs: [IRWaveJob]{}
-    loop indices.len() < want {
-        ^index: -1
-        taken: held.value.own_claimed[part]
-        if taken < held.value.own[part].len() {
-            index = held.value.own[part][taken]
-            held.value.own_claimed[part] = taken + 1
-        } else if held.value.claimed < held.value.claimable.len() {
-            index = held.value.claimable[held.value.claimed]
-            held.value.claimed += 1
+// Builds the queued jobs from `from` on and every job they queue, in rounds,
+// and returns how many it built. A round builds the jobs the last round
+// queued (the first round, those from `from` on): a lambda job on the part
+// that queued it, any other on the part given the fewest jobs so far in the
+// round. Every part with jobs builds on its own thread (on the calling
+// thread when there is one part), reading the checked program in place;
+// then each part's module returns to its slot and the jobs its builds found
+// are queued, part by part and in build order. A part that failed ends the
+// build, naming the job it was building.
+ir_build_drain: fn(p: IRProgram, slots: ^[[IRModule]], built_parts: ^[[IRWaveBuilt]], seats: [IRBuildSeat], queue: ^IRBuildQueue, from: Int) -> Int {
+    count: slots.len()
+    ^made: 0
+    ^start: from
+    loop start < queue.jobs.len() {
+        end: queue.jobs.len()
+        ^indices: ([loop _ in 0..<count { [Int]{} }])
+        loop index in start..<end {
+            if queue.jobs[index].lambda >= 0 { indices[queue.jobs[index].part].push(index) }
         }
-        if index < 0 { break }
-        held.value.waiting -= 1
-        indices.push(index)
-        jobs.push(held.value.jobs[index].copy())
+        loop index in start..<end {
+            if queue.jobs[index].lambda >= 0 { skip }
+            ^least: 0
+            loop part in 1..<count {
+                if indices[part].len() < indices[least].len() { least = part }
+            }
+            indices[least].push(index)
+        }
+        ^parts: [IRWavePart]{}
+        loop part in 0..<count {
+            if indices[part].len() == 0 { skip }
+            ^jobs: [IRWaveJob]{}
+            loop index in indices[part] { jobs.push(queue.jobs[index].copy()) }
+            parts.push(IRWavePart{part: part, modules: compiler_take_rows<IRModule>(^slots[part]), indices: compiler_take_rows<Int>(^indices[part]), jobs: jobs.move()})
+        }
+        ^rounds: [IRWaveRound]{}
+        if count == 1 {
+            loop part in compiler_take_rows<IRWavePart>(^parts) { rounds.push(ir_build_round_part(p, seats, part)) }
+        } else { rounds = ir_build_round(p, seats, ^parts) }
+        loop at in 0..<rounds.len() {
+            if rounds[at].stop != "" {
+                compiler_threads_failed(TaskFailure.Panicked(ir_build_stop_text(queue.jobs, rounds[at].stop, rounds[at].job)))
+            }
+        }
+        loop at in 0..<rounds.len() {
+            part: rounds[at].part
+            slots[part].extend(compiler_take_rows<IRModule>(^rounds[at].modules))
+            loop row in 0..<rounds[at].built.len() {
+                ir_build_queue_add(^queue, compiler_take_rows<IRWaveJob>(^rounds[at].built[row].found))
+            }
+            made += rounds[at].built.len()
+            built_parts[part].extend(compiler_take_rows<IRWaveBuilt>(^rounds[at].built))
+        }
+        start = end
     }
-    if indices.len() > 0 {
-        if !busy { held.value.busy += 1 }
-        return IRBuildClaim{indices: indices.move(), jobs: jobs.move(), added: added, busy: true, idled: false, done: false}
-    }
-    if busy { held.value.busy -= 1 }
-    IRBuildClaim{indices: [Int]{}, jobs: [IRWaveJob]{}, added: added, busy: false, idled: busy, done: held.value.waiting == 0 && held.value.busy == 0}
+    made
 }
 
-// Runs a part per slot from `at` on, each on a task of its own that this
-// thread watches, until the queue is drained or a part fails; returns how
-// they ended. A failed part never rings for the jobs it held, so its
-// watcher stops the build and rings: the parts waiting on it end instead
-// of spinning forever. A build of one part runs it on the calling thread,
-// so a small program starts no thread; a failure there is the job's own
-// panic, which no watcher names.
-ir_build_parts: fn(inputs: Shared<IRWaveInputs>, slots: [Shared<IRWaveWorker>], queue: Shared<IRBuildQueue>, bell: Shared<IRBuildBell>, at: Int) -> IRBuildPartsEnd {
-    if slots.len() == 1 && at == 0 { return ir_build_part(inputs, slots[0], queue, bell, 0) }
-    ^ended: IRBuildPartsEnd{built: 0, stop: "", job: -1}
-    if at >= slots.len() { return ended }
+// Builds `parts`' rounds, each on a task of its own whose failure this
+// thread catches as the round's stop, with the job its seat names; returns
+// them in part order. (A build of one part builds on the calling thread,
+// where a failure is the job's own panic: ir_build_drain.)
+ir_build_round: fn(p: IRProgram, seats: [IRBuildSeat], parts: ^[IRWavePart]) -> [IRWaveRound] {
+    ^done: [IRWaveRound]{}
+    head: parts.pop() ?? return done
+    part: head.part
     task.group ir_build_threads {
-        head: task ir_build_part(inputs, slots[at], queue, bell, at)
-        rest: task ir_build_parts(inputs, slots, queue, bell, at + 1)
-        ended = head.join() !! IRBuildPartsEnd{built: 0, stop: compiler_threads_failure_text(err), job: -1}
-        if ended.stop != "" {
-            rings: bell.guard_read()
-            ended.job = rings.value.seats[at].job.load()
-            rings.value.stopped.store(1)
-            _: rings.value.rings.add(1)
-        }
-        later: compiler_threads_joined(rest)
-        ended.built += later.built
-        if ended.stop == "" {
-            ended.stop = later.stop.move()
-            ended.job = later.job
-        }
+        building: task ^^head { ir_build_round_part(p, seats, head) }
+        done = ir_build_round(p, seats, ^parts)
+        done.push(building.join() !! IRWaveRound{part: part, modules: [IRModule]{}, built: [IRWaveBuilt]{}, stop: compiler_threads_failure_text(err), job: seats[part].job.load()})
     }
-    ended
+    done
 }
 
 // A failed part's panic text with the function it was building, so an
 // internal error reads the same on any count of parts above one.
-ir_build_stop_text: fn(jobs: [IRWaveJob], ended: IRBuildPartsEnd) -> String {
-    if ended.job < 0 { return "the IR build stopped: {ended.stop}" }
-    "the IR build of {jobs[ended.job].key} stopped: {ended.stop}"
+ir_build_stop_text: fn(jobs: [IRWaveJob], stop: String, job: Int) -> String {
+    if job < 0 { return "the IR build stopped: {stop}" }
+    "the IR build of {jobs[job].key} stopped: {stop}"
 }
 
-// One part: claims and builds batches of jobs, queueing what each batch found
-// in the same lock step, until no job is unclaimed and no part is building,
-// or a part failed.
-ir_build_part: fn(inputs: Shared<IRWaveInputs>, slot: Shared<IRWaveWorker>, queue: Shared<IRBuildQueue>, bell: Shared<IRBuildBell>, part: Int) -> IRBuildPartsEnd {
-    reads: inputs.guard_read()
-    ^held: slot.guard_edit()
-    rings: bell.guard_read()
-    ^busy: false
-    ^built: 0
-    ^pending_found: [IRWaveJob]{}
-    loop {
-        // The rings are read before the stop: a stop set after this test
-        // rings after the read, so the spin below sees it.
-        seen: rings.value.rings.load()
-        if rings.value.stopped.load() != 0 { break }
-        claim: ir_build_step(queue, part, busy, pending_found.move())
-        pending_found = [IRWaveJob]{}
-        busy = claim.busy
-        // Ring whenever new jobs were added or this part just idled.
-        if claim.added || claim.idled { _: rings.value.rings.add(1) }
-        if claim.done { break }
-        if claim.indices.len() == 0 {
-            loop rings.value.rings.load() == seen {
-
-            }
-            skip
-        }
-        ^batch_indices: claim.indices.move()
-        ^batch_jobs: claim.jobs.move()
-        batch_indices.reverse()
-        batch_jobs.reverse()
-        loop batch_indices.len() > 0 {
-            if rings.value.stopped.load() != 0 { break }
-            idx: batch_indices.pop() ?? break
-            job: batch_jobs.pop() ?? break
-            rings.value.seats[part].job.store(idx)
-            ^made: ir_wave_job(^held.value.modules[0], reads.value.programs[0], job, part)
-            rings.value.seats[part].job.store(-1)
-            made.index = idx
-            found: compiler_take_rows<IRWaveJob>(^made.found)
-            held.value.built.push(made)
-            built += 1
-            if found.len() > 0 { pending_found.extend(found) }
-        }
+// One part's round: builds its jobs in order into its module, its seat
+// naming the job it is building.
+ir_build_round_part: fn(p: IRProgram, seats: [IRBuildSeat], owned: ^^IRWavePart) -> IRWaveRound {
+    ^w: owned.move()
+    ^built: [IRWaveBuilt]{}
+    built.try_reserve(w.jobs.len()) !! ()
+    loop at in 0..<w.jobs.len() {
+        seats[w.part].job.store(w.indices[at])
+        ^made: ir_wave_job(^w.modules[0], p, w.jobs[at], w.part)
+        made.index = w.indices[at]
+        built.push(made)
     }
-    IRBuildPartsEnd{built: built, stop: "", job: -1}
-}
-
-ir_waves_entry_in: fn(inputs: Shared<IRWaveInputs>, slot: Shared<IRWaveWorker>, part: Int, entry: Int) -> IRWaveBuilt {
-    reads: inputs.guard_read()
-    ^held: slot.guard_edit()
-    ir_wave_entry(^held.value.modules[0], reads.value.programs[0], part, entry)
+    seats[w.part].job.store(-1)
+    IRWaveRound{part: w.part, modules: compiler_take_rows<IRModule>(^w.modules), built: built.move(), stop: "", job: -1}
 }
 
 ir_wave_entry: fn(m: ^IRModule, p: IRProgram, part: Int, entry: Int) -> IRWaveBuilt {
@@ -545,32 +422,38 @@ ir_wave_found: fn(m: IRModule, part: Int, before: Int) -> [IRWaveJob] {
 
 // Describes every part's variant types (ir_debug_variants), builds their
 // drop glue (ir_drop_glues), then the part's merge input
-// (ir_merge_prepare), a task per part from `at` on.
-ir_waves_glues: fn(inputs: Shared<IRWaveInputs>, slots: [Shared<IRWaveWorker>], at: Int) -> Int {
-    if at >= slots.len() { return 0 }
-    if at == slots.len() - 1 { return ir_wave_glues(inputs, slots[at]) }
-    ^done: 0
+// (ir_merge_prepare): a thread per slot from `at` on, each slot's module
+// moved into its thread, the last on this thread. Returns the parts in slot
+// order.
+ir_waves_glues: fn(p: IRProgram, slots: ^[[IRModule]], at: Int) -> [IRWaveGlued] {
+    ^done: [IRWaveGlued]{}
+    if at >= slots.len() { return done }
+    head_modules: compiler_take_rows<IRModule>(^slots[at])
+    if at == slots.len() - 1 {
+        done.push(ir_wave_glues(p, head_modules))
+        return done
+    }
     task.group ir_build_threads {
-        head: task ir_wave_glues(inputs, slots[at])
-        done = ir_waves_glues(inputs, slots, at + 1)
-        done += compiler_threads_joined(head)
+        head: task ^^head_modules { ir_wave_glues(p, head_modules) }
+        rest: ir_waves_glues(p, ^slots, at + 1)
+        done.push(compiler_threads_joined(head))
+        loop item in rest.move() { done.push(item) }
     }
     done
 }
 
-ir_wave_glues: fn(inputs: Shared<IRWaveInputs>, slot: Shared<IRWaveWorker>) -> Int {
-    reads: inputs.guard_read()
-    ^held: slot.guard_edit()
-    ir_debug_variants(^held.value.modules[0], reads.value.programs[0])
-    ir_drop_glues(^held.value.modules[0], reads.value.programs[0])
-    held.value.preps.push(ir_merge_prepare(held.value.modules[0]))
-    ir_module_drop_build_memos(^held.value.modules[0])
-    1
+ir_wave_glues: fn(p: IRProgram, owned: ^^[IRModule]) -> IRWaveGlued {
+    ^modules: owned.move()
+    ir_debug_variants(^modules[0], p)
+    ir_drop_glues(^modules[0], p)
+    ^preps: [IRMergePrep]{}
+    preps.push(ir_merge_prepare(modules[0]))
+    ir_module_drop_build_memos(^modules[0])
+    IRWaveGlued{modules: modules.move(), preps: preps.move()}
 }
 
 // A build of one job naming a checked function the program does not hold:
-// the part that claims it fails, and on more than one part the others are
-// left with nothing to claim while it is counted as building.
+// the part given it fails.
 ir_build_stop_test_run: fn(count: Int) -> String {
     p: ir_program_declared([TTypeDef]{}, [TImplDef]{}, [TConstantDef]{}, [FnBody]{}, symbol_table(), interner_empty())
     roots: [IRWaveJob]{IRWaveJob{key: "test:stop.jet.gone", row: 0, args: [Type]{Type.Int}, lambda: -1, part: -1, local: -1}}

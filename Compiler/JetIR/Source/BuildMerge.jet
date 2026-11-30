@@ -222,20 +222,16 @@ ir_merge_with: fn(built: ^^[IRModule], prepared: ^^[IRMergePrep], roots: [IRMerg
     if trace_sink == .Val(sink) { sink.end("ir.merge.rows", out.types.len()) }
     // The parts are read no more. Past IR_MERGE_MIN_ROWS_FOR_THREADS they drop
     // on threads of their own while this one fills the merged key maps; a
-    // smaller merge fills them here and its parts drop as it returns. A
-    // task's arguments stay shared with the thread that spawns it, which drops
-    // them after the join, so each part reaches its thread through
-    // `released`: the thread pops it off.
+    // smaller merge fills them here and its parts drop as it returns. The
+    // parts move into the dropping thread, so none is shared with this one.
     if trace_sink == .Val(sink) { sink.begin("ir.merge.keys", "", -1, -1) }
     if ir_merge_row_count(parts) < IR_MERGE_MIN_ROWS_FOR_THREADS {
         ir_merge_key_rows(^out, g)
         if trace_sink == .Val(sink) { sink.end("ir.merge.keys", -1) }
         return out
     }
-    released: Shared{[IRModule]{}}
-    ir_merge_release_fill(released, parts)
     task.group ir_merge_release_group {
-        dropped: task ir_merge_release(released, -1)
+        dropped: task ^^parts { ir_merge_release(parts) }
         ir_merge_key_rows(^out, g)
         _: compiler_threads_joined(dropped)
     }
@@ -397,45 +393,20 @@ ir_merge_key_rows: fn(out: ^IRModule, g: IRMerge) {
     }
 }
 
-// Moves `parts` into `released`.
-ir_merge_release_fill: fn(released: Shared<[IRModule]>, parts: ^^[IRModule]) {
+// Drops `parts`, each on a thread of its own and the first on this one;
+// returns how many it dropped.
+ir_merge_release: fn(parts: ^^[IRModule]) -> Int {
     ^rows: parts.move()
-    permit: released.guard_edit()
-    compiler_transfer_rows<IRModule>(^permit.value, ^rows)
-}
-
-// Drops `count` parts of `released` (-1: all of them), each on a thread of
-// its own and the last on this one; returns how many it dropped.
-ir_merge_release: fn(released: Shared<[IRModule]>, count: Int) -> Int {
-    if count < 0 { return ir_merge_release(released, ir_merge_release_count(released)) }
-    if count == 0 { return 0 }
-    if count == 1 { return ir_merge_release_part(released) }
+    if rows.len() <= 1 { return rows.len() }
+    ^head_part: [IRModule]{}
+    head_part.push(compiler_threads_taken(^rows))
     ^dropped: 0
     task.group ir_merge_release_parts {
-        head: task ir_merge_release_part(released)
-        dropped = ir_merge_release(released, count - 1)
+        head: task ^^head_part { head_part.len() }
+        dropped = ir_merge_release(rows.move())
         dropped += compiler_threads_joined(head)
     }
     dropped
-}
-
-// Pops a part off `released` and drops it here, outside the lock; returns
-// how many it dropped (one, or none when none was left).
-ir_merge_release_part: fn(released: Shared<[IRModule]>) -> Int {
-    part: ir_merge_release_pop(released)
-    part.len()
-}
-
-ir_merge_release_pop: fn(released: Shared<[IRModule]>) -> [IRModule] {
-    permit: released.guard_edit()
-    ^part: [IRModule]{}
-    if permit.value.pop() == .Val(row) { part.push(row) }
-    part
-}
-
-ir_merge_release_count: fn(released: Shared<[IRModule]>) -> Int {
-    permit: released.guard_read()
-    permit.value.len()
 }
 
 // Each part's rows as runs in ascending key order (`(key, local)`: the key

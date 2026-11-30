@@ -49,7 +49,7 @@
 // Selection reads every operand of an instruction before it writes the
 // instruction's result (the builder already emits `add s <- s, one`), so a
 // pass may make a result slot equal to an operand slot.
-use jet_foundation.[CompilerThreads, Interner, NameTable, Type, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_taken, compiler_threads_heaviest_first, compiler_threads_partition, compiler_threads_single, compiler_transfer_rows, name_column_set, name_column_value]
+use jet_foundation.[CompilerThreads, Interner, NameTable, Type, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_heaviest_first, compiler_threads_partition, compiler_threads_single, compiler_transfer_rows, name_column_set, name_column_value]
 
 // What the optimizer runs: the level, whether inlining keeps to the O1
 // limits at any level (`small`, the build option), which callees inlining
@@ -460,38 +460,13 @@ IROptBodyWork: struct {
     char_len_route: Int,
 }
 
-// The bodies of one ir_opt_bodies run, each in a cell of its own (taken out
-// while its thread runs it), the order they are claimed in (the largest
-// first, compiler_threads_heaviest_first) and the next unclaimed rank,
-// taken with one atomic add.
-IROptClaims: struct {
-    cells: [Shared<IROptCell>],
-    order: [Int],
-    next: Atomic<Int>,
-}
-
-// One body's report and IR Lint findings, kept apart when either holds a
-// row, so they join in function order.
-IROptBodyDone: struct {
-    id: Int,
-    report: IROptReport,
-    found: [IRLintFinding],
-}
-
-// One thread's bodies: the counts of those with no rows, summed, and the
-// rest.
-IROptBodyPart: struct {
-    total: IROptReport,
-    done: [IROptBodyDone],
-}
-
 // Runs `work` over `functions`, reading `view` and IR Lint's `lint` context
 // for `pass`, on as many threads as `threads` admits. A body's passes read
-// only its own instructions and the view, so each thread claims the
-// largest body left, runs it and claims again until none is left (no
-// thread holds a share of bodies fixed in advance), and the bodies' report
-// rows and findings join in function order: every body, the report and
-// `found` are the same for any thread count.
+// only its own instructions and the view, so the functions split into
+// consecutive parts (compiler_threads_partition by size), one thread each,
+// and the parts' bodies, report rows and findings join in part order, which
+// is function order: every body, the report and `found` are the same for
+// any thread count.
 ir_opt_bodies: fn(view: IRModule, functions: ^[IRFunction], work: IROptBodyWork, options: IROptOptions, lint: IRLintContext, pass: String, threads: CompilerThreads, report: ^IROptReport, found: ^[IRLintFinding]) {
     count: functions.len()
     ^weights: [Int]{}
@@ -507,27 +482,7 @@ ir_opt_bodies: fn(view: IRModule, functions: ^[IRFunction], work: IROptBodyWork,
         }
         return
     }
-    if options.level == 0 || !options.verify {
-        ir_opt_bodies_partitioned(view, ^functions, weights, workers, work, options, lint, pass, ^report, ^found)
-        return
-    }
-    claims: IROptClaims{cells: ir_opt_cells(^functions), order: compiler_threads_heaviest_first(weights), next: 0}
-    ^parts: ir_opt_body_claimers(view, claims, work, options, lint, pass, workers)
-    loop id in 0..<count { functions.push(ir_opt_cell_take(claims.cells[id])) }
-    ^kept: [IROptBodyDone]{}
-    loop at in 0..<parts.len() {
-        ir_opt_report_add(^report, ^parts[at].total)
-        kept.extend(compiler_take_rows<IROptBodyDone>(^parts[at].done))
-    }
-    ^rows: [Int]{}
-    loop _ in 0..<count { rows.push(-1) }
-    loop (row, done) in kept { rows[done.id] = row }
-    loop id in 0..<count {
-        row: rows[id]
-        if row < 0 { skip }
-        ir_opt_report_add(^report, ^kept[row].report)
-        found.extend(compiler_take_rows<IRLintFinding>(^kept[row].found))
-    }
+    ir_opt_bodies_partitioned(view, ^functions, weights, workers, work, options, lint, pass, ^report, ^found)
 }
 
 IROptPartitionDone: struct {
@@ -590,42 +545,6 @@ ir_opt_bodies_part_run: fn(view: IRModule, functions: ^^[IRFunction], work: IROp
         ir_opt_body_run(view, work, options, lint, pass, ^rows[id], ^part_report, ^part_found)
     }
     IROptPartitionDone{functions: rows.move(), report: part_report, found: part_found}
-}
-
-// Runs `tasks` claiming threads, one task each; returns each one's part.
-// Every thread reads the view, the claims, the context and the options in
-// place: nothing writes or moves them before the group joins.
-ir_opt_body_claimers: fn(view: IRModule, claims: IROptClaims, work: IROptBodyWork, options: IROptOptions, lint: IRLintContext, pass: String, tasks: Int) -> [IROptBodyPart] {
-    ^parts: [IROptBodyPart]{}
-    if tasks <= 0 { return parts }
-    task.group ir_opt_body_threads {
-        head: task ir_opt_body_claimed(view, claims, work, options, lint, pass)
-        parts = ir_opt_body_claimers(view, claims, work, options, lint, pass, tasks - 1)
-        part: compiler_threads_joined(head)
-        parts.push(part)
-    }
-    parts
-}
-
-// One thread: takes the body of each rank it claims out of its cell, runs
-// `work` on it and puts it back.
-ir_opt_body_claimed: fn(view: IRModule, claims: IROptClaims, work: IROptBodyWork, options: IROptOptions, lint: IRLintContext, pass: String) -> IROptBodyPart {
-    ^part: IROptBodyPart{total: ir_opt_report(options.level), done: [IROptBodyDone]{}}
-    loop {
-        rank: claims.next.add(1)
-        if rank >= claims.order.len() { break }
-        id: claims.order[rank]
-        ^body: ir_opt_cell_take(claims.cells[id])
-        ^done: IROptBodyDone{id: id, report: ir_opt_report(options.level), found: [IRLintFinding]{}}
-        ir_opt_body_run(view, work, options, lint, pass, ^body, ^done.report, ^done.found)
-        ir_opt_cell_put(claims.cells[id], body)
-        if done.found.len() > 0 || ir_opt_report_rows(done.report) {
-            part.done.push(done)
-            skip
-        }
-        ir_opt_report_add(^part.total, ^done.report)
-    }
-    part
 }
 
 // One body through `work` (IROptBodyWork).
@@ -886,21 +805,15 @@ ir_opt_glue_table: fn(m: IRModule) -> [Int] {
     table
 }
 
-// The functions of one thread of ir_opt_prepare, in order, with the direct
-// Calls it found in them (ir_opt_calls_of): per function how many, then all
-// of them in function order. The per-type glue table and which glue is
-// light (OptGlue.jet; empty with "glue" off) and the module's function
-// count every thread reads.
+// The functions of one thread of ir_opt_prepare, in order, the direct calls
+// its rewrite made, and the direct Calls it found in them
+// (ir_opt_calls_of): per function how many, then all of them in function
+// order.
 IROptPart: struct {
     functions: [IRFunction],
+    direct: Int,
     call_counts: [Int],
     calls: [Int],
-}
-
-IROptGlue: struct {
-    table: [Int],
-    light: [Bool],
-    functions: Int,
 }
 
 // The module's direct Calls of module functions after ir_opt_prepare:
@@ -936,30 +849,31 @@ ir_opt_prepare: fn(functions: ^[IRFunction], weights: [Int], glue: ^^[Int], ligh
     }
     bounds: compiler_threads_partition(weights, workers)
     // Parts leave the list last-first: part `workers - 1` pops first.
-    ^slots: [Shared<IROptPart>]{}
+    ^parts: [[IRFunction]]{}
     ^part: workers - 1
     loop part >= 0 {
         ^rows: [IRFunction]{}
+        rows.try_reserve(functions.len() - bounds[part]) !! ()
         loop functions.len() > bounds[part] {
             row: functions.pop() ?? break
             rows.push(row)
         }
         rows.reverse()
-        slots.push(Shared{IROptPart{functions: rows.move(), call_counts: [Int]{}, calls: [Int]{}}})
+        parts.push(rows.move())
         part -= 1
     }
-    slots.reverse()
-    table: Shared{IROptGlue{table: glue.move(), light: light.move(), functions: count}}
-    direct: ir_opt_preparers(slots, table, 0)
-    loop slot in slots {
-        ^held: slot.guard_edit()
-        functions.extend(compiler_take_rows<IRFunction>(^held.value.functions))
-        ^at: calls.to.len()
-        loop n in held.value.call_counts {
-            calls.start.push(at)
-            at += n
+    parts.reverse()
+    ^done: ir_opt_preparers(glue, light, count, ^parts, 0)
+    ^direct: 0
+    loop at in 0..<done.len() {
+        direct += done[at].direct
+        functions.extend(compiler_take_rows<IRFunction>(^done[at].functions))
+        ^start: calls.to.len()
+        loop n in done[at].call_counts {
+            calls.start.push(start)
+            start += n
         }
-        calls.to.extend(compiler_take_rows<Int>(^held.value.calls))
+        calls.to.extend(compiler_take_rows<Int>(^done[at].calls))
     }
     calls.start.push(calls.to.len())
     direct
@@ -971,31 +885,40 @@ ir_opt_prepare_function: fn(f: ^IRFunction, glue: [Int], light: [Bool]) -> Int {
     direct
 }
 
-// Runs a preparing thread per slot from `at`; returns the direct calls made.
-ir_opt_preparers: fn(slots: [Shared<IROptPart>], table: Shared<IROptGlue>, at: Int) -> Int {
-    if at >= slots.len() { return 0 }
-    ^direct: 0
-    task.group ir_opt_prepare_threads {
-        head: task ir_opt_prepare_part(slots[at], table)
-        direct = ir_opt_preparers(slots, table, at + 1)
-        direct += compiler_threads_joined(head)
+// Prepares `parts[at..]`: one thread per part, each part moved into its
+// thread, the last part on this thread; returns the parts in part order.
+// Every thread reads the per-type glue table, which glue is light
+// (OptGlue.jet; empty with "glue" off) and the module's function count in
+// place.
+ir_opt_preparers: fn(glue: [Int], light: [Bool], count: Int, parts: ^[[IRFunction]], at: Int) -> [IROptPart] {
+    ^done: [IROptPart]{}
+    if at >= parts.len() { return done }
+    if at == parts.len() - 1 {
+        done.push(ir_opt_prepare_part(glue, light, count, compiler_take_rows<IRFunction>(^parts[at])))
+        return done
     }
-    direct
+    head_rows: compiler_take_rows<IRFunction>(^parts[at])
+    task.group ir_opt_prepare_threads {
+        head: task ^^head_rows {
+            ir_opt_prepare_part(glue, light, count, head_rows)
+        }
+        rest: ir_opt_preparers(glue, light, count, ^parts, at + 1)
+        done.push(compiler_threads_joined(head))
+        loop item in rest.move() { done.push(item) }
+    }
+    done
 }
 
-ir_opt_prepare_part: fn(slot: Shared<IROptPart>, table: Shared<IROptGlue>) -> Int {
-    reads: table.guard_read()
-    ^held: slot.guard_edit()
+ir_opt_prepare_part: fn(glue: [Int], light: [Bool], count: Int, functions: ^^[IRFunction]) -> IROptPart {
+    ^rows: functions.move()
     ^direct: 0
     ^counts: [Int]{}
     ^calls: [Int]{}
-    loop id in 0..<held.value.functions.len() {
-        direct += ir_opt_prepare_function(^held.value.functions[id], reads.value.table, reads.value.light)
-        counts.push(ir_opt_calls_of(held.value.functions[id], reads.value.functions, ^calls))
+    loop id in 0..<rows.len() {
+        direct += ir_opt_prepare_function(^rows[id], glue, light)
+        counts.push(ir_opt_calls_of(rows[id], count, ^calls))
     }
-    held.value.call_counts = counts.move()
-    held.value.calls = calls.move()
-    direct
+    IROptPart{functions: rows.move(), direct: direct, call_counts: counts.move(), calls: calls.move()}
 }
 
 // Appends function `f`'s direct Calls of module functions (ids below
@@ -1032,71 +955,70 @@ ir_opt_split_module: fn(m: ^IRModule, functions: ^[IRFunction], threads: Compile
     }
     bounds: compiler_threads_partition(weights, workers)
     // Parts leave the list last-first: part `workers - 1` pops first.
-    ^slots: [Shared<IROptSplitPart>]{}
+    ^parts: [[IRFunction]]{}
     ^part: workers - 1
     loop part >= 0 {
         ^rows: [IRFunction]{}
+        rows.try_reserve(functions.len() - bounds[part]) !! ()
         loop functions.len() > bounds[part] {
             row: functions.pop() ?? break
             rows.push(row)
         }
         rows.reverse()
-        slots.push(Shared{IROptSplitPart{functions: rows.move(), split: [Int]{}}})
+        parts.push(rows.move())
         part -= 1
     }
-    slots.reverse()
+    parts.reverse()
     ^view: ir_module_new()
     compiler_transfer_rows<IRType>(^view.types, ^m.types)
     compiler_transfer_rows<Interner>(^view.interner, ^m.interner)
-    types: Shared{IROptTypes{views: [IRModule]{view.move()}}}
-    _: ir_opt_splitters(slots, types, 0)
-    loop slot in slots {
-        ^held: slot.guard_edit()
-        at: functions.len()
-        loop id in held.value.split { split.push(at + id) }
-        functions.extend(compiler_take_rows<IRFunction>(^held.value.functions))
+    ^done: ir_opt_splitters(view, ^parts, 0)
+    loop at in 0..<done.len() {
+        start: functions.len()
+        loop id in done[at].split { split.push(start + id) }
+        functions.extend(compiler_take_rows<IRFunction>(^done[at].functions))
     }
-    ^held: types.guard_edit()
-    compiler_transfer_rows<IRType>(^m.types, ^held.value.views[0].types)
-    compiler_transfer_rows<Interner>(^m.interner, ^held.value.views[0].interner)
+    compiler_transfer_rows<IRType>(^m.types, ^view.types)
+    compiler_transfer_rows<Interner>(^m.interner, ^view.interner)
     split
 }
 
 // The functions of one thread of ir_opt_split_module, in order, and the
-// indexes among them of those it split; the module's type rows, in a module
-// of their own, every thread reads.
+// indexes among them of those it split.
 IROptSplitPart: struct {
     functions: [IRFunction],
     split: [Int],
 }
 
-IROptTypes: struct {
-    views: [IRModule],
-}
-
-// Runs a splitting thread per slot from `at`; returns how many functions
-// they split.
-ir_opt_splitters: fn(slots: [Shared<IROptSplitPart>], types: Shared<IROptTypes>, at: Int) -> Int {
-    if at >= slots.len() { return 0 }
-    ^split: 0
+// Splits `parts[at..]`: one thread per part, each part moved into its
+// thread, the last part on this thread; returns the parts in part order.
+// Every thread reads the module's type rows (`view`) in place.
+ir_opt_splitters: fn(view: IRModule, parts: ^[[IRFunction]], at: Int) -> [IROptSplitPart] {
+    ^done: [IROptSplitPart]{}
+    if at >= parts.len() { return done }
+    if at == parts.len() - 1 {
+        done.push(ir_opt_split_part(view, compiler_take_rows<IRFunction>(^parts[at])))
+        return done
+    }
+    head_rows: compiler_take_rows<IRFunction>(^parts[at])
     task.group ir_opt_split_threads {
-        head: task ir_opt_split_part(slots[at], types)
-        split = ir_opt_splitters(slots, types, at + 1)
-        split += compiler_threads_joined(head)
+        head: task ^^head_rows {
+            ir_opt_split_part(view, head_rows)
+        }
+        rest: ir_opt_splitters(view, ^parts, at + 1)
+        done.push(compiler_threads_joined(head))
+        loop item in rest.move() { done.push(item) }
     }
-    split
+    done
 }
 
-ir_opt_split_part: fn(slot: Shared<IROptSplitPart>, types: Shared<IROptTypes>) -> Int {
-    reads: types.guard_read()
-    ^held: slot.guard_edit()
+ir_opt_split_part: fn(view: IRModule, functions: ^^[IRFunction]) -> IROptSplitPart {
+    ^rows: functions.move()
     ^split: [Int]{}
-    loop id in 0..<held.value.functions.len() {
-        if ir_opt_split_loops(reads.value.views[0], ^held.value.functions[id]) > 0 { split.push(id) }
+    loop id in 0..<rows.len() {
+        if ir_opt_split_loops(view, ^rows[id]) > 0 { split.push(id) }
     }
-    count: split.len()
-    held.value.split = split.move()
-    count
+    IROptSplitPart{functions: rows.move(), split: split.move()}
 }
 
 // The runtime routes a pass recognizes by name (OptUnique.jet, OptRange.jet,
@@ -1343,297 +1265,133 @@ ir_opt_callee_edges: fn(calls: OptCalls, recursive: [Bool], callee_start: ^[Int]
     callee_start.push(callees.len())
 }
 
-// The same edges the other way: the functions waiting for each function,
-// `callers[caller_start[g]..<caller_start[g + 1]]`.
-ir_opt_caller_edges: fn(count: Int, callee_start: [Int], callees: [Int], caller_start: ^[Int], callers: ^[Int]) {
-    ^next_at: [Int]{}
-    loop _ in 0..<count + 1 { next_at.push(0) }
-    loop callee in callees { next_at[callee + 1] = next_at[callee + 1] + 1 }
-    loop at in 0..<count { next_at[at + 1] = next_at[at + 1] + next_at[at] }
-    loop at in next_at { caller_start.push(at) }
-    loop _ in callees { callers.push(-1) }
-    loop id in 0..<count {
-        loop k in callee_start[id]..<callee_start[id + 1] {
-            callee: callees[k]
-            callers[next_at[callee]] = id
-            next_at[callee] = next_at[callee] + 1
-        }
-    }
-}
-
-// The dependency-count schedule every optimizing thread reads: the module's
-// type rows (in a module of their own), every function's key (a pass that
-// matches a callee by key sees every callee), which functions are
-// recursive, how many direct call sites each has, and the options; per
-// function its body in a cell of its own (taken out while its passes run,
-// final once it is done), its final ir_opt_inline_cost (-1 until it is
-// done), how many of the callees it waits for are not done, and its rank
-// (IROptQueue); the edges both ways; and the ready queue with the Condition
-// its waiting threads park on. A thread changes only the atomics, the
-// queue and the cells of the functions it claims. `lint` is IR Lint's view
-// of the module (empty unless the options verify).
-IROptGraph: struct {
-    views: [IRModule],
-    keys: [String],
-    recursive: [Bool],
-    sites: [Int],
-    options: IROptOptions,
-    lint: IRLintContext,
-    cells: [Shared<IROptCell>],
-    sizes: [IROptCount],
-    pending: [IROptCount],
-    ranks: [Int],
-    callee_start: [Int],
-    callees: [Int],
-    caller_start: [Int],
-    callers: [Int],
-    queue: Shared<IROptQueue>,
-    changed: Condition,
-}
-
-IROptCell: struct {
-    body: [IRFunction],
-}
-
-IROptCount: struct {
-    value: Atomic<Int>,
-}
-
-// The functions ready to claim, a binary heap with the highest rank on top
-// (ir_opt_heap_before): a function's rank is the weight of the longest
-// chain of callers that wait for it, its own included, so the threads
-// start the work that still has the most to run one function after another
-// first. `claimed` counts the functions claimed of `count`; `failed` says a
-// thread stopped (a panic) before every function was claimed. A thread
-// with nothing to claim waits on the queue's Condition (it does not spin).
-IROptQueue: struct {
-    heap: [Int],
-    claimed: Int,
-    count: Int,
-    failed: Bool,
-}
-
-// The module's functions on `workers` threads in dependency order: a
-// function becomes ready once every callee it waits for
-// (ir_opt_callee_edges) is done, and the threads claim the ready function
-// with the longest chain still behind it (IROptQueue), so a function runs
-// while unrelated ones still do, no thread waits for a whole call depth to
-// finish, and the longest chain of callers starts as early as it can. A
-// function's passes read only its own body and copies of the final bodies
-// of the callees it may inline, so every body is the one the
-// single-threaded bottom-up walk produces, for any thread count and claim
-// order.
+// The module's functions on `workers` threads in rounds: a function's round
+// is one past the deepest round of the callees it waits for
+// (ir_opt_callee_edges), so every callee it may inline is final before its
+// round starts. A round's bodies leave their rows and split across the
+// threads heaviest first, each to the thread with the least weight so far;
+// each thread's bodies move into it, and every thread reads the view, the
+// other rows and the schedule in place. The round's bodies return to their
+// rows and its reports join in thread order before the next round. A
+// function's passes read only its own body and the final bodies of the
+// callees it may inline, so every body is the one the single-threaded
+// bottom-up walk produces, for any thread count.
 ir_opt_scheduled: fn(m: ^IRModule, functions: ^[IRFunction], keys: ^^[String], order: OptOrder, sites: ^^[Int], calls: OptCalls, weights: [Int], options: IROptOptions, lint: ^^IRLintContext, workers: Int, report: ^IROptReport) {
     count: functions.len()
     ^callee_start: [Int]{}
     ^callees: [Int]{}
     ir_opt_callee_edges(calls, order.recursive, ^callee_start, ^callees)
-    ^caller_start: [Int]{}
-    ^callers: [Int]{}
-    ir_opt_caller_edges(count, callee_start, callees, ^caller_start, ^callers)
-    // Callers come after their callees bottom-up, so walking the order back
-    // finds every caller's rank before its callees need it.
-    ^ranks: [Int]{}
-    loop id in 0..<count { ranks.push(weights[id]) }
-    loop at in 0..<order.order.len() {
-        id: order.order[order.order.len() - 1 - at]
-        ^longest: 0
-        loop k in caller_start[id]..<caller_start[id + 1] {
-            if ranks[callers[k]] > longest { longest = ranks[callers[k]] }
+    // Callees come before their callers bottom-up, so each callee's round is
+    // set before a caller reads it.
+    ^rounds: ([loop _ in 0..<count { 0 }])
+    ^deepest: 0
+    loop id in order.order {
+        ^round: 0
+        loop k in callee_start[id]..<callee_start[id + 1] {
+            if rounds[callees[k]] + 1 > round { round = rounds[callees[k]] + 1 }
         }
-        ranks[id] = weights[id] + longest
+        rounds[id] = round
+        if round > deepest { deepest = round }
     }
-    ^heap: [Int]{}
-    ^pending: [IROptCount]{}
-    ^sizes: [IROptCount]{}
+    // Each round's functions, ascending: `by_round[round_start[r]..<round_start[r + 1]]`.
+    ^round_start: ([loop _ in 0..<deepest + 2 { 0 }])
+    loop id in 0..<count { round_start[rounds[id] + 1] = round_start[rounds[id] + 1] + 1 }
+    loop r in 0..<deepest + 1 { round_start[r + 1] = round_start[r + 1] + round_start[r] }
+    ^next_at: round_start.copy()
+    ^by_round: ([loop _ in 0..<count { 0 }])
     loop id in 0..<count {
-        waits: callee_start[id + 1] - callee_start[id]
-        pending.push(IROptCount{value: waits})
-        sizes.push(IROptCount{value: -1})
-        if waits == 0 { ir_opt_heap_push(^heap, ranks, id) }
+        by_round[next_at[rounds[id]]] = id
+        next_at[rounds[id]] = next_at[rounds[id]] + 1
     }
-    cells: ir_opt_cells(^functions)
-    view: ir_opt_view(^m, keys)
-    graph: Shared{IROptGraph{views: [IRModule]{view.move()}, keys: keys.move(), recursive: order.recursive.copy(), sites: sites.move(), options: options.copy(), lint: lint.move(), cells: cells.move(), sizes: sizes.move(), pending: pending.move(), ranks: ranks.move(), callee_start: callee_start.move(), callees: callees.move(), caller_start: caller_start.move(), callers: callers.move(), queue: Shared{IROptQueue{heap: heap.move(), claimed: 0, count: count, failed: false}}, changed: Condition.new()}}
-    ^parts: ir_opt_schedulers(graph, workers)
-    loop at in 0..<parts.len() { ir_opt_report_add(^report, ^parts[at]) }
-    ^held: graph.guard_edit()
-    ^bodies: [[IRFunction]]{}
-    loop cell in held.value.cells {
-        ^own: cell.guard_edit()
-        bodies.push(compiler_take_rows<IRFunction>(^own.value.body))
+    ^view: ir_opt_view(^m, keys)
+    ^bodies: ir_opt_rows(^functions)
+    loop r in 0..<deepest + 1 {
+        ^ids: [Int]{}
+        ^loads: [Int]{}
+        ^total: 0
+        loop at in round_start[r]..<round_start[r + 1] {
+            ids.push(by_round[at])
+            loads.push(weights[by_round[at]])
+            total += weights[by_round[at]]
+        }
+        ^threads: total /% IR_OPT_MIN_INSTRUCTIONS_PER_THREAD
+        if threads > workers { threads = workers }
+        if threads > ids.len() { threads = ids.len() }
+        if threads <= 1 {
+            ir_opt_serial(view, ^bodies, keys, order.recursive, sites, options, lint, ids, ^report)
+            skip
+        }
+        ^parts: ([loop _ in 0..<threads { [Int]{} }])
+        ^load: ([loop _ in 0..<threads { 0 }])
+        loop at in compiler_threads_heaviest_first(loads) {
+            ^least: 0
+            loop t in 1..<threads {
+                if load[t] < load[least] { least = t }
+            }
+            parts[least].push(ids[at])
+            load[least] = load[least] + loads[at]
+        }
+        // Each function's body leaves its row in a one-body row of its own
+        // and comes back the same way.
+        ^moving: [[[IRFunction]]]{}
+        loop part in parts {
+            ^rows: [[IRFunction]]{}
+            loop id in part { rows.push(compiler_take_rows<IRFunction>(^bodies[id])) }
+            moving.push(rows.move())
+        }
+        ^done: ir_opt_round_threads(view, bodies, keys, order.recursive, sites, options, lint, ^moving, 0)
+        loop at in 0..<done.len() {
+            ir_opt_report_add(^report, ^done[at].report)
+            loop k in 0..<parts[at].len() {
+                compiler_transfer_rows<IRFunction>(^bodies[parts[at][k]], ^done[at].functions[k])
+            }
+        }
     }
-    ir_opt_unview(^m, ^held.value.views[0])
+    ir_opt_unview(^m, ^view)
     ir_opt_unrows(^functions, ^bodies)
 }
 
-// Runs `tasks` optimizing threads, one task each; returns each one's report.
-ir_opt_schedulers: fn(graph: Shared<IROptGraph>, tasks: Int) -> [IROptReport] {
-    if tasks <= 0 { return [IROptReport]{} }
-    ^parts: [IROptReport]{}
+// One optimizing thread's bodies, a one-body row per function in the order
+// its part listed them, and its report.
+IROptRoundDone: struct {
+    functions: [[IRFunction]],
+    report: IROptReport,
+}
+
+// Optimizes `parts[at..]` of one round: one thread per part, each part's
+// bodies moved into its thread, the last part on this thread; returns the
+// parts in part order. Every thread reads the view, the other functions'
+// rows (`bodies`: a callee's final body), the keys, the recursive flags,
+// the call sites, the options and the IR Lint context in place: nothing
+// writes or moves them before the group joins.
+ir_opt_round_threads: fn(view: IRModule, bodies: [[IRFunction]], keys: [String], recursive: [Bool], sites: [Int], options: IROptOptions, lint: IRLintContext, parts: ^[[[IRFunction]]], at: Int) -> [IROptRoundDone] {
+    ^done: [IROptRoundDone]{}
+    if at >= parts.len() { return done }
+    if at == parts.len() - 1 {
+        done.push(ir_opt_round_part(view, bodies, keys, recursive, sites, options, lint, compiler_take_rows<[IRFunction]>(^parts[at])))
+        return done
+    }
+    head_rows: compiler_take_rows<[IRFunction]>(^parts[at])
     task.group ir_opt_threads {
-        head: task ir_opt_scheduled_thread(graph)
-        parts = ir_opt_schedulers(graph, tasks - 1)
-        part: compiler_threads_joined(head)
-        parts.push(part)
-    }
-    parts
-}
-
-// One thread: claims the ready function of the highest rank until every
-// function is claimed, optimizes it against copies of the final bodies of
-// the callees it may inline (`callees[g]`, one row while it runs, else
-// empty), publishes its size and body, and readies each function it was
-// the last pending callee of. A thread that stops early marks the queue
-// failed, so the others stop waiting for what it held.
-ir_opt_scheduled_thread: fn(graph: Shared<IROptGraph>) -> IROptReport {
-    reads: graph.guard_read()
-    defer { ^_: ir_opt_abandon(reads.value.queue, reads.value.changed) !! false }
-    ^report: ir_opt_report(0)
-    count: reads.value.cells.len()
-    once: reads.value.options.level >= 2 && ir_opt_enabled(reads.value.options, "once")
-    ^callees: [[IRFunction]]{}
-    callees.try_reserve(count) !! ()
-    loop _ in 0..<count { callees.push([IRFunction]{}) }
-    ^ready: [Int]{}
-    ^id: ir_opt_claim(reads.value.queue, reads.value.changed, reads.value.ranks)
-    loop id >= 0 {
-        first: reads.value.callee_start[id]
-        last: reads.value.callee_start[id + 1]
-        loop k in first..<last {
-            callee: reads.value.callees[k]
-            if reads.value.sizes[callee].value.load() <= ir_opt_inline_reach(reads.value.sites, callee, once, reads.value.options.level, reads.value.options.inline) {
-                callees[callee].push(ir_opt_cell_copy(reads.value.cells[callee]))
-            }
+        head: task ^^head_rows {
+            ir_opt_round_part(view, bodies, keys, recursive, sites, options, lint, head_rows)
         }
-        body: ir_opt_cell_take(reads.value.cells[id])
-        optimized: ir_opt_function(reads.value.views[0], callees, reads.value.keys, body, reads.value.recursive, reads.value.sites, reads.value.options, reads.value.lint, ^report)
-        size: ir_opt_inline_cost(reads.value.views[0], optimized)
-        ir_opt_cell_put(reads.value.cells[id], optimized)
-        loop k in first..<last { callees[reads.value.callees[k]] = [IRFunction]{} }
-        reads.value.sizes[id].value.store(size)
-        loop k in reads.value.caller_start[id]..<reads.value.caller_start[id + 1] {
-            caller: reads.value.callers[k]
-            if reads.value.pending[caller].value.add(-1) == 1 { ready.push(caller) }
+        rest: ir_opt_round_threads(view, bodies, keys, recursive, sites, options, lint, ^parts, at + 1)
+        done.push(compiler_threads_joined(head))
+        loop item in rest.move() { done.push(item) }
+    }
+    done
+}
+
+ir_opt_round_part: fn(view: IRModule, bodies: [[IRFunction]], keys: [String], recursive: [Bool], sites: [Int], options: IROptOptions, lint: IRLintContext, functions: ^^[[IRFunction]]) -> IROptRoundDone {
+    ^rows: functions.move()
+    ^part_report: ir_opt_report(0)
+    loop at in 0..<rows.len() {
+        loop body in compiler_take_rows<IRFunction>(^rows[at]) {
+            rows[at].push(ir_opt_function(view, bodies, keys, body, recursive, sites, options, lint, ^part_report))
         }
-        id = ir_opt_ready_and_claim(reads.value.queue, reads.value.changed, reads.value.ranks, ^ready)
     }
-    report
-}
-
-// The ready function of the highest rank, claimed; waits while none is
-// ready and some are unclaimed. -1 once every function is claimed or a
-// thread stopped.
-ir_opt_claim: fn(queue: Shared<IROptQueue>, changed: Condition, ranks: [Int]) -> Int {
-    ^held: queue.guard_edit()
-    held.wait(changed, fn(value) { value.heap.len() > 0 || value.claimed == value.count || value.failed }) !! return -1
-    if held.value.failed || held.value.heap.len() == 0 { return -1 }
-    id: ir_opt_heap_pop(^held.value.heap, ranks)
-    held.value.claimed += 1
-    // The threads still waiting have nothing left to claim.
-    if held.value.claimed == held.value.count { changed.notify_all() }
-    id
-}
-
-// Pushes any newly ready functions onto the queue and immediately claims the
-// next highest-rank function under one lock acquisition, waking waiting
-// threads only when extra work remains or all functions are claimed.
-ir_opt_ready_and_claim: fn(queue: Shared<IROptQueue>, changed: Condition, ranks: [Int], ready: ^[Int]) -> Int {
-    ^held: queue.guard_edit()
-    added: ready.len()
-    if added > 0 {
-        loop rid in ready { ir_opt_heap_push(^held.value.heap, ranks, rid) }
-        ready.clear()
-    }
-    held.wait(changed, fn(value) { value.heap.len() > 0 || value.claimed == value.count || value.failed }) !! return -1
-    if held.value.failed || held.value.heap.len() == 0 { return -1 }
-    id: ir_opt_heap_pop(^held.value.heap, ranks)
-    held.value.claimed += 1
-    if held.value.claimed == held.value.count { changed.notify_all() } else if added > 1 && held.value.heap.len() > 0 {
-        if added == 2 { changed.notify_one() } else { changed.notify_all() }
-    }
-    id
-}
-
-// A thread's exit: when functions remain unclaimed it stopped early, so the
-// queue fails and every waiting thread wakes to stop too.
-ir_opt_abandon: fn(queue: Shared<IROptQueue>, changed: Condition) -> Bool {
-    ^held: queue.guard_edit()
-    if held.value.claimed < held.value.count { held.value.failed = true }
-    changed.notify_all()
-    true
-}
-
-// Whether ready function `a` is claimed before `b`: the higher rank first,
-// then the lower function.
-ir_opt_heap_before: fn(ranks: [Int], a: Int, b: Int) -> Bool {
-    ranks[a] > ranks[b] || (ranks[a] == ranks[b] && a < b)
-}
-
-ir_opt_heap_push: fn(heap: ^[Int], ranks: [Int], id: Int) {
-    heap.push(id)
-    ^at: heap.len() - 1
-    loop at > 0 {
-        parent: (at - 1) /% 2
-        if !ir_opt_heap_before(ranks, heap[at], heap[parent]) { break }
-        moved: heap[parent]
-        heap[parent] = heap[at]
-        heap[at] = moved
-        at = parent
-    }
-}
-
-ir_opt_heap_pop: fn(heap: ^[Int], ranks: [Int]) -> Int {
-    top: heap[0]
-    last: heap.pop() ?? return top
-    if heap.len() == 0 { return top }
-    heap[0] = last
-    ^at: 0
-    loop {
-        left: 2 * at + 1
-        if left >= heap.len() { break }
-        ^best: left
-        if left + 1 < heap.len() && ir_opt_heap_before(ranks, heap[left + 1], heap[left]) {
-            best = left + 1
-        }
-        if !ir_opt_heap_before(ranks, heap[best], heap[at]) { break }
-        moved: heap[best]
-        heap[best] = heap[at]
-        heap[at] = moved
-        at = best
-    }
-    top
-}
-
-// Each of `functions` (emptied) in a cell of its own, in order.
-ir_opt_cells: fn(functions: ^[IRFunction]) -> [Shared<IROptCell>] {
-    ^cells: [Shared<IROptCell>]{}
-    loop functions.len() > 0 {
-        body: functions.pop() ?? {
-            break
-        }
-        cells.push(Shared{IROptCell{body: [IRFunction]{body.move()}}})
-    }
-    cells.reverse()
-    cells
-}
-
-ir_opt_cell_take: fn(cell: Shared<IROptCell>) -> IRFunction {
-    ^held: cell.guard_edit()
-    body: compiler_threads_taken(^held.value.body)
-    body.move()
-}
-
-ir_opt_cell_put: fn(cell: Shared<IROptCell>, body: ^^IRFunction) {
-    ^held: cell.guard_edit()
-    held.value.body.push(body)
-}
-
-// A done callee's final body.
-ir_opt_cell_copy: fn(cell: Shared<IROptCell>) -> IRFunction {
-    held: cell.guard_read()
-    if held.value.body.len() == 0 { panic("the IR optimizer read a callee before it was done") }
-    held.value.body[0].copy()
+    IROptRoundDone{functions: rows.move(), report: part_report}
 }
 
 // Instructions that do something (Nop and End excluded): the size inlining

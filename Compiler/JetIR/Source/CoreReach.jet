@@ -22,7 +22,6 @@ use {
         compiler_take_rows,
         compiler_threads_admit,
         compiler_threads_joined,
-        compiler_threads_taken,
         compiler_threads_partition,
         compiler_transfer_rows,
         TTryConvert,
@@ -640,9 +639,9 @@ ir_core_reach_template_key: fn(key: String) -> String {
 // (ir_core_reach_root_targets): first the roots' bodies, nearly every kept
 // body, then the bodies of the rows the last wave reached first, until a
 // wave reaches no new row. Reachability is a closure, so the flags are the
-// same for any thread count. `functions` and `symbols` (the run's table, its
-// one row, which names the methods and constants a body reaches) leave for
-// the threads and come back unchanged. `decls` is the run's declaration
+// same for any thread count. The threads read `functions` and `symbols`
+// (the run's table, which names the methods and constants a body reaches)
+// and `interner` in place. `decls` is the run's declaration
 // table the direct calls name. A body that reads a constant whose landed
 // value holds named functions (`held`, `f: double` in a folded record)
 // reaches them, as it reaches a function it names as a value: the program
@@ -650,7 +649,7 @@ ir_core_reach_template_key: fn(key: String) -> String {
 // traced compile the calling thread reports the rows read so far to
 // `trace_sink` as `lower` progress, of the candidate rows: a candidate no
 // kept body names is never read, so the count can end below the total.
-ir_reachable_core_rows: fn(functions: ^[FnBody], decls: DeclTable, symbols: ^[SymbolTable], interners: ^[Interner], candidates: ^^[Bool], core_module_identities: [ModuleID], rooted_keys: NameTable, held: ^^IRReachHeld, threads: CompilerThreads, trace_sink: CompilerTraceSink?) -> [Bool] Err! {
+ir_reachable_core_rows: fn(functions: [FnBody], decls: DeclTable, symbols: SymbolTable, interner: Interner, candidates: ^^[Bool], core_module_identities: [ModuleID], rooted_keys: NameTable, held: ^^IRReachHeld, threads: CompilerThreads, trace_sink: CompilerTraceSink?) -> [Bool] Err! {
     if core_module_identities.len() == 0 { return candidates }
     ^core_modules: [U32:Bool]{}
     loop identity in core_module_identities { core_modules[identity.id] = true }
@@ -677,7 +676,7 @@ ir_reachable_core_rows: fn(functions: ^[FnBody], decls: DeclTable, symbols: ^[Sy
             }
             candidate_count += 1
             name_column_set_first(^by_key.keys, ^by_key.rows, function.key, index)
-            if decl_table_find(decls, symbols[0], function.key) == .Val(id) {
+            if decl_table_find(decls, symbols, function.key) == .Val(id) {
                 if decl_rows[id.row.index()] < 0 { decl_rows[id.row.index()] = index }
             }
             core: module_is_core(function.module_identity)
@@ -694,7 +693,7 @@ ir_reachable_core_rows: fn(functions: ^[FnBody], decls: DeclTable, symbols: ^[Sy
     } else {
         ^decl_parts: [IRCoreReachDeclPart]{}
         task.group ir_core_reach_decl_init {
-            decl_task: task ir_core_reach_decl_parts(functions, decls, symbols[0], candidates, decl_workers)!
+            decl_task: task ir_core_reach_decl_parts(functions, decls, symbols, candidates, decl_workers)!
             loop (index, function) in functions {
                 sizes.push(function.source_span.end - function.source_span.start)
                 if !candidates[index] {
@@ -730,11 +729,11 @@ ir_reachable_core_rows: fn(functions: ^[FnBody], decls: DeclTable, symbols: ^[Sy
         if target == None { target = ir_function_rows_get(by_key, ir_core_reach_template_key(key)) }
         held_rows.push(target ?? -1)
     }
-    slot: Shared{IRReachShared{functions: [[FnBody]]{compiler_take_rows<FnBody>(^functions)}, symbols: compiler_take_rows<SymbolTable>(^symbols), interners: compiler_take_rows<Interner>(^interners), by_key: [IRFunctionRows]{by_key.move()}, source_keys: [IRReachSources]{source_keys.move()}, decl_rows: decl_rows.move(), held: [IRReachHeld]{held}, held_rows: held_rows.move()}}
+    inputs: IRReachInputs{by_key: by_key.move(), source_keys: source_keys.move(), decl_rows: decl_rows.move(), held: held, held_rows: held_rows.move()}
     ^read: 0
     loop {
         ^reached: [Int]{}
-        loop target in ir_core_reach_root_targets(slot, roots, weights, threads, IRReachProgress{read: read, total: candidate_count}, trace_sink)! {
+        loop target in ir_core_reach_root_targets(functions, symbols, interner, inputs, roots, weights, threads, IRReachProgress{read: read, total: candidate_count}, trace_sink)! {
             if !reachable[target] {
                 reachable[target] = true
                 reached.push(target)
@@ -746,11 +745,6 @@ ir_reachable_core_rows: fn(functions: ^[FnBody], decls: DeclTable, symbols: ^[Sy
         roots = reached.move()
     }
     if trace_sink == .Val(sink) { sink.progress("lower", read, candidate_count) }
-    permit: slot.guard_edit()
-    ^back: compiler_threads_taken(^permit.value.functions)
-    compiler_transfer_rows<FnBody>(^functions, ^back)
-    compiler_transfer_rows<SymbolTable>(^symbols, ^permit.value.symbols)
-    compiler_transfer_rows<Interner>(^interners, ^permit.value.interners)
     reachable
 }
 
@@ -879,19 +873,16 @@ ir_reach_held_row: fn(held: IRReachHeld, key: String) -> Int {
     name_index(found) - 1
 }
 
-// What every reachability thread reads: the checked functions, the run's
-// symbol table, their rows by key, the by-name source helpers' keys and the
-// functions each constant's landed value holds, each the one row of its
-// list, the function rows by DeclID row, and the candidate row of each
-// held function (-1: none).
-IRReachShared: struct {
-    functions: [[FnBody]],
-    symbols: [SymbolTable],
-    interners: [Interner],
-    by_key: [IRFunctionRows],
-    source_keys: [IRReachSources],
+// What every reachability thread reads besides the checked functions, the
+// run's symbol table and its interner: the candidate rows by key, the
+// by-name source helpers' keys, the function rows by DeclID row, the
+// functions each constant's landed value holds, and the candidate row of
+// each held function (-1: none).
+IRReachInputs: struct {
+    by_key: IRFunctionRows,
+    source_keys: IRReachSources,
     decl_rows: [Int],
-    held: [IRReachHeld],
+    held: IRReachHeld,
     held_rows: [Int],
 }
 
@@ -922,21 +913,23 @@ IR_REACH_PROGRESS_STRIDE: 64
 // Every row the bodies of rows `rows` (one wave) name, read on the threads
 // `threads` admits for their source bytes (`weights`, one per row), in
 // consecutive parts each thread claims until none is left, joined in part
-// order.
-ir_core_reach_root_targets: fn(slot: Shared<IRReachShared>, rows: [Int], weights: [Int], threads: CompilerThreads, progress: IRReachProgress, trace_sink: CompilerTraceSink?) -> [Int] Err! {
+// order. Every thread reads the functions, the symbol table, the interner
+// and `inputs` in place: nothing writes or moves them before the group
+// joins.
+ir_core_reach_root_targets: fn(functions: [FnBody], symbols: SymbolTable, interner: Interner, inputs: IRReachInputs, rows: [Int], weights: [Int], threads: CompilerThreads, progress: IRReachProgress, trace_sink: CompilerTraceSink?) -> [Int] Err! {
     ^total: 0
     loop weight in weights { total += weight }
     workers: compiler_threads_admit(threads, weights.len(), total, IR_REACH_MIN_BYTES_PER_THREAD, 0, 0)
     ^count: workers * IR_REACH_PARTS_PER_THREAD
     if count > weights.len() { count = weights.len() }
     if workers <= 1 || count <= 1 {
-        return ir_core_reach_part_targets(slot, rows, 0, weights.len(), progress, trace_sink)
+        return ir_core_reach_part_targets(functions, symbols, interner, inputs, rows, 0, weights.len(), progress, trace_sink)
     }
     bounds: compiler_threads_partition(weights, count)
     queue: IRPartQueue{next: 0}
     ^parts: [[Int]]{}
     loop _ in 0..<count { parts.push([Int]{}) }
-    ir_core_reach_claimers(slot, rows, bounds, queue, 0, workers, ^parts, progress, trace_sink)!
+    ir_core_reach_claimers(functions, symbols, interner, inputs, rows, bounds, queue, 0, workers, ^parts, progress, trace_sink)!
     ^targets: [Int]{}
     loop part in 0..<count { targets.extend(compiler_take_rows<Int>(^parts[part])) }
     targets
@@ -945,15 +938,15 @@ ir_core_reach_root_targets: fn(slot: Shared<IRReachShared>, rows: [Int], weights
 // Runs claiming threads `from..<workers`, one task each and the last on this
 // thread, the one that reports `lower` progress to `trace_sink`, and moves
 // every part a thread returned into `parts`.
-ir_core_reach_claimers: fn(slot: Shared<IRReachShared>, rows: [Int], bounds: [Int], queue: IRPartQueue, from: Int, workers: Int, parts: ^[[Int]], progress: IRReachProgress, trace_sink: CompilerTraceSink?) Err! {
+ir_core_reach_claimers: fn(functions: [FnBody], symbols: SymbolTable, interner: Interner, inputs: IRReachInputs, rows: [Int], bounds: [Int], queue: IRPartQueue, from: Int, workers: Int, parts: ^[[Int]], progress: IRReachProgress, trace_sink: CompilerTraceSink?) Err! {
     if from >= workers - 1 {
-        ^own: ir_core_reach_claimed(slot, rows, bounds, queue, progress, trace_sink)
+        ^own: ir_core_reach_claimed(functions, symbols, interner, inputs, rows, bounds, queue, progress, trace_sink)
         ir_core_reach_place(^own, ^parts)
         return
     }
     task.group core_reach_threads {
-        head: task ir_core_reach_claimed(slot, rows, bounds, queue, progress, None)
-        ir_core_reach_claimers(slot, rows, bounds, queue, from + 1, workers, ^parts, progress, trace_sink)!
+        head: task ir_core_reach_claimed(functions, symbols, interner, inputs, rows, bounds, queue, progress, None)
+        ir_core_reach_claimers(functions, symbols, interner, inputs, rows, bounds, queue, from + 1, workers, ^parts, progress, trace_sink)!
         ^claimed: compiler_threads_joined(head)
         ir_core_reach_place(^claimed, ^parts)
     }
@@ -968,12 +961,12 @@ ir_core_reach_place: fn(claimed: ^[IRReachPart], parts: ^[[Int]]) {
 }
 
 // One thread: the rows named by the parts it claims until none is left.
-ir_core_reach_claimed: fn(slot: Shared<IRReachShared>, rows: [Int], bounds: [Int], queue: IRPartQueue, progress: IRReachProgress, trace_sink: CompilerTraceSink?) -> [IRReachPart] {
+ir_core_reach_claimed: fn(functions: [FnBody], symbols: SymbolTable, interner: Interner, inputs: IRReachInputs, rows: [Int], bounds: [Int], queue: IRPartQueue, progress: IRReachProgress, trace_sink: CompilerTraceSink?) -> [IRReachPart] {
     ^claimed: [IRReachPart]{}
     loop {
         part: queue.next.add(1)
         if part >= bounds.len() - 1 { break }
-        claimed.push(IRReachPart{part: part, targets: ir_core_reach_part_targets(slot, rows, bounds[part], bounds[part + 1], progress, trace_sink)})
+        claimed.push(IRReachPart{part: part, targets: ir_core_reach_part_targets(functions, symbols, interner, inputs, rows, bounds[part], bounds[part + 1], progress, trace_sink)})
     }
     claimed
 }
@@ -981,8 +974,7 @@ ir_core_reach_claimed: fn(slot: Shared<IRReachShared>, rows: [Int], bounds: [Int
 // The rows that rows `rows[first..<last]` name, in row order. Given the
 // trace sink, every IR_REACH_PROGRESS_STRIDE-th row reports the rows read
 // so far: the waves' before this one and this one's up to the row.
-ir_core_reach_part_targets: fn(slot: Shared<IRReachShared>, rows: [Int], first: Int, last: Int, progress: IRReachProgress, trace_sink: CompilerTraceSink?) -> [Int] {
-    inputs: slot.guard_read()
+ir_core_reach_part_targets: fn(functions: [FnBody], symbols: SymbolTable, interner: Interner, inputs: IRReachInputs, rows: [Int], first: Int, last: Int, progress: IRReachProgress, trace_sink: CompilerTraceSink?) -> [Int] {
     ^targets: [Int]{}
     loop position in first..<last {
         if position %% IR_REACH_PROGRESS_STRIDE == 0 {
@@ -990,8 +982,7 @@ ir_core_reach_part_targets: fn(slot: Shared<IRReachShared>, rows: [Int], first: 
                 sink.progress("lower", progress.read + position, progress.total)
             }
         }
-        // Passed straight through: a local binding of the guarded rows would copy them.
-        ir_core_reach_row_targets(inputs.value.interners[0], inputs.value.functions[0], inputs.value.symbols[0], inputs.value.by_key[0], inputs.value.source_keys[0], inputs.value.decl_rows, inputs.value.held[0], inputs.value.held_rows, rows[position], ^targets)
+        ir_core_reach_row_targets(interner, functions, symbols, inputs.by_key, inputs.source_keys, inputs.decl_rows, inputs.held, inputs.held_rows, rows[position], ^targets)
     }
     targets
 }
