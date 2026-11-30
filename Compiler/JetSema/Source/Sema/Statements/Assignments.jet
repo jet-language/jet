@@ -1144,18 +1144,18 @@ sema_stmt_check_shared_bound: fn(bound: SemaSharedBound, check: ^SemaBodyCheck) 
     Val(TStmt.Region{body: nested.value, span: bound.span})
 }
 
-// The right side, then each index below the cell, binds first when it may
-// lock (sema_shared_access_bind_first): the order an assignment runs them.
+// When the right side or an index below the cell may lock, the statement
+// binds its values first (SemaSharedBound): the right side, then each index,
+// the order an assignment runs them (sema_shared_access_bind_first).
 sema_stmt_check_shared_place_assignment: fn(handle: Expr, target: LValue, op: BinOp?, op_span: Span, expr: Expr, span: Span, payload: String, check: ^SemaBodyCheck) -> TStmt? {
-    all: sema_shared_access_bound_writes(expr, check.scopes) || sema_shared_access_target_bound_writes(target, check.scopes)
-    ^bound: SemaSharedBound{body: [Stmt]{}, all: all, reads: false, span: Span{start: span.start, end: expr_span(expr).end}}
-    value: sema_shared_access_bind_first(expr, ^bound, check.scopes)
-    bound_target: sema_shared_access_bind_first_target(target, ^bound, check.scopes)
-    if bound.body.len() == 0 {
+    if !sema_shared_access_expr_may_lock(expr, check.scopes) && !sema_shared_access_target_may_lock(target, check.scopes, check.environment.tables) {
         rewritten_expr: sema_shared_access_desugar_place_write(handle, target, op, op_span, expr, span, payload)
         checked: sema_check_expression(rewritten_expr, Val(Type.Named{name: "Unit"}), ^check) ?? return None
         return Val(TStmt.ExprStmt{value: checked, span: expr_span(rewritten_expr)})
     }
+    ^bound: SemaSharedBound{body: [Stmt]{}, reads: false, span: Span{start: span.start, end: expr_span(expr).end}}
+    value: sema_shared_access_bind_first(expr, ^bound, check.scopes)
+    bound_target: sema_shared_access_bind_first_target(target, ^bound, check.scopes)
     if value == .Val(bound_value) {
         if bound_target == .Val(bound_place) {
             bound.body.push(Stmt.Expr{expr: sema_shared_access_desugar_place_write(handle, bound_place, op, op_span, bound_value, span, payload)})

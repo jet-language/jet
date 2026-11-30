@@ -151,13 +151,10 @@ sema_shared_access_expr_ident_is_shared: fn(value: Expr, scopes: SemaScopeTable)
 // What a scan of an expression counts as reaching a shared cell. `Reads`
 // counts a field read through a `Shared` name. `Locks` also counts every call
 // and every `if`: their code is out of the scan's sight and can take the lock
-// of any cell it reaches. `Marks` counts instead a `^` or `^^` place mark,
-// through which a call writes a name, and every `if`, whose body is out of the
-// scan's sight.
+// of any cell it reaches.
 SemaSharedReach: enum {
     Reads,
     Locks,
-    Marks,
 }
 
 sema_shared_access_expr_list_reaches: fn(values: [Expr], scopes: SemaScopeTable, reach: SemaSharedReach) -> Bool {
@@ -169,7 +166,6 @@ sema_shared_access_expr_list_reaches: fn(values: [Expr], scopes: SemaScopeTable,
 
 sema_shared_access_expr_call_args_reach: fn(args: [CallArg], scopes: SemaScopeTable, reach: SemaSharedReach) -> Bool {
     loop argument in args {
-        if reach == .Marks && argument.mark != None { return true }
         if sema_shared_access_expr_reaches(argument.expr, scopes, reach) { return true }
     }
     false
@@ -188,7 +184,7 @@ sema_shared_access_expr_may_lock: fn(value: Expr, scopes: SemaScopeTable) -> Boo
 sema_shared_access_expr_reaches: fn(value: Expr, scopes: SemaScopeTable, reach: SemaSharedReach) -> Bool {
     if value == {
         .Field(base, _, _, _) -> {
-            if reach != .Marks && sema_shared_access_expr_ident_is_shared(base, scopes) { return true }
+            if sema_shared_access_expr_ident_is_shared(base, scopes) { return true }
             return sema_shared_access_expr_reaches(base, scopes, reach)
         }
         .OptField(base, _, _, _, _, _) -> return sema_shared_access_expr_reaches(base, scopes, reach)
@@ -209,8 +205,7 @@ sema_shared_access_expr_reaches: fn(value: Expr, scopes: SemaScopeTable, reach: 
             }
         }
         .MemberSpread(base, _, _, _) -> return sema_shared_access_expr_reaches(base, scopes, reach)
-        .Place(inner, access, _, _) -> return (reach == .Marks && access != PlaceAccess.Read) || sema_shared_access_expr_reaches(inner, scopes, reach)
-        .Spread(inner, _, _) | .Deref(inner, _, _) | .RawOf(inner, _, _) | .Copy(inner, _, _) | .Tainted(inner, _, _, _) | .Present(inner, _, _) -> return sema_shared_access_expr_reaches(inner, scopes, reach)
+        .Spread(inner, _, _) | .Deref(inner, _, _) | .RawOf(inner, _, _) | .Copy(inner, _, _) | .Place(inner, _, _, _) | .Tainted(inner, _, _, _) | .Present(inner, _, _) -> return sema_shared_access_expr_reaches(inner, scopes, reach)
         .Index(base, index, _, _, _) -> return sema_shared_access_expr_reaches(base, scopes, reach) || sema_shared_access_expr_reaches(index, scopes, reach)
         .Slice(base, start, end, range, _, _) -> {
             if sema_shared_access_expr_reaches(base, scopes, reach) || sema_shared_access_expr_reaches(start, scopes, reach) || sema_shared_access_expr_reaches(end, scopes, reach) {
@@ -308,7 +303,7 @@ sema_shared_access_expr_reaches: fn(value: Expr, scopes: SemaScopeTable, reach: 
                 if sema_shared_access_expr_reaches(step.value, scopes, reach) { return true }
             }
         }
-        .If(_, _, _, _, _, _, _) -> return reach != .Reads
+        .If(_, _, _, _, _, _, _) -> return reach == .Locks
         .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .Lambda(_, _) | .ComptimeName(_, _, _, _) | .TypeValue(_, _, _) -> {}
     }
     false
@@ -514,53 +509,25 @@ sema_shared_access_call_place: fn(receiver: Expr, method_span: Span, check: ^Sem
     None
 }
 
-// The bind-first form of a statement that edits a cell: each argument, right
-// side and place index the edit would run that may lock
-// (sema_shared_access_expr_may_lock), bound in evaluation order ahead of the
-// edit, then the edit itself. Run inside the edit, one that locks the same
-// cell again would wait forever. When a bound value also writes a name
-// (`bump(^i)`), `all` binds every plain read of the statement too
-// (sema_shared_access_expr_is_plain_read), so each still reads its names in
-// the statement's order. `reads` says whether a bound value reads shared
+// The bind-first form of a statement that edits a cell. When an argument,
+// right side or place index the edit would run may lock
+// (sema_shared_access_expr_may_lock), every value of the statement that
+// binds first (sema_shared_access_binds_first) is bound in the statement's
+// order ahead of the edit, then the edit runs. Run inside the edit, a value
+// that locks the same cell again would wait forever; binding the others too
+// keeps each reading its names before a bound value that writes them
+// (`picks.remove(0)`, `bump(^at)`, a lambda writing what it captures) runs,
+// as on a local place. `reads` says whether a bound value reads shared
 // state; `span` runs from the written place's first byte to the end of the
 // statement.
 SemaSharedBound: struct {
     body: [Stmt],
-    all: Bool,
     reads: Bool,
     span: Span,
 }
 
-// Whether `value` binds ahead of a cell's edit and writes a name as it runs.
-sema_shared_access_bound_writes: fn(value: Expr, scopes: SemaScopeTable) -> Bool {
-    sema_shared_access_expr_may_lock(value, scopes) && sema_shared_access_expr_reaches(value, scopes, .Marks)
-}
-
-// Whether an index of `place` binds ahead of a cell's edit and writes a name.
-sema_shared_access_place_bound_writes: fn(place: Expr, scopes: SemaScopeTable) -> Bool {
-    if place == .Field(base, _, _, _) { return sema_shared_access_place_bound_writes(base, scopes) }
-    if place == .Index(base, index, _, _, _) {
-        return sema_shared_access_place_bound_writes(base, scopes) || sema_shared_access_bound_writes(index, scopes)
-    }
-    false
-}
-
-// Whether a writing call statement on `receiver` binds every plain read
-// (SemaSharedBound.all).
-sema_shared_access_call_binds_all: fn(receiver: Expr, args: [CallArg], scopes: SemaScopeTable) -> Bool {
-    if receiver == .Place(inner, _, _, _) {
-        if sema_shared_access_place_bound_writes(inner, scopes) { return true }
-    } else {
-        if sema_shared_access_place_bound_writes(receiver, scopes) { return true }
-    }
-    loop argument in args {
-        if sema_shared_access_bound_writes(argument.expr, scopes) { return true }
-    }
-    false
-}
-
 // A value built only from names, their fields and indexes, and operators: the
-// values a later call that writes a name can change.
+// values a call bound ahead of them that writes a name can change.
 sema_shared_access_expr_is_plain_read: fn(value: Expr) -> Bool {
     if value == .Str(parts, _, _) {
         loop part in parts {
@@ -574,16 +541,16 @@ sema_shared_access_expr_is_plain_read: fn(value: Expr) -> Bool {
     value == .Unary(_, _, _, _) || value == .Binary(_, _, _, _, _) || value == .CompareChain(_, _, _, _, _)
 }
 
-// Whether a statement's value binds ahead of a cell's edit: it may lock, or
-// `all` holds (SemaSharedBound.all) and it is a plain read.
-sema_shared_access_binds_first: fn(value: Expr, all: Bool, scopes: SemaScopeTable) -> Bool {
-    sema_shared_access_expr_may_lock(value, scopes) || (all && sema_shared_access_expr_is_plain_read(value))
+// Whether a value of a statement that binds first (SemaSharedBound) binds
+// ahead of the edit: it may lock, or it is a plain read.
+sema_shared_access_binds_first: fn(value: Expr, scopes: SemaScopeTable) -> Bool {
+    sema_shared_access_expr_may_lock(value, scopes) || sema_shared_access_expr_is_plain_read(value)
 }
 
 // The name a binding ahead of the edit gives `value`
 // (sema_shared_access_binds_first), or None when it runs in the edit.
 sema_shared_access_bind_first: fn(value: Expr, bound: ^SemaSharedBound, scopes: SemaScopeTable) -> Expr? {
-    if !sema_shared_access_binds_first(value, bound.all, scopes) { return None }
+    if !sema_shared_access_binds_first(value, scopes) { return None }
     if sema_shared_access_expr_touches_shared(value, scopes) { bound.reads = true }
     name: "{SEMA_SHARED_HOISTED_RHS}_{bound.body.len()}"
     span: expr_span(value)
@@ -637,11 +604,12 @@ sema_shared_access_bind_first_target: fn(target: LValue, bound: ^SemaSharedBound
     None
 }
 
-// Whether an index of a written target binds ahead of the edit and writes a name.
-sema_shared_access_target_bound_writes: fn(target: LValue, scopes: SemaScopeTable) -> Bool {
-    if target == .Field(base, _, _) { return sema_shared_access_place_bound_writes(base, scopes) }
+// Whether an index of a written target may lock
+// (sema_shared_access_place_locking_index).
+sema_shared_access_target_may_lock: fn(target: LValue, scopes: SemaScopeTable, tables: ASTTables) -> Bool {
+    if target == .Field(base, _, _) { return sema_shared_access_place_locking_index(base, scopes, tables) != None }
     if target == .Index(base, index, _, _) {
-        return sema_shared_access_place_bound_writes(base, scopes) || sema_shared_access_bound_writes(index, scopes)
+        return sema_shared_access_place_locking_index(base, scopes, tables) != None || sema_shared_access_expr_may_lock(index, scopes)
     }
     false
 }
@@ -667,10 +635,10 @@ sema_shared_access_written_span: fn(tables: ASTTables, expr: Expr) -> Span {
 }
 
 // A statement `cell.place.method(args)` whose method writes the place, marked
-// or not, binds the arguments and place indexes that may lock first. One that
-// reads shared state runs with the edit in one implicit transaction
-// (sema_stmt_check_shared_bound). None when the statement edits no cell or
-// nothing in it may lock.
+// or not, and whose arguments or place indexes may lock, binds its values
+// first (SemaSharedBound). One that reads shared state runs with the edit in
+// one implicit transaction (sema_stmt_check_shared_bound). None when the
+// statement edits no cell or nothing in it may lock.
 sema_shared_access_place_call_bound: fn(expr: Expr, check: ^SemaBodyCheck) -> SemaSharedBound? {
     if expr == .MethodCall(receiver, method, method_span, owner_type_args, type_args, args, node) {
         place_locks: if receiver == .Place(inner, _, _, _) { sema_shared_access_place_locking_index(inner, check.scopes, check.environment.tables) != None } else { sema_shared_access_place_locking_index(receiver, check.scopes, check.environment.tables) != None }
@@ -686,8 +654,7 @@ sema_shared_access_place_call_bound: fn(expr: Expr, check: ^SemaBodyCheck) -> Se
             if !sema_expr_shared_place_call_writes(receiver, method, method_span, owner_type_args, type_args, args, ^check) { return None }
             start = found.span.start
         }
-        all: sema_shared_access_call_binds_all(receiver, args, check.scopes)
-        ^bound: SemaSharedBound{body: [Stmt]{}, all: all, reads: false, span: Span{start: start, end: expr_span(expr).end}}
+        ^bound: SemaSharedBound{body: [Stmt]{}, reads: false, span: Span{start: start, end: expr_span(expr).end}}
         bound_receiver: sema_shared_access_bind_first_receiver(receiver, ^bound, check.scopes)
         ^bound_args: [CallArg]{}
         loop argument in args {
@@ -711,10 +678,11 @@ sema_shared_access_bound_call: fn(receiver: Expr, method: String, method_span: S
 }
 
 // E0229: a writing call on a place inside a cell runs its arguments and the
-// place's indexes inside the cell's locked edit. A statement binds the ones
-// that may lock first (sema_shared_access_place_call_bound); a call inside a
-// larger expression can't, so one that may lock is refused, underlined where
-// it is written.
+// place's indexes inside the cell's locked edit. A statement, a Unit
+// closure's last line among them, binds the ones that may lock first
+// (sema_shared_access_place_call_bound). A call whose value is used (inside a
+// larger expression, bound to a name, or returned) can't, so one that may
+// lock is refused, underlined where it is written.
 sema_shared_access_refuse_locking_edit: fn(handle: Expr, place: Expr, args: [CallArg], check: ^SemaBodyCheck) {
     ^found: sema_shared_access_place_locking_index(place, check.scopes, check.environment.tables)
     if found == None {

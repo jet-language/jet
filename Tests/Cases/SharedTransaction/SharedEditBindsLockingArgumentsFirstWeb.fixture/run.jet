@@ -8,9 +8,13 @@ package: {
 // write lock. An argument, right side or index that may lock the same cell
 // again (a call given the handle, a function value that captures it, a field
 // read through it) runs first, as if bound ahead of the statement; run inside
-// the edit, it would wait forever on the lock the edit holds. Binding keeps
-// the statement's order: an index read before an argument that writes it
-// (`bump(^at)`) still reads the value it had first.
+// the edit, it would wait forever on the lock the edit holds. Once one value
+// of a statement binds first, every index and argument that reads a name
+// (`picks[0]`, `row`) binds too, in the statement's order, so it still reads
+// the value it had before an argument that writes that name runs
+// (`bump(^at)`, the unmarked `picks.remove(0)`, a lambda writing a capture),
+// as on a plain local list. A Unit closure's last line is a statement of its
+// own and binds the same way.
 Holder: struct {
     xs: [Int],
     n: Int,
@@ -38,6 +42,11 @@ last: fn(h: Shared<Holder>) -> Int {
     h.xs.len() - 1
 }
 
+twice: fn(action: fn()) {
+    action()
+    action()
+}
+
 run: fn() {
     shared: Shared{Holder{xs: [], n: 0}}
     shared.xs.push(make(shared))
@@ -58,4 +67,32 @@ run: fn() {
     ^at: 0
     grid.rows[at].push(bump(^at))
     print("{at} {grid.rows[0].len()} {grid.rows[1].len()}")
+    cells: Shared{Rows{rows: [[Int]{}, [Int]{}]}}
+    ^picks: [0, 1]
+    cells.rows[picks[0]].push(picks.remove(0) ?? 9)
+    print("{picks} {cells.rows}")
+    ^row: 0
+    step: fn() -> Int {
+        row += 1
+        5
+    }
+    cells.rows[row].push(step())
+    print("{row} {cells.rows}")
+    ^local: [[Int]{}, [Int]{}]
+    ^order: [0, 1]
+    local[order[0]].push(order.remove(0) ?? 9)
+    print("{order} {local}")
+    ^next: 0
+    advance: fn() -> Int {
+        next += 1
+        5
+    }
+    local[next].push(advance())
+    print("{next} {local}")
+    tally: Shared{Holder{xs: [], n: 0}}
+    record: fn() { tally.xs.push(size(tally) + 10) }
+    record()
+    record()
+    twice(fn() { tally.xs.push(tally.xs.len() + 100) })
+    print(tally.xs)
 }

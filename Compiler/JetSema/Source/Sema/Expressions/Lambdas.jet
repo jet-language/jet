@@ -1698,6 +1698,25 @@ sema_expression_lambda_block_value_type: fn(statements: [TStmt], fallback: ^^Typ
     fallback
 }
 
+// Whether a closure's last line, checked with no expected type, is Unit. The
+// line is checked as a probe: scopes, context and ownership state roll back
+// and its diagnostics are dropped (sema_expr_shared_place_call_writes).
+sema_expression_lambda_tail_is_unit: fn(value: Expr, check: ^SemaBodyCheck) -> Bool {
+    scope_mark: sema_scope_mark(^check.scopes)
+    context_mark: sema_check_context_mark(^check.context)
+    fork: sema_ownership_fork(^check.state)
+    ^probe_diagnostics: [Diagnostic]{}
+    sema_body_check_swap_diagnostics(^check, ^probe_diagnostics)
+    checked: sema_check_expression(value, None, ^check)
+    sema_body_check_swap_diagnostics(^check, ^probe_diagnostics)
+    sema_ownership_fork_rollback(^check.state, fork)
+    sema_ownership_fork_close(^check.state, fork)
+    sema_check_context_rollback(^check.context, context_mark.move())
+    sema_scope_rollback(^check.scopes, scope_mark)
+    if checked == .Val(typed) { return typed.ty == (Type.Named{name: "Unit"}) }
+    false
+}
+
 // A borrowed non-cloneable parameter captured by a lambda that outlives the
 // access, reported at the lambda.
 sema_expression_lambda_capture_diagnostic: fn(name: String, ty: Type, task_body: Bool, span: Span) -> Diagnostic {
@@ -2443,7 +2462,35 @@ sema_expression_lambda_with_host_in_frame: fn(lambda: Lambda, expected: Type?, o
                 return None
             }
             ^checked_body: checked_block.value
+            // A last line whose value the closure does not return (a Unit
+            // closure) is a statement of its own: a writing call there on a
+            // place inside a cell binds the values that may lock ahead of the
+            // edit, as any statement does (sema_shared_access_place_call_bound).
+            ^shared_tail: SemaSharedBound?{None}
+            if !inline_loop && tail_source == .Val(last_line) && (body_expected == None || body_expected == (Type.Named{name: "Unit"})) {
+                sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
+                shared_tail = sema_shared_access_place_call_bound(last_line, ^check)
+                if shared_tail != None && body_expected == None && !sema_expression_lambda_tail_is_unit(last_line, ^check) {
+                    shared_tail = None
+                }
+                sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
+            }
             if {
+                shared_tail == .Val(bound_tail) -> {
+                    tail: tail_source ?? Expr.Unit{span: lambda.span, id: AST_NODE_GENERATED}
+                    sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
+                    edited: sema_stmt_check_shared_bound(bound_tail, ^check)
+                    sema_shared_cycle_check_hoisted_call(tail, ^check)
+                    sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
+                    sema_ownership_keep_share_found(^check.state, lambda_state)
+                    sema_ownership_keep_mutations(^check.state, lambda_state)
+                    checked_edit: edited ?? {
+                        sema_expression_lambda_keep_waits(lambda_context, ^check.context, name_reference_start)
+                        return None
+                    }
+                    checked_body.push(checked_edit)
+                    body_result_ty = Type.Named{name: "Unit"}
+                }
                 tail_source != None -> {
                     tail: tail_source ?? Expr.Unit{span: lambda.span, id: AST_NODE_GENERATED}
                     tail_start: check.diagnostics.len()
