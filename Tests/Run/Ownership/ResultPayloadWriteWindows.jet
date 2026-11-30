@@ -5,9 +5,29 @@
 // count the right-hand sides evaluated. Each place kind is covered: a local,
 // a write parameter, a list element and a record field; the value a local was
 // copied from keeps its own payload. An Err payload is written the same way.
+// An allocator view Result (`try_alloc`, whose Ok is a view of the
+// allocator's storage) takes the same window: an Ok edit lands in that
+// storage, so the arena closes the edited value, once.
+
+use core.mem
 
 Payload: struct {
     f: Int,
+}
+
+Tracked: struct {
+    label: String,
+    n: Int,
+
+    impl Close {
+        close: fn(^^self) -[IO]> { print("drop {self.label} {self.n}") }
+    }
+}
+
+Wide: struct {
+    a: Int,
+    b: Int,
+    c: Int,
 }
 
 Holder: struct {
@@ -35,6 +55,33 @@ show: fn(r: Payload Err!) -> String {
 // Writes through the write parameter's own window.
 edit: fn(got: ^Payload Err!, calls: ^Int, value: Int) {
     if got.in_place() == .Ok(p) { p.f = next(^calls, value) }
+}
+
+// View Results made inside an `#Context(allocator:)` block: an Arena's
+// `try_alloc` of a struct, `context.scratch`'s of an Int, and a Fixed too
+// small for its value, which answers Err.
+view_results: fn(calls: ^Int) {
+    arena: mem.Arena.new()
+    fixed: mem.Fixed.new(size: 8)
+    #Context(allocator: arena) {
+        ^viewed: (Tracked AllocError!){arena.try_alloc(Tracked{label: "view", n: 1})}
+        if viewed.in_place() == .Ok(p) { p.n = next(^calls, 5) }
+        if viewed.in_place() == .Err(e) { e.requested_bytes = next(^calls, 77) }
+        if viewed == .Ok(p) { print("view ok: {p.label} {p.n} calls {calls}") }
+        ^scratch: (Int AllocError!){context.scratch.try_alloc(40)}
+        if scratch.in_place() == .Ok(n) { n = next(^calls, 42) }
+        if scratch == .Ok(n) { print("scratch ok: {n} calls {calls}") }
+        ^refused: (Wide AllocError!){fixed.try_alloc(Wide{a: 1, b: 2, c: 3})}
+        if refused.in_place() == .Ok(w) { w.a = next(^calls, 99) }
+        if refused.in_place() == .Err(e) { e.requested_bytes = next(^calls, 1000) }
+        if refused == {
+            .Ok(w) -> print("view err: Ok {w.a} {w.b} {w.c}")
+            .Err(e) -> print("view err: Err {e.requested_bytes} calls {calls}")
+        }
+    }
+    print("close arena")
+    close(arena)
+    close(fixed)
 }
 
 run: fn() {
@@ -79,4 +126,7 @@ run: fn() {
     if reworded.in_place() == .Err(e) { e.message = note(^calls, "second") }
     if list[0].in_place() == .Err(e) { e.message = note(^calls, "never") }
     print("err payload: {show(reworded)} {show(list[0])} calls {calls}")
+
+    view_results(^calls)
+    print("end: calls {calls}")
 }
