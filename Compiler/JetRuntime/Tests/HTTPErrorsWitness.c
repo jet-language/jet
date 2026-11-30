@@ -10,13 +10,14 @@
 #include <unistd.h>
 #include <sys/wait.h>
 typedef struct { unsigned char *data; int64_t length,capacity; } Text;
-typedef struct { int64_t tag,payload; } Error;
+// A text payload (tags 9..=19) is a String value; any other is its first word.
+typedef struct { int64_t tag; JetString payload; } Error;
 typedef struct { int64_t tag; } Operation;
-_Static_assert(sizeof(Error)==16 && offsetof(Error,payload)==8,"HTTP Error16");
+_Static_assert(sizeof(Error)==32 && offsetof(Error,payload)==8,"HTTP Error32");
 extern void jet_rt_alloc_init(void);
 extern void *jet_rt_alloc(int64_t,int64_t);
 extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);
-extern Text *jet_rt_string_from_static(const void *,int64_t);
+extern void jet_rt_string_from_static_into(JetString *,const void *,int64_t);
 extern void jet_rt_string_drop(Text *);
 extern Error *jet_rt_handle_clone_jet_http_error(Error *);
 extern void jet_rt_handle_drop_jet_http_error(Error *);
@@ -37,15 +38,12 @@ static void observe_free(void *p,int64_t n,int64_t a) {
 static void watch(void *p,int64_t n,int64_t a) {
     assert(p && count<20); watched[count].p=p; watched[count].n=n; watched[count].a=a; watched[count++].freed=0;
 }
-static void watch_text(Text *t) { watch((char *)(t)-8,104,8); if((const char *)t->data!=(const char *)t+32) watch(t->data,t->capacity,1); }
-// Heap text is [count][data,len,cap,cache]; the owner count is the word before.
-static int64_t owners(Text *t) { return *(int64_t *)((char *)t-8)&INT64_C(0x3fffffffffffffff); }
-static void watch_error(Error *e) { watch(e,16,8); if(e->tag>=9 && e->tag<=19) watch_text((Text *)(uintptr_t)e->payload); }
+static void watch_error(Error *e) { watch(e,32,8); if(e->tag>=9 && e->tag<=19) jet_string_watch_blocks(&e->payload,watch); }
 static void all_freed(void) { for(size_t i=0;i<count;i++) assert(watched[i].freed==1); count=0; }
-static Text *text(const char *s) { return jet_rt_string_from_static(s,(int64_t)strlen(s)); }
-static void text_is(Text *t,const char *s) { assert(t->length==(int64_t)strlen(s) && !memcmp(t->data,s,(size_t)t->length)); }
 static Error *error(int64_t tag,int64_t payload,const char *s) {
-    Error *e=jet_rt_alloc(16,8); e->tag=tag; e->payload=(tag>=9 && tag<=19)?(int64_t)(uintptr_t)text(s):payload; return e;
+    Error *e=jet_rt_alloc(32,8); e->tag=tag;
+    if(tag>=9 && tag<=19) jet_rt_string_from_static_into(&e->payload,s,(int64_t)strlen(s)); else e->payload.w0=(uint64_t)payload;
+    return e;
 }
 static void value_is(const JetString *v,const char *s) { assert(jet_string_len(v)==(int64_t)strlen(s) && !memcmp(jet_string_data(v),s,strlen(s))); }
 // Two renders never share one block: each owned render has its own owner.
@@ -69,11 +67,11 @@ static void ownership(void) {
         Error *a=error(i,i==8?1048576:0,"payload"),*b=jet_rt_handle_clone_jet_http_error(a),*different=error(i,i==8?7:1,"different");
         assert(a!=b && jet_rt_handle_eq_jet_http_error(a,b) && jet_rt_handle_eq_jet_http_error(b,a));
         assert(jet_rt_handle_eq_jet_http_error(a,different)==(i<8));
-        if(i>=9 && i<=19) assert(a->payload==b->payload && owners((Text *)(uintptr_t)a->payload)==2); // the clone shares the text
-        Error other={i==20?0:i+1,0}; assert(!jet_rt_handle_eq_jet_http_error(a,&other));
+        if(i>=9 && i<=19) assert(jet_string_is_inline(&b->payload) && !memcmp(&a->payload,&b->payload,sizeof(JetString))); // the clone copies the short text inline
+        Error other={i==20?0:i+1,{0,0,0}}; assert(!jet_rt_handle_eq_jet_http_error(a,&other));
         renders(a,goldens[i]); renders(b,goldens[i]); watch_error(a); watch_error(b); watch_error(different);
         jet_rt_handle_drop_jet_http_error(a);
-        assert(b->tag==i); if(i>=9 && i<=19) text_is((Text *)(uintptr_t)b->payload,"payload");
+        assert(b->tag==i); if(i>=9 && i<=19) value_is(&b->payload,"payload");
         jet_rt_handle_drop_jet_http_error(b); jet_rt_handle_drop_jet_http_error(different); all_freed();
     }
     Error *e=error(8,INT64_MIN,NULL); renders(e,"HTTP body exceeds -9223372036854775808-byte limit"); jet_rt_handle_drop_jet_http_error(e);
@@ -87,7 +85,7 @@ static void invalid(int mode,int64_t tag,int64_t payload) {
     int fd[2]; assert(pipe(fd)==0); pid_t pid=fork(); assert(pid>=0);
     if(!pid) {
         close(fd[0]); assert(dup2(fd[1],STDERR_FILENO)>=0); close(fd[1]);
-        Error bad={tag,payload},good={0,0};
+        Error bad={tag,{(uint64_t)payload,0,0}},good={0,{0,0,0}};
         switch(mode) {
         case 0: (void)jet_rt_handle_clone_jet_http_error(&bad); break;
         case 1: jet_rt_handle_drop_jet_http_error(&bad); break;

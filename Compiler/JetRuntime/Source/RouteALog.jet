@@ -103,7 +103,7 @@ rt_log_start_address: fn() -> I64 {
         jet_rt_string_builder_push(message, rt_static_text("` is not a log filter pair; write `level` or `module=level`, where level is debug, info, warn, error, critical or fatal"))
         jet_rt_string_drop(bad)
         jet_rt_string_drop(value)
-        jet_rt_entry_error_exit(rt_text_finish(message))
+        jet_rt_entry_error_exit(message)
         return I64{0}
     }
     if (rt_text_len(value) == I64{0}) {
@@ -211,13 +211,13 @@ log_filter_level_valid: fn(data_value: I64, first: I64, last: I64) -> Bool {
         (native == I64{1}) -> log_config_env
         else -> log_config_flag
     }
-    if (value == I64{0}) { return rt_text_finish(jet_rt_string_builder_new()) }
+    if (value == I64{0}) { return rt_static_text("") }
     rt_text_clone(value)
 }
 
 #Export(c) jet_log_filter_load: fn() -> I64 {
     value: rt_text_word(wrapping(log_state() + LOG_STATE_FILTER))
-    if (value == I64{0}) { return rt_text_finish(jet_rt_string_builder_new()) }
+    if (value == I64{0}) { return rt_static_text("") }
     rt_text_clone(value)
 }
 
@@ -251,12 +251,14 @@ log_spans_report_open: fn(state: I64) {
             jet_rt_string_builder_push(message, rt_static_text("Log span `"))
             jet_rt_string_builder_push(message, name)
             jet_rt_string_builder_push(message, rt_static_text("` was never closed"))
-            text: rt_text_finish(message)
+            text: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+            jet_rt_string_builder_finish_into(text, message)
             ts: deadline_wall_now_ms()
             if (log_format_active() == I64{2}) {
                 log_emit_text(state, rt_static_text("warn"), text, ts, I64{0}, I64{0})
             } else { log_emit_json(state, rt_static_text("warn"), text, ts, I64{0}, I64{0}) }
             jet_rt_string_drop(text)
+            jet_rt_free(text, RT_TEXT_VALUE_BYTES, I64{8})
         }
         log_text_drop(name)
     }
@@ -400,7 +402,7 @@ log_sink_open: fn(path: I64) -> I64 {
 #Export(c) jet_ring_log_enter: fn(span: I64) {
     ^_: log_state()
     id: dyn_word(wrapping(span + LOG_SPAN_ID))
-    name: dyn_word(wrapping(span + LOG_SPAN_NAME))
+    name: wrapping(span + LOG_SPAN_NAME)
     ^start_ns: I64{0}
     if (perf_spans_fd >= I64{0}) { start_ns = time_host_monotonic_i64() }
     ^_: context_frame_push(name, I64{0}, I64{0}, id, start_ns, CONTEXT_FRAME_KIND_LOG_SPAN)
@@ -466,15 +468,15 @@ log_fields_json_push: fn(target: I64, data_value: I64, count: I64) {
     loop at < count {
         field: rt_text_word(wrapping(data_value + at * I64{8}))
         jet_rt_string_builder_push(target, rt_static_text(",\""))
-        log_json_escape_push(target, rt_text_word(wrapping(field + LOG_FIELD_KEY)))
+        log_json_escape_push(target, wrapping(field + LOG_FIELD_KEY))
         jet_rt_string_builder_push(target, rt_static_text("\":"))
-        kind: rt_text_word(wrapping(field + LOG_FIELD_KIND))
+        kind: wrapping(field + LOG_FIELD_KIND)
         raw: log_text_is(kind, rt_static_text("int")) || log_text_is(kind, rt_static_text("float")) || log_text_is(kind, rt_static_text("bool")) || log_text_is(kind, rt_static_text("counter"))
         if raw {
-            jet_rt_string_builder_push(target, rt_text_word(wrapping(field + LOG_FIELD_VALUE)))
+            jet_rt_string_builder_push(target, wrapping(field + LOG_FIELD_VALUE))
         } else {
             jet_rt_string_builder_push(target, rt_static_text("\""))
-            log_json_escape_push(target, rt_text_word(wrapping(field + LOG_FIELD_VALUE)))
+            log_json_escape_push(target, wrapping(field + LOG_FIELD_VALUE))
             jet_rt_string_builder_push(target, rt_static_text("\""))
         }
         at += I64{1}
@@ -627,9 +629,9 @@ log_emit_text: fn(state: I64, level: I64, message: I64, ts: I64, fields: I64, co
     loop at < count {
         field: rt_text_word(wrapping(fields + at * I64{8}))
         if (at != I64{0}) { jet_rt_string_builder_push(line, rt_static_text(" ")) }
-        jet_rt_string_builder_push(line, rt_text_word(wrapping(field + LOG_FIELD_KEY)))
+        jet_rt_string_builder_push(line, wrapping(field + LOG_FIELD_KEY))
         jet_rt_string_builder_push(line, rt_static_text("="))
-        jet_rt_string_builder_push(line, rt_text_word(wrapping(field + LOG_FIELD_VALUE)))
+        jet_rt_string_builder_push(line, wrapping(field + LOG_FIELD_VALUE))
         at += I64{1}
     }
     context_frame_push_text(line)
@@ -667,23 +669,23 @@ log_format_active: fn() -> I64 {
 // LogField record carrier (CoreLayoutABI LOG_FIELD): text members are copied.
 #Export(c) jet_rt_record_new_log_field: fn(key: I64, value: I64, kind: I64, redacted: Bool) -> I64 {
     result: jet_rt_alloc(LOG_FIELD_BYTES, I64{8})
-    rt_text_store(wrapping(result + LOG_FIELD_KEY), rt_text_clone(key))
-    rt_text_store(wrapping(result + LOG_FIELD_VALUE), rt_text_clone(value))
-    rt_text_store(wrapping(result + LOG_FIELD_KIND), rt_text_clone(kind))
+    jet_rt_string_clone_into(wrapping(result + LOG_FIELD_KEY), key)
+    jet_rt_string_clone_into(wrapping(result + LOG_FIELD_VALUE), value)
+    jet_rt_string_clone_into(wrapping(result + LOG_FIELD_KIND), kind)
     rt_text_store(wrapping(result + LOG_FIELD_REDACTED), if redacted { I64{1} } else { I64{0} })
     result
 }
 
 #Export(c) jet_rt_record_get_log_field_key_into: fn(out: I64, value: I64) {
-    jet_rt_string_clone_into(out, rt_text_word(wrapping(value + LOG_FIELD_KEY)))
+    jet_rt_string_clone_into(out, wrapping(value + LOG_FIELD_KEY))
 }
 
 #Export(c) jet_rt_record_get_log_field_value_into: fn(out: I64, value: I64) {
-    jet_rt_string_clone_into(out, rt_text_word(wrapping(value + LOG_FIELD_VALUE)))
+    jet_rt_string_clone_into(out, wrapping(value + LOG_FIELD_VALUE))
 }
 
 #Export(c) jet_rt_record_get_log_field_kind_into: fn(out: I64, value: I64) {
-    jet_rt_string_clone_into(out, rt_text_word(wrapping(value + LOG_FIELD_KIND)))
+    jet_rt_string_clone_into(out, wrapping(value + LOG_FIELD_KIND))
 }
 
 #Export(c) jet_rt_record_get_log_field_redacted: fn(value: I64) -> Bool {
@@ -691,19 +693,19 @@ log_format_active: fn() -> I64 {
 }
 
 #Export(c) jet_rt_handle_clone_log_field: fn(value: I64) -> I64 {
-    jet_rt_record_new_log_field(rt_text_word(wrapping(value + LOG_FIELD_KEY)), rt_text_word(wrapping(value + LOG_FIELD_VALUE)), rt_text_word(wrapping(value + LOG_FIELD_KIND)), rt_text_word(wrapping(value + LOG_FIELD_REDACTED)) != I64{0})
+    jet_rt_record_new_log_field(wrapping(value + LOG_FIELD_KEY), wrapping(value + LOG_FIELD_VALUE), wrapping(value + LOG_FIELD_KIND), rt_text_word(wrapping(value + LOG_FIELD_REDACTED)) != I64{0})
 }
 
 #Export(c) jet_rt_handle_drop_log_field: fn(value: I64) {
     if (value == I64{0}) {
         return
     }
-    jet_rt_string_drop(rt_text_word(wrapping(value + LOG_FIELD_KEY)))
-    jet_rt_string_drop(rt_text_word(wrapping(value + LOG_FIELD_VALUE)))
-    jet_rt_string_drop(rt_text_word(wrapping(value + LOG_FIELD_KIND)))
+    jet_rt_string_drop(wrapping(value + LOG_FIELD_KEY))
+    jet_rt_string_drop(wrapping(value + LOG_FIELD_VALUE))
+    jet_rt_string_drop(wrapping(value + LOG_FIELD_KIND))
     jet_rt_free(value, LOG_FIELD_BYTES, I64{8})
 }
 
 #Export(c) jet_rt_handle_eq_log_field: fn(left: I64, right: I64) -> Bool {
-    jet_rt_string_eq(rt_text_word(wrapping(left + LOG_FIELD_KEY)), rt_text_word(wrapping(right + LOG_FIELD_KEY))) && jet_rt_string_eq(rt_text_word(wrapping(left + LOG_FIELD_VALUE)), rt_text_word(wrapping(right + LOG_FIELD_VALUE))) && jet_rt_string_eq(rt_text_word(wrapping(left + LOG_FIELD_KIND)), rt_text_word(wrapping(right + LOG_FIELD_KIND))) && rt_text_word(wrapping(left + LOG_FIELD_REDACTED)) == rt_text_word(wrapping(right + LOG_FIELD_REDACTED))
+    jet_rt_string_eq(wrapping(left + LOG_FIELD_KEY), wrapping(right + LOG_FIELD_KEY)) && jet_rt_string_eq(wrapping(left + LOG_FIELD_VALUE), wrapping(right + LOG_FIELD_VALUE)) && jet_rt_string_eq(wrapping(left + LOG_FIELD_KIND), wrapping(right + LOG_FIELD_KIND)) && rt_text_word(wrapping(left + LOG_FIELD_REDACTED)) == rt_text_word(wrapping(right + LOG_FIELD_REDACTED))
 }

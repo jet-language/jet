@@ -352,11 +352,10 @@ ws_utf8_valid: fn(data_value: I64, length: I64) -> Bool {
     true
 }
 
-ws_message_new: fn(kind: I64, payload: I64, reason: I64) -> I64 {
+// A message of `kind` whose payload and reason slots its caller writes.
+ws_message_new: fn(kind: I64) -> I64 {
     message: jet_rt_alloc(WS_MESSAGE_BYTES, I64{8})
     dyn_store(wrapping(message + WS_MESSAGE_TAG), kind)
-    dyn_store(wrapping(message + WS_MESSAGE_PAYLOAD), payload)
-    dyn_store(wrapping(message + WS_MESSAGE_REASON), reason)
     message
 }
 
@@ -364,7 +363,9 @@ ws_message_new: fn(kind: I64, payload: I64, reason: I64) -> I64 {
 ws_finish_data: fn(opcode: I64, data_value: I64, length: I64, error: I64) -> I64 {
     if (opcode == I64{1}) {
         if !ws_utf8_valid(data_value, length) { return ws_fail(WS_ERROR_PROTOCOL, error) }
-        return ws_message_new(I64{0}, rt_text_copy(data_value, length), I64{0})
+        message: ws_message_new(I64{0})
+        rt_text_copy_into(wrapping(message + WS_MESSAGE_PAYLOAD), data_value, length)
+        return message
     }
     bytes: data_sequence_new(length, RT_HOST_U8_STRIDE)
     ^at: I64{0}
@@ -373,7 +374,9 @@ ws_finish_data: fn(opcode: I64, data_value: I64, length: I64, error: I64) -> I64
         at += I64{1}
     }
     dyn_store(wrapping(bytes + DATA_SEQUENCE_LENGTH), length)
-    ws_message_new(I64{1}, bytes, I64{0})
+    message: ws_message_new(I64{1})
+    dyn_store(wrapping(message + WS_MESSAGE_PAYLOAD), bytes)
+    message
 }
 
 // The fragments of one data message: buffer0, length8, capacity16.
@@ -493,14 +496,17 @@ ws_receive: fn(conn: I64, assembly: I64, output: I64, error: I64) -> I64 {
             }
             (opcode == I64{8}) -> {
                 status: if (length >= I64{2}) { (rt_text_byte(payload) << I64{8}) | rt_text_byte(wrapping(payload + I64{1})) } else { I64{1000} }
-                reason: if (length >= I64{2}) { rt_text_lossy(wrapping(payload + I64{2}), length - I64{2}) } else { rt_text_clone(rt_static_text("")) }
+                message: ws_message_new(I64{2})
+                dyn_store(wrapping(message + WS_MESSAGE_PAYLOAD), status)
+                reason: wrapping(message + WS_MESSAGE_REASON)
+                if (length >= I64{2}) { rt_text_settle(reason, rt_text_lossy(wrapping(payload + I64{2}), length - I64{2})) } else { rt_text_put_inline(reason, I64{0}, I64{0}) }
                 echo: jet_rt_alloc(I64{8}, I64{8})
                 net_put(echo, I64{0}, I64{0})
                 ^_: ws_send(conn, I64{8}, payload, length, echo)
                 jet_rt_handle_drop_jet_ws_error(net_word(echo, I64{0}))
                 jet_rt_free(echo, I64{8}, I64{8})
                 ws_shut(conn)
-                net_put(output, I64{0}, ws_message_new(I64{2}, status, reason))
+                net_put(output, I64{0}, message)
                 return I64{1}
             }
             (opcode == I64{9}) -> {
@@ -539,7 +545,7 @@ ws_receive: fn(conn: I64, assembly: I64, output: I64, error: I64) -> I64 {
     if (dyn_word(wrapping(message + WS_MESSAGE_TAG)) != I64{0}) {
         return ws_fail(WS_ERROR_PROTOCOL, error)
     }
-    jet_rt_string_clone_into(output, dyn_word(wrapping(message + WS_MESSAGE_PAYLOAD)))
+    jet_rt_string_clone_into(output, wrapping(message + WS_MESSAGE_PAYLOAD))
     I64{1}
 }
 

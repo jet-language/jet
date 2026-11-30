@@ -1,15 +1,16 @@
 // Private persistence error owner follows the ratified 13-case VaultError order.
-// Crypto stores Core CryptoError's INLINE I64 discriminant, not a text owner or
-// runtime carrier. IO/Internal alone own provider-redacted Text payloads.
+// Crypto stores Core CryptoError's INLINE I64 discriminant in FIRST's first
+// word. IO/Internal alone hold provider-redacted String values: IO's
+// operation and path in FIRST and SECOND, Internal's incident id in FIRST.
 // Searches of all refs for vault_record_hash found no reusable Jet codec;
 // 5933a61b2/d587c4035 contain only the public facade and vault_02 state/Linux.
-VAULT_ERROR_BYTES: I64{24}
+VAULT_ERROR_BYTES: I64{56}
 
 VAULT_ERROR_TAG: I64{0}
 
 VAULT_ERROR_FIRST: I64{8}
 
-VAULT_ERROR_SECOND: I64{16}
+VAULT_ERROR_SECOND: I64{32}
 
 VAULT_CRYPTO_OPEN_FAILED: I64{0}
 
@@ -64,8 +65,8 @@ vault_error_tag: fn(error: I64) -> I64 {
     kind
 }
 
-// Unit variants ignore both payloads; Crypto borrows an inline discriminant;
-// IO takes operation/redacted-path, Internal takes its incident identifier.
+// Unit variants ignore both payloads; Crypto takes an inline discriminant;
+// IO clones the borrowed operation/redacted-path, Internal its incident id.
 vault_error_new: fn(kind: I64, first: I64, second: I64) -> I64 {
     if (kind < I64{0} || kind > I64{12}) { panic("record variant index out of range") }
     if (kind == I64{10} && (first < VAULT_CRYPTO_OPEN_FAILED || first > VAULT_CRYPTO_UNAVAILABLE)) {
@@ -73,13 +74,22 @@ vault_error_new: fn(kind: I64, first: I64, second: I64) -> I64 {
     }
     result: jet_rt_alloc(VAULT_ERROR_BYTES, I64{8})
     rt_text_store(wrapping(result + VAULT_ERROR_TAG), kind)
-    rt_text_store(wrapping(result + VAULT_ERROR_FIRST), if (kind == I64{10}) { first } else if (kind >= I64{11}) { rt_text_clone(first) } else { I64{0} })
-    rt_text_store(wrapping(result + VAULT_ERROR_SECOND), if (kind == I64{11}) { rt_text_clone(second) } else { I64{0} })
+    if (kind >= I64{11}) {
+        jet_rt_string_clone_into(wrapping(result + VAULT_ERROR_FIRST), first)
+    } else {
+        rt_text_store(wrapping(result + VAULT_ERROR_FIRST), if (kind == I64{10}) { first } else { I64{0} })
+    }
+    if (kind == I64{11}) {
+        jet_rt_string_clone_into(wrapping(result + VAULT_ERROR_SECOND), second)
+    } else {
+        rt_text_store(wrapping(result + VAULT_ERROR_SECOND), I64{0})
+    }
     result
 }
 
 vault_error_clone: fn(error: I64) -> I64 {
-    vault_error_new(vault_error_tag(error), rt_text_word(wrapping(error + VAULT_ERROR_FIRST)), rt_text_word(wrapping(error + VAULT_ERROR_SECOND)))
+    kind: vault_error_tag(error)
+    vault_error_new(kind, if (kind >= I64{11}) { wrapping(error + VAULT_ERROR_FIRST) } else { rt_text_word(wrapping(error + VAULT_ERROR_FIRST)) }, wrapping(error + VAULT_ERROR_SECOND))
 }
 
 vault_error_drop: fn(error: I64) {
@@ -87,8 +97,8 @@ vault_error_drop: fn(error: I64) {
         return
     }
     kind: vault_error_tag(error)
-    if (kind >= I64{11}) { jet_rt_string_drop(rt_text_word(wrapping(error + VAULT_ERROR_FIRST))) }
-    if (kind == I64{11}) { jet_rt_string_drop(rt_text_word(wrapping(error + VAULT_ERROR_SECOND))) }
+    if (kind >= I64{11}) { jet_rt_string_drop(wrapping(error + VAULT_ERROR_FIRST)) }
+    if (kind == I64{11}) { jet_rt_string_drop(wrapping(error + VAULT_ERROR_SECOND)) }
     jet_rt_free(error, VAULT_ERROR_BYTES, I64{8})
 }
 
@@ -101,15 +111,15 @@ vault_error_drop: fn(error: I64) {
 }
 
 #Export(c) jet_rt_record_get_core_vault_error_io_operation_into: fn(out: I64, value: I64) {
-    jet_rt_string_clone_into(out, rt_text_word(wrapping(value + VAULT_ERROR_FIRST)))
+    jet_rt_string_clone_into(out, wrapping(value + VAULT_ERROR_FIRST))
 }
 
 #Export(c) jet_rt_record_get_core_vault_error_io_redacted_path_into: fn(out: I64, value: I64) {
-    jet_rt_string_clone_into(out, rt_text_word(wrapping(value + VAULT_ERROR_SECOND)))
+    jet_rt_string_clone_into(out, wrapping(value + VAULT_ERROR_SECOND))
 }
 
 #Export(c) jet_rt_record_get_core_vault_error_internal_incident_id_into: fn(out: I64, value: I64) {
-    jet_rt_string_clone_into(out, rt_text_word(wrapping(value + VAULT_ERROR_FIRST)))
+    jet_rt_string_clone_into(out, wrapping(value + VAULT_ERROR_FIRST))
 }
 
 #Export(c) jet_rt_handle_clone_core_vault_error: fn(value: I64) -> I64 { vault_error_clone(value) }
@@ -122,11 +132,11 @@ vault_error_equal: fn(left: I64, right: I64) -> Bool {
     if (kind == I64{10}) {
         return rt_text_word(wrapping(left + VAULT_ERROR_FIRST)) == rt_text_word(wrapping(right + VAULT_ERROR_FIRST))
     }
-    if (kind >= I64{11} && !jet_rt_string_eq(rt_text_word(wrapping(left + VAULT_ERROR_FIRST)), rt_text_word(wrapping(right + VAULT_ERROR_FIRST)))) {
+    if (kind >= I64{11} && !jet_rt_string_eq(wrapping(left + VAULT_ERROR_FIRST), wrapping(right + VAULT_ERROR_FIRST))) {
         return false
     }
     if (kind == I64{11}) {
-        return jet_rt_string_eq(rt_text_word(wrapping(left + VAULT_ERROR_SECOND)), rt_text_word(wrapping(right + VAULT_ERROR_SECOND)))
+        return jet_rt_string_eq(wrapping(left + VAULT_ERROR_SECOND), wrapping(right + VAULT_ERROR_SECOND))
     }
     true
 }
@@ -206,17 +216,17 @@ vault_error_display: fn(error: I64) -> I64 {
         }
         (kind == I64{11}) -> {
             rt_text_push_word(target, I64{35684407927158}, I64{6})
-            jet_rt_string_builder_push(target, rt_text_word(wrapping(error + VAULT_ERROR_FIRST)))
+            jet_rt_string_builder_push(target, wrapping(error + VAULT_ERROR_FIRST))
             rt_text_push_word(target, I64{2334102023183623712}, I64{8})
             rt_text_push_word(target, I64{2126945}, I64{3})
-            jet_rt_string_builder_push(target, rt_text_word(wrapping(error + VAULT_ERROR_SECOND)))
+            jet_rt_string_builder_push(target, wrapping(error + VAULT_ERROR_SECOND))
         }
         else -> {
             jet_rt_string_builder_push(target, rt_static_text("internal vault failure; incident "))
-            jet_rt_string_builder_push(target, rt_text_word(wrapping(error + VAULT_ERROR_FIRST)))
+            jet_rt_string_builder_push(target, wrapping(error + VAULT_ERROR_FIRST))
         }
     }
-    rt_text_finish(target)
+    target
 }
 
 vault_error_debug: fn(error: I64) -> I64 {
@@ -230,17 +240,17 @@ vault_error_debug: fn(error: I64) -> I64 {
     } else if (kind == I64{11}) {
         rt_text_push_word(target, I64{7021786302599166752}, I64{8})
         rt_text_push_word(target, I64{35435332987252}, I64{6})
-        rt_text_push_rust_debug_str(target, rt_text_word(wrapping(error + VAULT_ERROR_FIRST)))
+        rt_text_push_rust_debug_str(target, wrapping(error + VAULT_ERROR_FIRST))
         jet_rt_string_builder_push(target, rt_static_text(", redacted_path: "))
-        rt_text_push_rust_debug_str(target, rt_text_word(wrapping(error + VAULT_ERROR_SECOND)))
+        rt_text_push_rust_debug_str(target, wrapping(error + VAULT_ERROR_SECOND))
         rt_text_push_word(target, I64{32032}, I64{2})
     } else if (kind == I64{12}) {
         rt_text_push_word(target, I64{7235423602208701216}, I64{8})
         rt_text_push_word(target, I64{2322278961598721637}, I64{8})
-        rt_text_push_rust_debug_str(target, rt_text_word(wrapping(error + VAULT_ERROR_FIRST)))
+        rt_text_push_rust_debug_str(target, wrapping(error + VAULT_ERROR_FIRST))
         rt_text_push_word(target, I64{32032}, I64{2})
     }
-    rt_text_finish(target)
+    target
 }
 
 // The JVLT2 payload domain is synthesized in borrowed scratch, not copied

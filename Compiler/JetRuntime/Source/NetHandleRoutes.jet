@@ -4,7 +4,7 @@
 net_tcp_direction_open: fn(stream: I64, reading: Bool, operation: I64, error: I64) -> Bool {
     mask: if reading { I64{3} } else { I64{5} }
     if (jet_socket_stream_flags_raw(stream) & mask == I64{0}) { return true }
-    ^_: net_route_fail_take(NET_ERROR_CLOSED, operation, I64{0}, net_route_message(operation, rt_static_text(" failed: socket is closed")), I64{0}, error)
+    ^_: net_route_fail_built(NET_ERROR_CLOSED, operation, I64{0}, net_route_message(operation, rt_static_text(" failed: socket is closed")), I64{0}, error)
     false
 }
 
@@ -20,7 +20,7 @@ net_tcp_deadline: fn(stream: I64, reading: Bool, save: I64) {
 
 net_tcp_timeout_valid: fn(milliseconds: I64, operation: I64, error: I64) -> Bool {
     if (milliseconds >= I64{0}) { return true }
-    ^_: net_route_fail_take(NET_ERROR_INVALID_INPUT, operation, I64{0}, rt_text_clone(rt_static_text("network timeout must be non-negative")), I64{0}, error)
+    ^_: net_route_fail(NET_ERROR_INVALID_INPUT, operation, I64{0}, rt_static_text("network timeout must be non-negative"), I64{0}, error)
     false
 }
 
@@ -64,9 +64,11 @@ net_tcp_apply_deadlines: fn(stream: I64, operation: I64, scratch: I64, error: I6
     loop option <= (I64{21}) {
         result: net_socket_call(state, I64{54}, I64{1}, option, scratch, I64{16}, I64{0})
         if (result < I64{0}) {
-            name: net_route_message(operation, if (option == I64{20}) { rt_static_text(" read timeout") } else { rt_static_text(" write timeout") })
+            name: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+            jet_rt_string_builder_finish_into(name, net_route_message(operation, if (option == I64{20}) { rt_static_text(" read timeout") } else { rt_static_text(" write timeout") }))
             ^_: net_route_errno(name, I64{0}, -result, error)
             jet_rt_string_drop(name)
+            jet_rt_free(name, RT_TEXT_VALUE_BYTES, I64{8})
             return false
         }
         option += I64{1}
@@ -78,7 +80,7 @@ net_tcp_read_result: fn(stream: I64, limit: I64, output: I64, length: I64, text:
     operation: rt_static_text("tcp read")
     if !net_tcp_direction_open(stream, true, operation, error) { return I64{0} }
     if (limit < I64{0}) {
-        return net_route_fail_take(NET_ERROR_INVALID_INPUT, operation, I64{0}, rt_text_clone(rt_static_text("tcp read limit must be non-negative")), I64{0}, error)
+        return net_route_fail(NET_ERROR_INVALID_INPUT, operation, I64{0}, rt_static_text("tcp read limit must be non-negative"), I64{0}, error)
     }
     cap: if (limit < I64{16777216}) { limit } else { I64{16777216} }
     if (cap == I64{0}) {
@@ -299,7 +301,7 @@ net_read_text_publish: fn(stream: I64, bytes: I64, count: I64, ended: Bool, expl
             rt_text_push_number(message, -width)
             jet_rt_string_builder_push(message, rt_static_text(" bytes from index 0"))
         }
-        return net_route_fail_take(NET_ERROR_INVALID_INPUT, operation, I64{0}, rt_text_finish(message), I64{0}, error)
+        return net_route_fail_built(NET_ERROR_INVALID_INPUT, operation, I64{0}, message, I64{0}, error)
     }
     if (valid < count) { net_carry_keep(stream, bytes, valid, count - valid) }
     if (RT_HOST_U8_STRIDE == I64{1}) { rt_text_copy_into(output, bytes, valid) } else {
@@ -366,7 +368,7 @@ net_read_into: fn(stream: I64, header: I64, word: I64, milliseconds: I64, tcp: B
     if !net_tcp_direction_open(stream, true, operation, error) { return I64{0} }
     if (limit <= I64{0}) {
         message: if tcp { rt_static_text("tcp read_into limit must be positive") } else { rt_static_text("unix read_into limit must be positive") }
-        return net_route_fail_take(NET_ERROR_INVALID_INPUT, operation, I64{0}, rt_text_clone(message), I64{0}, error)
+        return net_route_fail(NET_ERROR_INVALID_INPUT, operation, I64{0}, message, I64{0}, error)
     }
     cap: if (limit < I64{16777216}) { limit } else { I64{16777216} }
     carried: net_carry_count(stream)
@@ -471,7 +473,7 @@ net_tcp_write_result: fn(stream: I64, data_value: I64, length: I64, all: Bool, o
             break
         }
         if (count == I64{0}) {
-            result = net_route_fail_take(NET_ERROR_CONNECTION_RESET, rt_static_text("tcp write all"), I64{0}, rt_text_clone(rt_static_text("tcp write all failed: zero bytes written")), I64{0}, error)
+            result = net_route_fail(NET_ERROR_CONNECTION_RESET, rt_static_text("tcp write all"), I64{0}, rt_static_text("tcp write all failed: zero bytes written"), I64{0}, error)
             break
         }
         offset += count
@@ -622,7 +624,7 @@ net_tcp_address_text: fn(holder: I64, listener: Bool, peer: Bool, output: I64, e
     result: net_route_socket_address(holder, listener, peer, slot, error)
     if (result != I64{0}) {
         address: net_word(slot, I64{0})
-        rt_text_settle(output, net_route_socket_text(address))
+        net_route_socket_text_into(output, address)
         jet_rt_free(address, I64{56}, I64{8})
     }
     jet_rt_free(slot, I64{8}, I64{8})
@@ -652,7 +654,7 @@ net_tcp_address_text: fn(holder: I64, listener: Bool, peer: Bool, output: I64, e
     net_tcp_address_text(listener, true, false, output, error)
 }
 
-net_tcp_show: fn(holder: I64, listener: Bool) -> I64 {
+net_tcp_show_into: fn(out: I64, holder: I64, listener: Bool) {
     // The address text value at scratch@0, the failure handle at @24.
     scratch: jet_rt_alloc(I64{32}, I64{8})
     thread_zero(scratch, I64{32})
@@ -669,13 +671,13 @@ net_tcp_show: fn(holder: I64, listener: Bool) -> I64 {
     }
     jet_rt_string_builder_push(builder, rt_static_text(")"))
     jet_rt_free(scratch, I64{32}, I64{8})
-    rt_text_finish(builder)
+    jet_rt_string_builder_finish_into(out, builder)
 }
 
-#Export(c) jet_rt_handle_show_jet_tcp_stream_into: fn(out: I64, stream: I64) { rt_text_settle(out, net_tcp_show(stream, false)) }
+#Export(c) jet_rt_handle_show_jet_tcp_stream_into: fn(out: I64, stream: I64) { net_tcp_show_into(out, stream, false) }
 
 #Export(c) jet_rt_handle_show_jet_tcp_listener_into: fn(out: I64, listener: I64) {
-    rt_text_settle(out, net_tcp_show(listener, true))
+    net_tcp_show_into(out, listener, true)
 }
 
 #Export(c) jet_rt_handle_clone_jet_tcp_listener: fn(listener: I64) -> I64 {
@@ -685,9 +687,11 @@ net_tcp_show: fn(holder: I64, listener: Bool) -> I64 {
         message: jet_rt_string_builder_new()
         jet_rt_string_builder_push(message, rt_static_text("TcpListener try_clone for spawn capture: "))
         host_errno_cause_append(message, net_word(scratch, I64{8}))
-        text: rt_text_finish(message)
+        text: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+        jet_rt_string_builder_finish_into(text, message)
         jet_rt_panic_message(rt_text_data(text), rt_text_len(text))
         jet_rt_string_drop(text)
+        jet_rt_free(text, RT_TEXT_VALUE_BYTES, I64{8})
     }
     jet_rt_free(scratch, I64{32}, I64{8})
     cloned
@@ -753,7 +757,7 @@ net_tcp_show: fn(holder: I64, listener: Bool) -> I64 {
         jet_rt_string_builder_push(message, rt_static_text("descriptor "))
         rt_text_push_number(message, descriptor)
         jet_rt_string_builder_push(message, rt_static_text(" is not a listening TCP socket"))
-        return net_route_fail_take(NET_ERROR_INVALID_INPUT, operation, I64{0}, rt_text_finish(message), I64{0}, error)
+        return net_route_fail_built(NET_ERROR_INVALID_INPUT, operation, I64{0}, message, I64{0}, error)
     }
     ^status: host_call(I64{72}, descriptor, I64{2}, I64{1})
     if (status >= I64{0}) {

@@ -6,11 +6,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include "JetStringValue.h"
 typedef struct { unsigned char *data; int64_t length,capacity; } Text;
 typedef struct { int64_t index; double coefficient; } Term;
 typedef struct { Term terms[16]; int64_t count; double constant; int64_t present,id; } Expr;
 typedef struct { void *inner; int64_t index; } Handle;
-typedef struct { int64_t length,capacity; Text **data; } TextList;
+typedef struct { int64_t length,capacity; JetString *data; } TextList;
 _Static_assert(sizeof(Expr)==288 && sizeof(Handle)==16 && sizeof(TextList)==24,"native Layout ABI");
 extern void jet_rt_alloc_init(void),jet_rt_thread_init(void),jet_rt_thread_attach(void),jet_rt_thread_detach(void),jet_rt_layout_init(void),jet_rt_tls_reset_attempt(void);
 extern void jet_rt_free(void *,int64_t,int64_t);
@@ -46,9 +47,9 @@ static void conflict(const char *name,Handle *h) {
     TextList *list=jet_rt_layout_conflict(h);
     printf("c %s %lld",name,(long long)list->length);
     for(int64_t i=0;i<list->length;++i) {
-        Text *t=list->data[i]; printf("|%.*s",(int)t->length,t->data); jet_rt_string_drop(t);
+        JetString *t=list->data+i; printf("|%.*s",(int)jet_string_len(t),(const char *)jet_string_data(t)); jet_rt_string_drop((Text *)(void *)t);
     }
-    putchar('\n'); if(list->capacity) jet_rt_free(list->data,list->capacity*8,8);
+    putchar('\n'); if(list->capacity) jet_rt_free(list->data,list->capacity*(int64_t)sizeof(JetString),8);
     jet_rt_free(list,24,8);
 }
 static void ownership(void) {

@@ -33,33 +33,36 @@ PG_PLUGIN_DESC: I64{24}
 
 PG_PLUGIN_FAILURE: I64{32}
 
+// The wire and the path are String values.
 PG_PLUGIN_WIRE: I64{40}
 
-PG_PLUGIN_ARGS: I64{48}
+PG_PLUGIN_ARGS: I64{64}
 
-PG_PLUGIN_ARG_DATA: I64{56}
+PG_PLUGIN_ARG_DATA: I64{72}
 
-PG_PLUGIN_ARG_CAP: I64{64}
+PG_PLUGIN_ARG_CAP: I64{80}
 
-PG_PLUGIN_PATH: I64{72}
+PG_PLUGIN_PATH: I64{88}
 
-PG_PLUGIN_AREA: I64{80}
+PG_PLUGIN_AREA: I64{112}
 
-PG_PLUGIN_ACTIVE: I64{88}
+PG_PLUGIN_ACTIVE: I64{120}
 
 // The load's `plugin.Limits`: fuel and wall-clock nanoseconds per call,
 // linear-memory pages and table elements for the component's life.
-PG_PLUGIN_FUEL: I64{96}
+PG_PLUGIN_FUEL: I64{128}
 
-PG_PLUGIN_TIME_NS: I64{104}
+PG_PLUGIN_TIME_NS: I64{136}
 
-PG_PLUGIN_PAGES: I64{112}
+PG_PLUGIN_PAGES: I64{144}
 
-PG_PLUGIN_TABLE: I64{120}
+PG_PLUGIN_TABLE: I64{152}
 
-PG_PLUGIN_BYTES: I64{128}
+PG_PLUGIN_BYTES: I64{160}
 
-PG_ARG_BYTES: I64{24}
+// A staged argument: kind0, its scalar word or String value at 8, and a
+// lowered string's guest pointer at 32.
+PG_ARG_BYTES: I64{40}
 
 PG_AREA_BYTES: I64{512}
 
@@ -282,7 +285,7 @@ pg_trap_text: fn(code: I64) -> I64 {
 // Code 9 is the fuel budget; every other code is a guest trap.
 #Export(c) jet_plugin_trap: fn(instance: I64, code: I64, fid: I64, offset: I64) {
     text: pg_trap_text(code)
-    pg_set_trap(instance, if (code == I64{9}) { PG_TRAP_FUEL } else { PG_TRAP_GUEST }, rt_text_clone(text))
+    pg_set_trap(instance, if (code == I64{9}) { PG_TRAP_FUEL } else { PG_TRAP_GUEST }, text)
     jet_plugin_frame(instance, fid, offset)
 }
 
@@ -302,7 +305,7 @@ pg_trap_at: fn(instance: I64, code: I64, fid: I64, offset: I64) -> I64 {
         return
     }
     if (time_host_monotonic_i64() > pg_word(wrapping(instance + PG_INST_DEADLINE))) {
-        pg_set_trap(instance, PG_TRAP_TIME, rt_text_clone(rt_static_text("time budget exhausted")))
+        pg_set_trap(instance, PG_TRAP_TIME, rt_static_text("time budget exhausted"))
         jet_plugin_frame(instance, fid, offset)
         return
     }
@@ -347,7 +350,7 @@ pg_in_bounds: fn(start: I64, count: I64, size: I64) -> Bool {
     maximum: pg_word(wrapping(memory + I64{16}))
     if (maximum >= I64{0} && wanted > maximum) { return I64{-1} }
     if (wanted > pg_max_pages(pg_word(wrapping(instance + PG_INST_PLUGIN)))) {
-        pg_set_trap(instance, PG_TRAP_MEMORY, rt_text_clone(rt_static_text("memory budget exhausted")))
+        pg_set_trap(instance, PG_TRAP_MEMORY, rt_static_text("memory budget exhausted"))
         jet_plugin_frame(instance, fid, offset)
         return I64{-1}
     }
@@ -416,7 +419,7 @@ pg_in_bounds: fn(start: I64, count: I64, size: I64) -> Bool {
     maximum: pg_word(wrapping(table + I64{16}))
     if (maximum >= I64{0} && wanted > maximum) { return I64{-1} }
     if (wanted > pg_max_table(pg_word(wrapping(instance + PG_INST_PLUGIN)))) {
-        pg_set_trap(instance, PG_TRAP_TABLE, rt_text_clone(rt_static_text("table budget exhausted")))
+        pg_set_trap(instance, PG_TRAP_TABLE, rt_static_text("table budget exhausted"))
         jet_plugin_frame(instance, fid, offset)
         return I64{-1}
     }
@@ -687,7 +690,7 @@ pg_relative: fn(path: I64, root: I64, error: I64) -> I64 {
     data_value: rt_text_data(path)
     if (length > I64{0} && rt_text_byte(data_value) == I64{47}) {
         if (rt_text_len(root) == I64{0} || rt_text_byte(rt_text_data(root)) != I64{47}) {
-            pg_store(error, rt_text_clone(rt_static_text("an absolute plugin path requires an absolute explicit FS.Read root")))
+            pg_store(error, rt_static_text("an absolute plugin path requires an absolute explicit FS.Read root"))
             return I64{0}
         }
     } else {
@@ -697,7 +700,7 @@ pg_relative: fn(path: I64, root: I64, error: I64) -> I64 {
         loop at <= length {
             if (at == length || rt_text_byte(wrapping(data_value + at)) == I64{47}) {
                 if (at - start == I64{2} && rt_text_byte(wrapping(data_value + start)) == I64{46} && rt_text_byte(wrapping(wrapping(data_value + start) + I64{1})) == I64{46}) {
-                    pg_store(error, rt_text_clone(rt_static_text("plugin path must be relative and must not contain `..`")))
+                    pg_store(error, rt_static_text("plugin path must be relative and must not contain `..`"))
                     return I64{0}
                 }
                 start = at + I64{1}
@@ -719,31 +722,32 @@ pg_relative: fn(path: I64, root: I64, error: I64) -> I64 {
     ^rest: trimmed + I64{1}
     loop rest < length && rt_text_byte(wrapping(data_value + rest)) == (I64{47}) { rest += I64{1} }
     if (rest == length) {
-        pg_store(error, rt_text_clone(rt_static_text("plugin path names the FS.Read root, not a file")))
+        pg_store(error, rt_static_text("plugin path names the FS.Read root, not a file"))
         return I64{0}
     }
     rt_text_copy(wrapping(data_value + rest), length - rest)
 }
 
+// The directory `root` names, borrowed from it (or static).
 pg_root_text: fn(root: I64) -> I64 {
     if (rt_text_len(root) == I64{4} && rt_text_equal_bytes(rt_text_data(root), rt_text_data(rt_static_text("repo")), I64{4})) {
-        return rt_text_clone(rt_static_text("."))
+        return rt_static_text(".")
     }
-    rt_text_clone(root)
+    root
 }
 
 pg_errno_text: fn(errno: I64) -> I64 {
     if (errno == I64{-40}) {
-        return rt_text_clone(rt_static_text("file authority path contains a symlink"))
+        return rt_static_text("file authority path contains a symlink")
     }
     if (errno == I64{-18}) {
-        return rt_text_clone(rt_static_text("file authority path escapes its root"))
+        return rt_static_text("file authority path escapes its root")
     }
     if (errno == I64{-2}) {
-        return rt_text_clone(rt_static_text("No such file or directory (os error 2)"))
+        return rt_static_text("No such file or directory (os error 2)")
     }
     if (errno == I64{-13}) {
-        return rt_text_clone(rt_static_text("Permission denied (os error 13)"))
+        return rt_static_text("Permission denied (os error 13)")
     }
     text: jet_rt_string_builder_new()
     jet_rt_string_builder_push(text, rt_static_text("os error "))
@@ -827,7 +831,7 @@ pg_read_below: fn(root: I64, relative: I64, error: I64) -> I64 {
     if (root_path == I64{0} || name == I64{0}) {
         if (root_path != I64{0}) { jet_rt_free(root_path, rt_text_len(root) + I64{1}, I64{1}) }
         if (name != I64{0}) { jet_rt_free(name, rt_text_len(relative) + I64{1}, I64{1}) }
-        pg_store(error, rt_text_clone(rt_static_text("file authority path contains a NUL byte")))
+        pg_store(error, rt_static_text("file authority path contains a NUL byte"))
         return I64{0}
     }
     scratch: jet_rt_alloc(I64{32}, I64{8})
@@ -903,7 +907,6 @@ pg_scoped_read: fn(path: I64, wire: I64, family: I64, error: I64) -> I64 {
                     root: pg_root_text(root_raw)
                     failure: jet_rt_alloc(I64{8}, I64{8})
                     bytes: pg_read_below(root, relative, failure)
-                    jet_rt_string_drop(root)
                     jet_rt_string_drop(relative)
                     if (bytes != I64{0}) {
                         jet_rt_free(failure, I64{8}, I64{8})
@@ -983,7 +986,7 @@ pg_is: fn(text: I64, other: I64) -> Bool { jet_rt_string_eq(text, other) }
 // package's `authority.needs` declares and the load authority holds, before
 // anything runs.
 pg_preflight: fn(plugin: I64, desc: I64, path: I64) -> I64 {
-    wire: pg_word(wrapping(plugin + PG_PLUGIN_WIRE))
+    wire: wrapping(plugin + PG_PLUGIN_WIRE)
     needs: pg_desc_text(desc, I64{23})
     count: pg_desc(desc, I64{9})
     records: wrapping(desc + pg_desc(desc, I64{10}))
@@ -1145,7 +1148,7 @@ pg_instantiate: fn(plugin: I64, desc: I64, path: I64) -> I64 {
         error: pg_trap_failure(instance, kind, I64{0}, false)
         detail: pg_path_detail(rt_static_text("plugin `"), path, rt_static_text("` couldn't be instantiated under its authority scope: "))
         fault: pg_word(wrapping(error + PLUGIN_ERROR_FAULT))
-        jet_rt_string_builder_push(detail, pg_word(wrapping(fault + PLUGIN_FAULT_MESSAGE)))
+        jet_rt_string_builder_push(detail, wrapping(fault + PLUGIN_FAULT_MESSAGE))
         result: pg_load_failure(pg_word(wrapping(error + PLUGIN_ERROR_TAG)), detail)
         pg_store(wrapping(result + PLUGIN_ERROR_LIMIT), pg_word(wrapping(error + PLUGIN_ERROR_LIMIT)))
         jet_rt_handle_drop_plugin_error(error)
@@ -1187,7 +1190,7 @@ pg_load: fn(plugin: I64, path: I64, wire: I64) -> I64 {
     desc: pg_guest(plugin, I64{-1})
     pg_store(wrapping(plugin + PG_PLUGIN_DESC), desc)
     if !pg_holds_family(wire, rt_static_text("FS.Read")) {
-        return pg_load_failure(PLUGIN_ERROR_DENIED, rt_text_clone(rt_static_text("plugin load requires an FS.Read authority")))
+        return pg_load_failure(PLUGIN_ERROR_DENIED, rt_static_text("plugin load requires an FS.Read authority"))
     }
     error: jet_rt_alloc(I64{16}, I64{8})
     bytes: pg_scoped_read(path, wire, rt_static_text("FS.Read"), error)
@@ -1252,8 +1255,8 @@ pg_limits_refusal: fn(fuel: I64, memory_bytes: I64, table_elements: I64, timeout
     coll_zero(plugin, PG_PLUGIN_BYTES)
     pg_store(wrapping(plugin + PG_PLUGIN_RC), I64{1})
     pg_store(wrapping(plugin + PG_PLUGIN_GUEST), code)
-    pg_store(wrapping(plugin + PG_PLUGIN_WIRE), rt_text_clone(wire))
-    pg_store(wrapping(plugin + PG_PLUGIN_PATH), rt_text_clone(path))
+    jet_rt_string_clone_into(wrapping(plugin + PG_PLUGIN_WIRE), wire)
+    jet_rt_string_clone_into(wrapping(plugin + PG_PLUGIN_PATH), path)
     pg_store(wrapping(plugin + PG_PLUGIN_AREA), jet_rt_alloc(PG_AREA_BYTES, I64{8}))
     pg_store(wrapping(plugin + PG_PLUGIN_ARG_CAP), I64{8})
     pg_store(wrapping(plugin + PG_PLUGIN_ARG_DATA), jet_rt_alloc(I64{8} * PG_ARG_BYTES, I64{8}))
@@ -1284,8 +1287,8 @@ pg_limits_refusal: fn(fuel: I64, memory_bytes: I64, table_elements: I64, timeout
     pg_clear_args(plugin)
     jet_rt_free(pg_word(wrapping(plugin + PG_PLUGIN_ARG_DATA)), pg_word(wrapping(plugin + PG_PLUGIN_ARG_CAP)) * PG_ARG_BYTES, I64{8})
     jet_rt_free(pg_word(wrapping(plugin + PG_PLUGIN_AREA)), PG_AREA_BYTES, I64{8})
-    jet_rt_string_drop(pg_word(wrapping(plugin + PG_PLUGIN_WIRE)))
-    jet_rt_string_drop(pg_word(wrapping(plugin + PG_PLUGIN_PATH)))
+    jet_rt_string_drop(wrapping(plugin + PG_PLUGIN_WIRE))
+    jet_rt_string_drop(wrapping(plugin + PG_PLUGIN_PATH))
     jet_rt_handle_drop_plugin_error(pg_word(wrapping(plugin + PG_PLUGIN_FAILURE)))
     instance: pg_word(wrapping(plugin + PG_PLUGIN_INST))
     if (instance != I64{0}) {
@@ -1316,7 +1319,8 @@ pg_limits_refusal: fn(fuel: I64, memory_bytes: I64, table_elements: I64, timeout
 
 // ---- argument staging --------------------------------------------------------------
 
-pg_push_arg: fn(plugin: I64, kind: I64, value: I64) {
+// Appends an argument of `kind` and returns its entry, the value unset.
+pg_arg_reserve: fn(plugin: I64, kind: I64) -> I64 {
     count: pg_word(wrapping(plugin + PG_PLUGIN_ARGS))
     capacity: pg_word(wrapping(plugin + PG_PLUGIN_ARG_CAP))
     if (count == capacity) {
@@ -1329,9 +1333,13 @@ pg_push_arg: fn(plugin: I64, kind: I64, value: I64) {
     }
     entry: wrapping(pg_word(wrapping(plugin + PG_PLUGIN_ARG_DATA)) + count * PG_ARG_BYTES)
     pg_store(entry, kind)
-    pg_store(wrapping(entry + I64{8}), value)
-    pg_store(wrapping(entry + I64{16}), I64{0})
+    pg_store(wrapping(entry + I64{32}), I64{0})
     pg_store(wrapping(plugin + PG_PLUGIN_ARGS), count + I64{1})
+    entry
+}
+
+pg_push_arg: fn(plugin: I64, kind: I64, value: I64) {
+    pg_store(wrapping(pg_arg_reserve(plugin, kind) + I64{8}), value)
 }
 
 pg_clear_args: fn(plugin: I64) {
@@ -1340,7 +1348,7 @@ pg_clear_args: fn(plugin: I64) {
     ^at: I64{0}
     loop at < count {
         entry: wrapping(data_value + at * PG_ARG_BYTES)
-        if (pg_word(entry) == I64{3}) { jet_rt_string_drop(pg_word(wrapping(entry + I64{8}))) }
+        if (pg_word(entry) == I64{3}) { jet_rt_string_drop(wrapping(entry + I64{8})) }
         at += I64{1}
     }
     pg_store(wrapping(plugin + PG_PLUGIN_ARGS), I64{0})
@@ -1359,7 +1367,7 @@ pg_clear_args: fn(plugin: I64) {
 }
 
 #Export(c) jet_plugin_arg_text: fn(plugin: I64, value: I64) {
-    pg_push_arg(plugin, I64{3}, rt_text_clone(value))
+    jet_rt_string_clone_into(wrapping(pg_arg_reserve(plugin, I64{3}) + I64{8}), value)
 }
 
 // ---- calls ----------------------------------------------------------------------------
@@ -1438,7 +1446,7 @@ pg_trap_failure: fn(instance: I64, kind: I64, name: I64, call: Bool) -> I64 {
     ^message: pg_word(wrapping(instance + PG_INST_MESSAGE))
     pg_store(wrapping(instance + PG_INST_MESSAGE), I64{0})
     if (message == I64{0}) {
-        message = rt_text_clone(rt_static_text("host/runtime failed while executing the guest"))
+        message = rt_static_text("host/runtime failed while executing the guest")
     }
     detail: jet_rt_string_builder_new()
     if (kind == PG_TRAP_GUEST) {
@@ -1499,14 +1507,14 @@ pg_invoke: fn(plugin: I64, name: I64, want: I64, error: I64) -> I64 {
 
 pg_invoke_loaded: fn(plugin: I64, name: I64, want: I64, error: I64) -> I64 {
     if (pg_word(wrapping(plugin + PG_PLUGIN_ACTIVE)) != I64{0}) {
-        pg_store(error, pg_call_failure(name, PLUGIN_ERROR_DEFECT, rt_text_clone(rt_static_text("plugin re-entry is not supported during an active call"))))
+        pg_store(error, pg_call_failure(name, PLUGIN_ERROR_DEFECT, rt_static_text("plugin re-entry is not supported during an active call")))
         return I64{0}
     }
     desc: pg_word(wrapping(plugin + PG_PLUGIN_DESC))
     instance: pg_word(wrapping(plugin + PG_PLUGIN_INST))
     record: pg_find_export(desc, name)
     if (record == I64{0}) {
-        pg_store(error, pg_call_failure(name, PLUGIN_ERROR_GUEST, rt_text_clone(rt_static_text("no exported function has this name"))))
+        pg_store(error, pg_call_failure(name, PLUGIN_ERROR_GUEST, rt_static_text("no exported function has this name")))
         return I64{0}
     }
     count: pg_word(wrapping(plugin + PG_PLUGIN_ARGS))
@@ -1555,7 +1563,7 @@ pg_invoke_loaded: fn(plugin: I64, name: I64, want: I64, error: I64) -> I64 {
         return I64{0}
     }
     if (flat > PG_MAX_FLAT || pg_word(wrapping(record + I64{72})) != I64{0}) {
-        pg_store(error, pg_call_failure(name, PLUGIN_ERROR_GUEST, rt_text_clone(rt_static_text("the export's signature is outside the supported Component Model subset"))))
+        pg_store(error, pg_call_failure(name, PLUGIN_ERROR_GUEST, rt_static_text("the export's signature is outside the supported Component Model subset")))
         return I64{0}
     }
     pg_store(wrapping(plugin + PG_PLUGIN_ACTIVE), I64{1})
@@ -1566,9 +1574,9 @@ pg_invoke_loaded: fn(plugin: I64, name: I64, want: I64, error: I64) -> I64 {
     loop at < count {
         entry: args + at * PG_ARG_BYTES
         if (pg_word(entry) == I64{3}) {
-            pointer: pg_lower_text(plugin, record, pg_word(wrapping(entry + I64{8})))
+            pointer: pg_lower_text(plugin, record, wrapping(entry + I64{8}))
             if (pointer < I64{0}) { return pg_call_trapped(plugin, name, error) }
-            pg_store(wrapping(entry + I64{16}), pointer)
+            pg_store(wrapping(entry + I64{32}), pointer)
         }
         at += I64{1}
     }
@@ -1578,8 +1586,8 @@ pg_invoke_loaded: fn(plugin: I64, name: I64, want: I64, error: I64) -> I64 {
         entry: args + at * PG_ARG_BYTES
         kind: pg_word(entry)
         if (kind == I64{3}) {
-            pg_store(wrapping(area + slot * I64{8}), pg_word(wrapping(entry + I64{16})))
-            pg_store(wrapping(area + (slot + I64{1}) * I64{8}), rt_text_len(pg_word(wrapping(entry + I64{8}))))
+            pg_store(wrapping(area + slot * I64{8}), pg_word(wrapping(entry + I64{32})))
+            pg_store(wrapping(area + (slot + I64{1}) * I64{8}), rt_text_len(wrapping(entry + I64{8})))
             slot += I64{2}
         } else {
             pg_store(wrapping(area + slot * I64{8}), pg_word(wrapping(entry + I64{8})))
@@ -1648,7 +1656,7 @@ pg_lower_text: fn(plugin: I64, record: I64, text: I64) -> I64 {
     realloc: pg_word(wrapping(record + I64{48}))
     memory_index: pg_word(wrapping(record + I64{64}))
     if (realloc < I64{0} || memory_index < I64{0}) {
-        pg_set_trap(instance, PG_TRAP_USER, rt_text_clone(rt_static_text("a string argument needs the export's realloc and memory options")))
+        pg_set_trap(instance, PG_TRAP_USER, rt_static_text("a string argument needs the export's realloc and memory options"))
         return I64{-1}
     }
     area: pg_word(wrapping(plugin + PG_PLUGIN_AREA))
@@ -1661,7 +1669,7 @@ pg_lower_text: fn(plugin: I64, record: I64, text: I64) -> I64 {
     pointer: pg_word(area) & PG_U32
     memory: pg_memory(instance, memory_index)
     if !pg_in_bounds(pointer, length, pg_word(wrapping(memory + I64{8}))) {
-        pg_set_trap(instance, PG_TRAP_USER, rt_text_clone(rt_static_text("realloc returned an out-of-bounds string buffer")))
+        pg_set_trap(instance, PG_TRAP_USER, rt_static_text("realloc returned an out-of-bounds string buffer"))
         return I64{-1}
     }
     rt_text_bytes_copy(wrapping(pg_word(memory) + pointer), rt_text_data(text), length)
@@ -1882,7 +1890,7 @@ pg_field_word: fn(code: I64, raw: I64) -> I64 {
         fields: pg_word(wrapping(record + I64{80}))
         if (fields != count) {
             pg_drop_fields(record, desc, buffer, fields)
-            pg_store(slot, pg_call_failure(name, PLUGIN_ERROR_DEFECT, rt_text_clone(rt_static_text("the export's tuple fields differ from the host's"))))
+            pg_store(slot, pg_call_failure(name, PLUGIN_ERROR_DEFECT, rt_static_text("the export's tuple fields differ from the host's")))
             status = I64{0}
         } else {
             codes: wrapping(desc + pg_word(wrapping(record + I64{88})))
@@ -1933,7 +1941,7 @@ pg_import_refusal: fn(instance: I64, kind: I64, name: I64, lead: I64, middle: I6
 }
 
 pg_host_import: fn(plugin: I64, instance: I64, record: I64, name: I64, right: I64, area: I64, count: I64) -> I64 {
-    wire: pg_word(wrapping(plugin + PG_PLUGIN_WIRE))
+    wire: wrapping(plugin + PG_PLUGIN_WIRE)
     if (right == I64{0} || !pg_holds_family(wire, right)) {
         return pg_import_refusal(instance, PG_TRAP_DENIED, name, rt_static_text("` denied: missing `"), if (right == I64{0}) { rt_static_text("authority") } else { right }, rt_static_text("`"))
     }

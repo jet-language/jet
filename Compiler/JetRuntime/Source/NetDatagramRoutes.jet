@@ -8,7 +8,7 @@ net_udp_open: fn(value: I64, operation: I64, error: I64) -> Bool {
     closed: fd_word(state, I64{16}) != I64{0}
     fd_unlock(state)
     if closed {
-        ^_: net_route_fail_take(NET_ERROR_CLOSED, operation, I64{0}, net_route_message(operation, rt_static_text(" failed: socket is closed")), I64{0}, error)
+        ^_: net_route_fail_built(NET_ERROR_CLOSED, operation, I64{0}, net_route_message(operation, rt_static_text(" failed: socket is closed")), I64{0}, error)
         return false
     }
     true
@@ -64,7 +64,6 @@ net_udp_wait: fn(state: I64, reading: Bool, operation: I64, scratch: I64, error:
 
 #Export(c) jet_net_udp_bind_addr: fn(address: I64, output: I64, error: I64) -> I64 {
     operation: rt_static_text("udp bind")
-    text: net_route_socket_text(address)
     scratch: jet_rt_alloc(I64{32}, I64{8})
     state: jet_socket_create_raw(net_word(address, I64{0}), I64{2}, I64{0}, scratch)
     ^result: I64{0}
@@ -73,14 +72,13 @@ net_udp_wait: fn(state: I64, reading: Bool, operation: I64, scratch: I64, error:
             net_put(output, I64{0}, jet_udp_socket_from_fd_raw(state))
             result = I64{1}
         } else {
-            ^_: net_route_errno(operation, text, net_word(scratch, I64{8}), error)
+            ^_: net_route_errno_socket(operation, address, net_word(scratch, I64{8}), error)
             jet_fd_drop_raw(state)
         }
     } else if (jet_scheduler_native_propagate() == I64{0}) {
-        ^_: net_route_errno(operation, text, net_word(scratch, I64{8}), error)
+        ^_: net_route_errno_socket(operation, address, net_word(scratch, I64{8}), error)
     }
     jet_rt_free(scratch, I64{32}, I64{8})
-    jet_rt_string_drop(text)
     result
 }
 
@@ -108,7 +106,7 @@ net_udp_wait: fn(state: I64, reading: Bool, operation: I64, scratch: I64, error:
     // read saturated (Int.jet int_saturated).
     milliseconds: int_saturated(milliseconds_int)
     if (milliseconds < I64{0}) {
-        return net_route_fail_take(NET_ERROR_INVALID_INPUT, operation, I64{0}, rt_text_clone(rt_static_text("network timeout must be non-negative")), I64{0}, error)
+        return net_route_fail(NET_ERROR_INVALID_INPUT, operation, I64{0}, rt_static_text("network timeout must be non-negative"), I64{0}, error)
     }
     state: net_word(value, I64{0})
     sync_mutex_lock(wrapping(state + I64{8}))
@@ -170,15 +168,17 @@ net_udp_send: fn(value: I64, data_value: I64, length: I64, address: I64, explici
                 net_put(output, I64{0}, jet_int_owned_from_i64(written))
                 result = I64{1}
             } else {
-                text: net_route_socket_text(address)
+                text: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+                net_route_socket_text_into(text, address)
                 message: jet_rt_string_builder_new()
                 jet_rt_string_builder_push(message, rt_static_text("udp send wrote "))
                 rt_text_push_number(message, written)
                 jet_rt_string_builder_push(message, rt_static_text(" of "))
                 rt_text_push_number(message, length)
                 jet_rt_string_builder_push(message, rt_static_text(" datagram bytes"))
-                ^_: net_route_fail_take(NET_ERROR_PROTOCOL, operation, text, rt_text_finish(message), I64{0}, error)
+                ^_: net_route_fail_built(NET_ERROR_PROTOCOL, operation, text, message, I64{0}, error)
                 jet_rt_string_drop(text)
+                jet_rt_free(text, RT_TEXT_VALUE_BYTES, I64{8})
             }
             break
         }
@@ -188,9 +188,7 @@ net_udp_send: fn(value: I64, data_value: I64, length: I64, address: I64, explici
                 break
             }
         } else {
-            text: net_route_socket_text(address)
-            ^_: net_route_errno(operation, text, code, error)
-            jet_rt_string_drop(text)
+            ^_: net_route_errno_socket(operation, address, code, error)
             break
         }
     }
@@ -258,7 +256,7 @@ net_udp_send: fn(value: I64, data_value: I64, length: I64, address: I64, explici
     }
     if (result == I64{0} && jet_scheduler_native_propagate() == I64{0}) {
         if (count == I64{0}) {
-            ^_: net_route_fail_take(NET_ERROR_INVALID_INPUT, operation, address, rt_text_clone(rt_static_text("could not resolve to any addresses")), I64{0}, error)
+            ^_: net_route_fail(NET_ERROR_INVALID_INPUT, operation, address, rt_static_text("could not resolve to any addresses"), I64{0}, error)
         } else { ^_: net_route_errno(operation, address, code, error) }
     }
     if (count != I64{0}) { jet_rt_free(rows, count * I64{56}, I64{8}) }

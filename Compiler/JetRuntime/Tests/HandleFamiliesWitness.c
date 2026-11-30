@@ -14,10 +14,10 @@ _Static_assert(WS_MESSAGE_U8_STRIDE==1 || WS_MESSAGE_U8_STRIDE==8,"native U8 str
 typedef struct { unsigned char *data; int64_t length,capacity,cache; } Text;
 typedef struct { int64_t length,capacity; unsigned char *data; } Bytes;
 typedef struct { int64_t kind,limit; Text *operation; } WsError;
-typedef struct { int64_t kind; union { Text *text; Bytes *bytes; int64_t code; } payload; Text *reason; } Message;
+typedef struct { int64_t kind; union { JetString text; Bytes *bytes; int64_t code; } payload; JetString reason; } Message;
 typedef struct { int64_t kind; Text *reason; } Failure;
 _Static_assert(sizeof(WsError)==24 && offsetof(WsError,operation)==16,"WsABI error");
-_Static_assert(sizeof(Message)==24 && offsetof(Message,reason)==16,"WsABI message");
+_Static_assert(sizeof(Message)==56 && offsetof(Message,reason)==32,"WsABI message");
 _Static_assert(sizeof(Failure)==16 && offsetof(Failure,reason)==8,"CoreEnumABI TASK_FAILURE");
 extern void jet_rt_alloc_init(void);
 extern void *jet_rt_alloc(int64_t,int64_t);
@@ -25,6 +25,7 @@ extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);
 extern Text *jet_rt_string_from_static(const void *,int64_t);
 extern void jet_rt_string_drop(Text *);
 extern Bytes *jet_rt_bytes_unpack(const void *,int64_t);
+extern void jet_rt_string_from_static_into(JetString *,const void *,int64_t);
 #define UNIT_DECL(T) \
 extern int64_t *jet_rt_handle_clone_##T(int64_t *); \
 extern void jet_rt_handle_drop_##T(int64_t *); \
@@ -100,19 +101,22 @@ static void ws_error_cases(void) {
     jet_rt_handle_drop_jet_ws_error(NULL);
 }
 static void watch_message(Message *m) {
-    watch(m,24,8);
-    if(m->kind==0) watch_text(m->payload.text);
+    watch(m,56,8);
+    if(m->kind==0) jet_string_watch_blocks(&m->payload.text,watch);
     else if(m->kind==1) { Bytes *b=m->payload.bytes;watch(b,24,8);if(b->capacity) watch(b->data,b->capacity*WS_MESSAGE_U8_STRIDE,8); }
-    else watch_text(m->reason);
+    else jet_string_watch_blocks(&m->reason,watch);
 }
+// Flipping the first byte of an inline value changes its text and nothing it owns.
+static void flip_inline(JetString *v) { assert(jet_string_is_inline(v) && jet_string_len(v)>0);((unsigned char *)v)[0]^=1; }
 static void ws_message_cases(void) {
     for(int64_t kind=0;kind<3;++kind) for(int empty=0;empty<2;++empty) {
-        Message *a=jet_rt_alloc(24,8);a->kind=kind;a->reason=NULL;
-        if(kind==0) a->payload.text=text(empty?"":"text\"\n");
+        Message *a=jet_rt_alloc(56,8);memset(a,0,56);a->kind=kind;
+        if(kind==0) { const char *s=empty?"":"text\"\n";jet_rt_string_from_static_into(&a->payload.text,s,(int64_t)strlen(s)); }
         else if(kind==1) { const unsigned char data[]={0,128,255};a->payload.bytes=jet_rt_bytes_unpack(data,empty?0:3); }
-        else { a->payload.code=INT64_MIN;a->reason=text(empty?"":"close reason"); }
+        else { const char *s=empty?"":"close reason";a->payload.code=INT64_MIN;jet_rt_string_from_static_into(&a->reason,s,(int64_t)strlen(s)); }
         Message *b=jet_rt_handle_clone_jet_ws_message(a);assert(a!=b && jet_rt_handle_eq_jet_ws_message(a,a) && jet_rt_handle_eq_jet_ws_message(a,b));
-        if(kind==0) { assert(a->payload.text==b->payload.text && owners(a->payload.text)==2);if(!empty) { Text *shared=b->payload.text;b->payload.text=flipped(shared);assert(!jet_rt_handle_eq_jet_ws_message(a,b));jet_rt_string_drop(b->payload.text);b->payload.text=shared; } }
+        // Short texts clone as inline copies of the same bytes.
+        if(kind==0) { assert(jet_string_is_inline(&b->payload.text) && !memcmp(&a->payload.text,&b->payload.text,sizeof(JetString)));if(!empty) { flip_inline(&b->payload.text);assert(!jet_rt_handle_eq_jet_ws_message(a,b));flip_inline(&b->payload.text); } }
         else if(kind==1) {
             assert(a->payload.bytes!=b->payload.bytes);if(!empty) {
                 assert(a->payload.bytes->data!=b->payload.bytes->data);
@@ -120,7 +124,7 @@ static void ws_message_cases(void) {
                 b->payload.bytes->data[WS_MESSAGE_U8_STRIDE]=7;assert(!jet_rt_handle_eq_jet_ws_message(a,b));b->payload.bytes->data[WS_MESSAGE_U8_STRIDE]=128;
                 b->payload.bytes->length=2;assert(!jet_rt_handle_eq_jet_ws_message(a,b));b->payload.bytes->length=3;
             }
-        } else { assert(a->reason==b->reason && owners(a->reason)==2);b->payload.code=INT64_MAX;assert(!jet_rt_handle_eq_jet_ws_message(a,b));b->payload.code=INT64_MIN;if(!empty) { Text *shared=b->reason;b->reason=flipped(shared);assert(!jet_rt_handle_eq_jet_ws_message(a,b));jet_rt_string_drop(b->reason);b->reason=shared; } }
+        } else { assert(jet_string_is_inline(&b->reason) && !memcmp(&a->reason,&b->reason,sizeof(JetString)));b->payload.code=INT64_MAX;assert(!jet_rt_handle_eq_jet_ws_message(a,b));b->payload.code=INT64_MIN;if(!empty) { flip_inline(&b->reason);assert(!jet_rt_handle_eq_jet_ws_message(a,b));flip_inline(&b->reason); } }
         b->kind=(kind+1)%3;assert(!jet_rt_handle_eq_jet_ws_message(a,b));b->kind=kind;
         watch_message(a);watch_message(b);unsigned before=intercepted;jet_rt_handle_drop_jet_ws_message(a);jet_rt_handle_drop_jet_ws_message(b);freed(before);
     }

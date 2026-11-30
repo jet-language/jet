@@ -23,7 +23,7 @@ typedef struct { int64_t family; unsigned char octets[16]; int64_t port, flow, s
 typedef struct { int64_t lock, number, closed; void *path, *buffer; int64_t capacity, filled, position, references; } FD;
 typedef struct { FD *fd; int64_t reserved, read_shutdown, write_shutdown, read_ms, write_ms, mutex; } Stream;
 typedef struct { FD *fd; } Listener;
-typedef struct { JET_TEXT_SLOT(Text, operation); int64_t address_present; JET_TEXT_SLOT(Text, address); int64_t name_present; JET_TEXT_SLOT(Text, name); JET_TEXT_SLOT(Text, message); int64_t present, code; } Detail;
+typedef struct { JetString operation; int64_t address_present; JetString address; int64_t name_present; JetString name; JetString message; int64_t present, code; } Detail;
 typedef struct { int64_t tag; Detail *payload; } Error;
 _Static_assert(sizeof(Address) == 56 && sizeof(Stream) == 56 && sizeof(FD) == 72, "native network carriers");
 extern void jet_rt_host_arguments(int64_t, char **, char **);
@@ -86,10 +86,14 @@ static void value_is(JetString *v, const char *s) {
     assert(jet_string_len(v) == (int64_t)strlen(s) && !memcmp(jet_string_data(v), s, strlen(s)));
     jet_rt_string_drop((Text *)v);
 }
+/* Checks a String field a failure detail holds; the detail keeps owning it. */
+static void field_is(const JetString *v, const char *s) {
+    assert(jet_string_len(v) == (int64_t)strlen(s) && !memcmp(jet_string_data(v), s, strlen(s)));
+}
 static void failure(Error **e, int64_t tag, const char *operation, const char *message) {
     assert(*e && (*e)->tag == tag);
-    text_is((*e)->payload->operation, operation);
-    if (message) text_is((*e)->payload->message, message);
+    field_is(&(*e)->payload->operation, operation);
+    if (message) field_is(&(*e)->payload->message, message);
     jet_rt_handle_drop_jet_net_error(*e);
     *e = NULL;
 }
@@ -167,7 +171,8 @@ static void handles(Listener *listener, Address *address) {
     assert(unlink(filename) == 0);
     assert(jet_net_sendfile(client, path, &count, &error) == 0);
     assert(error->payload->present && error->payload->code == 2);
-    text_is(error->payload->address, filename);
+    assert(error->payload->address_present);
+    field_is(&error->payload->address, filename);
     failure(&error, 14, "tcp sendfile open", NULL);
     jet_rt_string_drop(path);
     assert(jet_net_tcp_read_bytes(server, 0, &bytes, &length, &error) == 1 && length == 0);
@@ -253,10 +258,10 @@ int main(void) {
     jet_rt_handle_drop_jet_tcp_stream(stream);
     stream = NULL;
     assert(jet_net_tcp_connect_timeout(address, -1, &stream, &error) == 0 && !stream);
-    assert(error->payload->address);
+    assert(error->payload->address_present);
     failure(&error, 0, "tcp connect", "network timeout must be non-negative");
     assert(jet_net_tcp_connect_timeout(address, 0, &stream, &error) == 0 && !stream);
-    assert(!error->payload->address && !error->payload->present);
+    assert(!error->payload->address_present && !error->payload->present);
     failure(&error, 8, "tcp connect", "deadline exceeded while waiting in tcp connect");
     assert(jet_net_tcp_connect_addr(address, &stream, &error) == 1);
     accept_drop(listener, &error);
@@ -282,7 +287,8 @@ int main(void) {
     jet_rt_handle_drop_jet_tcp_listener(listener);
     assert(jet_net_tcp_connect(endpoint_text, &stream, &error) == 0);
     assert(error->payload->present && error->payload->code == 111);
-    text_is(error->payload->address, endpoint);
+    assert(error->payload->address_present);
+    field_is(&error->payload->address, endpoint);
     failure(&error, 4, "tcp connect", NULL);
     jet_rt_handle_drop_jet_socket_addr(address);
     jet_rt_string_drop(endpoint_text);

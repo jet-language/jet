@@ -1,12 +1,15 @@
 // WsError's carrier and tags live in CoreEnumABI.jet; WsMessage and WsConn80
-// are runtime-private carriers owned here.
-WS_MESSAGE_BYTES: I64{24}
+// are runtime-private carriers owned here. WsMessage56: a text message's
+// payload is its 24-byte String value; a binary payload is the byte list and
+// a close payload the status code, each the slot's first word; a close
+// message's reason is a String value.
+WS_MESSAGE_BYTES: I64{56}
 
 WS_MESSAGE_TAG: I64{0}
 
 WS_MESSAGE_PAYLOAD: I64{8}
 
-WS_MESSAGE_REASON: I64{16}
+WS_MESSAGE_REASON: I64{32}
 
 // WsConn80: the Stream64 it owns, whether it is the client (which masks the
 // frames it sends), closed, the per-operation I/O timeout, the read buffer
@@ -124,15 +127,16 @@ WS_CONN_HUB: I64{72}
 
 #Export(c) jet_rt_handle_clone_jet_ws_message: fn(value: I64) -> I64 {
     kind: dyn_word(wrapping(value + WS_MESSAGE_TAG))
-    ^payload: dyn_word(wrapping(value + WS_MESSAGE_PAYLOAD))
-    ^reason: I64{0}
-    if (kind == I64{0}) { payload = rt_text_clone(payload) } else if (kind == I64{1}) {
-        payload = data_sequence_clone(payload, DYN_BYTE_LIST)
-    } else { reason = rt_text_clone(dyn_word(wrapping(value + WS_MESSAGE_REASON))) }
     result: jet_rt_alloc(WS_MESSAGE_BYTES, I64{8})
     dyn_store(wrapping(result + WS_MESSAGE_TAG), kind)
-    dyn_store(wrapping(result + WS_MESSAGE_PAYLOAD), payload)
-    dyn_store(wrapping(result + WS_MESSAGE_REASON), reason)
+    if (kind == I64{0}) {
+        jet_rt_string_clone_into(wrapping(result + WS_MESSAGE_PAYLOAD), wrapping(value + WS_MESSAGE_PAYLOAD))
+    } else if (kind == I64{1}) {
+        dyn_store(wrapping(result + WS_MESSAGE_PAYLOAD), data_sequence_clone(dyn_word(wrapping(value + WS_MESSAGE_PAYLOAD)), DYN_BYTE_LIST))
+    } else {
+        dyn_store(wrapping(result + WS_MESSAGE_PAYLOAD), dyn_word(wrapping(value + WS_MESSAGE_PAYLOAD)))
+        jet_rt_string_clone_into(wrapping(result + WS_MESSAGE_REASON), wrapping(value + WS_MESSAGE_REASON))
+    }
     result
 }
 
@@ -141,22 +145,21 @@ WS_CONN_HUB: I64{72}
         return
     }
     kind: dyn_word(wrapping(value + WS_MESSAGE_TAG))
-    payload: dyn_word(wrapping(value + WS_MESSAGE_PAYLOAD))
-    if (kind == I64{0}) { jet_rt_string_drop(payload) } else if (kind == I64{1}) {
-        data_sequence_drop(payload, DYN_BYTE_LIST)
-    } else { jet_rt_string_drop(dyn_word(wrapping(value + WS_MESSAGE_REASON))) }
+    if (kind == I64{0}) { jet_rt_string_drop(wrapping(value + WS_MESSAGE_PAYLOAD)) } else if (kind == I64{1}) {
+        data_sequence_drop(dyn_word(wrapping(value + WS_MESSAGE_PAYLOAD)), DYN_BYTE_LIST)
+    } else { jet_rt_string_drop(wrapping(value + WS_MESSAGE_REASON)) }
     jet_rt_free(value, WS_MESSAGE_BYTES, I64{8})
 }
 
 #Export(c) jet_rt_handle_eq_jet_ws_message: fn(left: I64, right: I64) -> Bool {
     kind: dyn_word(wrapping(left + WS_MESSAGE_TAG))
     if kind != dyn_word(wrapping(right + WS_MESSAGE_TAG)) { return false }
+    if (kind == I64{0}) { return jet_rt_string_eq(wrapping(left + WS_MESSAGE_PAYLOAD), wrapping(right + WS_MESSAGE_PAYLOAD)) }
     a: dyn_word(wrapping(left + WS_MESSAGE_PAYLOAD))
     b: dyn_word(wrapping(right + WS_MESSAGE_PAYLOAD))
-    if (kind == I64{0}) { return jet_rt_string_eq(a, b) }
     if (kind == I64{2}) {
         if a != b { return false }
-        return jet_rt_string_eq(dyn_word(wrapping(left + WS_MESSAGE_REASON)), dyn_word(wrapping(right + WS_MESSAGE_REASON)))
+        return jet_rt_string_eq(wrapping(left + WS_MESSAGE_REASON), wrapping(right + WS_MESSAGE_REASON))
     }
     length: dyn_word(wrapping(a + DATA_SEQUENCE_LENGTH))
     if length != dyn_word(wrapping(b + DATA_SEQUENCE_LENGTH)) { return false }

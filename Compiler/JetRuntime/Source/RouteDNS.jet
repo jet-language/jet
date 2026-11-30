@@ -67,7 +67,7 @@ dns_slice_ms: fn(deadline: I64, name: I64, error: I64) -> I64 {
 dns_deadline_after: fn(milliseconds: I64, error: I64) -> I64 {
     now: sync_now_ns()
     if (milliseconds > (I64{9223372036854775807} - now) /% I64{1000000}) {
-        return dns_fail(error, rt_text_clone(rt_static_text("network timeout exceeds platform range")))
+        return dns_fail(error, rt_static_text("network timeout exceeds platform range"))
     }
     now + milliseconds * I64{1000000}
 }
@@ -75,7 +75,7 @@ dns_deadline_after: fn(milliseconds: I64, error: I64) -> I64 {
 // jet_net_timeout(ms) bounded by the ambient task deadline (query/system).
 dns_lookup_deadline: fn(milliseconds: I64, name: I64, error: I64) -> I64 {
     if (milliseconds < I64{0}) {
-        return dns_fail(error, rt_text_clone(rt_static_text("network timeout must be non-negative")))
+        return dns_fail(error, rt_static_text("network timeout must be non-negative"))
     }
     ^timeout: milliseconds
     if jet_ctx_deadline_present() {
@@ -452,7 +452,8 @@ dns_tcp_exchange: fn(server: I64, request: I64, deadline: I64, name: I64, error:
     if (remaining == I64{0}) { return I64{0} }
     scratch: jet_rt_alloc(I64{32}, I64{8})
     thread_zero(scratch, I64{32})
-    shown: net_route_socket_text(server)
+    shown: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+    net_route_socket_text_into(shown, server)
     state: jet_socket_create_raw(net_word(server, I64{0}), I64{1}, I64{0}, scratch)
     ^failure: I64{0}
     if (state == I64{0}) {
@@ -490,6 +491,7 @@ dns_tcp_exchange: fn(server: I64, request: I64, deadline: I64, name: I64, error:
         }
     }
     jet_rt_string_drop(shown)
+    jet_rt_free(shown, RT_TEXT_VALUE_BYTES, I64{8})
     if (failure != I64{0}) {
         jet_fd_drop_raw(state)
         jet_rt_free(scratch, I64{32}, I64{8})
@@ -617,7 +619,7 @@ dns_query: fn(server: I64, name: I64, qtype: I64, milliseconds: I64, packet_out:
     if (failure == I64{0}) {
         random: jet_rt_alloc(I64{8}, I64{8})
         if (rt_crypto_entropy_fill(random, I64{2}) != I64{0}) {
-            failure = rt_text_clone(rt_static_text("DNS transaction ID needs operating-system cryptographic randomness"))
+            failure = rt_static_text("DNS transaction ID needs operating-system cryptographic randomness")
         } else {
             txid = (rt_text_byte(random) << I64{8}) | rt_text_byte(wrapping(random + I64{1}))
             header: jet_rt_alloc(I64{16}, I64{8})
@@ -727,7 +729,7 @@ dns_record_name: fn(packet: I64, record: I64, error: I64) -> I64 {
 // (count in `count_out`); false with the message.
 dns_matching: fn(packet: I64, records: I64, count: I64, name: I64, qtype: I64, indices_out: I64, count_out: I64, error: I64) -> Bool {
     ^current: rt_text_copy(rt_text_data(name), dns_trim_dots_length(name))
-    visited: jet_rt_alloc(I64{17} * I64{8}, I64{8})
+    visited: jet_rt_alloc(I64{17} * RT_TEXT_VALUE_BYTES, I64{8})
     ^visits: I64{0}
     ^hops: I64{0}
     ^result: false
@@ -737,7 +739,7 @@ dns_matching: fn(packet: I64, records: I64, count: I64, name: I64, qtype: I64, i
         ^seen: false
         ^at: I64{0}
         loop at < visits {
-            prior: trap_word(wrapping(visited + at * I64{8}))
+            prior: wrapping(visited + at * RT_TEXT_VALUE_BYTES)
             if dns_caseless_equal(rt_text_data(prior), rt_text_len(prior), rt_text_data(current), rt_text_len(current)) {
                 seen = true
             }
@@ -747,7 +749,7 @@ dns_matching: fn(packet: I64, records: I64, count: I64, name: I64, qtype: I64, i
             ^_: dns_protocol(error, rt_static_text("cyclic DNS CNAME chain"))
             break
         }
-        trap_store(wrapping(visited + visits * I64{8}), rt_text_clone(current))
+        jet_rt_string_clone_into(wrapping(visited + visits * RT_TEXT_VALUE_BYTES), current)
         visits += I64{1}
         ^found: I64{0}
         at = I64{0}
@@ -803,9 +805,9 @@ dns_matching: fn(packet: I64, records: I64, count: I64, name: I64, qtype: I64, i
     }
     loop visits > (I64{0}) {
         visits -= I64{1}
-        jet_rt_string_drop(trap_word(wrapping(visited + visits * I64{8})))
+        jet_rt_string_drop(wrapping(visited + visits * RT_TEXT_VALUE_BYTES))
     }
-    jet_rt_free(visited, I64{17} * I64{8}, I64{8})
+    jet_rt_free(visited, I64{17} * RT_TEXT_VALUE_BYTES, I64{8})
     jet_rt_string_drop(current)
     result
 }
@@ -985,18 +987,23 @@ dns_ptr_at: fn(server: I64, name: I64, milliseconds: I64, data_out: I64, length_
     dns_ok_list(data_out, length_out, texts, count)
 }
 
-// DNSSRV32: priority@0, weight@8, port@16 (raw words), owned target@24.
-dns_srv_new: fn(priority: I64, weight: I64, port: I64, target: I64) -> I64 {
-    value: jet_rt_alloc(I64{32}, I64{8})
+// DNSSRV48: priority@0, weight@8, port@16 (raw words), owned String value
+// target@24. The caller fills the target slot.
+DNS_SRV_BYTES: I64{48}
+DNS_SRV_TARGET: I64{24}
+
+dns_srv_new: fn(priority: I64, weight: I64, port: I64) -> I64 {
+    value: jet_rt_alloc(DNS_SRV_BYTES, I64{8})
     trap_store(value, priority)
     trap_store(wrapping(value + I64{8}), weight)
     trap_store(wrapping(value + I64{16}), port)
-    trap_store(wrapping(value + I64{24}), target)
     value
 }
 
 #Export(c) jet_rt_record_new_jet_dns_srv: fn(priority: I64, weight: I64, port: I64, target: I64) -> I64 {
-    dns_srv_new(jet_int_owned_to_i64(priority), jet_int_owned_to_i64(weight), jet_int_owned_to_i64(port), rt_text_clone(target))
+    value: dns_srv_new(jet_int_owned_to_i64(priority), jet_int_owned_to_i64(weight), jet_int_owned_to_i64(port))
+    jet_rt_string_clone_into(wrapping(value + DNS_SRV_TARGET), target)
+    value
 }
 
 #Export(c) jet_rt_record_get_jet_dns_srv_priority: fn(value: I64) -> I64 {
@@ -1012,19 +1019,21 @@ dns_srv_new: fn(priority: I64, weight: I64, port: I64, target: I64) -> I64 {
 }
 
 #Export(c) jet_rt_record_get_jet_dns_srv_target_into: fn(out: I64, value: I64) {
-    jet_rt_string_clone_into(out, trap_word(wrapping(value + I64{24})))
+    jet_rt_string_clone_into(out, wrapping(value + DNS_SRV_TARGET))
 }
 
 #Export(c) jet_rt_handle_clone_jet_dns_srv: fn(value: I64) -> I64 {
-    dns_srv_new(trap_word(value), trap_word(wrapping(value + I64{8})), trap_word(wrapping(value + I64{16})), rt_text_clone(trap_word(wrapping(value + I64{24}))))
+    result: dns_srv_new(trap_word(value), trap_word(wrapping(value + I64{8})), trap_word(wrapping(value + I64{16})))
+    jet_rt_string_clone_into(wrapping(result + DNS_SRV_TARGET), wrapping(value + DNS_SRV_TARGET))
+    result
 }
 
 #Export(c) jet_rt_handle_drop_jet_dns_srv: fn(value: I64) {
     if (value == I64{0}) {
         return
     }
-    jet_rt_string_drop(trap_word(wrapping(value + I64{24})))
-    jet_rt_free(value, I64{32}, I64{8})
+    jet_rt_string_drop(wrapping(value + DNS_SRV_TARGET))
+    jet_rt_free(value, DNS_SRV_BYTES, I64{8})
 }
 
 // "DNSSRV(priority=, weight=, port=, target=)".
@@ -1037,7 +1046,7 @@ dns_srv_new: fn(priority: I64, weight: I64, port: I64, target: I64) -> I64 {
     jet_rt_string_builder_push(text, rt_static_text(", port="))
     rt_text_push_number(text, trap_word(wrapping(value + I64{16})))
     jet_rt_string_builder_push(text, rt_static_text(", target="))
-    jet_rt_string_builder_push(text, trap_word(wrapping(value + I64{24})))
+    jet_rt_string_builder_push(text, wrapping(value + DNS_SRV_TARGET))
     jet_rt_string_builder_push(text, rt_static_text(")"))
     rt_text_settle(out, text)
 }
@@ -1068,7 +1077,9 @@ dns_srv_at: fn(server: I64, name: I64, milliseconds: I64, data_out: I64, length_
             ^_: dns_protocol(error, rt_static_text("DNS SRV record length mismatch"))
             break
         }
-        trap_store(wrapping(handles + built * I64{8}), dns_srv_new(priority, weight, port, target))
+        record: dns_srv_new(priority, weight, port)
+        rt_text_settle(wrapping(record + DNS_SRV_TARGET), target)
+        trap_store(wrapping(handles + built * I64{8}), record)
         built += I64{1}
     }
     jet_rt_free(position, I64{8}, I64{8})
@@ -1094,12 +1105,12 @@ dns_srv_at: fn(server: I64, name: I64, milliseconds: I64, data_out: I64, length_
 // Pure resolv.conf parser: every "nameserver <ip>" (text before '#',
 // whitespace fields; brackets trimmed; IPv4/IPv6 literals only) as
 // "ip:53"/"[ip]:53", sorted and deduplicated. Returns the count;
-// `servers_out` owns the text buffer and its capacity word.
+// `servers_out` owns the buffer of String values and its capacity.
 dns_parse_resolv_conf: fn(text: I64, servers_out: I64) -> I64 {
     data_value: rt_text_data(text)
     size: rt_text_len(text)
     ^capacity: I64{8}
-    ^servers: jet_rt_alloc(capacity * I64{8}, I64{8})
+    ^servers: jet_rt_alloc(capacity * RT_TEXT_VALUE_BYTES, I64{8})
     ^count: I64{0}
     ^start: I64{0}
     loop start < size {
@@ -1144,47 +1155,47 @@ dns_parse_resolv_conf: fn(text: I64, servers_out: I64) -> I64 {
                 host_end -= I64{1}
             }
             host: rt_text_copy(wrapping(data_value + host_start), host_end - host_start)
-            shown: dns_server_text(host)
+            address: dns_server_address(host)
             jet_rt_string_drop(host)
-            if (shown != I64{0}) {
+            if (address != I64{0}) {
                 if (count == capacity) {
-                    grown: jet_rt_alloc(capacity * I64{16}, I64{8})
-                    coll_copy(servers, grown, capacity * I64{8})
-                    jet_rt_free(servers, capacity * I64{8}, I64{8})
+                    grown: jet_rt_alloc(capacity * I64{2} * RT_TEXT_VALUE_BYTES, I64{8})
+                    coll_copy(servers, grown, capacity * RT_TEXT_VALUE_BYTES)
+                    jet_rt_free(servers, capacity * RT_TEXT_VALUE_BYTES, I64{8})
                     servers = grown
                     capacity *= I64{2}
                 }
-                trap_store(wrapping(servers + count * I64{8}), shown)
+                net_route_socket_text_into(wrapping(servers + count * RT_TEXT_VALUE_BYTES), address)
+                jet_rt_free(address, I64{56}, I64{8})
                 count += I64{1}
             }
         }
         start = end + I64{1}
     }
-    // Sort (byte order) and drop adjacent duplicates.
+    // Sort (byte order) by swapping neighbouring values, then drop adjacent
+    // duplicates.
     ^i: I64{1}
     loop i < count {
-        item: trap_word(wrapping(servers + i * I64{8}))
         ^j: i
-        loop j > (I64{0}) && jet_rt_string_compare(trap_word(wrapping(servers + (j - I64{1}) * I64{8})), item) > (I64{0}) {
-            trap_store(wrapping(servers + j * I64{8}), trap_word(wrapping(servers + (j - I64{1}) * I64{8})))
+        loop j > (I64{0}) && jet_rt_string_compare(wrapping(servers + (j - I64{1}) * RT_TEXT_VALUE_BYTES), wrapping(servers + j * RT_TEXT_VALUE_BYTES)) > (I64{0}) {
+            dns_value_swap(wrapping(servers + (j - I64{1}) * RT_TEXT_VALUE_BYTES), wrapping(servers + j * RT_TEXT_VALUE_BYTES))
             j -= I64{1}
         }
-        trap_store(wrapping(servers + j * I64{8}), item)
         i += I64{1}
     }
     ^kept: I64{0}
     i = I64{0}
     loop i < count {
-        item: trap_word(wrapping(servers + i * I64{8}))
-        if (kept > I64{0} && jet_rt_string_eq(trap_word(wrapping(servers + (kept - I64{1}) * I64{8})), item)) {
+        item: wrapping(servers + i * RT_TEXT_VALUE_BYTES)
+        if (kept > I64{0} && jet_rt_string_eq(wrapping(servers + (kept - I64{1}) * RT_TEXT_VALUE_BYTES), item)) {
             jet_rt_string_drop(item)
         } else {
-            trap_store(wrapping(servers + kept * I64{8}), item)
+            if (kept != i) { coll_copy(item, wrapping(servers + kept * RT_TEXT_VALUE_BYTES), RT_TEXT_VALUE_BYTES) }
             kept += I64{1}
         }
         i += I64{1}
     }
-    // The buffer keeps its full capacity; callers free capacity words.
+    // The buffer keeps its full capacity; callers free capacity values.
     trap_store(servers_out, servers)
     trap_store(wrapping(servers_out + I64{8}), capacity)
     kept
@@ -1192,7 +1203,7 @@ dns_parse_resolv_conf: fn(text: I64, servers_out: I64) -> I64 {
 
 // + jet_net_dns_system_servers (Linux): reads /etc/resolv.conf and parses it
 // via `dns_parse_resolv_conf`. Returns the count; `servers_out` owns the
-// text buffer.
+// buffer of String values.
 dns_system_servers: fn(servers_out: I64) -> I64 {
     jet_rt_world_reject_uncontrolled(I64{1})
     trap_store(servers_out, I64{0})
@@ -1214,8 +1225,9 @@ dns_space_width: fn(at: I64) -> I64 {
     if unicode_is_white_space(rt_text_decode(at)) { rt_text_width(at) } else { I64{0} }
 }
 
-// jet_net_dns_socket_addr: an IP literal (no scope) as its port-53 text.
-dns_server_text: fn(host: I64) -> I64 {
+// jet_net_dns_socket_addr: an IP literal (no scope) as its port-53 Socket56
+// address (the caller frees it), or 0.
+dns_server_address: fn(host: I64) -> I64 {
     if testing_has_nul(host) { return I64{0} }
     name: fd_c_path(host)
     address: jet_rt_alloc(I64{56}, I64{8})
@@ -1231,18 +1243,27 @@ dns_server_text: fn(host: I64) -> I64 {
     }
     net_put(address, I64{0}, family)
     net_put(address, I64{24}, I64{53})
-    text: net_route_socket_text(address)
-    jet_rt_free(address, I64{56}, I64{8})
-    text
+    address
+}
+
+// Exchanges two String values in place; ownership moves with the bytes.
+dns_value_swap: fn(left: I64, right: I64) {
+    ^at: I64{0}
+    loop at < RT_TEXT_VALUE_BYTES {
+        word: trap_word(wrapping(left + at))
+        trap_store(wrapping(left + at), trap_word(wrapping(right + at)))
+        trap_store(wrapping(right + at), word)
+        at += I64{8}
+    }
 }
 
 dns_servers_drop: fn(servers: I64, count: I64, capacity: I64) {
     ^at: I64{0}
     loop at < count {
-        jet_rt_string_drop(trap_word(wrapping(servers + at * I64{8})))
+        jet_rt_string_drop(wrapping(servers + at * RT_TEXT_VALUE_BYTES))
         at += I64{1}
     }
-    jet_rt_free(servers, capacity * I64{8}, I64{8})
+    jet_rt_free(servers, capacity * RT_TEXT_VALUE_BYTES, I64{8})
 }
 
 // txt/ptr/srv over the system servers: the first server that answers wins;
@@ -1251,7 +1272,7 @@ dns_system_lookup_kind: fn(name: I64, milliseconds: I64, kind: I64, data_out: I6
     native: dns_milliseconds(milliseconds)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     if (native < I64{0}) {
-        return dns_fail(error, rt_text_clone(rt_static_text("network timeout must be non-negative")))
+        return dns_fail(error, rt_static_text("network timeout must be non-negative"))
     }
     deadline: dns_deadline_after(native, error)
     if (deadline == I64{0}) { return I64{0} }
@@ -1266,11 +1287,11 @@ dns_system_lookup_kind: fn(name: I64, milliseconds: I64, kind: I64, data_out: I6
     }
     if (count == I64{0}) {
         if (trap_word(list) != I64{0}) {
-            jet_rt_free(trap_word(list), trap_word(wrapping(list + I64{8})) * I64{8}, I64{8})
+            jet_rt_free(trap_word(list), trap_word(wrapping(list + I64{8})) * RT_TEXT_VALUE_BYTES, I64{8})
         }
         jet_rt_free(list, I64{16}, I64{8})
         message: if (kind == I64{0}) { rt_static_text("host DNS configuration has no resolver for TXT lookup") } else if (kind == I64{1}) { rt_static_text("host DNS configuration has no resolver for PTR lookup") } else { rt_static_text("host DNS configuration has no resolver for SRV lookup") }
-        return dns_fail(error, rt_text_clone(message))
+        return dns_fail(error, message)
     }
     servers: trap_word(list)
     capacity: trap_word(wrapping(list + I64{8}))
@@ -1287,7 +1308,7 @@ dns_system_lookup_kind: fn(name: I64, milliseconds: I64, kind: I64, data_out: I6
         }
         // Duration.as_millis truncates.
         budget: remaining /% I64{1000000}
-        server: trap_word(wrapping(servers + at * I64{8}))
+        server: wrapping(servers + at * RT_TEXT_VALUE_BYTES)
         status: if (kind == I64{0}) { dns_txt_at(server, name, budget, data_out, length_out, error) } else if (kind == I64{1}) { dns_ptr_at(server, name, budget, data_out, length_out, error) } else { dns_srv_at(server, name, budget, data_out, length_out, error) }
         if (status == I64{1}) {
             result = I64{1}
@@ -1351,7 +1372,7 @@ dns_system_addresses: fn(name: I64, milliseconds: I64, rows_out: I64, count_out:
     if (status == LK_TIMEOUT) { return dns_timed_out(name, error) }
     failure: net_gai_error(status, code)
     ^_: dns_fail(error, dns_named(rt_static_text("DNS lookup for `"), name, rt_static_text("` failed: ")))
-    jet_rt_string_builder_push(trap_word(error), net_word(failure, I64{24}))
+    jet_rt_string_builder_push(trap_word(error), wrapping(failure + RESOLVE_ERROR_MESSAGE))
     jet_rt_handle_drop_jet_resolve_error(failure)
     I64{0}
 }
@@ -1439,15 +1460,12 @@ dns_text_contains: fn(text: I64, needle: I64) -> Bool {
     rt_text_find(text, needle, I64{0}, false) >= I64{0}
 }
 
-// detail("dns", None, Some(name), message, None); takes `message`.
+// detail("dns", None, Some(name), message, None); takes the `message` handle
+// the lookup left in its failure word.
 dns_net_detail_take: fn(name: I64, message: I64) -> I64 {
-    value: jet_rt_alloc(NET_DETAIL_BYTES, I64{8})
-    net_put(value, NET_DETAIL_OPERATION, rt_text_clone(rt_static_text("dns")))
-    net_put(value, NET_DETAIL_ADDRESS, I64{0})
-    net_put(value, NET_DETAIL_NAME, rt_text_clone(name))
-    net_put(value, NET_DETAIL_MESSAGE, message)
-    net_put(value, NET_DETAIL_OS_CODE_PRESENT, I64{0})
-    net_put(value, NET_DETAIL_OS_CODE, I64{0})
+    value: net_route_detail_new(rt_static_text("dns"), I64{0}, I64{0})
+    net_optional_text_put(value, NET_DETAIL_NAME_PRESENT, NET_DETAIL_NAME, name)
+    rt_text_settle(wrapping(value + NET_DETAIL_MESSAGE), message)
     value
 }
 
@@ -1507,5 +1525,5 @@ dns_net_result: fn(status: I64, name: I64, error: I64) -> I64 {
 }
 
 #Export(c) jet_net_dns_srv_target_into: fn(out: I64, value: I64) {
-    jet_rt_string_clone_into(out, trap_word(wrapping(value + I64{24})))
+    jet_rt_string_clone_into(out, wrapping(value + DNS_SRV_TARGET))
 }
