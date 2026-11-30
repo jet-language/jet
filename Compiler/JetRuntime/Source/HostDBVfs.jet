@@ -317,8 +317,9 @@ db_vfs_path_fact: fn(path: I64, call: I64, offset: I64, mask: I64) -> I64 {
 }
 
 // unixFullPathname's symlink step: readlink(2)'s target, or empty text
-// when the path is not a symbolic link or cannot be read.
-#Export(c) jet_db_vfs_readlink: fn(path: I64) -> I64 {
+// when the path is not a symbolic link or cannot be read, as the String
+// value at `out`.
+#Export(c) jet_db_vfs_readlink_into: fn(out: I64, path: I64) {
     buffer: jet_rt_alloc(I64{4097}, I64{1})
     ^got: DB_VFS_EINVAL
     if !walk_has_nul(rt_text_data(path), rt_text_len(path)) {
@@ -329,27 +330,24 @@ db_vfs_path_fact: fn(path: I64, call: I64, offset: I64, mask: I64) -> I64 {
     length: if (got < I64{0} || got > I64{4096}) { I64{0} } else { got }
     text: rt_text_lossy(buffer, length)
     jet_rt_free(buffer, I64{4097}, I64{1})
-    text
+    rt_text_settle(out, text)
 }
 
-// jet_db_vfs_readlink's text as the String value at `out`.
-#Export(c) jet_db_vfs_readlink_into: fn(out: I64, path: I64) { rt_text_settle(out, jet_db_vfs_readlink(path)) }
-
 // unixFullPathname's task-context cwd (falling back to getcwd(2)), or empty
-// text when it fails.
-#Export(c) jet_db_vfs_cwd: fn() -> I64 {
+// text when it fails, as the String value at `out`.
+#Export(c) jet_db_vfs_cwd_into: fn(out: I64) {
     cur: context_dir_current()
-    if (cur != I64{0}) { return rt_text_clone(cur) }
+    if (cur != I64{0}) {
+        jet_rt_string_clone_into(out, cur)
+        return
+    }
     buffer: jet_rt_alloc(I64{4097}, I64{1})
     got: host_call(I64{79}, buffer, I64{4097}, I64{0})
     length: if (got <= I64{0}) { I64{0} } else { got - I64{1} }
     text: rt_text_lossy(buffer, length)
     jet_rt_free(buffer, I64{4097}, I64{1})
-    text
+    rt_text_settle(out, text)
 }
-
-// jet_db_vfs_cwd's text as the String value at `out`.
-#Export(c) jet_db_vfs_cwd_into: fn(out: I64) { rt_text_settle(out, jet_db_vfs_cwd()) }
 
 // unixSleep: nanosleep(2) for `micros` microseconds (HAVE_USLEEP); the
 // microseconds asked for.

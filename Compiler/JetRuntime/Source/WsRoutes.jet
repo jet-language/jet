@@ -633,7 +633,7 @@ ws_accept_key: fn(key: I64) -> I64 {
 // lock keeps a published frame whole beside its owner's own sends. A send
 // that fails leaves the connection's watches in place until its owner drops
 // it. A topic whose last watching connection leaves is held as left until
-// app takes it (jet_web_live_left), so a binding no open connection watches
+// app takes it (jet_web_live_left_into), so a binding no open connection watches
 // ends its account's presence; watching it again before then takes it back.
 // Hub56: lock0, topics8 (WS_HUB_MAX_TOPICS [topic, event] text pairs, oldest
 // first), topic count16, watches24 (WS_HUB_MAX_WATCHES [connection, topic]
@@ -832,28 +832,29 @@ ws_hub_leave: fn(conn: I64) {
 // jet.runtime.web.live_left: the topics whose last watching connection
 // closed since the last call, one per line, oldest first except where a
 // re-watched topic was taken back; none left is "". They are no longer left.
-#Export(c) jet_web_live_left: fn() -> I64 {
-    out: jet_rt_string_builder_new()
+// The text is the String value at `out`.
+#Export(c) jet_web_live_left_into: fn(out: I64) {
+    text: jet_rt_string_builder_new()
     root: ws_hub_root
-    if (root == I64{0}) { return rt_text_finish(out) }
+    if (root == I64{0}) {
+        rt_text_settle(out, rt_text_finish(text))
+        return
+    }
     sync_mutex_lock(root)
     left: net_word(root, WS_HUB_LEFT)
     count: net_word(root, WS_HUB_LEFT_COUNT)
     ^at: I64{0}
     loop at < count {
-        if (at != I64{0}) { jet_rt_string_builder_push(out, rt_static_text("\n")) }
+        if (at != I64{0}) { jet_rt_string_builder_push(text, rt_static_text("\n")) }
         topic: net_word(left, at * I64{8})
-        jet_rt_string_builder_push(out, topic)
+        jet_rt_string_builder_push(text, topic)
         jet_rt_string_drop(topic)
         at += I64{1}
     }
     net_put(root, WS_HUB_LEFT_COUNT, I64{0})
     sync_mutex_unlock(root)
-    rt_text_finish(out)
+    rt_text_settle(out, rt_text_finish(text))
 }
-
-// jet_web_live_left's text as the String value at `out`.
-#Export(c) jet_web_live_left_into: fn(out: I64) { rt_text_settle(out, jet_web_live_left()) }
 
 // Drops topic pair `at` of `count`, moving the later ones down.
 ws_hub_topic_remove: fn(topics: I64, at: I64, count: I64) {
