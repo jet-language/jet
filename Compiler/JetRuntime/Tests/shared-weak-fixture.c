@@ -6,6 +6,9 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 typedef uintptr_t W;
 typedef struct { W stride, clone, drop, show, equal, compare, kind, child0, child1; } Meta;
@@ -116,6 +119,62 @@ static void race(void) {
     }
     puts("Shared weak upgrade versus final strong drop 256 races ok");
 }
+// Two host threads attach at once while the main thread, still the only one
+// running Jet code, upgrades and drops the cell in elided sections. One
+// attach ends elision and the other waits for its drain; both then upgrade
+// and drop the same cell with locked steps. A plain count update that raced
+// a locked one would lose a count. Each trial runs in a fork child, so each
+// one starts while elision still holds.
+typedef struct { W cell, weak; atomic_uint *ready; atomic_bool *go; } Attach;
+static void upgrade_drop(W cell, W weak, unsigned times) {
+    for (unsigned i = 0; i < times; ++i) {
+        W retained = 123;
+        assert(jet_rt_native_shared_weak_upgrade(weak, (W)&retained) && retained == cell);
+        jet_rt_native_shared_drop(retained);
+    }
+}
+static void *attach_racer(void *opaque) {
+    Attach *a = opaque;
+    atomic_fetch_add(a->ready, 1);
+    while (!atomic_load(a->go)) {}
+    jet_rt_thread_attach();
+    upgrade_drop(a->cell, a->weak, 20000);
+    jet_rt_thread_detach();
+    return NULL;
+}
+static void attach_trial(void) {
+    jet_rt_thread_attach();
+    atomic_store(&drops, 0);
+    atomic_uint ready = 0;
+    atomic_bool go = false;
+    W cell = create();
+    Attach a = {cell, jet_rt_native_shared_downgrade(cell), &ready, &go};
+    pthread_t threads[2];
+    for (unsigned t = 0; t < 2; ++t) assert(!pthread_create(&threads[t], NULL, attach_racer, &a));
+    while (atomic_load(&ready) < 2) {}
+    atomic_store(&go, true);
+    upgrade_drop(cell, a.weak, 200000);
+    for (unsigned t = 0; t < 2; ++t) assert(!pthread_join(threads[t], NULL));
+    assert(jet_rt_shared_owner_strong_count(cell) == 1 && atomic_load(&drops) == 0);
+    jet_rt_native_shared_drop(cell);
+    assert(atomic_load(&drops) == 1);
+    jet_rt_native_shared_weak_drop(a.weak);
+}
+static void attach_race(void) {
+    for (unsigned i = 0; i < 32; ++i) {
+        assert(!fflush(stdout));
+        pid_t child = fork();
+        assert(child >= 0);
+        if (child == 0) {
+            attach_trial();
+            _exit(0);
+        }
+        int status = 0;
+        assert(waitpid(child, &status, 0) == child);
+        assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
+    puts("Shared elision end versus two attaches under upgrade/drop 32 forks ok");
+}
 
 static void physical_owner(void) {
     atomic_store(&drops, 0);
@@ -195,6 +254,7 @@ int main(void) {
     jet_rt_thread_attach();
     jet_rt_shared_init();
     lifetime();
+    attach_race();
     race();
     physical_owner();
     jet_rt_thread_detach();

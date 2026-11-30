@@ -1,0 +1,54 @@
+package: {
+    name: "memory_shared_task_crossing"
+    version: "0.1.0"
+    authority: { allow: [IO] }
+}
+
+// `Shared<T>` crossing tasks. While the program runs on one thread a field
+// read or write takes and gives back its permit with plain stores; once a
+// task may run on another thread every permit is a locked step. A read guard
+// taken before the first task starts is still the cell's permit after it:
+// the task's write waits until the guard is dropped. Tasks then add to one
+// field at once and lose no update, and a `Shared.Weak<T>` link back to the
+// cell writes through `?.` from a task as well.
+Counter: struct {
+    hits: Int,
+    label: String,
+}
+
+add_many: fn(counter: Shared<Counter>, times: Int) -> Int {
+    loop _ in 0..<times { counter.hits += 1 }
+    times
+}
+
+take_one: fn(link: Shared.Weak<Counter>) -> Int {
+    link?.hits -= 1
+    link?.hits ?? -1
+}
+
+spawn_under_guard: fn(counter: Shared<Counter>) -> Task<Int> {
+    guard: counter.guard_read()
+    before: guard.value.hits
+    writer: task add_many(counter, 5)
+    print("under guard: {before} then {guard.value.hits}")
+    writer
+}
+
+run: fn() {
+    counter: Shared{Counter{hits: 0, label: "start"}}
+    writer: spawn_under_guard(counter)
+    print("writer added {writer.join() !! 0}: {counter.hits}")
+
+    t1: task add_many(counter, 1000)
+    t2: task add_many(counter, 1000)
+    t3: task add_many(counter, 1000)
+    t4: task add_many(counter, 1000)
+    added: (t1.join() !! 0) + (t2.join() !! 0) + (t3.join() !! 0) + (t4.join() !! 0)
+    print("tasks added {added}: {counter.hits}")
+
+    link: counter.downgrade()
+    after: task take_one(link)
+    print("through the link: {after.join() !! -1}")
+    counter.label = "done"
+    print("{counter.label}: {counter.hits}")
+}

@@ -498,7 +498,10 @@ The Shared publication registry row also links `shared-weak-fixture.c`
 against the same fixture object and runs it.
 Its C client checks failed upgrade leaves the out slot unchanged, exactly-once
 payload destruction, the counting allocator's remaining 96-byte cell until the
-last weak drops, and a two-thread upgrade/final-strong-drop race.
+last weak drops, the end of single-thread lock elision while two host threads
+attach at once and the main thread upgrades and drops the cell (each trial in a
+fork child, so it starts elided), and a two-thread upgrade/final-strong-drop
+race.
 The same client distinguishes logical owners from physical pins, verifies
 clean/dirty/abort revision behavior and alias-slot exact-once release, and
 checks failed upgrade while a physical guard still retains the live payload.

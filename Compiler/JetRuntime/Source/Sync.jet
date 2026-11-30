@@ -332,26 +332,56 @@ sync_thread_unlock: fn(address: I64) {
 // the process's main one clears it there, since a host thread may attach
 // while the main thread is inside an elided section. sync_sole_inflight
 // counts this thread's open elided sections; it is written before
-// sync_sole is read (sync_sole_enter), and sync_sole_end, after clearing the
+// sync_sole is read (sync_sole_try), and sync_sole_end, after clearing the
 // flag, makes every thread's earlier stores visible with membarrier before it
 // waits for the count to drain (an asymmetric Dekker fence: either the main
 // thread read the cleared flag and locks for real, or its count is seen).
+// sync_sole_drained is 1 once that drain is done: no elided section is open
+// and none opens again. Only the main thread writes sync_sole_inflight, and
+// only before the drain: every other thread runs Jet code only after it
+// (sync_sole_end), and then reads sync_sole as 0 and leaves the count alone.
 ^sync_sole: I64{1}
 
 ^sync_sole_inflight: I64{0}
+
+^sync_sole_drained: I64{0}
+
+// The process (getpid) whose thread cleared sync_sole. A fork child that
+// copied a clear whose drain had not finished finds another pid here: no
+// drainer runs in the child, and its only thread, the forker, has no elided
+// section open (a section never calls out), so the child ends the drain
+// itself.
+^sync_sole_clearer: I64{0}
+
+// Opens an elided section that guards no lock word: true while one thread
+// runs Jet code, and sync_sole_end then waits for sync_sole_leave before a
+// second thread runs any. A word that no lock guards (a Shared cell's
+// counts) is updated in it with a plain load and store. false: nothing was
+// opened.
+#Inline(Always) priv sync_sole_try: fn() -> Bool {
+    #Unsafe("sync_sole_inflight is this sole thread's own count until sync_sole is cleared; sync_sole_end reads it only after a membarrier") {
+        if (sync_sole == I64{0}) { return false }
+        sync_sole_inflight = wrapping(sync_sole_inflight + I64{1})
+        if (sync_sole != I64{0}) { return true }
+        sync_sole_inflight = wrapping(sync_sole_inflight - I64{1})
+    }
+    false
+}
+
+#Inline(Always) priv sync_sole_leave: fn() {
+    #Unsafe("an elided section: only this thread has written the count since sync_sole_try") {
+        sync_sole_inflight = wrapping(sync_sole_inflight - I64{1})
+    }
+}
 
 // true: the lock word was set with a plain store (an elided section); release
 // it with sync_sole_exit(address, true). false: the mutex is held. Entry
 // stays a call, which a debugger evaluation refuses (JetDebug NativeEval.jet
 // NATIVE_EVAL_UNIT_LOCKING); the exit takes no lock, so it is inlined.
 priv sync_sole_enter: fn(address: I64) -> Bool {
-    #Unsafe("sync_sole_inflight is this sole thread's own count until sync_sole is cleared; sync_sole_end reads it only after a membarrier") {
-        sync_sole_inflight = wrapping(sync_sole_inflight + I64{1})
-        if (sync_sole != I64{0}) {
-            os_store_i64(address, I64{1})
-            return true
-        }
-        sync_sole_inflight = wrapping(sync_sole_inflight - I64{1})
+    if sync_sole_try() {
+        #Unsafe("an elided section: no other thread runs Jet code until it closes") { os_store_i64(address, I64{1}) }
+        return true
     }
     sync_mutex_lock(address)
     false
@@ -362,21 +392,59 @@ priv sync_sole_enter: fn(address: I64) -> Bool {
         sync_mutex_unlock(address)
         return
     }
-    #Unsafe("an elided section: only this thread has written the lock word and the count since sync_sole_enter") {
+    #Unsafe("an elided section: only this thread has written the lock word since sync_sole_enter") {
         os_store_i64(address, I64{0})
-        sync_sole_inflight = wrapping(sync_sole_inflight - I64{1})
     }
+    sync_sole_leave()
 }
 
-// Ends elision for good before a second thread runs Jet code. Each clearer
-// stores 0, issues the barrier (MEMBARRIER_CMD_PRIVATE_EXPEDITED after its
-// registration, else MEMBARRIER_CMD_GLOBAL) and yields until every elided
-// section still open on the main thread has closed.
+// sync_add and sync_swap for a word guarded by a lock that sync_sole_enter
+// may have elided (`sole`). In an elided section no other thread reads or
+// writes the word, so the update is a plain load and store; otherwise it is
+// the locked instruction.
+#Inline(Always) priv sync_sole_add: fn(address: I64, value: I64, sole: Bool) -> I64 {
+    if !sole { return sync_add(address, value) }
+    before: sync_load(address)
+    sync_store(address, wrapping(before + value))
+    before
+}
+
+#Inline(Always) priv sync_sole_swap: fn(address: I64, value: I64, sole: Bool) -> I64 {
+    if !sole { return sync_swap(address, value) }
+    before: sync_load(address)
+    sync_store(address, value)
+    before
+}
+
+// Ends elision for good before a second thread runs Jet code, and returns
+// only once it has ended (sync_sole_drained). The clearer stores 0, issues
+// the barrier (MEMBARRIER_CMD_PRIVATE_EXPEDITED after its registration, else
+// MEMBARRIER_CMD_GLOBAL) and yields until every elided section still open on
+// the main thread has closed. A caller that finds the flag already cleared
+// (a second host thread attaching while the first one drains, or the main
+// thread spawning meanwhile) yields until that drain is done: the main thread
+// may still be inside a section it opened before the clear, updating words
+// with plain stores. In a fork child that copied an unfinished drain the
+// clearer is another process's thread (sync_sole_clearer), and the drain is
+// complete as it stands.
 sync_sole_end: fn() {
-    if (sync_sole == I64{0}) {
+    if (sync_sole_drained != I64{0}) {
         return
     }
-    #Unsafe("membarrier and sched_yield retain no memory; sync_sole only ever goes from 1 to 0") {
+    #Unsafe("getpid, membarrier and sched_yield retain no memory; sync_sole only ever goes from 1 to 0 and sync_sole_drained from 0 to 1") {
+        pid: host_syscall(I64{39}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+        if (sync_sole == I64{0}) {
+            loop {
+                if (sync_sole_drained != I64{0}) { break }
+                if (sync_sole_clearer != pid) {
+                    sync_sole_drained = I64{1}
+                    break
+                }
+                ^_: host_syscall(I64{24}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+            }
+            return
+        }
+        sync_sole_clearer = pid
         sync_sole = I64{0}
         ^fenced: host_syscall(I64{324}, I64{16}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}) == I64{0}
         if fenced {
@@ -387,6 +455,7 @@ sync_sole_end: fn() {
             if (sync_sole_inflight == I64{0}) { break }
             ^_: host_syscall(I64{24}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
         }
+        sync_sole_drained = I64{1}
     }
 }
 
@@ -408,6 +477,33 @@ sync_cond_notify_one: fn(sequence: I64) {
 sync_cond_notify_all: fn(sequence: I64) {
     ^_: sync_add(sequence, I64{1})
     sync_wake(sequence, I64{2147483647})
+}
+
+// The sequence bump of sync_cond_notify_all from a section sync_sole_enter
+// may have elided (`sole`). Locked, it is the whole notify, and the answer
+// is false. Elided, the bump is plain and no futex is woken: no other thread
+// can wait, since a thread that ends elision waits for this section to close
+// before any Jet code runs on it. Fibers parked on this thread can, so the
+// answer is whether the lot counts a waiter (read plainly, as this thread's
+// own fibers wrote it); the caller then wakes them with
+// sync_cond_wake_fibers once the section has closed.
+priv sync_cond_notify_all_in: fn(sequence: I64, sole: Bool) -> Bool {
+    if !sole {
+        sync_cond_notify_all(sequence)
+        return false
+    }
+    ^_: sync_sole_add(sequence, I64{1}, true)
+    lot: sync_lot
+    lot != I64{0} && sync_load(lot) != I64{0}
+}
+
+// Wakes the fibers waiting on `sequence` that sync_cond_notify_all_in found.
+// Never inside an elided section: readying a fiber may start the first
+// carrier thread (Fiber.jet fiber_carrier_first), and sync_sole_end, which
+// that start runs, waits for every elided section on this thread to close.
+sync_cond_wake_fibers: fn(sequence: I64) {
+    lot: sync_lot
+    ^_: coll_call3(sync_load(wrapping(lot + I64{16})), lot, sequence, I64{2147483647})
 }
 
 // ParkSlot32: state@0, reserved@8/@16, atomic references@24. state: 0 empty,
