@@ -466,10 +466,11 @@ static void run_stop(int64_t mode) {
         JetString keys[1] = {jet_string_of_handle(&key)};
         int64_t chain = jet_coll_chain_push(empty, WORD(keys), 1, 0, 0);
         jet_rt_handle_drop_jet_chain(empty);
-        int64_t sentinel = INT64_C(0x12345678);
+        /* get's Some cell is a 24-byte String value; a stopped get leaves it. */
+        JetString sentinel = {INT64_C(0x12345678), 1, 2};
         if (mode == 26) assert(jet_coll_chain_get(chain, WORD(&key), WORD(&sentinel)) == 0);
         else assert(!jet_coll_chain_contains(chain, WORD(&key)));
-        assert(sentinel == INT64_C(0x12345678));
+        assert(sentinel.w0 == INT64_C(0x12345678) && sentinel.w1 == 1 && sentinel.w2 == 2);
         jet_rt_handle_drop_jet_chain(chain);
     } else if (mode >= 101 && mode <= 105) {
         /* Actual task cleanup carries an already-delivered stop. */

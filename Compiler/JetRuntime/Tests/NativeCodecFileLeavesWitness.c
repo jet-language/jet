@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "JetStringValue.h"
 #include <sys/stat.h>
 #include <unistd.h>
 #ifndef RT_HOST_U8_STRIDE
@@ -73,7 +74,7 @@ extern void jet_rt_handle_drop_io_error(void *);
 extern W jet_fs_directory_open(W, Text *, W *, void **);
 extern void jet_fs_directory_close(W);
 extern W jet_fs_directory_list(W, Bytes **, W *, void **);
-extern void jet_terminal8_read_all(Text **, W *, Text **);
+extern void jet_terminal8_read_all(JetString *, W *, JetString *);
 typedef struct { W stride, clone, drop, show, equal, compare, kind; const void *child0, *child1; } Meta;
 typedef struct { W len, cap; W *data; } Words;
 extern W jet_rt_codec_csv(Text *, uintptr_t, const Meta *, Words *, uintptr_t **, W *);
@@ -89,6 +90,12 @@ static void text_is(Text *value, const char *expected) {
     size_t len = strlen(expected);
     assert(value->len == (W)len && (len == 0 || memcmp(value->data, expected, len) == 0));
     jet_rt_string_drop(value);
+}
+/* A String value a route wrote (jet_rt_string_drop takes a value too). */
+static void value_is(JetString *value, const char *expected) {
+    size_t len = strlen(expected);
+    assert(jet_string_len(value) == (W)len && (len == 0 || memcmp(jet_string_data(value), expected, len) == 0));
+    jet_rt_string_drop((Text *)value);
 }
 static void number(void *tree, const char *expected) {
     assert(jet_rt_record_tag_dyn(tree) == DYN_INT);
@@ -326,24 +333,24 @@ static void terminal_read_all(void) {
     unsigned char bytes[8194]; memset(bytes, 'x', sizeof(bytes));
     memcpy(bytes + 4095, "\360\237\231\202", 4);
     FILE *file = stdin_bytes(bytes, sizeof(bytes));
-    Text *value = NULL, *error = NULL; W tag = -1;
+    JetString value, error = {0, 0, 0}; W tag = -1;
     jet_terminal8_read_all(&value, &tag, &error);
-    assert(tag == 0 && error == NULL && value->len == (W)sizeof(bytes));
-    assert(memcmp(value->data, bytes, sizeof(bytes)) == 0); jet_rt_string_drop(value);
-    value = NULL; tag = -1;
+    assert(tag == 0 && error.w2 == 0 && jet_string_len(&value) == (W)sizeof(bytes));
+    assert(memcmp(jet_string_data(&value), bytes, sizeof(bytes)) == 0); jet_rt_string_drop((Text *)&value);
+    tag = -1;
     jet_terminal8_read_all(&value, &tag, &error);
-    assert(tag == 0 && error == NULL); text_is(value, "");
+    assert(tag == 0 && error.w2 == 0); value_is(&value, "");
     assert(fclose(file) == 0);
     const unsigned char invalid[] = { 0xc3 };
-    file = stdin_bytes(invalid, sizeof(invalid)); value = NULL; tag = -1;
+    file = stdin_bytes(invalid, sizeof(invalid)); tag = -1;
     jet_terminal8_read_all(&value, &tag, &error);
-    assert(tag == 1 && error != NULL); text_is(value, "");
-    text_is(error, "stream did not contain valid UTF-8"); error = NULL;
+    assert(tag == 1 && error.w2 != 0); value_is(&value, "");
+    value_is(&error, "stream did not contain valid UTF-8"); error = (JetString){0, 0, 0};
     assert(fclose(file) == 0 && close(STDIN_FILENO) == 0);
-    value = NULL; tag = -1;
+    tag = -1;
     jet_terminal8_read_all(&value, &tag, &error);
-    assert(tag == 1 && error != NULL && error->len != 0); text_is(value, "");
-    jet_rt_string_drop(error);
+    assert(tag == 1 && error.w2 != 0 && jet_string_len(&error) != 0); value_is(&value, "");
+    jet_rt_string_drop((Text *)&error);
     assert(dup2(saved, STDIN_FILENO) == STDIN_FILENO && close(saved) == 0);
 }
 static void exercise(void) {

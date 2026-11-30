@@ -101,15 +101,18 @@ text_bytes_owned: fn(data_value: I64, length: I64) -> I64 {
     I64{0}
 }
 
-// jet_string_from_bytes: the validated copy, or UTF8Error carrying the same
-// message (the record owns its own message copy). Bytes under 8 are read
-// once, one at a time (rt_text_short_word, which a [U8] just built by push
-// serves without a stall): all ASCII, that word is the text.
+// jet_string_from_bytes: the validated copy as a 24-byte value at `ok`, or
+// UTF8Error carrying the same message (the record owns its own message
+// copy). Bytes under 8 are read one at a time (rt_text_short_word, which a
+// [U8] just built by push serves without a stall): all ASCII, that word is
+// the inline value's first word.
 #Export(c) jet_string_from_bytes: fn(data_value: I64, length: I64, ok: I64, failure: I64) -> I64 {
     if (RT_HOST_U8_STRIDE == I64{1} && length < I64{8}) {
         word: rt_text_short_word(data_value, length)
         if (word & I64{-9187201950435737472} == I64{0}) {
-            rt_text_store(ok, rt_text_from_word(word, length))
+            rt_text_store(ok, word)
+            rt_text_store(wrapping(ok + I64{8}), I64{0})
+            rt_text_store(wrapping(ok + I64{16}), RT_TEXT_VALUE_INLINE | (length << I64{56}))
             return I64{1}
         }
     }
@@ -119,7 +122,9 @@ text_bytes_owned: fn(data_value: I64, length: I64) -> I64 {
         jet_rt_string_drop(message)
         return I64{0}
     }
-    rt_text_store(ok, text_bytes_owned(data_value, length))
+    if (RT_HOST_U8_STRIDE == I64{1}) { rt_text_copy_into(ok, data_value, length) } else {
+        rt_text_settle(ok, text_bytes_owned(data_value, length))
+    }
     I64{1}
 }
 
@@ -185,13 +190,7 @@ rt_raw_bytes_into_text: fn(data_value: I64, length: I64) -> I64 {
 }
 
 // Layout A twins (Text.jet "Layout A entries"): the text is the value at
-// `out`, or at `ok` (its 24-byte cell; `failure` is unchanged).
-#Export(c) jet_string_from_bytes_into: fn(data_value: I64, length: I64, ok: I64, failure: I64) -> I64 {
-    if (jet_string_from_bytes(data_value, length, ok, failure) == I64{0}) { return I64{0} }
-    rt_text_settle(ok, rt_text_word(ok))
-    I64{1}
-}
-
+// `out`.
 #Export(c) jet_string_from_bytes_lossy_into: fn(out: I64, data_value: I64, length: I64) {
     rt_text_settle(out, rt_string_from_bytes_lossy(data_value, length))
 }

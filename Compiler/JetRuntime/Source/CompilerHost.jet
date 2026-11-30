@@ -109,7 +109,7 @@ compiler_process_status_text: fn(status: I64) -> I64 {
     }
     sync_mutex_unlock(root)
     if !found { return I64{0} }
-    rt_text_store(some, compiler_process_status_text(status))
+    rt_text_settle(some, compiler_process_status_text(status))
     I64{1}
 }
 
@@ -194,7 +194,7 @@ HOST_AT_IMAGE: I64{1246057474}
 #Export(c) jet_sys_executable_raw: fn(some: I64) -> I64 {
     loaded: host_getauxval(HOST_AT_EXECUTABLE)
     if (loaded != I64{0}) {
-        rt_text_store(some, rt_text_lossy(loaded, host_startup_byte_length(loaded)))
+        rt_text_settle(some, rt_text_lossy(loaded, host_startup_byte_length(loaded)))
         return I64{1}
     }
     path: rt_static_text("/proc/self/exe")
@@ -209,7 +209,7 @@ HOST_AT_IMAGE: I64{1246057474}
             return I64{0}
         }
         if (count < capacity) {
-            rt_text_store(some, rt_text_lossy(bytes, count))
+            rt_text_settle(some, rt_text_lossy(bytes, count))
             jet_rt_free(bytes, capacity, I64{8})
             jet_rt_free(scratch, I64{32}, I64{8})
             return I64{1}
@@ -324,6 +324,15 @@ host_image_part_length: fn(note: I64, name: I64) -> I64 {
 // reports an unreachable directory as a non-absolute path, which getcwd(3)
 // refuses with ENOENT.
 #Export(c) jet_sys_current_dir_raw: fn(ok: I64, error_value: I64) -> I64 {
+    status: sys_current_dir(ok, error_value)
+    rt_text_settle_at(if (status == I64{0}) { error_value } else { ok })
+    status
+}
+
+// jet_sys_current_dir_raw's kernel, which runtime readers call: the owned
+// path handle word at `ok` and 1, or the owned cause handle word at
+// `error_value` and 0. The route settles either into its 24-byte value.
+sys_current_dir: fn(ok: I64, error_value: I64) -> I64 {
     cur: context_dir_current()
     if (cur != I64{0}) {
         rt_text_store(ok, rt_text_clone(cur))

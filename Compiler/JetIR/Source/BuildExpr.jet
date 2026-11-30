@@ -3721,12 +3721,12 @@ ir_plugin_invoke: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, receiv
     ir_route(^m, p, ^b, symbol, [Int]{plugin, name}, [Bool]{true, true}, ty, span)
 }
 
-// A tuple result: jet_plugin_call_words(plugin, name, out, words) writes one
-// word per field to `out` in Component order (an Int as its owned exact Int,
-// a Bool as 0 or 1, a Float as its bits, a String as its handle) and answers
-// 1, or writes the PluginError handle to `out` and answers 0. Each word lands
-// in the tuple member its field names, as a runtime route's labeled tuple
-// result does.
+// A tuple result: jet_plugin_call_words(plugin, name, out, count) writes each
+// field to `out` in Component order, as its route carrier lays it (an Int as
+// its owned exact Int word, a Bool as 0 or 1, a Float as its bits, a String
+// as its 3-word value) and answers 1, or writes the PluginError handle to
+// `out` and answers 0. Each field lands in the tuple member its field names,
+// as a runtime route's labeled tuple result does.
 ir_plugin_invoke_words: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, ok: Type, plugin: Int, name: Int, export_name: String, fields: [ComponentTypeField], span: Span) -> Int {
     failure: if ir_untag(ty) == .Result(_, failure) { failure } else {
         return ir_fail_slot(^b, span, "plugin export {export_name} as {ir_type_name(ty)}")
@@ -3746,7 +3746,9 @@ ir_plugin_invoke_words: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, 
         items.push(carrier)
         labels.push(field.name)
     }
-    words: if items.len() > 0 { items.len() } else { 1 }
+    ^words: 0
+    loop item in items { words += ir_route_carrier_slots(item) }
+    if words == 0 { words = 1 }
     out: ir_out_slot(^m, ^b, words)
     count: ir_word_const(^m, ^b, items.len())
     word_row: ir_word_row(^m)

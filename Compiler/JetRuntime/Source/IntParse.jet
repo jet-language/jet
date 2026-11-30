@@ -183,19 +183,22 @@ numeric_int_parse: fn(text: I64, radix: I64, decimal: Bool, ok: I64, failure: I6
     I64{1}
 }
 
+// The parse routes write their failure text as a 24-byte value
+// (rt_text_settle_failure); runtime readers call numeric_int_parse, whose
+// failure is a handle word.
 #Export(c) jet_int_parse: fn(text: I64, ok: I64, failure: I64) -> I64 {
-    numeric_int_parse(text, I64{10}, true, ok, failure)
+    rt_text_settle_failure(numeric_int_parse(text, I64{10}, true, ok, failure), failure)
 }
 
 #Export(c) jet_int_from_radix: fn(text: I64, radix: I64, ok: I64, failure: I64) -> I64 {
     base: numeric_radix(radix, failure)
-    if (base == I64{0}) { return I64{0} }
-    numeric_int_parse(text, base, false, ok, failure)
+    if (base == I64{0}) { return rt_text_settle_failure(I64{0}, failure) }
+    rt_text_settle_failure(numeric_int_parse(text, base, false, ok, failure), failure)
 }
 
 #Export(c) jet_int_to_radix: fn(value: I64, radix: I64, ok: I64, failure: I64) -> I64 {
     base: numeric_radix(radix, failure)
-    if (base == I64{0}) { return I64{0} }
+    if (base == I64{0}) { return rt_text_settle_failure(I64{0}, failure) }
     // One scratch allocation stores least-significant-first ASCII digits;
     // int_copy owns only a private magnitude, no clone/hazard-domain owner.
     small_carrier: int_inline(value)
@@ -238,6 +241,6 @@ numeric_int_parse: fn(text: I64, radix: I64, decimal: Bool, ok: I64, failure: I6
         right -= I64{1}
     }
     rt_text_store(wrapping(result + I64{8}), length)
-    sync_store(ok, result)
+    rt_text_settle(ok, result)
     I64{1}
 }

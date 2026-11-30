@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 #include <stdlib.h>
 #include <unistd.h>
 #ifndef JET_TCP_U8_STRIDE
@@ -58,15 +59,15 @@ extern void jet_rt_handle_drop_jet_net_ready(Ready *);
 extern Listener *jet_rt_handle_clone_jet_tcp_listener(Listener *);
 extern Text *jet_rt_handle_show_jet_tcp_listener(Listener *);
 extern Text *jet_rt_handle_show_jet_tcp_stream(Stream *);
-extern int64_t jet_net_listener_local_addr(Listener *, Text **, Error **);
-extern int64_t jet_net_tcp_local_addr(Stream *, Text **, Error **);
-extern int64_t jet_net_tcp_peer_addr(Stream *, Text **, Error **);
+extern int64_t jet_net_listener_local_addr(Listener *, JetString *, Error **);
+extern int64_t jet_net_tcp_local_addr(Stream *, JetString *, Error **);
+extern int64_t jet_net_tcp_peer_addr(Stream *, JetString *, Error **);
 extern int64_t jet_net_tcp_accept_deadline(Listener *, int64_t, Stream **, Error **);
-extern int64_t jet_net_tcp_read(Stream *, Text **, Error **);
+extern int64_t jet_net_tcp_read(Stream *, JetString *, Error **);
 extern int64_t jet_net_tcp_read_bytes(Stream *, int64_t, Byte **, int64_t *, Error **);
 extern int64_t jet_net_tcp_read_bytes_deadline(Stream *, int64_t, int64_t, Byte **, int64_t *, Error **);
-extern int64_t jet_net_tcp_read_text(Stream *, int64_t, Text **, Error **);
-extern int64_t jet_net_tcp_read_text_deadline(Stream *, int64_t, int64_t, Text **, Error **);
+extern int64_t jet_net_tcp_read_text(Stream *, int64_t, JetString *, Error **);
+extern int64_t jet_net_tcp_read_text_deadline(Stream *, int64_t, int64_t, JetString *, Error **);
 extern int64_t jet_net_tcp_write(Stream *, Text *, Error **);
 extern int64_t jet_net_tcp_write_text(Stream *, Text *, Error **);
 extern int64_t jet_net_tcp_write_text_deadline(Stream *, Text *, int64_t, Error **);
@@ -80,6 +81,11 @@ extern int64_t jet_net_tcp_close(Stream *, Error **);
 extern int64_t jet_net_sendfile(Stream *, Text *, int64_t *, Error **);
 static Text *text(const char *s) { return jet_rt_string_from_static(s, (int64_t)strlen(s)); }
 static void text_is(Text *t, const char *s) { assert(t && t->length == (int64_t)strlen(s) && !memcmp(t->data, s, (size_t)t->length)); }
+/* Checks the String value a route wrote and drops it (jet_rt_string_drop takes a value too). */
+static void value_is(JetString *v, const char *s) {
+    assert(jet_string_len(v) == (int64_t)strlen(s) && !memcmp(jet_string_data(v), s, strlen(s)));
+    jet_rt_string_drop((Text *)v);
+}
 static void failure(Error **e, int64_t tag, const char *operation, const char *message) {
     assert(*e && (*e)->tag == tag);
     text_is((*e)->payload->operation, operation);
@@ -102,19 +108,19 @@ static void handles(Listener *listener, Address *address) {
     assert(jet_net_tcp_connect_addr(address, &client, &error) == 1);
     assert(jet_net_tcp_accept_deadline(clone, second, &server, &error) == 1);
     jet_rt_handle_drop_jet_tcp_listener(clone);
-    Text *value = NULL;
-    assert(jet_net_listener_local_addr(listener, &value, &error) == 1 && value->length > 0);
-    jet_rt_string_drop(value);
-    assert(jet_net_tcp_peer_addr(client, &value, &error) == 1 && value->length > 0);
-    jet_rt_string_drop(value);
-    assert(jet_net_tcp_local_addr(client, &value, &error) == 1 && value->length > 0);
-    jet_rt_string_drop(value);
-    value = jet_rt_handle_show_jet_tcp_listener(listener);
-    assert(value->length > 12 && !memcmp(value->data, "TcpListener(", 12));
-    jet_rt_string_drop(value);
-    value = jet_rt_handle_show_jet_tcp_stream(client);
-    assert(value->length > 10 && !memcmp(value->data, "TcpStream(", 10));
-    jet_rt_string_drop(value);
+    JetString value;
+    assert(jet_net_listener_local_addr(listener, &value, &error) == 1 && jet_string_len(&value) > 0);
+    jet_rt_string_drop((Text *)&value);
+    assert(jet_net_tcp_peer_addr(client, &value, &error) == 1 && jet_string_len(&value) > 0);
+    jet_rt_string_drop((Text *)&value);
+    assert(jet_net_tcp_local_addr(client, &value, &error) == 1 && jet_string_len(&value) > 0);
+    jet_rt_string_drop((Text *)&value);
+    Text *shown = jet_rt_handle_show_jet_tcp_listener(listener);
+    assert(shown->length > 12 && !memcmp(shown->data, "TcpListener(", 12));
+    jet_rt_string_drop(shown);
+    shown = jet_rt_handle_show_jet_tcp_stream(client);
+    assert(shown->length > 10 && !memcmp(shown->data, "TcpStream(", 10));
+    jet_rt_string_drop(shown);
     Ready *ready = NULL;
     assert(jet_net_tcp_ready_deadline(client, 1, second, &ready, &error) == 1 && ready->writable);
     jet_rt_handle_drop_jet_net_ready(ready);
@@ -131,19 +137,19 @@ static void handles(Listener *listener, Address *address) {
     Text *x = text("x");
     assert(jet_net_tcp_write(client, x, &error) == 1);
     assert(jet_net_tcp_read(server, &value, &error) == 1);
-    text_is(value, "x"); jet_rt_string_drop(value);
+    value_is(&value, "x");
     assert(jet_net_tcp_write_text(server, x, &error) == 1);
     assert(jet_net_tcp_read_text(client, 1, &value, &error) == 1);
-    text_is(value, "x"); jet_rt_string_drop(value);
+    value_is(&value, "x");
     assert(jet_net_tcp_write_text_deadline(client, x, second, &error) == 1);
     assert(jet_net_tcp_read_text_deadline(server, 1, second, &value, &error) == 1);
-    text_is(value, "x"); jet_rt_string_drop(value);
+    value_is(&value, "x");
     assert(jet_net_tcp_write_all_bytes(server, &byte, 1, &error) == 1);
     assert(jet_net_tcp_read_text(client, 1, &value, &error) == 1);
-    text_is(value, "x"); jet_rt_string_drop(value);
+    value_is(&value, "x");
     assert(jet_net_tcp_write_all_bytes_deadline(client, &byte, 1, second, &error) == 1);
     assert(jet_net_tcp_read_text(server, 1, &value, &error) == 1);
-    text_is(value, "x"); jet_rt_string_drop(value);
+    value_is(&value, "x");
     byte = 255;
     assert(jet_net_tcp_write_all_bytes(client, &byte, 1, &error) == 1);
     assert(jet_net_tcp_read_text(server, 1, &value, &error) == 0);
@@ -157,7 +163,7 @@ static void handles(Listener *listener, Address *address) {
     Text *path = text(filename);
     assert(jet_net_sendfile(client, path, &count, &error) == 1 && count == 1);
     assert(jet_net_tcp_read_text(server, 1, &value, &error) == 1);
-    text_is(value, "z"); jet_rt_string_drop(value);
+    value_is(&value, "z");
     assert(unlink(filename) == 0);
     assert(jet_net_sendfile(client, path, &count, &error) == 0);
     assert(error->payload->present && error->payload->code == 2);
@@ -196,7 +202,7 @@ static void handles(Listener *listener, Address *address) {
     assert(jet_net_tcp_ready_deadline(client, 1, second, &ready, &error) == 0);
     failure(&error, 7, "tcp ready", "tcp ready failed: socket is closed");
     assert(jet_net_tcp_local_addr(client, &value, &error) == 1);
-    jet_rt_string_drop(value);
+    jet_rt_string_drop((Text *)&value);
     jet_rt_string_drop(x);
     jet_rt_handle_drop_jet_tcp_stream(client);
     jet_rt_handle_drop_jet_tcp_stream(server);

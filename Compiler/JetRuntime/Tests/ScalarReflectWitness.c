@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 typedef struct { unsigned char *data; int64_t length,capacity; } Text;
 typedef struct { int64_t start,end,exclusive; } Range;
 typedef struct { int64_t seed,checked,failures; } Solver;
@@ -73,7 +74,7 @@ extern int64_t jet_rt_reflect_value_int(Value *,int64_t *);
 extern int64_t jet_rt_reflect_value_float(Value *,int64_t *);
 extern int64_t jet_rt_reflect_value_bool(Value *,int64_t *);
 extern int64_t jet_rt_reflect_value_char(Value *,int64_t *);
-extern int64_t jet_rt_reflect_value_string(Value *,int64_t *);
+extern int64_t jet_rt_reflect_value_string(Value *,JetString *);
 extern Case *jet_rt_record_new_jet_reflect_case(Text *,Text *,List *);
 extern Case *jet_rt_handle_clone_jet_reflect_case(Case *);
 extern void jet_rt_handle_drop_jet_reflect_case(Case *);
@@ -226,16 +227,17 @@ static void cases(void) {
     done();
     jet_rt_handle_drop_jet_reflect_case(NULL);
 }
-// A held scalar is the Value's own owner: a read hands out one more, a clone
-// shares it, and a read of another kind (or of a Value with none) is absent.
+// A held scalar is the Value's own owner: a String read writes a value that
+// holds one more owner of it, a clone shares it, and a read of another kind
+// (or of a Value with none) is absent.
 static void scalars(void) {
-    int64_t out=0; double real=0;
+    int64_t out=0; double real=0; JetString said={0,0,0};
     Value *none=value("Unit","Unit","()",jet_rt_record_seq_list_rec_jet_reflect_field_new(0));
-    assert(none->kind==0 && !jet_rt_reflect_value_int(none,&out) && !jet_rt_reflect_value_float(none,&out) && !jet_rt_reflect_value_bool(none,&out) && !jet_rt_reflect_value_char(none,&out) && !jet_rt_reflect_value_string(none,&out));
+    assert(none->kind==0 && !jet_rt_reflect_value_int(none,&out) && !jet_rt_reflect_value_float(none,&out) && !jet_rt_reflect_value_bool(none,&out) && !jet_rt_reflect_value_char(none,&out) && !jet_rt_reflect_value_string(none,&said));
     int64_t lo=jet_int_owned_from_i64(INT64_MIN);
     Value *whole=value("Int","Int","-9223372036854775808",jet_rt_record_seq_list_rec_jet_reflect_field_new(0));
     jet_rt_reflect_value_hold_int(whole,lo); jet_rt_int_drop(lo);
-    assert(whole->kind==1 && !jet_rt_reflect_value_string(whole,&out) && jet_rt_reflect_value_int(whole,&out)==1); owned_int_is(out,INT64_MIN);
+    assert(whole->kind==1 && !jet_rt_reflect_value_string(whole,&said) && said.w2==0 && jet_rt_reflect_value_int(whole,&out)==1); owned_int_is(out,INT64_MIN);
     Value *twin=jet_rt_handle_clone_jet_reflect_value(whole);
     assert(twin->kind==1 && jet_rt_reflect_value_int(twin,&out)==1); owned_int_is(out,INT64_MIN);
     Value *fraction=value("Float","Float","2.5",jet_rt_record_seq_list_rec_jet_reflect_field_new(0));
@@ -247,10 +249,13 @@ static void scalars(void) {
     Value *letter=value("Char","Char","z",jet_rt_record_seq_list_rec_jet_reflect_field_new(0));
     jet_rt_reflect_value_hold_char(letter,'z');
     assert(letter->kind==4 && jet_rt_reflect_value_char(letter,&out)==1 && out=='z');
-    Text *s=text("hi"); Value *words=value("String","String","hi",jet_rt_record_seq_list_rec_jet_reflect_field_new(0));
+    // Past the 23 inline bytes, so the value read names the held text.
+    const char *long_text="a String past the inline bytes";
+    Text *s=text(long_text); Value *words=value("String","String",long_text,jet_rt_record_seq_list_rec_jet_reflect_field_new(0));
     jet_rt_reflect_value_hold_string(words,s); assert(owners(s)==2); jet_rt_string_drop(s); assert(owners(s)==1);
-    assert(words->kind==5 && jet_rt_reflect_value_string(words,&out)==1 && (Text *)out==s && owners(s)==2);
-    jet_rt_string_drop((Text *)out); assert(owners(s)==1);
+    assert(words->kind==5 && jet_rt_reflect_value_string(words,&said)==1 && jet_string_is_owned(&said) && jet_string_owner(&said)==(uint64_t)(uintptr_t)s && owners(s)==2);
+    assert(jet_string_len(&said)==(int64_t)strlen(long_text) && memcmp(jet_string_data(&said),long_text,strlen(long_text))==0);
+    jet_rt_string_drop((Text *)&said); assert(owners(s)==1);
     Value *all[]={none,whole,twin,fraction,flag,letter,words};
     for(size_t i=0;i<7;++i) watch_value(all[i]);
     for(size_t i=0;i<7;++i) jet_rt_handle_drop_jet_reflect_value(all[i]);

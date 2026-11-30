@@ -161,7 +161,7 @@ mod_reject_reparse: fn(path: I64, label: I64) -> I64 {
     ^absolute: I64{0}
     if jet_fs_host_path_is_absolute_raw(path) { absolute = rt_text_clone(path) } else {
         scratch: jet_rt_alloc(I64{16}, I64{8})
-        if (jet_sys_current_dir_raw(scratch, wrapping(scratch + I64{8})) == I64{0}) {
+        if (sys_current_dir(scratch, wrapping(scratch + I64{8})) == I64{0}) {
             cause: rt_text_word(wrapping(scratch + I64{8}))
             jet_rt_free(scratch, I64{16}, I64{8})
             reason: mod_reason(rt_static_text("Invalid: "), rt_static_text("cannot resolve "))
@@ -371,7 +371,7 @@ mod_granted_path: fn(path: I64, roots: I64, count: I64, error: I64) -> I64 {
 #Export(c) jet_mod_read_context_raw: fn(path: I64, roots: I64, count: I64, ok: I64, failure: I64) -> I64 {
     granted: if (roots == I64{0} || count <= I64{0}) { I64{0} } else { count }
     source: mod_granted_path(path, roots, granted, failure)
-    if (source == I64{0}) { return I64{0} }
+    if (source == I64{0}) { return rt_text_settle_failure(I64{0}, failure) }
     name: fd_c_path(source)
     output: jet_rt_alloc(I64{24}, I64{8})
     code: walk_read_file(name, output)
@@ -384,7 +384,7 @@ mod_granted_path: fn(path: I64, roots: I64, count: I64, error: I64) -> I64 {
         jet_rt_string_builder_push(reason, rt_static_text("`: "))
         host_errno_cause_append(reason, -code)
         jet_rt_string_drop(source)
-        rt_text_store(failure, reason)
+        rt_text_settle(failure, reason)
         return I64{0}
     }
     jet_rt_string_drop(source)
@@ -611,7 +611,7 @@ mod_parse: fn(context: I64) -> I64 {
 #Export(c) jet_mod_parse_context_raw: fn(id: I64, error_value: I64) -> I64 {
     failure: mod_parse(jet_int_owned_to_i64(id))
     if (failure != I64{0}) {
-        rt_text_store(error_value, failure)
+        rt_text_settle(error_value, failure)
         return I64{0}
     }
     I64{1}
@@ -798,7 +798,7 @@ mod_check: fn(context: I64) -> I64 {
 #Export(c) jet_mod_check_context_raw: fn(id: I64, error_value: I64) -> I64 {
     failure: mod_check(jet_int_owned_to_i64(id))
     if (failure != I64{0}) {
-        rt_text_store(error_value, failure)
+        rt_text_settle(error_value, failure)
         return I64{0}
     }
     I64{1}
@@ -870,7 +870,7 @@ mod_stage_error: fn(errno: I64) -> I64 {
     jet_rt_string_drop(directory)
     if (fd < I64{0}) {
         jet_rt_string_drop(staged)
-        rt_text_store(error_value, mod_stage_error(-fd))
+        rt_text_settle(error_value, mod_stage_error(-fd))
         return I64{0}
     }
     data_value: wrapping(mod_word(context, MOD_BYTES) + mod_word(context, MOD_PAYLOAD))
@@ -896,8 +896,8 @@ mod_stage_error: fn(errno: I64) -> I64 {
         mod_unlink(staged)
         jet_rt_string_drop(staged)
         if (failure < I64{0}) {
-            rt_text_store(error_value, rt_text_clone(rt_static_text("cannot stage library payload: failed to write whole buffer")))
-        } else { rt_text_store(error_value, mod_stage_error(failure)) }
+            rt_text_settle(error_value, rt_text_clone(rt_static_text("cannot stage library payload: failed to write whole buffer")))
+        } else { rt_text_settle(error_value, mod_stage_error(failure)) }
         return I64{0}
     }
     mod_put(context, MOD_STAGED, staged)
@@ -910,7 +910,7 @@ mod_stage_error: fn(errno: I64) -> I64 {
     reason: mod_reason(rt_static_text("Unsupported: "), rt_static_text("cannot map library `"))
     mod_push_span(reason, context, MOD_LIBRARY_NAME)
     jet_rt_string_builder_push(reason, rt_static_text("`: the statically linked Jet runtime has no native library loader"))
-    rt_text_store(failure, reason)
+    rt_text_settle(failure, reason)
     I64{0}
 }
 
@@ -921,14 +921,14 @@ mod_stage_error: fn(errno: I64) -> I64 {
 #Export(c) jet_mod_export_info_raw: fn(id: I64, index: I64, name: I64, symbol: I64, text: I64) {
     context: jet_int_owned_to_i64(id)
     row: wrapping(wrapping(mod_word(context, MOD_EXPORTS) + jet_int_owned_to_i64(index) * MOD_EXPORT_BYTES) - context)
-    sync_store(name, mod_span_text(context, row))
-    sync_store(symbol, mod_span_text(context, wrapping(row + I64{16})))
+    rt_text_settle(name, mod_span_text(context, row))
+    rt_text_settle(symbol, mod_span_text(context, wrapping(row + I64{16})))
     rt_text_put(text, if (mod_word(context, wrapping(row + I64{32})) == I64{3}) { I64{1} } else { I64{0} })
 }
 
 // Symbol lookup needs a mapped payload; no context holds one.
 mod_unmapped: fn(failure: I64) -> I64 {
-    rt_text_store(failure, rt_text_clone(rt_static_text("native loader is unavailable on this target")))
+    rt_text_settle(failure, rt_text_clone(rt_static_text("native loader is unavailable on this target")))
     I64{0}
 }
 

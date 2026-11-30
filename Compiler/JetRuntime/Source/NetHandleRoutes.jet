@@ -82,7 +82,7 @@ net_tcp_read_result: fn(stream: I64, limit: I64, output: I64, length: I64, text:
     }
     cap: if (limit < I64{16777216}) { limit } else { I64{16777216} }
     if (cap == I64{0}) {
-        net_put(output, I64{0}, if text { rt_text_clone(rt_static_text("")) } else { I64{1} })
+        if text { rt_text_put_inline(output, I64{0}, I64{0}) } else { net_put(output, I64{0}, I64{1}) }
         if !text { net_put(length, I64{0}, I64{0}) }
         return I64{1}
     }
@@ -302,15 +302,15 @@ net_read_text_publish: fn(stream: I64, bytes: I64, count: I64, ended: Bool, expl
         return net_route_fail_take(NET_ERROR_INVALID_INPUT, operation, I64{0}, rt_text_finish(message), I64{0}, error)
     }
     if (valid < count) { net_carry_keep(stream, bytes, valid, count - valid) }
-    builder: jet_rt_string_builder_new()
-    if (RT_HOST_U8_STRIDE == I64{1}) { rt_text_append(builder, bytes, valid) } else {
+    if (RT_HOST_U8_STRIDE == I64{1}) { rt_text_copy_into(output, bytes, valid) } else {
+        builder: jet_rt_string_builder_new()
         ^at: I64{0}
         loop at < valid {
             rt_text_append(builder, bytes + at * RT_HOST_U8_STRIDE, I64{1})
             at += I64{1}
         }
+        rt_text_settle(output, builder)
     }
-    net_put(output, I64{0}, rt_text_finish(builder))
     I64{1}
 }
 
@@ -622,7 +622,7 @@ net_tcp_address_text: fn(holder: I64, listener: Bool, peer: Bool, output: I64, e
     result: net_route_socket_address(holder, listener, peer, slot, error)
     if (result != I64{0}) {
         address: net_word(slot, I64{0})
-        net_put(output, I64{0}, net_route_socket_text(address))
+        rt_text_settle(output, net_route_socket_text(address))
         jet_rt_free(address, I64{56}, I64{8})
     }
     jet_rt_free(slot, I64{8}, I64{8})
@@ -653,22 +653,22 @@ net_tcp_address_text: fn(holder: I64, listener: Bool, peer: Bool, output: I64, e
 }
 
 net_tcp_show: fn(holder: I64, listener: Bool) -> I64 {
-    scratch: jet_rt_alloc(I64{16}, I64{8})
-    thread_zero(scratch, I64{16})
+    // The address text value at scratch@0, the failure handle at @24.
+    scratch: jet_rt_alloc(I64{32}, I64{8})
+    thread_zero(scratch, I64{32})
     builder: jet_rt_string_builder_new()
     jet_rt_string_builder_push(builder, if listener { rt_static_text("TcpListener(") } else { rt_static_text("TcpStream(") })
-    if (net_tcp_address_text(holder, listener, !listener, scratch, wrapping(scratch + I64{8})) != I64{0}) {
-        address: net_word(scratch, I64{0})
-        jet_rt_string_builder_push(builder, address)
-        jet_rt_string_drop(address)
+    if (net_tcp_address_text(holder, listener, !listener, scratch, wrapping(scratch + I64{24})) != I64{0}) {
+        jet_rt_string_builder_push(builder, scratch)
+        jet_rt_string_drop(scratch)
     } else {
-        failure: net_word(scratch, I64{8})
+        failure: net_word(scratch, I64{24})
         jet_rt_string_builder_push(builder, if listener { rt_static_text("address unavailable: ") } else { rt_static_text("peer unavailable: ") })
         host_errno_cause_append(builder, net_word(net_word(failure, NET_ERROR_PAYLOAD), NET_DETAIL_OS_CODE))
         jet_rt_handle_drop_jet_net_error(failure)
     }
     jet_rt_string_builder_push(builder, rt_static_text(")"))
-    jet_rt_free(scratch, I64{16}, I64{8})
+    jet_rt_free(scratch, I64{32}, I64{8})
     rt_text_finish(builder)
 }
 

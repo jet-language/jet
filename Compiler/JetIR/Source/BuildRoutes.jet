@@ -4984,12 +4984,18 @@ ir_string_cut: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, name: String, input
     cut: ir_runtime_route(if last { "jet_text_parse_rpartition" } else { "jet_text_parse_split_once" }) ?? return ir_fail_slot(^b, span, unsupported)
     text: inputs[0]
     separator: inputs[1]
-    slot: ir_out_slot(^m, ^b, 3)
-    ^cut_args: [Int]{text, separator}
-    loop index in 0..<3 {
-        part: ir_address_at(^m, ^b, slot, 8 * index)
-        cut_args.push(part)
+    // The cut's items: rpartition's three Strings, split_once's flag word
+    // and two Strings, each String a 24-byte value cell.
+    items: if last { [IRRouteCarrier]{IRRouteCarrier.Text, IRRouteCarrier.Text, IRRouteCarrier.Text} } else { [IRRouteCarrier]{IRRouteCarrier.Flag, IRRouteCarrier.Text, IRRouteCarrier.Text} }
+    ^cells: [Int]{}
+    ^words: 0
+    loop item in items {
+        cells.push(8 * words)
+        words += ir_route_carrier_slots(item)
     }
+    slot: ir_out_slot(^m, ^b, words)
+    ^cut_args: [Int]{text, separator}
+    loop at in cells { cut_args.push(if at == 0 { slot } else { ir_address_at(^m, ^b, slot, at) }) }
     found: ir_fresh_temp(m, ^b, result_row)
     ir_emit(^b.f, IROp.Const, found, 0, -1, -1, b.line)
     word_row: ir_word_row(^m)
@@ -5002,9 +5008,8 @@ ir_string_cut: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, name: String, input
         hit: ir_bool_op(^m, ^b, IROp.Ne, found_flag, zero)
         ir_open_if(^b.f, hit, b.line)
         _: ir_runtime(^m, ^b, cut.export, cut_args, -1)
-        // The runtime's out cells hold handle words.
-        after: ir_load_word(^m, ^b, slot, 8)
-        _: ir_runtime(^m, ^b, IR_TEXT_DROP, [Int]{after}, -1)
+        separator_cell: ir_address_at(^m, ^b, slot, cells[1])
+        _: ir_runtime(^m, ^b, IR_TEXT_DROP, [Int]{separator_cell}, -1)
     } else {
         _: ir_runtime(^m, ^b, cut.export, cut_args, -1)
         cut_flag: ir_load_word(^m, ^b, slot, 0)
@@ -5016,15 +5021,15 @@ ir_string_cut: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, name: String, input
     swapped: members[0].name == "after"
     pair_size: m.types[pair_row].size
     boxed: ir_box_alloc(^m, ^b, pair_size, result_row)
-    first: ir_text_take_at(^m, ^b, slot, if last { 0 } else { 8 })
-    ir_store_at(^m, p, ^b, boxed, if swapped { members[1].offset } else { members[0].offset }, first)
-    second: ir_text_take_at(^m, ^b, slot, 16)
-    ir_store_at(^m, p, ^b, boxed, if swapped { members[0].offset } else { members[1].offset }, second)
+    first: ir_address_at(^m, ^b, slot, cells[if last { 0 } else { 1 }])
+    ir_text_move(^m, ^b, boxed, if swapped { members[1].offset } else { members[0].offset }, first)
+    second: ir_address_at(^m, ^b, slot, cells[2])
+    ir_text_move(^m, ^b, boxed, if swapped { members[0].offset } else { members[1].offset }, second)
     ir_emit(^b.f, IROp.Copy, found, boxed, -1, -1, b.line)
     if !last {
         ir_else(^b.f, b.line)
         loop index in 1..<3 {
-            half: ir_load_word(^m, ^b, slot, 8 * index)
+            half: ir_address_at(^m, ^b, slot, cells[index])
             _: ir_runtime(^m, ^b, IR_TEXT_DROP, [Int]{half}, -1)
         }
     }
@@ -5760,11 +5765,10 @@ ir_route_store_payload: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int,
         ir_emit(^b.f, IROp.Store, -1, base, offset, handle, b.line)
         return
     }
-    // A String payload arrives as an owned handle word, which settles into
-    // the box's 24-byte value.
+    // A String payload arrives as the 24-byte value the runtime wrote, which
+    // moves into the box.
     if carrier == .Text && ir_text_row(m, row) {
-        text: ir_text_take_at(^m, ^b, out, 0)
-        return ir_store_at(^m, p, ^b, base, offset, text)
+        return ir_text_move(^m, ^b, base, offset, out)
     }
     // A failure the runtime writes as its text, typed as a Core error whose
     // one stored member is that text (ParseError's `message`): the text
@@ -5775,8 +5779,7 @@ ir_route_store_payload: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int,
         if members.len() != 1 || members[0].ty != string_row {
             return ir_fail(^b, span, "runtime route Text payload as {payload}")
         }
-        message: ir_text_take_at(^m, ^b, out, 0)
-        ir_store_at(^m, p, ^b, base, offset + members[0].offset, message)
+        ir_text_move(^m, ^b, base, offset + members[0].offset, out)
         return
     }
     value: ir_temp(m, ^b, row)
@@ -5999,16 +6002,49 @@ ir_route_inline_payload: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, payload: 
     value
 }
 
-// Out words a route item takes.
+// Out words a route item takes: a String its 24-byte value.
 ir_route_carrier_slots: fn(carrier: IRRouteCarrier) -> Int {
     if carrier == .Option(some) { return 1 + ir_route_carrier_slots(some) }
     if carrier == .List(_) || carrier == .Frozen(_) { return 2 }
+    if carrier == .Text { return 3 }
     if carrier == .Tuple(items) {
         ^words: 0
         loop item in items { words += ir_route_carrier_slots(item) }
         return words
     }
     1
+}
+
+// The word offsets, within a route item's out words, the export takes an out
+// pointer for: a List its data and length words, an Option its tag and its
+// payload's, a Tuple each item's, any other item (a String's whole value
+// too) its first word.
+ir_route_carrier_pointers: fn(carrier: IRRouteCarrier) -> [Int] {
+    if carrier == .List(_) || carrier == .Frozen(_) { return [Int]{0, 1} }
+    if carrier == .Option(some) {
+        ^pointers: [Int]{0}
+        loop word in ir_route_carrier_pointers(some) { pointers.push(1 + word) }
+        return pointers
+    }
+    if carrier == .Tuple(items) {
+        ^pointers: [Int]{}
+        ^start: 0
+        loop item in items {
+            loop word in ir_route_carrier_pointers(item) { pointers.push(start + word) }
+            start += ir_route_carrier_slots(item)
+        }
+        return pointers
+    }
+    [Int]{0}
+}
+
+// Pushes the out pointers into `out` of the route item `carrier` whose words
+// start at word `start` (ir_route_carrier_pointers).
+ir_route_out_pointers: fn(m: ^IRModule, b: ^IRBuilder, out: Int, start: Int, carrier: IRRouteCarrier, call_args: ^[Int]) {
+    loop word in ir_route_carrier_pointers(carrier) {
+        at: start + word
+        call_args.push(if at == 0 { out } else { ir_address_at(^m, ^b, out, 8 * at) })
+    }
 }
 
 // The kernel item each checked tuple member reads: by label when `labels`
@@ -6053,7 +6089,7 @@ ir_route_tuple: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, ar
     }
     out: ir_out_slot(^m, ^b, words)
     ^call_args: args
-    loop index in 0..<words { call_args.push(ir_address_at(^m, ^b, out, 8 * index)) }
+    loop (index, item) in items { ir_route_out_pointers(^m, ^b, out, starts[index], item, ^call_args) }
     _: ir_runtime(^m, ^b, export, call_args, -1)
     storage: ir_fresh_temp(m, ^b, row)
     ir_emit(^b.f, IROp.StackAddress, storage, m.types[row].size, 8, -1, b.line)
@@ -6086,12 +6122,12 @@ ir_route_option: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, a
     }
     list: some == .List(_) || some == .Frozen(_)
     // A List payload takes its data and length words, a Tuple payload its
-    // items' words, each through its own out pointer; any other one word.
-    slots: if list || some == .Tuple(_) { ir_route_carrier_slots(some) } else { 1 }
+    // items' words, a String its 24-byte value; any other one word.
+    wide: list || some == .Tuple(_) || some == .Text
+    slots: if wide { ir_route_carrier_slots(some) } else { 1 }
     out: ir_out_slot(^m, ^b, slots)
     ^call_args: args
-    call_args.push(out)
-    loop index in 1..<slots { call_args.push(ir_address_at(^m, ^b, out, 8 * index)) }
+    if wide { ir_route_out_pointers(^m, ^b, out, 0, some, ^call_args) } else { call_args.push(out) }
     word_row: ir_word_row(^m)
     selector: ir_runtime(^m, ^b, export, call_args, word_row)
     boxed: ir_temp(m, ^b, row)
@@ -6125,38 +6161,36 @@ ir_route_result: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, a
         }
         // Int.to_radix is checked String over the kernel's Text/Text Result:
         // the selected text on success, a numeric stop with the error text on
-        // failure.
-        out: ir_out_slot(^m, ^b, 1)
+        // failure. Either side writes its 24-byte value to `out`.
+        out: ir_out_slot(^m, ^b, 3)
         ^call_args: args
         call_args.push(out)
         call_args.push(out)
         word_row: ir_word_row(^m)
         selector: ir_runtime(^m, ^b, export, call_args, word_row)
-        handle: ir_load_word(^m, ^b, out, 0)
+        text: ir_text_at(^m, ^b, out, 0)
         zero: ir_word_const(^m, ^b, 0)
         failed: ir_bool_op(^m, ^b, IROp.Eq, selector, zero)
         ir_open_if(^b.f, failed, b.line)
         site: b.line
         ^stop: ir_location(^m, ^b, site)
-        stop.push(ir_load_word(^m, ^b, handle, 0))
-        stop.push(ir_load_word(^m, ^b, handle, 8))
+        pointer_row: ir_pointer_row(^m)
+        stop.push(ir_runtime(^m, ^b, "jet_rt_string_data", [Int]{text}, pointer_row))
+        stop.push(ir_runtime(^m, ^b, "jet_rt_string_byte_len", [Int]{text}, word_row))
         _: ir_runtime(^m, ^b, "jet_rt_numeric_stop", stop, -1)
         ir_emit(^b.f, IROp.Unreachable, -1, -1, -1, -1, b.line)
         ir_end(^b.f, b.line)
-        return ir_text_take(^m, ^b, handle)
+        return text
     }
     // Each side writes its out words from `out` (ir_route_carrier_slots): a
-    // List its data then length, an Option its tag then payload words.
+    // List its data then length, an Option its tag then payload words, a
+    // String its 24-byte value; each takes ir_route_carrier_pointers.
     ok_words: if ok == .Unit { 0 } else { ir_route_carrier_slots(ok) }
     err_words: if failure == .Unit { 0 } else { ir_route_carrier_slots(failure) }
     out: ir_out_slot(^m, ^b, if ok_words > err_words { ok_words } else if err_words > 0 { err_words } else { 1 })
     ^call_args: args
-    loop index in 0..<ok_words {
-        call_args.push(if index == 0 { out } else { ir_address_at(^m, ^b, out, 8 * index) })
-    }
-    loop index in 0..<err_words {
-        call_args.push(if index == 0 { out } else { ir_address_at(^m, ^b, out, 8 * index) })
-    }
+    if ok != .Unit { ir_route_out_pointers(^m, ^b, out, 0, ok, ^call_args) }
+    if failure != .Unit { ir_route_out_pointers(^m, ^b, out, 0, failure, ^call_args) }
     word_row: ir_word_row(^m)
     ^selector: -1
     ^value: -1
@@ -6356,7 +6390,7 @@ ir_route_store_err_message: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: 
     row: ir_value_type(^m, p, err_ty) ?? return ir_fail(^b, span, "payload type {err_ty}")
     code_row: ir_value_type(^m, p, Type.Option{inner: Type.String}) ?? return ir_fail(^b, span, "the default Err code")
     cause_row: ir_value_type(^m, p, Type.Option{inner: err_ty}) ?? return ir_fail(^b, span, "the default Err cause")
-    message: ir_text_take_at(^m, ^b, out, 0)
+    message: ir_text_at(^m, ^b, out, 0)
     code: ir_option_none_temp(m, ^b, code_row)
     cause: ir_option_none_temp(m, ^b, cause_row)
     error: ir_default_err_new(^m, ^b, row, message, code, cause)

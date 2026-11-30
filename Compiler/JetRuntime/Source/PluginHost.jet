@@ -1856,13 +1856,22 @@ pg_int_u64: fn(raw: I64) -> I64 {
 #Export(c) jet_plugin_call_text: fn(plugin: I64, name: I64, ok: I64, failure: I64) -> I64 {
     slot: jet_rt_alloc(I64{8}, I64{8})
     status: pg_invoke(plugin, name, I64{3}, slot)
-    if (status != I64{0}) { pg_store(ok, pg_word(slot)) }
+    if (status != I64{0}) { rt_text_settle(ok, pg_word(slot)) }
     pg_finish(status, slot, ok, failure)
 }
 
-// A tuple result: one word per field at `out` (an integer as its owned exact
-// Int, a bool 0 or 1, a float's binary64 bits, a string owned) and 1, or the
-// PluginError at `out` and 0. `count` is the host's field count.
+// A non-String tuple field's out word: an integer as its owned exact Int word
+// (a U64 past I64.MAX through pg_int_u64), any other field as is.
+pg_field_word: fn(code: I64, raw: I64) -> I64 {
+    if (code == I64{8} && raw < I64{0}) { return pg_int_u64(raw) }
+    if (code >= I64{1} && code <= I64{8}) { return jet_int_owned_from_i64(raw) }
+    raw
+}
+
+// A tuple result: each field at `out` as the host's route carrier lays it (an
+// integer as its owned exact Int word, a bool 0 or 1, a float's binary64
+// bits, a string as its owned 3-word text value) and 1, or the PluginError at
+// `out` and 0. `count` is the host's field count.
 #Export(c) jet_plugin_call_words: fn(plugin: I64, name: I64, out: I64, count: I64) -> I64 {
     slot: jet_rt_alloc(I64{8}, I64{8})
     ^status: pg_invoke(plugin, name, I64{4}, slot)
@@ -1878,11 +1887,17 @@ pg_int_u64: fn(raw: I64) -> I64 {
         } else {
             codes: wrapping(desc + pg_word(wrapping(record + I64{88})))
             ^at: I64{0}
+            ^cursor: out
             loop at < count {
                 code: pg_word(wrapping(codes + at * I64{8}))
                 raw: pg_word(wrapping(buffer + at * I64{8}))
-                word: if (code == I64{8} && raw < I64{0}) { pg_int_u64(raw) } else if (code >= I64{1} && code <= I64{8}) { jet_int_owned_from_i64(raw) } else { raw }
-                pg_store(wrapping(out + at * I64{8}), word)
+                if (code == PG_VALUE_STRING) {
+                    rt_text_settle(cursor, raw)
+                    cursor = wrapping(cursor + RT_TEXT_VALUE_BYTES)
+                } else {
+                    pg_store(cursor, pg_field_word(code, raw))
+                    cursor = wrapping(cursor + I64{8})
+                }
                 at += I64{1}
             }
             jet_rt_free(buffer, count * I64{8}, I64{8})

@@ -244,29 +244,38 @@ ir_test_bool: fn(m: ^IRModule, b: ^IRBuilder, value: Bool) -> Int {
     slot
 }
 
-// The environment variable `name`: the runtime's text handle word, null when
-// it is unset. Every read is a runtime call (its text readers take a handle)
-// guarded by its presence; ir_test_env_drop drops it.
+// The environment variable `name` as a Text value in a 24-byte stack cell
+// (its address): all zero when it is unset (ir_test_env_present). Every read
+// is a runtime call guarded by its presence; ir_test_env_drop drops it.
 ir_test_env: fn(m: ^IRModule, b: ^IRBuilder, name: String) -> Int {
     pointer_row: ir_pointer_row(^m)
     word_row: ir_word_row(^m)
     key: ir_test_text(^m, ^b, name)
-    slot: ir_temp(m, ^b, pointer_row)
-    ir_emit(^b.f, IROp.StackAddress, slot, 8, 8, -1, b.line)
+    cell: ir_temp(m, ^b, pointer_row)
+    ir_emit(^b.f, IROp.StackAddress, cell, 24, 8, -1, b.line)
     zero: ir_word_const(^m, ^b, 0)
-    ir_emit(^b.f, IROp.Store, -1, slot, 0, zero, b.line)
-    _: ir_runtime(^m, ^b, "jet_std_env_get", [Int]{key, slot}, word_row)
+    ir_emit(^b.f, IROp.Store, -1, cell, 0, zero, b.line)
+    ir_emit(^b.f, IROp.Store, -1, cell, 8, zero, b.line)
+    ir_emit(^b.f, IROp.Store, -1, cell, 16, zero, b.line)
+    _: ir_runtime(^m, ^b, "jet_std_env_get", [Int]{key, cell}, word_row)
     ir_test_drop(m, ^b, key)
-    ir_load_word(^m, ^b, slot, 0)
+    cell
 }
 
-// Drops an ir_test_env handle word (String drop accepts null).
-ir_test_env_drop: fn(m: ^IRModule, b: ^IRBuilder, handle: Int) {
-    _: ir_runtime(^m, ^b, "jet_rt_string_drop", [Int]{handle}, -1)
+// Drops an ir_test_env cell's value (String drop leaves the unset cell).
+ir_test_env_drop: fn(m: ^IRModule, b: ^IRBuilder, cell: Int) {
+    _: ir_runtime(^m, ^b, "jet_rt_string_drop", [Int]{cell}, -1)
 }
 
-// Whether the ir_test_env handle word `value` is not null: compared as a raw
-// word.
+// Whether the ir_test_env cell `cell` holds the variable: a read writes its
+// tag word (offset 16), which is never zero.
+ir_test_env_present: fn(m: ^IRModule, b: ^IRBuilder, cell: Int) -> Int {
+    tag: ir_load_word(^m, ^b, cell, 16)
+    zero: ir_word_const(^m, ^b, 0)
+    ir_bool_op(^m, ^b, IROp.Ne, tag, zero)
+}
+
+// Whether the task handle word `value` is not null: compared as a raw word.
 ir_test_present: fn(m: ^IRModule, b: ^IRBuilder, value: Int) -> Int {
     pointer_row: ir_pointer_row(^m)
     word: ir_temp(m, ^b, pointer_row)
@@ -710,7 +719,7 @@ ir_test_main: fn(m: ^IRModule, p: IRProgram, harness: IRTestHarness, bodies: [In
     ir_checked_alloc_link(^m, p, ^b)
     bool_row: ir_type_row(^m, Type.Bool) ?? 0
     report_path: ir_test_env(^m, ^b, ENV_JET_NATIVE_TEST_REPORT_PATH)
-    reporting: ir_test_present(^m, ^b, report_path)
+    reporting: ir_test_env_present(^m, ^b, report_path)
     ir_open_if(^b.f, reporting, b.line)
     ir_test_report(^m, ^b, report_path)
     ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, b.line)
@@ -718,14 +727,14 @@ ir_test_main: fn(m: ^IRModule, p: IRProgram, harness: IRTestHarness, bodies: [In
     if override >= 0 {
         ir_test_call_override(^m, ^b, override)
         plan: ir_test_env(^m, ^b, TEST_SETTINGS_PLAN_ENV)
-        planning: ir_test_present(^m, ^b, plan)
+        planning: ir_test_env_present(^m, ^b, plan)
         ir_test_env_drop(^m, ^b, plan)
         ir_open_if(^b.f, planning, b.line)
         ir_test_exit(^m, ^b, 0)
         ir_end(^b.f, b.line)
     }
     records_path: ir_test_env(^m, ^b, ENV_JET_NATIVE_TEST_RECORDS_PATH)
-    present: ir_test_present(^m, ^b, records_path)
+    present: ir_test_env_present(^m, ^b, records_path)
     missing: ir_temp(m, ^b, bool_row)
     ir_emit(^b.f, IROp.Not, missing, present, -1, -1, b.line)
     ir_open_if(^b.f, missing, b.line)
@@ -735,7 +744,7 @@ ir_test_main: fn(m: ^IRModule, p: IRProgram, harness: IRTestHarness, bodies: [In
     // to the same records file (BuildContracts.jet ir_contract).
     _: ir_runtime(^m, ^b, "jet_rt_test_contracts_open", [Int]{records_path}, -1)
     selected: ir_test_env(^m, ^b, ENV_JET_NATIVE_TEST_ID)
-    filtered: ir_test_present(^m, ^b, selected)
+    filtered: ir_test_env_present(^m, ^b, selected)
     tasks: ir_temp(m, ^b, pointer_row)
     ir_emit(^b.f, IROp.StackAddress, tasks, 8 * (harness.tests.len() + 1), 8, -1, b.line)
     release: ir_temp(m, ^b, pointer_row)
