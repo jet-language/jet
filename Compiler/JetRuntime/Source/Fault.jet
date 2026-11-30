@@ -569,8 +569,19 @@ priv trace_frames: fn(lines: I64, image: I64, bias: I64, start: I64, target: I64
         }
     }
     if (table == I64{0}) {
-        if (lines == I64{0} && start != I64{0}) {
-            trace_release_callers(image, bias, start, with_function)
+        if (start != I64{0}) {
+            if (lines == I64{0}) {
+                label: if with_function { rt_static_text("Callers with function:\n") } else { rt_static_text("Callers:\n") }
+                trace_release_callers(image, bias, start, label)
+            }
+            // A `backtrace: full` walk (trace_backtrace_walk): its callers
+            // go to `jet crash` the same way; the label says whether the
+            // `Backtrace:` header is already written (by inlined callers).
+            if (lines < I64{0}) {
+                written: wrapping(wrapping(I64{0} - lines) - I64{1}) & I64{2} != I64{0}
+                label: if written { rt_static_text("Backtrace callers, continued:\n") } else { rt_static_text("Backtrace callers:\n") }
+                trace_release_callers(image, bias, start, label)
+            }
         }
         return false
     }
@@ -596,13 +607,15 @@ priv trace_frames: fn(lines: I64, image: I64, bias: I64, start: I64, target: I64
 
 // A stop's callers in a release image (`debug_info: split`), which keeps no
 // location table to name them: its build id line, as its fault report
-// gives (Assets/FaultReport/addresses.S), a label, and the link-time return
-// address of each caller on the chain from `start`, up to 64. `jet crash`
-// (JetCLI CLI/Crash.jet jet_cli_crash_callers) names the innermost one
-// outside Core from the side debug file as the `-->` line a dev build
-// writes here, with its function after the label `Callers with function:`.
-// Nothing when the image holds no build id.
-priv trace_release_callers: fn(image: I64, bias: I64, start: I64, with_function: Bool) {
+// gives (Assets/FaultReport/addresses.S), the static text `label`, and the
+// link-time return address of each caller on the chain from `start`, up to
+// 64. `jet crash` (JetCLI CLI/Crash.jet) names them from the side debug
+// file: under `Callers:` the innermost one outside Core as the `-->` line a
+// dev build writes here, with its function under `Callers with function:`;
+// under `Backtrace callers:` (`, continued:` once inlined callers wrote the
+// header) the `Backtrace:` lines a dev build's walk writes (Trap.jet
+// trap_backtrace_frame). Nothing when the image holds no build id.
+priv trace_release_callers: fn(image: I64, bias: I64, start: I64, label: I64) {
     id: trace_build_id(image)
     if (id == I64{0}) {
         return
@@ -614,9 +627,7 @@ priv trace_release_callers: fn(image: I64, bias: I64, start: I64, with_function:
         at = wrapping(at + I64{4})
     }
     trap_write_static(rt_static_text(" (names and lines: jet crash)\n"))
-    if with_function { trap_write_static(rt_static_text("Callers with function:\n")) } else {
-        trap_write_static(rt_static_text("Callers:\n"))
-    }
+    trap_write_static(label)
     ^frame: start
     ^steps: I64{0}
     loop frame != (I64{0}) && frame & (I64{7}) == (I64{0}) && steps < (I64{64}) {

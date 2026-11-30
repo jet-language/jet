@@ -8,7 +8,8 @@
 // and prints the report a dev build of the program prints (report.S), from
 // the side file's location table (JetBackend Image/Jetline.jet). A stop's
 // report gives its callers the same way (JetRuntime Fault.jet
-// trace_release_callers), and this names the one its `-->` line stands at.
+// trace_release_callers): this names the one its `-->` line stands at, and
+// the `Backtrace:` frames of its `backtrace: full` walk.
 // The text before, between and after the reports passes through.
 use {
     cli_files: core.files
@@ -27,6 +28,13 @@ JET_CLI_CRASH_NAMES: " (names and lines: jet crash)"
 JET_CLI_CRASH_CALLERS: "Callers:"
 
 JET_CLI_CRASH_CALLERS_IN: "Callers with function:"
+
+// The line after a stop's `Build` line when its `backtrace: full` callers
+// follow; `, continued` when its inlined callers already wrote the
+// `Backtrace:` header.
+JET_CLI_CRASH_BACKTRACE: "Backtrace callers:"
+
+JET_CLI_CRASH_BACKTRACE_CONTINUED: "Backtrace callers, continued:"
 
 JET_CLI_CRASH_FRAME: "  0x"
 
@@ -66,6 +74,10 @@ jet_cli_crash: fn(args: [String], color: Bool) -[FS, Env, IO]> JetCLIPlan {
         label: if at + 1 < lines.len() { lines[at + 1] } else { "" }
         if label == JET_CLI_CRASH_CALLERS || label == JET_CLI_CRASH_CALLERS_IN {
             at = jet_cli_crash_callers(lines, at + 1, table, ^out)
+            skip
+        }
+        if label == JET_CLI_CRASH_BACKTRACE || label == JET_CLI_CRASH_BACKTRACE_CONTINUED {
+            at = jet_cli_crash_backtrace(lines, at + 1, table, ^out)
             skip
         }
         // A fault's frames: its backtrace's addresses, the first the
@@ -116,6 +128,49 @@ jet_cli_crash_callers: fn(lines: [String], at: Int, table: X64Jetline, out: ^[St
     out.push(found)
     loop next_line < lines.len() && jet_cli_crash_site_line(lines[next_line]) { next_line += 1 }
     next_line
+}
+
+// A stop's `backtrace: full` callers, the label at line `at`
+// (JET_CLI_CRASH_BACKTRACE or JET_CLI_CRASH_BACKTRACE_CONTINUED) and the
+// return addresses after it, in place of them: the `Backtrace:` lines a dev
+// build's walk writes (JetRuntime Trap.jet trap_backtrace_frame). Frames
+// in Core or the runtime write nothing; the innermost other frame is the
+// stop's own, already reported, and is skipped even when synthetic; later
+// synthetic frames (jet_cli_crash_synthetic) write nothing. The header comes
+// before the first frame written, unless the label says it is written.
+// Returns the index of the first line it leaves.
+jet_cli_crash_backtrace: fn(lines: [String], at: Int, table: X64Jetline, out: ^[String]) -> Int {
+    ^header: lines[at] == JET_CLI_CRASH_BACKTRACE_CONTINUED
+    ^own_frame: true
+    ^next_line: at + 1
+    loop next_line < lines.len() {
+        address: jet_cli_crash_frame(lines[next_line]) ?? break
+        next_line += 1
+        found: x64_jetline_find(table, address - 1)
+        if found < 0 { skip }
+        function: table.functions[found]
+        if function.file == "" || function.file.starts_with("<corelib>/") { skip }
+        if own_frame {
+            own_frame = false
+            skip
+        }
+        if jet_cli_crash_synthetic(function.name) { skip }
+        if !header {
+            out.push("Backtrace:")
+            header = true
+        }
+        line: if x64_jetline_place(table, function, address - 1) == .Val(row) { row.line } else { 0 }
+        out.push("  {function.name} at {function.file}:{line}")
+    }
+    next_line
+}
+
+// Whether `name` is a frame user backtraces omit, as JetRuntime Trap.jet
+// trap_synthetic_frame decides: the compiler's `entry`, a generated
+// `__jet_*` wrapper, a `test.*` harness frame or an anonymous
+// `*.lambda@*` wrapper.
+jet_cli_crash_synthetic: fn(name: String) -> Bool {
+    name == "entry" || name.starts_with("__jet_") || name.starts_with("test.") || name.contains(".lambda@")
 }
 
 // A line of the Core site a stop's report falls back to: its `-->` line,
