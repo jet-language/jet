@@ -2110,12 +2110,29 @@ longer use that local (**E0204**); a write parameter it captures is the
 caller's storage and is written in place. A lambda that writes what it
 captures runs one call at a time: `task.group` children and their owner that
 call the same function value take turns under its invocation lock, so each
-call sees the state the one before it left. A task takes a function value it
-captures, which has no copy to give, so a later use is **E0121**.
+call sees the state the one before it left. A task takes a `Unique` or
+`#Once` function value it captures, which has no copy to give, so a later use
+is **E0121**; it copies a plain function value as it copies any other
+copyable capture.
 Self-recursion through the lambda's own binding is **E0804**; calling a
 non-function is **E0803** (S47).
 [`ClosureCaptureModes`](../../Examples/Basics/Functions/ClosureCaptureModes.jet)
 shows each capture mode with its output.
+
+Copying a function value copies its captures, each under its own copy law
+(D-FNVAL-COPY1=A). After `alias: counter.copy()`, `alias` has its own
+captured List and Map contents, which separate from the original's when
+either side writes. A captured `Shared` still names the same owner, with one
+more strong reference. Whether a function value copies is a fact of its type,
+not of a runtime tag. A plain function type (`fn(Int) -> Int`) promises the
+copy, so a lambda that captures a value with no copy (an open file or another
+resource) has type `Unique<fn(Int) -> Int>`. It can be called again and moved,
+but copying it is refused while compiling (**E0211**), even when it captures
+nothing. A `#Once` function value is never copied either. A conversion may
+only weaken these capabilities (plain to `Unique`, `Unique` to `#Once`), never
+give back repeated calls or copying. A copy is not a crossing proof: a copied
+callback that a task receives still passes the crossing and cycle checks for
+every `Shared`, `Cell` and nested callback it holds.
 
 A lambda whose body moves a captured owner (`name.move()`, or an argument to
 a `^^T` parameter) gives that owner away when it runs, so it may run only
@@ -6913,7 +6930,11 @@ test harness resets every mutable module global (`^name: value` and
 value (or clearing deferred-start storage to re-initialize on next use), resets
 module `Shared{…}` holders and declared event points, and clears every `#Memo`
 cache (entries and `name.cache()` counts). Shipped `jet run` and `jet build`
-artifacts emit none of this test-reset code or template data.
+artifacts emit none of this test-reset code or template data. Unless the file
+has an `Output.Check`, `jet test` runs each `#Test` in its own child process,
+as many side by side as the cores and free memory allow; `--serial` runs them
+one after another in one process, where this reset keeps a test's writes from
+reaching the next.
 
 A package's `policy: { claims: { min: <rung> } }` sets its claims floor
 (D-GRADE-POLICY1). The rungs, weakest first, are `.Unchecked`, `.Checked`,
