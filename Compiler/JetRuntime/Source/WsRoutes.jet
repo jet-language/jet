@@ -644,10 +644,10 @@ ws_accept_key: fn(key: I64) -> I64 {
 // it. A topic whose last watching connection leaves is held as left until
 // app takes it (jet_web_live_left_into), so a binding no open connection watches
 // ends its account's presence; watching it again before then takes it back.
-// Hub56: lock0, topics8 (WS_HUB_MAX_TOPICS [topic, event] text pairs, oldest
-// first), topic count16, watches24 (WS_HUB_MAX_WATCHES [connection, topic]
-// pairs), watch count32, left40 (WS_HUB_MAX_WATCHES topic texts, each once),
-// left count48.
+// Hub56: lock0, topics8 (WS_HUB_MAX_TOPICS [topic, event] String value
+// pairs, oldest first), topic count16, watches24 (WS_HUB_MAX_WATCHES
+// [connection, topic value] rows), watch count32, left40
+// (WS_HUB_MAX_WATCHES topic values, each once), left count48.
 WS_HUB_BYTES: I64{56}
 
 WS_HUB_TOPICS: I64{8}
@@ -668,6 +668,12 @@ WS_HUB_MAX_TOPIC: I64{512}
 
 WS_HUB_MAX_WATCHES: I64{8192}
 
+// A topic row: the topic value, then its latest event value.
+WS_HUB_TOPIC_ROW: I64{48}
+
+// A watch row: the connection, then the topic value at 8.
+WS_HUB_WATCH_ROW: I64{32}
+
 ^ws_hub_root: I64{0}
 
 // runtime-init: 3 when ws_hub_root
@@ -677,11 +683,17 @@ WS_HUB_MAX_WATCHES: I64{8192}
     }
     root: jet_rt_alloc(WS_HUB_BYTES, I64{8})
     thread_zero(root, WS_HUB_BYTES)
-    net_put(root, WS_HUB_TOPICS, jet_rt_alloc(WS_HUB_MAX_TOPICS * I64{16}, I64{8}))
-    net_put(root, WS_HUB_WATCHES, jet_rt_alloc(WS_HUB_MAX_WATCHES * I64{16}, I64{8}))
-    net_put(root, WS_HUB_LEFT, jet_rt_alloc(WS_HUB_MAX_WATCHES * I64{8}, I64{8}))
+    net_put(root, WS_HUB_TOPICS, jet_rt_alloc(WS_HUB_MAX_TOPICS * WS_HUB_TOPIC_ROW, I64{8}))
+    net_put(root, WS_HUB_WATCHES, jet_rt_alloc(WS_HUB_MAX_WATCHES * WS_HUB_WATCH_ROW, I64{8}))
+    net_put(root, WS_HUB_LEFT, jet_rt_alloc(WS_HUB_MAX_WATCHES * RT_TEXT_VALUE_BYTES, I64{8}))
     #Unsafe("runtime-init runs before any other thread exists") { ws_hub_root = root }
 }
+
+ws_hub_topic: fn(topics: I64, at: I64) -> I64 { wrapping(topics + at * WS_HUB_TOPIC_ROW) }
+
+ws_hub_watch: fn(watches: I64, at: I64) -> I64 { wrapping(watches + at * WS_HUB_WATCH_ROW) }
+
+ws_hub_left_at: fn(left: I64, at: I64) -> I64 { wrapping(left + at * RT_TEXT_VALUE_BYTES) }
 
 // One text frame of `event` to a joined connection, unless it is closed.
 ws_hub_send: fn(conn: I64, event_value: I64) {
@@ -711,8 +723,8 @@ ws_hub_watches: fn(root: I64, conn: I64, topic: I64) -> Bool {
     watches: net_word(root, WS_HUB_WATCHES)
     ^at: I64{0}
     loop at < net_word(root, WS_HUB_WATCH_COUNT) {
-        if (net_word(watches, at * I64{16}) == conn) {
-            if jet_rt_string_eq(net_word(watches, at * I64{16} + I64{8}), topic) { return true }
+        if (net_word(ws_hub_watch(watches, at), I64{0}) == conn) {
+            if jet_rt_string_eq(wrapping(ws_hub_watch(watches, at) + I64{8}), topic) { return true }
         }
         at += I64{1}
     }
@@ -735,15 +747,15 @@ ws_hub_watches: fn(root: I64, conn: I64, topic: I64) -> Bool {
     count: net_word(root, WS_HUB_WATCH_COUNT)
     if (net_word(conn, WS_CONN_HUB) != I64{0} && count < WS_HUB_MAX_WATCHES && !ws_hub_watches(root, conn, topic)) {
         watches: net_word(root, WS_HUB_WATCHES)
-        net_put(watches, count * I64{16}, conn)
-        net_put(watches, count * I64{16} + I64{8}, rt_text_clone(topic))
+        net_put(ws_hub_watch(watches, count), I64{0}, conn)
+        jet_rt_string_clone_into(wrapping(ws_hub_watch(watches, count) + I64{8}), topic)
         net_put(root, WS_HUB_WATCH_COUNT, count + I64{1})
         ws_hub_left_take(root, topic)
         topics: net_word(root, WS_HUB_TOPICS)
         ^at: I64{0}
         loop at < net_word(root, WS_HUB_TOPIC_COUNT) {
-            if jet_rt_string_eq(net_word(topics, at * I64{16}), topic) {
-                ws_hub_send(conn, net_word(topics, at * I64{16} + I64{8}))
+            if jet_rt_string_eq(ws_hub_topic(topics, at), topic) {
+                ws_hub_send(conn, wrapping(ws_hub_topic(topics, at) + RT_TEXT_VALUE_BYTES))
             }
             at += I64{1}
         }
@@ -760,7 +772,7 @@ ws_hub_watched_by_other: fn(root: I64, conn: I64, topic: I64, kept: I64, index: 
     loop at < watched {
         if (at == kept) { at = index + I64{1} }
         if (at >= watched) { return false }
-        if (net_word(watches, at * I64{16}) != conn && jet_rt_string_eq(net_word(watches, at * I64{16} + I64{8}), topic)) {
+        if (net_word(ws_hub_watch(watches, at), I64{0}) != conn && jet_rt_string_eq(wrapping(ws_hub_watch(watches, at) + I64{8}), topic)) {
             return true
         }
         at += I64{1}
@@ -768,15 +780,15 @@ ws_hub_watched_by_other: fn(root: I64, conn: I64, topic: I64, kept: I64, index: 
     false
 }
 
-// Holds `topic`, whose last watching connection left, as left, taking it
-// over; a topic held already, or a full left table, drops it. The caller
-// holds the hub lock.
+// Holds the topic value at `topic`, whose last watching connection left, as
+// left, moving it in; a topic held already, or a full left table, drops it.
+// The caller holds the hub lock.
 ws_hub_left_add: fn(root: I64, topic: I64) {
     left: net_word(root, WS_HUB_LEFT)
     count: net_word(root, WS_HUB_LEFT_COUNT)
     ^at: I64{0}
     loop at < count {
-        if jet_rt_string_eq(net_word(left, at * I64{8}), topic) {
+        if jet_rt_string_eq(ws_hub_left_at(left, at), topic) {
             jet_rt_string_drop(topic)
             return
         }
@@ -786,7 +798,7 @@ ws_hub_left_add: fn(root: I64, topic: I64) {
         jet_rt_string_drop(topic)
         return
     }
-    net_put(left, count * I64{8}, topic)
+    rt_text_bytes_copy(ws_hub_left_at(left, count), topic, RT_TEXT_VALUE_BYTES)
     net_put(root, WS_HUB_LEFT_COUNT, count + I64{1})
 }
 
@@ -797,10 +809,10 @@ ws_hub_left_take: fn(root: I64, topic: I64) {
     count: net_word(root, WS_HUB_LEFT_COUNT)
     ^at: I64{0}
     loop at < count {
-        if jet_rt_string_eq(net_word(left, at * I64{8}), topic) {
-            jet_rt_string_drop(net_word(left, at * I64{8}))
+        if jet_rt_string_eq(ws_hub_left_at(left, at), topic) {
+            jet_rt_string_drop(ws_hub_left_at(left, at))
             last: count - I64{1}
-            net_put(left, at * I64{8}, net_word(left, last * I64{8}))
+            rt_text_bytes_copy(ws_hub_left_at(left, at), ws_hub_left_at(left, last), RT_TEXT_VALUE_BYTES)
             net_put(root, WS_HUB_LEFT_COUNT, last)
             return
         }
@@ -821,14 +833,14 @@ ws_hub_leave: fn(conn: I64) {
     ^kept: I64{0}
     ^index: I64{0}
     loop index < watched {
-        if (net_word(watches, index * I64{16}) == conn) {
-            topic: net_word(watches, index * I64{16} + I64{8})
+        row: ws_hub_watch(watches, index)
+        if (net_word(row, I64{0}) == conn) {
+            topic: wrapping(row + I64{8})
             if ws_hub_watched_by_other(root, conn, topic, kept, index, watched) {
                 jet_rt_string_drop(topic)
             } else { ws_hub_left_add(root, topic) }
         } else {
-            net_put(watches, kept * I64{16}, net_word(watches, index * I64{16}))
-            net_put(watches, kept * I64{16} + I64{8}, net_word(watches, index * I64{16} + I64{8}))
+            rt_text_bytes_copy(ws_hub_watch(watches, kept), row, WS_HUB_WATCH_ROW)
             kept += I64{1}
         }
         index += I64{1}
@@ -855,7 +867,7 @@ ws_hub_leave: fn(conn: I64) {
     ^at: I64{0}
     loop at < count {
         if (at != I64{0}) { jet_rt_string_builder_push(text, rt_static_text("\n")) }
-        topic: net_word(left, at * I64{8})
+        topic: ws_hub_left_at(left, at)
         jet_rt_string_builder_push(text, topic)
         jet_rt_string_drop(topic)
         at += I64{1}
@@ -867,13 +879,12 @@ ws_hub_leave: fn(conn: I64) {
 
 // Drops topic pair `at` of `count`, moving the later ones down.
 ws_hub_topic_remove: fn(topics: I64, at: I64, count: I64) {
-    jet_rt_string_drop(net_word(topics, at * I64{16}))
-    jet_rt_string_drop(net_word(topics, at * I64{16} + I64{8}))
+    jet_rt_string_drop(ws_hub_topic(topics, at))
+    jet_rt_string_drop(wrapping(ws_hub_topic(topics, at) + RT_TEXT_VALUE_BYTES))
     ^index: at
     last: count - I64{1}
     loop index < last {
-        net_put(topics, index * I64{16}, net_word(topics, (index + I64{1}) * I64{16}))
-        net_put(topics, index * I64{16} + I64{8}, net_word(topics, (index + I64{1}) * I64{16} + I64{8}))
+        rt_text_bytes_copy(ws_hub_topic(topics, index), ws_hub_topic(topics, index + I64{1}), WS_HUB_TOPIC_ROW)
         index += I64{1}
     }
 }
@@ -897,7 +908,7 @@ ws_hub_topic_remove: fn(topics: I64, at: I64, count: I64) {
     ^count: net_word(root, WS_HUB_TOPIC_COUNT)
     ^at: I64{0}
     loop at < count {
-        if jet_rt_string_eq(net_word(topics, at * I64{16}), topic) {
+        if jet_rt_string_eq(ws_hub_topic(topics, at), topic) {
             ws_hub_topic_remove(topics, at, count)
             count -= I64{1}
             at = count
@@ -907,15 +918,15 @@ ws_hub_topic_remove: fn(topics: I64, at: I64, count: I64) {
         ws_hub_topic_remove(topics, I64{0}, count)
         count -= I64{1}
     }
-    net_put(topics, count * I64{16}, rt_text_clone(topic))
-    net_put(topics, count * I64{16} + I64{8}, rt_text_clone(event_value))
+    jet_rt_string_clone_into(ws_hub_topic(topics, count), topic)
+    jet_rt_string_clone_into(wrapping(ws_hub_topic(topics, count) + RT_TEXT_VALUE_BYTES), event_value)
     net_put(root, WS_HUB_TOPIC_COUNT, count + I64{1})
     watches: net_word(root, WS_HUB_WATCHES)
     watched: net_word(root, WS_HUB_WATCH_COUNT)
     ^index: I64{0}
     loop index < watched {
-        if jet_rt_string_eq(net_word(watches, index * I64{16} + I64{8}), topic) {
-            ws_hub_send(net_word(watches, index * I64{16}), event_value)
+        if jet_rt_string_eq(wrapping(ws_hub_watch(watches, index) + I64{8}), topic) {
+            ws_hub_send(net_word(ws_hub_watch(watches, index), I64{0}), event_value)
         }
         index += I64{1}
     }
