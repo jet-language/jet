@@ -17,9 +17,10 @@ typedef struct { JetString name, value; } Field;
 typedef struct { JetString variant; List fields; W has_span, start, end; } Details;
 typedef struct Err { JetString message; W has_code; JetString code; struct Err *cause; W has_identity; JetString identity; List context, conversions; Details *details; W *payload; } Err;
 _Static_assert(sizeof(Text)==32 && sizeof(Err)==160 && sizeof(Details)==72 && sizeof(Context)==56 && sizeof(Conversion)==48 && sizeof(Field)==48,"canonical native error ABI");
-typedef struct { Text *function, *file; W line, column; Text *note; W count; Text *source; } Hop;
+// A hop's four texts are String values in place, then its words.
+typedef struct { JetString function, file, note, source; W line, column, count; } Hop;
 typedef struct { Hop *origin; List hops; } Journey;
-_Static_assert(sizeof(Hop)==56 && sizeof(Journey)==32,"canonical native Journey ABI");
+_Static_assert(sizeof(Hop)==120 && sizeof(Journey)==32,"canonical native Journey ABI");
 extern Text *jet_journey_render_styled(Journey *,bool,W);
 extern Journey *jet_rt_native_journey_new(void);
 extern Journey *jet_rt_native_journey_clone(Journey *);
@@ -35,6 +36,7 @@ extern void *jet_rt_alloc(W,W);
 extern void jet_rt_free(void *,W,W);
 extern Text *jet_rt_string_from_static(const char *,W);
 extern void jet_rt_string_drop(Text *);
+extern void jet_rt_string_from_static_into(JetString *,const void *,int64_t);
 extern Err *jet_rt_record_new_jet_err(Text *,Text **,Err *);
 extern Err *jet_err_from_message(Text *);
 extern Err *jet_rt_handle_clone_jet_err(Err *);
@@ -69,13 +71,12 @@ static void same(const JetString *value,const char *expected) {
     assert(jet_string_len(value)==(int64_t)strlen(expected));
     assert(!memcmp(jet_string_data(value),expected,strlen(expected)));
 }
-static Text borrowed(char *value) { return (Text){value,(W)strlen(value),0,0}; }
 static void journey_goldens(void) {
     // Literal bytes; no regenerated approximation.
-    Text file=borrowed("Examples/ErrorsAndEffects/Errors/ErrorContext.jet");
-    Text empty=borrowed(""), a=borrowed("read_raw"), b=borrowed("parse_config"), c=borrowed("load_config"), d=borrowed("run");
-    Text n1=borrowed("reading raw config"), n2=borrowed("loading config app.toml");
-    Hop origin={&a,&file,4,1,&empty,1,&empty}, first={&b,&file,7,1,&n1,1,&empty}, second={&c,&file,12,1,&n2,1,&empty}, third={&d,&file,16,1,&empty,1,&empty};
+    JetString file=jet_string_static("Examples/ErrorsAndEffects/Errors/ErrorContext.jet");
+    JetString empty=jet_string_static(""), a=jet_string_static("read_raw"), b=jet_string_static("parse_config"), c=jet_string_static("load_config"), d=jet_string_static("run");
+    JetString n1=jet_string_static("reading raw config"), n2=jet_string_static("loading config app.toml");
+    Hop origin={a,file,empty,empty,4,1,1}, first={b,file,n1,empty,7,1,1}, second={c,file,n2,empty,12,1,1}, third={d,file,empty,empty,16,1,1};
     Hop *hops[]={&first,&second,&third}; Journey journey={&origin,{3,3,hops}};
     const char *plain=
         "  failed here: read_raw (Examples/ErrorsAndEffects/Errors/ErrorContext.jet:4)\n"
@@ -111,16 +112,15 @@ static void journey_goldens(void) {
         assert(count>0 && (size_t)count<sizeof expected-used); used+=(size_t)count; start=end+1;
     }
     equal(colored,expected);
-    file=borrowed("a.jet"); a=borrowed("g"); b=borrowed("f"); n1=borrowed("a very long note");
-    origin=(Hop){&a,&file,1,1,&empty,1,&empty}; first=(Hop){&b,&file,2,1,&n1,1,&empty}; journey.hops.length=1;
+    file=jet_string_static("a.jet"); a=jet_string_static("g"); b=jet_string_static("f"); n1=jet_string_static("a very long note");
+    origin=(Hop){a,file,empty,empty,1,1,1}; first=(Hop){b,file,n1,empty,2,1,1}; journey.hops.length=1;
     equal(jet_journey_render_styled(&journey,false,30),
         "  failed here: g (a.jet:1)\n Trail (1 call):\n  1. f (a.jet:2) — a very lon…\n");
-    first.count=4; n1=empty;
+    first.count=4; first.note=empty;
     equal(jet_journey_render_styled(&journey,false,0),
         "  failed here: g (a.jet:1)\n Trail (4 calls passed it up, origin first):\n  1. f (a.jet:2) ×4\n");
     // #6014: each hop's trimmed source line under its header, cut to width.
-    Text s0=borrowed("return Err(\"empty\")"), s1=borrowed("n :: g()");
-    origin.source=&s0; first.source=&s1; first.count=1;
+    origin.source=jet_string_static("return Err(\"empty\")"); first.source=jet_string_static("n :: g()"); first.count=1;
     equal(jet_journey_render_styled(&journey,false,0),
         "  failed here: g (a.jet:1)\n      return Err(\"empty\")\n Trail (1 call passed it up, origin first):\n  1. f (a.jet:2)\n      n :: g()\n");
     equal(jet_journey_render_styled(&journey,false,20),
@@ -134,16 +134,16 @@ static void journey_ownership(void) {
     jet_rt_native_journey_frame(value,file,1,7,function,source,note);
     assert(value->origin && value->origin->column==7 && !value->hops.length);
     jet_rt_native_journey_origin(value,file,1,8,function,source);
-    assert(!value->origin->note->length && value->origin->column==8);
+    assert(!jet_string_len(&value->origin->note) && value->origin->column==8);
     jet_rt_native_journey_frame(value,file,2,9,next,source,note);
     jet_rt_native_journey_frame(value,file,2,99,next,source,ignored);
     assert(value->hops.length==1);
     Hop *held=((Hop **)value->hops.data)[0];
-    assert(held->source->length==8 && !memcmp(held->source->data,"n :: g()",8));
-    assert(held->count==2 && held->column==9 && held->note->length==5 && !memcmp(held->note->data,"first",5));
+    assert(jet_string_len(&held->source)==8 && !memcmp(jet_string_data(&held->source),"n :: g()",8));
+    assert(held->count==2 && held->column==9 && jet_string_len(&held->note)==5 && !memcmp(jet_string_data(&held->note),"first",5));
     Journey *clone=jet_rt_native_journey_clone(value);
     assert(clone!=value && clone->origin!=value->origin && clone->hops.data!=value->hops.data);
-    assert(((Hop **)clone->hops.data)[0]!=held && ((Hop **)clone->hops.data)[0]->count==2 && ((Hop **)clone->hops.data)[0]->source->length==8);
+    assert(((Hop **)clone->hops.data)[0]!=held && ((Hop **)clone->hops.data)[0]->count==2 && jet_string_len(&((Hop **)clone->hops.data)[0]->source)==8);
     jet_rt_native_journey_drop(value);
     equal(jet_journey_render_styled(clone,false,0),
         "  failed here: g (a.jet:1)\n      n :: g()\n Trail (2 calls passed it up, origin first):\n  1. f (a.jet:2) ×2 — first\n      n :: g()\n");
@@ -156,8 +156,13 @@ static void journey_ownership(void) {
     jet_rt_native_journey_adopt(clone,carried);
     assert(clone->origin==moved_origin && clone->hops.length==1);
     carried=jet_rt_native_journey_new(); // No origin: incoming same-site collapse
+    // Owned texts the adopt drops with the collapsed hop.
     Hop *transferred=jet_rt_alloc(sizeof(*transferred),8);
-    *transferred=(Hop){text("f"),text("a.jet"),11,99,text("discarded"),3,text("")};
+    jet_rt_string_from_static_into(&transferred->function,"f",1);
+    jet_rt_string_from_static_into(&transferred->file,"a.jet",5);
+    jet_rt_string_from_static_into(&transferred->note,"discarded by the collapse",25);
+    jet_rt_string_from_static_into(&transferred->source,"",0);
+    transferred->line=11; transferred->column=99; transferred->count=3;
     Hop **column=jet_rt_alloc(sizeof(*column),8); *column=transferred;
     carried->hops=(List){1,1,column};
     jet_rt_native_journey_adopt(clone,carried);

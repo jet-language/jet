@@ -7,11 +7,12 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "JetStringValue.h"
 typedef intptr_t W;
 typedef struct { char *data; W length, capacity, cache; } Text;
 _Static_assert(sizeof(Text)==32,"Text body: data, length, capacity, cache");
 typedef struct { W length, capacity; void *data; } List;
-typedef struct { Text *function, *file; W line,column; Text *note; W count; Text *source; } Hop;
+typedef struct { JetString function, file, note, source; W line,column,count; } Hop;
 typedef struct { Hop *origin; List hops; } Journey;
 typedef struct Err Err;
 extern char **environ;
