@@ -408,16 +408,18 @@ jet_driver_namespace_reach: fn(modules: ^[JetDriverLoadedModule], source_units: 
         loop job in jobs { refs.push(jet_driver_member_reach(inputs, job)) }
     } else {
         bounds: compiler_threads_partition(weights, workers)
-        ^parts: [Shared<JetDriverReachPart>]{}
+        ^parts: [[JetDriverReachJob]]{}
         loop part in 0..<workers {
             ^part_jobs: [JetDriverReachJob]{}
             loop index in bounds[part]..<bounds[part + 1] { part_jobs.push(jobs[index]) }
-            parts.push(Shared{JetDriverReachPart{jobs: part_jobs.move(), refs: [[String]]{}}})
+            parts.push(part_jobs.move())
         }
-        ^_: jet_driver_reach_parts(Shared{inputs}, parts, 0)!
-        loop part in parts {
-            permit: part.guard_edit()
-            loop row in permit.value.refs { refs.push(row) }
+        // Each part's refs, the last part's first.
+        ^reached: [[[String]]]{}
+        jet_driver_reach_parts(inputs, parts, 0, ^reached)!
+        loop reached.len() > 0 {
+            part_refs: reached.pop() ?? break
+            refs.extend(part_refs)
         }
     }
     loop (index, module_index) in targets { modules[module_index].namespace_refs = refs[index] }
@@ -454,33 +456,24 @@ JetDriverReachJob: struct {
     source: String,
 }
 
-// One thread's consecutive jobs and, after the scan, their refs in order.
-JetDriverReachPart: struct {
-    jobs: [JetDriverReachJob],
-    refs: [[String]],
-}
-
 // Reaches `parts[from..]`, one task per part and the last part on this
-// thread; returns how many parts ran.
-jet_driver_reach_parts: fn(inputs: Shared<JetDriverReachShared>, parts: [Shared<JetDriverReachPart>], from: Int) -> Int Err! {
-    if from >= parts.len() - 1 { return jet_driver_reach_part(inputs, parts[from]) }
-    ^reached: 0
+// thread, and pushes each part's refs, in its members' order, to
+// `reached`, the last part's first.
+jet_driver_reach_parts: fn(inputs: JetDriverReachShared, parts: [[JetDriverReachJob]], from: Int, reached: ^[[[String]]]) Err! {
+    if from >= parts.len() - 1 {
+        reached.push(jet_driver_reach_part(inputs, parts[from]))
+        return
+    }
     task.group reach_threads {
         head: task jet_driver_reach_part(inputs, parts[from])
-        reached = jet_driver_reach_parts(inputs, parts, from + 1)!
-        reached += compiler_threads_joined(head)
+        jet_driver_reach_parts(inputs, parts, from + 1, ^reached)!
+        reached.push(compiler_threads_joined(head))
     }
-    reached
 }
 
-// One thread: the refs of its part's members, in order.
-jet_driver_reach_part: fn(inputs: Shared<JetDriverReachShared>, part: Shared<JetDriverReachPart>) -> Int {
-    ^permit: part.guard_edit()
-    reads: inputs.guard_read()
-    ^out: [[String]]{}
-    loop job in permit.value.jobs { out.push(jet_driver_member_reach(reads.value, job)) }
-    permit.value.refs = out.move()
-    1
+// One thread: the refs of its part's members `jobs`, in order.
+jet_driver_reach_part: fn(inputs: JetDriverReachShared, jobs: [JetDriverReachJob]) -> [[String]] {
+    [loop job in jobs { jet_driver_member_reach(inputs, job) }]
 }
 
 // The sibling names one member reaches: the wanted words its source spells,

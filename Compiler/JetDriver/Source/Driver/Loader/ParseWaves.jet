@@ -8,7 +8,6 @@ use jet_foundation.[
     compiler_threads_failed,
     compiler_threads_joined,
     compiler_threads_slot_taken,
-    compiler_threads_taken,
     compiler_threads_heaviest_first,
     compiler_threads_single,
     name_table,
@@ -34,12 +33,12 @@ jet_driver_parse_part: fn(jobs: [JetDriverParseJob], threads: CompilerThreads, s
 // What every parse thread reads: the wave's jobs in `pending` order, the
 // claim order, heaviest first, so the largest files start first and the
 // small ones fill the threads' tails, and the load's spellings from the
-// waves before (the pool's `shared`, name_pool_adopt), one table held as a
-// row so the wave takes it back after the join.
+// waves before (the pool's `shared`, name_pool_adopt), which the wave takes
+// back after the join.
 JetDriverParseInputs: struct {
     jobs: [JetDriverParseJob],
     order: [Int],
-    spellings: [NameTable],
+    spellings: NameTable,
 }
 
 // The next unclaimed rank, taken with one atomic add; every thread reads the
@@ -64,7 +63,7 @@ JetDriverParseThread: struct {
 // Runs claiming threads `from..<workers`, one task each, moves every unit a
 // thread parsed into its position's slot of `placed` and adds the spellings
 // each thread met first to `spellings`.
-jet_driver_parse_claimers: fn(inputs: Shared<JetDriverParseInputs>, queue: JetDriverParseQueue, from: Int, workers: Int, placed: ^[JetDriverParsedUnit?], spellings: ^[NameTable]) Err! {
+jet_driver_parse_claimers: fn(inputs: JetDriverParseInputs, queue: JetDriverParseQueue, from: Int, workers: Int, placed: ^[JetDriverParsedUnit?], spellings: ^[NameTable]) Err! {
     if from >= workers {
         return
     }
@@ -82,16 +81,14 @@ jet_driver_parse_claimers: fn(inputs: Shared<JetDriverParseInputs>, queue: JetDr
 }
 
 // One thread: parses the jobs it claims until none is left.
-jet_driver_parse_claimed: fn(inputs: Shared<JetDriverParseInputs>, queue: JetDriverParseQueue) -> JetDriverParseThread Err! {
-    rows: inputs.guard_read()
+jet_driver_parse_claimed: fn(inputs: JetDriverParseInputs, queue: JetDriverParseQueue) -> JetDriverParseThread Err! {
     ^claimed: [JetDriverParseClaimed]{}
     ^own: name_table()
     loop {
         rank: queue.next.add(1)
-        if rank >= rows.value.order.len() { break }
-        position: rows.value.order[rank]
-        // Passed straight through: a local binding of a guarded row would copy it.
-        claimed.push(JetDriverParseClaimed{position: position, unit: jet_driver_parse_unit(rows.value.jobs[position], compiler_threads_single(), rows.value.spellings[0], ^own)!})
+        if rank >= inputs.order.len() { break }
+        position: inputs.order[rank]
+        claimed.push(JetDriverParseClaimed{position: position, unit: jet_driver_parse_unit(inputs.jobs[position], compiler_threads_single(), inputs.spellings, ^own)!})
     }
     JetDriverParseThread{claimed: claimed.move(), spellings: own.move()}
 }
@@ -153,7 +150,7 @@ jet_driver_parse_wave: fn(request: JetDriverCompileRequest, source_units: [JetDr
         // Claimed heaviest first: a static byte partition left most threads
         // idle while the ones holding the largest files finished.
         count: jobs.len()
-        inputs: Shared{JetDriverParseInputs{jobs: jobs.move(), order: compiler_threads_heaviest_first(weights), spellings: [NameTable]{pooled.move()}}}
+        inputs: JetDriverParseInputs{jobs: jobs.move(), order: compiler_threads_heaviest_first(weights), spellings: pooled.move()}
         queue: JetDriverParseQueue{next: 0}
         ^placed: [JetDriverParsedUnit?]{}
         loop _ in 0..<count { placed.push(None) }
@@ -164,9 +161,8 @@ jet_driver_parse_wave: fn(request: JetDriverCompileRequest, source_units: [JetDr
             unit: compiler_threads_slot_taken(slot)
             results.push(unit)
         }
-        // The load's spellings, back from the shared inputs after the join.
-        permit: inputs.guard_edit()
-        pooled = compiler_threads_taken(^permit.value.spellings)
+        // The load's spellings, back from the inputs after the join.
+        pooled = inputs.spellings.move()
         loop own in met { name_pool_fold(^pooled, own) }
     }
     // One input-volume delta per completed wave, summed by the trace reader.

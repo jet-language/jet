@@ -8,7 +8,6 @@ use {
         Span,
         compiler_threads_admit,
         compiler_threads_joined,
-        compiler_threads_taken,
     ]
     jet_lexer.[lexer_chunk_cut]
 }
@@ -318,18 +317,6 @@ jet_driver_inline_package_threads: fn(source: String, bytes: [U8], threads: Comp
 // A top-level item scan thread is admitted for at least this many bytes.
 JET_DRIVER_INLINE_SCAN_MIN_BYTES: 262144
 
-// What every item scan thread reads.
-JetDriverInlineShared: struct {
-    bytes: [U8],
-}
-
-// One thread's byte range and, after the scan, its one output row.
-JetDriverInlinePart: struct {
-    start: Int,
-    end: Int,
-    outputs: [JetDriverInlineScan],
-}
-
 // jet_driver_inline_top_level_package on the compiler threads: the bytes
 // from `from` are cut at item lines (lexer_chunk_cut: `\n}\n` then an item
 // word, where a one-thread scan that is between tokens with every
@@ -355,46 +342,29 @@ jet_driver_inline_top_level_package_threads: fn(bytes: [U8], from: Int, threads:
     }
     bounds.push(bytes.len())
     if bounds.len() <= 2 { return jet_driver_inline_top_level_package(bytes, from) }
-    inputs: Shared{JetDriverInlineShared{bytes: bytes}}
-    parts: [loop part in 0..<(bounds.len() - 1) { Shared{JetDriverInlinePart{start: bounds[part], end: bounds[part + 1], outputs: [JetDriverInlineScan]{}}} }]
-    ^_: jet_driver_inline_scan_parts(inputs, parts, 0)!
-    loop part in 0..<parts.len() {
-        output: jet_driver_inline_part_take(parts[part])
+    ^scans: [JetDriverInlineScan]{}
+    jet_driver_inline_scan_parts(bytes, bounds, 0, ^scans)!
+    scans.reverse()
+    loop (part, output) in scans {
         if output.found >= 0 { return output.found }
         if !output.clean { return jet_driver_inline_top_level_package(bytes, bounds[part]) }
     }
     -1
 }
 
-// A part's output row, after its thread joined.
-jet_driver_inline_part_take: fn(part: Shared<JetDriverInlinePart>) -> JetDriverInlineScan {
-    permit: part.guard_edit()
-    // Unreachable: the one caller takes each part once, after
-    // jet_driver_inline_scan_parts joined it, and its thread pushed one output
-    // (a thread that stops stops that join first).
-    compiler_threads_taken(^permit.value.outputs)
-}
-
-// Scans `parts[from..]`, one task per part and the last part on this
-// thread; returns how many parts scanned.
-jet_driver_inline_scan_parts: fn(inputs: Shared<JetDriverInlineShared>, parts: [Shared<JetDriverInlinePart>], from: Int) -> Int Err! {
-    if from >= parts.len() - 1 { return jet_driver_inline_scan_part(inputs, parts[from]) }
-    ^scanned: 0
-    task.group inline_scan_threads {
-        head: task jet_driver_inline_scan_part(inputs, parts[from])
-        scanned = jet_driver_inline_scan_parts(inputs, parts, from + 1)!
-        scanned += compiler_threads_joined(head)
+// Scans the ranges of `bytes` between `bounds[from..]`, one task per range
+// and the last range on this thread, and pushes each range's scan to
+// `scans`, the last range's first.
+jet_driver_inline_scan_parts: fn(bytes: [U8], bounds: [Int], from: Int, scans: ^[JetDriverInlineScan]) Err! {
+    if from >= bounds.len() - 2 {
+        scans.push(jet_driver_inline_item_scan(bytes, bounds[from], bounds[from + 1]))
+        return
     }
-    scanned
-}
-
-// One thread: the item scan of its byte range.
-jet_driver_inline_scan_part: fn(inputs: Shared<JetDriverInlineShared>, part: Shared<JetDriverInlinePart>) -> Int {
-    ^permit: part.guard_edit()
-    reads: inputs.guard_read()
-    scan: jet_driver_inline_item_scan(reads.value.bytes, permit.value.start, permit.value.end)
-    permit.value.outputs.push(scan)
-    1
+    task.group inline_scan_threads {
+        head: task jet_driver_inline_item_scan(bytes, bounds[from], bounds[from + 1])
+        jet_driver_inline_scan_parts(bytes, bounds, from + 1, ^scans)!
+        scans.push(compiler_threads_joined(head))
+    }
 }
 
 // Blank `start..<end` with spaces, keeping line endings, so every span stays an

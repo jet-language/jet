@@ -19,7 +19,6 @@ use {
         Span,
         compiler_threads_admit,
         compiler_threads_joined,
-        compiler_threads_taken,
         core_bare_source_module,
         boundary_head_owner_module,
         name_count,
@@ -655,17 +654,9 @@ jet_driver_interpolation_has_selector: fn(tokens: [Token], tables: TokenTables) 
 // What every demand scan thread reads: the lexed unit (moved in, moved
 // back after the join) and the demand name ids.
 JetDriverDemandShared: struct {
-    lexed: [Lexed],
+    lexed: Lexed,
     names: JetDriverCoreDemandNames,
     collect_bare: Bool,
-}
-
-// One thread's item runs `runs[start..<end]` and, after the scan, its one
-// output row.
-JetDriverDemandPart: struct {
-    start: Int,
-    end: Int,
-    outputs: [JetDriverCoreIdentifierDemand],
 }
 
 // A demand scan thread is admitted for at least this many tokens.
@@ -682,7 +673,7 @@ JetDriverDemandScan: struct {
 // (the flags are any-occurrence facts; the bare names list in first-seen
 // order, which the join of the per-part first-seen lists in part order
 // reproduces). No scan when `scan` is false (an empty demand). The lexed
-// unit moves through the shared inputs and comes back unchanged.
+// unit moves through the threads' inputs and comes back unchanged.
 jet_driver_collect_core_identifier_demand_threads: fn(input: ^^Lexed, runs: [Int], scan: Bool, collect_bare: Bool, threads: CompilerThreads) -> JetDriverDemandScan Err! {
     lexed: input.move()
     ^demand: jet_driver_empty_core_identifier_demand()
@@ -694,11 +685,14 @@ jet_driver_collect_core_identifier_demand_threads: fn(input: ^^Lexed, runs: [Int
         return JetDriverDemandScan{lexed: lexed.move(), demand: demand.move()}
     }
     names: jet_driver_core_demand_names(lexed.tables)
-    inputs: Shared{JetDriverDemandShared{lexed: [Lexed]{lexed.move()}, names: names, collect_bare: collect_bare}}
-    parts: [loop part in 0..<workers { Shared{JetDriverDemandPart{start: part * run_count /% workers, end: (part + 1) * run_count /% workers, outputs: [JetDriverCoreIdentifierDemand]{}}} }]
-    ^_: jet_driver_demand_scan_parts(inputs, parts, runs, 0)!
-    loop part in parts {
-        output: jet_driver_demand_part_take(part)
+    inputs: JetDriverDemandShared{lexed: lexed.move(), names: names, collect_bare: collect_bare}
+    // Part `part` scans the item runs `bounds[part]..<bounds[part + 1]`.
+    bounds: [loop part in 0..<(workers + 1) { part * run_count /% workers }]
+    ^outputs: [JetDriverCoreIdentifierDemand]{}
+    jet_driver_demand_scan_parts(inputs, runs, bounds, 0, ^outputs)!
+    // The parts' demands came back last first.
+    outputs.reverse()
+    loop output in outputs {
         if output.option_or_err { demand.option_or_err = true }
         if output.math_receiver { demand.math_receiver = true }
         loop module_name in output.source_modules {
@@ -733,47 +727,29 @@ jet_driver_collect_core_identifier_demand_threads: fn(input: ^^Lexed, runs: [Int
             if !demand.input_methods.contains(method) { demand.input_methods.push(method) }
         }
     }
-    JetDriverDemandScan{lexed: jet_driver_demand_shared_take(inputs), demand: demand.move()}
+    JetDriverDemandScan{lexed: inputs.lexed.move(), demand: demand.move()}
 }
 
-// The lexed unit, back from the shared inputs after the join.
-jet_driver_demand_shared_take: fn(inputs: Shared<JetDriverDemandShared>) -> Lexed {
-    permit: inputs.guard_edit()
-    // Unreachable: the demand scan makes `inputs` with the one lexed unit, and
-    // its threads only read it; this take runs once, after every join.
-    compiler_threads_taken(^permit.value.lexed)
-}
-
-// A part's output row, after its thread joined.
-jet_driver_demand_part_take: fn(part: Shared<JetDriverDemandPart>) -> JetDriverCoreIdentifierDemand {
-    permit: part.guard_edit()
-    // Unreachable: the one caller takes each part once, after
-    // jet_driver_demand_scan_parts joined it, and its thread pushed one output
-    // (a thread that stops stops that join first).
-    compiler_threads_taken(^permit.value.outputs)
-}
-
-// Scans `parts[from..]`, one task per part and the last part on this
-// thread; returns how many parts scanned.
-jet_driver_demand_scan_parts: fn(inputs: Shared<JetDriverDemandShared>, parts: [Shared<JetDriverDemandPart>], runs: [Int], from: Int) -> Int Err! {
-    if from >= parts.len() - 1 { return jet_driver_demand_scan_part(inputs, parts[from], runs) }
-    ^scanned: 0
+// Scans the parts `from..` of the item runs `runs`, cut at `bounds`, one
+// task per part and the last part on this thread, and pushes each part's
+// demand to `outputs`, the last part's first.
+jet_driver_demand_scan_parts: fn(inputs: JetDriverDemandShared, runs: [Int], bounds: [Int], from: Int, outputs: ^[JetDriverCoreIdentifierDemand]) Err! {
+    if from >= bounds.len() - 2 {
+        outputs.push(jet_driver_demand_scan_part(inputs, runs, bounds[from], bounds[from + 1]))
+        return
+    }
     task.group demand_scan_threads {
-        head: task jet_driver_demand_scan_part(inputs, parts[from], runs)
-        scanned = jet_driver_demand_scan_parts(inputs, parts, runs, from + 1)!
-        scanned += compiler_threads_joined(head)
+        head: task jet_driver_demand_scan_part(inputs, runs, bounds[from], bounds[from + 1])
+        jet_driver_demand_scan_parts(inputs, runs, bounds, from + 1, ^outputs)!
+        outputs.push(compiler_threads_joined(head))
     }
-    scanned
 }
 
-// One thread: the demand of its runs.
-jet_driver_demand_scan_part: fn(inputs: Shared<JetDriverDemandShared>, part: Shared<JetDriverDemandPart>, runs: [Int]) -> Int {
-    ^permit: part.guard_edit()
-    reads: inputs.guard_read()
+// One thread: the demand of the item runs `start..<end`.
+jet_driver_demand_scan_part: fn(inputs: JetDriverDemandShared, runs: [Int], start: Int, end: Int) -> JetDriverCoreIdentifierDemand {
     ^demand: jet_driver_empty_core_identifier_demand()
-    loop run in permit.value.start..<permit.value.end {
-        jet_driver_collect_core_identifier_demand_ids(reads.value.lexed[0].tokens, reads.value.lexed[0].tables, reads.value.names, runs[run], runs[run + 1], ^demand, reads.value.collect_bare)
+    loop run in start..<end {
+        jet_driver_collect_core_identifier_demand_ids(inputs.lexed.tokens, inputs.lexed.tables, inputs.names, runs[run], runs[run + 1], ^demand, inputs.collect_bare)
     }
-    permit.value.outputs.push(demand)
-    1
+    demand
 }
