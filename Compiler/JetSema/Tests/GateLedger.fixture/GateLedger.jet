@@ -1,6 +1,6 @@
 // GateLedger unit cases, plus source projection through production visitors.
 use {
-    jet_foundation.[ExprNode, GateEntry, GateKind, GateLedger, GateSet, NameFacts, NameLedger, PolicyDeclaration, PolicyKey, PolicyScope, PolicyValue, Span, StructureFact, StructureFactKind, ast_stmt, ast_visit_statement, gate_kind_parse, gate_kind_policy_key, gate_ledger_push, gate_ledger_sort, gate_source_entry, name_ledger_from_facts]
+    jet_foundation.[ExprNode, GateEntry, GateKind, GateLedger, GateSet, NameFacts, NameLedger, PolicyDeclaration, PolicyKey, PolicyScope, PolicyValue, Span, StructureFact, StructureFactKind, ast_stmt, ast_visit_statement, gate_kind_parse, gate_kind_policy_key, gate_ledger_push, gate_ledger_sort, gate_source_entry, name_ledger_from_facts, name_table_sized]
     jet_parser.[parse_source]
     jet_sema.[SemaGateContext, SemaGateModule, SemaGateVisitor, UnsafeGateInspection, sema_gate_append_structure, sema_gate_checked_raw, sema_gate_dsl_string_names, sema_gate_ledger_collect, sema_gate_policy_diagnostics, sema_unsafe_inspect]
 }
@@ -36,7 +36,7 @@ gate_test_same_entry: fn(left: GateEntry, right: GateEntry) -> Bool {
 // ordered rows without losing a pre-existing row or copying its visitor.
 gate_test_callback_borrow: fn(rows: [SemaGateModule], projected: GateLedger) {
     inspection: sema_unsafe_inspect(rows, GateSet{})
-    context: SemaGateContext{dsl_string_types: [String:Bool]{}, unsafe_gates: inspection.gates}
+    context: SemaGateContext{dsl_string_types: name_table_sized(2), unsafe_gates: inspection.gates}
     seed: gate_test_entry(GateKind.TrustGrant, "seed", 0)
     tables: rows[0].program.tables
     ^wrapped: SemaGateVisitor{source: "app.jet", ledger: GateLedger{rows: [GateEntry]{seed}}}
@@ -44,7 +44,7 @@ gate_test_callback_borrow: fn(rows: [SemaGateModule], projected: GateLedger) {
     loop item in rows[0].program.items {
         if item == .Func(function) {
             loop statement in function.body {
-                ast_visit_statement(tables, statement, fn(expression: ExprNode) { wrapped.visit(tables, expression, context) }, false)
+                ast_visit_statement(tables, tables, statement, fn(expression: ExprNode) { wrapped.visit(tables, expression, context) }, false)
                 if ast_stmt(tables, statement) == .Val(binding) { reference.visit(tables, binding.init, context) }
             }
         }
@@ -63,30 +63,30 @@ gate_test_callback_borrow: fn(rows: [SemaGateModule], projected: GateLedger) {
 
 run: fn() Never! {
     ^ledger: GateLedger{}
-    gate_ledger_push(ledger, gate_test_entry(GateKind.PrecisionDemotion, "a.jet", 1))
-    gate_ledger_push(ledger, gate_test_entry(GateKind.Unsafe, "a.jet", 2))
-    gate_ledger_sort(ledger)
+    gate_ledger_push(^ledger, gate_test_entry(GateKind.PrecisionDemotion, "a.jet", 1))
+    gate_ledger_push(^ledger, gate_test_entry(GateKind.Unsafe, "a.jet", 2))
+    gate_ledger_sort(^ledger)
     gate_test_require(ledger.rows[0].kind == GateKind.Unsafe, "security before knowledge")
     ^first: gate_test_entry(GateKind.TrustGrant, "trust", 0)
     first.provenance = ["trust store"]
     ^second: first
     second.provenance = ["lockfile"]
     ^duplicate: GateLedger{}
-    gate_ledger_push(duplicate, first)
-    gate_ledger_push(duplicate, second)
+    gate_ledger_push(^duplicate, first)
+    gate_ledger_push(^duplicate, second)
     gate_test_require(duplicate.rows.len() == 1 && duplicate.rows[0].provenance == ([String]{"lockfile", "trust store"}), "coalesced fact preserves both provenance rows")
     ^external: gate_test_entry(GateKind.TrustGrant, "store", 0)
     external.span = None
     ^written: external
     written.source = "lock"
     written.reason = Val("verified publisher")
-    gate_ledger_push(duplicate, external)
-    gate_ledger_push(duplicate, written)
+    gate_ledger_push(^duplicate, external)
+    gate_ledger_push(^duplicate, written)
     gate_test_require(duplicate.rows.len() == 2 && duplicate.rows[1].reason == (Val("verified publisher")), "spanless writer coalescing and reason enrichment")
     ^names: gate_test_names()
     names.facts.structure_facts.push(StructureFact{kind: StructureFactKind.Liveness, subject: "files", source: "app.jet", span: Span{start: 4, end: 9}, status: "unused", detail: "remove or rename to _files", gate: Val("_name")})
     ^structure: GateLedger{}
-    sema_gate_append_structure(structure, names)
+    sema_gate_append_structure(^structure, names)
     gate_test_require(structure.rows.len() == 1 && structure.rows[0].kind == GateKind.Structure && structure.rows[0].reason == (Val("_name")), "structure facts use canonical ledger")
     parsed: parse_source("_helper: fn(_input: Int) {{\n^_unused: approx(7)\n#Unsafe(\"live\") {{ ^value: pointer.* }}\n}}".bytes())
     gate_test_require(parsed.diagnostics.len() == 0, "source fixture parse")
@@ -135,14 +135,14 @@ run: fn() Never! {
     gate_test_require(gate_kind_parse("roundED") == (Val(GateKind.PrecisionDemotion)), "kind parsing")
     gate_test_require(gate_kind_policy_key(GateKind.LintAllow) == PolicyKey.LintAllow, "gate and policy closed sets match")
     context: SemaGateContext{
-        dsl_string_types: [String:Bool]{},
+        dsl_string_types: name_table_sized(2),
         unsafe_gates: [
             UnsafeGateInspection{source: "app.jet", span: Span{start: 0, end: 100}, reason: Val("outer"), mode: "GateOnly", provenance: [], operations: []},
             UnsafeGateInspection{source: "app.jet", span: Span{start: 20, end: 80}, reason: Val("inner"), mode: "GateOnly", provenance: [], operations: []},
         ],
     }
-    raw: sema_gate_checked_raw("app.jet", Span{start: 30, end: 40}, context)
+    raw: sema_gate_checked_raw("app.jet", Span{start: 30, end: 40}, None, context)
     gate_test_require(raw.kind == GateKind.Unsafe && raw.reason == (Val("inner")) && raw.provenance.len() == 2, "checked-text raw uses innermost unsafe provenance")
-    unguarded: sema_gate_checked_raw("other.jet", Span{start: 30, end: 40}, context)
+    unguarded: sema_gate_checked_raw("other.jet", Span{start: 30, end: 40}, None, context)
     gate_test_require(unguarded.status == (Val("missing")) && unguarded.reason == .None, "checked-text raw does not cross source boundaries")
 }

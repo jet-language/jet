@@ -20,7 +20,7 @@ view_field_key: fn(name: String, kind: SymbolKind) -> String {
 
 // A body symbol of the fixture's `window`, interned in the body's `keys`.
 view_field_symbol: fn(keys: ^SymbolLocalKeys, name: String, kind: SymbolKind, ty: Type, span: Span) -> Symbol {
-    Symbol{id: symbol_local_keys_intern(keys, view_field_key(name, kind)), kind: kind, name: name, module_identity: module_none(), owner: Val("window"), span: span, ty: Val(ty), visibility: 0}
+    Symbol{id: symbol_local_keys_intern(^keys, view_field_key(name, kind)), kind: kind, name: name, module_identity: module_none(), owner: Val("window"), span: span, ty: Val(ty), visibility: 0}
 }
 
 view_field_window: fn(tables: ^ASTTables, value: ^^ExprNode, span: Span) -> ExprNode {
@@ -34,29 +34,29 @@ view_field_case: fn(parameter: Bool, access: AccessConvention, expected: String)
     list_type: Type.List{element: Type.Named{name: "Int"}}
     owner_kind: if parameter { SymbolKind.Parameter } else { SymbolKind.Local }
     ^context: sema_check_context_init()
-    owner: view_field_symbol(context.arena.tree.symbols, "values", owner_kind, list_type, span)
-    selected: view_field_symbol(context.arena.tree.symbols, "selected", SymbolKind.Local, view_type, use_span)
+    owner: view_field_symbol(^context.arena.tree.symbols, "values", owner_kind, list_type, span)
+    selected: view_field_symbol(^context.arena.tree.symbols, "selected", SymbolKind.Local, view_type, use_span)
     ^scopes: sema_scope_init(module_none())
     ^state: sema_ownership_state_init()
     ^diagnostics: [Diagnostic]{}
     owner_key: view_field_key("values", owner_kind)
     selected_key: view_field_key("selected", SymbolKind.Local)
-    view_field_require(sema_scope_declare_local(scopes, owner, owner_key, false, access, None, false), "owner is declared")
-    sema_ownership_declare_binding(state, owner, parameter)
+    view_field_require(sema_scope_declare_local(^scopes, owner, owner_key, false, access, None, false), "owner is declared")
+    sema_ownership_declare_binding(^state, owner, parameter)
     if parameter { context.return_view_parameter_keys.push(owner_key.copy()) }
-    view_field_require(sema_scope_declare_local(scopes, selected, selected_key, false, AccessConvention.Read, None, false), "range binding is declared")
+    view_field_require(sema_scope_declare_local(^scopes, selected, selected_key, false, AccessConvention.Read, None, false), "range binding is declared")
     ^tables: ast_tables()
     values_name: ast_add_expr_ident(^tables, "values", use_span, AST_NODE_GENERATED)
     slice_start: ast_add_expr_int(^tables, 0, use_span, None, None, AST_NODE_GENERATED)
     slice_end: ast_add_expr_int(^tables, 1, use_span, None, None, AST_NODE_GENERATED)
     slice: ast_add_expr_slice(^tables, values_name.move(), slice_start.move(), slice_end.move(), None, use_span, AST_NODE_GENERATED)
-    sema_ownership_declare_binding(state, selected, false)
+    sema_ownership_declare_binding(^state, selected, false)
     // The checker's own tables: what the view checks build over the fixture's.
     ^own: ast_tables_over(tables)
-    view_field_require(sema_stmt_record_binding_views(tables, ^own, view_field_binding("selected", slice, view_type, use_span), view_type, scopes, state, context, diagnostics), "production range binding records its owner")
+    view_field_require(sema_stmt_record_binding_views(tables, ^own, view_field_binding("selected", slice, view_type, use_span), view_type, true, scopes, ^state, ^context, ^diagnostics), "production range binding records its owner")
     selected_name: ast_add_expr_ident(^tables, "selected", use_span, AST_NODE_GENERATED)
     window: view_field_window(^tables, selected_name.move(), use_span)
-    valid: sema_stmt_record_return_views(tables, ^own, window, Type.Named{name: "Window"}, scopes, state, context, diagnostics)
+    valid: sema_stmt_record_return_views(tables, ^own, window, Type.Named{name: "Window"}, true, scopes, ^state, ^context, ^diagnostics)
     if expected != "" {
         view_field_require(!valid && diagnostics.len() == 1, "unsafe aggregate return is rejected once")
         view_field_require(diagnostics[0].code == "E2305" && diagnostics[0].what == expected, "aggregate diagnostic matches the Rust checker")
@@ -70,7 +70,7 @@ view_field_case: fn(parameter: Bool, access: AccessConvention, expected: String)
     view_field_require(entry.value.sources.len() == 1 && entry.value.sources[0].source == ViewSource.Parameter{index: 0}, "caller parameter owns the stored view")
     view_field_require(entry.value.sources[0].projections == [ViewSourceProjection]{ViewSourceProjection.Range}, "range projection survives the aggregate")
     nested: view_field_window(^tables, window.move(), use_span)
-    nested_facts: sema_stmt_local_view_facts_for_expr(tables, ^own, nested, scopes, state, context)
+    nested_facts: sema_stmt_local_view_facts_for_expr(tables, ^own, nested, scopes, ^state, context)
     view_field_require(nested_facts.len() == 1 && nested_facts[0].slot == [String]{"values", "values"}, "nested aggregate fields preserve every output slot")
 }
 
@@ -79,23 +79,23 @@ view_field_case: fn(parameter: Bool, access: AccessConvention, expected: String)
 // direct call and a payload pattern resolve against the registered
 // declarations, so no check without a graph reaches the bodies.
 view_pattern_checked: fn(name: String, source: ^^String) -> SemaGraphResult {
-    ^parsed: parse_source(source.bytes())
+    parsed: parse_source(source.bytes())
     view_field_require(!sema_has_error_since(parsed.diagnostics, 0), "{name} parses: {parsed.diagnostics:Debug}")
     ^table: module_table()
-    main_id: module_intern(table, "view-pattern.main")
-    effects: jet_driver_canonical_effect_module(effect_vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\nPanic: struct {{\n    impl Effect {{}}\n}}\n"), table) ?? panic("canonical effect module declares no effects")
+    main_id: module_intern(^table, "view-pattern.main")
+    effects: jet_driver_canonical_effect_module(effect_vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\nPanic: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("canonical effect module declares no effects")
     effects_id: effects.module_identity
     facts: SemaBuildFacts{package_name: "view-pattern", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
     segment: SemaSourceSegment{generated: Span{start: 0, end: source.len()}, source_file: "view-pattern.jet", source_start: 0, line_starts: [Int]{0}, origin: SemaSourceOrigin.Snapshot}
     input: SemaRegistrationModuleInput{package_identity: "view-pattern", module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "view-pattern.jet", source_file: "view-pattern.jet", source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: parsed.program.move(), foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source.move()}
-    ^graph: sema_registration_prepare_graph([SemaRegistrationModuleInput]{input, effects}, [SemaRegistrationImportEdge]{}, "view-pattern", main_id, effects_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single()) !! panic("{name}: registration {err}")
+    graph: sema_registration_prepare_graph([SemaRegistrationModuleInput]{input, effects}, [SemaRegistrationImportEdge]{}, "view-pattern", main_id, effects_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single()) !! panic("{name}: registration {err:Debug}")
     hooks: Shared{SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}}
     // Declaration checking loans the graph to its stage, which returns it.
-    ^stage: sema_collect_comptime_declarations(graph, [SemaRegistrationPackagePolicy]{}, compiler_threads_single(), None) !! panic("{name}: declaration checking {err}")
-    ^declared: stage.graph.move()
+    ^stage: sema_collect_comptime_declarations(graph, [SemaRegistrationPackagePolicy]{}, compiler_threads_single(), None) !! panic("{name}: declaration checking {err:Debug}")
+    declared: stage.graph.move()
     stage.graph = None
-    ^registration: declared.move() ?? panic("{name}: the declaration pass lost its registration graph")
-    sema_finalize_registration_graph(registration, None, stage, [SemaComptimeItemValue]{}, [SemaComptimeFunctionResult]{}, hooks, compiler_threads_single(), None) !! panic("{name}: finalization {err}")
+    registration: declared.move() ?? panic("{name}: the declaration pass lost its registration graph")
+    sema_finalize_registration_graph(registration, None, stage, [SemaComptimeItemValue]{}, [SemaComptimeFunctionResult]{}, hooks, compiler_threads_single(), None) !! panic("{name}: finalization {err:Debug}")
 }
 
 // Exercise the production parser and complete Source checker, rather than
@@ -171,18 +171,18 @@ view_pattern_reinitialization: fn() {
     // caller has already admitted the descendant assignment.
     span: Span{start: 10, end: 20}
     ^locals: symbol_local_keys()
-    owner: view_field_symbol(locals, "pair", SymbolKind.Local, Type.Named{name: "Pair"}, span)
+    owner: view_field_symbol(^locals, "pair", SymbolKind.Local, Type.Named{name: "Pair"}, span)
     ^scopes: sema_scope_init(module_none())
     ^state: sema_ownership_state_init()
-    view_field_require(sema_scope_declare_local(scopes, owner, view_field_key("pair", SymbolKind.Local), true, AccessConvention.Read, None, false), "reinit owner declared")
+    view_field_require(sema_scope_declare_local(^scopes, owner, view_field_key("pair", SymbolKind.Local), true, AccessConvention.Read, None, false), "reinit owner declared")
     ^tables: ast_tables()
     pair_name: ast_add_expr_ident(^tables, "pair", span, AST_NODE_GENERATED)
     base: ast_add_expr_field(^tables, pair_name.move(), "inner", span, AST_NODE_GENERATED)
-    place: sema_ownership_place_from_expr_inner(tables, base, scopes) ?? panic("missing ancestor place")
+    place: sema_ownership_place_from_expr_inner(tables, tables, base, scopes) ?? panic("missing ancestor place")
     state.moved.push(SemaOwnershipMovedPlace{place: place, origin: SemaOwnershipMoveOrigin{span: span, consumer: "consume_inner", share_ty: None}})
     child_field: ast_add_expr_field(^tables, base.move(), "left", span, AST_NODE_GENERATED)
-    child: sema_ownership_place_from_expr_inner(tables, child_field, scopes) ?? panic("missing child place")
-    sema_ownership_clear_moved(state, child)
+    child: sema_ownership_place_from_expr_inner(tables, tables, child_field, scopes) ?? panic("missing child place")
+    sema_ownership_clear_moved(^state, child)
     view_field_require(state.moved.len() == 1 && sema_ownership_place_exact(state.moved[0].place, place), "descendant assignment never clears its moved ancestor")
 }
 

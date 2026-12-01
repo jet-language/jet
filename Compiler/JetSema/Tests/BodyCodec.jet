@@ -183,7 +183,7 @@ body_codec_source: fn() -> String {
 // The result keeps its registration graph, whose interner names the types
 // of its function checks.
 body_codec_check: fn(failures: ^[String], package: String, hooks: Shared<SemaRegistrationHostHooks>, core: Bool{false}, extra: String{""}, own_entry: Bool{false}) -> SemaGraphResult? Err! {
-    finalized: body_codec_finalized(^failures, package, hooks, core, extra, own_entry) !! return None
+    finalized: (body_codec_finalized(^failures, package, hooks, core, extra, own_entry) !! None) ?? return None
     Val(finalized.result.move())
 }
 
@@ -192,7 +192,7 @@ body_codec_check: fn(failures: ^[String], package: String, hooks: Shared<SemaReg
 body_codec_finalized: fn(failures: ^[String], package: String, hooks: Shared<SemaRegistrationHostHooks>, core: Bool, extra: String, own_entry: Bool) -> SemaFinalized? Err! {
     threads: compiler_threads_single()
     loading: hooks.guard_read().value.core_bodies != None
-    ^stage: body_codec_declared(^failures, package, core, loading, extra, own_entry) !! return None
+    ^stage: (body_codec_declared(^failures, package, core, loading, extra, own_entry) !! None) ?? return None
     declared: stage.graph.move()
     stage.graph = None
     graph: declared.move() ?? {
@@ -249,7 +249,7 @@ body_codec_declared: fn(failures: ^[String], package: String, core: Bool, loadin
 // The checked modules of body_codec_source(), with the canonical effect
 // module's.
 body_codec_modules: fn(failures: ^[String]) -> [SemaGraphModuleResult] {
-    checked: body_codec_check(^failures, "body-codec", body_codec_hooks()) !! return [SemaGraphModuleResult]{}
+    checked: (body_codec_check(^failures, "body-codec", body_codec_hooks()) !! None) ?? return [SemaGraphModuleResult]{}
     checked.modules.move()
 }
 
@@ -479,7 +479,7 @@ body_codec_type_id: fn(handle: Int) -> TComptimeValue {
 
 #Test("the Core library's check writes each Prelude function check as a packet that reads back") {
     ^failures: [String]{}
-    checked: body_codec_check(^failures, JET_CANONICAL_EFFECT_PACKAGE_IDENTITY, body_codec_hooks()) !! panic("BodyCodec could not check the Prelude module:\n{failures.join("\n")}")
+    checked: (body_codec_check(^failures, JET_CANONICAL_EFFECT_PACKAGE_IDENTITY, body_codec_hooks()) !! None) ?? panic("BodyCodec could not check the Prelude module:\n{failures.join("\n")}")
     ^keys: [String:Bool]{}
     loop module_row in checked.modules {
         if module_row.package_identity != JET_CANONICAL_EFFECT_PACKAGE_IDENTITY { skip }
@@ -647,7 +647,7 @@ body_codec_type_id: fn(handle: Int) -> TComptimeValue {
 #Test("a Core function check that names a compiler-owned nominal loads in a compile with another entry") {
     ranked: "\nrank: fn(order: Ordering) -> Int {{\n    if order == {{\n        .Less -> 0\n        .Equal -> 1\n        .Greater -> 2\n    }}\n}}\n"
     ^failures: [String]{}
-    captured: body_codec_check(^failures, "core", body_codec_hooks(), true, ranked) !! panic("BodyCodec could not check module `main`:\n{failures.join("\n")}")
+    captured: (body_codec_check(^failures, "core", body_codec_hooks(), true, ranked) !! None) ?? panic("BodyCodec could not check module `main`:\n{failures.join("\n")}")
     bodies: sema_core_bodies_read(body_codec_file(captured.core_bodies.move())) ?? panic("BodyCodec: the bodies file does not read back")
     hooks: Shared{SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable, core_bodies: Val(bodies)}}
     ^_: body_codec_check(^failures, "core", hooks, true, ranked, own_entry: true) !! panic("BodyCodec could not load module `main`:\n{failures.join("\n")}")
@@ -701,10 +701,10 @@ body_codec_file: fn(captures: ^^SemaCoreCaptures) -> [U8] {
     sema_core_bodies_bytes(held.bodies.move(), held.context)
 }
 
-// `text` (a Debug rendering) with each `TypeID { id: N }` spelled as the
+// `rendering` (a Debug text) with each `TypeID { id: N }` spelled as the
 // type `interner` holds at N.
-body_codec_types_spelled: fn(text: String, interner: Interner) -> String {
-    parts: text.split("TypeID {{ id: ").to_list()
+body_codec_types_spelled: fn(rendering: String, interner: Interner) -> String {
+    parts: rendering.split("TypeID {{ id: ").to_list()
     ^spelled: ""
     spelled += parts[0]
     loop index in 1..<parts.len() {
@@ -729,7 +729,7 @@ body_codec_types_spelled: fn(text: String, interner: Interner) -> String {
 // record is the compile's one census row (sema_core_bodies_unread).
 body_codec_load: fn(package: String, core: Bool, through_file: Bool{false}, refused: Bool{false}) {
     ^failures: [String]{}
-    captured_run: body_codec_finalized(^failures, package, body_codec_hooks(), core, "", false) !! panic("BodyCodec could not check module `main`:\n{failures.join("\n")}")
+    captured_run: (body_codec_finalized(^failures, package, body_codec_hooks(), core, "", false) !! None) ?? panic("BodyCodec could not check module `main`:\n{failures.join("\n")}")
     captured: captured_run.result.move()
     ^bodies: sema_core_bodies_read(body_codec_file(captured.core_bodies.move())) ?? panic("BodyCodec: the bodies file does not read back")
     count: bodies.head.count
@@ -750,7 +750,7 @@ body_codec_load: fn(package: String, core: Bool, through_file: Bool{false}, refu
     }
     ^file: [U8]{}
     if through_file {
-        again: body_codec_check(^failures, package, body_codec_hooks(), core) !! panic("BodyCodec could not check module `main` again:\n{failures.join("\n")}")
+        again: (body_codec_check(^failures, package, body_codec_hooks(), core) !! None) ?? panic("BodyCodec could not check module `main` again:\n{failures.join("\n")}")
         file = body_codec_file(again.core_bodies.move())
         loop index in sema_core_bodies_offset(bodies.bytes, bodies.head, 0)..<bodies.bytes.len() {
             bodies.bytes[index] = U8{0}
@@ -761,7 +761,7 @@ body_codec_load: fn(package: String, core: Bool, through_file: Bool{false}, refu
         edit: hooks.guard_edit()
         edit.value.core_bodies_records = Val(BodyCodecRecords{bytes: file.move(), refused: refused_at})
     }
-    loaded_run: body_codec_finalized(^failures, package, hooks, core, "", false) !! panic("BodyCodec could not load module `main`:\n{failures.join("\n")}")
+    loaded_run: (body_codec_finalized(^failures, package, hooks, core, "", false) !! None) ?? panic("BodyCodec could not load module `main`:\n{failures.join("\n")}")
     loaded: loaded_run.result.move()
     census: sema_core_bodies_unread(loaded_run.graph, sema_host_hook_access(hooks))
     expected_census: if refused { [String]{"record {refused_position} of the Core bodies file does not read from the host's file"} } else { [String]{} }
@@ -788,34 +788,34 @@ body_codec_load: fn(package: String, core: Bool, through_file: Bool{false}, refu
     // by the types their ids name, not by the ids.
     text_graph: captured_run.graph
     loaded_graph: loaded_run.graph
-    loop (position, text) in captured.modules {
+    loop (position, text_module) in captured.modules {
         if position >= loaded.modules.len() { break }
         row: loaded.modules[position]
-        name: text.module_name
-        loop function in text.functions {
+        name: text_module.module_name
+        loop function in text_module.functions {
             if function.key != refused_key && name_find(loaded_keys, function.key) == None {
                 failures.push("{function.key}: checked from text, not loaded")
             }
         }
-        if body_codec_types_spelled("{row.functions:Debug}", loaded_graph.interner) != body_codec_types_spelled("{text.functions:Debug}", text_graph.interner) {
+        if body_codec_types_spelled("{row.functions:Debug}", loaded_graph.interner) != body_codec_types_spelled("{text_module.functions:Debug}", text_graph.interner) {
             failures.push("{name}: the loaded functions differ from the checked ones")
         }
-        if "{row.diagnostics:Debug}" != "{text.diagnostics:Debug}" {
+        if "{row.diagnostics:Debug}" != "{text_module.diagnostics:Debug}" {
             failures.push("{name}: the loaded diagnostics differ from the checked ones")
         }
-        if "{row.call_facts:Debug}" != "{text.call_facts:Debug}" {
+        if "{row.call_facts:Debug}" != "{text_module.call_facts:Debug}" {
             failures.push("{name}: the loaded call facts differ from the checked ones")
         }
-        if "{row.comptime_requests:Debug}" != "{text.comptime_requests:Debug}" {
+        if "{row.comptime_requests:Debug}" != "{text_module.comptime_requests:Debug}" {
             failures.push("{name}: the loaded comptime requests differ from the checked ones")
         }
-        if "{row.name_references:Debug}" != "{text.name_references:Debug}" {
+        if "{row.name_references:Debug}" != "{text_module.name_references:Debug}" {
             failures.push("{name}: the loaded name references differ from the checked ones")
         }
-        if "{row.compute_facts:Debug}" != "{text.compute_facts:Debug}" {
+        if "{row.compute_facts:Debug}" != "{text_module.compute_facts:Debug}" {
             failures.push("{name}: the loaded compute facts differ from the checked ones")
         }
-        if "{row.failure_facts:Debug}" != "{text.failure_facts:Debug}" {
+        if "{row.failure_facts:Debug}" != "{text_module.failure_facts:Debug}" {
             failures.push("{name}: the loaded failure facts differ from the checked ones")
         }
     }
@@ -851,9 +851,9 @@ BODY_CODEC_AHEAD_RUNS: 160
 #Test("Core function checks read ahead on compiler threads are the checks a load reads") {
     ^failures: [String]{}
     extra: body_codec_runs(BODY_CODEC_AHEAD_RUNS)
-    captured: body_codec_check(^failures, "core", body_codec_hooks(), true, extra) !! panic("BodyCodec could not check module `main`:\n{failures.join("\n")}")
+    captured: (body_codec_check(^failures, "core", body_codec_hooks(), true, extra) !! None) ?? panic("BodyCodec could not check module `main`:\n{failures.join("\n")}")
     bodies: sema_core_bodies_read(body_codec_file(captured.core_bodies.move())) ?? panic("BodyCodec: the bodies file does not read back")
-    stage: body_codec_declared(^failures, "core", true, true, extra) !! panic("BodyCodec could not declare module `main`:\n{failures.join("\n")}")
+    stage: (body_codec_declared(^failures, "core", true, true, extra) !! None) ?? panic("BodyCodec could not declare module `main`:\n{failures.join("\n")}")
     declared: stage.graph.move()
     graph: declared.move() ?? panic("BodyCodec: the declaration pass lost its registration graph")
     count: bodies.head.count
@@ -905,9 +905,9 @@ BODY_CODEC_AHEAD_RUNS: 160
 // turn on the pass's thread.
 #Test("Core function checks holding fewer bytes than a read-ahead thread is worth are not read ahead") {
     ^failures: [String]{}
-    captured: body_codec_check(^failures, "core", body_codec_hooks(), true) !! panic("BodyCodec could not check module `main`:\n{failures.join("\n")}")
+    captured: (body_codec_check(^failures, "core", body_codec_hooks(), true) !! None) ?? panic("BodyCodec could not check module `main`:\n{failures.join("\n")}")
     bodies: sema_core_bodies_read(body_codec_file(captured.core_bodies.move())) ?? panic("BodyCodec: the bodies file does not read back")
-    stage: body_codec_declared(^failures, "core", true, true, "") !! panic("BodyCodec could not declare module `main`:\n{failures.join("\n")}")
+    stage: (body_codec_declared(^failures, "core", true, true, "") !! None) ?? panic("BodyCodec could not declare module `main`:\n{failures.join("\n")}")
     declared: stage.graph.move()
     graph: declared.move() ?? panic("BodyCodec: the declaration pass lost its registration graph")
     total: bodies.bytes.len() - sema_core_bodies_offset(bodies.bytes, bodies.head, 0)

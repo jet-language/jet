@@ -61,6 +61,7 @@ use {
         ast_add_expr_bool,
         ast_add_expr_int,
         ast_tables,
+        ast_tables_over,
         ModuleID,
         ModuleTable,
         Span,
@@ -103,15 +104,15 @@ body_index_values_debug: fn(values: SemaComptimeBodyValues) -> String {
 // by identity text agrees with the registration graphs below.
 body_index_table: fn() -> ModuleTable {
     ^table: module_table()
-    loop text in
+    loop identity in
         ([String]{"mod.one", "mod.two", "different.module", "scale.module", "shared.module", "prefix.module", "append.module", "late.module", "append.scale", "constant.0", "constant.1"}) {
-        ^_: module_intern(^table, text)
+        ^_: module_intern(^table, identity)
     }
     table
 }
 
-body_index_module: fn(text: String) -> ModuleID {
-    module_find(body_index_table(), text) ?? panic("ComptimeBodyIndexFixtures: `{text}` is not a fixture module")
+body_index_module: fn(identity: String) -> ModuleID {
+    module_find(body_index_table(), identity) ?? panic("ComptimeBodyIndexFixtures: `{identity}` is not a fixture module")
 }
 
 body_index_environment: fn(module_identity: String, file: String) -> SemaScopeEnvironment {
@@ -603,6 +604,8 @@ run: fn() -> Int {
 `
     parsed: parse_source(source.bytes())
     body_index_require(!sema_has_error_since(parsed.diagnostics, 0), "fixture parses")
+    // The checker's own tables: what the predicate reads over the parsed ones.
+    own: ast_tables_over(parsed.program.tables)
     // Verify the expression call predicate directly on the parsed initializers.
     ^checked_exprs: 0
     loop item in parsed.program.items {
@@ -610,7 +613,7 @@ run: fn() -> Int {
             loop stmt in function.body {
                 if stmt == .Val(binding) {
                     expected: binding.name == "big" || binding.name == "lit" || binding.name == "wrapped"
-                    body_index_require(sema_comptime_local_value_expr_calls(parsed.program.tables, binding.init) == expected, "expr call check for `{binding.name}`")
+                    body_index_require(sema_comptime_local_value_expr_calls(parsed.program.tables, own, binding.init) == expected, "expr call check for `{binding.name}`")
                     checked_exprs += 1
                 }
             }
