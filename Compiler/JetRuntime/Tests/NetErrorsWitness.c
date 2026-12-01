@@ -9,10 +9,10 @@
 #include "JetStringValue.h"
 typedef struct { unsigned char *data; int64_t length,capacity,cache; } Text;
 typedef struct { JetString operation; int64_t address_present; JetString address; int64_t name_present; JetString name; JetString message; int64_t present,code; } Detail;
-typedef struct { int64_t tag; Text *text; } DNS;
+typedef struct { int64_t tag; JetString text; } DNS;
 typedef struct { int64_t tag; void *payload; } Error;
 _Static_assert(sizeof(Detail)==128 && offsetof(Detail,address)==32 && offsetof(Detail,name)==64 && offsetof(Detail,message)==88 && offsetof(Detail,code)==120, "Net Detail128");
-_Static_assert(sizeof(DNS)==16 && offsetof(DNS,text)==8, "Net DNS16");
+_Static_assert(sizeof(DNS)==32 && offsetof(DNS,text)==8, "CoreEnumABI NET_DNS");
 _Static_assert(sizeof(Error)==16 && offsetof(Error,payload)==8, "Net Error16");
 extern void jet_rt_alloc_init(void);
 extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);
@@ -83,27 +83,17 @@ static void watch(void *p,int64_t bytes,int64_t align) {
 }
 static int64_t owners(Text *t) { return *(int64_t *)((char *)t-8) & 0x3fffffffffffffff; }
 static Text *owner_of(const JetString *v) { assert(jet_string_is_owned(v)); return (Text *)(uintptr_t)jet_string_owner(v); }
-static void watch_text(Text *t) { jet_text_watch_blocks(t,watch); }
 static void watch_detail(Detail *d) {
     watch(d,sizeof(Detail),8);
     jet_string_watch_blocks(&d->operation,watch); jet_string_watch_blocks(&d->address,watch); jet_string_watch_blocks(&d->name,watch); jet_string_watch_blocks(&d->message,watch);
 }
-static void watch_error(Error *e) { watch(e,16,8); if(e->tag==14) { DNS *d=e->payload; watch(d,16,8); watch_text(d->text); } else watch_detail(e->payload); }
+static void watch_error(Error *e) { watch(e,16,8); if(e->tag==14) { DNS *d=e->payload; watch(d,sizeof(DNS),8); jet_string_watch_blocks(&d->text,watch); } else watch_detail(e->payload); }
 static Text *text(const char *s) { return jet_rt_string_from_static(s,(int64_t)strlen(s)); }
 static JetString value(const char *s) { JetString v; jet_rt_string_from_static_into(&v,s,(int64_t)strlen(s)); return v; }
-static void text_is(Text *t,const char *s) { assert(t->length==(int64_t)strlen(s)); assert(!memcmp(t->data,s,(size_t)t->length)); }
 static void value_is(const JetString *v,const char *s) { assert(jet_string_len(v)==(int64_t)strlen(s)); assert(!memcmp(jet_string_data(v),s,strlen(s))); }
 // An absent optional slot holds the empty inline value.
 static void absent(const JetString *v) { assert(jet_string_is_inline(v) && jet_string_len(v)==0); }
-// Swaps in an owned copy whose first byte differs and checks the probe fails.
-static void probe(Text **slot,bool (*differs)(void *,void *),void *a,void *b) {
-    Text *shared=*slot; char bytes[32]; assert(shared->length>0 && shared->length<=32);
-    memcpy(bytes,shared->data,(size_t)shared->length); bytes[0]^=1;
-    *slot=jet_rt_string_from_static(bytes,shared->length);
-    assert(*slot!=shared && owners(*slot)==1 && !memcmp((*slot)->data,bytes,(size_t)shared->length) && differs(a,b));
-    jet_rt_string_drop(*slot); *slot=shared;
-}
-// The same for a String slot: a value of the bytes with the first one flipped.
+// Swaps in a String value of the slot's bytes with the first one flipped and checks the probe fails.
 static void probe_value(JetString *slot,bool (*differs)(void *,void *),void *a,void *b) {
     JetString shared=*slot; char bytes[128]; int64_t length=jet_string_len(&shared); assert(length>0 && length<=128);
     memcpy(bytes,jet_string_data(&shared),(size_t)length); bytes[0]^=1;
@@ -179,23 +169,34 @@ static void all_variants(void) {
         render(a,MESSAGE,shared); jet_rt_handle_drop_jet_net_error(a); assert(owners(shared)==2); value_is(&g->message,MESSAGE);
         render(b,MESSAGE,shared); jet_rt_handle_drop_jet_net_error(b); assert(owners(shared)==1); jet_rt_handle_drop_jet_net_error_detail(g);
     }
-    for(int64_t tag=0;tag<2;++tag) {
-        Text *s=text(tag==0 ? "λ.example`" : "DNS failed λ");
+    // A DNS text is a String value in its carrier: the short ones inline, the
+    // long failure one more owner of the caller's text.
+    for(int64_t round=0;round<3;++round) {
+        int64_t tag=round==0 ? 0 : 1;
+        const char *said=round==0 ? "λ.example`" : round==1 ? "DNS failed λ" : "DNS failed λ: every resolver answered SERVFAIL";
+        bool longer=strlen(said)>JET_STRING_INLINE_MAX;
+        Text *s=text(said);
         DNS *d=tag==0 ? jet_rt_record_new_jet_net_dns_error_not_found(s) : jet_rt_record_new_jet_net_dns_error_failure(s);
-        assert(d->text==s && owners(s)==2 && jet_rt_record_tag_jet_net_dns_error(d)==tag); jet_rt_string_drop(s); assert(owners(d->text)==1);
-        DNS *copy=jet_rt_handle_clone_jet_net_dns_error(d); assert(copy!=d && copy->text==d->text && owners(d->text)==2 && jet_rt_handle_eq_jet_net_dns_error(copy,d));
+        assert(jet_rt_record_tag_jet_net_dns_error(d)==tag); value_is(&d->text,said);
+        if(longer) assert(jet_string_owner(&d->text)==(uintptr_t)s && owners(s)==2); else assert(jet_string_is_inline(&d->text) && owners(s)==1);
+        jet_rt_string_drop(s); if(longer) assert(owners(s)==1);
+        DNS *copy=jet_rt_handle_clone_jet_net_dns_error(d); assert(copy!=d && jet_rt_handle_eq_jet_net_dns_error(copy,d)); value_is(&copy->text,said);
+        if(longer) assert(jet_string_owner(&copy->text)==(uintptr_t)s && owners(s)==2); else assert(!memcmp(&copy->text,&d->text,sizeof(JetString)));
         copy->tag^=1; assert(!jet_rt_handle_eq_jet_net_dns_error(copy,d)); copy->tag^=1;
-        probe(&copy->text,dns_differs,copy,d);
-        // A short DNS text reads inline: its owner count stays at two.
+        probe_value(&copy->text,dns_differs,copy,d);
         JetString g=tag==0 ? jet_rt_record_get_jet_net_dns_error_not_found(d) : jet_rt_record_get_jet_net_dns_error_failure(d);
-        assert(jet_string_is_inline(&g) && jet_string_len(&g)==d->text->length && !memcmp(jet_string_data(&g),d->text->data,(size_t)d->text->length) && owners(d->text)==2);
-        jet_rt_string_drop((Text *)(void *)&g);
+        value_is(&g,said);
+        if(longer) assert(jet_string_owner(&g)==(uintptr_t)s && owners(s)==3); else assert(jet_string_is_inline(&g));
+        jet_rt_string_drop((Text *)(void *)&g); if(longer) assert(owners(s)==2);
         Error *e=jet_rt_record_new_jet_net_error_dns(d); assert(e->payload==d && jet_rt_record_tag_jet_net_error(e)==14);
         DNS *payload=jet_rt_record_get_jet_net_error_dns(e); Error *clone=jet_rt_handle_clone_jet_net_error(e);
-        assert(payload!=d && payload->text==d->text && jet_rt_handle_eq_jet_net_dns_error(payload,d) && jet_rt_handle_eq_jet_net_error(e,clone));
-        render(e,tag==0 ? "DNS name not found: `λ.example``" : "DNS failed λ",tag==0 ? NULL : d->text);
+        assert(payload!=d && jet_rt_handle_eq_jet_net_dns_error(payload,d) && jet_rt_handle_eq_jet_net_error(e,clone)); value_is(&payload->text,said);
+        if(longer) assert(owners(s)==4);
+        render(e,tag==0 ? "DNS name not found: `λ.example``" : said,longer ? s : NULL);
         jet_rt_handle_drop_jet_net_error(e); assert(jet_rt_handle_eq_jet_net_dns_error(payload,copy));
-        jet_rt_handle_drop_jet_net_error(clone); jet_rt_handle_drop_jet_net_dns_error(payload); jet_rt_handle_drop_jet_net_dns_error(copy);
+        jet_rt_handle_drop_jet_net_error(clone); jet_rt_handle_drop_jet_net_dns_error(payload);
+        if(longer) assert(owners(s)==1);
+        jet_rt_handle_drop_jet_net_dns_error(copy);
     }
     jet_rt_int_drop(max);
 }
@@ -240,7 +241,7 @@ int main(int argc,char **argv) {
     value_is(&op,"connect"); value_is(&addr,"address"); value_is(&name,"name"); value_is(&msg,MESSAGE);
     jet_rt_handle_drop_jet_net_error(b); jet_rt_handle_drop_jet_net_error_detail(g);
     jet_rt_string_drop((Text *)(void *)&op); jet_rt_string_drop((Text *)(void *)&msg); jet_rt_string_drop((Text *)(void *)&addr); jet_rt_string_drop((Text *)(void *)&name);
-    jet_rt_handle_drop_jet_net_error(dns_error); text_is(((DNS *)dns_clone->payload)->text,"watched.example"); jet_rt_handle_drop_jet_net_error(dns_clone);
+    jet_rt_handle_drop_jet_net_error(dns_error); value_is(&((DNS *)dns_clone->payload)->text,"watched.example"); jet_rt_handle_drop_jet_net_error(dns_clone);
     assert(intercepted>0 && watched_count>0); for(size_t i=0;i<watched_count;++i) assert(watched[i].frees==1);
     jet_rt_handle_drop_jet_net_error(NULL); jet_rt_handle_drop_jet_net_error_detail(NULL); jet_rt_handle_drop_jet_net_dns_error(NULL);
     puts("NetErrors ownership/equality/render OK"); return 0;

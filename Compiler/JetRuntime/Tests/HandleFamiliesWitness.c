@@ -13,12 +13,12 @@
 _Static_assert(WS_MESSAGE_U8_STRIDE==1 || WS_MESSAGE_U8_STRIDE==8,"native U8 stride");
 typedef struct { unsigned char *data; int64_t length,capacity,cache; } Text;
 typedef struct { int64_t length,capacity; unsigned char *data; } Bytes;
-typedef struct { int64_t kind,limit; Text *operation; } WsError;
+typedef struct { int64_t kind,limit; JetString operation; } WsError;
 typedef struct { int64_t kind; union { JetString text; Bytes *bytes; int64_t code; } payload; JetString reason; } Message;
-typedef struct { int64_t kind; Text *reason; } Failure;
-_Static_assert(sizeof(WsError)==24 && offsetof(WsError,operation)==16,"WsABI error");
+typedef struct { int64_t kind; JetString reason; } Failure;
+_Static_assert(sizeof(WsError)==40 && offsetof(WsError,operation)==16,"CoreEnumABI WS_ERROR");
 _Static_assert(sizeof(Message)==56 && offsetof(Message,reason)==32,"WsABI message");
-_Static_assert(sizeof(Failure)==16 && offsetof(Failure,reason)==8,"CoreEnumABI TASK_FAILURE");
+_Static_assert(sizeof(Failure)==32 && offsetof(Failure,reason)==8,"CoreEnumABI TASK_FAILURE");
 extern void jet_rt_alloc_init(void);
 extern void *jet_rt_alloc(int64_t,int64_t);
 extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);
@@ -68,11 +68,22 @@ static void observe_free(void *p,int64_t size,int64_t align) {
 // block: it is watched once and must be freed exactly once.
 static void watch(void *p,int64_t size,int64_t align) { for(size_t i=0;i<count;++i) if(watched[i].pointer==p) { assert(watched[i].size==size && watched[i].align==align);return; } assert(count<32);watched[count].pointer=p;watched[count].size=size;watched[count].align=align;watched[count++].frees=0; }
 static void freed(unsigned before) { assert(intercepted>before);for(size_t i=0;i<count;++i) assert(watched[i].frees==1);count=0; }
-static void watch_text(Text *t) { jet_text_watch_blocks(t,watch); }
-static int64_t owners(Text *t) { return *(int64_t *)((char *)t-8) & 0x3fffffffffffffff; }
-static Text *text(const char *s) { return jet_rt_string_from_static(s,(int64_t)strlen(s)); }
-// An owned copy whose first byte differs, for inequality probes on shared texts.
-static Text *flipped(Text *t) { char b[32];assert(t->length>0 && t->length<=32);memcpy(b,t->data,(size_t)t->length);b[0]^=1;Text *c=jet_rt_string_from_static(b,t->length);assert(c!=t && c->length==t->length && memcmp(c->data,b,(size_t)t->length)==0 && owners(c)==1);return c; }
+static int64_t owners(const void *t) { return *(const int64_t *)((const char *)t-8) & 0x3fffffffffffffff; }
+static JetString value(const char *s) { JetString v;jet_rt_string_from_static_into(&v,s,(int64_t)strlen(s));return v; }
+// A short text sits inline in its slot; a long one shares `owner`'s block.
+static void held(const JetString *v,const char *s,const void *owner) {
+    size_t n=strlen(s);assert(jet_string_len(v)==(int64_t)n && memcmp(jet_string_data(v),s,n)==0);
+    if(n>JET_STRING_INLINE_MAX) assert(jet_string_owner(v)==(uint64_t)(uintptr_t)owner);else assert(jet_string_is_inline(v));
+}
+// Swaps in a value of the slot's bytes with the first one flipped, checks the
+// two carriers then differ, and puts the shared value back.
+static void probe(JetString *slot,bool (*differs)(void *,void *),void *a,void *b) {
+    JetString shared=*slot;char bytes[64];int64_t n=jet_string_len(&shared);assert(n>0 && n<=64);
+    memcpy(bytes,jet_string_data(&shared),(size_t)n);bytes[0]^=1;jet_rt_string_from_static_into(slot,bytes,n);
+    assert(differs(a,b));jet_rt_string_drop((Text *)(void *)slot);*slot=shared;
+}
+static bool ws_error_differs(void *a,void *b) { return !jet_rt_handle_eq_jet_ws_error(a,b); }
+static bool failure_differs(void *a,void *b) { return !jet_rt_handle_eq_jet_task_failure(a,b); }
 // A rendering is a String value the caller owns.
 static void expect_value(JetString v,const char *s,int64_t n) { assert(jet_string_len(&v)==n);assert(memcmp(jet_string_data(&v),s,(size_t)n)==0);jet_rt_string_drop((Text *)(void *)&v); }
 static void expect(JetString v,const char *s) { expect_value(v,s,(int64_t)strlen(s)); }
@@ -85,17 +96,21 @@ static void unit_cases(const char *const *goldens,int64_t variants,int64_t *(*cl
     drop(NULL);
 }
 static void ws_error_cases(void) {
-    // Custom, not derive Debug: raw operation, signed limit.
-    const char *goldens[]={"websocket URL is invalid","websocket handshake failed","websocket protocol error","websocket timed out","websocket is closed","websocket canceled","this build target lacks websocket client connect","websocket message exceeds -9223372036854775808 bytes","websocket I/O failed during read\"\n"};
-    for(int64_t kind=0;kind<9;++kind) {
-        WsError *a=jet_rt_alloc(24,8);a->kind=kind;a->limit=kind==7?INT64_MIN:0;a->operation=kind==8?text("read\"\n"):NULL;
+    // Custom, not derive Debug: raw operation, signed limit. The last round is
+    // an I/O failure whose operation is past the inline bytes.
+    const char *goldens[]={"websocket URL is invalid","websocket handshake failed","websocket protocol error","websocket timed out","websocket is closed","websocket canceled","this build target lacks websocket client connect","websocket message exceeds -9223372036854775808 bytes","websocket I/O failed during read\"\n","websocket I/O failed during read\"\n from a peer that sent a long frame"};
+    for(int64_t round=0;round<10;++round) {
+        int64_t kind=round<9?round:8;
+        const char *op=kind!=8?"":round==8?"read\"\n":"read\"\n from a peer that sent a long frame";
+        WsError *a=jet_rt_alloc(40,8);a->kind=kind;a->limit=kind==7?INT64_MIN:0;a->operation=value(op);
+        const void *owner=jet_string_is_owned(&a->operation)?(const void *)(uintptr_t)jet_string_owner(&a->operation):NULL;
         WsError *b=jet_rt_handle_clone_jet_ws_error(a);assert(a!=b && jet_rt_handle_eq_jet_ws_error(a,a) && jet_rt_handle_eq_jet_ws_error(a,b));
-        if(kind==8) assert(a->operation==b->operation && owners(a->operation)==2);
-        expect(jet_rt_handle_show_jet_ws_error(a),goldens[kind]);expect(jet_rt_handle_debug_jet_ws_error(a),goldens[kind]);expect(jet_rt_handle_display_jet_ws_error(a),goldens[kind]);
+        held(&b->operation,op,owner);if(owner) assert(owners(owner)==2);
+        expect(jet_rt_handle_show_jet_ws_error(a),goldens[round]);expect(jet_rt_handle_debug_jet_ws_error(a),goldens[round]);expect(jet_rt_handle_display_jet_ws_error(a),goldens[round]);
         b->kind=(kind+1)%9;assert(!jet_rt_handle_eq_jet_ws_error(a,b));b->kind=kind;
         if(kind==7) { b->limit=INT64_MAX;assert(!jet_rt_handle_eq_jet_ws_error(a,b));expect(jet_rt_handle_show_jet_ws_error(b),"websocket message exceeds 9223372036854775807 bytes"); }
-        if(kind==8) { Text *shared=b->operation;b->operation=flipped(shared);assert(!jet_rt_handle_eq_jet_ws_error(a,b));jet_rt_string_drop(b->operation);b->operation=shared; }
-        watch(a,24,8);watch(b,24,8);if(kind==8) { watch_text(a->operation);watch_text(b->operation); }
+        if(kind==8) probe(&b->operation,ws_error_differs,a,b);
+        watch(a,40,8);watch(b,40,8);jet_string_watch_blocks(&a->operation,watch);jet_string_watch_blocks(&b->operation,watch);
         unsigned before=intercepted;jet_rt_handle_drop_jet_ws_error(a);jet_rt_handle_drop_jet_ws_error(b);freed(before);
     }
     jet_rt_handle_drop_jet_ws_error(NULL);
@@ -131,22 +146,35 @@ static void ws_message_cases(void) {
     jet_rt_handle_drop_jet_ws_message(NULL);
 }
 static void failure_cases(void) {
-    const char reason[]="\xcc\x81""panic \"x\"\n\0",raw[]="Panicked(\xcc\x81""panic \"x\"\n\0)";
-    for(int64_t kind=0;kind<3;++kind) {
-        Text *input=jet_rt_string_from_static(reason,(int64_t)sizeof(reason)-1);
+    // The last round panics with a reason past the inline bytes.
+    const char reason[]="\xcc\x81""panic \"x\"\n\0",raw[]="Panicked(\xcc\x81""panic \"x\"\n\0)",wide[]="a panic reason past the inline bytes";
+    for(int64_t round=0;round<4;++round) {
+        int64_t kind=round<3?round:2;
+        const char *said=round==3?wide:reason;int64_t n=round==3?(int64_t)sizeof(wide)-1:(int64_t)sizeof(reason)-1;
+        Text *input=jet_rt_string_from_static(said,n);
         Failure *a=kind==0?jet_rt_record_new_jet_task_failure_canceled():kind==1?jet_rt_record_new_jet_task_failure_deadline_blown():jet_rt_record_new_jet_task_failure_panicked(input),*b=jet_rt_handle_clone_jet_task_failure(a);
         assert(a!=b && jet_rt_record_tag_jet_task_failure(a)==kind && jet_rt_handle_eq_jet_task_failure(a,a) && jet_rt_handle_eq_jet_task_failure(a,b));
         JetString getter={0,0,0};
         if(kind==2) {
-            // The reason is short: the getter's value is inline, no owner of the reason.
-            assert(a->reason==input && b->reason==input && owners(input)==3);getter=jet_rt_record_get_jet_task_failure_panicked(a);assert(jet_string_is_inline(&getter) && owners(input)==3);
-            expect_value(jet_rt_handle_show_jet_task_failure(a),raw,(int64_t)sizeof(raw)-1);expect_value(jet_rt_handle_display_jet_task_failure(a),raw,(int64_t)sizeof(raw)-1);
-            expect(jet_rt_handle_debug_jet_task_failure(a),"Panicked(\"\\u{301}panic \\\"x\\\"\\n\\0\")");Text *shared=b->reason;b->reason=flipped(shared);assert(!jet_rt_handle_eq_jet_task_failure(a,b));jet_rt_string_drop(b->reason);b->reason=shared;
+            // A short reason is inline in each carrier and the getter's value;
+            // a long one is one more owner of the caller's text in each.
+            bool shared=n>JET_STRING_INLINE_MAX;
+            assert(jet_string_len(&a->reason)==n && memcmp(jet_string_data(&a->reason),said,(size_t)n)==0 && jet_rt_handle_eq_jet_task_failure(a,b));
+            if(shared) assert(jet_string_owner(&a->reason)==(uintptr_t)input && jet_string_owner(&b->reason)==(uintptr_t)input && owners(input)==3);
+            else assert(jet_string_is_inline(&a->reason) && !memcmp(&a->reason,&b->reason,sizeof(JetString)) && owners(input)==1);
+            getter=jet_rt_record_get_jet_task_failure_panicked(a);assert(shared?jet_string_owner(&getter)==(uintptr_t)input && owners(input)==4:jet_string_is_inline(&getter));
+            if(shared) { expect(jet_rt_handle_show_jet_task_failure(a),"Panicked(a panic reason past the inline bytes)");expect(jet_rt_handle_debug_jet_task_failure(a),"Panicked(\"a panic reason past the inline bytes\")"); }
+            else {
+                expect_value(jet_rt_handle_show_jet_task_failure(a),raw,(int64_t)sizeof(raw)-1);expect_value(jet_rt_handle_display_jet_task_failure(a),raw,(int64_t)sizeof(raw)-1);
+                expect(jet_rt_handle_debug_jet_task_failure(a),"Panicked(\"\\u{301}panic \\\"x\\\"\\n\\0\")");
+            }
+            probe(&b->reason,failure_differs,a,b);
         } else { const char *s=kind==0?"Canceled":"DeadlineBlown";expect(jet_rt_handle_show_jet_task_failure(a),s);expect(jet_rt_handle_debug_jet_task_failure(a),s);expect(jet_rt_handle_display_jet_task_failure(a),s); }
         jet_rt_string_drop(input);b->kind=(kind+1)%3;assert(!jet_rt_handle_eq_jet_task_failure(a,b));b->kind=kind;
-        watch(a,16,8);watch(b,16,8);if(kind==2) {watch_text(a->reason);watch_text(b->reason);assert(owners(a->reason)==2);}
+        watch(a,32,8);watch(b,32,8);jet_string_watch_blocks(&a->reason,watch);jet_string_watch_blocks(&b->reason,watch);
+        if(round==3) assert(owners(input)==3);
         unsigned before=intercepted;jet_rt_handle_drop_jet_task_failure(a);jet_rt_handle_drop_jet_task_failure(b);
-        if(kind==2) expect_value(getter,reason,(int64_t)sizeof(reason)-1);
+        if(kind==2) expect_value(getter,said,n);
         freed(before);
     }
     jet_rt_handle_drop_jet_task_failure(NULL);

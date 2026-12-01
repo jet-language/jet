@@ -28,12 +28,6 @@ TASK_STARTED: I64{2}
 task_state_bytes: fn() -> I64 { TASK_CONTEXT + CONTEXT_RECORD_BYTES }
 
 #Layout(c)
-TaskFailureLayout: struct {
-    tag: I64,
-    payload: I64,
-}
-
-#Layout(c)
 TaskStateLayout: struct {
     refs: I64,
     control: I64,
@@ -65,35 +59,30 @@ TaskStateLayout: struct {
     start: I64,
 }
 
-// JetTaskFailure: ordinals 0/1/2.
+// JetTaskFailure (CoreEnumABI TASK_FAILURE_*): tag0 (ordinals 0/1/2), then
+// the Panicked reason, a String value at TASK_FAILURE_PAYLOAD (the empty
+// inline text for the other cases). The failure moves `owned_reason` (a
+// handle, or 0 for none) into it.
 task_failure_new: fn(kind: I64, owned_reason: I64) -> I64 {
     failure: jet_rt_alloc(TASK_FAILURE_BYTES, I64{8})
-    #Unsafe("failure is a freshly allocated aligned TaskFailureLayout") {
-        f: rt_ptr<TaskFailureLayout>(failure)
-        f.tag = kind
-        f.payload = owned_reason
-    }
+    trap_store(wrapping(failure + TASK_FAILURE_TAG), kind)
+    rt_text_settle(wrapping(failure + TASK_FAILURE_PAYLOAD), owned_reason)
     failure
 }
 
 #Export(c) jet_rt_record_tag_jet_task_failure: fn(failure: I64) -> I64 {
-    #Unsafe("failure is a live immutable TaskFailureLayout") {
-        return rt_ptr<TaskFailureLayout>(failure).tag
-    }
+    trap_word(wrapping(failure + TASK_FAILURE_TAG))
 }
 
 #Export(c) jet_rt_record_get_jet_task_failure_panicked_into: fn(out: I64, failure: I64) {
-    #Unsafe("failure is a live immutable TaskFailureLayout") {
-        f: rt_ptr<TaskFailureLayout>(failure)
-        if f.tag != TASK_FAILURE_PANICKED {
-            rt_record_variant_panic()
-            if (jet_scheduler_native_propagate() != I64{0}) {
-                rt_text_put_inline(out, I64{0}, I64{0})
-                return
-            }
+    if trap_word(wrapping(failure + TASK_FAILURE_TAG)) != TASK_FAILURE_PANICKED {
+        rt_record_variant_panic()
+        if (jet_scheduler_native_propagate() != I64{0}) {
+            rt_text_put_inline(out, I64{0}, I64{0})
+            return
         }
-        jet_rt_string_clone_into(out, f.payload)
     }
+    jet_rt_string_clone_into(out, wrapping(failure + TASK_FAILURE_PAYLOAD))
 }
 
 #Export(c) jet_rt_record_new_jet_task_failure_canceled: fn() -> I64 {
@@ -105,64 +94,53 @@ task_failure_new: fn(kind: I64, owned_reason: I64) -> I64 {
 }
 
 #Export(c) jet_rt_record_new_jet_task_failure_panicked: fn(reason: I64) -> I64 {
-    task_failure_new(TASK_FAILURE_PANICKED, rt_text_clone(reason))
+    failure: jet_rt_alloc(TASK_FAILURE_BYTES, I64{8})
+    trap_store(wrapping(failure + TASK_FAILURE_TAG), TASK_FAILURE_PANICKED)
+    jet_rt_string_clone_into(wrapping(failure + TASK_FAILURE_PAYLOAD), reason)
+    failure
 }
 
 #Export(c) jet_rt_handle_clone_jet_task_failure: fn(failure: I64) -> I64 {
-    #Unsafe("failure is a live immutable TaskFailureLayout") {
-        f: rt_ptr<TaskFailureLayout>(failure)
-        kind: f.tag
-        reason: if kind == TASK_FAILURE_PANICKED { rt_text_clone(f.payload) } else { I64{0} }
-        return task_failure_new(kind, reason)
-    }
+    cloned: jet_rt_alloc(TASK_FAILURE_BYTES, I64{8})
+    trap_store(wrapping(cloned + TASK_FAILURE_TAG), trap_word(wrapping(failure + TASK_FAILURE_TAG)))
+    jet_rt_string_clone_into(wrapping(cloned + TASK_FAILURE_PAYLOAD), wrapping(failure + TASK_FAILURE_PAYLOAD))
+    cloned
 }
 
 #Export(c) jet_rt_handle_drop_jet_task_failure: fn(failure: I64) {
     if (failure == I64{0}) {
         return
     }
-    #Unsafe("failure is exclusively owned on drop") {
-        f: rt_ptr<TaskFailureLayout>(failure)
-        if f.tag == TASK_FAILURE_PANICKED {
-            jet_rt_string_drop(f.payload)
-        }
-    }
+    jet_rt_string_drop(wrapping(failure + TASK_FAILURE_PAYLOAD))
     jet_rt_free(failure, TASK_FAILURE_BYTES, I64{8})
 }
 
 #Export(c) jet_rt_handle_eq_jet_task_failure: fn(left: I64, right: I64) -> Bool {
-    #Unsafe("left and right are live immutable TaskFailureLayout handles") {
-        l: rt_ptr<TaskFailureLayout>(left)
-        r: rt_ptr<TaskFailureLayout>(right)
-        kind: l.tag
-        if kind != r.tag { return false }
-        if kind != TASK_FAILURE_PANICKED { return true }
-        return jet_rt_string_eq(l.payload, r.payload)
-    }
+    kind: trap_word(wrapping(left + TASK_FAILURE_TAG))
+    if kind != trap_word(wrapping(right + TASK_FAILURE_TAG)) { return false }
+    if kind != TASK_FAILURE_PANICKED { return true }
+    jet_rt_string_eq(wrapping(left + TASK_FAILURE_PAYLOAD), wrapping(right + TASK_FAILURE_PAYLOAD))
 }
 
 // Panicked is raw in show/display but quoted in debug; rendered straight
 // into the value at `out`.
 task_failure_render: fn(out: I64, failure: I64, debug_value: Bool) {
-    #Unsafe("failure is a live immutable TaskFailureLayout") {
-        f: rt_ptr<TaskFailureLayout>(failure)
-        kind: f.tag
-        result: out
-        rt_text_sink_open(out)
-        if kind == TASK_FAILURE_CANCELED { rt_text_push_word(result, I64{7234307559156244803}, I64{8}) } else if kind == TASK_FAILURE_DEADLINE_BLOWN {
-            rt_text_push_word(result, I64{7308895159530382660}, I64{8})
-            rt_text_push_word(result, I64{474450193474}, I64{5})
-        } else {
-            reason: f.payload
-            rt_text_push_word(result, I64{7234306451155345744}, I64{8})
-            rt_text_push_word(result, I64{40}, I64{1})
-            if debug_value { rt_text_push_rust_debug_str(result, reason) } else {
-                jet_rt_string_builder_push(result, reason)
-            }
-            rt_text_push_word(result, I64{41}, I64{1})
+    kind: trap_word(wrapping(failure + TASK_FAILURE_TAG))
+    result: out
+    rt_text_sink_open(out)
+    if kind == TASK_FAILURE_CANCELED { rt_text_push_word(result, I64{7234307559156244803}, I64{8}) } else if kind == TASK_FAILURE_DEADLINE_BLOWN {
+        rt_text_push_word(result, I64{7308895159530382660}, I64{8})
+        rt_text_push_word(result, I64{474450193474}, I64{5})
+    } else {
+        reason: wrapping(failure + TASK_FAILURE_PAYLOAD)
+        rt_text_push_word(result, I64{7234306451155345744}, I64{8})
+        rt_text_push_word(result, I64{40}, I64{1})
+        if debug_value { rt_text_push_rust_debug_str(result, reason) } else {
+            jet_rt_string_builder_push(result, reason)
         }
-        jet_rt_string_builder_finish_into(out, out)
+        rt_text_push_word(result, I64{41}, I64{1})
     }
+    jet_rt_string_builder_finish_into(out, out)
 }
 
 #Export(c) jet_rt_handle_show_jet_task_failure_into: fn(out: I64, failure: I64) { task_failure_render(out, failure, false) }
@@ -744,15 +722,13 @@ task_take_outcome: fn(child: I64, flatten: Bool, out: I64) -> I64 {
                 coll_copy(wrapping(raw + I64{8}), out, coll_payload(ok_meta))
                 success = I64{1}
             } else {
-                // The error's Debug text, written as a String value to a
-                // scratch cell; the failure keeps its own handle of it.
-                shown: jet_rt_alloc(I64{24}, I64{8})
-                ^_: coll_call2(sync_load(wrapping(error_meta + I64{24})), raw + I64{8}, shown)
-                reason: rt_text_clone(shown)
-                jet_rt_string_drop(shown)
-                jet_rt_free(shown, I64{24}, I64{8})
+                // The error's Debug text, written as a String value straight
+                // into the failure's Panicked reason.
+                failure: jet_rt_alloc(TASK_FAILURE_BYTES, I64{8})
+                trap_store(wrapping(failure + TASK_FAILURE_TAG), TASK_FAILURE_PANICKED)
+                ^_: coll_call2(sync_load(wrapping(error_meta + I64{24})), raw + I64{8}, wrapping(failure + TASK_FAILURE_PAYLOAD))
                 coll_slot_drop(raw + I64{8}, error_meta)
-                sync_store(out, task_failure_new(I64{2}, reason))
+                sync_store(out, failure)
             }
             jet_rt_free(raw, coll_result_size(ok_meta, error_meta), I64{8})
             sync_store(wrapping(child + I64{56}), I64{0})

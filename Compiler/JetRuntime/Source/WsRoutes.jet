@@ -24,11 +24,15 @@ ws_conn_limit: fn(conn: I64) -> I64 {
     if (limit > I64{0}) { limit } else { WS_MAX_MESSAGE }
 }
 
+// The IO operation is a String value at WS_ERROR_OPERATION, cloned from
+// `operation` (the empty inline text for 0 and for every other kind).
 ws_error_new: fn(kind: I64, limit: I64, operation: I64) -> I64 {
     value: jet_rt_alloc(WS_ERROR_BYTES, I64{8})
     dyn_store(wrapping(value + WS_ERROR_TAG), kind)
     dyn_store(wrapping(value + WS_ERROR_LIMIT), limit)
-    dyn_store(wrapping(value + WS_ERROR_OPERATION), operation)
+    if (operation == I64{0}) { rt_text_put_inline(wrapping(value + WS_ERROR_OPERATION), I64{0}, I64{0}) } else {
+        jet_rt_string_clone_into(wrapping(value + WS_ERROR_OPERATION), operation)
+    }
     value
 }
 
@@ -43,7 +47,7 @@ ws_fail_too_large: fn(limit: I64, error: I64) -> I64 {
 }
 
 ws_fail_io: fn(operation: I64, error: I64) -> I64 {
-    net_put(error, I64{0}, ws_error_new(WS_ERROR_IO, I64{0}, rt_text_clone(operation)))
+    net_put(error, I64{0}, ws_error_new(WS_ERROR_IO, I64{0}, operation))
     I64{0}
 }
 
@@ -97,7 +101,7 @@ ws_deadline_passed: fn() -> Bool {
 }
 
 #Export(c) jet_rt_record_new_jet_ws_error_io: fn(operation: I64) -> I64 {
-    ws_error_new(WS_ERROR_IO, I64{0}, rt_text_clone(operation))
+    ws_error_new(WS_ERROR_IO, I64{0}, operation)
 }
 
 #Export(c) jet_rt_record_new_jet_ws_error_timeout: fn() -> I64 {
@@ -132,7 +136,7 @@ ws_deadline_passed: fn() -> Bool {
             return
         }
     }
-    jet_rt_string_clone_into(out, dyn_word(wrapping(value + WS_ERROR_OPERATION)))
+    jet_rt_string_clone_into(out, wrapping(value + WS_ERROR_OPERATION))
 }
 
 ws_conn_new: fn(stream: I64, client: Bool) -> I64 {
