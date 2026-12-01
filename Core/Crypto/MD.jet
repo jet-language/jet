@@ -611,21 +611,21 @@ hash_with: fn<H: HashFamily>(family: H, md: Md, data: [U8]) -> [U8] {
     hash_finish_with(family, ^ctx)
 }
 
-/// The `md` digest of the window `data`, compressed through `family`. A
-/// family compresses blocks of a List (SHA-256's runtime route reads one), so
-/// each block of the window passes through the context's block buffer; the
-/// window is never copied whole.
-hash_window_with: fn<H: HashFamily>(family: H, md: Md, data: View<U8>) -> [U8] {
+/// The SHA-224 or SHA-256 (`md`) digest of the window `data`. The runtime
+/// compresses the window's whole blocks where they lie; only its tail, fewer
+/// than 64 bytes, passes through the context's block buffer. The window is
+/// never copied.
+sha256_window: fn(md: Md, data: View<U8>) -> [U8] {
+    family: SHA256Hash{}
     ^ctx: family.start(md)
-    block: ctx.buf.len()
+    whole: data.len() /% 64
+    if !crypto_rt.sha256_blocks(^ctx.s32, data, 0, whole) {
+        panic("SHA-256: the runtime refused an eight-word state and a block range inside the window")
+    }
     ^used: 0
-    loop byte in data {
+    loop byte in data[whole * 64..<data.len()] {
         ctx.buf[used] = byte
         used += 1
-        if used == block {
-            family.compress(md, ^ctx.s32, ^ctx.s64, ctx.buf, 0, 1)
-            used = 0
-        }
     }
     ctx.used = used
     ctx.total = data.len()
