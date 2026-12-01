@@ -1,9 +1,9 @@
 // One process registry of canonical path keys and live mapping counts, guarded
-// by the runtime mutex. Map64: reserved0, FD72 owner8, owned original path16,
-// owned canonical key24, read-only mapped pointer32, length40, kind48 (1 Clone,
-// 2 Held, 3 Copy), lease slot56 (0 unless the map holds a lease). The
-// registry lease is held until AFTER unmap/unlock/close. Empty maps hold the
-// same descriptor and lease.
+// by the runtime mutex. Map80: reserved0, FD72 owner8, registry node16,
+// read-only mapped pointer24, length32, kind40 (1 Clone, 2 Held, 3 Copy),
+// lease slot48 (0 unless the map holds a lease), owned String value original
+// path56. The registry lease is held until AFTER unmap/unlock/close. Empty
+// maps hold the same descriptor and lease.
 //
 // Another process may write or shrink the file while a safe view borrows its
 // bytes, so a map never shows the file's live pages. A file system that
@@ -24,6 +24,23 @@ MAPPED_CLONE: I64{1}
 MAPPED_HELD: I64{2}
 
 MAPPED_COPY: I64{3}
+
+// Map80's field offsets and size.
+MAPPED_FILE: I64{8}
+
+MAPPED_NODE: I64{16}
+
+MAPPED_POINTER: I64{24}
+
+MAPPED_LENGTH: I64{32}
+
+MAPPED_KIND: I64{40}
+
+MAPPED_SLOT: I64{48}
+
+MAPPED_PATH: I64{56}
+
+MAPPED_BYTES: I64{80}
 
 // The largest file a lease holds, 4 GiB: a break copies it within the
 // kernel's default 45 s lease-break-time at about 100 MB/s. A larger file is
@@ -59,11 +76,14 @@ MAPPED_LEASE_SLOTS: I64{64}
     #Unsafe("runtime-init runs before any other thread exists") { compiler_mapped_root = root }
 }
 
-compiler_mapped_key: fn(path: I64) -> I64 {
+// The canonical registry key of `path`, as the String value written to
+// `out`: `path` itself when it holds a NUL or fails to canonicalize.
+compiler_mapped_key_into: fn(out: I64, path: I64) {
     ^at: I64{0}
     loop at < rt_text_len(path) {
         if (rt_text_byte(wrapping(rt_text_data(path) + at)) == I64{0}) {
-            return rt_text_clone(path)
+            jet_rt_string_clone_into(out, path)
+            return
         }
         at += I64{1}
     }
@@ -73,64 +93,72 @@ compiler_mapped_key: fn(path: I64) -> I64 {
     scratch: jet_rt_alloc(I64{48}, I64{8})
     bytes: jet_process_path_canonicalize_raw(name, scratch, wrapping(scratch + I64{8}), wrapping(scratch + I64{16}))
     fd_c_fs_path_drop(name)
-    result: if (bytes == I64{0}) { rt_text_clone(path) } else { rt_text_lossy(bytes, rt_text_word(scratch)) }
-    if (bytes != I64{0}) { jet_rt_free(bytes, rt_text_word(wrapping(scratch + I64{8})), I64{1}) }
+    if (bytes == I64{0}) { jet_rt_string_clone_into(out, path) } else {
+        rt_text_settle(out, rt_text_lossy(bytes, rt_text_word(scratch)))
+        jet_rt_free(bytes, rt_text_word(wrapping(scratch + I64{8})), I64{1})
+    }
     jet_rt_free(scratch, I64{48}, I64{8})
-    result
 }
 
-// Registry Node24: next0, owned key8, live count16. Only the root lock reads it.
+// Registry Node40: next0, owned String value key8, live count32. Only the
+// root lock reads it.
 compiler_mapped_find: fn(key: I64) -> I64 {
     ^node: rt_text_word(wrapping(compiler_mapped_root + I64{8}))
     loop node != (I64{0}) {
-        if jet_rt_string_eq(rt_text_word(wrapping(node + I64{8})), key) { return node }
+        if jet_rt_string_eq(wrapping(node + I64{8}), key) { return node }
         node = rt_text_word(node)
     }
     I64{0}
 }
 
-compiler_mapped_register: fn(key: I64) {
+// Counts one more map of the key value at `key`, which it consumes: moved
+// into a new node, or dropped when the key has one. Returns the node.
+compiler_mapped_register: fn(key: I64) -> I64 {
     root: compiler_mapped_root
     sync_mutex_lock(root)
     ^node: compiler_mapped_find(key)
-    if (node == I64{0}) {
-        node = jet_rt_alloc(I64{24}, I64{8})
+    known: node != I64{0}
+    if !known {
+        node = jet_rt_alloc(I64{40}, I64{8})
         rt_text_store(node, rt_text_word(wrapping(root + I64{8})))
-        rt_text_store(wrapping(node + I64{8}), rt_text_clone(key))
-        rt_text_store(wrapping(node + I64{16}), I64{0})
+        rt_text_bytes_copy(wrapping(node + I64{8}), key, RT_TEXT_VALUE_BYTES)
+        rt_text_store(wrapping(node + I64{32}), I64{0})
         rt_text_store(wrapping(root + I64{8}), node)
     }
-    rt_text_store(wrapping(node + I64{16}), rt_text_word(wrapping(node + I64{16})) + I64{1})
+    rt_text_store(wrapping(node + I64{32}), rt_text_word(wrapping(node + I64{32})) + I64{1})
     sync_mutex_unlock(root)
+    if known { jet_rt_string_drop(key) }
+    node
 }
 
-compiler_mapped_unregister: fn(key: I64) {
+// Counts one map of `node` fewer, unlinking and freeing it with the last.
+compiler_mapped_unregister: fn(node: I64) {
     root: compiler_mapped_root
     sync_mutex_lock(root)
-    ^link: root + I64{8}
-    loop rt_text_word(link) != (I64{0}) {
-        node: rt_text_word(link)
-        if jet_rt_string_eq(rt_text_word(wrapping(node + I64{8})), key) {
-            count: rt_text_word(wrapping(node + I64{16}))
-            if (count > I64{1}) { rt_text_store(wrapping(node + I64{16}), count - I64{1}) } else {
-                rt_text_store(link, rt_text_word(node))
-                jet_rt_string_drop(rt_text_word(wrapping(node + I64{8})))
-                jet_rt_free(node, I64{24}, I64{8})
-            }
-            break
-        }
-        link = node
+    count: rt_text_word(wrapping(node + I64{32}))
+    ^last: false
+    if (count > I64{1}) { rt_text_store(wrapping(node + I64{32}), count - I64{1}) } else {
+        ^link: root + I64{8}
+        loop rt_text_word(link) != node { link = rt_text_word(link) }
+        rt_text_store(link, rt_text_word(node))
+        last = true
     }
     sync_mutex_unlock(root)
+    if last {
+        jet_rt_string_drop(wrapping(node + I64{8}))
+        jet_rt_free(node, I64{40}, I64{8})
+    }
 }
 
 #Export(c) jet_std_files_writer_refusal: fn(path: I64, some: I64) -> I64 {
-    key: compiler_mapped_key(path)
+    key: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+    compiler_mapped_key_into(key, path)
     root: compiler_mapped_root
     sync_mutex_lock(root)
     live: compiler_mapped_find(key) != I64{0}
     sync_mutex_unlock(root)
     jet_rt_string_drop(key)
+    jet_rt_free(key, RT_TEXT_VALUE_BYTES, I64{8})
     if !live { return I64{0} }
     ^_: host_io_other(HOST_IO_OP_WRITE, path, rt_static_text("file is mapped read-only"), some)
     I64{1}
@@ -165,7 +193,8 @@ compiler_mapped_unregister: fn(key: I64) {
     ^kind: MAPPED_COPY
     ^slot: I64{0}
     if (failure == I64{0}) {
-        key = compiler_mapped_key(path)
+        key = jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+        compiler_mapped_key_into(key, path)
         if (length != I64{0}) {
             number: jet_fd_number_raw(file)
             if compiler_mapped_unwritable(number, scratch) {
@@ -198,20 +227,24 @@ compiler_mapped_unregister: fn(key: I64) {
     if (failure < I64{0}) {
         if locked { jet_fd_lock_raw(file, I64{8}, errno) }
         jet_fd_drop_raw(file)
-        if (key != I64{0}) { jet_rt_string_drop(key) }
+        if (key != I64{0}) {
+            jet_rt_string_drop(key)
+            jet_rt_free(key, RT_TEXT_VALUE_BYTES, I64{8})
+        }
         jet_rt_free(scratch, I64{160}, I64{8})
         return compiler_fs_errno(HOST_IO_OP_READ, path, -failure, error)
     }
-    compiler_mapped_register(key)
-    map: jet_rt_alloc(I64{64}, I64{8})
+    node: compiler_mapped_register(key)
+    jet_rt_free(key, RT_TEXT_VALUE_BYTES, I64{8})
+    map: jet_rt_alloc(MAPPED_BYTES, I64{8})
     rt_text_store(map, I64{0})
-    rt_text_store(wrapping(map + I64{8}), file)
-    rt_text_store(wrapping(map + I64{16}), rt_text_clone(path))
-    rt_text_store(wrapping(map + I64{24}), key)
-    rt_text_store(wrapping(map + I64{32}), pointer)
-    rt_text_store(wrapping(map + I64{40}), length)
-    rt_text_store(wrapping(map + I64{48}), kind)
-    rt_text_store(wrapping(map + I64{56}), slot)
+    rt_text_store(wrapping(map + MAPPED_FILE), file)
+    rt_text_store(wrapping(map + MAPPED_NODE), node)
+    rt_text_store(wrapping(map + MAPPED_POINTER), pointer)
+    rt_text_store(wrapping(map + MAPPED_LENGTH), length)
+    rt_text_store(wrapping(map + MAPPED_KIND), kind)
+    rt_text_store(wrapping(map + MAPPED_SLOT), slot)
+    jet_rt_string_clone_into(wrapping(map + MAPPED_PATH), path)
     jet_rt_free(scratch, I64{160}, I64{8})
     rt_text_store(output, map)
     I64{1}
@@ -222,11 +255,11 @@ compiler_mapped_unregister: fn(key: I64) {
         return
     }
     // MappedFile is affine; borrowed byte views keep its checked owner alive.
-    file: rt_text_word(wrapping(map + I64{8}))
-    length: rt_text_word(wrapping(map + I64{40}))
-    slot: rt_text_word(wrapping(map + I64{56}))
+    file: rt_text_word(wrapping(map + MAPPED_FILE))
+    length: rt_text_word(wrapping(map + MAPPED_LENGTH))
+    slot: rt_text_word(wrapping(map + MAPPED_SLOT))
     held: slot != I64{0} && compiler_mapped_close_slot(slot)
-    if (length != I64{0}) { compiler_mapped_munmap(rt_text_word(wrapping(map + I64{32})), length) }
+    if (length != I64{0}) { compiler_mapped_munmap(rt_text_word(wrapping(map + MAPPED_POINTER)), length) }
     if held { compiler_mapped_unlease(jet_fd_number_raw(file)) }
     if (slot != I64{0}) {
         spare: sync_load(wrapping(slot + I64{16}))
@@ -237,19 +270,18 @@ compiler_mapped_unregister: fn(key: I64) {
     jet_fd_lock_raw(file, I64{8}, scratch)
     jet_rt_free(scratch, I64{32}, I64{8})
     jet_fd_drop_raw(file)
-    compiler_mapped_unregister(rt_text_word(wrapping(map + I64{24})))
-    jet_rt_string_drop(rt_text_word(wrapping(map + I64{16})))
-    jet_rt_string_drop(rt_text_word(wrapping(map + I64{24})))
-    jet_rt_free(map, I64{64}, I64{8})
+    compiler_mapped_unregister(rt_text_word(wrapping(map + MAPPED_NODE)))
+    jet_rt_string_drop(wrapping(map + MAPPED_PATH))
+    jet_rt_free(map, MAPPED_BYTES, I64{8})
 }
 
 // `kind()`'s code as an owned exact-Int carrier: 1 Clone, 2 Held or 3 Copy.
 // A held map whose lease broke now maps its copy, so it reports Copy; an
 // empty map has no bytes to hold and reports Copy.
 #Export(c) jet_std_fs_map_kind: fn(map: I64) -> I64 {
-    slot: rt_text_word(wrapping(map + I64{56}))
+    slot: rt_text_word(wrapping(map + MAPPED_SLOT))
     broke: slot != I64{0} && sync_load(wrapping(slot + I64{40})) == I64{1}
-    jet_int_owned_from_i64(if broke { MAPPED_COPY } else { rt_text_word(wrapping(map + I64{48})) })
+    jet_int_owned_from_i64(if broke { MAPPED_COPY } else { rt_text_word(wrapping(map + MAPPED_KIND)) })
 }
 
 // mmap of `length` read-only private bytes of descriptor `fd` from its start:
@@ -544,29 +576,23 @@ compiler_mapped_place: fn(fd: I64, to: I64, slot: I64) -> Bool {
 // int_saturated), which the kernel refuses (EINVAL) when it names none.
 #Export(c) jet_std_fs_map_advise: fn(map: I64, advice_int: I64, error: I64) -> I64 {
     advice: int_saturated(advice_int)
-    length: rt_text_word(wrapping(map + I64{40}))
+    length: rt_text_word(wrapping(map + MAPPED_LENGTH))
     if (length == I64{0}) { return I64{1} }
-    result: host_call(I64{28}, rt_text_word(wrapping(map + I64{32})), length, advice)
+    result: host_call(I64{28}, rt_text_word(wrapping(map + MAPPED_POINTER)), length, advice)
     if (result == I64{-22} && advice == I64{20}) { return I64{1} }
     if (result < I64{0}) {
-        return compiler_fs_errno(HOST_IO_OP_READ, rt_text_word(wrapping(map + I64{16})), -result, error)
+        return compiler_fs_errno(HOST_IO_OP_READ, wrapping(map + MAPPED_PATH), -result, error)
     }
     I64{1}
 }
 
-#Export(c) jet_rt_record_get_jet_mapped_file_path: fn(map: I64) -> I64 {
-    rt_text_clone(rt_text_word(wrapping(map + I64{16})))
-}
-
-// The Map56 fields Core's MappedFile reads in place: the path it was opened
-// with, and its bytes as a (length, 0, data) header over the read-only
-// mapping. Both lend storage the map owns; a caller copies them out.
-#Export(c) jet_rt_handle_field_jet_mapped_file_stored_path: fn(map: I64, out: I64) {
-    coll_copy(rt_text_word(wrapping(map + I64{16})), out, I64{24})
-}
+// The Map80 fields Core's MappedFile reads in place: the path it was opened
+// with (host_text_lend), and its bytes as a (length, 0, data) header over the
+// read-only mapping. Both lend storage the map owns; a caller copies them out.
+#Export(c) jet_rt_handle_field_jet_mapped_file_stored_path: fn(map: I64, out: I64) { host_text_lend(wrapping(map + MAPPED_PATH), out) }
 
 #Export(c) jet_rt_handle_field_jet_mapped_file_bytes: fn(map: I64, out: I64) {
-    rt_text_store(out, rt_text_word(wrapping(map + I64{40})))
+    rt_text_store(out, rt_text_word(wrapping(map + MAPPED_LENGTH)))
     rt_text_store(wrapping(out + I64{8}), I64{0})
-    rt_text_store(wrapping(out + I64{16}), rt_text_word(wrapping(map + I64{32})))
+    rt_text_store(wrapping(out + I64{16}), rt_text_word(wrapping(map + MAPPED_POINTER)))
 }
