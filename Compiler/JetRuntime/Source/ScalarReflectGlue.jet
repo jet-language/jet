@@ -1,6 +1,7 @@
 // Private native scalar/reflection offsets (all align8); CoreLayoutABI.jet
 // owns SCALAR_SOLVER_*. Existing ReflectOf Lower calls stay unchanged;
-// constructors consume nested handles.
+// constructors consume nested handles and clone the String values they
+// borrow into 24-byte slots.
 // Reads borrow an initialized aligned word of a live scalar or reflection
 // carrier; writes own a word of one. RawWords.jet performs the access.
 SCALAR_RANGE_BYTES: I64{24}
@@ -11,23 +12,25 @@ SCALAR_RANGE_END: I64{8}
 
 SCALAR_RANGE_EXCLUSIVE: I64{16}
 
-REFLECT_VALUE_BYTES: I64{56}
+// A Value's texts are 24-byte String values. Its scalar is one word, or a
+// String value when its kind is REFLECT_SCALAR_STRING.
+REFLECT_VALUE_BYTES: I64{120}
 
 REFLECT_VALUE_TYPE: I64{0}
 
-REFLECT_VALUE_PATH: I64{8}
+REFLECT_VALUE_PATH: I64{24}
 
-REFLECT_VALUE_DISPLAY: I64{16}
+REFLECT_VALUE_DISPLAY: I64{48}
 
-REFLECT_VALUE_FIELDS: I64{24}
+REFLECT_VALUE_FIELDS: I64{72}
 
-REFLECT_VALUE_KIND: I64{32}
+REFLECT_VALUE_KIND: I64{80}
 
-REFLECT_VALUE_SCALAR: I64{40}
+REFLECT_VALUE_SCALAR: I64{88}
 
 // The Case of a Value whose type is an enum (0 for any other type): the case
 // the value held when it was captured, owned by the Value.
-REFLECT_VALUE_CASE: I64{48}
+REFLECT_VALUE_CASE: I64{112}
 
 REFLECT_SCALAR_NONE: I64{0}
 
@@ -41,19 +44,19 @@ REFLECT_SCALAR_CHAR: I64{4}
 
 REFLECT_SCALAR_STRING: I64{5}
 
-REFLECT_FIELD_BYTES: I64{16}
+REFLECT_FIELD_BYTES: I64{32}
 
 REFLECT_FIELD_NAME: I64{0}
 
-REFLECT_FIELD_VALUE: I64{8}
+REFLECT_FIELD_VALUE: I64{24}
 
-REFLECT_CASE_BYTES: I64{24}
+REFLECT_CASE_BYTES: I64{56}
 
 REFLECT_CASE_NAME: I64{0}
 
-REFLECT_CASE_PATH: I64{8}
+REFLECT_CASE_PATH: I64{24}
 
-REFLECT_CASE_FIELDS: I64{16}
+REFLECT_CASE_FIELDS: I64{48}
 
 REFLECT_SEQUENCE_STRIDE: I64{8}
 
@@ -245,9 +248,9 @@ reflect_sequence_drop: fn(sequence: I64) {
 
 #Export(c) jet_rt_record_new_jet_reflect_value: fn(type_name: I64, path: I64, display: I64, fields: I64) -> I64 {
     result: jet_rt_alloc(REFLECT_VALUE_BYTES, I64{8})
-    scalar_reflect_store(wrapping(result + REFLECT_VALUE_TYPE), rt_text_clone(type_name))
-    scalar_reflect_store(wrapping(result + REFLECT_VALUE_PATH), rt_text_clone(path))
-    scalar_reflect_store(wrapping(result + REFLECT_VALUE_DISPLAY), rt_text_clone(display))
+    jet_rt_string_clone_into(wrapping(result + REFLECT_VALUE_TYPE), type_name)
+    jet_rt_string_clone_into(wrapping(result + REFLECT_VALUE_PATH), path)
+    jet_rt_string_clone_into(wrapping(result + REFLECT_VALUE_DISPLAY), display)
     scalar_reflect_store(wrapping(result + REFLECT_VALUE_FIELDS), fields)  // consumes List
     scalar_reflect_store(wrapping(result + REFLECT_VALUE_KIND), REFLECT_SCALAR_NONE)
     scalar_reflect_store(wrapping(result + REFLECT_VALUE_SCALAR), I64{0})
@@ -255,27 +258,43 @@ reflect_sequence_drop: fn(sequence: I64) {
     result
 }
 
-// The typed scalar a Value keeps beside its display text: `kind` names the
-// word's type (REFLECT_SCALAR_*) and the Value owns the word, an exact Int
-// or a String through its own reference, any other kind by value.
-reflect_scalar_clone: fn(kind: I64, word: I64) -> I64 {
+// The typed scalar a Value keeps beside its display text: its kind
+// (REFLECT_SCALAR_*) names the scalar's type, and the Value owns it, an exact
+// Int through its own reference, a String as the value in its scalar slot,
+// any other kind by value.
+//
+// An owned copy of the scalar word `word` of the word kind `kind`.
+reflect_scalar_word_clone: fn(kind: I64, word: I64) -> I64 {
     if kind == REFLECT_SCALAR_INT { return jet_rt_int_clone(word) }
-    if kind == REFLECT_SCALAR_STRING { return rt_text_clone(word) }
     word
 }
 
-reflect_scalar_drop: fn(kind: I64, word: I64) {
-    if kind == REFLECT_SCALAR_INT { jet_rt_int_drop(word) }
-    if kind == REFLECT_SCALAR_STRING { jet_rt_string_drop(word) }
+reflect_scalar_drop: fn(value: I64) {
+    kind: scalar_reflect_word(wrapping(value + REFLECT_VALUE_KIND))
+    slot: wrapping(value + REFLECT_VALUE_SCALAR)
+    if kind == REFLECT_SCALAR_INT { jet_rt_int_drop(scalar_reflect_word(slot)) }
+    if kind == REFLECT_SCALAR_STRING { jet_rt_string_drop(slot) }
 }
 
-reflect_scalar_hold: fn(value: I64, kind: I64, word: I64) {
+// The scalar `value` lends: its String value's address, else its word.
+reflect_scalar_lent: fn(value: I64) -> I64 {
+    slot: wrapping(value + REFLECT_VALUE_SCALAR)
+    if scalar_reflect_word(wrapping(value + REFLECT_VALUE_KIND)) == REFLECT_SCALAR_STRING { return slot }
+    scalar_reflect_word(slot)
+}
+
+reflect_scalar_hold: fn(value: I64, kind: I64, scalar: I64) {
     scalar_reflect_store(wrapping(value + REFLECT_VALUE_KIND), kind)
-    scalar_reflect_store(wrapping(value + REFLECT_VALUE_SCALAR), reflect_scalar_clone(kind, word))
+    slot: wrapping(value + REFLECT_VALUE_SCALAR)
+    if kind == REFLECT_SCALAR_STRING {
+        jet_rt_string_clone_into(slot, scalar)
+        return
+    }
+    scalar_reflect_store(slot, reflect_scalar_word_clone(kind, scalar))
 }
 
-// Each hold lends its scalar and runs once, on a Value just made that holds
-// none yet.
+// Each hold lends its scalar (a String as its value's address) and runs
+// once, on a Value just made that holds none yet.
 #Export(c) jet_rt_reflect_value_hold_int: fn(value: I64, int: I64) {
     reflect_scalar_hold(value, REFLECT_SCALAR_INT, int)
 }
@@ -298,10 +317,10 @@ reflect_scalar_hold: fn(value: I64, kind: I64, word: I64) {
 
 // `value.int()` and its siblings as Option route results: 1 and an owned
 // copy of the scalar through `some` when the Value keeps one of that kind,
-// else 0.
+// else 0. A String reads through jet_rt_reflect_value_string.
 reflect_scalar_read: fn(value: I64, kind: I64, some: I64) -> I64 {
     if scalar_reflect_word(wrapping(value + REFLECT_VALUE_KIND)) != kind { return I64{0} }
-    scalar_reflect_store(some, reflect_scalar_clone(kind, scalar_reflect_word(wrapping(value + REFLECT_VALUE_SCALAR))))
+    scalar_reflect_store(some, reflect_scalar_word_clone(kind, scalar_reflect_word(wrapping(value + REFLECT_VALUE_SCALAR))))
     I64{1}
 }
 
@@ -324,7 +343,7 @@ reflect_scalar_read: fn(value: I64, kind: I64, some: I64) -> I64 {
 // `value.string()`: the held text as a 24-byte value at `some`.
 #Export(c) jet_rt_reflect_value_string: fn(value: I64, some: I64) -> I64 {
     if scalar_reflect_word(wrapping(value + REFLECT_VALUE_KIND)) != REFLECT_SCALAR_STRING { return I64{0} }
-    jet_rt_string_clone_into(some, scalar_reflect_word(wrapping(value + REFLECT_VALUE_SCALAR)))
+    jet_rt_string_clone_into(some, wrapping(value + REFLECT_VALUE_SCALAR))
     I64{1}
 }
 
@@ -344,8 +363,8 @@ reflect_scalar_read: fn(value: I64, kind: I64, some: I64) -> I64 {
 
 #Export(c) jet_rt_handle_clone_jet_reflect_value: fn(value: I64) -> I64 {
     fields: reflect_sequence_clone(scalar_reflect_word(wrapping(value + REFLECT_VALUE_FIELDS)))
-    result: jet_rt_record_new_jet_reflect_value(scalar_reflect_word(wrapping(value + REFLECT_VALUE_TYPE)), scalar_reflect_word(wrapping(value + REFLECT_VALUE_PATH)), scalar_reflect_word(wrapping(value + REFLECT_VALUE_DISPLAY)), fields)
-    reflect_scalar_hold(result, scalar_reflect_word(wrapping(value + REFLECT_VALUE_KIND)), scalar_reflect_word(wrapping(value + REFLECT_VALUE_SCALAR)))
+    result: jet_rt_record_new_jet_reflect_value(wrapping(value + REFLECT_VALUE_TYPE), wrapping(value + REFLECT_VALUE_PATH), wrapping(value + REFLECT_VALUE_DISPLAY), fields)
+    reflect_scalar_hold(result, scalar_reflect_word(wrapping(value + REFLECT_VALUE_KIND)), reflect_scalar_lent(value))
     held: scalar_reflect_word(wrapping(value + REFLECT_VALUE_CASE))
     if (held != I64{0}) {
         jet_rt_reflect_value_set_case(result, jet_rt_handle_clone_jet_reflect_case(held))
@@ -357,25 +376,25 @@ reflect_scalar_read: fn(value: I64, kind: I64, some: I64) -> I64 {
     if (value == I64{0}) {
         return
     }
-    jet_rt_string_drop(scalar_reflect_word(wrapping(value + REFLECT_VALUE_TYPE)))
-    jet_rt_string_drop(scalar_reflect_word(wrapping(value + REFLECT_VALUE_PATH)))
-    jet_rt_string_drop(scalar_reflect_word(wrapping(value + REFLECT_VALUE_DISPLAY)))
+    jet_rt_string_drop(wrapping(value + REFLECT_VALUE_TYPE))
+    jet_rt_string_drop(wrapping(value + REFLECT_VALUE_PATH))
+    jet_rt_string_drop(wrapping(value + REFLECT_VALUE_DISPLAY))
     reflect_sequence_drop(scalar_reflect_word(wrapping(value + REFLECT_VALUE_FIELDS)))
-    reflect_scalar_drop(scalar_reflect_word(wrapping(value + REFLECT_VALUE_KIND)), scalar_reflect_word(wrapping(value + REFLECT_VALUE_SCALAR)))
+    reflect_scalar_drop(value)
     jet_rt_handle_drop_jet_reflect_case(scalar_reflect_word(wrapping(value + REFLECT_VALUE_CASE)))
     jet_rt_free(value, REFLECT_VALUE_BYTES, I64{8})
 }
 
 #Export(c) jet_rt_record_get_jet_reflect_value_type_name_into: fn(out: I64, value: I64) {
-    jet_rt_string_clone_into(out, scalar_reflect_word(wrapping(value + REFLECT_VALUE_TYPE)))
+    jet_rt_string_clone_into(out, wrapping(value + REFLECT_VALUE_TYPE))
 }
 
 #Export(c) jet_rt_record_get_jet_reflect_value_path_into: fn(out: I64, value: I64) {
-    jet_rt_string_clone_into(out, scalar_reflect_word(wrapping(value + REFLECT_VALUE_PATH)))
+    jet_rt_string_clone_into(out, wrapping(value + REFLECT_VALUE_PATH))
 }
 
 #Export(c) jet_rt_record_get_jet_reflect_value_display_into: fn(out: I64, value: I64) {
-    jet_rt_string_clone_into(out, scalar_reflect_word(wrapping(value + REFLECT_VALUE_DISPLAY)))
+    jet_rt_string_clone_into(out, wrapping(value + REFLECT_VALUE_DISPLAY))
 }
 
 #Export(c) jet_rt_record_get_jet_reflect_value_fields: fn(value: I64) -> I64 {
@@ -396,7 +415,7 @@ reflect_scalar_read: fn(value: I64, kind: I64, some: I64) -> I64 {
     // Reflect56-59: Value(type_name), not its display text or nested fields.
     target: jet_rt_string_builder_new()
     rt_text_push_word(target, I64{44416226845014}, I64{6})
-    jet_rt_string_builder_push(target, scalar_reflect_word(wrapping(value + REFLECT_VALUE_TYPE)))
+    jet_rt_string_builder_push(target, wrapping(value + REFLECT_VALUE_TYPE))
     rt_text_push_word(target, I64{41}, I64{1})
     rt_text_settle(out, target)
 }
@@ -407,27 +426,27 @@ reflect_scalar_read: fn(value: I64, kind: I64, some: I64) -> I64 {
 
 #Export(c) jet_rt_record_new_jet_reflect_field: fn(name: I64, value: I64) -> I64 {
     result: jet_rt_alloc(REFLECT_FIELD_BYTES, I64{8})
-    scalar_reflect_store(wrapping(result + REFLECT_FIELD_NAME), rt_text_clone(name))
+    jet_rt_string_clone_into(wrapping(result + REFLECT_FIELD_NAME), name)
     scalar_reflect_store(wrapping(result + REFLECT_FIELD_VALUE), value)  // consumes Value
     result
 }
 
 #Export(c) jet_rt_handle_clone_jet_reflect_field: fn(field: I64) -> I64 {
     value: jet_rt_handle_clone_jet_reflect_value(scalar_reflect_word(wrapping(field + REFLECT_FIELD_VALUE)))
-    jet_rt_record_new_jet_reflect_field(scalar_reflect_word(wrapping(field + REFLECT_FIELD_NAME)), value)
+    jet_rt_record_new_jet_reflect_field(wrapping(field + REFLECT_FIELD_NAME), value)
 }
 
 #Export(c) jet_rt_handle_drop_jet_reflect_field: fn(field: I64) {
     if (field == I64{0}) {
         return
     }
-    jet_rt_string_drop(scalar_reflect_word(wrapping(field + REFLECT_FIELD_NAME)))
+    jet_rt_string_drop(wrapping(field + REFLECT_FIELD_NAME))
     jet_rt_handle_drop_jet_reflect_value(scalar_reflect_word(wrapping(field + REFLECT_FIELD_VALUE)))
     jet_rt_free(field, REFLECT_FIELD_BYTES, I64{8})
 }
 
 #Export(c) jet_rt_record_get_jet_reflect_field_name_into: fn(out: I64, field: I64) {
-    jet_rt_string_clone_into(out, scalar_reflect_word(wrapping(field + REFLECT_FIELD_NAME)))
+    jet_rt_string_clone_into(out, wrapping(field + REFLECT_FIELD_NAME))
 }
 
 #Export(c) jet_rt_record_get_jet_reflect_field_value: fn(field: I64) -> I64 {
@@ -438,10 +457,10 @@ reflect_scalar_read: fn(value: I64, kind: I64, some: I64) -> I64 {
     // Reflect66-69: Field(name: value.display), not value.show.
     target: jet_rt_string_builder_new()
     rt_text_push_word(target, I64{44411780426054}, I64{6})
-    jet_rt_string_builder_push(target, scalar_reflect_word(wrapping(field + REFLECT_FIELD_NAME)))
+    jet_rt_string_builder_push(target, wrapping(field + REFLECT_FIELD_NAME))
     rt_text_push_word(target, I64{8250}, I64{2})
     value: scalar_reflect_word(wrapping(field + REFLECT_FIELD_VALUE))
-    jet_rt_string_builder_push(target, scalar_reflect_word(wrapping(value + REFLECT_VALUE_DISPLAY)))
+    jet_rt_string_builder_push(target, wrapping(value + REFLECT_VALUE_DISPLAY))
     rt_text_push_word(target, I64{41}, I64{1})
     rt_text_settle(out, target)
 }
@@ -451,33 +470,33 @@ reflect_scalar_read: fn(value: I64, kind: I64, some: I64) -> I64 {
 // unnamed payload as the field `value`.
 #Export(c) jet_rt_record_new_jet_reflect_case: fn(name: I64, path: I64, fields: I64) -> I64 {
     result: jet_rt_alloc(REFLECT_CASE_BYTES, I64{8})
-    scalar_reflect_store(wrapping(result + REFLECT_CASE_NAME), rt_text_clone(name))
-    scalar_reflect_store(wrapping(result + REFLECT_CASE_PATH), rt_text_clone(path))
+    jet_rt_string_clone_into(wrapping(result + REFLECT_CASE_NAME), name)
+    jet_rt_string_clone_into(wrapping(result + REFLECT_CASE_PATH), path)
     scalar_reflect_store(wrapping(result + REFLECT_CASE_FIELDS), fields)  // consumes List
     result
 }
 
 #Export(c) jet_rt_handle_clone_jet_reflect_case: fn(held: I64) -> I64 {
     fields: reflect_sequence_clone(scalar_reflect_word(wrapping(held + REFLECT_CASE_FIELDS)))
-    jet_rt_record_new_jet_reflect_case(scalar_reflect_word(wrapping(held + REFLECT_CASE_NAME)), scalar_reflect_word(wrapping(held + REFLECT_CASE_PATH)), fields)
+    jet_rt_record_new_jet_reflect_case(wrapping(held + REFLECT_CASE_NAME), wrapping(held + REFLECT_CASE_PATH), fields)
 }
 
 #Export(c) jet_rt_handle_drop_jet_reflect_case: fn(held: I64) {
     if (held == I64{0}) {
         return
     }
-    jet_rt_string_drop(scalar_reflect_word(wrapping(held + REFLECT_CASE_NAME)))
-    jet_rt_string_drop(scalar_reflect_word(wrapping(held + REFLECT_CASE_PATH)))
+    jet_rt_string_drop(wrapping(held + REFLECT_CASE_NAME))
+    jet_rt_string_drop(wrapping(held + REFLECT_CASE_PATH))
     reflect_sequence_drop(scalar_reflect_word(wrapping(held + REFLECT_CASE_FIELDS)))
     jet_rt_free(held, REFLECT_CASE_BYTES, I64{8})
 }
 
 #Export(c) jet_rt_record_get_jet_reflect_case_name_into: fn(out: I64, held: I64) {
-    jet_rt_string_clone_into(out, scalar_reflect_word(wrapping(held + REFLECT_CASE_NAME)))
+    jet_rt_string_clone_into(out, wrapping(held + REFLECT_CASE_NAME))
 }
 
 #Export(c) jet_rt_record_get_jet_reflect_case_path_into: fn(out: I64, held: I64) {
-    jet_rt_string_clone_into(out, scalar_reflect_word(wrapping(held + REFLECT_CASE_PATH)))
+    jet_rt_string_clone_into(out, wrapping(held + REFLECT_CASE_PATH))
 }
 
 #Export(c) jet_rt_record_get_jet_reflect_case_fields: fn(held: I64) -> I64 {
@@ -497,7 +516,7 @@ reflect_scalar_read: fn(value: I64, kind: I64, some: I64) -> I64 {
     // Case(name), not its path or payload.
     target: jet_rt_string_builder_new()
     rt_text_push_word(target, I64{173500752195}, I64{5})
-    jet_rt_string_builder_push(target, scalar_reflect_word(wrapping(held + REFLECT_CASE_NAME)))
+    jet_rt_string_builder_push(target, wrapping(held + REFLECT_CASE_NAME))
     rt_text_push_word(target, I64{41}, I64{1})
     rt_text_settle(out, target)
 }
