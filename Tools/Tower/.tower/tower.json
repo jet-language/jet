@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7076,
-    "rev": 115965,
+    "rev": 115966,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -22393,7 +22393,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-10-28T21:05:50.600Z",
-      "updated": "2026-11-25T23:42:56.182Z",
+      "updated": "2026-12-01T16:35:54.929Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 5
     },
@@ -119422,6 +119422,232 @@
       "draft": false,
       "status": "open",
       "created": "2026-12-01T16:26:21.059Z"
+    },
+    {
+      "id": "D-GAUNTLET-COLD1",
+      "cardId": "c0i42rgw",
+      "group": "performance",
+      "title": "What the cold build cells measure now that Jet keeps no store",
+      "situation": "The Nix axis of the Gauntlet has five build-system cells: eval, noop, incremental, cold_cache and scratch. cold_cache was written for a cache: \"build a checkout with no local build state while a populated cache or substituter holds the current build\". Its Jet prepare says \"remove the package's .jet directory and keep JET_STORE_DIR\".\n\nNoReuse removed the store, so nothing reads JET_STORE_DIR, and every Jet build compiles from source. For Jet, cold_cache is now the same command, after the same prepare, as scratch.\n\nHelloCompile has the same problem. Its row `Jet jet build TRUE-COLD empty store (night12)` sets JET_STORE_DIR to an empty folder (Bench.py:94, Bench/run.jet:136). It is now the plain Jet row a second time.",
+      "gist": "Now that Jet reuses nothing, what should the cold_cache cell and the HelloCompile \"TRUE-COLD empty store\" row measure?",
+      "lesson": "A benchmark cell names a user goal and gives a command for each peer. The Nix cells use Nix's best tool for each goal: its store for a no-op, its binary cache for cold_cache, and `--rebuild` for scratch. Jet has no store now, so Jet does the same thing in every build cell: it compiles from source with its shipped Core. A cell text that still names a Jet store describes a state that no longer exists.",
+      "explainer": "Targets. The cells are in Tools/Gauntlet/measurement-manifest.json:685-753, and the comparator is at :752. eval, noop and incremental need Jet/Nix <= 0.25. cold_cache and scratch need Jet/Nix < 1.00. #6071 c1 lists the cell \"cold build from a populated cache or substituter\". #6071 c2 asks for Jet/Nix below 1.00 everywhere, and at most 0.25 on eval, noop and incremental.\n\nCopies of the cold_cache text change under A and B.\n- The manifest cell's meaning and prepare (:728-729).\n- The same two lines in Tools/Gauntlet/Entries/BuildSystemAdapter/Fixtures/axis.json and contract.json (:94-95).\n- BuildSystemAdapter/Expected/adapt-failed.out, adapt-none.out and adapt-passed.out, which print the cell.\n\nFiles that name only the cell ID or its target change only under B.\n- The nix peer's builds text in the manifest (:699), and in axis.json and contract.json (:25).\n- axis.json and contract.json :93 and :152, and passed.json:106.\n- Tools/Gauntlet/Harness/BuildSystem.mjs (`BUILD_SYSTEM_CELLS` :25, `prepare` :156-166, `validateNix` :177).\n- Its Jet twin, Harness/BuildSystem/run.jet (:278-296, :308).\n\nMore files that change only under B:\n- Tools/Gauntlet/Kit/Source/BuildSystem.jet (:15, :29, :126).\n- Tools/Gauntlet/Harness/measurement-manifest.test.mjs:884.\n- Entries/BuildSystem/Expected/blocked.out:5,20 and blocked-table.out:5.\n- BuildSystemAdapter/Expected/contract-wrong.out:6.\n\nThe noop and incremental prepare texts (:713 \"nothing; the previous build is current\", :721) are already true for Jet. No option changes them.\n\nHelloCompile files.\n- Tools/Perf/HelloCompile/Bench.py:94, and its Jet twin Bench/run.jet:136, with the `jet_cold` copy at run.jet:122.\n- The `warm` wording in Bench.py:5 and run.jet:3.\n- The unused `caches` field of every CASES row (Bench.py:83-95, unpacked at :111). The Jet rows list `[\".jet\"]` there. The Jet twin has no such field.\n\nMore HelloCompile files.\n- The entry Tools/Gauntlet/Entries/HelloCompile/entry.json: the description at :4, and the case at :11 with `ONLY: \"Rust reference,TRUE-COLD\"`.\n- Fixtures/fake-jet, which exits 3 with `store $JET_STORE_DIR refused` when JET_STORE_DIR is set.\n- Expected/jet.out and Expected/two.out.\n\nThe HelloCompile `warm` column is a second build in the same folder right after the cold one (Bench/run.jet:104-108, Bench.py:119-122). Only the built binary is removed between the two. So a peer keeps any cache it wrote in that folder.\n\nZig keeps `--cache-dir {dir}/zc` and `--global-cache-dir {dir}/zgc`, and Go keeps `GOCACHE={dir}/gocache` (run.jet:129-133, Bench.py:87-91). Jet keeps no cache, so its warm build compiles from source again, with only the OS file cache warm.\n\nNo timed run exists after NoReuse.",
+      "story": "Lena reads the standings. The cold_cache cell says that Jet kept its store, so she thinks Jet reused something. In fact Jet compiled from source, and only Nix fetched from a cache. In HelloCompile she sees two Jet rows with the same time and cannot tell which one is cold.",
+      "inWild": "# hyperfine: 'warm' and 'cold' name the OS file cache, which the harness sets.\nhyperfine --warmup 3 'make'\nhyperfine --prepare 'sync; echo 3 | sudo tee /proc/sys/vm/drop_caches' 'make'\n\n# Bazel: build without reading the remote cache.\nbazel build --noremote_accept_cached //app:hello\n\n# Nix: build again from source, or fetch from a binary cache.\nnix build --rebuild .#hello\nnix build --option substituters file://$CACHE .#hello",
+      "detail": "Edge cases.\n\n1. OS file cache. The harness runs one warmup (manifest :744), so every Jet sample reads its sources and the jet binary from a warm page cache. That is \"warm\" in the OS sense. It is not reuse.\n\n2. A user who still sets JET_STORE_DIR. Nothing reads it, so the variable does nothing. Under Tools/Gauntlet and Tools/Perf/HelloCompile, only the cold_cache prepare copies, the TRUE-COLD rows and fake-jet still name it. Historical evidence records outside those folders keep it (see checkInstructions).\n\n3. Nix keeps its binary cache in cold_cache under every option. No peer is added or dropped.\n\n4. noop and incremental. Jet now compiles everything again, so the 0.25 targets may fail. That is the honest result of the owner's ruling. A loss stays on #6071 c2 with its cause. The root fix is cold compile speed (target: 30M LOC/s), not a cache.\n\n5. The prebuilt Core inside jet is the one allowed reuse. The fairness rule (:749) already names it.\n\n6. HelloCompile peers. In the `warm` column Zig and Go reuse their in-folder caches, and Jet reuses nothing. The comment must say so. Then a reader does not read Jet's warm time as a cache hit, or the peers' warm time as a cold build.\n\n7. Fake-jet paths. Today fake-jet fails on JET_STORE_DIR, which tests that a failing row prints its log. That test must stay. The `--release` row must also stay tested as a success. So A keeps fake-jet as a stand-in that always succeeds. It adds a second stand-in, fake-jet-fail, that always fails, in a new case.\n\n8. Twin parity. The hello-compile entry runs Bench.py and Bench/run.jet on every case against the same expected output (Tools/Gauntlet/Harness/run.mjs:3279-3339). Tools/Agent/ScriptPairing.jet does not check this pair, because Tools/Perf is outside its SCOPE (ScriptPairing.jet:12-14, :35-36).\n\nBeginner path. A reader sees one Jet meaning in every build cell: a compile from source with the shipped Core.\n\nExpert path. A reader who wants Jet's fixed costs uses the #6759 self-build measurements, with and without the carried Core. For example, close/Card6759-prebuilt-core.md gives 205.7 s with `--rebuild-core` and 173.9 s with the carry.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Keep all five cells, each defined by the user's goal",
+          "detail": "Keep the cold_cache goal, and add that Jet keeps no cache and compiles from source. Nix still fetches from its file:// cache. Drop \"keep JET_STORE_DIR\" from the prepare. The targets do not change. The noop and incremental texts stay, because they are already true.\n\nIn HelloCompile:\n- Delete the TRUE-COLD row.\n- Delete the unused `caches` field from Bench.py, so no Jet row lists `.jet` as a cache.\n- Say in the comments of both files what `warm` is. It is a second build in the same folder, with the OS file cache warm. Peers keep their in-folder caches (Zig's `--cache-dir`, Go's `GOCACHE`), and Jet has none.\n\nFor the stand-ins:\n- Keep fake-jet as a stand-in that always succeeds, so the `--release` row is tested as a success.\n- Add Fixtures/fake-jet-fail, which always fails, and a new case that uses it. The case tests that a failing row prints its log.",
+          "technical": "One source of truth: the manifest cell text, which the BuildSystemAdapter fixtures and expected outputs copy. The commands and targets stay the same, so the comparator and #6071 c1 and c2 keep their text. The harness, its Jet twin and the Kit name only the cell ID, so A does not change them.\n\ncold_cache and scratch run the same Jet command. They stay separate cells because the Nix sides differ: substituter against sandbox rebuild.\n\nIn HelloCompile, Bench.py and Bench/run.jet change together. The hello-compile Gauntlet entry runs both on every case and compares each with the same expected output (run.mjs:3279-3339). Tools/Agent/ScriptPairing.jet does not cover this pair, because Tools/Perf is outside its SCOPE.",
+          "code": "{\n  \"id\": \"cold_cache\",\n  \"meaning\": \"build a checkout with no local build state while a populated cache or substituter holds the current build; Jet keeps no cache, so it compiles from source\",\n  \"prepare\": \"jet: remove the package's .jet directory; nix: copy the current output to the file:// cache and delete it from the private store\",\n  \"jet\": [\"{jet}\", \"build\"],\n  \"target\": {\"ratio_lt\": 1.0}\n}\n\n# Tools/Gauntlet/Entries/HelloCompile/Fixtures/fake-jet-fail\n#!/usr/bin/env bash\n# Stands in for a `jet build` that fails, so a case can check that a\n# failing row keeps its log.\necho \"build refused: $*\" >&2\nexit 3"
+        },
+        {
+          "key": "B",
+          "name": "Delete the cold_cache cell",
+          "detail": "Remove cold_cache from the manifest and from every copy. Delete the HelloCompile TRUE-COLD row. Keep four cells.",
+          "technical": "B changes every file that A changes. It also changes every file that names only the cell ID or its target, as the explainer lists. That adds the harness, its Jet twin, the Kit, the manifest test, and several fixtures and expected outputs. #6071 c1 names this cell, so an owner rewording of c1 is required. Nix loses the cell where its binary cache gives its best time.",
+          "code": "\"cells\": [ eval, noop, incremental, scratch ]"
+        },
+        {
+          "key": "C",
+          "name": "Measure prebuilt Core against a Core built from source",
+          "detail": "Redefine cold_cache as a build where Jet must also build Core from source, which is the one reuse that Jet keeps.",
+          "technical": "Users cannot reach that state, because Core ships compiled inside jet. The only switch is `jet build Compiler -- --rebuild-core` (Compiler/JetCLI/Source/CLI/Request.jet:290-340, Compiler/build.jet:87). It applies only to the toolchain build. A cell for user projects would need a new public switch (an owner ballot) to measure a state that no user is in. The toolchain-only comparison already belongs to #6759.",
+          "code": "\"jet\": [\"{jet}\", \"build\", \"--rebuild-core\"]   # no such switch for user projects"
+        },
+        {
+          "key": "D",
+          "name": "Keep the text and the row as they are",
+          "detail": "Leave \"keep JET_STORE_DIR\" and the TRUE-COLD row unchanged. They now act as no-ops.",
+          "technical": "D keeps a variable that nothing reads in a pinned contract, and labels that describe a store Jet no longer has. That breaks the greenfield rule, and the labels mislead readers.",
+          "code": "{label: \"Jet jet build TRUE-COLD empty store (night12)\", build: fn(dir) { [\"env\", \"JET_STORE_DIR={dir}/store\", jet_cold, \"build\", \"main.jet\", \"--quiet\"] }}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "hyperfine",
+          "note": "hyperfine uses \"warm\" and \"cold\" for the OS file cache, which the harness controls with `--warmup` and `--prepare`. HelloCompile's `warm` column means more than that: peers also keep their in-folder caches. Option A's comment says so, and says that Jet has no cache.",
+          "code": "hyperfine --warmup 3 'make'\nhyperfine --prepare 'sync; echo 3 | sudo tee /proc/sys/vm/drop_caches' 'make'"
+        },
+        {
+          "lang": "Bazel",
+          "note": "Bazel measures a from-source build by turning off cache reads with a flag. Jet has no cache to turn off, so its from-source build is the plain command.",
+          "code": "bazel build --noremote_accept_cached //app:hello"
+        },
+        {
+          "lang": "Nix",
+          "note": "Nix has both routes: `--rebuild` for a sandbox rebuild and substituters for a cache fetch. The manifest gives Nix its best route in each cell, and option A keeps that.",
+          "code": "nix build --rebuild .#hello\nnix build --option substituters file://$CACHE .#hello"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "A keeps every user goal and every peer, and makes each text true. Jet compiles from source in every build cell, because the owner ruled out caches. Nix keeps its best tool in each cell. No target changes, so no loss is averaged away or hidden. Any miss stays on #6071 c2 with its cause.\n\nThe HelloCompile TRUE-COLD row now duplicates the plain row, so it goes. The dead `caches` field goes too, so no Jet row claims a cache. The `--release` row stays tested as a success, and a new failing stand-in keeps the failure-path test.",
+        "gains": [
+          "Every cell text matches what runs.",
+          "No peer, cell or target is dropped.",
+          "There is no dead JET_STORE_DIR in pinned contracts or fixtures (greenfield).",
+          "HelloCompile loses a duplicate row and a dead cache field, says truly what `warm` means for each peer, and tests both a succeeding and a failing Jet row."
+        ],
+        "losses": [
+          {
+            "loss": "Jet's noop and incremental cells now compile everything, so the 0.25 targets may fail.",
+            "mitigation": "The miss is real and stays on #6071 c2. Its cause is no reuse, by ruling. The fix is cold compile speed on the G7 cards, not a cache."
+          },
+          {
+            "loss": "For Jet, cold_cache and scratch run the same command.",
+            "mitigation": "The cells differ for Nix, which is the point of the comparison. The cell text says that Jet compiles from source."
+          },
+          {
+            "loss": "In HelloCompile's `warm` column, Zig and Go reuse their in-folder caches and Jet does not.",
+            "mitigation": "That is the true state under the ruling. The comment names it, so the column is not read as like for like."
+          },
+          {
+            "loss": "Twelve files change and two are added.",
+            "mitigation": "Each change is text in a fixture, an expected output, a stand-in or a benchmark row. The hello-compile entry run checks that the two HelloCompile programs still agree."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B removes the cell where Nix's binary cache gives its best time, which reads as dropping a losing cell. It also changes many more files and needs an owner rewording of #6071 c1."
+          },
+          {
+            "key": "C",
+            "reason": "Users cannot build Core from source. A user cell would need a new public switch to measure a state that no user is in."
+          },
+          {
+            "key": "D",
+            "reason": "It keeps a dead variable and false labels in pinned contracts, which breaks the greenfield rule."
+          }
+        ],
+        "tradeoff": "Jet may show losses in noop and incremental. In return, every number means what its label says."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: Claude (fresh Opus 5.5 reviewer). Fresh agent: Opus55-BallotReviewer-B1r3. The adversarial review attacked the recommendation. The hello-compile entry run really compares both programs, the caches field goes, and every store hit is in the cutover."
+      },
+      "checkInstructions": "This revision rechecked each cited line in the current dev worktree and in Tools/Tower/.tower/tower.json (#6071 c1 and c2, #6759 c18 and c20). No build, test, probe or timed run was made. Check each cited line before the vote.\n\nCutover for A. One source of truth: the manifest cell text. Change every copy in one batch. A changes only these files.\n\n1. Tools/Gauntlet/measurement-manifest.json: change the cold_cache meaning (:728) and prepare (:729) to the text in option A's code.\n\n2. Tools/Gauntlet/Entries/BuildSystemAdapter/Fixtures/axis.json and contract.json: change the same meaning and prepare lines (:94-95) to the same text.\n\n3. Tools/Gauntlet/Entries/BuildSystemAdapter/Expected/adapt-failed.out, adapt-none.out and adapt-passed.out: regenerate them, so each prints the new cell text.\n\n4. Tools/Perf/HelloCompile/Bench.py and its twin Bench/run.jet.\n- Delete the TRUE-COLD row (Bench.py:94, run.jet:136) and the `jet_cold` copy (run.jet:122).\n- Delete the unused fifth `caches` element of every CASES row (Bench.py:83-95). Change the loop at :111 to `for label, lang, mk, out in CASES:`. The twin has no such field, so it needs no change for this.\n\n5. The `warm` comment, in Bench.py:5 and Bench/run.jet:3. Set the comment text as follows:\n\n```text\na second build in the same folder right after the cold one, with the OS file cache warm. A peer keeps any cache it wrote in that folder (Zig's --cache-dir and --global-cache-dir, Go's GOCACHE). Jet keeps no cache, so its warm build compiles from source again.\n```\n\n6. Tools/Gauntlet/Entries/HelloCompile/Fixtures.\n- fake-jet: delete the JET_STORE_DIR branch (:5-8) and its comment (:3), so it always succeeds.\n- Add fake-jet-fail, as in option A's code, and make it executable.\n\n7. Tools/Gauntlet/Entries/HelloCompile/entry.json.\n- Change the case at :11 to `ONLY: \"Rust reference,--release\"`.\n- Add a new Jet case with `JET: \"../../fake-jet-fail\"`, `ONLY: \"Rust reference\"`, `check: \"check.jet\"`, and `expected: \"Expected/fail.out\"`. Leave `exit` unset (like `jet.out`), because a failing row does not fail the program.\n\nReword the description (:4). The stand-ins are fake-jet, which writes a copy of `true` as the binary, and fake-jet-fail, which always fails. The cases cover both Jet rows and two rows picked by two ONLY items. They also cover a failing row with its log and an empty ONLY match.\n\n8. Regenerate Expected/jet.out and Expected/two.out, and add Expected/fail.out.\n\nA does not change the manifest's noop and incremental texts (:713, :721), which are already true, or the nix builds text (:699). It does not change the files that name only the cell ID or its target (explainer list). Those change only under B.\n\nOutside this ballot. Three docs still describe a store or reuse. They are Docs/Spec/Reference/compiler-speed.md:133 (\"live, cold and uncached, with an empty store and cache\"), Docs/Spec/Reference/library-reuse-and-linking.md, and Tools/Perf/Scaling/README.md:118-120. They belong to the NoReuse docs sweep, which must fix each of them by name.\n\nLeave the historical records unchanged.\n- Tools/AgentEval/**.\n- Tools/Perf/UnicodeLiteral/receipt.txt:6 and Tools/Perf/AsmParity/Taskfile/ref.S:11.\n- Docs/Audits/2026-11-16-core-interface-step-receipt.md:19.\n- The commented Rust lines in Tests/Cases/CLIPartsBudget/budget_parallel_child_builds_survive_running_compiler_unlink.case:47,71.\n\nProof for A.\n- `node --test Tools/Gauntlet/Harness/measurement-manifest.test.mjs` passes (the #6071 c1 proof).\n- `node Tools/Gauntlet/Harness/run.mjs --entry build-system-adapter` passes.\n- `node Tools/Gauntlet/Harness/run.mjs --entry hello-compile` passes. It runs Bench.py and Bench/run.jet on every case against the same expected output (run.mjs:3279-3339). So it proves that the two programs still agree.\n\n- In HelloCompile, jet.out and two.out show the `--release` row succeeding, and fail.out shows a failing row with its log.\n- `git grep -n -e JET_STORE_DIR -e TRUE-COLD -e 'empty store' -- Tools/Gauntlet Tools/Perf/HelloCompile` finds nothing.\n- A code review finds no `caches` field in Bench.py.\n\n- The timed run `node Tools/Gauntlet/Harness/run.mjs --entry nix-build` (the #6071 c2 proof) is a heavy job. The text cutover does not need it, but it gives the first numbers after NoReuse. Record any miss on #6071 c2 with its cause.",
+      "surface": {
+        "gist": "Now that Jet reuses nothing, what should cold_cache and the HelloCompile TRUE-COLD row measure?",
+        "lesson": "Jet now compiles from source in every build. The cold_cache text still says Jet keeps a store, and the TRUE-COLD row is the plain row a second time.",
+        "trio": {
+          "current": {
+            "note": "The cell text names a store that no longer exists.",
+            "code": "\"prepare\": \"jet: remove the package's .jet directory and keep JET_STORE_DIR; nix: copy the current output to the file:// cache ...\""
+          },
+          "wild": {
+            "lang": "Nix",
+            "note": "Nix can rebuild from source or fetch from a cache, and the cell gives it its best route.",
+            "code": "nix build --option substituters file://$CACHE .#hello"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Goal-defined cells",
+            "gist": "Keep five cells. Jet compiles from source in each. Delete the duplicate row, and keep a passing and a failing Jet fixture.",
+            "gains": [
+              "Honest text",
+              "No dropped cell or peer",
+              "No dead variable"
+            ],
+            "losses": [
+              "noop and incremental may miss 0.25",
+              "Peers keep caches in `warm`, Jet has none"
+            ],
+            "proposed": {
+              "code": "\"prepare\": \"jet: remove the package's .jet directory; nix: copy the current output to the file:// cache ...\""
+            }
+          },
+          {
+            "key": "B",
+            "name": "Delete cold_cache",
+            "gist": "Keep four cells.",
+            "gains": [
+              "Fewer cells"
+            ],
+            "losses": [
+              "Drops Nix's best cell",
+              "Needs a c1 rewording",
+              "Many more files change"
+            ],
+            "proposed": {
+              "code": "\"cells\": [ eval, noop, incremental, scratch ]"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Prebuilt against unbuilt Core",
+            "gist": "Measure a Core built from source.",
+            "gains": [
+              "Measures the one kept reuse"
+            ],
+            "losses": [
+              "Needs a new public switch",
+              "No user is in that state"
+            ],
+            "proposed": {
+              "code": "\"jet\": [\"{jet}\", \"build\", \"--rebuild-core\"]"
+            }
+          },
+          {
+            "key": "D",
+            "name": "Leave as is",
+            "gist": "Keep the dead variable and labels.",
+            "gains": [
+              "No edits"
+            ],
+            "losses": [
+              "Breaks greenfield",
+              "Misleading labels"
+            ],
+            "proposed": {
+              "code": "\"keep JET_STORE_DIR\""
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "A keeps every goal, peer and target, and makes each text true. Jet compiles from source in every cell, and any miss stays visible on #6071 c2.",
+          "gains": [
+            "Honest numbers",
+            "No dropped cell",
+            "Greenfield text"
+          ],
+          "losses": [
+            {
+              "loss": "noop and incremental may miss 0.25.",
+              "mitigation": "The miss stays on #6071 c2 with its cause. The fix is cold compile speed."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "It drops Nix's best cell."
+            },
+            {
+              "key": "C",
+              "reason": "It needs a new switch for a state no user is in."
+            },
+            {
+              "key": "D",
+              "reason": "A dead variable and false labels."
+            }
+          ],
+          "tradeoff": "Jet may show visible losses, but every number is true."
+        }
+      },
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "Opus55-BallotReviewer-B1r3",
+      "draft": false,
+      "status": "open",
+      "created": "2026-12-01T16:35:54.929Z"
     }
   ],
   "questions": [
@@ -121647,6 +121873,13 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-12-01T16:35:54.929Z",
+      "by": "Orchestrator",
+      "action": "decision.add",
+      "ref": "D-GAUNTLET-COLD1",
+      "note": "What the cold build cells measure now that Jet keeps no store"
+    },
     {
       "at": "2026-12-01T16:26:21.059Z",
       "by": "Orchestrator",
