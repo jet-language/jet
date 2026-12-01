@@ -40,8 +40,8 @@ extern void jet_rt_int_drop(W);
 extern W jet_rt_record_tag_dyn(void *);
 extern bool jet_rt_record_get_dyn_bool(void *);
 extern double jet_rt_record_get_dyn_float(void *);
-extern Text *jet_rt_record_get_dyn_text(void *);
-extern Text *jet_rt_record_get_dyn_number(void *);
+JET_STRING_INTO(jet_rt_record_get_dyn_text, void *)
+JET_STRING_INTO(jet_rt_record_get_dyn_number, void *)
 JET_STRING_INTO(jet_rt_handle_show_dyn, void *)
 extern void jet_rt_handle_drop_dyn(void *);
 extern void *jet_rt_codec_encode_int(W);
@@ -86,11 +86,6 @@ extern W jet_rt_logical_env_set(Text *, Text *);
 extern W jet_rt_logical_env_unset(Text *);
 static char path[] = "/tmp/jet-native-codec-files-XXXXXX";
 static Text *text(const char *s) { return jet_rt_string_from_static(s, (W)strlen(s)); }
-static void text_is(Text *value, const char *expected) {
-    size_t len = strlen(expected);
-    assert(value->len == (W)len && (len == 0 || memcmp(value->data, expected, len) == 0));
-    jet_rt_string_drop(value);
-}
 /* A String value a route wrote (jet_rt_string_drop takes a value too). */
 static void value_is(JetString *value, const char *expected) {
     size_t len = strlen(expected);
@@ -134,12 +129,12 @@ static void codecs(void) {
     void *string = jet_rt_codec_encode_string(s), *typed = jet_raw_typed_text(text("\xc3\xa9"));
     jet_rt_string_drop(s);
     assert(jet_rt_record_tag_dyn(string) == DYN_TEXT && jet_rt_record_tag_dyn(typed) == DYN_TEXT);
-    text_is(jet_rt_record_get_dyn_text(string), "\xc3\xa9");
-    text_is(jet_rt_record_get_dyn_text(typed), "\xc3\xa9");
+    field_is(jet_rt_record_get_dyn_text(string), "\xc3\xa9");
+    field_is(jet_rt_record_get_dyn_text(typed), "\xc3\xa9");
     jet_rt_handle_drop_dyn(string); jet_rt_handle_drop_dyn(typed);
     void *scalar = jet_rt_codec_encode_char(119070), *replacement = jet_rt_codec_encode_char(55296);
-    text_is(jet_rt_record_get_dyn_text(scalar), "\xf0\x9d\x84\x9e");
-    text_is(jet_rt_record_get_dyn_text(replacement), "\xef\xbf\xbd");
+    field_is(jet_rt_record_get_dyn_text(scalar), "\xf0\x9d\x84\x9e");
+    field_is(jet_rt_record_get_dyn_text(replacement), "\xef\xbf\xbd");
     jet_rt_handle_drop_dyn(scalar); jet_rt_handle_drop_dyn(replacement);
     uintptr_t input[] = {(uintptr_t)field("", "first"), (uintptr_t)field("[1].name", "second"), (uintptr_t)field("name", "third")};
     uintptr_t *framed = NULL; JetString segment = jet_string_static("items");
@@ -161,7 +156,7 @@ static void codecs(void) {
     assert(jet_rt_codec_parse_json(s, &ok, &errors, &count) == 1);
     jet_rt_string_drop(s);
     assert(errors == (uintptr_t *)(uintptr_t)724 && count == 725 && jet_rt_record_tag_dyn(ok) == DYN_NUMBER);
-    text_is(jet_rt_record_get_dyn_number(ok), "1e400"); jet_rt_handle_drop_dyn(ok);
+    field_is(jet_rt_record_get_dyn_number(ok), "1e400"); jet_rt_handle_drop_dyn(ok);
     s = text("\n?"); ok = (void *)(uintptr_t)723;
     assert(jet_rt_codec_parse_json(s, &ok, &errors, &count) == 0 && count == 1 && ok == (void *)(uintptr_t)723);
     jet_rt_string_drop(s);

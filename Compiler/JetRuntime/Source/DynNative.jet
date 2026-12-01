@@ -10,48 +10,6 @@
 // a pointer to a separately allocated header.
 compiler_dyn_row: fn(schema: I64, kind: I64) -> I64 { schema + I64{16} + kind * I64{64} }
 
-// Whether the native texts (Text and Number payloads, Object keys, a zone
-// name) are 24-byte String values rather than handle words: the Text row's
-// payload bytes say which layout the compiler laid out (audit §10.6).
-compiler_dyn_text_values: fn(schema: I64) -> Bool {
-    dyn_word(wrapping(compiler_dyn_row(schema, DYN_TEXT) + I64{24})) == I64{24}
-}
-
-// The native text at `address` cloned into the String value at `out`.
-compiler_dyn_text_into: fn(schema: I64, out: I64, address: I64) {
-    if compiler_dyn_text_values(schema) {
-        jet_rt_string_clone_into(out, address)
-        return
-    }
-    jet_rt_string_clone_into(out, dyn_word(address))
-}
-
-// A clone of the String `text` stored as the native text at `address`.
-compiler_dyn_text_copy: fn(schema: I64, address: I64, text: I64) {
-    if compiler_dyn_text_values(schema) {
-        jet_rt_string_clone_into(address, text)
-        return
-    }
-    dyn_store(address, rt_text_clone(text))
-}
-
-// The owned handle `text` stored as the native text at `address`.
-compiler_dyn_text_write: fn(schema: I64, address: I64, text: I64) {
-    if compiler_dyn_text_values(schema) {
-        rt_text_settle(address, text)
-        return
-    }
-    dyn_store(address, text)
-}
-
-compiler_dyn_text_drop: fn(schema: I64, address: I64) {
-    if compiler_dyn_text_values(schema) {
-        jet_rt_string_drop(address)
-        return
-    }
-    jet_rt_string_drop(dyn_word(address))
-}
-
 // The ZonedDateTime fact `index` (ir_dyn_datetime_facts order) after the rows.
 compiler_dyn_datetime_fact: fn(schema: I64, index: I64) -> I64 {
     dyn_word(wrapping(compiler_dyn_row(schema, dyn_word(wrapping(schema + I64{8}))) + index * I64{8}))
@@ -127,7 +85,7 @@ compiler_dyn_datetime_to_native: fn(schema: I64, glue: I64, address: I64) {
         rt_text_push_scalar(name, I64{58})
         time_glue_pad(name, magnitude /% I64{60} %% I64{60}, I64{2})
     }
-    compiler_dyn_text_write(schema, wrapping(address + compiler_dyn_datetime_fact(schema, I64{3})), name)
+    rt_text_settle(wrapping(address + compiler_dyn_datetime_fact(schema, I64{3})), name)
     transitions: data_sequence_new(I64{0}, compiler_dyn_datetime_fact(schema, I64{5}))
     coll_copy(transitions, wrapping(address + compiler_dyn_datetime_fact(schema, I64{4})), DATA_SEQUENCE_BYTES)
     jet_rt_free(transitions, DATA_SEQUENCE_BYTES, I64{8})
@@ -145,7 +103,7 @@ compiler_dyn_datetime_to_native: fn(schema: I64, glue: I64, address: I64) {
 compiler_dyn_datetime_native_drop: fn(schema: I64, address: I64) {
     jet_rt_int_drop(dyn_word(wrapping(address + compiler_dyn_datetime_fact(schema, I64{0}))))
     jet_rt_int_drop(dyn_word(wrapping(address + compiler_dyn_datetime_fact(schema, I64{1}))))
-    compiler_dyn_text_drop(schema, wrapping(address + compiler_dyn_datetime_fact(schema, I64{3})))
+    jet_rt_string_drop(wrapping(address + compiler_dyn_datetime_fact(schema, I64{3})))
     transitions: wrapping(address + compiler_dyn_datetime_fact(schema, I64{4}))
     transition_capacity: dyn_word(wrapping(transitions + DATA_SEQUENCE_CAPACITY))
     transition_stride: compiler_dyn_datetime_fact(schema, I64{5})
@@ -210,7 +168,7 @@ compiler_dyn_sequence_from_native: fn(schema: I64, row: I64, native: I64, kind: 
         if (kind == DYN_BYTE_LIST) { host_u8_put(data_value, at, rt_text_byte(slot)) } else if (kind == DYN_OBJECT) {
             key: wrapping(slot + dyn_word(wrapping(row + I64{40})))
             child: dyn_word(wrapping(slot + dyn_word(wrapping(row + I64{48}))))
-            compiler_dyn_text_into(schema, wrapping(target + DYN_ENTRY_KEY), key)
+            jet_rt_string_clone_into(wrapping(target + DYN_ENTRY_KEY), key)
             dyn_store(wrapping(target + DYN_ENTRY_VALUE), jet_rt_dyn_from_native(schema, child))
         } else { dyn_store(target, jet_rt_dyn_from_native(schema, dyn_word(slot))) }
         at += I64{1}
@@ -246,7 +204,7 @@ compiler_dyn_sequence_from_native: fn(schema: I64, row: I64, native: I64, kind: 
     if (kind == DYN_INT) { return dyn_new(kind, jet_rt_int_clone(dyn_word(address))) }
     if (kind == DYN_FLOAT) { return dyn_new(kind, dyn_word(address)) }
     tree: dyn_new(kind, I64{0})
-    compiler_dyn_text_into(schema, wrapping(tree + DYN_PAYLOAD), address)
+    jet_rt_string_clone_into(wrapping(tree + DYN_PAYLOAD), address)
     tree
 }
 
@@ -264,7 +222,7 @@ compiler_dyn_sequence_to_native: fn(schema: I64, row: I64, sequence: I64, kind: 
         if (kind == DYN_BYTE_LIST) { rt_text_put(target, host_u8_get(source, at)) } else if (kind == DYN_OBJECT) {
             key: wrapping(slot + DYN_ENTRY_KEY)
             child: dyn_word(wrapping(slot + DYN_ENTRY_VALUE))
-            compiler_dyn_text_copy(schema, wrapping(target + dyn_word(wrapping(row + I64{40}))), key)
+            jet_rt_string_clone_into(wrapping(target + dyn_word(wrapping(row + I64{40}))), key)
             dyn_store(wrapping(target + dyn_word(wrapping(row + I64{48}))), jet_rt_dyn_to_native(schema, child))
         } else { dyn_store(target, jet_rt_dyn_to_native(schema, dyn_word(slot))) }
         at += I64{1}
@@ -298,7 +256,7 @@ compiler_dyn_sequence_to_native: fn(schema: I64, row: I64, sequence: I64, kind: 
     if (kind == DYN_BOOL) { rt_text_put(address, payload) } else if (kind == DYN_INT) {
         dyn_store(address, jet_rt_int_clone(payload))
     } else if (kind == DYN_FLOAT) { dyn_store(address, payload) } else if (kind == DYN_NUMBER || kind == DYN_TEXT) {
-        compiler_dyn_text_copy(schema, address, payload)
+        jet_rt_string_clone_into(address, payload)
     } else if (kind == DYN_DATETIME) {
         if !compiler_dyn_datetime_bridged(schema) {
             if (dyn_word(wrapping(row + I64{16})) != I64{0}) {
@@ -336,7 +294,7 @@ compiler_dyn_native_sequence_drop: fn(schema: I64, row: I64, sequence: I64, kind
     loop kind != DYN_BYTE_LIST && at < length {
         slot: wrapping(data_value + at * stride)
         if (kind == DYN_OBJECT) {
-            compiler_dyn_text_drop(schema, wrapping(slot + dyn_word(wrapping(row + I64{40}))))
+            jet_rt_string_drop(wrapping(slot + dyn_word(wrapping(row + I64{40}))))
             compiler_dyn_native_drop(schema, dyn_word(wrapping(slot + dyn_word(wrapping(row + I64{48})))))
         } else { compiler_dyn_native_drop(schema, dyn_word(slot)) }
         at += I64{1}
@@ -354,7 +312,7 @@ compiler_dyn_native_drop: fn(schema: I64, native: I64) {
     if (kind > DYN_NULL) {
         address: compiler_dyn_native_payload(row, native)
         if (kind == DYN_INT) { jet_rt_int_drop(dyn_word(address)) } else if (kind == DYN_NUMBER || kind == DYN_TEXT) {
-            compiler_dyn_text_drop(schema, address)
+            jet_rt_string_drop(address)
         } else if (kind == DYN_DATETIME) { compiler_dyn_datetime_native_drop(schema, address) } else if (kind == DYN_BYTE_LIST || kind >= DYN_ARRAY) {
             compiler_dyn_native_sequence_drop(schema, row, address, kind, false)
         }

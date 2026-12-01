@@ -25,7 +25,7 @@ extern int64_t jet_scheduler_native_propagate(void);
 extern void jet_scheduler_shield_enter(void);
 extern void jet_scheduler_shield_leave(void);
 extern int64_t jet_rt_record_new_dyn_null(void);
-extern Text *jet_rt_record_get_dyn_text(int64_t);
+JET_STRING_INTO(jet_rt_record_get_dyn_text, int64_t)
 extern void jet_rt_handle_drop_dyn(int64_t);
 extern int64_t jet_rt_record_tag_jet_task_failure(int64_t);
 JET_STRING_INTO(jet_rt_record_get_jet_task_failure_panicked, int64_t)
@@ -237,7 +237,8 @@ static void run_int_stop(int64_t test) {
         assert(retained == big);
         jet_rt_int_drop(retained);
         /* Exercise the real variant guard after the successful owner path. */
-        assert(jet_rt_record_get_dyn_text(tree) == NULL);
+        JetString text = jet_rt_record_get_dyn_text(tree);
+        assert(jet_string_len(&text) == 0 && jet_scheduler_native_propagate() != 0);
         jet_rt_handle_drop_dyn(tree);
     }
     else if (test == 25) assert(jet_rt_record_new_duration(big) == 0);
@@ -376,7 +377,8 @@ static void run_stop(int64_t mode) {
     if (mode == 0) {
         int64_t tree = jet_rt_record_new_dyn_null();
         /* Nested payload -> clone chain must stop before cloning NULL. */
-        assert(jet_rt_record_get_dyn_text(tree) == NULL);
+        JetString text = jet_rt_record_get_dyn_text(tree);
+        assert(jet_string_len(&text) == 0 && jet_scheduler_native_propagate() != 0);
         jet_rt_handle_drop_dyn(tree);
     } else if (mode == 1 || mode == 28) {
         Text file = {(unsigned char *)"<core.prelude>", 14, 0};

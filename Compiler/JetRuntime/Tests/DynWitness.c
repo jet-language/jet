@@ -49,8 +49,8 @@ extern Tree *jet_rt_record_new_dyn_object(Sequence *);
 extern bool jet_rt_record_get_dyn_bool(Tree *);
 extern int64_t jet_rt_record_get_dyn_int(Tree *);
 extern double jet_rt_record_get_dyn_float(Tree *);
-extern Text *jet_rt_record_get_dyn_number(Tree *);
-extern Text *jet_rt_record_get_dyn_text(Tree *);
+JET_STRING_INTO(jet_rt_record_get_dyn_number, Tree *)
+JET_STRING_INTO(jet_rt_record_get_dyn_text, Tree *)
 extern Sequence *jet_rt_record_get_dyn_bytes(Tree *);
 extern Sequence *jet_rt_record_get_dyn_array(Tree *);
 extern Sequence *jet_rt_record_get_dyn_object(Tree *);
@@ -60,7 +60,7 @@ extern Tree *jet_rt_record_seq_list_rec_dyn_get(Sequence *, int64_t);
 extern void jet_rt_record_seq_list_rec_dyn_push(Sequence *, Tree *);
 extern Sequence *jet_rt_record_seq_entries_rec_dyn_new(int64_t);
 extern int64_t jet_rt_record_seq_entries_rec_dyn_len(Sequence *);
-extern Tree *jet_rt_record_seq_entries_rec_dyn_get(Sequence *, int64_t, Text **);
+extern Tree *jet_rt_record_seq_entries_rec_dyn_get(Sequence *, int64_t, JetString *);
 extern void jet_rt_record_seq_entries_rec_dyn_push(Sequence *, Text *, Tree *);
 static struct { void *pointer; int64_t size, align; unsigned frees; } watched[256];
 static size_t watched_count;
@@ -119,12 +119,6 @@ static void expect(JetString actual, const char *expected) {
     assert(memcmp(jet_string_data(&actual), expected, strlen(expected)) == 0);
     jet_rt_string_drop((Text *)(void *)&actual);
 }
-// A stored text a getter returns is a handle the caller owns.
-static void expect_text(Text *actual, const char *expected) {
-    assert(actual->length == (int64_t)strlen(expected));
-    assert(memcmp(actual->data, expected, (size_t)actual->length) == 0);
-    jet_rt_string_drop(actual);
-}
 static void scalar_cases(void) {
     Tree *a = jet_rt_record_new_dyn_null(), *b = jet_rt_handle_clone_dyn(a);
     assert(jet_rt_record_tag_dyn(a) == 0 && jet_rt_handle_eq_dyn(a,b));
@@ -168,25 +162,25 @@ static void text_cases(void) {
     assert(a != b && jet_string_is_inline(&a->text) && jet_string_is_inline(&b->text) && owners(input) == 1);
     jet_rt_string_drop(input);
     expect(jet_rt_handle_show_dyn(a), "\"\\\b\t\n\f\r\001\037 snow \xc3\xa9");
-    expect_text(jet_rt_record_get_dyn_text(b), "\"\\\b\t\n\f\r\001\037 snow \xc3\xa9");
+    expect(jet_rt_record_get_dyn_text(b), "\"\\\b\t\n\f\r\001\037 snow \xc3\xa9");
     Text *changed = text("x\\\b\t\n\f\r\001\037 snow \xc3\xa9");
     Tree *c = jet_rt_record_new_dyn_text(changed), *d = jet_rt_handle_clone_dyn(c);
     jet_rt_string_drop(changed);
     assert(jet_rt_handle_eq_dyn(a,b) && !jet_rt_handle_eq_dyn(a,c) && jet_rt_handle_eq_dyn(c,d));
     drop_pair(a,b); drop_pair(c,d);
     // A long text's buffer is shared by owner count: both trees' values name
-    // the caller's handle as their owner, and a getter's handle is released.
+    // the caller's handle as their owner, and a getter's value is released.
     Text *wide = text("0123456789abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ");
     a = jet_rt_record_new_dyn_text(wide); b = jet_rt_handle_clone_dyn(a);
     assert(jet_string_owner(&a->text) == (uintptr_t)wide && jet_string_owner(&b->text) == (uintptr_t)wide && owners(wide) == 3);
     jet_rt_string_drop(wide); assert(owners(wide) == 2);
-    expect_text(jet_rt_record_get_dyn_text(b), "0123456789abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    expect(jet_rt_record_get_dyn_text(b), "0123456789abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ");
     assert(owners(wide) == 2 && jet_rt_handle_eq_dyn(a,b));
     drop_pair(a,b);
     input = text("1.2300e+09"); a = jet_rt_record_new_dyn_number(input); b = jet_rt_record_new_dyn_text(input);
     jet_rt_string_drop(input);
-    expect_text(jet_rt_record_get_dyn_number(a), "1.2300e+09");
-    expect_text(jet_rt_record_get_dyn_text(b), "1.2300e+09");
+    expect(jet_rt_record_get_dyn_number(a), "1.2300e+09");
+    expect(jet_rt_record_get_dyn_text(b), "1.2300e+09");
     expect(jet_rt_handle_display_dyn(a), "1.2300e+09");
     expect(jet_rt_handle_debug_dyn(b), "\"1.2300e+09\"");
     assert(!jet_rt_handle_eq_dyn(a,b)); drop_pair(a,b);
@@ -201,12 +195,12 @@ static void sequence_cases(void) {
     Tree *a = object("z", "a"), *b = jet_rt_handle_clone_dyn(a);
     assert(jet_rt_handle_eq_dyn(a,b)); expect(jet_rt_handle_show_dyn(a), "{\"z\":1,\"a\":2}");
     Sequence *seq = jet_rt_record_get_dyn_object(b); assert(jet_rt_record_seq_entries_rec_dyn_len(seq) == 2);
-    Text *key = NULL; Tree *child = jet_rt_record_seq_entries_rec_dyn_get(seq,0,&key);
+    JetString key; Tree *child = jet_rt_record_seq_entries_rec_dyn_get(seq,0,&key);
     assert(child == ((Entry *)seq->data)[0].value);
     // A short key is held inline in each entry, the clone's and the source's;
-    // the getter's key is a handle of the caller's own.
+    // the getter's key is a value of the caller's own.
     assert(jet_string_is_inline(&((Entry *)seq->data)[0].key) && jet_string_is_inline(&((Entry *)((Sequence *)a->payload)->data)[0].key));
-    expect_text(key,"z");
+    expect(key,"z");
     assert(jet_rt_handle_eq_dyn(a,b)); drop_pair(a,b);
     a = object("x", "x"); b = object("x", "y");
     expect(jet_rt_handle_show_dyn(a), "{\"x\":1,\"x\":2}"); assert(!jet_rt_handle_eq_dyn(a,b)); drop_pair(a,b);
@@ -255,7 +249,7 @@ int main(int argc, char **argv, char **envp) {
     }
     if (argc > 1 && (strcmp(argv[1], "entries-oob") == 0 || strcmp(argv[1], "entries-negative") == 0)) {
         int64_t index = strcmp(argv[1], "entries-negative") == 0 ? -1 : 0;
-        Text *key = NULL;
+        JetString key;
         (void)jet_rt_record_seq_entries_rec_dyn_get(jet_rt_record_seq_entries_rec_dyn_new(0),index,&key);
         assert(!"std Vec bounds must stop");
     }

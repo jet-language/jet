@@ -159,23 +159,25 @@ mod_metadata_mode: fn(path: I64) -> I64 {
 // path. A symlink is Denied; a component that does not exist is skipped;
 // any other inspection failure is Invalid. Returns the reason or 0.
 mod_reject_reparse: fn(path: I64, label: I64) -> I64 {
-    ^absolute: I64{0}
-    if jet_fs_host_path_is_absolute_raw(path) { absolute = rt_text_clone(path) } else {
-        scratch: jet_rt_alloc(I64{16}, I64{8})
-        if (sys_current_dir(scratch, wrapping(scratch + I64{8})) == I64{0}) {
-            cause: rt_text_word(wrapping(scratch + I64{8}))
-            jet_rt_free(scratch, I64{16}, I64{8})
+    // `absolute` is `path` itself, or a fresh join on the current directory
+    // that this frees.
+    joined: !jet_fs_host_path_is_absolute_raw(path)
+    ^absolute: path
+    if joined {
+        scratch: jet_rt_alloc(I64{48}, I64{8})
+        if (sys_current_dir(scratch, wrapping(scratch + I64{24})) == I64{0}) {
+            cause: wrapping(scratch + I64{24})
             reason: mod_reason(rt_static_text("Invalid: "), rt_static_text("cannot resolve "))
             jet_rt_string_builder_push(reason, label)
             jet_rt_string_builder_push(reason, rt_static_text(": "))
             jet_rt_string_builder_push(reason, cause)
             jet_rt_string_drop(cause)
+            jet_rt_free(scratch, I64{48}, I64{8})
             return reason
         }
-        current: rt_text_word(scratch)
-        jet_rt_free(scratch, I64{16}, I64{8})
-        absolute = rt_fs_host_path_join(current, path)
-        jet_rt_string_drop(current)
+        absolute = rt_fs_host_path_join(scratch, path)
+        jet_rt_string_drop(scratch)
+        jet_rt_free(scratch, I64{48}, I64{8})
     }
     data_value: rt_text_data(absolute)
     length: rt_text_len(absolute)
@@ -217,7 +219,7 @@ mod_reject_reparse: fn(path: I64, label: I64) -> I64 {
         start = at
     }
     jet_rt_free(prefix, wrapping(length + I64{1}), I64{1})
-    jet_rt_string_drop(absolute)
+    if joined { jet_rt_string_drop(absolute) }
     failure
 }
 

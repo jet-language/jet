@@ -138,18 +138,21 @@ watch_join: fn(parent: I64, name: I64) -> I64 {
 }
 
 // jet_watch_snapshot: a stack walk; symlink_metadata of every path, read_dir
-// of every directory; any failure is io_error_at(Read, that path).
+// of every directory; any failure is io_error_at(Read, that path). The stack
+// holds 24-byte String values; each popped path moves to the cell `path`
+// first, as the walk pushes its entries over the slot it vacates.
 watch_snapshot: fn(root: I64, snapshot: I64, error: I64) -> Bool {
-    ^stack: jet_rt_alloc(I64{64}, I64{8})
+    ^stack: jet_rt_alloc(I64{8} * RT_TEXT_VALUE_BYTES, I64{8})
     ^stack_capacity: I64{8}
     ^depth: I64{1}
-    trap_store(stack, rt_text_clone(root))
+    jet_rt_string_clone_into(stack, root)
+    path: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
     facts: jet_rt_alloc(I64{160}, I64{8})
     buffer: jet_rt_alloc(FILES_DIRENT_BYTES, I64{8})
     ^failed: false
     loop depth > (I64{0}) && !failed {
         depth -= I64{1}
-        path: trap_word(wrapping(stack + depth * I64{8}))
+        rt_text_move_words(path, wrapping(stack + depth * RT_TEXT_VALUE_BYTES))
         jet_fs_stat_raw(path, false, facts, wrapping(facts + I64{128}))
         code: files_out_errno(wrapping(facts + I64{128}))
         if (code != I64{0}) {
@@ -187,13 +190,13 @@ watch_snapshot: fn(root: I64, snapshot: I64, error: I64) -> Bool {
                         entry: wrapping(record + I64{19})
                         if files_dot_entry(entry) { skip }
                         if (depth == stack_capacity) {
-                            grown: jet_rt_alloc(stack_capacity * I64{16}, I64{8})
-                            coll_copy(stack, grown, stack_capacity * I64{8})
-                            jet_rt_free(stack, stack_capacity * I64{8}, I64{8})
+                            grown: jet_rt_alloc(stack_capacity * I64{2} * RT_TEXT_VALUE_BYTES, I64{8})
+                            coll_copy(stack, grown, stack_capacity * RT_TEXT_VALUE_BYTES)
+                            jet_rt_free(stack, stack_capacity * RT_TEXT_VALUE_BYTES, I64{8})
                             stack = grown
                             stack_capacity *= I64{2}
                         }
-                        trap_store(wrapping(stack + depth * I64{8}), watch_join(path, entry))
+                        rt_text_settle(wrapping(stack + depth * RT_TEXT_VALUE_BYTES), watch_join(path, entry))
                         depth += I64{1}
                     }
                 }
@@ -204,9 +207,10 @@ watch_snapshot: fn(root: I64, snapshot: I64, error: I64) -> Bool {
     }
     loop depth > (I64{0}) {
         depth -= I64{1}
-        jet_rt_string_drop(trap_word(wrapping(stack + depth * I64{8})))
+        jet_rt_string_drop(wrapping(stack + depth * RT_TEXT_VALUE_BYTES))
     }
-    jet_rt_free(stack, stack_capacity * I64{8}, I64{8})
+    jet_rt_free(stack, stack_capacity * RT_TEXT_VALUE_BYTES, I64{8})
+    jet_rt_free(path, RT_TEXT_VALUE_BYTES, I64{8})
     jet_rt_free(buffer, FILES_DIRENT_BYTES, I64{8})
     jet_rt_free(facts, I64{160}, I64{8})
     if !failed { watch_snapshot_sort(snapshot) }
@@ -322,17 +326,39 @@ watch_words_push: fn(list: I64, word: I64) {
     trap_store(list, count + I64{1})
 }
 
-// One event's three owned texts; `kind` is a static WatchKind name.
+// The next 24-byte String slot of the native List header [length, capacity,
+// data] at `events`, its length counting it.
+watch_event_slot: fn(events: I64) -> I64 {
+    count: trap_word(events)
+    capacity: trap_word(wrapping(events + I64{8}))
+    if (count == capacity) {
+        grown: if (capacity == I64{0}) { I64{8} } else { capacity * I64{2} }
+        data: jet_rt_alloc(grown * RT_TEXT_VALUE_BYTES, I64{8})
+        if (capacity != I64{0}) {
+            coll_copy(trap_word(wrapping(events + I64{16})), data, capacity * RT_TEXT_VALUE_BYTES)
+            jet_rt_free(trap_word(wrapping(events + I64{16})), capacity * RT_TEXT_VALUE_BYTES, I64{8})
+        }
+        trap_store(wrapping(events + I64{8}), grown)
+        trap_store(wrapping(events + I64{16}), data)
+    }
+    trap_store(events, count + I64{1})
+    wrapping(trap_word(wrapping(events + I64{16})) + count * RT_TEXT_VALUE_BYTES)
+}
+
+// One event's three String values: `kind`, a static WatchKind name, and
+// `detail`, a static or owned text it takes over, around a clone of the
+// String value at `path` (0: an empty path).
 watch_event_push: fn(events: I64, kind: I64, path: I64, detail: I64) {
-    watch_words_push(events, kind)
-    watch_words_push(events, path)
-    watch_words_push(events, detail)
+    rt_text_settle(watch_event_slot(events), kind)
+    named: watch_event_slot(events)
+    if (path == I64{0}) { rt_text_settle(named, I64{0}) } else { jet_rt_string_clone_into(named, path) }
+    rt_text_settle(watch_event_slot(events), detail)
 }
 
 // jet_watch_event: a file event names its row's path and "dir" or "file".
 watch_file_event: fn(events: I64, kind: I64, row: I64) {
     detail: if (trap_word(wrapping(row + WATCH_ROW_DIRECTORY)) != I64{0}) { rt_static_text("dir") } else { rt_static_text("file") }
-    watch_event_push(events, kind, rt_text_clone(row), detail)
+    watch_event_push(events, kind, row, detail)
 }
 
 // The (modified, len, isDir) facts of two rows are equal.
@@ -398,7 +424,7 @@ watch_poll_files: fn(state: I64, events: I64) {
     } else {
         watch_snapshot_drop(next)
         failure: trap_word(error)
-        watch_event_push(events, rt_static_text("Error"), rt_text_clone(root), rt_io_error_debug(failure))
+        watch_event_push(events, rt_static_text("Error"), root, rt_io_error_debug(failure))
         jet_rt_handle_drop_io_error(failure)
     }
     jet_rt_free(error, I64{8}, I64{8})
@@ -411,12 +437,12 @@ watch_poll_process: fn(state: I64, events: I64) {
     seen: sync_load(wrapping(state + WATCH_STATE_SEEN)) != I64{0}
     if (seen && !alive) {
         sync_store(wrapping(state + WATCH_STATE_SEEN), I64{0})
-        watch_event_push(events, rt_static_text("Exited"), rt_static_text(""), rt_static_text("process exited"))
+        watch_event_push(events, rt_static_text("Exited"), I64{0}, rt_static_text("process exited"))
     } else if (!seen && alive) {
         sync_store(wrapping(state + WATCH_STATE_SEEN), I64{1})
-        watch_event_push(events, rt_static_text("Ready"), rt_static_text(""), rt_static_text("process is running"))
+        watch_event_push(events, rt_static_text("Ready"), I64{0}, rt_static_text("process is running"))
     } else if (!seen && !alive) {
-        watch_event_push(events, rt_static_text("Exited"), rt_static_text(""), rt_static_text("process is not running"))
+        watch_event_push(events, rt_static_text("Exited"), I64{0}, rt_static_text("process is not running"))
     }
 }
 
@@ -446,12 +472,12 @@ watch_poll_port: fn(state: I64, events: I64) {
         jet_rt_string_builder_push(detail, host)
         jet_rt_string_builder_push(detail, rt_static_text(":"))
         rt_text_push_number(detail, port)
-        watch_event_push(events, rt_static_text("Ready"), rt_static_text(""), detail)
+        watch_event_push(events, rt_static_text("Ready"), I64{0}, detail)
     } else if (!ready && seen) { sync_store(wrapping(state + WATCH_STATE_SEEN), I64{0}) }
 }
 
 // WatchHandle.poll: an inactive watch answers no events. The events' column
-// holds String values.
+// holds String values, moved out of the poll's list.
 #Export(c) jet_watcher_poll: fn(state: I64, out_data: I64) -> I64 {
     events: jet_rt_alloc(I64{24}, I64{8})
     thread_zero(events, I64{24})
@@ -463,14 +489,10 @@ watch_poll_port: fn(state: I64, events: I64) {
     }
     length: trap_word(events)
     data_value: coll_text_output(length, out_data)
-    ^at: I64{0}
-    loop at < length {
-        rt_text_settle(wrapping(data_value + at * RT_TEXT_VALUE_BYTES), trap_word(wrapping(trap_word(wrapping(events + I64{16})) + at * I64{8})))
-        at += I64{1}
-    }
     capacity: trap_word(wrapping(events + I64{8}))
     if (capacity != I64{0}) {
-        jet_rt_free(trap_word(wrapping(events + I64{16})), capacity * I64{8}, I64{8})
+        coll_copy(trap_word(wrapping(events + I64{16})), data_value, length * RT_TEXT_VALUE_BYTES)
+        jet_rt_free(trap_word(wrapping(events + I64{16})), capacity * RT_TEXT_VALUE_BYTES, I64{8})
     }
     jet_rt_free(events, I64{24}, I64{8})
     length

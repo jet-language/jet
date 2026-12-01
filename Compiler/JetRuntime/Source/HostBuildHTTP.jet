@@ -102,28 +102,21 @@ bh_rows_publish: fn(rows: I64, ok: I64, ok_len: I64) -> I64 {
     I64{1}
 }
 
-bh_text_error: fn(error: I64, text: I64) -> I64 {
-    rt_text_store(error, text)
-    I64{0}
-}
-
 // u16/u64/usize.try_from(i64) failures share TryFromIntError's Display.
 bh_range_error: fn(error: I64) -> I64 {
-    bh_text_error(error, rt_static_text("out of range integral type conversion attempted"))
+    rt_text_settle(error, rt_static_text("out of range integral type conversion attempted"))
+    I64{0}
 }
 
 // Resolve `(host, port)` after one [..] pair is removed. Answers stay in
 // resolver order as 4 or 16 network-order octets; a failure's message is a
-// 24-byte text value at `error`.
+// 24-byte text value at `error` (empty after a propagated stop).
 #Export(c) jet_http_build_resolve: fn(host: I64, port: I64, ok: I64, ok_len: I64, error: I64) -> I64 {
-    rt_text_settle_failure(http_build_resolve(host, port, ok, ok_len, error), error)
-}
-
-// jet_http_build_resolve's kernel: the failure message as an owned handle
-// word at `error` (Authority.jet effect_scope_admit_host writes one too).
-http_build_resolve: fn(host: I64, port: I64, ok: I64, ok_len: I64, error: I64) -> I64 {
     native_port: host_native_int(port)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    if (jet_scheduler_native_propagate() != I64{0}) {
+        rt_text_settle(error, I64{0})
+        return I64{0}
+    }
     if (native_port < I64{0} || native_port > I64{65535}) { return bh_range_error(error) }
     length: rt_text_len(host)
     data_value: rt_text_data(host)
@@ -144,10 +137,13 @@ http_build_resolve: fn(host: I64, port: I64, ok: I64, ok_len: I64, error: I64) -
     failure: rt_text_word(wrapping(scratch + I64{16}))
     jet_rt_free(scratch, I64{24}, I64{8})
     if (resolved == I64{0}) {
-        if (failure == I64{0}) { return I64{0} }
-        message: rt_text_clone(wrapping(failure + RESOLVE_ERROR_MESSAGE))
+        if (failure == I64{0}) {
+            rt_text_settle(error, I64{0})
+            return I64{0}
+        }
+        jet_rt_string_clone_into(error, wrapping(failure + RESOLVE_ERROR_MESSAGE))
         jet_rt_handle_drop_jet_resolve_error(failure)
-        return bh_text_error(error, message)
+        return I64{0}
     }
     output: jet_rt_alloc(I64{48}, I64{8})
     thread_zero(output, I64{48})

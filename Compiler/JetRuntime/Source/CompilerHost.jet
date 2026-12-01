@@ -324,18 +324,16 @@ host_image_part_length: fn(note: I64, name: I64) -> I64 {
 // reports an unreachable directory as a non-absolute path, which getcwd(3)
 // refuses with ENOENT.
 #Export(c) jet_sys_current_dir_raw: fn(ok: I64, error_value: I64) -> I64 {
-    status: sys_current_dir(ok, error_value)
-    rt_text_settle_at(if (status == I64{0}) { error_value } else { ok })
-    status
+    sys_current_dir(ok, error_value)
 }
 
-// jet_sys_current_dir_raw's kernel, which runtime readers call: the owned
-// path handle word at `ok` and 1, or the owned cause handle word at
-// `error_value` and 0. The route settles either into its 24-byte value.
+// jet_sys_current_dir_raw's kernel, which runtime readers call: the path as
+// a String value at `ok` and 1, or the cause as a String value at
+// `error_value` and 0.
 sys_current_dir: fn(ok: I64, error_value: I64) -> I64 {
     cur: context_dir_current()
     if (cur != I64{0}) {
-        rt_text_store(ok, rt_text_clone(cur))
+        jet_rt_string_clone_into(ok, cur)
         return I64{1}
     }
     ^capacity: I64{512}
@@ -345,7 +343,7 @@ sys_current_dir: fn(ok: I64, error_value: I64) -> I64 {
         ^failure: I64{0}
         if (result > I64{0}) {
             if (rt_text_byte(bytes) == I64{47}) {
-                rt_text_store(ok, rt_text_lossy(bytes, result - I64{1}))
+                rt_text_settle(ok, rt_text_lossy(bytes, result - I64{1}))
                 jet_rt_free(bytes, capacity, I64{8})
                 return I64{1}
             }
@@ -355,7 +353,7 @@ sys_current_dir: fn(ok: I64, error_value: I64) -> I64 {
         if (failure != I64{34}) {
             text: jet_rt_string_builder_new()
             host_errno_cause_append(text, failure)
-            rt_text_store(error_value, text)
+            jet_rt_string_builder_finish_into(error_value, text)
             return I64{0}
         }
         capacity *= I64{2}
