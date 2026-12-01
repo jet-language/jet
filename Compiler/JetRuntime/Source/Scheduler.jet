@@ -217,17 +217,20 @@ scheduler_text_new: fn(length: I64) -> I64 {
 
 scheduler_text_empty: fn() -> I64 { rt_text_copy(I64{1}, I64{0}) }
 
+// `left` and `right` are texts in either form (an owner handle or a String
+// value, inline included), so both are read through rt_text_len and
+// rt_text_data, never as raw words.
 scheduler_text_concat: fn(left: I64, right: I64) -> I64 {
-    a: sync_load(wrapping(left + I64{8}))
-    b: sync_load(wrapping(right + I64{8}))
+    a: rt_text_len(left)
+    b: rt_text_len(right)
     if (b > I64{9223372036854775807} - a) {
         rt_seq_capacity_overflow_stop()
         return I64{0}
     }
     result: scheduler_text_new(a + b)
     if (result == I64{0} && jet_rt_session_propagate() != I64{0}) { return I64{0} }
-    coll_copy(sync_load(left), sync_load(result), a)
-    coll_copy(sync_load(right), wrapping(sync_load(result) + a), b)
+    coll_copy(rt_text_data(left), sync_load(result), a)
+    coll_copy(rt_text_data(right), wrapping(sync_load(result) + a), b)
     result
 }
 
@@ -1421,9 +1424,9 @@ rt_scheduler_monitor_address: fn() -> I64 {
 // are returned as their bit pattern, not treated as an invalid override.
 scheduler_parse_threads: fn(text: I64, out: I64) -> Bool {
     if (text == I64{0}) { return false }
-    length: sync_load(wrapping(text + I64{8}))
+    length: rt_text_len(text)
     if (length == I64{0}) { return false }
-    data_value: sync_load(text)
+    data_value: rt_text_data(text)
     ^at: I64{0}
     if (trap_byte(data_value) == I64{43}) { at = I64{1} }
     if at == length { return false }
@@ -2849,8 +2852,8 @@ scheduler_owner_deadline_queue: fn() -> I64 {
 
 scheduler_fatal: fn(message: I64) {
     // E3001 with an empty owner, not <core.prelude>.
-    bytes: sync_load(message)
-    length: sync_load(wrapping(message + I64{8}))
+    bytes: rt_text_data(message)
+    length: rt_text_len(message)
     trap_stop(I64{1}, bytes, length, I64{0}, I64{0})
     if !rt_task_panic_publish(bytes, length, I64{0}) {
         trap_simple_report(I64{0}, I64{0}, I64{0}, I64{0}, bytes, length)
@@ -2866,7 +2869,7 @@ scheduler_fatal: fn(message: I64) {
 // code as a thread handle or a stopped helper's 0 result.
 scheduler_start_failed: fn() {
     message: scheduler_msg_start_failed()
-    trap_process_stop(I64{0}, sync_load(message), sync_load(wrapping(message + I64{8})))
+    trap_process_stop(I64{0}, rt_text_data(message), rt_text_len(message))
 }
 
 // The pool's first carrier could not start (thread_spawn's -`errno`), so no
