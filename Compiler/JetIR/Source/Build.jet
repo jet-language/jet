@@ -4050,19 +4050,16 @@ ir_runtime: fn(m: ^IRModule, b: ^IRBuilder, symbol: String, args: [Int], ty: Int
     dst
 }
 
-// A runtime call whose result is a String (type row `ty`): the 24-byte
-// value goes into a fresh frame cell. An `_into` route writes it there
-// itself, the cell first (ir_runtime_into); any other answers a handle the
-// cell settles (jet_rt_string_into, audit §10.6).
+// A runtime call whose result is a String (type row `ty`): its `_into`
+// export writes the 24-byte value into a fresh frame cell passed ahead of
+// `args` (ir_runtime_into). No runtime call answers a text handle.
 ir_runtime_text: fn(m: ^IRModule, b: ^IRBuilder, symbol: String, args: [Int], ty: Int) -> Int {
+    if !symbol.ends_with("_into") {
+        return ir_fail_slot(^b, Span{start: 0, end: 0}, "runtime call {symbol} answers a String without its `_into` form")
+    }
     cell: ir_fresh_temp(m, ^b, ty)
     ir_emit(^b.f, IROp.StackAddress, cell, 24, 8, -1, b.line)
-    if symbol.ends_with("_into") { return ir_runtime_into(^m, ^b, symbol, args, cell) }
-    word_row: ir_word_row(^m)
-    handle: ir_runtime(^m, ^b, symbol, args, word_row)
-    b.fresh[handle] = false
-    _: ir_runtime(^m, ^b, "jet_rt_string_into", [Int]{cell, handle}, -1)
-    cell
+    ir_runtime_into(^m, ^b, symbol, args, cell)
 }
 
 // A call of `_into` route `into`, which writes its String result into
@@ -4072,24 +4069,6 @@ ir_runtime_into: fn(m: ^IRModule, b: ^IRBuilder, into: String, args: [Int], cell
     loop arg in args { full.push(arg) }
     _: ir_runtime(^m, ^b, into, full, -1)
     cell
-}
-
-// The owned String value of the owned runtime handle word `handle` (a
-// runtime out cell's or record's), settled into a fresh frame cell
-// (jet_rt_string_into); the handle is the cell's now.
-ir_text_take: fn(m: ^IRModule, b: ^IRBuilder, handle: Int) -> Int {
-    row: ir_string_row(^m)
-    cell: ir_fresh_temp(m, ^b, row)
-    ir_emit(^b.f, IROp.StackAddress, cell, 24, 8, -1, b.line)
-    if handle >= 0 && handle < b.fresh.len() { b.fresh[handle] = false }
-    _: ir_runtime(^m, ^b, "jet_rt_string_into", [Int]{cell, handle}, -1)
-    cell
-}
-
-// ir_text_take of the handle word at byte `offset` of `base`.
-ir_text_take_at: fn(m: ^IRModule, b: ^IRBuilder, base: Int, offset: Int) -> Int {
-    handle: ir_load_word(^m, ^b, base, offset)
-    ir_text_take(^m, ^b, handle)
 }
 
 // The String value a runtime out cell wrote at byte `offset` of `base`,
