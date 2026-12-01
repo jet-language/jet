@@ -383,16 +383,19 @@ TraitRequest: struct {
 // `close` is the offset of the enclosing module's closing brace.
 find_trait_location: fn(items: [Item], scope: String, close: Int, request: TraitRequest, src: String, ledger: NameLedger) -> TraitLocation? {
     loop item in items {
-        if item == .Trait(definition) {
-            display: source_item_path(ledger, request.module_index, request.module_alias, definition.name, definition.name_span, scope)
-            fallback: definition.name == request.local_name && scope == request.scope
-            if display != request.name && !fallback { skip }
-            return Val(TraitLocation{has_assoc_types: definition.assoc_types.len() > 0, methods_source: trait_impl_methods(src, definition.methods), scope: path_scope(display), module_close: close, trait_start: definition.span.start})
-        } else if item == .CodeModule(code) {
-            if code.body == .Val(body) {
-                module_close: if code.span.end > 0 { code.span.end - 1 } else { 0 }
-                if find_trait_location(body, "{scope}{code.name}.", module_close, request, src, ledger) == .Val(found) {
-                    return Val(found)
+        if {
+            item == .Trait(definition) -> {
+                display: source_item_path(ledger, request.module_index, request.module_alias, definition.name, definition.name_span, scope)
+                fallback: definition.name == request.local_name && scope == request.scope
+                if display != request.name && !fallback { skip }
+                return Val(TraitLocation{has_assoc_types: definition.assoc_types.len() > 0, methods_source: trait_impl_methods(src, definition.methods), scope: path_scope(display), module_close: close, trait_start: definition.span.start})
+            }
+            item == .CodeModule(code) -> {
+                if code.body == .Val(body) {
+                    module_close: if code.span.end > 0 { code.span.end - 1 } else { 0 }
+                    if find_trait_location(body, "{scope}{code.name}.", module_close, request, src, ledger) == .Val(found) {
+                        return Val(found)
+                    }
                 }
             }
         }
@@ -607,13 +610,23 @@ apply_insert_call: fn(checker: LSPChecker, path: String, src: String, graph_id: 
     plan: insert_call_plan(src, callee, module_path)
     call: "{plan.callee}({args_text})"
     ^edits: [TextEdit]{}
-    if wire.inline_expr_id == .Val(inline_id) {
-        edits.push(edit(inline_span(projection.inline_exprs, inline_id)!, call))
-    } else {
-        anchor: graph_anchor(projection.graph_anchors, graph_id)!
-        target: call_insert_target(src, graph_id, projection, anchor, wire.origin_pin_id)!
-        statement: if bind == .Val(name) { "{target.indent}{name}: {call}\n" } else { "{target.indent}{call}\n" }
-        edits.push(edit(Span{start: target.offset, end: target.offset}, statement))
+    if {
+        wire.inline_expr_id == .Val(inline_id) -> {
+            edits.push(edit(inline_span(projection.inline_exprs, inline_id)!, call))
+        }
+        else -> {
+            anchor: graph_anchor(projection.graph_anchors, graph_id)!
+            target: call_insert_target(src, graph_id, projection, anchor, wire.origin_pin_id)!
+            statement: if {
+                bind == .Val(name) -> {
+                    "{target.indent}{name}: {call}\n"
+                }
+                else -> {
+                    "{target.indent}{call}\n"
+                }
+            }
+            edits.push(edit(Span{start: target.offset, end: target.offset}, statement))
+        }
     }
     if plan.import == .Val(import) { edits.push(import) }
     changed: jet_driver_apply_edits(src, edits) !! return Err(edit_error("overlap", "Canvas insert edit overlapped"))
@@ -708,18 +721,21 @@ core_imports: fn(src: String) -> [CoreImport] {
         }
         if !in_block && !code.starts_with("use ") { skip }
         row: if in_block { code } else { code.remove_prefix("use ") }
-        if row.split_once(": ") == .Val(named) {
-            module_ref: named.after.trim()
-            alias: ident_prefix(named.before.trim())
-            if module_ref.starts_with("core.") && alias != "" {
-                imports.push(CoreImport{module_ref: module_ref, alias: alias})
+        if {
+            row.split_once(": ") == .Val(named) -> {
+                module_ref: named.after.trim()
+                alias: ident_prefix(named.before.trim())
+                if module_ref.starts_with("core.") && alias != "" {
+                    imports.push(CoreImport{module_ref: module_ref, alias: alias})
+                }
             }
-        } else {
-            // The import keeps its own module path; the alias reads it.
-            module_ref: row.trim().copy()
-            alias: default_core_alias(module_ref)
-            if module_ref.starts_with("core.") && alias != "" {
-                imports.push(CoreImport{module_ref: module_ref.move(), alias: alias})
+            else -> {
+                // The import keeps its own module path; the alias reads it.
+                module_ref: row.trim().copy()
+                alias: default_core_alias(module_ref)
+                if module_ref.starts_with("core.") && alias != "" {
+                    imports.push(CoreImport{module_ref: module_ref.move(), alias: alias})
+                }
             }
         }
     }
@@ -753,16 +769,20 @@ core_import_insert_point: fn(src: String) -> CoreImportPoint {
     loop line in src.split("\n") {
         trimmed: line.trim()
         line_end: clamp_to_source(src, offset + line.len() + 1)
-        if in_block {
-            if trimmed.starts_with("}}") { in_block = false }
-            insert_at = line_end
-        } else if trimmed.starts_with("use ") {
-            saw_use = true
-            if trimmed.starts_with("use {{") { in_block = true }
-            insert_at = line_end
-        } else if saw_use { break } else if trimmed == "" || trimmed.starts_with(COMMENT_PREFIX) {
-            insert_at = line_end
-        } else { break }
+        if {
+            in_block -> {
+                if trimmed.starts_with("}}") { in_block = false }
+                insert_at = line_end
+            }
+            trimmed.starts_with("use ") -> {
+                saw_use = true
+                if trimmed.starts_with("use {{") { in_block = true }
+                insert_at = line_end
+            }
+            saw_use -> { break }
+            trimmed == "" || trimmed.starts_with(COMMENT_PREFIX) -> { insert_at = line_end }
+            else -> { break }
+        }
         offset = line_end
     }
     CoreImportPoint{offset: insert_at, joins_use_block: saw_use}
@@ -796,14 +816,22 @@ apply_insert_structural: fn(checker: LSPChecker, path: String, src: String, grap
     target: structural_insert_target(src, graph_id, projection, anchor, origin_pin_id, target_pin)!
     indent: target.indent
     ^statement: ""
-    if op == "insert_branch" {
-        statement = "{indent}if true {{\n{indent}    print(\"branch\")\n{indent}}} else {{\n{indent}    print(\"else\")\n{indent}}}\n"
-    } else if op == "insert_switch" {
-        statement = "{indent}if 0 == {{\n{indent}    0 -> {{ print(\"case\") }}\n{indent}    else -> {{ print(\"else\") }}\n{indent}}}\n"
-    } else if op == "insert_loop" { statement = "{indent}loop {{\n{indent}    break\n{indent}}}\n" } else if op == "insert_fallible_rail" {
-        if !anchor.fallible { return Err(edit_error("unavailable", "needs a fallible function")) }
-        statement = "{indent}fallible_value: Int.parse(\"1\")\n{indent}unwrapped: fallible_value ?? 0\n"
-    } else { return Err(edit_error("unsupported", "unknown Canvas structural operation")) }
+    if {
+        op == "insert_branch" -> {
+            statement = "{indent}if true {{\n{indent}    print(\"branch\")\n{indent}}} else {{\n{indent}    print(\"else\")\n{indent}}}\n"
+        }
+        op == "insert_switch" -> {
+            statement = "{indent}if 0 == {{\n{indent}    0 -> {{ print(\"case\") }}\n{indent}    else -> {{ print(\"else\") }}\n{indent}}}\n"
+        }
+        op == "insert_loop" -> { statement = "{indent}loop {{\n{indent}    break\n{indent}}}\n" }
+        op == "insert_fallible_rail" -> {
+            if !anchor.fallible {
+                return Err(edit_error("unavailable", "needs a fallible function"))
+            }
+            statement = "{indent}fallible_value: Int.parse(\"1\")\n{indent}unwrapped: fallible_value ?? 0\n"
+        }
+        else -> { return Err(edit_error("unsupported", "unknown Canvas structural operation")) }
+    }
     changed: jet_driver_apply_edits(src, [TextEdit]{edit(Span{start: target.offset, end: target.offset}, statement)}) !! return Err(edit_error("overlap", "Canvas structural insert overlapped"))
     write_checked_formatted(checker, path, src, changed)!
 }

@@ -535,8 +535,9 @@ EditorHostTransport: struct {
             events.push(self.event_at(index))
         }
         ^next_cursor: cursor
-        if events.len() != 0 { next_cursor = Val(events[events.len() - 1].sequence) } else if next_cursor == None {
-            next_cursor = self.latest_cursor()
+        if {
+            events.len() != 0 -> { next_cursor = Val(events[events.len() - 1].sequence) }
+            next_cursor == None -> { next_cursor = self.latest_cursor() }
         }
         Ok(EditorStreamSnapshot{events, resumed_from: cursor, next_cursor})
     }
@@ -576,13 +577,22 @@ EditorHostTransport: struct {
     open: fn(^self, request: EditorWorkbenchOpenRequest) -> EditorWorkbenchSnapshot EditorHostError! {
         self.validate_request(request.host, request.session_id, request.source_id, request.source_path, request.revision)!
         stream: self.stream_after(request.cursor)!
-        canonical: if request.panel_id == .Val(value) { editor_ensure_panel(value)! } else if self.shared_view.selection == .Val(selection) { editor_ensure_panel(selection.panel_id)! } else { editor_ensure_panel("build")! }
+        canonical: if {
+            request.panel_id == .Val(value) -> { editor_ensure_panel(value)! }
+            self.shared_view.selection == .Val(selection) -> {
+                editor_ensure_panel(selection.panel_id)!
+            }
+            else -> { editor_ensure_panel("build")! }
+        }
         ^item: String?{None}
-        if request.item_key == .Val(value) {
-            editor_validate_stable_text(value, "selection item_key")!
-            item = Val(value)
-        } else if request.panel_id == None {
-            if self.shared_view.selection == .Val(selection) { item = selection.item_key }
+        if {
+            request.item_key == .Val(value) -> {
+                editor_validate_stable_text(value, "selection item_key")!
+                item = Val(value)
+            }
+            request.panel_id == None -> {
+                if self.shared_view.selection == .Val(selection) { item = selection.item_key }
+            }
         }
         self.shared_view.selection = Val(JetDevtoolsSelection.new(canonical, item))
         Ok(self.snapshot(request.host, stream))
@@ -737,8 +747,11 @@ EditorHostTransport: struct {
             return Err(EditorHostError.InvalidRequest("JSON-RPC id must be null, a string, or a number"))
         }
         method_value: root.field("method") !! return Err(EditorHostError.InvalidRequest("JSON-RPC request requires a method"))
-        method: if method_value == .Text(value) { value } else {
-            return Err(EditorHostError.InvalidRequest("JSON-RPC request requires a method"))
+        method: if {
+            method_value == .Text(value) -> { value }
+            else -> {
+                return Err(EditorHostError.InvalidRequest("JSON-RPC request requires a method"))
+            }
         }
         params: root.field("params") !! return Err(EditorHostError.InvalidRequest("JSON-RPC request requires an object params value"))
         if !editor_is_object(params) {
@@ -863,17 +876,20 @@ editor_validate_loopback_url: fn(value: String) EditorHostError! {
     authority: rest.slice(0, slash)  // #4303
     ^host: ""
     ^port: ""
-    if authority.starts_with("[::1]:") {
-        host = "[::1]"
-        port = authority.slice(6, authority.len())
-    } else {
-        ^colon: Int?{None}
-        loop (index, byte) in authority.bytes() {
-            if byte == (U8{58}) { colon = Val(index) }
+    if {
+        authority.starts_with("[::1]:") -> {
+            host = "[::1]"
+            port = authority.slice(6, authority.len())
         }
-        index: colon ?? return Err(EditorHostError.LoopbackViolation("URL must include a loopback port"))
-        host = authority.slice(0, index)
-        port = authority.slice(index + 1, authority.len())
+        else -> {
+            ^colon: Int?{None}
+            loop (index, byte) in authority.bytes() {
+                if byte == (U8{58}) { colon = Val(index) }
+            }
+            index: colon ?? return Err(EditorHostError.LoopbackViolation("URL must include a loopback port"))
+            host = authority.slice(0, index)
+            port = authority.slice(index + 1, authority.len())
+        }
     }
     if host != "127.0.0.1" && host != "localhost" && host != "[::1]" {
         return Err(EditorHostError.LoopbackViolation("host `{host}` is not loopback"))
@@ -947,12 +963,15 @@ editor_source_url: fn(workbench_url: String, source_id: String, line: U32, colum
 editor_percent_encode: fn(value: String, out: ^[U8]) {
     loop byte in value.bytes() {
         code: Int{byte}
-        if (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 45 || code == 46 || code == 95 || code == 126 {
-            out.push(byte)
-        } else {
-            out.push(U8{37})
-            out.push(editor_hex_digit(code >> 4))
-            out.push(editor_hex_digit(code & 15))
+        if {
+            (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 45 || code == 46 || code == 95 || code == 126 -> {
+                out.push(byte)
+            }
+            else -> {
+                out.push(U8{37})
+                out.push(editor_hex_digit(code >> 4))
+                out.push(editor_hex_digit(code & 15))
+            }
         }
     }
 }
@@ -1007,20 +1026,25 @@ editor_optional_text: fn(params: Dyn, key: String) -> String? EditorHostError! {
 
 editor_field_u64: fn(params: Dyn, key: String) -> U64 EditorHostError! {
     value: params.field(key) !! return Err(EditorHostError.InvalidRequest("editor request field `{key}` must be a nonnegative integer"))
-    if foundation_json_integer(value) == .Val(number) {
-        if number >= 0 {
-            if checked(U64{number}) == .Val(result) { return Ok(result) }
-        }
-    } else if value.decode<Float>() == .Ok(number) {
-        // A float-to-u64 cast of a whole number: it saturates at the rounded
-        // MAX, and the top half is above Int's range.
-        if number.is_finite() && number >= (Float{0.0}) && number <= (Float{18446744073709551616.0}) && number.rounded(.TowardZero) == number {
-            if number >= (Float{18446744073709551616.0}) { return Ok(U64{18446744073709551615}) }
-            if number < (Float{9223372036854775808.0}) {
-                return Ok(checked(U64{Int{number}}) ?? panic("checked editor unsigned integer"))
+    if {
+        foundation_json_integer(value) == .Val(number) -> {
+            if number >= 0 {
+                if checked(U64{number}) == .Val(result) { return Ok(result) }
             }
-            high: checked(U64{Int{number - (Float{9223372036854775808.0})}}) ?? panic("checked editor unsigned integer")
-            return Ok(high + U64{9223372036854775808})
+        }
+        value.decode<Float>() == .Ok(number) -> {
+            // A float-to-u64 cast of a whole number: it saturates at the rounded
+            // MAX, and the top half is above Int's range.
+            if number.is_finite() && number >= (Float{0.0}) && number <= (Float{18446744073709551616.0}) && number.rounded(.TowardZero) == number {
+                if number >= (Float{18446744073709551616.0}) {
+                    return Ok(U64{18446744073709551615})
+                }
+                if number < (Float{9223372036854775808.0}) {
+                    return Ok(checked(U64{Int{number}}) ?? panic("checked editor unsigned integer"))
+                }
+                high: checked(U64{Int{number - (Float{9223372036854775808.0})}}) ?? panic("checked editor unsigned integer")
+                return Ok(high + U64{9223372036854775808})
+            }
         }
     }
     Err(EditorHostError.InvalidRequest("editor request field `{key}` must be a nonnegative integer"))
@@ -1051,8 +1075,11 @@ editor_render_optional_string: fn(value: String?, out: ^[U8]) {
 // Missing `arguments` means none; present, it must be an array of text.
 editor_command_arguments: fn(params: Dyn) -> [String] EditorHostError! {
     value: params.field("arguments") !! return Ok([String]{})
-    values: if value == .Array(items) { items } else {
-        return Err(EditorHostError.InvalidRequest("editor command arguments must be an array"))
+    values: if {
+        value == .Array(items) -> { items }
+        else -> {
+            return Err(EditorHostError.InvalidRequest("editor command arguments must be an array"))
+        }
     }
     ^arguments: [String]{}
     loop argument in values {

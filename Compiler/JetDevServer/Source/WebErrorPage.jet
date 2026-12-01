@@ -720,10 +720,13 @@ WebErrorFacts: struct {
         fields.push("\"kind\":{foundation_json_quote(kind)}")
         fields.push("\"redacted\":{if self.redacted { "true" } else { "false" }}")
         fields.push("\"identity\":{self.identity.json()}")
-        if self.internal == .Val(internal) {
-            fields.push("\"internal\":{internal.json()}")
-            fields.push("\"diagnostic\":null")
-        } else { fields.push("\"diagnostic\":{self.diagnostic.json_with_edits(self.edits)}") }
+        if {
+            self.internal == .Val(internal) -> {
+                fields.push("\"internal\":{internal.json()}")
+                fields.push("\"diagnostic\":null")
+            }
+            else -> { fields.push("\"diagnostic\":{self.diagnostic.json_with_edits(self.edits)}") }
+        }
         cause: if self.related_cause == {
             .Val(value) -> value.json()
             .None -> "null"
@@ -757,24 +760,27 @@ WebErrorFacts: struct {
             html = "{html}{html_pair("span", "{span.start}..{span.end}")}"
         }
         html = "{html}</dl>"
-        if self.redacted {
-            html = "{html}<p class=\"redacted\">Local source, cause, and action details are unavailable outside a local development capability.</p>"
-        } else {
-            html = "{html}{render_source_html(self.source_excerpts)}"
-            if self.related_cause == .Val(cause) {
-                html = "{html}<h2>Related cause</h2><dl>"
-                if cause.code == .Val(value) { html = "{html}{html_pair("code", value)}" }
-                if cause.what == .Val(value) { html = "{html}{html_pair("what", value)}" }
-                if cause.why == .Val(value) { html = "{html}{html_pair("why", value)}" }
-                if cause.fix == .Val(value) { html = "{html}{html_pair("fix", value)}" }
-                html = "{html}</dl>"
+        if {
+            self.redacted -> {
+                html = "{html}<p class=\"redacted\">Local source, cause, and action details are unavailable outside a local development capability.</p>"
             }
-            if self.action_links.len() > 0 {
-                html = "{html}<h2>Actions</h2><p>"
-                loop link in self.action_links {
-                    html = "{html}<a rel=\"noreferrer\" href=\"{browser_web_html_escape(link.href)}\">{browser_web_html_escape(link.label)}</a>"
+            else -> {
+                html = "{html}{render_source_html(self.source_excerpts)}"
+                if self.related_cause == .Val(cause) {
+                    html = "{html}<h2>Related cause</h2><dl>"
+                    if cause.code == .Val(value) { html = "{html}{html_pair("code", value)}" }
+                    if cause.what == .Val(value) { html = "{html}{html_pair("what", value)}" }
+                    if cause.why == .Val(value) { html = "{html}{html_pair("why", value)}" }
+                    if cause.fix == .Val(value) { html = "{html}{html_pair("fix", value)}" }
+                    html = "{html}</dl>"
                 }
-                html = "{html}</p>"
+                if self.action_links.len() > 0 {
+                    html = "{html}<h2>Actions</h2><p>"
+                    loop link in self.action_links {
+                        html = "{html}<a rel=\"noreferrer\" href=\"{browser_web_html_escape(link.href)}\">{browser_web_html_escape(link.label)}</a>"
+                    }
+                    html = "{html}</p>"
+                }
             }
         }
         "{html}</main></body></html>"
@@ -908,9 +914,12 @@ normalize_text: fn(value: String, field: String, limit: Int) -> String WebErrorP
                 skip
             }
         }
-        if (code <= 31 && code != 9 && code != 10 && code != 13) || code == 127 {
-            out.extend(WEB_ERROR_REPLACEMENT_BYTES)
-        } else { out.push(bytes[index]) }
+        if {
+            (code <= 31 && code != 9 && code != 10 && code != 13) || code == 127 -> {
+                out.extend(WEB_ERROR_REPLACEMENT_BYTES)
+            }
+            else -> { out.push(bytes[index]) }
+        }
         index += 1
     }
     String.from_bytes(out) !! value

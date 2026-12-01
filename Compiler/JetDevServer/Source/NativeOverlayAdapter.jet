@@ -240,23 +240,29 @@ NativeOverlayAdapter: struct {
             unavailable.push(make_unavailable(NATIVE_OVERLAY_EVENT_LOG_PANEL_ID, .EventLimit))
         }
         ^event: NativeOverlayEvent?{None}
-        if self.sequence == .Val(sequence) {
-            rendered: self.render_panels(sequence)!
-            if rendered.dropped_for_nodes {
-                unavailable.push(make_unavailable(NATIVE_OVERLAY_EVENT_LOG_PANEL_ID, .NodeLimit))
+        if {
+            self.sequence == .Val(sequence) -> {
+                rendered: self.render_panels(sequence)!
+                if rendered.dropped_for_nodes {
+                    unavailable.push(make_unavailable(NATIVE_OVERLAY_EVENT_LOG_PANEL_ID, .NodeLimit))
+                }
+                current: NativeOverlayEvent.new(JET_DEVTOOLS_PROTOCOL, self.session_id, projection.revision, sequence, projection.observed_at, rendered.panels)
+                _: current.validate() !! return Err(NativeOverlayAdapterError.HostRejected{message: err.message})
+                event = Val(current)
             }
-            current: NativeOverlayEvent.new(JET_DEVTOOLS_PROTOCOL, self.session_id, projection.revision, sequence, projection.observed_at, rendered.panels)
-            _: current.validate() !! return Err(NativeOverlayAdapterError.HostRejected{message: err.message})
-            event = Val(current)
-        } else { unavailable.push(make_unavailable("session", .EmptyStream)) }
+            else -> { unavailable.push(make_unavailable("session", .EmptyStream)) }
+        }
         ^selection: NativeOverlaySelectionRequest?{None}
         if projection.selection == .Val(selected) {
-            if self.sequence == .Val(sequence) {
-                if self.typed_panels.get(selected.panel_id) == None && selected.panel_id != NATIVE_OVERLAY_EVENT_LOG_PANEL_ID {
-                    unavailable.push(make_unavailable(selected.panel_id, .SelectionPanelUnavailable))
+            if {
+                self.sequence == .Val(sequence) -> {
+                    if self.typed_panels.get(selected.panel_id) == None && selected.panel_id != NATIVE_OVERLAY_EVENT_LOG_PANEL_ID {
+                        unavailable.push(make_unavailable(selected.panel_id, .SelectionPanelUnavailable))
+                    }
+                    selection = Val(NativeOverlaySelectionRequest{protocol: JET_DEVTOOLS_PROTOCOL, session_id: self.session_id, revision: projection.revision, sequence: sequence, panel_id: selected.panel_id, item_key: selected.item_key})
                 }
-                selection = Val(NativeOverlaySelectionRequest{protocol: JET_DEVTOOLS_PROTOCOL, session_id: self.session_id, revision: projection.revision, sequence: sequence, panel_id: selected.panel_id, item_key: selected.item_key})
-            } else { unavailable.push(make_unavailable(selected.panel_id, .NoCursor)) }
+                else -> { unavailable.push(make_unavailable(selected.panel_id, .NoCursor)) }
+            }
         }
         identity: NativeOverlayIdentity{protocol: JET_DEVTOOLS_PROTOCOL, session_id: self.session_id, revision: projection.revision, cursor: self.cursor()}
         update: NativeOverlayUpdate{identity: identity, event: event, reset: effective_reset, truncation: projection.truncation, selection: selection, unavailable: unavailable}
@@ -471,13 +477,16 @@ validate_node: fn(node: NativeOverlayNode, depth: Int, count: ^Int, ids: ^[Strin
     }
     if node.value == .Val(value) { validate_text(value, "node value", true)! }
     if node.status == .Val(status) { validate_text(status, "node status", true)! }
-    if node.action == .Val(action) {
-        if node.kind != .Action {
-            return Err(NativeOverlayAdapterError.InvalidNode{message: "native overlay node `{node.id}` carries an action but is not an action node"})
+    if {
+        node.action == .Val(action) -> {
+            if node.kind != .Action {
+                return Err(NativeOverlayAdapterError.InvalidNode{message: "native overlay node `{node.id}` carries an action but is not an action node"})
+            }
+            validate_text(action.action_id, "action id", false)!
         }
-        validate_text(action.action_id, "action id", false)!
-    } else if node.kind == .Action {
-        return Err(NativeOverlayAdapterError.InvalidNode{message: "native overlay action node `{node.id}` has no typed action"})
+        node.kind == .Action -> {
+            return Err(NativeOverlayAdapterError.InvalidNode{message: "native overlay action node `{node.id}` has no typed action"})
+        }
     }
     loop child in node.children { validate_node(child, depth + 1, ^count, ^ids)! }
 }

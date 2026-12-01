@@ -169,11 +169,14 @@ browser_web_session_state: fn(state: JetDevtoolsLifecycleState) -> BrowserSessio
 browser_web_panel_fact: fn(panel: JetDevtoolsPanelProjection) -> BrowserPanelFact {
     descriptor: panel.availability.descriptor
     ^status: "available"
-    if panel.availability.is_available() {
-        if panel.events.len() > 0 { status = panel.events[panel.events.len() - 1].kind() }
-    } else {
-        reasons: [loop reason in panel.availability.unavailable_reasons() { reason.as_str() }]
-        status = "unavailable:{reasons.join(",")}"
+    if {
+        panel.availability.is_available() -> {
+            if panel.events.len() > 0 { status = panel.events[panel.events.len() - 1].kind() }
+        }
+        else -> {
+            reasons: [loop reason in panel.availability.unavailable_reasons() { reason.as_str() }]
+            status = "unavailable:{reasons.join(",")}"
+        }
     }
     shown: browser_web_bounded_text(status, "unavailable", MAX_BROWSER_TEXT)
     ^nodes: [BrowserNode]{}
@@ -512,10 +515,13 @@ browser_web_render_page: fn(state: BrowserWebState, placement: BrowserPlacement)
     loop index in 0..<BROWSER_WEB_INTENT_GROUPS {
         browser_web_render_group(^html, frame, index, workbench, any_open)
     }
-    if frame.panels.len() == 0 {
-        html.push("<p class=\"empty\">Waiting for the first devtools fact.</p>")
-    } else if !any_available {
-        html.push("<p class=\"empty\">No live panels are available on this host.</p>")
+    if {
+        frame.panels.len() == 0 -> {
+            html.push("<p class=\"empty\">Waiting for the first devtools fact.</p>")
+        }
+        !any_available -> {
+            html.push("<p class=\"empty\">No live panels are available on this host.</p>")
+        }
     }
     html.push("</section>")
     if workbench { browser_web_render_inspector(^html, frame) }
@@ -549,9 +555,12 @@ browser_web_render_group: fn(html: ^[String], frame: BrowserDevtoolsFrame, index
     active: if forced { " data-active=\"true\"" } else { "" }
     open_attribute: if initially_open { " open" } else { "" }
     ^meta: "{available_count} available"
-    if selected_here { meta = "Selected" } else if open_count > 0 {
-        suffix: if available_count == 1 { "" } else { "s" }
-        meta = "{open_count} open · {available_count} panel{suffix}"
+    if {
+        selected_here -> { meta = "Selected" }
+        open_count > 0 -> {
+            suffix: if available_count == 1 { "" } else { "s" }
+            meta = "{open_count} open · {available_count} panel{suffix}"
+        }
     }
     html.push("<details class=\"group\" data-intent=\"{index}\"{active}{open_attribute}><summary data-focus=\"intent:{index}\"><span class=\"group-label\">{browser_web_html_escape(browser_web_intent_label(index))}</span><span class=\"group-meta\">{meta}</span></summary><div class=\"group-body\">")
     loop panel in frame.panels {
@@ -604,14 +613,17 @@ browser_web_render_attention: fn(html: ^[String], frame: BrowserDevtoolsFrame) {
     }
     html.push("<div class=\"acts\">")
     if frame.tools.source {
-        if status.state == .Error {
-            ^file_attribute: ""
-            if failing_file == .Val(file) {
-                file_attribute = " data-file=\"{browser_web_html_escape(file)}\""
+        if {
+            status.state == .Error -> {
+                ^file_attribute: ""
+                if failing_file == .Val(file) {
+                    file_attribute = " data-file=\"{browser_web_html_escape(file)}\""
+                }
+                html.push("<button class=\"btn primary\" type=\"button\" data-tool=\"source\" data-focus=\"tool:source\"{file_attribute}>Fix in source</button>")
             }
-            html.push("<button class=\"btn primary\" type=\"button\" data-tool=\"source\" data-focus=\"tool:source\"{file_attribute}>Fix in source</button>")
-        } else {
-            html.push("<button class=\"btn\" type=\"button\" data-tool=\"source\" data-focus=\"tool:source\">Source</button>")
+            else -> {
+                html.push("<button class=\"btn\" type=\"button\" data-tool=\"source\" data-focus=\"tool:source\">Source</button>")
+            }
         }
     }
     if frame.tools.rebuild {
@@ -666,13 +678,21 @@ browser_web_render_selected: fn(html: ^[String], frame: BrowserDevtoolsFrame) {
 
 browser_web_render_inspector: fn(html: ^[String], frame: BrowserDevtoolsFrame) {
     html.push("<aside class=\"inspector\" data-scroll aria-label=\"Inspector\">")
-    if frame.selection == .Val(selection) {
-        if browser_web_find_panel(frame.panels, selection.panel_id) == .Val(panel) {
-            if !browser_web_render_focus(^html, panel, selection.node_id) {
-                html.push("<h3>{browser_web_html_escape(panel.title)}</h3><dl class=\"kv\"><dt>status</dt><dd>{browser_web_html_escape(panel.status)}</dd><dt>facts</dt><dd>{panel.nodes.len()}</dd></dl>")
+    if {
+        frame.selection == .Val(selection) -> {
+            if {
+                browser_web_find_panel(frame.panels, selection.panel_id) == .Val(panel) -> {
+                    if !browser_web_render_focus(^html, panel, selection.node_id) {
+                        html.push("<h3>{browser_web_html_escape(panel.title)}</h3><dl class=\"kv\"><dt>status</dt><dd>{browser_web_html_escape(panel.status)}</dd><dt>facts</dt><dd>{panel.nodes.len()}</dd></dl>")
+                    }
+                }
+                else -> {
+                    html.push("<p class=\"empty\">Selected panel is not in the current catalog.</p>")
+                }
             }
-        } else { html.push("<p class=\"empty\">Selected panel is not in the current catalog.</p>") }
-    } else { html.push("<p class=\"empty\">Select a fact to inspect it.</p>") }
+        }
+        else -> { html.push("<p class=\"empty\">Select a fact to inspect it.</p>") }
+    }
     html.push("</aside>")
 }
 

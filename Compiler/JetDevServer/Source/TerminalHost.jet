@@ -438,13 +438,17 @@ TerminalFrame: struct {
         loop id in ordered_ids {
             old: before.get(id)
             new: after.get(id)
-            if old == None {
-                if new == .Val(node) {
-                    operations.push(TerminalDiffOperation.Insert{id: id, node: node})
+            if {
+                old == None -> {
+                    if new == .Val(node) {
+                        operations.push(TerminalDiffOperation.Insert{id: id, node: node})
+                    }
                 }
-            } else if new == None { operations.push(TerminalDiffOperation.Remove{id: id}) } else if old != new {
-                if new == .Val(node) {
-                    operations.push(TerminalDiffOperation.Replace{id: id, node: node})
+                new == None -> { operations.push(TerminalDiffOperation.Remove{id: id}) }
+                old != new -> {
+                    if new == .Val(node) {
+                        operations.push(TerminalDiffOperation.Replace{id: id, node: node})
+                    }
                 }
             }
         }
@@ -551,16 +555,22 @@ TerminalHost: struct {
 
     append_event: fn(^self, event: ^^TerminalHostEvent) TerminalHostError! {
         event.validate()!
-        if self.session_id == .Val(session_id) {
-            if session_id != event.session_id {
-                return Err(TerminalHostError{message: "terminal event session id does not match the host"})
+        if {
+            self.session_id == .Val(session_id) -> {
+                if session_id != event.session_id {
+                    return Err(TerminalHostError{message: "terminal event session id does not match the host"})
+                }
             }
-        } else { self.session_id = Val(event.session_id) }
-        if self.revision == .Val(revision) {
-            if revision != event.revision {
-                return Err(TerminalHostError{message: "terminal event revision does not match the host"})
+            else -> { self.session_id = Val(event.session_id) }
+        }
+        if {
+            self.revision == .Val(revision) -> {
+                if revision != event.revision {
+                    return Err(TerminalHostError{message: "terminal event revision does not match the host"})
+                }
             }
-        } else { self.revision = Val(event.revision) }
+            else -> { self.revision = Val(event.revision) }
+        }
         if self.cursor == .Val(cursor) {
             if event.sequence <= cursor {
                 return Err(TerminalHostError{message: "terminal event sequence is not newer than the host cursor"})
@@ -575,8 +585,9 @@ TerminalHost: struct {
             first: self.events.len() - self.config.max_events + 1
             self.events = [loop index in first..<self.events.len() { self.events[index] }]
         }
-        if first_event { self.focus = TerminalFocus.item(panel_id, event.key()) } else if self.focus.panel_id == None {
-            self.focus.panel_id = Val(panel_id)
+        if {
+            first_event -> { self.focus = TerminalFocus.item(panel_id, event.key()) }
+            self.focus.panel_id == None -> { self.focus.panel_id = Val(panel_id) }
         }
         self.keyboard.last_action = Val(TerminalAction.FocusPanel{panel_id: self.focus.panel_id ?? panel_id})
         self.events.push(event.move())
@@ -725,8 +736,9 @@ TerminalHost: struct {
         tree: self.build_tree(ordered)
         freshness: terminal_overall_freshness(ordered, self.display_cursor())
         ^revision: ""
-        if self.revision == .Val(current) { revision = current } else if ordered.len() > 0 {
-            revision = ordered[ordered.len() - 1].revision
+        if {
+            self.revision == .Val(current) -> { revision = current }
+            ordered.len() > 0 -> { revision = ordered[ordered.len() - 1].revision }
         }
         session_id: self.session_id ?? ""
         lines: terminal_render_lines(
@@ -1014,13 +1026,23 @@ terminal_bounded_text: fn(value: String, limit: Int) -> String {
         lead: bytes[index]
         width: terminal_style_char_len(lead)
         end: if index + width > bytes.len() { bytes.len() } else { index + width }
-        replacement: if lead == 10 { "\\n" } else if lead == 13 { "\\r" } else if lead == 9 { "\\t" } else if lead < 32 || lead == 127 { "?" } else if lead == 194 && end > index + 1 && bytes[index + 1] < 160 { "?" } else { "" }
-        if replacement == "" {
-            if out.len() + (end - index) > limit { break }
-            loop position in index..<end { out.push(bytes[position]) }
-        } else {
-            if out.len() + replacement.bytes().len() > limit { break }
-            out.extend(replacement.bytes())
+        replacement: if {
+            lead == 10 -> { "\\n" }
+            lead == 13 -> { "\\r" }
+            lead == 9 -> { "\\t" }
+            lead < 32 || lead == 127 -> { "?" }
+            lead == 194 && end > index + 1 && bytes[index + 1] < 160 -> { "?" }
+            else -> { "" }
+        }
+        if {
+            replacement == "" -> {
+                if out.len() + (end - index) > limit { break }
+                loop position in index..<end { out.push(bytes[position]) }
+            }
+            else -> {
+                if out.len() + replacement.bytes().len() > limit { break }
+                out.extend(replacement.bytes())
+            }
         }
         index = end
     }
@@ -1218,9 +1240,12 @@ terminal_strip_ansi: fn(text: String) -> String {
     ^index: 0
     loop index < bytes.len() {
         if bytes[index] == TERMINAL_ESC {
-            if index + 1 < bytes.len() && bytes[index + 1] == 91 {
-                index = terminal_csi_end(bytes, index)
-            } else { index += 2 }
+            if {
+                index + 1 < bytes.len() && bytes[index + 1] == 91 -> {
+                    index = terminal_csi_end(bytes, index)
+                }
+                else -> { index += 2 }
+            }
             skip
         }
         out.push(bytes[index])

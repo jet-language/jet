@@ -107,10 +107,12 @@ apply_reorder_statements: fn(checker: LSPChecker, path: String, src: String, gra
         return Err(edit_error("bad_request", "can't anchor a step inside the moved source yet"))
     }
     ^insert: 0
-    if position == "before" { insert = anchor_full.start } else if position == "after" {
-        insert = anchor_full.end
-    } else {
-        return Err(edit_error("bad_request", "Canvas reorder position must be before or after"))
+    if {
+        position == "before" -> { insert = anchor_full.start }
+        position == "after" -> { insert = anchor_full.end }
+        else -> {
+            return Err(edit_error("bad_request", "Canvas reorder position must be before or after"))
+        }
     }
     // Spans count bytes, so the source is cut and rejoined by byte.
     src_bytes: src.bytes()
@@ -234,10 +236,13 @@ convergence_params: fn(index: SemIndex, module_path: String, target: Span) -> [N
             if def.module_path != anchor.module_path || !same_span(def.def_span, anchor.def_span) {
                 skip
             }
-            if def.kind == .Local(_, local_ty) {
-                found: local_ty ?? return Err(edit_error("ambiguous", "Canvas could not preserve a convergence capture type"))
-                shown = Val(type_name(found))
-            } else if def.kind == .Param(param_ty) { shown = Val(type_name(param_ty)) }
+            if {
+                def.kind == .Local(_, local_ty) -> {
+                    found: local_ty ?? return Err(edit_error("ambiguous", "Canvas could not preserve a convergence capture type"))
+                    shown = Val(type_name(found))
+                }
+                def.kind == .Param(param_ty) -> { shown = Val(type_name(param_ty)) }
+            }
             break
         }
         ty: shown ?? skip
@@ -289,11 +294,14 @@ expression_selection_in_block: fn(tables: ASTTables, stmts: [StmtNode], target: 
     ^end: 0
     stop: last + 1
     loop at in first..<stop {
-        if ast_stmt(tables, stmts[at]) == .Expr(expression) {
-            span: source_expression_span(tables, src, expression)
-            if at == first { start = span.start }
-            end = span.end
-        } else { return None }
+        if {
+            ast_stmt(tables, stmts[at]) == .Expr(expression) -> {
+                span: source_expression_span(tables, src, expression)
+                if at == first { start = span.start }
+                end = span.end
+            }
+            else -> { return None }
+        }
     }
     if stop - first > 1 && (start < target.start || end > target.end) { return None }
     Val(ExpressionSelection{span: Span{start: start, end: end}, full: Span{start: line_start(src, start), end: line_after(src, end)}})
@@ -424,26 +432,31 @@ stmt_is_structured: fn(tables: ASTTables, stmt: StmtNode) -> Bool {
 // The other function of this module whose body is exactly `target`.
 exact_body_helper_name: fn(tables: ASTTables, items: [Item], src: String, target: String, current: String) -> String? {
     loop item in items {
-        if item == .Func(function) {
-            if function.name != current && body_matches_expression(tables, src, function.body, target) {
-                return Val(function.name)
-            }
-        } else if item == .Struct(structure) {
-            loop method in structure.methods {
-                if method.name != current && body_matches_expression(tables, src, method.body, target) {
-                    return Val(method.name)
+        if {
+            item == .Func(function) -> {
+                if function.name != current && body_matches_expression(tables, src, function.body, target) {
+                    return Val(function.name)
                 }
             }
-        } else if item == .Impl(implementation) {
-            loop method in implementation.methods {
-                if method.name != current && body_matches_expression(tables, src, method.body, target) {
-                    return Val(method.name)
+            item == .Struct(structure) -> {
+                loop method in structure.methods {
+                    if method.name != current && body_matches_expression(tables, src, method.body, target) {
+                        return Val(method.name)
+                    }
                 }
             }
-        } else if item == .CodeModule(code) {
-            if code.body == .Val(body) {
-                if exact_body_helper_name(tables, body, src, target, current) == .Val(found) {
-                    return Val(found)
+            item == .Impl(implementation) -> {
+                loop method in implementation.methods {
+                    if method.name != current && body_matches_expression(tables, src, method.body, target) {
+                        return Val(method.name)
+                    }
+                }
+            }
+            item == .CodeModule(code) -> {
+                if code.body == .Val(body) {
+                    if exact_body_helper_name(tables, body, src, target, current) == .Val(found) {
+                        return Val(found)
+                    }
                 }
             }
         }
@@ -461,11 +474,14 @@ expression_body_source: fn(tables: ASTTables, src: String, body: [StmtNode]) -> 
     ^start: 0
     ^end: 0
     loop (at, stmt) in body {
-        if ast_stmt(tables, stmt) == .Expr(expression) {
-            span: source_expression_span(tables, src, expression)
-            if at == 0 { start = span.start }
-            end = span.end
-        } else { return None }
+        if {
+            ast_stmt(tables, stmt) == .Expr(expression) -> {
+                span: source_expression_span(tables, src, expression)
+                if at == 0 { start = span.start }
+                end = span.end
+            }
+            else -> { return None }
+        }
     }
     if start > end || end > src.count_bytes() { return None }
     Val(foundation_byte_text(src.bytes(), start, end).trim())
@@ -494,18 +510,25 @@ normalized_source_shape: fn(source: String) -> String {
     loop at in 0..<bytes.len() {
         byte: Int{bytes[at]}
         ^keep_value: true
-        if quote != 0 {
-            if escaped { escaped = false } else if byte == 92 { escaped = true } else if byte == quote {
-                quote = 0
+        if {
+            quote != 0 -> {
+                if {
+                    escaped -> { escaped = false }
+                    byte == 92 -> { escaped = true }
+                    byte == quote -> { quote = 0 }
+                }
             }
-        } else if byte == 34 || byte == 39 { quote = byte } else if is_space_byte(byte) {
-            keep_value = false
+            byte == 34 || byte == 39 -> { quote = byte }
+            is_space_byte(byte) -> { keep_value = false }
         }
-        if keep_value {
-            if run < 0 { run = at }
-        } else if run >= 0 {
-            parts.push(foundation_byte_text(bytes, run, at))
-            run = -1
+        if {
+            keep_value -> {
+                if run < 0 { run = at }
+            }
+            run >= 0 -> {
+                parts.push(foundation_byte_text(bytes, run, at))
+                run = -1
+            }
         }
     }
     if run >= 0 { parts.push(foundation_byte_text(bytes, run, bytes.len())) }
@@ -514,19 +537,24 @@ normalized_source_shape: fn(source: String) -> String {
 
 function_name_exists: fn(items: [Item], name: String) -> Bool {
     loop item in items {
-        if item == .Func(function) {
-            if function.name == name { return true }
-        } else if item == .Struct(structure) {
-            loop method in structure.methods {
-                if method.name == name { return true }
+        if {
+            item == .Func(function) -> {
+                if function.name == name { return true }
             }
-        } else if item == .Impl(implementation) {
-            loop method in implementation.methods {
-                if method.name == name { return true }
+            item == .Struct(structure) -> {
+                loop method in structure.methods {
+                    if method.name == name { return true }
+                }
             }
-        } else if item == .CodeModule(code) {
-            if code.body == .Val(body) {
-                if function_name_exists(body, name) { return true }
+            item == .Impl(implementation) -> {
+                loop method in implementation.methods {
+                    if method.name == name { return true }
+                }
+            }
+            item == .CodeModule(code) -> {
+                if code.body == .Val(body) {
+                    if function_name_exists(body, name) { return true }
+                }
             }
         }
     }
@@ -577,21 +605,27 @@ find_arm_insert: fn(tables: ASTTables, src: String, stmts: [StmtNode], scan: ^Ar
             return
         }
         view: ast_stmt(tables, stmt)
-        if view == .Switch(subject, arms, else_body, span) {
-            if jfmt_is_subjectless_guard(subject, span) && switch_was_classic_if(tables, src, arms, span) {
-                first: arms[0]
-                if ast_expr(tables, first.cond) == .PatternTest(_, _, _, _) && (same_span(ast_expr_span(tables, first.cond), scan.node_span) || same_span(span, scan.node_span)) {
-                    scan.found = Val(edit(stmt_text_span(tables, src, stmt), classic_switch_source(tables, src, first, else_body, scan.head, scan.fresh)))
+        if {
+            view == .Switch(subject, arms, else_body, span) -> {
+                if {
+                    jfmt_is_subjectless_guard(subject, span) && switch_was_classic_if(tables, src, arms, span) -> {
+                        first: arms[0]
+                        if ast_expr(tables, first.cond) == .PatternTest(_, _, _, _) && (same_span(ast_expr_span(tables, first.cond), scan.node_span) || same_span(span, scan.node_span)) {
+                            scan.found = Val(edit(stmt_text_span(tables, src, stmt), classic_switch_source(tables, src, first, else_body, scan.head, scan.fresh)))
+                            return
+                        }
+                    }
+                    same_span(span, scan.node_span) -> {
+                        scan.found = Val(switch_arm_insert(src, arms, else_body, span, scan.head, scan.fresh))
+                        return
+                    }
+                }
+            }
+            view == .ComptimeSwitch(_, arms, else_body, span) -> {
+                if same_span(span, scan.node_span) {
+                    scan.found = Val(switch_arm_insert(src, arms, else_body, span, scan.head, scan.fresh))
                     return
                 }
-            } else if same_span(span, scan.node_span) {
-                scan.found = Val(switch_arm_insert(src, arms, else_body, span, scan.head, scan.fresh))
-                return
-            }
-        } else if view == .ComptimeSwitch(_, arms, else_body, span) {
-            if same_span(span, scan.node_span) {
-                scan.found = Val(switch_arm_insert(src, arms, else_body, span, scan.head, scan.fresh))
-                return
             }
         }
         stmt_each_body(tables, stmt, fn(body: [StmtNode]) { find_arm_insert(tables, src, body, ^scan) })
@@ -600,8 +634,18 @@ find_arm_insert: fn(tables: ASTTables, src: String, stmts: [StmtNode], scan: ^Ar
 
 switch_arm_insert: fn(src: String, arms: [SwitchArm], else_body: [StmtNode]?, span: Span, head: String, fresh: String) -> TextEdit {
     ^insert: dispatch_body_insert_offset(src, span)
-    if arms.len() > 0 { insert = line_after(src, arms[arms.len() - 1].span.end) } else if else_body == .Val(body) {
-        insert = if body.len() > 0 { line_start(src, jfmt_stmt_span(body[0]).start) } else { line_start(src, span.end) }
+    if {
+        arms.len() > 0 -> { insert = line_after(src, arms[arms.len() - 1].span.end) }
+        else_body == .Val(body) -> {
+            insert = if {
+                body.len() > 0 -> {
+                    line_start(src, jfmt_stmt_span(body[0]).start)
+                }
+                else -> {
+                    line_start(src, span.end)
+                }
+            }
+        }
     }
     indent: indentation_at(src, insert)
     edit(Span{start: insert, end: insert}, "{indent}{head} -> {{\n{indent}    {fresh}\n{indent}}}\n")
@@ -667,25 +711,42 @@ find_arm_span: fn(tables: ASTTables, src: String, stmts: [StmtNode], scan: ^ArmS
             return
         }
         view: ast_stmt(tables, stmt)
-        if view == .Switch(subject, arms, else_body, span) {
-            guard: jfmt_is_subjectless_guard(subject, span)
-            loop arm in arms {
-                classic: guard && jfmt_uses_classic_if_spelling(src.bytes(), span, ast_expr_span(tables, arm.cond))
-                arm_span: if classic { pattern_arm_edit_span(tables, src, arm.cond) } else { ast_expr_span(tables, arm.cond) }
-                if same_span(arm_span, scan.pattern_span) {
-                    scan.found = true
-                    scan.remove_span = if classic { stmt_text_span(tables, src, stmt) } else { arm_text_span(src, arm.span) }
-                    scan.only_arm = classic || (arms.len() == 1 && else_body == None)
-                    return
+        if {
+            view == .Switch(subject, arms, else_body, span) -> {
+                guard: jfmt_is_subjectless_guard(subject, span)
+                loop arm in arms {
+                    classic: guard && jfmt_uses_classic_if_spelling(src.bytes(), span, ast_expr_span(tables, arm.cond))
+                    arm_span: if {
+                        classic -> {
+                            pattern_arm_edit_span(tables, src, arm.cond)
+                        }
+                        else -> {
+                            ast_expr_span(tables, arm.cond)
+                        }
+                    }
+                    if same_span(arm_span, scan.pattern_span) {
+                        scan.found = true
+                        scan.remove_span = if {
+                            classic -> {
+                                stmt_text_span(tables, src, stmt)
+                            }
+                            else -> {
+                                arm_text_span(src, arm.span)
+                            }
+                        }
+                        scan.only_arm = classic || (arms.len() == 1 && else_body == None)
+                        return
+                    }
                 }
             }
-        } else if view == .ComptimeSwitch(_, arms, else_body, _) {
-            loop arm in arms {
-                if same_span(ast_expr_span(tables, arm.cond), scan.pattern_span) {
-                    scan.found = true
-                    scan.remove_span = arm_text_span(src, arm.span)
-                    scan.only_arm = arms.len() == 1 && else_body == None
-                    return
+            view == .ComptimeSwitch(_, arms, else_body, _) -> {
+                loop arm in arms {
+                    if same_span(ast_expr_span(tables, arm.cond), scan.pattern_span) {
+                        scan.found = true
+                        scan.remove_span = arm_text_span(src, arm.span)
+                        scan.only_arm = arms.len() == 1 && else_body == None
+                        return
+                    }
                 }
             }
         }
@@ -907,20 +968,31 @@ canvas_func_span: fn(function: Func) -> Span {
 
 find_func_by_name_span: fn(tables: ASTTables, items: [Item], name_span: Span) -> CanvasFunc? {
     loop item in items {
-        if item == .Func(function) {
-            if same_span(function.name_span, name_span) { return Val(canvas_func(tables, function)) }
-        } else if item == .Struct(structure) {
-            loop method in structure.methods {
-                if same_span(method.name_span, name_span) { return Val(canvas_func(tables, method)) }
+        if {
+            item == .Func(function) -> {
+                if same_span(function.name_span, name_span) {
+                    return Val(canvas_func(tables, function))
+                }
             }
-        } else if item == .Impl(implementation) {
-            loop method in implementation.methods {
-                if same_span(method.name_span, name_span) { return Val(canvas_func(tables, method)) }
+            item == .Struct(structure) -> {
+                loop method in structure.methods {
+                    if same_span(method.name_span, name_span) {
+                        return Val(canvas_func(tables, method))
+                    }
+                }
             }
-        } else if item == .CodeModule(code) {
-            if code.body == .Val(body) {
-                if find_func_by_name_span(tables, body, name_span) == .Val(found) {
-                    return Val(found)
+            item == .Impl(implementation) -> {
+                loop method in implementation.methods {
+                    if same_span(method.name_span, name_span) {
+                        return Val(canvas_func(tables, method))
+                    }
+                }
+            }
+            item == .CodeModule(code) -> {
+                if code.body == .Val(body) {
+                    if find_func_by_name_span(tables, body, name_span) == .Val(found) {
+                        return Val(found)
+                    }
                 }
             }
         }
@@ -930,25 +1002,32 @@ find_func_by_name_span: fn(tables: ASTTables, items: [Item], name_span: Span) ->
 
 find_func_containing_span: fn(tables: ASTTables, items: [Item], span: Span) -> CanvasFunc? {
     loop item in items {
-        if item == .Func(function) {
-            if span_within(span, canvas_func_span(function)) {
-                return Val(canvas_func(tables, function))
-            }
-        } else if item == .Struct(structure) {
-            loop method in structure.methods {
-                if span_within(span, canvas_func_span(method)) {
-                    return Val(canvas_func(tables, method))
+        if {
+            item == .Func(function) -> {
+                if span_within(span, canvas_func_span(function)) {
+                    return Val(canvas_func(tables, function))
                 }
             }
-        } else if item == .Impl(implementation) {
-            loop method in implementation.methods {
-                if span_within(span, canvas_func_span(method)) {
-                    return Val(canvas_func(tables, method))
+            item == .Struct(structure) -> {
+                loop method in structure.methods {
+                    if span_within(span, canvas_func_span(method)) {
+                        return Val(canvas_func(tables, method))
+                    }
                 }
             }
-        } else if item == .CodeModule(code) {
-            if code.body == .Val(body) {
-                if find_func_containing_span(tables, body, span) == .Val(found) { return Val(found) }
+            item == .Impl(implementation) -> {
+                loop method in implementation.methods {
+                    if span_within(span, canvas_func_span(method)) {
+                        return Val(canvas_func(tables, method))
+                    }
+                }
+            }
+            item == .CodeModule(code) -> {
+                if code.body == .Val(body) {
+                    if find_func_containing_span(tables, body, span) == .Val(found) {
+                        return Val(found)
+                    }
+                }
             }
         }
     }
@@ -1033,20 +1112,25 @@ source_expression_span: fn(tables: ASTTables, src: String, expression: ExprNode)
     view: ast_expr(tables, expression)
     ^start: span.start
     ^end: span.end
-    if view == .Call(call, _) {
-        start = call.name_span.start
-        end = ast_call_close_end(tables, call.name_span.start) ?? span.end
-    } else if view == .MethodCall(receiver, _, method_span, _, _, _, _) {
-        start = source_expression_span(tables, src, receiver).start
-        end = ast_call_close_end(tables, method_span.start) ?? span.end
-    } else if view == .Try(value, try_span, _, _, _, _) {
-        inner: source_expression_span(tables, src, value)
-        start = inner.start
-        end = if inner.end > try_span.end { inner.end } else { try_span.end }
-        bytes: src.bytes()
-        if end < bytes.len() && (Int{bytes[end]}) == 63 { end += 1 }
-    } else if view == .OrFallback(value, _, _, _, _) {
-        start = source_expression_span(tables, src, value).start
+    if {
+        view == .Call(call, _) -> {
+            start = call.name_span.start
+            end = ast_call_close_end(tables, call.name_span.start) ?? span.end
+        }
+        view == .MethodCall(receiver, _, method_span, _, _, _, _) -> {
+            start = source_expression_span(tables, src, receiver).start
+            end = ast_call_close_end(tables, method_span.start) ?? span.end
+        }
+        view == .Try(value, try_span, _, _, _, _) -> {
+            inner: source_expression_span(tables, src, value)
+            start = inner.start
+            end = if inner.end > try_span.end { inner.end } else { try_span.end }
+            bytes: src.bytes()
+            if end < bytes.len() && (Int{bytes[end]}) == 63 { end += 1 }
+        }
+        view == .OrFallback(value, _, _, _, _) -> {
+            start = source_expression_span(tables, src, value).start
+        }
     }
     Span{start: start, end: if end > start { end } else { start }}
 }
@@ -1113,16 +1197,24 @@ find_unquoted_byte: fn(src: String, start: Int, wanted: Int) -> Int? {
     loop cursor < bytes.len() {
         byte: Int{bytes[cursor]}
         following: if cursor + 1 < bytes.len() { Int{bytes[cursor + 1]} } else { 0 }
-        if comment {
-            if byte == 10 { comment = false }
-        } else if quote != 0 {
-            if escaped { escaped = false } else if byte == 92 { escaped = true } else if byte == quote {
-                quote = 0
+        if {
+            comment -> {
+                if byte == 10 { comment = false }
             }
-        } else if byte == 34 || byte == 39 { quote = byte } else if byte == 47 && following == 47 {
-            comment = true
-            cursor += 1
-        } else if byte == wanted { return Val(cursor) }
+            quote != 0 -> {
+                if {
+                    escaped -> { escaped = false }
+                    byte == 92 -> { escaped = true }
+                    byte == quote -> { quote = 0 }
+                }
+            }
+            byte == 34 || byte == 39 -> { quote = byte }
+            byte == 47 && following == 47 -> {
+                comment = true
+                cursor += 1
+            }
+            byte == wanted -> { return Val(cursor) }
+        }
         cursor += 1
     }
     None
@@ -1139,18 +1231,27 @@ matching_delimiter: fn(src: String, open: Int, opening: Int, closing: Int) -> In
     loop cursor < bytes.len() {
         byte: Int{bytes[cursor]}
         following: if cursor + 1 < bytes.len() { Int{bytes[cursor + 1]} } else { 0 }
-        if comment {
-            if byte == 10 { comment = false }
-        } else if quote != 0 {
-            if escaped { escaped = false } else if byte == 92 { escaped = true } else if byte == quote {
-                quote = 0
+        if {
+            comment -> {
+                if byte == 10 { comment = false }
             }
-        } else if byte == 34 || byte == 39 { quote = byte } else if byte == 47 && following == 47 {
-            comment = true
-            cursor += 1
-        } else if byte == opening { depth += 1 } else if byte == closing {
-            if depth > 0 { depth -= 1 }
-            if depth == 0 { return Val(cursor) }
+            quote != 0 -> {
+                if {
+                    escaped -> { escaped = false }
+                    byte == 92 -> { escaped = true }
+                    byte == quote -> { quote = 0 }
+                }
+            }
+            byte == 34 || byte == 39 -> { quote = byte }
+            byte == 47 && following == 47 -> {
+                comment = true
+                cursor += 1
+            }
+            byte == opening -> { depth += 1 }
+            byte == closing -> {
+                if depth > 0 { depth -= 1 }
+                if depth == 0 { return Val(cursor) }
+            }
         }
         cursor += 1
     }

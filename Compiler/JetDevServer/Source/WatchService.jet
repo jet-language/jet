@@ -352,10 +352,13 @@ WatchGraph: struct {
         visited[path] = true
         is_dir: watch_files.is_dir(path)
         exists: watch_files.exists(path)
-        if self.nodes.has_key(path) {
-            if exists { self.reshape(path, is_dir, false) }
-        } else {
-            self.nodes[path] = WatchNode{path: path, kind: RootKind.Asset, stamp: watch_stamp_missing(), is_dir: is_dir}
+        if {
+            self.nodes.has_key(path) -> {
+                if exists { self.reshape(path, is_dir, false) }
+            }
+            else -> {
+                self.nodes[path] = WatchNode{path: path, kind: RootKind.Asset, stamp: watch_stamp_missing(), is_dir: is_dir}
+            }
         }
         if !is_dir {
             return
@@ -382,11 +385,14 @@ WatchGraph: struct {
             expected_dir = node.is_dir && !node.stamp.exists
         }
         is_dir: watch_files.is_dir(path) || expected_dir
-        if self.nodes.has_key(path) {
-            if exists { self.reshape(path, is_dir, true) }
-        } else {
-            kind: if is_dir { RootKind.Asset } else { WatchGraph.classify(path) }
-            self.nodes[path] = WatchNode{path: path, kind: kind, stamp: watch_stamp_missing(), is_dir: is_dir}
+        if {
+            self.nodes.has_key(path) -> {
+                if exists { self.reshape(path, is_dir, true) }
+            }
+            else -> {
+                kind: if is_dir { RootKind.Asset } else { WatchGraph.classify(path) }
+                self.nodes[path] = WatchNode{path: path, kind: kind, stamp: watch_stamp_missing(), is_dir: is_dir}
+            }
         }
         self.link_from_entry(path)
         if !is_dir {
@@ -490,8 +496,9 @@ WatchGraph: struct {
         checked: checker.check(entry, [JetDriverSourceDocument]{})
         ^seen: [String:Bool]{}
         loop loaded in checked.modules {
-            if loaded.physical_path != "" { seen[loaded.physical_path] = true } else if loaded.path != "" {
-                seen[loaded.path] = true
+            if {
+                loaded.physical_path != "" -> { seen[loaded.physical_path] = true }
+                loaded.path != "" -> { seen[loaded.path] = true }
             }
         }
         ^dependencies: seen.keys().to_list()
@@ -534,11 +541,14 @@ WatchGraph: struct {
         visited[path] = true
         exists: watch_files.exists(path)
         is_dir: watch_files.is_dir(path) || (dir_hint && !exists)
-        if self.nodes.has_key(path) {
-            if exists { self.reshape(path, is_dir, true) }
-        } else {
-            kind: if is_dir { RootKind.Asset } else { WatchGraph.classify(path) }
-            self.upsert_with_dir_hint(path, kind, dir_hint && !exists)
+        if {
+            self.nodes.has_key(path) -> {
+                if exists { self.reshape(path, is_dir, true) }
+            }
+            else -> {
+                kind: if is_dir { RootKind.Asset } else { WatchGraph.classify(path) }
+                self.upsert_with_dir_hint(path, kind, dir_hint && !exists)
+            }
         }
         if register_root && dir_hint { self.mark_runtime_root(path) }
         self.link_from_entry(path)
@@ -712,13 +722,16 @@ watch_scan_method: fn(bytes: [U8], method: String, is_dir: Bool, inputs: ^[Strin
             skip
         }
         cursor = watch_skip_space(bytes, cursor + 1)
-        if watch_quoted_literal(bytes, cursor) == .Val(quoted) {
-            value: quoted.value
-            if value != "" && !value.contains("{{") && !value.contains("}}") && !value.contains("://") {
-                inputs[value] = (inputs.get(value) ?? false) || is_dir
+        if {
+            watch_quoted_literal(bytes, cursor) == .Val(quoted) -> {
+                value: quoted.value
+                if value != "" && !value.contains("{{") && !value.contains("}}") && !value.contains("://") {
+                    inputs[value] = (inputs.get(value) ?? false) || is_dir
+                }
+                offset = quoted.end + 1
             }
-            offset = quoted.end + 1
-        } else { offset = cursor + 1 }
+            else -> { offset = cursor + 1 }
+        }
     }
 }
 
@@ -728,9 +741,13 @@ watch_quoted_literal: fn(bytes: [U8], start: Int) -> WatchQuoted? {
     if quote != 39 && quote != 34 { return None }
     ^cursor: start + 1
     loop cursor < bytes.len() {
-        if bytes[cursor] == 92 { cursor += 2 } else if bytes[cursor] == quote {
-            return Val(WatchQuoted{value: watch_text(bytes, start + 1, cursor), end: cursor})
-        } else { cursor += 1 }
+        if {
+            bytes[cursor] == 92 -> { cursor += 2 }
+            bytes[cursor] == quote -> {
+                return Val(WatchQuoted{value: watch_text(bytes, start + 1, cursor), end: cursor})
+            }
+            else -> { cursor += 1 }
+        }
     }
     None
 }
@@ -794,14 +811,17 @@ watch_extract_values: fn(source: String, keyword: String, delimiter: Int, option
             skip
         }
         ^cursor: watch_skip_space(lower, after_keyword)
-        if delimiter != 0 {
-            if cursor >= lower.len() || (Int{lower[cursor]}) != delimiter {
-                offset = after_keyword
-                skip
+        if {
+            delimiter != 0 -> {
+                if cursor >= lower.len() || (Int{lower[cursor]}) != delimiter {
+                    offset = after_keyword
+                    skip
+                }
+                cursor = watch_skip_space(lower, cursor + 1)
             }
-            cursor = watch_skip_space(lower, cursor + 1)
-        } else if optional_parentheses && cursor < lower.len() && lower[cursor] == 40 {
-            cursor = watch_skip_space(lower, cursor + 1)
+            optional_parentheses && cursor < lower.len() && lower[cursor] == 40 -> {
+                cursor = watch_skip_space(lower, cursor + 1)
+            }
         }
         ^quote: 0
         if cursor < bytes.len() && (bytes[cursor] == 39 || bytes[cursor] == 34) {
@@ -815,21 +835,25 @@ watch_extract_values: fn(source: String, keyword: String, delimiter: Int, option
         ^value_end: cursor
         loop value_end < bytes.len() {
             byte: bytes[value_end]
-            if quote != 0 {
-                if (Int{byte}) == quote { break }
-            } else if watch_is_space(byte) || byte == 62 || (delimiter == 40 && byte == 41) {
-                break
+            if {
+                quote != 0 -> {
+                    if (Int{byte}) == quote { break }
+                }
+                watch_is_space(byte) || byte == 62 || (delimiter == 40 && byte == 41) -> { break }
             }
             value_end += 1
         }
         if cursor < value_end {
             value: watch_text(bytes, cursor, value_end)
-            if split_srcset {
-                loop candidate in value.split(",").to_list() {
-                    word: watch_first_word(candidate)
-                    if word != "" { out.push(word) }
+            if {
+                split_srcset -> {
+                    loop candidate in value.split(",").to_list() {
+                        word: watch_first_word(candidate)
+                        if word != "" { out.push(word) }
+                    }
                 }
-            } else { out.push(value) }
+                else -> { out.push(value) }
+            }
         }
         offset = value_end + 1
     }
@@ -952,9 +976,12 @@ WatchSession: struct {
         stale: generation <= self.applied_generation
         if !stale {
             loop row in rows {
-                if self.graph.nodes.has_key(row.path) {
-                    self.graph.set_stamp(row.path, watch_stamp_capture(row.path))
-                } else { self.graph.upsert(row.path, WatchGraph.classify(row.path)) }
+                if {
+                    self.graph.nodes.has_key(row.path) -> {
+                        self.graph.set_stamp(row.path, watch_stamp_capture(row.path))
+                    }
+                    else -> { self.graph.upsert(row.path, WatchGraph.classify(row.path)) }
+                }
             }
         }
         dev_entries: watch_dev_entries(rows, stale)

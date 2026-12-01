@@ -199,19 +199,24 @@ canvas_game_facts: fn(source_id: String, src: String, entry_module: JetDriverDoc
 
 collect_game_items: fn(tables: ASTTables, items: [Item], source_id: String, src: String, out: ^[CanvasGameFact]) {
     loop item in items {
-        if item == .Func(function) {
-            ast_visit_body(tables, function.body, fn(expression: ExprNode) { note_game_call(tables, ^out, source_id, src, expression) }, true)
-        } else if item == .Struct(structure) {
-            loop method in structure.methods {
-                ast_visit_body(tables, method.body, fn(expression: ExprNode) { note_game_call(tables, ^out, source_id, src, expression) }, true)
+        if {
+            item == .Func(function) -> {
+                ast_visit_body(tables, function.body, fn(expression: ExprNode) { note_game_call(tables, ^out, source_id, src, expression) }, true)
             }
-        } else if item == .Impl(implementation) {
-            loop method in implementation.methods {
-                ast_visit_body(tables, method.body, fn(expression: ExprNode) { note_game_call(tables, ^out, source_id, src, expression) }, true)
+            item == .Struct(structure) -> {
+                loop method in structure.methods {
+                    ast_visit_body(tables, method.body, fn(expression: ExprNode) { note_game_call(tables, ^out, source_id, src, expression) }, true)
+                }
             }
-        } else if item == .CodeModule(module_value) {
-            if module_value.body == .Val(body) {
-                collect_game_items(tables, body, source_id, src, ^out)
+            item == .Impl(implementation) -> {
+                loop method in implementation.methods {
+                    ast_visit_body(tables, method.body, fn(expression: ExprNode) { note_game_call(tables, ^out, source_id, src, expression) }, true)
+                }
+            }
+            item == .CodeModule(module_value) -> {
+                if module_value.body == .Val(body) {
+                    collect_game_items(tables, body, source_id, src, ^out)
+                }
             }
         }
     }
@@ -226,31 +231,39 @@ note_game_call: fn(tables: ASTTables, out: ^[CanvasGameFact], source_id: String,
         ^field: ""
         ^value_source: ""
         ^field_span: Span?{None}
-        if (method == "image" || method == "sound") && game_assets_receiver(tables, receiver) {
-            if args.len() == 0 {
-                return
-            }
-            span: ast_expr_span(tables, args[0].expr)
-            operation = "scene.assets.{method}"
-            field = "path"
-            value_source = snippet(src, span)
-            field_span = Val(span)
-        } else if method == "component" {
-            operation = "scene.component"
-            field = "component"
-            if type_args.len() > 0 || owner_type_args.len() > 0 {
-                written: if type_args.len() > 0 { type_args[0] } else { owner_type_args[0] }
-                value_source = type_name(written)
-                field_span = game_type_name_span(src, source_span, method_span, value_source)
-            } else if args.len() > 0 {
+        if {
+            (method == "image" || method == "sound") && game_assets_receiver(tables, receiver) -> {
+                if args.len() == 0 {
+                    return
+                }
                 span: ast_expr_span(tables, args[0].expr)
+                operation = "scene.assets.{method}"
+                field = "path"
                 value_source = snippet(src, span)
                 field_span = Val(span)
-            } else {
+            }
+            method == "component" -> {
+                operation = "scene.component"
+                field = "component"
+                if {
+                    type_args.len() > 0 || owner_type_args.len() > 0 -> {
+                        written: if type_args.len() > 0 { type_args[0] } else { owner_type_args[0] }
+                        value_source = type_name(written)
+                        field_span = game_type_name_span(src, source_span, method_span, value_source)
+                    }
+                    args.len() > 0 -> {
+                        span: ast_expr_span(tables, args[0].expr)
+                        value_source = snippet(src, span)
+                        field_span = Val(span)
+                    }
+                    else -> {
+                        return
+                    }
+                }
+            }
+            else -> {
                 return
             }
-        } else {
-            return
         }
         authored_instance_id: "{source_id}:game:{operation}:{source_span.start}-{source_span.end}"
         out.push(
@@ -302,14 +315,20 @@ call_close_after: fn(src: String, from: Int) -> Int? {
     loop index in open..<bytes.len() {
         byte: Int{bytes[index]}
         if in_string {
-            if escaped { escaped = false } else if byte == 92 { escaped = true } else if byte == 34 {
-                in_string = false
+            if {
+                escaped -> { escaped = false }
+                byte == 92 -> { escaped = true }
+                byte == 34 -> { in_string = false }
             }
             skip
         }
-        if byte == 34 { in_string = true } else if byte == 40 { depth += 1 } else if byte == 41 {
-            depth -= 1
-            if depth == 0 { return Val(index + 1) }
+        if {
+            byte == 34 -> { in_string = true }
+            byte == 40 -> { depth += 1 }
+            byte == 41 -> {
+                depth -= 1
+                if depth == 0 { return Val(index + 1) }
+            }
         }
     }
     None
@@ -347,32 +366,38 @@ collect_module_interfaces: fn(doc_module: JetDriverDocModule, out: ^[String]) {
 // `scope` is the enclosing code modules' dotted prefix, `""` at the top.
 collect_interface_facts: fn(items: [Item], out: ^[String], scope: String, src: String, module_index: Int, module_alias: String, ledger: NameLedger) {
     loop item in items {
-        if item == .Trait(definition) {
-            out.push(trait_fact_json(src, definition, source_item_path(ledger, module_index, module_alias, definition.name, definition.name_span, scope)))
-        } else if item == .Impl(implementation) {
-            if implementation.trait_name == .Val(trait_name) && !implementation.is_generated_serde {
-                type_path: source_item_path(ledger, module_index, module_alias, implementation.type_name, implementation.type_span, scope)
-                trait_path: source_item_path(ledger, module_index, module_alias, trait_name, implementation.trait_span ?? implementation.type_span, scope)
-                out.push(trait_impl_fact_json(type_path, trait_path, implementation.methods, implementation.assoc_type_impls, implementation.delegation_field, implementation.type_span))
+        if {
+            item == .Trait(definition) -> {
+                out.push(trait_fact_json(src, definition, source_item_path(ledger, module_index, module_alias, definition.name, definition.name_span, scope)))
             }
-        } else if item == .Struct(structure) {
-            loop block in structure.trait_impls {
-                if block.compiler_generated { skip }
-                type_path: source_item_path(ledger, module_index, module_alias, structure.name, structure.name_span, scope)
-                trait_path: source_item_path(ledger, module_index, module_alias, block.trait_name, block.trait_span, scope)
-                out.push(trait_impl_fact_json(type_path, trait_path, block.methods, block.assoc_type_impls, block.delegation_field, block.trait_span))
+            item == .Impl(implementation) -> {
+                if implementation.trait_name == .Val(trait_name) && !implementation.is_generated_serde {
+                    type_path: source_item_path(ledger, module_index, module_alias, implementation.type_name, implementation.type_span, scope)
+                    trait_path: source_item_path(ledger, module_index, module_alias, trait_name, implementation.trait_span ?? implementation.type_span, scope)
+                    out.push(trait_impl_fact_json(type_path, trait_path, implementation.methods, implementation.assoc_type_impls, implementation.delegation_field, implementation.type_span))
+                }
             }
-        } else if item == .Enum(definition) {
-            loop block in definition.trait_impls {
-                if block.compiler_generated { skip }
-                type_path: source_item_path(ledger, module_index, module_alias, definition.name, definition.name_span, scope)
-                trait_path: source_item_path(ledger, module_index, module_alias, block.trait_name, block.trait_span, scope)
-                out.push(trait_impl_fact_json(type_path, trait_path, block.methods, block.assoc_type_impls, block.delegation_field, block.trait_span))
+            item == .Struct(structure) -> {
+                loop block in structure.trait_impls {
+                    if block.compiler_generated { skip }
+                    type_path: source_item_path(ledger, module_index, module_alias, structure.name, structure.name_span, scope)
+                    trait_path: source_item_path(ledger, module_index, module_alias, block.trait_name, block.trait_span, scope)
+                    out.push(trait_impl_fact_json(type_path, trait_path, block.methods, block.assoc_type_impls, block.delegation_field, block.trait_span))
+                }
             }
-        } else if item == .CodeModule(module_value) {
-            if module_value.body == .Val(body) {
-                nested_scope: "{scope}{module_value.name}."
-                collect_interface_facts(body, ^out, nested_scope, src, module_index, module_alias, ledger)
+            item == .Enum(definition) -> {
+                loop block in definition.trait_impls {
+                    if block.compiler_generated { skip }
+                    type_path: source_item_path(ledger, module_index, module_alias, definition.name, definition.name_span, scope)
+                    trait_path: source_item_path(ledger, module_index, module_alias, block.trait_name, block.trait_span, scope)
+                    out.push(trait_impl_fact_json(type_path, trait_path, block.methods, block.assoc_type_impls, block.delegation_field, block.trait_span))
+                }
+            }
+            item == .CodeModule(module_value) -> {
+                if module_value.body == .Val(body) {
+                    nested_scope: "{scope}{module_value.name}."
+                    collect_interface_facts(body, ^out, nested_scope, src, module_index, module_alias, ledger)
+                }
             }
         }
     }

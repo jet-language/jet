@@ -278,10 +278,14 @@ impl ResidentDevSession {
             same_identity = published.source_id == Val(identity.source_id) && published.build_id == Val(identity.build_id)
         }
         ^reason: String?{None}
-        if !same_identity { reason = Val("resident source/build identity differs from recording") } else if expected_sequence != actual_sequence {
-            reason = Val("resident event tail differs from recording")
-        } else if state.recording.projection(state.cursor) == .Err(error) {
-            reason = Val("{error}")
+        if {
+            !same_identity -> {
+                reason = Val("resident source/build identity differs from recording")
+            }
+            expected_sequence != actual_sequence -> {
+                reason = Val("resident event tail differs from recording")
+            }
+            state.recording.projection(state.cursor) == .Err(error) -> { reason = Val("{error}") }
         }
         truncation: state.recording.truncation()
         Ok(DevtoolsRecordingDivergence{divergent: reason != None, reason: reason, identity: identity, expected_sequence: expected_sequence, actual_sequence: actual_sequence, retained_events: state.recording.events.len(), dropped_events: truncation.dropped_events, truncation: truncation})
@@ -393,25 +397,28 @@ impl ResidentDevSession {
         if !clear && panel_id == None && item_key == None {
             return Err("devtools selection has no selected value")
         }
-        if clear {
-            self.selected_source_id = ""
-            self.selected_output_name = ""
-            self.selected_target_name = ""
-            self.devtools.set_selection(None)
-        } else {
-            ^source: session_selection_field(object, nested, "source_id")
-            if source == None { source = item_key }
-            if source == .Val(selected) { self.select_project_source(selected) }
-            ^run_target: session_selection_field(object, nested, "target")
-            if run_target == None { run_target = panel_id }
-            self.select_output_values(session_selection_field(object, nested, "output"), run_target)
-            ^selected_panel: panel_id ?? ""
-            ^selected_item: item_key
-            if self.devtools.selection() == .Val(prior) {
-                if panel_id == None { selected_panel = prior.panel_id }
-                if item_key == None { selected_item = prior.item_key }
+        if {
+            clear -> {
+                self.selected_source_id = ""
+                self.selected_output_name = ""
+                self.selected_target_name = ""
+                self.devtools.set_selection(None)
             }
-            self.devtools.set_selection(Val(JetDevtoolsSelection.new(selected_panel, selected_item)))
+            else -> {
+                ^source: session_selection_field(object, nested, "source_id")
+                if source == None { source = item_key }
+                if source == .Val(selected) { self.select_project_source(selected) }
+                ^run_target: session_selection_field(object, nested, "target")
+                if run_target == None { run_target = panel_id }
+                self.select_output_values(session_selection_field(object, nested, "output"), run_target)
+                ^selected_panel: panel_id ?? ""
+                ^selected_item: item_key
+                if self.devtools.selection() == .Val(prior) {
+                    if panel_id == None { selected_panel = prior.panel_id }
+                    if item_key == None { selected_item = prior.item_key }
+                }
+                self.devtools.set_selection(Val(JetDevtoolsSelection.new(selected_panel, selected_item)))
+            }
         }
         panel_json: if clear { "null" } else { session_optional_json(panel_id) }
         item_json: if clear { "null" } else { session_optional_json(item_key) }
