@@ -150,7 +150,7 @@ rt_text_copy_into: fn(out: I64, ptr: I64, len: I64) {
         rt_text_put_compact(out, payload, len)
         return
     }
-    rt_text_settle(out, rt_text_copy(ptr, len))
+    jet_rt_string_builder_finish_into(out, rt_text_copy(ptr, len))
 }
 
 // Whether `value` is a layout A value (inline, owned or a view), not a handle.
@@ -1039,15 +1039,15 @@ rt_text_valid_run: fn(ptr: I64, len: I64) -> I64 {
     at
 }
 
-rt_text_lossy: fn(ptr: I64, len: I64) -> I64 {
-    // Valid static text uses a single buffer allocation and no builder growth.
-    ^at: rt_text_valid_run(ptr, len)
-    if at == len { return rt_text_copy(ptr, len) }
-    result: jet_rt_string_builder_new()
+// Appends to builder `result` the lossy reading of the `len` bytes at `ptr`
+// (each broken sequence U+FFFD), whose first `valid` bytes are valid; on a stop
+// `result` is dropped and the answer is false.
+rt_text_lossy_rest: fn(result: I64, ptr: I64, len: I64, valid: I64) -> Bool {
+    ^at: valid
     rt_text_append(result, ptr, at)
     if (scheduler_stop_pending() != I64{0}) {
         jet_rt_string_drop(result)
-        return I64{0}
+        return false
     }
     loop at < len {
         width: rt_text_valid_width(wrapping(ptr + at), len - at, I64{1})
@@ -1065,10 +1065,35 @@ rt_text_lossy: fn(ptr: I64, len: I64) -> I64 {
         }
         if (scheduler_stop_pending() != I64{0}) {
             jet_rt_string_drop(result)
-            return I64{0}
+            return false
         }
     }
+    true
+}
+
+rt_text_lossy: fn(ptr: I64, len: I64) -> I64 {
+    // Valid static text uses a single buffer allocation and no builder growth.
+    at: rt_text_valid_run(ptr, len)
+    if at == len { return rt_text_copy(ptr, len) }
+    result: jet_rt_string_builder_new()
+    if !rt_text_lossy_rest(result, ptr, len, at) { return I64{0} }
     result
+}
+
+// The lossy reading of the `len` bytes at `ptr` as the value at `out`:
+// valid bytes are one copy (rt_text_copy_into); a stop leaves the empty text.
+rt_text_lossy_into: fn(out: I64, ptr: I64, len: I64) {
+    at: rt_text_valid_run(ptr, len)
+    if (at == len) {
+        rt_text_copy_into(out, ptr, len)
+        return
+    }
+    result: jet_rt_string_builder_new()
+    if !rt_text_lossy_rest(result, ptr, len, at) {
+        rt_text_put_inline(out, I64{0}, I64{0})
+        return
+    }
+    jet_rt_string_builder_finish_into(out, result)
 }
 
 // The handle of `len` bytes at `ptr`, for the C witnesses whose runtime
@@ -2131,14 +2156,6 @@ rt_text_before_end: fn(value: I64, needle: I64) -> I64 {
     found
 }
 
-rt_text_after: fn(value: I64, needle: I64) -> I64 {
-    rt_text_slice(value, rt_text_after_start(value, needle), rt_text_len(value))
-}
-
-rt_text_before: fn(value: I64, needle: I64) -> I64 {
-    rt_text_slice(value, I64{0}, rt_text_before_end(value, needle))
-}
-
 // Where `value.trim()` starts: past the leading white space.
 rt_text_trim_start: fn(value: I64) -> I64 {
     data_value: rt_text_data(value)
@@ -2166,18 +2183,6 @@ rt_text_trim_end: fn(value: I64, start: I64) -> I64 {
     end
 }
 
-rt_text_trim: fn(value: I64) -> I64 {
-    start: rt_text_trim_start(value)
-    end: rt_text_trim_end(value, start)
-    // Nothing to trim: the text is its own result, shared, not copied.
-    if (start == I64{0} && end == rt_text_len(value)) { return rt_text_clone(value) }
-    rt_text_slice(value, start, end)
-}
-
-rt_string_after: fn(value: I64, needle: I64) -> I64 { rt_text_after(value, needle) }
-
-rt_string_before: fn(value: I64, needle: I64) -> I64 { rt_text_before(value, needle) }
-
 rt_text_push_word: fn(target: I64, word: I64, len: I64) {
     ^rest: word
     ^at: I64{0}
@@ -2204,52 +2209,11 @@ rt_text_push_number: fn(target: I64, value: I64) {
     }
 }
 
-rt_string_slice_range: fn(value: I64, start: I64, end: I64, exclusive: U8, file: I64, file_len: I64, line: I64) -> I64 {
-    if (exclusive != U8{0} && start >= I64{0} && start <= end) {
-        len: rt_text_len(value)
-        cap: rt_text_word(wrapping(value + I64{16}))
-        if (cap > I64{0} && len < I64{2147483648}) {
-            prefix: rt_text_cache_prefix(rt_text_word(wrapping(value + I64{24})))
-            if (end <= prefix) {
-                slice_len: end - start
-                if (slice_len == I64{0}) { return rt_static_text("") }
-                src: wrapping(rt_text_data(value) + start)
-                if (slice_len <= RT_TEXT_INLINE) {
-                    block: jet_rt_alloc_8(RT_TEXT_BLOCK)
-                    if (block == I64{0}) { return I64{0} }
-                    header: rt_text_block_init(block)
-                    dst: wrapping(header + I64{48})
-                    rt_text_store(wrapping(header + I64{8}), slice_len)
-                    rt_text_store(wrapping(header + I64{24}), (wrapping(slice_len + I64{1}) << I64{32}) | slice_len)
-                    if (slice_len < I64{8}) {
-                        word: if ((src & I64{4095}) <= I64{4088}) { rt_text_word(src) & wrapping((I64{1} << (slice_len * I64{8})) - I64{1}) } else { rt_text_short_word(src, slice_len) }
-                        rt_text_store(dst, word)
-                    } else if (slice_len == I64{8}) { rt_text_store(dst, rt_text_word(src)) } else {
-                        words: slice_len & I64{-8}
-                        ^at: I64{0}
-                        loop at < words {
-                            rt_text_store(wrapping(dst + at), rt_text_word(wrapping(src + at)))
-                            at = wrapping(at + I64{8})
-                        }
-                        if (at < slice_len) {
-                            last: wrapping(slice_len - I64{8})
-                            rt_text_store(wrapping(dst + last), rt_text_word(wrapping(src + last)))
-                        }
-                    }
-                    return header
-                }
-            }
-        }
-    }
-    rt_text_slice_range(value, start, end, exclusive, file, file_len, line, false, I64{0})
-}
-
 // Walks the scalars only up to the slice's end, and copies only the slice.
 // Within a heap text's known ASCII prefix (rt_text_cache_home) scalar
 // indices are byte offsets; a slice extends that prefix only over the bytes
-// it reaches. With `out` 0 the slice is a fresh handle (0 on the stop);
-// otherwise it is the value at `out` (rt_text_slice_into; the empty text on
-// the stop), and the result is 1, or 0 on the stop.
+// it reaches. The slice is the value at `out` (rt_text_slice_into; the
+// empty text on the stop), and the result is 1, or 0 on the stop.
 rt_text_slice_range: fn(value: I64, start: I64, end: I64, exclusive: U8, file: I64, file_len: I64, line: I64, builtin: Bool, out: I64) -> I64 {
     data_value: rt_text_data(value)
     len: rt_text_len(value)
@@ -2276,17 +2240,8 @@ rt_text_slice_range: fn(value: I64, start: I64, end: I64, exclusive: U8, file: I
             }
         }
         if (past <= prefix) {
-            if (out != I64{0}) {
-                rt_text_slice_into(out, value, start, past)
-                return I64{1}
-            }
-            // An ASCII slice is counted already: its scalars are its bytes.
-            part: rt_text_slice(value, start, past)
-            part_home: if (part == I64{0}) { I64{0} } else { rt_text_cache_home(part, past - start) }
-            if (part_home != I64{0}) {
-                rt_text_cache_store(part_home, past - start, past - start + I64{1})
-            }
-            return part
+            rt_text_slice_into(out, value, start, past)
+            return I64{1}
         }
         first = if (start <= prefix) { start } else { rt_text_skip(data_value, len, prefix, start - prefix) }
         if (first >= I64{0}) { at = rt_text_skip(data_value, len, first, end - start) }
@@ -2316,14 +2271,11 @@ rt_text_slice_range: fn(value: I64, start: I64, end: I64, exclusive: U8, file: I
         // The published stop copied the reason; these two builders remain ours.
         jet_rt_string_drop(message)
         jet_rt_string_drop(location)
-        if (out != I64{0}) { rt_text_settle(out, I64{0}) }
+        rt_text_put_inline(out, I64{0}, I64{0})
         return I64{0}
     }
-    if (out != I64{0}) {
-        rt_text_slice_into(out, value, first, at)
-        return I64{1}
-    }
-    rt_text_slice(value, first, at)
+    rt_text_slice_into(out, value, first, at)
+    I64{1}
 }
 
 // Split state: owned text, owned separator, then the split cursor
@@ -2598,25 +2550,6 @@ rt_text_c_ready: fn(owner: I64) {
     sync_store(home, rt_text_word(home) | RT_TEXT_C_READY)
 }
 
-rt_c_string_unpack: fn(ptr: I64) -> I64 {
-    if (ptr == I64{0}) {
-        rt_c_string_stop(I64{1})
-        return I64{0}
-    }
-    ^len: I64{0}
-    loop rt_text_byte(wrapping(ptr + len)) != (I64{0}) {
-        // UTF-8 is at most four bytes. The validator rejects NUL as a
-        // continuation before reading any byte beyond that terminator.
-        width: rt_text_valid_width(wrapping(ptr + len), I64{4}, I64{1})
-        if (width < I64{0}) {
-            rt_c_string_stop(I64{2})
-            return I64{0}
-        }
-        len += width
-    }
-    rt_text_copy(ptr, len)
-}
-
 // After the C call: a lent pointer `ptr` (`text`'s own bytes) gives its
 // claimed terminator byte back when no holder claimed past it since, unless
 // `text` covers its owner's whole text, whose terminator stays
@@ -2658,13 +2591,7 @@ rt_text_settle_kept: fn(out: I64, handle: I64) {
     rt_text_store(wrapping(out + I64{16}), rt_text_owner_tag(RT_TEXT_VALUE_OWNED, handle))
 }
 
-#Export(c) jet_rt_string_from_static_into: fn(out: I64, ptr: I64, len: I64) {
-    if (len <= RT_TEXT_VALUE_INLINE_MAX && rt_text_valid_run(ptr, len) == len) {
-        rt_text_put_inline(out, ptr, len)
-        return
-    }
-    rt_text_settle(out, rt_text_lossy(ptr, len))
-}
+#Export(c) jet_rt_string_from_static_into: fn(out: I64, ptr: I64, len: I64) { rt_text_lossy_into(out, ptr, len) }
 
 rt_text_concat_into: fn(out: I64, left: I64, right: I64, served: Bool) {
     left_len: rt_text_len(left)
@@ -2673,7 +2600,7 @@ rt_text_concat_into: fn(out: I64, left: I64, right: I64, served: Bool) {
         rt_text_store_words(out, rt_text_inline_pair(rt_text_data(left), left_len, rt_text_data(right), right_len))
         return
     }
-    rt_text_settle(out, rt_text_concat(left, right, if served { alloc_user_current(I64{8}) } else { I64{0} }))
+    jet_rt_string_builder_finish_into(out, rt_text_concat(left, right, if served { alloc_user_current(I64{8}) } else { I64{0} }))
 }
 
 #Export(c) jet_rt_string_concat_into: fn(out: I64, left: I64, right: I64) { rt_text_concat_into(out, left, right, false) }
@@ -2794,7 +2721,7 @@ rt_text_grow_into: fn(out: I64, value: I64, piece: I64, extra: I64, front: Bool,
     }
     rt_text_store(wrapping(fresh + I64{8}), total)
     jet_rt_string_drop(value)
-    rt_text_settle(out, fresh)
+    jet_rt_string_builder_finish_into(out, fresh)
     true
 }
 
@@ -2936,7 +2863,7 @@ rt_text_reopen_into: fn(value: I64, served: Bool) -> I64 {
 rt_text_reopen_done_into: fn(out: I64, sink: I64, served: Bool) {
     if (sink == I64{0}) { return }
     if (rt_text_word(out) == I64{0} && rt_text_word(wrapping(out + I64{8})) == I64{0} && rt_text_word(wrapping(out + I64{16})) == I64{0}) {
-        rt_text_settle(out, sink)
+        jet_rt_string_builder_finish_into(out, sink)
         return
     }
     _: rt_text_append_into(out, out, sink, served)
@@ -3033,6 +2960,17 @@ rt_text_move_into: fn(out: I64, value: I64, serve: Bool) {
 
 #Export(c) jet_rt_string_serve_into: fn(out: I64, value: I64) { rt_text_move_into(out, value, true) }
 
+// Opens the 24 bytes at `out` as an empty value sink whose owner, once the
+// text outgrows the inline bytes, comes from the heap (RT_TEXT_SINK_HEAP):
+// a runtime render writes its text straight into the value it answers and
+// closes it with jet_rt_string_builder_finish_into(out, out). Only a render
+// whose inputs do not lie in `out` writes this way.
+rt_text_sink_open: fn(out: I64) {
+    rt_text_store(out, I64{0})
+    rt_text_store(wrapping(out + I64{8}), I64{0})
+    rt_text_store(wrapping(out + I64{16}), RT_TEXT_VALUE_INLINE | RT_TEXT_SINK_HEAP)
+}
+
 // The text builder `target` made, as the value at `out`: a handle (0 after
 // a failed allocation) settles (rt_text_settle); a value sink
 // (rt_sink_append) still inline is that value, RT_TEXT_SINK_HEAP cleared,
@@ -3109,4 +3047,25 @@ rt_text_cut_views_into: fn(out: I64, value: I64, found: I64, after: I64) -> I64 
     rt_text_slice_range(value, start, end, exclusive, file, file_len, line, false, out)
 }
 
-#Export(c) jet_rt_c_string_unpack_into: fn(out: I64, ptr: I64) { rt_text_settle(out, rt_c_string_unpack(ptr)) }
+// The NUL-terminated UTF-8 at `ptr` as a fresh value at `out`; a null
+// pointer or invalid UTF-8 stops, leaving the empty text.
+#Export(c) jet_rt_c_string_unpack_into: fn(out: I64, ptr: I64) {
+    if (ptr == I64{0}) {
+        rt_c_string_stop(I64{1})
+        rt_text_put_inline(out, I64{0}, I64{0})
+        return
+    }
+    ^len: I64{0}
+    loop rt_text_byte(wrapping(ptr + len)) != (I64{0}) {
+        // UTF-8 is at most four bytes. The validator rejects NUL as a
+        // continuation before reading any byte beyond that terminator.
+        width: rt_text_valid_width(wrapping(ptr + len), I64{4}, I64{1})
+        if (width < I64{0}) {
+            rt_c_string_stop(I64{2})
+            rt_text_put_inline(out, I64{0}, I64{0})
+            return
+        }
+        len += width
+    }
+    rt_text_copy_into(out, ptr, len)
+}

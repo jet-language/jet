@@ -157,69 +157,58 @@ unicode_ascii_upper_bits: fn(word: I64) -> I64 {
 
 unicode_ascii_upper: fn(byte: I64) -> Bool { byte >= I64{65} && byte <= I64{90} }
 
-// The lowercase of an ASCII text: A-Z gain 32, every other byte stays (the
-// Unicode mapping of an ASCII scalar is exactly that). A text without A-Z is
-// its own lowercase and is shared, not copied. -1 when a byte is not ASCII.
-unicode_ascii_lower: fn(value: I64, data_value: I64, length: I64) -> I64 {
+// The lowercase of an ASCII text as the value at `out`: A-Z gain 32, every
+// other byte stays (the Unicode mapping of an ASCII scalar is exactly that).
+// A text without A-Z is its own lowercase and is shared, not copied; the
+// lowered bytes are rewritten in place in a fresh copy (rt_text_copy_into),
+// which owns its buffer alone. False, with `out` untouched, when a byte is
+// not ASCII.
+unicode_ascii_lower_into: fn(out: I64, value: I64, data_value: I64, length: I64) -> Bool {
     words: wrapping(length - (length & I64{7}))
     ^upper: false
     ^at: I64{0}
     loop at < words {
         word: rt_text_word(wrapping(data_value + at))
-        if (word & I64{-9187201950435737472} != I64{0}) { return I64{-1} }
+        if (word & I64{-9187201950435737472} != I64{0}) { return false }
         if (unicode_ascii_upper_bits(word) != I64{0}) { upper = true }
         at = wrapping(at + I64{8})
     }
     loop at < length {
         byte: rt_text_byte(wrapping(data_value + at))
-        if (byte >= I64{128}) { return I64{-1} }
+        if (byte >= I64{128}) { return false }
         if unicode_ascii_upper(byte) { upper = true }
         at = wrapping(at + I64{1})
     }
-    if !upper { return rt_text_clone(value) }
-    lowered: rt_text_with_length(length, length)
-    if (lowered == I64{0}) { return I64{0} }
-    target: rt_text_data(lowered)
+    if !upper {
+        jet_rt_string_clone_into(out, value)
+        return true
+    }
+    rt_text_copy_into(out, data_value, length)
+    // A failed allocation left the empty text there.
+    if (rt_text_len(out) != length) { return true }
+    target: rt_text_data(out)
     at = I64{0}
     loop at < words {
-        word: rt_text_word(wrapping(data_value + at))
+        word: rt_text_word(wrapping(target + at))
         rt_text_store(wrapping(target + at), word | (unicode_ascii_upper_bits(word) >> I64{2}) & I64{2314885530818453536})
         at = wrapping(at + I64{8})
     }
     loop at < length {
-        byte: rt_text_byte(wrapping(data_value + at))
-        rt_text_put(wrapping(target + at), if unicode_ascii_upper(byte) { byte + I64{32} } else { byte })
+        byte: rt_text_byte(wrapping(target + at))
+        if unicode_ascii_upper(byte) { rt_text_put(wrapping(target + at), byte + I64{32}) }
         at = wrapping(at + I64{1})
     }
-    lowered
+    true
 }
 
-rt_unicode_lower: fn(value: I64) -> I64 {
-    length: rt_text_len(value)
-    data_value: rt_text_data(value)
-    ascii: unicode_ascii_lower(value, data_value, length)
-    if (ascii != I64{-1}) { return ascii }
-    builder: rt_text_builder_with_capacity(length)
-    unicode_lower_append(builder, data_value, I64{0}, length)
-    rt_text_finish(builder)
-}
-
-rt_unicode_upper: fn(value: I64) -> I64 {
-    data_value: rt_text_data(value)
-    length: rt_text_len(value)
-    builder: rt_text_builder_with_capacity(length)
+// Uppercase scalars of the `length` bytes at `data_value` into builder.
+unicode_upper_append: fn(builder: I64, data_value: I64, length: I64) {
     ^at: I64{0}
     loop at < length {
         address: wrapping(data_value + at)
         unicode_append_mapping(builder, unicode_upper_mapping(rt_text_decode(address)))
         at = wrapping(at + rt_text_width(address))
     }
-    rt_text_finish(builder)
-}
-
-rt_unicode_trim: fn(value: I64) -> I64 {
-    // Same pinned predicate as trim_view; inspect only leading/trailing bytes.
-    rt_text_trim(value)
 }
 
 unicode_scalar_offset: fn(value: I64, byte: I64) -> I64 {
@@ -272,9 +261,21 @@ unicode_index: fn(value: I64, needle: I64, some: I64, last: Bool) -> I64 {
 }
 
 // Layout A twins (Text.jet "Layout A entries"): the text is the value at `out`.
-#Export(c) jet_unicode_lower_into: fn(out: I64, value: I64) { rt_text_settle(out, rt_unicode_lower(value)) }
+#Export(c) jet_unicode_lower_into: fn(out: I64, value: I64) {
+    length: rt_text_len(value)
+    data_value: rt_text_data(value)
+    if unicode_ascii_lower_into(out, value, data_value, length) { return }
+    builder: rt_text_builder_with_capacity(length)
+    unicode_lower_append(builder, data_value, I64{0}, length)
+    jet_rt_string_builder_finish_into(out, builder)
+}
 
-#Export(c) jet_unicode_upper_into: fn(out: I64, value: I64) { rt_text_settle(out, rt_unicode_upper(value)) }
+#Export(c) jet_unicode_upper_into: fn(out: I64, value: I64) {
+    length: rt_text_len(value)
+    builder: rt_text_builder_with_capacity(length)
+    unicode_upper_append(builder, rt_text_data(value), length)
+    jet_rt_string_builder_finish_into(out, builder)
+}
 
 #Export(c) jet_unicode_trim_into: fn(out: I64, value: I64) {
     start: rt_text_trim_start(value)

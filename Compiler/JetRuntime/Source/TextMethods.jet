@@ -40,14 +40,8 @@ text_scalar_start: fn(data_value: I64, floor: I64, end: I64) -> I64 {
     at
 }
 
-// jet_unicode_trim_start/_end (and str.trim_start/_end, whose
-// char.is_whitespace is the same White_Space property).
-text_trim_side: fn(value: I64, leading: Bool, trailing: Bool) -> I64 {
-    bounds: text_trim_bounds(value, leading, trailing)
-    rt_text_slice(value, bounds.start, bounds.end)
-}
-
-// text_trim_side's result as the value at `out` (rt_text_slice_into).
+// The trim of `value` at its leading and/or trailing White_Space side
+// (char.is_whitespace's property) as the value at `out` (rt_text_slice_into).
 text_trim_side_into: fn(out: I64, value: I64, leading: Bool, trailing: Bool) {
     bounds: text_trim_bounds(value, leading, trailing)
     rt_text_slice_into(out, value, bounds.start, bounds.end)
@@ -73,12 +67,8 @@ text_trim_bounds: fn(value: I64, leading: Bool, trailing: Bool) -> RtTextBounds 
     RtTextBounds{start: start, end: end}
 }
 
-rt_text_trimmed_start: fn(value: I64) -> I64 { text_trim_side(value, true, false) }
-
-rt_text_trimmed_end: fn(value: I64) -> I64 { text_trim_side(value, false, true) }
-
 // s.chars().rev(): whole scalars in reverse order.
-rt_text_reverse: fn(value: I64) -> I64 {
+#Export(c) jet_text_reverse_into: fn(out: I64, value: I64) {
     data_value: rt_text_data(value)
     length: rt_text_len(value)
     result: rt_text_builder_with_capacity(length)
@@ -88,7 +78,7 @@ rt_text_reverse: fn(value: I64) -> I64 {
         rt_text_append(result, data_value + start, at - start)
         at = start
     }
-    result
+    jet_rt_string_builder_finish_into(out, result)
 }
 
 #Export(c) jet_text_unicode_is_ascii: fn(value: I64) -> Bool {
@@ -167,20 +157,25 @@ text_parse_found: fn(at: I64, some: I64) -> I64 {
 }
 
 // jet_text_zfill: zeros after a leading '+'/'-' up to width scalars.
-rt_text_zfill_ref: fn(value: I64, width: I64) -> I64 {
+#Export(c) jet_text_zfill_ref_into: fn(out: I64, value: I64, width: I64) {
     if !text_route_fits(width) {
         text_route_panic(rt_static_text("text zfill width does not fit native i64"))
-        return I64{0}
+        rt_text_put_inline(out, I64{0}, I64{0})
+        return
     }
     target: text_route_native(width)
     count: jet_char_len(value)
-    if target <= count { return rt_text_clone(value) }
+    if target <= count {
+        jet_rt_string_clone_into(out, value)
+        return
+    }
     data_value: rt_text_data(value)
     length: rt_text_len(value)
     zeros: target - count
     if (zeros > I64{9223372036854775807} - length) {
         rt_seq_capacity_overflow_stop()
-        return I64{0}
+        rt_text_put_inline(out, I64{0}, I64{0})
+        return
     }
     lead: if (length == I64{0}) { I64{0} } else { rt_text_byte(data_value) }
     sign: if (lead == I64{43} || lead == I64{45}) { I64{1} } else { I64{0} }
@@ -188,15 +183,16 @@ rt_text_zfill_ref: fn(value: I64, width: I64) -> I64 {
     rt_text_append(result, data_value, sign)
     text_push_repeat_byte(result, I64{48}, zeros)
     rt_text_append(result, data_value + sign, length - sign)
-    result
+    jet_rt_string_builder_finish_into(out, result)
 }
 
-// rt_text_expandtabs: tabs advance to the next multiple of the nonnegative tab
-// size (dropped at zero); CR/LF reset the scalar column.
-rt_text_expandtabs: fn(value: I64, tabsize: I64) -> I64 {
+// Tabs advance to the next multiple of the nonnegative tab size (dropped at
+// zero); CR/LF reset the scalar column.
+#Export(c) jet_text_expandtabs_into: fn(out: I64, value: I64, tabsize: I64) {
     if !text_route_fits(tabsize) {
         text_route_panic(rt_static_text("text tab size does not fit native i64"))
-        return I64{0}
+        rt_text_put_inline(out, I64{0}, I64{0})
+        return
     }
     native: text_route_native(tabsize)
     width: if (native < I64{0}) { I64{0} } else { native }
@@ -227,7 +223,7 @@ rt_text_expandtabs: fn(value: I64, tabsize: I64) -> I64 {
         }
         at += step
     }
-    result
+    jet_rt_string_builder_finish_into(out, result)
 }
 
 // ---- classification -------------------------------------------------------
@@ -329,20 +325,21 @@ text_cased_all: fn(value: I64, lower: Bool) -> Bool {
 #Export(c) jet_text_is_upper: fn(value: I64) -> Bool { text_cased_all(value, false) }
 
 // ---- case conversion -------------------------------------------------------
-// rt_text_capitalize: the first scalar's titlecase mapping, then the remaining
-// suffix lowercased as its own string (Final_Sigma restarts there).
-rt_text_capitalize: fn(value: I64) -> I64 {
+// The first scalar's titlecase mapping, then the remaining suffix lowercased
+// as its own string (Final_Sigma restarts there).
+#Export(c) jet_text_capitalize_into: fn(out: I64, value: I64) {
     data_value: rt_text_data(value)
     length: rt_text_len(value)
     result: rt_text_builder_with_capacity(length)
-    if (length == I64{0}) { return result }
-    unicode_append_mapping(result, unicode_title_mapping(rt_text_decode(data_value)))
-    unicode_lower_append(result, data_value, rt_text_width(data_value), length)
-    result
+    if (length > I64{0}) {
+        unicode_append_mapping(result, unicode_title_mapping(rt_text_decode(data_value)))
+        unicode_lower_append(result, data_value, rt_text_width(data_value), length)
+    }
+    jet_rt_string_builder_finish_into(out, result)
 }
 
-// rt_text_casefold: full default case folding (C+F).
-rt_text_casefold: fn(value: I64) -> I64 {
+// Full default case folding (C+F).
+#Export(c) jet_text_casefold_into: fn(out: I64, value: I64) {
     data_value: rt_text_data(value)
     length: rt_text_len(value)
     result: rt_text_builder_with_capacity(length)
@@ -351,12 +348,12 @@ rt_text_casefold: fn(value: I64) -> I64 {
         unicode_append_mapping(result, unicode_fold_mapping(rt_text_decode(wrapping(data_value + at))))
         at += rt_text_width(wrapping(data_value + at))
     }
-    result
+    jet_rt_string_builder_finish_into(out, result)
 }
 
-// rt_text_swapcase: a Cased scalar takes its uppercase mapping if that changes
-// it, else its lowercase mapping; everything else is copied.
-rt_text_swapcase: fn(value: I64) -> I64 {
+// A Cased scalar takes its uppercase mapping if that changes it, else its
+// lowercase mapping; everything else is copied.
+#Export(c) jet_text_swapcase_into: fn(out: I64, value: I64) {
     data_value: rt_text_data(value)
     length: rt_text_len(value)
     result: rt_text_builder_with_capacity(length)
@@ -372,12 +369,12 @@ rt_text_swapcase: fn(value: I64) -> I64 {
         }
         at += step
     }
-    result
+    jet_rt_string_builder_finish_into(out, result)
 }
 
-// rt_text_title: an Alphabetic/Numeric run starts with its titlecase mapping
-// and continues lowercased per scalar; any other scalar ends the word.
-rt_text_title: fn(value: I64) -> I64 {
+// An Alphabetic/Numeric run starts with its titlecase mapping and continues
+// lowercased per scalar; any other scalar ends the word.
+#Export(c) jet_text_title_into: fn(out: I64, value: I64) {
     data_value: rt_text_data(value)
     length: rt_text_len(value)
     result: rt_text_builder_with_capacity(length)
@@ -395,7 +392,7 @@ rt_text_title: fn(value: I64) -> I64 {
         }
         at += step
     }
-    result
+    jet_rt_string_builder_finish_into(out, result)
 }
 
 // Layout A twins (Text.jet "Layout A entries"): the result is the value at
@@ -429,17 +426,3 @@ rt_text_title: fn(value: I64) -> I64 {
     }
     jet_rt_string_clone_into(out, value)
 }
-
-#Export(c) jet_text_reverse_into: fn(out: I64, value: I64) { rt_text_settle(out, rt_text_reverse(value)) }
-
-#Export(c) jet_text_zfill_ref_into: fn(out: I64, value: I64, width: I64) { rt_text_settle(out, rt_text_zfill_ref(value, width)) }
-
-#Export(c) jet_text_expandtabs_into: fn(out: I64, value: I64, tabsize: I64) { rt_text_settle(out, rt_text_expandtabs(value, tabsize)) }
-
-#Export(c) jet_text_capitalize_into: fn(out: I64, value: I64) { rt_text_settle(out, rt_text_capitalize(value)) }
-
-#Export(c) jet_text_casefold_into: fn(out: I64, value: I64) { rt_text_settle(out, rt_text_casefold(value)) }
-
-#Export(c) jet_text_swapcase_into: fn(out: I64, value: I64) { rt_text_settle(out, rt_text_swapcase(value)) }
-
-#Export(c) jet_text_title_into: fn(out: I64, value: I64) { rt_text_settle(out, rt_text_title(value)) }

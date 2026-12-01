@@ -247,6 +247,15 @@ scan_text_copy: fn(data_value: I64, len: I64, stride: I64) -> I64 {
     header
 }
 
+// scan_text_copy's text as the String value at `out`.
+scan_text_copy_into: fn(out: I64, data_value: I64, len: I64, stride: I64) {
+    if (stride == I64{1}) {
+        rt_text_copy_into(out, data_value, len)
+        return
+    }
+    jet_rt_string_builder_finish_into(out, scan_text_copy(data_value, len, stride))
+}
+
 scan_bytes_copy: fn(data_value: I64, len: I64, stride: I64, target_stride: I64) -> I64 {
     header: coll_list_new()
     if (len == I64{0}) { return header }
@@ -280,6 +289,11 @@ scan_materialize: fn(data_value: I64, stride: I64, parts: I64, count: I64) {
             if (row_tag == I64{1}) {
                 raw: wrapping(data_value + value * stride)
                 length: rt_text_word(wrapping(row + I64{56}))
+                if (storage == I64{7}) {
+                    scan_text_copy_into(destination, raw, length, stride)
+                    index += I64{1}
+                    skip
+                }
                 value = scan_text_copy(raw, length, stride)
             } else if (row_tag == I64{18}) {
                 value = scan_bytes_copy(wrapping(data_value + value * stride), rt_text_word(wrapping(row + I64{56})), stride, rt_text_word(wrapping(row + I64{24})))
@@ -293,7 +307,7 @@ scan_materialize: fn(data_value: I64, stride: I64, parts: I64, count: I64) {
                     rt_text_put(wrapping(destination + at), (value >> (at * I64{8})) & I64{255})
                     at += I64{1}
                 }
-            } else if (storage == I64{7}) { rt_text_settle(destination, value) } else { rt_text_store(destination, value) }
+            } else if (storage == I64{7}) { jet_rt_string_builder_finish_into(destination, value) } else { rt_text_store(destination, value) }
         }
         index += I64{1}
     }
@@ -329,7 +343,7 @@ scan_take: fn(position_slot: I64, data_value: I64, len: I64, stride: I64, parts:
     remaining: len - position
     consumed: if binary { scan_binary_validate(tail, remaining, stride, parts, count, true) } else { scan_text_validate(tail, remaining, stride, parts, count, true) }
     if (consumed < I64{0}) {
-        rt_text_settle(error_out, scan_miss(position, binary))
+        jet_rt_string_builder_finish_into(error_out, scan_miss(position, binary))
         return I64{0}
     }
     scan_materialize(tail, stride, parts, count)

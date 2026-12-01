@@ -358,22 +358,7 @@ display_sink_float: fn(sink: I64, value: Float, debug_value: Bool) {
 
 rt_float_debug: fn(value: Float) -> I64 { display_float(value, true) }
 
-// A unit value's magnitude: the Float's Debug text without an incidental
-// trailing `.0` (`6.0` shows `6`; `2.5` and `1e16` keep their spelling).
-rt_fmt_quantity: fn(value: Float) -> I64 {
-    text: display_float(value, true)
-    length: rt_text_len(text)
-    data_value: rt_text_data(text)
-    if (length < I64{2} || rt_text_byte(wrapping(wrapping(data_value + length) - I64{2})) != I64{46} || rt_text_byte(wrapping(wrapping(data_value + length) - I64{1})) != I64{48}) {
-        return text
-    }
-    trimmed: rt_text_builder_with_capacity(length - I64{2})
-    rt_text_append(trimmed, data_value, length - I64{2})
-    jet_rt_string_drop(text)
-    trimmed
-}
-
-// Raw binary32 ABI: upper bits are ignored; both exports return owned E4 text.
+// Raw binary32 ABI: upper bits are ignored; both exports write a String value.
 // f32 Display is fixed decimal without a mandatory .0; Debug preserves .0 and
 // uses scientific notation outside [f32(1e-4), f32(1e16)).
 display_sink_float32: fn(sink: I64, bits: I64, debug_value: Bool) {
@@ -394,18 +379,6 @@ display_sink_float32: fn(sink: I64, bits: I64, debug_value: Bool) {
         else -> display_float_decimal(sink, raw, digits, count, exponent, debug_value)
     }
     display_scratch_free(sink, scratch)
-}
-
-rt_float32_to_string: fn(bits: I64) -> I64 {
-    text: display_text()
-    display_sink_float32(text, bits, false)
-    text
-}
-
-rt_float32_debug: fn(bits: I64) -> I64 {
-    text: display_text()
-    display_sink_float32(text, bits, true)
-    text
 }
 
 // The text of a scalar written straight into `target`, a text sink
@@ -441,7 +414,9 @@ rt_float32_debug: fn(bits: I64) -> I64 {
 }
 
 // Layout A twins (Text.jet "Layout A entries"): the text is the value at
-// `out`. An I64's at most 20 digits and sign are written inline there.
+// `out`, rendered straight into it as a value sink (rt_text_sink_open), so
+// a text that fits inline touches no heap. An I64's at most 20 digits and
+// sign are written inline there.
 #Export(c) jet_rt_i64_to_string_into: fn(out: I64, value: I64) {
     digits: display_integer_length(value)
     length: digits + (if (value < I64{0}) { I64{1} } else { I64{0} })
@@ -452,26 +427,67 @@ rt_float32_debug: fn(bits: I64) -> I64 {
     rt_text_store(tag, rt_text_word(tag) | (length << I64{56}))
 }
 
-#Export(c) jet_rt_u64_to_string_into: fn(out: I64, value: I64) { rt_text_settle(out, rt_u64_to_string(value)) }
+#Export(c) jet_rt_u64_to_string_into: fn(out: I64, value: I64) {
+    rt_text_sink_open(out)
+    display_sink_u64(out, value)
+    jet_rt_string_builder_finish_into(out, out)
+}
 
-#Export(c) jet_rt_bool_to_string_into: fn(out: I64, value: U8) { rt_text_settle(out, rt_bool_to_string(value)) }
+#Export(c) jet_rt_bool_to_string_into: fn(out: I64, value: U8) {
+    rt_text_sink_open(out)
+    display_sink_bool(out, value)
+    jet_rt_string_builder_finish_into(out, out)
+}
 
-#Export(c) jet_rt_char_to_string_into: fn(out: I64, value: I64) { rt_text_settle(out, rt_char_to_string(value)) }
+#Export(c) jet_rt_char_to_string_into: fn(out: I64, value: I64) {
+    rt_text_sink_open(out)
+    display_sink_char(out, value)
+    jet_rt_string_builder_finish_into(out, out)
+}
 
 #Export(c) jet_rt_int_to_string_into: fn(out: I64, value: I64) {
     if ((value >> I64{62}) == I64{0} || (value >> I64{62}) == I64{-1}) {
         jet_rt_i64_to_string_into(out, value)
         return
     }
-    rt_text_settle(out, rt_int_to_string(value))
+    rt_text_sink_open(out)
+    display_sink_int(out, value)
+    jet_rt_string_builder_finish_into(out, out)
 }
 
-#Export(c) jet_rt_float_to_string_into: fn(out: I64, value: Float) { rt_text_settle(out, display_float(value, true)) }
+// A Float's text (its Debug spelling, which Display shares) as the value
+// at `out`.
+display_float_into: fn(out: I64, value: Float) {
+    rt_text_sink_open(out)
+    display_sink_float(out, value, true)
+    jet_rt_string_builder_finish_into(out, out)
+}
 
-#Export(c) jet_rt_float_debug_into: fn(out: I64, value: Float) { rt_text_settle(out, display_float(value, true)) }
+#Export(c) jet_rt_float_to_string_into: fn(out: I64, value: Float) { display_float_into(out, value) }
 
-#Export(c) jet_fmt_quantity_into: fn(out: I64, value: Float) { rt_text_settle(out, rt_fmt_quantity(value)) }
+#Export(c) jet_rt_float_debug_into: fn(out: I64, value: Float) { display_float_into(out, value) }
 
-#Export(c) jet_rt_float32_to_string_into: fn(out: I64, bits: I64) { rt_text_settle(out, rt_float32_to_string(bits)) }
+// A unit value's magnitude: the Float's Debug text without an incidental
+// trailing `.0` (`6.0` shows `6`; `2.5` and `1e16` keep their spelling).
+// Debug spells a value from 1e16 up, or below 1e-4, in exponent form, so a
+// text ending in `.0` is a decimal of at most 16 digits and a sign: inline.
+#Export(c) jet_fmt_quantity_into: fn(out: I64, value: Float) {
+    display_float_into(out, value)
+    length: rt_text_len(out)
+    data_value: rt_text_data(out)
+    if (length >= I64{2} && length - I64{2} <= RT_TEXT_VALUE_INLINE_MAX && rt_text_byte(wrapping(wrapping(data_value + length) - I64{2})) == I64{46} && rt_text_byte(wrapping(wrapping(data_value + length) - I64{1})) == I64{48}) {
+        rt_text_put_inline(out, data_value, length - I64{2})
+    }
+}
 
-#Export(c) jet_rt_float32_debug_into: fn(out: I64, bits: I64) { rt_text_settle(out, rt_float32_debug(bits)) }
+#Export(c) jet_rt_float32_to_string_into: fn(out: I64, bits: I64) {
+    rt_text_sink_open(out)
+    display_sink_float32(out, bits, false)
+    jet_rt_string_builder_finish_into(out, out)
+}
+
+#Export(c) jet_rt_float32_debug_into: fn(out: I64, bits: I64) {
+    rt_text_sink_open(out)
+    display_sink_float32(out, bits, true)
+    jet_rt_string_builder_finish_into(out, out)
+}
