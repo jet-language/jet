@@ -1,0 +1,699 @@
+#!/usr/bin/env jet
+// Generate Compiler/JetFoundation/Source/AST/Views.jet from the AST enums.
+//
+// Deterministic: output depends only on Expressions.jet, Statements.jet,
+// Patterns.jet, the scalar types declared in JetFoundation and JetLexer, and
+// top-level function names in Compiler/JetFoundation/Source.
+//
+// Usage (from the repository root):
+//   jet Tools/Agent/GenViews.jet [--check] [--borrowed]
+// Without --check it writes Compiler/JetFoundation/Source/AST/Views.jet in
+// place. With --check it exits 0 when Views.jet matches byte-for-byte and
+// non-zero when it is stale. With --borrowed (combinable with --check) each
+// list field is a `View<T>` borrowed from the node (`from node`), and
+// `ast_list_owned` is added.
+use {
+    files: core.files
+    process: core.process
+}
+
+AST_DIR: "Compiler/JetFoundation/Source/AST"
+
+VIEWS_PATH: "Compiler/JetFoundation/Source/AST/Views.jet"
+
+FOUNDATION_DIR: "Compiler/JetFoundation/Source"
+
+LEXER_DIR: "Compiler/JetLexer/Source"
+
+USAGE: "usage: jet Tools/Agent/GenViews.jet [--check] [--borrowed]"
+
+LBRACE: "{{"
+
+RBRACE: "}}"
+
+BASE_SCALARS: [String]{"Int", "Bool", "Float", "U8", "U16", "U32", "U64", "I8", "I16", "I32", "I64", "Char", "Span"}
+
+HEADER: "// The AST's typed views (Docs/Spec/compiler-data.md). A reader asks a\n// node's kind with `ast_expr_kind`, `ast_stmt_kind` or `ast_pattern_kind`\n// (Nodes.jet), whose values carry no payload, and reads the case it matched\n// through that case's view: `ast_expr_binary(tables, node)` gives an\n// `ExprBinaryView` whose fields are the case's fields, with every child node\n// a handle. A view is a struct, never an enum with payloads, so reading one\n// makes no box:\n//\n//     if ast_expr_kind(tables, node) == {{\n//         .Binary -> {{\n//             binary: ast_expr_binary(tables, node)\n//             walk(tables, binary.left)\n//         }}\n//         else -> {{}}\n//     }}\n//\n// Until the parser writes the AST as columns a handle is the tree node, so a\n"
+
+HEADER_OWNED: "// view is read from the node; then it is read from the columns, and no reader\n// changes. Each reader is asked only for the kind its node has: any other kind\n// is a compiler bug, and it panics.\n"
+
+HEADER_BORROWED: "// view is read from the node, and borrowed from it (`from node`): a list field\n// is a `View<T>` over the node's own list, never a copy. Then it is read from\n// the columns, and no reader changes. Each reader is asked only for the kind\n// its node has: any other kind is a compiler bug, and it panics.\n"
+
+MISMATCH: "// A reader's stop when its node is not the case it reads. Every reader is\n// reached only after its kind test (`ast_expr_kind(tables, node) == .Binary`,\n// Nodes.jet), so reaching this is a compiler bug. It is the file's one stop.\nast_view_kind_mismatch: fn(reader: String, variant: String) -> Never {{\n    panic(\"{{reader}}: the node is not a {{variant}}\")\n}}\n"
+
+BUILDERS_HEADER: "// The builders. A builder files a new node of one case in the tables and\n// gives its handle: `ast_add_expr_binary(^tables, op, left, right, span)`.\n// Until the parser writes columns it makes the tree node; then it appends a\n// row. `ast_<cat>_count` and `ast_<cat>_at` read a list of children, which\n// becomes a range of rows at the same time.\n"
+
+#Error
+GenViewsError: struct {
+    message: String,
+}
+
+views_fail: fn(message: String) -> GenViewsError { GenViewsError{message: "gen-views: {message}"} }
+
+Category: struct {
+    key: String,
+    enum_name: String,
+    file_name: String,
+    handle_type: String,
+}
+
+CATEGORIES: [Category]{
+    Category{key: "expr", enum_name: "Expr", file_name: "Expressions.jet", handle_type: "ExprNode"},
+    Category{key: "stmt", enum_name: "Stmt", file_name: "Statements.jet", handle_type: "StmtNode"},
+    Category{key: "pattern", enum_name: "Pattern", file_name: "Patterns.jet", handle_type: "PatternNode"},
+}
+
+FieldDef: struct {
+    name: String,
+    ty: String,
+}
+
+VariantDef: struct {
+    name: String,
+    has_fields: Bool,
+    fields: [FieldDef],
+}
+
+BlockDef: struct {
+    is_enum: Bool,
+    name: String,
+    body: [String],
+}
+
+BlockHead: struct {
+    is_enum: Bool,
+    name: String,
+}
+
+ListType: struct {
+    element: String,
+    optional: Bool,
+}
+
+is_upper: fn(b: Int) -> Bool { b >= 65 && b <= 90 }
+
+is_lower: fn(b: Int) -> Bool { b >= 97 && b <= 122 }
+
+is_digit: fn(b: Int) -> Bool { b >= 48 && b <= 57 }
+
+is_alnum: fn(b: Int) -> Bool { is_upper(b) || is_lower(b) || is_digit(b) }
+
+is_word: fn(b: Int) -> Bool { is_alnum(b) || b == 95 }
+
+is_ws: fn(b: Int) -> Bool { b == 32 || b == 9 || b == 13 || b == 11 || b == 12 }
+
+byte_at: fn(bytes: [U8], index: Int) -> Int {
+    if index >= 0 && index < bytes.len() { Int{bytes[index]} } else { -1 }
+}
+
+slice_bytes: fn(bytes: [U8], start: Int, end: Int) -> String {
+    if start >= end { return "" }
+    String.from_bytes(bytes[start..<end]) !! ""
+}
+
+starts_with_comment_at: fn(bytes: [U8], index: Int) -> Bool {
+    byte_at(bytes, index) == 47 && byte_at(bytes, index + 1) == 47
+}
+
+skip_ws: fn(bytes: [U8], start: Int) -> Int {
+    ^at: start
+    loop at < bytes.len() && is_ws(byte_at(bytes, at)) { at += 1 }
+    at
+}
+
+matches_keyword_at: fn(bytes: [U8], start: Int, keyword: String) -> Bool {
+    kw: keyword.bytes()
+    if start + kw.len() > bytes.len() { return false }
+    ^i: 0
+    loop i < kw.len() {
+        if byte_at(bytes, start + i) != byte_at(kw, i) { return false }
+        i += 1
+    }
+    !is_word(byte_at(bytes, start + kw.len()))
+}
+
+// Match `^([A-Z][A-Za-z0-9]*)\s*:\s*(enum|struct)\b.*\{\s*$`.
+parse_block_head: fn(line: String) -> BlockHead? {
+    bytes: line.bytes()
+    n: bytes.len()
+    if n == 0 || !is_upper(byte_at(bytes, 0)) { return None }
+    ^i: 1
+    loop i < n && is_alnum(byte_at(bytes, i)) { i += 1 }
+    name: slice_bytes(bytes, 0, i)
+    i = skip_ws(bytes, i)
+    if byte_at(bytes, i) != 58 { return None }
+    i = skip_ws(bytes, i + 1)
+    ^is_enum: false
+    ^kw_len: 0
+    if {
+        matches_keyword_at(bytes, i, "enum") -> {
+            is_enum = true
+            kw_len = 4
+        }
+        matches_keyword_at(bytes, i, "struct") -> {
+            is_enum = false
+            kw_len = 6
+        }
+        else -> return None
+    }
+    ^end: n
+    loop end > 0 && is_ws(byte_at(bytes, end - 1)) { end -= 1 }
+    if end <= i + kw_len || byte_at(bytes, end - 1) != 123 { return None }
+    Val(BlockHead{is_enum: is_enum, name: name})
+}
+
+// Whether `bytes[start..]` matches `^\s*,?\s*(//.*)?$`.
+matches_variant_tail: fn(bytes: [U8], start: Int) -> Bool {
+    ^at: skip_ws(bytes, start)
+    if byte_at(bytes, at) == 44 { at = skip_ws(bytes, at + 1) }
+    at == bytes.len() || starts_with_comment_at(bytes, at)
+}
+
+// Whether `bytes[start..]` matches `^,?\s*(//.*)?$`.
+matches_field_tail: fn(bytes: [U8], start: Int) -> Bool {
+    ^at: start
+    if byte_at(bytes, at) == 44 { at += 1 }
+    at = skip_ws(bytes, at)
+    at == bytes.len() || starts_with_comment_at(bytes, at)
+}
+
+// Split `text` on top-level commas outside `()[]{}<>`.
+split_top: fn(text: String) -> [String] {
+    bytes: text.bytes()
+    ^out: [String]{}
+    ^depth: 0
+    ^start: 0
+    ^i: 0
+    loop i < bytes.len() {
+        b: byte_at(bytes, i)
+        if {
+            b == 40 || b == 91 || b == 123 || b == 60 -> depth += 1
+            b == 41 || b == 93 || b == 125 || b == 62 -> depth -= 1
+            else -> {}
+        }
+        if b == 44 && depth == 0 {
+            part: slice_bytes(bytes, start, i).trim()
+            out.push(part)
+            start = i + 1
+        }
+        i += 1
+    }
+    tail: slice_bytes(bytes, start, bytes.len()).trim()
+    if tail != "" { out.push(tail) }
+    out
+}
+
+// Strip a trailing `{default}` value from a field type, outside `()[]<>`.
+strip_default: fn(ty: String) -> String {
+    bytes: ty.bytes()
+    ^depth: 0
+    ^i: 0
+    loop i < bytes.len() {
+        b: byte_at(bytes, i)
+        if {
+            b == 40 || b == 91 || b == 60 -> depth += 1
+            b == 41 || b == 93 || b == 62 -> depth -= 1
+            b == 123 && depth == 0 -> return slice_bytes(bytes, 0, i).trim()
+            else -> {}
+        }
+        i += 1
+    }
+    ty.trim()
+}
+
+// Read top-level enum and struct blocks from source text.
+read_blocks_text: fn(text: String) -> [BlockDef] {
+    lines: text.split("\n").to_list()
+    ^blocks: [BlockDef]{}
+    ^i: 0
+    loop i < lines.len() {
+        head: parse_block_head(lines[i])
+        if head == .Val(h) {
+            ^body: [String]{}
+            i += 1
+            loop i < lines.len() && lines[i] != RBRACE {
+                body.push(lines[i].copy())
+                i += 1
+            }
+            blocks.push(BlockDef{is_enum: h.is_enum, name: h.name, body: body})
+        }
+        i += 1
+    }
+    blocks
+}
+
+// Parse direct cases of an enum body.
+enum_variants: fn(body: [String]) -> [VariantDef] {
+    ^out: [VariantDef]{}
+    loop line in body {
+        trimmed: line.trim()
+        if line.starts_with("        ") || trimmed == "" || starts_with_comment_at(trimmed.bytes(), 0) {
+            skip
+        }
+        bytes: line.bytes()
+        n: bytes.len()
+        if n < 5 { skip }
+        if !is_ws(byte_at(bytes, 0)) || !is_ws(byte_at(bytes, 1)) || !is_ws(byte_at(bytes, 2)) || !is_ws(byte_at(bytes, 3)) {
+            skip
+        }
+        if !is_upper(byte_at(bytes, 4)) { skip }
+        ^i: 5
+        loop i < n && is_alnum(byte_at(bytes, i)) { i += 1 }
+        name: slice_bytes(bytes, 4, i)
+        if byte_at(bytes, i) == 40 {
+            // Greedy match for `(\((.*)\))\s*,?\s*(//.*)?$`: try rightmost `)` first.
+            ^close: n - 1
+            ^found_close: -1
+            loop close > i {
+                if byte_at(bytes, close) == 41 && matches_variant_tail(bytes, close + 1) {
+                    found_close = close
+                    break
+                }
+                close -= 1
+            }
+            if found_close < 0 { skip }
+            params: slice_bytes(bytes, i + 1, found_close)
+            ^fields: [FieldDef]{}
+            loop part in split_top(params) {
+                pieces: part.partition(":")
+                fields.push(FieldDef{name: pieces.head.trim(), ty: strip_default(pieces.tail.trim())})
+            }
+            out.push(VariantDef{name: name, has_fields: true, fields: fields})
+            skip
+        }
+        if !matches_variant_tail(bytes, i) { skip }
+        out.push(VariantDef{name: name, has_fields: false, fields: [FieldDef]{}})
+    }
+    out
+}
+
+// Parse direct non-function fields of a struct body.
+struct_fields: fn(body: [String]) -> [FieldDef] {
+    ^out: [FieldDef]{}
+    loop line in body {
+        trimmed: line.trim()
+        if line.starts_with("        ") || trimmed == "" || starts_with_comment_at(trimmed.bytes(), 0) {
+            skip
+        }
+        bytes: line.bytes()
+        n: bytes.len()
+        if n < 5 { skip }
+        if !is_ws(byte_at(bytes, 0)) || !is_ws(byte_at(bytes, 1)) || !is_ws(byte_at(bytes, 2)) || !is_ws(byte_at(bytes, 3)) {
+            skip
+        }
+        first: byte_at(bytes, 4)
+        if !is_lower(first) && first != 95 { skip }
+        ^i: 5
+        loop i < n && (is_lower(byte_at(bytes, i)) || is_digit(byte_at(bytes, i)) || byte_at(bytes, i) == 95) {
+            i += 1
+        }
+        name: slice_bytes(bytes, 4, i)
+        i = skip_ws(bytes, i)
+        if byte_at(bytes, i) != 58 { skip }
+        val_start: skip_ws(bytes, i + 1)
+        if val_start >= n { skip }
+        // Non-greedy match for `(.+?),?\s*(//.*)?$`: find earliest valid tail.
+        ^pos: val_start + 1
+        ^found_end: -1
+        loop pos <= n {
+            if matches_field_tail(bytes, pos) {
+                found_end = pos
+                break
+            }
+            pos += 1
+        }
+        if found_end < 0 { skip }
+        ty: strip_default(slice_bytes(bytes, val_start, found_end))
+        if ty.starts_with("fn") { skip }
+        out.push(FieldDef{name: name, ty: ty})
+    }
+    out
+}
+
+// Collect all `.jet` files under `directory`, skipping dot-entries, build, and target.
+collect_jet_files: fn(directory: String, out: ^[String]) -[FS]> GenViewsError! {
+    entries: files.list_dir(directory) !! return Err(views_fail("cannot list {directory}: {err}"))
+    loop entry in entries {
+        if entry.name.starts_with(".") || entry.name == "build" || entry.name == "target" { skip }
+        if {
+            entry.is_dir -> collect_jet_files(entry.path, ^out)!
+            entry.name.ends_with(".jet") -> out.push(entry.path.copy())
+            else -> {}
+        }
+    }
+}
+
+// Compute the set of scalar types across JetFoundation and JetLexer.
+scalar_types: fn() -[FS]> [String:Bool] GenViewsError! {
+    ^paths: [String]{}
+    collect_jet_files(FOUNDATION_DIR, ^paths)!
+    collect_jet_files(LEXER_DIR, ^paths)!
+    paths.sort()
+    ^enums: [String:[VariantDef]]{}
+    ^structs: [String:[FieldDef]]{}
+    loop path in paths {
+        text: files.read(path) !! return Err(views_fail("cannot read {path}: {err}"))
+        loop block in read_blocks_text(text) {
+            if {
+                block.is_enum -> enums[block.name] = enum_variants(block.body)
+                else -> structs[block.name] = struct_fields(block.body)
+            }
+        }
+    }
+    ^scalars: [String:Bool]{}
+    loop name in BASE_SCALARS { scalars[name] = true }
+    loop (name, variants) in enums {
+        if variants.len() == 0 { skip }
+        ^all_unit: true
+        loop v in variants {
+            if v.has_fields {
+                all_unit = false
+                break
+            }
+        }
+        if all_unit { scalars[name] = true }
+    }
+    ^changed: true
+    loop changed {
+        changed = false
+        loop (name, fields) in structs {
+            if scalars.has_key(name) || fields.len() == 0 { skip }
+            ^all_scalar: true
+            loop f in fields {
+                if !is_scalar(f.ty, scalars) {
+                    all_scalar = false
+                    break
+                }
+            }
+            if all_scalar {
+                scalars[name] = true
+                changed = true
+            }
+        }
+    }
+    Ok(scalars)
+}
+
+is_scalar: fn(ty: String, scalars: [String:Bool]) -> Bool {
+    ^cur: ty.trim()
+    loop cur.ends_with("?") { cur = cur.removesuffix("?").trim() }
+    scalars.has_key(cur)
+}
+
+// Replace standalone `Expr`, `Stmt`, and `Pattern` type names with their handle types.
+view_type: fn(ty: String) -> String {
+    bytes: ty.bytes()
+    n: bytes.len()
+    ^parts: [String]{}
+    ^i: 0
+    ^lit_start: 0
+    loop i < n {
+        if !is_word(byte_at(bytes, i)) {
+            i += 1
+            skip
+        }
+        tok_start: i
+        loop i < n && is_word(byte_at(bytes, i)) { i += 1 }
+        if byte_at(bytes, i) == 46 { skip }
+        tok: slice_bytes(bytes, tok_start, i)
+        handle: if tok == {
+            "Expr" -> "ExprNode"
+            "Stmt" -> "StmtNode"
+            "Pattern" -> "PatternNode"
+            else -> ""
+        }
+        if handle != "" {
+            if tok_start > lit_start { parts.push(slice_bytes(bytes, lit_start, tok_start)) }
+            parts.push(handle)
+            lit_start = i
+        }
+    }
+    if lit_start < n { parts.push(slice_bytes(bytes, lit_start, n)) }
+    parts.join("")
+}
+
+// Match `^\[([^\[\]:]+)\](\??)$`.
+match_list_type: fn(vt: String) -> ListType? {
+    bytes: vt.bytes()
+    n: bytes.len()
+    if n < 3 || byte_at(bytes, 0) != 91 { return None }
+    ^optional: false
+    ^end: n - 1
+    if {
+        byte_at(bytes, n - 1) == 63 -> {
+            if n < 4 || byte_at(bytes, n - 2) != 93 { return None }
+            optional = true
+            end = n - 2
+        }
+        byte_at(bytes, n - 1) != 93 -> return None
+        else -> {}
+    }
+    if end <= 1 { return None }
+    ^i: 1
+    loop i < end {
+        b: byte_at(bytes, i)
+        if b == 91 || b == 93 || b == 58 { return None }
+        i += 1
+    }
+    Val(ListType{element: slice_bytes(bytes, 1, end), optional: optional})
+}
+
+view_field: fn(ty: String, borrowed: Bool) -> String {
+    vt: view_type(ty)
+    if borrowed {
+        if match_list_type(vt) == .Val(list) {
+            opt: if list.optional { "?" } else { "" }
+            return "View<{list.element}>{opt}"
+        }
+    }
+    vt
+}
+
+view_value: fn(ty: String, bind: String, scalars: [String:Bool], borrowed: Bool) -> String {
+    if is_scalar(ty, scalars) { return bind.copy() }
+    if borrowed {
+        if match_list_type(view_type(ty)) == .Val(list) {
+            if list.optional {
+                return "if {bind} == .Val(items) {LBRACE} Val(items[0..<items.len()]) {RBRACE} else {LBRACE} None {RBRACE}"
+            }
+            return "{bind}[0..<{bind}.len()]"
+        }
+    }
+    "{bind}.copy()"
+}
+
+snake: fn(name: String) -> String {
+    bytes: name.bytes()
+    ^out: [U8]{}
+    ^i: 0
+    loop i < bytes.len() {
+        b: byte_at(bytes, i)
+        if {
+            is_upper(b) -> {
+                if i > 0 { out.push(U8{95}) }
+                out.push(U8{b + 32})
+            }
+            else -> out.push(bytes[i])
+        }
+        i += 1
+    }
+    String.from_bytes(out) !! ""
+}
+
+view_name: fn(enum_name: String, variant: String) -> String { "{enum_name}{variant}View" }
+
+reader_name: fn(cat: String, variant: String) -> String { "ast_{cat}_{snake(variant)}" }
+
+builder_name: fn(cat: String, variant: String) -> String { "ast_add_{cat}_{snake(variant)}" }
+
+// Match `^([a-z_][a-z0-9_]*)\s*:\s*fn\b` on a single line.
+parse_top_level_fn: fn(line: String) -> String? {
+    bytes: line.bytes()
+    n: bytes.len()
+    if n == 0 { return None }
+    first: byte_at(bytes, 0)
+    if !is_lower(first) && first != 95 { return None }
+    ^i: 1
+    loop i < n && (is_lower(byte_at(bytes, i)) || is_digit(byte_at(bytes, i)) || byte_at(bytes, i) == 95) {
+        i += 1
+    }
+    name: slice_bytes(bytes, 0, i)
+    i = skip_ws(bytes, i)
+    if byte_at(bytes, i) != 58 { return None }
+    i = skip_ws(bytes, i + 1)
+    if !matches_keyword_at(bytes, i, "fn") { return None }
+    Val(name)
+}
+
+// Every top-level function name in JetFoundation: a builder parameter must not
+// shadow one (Jet.NameSilentlyWins).
+foundation_functions: fn() -[FS]> [String:Bool] GenViewsError! {
+    ^paths: [String]{}
+    collect_jet_files(FOUNDATION_DIR, ^paths)!
+    paths.sort()
+    ^names: [String:Bool]{}
+    loop path in paths {
+        text: files.read(path) !! return Err(views_fail("cannot read {path}: {err}"))
+        loop line in text.split("\n") {
+            if parse_top_level_fn(line) == .Val(name) { names[name] = true }
+        }
+    }
+    Ok(names)
+}
+
+// Read the three AST enums in category order.
+ast_enums: fn() -[FS]> [String:[VariantDef]] GenViewsError! {
+    ^result: [String:[VariantDef]]{}
+    loop cat in CATEGORIES {
+        path: "{AST_DIR}/{cat.file_name}"
+        text: files.read(path) !! return Err(views_fail("cannot read {path}: {err}"))
+        loop block in read_blocks_text(text) {
+            if block.is_enum && block.name == cat.enum_name {
+                result[cat.key] = enum_variants(block.body)
+            }
+        }
+        if !result.has_key(cat.key) {
+            return Err(views_fail("enum {cat.enum_name} not found in {path}"))
+        }
+    }
+    Ok(result)
+}
+
+emit_builders: fn(out: ^[String], enums: [String:[VariantDef]], scalars: [String:Bool], functions: [String:Bool], borrowed: Bool) {
+    out.push(BUILDERS_HEADER)
+    loop cat in CATEGORIES {
+        variants: enums[cat.key]
+        loop variant in variants {
+            ^params: [String]{"_tables: ^ASTTables"}
+            ^inits: [String]{}
+            if variant.has_fields {
+                loop f in variant.fields {
+                    vt: view_type(f.ty)
+                    param: if functions.has_key(f.name) { "{f.name}_value" } else { f.name }
+                    if {
+                        is_scalar(f.ty, scalars) -> params.push("{param}: {vt}")
+                        else -> params.push("{param}: ^^{vt}")
+                    }
+                    inits.push("{f.name}: {param}")
+                }
+            }
+            value: if {
+                variant.has_fields && variant.fields.len() > 0 -> "{cat.enum_name}.{variant.name}{LBRACE}{inits.join(", ")}{RBRACE}"
+                else -> "{cat.enum_name}.{variant.name}"
+            }
+            out.push("{builder_name(cat.key, variant.name)}: fn({params.join(", ")}) -> {cat.handle_type} {LBRACE} {value} {RBRACE}")
+            out.push("")
+        }
+    }
+    loop cat in CATEGORIES {
+        out.push("ast_{cat.key}_count: fn(_tables: ASTTables, list: [{cat.handle_type}]) -> Int {LBRACE} list.len() {RBRACE}")
+        out.push("")
+        out.push("ast_{cat.key}_at: fn(_tables: ASTTables, list: [{cat.handle_type}], index: Int) -> {cat.handle_type} {LBRACE} list[index].copy() {RBRACE}")
+        out.push("")
+    }
+    if borrowed {
+        out.push("// An owned copy of a view's optional list, for a reader that keeps it.")
+        out.push("ast_list_owned: fn<T>(list: View<T>?) -> [T]? {LBRACE}")
+        out.push("    if list == .Val(items) {LBRACE} return Val(items.copy()) {RBRACE}")
+        out.push("    None")
+        out.push("}}")
+        out.push("")
+    }
+}
+
+render_views: fn(borrowed: Bool) -[FS]> String GenViewsError! {
+    enums: ast_enums()!
+    scalars: scalar_types()!
+    functions: foundation_functions()!
+    header: if borrowed { "{HEADER}{HEADER_BORROWED}" } else { "{HEADER}{HEADER_OWNED}" }
+    ^out: [String]{header, MISMATCH}
+    loop cat in CATEGORIES {
+        variants: enums[cat.key]
+        loop variant in variants {
+            if !variant.has_fields { skip }
+            view: view_name(cat.enum_name, variant.name)
+            out.push("{view}: struct {LBRACE}")
+            ^holds_view: false
+            loop f in variant.fields {
+                vf: view_field(f.ty, borrowed)
+                if vf.starts_with("View<") { holds_view = true }
+                out.push("    {f.name}: {vf},")
+            }
+            out.push("}}")
+            out.push("")
+            ^binds: [String]{}
+            ^inits: [String]{}
+            ^idx: 0
+            loop f in variant.fields {
+                bind: "p{idx}"
+                inits.push("{f.name}: {view_value(f.ty, bind, scalars, borrowed)}")
+                binds.push(bind)
+                idx += 1
+            }
+            holds: if holds_view { " from node" } else { "" }
+            reader: reader_name(cat.key, variant.name)
+            out.push("{reader}: fn(_tables: ASTTables, node: {cat.handle_type}) -> {view}{holds} {LBRACE}")
+            out.push("    if node == .{variant.name}({binds.join(", ")}) {LBRACE}")
+            out.push("        return {view}{LBRACE}{inits.join(", ")}{RBRACE}")
+            out.push("    {RBRACE}")
+            out.push("    ast_view_kind_mismatch(\"{reader}\", \"{variant.name}\")")
+            out.push("}}")
+            out.push("")
+        }
+    }
+    emit_builders(^out, enums, scalars, functions, borrowed)
+    ^text: out.join("\n")
+    loop text.ends_with("\n") { text = text.removesuffix("\n") }
+    Ok("{text}\n")
+}
+
+gen_views_main: fn(args: [String]) -[FS]> String GenViewsError! {
+    ^check: false
+    ^borrowed: false
+    loop arg in args {
+        if arg == {
+            "--check" -> check = true
+            "--borrowed" -> borrowed = true
+            else -> return Err(views_fail(USAGE))
+        }
+    }
+    generated: render_views(borrowed)!
+    if check {
+        current: files.read(VIEWS_PATH) !! return Err(views_fail("cannot read {VIEWS_PATH}: {err}"))
+        if current != generated {
+            flag: if borrowed { " --borrowed" } else { "" }
+            return Err(views_fail("{VIEWS_PATH} is out of date; run `jet Tools/Agent/GenViews.jet{flag}`"))
+        }
+        return Ok("ast views check passed ({VIEWS_PATH})")
+    }
+    files.write(VIEWS_PATH, generated) !! return Err(views_fail("cannot write {VIEWS_PATH}: {err}"))
+    Ok(VIEWS_PATH)
+}
+
+run: fn() { print(gen_views_main(process.args()) !! process.fail(1, err.message)) }
+
+#Test("snake, view_type, split_top, strip_default and list matching") {
+    assert_eq(snake("StrMatchLit"), "str_match_lit")
+    assert_eq(snake("Binary"), "binary")
+    assert_eq(view_type("Expr"), "ExprNode")
+    assert_eq(view_type("[Stmt]?"), "[StmtNode]?")
+    assert_eq(view_type("Expr.Kind"), "Expr.Kind")
+    assert_eq(view_type("ExprNode"), "ExprNode")
+    assert_eq(view_type("Map<String, Pattern>"), "Map<String, PatternNode>")
+    assert_eq(strip_default("CallMark?{{None}}"), "CallMark?")
+    assert_eq(strip_default("[Expr]"), "[Expr]")
+    parts: split_top("a: Int, b: [String:Int], c: CallMark?{{None}}")
+    assert_eq(parts.len(), 3)
+    assert_eq(parts[0], "a: Int")
+    assert_eq(parts[1], "b: [String:Int]")
+    assert_eq(parts[2], "c: CallMark?{{None}}")
+    assert_eq(view_field("[Stmt]", false), "[StmtNode]")
+    assert_eq(view_field("[Stmt]", true), "View<StmtNode>")
+    assert_eq(view_field("[CallArg]?", true), "View<CallArg>?")
+    assert_eq(view_field("[String:Int]", true), "[String:Int]")
+}
+
+#Test("Views.jet matches generator output") {
+    passed: gen_views_main([String]{"--check"}) !! panic(err.message)
+    assert(passed.contains(VIEWS_PATH))
+}
