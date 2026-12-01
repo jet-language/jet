@@ -4,7 +4,7 @@
 // An address sum (a header or buffer address plus an offset inside that
 // block) is `wrapping`: it stays inside a live block, so it cannot overflow
 // and is plain address arithmetic. Lengths and capacities stay checked.
-// RuntimeLibrary replaces literal-only calls with a process-static raw E4 view
+// RuntimeLibrary replaces literal-only calls with a process-static value
 // and lowers this declaration to an unreachable body. The checked body must
 // still return: a diverging body makes `if c { rt_static_text(..) }
 // else { rt_static_text(..) }` diverge and drops every later binding in scope.
@@ -25,9 +25,10 @@ rt_static_text: fn(_literal: String) -> I64 { I64{0} }
 // - 0x90: a view; data and length as owned, the low 48 bits its owner
 //   borrowed, not held (sema proved the owner outlives it), bit 48 as for
 //   owned. A view's clone holds the owner. A view of owner 0 is a static
-//   value: its bytes are immortal.
-// - 0: a static handle [data, len, 0] (rodata, rt_static_text): it is its
-//   own clone, so no value carries word 0 (a copy of a value is not durable).
+//   value: its bytes are immortal. Every literal (rt_static_text, a String
+//   literal) is one, in rodata, so it is its own copy.
+// - 0: a C caller's static handle [data, len, 0], or a zeroed cell: the
+//   runtime reads it as a static value.
 // Every handle third word stays outside 0x80..0xD7: a heap cap is positive
 // and a slice's is -3 (top byte 0xFF). `w2 < RT_TEXT_VALUE_INLINE` is the
 // owner test: it holds for owned values and views alike, which both name an
@@ -54,6 +55,9 @@ rt_text_tag_inline: fn(tag: I64) -> Bool { tag >= RT_TEXT_VALUE_INLINE && tag < 
 rt_text_tag_owner: fn(tag: I64) -> Bool { tag < RT_TEXT_VALUE_INLINE }
 
 rt_text_tag_owned: fn(tag: I64) -> Bool { (tag &~ RT_TEXT_OWNER_BITS) == RT_TEXT_VALUE_OWNED }
+
+// A static text's tag: a literal's (a view of owner 0) or a C caller's 0.
+rt_text_tag_static: fn(tag: I64) -> Bool { tag == I64{0} || tag == RT_TEXT_VALUE_VIEW }
 
 rt_text_owner: fn(tag: I64) -> I64 { tag & RT_TEXT_OWNER_BITS }
 
@@ -188,7 +192,7 @@ rt_text_put_inline: fn(out: I64, ptr: I64, len: I64) {
 
 // Moves handle `handle` (one owner, or 0 after a stop: the empty text) into
 // the value at `out`: inline when it fits, else owned by the handle; a
-// static handle becomes a static value.
+// static text (rt_text_tag_static) is copied as the static value it names.
 // A separate buffer stays owned while rule R holds for it (rt_text_shares;
 // a sole holder's requested room counts as text), so reserved or grown room
 // outlives the move into a value; otherwise its text moves into a fitted
@@ -202,7 +206,7 @@ rt_text_settle: fn(out: I64, handle: I64) {
     len: rt_text_len(handle)
     data_value: rt_text_data(handle)
     tag: rt_text_tag(handle)
-    if (len <= RT_TEXT_VALUE_INLINE_MAX && tag != I64{0} && tag <= RT_TEXT_INLINE) {
+    if (len <= RT_TEXT_VALUE_INLINE_MAX && !rt_text_tag_static(tag) && tag <= RT_TEXT_INLINE) {
         rt_text_put_inline(out, data_value, len)
         jet_rt_string_drop(handle)
         return
@@ -225,7 +229,7 @@ rt_text_settle: fn(out: I64, handle: I64) {
             }
         }
     }
-    owner_tag: if (tag == I64{0}) { RT_TEXT_VALUE_VIEW } else { rt_text_owner_tag(RT_TEXT_VALUE_OWNED, handle) }
+    owner_tag: if rt_text_tag_static(tag) { RT_TEXT_VALUE_VIEW } else { rt_text_owner_tag(RT_TEXT_VALUE_OWNED, handle) }
     rt_text_store(out, data_value)
     rt_text_store(wrapping(out + I64{8}), len)
     rt_text_store(wrapping(out + I64{16}), owner_tag)
@@ -257,7 +261,7 @@ rt_text_slice_into: fn(out: I64, value: I64, start: I64, end: I64) {
     }
     tag: rt_text_tag(value)
     root: rt_text_root(value, tag)
-    if (!rt_text_shares(root, len) || (tag != I64{0} && tag != RT_TEXT_VALUE_VIEW && alloc_user_used())) {
+    if (!rt_text_shares(root, len) || (!rt_text_tag_static(tag) && alloc_user_used())) {
         rt_text_copy_into(out, data_value, len)
         return
     }
@@ -897,7 +901,7 @@ rt_text_slice: fn(value: I64, start: I64, end: I64) -> I64 {
         }
     }
     if (len <= RT_TEXT_INLINE || !shares) { return rt_text_copy(data_value, len) }
-    if (cap != I64{0} && cap != RT_TEXT_VALUE_VIEW && alloc_user_used()) { return rt_text_copy(data_value, len) }
+    if (!rt_text_tag_static(cap) && alloc_user_used()) { return rt_text_copy(data_value, len) }
     if (!rt_text_tag_owner(cap) && start == I64{0} && len == rt_text_len(value)) { return rt_text_owner_retain(value) }
     block: jet_rt_alloc_8(RT_TEXT_BLOCK)
     if (block == I64{0}) { return I64{0} }
@@ -1242,7 +1246,8 @@ rt_text_lossy_into: fn(out: I64, ptr: I64, len: I64) {
 // One more owner of the owner handle `handle`, which it returns: one load of
 // the cap word tells the kinds apart. A heap text (cap at least
 // RT_TEXT_INLINE) or a slice (RT_TEXT_SLICE) is retained, and a static one
-// (cap 0) is its own clone. A String value is no handle: its owner handle
+// (rt_text_tag_static: a literal's rodata value or a C caller's cap 0) is
+// its own clone. Any other String value is no handle: its owner handle
 // comes from rt_text_hold, its clone from jet_rt_string_clone_into.
 rt_text_owner_retain: fn(handle: I64) -> I64 {
     cap: rt_text_tag(handle)
@@ -1255,7 +1260,7 @@ rt_text_owner_retain: fn(handle: I64) -> I64 {
         }
         return handle
     }
-    if (cap != I64{0}) { jet_rt_unreachable(I64{0}, I64{0}) }
+    if !rt_text_tag_static(cap) { jet_rt_unreachable(I64{0}, I64{0}) }
     handle
 }
 
@@ -1590,12 +1595,11 @@ rt_string_with_capacity: fn(capacity: I64, file: I64, file_len: I64, line: I64) 
 
 // Release one owner; the last owner frees a separate buffer (from its base,
 // front room included) and the block, or, for a slice, the block and its
-// root's owner (rt_text_slice). rt_static_text headers
-// (Lower/StaticText.jet) are process-lifetime rodata objects without a count
-// word, cap 0 over a real buffer (a heap header's cap is positive, so the
-// test is exact): never freed. An owned layout A value releases its owner
-// (rt_text_compact_release for a compact text); inline bytes and a view own
-// none.
+// root's owner (rt_text_slice). A C caller's static handle (cap 0 over
+// immortal bytes, no count word; a heap header's cap is positive, so the
+// test is exact) is never freed. An owned layout A value releases its owner
+// (rt_text_compact_release for a compact text); inline bytes and a view
+// (a literal's static value too) own none.
 #Export(c) jet_rt_string_drop: fn(value: I64) {
     if (value == I64{0}) {
         return

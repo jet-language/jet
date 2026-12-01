@@ -80,13 +80,14 @@ static inline JetString jet_string_of_handle(const void *handle) {
 
 /* The value that carries text handle `handle`'s own reference ([data, len,
  * cap]): an owned value naming a counted handle (no count change), or the
- * static value of a static handle (cap 0). Handing it to an export moves or
- * lends exactly what handing the handle did: an export that consumes the
- * value releases the handle's reference, and one that borrows it leaves the
- * handle the caller's to drop. */
+ * static value of a static text (a C static handle's cap 0, or a runtime
+ * literal's, which is that static value itself). Handing it to an export
+ * moves or lends exactly what handing the handle did: an export that
+ * consumes the value releases the handle's reference, and one that borrows
+ * it leaves the handle the caller's to drop. */
 static inline JetString jet_string_of_owner(const void *handle) {
     const uint64_t *words = (const uint64_t *)handle;
-    if (words[2] == 0) return jet_string_borrow((const void *)(uintptr_t)words[0], (int64_t)words[1], 0);
+    if (words[2] == 0 || words[2] == JET_STRING_VIEW) return jet_string_borrow((const void *)(uintptr_t)words[0], (int64_t)words[1], 0);
     JetString value = {words[0], words[1], JET_STRING_OWNED | ((uint64_t)(uintptr_t)handle & JET_STRING_OWNER_BITS)};
     return value;
 }

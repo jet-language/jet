@@ -2375,18 +2375,12 @@ ir_x64_text_drop: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allo
     e.colds.push(slow)
 }
 
-// A static String value's w2 (Runtime Text.jet RT_TEXT_VALUE_VIEW): a view of
-// owner 0, whose bytes are immortal.
-IR_X64_TEXT_STATIC: -8070450532247928832
-
-// IR_TEXT_CLONE(out, src) inline (layout A): inline bytes (w2's top byte
-// 0xC0..0xD7) are their own clone, so their 24 bytes are copied (none when
-// `out` is `src`). A literal's immortal header [data, len, 0] (a ConstText)
-// clones to the static value of its bytes, w2 IR_X64_TEXT_STATIC, as the
-// runtime's clone settles it: a place never keeps the header's 0, which the
-// runtime reads as an immortal handle (its own clone, so a hold of the place
-// would name the place itself). An owned value and a view (whose clone holds
-// its owner) call the routine.
+// IR_TEXT_CLONE(out, src) inline (layout A): a value that holds no owner is
+// its own clone, so its 24 bytes are copied (none when `out` is `src`):
+// inline bytes (w2's top byte 0xC0..0xD7) and every w2 whose low 56 bits are
+// 0, the static value a literal's ConstText gives (a view of owner 0,
+// ir_x64_text_header) among them. An owned value and a view of an owner
+// (whose clone holds it) call the routine.
 ir_x64_text_clone: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64Allocation, out: Int, src: Int) {
     from: ir_x64_address(^e, m, f, al, src, 0, X64_R10)
     to: ir_x64_address(^e, m, f, al, out, 0, if from.base == X64_R11 { X64_R10 } else { X64_R11 })
@@ -2394,23 +2388,21 @@ ir_x64_text_clone: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64All
     if from.base == temp || to.base == temp { temp = X64_RCX }
     if from.base == temp || to.base == temp { temp = X64_RDX }
     x64_load(^e.code, temp, from.base, from.disp + 16)
+    x64_shift_ri(^e.code, X64Shift.Shl, temp, 8)
+    ownerless: x64_jcc_rel32(^e.code, X64Cond.E)
+    x64_load(^e.code, temp, from.base, from.disp + 16)
     x64_shift_ri(^e.code, X64Shift.Sar, temp, 56)
     x64_alu_ri(^e.code, X64Alu.Cmp, temp, -64)
     sites: [Int]{x64_jcc_rel32(^e.code, X64Cond.L)}
+    ir_x64_land(^e, ownerless)
     if out != src {
         ^word: 0
-        loop word < 16 {
+        loop word < 24 {
             x64_load(^e.code, temp, from.base, from.disp + word)
             x64_store(^e.code, to.base, to.disp + word, temp)
             word += 8
         }
     }
-    x64_load(^e.code, temp, from.base, from.disp + 16)
-    x64_test_rr(^e.code, temp, temp)
-    tagged: x64_jcc_rel32(^e.code, X64Cond.NE)
-    x64_mov_ri(^e.code, temp, IR_X64_TEXT_STATIC)
-    ir_x64_land(^e, tagged)
-    x64_store(^e.code, to.base, to.disp + 16, temp)
     ^slow: ir_x64_cold(IRX64ColdKind.Route, sites)
     slow.resume = e.code.bytes.len()
     slow.symbol = IR_TEXT_CLONE

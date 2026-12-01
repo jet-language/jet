@@ -60,7 +60,7 @@ static void text_carriers(void) {
     assert(jet_rt_string_data(carrier)==ptr && jet_rt_string_byte_len(carrier)==(int64_t)len && jet_char_len(JET_STRING_ARG(carrier))==4 && count_of(carrier)==1);
     Text clone=jet_rt_string_clone(carrier); assert(clone==carrier && clone->ptr==ptr && count_of(carrier)==2); jet_rt_string_drop(carrier);
     assert(count_of(clone)==1 && clone->len==len && !memcmp(clone->ptr,input,(size_t)len)); jet_rt_string_drop(clone);
-    // rt_static_text headers (cap 0 over rodata) are immortal: no count word is read or written.
+    // A C caller's static handle (cap 0 over rodata) is immortal: no count word is read or written.
     static TextCarrier literal={ (unsigned char *)(uintptr_t)input, sizeof(input), 0 };
     assert(jet_rt_string_clone(&literal)==&literal); jet_rt_string_drop(&literal); jet_rt_string_drop(&literal);
     assert(literal.ptr==input && literal.len==len && literal.cap==0);

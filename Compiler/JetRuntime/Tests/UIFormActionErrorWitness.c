@@ -31,8 +31,10 @@ static void balanced(void){assert(allocations==frees);for(size_t i=0;i<allocatio
 static H owned(const void *bytes,size_t n){return h(jet_rt_string_from_static(bytes,(H)n));}
 /* Heap text is [count][data,len,cap,cache]; the owner count is the word before. */
 static int64_t owners(Text *t){return *(int64_t *)((char *)t-8)&INT64_C(0x3fffffffffffffff);}
-/* A runtime static text (cap 0) is immortal: shared, never counted. A heap text's cap is never 0. */
-static bool counted(Text *t){return t->cap!=0;}
+/* A runtime static text (a literal's view of owner 0, top byte 0x90, or a C
+ * caller's cap 0) is immortal: shared, never counted. A heap text's cap is
+ * positive, a slice's -3. */
+static bool counted(Text *t){return t->cap!=0&&t->cap!=UINT64_C(0x9000000000000000);}
 /* An owned copy of t whose first byte differs: clones share t's bytes, so a
  * differing field is a different text, never a write through a shared one. */
 static Text *flipped(Text *t){char raw[64];assert(t->len>0&&t->len<=64);memcpy(raw,t->data,(size_t)t->len);raw[0]^=1;return jet_rt_string_from_static(raw,(H)t->len);}
