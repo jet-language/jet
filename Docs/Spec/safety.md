@@ -5177,16 +5177,16 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/SHA256.jet",
-      "line": 255,
+      "line": 108,
       "column": 5,
       "reason": "runtime-init runs before any other thread exists"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/SHA256.jet",
-      "line": 283,
+      "line": 132,
       "column": 9,
-      "reason": "the state list holds eight U32 words, and the range check keeps each block inside the length borrowed bytes"
+      "reason": "the state holds eight U32 words and the block 64 readable bytes"
     },
     {
       "package": "Compiler",
@@ -13144,8 +13144,8 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Source/RouteTerm.jet | 401:5 | "TCSETS reads the kernel termios from the caller's initialized struct" |
 | Compiler | Compiler/JetRuntime/Source/RouteTesting.jet | 131:13 | "written under the host lock" |
 | Compiler | Compiler/JetRuntime/Source/RouteTesting.jet | 140:9 | "written under the host lock" |
-| Compiler | Compiler/JetRuntime/Source/SHA256.jet | 255:5 | "runtime-init runs before any other thread exists" |
-| Compiler | Compiler/JetRuntime/Source/SHA256.jet | 283:9 | "the state list holds eight U32 words, and the range check keeps each block inside the length borrowed bytes" |
+| Compiler | Compiler/JetRuntime/Source/SHA256.jet | 108:5 | "runtime-init runs before any other thread exists" |
+| Compiler | Compiler/JetRuntime/Source/SHA256.jet | 132:9 | "the state holds eight U32 words and the block 64 readable bytes" |
 | Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 54:5 | "idempotent flags: every writer stores the same 1, the held one first" |
 | Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 63:5 | "an idempotent flag: every writer stores the same 1" |
 | Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 77:5 | "the monitor is the only thread that clears the flag; an arm it races restores it" |
