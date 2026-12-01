@@ -1,6 +1,6 @@
 // Native mirrors of Core/Data/Data.jet:29,164-187; not source-module registrations.
 // Field order is the declaration's. DataABI owns the private offsets. Text fields
-// own E4 headers; nested records and text lists own deep carriers.
+// are 24-byte String values; nested records and text lists own deep carriers.
 #Export(c) jet_rt_handle_clone_data_format: fn(value: I64) -> I64 { encoding_enum_clone(value) }
 
 #Export(c) jet_rt_handle_drop_data_format: fn(value: I64) { encoding_enum_drop(value) }
@@ -48,43 +48,44 @@ data_metadata_kind: fn(target: I64, ordinal: I64) {
     }
 }
 
+// Lends `scope` and `revision` as String values; the record holds its own.
 #Export(c) jet_rt_record_new_data_authority: fn(scope: I64, revision: I64) -> I64 {
     result: jet_rt_alloc(DATA_AUTHORITY_BYTES, I64{8})
-    encoding_store(wrapping(result + DATA_AUTHORITY_SCOPE), rt_text_clone(scope))
-    encoding_store(wrapping(result + DATA_AUTHORITY_REVISION), rt_text_clone(revision))
+    jet_rt_string_clone_into(wrapping(result + DATA_AUTHORITY_SCOPE), scope)
+    jet_rt_string_clone_into(wrapping(result + DATA_AUTHORITY_REVISION), revision)
     result
 }
 
 #Export(c) jet_rt_handle_clone_data_authority: fn(value: I64) -> I64 {
-    jet_rt_record_new_data_authority(encoding_word(wrapping(value + DATA_AUTHORITY_SCOPE)), encoding_word(wrapping(value + DATA_AUTHORITY_REVISION)))
+    jet_rt_record_new_data_authority(wrapping(value + DATA_AUTHORITY_SCOPE), wrapping(value + DATA_AUTHORITY_REVISION))
 }
 
 #Export(c) jet_rt_handle_drop_data_authority: fn(value: I64) {
     if (value == I64{0}) {
         return
     }
-    jet_rt_string_drop(encoding_word(wrapping(value + DATA_AUTHORITY_SCOPE)))
-    jet_rt_string_drop(encoding_word(wrapping(value + DATA_AUTHORITY_REVISION)))
+    jet_rt_string_drop(wrapping(value + DATA_AUTHORITY_SCOPE))
+    jet_rt_string_drop(wrapping(value + DATA_AUTHORITY_REVISION))
     jet_rt_free(value, DATA_AUTHORITY_BYTES, I64{8})
 }
 
 #Export(c) jet_rt_handle_eq_data_authority: fn(a: I64, b: I64) -> Bool {
-    jet_rt_string_eq(encoding_word(wrapping(a + DATA_AUTHORITY_SCOPE)), encoding_word(wrapping(b + DATA_AUTHORITY_SCOPE))) && jet_rt_string_eq(encoding_word(wrapping(a + DATA_AUTHORITY_REVISION)), encoding_word(wrapping(b + DATA_AUTHORITY_REVISION)))
+    jet_rt_string_eq(wrapping(a + DATA_AUTHORITY_SCOPE), wrapping(b + DATA_AUTHORITY_SCOPE)) && jet_rt_string_eq(wrapping(a + DATA_AUTHORITY_REVISION), wrapping(b + DATA_AUTHORITY_REVISION))
 }
 
 #Export(c) jet_rt_record_get_data_authority_scope_into: fn(out: I64, value: I64) {
-    jet_rt_string_clone_into(out, encoding_word(wrapping(value + DATA_AUTHORITY_SCOPE)))
+    jet_rt_string_clone_into(out, wrapping(value + DATA_AUTHORITY_SCOPE))
 }
 
 #Export(c) jet_rt_record_get_data_authority_revision_into: fn(out: I64, value: I64) {
-    jet_rt_string_clone_into(out, encoding_word(wrapping(value + DATA_AUTHORITY_REVISION)))
+    jet_rt_string_clone_into(out, wrapping(value + DATA_AUTHORITY_REVISION))
 }
 
 #Export(c) jet_rt_handle_clone_data_source_identity: fn(value: I64) -> I64 {
     result: jet_rt_alloc(DATA_SOURCE_BYTES, I64{8})
     encoding_store(wrapping(result + DATA_SOURCE_KIND), encoding_word(wrapping(value + DATA_SOURCE_KIND)))
-    encoding_store(wrapping(result + DATA_SOURCE_LOCATOR), rt_text_clone(encoding_word(wrapping(value + DATA_SOURCE_LOCATOR))))
-    encoding_store(wrapping(result + DATA_SOURCE_MEMBER), rt_text_clone(encoding_word(wrapping(value + DATA_SOURCE_MEMBER))))
+    jet_rt_string_clone_into(wrapping(result + DATA_SOURCE_LOCATOR), wrapping(value + DATA_SOURCE_LOCATOR))
+    jet_rt_string_clone_into(wrapping(result + DATA_SOURCE_MEMBER), wrapping(value + DATA_SOURCE_MEMBER))
     encoding_store(wrapping(result + DATA_SOURCE_PARAMETERS), process_text_list_clone(encoding_word(wrapping(value + DATA_SOURCE_PARAMETERS)), false))
     result
 }
@@ -93,24 +94,31 @@ data_metadata_kind: fn(target: I64, ordinal: I64) {
     if (value == I64{0}) {
         return
     }
-    jet_rt_string_drop(encoding_word(wrapping(value + DATA_SOURCE_LOCATOR)))
-    jet_rt_string_drop(encoding_word(wrapping(value + DATA_SOURCE_MEMBER)))
+    jet_rt_string_drop(wrapping(value + DATA_SOURCE_LOCATOR))
+    jet_rt_string_drop(wrapping(value + DATA_SOURCE_MEMBER))
     process_text_list_drop(encoding_word(wrapping(value + DATA_SOURCE_PARAMETERS)), false)
     jet_rt_free(value, DATA_SOURCE_BYTES, I64{8})
 }
 
 #Export(c) jet_rt_handle_eq_data_source_identity: fn(a: I64, b: I64) -> Bool {
-    encoding_word(wrapping(a + DATA_SOURCE_KIND)) == encoding_word(wrapping(b + DATA_SOURCE_KIND)) && jet_rt_string_eq(encoding_word(wrapping(a + DATA_SOURCE_LOCATOR)), encoding_word(wrapping(b + DATA_SOURCE_LOCATOR))) && jet_rt_string_eq(encoding_word(wrapping(a + DATA_SOURCE_MEMBER)), encoding_word(wrapping(b + DATA_SOURCE_MEMBER))) && process_text_list_eq(encoding_word(wrapping(a + DATA_SOURCE_PARAMETERS)), encoding_word(wrapping(b + DATA_SOURCE_PARAMETERS)), false)
+    encoding_word(wrapping(a + DATA_SOURCE_KIND)) == encoding_word(wrapping(b + DATA_SOURCE_KIND)) && jet_rt_string_eq(wrapping(a + DATA_SOURCE_LOCATOR), wrapping(b + DATA_SOURCE_LOCATOR)) && jet_rt_string_eq(wrapping(a + DATA_SOURCE_MEMBER), wrapping(b + DATA_SOURCE_MEMBER)) && process_text_list_eq(encoding_word(wrapping(a + DATA_SOURCE_PARAMETERS)), encoding_word(wrapping(b + DATA_SOURCE_PARAMETERS)), false)
 }
 
-// Out receives a read-only view (data, len, cap) with no owner word of its own:
-// a caller copies the bytes to own the text, never clones or drops the view.
+// Out receives a read-only view (data, len, len) of the field's bytes with no
+// owner word: a caller copies the bytes to own the text, never clones or drops
+// the view.
+data_source_view: fn(slot: I64, out: I64) {
+    encoding_store(out, rt_text_data(slot))
+    encoding_store(wrapping(out + I64{8}), rt_text_len(slot))
+    encoding_store(wrapping(out + I64{16}), rt_text_len(slot))
+}
+
 #Export(c) jet_rt_handle_field_data_source_identity_locator: fn(value: I64, out: I64) {
-    coll_copy(encoding_word(wrapping(value + DATA_SOURCE_LOCATOR)), out, I64{24})
+    data_source_view(wrapping(value + DATA_SOURCE_LOCATOR), out)
 }
 
 #Export(c) jet_rt_handle_field_data_source_identity_member: fn(value: I64, out: I64) {
-    coll_copy(encoding_word(wrapping(value + DATA_SOURCE_MEMBER)), out, I64{24})
+    data_source_view(wrapping(value + DATA_SOURCE_MEMBER), out)
 }
 
 #Export(c) jet_rt_handle_clone_data_provenance: fn(value: I64) -> I64 {
@@ -145,47 +153,47 @@ data_metadata_kind: fn(target: I64, ordinal: I64) {
 #Export(c) jet_rt_record_new_data_snapshot_identity: fn(id: I64, source: I64, content: I64, schema: I64, format: I64) -> I64 {
     if (format < I64{0} || format > I64{4}) { trap_native_index_range_stop() }
     result: jet_rt_alloc(DATA_SNAPSHOT_BYTES, I64{8})
-    encoding_store(wrapping(result + DATA_SNAPSHOT_ID), rt_text_clone(id))
-    encoding_store(wrapping(result + DATA_SNAPSHOT_SOURCE), rt_text_clone(source))
-    encoding_store(wrapping(result + DATA_SNAPSHOT_CONTENT), rt_text_clone(content))
-    encoding_store(wrapping(result + DATA_SNAPSHOT_SCHEMA), rt_text_clone(schema))
+    jet_rt_string_clone_into(wrapping(result + DATA_SNAPSHOT_ID), id)
+    jet_rt_string_clone_into(wrapping(result + DATA_SNAPSHOT_SOURCE), source)
+    jet_rt_string_clone_into(wrapping(result + DATA_SNAPSHOT_CONTENT), content)
+    jet_rt_string_clone_into(wrapping(result + DATA_SNAPSHOT_SCHEMA), schema)
     encoding_store(wrapping(result + DATA_SNAPSHOT_FORMAT), format)
     result
 }
 
 #Export(c) jet_rt_handle_clone_data_snapshot_identity: fn(value: I64) -> I64 {
-    jet_rt_record_new_data_snapshot_identity(encoding_word(wrapping(value + DATA_SNAPSHOT_ID)), encoding_word(wrapping(value + DATA_SNAPSHOT_SOURCE)), encoding_word(wrapping(value + DATA_SNAPSHOT_CONTENT)), encoding_word(wrapping(value + DATA_SNAPSHOT_SCHEMA)), encoding_word(wrapping(value + DATA_SNAPSHOT_FORMAT)))
+    jet_rt_record_new_data_snapshot_identity(wrapping(value + DATA_SNAPSHOT_ID), wrapping(value + DATA_SNAPSHOT_SOURCE), wrapping(value + DATA_SNAPSHOT_CONTENT), wrapping(value + DATA_SNAPSHOT_SCHEMA), encoding_word(wrapping(value + DATA_SNAPSHOT_FORMAT)))
 }
 
 #Export(c) jet_rt_handle_drop_data_snapshot_identity: fn(value: I64) {
     if (value == I64{0}) {
         return
     }
-    jet_rt_string_drop(encoding_word(wrapping(value + DATA_SNAPSHOT_ID)))
-    jet_rt_string_drop(encoding_word(wrapping(value + DATA_SNAPSHOT_SOURCE)))
-    jet_rt_string_drop(encoding_word(wrapping(value + DATA_SNAPSHOT_CONTENT)))
-    jet_rt_string_drop(encoding_word(wrapping(value + DATA_SNAPSHOT_SCHEMA)))
+    jet_rt_string_drop(wrapping(value + DATA_SNAPSHOT_ID))
+    jet_rt_string_drop(wrapping(value + DATA_SNAPSHOT_SOURCE))
+    jet_rt_string_drop(wrapping(value + DATA_SNAPSHOT_CONTENT))
+    jet_rt_string_drop(wrapping(value + DATA_SNAPSHOT_SCHEMA))
     jet_rt_free(value, DATA_SNAPSHOT_BYTES, I64{8})
 }
 
 #Export(c) jet_rt_handle_eq_data_snapshot_identity: fn(a: I64, b: I64) -> Bool {
-    jet_rt_string_eq(encoding_word(wrapping(a + DATA_SNAPSHOT_ID)), encoding_word(wrapping(b + DATA_SNAPSHOT_ID))) && jet_rt_string_eq(encoding_word(wrapping(a + DATA_SNAPSHOT_SOURCE)), encoding_word(wrapping(b + DATA_SNAPSHOT_SOURCE))) && jet_rt_string_eq(encoding_word(wrapping(a + DATA_SNAPSHOT_CONTENT)), encoding_word(wrapping(b + DATA_SNAPSHOT_CONTENT))) && jet_rt_string_eq(encoding_word(wrapping(a + DATA_SNAPSHOT_SCHEMA)), encoding_word(wrapping(b + DATA_SNAPSHOT_SCHEMA))) && encoding_word(wrapping(a + DATA_SNAPSHOT_FORMAT)) == encoding_word(wrapping(b + DATA_SNAPSHOT_FORMAT))
+    jet_rt_string_eq(wrapping(a + DATA_SNAPSHOT_ID), wrapping(b + DATA_SNAPSHOT_ID)) && jet_rt_string_eq(wrapping(a + DATA_SNAPSHOT_SOURCE), wrapping(b + DATA_SNAPSHOT_SOURCE)) && jet_rt_string_eq(wrapping(a + DATA_SNAPSHOT_CONTENT), wrapping(b + DATA_SNAPSHOT_CONTENT)) && jet_rt_string_eq(wrapping(a + DATA_SNAPSHOT_SCHEMA), wrapping(b + DATA_SNAPSHOT_SCHEMA)) && encoding_word(wrapping(a + DATA_SNAPSHOT_FORMAT)) == encoding_word(wrapping(b + DATA_SNAPSHOT_FORMAT))
 }
 
 #Export(c) jet_rt_record_get_data_snapshot_identity_id_into: fn(out: I64, value: I64) {
-    jet_rt_string_clone_into(out, encoding_word(wrapping(value + DATA_SNAPSHOT_ID)))
+    jet_rt_string_clone_into(out, wrapping(value + DATA_SNAPSHOT_ID))
 }
 
 #Export(c) jet_rt_record_get_data_snapshot_identity_source_into: fn(out: I64, value: I64) {
-    jet_rt_string_clone_into(out, encoding_word(wrapping(value + DATA_SNAPSHOT_SOURCE)))
+    jet_rt_string_clone_into(out, wrapping(value + DATA_SNAPSHOT_SOURCE))
 }
 
 #Export(c) jet_rt_record_get_data_snapshot_identity_content_into: fn(out: I64, value: I64) {
-    jet_rt_string_clone_into(out, encoding_word(wrapping(value + DATA_SNAPSHOT_CONTENT)))
+    jet_rt_string_clone_into(out, wrapping(value + DATA_SNAPSHOT_CONTENT))
 }
 
 #Export(c) jet_rt_record_get_data_snapshot_identity_schema_into: fn(out: I64, value: I64) {
-    jet_rt_string_clone_into(out, encoding_word(wrapping(value + DATA_SNAPSHOT_SCHEMA)))
+    jet_rt_string_clone_into(out, wrapping(value + DATA_SNAPSHOT_SCHEMA))
 }
 
 #Export(c) jet_rt_record_get_data_snapshot_identity_format: fn(value: I64) -> I64 {
@@ -195,16 +203,16 @@ data_metadata_kind: fn(target: I64, ordinal: I64) {
 #Export(c) jet_rt_handle_show_data_snapshot_identity_into: fn(out: I64, value: I64) {
     result: jet_rt_string_builder_new()
     jet_rt_string_builder_push(result, rt_static_text("SnapshotIdentity {{ id: "))
-    jet_rt_string_builder_push(result, encoding_word(wrapping(value + DATA_SNAPSHOT_ID)))
+    jet_rt_string_builder_push(result, wrapping(value + DATA_SNAPSHOT_ID))
     rt_text_push_word(result, I64{7305808869231632428}, I64{8})
     rt_text_push_word(result, I64{8250}, I64{2})
-    jet_rt_string_builder_push(result, encoding_word(wrapping(value + DATA_SNAPSHOT_SOURCE)))
+    jet_rt_string_builder_push(result, wrapping(value + DATA_SNAPSHOT_SOURCE))
     rt_text_push_word(result, I64{7954892334483841068}, I64{8})
     rt_text_push_word(result, I64{2112116}, I64{3})
-    jet_rt_string_builder_push(result, encoding_word(wrapping(value + DATA_SNAPSHOT_CONTENT)))
+    jet_rt_string_builder_push(result, wrapping(value + DATA_SNAPSHOT_CONTENT))
     rt_text_push_word(result, I64{7020378893159964716}, I64{8})
     rt_text_push_word(result, I64{8250}, I64{2})
-    jet_rt_string_builder_push(result, encoding_word(wrapping(value + DATA_SNAPSHOT_SCHEMA)))
+    jet_rt_string_builder_push(result, wrapping(value + DATA_SNAPSHOT_SCHEMA))
     rt_text_push_word(result, I64{8386104319403237420}, I64{8})
     rt_text_push_word(result, I64{8250}, I64{2})
     data_metadata_format(result, encoding_word(wrapping(value + DATA_SNAPSHOT_FORMAT)))
@@ -214,8 +222,8 @@ data_metadata_kind: fn(target: I64, ordinal: I64) {
 
 #Export(c) jet_rt_handle_show_data_authority_into: fn(out: I64, value: I64) {
     result: jet_rt_string_builder_new()
-    data_public_authority_part(result, encoding_word(wrapping(value + DATA_AUTHORITY_SCOPE)))
-    revision: encoding_word(wrapping(value + DATA_AUTHORITY_REVISION))
+    data_public_authority_part(result, wrapping(value + DATA_AUTHORITY_SCOPE))
+    revision: wrapping(value + DATA_AUTHORITY_REVISION)
     if (rt_text_len(revision) != I64{0}) {
         rt_text_push_scalar(result, I64{64})
         data_public_authority_part(result, revision)
@@ -227,8 +235,8 @@ data_metadata_kind: fn(target: I64, ordinal: I64) {
     result: jet_rt_string_builder_new()
     data_metadata_kind(result, encoding_word(wrapping(value + DATA_SOURCE_KIND)))
     rt_text_push_scalar(result, I64{58})
-    data_public_locator(result, encoding_word(wrapping(value + DATA_SOURCE_LOCATOR)))
-    member: encoding_word(wrapping(value + DATA_SOURCE_MEMBER))
+    data_public_locator(result, wrapping(value + DATA_SOURCE_LOCATOR))
+    member: wrapping(value + DATA_SOURCE_MEMBER)
     if (rt_text_len(member) != I64{0}) {
         rt_text_push_scalar(result, I64{35})
         data_public_bounded(result, rt_text_data(member), rt_text_len(member))
