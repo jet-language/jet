@@ -445,6 +445,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.data.sketch.tdigest`
 - `core.db`
 - `core.db.sql`
+- `core.db.query`
 - `core.encoding`
 - `core.encoding.base32`
 - `core.encoding.base64`
@@ -454,6 +455,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.encoding.eetf`
 - `core.encoding.hex`
 - `core.encoding.ini`
+- `core.encoding.validate`
 - `core.effects` — `#Effect` provider traits, host defaults (`default:`), and pure deterministic test fakes for `Clock`, `FileSystem`, `Random`, `Environment`, `Console`, `Logger`, `Network`, `Database`, and `ProcessRunner`, swappable via `#Context(...)` with static effect discharge (see [`Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet`](../../../Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet))
 - `core.encoding.json`
 - `core.encoding.jsonl`
@@ -461,6 +463,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.encoding.xml`
 - `core.event`
 - `core.files`
+- `core.files.data`
 - `core.encoding.yaml`
 - `core.files.path`
 - `core.files.sealed`
@@ -483,6 +486,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.math.stats`
 - `core.mem`
 - `core.mem.scope`
+- `core.meta`
 - `core.mod`
 - `core.net`
 - `core.net.mime`
@@ -494,6 +498,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.perf` — patched-site `perf.zone` intervals, causal progress points, and heap marks unified with `#Frame(text) { … }` on the task's shared frame stack for `jet perf run` / `jet perf view`
 - `core.plugin`
 - `core.prelude`
+- `jet_builtins` — the compiler-provided builtins module, first in the Core prelude ([`Core/package.jet`](../../../Core/package.jet))
 - `core.process`
 - `core.reactive`
 - `core.reactive.loadable`
@@ -504,6 +509,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.sync`
 - `core.sys`
 - `core.tasks`
+- `core.target`
 - `core.term` — stdio handles, terminal style, and the `Interaction` provider trait (`TerminalInteraction` default; `ask`, `readline`, `choose`, `confirm`, `secret`, `input_secret`, `progress`, and `prompt_guided` dispatched via `context.interaction` / `#Context(interaction:)`; see [`Examples/Systems/Terminal/InteractionProvider.jet`](../../../Examples/Systems/Terminal/InteractionProvider.jet))
 - `core.testing` — deterministic tests, goldens, snapshots, and fake clocks; ambient `assert` renders aligned subexpression values on failure across `O0`/`O1`/`O2` with zero passing-path formatting, and `assert_eq` prints path-level structural diffs for structs, lists, maps, and text
 - `core.text`

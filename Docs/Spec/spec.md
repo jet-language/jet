@@ -2225,7 +2225,8 @@ its errors, it is not a `fn(…) Err!` value. A trait method slot, an `#Import` 
 `#FFI` declaration and a function type have no body, so there `Err!` passes
 any error. The contract is spelled the same after every arrow: `-> T Err!`,
 `-[IO]> T Err!`, and for a unit function `fn(…) Err!` or `-[IO]> Err!`. A lone
-`!` contract (`fn(…) !`, `-[IO]> !`) and `-> T!` are not Jet syntax; E0003
+`!` with no error domain before it, after the parameters or after an effect
+row's `>`, and a `!` written against the result type are not Jet syntax; E0003
 refuses them with an edit that writes `Err!`.
 
 Only the program entry and test bodies may fail without writing a contract:

@@ -5,9 +5,9 @@
 // comptime child (jet_eval_native_load), and each entry runs its own item
 // function there (jet_eval_native_run).
 use {
-    jet_foundation.[CompilerThreads, DeclTable, FnBody, Interner, ModuleTable, NameVisibility, SourceFile, Span, StmtKind, SymbolKind, SymbolTable, TComptimeValue, TConstantDef, TImplDef, TTypeDef, interner_empty, module_text, source_file_id, symbol_key_text, symbol_table]
+    jet_foundation.[CompilerThreads, DeclTable, FnBody, Interner, ModuleTable, NameVisibility, Span, StmtKind, SymbolKind, SymbolTable, TComptimeValue, TConstantDef, TImplDef, TTypeDef, interner_empty, module_text, symbol_key_text, symbol_table]
     jet_sema.[SemaComptimeItemValue, SemaGraphModuleResult]
-    jet_ir.[IRProgram, IRSourceTexts, ir_comptime_item_function, ir_comptime_item_key, ir_program_declared, ir_source_texts]
+    jet_ir.[IRProgram, IRSourceTexts, ir_comptime_item_function, ir_comptime_item_key, ir_program_declared, ir_source_texts_add, ir_source_texts_hold]
     jet_eval.[JetEvalConfig, JetEvalIRComptime, JetEvalIRResult, jet_eval_ir_comptime_build, jet_eval_ir_comptime_build_over, jet_eval_native_load, jet_eval_native_run]
 }
 
@@ -31,24 +31,16 @@ jet_driver_comptime_declared: fn(modules: [SemaGraphModuleResult]) -> IRProgram 
 // its FnBody.source_file names, found in the run's `snapshot`: the batch's
 // statements start their lines from them.
 jet_driver_comptime_sources: fn(functions: [FnBody], snapshot: JetDriverAuthorizedSourceSnapshot) -> IRSourceTexts {
-    ^files: [SourceFile]{}
+    ^sources: IRSourceTexts{}
     loop function in functions {
         path: function.source_file
-        if path == "" { skip }
-        ^held: false
-        loop file in files {
-            if file.path == path {
-                held = true
-                break
-            }
-        }
-        if held { skip }
+        if path == "" || ir_source_texts_hold(sources, path) { skip }
         found: jet_driver_comptime_lookup_source(snapshot, path) ?? {
             skip
         }
-        files.push(SourceFile{id: source_file_id(path), path: path, source: found.source})
+        ir_source_texts_add(^sources, path, found.source.move())
     }
-    ir_source_texts(files)
+    sources
 }
 
 // The IR of `batch`'s entries: the batch's checked closure and each entry's

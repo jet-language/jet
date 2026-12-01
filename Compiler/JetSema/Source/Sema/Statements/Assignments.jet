@@ -1442,11 +1442,12 @@ sema_stmt_dyn_path_root: fn(place: ^^TExpr, keys: ^[Bool], steps: ^[TExpr]) -> T
     place
 }
 
-sema_stmt_check_projected_assignment: fn(tables: ASTTables, target: LValue, op: BinOp?, op_span: Span, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
+// `target` is the LValue view of the written `place_node` (ast_over_lvalue).
+sema_stmt_check_projected_assignment: fn(tables: ASTTables, place_node: ExprNode, target: LValue, op: BinOp?, op_span: Span, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
     exit_diagnostics: check.diagnostics.len()
     exit_reasons: check.context.incomplete_reasons.len()
     // Keep nested fields and indexes below the cell inside its locked edit.
-    projected: sema_shared_access_write_place(tables, target, program, environment, ^check)
+    projected: sema_shared_access_write_place(tables, place_node, target, program, environment, ^check)
     if projected == .Val(place) {
         return sema_stmt_check_shared_place_assignment(tables, place.handle, place.place, op, op_span, expr, place.span, place.name, program, environment, ^check)
     }
@@ -1525,7 +1526,7 @@ sema_stmt_check_projected_assignment: fn(tables: ASTTables, target: LValue, op: 
                         check.diagnostics.push(sema_error("E0111", ast_over_expr_span(tables, check.tables_own, swizzle_base), "this write needs a place, not a temporary", "write access can only be granted to stable storage, not a temporary expression", "bind the value to a changeable name first, then pass the name"))
                         return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "projected_assignment swizzle place")
                     }
-                    return sema_stmt_check_assignment_target(tables, ast_over_lvalue(tables, check.tables_own, write.place), None, op_span, write.value, program, environment, ^check)
+                    return sema_stmt_check_assignment_target(tables, write.place, ast_over_lvalue(tables, check.tables_own, write.place), None, op_span, write.value, program, environment, ^check)
                 }
                 ^args: [CallArg]{}
                 loop index in 0..<count {
@@ -1908,15 +1909,14 @@ sema_stmt_link_rewrite: fn(tables: ASTTables, own: ^ASTTables, place: ExprNode, 
     if ast_over_expr_kind(tables, own, place) == .Index {
         index_view: ast_over_expr_index(tables, own, place)
         base: index_view.base
-        index: index_view.index
+        index: index_view.index.move()
         span: index_view.span
         kind: index_view.kind.move()
         id: index_view.id
         // copy: `name` is a read parameter every rewritten level reads
         if kind == IndexKind.Link { return Val(ast_add_expr_ident(^own, name.copy(), span, AST_NODE_GENERATED)) }
         index_base: sema_stmt_link_rewrite(tables, ^own, base, name) ?? return None
-        // copy: `index` is a payload of read parameter `place`, which keeps the original; the new index owns this one
-        return Val(ast_add_expr_index(^own, index_base, index.copy(), span, kind, id))
+        return Val(ast_add_expr_index(^own, index_base, index, span, kind, id))
     }
     if ast_over_expr_kind(tables, own, place) == .Field {
         field_view: ast_over_expr_field(tables, own, place)
@@ -1935,26 +1935,14 @@ sema_stmt_link_rewrite: fn(tables: ASTTables, own: ^ASTTables, place: ExprNode, 
 // when the link finds its Shared, as an `if` body runs only when its test
 // holds; sema_expression_link_subject upgrades a `Shared.Weak<T>` link and
 // refuses a link to anything but a Shared (E0178).
-sema_stmt_link_guard: fn(tables: ASTTables, own: ^ASTTables, target: LValue, op: BinOp?, op_span: Span, value: ExprNode) -> SwitchArm? {
-    found: if target == {
-        .Field(base, _, _) -> sema_stmt_link_place(tables, own, base) ?? return None
-        .Index(base, _, _, _) -> sema_stmt_link_place(tables, own, base) ?? return None
-        .Local(_, _) -> return None
-    }
+sema_stmt_link_guard: fn(tables: ASTTables, own: ^ASTTables, place: ExprNode, op: BinOp?, op_span: Span, value: ExprNode) -> SwitchArm? {
+    kind: ast_over_expr_kind(tables, own, place)
+    if kind != .Field && kind != .Index { return None }
+    // The parser makes a Link index only as the base of a field
+    // (parser_link_place), so a written field or element finds its link below it.
+    found: sema_stmt_link_place(tables, own, place) ?? return None
     name: "{SEMA_LINK_PLACE_PREFIX}{found.span.start}"
-    written: if target == {
-        .Field(base, field, span) -> {
-            written_base: sema_stmt_link_rewrite(tables, ^own, base, name) ?? return None
-            // copy: `field` is a payload of read parameter `target`, which keeps the original; the new place owns this
-            ast_add_expr_field(^own, written_base, field.copy(), span, AST_NODE_GENERATED)
-        }
-        .Index(base, index, span, kind) -> {
-            written_base: sema_stmt_link_rewrite(tables, ^own, base, name) ?? return None
-            // copy: `index` and `kind` are payloads of read parameter `target`, which keeps the originals; the new place owns these
-            ast_add_expr_index(^own, written_base, index.copy(), span, kind.copy(), AST_NODE_GENERATED)
-        }
-        .Local(_, _) -> return None
-    }
+    written: sema_stmt_link_rewrite(tables, ^own, place, name) ?? return None
     guard_span: found.span
     found_pattern: ast_add_pattern_present(^own, name, guard_span, None, guard_span)
     test: ast_add_expr_pattern_test(^own, found.link, found_pattern, guard_span, AST_NODE_GENERATED)
@@ -2250,10 +2238,11 @@ sema_stmt_assign_exit: fn(check: ^SemaBodyCheck, diagnostics_start: Int, reasons
     None
 }
 
-sema_stmt_check_assignment: fn(tables: ASTTables, target: LValue, op: BinOp?, op_span: Span, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
+// `target` is the LValue view of the written `place_node` (ast_over_lvalue).
+sema_stmt_check_assignment: fn(tables: ASTTables, place_node: ExprNode, target: LValue, op: BinOp?, op_span: Span, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
     diagnostics_before: check.diagnostics.len()
     reasons_before: check.context.incomplete_reasons.len()
-    checked: sema_stmt_check_assignment_target(tables, target, op, op_span, expr, program, environment, ^check)
+    checked: sema_stmt_check_assignment_target(tables, place_node, target, op, op_span, expr, program, environment, ^check)
     if op == None && check.context.rule_tables.heard.len() > 0 && sema_stmt_transaction_lvalue_root(tables, check.tables_own, target) == .Val(root) {
         sema_rule_table_assigned(root, op_span, ^check)
     }
@@ -2266,7 +2255,7 @@ sema_stmt_check_assignment: fn(tables: ASTTables, target: LValue, op: BinOp?, op
     checked
 }
 
-sema_stmt_check_assignment_target: fn(tables: ASTTables, target: LValue, op: BinOp?, op_span: Span, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
+sema_stmt_check_assignment_target: fn(tables: ASTTables, place_node: ExprNode, target: LValue, op: BinOp?, op_span: Span, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
     exit_diagnostics: check.diagnostics.len()
     exit_reasons: check.context.incomplete_reasons.len()
     if sema_ownership_report_lending_view_escape(tables, expr, "replace another value", ^check) {
@@ -2274,7 +2263,7 @@ sema_stmt_check_assignment_target: fn(tables: ASTTables, target: LValue, op: Bin
     }
     hooked: sema_stmt_compound_hook_value(target, op, op_span, expr, program, environment, ^check)
     if hooked == .Val(binary) {
-        return sema_stmt_check_assignment_target(tables, target, None, op_span, binary, program, environment, ^check)
+        return sema_stmt_check_assignment_target(tables, place_node, target, None, op_span, binary, program, environment, ^check)
     }
     checked: if target == {
         .Local(name, name_span) -> {
@@ -2286,7 +2275,7 @@ sema_stmt_check_assignment_target: fn(tables: ASTTables, target: LValue, op: Bin
             }
             local
         }
-        .Field(_, _, _) -> sema_stmt_check_projected_assignment(tables, target, op, op_span, expr, program, environment, ^check)
+        .Field(_, _, _) -> sema_stmt_check_projected_assignment(tables, place_node, target, op, op_span, expr, program, environment, ^check)
         .Index(base, index, _, _) -> {
             // A plain `buf[i] = …` fills one slot of a fixed
             // `Type{ uninit }` list, so the base is not read while the
@@ -2295,7 +2284,7 @@ sema_stmt_check_assignment_target: fn(tables: ASTTables, target: LValue, op: Bin
             if op == None && ast_over_expr_kind(tables, check.tables_own, base) == .Ident && sema_scope_resolve_index(check.scopes, ast_over_expr_ident(tables, check.tables_own, base).name) == .Val(root_index) {
                 taken = sema_ownership_uninit_take(^check.state, check.scopes.bindings[root_index].key)
             }
-            projected: sema_stmt_check_projected_assignment(tables, target, op, op_span, expr, program, environment, ^check)
+            projected: sema_stmt_check_projected_assignment(tables, place_node, target, op, op_span, expr, program, environment, ^check)
             if taken == .Val(fact) { sema_stmt_uninit_note_slot_write(tables, check.tables_own, ^check.state, fact, index) }
             projected
         }

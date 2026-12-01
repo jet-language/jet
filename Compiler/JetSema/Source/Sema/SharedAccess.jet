@@ -589,19 +589,21 @@ sema_shared_access_is_payload: fn(tables: ASTTables, own: ASTTables, place: Expr
 // The locked-edit callback spans the whole written place, from its first
 // byte: the payload name the projection reads (spanned at the cell handle)
 // resolves against the callback parameter, which must not start after it.
-sema_shared_access_write_place: fn(tables: ASTTables, target: LValue, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> {handle: ExprNode, place: ExprNode, span: Span, name: String}? {
+// `target` is the LValue view of `place`; once the base projects, the new
+// place takes its member, or its index and kind, from a view of `place`.
+sema_shared_access_write_place: fn(tables: ASTTables, place: ExprNode, target: LValue, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> {handle: ExprNode, place: ExprNode, span: Span, name: String}? {
     if target == {
-        .Field(base, field, span) -> {
+        .Field(base, _, span) -> {
             projected: sema_shared_access_project_place(tables, ^check.tables_own, base, environment, program, ^check.scopes) ?? return None
-            // copy: `field` is a payload of read parameter `target`, which keeps the original; the new place owns this
-            place: ast_add_expr_field(^check.tables_own, projected.place, field.copy(), span, AST_NODE_GENERATED)
-            return Val({handle: projected.handle, span: Span{start: sema_shared_access_place_start(tables, check.tables_own, base), end: span.end}, place: place, name: projected.name})
+            field_view: ast_over_expr_field(tables, check.tables_own, place)
+            written: ast_add_expr_field(^check.tables_own, projected.place.move(), field_view.member.move(), span, AST_NODE_GENERATED)
+            return Val({handle: projected.handle, span: Span{start: sema_shared_access_place_start(tables, check.tables_own, base), end: span.end}, place: written, name: projected.name})
         }
-        .Index(base, index, span, kind) -> {
+        .Index(base, _, span, _) -> {
             projected: sema_shared_access_project_place(tables, ^check.tables_own, base, environment, program, ^check.scopes) ?? return None
-            // copy: `index` and `kind` are payloads of read parameter `target`, which keeps the originals; the new place owns these
-            place: ast_add_expr_index(^check.tables_own, projected.place, index.copy(), span, kind.copy(), AST_NODE_GENERATED)
-            return Val({handle: projected.handle, span: Span{start: sema_shared_access_place_start(tables, check.tables_own, base), end: span.end}, place: place, name: projected.name})
+            index_view: ast_over_expr_index(tables, check.tables_own, place)
+            written: ast_add_expr_index(^check.tables_own, projected.place.move(), index_view.index.move(), span, index_view.kind.move(), AST_NODE_GENERATED)
+            return Val({handle: projected.handle, span: Span{start: sema_shared_access_place_start(tables, check.tables_own, base), end: span.end}, place: written, name: projected.name})
         }
         .Local(_, _) -> {
             return None
