@@ -331,19 +331,18 @@ rt_text_column_values: fn(data_out: I64, count: I64) {
     rt_text_store(data_out, fresh)
 }
 
-// A handle for the text `value` names that its caller may consume without
-// consuming `value`, and whether it was made fresh (`boxed`): a handle, or
-// an owned value that covers its owner's whole text, lends its owner (no
-// count change); an inline value, a view, a compact text or a window of its
-// owner is boxed into a fresh owner (rt_text_hold). 0 after a propagated
-// allocation failure.
+// A handle for the text String value `value` names that its caller may
+// consume without consuming `value`, and whether it was made fresh
+// (`boxed`): an owned value that covers its owner's whole text lends its
+// owner (no count change); an inline value, a view, a compact text or a
+// window of its owner is boxed into a fresh owner (rt_text_hold). 0 after a
+// propagated allocation failure.
 RtTextLent: struct {
     handle: I64,
     boxed: Bool,
 }
 
 rt_text_lend: fn(value: I64) -> RtTextLent {
-    if !rt_text_is_value(value) { return RtTextLent{handle: value, boxed: false} }
     tag: rt_text_tag(value)
     if rt_text_tag_owned(tag) {
         owner: rt_text_owner(tag)
@@ -2466,11 +2465,9 @@ rt_c_string_stop: fn(kind: I64) {
         rt_c_string_stop(I64{0})
         return I64{0}
     }
-    if rt_text_is_value(text) {
-        tag: rt_text_tag(text)
-        if (rt_text_tag_inline(tag) && len < RT_TEXT_VALUE_INLINE_MAX) { return source }
-        if (rt_text_tag_owned(tag) && rt_text_c_claim(text)) { return source }
-    }
+    tag: rt_text_tag(text)
+    if (rt_text_tag_inline(tag) && len < RT_TEXT_VALUE_INLINE_MAX) { return source }
+    if (rt_text_tag_owned(tag) && rt_text_c_claim(text)) { return source }
     data_value: jet_rt_alloc(len + I64{1}, I64{1})
     if (data_value == I64{0} && scheduler_stop_pending() != I64{0}) { return I64{0} }
     rt_text_bytes_copy(data_value, source, len)
@@ -2535,7 +2532,7 @@ rt_text_c_ready: fn(owner: I64) {
 // a copy is freed.
 #Export(c) jet_rt_c_string_free: fn(text: I64, ptr: I64) {
     if (ptr == I64{0}) { return }
-    if (rt_text_is_value(text) && ptr == rt_text_data(text)) {
+    if (ptr == rt_text_data(text)) {
         tag: rt_text_tag(text)
         if rt_text_tag_owned(tag) {
             owner: rt_text_owner(tag)
@@ -2552,10 +2549,11 @@ rt_text_c_ready: fn(owner: I64) {
 
 // Layout A entries (audit §10.6): each `_into` twin writes its text result
 // as a 24-byte value at `out` instead of returning a handle, and reads its
-// text arguments in either form. A twin that consumes a text (`value`, a
-// place's text) returns whether it ran: on a stop the place keeps its text
-// and `out` is untouched; otherwise `out` (which may be the place itself)
-// holds the result. A producer's stop leaves the empty text at `out`.
+// text arguments in either form; a text it consumes is a value. A twin that
+// consumes a text (`value`, a place's text) returns whether it ran: on a
+// stop the place keeps its text and `out` is untouched; otherwise `out`
+// (which may be the place itself) holds the result. A producer's stop
+// leaves the empty text at `out`.
 
 // Moves `handle` into `out` with no inline copy: its buffer's room stays
 // (with_capacity, reserve).
@@ -2712,11 +2710,6 @@ rt_text_grow_into: fn(out: I64, value: I64, piece: I64, extra: I64, front: Bool,
 rt_text_append_into: fn(out: I64, left: I64, right: I64, served: Bool) -> Bool {
     left_len: rt_text_len(left)
     right_len: rt_text_len(right)
-    if !rt_text_is_value(left) {
-        lent: rt_text_lend(left)
-        if (lent.handle == I64{0}) { return false }
-        return rt_text_lent_done(out, left, lent, rt_text_append_owner(lent.handle, right, served))
-    }
     tag: rt_text_tag(left)
     owned: rt_text_tag_owned(tag)
     if (!owned && left_len <= RT_TEXT_VALUE_INLINE_MAX && right_len <= RT_TEXT_VALUE_INLINE_MAX - left_len) {
@@ -2767,13 +2760,6 @@ rt_text_move_words: fn(out: I64, value: I64) {
 rt_text_prepend_into: fn(out: I64, value: I64, text: I64, served: Bool) -> Bool {
     value_len: rt_text_len(value)
     text_len: rt_text_len(text)
-    if !rt_text_is_value(value) {
-        joined: rt_text_concat(text, value, if served { alloc_user_current(I64{8}) } else { I64{0} })
-        if (joined == I64{0}) { return false }
-        jet_rt_string_drop(value)
-        rt_text_settle(out, joined)
-        return true
-    }
     tag: rt_text_tag(value)
     if (!rt_text_tag_owned(tag) && value_len <= RT_TEXT_VALUE_INLINE_MAX && text_len <= RT_TEXT_VALUE_INLINE_MAX - value_len) {
         rt_text_store_words(out, rt_text_inline_pair(rt_text_data(text), text_len, rt_text_data(value), value_len))
@@ -2812,7 +2798,7 @@ rt_text_reopen_into: fn(value: I64, served: Bool) -> I64 {
     lent: rt_text_lend(value)
     if (lent.handle == I64{0}) { return I64{0} }
     sole: !lent.boxed && rt_text_edit_in_place(lent.handle)
-    if (!sole && rt_text_is_value(value) && rt_text_tag_owned(rt_text_tag(value))) {
+    if (!sole && rt_text_tag_owned(rt_text_tag(value))) {
         if lent.boxed { jet_rt_string_drop(lent.handle) }
         return if served { jet_rt_string_builder_value() } else { jet_rt_string_builder_new() }
     }
@@ -2856,7 +2842,7 @@ rt_text_reopen_done_into: fn(out: I64, sink: I64, served: Bool) {
 // text's holder releases it first.
 #Export(c) jet_rt_string_clear_into: fn(out: I64, value: I64) {
     tag: rt_text_tag(value)
-    if (rt_text_is_value(value) && !rt_text_tag_owned(tag)) {
+    if !rt_text_tag_owned(tag) {
         if rt_text_tag_compact_owned(tag) { rt_text_compact_release(rt_text_owner(tag)) }
         rt_text_put_inline(out, I64{0}, I64{0})
         return
@@ -2920,7 +2906,7 @@ rt_text_reopen_done_into: fn(out: I64, sink: I64, served: Bool) {
 // served allocator as it does a heap owner (rt_string_serve).
 rt_text_move_into: fn(out: I64, value: I64, serve: Bool) {
     tag: rt_text_tag(value)
-    if (rt_text_is_value(value) && !rt_text_tag_owned(tag) && !(serve && rt_text_tag_compact_owned(tag))) {
+    if (!rt_text_tag_owned(tag) && !(serve && rt_text_tag_compact_owned(tag))) {
         first: rt_text_word(value)
         second: rt_text_word(wrapping(value + I64{8}))
         third: rt_text_tag(value)
