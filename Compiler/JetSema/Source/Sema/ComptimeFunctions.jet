@@ -410,10 +410,21 @@ sema_comptime_indexed_function_source: fn(graph: SemaRegistrationGraph, module_i
             ^declaration: sema_registration_function_with_body(graph.modules[declaring], graph.modules[declaring].nominals[owner].methods[index])
             ^tables_own: ASTTables?{None}
             if declaration.body.len() == 0 && sema_codec_method(graph, graph.modules[declaring].nominals[owner].symbol.name, graph.modules[declaring].nominals[owner].methods[index].symbol.id) == .Val(codec) {
-                ^built: ast_tables_over(graph.modules[codec.module_index].program.tables)
-                if sema_codec_generated_body(^built, graph, codec.module_index, codec.row, codec.position, graph.modules[codec.module_index].impls[codec.row].methods[codec.method_row].declaration.name) == .Val(body) {
-                    declaration.body = body
-                    tables_own = Val(built)
+                if {
+                    // a wave filled the impl: its body, built once, in its
+                    // module's tables.
+                    !sema_codec_impl_pending(graph.modules[codec.module_index].impls[codec.row]) -> {
+                        // copy: the source is the caller's own; the impl row keeps its body.
+                        declaration.body = graph.modules[codec.module_index].impls[codec.row].methods[codec.method_row].declaration.body.copy()
+                        if codec.module_index != declaring { tables_own = Val(ast_tables_over(graph.modules[codec.module_index].program.tables)) }
+                    }
+                    sema_codec_generated_position(graph, codec.module_index, codec.row) == .Val(position) -> {
+                        ^built: ast_tables_over(graph.modules[codec.module_index].program.tables)
+                        if sema_codec_generated_body(^built, graph, codec.module_index, codec.row, position, graph.modules[codec.module_index].impls[codec.row].methods[codec.method_row].declaration.name) == .Val(body) {
+                            declaration.body = body
+                            tables_own = Val(built)
+                        }
+                    }
                 }
             }
             // copy: the result owns its `graph.modules[declaring].nominals[owner].methods[index].symbol`; the caller keeps `graph`.

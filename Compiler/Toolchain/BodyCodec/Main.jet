@@ -7,7 +7,9 @@
 // (SemaParallelBody) holds besides, written into
 // JetSema/Source/Sema/BodyPacketCodec.jet. A put writes a value's fields in
 // declaration order, an enum its variant's position first; a get reads them
-// back in the same order and builds the value. The halves no declaration
+// back in the same order and builds the value; an AST node it builds with its
+// builder (`ast_add_<kind>_<case>`), into the tables of the Program it
+// decodes (NODE_KINDS, TABLES_TYPE). The halves no declaration
 // spells (integers, strings, the symbol, declaration and module ids a body
 // names) are written by hand in JetCodec/Source/BodyCodecRows.jet. This tool
 // builds with JetFoundation, JetLexer and JetParser, which hold none of the
@@ -21,7 +23,7 @@
 use {
     files: core.files
     process: core.process
-    jet_foundation.[DIAGNOSTIC_ERROR, EnumDef, Item, StructDef, Type, TypeAliasDef]
+    jet_foundation.[DIAGNOSTIC_ERROR, EnumDef, Item, StructDef, Type, TypeAliasDef, sema_casing_snake_words]
     jet_lexer.[TOKEN_LBRACE, TOKEN_RBRACE, lex]
     jet_parser.[jet_format_source, parse_source]
 }
@@ -47,6 +49,24 @@ SYNTAX_CODEC: "Compiler/JetCodec/Source/SyntaxCodec.jet"
 BODY_CODEC_ROWS: "Compiler/JetCodec/Source/BodyCodecRows.jet"
 
 HAND_PUT: "body_codec_put_"
+
+HAND_GET: "body_codec_get_"
+
+// The node types a get builds with its builder, each with its builders'
+// kind (`ast_add_expr_binary` files an `Expr.Binary`). A get that builds a
+// node, or reads a value that holds one, takes the tables the builders file
+// into (`tables`).
+NODE_KINDS: [String:String]{"Expr": "expr", "Stmt": "stmt", "Pattern": "pattern"}
+
+// The type of the AST tables builders file nodes into. A struct that holds
+// one (a Program) makes it empty (TABLES_FN) before its first field, its
+// fields' nodes are built into it, and the tables' own rows are read into
+// it where the field is: the decoded value's nodes are its tables' own. The
+// tables' get fills the tables it is given rather than giving a value.
+TABLES_TYPE: "ASTTables"
+
+// The function that makes empty AST tables (Nodes.jet).
+TABLES_FN: "ast_tables"
 
 // A file or folder a target reads, and the package that declares what it
 // holds: "" when the output names it bare, as its own package's or Core's
@@ -136,6 +156,8 @@ CodecShape: struct {
     empty: Bool,
     // The package that declares it, "" for the output's own (CodecFrom).
     package: String,
+    // Whether its get builds a node, so takes the tables (NODE_KINDS).
+    takes_tables: Bool,
 }
 
 CodecOut: struct {
@@ -144,8 +166,11 @@ CodecOut: struct {
     index: [String:Int],
     // The put functions the hand files declare, by name.
     hand: [String:Bool],
+    // The get functions the hand files declare that take the tables, by name.
+    hand_tables: [String:Bool],
     // The package of each top-level name a hand file of another package
-    // declares.
+    // declares, and of each node builder and TABLES_FN a get calls ("" for
+    // the output's own).
     imported: [String:String],
     // The named types the roots reach, in the order they were reached.
     reached: [String],
@@ -159,8 +184,9 @@ CodecOut: struct {
 }
 
 // The put functions the hand file `from` declares: each top-level function
-// whose name starts with HAND_PUT. When the file is another package's, every
-// top-level name it declares is `imported` from that package.
+// whose name starts with HAND_PUT, and each get (HAND_GET) that takes the
+// tables. When the file is another package's, every top-level name it
+// declares is `imported` from that package.
 read_hand: fn(out: ^CodecOut, from: CodecFrom) -[FS]> BodyCodecError! {
     text: files.read(from.path) !! return Err(codec_fail("cannot read {from.path}: {err}"))
     loop line in text.split("\n") {
@@ -168,6 +194,7 @@ read_hand: fn(out: ^CodecOut, from: CodecFrom) -[FS]> BodyCodecError! {
         if name == "" { skip }
         if from.package != "" { out.imported["{name}"] = from.package }
         if name.starts_with(HAND_PUT) { out.hand[name] = true }
+        if name.starts_with(HAND_GET) && line.contains("tables: ^{TABLES_TYPE}") { out.hand_tables[name] = true }
     }
     Ok()
 }
@@ -242,7 +269,7 @@ add_item: fn(out: ^CodecOut, item: ^^Item) {
 }
 
 empty_shape: fn() -> CodecShape {
-    CodecShape{is_enum: false, alias: None, fields: [CodecField]{}, variants: [CodecVariant]{}, twice: false, generic: false, ends: false, fallback: 0, empty: false, package: ""}
+    CodecShape{is_enum: false, alias: None, fields: [CodecField]{}, variants: [CodecVariant]{}, twice: false, generic: false, ends: false, fallback: 0, empty: false, package: "", takes_tables: false}
 }
 
 add_struct: fn(out: ^CodecOut, def: ^^StructDef) {
@@ -460,6 +487,73 @@ settle: fn(out: ^CodecOut) BodyCodecError! {
     Ok()
 }
 
+// Marks which reached shapes' gets take the tables (`takes_tables`): a node
+// type's (NODE_KINDS), and one with a field whose get takes them, until
+// nothing changes. A struct that holds the tables (TABLES_TYPE) makes its
+// own, so its get takes none.
+settle_tables: fn(out: ^CodecOut) BodyCodecError! {
+    loop name in out.reached {
+        if NODE_KINDS.get(name) == None { skip }
+        position: out.index.get(name) ?? return Err(codec_fail("no struct or enum {name}"))
+        out.shapes[position].takes_tables = true
+    }
+    ^changed: true
+    loop changed {
+        changed = false
+        loop name in out.reached {
+            position: out.index.get(name) ?? return Err(codec_fail("no struct or enum {name}"))
+            shape: out.shapes[position]
+            if shape.takes_tables || holds_tables(shape) { skip }
+            if shape_takes_tables(out, shape) {
+                out.shapes[position].takes_tables = true
+                changed = true
+            }
+        }
+    }
+    Ok()
+}
+
+// Whether `shape` is a struct with a field of the tables type (TABLES_TYPE).
+holds_tables: fn(shape: CodecShape) -> Bool {
+    if shape.is_enum { return false }
+    loop field in shape.fields {
+        if field.ty == .Named(name) && name == TABLES_TYPE { return true }
+    }
+    false
+}
+
+// Whether the get of one of `shape`'s fields, or of a variant's, takes the
+// tables.
+shape_takes_tables: fn(out: CodecOut, shape: CodecShape) -> Bool {
+    loop field in shape.fields {
+        if type_takes_tables(out, field.ty) { return true }
+    }
+    loop variant in shape.variants {
+        loop field in variant.fields {
+            if type_takes_tables(out, field.ty) { return true }
+        }
+    }
+    false
+}
+
+// Whether the get of the resolved type `ty` takes the tables: a list, option
+// or map's when a part's does, a named type's when its shape's does or a
+// hand file's get of it takes them.
+type_takes_tables: fn(out: CodecOut, ty: Type) -> Bool {
+    if ty == .List(element) { return type_takes_tables(out, element) }
+    if ty == .Option(inner) { return type_takes_tables(out, inner) }
+    if ty == .Map(key, _, value) { return type_takes_tables(out, key) || type_takes_tables(out, value) }
+    if ty == .Named(name) {
+        if is_hand_written(out, name) { return out.hand_tables.get("{HAND_GET}{name.lower()}") != None }
+        position: out.index.get(name) ?? return false
+        return out.shapes[position].takes_tables
+    }
+    false
+}
+
+// The parameter a get adds for the tables when `takes` it, after `input`.
+tables_param: fn(takes: Bool) -> String { if takes { ", tables: ^{TABLES_TYPE}" } else { "" } }
+
 // Where a failed read of `shape` ends: an enum's fallback variant (the first
 // with no payload, else the first whose fields all end), 0 for a struct whose
 // fields all end, and -1 while it does not end.
@@ -486,7 +580,10 @@ put_call: fn(ty: Type, value: String) -> String {
     "body_codec_put_{mangled(ty)}(^out, {value})"
 }
 
-get_call: fn(ty: Type) -> String { "body_codec_get_{mangled(ty)}(bytes, ^input)" }
+get_call: fn(out: CodecOut, ty: Type) -> String {
+    tables: if type_takes_tables(out, ty) { ", ^tables" } else { "" }
+    "body_codec_get_{mangled(ty)}(bytes, ^input{tables})"
+}
 
 // The put and get functions of the list, option or map type `ty`, and of
 // those its parts are, once each.
@@ -515,10 +612,10 @@ write_list: fn(out: ^CodecOut, name: String, text: String, element: Type) {
     lines.push("    loop value in values {{ {put_call(element, "value")} }}")
     lines.push("}}")
     lines.push("")
-    lines.push("body_codec_get_{name}: fn(bytes: [U8], input: ^BodyCodecIn) -> {text} {{")
+    lines.push("body_codec_get_{name}: fn(bytes: [U8], input: ^BodyCodecIn{tables_param(type_takes_tables(out, element))}) -> {text} {{")
     lines.push("    count: body_codec_get_count(bytes, ^input, {least})")
     lines.push("    ^values: {text}{{}}")
-    lines.push("    loop _ in 0..<count {{ values.push({get_call(element)}) }}")
+    lines.push("    loop _ in 0..<count {{ values.push({get_call(out, element)}) }}")
     lines.push("    values")
     lines.push("}}")
     out.blocks.push(lines.join("\n"))
@@ -537,8 +634,8 @@ write_option: fn(out: ^CodecOut, name: String, text: String, inner: Type) {
     lines.push("    body_codec_put_bool(^out, false)")
     lines.push("}}")
     lines.push("")
-    lines.push("body_codec_get_{name}: fn(bytes: [U8], input: ^BodyCodecIn) -> {text} {{")
-    lines.push("    if body_codec_get_bool(bytes, ^input) {{ return Val({get_call(inner)}) }}")
+    lines.push("body_codec_get_{name}: fn(bytes: [U8], input: ^BodyCodecIn{tables_param(type_takes_tables(out, inner))}) -> {text} {{")
+    lines.push("    if body_codec_get_bool(bytes, ^input) {{ return Val({get_call(out, inner)}) }}")
     lines.push("    None")
     lines.push("}}")
     out.blocks.push(lines.join("\n"))
@@ -557,12 +654,12 @@ write_map: fn(out: ^CodecOut, name: String, text: String, key: Type, value: Type
     lines.push("    }}")
     lines.push("}}")
     lines.push("")
-    lines.push("body_codec_get_{name}: fn(bytes: [U8], input: ^BodyCodecIn) -> {text} {{")
+    lines.push("body_codec_get_{name}: fn(bytes: [U8], input: ^BodyCodecIn{tables_param(type_takes_tables(out, key) || type_takes_tables(out, value))}) -> {text} {{")
     lines.push("    count: body_codec_get_count(bytes, ^input, 1)")
     lines.push("    ^values: {text}{{}}")
     lines.push("    loop _ in 0..<count {{")
-    lines.push("        key: {get_call(key)}")
-    lines.push("        values[key] = {get_call(value)}")
+    lines.push("        key: {get_call(out, key)}")
+    lines.push("        values[key] = {get_call(out, value)}")
     lines.push("    }}")
     lines.push("    values")
     lines.push("}}")
@@ -570,7 +667,9 @@ write_map: fn(out: ^CodecOut, name: String, text: String, key: Type, value: Type
 }
 
 // The put and get functions of the reached struct `name`, whose shape is
-// `shape`.
+// `shape`. The tables' get (TABLES_TYPE) fills the tables it is given; a
+// struct that holds them makes them empty first, so every node its fields
+// build is theirs, and has them read where its field is.
 write_struct: fn(out: ^CodecOut, name: String, shape: CodecShape) {
     function: name.lower()
     ^lines: [String]{}
@@ -587,10 +686,28 @@ write_struct: fn(out: ^CodecOut, name: String, shape: CodecShape) {
     loop field in shape.fields { lines.push("    {put_call(field.ty, "value.{field.name}")}") }
     lines.push("}}")
     lines.push("")
-    lines.push("body_codec_get_{function}: fn(bytes: [U8], input: ^BodyCodecIn) -> {name} {{")
+    if name == TABLES_TYPE {
+        lines.push("body_codec_get_{function}: fn(bytes: [U8], input: ^BodyCodecIn, tables: ^{name}) {{")
+        loop field in shape.fields { lines.push("    tables.{field.name} = {get_call(out, field.ty)}") }
+        lines.push("}}")
+        out.blocks.push(lines.join("\n"))
+        return
+    }
+    holds: holds_tables(shape)
+    lines.push("body_codec_get_{function}: fn(bytes: [U8], input: ^BodyCodecIn{tables_param(shape.takes_tables)}) -> {name} {{")
+    if holds {
+        lines.push("    ^tables: {TABLES_FN}()")
+        // Declared beside the tables' type (Nodes.jet).
+        out.imported[TABLES_FN] = imported_from(out, TABLES_TYPE)
+    }
     ^built: [String]{}
     loop (index, field) in shape.fields {
-        lines.push("    f{index}: {get_call(field.ty)}")
+        if holds && field.ty == .Named(field_type) && field_type == TABLES_TYPE {
+            lines.push("    body_codec_get_{TABLES_TYPE.lower()}(bytes, ^input, ^tables)")
+            built.push("{field.name}: tables")
+            skip
+        }
+        lines.push("    f{index}: {get_call(out, field.ty)}")
         built.push("{field.name}: f{index}")
     }
     lines.push("    {name}{{{built.join(", ")}}}")
@@ -599,16 +716,28 @@ write_struct: fn(out: ^CodecOut, name: String, shape: CodecShape) {
 }
 
 // The value of `variant` of the enum `name` built from the gets of its
-// fields, as the lines of a match arm `indent` deep.
-variant_read: fn(name: String, variant: CodecVariant, indent: String) -> [String] {
-    if variant.unit { return [String]{"{name}.{variant.name}"} }
+// fields, as the lines of a match arm `indent` deep. A node (NODE_KINDS) is
+// its builder's call, which files it into the tables and takes the fields in
+// their declared order; the builder is imported from the package that
+// declares the node's type (AST/Views.jet).
+variant_read: fn(out: ^CodecOut, name: String, variant: CodecVariant, indent: String) -> [String] {
+    kind: NODE_KINDS.get(name) ?? ""
+    builder: "ast_add_{kind}_{sema_casing_snake_words(variant.name)}"
+    if kind != "" { out.imported[builder] = imported_from(out, name) }
+    if variant.unit { return [String]{if kind == "" { "{name}.{variant.name}" } else { "{builder}(^tables)" }} }
     ^lines: [String]{"{{"}
     ^built: [String]{}
+    ^args: [String]{}
     loop (index, field) in variant.fields {
-        lines.push("{indent}    f{index}: {get_call(field.ty)}")
+        lines.push("{indent}    f{index}: {get_call(out, field.ty)}")
         built.push(if variant.single { "f{index}" } else { "{field.name}: f{index}" })
+        args.push("f{index}")
     }
-    lines.push(if variant.single { "{indent}    {name}.{variant.name}({built.join(", ")})" } else { "{indent}    {name}.{variant.name}{{{built.join(", ")}}}" })
+    if kind != "" {
+        lines.push("{indent}    {builder}(^tables, {args.join(", ")})")
+    } else {
+        lines.push(if variant.single { "{indent}    {name}.{variant.name}({built.join(", ")})" } else { "{indent}    {name}.{variant.name}{{{built.join(", ")}}}" })
+    }
     lines.push("{indent}}}")
     lines
 }
@@ -638,12 +767,12 @@ write_enum: fn(out: ^CodecOut, name: String, shape: CodecShape) {
     lines.push("    }}")
     lines.push("}}")
     lines.push("")
-    lines.push("body_codec_get_{function}: fn(bytes: [U8], input: ^BodyCodecIn) -> {name} {{")
+    lines.push("body_codec_get_{function}: fn(bytes: [U8], input: ^BodyCodecIn{tables_param(shape.takes_tables)}) -> {name} {{")
     if shape.variants.len() == 1 {
         lines.push("    body_codec_skip_tag(bytes, ^input, 1)")
         // A one-line read is the value; a longer one is a block, whose
         // inner lines this function's body takes.
-        read: variant_read(name, shape.variants[0], "")
+        read: variant_read(^out, name, shape.variants[0], "")
         if read.len() == 1 { lines.push("    {read[0]}") }
         loop index in 1..<read.len() - 1 { lines.push(read[index]) }
         lines.push("}}")
@@ -654,11 +783,11 @@ write_enum: fn(out: ^CodecOut, name: String, shape: CodecShape) {
     lines.push("    if position == {{")
     loop (index, variant) in shape.variants {
         if index == shape.fallback { skip }
-        read: variant_read(name, variant, "        ")
+        read: variant_read(^out, name, variant, "        ")
         lines.push("        {index} -> {read[0]}")
         loop line_index in 1..<read.len() { lines.push(read[line_index]) }
     }
-    read: variant_read(name, shape.variants[shape.fallback], "        ")
+    read: variant_read(^out, name, shape.variants[shape.fallback], "        ")
     lines.push("        else -> {read[0]}")
     loop line_index in 1..<read.len() { lines.push(read[line_index]) }
     lines.push("    }}")
@@ -686,7 +815,7 @@ SYNTAX_HEADER: "// The syntax codec, generated by Compiler/Toolchain/BodyCodec; 
 PACKET_HEADER: "// The checked-body packet codec, generated by Compiler/Toolchain/BodyCodec;\n// do not edit. Regenerate it from the checkout root with\n// `{WRITE_COMMAND}`.\n// It stays committed: the seed builds the compiler from the checkout, and\n// `jet check` reads it before any build step runs.\n// Each struct and enum a function check's packet (SemaParallelBody) holds,\n// besides those of the body (JetCodec BodyCodec.jet) and of a parsed\n// program (JetCodec SyntaxCodec.jet), has a put, which writes its fields in\n// declaration order (an enum its variant's position first), and a get, which\n// reads them back in that order. The hand-written halves are in JetCodec\n// BodyCodecRows.jet.\n"
 
 render: fn(target: CodecTarget) -[FS]> String BodyCodecError! {
-    ^out: CodecOut{shapes: [CodecShape]{}, index: [String:Int]{}, hand: [String:Bool]{}, imported: [String:String]{}, reached: [String]{}, seen: [String:Bool]{}, written: [String:Bool]{}, blocks: [String]{}, in_prelude: false}
+    ^out: CodecOut{shapes: [CodecShape]{}, index: [String:Int]{}, hand: [String:Bool]{}, hand_tables: [String:Bool]{}, imported: [String:String]{}, reached: [String]{}, seen: [String:Bool]{}, written: [String:Bool]{}, blocks: [String]{}, in_prelude: false}
     loop from in target.hand_files { read_hand(^out, from) !! return Err(err) }
     loop from in target.shape_dirs { read_shapes(^out, from) !! return Err(err) }
     out.in_prelude = true
@@ -694,6 +823,7 @@ render: fn(target: CodecTarget) -[FS]> String BodyCodecError! {
     out.in_prelude = false
     loop root in target.roots { reach_named(^out, root, root) !! return Err(err) }
     settle(^out) !! return Err(err)
+    settle_tables(^out) !! return Err(err)
     names: [loop name in out.reached { name }]
     loop name in names { write_shape(^out, name) !! return Err(err) }
     body: out.blocks.join("\n\n")

@@ -2966,26 +2966,26 @@ sema_codec_generated_position: fn(graph: SemaRegistrationGraph, module_index: In
     sema_codec_position(names, positions, module_index, graph.modules[module_index].impls[row].target_type_name, "")
 }
 
-// The body the codec waves give `method` of generated codec impl `row` of
-// module `module_index` (sema_codec_fill_demanded), made from its type's
-// declaration at `position` (sema_codec_generated_position) whether or not a
-// wave has filled the impl yet. A compile-time check that reaches the codec
-// before the body pass demands it builds the body this way into its own
-// delta over the module's tables (ast_tables_over, held in
+// The body generated codec impl `row` of module `module_index` gives
+// `method`, made from its type's declaration at `position`
+// (sema_codec_generated_position) into `tables`: the one codec body build a
+// compile-time check makes, and only for an impl no wave has filled yet
+// (sema_codec_impl_pending). Such a check builds into its own delta over
+// the module's tables (ast_tables_over, held in
 // SemaComptimeFunctionSource.tables_own): the module's tables take generated
-// bodies only from the waves.
+// bodies only from the waves (sema_codec_fill_demanded), and a check after
+// the wave runs the body the wave filled.
 sema_codec_generated_body: fn(tables: ^ASTTables, graph: SemaRegistrationGraph, module_index: Int, row: Int, position: Int, method: String) -> [StmtNode]? {
     trait_name: graph.modules[module_index].impls[row].trait_name ?? return None
     generated: sema_serde_items_codec_body(^tables, graph.modules[module_index].program.items, position, trait_name, graph.modules[module_index].impls[row].declaration.span) ?? return None
     Val(sema_serde_items_method_body(generated, method))
 }
 
-// A generated codec method: the impl row `row` of module `module_index`, the
-// item `position` of its type's declaration, and the method's row in the impl.
+// A generated codec method: the impl row `row` of module `module_index` and
+// the method's row in the impl.
 SemaCodecMethod: struct {
     module_index: Int,
     row: Int,
-    position: Int,
     method_row: Int,
 }
 
@@ -2993,13 +2993,14 @@ SemaCodecMethod: struct {
 // which a nominal's method row shares; None when the impl is one the
 // program wrote. The nominal's row keeps the empty declaration it was
 // registered with: a codec wave fills only the impl row (sema_codec_set_body),
-// so a compile-time check after the wave still builds the body from here.
+// so a compile-time check reads the filled body from there.
 sema_codec_method: fn(graph: SemaRegistrationGraph, type_name_value: String, id: SymbolID) -> SemaCodecMethod? {
     loop reference in sema_registration_impl_rows_named(graph, type_name_value) {
         loop (method_row, method) in graph.modules[reference.module_index].impls[reference.row].methods {
             if method.symbol.id == id {
-                position: sema_codec_generated_position(graph, reference.module_index, reference.row) ?? return None
-                return Val(SemaCodecMethod{module_index: reference.module_index, row: reference.row, position: position, method_row: method_row})
+                if !graph.modules[reference.module_index].impls[reference.row].declaration.is_generated_serde { return None }
+                if graph.modules[reference.module_index].impls[reference.row].trait_name == None { return None }
+                return Val(SemaCodecMethod{module_index: reference.module_index, row: reference.row, method_row: method_row})
             }
         }
     }

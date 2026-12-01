@@ -162,8 +162,14 @@ sema_comptime_waiting_dependencies: fn(available: SemaComptimeAvailableConstants
     waiting
 }
 
-sema_comptime_find_function_source_by_key: fn(graph: SemaRegistrationGraph, function_key: String) -> SemaComptimeFunctionSource? {
-    sema_comptime_indexed_function_source(graph, -1, function_key)
+// Whether `function_key` names a callable a compile-time body can run: one
+// sema_comptime_indexed_function_source gives a source for. It builds no
+// body: a generated codec method's body is built only when the method runs
+// (sema_codec_generated_body).
+sema_comptime_has_function_source: fn(graph: SemaRegistrationGraph, function_key: String) -> Bool {
+    row: sema_registration_callable_row(graph, function_key) ?? return false
+    if row == .Foreign(_, _) { return false }
+    true
 }
 
 // Every registered function a compile-time body calls runs while building,
@@ -178,7 +184,7 @@ sema_comptime_reachable_function_keys: fn(graph: SemaRegistrationGraph, call_fac
         if symbol_is_local(callee) || seen.get(callee.id) != None { skip }
         seen[callee.id] = true
         key: symbol_table_key(graph.symbols, callee)
-        if sema_comptime_find_function_source_by_key(graph, key) == None { skip }
+        if !sema_comptime_has_function_source(graph, key) { skip }
         keys.push(key)
     }
     keys
@@ -302,7 +308,7 @@ priv sema_comptime_impl_matches_trait: fn(implementation: SemaRegistrationImpl, 
 }
 
 sema_comptime_close_key_add: fn(graph: SemaRegistrationGraph, keys: ^[String], key: ^^String) {
-    if keys.contains(key) || sema_comptime_find_function_source_by_key(graph, key) == None {
+    if keys.contains(key) || !sema_comptime_has_function_source(graph, key) {
         return
     }
     keys.push(key)
