@@ -46,7 +46,7 @@ extern void jet_rt_handle_drop_jet_ws_message(Message *);
 extern bool jet_rt_handle_eq_jet_ws_message(Message *,Message *);
 extern Failure *jet_rt_record_new_jet_task_failure_canceled(void);
 extern Failure *jet_rt_record_new_jet_task_failure_deadline_blown(void);
-extern Failure *jet_rt_record_new_jet_task_failure_panicked(Text *);
+extern Failure *jet_rt_record_new_jet_task_failure_panicked(JetString *);
 extern int64_t jet_rt_record_tag_jet_task_failure(Failure *);
 JET_STRING_INTO(jet_rt_record_get_jet_task_failure_panicked,Failure *)
 extern Failure *jet_rt_handle_clone_jet_task_failure(Failure *);
@@ -152,7 +152,7 @@ static void failure_cases(void) {
         int64_t kind=round<3?round:2;
         const char *said=round==3?wide:reason;int64_t n=round==3?(int64_t)sizeof(wide)-1:(int64_t)sizeof(reason)-1;
         Text *input=jet_rt_string_from_static(said,n);
-        Failure *a=kind==0?jet_rt_record_new_jet_task_failure_canceled():kind==1?jet_rt_record_new_jet_task_failure_deadline_blown():jet_rt_record_new_jet_task_failure_panicked(input),*b=jet_rt_handle_clone_jet_task_failure(a);
+        Failure *a=kind==0?jet_rt_record_new_jet_task_failure_canceled():kind==1?jet_rt_record_new_jet_task_failure_deadline_blown():jet_rt_record_new_jet_task_failure_panicked(JET_STRING_ARG(input)),*b=jet_rt_handle_clone_jet_task_failure(a);
         assert(a!=b && jet_rt_record_tag_jet_task_failure(a)==kind && jet_rt_handle_eq_jet_task_failure(a,a) && jet_rt_handle_eq_jet_task_failure(a,b));
         JetString getter={0,0,0};
         if(kind==2) {

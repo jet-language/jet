@@ -21,14 +21,14 @@ extern int64_t jet_int_owned_from_i64(int64_t);
 extern int64_t jet_int_owned_to_i64(int64_t);
 extern int64_t jet_int_add(int64_t,int64_t);
 extern void jet_rt_int_drop(int64_t);
-extern Memo *jet_rt_record_new_jet_memo_stats(int64_t,int64_t,int64_t,Text *);
+extern Memo *jet_rt_record_new_jet_memo_stats(int64_t,int64_t,int64_t,JetString *);
 extern Memo *jet_rt_handle_clone_jet_memo_stats(Memo *);
 extern void jet_rt_handle_drop_jet_memo_stats(Memo *);
 extern int64_t jet_rt_record_get_jet_memo_stats_hits(Memo *);
 extern int64_t jet_rt_record_get_jet_memo_stats_misses(Memo *);
 extern int64_t jet_rt_record_get_jet_memo_stats_size(Memo *);
 JET_STRING_INTO(jet_rt_record_get_jet_memo_stats_bound,Memo *)
-extern Event *jet_rt_record_new_watch_event(int64_t,int64_t,Text *,Text *,int64_t,int64_t);
+extern Event *jet_rt_record_new_watch_event(int64_t,int64_t,JetString *,JetString *,int64_t,int64_t);
 extern Event *jet_rt_handle_clone_watch_event(Event *);
 extern void jet_rt_handle_drop_watch_event(Event *);
 extern bool jet_rt_handle_eq_watch_event(Event *,Event *);
@@ -77,7 +77,7 @@ static void integer(int64_t owner,int64_t expected) { assert(jet_int_owned_to_i6
 static void memo_cases(void) {
     int64_t hi=jet_int_owned_from_i64(INT64_MAX),lo=jet_int_owned_from_i64(INT64_MIN);
     Text *bound=text("unbounded");
-    Memo *a=jet_rt_record_new_jet_memo_stats(hi,lo,7,bound),*b=jet_rt_handle_clone_jet_memo_stats(a);
+    Memo *a=jet_rt_record_new_jet_memo_stats(hi,lo,7,JET_STRING_ARG(bound)),*b=jet_rt_handle_clone_jet_memo_stats(a);
     // Records are reallocated; a short bound is stored inline, so neither
     // record holds an owner of the constructor's text.
     assert(a!=b && jet_string_is_inline(&a->bound) && memcmp(&a->bound,&b->bound,sizeof(JetString))==0 && owners(bound)==1);
@@ -99,7 +99,7 @@ static void event_cases(void) {
     for(int64_t d=0;d<3;++d) for(int64_t k=0;k<6;++k) {
         Text *path=text("a\"\n"),*detail=text("detail\\raw");
         int64_t hi=jet_int_owned_from_i64(INT64_MAX),lo=jet_int_owned_from_i64(INT64_MIN);
-        Event *a=jet_rt_record_new_watch_event(d,k,path,detail,hi,lo),*b=jet_rt_handle_clone_watch_event(a);
+        Event *a=jet_rt_record_new_watch_event(d,k,JET_STRING_ARG(path),JET_STRING_ARG(detail),hi,lo),*b=jet_rt_handle_clone_watch_event(a);
         // Short texts are stored inline: the records hold no owner of the handles.
         assert(owners(path)==1 && owners(detail)==1);
         jet_rt_int_drop(hi);jet_rt_int_drop(lo);jet_rt_string_drop(path);jet_rt_string_drop(detail);
@@ -141,11 +141,11 @@ int main(int argc,char **argv) {
     jet_rt_alloc_init();
     if(argc>1) {
         Text *s=text("");
-        if(strcmp(argv[1],"bad-domain")==0) (void)jet_rt_record_new_watch_event(3,0,s,s,0,0);
-        else if(strcmp(argv[1],"bad-kind")==0) (void)jet_rt_record_new_watch_event(0,-1,s,s,0,0);
+        if(strcmp(argv[1],"bad-domain")==0) (void)jet_rt_record_new_watch_event(3,0,JET_STRING_ARG(s),JET_STRING_ARG(s),0,0);
+        else if(strcmp(argv[1],"bad-kind")==0) (void)jet_rt_record_new_watch_event(0,-1,JET_STRING_ARG(s),JET_STRING_ARG(s),0,0);
         else if(strcmp(argv[1],"native-overflow")==0) {
             int64_t hi=jet_int_owned_from_i64(INT64_MAX),big=jet_int_add(hi,1);
-            (void)jet_rt_record_new_jet_memo_stats(big,0,0,s);
+            (void)jet_rt_record_new_jet_memo_stats(big,0,0,JET_STRING_ARG(s));
         } else return 2;
         assert(!"stop returned");
     }

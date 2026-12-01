@@ -87,9 +87,9 @@ extern void jet_rt_handle_drop_jet_socket_addr(Address *);
 extern void jet_rt_handle_drop_jet_ip_addr(IP *);
 extern int64_t jet_socket_address_encode_raw(Address *, void *);
 extern bool jet_socket_address_decode_raw(void *, int64_t, Address *);
-extern int64_t jet_net_raw_resolve_ordered(Text *, int64_t, Address ***, int64_t *, ResolveError **);
+extern int64_t jet_net_raw_resolve_ordered(JetString *, int64_t, Address ***, int64_t *, ResolveError **);
 extern void jet_rt_handle_drop_jet_socket_addr(Address *);
-extern ResolveError *jet_rt_record_new_jet_resolve_error(int64_t, int64_t, int64_t, Text *);
+extern ResolveError *jet_rt_record_new_jet_resolve_error(int64_t, int64_t, int64_t, JetString *);
 extern ResolveError *jet_rt_handle_clone_jet_resolve_error(ResolveError *);
 extern int64_t jet_rt_record_get_jet_resolve_error_kind(ResolveError *);
 extern int64_t jet_rt_record_get_jet_resolve_error_os_code(ResolveError *);
@@ -133,7 +133,7 @@ int main(void) {
     // Exact-Int children must survive releasing the original spilled owners.
     Text message = {(unsigned char *)"exact resolver", 14, 0};
     int64_t kind = jet_int_owned_from_i64(INT64_MAX), code = jet_int_owned_from_i64(INT64_MIN);
-    ResolveError *error = jet_rt_record_new_jet_resolve_error(kind, 1, code, &message);
+    ResolveError *error = jet_rt_record_new_jet_resolve_error(kind, 1, code, JET_STRING_ARG(&message));
     jet_rt_int_drop(kind);
     jet_rt_int_drop(code);
     ResolveError *error_copy = jet_rt_handle_clone_jet_resolve_error(error);
@@ -149,7 +149,7 @@ int main(void) {
     Address **rows = NULL;
     int64_t count = 0;
     error = NULL;
-    assert(jet_net_raw_resolve_ordered(&numeric, INT64_C(0x123400000050), &rows, &count, &error) == 1);
+    assert(jet_net_raw_resolve_ordered(JET_STRING_ARG(&numeric), INT64_C(0x123400000050), &rows, &count, &error) == 1);
     assert(count > 0 && rows && !error);
     // The route publishes one Socket56 box per answer behind an eight-byte
     // slot: the native [SocketAddr] List of JetSocketAddr handles.
@@ -162,7 +162,7 @@ int main(void) {
     unsigned char invalid[] = {'a', 0, 'b'};
     Text nul = {invalid, 3, 0};
     error = NULL;
-    assert(jet_net_raw_resolve_ordered(&nul, 0, &rows, &count, &error) == 0);
+    assert(jet_net_raw_resolve_ordered(JET_STRING_ARG(&nul), 0, &rows, &count, &error) == 0);
     assert(error && error->kind == 1 && !error->has_os_code);
     const char expected[] = "file name contained an unexpected NUL byte";
     assert(error->message->len == sizeof(expected) - 1 && memcmp(error->message->ptr, expected, sizeof(expected) - 1) == 0);

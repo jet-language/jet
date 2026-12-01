@@ -78,6 +78,27 @@ static inline JetString jet_string_of_handle(const void *handle) {
     return jet_string_borrow((const void *)(uintptr_t)words[0], (int64_t)words[1], handle);
 }
 
+/* The value that carries text handle `handle`'s own reference ([data, len,
+ * cap]): an owned value naming a counted handle (no count change), or the
+ * static value of a static handle (cap 0). Handing it to an export moves or
+ * lends exactly what handing the handle did: an export that consumes the
+ * value releases the handle's reference, and one that borrows it leaves the
+ * handle the caller's to drop. */
+static inline JetString jet_string_of_owner(const void *handle) {
+    const uint64_t *words = (const uint64_t *)handle;
+    if (words[2] == 0) return jet_string_borrow((const void *)(uintptr_t)words[0], (int64_t)words[1], 0);
+    JetString value = {words[0], words[1], JET_STRING_OWNED | ((uint64_t)(uintptr_t)handle & JET_STRING_OWNER_BITS)};
+    return value;
+}
+
+/* The address of a String value argument made from text handle `handle`
+ * (jet_string_of_owner), which lives until the end of the enclosing block. A
+ * JetString pointer is already a value and is refused at compile time. */
+#define JET_STRING_ARG(handle) _Generic((handle), \
+    JetString *: (struct jet_string_arg_takes_a_handle *)0, \
+    const JetString *: (struct jet_string_arg_takes_a_handle *)0, \
+    default: (JetString *)(JetString[]){jet_string_of_owner((const void *)(uintptr_t)(handle))})
+
 /* Passes each heap block text handle `handle` owns to `watch(pointer, size,
  * align)`, as the checked heap reports the free of it: its header block, and
  * its separate buffer when it has one. */

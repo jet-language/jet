@@ -21,8 +21,8 @@ extern void jet_rt_free(void *,int64_t,int64_t);
 extern Text jet_rt_string_clone(Text);
 extern const unsigned char *jet_rt_string_data(Text);
 extern int64_t jet_rt_string_byte_len(Text);
-extern int64_t jet_char_len(Text);
-extern bool jet_string_is_empty(Text);
+extern int64_t jet_char_len(JetString *);
+extern bool jet_string_is_empty(JetString *);
 extern Text jet_rt_string_builder_new(void);
 extern void jet_rt_string_builder_push_static(Text,const void *,int64_t);
 extern void jet_rt_string_builder_push(Text,Text);
@@ -57,14 +57,14 @@ static void text_carriers(void) {
     const uint64_t len=sizeof(input);
     // P2 (#5041): a heap text is [count][data,len,cap]; clone shares it.
     Text carrier=jet_rt_string_from_static(input,(int64_t)len); const unsigned char *ptr=carrier->ptr;
-    assert(jet_rt_string_data(carrier)==ptr && jet_rt_string_byte_len(carrier)==(int64_t)len && jet_char_len(carrier)==4 && count_of(carrier)==1);
+    assert(jet_rt_string_data(carrier)==ptr && jet_rt_string_byte_len(carrier)==(int64_t)len && jet_char_len(JET_STRING_ARG(carrier))==4 && count_of(carrier)==1);
     Text clone=jet_rt_string_clone(carrier); assert(clone==carrier && clone->ptr==ptr && count_of(carrier)==2); jet_rt_string_drop(carrier);
     assert(count_of(clone)==1 && clone->len==len && !memcmp(clone->ptr,input,(size_t)len)); jet_rt_string_drop(clone);
     // rt_static_text headers (cap 0 over rodata) are immortal: no count word is read or written.
     static TextCarrier literal={ (unsigned char *)(uintptr_t)input, sizeof(input), 0 };
     assert(jet_rt_string_clone(&literal)==&literal); jet_rt_string_drop(&literal); jet_rt_string_drop(&literal);
     assert(literal.ptr==input && literal.len==len && literal.cap==0);
-    Text empty=jet_rt_string_builder_new(); assert((uintptr_t)empty->ptr==1 && empty->len==0 && empty->cap==0 && jet_string_is_empty(empty) && count_of(empty)==1);
+    Text empty=jet_rt_string_builder_new(); assert((uintptr_t)empty->ptr==1 && empty->len==0 && empty->cap==0 && jet_string_is_empty(JET_STRING_ARG(empty)) && count_of(empty)==1);
     unsigned char seed[2*sizeof(input)]; memcpy(seed,input,(size_t)len); memcpy(seed+len,input,(size_t)len);
     jet_rt_string_builder_push_static(empty,seed,(int64_t)sizeof(seed));
     unsigned char *first=empty->ptr; jet_rt_string_builder_push(empty,empty);

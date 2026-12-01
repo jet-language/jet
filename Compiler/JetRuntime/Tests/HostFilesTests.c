@@ -28,10 +28,10 @@ typedef struct { unsigned char *data; W len, cap, cache; } Text;
 // path: the state's own String value cell, or NULL when it has no path.
 typedef struct { W lock, fd, closed; JetString *path; void *buffer; W cap, filled, pos, refs; } FD;
 _Static_assert(sizeof(FD)==72 && sizeof(Text)==32 && offsetof(Text,cap)==16, "host carrier layout");
-extern FD *jet_fd_open_raw(Text *, W, W, W *);
-extern FD *jet_fd_open_at_raw(FD *, Text *, W, W, W *);
-extern FD *jet_fd_adopt_raw(W, Text *, bool);
-extern FD *jet_fd_adopt_unbuffered_raw(W, Text *);
+extern FD *jet_fd_open_raw(JetString *, W, W, W *);
+extern FD *jet_fd_open_at_raw(FD *, JetString *, W, W, W *);
+extern FD *jet_fd_adopt_raw(W, JetString *, bool);
+extern FD *jet_fd_adopt_unbuffered_raw(W, JetString *);
 extern W jet_fd_number_raw(FD *);
 extern void jet_fd_path_into(JetString *, FD *);
 extern W jet_fd_read_raw(FD *, void *, W, W *);
@@ -88,7 +88,7 @@ static void closed(FD *fd) {
     assert(!jet_fd_dup_raw(fd,error) && posix(error, EBADF));
     assert(jet_fd_directory_raw(fd,&byte,1,error)==-1 && posix(error, EBADF));
     Text name=text("missing");
-    assert(!jet_fd_open_at_raw(fd,&name,PF_READ,0,error) && posix(error, EBADF));
+    assert(!jet_fd_open_at_raw(fd,JET_STRING_ARG(&name),PF_READ,0,error) && posix(error, EBADF));
     jet_fd_mkdir_at_raw(fd,&name,0700,error); assert(posix(error, EBADF));
     jet_fd_unlink_at_raw(fd,&name,false,error); assert(posix(error, EBADF));
     assert(jet_fd_readlink_at_raw(fd,&name,&byte,1,error)==-1 && posix(error, EBADF));
@@ -97,7 +97,7 @@ static void closed(FD *fd) {
 }
 static void writer_reads(Text *path) {
     W error[4], facts[16]; bool zero; char byte=0x5a;
-    FD *fd=jet_fd_open_raw(path,PF_READ|PF_WRITE|PF_CREATE|PF_TRUNCATE,0600,error);
+    FD *fd=jet_fd_open_raw(JET_STRING_ARG(path),PF_READ|PF_WRITE|PF_CREATE|PF_TRUNCATE,0600,error);
     assert(fd && success(error) && fd->cap<0); // actual O_RDWR
     assert((fcntl((int)jet_fd_number_raw(fd),F_GETFL)&O_ACCMODE)==O_RDWR);
     assert(jet_fd_write_raw(fd,"a\n",2,error,&zero)==2 && success(error) && fd->filled==2);
@@ -115,7 +115,7 @@ static void writer_reads(Text *path) {
     struct stat native; assert(!fstat((int)jet_fd_number_raw(duplicate),&native) && native.st_size==3);
     assert(lseek((int)jet_fd_number_raw(duplicate),0,SEEK_CUR)==3);
     jet_fd_drop_raw(duplicate); jet_fd_drop_raw(fd);
-    fd=jet_fd_open_raw(path,PF_WRITE|PF_TRUNCATE,0600,error);
+    fd=jet_fd_open_raw(JET_STRING_ARG(path),PF_WRITE|PF_TRUNCATE,0600,error);
     assert(fd && success(error));
     assert((fcntl((int)jet_fd_number_raw(fd),F_GETFL)&O_ACCMODE)==O_WRONLY);
     assert(jet_fd_write_raw(fd,"x",1,error,&zero)==1 && success(error) && fd->filled==1);
@@ -137,7 +137,7 @@ int main(void) {
     Text p=text(path), q=text(second), l=text(link), d=text(root), s=text(sub);
     W error[4]={-1,-1,-1,-1}, facts[16]; bool z=true; char bytes[16384];
     writer_reads(&q);
-    FD *writer=jet_fd_open_raw(&p,PF_WRITE|PF_CREATE|PF_TRUNCATE,0600,error);
+    FD *writer=jet_fd_open_raw(JET_STRING_ARG(&p),PF_WRITE|PF_CREATE|PF_TRUNCATE,0600,error);
     assert(writer && success(error) && writer->refs==1 && writer->cap==-8192);
     assert(fcntl((int)jet_fd_number_raw(writer),F_GETFD)&FD_CLOEXEC);
     JetString shown; jet_fd_path_into(&shown,writer);
@@ -162,7 +162,7 @@ int main(void) {
     jet_fd_close_raw(writer,error,&z); assert(success(error) && !z); closed(alias);
     errno=0;assert(fcntl(native,F_GETFD)==-1 && errno==EBADF);
     jet_fd_drop_raw(writer); jet_fd_drop_raw(alias);
-    FD *reader=jet_fd_open_raw(&p,PF_READ,0,error); assert(reader && success(error));
+    FD *reader=jet_fd_open_raw(JET_STRING_ARG(&p),PF_READ,0,error); assert(reader && success(error));
     assert(jet_fd_read_raw(reader,bytes,2,error)==2 && success(error) && !memcmp(bytes,"a\r",2));
     assert(jet_fd_seek_raw(reader,0,SEEK_CUR,error,&z)==2 && success(error) && !z);
     assert(jet_fd_read_raw(reader,bytes,3,error)==3 && !memcmp(bytes,"\nb\0",3));
@@ -170,9 +170,9 @@ int main(void) {
     assert(jet_fd_seek_raw(reader,0,SEEK_SET,error,&z)==0 && success(error));
     FD *duplicate=jet_fd_dup_raw(reader,error); assert(duplicate && duplicate!=reader && success(error));
     jet_fd_drop_raw(duplicate);
-    FD *directory=jet_fd_open_raw(&d,PF_READ|PF_DIRECTORY,0,error); assert(directory && success(error));
+    FD *directory=jet_fd_open_raw(JET_STRING_ARG(&d),PF_READ|PF_DIRECTORY,0,error); assert(directory && success(error));
     Text member=text("file"), dir=text("dir"), renamed=text("renamed");
-    FD *at=jet_fd_open_at_raw(directory,&member,PF_READ|PF_NOFOLLOW,0,error); assert(at && success(error)); jet_fd_drop_raw(at);
+    FD *at=jet_fd_open_at_raw(directory,JET_STRING_ARG(&member),PF_READ|PF_NOFOLLOW,0,error); assert(at && success(error)); jet_fd_drop_raw(at);
     jet_fd_stat_at_raw(directory,&member,facts,error); assert(success(error));
     assert((uint64_t)facts[1]==expected.st_ino && facts[7]==5);
     Text empty=text(""), absent=text("absent");
@@ -218,10 +218,10 @@ int main(void) {
     jet_fd_close_raw(directory,error,&z); assert(success(error) && !z);
     jet_fd_stat_at_raw(directory,&member,facts,error); assert(posix(error,EBADF));
     jet_fd_drop_raw(directory);
-    FD *bulk=jet_fd_open_raw(&q,PF_WRITE|PF_CREATE|PF_TRUNCATE,0600,error);assert(bulk&&success(error));
+    FD *bulk=jet_fd_open_raw(JET_STRING_ARG(&q),PF_WRITE|PF_CREATE|PF_TRUNCATE,0600,error);assert(bulk&&success(error));
     assert(jet_fd_write_raw(bulk,NULL,0,error,&z)==0 && success(error) && !z && !bulk->buffer);
     memset(bytes,'z',sizeof bytes);assert(jet_fd_write_raw(bulk,bytes,sizeof bytes,error,&z)==(W)sizeof bytes&&success(error)&&!bulk->buffer);jet_fd_drop_raw(bulk);
-    bulk=jet_fd_open_raw(&q,PF_READ,0,error);assert(bulk&&success(error));
+    bulk=jet_fd_open_raw(JET_STRING_ARG(&q),PF_READ,0,error);assert(bulk&&success(error));
     memset(bytes,0,sizeof bytes);assert(jet_fd_read_raw(bulk,bytes,sizeof bytes,error)==(W)sizeof bytes&&success(error)&&!bulk->buffer);
     for(size_t i=0;i<sizeof bytes;i++)assert(bytes[i]=='z');
     jet_fd_drop_raw(bulk);jet_fs_unlink_raw(&q,false,error);assert(success(error));
@@ -243,7 +243,7 @@ int main(void) {
     assert(jet_fd_write_unbuffered_raw(w,"x",1,error)==-1 && posix(error,EPIPE));
     jet_fd_drop_raw(w);
     jet_fs_unlink_raw(&p,false,error); assert(success(error));
-    assert(!jet_fd_open_raw(&p,PF_READ,0,error) && posix(error, ENOENT));
+    assert(!jet_fd_open_raw(JET_STRING_ARG(&p),PF_READ,0,error) && posix(error, ENOENT));
     jet_fs_stat_raw(&p,true,facts,error); assert(posix(error, ENOENT));
     jet_fs_rename_raw(&p,&q,error); assert(posix(error, ENOENT));
     jet_fs_link_raw(&p,&q,false,error); assert(posix(error, ENOENT));

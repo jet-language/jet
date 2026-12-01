@@ -9,9 +9,9 @@ typedef struct { unsigned char *ptr; int64_t len, cap; } Text;
 extern void jet_rt_host_arguments(int64_t, char **, char **);
 extern void jet_rt_logical_env_seed(void);
 extern int64_t jet_rt_logical_env_get(Text *, JetString *);
-extern int64_t jet_rt_logical_env_get_os(Text *, unsigned char **, int64_t *);
-extern int64_t jet_rt_logical_env_set(Text *, Text *);
-extern int64_t jet_rt_logical_env_unset(Text *);
+extern int64_t jet_rt_logical_env_get_os(JetString *, unsigned char **, int64_t *);
+extern int64_t jet_rt_logical_env_set(JetString *, JetString *);
+extern int64_t jet_rt_logical_env_unset(JetString *);
 extern void jet_rt_free(void *, int64_t, int64_t);
 extern void jet_rt_string_drop(Text *);
 
@@ -33,7 +33,7 @@ static int64_t absent_text(Text *key) {
 static void raw(Text *key, int64_t presence, const char *expected, int64_t length) {
     unsigned char *data = (unsigned char *)1;
     int64_t len = -1;
-    assert(jet_rt_logical_env_get_os(key, &data, &len) == presence);
+    assert(jet_rt_logical_env_get_os(JET_STRING_ARG(key), &data, &len) == presence);
     assert(len == length && (data == 0) == (length == 0));
     if (length) {
         assert(memcmp(data, expected, (size_t)length) == 0);
@@ -45,7 +45,7 @@ static void *writer(void *unused) {
     (void)unused;
     Text alpha = text("alpha"), beta = text("beta");
     for (int i = 0; i < 500; ++i)
-        assert(jet_rt_logical_env_set(&concurrent_key, i & 1 ? &alpha : &beta) == 0);
+        assert(jet_rt_logical_env_set(JET_STRING_ARG(&concurrent_key), JET_STRING_ARG(i & 1 ? &alpha : &beta)) == 0);
     return 0;
 }
 static void *reader(void *unused) {
@@ -59,7 +59,7 @@ static void *reader(void *unused) {
         drop_text((Text *)(void *)&value);
         unsigned char *bytes = 0;
         int64_t length = 0;
-        assert(jet_rt_logical_env_get_os(&concurrent_key, &bytes, &length) == 1);
+        assert(jet_rt_logical_env_get_os(JET_STRING_ARG(&concurrent_key), &bytes, &length) == 1);
         assert((length == 5 && memcmp(bytes, "alpha", 5) == 0) ||
                (length == 4 && memcmp(bytes, "beta", 4) == 0));
         jet_rt_free(bytes, length, 1);
@@ -88,24 +88,24 @@ int main(void) {
     Text invalid_nul_name = {(unsigned char *)"A\0B", 3, 0};
     Text invalid_nul_value = {(unsigned char *)"v\0x", 3, 0};
     // One explicit witness for each approved status, plus all name constraints.
-    assert(jet_rt_logical_env_set(&invalid_empty, &value) == -1);
-    assert(jet_rt_logical_env_set(&invalid_equals, &value) == -1);
-    assert(jet_rt_logical_env_set(&invalid_nul_name, &value) == -1);
-    assert(jet_rt_logical_env_set(&a, &invalid_nul_value) == -2);
+    assert(jet_rt_logical_env_set(JET_STRING_ARG(&invalid_empty), JET_STRING_ARG(&value)) == -1);
+    assert(jet_rt_logical_env_set(JET_STRING_ARG(&invalid_equals), JET_STRING_ARG(&value)) == -1);
+    assert(jet_rt_logical_env_set(JET_STRING_ARG(&invalid_nul_name), JET_STRING_ARG(&value)) == -1);
+    assert(jet_rt_logical_env_set(JET_STRING_ARG(&a), JET_STRING_ARG(&invalid_nul_value)) == -2);
     strict(&a, "last");
-    assert(jet_rt_logical_env_set(&a, &value) == 0);
+    assert(jet_rt_logical_env_set(JET_STRING_ARG(&a), JET_STRING_ARG(&value)) == 0);
     strict(&a, "changed");
     raw(&a, 1, "changed", 7);
-    assert(jet_rt_logical_env_unset(&invalid_empty) == -1);
-    assert(jet_rt_logical_env_unset(&invalid_equals) == -1);
-    assert(jet_rt_logical_env_unset(&invalid_nul_name) == -1);
-    assert(jet_rt_logical_env_unset(&a) == 1);
+    assert(jet_rt_logical_env_unset(JET_STRING_ARG(&invalid_empty)) == -1);
+    assert(jet_rt_logical_env_unset(JET_STRING_ARG(&invalid_equals)) == -1);
+    assert(jet_rt_logical_env_unset(JET_STRING_ARG(&invalid_nul_name)) == -1);
+    assert(jet_rt_logical_env_unset(JET_STRING_ARG(&a)) == 1);
     assert(absent_text(&a) == 0);
     raw(&a, 0, "", 0);
-    assert(jet_rt_logical_env_unset(&a) == 0);
+    assert(jet_rt_logical_env_unset(JET_STRING_ARG(&a)) == 0);
 
     Text alpha = text("alpha");
-    assert(jet_rt_logical_env_set(&concurrent_key, &alpha) == 0);
+    assert(jet_rt_logical_env_set(JET_STRING_ARG(&concurrent_key), JET_STRING_ARG(&alpha)) == 0);
     pthread_t reads[2], writes;
     assert(pthread_create(&reads[0], 0, reader, 0) == 0);
     assert(pthread_create(&reads[1], 0, reader, 0) == 0);

@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#include "JetStringValue.h"
 
 typedef int64_t W;
 typedef struct { W len, cap, data; } Header;
@@ -25,7 +26,7 @@ extern void jet_rt_native_select_wait(W, W, W, W, W);
 extern void jet_rt_native_atexit(W);
 extern void jet_rt_task_exit_handlers(void);
 extern W jet_rt_native_iter_from_list(W, W, W);
-extern W jet_rt_native_iter_progress(W, W, W);
+extern W jet_rt_native_iter_progress(W, JetString *, JetString *);
 extern W jet_rt_native_iter_next(W);
 extern void jet_rt_native_iter_drop(W);
 static const Meta word_meta = {8,0,0,0,0,0,2,0,0};
@@ -105,7 +106,7 @@ int main(int argc, char **argv, char **envp) {
     Header source = {2,2,addr(items)};
     W iter = jet_rt_native_iter_from_list(addr(&source), addr(&word_meta), 1);
     Text description = {(unsigned char *)"work",4,0}, format = {(unsigned char *)"",0,0};
-    W progress = jet_rt_native_iter_progress(iter, addr(&description), addr(&format));
+    W progress = jet_rt_native_iter_progress(iter, JET_STRING_ARG(addr(&description)), JET_STRING_ARG(addr(&format)));
     for (W expected = 4; expected <= 5; ++expected) {
         W slot = jet_rt_native_iter_next(progress);
         assert(slot && *(W *)(uintptr_t)slot == expected);

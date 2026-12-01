@@ -14,6 +14,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <dirent.h>
+#include "JetStringValue.h"
 typedef struct { const unsigned char *data; int64_t length, capacity; } Text;
 typedef struct { int64_t length, capacity; Text **data; } TextList;
 extern void jet_rt_alloc_init(void);
@@ -94,11 +95,11 @@ extern void killed_writers_lock_never_blocks_the_next_write(const Text *, void *
 extern void jet_rt_vault_fixture_guard(const Text *, void *, void **);
 extern void lock_drop_never_unlinks_an_inode_substituted_after_its_check(void *, const Text *);
 extern void anonymous_temp_substitution_never_reaches_the_visible_store(const Text *, const Text *, const Text *, const Text *, const Text *);
-extern void jet_rt_vault_set_test_fault(const Text *);
+extern void jet_rt_vault_set_test_fault(const JetString *);
 extern void *jet_rt_vault_test_barrier_new(int64_t);
 extern void jet_rt_vault_test_barrier_wait(void *);
 extern void jet_rt_vault_test_barrier_drop(void *);
-extern void jet_rt_vault_set_test_backup_barrier(const Text *, void *, void *);
+extern void jet_rt_vault_set_test_backup_barrier(const JetString *, void *, void *);
 static unsigned unavailable_calls;
 static int64_t unavailable_entropy(void *context, void *out, int64_t count) {
     assert(context == NULL && count == 32);
@@ -709,7 +710,7 @@ static void filesystem_batch_c(void) {
     fixture_path(store_path, sizeof(store_path), faults, ".jet/secrets.age");
     assert(access(store_path, F_OK) == -1 && errno == ENOENT);
     fixture_no_name(faults, ".next.", ".secrets.age.backup");
-    jet_rt_vault_set_test_fault(&cancel_after);
+    jet_rt_vault_set_test_fault(JET_STRING_ARG(&cancel_after));
     jet_rt_vault_fixture_fault_commit(&root, &name, &empty, &initial, &cancel_after, -1, &first);
     jet_rt_vault_fixture_durability(&root, &name, &empty, &rotate_fault, &durability);
     fixture_path(backup_path, sizeof(backup_path), faults, ".jet/.secrets.age.backup");
@@ -724,7 +725,7 @@ static void filesystem_batch_c(void) {
     Text rotation = text("concurrent rotation");
     void *objects[2]; jet_rt_vault_fixture_concurrent_prepare(&root, &name, &empty, &initial, &rotation, objects);
     void *entered = jet_rt_vault_test_barrier_new(2), *release = jet_rt_vault_test_barrier_new(2);
-    jet_rt_vault_set_test_backup_barrier(&root, entered, release);
+    jet_rt_vault_set_test_backup_barrier(JET_STRING_ARG(&root), entered, release);
     VaultWriter writer = {&root, &durability, objects[0], objects[1]};
     int64_t thread = jet_rt_vault_fixture_spawn(fixture_writer, (intptr_t)&writer); assert(thread >= 0);
     jet_rt_vault_test_barrier_wait(entered);

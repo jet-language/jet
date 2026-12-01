@@ -5,8 +5,8 @@
 #include <string.h>
 #include "JetStringValue.h"
 
-extern int64_t jet_int_parse(int64_t, int64_t, int64_t);
-extern int64_t jet_int_from_radix(int64_t, int64_t, int64_t, int64_t);
+extern int64_t jet_int_parse(JetString *, int64_t, int64_t);
+extern int64_t jet_int_from_radix(JetString *, int64_t, int64_t, int64_t);
 extern int64_t jet_int_to_radix(int64_t, int64_t, int64_t, int64_t);
 extern int64_t jet_int_compare(int64_t, int64_t);
 extern int64_t jet_rt_int_from_static(int64_t, int64_t);
@@ -31,7 +31,7 @@ static void equal_text(JetString *actual, const char *expected) {
 static int64_t parsed(const char *value) {
     int64_t input = text(value), ok = -7;
     JetString err = unwritten();
-    assert(jet_int_parse(input, WORD(&ok), WORD(&err)) == 1);
+    assert(jet_int_parse(JET_STRING_ARG(input), WORD(&ok), WORD(&err)) == 1);
     assert(untouched(&err));
     jet_rt_string_drop(input);
     return ok;
@@ -39,7 +39,7 @@ static int64_t parsed(const char *value) {
 static void parse_error(const char *input, const char *expected) {
     int64_t value = text(input), ok = -7;
     JetString err = unwritten();
-    assert(jet_int_parse(value, WORD(&ok), WORD(&err)) == 0);
+    assert(jet_int_parse(JET_STRING_ARG(value), WORD(&ok), WORD(&err)) == 0);
     assert(ok == -7);
     equal_text(&err, expected);
     jet_rt_string_drop(value);
@@ -47,7 +47,7 @@ static void parse_error(const char *input, const char *expected) {
 static void radix_error(const char *input, int64_t radix, const char *expected) {
     int64_t value = text(input), ok = -7;
     JetString err = unwritten();
-    assert(jet_int_from_radix(value, radix, WORD(&ok), WORD(&err)) == 0);
+    assert(jet_int_from_radix(JET_STRING_ARG(value), radix, WORD(&ok), WORD(&err)) == 0);
     assert(ok == -7);
     equal_text(&err, expected);
     if (radix < 2 || radix > 36) {
@@ -73,7 +73,7 @@ int main(void) {
         assert(jet_int_to_radix(big, radix, WORD(&rendered), WORD(&err)) == 1);
         assert(untouched(&err));
         int64_t roundtrip = -7;
-        assert(jet_int_from_radix(WORD(&rendered), radix, WORD(&roundtrip), WORD(&err)) == 1);
+        assert(jet_int_from_radix(&rendered, radix, WORD(&roundtrip), WORD(&err)) == 1);
         assert(untouched(&err) && jet_int_compare(big, roundtrip) == 0);
         jet_rt_int_drop(roundtrip);
         jet_rt_string_drop(WORD(&rendered));
@@ -84,7 +84,7 @@ int main(void) {
     assert(untouched(&err));
     equal_text(&zero_text, "0");
     int64_t upper = text(" +Zz "), upper_value = -7;
-    assert(jet_int_from_radix(upper, 36, WORD(&upper_value), WORD(&err)) == 1);
+    assert(jet_int_from_radix(JET_STRING_ARG(upper), 36, WORD(&upper_value), WORD(&err)) == 1);
     assert(upper_value == 1295);
     jet_rt_string_drop(upper);
     radix_error("   +  ", 10, "integer radix text is empty");

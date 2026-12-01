@@ -32,7 +32,7 @@ JET_STRING_INTO(jet_rt_record_get_jet_task_failure_panicked, int64_t)
 extern void jet_rt_handle_drop_jet_task_failure(int64_t);
 extern void jet_rt_string_drop(Text *);
 extern Text *jet_rt_string_clone(Text *);
-extern void jet_panic(Text *, int64_t, Text *);
+extern void jet_panic(JetString *, int64_t, JetString *);
 extern void jet_rt_numeric_stop(int64_t, int64_t, int64_t, int64_t, int64_t);
 extern void jet_rt_panic_overflow(void);
 extern void jet_rt_panic_division_by_zero(void);
@@ -42,9 +42,9 @@ extern int64_t jet_int_owned_to_i64(int64_t);
 extern int64_t jet_int_mul(int64_t, int64_t);
 extern void jet_rt_int_drop(int64_t);
 extern int64_t jet_rt_record_new_jet_async_policy(int64_t, int64_t);
-extern int64_t jet_rt_record_new_encoding_error(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-extern int64_t jet_rt_record_new_encoding_cause(int64_t, int64_t, int64_t);
-extern int64_t jet_rt_record_new_watch_event(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
+extern int64_t jet_rt_record_new_encoding_error(int64_t, int64_t, int64_t, int64_t, int64_t, JetString *, JetString *, int64_t);
+extern int64_t jet_rt_record_new_encoding_cause(JetString *, int64_t, JetString *);
+extern int64_t jet_rt_record_new_watch_event(int64_t, int64_t, JetString *, JetString *, int64_t, int64_t);
 extern int64_t jet_std_process_cmd(int64_t, int64_t);
 extern int64_t jet_process_spec_stdin(int64_t, int64_t);
 extern int64_t jet_process_spec_stdout(int64_t, int64_t);
@@ -53,17 +53,17 @@ extern void jet_rt_handle_drop_process_spec(int64_t);
 extern int64_t jet_rt_record_new_terminal_size(int64_t, int64_t);
 extern int64_t jet_rt_record_new_terminal_policy(int64_t, int64_t);
 extern int64_t jet_rt_record_new_text_width(int64_t, int64_t);
-extern void jet_string_slice_into(JetString *, int64_t, int64_t, int64_t, int64_t, int64_t);
+extern void jet_string_slice_into(JetString *, JetString *, int64_t, int64_t, JetString *, int64_t);
 extern int64_t jet_rt_native_bits_new(void);
 extern bool jet_bitset_add(int64_t, int64_t);
 extern int64_t jet_bit_set_len(int64_t);
 extern void jet_rt_handle_drop_jet_bit_set(int64_t);
 extern int64_t jet_coll_counter(void);
-extern int64_t jet_coll_counter_add(int64_t, int64_t, int64_t);
-extern int64_t jet_coll_counter_inc(int64_t, int64_t);
-extern int64_t jet_coll_counter_dec(int64_t, int64_t);
-extern int64_t jet_coll_counter_get(int64_t, int64_t);
-extern int64_t jet_coll_counter_set_count(int64_t, int64_t, int64_t);
+extern int64_t jet_coll_counter_add(int64_t, JetString *, int64_t);
+extern int64_t jet_coll_counter_inc(int64_t, JetString *);
+extern int64_t jet_coll_counter_dec(int64_t, JetString *);
+extern int64_t jet_coll_counter_get(int64_t, JetString *);
+extern int64_t jet_coll_counter_set_count(int64_t, JetString *, int64_t);
 extern int64_t jet_coll_counter_total(int64_t);
 extern int64_t jet_coll_counter_elements(int64_t, int64_t);
 extern int64_t jet_coll_counter_merge_add(int64_t, int64_t);
@@ -71,8 +71,8 @@ extern int64_t jet_coll_counter_subtract(int64_t, int64_t);
 extern void jet_rt_handle_drop_jet_counter(int64_t);
 extern int64_t jet_coll_chain(void);
 extern int64_t jet_coll_chain_push(int64_t, int64_t, int64_t, int64_t, int64_t);
-extern int64_t jet_coll_chain_get(int64_t, int64_t, int64_t);
-extern bool jet_coll_chain_contains(int64_t, int64_t);
+extern int64_t jet_coll_chain_get(int64_t, JetString *, int64_t);
+extern bool jet_coll_chain_contains(int64_t, JetString *);
 extern void jet_rt_handle_drop_jet_chain(int64_t);
 extern int64_t jet_int_div(int64_t, int64_t, int64_t, int64_t, int64_t);
 extern int64_t jet_int_rem(int64_t, int64_t, int64_t, int64_t, int64_t);
@@ -94,22 +94,22 @@ extern int64_t jet_rt_record_new_duration(int64_t);
 extern int64_t jet_rt_record_new_encoding_limits(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
 extern int64_t jet_rt_record_new_data_limits(int64_t, int64_t, int64_t, int64_t, int64_t);
 extern int64_t jet_rt_record_new_io_context(int64_t, int64_t, int64_t, int64_t);
-extern int64_t jet_rt_record_new_alloc_error(int64_t, int64_t);
-extern int64_t jet_rt_record_new_jet_memo_stats(int64_t, int64_t, int64_t, int64_t);
+extern int64_t jet_rt_record_new_alloc_error(int64_t, JetString *);
+extern int64_t jet_rt_record_new_jet_memo_stats(int64_t, int64_t, int64_t, JetString *);
 extern int64_t jet_rt_record_new_encoding_limits(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-extern int64_t jet_rt_record_new_log_span(int64_t, int64_t);
-extern int64_t jet_rt_record_new_plugin_frame(int64_t, int64_t, int64_t);
-extern void jet_string_repeat_into(JetString *, int64_t, int64_t);
-extern void jet_string_slice_builtin_into(JetString *, int64_t, int64_t, int64_t);
+extern int64_t jet_rt_record_new_log_span(int64_t, JetString *);
+extern int64_t jet_rt_record_new_plugin_frame(JetString *, JetString *, int64_t);
+extern void jet_string_repeat_into(JetString *, JetString *, int64_t);
+extern void jet_string_slice_builtin_into(JetString *, JetString *, int64_t, int64_t);
 extern void jet_rt_native_channel(int64_t, int64_t, int64_t, int64_t);
 extern int64_t jet_rt_native_receiver_clone(int64_t);
 extern void jet_rt_native_receiver_drop(int64_t);
 extern void jet_rt_native_sender_drop(int64_t);
 extern void jet_rt_native_select_wait(int64_t, int64_t, int64_t, int64_t, int64_t);
 extern int64_t jet_rt_alloc(int64_t, int64_t);
-extern int64_t jet_fd_open_raw(int64_t, int64_t, int64_t, int64_t);
-extern int64_t jet_fd_adopt_raw(int64_t, int64_t, bool);
-extern int64_t jet_fd_adopt_unbuffered_raw(int64_t, int64_t);
+extern int64_t jet_fd_open_raw(JetString *, int64_t, int64_t, int64_t);
+extern int64_t jet_fd_adopt_raw(int64_t, JetString *, bool);
+extern int64_t jet_fd_adopt_unbuffered_raw(int64_t, JetString *);
 extern void jet_fd_drop_raw(int64_t);
 extern int64_t jet_fd_number_raw(int64_t);
 extern int64_t jet_fd_read_raw(int64_t, int64_t, int64_t, int64_t);
@@ -120,7 +120,7 @@ extern void jet_fd_chmod_raw(int64_t, int64_t, int64_t);
 extern void jet_fd_lock_raw(int64_t, int64_t, int64_t);
 extern void jet_fd_truncate_raw(int64_t, int64_t, int64_t);
 extern int64_t jet_fd_directory_raw(int64_t, int64_t, int64_t, int64_t);
-extern int64_t jet_fd_open_at_raw(int64_t, int64_t, int64_t, int64_t, int64_t);
+extern int64_t jet_fd_open_at_raw(int64_t, JetString *, int64_t, int64_t, int64_t);
 extern void jet_fs_mkdir_raw(int64_t, int64_t, int64_t);
 extern int64_t jet_fs_readlink_raw(int64_t, int64_t, int64_t, int64_t);
 extern int64_t jet_fs_xattr_get_raw(int64_t, int64_t, int64_t, int64_t, int64_t);
@@ -184,12 +184,12 @@ static const char *expected_reason(int64_t mode) {
 }
 static int64_t counter_with(Text *key, int64_t count) {
     int64_t empty = jet_coll_counter();
-    int64_t result = jet_coll_counter_add(empty, WORD(key), count);
+    int64_t result = jet_coll_counter_add(empty, JET_STRING_ARG(WORD(key)), count);
     jet_rt_handle_drop_jet_counter(empty);
     return result;
 }
 static void assert_count(int64_t counter, Text *key, int64_t count) {
-    int64_t carrier = jet_coll_counter_get(counter, WORD(key));
+    int64_t carrier = jet_coll_counter_get(counter, JET_STRING_ARG(WORD(key)));
     assert(jet_int_owned_to_i64(carrier) == count);
     jet_rt_int_drop(carrier);
 }
@@ -242,12 +242,12 @@ static void run_int_stop(int64_t test) {
         jet_rt_handle_drop_dyn(tree);
     }
     else if (test == 25) assert(jet_rt_record_new_duration(big) == 0);
-    else if (test == 26) assert(jet_rt_record_new_encoding_cause(WORD(&key), WORD(&big), WORD(&key)) == 0);
+    else if (test == 26) assert(jet_rt_record_new_encoding_cause(JET_STRING_ARG(WORD(&key)), WORD(&big), JET_STRING_ARG(WORD(&key))) == 0);
     else if (test >= 27 && test <= 29) {
-        int64_t cause = jet_rt_record_new_encoding_cause(WORD(&key), 0, WORD(&key));
+        int64_t cause = jet_rt_record_new_encoding_cause(JET_STRING_ARG(WORD(&key)), 0, JET_STRING_ARG(WORD(&key)));
         /* Cause is adopted even when a later optional narrowing stops. */
         assert(jet_rt_record_new_encoding_error(0, 0, test == 27 ? big : 0,
-            test == 28 ? WORD(&big) : 0, test == 29 ? WORD(&big) : 0, WORD(&key), WORD(&key), cause) == 0);
+            test == 28 ? WORD(&big) : 0, test == 29 ? WORD(&big) : 0, JET_STRING_ARG(WORD(&key)), JET_STRING_ARG(WORD(&key)), cause) == 0);
     } else if (test >= 30 && test <= 35) {
         int64_t args[6] = {1, 1, 1, 0, 1, 1};
         args[test - 30] = test == 33 ? WORD(&big) : big;
@@ -261,21 +261,21 @@ static void run_int_stop(int64_t test) {
     else if (test == 41) jet_socket_stream_timeout_set_raw(0, 1, big);
     else if (test == 42) jet_udp_socket_timeout_set_raw(0, big);
     else if (test == 43) assert(jet_rt_record_new_terminal_size(big, 24) == 0);
-    else if (test == 44) assert(jet_rt_record_new_alloc_error(big, WORD(&key)) == 0);
+    else if (test == 44) assert(jet_rt_record_new_alloc_error(big, JET_STRING_ARG(WORD(&key))) == 0);
     else if (test == 45) assert(jet_rt_record_new_jet_memo_stats(big, 1, 1, 0) == 0);
     else if (test == 46) assert(jet_rt_record_new_jet_memo_stats(1, 1, big, 0) == 0);
     else if (test == 47) assert(jet_rt_record_new_encoding_limits(1, 1, 1, WORD(&one), 1, big) == 0);
-    else if (test == 48) assert(jet_rt_record_new_log_span(big, WORD(&key)) == 0);
-    else if (test == 49) assert(jet_rt_record_new_plugin_frame(WORD(&key), WORD(&key), big) == 0);
+    else if (test == 48) assert(jet_rt_record_new_log_span(big, JET_STRING_ARG(WORD(&key))) == 0);
+    else if (test == 49) assert(jet_rt_record_new_plugin_frame(JET_STRING_ARG(WORD(&key)), JET_STRING_ARG(WORD(&key)), big) == 0);
     else if (test == 50) assert(jet_rt_record_new_terminal_size(80, big) == 0);
-    else if (test == 51) assert(jet_rt_record_new_watch_event(0, 0, WORD(&key), WORD(&key), 0, big) == 0);
+    else if (test == 51) assert(jet_rt_record_new_watch_event(0, 0, JET_STRING_ARG(WORD(&key)), JET_STRING_ARG(WORD(&key)), 0, big) == 0);
     else if (test == 52) assert(jet_rt_record_new_encoding_limits(1, 1, 1, WORD(&one), big, 1) == 0);
     else if (test >= 53 && test <= 58) {
         /* A stopped String route leaves the empty text in its cell. */
         JetString out = jet_string_static("unwritten");
-        if (test == 53) jet_string_repeat_into(&out, WORD(&key), big);
-        else if (test <= 56) jet_string_slice_into(&out, WORD(&key), test == 54 ? big : 0, test == 55 ? big : 1, WORD(&key), test == 56 ? big : 0);
-        else jet_string_slice_builtin_into(&out, WORD(&key), test == 57 ? big : 0, test == 58 ? big : 1);
+        if (test == 53) jet_string_repeat_into(&out, JET_STRING_ARG(WORD(&key)), big);
+        else if (test <= 56) jet_string_slice_into(&out, JET_STRING_ARG(WORD(&key)), test == 54 ? big : 0, test == 55 ? big : 1, JET_STRING_ARG(WORD(&key)), test == 56 ? big : 0);
+        else jet_string_slice_builtin_into(&out, JET_STRING_ARG(WORD(&key)), test == 57 ? big : 0, test == 58 ? big : 1);
         assert(jet_string_is_inline(&out) && jet_string_len(&out) == 0);
     } else if (test == 59) jet_rt_native_channel(1, big, a, b);
     else if (test >= 60 && test <= 62) {
@@ -298,12 +298,12 @@ static void run_int_stop(int64_t test) {
     } else if (test >= 63 && test <= 85) {
         int native = open("/dev/null", O_RDWR);
         assert(native >= 0);
-        int64_t fd = jet_fd_adopt_raw(native, WORD(&key), false);
+        int64_t fd = jet_fd_adopt_raw(native, JET_STRING_ARG(WORD(&key)), false);
         switch (test) {
-        case 63: assert(jet_fd_open_raw(WORD(&key), big, 0, a) == 0); break;
-        case 64: assert(jet_fd_open_raw(WORD(&key), 0, big, a) == 0); break;
-        case 65: assert(jet_fd_adopt_raw(big, WORD(&key), false) == 0); break;
-        case 66: assert(jet_fd_adopt_unbuffered_raw(big, WORD(&key)) == 0); break;
+        case 63: assert(jet_fd_open_raw(JET_STRING_ARG(WORD(&key)), big, 0, a) == 0); break;
+        case 64: assert(jet_fd_open_raw(JET_STRING_ARG(WORD(&key)), 0, big, a) == 0); break;
+        case 65: assert(jet_fd_adopt_raw(big, JET_STRING_ARG(WORD(&key)), false) == 0); break;
+        case 66: assert(jet_fd_adopt_unbuffered_raw(big, JET_STRING_ARG(WORD(&key))) == 0); break;
         case 67: assert(jet_fd_read_raw(fd, b, big, a) == 0); break;
         case 68: assert(jet_fd_write_raw(fd, b, big, a, c) == 0); break;
         case 69: assert(jet_fd_write_unbuffered_raw(fd, b, big, a) == 0); break;
@@ -313,8 +313,8 @@ static void run_int_stop(int64_t test) {
         case 73: jet_fd_lock_raw(fd, big, a); break;
         case 74: jet_fd_truncate_raw(fd, big, a); break;
         case 75: assert(jet_fd_directory_raw(fd, b, big, a) == 0); break;
-        case 76: assert(jet_fd_open_at_raw(fd, WORD(&key), big, 0, a) == 0); break;
-        case 77: assert(jet_fd_open_at_raw(fd, WORD(&key), 0, big, a) == 0); break;
+        case 76: assert(jet_fd_open_at_raw(fd, JET_STRING_ARG(WORD(&key)), big, 0, a) == 0); break;
+        case 77: assert(jet_fd_open_at_raw(fd, JET_STRING_ARG(WORD(&key)), 0, big, a) == 0); break;
         case 78: jet_fs_mkdir_raw(WORD(&key), big, a); break;
         case 79: assert(jet_fs_readlink_raw(WORD(&key), b, big, a) == 0); break;
         case 80: assert(jet_fs_xattr_get_raw(WORD(&key), WORD(&key), b, big, a) == 0); break;
@@ -384,7 +384,7 @@ static void run_stop(int64_t mode) {
         Text file = {(unsigned char *)"<core.prelude>", 14, 0};
         Text message = {(unsigned char *)reason, sizeof(reason) - 1, 0};
         if (mode == 28) jet_scheduler_shield_enter();
-        jet_panic(&file, 0, &message);
+        jet_panic(JET_STRING_ARG(&file), 0, JET_STRING_ARG(&message));
         assert(jet_scheduler_native_propagate() != 0);
         if (mode == 28) jet_scheduler_shield_leave();
     } else if (mode == 2 || mode == 29) {
@@ -406,12 +406,12 @@ static void run_stop(int64_t mode) {
     } else if (mode == 7 || mode == 8) {
         /* Reject tags before touching borrowed text or optional slots. */
         /* Error adopts a real cause even when its tag validation fails. */
-        int64_t cause = mode == 7 ? jet_rt_record_new_encoding_cause(WORD(&key), 0, WORD(&other)) : 0;
+        int64_t cause = mode == 7 ? jet_rt_record_new_encoding_cause(JET_STRING_ARG(WORD(&key)), 0, JET_STRING_ARG(WORD(&other))) : 0;
         assert(jet_rt_record_new_encoding_error(mode == 7 ? 7 : 0, mode == 8 ? 6 : 0,
-            0, 0, 0, WORD(&key), WORD(&other), cause) == 0);
+            0, 0, 0, JET_STRING_ARG(WORD(&key)), JET_STRING_ARG(WORD(&other)), cause) == 0);
     } else if (mode == 9 || mode == 10) {
         assert(jet_rt_record_new_watch_event(mode == 9 ? 3 : 0, mode == 10 ? 6 : 0,
-            WORD(&key), WORD(&other), 0, 0) == 0);
+            JET_STRING_ARG(WORD(&key)), JET_STRING_ARG(WORD(&other)), 0, 0) == 0);
     } else if (mode >= 11 && mode <= 13) {
         /* The builder consumes its spec before the range stop returns. */
         int64_t spec = jet_std_process_cmd(0, 0);
@@ -426,7 +426,7 @@ static void run_stop(int64_t mode) {
         assert(jet_rt_record_new_text_width(mode == 15 ? 2 : 0, mode == 16 ? 2 : 0) == 0);
     } else if (mode == 17) {
         JetString out = jet_string_static("unwritten");
-        jet_string_slice_into(&out, WORD(&key), 0, 1, WORD(&other), -1);
+        jet_string_slice_into(&out, JET_STRING_ARG(WORD(&key)), 0, 1, JET_STRING_ARG(WORD(&other)), -1);
         assert(jet_string_is_inline(&out) && jet_string_len(&out) == 0);
     } else if (mode == 18) {
         int64_t bits = jet_rt_native_bits_new();
@@ -439,12 +439,12 @@ static void run_stop(int64_t mode) {
         int64_t initial = mode == 20 || mode == 31 ? INT64_MIN : INT64_MAX;
         int64_t counter = counter_with(&key, initial);
         int64_t result = 0, right = 0;
-        if (mode == 19) result = jet_coll_counter_add(counter, WORD(&key), 1);
-        if (mode == 20) result = jet_coll_counter_set_count(counter, WORD(&key), INT64_MAX);
-        if (mode == 30) result = jet_coll_counter_inc(counter, WORD(&key));
-        if (mode == 31) result = jet_coll_counter_dec(counter, WORD(&key));
+        if (mode == 19) result = jet_coll_counter_add(counter, JET_STRING_ARG(WORD(&key)), 1);
+        if (mode == 20) result = jet_coll_counter_set_count(counter, JET_STRING_ARG(WORD(&key)), INT64_MAX);
+        if (mode == 30) result = jet_coll_counter_inc(counter, JET_STRING_ARG(WORD(&key)));
+        if (mode == 31) result = jet_coll_counter_dec(counter, JET_STRING_ARG(WORD(&key)));
         if (mode == 21 || mode == 22) {
-            int64_t with_other = jet_coll_counter_add(counter, WORD(&other), 1);
+            int64_t with_other = jet_coll_counter_add(counter, JET_STRING_ARG(WORD(&other)), 1);
             jet_rt_handle_drop_jet_counter(counter);
             counter = with_other;
             int64_t sentinel = INT64_C(0x12345678);
@@ -470,8 +470,8 @@ static void run_stop(int64_t mode) {
         jet_rt_handle_drop_jet_chain(empty);
         /* get's Some cell is a 24-byte String value; a stopped get leaves it. */
         JetString sentinel = {INT64_C(0x12345678), 1, 2};
-        if (mode == 26) assert(jet_coll_chain_get(chain, WORD(&key), WORD(&sentinel)) == 0);
-        else assert(!jet_coll_chain_contains(chain, WORD(&key)));
+        if (mode == 26) assert(jet_coll_chain_get(chain, JET_STRING_ARG(WORD(&key)), WORD(&sentinel)) == 0);
+        else assert(!jet_coll_chain_contains(chain, JET_STRING_ARG(WORD(&key))));
         assert(sentinel.w0 == INT64_C(0x12345678) && sentinel.w1 == 1 && sentinel.w2 == 2);
         jet_rt_handle_drop_jet_chain(chain);
     } else if (mode >= 101 && mode <= 105) {

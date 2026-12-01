@@ -18,6 +18,7 @@
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
+#include "JetStringValue.h"
 typedef int64_t W;
 typedef struct { unsigned char *data; W len, cap; } Text;
 typedef struct { uint32_t domain,stage; W code; uint32_t kind,pad; Text *message; } Error;
@@ -56,7 +57,7 @@ extern void jet_process_resize_raw(Child *,W,W,Error *);
 extern void jet_process_path_stat_raw(char *,W *,Error *);
 extern void *jet_process_path_canonicalize_raw(char *,W *,W *,Error *);
 extern Text *jet_host_os_error_text_raw(W,W);
-extern FD *jet_fd_adopt_unbuffered_raw(W,Text *);
+extern FD *jet_fd_adopt_unbuffered_raw(W,JetString *);
 extern void jet_fd_drop_raw(FD *);
 extern void jet_rt_thread_attach(void);
 extern void jet_rt_thread_detach(void);

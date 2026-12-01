@@ -59,7 +59,7 @@ extern Spec *jet_process_spec_stderr(Spec *, int64_t);
 extern Spec *jet_process_spec_timeout(Spec *, int64_t);
 extern int64_t jet_int_owned_from_i64(int64_t);
 extern Spec *jet_process_spec_output_limit(Spec *, int64_t);
-extern Spec *jet_process_spec_env(Spec *, const Text *, const Text *);
+extern Spec *jet_process_spec_env(Spec *, const JetString *, const JetString *);
 extern Spec *jet_process_spec_terminal(Spec *);
 extern Spec *jet_process_spec_detached(Spec *);
 extern Spec *jet_std_process_spec_under(Spec *, JetAuthority *);
@@ -466,7 +466,7 @@ int main(int argc, char **argv, char **envp) {
         Spec *s = SPEC("/bin/sh", "-c", "exit 0");
         Text *name = txt("BAD=NAME");
         Text *value = txt("v");
-        s = replace(s, jet_process_spec_env(s, name, value));
+        s = replace(s, jet_process_spec_env(s, JET_STRING_ARG(name), JET_STRING_ARG(value)));
         jet_rt_string_drop(name);
         jet_rt_string_drop(value);
         ProcessReceipt *r = NULL;
@@ -481,7 +481,7 @@ int main(int argc, char **argv, char **envp) {
         Spec *s = SPEC("/bin/sh", "-c", "exit 0");
         Text *name = txt("JET_OK");
         Text *value = jet_rt_string_from_static("a\0b", 3);
-        s = replace(s, jet_process_spec_env(s, name, value));
+        s = replace(s, jet_process_spec_env(s, JET_STRING_ARG(name), JET_STRING_ARG(value)));
         jet_rt_string_drop(name);
         jet_rt_string_drop(value);
         ProcessReceipt *r = NULL;

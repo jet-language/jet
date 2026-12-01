@@ -9,7 +9,7 @@
 #include <string.h>
 #include "JetStringValue.h"
 
-extern int64_t jet_float_parse(int64_t, int64_t, int64_t);
+extern int64_t jet_float_parse(JetString *, int64_t, int64_t);
 extern int64_t jet_rt_string_from_static(int64_t, int64_t);
 extern void jet_rt_string_drop(int64_t);
 /* A String cell no route has written. */
@@ -18,7 +18,7 @@ static uint64_t parsed(const char *input) {
     int64_t value = jet_rt_string_from_static((int64_t)(intptr_t)input, (int64_t)strlen(input));
     uint64_t bits = UINT64_C(0xdeadbeefdeadbeef);
     JetString error = unwritten;
-    assert(jet_float_parse(value, (int64_t)(intptr_t)&bits, (int64_t)(intptr_t)&error) == 1);
+    assert(jet_float_parse(JET_STRING_ARG(value), (int64_t)(intptr_t)&bits, (int64_t)(intptr_t)&error) == 1);
     assert(memcmp(&error, &unwritten, sizeof error) == 0);
     jet_rt_string_drop(value);
     return bits;
@@ -27,7 +27,7 @@ static void rejected(const char *input) {
     int64_t value = jet_rt_string_from_static((int64_t)(intptr_t)input, (int64_t)strlen(input));
     uint64_t bits = UINT64_C(0xdeadbeefdeadbeef);
     JetString error = unwritten;
-    assert(jet_float_parse(value, (int64_t)(intptr_t)&bits, (int64_t)(intptr_t)&error) == 0);
+    assert(jet_float_parse(JET_STRING_ARG(value), (int64_t)(intptr_t)&bits, (int64_t)(intptr_t)&error) == 0);
     assert(bits == UINT64_C(0xdeadbeefdeadbeef));
     int64_t len = jet_string_len(&error);
     char expected[256];

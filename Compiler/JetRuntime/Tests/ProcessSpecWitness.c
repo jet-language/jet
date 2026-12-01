@@ -40,12 +40,12 @@ extern bool jet_rt_handle_eq_process_spec(const Spec *,const Spec *);
 JET_STRING_INTO(jet_rt_handle_show_process_spec,const Spec *)
 extern const bool *jet_rt_handle_field_process_spec_env_clear(const Spec *);
 extern const bool *jet_rt_handle_field_process_spec_detached(const Spec *);
-extern Spec *jet_process_spec_arg(Spec *,const Text *);
+extern Spec *jet_process_spec_arg(Spec *,const JetString *);
 // The arguments are a List of String values.
 extern Spec *jet_process_spec_args_extend(Spec *,const JetString *,int64_t);
-extern Spec *jet_process_spec_cwd(Spec *,const Text *);
-extern Spec *jet_process_spec_env(Spec *,const Text *,const Text *);
-extern Spec *jet_process_spec_env_remove(Spec *,const Text *);
+extern Spec *jet_process_spec_cwd(Spec *,const JetString *);
+extern Spec *jet_process_spec_env(Spec *,const JetString *,const JetString *);
+extern Spec *jet_process_spec_env_remove(Spec *,const JetString *);
 extern Spec *jet_process_spec_env_clear(Spec *);
 extern Spec *jet_process_spec_detached(Spec *);
 extern Spec *jet_process_spec_stdin(Spec *,int64_t);
@@ -139,16 +139,16 @@ static void clone_cases(void) {
     static const char CWD[]="/secret/workspace/for/the/process/witness", VALUE[]="credential-value-long-enough-to-be-shared", WIRE[]="hidden-policy-wire-fixture-text";
     Text *arg=text("run"), *cwd=text(CWD), *name=text("TOKEN"), *value=text(VALUE), *other=text("PATH"), *gone=text("GONE");
     // A short word is copied into the command inline; the caller's text keeps its one owner.
-    Spec *b=jet_process_spec_arg(own(a),arg); defaults(a); assert(b!=a && b->cmd->len==1 && jet_string_is_inline(&b->cmd->data[0]) && owners(arg)==1); assert(value_is(&b->cmd->data[0],"run"));
-    replace(&b,jet_process_spec_cwd(b,cwd)); assert(b->cwd==&b->cwd_text && jet_string_owner(b->cwd)==(uintptr_t)cwd && owners(cwd)==2 && value_is(b->cwd,CWD));
-    replace(&b,jet_process_spec_env(b,name,arg)); replace(&b,jet_process_spec_env(b,gone,value));
+    Spec *b=jet_process_spec_arg(own(a),JET_STRING_ARG(arg)); defaults(a); assert(b!=a && b->cmd->len==1 && jet_string_is_inline(&b->cmd->data[0]) && owners(arg)==1); assert(value_is(&b->cmd->data[0],"run"));
+    replace(&b,jet_process_spec_cwd(b,JET_STRING_ARG(cwd))); assert(b->cwd==&b->cwd_text && jet_string_owner(b->cwd)==(uintptr_t)cwd && owners(cwd)==2 && value_is(b->cwd,CWD));
+    replace(&b,jet_process_spec_env(b,JET_STRING_ARG(name),JET_STRING_ARG(arg))); replace(&b,jet_process_spec_env(b,JET_STRING_ARG(gone),JET_STRING_ARG(value)));
     // The last env for a name wins: its earlier row is forgotten and the new row is appended.
-    replace(&b,jet_process_spec_env(b,name,value)); List *set=b->env_set;
+    replace(&b,jet_process_spec_env(b,JET_STRING_ARG(name),JET_STRING_ARG(value))); List *set=b->env_set;
     assert(set->len==2 && value_is(&set->data[0].name,"GONE") && value_is(&set->data[1].name,"TOKEN") && jet_string_is_inline(&set->data[1].name));
     assert(jet_string_owner(&set->data[0].value)==(uintptr_t)value && jet_string_owner(&set->data[1].value)==(uintptr_t)value && owners(value)==3 && owners(name)==1);
     // env_remove forgets the earlier set row for its name.
-    replace(&b,jet_process_spec_env_remove(b,gone)); assert(set->len==1 && value_is(&set->data[0].name,"TOKEN") && owners(value)==2 && b->env_remove->len==1 && value_is(&b->env_remove->data[0],"GONE"));
-    replace(&b,jet_process_spec_env(b,other,arg)); assert(set->len==2 && value_is(&set->data[1].name,"PATH") && value_is(&set->data[1].value,"run"));
+    replace(&b,jet_process_spec_env_remove(b,JET_STRING_ARG(gone))); assert(set->len==1 && value_is(&set->data[0].name,"TOKEN") && owners(value)==2 && b->env_remove->len==1 && value_is(&b->env_remove->data[0],"GONE"));
+    replace(&b,jet_process_spec_env(b,JET_STRING_ARG(other),JET_STRING_ARG(arg))); assert(set->len==2 && value_is(&set->data[1].name,"PATH") && value_is(&set->data[1].value,"run"));
     replace(&b,jet_process_spec_env_clear(b)); replace(&b,jet_process_spec_detached(b));
     replace(&b,jet_process_spec_stdin(b,0)); replace(&b,jet_process_spec_stdout(b,1)); replace(&b,jet_process_spec_stderr(b,0));
     int64_t timeout=jet_int_owned_from_i64(1999999), cpu=jet_int_owned_from_i64(-1999999);

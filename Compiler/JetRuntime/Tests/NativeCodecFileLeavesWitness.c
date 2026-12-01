@@ -47,7 +47,7 @@ extern void jet_rt_handle_drop_dyn(void *);
 extern void *jet_rt_codec_encode_int(W);
 extern void *jet_rt_codec_encode_bool(uint8_t);
 extern void *jet_rt_codec_encode_float(double);
-extern void *jet_rt_codec_encode_string(Text *);
+extern void *jet_rt_codec_encode_string(JetString *);
 extern void *jet_rt_codec_encode_char(W);
 extern void *jet_rt_codec_encode_u8(W);
 extern void *jet_rt_codec_encode_u16(W);
@@ -63,15 +63,15 @@ JET_STRING_INTO(jet_rt_record_get_field_error_path, void *)
 JET_STRING_INTO(jet_rt_record_get_field_error_reason, void *)
 extern void jet_rt_handle_drop_field_error(void *);
 extern W jet_rt_codec_under(JetString *, const uintptr_t *, W, uintptr_t **);
-extern W jet_rt_codec_parse_json(Text *, void **, uintptr_t **, W *);
-extern W jet_std_files_open_reader_nonblocking(Text *, void **, void **);
+extern W jet_rt_codec_parse_json(JetString *, void **, uintptr_t **, W *);
+extern W jet_std_files_open_reader_nonblocking(JetString *, void **, void **);
 extern W jet_file_reader_line_bytes_raw(void *, unsigned char **, W *, void **);
 extern W jet_fd_read_raw(void *, void *, W, W *);
 extern W jet_fd_seek_raw(void *, W, W, W *, bool *);
 extern void jet_fd_close_raw(void *, W *, bool *);
 extern void jet_fd_drop_raw(void *);
 extern void jet_rt_handle_drop_io_error(void *);
-extern W jet_fs_directory_open(W, Text *, W *, void **);
+extern W jet_fs_directory_open(W, JetString *, W *, void **);
 extern void jet_fs_directory_close(W);
 extern W jet_fs_directory_list(W, Bytes **, W *, void **);
 extern void jet_terminal8_read_all(JetString *, W *, JetString *);
@@ -80,10 +80,10 @@ typedef struct { W len, cap; W *data; } Words;
 extern W jet_rt_codec_csv(Text *, uintptr_t, const Meta *, Words *, uintptr_t **, W *);
 extern W jet_rt_codec_decode_int(void *, W *, uintptr_t **, W *);
 extern W jet_dyn_field(void *, JetString *, void **, uintptr_t **, W *);
-extern void *jet_rt_record_new_dyn_text(Text *);
+extern void *jet_rt_record_new_dyn_text(JetString *);
 extern W jet_rt_codec_env(Text *, Text *, const Words *, Text *, uintptr_t, W *, uintptr_t **, W *);
-extern W jet_rt_logical_env_set(Text *, Text *);
-extern W jet_rt_logical_env_unset(Text *);
+extern W jet_rt_logical_env_set(JetString *, JetString *);
+extern W jet_rt_logical_env_unset(JetString *);
 static char path[] = "/tmp/jet-native-codec-files-XXXXXX";
 static Text *text(const char *s) { return jet_rt_string_from_static(s, (W)strlen(s)); }
 /* A String value a route wrote (jet_rt_string_drop takes a value too). */
@@ -126,7 +126,7 @@ static void codecs(void) {
     assert(jet_rt_record_tag_dyn(real) == DYN_FLOAT && bits == UINT64_C(0x8000000000000000));
     jet_rt_handle_drop_dyn(real);
     Text *s = text("\xc3\xa9");
-    void *string = jet_rt_codec_encode_string(s), *typed = jet_raw_typed_text(text("\xc3\xa9"));
+    void *string = jet_rt_codec_encode_string(JET_STRING_ARG(s)), *typed = jet_raw_typed_text(text("\xc3\xa9"));
     jet_rt_string_drop(s);
     assert(jet_rt_record_tag_dyn(string) == DYN_TEXT && jet_rt_record_tag_dyn(typed) == DYN_TEXT);
     field_is(jet_rt_record_get_dyn_text(string), "\xc3\xa9");
@@ -153,12 +153,12 @@ static void codecs(void) {
     segment = jet_string_static("x"); framed = (uintptr_t *)(uintptr_t)724;
     assert(jet_rt_codec_under(&segment, NULL, 0, &framed) == 0 && framed == NULL);
     s = text("1e400"); void *ok = NULL; uintptr_t *errors = (uintptr_t *)(uintptr_t)724; W count = 725;
-    assert(jet_rt_codec_parse_json(s, &ok, &errors, &count) == 1);
+    assert(jet_rt_codec_parse_json(JET_STRING_ARG(s), &ok, &errors, &count) == 1);
     jet_rt_string_drop(s);
     assert(errors == (uintptr_t *)(uintptr_t)724 && count == 725 && jet_rt_record_tag_dyn(ok) == DYN_NUMBER);
     field_is(jet_rt_record_get_dyn_number(ok), "1e400"); jet_rt_handle_drop_dyn(ok);
     s = text("\n?"); ok = (void *)(uintptr_t)723;
-    assert(jet_rt_codec_parse_json(s, &ok, &errors, &count) == 0 && count == 1 && ok == (void *)(uintptr_t)723);
+    assert(jet_rt_codec_parse_json(JET_STRING_ARG(s), &ok, &errors, &count) == 0 && count == 1 && ok == (void *)(uintptr_t)723);
     jet_rt_string_drop(s);
     field_is(jet_rt_record_get_field_error_path((void *)errors[0]), "");
     field_is(jet_rt_record_get_field_error_reason((void *)errors[0]), "invalid JSON (line 2): expected a JSON value");
@@ -193,7 +193,7 @@ static void csv(void) {
     assert(csv_rows == 2 && rows.len == 2 && rows.cap == 2 && rows.data[0] == 7 && rows.data[1] == -3);
     jet_rt_free(rows.data, 2 * (W)sizeof(W), 8);
     // Outside the kernel the same Text cell is the plain "found text" failure.
-    s = text("7"); void *cell = jet_rt_record_new_dyn_text(s); W value = 0;
+    s = text("7"); void *cell = jet_rt_record_new_dyn_text(JET_STRING_ARG(s)); W value = 0;
     jet_rt_string_drop(s);
     assert(jet_rt_codec_decode_int(cell, &value, &errors, &count) == 0 && count == 1);
     field_is(jet_rt_record_get_field_error_reason((void *)errors[0]), "expected Int, found text \"7\"");
@@ -224,19 +224,19 @@ static uint64_t env_port(void *tree, W *value, W *tag, uintptr_t **errors, W *co
 }
 static void env(void) {
     Text *key = text("JET_WITNESS_PORT"), *setting = text(" 8080 ");
-    assert(jet_rt_logical_env_set(key, setting) == 0);
+    assert(jet_rt_logical_env_set(JET_STRING_ARG(key), JET_STRING_ARG(setting)) == 0);
     jet_rt_string_drop(setting);
     Text *prefix = text("jet_witness_"), *file = text(""), *names = text("PORT=port\n");
     Words allow = {0}; W value = 0; uintptr_t *errors = NULL; W count = 0;
     assert(jet_rt_codec_env(prefix, file, &allow, names, (uintptr_t)env_port, &value, &errors, &count) == 1 && value == 8080);
     setting = text("eighty");
-    assert(jet_rt_logical_env_set(key, setting) == 0);
+    assert(jet_rt_logical_env_set(JET_STRING_ARG(key), JET_STRING_ARG(setting)) == 0);
     jet_rt_string_drop(setting);
     assert(jet_rt_codec_env(prefix, file, &allow, names, (uintptr_t)env_port, &value, &errors, &count) == 0 && count == 1);
     field_is(jet_rt_record_get_field_error_path((void *)errors[0]), "port");
     field_is(jet_rt_record_get_field_error_reason((void *)errors[0]), "Jet.EnvDecodeFailed: env var JET_WITNESS_PORT -> port: expected Int, found text \"eighty\"");
     jet_rt_handle_drop_field_error((void *)errors[0]); jet_rt_free(errors, (W)sizeof(uintptr_t), 8);
-    assert(jet_rt_logical_env_unset(key) == 1);
+    assert(jet_rt_logical_env_unset(JET_STRING_ARG(key)) == 1);
     jet_rt_string_drop(key); jet_rt_string_drop(file);
     file = text("/etc/.env");
     assert(jet_rt_codec_env(prefix, file, &allow, names, (uintptr_t)env_port, &value, &errors, &count) == 0 && count == 1);
@@ -288,7 +288,7 @@ static void directory_entries(void) {
     file = openat(fd, "bad-\377", O_CREAT | O_WRONLY, 0600); assert(file >= 0 && close(file) == 0);
     assert(symlinkat("sub", fd, "link") == 0);
     Text *name = text(directory); W key = 0; void *error = NULL;
-    assert(jet_fs_directory_open(-1, name, &key, &error) == 1 && error == NULL);
+    assert(jet_fs_directory_open(-1, JET_STRING_ARG(name), &key, &error) == 1 && error == NULL);
     jet_rt_string_drop(name);
     for (unsigned pass = 0; pass != 2; ++pass) {
         Bytes *rows = NULL; W count = 0; unsigned found = 0;
@@ -351,7 +351,7 @@ static void exercise(void) {
     csv();
     env();
     Text *name = text(path); void *reader = NULL, *error = NULL;
-    assert(jet_std_files_open_reader_nonblocking(name, &reader, &error) == 1 && error == NULL);
+    assert(jet_std_files_open_reader_nonblocking(JET_STRING_ARG(name), &reader, &error) == 1 && error == NULL);
     jet_rt_string_drop(name);
     unsigned char *first = malloc(20003); assert(first != NULL);
     memset(first, 'a', 20000); memcpy(first + 20000, "\r\r\n", 3);

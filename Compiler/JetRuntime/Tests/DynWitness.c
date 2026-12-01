@@ -25,7 +25,7 @@ extern void *jet_rt_alloc(int64_t, int64_t);
 extern int64_t jet_rt_alloc_check_observe(int64_t, int64_t);
 extern Text *jet_rt_string_from_static(const void *, int64_t);
 extern void jet_rt_string_drop(Text *);
-extern void jet_panic(Text *, int64_t, Text *);
+extern void jet_panic(JetString *, int64_t, JetString *);
 extern int64_t jet_int_owned_from_i64(int64_t);
 extern int64_t jet_int_owned_to_i64(int64_t);
 extern int64_t jet_int_add(int64_t, int64_t);
@@ -41,8 +41,8 @@ extern Tree *jet_rt_record_new_dyn_null(void);
 extern Tree *jet_rt_record_new_dyn_bool(uint8_t);
 extern Tree *jet_rt_record_new_dyn_int(int64_t);
 extern Tree *jet_rt_record_new_dyn_float(double);
-extern Tree *jet_rt_record_new_dyn_number(Text *);
-extern Tree *jet_rt_record_new_dyn_text(Text *);
+extern Tree *jet_rt_record_new_dyn_number(JetString *);
+extern Tree *jet_rt_record_new_dyn_text(JetString *);
 extern Tree *jet_rt_record_new_dyn_bytes(Sequence *);
 extern Tree *jet_rt_record_new_dyn_array(Sequence *);
 extern Tree *jet_rt_record_new_dyn_object(Sequence *);
@@ -61,7 +61,7 @@ extern void jet_rt_record_seq_list_rec_dyn_push(Sequence *, Tree *);
 extern Sequence *jet_rt_record_seq_entries_rec_dyn_new(int64_t);
 extern int64_t jet_rt_record_seq_entries_rec_dyn_len(Sequence *);
 extern Tree *jet_rt_record_seq_entries_rec_dyn_get(Sequence *, int64_t, JetString *);
-extern void jet_rt_record_seq_entries_rec_dyn_push(Sequence *, Text *, Tree *);
+extern void jet_rt_record_seq_entries_rec_dyn_push(Sequence *, JetString *, Tree *);
 static struct { void *pointer; int64_t size, align; unsigned frees; } watched[256];
 static size_t watched_count;
 static unsigned intercepted;
@@ -156,7 +156,7 @@ static void scalar_cases(void) {
 }
 static void text_cases(void) {
     Text *input = text("\"\\\b\t\n\f\r\001\037 snow \xc3\xa9");
-    Tree *a = jet_rt_record_new_dyn_text(input), *b = jet_rt_handle_clone_dyn(a);
+    Tree *a = jet_rt_record_new_dyn_text(JET_STRING_ARG(input)), *b = jet_rt_handle_clone_dyn(a);
     // Trees are reallocated; a short text is held inline in each tree, so the
     // caller's handle keeps its sole owner.
     assert(a != b && jet_string_is_inline(&a->text) && jet_string_is_inline(&b->text) && owners(input) == 1);
@@ -164,20 +164,20 @@ static void text_cases(void) {
     expect(jet_rt_handle_show_dyn(a), "\"\\\b\t\n\f\r\001\037 snow \xc3\xa9");
     expect(jet_rt_record_get_dyn_text(b), "\"\\\b\t\n\f\r\001\037 snow \xc3\xa9");
     Text *changed = text("x\\\b\t\n\f\r\001\037 snow \xc3\xa9");
-    Tree *c = jet_rt_record_new_dyn_text(changed), *d = jet_rt_handle_clone_dyn(c);
+    Tree *c = jet_rt_record_new_dyn_text(JET_STRING_ARG(changed)), *d = jet_rt_handle_clone_dyn(c);
     jet_rt_string_drop(changed);
     assert(jet_rt_handle_eq_dyn(a,b) && !jet_rt_handle_eq_dyn(a,c) && jet_rt_handle_eq_dyn(c,d));
     drop_pair(a,b); drop_pair(c,d);
     // A long text's buffer is shared by owner count: both trees' values name
     // the caller's handle as their owner, and a getter's value is released.
     Text *wide = text("0123456789abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ");
-    a = jet_rt_record_new_dyn_text(wide); b = jet_rt_handle_clone_dyn(a);
+    a = jet_rt_record_new_dyn_text(JET_STRING_ARG(wide)); b = jet_rt_handle_clone_dyn(a);
     assert(jet_string_owner(&a->text) == (uintptr_t)wide && jet_string_owner(&b->text) == (uintptr_t)wide && owners(wide) == 3);
     jet_rt_string_drop(wide); assert(owners(wide) == 2);
     expect(jet_rt_record_get_dyn_text(b), "0123456789abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ");
     assert(owners(wide) == 2 && jet_rt_handle_eq_dyn(a,b));
     drop_pair(a,b);
-    input = text("1.2300e+09"); a = jet_rt_record_new_dyn_number(input); b = jet_rt_record_new_dyn_text(input);
+    input = text("1.2300e+09"); a = jet_rt_record_new_dyn_number(JET_STRING_ARG(input)); b = jet_rt_record_new_dyn_text(JET_STRING_ARG(input));
     jet_rt_string_drop(input);
     expect(jet_rt_record_get_dyn_number(a), "1.2300e+09");
     expect(jet_rt_record_get_dyn_text(b), "1.2300e+09");
@@ -187,8 +187,8 @@ static void text_cases(void) {
 }
 static Tree *object(const char *first, const char *second) {
     Sequence *sequence = jet_rt_record_seq_entries_rec_dyn_new(0);
-    Text *k = text(first); jet_rt_record_seq_entries_rec_dyn_push(sequence,k,jet_rt_record_new_dyn_int(1)); jet_rt_string_drop(k);
-    k = text(second); jet_rt_record_seq_entries_rec_dyn_push(sequence,k,jet_rt_record_new_dyn_int(2)); jet_rt_string_drop(k);
+    Text *k = text(first); jet_rt_record_seq_entries_rec_dyn_push(sequence,JET_STRING_ARG(k),jet_rt_record_new_dyn_int(1)); jet_rt_string_drop(k);
+    k = text(second); jet_rt_record_seq_entries_rec_dyn_push(sequence,JET_STRING_ARG(k),jet_rt_record_new_dyn_int(2)); jet_rt_string_drop(k);
     return jet_rt_record_new_dyn_object(sequence);
 }
 static void sequence_cases(void) {
@@ -255,7 +255,7 @@ int main(int argc, char **argv, char **envp) {
     }
     if (argc > 1 && strcmp(argv[1], "panic-reference") == 0) {
         const char file[] = "<core.prelude>", message[] = "record variant index out of range";
-        jet_panic(jet_rt_string_from_static(file,sizeof(file)-1),0,jet_rt_string_from_static(message,sizeof(message)-1));
+        jet_panic(JET_STRING_ARG(jet_rt_string_from_static(file,sizeof(file)-1)),0,JET_STRING_ARG(jet_rt_string_from_static(message,sizeof(message)-1)));
         assert(!"jet_panic reference must stop");
     }
     if (argc > 1 && strcmp(argv[1], "wrong-variant") == 0) {

@@ -33,8 +33,8 @@ JET_STRING_INTO(jet_rt_record_get_jet_net_error_detail_message,Detail *)
 extern int64_t jet_rt_record_get_jet_net_error_detail_address_into(JetString *,Detail *);
 extern int64_t jet_rt_record_get_jet_net_error_detail_name_into(JetString *,Detail *);
 extern int64_t jet_rt_record_get_jet_net_error_detail_os_code(Detail *,int64_t *);
-extern DNS *jet_rt_record_new_jet_net_dns_error_not_found(Text *);
-extern DNS *jet_rt_record_new_jet_net_dns_error_failure(Text *);
+extern DNS *jet_rt_record_new_jet_net_dns_error_not_found(JetString *);
+extern DNS *jet_rt_record_new_jet_net_dns_error_failure(JetString *);
 JET_STRING_INTO(jet_rt_record_get_jet_net_dns_error_not_found,DNS *)
 JET_STRING_INTO(jet_rt_record_get_jet_net_dns_error_failure,DNS *)
 extern int64_t jet_rt_record_tag_jet_net_dns_error(DNS *);
@@ -177,7 +177,7 @@ static void all_variants(void) {
         const char *said=round==0 ? "λ.example`" : round==1 ? "DNS failed λ" : "DNS failed λ: every resolver answered SERVFAIL";
         bool longer=strlen(said)>JET_STRING_INLINE_MAX;
         Text *s=text(said);
-        DNS *d=tag==0 ? jet_rt_record_new_jet_net_dns_error_not_found(s) : jet_rt_record_new_jet_net_dns_error_failure(s);
+        DNS *d=tag==0 ? jet_rt_record_new_jet_net_dns_error_not_found(JET_STRING_ARG(s)) : jet_rt_record_new_jet_net_dns_error_failure(JET_STRING_ARG(s));
         assert(jet_rt_record_tag_jet_net_dns_error(d)==tag); value_is(&d->text,said);
         if(longer) assert(jet_string_owner(&d->text)==(uintptr_t)s && owners(s)==2); else assert(jet_string_is_inline(&d->text) && owners(s)==1);
         jet_rt_string_drop(s); if(longer) assert(owners(s)==1);
@@ -209,7 +209,7 @@ int main(int argc,char **argv) {
             int64_t zero=jet_int_owned_from_i64(0); Error *e=jet_rt_record_new_jet_net_error_invalid_input(detail(NULL,NULL,&zero));
             (void)jet_rt_record_get_jet_net_error_other(e);
         } else if(!strcmp(argv[1],"wrong-dns-variant")) {
-            Text *name=text("example"); DNS *dns=jet_rt_record_new_jet_net_dns_error_not_found(name);
+            Text *name=text("example"); DNS *dns=jet_rt_record_new_jet_net_dns_error_not_found(JET_STRING_ARG(name));
             (void)jet_rt_record_get_jet_net_dns_error_failure(dns);
         } else if(!strcmp(argv[1],"native-overflow")) {
             int64_t max=jet_int_owned_from_i64(INT64_MAX), one=jet_int_owned_from_i64(1), wide=jet_int_add(max,one);
@@ -234,7 +234,7 @@ int main(int argc,char **argv) {
     jet_rt_int_drop(code); jet_rt_int_drop(code2);
     assert(d!=g && !memcmp(&d->operation,&g->operation,sizeof(JetString)));
     assert(!memcmp(&d->address,&g->address,sizeof(JetString)) && !memcmp(&d->name,&g->name,sizeof(JetString)) && jet_string_owner(&d->message)==jet_string_owner(&g->message));
-    Text *s=text("watched.example"); DNS *dns=jet_rt_record_new_jet_net_dns_error_not_found(s); jet_rt_string_drop(s);
+    Text *s=text("watched.example"); DNS *dns=jet_rt_record_new_jet_net_dns_error_not_found(JET_STRING_ARG(s)); jet_rt_string_drop(s);
     Error *dns_error=jet_rt_record_new_jet_net_error_dns(dns), *dns_clone=jet_rt_handle_clone_jet_net_error(dns_error);
     // No more allocations while these tracked owners are being destroyed.
     watch_error(a); watch_error(b); watch_detail(g); jet_string_watch_blocks(&msg,watch); watch_error(dns_error); watch_error(dns_clone);

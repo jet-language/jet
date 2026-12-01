@@ -10,10 +10,11 @@
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
+#include "JetStringValue.h"
 
 extern bool jet_rt_observe_io_quiescent(void);
 extern void jet_rt_host_program_start(void);
-extern void *jet_fd_adopt_raw(int64_t, void *, bool);
+extern void *jet_fd_adopt_raw(int64_t, JetString *, bool);
 extern int64_t jet_fd_read_raw(void *, void *, int64_t, int64_t *);
 extern void jet_fd_drop_raw(void *);
 

@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "JetStringValue.h"
 typedef struct { unsigned char *data; int64_t length, capacity; } Text;
 typedef struct { int64_t family; unsigned char octets[16]; } IP;
 typedef struct { IP ip; int64_t port, flow, scope, reserved; } Address;
@@ -15,11 +16,11 @@ typedef struct { UDPState *state; } UDP;
 typedef struct { int64_t tag; void *detail; } NetError;
 typedef struct { uint32_t domain, stage; int64_t code; uint32_t kind, padding; Text *message; } Facts;
 extern void jet_rt_host_arguments(int64_t, char **, char **);
-extern int64_t jet_net_udp_bind(Text *, UDP **, NetError **);
+extern int64_t jet_net_udp_bind(JetString *, UDP **, NetError **);
 extern int64_t jet_net_udp_bind_addr(Address *, UDP **, NetError **);
 extern int64_t jet_net_udp_local_addr(UDP *, Address **, NetError **);
 extern int64_t jet_net_udp_set_timeout(UDP *, int64_t, NetError **);
-extern int64_t jet_net_udp_send_to(UDP *, Text *, Address *, int64_t *, NetError **);
+extern int64_t jet_net_udp_send_to(UDP *, JetString *, Address *, int64_t *, NetError **);
 extern int64_t jet_net_udp_send_bytes_to(UDP *, const unsigned char *, int64_t, Address *, int64_t *, NetError **);
 extern int64_t jet_socket_receive_from_raw(FD *, unsigned char *, int64_t, Address *, Facts *);
 extern void jet_udp_socket_mark_closed_raw(UDP *);
@@ -33,14 +34,14 @@ int main(void) {
     Address loopback={.ip={.family=4,.octets={127,0,0,1}}}; UDP *receiver=NULL,*sender=NULL; NetError *error=NULL;
     assert(jet_net_udp_bind_addr(&loopback,&receiver,&error)==1 && receiver && !error);
     Text bind_text={(unsigned char *)"127.0.0.1:0",11,0};
-    assert(jet_net_udp_bind(&bind_text,&sender,&error)==1 && sender && !error);
+    assert(jet_net_udp_bind(JET_STRING_ARG(&bind_text),&sender,&error)==1 && sender && !error);
     Address *endpoint=NULL; assert(jet_net_udp_local_addr(receiver,&endpoint,&error)==1 && endpoint && !error);
     assert(endpoint->ip.family==4 && endpoint->port>0 && !memcmp(endpoint->ip.octets,loopback.ip.octets,4));
     assert(jet_net_udp_set_timeout(receiver,1000,&error)==1 && receiver->state->timeout_ms==1000 && !error);
     assert(jet_net_udp_set_timeout(receiver,-1,&error)==0 && error && error->tag==0);
     jet_rt_handle_drop_jet_net_error(error); error=NULL;
     unsigned char binary[]={0,1,127,255}; Text message={binary,4,0}; int64_t sent;
-    assert(jet_net_udp_send_to(sender,&message,endpoint,&sent,&error)==1 && !error);
+    assert(jet_net_udp_send_to(sender,JET_STRING_ARG(&message),endpoint,&sent,&error)==1 && !error);
     assert(jet_int_owned_to_i64(sent)==4); jet_rt_int_drop(sent);
     unsigned char bytes[4]={0},input[]={255,127,1,0}; Address from={0}; Facts facts={0};
     assert(jet_socket_receive_from_raw(receiver->state->fd,bytes,4,&from,&facts)==4);
@@ -49,7 +50,7 @@ int main(void) {
     assert(jet_int_owned_to_i64(sent)==4); jet_rt_int_drop(sent);
     assert(jet_socket_receive_from_raw(receiver->state->fd,bytes,2,&from,&facts)==4 && bytes[0]==255 && bytes[1]==127);
     jet_udp_socket_mark_closed_raw(sender);
-    assert(jet_net_udp_send_to(sender,&message,endpoint,&sent,&error)==0 && error && error->tag==7);
+    assert(jet_net_udp_send_to(sender,JET_STRING_ARG(&message),endpoint,&sent,&error)==0 && error && error->tag==7);
     jet_rt_handle_drop_jet_net_error(error); error=NULL;
     jet_udp_socket_mark_closed_raw(receiver);
     Address *closed=NULL; assert(jet_net_udp_local_addr(receiver,&closed,&error)==0 && error && error->tag==7 && !closed);

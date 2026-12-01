@@ -23,16 +23,16 @@ extern Text *jet_rt_string_from_static(const void *,int64_t);
 extern void jet_rt_string_drop(Text *);
 extern int64_t jet_rt_logical_env_get(Text *,JetString *);
 // The command, environment and removal columns are Lists of String values.
-extern Spec *jet_process_spec_fields_raw(JetString *,int64_t,bool,Text *,bool,JetString *,int64_t,JetString *,int64_t,JetString *,int64_t,bool,int64_t,int64_t,int64_t,bool,int64_t,bool,int64_t,bool,int64_t,bool,int64_t,bool,int64_t,bool,bool,void *,bool,Text *);
+extern Spec *jet_process_spec_fields_raw(JetString *,int64_t,bool,JetString *,bool,JetString *,int64_t,JetString *,int64_t,JetString *,int64_t,bool,int64_t,int64_t,int64_t,bool,int64_t,bool,int64_t,bool,int64_t,bool,int64_t,bool,int64_t,bool,bool,void *,bool,JetString *);
 extern Spec *jet_rt_handle_clone_process_spec(Spec *);
 extern void jet_rt_handle_drop_process_spec(Spec *);
 extern bool jet_rt_handle_eq_process_spec(Spec *,Spec *);
 extern void jet_process_spec_keep_open_raw(Spec *,int64_t,int64_t,bool,Spec **,bool *,int64_t *,int64_t *);
-extern int64_t jet_std_env_try_set(Text *,Text *,void **);
-extern int64_t jet_std_env_unset(Text *,bool *,void **);
+extern int64_t jet_std_env_try_set(JetString *,JetString *,void **);
+extern int64_t jet_std_env_unset(JetString *,bool *,void **);
 extern void jet_rt_handle_drop_env_error(void *);
 static Text *text(const char *s){ return jet_rt_string_from_static(s,(int64_t)strlen(s)); }
-static Spec *fields(JetString *cmd,JetString *names,JetString *values,Text *wire){return jet_process_spec_fields_raw(cmd,1,false,NULL,true,names,2,values,1,NULL,0,true,1,2,1,true,23,true,99,false,0,false,0,false,0,false,false,NULL,true,wire);}
+static Spec *fields(JetString *cmd,JetString *names,JetString *values,Text *wire){return jet_process_spec_fields_raw(cmd,1,false,NULL,true,names,2,values,1,NULL,0,true,1,2,1,true,23,true,99,false,0,false,0,false,0,false,false,NULL,true,JET_STRING_ARG(wire));}
 static void adapters(void){
  Text *wire=text("policy");
  JetString cmd[]={jet_string_static("echo")},names[]={jet_string_static("A"),jet_string_static("ignored")},values[]={jet_string_static("v")}; Spec *s=fields(cmd,names,values,wire);
@@ -80,15 +80,15 @@ static void adapters(void){
 }
 static void environment(void){
  Text *name=text("JET_PROCESS_ROUTES_WITNESS_PRIVATE"),*value=text("logical"),*bad=text("bad=name");void *error=(void *)(uintptr_t)0x1234;
- assert(!getenv("JET_PROCESS_ROUTES_WITNESS_PRIVATE"));assert(jet_std_env_try_set(name,value,&error)==1&&error==(void *)(uintptr_t)0x1234);
+ assert(!getenv("JET_PROCESS_ROUTES_WITNESS_PRIVATE"));assert(jet_std_env_try_set(JET_STRING_ARG(name),JET_STRING_ARG(value),&error)==1&&error==(void *)(uintptr_t)0x1234);
  JetString got;assert(jet_rt_logical_env_get(name,&got)==1);assert(jet_string_len(&got)==7&&!memcmp(jet_string_data(&got),"logical",7));jet_rt_string_drop((Text *)(void *)&got);assert(!getenv("JET_PROCESS_ROUTES_WITNESS_PRIVATE"));
  struct { unsigned char before;bool removed;unsigned char after; } slot={0x5a,false,0xa5};
- assert(jet_std_env_unset(name,&slot.removed,&error)==1&&slot.removed&&slot.before==0x5a&&slot.after==0xa5);
- assert(jet_std_env_unset(name,&slot.removed,&error)==1&&!slot.removed&&slot.before==0x5a&&slot.after==0xa5);
- assert(jet_std_env_try_set(bad,value,&error)==0&&*(int64_t *)error==0);jet_rt_handle_drop_env_error(error);
+ assert(jet_std_env_unset(JET_STRING_ARG(name),&slot.removed,&error)==1&&slot.removed&&slot.before==0x5a&&slot.after==0xa5);
+ assert(jet_std_env_unset(JET_STRING_ARG(name),&slot.removed,&error)==1&&!slot.removed&&slot.before==0x5a&&slot.after==0xa5);
+ assert(jet_std_env_try_set(JET_STRING_ARG(bad),JET_STRING_ARG(value),&error)==0&&*(int64_t *)error==0);jet_rt_handle_drop_env_error(error);
  const char invalid_bytes[]={'v',0,'x'};Text *invalid=jet_rt_string_from_static(invalid_bytes,3);
- assert(jet_std_env_try_set(name,invalid,&error)==0&&*(int64_t *)error==1);jet_rt_handle_drop_env_error(error);
- assert(jet_std_env_unset(bad,&slot.removed,&error)==0&&*(int64_t *)error==0);jet_rt_handle_drop_env_error(error);
+ assert(jet_std_env_try_set(JET_STRING_ARG(name),JET_STRING_ARG(invalid),&error)==0&&*(int64_t *)error==1);jet_rt_handle_drop_env_error(error);
+ assert(jet_std_env_unset(JET_STRING_ARG(bad),&slot.removed,&error)==0&&*(int64_t *)error==0);jet_rt_handle_drop_env_error(error);
  jet_rt_string_drop(invalid);jet_rt_string_drop(name);jet_rt_string_drop(value);jet_rt_string_drop(bad);
 }
 extern char **environ;

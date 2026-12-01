@@ -16,9 +16,9 @@ extern int64_t jet_time_raw_world_wall_ms(int64_t *);
 extern int64_t jet_time_raw_world_monotonic_ns(int64_t *);
 extern int64_t jet_time_raw_controlled_monotonic_ns(int64_t *);
 extern int64_t jet_rt_time_monotonic_provider_set(int64_t);
-extern int64_t jet_time_raw_zone_env(Text *, JetString *);
-extern int64_t jet_time_raw_zone_file_bytes(Text *, uint64_t **, int64_t *);
-extern int64_t jet_time_raw_embedded_zone_bytes(Text *, uint64_t **, int64_t *);
+extern int64_t jet_time_raw_zone_env(JetString *, JetString *);
+extern int64_t jet_time_raw_zone_file_bytes(JetString *, uint64_t **, int64_t *);
+extern int64_t jet_time_raw_embedded_zone_bytes(JetString *, uint64_t **, int64_t *);
 extern int64_t jet_int_owned_to_i64(int64_t);
 extern void jet_rt_int_drop(int64_t);
 extern void jet_rt_string_drop(JetString *);
@@ -50,13 +50,13 @@ int main(void) {
     jet_rt_int_drop(override);
     Text key = borrowed("TZDIR");
     JetString value = {0, 0, 0};
-    assert(jet_time_raw_zone_env(&key, &value) == 1);
+    assert(jet_time_raw_zone_env(JET_STRING_ARG(&key), &value) == 1);
     const unsigned char expected[] = {'r', 'a', 'w', '_', 0xef, 0xbf, 0xbd};
     assert(jet_string_len(&value) == (int64_t)sizeof(expected) && memcmp(jet_string_data(&value), expected, sizeof(expected)) == 0);
     jet_rt_string_drop(&value);
     key = borrowed("absent");
     value = (JetString){0, 0, 0};
-    assert(jet_time_raw_zone_env(&key, &value) == 0 && value.w2 == 0);
+    assert(jet_time_raw_zone_env(JET_STRING_ARG(&key), &value) == 0 && value.w2 == 0);
     struct timespec before, after;
     assert(clock_gettime(CLOCK_REALTIME, &before) == 0);
     int64_t seconds = 0, nanos = 0;
@@ -79,13 +79,13 @@ int main(void) {
     key = borrowed(path);
     uint64_t *data = NULL;
     int64_t length = 0;
-    assert(jet_time_raw_zone_file_bytes(&key, &data, &length) == 1 && length == 3);
+    assert(jet_time_raw_zone_file_bytes(JET_STRING_ARG(&key), &data, &length) == 1 && length == 3);
     for (int i = 0; i < 3; ++i) assert(data[i] == payload[i]);
     jet_rt_free(data, length * 8, 8);
-    assert(unlink(path) == 0 && jet_time_raw_zone_file_bytes(&key, &data, &length) == 0);
+    assert(unlink(path) == 0 && jet_time_raw_zone_file_bytes(JET_STRING_ARG(&key), &data, &length) == 0);
     key = borrowed("UTC");
     // Native embeds no zone bytes; wasm's embedded table is a different
     // platform fact, with the same Core search policy above either transport.
-    assert(jet_time_raw_embedded_zone_bytes(&key, &data, &length) == 0);
+    assert(jet_time_raw_embedded_zone_bytes(JET_STRING_ARG(&key), &data, &length) == 0);
     return 0;
 }

@@ -22,7 +22,7 @@ typedef struct { unsigned char *data; int64_t length, capacity; } Text;
 typedef struct { int64_t length, capacity; Byte *data; } Bytes;
 _Static_assert(sizeof(Bytes) == 24, "native List<U8> header");
 extern void jet_rt_host_arguments(int64_t, char **, char **);
-extern int64_t jet_http_build_resolve(Text *, int64_t, Bytes **, int64_t *, JetString *);
+extern int64_t jet_http_build_resolve(JetString *, int64_t, Bytes **, int64_t *, JetString *);
 
 static Text text(const char *value) { return (Text){(unsigned char *)value, (int64_t)strlen(value), 0}; }
 static bool same(const Bytes *bytes, const void *expected, size_t length) {
@@ -44,10 +44,10 @@ int main(void) {
     // Raw DNS: literal answers in order, one bracket pair removed.
     Text v4 = text("127.0.0.1"), v6 = text("[::1]");
     static const unsigned char local4[4] = {127, 0, 0, 1};
-    assert(jet_http_build_resolve(&v4, 80, &rows, &count, &error) == 1 && count == 1 && same(&rows[0], local4, 4));
+    assert(jet_http_build_resolve(JET_STRING_ARG(&v4), 80, &rows, &count, &error) == 1 && count == 1 && same(&rows[0], local4, 4));
     static const unsigned char local6[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
-    assert(jet_http_build_resolve(&v6, 80, &rows, &count, &error) == 1 && count == 1 && same(&rows[0], local6, 16));
-    assert(jet_http_build_resolve(&v4, 65536, &rows, &count, &error) == 0);
+    assert(jet_http_build_resolve(JET_STRING_ARG(&v6), 80, &rows, &count, &error) == 1 && count == 1 && same(&rows[0], local6, 16));
+    assert(jet_http_build_resolve(JET_STRING_ARG(&v4), 65536, &rows, &count, &error) == 0);
     assert(said(&error, "out of range integral type conversion attempted"));
     puts("build http: ok");
 }
