@@ -136,8 +136,7 @@ process_execution_policy_material: fn(spec: I64) -> I64 {
         setting: at < fd_word(sets, I64{0})
         key: if setting { wrapping(fd_word(sets, I64{16}) + at * PROCESS_ENV_ROW_BYTES) } else { process_text_at(removes, at - fd_word(sets, I64{0})) }
         name: scheduler_text_concat(if setting { rt_static_text("set:") } else { rt_static_text("remove:") }, key)
-        process_text_list_push(envkeys, name)
-        jet_rt_string_drop(name)
+        process_text_list_take(envkeys, name)
         at += I64{1}
     }
     process_execution_sort_unique(envkeys)
@@ -206,10 +205,9 @@ process_execution_limits: fn(spec: I64) -> I64 {
         value: if (box == I64{0}) { rt_static_text("none") } else { process_execution_decimal(fd_word(box, I64{0})) }
         prefix: scheduler_text_concat(process_text_at(keys, at), rt_static_text("="))
         entry: scheduler_text_concat(prefix, value)
-        process_text_list_push(list, entry)
+        process_text_list_take(list, entry)
         jet_rt_string_drop(value)
         jet_rt_string_drop(prefix)
-        jet_rt_string_drop(entry)
         at += I64{1}
     }
     process_text_list_drop(keys, false)
@@ -218,24 +216,21 @@ process_execution_limits: fn(spec: I64) -> I64 {
     if (cpus != I64{0}) {
         affinity: process_execution_affinity_text(cpus)
         entry: scheduler_text_concat(rt_static_text("cpu-affinity="), affinity)
-        process_text_list_push(list, entry)
-        jet_rt_string_drop(entry)
+        process_text_list_take(list, entry)
         jet_rt_string_drop(affinity)
     }
     // `io-priority=idle` or `io-priority=best-effort:N`, only when set.
     io_priority: process_execution_io_priority_text(spec)
     if (io_priority != I64{0}) {
         entry: scheduler_text_concat(rt_static_text("io-priority="), io_priority)
-        process_text_list_push(list, entry)
-        jet_rt_string_drop(entry)
+        process_text_list_take(list, entry)
         jet_rt_string_drop(io_priority)
     }
     // `memory-scope=<bytes>`, only when the spec asks for one.
     if (fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE) != I64{0}) {
         scope: process_execution_decimal(fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE_BYTES))
         entry: scheduler_text_concat(rt_static_text("memory-scope="), scope)
-        process_text_list_push(list, entry)
-        jet_rt_string_drop(entry)
+        process_text_list_take(list, entry)
         jet_rt_string_drop(scope)
     }
     list
@@ -364,18 +359,18 @@ process_execution_receipt: fn(child: I64, status: I64) -> I64 {
     native: process_execution_native(child)
     receipt: process_receipt_build(spec, fd_word(native, I64{8}), code, status == I64{0} && !timed_out, signal, timed_out, output, errors, secrets)
     process_receipt_usage(receipt, fd_word(native, I64{72}), fd_word(native, I64{80}), fd_word(native, I64{88}))
-    jet_rt_string_drop(output)
-    jet_rt_string_drop(errors)
     process_text_list_drop(secrets, false)
     receipt
 }
 
-// `output` and `errors` are borrowed raw texts; `secrets` (borrowed) redacts
-// them, while argv and the authority redact with the spec's own policy and
-// environment secrets. An authority-bound receipt names the backend that ran it
-// and is always redacted. signal 0 is Absent.
+// `output` and `errors` are fresh raw text handles, which move in;
+// `secrets` (borrowed) redacts them, while argv and the authority redact
+// with the spec's own policy and environment secrets. An authority-bound
+// receipt names the backend that ran it and is always redacted. signal 0 is
+// Absent.
 process_receipt_build: fn(spec: I64, pid: I64, code: I64, success: Bool, signal: I64, timed_out: Bool, output: I64, errors: I64, secrets: I64) -> I64 {
     receipt: jet_rt_alloc(PROCESS_RECEIPT_BYTES, I64{8})
+    captured: rt_text_len(output) + rt_text_len(errors)
     fd_put(receipt, PROCESS_RECEIPT_CODE, jet_int_owned_from_i64(code))
     fd_put(receipt, PROCESS_RECEIPT_PID, jet_int_owned_from_i64(pid))
     fd_put(receipt, PROCESS_RECEIPT_SIGNAL, if (signal != I64{0}) { jet_int_owned_from_i64(signal) } else { INT_OPTION_NONE })
@@ -384,8 +379,10 @@ process_receipt_build: fn(spec: I64, pid: I64, code: I64, success: Bool, signal:
     fd_put(receipt, PROCESS_RECEIPT_SYSTEM_CPU, INT_OPTION_NONE)
     fd_put(receipt, PROCESS_RECEIPT_SUCCESS, if success { I64{1} } else { I64{0} })
     fd_put(receipt, PROCESS_RECEIPT_TIMED_OUT, if timed_out { I64{1} } else { I64{0} })
-    process_execution_redact_into(wrapping(receipt + PROCESS_RECEIPT_OUTPUT), output, secrets)
-    process_execution_redact_into(wrapping(receipt + PROCESS_RECEIPT_ERRORS), errors, secrets)
+    rt_text_settle(wrapping(receipt + PROCESS_RECEIPT_OUTPUT), output)
+    process_execution_redact_in_place(wrapping(receipt + PROCESS_RECEIPT_OUTPUT), secrets)
+    rt_text_settle(wrapping(receipt + PROCESS_RECEIPT_ERRORS), errors)
+    process_execution_redact_in_place(wrapping(receipt + PROCESS_RECEIPT_ERRORS), secrets)
     process_execution_identity_into(wrapping(receipt + PROCESS_RECEIPT_IDENTITY), spec)
     own_secrets: process_execution_secrets(spec)
     argv: process_text_list_new(I64{0})
@@ -408,9 +405,8 @@ process_receipt_build: fn(spec: I64, pid: I64, code: I64, success: Bool, signal:
     outputs: process_authority_outputs(spec)
     entry: jet_rt_string_builder_new()
     jet_rt_string_builder_push(entry, rt_static_text("captured-bytes="))
-    rt_text_push_number(entry, rt_text_len(output) + rt_text_len(errors))
-    process_text_list_push(outputs, entry)
-    jet_rt_string_drop(entry)
+    rt_text_push_number(entry, captured)
+    process_text_list_take(outputs, entry)
     fd_put(receipt, PROCESS_RECEIPT_OUTPUTS, outputs)
     fd_put(
         receipt,

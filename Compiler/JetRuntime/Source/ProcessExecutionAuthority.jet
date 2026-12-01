@@ -242,11 +242,12 @@ process_authority_check_executable: fn(spec: I64, identity: I64, failure: I64) -
 }
 
 // The bubblewrap argv up to and including `--`; the caller appends the
-// executable and its arguments. `source`, `output`, `env` (sorted name/value
-// rows) and `argv0` may be 0.
+// executable and its arguments. `bwrap`, `source` and `output` are borrowed
+// owner handles; `source`, `output`, `env` (sorted name/value rows) and
+// `argv0` may be 0.
 process_authority_bwrap_argv: fn(bwrap: I64, source: I64, output: I64, env: I64, share_network: Bool, source_readable: Bool, argv0: I64) -> I64 {
     argv: process_text_list_new(I64{0})
-    process_text_list_push(argv, bwrap)
+    process_text_list_take(argv, rt_text_owner_retain(bwrap))
     process_text_list_push(argv, rt_static_text("--die-with-parent"))
     process_text_list_push(argv, rt_static_text("--new-session"))
     process_text_list_push(argv, rt_static_text("--unshare-all"))
@@ -280,11 +281,11 @@ process_authority_bwrap_argv: fn(bwrap: I64, source: I64, output: I64, env: I64,
         process_text_list_push(argv, rt_static_text("/work"))
         if (source != I64{0} && source_readable) {
             process_text_list_push(argv, rt_static_text("--ro-bind"))
-            process_text_list_push(argv, source)
+            process_text_list_take(argv, rt_text_owner_retain(source))
         } else { process_text_list_push(argv, rt_static_text("--dir")) }
         process_text_list_push(argv, rt_static_text("/work/source"))
         process_text_list_push(argv, rt_static_text("--bind"))
-        process_text_list_push(argv, output)
+        process_text_list_take(argv, rt_text_owner_retain(output))
         process_text_list_push(argv, rt_static_text("/work/output"))
         process_text_list_push(argv, rt_static_text("--chdir"))
         process_text_list_push(argv, rt_static_text("/work/source"))
@@ -294,7 +295,7 @@ process_authority_bwrap_argv: fn(bwrap: I64, source: I64, output: I64, env: I64,
     } else {
         if (source != I64{0} && source_readable) {
             process_text_list_push(argv, rt_static_text("--ro-bind"))
-            process_text_list_push(argv, source)
+            process_text_list_take(argv, rt_text_owner_retain(source))
         } else { process_text_list_push(argv, rt_static_text("--dir")) }
         process_text_list_push(argv, rt_static_text("/work"))
         process_text_list_push(argv, rt_static_text("--chdir"))
@@ -339,10 +340,9 @@ process_authority_backend: fn() -> I64 {
         return I64{0}
     }
     argv: process_authority_bwrap_argv(bwrap, I64{0}, I64{0}, I64{0}, false, false, I64{0})
-    process_text_list_push(argv, shell)
+    process_text_list_take(argv, shell)
     process_text_list_push(argv, rt_static_text("-c"))
     process_text_list_push(argv, rt_static_text("exit 0"))
-    jet_rt_string_drop(shell)
     probe: jet_std_process_cmd_owned(argv)
     scratch: jet_rt_alloc(I64{16}, I64{8})
     coll_zero(scratch, I64{16})
@@ -369,10 +369,8 @@ process_authority_outputs: fn(spec: I64) -> I64 {
     detached: process_authority_detached(spec)
     a: scheduler_text_concat(rt_static_text("stdout="), if detached { rt_static_text("discarded") } else { process_execution_mode(fd_word(spec, PROCESS_SPEC_STDOUT)) })
     b: scheduler_text_concat(rt_static_text("stderr="), if detached { rt_static_text("discarded") } else { process_execution_mode(fd_word(spec, PROCESS_SPEC_STDERR)) })
-    process_text_list_push(outputs, a)
-    process_text_list_push(outputs, b)
-    jet_rt_string_drop(a)
-    jet_rt_string_drop(b)
+    process_text_list_take(outputs, a)
+    process_text_list_take(outputs, b)
     outputs
 }
 

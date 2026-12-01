@@ -1469,30 +1469,30 @@ vault_prepare_inner: fn(root: I64, name: I64, key_type: I64, action: I64, target
 }
 
 // Adopts target/imported/reason, exactly once, whether preparation succeeds or
-// fails. Name is borrowed. Final plan allocation follows all seed checks; it
-// moves the reason the scratch plan settled.
+// fails. Name is borrowed. The reason handle settles into the scratch plan
+// first, so its check reads that String value; final plan allocation follows
+// all seed checks and moves it.
 vault_prepare_at_root: fn(root: I64, name: I64, key_type: I64, action: I64, target: I64, imported: I64, reason: I64, out: I64) -> I64 {
+    scratch: jet_rt_alloc(I64{8528}, I64{8})
+    thread_zero(wrapping(scratch + I64{8192}), I64{336})
+    reason_value: wrapping(wrapping(scratch + I64{8192}) + VAULT_PLAN_REASON)
+    rt_text_settle(reason_value, reason)
     ^error: I64{0}
     if !vault_validate_text(name, false) {
         error = vault_error_new(I64{0}, I64{0}, I64{0})
-        jet_rt_string_drop(reason)
-    } else if ((action == I64{3} || action == I64{4} || action == I64{5}) && !vault_validate_text(reason, true)) {
+    } else if ((action == I64{3} || action == I64{4} || action == I64{5}) && !vault_validate_text(reason_value, true)) {
         error = vault_error_new(I64{0}, I64{0}, I64{0})
-        jet_rt_string_drop(reason)
     } else {
-        scratch: jet_rt_alloc(I64{8528}, I64{8})
-        thread_zero(wrapping(scratch + I64{8192}), I64{336})
-        rt_text_settle(wrapping(wrapping(scratch + I64{8192}) + VAULT_PLAN_REASON), reason)
         error = vault_prepare_inner(root, name, key_type, action, target, imported, out, scratch)
-        if (error != I64{0}) { jet_rt_string_drop(wrapping(wrapping(scratch + I64{8192}) + VAULT_PLAN_REASON)) }
         vault_store_drop(rt_text_word(wrapping(scratch + I64{8512})))
-        thread_zero(scratch, I64{8528})
-        jet_rt_free(scratch, I64{8528}, I64{8})
     }
     if (error != I64{0}) {
+        jet_rt_string_drop(reason_value)
         vault_ref_drop(target)
         vault_imported_drop(imported)
     }
+    thread_zero(scratch, I64{8528})
+    jet_rt_free(scratch, I64{8528}, I64{8})
     error
 }
 

@@ -377,7 +377,8 @@ entries_out_io_error: fn(value: I64, kind: I64, code_tag: I64, code: I64, cause_
     entries_out_error(failure, kind, code_tag, code, cause_tag, cause)
 }
 
-// The slot's copy destination as an owned text, or 0 after the panic.
+// The slot's copy destination as a String cell (rt_text_cell_free releases
+// it), or 0 after the panic.
 entries_destination_text: fn(context: I64, slot: I64) -> I64 {
     destination: rt_text_word(wrapping(slot + I64{24}))
     if (destination == I64{0}) {
@@ -385,7 +386,9 @@ entries_destination_text: fn(context: I64, slot: I64) -> I64 {
         walk_panic(rt_static_text("copy destination"))
         return I64{0}
     }
-    rt_text_copy(destination, rt_text_word(wrapping(slot + I64{32})))
+    cell: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+    rt_text_copy_into(cell, destination, rt_text_word(wrapping(slot + I64{32})))
+    cell
 }
 
 // std.fs.create_dir_all(destination), the shared create_dirs leaf.
@@ -407,7 +410,7 @@ entries_destination_text: fn(context: I64, slot: I64) -> I64 {
     scratch: jet_rt_alloc(I64{8}, I64{8})
     made: jet_files_create_dirs_os(target, scratch)
     entries_leave(context)
-    jet_rt_string_drop(target)
+    rt_text_cell_free(target)
     if (made != I64{0}) { entries_out_error(I64{0}, kind, code_tag, code, cause_tag, cause) } else {
         entries_out_io_error(rt_text_word(scratch), kind, code_tag, code, cause_tag, cause)
     }
@@ -430,12 +433,13 @@ entries_destination_text: fn(context: I64, slot: I64) -> I64 {
     if (target == I64{0}) {
         return
     }
-    source: rt_text_copy(rt_text_word(wrapping(slot + I64{8})), rt_text_word(wrapping(slot + I64{16})))
+    source: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+    rt_text_copy_into(source, rt_text_word(wrapping(slot + I64{8})), rt_text_word(wrapping(slot + I64{16})))
     scratch: jet_rt_alloc(I64{8}, I64{8})
     copied: jet_std_fs_copy_raw(source, target, scratch)
     entries_leave(context)
-    jet_rt_string_drop(source)
-    jet_rt_string_drop(target)
+    rt_text_cell_free(source)
+    rt_text_cell_free(target)
     if (copied != I64{0}) { entries_out_error(I64{0}, kind, code_tag, code, cause_tag, cause) } else {
         entries_out_io_error(rt_text_word(scratch), kind, code_tag, code, cause_tag, cause)
     }

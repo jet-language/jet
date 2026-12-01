@@ -157,9 +157,6 @@ rt_text_copy_into: fn(out: I64, ptr: I64, len: I64) {
     jet_rt_string_builder_finish_into(out, rt_text_copy(ptr, len))
 }
 
-// Whether `value` is a layout A value (inline, owned or a view), not a handle.
-rt_text_is_value: fn(value: I64) -> Bool { rt_text_tag(value) < RT_TEXT_VALUE_INLINE_END }
-
 rt_text_data: fn(value: I64) -> I64 {
     if rt_text_tag_inline(rt_text_tag(value)) { return value }
     rt_text_word(value)
@@ -238,6 +235,21 @@ rt_text_settle: fn(out: I64, handle: I64) {
 // rt_text_settle of the fresh handle a kernel left in the word at `out` (a
 // route's text out cell), into the value there; a 0 word is empty.
 rt_text_settle_at: fn(out: I64) { rt_text_settle(out, rt_text_word(out)) }
+
+// A fresh 24-byte cell holding the String value fresh handle `handle` moves
+// into (rt_text_settle), for a runtime caller that hands a built text to a
+// String parameter; rt_text_cell_free releases it.
+rt_text_cell: fn(handle: I64) -> I64 {
+    cell: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+    rt_text_settle(cell, handle)
+    cell
+}
+
+// Drops the value in a cell rt_text_cell made and frees the cell.
+rt_text_cell_free: fn(cell: I64) {
+    jet_rt_string_drop(cell)
+    jet_rt_free(cell, RT_TEXT_VALUE_BYTES, I64{8})
+}
 
 // A Result route's answer `status` whose kernel wrote its failure text as a
 // handle word at `failure`: on failure (0) that settles into the route's
@@ -393,16 +405,13 @@ rt_text_lent_done: fn(out: I64, value: I64, lent: RtTextLent, result: I64) -> Bo
     true
 }
 
-// `dst = src.clone()` for values: an owned value's owner gains one owner, a
-// view becomes owned (its owner retained), inline bytes and a static text
-// copy as they are. A holder rule R refuses (rt_text_shares: a short range
-// of a large buffer, a reserved buffer's text) copies its bytes. A handle
-// `src` is retained first (rt_text_owner_retain).
+// `dst = src.clone()`: an owned value's owner gains one owner, a view
+// becomes owned (its owner retained), inline bytes and a static text copy as
+// they are. A holder rule R refuses (rt_text_shares: a short range of a
+// large buffer, a reserved buffer's text) copies its bytes. `value` is always
+// a String value; a runtime caller holding a handle settles
+// rt_text_owner_retain of it instead.
 #Export(c) jet_rt_string_clone_into: fn(out: I64, value: I64) {
-    if !rt_text_is_value(value) {
-        rt_text_settle(out, rt_text_owner_retain(value))
-        return
-    }
     tag: rt_text_tag(value)
     first: rt_text_word(value)
     second: rt_text_word(wrapping(value + I64{8}))
@@ -3075,9 +3084,10 @@ rt_text_sink_open: fn(out: I64) {
 }
 
 // The text builder `target` made, as the value at `out`: a handle (0 after
-// a failed allocation) settles (rt_text_settle); a value sink
-// (rt_sink_append) still inline is that value, RT_TEXT_SINK_HEAP cleared,
-// and one that outgrew it settles its owner.
+// a failed allocation) settles (rt_text_settle); a static literal (a view of
+// owner 0) is its own copy; a value sink (rt_sink_append) still inline is
+// that value, RT_TEXT_SINK_HEAP cleared, and one that outgrew it settles its
+// owner.
 #Export(c) jet_rt_string_builder_finish_into: fn(out: I64, target: I64) {
     top: if (target == I64{0}) { I64{0} } else { rt_text_byte(wrapping(target + I64{23})) }
     if (top < I64{128}) {
@@ -3085,7 +3095,12 @@ rt_text_sink_open: fn(out: I64) {
         return
     }
     if (top < I64{192}) {
-        rt_text_settle(out, rt_text_owner(rt_text_tag(target)))
+        tag: rt_text_tag(target)
+        if rt_text_tag_static(tag) {
+            jet_rt_string_clone_into(out, target)
+            return
+        }
+        rt_text_settle(out, rt_text_owner(tag))
         return
     }
     first: rt_text_word(target)

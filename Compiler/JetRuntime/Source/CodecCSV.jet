@@ -265,8 +265,8 @@ csv_row_tree: fn(header: I64, record: I64) -> I64 {
     entries: data_sequence_new(columns, DYN_ENTRY_BYTES)
     ^at: I64{0}
     loop at < columns {
-        cell: if (at < trap_word(record)) { csv_words_get(record, at) } else { rt_static_text("") }
-        data_sequence_push(entries, csv_words_get(header, at), jet_rt_record_new_dyn_text(cell), true)
+        cell: if (at < trap_word(record)) { rt_text_owner_retain(csv_words_get(record, at)) } else { rt_static_text("") }
+        data_sequence_push_take(entries, rt_text_owner_retain(csv_words_get(header, at)), dyn_settle_text(DYN_TEXT, cell))
         at += I64{1}
     }
     dyn_new(DYN_OBJECT, entries)
@@ -321,9 +321,10 @@ csv_invoke: fn(invoke: I64, tree: I64, value: I64, status: I64, errors: I64, cou
             count: trap_word(wrapping(outs + I64{16}))
             if (count != I64{0}) {
                 found: trap_word(wrapping(outs + I64{8}))
-                segment: jet_rt_string_builder_new()
-                jet_rt_string_builder_push(segment, rt_static_text("row "))
-                rt_text_push_number(segment, row)
+                built: jet_rt_string_builder_new()
+                jet_rt_string_builder_push(built, rt_static_text("row "))
+                rt_text_push_number(built, row)
+                segment: rt_text_cell(built)
                 framed: jet_rt_alloc(I64{8}, I64{8})
                 ^_: jet_rt_codec_under(segment, found, count, framed)
                 ^at: I64{0}
@@ -335,7 +336,7 @@ csv_invoke: fn(invoke: I64, tree: I64, value: I64, status: I64, errors: I64, cou
                 jet_rt_free(found, count * I64{8}, I64{8})
                 jet_rt_free(trap_word(framed), count * I64{8}, I64{8})
                 jet_rt_free(framed, I64{8}, I64{8})
-                jet_rt_string_drop(segment)
+                rt_text_cell_free(segment)
             }
         }
         row += I64{1}
