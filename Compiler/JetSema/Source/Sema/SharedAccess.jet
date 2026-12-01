@@ -800,12 +800,12 @@ sema_shared_access_written_span: fn(tables: ASTTables, own: ASTTables, expr: Exp
 sema_shared_access_place_call_bound: fn(tables: ASTTables, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaSharedBound? {
     if ast_over_expr_kind(tables, check.tables_own, expr) == .MethodCall {
         method_call_view: ast_over_expr_method_call(tables, check.tables_own, expr)
-        receiver: method_call_view.receiver
-        method: method_call_view.method
+        receiver: method_call_view.receiver.move()
+        method: method_call_view.method.move()
         method_span: method_call_view.method_span
-        owner_type_args: method_call_view.owner_type_args
-        type_args: method_call_view.type_args
-        args: method_call_view.args
+        owner_type_args: method_call_view.owner_type_args.move()
+        type_args: method_call_view.type_args.move()
+        args: method_call_view.args.move()
         node: method_call_view.id
         place_locks: if ast_over_expr_kind(tables, check.tables_own, receiver) == .Place { sema_shared_access_place_locking_index(ast_over_expr_place(tables, check.tables_own, receiver).value, check.scopes, tables, check.tables_own) != None } else { sema_shared_access_place_locking_index(receiver, check.scopes, tables, check.tables_own) != None }
         if !place_locks && !sema_shared_access_expr_call_args_reach(tables, check.tables_own, args, check.scopes, .Locks) { return None }
@@ -824,25 +824,19 @@ sema_shared_access_place_call_bound: fn(tables: ASTTables, expr: ExprNode, progr
         ^bound: SemaSharedBound{body: [Stmt]{}, reads: false, span: Span{start: start, end: ast_over_expr_span(tables, check.tables_own, expr).end}}
         bound_receiver: sema_shared_access_bind_first_receiver(tables, ^check.tables_own, receiver, ^bound, check.scopes)
         ^bound_args: [CallArg]{}
-        loop argument in args {
-            // copy: `args` is a read parameter the caller keeps; the bound call owns its arguments.
-            ^owned: argument.copy()
-            if sema_shared_access_bind_first(tables, ^check.tables_own, argument.expr, ^bound, check.scopes) == .Val(name) { owned.expr = name }
+        loop argument in args.move() {
+            ^owned: argument
+            if sema_shared_access_bind_first(tables, ^check.tables_own, owned.expr, ^bound, check.scopes) == .Val(name) { owned.expr = name }
             bound_args.push(owned)
         }
-        if bound_receiver == .Val(new_receiver) {
-            bound.body.push(sema_shared_access_bound_call(^check.tables_own, new_receiver, method, method_span, owner_type_args, type_args, bound_args, node))
-        } else {
-            bound.body.push(sema_shared_access_bound_call(^check.tables_own, receiver, method, method_span, owner_type_args, type_args, bound_args, node))
-        }
+        bound.body.push(sema_shared_access_bound_call(^check.tables_own, bound_receiver ?? receiver, method, method_span, owner_type_args, type_args, bound_args, node))
         return Val(bound)
     }
     None
 }
 
-sema_shared_access_bound_call: fn(own: ^ASTTables, receiver: ExprNode, method: String, method_span: Span, owner_type_args: [Type], type_args: [Type], args: ^^[CallArg], node: Int) -> StmtNode {
-    // copy: the receiver and the call's parts stay with the checked call; the bound statement owns its own
-    call: ast_add_expr_method_call(^own, receiver.copy(), method.copy(), method_span, owner_type_args.copy(), type_args.copy(), args, node)
+sema_shared_access_bound_call: fn(own: ^ASTTables, receiver: ^^ExprNode, method: ^^String, method_span: Span, owner_type_args: ^^[Type], type_args: ^^[Type], args: ^^[CallArg], node: Int) -> StmtNode {
+    call: ast_add_expr_method_call(^own, receiver, method, method_span, owner_type_args, type_args, args, node)
     ast_add_stmt_expr(^own, call)
 }
 

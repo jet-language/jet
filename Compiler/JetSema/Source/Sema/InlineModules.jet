@@ -1052,45 +1052,40 @@ sema_inline_value_at: fn(tables: ^ASTTables, value: ExprNode, span: Span) -> Exp
             node: bool_view.id
             ast_add_expr_bool(^tables, flag, span, node)
         }
-        // copy: `ast_add_expr_char` stores its own `text`; the caller keeps it.
         .Char -> {
             char_view: ast_expr_char(tables, value)
-            text: char_view.value
+            text: char_view.value.move()
             node: char_view.id
-            ast_add_expr_char(^tables, text.copy(), span, node)
+            ast_add_expr_char(^tables, text, span, node)
         }
-        // copy: `ast_add_expr_str` stores its own `parts`; the caller keeps them.
         .Str -> {
             str_view: ast_expr_str(tables, value)
-            parts: str_view.parts
+            parts: str_view.parts.move()
             node: str_view.id
-            ast_add_expr_str(^tables, parts.copy(), span, node)
+            ast_add_expr_str(^tables, parts, span, node)
         }
-        // copy: `ast_add_expr_ident` stores its own `name`; the caller keeps it.
         .Ident -> {
             ident_view: ast_expr_ident(tables, value)
-            name: ident_view.name
+            name: ident_view.name.move()
             node: ident_view.id
-            ast_add_expr_ident(^tables, name.copy(), span, node)
+            ast_add_expr_ident(^tables, name, span, node)
         }
         .Field -> {
             field_view: ast_expr_field(tables, value)
             base: field_view.base
-            member: field_view.member
+            member: field_view.member.move()
             node: field_view.id
             field_base: sema_inline_value_at(^tables, base, span)
-            // copy: `ast_add_expr_field` stores its own `member`; the caller keeps it.
-            ast_add_expr_field(^tables, field_base, member.copy(), span, node)
+            ast_add_expr_field(^tables, field_base, member, span, node)
         }
-        // copy: `ast_add_expr_enum_lit` stores its own `type_name`, `variant` and `args`; the caller keeps them.
         .EnumLit -> {
             enum_lit_view: ast_expr_enum_lit(tables, value)
-            type_name: enum_lit_view.type_name
-            variant: enum_lit_view.variant
-            args: enum_lit_view.args
+            type_name: enum_lit_view.type_name.move()
+            variant: enum_lit_view.variant.move()
+            args: enum_lit_view.args.move()
             leading_dot: enum_lit_view.leading_dot
             node: enum_lit_view.id
-            ast_add_expr_enum_lit(^tables, type_name.copy(), variant.copy(), None, args.copy(), leading_dot, span, node)
+            ast_add_expr_enum_lit(^tables, type_name, variant, None, args, leading_dot, span, node)
         }
         // copy: the re-spanned value is a new owned Expr. Other kinds keep `value`, a module
         // constant's expression that the constant table keeps for every other use site.
@@ -1447,12 +1442,11 @@ sema_inline_rewrite_expr: fn(tables: ^ASTTables, rewrite: ^SemaInlineRewrite, ex
         .MemberSpread -> {
             member_spread_view: ast_expr_member_spread(tables, expression)
             base: member_spread_view.base
-            members: member_spread_view.members
+            members: member_spread_view.members.move()
             span: member_spread_view.span
             node: member_spread_view.id
             member_spread_base: sema_inline_rewrite_expr(^tables, ^rewrite, base)
-            // copy: `ast_add_expr_member_spread` stores its own `members`; the caller keeps it.
-            return ast_add_expr_member_spread(^tables, member_spread_base, members.copy(), span, node)
+            return ast_add_expr_member_spread(^tables, member_spread_base, members, span, node)
         }
         .Spread -> {
             spread_view: ast_expr_spread(tables, expression)
@@ -1470,17 +1464,16 @@ sema_inline_rewrite_expr: fn(tables: ^ASTTables, rewrite: ^SemaInlineRewrite, ex
             map_lit_entries: sema_inline_rewrite_pairs(^tables, ^rewrite, entries)
             return ast_add_expr_map_lit(^tables, map_lit_entries, span, node)
         }
-        // copy: `kind` is a payload of read parameter `expression`, which keeps the original; field `kind` of the new Expr.Index owns this one
         .Index -> {
             index_view: ast_expr_index(tables, expression)
             base: index_view.base
             index: index_view.index
             span: index_view.span
-            kind: index_view.kind
+            kind: index_view.kind.move()
             node: index_view.id
             index_base: sema_inline_rewrite_expr(^tables, ^rewrite, base)
             index_index: sema_inline_rewrite_expr(^tables, ^rewrite, index)
-            return ast_add_expr_index(^tables, index_base, index_index, span, kind.copy(), node)
+            return ast_add_expr_index(^tables, index_base, index_index, span, kind, node)
         }
         .Slice -> {
             slice_view: ast_expr_slice(tables, expression)
@@ -1606,13 +1599,12 @@ sema_inline_rewrite_expr: fn(tables: ^ASTTables, rewrite: ^SemaInlineRewrite, ex
         .CompareChain -> {
             compare_chain_view: ast_expr_compare_chain(tables, expression)
             operands: compare_chain_view.operands
-            ops: compare_chain_view.ops
-            hooks: compare_chain_view.hooks
+            ops: compare_chain_view.ops.move()
+            hooks: compare_chain_view.hooks.move()
             span: compare_chain_view.span
             node: compare_chain_view.id
             compare_chain_operands: sema_inline_rewrite_exprs(^tables, ^rewrite, operands)
-            // copy: `ast_add_expr_compare_chain` stores its own `ops` and `hooks`; the caller keeps them.
-            return ast_add_expr_compare_chain(^tables, compare_chain_operands, ops.copy(), hooks.copy(), span, node)
+            return ast_add_expr_compare_chain(^tables, compare_chain_operands, ops, hooks, span, node)
         }
         .Deref -> {
             deref_view: ast_expr_deref(tables, expression)
@@ -1650,7 +1642,7 @@ sema_inline_rewrite_expr: fn(tables: ^ASTTables, rewrite: ^SemaInlineRewrite, ex
         .Field -> {
             field_view: ast_expr_field(tables, expression)
             base: field_view.base
-            member: field_view.member
+            member: field_view.member.move()
             span: field_view.span
             node: field_view.id
             if sema_inline_type_path(^tables, ^rewrite, base) == .Val(type_name) {
@@ -1661,25 +1653,23 @@ sema_inline_rewrite_expr: fn(tables: ^ASTTables, rewrite: ^SemaInlineRewrite, ex
                 return value
             }
             field_base: sema_inline_rewrite_expr(^tables, ^rewrite, base)
-            // copy: `ast_add_expr_field` stores its own `member`; the caller keeps it.
-            return ast_add_expr_field(^tables, field_base, member.copy(), span, node)
+            return ast_add_expr_field(^tables, field_base, member, span, node)
         }
         .OptField -> {
             opt_field_view: ast_expr_opt_field(tables, expression)
             base: opt_field_view.base
-            member: opt_field_view.member
+            member: opt_field_view.member.move()
             member_span: opt_field_view.member_span
             flatten: opt_field_view.flatten
             span: opt_field_view.span
             node: opt_field_view.id
             opt_field_base: sema_inline_rewrite_expr(^tables, ^rewrite, base)
-            // copy: `ast_add_expr_opt_field` stores its own `member`; the caller keeps it.
-            return ast_add_expr_opt_field(^tables, opt_field_base, member.copy(), member_span, flatten, span, node)
+            return ast_add_expr_opt_field(^tables, opt_field_base, member, member_span, flatten, span, node)
         }
         .MethodCall -> {
             method_call_view: ast_expr_method_call(tables, expression)
             receiver: method_call_view.receiver
-            method: method_call_view.method
+            method: method_call_view.method.move()
             method_span: method_call_view.method_span
             owner_type_args: method_call_view.owner_type_args
             type_args: method_call_view.type_args
@@ -1752,13 +1742,12 @@ sema_inline_rewrite_expr: fn(tables: ^ASTTables, rewrite: ^SemaInlineRewrite, ex
             }
             method_call_receiver: sema_inline_rewrite_expr(^tables, ^rewrite, mapped_receiver)
             method_call_args_3: sema_inline_rewrite_call_args(^tables, ^rewrite, args)
-            // copy: `ast_add_expr_method_call` stores its own `method`; the caller keeps it.
-            return ast_add_expr_method_call(^tables, method_call_receiver, method.copy(), method_span, sema_inline_rewrite_types(rewrite, owner_type_args), sema_inline_rewrite_types(rewrite, type_args), method_call_args_3, node)
+            return ast_add_expr_method_call(^tables, method_call_receiver, method, method_span, sema_inline_rewrite_types(rewrite, owner_type_args), sema_inline_rewrite_types(rewrite, type_args), method_call_args_3, node)
         }
         .OptMethodCall -> {
             opt_method_call_view: ast_expr_opt_method_call(tables, expression)
             receiver: opt_method_call_view.receiver
-            method: opt_method_call_view.method
+            method: opt_method_call_view.method.move()
             method_span: opt_method_call_view.method_span
             type_args: opt_method_call_view.type_args
             args: opt_method_call_view.args
@@ -1766,15 +1755,14 @@ sema_inline_rewrite_expr: fn(tables: ^ASTTables, rewrite: ^SemaInlineRewrite, ex
             node: opt_method_call_view.id
             opt_method_call_receiver: sema_inline_rewrite_expr(^tables, ^rewrite, receiver)
             opt_method_call_args: sema_inline_rewrite_call_args(^tables, ^rewrite, args)
-            // copy: `ast_add_expr_opt_method_call` stores its own `method`; the caller keeps it.
-            return ast_add_expr_opt_method_call(^tables, opt_method_call_receiver, method.copy(), method_span, sema_inline_rewrite_types(rewrite, type_args), opt_method_call_args, span, node)
+            return ast_add_expr_opt_method_call(^tables, opt_method_call_receiver, method, method_span, sema_inline_rewrite_types(rewrite, type_args), opt_method_call_args, span, node)
         }
         .StructLit -> {
             struct_lit_view: ast_expr_struct_lit(tables, expression)
             type_name: struct_lit_view.type_name
             type_args: struct_lit_view.type_args
             import_ns: struct_lit_view.import_ns
-            as_trait: struct_lit_view.as_trait
+            as_trait: struct_lit_view.as_trait.move()
             fields: struct_lit_view.fields
             inferred: struct_lit_view.inferred
             span: struct_lit_view.span
@@ -1803,8 +1791,7 @@ sema_inline_rewrite_expr: fn(tables: ^ASTTables, rewrite: ^SemaInlineRewrite, ex
                 }
             }
             struct_lit_fields: sema_inline_rewrite_fields(^tables, ^rewrite, fields)
-            // copy: `ast_add_expr_struct_lit` stores its own `as_trait`; the caller keeps it.
-            return ast_add_expr_struct_lit(^tables, mapped_name, sema_inline_rewrite_types(rewrite, type_args), mapped_ns, as_trait.copy(), struct_lit_fields, inferred, span, node)
+            return ast_add_expr_struct_lit(^tables, mapped_name, sema_inline_rewrite_types(rewrite, type_args), mapped_ns, as_trait, struct_lit_fields, inferred, span, node)
         }
         .TypedLit -> {
             typed_lit_view: ast_expr_typed_lit(tables, expression)
@@ -1816,30 +1803,27 @@ sema_inline_rewrite_expr: fn(tables: ^ASTTables, rewrite: ^SemaInlineRewrite, ex
             typed_lit_body: sema_inline_rewrite_typed_body(^tables, ^rewrite, body)
             return ast_add_expr_typed_lit(^tables, sema_inline_rewrite_optional_type(rewrite, head), typed_lit_body, span, node)
         }
-        // copy: `variant_span` is a payload of read parameter `expression`, which keeps the original; field `variant_span` of the new Expr.EnumLit owns this one
         .EnumLit -> {
             enum_lit_view: ast_expr_enum_lit(tables, expression)
             type_name: enum_lit_view.type_name
-            variant: enum_lit_view.variant
-            variant_span: enum_lit_view.variant_span
+            variant: enum_lit_view.variant.move()
+            variant_span: enum_lit_view.variant_span.move()
             args: enum_lit_view.args
             leading_dot: enum_lit_view.leading_dot
             span: enum_lit_view.span
             node: enum_lit_view.id
             sema_inline_private_type(^rewrite, type_name, span)
             enum_lit_args: sema_inline_rewrite_enum_args(^tables, ^rewrite, args)
-            // copy: `ast_add_expr_enum_lit` stores its own `variant`; the caller keeps it.
-            return ast_add_expr_enum_lit(^tables, sema_inline_mapped_name(rewrite, type_name), variant.copy(), variant_span.copy(), enum_lit_args, leading_dot, span, node)
+            return ast_add_expr_enum_lit(^tables, sema_inline_mapped_name(rewrite, type_name), variant, variant_span, enum_lit_args, leading_dot, span, node)
         }
-        // copy: `tainted_tag` is a payload of read parameter `expression`, which keeps the original; field `tag` of the new Expr.Tainted owns this one
         .Tainted -> {
             tainted_view: ast_expr_tainted(tables, expression)
             value: tainted_view.value
-            tainted_tag: tainted_view.tag
+            tainted_tag: tainted_view.tag.move()
             span: tainted_view.span
             node: tainted_view.id
             tainted_value: sema_inline_rewrite_expr(^tables, ^rewrite, value)
-            return ast_add_expr_tainted(^tables, tainted_value, tainted_tag.copy(), span, node)
+            return ast_add_expr_tainted(^tables, tainted_value, tainted_tag, span, node)
         }
         .Present -> {
             present_view: ast_expr_present(tables, expression)
@@ -1876,18 +1860,17 @@ sema_inline_rewrite_expr: fn(tables: ^ASTTables, rewrite: ^SemaInlineRewrite, ex
             err_value: sema_inline_rewrite_expr(^tables, ^rewrite, value)
             return ast_add_expr_err(^tables, err_value, span, node)
         }
-        // copy: `conversion` is a payload of read parameter `expression`, which keeps the original; field `conversion` of the new Expr.Try owns this one
         .Try -> {
             try_view: ast_expr_try(tables, expression)
             value: try_view.value
             span: try_view.span
-            conversion: try_view.conversion
+            conversion: try_view.conversion.move()
             context: try_view.context
             is_option: try_view.is_option
             node: try_view.id
             try_value: sema_inline_rewrite_expr(^tables, ^rewrite, value)
             try_context: sema_inline_rewrite_optional_expr(^tables, ^rewrite, context)
-            return ast_add_expr_try(^tables, try_value, span, conversion.copy(), try_context, is_option, node)
+            return ast_add_expr_try(^tables, try_value, span, conversion, try_context, is_option, node)
         }
         .OrFallback -> {
             or_fallback_view: ast_expr_or_fallback(tables, expression)
@@ -1947,15 +1930,14 @@ sema_inline_rewrite_expr: fn(tables: ^ASTTables, rewrite: ^SemaInlineRewrite, ex
         }
         .PtrFromAddr -> {
             ptr_from_addr_view: ast_expr_ptr_from_addr(tables, expression)
-            alias: ptr_from_addr_view.alias
+            alias: ptr_from_addr_view.alias.move()
             alias_span: ptr_from_addr_view.alias_span
             elem: ptr_from_addr_view.elem
             addr: ptr_from_addr_view.addr
             span: ptr_from_addr_view.span
             node: ptr_from_addr_view.id
             ptr_from_addr_addr: sema_inline_rewrite_expr(^tables, ^rewrite, addr)
-            // copy: `ast_add_expr_ptr_from_addr` stores its own `alias`; the caller keeps it.
-            return ast_add_expr_ptr_from_addr(^tables, alias.copy(), alias_span, sema_inline_rewrite_type(rewrite, elem), ptr_from_addr_addr, span, node)
+            return ast_add_expr_ptr_from_addr(^tables, alias, alias_span, sema_inline_rewrite_type(rewrite, elem), ptr_from_addr_addr, span, node)
         }
         .Paren -> {
             paren_view: ast_expr_paren(tables, expression)
@@ -2043,33 +2025,30 @@ sema_inline_rewrite_pattern: fn(tables: ^ASTTables, rewrite: SemaInlineRewrite, 
         }
         .Present -> {
             present_view: ast_pattern_present(tables, pattern)
-            binding: present_view.binding
+            binding: present_view.binding.move()
             binding_span: present_view.binding_span
             inner: present_view.inner
             span: present_view.span
             present_inner: sema_inline_rewrite_optional_pattern(^tables, rewrite, inner)
-            // copy: `ast_add_pattern_present` stores its own `binding`; the caller keeps it.
-            ast_add_pattern_present(^tables, binding.copy(), binding_span, present_inner, span)
+            ast_add_pattern_present(^tables, binding, binding_span, present_inner, span)
         }
         .Ok -> {
             ok_view: ast_pattern_ok(tables, pattern)
-            binding: ok_view.binding
+            binding: ok_view.binding.move()
             binding_span: ok_view.binding_span
             inner: ok_view.inner
             span: ok_view.span
             ok_inner: sema_inline_rewrite_optional_pattern(^tables, rewrite, inner)
-            // copy: `ast_add_pattern_ok` stores its own `binding`; the caller keeps it.
-            ast_add_pattern_ok(^tables, binding.copy(), binding_span, ok_inner, span)
+            ast_add_pattern_ok(^tables, binding, binding_span, ok_inner, span)
         }
         .Err -> {
             err_view: ast_pattern_err(tables, pattern)
-            binding: err_view.binding
+            binding: err_view.binding.move()
             binding_span: err_view.binding_span
             inner: err_view.inner
             span: err_view.span
             err_inner: sema_inline_rewrite_optional_pattern(^tables, rewrite, inner)
-            // copy: `ast_add_pattern_err` stores its own `binding`; the caller keeps it.
-            ast_add_pattern_err(^tables, binding.copy(), binding_span, err_inner, span)
+            ast_add_pattern_err(^tables, binding, binding_span, err_inner, span)
         }
         .Or -> {
             or_view: ast_pattern_or(tables, pattern)
@@ -2094,33 +2073,29 @@ sema_inline_rewrite_pattern: fn(tables: ^ASTTables, rewrite: SemaInlineRewrite, 
         .List -> {
             list_view: ast_pattern_list(tables, pattern)
             items: list_view.items
-            rest: list_view.rest
+            rest: list_view.rest.move()
             span: list_view.span
             list_items: sema_inline_rewrite_pattern_slots(^tables, rewrite, items)
-            // copy: `ast_add_pattern_list` stores its own `rest`; the caller keeps it.
-            ast_add_pattern_list(^tables, list_items, rest.copy(), span)
+            ast_add_pattern_list(^tables, list_items, rest, span)
         }
-        // copy: `ast_add_pattern_map` stores its own `entries`; the caller keeps them.
         .Map -> {
             map_view: ast_pattern_map(tables, pattern)
-            entries: map_view.entries
+            entries: map_view.entries.move()
             rest: map_view.rest
             span: map_view.span
-            ast_add_pattern_map(^tables, entries.copy(), rest, span)
+            ast_add_pattern_map(^tables, entries, rest, span)
         }
-        // copy: `ast_add_pattern_str_match` stores its own `parts`; the caller keeps them.
         .StrMatch -> {
             str_match_view: ast_pattern_str_match(tables, pattern)
-            parts: str_match_view.parts
+            parts: str_match_view.parts.move()
             span: str_match_view.span
-            ast_add_pattern_str_match(^tables, parts.copy(), span)
+            ast_add_pattern_str_match(^tables, parts, span)
         }
-        // copy: `ast_add_pattern_bin_match` stores its own `parts`; the caller keeps them.
         .BinMatch -> {
             bin_match_view: ast_pattern_bin_match(tables, pattern)
-            parts: bin_match_view.parts
+            parts: bin_match_view.parts.move()
             span: bin_match_view.span
-            ast_add_pattern_bin_match(^tables, parts.copy(), span)
+            ast_add_pattern_bin_match(^tables, parts, span)
         }
         .Range -> {
             range_view: ast_pattern_range(tables, pattern)
@@ -2235,41 +2210,40 @@ sema_inline_rewrite_stmt: fn(tables: ^ASTTables, rewrite: ^SemaInlineRewrite, st
             return_value: sema_inline_rewrite_optional_expr(^tables, ^rewrite, value)
             ast_add_stmt_return(^tables, return_value, span)
         }
-        // copy: `label` is a payload of read parameter `stmt`, which keeps the original; field `label` of the new Stmt.While owns this one
         .While -> {
             while_view: ast_stmt_while(tables, stmt)
             cond: while_view.cond
             body: while_view.body
             span: while_view.span
             arrow_body: while_view.arrow_body
-            label: while_view.label
+            label: while_view.label.move()
             while_cond: sema_inline_rewrite_expr(^tables, ^rewrite, cond)
             while_body: sema_inline_rewrite_stmts(^tables, ^rewrite, body)
-            ast_add_stmt_while(^tables, while_cond, while_body, span, arrow_body, label.copy())
+            ast_add_stmt_while(^tables, while_cond, while_body, span, arrow_body, label)
         }
         .For -> {
             for_view: ast_stmt_for(tables, stmt)
-            var: for_view.var
+            var: for_view.var.move()
             var_span: for_view.var_span
-            var2: for_view.var2
+            var2: for_view.var2.move()
             kind: for_view.kind
             body: for_view.body
             span: for_view.span
             arrow_body: for_view.arrow_body
-            label: for_view.label
-            auto_vectorization: for_view.auto_vectorization
+            label: for_view.label.move()
+            auto_vectorization: for_view.auto_vectorization.move()
             mapped_kind: if kind == {
                 .Range(start, end, step, exclusive) -> ForKind.Range{start: sema_inline_rewrite_expr(^tables, ^rewrite, start), end: sema_inline_rewrite_expr(^tables, ^rewrite, end), step: sema_inline_rewrite_optional_expr(^tables, ^rewrite, step), exclusive: exclusive}
                 .In(collection, step, failure_mark) -> ForKind.In{collection: sema_inline_rewrite_expr(^tables, ^rewrite, collection), step: sema_inline_rewrite_optional_expr(^tables, ^rewrite, step), failure_mark: failure_mark}
                 .InMut(collection, step, failure_mark) -> ForKind.InMut{collection: sema_inline_rewrite_expr(^tables, ^rewrite, collection), step: sema_inline_rewrite_optional_expr(^tables, ^rewrite, step), failure_mark: failure_mark}
             }
             saved: rewrite.locals.len()
+            // copy: the locals list keeps the loop name the rebuilt loop also stores.
             rewrite.locals.push(var.copy())
             if var2 == .Val(second) { rewrite.locals.push(second.name) }
             mapped_body: sema_inline_rewrite_stmts(^tables, ^rewrite, body)
             sema_inline_restore_locals(^rewrite, saved)
-            // copy: `ast_add_stmt_for` stores its own `var`, `var2`, `label` and `auto_vectorization`; the caller keeps them.
-            ast_add_stmt_for(^tables, var.copy(), var_span, var2.copy(), mapped_kind, mapped_body, span, arrow_body, label.copy(), auto_vectorization.copy())
+            ast_add_stmt_for(^tables, var, var_span, var2, mapped_kind, mapped_body, span, arrow_body, label, auto_vectorization)
         }
         .Switch -> {
             switch_view: ast_stmt_switch(tables, stmt)
@@ -2302,23 +2276,21 @@ sema_inline_rewrite_stmt: fn(tables: ^ASTTables, rewrite: ^SemaInlineRewrite, st
         }
         .BreakLabelValue -> {
             break_label_value_view: ast_stmt_break_label_value(tables, stmt)
-            name: break_label_value_view.name
+            name: break_label_value_view.name.move()
             name_span: break_label_value_view.name_span
             value: break_label_value_view.value
             span: break_label_value_view.span
             break_label_value_value: sema_inline_rewrite_expr(^tables, ^rewrite, value)
-            // copy: `ast_add_stmt_break_label_value` stores its own `name`; the caller keeps it.
-            ast_add_stmt_break_label_value(^tables, name.copy(), name_span, break_label_value_value, span)
+            ast_add_stmt_break_label_value(^tables, name, name_span, break_label_value_value, span)
         }
-        // copy: `label` is a payload of read parameter `stmt`, which keeps the original; field `label` of the new Stmt.Loop owns this one
         .Loop -> {
             loop_view: ast_stmt_loop(tables, stmt)
             body: loop_view.body
             span: loop_view.span
             arrow_body: loop_view.arrow_body
-            label: loop_view.label
+            label: loop_view.label.move()
             loop_body: sema_inline_rewrite_stmts(^tables, ^rewrite, body)
-            ast_add_stmt_loop(^tables, loop_body, span, arrow_body, label.copy())
+            ast_add_stmt_loop(^tables, loop_body, span, arrow_body, label)
         }
         .CountedLoop -> {
             counted_loop_view: ast_stmt_counted_loop(tables, stmt)
@@ -2328,7 +2300,7 @@ sema_inline_rewrite_stmt: fn(tables: ^ASTTables, rewrite: ^SemaInlineRewrite, st
             body: counted_loop_view.body
             span: counted_loop_view.span
             arrow_body: counted_loop_view.arrow_body
-            label: counted_loop_view.label
+            label: counted_loop_view.label.move()
             saved: rewrite.locals.len()
             mapped_init: sema_inline_rewrite_binding(^tables, ^rewrite, init)
             sema_inline_declare_binding(^rewrite, init)
@@ -2337,30 +2309,27 @@ sema_inline_rewrite_stmt: fn(tables: ^ASTTables, rewrite: ^SemaInlineRewrite, st
             if step == .Val(value) { mapped_step = Val(sema_inline_rewrite_stmt(^tables, ^rewrite, value)) }
             mapped_body: sema_inline_rewrite_stmts(^tables, ^rewrite, body)
             sema_inline_restore_locals(^rewrite, saved)
-            // copy: `ast_add_stmt_counted_loop` stores its own `label`; the caller keeps it.
-            ast_add_stmt_counted_loop(^tables, mapped_init, mapped_cond, mapped_step, mapped_body, span, arrow_body, label.copy())
+            ast_add_stmt_counted_loop(^tables, mapped_init, mapped_cond, mapped_step, mapped_body, span, arrow_body, label)
         }
-        // copy: `audit` is a payload of read parameter `stmt`, which keeps the original; field `audit` of the new Stmt.Unsafe owns this one
         .Unsafe -> {
             unsafe_view: ast_stmt_unsafe(tables, stmt)
-            audit: unsafe_view.audit
+            audit: unsafe_view.audit.move()
             audit_expr: unsafe_view.audit_expr
             body: unsafe_view.body
             span: unsafe_view.span
             unsafe_audit_expr: sema_inline_rewrite_optional_expr(^tables, ^rewrite, audit_expr)
             unsafe_body: sema_inline_rewrite_stmts(^tables, ^rewrite, body)
-            ast_add_stmt_unsafe(^tables, audit.copy(), unsafe_audit_expr, unsafe_body, span)
+            ast_add_stmt_unsafe(^tables, audit, unsafe_audit_expr, unsafe_body, span)
         }
-        // copy: `reason` is a payload of read parameter `stmt`, which keeps the original; field `reason` of the new Stmt.Impure owns this one
         .Impure -> {
             impure_view: ast_stmt_impure(tables, stmt)
-            reason: impure_view.reason
+            reason: impure_view.reason.move()
             reason_expr: impure_view.reason_expr
             body: impure_view.body
             span: impure_view.span
             impure_reason_expr: sema_inline_rewrite_optional_expr(^tables, ^rewrite, reason_expr)
             impure_body: sema_inline_rewrite_stmts(^tables, ^rewrite, body)
-            ast_add_stmt_impure(^tables, reason.copy(), impure_reason_expr, impure_body, span)
+            ast_add_stmt_impure(^tables, reason, impure_reason_expr, impure_body, span)
         }
         .Reactive -> {
             reactive_view: ast_stmt_reactive(tables, stmt)
@@ -2376,66 +2345,60 @@ sema_inline_rewrite_stmt: fn(tables: ^ASTTables, rewrite: ^SemaInlineRewrite, st
             shield_body: sema_inline_rewrite_stmts(^tables, ^rewrite, body)
             ast_add_stmt_shield(^tables, shield_body, span)
         }
-        // copy: `marker` is a payload of read parameter `stmt`, which keeps the original; field `marker` of the new Stmt.Switched owns this one
         .Switched -> {
             switched_view: ast_stmt_switched(tables, stmt)
-            marker: switched_view.marker
+            marker: switched_view.marker.move()
             body: switched_view.body
             span: switched_view.span
             switched_body: sema_inline_rewrite_stmts(^tables, ^rewrite, body)
-            ast_add_stmt_switched(^tables, marker.copy(), switched_body, span)
+            ast_add_stmt_switched(^tables, marker, switched_body, span)
         }
         .Region -> {
             region_view: ast_stmt_region(tables, stmt)
-            name: region_view.name
+            name: region_view.name.move()
             name_span: region_view.name_span
             body: region_view.body
             span: region_view.span
             region_body: sema_inline_rewrite_stmts(^tables, ^rewrite, body)
-            // copy: `ast_add_stmt_region` stores its own `name`; the caller keeps it.
-            ast_add_stmt_region(^tables, name.copy(), name_span, region_body, span)
+            ast_add_stmt_region(^tables, name, name_span, region_body, span)
         }
         .Policy -> {
             policy_view: ast_stmt_policy(tables, stmt)
-            declarations: policy_view.declarations
+            declarations: policy_view.declarations.move()
             body: policy_view.body
             span: policy_view.span
             policy_body: sema_inline_rewrite_stmts(^tables, ^rewrite, body)
-            // copy: `ast_add_stmt_policy` stores its own `declarations`; the caller keeps them.
-            ast_add_stmt_policy(^tables, declarations.copy(), policy_body, span)
+            ast_add_stmt_policy(^tables, declarations, policy_body, span)
         }
         .TaskGroup -> {
             task_group_view: ast_stmt_task_group(tables, stmt)
-            name: task_group_view.name
+            name: task_group_view.name.move()
             name_span: task_group_view.name_span
             args: task_group_view.args
             body: task_group_view.body
             span: task_group_view.span
             task_group_args: TaskGroupArgs{limit: sema_inline_rewrite_optional_expr(^tables, ^rewrite, args.limit), stack: sema_inline_rewrite_optional_expr(^tables, ^rewrite, args.stack)}
             task_group_body: sema_inline_rewrite_stmts(^tables, ^rewrite, body)
-            // copy: `ast_add_stmt_task_group` stores its own `name`; the caller keeps it.
-            ast_add_stmt_task_group(^tables, name.copy(), name_span, task_group_args, task_group_body, span)
+            ast_add_stmt_task_group(^tables, name, name_span, task_group_args, task_group_body, span)
         }
         .Layout -> {
             layout_view: ast_stmt_layout(tables, stmt)
-            name: layout_view.name
+            name: layout_view.name.move()
             name_span: layout_view.name_span
             body: layout_view.body
             span: layout_view.span
             layout_body: sema_inline_rewrite_stmts(^tables, ^rewrite, body)
-            // copy: `ast_add_stmt_layout` stores its own `name`; the caller keeps it.
-            ast_add_stmt_layout(^tables, name.copy(), name_span, layout_body, span)
+            ast_add_stmt_layout(^tables, name, name_span, layout_body, span)
         }
-        // copy: `caps` and `binding` are payloads of read parameter `stmt`, which keeps the original; `ast_add_stmt_authority_scope` stores its own
         .AuthorityScope -> {
             authority_scope_view: ast_stmt_authority_scope(tables, stmt)
-            caps: authority_scope_view.caps
+            caps: authority_scope_view.caps.move()
             caps_span: authority_scope_view.caps_span
-            binding: authority_scope_view.binding
+            binding: authority_scope_view.binding.move()
             body: authority_scope_view.body
             span: authority_scope_view.span
             authority_scope_body: sema_inline_rewrite_stmts(^tables, ^rewrite, body)
-            ast_add_stmt_authority_scope(^tables, caps.copy(), caps_span, binding.copy(), authority_scope_body, span)
+            ast_add_stmt_authority_scope(^tables, caps, caps_span, binding, authority_scope_body, span)
         }
         .ComptimeIf -> {
             comptime_if_view: ast_stmt_comptime_if(tables, stmt)
@@ -2476,25 +2439,23 @@ sema_inline_rewrite_stmt: fn(tables: ^ASTTables, rewrite: ^SemaInlineRewrite, st
         }
         .AssumeDet -> {
             assume_det_view: ast_stmt_assume_det(tables, stmt)
-            reason: assume_det_view.reason
+            reason: assume_det_view.reason.move()
             reason_expr: assume_det_view.reason_expr
             body: assume_det_view.body
             span: assume_det_view.span
             assume_det_reason_expr: sema_inline_rewrite_expr(^tables, ^rewrite, reason_expr)
             assume_det_body: sema_inline_rewrite_stmts(^tables, ^rewrite, body)
-            // copy: `ast_add_stmt_assume_det` stores its own `reason`; the caller keeps it.
-            ast_add_stmt_assume_det(^tables, reason.copy(), assume_det_reason_expr, assume_det_body, span)
+            ast_add_stmt_assume_det(^tables, reason, assume_det_reason_expr, assume_det_body, span)
         }
-        // copy: `name` and `name_span` are payloads of read parameter `stmt`, which keeps the originals; the new Stmt.Transact's fields own `name` and `name_span`
         .Transact -> {
             transact_view: ast_stmt_transact(tables, stmt)
-            name: transact_view.name
-            name_span: transact_view.name_span
+            name: transact_view.name.move()
+            name_span: transact_view.name_span.move()
             body: transact_view.body
             implicit: transact_view.implicit
             span: transact_view.span
             transact_body: sema_inline_rewrite_stmts(^tables, ^rewrite, body)
-            ast_add_stmt_transact(^tables, name.copy(), name_span.copy(), transact_body, implicit, span)
+            ast_add_stmt_transact(^tables, name, name_span, transact_body, implicit, span)
         }
         .Yield -> {
             yield_view: ast_stmt_yield(tables, stmt)
@@ -2503,21 +2464,19 @@ sema_inline_rewrite_stmt: fn(tables: ^ASTTables, rewrite: ^SemaInlineRewrite, st
             yield_value: sema_inline_rewrite_expr(^tables, ^rewrite, value)
             ast_add_stmt_yield(^tables, yield_value, span)
         }
-        // copy: `args_span` is a payload of read parameter `stmt`, which keeps the original; field `args_span` of the new Stmt.ScopeMember owns this one
         .ScopeMember -> {
             scope_member_view: ast_stmt_scope_member(tables, stmt)
-            name: scope_member_view.name
+            name: scope_member_view.name.move()
             name_span: scope_member_view.name_span
             args: scope_member_view.args
-            args_span: scope_member_view.args_span
+            args_span: scope_member_view.args_span.move()
             body: scope_member_view.body
             dsl: scope_member_view.dsl
             dot_span: scope_member_view.dot_span
             span: scope_member_view.span
             scope_member_args: sema_inline_rewrite_exprs(^tables, ^rewrite, args)
             scope_member_body: sema_inline_rewrite_stmts(^tables, ^rewrite, body)
-            // copy: `ast_add_stmt_scope_member` stores its own `name`; the caller keeps it.
-            ast_add_stmt_scope_member(^tables, name.copy(), name_span, scope_member_args, args_span.copy(), scope_member_body, dsl, dot_span, span)
+            ast_add_stmt_scope_member(^tables, name, name_span, scope_member_args, args_span, scope_member_body, dsl, dot_span, span)
         }
         .DeferClose -> {
             defer_close_view: ast_stmt_defer_close(tables, stmt)

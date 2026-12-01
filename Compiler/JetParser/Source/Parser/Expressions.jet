@@ -1191,7 +1191,7 @@ parser_parse_shared_cell: fn(state: ^JetParserState, head: Type?, start: Span, d
     parser_shared_cell(^state, operand.expr, operand.span, owner_type_args, start, parser_cover(start, close.span))
 }
 
-parser_shared_cell: fn(state: ^JetParserState, operand: ExprNode, operand_span: Span, owner_type_args: [Type], head: Span, span: Span) -> ParsedExpr {
+parser_shared_cell: fn(state: ^JetParserState, operand: ^^ExprNode, operand_span: Span, owner_type_args: ^^[Type], head: Span, span: Span) -> ParsedExpr {
     ^flags: AST_EMPTY_CALL_ARG_FLAGS
     flags.shared_operand = true
     argument: CallArg{convention: AccessConvention.Move, expr: operand, span: operand_span, flags: flags, label: None, spread: false}
@@ -1199,8 +1199,7 @@ parser_shared_cell: fn(state: ^JetParserState, operand: ExprNode, operand_span: 
     ident_node: ast_add_expr_ident(^state.ast[0], "Shared", head, ident_id)
     method_call_id: parser_node_id(^state)
     ParsedExpr{
-        // copy: `ast_add_expr_method_call` stores its own `owner_type_args`; the caller keeps it.
-        expr: ast_add_expr_method_call(^state.ast[0], ident_node, "new", head, owner_type_args.copy(), [Type]{}, [CallArg]{argument}, method_call_id),
+        expr: ast_add_expr_method_call(^state.ast[0], ident_node, "new", head, owner_type_args, [Type]{}, [CallArg]{argument}, method_call_id),
         span: span,
     }
 }
@@ -2434,13 +2433,12 @@ parser_reflect_subject: fn(tables: ASTTables, expr: ExprNode) -> ExprNode? {
     if ast_expr_kind(tables, expr) == {
         .MethodCall -> {
             method_call_view: ast_expr_method_call(tables, expr)
-            receiver: method_call_view.receiver
+            receiver: method_call_view.receiver.move()
             method: method_call_view.method
             owner_type_args: method_call_view.owner_type_args
             type_args: method_call_view.type_args
             args: method_call_view.args
-            // copy: the result owns its `receiver`; `receiver` is a field of a borrowed node's view.
-            if method == "reflect" && owner_type_args.len() == 0 && type_args.len() == 0 && args.len() == 0 { Val(receiver.copy()) } else { None }
+            if method == "reflect" && owner_type_args.len() == 0 && type_args.len() == 0 && args.len() == 0 { Val(receiver) } else { None }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> None
     }
@@ -2595,7 +2593,7 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
             if ast_expr_kind(state.ast[0], expression.expr) == {
                 .Ident -> {
                     ident_view: ast_expr_ident(state.ast[0], expression.expr)
-                    name: ident_view.name
+                    name: ident_view.name.move()
                     name_span: ident_view.span
                     type_args: if call_type_args.len() > 0 { call_type_args } else { owner_type_args }
                     call: Call{name: name, name_span: name_span, type_args: type_args, args: args}
@@ -2604,28 +2602,26 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
                 }
                 .Field -> {
                     field_view: ast_expr_field(state.ast[0], expression.expr)
-                    receiver: field_view.base
-                    method: field_view.member
+                    receiver: field_view.base.move()
+                    method: field_view.member.move()
                     field_span: field_view.span
                     // A method call is spanned at its method name, the
                     // field path's trailing bytes; `span` covers the call.
                     method_span: Span{start: field_span.end - method.count_bytes(), end: field_span.end}
                     method_call_id: parser_node_id(^state)
                     expression = ParsedExpr{
-                        // copy: `ast_add_expr_method_call` stores its own `method`, `receiver`; the caller keeps them.
-                        expr: ast_add_expr_method_call(^state.ast[0], receiver.copy(), method.copy(), method_span, owner_type_args, call_type_args, args, method_call_id),
+                        expr: ast_add_expr_method_call(^state.ast[0], receiver, method, method_span, owner_type_args, call_type_args, args, method_call_id),
                         span: span,
                     }
                 }
                 .OptField -> {
                     opt_field_view: ast_expr_opt_field(state.ast[0], expression.expr)
-                    receiver: opt_field_view.base
-                    method: opt_field_view.member
+                    receiver: opt_field_view.base.move()
+                    method: opt_field_view.member.move()
                     method_span: opt_field_view.member_span
                     opt_method_call_id: parser_node_id(^state)
                     expression = ParsedExpr{
-                        // copy: `ast_add_expr_opt_method_call` stores its own `method`, `receiver`; the caller keeps them.
-                        expr: ast_add_expr_opt_method_call(^state.ast[0], receiver.copy(), method.copy(), method_span, [Type]{}, args, span, opt_method_call_id),
+                        expr: ast_add_expr_opt_method_call(^state.ast[0], receiver, method, method_span, [Type]{}, args, span, opt_method_call_id),
                         span: span,
                     }
                 }
@@ -2732,13 +2728,12 @@ parser_parse_postfix: fn(state: ^JetParserState, initial: ^^ParsedExpr, depth: I
             if ast_expr_kind(state.ast[0], index.expr) == {
                 .Range -> {
                     range_view: ast_expr_range(state.ast[0], index.expr)
-                    start: range_view.start
-                    end: range_view.end
-                    range_expr: index.expr
+                    start: range_view.start.move()
+                    end: range_view.end.move()
+                    range_expr: index.expr.move()
                     slice_id_2: parser_node_id(^state)
                     expression = ParsedExpr{
-                        // copy: `ast_add_expr_slice` stores its own `end`, `start`; the caller keeps them.
-                        expr: ast_add_expr_slice(^state.ast[0], expression.expr.move(), start.copy(), end.copy(), Val(range_expr), bracket_span, slice_id_2),
+                        expr: ast_add_expr_slice(^state.ast[0], expression.expr.move(), start, end, Val(range_expr), bracket_span, slice_id_2),
                         span: span,
                     }
                 }
@@ -3007,15 +3002,14 @@ parser_parse_call_type_args: fn(state: ^JetParserState, depth: Int) -> [Type] {
 parser_in_place_window: fn(tables: ^ASTTables, parsed: ^^ParsedExpr) -> ParsedExpr {
     if ast_expr_kind(tables, parsed.expr) == .MethodCall {
         method_call_view: ast_expr_method_call(tables, parsed.expr)
-        receiver: method_call_view.receiver
+        receiver: method_call_view.receiver.move()
         method: method_call_view.method
         owner_type_args: method_call_view.owner_type_args
         type_args: method_call_view.type_args
         args: method_call_view.args
         id: method_call_view.id
         if method == "in_place" && owner_type_args.len() == 0 && type_args.len() == 0 && args.len() == 0 {
-            // copy: `ast_add_expr_place` stores its own `receiver`; the caller keeps it.
-            return ParsedExpr{expr: ast_add_expr_place(^tables, receiver.copy(), PlaceAccess.Write, parsed.span, id), span: parsed.span}
+            return ParsedExpr{expr: ast_add_expr_place(^tables, receiver, PlaceAccess.Write, parsed.span, id), span: parsed.span}
         }
     }
     parsed
@@ -3062,24 +3056,26 @@ parser_take_mark: fn(kind: Int) -> Bool { kind == TOKEN_CARET_CARET }
 parser_receiver_mark: fn(state: ^JetParserState, expr: ExprNode, access: PlaceAccess, mark: Span) -> ExprNode? {
     if ast_expr_kind(state.ast[0], expr) == .MethodCall {
         method_call_view: ast_expr_method_call(state.ast[0], expr)
-        receiver: method_call_view.receiver
-        method: method_call_view.method
+        receiver: method_call_view.receiver.move()
+        method: method_call_view.method.move()
         method_span: method_call_view.method_span
-        owner_type_args: method_call_view.owner_type_args
-        type_args: method_call_view.type_args
-        args: method_call_view.args
+        owner_type_args: method_call_view.owner_type_args.move()
+        type_args: method_call_view.type_args.move()
+        args: method_call_view.args.move()
         id: method_call_view.id
-        if parser_mark_place(state.ast[0], receiver) {
-            place_span: Span{start: mark.start, end: ast_expr_span(state.ast[0], receiver).end}
-            place_id: parser_node_id(^state)
-            // copy: `ast_add_expr_place` stores its own `receiver`; the caller keeps it.
-            place: ast_add_expr_place(^state.ast[0], receiver.copy(), access, place_span, place_id)
-            // copy: `ast_add_expr_method_call` stores its own `args`, `method`, `owner_type_args`, `type_args`; the caller keeps them.
-            return Val(ast_add_expr_method_call(^state.ast[0], place, method.copy(), method_span, owner_type_args.copy(), type_args.copy(), args.copy(), id))
+        built: if {
+            parser_mark_place(state.ast[0], receiver) -> {
+                place_span: Span{start: mark.start, end: ast_expr_span(state.ast[0], receiver).end}
+                place_id: parser_node_id(^state)
+                place: ast_add_expr_place(^state.ast[0], receiver, access, place_span, place_id)
+                ast_add_expr_method_call(^state.ast[0], place, method, method_span, owner_type_args, type_args, args, id)
+            }
+            else -> {
+                inner: parser_receiver_mark(^state, receiver, access, mark) ?? return None
+                ast_add_expr_method_call(^state.ast[0], inner, method, method_span, owner_type_args, type_args, args, id)
+            }
         }
-        inner: parser_receiver_mark(^state, receiver, access, mark) ?? return None
-        // copy: `ast_add_expr_method_call` stores its own `args`, `method`, `owner_type_args`, `type_args`; the caller keeps them.
-        return Val(ast_add_expr_method_call(^state.ast[0], inner, method.copy(), method_span, owner_type_args.copy(), type_args.copy(), args.copy(), id))
+        return Val(built)
     }
     None
 }

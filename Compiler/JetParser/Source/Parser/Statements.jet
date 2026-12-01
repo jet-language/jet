@@ -1912,7 +1912,7 @@ parser_parse_loop_after_keyword: fn(state: ^JetParserState, start: Span, label: 
     }
     mutable_iter_head: first_kind == TOKEN_CARET && second_kind == TOKEN_IDENT && parser_kind_at(^state, 2) == TOKEN_KW_IN
     if (first_kind == TOKEN_IDENT && (second_kind == TOKEN_SEMI || second_kind == TOKEN_COMMA || second_kind == TOKEN_KW_IN)) || mutable_iter_head || first_kind == TOKEN_LPAREN || pattern_head {
-        binding: parser_loop_source_binding(^state)
+        ^binding: parser_loop_source_binding(^state)
         parser_loop_source_separator(^state)
         first_expr: parser_parse_expression_no_struct_lit(^state, 1)
         first: parser_in_place_window(^state.ast[0], first_expr)
@@ -1949,7 +1949,9 @@ parser_parse_loop_after_keyword: fn(state: ^JetParserState, start: Span, label: 
             }
         }
         body: parser_parse_loop_effect_body(^state)
-        return parser_loop_clause_stmt(^state.ast[0], binding, kind.move(), body.statements, parser_cover(start, body.span), label: label)
+        binding.kind = kind.move()
+        // copy: the loop statement stores its own `label`; the caller keeps it.
+        return parser_loop_clause_stmt(^state.ast[0], binding, body.statements, parser_cover(start, body.span), label: label.copy())
     }
     parser_refuse_sourceless_loop_mark(^state, failure_mark)
     condition: parser_parse_expression_no_struct_lit(^state, 1)
@@ -2591,33 +2593,30 @@ parser_desugar_layout_expr: fn(state: ^JetParserState, layout_name: String, e: E
         .Field -> {
             field_view: ast_expr_field(state.ast[0], e)
             base: field_view.base
-            field: field_view.member
+            field: field_view.member.move()
             span: field_view.span
             node: field_view.id
             field_base: parser_desugar_layout_expr(^state, layout_name, base)
-            // copy: `ast_add_expr_field` stores its own `field`; the caller keeps it.
-            ast_add_expr_field(^state.ast[0], field_base, field.copy(), span, node)
+            ast_add_expr_field(^state.ast[0], field_base, field, span, node)
         }
         .MethodCall -> {
             method_call_view: ast_expr_method_call(state.ast[0], e)
             receiver: method_call_view.receiver
-            method: method_call_view.method
+            method: method_call_view.method.move()
             method_span: method_call_view.method_span
-            owner_type_args: method_call_view.owner_type_args
-            type_args: method_call_view.type_args
+            owner_type_args: method_call_view.owner_type_args.move()
+            type_args: method_call_view.type_args.move()
             args: method_call_view.args
             node: method_call_view.id
             method_call_receiver: parser_desugar_layout_expr(^state, layout_name, receiver)
             method_call_args: parser_desugar_layout_args(^state, layout_name, args)
-            // copy: `ast_add_expr_method_call` stores its own `method`, `owner_type_args`, `type_args`; the caller keeps them.
-            ast_add_expr_method_call(^state.ast[0], method_call_receiver, method.copy(), method_span, owner_type_args.copy(), type_args.copy(), method_call_args, node)
+            ast_add_expr_method_call(^state.ast[0], method_call_receiver, method, method_span, owner_type_args, type_args, method_call_args, node)
         }
         .Call -> {
             call_view: ast_expr_call(state.ast[0], e)
-            call: call_view.call
             node: call_view.id
-            ^rewritten: call.copy()
-            rewritten.args = parser_desugar_layout_args(^state, layout_name, call.args)
+            ^rewritten: call_view.call.move()
+            rewritten.args = parser_desugar_layout_args(^state, layout_name, rewritten.args)
             ast_add_expr_call(^state.ast[0], rewritten, node)
         }
         // copy: the binding owns its `e`; the caller keeps `e`.
@@ -3055,29 +3054,26 @@ parser_get_place: fn(tables: ^ASTTables, expr: ExprNode) -> ExprNode {
     if ast_expr_kind(tables, expr) == .Field {
         field_view: ast_expr_field(tables, expr)
         base: field_view.base
-        member: field_view.member
+        member: field_view.member.move()
         span: field_view.span
         id: field_view.id
         field_base: parser_get_place(^tables, base)
-        // copy: `ast_add_expr_field` stores its own `member`; the caller keeps it.
-        return ast_add_expr_field(^tables, field_base, member.copy(), span, id)
+        return ast_add_expr_field(^tables, field_base, member, span, id)
     }
     if ast_expr_kind(tables, expr) == .Index {
         index_view: ast_expr_index(tables, expr)
         base: index_view.base
-        index: index_view.index
+        index: index_view.index.move()
         span: index_view.span
-        kind: index_view.kind
+        kind: index_view.kind.move()
         id: index_view.id
-        // copy: `index` is a payload of read parameter `expr`, which keeps the original; the new Expr.Index owns this one
         index_base: parser_get_place(^tables, base)
-        // copy: `ast_add_expr_index` stores its own `kind`; the caller keeps it.
-        return ast_add_expr_index(^tables, index_base, index.copy(), span, kind.copy(), id)
+        return ast_add_expr_index(^tables, index_base, index, span, kind, id)
     }
     if ast_expr_kind(tables, expr) == .OptField {
         opt_field_view: ast_expr_opt_field(tables, expr)
         base: opt_field_view.base
-        member: opt_field_view.member
+        member: opt_field_view.member.move()
         member_span: opt_field_view.member_span
         id: opt_field_view.id
         if ast_expr_kind(tables, base) == .MethodCall {
@@ -3087,10 +3083,9 @@ parser_get_place: fn(tables: ^ASTTables, expr: ExprNode) -> ExprNode {
             args: method_call_view.args.move()
             call_id: method_call_view.id
             key_span: Span{start: method_span.start, end: member_span.start - 2}
-            // copy: `receiver` and the key are payloads of read parameter `expr`, which keeps the originals; the new Expr.Index owns these
-            getter: ast_add_expr_index(^tables, receiver.copy(), args[0].expr.copy(), key_span, IndexKind.Get, call_id)
-            // copy: `ast_add_expr_field` stores its own `member`; the caller keeps it.
-            return ast_add_expr_field(^tables, getter, member.copy(), member_span, id)
+            // copy: the key is an argument of the call's view; the new Expr.Index owns this one.
+            getter: ast_add_expr_index(^tables, receiver, args[0].expr.copy(), key_span, IndexKind.Get, call_id)
+            return ast_add_expr_field(^tables, getter, member, member_span, id)
         }
     }
     // copy: only the shapes above reach here, and the caller keeps `expr`

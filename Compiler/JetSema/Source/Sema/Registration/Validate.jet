@@ -124,12 +124,12 @@ sema_validate_rule: fn(tables: ASTTables, statement: StmtNode, fields: NameTable
             }
             if ast_expr_kind(tables, call.args[1].expr) == .Ident {
                 ident_view: ast_expr_ident(tables, call.args[1].expr)
-                name: ident_view.name
+                name: ident_view.name.move()
                 name_span: ident_view.span
                 if name_find(fields, name) == None {
                     return sema_validate_refuse(sema_validate_e0354(name, name_span), ^diagnostics)
                 }
-                return Val(SemaValidateRule{cond: call.args[0].expr.copy(), field: name.copy(), message: call.args[2].expr.copy()})
+                return Val(SemaValidateRule{cond: call.args[0].expr.copy(), field: name, message: call.args[2].expr.copy()})
             }
             return sema_validate_refuse(sema_validate_e0353(call.args[1].span), ^diagnostics)
         }
@@ -154,7 +154,7 @@ sema_validate_e0354: fn(name: String, span: Span) -> Diagnostic {
 // each field a rule names is bound to `value.<field>` in the rules' own block,
 // so the rules and messages read exactly those fields and `value` stays the
 // parameter after the block.
-sema_validate_build: fn(tables: ^ASTTables, definition: StructDef, rules: [SemaValidateRule], span: Span) -> ImplDef {
+sema_validate_build: fn(tables: ^ASTTables, definition: StructDef, rules: ^^[SemaValidateRule], span: Span) -> ImplDef {
     fields: sema_validate_field_names(definition)
     referenced: sema_validate_referenced_fields(tables, rules, fields)
     ^checks: [Stmt]{}
@@ -163,7 +163,7 @@ sema_validate_build: fn(tables: ^ASTTables, definition: StructDef, rules: [SemaV
         field_read: sema_serde_items_field_read(^tables, SEMA_VALIDATE_VALUE, name.copy(), span)
         checks.push(sema_serde_items_binding(^tables, name, None, field_read, false, span))
     }
-    loop rule in rules {
+    loop rule in rules.move() {
         string: sema_serde_items_string(^tables, rule.field, span)
         failure: sema_serde_items_field_error_value(^tables, string, rule.message, span)
         // `__errors.push(failure)`: the push writes the collected list.
@@ -261,16 +261,15 @@ sema_validate_over_rule: fn(tables: ASTTables, subject: Type, args: [CallArg], s
     }
     if ast_over_expr_kind(tables, check.tables_own, args[1].expr) == .Ident {
         ident_view: ast_over_expr_ident(tables, check.tables_own, args[1].expr)
-        name: ident_view.name
+        name: ident_view.name.move()
         name_span: ident_view.span
         if !sema_validate_over_has_field(subject, name, program, environment, ^check) {
             return sema_validate_over_refuse(sema_validate_e0354(name, name_span), ^check.diagnostics)
         }
         ^rule: args
-        // copy: the field name is a payload of read parameter `args`; the rewritten rule owns its String
         rule[1] = CallArg{
             convention: AccessConvention.Read,
-            expr: Expr.Str{parts: [StrPart]{StrPart.Lit{text: name.copy()}}, span: name_span, id: AST_NODE_GENERATED},
+            expr: Expr.Str{parts: [StrPart]{StrPart.Lit{text: name}}, span: name_span, id: AST_NODE_GENERATED},
             span: args[1].span,
             flags: AST_EMPTY_CALL_ARG_FLAGS,
             label: None,

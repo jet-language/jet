@@ -166,7 +166,7 @@ parser_expression_form_loop_binding: fn(state: ^JetParserState) -> ParserExpress
         second_name: parser_value(state, second)
         unit_id: parser_node_id(^state)
         collection: ast_add_expr_unit(^state.ast[0], first.span, unit_id)
-        return ParserExpressionFormLoopClause{var: first_name, var_span: first.span, var2: Val(NamedSpan{name: second_name, span: second.span}), kind: ForKind.In{collection: collection, step: None, failure_mark: None}, item_mutable: item_mutable}
+        return ParserExpressionFormLoopClause{var: first_name.move(), var_span: first.span, var2: Val(NamedSpan{name: second_name, span: second.span}), kind: ForKind.In{collection: collection.move(), step: None, failure_mark: None}, item_mutable: item_mutable}
     }
     ^item_mutable: false
     if parser_current_kind(^state) == TOKEN_CARET {
@@ -180,24 +180,20 @@ parser_expression_form_loop_binding: fn(state: ^JetParserState) -> ParserExpress
     ParserExpressionFormLoopClause{var: first_name, var_span: first.span, var2: None, kind: ForKind.In{collection: collection, step: None, failure_mark: None}, item_mutable: item_mutable}
 }
 
-// The loop statement of `clause` over `kind` and `body`. A destructuring
-// head walks the hidden row `clause.var`, and its body opens with the
-// head's pattern binding of that row (AST_LOOP_ROW_PREFIX).
-parser_loop_clause_stmt: fn(tables: ^ASTTables, clause: ParserExpressionFormLoopClause, kind: ForKind, body: ^^[StmtNode], span: Span, label: NamedSpan?{None}) -> StmtNode {
-    if clause.pattern == {
+// The loop statement of `clause` and `body`. A destructuring head walks the
+// hidden row `clause.var`, and its body opens with the head's pattern binding
+// of that row (AST_LOOP_ROW_PREFIX).
+parser_loop_clause_stmt: fn(tables: ^ASTTables, clause: ^^ParserExpressionFormLoopClause, body: ^^[StmtNode], span: Span, label: ^^NamedSpan?) -> StmtNode {
+    if clause.pattern.move() == {
         .Val(pattern) -> {
-            // copy: `ast_add_expr_ident` stores its own name; the caller keeps `clause`.
+            // copy: the row's pattern binding reads the hidden row the loop statement also names.
             ^binding: ast_binding("", clause.var_span, false, ast_add_expr_ident(^tables, clause.var.copy(), clause.var_span, AST_NODE_GENERATED), None)
             binding.pattern = Val(pattern)
             ^statements: [Stmt]{ast_add_stmt_val(^tables, binding)}
             loop statement in body.move() { statements.push(statement) }
-            // copy: `ast_add_stmt_for` stores its own `kind`, `label` and loop name; the caller keeps them and `clause`.
-            ast_add_stmt_for(^tables, clause.var.copy(), clause.var_span, None, kind.copy(), statements, span, false, label.copy(), None)
+            ast_add_stmt_for(^tables, clause.var.move(), clause.var_span, None, clause.kind.move(), statements, span, false, label, None)
         }
-        .None -> {
-            // copy: `ast_add_stmt_for` stores its own `kind`, `label` and loop names; the caller keeps them and `clause`.
-            ast_add_stmt_for(^tables, clause.var.copy(), clause.var_span, clause.var2.copy(), kind.copy(), body, span, false, label.copy(), None)
-        }
+        .None -> ast_add_stmt_for(^tables, clause.var.move(), clause.var_span, clause.var2.move(), clause.kind.move(), body, span, false, label, None)
     }
 }
 
@@ -677,11 +673,9 @@ parser_expression_form_parse_loop: fn(state: ^JetParserState, depth: Int) -> Par
             }
             .None -> {
                 ^nested: body
-                ^index: clauses.len() - 1
-                loop index >= 0 {
-                    clause: clauses[index]
-                    nested = [Stmt]{parser_loop_clause_stmt(^state.ast[0], clause, clause.kind, nested.move(), start.span)}
-                    index -= 1
+                loop clauses.len() > 0 {
+                    clause: clauses.pop() ?? break
+                    nested = [Stmt]{parser_loop_clause_stmt(^state.ast[0], clause, nested.move(), start.span, label: None)}
                 }
                 ast_add_stmt_loop(^state.ast[0], nested, parser_cover(start.span, exhaustion_span), false, Val(NamedSpan{name: result_label, span: start.span}))
             }
@@ -765,13 +759,11 @@ parser_expression_form_parse_loop: fn(state: ^JetParserState, depth: Int) -> Par
         }
         .None -> {
             ^nested: body
-            ^index: clauses.len() - 1
-            loop index >= 0 {
-                clause: clauses[index]
+            loop clauses.len() > 0 {
+                clause: clauses.pop() ?? break
                 ^label: NamedSpan?{None}
-                if index == 0 { label = Val(NamedSpan{name: collect_label, span: start.span}) }
-                nested = [Stmt]{parser_loop_clause_stmt(^state.ast[0], clause, clause.kind, nested.move(), start.span, label: label.move())}
-                index -= 1
+                if clauses.len() == 0 { label = Val(NamedSpan{name: collect_label, span: start.span}) }
+                nested = [Stmt]{parser_loop_clause_stmt(^state.ast[0], clause, nested.move(), start.span, label: label.move())}
             }
             if nested.len() > 0 { loop_stmt = Val(nested[0]) }
         }

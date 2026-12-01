@@ -317,7 +317,7 @@ parser_expression_form_same_dispatch_subject: fn(tables: ASTTables, left: ExprNo
     }
 }
 
-parser_expression_form_pattern_condition: fn(state: ^JetParserState, subject: ExprNode, pattern: ParsedPattern, op: BinOp) -> ExprNode {
+parser_expression_form_pattern_condition: fn(state: ^JetParserState, subject: ExprNode, pattern: ^^ParsedPattern, op: BinOp) -> ExprNode {
     if op != BinOp.Eq {
         op_text: jfmt_bin_op_spell(op)
         parser_expression_form_error(^state, "E0366", pattern.span, "pattern arms need `==` — this table uses `{op_text}`", "structural patterns compare by shape under `if subject == {{ … }}` only", "write `if subject == {{ … }}` for pattern arms, or use a Bool head")
@@ -347,11 +347,10 @@ parser_expression_form_dispatch_atom: fn(state: ^JetParserState, depth: Int) -> 
     ParsedExpr{expr: ast_add_expr_binary(^state.ast[0], comparator_op, lhs.expr.move(), rhs.expr.move(), span, binary_id), span: span}
 }
 
-parser_expression_form_combine: fn(state: ^JetParserState, left: ExprNode, right: ExprNode, op: BinOp) -> ExprNode {
+parser_expression_form_combine: fn(state: ^JetParserState, left: ^^ExprNode, right: ^^ExprNode, op: BinOp) -> ExprNode {
     binary_span: parser_cover(ast_expr_span(state.ast[0], left), ast_expr_span(state.ast[0], right))
     binary_id: parser_node_id(^state)
-    // copy: `ast_add_expr_binary` stores its own `left`, `right`; the caller keeps them.
-    ast_add_expr_binary(^state.ast[0], op, left.copy(), right.copy(), binary_span, binary_id)
+    ast_add_expr_binary(^state.ast[0], op, left, right, binary_span, binary_id)
 }
 
 parser_expression_form_arm_atom: fn(state: ^JetParserState, subject: ExprNode, op: BinOp, prefer_predicate: Bool, depth: Int) -> ExprNode {
@@ -509,7 +508,7 @@ parser_expression_form_value_block: fn(state: ^JetParserState, depth: Int) -> Pa
             no_else_span: parser_current(^state).span
             no_else_id: parser_node_id(^state)
             no_else_node: ast_add_expr_no_else(^state.ast[0], no_else_span, no_else_id)
-            return ParserExpressionFormValueBranch{body: statements, value: no_else_node, span: parser_cover(open.span, parser_current(^state).span)}
+            return ParserExpressionFormValueBranch{body: statements.move(), value: no_else_node, span: parser_cover(open.span, parser_current(^state).span)}
         }
         parser_skip_semicolons(^state)
         kind: parser_current_kind(^state)
@@ -518,7 +517,7 @@ parser_expression_form_value_block: fn(state: ^JetParserState, depth: Int) -> Pa
             state.block_spans.push(Span{start: open.span.end, end: close.span.start})
             if parser_block_definitely_exits_value_block(state.ast[0], statements) {
                 no_else_id_2: parser_node_id(^state)
-                return ParserExpressionFormValueBranch{body: statements, value: ast_add_expr_no_else(^state.ast[0], Span{start: close.span.start, end: close.span.start}, no_else_id_2), span: parser_cover(open.span, close.span)}
+                return ParserExpressionFormValueBranch{body: statements.move(), value: ast_add_expr_no_else(^state.ast[0], Span{start: close.span.start, end: close.span.start}, no_else_id_2), span: parser_cover(open.span, close.span)}
             }
             // A statement tail is E0114 at that statement; an empty branch is E0003 at
             // the `}`.
@@ -532,13 +531,13 @@ parser_expression_form_value_block: fn(state: ^JetParserState, depth: Int) -> Pa
                 }
             }
             no_else_id_3: parser_node_id(^state)
-            return ParserExpressionFormValueBranch{body: statements, value: ast_add_expr_no_else(^state.ast[0], Span{start: close.span.start, end: close.span.start}, no_else_id_3), span: parser_cover(open.span, close.span)}
+            return ParserExpressionFormValueBranch{body: statements.move(), value: ast_add_expr_no_else(^state.ast[0], Span{start: close.span.start, end: close.span.start}, no_else_id_3), span: parser_cover(open.span, close.span)}
         }
         if kind == TOKEN_EOF {
             token: parser_current(^state)
             parser_expression_form_error(^state, "E0003", token.span, "expected `}}` to close this `if` branch, found the end of the file", "every `{{` needs a matching `}}`", "add a closing `}}`")
             no_else_id_4: parser_node_id(^state)
-            return ParserExpressionFormValueBranch{body: statements, value: ast_add_expr_no_else(^state.ast[0], token.span, no_else_id_4), span: parser_cover(open.span, token.span)}
+            return ParserExpressionFormValueBranch{body: statements.move(), value: ast_add_expr_no_else(^state.ast[0], token.span, no_else_id_4), span: parser_cover(open.span, token.span)}
         }
         current_token: parser_current(^state)
         if kind == TOKEN_IDENT && parser_value(state, current_token) == "skip" && (parser_kind_at(^state, 1) == TOKEN_SEMI || parser_kind_at(^state, 1) == TOKEN_RBRACE || parser_kind_at(^state, 1) == TOKEN_LPAREN) {
@@ -568,9 +567,9 @@ parser_expression_form_value_block: fn(state: ^JetParserState, depth: Int) -> Pa
                     if parser_expression_definitely_diverges(state.ast[0], parsed.expr) {
                         statements.push(ast_add_stmt_expr(^state.ast[0], parsed.expr.move()))
                         no_else_id_5: parser_node_id(^state)
-                        return ParserExpressionFormValueBranch{body: statements, value: ast_add_expr_no_else(^state.ast[0], Span{start: close.span.start, end: close.span.start}, no_else_id_5), span: parser_cover(open.span, close.span)}
+                        return ParserExpressionFormValueBranch{body: statements.move(), value: ast_add_expr_no_else(^state.ast[0], Span{start: close.span.start, end: close.span.start}, no_else_id_5), span: parser_cover(open.span, close.span)}
                     }
-                    return ParserExpressionFormValueBranch{body: statements, value: parsed.expr, span: parser_cover(open.span, close.span)}
+                    return ParserExpressionFormValueBranch{body: statements.move(), value: parsed.expr, span: parser_cover(open.span, close.span)}
                 }
             }
             parser_rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
@@ -672,17 +671,15 @@ parser_expression_form_parse_guard_table: fn(state: ^JetParserState, start: Span
     parser_expression_form_nest_arms(^state, arms, else_body, else_value, start, end)
 }
 
-parser_expression_form_parse_dispatch_table: fn(state: ^JetParserState, subject: ExprNode, op: BinOp, start: Span, depth: Int) -> ParsedExpr {
+parser_expression_form_parse_dispatch_table: fn(state: ^JetParserState, subject: ^^ExprNode, op: BinOp, start: Span, depth: Int) -> ParsedExpr {
+    subject_hole: parser_dispatch_hole_marked(state.ast[0], subject)
     // A subject that is not a plain name is the arms' `it`, as in the statement
     // form: the heads test it through a generated grouping, which sema binds
     // to `it` once (sema_expression_if_subject_is_table_it).
-    head_subject: if ast_expr_kind(state.ast[0], subject) == {
-        .Ident -> subject
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
-            paren_span: ast_expr_span(state.ast[0], subject)
-            // copy: `ast_add_expr_paren` stores its own `subject`; the caller keeps it.
-            ast_add_expr_paren(^state.ast[0], subject.copy(), paren_span, AST_NODE_GENERATED)
-        }
+    ^head_subject: subject
+    if ast_expr_kind(state.ast[0], head_subject) != .Ident {
+        paren_span: ast_expr_span(state.ast[0], head_subject)
+        head_subject = ast_add_expr_paren(^state.ast[0], head_subject.move(), paren_span, AST_NODE_GENERATED)
     }
     ^arms: [ParserExpressionFormArm]{}
     ^else_body: [Stmt]{}
@@ -745,7 +742,7 @@ parser_expression_form_parse_dispatch_table: fn(state: ^JetParserState, subject:
             }
             if {
                 // A pattern arm here is already refused (E0948).
-                parser_dispatch_hole_marked(state.ast[0], subject) -> {
+                subject_hole -> {
                     parser_expression_form_error(^state, "E0003", close.span, "a hole table used as a value needs a final `else` arm", "a hole table's arms are tests, not cases of one type, so no set of its arms is proven complete", "add `else -> value` so every path produces a value")
                 }
                 !all_patterns -> {
@@ -929,21 +926,19 @@ parser_dispatch_hole_fill: fn(state: ^JetParserState, header: ExprNode, candidat
         .Binary -> {
             binary_view: ast_expr_binary(state.ast[0], header)
             op: binary_view.op
-            left: binary_view.left
-            right: binary_view.right
+            left: binary_view.left.move()
+            right: binary_view.right.move()
             span: binary_view.span
             if {
                 parser_dispatch_hole_count(state.ast[0], left) > 0 -> {
                     binary_left: parser_dispatch_hole_fill(^state, left, candidate)
                     binary_id: parser_node_id(^state)
-                    // copy: `ast_add_expr_binary` stores its own `right`; the caller keeps it.
-                    ast_add_expr_binary(^state.ast[0], op, binary_left, right.copy(), span, binary_id)
+                    ast_add_expr_binary(^state.ast[0], op, binary_left, right, span, binary_id)
                 }
                 else -> {
                     binary_right: parser_dispatch_hole_fill(^state, right, candidate)
                     binary_id_2: parser_node_id(^state)
-                    // copy: `ast_add_expr_binary` stores its own `left`; the caller keeps it.
-                    ast_add_expr_binary(^state.ast[0], op, left.copy(), binary_right, span, binary_id_2)
+                    ast_add_expr_binary(^state.ast[0], op, left, binary_right, span, binary_id_2)
                 }
             }
         }
@@ -967,76 +962,68 @@ parser_dispatch_hole_fill: fn(state: ^JetParserState, header: ExprNode, candidat
         .Field -> {
             field_view: ast_expr_field(state.ast[0], header)
             base: field_view.base
-            member: field_view.member
+            member: field_view.member.move()
             span: field_view.span
             field_base: parser_dispatch_hole_fill(^state, base, candidate)
             field_id: parser_node_id(^state)
-            // copy: `ast_add_expr_field` stores its own `member`; the caller keeps it.
-            ast_add_expr_field(^state.ast[0], field_base, member.copy(), span, field_id)
+            ast_add_expr_field(^state.ast[0], field_base, member, span, field_id)
         }
         .Index -> {
             index_view: ast_expr_index(state.ast[0], header)
-            base: index_view.base
-            index: index_view.index
+            base: index_view.base.move()
+            index: index_view.index.move()
             span: index_view.span
-            kind: index_view.kind
+            kind: index_view.kind.move()
             if {
                 parser_dispatch_hole_count(state.ast[0], base) > 0 -> {
                     index_base: parser_dispatch_hole_fill(^state, base, candidate)
                     index_id: parser_node_id(^state)
-                    // copy: `ast_add_expr_index` stores its own `index`, `kind`; the caller keeps them.
-                    ast_add_expr_index(^state.ast[0], index_base, index.copy(), span, kind.copy(), index_id)
+                    ast_add_expr_index(^state.ast[0], index_base, index, span, kind, index_id)
                 }
                 else -> {
                     index_index: parser_dispatch_hole_fill(^state, index, candidate)
                     index_id_2: parser_node_id(^state)
-                    // copy: `ast_add_expr_index` stores its own `base`, `kind`; the caller keeps them.
-                    ast_add_expr_index(^state.ast[0], base.copy(), index_index, span, kind.copy(), index_id_2)
+                    ast_add_expr_index(^state.ast[0], base, index_index, span, kind, index_id_2)
                 }
             }
         }
         .CompareChain -> {
             compare_chain_view: ast_expr_compare_chain(state.ast[0], header)
-            operands: compare_chain_view.operands
-            ops: compare_chain_view.ops
-            hooks: compare_chain_view.hooks
+            ^filled: compare_chain_view.operands.move()
+            ops: compare_chain_view.ops.move()
+            hooks: compare_chain_view.hooks.move()
             span: compare_chain_view.span
-            ^filled: operands
             ^at: 0
             loop at < filled.len() && parser_dispatch_hole_count(state.ast[0], filled[at]) == 0 { at += 1 }
             filled[at] = parser_dispatch_hole_fill(^state, filled[at], candidate)
             compare_chain_id: parser_node_id(^state)
-            // copy: `ast_add_expr_compare_chain` stores its own `hooks`, `ops`; the caller keeps them.
-            ast_add_expr_compare_chain(^state.ast[0], filled, ops.copy(), hooks.copy(), span, compare_chain_id)
+            ast_add_expr_compare_chain(^state.ast[0], filled, ops, hooks, span, compare_chain_id)
         }
         .Call -> {
             call_view: ast_expr_call(state.ast[0], header)
-            call: call_view.call
-            ^rebuilt: call
-            rebuilt.args = parser_dispatch_hole_fill_args(^state, call.args, candidate)
+            ^rebuilt: call_view.call.move()
+            rebuilt.args = parser_dispatch_hole_fill_args(^state, rebuilt.args.move(), candidate)
             call_id: parser_node_id(^state)
             ast_add_expr_call(^state.ast[0], rebuilt, call_id)
         }
         .MethodCall -> {
             method_call_view: ast_expr_method_call(state.ast[0], header)
-            receiver: method_call_view.receiver
-            method: method_call_view.method
+            receiver: method_call_view.receiver.move()
+            method: method_call_view.method.move()
             method_span: method_call_view.method_span
-            owner_type_args: method_call_view.owner_type_args
-            type_args: method_call_view.type_args
-            args: method_call_view.args
+            owner_type_args: method_call_view.owner_type_args.move()
+            type_args: method_call_view.type_args.move()
+            args: method_call_view.args.move()
             if {
                 parser_dispatch_hole_count(state.ast[0], receiver) > 0 -> {
                     method_call_receiver: parser_dispatch_hole_fill(^state, receiver, candidate)
                     method_call_id: parser_node_id(^state)
-                    // copy: `ast_add_expr_method_call` stores its own `args`, `method`, `owner_type_args`, `type_args`; the caller keeps them.
-                    ast_add_expr_method_call(^state.ast[0], method_call_receiver, method.copy(), method_span, owner_type_args.copy(), type_args.copy(), args.copy(), method_call_id)
+                    ast_add_expr_method_call(^state.ast[0], method_call_receiver, method, method_span, owner_type_args, type_args, args, method_call_id)
                 }
                 else -> {
                     method_call_args: parser_dispatch_hole_fill_args(^state, args, candidate)
                     method_call_id_2: parser_node_id(^state)
-                    // copy: `ast_add_expr_method_call` stores its own `method`, `owner_type_args`, `receiver`, `type_args`; the caller keeps them.
-                    ast_add_expr_method_call(^state.ast[0], receiver.copy(), method.copy(), method_span, owner_type_args.copy(), type_args.copy(), method_call_args, method_call_id_2)
+                    ast_add_expr_method_call(^state.ast[0], receiver, method, method_span, owner_type_args, type_args, method_call_args, method_call_id_2)
                 }
             }
         }
@@ -1045,14 +1032,12 @@ parser_dispatch_hole_fill: fn(state: ^JetParserState, header: ExprNode, candidat
     }
 }
 
-parser_dispatch_hole_fill_args: fn(state: ^JetParserState, args: [CallArg], candidate: ^^ExprNode) -> [CallArg] {
+parser_dispatch_hole_fill_args: fn(state: ^JetParserState, args: ^^[CallArg], candidate: ^^ExprNode) -> [CallArg] {
     ^filled: args
     ^at: 0
     loop at < filled.len() && parser_dispatch_hole_count(state.ast[0], filled[at].expr) == 0 { at += 1 }
     if at == filled.len() { return filled }
-    ^arg: filled[at]
-    arg.expr = parser_dispatch_hole_fill(^state, arg.expr, candidate)
-    filled[at] = arg
+    filled[at].expr = parser_dispatch_hole_fill(^state, filled[at].expr, candidate)
     filled
 }
 
@@ -1114,7 +1099,7 @@ parser_dispatch_hole_group_ahead: fn(state: ^JetParserState) -> Bool {
 
 // A bare `.Case` (or `None`) head is the candidate value. Any other pattern
 // is no value to fill the hole with.
-parser_dispatch_hole_pattern: fn(state: ^JetParserState, subject: ExprNode, pattern: ParsedPattern) -> ExprNode {
+parser_dispatch_hole_pattern: fn(state: ^JetParserState, subject: ExprNode, pattern: ^^ParsedPattern) -> ExprNode {
     if ast_pattern_kind(state.ast[0], pattern.pattern) == .Variant {
         variant_view: ast_pattern_variant(state.ast[0], pattern.pattern)
         if variant_view.bindings.len() == 0 && (variant_view.leading_dot || variant_view.variant == "None") {
@@ -1177,15 +1162,20 @@ parser_dispatch_hole_comparison: fn(tables: ASTTables, header: ExprNode) -> Pars
     }
     if ast_expr_kind(tables, header) == .Binary {
         binary_view: ast_expr_binary(tables, header)
-        op: binary_view.op
-        left: binary_view.left
-        right: binary_view.right
+        op: binary_view.op.move()
+        left: binary_view.left.move()
+        right: binary_view.right.move()
         if parser_expression_form_dispatch_op_kind(op) {
-            if parser_dispatch_hole_is(tables, right) && parser_dispatch_hole_count(tables, left) == 0 {
-                return Val(ParserDispatchHoleComparison{subject: left, op: op, hole: ast_expr_span(tables, right), hole_left: false, parens: 0})
+            hole_right: parser_dispatch_hole_is(tables, right) && parser_dispatch_hole_count(tables, left) == 0
+            hole_left: parser_dispatch_hole_is(tables, left) && parser_dispatch_hole_count(tables, right) == 0
+            left_span: ast_expr_span(tables, left)
+            right_span: ast_expr_span(tables, right)
+            turned: parser_dispatch_turned_op(op)
+            if hole_right {
+                return Val(ParserDispatchHoleComparison{subject: left, op: op, hole: right_span, hole_left: false, parens: 0})
             }
-            if parser_dispatch_hole_is(tables, left) && parser_dispatch_hole_count(tables, right) == 0 {
-                return Val(ParserDispatchHoleComparison{subject: right, op: parser_dispatch_turned_op(op), hole: ast_expr_span(tables, left), hole_left: true, parens: 0})
+            if hole_left {
+                return Val(ParserDispatchHoleComparison{subject: right, op: turned, hole: left_span, hole_left: true, parens: 0})
             }
         }
     }
@@ -1259,7 +1249,7 @@ parser_expression_form_parse_hole_table: fn(state: ^JetParserState, header: ^^Ex
     parser_dispatch_hole_check_header(^state, header, cond)
     compared: parser_dispatch_hole_comparison(state.ast[0], header)
     if compared == .Val(table) {
-        return parser_expression_form_parse_dispatch_table(^state, table.subject, table.op, start, depth + 1)
+        return parser_expression_form_parse_dispatch_table(^state, table.subject.move(), table.op, start, depth + 1)
     }
     state.hole_value_table = start.start
     saved_else_arms: state.else_arms.len()

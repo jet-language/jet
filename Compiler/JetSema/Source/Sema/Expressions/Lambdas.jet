@@ -3039,8 +3039,6 @@ sema_expression_lambda_rewrite_loop_label: fn(tables: ASTTables, own: ASTTables,
     }
 }
 
-// copy: each rebuilt loop owns its label; `label` still names the jumps the
-// body rewrites.
 sema_expression_lambda_install_loop_label: fn(tables: ASTTables, lambda: ^Lambda, label: NamedSpan, check: ^SemaBodyCheck) {
     if lambda.body == {
         .Block(statements) -> {
@@ -3049,8 +3047,15 @@ sema_expression_lambda_install_loop_label: fn(tables: ASTTables, lambda: ^Lambda
                 return
             }
             root: updated_statements[0]
+            root_kind: ast_over_stmt_kind(tables, check.tables_own, root)
+            if !(root_kind == .Loop || root_kind == .While || root_kind == .For || root_kind == .CountedLoop) {
+                return
+            }
+            // copy: the rebuilt loop owns its label; the lambda's metadata keeps
+            // `label`, and its name still names the jumps the body rewrites.
+            new_label: Val(label.copy())
             ^old_label: String?{None}
-            if ast_over_stmt_kind(tables, check.tables_own, root) == {
+            if root_kind == {
                 .Loop -> {
                     loop_view: ast_over_stmt_loop(tables, check.tables_own, root)
                     body: loop_view.body.move()
@@ -3058,8 +3063,7 @@ sema_expression_lambda_install_loop_label: fn(tables: ASTTables, lambda: ^Lambda
                     arrow_body: loop_view.arrow_body
                     previous: loop_view.label.move()
                     if previous != None { old_label = Val(previous.name) }
-                    // copy: the result owns its `label`; the caller keeps `label`.
-                    updated_statements[0] = ast_add_stmt_loop(^check.tables_own, body, span, arrow_body, Val(label.copy()))
+                    updated_statements[0] = ast_add_stmt_loop(^check.tables_own, body, span, arrow_body, new_label)
                 }
                 .While -> {
                     while_view: ast_over_stmt_while(tables, check.tables_own, root)
@@ -3069,8 +3073,7 @@ sema_expression_lambda_install_loop_label: fn(tables: ASTTables, lambda: ^Lambda
                     arrow_body: while_view.arrow_body
                     previous: while_view.label.move()
                     if previous != None { old_label = Val(previous.name) }
-                    // copy: the result owns its `label`; the caller keeps `label`.
-                    updated_statements[0] = ast_add_stmt_while(^check.tables_own, condition, body, span, arrow_body, Val(label.copy()))
+                    updated_statements[0] = ast_add_stmt_while(^check.tables_own, condition, body, span, arrow_body, new_label)
                 }
                 .For -> {
                     for_view: ast_over_stmt_for(tables, check.tables_own, root)
@@ -3084,8 +3087,7 @@ sema_expression_lambda_install_loop_label: fn(tables: ASTTables, lambda: ^Lambda
                     previous: for_view.label.move()
                     vectorization: for_view.auto_vectorization.move()
                     if previous != None { old_label = Val(previous.name) }
-                    // copy: the result owns its `label`; the caller keeps `label`.
-                    updated_statements[0] = ast_add_stmt_for(^check.tables_own, variable, variable_span, variable_two, kind, body, span, arrow_body, Val(label.copy()), vectorization)
+                    updated_statements[0] = ast_add_stmt_for(^check.tables_own, variable, variable_span, variable_two, kind, body, span, arrow_body, new_label, vectorization)
                 }
                 .CountedLoop -> {
                     counted_loop_view: ast_over_stmt_counted_loop(tables, check.tables_own, root)
@@ -3097,8 +3099,7 @@ sema_expression_lambda_install_loop_label: fn(tables: ASTTables, lambda: ^Lambda
                     arrow_body: counted_loop_view.arrow_body
                     previous: counted_loop_view.label.move()
                     if previous != None { old_label = Val(previous.name) }
-                    // copy: the result owns its `label`; the caller keeps `label`.
-                    updated_statements[0] = ast_add_stmt_counted_loop(^check.tables_own, init, condition, step, body, span, arrow_body, Val(label.copy()))
+                    updated_statements[0] = ast_add_stmt_counted_loop(^check.tables_own, init, condition, step, body, span, arrow_body, new_label)
                 }
                 .Expr | .Val | .Assign | .Return | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> {}
             }
