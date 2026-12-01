@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7076,
-    "rev": 115964,
+    "rev": 115965,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -51590,7 +51590,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-15T05:33:26.136Z",
-      "updated": "2026-11-24T01:34:11.214Z",
+      "updated": "2026-12-01T16:26:21.059Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 6
     },
@@ -119217,6 +119217,211 @@
       "draft": false,
       "status": "open",
       "created": "2026-12-01T16:23:37.023Z"
+    },
+    {
+      "id": "D-JOB-CACHE1",
+      "cardId": "c0wf4a3e",
+      "group": "language",
+      "title": "What happens to `#Job(cache:)` now that Jet keeps no reuse store",
+      "situation": "The owner ruled that Jet keeps no caches, except a prebuilt Core that is rebuilt only on request. The ruling is recorded in the NoReuse notes and is not yet on Tower. NoReuse removed the compiler stores. It left `#Job(cache:)`, because removing it changes the language.\n\nWith `cache: .Local` or `cache: .Shared`, `jet <job>` skips the job body when a hash of its inputs, compiler and environment matches a saved record. No example, case, spec page or UI snapshot uses it, and the syntax registry does not list it. The owner must decide whether this last result cache stays, and in what form.",
+      "gist": "Should `#Job` keep `cache:`, its one-word \"skip if nothing changed\" switch, now that Jet keeps no other cache?",
+      "lesson": "A job is a named command in project source. `#Job(.Dev) seed: fn() { … }` makes `jet seed` run it. A job can also say `cache: .Local`. Then Jet hashes the files in `inputs:`, the compiler and the environment. If a record with that hash exists and every file in `outputs:` exists, Jet skips the body and prints `job seed is up to date`. That is the last result cache in Jet.",
+      "explainer": "The mechanism has six parts.\n\n1. Parse. Compiler/JetParser/Source/Parser/DeclarationMarkers.jet:834-848 reads `cache:` as `.Uncached`, `.Local` or `.Shared`. It also accepts `.Off` as a second spelling of `.Uncached` (:842).\n\n2. Declaration.\n- The Prelude declares the parameter. Compiler/Prelude/Markers.jet:226 holds `cache: Value{.Uncached}` in the `Job` struct (:219-237).\n- The parser binds the parameters in that struct's order (DeclarationMarkers.jet:795-797).\n- The generated row of that field is Compiler/JetSema/Source/Sema/PreludeRows.jet:30. Compiler/Toolchain/PreludeRows/Main.jet writes it.\n\n3. Data.\n- `JobMetadata.cache` and the enum `JobCachePolicy` live in Compiler/JetFoundation/Source/AST/Items.jet:841 and :857-861. The default is set at :1609.\n- The CLI schema record carries the field: CLISchema/Schema.jet:110, and CLISchema/Record.jet:306-311 and :441-442.\n- The generated codec carries it too: Compiler/JetCodec/Source/SyntaxCodec.jet:4880-4893.\n\n4. Display. `jet jobs` prints `(cache …)`, and `jet jobs --json` prints a \"cache\" field. Both come from Compiler/JetCLI/Source/CLI/Jobs.jet:87-93, :121 and :156.\n\n5. Run.\n- Jetpack/CLI/Source/Jobs/JobCache.jet (326 lines) builds the key `jet-job-cache-v2`. It refuses secret or unsafe paths. It writes `<project>/.jet/jobs/<key>.done`, or a record in a shared `jobs/` folder.\n- JobRunner.jet:215-257 hashes the compiler into the key. It falls back to `cli_resolve_executable_path` for a compiler on PATH.\n\n6. Proof and errors.\n- Jetpack/CLI/Source/Jobs/AccessTrace.jet (267 lines) runs the job under `strace -f -e trace=%file`. It fails the job when the job reads an undeclared project file. It works only on Linux with strace.\n- The cache branch of `cli_run_project_job_leaf` has nine E1330 texts, from `enables caching without outputs` to `did not produce its declared outputs`.\n\nNo other run-time code reads `inputs:` and `outputs:`. `jet jobs` only prints them. The ratified decision D-DX-GENERATE1=A (2026-09-04) plans to use checked `inputs:` metadata for `jet generate` (#6952).",
+      "story": "Maya has a job that renders her docs site in 20 seconds. She adds `cache: .Local, inputs: [\"docs\"], outputs: [\"site\"]`. On her Linux laptop the second run prints `job docs is up to date`. Her teammate runs it on a machine where the strace proof cannot run, and the job fails with E1330.\n\nLater Maya edits a theme file outside `docs/`. The trace catches the read and fails the job until she adds the folder. She cannot find the switch in any page or example. Meanwhile `jet build` and `jet run` never reuse anything.",
+      "inWild": "# Make: a target is skipped when it is newer than its prerequisites.\nsite/index.html: docs/index.md\n\tcp docs/index.md site/index.html\n\n# Turborepo turbo.json: a task result is replayed when its input hash matches.\n{ \"tasks\": { \"docs\": { \"inputs\": [\"docs/**\"], \"outputs\": [\"site/**\"] } } }\n\n# just: a command runner with no up-to-date check. Every call runs the recipe.\ndocs:\n    cp docs/index.md site/index.html",
+      "detail": "Edge cases.\n\n1. `.Off`. The parser accepts `cache: .Off` as `.Uncached` (DeclarationMarkers.jet:842). That is a second spelling, and it breaks the greenfield rule under every option.\n\n2. Old records. Projects keep `.jet/jobs/*.done` files and shared `jobs/` records. Under A nothing reads them. Removing `.jet/` deletes the local ones.\n\n3. Scheduled jobs. One job can set both `every:` and `cache:`. No test covers that pair. Under B, a scheduled tick could print `up to date` and not run.\n\n4. `jet jobs --json`. Under A it loses its \"cache\" field. The only reader in the repo is Compiler/JetCLI/Tests/JobsMetadata.jet, at :22 (`metadata.cache = .Shared`), :61 and :68. The CLI schema record changes shape, so RECORD_VERSION (CLISchema/Record.jet:4) goes from 8 to 9.\n\n5. The compiler is in the key. The cache key includes the compiler's build digest (`cli_resolve_job_compiler`, JobRunner.jet:215-234). So every new jet already invalidates every record.\n\n6. E1330 stays. The parser raises it when a `#Job` parameter has the wrong shape, such as `parallel: 0` (Tests/UI/task_metadata_invalid_e1330.stderr). Jetpack raises it for an unsafe cwd (Tests/Fixtures/JetpackDiagnostics/E1330.stderr). So the code stays under every option, and only its cache text goes. Under I4, its `safety_reason` and `why` (Compiler/Prelude/Diagnostics.jet:14431-14451) must match the rule that ships.\n\n7. Tower text.\n- #6952 c11 reads \"Declared input and output freshness, dependency invalidation, per-job working directories and affected-subgraph watch work together.\" Under A it names a reuse that no longer exists.\n- #6966 as worded today allows an opt-in through an existing switch. `cache:` is such a switch, and its default is `.Uncached`. So B fits #6966 as written, and A needs #6966 reworded to the ruling.\n- Both rewords are owner work (cutover item 15).\n\n8. Registry gap. `inputs:` and `outputs:` are not registered in Compiler/JetFoundation/Data/Syntax. MathLayout.jet:867-873 has only `KW_JOB` and the scope words (an I7 gap). D-DX-GENERATE1 writes the output list as `generates:`, while the parser has `outputs:`. #6952 owns that spelling.\n\n9. Carried Core. Removing a `JobMetadata` field changes the SyntaxCodec byte format. The Core that jet carries then stops the build with E2127 until `jet build Compiler -- --rebuild-core` runs.\n\nBeginner path. Under A a job always runs its body. There is no switch to learn and no hidden skip.\n\nExpert path. Under A, a user who wants to skip work writes the check in the job body with core.files and core.crypto (see the code for option A). The check is plain code. It runs the same way on every OS and tier, and a reader can see it. It is weaker than `cache:`: it covers only the files it names, and it has no access proof.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Delete `cache:` and the job result cache",
+          "detail": "Remove all of these:\n- the `cache:` parameter, its three words and `.Off`.\n- its Prelude declaration (Markers.jet:226) and its generated row (PreludeRows.jet:30).\n- the `JobCachePolicy` type.\n- the run-time key, the record, the strace proof and the helpers only they use.\n- the cache text of E1330.\n\nKeep `inputs:` and `outputs:` as declared facts that `jet jobs` prints, because D-DX-GENERATE1=A plans them for `jet generate` (#6952). A job then always runs. A project that still writes `cache:` gets the same error as any other unknown `#Job` parameter.\n\nThe code shows a check a user can write in the body. It is weaker than today's switch. It hashes only the file it names and checks that the output exists, and it has no access proof.",
+          "technical": "One source of truth: the job body. About 730 run-time lines go. JobCache.jet has 326 and AccessTrace.jet has 267.\n\nAbout 135 lines of JobRunner.jet go too. They are the cache branch (:110-144), the traced tail (:148-206) and `JobCompiler` with `cli_resolve_job_compiler` (:215-234). The two executable-path helpers (:237-257) go with them.\n\n`cli_path_starts_with` must leave AccessTrace.jet first, because other files call it. The callers are Commands/ImageCommand.jet:448, :535, :746 and :779, Hosts/PackageDependencyHost.jet:447, and JobRunner.jet:338.\n\nThe CLI schema record version goes from 8 to 9. The codec and the Prelude rows are regenerated, not edited by hand. The full file and symbol list is in checkInstructions.",
+          "code": "use {\n    files: core.files\n    crypto: core.crypto\n}\n\n// The job skips its work only through code the reader can see. The paths\n// are written once, in the body.\n#Job(.Dev) docs: fn() Err! {\n    source: \"docs/index.md\"\n    target: \"site/index.html\"\n    stamp: \"site/.docs-digest\"\n    digest: crypto.sha256(files.read_bytes(source)!).hex()\n    if files.exists(target) && (files.read(stamp) !! \"\") == digest {\n        print(\"docs: inputs unchanged\")\n        return\n    }\n    files.create_dir_all(\"site\")!\n    files.write(target, files.read(source)!)!\n    files.write(stamp, digest)!\n}"
+        },
+        {
+          "key": "B",
+          "name": "Keep `cache:` as a registered, documented opt-in",
+          "detail": "Keep the switch and finish it:\n- register `cache`, `inputs`, `outputs`, `Uncached`, `Local` and `Shared` in Compiler/JetFoundation/Data/Syntax, and ratify them (I7).\n- delete `.Off`.\n- add a golden example that shows `up to date` (I5).\n- add a UI snapshot for each of the nine cache E1330 texts (I4).\n- define what happens where strace cannot run.\n\nB fits #6966 as worded today: the default is `.Uncached`, and `cache:` is an existing opt-in switch. B conflicts with the owner's NoReuse ruling. So the owner must make an exception to that ruling for this switch, and put the ruling and the exception on Tower.",
+          "technical": "Nothing is deleted. The default stays `.Uncached`, so beginners never meet the switch. `.Shared` writes records to a machine-wide `jobs/` folder, which is the kind of machine store NoReuse deleted. The access proof stays Linux-only. The pair of `every:` and `cache:` needs a rule and a test.",
+          "code": "#Job(.Dev, cache: .Local, inputs: [\"docs/index.md\"], outputs: [\"site/index.html\"]) docs: fn() Err! {\n    files.write(\"site/index.html\", files.read(\"docs/index.md\")!)!\n}\n\n$ jet docs\n$ jet docs\njob docs is up to date"
+        },
+        {
+          "key": "C",
+          "name": "Replace `cache:` with a Core function that the job calls",
+          "detail": "Delete `cache:` from `#Job` as in A. Then add one public Core function that compares a stamp of input digests. The name in the code is a placeholder. Both the name and the function need an API ballot.",
+          "technical": "The language surface shrinks as in A. The function hashes the files it is given and compares a stamp. It cannot run the strace access proof, because a library call cannot trace the code that calls it, so it trusts the list it is given. The NoReuse ruling still counts it as a cache. So it needs an owner exception to that ruling, docs, and a golden on O0, O1 and O2.",
+          "code": "use fs: core.files\n\n// proposed: `unchanged` is a placeholder name, not a ratified API\n#Job(.Dev) docs: fn() Err! {\n    if fs.unchanged(\"site/.docs-digest\", [\"docs/index.md\"])! { return }\n    fs.write(\"site/index.html\", fs.read(\"docs/index.md\")!)!\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Make",
+          "note": "Make skips a target that is newer than all its prerequisites. It trusts the listed prerequisites, so a missing one gives a stale result. Source: GNU Make manual, \"Writing Rules\".",
+          "code": "site/index.html: docs/index.md\n\tcp docs/index.md site/index.html"
+        },
+        {
+          "lang": "Turborepo",
+          "note": "Turborepo hashes the declared task inputs and replays the logged outputs on a hit. A wrong `inputs` list replays a stale result. Source: turbo.build docs, \"Caching\".",
+          "code": "{ \"tasks\": { \"docs\": { \"inputs\": [\"docs/**\"], \"outputs\": [\"site/**\"] } } }"
+        },
+        {
+          "lang": "just",
+          "note": "just is a command runner with no up-to-date check: every call runs the recipe. A user who wants skipping writes it in the recipe or calls make. This is the model of option A. Source: the just README.",
+          "code": "docs:\n    cp docs/index.md site/index.html"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "A follows the owner's NoReuse ruling (close/NoReuse.md:1): Jet keeps no cache except the prebuilt Core. `cache:` is the last result cache, and no example, case, spec page or snapshot uses it.\n\nDeleting it removes about 730 run-time lines and a Linux-only strace dependency. It also removes nine E1330 texts that have no snapshot, the `.Off` alias and an unregistered parameter.\n\nA job then has one meaning: `jet <job>` runs the body. A user who wants to skip work writes the check in the body with shipped Core calls, where a reader can see it. #6966 as worded today still allows an opt-in switch, so A also needs the owner to reword #6966 to the ruling.",
+        "gains": [
+          "Every job run is live, the same as every `jet build` and `jet run`.",
+          "About 730 run-time lines and the strace dependency go.",
+          "The `.Off` alias goes, and so does the unregistered `cache` parameter (I7).",
+          "E1330 text matches the rule that ships: each parameter's shape and a cwd inside the project (I4).",
+          "There is one job model, and the job body is its only source of truth (I8)."
+        ],
+        "losses": [
+          {
+            "loss": "A project that wanted a one-word skip must write about ten lines, and that check is weaker than `cache:`.",
+            "mitigation": "The code for option A shows such a check, written with core.files and core.crypto. Both ship today. It covers only the files it names and has no access proof, but it runs the same on every OS, unlike the strace proof."
+          },
+          {
+            "loss": "A project that writes `cache:` stops compiling.",
+            "mitigation": "No source in the repo uses it. Jet is greenfield before 1.0, and the error names the unknown parameter."
+          },
+          {
+            "loss": "`jet jobs --json` loses its \"cache\" field.",
+            "mitigation": "The only reader is Compiler/JetCLI/Tests/JobsMetadata.jet (:22, :61 and :68), and it changes in the same commit. RECORD_VERSION goes from 8 to 9, so the change of shape is visible."
+          },
+          {
+            "loss": "`inputs:` and `outputs:` stay, but they do nothing at run time until #6952 lands.",
+            "mitigation": "`jet jobs` prints them, and D-DX-GENERATE1=A gives them their purpose. #6952 must register them (I7) and settle `outputs:` against the `generates:` spelling in that decision."
+          },
+          {
+            "loss": "Two Tower texts need owner rewords: the title and body of #6966, and #6952 c11.",
+            "mitigation": "Cutover item 15 gives the proposed text. The orchestrator files it, and the owner approves it."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B fits #6966 as worded today, but it keeps a cache that the NoReuse ruling forbids. It also keeps a machine-wide record folder of the kind NoReuse deleted, and a proof that works only on Linux with strace. Finishing it needs registry rows, an example and nine snapshots, all for a switch that nobody uses."
+          },
+          {
+            "key": "C",
+            "reason": "C keeps a cache under another name and adds public API. It loses the access proof, so it is weaker than today's switch and no stronger than the ten lines a user can write."
+          }
+        ],
+        "tradeoff": "Jobs lose a built-in skip. In return, every job run is live and its behavior is in its own code."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: Claude (fresh Opus 5.5 reviewer). Fresh agent: Opus55-BallotReviewer-B1r3. The adversarial review attacked the recommendation. All r2 findings are verified fixed; only compile-time leftovers remain: E0514 on ^jet_binary, a stale comment, and the every index at :865."
+      },
+      "checkInstructions": "This revision rechecked each cited line in the current dev worktree and in Tools/Tower/.tower/tower.json (#6966 title and body, #6952 c11). The ruling's text comes from close/NoReuse.md:1. No build, test, probe or timed run was made. Check each cited line before the vote.\n\nCutover for A. One source of truth: the job body. Delete every copy below in one batch.\n\n1. Compiler/JetParser/Source/Parser/DeclarationMarkers.jet. - Remove \"cache\" from `PARSER_JOB_PARAMETERS` (:797). - Delete the cache branch (:834-848), together with its `.Off` spelling. - Delete the `JobCachePolicy` import (:12). - Shift the `values[...]` indexes of the later parameters.\n\n2. Compiler/Prelude/Markers.jet: delete `cache: Value{.Uncached},` (:226) from the `Job` struct (:219-237). The struct order then still matches item 1.\n\nThen run `jet Compiler/Toolchain/PreludeRows/Main.jet --write`. It rewrites Compiler/JetSema/Source/Sema/PreludeRows.jet:30, the `MarkerDeclParam{name: \"cache\" …}` row, and the spans after it. Do not edit PreludeRows.jet by hand. Run it after item 6, because the PreludeRows generator builds with jet_sema, which uses the codec.\n\n3. Compiler/JetFoundation/Source/AST/Items.jet: delete `JobMetadata.cache` (:841), `JobCachePolicy` (:857-861) and the default at :1609.\n\n4. Compiler/JetFoundation/Source/CLISchema/Schema.jet: delete `JobFact.cache` (:110) and its copies at :124 and :409.\n\n5. Compiler/JetFoundation/Source/CLISchema/Record.jet. - Delete the cache decode (:306-311) and :328. - Delete the cache encode (:441-442). - Change `RECORD_VERSION` (:4) from 8 to 9.\n\n6. Compiler/JetCodec/Source/SyntaxCodec.jet. Delete `body_codec_put_jobcachepolicy` and `body_codec_get_jobcachepolicy` (:4880-4893) and the `JobCachePolicy` import (:10). Delete the cache field in the JobMetadata put and get. Run `jet Compiler/Toolchain/BodyCodec/Main.jet --write`, and do not edit the file by hand.\n\n7. Compiler/JetCLI/Source/CLI/Jobs.jet. - Delete the import (:9) and `jet_cli_job_metadata_cache` (:87-93). - Delete the \"cache\" field in `jet_cli_job_metadata_status` (:121). - Delete the `(cache …)` part of `jet_cli_job_metadata_detail` (:156).\n\n8. Jetpack/CLI/Source/Jobs/JobCache.jet: delete the whole file.\n\n9. Jetpack/CLI/Source/Jobs/AccessTrace.jet: delete the whole file. First move `cli_path_starts_with` to a kept Jobs source, because ImageCommand.jet, PackageDependencyHost.jet and JobRunner.jet:338 call it. If a search finds another caller of `cli_path_covered` or a `cli_strace_*` function, move it too.\n\n10. Jetpack/CLI/Source/Jobs/JobRunner.jet, `cli_run_project_job_leaf`. - Delete the cache branch (:110-144). - Delete the traced, record-writing tail (:148-206), and keep the plain run. - Delete the `up to date` status line and the cache-record error. - Delete `JobCompiler` and `cli_resolve_job_compiler` (:215-234).\n\nIn the same file, delete `cli_resolve_executable_path` and `cli_resolve_executable_path_in` (:237-257). Their only callers are `cli_resolve_job_compiler` (:232), AccessTrace.jet:30 (item 9) and the test helper at Jetpack/CLI/Tests/JobRunner.jet:44 (item 13). So no caller remains.\n\n11. Jetpack/Bootstrap/sources.list:654-655: delete both rows.\n\n12. Compiler/Prelude/Diagnostics.jet `InvalidTaskMetadata` (E1330, :14431-14451). Reword `safety_reason` and `why` to the rule that ships. The parser checks the shape of each task parameter (`parser_job_metadata_error`, DeclarationMarkers.jet:588-590, and its callers from :650 to :822). Jetpack checks that a task's cwd stays inside the project.\n\nProposed `safety_reason`: \"Each `#Job` parameter must have its typed shape, so a job never runs with misread settings. A task's cwd must stay inside the project, so a job cannot touch files outside it.\"\n\nProposed `why`: \"Each task parameter of `#Job` has one typed shape, and a task's cwd stays inside the project.\" The task parameters are scope, packages, cwd, inputs, outputs, skip, limits, after. Parallel.\n\nThen regenerate the explain page with `jet generate.jet` in Docs/Site (Docs/Spec/diagnostics.md:449-453). It rewrites Docs/Site/Dist/e/Jet.InvalidTaskMetadata/index.html:34, which still says \"cache inputs/outputs\". Never edit that page by hand.\n\n13. Jetpack/CLI/Tests/JobRunner.jet. Under A it keeps only the platform-skip test (:59-67). Every other part tests the cache or the trace, or is a helper that only those tests call. - Reword the header (:1-2), which names cache keys and \"the strace access proof\". It should name only platform skips. - Delete the `use` block (:3-6), since the kept test uses neither `files` nor `sys`.\n\nDelete the helpers at :8-45. They are `cli_test_job_metadata`, `cli_test_job_root`, `cli_test_write`, `cli_test_cache_key`, `cli_test_metadata_error` and `cli_test_host_compiler`. No kept test calls them.\n\nDelete the tests at :47-57, :69-80, :82-120, :122-130 (with `cli_normalize_trace_path` at :129) and :132-143. Delete the tests at :145-157, :159-169, :171-179 and :181-189 too. The last two test `cli_task_environment_hash_with_vars`, which lives in JobCache.jet:110.\n\nOther test files:\n- Compiler/JetFoundation/Tests/CLIMetadata.jet: :10 and :167. - Compiler/JetParser/Tests/ASTCodec.jet: :211. - Compiler/JetCLI/Tests/JobsMetadata.jet: :22 (`metadata.cache = .Shared`), :61 and :68.\n\n14. Tests/Guards/closed_lists/kernel.tsv:681: delete the JobCachePolicy row.\n\n15. Tower rewords. Workers do not write Tower. The orchestrator files these, and the owner approves them.\n\n#6966 title. Today: \"Caches are off by default: every run and build compiles live, and the retired cache stores are gone\". Proposed: \"No caches: every run, build and job does its work live, and the one reuse is the prebuilt Core that jet carries\".\n\n#6966 body. Replace this text: \"no kept program, result cache, build store or incremental state serves a run unless the user opts in through an existing switch\". Use this text instead: \"no kept program, result cache, job record, build store or incremental state serves a run, and no switch turns one on. The one reuse is the prebuilt Core that jet carries, rebuilt only by `jet build Compiler -- --rebuild-core`\". Add the owner's NoReuse ruling to its Decisions line.\n\n#6952 c11. Today: \"Declared input and output freshness, dependency invalidation, per-job working directories. Affected-subgraph watch work together.\" Proposed: \"Declared inputs and outputs, per-job working directories and affected-subgraph watch work together. Watch reruns the jobs whose declared inputs changed, and no job run is skipped because its inputs are unchanged.\"\n\nProof for A.\n\n- `jet Compiler/Toolchain/BodyCodec/Main.jet --check` and `jet Compiler/Toolchain/PreludeRows/Main.jet --check` show no change after the two `--write` runs. - `jet build Compiler -- --rebuild-core` passes. It is needed because the SyntaxCodec byte format changes, and the carried Core would otherwise stop the build with E2127. Run every check below with that jet.\n\n- `jet test Jetpack/CLI/Tests/JobRunner.jet` and `jet test Compiler/JetFoundation/Tests/CLIMetadata.jet` pass. - `jet test Compiler/JetParser/Tests/ASTCodec.jet` and `jet test Compiler/JetCLI/Tests/JobsMetadata.jet` pass. - The job goldens (Examples/Tooling/DevLoop/JobRunner.jet and ScheduleEvery.jet) stay green on O0, O1 and O2. I5 adds no new example, because A adds no feature.\n\nE1330 checks. No snapshot prints the registry `why` or `safety_reason`, so the snapshots cannot show the reword. - `jet test Compiler --profile ui --filter E1330` passes with its snapshot unchanged. - `jet explain Jet.InvalidTaskMetadata` prints the new `why`. - `git grep -n -e 'cache inputs' -e 'cached result could' -- Compiler/Prelude Docs/Site/Dist/e` finds nothing.\n\nSearches. - `git grep -n -e JobCachePolicy -e jet-job-cache -e cli_task_cache -- Compiler Jetpack Tests` finds nothing. - `git grep -n -e cli_run_job_with_access_trace -e cli_resolve_executable_path -- Jetpack` finds nothing. - `git grep -n strace -- Jetpack/CLI Compiler/JetCLI/Source/CLI/Jobs.jet Compiler/JetParser/Source/Parser/DeclarationMarkers.jet` finds nothing.\n\n`strace` stays in code that is not about jobs. It stays in Compiler/JetCLI/Source/CLI/Perf/Syscalls.jet and Tests/Guards/debug_names_no_outside_debugger.jet. It also stays in Tests/Cases/Perf/attach_traces_a_commands_syscalls.case.\n\nReview and gate. - A code review finds no `cache` field in the `Job` struct of Compiler/Prelude/Markers.jet, and no `\"cache\"` `MarkerDeclParam` in PreludeRows.jet. - A repo-wide `jet check --keep-going` sweep and `jet test Compiler --profile guards` pass on the batch compiler.",
+      "surface": {
+        "gist": "Should `#Job` keep `cache:`, its one-word \"skip if nothing changed\" switch, now that Jet keeps no other cache?",
+        "lesson": "`#Job(cache: .Local)` makes `jet <job>` skip the body when a hash of its inputs, compiler and environment matches a saved record. It is the last result cache in Jet. No example or spec page uses it.",
+        "trio": {
+          "current": {
+            "note": "Today the switch skips the job on a hash match. The proof of what the job reads works only on Linux with strace.",
+            "code": "#Job(.Dev, cache: .Local, inputs: [\"docs/index.md\"], outputs: [\"site/index.html\"]) docs: fn() Err! {\n    files.write(\"site/index.html\", files.read(\"docs/index.md\")!)!\n}\n$ jet docs\njob docs is up to date"
+          },
+          "wild": {
+            "lang": "just",
+            "note": "just runs the recipe on every call. A user writes any skip themselves.",
+            "code": "docs:\n    cp docs/index.md site/index.html"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Delete `cache:`",
+            "gist": "A job always runs. A user who wants a skip writes it in the body.",
+            "gains": [
+              "No hidden skip",
+              "About 730 lines and strace go",
+              "One job model"
+            ],
+            "losses": [
+              "No one-word skip",
+              "A hand check has no access proof",
+              "`jet jobs --json` loses a field"
+            ],
+            "proposed": {
+              "code": "#Job(.Dev) docs: fn() Err! {\n    source: \"docs/index.md\"\n    target: \"site/index.html\"\n    digest: crypto.sha256(files.read_bytes(source)!).hex()\n    if files.exists(target) && (files.read(\"site/.docs-digest\") !! \"\") == digest { return }\n    files.create_dir_all(\"site\")!\n    files.write(target, files.read(source)!)!\n    files.write(\"site/.docs-digest\", digest)!\n}"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Keep it as an opt-in",
+            "gist": "Register it, document it, snapshot it, and make an exception to the NoReuse ruling.",
+            "gains": [
+              "One-word skip",
+              "Strict access proof on Linux",
+              "Fits #6966 as worded today"
+            ],
+            "losses": [
+              "A cache the ruling forbids",
+              "Linux-only proof",
+              "A machine-wide record folder"
+            ],
+            "proposed": {
+              "code": "#Job(.Dev, cache: .Local, inputs: [\"docs/index.md\"], outputs: [\"site/index.html\"]) docs: fn() Err! { … }"
+            }
+          },
+          {
+            "key": "C",
+            "name": "A Core function",
+            "gist": "Delete the parameter and add a public stamp-check function.",
+            "gains": [
+              "No language surface"
+            ],
+            "losses": [
+              "New public API",
+              "No access proof",
+              "Still a cache"
+            ],
+            "proposed": {
+              "code": "#Job(.Dev) docs: fn() Err! {\n    if fs.unchanged(\"site/.docs-digest\", [\"docs/index.md\"])! { return }\n    …\n}"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "The owner ruled out caches except the prebuilt Core. `cache:` has no users. Deleting it removes about 730 lines, a Linux-only proof and an unregistered parameter. #6966 and #6952 c11 get owner rewords.",
+          "gains": [
+            "Every job run is live",
+            "Text matches the shipped rule (I4)",
+            "One mechanism (I8)"
+          ],
+          "losses": [
+            {
+              "loss": "Users write their own skip, and it has no access proof.",
+              "mitigation": "About ten lines with shipped core.files and core.crypto calls, the same on every OS."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "It fits #6966 as written, but it keeps a cache the ruling forbids and a Linux-only proof, for a switch nobody uses."
+            },
+            {
+              "key": "C",
+              "reason": "It is still a cache, it adds public API, and it has no access proof."
+            }
+          ],
+          "tradeoff": "Jobs lose a built-in skip. Every run is live and visible in code."
+        }
+      },
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "Opus55-BallotReviewer-B1r3",
+      "draft": false,
+      "status": "open",
+      "created": "2026-12-01T16:26:21.059Z"
     }
   ],
   "questions": [
@@ -121442,6 +121647,13 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-12-01T16:26:21.059Z",
+      "by": "Orchestrator",
+      "action": "decision.add",
+      "ref": "D-JOB-CACHE1",
+      "note": "What happens to `#Job(cache:)` now that Jet keeps no reuse store"
+    },
     {
       "at": "2026-12-01T16:23:37.023Z",
       "by": "Orchestrator",
