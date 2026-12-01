@@ -380,15 +380,30 @@ sema_expr_function_field: fn(receiver: Type, name: String, method_name: String, 
     true
 }
 
-// Whether `receiver`'s struct declares a field `name` of function type.
+// Whether `receiver`'s struct declares a field `name` of function type. A
+// `#run` stage checks its bodies before any type is checked (its program
+// tables hold no checked types), so a struct the checked tables lack is read
+// at its registered declaration, as a field read reads it.
 sema_expr_struct_field_callable: fn(receiver: Type, name: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     type_name_value: sema_type_graph_base_name(sema_expr_unwrap_tag(receiver)) ?? return false
-    definition: sema_serde_type_definition(environment, program, type_name_value) ?? return false
-    if definition.kind == .Struct(fields, _) {
-        loop field in fields {
-            if field.name == name {
-                return sema_call_type_is_function(sema_call_resolved_type(field.ty, environment, program))
+    if sema_serde_type_definition(environment, program, type_name_value) == .Val(definition) {
+        if definition.kind == .Struct(fields, _) {
+            loop field in fields {
+                if field.name == name {
+                    return sema_call_type_is_function(sema_call_resolved_type(field.ty, environment, program))
+                }
             }
+        }
+        return false
+    }
+    graph: program.registration_graph
+    row: sema_type_resolve_nominal_row_at(graph, receiver, sema_scope_caller_row(environment, graph)) ?? return false
+    shape: sema_scope_nominal_struct(graph, row.module_index, row.row) ?? return false
+    loop field in shape.fields {
+        if field.name == name {
+            names: [loop param in shape.type_params { param.name }]
+            declared: sema_expression_field_owner_type(environment, program, graph.modules[row.module_index].module_identity, field.ty, names)
+            return sema_call_type_is_function(sema_call_resolved_type(declared, environment, program))
         }
     }
     false
