@@ -36,7 +36,7 @@ static void adapters(void){
  Text *wire=text("policy");
  JetString cmd[]={jet_string_static("echo")},names[]={jet_string_static("A"),jet_string_static("ignored")},values[]={jet_string_static("v")}; Spec *s=fields(cmd,names,values,wire);
  assert(s->clear==1&&s->cmd->len==1&&s->set->len==1&&s->remove->len==0&&!s->directories);
- equal(((Text **)s->cmd->data)[0],"echo");
+ const JetString *word=s->cmd->data;assert(jet_string_len(word)==4&&!memcmp(jet_string_data(word),"echo",4));
  assert(s->in&&*s->in==1&&s->out==2&&s->err==1&&*s->timeout==23&&*s->output==99&&!s->cpu&&!s->memory&&!s->files&&!s->terminal);
  assert(s->wire==wire);equal(s->wire,"policy");
  int fd=open("/tmp",O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(fd>=0);

@@ -4,7 +4,7 @@ process_execution_first: fn(spec: I64) -> I64 {
     if (fd_word(cmd, I64{0}) == I64{0}) {
         I64{0}
     } else {
-        fd_word(fd_word(cmd, I64{16}), I64{0})
+        process_text_at(cmd, I64{0})
     }
 }
 
@@ -108,8 +108,8 @@ process_execution_environment: fn(spec: I64, failure: I64) -> I64 {
     ^at: I64{0}
     loop at < fd_word(sets, I64{0}) + fd_word(removes, I64{0}) {
         setting: at < fd_word(sets, I64{0})
-        row: if setting { fd_word(sets, I64{16}) + at * I64{16} } else { fd_word(removes, I64{16}) + (at - fd_word(sets, I64{0})) * I64{8} }
-        key: fd_word(row, I64{0})
+        row: if setting { fd_word(sets, I64{16}) + at * I64{16} } else { I64{0} }
+        key: if setting { fd_word(row, I64{0}) } else { process_text_at(removes, at - fd_word(sets, I64{0})) }
         value: if setting { fd_word(row, I64{8}) } else { I64{0} }
         invalid_name: rt_text_len(key) == I64{0} || process_execution_has(key, I64{0}) || process_execution_has(key, I64{61})
         if (invalid_name || (setting && process_execution_has(value, I64{0}))) {
@@ -154,7 +154,7 @@ process_execution_env_get: fn(env: I64, key: I64) -> I64 {
 
 // `path` is a borrowed PATH value, or 0 for the default search.
 process_execution_candidates: fn(command: I64, path: I64) -> I64 {
-    list: data_sequence_new(I64{0}, I64{8})
+    list: process_text_list_new(I64{0})
     if (process_execution_has(command, I64{47}) || rt_text_len(command) == I64{0}) {
         process_text_list_push(list, command)
         return list
@@ -184,7 +184,7 @@ process_execution_nul_columns: fn(list: I64) -> I64 {
     columns: jet_rt_alloc((length + I64{1}) * I64{8}, I64{8})
     ^at: I64{0}
     loop at < length {
-        fd_put(columns, at * I64{8}, fd_c_path(fd_word(fd_word(list, I64{16}), at * I64{8})))
+        fd_put(columns, at * I64{8}, fd_c_path(process_text_at(list, at)))
         at += I64{1}
     }
     fd_put(columns, length * I64{8}, I64{0})
@@ -194,7 +194,7 @@ process_execution_nul_columns: fn(list: I64) -> I64 {
 process_execution_nul_drop: fn(columns: I64, list: I64) {
     ^at: I64{0}
     loop at < fd_word(list, I64{0}) {
-        jet_rt_free(fd_word(columns, at * I64{8}), rt_text_len(fd_word(fd_word(list, I64{16}), at * I64{8})) + I64{1}, I64{1})
+        jet_rt_free(fd_word(columns, at * I64{8}), rt_text_len(process_text_at(list, at)) + I64{1}, I64{1})
         at += I64{1}
     }
     jet_rt_free(columns, (fd_word(list, I64{0}) + I64{1}) * I64{8}, I64{8})
@@ -399,7 +399,7 @@ process_execution_relaunch: fn(cmd: I64) -> I64 {
     prefix: host_getauxval(HOST_AT_RELAUNCH)
     loaded: host_getauxval(HOST_AT_EXECUTABLE)
     if (prefix == I64{0} || loaded == I64{0}) { return I64{0} }
-    first: fd_word(fd_word(cmd, I64{16}), I64{0})
+    first: process_text_at(cmd, I64{0})
     length: host_startup_byte_length(loaded)
     if (rt_text_len(first) != length) { return I64{0} }
     ^at: I64{0}
@@ -409,7 +409,7 @@ process_execution_relaunch: fn(cmd: I64) -> I64 {
         }
         at += I64{1}
     }
-    list: data_sequence_new(I64{0}, I64{8})
+    list: process_text_list_new(I64{0})
     ^word: prefix
     loop {
         size: host_startup_byte_length(word)
@@ -424,7 +424,7 @@ process_execution_relaunch: fn(cmd: I64) -> I64 {
     process_text_list_push(list, separator)
     at = I64{1}
     loop at < fd_word(cmd, I64{0}) {
-        process_text_list_push(list, fd_word(fd_word(cmd, I64{16}), at * I64{8}))
+        process_text_list_push(list, process_text_at(cmd, at))
         at += I64{1}
     }
     list
@@ -440,7 +440,7 @@ process_execution_launch_native: fn(spec: I64, failure: I64) -> I64 {
     // first, as invalid input.
     ^at: I64{0}
     loop at < fd_word(cmd, I64{0}) {
-        if process_execution_has(fd_word(fd_word(cmd, I64{16}), at * I64{8}), I64{0}) {
+        if process_execution_has(process_text_at(cmd, at), I64{0}) {
             ^_: process_execution_invalid(spec, rt_static_text("nul byte found in provided data"), failure)
             return I64{0}
         }
@@ -487,7 +487,7 @@ process_execution_launch_native: fn(spec: I64, failure: I64) -> I64 {
     }
     env: process_execution_environment(spec, failure)
     if (env == I64{0}) { return I64{0} }
-    env_list: data_sequence_new(I64{0}, I64{8})
+    env_list: process_text_list_new(I64{0})
     at = I64{0}
     loop at < fd_word(env, I64{0}) {
         row: wrapping(fd_word(env, I64{16}) + at * I64{16})
@@ -501,7 +501,7 @@ process_execution_launch_native: fn(spec: I64, failure: I64) -> I64 {
     }
     relaunch: process_execution_relaunch(cmd)
     words: if (relaunch == I64{0}) { cmd } else { relaunch }
-    first: fd_word(fd_word(words, I64{16}), I64{0})
+    first: process_text_at(words, I64{0})
     candidates: process_execution_candidates(first, process_execution_env_get(env, rt_static_text("PATH")))
     process_text_list_drop(env, true)
     candidate_columns: process_execution_nul_columns(candidates)

@@ -52,7 +52,7 @@ extern Text *jet_rt_string_from_static(const void *, int64_t);
 extern void jet_rt_string_drop(Text *);
 extern int64_t jet_int_owned_to_i64(int64_t);
 extern void jet_rt_int_drop(int64_t);
-extern Spec *jet_std_process_cmd(Text *const *, int64_t);
+extern Spec *jet_std_process_cmd(const JetString *, int64_t);
 extern Spec *jet_process_spec_stdout(Spec *, int64_t);
 extern Spec *jet_process_spec_stderr(Spec *, int64_t);
 extern Spec *jet_process_spec_timeout(Spec *, int64_t);
@@ -156,12 +156,13 @@ static Spec *replace(Spec *old, Spec *next) {
     return next;
 }
 
-static Spec *spec_texts(Text **words, int64_t n) { return jet_std_process_cmd(words, n); }
+// The command's words are a List of String values the spec copies.
+static Spec *spec_texts(const JetString *words, int64_t n) { return jet_std_process_cmd(words, n); }
 
 static Spec *spec_of(const char *const *words, int64_t n) {
-    Text *arr[8];
+    JetString arr[8];
     check(n <= 8, "spec words fit");
-    for (int64_t i = 0; i < n; ++i) arr[i] = txt(words[i]);
+    for (int64_t i = 0; i < n; ++i) arr[i] = jet_string_static(words[i]);
     return spec_texts(arr, n);
 }
 
@@ -425,7 +426,7 @@ int main(int argc, char **argv, char **envp) {
 
     // 11. NUL byte inside a command word: InvalidInput/Resolve.
     {
-        Text *words[2] = { txt("/bin/sh"), jet_rt_string_from_static("a\0b", 3) };
+        JetString words[2] = { jet_string_static("/bin/sh"), jet_string_borrow("a\0b", 3, NULL) };
         Spec *s = spec_texts(words, 2);
         ProcessReceipt *r = NULL;
         IOError *e = NULL;

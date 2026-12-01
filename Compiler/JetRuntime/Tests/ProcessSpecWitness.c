@@ -7,11 +7,14 @@
 #include <string.h>
 #include "JetStringValue.h"
 typedef struct { unsigned char *data; int64_t len, capacity; } Text;
+// Set rows are [name, value] text handles; the command and the removal names
+// are Lists of String values, as in a program's List[String].
 typedef struct { int64_t len, capacity; Text **data; } List;
+typedef struct { int64_t len, capacity; JetString *data; } Values;
 typedef struct { int64_t cols, rows, mode; } Policy;
 typedef struct { int64_t len, capacity; int64_t *data; } Words;
 typedef struct {
-    List *cmd; Text *cwd; int64_t env_clear; List *env_set, *env_remove;
+    Values *cmd; Text *cwd; int64_t env_clear; List *env_set; Values *env_remove;
     int64_t *in; int64_t out, err; int64_t *timeout, *output, *cpu, *memory, *files;
     int64_t detached; Policy *terminal; Text *wire; List *directories; int64_t parent_death; Words *cpu_affinity; int64_t io_class, io_level, memory_scope, memory_scope_bytes, keep_refusal;
 } Spec;
@@ -25,7 +28,7 @@ extern int64_t jet_int_owned_from_i64(int64_t);
 extern int64_t jet_int_add(int64_t,int64_t);
 extern int64_t jet_int_sub(int64_t,int64_t);
 extern void jet_rt_int_drop(int64_t);
-extern Spec *jet_std_process_cmd(Text *const *,int64_t);
+extern Spec *jet_std_process_cmd(const JetString *,int64_t);
 extern Spec *jet_rt_handle_clone_process_spec(const Spec *);
 extern void jet_rt_handle_drop_process_spec(Spec *);
 extern bool jet_rt_handle_eq_process_spec(const Spec *,const Spec *);
@@ -83,14 +86,19 @@ static Text *flipped(Text *t) {
     memcpy(raw,t->data,(size_t)t->len); raw[0]^=1;
     return jet_rt_string_from_static(raw,t->len);
 }
-static void watch_list(List *list,bool pairs) {
+static void watch_list(List *list) {
     watch(list,24,8);
-    if(list->capacity) watch(list->data,list->capacity*(pairs?16:8),8);
-    for(int64_t i=0;i<list->len*(pairs?2:1);++i) watch_text(list->data[i]);
+    if(list->capacity) watch(list->data,list->capacity*16,8);
+    for(int64_t i=0;i<list->len*2;++i) watch_text(list->data[i]);
+}
+static void watch_values(Values *list) {
+    watch(list,24,8);
+    if(list->capacity) watch(list->data,list->capacity*24,8);
+    for(int64_t i=0;i<list->len;++i) jet_string_watch_blocks(&list->data[i],watch);
 }
 static void watch_spec(Spec *s) {
-    watch(s,sizeof(Spec),8); watch_list(s->cmd,false); watch_text(s->cwd);
-    watch_list(s->env_set,true); watch_list(s->env_remove,false);
+    watch(s,sizeof(Spec),8); watch_values(s->cmd); watch_text(s->cwd);
+    watch_list(s->env_set); watch_values(s->env_remove);
     if(s->in) watch(s->in,8,8);
     int64_t *limits[]={s->timeout,s->output,s->cpu,s->memory,s->files};
     for(size_t i=0;i<5;++i) if(limits[i]) watch(limits[i],8,8);
@@ -101,6 +109,8 @@ static void watch_spec(Spec *s) {
 static void done(void) { assert(intercepted>0); for(size_t i=0;i<count;++i) assert(watched[i].frees==1); count=0; }
 static Text *text(const char *s) { return jet_rt_string_from_static(s,(int64_t)strlen(s)); }
 static void bytes(Text *t,const char *s) { assert(t->len==(int64_t)strlen(s)); assert(memcmp(t->data,s,(size_t)t->len)==0); }
+static bool value_bytes(const JetString *v,const void *s,size_t n) { return jet_string_len(v)==(int64_t)n && memcmp(jet_string_data(v),s,n)==0; }
+static bool value_is(const JetString *v,const char *s) { return value_bytes(v,s,strlen(s)); }
 // The render is a String value the caller owns.
 static void shows(const Spec *s,const char *expected) {
     JetString v=jet_rt_handle_show_process_spec(s);
@@ -123,12 +133,13 @@ static void clone_cases(void) {
     Spec *a=jet_std_process_cmd(NULL,0); defaults(a);
     shows(a,"ProcessSpec([])");
     Text *arg=text("run"), *cwd=text("/secret"), *name=text("TOKEN"), *value=text("credential"), *other=text("PATH"), *gone=text("GONE");
-    Spec *b=jet_process_spec_arg(own(a),arg); defaults(a); assert(b!=a && b->cmd->len==1 && b->cmd->data[0]==arg && owners(arg)==2); bytes(b->cmd->data[0],"run");
+    // A short word is copied into the command inline; the caller's text keeps its one owner.
+    Spec *b=jet_process_spec_arg(own(a),arg); defaults(a); assert(b!=a && b->cmd->len==1 && jet_string_is_inline(&b->cmd->data[0]) && owners(arg)==1); assert(value_is(&b->cmd->data[0],"run"));
     replace(&b,jet_process_spec_cwd(b,cwd)); replace(&b,jet_process_spec_env(b,name,arg)); replace(&b,jet_process_spec_env(b,gone,value));
     // The last env for a name wins: its earlier row is forgotten and the new row is appended.
     replace(&b,jet_process_spec_env(b,name,value)); assert(b->env_set->len==2 && b->env_set->data[0]==gone && b->env_set->data[2]==name && b->env_set->data[3]==value);
     // env_remove forgets the earlier set row for its name.
-    replace(&b,jet_process_spec_env_remove(b,gone)); assert(b->env_set->len==1 && b->env_set->data[0]==name && b->env_remove->len==1 && b->env_remove->data[0]==gone);
+    replace(&b,jet_process_spec_env_remove(b,gone)); assert(b->env_set->len==1 && b->env_set->data[0]==name && b->env_remove->len==1 && value_is(&b->env_remove->data[0],"GONE"));
     replace(&b,jet_process_spec_env(b,other,arg)); assert(b->env_set->len==2 && b->env_set->data[2]==other && b->env_set->data[3]==arg);
     replace(&b,jet_process_spec_env_clear(b)); replace(&b,jet_process_spec_detached(b));
     replace(&b,jet_process_spec_stdin(b,0)); replace(&b,jet_process_spec_stdout(b,1)); replace(&b,jet_process_spec_stderr(b,0));
@@ -143,13 +154,16 @@ static void clone_cases(void) {
     b->wire=text("hidden-policy");
     Spec *c=jet_rt_handle_clone_process_spec(b); assert(c!=b && jet_rt_handle_eq_process_spec(b,c));
     // The clone reallocates the record, lists and boxed words and shares every text by owner count.
-    assert(c->cmd!=b->cmd && c->cmd->data!=b->cmd->data && c->cmd->data[0]==b->cmd->data[0] && owners(arg)==5);
+    assert(c->cmd!=b->cmd && c->cmd->data!=b->cmd->data && value_is(&c->cmd->data[0],"run") && owners(arg)==3);
     assert(c->cwd==b->cwd && owners(cwd)==3 && c->env_set->data[0]==b->env_set->data[0] && c->env_set->data[1]==b->env_set->data[1]);
-    assert(c->env_remove->data[0]==b->env_remove->data[0] && owners(name)==3 && owners(value)==3 && owners(other)==3 && owners(gone)==3);
+    assert(value_is(&c->env_remove->data[0],"GONE") && owners(name)==3 && owners(value)==3 && owners(other)==3 && owners(gone)==1);
     assert(c->in!=b->in && c->output!=b->output && c->terminal!=b->terminal && c->wire==b->wire && owners(c->wire)==2);
     // Every stored field, including omitted secrets and optional presence, participates.
-    Text **slots[]={&c->cmd->data[0],&c->cwd,&c->env_set->data[0],&c->env_set->data[1],&c->env_remove->data[0],&c->wire};
-    for(size_t i=0;i<6;++i) { Text *kept=*slots[i],*diff=flipped(kept); *slots[i]=diff; assert(!jet_rt_handle_eq_process_spec(b,c)); *slots[i]=kept; jet_rt_string_drop(diff); }
+    Text **slots[]={&c->cwd,&c->env_set->data[0],&c->env_set->data[1],&c->wire};
+    for(size_t i=0;i<4;++i) { Text *kept=*slots[i],*diff=flipped(kept); *slots[i]=diff; assert(!jet_rt_handle_eq_process_spec(b,c)); *slots[i]=kept; jet_rt_string_drop(diff); }
+    // A short value holds its bytes inline, so a flipped copy owns nothing.
+    JetString *values[]={&c->cmd->data[0],&c->env_remove->data[0]};
+    for(size_t i=0;i<2;++i) { JetString kept=*values[i]; assert(jet_string_is_inline(&kept)); ((unsigned char *)values[i])[0]^=1; assert(!jet_rt_handle_eq_process_spec(b,c)); *values[i]=kept; }
     // Rows keep insertion order: the same rows swapped are a different spec.
     Text *swap=c->env_set->data[0]; c->env_set->data[0]=c->env_set->data[2]; c->env_set->data[2]=swap;
     swap=c->env_set->data[1]; c->env_set->data[1]=c->env_set->data[3]; c->env_set->data[3]=swap;
@@ -252,18 +266,17 @@ static void memory_scope(void) {
 }
 static void modes_and_debug(void) {
     static const unsigned char raw[]={'\0','\t','\n','\r','"','\\','\'',0xcc,0x81};
-    Text *input=jet_rt_string_from_static(raw,(int64_t)sizeof(raw)); Text *plain=text("x"); Text *args[]={input,plain};
-    Spec *a=jet_std_process_cmd(args,2); assert(a->cmd->data[0]==input && owners(input)==2);
+    Text *input=jet_rt_string_from_static(raw,(int64_t)sizeof(raw)); Text *plain=text("x");
+    JetString args[]={jet_string_of_handle(input),jet_string_of_handle(plain)};
+    // The command's elements are String values; a short one (inline) is
+    // copied into the list, so the caller's texts keep their one owner.
+    Spec *a=jet_std_process_cmd(args,2); assert(jet_string_is_inline(&a->cmd->data[0]) && value_bytes(&a->cmd->data[0],raw,sizeof(raw)) && owners(input)==1);
     shows(a,"ProcessSpec([\"\\0\\t\\n\\r\\\"\\\\'\\u{301}\", \"x\"])");
-    // The extension's elements are String values; a short one (inline) is
-    // copied into a handle of its own.
-    JetString values[]={jet_string_of_handle(input),jet_string_of_handle(plain)};
-    Spec *extended=jet_process_spec_args_extend(own(a),values,2); assert(a->cmd->len==2 && extended->cmd->len==4);
-    assert(extended->cmd->data[0]==input && extended->cmd->data[2]!=input && owners(input)==3);
-    assert(extended->cmd->data[2]->len==(int64_t)sizeof(raw) && !memcmp(extended->cmd->data[2]->data,raw,sizeof(raw)));
+    Spec *extended=jet_process_spec_args_extend(own(a),args,2); assert(a->cmd->len==2 && extended->cmd->len==4);
+    assert(value_bytes(&extended->cmd->data[0],raw,sizeof(raw)) && value_bytes(&extended->cmd->data[2],raw,sizeof(raw)) && value_is(&extended->cmd->data[3],"x") && owners(input)==1);
     jet_rt_handle_drop_process_spec(extended);
     extended=jet_process_spec_args_extend(own(a),NULL,9); assert(jet_rt_handle_eq_process_spec(a,extended)); jet_rt_handle_drop_process_spec(extended);
-    extended=jet_process_spec_args_extend(own(a),values,-1); assert(jet_rt_handle_eq_process_spec(a,extended)); jet_rt_handle_drop_process_spec(extended);
+    extended=jet_process_spec_args_extend(own(a),args,-1); assert(jet_rt_handle_eq_process_spec(a,extended)); jet_rt_handle_drop_process_spec(extended);
     Spec *empty=jet_std_process_cmd(NULL,9); defaults(empty); jet_rt_handle_drop_process_spec(empty);
     empty=jet_std_process_cmd(args,-1); defaults(empty); jet_rt_handle_drop_process_spec(empty);
     for(int64_t mode=0;mode<3;++mode) {

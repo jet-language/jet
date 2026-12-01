@@ -573,56 +573,85 @@ coll_i64_select: fn(n: I64, data_value: I64, length: I64, out_data: I64, largest
 }
 
 // Insertion-ordered paired lists: keys at 0, values at 24, each a native
-// [len, cap, data] header. String slots own independent E4 text handles.
-coll_pair_new: fn(capacity: I64) -> I64 {
+// [len, cap, data] header. Keys are String values (RT_TEXT_VALUE_BYTES
+// apart); a Counter's values are its counts (8-byte words), an OrderedMap's
+// and a Layer's are String values.
+coll_pair_new: fn(capacity: I64, value_stride: I64) -> I64 {
     pair: jet_rt_alloc(I64{48}, I64{8})
     coll_zero(pair, I64{48})
     if (capacity != I64{0}) {
         trap_store(wrapping(pair + I64{8}), capacity)
-        trap_store(wrapping(pair + I64{16}), jet_rt_alloc(capacity * I64{8}, I64{8}))
+        trap_store(wrapping(pair + I64{16}), jet_rt_alloc(capacity * RT_TEXT_VALUE_BYTES, I64{8}))
         trap_store(wrapping(pair + I64{32}), capacity)
-        trap_store(wrapping(pair + I64{40}), jet_rt_alloc(capacity * I64{8}, I64{8}))
+        trap_store(wrapping(pair + I64{40}), jet_rt_alloc(capacity * value_stride, I64{8}))
     }
     pair
 }
 
-coll_pair_append: fn(pair: I64, key: I64, value: I64) {
+// The address of key `at`'s String value.
+coll_pair_key: fn(pair: I64, at: I64) -> I64 { wrapping(trap_word(wrapping(pair + I64{16})) + at * RT_TEXT_VALUE_BYTES) }
+
+// The address of value `at`'s String value (an OrderedMap or a Layer).
+coll_pair_text: fn(pair: I64, at: I64) -> I64 { wrapping(trap_word(wrapping(pair + I64{40})) + at * RT_TEXT_VALUE_BYTES) }
+
+// The address of count `at` (a Counter).
+coll_pair_count: fn(pair: I64, at: I64) -> I64 { wrapping(trap_word(wrapping(pair + I64{40})) + at * I64{8}) }
+
+coll_pair_grow: fn(pair: I64) {
     length: trap_word(pair)
-    trap_store(wrapping(trap_word(wrapping(pair + I64{16})) + length * I64{8}), key)
-    trap_store(wrapping(trap_word(wrapping(pair + I64{40})) + length * I64{8}), value)
     trap_store(pair, length + I64{1})
     trap_store(wrapping(pair + I64{24}), length + I64{1})
 }
 
-coll_text_list_drop: fn(header: I64, strings: Bool) {
+// Appends clones of the texts `key` and `value` within the capacity.
+coll_pair_append_text: fn(pair: I64, key: I64, value: I64) {
+    length: trap_word(pair)
+    jet_rt_string_clone_into(coll_pair_key(pair, length), key)
+    jet_rt_string_clone_into(coll_pair_text(pair, length), value)
+    coll_pair_grow(pair)
+}
+
+// Appends a clone of the text `key` with `count` within the capacity.
+coll_pair_append_count: fn(pair: I64, key: I64, count: I64) {
+    length: trap_word(pair)
+    jet_rt_string_clone_into(coll_pair_key(pair, length), key)
+    trap_store(coll_pair_count(pair, length), count)
+    coll_pair_grow(pair)
+}
+
+// Drops a [len, cap, data] header's String values and frees its data.
+coll_text_list_drop: fn(header: I64) {
     length: trap_word(header)
     capacity: trap_word(wrapping(header + I64{8}))
     data_value: trap_word(wrapping(header + I64{16}))
-    if strings {
-        ^at: I64{0}
-        loop at < length {
-            jet_rt_string_drop(trap_word(wrapping(data_value + at * I64{8})))
-            at += I64{1}
-        }
+    ^at: I64{0}
+    loop at < length {
+        jet_rt_string_drop(wrapping(data_value + at * RT_TEXT_VALUE_BYTES))
+        at += I64{1}
     }
-    if (capacity != I64{0}) { jet_rt_free(data_value, capacity * I64{8}, I64{8}) }
+    if (capacity != I64{0}) { jet_rt_free(data_value, capacity * RT_TEXT_VALUE_BYTES, I64{8}) }
+}
+
+// Frees a [len, cap, data] header's data of 8-byte words.
+coll_word_list_drop: fn(header: I64) {
+    capacity: trap_word(wrapping(header + I64{8}))
+    if (capacity != I64{0}) { jet_rt_free(trap_word(wrapping(header + I64{16})), capacity * I64{8}, I64{8}) }
 }
 
 coll_pair_drop: fn(pair: I64, numeric: Bool) {
     if (pair == I64{0}) {
         return
     }
-    coll_text_list_drop(pair, true)
-    coll_text_list_drop(wrapping(pair + I64{24}), !numeric)
+    coll_text_list_drop(pair)
+    if numeric { coll_word_list_drop(wrapping(pair + I64{24})) } else { coll_text_list_drop(wrapping(pair + I64{24})) }
     jet_rt_free(pair, I64{48}, I64{8})
 }
 
 coll_pair_find: fn(pair: I64, key: I64) -> I64 {
     length: trap_word(pair)
-    keys: trap_word(wrapping(pair + I64{16}))
     ^at: I64{0}
     loop at < length {
-        if jet_rt_string_eq(trap_word(wrapping(keys + at * I64{8})), key) { return at }
+        if jet_rt_string_eq(coll_pair_key(pair, at), key) { return at }
         at += I64{1}
     }
     I64{-1}
@@ -630,26 +659,25 @@ coll_pair_find: fn(pair: I64, key: I64) -> I64 {
 
 coll_pair_copy: fn(pair: I64, numeric: Bool) -> I64 {
     length: trap_word(pair)
-    result: coll_pair_new(length)
-    keys: trap_word(wrapping(pair + I64{16}))
-    values: trap_word(wrapping(pair + I64{40}))
+    result: coll_pair_new(length, if numeric { I64{8} } else { RT_TEXT_VALUE_BYTES })
     ^at: I64{0}
     loop at < length {
-        value: trap_word(wrapping(values + at * I64{8}))
-        coll_pair_append(result, rt_text_clone(trap_word(wrapping(keys + at * I64{8}))), if numeric { value } else { rt_text_clone(value) })
+        if numeric { coll_pair_append_count(result, coll_pair_key(pair, at), trap_word(coll_pair_count(pair, at))) } else {
+            coll_pair_append_text(result, coll_pair_key(pair, at), coll_pair_text(pair, at))
+        }
         at += I64{1}
     }
     result
 }
 
-// A clone of the header's text column as a fresh column of String values.
+// A clone of the header's String values as a fresh column at `out_data`.
 coll_text_list_copy: fn(header: I64, out_data: I64) -> I64 {
     length: trap_word(header)
     data_value: trap_word(wrapping(header + I64{16}))
     result: coll_text_output(length, out_data)
     ^at: I64{0}
     loop at < length {
-        jet_rt_string_clone_into(wrapping(result + at * RT_TEXT_VALUE_BYTES), trap_word(wrapping(data_value + at * I64{8})))
+        jet_rt_string_clone_into(wrapping(result + at * RT_TEXT_VALUE_BYTES), wrapping(data_value + at * RT_TEXT_VALUE_BYTES))
         at += I64{1}
     }
     length
@@ -661,7 +689,7 @@ coll_text_output: fn(length: I64, out_data: I64) -> I64 {
     data_value
 }
 
-#Export(c) jet_coll_ordered_map: fn() -> I64 { coll_pair_new(I64{0}) }
+#Export(c) jet_coll_ordered_map: fn() -> I64 { coll_pair_new(I64{0}, RT_TEXT_VALUE_BYTES) }
 
 #Export(c) jet_rt_handle_drop_jet_ordered_map: fn(map: I64) { coll_pair_drop(map, false) }
 
@@ -676,7 +704,7 @@ coll_text_output: fn(length: I64, out_data: I64) -> I64 {
 #Export(c) jet_coll_map_get: fn(map: I64, key: I64, some: I64) -> I64 {
     at: coll_pair_find(map, key)
     if (at == I64{-1}) { return I64{0} }
-    jet_rt_string_clone_into(some, trap_word(wrapping(trap_word(wrapping(map + I64{40})) + at * I64{8})))
+    jet_rt_string_clone_into(some, coll_pair_text(map, at))
     I64{1}
 }
 
@@ -691,38 +719,32 @@ coll_text_output: fn(length: I64, out_data: I64) -> I64 {
 #Export(c) jet_coll_map_set: fn(map: I64, key: I64, value: I64) -> I64 {
     length: trap_word(map)
     found: coll_pair_find(map, key)
-    result: coll_pair_new(length + (if (found == I64{-1}) { I64{1} } else { I64{0} }))
-    keys: trap_word(wrapping(map + I64{16}))
-    values: trap_word(wrapping(map + I64{40}))
+    result: coll_pair_new(length + (if (found == I64{-1}) { I64{1} } else { I64{0} }), RT_TEXT_VALUE_BYTES)
     ^at: I64{0}
     loop at < length {
-        stored_key: trap_word(wrapping(keys + at * I64{8}))
-        stored_value: trap_word(wrapping(values + at * I64{8}))
-        same: jet_rt_string_eq(stored_key, key)
-        coll_pair_append(result, rt_text_clone(if same { key } else { stored_key }), rt_text_clone(if same { value } else { stored_value }))
+        same: at == found
+        coll_pair_append_text(result, if same { key } else { coll_pair_key(map, at) }, if same { value } else { coll_pair_text(map, at) })
         at += I64{1}
     }
     if (found == I64{-1}) {
-        coll_pair_append(result, rt_text_clone(key), rt_text_clone(value))
+        coll_pair_append_text(result, key, value)
     }
     result
 }
 
 #Export(c) jet_coll_map_remove: fn(map: I64, key: I64) -> I64 {
     length: trap_word(map)
-    keys: trap_word(wrapping(map + I64{16}))
     ^removed: I64{0}
     ^scan: I64{0}
     loop scan < length {
-        if jet_rt_string_eq(trap_word(wrapping(keys + scan * I64{8})), key) { removed += I64{1} }
+        if jet_rt_string_eq(coll_pair_key(map, scan), key) { removed += I64{1} }
         scan += I64{1}
     }
-    result: coll_pair_new(length - removed)
-    values: trap_word(wrapping(map + I64{40}))
+    result: coll_pair_new(length - removed, RT_TEXT_VALUE_BYTES)
     ^at: I64{0}
     loop at < length {
-        if !jet_rt_string_eq(trap_word(wrapping(keys + at * I64{8})), key) {
-            coll_pair_append(result, rt_text_clone(trap_word(wrapping(keys + at * I64{8}))), rt_text_clone(trap_word(wrapping(values + at * I64{8}))))
+        if !jet_rt_string_eq(coll_pair_key(map, at), key) {
+            coll_pair_append_text(result, coll_pair_key(map, at), coll_pair_text(map, at))
         }
         at += I64{1}
     }
@@ -742,7 +764,7 @@ coll_render_text_items: fn(text: I64, scratch: I64, header: I64) {
     ^at: I64{0}
     loop at < length {
         if (at != I64{0}) { coll_render_word(text, scratch, I64{8236}, I64{2}) }
-        jet_rt_string_builder_push(text, trap_word(wrapping(data_value + at * I64{8})))
+        jet_rt_string_builder_push(text, wrapping(data_value + at * RT_TEXT_VALUE_BYTES))
         at += I64{1}
     }
 }
@@ -789,13 +811,11 @@ coll_i64_sub: fn(left: I64, right: I64) -> I64 {
 }
 
 coll_counter_copy_capacity: fn(counter: I64, capacity: I64) -> I64 {
-    result: coll_pair_new(capacity)
+    result: coll_pair_new(capacity, I64{8})
     length: trap_word(counter)
-    keys: trap_word(wrapping(counter + I64{16}))
-    counts: trap_word(wrapping(counter + I64{40}))
     ^at: I64{0}
     loop at < length {
-        coll_pair_append(result, rt_text_clone(trap_word(wrapping(keys + at * I64{8}))), trap_word(wrapping(counts + at * I64{8})))
+        coll_pair_append_count(result, coll_pair_key(counter, at), trap_word(coll_pair_count(counter, at)))
         at += I64{1}
     }
     result
@@ -803,15 +823,10 @@ coll_counter_copy_capacity: fn(counter: I64, capacity: I64) -> I64 {
 
 coll_counter_remove: fn(counter: I64, index: I64) {
     length: trap_word(counter)
-    keys: trap_word(wrapping(counter + I64{16}))
-    counts: trap_word(wrapping(counter + I64{40}))
-    jet_rt_string_drop(trap_word(wrapping(keys + index * I64{8})))
-    ^at: index
-    loop at + (I64{1}) < length {
-        trap_store(wrapping(keys + at * I64{8}), trap_word(wrapping(keys + (at + I64{1}) * I64{8})))
-        trap_store(wrapping(counts + at * I64{8}), trap_word(wrapping(counts + (at + I64{1}) * I64{8})))
-        at += I64{1}
-    }
+    jet_rt_string_drop(coll_pair_key(counter, index))
+    rest: length - index - I64{1}
+    coll_copy(coll_pair_key(counter, index + I64{1}), coll_pair_key(counter, index), rest * RT_TEXT_VALUE_BYTES)
+    coll_copy(coll_pair_count(counter, index + I64{1}), coll_pair_count(counter, index), rest * I64{8})
     trap_store(counter, length - I64{1})
     trap_store(wrapping(counter + I64{24}), length - I64{1})
 }
@@ -819,27 +834,25 @@ coll_counter_remove: fn(counter: I64, index: I64) {
 // Apply to our fresh owner in place so a merge/from-list copies each input only
 // once, not once per delta.
 coll_counter_delta: fn(counter: I64, key: I64, amount: I64) {
-    keys: trap_word(wrapping(counter + I64{16}))
-    counts: trap_word(wrapping(counter + I64{40}))
     ^found: false
     ^at: I64{0}
     loop at < trap_word(counter) {
-        if jet_rt_string_eq(trap_word(wrapping(keys + at * I64{8})), key) {
+        if jet_rt_string_eq(coll_pair_key(counter, at), key) {
             found = true
-            next: coll_i64_add(trap_word(wrapping(counts + at * I64{8})), amount)
+            next: coll_i64_add(trap_word(coll_pair_count(counter, at)), amount)
             if (jet_scheduler_native_propagate() != I64{0}) {
                 return
             }
             if (next == I64{0}) { coll_counter_remove(counter, at) } else {
-                trap_store(wrapping(counts + at * I64{8}), next)
+                trap_store(coll_pair_count(counter, at), next)
                 at += I64{1}
             }
         } else { at += I64{1} }
     }
-    if (!found && amount != I64{0}) { coll_pair_append(counter, rt_text_clone(key), amount) }
+    if (!found && amount != I64{0}) { coll_pair_append_count(counter, key, amount) }
 }
 
-#Export(c) jet_coll_counter: fn() -> I64 { coll_pair_new(I64{0}) }
+#Export(c) jet_coll_counter: fn() -> I64 { coll_pair_new(I64{0}, I64{8}) }
 
 #Export(c) jet_rt_handle_drop_jet_counter: fn(counter: I64) { coll_pair_drop(counter, true) }
 
@@ -851,7 +864,7 @@ coll_counter_delta: fn(counter: I64, key: I64, amount: I64) {
 
 // The keys' column holds String values.
 #Export(c) jet_coll_counter_from: fn(keys: I64, length: I64) -> I64 {
-    result: coll_pair_new(length)
+    result: coll_pair_new(length, I64{8})
     ^at: I64{0}
     loop at < length {
         coll_counter_delta(result, wrapping(keys + at * RT_TEXT_VALUE_BYTES), I64{1})
@@ -885,7 +898,7 @@ coll_counter_delta: fn(counter: I64, key: I64, amount: I64) {
 
 coll_counter_get: fn(counter: I64, key: I64) -> I64 {
     at: coll_pair_find(counter, key)
-    if (at == I64{-1}) { I64{0} } else { trap_word(wrapping(trap_word(wrapping(counter + I64{40})) + at * I64{8})) }
+    if (at == I64{-1}) { I64{0} } else { trap_word(coll_pair_count(counter, at)) }
 }
 
 #Export(c) jet_coll_counter_get: fn(counter: I64, key: I64) -> I64 {
@@ -917,7 +930,6 @@ coll_counter_get: fn(counter: I64, key: I64) -> I64 {
 
 #Export(c) jet_coll_counter_elements: fn(counter: I64, out_data: I64) -> I64 {
     length: trap_word(counter)
-    keys: trap_word(wrapping(counter + I64{16}))
     counts: trap_word(wrapping(counter + I64{40}))
     ^total: I64{0}
     ^at: I64{0}
@@ -936,7 +948,7 @@ coll_counter_get: fn(counter: I64, key: I64) -> I64 {
         count: trap_word(wrapping(counts + at * I64{8}))
         ^repeat: I64{0}
         loop repeat < count {
-            jet_rt_string_clone_into(wrapping(result + written * RT_TEXT_VALUE_BYTES), trap_word(wrapping(keys + at * I64{8})))
+            jet_rt_string_clone_into(wrapping(result + written * RT_TEXT_VALUE_BYTES), coll_pair_key(counter, at))
             written += I64{1}
             repeat += I64{1}
         }
@@ -948,12 +960,11 @@ coll_counter_get: fn(counter: I64, key: I64) -> I64 {
 #Export(c) jet_coll_counter_most_common: fn(counter: I64, k: I64) -> I64 {
     length: trap_word(counter)
     limit: if (k < I64{0} || k > length) { length } else { k }
-    result: coll_pair_new(limit)
+    result: coll_pair_new(limit, I64{8})
     if (limit == I64{0}) { return result }
     bytes: length / I64{8} + (if (length % I64{8} == I64{0}) { I64{0} } else { I64{1} })
     used: jet_rt_alloc(bytes, I64{1})
     coll_zero(used, bytes)
-    keys: trap_word(wrapping(counter + I64{16}))
     counts: trap_word(wrapping(counter + I64{40}))
     ^pick: I64{0}
     loop pick < limit {
@@ -970,7 +981,7 @@ coll_counter_get: fn(counter: I64, key: I64) -> I64 {
         }
         address: wrapping(used + best / I64{8})
         trap_put(address, trap_byte(address) | (I64{1} << (best % I64{8})))
-        coll_pair_append(result, rt_text_clone(trap_word(wrapping(keys + best * I64{8}))), trap_word(wrapping(counts + best * I64{8})))
+        coll_pair_append_count(result, coll_pair_key(counter, best), trap_word(wrapping(counts + best * I64{8})))
         pick += I64{1}
     }
     jet_rt_free(used, bytes, I64{1})
@@ -979,7 +990,6 @@ coll_counter_get: fn(counter: I64, key: I64) -> I64 {
 
 coll_counter_merge: fn(left: I64, right: I64, subtract: Bool) -> I64 {
     result: coll_counter_copy_capacity(left, trap_word(left) + trap_word(right))
-    keys: trap_word(wrapping(right + I64{16}))
     counts: trap_word(wrapping(right + I64{40}))
     ^at: I64{0}
     loop at < trap_word(right) {
@@ -989,7 +999,7 @@ coll_counter_merge: fn(left: I64, right: I64, subtract: Bool) -> I64 {
             jet_rt_handle_drop_jet_counter(result)
             return I64{0}
         }
-        coll_counter_delta(result, trap_word(wrapping(keys + at * I64{8})), amount)
+        coll_counter_delta(result, coll_pair_key(right, at), amount)
         if (jet_scheduler_native_propagate() != I64{0}) {
             jet_rt_handle_drop_jet_counter(result)
             return I64{0}
@@ -1036,30 +1046,30 @@ coll_counter_render: fn(counter: I64) -> I64 {
 
 // Native Chain owns a list of inline 48-byte Layer pairs. Each Layer keeps both
 // input lengths, matching (not layer_from's Core source normalization). Only
-// matching an unpaired key raises bounds. The layer holds handles: clones of
-// the input columns' String values.
+// matching an unpaired key raises bounds. The layer's two columns hold clones
+// of the input columns' String values.
 coll_layer_init: fn(layer: I64, keys: I64, key_count: I64, values: I64, value_count: I64) {
     coll_zero(layer, I64{48})
     trap_store(layer, key_count)
     trap_store(wrapping(layer + I64{8}), key_count)
     trap_store(wrapping(layer + I64{24}), value_count)
     trap_store(wrapping(layer + I64{32}), value_count)
-    owned_keys: coll_i64_output(key_count, wrapping(layer + I64{16}))
-    owned_values: coll_i64_output(value_count, wrapping(layer + I64{40}))
+    owned_keys: coll_text_output(key_count, wrapping(layer + I64{16}))
+    owned_values: coll_text_output(value_count, wrapping(layer + I64{40}))
     ^at: I64{0}
     loop at < key_count {
-        trap_store(wrapping(owned_keys + at * I64{8}), rt_text_clone(wrapping(keys + at * RT_TEXT_VALUE_BYTES)))
+        jet_rt_string_clone_into(wrapping(owned_keys + at * RT_TEXT_VALUE_BYTES), wrapping(keys + at * RT_TEXT_VALUE_BYTES))
         at += I64{1}
     }
     at = I64{0}
     loop at < value_count {
-        trap_store(wrapping(owned_values + at * I64{8}), rt_text_clone(wrapping(values + at * RT_TEXT_VALUE_BYTES)))
+        jet_rt_string_clone_into(wrapping(owned_values + at * RT_TEXT_VALUE_BYTES), wrapping(values + at * RT_TEXT_VALUE_BYTES))
         at += I64{1}
     }
 }
 
-// A layer's two columns are handle lists ([len, cap, data] at +0 and +24);
-// a copy shares each handle by owner count.
+// A layer's two columns are String value lists ([len, cap, data] at +0
+// and +24); a copy clones each value.
 coll_layer_copy_into: fn(layer: I64, target: I64) {
     data_text_list_copy_into(layer, target)
     data_text_list_copy_into(wrapping(layer + I64{24}), wrapping(target + I64{24}))
@@ -1107,8 +1117,8 @@ coll_chain_new: fn(length: I64) -> I64 {
     data_value: trap_word(wrapping(chain + I64{16}))
     ^at: I64{0}
     loop at < length {
-        coll_text_list_drop(wrapping(data_value + at * I64{48}), true)
-        coll_text_list_drop(wrapping(wrapping(data_value + at * I64{48}) + I64{24}), true)
+        coll_text_list_drop(wrapping(data_value + at * I64{48}))
+        coll_text_list_drop(wrapping(wrapping(data_value + at * I64{48}) + I64{24}))
         at += I64{1}
     }
     if (capacity != I64{0}) { jet_rt_free(data_value, capacity * I64{48}, I64{8}) }
@@ -1130,7 +1140,8 @@ coll_chain_new: fn(length: I64) -> I64 {
     result
 }
 
-// Borrowed nullable E4 text: contains must not allocate a discarded get result.
+// The address of the borrowed String value `key` names in the first layer
+// that has it, or 0: contains must not allocate a discarded get result.
 coll_chain_value: fn(chain: I64, key: I64) -> I64 {
     length: trap_word(chain)
     data_value: trap_word(wrapping(chain + I64{16}))
@@ -1145,7 +1156,7 @@ coll_chain_value: fn(chain: I64, key: I64) -> I64 {
                 if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
                 return I64{0}
             }
-            return trap_word(wrapping(trap_word(wrapping(layer + I64{40})) + found * I64{8}))
+            return coll_pair_text(layer, found)
         }
         at += I64{1}
     }

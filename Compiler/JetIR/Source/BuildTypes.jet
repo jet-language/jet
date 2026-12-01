@@ -1112,9 +1112,8 @@ ir_process_member: fn(m: ^IRModule, p: IRProgram, ty: Type, name: String) -> IRM
     row: ir_value_type(^m, p, declared) ?? return None
     kind: m.types[row].kind
     if handle.runtime == "JetTestSuite" && kind != .Int { return None }
-    // A String field's word is a runtime text handle, read through the
-    // handle's field export (ir_handle_field), which copies it out; so is a
-    // List of String's, whose elements are handle words ("List.Text").
+    // A String field, and a List of String's ("List.Text"), is read through
+    // the handle's field export (ir_handle_field), which copies it out.
     if ir_text_row(m, row) { return None }
     if ir_untag(declared) == .List(item) {
         if ir_untag(item) == .String { return None }
@@ -1135,10 +1134,10 @@ ir_process_member: fn(m: ^IRModule, p: IRProgram, ty: Type, name: String) -> IRM
 // address it returns, a String or converted carrier through the header it
 // writes into a frame slot, a nested handle as the word it returns, an
 // optional handle as a selector with a retained payload it writes, a derived
-// "Text.Owned" String as the fresh value it writes into a frame cell, a
-// "List.Text" List of String as the fresh List of values it writes into a
-// frame slot. The handle keeps a lent field, so the read is copied out
-// before a fresh `base` is released.
+// "Text.Owned" String as the fresh value it writes into a frame cell. A
+// "List.Text" List of String is a lent header like any other carrier. The
+// handle keeps a lent field, so the read is copied out before a fresh `base`
+// is released.
 // -2 when the handle lends no such field.
 ir_handle_field: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, base: Int, name: String, field_ty: Type, span: Span) -> Int {
     if !ir_is_handle(m, b.f.slot_type[base]) { return -2 }
@@ -1170,13 +1169,6 @@ ir_handle_field: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, base: I
     if lent.kind == "Text.Owned" {
         value: ir_fresh_temp(m, ^b, row)
         ir_emit(^b.f, IROp.StackAddress, value, 24, 8, -1, b.line)
-        _: ir_runtime(^m, ^b, symbol, [Int]{base, value}, -1)
-        ir_release(m, ^b, base)
-        return value
-    }
-    if lent.kind == "List.Text" {
-        value: ir_fresh_temp(m, ^b, row)
-        ir_emit(^b.f, IROp.StackAddress, value, lent.header_bytes, 8, -1, b.line)
         _: ir_runtime(^m, ^b, symbol, [Int]{base, value}, -1)
         ir_release(m, ^b, base)
         return value
