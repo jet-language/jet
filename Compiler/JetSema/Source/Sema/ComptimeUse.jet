@@ -200,12 +200,11 @@ sema_graph_scan: fn(scan: ^^SemaGraphScan, workers: Int) -> SemaGraphScanDone Er
         loop position in 0..<owned.rows.len() {
             found[position] = Val(sema_graph_scan_row(owned, position))
         }
-        graph: compiler_threads_taken(^owned.graphs)
-        return SemaGraphScanDone{graph: graph, modules: owned.modules.move(), rows: owned.rows.move(), order: owned.order.move(), found: found}
+    } else {
+        sema_graph_scan_threads(owned, 0, workers, ^found)!
     }
-    shared_state: Shared{owned}
-    sema_graph_scan_threads(shared_state, 0, workers, ^found)!
-    sema_graph_scan_take(shared_state, found)
+    graph: compiler_threads_taken(^owned.graphs)
+    SemaGraphScanDone{graph: graph, modules: owned.modules.move(), rows: owned.rows.move(), order: owned.order.move(), found: found}
 }
 
 // One row's scan, by the input its scan reads: the `#run fn` callees for a
@@ -230,14 +229,15 @@ sema_graph_scan_row: fn(scan: SemaGraphScan, position: Int) -> SemaGraphScanFoun
 }
 
 // Runs scan threads `from..<workers`, one task each, and moves each row's
-// findings a thread returned into its slot of `found`.
-sema_graph_scan_threads: fn(shared_state: Shared<SemaGraphScan>, from: Int, workers: Int, found: ^[SemaGraphScanFound?]) Err! {
+// findings a thread returned into its slot of `found`. Neither the scan nor
+// its queue is written or moved before the group joins.
+sema_graph_scan_threads: fn(scan: SemaGraphScan, from: Int, workers: Int, found: ^[SemaGraphScanFound?]) Err! {
     if from >= workers {
         return
     }
     task.group sema_graph_scan_group {
-        head: task sema_graph_scan_claimed(shared_state)
-        sema_graph_scan_threads(shared_state, from + 1, workers, ^found)!
+        head: task sema_graph_scan_claimed(scan)
+        sema_graph_scan_threads(scan, from + 1, workers, ^found)!
         ^claimed: compiler_threads_joined(head)
         loop claimed.len() > 0 {
             done: claimed.pop() ?? break
@@ -248,24 +248,14 @@ sema_graph_scan_threads: fn(shared_state: Shared<SemaGraphScan>, from: Int, work
 }
 
 // One thread: scans the rows it claims.
-sema_graph_scan_claimed: fn(shared_state: Shared<SemaGraphScan>) -> [SemaGraphScanFound] {
-    scan: shared_state.guard_read()
+sema_graph_scan_claimed: fn(scan: SemaGraphScan) -> [SemaGraphScanFound] {
     ^claimed: [SemaGraphScanFound]{}
     loop {
-        rank: sema_finalize_core_claim(scan.value.queue)
-        if rank >= scan.value.order.len() { break }
-        // Passed straight through: a local binding of a guarded row would copy it.
-        claimed.push(sema_graph_scan_row(scan.value, scan.value.order[rank]))
+        rank: sema_finalize_core_claim(scan.queue)
+        if rank >= scan.order.len() { break }
+        claimed.push(sema_graph_scan_row(scan, scan.order[rank]))
     }
     claimed
-}
-
-// Moves the graph, the checked modules, the rows and their order back out of
-// the threads' cell.
-sema_graph_scan_take: fn(shared_state: Shared<SemaGraphScan>, found: ^^[SemaGraphScanFound?]) -> SemaGraphScanDone {
-    permit: shared_state.guard_edit()
-    graph: compiler_threads_taken(^permit.value.graphs)
-    SemaGraphScanDone{graph: graph, modules: compiler_take_rows<SemaGraphModuleResult>(^permit.value.modules), rows: compiler_take_rows<Int>(^permit.value.rows), order: compiler_take_rows<Int>(^permit.value.order), found: found}
 }
 
 // One user module's scan: its items and script body. When the module has no

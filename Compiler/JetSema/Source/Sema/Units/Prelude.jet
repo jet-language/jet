@@ -1,5 +1,5 @@
 use {
-    jet_foundation.[CompilerThreads, Item, ModuleID, NameTable, Span, UnitFamilyDef, UnitFamilyMember, compiler_threads_admit, compiler_threads_joined, compiler_threads_heaviest_first, compiler_transfer_rows, name_column, name_column_get, name_column_set, name_column_table, name_intern, name_table]
+    jet_foundation.[CompilerThreads, Item, ModuleID, NameTable, Span, UnitFamilyDef, UnitFamilyMember, compiler_threads_admit, compiler_threads_joined, compiler_threads_heaviest_first, name_column, name_column_get, name_column_set, name_column_table, name_intern, name_table]
     jet_parser.[parse_generated_source]
 }
 
@@ -197,10 +197,9 @@ sema_units_scanned: fn(inputs: [SemaRegistrationModuleInput], index: Int, skippe
 // The unit mentions of every input sema_units_scanned marks, by input, and an
 // empty row for the others. An input that holds its mentions already
 // (`units_mentions`) gives them up; the rest are scanned. A scan reads
-// nothing but its input's source, so the inputs move into the threads'
-// shared state, up to `threads` compiler threads scan the sources in place,
-// claimed largest first, and the inputs move back in order. Each row lands
-// at its input, so the rows are the same for any thread count.
+// nothing but its input's source, so up to `threads` compiler threads scan
+// the sources in place, claimed largest first. Each row lands at its input,
+// so the rows are the same for any thread count.
 sema_units_scan_mentions: fn(inputs: ^[SemaRegistrationModuleInput], skipped: ModuleID, names: SemaUnitsCatalogNames, threads: CompilerThreads) -> [SemaUnitSourceMentions] Err! {
     ^rows: [SemaUnitSourceMentions]{}
     ^jobs: [Int]{}
@@ -225,26 +224,14 @@ sema_units_scan_mentions: fn(inputs: ^[SemaRegistrationModuleInput], skipped: Mo
     }
     ^order: [Int]{}
     loop rank in compiler_threads_heaviest_first(weights) { order.push(jobs[rank]) }
-    shared_state: Shared{SemaUnitsScanShared{inputs: [SemaRegistrationModuleInput]{}, names: [SemaUnitsCatalogNames]{names}, order: order.move()}}
-    sema_units_scan_fill(shared_state, ^inputs)
     queue: SemaUnitsScanQueue{next: 0}
-    sema_units_scanners(shared_state, queue, 0, workers, ^rows)!
-    sema_units_scan_take(shared_state, ^inputs)
+    sema_units_scanners(inputs, names, order, queue, 0, workers, ^rows)!
     rows
 }
 
 // The mentions an input held (`units_mentions`), taken out of it.
 sema_units_held: fn(held: ^^SemaUnitSourceMentions?) -> SemaUnitSourceMentions? {
     held.move()
-}
-
-// What every scanning thread reads: the inputs (moved in and back out; each
-// source is read in place), the catalog names (the one row of its list) and
-// the input index claimed at each rank.
-SemaUnitsScanShared: struct {
-    inputs: [SemaRegistrationModuleInput],
-    names: [SemaUnitsCatalogNames],
-    order: [Int],
 }
 
 // The next unclaimed rank, taken with one atomic add; every thread reads the
@@ -259,25 +246,17 @@ SemaUnitsScanned: struct {
     mentions: SemaUnitSourceMentions,
 }
 
-sema_units_scan_fill: fn(shared_state: Shared<SemaUnitsScanShared>, inputs: ^[SemaRegistrationModuleInput]) {
-    permit: shared_state.guard_edit()
-    compiler_transfer_rows<SemaRegistrationModuleInput>(^permit.value.inputs, ^inputs)
-}
-
-sema_units_scan_take: fn(shared_state: Shared<SemaUnitsScanShared>, inputs: ^[SemaRegistrationModuleInput]) {
-    permit: shared_state.guard_edit()
-    compiler_transfer_rows<SemaRegistrationModuleInput>(^inputs, ^permit.value.inputs)
-}
-
 // Runs scanning threads `from..<workers`, one task each, and moves every row
-// a thread returned into its input's slot of `rows`.
-sema_units_scanners: fn(shared_state: Shared<SemaUnitsScanShared>, queue: SemaUnitsScanQueue, from: Int, workers: Int, rows: ^[SemaUnitSourceMentions]) Err! {
+// a thread returned into its input's slot of `rows`. Neither the inputs, the
+// names, the claim order (`order[rank]` is the input claimed at `rank`) nor
+// the queue is written or moved before the group joins.
+sema_units_scanners: fn(inputs: [SemaRegistrationModuleInput], names: SemaUnitsCatalogNames, order: [Int], queue: SemaUnitsScanQueue, from: Int, workers: Int, rows: ^[SemaUnitSourceMentions]) Err! {
     if from >= workers {
         return
     }
     task.group sema_units_scan_threads {
-        head: task sema_units_scan_claimed(shared_state, queue)
-        sema_units_scanners(shared_state, queue, from + 1, workers, ^rows)!
+        head: task sema_units_scan_claimed(inputs, names, order, queue)
+        sema_units_scanners(inputs, names, order, queue, from + 1, workers, ^rows)!
         ^claimed: compiler_threads_joined(head)
         loop claimed.len() > 0 {
             done: claimed.pop() ?? break
@@ -287,15 +266,13 @@ sema_units_scanners: fn(shared_state: Shared<SemaUnitsScanShared>, queue: SemaUn
 }
 
 // One thread: scans the inputs it claims.
-sema_units_scan_claimed: fn(shared_state: Shared<SemaUnitsScanShared>, queue: SemaUnitsScanQueue) -> [SemaUnitsScanned] {
-    inputs: shared_state.guard_read()
+sema_units_scan_claimed: fn(inputs: [SemaRegistrationModuleInput], names: SemaUnitsCatalogNames, order: [Int], queue: SemaUnitsScanQueue) -> [SemaUnitsScanned] {
     ^claimed: [SemaUnitsScanned]{}
     loop {
         rank: sema_units_scan_claim(queue)
-        if rank >= inputs.value.order.len() { break }
-        module_index: inputs.value.order[rank]
-        // Passed straight through: a local binding of a guarded row would copy it.
-        mentions: sema_units_source_mentions(inputs.value.inputs[module_index].source, inputs.value.names[0])
+        if rank >= order.len() { break }
+        module_index: order[rank]
+        mentions: sema_units_source_mentions(inputs[module_index].source, names)
         claimed.push(SemaUnitsScanned{module_index: module_index, mentions: mentions.move()})
     }
     claimed

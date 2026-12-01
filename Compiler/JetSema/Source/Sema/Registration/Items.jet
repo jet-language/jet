@@ -95,14 +95,11 @@ use {
         VariantPayload,
         ast_program,
         ast_comptime_generated_path,
-        compiler_apply_order,
         compiler_threads_admit,
         compiler_threads_joined,
         compiler_threads_slot_taken,
-        compiler_threads_taken,
         compiler_threads_heaviest_first,
         compiler_threads_partition,
-        compiler_transfer_rows,
         core_module_export,
         core_module_has_member,
         core_module_has_type,
@@ -4752,10 +4749,11 @@ sema_registration_symbol_weight: fn(input: SemaRegistrationModuleInput, template
 }
 
 // The prepared row of each job, in job order. A module's preparation reads
-// nothing but its own job, so the jobs move into the threads' shared state
-// and up to `threads` compiler threads claim them, largest source first;
-// each row lands at its job's position, so the rows and their diagnostics
-// are the same for any thread count.
+// nothing but its own job, so the jobs are dealt out to up to `threads`
+// compiler threads, largest source first, each to the thread with the least
+// source so far, and each thread prepares its own; each row lands at its
+// job's position, so the rows and their diagnostics are the same for any
+// thread count.
 sema_registration_prepare_rows: fn(jobs: ^^[SemaRegistrationPrepareJob], threads: CompilerThreads) -> [SemaRegistrationPreparedRow] Err! {
     ^owned: jobs.move()
     ^weights: [Int]{}
@@ -4775,17 +4773,31 @@ sema_registration_prepare_rows: fn(jobs: ^^[SemaRegistrationPrepareJob], threads
         }
         return rows
     }
-    // The jobs are held lightest first, so each claim pops the largest left;
-    // `positions[at]` is the job order position of the job held at `at`.
-    heaviest: compiler_threads_heaviest_first(weights)
-    ^positions: [Int]{}
-    loop rank in 0..<heaviest.len() { positions.push(heaviest[heaviest.len() - 1 - rank]) }
-    compiler_apply_order<SemaRegistrationPrepareJob>(^owned, positions)
-    shared_state: Shared{SemaRegistrationPrepareShared{jobs: [SemaRegistrationPrepareJob]{}, positions: positions.move()}}
-    sema_registration_prepare_fill(shared_state, ^owned)
+    // `owners[position]` is the thread the job at `position` is dealt to.
+    ^loads: [Int]{}
+    loop _ in 0..<workers { loads.push(0) }
+    ^owners: [Int]{}
+    loop _ in 0..<weights.len() { owners.push(0) }
+    loop position in compiler_threads_heaviest_first(weights) {
+        ^least: 0
+        loop worker in 1..<workers {
+            if loads[worker] < loads[least] { least = worker }
+        }
+        owners[position] = least
+        loads[least] = loads[least] + weights[position]
+    }
+    ^parts: [[SemaRegistrationPrepareClaim]]{}
+    loop _ in 0..<workers { parts.push([SemaRegistrationPrepareClaim]{}) }
+    owned.reverse()
+    ^position: 0
+    loop owned.len() > 0 {
+        job: owned.pop() ?? break
+        parts[owners[position]].push(SemaRegistrationPrepareClaim{position: position, job: job.move()})
+        position += 1
+    }
     ^slots: [SemaRegistrationPreparedRow?]{}
     loop _ in 0..<weights.len() { slots.push(None) }
-    sema_registration_preparers(shared_state, 0, workers, ^slots)!
+    sema_registration_preparers(^parts, ^slots)!
     slots.reverse()
     loop slots.len() > 0 {
         slot: slots.pop() ?? break
@@ -4795,13 +4807,7 @@ sema_registration_prepare_rows: fn(jobs: ^^[SemaRegistrationPrepareJob], threads
     rows
 }
 
-// The unclaimed jobs, lightest first, and each one's job order position.
-SemaRegistrationPrepareShared: struct {
-    jobs: [SemaRegistrationPrepareJob],
-    positions: [Int],
-}
-
-// One claimed job and its job order position.
+// One dealt job and its job order position.
 SemaRegistrationPrepareClaim: struct {
     position: Int,
     job: SemaRegistrationPrepareJob,
@@ -4813,33 +4819,30 @@ SemaRegistrationPreparedSlot: struct {
     row: SemaRegistrationPreparedRow,
 }
 
-sema_registration_prepare_fill: fn(shared_state: Shared<SemaRegistrationPrepareShared>, jobs: ^[SemaRegistrationPrepareJob]) {
-    permit: shared_state.guard_edit()
-    compiler_transfer_rows<SemaRegistrationPrepareJob>(^permit.value.jobs, ^jobs)
-}
-
-// Runs preparing threads `from..<workers`, one task each, and moves every row
-// a thread returned into its job's slot of `slots`.
-sema_registration_preparers: fn(shared_state: Shared<SemaRegistrationPrepareShared>, from: Int, workers: Int, slots: ^[SemaRegistrationPreparedRow?]) Err! {
-    if from >= workers {
+// Prepares the dealt jobs of `parts`, one part per thread: each part but
+// the last on its own compiler thread, the last on this one, and moves every
+// prepared row into its job's slot of `slots`.
+sema_registration_preparers: fn(parts: ^[[SemaRegistrationPrepareClaim]], slots: ^[SemaRegistrationPreparedRow?]) Err! {
+    part: parts.pop() ?? return
+    if parts.len() == 0 {
+        ^prepared: sema_registration_prepare_part(part.move())
+        sema_registration_prepared_place(^prepared, ^slots)
         return
     }
     task.group sema_registration_prepare_threads {
-        head: task sema_registration_prepare_claimed(shared_state)
-        sema_registration_preparers(shared_state, from + 1, workers, ^slots)!
-        ^claimed: compiler_threads_joined(head)
-        loop claimed.len() > 0 {
-            done: claimed.pop() ?? break
-            slots[done.position] = Val(done.row.move())
-        }
+        head: task sema_registration_prepare_part(part.move())
+        sema_registration_preparers(^parts, ^slots)!
+        ^prepared: compiler_threads_joined(head)
+        sema_registration_prepared_place(^prepared, ^slots)
     }
 }
 
-// One thread: prepares the jobs it claims.
-sema_registration_prepare_claimed: fn(shared_state: Shared<SemaRegistrationPrepareShared>) -> [SemaRegistrationPreparedSlot] {
+// One thread: prepares its dealt jobs.
+sema_registration_prepare_part: fn(claims: ^^[SemaRegistrationPrepareClaim]) -> [SemaRegistrationPreparedSlot] {
+    ^owned: claims.move()
     ^prepared: [SemaRegistrationPreparedSlot]{}
-    loop {
-        claim: sema_registration_prepare_claim(shared_state) ?? break
+    loop owned.len() > 0 {
+        claim: owned.pop() ?? break
         position: claim.position
         row: sema_registration_prepare_job(claim.job.move())
         prepared.push(SemaRegistrationPreparedSlot{position: position, row: row.move()})
@@ -4847,12 +4850,12 @@ sema_registration_prepare_claimed: fn(shared_state: Shared<SemaRegistrationPrepa
     prepared
 }
 
-// Pops the largest unclaimed job, or None once every job is claimed.
-sema_registration_prepare_claim: fn(shared_state: Shared<SemaRegistrationPrepareShared>) -> SemaRegistrationPrepareClaim? {
-    permit: shared_state.guard_edit()
-    job: permit.value.jobs.pop() ?? return None
-    position: compiler_threads_taken(^permit.value.positions)
-    Val(SemaRegistrationPrepareClaim{position: position, job: job.move()})
+// Moves each prepared row into its job's slot of `slots`.
+sema_registration_prepared_place: fn(prepared: ^[SemaRegistrationPreparedSlot], slots: ^[SemaRegistrationPreparedRow?]) {
+    loop prepared.len() > 0 {
+        done: prepared.pop() ?? break
+        slots[done.position] = Val(done.row.move())
+    }
 }
 
 // The CLI shape of one `#CLI` field.
