@@ -1,0 +1,64 @@
+// A typed failure (`ParseError`) converted into the default `Err` on three
+// routes in one function: the header of a `loop!` over an Iterable whose
+// `next` fails, a `:Hex(4)!` format selector whose `hex` fails, and a direct
+// call of that `hex` recovered with `!!`. Each run prints what reached the
+// caller: the total, or the failure that stopped `report`.
+#Error
+ParseError: enum { Negative(Int) }
+
+check: fn(level: Int) -> Int ParseError! {
+    if level < 0 { return Err(ParseError.Negative(level)) }
+    Ok(level)
+}
+
+BatchIter: struct {
+    items: [Int],
+    cursor: Int,
+
+    impl Iterator {
+        Item: Int,
+        Error: ParseError,
+
+        next: fn(^self) -> Int? ParseError! {
+            if self.cursor >= self.items.len() { return Ok(None) }
+            raw: self.items[self.cursor]
+            self.cursor += 1
+            Ok(Val(check(raw)!))
+        }
+    }
+}
+
+Batch: struct {
+    items: [Int],
+
+    impl Iterable {
+        Iter: BatchIter,
+
+        iter: fn(^^self) -> BatchIter { BatchIter{items: self.items, cursor: 0} }
+    }
+}
+
+Gauge: struct {
+    level: Int,
+
+    impl HexFormat {
+        hex: fn(self, digits: Int) -> String Err! {
+            n: check(self.level)!
+            "hex<{n:Hex(digits)}>"
+        }
+    }
+}
+
+report: fn(batch: Batch, gauge: Gauge) -> String Err! {
+    ^total: 0
+    loop! row in batch { total += row }
+    print("{gauge:Hex(4)!}")
+    print("{gauge.hex(4) !! "----"}")
+    Ok("total={total}")
+}
+
+run: fn() {
+    print(report(Batch{items: [Int]{1, 2}}, Gauge{level: 255}) !! "failed: {err}")
+    print(report(Batch{items: [Int]{1, -2}}, Gauge{level: 255}) !! "failed: {err}")
+    print(report(Batch{items: [Int]{1}}, Gauge{level: -1}) !! "failed: {err}")
+}
