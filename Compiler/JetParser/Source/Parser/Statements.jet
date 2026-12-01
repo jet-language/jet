@@ -2659,9 +2659,10 @@ parser_expression_lvalue: fn(state: ^JetParserState, expr: ^^Expr, fallback_span
 
 // A field or index chain over exactly one `c.get(k)?.member` step: `get`
 // with one plain key and nothing else optional between it and the target.
+// A chain that already holds its Link index is a place, not a Get place.
 parser_is_get_place: fn(expr: Expr) -> Bool {
     if expr == .Field(base, _, _, _) { return parser_is_get_place(base) }
-    if expr == .Index(base, _, _, _, _) { return parser_is_get_place(base) }
+    if expr == .Index(base, _, _, kind, _) { return kind != IndexKind.Link && parser_is_get_place(base) }
     if expr == .OptField(base, _, _, flatten, _, _) && !flatten {
         if base == .MethodCall(_, method, _, owner_type_args, type_args, args, _) {
             return method == "get" && owner_type_args.len() == 0 && type_args.len() == 0 && args.len() == 1 && args[0].convention == AccessConvention.Read && args[0].label == None && !args[0].spread
@@ -2693,10 +2694,12 @@ parser_get_place: fn(expr: Expr) -> Expr {
 }
 
 // A field or index chain whose last optional step is `link?.member` (not a
-// `c.get(k)?.` step, which parser_is_get_place takes first).
+// `c.get(k)?.` step, which parser_is_get_place takes first). A chain that
+// already holds its Link index is a place: the optional steps before it
+// stay reads.
 parser_is_link_place: fn(expr: Expr) -> Bool {
     if expr == .Field(base, _, _, _) { return parser_is_link_place(base) }
-    if expr == .Index(base, _, _, _, _) { return parser_is_link_place(base) }
+    if expr == .Index(base, _, _, kind, _) { return kind != IndexKind.Link && parser_is_link_place(base) }
     if expr == .OptField(_, _, _, flatten, _, _) { return !flatten }
     false
 }

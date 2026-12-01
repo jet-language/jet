@@ -3020,7 +3020,10 @@ write on the `Shared` does. See
 `?.` reads through an optional handle too: `kid.guardian?.hp` on a
 `Shared<T>?` reads the field under the cell's lock, and `pet?.hp` on a
 `Shared.Weak<T>?` upgrades the link it holds; either is `None` when the
-handle or its target is missing. See
+handle or its target is missing. In a chained write only the last `?.` step
+is the link and the steps before it read, so `kid.parent?.pet?.hp -= 1`,
+whose subject `kid.parent?.pet` is a `Shared.Weak<T>?`, is refused (E0178)
+with the fix `if kid.parent?.pet == .Val(item) { item?.hp -= 1 }`. See
 [`SharedOptionalHandles.jet`](../../Examples/Memory/Shared/SharedOptionalHandles.jet).
 
 ```jet
