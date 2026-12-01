@@ -2,8 +2,8 @@
 // ProcessReceipt and ProcessChild are opaque; receipt fields are read by the
 // physical offsets in ProcessExecutionReceipt.jet (code0 output8 errors16
 // success24 signal32 timed_out40; signal is an inline Int? word, 2^62 when
-// absent). IOError is 56 bytes (kind0 op8 resource16 has_code24 code32 cause40
-// limit48).
+// absent). IOError is 104 bytes (kind0 op8 resource16 has_code48 code56
+// cause64 limit96); an optional text is a presence word, then its String value.
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <signal.h>
@@ -19,15 +19,16 @@
 
 // A heap text is this 32-byte body behind its 8-byte owner word.
 typedef struct { unsigned char *data; int64_t len, capacity, cache; } Text;
+typedef struct { int64_t present; JetString text; } OptText;
 typedef struct {
     int64_t kind, operation;
-    Text *resource;
+    OptText resource;
     int64_t has_code, code;
-    Text *cause;
+    OptText cause;
     int64_t limit;
 } IOError;
 _Static_assert(sizeof(Text) == 32 && offsetof(Text, capacity) == 16, "refcounted text body");
-_Static_assert(sizeof(IOError) == 56 && offsetof(IOError, cause) == 40, "IOError56");
+_Static_assert(sizeof(IOError) == 104 && offsetof(IOError, cause) == 64, "IOError104");
 
 typedef struct Spec Spec;
 typedef struct ProcessReceipt ProcessReceipt;
@@ -135,6 +136,20 @@ static bool has(const Text *t, const char *s) {
     return false;
 }
 
+static bool field_eq(const OptText *f, const char *s) {
+    size_t n = strlen(s);
+    return f->present && (size_t)jet_string_len(&f->text) == n && memcmp(jet_string_data(&f->text), s, n) == 0;
+}
+
+static bool field_has(const OptText *f, const char *s) {
+    size_t n = strlen(s);
+    int64_t len = jet_string_len(&f->text);
+    if (!f->present || (size_t)len < n) return false;
+    for (int64_t i = 0; i + (int64_t)n <= len; ++i)
+        if (memcmp(jet_string_data(&f->text) + i, s, n) == 0) return true;
+    return false;
+}
+
 static int64_t word(const void *p, size_t off) {
     int64_t v;
     memcpy(&v, (const unsigned char *)p + off, 8);
@@ -173,7 +188,7 @@ static void expect_error(int64_t ok, IOError *e, int64_t kind, int64_t op, const
     check(ok == 0 && e != NULL, "expected error result");
     if (kind >= 0) check(e->kind == kind, "error kind");
     if (op >= 0) check(e->operation == op, "error operation");
-    if (cause) check(eq(e->cause, cause), "error cause text");
+    if (cause) check(field_eq(&e->cause, cause), "error cause text");
     jet_rt_handle_drop_io_error(e);
 }
 
@@ -244,8 +259,8 @@ int main(int argc, char **argv, char **envp) {
         int64_t ok = jet_process_spec_run_checked(s, &r, &e);
         check(ok == 0 && r == NULL && e != NULL, "checked nonzero is error");
         check(e->operation == OP_CLOSE, "checked nonzero operation");
-        check(has(e->cause, "process exited unsuccessfully: code=7"), "checked nonzero cause");
-        check(has(e->cause, ", stderr="), "checked nonzero stderr field");
+        check(field_has(&e->cause, "process exited unsuccessfully: code=7"), "checked nonzero cause");
+        check(field_has(&e->cause, ", stderr="), "checked nonzero stderr field");
         jet_rt_handle_drop_io_error(e);
         jet_rt_handle_drop_process_spec(s);
     }
@@ -397,8 +412,8 @@ int main(int argc, char **argv, char **envp) {
         check(ok == 0 && r == NULL && e != NULL, "missing executable is error");
         check(e->kind == KIND_NOT_FOUND && e->operation == OP_RESOLVE, "missing executable is NotFound/Resolve");
         check(e->has_code == 1 && e->code == 2, "missing executable carries ENOENT");
-        check(eq(e->resource, "/nonexistent/jet-no-such"), "missing executable names the program");
-        check(has(e->cause, " (os error 2)"), "missing executable errno cause");
+        check(field_eq(&e->resource, "/nonexistent/jet-no-such"), "missing executable names the program");
+        check(field_has(&e->cause, " (os error 2)"), "missing executable errno cause");
         jet_rt_handle_drop_io_error(e);
         jet_rt_handle_drop_process_spec(s);
     }
@@ -410,7 +425,7 @@ int main(int argc, char **argv, char **envp) {
         ProcessReceipt *r = NULL;
         IOError *e = NULL;
         int64_t ok = jet_process_spec_run(s, &r, &e);
-        check(ok == 0 && e != NULL && eq(e->resource, "process.cmd([])"), "empty command names process.cmd([])");
+        check(ok == 0 && e != NULL && field_eq(&e->resource, "process.cmd([])"), "empty command names process.cmd([])");
         expect_error(ok, e, KIND_INVALID_INPUT, OP_RESOLVE, "process command needs at least one word");
         jet_rt_handle_drop_process_spec(s);
     }
@@ -420,7 +435,7 @@ int main(int argc, char **argv, char **envp) {
         ProcessReceipt *r = NULL;
         IOError *e = NULL;
         int64_t ok = jet_std_process_pipeline(NULL, 0, &r, &e);
-        check(ok == 0 && e != NULL && eq(e->resource, "process.pipeline([])"), "empty pipeline names process.pipeline([])");
+        check(ok == 0 && e != NULL && field_eq(&e->resource, "process.pipeline([])"), "empty pipeline names process.pipeline([])");
         expect_error(ok, e, KIND_INVALID_INPUT, OP_RESOLVE, "process.pipeline needs at least one command");
     }
 
@@ -523,7 +538,7 @@ int main(int argc, char **argv, char **envp) {
             ProcessReceipt *r=NULL; IOError *e=NULL;
             int64_t ok=jet_process_spec_run(s,&r,&e);
             check(!r,"invalid UTF8 produces no receipt");
-            check(e && eq(e->resource,"process stdout"),"invalid UTF8 stream resource");
+            check(e && field_eq(&e->resource,"process stdout"),"invalid UTF8 stream resource");
             expect_error(ok,e,KIND_OTHER,0,causes[i]);
             jet_rt_handle_drop_process_spec(s);
         }

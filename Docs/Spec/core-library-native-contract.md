@@ -739,9 +739,12 @@ edges restore that state exactly once, including nested policy scopes; file
 and reason strings remain borrowed module literals at the ABI boundary.
 
 The `IOContext`, `IOError`, and `TaskFailure` records use reviewed C headers:
-`IOContext` is 40 bytes and `TaskFailure` is 16 bytes (`tag`, owned nullable
-reason). Their generator retains the paired allocation, borrow, and release
-helpers.
+`IOContext` is 88 bytes (operation; the optional resource; the optional OS
+code; the optional cause, each optional text a presence word followed by the
+24-byte String value it owns), `IOError` is 104 bytes (kind, its `IOContext`
+inline, the resource limit), and `TaskFailure` is 16 bytes (`tag`, owned
+nullable reason). Their generator retains the paired allocation, borrow, and
+release helpers.
 
 A `T? Never!` call has no outer failure alternative. Outcome matching consumes
 the checked empty-error carrier once and matches the optional success value;

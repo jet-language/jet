@@ -11,22 +11,24 @@
 // builds an immortal view (cap 0 over a real buffer) that no clone or drop touches.
 typedef struct { unsigned char *ptr; int64_t len, cap, cache; } Text;
 typedef struct { int64_t len, cap; uint8_t *data; } Bytes;
+// An optional text field: a presence word, then the String value it owns.
+typedef struct { int64_t present; JetString text; } OptText;
 typedef struct {
     int64_t operation;
-    Text *resource;
+    OptText resource;
     int64_t has_os_code, os_code;
-    Text *cause;
+    OptText cause;
 } IOContext;
-_Static_assert(sizeof(IOContext) == 40, "IOContext size");
+_Static_assert(sizeof(IOContext) == 88, "IOContext size");
 typedef struct {
     int64_t kind, operation;
-    Text *resource;
+    OptText resource;
     int64_t has_os_code, os_code;
-    Text *cause;
+    OptText cause;
     int64_t limit;
 } IOError;
 _Static_assert(sizeof(Text) == 32 && sizeof(Bytes) == 24, "carrier sizes");
-_Static_assert(sizeof(IOError) == 56, "IOError size");
+_Static_assert(sizeof(IOError) == 104, "IOError size");
 typedef struct { int64_t kind, has_os_code, os_code; JET_TEXT_SLOT(Text, message); } ResolveError;
 _Static_assert(sizeof(ResolveError) == 48, "ResolveError size");
 extern ResolveError *jet_rt_record_new_jet_resolve_error(int64_t, int64_t, int64_t, Text *);
@@ -45,7 +47,7 @@ extern void jet_rt_arg_entry(int64_t, Bytes *);
 extern void jet_rt_free(void *, int64_t, int64_t);
 extern void jet_rt_handle_drop_io_error(IOError *);
 extern IOError *jet_rt_handle_clone_io_error(IOError *);
-extern IOContext *jet_rt_record_new_io_context(int64_t, Text **, int64_t *, Text **);
+extern IOContext *jet_rt_record_new_io_context(int64_t, JetString **, int64_t *, JetString **);
 extern void jet_rt_handle_drop_io_context(IOContext *);
 extern IOContext *jet_rt_handle_clone_io_context(IOContext *);
 extern int64_t jet_rt_record_get_io_context_os_code(IOContext *, int64_t *);
@@ -72,6 +74,10 @@ static void check_bytes(Bytes value, const char *expected, size_t length) {
 static void check_text(Text *value, const char *expected) {
     assert(value && value->len == (int64_t)strlen(expected));
     assert(memcmp(value->ptr, expected, (size_t)value->len) == 0);
+}
+static void check_field(const OptText *field, const char *expected) {
+    assert(field->present == 1 && jet_string_len(&field->text) == (int64_t)strlen(expected));
+    assert(memcmp(jet_string_data(&field->text), expected, strlen(expected)) == 0);
 }
 static Text borrowed(const char *value) {
     return (Text){(unsigned char *)value, (int64_t)strlen(value), 0, 0};
@@ -119,24 +125,26 @@ int main(void) {
     resolve = jet_rt_record_new_jet_resolve_error(2, INT64_C(0x101), 17, &resolve_message);
     assert(resolve->has_os_code == 1);
     jet_rt_handle_drop_jet_resolve_error(resolve);
-    Text resource = borrowed("resource"), cause = borrowed("cause");
-    Text *resource_pointer = &resource, *cause_pointer = &cause;
+    JetString resource = jet_string_static("resource"), cause = jet_string_static("cause");
+    JetString *resource_pointer = &resource, *cause_pointer = &cause;
     int64_t os_code = 9, os_word = 0;
     IOContext *context = jet_rt_record_new_io_context(0, &resource_pointer, &os_code, &cause_pointer);
     assert(context->operation == 0 && context->has_os_code == 1 && context->os_code == 9);
-    assert(context->resource == &resource && context->cause == &cause);
+    check_field(&context->resource, "resource");
+    check_field(&context->cause, "cause");
     assert(jet_rt_record_get_io_context_os_code(context, &os_word) == 1 && os_word == 9);
     IOContext *context_clone = jet_rt_handle_clone_io_context(context);
-    assert(context_clone != context && context_clone->resource == context->resource);
+    assert(context_clone != context);
+    check_field(&context_clone->resource, "resource");
     jet_rt_handle_drop_io_context(context_clone);
-    // Construction consumes only the context header; its text owners move.
-    Text *moved_resource = context->resource;
+    // Construction consumes only the context header; its texts move.
+    OptText moved_resource = context->resource;
     IOError *context_error = jet_rt_record_new_io_error_other(context);
-    assert(context_error->resource == moved_resource);
+    assert(memcmp(&context_error->resource, &moved_resource, sizeof(OptText)) == 0);
     IOContext *projected = jet_rt_record_get_io_error_other(context_error);
-    assert(projected->resource == context_error->resource && projected->os_code == 9);
-    check_text(projected->resource, "resource");
-    check_text(projected->cause, "cause");
+    assert(projected->os_code == 9);
+    check_field(&projected->resource, "resource");
+    check_field(&projected->cause, "cause");
     jet_rt_handle_drop_io_context(projected);
     jet_rt_handle_drop_io_error(context_error);
     void *out = jet_std_io_stdout(), *err = jet_std_io_stderr();
@@ -156,12 +164,13 @@ int main(void) {
     assert(jet_std_io_stdout_write(out, &pending, &error) == 1);
     assert(jet_std_io_stdout_flush(out, &error) == 0);
     assert(error && error->has_os_code == 0 && error->os_code == 0);
-    check_text(error->resource, "stdout");
-    check_text(error->cause, "Bad file descriptor (os error 9)");
+    check_field(&error->resource, "stdout");
+    check_field(&error->cause, "Bad file descriptor (os error 9)");
     IOError *copy = jet_rt_handle_clone_io_error(error);
-    assert(copy != error && copy->resource == error->resource && copy->cause == error->cause);
-    check_text(copy->resource, "stdout");
-    check_text(copy->cause, "Bad file descriptor (os error 9)");
+    // The clone copies the static resource as it is.
+    assert(copy != error && memcmp(&copy->resource, &error->resource, sizeof(OptText)) == 0);
+    check_field(&copy->resource, "stdout");
+    check_field(&copy->cause, "Bad file descriptor (os error 9)");
     jet_rt_handle_drop_io_error(error);
     jet_rt_handle_drop_io_error(copy);
     assert(dup2(saved, 1) == 1 && close(saved) == 0);

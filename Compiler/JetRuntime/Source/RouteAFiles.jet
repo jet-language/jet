@@ -155,13 +155,14 @@ entries_out_error: fn(failure: I64, kind: I64, code_tag: I64, code: I64, cause_t
 // carried in an IOError (its OS code, else its InvalidInput/Other kind and
 // Display cause); consumes the IOError.
 entries_out_io_error: fn(value: I64, kind: I64, code_tag: I64, code: I64, cause_tag: I64, cause: I64) {
-    present: rt_text_word(wrapping(value + I64{24})) != I64{0}
-    errno: rt_text_word(wrapping(value + I64{32}))
+    context: wrapping(value + HOST_IO_ERROR_CONTEXT)
+    present: rt_text_word(wrapping(context + HOST_IO_CONTEXT_HAS_CODE)) != I64{0}
+    errno: rt_text_word(wrapping(context + HOST_IO_CONTEXT_CODE))
     walk: if present { entries_errno_kind(errno) } else if (rt_text_word(value) == HOST_IO_KIND_INVALID_INPUT) { I64{1} } else { I64{0} }
     rt_text_store(kind, jet_int_owned_from_i64(walk))
     rt_text_store(code_tag, if present { I64{1} } else { I64{0} })
     if present { rt_text_store(code, jet_int_owned_from_i64(errno)) }
-    text: rt_text_word(wrapping(value + I64{40}))
+    text: host_text_field(wrapping(context + HOST_IO_CONTEXT_CAUSE))
     rt_text_store(cause_tag, if (text != I64{0}) { I64{1} } else { I64{0} })
     if (text != I64{0}) { jet_rt_string_clone_into(cause, text) }
     jet_rt_handle_drop_io_error(value)
@@ -813,13 +814,13 @@ files_texts_sort: fn(data_value: I64, count: I64) {
     gid: jet_int_owned_to_i64(group)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     if (uid != I64{-1} && (uid < I64{0} || uid > I64{4294967295})) {
-        return host_io_other_take(HOST_IO_OP_WRITE, rt_text_clone(path), rt_static_text("owner must be -1 or a non-negative u32"), error)
+        return host_io_other(HOST_IO_OP_WRITE, path, rt_static_text("owner must be -1 or a non-negative u32"), error)
     }
     if (gid != I64{-1} && (gid < I64{0} || gid > I64{4294967295})) {
-        return host_io_other_take(HOST_IO_OP_WRITE, rt_text_clone(path), rt_static_text("group must be -1 or a non-negative u32"), error)
+        return host_io_other(HOST_IO_OP_WRITE, path, rt_static_text("group must be -1 or a non-negative u32"), error)
     }
     if walk_has_nul(rt_text_data(path), rt_text_len(path)) {
-        return host_io_other_take(HOST_IO_OP_WRITE, rt_text_clone(path), rt_static_text("path contains an interior NUL"), error)
+        return host_io_other(HOST_IO_OP_WRITE, path, rt_static_text("path contains an interior NUL"), error)
     }
     if !effect_scope_admit_path(path, true, HOST_IO_OP_WRITE, error) { return I64{0} }
     name: fd_c_fs_path(path)
@@ -867,7 +868,7 @@ files_texts_sort: fn(data_value: I64, count: I64) {
     if temporary { jet_rt_free(packed, length, I64{8}) }
     ^_: host_call(I64{3}, fd, I64{0}, I64{0})
     if (failure == HOST_WRITE_ZERO) {
-        return host_io_other_take(HOST_IO_OP_WRITE, rt_text_clone(path), host_write_zero_text(), error)
+        return host_io_other(HOST_IO_OP_WRITE, path, host_write_zero_text(), error)
     }
     if (failure < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, -failure, error) }
     I64{1}
