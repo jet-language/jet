@@ -5,7 +5,7 @@ use {
     textparse: core.text.parse
     jet_canvas.[is_space_byte, line_after, line_start, lvalue_span, pattern_arm_edit_span, snippet, stmt_execution_anchor, stmt_is_terminal, switch_was_classic_if]
     jet_driver.[JetDriverDocModule, JetDriverSourceDocument, jet_driver_apply_edits, jet_driver_has_errors]
-    jet_foundation.[ASTTables, DIAGNOSTIC_ERROR, Diagnostic, ExprNode, Func, Item, Span, StmtNode, SwitchArm, TextEdit, ast_call_close_end, ast_expr_call, ast_expr_kind, ast_expr_list_lit, ast_expr_method_call, ast_expr_or_fallback, ast_expr_pattern_test, ast_expr_span, ast_expr_try, ast_stmt_assign, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_break_label_value, ast_stmt_break_value, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_expr, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_return, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_val, ast_stmt_while, ast_visit_body, foundation_byte_text, type_name, ast_lvalue]
+    jet_foundation.[ASTTables, DIAGNOSTIC_ERROR, Diagnostic, ExprNode, Func, Item, Span, StmtNode, SwitchArm, TextEdit, ast_call_close_end, ast_expr_call, ast_expr_kind, ast_expr_list_lit, ast_expr_method_call, ast_expr_or_fallback, ast_expr_pattern_test, ast_expr_span, ast_expr_try, ast_stmt_assign, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_break_label_value, ast_stmt_break_value, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_expr, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_return, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_val, ast_stmt_while, ast_visit_body, foundation_byte_text, type_name, ast_lvalue, ast_list_owned]
     jet_lsp.[LSPChecker]
     jet_parser.[jet_format_source, jfmt_is_subjectless_guard, jfmt_stmt_span, jfmt_uses_classic_if_spelling]
     jet_semindex.[SemIndex]
@@ -373,13 +373,15 @@ exec_branch_node_matches: fn(tables: ASTTables, stmt: StmtNode, node_span: Span)
     }
     if ast_stmt_kind(tables, stmt) == .Switch {
         switch_view: ast_stmt_switch(tables, stmt)
-        arms: switch_view.arms.move()
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        arms: switch_view.arms.copy()
         span: switch_view.span
         return switch_node_matches(tables, arms, span, node_span)
     }
     if ast_stmt_kind(tables, stmt) == .ComptimeSwitch {
         comptime_switch_view: ast_stmt_comptime_switch(tables, stmt)
-        arms: comptime_switch_view.arms.move()
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        arms: comptime_switch_view.arms.copy()
         span: comptime_switch_view.span
         return switch_node_matches(tables, arms, span, node_span)
     }
@@ -625,31 +627,36 @@ find_arm_insert: fn(tables: ASTTables, src: String, stmts: [StmtNode], scan: ^Ar
         if {
             ast_stmt_kind(tables, stmt) == .Switch -> {
                 switch_view: ast_stmt_switch(tables, stmt)
-                subject: switch_view.subject.move()
-                arms: switch_view.arms.move()
-                else_body: switch_view.else_body.move()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                subject: switch_view.subject.copy()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                arms: switch_view.arms.copy()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                else_body: switch_view.else_body.copy()
                 span: switch_view.span
                 if {
                     jfmt_is_subjectless_guard(tables, tables, subject, span) && switch_was_classic_if(tables, src, arms, span) -> {
                         first: arms[0]
                         if ast_expr_kind(tables, first.cond) == .PatternTest && (same_span(ast_expr_span(tables, first.cond), scan.node_span) || same_span(span, scan.node_span)) {
-                            scan.found = Val(edit(stmt_text_span(tables, src, stmt), classic_switch_source(tables, src, first, else_body, scan.head, scan.fresh)))
+                            scan.found = Val(edit(stmt_text_span(tables, src, stmt), classic_switch_source(tables, src, first, ast_list_owned(else_body), scan.head, scan.fresh)))
                             return
                         }
                     }
                     same_span(span, scan.node_span) -> {
-                        scan.found = Val(switch_arm_insert(tables, src, arms, else_body, span, scan.head, scan.fresh))
+                        scan.found = Val(switch_arm_insert(tables, src, arms, ast_list_owned(else_body), span, scan.head, scan.fresh))
                         return
                     }
                 }
             }
             ast_stmt_kind(tables, stmt) == .ComptimeSwitch -> {
                 comptime_switch_view: ast_stmt_comptime_switch(tables, stmt)
-                arms: comptime_switch_view.arms.move()
-                else_body: comptime_switch_view.else_body.move()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                arms: comptime_switch_view.arms.copy()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                else_body: comptime_switch_view.else_body.copy()
                 span: comptime_switch_view.span
                 if same_span(span, scan.node_span) {
-                    scan.found = Val(switch_arm_insert(tables, src, arms, else_body, span, scan.head, scan.fresh))
+                    scan.found = Val(switch_arm_insert(tables, src, arms, ast_list_owned(else_body), span, scan.head, scan.fresh))
                     return
                 }
             }
@@ -741,9 +748,12 @@ find_arm_span: fn(tables: ASTTables, src: String, stmts: [StmtNode], scan: ^ArmS
         if {
             ast_stmt_kind(tables, stmt) == .Switch -> {
                 switch_view: ast_stmt_switch(tables, stmt)
-                subject: switch_view.subject.move()
-                arms: switch_view.arms.move()
-                else_body: switch_view.else_body.move()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                subject: switch_view.subject.copy()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                arms: switch_view.arms.copy()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                else_body: switch_view.else_body.copy()
                 span: switch_view.span
                 guard: jfmt_is_subjectless_guard(tables, tables, subject, span)
                 loop arm in arms {
@@ -773,8 +783,10 @@ find_arm_span: fn(tables: ASTTables, src: String, stmts: [StmtNode], scan: ^ArmS
             }
             ast_stmt_kind(tables, stmt) == .ComptimeSwitch -> {
                 comptime_switch_view: ast_stmt_comptime_switch(tables, stmt)
-                arms: comptime_switch_view.arms.move()
-                else_body: comptime_switch_view.else_body.move()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                arms: comptime_switch_view.arms.copy()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                else_body: comptime_switch_view.else_body.copy()
                 loop arm in arms {
                     if same_span(ast_expr_span(tables, arm.cond), scan.pattern_span) {
                         scan.found = true
@@ -1107,12 +1119,14 @@ stmt_is_expr: fn(tables: ASTTables, stmt: StmtNode) -> Bool {
 stmt_guard_span: fn(tables: ASTTables, stmt: StmtNode) -> Span? {
     if ast_stmt_kind(tables, stmt) == .Switch {
         switch_view: ast_stmt_switch(tables, stmt)
-        arms: switch_view.arms.move()
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        arms: switch_view.arms.copy()
         if arms.len() > 0 { return Val(ast_expr_span(tables, arms[0].cond)) }
     }
     if ast_stmt_kind(tables, stmt) == .ComptimeSwitch {
         comptime_switch_view: ast_stmt_comptime_switch(tables, stmt)
-        arms: comptime_switch_view.arms.move()
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        arms: comptime_switch_view.arms.copy()
         if arms.len() > 0 { return Val(ast_expr_span(tables, arms[0].cond)) }
     }
     None

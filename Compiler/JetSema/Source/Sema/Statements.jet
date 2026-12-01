@@ -98,6 +98,7 @@ use jet_foundation.[
     ast_over_stmt_while,
     ast_over_stmt_yield,
     ast_over_lvalue,
+    ast_list_owned,
 ]
 
 SemaStatementResult: struct {
@@ -149,9 +150,12 @@ sema_stmt_for_rev_range: fn(tables: ASTTables, own: ^ASTTables, var: String, kin
             method_call_view: ast_over_expr_method_call(tables, own, collection)
             receiver: method_call_view.receiver.move()
             method: method_call_view.method.move()
-            owner_type_args: method_call_view.owner_type_args.move()
-            type_args: method_call_view.type_args.move()
-            args: method_call_view.args.move()
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            owner_type_args: method_call_view.owner_type_args.copy()
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            type_args: method_call_view.type_args.copy()
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            args: method_call_view.args.copy()
             if method == "rev" && owner_type_args.len() == 0 && type_args.len() == 0 && args.len() == 0 {
                 return sema_stmt_for_rev_range_from_expr(tables, ^own, receiver, step_expr)
             }
@@ -172,8 +176,10 @@ sema_stmt_block_has_no_fallthrough: fn(tables: ASTTables, own: ASTTables, statem
     last: statements[statements.len() - 1]
     if ast_over_stmt_kind(tables, own, last) == {
         .Return -> true
-        .Loop -> !sema_stmt_refutable_loop_body_can_break(tables, own, ast_over_stmt_loop(tables, own, last).body)
-        .Transact -> sema_stmt_block_has_no_fallthrough(tables, own, ast_over_stmt_transact(tables, own, last).body)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Loop -> !sema_stmt_refutable_loop_body_can_break(tables, own, ast_over_stmt_loop(tables, own, last).body.copy())
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Transact -> sema_stmt_block_has_no_fallthrough(tables, own, ast_over_stmt_transact(tables, own, last).body.copy())
         .Expr | .Val | .Assign | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Yield | .ScopeMember | .DeferClose -> false
     }
 }
@@ -249,7 +255,8 @@ sema_stmt_value_tail_marker: fn(tables: ASTTables, own: ASTTables, statements: [
             }
             .Unsafe -> {
                 unsafe_view: ast_over_stmt_unsafe(tables, own, last)
-                body: unsafe_view.body.move()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: unsafe_view.body.copy()
                 return sema_stmt_value_tail_marker(tables, own, body)
             }
             .Val | .Assign | .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> return None
@@ -289,7 +296,8 @@ sema_stmt_check_value_block_end: fn(tables: ASTTables, own: ASTTables, statement
             .Return | .Switch -> return true
             .Unsafe -> {
                 unsafe_view: ast_over_stmt_unsafe(tables, own, last)
-                body: unsafe_view.body.move()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: unsafe_view.body.copy()
                 span: unsafe_view.span
                 return sema_stmt_check_value_block_end(tables, own, body, checked, expected, span, function_name, scopes, ^diagnostics)
             }
@@ -464,8 +472,8 @@ sema_check_statements: fn(tables: ASTTables, statements: [StmtNode], return_type
                 arms: switch_view.arms
                 else_body: switch_view.else_body
                 span: switch_view.span
-                negated_guard: sema_stmt_negated_test_guard(tables, check.tables_own, subject, arms, else_body, span)
-                exit_guard: if negated_guard == None && index + 1 < statements.len() { sema_stmt_optional_exit_guard_name(tables, check.tables_own, subject, arms, else_body, span, check.scopes) } else { None }
+                negated_guard: sema_stmt_negated_test_guard(tables, check.tables_own, subject, arms, ast_list_owned(else_body), span)
+                exit_guard: if negated_guard == None && index + 1 < statements.len() { sema_stmt_optional_exit_guard_name(tables, check.tables_own, subject, arms, ast_list_owned(else_body), span, check.scopes) } else { None }
                 if negated_guard == .Val(guard) {
                     // `if !(x == .Val(v)) { exit }` binds `v` for the rest of
                     // the block, as `x == .Val(v) ?? { exit }` does.
@@ -484,7 +492,7 @@ sema_check_statements: fn(tables: ASTTables, statements: [StmtNode], return_type
                     // A guard table that ends a value block with no `else`
                     // can skip every arm (E0114).
                     value_guard: index + 1 == statements.len() && check.context.value_tail_span == (Val(span)) && else_body == None && sema_stmt_refutable_is_subjectless_guard(tables, check.tables_own, subject, span)
-                    checked: sema_stmt_check_switch(tables, subject, arms, else_body, span, return_type, program, environment, ^check, loop_depth)
+                    checked: sema_stmt_check_switch(tables, subject, arms, ast_list_owned(else_body), span, return_type, program, environment, ^check, loop_depth)
                     if value_guard {
                         check.diagnostics.push(sema_stmt_missing_value(return_type, sema_stmt_uncovered_guard_path(tables, check.tables_own, statements), check.context.function_name, span))
                         complete = false
@@ -496,7 +504,7 @@ sema_check_statements: fn(tables: ASTTables, statements: [StmtNode], return_type
                                 output.push(checked_statement)
                             }
                             if index + 1 < statements.len() {
-                                loop refinement in sema_stmt_exit_guard_bound_refinements(tables, subject, arms, else_body, span, program, environment, check) {
+                                loop refinement in sema_stmt_exit_guard_bound_refinements(tables, subject, arms, ast_list_owned(else_body), span, program, environment, check) {
                                     refined: sema_stmt_check_bounds_refinement(tables, refinement, span, program, environment, ^check)
                                     if refined == {
                                         .Val(refined_statement) -> {
@@ -1286,7 +1294,7 @@ sema_check_statements: fn(tables: ASTTables, statements: [StmtNode], return_type
                 then_body: comptime_if_view.then_body
                 else_body: comptime_if_view.else_body
                 span: comptime_if_view.span
-                if !sema_stmt_check_prep_if(tables, cond, cond_span, then_body, else_body, span, return_type, program, environment, ^check, loop_depth, ^output) {
+                if !sema_stmt_check_prep_if(tables, cond, cond_span, then_body, ast_list_owned(else_body), span, return_type, program, environment, ^check, loop_depth, ^output) {
                     complete = false
                 }
             }
@@ -1296,7 +1304,7 @@ sema_check_statements: fn(tables: ASTTables, statements: [StmtNode], return_type
                 arms: comptime_switch_view.arms
                 else_body: comptime_switch_view.else_body
                 span: comptime_switch_view.span
-                if !sema_stmt_check_prep_switch(tables, subject, arms, else_body, span, return_type, program, environment, ^check, loop_depth, ^output) {
+                if !sema_stmt_check_prep_switch(tables, subject, arms, ast_list_owned(else_body), span, return_type, program, environment, ^check, loop_depth, ^output) {
                     complete = false
                 }
             }

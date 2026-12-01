@@ -268,7 +268,8 @@ sema_shared_access_expr_reaches: fn(tables: ASTTables, own: ASTTables, value: Ex
                 }
             }
         }
-        .ListLit -> return sema_shared_access_expr_list_reaches(tables, own, ast_over_expr_list_lit(tables, own, value).elements, scopes, reach)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .ListLit -> return sema_shared_access_expr_list_reaches(tables, own, ast_over_expr_list_lit(tables, own, value).elements.copy(), scopes, reach)
         .MapLit -> {
             loop entry in ast_over_expr_map_lit(tables, own, value).entries {
                 if sema_shared_access_expr_reaches(tables, own, entry.key, scopes, reach) || sema_shared_access_expr_reaches(tables, own, entry.value, scopes, reach) {
@@ -307,15 +308,18 @@ sema_shared_access_expr_reaches: fn(tables: ASTTables, own: ASTTables, value: Ex
             binary: ast_over_expr_binary(tables, own, value)
             return sema_shared_access_expr_reaches(tables, own, binary.left, scopes, reach) || sema_shared_access_expr_reaches(tables, own, binary.right, scopes, reach)
         }
-        .CompareChain -> return sema_shared_access_expr_list_reaches(tables, own, ast_over_expr_compare_chain(tables, own, value).operands, scopes, reach)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .CompareChain -> return sema_shared_access_expr_list_reaches(tables, own, ast_over_expr_compare_chain(tables, own, value).operands.copy(), scopes, reach)
         .Call -> return reach == .Locks || sema_shared_access_expr_call_args_reach(tables, own, ast_over_expr_call(tables, own, value).call.args, scopes, reach)
         .MethodCall -> {
             method_call: ast_over_expr_method_call(tables, own, value)
-            return reach == .Locks || sema_shared_access_expr_reaches(tables, own, method_call.receiver, scopes, reach) || sema_shared_access_expr_call_args_reach(tables, own, method_call.args, scopes, reach)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            return reach == .Locks || sema_shared_access_expr_reaches(tables, own, method_call.receiver, scopes, reach) || sema_shared_access_expr_call_args_reach(tables, own, method_call.args.copy(), scopes, reach)
         }
         .OptMethodCall -> {
             method_call: ast_over_expr_opt_method_call(tables, own, value)
-            return reach == .Locks || sema_shared_access_expr_reaches(tables, own, method_call.receiver, scopes, reach) || sema_shared_access_expr_call_args_reach(tables, own, method_call.args, scopes, reach)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            return reach == .Locks || sema_shared_access_expr_reaches(tables, own, method_call.receiver, scopes, reach) || sema_shared_access_expr_call_args_reach(tables, own, method_call.args.copy(), scopes, reach)
         }
         .StructLit -> {
             loop field in ast_over_expr_struct_lit(tables, own, value).fields {
@@ -394,7 +398,8 @@ sema_shared_access_expr_reaches: fn(tables: ASTTables, own: ASTTables, value: Ex
         }
         .CallValue -> {
             call_value: ast_over_expr_call_value(tables, own, value)
-            return reach == .Locks || sema_shared_access_expr_reaches(tables, own, call_value.callee, scopes, reach) || sema_shared_access_expr_call_args_reach(tables, own, call_value.args, scopes, reach)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            return reach == .Locks || sema_shared_access_expr_reaches(tables, own, call_value.callee, scopes, reach) || sema_shared_access_expr_call_args_reach(tables, own, call_value.args.copy(), scopes, reach)
         }
         .PtrFromAddr -> return sema_shared_access_expr_reaches(tables, own, ast_over_expr_ptr_from_addr(tables, own, value).addr, scopes, reach)
         .Paren -> return sema_shared_access_expr_reaches(tables, own, ast_over_expr_paren(tables, own, value).value, scopes, reach)
@@ -811,12 +816,17 @@ sema_shared_access_written_span: fn(tables: ASTTables, own: ASTTables, expr: Exp
 sema_shared_access_place_call_bound: fn(tables: ASTTables, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaSharedBound? {
     if ast_over_expr_kind(tables, check.tables_own, expr) == .MethodCall {
         method_call_view: ast_over_expr_method_call(tables, check.tables_own, expr)
-        receiver: method_call_view.receiver.move()
-        method: method_call_view.method.move()
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        receiver: method_call_view.receiver.copy()
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        method: method_call_view.method.copy()
         method_span: method_call_view.method_span
-        owner_type_args: method_call_view.owner_type_args.move()
-        type_args: method_call_view.type_args.move()
-        args: method_call_view.args.move()
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        owner_type_args: method_call_view.owner_type_args.copy()
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        type_args: method_call_view.type_args.copy()
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        args: method_call_view.args.copy()
         node: method_call_view.id
         place_locks: if ast_over_expr_kind(tables, check.tables_own, receiver) == .Place { sema_shared_access_place_locking_index(ast_over_expr_place(tables, check.tables_own, receiver).value, check.scopes, tables, check.tables_own) != None } else { sema_shared_access_place_locking_index(receiver, check.scopes, tables, check.tables_own) != None }
         if !place_locks && !sema_shared_access_expr_call_args_reach(tables, check.tables_own, args, check.scopes, .Locks) { return None }

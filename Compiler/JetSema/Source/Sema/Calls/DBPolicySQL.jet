@@ -55,6 +55,7 @@ use jet_foundation.[
     ast_over_stmt_switch,
     ast_over_stmt_val,
     ast_over_lvalue,
+    ast_list_owned,
 ]
 
 POLICY_SYM_UNKNOWN: 0
@@ -697,9 +698,11 @@ sema_policy_eval_if_match: fn(tables: ASTTables, root: ExprNode, subject: ExprNo
         if ast_over_expr_kind(tables, check.tables_own, cursor) == .If {
             if_view: ast_over_expr_if(tables, check.tables_own, cursor)
             cond: if_view.cond.move()
-            then_body: if_view.then_body.move()
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            then_body: if_view.then_body.copy()
             then_val: if_view.then_value.move()
-            eb: if_view.else_body.move()
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            eb: if_view.else_body.copy()
             ev: if_view.else_value.move()
             span: if_view.span
             if ast_over_expr_kind(tables, check.tables_own, cond) == .PatternTest {
@@ -891,11 +894,12 @@ sema_policy_eval_stmts: fn(tables: ASTTables, stmts: [StmtNode], env: ^[SemaPoli
         if ast_over_stmt_kind(tables, check.tables_own, stmt) == .Switch {
             switch_view: ast_over_stmt_switch(tables, check.tables_own, stmt)
             subject: switch_view.subject.move()
-            arms: switch_view.arms.move()
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            arms: switch_view.arms.copy()
             else_body: switch_view.else_body.move()
             subj: sema_policy_eval_expr(tables, subject, ^env, ^state, depth, program, environment, ^check)
             if subj.kind == POLICY_SYM_WHO {
-                res: sema_policy_eval_who_switch(tables, arms, else_body, ^env, ^state, depth, program, environment, ^check)
+                res: sema_policy_eval_who_switch(tables, arms, ast_list_owned(else_body), ^env, ^state, depth, program, environment, ^check)
                 if res.returned { return res }
                 last = res.value
                 skip

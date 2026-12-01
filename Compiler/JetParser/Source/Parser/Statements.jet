@@ -121,6 +121,7 @@ use {
         ast_add_stmt_while,
         ast_over_expr_bool,
         ast_over_expr_kind,
+        ast_list_owned,
     ]
     jet_lexer.[
         TOKEN_AMP_EQ,
@@ -356,7 +357,7 @@ parser_statement_definitely_exits_value_block: fn(tables: ASTTables, stmt: StmtN
             arms: switch_view.arms
             else_body: switch_view.else_body
             span: switch_view.span
-            parser_switch_definitely_exits_value_block(tables, subject, arms, else_body, span)
+            parser_switch_definitely_exits_value_block(tables, subject, arms, ast_list_owned(else_body), span)
         }
         .Loop -> {
             loop_view: ast_stmt_loop(tables, stmt)
@@ -417,8 +418,10 @@ parser_loop_body_can_break_inner: fn(tables: ASTTables, statements: [StmtNode], 
             }
             .Switch -> {
                 switch_view: ast_stmt_switch(tables, stmt)
-                arms: switch_view.arms.move()
-                else_body: switch_view.else_body.move()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                arms: switch_view.arms.copy()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                else_body: switch_view.else_body.copy()
                 found_in_arms: loop arm in arms {
                     if parser_loop_body_can_break_inner(tables, arm.body, nested_labels, allow_unlabeled) {
                         break true
@@ -431,26 +434,34 @@ parser_loop_body_can_break_inner: fn(tables: ASTTables, statements: [StmtNode], 
             }
             .Loop -> {
                 loop_view: ast_stmt_loop(tables, stmt)
-                body: loop_view.body.move()
-                label: loop_view.label.move()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: loop_view.body.copy()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                label: loop_view.label.copy()
                 parser_loop_body_can_break_inner(tables, body, parser_loop_labels_with_current(nested_labels, label), false)
             }
             .While -> {
                 while_view: ast_stmt_while(tables, stmt)
-                body: while_view.body.move()
-                label: while_view.label.move()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: while_view.body.copy()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                label: while_view.label.copy()
                 parser_loop_body_can_break_inner(tables, body, parser_loop_labels_with_current(nested_labels, label), false)
             }
             .For -> {
                 for_view: ast_stmt_for(tables, stmt)
-                body: for_view.body.move()
-                label: for_view.label.move()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: for_view.body.copy()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                label: for_view.label.copy()
                 parser_loop_body_can_break_inner(tables, body, parser_loop_labels_with_current(nested_labels, label), false)
             }
             .CountedLoop -> {
                 counted_loop_view: ast_stmt_counted_loop(tables, stmt)
-                body: counted_loop_view.body.move()
-                label: counted_loop_view.label.move()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                body: counted_loop_view.body.copy()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                label: counted_loop_view.label.copy()
                 parser_loop_body_can_break_inner(tables, body, parser_loop_labels_with_current(nested_labels, label), false)
             }
             .Expr | .Val | .Assign | .Return | .Continue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> false
@@ -1412,12 +1423,13 @@ parser_parse_if_hole_table: fn(state: ^JetParserState, header: ^^ExprNode, cond:
     loop state.else_arms.len() > saved_else_arms { ^_: state.else_arms.pop() }
     if ast_stmt_kind(state.ast[0], parsed) == .Switch {
         switch_view: ast_stmt_switch(state.ast[0], parsed)
-        arms: switch_view.arms.move()
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        arms: switch_view.arms.copy()
         else_body: switch_view.else_body.move()
         span: switch_view.span
         bool_id: parser_node_id(^state)
         switch_subject: ast_add_expr_bool(^state.ast[0], true, start, bool_id)
-        return ast_add_stmt_switch(^state.ast[0], switch_subject, arms, else_body, span)
+        return ast_add_stmt_switch(^state.ast[0], switch_subject, arms, ast_list_owned(else_body), span)
     }
     parsed
 }
@@ -2168,10 +2180,12 @@ parser_parse_prep_if: fn(state: ^JetParserState) -> StmtNode {
         span: Span{start: start.span.start, end: parser_previous_end(state)}
         if ast_stmt_kind(state.ast[0], dispatch) == .Switch {
             switch_view: ast_stmt_switch(state.ast[0], dispatch)
-            dispatch_subject: switch_view.subject.move()
-            arms: switch_view.arms.move()
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            dispatch_subject: switch_view.subject.copy()
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            arms: switch_view.arms.copy()
             else_body: switch_view.else_body.move()
-            return ast_add_stmt_comptime_switch(^state.ast[0], dispatch_subject, arms, else_body, span)
+            return ast_add_stmt_comptime_switch(^state.ast[0], dispatch_subject, arms, ast_list_owned(else_body), span)
         }
         return dispatch
     }
@@ -2603,8 +2617,10 @@ parser_desugar_layout_expr: fn(state: ^JetParserState, layout_name: String, e: E
             receiver: method_call_view.receiver
             method: method_call_view.method.move()
             method_span: method_call_view.method_span
-            owner_type_args: method_call_view.owner_type_args.move()
-            type_args: method_call_view.type_args.move()
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            owner_type_args: method_call_view.owner_type_args.copy()
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            type_args: method_call_view.type_args.copy()
             args: method_call_view.args
             node: method_call_view.id
             method_call_receiver: parser_desugar_layout_expr(^state, layout_name, receiver)
@@ -3020,9 +3036,12 @@ parser_is_get_place: fn(tables: ASTTables, expr: ExprNode) -> Bool {
         if ast_expr_kind(tables, base) == .MethodCall {
             method_call_view: ast_expr_method_call(tables, base)
             method: method_call_view.method.move()
-            owner_type_args: method_call_view.owner_type_args.move()
-            type_args: method_call_view.type_args.move()
-            args: method_call_view.args.move()
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            owner_type_args: method_call_view.owner_type_args.copy()
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            type_args: method_call_view.type_args.copy()
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            args: method_call_view.args.copy()
             return method == "get" && owner_type_args.len() == 0 && type_args.len() == 0 && args.len() == 1 && args[0].convention == AccessConvention.Read && args[0].label == None && !args[0].spread
         }
     }
@@ -3061,7 +3080,8 @@ parser_get_place: fn(tables: ^ASTTables, expr: ExprNode) -> ExprNode {
             method_call_view: ast_expr_method_call(tables, base)
             receiver: method_call_view.receiver.move()
             method_span: method_call_view.method_span
-            args: method_call_view.args.move()
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            args: method_call_view.args.copy()
             call_id: method_call_view.id
             key_span: Span{start: method_span.start, end: member_span.start - 2}
             // copy: the key is an argument of the call's view; the new Expr.Index owns this one.

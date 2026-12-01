@@ -96,6 +96,7 @@ use jet_foundation.[
     ast_over_stmt_while,
     ast_over_stmt_yield,
     ast_over_lvalue,
+    ast_list_owned,
 ]
 
 sema_ownership_last_use_expr: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, name: String) -> Bool {
@@ -153,7 +154,8 @@ sema_ownership_last_use_expr: fn(tables: ASTTables, own: ASTTables, expr: ExprNo
             return sema_ownership_last_use_expr(tables, own, binary_view.left, name) || sema_ownership_last_use_expr(tables, own, binary_view.right, name)
         }
         .CompareChain -> {
-            operands: ast_over_expr_compare_chain(tables, own, expr).operands
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            operands: ast_over_expr_compare_chain(tables, own, expr).operands.copy()
             loop index in 0..<operands.len() {
                 if sema_ownership_last_use_expr(tables, own, operands[index], name) { return true }
             }
@@ -180,13 +182,15 @@ sema_ownership_last_use_expr: fn(tables: ASTTables, own: ASTTables, expr: ExprNo
             return sema_ownership_last_use_expr(tables, own, range_view.start, name) || sema_ownership_last_use_expr(tables, own, range_view.end, name)
         }
         .ListLit -> {
-            elements: ast_over_expr_list_lit(tables, own, expr).elements
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            elements: ast_over_expr_list_lit(tables, own, expr).elements.copy()
             loop index in 0..<elements.len() {
                 if sema_ownership_last_use_expr(tables, own, elements[index], name) { return true }
             }
         }
         .MapLit -> {
-            entries: ast_over_expr_map_lit(tables, own, expr).entries
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            entries: ast_over_expr_map_lit(tables, own, expr).entries.copy()
             loop index in 0..<entries.len() {
                 if sema_ownership_last_use_expr(tables, own, entries[index].key, name) || sema_ownership_last_use_expr(tables, own, entries[index].value, name) {
                     return true
@@ -194,13 +198,15 @@ sema_ownership_last_use_expr: fn(tables: ASTTables, own: ASTTables, expr: ExprNo
             }
         }
         .TupleLit -> {
-            fields: ast_over_expr_tuple_lit(tables, own, expr).fields
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            fields: ast_over_expr_tuple_lit(tables, own, expr).fields.copy()
             loop index in 0..<fields.len() {
                 if sema_ownership_last_use_expr(tables, own, fields[index].value, name) { return true }
             }
         }
         .StructLit -> {
-            fields: ast_over_expr_struct_lit(tables, own, expr).fields
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            fields: ast_over_expr_struct_lit(tables, own, expr).fields.copy()
             loop index in 0..<fields.len() {
                 if sema_ownership_last_use_expr(tables, own, fields[index].value, name) { return true }
             }
@@ -230,7 +236,8 @@ sema_ownership_last_use_expr: fn(tables: ASTTables, own: ASTTables, expr: ExprNo
             }
         }
         .EnumLit -> {
-            args: ast_over_expr_enum_lit(tables, own, expr).args
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            args: ast_over_expr_enum_lit(tables, own, expr).args.copy()
             loop index in 0..<args.len() {
                 if sema_ownership_last_use_enum_arg(tables, own, args[index], name) { return true }
             }
@@ -264,10 +271,12 @@ sema_ownership_last_use_expr: fn(tables: ASTTables, own: ASTTables, expr: ExprNo
         }
         .If -> {
             if_view: ast_over_expr_if(tables, own, expr)
-            if sema_ownership_last_use_expr(tables, own, if_view.cond, name) || sema_ownership_last_use_statements(tables, own, if_view.then_body, name) || sema_ownership_last_use_expr(tables, own, if_view.then_value, name) {
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            if sema_ownership_last_use_expr(tables, own, if_view.cond, name) || sema_ownership_last_use_statements(tables, own, if_view.then_body.copy(), name) || sema_ownership_last_use_expr(tables, own, if_view.then_value, name) {
                 return true
             }
-            return sema_ownership_last_use_statements(tables, own, if_view.else_body, name) || sema_ownership_last_use_expr(tables, own, if_view.else_value, name)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            return sema_ownership_last_use_statements(tables, own, if_view.else_body.copy(), name) || sema_ownership_last_use_expr(tables, own, if_view.else_value, name)
         }
         .Lambda -> {
             lambda: ast_over_expr_lambda(tables, own, expr).lambda
@@ -283,7 +292,8 @@ sema_ownership_last_use_expr: fn(tables: ASTTables, own: ASTTables, expr: ExprNo
             }
         }
         .Str -> {
-            parts: ast_over_expr_str(tables, own, expr).parts
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            parts: ast_over_expr_str(tables, own, expr).parts.copy()
             loop index in 0..<parts.len() {
                 if parts[index] == .Interp(value, _) {
                     if sema_ownership_last_use_expr(tables, own, value, name) { return true }
@@ -327,7 +337,8 @@ sema_ownership_last_use_statement: fn(tables: ASTTables, own: ASTTables, stateme
         .BreakLabelValue -> return sema_ownership_last_use_expr(tables, own, ast_over_stmt_break_label_value(tables, own, statement).value, name)
         .While -> {
             while_view: ast_over_stmt_while(tables, own, statement)
-            return sema_ownership_last_use_expr(tables, own, while_view.cond, name) || sema_ownership_last_use_statements(tables, own, while_view.body, name)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            return sema_ownership_last_use_expr(tables, own, while_view.cond, name) || sema_ownership_last_use_statements(tables, own, while_view.body.copy(), name)
         }
         .For -> {
             for_view: ast_over_stmt_for(tables, own, statement)
@@ -347,15 +358,18 @@ sema_ownership_last_use_statement: fn(tables: ASTTables, own: ASTTables, stateme
                     }
                 }
             }
-            return sema_ownership_last_use_statements(tables, own, for_view.body, name)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            return sema_ownership_last_use_statements(tables, own, for_view.body.copy(), name)
         }
         .Switch -> {
             switch_view: ast_over_stmt_switch(tables, own, statement)
-            return sema_ownership_last_use_switch(tables, own, switch_view.subject, switch_view.arms, switch_view.else_body, name)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            return sema_ownership_last_use_switch(tables, own, switch_view.subject, switch_view.arms.copy(), ast_list_owned(switch_view.else_body), name)
         }
         .ComptimeSwitch -> {
             comptime_switch_view: ast_over_stmt_comptime_switch(tables, own, statement)
-            return sema_ownership_last_use_switch(tables, own, comptime_switch_view.subject, comptime_switch_view.arms, comptime_switch_view.else_body, name)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            return sema_ownership_last_use_switch(tables, own, comptime_switch_view.subject, comptime_switch_view.arms.copy(), ast_list_owned(comptime_switch_view.else_body), name)
         }
         .CountedLoop -> {
             counted_loop_view: ast_over_stmt_counted_loop(tables, own, statement)
@@ -365,31 +379,49 @@ sema_ownership_last_use_statement: fn(tables: ASTTables, own: ASTTables, stateme
             if counted_loop_view.step == .Val(step) {
                 if sema_ownership_last_use_statement(tables, own, step, name) { return true }
             }
-            return sema_ownership_last_use_statements(tables, own, counted_loop_view.body, name)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            return sema_ownership_last_use_statements(tables, own, counted_loop_view.body.copy(), name)
         }
         .Switched -> {
             switched_view: ast_over_stmt_switched(tables, own, statement)
             if switched_view.marker.name == MARKER_OFF { return false }
-            return sema_ownership_last_use_statements(tables, own, switched_view.body, name)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            return sema_ownership_last_use_statements(tables, own, switched_view.body.copy(), name)
         }
-        .Loop -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_loop(tables, own, statement).body, name)
-        .Unsafe -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_unsafe(tables, own, statement).body, name)
-        .Impure -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_impure(tables, own, statement).body, name)
-        .Reactive -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_reactive(tables, own, statement).body, name)
-        .Shield -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_shield(tables, own, statement).body, name)
-        .Defer -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_defer(tables, own, statement).body, name)
-        .Region -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_region(tables, own, statement).body, name)
-        .Policy -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_policy(tables, own, statement).body, name)
-        .TaskGroup -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_task_group(tables, own, statement).body, name)
-        .Layout -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_layout(tables, own, statement).body, name)
-        .AuthorityScope -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_authority_scope(tables, own, statement).body, name)
-        .Transact -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_transact(tables, own, statement).body, name)
-        .AssumeDet -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_assume_det(tables, own, statement).body, name)
-        .ComptimeBlock -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_comptime_block(tables, own, statement).body, name)
-        .Live -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_live(tables, own, statement).body, name)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Loop -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_loop(tables, own, statement).body.copy(), name)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Unsafe -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_unsafe(tables, own, statement).body.copy(), name)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Impure -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_impure(tables, own, statement).body.copy(), name)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Reactive -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_reactive(tables, own, statement).body.copy(), name)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Shield -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_shield(tables, own, statement).body.copy(), name)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Defer -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_defer(tables, own, statement).body.copy(), name)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Region -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_region(tables, own, statement).body.copy(), name)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Policy -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_policy(tables, own, statement).body.copy(), name)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .TaskGroup -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_task_group(tables, own, statement).body.copy(), name)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Layout -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_layout(tables, own, statement).body.copy(), name)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .AuthorityScope -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_authority_scope(tables, own, statement).body.copy(), name)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Transact -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_transact(tables, own, statement).body.copy(), name)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .AssumeDet -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_assume_det(tables, own, statement).body.copy(), name)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .ComptimeBlock -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_comptime_block(tables, own, statement).body.copy(), name)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .Live -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_live(tables, own, statement).body.copy(), name)
         .ComptimeIf -> {
             comptime_if_view: ast_over_stmt_comptime_if(tables, own, statement)
-            if sema_ownership_last_use_expr(tables, own, comptime_if_view.cond, name) || sema_ownership_last_use_statements(tables, own, comptime_if_view.then_body, name) {
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            if sema_ownership_last_use_expr(tables, own, comptime_if_view.cond, name) || sema_ownership_last_use_statements(tables, own, comptime_if_view.then_body.copy(), name) {
                 return true
             }
             if comptime_if_view.else_body == .Val(else_body) { return sema_ownership_last_use_statements(tables, own, else_body, name) }
@@ -399,9 +431,11 @@ sema_ownership_last_use_statement: fn(tables: ASTTables, own: ASTTables, stateme
             loop field_index in 0..<context_block_view.fields.len() {
                 if sema_ownership_last_use_expr(tables, own, context_block_view.fields[field_index].value, name) { return true }
             }
-            return sema_ownership_last_use_statements(tables, own, context_block_view.body, name)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            return sema_ownership_last_use_statements(tables, own, context_block_view.body.copy(), name)
         }
-        .ScopeMember -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_scope_member(tables, own, statement).body, name)
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        .ScopeMember -> return sema_ownership_last_use_statements(tables, own, ast_over_stmt_scope_member(tables, own, statement).body.copy(), name)
         .Break | .Continue | .BreakLabel | .ContinueLabel -> {}
     }
     false

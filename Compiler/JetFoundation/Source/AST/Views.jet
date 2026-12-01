@@ -15,9 +15,10 @@
 //     }
 //
 // Until the parser writes the AST as columns a handle is the tree node, so a
-// view is read from the node; then it is read from the columns, and no reader
-// changes. Each reader is asked only for the kind its node has: any other kind
-// is a compiler bug, and it panics.
+// view is read from the node, and borrowed from it (`from node`): a list field
+// is a `View<T>` over the node's own list, never a copy. Then it is read from
+// the columns, and no reader changes. Each reader is asked only for the kind
+// its node has: any other kind is a compiler bug, and it panics.
 
 // A reader's stop when its node is not the case it reads. Every reader is
 // reached only after its kind test (`ast_expr_kind(tables, node) == .Binary`,
@@ -27,40 +28,40 @@ ast_view_kind_mismatch: fn(reader: String, variant: String) -> Never {
 }
 
 ExprStrView: struct {
-    parts: [StrPart],
+    parts: View<StrPart>,
     span: Span,
     id: Int,
 }
 
-ast_expr_str: fn(_tables: ASTTables, node: ExprNode) -> ExprStrView {
+ast_expr_str: fn(_tables: ASTTables, node: ExprNode) -> ExprStrView from node {
     if node == .Str(p0, p1, p2) {
-        return ExprStrView{parts: p0.copy(), span: p1, id: p2}
+        return ExprStrView{parts: p0[0..<p0.len()], span: p1, id: p2}
     }
     ast_view_kind_mismatch("ast_expr_str", "Str")
 }
 
 ExprStrMatchLitView: struct {
-    parts: [StrMatchPart],
+    parts: View<StrMatchPart>,
     span: Span,
     id: Int,
 }
 
-ast_expr_str_match_lit: fn(_tables: ASTTables, node: ExprNode) -> ExprStrMatchLitView {
+ast_expr_str_match_lit: fn(_tables: ASTTables, node: ExprNode) -> ExprStrMatchLitView from node {
     if node == .StrMatchLit(p0, p1, p2) {
-        return ExprStrMatchLitView{parts: p0.copy(), span: p1, id: p2}
+        return ExprStrMatchLitView{parts: p0[0..<p0.len()], span: p1, id: p2}
     }
     ast_view_kind_mismatch("ast_expr_str_match_lit", "StrMatchLit")
 }
 
 ExprBinMatchLitView: struct {
-    parts: [BinMatchPart],
+    parts: View<BinMatchPart>,
     span: Span,
     id: Int,
 }
 
-ast_expr_bin_match_lit: fn(_tables: ASTTables, node: ExprNode) -> ExprBinMatchLitView {
+ast_expr_bin_match_lit: fn(_tables: ASTTables, node: ExprNode) -> ExprBinMatchLitView from node {
     if node == .BinMatchLit(p0, p1, p2) {
-        return ExprBinMatchLitView{parts: p0.copy(), span: p1, id: p2}
+        return ExprBinMatchLitView{parts: p0[0..<p0.len()], span: p1, id: p2}
     }
     ast_view_kind_mismatch("ast_expr_bin_match_lit", "BinMatchLit")
 }
@@ -134,28 +135,28 @@ ast_expr_char: fn(_tables: ASTTables, node: ExprNode) -> ExprCharView {
 }
 
 ExprListLitView: struct {
-    elements: [ExprNode],
+    elements: View<ExprNode>,
     span: Span,
     id: Int,
 }
 
-ast_expr_list_lit: fn(_tables: ASTTables, node: ExprNode) -> ExprListLitView {
+ast_expr_list_lit: fn(_tables: ASTTables, node: ExprNode) -> ExprListLitView from node {
     if node == .ListLit(p0, p1, p2) {
-        return ExprListLitView{elements: p0.copy(), span: p1, id: p2}
+        return ExprListLitView{elements: p0[0..<p0.len()], span: p1, id: p2}
     }
     ast_view_kind_mismatch("ast_expr_list_lit", "ListLit")
 }
 
 ExprMemberSpreadView: struct {
     base: ExprNode,
-    members: [ExprMember],
+    members: View<ExprMember>,
     span: Span,
     id: Int,
 }
 
-ast_expr_member_spread: fn(_tables: ASTTables, node: ExprNode) -> ExprMemberSpreadView {
+ast_expr_member_spread: fn(_tables: ASTTables, node: ExprNode) -> ExprMemberSpreadView from node {
     if node == .MemberSpread(p0, p1, p2, p3) {
-        return ExprMemberSpreadView{base: p0.copy(), members: p1.copy(), span: p2, id: p3}
+        return ExprMemberSpreadView{base: p0.copy(), members: p1[0..<p1.len()], span: p2, id: p3}
     }
     ast_view_kind_mismatch("ast_expr_member_spread", "MemberSpread")
 }
@@ -174,14 +175,14 @@ ast_expr_spread: fn(_tables: ASTTables, node: ExprNode) -> ExprSpreadView {
 }
 
 ExprMapLitView: struct {
-    entries: [ExprPair],
+    entries: View<ExprPair>,
     span: Span,
     id: Int,
 }
 
-ast_expr_map_lit: fn(_tables: ASTTables, node: ExprNode) -> ExprMapLitView {
+ast_expr_map_lit: fn(_tables: ASTTables, node: ExprNode) -> ExprMapLitView from node {
     if node == .MapLit(p0, p1, p2) {
-        return ExprMapLitView{entries: p0.copy(), span: p1, id: p2}
+        return ExprMapLitView{entries: p0[0..<p0.len()], span: p1, id: p2}
     }
     ast_view_kind_mismatch("ast_expr_map_lit", "MapLit")
 }
@@ -287,16 +288,16 @@ ast_expr_binary: fn(_tables: ASTTables, node: ExprNode) -> ExprBinaryView {
 }
 
 ExprCompareChainView: struct {
-    operands: [ExprNode],
-    ops: [BinOp],
-    hooks: [Bool],
+    operands: View<ExprNode>,
+    ops: View<BinOp>,
+    hooks: View<Bool>,
     span: Span,
     id: Int,
 }
 
-ast_expr_compare_chain: fn(_tables: ASTTables, node: ExprNode) -> ExprCompareChainView {
+ast_expr_compare_chain: fn(_tables: ASTTables, node: ExprNode) -> ExprCompareChainView from node {
     if node == .CompareChain(p0, p1, p2, p3, p4) {
-        return ExprCompareChainView{operands: p0.copy(), ops: p1.copy(), hooks: p2.copy(), span: p3, id: p4}
+        return ExprCompareChainView{operands: p0[0..<p0.len()], ops: p1[0..<p1.len()], hooks: p2[0..<p2.len()], span: p3, id: p4}
     }
     ast_view_kind_mismatch("ast_expr_compare_chain", "CompareChain")
 }
@@ -405,15 +406,15 @@ ExprMethodCallView: struct {
     receiver: ExprNode,
     method: String,
     method_span: Span,
-    owner_type_args: [Type],
-    type_args: [Type],
-    args: [CallArg],
+    owner_type_args: View<Type>,
+    type_args: View<Type>,
+    args: View<CallArg>,
     id: Int,
 }
 
-ast_expr_method_call: fn(_tables: ASTTables, node: ExprNode) -> ExprMethodCallView {
+ast_expr_method_call: fn(_tables: ASTTables, node: ExprNode) -> ExprMethodCallView from node {
     if node == .MethodCall(p0, p1, p2, p3, p4, p5, p6) {
-        return ExprMethodCallView{receiver: p0.copy(), method: p1.copy(), method_span: p2, owner_type_args: p3.copy(), type_args: p4.copy(), args: p5.copy(), id: p6}
+        return ExprMethodCallView{receiver: p0.copy(), method: p1.copy(), method_span: p2, owner_type_args: p3[0..<p3.len()], type_args: p4[0..<p4.len()], args: p5[0..<p5.len()], id: p6}
     }
     ast_view_kind_mismatch("ast_expr_method_call", "MethodCall")
 }
@@ -422,33 +423,33 @@ ExprOptMethodCallView: struct {
     receiver: ExprNode,
     method: String,
     method_span: Span,
-    type_args: [Type],
-    args: [CallArg],
+    type_args: View<Type>,
+    args: View<CallArg>,
     span: Span,
     id: Int,
 }
 
-ast_expr_opt_method_call: fn(_tables: ASTTables, node: ExprNode) -> ExprOptMethodCallView {
+ast_expr_opt_method_call: fn(_tables: ASTTables, node: ExprNode) -> ExprOptMethodCallView from node {
     if node == .OptMethodCall(p0, p1, p2, p3, p4, p5, p6) {
-        return ExprOptMethodCallView{receiver: p0.copy(), method: p1.copy(), method_span: p2, type_args: p3.copy(), args: p4.copy(), span: p5, id: p6}
+        return ExprOptMethodCallView{receiver: p0.copy(), method: p1.copy(), method_span: p2, type_args: p3[0..<p3.len()], args: p4[0..<p4.len()], span: p5, id: p6}
     }
     ast_view_kind_mismatch("ast_expr_opt_method_call", "OptMethodCall")
 }
 
 ExprStructLitView: struct {
     type_name: String,
-    type_args: [Type],
+    type_args: View<Type>,
     import_ns: String?,
     as_trait: String?,
-    fields: [ExprField],
+    fields: View<ExprField>,
     inferred: Bool,
     span: Span,
     id: Int,
 }
 
-ast_expr_struct_lit: fn(_tables: ASTTables, node: ExprNode) -> ExprStructLitView {
+ast_expr_struct_lit: fn(_tables: ASTTables, node: ExprNode) -> ExprStructLitView from node {
     if node == .StructLit(p0, p1, p2, p3, p4, p5, p6, p7) {
-        return ExprStructLitView{type_name: p0.copy(), type_args: p1.copy(), import_ns: p2.copy(), as_trait: p3.copy(), fields: p4.copy(), inferred: p5, span: p6, id: p7}
+        return ExprStructLitView{type_name: p0.copy(), type_args: p1[0..<p1.len()], import_ns: p2.copy(), as_trait: p3.copy(), fields: p4[0..<p4.len()], inferred: p5, span: p6, id: p7}
     }
     ast_view_kind_mismatch("ast_expr_struct_lit", "StructLit")
 }
@@ -471,15 +472,15 @@ ExprEnumLitView: struct {
     type_name: String,
     variant: String,
     variant_span: Span?,
-    args: [EnumLitArg],
+    args: View<EnumLitArg>,
     leading_dot: Bool,
     span: Span,
     id: Int,
 }
 
-ast_expr_enum_lit: fn(_tables: ASTTables, node: ExprNode) -> ExprEnumLitView {
+ast_expr_enum_lit: fn(_tables: ASTTables, node: ExprNode) -> ExprEnumLitView from node {
     if node == .EnumLit(p0, p1, p2, p3, p4, p5, p6) {
-        return ExprEnumLitView{type_name: p0.copy(), variant: p1.copy(), variant_span: p2, args: p3.copy(), leading_dot: p4, span: p5, id: p6}
+        return ExprEnumLitView{type_name: p0.copy(), variant: p1.copy(), variant_span: p2, args: p3[0..<p3.len()], leading_dot: p4, span: p5, id: p6}
     }
     ast_view_kind_mismatch("ast_expr_enum_lit", "EnumLit")
 }
@@ -621,31 +622,31 @@ ast_expr_or_fallback: fn(_tables: ASTTables, node: ExprNode) -> ExprOrFallbackVi
 
 ExprIfView: struct {
     cond: ExprNode,
-    then_body: [StmtNode],
+    then_body: View<StmtNode>,
     then_value: ExprNode,
-    else_body: [StmtNode],
+    else_body: View<StmtNode>,
     else_value: ExprNode,
     span: Span,
     id: Int,
 }
 
-ast_expr_if: fn(_tables: ASTTables, node: ExprNode) -> ExprIfView {
+ast_expr_if: fn(_tables: ASTTables, node: ExprNode) -> ExprIfView from node {
     if node == .If(p0, p1, p2, p3, p4, p5, p6) {
-        return ExprIfView{cond: p0.copy(), then_body: p1.copy(), then_value: p2.copy(), else_body: p3.copy(), else_value: p4.copy(), span: p5, id: p6}
+        return ExprIfView{cond: p0.copy(), then_body: p1[0..<p1.len()], then_value: p2.copy(), else_body: p3[0..<p3.len()], else_value: p4.copy(), span: p5, id: p6}
     }
     ast_view_kind_mismatch("ast_expr_if", "If")
 }
 
 ExprTupleLitView: struct {
-    fields: [TupleField],
+    fields: View<TupleField>,
     span: Span,
     ty: Type?,
     id: Int,
 }
 
-ast_expr_tuple_lit: fn(_tables: ASTTables, node: ExprNode) -> ExprTupleLitView {
+ast_expr_tuple_lit: fn(_tables: ASTTables, node: ExprNode) -> ExprTupleLitView from node {
     if node == .TupleLit(p0, p1, p2, p3) {
-        return ExprTupleLitView{fields: p0.copy(), span: p1, ty: p2.copy(), id: p3}
+        return ExprTupleLitView{fields: p0[0..<p0.len()], span: p1, ty: p2.copy(), id: p3}
     }
     ast_view_kind_mismatch("ast_expr_tuple_lit", "TupleLit")
 }
@@ -664,14 +665,14 @@ ast_expr_lambda: fn(_tables: ASTTables, node: ExprNode) -> ExprLambdaView {
 
 ExprCallValueView: struct {
     callee: ExprNode,
-    args: [CallArg],
+    args: View<CallArg>,
     span: Span,
     id: Int,
 }
 
-ast_expr_call_value: fn(_tables: ASTTables, node: ExprNode) -> ExprCallValueView {
+ast_expr_call_value: fn(_tables: ASTTables, node: ExprNode) -> ExprCallValueView from node {
     if node == .CallValue(p0, p1, p2, p3) {
-        return ExprCallValueView{callee: p0.copy(), args: p1.copy(), span: p2, id: p3}
+        return ExprCallValueView{callee: p0.copy(), args: p1[0..<p1.len()], span: p2, id: p3}
     }
     ast_view_kind_mismatch("ast_expr_call_value", "CallValue")
 }
@@ -734,14 +735,14 @@ ast_expr_paren: fn(_tables: ASTTables, node: ExprNode) -> ExprParenView {
 
 ExprPipeView: struct {
     head: ExprNode,
-    steps: [PipeStep],
+    steps: View<PipeStep>,
     span: Span,
     id: Int,
 }
 
-ast_expr_pipe: fn(_tables: ASTTables, node: ExprNode) -> ExprPipeView {
+ast_expr_pipe: fn(_tables: ASTTables, node: ExprNode) -> ExprPipeView from node {
     if node == .Pipe(p0, p1, p2, p3) {
-        return ExprPipeView{head: p0.copy(), steps: p1.copy(), span: p2, id: p3}
+        return ExprPipeView{head: p0.copy(), steps: p1[0..<p1.len()], span: p2, id: p3}
     }
     ast_view_kind_mismatch("ast_expr_pipe", "Pipe")
 }
@@ -796,15 +797,15 @@ ast_stmt_return: fn(_tables: ASTTables, node: StmtNode) -> StmtReturnView {
 
 StmtWhileView: struct {
     cond: ExprNode,
-    body: [StmtNode],
+    body: View<StmtNode>,
     span: Span,
     arrow_body: Bool,
     label: NamedSpan?,
 }
 
-ast_stmt_while: fn(_tables: ASTTables, node: StmtNode) -> StmtWhileView {
+ast_stmt_while: fn(_tables: ASTTables, node: StmtNode) -> StmtWhileView from node {
     if node == .While(p0, p1, p2, p3, p4) {
-        return StmtWhileView{cond: p0.copy(), body: p1.copy(), span: p2, arrow_body: p3, label: p4.copy()}
+        return StmtWhileView{cond: p0.copy(), body: p1[0..<p1.len()], span: p2, arrow_body: p3, label: p4.copy()}
     }
     ast_view_kind_mismatch("ast_stmt_while", "While")
 }
@@ -814,30 +815,30 @@ StmtForView: struct {
     var_span: Span,
     var2: NamedSpan?,
     kind: ForKind,
-    body: [StmtNode],
+    body: View<StmtNode>,
     span: Span,
     arrow_body: Bool,
     label: NamedSpan?,
     auto_vectorization: AutoVectorizationFacts?,
 }
 
-ast_stmt_for: fn(_tables: ASTTables, node: StmtNode) -> StmtForView {
+ast_stmt_for: fn(_tables: ASTTables, node: StmtNode) -> StmtForView from node {
     if node == .For(p0, p1, p2, p3, p4, p5, p6, p7, p8) {
-        return StmtForView{var: p0.copy(), var_span: p1, var2: p2.copy(), kind: p3.copy(), body: p4.copy(), span: p5, arrow_body: p6, label: p7.copy(), auto_vectorization: p8.copy()}
+        return StmtForView{var: p0.copy(), var_span: p1, var2: p2.copy(), kind: p3.copy(), body: p4[0..<p4.len()], span: p5, arrow_body: p6, label: p7.copy(), auto_vectorization: p8.copy()}
     }
     ast_view_kind_mismatch("ast_stmt_for", "For")
 }
 
 StmtSwitchView: struct {
     subject: ExprNode,
-    arms: [SwitchArm],
-    else_body: [StmtNode]?,
+    arms: View<SwitchArm>,
+    else_body: View<StmtNode>?,
     span: Span,
 }
 
-ast_stmt_switch: fn(_tables: ASTTables, node: StmtNode) -> StmtSwitchView {
+ast_stmt_switch: fn(_tables: ASTTables, node: StmtNode) -> StmtSwitchView from node {
     if node == .Switch(p0, p1, p2, p3) {
-        return StmtSwitchView{subject: p0.copy(), arms: p1.copy(), else_body: p2.copy(), span: p3}
+        return StmtSwitchView{subject: p0.copy(), arms: p1[0..<p1.len()], else_body: if p2 == .Val(items) { Val(items[0..<items.len()]) } else { None }, span: p3}
     }
     ast_view_kind_mismatch("ast_stmt_switch", "Switch")
 }
@@ -915,15 +916,15 @@ ast_stmt_continue_label: fn(_tables: ASTTables, node: StmtNode) -> StmtContinueL
 }
 
 StmtLoopView: struct {
-    body: [StmtNode],
+    body: View<StmtNode>,
     span: Span,
     arrow_body: Bool,
     label: NamedSpan?,
 }
 
-ast_stmt_loop: fn(_tables: ASTTables, node: StmtNode) -> StmtLoopView {
+ast_stmt_loop: fn(_tables: ASTTables, node: StmtNode) -> StmtLoopView from node {
     if node == .Loop(p0, p1, p2, p3) {
-        return StmtLoopView{body: p0.copy(), span: p1, arrow_body: p2, label: p3.copy()}
+        return StmtLoopView{body: p0[0..<p0.len()], span: p1, arrow_body: p2, label: p3.copy()}
     }
     ast_view_kind_mismatch("ast_stmt_loop", "Loop")
 }
@@ -932,15 +933,15 @@ StmtCountedLoopView: struct {
     init: Binding,
     cond: ExprNode,
     step: StmtNode?,
-    body: [StmtNode],
+    body: View<StmtNode>,
     span: Span,
     arrow_body: Bool,
     label: NamedSpan?,
 }
 
-ast_stmt_counted_loop: fn(_tables: ASTTables, node: StmtNode) -> StmtCountedLoopView {
+ast_stmt_counted_loop: fn(_tables: ASTTables, node: StmtNode) -> StmtCountedLoopView from node {
     if node == .CountedLoop(p0, p1, p2, p3, p4, p5, p6) {
-        return StmtCountedLoopView{init: p0.copy(), cond: p1.copy(), step: p2.copy(), body: p3.copy(), span: p4, arrow_body: p5, label: p6.copy()}
+        return StmtCountedLoopView{init: p0.copy(), cond: p1.copy(), step: p2.copy(), body: p3[0..<p3.len()], span: p4, arrow_body: p5, label: p6.copy()}
     }
     ast_view_kind_mismatch("ast_stmt_counted_loop", "CountedLoop")
 }
@@ -948,13 +949,13 @@ ast_stmt_counted_loop: fn(_tables: ASTTables, node: StmtNode) -> StmtCountedLoop
 StmtUnsafeView: struct {
     audit: String?,
     audit_expr: ExprNode?,
-    body: [StmtNode],
+    body: View<StmtNode>,
     span: Span,
 }
 
-ast_stmt_unsafe: fn(_tables: ASTTables, node: StmtNode) -> StmtUnsafeView {
+ast_stmt_unsafe: fn(_tables: ASTTables, node: StmtNode) -> StmtUnsafeView from node {
     if node == .Unsafe(p0, p1, p2, p3) {
-        return StmtUnsafeView{audit: p0.copy(), audit_expr: p1.copy(), body: p2.copy(), span: p3}
+        return StmtUnsafeView{audit: p0.copy(), audit_expr: p1.copy(), body: p2[0..<p2.len()], span: p3}
     }
     ast_view_kind_mismatch("ast_stmt_unsafe", "Unsafe")
 }
@@ -962,50 +963,50 @@ ast_stmt_unsafe: fn(_tables: ASTTables, node: StmtNode) -> StmtUnsafeView {
 StmtImpureView: struct {
     reason: String?,
     reason_expr: ExprNode?,
-    body: [StmtNode],
+    body: View<StmtNode>,
     span: Span,
 }
 
-ast_stmt_impure: fn(_tables: ASTTables, node: StmtNode) -> StmtImpureView {
+ast_stmt_impure: fn(_tables: ASTTables, node: StmtNode) -> StmtImpureView from node {
     if node == .Impure(p0, p1, p2, p3) {
-        return StmtImpureView{reason: p0.copy(), reason_expr: p1.copy(), body: p2.copy(), span: p3}
+        return StmtImpureView{reason: p0.copy(), reason_expr: p1.copy(), body: p2[0..<p2.len()], span: p3}
     }
     ast_view_kind_mismatch("ast_stmt_impure", "Impure")
 }
 
 StmtReactiveView: struct {
-    body: [StmtNode],
+    body: View<StmtNode>,
     span: Span,
 }
 
-ast_stmt_reactive: fn(_tables: ASTTables, node: StmtNode) -> StmtReactiveView {
+ast_stmt_reactive: fn(_tables: ASTTables, node: StmtNode) -> StmtReactiveView from node {
     if node == .Reactive(p0, p1) {
-        return StmtReactiveView{body: p0.copy(), span: p1}
+        return StmtReactiveView{body: p0[0..<p0.len()], span: p1}
     }
     ast_view_kind_mismatch("ast_stmt_reactive", "Reactive")
 }
 
 StmtShieldView: struct {
-    body: [StmtNode],
+    body: View<StmtNode>,
     span: Span,
 }
 
-ast_stmt_shield: fn(_tables: ASTTables, node: StmtNode) -> StmtShieldView {
+ast_stmt_shield: fn(_tables: ASTTables, node: StmtNode) -> StmtShieldView from node {
     if node == .Shield(p0, p1) {
-        return StmtShieldView{body: p0.copy(), span: p1}
+        return StmtShieldView{body: p0[0..<p0.len()], span: p1}
     }
     ast_view_kind_mismatch("ast_stmt_shield", "Shield")
 }
 
 StmtSwitchedView: struct {
     marker: Marker,
-    body: [StmtNode],
+    body: View<StmtNode>,
     span: Span,
 }
 
-ast_stmt_switched: fn(_tables: ASTTables, node: StmtNode) -> StmtSwitchedView {
+ast_stmt_switched: fn(_tables: ASTTables, node: StmtNode) -> StmtSwitchedView from node {
     if node == .Switched(p0, p1, p2) {
-        return StmtSwitchedView{marker: p0.copy(), body: p1.copy(), span: p2}
+        return StmtSwitchedView{marker: p0.copy(), body: p1[0..<p1.len()], span: p2}
     }
     ast_view_kind_mismatch("ast_stmt_switched", "Switched")
 }
@@ -1013,26 +1014,26 @@ ast_stmt_switched: fn(_tables: ASTTables, node: StmtNode) -> StmtSwitchedView {
 StmtRegionView: struct {
     name: String,
     name_span: Span,
-    body: [StmtNode],
+    body: View<StmtNode>,
     span: Span,
 }
 
-ast_stmt_region: fn(_tables: ASTTables, node: StmtNode) -> StmtRegionView {
+ast_stmt_region: fn(_tables: ASTTables, node: StmtNode) -> StmtRegionView from node {
     if node == .Region(p0, p1, p2, p3) {
-        return StmtRegionView{name: p0.copy(), name_span: p1, body: p2.copy(), span: p3}
+        return StmtRegionView{name: p0.copy(), name_span: p1, body: p2[0..<p2.len()], span: p3}
     }
     ast_view_kind_mismatch("ast_stmt_region", "Region")
 }
 
 StmtPolicyView: struct {
-    declarations: [PolicyDeclaration],
-    body: [StmtNode],
+    declarations: View<PolicyDeclaration>,
+    body: View<StmtNode>,
     span: Span,
 }
 
-ast_stmt_policy: fn(_tables: ASTTables, node: StmtNode) -> StmtPolicyView {
+ast_stmt_policy: fn(_tables: ASTTables, node: StmtNode) -> StmtPolicyView from node {
     if node == .Policy(p0, p1, p2) {
-        return StmtPolicyView{declarations: p0.copy(), body: p1.copy(), span: p2}
+        return StmtPolicyView{declarations: p0[0..<p0.len()], body: p1[0..<p1.len()], span: p2}
     }
     ast_view_kind_mismatch("ast_stmt_policy", "Policy")
 }
@@ -1041,13 +1042,13 @@ StmtTaskGroupView: struct {
     name: String,
     name_span: Span,
     args: TaskGroupArgs,
-    body: [StmtNode],
+    body: View<StmtNode>,
     span: Span,
 }
 
-ast_stmt_task_group: fn(_tables: ASTTables, node: StmtNode) -> StmtTaskGroupView {
+ast_stmt_task_group: fn(_tables: ASTTables, node: StmtNode) -> StmtTaskGroupView from node {
     if node == .TaskGroup(p0, p1, p2, p3, p4) {
-        return StmtTaskGroupView{name: p0.copy(), name_span: p1, args: p2.copy(), body: p3.copy(), span: p4}
+        return StmtTaskGroupView{name: p0.copy(), name_span: p1, args: p2.copy(), body: p3[0..<p3.len()], span: p4}
     }
     ast_view_kind_mismatch("ast_stmt_task_group", "TaskGroup")
 }
@@ -1055,28 +1056,28 @@ ast_stmt_task_group: fn(_tables: ASTTables, node: StmtNode) -> StmtTaskGroupView
 StmtLayoutView: struct {
     name: String,
     name_span: Span,
-    body: [StmtNode],
+    body: View<StmtNode>,
     span: Span,
 }
 
-ast_stmt_layout: fn(_tables: ASTTables, node: StmtNode) -> StmtLayoutView {
+ast_stmt_layout: fn(_tables: ASTTables, node: StmtNode) -> StmtLayoutView from node {
     if node == .Layout(p0, p1, p2, p3) {
-        return StmtLayoutView{name: p0.copy(), name_span: p1, body: p2.copy(), span: p3}
+        return StmtLayoutView{name: p0.copy(), name_span: p1, body: p2[0..<p2.len()], span: p3}
     }
     ast_view_kind_mismatch("ast_stmt_layout", "Layout")
 }
 
 StmtAuthorityScopeView: struct {
-    caps: [NamedSpan],
+    caps: View<NamedSpan>,
     caps_span: Span,
     binding: NamedSpan?,
-    body: [StmtNode],
+    body: View<StmtNode>,
     span: Span,
 }
 
-ast_stmt_authority_scope: fn(_tables: ASTTables, node: StmtNode) -> StmtAuthorityScopeView {
+ast_stmt_authority_scope: fn(_tables: ASTTables, node: StmtNode) -> StmtAuthorityScopeView from node {
     if node == .AuthorityScope(p0, p1, p2, p3, p4) {
-        return StmtAuthorityScopeView{caps: p0.copy(), caps_span: p1, binding: p2.copy(), body: p3.copy(), span: p4}
+        return StmtAuthorityScopeView{caps: p0[0..<p0.len()], caps_span: p1, binding: p2.copy(), body: p3[0..<p3.len()], span: p4}
     }
     ast_view_kind_mismatch("ast_stmt_authority_scope", "AuthorityScope")
 }
@@ -1084,67 +1085,67 @@ ast_stmt_authority_scope: fn(_tables: ASTTables, node: StmtNode) -> StmtAuthorit
 StmtComptimeIfView: struct {
     cond: ExprNode,
     cond_span: Span,
-    then_body: [StmtNode],
-    else_body: [StmtNode]?,
+    then_body: View<StmtNode>,
+    else_body: View<StmtNode>?,
     span: Span,
     selected_then: Bool?,
 }
 
-ast_stmt_comptime_if: fn(_tables: ASTTables, node: StmtNode) -> StmtComptimeIfView {
+ast_stmt_comptime_if: fn(_tables: ASTTables, node: StmtNode) -> StmtComptimeIfView from node {
     if node == .ComptimeIf(p0, p1, p2, p3, p4, p5) {
-        return StmtComptimeIfView{cond: p0.copy(), cond_span: p1, then_body: p2.copy(), else_body: p3.copy(), span: p4, selected_then: p5}
+        return StmtComptimeIfView{cond: p0.copy(), cond_span: p1, then_body: p2[0..<p2.len()], else_body: if p3 == .Val(items) { Val(items[0..<items.len()]) } else { None }, span: p4, selected_then: p5}
     }
     ast_view_kind_mismatch("ast_stmt_comptime_if", "ComptimeIf")
 }
 
 StmtComptimeSwitchView: struct {
     subject: ExprNode,
-    arms: [SwitchArm],
-    else_body: [StmtNode]?,
+    arms: View<SwitchArm>,
+    else_body: View<StmtNode>?,
     span: Span,
 }
 
-ast_stmt_comptime_switch: fn(_tables: ASTTables, node: StmtNode) -> StmtComptimeSwitchView {
+ast_stmt_comptime_switch: fn(_tables: ASTTables, node: StmtNode) -> StmtComptimeSwitchView from node {
     if node == .ComptimeSwitch(p0, p1, p2, p3) {
-        return StmtComptimeSwitchView{subject: p0.copy(), arms: p1.copy(), else_body: p2.copy(), span: p3}
+        return StmtComptimeSwitchView{subject: p0.copy(), arms: p1[0..<p1.len()], else_body: if p2 == .Val(items) { Val(items[0..<items.len()]) } else { None }, span: p3}
     }
     ast_view_kind_mismatch("ast_stmt_comptime_switch", "ComptimeSwitch")
 }
 
 StmtComptimeBlockView: struct {
-    body: [StmtNode],
+    body: View<StmtNode>,
     is_template_loop: Bool,
     span: Span,
 }
 
-ast_stmt_comptime_block: fn(_tables: ASTTables, node: StmtNode) -> StmtComptimeBlockView {
+ast_stmt_comptime_block: fn(_tables: ASTTables, node: StmtNode) -> StmtComptimeBlockView from node {
     if node == .ComptimeBlock(p0, p1, p2) {
-        return StmtComptimeBlockView{body: p0.copy(), is_template_loop: p1, span: p2}
+        return StmtComptimeBlockView{body: p0[0..<p0.len()], is_template_loop: p1, span: p2}
     }
     ast_view_kind_mismatch("ast_stmt_comptime_block", "ComptimeBlock")
 }
 
 StmtContextBlockView: struct {
-    fields: [ContextField],
-    body: [StmtNode],
+    fields: View<ContextField>,
+    body: View<StmtNode>,
     span: Span,
 }
 
-ast_stmt_context_block: fn(_tables: ASTTables, node: StmtNode) -> StmtContextBlockView {
+ast_stmt_context_block: fn(_tables: ASTTables, node: StmtNode) -> StmtContextBlockView from node {
     if node == .ContextBlock(p0, p1, p2) {
-        return StmtContextBlockView{fields: p0.copy(), body: p1.copy(), span: p2}
+        return StmtContextBlockView{fields: p0[0..<p0.len()], body: p1[0..<p1.len()], span: p2}
     }
     ast_view_kind_mismatch("ast_stmt_context_block", "ContextBlock")
 }
 
 StmtLiveView: struct {
-    body: [StmtNode],
+    body: View<StmtNode>,
     span: Span,
 }
 
-ast_stmt_live: fn(_tables: ASTTables, node: StmtNode) -> StmtLiveView {
+ast_stmt_live: fn(_tables: ASTTables, node: StmtNode) -> StmtLiveView from node {
     if node == .Live(p0, p1) {
-        return StmtLiveView{body: p0.copy(), span: p1}
+        return StmtLiveView{body: p0[0..<p0.len()], span: p1}
     }
     ast_view_kind_mismatch("ast_stmt_live", "Live")
 }
@@ -1152,13 +1153,13 @@ ast_stmt_live: fn(_tables: ASTTables, node: StmtNode) -> StmtLiveView {
 StmtAssumeDetView: struct {
     reason: String,
     reason_expr: ExprNode,
-    body: [StmtNode],
+    body: View<StmtNode>,
     span: Span,
 }
 
-ast_stmt_assume_det: fn(_tables: ASTTables, node: StmtNode) -> StmtAssumeDetView {
+ast_stmt_assume_det: fn(_tables: ASTTables, node: StmtNode) -> StmtAssumeDetView from node {
     if node == .AssumeDet(p0, p1, p2, p3) {
-        return StmtAssumeDetView{reason: p0.copy(), reason_expr: p1.copy(), body: p2.copy(), span: p3}
+        return StmtAssumeDetView{reason: p0.copy(), reason_expr: p1.copy(), body: p2[0..<p2.len()], span: p3}
     }
     ast_view_kind_mismatch("ast_stmt_assume_det", "AssumeDet")
 }
@@ -1166,14 +1167,14 @@ ast_stmt_assume_det: fn(_tables: ASTTables, node: StmtNode) -> StmtAssumeDetView
 StmtTransactView: struct {
     name: String?,
     name_span: Span?,
-    body: [StmtNode],
+    body: View<StmtNode>,
     implicit: Bool,
     span: Span,
 }
 
-ast_stmt_transact: fn(_tables: ASTTables, node: StmtNode) -> StmtTransactView {
+ast_stmt_transact: fn(_tables: ASTTables, node: StmtNode) -> StmtTransactView from node {
     if node == .Transact(p0, p1, p2, p3, p4) {
-        return StmtTransactView{name: p0.copy(), name_span: p1, body: p2.copy(), implicit: p3, span: p4}
+        return StmtTransactView{name: p0.copy(), name_span: p1, body: p2[0..<p2.len()], implicit: p3, span: p4}
     }
     ast_view_kind_mismatch("ast_stmt_transact", "Transact")
 }
@@ -1193,17 +1194,17 @@ ast_stmt_yield: fn(_tables: ASTTables, node: StmtNode) -> StmtYieldView {
 StmtScopeMemberView: struct {
     name: String,
     name_span: Span,
-    args: [ExprNode],
+    args: View<ExprNode>,
     args_span: Span?,
-    body: [StmtNode],
+    body: View<StmtNode>,
     dsl: Bool,
     dot_span: Span,
     span: Span,
 }
 
-ast_stmt_scope_member: fn(_tables: ASTTables, node: StmtNode) -> StmtScopeMemberView {
+ast_stmt_scope_member: fn(_tables: ASTTables, node: StmtNode) -> StmtScopeMemberView from node {
     if node == .ScopeMember(p0, p1, p2, p3, p4, p5, p6, p7) {
-        return StmtScopeMemberView{name: p0.copy(), name_span: p1, args: p2.copy(), args_span: p3, body: p4.copy(), dsl: p5, dot_span: p6, span: p7}
+        return StmtScopeMemberView{name: p0.copy(), name_span: p1, args: p2[0..<p2.len()], args_span: p3, body: p4[0..<p4.len()], dsl: p5, dot_span: p6, span: p7}
     }
     ast_view_kind_mismatch("ast_stmt_scope_member", "ScopeMember")
 }
@@ -1221,27 +1222,27 @@ ast_stmt_defer_close: fn(_tables: ASTTables, node: StmtNode) -> StmtDeferCloseVi
 }
 
 StmtDeferView: struct {
-    body: [StmtNode],
+    body: View<StmtNode>,
     span: Span,
 }
 
-ast_stmt_defer: fn(_tables: ASTTables, node: StmtNode) -> StmtDeferView {
+ast_stmt_defer: fn(_tables: ASTTables, node: StmtNode) -> StmtDeferView from node {
     if node == .Defer(p0, p1) {
-        return StmtDeferView{body: p0.copy(), span: p1}
+        return StmtDeferView{body: p0[0..<p0.len()], span: p1}
     }
     ast_view_kind_mismatch("ast_stmt_defer", "Defer")
 }
 
 PatternVariantView: struct {
     variant: String,
-    bindings: [PatSlot],
+    bindings: View<PatSlot>,
     leading_dot: Bool,
     span: Span,
 }
 
-ast_pattern_variant: fn(_tables: ASTTables, node: PatternNode) -> PatternVariantView {
+ast_pattern_variant: fn(_tables: ASTTables, node: PatternNode) -> PatternVariantView from node {
     if node == .Variant(p0, p1, p2, p3) {
-        return PatternVariantView{variant: p0.copy(), bindings: p1.copy(), leading_dot: p2, span: p3}
+        return PatternVariantView{variant: p0.copy(), bindings: p1[0..<p1.len()], leading_dot: p2, span: p3}
     }
     ast_view_kind_mismatch("ast_pattern_variant", "Variant")
 }
@@ -1313,77 +1314,77 @@ ast_pattern_range: fn(_tables: ASTTables, node: PatternNode) -> PatternRangeView
 }
 
 PatternOrView: struct {
-    alternatives: [PatternNode],
+    alternatives: View<PatternNode>,
     span: Span,
 }
 
-ast_pattern_or: fn(_tables: ASTTables, node: PatternNode) -> PatternOrView {
+ast_pattern_or: fn(_tables: ASTTables, node: PatternNode) -> PatternOrView from node {
     if node == .Or(p0, p1) {
-        return PatternOrView{alternatives: p0.copy(), span: p1}
+        return PatternOrView{alternatives: p0[0..<p0.len()], span: p1}
     }
     ast_view_kind_mismatch("ast_pattern_or", "Or")
 }
 
 PatternStructView: struct {
-    fields: [StructPatField],
+    fields: View<StructPatField>,
     rest: Span?,
     span: Span,
     type_name: PatternTypeHead?,
 }
 
-ast_pattern_struct: fn(_tables: ASTTables, node: PatternNode) -> PatternStructView {
+ast_pattern_struct: fn(_tables: ASTTables, node: PatternNode) -> PatternStructView from node {
     if node == .Struct(p0, p1, p2, p3) {
-        return PatternStructView{fields: p0.copy(), rest: p1, span: p2, type_name: p3.copy()}
+        return PatternStructView{fields: p0[0..<p0.len()], rest: p1, span: p2, type_name: p3.copy()}
     }
     ast_view_kind_mismatch("ast_pattern_struct", "Struct")
 }
 
 PatternListView: struct {
-    items: [PatSlot],
+    items: View<PatSlot>,
     rest: ListPatRest?,
     span: Span,
 }
 
-ast_pattern_list: fn(_tables: ASTTables, node: PatternNode) -> PatternListView {
+ast_pattern_list: fn(_tables: ASTTables, node: PatternNode) -> PatternListView from node {
     if node == .List(p0, p1, p2) {
-        return PatternListView{items: p0.copy(), rest: p1.copy(), span: p2}
+        return PatternListView{items: p0[0..<p0.len()], rest: p1.copy(), span: p2}
     }
     ast_view_kind_mismatch("ast_pattern_list", "List")
 }
 
 PatternMapView: struct {
-    entries: [MapPatEntry],
+    entries: View<MapPatEntry>,
     rest: Span?,
     span: Span,
 }
 
-ast_pattern_map: fn(_tables: ASTTables, node: PatternNode) -> PatternMapView {
+ast_pattern_map: fn(_tables: ASTTables, node: PatternNode) -> PatternMapView from node {
     if node == .Map(p0, p1, p2) {
-        return PatternMapView{entries: p0.copy(), rest: p1, span: p2}
+        return PatternMapView{entries: p0[0..<p0.len()], rest: p1, span: p2}
     }
     ast_view_kind_mismatch("ast_pattern_map", "Map")
 }
 
 PatternStrMatchView: struct {
-    parts: [StrMatchPart],
+    parts: View<StrMatchPart>,
     span: Span,
 }
 
-ast_pattern_str_match: fn(_tables: ASTTables, node: PatternNode) -> PatternStrMatchView {
+ast_pattern_str_match: fn(_tables: ASTTables, node: PatternNode) -> PatternStrMatchView from node {
     if node == .StrMatch(p0, p1) {
-        return PatternStrMatchView{parts: p0.copy(), span: p1}
+        return PatternStrMatchView{parts: p0[0..<p0.len()], span: p1}
     }
     ast_view_kind_mismatch("ast_pattern_str_match", "StrMatch")
 }
 
 PatternBinMatchView: struct {
-    parts: [BinMatchPart],
+    parts: View<BinMatchPart>,
     span: Span,
 }
 
-ast_pattern_bin_match: fn(_tables: ASTTables, node: PatternNode) -> PatternBinMatchView {
+ast_pattern_bin_match: fn(_tables: ASTTables, node: PatternNode) -> PatternBinMatchView from node {
     if node == .BinMatch(p0, p1) {
-        return PatternBinMatchView{parts: p0.copy(), span: p1}
+        return PatternBinMatchView{parts: p0[0..<p0.len()], span: p1}
     }
     ast_view_kind_mismatch("ast_pattern_bin_match", "BinMatch")
 }
@@ -1603,3 +1604,9 @@ ast_stmt_at: fn(_tables: ASTTables, list: [StmtNode], index: Int) -> StmtNode { 
 ast_pattern_count: fn(_tables: ASTTables, list: [PatternNode]) -> Int { list.len() }
 
 ast_pattern_at: fn(_tables: ASTTables, list: [PatternNode], index: Int) -> PatternNode { list[index].copy() }
+
+// An owned copy of a view's optional list, for a reader that keeps it.
+ast_list_owned: fn<T>(list: View<T>?) -> [T]? {
+    if list == .Val(items) { return Val(items.copy()) }
+    None
+}

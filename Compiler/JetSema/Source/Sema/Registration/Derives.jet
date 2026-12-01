@@ -289,6 +289,7 @@ use {
         ast_expr_source_span,
         ast_over_expr_enum_lit,
         ast_over_expr_kind,
+        ast_list_owned,
     ]
     jet_codec.[
         BodyCodecIn,
@@ -1486,7 +1487,8 @@ sema_derive_coerce_enum_arm: fn(tables: ^ASTTables, expansion: SemaDeriveExpansi
             if ast_expr_kind(tables, right) == .EnumLit {
                 enum_lit_view_2: ast_expr_enum_lit(tables, right)
                 variant: enum_lit_view_2.variant.move()
-                args: enum_lit_view_2.args.move()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                args: enum_lit_view_2.args.copy()
                 span: enum_lit_view_2.span
                 return sema_derive_pattern_test_from_enum_lit(^tables, expansion, subject, variant, args, span, spliced)
             }
@@ -1644,7 +1646,8 @@ sema_derive_expand_expr_node: fn(tables: ^ASTTables, expansion: ^SemaDeriveExpan
         .MemberSpread -> {
             member_spread_view: ast_expr_member_spread(tables, expression)
             base: member_spread_view.base
-            members: member_spread_view.members.move()
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            members: member_spread_view.members.copy()
             span: member_spread_view.span
             node: member_spread_view.id
             member_spread_base: sema_derive_expand_expr(^tables, ^expansion, base)
@@ -1749,8 +1752,10 @@ sema_derive_expand_expr_node: fn(tables: ^ASTTables, expansion: ^SemaDeriveExpan
         .CompareChain -> {
             compare_chain_view: ast_expr_compare_chain(tables, expression)
             operands: compare_chain_view.operands
-            ops: compare_chain_view.ops.move()
-            hooks: compare_chain_view.hooks.move()
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            ops: compare_chain_view.ops.copy()
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            hooks: compare_chain_view.hooks.copy()
             span: compare_chain_view.span
             node: compare_chain_view.id
             compare_chain_operands: sema_derive_expand_exprs(^tables, ^expansion, operands)
@@ -2173,7 +2178,8 @@ sema_derive_expand_stmt_into: fn(tables: ^ASTTables, expansion: ^SemaDeriveExpan
             then_body: comptime_if_view.then_body
             else_body: comptime_if_view.else_body
             // Select first; only the chosen branch is ever expanded.
-            chosen: if sema_derive_prep_if_selected(^tables, ^expansion, cond, cond_span) { then_body } else { else_body ?? [Stmt]{} }
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            chosen: if sema_derive_prep_if_selected(^tables, ^expansion, cond, cond_span) { then_body.copy() } else { ast_list_owned(else_body) ?? [Stmt]{} }
             loop inner in chosen {
                 if expansion.failure != None {
                     return
@@ -2419,7 +2425,7 @@ sema_derive_expand_stmt: fn(tables: ^ASTTables, expansion: ^SemaDeriveExpansion,
             span: switch_view.span
             expanded_subject: sema_derive_expand_expr(^tables, ^expansion, subject)
             switch_arms: sema_derive_expand_arms(^tables, ^expansion, expanded_subject, arms)
-            switch_else_body: sema_derive_expand_optional_body(^tables, ^expansion, else_body)
+            switch_else_body: sema_derive_expand_optional_body(^tables, ^expansion, ast_list_owned(else_body))
             ast_add_stmt_switch(^tables, expanded_subject, switch_arms, switch_else_body, span)
         }
         .ComptimeSwitch -> {
@@ -2430,7 +2436,7 @@ sema_derive_expand_stmt: fn(tables: ^ASTTables, expansion: ^SemaDeriveExpansion,
             span: comptime_switch_view.span
             expanded_subject: sema_derive_expand_expr(^tables, ^expansion, subject)
             comptime_switch_arms: sema_derive_expand_arms(^tables, ^expansion, expanded_subject, arms)
-            comptime_switch_else_body: sema_derive_expand_optional_body(^tables, ^expansion, else_body)
+            comptime_switch_else_body: sema_derive_expand_optional_body(^tables, ^expansion, ast_list_owned(else_body))
             ast_add_stmt_comptime_switch(^tables, expanded_subject, comptime_switch_arms, comptime_switch_else_body, span)
         }
         .BreakValue -> {
@@ -2527,7 +2533,8 @@ sema_derive_expand_stmt: fn(tables: ^ASTTables, expansion: ^SemaDeriveExpansion,
         }
         .Policy -> {
             policy_view: ast_stmt_policy(tables, stmt)
-            declarations: policy_view.declarations.move()
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            declarations: policy_view.declarations.copy()
             body: policy_view.body
             span: policy_view.span
             policy_body: sema_derive_expand_stmts(^tables, ^expansion, body)
@@ -2555,7 +2562,8 @@ sema_derive_expand_stmt: fn(tables: ^ASTTables, expansion: ^SemaDeriveExpansion,
         }
         .AuthorityScope -> {
             authority_scope_view: ast_stmt_authority_scope(tables, stmt)
-            caps: authority_scope_view.caps.move()
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            caps: authority_scope_view.caps.copy()
             caps_span: authority_scope_view.caps_span
             binding: authority_scope_view.binding.move()
             body: authority_scope_view.body
@@ -2572,7 +2580,7 @@ sema_derive_expand_stmt: fn(tables: ^ASTTables, expansion: ^SemaDeriveExpansion,
             span: comptime_if_view.span
             selected_then: comptime_if_view.selected_then
             comptime_if_then_body: sema_derive_expand_stmts(^tables, ^expansion, then_body)
-            comptime_if_else_body: sema_derive_expand_optional_body(^tables, ^expansion, else_body)
+            comptime_if_else_body: sema_derive_expand_optional_body(^tables, ^expansion, ast_list_owned(else_body))
             ast_add_stmt_comptime_if(^tables, cond, cond_span, comptime_if_then_body, comptime_if_else_body, span, selected_then)
         }
         .ComptimeBlock -> {
@@ -2736,7 +2744,8 @@ sema_derive_test_static_name: fn(tables: ASTTables, name_expr: ExprNode?) -> Str
     expression: name_expr ?? return None
     if ast_expr_kind(tables, expression) == .Str {
         str_view: ast_expr_str(tables, expression)
-        parts: str_view.parts.move()
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        parts: str_view.parts.copy()
         ^text: ""
         loop part in parts {
             if part == {
@@ -2973,7 +2982,8 @@ sema_derive_binding_failure: fn(tables: ASTTables, expansion: SemaDeriveExpansio
         if ast_expr_kind(tables, index) == .EnumLit {
             enum_lit_view: ast_expr_enum_lit(tables, index)
             variant: enum_lit_view.variant.move()
-            args: enum_lit_view.args.move()
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            args: enum_lit_view.args.copy()
             if args.len() == 0 { field = Val(sema_derive_bare(variant)) }
         }
         if field == .Val(name) {

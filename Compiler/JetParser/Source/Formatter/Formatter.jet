@@ -130,6 +130,7 @@ use {
         ast_over_stmt_while,
         ast_over_stmt_yield,
         ast_over_lvalue,
+        ast_list_owned,
     ]
     jet_lexer.[
         TOKEN_BLOCK_COMMENT,
@@ -2121,7 +2122,8 @@ jfmt_unwrap_redundant_optional_value: fn(tables: ^ASTTables, value: ^^ExprNode) 
     if !jfmt_is_redundant_optional_value(tables, value) { return value }
     if ast_expr_kind(tables, value) == .EnumLit {
         enum_lit_view: ast_expr_enum_lit(tables, value)
-        args: enum_lit_view.args.move()
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        args: enum_lit_view.args.copy()
         ^list: args
         if list.pop() == .Val(.Positional(inner)) { return inner }
     }
@@ -2137,9 +2139,11 @@ jfmt_strip_optional_returns_in_if: fn(tables: ^ASTTables, expr: ^^ExprNode) -> E
     if ast_expr_kind(tables, expr) == .If {
         if_view: ast_expr_if(tables, expr)
         cond: if_view.cond.move()
-        then_body: if_view.then_body.move()
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        then_body: if_view.then_body.copy()
         then_value: if_view.then_value.move()
-        else_body: if_view.else_body.move()
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        else_body: if_view.else_body.copy()
         else_value: if_view.else_value.move()
         span: if_view.span
         if_then_body: jfmt_strip_optional_returns_in_body(^tables, then_body)
@@ -2215,7 +2219,8 @@ jfmt_strip_optional_returns_in_body: fn(tables: ^ASTTables, body: ^^[StmtNode]) 
             .While -> {
                 while_view: ast_stmt_while(tables, stmt)
                 cond: while_view.cond.move()
-                inner: while_view.body.move()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                inner: while_view.body.copy()
                 span: while_view.span
                 arrow_body: while_view.arrow_body
                 label: while_view.label.move()
@@ -2228,7 +2233,8 @@ jfmt_strip_optional_returns_in_body: fn(tables: ^ASTTables, body: ^^[StmtNode]) 
                 var_span: for_view.var_span
                 var2: for_view.var2.move()
                 kind: for_view.kind.move()
-                inner: for_view.body.move()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                inner: for_view.body.copy()
                 span: for_view.span
                 arrow_body: for_view.arrow_body
                 label: for_view.label.move()
@@ -2238,7 +2244,8 @@ jfmt_strip_optional_returns_in_body: fn(tables: ^ASTTables, body: ^^[StmtNode]) 
             }
             .Loop -> {
                 loop_view: ast_stmt_loop(tables, stmt)
-                inner: loop_view.body.move()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                inner: loop_view.body.copy()
                 span: loop_view.span
                 arrow_body: loop_view.arrow_body
                 label: loop_view.label.move()
@@ -2250,7 +2257,8 @@ jfmt_strip_optional_returns_in_body: fn(tables: ^ASTTables, body: ^^[StmtNode]) 
                 init: counted_loop_view.init.move()
                 cond: counted_loop_view.cond.move()
                 step: counted_loop_view.step.move()
-                inner: counted_loop_view.body.move()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                inner: counted_loop_view.body.copy()
                 span: counted_loop_view.span
                 arrow_body: counted_loop_view.arrow_body
                 label: counted_loop_view.label.move()
@@ -2260,7 +2268,8 @@ jfmt_strip_optional_returns_in_body: fn(tables: ^ASTTables, body: ^^[StmtNode]) 
             .Switch -> {
                 switch_view: ast_stmt_switch(tables, stmt)
                 subject: switch_view.subject.move()
-                arms: switch_view.arms.move()
+                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                arms: switch_view.arms.copy()
                 else_body: switch_view.else_body.move()
                 span: switch_view.span
                 stripped_arms: jfmt_strip_optional_switch_arms(^tables, arms)
@@ -2538,14 +2547,17 @@ jfmt_guard_clause_edit: fn(tables: ASTTables, f: JetFmt, function: Func) -[]> Te
     last: function.body[count - 1]
     if ast_stmt_kind(tables, last) == .Switch {
         switch_view: ast_stmt_switch(tables, last)
-        subject: switch_view.subject.move()
-        arms: switch_view.arms.move()
-        else_body: switch_view.else_body.move()
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        subject: switch_view.subject.copy()
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        arms: switch_view.arms.copy()
+        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+        else_body: switch_view.else_body.copy()
         span: switch_view.span
         if !parser_is_subjectless_guard(tables, tables, subject, span) || arms.len() != 1 || arms[0].through != None {
             return None
         }
-        otherwise: else_body ?? return None
+        otherwise: ast_list_owned(else_body) ?? return None
         then_body: arms[0].body
         if then_body.len() == 0 || otherwise.len() == 0 { return None }
         then_leaves: then_body.len() == 1 && jfmt_statement_leaves(tables, then_body[0])

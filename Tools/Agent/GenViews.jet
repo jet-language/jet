@@ -6,12 +6,12 @@
 // top-level function names in Compiler/JetFoundation/Source.
 //
 // Usage (from the repository root):
-//   jet Tools/Agent/GenViews.jet [--check] [--borrowed]
+//   jet Tools/Agent/GenViews.jet [--check]
 // Without --check it writes Compiler/JetFoundation/Source/AST/Views.jet in
 // place. With --check it exits 0 when Views.jet matches byte-for-byte and
-// non-zero when it is stale. With --borrowed (combinable with --check) each
-// list field is a `View<T>` borrowed from the node (`from node`), and
-// `ast_list_owned` is added.
+// non-zero when it is stale. Each list field is a `View<T>` borrowed from the
+// node (`from node`), and `ast_list_owned` is emitted for callers that keep an
+// owned copy.
 use {
     files: core.files
     process: core.process
@@ -25,7 +25,7 @@ FOUNDATION_DIR: "Compiler/JetFoundation/Source"
 
 LEXER_DIR: "Compiler/JetLexer/Source"
 
-USAGE: "usage: jet Tools/Agent/GenViews.jet [--check] [--borrowed]"
+USAGE: "usage: jet Tools/Agent/GenViews.jet [--check]"
 
 LBRACE: "{{"
 
@@ -33,11 +33,7 @@ RBRACE: "}}"
 
 BASE_SCALARS: [String]{"Int", "Bool", "Float", "U8", "U16", "U32", "U64", "I8", "I16", "I32", "I64", "Char", "Span"}
 
-HEADER: "// The AST's typed views (Docs/Spec/compiler-data.md). A reader asks a\n// node's kind with `ast_expr_kind`, `ast_stmt_kind` or `ast_pattern_kind`\n// (Nodes.jet), whose values carry no payload, and reads the case it matched\n// through that case's view: `ast_expr_binary(tables, node)` gives an\n// `ExprBinaryView` whose fields are the case's fields, with every child node\n// a handle. A view is a struct, never an enum with payloads, so reading one\n// makes no box:\n//\n//     if ast_expr_kind(tables, node) == {{\n//         .Binary -> {{\n//             binary: ast_expr_binary(tables, node)\n//             walk(tables, binary.left)\n//         }}\n//         else -> {{}}\n//     }}\n//\n// Until the parser writes the AST as columns a handle is the tree node, so a\n"
-
-HEADER_OWNED: "// view is read from the node; then it is read from the columns, and no reader\n// changes. Each reader is asked only for the kind its node has: any other kind\n// is a compiler bug, and it panics.\n"
-
-HEADER_BORROWED: "// view is read from the node, and borrowed from it (`from node`): a list field\n// is a `View<T>` over the node's own list, never a copy. Then it is read from\n// the columns, and no reader changes. Each reader is asked only for the kind\n// its node has: any other kind is a compiler bug, and it panics.\n"
+HEADER: "// The AST's typed views (Docs/Spec/compiler-data.md). A reader asks a\n// node's kind with `ast_expr_kind`, `ast_stmt_kind` or `ast_pattern_kind`\n// (Nodes.jet), whose values carry no payload, and reads the case it matched\n// through that case's view: `ast_expr_binary(tables, node)` gives an\n// `ExprBinaryView` whose fields are the case's fields, with every child node\n// a handle. A view is a struct, never an enum with payloads, so reading one\n// makes no box:\n//\n//     if ast_expr_kind(tables, node) == {{\n//         .Binary -> {{\n//             binary: ast_expr_binary(tables, node)\n//             walk(tables, binary.left)\n//         }}\n//         else -> {{}}\n//     }}\n//\n// Until the parser writes the AST as columns a handle is the tree node, so a\n// view is read from the node, and borrowed from it (`from node`): a list field\n// is a `View<T>` over the node's own list, never a copy. Then it is read from\n// the columns, and no reader changes. Each reader is asked only for the kind\n// its node has: any other kind is a compiler bug, and it panics.\n"
 
 MISMATCH: "// A reader's stop when its node is not the case it reads. Every reader is\n// reached only after its kind test (`ast_expr_kind(tables, node) == .Binary`,\n// Nodes.jet), so reaching this is a compiler bug. It is the file's one stop.\nast_view_kind_mismatch: fn(reader: String, variant: String) -> Never {{\n    panic(\"{{reader}}: the node is not a {{variant}}\")\n}}\n"
 
@@ -458,26 +454,22 @@ match_list_type: fn(vt: String) -> ListType? {
     Val(ListType{element: slice_bytes(bytes, 1, end), optional: optional})
 }
 
-view_field: fn(ty: String, borrowed: Bool) -> String {
+view_field: fn(ty: String) -> String {
     vt: view_type(ty)
-    if borrowed {
-        if match_list_type(vt) == .Val(list) {
-            opt: if list.optional { "?" } else { "" }
-            return "View<{list.element}>{opt}"
-        }
+    if match_list_type(vt) == .Val(list) {
+        opt: if list.optional { "?" } else { "" }
+        return "View<{list.element}>{opt}"
     }
     vt
 }
 
-view_value: fn(ty: String, bind: String, scalars: [String:Bool], borrowed: Bool) -> String {
+view_value: fn(ty: String, bind: String, scalars: [String:Bool]) -> String {
     if is_scalar(ty, scalars) { return bind.copy() }
-    if borrowed {
-        if match_list_type(view_type(ty)) == .Val(list) {
-            if list.optional {
-                return "if {bind} == .Val(items) {LBRACE} Val(items[0..<items.len()]) {RBRACE} else {LBRACE} None {RBRACE}"
-            }
-            return "{bind}[0..<{bind}.len()]"
+    if match_list_type(view_type(ty)) == .Val(list) {
+        if list.optional {
+            return "if {bind} == .Val(items) {LBRACE} Val(items[0..<items.len()]) {RBRACE} else {LBRACE} None {RBRACE}"
         }
+        return "{bind}[0..<{bind}.len()]"
     }
     "{bind}.copy()"
 }
@@ -559,7 +551,7 @@ ast_enums: fn() -[FS]> [String:[VariantDef]] GenViewsError! {
     Ok(result)
 }
 
-emit_builders: fn(out: ^[String], enums: [String:[VariantDef]], scalars: [String:Bool], functions: [String:Bool], borrowed: Bool) {
+emit_builders: fn(out: ^[String], enums: [String:[VariantDef]], scalars: [String:Bool], functions: [String:Bool]) {
     out.push(BUILDERS_HEADER)
     loop cat in CATEGORIES {
         variants: enums[cat.key]
@@ -591,22 +583,19 @@ emit_builders: fn(out: ^[String], enums: [String:[VariantDef]], scalars: [String
         out.push("ast_{cat.key}_at: fn(_tables: ASTTables, list: [{cat.handle_type}], index: Int) -> {cat.handle_type} {LBRACE} list[index].copy() {RBRACE}")
         out.push("")
     }
-    if borrowed {
-        out.push("// An owned copy of a view's optional list, for a reader that keeps it.")
-        out.push("ast_list_owned: fn<T>(list: View<T>?) -> [T]? {LBRACE}")
-        out.push("    if list == .Val(items) {LBRACE} return Val(items.copy()) {RBRACE}")
-        out.push("    None")
-        out.push("}}")
-        out.push("")
-    }
+    out.push("// An owned copy of a view's optional list, for a reader that keeps it.")
+    out.push("ast_list_owned: fn<T>(list: View<T>?) -> [T]? {LBRACE}")
+    out.push("    if list == .Val(items) {LBRACE} return Val(items.copy()) {RBRACE}")
+    out.push("    None")
+    out.push("}}")
+    out.push("")
 }
 
-render_views: fn(borrowed: Bool) -[FS]> String GenViewsError! {
+render_views: fn() -[FS]> String GenViewsError! {
     enums: ast_enums()!
     scalars: scalar_types()!
     functions: foundation_functions()!
-    header: if borrowed { "{HEADER}{HEADER_BORROWED}" } else { "{HEADER}{HEADER_OWNED}" }
-    ^out: [String]{header, MISMATCH}
+    ^out: [String]{HEADER, MISMATCH}
     loop cat in CATEGORIES {
         variants: enums[cat.key]
         loop variant in variants {
@@ -615,7 +604,7 @@ render_views: fn(borrowed: Bool) -[FS]> String GenViewsError! {
             out.push("{view}: struct {LBRACE}")
             ^holds_view: false
             loop f in variant.fields {
-                vf: view_field(f.ty, borrowed)
+                vf: view_field(f.ty)
                 if vf.starts_with("View<") { holds_view = true }
                 out.push("    {f.name}: {vf},")
             }
@@ -626,7 +615,7 @@ render_views: fn(borrowed: Bool) -[FS]> String GenViewsError! {
             ^idx: 0
             loop f in variant.fields {
                 bind: "p{idx}"
-                inits.push("{f.name}: {view_value(f.ty, bind, scalars, borrowed)}")
+                inits.push("{f.name}: {view_value(f.ty, bind, scalars)}")
                 binds.push(bind)
                 idx += 1
             }
@@ -641,7 +630,7 @@ render_views: fn(borrowed: Bool) -[FS]> String GenViewsError! {
             out.push("")
         }
     }
-    emit_builders(^out, enums, scalars, functions, borrowed)
+    emit_builders(^out, enums, scalars, functions)
     ^text: out.join("\n")
     loop text.ends_with("\n") { text = text.removesuffix("\n") }
     Ok("{text}\n")
@@ -649,20 +638,17 @@ render_views: fn(borrowed: Bool) -[FS]> String GenViewsError! {
 
 gen_views_main: fn(args: [String]) -[FS]> String GenViewsError! {
     ^check: false
-    ^borrowed: false
     loop arg in args {
         if arg == {
             "--check" -> check = true
-            "--borrowed" -> borrowed = true
             else -> return Err(views_fail(USAGE))
         }
     }
-    generated: render_views(borrowed)!
+    generated: render_views()!
     if check {
         current: files.read(VIEWS_PATH) !! return Err(views_fail("cannot read {VIEWS_PATH}: {err}"))
         if current != generated {
-            flag: if borrowed { " --borrowed" } else { "" }
-            return Err(views_fail("{VIEWS_PATH} is out of date; run `jet Tools/Agent/GenViews.jet{flag}`"))
+            return Err(views_fail("{VIEWS_PATH} is out of date; run `jet Tools/Agent/GenViews.jet`"))
         }
         return Ok("ast views check passed ({VIEWS_PATH})")
     }
@@ -679,7 +665,7 @@ run: fn() { print(gen_views_main(process.args()) !! process.fail(1, err.message)
     assert_eq(view_type("[Stmt]?"), "[StmtNode]?")
     assert_eq(view_type("Expr.Kind"), "Expr.Kind")
     assert_eq(view_type("ExprNode"), "ExprNode")
-    assert_eq(view_type("Map<String, Pattern>"), "Map<String, PatternNode>")
+    assert_eq(view_type("Pair<String, Pattern>"), "Pair<String, PatternNode>")
     assert_eq(strip_default("CallMark?{{None}}"), "CallMark?")
     assert_eq(strip_default("[Expr]"), "[Expr]")
     parts: split_top("a: Int, b: [String:Int], c: CallMark?{{None}}")
@@ -687,10 +673,9 @@ run: fn() { print(gen_views_main(process.args()) !! process.fail(1, err.message)
     assert_eq(parts[0], "a: Int")
     assert_eq(parts[1], "b: [String:Int]")
     assert_eq(parts[2], "c: CallMark?{{None}}")
-    assert_eq(view_field("[Stmt]", false), "[StmtNode]")
-    assert_eq(view_field("[Stmt]", true), "View<StmtNode>")
-    assert_eq(view_field("[CallArg]?", true), "View<CallArg>?")
-    assert_eq(view_field("[String:Int]", true), "[String:Int]")
+    assert_eq(view_field("[Stmt]"), "View<StmtNode>")
+    assert_eq(view_field("[CallArg]?"), "View<CallArg>?")
+    assert_eq(view_field("[String:Int]"), "[String:Int]")
 }
 
 #Test("Views.jet matches generator output") {
