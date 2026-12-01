@@ -64,14 +64,18 @@ codec_signed_word: fn(value: I64, mask: I64, sign: I64) -> I64 {
 
 #Export(c) jet_rt_codec_encode_i64: fn(value: I64) -> I64 { codec_encode_word(value) }
 
-codec_under_path: fn(segment: I64, path: I64) -> I64 {
+// The path `segment` heads over the String value `path`, as the value at `out`.
+codec_under_path_into: fn(out: I64, segment: I64, path: I64) {
     // Empty child uses the segment, indexed child has no dot.
-    if (rt_text_len(path) == I64{0}) { return rt_text_clone(segment) }
+    if (rt_text_len(path) == I64{0}) {
+        jet_rt_string_clone_into(out, segment)
+        return
+    }
     target: jet_rt_string_builder_new()
     jet_rt_string_builder_push(target, segment)
     if (rt_text_byte(rt_text_data(path)) != I64{91}) { rt_text_push_word(target, I64{46}, I64{1}) }
     jet_rt_string_builder_push(target, path)
-    target
+    jet_rt_string_builder_finish_into(out, target)
 }
 
 #Export(c) jet_rt_codec_under: fn(segment: I64, errors: I64, length: I64, output: I64) -> I64 {
@@ -80,8 +84,8 @@ codec_under_path: fn(segment: I64, path: I64) -> I64 {
     loop at < length {
         source: text_glue_word(wrapping(errors + at * I64{8}))
         value: jet_rt_alloc(TEXT_FIELD_BYTES, I64{8})
-        text_glue_store(wrapping(value + TEXT_FIELD_PATH), codec_under_path(segment, text_glue_word(wrapping(source + TEXT_FIELD_PATH))))
-        text_glue_store(wrapping(value + TEXT_FIELD_REASON), rt_text_clone(text_glue_word(wrapping(source + TEXT_FIELD_REASON))))
+        codec_under_path_into(wrapping(value + TEXT_FIELD_PATH), segment, wrapping(source + TEXT_FIELD_PATH))
+        jet_rt_string_clone_into(wrapping(value + TEXT_FIELD_REASON), wrapping(source + TEXT_FIELD_REASON))
         text_glue_store(wrapping(data_value + at * I64{8}), value)
         at += I64{1}
     }
@@ -107,14 +111,11 @@ codec_under_path: fn(segment: I64, path: I64) -> I64 {
 }
 
 // FieldError.one(reason): one owned FieldError at the empty path, as the owned
-// List payload `err` with its length in `err_len`. Consumes `reason`; returns
-// the failure status 0.
+// List payload `err` with its length in `err_len`. Takes `reason`, a fresh
+// text owner or a static text; returns the failure status 0.
 codec_fail: fn(reason: I64, failure: I64, err_len: I64) -> I64 {
-    field: jet_rt_alloc(TEXT_FIELD_BYTES, I64{8})
-    text_glue_store(wrapping(field + TEXT_FIELD_PATH), rt_text_clone(rt_static_text("")))
-    text_glue_store(wrapping(field + TEXT_FIELD_REASON), reason)
     slot: jet_rt_alloc(I64{8}, I64{8})
-    text_glue_store(slot, field)
+    text_glue_store(slot, text_field_error_take(rt_static_text(""), reason))
     text_glue_store(failure, slot)
     text_glue_store(err_len, I64{1})
     I64{0}
@@ -199,7 +200,7 @@ codec_etf_string: fn(tree: I64, mode: I64, ok: I64, failure: I64, err_len: I64) 
             item: dyn_word(wrapping(data_value + at * DYN_ELEMENT_BYTES))
             if (dyn_word(wrapping(item + DYN_TAG)) != DYN_INT || !codec_fixed_fits(dyn_word(wrapping(item + DYN_PAYLOAD)), I64{4})) {
                 jet_rt_string_drop(target)
-                return codec_fail(rt_text_clone(rt_static_text("expected Text, found a list that is not bytes")), failure, err_len)
+                return codec_fail(rt_static_text("expected Text, found a list that is not bytes"), failure, err_len)
             }
             rt_text_push_word(target, int_word(dyn_word(wrapping(item + DYN_PAYLOAD))), I64{1})
             at += I64{1}
@@ -210,7 +211,7 @@ codec_etf_string: fn(tree: I64, mode: I64, ok: I64, failure: I64, err_len: I64) 
     if (message != I64{0}) {
         jet_rt_string_drop(message)
         jet_rt_string_drop(text)
-        return codec_fail(rt_text_clone(rt_static_text("expected Text, found bytes that are not UTF-8")), failure, err_len)
+        return codec_fail(rt_static_text("expected Text, found bytes that are not UTF-8"), failure, err_len)
     }
     rt_text_settle(ok, text)
     I64{1}
@@ -282,7 +283,7 @@ codec_integer_text: fn(lexeme: I64, out: I64) -> I64 {
     ^start: numeric_trim_start(lexeme)
     end: numeric_trim_end(lexeme, start)
     if (start == end) {
-        return codec_reason(out, rt_text_clone(rt_static_text("empty decimal number")))
+        return codec_reason(out, rt_static_text("empty decimal number"))
     }
     ^negative: false
     sign: rt_text_byte(wrapping(data_value + start))
@@ -306,14 +307,14 @@ codec_integer_text: fn(lexeme: I64, out: I64) -> I64 {
             at += I64{1}
         }
         if (at == end) {
-            return codec_reason(out, rt_text_clone(rt_static_text("decimal exponent is out of range")))
+            return codec_reason(out, rt_static_text("decimal exponent is out of range"))
         }
         limit: if exponent_negative { U64{9223372036854775808} } else { U64{9223372036854775807} }
         ^magnitude: U64{0}
         loop at < end {
             digit: rt_text_byte(wrapping(data_value + at)) - I64{48}
             if (digit < I64{0} || digit > I64{9} || magnitude > (limit - wrapping(U64{digit})) /% U64{10}) {
-                return codec_reason(out, rt_text_clone(rt_static_text("decimal exponent is out of range")))
+                return codec_reason(out, rt_static_text("decimal exponent is out of range"))
             }
             magnitude = magnitude * U64{10} + wrapping(U64{digit})
             if (exponent > I64{1000000}) { exponent_large = true } else {
@@ -339,20 +340,20 @@ codec_integer_text: fn(lexeme: I64, out: I64) -> I64 {
     }
     raw: (dot - start) + (mark - frac_start)
     if (raw > I64{1000000}) {
-        return codec_reason(out, rt_text_clone(rt_static_text("decimal number exceeds the 1000000-digit limit")))
+        return codec_reason(out, rt_static_text("decimal number exceeds the 1000000-digit limit"))
     }
     if exponent_large {
-        return codec_reason(out, rt_text_clone(rt_static_text("decimal exponent exceeds the ±1000000 limit")))
+        return codec_reason(out, rt_static_text("decimal exponent exceeds the ±1000000 limit"))
     }
     scale: (mark - frac_start) - exponent
     if (scale < I64{0} && raw - scale > I64{1000000}) {
-        return codec_reason(out, rt_text_clone(rt_static_text("decimal number exceeds the 1000000-digit limit")))
+        return codec_reason(out, rt_static_text("decimal number exceeds the 1000000-digit limit"))
     }
     ^first: I64{0}
     loop first < raw && codec_lexeme_digit(data_value, start, dot, frac_start, first) == (I64{0}) {
         first += I64{1}
     }
-    if (first == raw) { return codec_integral(out, rt_text_clone(rt_static_text("0"))) }
+    if (first == raw) { return codec_integral(out, rt_static_text("0")) }
     ^keep_value: raw
     if (scale > I64{0}) {
         ^check: if (raw - first < scale) { first } else { raw - scale }
@@ -363,7 +364,7 @@ codec_integer_text: fn(lexeme: I64, out: I64) -> I64 {
             check += I64{1}
         }
         keep_value = raw - scale
-        if (keep_value <= first) { return codec_integral(out, rt_text_clone(rt_static_text("0"))) }
+        if (keep_value <= first) { return codec_integral(out, rt_static_text("0")) }
     }
     zeros: if (scale < I64{0}) { -scale } else { I64{0} }
     target: rt_text_builder_with_capacity(keep_value - first + zeros + I64{1})
@@ -456,7 +457,7 @@ codec_decode_integer: fn(tree: I64, kind: I64, range: I64, ok: I64, failure: I64
     ^value: I64{0}
     if (kind_tag == DYN_INT) {
         if (kind >= I64{0} && !codec_i128(payload)) {
-            return codec_fail(rt_text_clone(rt_static_text("exact Int is outside i128")), failure, err_len)
+            return codec_fail(rt_static_text("exact Int is outside i128"), failure, err_len)
         }
         value = jet_rt_int_clone(payload)
     } else if (kind_tag == DYN_FLOAT) {
@@ -503,7 +504,7 @@ codec_decode_integer: fn(tree: I64, kind: I64, range: I64, ok: I64, failure: I64
     fits: codec_fixed_fits(value, kind)
     word: int_word(value)
     jet_rt_int_drop(value)
-    if !fits { return codec_fail(rt_text_clone(range), failure, err_len) }
+    if !fits { return codec_fail(range, failure, err_len) }
     dyn_store(ok, word)
     I64{1}
 }
@@ -558,7 +559,7 @@ codec_finite: fn(bits: I64) -> Bool { ((bits >> I64{52}) & I64{2047}) != I64{204
     if (kind_tag == DYN_INT) {
         bits: rt_f64_bits(jet_int_owned_to_f64(payload))
         if !codec_finite(bits) {
-            return codec_fail(rt_text_clone(rt_static_text("expected float, got out-of-range Int")), failure, err_len)
+            return codec_fail(rt_static_text("expected float, got out-of-range Int"), failure, err_len)
         }
         dyn_store(ok, bits)
         return I64{1}

@@ -1,39 +1,50 @@
 // CoreLayoutABI.jet owns ParseError's TEXT_ERROR_* offsets; FieldError's
-// private runtime offsets live here. CAbiRoutes9527-9542/11800-11809/
-// 12089-12098/12117-12126: borrowed Text ctor/getters clone E4 owners.
-// Reads borrow an initialized aligned word of a live native text diagnostic;
-// writes own a word of a fresh one. RawWords.jet performs the access.
-TEXT_FIELD_BYTES: I64{16}
+// private runtime offsets live here. Each text field is a 24-byte String
+// value. Reads borrow a live native text diagnostic; writes own a fresh one.
+// RawWords.jet performs the word access.
+TEXT_FIELD_BYTES: I64{48}
 
 TEXT_FIELD_PATH: I64{0}
 
-TEXT_FIELD_REASON: I64{8}
+TEXT_FIELD_REASON: I64{24}
 
 text_glue_word: fn(address: I64) -> I64 { rt_text_word(address) }
 
 text_glue_store: fn(address: I64, value: I64) { rt_text_store(address, value) }
 
+// A fresh text error record, its message slot for the caller to write.
+text_error_record: fn() -> I64 { jet_rt_alloc(TEXT_ERROR_BYTES, I64{8}) }
+
+// A text error holding a clone of the String value `message`.
 text_error_new: fn(message: I64) -> I64 {
-    result: jet_rt_alloc(TEXT_ERROR_BYTES, I64{8})
-    text_glue_store(wrapping(result + TEXT_ERROR_MESSAGE), rt_text_clone(message))
+    result: text_error_record()
+    jet_rt_string_clone_into(wrapping(result + TEXT_ERROR_MESSAGE), message)
+    result
+}
+
+// A text error taking `message`, a fresh text owner or a static text
+// (jet_rt_string_builder_finish_into).
+text_error_take: fn(message: I64) -> I64 {
+    result: text_error_record()
+    jet_rt_string_builder_finish_into(wrapping(result + TEXT_ERROR_MESSAGE), message)
     result
 }
 
 // Writes the error's message, which every rendering of it shows, to `out`.
 text_error_message_into: fn(out: I64, value: I64) {
-    jet_rt_string_clone_into(out, text_glue_word(wrapping(value + TEXT_ERROR_MESSAGE)))
+    jet_rt_string_clone_into(out, wrapping(value + TEXT_ERROR_MESSAGE))
 }
 
 text_error_drop: fn(value: I64) {
     if (value == I64{0}) {
         return
     }
-    jet_rt_string_drop(text_glue_word(wrapping(value + TEXT_ERROR_MESSAGE)))
+    jet_rt_string_drop(wrapping(value + TEXT_ERROR_MESSAGE))
     jet_rt_free(value, TEXT_ERROR_BYTES, I64{8})
 }
 
 text_error_equal: fn(left: I64, right: I64) -> Bool {
-    jet_rt_string_eq(text_glue_word(wrapping(left + TEXT_ERROR_MESSAGE)), text_glue_word(wrapping(right + TEXT_ERROR_MESSAGE)))
+    jet_rt_string_eq(wrapping(left + TEXT_ERROR_MESSAGE), wrapping(right + TEXT_ERROR_MESSAGE))
 }
 
 // CommonTypes6647-6696: all three renders clone the single stored message.
@@ -42,7 +53,7 @@ text_error_equal: fn(left: I64, right: I64) -> Bool {
 #Export(c) jet_rt_record_get_text_error_message_into: fn(out: I64, value: I64) { text_error_message_into(out, value) }
 
 #Export(c) jet_rt_handle_clone_text_error: fn(value: I64) -> I64 {
-    text_error_new(text_glue_word(wrapping(value + TEXT_ERROR_MESSAGE)))
+    text_error_new(wrapping(value + TEXT_ERROR_MESSAGE))
 }
 
 #Export(c) jet_rt_handle_drop_text_error: fn(value: I64) { text_error_drop(value) }
@@ -62,7 +73,7 @@ text_error_equal: fn(left: I64, right: I64) -> Bool {
 #Export(c) jet_rt_record_get_utf8_error_message_into: fn(out: I64, value: I64) { text_error_message_into(out, value) }
 
 #Export(c) jet_rt_handle_clone_utf8_error: fn(value: I64) -> I64 {
-    text_error_new(text_glue_word(wrapping(value + TEXT_ERROR_MESSAGE)))
+    text_error_new(wrapping(value + TEXT_ERROR_MESSAGE))
 }
 
 #Export(c) jet_rt_handle_drop_utf8_error: fn(value: I64) { text_error_drop(value) }
@@ -82,7 +93,7 @@ text_error_equal: fn(left: I64, right: I64) -> Bool {
 #Export(c) jet_rt_record_get_range_error_reason_into: fn(out: I64, value: I64) { text_error_message_into(out, value) }
 
 #Export(c) jet_rt_handle_clone_range_error: fn(value: I64) -> I64 {
-    text_error_new(text_glue_word(wrapping(value + TEXT_ERROR_MESSAGE)))
+    text_error_new(wrapping(value + TEXT_ERROR_MESSAGE))
 }
 
 #Export(c) jet_rt_handle_drop_range_error: fn(value: I64) { text_error_drop(value) }
@@ -97,42 +108,51 @@ text_error_equal: fn(left: I64, right: I64) -> Bool {
 
 #Export(c) jet_rt_handle_debug_range_error_into: fn(out: I64, value: I64) { text_error_message_into(out, value) }
 
+// A FieldError taking `path` and `reason`, each a fresh text owner or a
+// static text (jet_rt_string_builder_finish_into).
+text_field_error_take: fn(path: I64, reason: I64) -> I64 {
+    result: jet_rt_alloc(TEXT_FIELD_BYTES, I64{8})
+    jet_rt_string_builder_finish_into(wrapping(result + TEXT_FIELD_PATH), path)
+    jet_rt_string_builder_finish_into(wrapping(result + TEXT_FIELD_REASON), reason)
+    result
+}
+
 #Export(c) jet_rt_record_new_field_error: fn(path: I64, reason: I64) -> I64 {
     result: jet_rt_alloc(TEXT_FIELD_BYTES, I64{8})
-    text_glue_store(wrapping(result + TEXT_FIELD_PATH), rt_text_clone(path))
-    text_glue_store(wrapping(result + TEXT_FIELD_REASON), rt_text_clone(reason))
+    jet_rt_string_clone_into(wrapping(result + TEXT_FIELD_PATH), path)
+    jet_rt_string_clone_into(wrapping(result + TEXT_FIELD_REASON), reason)
     result
 }
 
 #Export(c) jet_rt_handle_clone_field_error: fn(value: I64) -> I64 {
-    jet_rt_record_new_field_error(text_glue_word(wrapping(value + TEXT_FIELD_PATH)), text_glue_word(wrapping(value + TEXT_FIELD_REASON)))
+    jet_rt_record_new_field_error(wrapping(value + TEXT_FIELD_PATH), wrapping(value + TEXT_FIELD_REASON))
 }
 
 #Export(c) jet_rt_handle_drop_field_error: fn(value: I64) {
     if (value == I64{0}) {
         return
     }
-    jet_rt_string_drop(text_glue_word(wrapping(value + TEXT_FIELD_PATH)))
-    jet_rt_string_drop(text_glue_word(wrapping(value + TEXT_FIELD_REASON)))
+    jet_rt_string_drop(wrapping(value + TEXT_FIELD_PATH))
+    jet_rt_string_drop(wrapping(value + TEXT_FIELD_REASON))
     jet_rt_free(value, TEXT_FIELD_BYTES, I64{8})
 }
 
 #Export(c) jet_rt_handle_eq_field_error: fn(left: I64, right: I64) -> Bool {
-    jet_rt_string_eq(text_glue_word(wrapping(left + TEXT_FIELD_PATH)), text_glue_word(wrapping(right + TEXT_FIELD_PATH))) && jet_rt_string_eq(text_glue_word(wrapping(left + TEXT_FIELD_REASON)), text_glue_word(wrapping(right + TEXT_FIELD_REASON)))
+    jet_rt_string_eq(wrapping(left + TEXT_FIELD_PATH), wrapping(right + TEXT_FIELD_PATH)) && jet_rt_string_eq(wrapping(left + TEXT_FIELD_REASON), wrapping(right + TEXT_FIELD_REASON))
 }
 
 #Export(c) jet_rt_record_get_field_error_path_into: fn(out: I64, value: I64) {
-    jet_rt_string_clone_into(out, text_glue_word(wrapping(value + TEXT_FIELD_PATH)))
+    jet_rt_string_clone_into(out, wrapping(value + TEXT_FIELD_PATH))
 }
 
 #Export(c) jet_rt_record_get_field_error_reason_into: fn(out: I64, value: I64) {
-    jet_rt_string_clone_into(out, text_glue_word(wrapping(value + TEXT_FIELD_REASON)))
+    jet_rt_string_clone_into(out, wrapping(value + TEXT_FIELD_REASON))
 }
 
 #Export(c) jet_rt_handle_show_field_error_into: fn(out: I64, value: I64) {
     // FieldError display -> Core/FieldError10-16: byte-exact backtick prefix.
-    path: text_glue_word(wrapping(value + TEXT_FIELD_PATH))
-    reason: text_glue_word(wrapping(value + TEXT_FIELD_REASON))
+    path: wrapping(value + TEXT_FIELD_PATH)
+    reason: wrapping(value + TEXT_FIELD_REASON)
     if (rt_text_len(path) == I64{0}) {
         jet_rt_string_clone_into(out, reason)
         return

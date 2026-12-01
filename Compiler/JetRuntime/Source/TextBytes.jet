@@ -102,19 +102,19 @@ text_bytes_owned_into: fn(out: I64, data_value: I64, length: I64) {
     jet_rt_string_builder_finish_into(out, text_bytes_owned(data_value, length))
 }
 
-// jet_string_validate_utf8: Ok() or the Utf8Error text.
+// jet_string_validate_utf8: Ok() or the Utf8Error text, as the String value
+// at `failure` (the default Err's message cell).
 #Export(c) jet_string_validate_utf8: fn(data_value: I64, length: I64, failure: I64) -> I64 {
     message: text_bytes_utf8_error(data_value, length)
     if (message == I64{0}) { return I64{1} }
-    rt_text_store(failure, message)
+    jet_rt_string_builder_finish_into(failure, message)
     I64{0}
 }
 
 // jet_string_from_bytes: the validated copy as a 24-byte value at `ok`, or
-// UTF8Error carrying the same message (the record owns its own message
-// copy). Bytes under 8 are read one at a time (rt_text_short_word, which a
-// [U8] just built by push serves without a stall): all ASCII, that word is
-// the inline value's first word.
+// UTF8Error taking the message. Bytes under 8 are read one at a time
+// (rt_text_short_word, which a [U8] just built by push serves without a
+// stall): all ASCII, that word is the inline value's first word.
 #Export(c) jet_string_from_bytes: fn(data_value: I64, length: I64, ok: I64, failure: I64) -> I64 {
     if (RT_HOST_U8_STRIDE == I64{1} && length < I64{8}) {
         word: rt_text_short_word(data_value, length)
@@ -127,8 +127,7 @@ text_bytes_owned_into: fn(out: I64, data_value: I64, length: I64) {
     }
     message: text_bytes_utf8_error(data_value, length)
     if (message != I64{0}) {
-        rt_text_store(failure, jet_rt_record_new_utf8_error(message))
-        jet_rt_string_drop(message)
+        rt_text_store(failure, text_error_take(message))
         return I64{0}
     }
     text_bytes_owned_into(ok, data_value, length)

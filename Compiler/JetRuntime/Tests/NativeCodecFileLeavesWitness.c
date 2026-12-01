@@ -58,11 +58,11 @@ extern void *jet_rt_codec_encode_i16(W);
 extern void *jet_rt_codec_encode_i32(W);
 extern void *jet_rt_codec_encode_i64(W);
 extern void *jet_raw_typed_text(Text *);
-extern void *jet_rt_record_new_field_error(Text *, Text *);
+extern void *jet_rt_record_new_field_error(JetString *, JetString *);
 JET_STRING_INTO(jet_rt_record_get_field_error_path, void *)
 JET_STRING_INTO(jet_rt_record_get_field_error_reason, void *)
 extern void jet_rt_handle_drop_field_error(void *);
-extern W jet_rt_codec_under(Text *, const uintptr_t *, W, uintptr_t **);
+extern W jet_rt_codec_under(JetString *, const uintptr_t *, W, uintptr_t **);
 extern W jet_rt_codec_parse_json(Text *, void **, uintptr_t **, W *);
 extern W jet_std_files_open_reader_nonblocking(Text *, void **, void **);
 extern W jet_file_reader_line_bytes_raw(void *, unsigned char **, W *, void **);
@@ -79,7 +79,7 @@ typedef struct { W stride, clone, drop, show, equal, compare, kind; const void *
 typedef struct { W len, cap; W *data; } Words;
 extern W jet_rt_codec_csv(Text *, uintptr_t, const Meta *, Words *, uintptr_t **, W *);
 extern W jet_rt_codec_decode_int(void *, W *, uintptr_t **, W *);
-extern W jet_dyn_field(void *, Text *, void **, uintptr_t **, W *);
+extern W jet_dyn_field(void *, JetString *, void **, uintptr_t **, W *);
 extern void *jet_rt_record_new_dyn_text(Text *);
 extern W jet_rt_codec_env(Text *, Text *, const Words *, Text *, uintptr_t, W *, uintptr_t **, W *);
 extern W jet_rt_logical_env_set(Text *, Text *);
@@ -105,10 +105,8 @@ static void number(void *tree, const char *expected) {
     jet_rt_handle_drop_dyn(tree);
 }
 static void *field(const char *name, const char *reason) {
-    Text *p = text(name), *r = text(reason);
-    void *value = jet_rt_record_new_field_error(p, r);
-    jet_rt_string_drop(p); jet_rt_string_drop(r);
-    return value;
+    JetString path = jet_string_static(name), why = jet_string_static(reason);
+    return jet_rt_record_new_field_error(&path, &why);
 }
 static void codecs(void) {
     number(jet_rt_codec_encode_u8(-1), "255");
@@ -144,9 +142,8 @@ static void codecs(void) {
     text_is(jet_rt_record_get_dyn_text(replacement), "\xef\xbf\xbd");
     jet_rt_handle_drop_dyn(scalar); jet_rt_handle_drop_dyn(replacement);
     uintptr_t input[] = {(uintptr_t)field("", "first"), (uintptr_t)field("[1].name", "second"), (uintptr_t)field("name", "third")};
-    uintptr_t *framed = NULL; Text *segment = text("items");
-    assert(jet_rt_codec_under(segment, input, 3, &framed) == 3);
-    jet_rt_string_drop(segment);
+    uintptr_t *framed = NULL; JetString segment = jet_string_static("items");
+    assert(jet_rt_codec_under(&segment, input, 3, &framed) == 3);
     const char *paths[] = {"items", "items[1].name", "items.name"};
     const char *reasons[] = {"first", "second", "third"};
     field_is(jet_rt_record_get_field_error_path((void *)input[0]), "");
@@ -158,9 +155,8 @@ static void codecs(void) {
         jet_rt_handle_drop_field_error((void *)framed[i]);
     }
     jet_rt_free(framed, 3 * (W)sizeof(uintptr_t), 8);
-    segment = text("x"); framed = (uintptr_t *)(uintptr_t)724;
-    assert(jet_rt_codec_under(segment, NULL, 0, &framed) == 0 && framed == NULL);
-    jet_rt_string_drop(segment);
+    segment = jet_string_static("x"); framed = (uintptr_t *)(uintptr_t)724;
+    assert(jet_rt_codec_under(&segment, NULL, 0, &framed) == 0 && framed == NULL);
     s = text("1e400"); void *ok = NULL; uintptr_t *errors = (uintptr_t *)(uintptr_t)724; W count = 725;
     assert(jet_rt_codec_parse_json(s, &ok, &errors, &count) == 1);
     jet_rt_string_drop(s);
@@ -178,9 +174,8 @@ static void codecs(void) {
 static W csv_rows;
 static uint64_t csv_int_row(void *tree, W *value, W *tag, uintptr_t **errors, W *count) {
     ++csv_rows;
-    Text *name = text("n"); void *cell = NULL;
-    assert(jet_dyn_field(tree, name, &cell, errors, count) == 1);
-    jet_rt_string_drop(name);
+    JetString name = jet_string_static("n"); void *cell = NULL;
+    assert(jet_dyn_field(tree, &name, &cell, errors, count) == 1);
     *tag = jet_rt_codec_decode_int(cell, value, errors, count);
     jet_rt_handle_drop_dyn(cell);
     return 0;
@@ -219,15 +214,13 @@ static void csv(void) {
 // A checked Decode callback for `struct { port: Int }`: the field's errors
 // are framed under `port`, as a derived decoder does.
 static uint64_t env_port(void *tree, W *value, W *tag, uintptr_t **errors, W *count) {
-    Text *name = text("port"); void *cell = NULL;
-    assert(jet_dyn_field(tree, name, &cell, errors, count) == 1);
-    jet_rt_string_drop(name);
+    JetString name = jet_string_static("port"); void *cell = NULL;
+    assert(jet_dyn_field(tree, &name, &cell, errors, count) == 1);
     *tag = jet_rt_codec_decode_int(cell, value, errors, count);
     jet_rt_handle_drop_dyn(cell);
     if (*tag == 0) {
-        uintptr_t *framed = NULL; Text *segment = text("port");
-        assert(jet_rt_codec_under(segment, *errors, *count, &framed) == *count);
-        jet_rt_string_drop(segment);
+        uintptr_t *framed = NULL; JetString segment = jet_string_static("port");
+        assert(jet_rt_codec_under(&segment, *errors, *count, &framed) == *count);
         for (W i = 0; i < *count; ++i) jet_rt_handle_drop_field_error((void *)(*errors)[i]);
         jet_rt_free(*errors, *count * (W)sizeof(uintptr_t), 8);
         *errors = framed;
