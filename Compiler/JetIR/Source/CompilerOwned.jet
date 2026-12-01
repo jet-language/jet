@@ -441,17 +441,29 @@ IR_COMPILER_OWNED_ENUMS: #run { [IRCompilerOwnedEnum]{
     {name: "PreparedValue", variants: [String]{"Int", "Float", "Bool", "Char", "String", "Enum", "List", "Struct", "Unit"}},
 } }
 
-// The payload of one compiler-owned enum variant. A copy of `CasePayload` in
-// Core/Prelude/Prelude.jet, in its order (the closed-list mirror ledger):
-// edit `CasePayload`, then copy it here.
-IRCompilerOwnedPayload: enum {
+// The payload kinds of one compiler-owned enum variant. A copy of
+// `CasePayload` in Core/Prelude/Prelude.jet, in its order (the closed-list
+// mirror ledger): edit `CasePayload`, then copy it here.
+IRCompilerOwnedPayloadKind: enum {
     Unit,
-    Single(ty: Type),
-    Named(fields: [TypeTupleField]),
+    Single,
+    Named,
+}
+
+// The payload of one compiler-owned enum variant: its kind, a Single
+// payload's type and a Named payload's fields.
+IRCompilerOwnedPayload: struct {
+    kind: IRCompilerOwnedPayloadKind,
+    ty: Type{Type.Named{name: "Unit"}},
+    fields: [TypeTupleField]{[TypeTupleField]{}},
+}
+
+ir_compiler_owned_unit: fn() -> IRCompilerOwnedPayload {
+    IRCompilerOwnedPayload{kind: IRCompilerOwnedPayloadKind.Unit}
 }
 
 ir_compiler_owned_single: fn(ty: Type) -> IRCompilerOwnedPayload {
-    IRCompilerOwnedPayload.Single{ty: ty}
+    IRCompilerOwnedPayload{kind: IRCompilerOwnedPayloadKind.Single, ty: ty}
 }
 
 // The payload of `name.variant` on a COMPILER_OWNED_ENUMS row, written over
@@ -462,7 +474,7 @@ ir_compiler_owned_enum_payload: fn(name: String, variant: String) -> IRCompilerO
         carries_value: if name == "HookDecision" { "Transform" } else { "Continue" }
         if variant == carries_value { return ir_compiler_owned_single(Type.Named{name: "T"}) }
         if variant == "Fail" { return ir_compiler_owned_single(Type.Named{name: "E"}) }
-        return IRCompilerOwnedPayload.Unit
+        return ir_compiler_owned_unit()
     }
     if name == "DispatchFailure" {
         if variant == "Handler" { return ir_compiler_owned_single(Type.Named{name: "E"}) }
@@ -490,15 +502,15 @@ ir_compiler_owned_enum_payload: fn(name: String, variant: String) -> IRCompilerO
         if variant == "Object" {
             return ir_compiler_owned_single(Type.List{element: Type.Tuple{fields: [TypeTupleField]{TypeTupleField{name: "key", ty: Type.String}, TypeTupleField{name: "value", ty: tree}}}})
         }
-        return IRCompilerOwnedPayload.Unit
+        return ir_compiler_owned_unit()
     }
-    IRCompilerOwnedPayload.Unit
+    ir_compiler_owned_unit()
 }
 
 // The payload of `name.variant` from the family's Core payload row: its one
 // slot, or unit for a unit variant and a family with no rows.
 ir_core_enum_payload: fn(name: String, variant: String) -> IRCompilerOwnedPayload {
-    payload: core_enum_variant_payload(name, variant) ?? return IRCompilerOwnedPayload.Unit
+    payload: core_enum_variant_payload(name, variant) ?? return ir_compiler_owned_unit()
     if payload.len() == 1 { return ir_compiler_owned_single(payload[0]) }
-    IRCompilerOwnedPayload.Unit
+    ir_compiler_owned_unit()
 }

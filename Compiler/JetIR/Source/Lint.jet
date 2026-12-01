@@ -1489,43 +1489,52 @@ ir_lint_word_result: fn(m: IRModule, context: IRLintContext, f: IRFunction, at: 
 // and length, a Callback its closure box, invoke and release, Unit none, any
 // other one.
 ir_lint_param_words: fn(carrier: IRRouteCarrier) -> Int {
-    if carrier == {
+    if carrier.kind == {
         .Unit -> 0
-        .List(_) | .Frozen(_) -> 2
+        .List | .Frozen -> 2
         .Callback -> 3
-        .Word | .Flag | .Float | .Text | .Handle(_) | .HandleMut(_) | .ListMut(_) | .Option(_) | .Tag(_, _) | .Tuple(_) -> 1
+        .Word | .Flag | .Float | .Text | .Handle | .HandleMut | .ListMut | .Option | .Tag | .Tuple -> 1
     }
 }
 
-// The out words a result item takes: an Option its tag and its payload's,
-// a List its data and length, a Tuple its items', any other one.
-ir_lint_out_words: fn(carrier: IRRouteCarrier) -> Int {
-    if carrier == {
-        .Option(some) -> 1 + ir_lint_out_words(some)
-        .List(_) | .Frozen(_) -> 2
-        .Tuple(items) -> {
+// The out words the result item tree at row `at` of `carriers` takes: an
+// Option its tag and its payload's, a List its data and length, a Tuple its
+// items', any other one.
+ir_lint_out_words: fn(carriers: [IRRouteCarrier], at: Int) -> Int {
+    if carriers[at].kind == {
+        .Option -> 1 + ir_lint_out_words(carriers, at + 1)
+        .List | .Frozen -> 2
+        .Tuple -> {
             ^words: 0
-            loop item in items { words += ir_lint_out_words(item) }
+            loop item in ir_route_carrier_items(carriers, at) { words += ir_lint_out_words(carriers, item) }
             words
         }
-        .Word | .Flag | .Float | .Text | .Unit | .Handle(_) | .HandleMut(_) | .ListMut(_) | .Tag(_, _) | .Callback -> 1
+        .Word | .Flag | .Float | .Text | .Unit | .Handle | .HandleMut | .ListMut | .Tag | .Callback -> 1
     }
 }
 
 // The out pointers a route's result adds after its parameters' words, and
 // whether the call writes a result slot.
-ir_lint_result_words: fn(result: IRRouteResult) -> {words: Int, value: Bool} {
-    if result == {
-        .Plain(carrier) -> {
-            if carrier == .Unit { return {words: 0, value: false} }
-            if carrier == .List(_) { return {words: 1, value: true} }
+ir_lint_result_words: fn(route: IRRoute) -> {words: Int, value: Bool} {
+    if route.result == {
+        .Plain -> {
+            if route.results[0].kind == .Unit { return {words: 0, value: false} }
+            if route.results[0].kind == .List { return {words: 1, value: true} }
             {words: 0, value: true}
         }
-        .Option(some) -> {words: if some == .List(_) || some == .Frozen(_) || some == .Tuple(_) { ir_lint_out_words(some) } else { 1 }, value: true}
-        .Result(ok, err) -> {words: (if ok == .Unit { 0 } else { ir_lint_out_words(ok) }) + (if err == .Unit { 0 } else { ir_lint_out_words(err) }), value: true}
-        .Tuple(items) -> {
+        .Option -> {
+            some: route.results[0].kind
+            {words: if some == .List || some == .Frozen || some == .Tuple { ir_lint_out_words(route.results, 0) } else { 1 }, value: true}
+        }
+        .Result -> {
+            err: ir_route_result_err(route.results)
+            ok_words: if route.results[0].kind == .Unit { 0 } else { ir_lint_out_words(route.results, 0) }
+            err_words: if route.results[err].kind == .Unit { 0 } else { ir_lint_out_words(route.results, err) }
+            {words: ok_words + err_words, value: true}
+        }
+        .Tuple -> {
             ^words: 0
-            loop item in items { words += ir_lint_out_words(item) }
+            loop item in ir_route_carrier_roots(route.results) { words += ir_lint_out_words(route.results, item) }
             {words: words, value: false}
         }
     }
@@ -1536,10 +1545,7 @@ ir_lint_result_words: fn(result: IRRouteResult) -> {words: Int, value: Bool} {
 // ir_runtime_text), else none.
 ir_lint_lead_words: fn(route: IRRoute) -> Int {
     if !route.export.ends_with("_into") { return 0 }
-    if route.result == {
-        .Plain(carrier) -> if carrier == .Text { 1 } else { 0 }
-        else -> 0
-    }
+    if route.result == .Plain && route.results[0].kind == .Text { 1 } else { 0 }
 }
 
 // The slot kinds a parameter word of `carrier` holds: Word an Int or a
@@ -1547,13 +1553,13 @@ ir_lint_lead_words: fn(route: IRRoute) -> Int {
 // address (an Aggregate) or the Word IR_LINT_TEXT admits, Tag a Word; 0 for
 // any.
 ir_lint_carrier_kinds: fn(carrier: IRRouteCarrier) -> Int {
-    if carrier == {
+    if carrier.kind == {
         .Word -> IR_LINT_INT + IR_LINT_WORD
         .Flag -> IR_LINT_BOOL
         .Float -> IR_LINT_FLOAT
         .Text -> IR_LINT_TEXT
-        .Tag(_, _) -> IR_LINT_WORD
-        .Unit | .Handle(_) | .HandleMut(_) | .List(_) | .ListMut(_) | .Frozen(_) | .Option(_) | .Tuple(_) | .Callback -> 0
+        .Tag -> IR_LINT_WORD
+        .Unit | .Handle | .HandleMut | .List | .ListMut | .Frozen | .Option | .Tuple | .Callback -> 0
     }
 }
 
@@ -1592,17 +1598,17 @@ ir_lint_route_rows: fn() -> IRLintRoutes {
     loop route in IR_RUNTIME_ROUTES {
         rows.param_start.push(rows.kinds.len())
         ^position: ir_lint_lead_words(route)
-        loop param in route.params {
-            kinds: ir_lint_carrier_kinds(param)
+        loop param in ir_route_carrier_roots(route.params) {
+            kinds: ir_lint_carrier_kinds(route.params[param])
             if kinds != 0 {
                 rows.positions.push(position)
                 rows.kinds.push(kinds)
             }
-            position += ir_lint_param_words(param)
+            position += ir_lint_param_words(route.params[param])
         }
-        result: ir_lint_result_words(route.result)
+        result: ir_lint_result_words(route)
         rows.words.push(position + result.words)
-        plain: if route.result == .Plain(_) { 2 } else { 0 }
+        plain: if route.result == .Plain { 2 } else { 0 }
         rows.flags.push((if result.value { 1 } else { 0 }) + plain)
     }
     rows.param_start.push(rows.kinds.len())
@@ -1631,33 +1637,34 @@ ir_lint_route_sound: fn(context: IRLintContext, route: Int, f: IRFunction, at: I
 // value (a List's length, an Option's or Result's tag word).
 ir_lint_route: fn(m: IRModule, route: IRRoute, f: IRFunction, at: Int, pass: String, out: ^[IRLintFinding]) {
     lead: ir_lint_lead_words(route)
+    params: ir_route_carrier_roots(route.params)
     ^words: lead
-    loop param in route.params { words += ir_lint_param_words(param) }
-    result: ir_lint_result_words(route.result)
+    loop param in params { words += ir_lint_param_words(route.params[param]) }
+    result: ir_lint_result_words(route)
     expected: words + result.words
     count: f.c[at]
     if count != expected {
-        out.push(ir_lint_at(f, at, pass, IR_LINT_ROUTE, "{route.export} with {count} words, not {expected} ({route.params.len()} carriers, {result.words} out)"))
+        out.push(ir_lint_at(f, at, pass, IR_LINT_ROUTE, "{route.export} with {count} words, not {expected} ({params.len()} carriers, {result.words} out)"))
         return
     }
     start: f.b[at]
     ^position: lead
-    loop (index, param) in route.params {
-        kinds: ir_lint_carrier_kinds(param)
+    loop (index, param) in params {
+        kinds: ir_lint_carrier_kinds(route.params[param])
         if kinds != 0 {
             slot: f.args[start + position]
             kind: ir_lint_kind(m, f, slot)
             if kinds & ir_lint_kind_bit(kind) == 0 {
-                out.push(ir_lint_at(f, at, pass, IR_LINT_ROUTE, "{route.export} parameter {index} ({param}) is s{slot} of {ir_kind_name(kind)}"))
+                out.push(ir_lint_at(f, at, pass, IR_LINT_ROUTE, "{route.export} parameter {index} ({ir_route_carrier_text(route.params, param)}) is s{slot} of {ir_kind_name(kind)}"))
             }
         }
-        position += ir_lint_param_words(param)
+        position += ir_lint_param_words(route.params[param])
     }
     dst: f.dst[at]
     if !result.value && dst >= 0 {
         out.push(ir_lint_at(f, at, pass, IR_LINT_ROUTE, "{route.export} answers no value, written to s{dst}"))
     }
-    plain: if route.result == .Plain(_) { true } else { false }
+    plain: route.result == .Plain
     if result.value && dst >= 0 && !plain && ir_lint_kind(m, f, dst) != .Word {
         out.push(ir_lint_at(f, at, pass, IR_LINT_ROUTE, "{route.export} tag word written to s{dst} of {ir_kind_name(ir_lint_kind(m, f, dst))}"))
     }

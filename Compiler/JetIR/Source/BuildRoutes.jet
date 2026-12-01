@@ -5146,12 +5146,12 @@ ir_string_cut: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, name: String, input
     separator: inputs[1]
     // The cut's items: rpartition's three Strings, split_once's flag word
     // and two Strings, each String a 24-byte value cell.
-    items: if last { [IRRouteCarrier]{IRRouteCarrier.Text, IRRouteCarrier.Text, IRRouteCarrier.Text} } else { [IRRouteCarrier]{IRRouteCarrier.Flag, IRRouteCarrier.Text, IRRouteCarrier.Text} }
+    items: if last { [IRRouteCarrier]{{kind: .Text}, {kind: .Text}, {kind: .Text}} } else { [IRRouteCarrier]{{kind: .Flag}, {kind: .Text}, {kind: .Text}} }
     ^cells: [Int]{}
     ^words: 0
-    loop item in items {
+    loop item in ir_route_carrier_roots(items) {
         cells.push(8 * words)
-        words += ir_route_carrier_slots(item)
+        words += ir_route_carrier_slots(items, item)
     }
     slot: ir_out_slot(^m, ^b, words)
     ^cut_args: [Int]{text, separator}
@@ -5227,8 +5227,9 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
     if !route.native_lists && ir_route_nested(route) {
         return ir_fail_slot(^b, span, "runtime route {name} crosses a nested List, which only a Jet runtime provider reads")
     }
-    if route.params.len() != inputs.len() {
-        return ir_fail_slot(^b, span, "runtime route {name} takes {route.params.len()} arguments, not {inputs.len()}")
+    params: ir_route_carrier_roots(route.params)
+    if params.len() != inputs.len() {
+        return ir_fail_slot(^b, span, "runtime route {name} takes {params.len()} arguments, not {inputs.len()}")
     }
     ^args: [Int]{}
     loop (index, slot) in inputs {
@@ -5245,15 +5246,16 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
     ^record_drops: [String]{}
     ^record_lists: [IRRecordHandles]{}
     loop (index, slot) in args {
-        carrier: route.params[index]
-        if carrier == .Unit { skip }
+        at: params[index]
+        carrier: route.params[at]
+        if carrier.kind == .Unit { skip }
         if slot < 0 {
             return ir_fail_slot(^b, span, "runtime route {name} argument {index} without a value")
         }
         kind: ir_kind_of(m, b, slot)
         shown: ir_row_ty(m, p, b.f.slot_type[slot])
         slot_row: b.f.slot_type[slot]
-        if carrier == {
+        if carrier.kind == {
             .Word -> {
                 if kind == .Int {
                     // A native index stops at the call site when it does not
@@ -5321,28 +5323,29 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
                 lowered.push(slot)
                 if index < borrowed.len() && !borrowed[index] { temporaries.push(slot) }
             }
-            .Tag(_, variants) -> {
+            .Tag -> {
                 row: ir_enum_def(m, p, slot_row) ?? return ir_fail_slot(^b, span, "runtime route {name} Tag argument of {shown}")
-                if kind != .Word || ir_variant_names(p, row) != variants {
+                if kind != .Word || ir_variant_names(p, row) != carrier.variants {
                     return ir_fail_slot(^b, span, "runtime route {name} Tag argument of {shown}")
                 }
                 lowered.push(slot)
             }
-            .List(element) -> {
+            .List -> {
                 // A nested List ([[U8]]) crosses like any List: its
                 // buffer holds the inline 24-byte element headers.
                 item_row: ir_list_item(^m, p, b, slot) ?? return ir_fail_slot(^b, span, "runtime route {name} List argument of {shown}")
-                if element == .Handle(handle_name) {
+                element: route.params[at + 1]
+                if element.kind == .Handle {
                     item: if ir_untag(shown) == .List(inner) { inner } else {
-                        return ir_fail_slot(^b, span, "runtime route {name} List of {element}")
+                        return ir_fail_slot(^b, span, "runtime route {name} List of {ir_route_carrier_text(route.params, at + 1)}")
                     }
                     if ir_record_runtime(^m, p, item) == .Val(record) {
                         // A List of records the program lays out itself
                         // crosses as a buffer of runtime record handles, one
                         // per element, dropped with the buffer after the call
                         // (list.record_handles).
-                        if record.runtime != handle_name {
-                            return ir_fail_slot(^b, span, "runtime route {name} List of {element}")
+                        if record.runtime != element.name {
+                            return ir_fail_slot(^b, span, "runtime route {name} List of {ir_route_carrier_text(route.params, at + 1)}")
                         }
                         handles: ir_record_handles(^m, p, ^b, slot, item, item_row, span)
                         if handles < 0 { return -1 }
@@ -5353,16 +5356,16 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
                     }
                     // A List of runtime handles is already the buffer of
                     // handle words the route borrows.
-                    item_name: ir_nominal_name(ir_untag(item)) ?? return ir_fail_slot(^b, span, "runtime route {name} List of {element}")
-                    held: ir_handle_runtime(p, item_name) ?? return ir_fail_slot(^b, span, "runtime route {name} List of {element}")
-                    if !ir_is_handle(m, item_row) || held.runtime != handle_name {
-                        return ir_fail_slot(^b, span, "runtime route {name} List of {element}")
+                    item_name: ir_nominal_name(ir_untag(item)) ?? return ir_fail_slot(^b, span, "runtime route {name} List of {ir_route_carrier_text(route.params, at + 1)}")
+                    held: ir_handle_runtime(p, item_name) ?? return ir_fail_slot(^b, span, "runtime route {name} List of {ir_route_carrier_text(route.params, at + 1)}")
+                    if !ir_is_handle(m, item_row) || held.runtime != element.name {
+                        return ir_fail_slot(^b, span, "runtime route {name} List of {ir_route_carrier_text(route.params, at + 1)}")
                     }
                 }
                 lowered.push(ir_list_data(^m, ^b, slot))
                 lowered.push(ir_list_length(^m, ^b, slot))
             }
-            .ListMut(_) -> {
+            .ListMut -> {
                 // A `^` List crosses as its own header, which the route
                 // writes in place: a growable List the caller borrowed.
                 writable: index < borrowed.len() && borrowed[index]
@@ -5371,11 +5374,11 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
                 }
                 lowered.push(slot)
             }
-            .Handle(_) | .HandleMut(_) -> {
+            .Handle | .HandleMut -> {
                 // The checked Dyn enum crosses as a runtime tree built for
                 // the call and dropped after it.
-                if carrier == .Handle(handle_name) {
-                    if handle_name == "Dyn" && ir_dyn_def(p, shown) == .Val(dyn_row) {
+                if carrier.kind == .Handle {
+                    if carrier.name == "Dyn" && ir_dyn_def(p, shown) == .Val(dyn_row) {
                         tree: ir_dyn_to_runtime(^m, p, ^b, dyn_row, slot, span)
                         if tree < 0 { return -1 }
                         lowered.push(tree)
@@ -5405,8 +5408,8 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
                 // A payload-free enum crosses as its tag word, as a Tag
                 // carrier's does: a binding that names a Core enum gets its
                 // runtime row's handle carrier.
-                if carrier == .Handle(handle_name) && kind == .Word && ir_enum_def(m, p, slot_row) == .Val(enum_row) {
-                    if !ir_route_enum_tag(p, shown, enum_row, handle_name) {
+                if carrier.kind == .Handle && kind == .Word && ir_enum_def(m, p, slot_row) == .Val(enum_row) {
+                    if !ir_route_enum_tag(p, shown, enum_row, carrier.name) {
                         return ir_fail_slot(^b, span, "runtime route {name} Tag argument of {shown:Debug}")
                     }
                     lowered.push(slot)
@@ -5419,7 +5422,7 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
                 }
                 lowered.push(slot)
             }
-            .Option(some) -> {
+            .Option -> {
                 // An Option crosses as its own borrowed word: an inline Option
                 // its word (IR_OPTION_INT_NONE when absent), an Option
                 // of a runtime handle its box (null when absent, the handle
@@ -5427,14 +5430,15 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
                 inner: if ir_untag(shown) == .Option(item) { item } else {
                     return ir_fail_slot(^b, span, "runtime route {name} Option argument of {shown}")
                 }
-                lent: if some == {
+                some: route.params[at + 1]
+                lent: if some.kind == {
                     .Word -> ir_option_inline(m, slot_row)
-                    .Handle(handle_name) -> {
+                    .Handle -> {
                         item_name: ir_nominal_name(ir_untag(inner)) ?? ""
                         held: ir_handle_runtime(p, item_name) ?? return ir_fail_slot(^b, span, "runtime route {name} Option argument of {shown}")
-                        !ir_option_inline(m, slot_row) && held.runtime == handle_name
+                        !ir_option_inline(m, slot_row) && held.runtime == some.name
                     }
-                    .Flag | .Float | .Text | .Unit | .HandleMut(_) | .List(_) | .ListMut(_) | .Frozen(_) | .Option(_) | .Tag(_, _) | .Tuple(_) | .Callback -> false
+                    .Flag | .Float | .Text | .Unit | .HandleMut | .List | .ListMut | .Frozen | .Option | .Tag | .Tuple | .Callback -> false
                 }
                 if !lent {
                     return ir_fail_slot(^b, span, "runtime route {name} Option argument of {shown}")
@@ -5459,23 +5463,23 @@ ir_route_declared: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String,
                 lowered.push(invoke)
                 lowered.push(handed.release)
             }
-            .Unit | .Frozen(_) | .Tuple(_) -> return ir_fail_slot(^b, span, "runtime route {name} argument carrier {carrier}")
+            .Unit | .Frozen | .Tuple -> return ir_fail_slot(^b, span, "runtime route {name} argument carrier {ir_route_carrier_text(route.params, at)}")
         }
     }
     ^dst: -1
     if route.result == {
-        .Plain(carrier) -> {
-            dst = ir_route_plain(^m, p, ^b, route.export, lowered, carrier, result, span)
+        .Plain -> {
+            dst = ir_route_plain(^m, p, ^b, route.export, lowered, route.results, 0, result, span)
         }
-        .Option(some) -> {
-            dst = ir_route_option(^m, p, ^b, route.export, lowered, some, result, span)
+        .Option -> {
+            dst = ir_route_option(^m, p, ^b, route.export, lowered, route.results, 0, result, span)
         }
-        .Result(ok, err) -> {
+        .Result -> {
             b.split_armed = split_armed
-            dst = ir_route_result(^m, p, ^b, route.export, lowered, ok.move(), err.move(), labels, result, span)
+            dst = ir_route_result(^m, p, ^b, route.export, lowered, route.results.move(), labels, result, span)
         }
-        .Tuple(items) -> {
-            dst = ir_route_tuple(^m, p, ^b, route.export, lowered, items, labels, result, span)
+        .Tuple -> {
+            dst = ir_route_tuple(^m, p, ^b, route.export, lowered, route.results, ir_route_carrier_roots(route.results), labels, result, span)
         }
     }
     if ir_failed(b) { return -1 }
@@ -5672,25 +5676,26 @@ ir_address_at: fn(m: ^IRModule, b: ^IRBuilder, base: Int, offset: Int) -> Int {
     address
 }
 
-ir_route_plain: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, args: [Int], carrier: IRRouteCarrier, result: Type, span: Span) -> Int {
-    if carrier == .Unit {
+ir_route_plain: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, args: [Int], carriers: [IRRouteCarrier], at: Int, result: Type, span: Span) -> Int {
+    carrier: carriers[at]
+    if carrier.kind == .Unit {
         _: ir_runtime(^m, ^b, export, args, -1)
         return -1
     }
     row: ir_value_type(^m, p, result) ?? return ir_type_fail(^b, span, result)
-    if carrier == .Frozen(_) {
+    if carrier.kind == .Frozen {
         return ir_fail_slot(^b, span, "runtime route {export} lends a frozen List outside an Option")
     }
-    if carrier == .List(element) {
-        if element == .Handle(_) {
+    if carrier.kind == .List {
+        if carriers[at + 1].kind == .Handle {
             // A buffer of runtime handle words; a record the program lays
             // out itself would need converting per element.
             item: if ir_untag(result) == .List(inner) { inner } else {
-                return ir_fail_slot(^b, span, "runtime route {export} List of {element} result")
+                return ir_fail_slot(^b, span, "runtime route {export} List of {ir_route_carrier_text(carriers, at + 1)} result")
             }
             item_row: ir_value_type(^m, p, item) ?? return ir_type_fail(^b, span, item)
             if !ir_is_handle(m, item_row) {
-                return ir_fail_slot(^b, span, "runtime route {export} List of {element} result")
+                return ir_fail_slot(^b, span, "runtime route {export} List of {ir_route_carrier_text(carriers, at + 1)} result")
             }
         }
         out: ir_out_slot(^m, ^b, 1)
@@ -5704,14 +5709,14 @@ ir_route_plain: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, ar
         ir_route_list_header(m, ^b, storage, 0, data, length)
         return storage
     }
-    if carrier == .Handle(handle_name) {
-        if handle_name == "Dyn" && ir_dyn_def(p, result) == .Val(dyn_row) {
+    if carrier.kind == .Handle {
+        if carrier.name == "Dyn" && ir_dyn_def(p, result) == .Val(dyn_row) {
             pointer_row: ir_pointer_row(^m)
             tree: ir_runtime(^m, ^b, export, args, pointer_row)
             return ir_dyn_from_runtime(^m, p, ^b, dyn_row, tree, row, span)
         }
     }
-    if carrier == .Handle(_) || carrier == .HandleMut(_) {
+    if carrier.kind == .Handle || carrier.kind == .HandleMut {
         // A native source record's owned shell: its bytes move into fresh
         // storage and the shell is freed.
         if m.types[row].kind == .Aggregate && ir_route_shell(^m, p, result, carrier) {
@@ -5750,15 +5755,15 @@ ir_route_plain: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, ar
             return ir_fail_slot(^b, span, "runtime route {export} handle result as {result}")
         }
     }
-    if carrier == .Option(_) {
-        return ir_fail_slot(^b, span, "runtime route {export} result carrier {carrier}")
+    if carrier.kind == .Option {
+        return ir_fail_slot(^b, span, "runtime route {export} result carrier {ir_route_carrier_text(carriers, at)}")
     }
-    if carrier == .Word && ir_word_record(m, p, row) == .Val(record) {
+    if carrier.kind == .Word && ir_word_record(m, p, row) == .Val(record) {
         int_row: ir_type_row(^m, Type.Int) ?? 0
         exact: ir_runtime(^m, ^b, export, args, int_row)
         return ir_word_record_new(^m, ^b, record, exact, row)
     }
-    if carrier == .Word && ir_laid_word_record(^m, p, result) {
+    if carrier.kind == .Word && ir_laid_word_record(^m, p, result) {
         int_row: ir_type_row(^m, Type.Int) ?? 0
         exact: ir_runtime(^m, ^b, export, args, int_row)
         storage: ir_fresh_temp(m, ^b, row)
@@ -5825,12 +5830,14 @@ ir_record_list_from_runtime: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, item:
     ir_end(^b.f, b.line)
 }
 
-// The payload a route wrote to `out` stored at `offset` of the box `base`.
-ir_route_store_payload: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, offset: Int, payload: Type, carrier: IRRouteCarrier, out: Int, span: Span) {
-    if carrier == .Unit {
+// The payload a route wrote to `out` stored at `offset` of the box `base`;
+// its carrier is the tree at row `at` of `carriers`.
+ir_route_store_payload: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, offset: Int, payload: Type, carriers: [IRRouteCarrier], at: Int, out: Int, span: Span) {
+    carrier: carriers[at]
+    if carrier.kind == .Unit {
         return
     }
-    if carrier == .Frozen(_) {
+    if carrier.kind == .Frozen {
         // The bytes stay where the runtime keeps them: a frozen header
         // (len, 0, data) that no owner frees.
         data: ir_load_word(^m, ^b, out, 0)
@@ -5841,40 +5848,41 @@ ir_route_store_payload: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int,
         ir_emit(^b.f, IROp.Store, -1, base, offset + 16, data, b.line)
         return
     }
-    if carrier == .List(element) {
+    if carrier.kind == .List {
         data: ir_load_word(^m, ^b, out, 0)
         length: ir_load_word(^m, ^b, out, 8)
         // A List of records arrives as a buffer of record handles and is
         // read into laid-out records; a List of runtime handles is the
         // native buffer of handle words; any other List is the native buffer.
-        if element == .Handle(handle_name) {
+        element: carriers[at + 1]
+        if element.kind == .Handle {
             item: if ir_untag(payload) == .List(inner) { inner } else {
-                return ir_fail(^b, span, "runtime route List of {element} payload as {payload}")
+                return ir_fail(^b, span, "runtime route List of {ir_route_carrier_text(carriers, at + 1)} payload as {payload}")
             }
             if ir_record_runtime(^m, p, item) == .Val(record) {
-                if record.runtime != handle_name {
-                    return ir_fail(^b, span, "runtime route List of {element} payload")
+                if record.runtime != element.name {
+                    return ir_fail(^b, span, "runtime route List of {ir_route_carrier_text(carriers, at + 1)} payload")
                 }
                 return ir_record_list_from_runtime(^m, p, ^b, item, data, length, base, offset, span)
             }
-            item_row: ir_value_type(^m, p, item) ?? return ir_fail(^b, span, "runtime route List of {element} payload")
-            item_name: ir_nominal_name(ir_untag(item)) ?? return ir_fail(^b, span, "runtime route List of {element} payload")
-            held: ir_handle_runtime(p, item_name) ?? return ir_fail(^b, span, "runtime route List of {element} payload")
-            if !ir_is_handle(m, item_row) || held.runtime != handle_name {
-                return ir_fail(^b, span, "runtime route List of {element} payload")
+            item_row: ir_value_type(^m, p, item) ?? return ir_fail(^b, span, "runtime route List of {ir_route_carrier_text(carriers, at + 1)} payload")
+            item_name: ir_nominal_name(ir_untag(item)) ?? return ir_fail(^b, span, "runtime route List of {ir_route_carrier_text(carriers, at + 1)} payload")
+            held: ir_handle_runtime(p, item_name) ?? return ir_fail(^b, span, "runtime route List of {ir_route_carrier_text(carriers, at + 1)} payload")
+            if !ir_is_handle(m, item_row) || held.runtime != element.name {
+                return ir_fail(^b, span, "runtime route List of {ir_route_carrier_text(carriers, at + 1)} payload")
             }
         }
         return ir_route_list_header(m, ^b, base, offset, data, length)
     }
-    if carrier == .Option(some) {
-        return ir_route_store_option(^m, p, ^b, base, offset, payload, some, out, span)
+    if carrier.kind == .Option {
+        return ir_route_store_option(^m, p, ^b, base, offset, payload, carriers, at + 1, out, span)
     }
-    if carrier == .Tuple(items) {
-        return ir_route_store_tuple(^m, p, ^b, base, offset, payload, items, [String]{}, out, span)
+    if carrier.kind == .Tuple {
+        return ir_route_store_tuple(^m, p, ^b, base, offset, payload, carriers, ir_route_carrier_items(carriers, at), [String]{}, out, span)
     }
     row: ir_value_type(^m, p, payload) ?? return ir_fail(^b, span, "payload type {payload}")
-    if carrier == .Handle(handle_name) {
-        if handle_name == "Dyn" && ir_dyn_def(p, payload) == .Val(dyn_row) {
+    if carrier.kind == .Handle {
+        if carrier.name == "Dyn" && ir_dyn_def(p, payload) == .Val(dyn_row) {
             pointer_row: ir_pointer_row(^m)
             tree: ir_temp(m, ^b, pointer_row)
             ir_emit(^b.f, IROp.Load, tree, out, 0, -1, b.line)
@@ -5887,7 +5895,7 @@ ir_route_store_payload: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int,
             return
         }
     }
-    if carrier == .Handle(_) || carrier == .HandleMut(_) {
+    if carrier.kind == .Handle || carrier.kind == .HandleMut {
         if !ir_is_handle(m, row) && ir_record_runtime(^m, p, payload) != None {
             return ir_route_record_in(^m, p, ^b, base, offset, payload, out, span)
         }
@@ -5911,7 +5919,7 @@ ir_route_store_payload: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int,
             return
         }
     }
-    if carrier == .Word && ir_word_record(m, p, row) == .Val(record) {
+    if carrier.kind == .Word && ir_word_record(m, p, row) == .Val(record) {
         int_row: ir_type_row(^m, Type.Int) ?? 0
         exact: ir_temp(m, ^b, int_row)
         ir_emit(^b.f, IROp.Load, exact, out, 0, -1, b.line)
@@ -5923,13 +5931,13 @@ ir_route_store_payload: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int,
     }
     // A String payload arrives as the 24-byte value the runtime wrote, which
     // moves into the box.
-    if carrier == .Text && ir_text_row(m, row) {
+    if carrier.kind == .Text && ir_text_row(m, row) {
         return ir_text_move(^m, ^b, base, offset, out)
     }
     // A failure the runtime writes as its text, typed as a Core error whose
     // one stored member is that text (ParseError's `message`): the text
     // becomes the member.
-    if carrier == .Text && m.types[row].kind == .Aggregate {
+    if carrier.kind == .Text && m.types[row].kind == .Aggregate {
         members: ir_inline_members(^m, p, row) ?? return ir_fail(^b, span, "runtime route Text payload as {payload}")
         string_row: ir_string_row(^m)
         if members.len() != 1 || members[0].ty != string_row {
@@ -5944,9 +5952,10 @@ ir_route_store_payload: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int,
 }
 
 // A tuple payload a route wrote as its items' slots, stored member by member
-// at `offset` of `base`: each checked member reads its kernel item by label
-// when `labels` names the kernel order (ir_route_tuple_order).
-ir_route_store_tuple: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, offset: Int, payload: Type, items: [IRRouteCarrier], labels: [String], out: Int, span: Span) {
+// at `offset` of `base`: `items` are the rows of `carriers` its item trees
+// start at, and each checked member reads its kernel item by label when
+// `labels` names the kernel order (ir_route_tuple_order).
+ir_route_store_tuple: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, offset: Int, payload: Type, carriers: [IRRouteCarrier], items: [Int], labels: [String], out: Int, span: Span) {
     row: ir_value_type(^m, p, payload) ?? return ir_fail(^b, span, "runtime route tuple payload type {ir_type_name(payload)}")
     fields: if ir_untag(payload) == .Tuple(checked) { checked } else {
         return ir_fail(^b, span, "runtime route tuple payload as {payload}")
@@ -5960,12 +5969,12 @@ ir_route_store_tuple: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, o
     ^words: 0
     loop item in items {
         starts.push(words)
-        words += ir_route_carrier_slots(item)
+        words += ir_route_carrier_slots(carriers, item)
     }
     loop (index, member) in members {
         declared: order[index]
         item_out: ir_address_at(^m, ^b, out, 8 * starts[declared])
-        ir_route_store_payload(^m, p, ^b, base, offset + member.offset, fields[index].ty, items[declared], item_out, span)
+        ir_route_store_payload(^m, p, ^b, base, offset + member.offset, fields[index].ty, carriers, items[declared], item_out, span)
         if ir_failed(b) {
             return
         }
@@ -5973,18 +5982,13 @@ ir_route_store_tuple: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, o
 }
 
 // Whether `ty` is a native source record whose runtime handle is the route
-// `carrier`'s: a Core-declared shape with no record schema, which crosses as
-// a heap shell holding its declared bytes.
+// `carrier` row's: a Core-declared shape with no record schema, which crosses
+// as a heap shell holding its declared bytes.
 ir_route_shell: fn(m: ^IRModule, p: IRProgram, ty: Type, carrier: IRRouteCarrier) -> Bool {
-    carrier_name: if carrier == {
-        .Handle(name) | .HandleMut(name) -> name
-        .Word | .Flag | .Float | .Text | .Unit | .List(_) | .ListMut(_) | .Frozen(_) | .Option(_) | .Tag(_, _) | .Tuple(_) | .Callback -> {
-            return false
-        }
-    }
+    if carrier.kind != .Handle && carrier.kind != .HandleMut { return false }
     name: ir_nominal_name(ir_untag(ty)) ?? return false
     handle: ir_handle_runtime(p, name) ?? return false
-    if handle.runtime != carrier_name { return false }
+    if handle.runtime != carrier.name { return false }
     if ir_native_type(handle.jet_name) == None { return false }
     ir_record_runtime(^m, p, ty) == None
 }
@@ -6122,7 +6126,8 @@ ir_dyn_from_runtime: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, tre
 
 // An Option item a route wrote as a selector word at `out` and its payload in
 // the words after: a boxed payload, or null, stored at `offset` of `base`.
-ir_route_store_option: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, offset: Int, payload: Type, some: IRRouteCarrier, out: Int, span: Span) {
+// Its payload's carrier is the tree at row `some` of `carriers`.
+ir_route_store_option: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, offset: Int, payload: Type, carriers: [IRRouteCarrier], some: Int, out: Int, span: Span) {
     inner: if ir_untag(payload) == .Option(value) { value } else {
         return ir_fail(^b, span, "runtime route Option payload as {payload}")
     }
@@ -6135,12 +6140,12 @@ ir_route_store_option: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, 
     ir_open_if(^b.f, present_flag, b.line)
     tail: ir_address_at(^m, ^b, out, 8)
     if ir_option_inline(m, row) {
-        value: ir_route_inline_payload(^m, p, ^b, inner, some, tail, span)
+        value: ir_route_inline_payload(^m, p, ^b, inner, carriers, some, tail, span)
         ir_emit(^b.f, IROp.Move, boxed, value, -1, -1, b.line)
     } else {
-        payload_bytes: if some == .List(_) || some == .Frozen(_) { 24 } else { ir_type_size(^m, p, inner) }
+        payload_bytes: if carriers[some].kind == .List || carriers[some].kind == .Frozen { 24 } else { ir_type_size(^m, p, inner) }
         present: ir_box_alloc(^m, ^b, payload_bytes, row)
-        ir_route_store_payload(^m, p, ^b, present, 0, inner, some, tail, span)
+        ir_route_store_payload(^m, p, ^b, present, 0, inner, carriers, some, tail, span)
         ir_emit(^b.f, IROp.Copy, boxed, present, -1, -1, b.line)
     }
     ir_end(^b.f, b.line)
@@ -6149,57 +6154,62 @@ ir_route_store_option: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, 
 
 // The owned Int payload of an inline Option a route wrote to `out`: its
 // stored form goes through a stack word (ir_route_store_payload).
-ir_route_inline_payload: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, payload: Type, some: IRRouteCarrier, out: Int, span: Span) -> Int {
+ir_route_inline_payload: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, payload: Type, carriers: [IRRouteCarrier], some: Int, out: Int, span: Span) -> Int {
     inner_row: ir_value_type(^m, p, payload) ?? return ir_type_fail(^b, span, payload)
     scratch: ir_out_slot(^m, ^b, 1)
-    ir_route_store_payload(^m, p, ^b, scratch, 0, payload, some, out, span)
+    ir_route_store_payload(^m, p, ^b, scratch, 0, payload, carriers, some, out, span)
     value: ir_temp(m, ^b, inner_row)
     ir_emit(^b.f, IROp.Load, value, scratch, 0, -1, b.line)
     value
 }
 
-// Out words a route item takes: a String its 24-byte value.
-ir_route_carrier_slots: fn(carrier: IRRouteCarrier) -> Int {
-    if carrier == .Option(some) { return 1 + ir_route_carrier_slots(some) }
-    if carrier == .List(_) || carrier == .Frozen(_) { return 2 }
-    if carrier == .Text { return 3 }
-    if carrier == .Tuple(items) {
-        ^words: 0
-        loop item in items { words += ir_route_carrier_slots(item) }
-        return words
-    }
-    1
-}
-
-// The word offsets, within a route item's out words, the export takes an out
-// pointer for: a List its data and length words, an Option its tag and its
-// payload's, a Tuple each item's, any other item (a String's whole value
-// too) its first word.
-ir_route_carrier_pointers: fn(carrier: IRRouteCarrier) -> [Int] {
-    if carrier == .List(_) || carrier == .Frozen(_) { return [Int]{0, 1} }
-    if carrier == .Option(some) {
-        ^pointers: [Int]{0}
-        loop word in ir_route_carrier_pointers(some) { pointers.push(1 + word) }
-        return pointers
-    }
-    if carrier == .Tuple(items) {
-        ^pointers: [Int]{}
-        ^start: 0
-        loop item in items {
-            loop word in ir_route_carrier_pointers(item) { pointers.push(start + word) }
-            start += ir_route_carrier_slots(item)
+// Out words the route item tree at row `at` of `carriers` takes: a String its
+// 24-byte value.
+ir_route_carrier_slots: fn(carriers: [IRRouteCarrier], at: Int) -> Int {
+    if carriers[at].kind == {
+        .Option -> 1 + ir_route_carrier_slots(carriers, at + 1)
+        .List | .Frozen -> 2
+        .Text -> 3
+        .Tuple -> {
+            ^words: 0
+            loop item in ir_route_carrier_items(carriers, at) { words += ir_route_carrier_slots(carriers, item) }
+            words
         }
-        return pointers
+        .Word | .Flag | .Float | .Unit | .Handle | .HandleMut | .ListMut | .Tag | .Callback -> 1
     }
-    [Int]{0}
 }
 
-// Pushes the out pointers into `out` of the route item `carrier` whose words
-// start at word `start` (ir_route_carrier_pointers).
-ir_route_out_pointers: fn(m: ^IRModule, b: ^IRBuilder, out: Int, start: Int, carrier: IRRouteCarrier, call_args: ^[Int]) {
-    loop word in ir_route_carrier_pointers(carrier) {
-        at: start + word
-        call_args.push(if at == 0 { out } else { ir_address_at(^m, ^b, out, 8 * at) })
+// The word offsets, within the out words of the route item tree at row `at`
+// of `carriers`, the export takes an out pointer for: a List its data and
+// length words, an Option its tag and its payload's, a Tuple each item's, any
+// other item (a String's whole value too) its first word.
+ir_route_carrier_pointers: fn(carriers: [IRRouteCarrier], at: Int) -> [Int] {
+    if carriers[at].kind == {
+        .List | .Frozen -> [Int]{0, 1}
+        .Option -> {
+            ^pointers: [Int]{0}
+            loop word in ir_route_carrier_pointers(carriers, at + 1) { pointers.push(1 + word) }
+            pointers
+        }
+        .Tuple -> {
+            ^pointers: [Int]{}
+            ^start: 0
+            loop item in ir_route_carrier_items(carriers, at) {
+                loop word in ir_route_carrier_pointers(carriers, item) { pointers.push(start + word) }
+                start += ir_route_carrier_slots(carriers, item)
+            }
+            pointers
+        }
+        .Word | .Flag | .Float | .Text | .Unit | .Handle | .HandleMut | .ListMut | .Tag | .Callback -> [Int]{0}
+    }
+}
+
+// Pushes the out pointers into `out` of the route item tree at row `at` of
+// `carriers` whose words start at word `start` (ir_route_carrier_pointers).
+ir_route_out_pointers: fn(m: ^IRModule, b: ^IRBuilder, out: Int, start: Int, carriers: [IRRouteCarrier], at: Int, call_args: ^[Int]) {
+    loop word in ir_route_carrier_pointers(carriers, at) {
+        slot: start + word
+        call_args.push(if slot == 0 { out } else { ir_address_at(^m, ^b, out, 8 * slot) })
     }
 }
 
@@ -6226,8 +6236,9 @@ ir_route_tuple_order: fn(fields: [TypeTupleField], count: Int, labels: [String])
 }
 
 // A tuple-result route: the kernel writes each item through out pointers into
-// one zeroed frame slot, read back into the checked tuple's members.
-ir_route_tuple: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, args: [Int], items: [IRRouteCarrier], labels: [String], result: Type, span: Span) -> Int {
+// one zeroed frame slot, read back into the checked tuple's members. `items`
+// are the rows of `carriers` its item trees start at.
+ir_route_tuple: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, args: [Int], carriers: [IRRouteCarrier], items: [Int], labels: [String], result: Type, span: Span) -> Int {
     row: ir_value_type(^m, p, result) ?? return ir_type_fail(^b, span, result)
     fields: if ir_untag(result) == .Tuple(checked) { checked } else {
         return ir_fail_slot(^b, span, "runtime route {export} tuple result as {result}")
@@ -6241,18 +6252,18 @@ ir_route_tuple: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, ar
     ^words: 0
     loop item in items {
         starts.push(words)
-        words += ir_route_carrier_slots(item)
+        words += ir_route_carrier_slots(carriers, item)
     }
     out: ir_out_slot(^m, ^b, words)
     ^call_args: args
-    loop (index, item) in items { ir_route_out_pointers(^m, ^b, out, starts[index], item, ^call_args) }
+    loop (index, item) in items { ir_route_out_pointers(^m, ^b, out, starts[index], carriers, item, ^call_args) }
     _: ir_runtime(^m, ^b, export, call_args, -1)
     storage: ir_fresh_temp(m, ^b, row)
     ir_emit(^b.f, IROp.StackAddress, storage, m.types[row].size, 8, -1, b.line)
     loop (index, member) in members {
         declared: order[index]
         item_out: ir_address_at(^m, ^b, out, 8 * starts[declared])
-        ir_route_store_payload(^m, p, ^b, storage, member.offset, fields[index].ty, items[declared], item_out, span)
+        ir_route_store_payload(^m, p, ^b, storage, member.offset, fields[index].ty, carriers, items[declared], item_out, span)
         if ir_failed(b) { return -1 }
     }
     storage
@@ -6271,19 +6282,22 @@ ir_route_record_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, off
     ir_record_in(^m, p, ^b, payload, record, base, offset, span)
 }
 
-ir_route_option: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, args: [Int], some: IRRouteCarrier, result: Type, span: Span) -> Int {
+// An Option-result route; its payload's carrier is the tree at row `some` of
+// `carriers`.
+ir_route_option: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, args: [Int], carriers: [IRRouteCarrier], some: Int, result: Type, span: Span) -> Int {
     row: ir_value_type(^m, p, result) ?? return ir_type_fail(^b, span, result)
     payload: if ir_untag(result) == .Option(inner) { inner } else {
         return ir_fail_slot(^b, span, "runtime route {export} Option result as {result}")
     }
-    list: some == .List(_) || some == .Frozen(_)
+    some_kind: carriers[some].kind
+    list: some_kind == .List || some_kind == .Frozen
     // A List payload takes its data and length words, a Tuple payload its
     // items' words, a String its 24-byte value; any other one word.
-    wide: list || some == .Tuple(_) || some == .Text
-    slots: if wide { ir_route_carrier_slots(some) } else { 1 }
+    wide: list || some_kind == .Tuple || some_kind == .Text
+    slots: if wide { ir_route_carrier_slots(carriers, some) } else { 1 }
     out: ir_out_slot(^m, ^b, slots)
     ^call_args: args
-    if wide { ir_route_out_pointers(^m, ^b, out, 0, some, ^call_args) } else { call_args.push(out) }
+    if wide { ir_route_out_pointers(^m, ^b, out, 0, carriers, some, ^call_args) } else { call_args.push(out) }
     word_row: ir_word_row(^m)
     selector: ir_runtime(^m, ^b, export, call_args, word_row)
     boxed: ir_temp(m, ^b, row)
@@ -6292,12 +6306,12 @@ ir_route_option: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, a
     some_flag: ir_bool_op(^m, ^b, IROp.Ne, selector, zero)
     ir_open_if(^b.f, some_flag, b.line)
     if ir_option_inline(m, row) {
-        value: ir_route_inline_payload(^m, p, ^b, payload, some, out, span)
+        value: ir_route_inline_payload(^m, p, ^b, payload, carriers, some, out, span)
         ir_emit(^b.f, IROp.Move, boxed, value, -1, -1, b.line)
     } else {
         payload_bytes: if list { 24 } else { ir_type_size(^m, p, payload) }
         present: ir_box_alloc(^m, ^b, payload_bytes, row)
-        ir_route_store_payload(^m, p, ^b, present, 0, payload, some, out, span)
+        ir_route_store_payload(^m, p, ^b, present, 0, payload, carriers, some, out, span)
         ir_emit(^b.f, IROp.Copy, boxed, present, -1, -1, b.line)
     }
     ir_end(^b.f, b.line)
@@ -6305,14 +6319,19 @@ ir_route_option: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, a
     boxed
 }
 
-ir_route_result: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, args: [Int], ok: ^^IRRouteCarrier, failure: ^^IRRouteCarrier, labels: [String], result: Type, span: Span) -> Int {
+// A Result-result route; `carriers` holds its Ok tree at row 0, then its Err
+// tree (ir_route_result_err).
+ir_route_result: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, args: [Int], carriers: ^^[IRRouteCarrier], labels: [String], result: Type, span: Span) -> Int {
+    err_at: ir_route_result_err(carriers)
+    ok_kind: carriers[0].kind
+    err_kind: carriers[err_at].kind
     // The operand of a `??` or `?` (BuildExpr.jet ir_expr_split) reads the
     // call's words itself and builds no Result. A tuple error is boxed here,
     // where its declared `labels` are.
-    unboxed: b.split_armed && result == b.split_ty && !(failure == .Tuple(_))
+    unboxed: b.split_armed && result == b.split_ty && err_kind != .Tuple
     b.split_armed = false
     if !ir_is_result(result) {
-        if export != "jet_int_to_radix" || ir_untag(result) != Type.String || ok != .Text || failure != .Text {
+        if export != "jet_int_to_radix" || ir_untag(result) != Type.String || ok_kind != .Text || err_kind != .Text {
             return ir_fail_slot(^b, span, "runtime route {export} Result result as {result}")
         }
         // Int.to_radix is checked String over the kernel's Text/Text Result:
@@ -6341,17 +6360,17 @@ ir_route_result: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, a
     // Each side writes its out words from `out` (ir_route_carrier_slots): a
     // List its data then length, an Option its tag then payload words, a
     // String its 24-byte value; each takes ir_route_carrier_pointers.
-    ok_words: if ok == .Unit { 0 } else { ir_route_carrier_slots(ok) }
-    err_words: if failure == .Unit { 0 } else { ir_route_carrier_slots(failure) }
+    ok_words: if ok_kind == .Unit { 0 } else { ir_route_carrier_slots(carriers, 0) }
+    err_words: if err_kind == .Unit { 0 } else { ir_route_carrier_slots(carriers, err_at) }
     out: ir_out_slot(^m, ^b, if ok_words > err_words { ok_words } else if err_words > 0 { err_words } else { 1 })
     ^call_args: args
-    if ok != .Unit { ir_route_out_pointers(^m, ^b, out, 0, ok, ^call_args) }
-    if failure != .Unit { ir_route_out_pointers(^m, ^b, out, 0, failure, ^call_args) }
+    if ok_kind != .Unit { ir_route_out_pointers(^m, ^b, out, 0, carriers, 0, ^call_args) }
+    if err_kind != .Unit { ir_route_out_pointers(^m, ^b, out, 0, carriers, err_at, ^call_args) }
     word_row: ir_word_row(^m)
     ^selector: -1
     ^value: -1
     if ir_reader_read(export) == .Val(read) {
-        row: ir_reader_read_row(^m, p, read, ok, result)
+        row: ir_reader_read_row(^m, p, read, ok_kind, result)
         if row >= 0 && args.len() == 1 {
             selector = ir_temp(m, ^b, word_row)
             value = ir_temp(m, ^b, row)
@@ -6359,7 +6378,7 @@ ir_route_result: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, a
         }
     }
     if selector < 0 { selector = ir_runtime(^m, ^b, export, call_args, word_row) }
-    split: IRRouteSplit{selector: selector, out: out, value: value, ok: ok.move(), err: failure.move()}
+    split: IRRouteSplit{selector: selector, out: out, value: value, carriers: carriers.move(), err: err_at}
     if unboxed {
         b.split.push(split)
         return -1
@@ -6369,15 +6388,15 @@ ir_route_result: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, export: String, a
 
 // A Result route call before its Result is built: the selector word its
 // export answered (nonzero: Ok) and the `out` words the selected side wrote,
-// with the route's carriers. `value` is the Ok payload's own slot when the
-// call read it inline (ir_reader_read_inline), else -1 and the payload is in
-// `out`.
+// with the route's carriers: its Ok tree at row 0, its Err tree at row `err`.
+// `value` is the Ok payload's own slot when the call read it inline
+// (ir_reader_read_inline), else -1 and the payload is in `out`.
 IRRouteSplit: struct {
     selector: Int,
     out: Int,
     value: Int,
-    ok: IRRouteCarrier,
-    err: IRRouteCarrier,
+    carriers: [IRRouteCarrier],
+    err: Int,
 }
 
 // The Result box, of checked type `result`, of route call `split`: the side
@@ -6397,16 +6416,17 @@ ir_route_split_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, split: IRRoute
         ok_flag: ir_bool_op(^m, ^b, IROp.Ne, split.selector, zero)
         ir_open_if(^b.f, ok_flag, b.line)
         if split.value >= 0 { ir_store_at(^m, p, ^b, boxed, 8, split.value) } else {
-            ir_route_store_payload(^m, p, ^b, boxed, 8, ok_ty, split.ok, split.out, span)
+            ir_route_store_payload(^m, p, ^b, boxed, 8, ok_ty, split.carriers, 0, split.out, span)
         }
         ir_else(^b.f, b.line)
     }
     // A tuple error's kernel items carry the declared `labels`.
-    if split.err == .Tuple(items) {
-        ir_route_store_tuple(^m, p, ^b, boxed, 8, err_ty, items, labels, split.out, span)
-    } else if split.err == .Text && ir_default_err(p, err_ty) {
+    err_kind: split.carriers[split.err].kind
+    if err_kind == .Tuple {
+        ir_route_store_tuple(^m, p, ^b, boxed, 8, err_ty, split.carriers, ir_route_carrier_items(split.carriers, split.err), labels, split.out, span)
+    } else if err_kind == .Text && ir_default_err(p, err_ty) {
         ir_route_store_err_message(^m, p, ^b, boxed, 8, err_ty, split.out, span)
-    } else { ir_route_store_payload(^m, p, ^b, boxed, 8, err_ty, split.err, split.out, span) }
+    } else { ir_route_store_payload(^m, p, ^b, boxed, 8, err_ty, split.carriers, split.err, split.out, span) }
     if either { ir_end(^b.f, b.line) }
     b.fresh[boxed] = true
     boxed
@@ -6422,14 +6442,15 @@ ir_route_split_ok: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, split: IRRouteS
     if ir_untag(result) == .Result(success, _) { ok_ty = success } else {
         return ir_fail_slot(^b, span, "runtime route Result as {ir_type_name(result)}")
     }
-    if split.ok == .Unit || ir_unit_type(ok_ty) { return -1 }
+    ok: split.carriers[0].kind
+    if ok == .Unit || ir_unit_type(ok_ty) { return -1 }
     row: ir_value_type(^m, p, ok_ty) ?? return ir_type_fail(^b, span, ok_ty)
     if split.value >= 0 {
         value: ir_temp(m, ^b, row)
         ir_emit(^b.f, IROp.Copy, value, split.value, -1, -1, b.line)
         return value
     }
-    scalar: split.ok == .Flag || split.ok == .Float || split.ok == .Tag(_, _) || (split.ok == .Word && ir_word_record(m, p, row) == None && m.types[row].kind != .Aggregate)
+    scalar: ok == .Flag || ok == .Float || ok == .Tag || (ok == .Word && ir_word_record(m, p, row) == None && m.types[row].kind != .Aggregate)
     if scalar {
         value: ir_temp(m, ^b, row)
         ir_emit(^b.f, IROp.Load, value, split.out, 0, -1, b.line)
@@ -6439,10 +6460,10 @@ ir_route_split_ok: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, split: IRRouteS
     if m.types[row].kind == .Aggregate {
         storage: ir_fresh_temp(m, ^b, row)
         ir_emit(^b.f, IROp.StackAddress, storage, m.types[row].size, 8, -1, b.line)
-        ir_route_store_payload(^m, p, ^b, storage, 0, ok_ty, split.ok, split.out, span)
+        ir_route_store_payload(^m, p, ^b, storage, 0, ok_ty, split.carriers, 0, split.out, span)
         return storage
     }
-    value: ir_route_inline_payload(^m, p, ^b, ok_ty, split.ok, split.out, span)
+    value: ir_route_inline_payload(^m, p, ^b, ok_ty, split.carriers, 0, split.out, span)
     b.fresh[value] = m.types[row].drop.id != U32{0}
     value
 }
@@ -6470,10 +6491,10 @@ ir_reader_read: fn(export: String) -> IRReaderRead? {
     }
 }
 
-// The row a Reader read's Ok payload loads inline as, else -1: a fixed Int
-// or Float word exactly the field's width; a big-endian Float goes to the
-// runtime.
-ir_reader_read_row: fn(m: ^IRModule, p: IRProgram, read: IRReaderRead, ok: IRRouteCarrier, result: Type) -> Int {
+// The row a Reader read's Ok payload, of carrier `ok`, loads inline as, else
+// -1: a fixed Int or Float word exactly the field's width; a big-endian Float
+// goes to the runtime.
+ir_reader_read_row: fn(m: ^IRModule, p: IRProgram, read: IRReaderRead, ok: IRRouteCarrierKind, result: Type) -> Int {
     if ok != .Word && ok != .Float { return -1 }
     ^ok_ty: Type.Int
     if ir_untag(result) == .Result(success, _) { ok_ty = success } else { return -1 }
@@ -6930,14 +6951,15 @@ ir_route_call_args: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String
     // argument conversions before it.
     split_armed: b.split_armed
     b.split_armed = false
+    // A jet.runtime binding's ListMut parameter takes its argument as the
+    // write borrow a Core call's `^` argument is (ir_borrow).
+    ^list_mut_params: [Bool]{}
+    if declared == .Val(route) {
+        loop param in ir_route_carrier_roots(route.params) { list_mut_params.push(route.params[param].kind == .ListMut) }
+    }
     ^slots: [Int]{}
     loop (index, arg) in args {
-        // A jet.runtime binding's ListMut parameter takes its argument as the
-        // write borrow a Core call's `^` argument is (ir_borrow).
-        ^list_mut: false
-        if declared == .Val(route) && index < route.params.len() {
-            if route.params[index] == .ListMut(_) { list_mut = true }
-        }
+        ^list_mut: index < list_mut_params.len() && list_mut_params[index]
         if ir_body_node(p, b, arg).kind == .Borrow(_, _) { list_mut = false }
         slot: if list_mut { ir_write_base(^m, p, ^b, arg, span) } else { ir_expr(^m, p, ^b, arg) }
         if ir_failed(b) { return -1 }
@@ -6974,112 +6996,125 @@ ir_route_call_args: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String
 ir_route_of_signature: fn(symbol: String, params: [Type], writes: [Bool], returned: Type?) -> IRRoute? {
     ^carriers: [IRRouteCarrier]{}
     loop (index, ty) in params {
-        carrier: if ir_untag(ty) == .Fn(_, _, _, _, _, _) { IRRouteCarrier.Callback } else { ir_route_carrier_of(ty) ?? return None }
         written: index < writes.len() && writes[index]
-        if !written {
-            carriers.push(carrier)
-            skip
-        }
-        if carrier == {
-            .Handle(name) -> carriers.push(IRRouteCarrier.HandleMut{name: name})
-            .List(elem) -> carriers.push(IRRouteCarrier.ListMut{elem: elem})
-            .Word | .Flag | .Float | .Text | .Unit | .HandleMut(_) | .ListMut(_) | .Frozen(_) | .Option(_) | .Tag(_, _) | .Tuple(_) | .Callback -> return None
+        at: carriers.len()
+        if ir_untag(ty) == .Fn(_, _, _, _, _, _) {
+            carriers.push(IRRouteCarrier{kind: .Callback})
+        } else if !ir_route_carrier_of(ty, ^carriers) { return None }
+        if !written { skip }
+        if carriers[at].kind == {
+            .Handle -> carriers[at].kind = .HandleMut
+            .List -> carriers[at].kind = .ListMut
+            .Word | .Flag | .Float | .Text | .Unit | .HandleMut | .ListMut | .Frozen | .Option | .Tag | .Tuple | .Callback -> return None
         }
     }
-    ^result: ir_route_result_of(returned) ?? return None
+    ^results: [IRRouteCarrier]{}
+    result: ir_route_result_of(returned, ^results) ?? return None
     if IR_ROUTES_FROZEN.contains(symbol) {
-        result = if result == .Option(lent) && lent == .List(lent_elem) { IRRouteResult.Option{some: IRRouteCarrier.Frozen{elem: lent_elem}} } else {
-            return None
-        }
+        if result != .Option || results[0].kind != .List { return None }
+        results[0].kind = .Frozen
     }
-    Val(IRRoute{symbol: symbol, export: symbol, native_lists: true, params: carriers, result: result})
+    Val(IRRoute{symbol: symbol, export: symbol, native_lists: true, params: carriers, result: result, results: results})
 }
 
-// A binding's result route: Unit for none, Unit or `Never` (an export that
-// stops), and for `T E!` the success carrier with the error's.
-ir_route_result_of: fn(returned: Type?) -> IRRouteResult? {
-    ty: returned ?? return Val(IRRouteResult.Plain{carrier: IRRouteCarrier.Unit})
-    if ir_unit_type(ty) || ir_never_type(ty) {
-        return Val(IRRouteResult.Plain{carrier: IRRouteCarrier.Unit})
+// A binding's result route, its carrier trees pushed to `results`: Unit for
+// none, Unit or `Never` (an export that stops), and for `T E!` the success
+// carrier with the error's.
+ir_route_result_of: fn(returned: Type?, results: ^[IRRouteCarrier]) -> IRRouteResultKind? {
+    unit: if returned == .Val(ty) { ir_unit_type(ty) || ir_never_type(ty) } else { true }
+    if unit {
+        results.push(IRRouteCarrier{kind: .Unit})
+        return Val(IRRouteResultKind.Plain)
     }
+    ty: returned ?? return None
     if ir_untag(ty) == .Result(ok, err) {
-        if err == (Type.Never) { return ir_route_result_of(Val(ok)) }
+        if err == (Type.Never) { return ir_route_result_of(Val(ok), ^results) }
+        if ir_unit_type(ok) { results.push(IRRouteCarrier{kind: .Unit}) } else if !ir_route_carrier_of(ok, ^results) { return None }
         // The default Err crosses as its message text (ir_route_result
         // builds the Err); an error the runtime holds as a handle crosses as
         // that handle.
-        failure: if err == (Type.Named{name: "Err"}) { IRRouteCarrier.Text } else { ir_route_carrier_of(err) ?? return None }
-        if failure == {
-            .Text | .Handle(_) -> {}
-            .Word | .Flag | .Float | .Unit | .HandleMut(_) | .List(_) | .ListMut(_) | .Frozen(_) | .Option(_) | .Tag(_, _) | .Tuple(_) | .Callback -> return None
-        }
-        if ir_unit_type(ok) {
-            return Val(IRRouteResult.Result{ok: IRRouteCarrier.Unit, err: failure})
-        }
-        success: ir_route_carrier_of(ok) ?? return None
-        return Val(IRRouteResult.Result{ok: success, err: failure})
+        failure: results.len()
+        if err == (Type.Named{name: "Err"}) { results.push(IRRouteCarrier{kind: .Text}) } else if !ir_route_carrier_of(err, ^results) { return None }
+        if results[failure].kind != .Text && results[failure].kind != .Handle { return None }
+        return Val(IRRouteResultKind.Result)
     }
     if ir_untag(ty) == .Option(inner) {
-        some: ir_route_carrier_of(inner) ?? return None
-        return Val(IRRouteResult.Option{some: some})
+        if !ir_route_carrier_of(inner, ^results) { return None }
+        return Val(IRRouteResultKind.Option)
     }
     if ir_untag(ty) == .Tuple(fields) {
-        ^items: [IRRouteCarrier]{}
         loop field in fields {
-            item: ir_route_carrier_of(field.ty) ?? return None
-            items.push(item)
+            if !ir_route_carrier_of(field.ty, ^results) { return None }
         }
-        return Val(IRRouteResult.Tuple{items: items})
+        return Val(IRRouteResultKind.Tuple)
     }
-    carrier: ir_route_carrier_of(ty) ?? return None
-    Val(IRRouteResult.Plain{carrier: carrier})
+    if !ir_route_carrier_of(ty, ^results) { return None }
+    Val(IRRouteResultKind.Plain)
 }
 
-// The carrier of one value: the scalars, Text, a runtime handle (a record the
-// program lays out itself crosses as a runtime record made for the call,
-// ir_route_declared; a word record such as Instant as its Word), a List, a
-// View of a scalar as its List window (sema admits it only as a parameter),
-// a RUNTIME_GENERIC_HANDLES family as its handle, and inside a result an
-// Option or a tuple (sema admits those and the generic families only there).
-ir_route_carrier_of: fn(ty: Type) -> IRRouteCarrier? {
+// Pushes to `out` the carrier tree of one value, or answers false: the
+// scalars, Text, a runtime handle (a record the program lays out itself
+// crosses as a runtime record made for the call, ir_route_declared; a word
+// record such as Instant as its Word), a List, a View of a scalar as its List
+// window (sema admits it only as a parameter), a RUNTIME_GENERIC_HANDLES
+// family as its handle, and inside a result an Option or a tuple (sema admits
+// those and the generic families only there).
+ir_route_carrier_of: fn(ty: Type, out: ^[IRRouteCarrier]) -> Bool {
     if ir_untag(ty) == {
-        .Int | .IntN(_, _) -> Val(IRRouteCarrier.Word)
-        .Bool -> Val(IRRouteCarrier.Flag)
-        .Float -> Val(IRRouteCarrier.Float)
-        .String -> Val(IRRouteCarrier.Text)
+        .Int | .IntN(_, _) -> {
+            out.push(IRRouteCarrier{kind: .Word})
+            true
+        }
+        .Bool -> {
+            out.push(IRRouteCarrier{kind: .Flag})
+            true
+        }
+        .Float -> {
+            out.push(IRRouteCarrier{kind: .Float})
+            true
+        }
+        .String -> {
+            out.push(IRRouteCarrier{kind: .Text})
+            true
+        }
         .List(item) -> {
-            elem: ir_route_carrier_of(item) ?? return None
-            Val(IRRouteCarrier.List{elem: elem})
+            out.push(IRRouteCarrier{kind: .List})
+            ir_route_carrier_of(item, ^out)
         }
         .Option(inner) -> {
-            some: ir_route_carrier_of(inner) ?? return None
-            Val(IRRouteCarrier.Option{some: some})
+            out.push(IRRouteCarrier{kind: .Option})
+            ir_route_carrier_of(inner, ^out)
         }
         .Tuple(fields) -> {
-            ^items: [IRRouteCarrier]{}
+            out.push(IRRouteCarrier{kind: .Tuple, count: fields.len()})
             loop field in fields {
-                item: ir_route_carrier_of(field.ty) ?? return None
-                items.push(item)
+                if !ir_route_carrier_of(field.ty, ^out) { return false }
             }
-            Val(IRRouteCarrier.Tuple{items: items})
+            true
         }
         .Named(_) | .Never -> {
             name: type_written_head(ir_untag(ty))
-            handle: ir_runtime_handle(name) ?? return None
+            handle: ir_runtime_handle(name) ?? return false
             loop record in IR_WORD_RECORDS {
-                if record.runtime == handle.runtime { return Val(IRRouteCarrier.Word) }
+                if record.runtime == handle.runtime {
+                    out.push(IRRouteCarrier{kind: .Word})
+                    return true
+                }
             }
-            Val(IRRouteCarrier.Handle{name: handle.runtime})
+            out.push(IRRouteCarrier{kind: .Handle, name: handle.runtime})
+            true
         }
         .Apply(name, args) -> {
-            if args.len() != 1 { return None }
+            if args.len() != 1 { return false }
             if RUNTIME_GENERIC_HANDLES.contains(name) {
-                return Val(IRRouteCarrier.Handle{name: name})
+                out.push(IRRouteCarrier{kind: .Handle, name: name})
+                return true
             }
-            if name != "View" { return None }
-            elem: ir_route_carrier_of(args[0]) ?? return None
-            Val(IRRouteCarrier.List{elem: elem})
+            if name != "View" { return false }
+            out.push(IRRouteCarrier{kind: .List})
+            ir_route_carrier_of(args[0], ^out)
         }
-        .Char | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+        .Char | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
@@ -7091,11 +7126,11 @@ ir_route_carrier_of: fn(ty: Type) -> IRRouteCarrier? {
     loop name in errors {
         returned: Type.Result{ok: Type.Int, err: Type.Named{name: name.copy()}}
         route: ir_route_of_signature("jet_raw_probe", [Type]{}, [Bool]{}, Val(returned)) ?? panic("no route for a {name} failure")
-        if route.result == .Result(_, failure) {
-            if failure == .Handle(runtime) { assert(ir_runtime_handle_exported(runtime)) } else {
-                panic("a {name} failure crossed as no handle")
-            }
-        } else { panic("a {name} failure crossed as no Result") }
+        if route.result != .Result { panic("a {name} failure crossed as no Result") }
+        failure: route.results[ir_route_result_err(route.results)]
+        if failure.kind == .Handle { assert(ir_runtime_handle_exported(failure.name)) } else {
+            panic("a {name} failure crossed as no handle")
+        }
     }
 }
 
@@ -7106,12 +7141,10 @@ ir_route_carrier_of: fn(ty: Type) -> IRRouteCarrier? {
     params: [Type]{Type.String, Type.Int, Type.Int}
     lent: ir_route_of_signature("jet_sys_image_part_raw", params, [Bool]{}, Val(returned)) ?? panic("no image part route")
     owned: ir_route_of_signature("jet_raw_probe", params, [Bool]{}, Val(returned)) ?? panic("no probe route")
-    if lent.result == .Option(frozen) {
-        assert(frozen == IRRouteCarrier.Frozen{elem: IRRouteCarrier.Word})
-    } else { panic("the image part crossed as no Option") }
-    if owned.result == .Option(list) {
-        assert(list == IRRouteCarrier.List{elem: IRRouteCarrier.Word})
-    } else { panic("the probe crossed as no Option") }
+    if lent.result != .Option { panic("the image part crossed as no Option") }
+    assert(lent.results.len() == 2 && lent.results[0].kind == .Frozen && lent.results[1].kind == .Word)
+    if owned.result != .Option { panic("the probe crossed as no Option") }
+    assert(owned.results.len() == 2 && owned.results[0].kind == .List && owned.results[1].kind == .Word)
 }
 
 // A binding's `Receiver<T>` or `Event<T>` result crosses as the runtime's one
@@ -7121,15 +7154,13 @@ ir_route_carrier_of: fn(ty: Type) -> IRRouteCarrier? {
     signal: Type.Named{name: "<corelib>/core.process.ProcessSignal"}
     receiver: Type.Apply{name: "Receiver", args: [Type]{signal}}
     received: ir_route_of_signature("jet_raw_probe", [Type]{Type.Int}, [Bool]{false}, Val(receiver)) ?? panic("no Receiver route")
-    if received.result == .Plain(handle) {
-        assert(handle == IRRouteCarrier.Handle{name: "Receiver"})
-    } else { panic("the Receiver crossed as no plain result") }
+    if received.result != .Plain { panic("the Receiver crossed as no plain result") }
+    assert(received.results[0].kind == .Handle && received.results[0].name == "Receiver")
     instant: Type.Named{name: "<corelib>/core.time.Instant"}
     deadline: ir_route_of_signature("jet_raw_probe", [Type]{Type.Named{name: "RealtimeStream"}}, [Bool]{false}, Val(instant)) ?? panic("no Instant route")
-    if deadline.result == .Plain(word) { assert(word == IRRouteCarrier.Word) } else {
-        panic("the Instant crossed as no plain result")
-    }
-    assert(deadline.params[0] == IRRouteCarrier.Handle{name: "JetRealtimeStream"})
+    if deadline.result != .Plain { panic("the Instant crossed as no plain result") }
+    assert(deadline.results[0].kind == .Word)
+    assert(deadline.params[0].kind == .Handle && deadline.params[0].name == "JetRealtimeStream")
     if ir_route_of_signature("jet_raw_probe", [Type]{instant}, [Bool]{true}, None) == .Val(_) {
         panic("a written Instant crossed")
     }
@@ -7138,7 +7169,7 @@ ir_route_carrier_of: fn(ty: Type) -> IRRouteCarrier? {
 // A binding that stops (`-> Never`) routes as a Unit result.
 #Test("a binding's Never result routes") {
     stop: ir_route_of_signature("jet_raw_probe", [Type]{Type.String, Type.String}, [Bool]{false, false}, Val(Type.Never)) ?? panic("no Never route")
-    assert(stop.result == IRRouteResult.Plain{carrier: IRRouteCarrier.Unit})
+    assert(stop.result == .Plain && stop.results.len() == 1 && stop.results[0].kind == .Unit)
 }
 
 // A binding's function parameter crosses as a Callback (its closure box,
@@ -7148,7 +7179,7 @@ ir_route_carrier_of: fn(ty: Type) -> IRRouteCarrier? {
     body: Type.Fn{params: [Type]{Type.List{element: Type.Float}}, ret: None, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}
     params: [Type]{Type.Int, body}
     started: ir_route_of_signature("jet_raw_probe", params, [Bool]{false, false}, Val(Type.Named{name: "RealtimeStream"})) ?? panic("no callback route")
-    assert(started.params[1] == IRRouteCarrier.Callback)
+    assert(started.params[1].kind == .Callback)
     assert(ir_lint_param_words(started.params[1]) == 3)
     if ir_route_of_signature("jet_raw_probe", params, [Bool]{false, true}, None) == .Val(_) {
         panic("a written callback crossed")
@@ -7329,17 +7360,17 @@ ir_invocation_ambient_refusal: fn(symbol: String) -> String? {
 // T's List stride, `__list_capacity<T>(xs)` the header's capacity,
 // `__list_reserve_exact<T>(xs, n)` grows the written header to exactly len +
 // n elements (jet_rt_encoding_list_reserve_exact).
-ir_core_list_leaf: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, operation: IRRuntimeIntrinsic, args: [Int], type_args: [Type], span: Span) -> Int {
+ir_core_list_leaf: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, operation: IRRuntimeIntrinsicKind, args: [Int], type_args: [Type], span: Span) -> Int {
     if type_args.len() != 1 {
         return ir_fail_slot(^b, span, "raw List layout leaf requires its checked element type")
     }
     element_ty: type_args[0]
     element: ir_value_type(^m, p, element_ty) ?? return ir_type_fail(^b, span, element_ty)
-    reserves: operation == IRRuntimeIntrinsic.ListReserveExact
+    reserves: operation == IRRuntimeIntrinsicKind.ListReserveExact
     result_ty: if reserves { Type.Bool } else { Type.Int }
     result_row: ir_value_type(^m, p, result_ty) ?? return ir_type_fail(^b, span, result_ty)
     stride: if m.types[element].kind == .Unit { 1 } else { ir_list_stride(m, element) }
-    if operation == IRRuntimeIntrinsic.TypeSize { return ir_int_constant(^m, ^b, result_row, stride) }
+    if operation == IRRuntimeIntrinsicKind.TypeSize { return ir_int_constant(^m, ^b, result_row, stride) }
     if args.len() != (if reserves { 2 } else { 1 }) {
         return ir_fail_slot(^b, span, "raw List layout leaf has invalid checked arity")
     }
@@ -7374,8 +7405,8 @@ ir_core_list_leaf: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, operation: IRRu
 // (jet_rt_mem_region_reserve); `__region_release(address, bytes)` unmaps
 // them at the length reserved (jet_rt_mem_region_release). Each Int crosses
 // as a native word.
-ir_core_region: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, operation: IRRuntimeIntrinsic, args: [Int], span: Span) -> Int {
-    reserves: operation == IRRuntimeIntrinsic.RegionReserve
+ir_core_region: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, operation: IRRuntimeIntrinsicKind, args: [Int], span: Span) -> Int {
+    reserves: operation == IRRuntimeIntrinsicKind.RegionReserve
     if args.len() != (if reserves { 1 } else { 2 }) {
         return ir_fail_slot(^b, span, "region operation has invalid checked arity")
     }
@@ -7396,14 +7427,14 @@ ir_core_region: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, operation: IRRunti
 // `__context_give(address, size)` hands one back (jet_ctx_allocator_give)
 // and `__context_room(address)` answers the bytes it can grow to
 // (jet_ctx_allocator_room). Each Int crosses as a native word.
-ir_core_context_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, operation: IRRuntimeIntrinsic, args: [Int], span: Span) -> Int {
-    takes: operation == IRRuntimeIntrinsic.ContextTake
-    if args.len() != (if operation == IRRuntimeIntrinsic.ContextRoom { 1 } else { 2 }) {
+ir_core_context_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, operation: IRRuntimeIntrinsicKind, args: [Int], span: Span) -> Int {
+    takes: operation == IRRuntimeIntrinsicKind.ContextTake
+    if args.len() != (if operation == IRRuntimeIntrinsicKind.ContextRoom { 1 } else { 2 }) {
         return ir_fail_slot(^b, span, "context block operation has invalid checked arity")
     }
     words: ir_core_native_words(^m, p, ^b, args, span)
     if ir_failed(b) { return -1 }
-    if operation == IRRuntimeIntrinsic.ContextGive {
+    if operation == IRRuntimeIntrinsicKind.ContextGive {
         _: ir_runtime(^m, ^b, "jet_ctx_allocator_give", words, -1)
         return -1
     }
@@ -7539,19 +7570,15 @@ ir_route_export: fn(symbol: String) -> String {
 ir_numeric_bound: fn(m: ^IRModule, b: ^IRBuilder, result: Type, ty: Type, member: String, span: Span) -> Int {
     constant: ir_numeric_bound_constant(ty, member) ?? return ir_fail_slot(^b, span, "numeric bound {member} of {ir_type_name(ty)}")
     row: ir_type_row(^m, result) ?? return ir_type_fail(^b, span, result)
-    if constant == {
-        .Float(value, f32) -> {
-            slot: ir_temp(m, ^b, row)
-            line: b.line
-            ir_emit(^b.f, IROp.Const, slot, ir_float_constant_bits(value, f32), -1, -1, line)
-            return slot
-        }
-        .Int(value) -> {
-            if m.types[row].kind == .Int { return ir_int_constant(^m, ^b, row, value) }
-            slot: ir_temp(m, ^b, row)
-            line: b.line
-            ir_emit(^b.f, IROp.Const, slot, value, -1, -1, line)
-            return slot
-        }
+    if constant.is_float {
+        slot: ir_temp(m, ^b, row)
+        line: b.line
+        ir_emit(^b.f, IROp.Const, slot, ir_float_constant_bits(constant.float_value, constant.f32), -1, -1, line)
+        return slot
     }
+    if m.types[row].kind == .Int { return ir_int_constant(^m, ^b, row, constant.int_value) }
+    slot: ir_temp(m, ^b, row)
+    line: b.line
+    ir_emit(^b.f, IROp.Const, slot, constant.int_value, -1, -1, line)
+    slot
 }
