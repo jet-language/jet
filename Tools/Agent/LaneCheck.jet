@@ -20,11 +20,13 @@
 // check` of Compiler/JetFoundation/Source/Registry/CoreModules.jet, whose
 // build-time tables read Core.rows and CoreSourceParts.tsv, for those two;
 // `jet check` of Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet,
-// whose build-time rows read it, for Diagnostics.jet; CoreSourceRows.jet for
-// Effects.jet, OwnedTraitRows.jet for Traits.jet
-// and Core/prelude.jet, and Compiler/Toolchain/PreludeSources.jet (the
-// `prelude-sources` step of `jet build Compiler`, run from Compiler/) for
-// Markers.jet, Derives.jet, Errors.jet and Units.jet. Then every Prelude Jet
+// whose build-time rows read it, for Diagnostics.jet; `jet check` of
+// Compiler/JetFoundation/Source/Registry/RegistrationFacts.jet, whose
+// build-time table reads it, for Facts.jet; CoreSourceRows.jet for
+// Effects.jet, OwnedTraitRows.jet for Traits.jet and Core/prelude.jet, and
+// Compiler/Toolchain/PreludeRows/Main.jet, whose rows parse them ahead of
+// time, for Markers.jet, Derives.jet, Errors.jet, Units.jet and Rules.jet.
+// Then every Prelude Jet
 // file the compiler embeds gets `jet check --prelude`: every `.jet` file but
 // the readers' Core/prelude.jet, which the compiler does not embed; a jet
 // without that mode prints PRELUDE UNCHECKED and never CHECK OK. A `.rows`
@@ -385,6 +387,13 @@ CORE_DECLARATION_TABLES: "Compiler/JetFoundation/Source/Registry/CoreModules.jet
 // The compiler source whose build-time rows read Diagnostics.jet.
 DIAGNOSTIC_ROWS_READER: "Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet"
 
+// The compiler source whose build-time registration table reads Facts.jet.
+REGISTRATION_TABLE_READER: "Compiler/JetFoundation/Source/Registry/RegistrationFacts.jet"
+
+// The generator of the rows parsed ahead of time from the Prelude texts
+// JetSema reads (JetSema PreludeRows.jet).
+PRELUDE_ROWS_GENERATOR: "Compiler/Toolchain/PreludeRows/Main.jet"
+
 // Whether `relative` is a Prelude source LaneCheck checks: a `.jet`, `.rows`
 // or `.tsv` file under Compiler/Prelude other than its package.jet.
 prelude_source: fn(relative: String) -> Bool {
@@ -395,17 +404,16 @@ prelude_source: fn(relative: String) -> Bool {
 }
 
 // The command whose `--check` holds the compiler's copies of Prelude file
-// `name` (its path under Compiler/Prelude) equal to it, run with `jet`; empty
-// when no generator reads the file. A Toolchain/ generator is a step of
-// `jet build Compiler` and runs from the Compiler package; the rest run from
-// the checkout.
+// `name` (its path under Compiler/Prelude) equal to it, run with `jet` from
+// the checkout; empty when no generator reads the file.
 prelude_generator: fn(name: String, jet: String) -> [String] {
     if name == {
         "Core.rows" | "CoreSourceParts.tsv" -> [String]{jet, "check", CORE_DECLARATION_TABLES}
         "Effects.jet" -> [String]{jet, "Tools/Agent/CoreSourceRows.jet", "--check"}
         "Diagnostics.jet" -> [String]{jet, "check", DIAGNOSTIC_ROWS_READER}
         "Traits.jet" | "Core/prelude.jet" -> [String]{jet, "Tools/Agent/OwnedTraitRows.jet", "--check"}
-        "Markers.jet" | "Derives.jet" | "Errors.jet" | "Units.jet" | "Facts.jet" -> [String]{jet, "Toolchain/PreludeSources.jet", "--check"}
+        "Facts.jet" -> [String]{jet, "check", REGISTRATION_TABLE_READER}
+        "Markers.jet" | "Derives.jet" | "Errors.jet" | "Units.jet" | "Rules.jet" -> [String]{jet, PRELUDE_ROWS_GENERATOR, "--check"}
         else -> [String]{}
     }
 }
@@ -448,8 +456,7 @@ prelude_check: fn(repo: String, jet: String, relative: String, target: String, s
 // error line when a compiler copy of it differs.
 generator_check: fn(repo: String, generator: [String], relative: String) -[Env, Exec]> Ran {
     command: generator.join(" ")
-    folder: if generator[1].starts_with("Toolchain/") { "{repo}/Compiler" } else { repo }
-    receipt: process.cmd(generator).cwd(folder).env("JET_TOOLCHAIN_ROOT", process.env_nonempty("JET_TOOLCHAIN_ROOT") ?? repo).output_limit(268435456).run() !! return Ran{code: 127, text: "error: {relative}: `{command}` could not start: {err}\n"}
+    receipt: process.cmd(generator).cwd(repo).env("JET_TOOLCHAIN_ROOT", process.env_nonempty("JET_TOOLCHAIN_ROOT") ?? repo).output_limit(268435456).run() !! return Ran{code: 127, text: "error: {relative}: `{command}` could not start: {err}\n"}
     output: process.combined_output(receipt)
     if receipt.code != 0 || receipt.signal != None {
         return Ran{code: 1, text: "{output}\nerror: {relative}: `{command}` failed: a compiler copy of it differs (see above)\n"}
@@ -1368,8 +1375,9 @@ first_hit: fn(dir: String, file: String, args: [String], flags: [String]) -[Exec
     assert_eq(prelude_generator("CoreModules.jet", "/j"), [String]{})
     assert_eq(prelude_generator("Diagnostics.jet", "/j"), [String]{"/j", "check", DIAGNOSTIC_ROWS_READER})
     assert_eq(prelude_generator("Core/prelude.jet", "/j")[1], "Tools/Agent/OwnedTraitRows.jet")
-    assert_eq(prelude_generator("Units.jet", "/j")[1], "Toolchain/PreludeSources.jet")
-    assert_eq(prelude_generator("Facts.jet", "/j")[1], "Toolchain/PreludeSources.jet")
+    assert_eq(prelude_generator("Units.jet", "/j"), [String]{"/j", PRELUDE_ROWS_GENERATOR, "--check"})
+    assert_eq(prelude_generator("Rules.jet", "/j")[1], PRELUDE_ROWS_GENERATOR)
+    assert_eq(prelude_generator("Facts.jet", "/j"), [String]{"/j", "check", REGISTRATION_TABLE_READER})
 }
 
 #Test("a Core source checks as its module, its part's owner, or its runtime unit") {

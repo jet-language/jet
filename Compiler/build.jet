@@ -1,9 +1,8 @@
 // `jet build Compiler/`: the toolchain. The `jet` executable is JetCLI's run
 // entry, compiled with every package it depends on (JetCLI/package.jet lists
-// them). The `prelude-sources`, `lexer-keywords`, `compiler-value-methods`
-// and `environment-names` steps first regenerate the sources that copy or
-// project other sources (Toolchain/PreludeSources.jet,
-// Toolchain/LexerKeywordRows.jet, Toolchain/CompilerValueMethods.jet,
+// them). The `lexer-keywords`, `compiler-value-methods` and
+// `environment-names` steps first regenerate the sources that project other
+// sources (Toolchain/LexerKeywordRows.jet, Toolchain/CompilerValueMethods.jet,
 // Toolchain/EnvironmentRows.jet); git keeps them, so a stale one is
 // rewritten and a hand edit is refused. That compile is `jet-bare`. (No
 // step may make a file inside a folder another step reads whole, and the
@@ -81,32 +80,12 @@ RUNTIME_FILES: [String]{
 // encoder that make it.
 RUNTIME_TREES: [String]{"JetRuntime", "JetIR/Source", "JetBackend/Source", "JetWeb/Source", "JetWasm/Source"}
 
-// The Prelude sources and the files that carry their text into the compiler.
-PRELUDE_SOURCES: [String]{"Prelude/Markers.jet", "Prelude/Derives.jet", "Prelude/Errors.jet", "Prelude/Units.jet", "Prelude/Rules.jet", "Prelude/Facts.jet"}
-
-PRELUDE_COPIES: [String]{
-    "JetFoundation/Source/Policy/PreludeMarkers.jet",
-    "JetSema/Source/Sema/Registration/PreludeDerives.jet",
-    "JetSema/Source/Sema/Registration/PreludeUnits.jet",
-    "JetSema/Source/Sema/Registration/PreludeRules.jet",
-    "JetFoundation/Source/Registry/PreludeFacts.jet",
-}
-
 // The keyword table and canonical token kinds the keyword spans project.
 KEYWORD_SOURCES: [String]{"JetLexer/Data/Lexer/Keywords.jet", "JetLexer/Source/Lexer/Tokens.jet"}
 
 build: fn(b: Build) -[Exec, FS]> Err! {
     rebuild_core: b.args().contains("--rebuild-core")
     #Impure("run the source generators, the runtime pack step and the Core embed step") {
-        prelude: b.run("prelude-sources", b.jet(), ["Exec", "FS"])!
-        prelude.arg("run")
-        prelude.arg("--allow")
-        prelude.arg("FS")
-        prelude.input("Toolchain/PreludeSources.jet")
-        prelude.arg("--")
-        prelude.arg("--write")
-        loop source in PRELUDE_SOURCES { prelude.reads(source) }
-        loop target in PRELUDE_COPIES { prelude.writes(target, kept: true) }
         keywords: b.run("lexer-keywords", b.jet(), ["Exec", "FS"])!
         keywords.arg("run")
         keywords.arg("--allow")
@@ -136,12 +115,12 @@ build: fn(b: Build) -[Exec, FS]> Err! {
         environment.reads("JetFoundation/Source/Registry/EnvironmentVariables.jet")
         environment.reads("JetFoundation/Source/Registry/CLIControls.jet")
         environment.writes("JetEnvironmentNames/Source/EnvironmentNames.jet", kept: true)
-        stencils_bin: b.add_executable("x64-stencils-gen", ["Toolchain/X64Stencils/Main.jet"], [prelude])!
+        stencils_bin: b.add_executable("x64-stencils-gen", ["Toolchain/X64Stencils/Main.jet"], [environment])!
         stencils: b.run("x64-stencils", b.host(stencils_bin), ["FS"])!
         stencils.arg("--check")
         stencils.reads("JetIR/Source/X64StencilData.jet")
         stencils.output("JetCLI/.jet/build/x64-stencils.stamp", flag: "--stamp=")
-        bare: b.add_executable("jet-bare", ["JetCLI/run.jet"], [prelude, keywords, stencils, compiler_values, environment])!
+        bare: b.add_executable("jet-bare", ["JetCLI/run.jet"], [keywords, stencils, compiler_values, environment])!
         pack: b.add_executable("runtime-pack", ["Toolchain/RuntimePack.jet"], [])!
         runtime: b.run("runtime", b.host(pack), ["Exec", "FS"])!
         runtime.arg("pack")
