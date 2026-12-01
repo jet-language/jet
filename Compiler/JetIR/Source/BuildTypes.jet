@@ -1086,44 +1086,6 @@ ir_host_field: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: Type, base: Int
     value
 }
 
-// A field of a Jet-owned carrier behind its handle that the IR reads in
-// place: the Test snapshot (JetTestSuite) its exact-Int iteration and result,
-// and the game scene and frame (JetRuntime Game.jet) their leading field
-// words. A List field's word points at its header, so it reads like a boxed
-// member. None for any other handle or field; a process receipt's or plan's
-// fields are read through their field exports (ir_handle_field).
-ir_native_carrier_member: fn(m: ^IRModule, p: IRProgram, ty: Type, name: String) -> IRMember? {
-    nominal: ir_nominal_name(ir_untag(ty)) ?? return None
-    handle: ir_handle_runtime(p, nominal) ?? return None
-    fields: if handle.runtime == {
-        "JetTestSuite" -> [String]{"iteration", "result"}
-        "JetGameScene" -> [String]{"assets", "input"}
-        "JetGameFrame" -> [String]{"index", "input"}
-        else -> {
-            return None
-        }
-    }
-    declared: ir_declared_field_type(m, p, ty, name) ?? return None
-    row: ir_value_type(^m, p, declared) ?? return None
-    kind: m.types[row].kind
-    if handle.runtime == "JetTestSuite" && kind != .Int { return None }
-    // A String field, and a List of String's ("List.Text"), is read through
-    // the handle's field export (ir_handle_field), which copies it out.
-    if ir_text_row(m, row) { return None }
-    if ir_untag(declared) == .List(item) {
-        if ir_untag(item) == .String { return None }
-    }
-    if kind != .Int && kind != .Bool && kind != .Pointer && kind != .Aggregate && !ir_option_inline(m, row) {
-        return None
-    }
-    loop (index, field) in fields {
-        if field == name {
-            return Val(IRMember{name: ir_name_of(^m, name), offset: 8 * index, ty: row, boxed: kind == .Aggregate})
-        }
-    }
-    None
-}
-
 // Field `name` a runtime handle lends (RuntimeRoutes.jet IR_HANDLE_FIELDS),
 // read through the runtime's field export: a Float or Bool through the
 // address it returns, a String or converted carrier through the header it
