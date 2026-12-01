@@ -240,14 +240,18 @@ CONTEXT_ENV_ROW: I64{48}
 
 CONTEXT_ENV_ROW_VALUE: I64{24}
 
-// Unified breadcrumb frame stack node on CONTEXT_VALUES (88 bytes, release == 0):
+// Unified breadcrumb frame stack node on CONTEXT_VALUES (128 bytes, release == 0):
 //   0: owners, 8: flags (bit 0 = borrowed text, promoted on task spawn),
 //  16: release(0), 24: key(CONTEXT_FRAME_KEY | IMPERATIVE), 32: next,
-//  40: text(E4), 48: file(owned E4 or 0), 56: line, 64: id, 72: start_ns,
-//  80: kind (0=#Frame block, 1=log.span, 2=perf.zone).
+//  40: text (the address of the frame's String value, or 0: the caller's
+//  value while borrowed, else the node's own value at 80), 48: line, 56: id,
+//  64: start_ns, 72: kind (0=#Frame block, 1=log.span, 2=perf.zone),
+//  80: owned text String value, 104: file String value (empty when none).
+// Promoting borrowed text writes the owned value, then publishes its address
+// with one store, so a reader of the text word never sees a torn value.
 CONTEXT_FRAME_KEY: I64{4}
 
-CONTEXT_FRAME_BYTES: I64{88}
+CONTEXT_FRAME_BYTES: I64{128}
 
 CONTEXT_FRAME_FLAGS: I64{8}
 
@@ -257,15 +261,17 @@ CONTEXT_FRAME_POOL_LIMIT: I64{32}
 
 CONTEXT_FRAME_TEXT: I64{40}
 
-CONTEXT_FRAME_FILE: I64{48}
+CONTEXT_FRAME_LINE: I64{48}
 
-CONTEXT_FRAME_LINE: I64{56}
+CONTEXT_FRAME_ID: I64{56}
 
-CONTEXT_FRAME_ID: I64{64}
+CONTEXT_FRAME_START: I64{64}
 
-CONTEXT_FRAME_START: I64{72}
+CONTEXT_FRAME_KIND: I64{72}
 
-CONTEXT_FRAME_KIND: I64{80}
+CONTEXT_FRAME_TEXT_VALUE: I64{80}
+
+CONTEXT_FRAME_FILE: I64{104}
 
 CONTEXT_FRAME_KIND_BLOCK: I64{0}
 
@@ -279,7 +285,26 @@ CONTEXT_IMPERATIVE_FLAG: I64{4611686018427387904}
 
 CONTEXT_ENV_UNSET: I64{-1}
 
-// Promotes any borrowed-text frame nodes on `head` to owned String clones
+// Fills frame `node`'s owned text from `text` (a String, or 0: none) and its
+// file value from `file` (a String, or 0: empty).
+context_frame_put_texts: fn(node: I64, text: I64, file: I64) {
+    if (text == I64{0}) { sync_store(wrapping(node + CONTEXT_FRAME_TEXT), I64{0}) } else {
+        owned: wrapping(node + CONTEXT_FRAME_TEXT_VALUE)
+        jet_rt_string_clone_into(owned, text)
+        sync_store(wrapping(node + CONTEXT_FRAME_TEXT), owned)
+    }
+    err_text_put(wrapping(node + CONTEXT_FRAME_FILE), file)
+}
+
+// Drops frame `node`'s owned text (none while it is borrowed) and its file.
+context_frame_drop_texts: fn(node: I64) {
+    if ((sync_load(wrapping(node + CONTEXT_FRAME_FLAGS)) & CONTEXT_FRAME_FLAG_BORROWED_TEXT) == I64{0} && sync_load(wrapping(node + CONTEXT_FRAME_TEXT)) != I64{0}) {
+        jet_rt_string_drop(wrapping(node + CONTEXT_FRAME_TEXT_VALUE))
+    }
+    jet_rt_string_drop(wrapping(node + CONTEXT_FRAME_FILE))
+}
+
+// Promotes any borrowed-text frame nodes on `head` to owned String values
 // before a spawned child task retains and shares the chain.
 context_frame_materialize_borrowed: fn(head: I64) {
     ^at: head
@@ -289,7 +314,9 @@ context_frame_materialize_borrowed: fn(head: I64) {
             if ((flags & CONTEXT_FRAME_FLAG_BORROWED_TEXT) != I64{0}) {
                 text: sync_load(wrapping(at + CONTEXT_FRAME_TEXT))
                 if (text != I64{0}) {
-                    sync_store(wrapping(at + CONTEXT_FRAME_TEXT), rt_text_clone(text))
+                    owned: wrapping(at + CONTEXT_FRAME_TEXT_VALUE)
+                    jet_rt_string_clone_into(owned, text)
+                    sync_store(wrapping(at + CONTEXT_FRAME_TEXT), owned)
                 }
                 sync_store(wrapping(at + CONTEXT_FRAME_FLAGS), flags & wrapping(I64{0} - I64{1} - CONTEXT_FRAME_FLAG_BORROWED_TEXT))
             }
@@ -307,13 +334,7 @@ context_imperative_node_free: fn(node: I64) {
         return
     }
     if (key == CONTEXT_FRAME_KEY) {
-        flags: sync_load(wrapping(node + CONTEXT_FRAME_FLAGS))
-        text: sync_load(wrapping(node + CONTEXT_FRAME_TEXT))
-        if ((flags & CONTEXT_FRAME_FLAG_BORROWED_TEXT) == I64{0} && text != I64{0}) {
-            jet_rt_string_drop(text)
-        }
-        file: sync_load(wrapping(node + CONTEXT_FRAME_FILE))
-        if (file != I64{0}) { jet_rt_string_drop(file) }
+        context_frame_drop_texts(node)
         jet_rt_free(node, CONTEXT_FRAME_BYTES, I64{8})
         return
     }
@@ -355,10 +376,7 @@ context_imperative_node_clone: fn(node: I64) -> I64 {
         sync_store(wrapping(fresh + CONTEXT_NODE_RELEASE), I64{0})
         sync_store(wrapping(fresh + CONTEXT_NODE_KEY), raw_key)
         sync_store(wrapping(fresh + CONTEXT_NODE_NEXT), I64{0})
-        text: sync_load(wrapping(node + CONTEXT_FRAME_TEXT))
-        file: sync_load(wrapping(node + CONTEXT_FRAME_FILE))
-        sync_store(wrapping(fresh + CONTEXT_FRAME_TEXT), if (text == I64{0}) { I64{0} } else { rt_text_clone(text) })
-        sync_store(wrapping(fresh + CONTEXT_FRAME_FILE), if (file == I64{0}) { I64{0} } else { rt_text_clone(file) })
+        context_frame_put_texts(fresh, sync_load(wrapping(node + CONTEXT_FRAME_TEXT)), wrapping(node + CONTEXT_FRAME_FILE))
         sync_store(wrapping(fresh + CONTEXT_FRAME_LINE), sync_load(wrapping(node + CONTEXT_FRAME_LINE)))
         sync_store(wrapping(fresh + CONTEXT_FRAME_ID), sync_load(wrapping(node + CONTEXT_FRAME_ID)))
         sync_store(wrapping(fresh + CONTEXT_FRAME_START), sync_load(wrapping(node + CONTEXT_FRAME_START)))
@@ -694,7 +712,7 @@ context_current_safe: fn() -> I64 {
     sync_load(wrapping(base + CONTEXT_TCB_SLOT))
 }
 
-// Pop a cached 88-byte frame node from this thread's zone ring freelist,
+// Pop a cached 128-byte frame node from this thread's zone ring freelist,
 // allocating from the heap only when the pool is empty (at most once per
 // nesting depth per thread).
 #Inline(Always) context_frame_node_take: fn(ring: I64) -> I64 {
@@ -711,7 +729,7 @@ context_current_safe: fn() -> I64 {
     jet_rt_alloc(CONTEXT_FRAME_BYTES, I64{8})
 }
 
-// Recycle an unshared 88-byte frame node onto this thread's zone ring freelist
+// Recycle an unshared 128-byte frame node onto this thread's zone ring freelist
 // up to CONTEXT_FRAME_POOL_LIMIT, freeing to the heap when full or when no
 // ring is installed on this thread.
 #Inline(Always) context_frame_node_give: fn(ring: I64, node: I64) {
@@ -751,7 +769,7 @@ context_current_safe: fn() -> I64 {
     rt_text_store(wrapping(node + CONTEXT_NODE_KEY), CONTEXT_FRAME_KEY | CONTEXT_IMPERATIVE_FLAG)
     rt_text_store(wrapping(node + CONTEXT_NODE_NEXT), head)
     rt_text_store(wrapping(node + CONTEXT_FRAME_TEXT), text)
-    rt_text_store(wrapping(node + CONTEXT_FRAME_FILE), I64{0})
+    rt_text_put_inline(wrapping(node + CONTEXT_FRAME_FILE), I64{0}, I64{0})
     rt_text_store(wrapping(node + CONTEXT_FRAME_LINE), I64{0})
     rt_text_store(wrapping(node + CONTEXT_FRAME_ID), id)
     rt_text_store(wrapping(node + CONTEXT_FRAME_START), start_ns)
@@ -797,8 +815,7 @@ context_frame_push: fn(text: I64, file: I64, line: I64, id: I64, start_ns: I64, 
     rt_text_store(wrapping(node + CONTEXT_NODE_RELEASE), I64{0})
     rt_text_store(wrapping(node + CONTEXT_NODE_KEY), CONTEXT_FRAME_KEY | CONTEXT_IMPERATIVE_FLAG)
     rt_text_store(wrapping(node + CONTEXT_NODE_NEXT), head)
-    rt_text_store(wrapping(node + CONTEXT_FRAME_TEXT), if (text == I64{0}) { I64{0} } else { rt_text_clone(text) })
-    rt_text_store(wrapping(node + CONTEXT_FRAME_FILE), if (file == I64{0}) { I64{0} } else { rt_text_clone(file) })
+    context_frame_put_texts(node, text, file)
     rt_text_store(wrapping(node + CONTEXT_FRAME_LINE), line)
     rt_text_store(wrapping(node + CONTEXT_FRAME_ID), assigned_id)
     rt_text_store(wrapping(node + CONTEXT_FRAME_START), start_ns)
@@ -858,6 +875,8 @@ context_frame_build_path_from: fn(start_node: I64) -> I64 {
 // (and `match_id`, or any id when `match_id == 0`). Uses O(1) head pop when
 // at the chain head, in-place unlink when the prefix is unshared, or pure
 // copy-on-write cloning when a spawned task shares an imperative prefix.
+// `out_text` (0: unwanted) receives a clone of the frame's text as a String
+// value (empty when it has none); `out_path` an owned breadcrumb path or 0.
 context_frame_pop_match: fn(match_kind: I64, match_id: I64, out_text: I64, out_start: I64, out_path: I64) -> Bool {
     base: thread_base()
     if (base == I64{0} || base == thread_detached_base()) { return false }
@@ -880,10 +899,7 @@ context_frame_pop_match: fn(match_kind: I64, match_id: I64, out_text: I64, out_s
         cur = sync_load(wrapping(cur + CONTEXT_NODE_NEXT))
     }
     if (cur == I64{0}) { return false }
-    if (out_text != I64{0}) {
-        text: sync_load(wrapping(cur + CONTEXT_FRAME_TEXT))
-        rt_text_store(out_text, if (text == I64{0}) { I64{0} } else { rt_text_clone(text) })
-    }
+    if (out_text != I64{0}) { err_text_put(out_text, sync_load(wrapping(cur + CONTEXT_FRAME_TEXT))) }
     if (out_start != I64{0}) {
         rt_text_store(out_start, sync_load(wrapping(cur + CONTEXT_FRAME_START)))
     }
@@ -892,13 +908,7 @@ context_frame_pop_match: fn(match_kind: I64, match_id: I64, out_text: I64, out_s
     if (prev == I64{0}) {
         if (sync_load(cur) == I64{1}) {
             sync_store(head_slot, after)
-            flags: rt_text_word(wrapping(cur + CONTEXT_FRAME_FLAGS))
-            text: rt_text_word(wrapping(cur + CONTEXT_FRAME_TEXT))
-            if ((flags & CONTEXT_FRAME_FLAG_BORROWED_TEXT) == I64{0} && text != I64{0}) {
-                jet_rt_string_drop(text)
-            }
-            file: rt_text_word(wrapping(cur + CONTEXT_FRAME_FILE))
-            if (file != I64{0}) { jet_rt_string_drop(file) }
+            context_frame_drop_texts(cur)
             context_frame_node_give(rt_text_word(wrapping(base + PERF_ZONE_TCB_RING)), cur)
             return true
         }
@@ -982,7 +992,7 @@ context_frame_snapshot_to_err: fn(err_ptr: I64) {
         if ((sync_load(wrapping(at + CONTEXT_NODE_KEY)) & CONTEXT_KEY_MASK) == CONTEXT_FRAME_KEY && sync_load(wrapping(at + CONTEXT_FRAME_KIND)) >= I64{0}) {
             row: err_rows_append(wrapping(err_ptr + ERR_CONTEXT), ERR_CONTEXT_BYTES)
             err_text_put(row, sync_load(wrapping(at + CONTEXT_FRAME_TEXT)))
-            err_text_put(wrapping(row + ERR_ROW_SECOND), sync_load(wrapping(at + CONTEXT_FRAME_FILE)))
+            jet_rt_string_clone_into(wrapping(row + ERR_ROW_SECOND), wrapping(at + CONTEXT_FRAME_FILE))
             rt_text_store(wrapping(row + ERR_ROW_WORDS), sync_load(wrapping(at + CONTEXT_FRAME_LINE)) & I64{4294967295})
         }
         at = sync_load(wrapping(at + CONTEXT_NODE_NEXT))

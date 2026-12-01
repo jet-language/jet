@@ -244,15 +244,13 @@ log_filter_level_valid: fn(data_value: I64, first: I64, last: I64) -> Bool {
 // leaves the stack: a span block that never ended (its owner outlived the
 // thread) is never dropped in silence.
 log_spans_report_open: fn(state: I64) {
-    name_slot: jet_rt_alloc(I64{8}, I64{8})
+    name: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
     loop {
-        rt_text_store(name_slot, I64{0})
-        if !context_frame_pop_match(CONTEXT_FRAME_KIND_LOG_SPAN, I64{0}, name_slot, I64{0}, I64{0}) {
-            jet_rt_free(name_slot, I64{8}, I64{8})
+        if !context_frame_pop_match(CONTEXT_FRAME_KIND_LOG_SPAN, I64{0}, name, I64{0}, I64{0}) {
+            jet_rt_free(name, RT_TEXT_VALUE_BYTES, I64{8})
             return
         }
-        name: rt_text_word(name_slot)
-        if (rt_text_word(wrapping(state + LOG_STATE_DISABLED)) == I64{0} && name != I64{0}) {
+        if (rt_text_word(wrapping(state + LOG_STATE_DISABLED)) == I64{0}) {
             message: jet_rt_string_builder_new()
             jet_rt_string_builder_push(message, rt_static_text("Log span `"))
             jet_rt_string_builder_push(message, name)
@@ -266,7 +264,7 @@ log_spans_report_open: fn(state: I64) {
             jet_rt_string_drop(text)
             jet_rt_free(text, RT_TEXT_VALUE_BYTES, I64{8})
         }
-        log_text_drop(name)
+        jet_rt_string_drop(name)
     }
 }
 
@@ -425,19 +423,13 @@ log_sink_open: fn(path: I64) -> I64 {
         }
         return
     }
-    out: jet_rt_alloc(I64{16}, I64{8})
-    rt_text_store(out, I64{0})
-    rt_text_store(wrapping(out + I64{8}), I64{0})
-    if context_frame_pop_match(CONTEXT_FRAME_KIND_LOG_SPAN, id, out, wrapping(out + I64{8}), I64{0}) {
-        name: rt_text_word(out)
-        start_ns: rt_text_word(wrapping(out + I64{8}))
-        if (name != I64{0}) {
-            perf_zone_row(PERF_ZONE_LOG, start_ns, time_host_monotonic_i64(), name)
-            jet_rt_string_drop(name)
-        }
+    out: jet_rt_alloc(I64{32}, I64{8})
+    if context_frame_pop_match(CONTEXT_FRAME_KIND_LOG_SPAN, id, out, wrapping(out + I64{24}), I64{0}) {
+        perf_zone_row(PERF_ZONE_LOG, rt_text_word(wrapping(out + I64{24})), time_host_monotonic_i64(), out)
+        jet_rt_string_drop(out)
         observe_task_count(OBSERVE_TASK_SPANS, I64{-1})
     }
-    jet_rt_free(out, I64{16}, I64{8})
+    jet_rt_free(out, I64{32}, I64{8})
 }
 
 // jet_log_json_escape: only " \ LF CR TAB are escaped.
