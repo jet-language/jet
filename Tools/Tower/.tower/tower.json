@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7079,
-    "rev": 115977,
+    "rev": 115978,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -45730,8 +45730,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-15T04:11:42.636Z",
-      "updated": "2026-12-01T19:31:28.311Z",
-      "updatedBy": "owner",
+      "updated": "2026-12-01T20:53:53.853Z",
+      "updatedBy": "Orchestrator",
       "criteriaLastN": 22
     },
     {
@@ -119059,129 +119059,169 @@
       "id": "D-DEBUG-ESCAPES1",
       "cardId": "c09hk13a",
       "group": "runtime",
-      "title": "Debug text escapes: Jet's own rule from the pinned Unicode data, replacing the copied rustc table",
-      "situation": "`{x:Debug}` and runtime stop texts escape non-ASCII text with a table copied from rustc 1.97.1. The table has 906 ranges and exists twice, once in the compiler and once in the runtime. The output often does not read back as Jet. A NUL in a stop text prints as `\\0`, which Jet cannot lex, and braces print raw.\n\nThe owner ruled that Jet need not match rustc. This ballot picks Jet's own rule and where it applies. Build keys and package identities must not change when Unicode data changes. The recommendation escapes invisible and control scalars from the pinned Unicode data, doubles braces, and keeps identities on a fixed encoding.",
-      "gist": "Define one Jet Debug escape rule for String and Char. It uses Jet's own literal spellings. It escapes the Unicode 'Other' and 'Separator' scalars, except the ASCII space. It also escapes a joining mark that would draw on syntax. The data comes from the Unicode 17.0.0 pin that Jet already uses.\n\nDelete the rustc table and its runtime copy. Of the 17 other escapers found, 9 move to `{x:Debug}` and 2 become one terminal-text function. 3 split into a Debug part and a fixed identity part, and 3 stay apart. Package identities keep a fixed encoding. Raw or doubled braces is a separate owner choice (A or D).",
-      "lesson": "Debug text has one job: show exactly what a String or Char holds, in a form that reads back as the same value. Pick the escape set from Unicode properties, not from another language's output. Keep identities and the formatter off that table, because they must not change when Unicode changes.",
-      "explainer": "Today Jet has two runtime Debug spellings and 17 other escapers. User `{s:Debug}` goes through `Compiler/JetIR/Source/BuildTypes.jet:1984,2009,2297` to `jet_rt_require_debug_string_into` and `jet_rt_char_debug_into`. Those print NUL as `\\u{0}`.\n\nRuntime stop texts and handle Debug use `rt_text_push_rust_debug_str` (`Compiler/JetRuntime/Source/TextDebug.jet:45`). It prints NUL as `\\0`. Jet has no `\\0` escape. `Compiler/JetFoundation/Data/Syntax/MathLayout.jet:446-450` lists `\\n \\r \\t \\\" \\\\`, and Char adds `\\'`.\n\nBoth paths copy `{` and `}` raw. The comment in `Trap.jet:trap_debug_short` says this 'lexes to equal text'. But in a String literal an unmatched brace is E0001 (`Docs/Spec/spec.md:88-89`), and literal braces are written `{{` and `}}` (S20).\n\nThe test `Tests/Cases/CoreMathNumeric/char_debug_nul_reads_back_on_every_tier.case` states the goal. It says 'the printed spelling is a literal that reads back as the same Char'.\n\nThe generator `Tools/Agent/UnicodeTables.jet` already writes every runtime Unicode range table and the Core General_Category asset. It does this in one run against the pinned Unicode 17.0.0 UCD, with a `--check` mode. It already reads `DerivedCoreProperties.txt` (line 483), which holds Grapheme_Extend.",
-      "story": "A user prints `{text:Debug}` for a String. It holds a quote, a tab, the text `{id}` (written `{{id}}` in source), `café`, `a` plus U+0301, a zero-width joiner and NUL.\n\nToday the result is `\"say \\\"hi\\\"\\t{id} café a\\u{301} x\\u{200d}y\\u{0}\"`. When it is pasted back into source, `{id}` becomes an interpolation, so the text does not read back. When the same text appears in a runtime stop message, NUL prints as `\\0`, which Jet cannot lex.\n\nUnder the recommended rule the result is `\"say \\\"hi\\\"\\t{{id}} café á x\\u{200d}y\\u{0}\"`. Here `á` is `a` followed by a raw U+0301. Every part reads back, the invisible joiner is visible, and the accented letter is readable. A mark that would draw on syntax stays escaped.\n\nThe witness `Compiler/JetRuntime/Tests/IOWitness.c:221` holds a `'` followed by U+0301. That prints as `'\\u{301}`.",
-      "inWild": "Python `repr()` hex-escapes exactly the non-printable characters. The Python docs define them as 'those in group Separator or Other (Z or C), except the ASCII space'. Marks print raw, even at the start of a string. Those docs were fetched in an earlier session of this ballot and not fetched again. Rust escapes by its own generated table, which also escapes grapheme-extending scalars everywhere. The vectors pinned from rustc 1.97.1 in `Compiler/JetRuntime/Tests/TextDebugGoldens.h` show `\"a\\u{301}mid\"` and `\"\\u{200d}\"`. Go `strconv.Quote` uses `unicode.IsPrint` (letters, marks, numbers, punctuation, symbols and ASCII space), which is the same class as Python's. The Go claim was not fetched.",
-      "detail": "RULE SHARED BY EVERY OPTION (String and Char Debug)\n\n- In a String, `\"` prints as `\\\"`. In a Char, `'` prints as `\\'`. The other quote prints raw.\n- `\\` prints as `\\\\`. Tab, LF and CR print as `\\t`, `\\n`, `\\r`.\n- Every other escaped scalar prints as `\\u{H}`, with lowercase hex and no padding. NUL is `\\u{0}`. There is no `\\0` and no `\\{` (`MathLayout.jet:446-450`, `Spellings.jet:88`).\n\n- ASCII controls 0x00-0x1F and DEL 0x7F are escaped.\n- One NUL mode: the `rust_nul` parameter and the second export are deleted.\n- A raw `\"` in a Char reads back: `'\"'` lexes as a Char. A live `jet check` on probe `C2N1` returned rc=0.\nOptions A, B and C differ in how non-ASCII scalars are treated. A and D differ only in braces.\n\nNON-ASCII RULE (options A and D)\n\nEscape a scalar when its General_Category is in group C (Cc, Cf, Co, Cn) or group Z (Zs, Zl, Zp), except U+0020. Cs cannot occur, because `\\u{H}` never names a surrogate (`Spellings.jet:88`).\n\nJOINING-MARK RULE (options A and D)\n\nA joining mark is a scalar with Grapheme_Extend=Yes in `DerivedCoreProperties.txt`. That file is in the pin (`Tests/Data/Unicode/SHA256SUMS:6`). This class holds every Mn and Me scalar and a few others.\n\nA joining mark prints raw only when the scalar just before it printed as itself and is not `'` or `\"`. Otherwise it prints as `\\u{H}`. So a mark is escaped in these cases.\n- It is the first scalar.\n- It follows an escape (`\\\"`, `\\\\`, `\\t`, `\\u{0}` and so on).\n- It follows a doubled brace.\n- It follows a raw quote of the other kind.\n- It follows a mark that was escaped.\n\nUnder D, a raw `{` or `}` does not count as printed as itself for this rule. So a mark after a raw brace prints as `\\u{H}` and never draws on an interpolation brace.\n\nA mark after a raw letter, or after a raw mark that sits on a letter, prints raw. In a Char the mark is always the first scalar, so a lone mark is always escaped.\n\nMc decision: a spacing mark (Mc) that is not Grapheme_Extend takes its own column. It does not draw on the scalar before it, so it prints raw everywhere, as in Python. Grapheme_Extend, not Mn plus Me, is the class, because it is the Unicode property for 'joins the cluster before it'. Rust escapes this class everywhere. Jet escapes it only where it would draw on syntax.\n\nThis draft did not check whether `Tools/Agent/UnicodeTables.jet` already keeps the Grapheme_Extend rows it reads.\n\nBRACES (explicit owner choice: A or D)\n\n- A: in a String, `{` prints as `{{` and `}` prints as `}}` (S20), so String Debug reads back. The JSON text `{\"a\":1}` prints as `\"{{\\\"a\\\":1}}\"`.\n- D: braces print raw. Output is shorter for JSON-like text, but a String that holds a brace does not read back (E0001, or a stray interpolation). A mark after a raw brace is escaped.\nIn both options Char Debug prints braces raw, because a Char literal has no interpolation.\n\nREAD-BACK SCOPE\n\nThe read-back promise covers String and Char Debug only. Under A, the output of `{s:Debug}` and `{c:Debug}` lexes as a literal equal to the value. Under D it holds for Char and for Strings with no braces.\n\nDebug of structs, enums, lists, maps and handles keeps its Rust-like shape (`IOContext { operation: ... }`, `Panicked(...)`). That shape is not Jet syntax, and it is out of scope (see KEPT SEPARATE).\n\nSEAM AND STORED TABLES\n\n- One escaper: the runtime (`TextDebug.jet`, `Trap.jet`, `TextDebugChar.jet`). Compiler, Core and Jetpack code that prints a literal reaches it only through `{x:Debug}` on a String or Char. That form already lowers to `jet_rt_require_debug_string_into` and `jet_rt_char_debug_into`. No new import and no new public API.\n\n- Runtime table: `Tools/Agent/UnicodeTables.jet` writes the escape class and the joining-mark class as range functions. They sit next to the other runtime lookups, `unicode_is_control` and `unicode_is_zero_width` in `Compiler/JetRuntime/Source/UnicodeText1.jet`.\n\n- Terminal text is not a literal: it has no quotes, no brace doubling and no mark position rule. So it cannot use `{x:Debug}`. The same generator run writes one more output, `Compiler/JetFoundation/Source/Text/HiddenScalars.jet`. It is generated in place of `RustDebug.jet` and holds only the escape class.\n\n`Render.jet` reads it. `Jetpack/Store` already imports `jet_foundation` (`Build/Model.jet:903`), so `Build/Files.jet` calls `Render.jet`'s function.\n\n- This is a second stored table: one in the runtime and one in JetFoundation. Both come from one generator run against one pin, and `--check` gates both. Jet already uses that shape for the runtime range tables and the Core General_Category asset. A new witness compares the two tables over every scalar.\n\nToday there are two copied rustc tables. After the change there are two generated Jet tables. The byte size was not computed.\n\n- Rejected seam (a): the Core `unicode_category` module (`Core/Text/Text.jet:579-602`) is `priv` and documented as 'not part of the text surface'. Making it public would add a public API.\n\n- Rejected seam (b): `String.isprintable` already has two meanings in three places. `Core/Text/Parse.jet:639` accepts ASCII 32-126 only. `Core/Text/Runtime/KernelUnicodeString.jet:366-377` and the runtime `jet_text_isprintable` (`TextMethods.jet:229-258`) fail only Cc.\n\nPointing it at the escape class would change a public method's results. That drift is a separate I8 defect, recorded under NEW CRITERIA, and not decided here.\n\nSTAGE SKEW (comptime and compiler-side Debug)\n\nComptime `{text:Debug}` in `ast_comptime_value_debug` runs inside the compiler binary. So do the other compiler-side users: E0001 display in `Payload.jet`, `jet debug` in `Native.jet`, and `jet emit-ast` in `EmitAST.jet`. They use the runtime escaper linked into that binary, not the runtime that the compiler links into the programs it builds.\n\nWhen the rule or the pin changes, a compiler built by the previous admitted compiler can print comptime Debug by the old rule. Its programs then print by the new rule. That is an I9 gap for one bootstrap step.\n\nMitigations, written as criteria: (1) a rule or pin change lands with a self-rebuild, and goldens are re-pinned only from the rebuilt compiler. (2) A new case, `debug_escapes_match_across_tiers`, prints a fixed sample on comptime, O0 and O2 and requires equal text.\n\nThe sample holds one scalar for each escaped category, a mark in each position, braces and NUL. A skewed compiler then fails a test instead of passing. This draft did not check which runtime the compiler binary links.\n\nBUILD KEYS AND OTHER IDENTITY TEXT (no dependence on any Unicode table)\n\n`Compiler/JetDriver/Source/BuildSession/Keys.jet:build_key_debug_text` (110-176) has two jobs. It feeds `build_key_contribution` (178-189), whose text goes into a key. It also formats error and report text (`BuildSession/Session.jet:1479,1524,1526,1541`, `Driver/BuildReports.jet:119-123`).\n\nA key must not change when the UCD pin moves. So the key part becomes `build_key_quoted_text`. It keeps today's ASCII escapes byte for byte, `\\0` included, because a key is never read as Jet. It writes every non-ASCII scalar raw.\n\nBecause `\\` is always escaped, each output decodes to exactly one input, so distinct inputs give distinct keys. Keys change once, and only for values that hold a non-ASCII scalar that the rustc table escaped. Compile caches are off by default. The display callers move to `{x:Debug}`.\n\nThe Jetpack identity encoders are table-free today and keep their bytes, so no identity changes. `Jetpack/PackageModel/Source/Foreign/C/HeaderBinder.jet:pkg_cbind_debug_quote` (item 13) escapes ASCII controls and C1 controls only. It feeds `pkg_cbind_boundary_overlay_identity`.\n\n`Jetpack/PackageModel/Source/Workspace/OverlayPolicy.jet:pkg_overlay_debug_text` (item 15) feeds `policy_fingerprint` and the resolved fingerprint. It works with `pkg_overlay_debug_list` and `pkg_overlay_debug_priorities`.\n\n`Jetpack/PackageModel/Source/Manifest/FactsDebug.jet` is an identity encoder, not display text. Its header says `PackageFacts::semantic_digest` hashes this text, so it must stay byte-stable. `pkg_debug_str` (line 7) wraps `pkg_cbind_debug_quote`. The whole `pkg_debug_*` family keeps that fixed, table-free encoding.\n\nEach `FactsDebug.jet` caller outside the file is classified below. IDENTITY callers keep the fixed encoding. DISPLAY callers move to `{x:Debug}`.\n\n- IDENTITY: `Jetpack/CLI/Source/Jobs/JobCache.jet:cli_task_cache_key` builds the `jet-job-cache-v2` key. It uses `pkg_debug_opt_str` and two local wrappers, `cli_debug_str_list` and `cli_debug_job_skip`. Both wrappers stay on `pkg_debug_str`.\n\n- IDENTITY: `Jetpack/Environment/Source/Transition/PackageSourceEdit.jet:env_transition_semantic_fingerprint` hashes package facts with sha256. It reads `pkg_debug_str`, `pkg_debug_opt_str` and `pkg_debug_str_map` text.\n\n- IDENTITY: `Jetpack/Publication/Source/Policy.jet:publication_policy_fingerprint_text` (299-311) uses `pkg_debug_opt_str_list` for the policy fingerprint.\n\n- IDENTITY: `Jetpack/Provider/Source/Core/CanonicalPackageFacts.jet:243`, in `provider_target_debug_name`, is the sort key of the normalized manifest semantics. That text feeds a package identity (comments at 228-230 and 247-248).\n\n- IDENTITY (stable source spelling): `Jetpack/PackageModel/Source/Manifest/Edit.jet:11` and `Blocks/Dependencies.jet:29-39` (`pkg_dep_display`, `pkg_dep_display_redacted`). They spell a dependency reference as `package.jet` text.\n\nFor Git, CLib and Foreign sources, the driver stores that spelling as `entry.source` (`Compiler/JetDriver/Source/Driver/Loader/ManifestDependencies.jet:145-148`, `pkg_dep_display`). The dev server compares it with request text (`Compiler/JetDevServer/Source/Canvas/ProjectTransactions.jet:759`). The semantic index writes it as the JSON `source` field (`Compiler/JetCLI/Source/CLI/SemIndexPackageJSON.jet:115`, `pkg_dep_display_redacted`), which is IDENTITY too. So `Edit.jet:11` and `Dependencies.jet:31` must spell the same reference the same way. Both keep the fixed encoding.\n\n- DISPLAY: `Blocks/Dependencies.jet:83-89` (`pkg_ref_error_debug`) builds only the message of `pkg_dep_ref_error`. It moves to `{x:Debug}`.\n- DISPLAY: `Jetpack/Provider/Source/Registries/RegistryFetch.jet:388` builds the `invalid producer record` error reason. It moves to `{x:Debug}`.\n- DISPLAY: `Foreign/Data/ProtoSchemaBinder.jet:691,1019` and `Jetpack/Store/Source/Lifecycle/ExternalRoots.jet:38` also move to `{x:Debug}`.\n\n- KEPT ON FIXED ENCODING: `Jetpack/PackageModel/Source/Manifest/Compose.jet:339` quotes both sides of `ComposeError.Conflict` with `pkg_debug_payload`. `PackageParse.jet:256` quotes both sides of `PackageParseError.Composition` with `pkg_debug_output`. Both values are composite (`OutputPayload`, `OutputFact`), not a String or Char, so `{x:Debug}` does not apply. These conflict texts keep the fixed encoding and stay the same across UCD pins.\n\n- NO STRING TABLE: `Jetpack/PackageModel/Source/Manifest/ReleaseDevtools.jet:275` calls `pkg_debug_bool`, which formats a `Bool` only. It is unchanged.\n\nIdentity count: build keys plus seven Jetpack identities. They are the C binder overlay identity, the overlay policy fingerprints, the package-facts semantic digest and the job cache key. The others are the transition fingerprint, the publication policy fingerprint and the canonical manifest semantics. The dependency source spelling also stays fixed.\n\nWHOLE-MECHANISM INVENTORY (escapers found by the searches in checkInstructions)\n\nRuntime core (the one escaper):\n- R1. `Compiler/JetRuntime/Source/TextDebug.jet`: `rt_text_push_debug_str`, which has the `rust_nul` parameter. Also `#Export(c) rt_text_push_rust_debug_str` (45) and `rt_text_push_rust_unicode_escape`.\n- R2. `Compiler/JetRuntime/Source/Trap.jet`: `trap_debug_escaped` (1295), `trap_scalar` (1319) and `trap_debug_short` (1336). Also `jet_rt_require_debug_string_into` and `rt_require_debug_string` (1346-1356).\n\n- R3. `Compiler/JetRuntime/Source/TextDebugChar.jet`: `rt_text_push_debug_char` and `jet_rt_char_debug_into`.\nTables:\n- T1. `Compiler/JetFoundation/Source/Text/RustDebug.jet:JET_RUST_DEBUG_ESCAPED_RANGES`.\n- T2. `TrapMessages.jet:TRAP_DEBUG_RANGE_COUNT` and `TRAP_DEBUG_RANGES`.\n\n- T3. `Tools/Agent/RuntimeGenerators.jet`: `DEBUG_PATH` (766), the reads at 93 and 1109, and `debug_intervals`. Also the emission at 1034-1041 and the `debug` parameter of `render_trap_messages`.\n\nOther escapers, with disposition:\n1. `Compiler/JetDriver/Source/BuildSession/Keys.jet:build_key_debug_text` (110-176) and its import at 7. SPLIT (see above).\n\n2. `Compiler/JetFoundation/Source/AST/Comptime.jet:ast_comptime_debug_escape` (1115), used by `ast_comptime_value_debug` (1041-1042). It passes NUL, controls and all non-ASCII raw, which is an I9 gap. DEBUG: 1041-1042 use `{code:Debug}` and `{text:Debug}`. The function is deleted, and its body moves to the Formatter (item 7).\n\n3. `Compiler/JetFoundation/Source/Encoding/JSON.jet:foundation_debug_quoted` (100). Its only user is `Jetpack/Store/Source/Build/Model.jet:build_debug_quote` (903). DEBUG: both are deleted, and their callers use `{x:Debug}`.\n\n4. `Compiler/JetFoundation/Source/Diagnostics/Render.jet:diagnostic_is_terminal_control` (59) and `diagnostic_escape_terminal_text` (82). Today these pass Cf bidi overrides such as U+202E raw, which is a Trojan Source risk. They also pad to `\\u{0000}`. TERMINAL: they read `HiddenScalars.jet` and use the unpadded spelling.\n\n5. `Compiler/JetCLI/Source/CLI/ProgramCompletions.jet:jet_cli_program_completion_error` (150-185). It escapes `'` as `\\'` inside a String, which is not a Jet String escape. DEBUG.\n\n6. `Compiler/JetLexer/Source/Lexer/Payload.jet:printable_character` (1450) and `codepoint_hex` (1428). They print `\\0`, `\\t` or a padded uppercase `U+XXXX`. DEBUG (Char): `'\\u{0}'`, `'\\t'`, `'\\u{200b}'`.\n\n7. `Compiler/JetParser/Source/Formatter/Formatter.jet`: `jfmt_fmt_char` (1142), `jfmt_control_at` (1153) and `jfmt_push_scalar_escape` (1162). Also `jfmt_escape_str_multiline` (1169) and `jfmt_escape_str_lit` (1196). It also has the import of `ast_comptime_debug_escape` at 40, and calls to it at 1143, 1179 and 1197. KEPT SEPARATE (see below).\n\n8. `Compiler/JetCLI/Source/CLI/Front.jet:jet_cli_debug_quote` (616). It escapes only `\\\\` and `\\\"`. Callers: `EmitAST.jet:195,341,343,348,548,554,659,714,795,1098` and `Front.jet:3110,3264`. DEBUG: the function is deleted.\n\n9. `Compiler/JetDebug/Source/Native.jet:native_debug_text_literal` (8257), the String display of `jet debug` (caller 8176). It is an I9 sibling of `{x:Debug}`. DEBUG: the function is deleted.\n\n10. `Core/Grammar/Tokens.jet:shown_code_point` (413), caller 465. It prints padded uppercase `\\u{0A}`-style escapes. DEBUG: the clash sample is built as text and shown with `{sample:Debug}`. The build picks the exact call shape.\n\n11. `Jetpack/Nix/Source/Derivation/StorePaths.jet:nix_debug_scalar` (191), `nix_debug_control` (206) and the optional form (218-221). Callers: `ATerm.jet:220`, `StorePaths.jet:56`. It prints `\\0`. DEBUG (Char). The `Some(...)` shape stays.\n\n12. `Jetpack/NixEval/Source/Boundary/OracleManifest.jet:nixeval_debug_string` (369) and `nixeval_debug_strings` (362). Callers: 161, 322. It prints `\\0`. DEBUG.\n\n13. `Jetpack/PackageModel/Source/Foreign/C/HeaderBinder.jet:pkg_cbind_debug_quote` (458), whose comment says 'Rust debug spelling'. SPLIT: its identity callers are listed under BUILD KEYS AND OTHER IDENTITY TEXT. Its display callers move to `{x:Debug}`.\n\n14. `Jetpack/PackageModel/Source/Foreign/Binders/BinderRender.jet:pkg_binder_debug_quote` (60). KEPT SEPARATE (see below).\n15. `Jetpack/PackageModel/Source/Workspace/OverlayPolicy.jet:pkg_overlay_debug_text` (503). SPLIT (see above).\n\n16. `Jetpack/Store/Source/Build/Files.jet:build_terminal_text` (545) and `build_hex4` (574). It pads to `\\u{xxxx}`. TERMINAL: both are deleted, and the callers (`Files.jet:489-526`) call `diagnostic_escape_terminal_text`.\n\n17. `Compiler/JetCLI/Source/CLI/Perf/Syscalls.jet:jet_cli_perf_call_quoted` (642). It quotes syscall bytes as a C string literal, the way strace shows one (`\\v`, `\\f`, octal). KEPT SEPARATE (see below).\n\nNo web or JS escaper of Debug text was found: a search for `\\u{` producers outside `.jet` files found none. Item 14 writes JavaScript and Python source, not Debug text.\n\nKEPT SEPARATE, WITH REASON\n\n- Formatter (item 7). fmt re-spells literals that the user wrote. D-LINT-TIERS1=A keeps fmt to layout, and its output must not change when the UCD pin moves. The short-escape body of `ast_comptime_debug_escape` moves into `Formatter.jet` as a private helper, with byte-identical output.\n\n- Identity encoders (items 1, 13 and 15, key part, and the `FactsDebug.jet` family): an identity must not depend on any Unicode table. Keeping their bytes keeps every identity stable.\n\n- `pkg_binder_debug_quote` (item 14). It writes JavaScript and Python source (`Binders/JavaScript.jet:149-163`, `Binders/Python.jet:147-153`), where `{{` or Jet escapes would be wrong. It is renamed to say that it quotes for the target language. Its values are identifier-shaped.\n\n- `jet_cli_perf_call_quoted` (item 17). It writes a C string literal for `jet perf` syscall display, matching strace (`\\v`, `\\f`, octal bytes). Jet Debug spellings would be wrong there. Like item 14, it writes another language's literal, so it stays as it is.\n\n- Byte literals (`\\xNN`) belong to a different type and are out of scope.\n\n- Rust Debug SHAPE (not escapes) is out of scope and becomes a follow-up criterion. It covers `Compiler/JetFoundation/Source/Target/TargetMachine.jet:jet_target_machine_error_debug` (1357). Its test is `Compiler/JetFoundation/Tests/Target/TargetMachine.jet:300`.\n\nIt also covers `HostIO.jet:host_io_optional_debug` (`IOContext { operation: ...`) and `Task.jet:task_failure_render` (`Panicked(...)`). It covers the `Guest(PluginFault { ... })` shape in `Compiler/JetRuntime/Tests/PluginErrorGoldens.h`. It covers the `Name {{ field: ... }}` texts in `Session.jet:1524-1541` and `BuildReports.jet:119-123`.\n\n- Not edited: `Jetpack/Nix/.jet/codemods/Fix-ATerm.log.json` and `Jetpack/NixEval/.jet/codemods/Fix-OracleManifest.log.json`. These codemod logs quote old source and record past edits, not live code.\n\nCUTOVER LIST (binding)\n\nDelete:\n- `Compiler/JetFoundation/Source/Text/RustDebug.jet` (whole file). `HiddenScalars.jet` is generated in its place.\n- `TrapMessages.jet:TRAP_DEBUG_RANGE_COUNT` and `TRAP_DEBUG_RANGES`. Regenerate them; do not hand-edit.\n- `Tools/Agent/RuntimeGenerators.jet`: `DEBUG_PATH`, `debug_intervals`, and the debug reads at 93 and 1109. Also the emission at 1034-1041 and the `debug` parameter of `render_trap_messages`.\n\n- `TextDebug.jet:rt_text_push_rust_debug_str` and the `rust_nul` parameter of `rt_text_push_debug_str`. Rename `rt_text_push_rust_unicode_escape` to `rt_text_push_unicode_escape`.\n- `Compiler/JetFoundation/Source/Registry/RuntimeCExports.jet:3123`, the row `rt_text_push_rust_debug_str`.\n- `Comptime.jet:ast_comptime_debug_escape`, `JSON.jet:foundation_debug_quoted` and `Store/Build/Model.jet:build_debug_quote`.\n\n- `Front.jet:jet_cli_debug_quote` and `Native.jet:native_debug_text_literal`.\n- `Store/Build/Files.jet:build_terminal_text` and `build_hex4`, and `Keys.jet:build_key_debug_text` with its import at line 7.\n\nChange:\n- `Tools/Agent/UnicodeTables.jet`: write the escape class and the joining-mark class into the runtime lookups. Write the escape class into `Compiler/JetFoundation/Source/Text/HiddenScalars.jet`. `--check` covers all of them, and the header comment (lines 2-11) names the new output.\n\n- `Trap.jet:trap_debug_escaped` reads the generated class. `trap_debug_short` applies the brace choice (A or D) in String mode, and its false comment is fixed. `rt_require_debug_string` and `jet_rt_require_debug_string_into` follow the rule. `TextDebugChar.jet:rt_text_push_debug_char` and the String path add the joining-mark rule.\n\n- 18 call lines in 9 files move from `rt_text_push_rust_debug_str` to the one escaper. They are `Dyn.jet:771,1073`, `DynCodec.jet:248,639`, `HostIO.jet:408` and `PluginError.jet:51,55,66,70`. Also `ProcessSpec.jet:429`, `Task.jet:138`, `VaultCodec.jet:243,245,250` and `VaultState.jet:299,319`. Also `Compiler/JetRuntime/Tests/TextDebugWitness.c:42,44`, plus its extern at line 17.\n\n- 9 call lines in 4 files drop the `rust_nul` argument. They are `AllocError.jet:57`, `AssertDiff.jet:147,522,524,531,533` and `FilesPathOps.jet:315,317`. The ninth is `Trap.jet:1354`, inside `rt_require_debug_string`. The count excludes `TextDebug.jet` itself (R1), whose wrapper is deleted.\n\n- The DEBUG items (2, 3, 5, 6, 8, 9, 10, 11 and 12) and the DISPLAY callers listed under BUILD KEYS AND OTHER IDENTITY TEXT use `{x:Debug}`.\n\n- Keys: `build_key_quoted_text` in `Keys.jet:183-184`. `Compiler/JetDriver/Tests/BuildServices.jet:138-141` is re-pinned. Line 139 ('grapheme extender uses canonical Rust Debug table') now expects a raw mark after `e` in the display form. The key form is tested on its own.\n\n- Items 13 and 15: identity names and fixed comments, with no byte change. The `FactsDebug.jet` header and the `JobCache.jet` wrapper comments are reworded to say identity encoding, with no byte change. Item 14: new name and fixed comment. `Compose.jet:339`, `PackageParse.jet:256` and `ReleaseDevtools.jet:275` keep their `pkg_debug_*` calls unchanged.\n\n- `Render.jet` (items at 59 and 82) reads `HiddenScalars.jet` and uses the unpadded spelling. Tab handling in source snippets stays as it is today. That is a criterion; it was not checked here.\n- `Formatter.jet`: the private short-escape helper takes the place of the import at 40 and the calls at 1143, 1179 and 1197.\n\n- `Payload.jet:printable_character` and `codepoint_hex` use Char Debug. Reword the E0001 why text in `Compiler/Prelude/Diagnostics.jet`. Update `Tests/UI/e0001_unprintable_nul.stderr` and `Tests/UI/unknown_char.stderr`.\n\n- If the helper name `trap_debug_escaped` changes, update `Compiler/JetIR/Source/EvalLink.jet:219` and `Tests/Cases/DebugEval/eval_link_receipt.case:20`. Also update `Tests/Cases/DebugEval/EvalLinkReceipt.fixture/receipt.jet:17`.\n\n- Re-pin these witnesses from the Jet rule, and delete the rustc headers. First, `Compiler/JetRuntime/Tests/TextDebugGoldens.h` (36 rustc vectors) and `TextDebugWitness.c`. No generator for `TextDebugGoldens.h` was found in `Tools/`.\n\nNext, `PluginErrorGoldens.h` and its generator `Tools/Agent/PluginDebugGoldens.jet`, which needs a Jet oracle instead of rustc. Then `CharDebugPlain.ranges`, `CharDebugWitness.c` and `UIWitness.jet:10,25,253,273`.\n\nIn `HandleFamiliesWitness.c:169`, `\\0` becomes `\\u{0}`, and the leading `\\u{301}` stays escaped. In `IOWitness.c:221` and `ProcessSpecWitness.c:287`, `\\0` becomes `\\u{0}`. There the `'` then `\\u{301}` stays escaped by the joining-mark rule. The runner `Tools/Agent/CompilerRegistries.jet:849` (`text-debug`) stays.\n\n- `Docs/Spec/spec.md:73-74`: the escape list drifts from the registry, because it lacks `\\r` and `\\u{H}`. Fix it. Add one section that defines String and Char Debug output by this rule, including the read-back scope.\n- New example with golden (I5), for example `Examples/Text/DebugEscapes.jet` and its `.out`, on O0, O2 and comptime.\n\n- Unchanged and kept as proof: `Tests/Cases/CoreMathNumeric/char_debug_nul_reads_back_on_every_tier.case` (ASCII range only).\nNot edited: `Docs/Research/jet-backend-design-2026-10-01.md:3678-3699` and `Docs/Audits/2026-11-30-structural-review.md:57` (dated findings).\n\nNEW CRITERIA (to add to #6920 if ratified; none of its 22 criteria names Debug escapes today)\n\n- The one rule and the brace choice are in the spec. The 18 and 9 call lines, all 17 escaper dispositions, every `FactsDebug.jet` caller class and all witnesses above are done. That includes the KEPT ON FIXED ENCODING and NO STRING TABLE rows.\n- `debug_escapes_match_across_tiers` passes on comptime, O0 and O2 on a self-rebuilt compiler.\n\n- A read-back witness lexes the Debug output of every scalar as a Char, and of a String sample, and gets the same value. The 1,112,064-scalar loop already exists in `UIWitness.jet`.\n- A witness compares the runtime class and `HiddenScalars.jet` over every scalar.\n\n- Build keys, the seven Jetpack identities and the dependency source spelling do not change when the UCD pin moves. A witness runs them against a changed pin fixture. The `Compose.jet:339` and `PackageParse.jet:256` conflict texts run in that fixture too.\n- Follow-ups: the Rust Debug shape list above, and the two `String.isprintable` meanings.\n\nGOLDEN IMPACT (text search only)\n\n- `Examples/**/*.out`: no Debug-quoted non-ASCII text found. The 2 hits (`DBJSONBBoundary.out`, `JSONCanonical.out`) are JSON or Display text, not Debug.\n\n- `Tests/**/*.out`: 11 files print quoted non-ASCII text (é, €, 😀, ±, 日本). One is `XkbKeymapsMatchLibxkbcommon.fixture/expected.out` (`Char(\"±\")`). All of these scalars are letters or symbols, so A, B and D leave them unchanged. Under C, each one that is Debug output changes.\n\n- Every option changes some goldens. Debug of Strings that hold braces changes under A only (count not measured). Stop texts that hold NUL change from `\\0` to `\\u{0}`. The 2 E0001 snapshots change.\n\nAlso changed: `jet emit-ast` output with controls or braces, grammar clash samples, Nix and NixEval error texts with NUL, and build report text with padded escapes. None of these goldens were counted.\n\nEDGE CASES\n\n- A lone mark Char `'\\u{301}'` stays escaped. A String that starts with a mark, `\"\\u{301}start\"`, stays escaped. That matches today's vector and the `\\u{301}export` text in `PluginErrorGoldens.h`.\n- A mark after `\\\"`, `\\u{0}`, `{{`, a raw `'` or (under D) a raw brace is escaped. A second mark after an escaped mark is escaped too.\n\n- Emoji ZWJ sequences print as `\"👨\\u{200d}👩\"`. U+200D is Cf, so it is escaped, as in Python. The variation selector U+FE0F is Mn, so it prints raw in mid-text.\n\n- Default_Ignorable letters such as U+3164 HANGUL FILLER are Lo, so they print raw, as in Python. Adding Default_Ignorable_Code_Point to the class would also escape U+FE0F in every emoji presentation sequence. This is a known limit, not fixed here.\n\n- NBSP U+00A0 and U+3000 are Zs, so they print as `\\u{a0}` and `\\u{3000}`.\n- Bidi controls U+202A-U+202E and U+2066-U+2069 are Cf, so they are escaped in Debug and in terminal text.\n\n- Private use (Co) and unassigned (Cn) scalars are escaped. When the UCD pin moves, newly assigned scalars change from escaped to raw in Debug and terminal text only. Keys, identities and fmt output do not change.\n\n- Tiers: runtime, comptime and every native tier use one implementation, and the cross-tier case catches skew between stages. No separate web escaper was found. The web tier was not checked by a run.\n\n- Speed: ASCII bytes keep the byte-compare path. A non-ASCII scalar does one binary search in a generated range table, the same shape as today's 906-range search. It does one more lookup for the joining-mark class when the scalar before it printed raw.\n\nThe new range counts were not computed. The generator reports them, and the cutover records the before and after bytes.\n\nBEGINNER PATH: write `print(\"{text:Debug}\")`. The output is a valid Jet literal for a String or Char. Readable letters stay readable, and invisible or control scalars show as `\\u{H}`.\n\nEXPERT PATH: use Display (`{text}`) for raw output. Use `scalars()`-level Core text APIs to apply a custom policy.",
+      "title": "Debug text escapes: one Jet rule with raw braces and a fixed range check, replacing the copied rustc table",
+      "situation": "`{x:Debug}` and runtime stop texts escape non-ASCII text with a table copied from rustc 1.97.1. The table has 906 ranges. It exists twice, once in the compiler and once in the runtime. The output often does not read back as Jet. A NUL in a stop text prints as `\\0`, which Jet cannot lex.\n\nThe owner ruled that Jet need not match rustc. This ballot picks Jet's own rule and where it applies. Build keys and package identities must not change when Unicode data changes. The recommendation uses a small fixed range check and no Unicode tables. Braces print raw, as debug printers do in Rust, Python, Go, Swift and JS.",
+      "gist": "Should Jet Debug text use one fixed escape rule with raw braces, replacing the copied rustc table?",
+      "lesson": "A Debug printer has two jobs. It must show every scalar a reader cannot see. It must also keep ordinary text readable. Unicode tables answer 'can I see this?' precisely, but they move with every Unicode release. A fixed list answers it for the scalars that cause real harm: controls, zero-width marks, bidi overrides and smuggling tags. Snapshots then stay byte-stable across Unicode bumps.",
+      "explainer": "Today Jet has two runtime Debug spellings and 17 other escapers. User `{s:Debug}` goes through `Compiler/JetIR/Source/BuildTypes.jet:1984,2009,2297` to two runtime exports. They are `jet_rt_require_debug_string_into` and `jet_rt_char_debug_into`. Both print NUL as `\\u{0}`.\n\nRuntime stop texts and handle Debug use `rt_text_push_rust_debug_str` at `Compiler/JetRuntime/Source/TextDebug.jet:45`. It prints NUL as `\\0`, which no Jet literal accepts. `Compiler/JetFoundation/Data/Syntax/MathLayout.jet:446-450` lists `\\n \\r \\t \\\" \\\\`, and Char adds `\\'`.\n\nBoth paths copy `{` and `}` raw. A comment in `Trap.jet:trap_debug_short` says this 'lexes to equal text'. It does not. An unmatched brace in a String literal is E0001 (`Docs/Spec/spec.md:88-89`). A matched pair starts interpolation instead.\n\nSo Debug text with braces never round-trips as a Jet literal today. Options A, B and D keep braces raw and accept that gap. Option C doubles them so brace text re-lexes.\n\nThe rustc table sits at `Compiler/JetFoundation/Source/Text/RustDebug.jet:1-10`. Its runtime copy sits at `Compiler/JetRuntime/Source/TrapMessages.jet:688-700`. Build keys also read it, at `Compiler/JetDriver/Source/BuildSession/Keys.jet:7,146,149`. Every option deletes both tables. Comptime, `jet debug` and `emit-ast` also print text through their own escapers. That breaks I9. Every option routes them through the one `{x:Debug}` function.",
+      "story": "A service logs a user name with `{name:Debug}`. The name holds U+202E, a right-to-left override. Under A, the log shows `\\u{202e}` and the rest of the line stays in order. A second line holds a NUL copied from a C buffer. Today the stop text shows `\\0`, and pasting it into a test fails to lex. Under every option it shows `\\u{0}`, which Jet reads back.\n\nA third line holds the text `{\"id\": 7}`. Under A, B and D it prints as `\"{\\\"id\\\": 7}\"`, like peer debug printers. Pasted into a test, that form does not lex as intended. Under C it prints as `\"{{\\\"id\\\": 7}}\"`, which reads back exactly. Accented text like `café` prints raw under A, B and C. Under D it prints as `caf\\u{e9}`.",
+      "inWild": "Rust `{:?}` uses `char::escape_debug`, driven by generated printable and Grapheme_Extend tables. Its output shifts when Rust bumps Unicode. Python `repr` escapes scalars that `str.isprintable` rejects, also table-driven. Go `strconv.Quote` escapes what `unicode.IsPrint` rejects.\n\nJavaScript `JSON.stringify` escapes only quotes, backslash, C0 controls and lone surrogates. Swift interpolates with `\\(…)`, so its braces need no escape. All of these print `{` and `}` raw. Their plain literals do not interpolate with braces, so raw braces still read back there. Jet's literals do interpolate with braces.\n\nThe Trojan Source report (CVE-2021-42574) showed bidi overrides hiding code from reviewers. Zero-width marks enable look-alike names. Tag characters and variation selectors can smuggle invisible text. Those are the harms a fixed list must cover. No peer uses a fixed list. Jet would trade coverage of most `Cn`, all `Co` and non-ASCII `Zs` scalars for stable output.",
+      "detail": "RULE SHARED BY EVERY OPTION (String and Char Debug)\n- In a String, `\"` prints as `\\\"`. In a Char, `'` prints as `\\'`. The other quote prints raw.\n- `\\` prints as `\\\\`. Tab, LF and CR print as `\\t`, `\\n`, `\\r`.\n- Every other escaped scalar prints as `\\u{H}`, with lowercase hex and no padding. NUL is `\\u{0}`.\n- There is no `\\0` and no `\\{` (`MathLayout.jet:446-450`, `Spellings.jet:88`).\n\n- ASCII controls 0x00-0x1F and DEL 0x7F are always escaped.\n- One NUL mode remains. The `rust_nul` parameter and the second export are deleted.\n- A raw `\"` in a Char reads back. `'\"'` lexes as a Char; a live `jet check` on probe `C2N1` returned rc=0.\n- Package identities keep their own fixed encoding. `jet fmt` keeps its own literal printer. Build keys change as described under BUILD KEYS.\n\nOPTION A RANGE RULE\nEscape these scalars and print every other scalar raw:\n- C0 `0x00..0x1F`, DEL `0x7F`, and C1 `0x80..0x9F`.\n- `\\` and the active quote.\n- `U+00AD`, `U+034F`, `U+061C`, and prepended format marks `U+0600..U+0605`, `U+06DD`, `U+070F`, `U+0890..U+0891` and `U+08E2`.\n- Hangul fillers `U+115F..U+1160`, `U+3164` and `U+FFA0`. Khmer inherent vowels `U+17B4..U+17B5`.\n\n- Mongolian free variation selectors and vowel separator `U+180B..U+180F`.\n- Zero-width and direction marks `U+200B..U+200F`.\n- Line and paragraph separators plus bidi controls `U+2028..U+202E`.\n- Word joiner, invisible operators, `U+2065`, isolates and deprecated format controls `U+2060..U+206F`.\n- Variation selectors `U+FE00..U+FE0F` and byte-order mark `U+FEFF`.\n\n- Specials `U+FFF0..U+FFFB`, including interlinear annotations.\n- Format controls `U+110BD`, `U+110CD`, `U+13430..U+1343F`, `U+1BCA0..U+1BCA3` and `U+1D173..U+1D17A`.\n- All of `U+E0000..U+E0FFF`: tags, supplementary variation selectors and the unassigned scalars between them.\nThe check is about 30 static range tests. It holds zero generated UCD tables.\n\nOPTION A REMAINING GAP\nOther UCD `C` and `Z` scalars off this list print raw. These are `Cn` unassigned outside `U+E0000..U+E0FFF`, `Co` private-use, and non-ASCII `Zs` spaces such as NBSP. Ordinary `Mn` combining marks also print raw. A format control added by a later Unicode release prints raw until the list is edited. These are stated losses of A.\n\nOPTIONS B AND C TABLE RULE\nEscape General_Category C and Z scalars from the pinned Unicode 17.0.0 UCD, except ASCII space. Also escape a Grapheme_Extend scalar that would draw on syntax, such as a mark after the opening quote. Debug output changes when the pin moves. Identities do not.\n\nThe generator already exists. `Tools/Agent/UnicodeTables.jet` reads the pinned `UnicodeData.txt` for General_Category (lines 29, 360, 464). Its `GC_TAGS` (line 60) folds `Co`, `Cn` and `Cs` into `Other`, and it emits no Grapheme_Extend output. B and C extend that generator with `Co` and `Cn` tags and a Grapheme_Extend output. They need no new tool. Drift touches only scalars whose category changes in a pin bump.\n\nOPTION C BRACES\nIn a String, `{` prints as `{{` and `}` as `}}` (S20, `MathLayout.jet:446`). Char Debug prints braces raw in every option, because a Char literal has no interpolation.\n\nOPTION D\nEscape every scalar above `0x7F` as `\\u{H}`. Braces print raw. No tables and no drift.\n\nBUILD KEYS (every option)\n`Compiler/JetDriver/Source/BuildSession/Keys.jet:7,146,149` (`build_key_debug_text`) reads `JET_RUST_DEBUG_ESCAPED_RANGES` today. Deleting `RustDebug.jet` removes that table. A new function, `build_key_quoted_text`, replaces the key role of `build_key_debug_text` at its key calls `Keys.jet:183-184`. It keeps today's ASCII escapes byte for byte, including `\\0` for NUL. It writes every non-ASCII scalar raw.\n\nThe `\\0` key spelling differs from the shared Debug rule on purpose; keys are hashed, never re-lexed. Because `\\` is always escaped, distinct inputs still give distinct keys. Key bytes change once, only for values holding a non-ASCII scalar the rustc table escaped. That invalidates those cache entries once; compile caches are off by default.\n\nAfter that, keys use no Unicode data. Display callers move to `{x:Debug}`: `Session.jet:1479,1524,1526,1541` and `BuildReports.jet:119-123`.\n\nNAMED ESCAPERS (fate of each of the 17)\n1. `Compiler/JetDriver/Source/BuildSession/Keys.jet:build_key_debug_text` (110-176). SPLIT: new `build_key_quoted_text` takes the key role; display part to `{x:Debug}`.\n2. `Compiler/JetFoundation/Source/AST/Comptime.jet:ast_comptime_debug_escape` (1115). DEBUG: deleted; its short-escape body moves into the Formatter.\n3. `Compiler/JetFoundation/Source/Encoding/JSON.jet:foundation_debug_quoted` (100), with `Jetpack/Store/Source/Build/Model.jet:build_debug_quote` (903). DEBUG: both deleted.\n\n4. `Compiler/JetFoundation/Source/Diagnostics/Render.jet:diagnostic_escape_terminal_text` (82) and `diagnostic_is_terminal_control` (59). TERMINAL: the one terminal-text function.\n5. `Compiler/JetCLI/Source/CLI/ProgramCompletions.jet:jet_cli_program_completion_error` (150-185). DEBUG.\n6. `Compiler/JetLexer/Source/Lexer/Payload.jet:printable_character` (1450) and `codepoint_hex` (1428). DEBUG (Char).\n\n7. `Compiler/JetParser/Source/Formatter/Formatter.jet:jfmt_escape_str_lit` (1196) and its `jfmt_*` escape siblings. KEPT: `jet fmt` re-spells user literals.\n8. `Compiler/JetCLI/Source/CLI/Front.jet:jet_cli_debug_quote` (616). DEBUG: deleted.\n9. `Compiler/JetDebug/Source/Native.jet:native_debug_text_literal` (8257). DEBUG: deleted.\n10. `Core/Grammar/Tokens.jet:shown_code_point` (413). DEBUG.\n\n11. `Jetpack/Nix/Source/Derivation/StorePaths.jet:nix_debug_scalar` (191) and `nix_debug_control` (206). DEBUG (Char).\n12. `Jetpack/NixEval/Source/Boundary/OracleManifest.jet:nixeval_debug_string` (369) and `nixeval_debug_strings` (362). DEBUG.\n13. `Jetpack/PackageModel/Source/Foreign/C/HeaderBinder.jet:pkg_cbind_debug_quote` (458). SPLIT: identity callers keep bytes; display callers move.\n\n14. `Jetpack/PackageModel/Source/Foreign/Binders/BinderRender.jet:pkg_binder_debug_quote` (60). KEPT: writes JavaScript and Python literals.\n15. `Jetpack/PackageModel/Source/Workspace/OverlayPolicy.jet:pkg_overlay_debug_text` (503). SPLIT: fingerprint part keeps bytes.\n16. `Jetpack/Store/Source/Build/Files.jet:build_terminal_text` (545) and `build_hex4` (574). TERMINAL: deleted; callers use item 4.\n17. `Compiler/JetCLI/Source/CLI/Perf/Syscalls.jet:jet_cli_perf_call_quoted` (642). KEPT: writes strace-style C literals.\n\nTotals: 9 DEBUG (2, 3, 5, 6, 8, 9, 10, 11, 12). 2 TERMINAL (4, 16). 3 SPLIT (1, 13, 15). 3 KEPT (7, 14, 17).\n\nI8 NOTE\nCore already has two printability rules: `String.isprintable` (`Core/Text/Runtime/KernelUnicodeString.jet:366-377`) and `is_graphic` (`Core/Text/Text.jet:197-201`). The Debug escape set would be a third. Reconciling them is a follow-up criterion, not decided here.\n\nBINDING CUTOVER LIST (part 1)\n- Delete the rustc table in `RustDebug.jet` and its copy at `TrapMessages.jet:688-700`.\n- Delete the `rust_nul` parameter and the second export.\n- Delete the export row at `Compiler/JetFoundation/Source/Registry/RuntimeCExports.jet:3123`.\n- Move the 16 runtime `rt_text_push_rust_debug_str` call lines to one entry.\n- Rewrite `Compiler/JetRuntime/Tests/TextDebugWitness.c:17,42,44` from rustc parity to the Jet rule.\n\nBINDING CUTOVER LIST (part 2)\n- Move the 9 `rt_text_push_debug_str` call lines to the same entry. The 9 exclude `TextDebug.jet:46`, inside the deleted wrapper.\n- Fix the `trap_debug_short` comment in `Trap.jet`.\n\n- In `Compiler/JetDriver/Source/BuildSession/Keys.jet`, add `build_key_quoted_text`, switch the key calls at 183-184 to it, and drop the table read at 7, 146 and 149.\n- Reword the header comment at `Keys.jet:4-5`, which cites the compiler's canonical Debug scalar table.\n- Re-pin `Compiler/JetDriver/Tests/BuildServices.jet:138-141`.\n\n- Rewrite `Compiler/JetFoundation/Source/Target/TargetMachine.jet:jet_target_machine_error_debug` (1357) escapes to the Jet rule.\n- Rewrite its test `Compiler/JetFoundation/Tests/Target/TargetMachine.jet:300` (`every_target_machine_error_has_exact_rust_debug_text`).\n- Apply the stated fate to each of the 17 named escapers.\n\nBINDING CUTOVER LIST (part 3)\n- Route comptime, `jet debug` and `emit-ast` through `{x:Debug}`.\n- Update every UI snapshot and golden that shows `\\0` or a rustc-only escape.\n- Add a golden showing NUL, braces, a bidi override, a tag character and accented text. Run it on O0, O1, O2, web and comptime.\n- Run `jet check --keep-going` repo-wide and `jet test Compiler --profile guards`.",
       "options": [
         {
           "key": "A",
-          "name": "Escape Unicode Other and Separator from the pinned UCD; double braces",
-          "detail": "The shared rule, plus escaping General_Category C and Z except U+0020, plus the joining-mark rule (Grapheme_Extend). In a String, braces print doubled, so String and Char Debug read back.",
-          "technical": "`Tools/Agent/UnicodeTables.jet` writes the classes from the Unicode 17.0.0 pin into the runtime lookups. It also writes the escape class into `Compiler/JetFoundation/Source/Text/HiddenScalars.jet` for terminal text. These replace `RustDebug.jet` and the `TrapMessages.jet` copy.\n\nCompiler, Core and Jetpack code reaches the escaper only through `{x:Debug}`. Keys, identities, the `FactsDebug.jet` family and the formatter use no Unicode table.\n\nOf the 17 other escapers, 9 move to Debug and 2 become one terminal function. 3 split into Debug and identity parts, and 3 stay apart.",
-          "code": "run: fn() {\n    text: \"say \\\"hi\\\"\\t{{id}} café a\\u{301} x\\u{200d}y\\u{0}\"\n    print(\"{text:Debug}\")\n    quote_mark: \"'\\u{301}\"\n    print(\"{quote_mark:Debug}\")\n}\n// prints (the a is followed by a raw U+0301):\n// \"say \\\"hi\\\"\\t{{id}} café á x\\u{200d}y\\u{0}\"\n// \"'\\u{301}\"   (the mark follows a quote, so it stays escaped)"
+          "name": "Fixed range rule, raw braces, no Unicode tables",
+          "detail": "One `{x:Debug}` escaper for String and Char, shared by compiler and runtime. It escapes C0, DEL, C1, `\\`, the quote, and a fixed list of invisible and smuggling ranges. The list covers bidi, zero-width, format controls, variation selectors, fillers, separators and all of plane 14 (see detail). Every other scalar prints raw, braces included. The rule is about 30 static range tests.\n\nZero generated UCD tables; Debug output never moves with the Unicode pin. Covers unlexable `\\0`, hidden controls, bidi spoofing, and tag, variation-selector and filler smuggling. Accented and CJK text stays readable. Braces match every peer debug printer.\n\nDebug text containing `{` or `}` does not paste back as a Jet literal. `Cn` outside plane 14, `Co`, non-ASCII `Zs` such as NBSP, and later-added format controls print raw. Emoji show `\\u{200d}` and `\\u{fe0f}` escapes. A mark after the opening quote draws onto it.",
+          "technical": "One `{x:Debug}` escaper for String and Char, shared by compiler and runtime. It escapes C0, DEL, C1, `\\`, the quote, and a fixed list of invisible and smuggling ranges. The list covers bidi, zero-width, format controls, variation selectors, fillers, separators and all of plane 14 (see detail). Every other scalar prints raw, braces included. The rule is about 30 static range tests.",
+          "code": "// One unified Jet Debug escaper (raw braces, fixed invisible/control ranges):\n// Escape 0x00..0x1F, 0x7F..0x9F, \\, \", plus invisible/format/bidi/smuggling\n// ranges (U+00AD, U+034F, U+0600..0x0605, U+061C, U+06DD, U+070F, U+0890..0x0891,\n// U+08E2, U+115F..0x1160, U+17B4..0x17B5, U+180B..0x180F, U+200B..0x200F,\n// U+2028..0x202E, U+2060..0x206F, U+3164, U+FE00..0xFE0F, U+FEFF, U+FFA0,\n// U+FFF0..0xFFFB, U+E0000..0xE0FFF). Print `{` and `}` raw."
         },
         {
           "key": "B",
-          "name": "Fixed small rule, no Unicode table",
-          "detail": "The shared rule with doubled braces, plus escaping C1 controls (0x80-0x9F). Every other non-ASCII scalar prints raw, marks included.",
-          "technical": "Deletes both 906-range tables and needs no generated table. The class is a range compare. Bidi controls, zero-width scalars, NBSP and unassigned scalars print raw. A lone mark Char draws on the quote.",
-          "code": "run: fn() {\n    text: \"say \\\"hi\\\"\\t{{id}} café a\\u{301} x\\u{200d}y\\u{0}\"\n    print(\"{text:Debug}\")\n}\n// prints (the joiner between x and y is raw and invisible):\n// \"say \\\"hi\\\"\\t{{id}} café á x‍y\\u{0}\""
+          "name": "Pinned Unicode 17.0.0 C/Z and Grapheme_Extend tables, raw braces",
+          "detail": "Escape General_Category C and Z scalars, plus Grapheme_Extend marks that would draw on syntax, from the pinned Unicode 17.0.0 UCD. The tables come from extending the existing `Tools/Agent/UnicodeTables.jet` with `Co` and `Cn` tags and a Grapheme_Extend output. Print braces raw. This matches how Rust, Python and Go decide printability.\n\nEscapes every unassigned, private-use, format and separator scalar. Extends the existing Unicode generator and pin; identities stay on a fixed encoding. Braces match every peer debug printer.\n\nAdds generated tables, from an extended existing generator, linked into compiler and runtime. Debug output changes on a pin bump for scalars whose category changes. Debug text containing `{` or `}` does not paste back as a Jet literal.",
+          "technical": "Escape General_Category C and Z scalars, plus Grapheme_Extend marks that would draw on syntax, from the pinned Unicode 17.0.0 UCD. The tables come from extending the existing `Tools/Agent/UnicodeTables.jet` with `Co` and `Cn` tags and a Grapheme_Extend output. Print braces raw. This matches how Rust, Python and Go decide printability.",
+          "code": "run: fn() {\n    text: \"say \\\"hi\\\"\\t{{id}} café a\\u{301} x\\u{200d}y\\u{0}\"\n    print(\"{text:Debug}\")\n}\n// prints (does not read back: {id} lexes as an interpolation):\n// \"say \\\"hi\\\"\\t{id} café á x\\u{200d}y\\u{0}\""
         },
         {
           "key": "C",
-          "name": "ASCII-only output",
-          "detail": "The shared rule with doubled braces, plus escaping every non-ASCII scalar as `\\u{H}`.",
-          "technical": "No table. Output is pure ASCII and safe for any terminal. Every accented letter, CJK text and emoji becomes a hex escape.",
-          "code": "run: fn() {\n    text: \"say \\\"hi\\\"\\t{{id}} café a\\u{301} x\\u{200d}y\\u{0}\"\n    print(\"{text:Debug}\")\n}\n// prints:\n// \"say \\\"hi\\\"\\t{{id}} caf\\u{e9} a\\u{301} x\\u{200d}y\\u{0}\""
+          "name": "Pinned Unicode 17.0.0 tables, doubled braces",
+          "detail": "Same tables as B. In a String, braces print doubled as `{{` and `}}`, so brace text re-lexes inside a Jet String literal. Char Debug prints braces raw, because a Char literal has no interpolation. Debug String output then reads back fully.\n\nEvery Debug String output pastes back as an equal Jet literal. Escapes every unassigned, private-use, format and separator scalar.\n\nCouples Debug output to interpolation syntax; a syntax change ripples into every snapshot. JSON-like and template text becomes noisy with `{{` and `}}`. Same generated tables and per-pin drift as B.",
+          "technical": "Same tables as B. In a String, braces print doubled as `{{` and `}}`, so brace text re-lexes inside a Jet String literal. Char Debug prints braces raw, because a Char literal has no interpolation. Debug String output then reads back fully.",
+          "code": "run: fn() {\n    text: \"say \\\"hi\\\"\\t{{id}} café a\\u{301} x\\u{200d}y\\u{0}\"\n    print(\"{text:Debug}\")\n    quote_mark: \"'\\u{301}\"\n    print(\"{quote_mark:Debug}\")\n}\n// prints (the a is followed by a raw U+0301):\n// \"say \\\"hi\\\"\\t{{id}} café á x\\u{200d}y\\u{0}\"\n// \"'\\u{301}\"   (the mark follows a quote, so it stays escaped)"
         },
         {
           "key": "D",
-          "name": "Same as A, but braces print raw",
-          "detail": "The A class and joining-mark rule, but `{` and `}` print raw in String Debug. A raw brace counts as syntax, so a mark after it is escaped.",
-          "technical": "Same tables and inventory as A. Only `trap_debug_short` and the mark rule's brace check differ. Char Debug reads back. String Debug reads back only when the text has no brace.",
-          "code": "run: fn() {\n    text: \"say \\\"hi\\\"\\t{{id}} café a\\u{301} x\\u{200d}y\\u{0}\"\n    print(\"{text:Debug}\")\n}\n// prints (does not read back: {id} lexes as an interpolation):\n// \"say \\\"hi\\\"\\t{id} café á x\\u{200d}y\\u{0}\""
+          "name": "ASCII-only output",
+          "detail": "Escape every scalar above `0x7F` as `\\u{H}`. Braces print raw. The rule needs no tables and a few lines of code.\n\nSmallest possible rule with no tables and no drift. Every invisible or spoofing scalar is visible by construction. Output is safe on any terminal or log sink.\n\nNon-English text becomes unreadable: `café` prints as `caf\\u{e9}`. Emoji and CJK strings turn into long runs of escapes. Debug text containing `{` or `}` does not paste back as a Jet literal.",
+          "technical": "Escape every scalar above `0x7F` as `\\u{H}`. Braces print raw. The rule needs no tables and a few lines of code.",
+          "code": "run: fn() {\n    text: \"say \\\"hi\\\"\\t{{id}} café a\\u{301} x\\u{200d}y\\u{0}\"\n    print(\"{text:Debug}\")\n}\n// prints:\n// \"say \\\"hi\\\"\\t{{id}} caf\\u{e9} a\\u{301} x\\u{200d}y\\u{0}\""
         }
       ],
       "comparisons": [
         {
-          "lang": "Python",
-          "note": "`repr()` escapes the C and Z groups except the ASCII space. Marks print raw, even at the start. Python picks its own quote and spells NUL `\\x00`. The output was derived from the documented rule, not run.",
-          "code": "print(repr(\"say \\\"hi\\\"\\t{id} café a\\u0301 x\\u200dy\\0\"))\n# 'say \"hi\"\\t{id} café á x\\u200dy\\x00'"
+          "axis": "Generated Unicode tables",
+          "A": "None",
+          "B": "C, Z and Grapheme_Extend from the extended existing generator",
+          "C": "C, Z and Grapheme_Extend from the extended existing generator",
+          "D": "None"
         },
         {
-          "lang": "Rust",
-          "note": "rustc's own generated table, which also escapes grapheme-extending marks everywhere (vectors pinned in `TextDebugGoldens.h`). This is the table Jet copies today, with `\\0` for NUL.",
-          "code": "println!(\"{:?}\", \"say \\\"hi\\\"\\t{id} café a\\u{301} x\\u{200d}y\\0\");\n// \"say \\\"hi\\\"\\t{id} café a\\u{301} x\\u{200d}y\\0\""
+          "axis": "Snapshot drift on Unicode bump",
+          "A": "None",
+          "B": "Only scalars whose category changes",
+          "C": "Only scalars whose category changes",
+          "D": "None"
         },
         {
-          "lang": "Jet today",
-          "note": "User `{x:Debug}` path, from code reading (not run). Braces are raw, so the output does not read back. Stop texts print NUL as `\\0`.",
-          "code": "// \"say \\\"hi\\\"\\t{id} café a\\u{301} x\\u{200d}y\\u{0}\""
+          "axis": "Bidi and zero-width spoofing",
+          "A": "Escaped",
+          "B": "Escaped",
+          "C": "Escaped",
+          "D": "Escaped"
+        },
+        {
+          "axis": "Tag, variation-selector and filler smuggling",
+          "A": "Escaped",
+          "B": "Cf escaped; Mn selectors and Lo fillers raw mid-text",
+          "C": "Cf escaped; Mn selectors and Lo fillers raw mid-text",
+          "D": "Escaped"
+        },
+        {
+          "axis": "`Cn`, `Co` and non-ASCII `Zs` scalars",
+          "A": "Raw, except `Cn` in plane 14",
+          "B": "Escaped",
+          "C": "Escaped",
+          "D": "Escaped"
+        },
+        {
+          "axis": "Accented and CJK text",
+          "A": "Raw",
+          "B": "Raw",
+          "C": "Raw",
+          "D": "`\\u{H}`"
+        },
+        {
+          "axis": "Braces",
+          "A": "Raw",
+          "B": "Raw",
+          "C": "Doubled in String; raw in Char",
+          "D": "Raw"
+        },
+        {
+          "axis": "Re-lexes as a Jet literal",
+          "A": "Except braces",
+          "B": "Except braces",
+          "C": "Yes",
+          "D": "Except braces"
+        },
+        {
+          "axis": "NUL spelling",
+          "A": "`\\u{0}`",
+          "B": "`\\u{0}`",
+          "C": "`\\u{0}`",
+          "D": "`\\u{0}`"
+        },
+        {
+          "axis": "Package identities",
+          "A": "Unchanged",
+          "B": "Unchanged",
+          "C": "Unchanged",
+          "D": "Unchanged"
+        },
+        {
+          "axis": "Build keys",
+          "A": "Fixed ASCII escapes, `\\0` kept; one-time change",
+          "B": "Fixed ASCII escapes, `\\0` kept; one-time change",
+          "C": "Fixed ASCII escapes, `\\0` kept; one-time change",
+          "D": "Fixed ASCII escapes, `\\0` kept; one-time change"
+        },
+        {
+          "axis": "Escaper code size",
+          "A": "About 30 range tests",
+          "B": "Generated tables; generator extended",
+          "C": "Generated tables; generator extended",
+          "D": "A few lines"
         }
       ],
       "rec": "A",
       "recommendation": {
-        "why": "A escapes what a reader cannot see or trust. That means controls, format characters, odd spaces, unassigned scalars, and marks that would draw on syntax. Readable text stays readable.\n\nIt has one source of truth: the Unicode 17.0.0 pin and the one generator that already makes every runtime and Core Unicode table. It replaces the rustc table and its runtime copy with one escaper. Other code reaches it only through `{x:Debug}`, which closes the comptime, `jet debug` and `emit-ast` I9 gaps.\n\nA cross-tier case catches skew between stages. String and Char Debug read back, which is the goal the `char_debug_nul_reads_back_on_every_tier` case already states. Build keys, every package identity and the formatter use no Unicode table, so a pin move does not change them.",
-        "gains": [
-          "Deletes the two copied rustc tables (`RustDebug.jet`, 1,820 lines, and `TrapMessages.jet:688-2504`) and their generator step.",
-          "One escaper and one NUL spelling (`\\u{0}`). 18 call lines in 9 files lose the second mode, and 9 other escapers are deleted or moved to `{x:Debug}`.",
-          "String and Char Debug read back as the same value, braces included (S20).",
-          "Comptime, runtime, `jet debug`, `jet emit-ast` and E0001 use one rule (I9), and a cross-tier case catches skew between stages.",
-          "Bidi controls and zero-width scalars become visible in Debug, in diagnostic text and in build terminal text, which now share one function (Trojan Source defense).",
-          "Build keys stop depending on any Unicode table, and the seven Jetpack identities never start.",
-          "The same class as Python and Go, so the behavior is familiar."
-        ],
-        "losses": [
-          {
-            "loss": "Emoji ZWJ sequences print split, for example `\"👨\\u{200d}👩\"`.",
-            "mitigation": "Debug is for inspection, and the joiner is a real scalar that a reader must be able to see. Display (`{x}`) prints the emoji whole. Python does the same."
-          },
-          {
-            "loss": "Debug and terminal output depend on the pinned Unicode version. A scalar assigned in a newer UCD changes from escaped to raw.",
-            "mitigation": "There is one pin and one generator run with `--check`. Keys, identities and fmt output do not change. A pin move shows up in the witness diff."
-          },
-          {
-            "loss": "Strings that hold braces get noisier, for example JSON text `\"{{\\\"a\\\":1}}\"`.",
-            "mitigation": "Doubling is the only spelling that reads back in Jet (S20, E0001). Display prints braces raw. The owner can choose D instead, and then String read-back holds only for text with no brace."
-          },
-          {
-            "loss": "A second stored table (`HiddenScalars.jet`) for terminal text. The sizes of both new tables are unknown.",
-            "mitigation": "Both come from one generator run and one pin, and `--check` gates them. A witness compares them over every scalar. The cutover records before and after bytes against the two deleted 906-range tables."
-          },
-          {
-            "loss": "Compiler-side Debug can lag the target runtime by one bootstrap step after a rule or pin change.",
-            "mitigation": "Changes land with a self-rebuild, and goldens are re-pinned only from the rebuilt compiler. `debug_escapes_match_across_tiers` fails on a skewed compiler."
-          },
-          {
-            "loss": "The joining-mark rule is a position rule on top of the category rule.",
-            "mitigation": "It is one sentence ('raw only after a scalar that printed as itself and is not a quote') and applies to Char and String alike. Without it, `'\\u{301}'` or `\"'\\u{301}\"` prints a mark drawn on syntax."
-          },
-          {
-            "loss": "The witnesses lose rustc as an outside oracle, and many goldens change (emit-ast, grammar samples, Nix errors, build reports, E0001).",
-            "mitigation": "The rule is written in the spec. A read-back witness checks every scalar. Build keys change once, only for values with scalars that rustc escaped, and compile caches are off by default."
-          }
-        ],
+        "why": "A. It fixes the real harms: unlexable `\\0`, hidden controls, bidi spoofing, and tag, variation-selector or filler smuggling. It needs about 30 static range tests and no Unicode tables. Debug snapshots never drift when the Unicode pin moves. It deletes the rustc table, its runtime copy, and 9 redundant escapers.\n\nRaw braces match every peer debug printer and keep Debug independent of interpolation syntax. The cost is real: Debug text with braces does not paste back as a literal. Debug output is for reading; `jet fmt` owns source printing.\n\nThe fixed list covers bidi, zero-width, format controls, Mongolian selectors, Hangul fillers and all of `U+E0000..U+E0FFF`. The remaining loss is real: `Cn` outside plane 14, `Co` private-use and non-ASCII `Zs` spaces print raw. So does any format control a later Unicode release adds. Emoji print with `\\u{200d}` and `\\u{fe0f}` escapes. A mark after the opening quote draws onto it.\n\nPick B only if escaping those scalars outweighs per-pin drift. B's drift is small, and it extends an existing generator. Pick C only if brace round-trip outweighs peer parity and syntax independence. D makes ordinary non-English text unreadable.",
+        "tradeoff": "A drops UCD table coupling and doubled braces while escaping controls and invisible smuggling ranges.",
         "whyNot": [
           {
             "key": "B",
-            "reason": "It prints bidi overrides, zero-width joiners, NBSP and unassigned scalars raw, and it lets a lone mark draw on the quote. Debug then cannot show the difference between two strings that look the same, which is its main job."
+            "reason": "Ties Debug snapshots to UCD 17.0.0 tables and requires extending UnicodeTables.jet."
           },
           {
             "key": "C",
-            "reason": "It makes all non-ASCII text unreadable (`caf\\u{e9}`, all CJK escaped). Up to 11 Tests golden files with quoted non-ASCII text would change where that text is Debug output."
+            "reason": "Doubled braces pollute debug output and still couples Debug to UCD tables."
           },
           {
             "key": "D",
-            "reason": "It drops read-back for any String that holds a brace, so a Debug-printed JSON or template string cannot be pasted back. That breaks the goal A keeps, for shorter output only."
+            "reason": "Escapes readable non-ASCII letters and emoji into hex."
           }
         ],
-        "tradeoff": "A costs two generated tables tied to the Unicode pin, a one-step bootstrap window guarded by a test, and doubled braces. In return, String and Char Debug text hides nothing, keeps letters readable, reads back, and has one implementation on every tier. Keys, identities and fmt stay independent of Unicode."
+        "losses": [
+          {
+            "loss": "Unassigned (Cn), private-use (Co), and non-ASCII spaces (Zs) print raw.",
+            "mitigation": "Controls, bidi, fillers, variation selectors, and tag smuggling ranges stay escaped."
+          },
+          {
+            "loss": "String Debug output with raw braces is not a raw interpolated Jet literal.",
+            "mitigation": "Use jet fmt or codegen helpers when emitting Jet source literals."
+          }
+        ]
       },
       "hybrid": null,
       "ballotMode": "full",
       "shortAuthorizedBy": null,
       "ballotProcessVersion": 5,
       "reviewPasses": {
-        "adversarial": "Author model family: Claude. Adversarial model family: Claude (fresh Opus 5.5 reviewer). Fresh agent: Opus55-BallotReviewer-DbgR4. The adversarial review attacked the recommendation. All six cited sites match; only the redacted form at 759 and a Git spelling drift remain, both non-blocking."
+        "adversarial": "Author model family: Claude. Adversarial model family: Claude (fresh Opus 5.5 reviewer). Fresh agent: Opus55-BallotReviewer-DevFinal3. The adversarial review attacked the recommendation. Pinned UCD 17.0.0 confirms A now escapes every Cf, Zl, Zp and Default_Ignorable scalar; its stated gap is accurate."
       },
-      "checkInstructions": "1. Read `Compiler/JetFoundation/Source/Text/RustDebug.jet:1-10` and `Compiler/JetRuntime/Source/TrapMessages.jet:688-700`. Confirm the rustc table and its copy.\n\n2. Read `Compiler/JetRuntime/Source/TextDebug.jet`, `Trap.jet:1295-1356` and `TextDebugChar.jet`. Confirm the two NUL modes and the raw braces.\n\n3. Search for `rt_text_push_rust_debug_str` and `rt_text_push_debug_str`. Re-count the 18 and 9 call lines. The 18 include `TextDebugWitness.c:42,44`, and the 9 include `Trap.jet:1354`.\n\n4. Re-run the escaper search across `Compiler/`, `Core/`, `Jetpack/` and `Tools/`. Search for `\\\\0`, `debug_quote`, `debug_text`, `debug_str`, `debug_scalar`, `debug_escape`, `debug_quoted`, `terminal_text`, `code_point`, `call_quoted`, `{:?}` and `Rust debug`. Confirm the 17 escapers and their callers.\n\n5. Read `Keys.jet:1-189`, `HeaderBinder.jet:428-494` and `OverlayPolicy.jet:303-372,487-536`. Confirm which texts feed a key or identity and which are display.\n\n6. Read `Jetpack/PackageModel/Source/Manifest/FactsDebug.jet:1-7` and every caller named under BUILD KEYS AND OTHER IDENTITY TEXT. Confirm each IDENTITY or DISPLAY class. Also confirm that `Loader/ManifestDependencies.jet:145-148`, `ProjectTransactions.jet:759` and `SemIndexPackageJSON.jet:115` read the dependency spelling. Confirm the `Compose.jet:339`, `PackageParse.jet:256` and `ReleaseDevtools.jet:275` classes.\n\n7. Read `Binders/JavaScript.jet:149-163` and `Perf/Syscalls.jet:639-676`. Confirm that items 14 and 17 write JavaScript and C literals.\n\n8. Read `Tools/Agent/UnicodeTables.jet:1-60,478-500,735-824` and `Compiler/JetRuntime/Source/UnicodeText1.jet`. Confirm the runtime lookups and the `DerivedCoreProperties.txt` read. Check whether Grapheme_Extend is kept today.\n\n9. Read `Core/Text/Text.jet:579-602`, `Core/Text/Parse.jet:639-645` and `Core/Text/Runtime/KernelUnicodeString.jet:366-377`. Also read `Compiler/JetRuntime/Source/TextMethods.jet:229-258`. Confirm the rejected seams.\n\n10. Read `HandleFamiliesWitness.c:169`, `IOWitness.c:221` and `ProcessSpecWitness.c:287`.\n\n11. Read `MathLayout.jet:446-450` and `Spellings.jet:88` to confirm that there is no `\\0` or `\\{` escape.\n\n12. A raw `\"` in a Char literal was checked live. `jet check` on probe `C2N1`, which holds `'\"'`, returned rc=0. Re-run it on the batch compiler.\n\n13. Find out which runtime the compiler binary links, to size the stage-skew window.\n\nHonesty note: this revision was made from text searches and file reads, plus one live `jet check` on probe `C2N1` (rc=0). No build, test, other probe or speed run was made. The example outputs were derived by reading code and the pinned vectors, not by running them.\n\nThe Python docs were not fetched again, and the Go claim was not fetched. The new table sizes and the number of changed goldens were not computed.",
+      "checkInstructions": "1. Read `Compiler/JetFoundation/Source/Text/RustDebug.jet:1-10` and `Compiler/JetRuntime/Source/TrapMessages.jet:688-700`. Confirm the rustc table and its copy.\n\n2. Read `Compiler/JetRuntime/Source/TextDebug.jet`, `Trap.jet:1295-1356` and `TextDebugChar.jet`. Confirm the two NUL modes and the raw braces.\n\n3. Search for `rt_text_push_rust_debug_str` and `rt_text_push_debug_str`. Confirm 16 runtime call lines plus `TextDebugWitness.c:42,44`. Confirm 9 call lines including `Trap.jet:1354`, excluding `TextDebug.jet:46`.\n\n4. Re-run the escaper search across `Compiler/`, `Core/`, `Jetpack/` and `Tools/`. Search for `\\\\0`, `debug_quote`, `debug_text`, `debug_str`, `debug_scalar`, `debug_escape`, `debug_quoted`, `terminal_text`, `code_point` and `call_quoted`. Confirm each of the 17 named escapers and its fate.\n\n5. Read `Compiler/JetFoundation/Data/Syntax/MathLayout.jet:446-450` and `Compiler/JetFoundation/Data/Syntax/Spellings.jet:88`. Confirm Jet has no `\\0` and no `\\{` escape.\n\n6. Read `Docs/Spec/spec.md:88-89`. Confirm an unmatched brace in a String literal is E0001.\n\n7. Read `Compiler/JetIR/Source/BuildTypes.jet:1984,2009,2297`. Confirm user `{s:Debug}` reaches `jet_rt_require_debug_string_into` and `jet_rt_char_debug_into`.\n\n8. Run `jet check` on a probe file whose only literal is the Char `'\"'`. Confirm rc=0, as probe `C2N1` returned.\n\n9. Read `Compiler/JetDriver/Source/BuildSession/Keys.jet:1-189`. Confirm the header comment at 4-5 and the table read at 7, 146 and 149. Confirm the `build_key_debug_text` key calls at 183-184 and that NUL keys as `\\0` today.\n\n10. Read `Compiler/JetFoundation/Source/Target/TargetMachine.jet:1357` and `Compiler/JetFoundation/Tests/Target/TargetMachine.jet:300`. Also read `Compiler/JetFoundation/Source/Registry/RuntimeCExports.jet:3123`.\n\n11. Read `Tools/Agent/UnicodeTables.jet:29,60,360,464,483`. Confirm it reads `UnicodeData.txt` for General_Category and folds `Co` and `Cn` into `Other`. Confirm it emits no Grapheme_Extend output today.",
       "surface": {
-        "gist": "Should Jet replace the copied rustc escape table with its own Unicode-based Debug rule, and double braces?",
+        "gist": "Should Jet Debug print raw braces using fixed control and invisible ranges instead of UCD tables?",
         "lesson": "Debug should show exactly what a String or Char holds, in a form that reads back. Choose the escape set from Unicode properties, and keep identities off that table.",
         "trio": {
           "current": {
@@ -119197,88 +119237,82 @@
         "options": [
           {
             "key": "A",
-            "name": "Unicode Other and Separator, doubled braces",
-            "gist": "Escape the C and Z groups except space, plus marks on syntax. Braces doubled.",
+            "name": "Fixed range rule, raw braces, no Unicode tables",
+            "gist": "One unified escaper with raw braces and ~30 fixed control and invisible ranges.",
             "gains": [
-              "Honest and readable",
-              "String and Char read back",
-              "Keys and identities stay stable"
+              "Deletes both rustc table copies and unifies all 9 redundant escapers.",
+              "Prints braces raw and stays stable across Unicode version bumps.",
+              "Blocks controls, bidi, fillers, variation selectors, and plane-14 tag smuggling."
+            ],
+            "losses": [
+              "Strings with braces do not read back"
+            ],
+            "proposed": {
+              "code": "// One unified Jet Debug escaper (raw braces, fixed invisible/control ranges):\n// Escape 0x00..0x1F, 0x7F..0x9F, \\, \", plus invisible/format/bidi/smuggling\n// ranges (U+00AD, U+034F, U+0600..0x0605, U+061C, U+06DD, U+070F, U+0890..0x0891,\n// U+08E2, U+115F..0x1160, U+17B4..0x17B5, U+180B..0x180F, U+200B..0x200F,\n// U+2028..0x202E, U+2060..0x206F, U+3164, U+FE00..0xFE0F, U+FEFF, U+FFA0,\n// U+FFF0..0xFFFB, U+E0000..0xE0FFF). Print `{` and `}` raw."
+            }
+          },
+          {
+            "key": "B",
+            "name": "Pinned Unicode 17.0.0 C/Z and Grapheme_Extend tables, raw braces",
+            "gist": "One unified escaper backed by pinned UCD 17.0.0 tables, with raw braces.",
+            "gains": [
+              "Escapes every UCD C and Z scalar and joining mark after syntax.",
+              "Prints braces raw in debug logs."
+            ],
+            "losses": [
+              "Strings with braces do not read back"
+            ],
+            "proposed": {
+              "code": "run: fn() {\n    text: \"say \\\"hi\\\"\\t{{id}} café a\\u{301} x\\u{200d}y\\u{0}\"\n    print(\"{text:Debug}\")\n}\n// prints (does not read back: {id} lexes as an interpolation):\n// \"say \\\"hi\\\"\\t{id} café á x\\u{200d}y\\u{0}\""
+            }
+          },
+          {
+            "key": "C",
+            "name": "Pinned Unicode 17.0.0 tables, doubled braces",
+            "gist": "Pinned UCD 17.0.0 tables with doubled braces so output pastes into string literals.",
+            "gains": [
+              "Escapes every UCD C and Z scalar and joining mark after syntax.",
+              "String Debug output pastes directly as a Jet interpolated literal."
             ],
             "losses": [
               "Emoji joiners print as `\\u{200d}`",
               "Two generated tables tied to the pin"
             ],
             "proposed": {
-              "code": "// \"say \\\"hi\\\"\\t{{id}} café á x\\u{200d}y\\u{0}\""
+              "code": "run: fn() {\n    text: \"say \\\"hi\\\"\\t{{id}} café a\\u{301} x\\u{200d}y\\u{0}\"\n    print(\"{text:Debug}\")\n    quote_mark: \"'\\u{301}\"\n    print(\"{quote_mark:Debug}\")\n}\n// prints (the a is followed by a raw U+0301):\n// \"say \\\"hi\\\"\\t{{id}} café á x\\u{200d}y\\u{0}\"\n// \"'\\u{301}\"   (the mark follows a quote, so it stays escaped)"
             }
           },
           {
-            "key": "B",
-            "name": "Small fixed rule",
-            "gist": "Escape only controls. All other non-ASCII is raw.",
+            "key": "D",
+            "name": "ASCII-only output",
+            "gist": "Escape every non-ASCII scalar as hex.",
             "gains": [
-              "No table at all",
-              "Deletes both rustc copies"
-            ],
-            "losses": [
-              "Bidi and zero-width scalars stay invisible",
-              "A lone mark draws on the quote"
-            ],
-            "proposed": {
-              "code": "// \"say \\\"hi\\\"\\t{{id}} café á x‍y\\u{0}\""
-            }
-          },
-          {
-            "key": "C",
-            "name": "ASCII-only",
-            "gist": "Escape every non-ASCII scalar.",
-            "gains": [
-              "No table",
-              "Safe on any terminal"
+              "No Unicode tables and zero invisible non-ASCII characters."
             ],
             "losses": [
               "Non-ASCII text is unreadable",
               "Up to 11 Tests goldens change"
             ],
             "proposed": {
-              "code": "// \"say \\\"hi\\\"\\t{{id}} caf\\u{e9} a\\u{301} x\\u{200d}y\\u{0}\""
-            }
-          },
-          {
-            "key": "D",
-            "name": "Same as A, raw braces",
-            "gist": "A's escape set, but braces print raw.",
-            "gains": [
-              "Shorter JSON-like output"
-            ],
-            "losses": [
-              "Strings with braces do not read back"
-            ],
-            "proposed": {
-              "code": "// \"say \\\"hi\\\"\\t{id} café á x\\u{200d}y\\u{0}\""
+              "code": "run: fn() {\n    text: \"say \\\"hi\\\"\\t{{id}} café a\\u{301} x\\u{200d}y\\u{0}\"\n    print(\"{text:Debug}\")\n}\n// prints:\n// \"say \\\"hi\\\"\\t{{id}} caf\\u{e9} a\\u{301} x\\u{200d}y\\u{0}\""
             }
           }
         ],
         "recommendation": {
           "rec": "A",
-          "why": "It hides nothing and keeps letters readable. String and Char Debug read back. One rule from Jet's own Unicode pin replaces the rustc table. Keys and identities stay off it.",
+          "why": "Option A unifies Debug across tiers with raw braces and fixed control and invisible ranges. It removes UCD table drift and deletes the rustc table.",
           "gains": [
-            "Deletes about 3,600 lines of copied rustc data",
-            "One NUL spelling and one escaper on every tier",
-            "Hidden bidi controls show in Debug, diagnostics and build reports"
+            "Deletes both rustc copies and closes comptime, debug, and emit-ast parity gaps.",
+            "Raw braces keep debug logs readable and zero UCD tables stop snapshot drift."
           ],
           "losses": [
             {
-              "loss": "Emoji joiners print escaped.",
-              "mitigation": "Display prints them whole. Python does the same."
+              "loss": "Unassigned (Cn), private-use (Co), and non-ASCII spaces (Zs) print raw.",
+              "mitigation": "All control, bidi, filler, variation-selector, and tag smuggling ranges stay escaped."
             },
             {
-              "loss": "Debug output follows the Unicode pin.",
-              "mitigation": "Keys, identities and fmt do not follow it."
-            },
-            {
-              "loss": "Braces are doubled.",
-              "mitigation": "It is the only spelling that reads back. The owner can pick D."
+              "loss": "Raw braces are not pasteable as interpolated Jet string literals.",
+              "mitigation": "Use jet fmt when generating valid Jet source literals."
             }
           ],
           "whyNot": [
@@ -122249,6 +122283,13 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-12-01T20:53:53.853Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-DEBUG-ESCAPES1",
+      "note": ""
+    },
     {
       "at": "2026-12-01T20:34:47.317Z",
       "by": "Orchestrator",
