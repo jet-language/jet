@@ -1,16 +1,16 @@
 // core.game headless runtime (headless substrate; Foundation frame budget and
-// transcript hash; Every handle is an I64 address; text slots own E4 strings.
+// transcript hash; Every handle is an I64 address; texts are String values.
 //
 // GameState128: refs0 assetKinds@8 assetPaths@32 bindingActions@56
-// bindingKeys@80 components@104, each a native [len, cap, data] header of owned
-// strings. JetGameAssets and JetGameInputMap handles are the state address
-// itself. JetGameScene56: assets0 input8 (the IR reads these two as fields)
-// refs16 name24 callbacks@32 ([len, cap, data] of env/invoke/release triples).
-// JetGameFrame24: index0 (exact Int) input8 (snapshot) refs16.
-// JetGameInputSnapshot32: refs0 pressed@8 (owned strings). JetGameBackend24:
-// remaining0 (-1 live) nextIndex8 inFlight16; a value, so clone copies it and
-// present edits the caller's own copy. JetGameReplay16 / JetGameImage16 /
-// JetGameSound16: refs0 path8.
+// bindingKeys@80 components@104, each a native [len, cap, data] header of
+// String values. JetGameAssets and JetGameInputMap handles are the state
+// address itself. JetGameScene80: assets0 input8 (the IR reads these two as
+// fields) refs16 name24 (a String value) callbacks@48 ([len, cap, data] of
+// env/invoke/release triples). JetGameFrame24: index0 (exact Int) input8
+// (snapshot) refs16. JetGameInputSnapshot32: refs0 pressed@8 (String values).
+// JetGameBackend24: remaining0 (-1 live) nextIndex8 inFlight16; a value, so
+// clone copies it and present edits the caller's own copy. JetGameReplay32 /
+// JetGameImage32 / JetGameSound32: refs0 path8 (a String value).
 
 GAME_DEFAULT_HEADLESS_FRAMES: I64{3}
 
@@ -26,25 +26,35 @@ game_word: fn(address: I64) -> I64 { trap_word(address) }
 
 game_store: fn(address: I64, value: I64) { trap_store(address, value) }
 
-game_list_push: fn(header: I64, value: I64) {
+// The address of a fresh `stride`-byte element at the end of a native
+// [len, cap, data] header, which counts it.
+game_list_slot: fn(header: I64, stride: I64) -> I64 {
     length: game_word(header)
     capacity: game_word(wrapping(header + I64{8}))
     ^data_value: game_word(wrapping(header + I64{16}))
     if (length == capacity) {
         grown: if (capacity == I64{0}) { I64{4} } else { capacity * I64{2} }
-        buffer: jet_rt_alloc(grown * I64{8}, I64{8})
-        if (length != I64{0}) { coll_copy(data_value, buffer, length * I64{8}) }
-        if (capacity != I64{0}) { jet_rt_free(data_value, capacity * I64{8}, I64{8}) }
+        buffer: jet_rt_alloc(grown * stride, I64{8})
+        if (length != I64{0}) { coll_copy(data_value, buffer, length * stride) }
+        if (capacity != I64{0}) { jet_rt_free(data_value, capacity * stride, I64{8}) }
         game_store(wrapping(header + I64{8}), grown)
         game_store(wrapping(header + I64{16}), buffer)
         data_value = buffer
     }
-    game_store(wrapping(data_value + length * I64{8}), value)
     game_store(header, length + I64{1})
+    wrapping(data_value + length * stride)
 }
 
+game_list_push: fn(header: I64, value: I64) { game_store(game_list_slot(header, I64{8}), value) }
+
+// Appends a clone of the String `text` to a header of String values.
+game_text_list_push: fn(header: I64, text: I64) {
+    jet_rt_string_clone_into(game_list_slot(header, RT_TEXT_VALUE_BYTES), text)
+}
+
+// The address of the String value at `at` of a header of String values.
 game_list_text: fn(header: I64, at: I64) -> I64 {
-    game_word(wrapping(game_word(wrapping(header + I64{16})) + at * I64{8}))
+    wrapping(game_word(wrapping(header + I64{16})) + at * RT_TEXT_VALUE_BYTES)
 }
 
 game_list_has_text: fn(header: I64, value: I64) -> Bool {
@@ -54,18 +64,6 @@ game_list_has_text: fn(header: I64, value: I64) -> Bool {
         at += I64{1}
     }
     false
-}
-
-game_text: fn(literal: I64) -> I64 { rt_text_clone(literal) }
-
-// Game's text lists are private columns of owned text words at stride 8.
-game_text_list_drop: fn(header: I64) {
-    ^at: I64{0}
-    loop at < game_word(header) {
-        jet_rt_string_drop(game_list_text(header, at))
-        at += I64{1}
-    }
-    coll_word_list_drop(header)
 }
 
 // ---- GameState --------------------------------------------------------------
@@ -89,11 +87,11 @@ game_state_release: fn(state: I64) {
     if (sync_add(state, I64{-1}) != I64{1}) {
         return
     }
-    game_text_list_drop(wrapping(state + I64{8}))
-    game_text_list_drop(wrapping(state + I64{32}))
-    game_text_list_drop(wrapping(state + I64{56}))
-    game_text_list_drop(wrapping(state + I64{80}))
-    game_text_list_drop(wrapping(state + I64{104}))
+    coll_text_list_drop(wrapping(state + I64{8}))
+    coll_text_list_drop(wrapping(state + I64{32}))
+    coll_text_list_drop(wrapping(state + I64{56}))
+    coll_text_list_drop(wrapping(state + I64{80}))
+    coll_text_list_drop(wrapping(state + I64{104}))
     jet_rt_free(state, I64{128}, I64{8})
 }
 
@@ -127,12 +125,12 @@ game_state_release: fn(state: I64) {
 
 #Export(c) jet_game_scene_new: fn(name: I64) -> I64 {
     state: game_state_new()
-    scene: jet_rt_alloc(I64{56}, I64{8})
-    coll_zero(scene, I64{56})
+    scene: jet_rt_alloc(I64{80}, I64{8})
+    coll_zero(scene, I64{80})
     game_store(scene, state)
     game_store(wrapping(scene + I64{8}), game_state_retain(state))
     game_store(wrapping(scene + I64{16}), I64{1})
-    game_store(wrapping(scene + I64{24}), rt_text_clone(name))
+    jet_rt_string_clone_into(wrapping(scene + I64{24}), name)
     scene
 }
 
@@ -148,7 +146,7 @@ game_state_release: fn(state: I64) {
     if (sync_add(wrapping(scene + I64{16}), I64{-1}) != I64{1}) {
         return
     }
-    callbacks: wrapping(scene + I64{32})
+    callbacks: wrapping(scene + I64{48})
     data_value: game_word(wrapping(callbacks + I64{16}))
     ^at: I64{0}
     loop at < game_word(callbacks) {
@@ -156,16 +154,16 @@ game_state_release: fn(state: I64) {
         at += I64{3}
     }
     coll_word_list_drop(callbacks)
-    jet_rt_string_drop(game_word(wrapping(scene + I64{24})))
+    jet_rt_string_drop(wrapping(scene + I64{24}))
     game_state_release(game_word(scene))
     game_state_release(game_word(wrapping(scene + I64{8})))
-    jet_rt_free(scene, I64{56}, I64{8})
+    jet_rt_free(scene, I64{80}, I64{8})
 }
 
 #Export(c) jet_rt_handle_show_jet_game_scene_into: fn(out: I64, scene: I64) {
     rt_text_sink_open(out)
     jet_rt_string_builder_push(out, rt_static_text("GameScene("))
-    jet_rt_string_builder_push(out, game_word(wrapping(scene + I64{24})))
+    jet_rt_string_builder_push(out, wrapping(scene + I64{24}))
     rt_text_push_scalar(out, I64{41})
     jet_rt_string_builder_finish_into(out, out)
 }
@@ -176,7 +174,7 @@ game_state_release: fn(state: I64) {
 
 // The scene takes the moved closure box; it is released once with the scene.
 #Export(c) jet_game_scene_on_frame: fn(scene: I64, env: I64, invoke: I64, release: I64) {
-    callbacks: wrapping(scene + I64{32})
+    callbacks: wrapping(scene + I64{48})
     game_list_push(callbacks, env)
     game_list_push(callbacks, invoke)
     game_list_push(callbacks, release)
@@ -185,7 +183,7 @@ game_state_release: fn(state: I64) {
 #Export(c) jet_game_scene_component: fn(scene: I64, name: I64) {
     components: wrapping(game_word(scene) + I64{104})
     if !game_list_has_text(components, name) {
-        game_list_push(components, rt_text_clone(name))
+        game_text_list_push(components, name)
     }
 }
 
@@ -244,7 +242,7 @@ game_asset_error: fn(target: I64, prefix: I64, path: I64, failure: I64) -> I64 {
 }
 
 game_asset_fixed_error: fn(message: I64, failure: I64) -> I64 {
-    game_store(failure, game_text(message))
+    game_store(failure, message)
     I64{0}
 }
 
@@ -330,13 +328,12 @@ game_asset_load: fn(assets: I64, kind: I64, path: I64, ok: I64, failure: I64) ->
         jet_rt_free(scratch, I64{8}, I64{8})
         return rt_text_settle_failure(I64{0}, failure)
     }
-    logical: game_word(scratch)
-    jet_rt_free(scratch, I64{8}, I64{8})
-    game_list_push(wrapping(assets + I64{8}), game_text(kind))
-    game_list_push(wrapping(assets + I64{32}), rt_text_clone(logical))
-    asset: jet_rt_alloc(I64{16}, I64{8})
+    asset: jet_rt_alloc(I64{32}, I64{8})
     game_store(asset, I64{1})
-    game_store(wrapping(asset + I64{8}), logical)
+    rt_text_settle(wrapping(asset + I64{8}), game_word(scratch))
+    jet_rt_free(scratch, I64{8}, I64{8})
+    game_text_list_push(wrapping(assets + I64{8}), kind)
+    game_text_list_push(wrapping(assets + I64{32}), wrapping(asset + I64{8}))
     game_store(ok, asset)
     I64{1}
 }
@@ -363,15 +360,15 @@ game_path_drop: fn(value: I64) {
     if (sync_add(value, I64{-1}) != I64{1}) {
         return
     }
-    jet_rt_string_drop(game_word(wrapping(value + I64{8})))
-    jet_rt_free(value, I64{16}, I64{8})
+    jet_rt_string_drop(wrapping(value + I64{8}))
+    jet_rt_free(value, I64{32}, I64{8})
 }
 
 // `prefix`, the path and `)`, rendered straight into the value at `out`.
 game_path_show: fn(out: I64, prefix: I64, value: I64) {
     rt_text_sink_open(out)
     jet_rt_string_builder_push(out, prefix)
-    jet_rt_string_builder_push(out, game_word(wrapping(value + I64{8})))
+    jet_rt_string_builder_push(out, wrapping(value + I64{8}))
     rt_text_push_scalar(out, I64{41})
     jet_rt_string_builder_finish_into(out, out)
 }
@@ -412,9 +409,9 @@ game_path_show: fn(out: I64, prefix: I64, value: I64) {
 // every bound action on frame 1 of a replayed run (the corelib replay
 // transcript oracle).
 #Export(c) jet_game_replay_record: fn(path: I64) -> I64 {
-    replay: jet_rt_alloc(I64{16}, I64{8})
+    replay: jet_rt_alloc(I64{32}, I64{8})
     game_store(replay, I64{1})
-    game_store(wrapping(replay + I64{8}), rt_text_clone(path))
+    jet_rt_string_clone_into(wrapping(replay + I64{8}), path)
     replay
 }
 
@@ -441,8 +438,8 @@ game_path_show: fn(out: I64, prefix: I64, value: I64) {
         }
         at += I64{1}
     }
-    game_list_push(wrapping(input + I64{56}), rt_text_clone(action))
-    game_list_push(wrapping(input + I64{80}), rt_text_clone(key))
+    game_text_list_push(wrapping(input + I64{56}), action)
+    game_text_list_push(wrapping(input + I64{80}), key)
 }
 
 #Export(c) jet_game_input_pressed: fn(snapshot: I64, action: I64) -> Bool {
@@ -461,7 +458,7 @@ game_path_show: fn(out: I64, prefix: I64, value: I64) {
     if (sync_add(snapshot, I64{-1}) != I64{1}) {
         return
     }
-    game_text_list_drop(wrapping(snapshot + I64{8}))
+    coll_text_list_drop(wrapping(snapshot + I64{8}))
     jet_rt_free(snapshot, I64{32}, I64{8})
 }
 
@@ -666,7 +663,7 @@ game_pairs_line: fn(target: I64, label: I64, left: I64, right: I64, joiner: I64)
 // Option<Int> word. An observed run relays each callback's wall time and each
 // frame's thread CPU to its live snapshot (ObserveLive.jet
 // observe_game_record), a callback by the code address its closure box holds at
-// 8 and that code's function line (game_callback_name).
+// 8 and that code's function line (game_callback_record).
 #Export(c) jet_game_run_into: fn(transcript: I64, scene: I64, replay: I64, backend: I64, frames: I64) {
     requested: frames != GAME_OPTION_INT_NONE
     count: if requested { jet_int_owned_to_i64(frames) } else { I64{0} }
@@ -685,17 +682,17 @@ game_pairs_line: fn(target: I64, label: I64, left: I64, right: I64, joiner: I64)
     state: game_word(scene)
     out: jet_rt_string_builder_new()
     game_line(out, rt_static_text("scene:"))
-    jet_rt_string_builder_push(out, game_word(wrapping(scene + I64{24})))
+    jet_rt_string_builder_push(out, wrapping(scene + I64{24}))
     game_line(out, rt_static_text("backend:headless/none/none"))
     game_line(out, rt_static_text("replay:"))
     if (replay == I64{0}) { jet_rt_string_builder_push(out, rt_static_text("<none>")) } else {
-        jet_rt_string_builder_push(out, game_word(wrapping(game_word(replay) + I64{8})))
+        jet_rt_string_builder_push(out, wrapping(game_word(replay) + I64{8}))
     }
     game_pairs_line(out, rt_static_text("assets:"), wrapping(state + I64{8}), wrapping(state + I64{32}), I64{58})
     game_pairs_line(out, rt_static_text("input:"), wrapping(state + I64{56}), wrapping(state + I64{80}), I64{61})
     game_list_line(out, rt_static_text("components:"), wrapping(state + I64{104}), I64{44})
     ^hash: game_hash_literal(GAME_TRANSCRIPT_OFFSET, rt_static_text("jet.game.transcript.v1"))
-    callbacks: wrapping(scene + I64{32})
+    callbacks: wrapping(scene + I64{48})
     slot: jet_rt_alloc(I64{8}, I64{8})
     scratch: jet_rt_alloc(I64{16}, I64{8})
     // The callbacks' function lines, read once per observed run.
@@ -718,7 +715,7 @@ game_pairs_line: fn(target: I64, label: I64, left: I64, right: I64, joiner: I64)
         if (replay != I64{0} && index == I64{1}) {
             ^bound: I64{0}
             loop bound < game_word(wrapping(state + I64{56})) {
-                game_list_push(wrapping(snapshot + I64{8}), rt_text_clone(game_list_text(wrapping(state + I64{56}), bound)))
+                game_text_list_push(wrapping(snapshot + I64{8}), game_list_text(wrapping(state + I64{56}), bound))
                 bound += I64{1}
             }
         }
@@ -742,7 +739,7 @@ game_pairs_line: fn(target: I64, label: I64, left: I64, right: I64, joiner: I64)
             if observed {
                 invoke: game_word(wrapping(data_value + (at + I64{1}) * I64{8}))
                 code: if (env == I64{0}) { invoke } else { game_word(wrapping(env + I64{8})) }
-                observe_game_record(I64{1}, index, started, sync_now_ns() - started, code, at /% I64{3}, game_callback_name(names, named, at /% I64{3}, code))
+                game_callback_record(names, named, at /% I64{3}, code, index, started, sync_now_ns() - started)
             }
             if (jet_rt_session_propagate() != I64{0}) {
                 stopped = true
@@ -752,7 +749,7 @@ game_pairs_line: fn(target: I64, label: I64, left: I64, right: I64, joiner: I64)
         }
         if observed {
             ran: if stopped { at /% I64{3} + I64{1} } else { at /% I64{3} }
-            observe_game_record(I64{0}, index, frame_start, sync_thread_cpu_ns() - frame_cpu, I64{0}, ran, rt_text_clone(game_word(wrapping(scene + I64{24}))))
+            observe_game_record(I64{0}, index, frame_start, sync_thread_cpu_ns() - frame_cpu, I64{0}, ran, wrapping(scene + I64{24}))
         }
         game_line(out, rt_static_text("frame:"))
         rt_text_push_number(out, index)
@@ -783,16 +780,20 @@ game_pairs_line: fn(target: I64, label: I64, left: I64, right: I64, joiner: I64)
     jet_rt_string_builder_finish_into(transcript, out)
 }
 
-// The function line (Fault.jet trace_address_text: `function\tfile\tline\n`)
-// of the callback at `ordinal` whose closure code is `code`, as a text the
-// relay record takes; 0 when none was made. The image's table is read once
-// per callback of the run: `names` keeps `named` lines, one word each, 0
-// until read; a callback registered later is read each time.
-game_callback_name: fn(names: I64, named: I64, ordinal: I64, code: I64) -> I64 {
-    if (ordinal >= named) { return trace_address_text(code) }
+// Relays callback `ordinal`, whose closure code is `code`, of frame `index` to
+// the live snapshot, named by its function line (Fault.jet trace_address_text:
+// `function\tfile\tline\n`), which the record clones; no name when none was
+// made. The image's table is read once per callback of the run: `names` keeps
+// `named` lines, one word each, 0 until read; a callback registered later is
+// read, relayed and dropped each time.
+game_callback_record: fn(names: I64, named: I64, ordinal: I64, code: I64, index: I64, started: I64, ns: I64) {
+    if (ordinal >= named) {
+        fresh: trace_address_text(code)
+        observe_game_record(I64{1}, index, started, ns, code, ordinal, fresh)
+        if (fresh != I64{0}) { jet_rt_string_drop(fresh) }
+        return
+    }
     cell: wrapping(names + ordinal * I64{8})
     if (game_word(cell) == I64{0}) { game_store(cell, trace_address_text(code)) }
-    kept: game_word(cell)
-    if (kept == I64{0}) { return I64{0} }
-    rt_text_clone(kept)
+    observe_game_record(I64{1}, index, started, ns, code, ordinal, game_word(cell))
 }

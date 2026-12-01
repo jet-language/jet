@@ -214,18 +214,18 @@ observe_live: fn() -> Bool {
 }
 
 observe_game_drop: fn(node: I64) {
-    text: sync_load(wrapping(node + I64{64}))
-    if text != (I64{0}) { jet_rt_string_drop(text) }
-    jet_rt_free(node, I64{72}, I64{8})
+    if sync_load(wrapping(node + I64{64})) != (I64{0}) { jet_rt_string_drop(wrapping(node + I64{72})) }
+    jet_rt_free(node, I64{96}, I64{8})
 }
 
-// One record of the game relay. GameRecord72: next0, sequence8, kind16 (0 an
+// One record of the game relay. GameRecord96: next0, sequence8, kind16 (0 an
 // issued frame, 1 one of its callbacks), frame-index24, start-ns32 (the
 // monotonic clock), ns40 (a frame's thread CPU, a callback's wall time),
 // code48 (a callback's code address, 0 for a frame), ordinal56 (a callback's
 // place in registration order, a frame's count of callbacks run), text64
-// (owned, which the record takes: a frame's scene name, a callback's
-// function line from Game.jet game_callback_name or 0). The sequence is
+// (the address of the record's own String value at 72, or 0 for none): a
+// clone of `text`, a frame's scene name or a callback's function line from
+// Game.jet game_callback_record, or none when `text` is 0. The sequence is
 // assigned under the lock of the append, from 1.
 observe_game_record: fn(kind: I64, index: I64, start: I64, ns: I64, code: I64, ordinal: I64, text: I64) {
     if observe_games_code == (I64{0}) {
@@ -233,7 +233,7 @@ observe_game_record: fn(kind: I64, index: I64, start: I64, ns: I64, code: I64, o
             observe_games_code = rt_observe_raw_games_address()
         }
     }
-    node: jet_rt_alloc(I64{72}, I64{8})
+    node: jet_rt_alloc(I64{96}, I64{8})
     sync_store(node, I64{0})
     sync_store(wrapping(node + I64{16}), kind)
     sync_store(wrapping(node + I64{24}), index)
@@ -241,7 +241,10 @@ observe_game_record: fn(kind: I64, index: I64, start: I64, ns: I64, code: I64, o
     sync_store(wrapping(node + I64{40}), ns)
     sync_store(wrapping(node + I64{48}), code)
     sync_store(wrapping(node + I64{56}), ordinal)
-    sync_store(wrapping(node + I64{64}), text)
+    if text == (I64{0}) { sync_store(wrapping(node + I64{64}), I64{0}) } else {
+        jet_rt_string_clone_into(wrapping(node + I64{72}), text)
+        sync_store(wrapping(node + I64{64}), wrapping(node + I64{72}))
+    }
     sync_mutex_lock(observe_root)
     sync_store(wrapping(node + I64{8}), wrapping(sync_add(wrapping(observe_root + I64{136}), I64{1}) + I64{1}))
     tail: sync_load(wrapping(observe_root + I64{152}))
