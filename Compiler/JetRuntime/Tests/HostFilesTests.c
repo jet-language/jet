@@ -18,20 +18,22 @@
 #include <sys/xattr.h>
 #include <time.h>
 #include <unistd.h>
+#include "JetStringValue.h"
 enum { PF_READ=1, PF_WRITE=2, PF_CREATE=4, PF_TRUNCATE=8, PF_APPEND=16,
        PF_EXCLUSIVE=32, PF_DIRECTORY=64, PF_NOFOLLOW=128 };
 typedef int64_t W;
 // A heap text is this 32-byte body behind its 8-byte owner word. Fixture paths
 // are immortal views: cap 0 over a real buffer, which no clone or drop touches.
 typedef struct { unsigned char *data; W len, cap, cache; } Text;
-typedef struct { W lock, fd, closed; Text *path; void *buffer; W cap, filled, pos, refs; } FD;
+// path: the state's own String value cell, or NULL when it has no path.
+typedef struct { W lock, fd, closed; JetString *path; void *buffer; W cap, filled, pos, refs; } FD;
 _Static_assert(sizeof(FD)==72 && sizeof(Text)==32 && offsetof(Text,cap)==16, "host carrier layout");
 extern FD *jet_fd_open_raw(Text *, W, W, W *);
 extern FD *jet_fd_open_at_raw(FD *, Text *, W, W, W *);
 extern FD *jet_fd_adopt_raw(W, Text *, bool);
 extern FD *jet_fd_adopt_unbuffered_raw(W, Text *);
 extern W jet_fd_number_raw(FD *);
-extern Text *jet_fd_path_raw(FD *);
+extern void jet_fd_path_into(JetString *, FD *);
 extern W jet_fd_read_raw(FD *, void *, W, W *);
 extern W jet_fd_write_raw(FD *, const void *, W, W *, bool *);
 extern W jet_fd_write_unbuffered_raw(FD *, const void *, W, W *);
@@ -138,7 +140,8 @@ int main(void) {
     FD *writer=jet_fd_open_raw(&p,PF_WRITE|PF_CREATE|PF_TRUNCATE,0600,error);
     assert(writer && success(error) && writer->refs==1 && writer->cap==-8192);
     assert(fcntl((int)jet_fd_number_raw(writer),F_GETFD)&FD_CLOEXEC);
-    Text *shown=jet_fd_path_raw(writer); assert(shown->len==p.len && !memcmp(shown->data,p.data,p.len)); jet_rt_string_drop(shown);
+    JetString shown; jet_fd_path_into(&shown,writer);
+    assert(jet_string_len(&shown)==p.len && !memcmp(jet_string_data(&shown),p.data,p.len) && jet_string_len(writer->path)==p.len); jet_rt_string_drop((Text *)&shown);
     assert(jet_fd_write_raw(writer,"a\r\nb\0c",6,error,&z)==6 && success(error) && !z);
     jet_fd_stat_raw(writer,facts,error); assert(success(error) && facts[7]==0); // buffered
     jet_fd_flush_raw(writer,error,&z); assert(success(error) && !z);

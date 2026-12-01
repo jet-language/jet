@@ -1,10 +1,11 @@
 // One process table keyed by an Int that only Core's opaque Directory carries.
 // Keys start at 1 and are never reused, so a stale key reports IOError.Closed
 // instead of naming another directory. A negative key means the current
-// directory (AT_FDCWD). Root24: mutex0, next key8, list head16. Node32: next0,
-// key8, the table's FD72 reference16, owned shown path24. Lookups retain the
-// FD72, so a concurrent close can never recycle a descriptor number still in
-// use. Core/Files/Files.jet owns name validation, defaults and public policy.
+// directory (AT_FDCWD). Root24: mutex0, next key8, list head16. Node48: next0,
+// key8, the table's FD72 reference16, owned String value shown path24.
+// Lookups retain the FD72, so a concurrent close can never recycle a
+// descriptor number still in use. Core/Files/Files.jet owns name validation,
+// defaults and public policy.
 ^fs_held_root: I64{0}
 
 // runtime-init: 4 when fs_held_root
@@ -29,7 +30,8 @@ fs_held_find: fn(key: I64) -> I64 {
 }
 
 // The retained FD72 of a live key (0: closed or negative). When path_out is
-// nonzero it receives an owned clone of the held path under the same lock.
+// nonzero, its 24-byte cell receives a clone of the held path under the same
+// lock (untouched when the key is closed).
 fs_held_lookup: fn(key: I64, path_out: I64) -> I64 {
     if (key < I64{0}) { return I64{0} }
     root: fs_held_root
@@ -38,9 +40,7 @@ fs_held_lookup: fn(key: I64, path_out: I64) -> I64 {
     ^state: I64{0}
     if (node != I64{0}) {
         state = jet_fd_retain_raw(rt_text_word(wrapping(node + I64{16})))
-        if (path_out != I64{0}) {
-            rt_text_store(path_out, rt_text_clone(rt_text_word(wrapping(node + I64{24}))))
-        }
+        if (path_out != I64{0}) { jet_rt_string_clone_into(path_out, wrapping(node + I64{24})) }
     }
     sync_mutex_unlock(root)
     state
@@ -48,16 +48,27 @@ fs_held_lookup: fn(key: I64, path_out: I64) -> I64 {
 
 fs_held_state: fn(key: I64) -> I64 { fs_held_lookup(key, I64{0}) }
 
-// jet_fs_held_path: an owned base path, "" for a negative key, 0 if closed.
+// jet_fs_held_path: a fresh 24-byte cell owning the base path ("" for a
+// negative key), 0 if closed. Release it with fs_shown_drop.
 fs_held_shown: fn(key: I64) -> I64 {
-    if (key < I64{0}) { return jet_rt_string_builder_new() }
-    scratch: jet_rt_alloc(I64{8}, I64{8})
-    rt_text_store(scratch, I64{0})
-    state: fs_held_lookup(key, scratch)
-    path: rt_text_word(scratch)
-    jet_rt_free(scratch, I64{8}, I64{8})
-    if (state != I64{0}) { jet_fd_drop_raw(state) }
-    path
+    shown: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+    if (key < I64{0}) {
+        rt_text_put_inline(shown, I64{0}, I64{0})
+        return shown
+    }
+    state: fs_held_lookup(key, shown)
+    if (state == I64{0}) {
+        jet_rt_free(shown, RT_TEXT_VALUE_BYTES, I64{8})
+        return I64{0}
+    }
+    jet_fd_drop_raw(state)
+    shown
+}
+
+// Releases a cell fs_held_shown or fs_held_shown_name made.
+fs_shown_drop: fn(shown: I64) {
+    jet_rt_string_drop(shown)
+    jet_rt_free(shown, RT_TEXT_VALUE_BYTES, I64{8})
 }
 
 // A raw entry name (Core's Directory.create_raw, open_raw and remove_raw)
@@ -87,17 +98,17 @@ fs_name_display: fn(name: I64) -> I64 {
     shown
 }
 
-// jet_fs_shown: the held path joined to name, as errors report it; 0 if closed
-// (or after a propagated allocation stop).
+// jet_fs_shown: a fresh cell (fs_held_shown) owning the held path joined to
+// name, as errors report it; 0 if closed (or after a propagated allocation
+// stop).
 fs_held_shown_name: fn(key: I64, name: I64) -> I64 {
     base: fs_held_shown(key)
     if (base == I64{0}) { return I64{0} }
     display: fs_name_display(name)
     length: rt_text_len(base)
     if (length == I64{0}) {
-        jet_rt_string_drop(base)
-        if (display != I64{0}) { return display }
-        return rt_text_clone(name)
+        if (display != I64{0}) { rt_text_settle(base, display) } else { jet_rt_string_clone_into(base, name) }
+        return base
     }
     label: if (display == I64{0}) { name } else { display }
     name_length: rt_text_len(label)
@@ -113,12 +124,19 @@ fs_held_shown_name: fn(key: I64, name: I64) -> I64 {
     }
     if (display != I64{0}) { jet_rt_string_drop(display) }
     jet_rt_string_drop(base)
-    joined
+    if (joined == I64{0}) {
+        jet_rt_free(base, RT_TEXT_VALUE_BYTES, I64{8})
+        return I64{0}
+    }
+    rt_text_settle(base, joined)
+    base
 }
 
-// Takes ownership of the FD72 and the shown path; returns the new key.
+// Takes ownership of the FD72 and clones the borrowed shown path; returns
+// the new key.
 fs_held_hold_state: fn(state: I64, shown: I64) -> I64 {
-    node: jet_rt_alloc(I64{32}, I64{8})
+    node: jet_rt_alloc(I64{48}, I64{8})
+    jet_rt_string_clone_into(wrapping(node + I64{24}), shown)
     root: fs_held_root
     sync_mutex_lock(root)
     key: rt_text_word(wrapping(root + I64{8}))
@@ -126,7 +144,6 @@ fs_held_hold_state: fn(state: I64, shown: I64) -> I64 {
     rt_text_store(node, rt_text_word(wrapping(root + I64{16})))
     rt_text_store(wrapping(node + I64{8}), key)
     rt_text_store(wrapping(node + I64{16}), state)
-    rt_text_store(wrapping(node + I64{24}), shown)
     rt_text_store(wrapping(root + I64{16}), node)
     sync_mutex_unlock(root)
     key
@@ -242,7 +259,7 @@ fs_open_at: fn(key: I64, name: I64, access: I64, if_exists: I64, mode: I64, link
     // A path open (no held directory) is the path publishers' leaf: the
     // effect scopes in force admit it first (Authority.jet).
     if (key < I64{0} && !effect_scope_admit_path(name, links != I64{1}, operation, error)) {
-        jet_rt_string_drop(shown)
+        fs_shown_drop(shown)
         return I64{-1}
     }
     scratch: jet_rt_alloc(I64{16}, I64{8})
@@ -281,7 +298,7 @@ fs_open_at: fn(key: I64, name: I64, access: I64, if_exists: I64, mode: I64, link
         fs_held_release(directory)
     }
     jet_rt_free(scratch, I64{16}, I64{8})
-    jet_rt_string_drop(shown)
+    fs_shown_drop(shown)
     result
 }
 
@@ -292,12 +309,9 @@ fs_open_at: fn(key: I64, name: I64, access: I64, if_exists: I64, mode: I64, link
     shown: fs_held_shown_name(key, name)
     if (shown == I64{0}) { return fs_held_closed(HOST_IO_OP_READ, error) }
     opened: fs_open_at(key, name, I64{3}, I64{0}, I64{-1}, I64{1}, error)
-    if (opened < I64{0}) {
-        jet_rt_string_drop(shown)
-        return I64{0}
-    }
-    rt_text_store(ok, jet_int_owned_from_i64(fs_held_hold(opened, shown)))
-    I64{1}
+    if (opened >= I64{0}) { rt_text_store(ok, jet_int_owned_from_i64(fs_held_hold(opened, shown))) }
+    fs_shown_drop(shown)
+    if (opened < I64{0}) { I64{0} } else { I64{1} }
 }
 
 // jet_fs_directory_close: closing an unknown key is a no-op.
@@ -324,28 +338,28 @@ fs_open_at: fn(key: I64, name: I64, access: I64, if_exists: I64, mode: I64, link
         return
     }
     jet_fd_drop_raw(rt_text_word(wrapping(node + I64{16})))
-    jet_rt_string_drop(rt_text_word(wrapping(node + I64{24})))
-    jet_rt_free(node, I64{32}, I64{8})
+    jet_rt_string_drop(wrapping(node + I64{24}))
+    jet_rt_free(node, I64{48}, I64{8})
 }
 
 // jet_fs_directory_fsync: sync_all on the held descriptor (no EINTR retry).
 #Export(c) jet_fs_directory_fsync: fn(handle: I64, error: I64) -> I64 {
     key: host_native_int(handle)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    scratch: jet_rt_alloc(I64{40}, I64{8})
+    // Scratch56: the held path value0, ErrorOut32@24.
+    scratch: jet_rt_alloc(I64{56}, I64{8})
     state: fs_held_lookup(key, scratch)
     if (state == I64{0}) {
-        jet_rt_free(scratch, I64{40}, I64{8})
+        jet_rt_free(scratch, I64{56}, I64{8})
         return fs_held_closed(HOST_IO_OP_FLUSH, error)
     }
-    path: rt_text_word(scratch)
-    jet_fd_sync_raw(state, false, wrapping(scratch + I64{8}))
+    jet_fd_sync_raw(state, false, wrapping(scratch + I64{24}))
     jet_fd_drop_raw(state)
-    failed: rt_text_word(wrapping(scratch + I64{8})) != I64{0}
-    code: rt_text_word(wrapping(scratch + I64{16}))
-    jet_rt_free(scratch, I64{40}, I64{8})
-    result: if failed { compiler_fs_errno(HOST_IO_OP_FLUSH, path, code, error) } else { I64{1} }
-    jet_rt_string_drop(path)
+    failed: rt_text_word(wrapping(scratch + I64{24})) != I64{0}
+    code: rt_text_word(wrapping(scratch + I64{32}))
+    result: if failed { compiler_fs_errno(HOST_IO_OP_FLUSH, scratch, code, error) } else { I64{1} }
+    jet_rt_string_drop(scratch)
+    jet_rt_free(scratch, I64{56}, I64{8})
     result
 }
 
@@ -375,7 +389,7 @@ fs_open_at: fn(key: I64, name: I64, access: I64, if_exists: I64, mode: I64, link
         fs_held_release(directory)
     }
     jet_rt_free(scratch, I64{16}, I64{8})
-    jet_rt_string_drop(shown)
+    fs_shown_drop(shown)
     result
 }
 
@@ -394,20 +408,20 @@ fs_open_at: fn(key: I64, name: I64, access: I64, if_exists: I64, mode: I64, link
         jet_rt_string_drop(empty)
         return I64{0}
     }
-    scratch: jet_rt_alloc(I64{40}, I64{8})
+    // Scratch56: the held path value0, ErrorOut32@24.
+    scratch: jet_rt_alloc(I64{56}, I64{8})
     state: fs_held_lookup(key, scratch)
     if (state == I64{0}) {
-        jet_rt_free(scratch, I64{40}, I64{8})
+        jet_rt_free(scratch, I64{56}, I64{8})
         return fs_held_closed(HOST_IO_OP_WRITE, error)
     }
-    path: rt_text_word(scratch)
-    fd_operation(state, I64{73}, operation, I64{0}, wrapping(scratch + I64{8}))
+    fd_operation(state, I64{73}, operation, I64{0}, wrapping(scratch + I64{24}))
     jet_fd_drop_raw(state)
-    failed: rt_text_word(wrapping(scratch + I64{8})) != I64{0}
-    code: rt_text_word(wrapping(scratch + I64{16}))
-    jet_rt_free(scratch, I64{40}, I64{8})
-    result: if failed { compiler_fs_errno(HOST_IO_OP_WRITE, path, code, error) } else { I64{1} }
-    jet_rt_string_drop(path)
+    failed: rt_text_word(wrapping(scratch + I64{24})) != I64{0}
+    code: rt_text_word(wrapping(scratch + I64{32}))
+    result: if failed { compiler_fs_errno(HOST_IO_OP_WRITE, scratch, code, error) } else { I64{1} }
+    jet_rt_string_drop(scratch)
+    jet_rt_free(scratch, I64{56}, I64{8})
     result
 }
 
@@ -507,11 +521,10 @@ fs_stat_facts_at: fn(key: I64, name: I64, follow: Bool, scratch: I64, error: I64
         return true
     }
     if (rt_text_len(name) == I64{0}) {
-        path_out: jet_rt_alloc(I64{8}, I64{8})
-        state: fs_held_lookup(key, path_out)
-        path: rt_text_word(path_out)
-        jet_rt_free(path_out, I64{8}, I64{8})
+        path: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+        state: fs_held_lookup(key, path)
         if (state == I64{0}) {
+            jet_rt_free(path, RT_TEXT_VALUE_BYTES, I64{8})
             ^_: fs_held_closed(HOST_IO_OP_READ, error)
             return false
         }
@@ -521,7 +534,7 @@ fs_stat_facts_at: fn(key: I64, name: I64, follow: Bool, scratch: I64, error: I64
             ^_: compiler_fs_errno(HOST_IO_OP_READ, path, rt_text_word(wrapping(errno + I64{8})), error)
         } else { jet_fd_created_raw(state, birth, errno) }
         jet_fd_drop_raw(state)
-        jet_rt_string_drop(path)
+        fs_shown_drop(path)
         return !failed
     }
     shown: fs_held_shown_name(key, name)
@@ -562,7 +575,7 @@ fs_stat_facts_at: fn(key: I64, name: I64, follow: Bool, scratch: I64, error: I64
         }
         fs_held_release(directory)
     }
-    jet_rt_string_drop(shown)
+    fs_shown_drop(shown)
     ok
 }
 
@@ -599,7 +612,7 @@ fs_stat_facts_at: fn(key: I64, name: I64, follow: Bool, scratch: I64, error: I64
         fs_held_release(parent)
     }
     jet_rt_free(scratch, I64{16}, I64{8})
-    jet_rt_string_drop(shown)
+    fs_shown_drop(shown)
     result
 }
 
@@ -708,7 +721,7 @@ fs_rename_parts: fn(from_key: I64, from: I64, from_dir: I64, from_part: I64, fro
     fs_held_release(rt_text_word(scratch))
     fs_held_release(rt_text_word(wrapping(scratch + I64{16})))
     jet_rt_free(scratch, I64{32}, I64{8})
-    if (to_shown != I64{0}) { jet_rt_string_drop(to_shown) }
-    jet_rt_string_drop(from_shown)
+    if (to_shown != I64{0}) { fs_shown_drop(to_shown) }
+    fs_shown_drop(from_shown)
     result
 }

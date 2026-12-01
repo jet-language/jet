@@ -1,5 +1,6 @@
-// Vetted host transport. FD72: lock0, fd8, closed16, owned E4 path24,
-// byte buffer32, capacity40 (negative = writer; positive = buffered reader), filled48, pos56,
+// Vetted host transport. FD72: lock0, fd8, closed16, path24 (an owned
+// 24-byte String value cell, or 0 when the state has no path), byte buffer32,
+// capacity40 (negative = writer; positive = buffered reader), filled48, pos56,
 // refs64. Retain shares the state; dup owns a new state and a dup'ed fd.
 // ErrorOut32: domain U32@0, stage U32@4, code I64@8, kind U32@16,
 // pad U32@20, owned E4 message@24. Linux emits POSIX domain1 or success0;
@@ -99,7 +100,12 @@ fd_new: fn(number: I64, path: I64, writer: Bool) -> I64 {
     fd_put(state, I64{0}, I64{0})
     fd_put(state, I64{8}, number)
     fd_put(state, I64{16}, I64{0})
-    fd_put(state, I64{24}, if (path == I64{0}) { I64{0} } else { rt_text_clone(path) })
+    ^cell: I64{0}
+    if (path != I64{0}) {
+        cell = jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+        jet_rt_string_clone_into(cell, path)
+    }
+    fd_put(state, I64{24}, cell)
     fd_put(state, I64{32}, I64{0})
     fd_put(state, I64{40}, if writer { I64{-8192} } else { I64{0} })
     fd_put(state, I64{48}, I64{0})
@@ -135,12 +141,19 @@ fd_new: fn(number: I64, path: I64, writer: Bool) -> I64 {
     number
 }
 
-#Export(c) jet_fd_path_raw: fn(state: I64) -> I64 {
-    fd_lock(state)
+// The path the state was opened by, cloned into `out`; empty when it has none.
+#Export(c) jet_fd_path_into: fn(out: I64, state: I64) {
     path: fd_word(state, I64{24})
-    result: if (path == I64{0}) { I64{0} } else { rt_text_clone(path) }
-    fd_unlock(state)
-    result
+    if (path == I64{0}) { rt_text_put_inline(out, I64{0}, I64{0}) } else { jet_rt_string_clone_into(out, path) }
+}
+
+// The lent [data, len, 0] a handle field export writes to `out` for the
+// String value at `value` (empty for 0): the reader copies the bytes before
+// the carrier can be released, never clones or drops them.
+host_text_lend: fn(value: I64, out: I64) {
+    rt_text_store(out, if (value == I64{0}) { I64{0} } else { rt_text_data(value) })
+    rt_text_store(wrapping(out + I64{8}), if (value == I64{0}) { I64{0} } else { rt_text_len(value) })
+    rt_text_store(wrapping(out + I64{16}), I64{0})
 }
 
 fd_buffer: fn(state: I64) -> I64 {
@@ -396,7 +409,10 @@ fd_operation: fn(state: I64, syscall: I64, a2: I64, a3: I64, errno: I64) {
     }
     path: fd_word(state, I64{24})
     buffer: fd_word(state, I64{32})
-    if (path != I64{0}) { jet_rt_string_drop(path) }
+    if (path != I64{0}) {
+        jet_rt_string_drop(path)
+        jet_rt_free(path, RT_TEXT_VALUE_BYTES, I64{8})
+    }
     if (buffer != I64{0}) { jet_rt_free(buffer, I64{8192}, I64{1}) }
     jet_rt_free(state, I64{72}, I64{8})
 }

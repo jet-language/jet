@@ -23,7 +23,7 @@ typedef struct { unsigned char *data; W len, cap; } Text;
 typedef struct { uint32_t domain,stage; W code; uint32_t kind,pad; Text *message; } Error;
 typedef struct { W len,cap; void *data; } List;
 typedef struct { W lock,pid,reaped,status,in,out,err,pty,refs,peak_kib,user_ns,system_ns; Text *scope; } Child;
-typedef struct { W lock,fd,closed; Text *path; void *buffer; W cap,filled,pos,refs; } FD;
+typedef struct { W lock,fd,closed; void *path; void *buffer; W cap,filled,pos,refs; } FD;
 typedef struct { FD *fd; W target,cwd; } Dir;
 typedef struct { W cols,rows,mode; } Terminal;
 typedef struct { W count; char **column; W script_fallback,searched; } Candidates;

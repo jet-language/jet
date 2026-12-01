@@ -19,7 +19,7 @@ _Static_assert(sizeof(IP) == 24 && sizeof(Address) == 56, "network carrier sizes
 _Static_assert(sizeof(ResolveError) == 48, "resolve carrier size");
 typedef struct {
     int64_t lock, number, closed;
-    Text *path;
+    JetString *path;
     void *buffer;
     int64_t capacity, filled, position, references;
 } FD;

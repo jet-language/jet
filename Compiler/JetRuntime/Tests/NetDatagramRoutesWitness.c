@@ -9,7 +9,7 @@
 typedef struct { unsigned char *data; int64_t length, capacity; } Text;
 typedef struct { int64_t family; unsigned char octets[16]; } IP;
 typedef struct { IP ip; int64_t port, flow, scope, reserved; } Address;
-typedef struct { int64_t lock, number, closed; Text *path; void *buffer; int64_t capacity, filled, position, references; } FD;
+typedef struct { int64_t lock, number, closed; void *path; void *buffer; int64_t capacity, filled, position, references; } FD;
 typedef struct { int64_t references, mutex; FD *fd; int64_t timeout_ms; } UDPState;
 typedef struct { UDPState *state; } UDP;
 typedef struct { int64_t tag; void *detail; } NetError;

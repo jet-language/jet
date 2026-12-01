@@ -12,7 +12,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 typedef struct { unsigned char *data; int64_t length, capacity; } Text;
-typedef struct { int64_t lock, number, closed; Text *path; void *buffer; int64_t capacity, filled, position, references; } FD;
+typedef struct { int64_t lock, number, closed; void *path; void *buffer; int64_t capacity, filled, position, references; } FD;
 typedef struct { FD *fd; int64_t reserved, read_shutdown, write_shutdown, read_ms, write_ms, mutex; } Stream;
 typedef struct { int64_t tag; void *detail; } NetError;
 extern void jet_rt_host_arguments(int64_t, char **, char **);
