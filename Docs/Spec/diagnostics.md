@@ -24,10 +24,11 @@ says which commands a finding fails: `.Error` (the default) fails every
 command, `.Tidy` fails `jet check` and `jet build` but never `jet run`,
 `jet dev` or `jet test`, and
 `.Report` is listed by `jet lint` and fails nothing. Preserve the code and its
-meaning when changing an impl. `Tools/Agent/DiagnosticRows.jet` reads the impls
-as source and writes the Foundation rows in `Registry/DiagnosticRows.jet`
-(`--check` proves they agree). A code the compiler no longer reports has no
-row: its type is deleted.
+meaning when changing an impl. The compiler reads the impls as source while it
+builds (`Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet`), so its
+rows have no second copy; a source line outside the form stops the build,
+naming the line. A code the compiler no longer reports has no row: its type is
+deleted.
 
 A diagnostic's name is its type path: `Jet.UnusedParameter` for Jet's own,
 `web.BadPath` for a library's. The name is the one identifier a report prints:
@@ -44,10 +45,11 @@ The `L` prefix marks a lint: every new row with `severity: .Lint` takes an `L`
 code, and no new row of any other severity does. A code registered before
 this law keeps its letter even where the two disagree, because codes are never
 renumbered: the lints `E2818`, `E2930`, `E2931`, `E2934` and `JT0101`
-(D-REPORT-SEV1). `Tools/Agent/DiagnosticRows.jet --check` enforces the law: it
-refuses a row whose letter disagrees with its severity unless the code is in
-its frozen `LETTER_LAW_EXCEPTIONS` list, and it refuses an entry there that no
-longer names a disagreeing row, so the list only shrinks.
+(D-REPORT-SEV1). The guard `Tests/Guards/DiagnosticRegistry/code_laws.jet`
+enforces the law: it refuses a row whose letter disagrees with its severity
+unless the code is in its frozen `DIAGNOSTIC_LETTER_LAW_EXCEPTIONS` list, and
+it refuses an entry there that no longer names a disagreeing row, so the list
+only shrinks.
 Codes are stable identities: do not reuse or renumber one. Lexer, parser, and
 semantic checks raise the row that owns the violated rule; a library rule
 raises its own type with `reject(Value)` from a marker's `expand` body, which
@@ -86,11 +88,11 @@ words for the learner who hit it:
   or stage names. That material belongs to `jet explain CODE --verbose` and
   `--json`.
 
-`Tools/Agent/DiagnosticRows.jet` enforces the mechanical half of this rubric
-on every row of `Compiler/Prelude/Diagnostics.jet`: it refuses a placeholder
-Why, a decision ID in a written meaning, What, Why or Fix, and a row
-with no written meaning or one equal to its What, and names each offending
-code.
+The registry reader enforces the mechanical half of this rubric on every row
+of `Compiler/Prelude/Diagnostics.jet` while jet builds: it refuses an empty or
+placeholder Why, a placeholder Fix, a decision ID in a written meaning, What,
+Why, Fix or next fix, and a row with no written meaning or one equal to its
+What, and names each offending line.
 
 ## Human rendering
 
@@ -187,9 +189,10 @@ diagnostic's detail. No other source file under `Compiler/`, `Core/` or
 run, so their texts are generated from the rows by
 `Tools/Agent/RuntimeGenerators.jet`. The stack-overflow report in the
 runtime's assembly stays hand-written, because its handler runs on an exhausted
-stack. `Tools/Agent/DiagnosticRows.jet --check` fails on a hand-built report,
-on a generated or assembly copy whose heading, Why or Fix differs from its
-row, and on a generated heading or link that names no diagnostic.
+stack. `Tests/Guards/DiagnosticRegistry` fails on a hand-built report, on a
+generated or assembly copy whose heading, Why or Fix differs from its row, on
+a generated heading or link that names no diagnostic, and on a code a spec page
+cites that names no row.
 `Tests/Guards/DiagnosticNames` fails on any line under `Compiler/`, `Core/`,
 `Docs/` or `Tests/` that keeps a bracketed heading or a lowercase `jet.` name.
 `Docs/Audits/`, `Docs/Research/` and captured evidence (research assets and
@@ -435,15 +438,17 @@ constant and owning decision appear only with `--verbose`.
 3. Add or update the matching snapshot under `Tests/UI/` or `Tests/UILint/`.
    It must point at the actionable source span, preserve structured fields, and
    contain no raw backend error.
-4. Run `jet Tools/Agent/DiagnosticRows.jet --write`. It regenerates every copy
-   of the row: the Foundation registry rows, the repair-coverage baseline
-   `Tests/diagnostics_coverage_baseline.txt`, the explain page
+4. Run `jet test Tests/Guards --filter census` and
+   `jet test Tests/Guards/DiagnosticRegistry`. The census
+   (`Tests/Guards/diagnostic_census.jet`) fails on a row nothing emits, an
+   emitted row no rendered output shows, a compiler diagnostic with no ui
+   snapshot, and an emitted code with no row, unless
+   `Tests/diagnostics_census_baseline.tsv` admits the gap; that baseline only
+   shrinks. The row itself has no copy to regenerate: the build refuses a row
+   with neither a structured edit nor a `no_fix` reason. The explain page
    `Docs/Site/Dist/e/<Jet.Name>/index.html`, and under
-   `Docs/Site/Dist/e/<code>/index.html` a page that sends an older link to it.
-   Never edit those files by hand;
-   `--check` (run by the cheap gates) fails when any of them differs from the
-   rows, and the generator refuses a change that adds a row with
-   neither a structured edit nor a `no_fix` reason.
+   `Docs/Site/Dist/e/<code>/index.html` a page that sends an older link to it,
+   are written by `jet generate.jet` in `Docs/Site`; never edit them by hand.
 5. Run the focused snapshot and coverage checks, then check
    `jet explain Jet.Name`. Test rendered behavior where applicable; do not add a
    persistent Markdown mirror.
@@ -469,11 +474,9 @@ independently derived emitted and rendered code sets against the exceptions in
 Blessing that entry (the same command with `-u`)
 rewrites the allowlist without its stale rows; it never adds one. The emission
 scan reads the `.jet` sources under `Compiler/`, `Jetpack/` and `Core/`. The
-allowlist is generated: `jet Tools/Agent/DiagnosticRows.jet --write` derives
-it from the registry rows, the codes those sources name and the reports the
-snapshots render, drops each code that gained coverage and refuses to add a
-newly uncovered one. Its `--check`, a precommit ratchet, fails when the
-checked-in list differs, in either direction.
+allowlist is the suite's own ledger: the coverage entry fails on a listed code
+that gained coverage and on an uncovered code it does not list, and the census
+refuses a new compiler diagnostic with no ui snapshot.
 
 Plain fixtures run `jet check` and record rendered stderr on failure, or
 exactly `(no errors)` on success, even when advisory lints exist. Lint fixtures

@@ -5,9 +5,11 @@ use id_files: core.files
 // invariant (`I9`), a decision (`D-SHAPE3a`) or a criterion (`c109`). No
 // registry what, why, fix or next string and no runtime stop text shows a
 // literal `\n`, a byte span (`@12..40`), a `source-root:` path or a raw
-// `(os error 2)`. The registry rows are read from the generated
-// DiagnosticRows.jet and the runtime texts from the generated *Messages.jet
-// files, so a source row that carries one fails here once it is generated.
+// `(os error 2)`. The registry texts are read from their source,
+// Compiler/Prelude/Diagnostics.jet, and the runtime texts from the generated
+// *Messages.jet files.
+
+DT_DIAGNOSTICS_PATH: "Compiler/Prelude/Diagnostics.jet"
 
 // The integer type widths, which follow `I` without naming an invariant.
 DT_TYPE_WIDTHS: [String]{"8", "16", "32", "64", "128"}
@@ -136,21 +138,53 @@ dt_row_value: fn(line: String, keys: [String]) -> String {
     ""
 }
 
-// Every finding of `scan` (`dt_ids` or `dt_leaks`) in the text rows of the
-// generated file at `path`: the `keys` fields, or what follows `marker` on a
-// line that is not a comment.
-dt_file_violations: fn(path: String, keys: [String], marker: String, scan: fn(String) -> [String] Err!) -> [String] Err! {
+// One user text of a diagnostic row and its line in DT_DIAGNOSTICS_PATH.
+DtText: struct {
+    line: Int,
+    value: String,
+}
+
+// The user texts of the diagnostic rows as DT_DIAGNOSTICS_PATH writes them,
+// escapes unexpanded: the `constants` literals (`meaning`, `fix_next`) and
+// the one literal of each what, why and fix, written on the `fn(self)` line
+// or alone on the line below it.
+dt_diagnostic_texts: fn(constants: [String]) -> [DtText] {
+    text: id_files.read(DT_DIAGNOSTICS_PATH) !! panic("read {DT_DIAGNOSTICS_PATH}: {err}")
+    opener: "-> String {{ \""
+    ^texts: [DtText]{}
+    loop (index, line) in text.split("\n").to_list() {
+        ^value: dt_row_value(line, constants)
+        at: s5_grammar_find(line, opener, 0)
+        if value == "" && at >= 0 { value = s5_grammar_slice_bytes(line, at + opener.bytes().len(), line.bytes().len()) }
+        if value == "" && line.starts_with("            \"") { value = s5_grammar_slice_bytes(line, 13, line.bytes().len()) }
+        if value != "" { texts.push(DtText{line: index + 1, value: value}) }
+    }
+    assert(texts.len() > 1000, "the diagnostic texts of {DT_DIAGNOSTICS_PATH} must be readable")
+    texts
+}
+
+// Every finding of `scan` in the diagnostic texts `dt_diagnostic_texts`
+// reads for `constants`.
+dt_diagnostic_violations: fn(constants: [String], scan: fn(String) -> [String] Err!) -> [String] Err! {
+    ^violations: [String]{}
+    loop text in dt_diagnostic_texts(constants) {
+        found: scan(text.value)!
+        if found.len() > 0 { violations.push("{DT_DIAGNOSTICS_PATH}:{text.line}: shows {found.join(", ")}") }
+    }
+    violations
+}
+
+// Every finding of `scan` (`dt_ids` or `dt_leaks`) in the generated runtime
+// texts of the file at `path`: what follows `marker` on a line that is not a
+// comment.
+dt_file_violations: fn(path: String, marker: String, scan: fn(String) -> [String] Err!) -> [String] Err! {
     text: id_files.read(path) !! panic("read {path}: {err}")
     ^violations: [String]{}
     loop (index, line) in text.split("\n").to_list() {
         if line.trim().starts_with("//") { skip }
-        ^value: dt_row_value(line, keys)
-        if marker != "" {
-            at: s5_grammar_find(line, marker, 0)
-            if at >= 0 {
-                value = s5_grammar_slice_bytes(line, at + marker.bytes().len(), line.bytes().len())
-            }
-        }
+        at: s5_grammar_find(line, marker, 0)
+        if at < 0 { skip }
+        value: s5_grammar_slice_bytes(line, at + marker.bytes().len(), line.bytes().len())
         if value == "" { skip }
         found: scan(value)!
         if found.len() > 0 { violations.push("{path}:{index + 1}: shows {found.join(", ")}") }
@@ -166,11 +200,11 @@ dt_file_violations: fn(path: String, keys: [String], marker: String, scan: fn(St
 
 #Test("diagnostic_text_names_no_internal_ids") {
     guards_enter_root()
-    ^violations: dt_file_violations("Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet", [String]{"meaning", "what", "why", "fix", "next"}, "", dt_ids)!
-    loop violation in dt_file_violations("Compiler/JetRuntime/Source/TrapMessages.jet", [String]{}, "rt_static_text(\"", dt_ids)! {
+    ^violations: dt_diagnostic_violations([String]{"meaning", "fix_next"}, dt_ids)!
+    loop violation in dt_file_violations("Compiler/JetRuntime/Source/TrapMessages.jet", "rt_static_text(\"", dt_ids)! {
         violations.push(violation)
     }
-    assert(violations.len() == 0, "user-facing diagnostic text names internal ids; write it in plain words and regenerate (jet Tools/Agent/DiagnosticRows.jet --write):\n{violations.join("\n")}")
+    assert(violations.len() == 0, "user-facing diagnostic text names internal ids; write it in plain words:\n{violations.join("\n")}")
 }
 
 #Test("diagnostic_text_leak_scanner_finds_every_kind") {
@@ -181,10 +215,10 @@ dt_file_violations: fn(path: String, keys: [String], marker: String, scan: fn(St
 
 #Test("diagnostic_and_runtime_stop_text_shows_no_internal_leaks") {
     guards_enter_root()
-    ^violations: dt_file_violations("Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet", [String]{"what", "why", "fix", "next"}, "", dt_leaks)!
+    ^violations: dt_diagnostic_violations([String]{"fix_next"}, dt_leaks)!
     runtime_files: [String]{"Trap", "TrapDefect", "Services", "Observe", "Scheduler", "Test"}
     loop file in runtime_files {
-        loop violation in dt_file_violations("Compiler/JetRuntime/Source/{file}Messages.jet", [String]{}, "rt_static_text(\"", dt_leaks)! {
+        loop violation in dt_file_violations("Compiler/JetRuntime/Source/{file}Messages.jet", "rt_static_text(\"", dt_leaks)! {
             violations.push(violation)
         }
     }

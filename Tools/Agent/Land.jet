@@ -195,11 +195,11 @@ JOB_FILES: [String]{".patch", ".msg"}
 // trees an export needs for the source identity.
 RECEIPT_SCHEMA: "jet.preflight-receipt.v2"
 
-RECEIPT_PASSES: [String]{"check", "build", "guards", "runtime-pack", "core-bodies", "codegen", "personal-info", "assembly", "unsafe-ratchet", "vocabulary-rows", "body-tree-rows", "core-rows", "diagnostic-census", "script-pairing", "selfcheck", "selfcheck-core", "areas"}
+RECEIPT_PASSES: [String]{"check", "build", "guards", "runtime-pack", "core-bodies", "codegen", "personal-info", "assembly", "unsafe-ratchet", "vocabulary-rows", "body-tree-rows", "core-rows", "script-pairing", "selfcheck", "selfcheck-core", "areas"}
 
 // The lane check's tree checks, each a census pass of its own, in the order
 // Tools/Agent/LaneCheck.jet's TREE_CHECKS runs them.
-LANE_CHECKS: [String]{"personal-info", "assembly", "unsafe-ratchet", "vocabulary-rows", "body-tree-rows", "core-rows", "diagnostic-census", "compiler-data", "script-pairing"}
+LANE_CHECKS: [String]{"personal-info", "assembly", "unsafe-ratchet", "vocabulary-rows", "body-tree-rows", "core-rows", "compiler-data", "script-pairing"}
 
 // Census passes that print their lines and their phases.tsv row but neither
 // fail the census nor enter the receipt: the compiler-data ratchet, until
@@ -245,7 +245,7 @@ GUARD_SHARDS: 4
 // `jet test Tests/Guards` run leaves it out) the census runs, each whole,
 // beside the shards. They compile Compiler packages, so each takes
 // CORE_MEMORY.
-GUARD_PACKAGES: [String]{"AcronymPathCase", "ArrowSurface", "CoreCallbacks", "CoreDeclarations", "CorpusAST", "DynSurface", "ImplPlacement", "PackageManifests", "SigilMeaningTable"}
+GUARD_PACKAGES: [String]{"AcronymPathCase", "ArrowSurface", "CoreCallbacks", "CoreDeclarations", "CorpusAST", "DiagnosticRegistry", "DynSurface", "ImplPlacement", "PackageManifests", "SigilMeaningTable"}
 
 // The Jetpack areas' check scopes share area_budget bytes (MemAvailable at
 // launch less TRAIN_FLOOR_GIB, at most AREA_BUDGET_MAX): each is capped at
@@ -267,7 +267,7 @@ AREA_MARGIN: 268435456
 CHECKER_PREFIXES: [String]{"Compiler/", "Core/", "Jetpack/Bootstrap/"}
 
 // The census passes in the order their lines print.
-PASS_ORDER: [String]{"check", "build", "guards", "runtime-pack", "core-bodies", "codegen", "personal-info", "assembly", "unsafe-ratchet", "vocabulary-rows", "body-tree-rows", "core-rows", "diagnostic-census", "compiler-data", "script-pairing", "selfcheck", "selfcheck-core", "core-tests", "areas"}
+PASS_ORDER: [String]{"check", "build", "guards", "runtime-pack", "core-bodies", "codegen", "personal-info", "assembly", "unsafe-ratchet", "vocabulary-rows", "body-tree-rows", "core-rows", "compiler-data", "script-pairing", "selfcheck", "selfcheck-core", "core-tests", "areas"}
 
 // The failing Core #Tests the core-tests pass tolerates: one "FILE: test
 // title" per line (# comments), each file run by the pass.
@@ -279,7 +279,6 @@ RATCHETS: [String]{
     "Tools/Agent/UnsafeRatchet.jet",
     "Tools/Agent/ScriptPairing.jet",
     "Tools/Agent/CoreCoverage.jet",
-    "Tools/Agent/DiagnosticRows.jet",
     "Tools/Agent/CoreSourceRows.jet",
     "Tools/Agent/CoreRows.jet",
     "Tools/Agent/CoreRecordRows.jet",
@@ -2821,19 +2820,9 @@ minutes: fn(seconds: Int) -> String {
     "{whole}.{(seconds - whole * 60) * 10 /% 60}"
 }
 
-// The files Tools/Agent/DiagnosticRows.jet writes. A patch that conflicts only
-// in them applies without them, and the composition writes them again.
-DIAGNOSTIC_GENERATED: [String]{
-    "Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet",
-    "Tests/diagnostics_coverage_baseline.txt",
-    "Tests/diagnostics_coverage_allowlist.tsv",
-    "Docs/Site/Dist/e/*",
-}
-
 // Apply `jobs` but the `aside` ones on the worktree `dir` (a lane's later
-// patches are left once one does not apply; one that conflicts only in a
-// generated diagnostic file applies without it), then regenerate the runtime
-// generators' outputs and the diagnostic copies.
+// patches are left once one does not apply), then regenerate the runtime
+// generators' outputs.
 compose: fn(dir: String, jobs: [Job], aside: [String], log: String) -[Exec, Env, FS, IO, Time.Wait]> Composed {
     ^applied: [Applied]{}
     ^all: [String]{}
@@ -2850,20 +2839,9 @@ compose: fn(dir: String, jobs: [Job], aside: [String], log: String) -[Exec, Env,
             skip
         }
         if git(dir, [String]{"apply", "--check", job.patch}).code != 0 || git(dir, [String]{"apply", job.patch}).code != 0 {
-            ^checked: [String]{"apply", "--check"}
-            ^without: [String]{"apply"}
-            loop pattern in DIAGNOSTIC_GENERATED {
-                checked.push("--exclude={pattern}")
-                without.push("--exclude={pattern}")
-            }
-            checked.push(job.patch.copy())
-            without.push(job.patch.copy())
-            if git(dir, checked).code != 0 || git(dir, without).code != 0 {
-                say(log, "DOES NOT APPLY {job.lane} {name} - left for its lane")
-                broken[job.lane] = name
-                skip
-            }
-            say(log, "APPLIED WITHOUT GENERATED DIAGNOSTIC FILES {job.lane} {name} (DiagnosticRows writes them again)")
+            say(log, "DOES NOT APPLY {job.lane} {name} - left for its lane")
+            broken[job.lane] = name
+            skip
         }
         paths: touched_paths(dir, job.patch)
         loop path in paths {
@@ -2878,9 +2856,6 @@ compose: fn(dir: String, jobs: [Job], aside: [String], log: String) -[Exec, Env,
     // The runtime generators' outputs (stop exports, lifecycle) for the batch's runtime sources.
     generated: seed_run(dir, [String]{"Tools/Agent/RuntimeGenerators.jet"}, 900)
     say(log, "RuntimeGenerators rc={generated.code} {both(generated).trim_end().last_lines(2).join(" ")}")
-    // The diagnostic copies (registry rows, coverage lists, explain pages, safety audit).
-    rows: seed_run(dir, [String]{"Tools/Agent/DiagnosticRows.jet", "--write"}, 900)
-    say(log, "DiagnosticRows rc={rows.code} {both(rows).trim_end().last_lines(2).join(" ")}")
     ^regenerated: [String]{}
     loop path in dirty_paths(dir) {
         if !all.contains(path) { regenerated.push(path) }

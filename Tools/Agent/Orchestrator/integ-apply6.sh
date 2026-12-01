@@ -124,7 +124,7 @@ printf "Tools/Agent/RuntimeGenerators.jet\tall\n" >> "$I/generators"
 for gen in $(awk -F'\t' '{print $1}' "$I/generators" | sort -u); do
   case "$gen" in Tools/*.jet) ;; *) echo "REGEN-SKIP $gen (not a Jet generator)"; continue;; esac
   [ -f "$T/$gen" ] || { echo "REGEN-SKIP $gen (missing)"; continue; }
-  case "$gen" in */DiagnosticRows.jet) args=--write;; */UnsafeRatchet.jet) args=--update;; *) args="";; esac
+  case "$gen" in */UnsafeRatchet.jet) args=--update;; *) args="";; esac
   ( cd "$T" && JET_COMPILER_IDENTITY=$(cat "$C/IDENTITY") JET_TOOLCHAIN_ROOT=$T timeout 900 taskset -c 16-31 nice -n 19 "$C/jet" "$gen" $args ) > "$I/regen.$(basename "$gen").out" 2>&1
   echo "REGEN $gen $args rc=$?"
 done

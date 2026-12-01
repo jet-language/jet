@@ -1,0 +1,613 @@
+// The diagnostic rows against the sources that report them and the spec
+// pages that cite them. The rows are read from Compiler/Prelude/Diagnostics.jet
+// the way the build reads them (jet_foundation's diagnostic_source_read).
+// - Every `.jet` and `.S` file under Compiler/, Core/ and Jetpack/ (tests and
+//   fixtures aside) is read: no hand-written file may build report text (an
+//   `Error: Jet.Name:`-style heading or a `jet-lang.dev/e/` link), since every
+//   report renders from its row through Diagnostics/Render.jet, and each
+//   generated or assembly copy of a runtime report must match its row.
+// - Each `E####` or `L####` code a Docs/Spec page cites must name a row.
+// - The safety table: each error row's `safety_class`, its reason and its
+//   expert path, and the sealed floors with the first place the compiler
+//   reports each. It is never committed; print it with
+//   `jet test Tests/Guards/DiagnosticRegistry --filter "safety table" --capture all`.
+//   A dated audit under Docs/Audits keeps the table as it stood on its date.
+// That every row has an emitter is the diagnostic census's `dead` gap
+// (Tests/Guards/diagnostic_census.jet). The laws over the codes themselves
+// are code_laws.jet's.
+use {
+    jet_foundation.[
+        DIAGNOSTIC_SOURCE_PATH,
+        DIAGNOSTIC_SOURCE_SAMPLE,
+        DIAGNOSTIC_SOURCE_SAMPLE_CODE,
+        DiagnosticRegistryRow,
+        DiagnosticSourceRow,
+        diagnostic_source_read,
+    ]
+    guards.[guards_enter_root]
+    report_files: core.files
+}
+
+// The files that hold the report rows themselves, the one renderer that
+// turns a row into report text, and the diagnostic-names1 migration, which
+// rewrites report text of the older spellings. Report text written anywhere
+// else is a copy.
+REPORT_HOMES: [String]{DIAGNOSTIC_SOURCE_PATH, "Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet", "Compiler/JetFoundation/Source/Diagnostics/Render.jet", "Compiler/Migrations/DiagnosticNames1.jet"}
+
+// The source trees whose programs print reports.
+REPORT_ROOTS: [String]{"Compiler", "Core", "Jetpack"}
+
+// The spec pages, whose diagnostic codes must each name a row.
+REPORT_SPEC_DIR: "Docs/Spec"
+
+// Where a sealed floor's report site is looked for first.
+REPORT_SEMA_ROOT: "Compiler/JetSema/"
+
+// A diagnostic code in compiler source, quoted whole, as
+// `sema_error("E0212", …)` passes it.
+QUOTED_CODE: Regex{[\x22]((?:E|R|JT|L|W)[0-9]{4}|E-[A-Z]+(?:-[A-Z]+)*)[\x22]}
+
+// A row's name at the head of a message, as `"Jet.EnvDecodeFailed: env var …"`
+// writes it, or in a heading: the line reports that row's code.
+MESSAGE_NAME: Regex{(?:^|[^A-Za-z0-9_.])(Jet\.[A-Z][A-Za-z0-9]*): }
+
+// A code at the head of a message, as `"E2416: env var …"` wrote it before
+// messages opened with the row's name.
+MESSAGE_CODE: Regex{(?:^|[^A-Za-z0-9_\[])((?:E|R|JT|L|W)[0-9]{4}): }
+
+// A report heading the way a hand-built report writes it: `Error: Jet.Name`,
+// `Stop: {name}: ` or `Warning: E0102: `.
+REPORT_HEADING: Regex{(?:Error|Warning|Stop): (?:\x7B[^\x7D]*\x7D: |Jet\.[A-Z]|[A-Z][A-Z]?[0-9][0-9][0-9][0-9]: )}
+
+REPORT_LINK: "jet-lang.dev/e/"
+
+// A copied report's heading name and its More link's name.
+COPY_HEADING: Regex{(?:Error|Warning|Stop): (Jet\.[A-Za-z0-9]+): }
+
+COPY_LINK: Regex{More: jet-lang\.dev/e/(Jet\.[A-Za-z0-9]+)}
+
+// The rows as the build reads them from the checkout.
+report_rows: fn() -> [DiagnosticSourceRow] {
+    source: report_files.read(DIAGNOSTIC_SOURCE_PATH) !! panic("read {DIAGNOSTIC_SOURCE_PATH}: {err}")
+    read: diagnostic_source_read(source)
+    assert(read.problems.len() == 0, "{DIAGNOSTIC_SOURCE_PATH} breaks its rules:\n{read.problems.join("\n")}")
+    read.rows
+}
+
+// The value of one hex digit byte, or -1.
+hex_digit: fn(byte: Int) -> Int {
+    if byte >= 48 && byte <= 57 { return byte - 48 }
+    if byte >= 97 && byte <= 102 { return byte - 87 }
+    if byte >= 65 && byte <= 70 { return byte - 55 }
+    0 - 1
+}
+
+// The byte the escape `\` `escaped` names, reading octal and `\xHH` digits
+// from `bytes` at `index`; its value and the index past it, or -1 when it
+// names none.
+ReportEscape: struct {
+    value: Int,
+    next: Int,
+}
+
+report_escape: fn(bytes: [U8], escaped: Int, index: Int) -> ReportEscape {
+    hex: escaped == 120 && index + 1 < bytes.len() && hex_digit(Int{bytes[index]}) >= 0 && hex_digit(Int{bytes[index + 1]}) >= 0
+    if {
+        escaped == 110 -> ReportEscape{value: 10, next: index}
+        escaped == 116 -> ReportEscape{value: 9, next: index}
+        escaped == 114 -> ReportEscape{value: 13, next: index}
+        escaped == 34 || escaped == 92 -> ReportEscape{value: escaped, next: index}
+        hex -> ReportEscape{value: hex_digit(Int{bytes[index]}) * 16 + hex_digit(Int{bytes[index + 1]}), next: index + 2}
+        escaped >= 48 && escaped <= 55 -> report_octal(bytes, escaped - 48, index)
+        else -> ReportEscape{value: -1, next: index}
+    }
+}
+
+// An octal escape whose first digit is `value`, reading up to two more digits
+// from `bytes` at `index`.
+report_octal: fn(bytes: [U8], value: Int, index: Int) -> ReportEscape {
+    ^total: value
+    ^next: index
+    loop next - index < 2 && next < bytes.len() && (Int{bytes[next]}) >= 48 && (Int{bytes[next]}) <= 55 {
+        total = total * 8 + Int{bytes[next]} - 48
+        next += 1
+    }
+    ReportEscape{value: total, next: next}
+}
+
+// How a source spells its literals: Jet doubles a literal brace, assembly
+// does not.
+LiteralSource: enum {
+    Jet,
+    Assembly,
+}
+
+// The string literals on one source line, each as the program prints it:
+// `\n`, `\t`, `\r`, `\"`, `\\`, a `\xHH` byte and an octal byte are their
+// bytes, and in Jet source `{{` and `}}` are one brace. An interpolation's
+// own quotes split a literal; each part keeps the text on its side.
+line_literals: fn(line: String, source: LiteralSource) -> [String] {
+    jet: source == LiteralSource.Jet
+    bytes: line.bytes()
+    ^found: [String]{}
+    ^index: 0
+    loop index < bytes.len() {
+        if (Int{bytes[index]}) != 34 {
+            index += 1
+            skip
+        }
+        ^out: [U8]{}
+        index += 1
+        loop index < bytes.len() && (Int{bytes[index]}) != 34 {
+            byte: Int{bytes[index]}
+            paired: index + 1 < bytes.len() && Int{bytes[index + 1]} == byte
+            if jet && (byte == 123 || byte == 125) && paired {
+                out.push(bytes[index])
+                index += 2
+                skip
+            }
+            if byte != 92 || index + 1 >= bytes.len() {
+                out.push(bytes[index])
+                index += 1
+                skip
+            }
+            escape: report_escape(bytes, Int{bytes[index + 1]}, index + 2)
+            if {
+                escape.value >= 0 && escape.value <= 255 -> out.push(checked(U8{escape.value}) ?? bytes[index + 1])
+                else -> {
+                    out.push(bytes[index])
+                    out.push(bytes[index + 1])
+                }
+            }
+            index = escape.next
+        }
+        index += 1
+        found.push(String.from_bytes(out) !! "")
+    }
+    found
+}
+
+// What the report-site check read and found. `code_sites` maps a code to
+// the `path:line` that best shows where the compiler reports it, and
+// `site_ranks` to that line's site_rank.
+ReportSites: struct {
+    files: Int,
+    copies: Int,
+    problems: [String],
+    code_sites: [String:String],
+    site_ranks: [String:Int],
+}
+
+// The `.jet` and `.S` files under `directory`, outside test, fixture and
+// hidden directories and the test kit (JetTestKit matches the reports a
+// compiler under test prints; it builds none), each directory's entries sorted
+// by name.
+report_sources: fn(directory: String) -> [String] {
+    ^children: report_files.list_dir(directory) !! panic("list {directory}: {err}")
+    children.sort_by(fn(child) { child.name })
+    ^found: [String]{}
+    loop child in children {
+        if {
+            child.is_dir -> {
+                skipped: child.name.starts_with(".") || child.name == "Tests" || child.name == "tests" || child.name == "Fixtures" || child.name == "fixtures" || child.name.ends_with(".fixture") || child.name == "JetTestKit"
+                if skipped { skip }
+                loop path in report_sources(child.path) { found.push(path) }
+            }
+            child.name.ends_with(".jet") || child.name.ends_with(".S") -> found.push(child.path.copy())
+        }
+    }
+    found
+}
+
+row_named: fn(rows: [DiagnosticRegistryRow], name: String) -> DiagnosticRegistryRow? {
+    loop row in rows {
+        if row.name == name { return Val(row) }
+    }
+    None
+}
+
+// `text` after the first `marker`, or "" when it has none.
+text_after: fn(text: String, marker: String) -> String {
+    at: text.find(marker) ?? return ""
+    String.from_bytes(text.bytes().slice(at + marker.bytes().len(), text.bytes().len())) !! ""
+}
+
+// `text` before the first `marker`, or all of it when it has none.
+text_before: fn(text: String, marker: String) -> String {
+    at: text.find(marker) ?? return text.copy()
+    String.from_bytes(text.bytes().slice(0, at)) !! ""
+}
+
+// The problems in one literal of a generated or assembly copy of a runtime
+// report, which cannot reach the registry while it runs. A heading's text
+// must agree with its row's What up to the What's first hole, and the Why and
+// Fix before a More link must be that row's own.
+copy_problems: fn(rows: [DiagnosticRegistryRow], text: String, at: String) -> [String] {
+    ^problems: [String]{}
+    loop heading in COPY_HEADING.matches(text) {
+        name: heading.groups[0]
+        if row_named(rows, name) == {
+            .Val(row) -> {
+                stem: text_before(row.what, "{{")
+                shown: text_before(text_after(text, "{name}: "), "\n")
+                if !shown.starts_with(stem) && !stem.starts_with(shown) {
+                    problems.push("{at}: the {name} heading `{shown}` is not its row's What `{row.what}`")
+                }
+            }
+            None -> problems.push("{at}: `{name}` names no diagnostic row")
+        }
+    }
+    loop link in COPY_LINK.matches(text) {
+        name: link.groups[0]
+        if row_named(rows, name) == {
+            .Val(row) -> {
+                parts: text_before(text, link.text).split(" Fix: ").to_list()
+                if parts.len() < 2 { skip }
+                fix: parts[parts.len() - 1].remove_suffix("\n")
+                if fix != row.fix {
+                    problems.push("{at}: the {name} Fix `{fix}` is not its row's Fix `{row.fix}`")
+                }
+                if !parts[parts.len() - 2].contains(" Why: ") { skip }
+                whys: parts[parts.len() - 2].split(" Why: ").to_list()
+                why: whys[whys.len() - 1].remove_suffix("\n")
+                if why != row.why {
+                    problems.push("{at}: the {name} Why `{why}` is not its row's Why `{row.why}`")
+                }
+            }
+            None -> problems.push("{at}: `More: {REPORT_LINK}{name}` names no diagnostic row")
+        }
+    }
+    problems
+}
+
+// The report problems in one source file: a hand-written file may not build
+// report text, and a generated or assembly copy must match its rows.
+file_report_problems: fn(rows: [DiagnosticRegistryRow], path: String, text: String) -> ReportSites {
+    lines: text.split("\n").to_list()
+    assembly: path.ends_with(".S")
+    copied: assembly || (lines.len() > 0 && lines[0].lower().contains("generated by"))
+    ^found: ReportSites{files: 1, copies: 0, problems: [String]{}, code_sites: [String:String]{}, site_ranks: [String:Int]{}}
+    loop (index, line) in lines {
+        loop literal in line_literals(line, if assembly { LiteralSource.Assembly } else { LiteralSource.Jet }) {
+            at: "{path}:{index + 1}"
+            shown: literal.replace("\n", "\\n")
+            if {
+                copied -> {
+                    named: COPY_HEADING.is_match(literal) || COPY_LINK.is_match(literal)
+                    if named { found.copies += 1 }
+                    // A copy is checked by its row's name, so a `generated by`
+                    // line cannot excuse a heading or link that names none.
+                    if !named && (REPORT_HEADING.is_match(literal) || literal.contains(REPORT_LINK)) {
+                        found.problems.push("{at}: generated report text `{shown}` names no row, so no row can check it; spell the row's name")
+                    }
+                    loop problem in copy_problems(rows, literal, at) { found.problems.push(problem) }
+                }
+                REPORT_HEADING.is_match(literal) || literal.contains(REPORT_LINK) -> {
+                    found.problems.push("{at}: hand-built report text `{shown}`; build its Diagnostic and render it with diagnostic_render")
+                }
+                else -> {
+                    loop named in MESSAGE_NAME.matches(literal) {
+                        if row_named(rows, named.groups[0]) == None {
+                            found.problems.push("{at}: the message `{shown}` opens with `{named.groups[0]}`, which names no diagnostic row")
+                        }
+                    }
+                    loop coded in MESSAGE_CODE.matches(literal) {
+                        found.problems.push("{at}: the message `{shown}` opens with the code {coded.groups[0]}; open it with its row's name, or with plain text when no row owns the code")
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+// How well a line that quotes `code` shows where the compiler reports it:
+// 0, a sema call that passes the code first; 1, such a call elsewhere; 2,
+// another sema line; 3, any other line. The first line of the lowest rank wins.
+site_rank: fn(path: String, line: String, code: String) -> Int {
+    called: line.contains("(\"{code}\"")
+    sema: path.starts_with(REPORT_SEMA_ROOT)
+    if {
+        called && sema -> 0
+        called -> 1
+        sema -> 2
+        else -> 3
+    }
+}
+
+// Every source file a report may be printed from, checked against the rows,
+// and the line that best shows where each quoted code is reported. A copy's
+// heading names its row, so it reports that row's code.
+report_sites: fn(rows: [DiagnosticRegistryRow]) -> ReportSites {
+    ^sites: ReportSites{files: 0, copies: 0, problems: [String]{}, code_sites: [String:String]{}, site_ranks: [String:Int]{}}
+    loop root in REPORT_ROOTS {
+        loop path in report_sources(root) {
+            if REPORT_HOMES.contains(path) { skip }
+            text: report_files.read(path) !! panic("read {path}: {err}")
+            one: file_report_problems(rows, path, text)
+            sites.files += 1
+            sites.copies += one.copies
+            loop problem in one.problems { sites.problems.push(problem) }
+            if one.copies == 0 && !QUOTED_CODE.is_match(text) && !MESSAGE_NAME.is_match(text) {
+                skip
+            }
+            loop (index, line) in text.split("\n").to_list() {
+                ^codes: [String]{}
+                loop quoted in QUOTED_CODE.matches(line) { codes.push(quoted.groups[0].copy()) }
+                loop named in MESSAGE_NAME.matches(line) {
+                    if row_named(rows, named.groups[0]) == .Val(row) { codes.push(row.code.copy()) }
+                }
+                loop code in codes {
+                    rank: site_rank(path, line, code)
+                    if (sites.site_ranks.get(code) ?? 4) <= rank { skip }
+                    sites.site_ranks[code.copy()] = rank
+                    sites.code_sites[code.copy()] = "{path}:{index + 1}"
+                }
+            }
+        }
+    }
+    sites
+}
+
+// A table cell: a `|` would end it.
+audit_cell: fn(text: String) -> String { text.replace("|", "\\|") }
+
+// The safety table the rows give: every classified error row, the
+// soundness rows an expert opt-in lifts, and the sealed floors, each floor
+// with the first place the compiler reports it.
+render_audit: fn(rows: [DiagnosticSourceRow], sites: ReportSites) -> String {
+    ^soundness: 0
+    ^opinion: 0
+    ^pending: 0
+    ^floors: [String]{}
+    ^unreported: [String]{}
+    ^lifted: [String]{}
+    ^classified: [String]{}
+    loop found in rows {
+        if found.row.severity != 1 { skip }
+        if found.safety_class == "" {
+            pending += 1
+            skip
+        }
+        code: found.row.code
+        type_name: found.row.name.remove_prefix("Jet.")
+        classified.push("| {code} | {type_name} | {found.safety_class.lower()} | {audit_cell(found.safety_reason)} |")
+        if found.safety_class == "Opinion" {
+            opinion += 1
+            skip
+        }
+        soundness += 1
+        if !found.expert_path.starts_with("none: ") {
+            lifted.push("| {code} | {type_name} | {audit_cell(found.expert_path)} |")
+            skip
+        }
+        reason: audit_cell(found.expert_path.remove_prefix("none: "))
+        if sites.code_sites.get(code) == {
+            .Val(site) -> floors.push("| {code} | {type_name} | {site} | {reason} |")
+            None -> unreported.push("| {code} | {type_name} | {reason} |")
+        }
+    }
+    floors.sort()
+    unreported.sort()
+    lifted.sort()
+    classified.sort()
+    ranges: DIAGNOSTIC_SAFETY_RANGES.map(fn(range) { "{range}xx" })
+    [String]{
+        "# Diagnostic safety audit",
+        "",
+        "An error refuses a program for one of two reasons. A soundness error stops a memory, type, aliasing or resource fault, or the loss of a guarantee such as a capability or what a reviewer reads. An opinion error refuses a program that would run safely, for clarity or style. A reason that begins `Finding:` records a row whose code or name does not match one meaning.",
+        "",
+        "Each row states its class in `safety_class` and why in `safety_reason`. A soundness row also states its `expert_path`: the opt-in that reaches the same program, or `none:` and why nothing can.",
+        "",
+        "Classified ranges: {ranges.join(", ")}. They hold {soundness + opinion} error rows: {soundness} soundness and {opinion} opinion. The other ranges hold {pending} error rows with no class yet.",
+        "",
+        "## Sealed floors",
+        "",
+        "A sealed floor is a soundness error that no `#Unsafe` block or other opt-in lifts. Its site is the first compiler call that passes the code to a report, in sema when sema has one. A code no call passes shows the first line that quotes it: whole, at the head of a message, or in a runtime report's brackets.",
+        "",
+        "| Code | Type | Reported at | Why no expert path reaches the program |",
+        "|---|---|---|---|",
+        floors.join("\n"),
+        "",
+        "## Sealed floors no source reports",
+        "",
+        "These soundness rows have no expert path, but no line under {REPORT_ROOTS.join(", ")} passes or quotes their code, so no program meets them today. Each becomes a sealed floor once a report site names it, or is deleted.",
+        "",
+        "| Code | Type | Why no expert path reaches the program |",
+        "|---|---|---|",
+        unreported.join("\n"),
+        "",
+        "## Soundness errors an expert can lift",
+        "",
+        "| Code | Type | Expert path |",
+        "|---|---|---|",
+        lifted.join("\n"),
+        "",
+        "## Every classified row",
+        "",
+        "| Code | Type | Class | Reason |",
+        "|---|---|---|---|",
+        classified.join("\n"),
+        "",
+    }.join("\n")
+}
+
+// What the spec-citation check read and found.
+SpecCitations: struct {
+    pages: Int,
+    cited: Int,
+    problems: [String],
+}
+
+// Whether `byte` can continue a word: an ASCII letter, digit or `_`.
+word_byte: fn(byte: Int) -> Bool {
+    (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || byte == 95
+}
+
+// The diagnostic codes one line cites: an `E` or `L` and four digits, as a
+// whole word. A `#L1234` link anchor names a line, not a code.
+cited_codes: fn(line: String) -> [String] {
+    bytes: line.bytes()
+    ^found: [String]{}
+    loop (index, byte) in bytes {
+        head: Int{byte}
+        if (head != 69 && head != 76) || index + 5 > bytes.len() { skip }
+        if index > 0 && (word_byte(Int{bytes[index - 1]}) || Int{bytes[index - 1]} == 35) { skip }
+        if index + 5 < bytes.len() && word_byte(Int{bytes[index + 5]}) { skip }
+        ^digits: true
+        loop at in (index + 1)..<(index + 5) {
+            digit: Int{bytes[at]}
+            if digit < 48 || digit > 57 { digits = false }
+        }
+        if digits { found.push(String.from_bytes(bytes.slice(index, index + 5)) !! "") }
+    }
+    found
+}
+
+// The `.md` files under `directory`, each directory's entries sorted by name.
+spec_pages: fn(directory: String) -> [String] {
+    ^children: report_files.list_dir(directory) !! panic("list {directory}: {err}")
+    children.sort_by(fn(child) { child.name })
+    ^found: [String]{}
+    loop child in children {
+        if child.name.starts_with(".") { skip }
+        if {
+            child.is_dir -> loop path in spec_pages(child.path) { found.push(path) }
+            child.name.ends_with(".md") -> found.push(child.path.copy())
+        }
+    }
+    found
+}
+
+// The codes one page cites, and each that names no row as `path:line`.
+page_citations: fn(known: [String:Bool], path: String, text: String) -> SpecCitations {
+    ^found: SpecCitations{pages: 1, cited: 0, problems: [String]{}}
+    loop (index, line) in text.split("\n").to_list() {
+        loop code in cited_codes(line) {
+            found.cited += 1
+            if known.get(code) == None {
+                found.problems.push("{path}:{index + 1}: {code} names no diagnostic row; cite the code the compiler reports, or describe the rule without one")
+            }
+        }
+    }
+    found
+}
+
+// Every spec page's cited codes, checked against the rows.
+spec_citations: fn(rows: [DiagnosticRegistryRow]) -> SpecCitations {
+    ^known: [String:Bool]{}
+    loop row in rows { known[row.code] = true }
+    ^found: SpecCitations{pages: 0, cited: 0, problems: [String]{}}
+    loop path in spec_pages(REPORT_SPEC_DIR) {
+        one: page_citations(known, path, report_files.read(path) !! panic("read {path}: {err}"))
+        found.pages += 1
+        found.cited += one.cited
+        loop problem in one.problems { found.problems.push(problem) }
+    }
+    found
+}
+
+// The rows `source` gives, as the build reads them.
+report_sample_rows: fn(source: String) -> [DiagnosticSourceRow] { diagnostic_source_read(source).rows }
+
+#Test("only the renderer builds report text, and every runtime copy matches its row") {
+    guards_enter_root()
+    rows: report_rows().map(fn(found) { found.row })
+    sites: report_sites(rows)
+    assert(sites.files > 1000, "the report sources must be readable")
+    assert(sites.problems.len() == 0, "{sites.problems.len()} report sites do not render through their rows:\n{sites.problems.join("\n")}")
+}
+
+#Test("every code a spec page cites names a diagnostic row") {
+    guards_enter_root()
+    citations: spec_citations(report_rows().map(fn(found) { found.row }))
+    assert(citations.pages > 10, "the spec pages must be readable")
+    assert(citations.problems.len() == 0, "{citations.problems.len()} spec citations name no diagnostic row:\n{citations.problems.join("\n")}")
+}
+
+#Test("the safety table lists every classified error row") {
+    guards_enter_root()
+    rows: report_rows()
+    table: render_audit(rows, report_sites(rows.map(fn(found) { found.row })))
+    assert(table.contains("## Every classified row\n\n| Code | Type | Class | Reason |\n|---|---|---|---|\n| "), table)
+    print(table)
+}
+
+#Test("the safety table places each sealed floor at its report site") {
+    guards_enter_root()
+    code: DIAGNOSTIC_SOURCE_SAMPLE_CODE.replace("E9999", "E0299")
+    row: DIAGNOSTIC_SOURCE_SAMPLE.replace("E9999", "E0299")
+    sound: "{code}        safety_class: .Soundness,\n        safety_reason: \"a | b\",\n"
+    ^sites: ReportSites{files: 0, copies: 0, problems: [String]{}, code_sites: [String:String]{}, site_ranks: [String:Int]{}}
+    floor: report_sample_rows(row.replace(code, "{sound}        expert_path: \"none: nothing reaches it\",\n"))
+    assert(render_audit(floor, sites).contains("| E0299 | BadPath | nothing reaches it |"))
+    sites.code_sites["E0299"] = "Compiler/JetSema/b.jet:7"
+    audit: render_audit(floor, sites)
+    assert(audit.contains("| E0299 | BadPath | Compiler/JetSema/b.jet:7 | nothing reaches it |"))
+    assert(!audit.contains("| E0299 | BadPath | nothing reaches it |"))
+    assert(audit.contains("| E0299 | BadPath | soundness | a \\| b |"))
+    lifted: report_sample_rows(row.replace(code, "{sound}        expert_path: \"an `#Unsafe` block\",\n"))
+    assert(render_audit(lifted, sites).contains("| E0299 | BadPath | an `#Unsafe` block |"))
+    assert(render_audit(report_sample_rows(DIAGNOSTIC_SOURCE_SAMPLE), sites).contains("hold 1 error rows with no class yet"))
+    assert_eq(site_rank("Compiler/JetSema/b.jet", "    sema_error(\"E0299\", span)", "E0299"), 0)
+    assert_eq(site_rank("Compiler/JetParser/a.jet", "    parse_error(\"E0299\", span)", "E0299"), 1)
+    assert_eq(site_rank("Compiler/JetSema/b.jet", "    codes: [\"E0298\", \"E0299\"]", "E0299"), 2)
+    assert_eq(site_rank("Compiler/JetCLI/c.jet", "    codes: [\"E0298\", \"E0299\"]", "E0299"), 3)
+    ^quoted: [String]{}
+    lines: [String]{"    sema_error(\"E-SUBJECT-CALL\", span)", "    push(rt_static_text(\"Jet.EnvDecodeFailed: env var \"))", "    rt_static_text(\"Trail [R0801] (\")", "    row(\"JT0198\")", "    lint(\"L0530\", span)", "    codes: [\"E0003\"]", "    x: \"Error\" + \"E-mail\"", "    y: \"core.Jet.Thing: z\""}
+    loop line in lines {
+        loop found in QUOTED_CODE.matches(line) { quoted.push(found.groups[0].copy()) }
+        loop found in MESSAGE_NAME.matches(line) { quoted.push(found.groups[0].copy()) }
+    }
+    assert_eq(quoted.join(" "), "E-SUBJECT-CALL Jet.EnvDecodeFailed JT0198 L0530 E0003")
+}
+
+#Test("a literal reads as the program prints it") {
+    guards_enter_root()
+    assert_eq(line_literals("x \"a\\xe2\\x80\\x94b\" y \"c\\\\d\\n\"", LiteralSource.Assembly).join("|"), "a—b|c\\d\n")
+    assert_eq(line_literals("t(\"{{{{x}}}} {{y}}\")", LiteralSource.Jet).join("|"), "{{x}} {{y}}")
+    assert_eq(line_literals("t(\"{{{{x}}}}\")", LiteralSource.Assembly).join("|"), "{{{{x}}}}")
+}
+
+#Test("a hand-built report is refused, and a runtime copy must match its row") {
+    guards_enter_root()
+    rows: report_sample_rows(DIAGNOSTIC_SOURCE_SAMPLE.replace("E9999", "E3999")).map(fn(found) { found.row })
+    built: file_report_problems(rows, "a.jet", "f: fn() {{\n    x: \"Error: {{code}}: {{what}}\"\n}}\n")
+    assert_eq(built.problems.len(), 1)
+    assert(built.problems[0].starts_with("a.jet:2: hand-built report text"), built.problems[0])
+    assert_eq(file_report_problems(rows, "a.jet", "y: \"More: jet-lang.dev/e/Jet.BadPath\"\n").problems.len(), 1)
+    assert_eq(file_report_problems(rows, "a.jet", "y: \"Stop: Jet.BadPath: no\"\n").problems.len(), 1)
+    assert_eq(file_report_problems(rows, "a.jet", "y: \"Warning: E0001: no\"\n").problems.len(), 1)
+    assert_eq(file_report_problems(rows, "a.jet", "// Error: Jet.BadPath: in a comment\nz: \"Error: no package here\"\n").problems.len(), 0)
+    assert_eq(file_report_problems(rows, "a.jet", "y: \"Jet.BadPath: no\" + \"Error: no package here\"\n").problems.join("\n"), "")
+    assert(file_report_problems(rows, "a.jet", "y: \"Jet.BadPaths: no\"\n").problems[0].contains("names no diagnostic row"))
+    assert(file_report_problems(rows, "a.jet", "y: \"x; E3999: no\"\n").problems[0].contains("opens with the code E3999"))
+    head: "a: fn() -> I64 {{ t(\"Stop: Jet.BadPath: route `\") }}"
+    tail: "b: fn() -> I64 {{ t(\"` must start with /\\n Why: routes are matched from the \\\"site\\\" root\\n Fix: write {{{{/path}}}}\\nMore: jet-lang.dev/e/Jet.BadPath\\n\") }}"
+    generated: "// Generated by a generator; do not hand-edit.\n{head}\n{tail}\n"
+    matched: file_report_problems(rows, "b.jet", generated)
+    assert_eq(matched.problems.join("\n"), "")
+    assert_eq(matched.copies, 2)
+    assert(file_report_problems(rows, "b.jet", generated.replace("are matched", "are routed")).problems[0].contains("the Jet.BadPath Why"))
+    assert(file_report_problems(rows, "b.jet", generated.replace("{{{{/path}}}}", "{{{{path}}}}")).problems[0].contains("the Jet.BadPath Fix"))
+    assert(file_report_problems(rows, "b.jet", generated.replace("route `", "path `")).problems[0].contains("the Jet.BadPath heading"))
+    assert(file_report_problems(rows, "b.jet", generated.replace("e/Jet.BadPath", "e/Jet.BadPaths")).problems[0].contains("names no diagnostic row"))
+    unnamed: file_report_problems(rows, "b.jet", "// Generated by a generator; do not hand-edit.\ny: \"Error: {{code}}: {{what}}\"\n")
+    assert(unnamed.problems.len() == 1 && unnamed.problems[0].contains("names no row,"))
+    assembly: "texts:\n    .asciz \"Stop: Jet.BadPath: route\"\n    .asciz \" Fix: write {{/path}}\\nMore: jet-lang.dev/e/Jet.BadPath\\n\"\n"
+    assert_eq(file_report_problems(rows, "c.S", assembly).problems.join("\n"), "")
+    assert_eq(file_report_problems(rows, "c.S", assembly.replace("{{/path}}", "/path")).problems.len(), 1)
+}
+
+#Test("a spec page may cite only a code that has a row") {
+    guards_enter_root()
+    ^known: [String:Bool]{}
+    known["E0107"] = true
+    known["L0103"] = true
+    assert_eq(cited_codes("E0107, `L0103` and (E0108); not XE0109, E01090, E010 or [line 12](#L1234)").join("|"), "E0107|L0103|E0108")
+    assert_eq(cited_codes("E0107–E0109").join("|"), "E0107|E0109")
+    page: page_citations(known, "Docs/Spec/a.md", "intro\nan unknown name is E0107\nthe old rule was E0125, see [here](#L0125)\n")
+    assert_eq(page.cited, 2)
+    assert_eq(page.problems.len(), 1)
+    assert(page.problems[0].starts_with("Docs/Spec/a.md:3: E0125 names no diagnostic row"), page.problems[0])
+}

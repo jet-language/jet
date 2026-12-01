@@ -240,7 +240,7 @@ jet_cli_inspect_run: fn(request: JetCLIInspectRequest, color: Bool, json: Bool, 
     if plane == "build" {
         loop option in request.options {
             if option == "--coverage" {
-                return jet_cli_inspect_coverage(json, color)
+                return jet_cli_inspect_coverage(json)
             }
         }
     }
@@ -568,21 +568,8 @@ JetCLICoverageFact: struct {
     uncovered: Int,
 }
 
-// `CoverageBaselineRow`, keyed by its plane.
-JetCLICoverageBaselineRow: struct {
-    plane: String,
-    edit_covered: Int,
-    reason_covered: Int,
-    total: Int,
-}
-
 JetCLICoverageFacts: enum {
     Facts(facts: [JetCLICoverageFact]),
-    Invalid(message: String),
-}
-
-JetCLICoverageBaseline: enum {
-    Rows(rows: [JetCLICoverageBaselineRow]),
     Invalid(message: String),
 }
 
@@ -647,94 +634,6 @@ jet_cli_inspect_count: fn(text: String) -> Int? {
     Val(value)
 }
 
-// `CoverageBaseline.parse`: `plane edit reason total` rows, blank lines and
-// `#` comments skipped, in plane order.
-jet_cli_coverage_baseline: fn(text: String) -> JetCLICoverageBaseline {
-    ^rows: [JetCLICoverageBaselineRow]{}
-    loop (index, raw) in text.split("\n").to_list() {
-        line: raw.trim()
-        if line == "" || line.starts_with("#") { skip }
-        ^fields: [String]{}
-        loop word in line.replace("\t", " ").split(" ") {
-            if word != "" { fields.push(word) }
-        }
-        number: index + 1
-        if fields.len() != 4 {
-            return JetCLICoverageBaseline.Invalid{message: "coverage baseline line {number} must contain plane, edit count, reason count, and total"}
-        }
-        edit_covered: jet_cli_inspect_count(fields[1]) ?? return JetCLICoverageBaseline.Invalid{message: "invalid edit count on coverage baseline line {number}"}
-        reason_covered: jet_cli_inspect_count(fields[2]) ?? return JetCLICoverageBaseline.Invalid{message: "invalid reason count on coverage baseline line {number}"}
-        total: jet_cli_inspect_count(fields[3]) ?? return JetCLICoverageBaseline.Invalid{message: "invalid total on coverage baseline line {number}"}
-        if edit_covered + reason_covered > total {
-            return JetCLICoverageBaseline.Invalid{message: "coverage baseline line {number} counts more covered rows than total"}
-        }
-        loop row in rows {
-            if row.plane == fields[0] {
-                return JetCLICoverageBaseline.Invalid{message: "duplicate coverage baseline plane `{fields[0]}`"}
-            }
-        }
-        rows.push(JetCLICoverageBaselineRow{plane: fields[0], edit_covered: edit_covered, reason_covered: reason_covered, total: total})
-    }
-    ^planes: [String]{}
-    loop row in rows { planes.push(row.plane) }
-    planes.sort()
-    ^ordered: [JetCLICoverageBaselineRow]{}
-    loop plane in planes {
-        loop row in rows {
-            if row.plane == plane { ordered.push(row) }
-        }
-    }
-    JetCLICoverageBaseline.Rows{rows: ordered}
-}
-
-jet_cli_coverage_non_decreasing: fn(plane: String, previous: JetCLICoverageBaselineRow, current: JetCLICoverageBaselineRow) -> String? {
-    if current.edit_covered < previous.edit_covered || current.reason_covered < previous.reason_covered || current.total < previous.total {
-        return Val("coverage baseline decreased for plane `{plane}`")
-    }
-    if current.edit_covered + current.reason_covered > current.total {
-        return Val("coverage counts exceed total for plane `{plane}`")
-    }
-    None
-}
-
-// `a - b`, floored at zero.
-jet_cli_inspect_saturating_sub: fn(a: Int, b: Int) -> Int {
-    if b > a { return 0 }
-    a - b
-}
-
-// `CoverageBaseline.validate`: the first ratchet failure.
-jet_cli_coverage_validate: fn(baseline: [JetCLICoverageBaselineRow], facts: [JetCLICoverageFact]) -> String? {
-    loop previous in baseline {
-        ^found: JetCLICoverageFact?{None}
-        loop fact in facts {
-            if fact.plane == previous.plane { found = Val(fact) }
-        }
-        fact: found ?? return Val("coverage plane `{previous.plane}` disappeared")
-        current: JetCLICoverageBaselineRow{plane: fact.plane, edit_covered: fact.edit_covered, reason_covered: fact.reason_covered, total: fact.rows}
-        if jet_cli_coverage_non_decreasing(previous.plane, previous, current) == .Val(message) {
-            return Val(message)
-        }
-        previous_uncovered: jet_cli_inspect_saturating_sub(previous.total, previous.edit_covered + previous.reason_covered)
-        if current.total > previous.total {
-            current_uncovered: jet_cli_inspect_saturating_sub(current.total, current.edit_covered + current.reason_covered)
-            if current_uncovered > previous_uncovered {
-                return Val("new row in open coverage plane `{previous.plane}` has neither fix_edits nor no_fix_reason")
-            }
-        }
-    }
-    loop fact in facts {
-        ^known: false
-        loop row in baseline {
-            if row.plane == fact.plane { known = true }
-        }
-        if !known && fact.uncovered > 0 {
-            return Val("new coverage plane `{fact.plane}` has a row with neither fix_edits nor no_fix_reason")
-        }
-    }
-    None
-}
-
 jet_cli_coverage_fact_value: fn(fact: JetCLICoverageFact) -> JetCLIStatusValue {
     jet_cli_status_object(
         [JetCLIStatusField]{
@@ -750,44 +649,27 @@ jet_cli_coverage_fact_value: fn(fact: JetCLICoverageFact) -> JetCLIStatusValue {
     )
 }
 
-// `run_build_coverage`: the diagnostic repair-coverage table and its ratchet
-// against the checked-in floor (`DIAGNOSTIC_COVERAGE_BASELINE`, which the Jet
-// host reads from the toolchain tree). A registry or baseline that cannot form
-// facts is Jet's own defect.
-jet_cli_inspect_coverage: fn(json: Bool, color: Bool) -[FS, Env]> JetCLIPlan {
+// `run_build_coverage`: the diagnostic repair-coverage table. The rows are
+// read from Compiler/Prelude/Diagnostics.jet while the compiler builds, and a
+// row with neither a structured edit nor a no-fix reason stops that build, so
+// every plane shows closed. A registry that cannot form facts is Jet's own
+// defect.
+jet_cli_inspect_coverage: fn(json: Bool) -> JetCLIPlan {
     ^facts: [JetCLICoverageFact]{}
     if jet_cli_coverage_facts() == {
         .Invalid(message) -> return JetCLIPlan.Done{output: jet_cli_ice("registered diagnostic coverage rows must be valid: {message}")}
         .Facts(found) -> facts = found
     }
-    toolchain: if jet_cli_toolchain_root(cli_files.cwd() !! ".") == {
-        .Found(root) -> root
-        .Missing(what, fix) -> {
-            return jet_cli_fail("E2105", what, jet_cli_why("E2105"), fix, color, JET_DRIVER_EXIT_USER_ERROR)
-        }
-    }
-    baseline_path: "{toolchain}/Tests/diagnostics_coverage_baseline.txt"
-    text: cli_files.read(baseline_path) !! return jet_cli_fail("E2105", "can't read the diagnostic coverage baseline `{baseline_path}`", jet_cli_why("E2105"), "set `{JET_CLI_TOOLCHAIN_ROOT_ENV}` to the Jet toolchain source tree, the directory that holds `tests/`", color, JET_DRIVER_EXIT_USER_ERROR)
-    ^baseline: [JetCLICoverageBaselineRow]{}
-    if jet_cli_coverage_baseline(text) == {
-        .Invalid(message) -> return JetCLIPlan.Done{output: jet_cli_ice("the checked-in diagnostic coverage baseline must parse: {message}")}
-        .Rows(rows) -> baseline = rows
-    }
-    validation: jet_cli_coverage_validate(baseline, facts)
     if json {
         values: [loop fact in facts { jet_cli_coverage_fact_value(fact) }]
-        ^fields: [JetCLIStatusField]{jet_cli_status_field("coverage", jet_cli_status_array(values))}
-        if validation == .Val(error) {
-            fields.push(jet_cli_status_field("validation_error", jet_cli_status_text(error)))
-        }
-        return jet_cli_done("{jet_cli_status_render("inspect.build", validation == None, fields)}\n", "", JET_DRIVER_EXIT_OK)
+        fields: [JetCLIStatusField]{jet_cli_status_field("coverage", jet_cli_status_array(values))}
+        return jet_cli_done("{jet_cli_status_render("inspect.build", true, fields)}\n", "", JET_DRIVER_EXIT_OK)
     }
     ^out: "Diagnostic Coverage\nplane\trows\twith fix_edits\twith reason\tuncovered\tstate\n"
     loop fact in facts {
         state: if fact.uncovered == 0 { "closed" } else { "open" }
         out = "{out}{fact.plane}\t{fact.rows}\t{fact.edit_covered}\t{fact.reason_covered}\t{fact.uncovered}\t{state}\n"
     }
-    if validation == .Val(error) { out = "{out}Coverage validation error: {error}\n" }
     jet_cli_done(out, "", JET_DRIVER_EXIT_OK)
 }
 

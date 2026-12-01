@@ -26,12 +26,13 @@ package: {
     deps: {
         // The lexer decides which `Type{...}` bodies are DSL text (code_only).
         jet_lexer: ../../Compiler/JetLexer,
-        // The lexer's own dependency: a path dependency outside the script is declared by the root.
+        // The diagnostic registry rows; also the lexer's own dependency.
         jet_foundation: ../../Compiler/JetFoundation,
     }
 }
 
 use {
+    jet_foundation.[DiagnosticRegistryRow, diagnostic_registry_rows]
     jet_lexer.[TOKEN_DSL_BODY, lex]
     crypto: core.crypto
     json: core.encoding.json
@@ -87,7 +88,7 @@ runtime_generators_main: fn(args: [String]) -[Exec, FS, IO]> String GeneratorErr
             else -> return Err(generator_fail(USAGE))
         }
     }
-    registry: files.read(REGISTRY_PATH) !! return Err(generator_fail("cannot read {REGISTRY_PATH}: {err}"))
+    registry: diagnostic_registry_rows()
     routes: files.read(ROUTES_PATH) !! return Err(generator_fail("cannot read {ROUTES_PATH}: {err}"))
     debug: files.read(DEBUG_PATH) !! return Err(generator_fail("cannot read {DEBUG_PATH}: {err}"))
     ^problems: [String]{}
@@ -310,10 +311,9 @@ text_words: fn(text: String) -> [TextWord] {
     assert(high[0].value < 0)
 }
 
-// Diagnostic registry prose, read from Registry/DiagnosticRows.jet: the
-// registry stays the one source of a runtime row's words.
-
-REGISTRY_PATH: "Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet"
+// Diagnostic registry prose: the rows the compiler reads from
+// Compiler/Prelude/Diagnostics.jet stay the one source of a runtime row's
+// words.
 
 // The value of the quoted literal that starts at `text`'s first byte (a `"`),
 // and the byte length of its source spelling.
@@ -351,57 +351,28 @@ quoted_literal: fn(text: String) -> QuotedLiteral? {
     None
 }
 
-// The text of the registry row for `code`, from its first field to its end.
-registry_row: fn(registry: String, code: String) -> String GeneratorError! {
-    marker: "\n        code: \"{code}\","
-    start: registry.find(marker) ?? return Err(generator_fail("missing runtime row {code}"))
-    before: byte_slice(registry, 0, start)
-    if !before.ends_with("DiagnosticRegistryRow{{") && !before.ends_with("\n    {{") {
-        return Err(generator_fail("missing runtime row {code}"))
+// The registry row for `code`.
+registry_row: fn(registry: [DiagnosticRegistryRow], code: String) -> DiagnosticRegistryRow GeneratorError! {
+    loop row in registry {
+        if row.code == code { return Ok(row) }
     }
-    rest: byte_tail(registry, start + byte_len(marker))
-    ^end: byte_len(rest)
-    if rest.find("DiagnosticRegistryRow{{") == .Val(next_named) {
-        if next_named < end { end = next_named }
-    }
-    if rest.find("\n    {{\n        code:") == .Val(next_plain) {
-        if next_plain < end { end = next_plain }
-    }
-    Ok(byte_slice(rest, 0, end))
+    Err(generator_fail("missing runtime row {code}"))
 }
 
-// The `name` field of the registry row for `code`, as written (`{{` kept).
-registry_field_raw: fn(registry: String, code: String, name: String) -> String GeneratorError! {
-    row: registry_row(registry, code) !! return Err(err)
-    field_marker: "\n        {name}: "
-    at: row.find(field_marker) ?? return Err(generator_fail("missing {code}.{name}"))
-    after: byte_tail(row, at + byte_len(field_marker))
-    literal: quoted_literal(after) ?? return Err(generator_fail("missing {code}.{name}"))
-    if !byte_tail(after, literal.spelling_len).starts_with(",") {
-        return Err(generator_fail("missing {code}.{name}"))
-    }
-    Ok(literal.value)
+// A row's template as a Jet string literal spells it: each brace doubled.
+template_spelling: fn(text: String) -> String {
+    text.replace("{{", "{{{{").replace("}}", "}}}}")
 }
 
 // The report label of the runtime row for `code`: the case of its `tier`
 // field. A runtime fault stops the program, so its row must be an error.
-registry_label: fn(registry: String, code: String) -> String GeneratorError! {
+registry_label: fn(registry: [DiagnosticRegistryRow], code: String) -> String GeneratorError! {
     row: registry_row(registry, code) !! return Err(err)
-    marker: "\n        tier: DiagnosticTier."
-    at: row.find(marker) ?? return Err(generator_fail("missing {code}.tier"))
-    after: byte_tail(row, at + byte_len(marker))
-    end: after.find(",") ?? return Err(generator_fail("missing {code}.tier"))
-    label: byte_slice(after, 0, end)
-    if label != "Error" {
-        return Err(generator_fail("runtime row {code} is a {label} row; a runtime fault reports an error"))
+    if row.tier == {
+        .Error -> Ok("Error")
+        .Tidy -> Err(generator_fail("runtime row {code} is a Tidy row; a runtime fault reports an error"))
+        .Report -> Err(generator_fail("runtime row {code} is a Report row; a runtime fault reports an error"))
     }
-    Ok(label)
-}
-
-// The field's text: a template's `{{`/`}}` read as single braces.
-registry_field: fn(registry: String, code: String, name: String) -> String GeneratorError! {
-    raw: registry_field_raw(registry, code, name) !! return Err(err)
-    Ok(raw.replace("{{{{", "{{").replace("}}}}", "}}"))
 }
 
 // Text before / after the first `{msg}` hole of an unescaped template.
@@ -520,13 +491,14 @@ scheduler_literals: fn(deadline_head: String, deadline_tail: String) -> [Message
     }
 }
 
-render_scheduler_messages: fn(registry: String) -> String GeneratorError! {
-    what: registry_field(registry, "E3003", "what") !! return Err(err)
-    why: registry_field_raw(registry, "E3003", "why") !! return Err(err)
-    fix: registry_field_raw(registry, "E3003", "fix") !! return Err(err)
+render_scheduler_messages: fn(registry: [DiagnosticRegistryRow]) -> String GeneratorError! {
+    row: registry_row(registry, "E3003") !! return Err(err)
+    what: row.what
+    why: template_spelling(row.why)
+    fix: template_spelling(row.fix)
     hole: "{{wait_kind}}"
     at: what.find(hole) ?? return Err(generator_fail("E3003's What has no {hole} hole"))
-    name: registry_field(registry, "E3003", "name") !! return Err(err)
+    name: row.name
     head: "Error: {name}: {byte_slice(what, 0, at)}"
     tail: "{byte_tail(what, at + byte_len(hole))}\n Why: {why}\n Fix: {fix}\nMore: jet-lang.dev/e/{name}"
     ^source: "// Generated by Tools/Agent/RuntimeGenerators.jet; UTF-8 E4 literals.\n{COMMITTED_NOTE}\n"
@@ -642,30 +614,27 @@ code_word: fn(code: String) -> Int {
 // `test_scope_push_name` (TestScope.jet): a recorded stop's code as its row's
 // name, for every runtime row and every coded stop. Any other code is pushed
 // as it was recorded.
-test_scope_name_appender: fn(registry: String) -> String GeneratorError! {
+test_scope_name_appender: fn(registry: [DiagnosticRegistryRow]) -> String GeneratorError! {
     coded: [loop stop in coded_stop_rows() { stop.code }]
     ^source: ""
     ^branches: ""
-    ^seen: [String]{}
-    loop (index, segment) in registry.split("\n        code: \"").to_list() {
-        if index == 0 { skip }
-        code: byte_slice(segment, 0, segment.find("\"") ?? skip)
-        if seen.contains(code) || (!segment.contains("\n        stage: \"runtime\",") && !coded.contains(code)) {
+    loop row in registry {
+        code: row.code
+        if row.stage != "runtime" && !coded.contains(code) {
             skip
         }
         if byte_len(code) != 5 {
             return Err(generator_fail("{code} is not a five-byte diagnostic code"))
         }
-        name: registry_field(registry, code, "name") !! return Err(err)
+        name: row.name
         body: builder_writes("builder", name) !! return Err(err)
         source = "{source}{fmt_block("", "test_scope_name_{code.lower()}: fn(builder: I64)", body)}\n"
         branches = "{branches}        (word == I64{{{code_word(code)}}}) -> test_scope_name_{code.lower()}(builder)\n"
-        seen.push(code)
     }
     Ok("{source}test_scope_push_name: fn(builder: I64, code: I64) {{\n    word: test_scope_code_word(code)\n    if {{\n{branches}        else -> jet_rt_string_builder_push(builder, code)\n    }}\n}}\n\n")
 }
 
-render_test_messages: fn(registry: String) -> String GeneratorError! {
+render_test_messages: fn(registry: [DiagnosticRegistryRow]) -> String GeneratorError! {
     ^source: "// Generated by Tools/Agent/RuntimeGenerators.jet; do not hand-edit.\n{COMMITTED_NOTE}\n// Little-endian UTF-8 stack writes never construct a String or exact Int.\n\n"
     loop literal in test_literals() {
         if static_text_worthy(literal.text) {
@@ -764,20 +733,18 @@ services_literals: fn(names: [String]) -> [MessageLiteral] {
     }
 }
 
-render_services_messages: fn(registry: String) -> String GeneratorError! {
+render_services_messages: fn(registry: [DiagnosticRegistryRow]) -> String GeneratorError! {
     sentries: ["R0801", "R0802", "R0803"]
-    ^names: [String]{}
-    loop code in sentries { names.push(registry_field(registry, code, "name") !! return Err(err)) }
-    ^literals: services_literals(names)
-    loop (index, code) in sentries {
+    ^rows: [DiagnosticRegistryRow]{}
+    loop code in sentries { rows.push(registry_row(registry, code) !! return Err(err)) }
+    ^literals: services_literals([loop row in rows { row.name }])
+    loop row in rows {
         // A fault's first line is its heading: the row's label and name, then
         // its What.
-        label: registry_label(registry, code) !! return Err(err)
-        loop field in ["what", "why", "fix"] {
-            text: registry_field(registry, code, field) !! return Err(err)
-            shown: if field == "what" { "{label}: {names[index]}: {text}" } else { text }
-            literals.push(MessageLiteral{name: "sentry_{code.lower()}_{field}", text: shown})
-        }
+        label: registry_label(registry, row.code) !! return Err(err)
+        literals.push(MessageLiteral{name: "sentry_{row.code.lower()}_what", text: "{label}: {row.name}: {row.what}"})
+        literals.push(MessageLiteral{name: "sentry_{row.code.lower()}_why", text: row.why})
+        literals.push(MessageLiteral{name: "sentry_{row.code.lower()}_fix", text: row.fix})
     }
     ^source: "// Generated by Tools/Agent/RuntimeGenerators.jet; owned E4 literals.\n{COMMITTED_NOTE}\n"
     loop literal in literals {
@@ -916,12 +883,13 @@ coded_stop_rows: fn() -> [CodedStop] {
     }
 }
 
-render_trap_messages: fn(registry: String, routes: String, debug: String) -> TrapOutputs GeneratorError! {
+render_trap_messages: fn(registry: [DiagnosticRegistryRow], routes: String, debug: String) -> TrapOutputs GeneratorError! {
     ^source: "// Generated by Tools/Agent/RuntimeGenerators.jet; do not hand-edit.\n{COMMITTED_NOTE}\n// Process-static texts and little-endian UTF-8 word constants. No heap String,\n// allocation, mutable global, or numeric runtime is reached while writing these rows.\n\n"
     loop code in ["E3001", "E3010", "E3011", "E0128"] {
-        name: registry_field(registry, code, "name") !! return Err(err)
-        why: registry_field(registry, code, "why") !! return Err(err)
-        fix: registry_field(registry, code, "fix") !! return Err(err)
+        row: registry_row(registry, code) !! return Err(err)
+        name: row.name
+        why: row.why
+        fix: row.fix
         source = "{source}// {code} Why: {why}\n// Fix: {fix}\n"
         footer: emit("trap_footer_{code.lower()}", " Why: {why}\n Fix: {fix}\nMore: jet-lang.dev/e/{name}\n", "trap_write_word") !! return Err(err)
         source = "{source}{footer}\n"
@@ -929,9 +897,10 @@ render_trap_messages: fn(registry: String, routes: String, debug: String) -> Tra
     // A failed `#Pre`/`#Post` clause (Trap.jet trap_contract_stop): the row's
     // Why quotes the stop's own message at `{msg}`, so it is written in two
     // pieces around that message.
-    contract_name: registry_field(registry, "E3005", "name") !! return Err(err)
-    contract_why: registry_field(registry, "E3005", "why") !! return Err(err)
-    contract_fix: registry_field(registry, "E3005", "fix") !! return Err(err)
+    contract: registry_row(registry, "E3005") !! return Err(err)
+    contract_name: contract.name
+    contract_why: contract.why
+    contract_fix: contract.fix
     if !contract_why.contains("{{msg}}") || after_hole(contract_why).contains("{{msg}}") {
         return Err(generator_fail("E3005.why must quote {{msg}} exactly once"))
     }
@@ -939,13 +908,17 @@ render_trap_messages: fn(registry: String, routes: String, debug: String) -> Tra
     contract_head: emit("trap_footer_e3005_head", " Why: {before_hole(contract_why)}", "trap_write_word") !! return Err(err)
     contract_tail: emit("trap_footer_e3005_tail", "{after_hole(contract_why)}\n Fix: {contract_fix}\nMore: jet-lang.dev/e/{contract_name}\n", "trap_write_word") !! return Err(err)
     source = "{source}{contract_head}\n{contract_tail}\n"
-    e3001_name: registry_field(registry, "E3001", "name") !! return Err(err)
-    e3010_name: registry_field(registry, "E3010", "name") !! return Err(err)
-    e3011_name: registry_field(registry, "E3011", "name") !! return Err(err)
-    e0128_name: registry_field(registry, "E0128", "name") !! return Err(err)
-    e3001_what: registry_field(registry, "E3001", "what") !! return Err(err)
-    e3010_what: registry_field(registry, "E3010", "what") !! return Err(err)
-    e0128_what: registry_field(registry, "E0128", "what") !! return Err(err)
+    e3001: registry_row(registry, "E3001") !! return Err(err)
+    e3010: registry_row(registry, "E3010") !! return Err(err)
+    e3011: registry_row(registry, "E3011") !! return Err(err)
+    e0128: registry_row(registry, "E0128") !! return Err(err)
+    e3001_name: e3001.name
+    e3010_name: e3010.name
+    e3011_name: e3011.name
+    e0128_name: e0128.name
+    e3001_what: e3001.what
+    e3010_what: e3010.what
+    e0128_what: e0128.what
     layout_what: if !e3001_what.contains("{{msg}}") { e3001_what } else { "{before_hole(e3001_what)}invalid box layout{after_hole(e3001_what)}" }
     layout: emit("trap_invalid_layout_head", "Stop: {e3001_name}: {layout_what}\n  --> <core.prelude>:0\n", "trap_write_word") !! return Err(err)
     source = "{source}{layout}"
@@ -954,7 +927,7 @@ render_trap_messages: fn(registry: String, routes: String, debug: String) -> Tra
     // diagnostic: no row speaks for it, so it prints one `internal error:`
     // line with no Why, Fix or More. The code word sits between these two literals.
     loop code in ["E2805"] {
-        stage: registry_field(registry, code, "stage") !! return Err(err)
+        stage: (registry_row(registry, code) !! return Err(err)).stage
         if stage.contains("runtime") {
             return Err(generator_fail("{code} is an active runtime row; its stop renders the row, not the host form"))
         }
@@ -969,9 +942,10 @@ render_trap_messages: fn(registry: String, routes: String, debug: String) -> Tra
         if byte_len(code) != 5 || !code.starts_with("E") {
             return Err(generator_fail("{code} is not a five-byte diagnostic code"))
         }
-        name: registry_field(registry, code, "name") !! return Err(err)
-        why: registry_field(registry, code, "why") !! return Err(err)
-        fix: registry_field(registry, code, "fix") !! return Err(err)
+        row: registry_row(registry, code) !! return Err(err)
+        name: row.name
+        why: row.why
+        fix: row.fix
         source = "{source}\n// {code} Why: {why}\n// Fix: {fix}\n"
         head: emit("trap_head_{code.lower()}", "Stop: {name}: ", "trap_write_word") !! return Err(err)
         footer: emit("trap_footer_{code.lower()}", " Why: {why}\n Fix: {fix}\nMore: jet-lang.dev/e/{name}\n", "trap_write_word") !! return Err(err)
@@ -1130,7 +1104,7 @@ plan_error: fn(check: Bool, defects_only: Bool, source_current: Bool, defects_cu
 }
 
 #Test("the private defect rows are the ordinary unreachable prefix and newline words") {
-    registry: files.read(REGISTRY_PATH) !! panic("the registry did not read")
+    registry: diagnostic_registry_rows()
     routes: files.read(ROUTES_PATH) !! panic("the lowering routes did not read")
     debug: files.read(DEBUG_PATH) !! panic("the Debug table did not read")
     outputs: render_trap_messages(registry, routes, debug) !! panic("the trap messages did not render: {err.message}")

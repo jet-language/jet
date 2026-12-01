@@ -19,8 +19,9 @@
 // First the check that holds the compiler's copies of it equal to it: `jet
 // check` of Compiler/JetFoundation/Source/Registry/CoreModules.jet, whose
 // build-time tables read Core.rows and CoreSourceParts.tsv, for those two;
-// CoreSourceRows.jet for Effects.jet, DiagnosticRows.jet for Diagnostics.jet,
-// OwnedTraitRows.jet for Traits.jet
+// `jet check` of Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet,
+// whose build-time rows read it, for Diagnostics.jet; CoreSourceRows.jet for
+// Effects.jet, OwnedTraitRows.jet for Traits.jet
 // and Core/prelude.jet, and Compiler/Toolchain/PreludeSources.jet (the
 // `prelude-sources` step of `jet build Compiler`, run from Compiler/) for
 // Markers.jet, Derives.jet, Errors.jet and Units.jet. Then every Prelude Jet
@@ -50,11 +51,8 @@
 // rows in --check mode, which refuse a package Source/Vocabulary.jet that
 // differs from the package's Vocabulary.tsv, the Core rows in --check
 // mode (Tools/Agent/CoreRows.jet), which refuse a Core.rows or
-// CoreEnumABI.jet that differs from what the Core declarations give, the diagnostic
-// census in --check mode (Tools/Agent/DiagnosticCensus.jet), which refuses a stale
-// Tests/diagnostics_census.tsv and any active code that is dead or shown by no
-// ui snapshot, report fixture or case unless the shrink-only
-// Tests/diagnostics_census_baseline.tsv admits it, the compiler-data ratchet
+// CoreEnumABI.jet that differs from what the Core declarations give, the
+// compiler-data ratchet
 // (Tools/Agent/CompilerData.jet --check, #6793), which refuses a compiler-data
 // source file whose text-keyed lookups, Shared cells or payload enums differ
 // from its Tests/compiler_data.tsv row, the script-pairing guard
@@ -145,7 +143,7 @@ run: fn() {
 // census gives their passes (Tools/Agent/Land.jet LANE_CHECKS), then the
 // known-failing owner check, which the census holds through its guards pass
 // (Tests/Guards/known_failing_owner.jet runs the same tool).
-TREE_CHECKS: [String]{"personal-info", "commit-hygiene", "assembly", "unsafe-ratchet", "vocabulary-rows", "body-tree-rows", "core-rows", "diagnostic-census", "compiler-data", "script-pairing", "known-failing-owner"}
+TREE_CHECKS: [String]{"personal-info", "commit-hygiene", "assembly", "unsafe-ratchet", "vocabulary-rows", "body-tree-rows", "core-rows", "compiler-data", "script-pairing", "known-failing-owner"}
 
 // Run the tree check `name`; one that refuses ends the run with exit 1.
 tree_check: fn(name: String, repo: String) -[Env, Exec, FS, IO, Time.Wait]> () {
@@ -157,7 +155,6 @@ tree_check: fn(name: String, repo: String) -[Env, Exec, FS, IO, Time.Wait]> () {
         name == "vocabulary-rows" -> vocabulary_rows(repo)
         name == "body-tree-rows" -> body_tree_rows(repo)
         name == "core-rows" -> core_rows(repo)
-        name == "diagnostic-census" -> diagnostic_census(repo)
         name == "compiler-data" -> compiler_data(repo)
         name == "script-pairing" -> script_pairing(repo)
         name == "known-failing-owner" -> known_failing_owner(repo)
@@ -285,16 +282,6 @@ core_rows: fn(repo: String) -[Env, Exec, FS, IO]> () {
     check_refused(process.combined_output(rows).trim_end(), "Compiler/Prelude/Core.rows or CoreEnumABI.jet differs from what the Core declarations give (see above; regenerate with jet Tools/Agent/CoreRows.jet --write)")
 }
 
-// The diagnostic census check with $JET, else the `jet` on PATH; it never writes.
-diagnostic_census: fn(repo: String) -[Env, Exec, FS, IO]> () {
-    jet: process.env_nonempty("JET") ?? (process.which("jet") ?? "jet")
-    census: tool_cmd([String]{jet, "Tools/Agent/DiagnosticCensus.jet", "--check"}, repo).run() !! return check_refused("", "{jet} could not run Tools/Agent/DiagnosticCensus.jet: {err}")
-    if census.code == 0 && census.signal == None {
-        return
-    }
-    check_refused(process.combined_output(census).trim_end(), "the diagnostic census refused the tree (see above; regenerate with jet Tools/Agent/DiagnosticCensus.jet --write; a new dead or uncarried code needs its emitter or its ui snapshot, report fixture or case, not a baseline row)")
-}
-
 // The compiler-data ratchet with $JET, else the `jet` on PATH; it never writes.
 compiler_data: fn(repo: String) -[Env, Exec, FS, IO]> () {
     jet: process.env_nonempty("JET") ?? (process.which("jet") ?? "jet")
@@ -395,6 +382,9 @@ PRELUDE_UNCHECKED: "PRELUDE UNCHECKED: needs a seed with the prelude check mode"
 // CoreSourceParts.tsv (Compiler/JetFoundation/Source/CoreDeclarations).
 CORE_DECLARATION_TABLES: "Compiler/JetFoundation/Source/Registry/CoreModules.jet"
 
+// The compiler source whose build-time rows read Diagnostics.jet.
+DIAGNOSTIC_ROWS_READER: "Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet"
+
 // Whether `relative` is a Prelude source LaneCheck checks: a `.jet`, `.rows`
 // or `.tsv` file under Compiler/Prelude other than its package.jet.
 prelude_source: fn(relative: String) -> Bool {
@@ -413,7 +403,7 @@ prelude_generator: fn(name: String, jet: String) -> [String] {
     if name == {
         "Core.rows" | "CoreSourceParts.tsv" -> [String]{jet, "check", CORE_DECLARATION_TABLES}
         "Effects.jet" -> [String]{jet, "Tools/Agent/CoreSourceRows.jet", "--check"}
-        "Diagnostics.jet" -> [String]{jet, "Tools/Agent/DiagnosticRows.jet", "--check"}
+        "Diagnostics.jet" -> [String]{jet, "check", DIAGNOSTIC_ROWS_READER}
         "Traits.jet" | "Core/prelude.jet" -> [String]{jet, "Tools/Agent/OwnedTraitRows.jet", "--check"}
         "Markers.jet" | "Derives.jet" | "Errors.jet" | "Units.jet" | "Facts.jet" -> [String]{jet, "Toolchain/PreludeSources.jet", "--check"}
         else -> [String]{}
@@ -1376,7 +1366,7 @@ first_hit: fn(dir: String, file: String, args: [String], flags: [String]) -[Exec
     assert_eq(prelude_generator("Effects.jet", "/j"), [String]{"/j", "Tools/Agent/CoreSourceRows.jet", "--check"})
     assert_eq(prelude_generator("Core.rows", "/j"), [String]{"/j", "check", CORE_DECLARATION_TABLES})
     assert_eq(prelude_generator("CoreModules.jet", "/j"), [String]{})
-    assert_eq(prelude_generator("Diagnostics.jet", "/j")[1], "Tools/Agent/DiagnosticRows.jet")
+    assert_eq(prelude_generator("Diagnostics.jet", "/j"), [String]{"/j", "check", DIAGNOSTIC_ROWS_READER})
     assert_eq(prelude_generator("Core/prelude.jet", "/j")[1], "Tools/Agent/OwnedTraitRows.jet")
     assert_eq(prelude_generator("Units.jet", "/j")[1], "Toolchain/PreludeSources.jet")
     assert_eq(prelude_generator("Facts.jet", "/j")[1], "Toolchain/PreludeSources.jet")

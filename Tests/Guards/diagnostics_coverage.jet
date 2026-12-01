@@ -4,18 +4,15 @@
 // read the registry rows from their committed homes.
 use dc_files: core.files
 
-// rustc's codes, kept only to classify foreign compiler output
-// The census never counts them as
-// emitted (Tools/Agent/DiagnosticCensus.jet RUSTC_CODES); the i2 test below
-// keeps them out of raise sites and reports.
+// rustc's codes, kept only to classify foreign compiler output. The
+// diagnostic census (Tests/Guards/DiagnosticRegistry/census.jet RUSTC_CODES)
+// never counts them as emitted; the i2 test below keeps them out of raise
+// sites and reports. That census also holds every emitted code to a typed
+// row and every row to an emitter.
 DC_RUSTC_CODES: [String]{"E0061", "E0277", "E0425"}
 
-// The rows the compiler emits nothing for yet, each staged on its owning
-// card; none today.
-DC_SPEC_AHEAD_OF_IMPL: [{code: String, reason: String}]{}
-
-// The generated registry rows and their Prelude source list every code by
-// construction; they are the registry, not an emission site.
+// The registry source and its reader list every code by construction; they
+// are the registry, not an emission site.
 DC_REGISTRY_FILES: [String]{"Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet", "Compiler/Prelude/Diagnostics.jet"}
 
 dc_read: fn(path: String) -> String { dc_files.read(path) !! panic("read {path}: {err}") }
@@ -80,20 +77,6 @@ dc_is_code: fn(code: String) -> Bool {
     if !code.starts_with("E-") && !code.starts_with("L-") { return false }
     words: dc_slice(code, 2, bytes.len()).split("-").to_list()
     words.len() >= 2 && words.all(fn(word) { word != "" && word.bytes().all(fn(byte) { (byte >= (U8{65}) && byte <= (U8{90})) || (byte >= (U8{48}) && byte <= (U8{57})) }) })
-}
-
-// The codes the compiler, package manager and Core sources emit, as the
-// generated census classifies them (Tools/Agent/DiagnosticCensus.jet scans the
-// sources; LaneCheck refuses a stale census).
-dc_emitted_codes: fn() -> [String] {
-    ^codes: [String]{}
-    loop line in dc_read("Tests/diagnostics_census.tsv").split("\n") {
-        if line == "" || line.starts_with("#") { skip }
-        columns: line.split("\t").to_list()
-        if columns.len() == 5 && columns[3] != "dead" { dc_add(^codes, columns[0]) }
-    }
-    assert(codes.len() > 100, "Tests/diagnostics_census.tsv must list the emitted codes")
-    codes
 }
 
 DcRow: struct {
@@ -179,84 +162,6 @@ dc_report_codes: fn(text: String) -> [String] {
         }
     }
     codes
-}
-
-// (I4a): every code the compiler sources
-// emit has a typed registry row.
-#Test("every_emitted_code_has_typed_row") {
-    guards_enter_root()
-    registered: dc_registered_codes()
-    ^missing: [String]{}
-    loop code in dc_emitted_codes() {
-        if !dc_has(registered, code) { missing.push(code) }
-    }
-    missing.sort()
-    assert_eq(missing.join(" "), "")
-}
-
-// compare the one expected-unimplemented
-// baseline with the registry projection. A listed code that is now emitted
-// leaves the list; a listed code that is neither unimplemented nor emitted
-// (its row was deleted) is a missing baseline entry; an unimplemented row the
-// list does not name is unexpected. "" when they agree.
-dc_baseline_failure: fn(listed: [String], unimplemented: [String], emitted: [String]) -> String {
-    ^now_emitted: [String]{}
-    ^missing: [String]{}
-    loop code in listed {
-        if dc_has(emitted, code) { dc_add(^now_emitted, code) } else if !dc_has(unimplemented, code) {
-            dc_add(^missing, code)
-        }
-    }
-    ^unexpected: [String]{}
-    loop code in unimplemented {
-        if !dc_has(listed, code) { dc_add(^unexpected, code) }
-    }
-    now_emitted.sort()
-    missing.sort()
-    unexpected.sort()
-    ^failures: [String]{}
-    if now_emitted.len() > 0 {
-        failures.push("DC_SPEC_AHEAD_OF_IMPL contains now-emitted codes; remove the line for each:\n  {now_emitted.join("\n  ")}")
-    }
-    if missing.len() > 0 {
-        failures.push("DC_SPEC_AHEAD_OF_IMPL is missing baseline entries; restore the line for each:\n  {missing.join("\n  ")}")
-    }
-    if unexpected.len() > 0 {
-        failures.push("Codes registered in the typed rows but never emitted; stage each in DC_SPEC_AHEAD_OF_IMPL with its card:\n  {unexpected.join("\n  ")}")
-    }
-    failures.join("\n")
-}
-
-// a registered row that no source emits is listed with a `staged #<card>`
-// reason, and a listed code that is now emitted must leave the list.
-#Test("registered_unimplemented_codes_are_expected") {
-    guards_enter_root()
-    loop row in DC_SPEC_AHEAD_OF_IMPL {
-        valid: row.reason.starts_with("staged #") && row.reason.count_bytes() > 8 && dc_slice(row.reason, 8, row.reason.count_bytes()).bytes().all(fn(byte) { byte >= (U8{48}) && byte <= (U8{57}) })
-        assert(valid, "{row.code} reason must be `staged #<card>`, got `{row.reason}`")
-    }
-    rows: dc_registered_rows()
-    emitted: dc_emitted_codes()
-    ^unimplemented: [String]{}
-    loop row in rows {
-        if !dc_has(emitted, row.code) {
-            dc_add(^unimplemented, row.code)
-        }
-    }
-    assert_eq(dc_baseline_failure(DC_SPEC_AHEAD_OF_IMPL.map(fn(row) { row.code }), unimplemented, emitted), "")
-}
-
-// the baseline comparison refuses a
-// removed entry, an added row and a substitution, and passes when they agree.
-#Test("coverage_baseline_rejects_removal_addition_and_substitution") {
-    guards_enter_root()
-    baseline: [String]{"E2101", "E3001"}
-    emitted: [String]{}
-    assert_eq(dc_baseline_failure(baseline, ["E2101"], emitted), "DC_SPEC_AHEAD_OF_IMPL is missing baseline entries; restore the line for each:\n  E3001")
-    assert_eq(dc_baseline_failure(["E2101"], ["E2101", "E3001"], emitted), "Codes registered in the typed rows but never emitted; stage each in DC_SPEC_AHEAD_OF_IMPL with its card:\n  E3001")
-    assert_eq(dc_baseline_failure(baseline, ["E2101", "E4000"], emitted), "DC_SPEC_AHEAD_OF_IMPL is missing baseline entries; restore the line for each:\n  E3001\nCodes registered in the typed rows but never emitted; stage each in DC_SPEC_AHEAD_OF_IMPL with its card:\n  E4000")
-    assert_eq(dc_baseline_failure(baseline, baseline, emitted), "")
-    assert_eq(dc_baseline_failure(baseline, ["E2101"], ["E3001"]), "DC_SPEC_AHEAD_OF_IMPL contains now-emitted codes; remove the line for each:\n  E3001")
 }
 
 // (I2): rustc codes never become Jet
