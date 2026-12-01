@@ -525,7 +525,8 @@ sema_check_registration_module_test: fn(environment: SemaScopeEnvironment, progr
                     if checked_test.function.in_place() == .Val(fn_body) {
                         body_tree_remap_types(^fn_body.tree, remap)
                     }
-                    sema_remap_comptime_requests_from(^checked_test.comptime_requests, 0, remap)
+                    ^recorded: [SemaRecordedCall]{}
+                    sema_remap_check_rows(remap, ^checked_test.comptime_requests, 0, ^checked_test.comptime_body_sources, ^recorded)
                 }
             }
             loop fact in checked_test.call_facts { module_result.call_facts.push(fact) }
@@ -640,7 +641,7 @@ sema_check_registration_top_level_declared: fn(declaration: Func, module_index_v
                     scopes.type_delta = [InternerDelta]{}
                     ^stub: sema_keep_going_registered_stub(declaration, memory_plan, None, owner_id, TFuncKind.TopLevel, false, ^environment, program, ^scopes, host_hooks)
                     if stub.in_place() == .Val(trapped) {
-                        sema_drain_scope_delta(program, ^result.type_delta, ^scopes, ^trapped.value, ^result.comptime_requests, result.comptime_requests.len())
+                        sema_drain_scope_delta(program, ^result.type_delta, ^scopes, ^trapped, ^result.comptime_requests, result.comptime_requests.len())
                     } else { scopes.type_delta = [InternerDelta]{} }
                     sema_keep_going_push_stub(stub, "function `{function_name}`", "comptime-checked body is incomplete", ^result.functions, ^result.incomplete_reasons)
                 } else {
@@ -695,7 +696,7 @@ sema_check_registration_top_level_declared: fn(declaration: Func, module_index_v
             if capturing {
                 checked = sema_core_body_capture(program, owner_id, checked, scopes.type_delta, ^result.diagnostics, check_diagnostic_start, ^function_call_facts, ^function_comptime_requests, ^function_name_references, ^result.core_bodies)
             }
-            sema_drain_scope_delta(program, ^result.type_delta, ^scopes, ^checked.value, ^function_comptime_requests, 0)
+            sema_drain_scope_delta(program, ^result.type_delta, ^scopes, ^checked, ^function_comptime_requests, 0)
             result.comptime_body_sources.extend(checked.comptime_body_sources.move())
             result.compute_facts.push(checked.compute_facts)
             result.recorded_calls.extend(checked.recorded_calls.move())
@@ -718,7 +719,7 @@ sema_check_registration_top_level_declared: fn(declaration: Func, module_index_v
                     scopes.type_delta = [InternerDelta]{}
                     ^trap: sema_keep_going_trap_references(^function_name_references, 0, checked, sema_keep_going_registered_stub(declaration, memory_plan, memory_position, owner_id, TFuncKind.TopLevel, false, ^environment, program, ^scopes, host_hooks))
                     if trap.in_place() == .Val(trapped) {
-                        sema_drain_scope_delta(program, ^result.type_delta, ^scopes, ^trapped.value, ^result.comptime_requests, result.comptime_requests.len())
+                        sema_drain_scope_delta(program, ^result.type_delta, ^scopes, ^trapped, ^result.comptime_requests, result.comptime_requests.len())
                     } else { scopes.type_delta = [InternerDelta]{} }
                     result.name_references.extend(function_name_references)
                     sema_keep_going_push_stub(trap, "function `{function_name}`", cause, ^result.functions, ^result.incomplete_reasons)
@@ -731,7 +732,7 @@ sema_check_registration_top_level_declared: fn(declaration: Func, module_index_v
                 scopes.type_delta = [InternerDelta]{}
                 ^trap: sema_keep_going_trap_references(^function_name_references, 0, checked, sema_keep_going_registered_stub(declaration, memory_plan, memory_position, owner_id, TFuncKind.TopLevel, false, ^environment, program, ^scopes, host_hooks))
                 if trap.in_place() == .Val(trapped) {
-                    sema_drain_scope_delta(program, ^result.type_delta, ^scopes, ^trapped.value, ^result.comptime_requests, result.comptime_requests.len())
+                    sema_drain_scope_delta(program, ^result.type_delta, ^scopes, ^trapped, ^result.comptime_requests, result.comptime_requests.len())
                 } else { scopes.type_delta = [InternerDelta]{} }
                 result.name_references.extend(function_name_references)
                 sema_keep_going_push_stub(trap, "function `{function_name}`", cause, ^result.functions, ^result.incomplete_reasons)
@@ -789,7 +790,7 @@ sema_check_registration_method: fn(method: SemaMethodJob, declaration: Func, mod
                 scopes.type_delta = [InternerDelta]{}
                 ^stub: sema_check_registered_method_stub(declaration, memory_plan, owner_id, original_kind, raw_protocol_return, ^environment, program, ^scopes, host_hooks)
                 if stub.in_place() == .Val(trapped) {
-                    sema_drain_scope_delta(program, ^type_delta, ^scopes, ^trapped.value, ^comptime_requests, comptime_requests.len())
+                    sema_drain_scope_delta(program, ^type_delta, ^scopes, ^trapped, ^comptime_requests, comptime_requests.len())
                 } else { scopes.type_delta = [InternerDelta]{} }
                 sema_keep_going_push_stub(stub, label, "comptime-checked body is incomplete", ^functions, ^reasons)
             } else { reasons.push("{label}: comptime-checked body is incomplete") }
@@ -852,7 +853,7 @@ sema_check_registration_method: fn(method: SemaMethodJob, declaration: Func, mod
     if capturing {
         checked = sema_core_body_capture(program, owner_id, checked, scopes.type_delta, ^diagnostics, function_diagnostic_start, ^function_call_facts, ^function_comptime_requests, ^function_name_references, ^core_bodies)
     }
-    sema_drain_scope_delta(program, ^type_delta, ^scopes, ^checked.value, ^function_comptime_requests, 0)
+    sema_drain_scope_delta(program, ^type_delta, ^scopes, ^checked, ^function_comptime_requests, 0)
     memory_complete: owned_input.memory_complete
     owner_generic_complete: owned_input.owner_generic_complete
     // A failed check under keep-going always lowers as its trap (or records
@@ -863,7 +864,7 @@ sema_check_registration_method: fn(method: SemaMethodJob, declaration: Func, mod
         scopes.type_delta = [InternerDelta]{}
         keep_going_stub = sema_keep_going_trap_references(^function_name_references, 0, checked, sema_keep_going_registered_stub(declaration, memory_plan, owned_input.memory_position, owner_id, owned_input.function_kind, raw_protocol_return, ^environment, program, ^scopes, host_hooks))
         if keep_going_stub.in_place() == .Val(trapped) {
-            sema_drain_scope_delta(program, ^type_delta, ^scopes, ^trapped.value, ^function_comptime_requests, function_comptime_requests.len())
+            sema_drain_scope_delta(program, ^type_delta, ^scopes, ^trapped, ^function_comptime_requests, function_comptime_requests.len())
         } else { scopes.type_delta = [InternerDelta]{} }
     }
     scopes.location_function = previous_location

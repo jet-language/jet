@@ -43,6 +43,7 @@ use jet_foundation.[
     InternerMarks,
     Name,
     body_tree_remap_types,
+    comptime_value_remap_types,
     delta_merge_delta,
     interner_empty,
     type_kind,
@@ -115,23 +116,61 @@ sema_merge_module_type_deltas: fn(graph: ^SemaRegistrationGraph, modules: ^[Sema
     }
 }
 
-sema_remap_comptime_requests_from: fn(requests: ^[SemaComptimeRequest], from: Int, remap: InternerRemap) {
+// Renumbers through `remap` every worker-local TypeID a check's rows hold
+// beside its bodies (whose trees body_tree_remap_types renumbers): the
+// argument values and DSL evaluations of `requests` from `requests_from`
+// on, and every compile-time value of `sources` (a site's prepared locals,
+// a heard call's marker value and call row, SemaCallRuleHeard) and of
+// `recorded` (Calls/Recorded.jet). A TypeId a check makes for a type its
+// own delta holds names the delta's row, so every delta merge
+// (interner_merge_delta, delta_merge_delta) renumbers the rows of the
+// checks whose delta it merges through this one function, or a stale
+// handle names another type once the rows move:
+// sema_drain_scope_delta (one body's check into its module's delta),
+// sema_merge_module_type_deltas (a module's delta into the interner), the
+// test bodies of sema_check_registration_module_test, the snapshot check
+// of CheckProgram.jet, the generic site instances of
+// sema_fact_instance_constants, and the driver's comptime function and
+// item checks (Pipeline.jet jet_driver_comptime_merge_fn_delta,
+// sema_remap_comptime_item_check). JET_RECHECK_VERIFY finds a merge
+// that misses it: the full recheck's rows name the merged rows.
+sema_remap_check_rows: fn(remap: InternerRemap, requests: ^[SemaComptimeRequest], requests_from: Int, sources: ^[SemaComptimeBodySource], recorded: ^[SemaRecordedCall]) {
     if remap.types.len() == 0 {
         return
     }
-    loop i in from..<requests.len() {
+    loop i in requests_from..<requests.len() {
+        loop arg in 0..<requests[i].args.len() { comptime_value_remap_types(^requests[i].args[arg], remap) }
         if requests[i].dsl.in_place() == .Val(eval) {
             body_tree_remap_types(^eval.expression.tree, remap)
         }
     }
+    loop i in 0..<sources.len() {
+        loop local in 0..<sources[i].prepared.len() {
+            comptime_value_remap_types(^sources[i].prepared[local].value, remap)
+        }
+        if sources[i].rule.in_place() == .Val(rule) {
+            comptime_value_remap_types(^rule.value, remap)
+            loop at in 0..<rule.call.types.len() { comptime_value_remap_types(^rule.call.types[at], remap) }
+            loop at in 0..<rule.call.values.len() { comptime_value_remap_types(^rule.call.values[at], remap) }
+            loop at in 0..<rule.call.functions.len() { comptime_value_remap_types(^rule.call.functions[at], remap) }
+            loop at in 0..<rule.call.written.len() { comptime_value_remap_types(^rule.call.written[at], remap) }
+        }
+    }
+    loop i in 0..<recorded.len() { comptime_value_remap_types(^recorded[i].call, remap) }
 }
 
-// Renumbers a comptime item request's worker-local TypeIDs through `remap`:
-// its expression and the checked-text requests its check published (a
-// checked literal inside the item's expression).
-sema_remap_comptime_item_request: fn(request: ^SemaComptimeItemRequest, remap: InternerRemap) {
-    body_tree_remap_types(^request.expression.tree, remap)
-    sema_remap_comptime_requests_from(^request.calls, 0, remap)
+// Renumbers a comptime item check's worker-local TypeIDs through `remap`:
+// its request's expression and the checked-text requests its check
+// published (a checked literal inside the item's expression), and the value
+// a precheck folded from that expression (sema_comptime_precheck_fold).
+sema_remap_comptime_item_check: fn(check: ^SemaComptimeItemCheck, remap: InternerRemap) {
+    if check.folded.in_place() == .Val(value) { comptime_value_remap_types(^value, remap) }
+    if check.request.in_place() == .Val(request) {
+        body_tree_remap_types(^request.expression.tree, remap)
+        ^sources: [SemaComptimeBodySource]{}
+        ^recorded: [SemaRecordedCall]{}
+        sema_remap_check_rows(remap, ^request.calls, 0, ^sources, ^recorded)
+    }
 }
 
 sema_interner_remap_empty: fn() -> InternerRemap {
@@ -149,7 +188,10 @@ sema_merge_delta_into: fn(program: SemaProgramTables, target: ^[InternerDelta], 
     delta_merge_delta(graph.interner, ^target[0], ^delta)
 }
 
-sema_drain_scope_delta: fn(program: SemaProgramTables, target: ^[InternerDelta], scopes: ^SemaScopeTable, fn_body: ^FnBody?, requests: ^[SemaComptimeRequest], req_from: Int) {
+// Merges the type delta of one body's check (`scopes`) into `target` and
+// renumbers what the check holds that names its rows: its body and rows
+// (sema_remap_check_rows), with `requests` from `req_from` on.
+sema_drain_scope_delta: fn(program: SemaProgramTables, target: ^[InternerDelta], scopes: ^SemaScopeTable, checked: ^SemaFunctionResult, requests: ^[SemaComptimeRequest], req_from: Int) {
     if scopes.type_delta.len() == 0 {
         return
     }
@@ -159,8 +201,8 @@ sema_drain_scope_delta: fn(program: SemaProgramTables, target: ^[InternerDelta],
     delta: scopes.type_delta.pop() ?? return
     remap: sema_merge_delta_into(program, ^target, delta.move())
     if remap.types.len() > 0 {
-        if fn_body.in_place() == .Val(body) { body_tree_remap_types(^body.tree, remap) }
-        sema_remap_comptime_requests_from(^requests, req_from, remap)
+        if checked.value.in_place() == .Val(body) { body_tree_remap_types(^body.tree, remap) }
+        sema_remap_check_rows(remap, ^requests, req_from, ^checked.comptime_body_sources, ^checked.recorded_calls)
     }
 }
 
@@ -171,7 +213,7 @@ sema_remap_module_types: fn(module_result: ^SemaGraphModuleResult, remap: Intern
     loop i in 0..<module_result.functions.len() {
         body_tree_remap_types(^module_result.functions[i].tree, remap)
     }
-    sema_remap_comptime_requests_from(^module_result.comptime_requests, 0, remap)
+    sema_remap_check_rows(remap, ^module_result.comptime_requests, 0, ^module_result.comptime_body_sources, ^module_result.recorded_calls)
 }
 
 // One body pass over `graph`, which moves into the pass's program tables:
