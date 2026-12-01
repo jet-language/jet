@@ -1056,6 +1056,16 @@ sema_fact_build_read: fn(base: Expr, member: String, span: Span, expected: Type?
     // Snapshot: a lone program's check has no build facts to read.
     if program.registration_graph.mode == .Snapshot { return sema_fact_read_unhandled() }
     graph: program.registration_graph
+    // A workspace check's other root is the package being built for its
+    // own modules: they read its name and version (sema_root_package).
+    if (path == "#package.name" || path == "#package.version") && environment.package_identity != graph.package_identity && sema_root_package(graph, environment.package_identity) {
+        package: loop module_row in graph.modules {
+            if module_row.package_identity == environment.package_identity { break module_row.package }
+        } ?? return sema_fact_read_unhandled()
+        text: if path == "#package.name" { package.name } else { package.version }
+        prepared: sema_fact_prepared_expr(TComptimeValue.String{value: text}, Type.String, span, environment, program, ^context) ?? return sema_fact_read_failed()
+        return SemaFactReadCheck{handled: true, value: sema_expr_expected(prepared, expected, environment, program, ^diagnostics)}
+    }
     resolved: sema_fact_build_value(path, graph.build_facts, graph.target_machine) ?? return sema_fact_read_unhandled()
     prepared: sema_fact_prepared_expr(resolved.value, resolved.ty, span, environment, program, ^context) ?? return sema_fact_read_failed()
     SemaFactReadCheck{handled: true, value: sema_expr_expected(prepared, expected, environment, program, ^diagnostics)}

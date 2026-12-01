@@ -313,7 +313,7 @@ sema_liveness_structure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMod
     ^candidates: SemaLivenessCandidates{ids: [U32:Int]{}, rows: [SemaLivenessCandidate]{}, reached: [Bool]{}}
     loop (module_index, module_row) in graph.modules {
         if module_row.source_origin != SemaSourceOrigin.Snapshot { skip }
-        is_entry: module_row.module_identity == graph.entry_module_identity
+        is_entry: sema_entry_module(graph, module_row.module_identity)
         loop function in module_row.functions {
             symbol: function.symbol
             if symbol.visibility > 1 || sema_liveness_ignored(sema_inline_member_source_name(symbol.name)) || symbol.span.start >= symbol.span.end {
@@ -563,16 +563,21 @@ sema_liveness_field_slot: fn(owner: SymbolID, field: Name) -> Int {
     (Int{owner.id} << 32) | name_index(field)
 }
 
-// The package of the entry module when it declares `run`: an application,
-// whose public members no outside consumer can read.
-sema_liveness_application: fn(graph: SemaRegistrationGraph) -> String? {
+// The package of each entry module that declares `run` (one per root of a
+// workspace check, sema_entry_module): an application, whose public
+// members no outside consumer can read.
+sema_liveness_application: fn(graph: SemaRegistrationGraph) -> [String] {
+    ^applications: [String]{}
     loop module_row in graph.modules {
-        if module_row.module_identity != graph.entry_module_identity { skip }
+        if !sema_entry_module(graph, module_row.module_identity) { skip }
         loop function in module_row.functions {
-            if function.declaration.name == "run" { return Val(module_row.package_identity) }
+            if function.declaration.name == "run" {
+                applications.push(module_row.package_identity)
+                break
+            }
         }
     }
-    None
+    applications
 }
 
 // Each named type `ty` holds, by last name segment.
@@ -995,7 +1000,7 @@ sema_liveness_member_uses_range: fn(graph: SemaRegistrationGraph, modules: [Sema
             }
             sema_liveness_member_body_uses(graph.interner, function, ^uses)
             // A failure the entry `run` returns is shown when it escapes.
-            if function.name == "run" && module_row.module_identity == graph.entry_module_identity && function.failure_carrier == .Result(_, error) {
+            if function.name == "run" && sema_entry_module(graph, module_row.module_identity) && function.failure_carrier == .Result(_, error) {
                 sema_liveness_type_names(error, ^uses.read_types)
             }
             loop node in function.tree.nodes {
@@ -1202,13 +1207,13 @@ sema_liveness_carries_marker: fn(type_markers: [Marker], derives: [NamedSpan], m
     false
 }
 
-sema_liveness_unused_members: fn(graph: SemaRegistrationGraph, module_index: Int, application: String?, uses: SemaLivenessMemberUses, verdicts: ^[SemaLivenessVerdict]) -[Mem.Alloc]> {
+sema_liveness_unused_members: fn(graph: SemaRegistrationGraph, module_index: Int, application: [String], uses: SemaLivenessMemberUses, verdicts: ^[SemaLivenessVerdict]) -[Mem.Alloc]> {
     // The program's own compiler index reflects every member.
     if uses.program_index {
         return
     }
     module_row: graph.modules[module_index]
-    judge_pub: if application == .Val(package) { package == module_row.package_identity } else { false }
+    judge_pub: application.contains(module_row.package_identity)
     loop nominal in module_row.nominals {
         if nominal.compiler_owned || nominal.generated_provenance != None { skip }
         type_name: sema_call_reflection_leaf_name(sema_inline_member_source_name(nominal.symbol.name))

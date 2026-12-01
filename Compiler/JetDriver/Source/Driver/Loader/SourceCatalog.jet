@@ -154,9 +154,21 @@ jet_driver_build_source_catalog: fn(request: JetDriverCompileRequest) -> JetDriv
         }
         packages.push(package)
     }
-    if packages.len() > 0 && packages[0].layers.len() == 0 {
-        if snapshot.workspace_manifest == .Val(ws_manifest) {
-            packages[0].layers = jet_driver_read_workspace_layers(ws_manifest.path, ws_manifest.source, ^diagnostics)
+    // The entry package, and each other root of a workspace check, inherit
+    // the workspace's `layers:` when they write none.
+    if snapshot.workspace_manifest == .Val(ws_manifest) {
+        ^inheriting: [Int]{}
+        loop index in 0..<packages.len() {
+            if index >= snapshot.roots.len() || packages[index].layers.len() > 0 { skip }
+            root_identity: snapshot.roots[index].identity
+            co_root: loop co_entry in snapshot.co_entries {
+                if co_entry.root_identity == root_identity { break true }
+            } ?? false
+            if index == 0 || co_root { inheriting.push(index) }
+        }
+        if inheriting.len() > 0 {
+            layers: jet_driver_read_workspace_layers(ws_manifest.path, ws_manifest.source, ^diagnostics)
+            loop index in inheriting { packages[index].layers = layers.copy() }
         }
     }
     jet_driver_resolve_package_dependencies(^packages, snapshot, ^diagnostics)
@@ -266,6 +278,30 @@ jet_driver_build_source_catalog: fn(request: JetDriverCompileRequest) -> JetDriv
     if !entry_unit_found {
         diagnostics.push(jet_driver_diagnostic_without_span("E0603", "the entry file is not a Jet source in the selected package root", "compilation begins from one checked `.jet` file", "select a source file from the authorized package root"))
     }
+    // Each other root of a workspace check: its package, and its entry a
+    // source unit of its own root. A root whose package can't share the
+    // entry package's graph is deferred to the next compile.
+    ^co_root_packages: [String]{}
+    ^deferred_entries: [String]{}
+    loop co_entry in snapshot.co_entries {
+        ^co_row: -1
+        loop root_index in 0..<snapshot.roots.len() {
+            if snapshot.roots[root_index].identity == co_entry.root_identity { co_row = root_index }
+        }
+        if co_row >= 0 && entry_root_index == .Val(entry_row) && !jet_driver_root_shares_graph(packages[entry_row], packages[co_row]) {
+            co_root_packages.push("")
+            deferred_entries.push(co_entry.entry_path)
+            skip
+        }
+        co_display: jet_driver_display_path(entry_root, co_entry.entry_path)
+        co_found: loop unit in source_units {
+            if unit.path == co_display && unit.root_identity == co_entry.root_identity { break true }
+        } ?? false
+        if co_row < 0 || !co_found {
+            diagnostics.push(jet_driver_diagnostic_without_span("E0603", "the entry file is not a Jet source in the selected package root", "compilation begins from one checked `.jet` file", "select a source file from the authorized package root"))
+        }
+        co_root_packages.push(if co_row >= 0 { packages[co_row].identity } else { "" })
+    }
     // Handwritten code uses what its `build: fn` generates by name (spec
     // "Programmable builds"): in a package without a manifest, or whose
     // manifest is its entry file's inline `package: { … }` block, the entry
@@ -293,9 +329,21 @@ jet_driver_build_source_catalog: fn(request: JetDriverCompileRequest) -> JetDriv
         packages: packages,
         source_units: source_units,
         entry_package_identity: entry_package_identity,
+        co_root_packages: co_root_packages,
+        deferred_entries: deferred_entries,
         diagnostics: diagnostics,
         complete: !jet_driver_has_errors(diagnostics),
     }
+}
+
+// Whether root package `other` can share one module graph with the entry
+// package `entry` in a workspace check: the graph holds once the facts a
+// build of the whole graph reads from its root package (the `deny` row every
+// root's modules are bound by, the `purposes:` every call is checked
+// against, and the header markers whose rules run over the entry package),
+// so the two must agree on them.
+jet_driver_root_shares_graph: fn(entry: JetDriverPackageInfo, other: JetDriverPackageInfo) -> Bool {
+    entry.authority_deny == other.authority_deny && entry.purposes == other.purposes && other.markers.len() == 0
 }
 
 jet_driver_push_source_file: fn(files: ^[SourceFile], file: SourceFile) {

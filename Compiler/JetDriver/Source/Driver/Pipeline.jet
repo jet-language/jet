@@ -473,17 +473,21 @@ jet_driver_module_display: fn(relative_path: String) -> String {
 // errors fails the importer once per dependency package: its own errors are
 // reported inline, followed by one E0626 naming the package and the check
 // that owns it. A dependency's warnings stay with its own check. A lint the
-// entry package's `policy.lints.deny` names fails the build as E1293.
-jet_driver_summarize_dependency_reports: fn(load: JetDriverLoadResult, diagnostics: ^^[Diagnostic]) -> [Diagnostic] {
-    ^entry_root: ""
-    ^entry_deny: [String]{}
-    loop package in load.packages {
-        if package.identity == load.package_identity {
-            entry_root = package.root_path
-            entry_deny = package.policy_lints_deny
-        }
+// entry package's `policy.lints.deny` names fails the build as E1293. A
+// workspace check (JetDriverLoadResult.co_roots) reports each root as its
+// own check: the result's first row is the entry package's, then one row
+// per other root, each holding its own package's diagnostics and its
+// closure's failing dependencies, every source path displayed from that
+// root's package root.
+jet_driver_summarize_dependency_reports: fn(load: JetDriverLoadResult, diagnostics: ^^[Diagnostic]) -> [[Diagnostic]] {
+    ^roots: [Int]{jet_driver_entry_package_index(load) ?? -1}
+    loop co_root in load.co_roots {
+        roots.push(loop (index, package) in load.packages {
+            if package.identity == co_root.package_identity { break index }
+        } ?? -1)
     }
-    ^kept: [Diagnostic]{}
+    entry_root: if roots[0] >= 0 { load.packages[roots[0]].root_path } else { "" }
+    ^kept: [loop _ in roots { [Diagnostic]{} }]
     ^held: [Diagnostic]{}
     ^held_owners: [Int]{}
     ^failing: [Bool]{}
@@ -501,10 +505,16 @@ jet_driver_summarize_dependency_reports: fn(load: JetDriverLoadResult, diagnosti
             owner = index
             owner_length = package.root_path.len()
         }
-        if owner < 0 || load.packages[owner].identity == load.package_identity || load.packages[owner].identity.starts_with("source-root:") {
-            if diagnostic.severity == DIAGNOSTIC_LINT && pkg_lint_policy_is_denied(entry_deny, diagnostic.code) {
-                kept.push(pkg_lint_e1293(diagnostic))
-            } else { kept.push(diagnostic) }
+        ^row: if owner < 0 || load.packages[owner].identity.starts_with("source-root:") { 0 } else { -1 }
+        if owner >= 0 && row < 0 {
+            loop (at, root) in roots {
+                if root == owner { row = at }
+            }
+        }
+        if row >= 0 {
+            deny: if roots[row] >= 0 { load.packages[roots[row]].policy_lints_deny } else { [String]{} }
+            placed: jet_driver_root_displayed(diagnostic, entry_root, load, roots[row])
+            kept[row].push(if placed.severity == DIAGNOSTIC_LINT && pkg_lint_policy_is_denied(deny, placed.code) { pkg_lint_e1293(placed) } else { placed })
             skip
         }
         if diagnostic.severity != DIAGNOSTIC_ERROR { skip }
@@ -512,16 +522,66 @@ jet_driver_summarize_dependency_reports: fn(load: JetDriverLoadResult, diagnosti
         held.push(diagnostic)
         held_owners.push(owner)
     }
-    loop index in 0..<load.packages.len() {
-        if !failing[index] { skip }
-        loop (position, diagnostic) in held {
-            if held_owners[position] == index { kept.push(diagnostic) }
+    loop (at, root) in roots {
+        // One root reaches every loaded package (an empty `reached`); a
+        // workspace check's root reaches its dependency closure.
+        reached: if roots.len() == 1 || root < 0 { [Bool]{} } else { jet_driver_package_closure(load.packages, root) }
+        display_root: if root >= 0 { load.packages[root].root_path } else { entry_root }
+        loop index in 0..<load.packages.len() {
+            if !failing[index] || (reached.len() > 0 && !reached[index]) { skip }
+            loop (position, diagnostic) in held {
+                if held_owners[position] == index { kept[at].push(jet_driver_root_displayed(diagnostic, entry_root, load, root)) }
+            }
+            package: load.packages[index]
+            shown_root: jet_driver_display_path(display_root, package.root_path)
+            kept[at].push(jet_driver_diagnostic_without_span("E0626", "Dependency package `{package.name}` has errors", "a dependency package is checked as its own package; its errors, shown above, fail every package that imports it", "fix the errors shown above; `jet check {shown_root}` checks that package on its own"))
         }
-        package: load.packages[index]
-        root: jet_driver_display_path(entry_root, package.root_path)
-        kept.push(jet_driver_diagnostic_without_span("E0626", "Dependency package `{package.name}` has errors", "a dependency package is checked as its own package; its errors, shown above, fail every package that imports it", "fix the errors shown above; `jet check {root}` checks that package on its own"))
     }
     kept
+}
+
+// Whether each package of `packages` is `root` or in its dependency closure.
+jet_driver_package_closure: fn(packages: [JetDriverPackageInfo], root: Int) -> [Bool] {
+    ^reached: [loop _ in packages { false }]
+    ^queue: [Int]{root}
+    reached[root] = true
+    ^at: 0
+    loop at < queue.len() {
+        loop dependency in packages[queue[at]].dependencies {
+            target: dependency.target_root_index
+            if target < 0 || target >= reached.len() || reached[target] { skip }
+            reached[target] = true
+            queue.push(target)
+        }
+        at += 1
+    }
+    reached
+}
+
+// `diagnostic` with its source paths displayed from package `root`'s root
+// instead of the entry package's (`entry_root`), for a workspace check's
+// other root; the entry package's own and a generated source's keep theirs.
+jet_driver_root_displayed: fn(diagnostic: ^^Diagnostic, entry_root: String, load: JetDriverLoadResult, root: Int) -> Diagnostic {
+    if root < 0 || load.packages[root].identity == load.package_identity { return diagnostic }
+    root_path: load.packages[root].root_path
+    ^placed: diagnostic
+    if placed.source_path == .Val(path) { placed.source_path = Val(jet_driver_redisplay_path(path, entry_root, root_path)) }
+    if placed.edit == .Val(edit) && edit.path == .Val(path) {
+        ^moved: edit
+        moved.path = Val(jet_driver_redisplay_path(path, entry_root, root_path))
+        placed.edit = Val(moved)
+    }
+    loop index in 0..<placed.fix_edits.len() {
+        if placed.fix_edits[index].path == .Val(path) { placed.fix_edits[index].path = Val(jet_driver_redisplay_path(path, entry_root, root_path)) }
+    }
+    placed
+}
+
+// Display path `path` of `entry_root` as `root` displays it; a generated
+// source's path (`<build-generated>/…`) names no root and stays.
+jet_driver_redisplay_path: fn(path: String, entry_root: String, root: String) -> String {
+    if path.starts_with("<") { return path.copy() }
+    jet_driver_display_path(root, jet_driver_physical_path(entry_root, path))
 }
 
 // Downstream unresolved-name/function/private-item/module-as-value reports
@@ -813,15 +873,29 @@ jet_driver_compile_result: fn(
     summarized: jet_driver_summarize_dependency_reports(load, raw_diagnostics.move())
     ^shown: [Diagnostic]{}
     ^advice: [Diagnostic]{}
-    loop diagnostic in summarized.move() {
-        if diagnostic_is_report(diagnostic) {
-            advice.push(diagnostic)
+    ^co_root_reports: [JetDriverRootReport]{}
+    loop (row, reported) in summarized.move() {
+        ^row_shown: [Diagnostic]{}
+        ^row_advice: [Diagnostic]{}
+        loop diagnostic in reported.move() {
+            if diagnostic_is_report(diagnostic) {
+                row_advice.push(diagnostic)
+                skip
+            }
+            row_shown.push(diagnostic)
+        }
+        if row == 0 {
+            shown = row_shown.move()
+            advice = row_advice.move()
             skip
         }
-        shown.push(diagnostic)
+        root: load.co_roots[row - 1]
+        co_root_reports.push(JetDriverRootReport{package_identity: root.package_identity, entry_path: root.entry_path, run_member_paths: root.run_member_paths, diagnostics: row_shown.move(), advice: row_advice.move()})
     }
     JetDriverCompileResult{
         diagnostics: shown,
+        co_root_reports: co_root_reports,
+        deferred_entries: load.deferred_entries,
         advice: advice,
         generated_source_files: load.generated_source_files,
         package_identity: load.package_identity,
@@ -7294,12 +7368,13 @@ jet_driver_loaded_identity_counts: fn(modules: [JetDriverLoadedModule]) -> [U32:
 }
 
 // Each loaded package's authority, runtime ceiling and edition. The
-// organization's denial rides on the root package's row, the row whose
+// organization's denial rides on each root package's row (the entry
+// package's, and each other root's in a workspace check), the rows whose
 // modules a package denial binds.
 jet_driver_registration_package_policies: fn(request: JetDriverCompileRequest, load: JetDriverLoadResult) -> [SemaRegistrationPackagePolicy] {
     ^package_policies: [SemaRegistrationPackagePolicy]{}
     loop package in load.packages {
-        root: package.identity == load.package_identity
+        root: jet_driver_is_root_package(load, package.identity)
         package_policies.push(
             SemaRegistrationPackagePolicy{
                 package_identity: package.identity,
@@ -7317,27 +7392,63 @@ jet_driver_registration_package_policies: fn(request: JetDriverCompileRequest, l
     package_policies
 }
 
+// Whether `identity` is a root package of `load`: the entry package, or
+// another root of a workspace check (JetDriverLoadResult.co_roots).
+jet_driver_is_root_package: fn(load: JetDriverLoadResult, identity: String) -> Bool {
+    if identity == load.package_identity { return true }
+    loop co_root in load.co_roots {
+        if co_root.package_identity == identity { return true }
+    }
+    false
+}
+
+// Exchanges the entry root of `load` (its package and entry module) with
+// its other root `co_roots[at]`, so a check that asks the root of a load
+// (its entry, its effect budget) answers for that root; a second call
+// restores `load`.
+jet_driver_swap_root: fn(load: ^JetDriverLoadResult, at: Int) {
+    package: load.package_identity.copy()
+    entry_module: load.entry_module_identity
+    load.package_identity = load.co_roots[at].package_identity.copy()
+    load.entry_module_identity = load.co_roots[at].entry_module_identity
+    load.co_roots[at].package_identity = package
+    load.co_roots[at].entry_module_identity = entry_module
+}
+
 // The expert effects each package of `load` names, written onto its row of
 // `policies` (one row per loaded package, in load order). The main package
 // holds the expert entries of its own `allow` row; a dependency holds only
 // those the main package's `authority.grants` line lends it, by the name a
 // manifest writes it under, never by its own `allow` row. The denials that
-// bind them are the rows' own (sema_effects_check_modules).
+// bind them are the rows' own (sema_effects_check_modules). In a workspace
+// check each root is a main package, and lends its grants to its own
+// dependency closure.
 jet_driver_expert_policies: fn(policies: ^[SemaRegistrationPackagePolicy], load: JetDriverLoadResult) {
     root_index: jet_driver_entry_package_index(load) ?? return
-    root: load.packages[root_index]
+    ^lenders: [Int]{root_index}
+    loop co_root in load.co_roots {
+        loop (index, package) in load.packages {
+            if package.identity == co_root.package_identity && !lenders.contains(index) { lenders.push(index) }
+        }
+    }
+    // Which packages each lender reaches (jet_driver_package_closure); none
+    // for one root, which reaches every package.
+    reaches: if lenders.len() == 1 { [[Bool]]{} } else { [loop lender in lenders { jet_driver_package_closure(load.packages, lender) }] }
     ^names: JetDriverDependencyNames{}
     dependency_count: jet_driver_dependency_roots(load, ^names)
     loop (index, package) in load.packages {
         if index >= policies.len() { break }
-        if index == root_index {
-            policies[index].expert_held = root.authority_allow ?? [String]{}
+        if lenders.contains(index) {
+            policies[index].expert_held = package.authority_allow ?? [String]{}
             skip
         }
         if dependency_count == 0 { skip }
         name: jet_driver_dependency_name(names, package.identity) ?? skip
-        loop grant in root.authority_grants {
-            if grant.package == name { policies[index].expert_held = grant.rights }
+        loop (at, lender) in lenders {
+            if reaches.len() > 0 && !reaches[at][index] { skip }
+            loop grant in load.packages[lender].authority_grants {
+                if grant.package == name { policies[index].expert_held = grant.rights }
+            }
         }
         policies[index].grant_name = name.move()
     }
@@ -7591,6 +7702,10 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, kg: ^JetD
     )!
     if eval_probes != None { registration_graph.eval_probes = eval_probes }
     registration_graph.entry_run_module = load.entry_run_module
+    loop co_root in load.co_roots {
+        registration_graph.co_root_packages.push(co_root.package_identity)
+        registration_graph.co_entry_modules.push(co_root.entry_module_identity)
+    }
     compiler_transfer_rows<StructureFact>(^registration_graph.boundary_facts, ^load.boundary_facts)
     output_intent: if {
         grammar_batch -> SemaOutputIntent.Check
@@ -8291,21 +8406,40 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, kg: ^JetD
         jet_driver_trace_step_begin(request.trace_sink, "driver.check.entry")
         ^entry_diagnostics: load.diagnostics
         load.diagnostics = [Diagnostic]{}
-        check_entry: jet_driver_resolve_entry_key(load, registration_graph.module_table, checked_graph, checked_functions, runtime_semantic_modules, ^entry_diagnostics)
+        // Each root resolves its own entry (a workspace check's other root
+        // as the root of `load`, jet_driver_swap_root).
+        ^check_entries: [String?]{jet_driver_resolve_entry_key(load, registration_graph.module_table, checked_graph, checked_functions, runtime_semantic_modules, ^entry_diagnostics)}
+        loop at in 0..<load.co_roots.len() {
+            jet_driver_swap_root(^load, at)
+            check_entries.push(jet_driver_resolve_entry_key(load, registration_graph.module_table, checked_graph, checked_functions, runtime_semantic_modules, ^entry_diagnostics))
+            jet_driver_swap_root(^load, at)
+        }
         load.diagnostics = entry_diagnostics
         jet_driver_trace_step_end(request.trace_sink, "driver.check.entry", -1)
         if jet_driver_has_errors(load.diagnostics) {
             return jet_driver_compile_result(^load, Val(JetDriverStage.Assemble), false, trace)
         }
-        if check_entry == .Val(budget_entry) && jet_driver_effect_budget_root(load) != None {
-            rows: jet_driver_package_effect_rows(load, checked_functions, budget_entry, jet_driver_effect_budget_name_spans(load, registration_graph), jet_driver_package_effect_roots(load, registration_graph), request.compiler_threads)
-            if rows == .Val(found) {
-                budget: jet_driver_effect_budget_diagnostics(load, found)
-                if jet_driver_has_errors(budget) {
-                    return jet_driver_effect_budget_failure(^load, budget.move(), trace)
+        // Each root that opts in spends its own package effect budget.
+        ^budgets: [[Diagnostic]]{}
+        ^budget_failed: false
+        loop (row, check_entry) in check_entries {
+            if row > 0 { jet_driver_swap_root(^load, row - 1) }
+            ^budget: [Diagnostic]{}
+            if check_entry == .Val(budget_entry) && jet_driver_effect_budget_root(load) != None {
+                rows: jet_driver_package_effect_rows(load, checked_functions, budget_entry, jet_driver_effect_budget_name_spans(load, registration_graph), jet_driver_package_effect_roots(load, registration_graph), request.compiler_threads)
+                if rows == .Val(found) {
+                    budget = jet_driver_effect_budget_diagnostics(load, found)
+                    if jet_driver_has_errors(budget) { budget_failed = true }
                 }
             }
+            if row > 0 { jet_driver_swap_root(^load, row - 1) }
+            budgets.push(budget.move())
         }
+        if budget_failed {
+            return jet_driver_effect_budget_failure(^load, budgets.move(), trace)
+        }
+        // The entry's own, which a captured check lowers from.
+        check_entry: check_entries[0].copy()
         if capture.budget {
             if sema_budget_located_specs_graph(registration_graph) == {
                 .Ok(located) -> {
@@ -8569,7 +8703,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, kg: ^JetD
                 if jet_driver_has_errors(budget) {
                     if !kg.enabled {
                         jet_driver_trace_step_end(request.trace_sink, "driver.result.budget", -1)
-                        return jet_driver_effect_budget_failure(^load, budget.move(), trace)
+                        return jet_driver_effect_budget_failure(^load, [[Diagnostic]]{budget.move()}, trace)
                     }
                     load.diagnostics.extend(budget.move())
                 }
@@ -8588,7 +8722,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, kg: ^JetD
                     if jet_driver_has_errors(budget) {
                         if !kg.enabled {
                             jet_driver_trace_step_end(request.trace_sink, "driver.result.budget", -1)
-                            return jet_driver_effect_budget_failure(^load, budget.move(), trace)
+                            return jet_driver_effect_budget_failure(^load, [[Diagnostic]]{budget.move()}, trace)
                         }
                         load.diagnostics.extend(budget.move())
                     }
@@ -9818,10 +9952,25 @@ jet_driver_effect_budget_diagnostics: fn(load: JetDriverLoadResult, rows: JetDri
 // A failed budget's result. An E1220 at a dependency's function is the root's
 // budget refusing that dependency, not an error of the dependency's own
 // check, so it joins the diagnostics after the dependency summary; the
-// root's own E0749 follows the same path.
-jet_driver_effect_budget_failure: fn(load: ^JetDriverLoadResult, budget: ^^[Diagnostic], trace: JetDriverCompileTrace) -> JetDriverCompileResult {
+// root's own E0749 follows the same path. `budgets` holds a row per root:
+// the entry package's, then each of `load.co_roots`, whose row joins its
+// report displayed from its own root (jet_driver_root_displayed).
+jet_driver_effect_budget_failure: fn(load: ^JetDriverLoadResult, budgets: ^^[[Diagnostic]], trace: JetDriverCompileTrace) -> JetDriverCompileResult {
     ^result: jet_driver_compile_result(^load, Val(JetDriverStage.Assemble), false, trace)
-    result.diagnostics.extend(budget.move())
+    entry_index: jet_driver_entry_package_index(load) ?? -1
+    entry_root: if entry_index >= 0 { load.packages[entry_index].root_path } else { "" }
+    loop (row, budget) in budgets.move() {
+        if row == 0 {
+            result.diagnostics.extend(budget)
+            skip
+        }
+        root: loop (index, package) in load.packages {
+            if package.identity == load.co_roots[row - 1].package_identity { break index }
+        } ?? -1
+        loop diagnostic in budget.move() {
+            result.co_root_reports[row - 1].diagnostics.push(jet_driver_root_displayed(diagnostic, entry_root, load, root))
+        }
+    }
     result
 }
 

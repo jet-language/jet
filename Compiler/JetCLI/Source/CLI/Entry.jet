@@ -11,7 +11,6 @@ use {
     cli_files: core.files
     jet_driver.[
         JetDriverAuthorizedSourceFile,
-        JetDriverCompileResult,
         JET_DRIVER_EXIT_USAGE,
         JET_DRIVER_EXIT_USER_ERROR,
         jet_driver_inline_package,
@@ -1456,8 +1455,9 @@ jet_cli_resolve_bare_entry: fn(command: String, cwd: String, member_flag: String
 
 // `jet check` of a workspace root checks code instead of picking an entry:
 // the entries, in index order, of the members no other member depends on.
-// Their compiles load every other member through their dependency closures,
-// and a failing member's errors are reported inline before its E0626.
+// One compile checks them all and loads every other member through their
+// dependency closures; a failing member's errors are reported inline before
+// its E0626 (Host.jet jet_cli_check_workspace).
 jet_cli_workspace_check_entries: fn(dir: String, color: Bool, notices: ^[String]) -[FS, Env]> JetCLIWorkspaceCheck {
     root: cli_files.realpath(dir) !! return JetCLIWorkspaceCheck.Absent
     source: jet_cli_workspace_source(root, color)
@@ -1655,10 +1655,12 @@ jet_cli_with_notices: fn(notices: [String], plan: ^^JetCLIPlan) -> JetCLIPlan {
 // `package_is_library_only`: a project check of a library package runs in Check
 // mode and never demands `run: fn`. A package is a library when every declared
 // output is a Library, or when it declares none and no member file defines a
-// top-level `run: fn`. A clean compile already parsed every member, so its load
-// facts answer that; a compile with errors may have stopped before some member,
-// so the members are parsed here.
-jet_cli_package_is_library_only: fn(entry: String, compiled: JetDriverCompileResult) -[FS, Env]> Bool {
+// top-level `run: fn`. A clean compile already parsed every member, so its
+// load facts (`run_members`: JetDriverCompileResult's or a workspace root's
+// JetDriverRootReport run_member_paths) answer that; a compile with errors
+// (`run_members` None) may have stopped before some member, so the members
+// are parsed here.
+jet_cli_package_is_library_only: fn(entry: String, run_members: [String]?) -[FS, Env]> Bool {
     folder: jet_cli_parent(entry) ?? "."
     ^root: ""
     if jet_cli_find_package_root(folder, false) == {
@@ -1672,9 +1674,7 @@ jet_cli_package_is_library_only: fn(entry: String, compiled: JetDriverCompileRes
         }
         return true
     }
-    if jet_cli_errors(compiled.diagnostics).len() == 0 {
-        return compiled.run_member_paths.len() == 0
-    }
+    if run_members == .Val(paths) { return paths.len() == 0 }
     jet_cli_package_run_member(root) == .None
 }
 

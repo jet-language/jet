@@ -159,6 +159,7 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
             source_units: catalog.source_units,
             entry_source_identity: "",
             entry_module_identity: module_none(),
+            deferred_entries: catalog.deferred_entries,
             module_table: table,
             modules: [JetDriverLoadedModule]{},
             imports: [SemaRegistrationImportEdge]{},
@@ -174,16 +175,21 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
     selected_entry: source_units[entry_index ?? 0]
     // The organization floor, then the entry package's policy, apply to the
     // entire user-source closure, including imports, not each dependency's
-    // own floor.
-    ^package_policy: request.organization_policy
-    loop package in catalog.packages {
-        if package.identity == catalog.entry_package_identity {
-            // copy: `catalog` keeps its package rows for the rest of the load (catalog.source_units
-            // and the package walk read them below), while the entry policy is threaded separately
-            // through every loaded unit.
-            package_policy.extend(package.policy_declarations.copy())
-            break
-        }
+    // own floor. In a workspace check each root's policy applies to its own
+    // closure (jet_driver_root_policies).
+    root_policies: jet_driver_root_policies(request, catalog)
+    // The source unit, package, and entry path of each other root of a
+    // workspace check this compile checks (a deferred one's catalog package
+    // is "").
+    ^co_entry_indices: [Int]{}
+    ^co_entry_packages: [String]{}
+    ^co_entry_paths: [String]{}
+    loop (at, co_entry) in request.authorized_sources.co_entries {
+        if catalog.co_root_packages[at] == "" { skip }
+        co_index: name_column_get(source_index_result.index.paths, source_index_result.index.path_rows, jet_driver_display_path(jet_driver_entry_root_path(request.authorized_sources), co_entry.entry_path)) ?? skip
+        co_entry_indices.push(co_index)
+        co_entry_packages.push(catalog.co_root_packages[at])
+        co_entry_paths.push(co_entry.entry_path)
     }
     entry_source_identity: jet_driver_source_identity(selected_entry.package_identity, selected_entry.path)
     entry_module_identity: module_intern(^table, jet_driver_module_identity(selected_entry.package_identity, selected_entry.path))
@@ -197,6 +203,11 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
     ^pending: [Int]{entry_index ?? 0}
     ^queued: [loop _ in 0..<source_units.len() { false }]
     queued[entry_index ?? 0] = true
+    loop co_index in co_entry_indices {
+        if queued[co_index] { skip }
+        queued[co_index] = true
+        pending.push(co_index)
+    }
     // The build plan selected these exact modules. Check every selected output,
     // including loose-file outputs not named by an import.
     loop (unit_index, unit) in source_units {
@@ -238,7 +249,7 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
     { sender: jobs, receiver: claims }: channel<JetDriverParseStreamJob>()
     { sender: done, receiver: finished }: channel<JetDriverParseStreamed>()
     task.group load_parse_threads {
-        spells_program = jet_driver_load_walk(load_parse_threads, jobs, claims, done, finished, request, catalog.packages, source_index_result, entry_index, entry_module, package_policy, ^table, ^diagnostics, ^failed_stage, ^source_units, ^pending, ^queued, ^modules, ^namespace_expanded, ^resolved_imports, ^declared_modules, ^module_edges, ^generated_records, ^bare_modules, ^unit_receivers, ^reach, ^held_modules, ^lazy_modules, ^interface)!
+        spells_program = jet_driver_load_walk(load_parse_threads, jobs, claims, done, finished, request, catalog.packages, source_index_result, entry_index, co_entry_indices, entry_module, root_policies, ^table, ^diagnostics, ^failed_stage, ^source_units, ^pending, ^queued, ^modules, ^namespace_expanded, ^resolved_imports, ^declared_modules, ^module_edges, ^generated_records, ^bare_modules, ^unit_receivers, ^reach, ^held_modules, ^lazy_modules, ^interface)!
         // Every unit is in: the parse threads stop.
         jobs.close()
     }
@@ -317,6 +328,12 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
         failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Load)
     }
     jet_driver_expand_imported_cli_entry(^modules, source_units, entry_module_identity)
+    ^co_roots: [JetDriverLoadRoot]{}
+    loop (at, co_index) in co_entry_indices {
+        co_module: module_intern(^table, jet_driver_unit_module_identity(source_units[co_index]))
+        jet_driver_expand_imported_cli_entry(^modules, source_units, co_module)
+        co_roots.push(JetDriverLoadRoot{package_identity: co_entry_packages[at], entry_module_identity: co_module, entry_path: co_entry_paths[at]})
+    }
     modules = jet_driver_order_core_modules(modules, source_units, request.core_sources, bare_modules)
     jet_driver_attach_app_route_roots(^modules, source_units, request.authorized_sources)
     jet_driver_attach_app_missing_assets(^modules, source_units, request)
@@ -332,6 +349,9 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
     jet_driver_replaced_import_uses(request, ^modules, source_units)
     complete: failed_stage == None && !jet_driver_has_errors(diagnostics)
     run_member_paths: jet_driver_run_member_paths(modules, source_units, catalog.entry_package_identity)
+    loop at in 0..<co_roots.len() {
+        co_roots[at].run_member_paths = jet_driver_run_member_paths(modules, source_units, co_roots[at].package_identity)
+    }
     JetDriverLoadResult{
         package_identity: catalog.entry_package_identity,
         packages: catalog.packages,
@@ -339,6 +359,8 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
         entry_source_identity: entry_source_identity,
         entry_module_identity: entry_module_identity,
         entry_run_module: jet_driver_entry_run_module(request, modules, source_units, entry_module_identity),
+        co_roots: co_roots,
+        deferred_entries: catalog.deferred_entries,
         module_table: table,
         modules: modules,
         imports: resolved_imports,
@@ -352,6 +374,55 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
         run_member_paths: run_member_paths,
         spells_program: spells_program,
     }
+}
+
+// The policy chain each authority root's units load under
+// (jet_driver_load_policy), by root index, then one more row for a unit of
+// no root: the organization floor, then the entry package's policy, which
+// is the one row when the load has one root. In a workspace check
+// (JetDriverSourceCatalogResult.co_root_packages) a root takes the policy
+// of each root package whose dependency closure holds it, in root order,
+// and the entry package's when none does.
+jet_driver_root_policies: fn(request: JetDriverCompileRequest, catalog: JetDriverSourceCatalogResult) -> [[PolicyDeclaration]] {
+    ^entry_policy: request.organization_policy
+    loop package in catalog.packages {
+        if package.identity == catalog.entry_package_identity {
+            entry_policy.extend(package.policy_declarations.copy())
+            break
+        }
+    }
+    // One root: every unit takes the one row.
+    if catalog.co_root_packages.len() == 0 { return [[PolicyDeclaration]]{entry_policy.move()} }
+    ^roots: [String]{catalog.entry_package_identity}
+    loop co_package in catalog.co_root_packages {
+        if co_package != "" && !roots.contains(co_package) { roots.push(co_package.copy()) }
+    }
+    if roots.len() == 1 { return [[PolicyDeclaration]]{entry_policy.move()} }
+    ^policies: [loop _ in 0..<catalog.packages.len() + 1 { request.organization_policy.copy() }]
+    ^held: [loop _ in catalog.packages { false }]
+    loop root_identity in roots {
+        loop (start, package) in catalog.packages {
+            if package.identity != root_identity { skip }
+            reached: jet_driver_package_closure(catalog.packages, start)
+            loop index in 0..<reached.len() {
+                if !reached[index] { skip }
+                held[index] = true
+                policies[index].extend(package.policy_declarations.copy())
+            }
+            break
+        }
+    }
+    loop index in 0..<held.len() {
+        if !held[index] { policies[index] = entry_policy.copy() }
+    }
+    policies[catalog.packages.len()] = entry_policy.move()
+    policies
+}
+
+// The row of `policies` (jet_driver_root_policies) a unit of authority root
+// `root_index` loads under.
+jet_driver_unit_policy_row: fn(policies: [[PolicyDeclaration]], root_index: Int) -> Int {
+    if root_index >= 0 && root_index < policies.len() - 1 { root_index } else { policies.len() - 1 }
 }
 
 // The load's walk (jet_driver_load_reach): takes each queued unit, in
@@ -370,8 +441,9 @@ jet_driver_load_walk: fn(
     packages: [JetDriverPackageInfo],
     source_index_result: JetDriverSourceIndexResult,
     entry_index: Int?,
+    co_entry_indices: [Int],
     entry_module: String,
-    package_policy: [PolicyDeclaration],
+    root_policies: [[PolicyDeclaration]],
     table: ^ModuleTable,
     diagnostics: ^[Diagnostic],
     failed_stage: ^JetDriverStage?,
@@ -536,7 +608,7 @@ jet_driver_load_walk: fn(
         // Moved out, then the field reset: a plain `.move()` out of the field
         // would copy the whole program.
         ^program: parse_result.program.move()
-        policy_ok: if importer_core || jet_driver_has_errors(parse_result.diagnostics) { true } else { jet_driver_load_policy(^program, package_policy, unit.path, ^diagnostics) }
+        policy_ok: if importer_core || jet_driver_has_errors(parse_result.diagnostics) { true } else { jet_driver_load_policy(^program, root_policies[jet_driver_unit_policy_row(root_policies, unit.root_index)], unit.path, ^diagnostics) }
         if !policy_ok {
             failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Parse)
         }
@@ -548,7 +620,7 @@ jet_driver_load_walk: fn(
             modules.push(jet_driver_loaded_module(source_unit_index, unit, module_identity, program, declared_modules.get(source_unit_index) ?? ""))
             skip
         }
-        if !embedded && source_unit_index == (entry_index ?? -1) {
+        if !embedded && (source_unit_index == (entry_index ?? -1) || co_entry_indices.contains(source_unit_index)) {
             sema_script_entry(^program)
             if request.eval_entry { sema_eval_entry_show(^program) }
             bound_providers: jet_driver_bind_target_providers(^program, jet_driver_machine_profile(packages, unit.root_index))
