@@ -181,11 +181,13 @@ jet_cli_flag_words: fn(jet_argv: [String]) -> [String] {
     flags
 }
 
-// A flag word written `--flag=value`, with the words jet writes for it: a
-// value is always the next word, and a switch's off value is its off form.
-// None when `word` joins no `=` value, or when it joins one to a flag no row
-// has and `command` checks its flags against the registry
-// (jet_cli_check_flags names that flag).
+// The fix for a flag word written `--flag=value`: a value is always the next
+// word, a switch's on or off value is its on or off form, and any other value
+// of a switch is the next word of the value flag `of` it (`--trace=out.json`
+// is `--trace-file out.json`), one word per value of a Repeated flag. None
+// when `word` joins no `=` value, or when it joins one to a flag no row has
+// and `command` checks its flags against the registry (jet_cli_check_flags
+// names that flag).
 jet_cli_joined_flag: fn(word: String, command: String) -> String? {
     if !word.starts_with("-") || !word.contains("=") { return None }
     head: word.split("=").to_list()[0]
@@ -194,11 +196,27 @@ jet_cli_joined_flag: fn(word: String, command: String) -> String? {
     off: value == "off" || value == "false"
     on: value == "on" || value == "true"
     if jet_cli_flag_spec(head) == .Val(spec) {
-        if spec.value != .Switch { return Val("{head} {value}") }
-        if off && jet_cli_flag_pairs(spec) { return Val(jet_cli_flag_off(head)) }
-        return Val(head)
+        if spec.value != .Switch { return Val("write `{head} {value}`") }
+        if off && jet_cli_flag_pairs(spec) { return Val("write `{jet_cli_flag_off(head)}`") }
+        if off { return Val("drop `{head}`: it is off unless written") }
+        if on { return Val("write `{head}`") }
+        setter: jet_cli_value_flag_of(spec.long) ?? return Val("write `{head}` alone: it takes no value")
+        if setter.value == .Repeated {
+            words: [loop part in value.split(",").to_list() { "{setter.long} {part.trim()}" }]
+            return Val("write `{words.join(" ")}`")
+        }
+        return Val("write `{setter.long} {value}`")
     }
-    if command == "" || CLI_OWNS_FLAGS.contains(command) { return Val(if on { head.copy() } else { "{head} {value}" }) }
+    if command == "" || CLI_OWNS_FLAGS.contains(command) { return Val(if on { "write `{head}`" } else { "write `{head} {value}`" }) }
+    None
+}
+
+// The value flag that sets a value of the Switch `long` (`--trace-file` of
+// `--trace`), when the registry has one.
+jet_cli_value_flag_of: fn(long: String) -> JetCLIFlagSpec? {
+    loop spec in JET_CLI_FLAGS {
+        if spec.of == long && spec.value != .Switch { return Val(spec.copy()) }
+    }
     None
 }
 
