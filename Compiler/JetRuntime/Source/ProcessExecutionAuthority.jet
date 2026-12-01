@@ -48,13 +48,17 @@ process_authority_is_secret: fn(right: I64) -> Bool {
     secret
 }
 
-// The digest spelling of one right: a secret keeps its name, never its value.
-process_authority_digest_right: fn(right: I64) -> I64 {
-    if !process_authority_is_secret(right) { return rt_text_clone(right) }
+// The digest spelling of one right, as a String value at `out`: a secret
+// keeps its name, never its value.
+process_authority_digest_right_into: fn(out: I64, right: I64) {
+    if !process_authority_is_secret(right) {
+        jet_rt_string_clone_into(out, right)
+        return
+    }
     text: jet_rt_string_builder_new()
     rt_text_append(text, rt_text_data(right), I64{6})
     jet_rt_string_builder_push(text, rt_static_text("=<redacted>"))
-    text
+    jet_rt_string_builder_finish_into(out, text)
 }
 
 // The nonempty values of the policy's secret rights, in rights order.
@@ -77,9 +81,7 @@ process_authority_digest_rights: fn(spec: I64) -> I64 {
     spelled: process_text_list_new(I64{0})
     ^at: I64{0}
     loop at < fd_word(rights, I64{0}) {
-        right: process_authority_digest_right(process_text_at(rights, at))
-        process_text_list_push(spelled, right)
-        jet_rt_string_drop(right)
+        process_authority_digest_right_into(process_text_list_next(spelled), process_text_at(rights, at))
         at += I64{1}
     }
     joined: process_execution_join(spelled)
@@ -95,11 +97,9 @@ process_authority_receipt_rights: fn(spec: I64, secrets: I64) -> I64 {
     result: process_text_list_new(I64{0})
     ^at: I64{0}
     loop at < fd_word(rights, I64{0}) {
-        spelled: process_authority_digest_right(process_text_at(rights, at))
-        redacted: process_execution_redact(spelled, secrets)
-        process_text_list_push(result, redacted)
-        jet_rt_string_drop(redacted)
-        jet_rt_string_drop(spelled)
+        slot: process_text_list_next(result)
+        process_authority_digest_right_into(slot, process_text_at(rights, at))
+        process_execution_redact_in_place(slot, secrets)
         at += I64{1}
     }
     process_text_list_drop(rights, false)
@@ -113,8 +113,9 @@ process_authority_network: fn(spec: I64) -> Bool {
     shared
 }
 
+// `cause` is a static text, which the error takes as it is.
 process_authority_refuse: fn(spec: I64, cause: I64, failure: I64) -> I64 {
-    process_execution_error(spec, HOST_IO_OP_RESOLVE, rt_text_clone(cause), failure)
+    process_execution_error(spec, HOST_IO_OP_RESOLVE, cause, failure)
 }
 
 // A grant the boundary would only record, never enforce (one outside
@@ -398,9 +399,7 @@ process_authority_plan: fn(spec: I64, bwrap_out: I64, failure: I64) -> I64 {
     cmd: fd_word(spec, PROCESS_SPEC_CMD)
     ^at: I64{0}
     loop at < fd_word(cmd, I64{0}) {
-        word: process_execution_redact(process_text_at(cmd, at), secrets)
-        process_text_list_push(argv, word)
-        jet_rt_string_drop(word)
+        process_execution_redact_into(process_text_list_next(argv), process_text_at(cmd, at), secrets)
         at += I64{1}
     }
     plan: jet_rt_alloc(PROCESS_PLAN_BYTES, I64{8})

@@ -288,20 +288,26 @@ process_execution_secrets_order: fn(secrets: I64) {
     fd_put(secrets, I64{0}, write)
 }
 
-process_execution_redact: fn(text: I64, secrets: I64) -> I64 {
-    ^result: rt_text_clone(text)
+// Replaces each of `secrets` in the String value at `slot` with
+// `<redacted>`, in place.
+process_execution_redact_in_place: fn(slot: I64, secrets: I64) {
     ^at: I64{0}
     loop at < fd_word(secrets, I64{0}) {
         secret: process_text_at(secrets, at)
-        matches: text_replace_count(result, secret)
+        matches: text_replace_count(slot, secret)
         if (matches != I64{0}) {
-            next: text_replace_build(result, secret, rt_static_text("<redacted>"), matches)
-            jet_rt_string_drop(result)
-            result = next
+            next: text_replace_build(slot, secret, rt_static_text("<redacted>"), matches)
+            jet_rt_string_drop(slot)
+            rt_text_settle(slot, next)
         }
         at += I64{1}
     }
-    result
+}
+
+// `text` with `secrets` redacted, as a String value at `out` (not `text`).
+process_execution_redact_into: fn(out: I64, text: I64, secrets: I64) {
+    jet_rt_string_clone_into(out, text)
+    process_execution_redact_in_place(out, secrets)
 }
 
 // The canonical path of the first regular file among `candidates`, or 0.
@@ -329,18 +335,20 @@ process_execution_first_file: fn(candidates: I64) -> I64 {
     found
 }
 
-process_execution_identity: fn(spec: I64) -> I64 {
+// The resolved program as a String value at `out`, which holds the PATH
+// snapshot while the candidates are built.
+process_execution_identity_into: fn(out: I64, spec: I64) {
     // Receipt resolution is best-effort and never turns successful execution
     // into a Resolve failure. Snapshot PATH is independent of child overrides.
-    path: process_execution_inherited_path()
+    has_path: process_execution_inherited_path_into(out)
     command: process_execution_first(spec)
     direct: process_execution_has(command, I64{47}) || process_execution_has(command, I64{92})
-    candidates: if (direct || path == I64{0}) { process_text_list_new(I64{0}) } else { process_execution_candidates(command, path) }
+    candidates: if (direct || !has_path) { process_text_list_new(I64{0}) } else { process_execution_candidates(command, out) }
     if direct { process_text_list_push(candidates, command) }
-    if (path != I64{0}) { jet_rt_string_drop(path) }
+    if has_path { jet_rt_string_drop(out) }
     found: process_execution_first_file(candidates)
     process_text_list_drop(candidates, false)
-    if (found == I64{0}) { rt_text_clone(process_execution_first(spec)) } else { found }
+    if (found == I64{0}) { jet_rt_string_clone_into(out, command) } else { rt_text_settle(out, found) }
 }
 
 process_execution_receipt: fn(child: I64, status: I64) -> I64 {
@@ -376,17 +384,15 @@ process_receipt_build: fn(spec: I64, pid: I64, code: I64, success: Bool, signal:
     fd_put(receipt, PROCESS_RECEIPT_SYSTEM_CPU, INT_OPTION_NONE)
     fd_put(receipt, PROCESS_RECEIPT_SUCCESS, if success { I64{1} } else { I64{0} })
     fd_put(receipt, PROCESS_RECEIPT_TIMED_OUT, if timed_out { I64{1} } else { I64{0} })
-    rt_text_settle(wrapping(receipt + PROCESS_RECEIPT_OUTPUT), process_execution_redact(output, secrets))
-    rt_text_settle(wrapping(receipt + PROCESS_RECEIPT_ERRORS), process_execution_redact(errors, secrets))
-    rt_text_settle(wrapping(receipt + PROCESS_RECEIPT_IDENTITY), process_execution_identity(spec))
+    process_execution_redact_into(wrapping(receipt + PROCESS_RECEIPT_OUTPUT), output, secrets)
+    process_execution_redact_into(wrapping(receipt + PROCESS_RECEIPT_ERRORS), errors, secrets)
+    process_execution_identity_into(wrapping(receipt + PROCESS_RECEIPT_IDENTITY), spec)
     own_secrets: process_execution_secrets(spec)
     argv: process_text_list_new(I64{0})
     cmd: fd_word(spec, PROCESS_SPEC_CMD)
     ^at: I64{0}
     loop at < fd_word(cmd, I64{0}) {
-        word: process_execution_redact(process_text_at(cmd, at), own_secrets)
-        process_text_list_push(argv, word)
-        jet_rt_string_drop(word)
+        process_execution_redact_into(process_text_list_next(argv), process_text_at(cmd, at), own_secrets)
         at += I64{1}
     }
     authority_value: process_authority_receipt_rights(spec, own_secrets)
