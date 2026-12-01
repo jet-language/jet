@@ -867,14 +867,17 @@ JetDriverLanding: struct {
 // any Core body; then after each round (`Unstamped`), for the sites of the
 // Core bodies it checked. The comptime functions such a landing adds get
 // the next round (`demand_round`), which the full recheck gives them too, so
-// they may name any Core body as well. A pass that cannot land cleanly (an
+// they may name any Core body as well. A call a check rule hears is left to
+// the body passes after finalization, where a pass of rules alone that
+// rejects nothing stands without the full recheck (jet_driver_landing_rows).
+// A pass that cannot land cleanly (an
 // error other than a failure obligation or an incomplete check so far, a
 // site that is neither a local value nor an explicit `name: #run value`
 // local (jet_driver_local_sources_only) or that an earlier pass already took, a run
 // that reports anything, stops, does not complete or adds no value, or a
 // splice that does not hold) is dropped, and the body passes after
 // finalization (jet_driver_orchestrate_comptime_bodies) take its sites as
-// before. A landing that ends with a site pending stops `landing`, and a
+// before. A landing that ends with a site it takes pending stops `landing`, and a
 // stopped landing runs no pass: the later landing's pass would hold the
 // earlier's sites again. The registration graph moves in and comes back with
 // no edit; `values`, `functions` and `trace` take what the landed passes add.
@@ -893,15 +896,15 @@ jet_driver_land_local_values: fn(
     if landing.stopped { return registration }
     ^tried: SemaComptimeKeySet{}
     loop {
-        // Every exit but the one with no site pending stops the landing.
-        // The trace times the landing's steps on this thread
+        // Every exit but the one with no site it takes pending stops the
+        // landing. The trace times the landing's steps on this thread
         // (`comptime.land.*`) around the run's and the splice's own spans.
         landing.stopped = true
         jet_driver_trace_step_begin(request.trace_sink, "comptime.land.open")
         open: jet_driver_local_values_open(bodies, stage, functions)
-        rows: if open { jet_driver_pending_comptime_body_rows(bodies.modules, values) } else { [JetDriverBodySourceRow]{} }
-        jet_driver_trace_step_end(request.trace_sink, "comptime.land.open", rows.len())
-        if !open { break }
+        landable: if open { jet_driver_landing_rows(bodies.modules, values) } else { None }
+        jet_driver_trace_step_end(request.trace_sink, "comptime.land.open", if landable == .Val(taken) { taken.len() } else { 0 })
+        rows: landable ?? break
         if rows.len() == 0 {
             landing.stopped = false
             break
@@ -1074,6 +1077,37 @@ jet_driver_local_sources_only: fn(modules: [SemaGraphModuleResult], rows: [JetDr
         }
     }
     true
+}
+
+// The pending body sources of `modules` a landing takes
+// (jet_driver_pending_comptime_body_rows), all but the calls a check rule
+// hears. A rule's batch reads only its call's row, which a landing leaves as
+// it was (sema_local_value_land), so the rule runs in the body passes after
+// finalization, where a pass of rules alone that rejects nothing and holds
+// no error stands without the full recheck (jet_driver_comptime_body_pass).
+// None, which ends the landing, when a heard call holds its errors until
+// its rule answers (that pass rechecks the program to report them), or is
+// written inside the span of a site the landing takes, whose value would
+// drop the call before its rule hears it.
+jet_driver_landing_rows: fn(modules: [SemaGraphModuleResult], values: [SemaComptimeItemValue]) -> [JetDriverBodySourceRow]? {
+    pending: jet_driver_pending_comptime_body_rows(modules, values)
+    ^rows: [JetDriverBodySourceRow]{}
+    ^heard: [JetDriverBodySourceRow]{}
+    loop at in pending {
+        if modules[at.owner].comptime_body_sources[at.row].rule == None { rows.push(at) } else { heard.push(at) }
+    }
+    loop call in heard {
+        if modules[call.owner].comptime_body_sources[call.row].rule_held { return None }
+        within: modules[call.owner].comptime_body_sources[call.row].site_span
+        loop at in rows {
+            if at.owner != call.owner { skip }
+            site: modules[at.owner].comptime_body_sources[at.row].span
+            if within.start >= site.start && within.end <= site.end && modules[at.owner].comptime_body_sources[at.row].source_file == modules[call.owner].comptime_body_sources[call.row].source_file {
+                return None
+            }
+        }
+    }
+    Val(rows)
 }
 
 // JET_RECHECK_VERIFY (JetDriverCompileRequest.recheck_verify) for the values

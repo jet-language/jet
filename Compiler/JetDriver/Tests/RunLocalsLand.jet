@@ -69,6 +69,14 @@ RUN_LOCALS_SOURCE: "fact: fn(n: Int) -> Int {{\n    if n <= 1 {{ return 1 }}\n  
 // which splices a `#run` local of its own.
 RUN_LOCALS_REACH_SOURCE: "fact: fn(n: Int) -> Int {{\n    if n <= 1 {{ return 1 }}\n    n * fact(n - 1)\n}}\n\ntwice: fn(n: Int) -> Int {{\n    n + n\n}}\n\nsquare: fn(n: Int) -> Int {{\n    n * n\n}}\n\nscaled: fn(n: Int) -> Int {{\n    base: #run fact(3)\n    square(twice(n)) * base\n}}\n\nsum: fn(n: Int) -> Int {{\n    ^total: 0\n    loop at in 0..<n {{ total += scaled(at) }}\n    total\n}}\n\nrun: fn() {{\n    big: #run sum(4)\n    small: #run twice(fact(4))\n    print(\"{{big}} {{small}} {{scaled(2)}}\")\n}}\n"
 
+// A program whose body holds a local value and a call a check rule hears
+// (core.files ReadOnlyHandle): the local value lands before the
+// whole-program passes and the rule runs alone after them.
+RUN_LOCALS_RULE_SOURCE: "use core.files\n\nrun: fn() -[FS.Read, IO]> {{\n    width: \"abcdef\".len()\n    ^reader: files.open(\"main.jet\") !! return\n    line: reader.read_line() !! return\n    print(\"{{width}} {{line ?? \"\"}}\")\n}}\n"
+
+// As RUN_LOCALS_RULE_SOURCE, but the heard call is one the rule rejects.
+RUN_LOCALS_RULE_REJECT_SOURCE: "use core.files\n\nrun: fn() -[FS, IO]> {{\n    width: \"abcdef\".len()\n    ^reader: files.open(\"main.jet\") !! return\n    reader.write_line(\"{{width}}\") !! return\n}}\n"
+
 // The request that compiles `source` on `threads` compiler threads, its
 // trace going to `path`.
 run_locals_request: fn(path: String, source: String, threads: Int) -> JetDriverCompileRequest {
@@ -106,6 +114,31 @@ run_locals_request: fn(path: String, source: String, threads: Int) -> JetDriverC
         assert(!trace.contains("counters.sema.local_values_refused"), "recheck_verify {verify}: a pass fell back to the full recheck:\n{trace}")
         assert(!trace.contains("> comptime.body.recheck"), "recheck_verify {verify}: the program was checked again after finalization:\n{trace}")
     }
+    run_locals_files.remove(path) !! panic("cannot remove the trace: {err}")
+}
+
+// A call a check rule hears leaves the local values of its program to land
+// before the whole-program passes: the rule runs in a pass of its own after
+// them, which checks nothing again, and a rule that rejects its call still
+// reports it.
+#Test("run_locals_land_beside_a_heard_call") {
+    path: run_locals_files.join(run_locals_sys.temp_dir(), "jet-run-locals-rule-{run_locals_process.current_pid()}.trace")
+    loop verify in ([Bool]{false, true}) {
+        run_locals_files.write(path, "") !! panic("cannot start the trace: {err}")
+        ^request: run_locals_request(path, RUN_LOCALS_RULE_SOURCE, 1)
+        request.recheck_verify = verify
+        front: jet_driver_lowering_inputs(request, None)!
+        trace: run_locals_files.read(path) !! panic("cannot read the trace: {err}")
+        problems: [loop diagnostic in front.compile.diagnostics { "{diagnostic.code} {diagnostic.what}" }]
+        assert(front.compile.complete && front.compile.internal_problem == None && !jet_driver_has_errors(front.compile.diagnostics) && front.inputs != None, "recheck_verify {verify}: the program did not compile: {front.compile.internal_problem:Debug} {problems:Debug}")
+        assert(trace.contains("counters.sema.local_values_spliced = "), "recheck_verify {verify}: `width` did not land in `run`:\n{trace}")
+        assert(trace.contains("> comptime.body.run ReadOnlyHandle.check "), "recheck_verify {verify}: the rule did not hear `read_line`:\n{trace}")
+        assert(!trace.contains("> comptime.body.recheck"), "recheck_verify {verify}: the program was checked again after finalization:\n{trace}")
+    }
+    run_locals_files.write(path, "") !! panic("cannot start the trace: {err}")
+    front: jet_driver_lowering_inputs(run_locals_request(path, RUN_LOCALS_RULE_REJECT_SOURCE, 1), None)!
+    codes: [loop diagnostic in front.compile.diagnostics { diagnostic.code }]
+    assert(codes.contains("E2501"), "the rule did not reject `write_line` on a read-only handle: {codes:Debug}")
     run_locals_files.remove(path) !! panic("cannot remove the trace: {err}")
 }
 
