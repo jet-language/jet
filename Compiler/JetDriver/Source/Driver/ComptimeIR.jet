@@ -5,17 +5,16 @@
 // comptime child (jet_eval_native_load), and each entry runs its own item
 // function there (jet_eval_native_run).
 use {
-    jet_foundation.[CompilerThreads, DeclTable, FnBody, Interner, ModuleTable, NameVisibility, Span, StmtKind, SymbolKind, SymbolTable, TComptimeValue, TConstantDef, TImplDef, TTypeDef, interner_empty, module_text, symbol_key_text, symbol_table]
+    jet_foundation.[CompilerThreads, DeclTable, FnBody, Interner, ModuleTable, NameVisibility, SourceFile, Span, StmtKind, SymbolKind, SymbolTable, TComptimeValue, TConstantDef, TImplDef, TTypeDef, interner_empty, module_text, source_file_id, symbol_key_text, symbol_table]
     jet_sema.[SemaComptimeItemValue, SemaGraphModuleResult]
-    jet_ir.[IRProgram, ir_comptime_item_function, ir_comptime_item_key, ir_program_declared]
-    jet_eval.[JetEvalConfig, JetEvalIRComptime, JetEvalIRResult, jet_eval_ir_comptime_build, jet_eval_ir_comptime_build_over, jet_eval_ir_watched_sources, jet_eval_native_load, jet_eval_native_run]
+    jet_ir.[IRProgram, IRSourceTexts, ir_comptime_item_function, ir_comptime_item_key, ir_program_declared, ir_source_texts]
+    jet_eval.[JetEvalConfig, JetEvalIRComptime, JetEvalIRResult, jet_eval_ir_comptime_build, jet_eval_ir_comptime_build_over, jet_eval_native_load, jet_eval_native_run]
 }
 
 // The declared IR program (ir_program_declared) over the type, impl and
 // constant rows of every module of a run's graph (jet_driver_comptime_stage).
-// It takes the run's symbol table at its first build
-// (jet_eval_ir_comptime_build_over), and under `jet debug --build` the
-// build's sources (jet_eval_ir_watched_sources).
+// It takes the run's symbol table at its first build, and each batch's
+// sources at its build (jet_eval_ir_comptime_build_over).
 jet_driver_comptime_declared: fn(modules: [SemaGraphModuleResult]) -> IRProgram {
     ^type_defs: [TTypeDef]{}
     ^impls: [TImplDef]{}
@@ -25,9 +24,31 @@ jet_driver_comptime_declared: fn(modules: [SemaGraphModuleResult]) -> IRProgram 
         loop definition in checked.declarations.impls { impls.push(definition.copy()) }
         loop definition in checked.declarations.constants { constants.push(definition.copy()) }
     }
-    ^declared: ir_program_declared(type_defs, impls, constants, [FnBody]{}, symbol_table(), interner_empty())
-    jet_eval_ir_watched_sources(^declared)
-    declared
+    ir_program_declared(type_defs, impls, constants, [FnBody]{}, symbol_table(), interner_empty())
+}
+
+// The texts of the checked files `functions` come from, each under the path
+// its FnBody.source_file names, found in the run's `snapshot`: the batch's
+// statements start their lines from them.
+jet_driver_comptime_sources: fn(functions: [FnBody], snapshot: JetDriverAuthorizedSourceSnapshot) -> IRSourceTexts {
+    ^files: [SourceFile]{}
+    loop function in functions {
+        path: function.source_file
+        if path == "" { skip }
+        ^held: false
+        loop file in files {
+            if file.path == path {
+                held = true
+                break
+            }
+        }
+        if held { skip }
+        found: jet_driver_comptime_lookup_source(snapshot, path) ?? {
+            skip
+        }
+        files.push(SourceFile{id: source_file_id(path), path: path, source: found.source})
+    }
+    ir_source_texts(files)
 }
 
 // The IR of `batch`'s entries: the batch's checked closure and each entry's
@@ -39,10 +60,11 @@ jet_driver_comptime_declared: fn(modules: [SemaGraphModuleResult]) -> IRProgram 
 // landed since its last build take over first (a key's first landed value
 // stands), and whose rows of the constants the batch computes
 // (JetDriverComptimeEntry.computed) read them by calling their item
-// functions for this build. Either builds on up to `threads` compiler
-// threads, over the run's `interner`, moved in (jet_eval_ir_interner_back
-// takes it back).
-jet_driver_comptime_ir_build: fn(batch: JetDriverComptimeBatch, staging: ^JetDriverComptimeStaging, values: [SemaComptimeItemValue], decls: DeclTable, symbols: SymbolTable, interner: ^^Interner, table: ModuleTable, threads: CompilerThreads) -> JetEvalIRComptime {
+// functions for this build. Either reads the texts of the files its
+// functions come from, found in `snapshot`, and builds on up to `threads`
+// compiler threads, over the run's `interner`, moved in
+// (jet_eval_ir_interner_back takes it back).
+jet_driver_comptime_ir_build: fn(batch: JetDriverComptimeBatch, staging: ^JetDriverComptimeStaging, values: [SemaComptimeItemValue], decls: DeclTable, symbols: SymbolTable, interner: ^^Interner, table: ModuleTable, snapshot: JetDriverAuthorizedSourceSnapshot, threads: CompilerThreads) -> JetEvalIRComptime {
     ^functions: batch.functions
     ^keys: [String]{}
     ^computed: [TConstantDef]{}
@@ -68,8 +90,9 @@ jet_driver_comptime_ir_build: fn(batch: JetDriverComptimeBatch, staging: ^JetDri
         keys.push(item.key.copy())
         functions.push(item)
     }
+    sources: jet_driver_comptime_sources(functions, snapshot)
     if batch.bare {
-        return jet_eval_ir_comptime_build(functions, decls, symbol_table(), interner, keys, [TTypeDef]{}, [TImplDef]{}, [TConstantDef]{}, batch.foreign.copy(), true, threads: threads)
+        return jet_eval_ir_comptime_build(functions, decls, symbol_table(), interner, keys, [TTypeDef]{}, [TImplDef]{}, [TConstantDef]{}, batch.foreign.copy(), sources, true, threads: threads)
     }
     ^landed: [TConstantDef]{}
     loop index in staging.landed..<values.len() {
@@ -84,7 +107,7 @@ jet_driver_comptime_ir_build: fn(batch: JetDriverComptimeBatch, staging: ^JetDri
     // The batch carries the declared program as its layouts, and its flush
     // hands it back to `staging` (jet_driver_comptime_flush).
     declared: staging.program.pop() ?? panic("a staged comptime batch found no declared program to build over")
-    jet_eval_ir_comptime_build_over(declared, functions, decls, symbols, interner, keys, landed, batch.foreign.copy(), ^staging.taken_keys, ^staging.taken, threads)
+    jet_eval_ir_comptime_build_over(declared, functions, decls, symbols, interner, keys, landed, batch.foreign.copy(), sources, ^staging.taken_keys, ^staging.taken, threads)
 }
 
 // The constant row of landed value `value` under `key`, named in `table`.
@@ -112,7 +135,7 @@ jet_driver_invocation_run: fn(inputs: ^^JetDriverLoweringInputs, args: [TComptim
         return JetDriverInvocationRun{result: None, problem: Val("the checked invocation lost its entry function")}
     }
     declarations: jet_driver_checked_declarations(^checked)
-    built: jet_eval_ir_comptime_build(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), keys, declarations.type_defs.move(), declarations.impls.move(), declarations.constants.move(), declarations.foreign.move(), false)
+    built: jet_eval_ir_comptime_build(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), keys, declarations.type_defs.move(), declarations.impls.move(), declarations.constants.move(), declarations.foreign.move(), checked.sources.move(), false)
     if built.build_failures.len() > 0 {
         return JetDriverInvocationRun{result: None, problem: Val("the IR builder refused the invocation's code: {built.build_failures.join("; ")}")}
     }

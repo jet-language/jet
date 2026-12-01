@@ -57,28 +57,26 @@ BuildDebugEvent: struct {
 }
 
 // The open hook: where the build's events go (none while closed), the lines
-// breakpoints wait on, the console's process id, which the compile-time
-// child lets trace it (JetBackend x64_comptime_spawn), and the checked
-// sources of the build's compiles (build_debug_keep_sources).
+// breakpoints wait on and the console's process id, which the compile-time
+// child lets trace it (JetBackend x64_comptime_spawn).
 BuildDebugHook: struct {
     events: [Sender<BuildDebugEvent>],
     lines: [BuildDebugLine],
     tracer: Int,
-    sources: [SourceFile],
 }
 
-BUILD_DEBUG: Shared{BuildDebugHook{events: [Sender<BuildDebugEvent>]{}, lines: [BuildDebugLine]{}, tracer: 0, sources: [SourceFile]{}}}
+BUILD_DEBUG: Shared{BuildDebugHook{events: [Sender<BuildDebugEvent>]{}, lines: [BuildDebugLine]{}, tracer: 0}}
 
 // Opens the hook for the console of process `tracer`: the build's events
 // go to `events` until build_debug_close.
 build_debug_open: fn(events: Sender<BuildDebugEvent>, lines: [BuildDebugLine], tracer: Int) {
     ^held: BUILD_DEBUG.guard_edit()
-    held.value = BuildDebugHook{events: [Sender<BuildDebugEvent>]{events}, lines: lines, tracer: tracer, sources: [SourceFile]{}}
+    held.value = BuildDebugHook{events: [Sender<BuildDebugEvent>]{events}, lines: lines, tracer: tracer}
 }
 
 build_debug_close: fn() {
     ^held: BUILD_DEBUG.guard_edit()
-    held.value = BuildDebugHook{events: [Sender<BuildDebugEvent>]{}, lines: [BuildDebugLine]{}, tracer: 0, sources: [SourceFile]{}}
+    held.value = BuildDebugHook{events: [Sender<BuildDebugEvent>]{}, lines: [BuildDebugLine]{}, tracer: 0}
 }
 
 // Whether a console debugs this process's build.
@@ -113,28 +111,6 @@ build_debug_waits: fn(path: String, line: Int) -> Bool {
 // names the source file `path`: the path, or its last components.
 build_debug_names: fn(wanted: String, path: String) -> Bool {
     path == wanted || path.ends_with("/{wanted}")
-}
-
-// Keeps the checked sources `files` of one of the build's compiles, each
-// path once, while the hook is open: compile-time code reads no source
-// text, so without them its statements carry no line and a breakpoint
-// finds only the lines an operator sets. The compile-time code the build
-// builds reads its lines from them (JetEval Values.jet
-// jet_eval_ir_watched_sources). Nothing while the hook is closed.
-build_debug_keep_sources: fn(files: [SourceFile]) {
-    ^held: BUILD_DEBUG.guard_edit()
-    if held.value.events.len() == 0 {
-        return
-    }
-    loop file in files {
-        ^kept: false
-        loop source in held.value.sources {
-            if source.path == file.path { kept = true }
-        }
-        if !kept {
-            held.value.sources.push(SourceFile{id: file.id, path: file.path, source: file.source})
-        }
-    }
 }
 
 // Tells the console `event`, without waiting; nothing while the hook is
