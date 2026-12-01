@@ -38,6 +38,7 @@ use {
         SemaGraphResult,
         SemaFinalized,
         SemaSourceSegment,
+        SemaUnitConversion,
         body_codec_get_semaparallelbody,
         body_codec_put_semaparallelbody,
         sema_core_body_ahead_take,
@@ -252,7 +253,7 @@ body_codec_modules: fn(failures: ^[String]) -> [SemaGraphModuleResult] {
 
 // Host hooks with no callbacks and no bodies file.
 body_codec_hooks: fn() -> Shared<SemaRegistrationHostHooks> {
-    Shared{SemaRegistrationHostHooks{numeric_unit_conversion_exact: None}}
+    Shared{SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}}
 }
 
 // The checked functions of body_codec_source(), every module's.
@@ -281,7 +282,7 @@ body_codec_packets: fn(failures: ^[String]) -> [SemaParallelBody] {
             function: row.functions.pop() ?? break
             compute: row.compute_facts.pop() ?? break
             result: SemaFunctionResult{value: Val(function.move()), complete: row.complete, exact_int_reachable: row.exact_int_reachable, copy_events: row.copy_events.move(), comptime_body_sources: row.comptime_body_sources.move(), compute_facts: compute.move(), failure: row.failure_facts.pop(), incomplete_reasons: row.incomplete_reasons.move()}
-            packets.push(SemaParallelBody{job_index: packets.len(), checked: Val(result.move()), diagnostics: row.diagnostics.move(), call_facts: row.call_facts.move(), comptime_requests: row.comptime_requests.move(), name_references: row.name_references.move(), method_input: if packets.len() == 0 { Val(body_codec_method_input()) } else { None }, wanted_hooks: false, memory_position: Val(packets.len()), memory_known: true})
+            packets.push(SemaParallelBody{job_index: packets.len(), checked: Val(result.move()), diagnostics: row.diagnostics.move(), call_facts: row.call_facts.move(), comptime_requests: row.comptime_requests.move(), name_references: row.name_references.move(), method_input: if packets.len() == 0 { Val(body_codec_method_input()) } else { None }, memory_position: Val(packets.len()), memory_known: true})
             row.copy_events = [SemaCopyEvent]{}
             row.comptime_body_sources = [SemaComptimeBodySource]{}
             row.incomplete_reasons = [String]{}
@@ -646,7 +647,7 @@ body_codec_type_id: fn(handle: Int) -> TComptimeValue {
     ^failures: [String]{}
     captured: body_codec_check(^failures, "core", body_codec_hooks(), true, ranked) !! panic("BodyCodec could not check module `main`:\n{failures.join("\n")}")
     bodies: sema_core_bodies_read(body_codec_file(captured.core_bodies.move())) ?? panic("BodyCodec: the bodies file does not read back")
-    hooks: Shared{SemaRegistrationHostHooks{numeric_unit_conversion_exact: None, core_bodies: Val(bodies)}}
+    hooks: Shared{SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable, core_bodies: Val(bodies)}}
     ^_: body_codec_check(^failures, "core", hooks, true, ranked, own_entry: true) !! panic("BodyCodec could not load module `main`:\n{failures.join("\n")}")
     permit: hooks.guard_read()
     if name_find(sema_core_bodies_loaded_keys(permit.value.core_bodies, permit.value.core_bodies_loaded), "function:<corelib>/body-codec.rank") == None {
@@ -753,7 +754,7 @@ body_codec_load: fn(package: String, core: Bool, through_file: Bool{false}, refu
             bodies.bytes[index] = U8{0}
         }
     }
-    hooks: Shared{SemaRegistrationHostHooks{numeric_unit_conversion_exact: None, core_bodies: Val(bodies)}}
+    hooks: Shared{SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable, core_bodies: Val(bodies)}}
     if through_file {
         edit: hooks.guard_edit()
         edit.value.core_bodies_records = Val(BodyCodecRecords{bytes: file.move(), refused: refused_at})
@@ -883,11 +884,11 @@ BODY_CODEC_AHEAD_RUNS: 160
     first: sema_core_bodies_offset(bodies.bytes, bodies.head, 0)
     ^blank: bodies.bytes.slice(0, first)
     loop _ in first..<bodies.bytes.len() { blank.push(U8{0}) }
-    ^lent: SemaRegistrationHostHooks{numeric_unit_conversion_exact: None}
+    ^lent: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
     lent.core_bodies = Val(bodies.move())
     body_codec_ahead(^failures, graph, ^lent, loads, total, "from the lent file")!
     file: lent.core_bodies.move() ?? panic("BodyCodec: the read-ahead lost its lent file")
-    ^host: SemaRegistrationHostHooks{numeric_unit_conversion_exact: None}
+    ^host: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
     host.core_bodies = Val(sema_core_bodies_read(blank.move()) ?? panic("BodyCodec: the blanked bodies file does not read back"))
     host.core_bodies_records = Val(BodyCodecRecords{bytes: file.bytes.move()})
     body_codec_ahead(^failures, graph, ^host, loads, total, "through the host")!
@@ -911,7 +912,7 @@ BODY_CODEC_AHEAD_RUNS: 160
     if total >= SEMA_CORE_BODIES_AHEAD_BYTES_PER_THREAD {
         panic("BodyCodec: the records hold {total} bytes, not fewer than one read-ahead thread is worth ({SEMA_CORE_BODIES_AHEAD_BYTES_PER_THREAD})")
     }
-    ^hooks: SemaRegistrationHostHooks{numeric_unit_conversion_exact: None}
+    ^hooks: SemaRegistrationHostHooks{unit_conversion: SemaUnitConversion.Unavailable}
     hooks.core_bodies = Val(bodies.move())
     found: body_codec_records(hooks)
     sema_core_bodies_ahead_load(graph, ^hooks, found.move(), CompilerThreads{cap: None, cores: 4, memory_available: None})!

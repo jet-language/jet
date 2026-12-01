@@ -120,11 +120,14 @@ use {
         sema_comptime_precheck_items,
         SemaComptimeWalk,
         SemaComptimeWalkDone,
+        SemaComptimeWalkInputs,
         sema_comptime_walk_admit,
+        sema_comptime_walk_busy,
         sema_comptime_walk_close,
+        sema_comptime_walk_inputs,
         sema_comptime_walk_open,
         sema_comptime_walk_push,
-        sema_comptime_walk_run,
+        sema_comptime_walk_spawn,
         sema_comptime_walk_take,
         SemaHostHookAccess,
         sema_comptime_replay_demand,
@@ -2527,12 +2530,11 @@ jet_driver_comptime_prefetch: fn(environments: [SemaScopeEnvironment], programs:
     workers: sema_comptime_walk_admit(threads, programs[0], seeds, grows: true)
     if workers <= 1 { return 0 }
     jet_driver_comptime_memory_plan(programs[0], threads, ^memory_plan)
-    ^walk: sema_comptime_walk_open(environments[0], programs[0], available, values, memory_plan[0], host_hooks, workers)
+    inputs: sema_comptime_walk_inputs(environments[0], programs[0], available, values, memory_plan[0], host_hooks)
+    ^walk: sema_comptime_walk_open(programs[0], host_hooks, workers)
     ^kept: 0
     task.group jet_driver_comptime_prefetch_threads {
-        walkers: task sema_comptime_walk_run(walk)!
-        jet_driver_comptime_walk(environments[0], ^programs[0], sema_comptime_available_version(available), ^index, values.len(), ^walk, seeds, ^seen, ^kept, follows: true)!
-        ^_: compiler_threads_joined(walkers)
+        jet_driver_comptime_walk(jet_driver_comptime_prefetch_threads, inputs, ^programs[0], sema_comptime_available_version(available), ^index, values.len(), ^walk, seeds, ^seen, ^kept, follows: true)!
     }
     kept
 }
@@ -2572,19 +2574,22 @@ jet_driver_comptime_memory_plan: fn(program: SemaProgramTables, threads: Compile
 // makes it (jet_driver_comptime_prefetch_keep), made while `values` held
 // `mark` values; when the walk `follows` its checks, it queues the functions
 // each kept check reaches too, and keeps the functions whose checks waited
-// (JetDriverComptimeRunIndex.waited_jobs). Closes the walk once every queued
-// job is checked, and on every other way out: its threads wait for the
-// close, so a failure leaving here without it would leave the group around
-// the walk joining them forever.
-jet_driver_comptime_walk: fn(environment: SemaScopeEnvironment, program: ^SemaProgramTables, version: Int, index: ^JetDriverComptimeRunIndex, mark: Int, walk: ^SemaComptimeWalk, jobs: [SemaComptimeFunctionJob], seen: ^[Int:Bool], kept: ^Int, follows: Bool) Err! {
+// (JetDriverComptimeRunIndex.waited_jobs). The walk's module tasks start in
+// `group` (sema_comptime_walk_spawn), each with its copy of `inputs`. Closes
+// the walk once every queued job is checked, and on every other way out: its
+// threads wait for the close, so a failure leaving here without it would
+// leave `group` joining them forever.
+jet_driver_comptime_walk: fn(group: Group, inputs: SemaComptimeWalkInputs, program: ^SemaProgramTables, version: Int, index: ^JetDriverComptimeRunIndex, mark: Int, walk: ^SemaComptimeWalk, jobs: [SemaComptimeFunctionJob], seen: ^[Int:Bool], kept: ^Int, follows: Bool) Err! {
     defer { sema_comptime_walk_close(walk) }
-    sema_comptime_walk_push(^walk, environment, program, version, jobs)
+    sema_comptime_walk_push(^walk, program, version, jobs)
     loop {
-        ^done: sema_comptime_walk_take(walk)
-        if done.len() == 0 { break }
+        sema_comptime_walk_spawn(group, inputs, ^walk)!
+        if !sema_comptime_walk_busy(walk) { break }
+        ^done: sema_comptime_walk_take(^walk)
+        if done.len() == 0 { skip }
         reached: jet_driver_comptime_prefetch_keep(^program, ^index, ^done, mark, ^seen, ^kept)!
         if follows {
-            sema_comptime_walk_push(^walk, environment, program, version, reached)
+            sema_comptime_walk_push(^walk, program, version, reached)
             jet_driver_comptime_prefetch_waited(^index, ^done)
         }
     }
@@ -2632,12 +2637,11 @@ jet_driver_comptime_prefetch_landed: fn(environments: [SemaScopeEnvironment], pr
     workers: sema_comptime_walk_admit(threads, programs[0], jobs, grows: true)
     if workers <= 1 { return 0 }
     jet_driver_comptime_memory_plan(programs[0], threads, ^memory_plan)
-    ^walk: sema_comptime_walk_open(environments[0], programs[0], available, values, memory_plan[0], host_hooks, workers)
+    inputs: sema_comptime_walk_inputs(environments[0], programs[0], available, values, memory_plan[0], host_hooks)
+    ^walk: sema_comptime_walk_open(programs[0], host_hooks, workers)
     ^kept: 0
     task.group jet_driver_comptime_prefetch_landed_threads {
-        walkers: task sema_comptime_walk_run(walk)!
-        jet_driver_comptime_walk(environments[0], ^programs[0], sema_comptime_available_version(available), ^index, values.len(), ^walk, jobs, ^seen, ^kept, follows: true)!
-        ^_: compiler_threads_joined(walkers)
+        jet_driver_comptime_walk(jet_driver_comptime_prefetch_landed_threads, inputs, ^programs[0], sema_comptime_available_version(available), ^index, values.len(), ^walk, jobs, ^seen, ^kept, follows: true)!
     }
     kept
 }
@@ -2673,12 +2677,11 @@ jet_driver_comptime_closure_prefetch: fn(environment: SemaScopeEnvironment, prog
         return
     }
     jet_driver_comptime_memory_plan(program, threads, ^memory_plan)
-    ^walk: sema_comptime_walk_open(environment, program, available, values, memory_plan[0], host_hooks, workers)
+    inputs: sema_comptime_walk_inputs(environment, program, available, values, memory_plan[0], host_hooks)
+    ^walk: sema_comptime_walk_open(program, host_hooks, workers)
     ^kept: 0
     task.group jet_driver_comptime_closure_prefetch_threads {
-        walkers: task sema_comptime_walk_run(walk)!
-        jet_driver_comptime_walk(environment, ^program, sema_comptime_available_version(available), ^index, values.len(), ^walk, jobs, ^seen, ^kept, follows: false)!
-        ^_: compiler_threads_joined(walkers)
+        jet_driver_comptime_walk(jet_driver_comptime_closure_prefetch_threads, inputs, ^program, sema_comptime_available_version(available), ^index, values.len(), ^walk, jobs, ^seen, ^kept, follows: false)!
     }
 }
 
@@ -4588,7 +4591,7 @@ jet_driver_comptime_run: fn(
         }
         jet_driver_comptime_pass_sites(^run_index, pending, batch)
         jet_driver_trace_step_begin(request.trace_sink, "comptime.precheck")
-        ^prechecks: sema_comptime_precheck_items(^environments, ^programs, available, pending, request.compiler_threads, jet_driver_comptime_prefetches(request.compiler_threads), ^memory_plan)!
+        ^prechecks: sema_comptime_precheck_items(^environments, ^programs, available, pending, comptime_scopes.host_hooks, request.compiler_threads, jet_driver_comptime_prefetches(request.compiler_threads), ^memory_plan)!
         loop idx in 0..<prechecks.len() {
             if prechecks[idx].in_place() == .Val(check) {
                 jet_driver_comptime_merge_item_delta(^programs[0], ^check)

@@ -280,16 +280,6 @@ sema_check_registered_module_item_count: fn(environment: SemaScopeEnvironment, p
     graph.modules[module_index_value].program.items.len()
 }
 
-sema_host_hook_unwant: fn(wanted: Shared<SemaHostHookWanted>) {
-    permit: wanted.guard_edit()
-    permit.value.wanted = false
-}
-
-sema_host_hook_was_wanted: fn(wanted: Shared<SemaHostHookWanted>) -> Bool {
-    permit: wanted.guard_read()
-    permit.value.wanted
-}
-
 // `environment` carries module-local source facts while `program` retains
 // the pass's one graph and checked-type owner. Module retargeting borrows
 // that graph in place and only replaces the selected scope facts.
@@ -300,31 +290,20 @@ sema_host_hook_was_wanted: fn(wanted: Shared<SemaHostHookWanted>) -> Bool {
 // the module's parallel body pass (sema_check_bodies_parallel), or none: its
 // post-summary scope replaces the view-summary rounds, and its checked bodies
 // stand in for checking the same functions here while they still apply
-// (sema_check_module_function).
-// Read-only declaration/body thunks close before either owner is moved.
-sema_check_registration_module: fn(owned_environment: ^^SemaScopeEnvironment, owned_program: ^^SemaProgramTables, host_hooks: SemaHostHookAccess?, owned_memory_plan: ^^SemaFunctionMemoryPlan, module_index_value: Int, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, check_bodies: Bool, pending_obligations: Bool, prepared: ^^SemaPreparedBodies, scheduling: SemaMethodScheduling?, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaOwnedModuleCheck Err! {
-    ^environment: owned_environment.move()
-    ^program: owned_program.move()
-    ^memory_plan: owned_memory_plan.move()
-    ^threads: CompilerThreads?{None}
-    if scheduling == .Val(schedule) { threads = Val(schedule.threads) }
+// (sema_check_module_function). With `threads`, a module whose methods admit
+// more than one starts its own method wave (sema_check_bodies_parallel), which
+// reads `environment`, `program` and `memory_plan` in place.
+sema_check_registration_module: fn(environment: ^SemaScopeEnvironment, program: SemaProgramTables, host_hooks: SemaHostHookAccess?, memory_plan: SemaFunctionMemoryPlan, module_index_value: Int, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, check_bodies: Bool, pending_obligations: Bool, prepared: ^^SemaPreparedBodies, threads: CompilerThreads?, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaGraphModuleResult Err! {
     ^run: sema_check_registration_module_head(^environment, program, host_hooks, memory_plan, module_index_value, values, comptime_functions, comptime_rows, check_bodies, pending_obligations, prepared, threads, counter_phase, trace_sink)
     if run.wave_workers > 1 {
-        if scheduling == .Val(schedule) {
-            // All metadata read windows have ended before either owner
-            // moves into its existing shared slot. Recover after every join.
+        if threads == .Val(_) {
             lent: run.scopes.move()
             run.scopes = sema_scope_init(module_none())
-            sema_check_shared_fill(schedule.shared_state, environment, program, memory_plan)
-            run.method_ready = sema_check_bodies_parallel(schedule.shared_state, module_index_value, lent, run.wave_jobs, run.wave_weights, run.wave_workers, trace_sink)!
-            environment = sema_check_shared_take_environment(schedule.shared_state)
-            program = sema_check_shared_take_program(schedule.shared_state)
-            memory_plan = sema_check_shared_take_memory_plan(schedule.shared_state)
+            run.method_ready = sema_check_bodies_parallel(^environment, program, host_hooks, memory_plan, module_index_value, lent, run.wave_jobs, run.wave_weights, run.wave_workers, trace_sink)!
             run.scopes = compiler_threads_taken(^run.method_ready.scopes)
         }
     }
-    module_result: sema_check_registration_module_tail(run, ^environment, program, host_hooks, memory_plan, module_index_value, comptime_functions, comptime_rows, pending_obligations, counter_phase, trace_sink)
-    SemaOwnedModuleCheck{module_result: module_result.move(), environment: environment.move(), program: program.move(), memory_plan: memory_plan.move()}
+    sema_check_registration_module_tail(run, ^environment, program, host_hooks, memory_plan, module_index_value, comptime_functions, comptime_rows, pending_obligations, counter_phase, trace_sink)
 }
 
 // sema_check_registration_module on a body stream's lead thread

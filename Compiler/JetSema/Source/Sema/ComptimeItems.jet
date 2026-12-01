@@ -41,7 +41,6 @@ use jet_foundation.[
     compiler_threads_limit,
     compiler_threads_joined,
     compiler_threads_slot_taken,
-    compiler_threads_taken,
     expr_span,
     symbol_builtin,
     symbol_find,
@@ -1305,14 +1304,10 @@ sema_collect_comptime_declarations: fn(graph: ^^SemaRegistrationGraph, package_p
     ^facts: sema_pass_facts_new()
     owned: sema_pass_facts(graph, threads, SEMA_PASS_FACT_TABLES, ^facts)
     ^initial_program: sema_program_tables_with(owned, [TTypeDef]{}, facts.boxed_edges.move(), facts.copy_facts.move())
-    initial_environment: sema_check_pass_environment(^initial_program, facts.fixed_length_write_params.move(), body_values)
-    module_state: Shared{SemaCheckShared{environments: [SemaScopeEnvironment]{}, programs: [SemaProgramTables]{}, memory_plans: [SemaFunctionMemoryPlan]{}}}
-    // A declaration check reads no memory plan.
-    sema_check_shared_fill(module_state, initial_environment, initial_program, sema_function_memory_plan_new())
+    pass_environment: sema_check_pass_environment(^initial_program, facts.fixed_length_write_params.move(), body_values)
     every_module: [loop module_index in 0..<module_count { module_index }]
-    ^checks: sema_check_declaration_modules(module_state, every_module, [SemaComptimeItemValue]{}, true, threads)!
-    pass_environment: sema_check_shared_take_environment(module_state)
-    pass_program: sema_check_shared_take_program(module_state)
+    ^checks: sema_check_declaration_modules(pass_environment, ^initial_program, every_module, [SemaComptimeItemValue]{}, true, threads)!
+    pass_program: initial_program.move()
     checks.reverse()
     ^module_index_value: 0
     loop checks.len() > 0 {
@@ -1401,21 +1396,15 @@ sema_comptime_stage_imports: fn(program: SemaProgramTables) -> [SemaRegistration
 
 // Every module of the staging run's graph checked for its declarations under
 // `values` (sema_check_declaration_module), in graph order, on up to
-// `threads` compiler threads. The run's program tables move out of their
-// one-row slot `programs` into the threads' shared state and back. The checks
-// share one environment that publishes `values` to comptime bodies; none
-// reads its entered module.
+// `threads` compiler threads, which read the run's program tables in their
+// one-row slot `programs` in place. The checks share one environment that
+// publishes `values` to comptime bodies; none reads its entered module.
 sema_comptime_modules_with_values: fn(programs: ^[SemaProgramTables], values: [SemaComptimeItemValue], threads: CompilerThreads) -> [SemaGraphModuleResult] Err! {
     module_count: programs[0].registration_graph.modules.len()
     ^environment: sema_scope_environment_init(module_none(), "", "", "", SemaSourceOrigin.Snapshot, [SemaSourceSegment]{}, [SemaScopeDeclaration]{})
     environment.comptime_body_publication = sema_comptime_body_values_freeze(sema_comptime_body_values_from_items(values), None, false)
-    program: compiler_threads_taken(^programs)
-    module_state: Shared{SemaCheckShared{environments: [SemaScopeEnvironment]{}, programs: [SemaProgramTables]{}, memory_plans: [SemaFunctionMemoryPlan]{}}}
-    // A declaration check reads no memory plan.
-    sema_check_shared_fill(module_state, environment, program, sema_function_memory_plan_new())
     every_module: [loop module_index in 0..<module_count { module_index }]
-    ^checks: sema_check_declaration_modules(module_state, every_module, values, true, threads)!
-    programs.push(sema_check_shared_take_program(module_state))
+    ^checks: sema_check_declaration_modules(environment, ^programs[0], every_module, values, true, threads)!
     ^modules: [SemaGraphModuleResult]{}
     checks.reverse()
     loop checks.len() > 0 {
@@ -1464,32 +1453,29 @@ sema_check_declaration_module: fn(environment: SemaScopeEnvironment, program: Se
 
 // The declaration check (sema_check_declaration_module) of every module of
 // `modules`, in that order, on up to `threads` compiler threads. The threads
-// claim modules heaviest source first and read the pass environment and
-// program tables of `shared_state` in place; the graph stops counting its
-// lookups meanwhile, as in a body stream: every lookup would take the shared
-// counters' permit and serialize the threads. Work that admits one thread
-// checks on the calling thread.
-sema_check_declaration_modules: fn(shared_state: Shared<SemaCheckShared>, modules: [Int], values: [SemaComptimeItemValue], foreign: Bool, threads: CompilerThreads) -> [SemaDeclarationCheck] Err! {
+// claim modules heaviest source first and read `environment` and `program`
+// in place; the graph stops counting its lookups meanwhile, as in a body
+// stream: every lookup would take the shared counters' permit and serialize
+// the threads. Work that admits one thread checks on the calling thread.
+sema_check_declaration_modules: fn(environment: SemaScopeEnvironment, program: ^SemaProgramTables, modules: [Int], values: [SemaComptimeItemValue], foreign: Bool, threads: CompilerThreads) -> [SemaDeclarationCheck] Err! {
     ^weights: [Int]{}
     ^scope_rows: 0
-    work: sema_check_declaration_weights_in_shared(shared_state, modules, ^weights, ^scope_rows)
+    work: sema_check_declaration_weights(program, modules, ^weights, ^scope_rows)
     workers: compiler_threads_admit(threads, modules.len(), work, SEMA_DECLARATION_MIN_BYTES_PER_THREAD, scope_rows * SEMA_BODY_SCOPE_BYTES_PER_BINDING, 0)
     ^checks: [SemaDeclarationCheck]{}
     if workers <= 1 {
         loop position in 0..<modules.len() {
-            checks.push(sema_check_declaration_module_in_shared(shared_state, modules[position], position, values, foreign))
+            checks.push(sema_check_declaration_module(environment, program, modules[position], position, values, foreign))
         }
         return checks
     }
-    counting: sema_check_shared_counting(shared_state, false)
-    // copy: the threads' read-only inputs; the module list and the pass's
-    // comptime values are read parameters here.
-    inputs: Shared{SemaDeclarationInputs{modules: modules.copy(), values: values.copy(), foreign: foreign}}
-    plan: Shared{SemaDeclarationPlan{order: compiler_threads_heaviest_first(weights), next: 0}}
+    counting: sema_comptime_precheck_graph_counting(program)
+    program.registration_graph.counting = false
+    plan: SemaDeclarationPlan{order: compiler_threads_heaviest_first(weights), next: 0, foreign: foreign}
     ^placed: [SemaDeclarationCheck?]{}
     loop _ in 0..<modules.len() { placed.push(None) }
-    sema_check_declaration_claimers(shared_state, inputs, plan, 0, workers, ^placed)!
-    _: sema_check_shared_counting(shared_state, counting)
+    sema_check_declaration_claimers(environment, program, modules, values, plan, 0, workers, ^placed)!
+    program.registration_graph.counting = counting
     placed.reverse()
     loop placed.len() > 0 {
         slot: placed.pop() ?? break
@@ -1501,11 +1487,6 @@ sema_check_declaration_modules: fn(shared_state: Shared<SemaCheckShared>, module
 
 // Each module of `modules`' item source bytes into `weights`, the largest
 // module scope (sema_check_module_scope_rows) into `scope_rows`; the total.
-sema_check_declaration_weights_in_shared: fn(shared_state: Shared<SemaCheckShared>, modules: [Int], weights: ^[Int], scope_rows: ^Int) -> Int {
-    inputs: shared_state.guard_read()
-    sema_check_declaration_weights(inputs.value.programs[0], modules, ^weights, ^scope_rows)
-}
-
 sema_check_declaration_weights: fn(program: SemaProgramTables, modules: [Int], weights: ^[Int], scope_rows: ^Int) -> Int {
     graph: program.registration_graph
     ^work: 0
@@ -1523,47 +1504,26 @@ sema_check_declaration_weights: fn(program: SemaProgramTables, modules: [Int], w
     work
 }
 
-sema_check_declaration_module_in_shared: fn(shared_state: Shared<SemaCheckShared>, module_index_value: Int, position: Int, values: [SemaComptimeItemValue], foreign: Bool) -> SemaDeclarationCheck {
-    inputs: shared_state.guard_read()
-    sema_check_declaration_module(inputs.value.environments[0], inputs.value.programs[0], module_index_value, position, values, foreign)
-}
-
-// Sets whether the graph in `shared_state`'s program tables counts its
-// lookups; the old flag.
-sema_check_shared_counting: fn(shared_state: Shared<SemaCheckShared>, counting: Bool) -> Bool {
-    permit: shared_state.guard_edit()
-    ^program: compiler_threads_taken(^permit.value.programs)
-    old: sema_comptime_precheck_graph_counting(program)
-    program.registration_graph.counting = counting
-    permit.value.programs.push(program)
-    old
-}
-
-// What every declaration-check thread reads: the checked modules by
-// position, the comptime values and whether foreign rows are checked.
-SemaDeclarationInputs: struct {
-    modules: [Int],
-    values: [SemaComptimeItemValue],
-    foreign: Bool,
-}
-
 // The module positions in claim order: `order[rank]` is the position claimed
-// at `rank`, `next` the next unclaimed rank, taken with one atomic add under
-// a read guard each thread holds for its run.
+// at `rank`, `next` the next unclaimed rank, taken with one atomic add, and
+// whether the checks take the modules' foreign rows.
 SemaDeclarationPlan: struct {
     order: [Int],
     next: Atomic<Int>,
+    foreign: Bool,
 }
 
 // Runs claiming threads `from..<workers`, one task each, and moves every
-// check a thread returned into its position's slot of `placed`.
-sema_check_declaration_claimers: fn(shared_state: Shared<SemaCheckShared>, inputs: Shared<SemaDeclarationInputs>, plan: Shared<SemaDeclarationPlan>, from: Int, workers: Int, placed: ^[SemaDeclarationCheck?]) Err! {
+// check a thread returned into its position's slot of `placed`. Neither the
+// tables, the module list, the values nor the plan is written or moved
+// before the group joins.
+sema_check_declaration_claimers: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, modules: [Int], values: [SemaComptimeItemValue], plan: SemaDeclarationPlan, from: Int, workers: Int, placed: ^[SemaDeclarationCheck?]) Err! {
     if from >= workers {
         return
     }
     task.group sema_declaration_threads {
-        head: task sema_check_declaration_claimed(shared_state, inputs, plan)
-        sema_check_declaration_claimers(shared_state, inputs, plan, from + 1, workers, ^placed)!
+        head: task sema_check_declaration_claimed(environment, program, modules, values, plan)
+        sema_check_declaration_claimers(environment, program, modules, values, plan, from + 1, workers, ^placed)!
         ^claimed: compiler_threads_joined(head)
         loop claimed.len() > 0 {
             check: claimed.pop() ?? break
@@ -1574,16 +1534,12 @@ sema_check_declaration_claimers: fn(shared_state: Shared<SemaCheckShared>, input
 }
 
 // One thread: checks the modules it claims until none is left.
-sema_check_declaration_claimed: fn(shared_state: Shared<SemaCheckShared>, inputs: Shared<SemaDeclarationInputs>, plan: Shared<SemaDeclarationPlan>) -> [SemaDeclarationCheck] {
-    tables: shared_state.guard_read()
-    rows: inputs.guard_read()
+sema_check_declaration_claimed: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, modules: [Int], values: [SemaComptimeItemValue], plan: SemaDeclarationPlan) -> [SemaDeclarationCheck] {
     ^claimed: [SemaDeclarationCheck]{}
-    ranks: plan.guard_read()
     loop {
-        position: sema_check_declaration_claim(ranks.value)
+        position: sema_check_declaration_claim(plan)
         if position < 0 { break }
-        // Passed straight through: a local binding of a guarded row would copy it.
-        claimed.push(sema_check_declaration_module(tables.value.environments[0], tables.value.programs[0], rows.value.modules[position], position, rows.value.values, rows.value.foreign))
+        claimed.push(sema_check_declaration_module(environment, program, modules[position], position, values, plan.foreign))
     }
     claimed
 }

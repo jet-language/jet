@@ -63,12 +63,12 @@ SemaFinalizeChecked: struct {
 // not run yet, so a failure obligation does not decide a keep-going trap.
 // `graph` moves into the pass's program tables (never copied) and back out
 // with the result.
-// SP15: a module with enough top-level function source for more than one of
+// A module with enough top-level function source for more than one of
 // `threads` checks those bodies on compiler threads first
-// (sema_check_bodies_parallel); the environment and memory plan move into
-// the threads' shared state for that pass and back out after it.
+// (sema_check_bodies_parallel), which read the pass's environment, program
+// tables and memory plan in place.
 // This is the only consuming graph-pass boundary. All module/body workers
-// read the existing Env/Shared owner, then join before that owner is recovered.
+// read the pass in place and join before it closes.
 // Returning the actual graph keeps failure projection/rechecks on the same
 // registered rows rather than on a second snapshot.
 // `carried`: the pass facts (sema_pass_facts) of `graph` from the previous
@@ -88,11 +88,11 @@ sema_finalize_check_modules: fn(graph: ^^SemaRegistrationGraph, values: [SemaCom
         else -> SemaWaveKind.Modules
     }
     pass_graph: graph.move()
-    shared_state: sema_finalize_pass_open(pass_graph, values, checked_types, threads, trace_sink, ^carried)
+    ^pass: sema_finalize_pass_open(pass_graph, values, checked_types, threads, trace_sink, ^carried)
     comptime_rows: sema_comptime_checked_function_rows(comptime_functions)
-    checked_functions: sema_finalize_pass_modules(shared_state, values, comptime_functions, comptime_rows, selected, kind, pending_obligations, host_hooks, threads, phase, trace_sink, ^modules)!
+    checked_functions: sema_finalize_pass_modules(^pass, values, comptime_functions, comptime_rows, selected, kind, pending_obligations, host_hooks, threads, phase, trace_sink, ^modules)!
     if trace_sink == .Val(sink) { sink.end(phase, checked_functions) }
-    ^out_graph: sema_finalize_pass_close(shared_state, phase, trace_sink, ^carried)
+    ^out_graph: sema_finalize_pass_close(pass, phase, trace_sink, ^carried)
     sema_merge_module_type_deltas(^out_graph, ^modules)
     out_graph.move()
 }
@@ -174,12 +174,12 @@ sema_remap_module_types: fn(module_result: ^SemaGraphModuleResult, remap: Intern
     sema_remap_comptime_requests_from(^module_result.comptime_requests, 0, remap)
 }
 
-// The shared state of one body pass over `graph`, which moves into the
-// pass's program tables: the pass environment, the program tables and the
-// memory plan, built from `carried` (its one row) when it holds the graph's
-// pass facts, else computed here. The opening is traced (`sema.pass_open`),
-// the pass facts it computes as its own span inside.
-sema_finalize_pass_open: fn(graph: ^^SemaRegistrationGraph, values: [SemaComptimeItemValue], checked_types: [TTypeDef], threads: CompilerThreads, trace_sink: CompilerTraceSink?, carried: ^[SemaPassFacts]) -> Shared<SemaCheckShared> {
+// One body pass over `graph`, which moves into the pass's program tables:
+// the pass environment, the program tables and the memory plan, built from
+// `carried` (its one row) when it holds the graph's pass facts, else
+// computed here. The opening is traced (`sema.pass_open`), the pass facts it
+// computes as its own span inside.
+sema_finalize_pass_open: fn(graph: ^^SemaRegistrationGraph, values: [SemaComptimeItemValue], checked_types: [TTypeDef], threads: CompilerThreads, trace_sink: CompilerTraceSink?, carried: ^[SemaPassFacts]) -> SemaCheckPass {
     if trace_sink == .Val(sink) { sink.begin("sema.pass_open", "", -1, -1) }
     fresh: carried.len() == 0
     ^facts: carried.pop() ?? sema_pass_facts_new()
@@ -192,15 +192,13 @@ sema_finalize_pass_open: fn(graph: ^^SemaRegistrationGraph, values: [SemaComptim
     body_values: sema_comptime_body_values_freeze(sema_comptime_body_values_from_items(values), work, count_key_bytes)
     ^program: sema_program_tables_with(owned, checked_types, facts.boxed_edges.move(), facts.copy_facts.move())
     environment: sema_check_pass_environment(^program, facts.fixed_length_write_params.move(), body_values)
-    shared_state: Shared{SemaCheckShared{environments: [SemaScopeEnvironment]{}, programs: [SemaProgramTables]{}, memory_plans: [SemaFunctionMemoryPlan]{}}}
-    sema_check_shared_fill(shared_state, environment, program, memory_plan)
     if trace_sink == .Val(sink) { sink.end("sema.pass_open", values.len()) }
-    shared_state
+    SemaCheckPass{environment: environment.move(), program: program.move(), memory_plan: memory_plan.move()}
 }
 
 // Checks the registered modules `selected` in an open pass
 // (sema_finalize_pass_open); returns how many functions they checked.
-sema_finalize_pass_modules: fn(shared_state: Shared<SemaCheckShared>, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, selected: [Int], kind: SemaWaveKind, pending_obligations: Bool, host_hooks: SemaHostHookAccess?, threads: CompilerThreads, phase: String, trace_sink: CompilerTraceSink?, modules: ^[SemaGraphModuleResult]) -> Int Err! {
+sema_finalize_pass_modules: fn(pass: ^SemaCheckPass, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, selected: [Int], kind: SemaWaveKind, pending_obligations: Bool, host_hooks: SemaHostHookAccess?, threads: CompilerThreads, phase: String, trace_sink: CompilerTraceSink?, modules: ^[SemaGraphModuleResult]) -> Int Err! {
     // A per-function trace times each check where it runs, in item order.
     ^trace_functions: false
     if trace_sink == .Val(sink) { trace_functions = sink.functions() }
@@ -212,35 +210,35 @@ sema_finalize_pass_modules: fn(shared_state: Shared<SemaCheckShared>, values: [S
     // last first; a module's foreign rows stay after its bodies.
     ^starts: [SemaDeclarationCheck]{}
     if kind == SemaWaveKind.Modules && !trace_functions {
-        starts = sema_check_declaration_modules(shared_state, selected, values, false, threads)!
+        starts = sema_check_declaration_modules(pass.environment, ^pass.program, selected, values, false, threads)!
     }
     starts.reverse()
     // Core demand, codec and derive waves stream their bodies too
     // (sema_check_body_stream with their `kind`); in single passes they
     // check module by module.
     if !trace_functions {
-        return sema_check_body_stream(shared_state, host_hooks, selected, values, comptime_functions, comptime_rows, pending_obligations, threads, phase, trace_sink, kind, ^starts, ^modules)!
+        return sema_check_body_stream(^pass, host_hooks, selected, values, comptime_functions, comptime_rows, pending_obligations, threads, phase, trace_sink, kind, ^starts, ^modules)!
     }
     ^start: 0
     loop start < selected.len() {
         module_index_value: selected[start]
         if kind != SemaWaveKind.Modules {
-            checked_functions += sema_check_demand_module_in_shared(shared_state, host_hooks, module_index_value, kind, comptime_functions, comptime_rows, pending_obligations, phase, trace_sink, ^modules[module_index_value])
+            checked_functions += sema_check_demand_module_in_pass(^pass, host_hooks, module_index_value, kind, comptime_functions, comptime_rows, pending_obligations, phase, trace_sink, ^modules[module_index_value])
             start += 1
             skip
         }
         ^weights: [Int]{}
-        jobs: sema_check_parallel_jobs_in_shared(shared_state, module_index_value, comptime_rows, ^weights, phase, trace_sink)
+        jobs: sema_check_parallel_jobs_traced(pass.program, module_index_value, comptime_rows, ^weights, phase, trace_sink)
         ^core_held: false
-        scope_rows: sema_check_module_scope_rows_in_shared(shared_state, module_index_value, ^core_held)
+        scope_rows: sema_check_registered_module_scope_rows(pass.environment, pass.program, module_index_value, ^core_held)
         ^body_work: 0
         loop weight in weights { body_work += weight }
         ^workers: 1
         if !trace_functions {
             workers = compiler_threads_admit(threads, jobs.len(), body_work, SEMA_BODY_MIN_BYTES_PER_THREAD, scope_rows * SEMA_BODY_SCOPE_BYTES_PER_BINDING, 0)
         }
-        prepared: sema_check_prepare_module(shared_state, host_hooks, module_index_value, values, comptime_functions, comptime_rows, jobs, weights, workers, phase, trace_sink)!
-        checked: sema_check_module_in_shared(shared_state, host_hooks, module_index_value, values, comptime_functions, comptime_rows, pending_obligations, prepared, threads, phase, trace_sink)!
+        prepared: sema_check_prepare_module(^pass, host_hooks, module_index_value, values, comptime_functions, comptime_rows, jobs, weights, workers, phase, trace_sink)!
+        checked: sema_check_module_in_pass(^pass, host_hooks, module_index_value, values, comptime_functions, comptime_rows, pending_obligations, prepared, threads, phase, trace_sink)!
         if trace_sink == .Val(sink) { sink.end("sema.module", checked.functions.len()) }
         checked_functions += checked.functions.len()
         modules.push(checked)
@@ -251,10 +249,11 @@ sema_finalize_pass_modules: fn(shared_state: Shared<SemaCheckShared>, values: [S
 
 // Ends an open pass: its facts go to `carried` for the next pass, and the
 // pass graph moves back out of its program tables.
-sema_finalize_pass_close: fn(shared_state: Shared<SemaCheckShared>, phase: String, trace_sink: CompilerTraceSink?, carried: ^[SemaPassFacts]) -> SemaRegistrationGraph {
-    ^environment_out: sema_check_shared_take_environment(shared_state)
-    ^program_out: sema_check_shared_take_program(shared_state)
-    memory_plan_out: sema_check_shared_take_memory_plan(shared_state)
+sema_finalize_pass_close: fn(pass: ^^SemaCheckPass, phase: String, trace_sink: CompilerTraceSink?, carried: ^[SemaPassFacts]) -> SemaRegistrationGraph {
+    closed: pass.move()
+    ^environment_out: closed.environment.move()
+    ^program_out: closed.program.move()
+    memory_plan_out: closed.memory_plan.move()
     sema_comptime_body_work_flush(environment_out.comptime_body_publication, trace_sink, phase)
     carried.push(
         SemaPassFacts{
@@ -267,8 +266,7 @@ sema_finalize_pass_close: fn(shared_state: Shared<SemaCheckShared>, phase: Strin
     environment_out.fixed_length_write_params = [SemaWindowParam]{}
     program_out.boxed_edges = [U32:[String]]{}
     program_out.copy_facts = sema_copy_facts_table_empty()
-    // No guard or worker survives here. Leave the consumed environment slot
-    // empty only after all joins and before returning its one graph owner.
+    // No worker survives here: every one joined before the pass closed.
     program_out.registration_graph.move()
 }
 
