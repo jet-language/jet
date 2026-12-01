@@ -4,8 +4,8 @@
 // so the view-ness lives on the binding (SemaScopeBinding.string_view) and on
 // its read view fact over `s`; the let lowers through TLetTy.StrView and the
 // borrowed TrimView/AfterView/BeforeView operations. An owning destination
-// materializes the view by default; `copies: .Explicit` turns a bare read of
-// the view into E2307 instead.
+// materializes the view by default; under `copies: .Explicit` a bare read of
+// the view there is a copy site, refused with E0120 like any other.
 use jet_foundation.[
     AccessConvention,
     DiagnosticFixApplicability,
@@ -216,20 +216,16 @@ sema_string_view_owner: fn(check: SemaBodyCheck, name: String) -> String {
     owner
 }
 
-sema_string_view_unsupported_use: fn(name: String, what: String, span: Span, check: ^SemaBodyCheck) {
-    owner: sema_string_view_owner(check, name)
-    diagnostic: sema_error("E2307", span, "`{name}` cannot {what} without an owning copy", "`{name}` is a zero-copy view into `{owner}` (`.trim()`/`.after()`/`.before()`); this destination needs an owned `String`, and `copies: .Explicit` keeps the implicit materialization disabled", "write `{name}.copy()` first, or remove `copies: .Explicit` to use the default owning copy")
-    check.diagnostics.push(diagnostic_with_edit_grade(diagnostic, TextEdit{span: Span{start: span.end, end: span.end}, new_text: ".copy()"}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
-}
-
 // Under `copies: .Explicit`, a bare string-view read outside the positions
 // that take a view (`.copy()`, interpolation, a view method receiver, an implicit
-// owning copy) is the one refusal for every owning destination.
+// owning copy) is the copy site's E0120, with its Safe `.copy()` edit.
 sema_string_view_check_read: fn(name: String, span: Span, check: ^SemaBodyCheck) {
     if !check.scopes.copies_explicit || check.context.allow_string_view_read || !sema_string_view_binding(check.scopes, name) {
         return
     }
-    sema_string_view_unsupported_use(name, "be used directly here", span, ^check)
+    owner: sema_string_view_owner(check, name)
+    diagnostic: sema_error("E0120", span, "`{name}` shares `{owner}`'s bytes, so filling this owning destination would copy it", "`copies: .Explicit` is active, so a copy into an owning destination must be written", "copy it explicitly with `{name}.copy()`")
+    check.diagnostics.push(diagnostic_with_edit_grade(diagnostic, TextEdit{span: Span{start: span.end, end: span.end}, new_text: ".copy()"}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
 }
 
 // A string view, or a read view local, read at an owning destination is

@@ -2664,7 +2664,12 @@ bound with `:`, wrapped in a carrier, or taken apart, it closes nothing, and
 its owner closes it. A trait method's `from` clause holds through the trait
 the same way: a call on a trait value or a bounded type parameter returns a
 borrowed view, and its owner can't be moved or changed while the view lives
-(E0212). `x.copy()` is the one copy spelling
+(E0212). A value with no borrowed form has nothing for a `from` clause to
+lend: a Copy value is copied whole, and copying a `String` never copies its
+bytes (see String storage). A `from` clause on a parameter or result whose type
+is a Copy value or a `String`, alone, optional, or as a failure result's
+success, or on such a function type's result, is E2309, and its edit deletes
+the clause. `x.copy()` is the one copy spelling
 (D-COPY-WORD1=A); it is a compiler-owned method that no type can redefine, and
 it creates an independent owned value. `.clone()` is not user-typable Jet
 syntax. Copying a value that Jet cannot
@@ -2940,11 +2945,9 @@ A local view may chain another string-view operation, be interpolated, or be
 copied with `.copy()`. An owning destination holds it as any slice is held (see
 String storage); returning it does not move the original owner. Text crosses a
 function boundary as a plain `String`, whose slices already share their
-source's bytes, so a `from` clause cannot lend one: a `from` clause on a
-`String` result or parameter, or on a function type's `String` result, is
-E2308.
+source's bytes, so a `from` clause has nothing to lend there (E2309).
 Under `copies: .Explicit`, reading a local view where an owned `String` is
-needed is E2307 until the copy is written. See
+needed is a copy site like any other: E0120 until the copy is written. See
 [`string_view.jet`](../../Examples/Memory/Views/StringView.jet) and
 [`returned_views.jet`](../../Examples/Memory/Views/ReturnedViews.jet).
 

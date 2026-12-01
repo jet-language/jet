@@ -2268,7 +2268,7 @@ sema_call_direct_checked_resolved: fn(tables: ASTTables, program: SemaProgramTab
         callee_facts = sema_contract_call_site_facts(program, environment, check, candidate.symbol.id)
     }
     if callee_facts == .Val(facts) {
-        if facts.param_view_from.len() > 0 && !sema_call_check_param_view_from(tables, facts, binding.slots, call.args, ^check) {
+        if facts.param_view_from.len() > 0 && !sema_call_check_param_view_from(tables, program, environment, facts, params, binding.slots, call.args, ^check) {
             return None
         }
     }
@@ -2355,10 +2355,15 @@ sema_call_direct_rejected_propagation: fn(tables: ASTTables, candidate: SemaCall
 // parameter `word: View<U8> from corpus` takes only an argument whose view
 // owners stay inside the places of the arguments passed for the named sibling
 // parameters (E2305). `slots` maps each written argument to its parameter.
-sema_call_check_param_view_from: fn(tables: ASTTables, callee: SemaContractCalleeFacts, slots: [Int], args: [CallArg], check: ^SemaBodyCheck) -> Bool {
+sema_call_check_param_view_from: fn(tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, callee: SemaContractCalleeFacts, params: [SemaCallParam], slots: [Int], args: [CallArg], check: ^SemaBodyCheck) -> Bool {
     ^valid: true
+    caller: sema_scope_caller_row(environment, program.registration_graph)
     loop (index, required) in callee.param_view_from {
         names: required ?? skip
+        // A parameter whose type has no borrowed form lends nothing: its
+        // declaration's `from` clause is E2309, so its arguments are not held
+        // to it.
+        if index < params.len() && params[index].ty == .Val(ty) && sema_type_has_no_borrowed_form(ty, program.registration_graph, program.copy_facts, caller, check.context.generic_params) { skip }
         written: sema_call_written_arg_for_slot(slots, index) ?? skip
         argument_span: ast_over_expr_span(tables, check.tables_own, args[written].expr)
         actual: sema_ownership_places_from_expr_in_state(tables, check.tables_own, args[written].expr, check.scopes, check.state)
